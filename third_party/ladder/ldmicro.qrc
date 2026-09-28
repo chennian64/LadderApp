@@ -1,0 +1,28 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="ldmicro.ico">ldmicro.ico</file>
+        <file>cn.qm</file>
+        <file>icons/toolbox/add_calc.svg</file>
+        <file>icons/toolbox/ctd.svg</file>
+        <file>icons/toolbox/ctu.svg</file>
+        <file>icons/toolbox/div_calc.svg</file>
+        <file>icons/toolbox/eq_cmp.svg</file>
+        <file>icons/toolbox/falling.svg</file>
+        <file>icons/toolbox/mov_ladder.svg</file>
+        <file>icons/toolbox/mul_calc.svg</file>
+        <file>icons/toolbox/negated_coil.svg</file>
+        <file>icons/toolbox/negated_contact.svg</file>
+        <file>icons/toolbox/neq_cmp.svg</file>
+        <file>icons/toolbox/normal_coil.svg</file>
+        <file>icons/toolbox/normal_contact.svg</file>
+        <file>icons/toolbox/res.svg</file>
+        <file>icons/toolbox/reset_coil.svg</file>
+        <file>icons/toolbox/rs.svg</file>
+        <file>icons/toolbox/rising.svg</file>
+        <file>icons/toolbox/set_coil.svg</file>
+        <file>icons/toolbox/sfl_calc.svg</file>
+        <file>icons/toolbox/sub_calc.svg</file>
+        <file>icons/toolbox/toff.svg</file>
+        <file>icons/toolbox/ton.svg</file>
+    </qresource>
+</RCC>

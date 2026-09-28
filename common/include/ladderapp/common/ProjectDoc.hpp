@@ -1,0 +1,380 @@
+#pragma once
+// common 模块：IEC 61131-3 工程文件（.ldproj）读写、POU 对象模型。
+// format 3：POU 化多语言工程 —— POUs（PROGRAM/FUNCTION_BLOCK/FUNCTION ×
+// LD/ST/IL/FBD/SFC）+ 全局变量 + 任务配置 + EtherCAT 配置；LD 为正式 POU
+// 语言（可建多个梯形图 PROGRAM），每个 LD POU 自带 ladder 源与 ir 编译产物。
+// format 2 兼容读取（顶层 ladder + st 文本数组）→ 顶层 ladder 迁移为首个
+// "Main" LD POU + ST 文本映射为 ST POU。
+// 纯 C++17，仅依赖 STL + nlohmann/json（无 Qt —— UI 与实现分离）。
+#include <string>
+#include <vector>
+#include <nlohmann/json.hpp>
+#include "ladderapp/common/IoBoard.hpp"   // IoMapEntry：映射条目与运行期共用一份定义
+#include "ladderapp/common/IrModel.hpp"
+
+namespace ladderapp {
+
+// ---- IEC 61131-3 POU 类型与语言 ----
+enum class PouKind { Program, FunctionBlock, Function };
+const char* PouKindName(PouKind k);                    // PROGRAM/FUNCTION_BLOCK/FUNCTION
+bool PouKindFromName(const std::string& s, PouKind& out);  // 大小写不敏感
+
+// IEC 61131-3 五种编程语言（LD 为正式 POU 语言，可创建多个梯形图 PROGRAM）
+enum class PouLanguage { Ld, St, Il, Fbd, Sfc };
+const char* PouLangName(PouLanguage l);                // "ld"/"st"/"il"/"fbd"/"sfc"
+bool PouLangFromName(const std::string& s, PouLanguage& out);
+
+// 变量声明。cls: VAR / INPUT / OUTPUT / IN_OUT / TEMP / EXTERNAL / GLOBAL
+// （ST 声明表亦用 VAR_INPUT 等完整关键字）。数值统一以 int64 存储（与 IR
+// 解释器一致），type 保留 IEC 声明类型名用于 UI/校验：
+// BOOL BYTE WORD DWORD SINT USINT INT UINT DINT UDINT TIME
+// initText：初值原文本（ST 声明表用，可表达 FALSE / 'abc' / Mode#OFF 等
+// 非数值初值）；为空时以 init 数值为准。
+//
+// 下面六个字段对齐 CODESYS 声明表的列，全部有文本形态（见 StDecl.hpp 的
+// 规范形式）：address 是 IEC 的 AT %MW100 直接地址；retain/constant 是段
+// 限定符；access 是网络公开性（""/默认、"public"、"private"）；comment 是
+// 行尾 (* *) 注释；attrs 是"特性"列（如 %I*.8 之类的地址特性串）。
+struct VarDecl {
+    std::string name;
+    std::string type = "INT";
+    std::string cls = "VAR";
+    long long init = 0;
+    std::string initText;
+    std::string address;                 // "AT %MW8000" 里的 "%MW8000"
+    bool        retain = false;
+    bool        constant = false;
+    std::string access;                  // ""=默认 / "public" / "private"
+    std::string comment;
+    std::string attrs;                   // 特性列，逗号分隔
+};
+
+// 一个 POU：kind × language 的组合；正文按语言存放：
+//   ST/IL -> text；FBD -> fbd（ieccore::FbdModel 序列化）；SFC -> sfc（SfcModel）；
+//   LD -> ladder（ladder 库 Circuit JSON）+ ir（CompileLadderToIR 编译产物，
+//   保存期重编；运行时按 POU 取 ir.ops 组执行段）。
+struct PouDoc {
+    std::string name;
+    PouKind kind = PouKind::Program;
+    PouLanguage language = PouLanguage::St;
+    std::vector<VarDecl> vars;   // IL/FBD/SFC POU 的声明表（ST 在源码内声明）
+    std::string text;            // ST/IL 源码
+    nlohmann::json fbd = nlohmann::json::object();
+    nlohmann::json sfc = nlohmann::json::object();
+    nlohmann::json ladder = nlohmann::json::object();  // LD POU：梯形图源 JSON
+    IrProgram ir;                // LD POU：编译产物（保存期重编）
+};
+
+// 循环任务：按 intervalUs 周期（0=跟随 ethercat.cycleUs）依序执行 pous 中的
+// PROGRAM；priority 仅用于排序展示，v1 执行顺序 = 任务列表顺序 + 任务内声明顺序。
+struct TaskConfig {
+    std::string name = "MainTask";
+    int intervalUs = 0;
+    int priority = 0;
+    std::vector<std::string> pous;
+};
+
+// 工程引用的库（.ldlib，见 LibraryDoc.hpp）。导入采用 CODESYS 的"导入"语义：
+// 库内容拷贝进工程（pous/stTypes），ref 只为库管理器展示与"删除库/更新库"提供
+// 来源台账 —— 编译与运行期链路零改动。
+struct LibraryRef {
+    std::string name;                   // 库名（工程内唯一键）
+    std::string version;
+    std::string vendor;
+    std::string file;                   // 来源 .ldlib 路径
+    std::vector<std::string> pous;      // 从该库导入的 POU 名
+    std::vector<std::string> types;     // 从该库导入的 TYPE 名
+};
+
+struct AxisHomeParam { int method = 1; unsigned speedSwitch = 1000, speedZero = 100, acc = 1000; };
+struct AxisConfig { std::string name = "AX0"; int slave = 1; int mode = 1; AxisHomeParam home; };
+struct IoBitConfig { std::string name; int slave = 0; int idx = 0; bool input = true; };  // dir: in/out
+
+// ---- 过程映像 ↔ I/O 板的可配置绑定 ----
+// 一条映射 = "映像里连续的 count 个字节 ←→ 某从站 IO 流里从 slaveByte 起的同样长度"。
+// 条目类型与运行期同一份（common/IoBoard.hpp），不在这里重复定义。
+struct IoConfig {
+    std::string mode = "virtual";
+    int inputBytes = 16;
+    int outputBytes = 16;
+    std::vector<IoMapEntry> map;
+
+    // 映像字节上限：0 表示"该方向不接板"，上限 4096 字节（32768 个数字量点，
+    // 已远超本机 EtherCAT 组态的常见规模；再大就是分布式 IO 的寻址问题了）
+    static constexpr int kBytesMax = 4096;
+
+    // 三种模式的唯一口径：工程文件（LoadIo）、命令行 --io、运行时装载期都问这里，
+    // 免得加一个模式要改三处、漏一处就出现"工程能存但运行时装不上"。
+    static bool IsMode(const std::string& m) { return m == "virtual" || m == "ethercat" || m == "off"; }
+    static const char* ModesText() { return "virtual / ethercat / off"; }
+
+    bool Linear() const { return map.empty(); }
+    // 查一个映像字节属于哪个从站的哪个字节；返回 false = 该字节未绑定。
+    // 空表按直线 1:1；写了表就以表为准。
+    bool Resolve(bool input, int imageByte, int* slave, int* slaveByte) const;
+};
+
+// ---- 记忆区划分（对齐 CODESYS 的"编译 → 记忆区"视图）----
+// runtime 的存储按区切开，每区有**容量上限**（字节）与**已用字节**：程序块(代码)、
+// 数据(非保持变量)、掉电保持(RETAIN)、%M(中间标记)、%I(输入映像)、%Q(输出映像)。
+// 容量是"划给这一区多少"，已用是"程序实际占了多少"，剩下的即可用 —— 与图示里
+// 每个区的「总容量 / 已用 / 可用 / 使用率」四个数一一对应。
+//
+// 为什么要有上限：原先 %I/%Q/%M 映像是 vector 按需增长的（越界自动扩容），
+// 没有边界就没有"地址越界"这个错误，程序写 %MW999999 也只会静默吃到内存。
+// 定容之后越界访问是可报告的装载期/运行期故障，而不是无声的资源黑洞。
+// 每区容量 >= 声明实际用量才允许装载，否则 LoadAndCompile 报越界（错误码 6）。
+struct MemoryConfig {
+    long long programBytes = 262144;  // 程序块：编译产物（每段 IR 指令折算）
+    long long dataBytes     = 65536;   // 数据：非 RETAIN 的普通变量槽
+    long long retainBytes   = 8192;    // 掉电保持：VAR RETAIN 变量槽
+    long long memBytes      = 4096;    // %M 区：直接寻址中间位/字
+    long long inputBytes    = 1024;    // %I 区：输入过程映像
+    long long outputBytes   = 1024;    // %Q 区：输出过程映像
+
+    // 各区容量上限（防手滑把某区设成 GB 级，那是分布式寻址而非本机 PLC 的问题）
+    static constexpr long long kBytesMax = 64LL * 1024 * 1024;
+
+    // 区标识（与 CODESYS 页签一致：程序/数据/掉电保持/%M/%I/%Q）
+    enum Area : int { Program = 0, Data = 1, Retain = 2, Mem = 3, Input = 4, Output = 5, kAreaCount = 6 };
+    static const char* AreaName(Area a);
+    static const char* AreaUnit() { return "B"; }
+
+    long long Bytes(Area a) const;
+    // 取某区容量（越界/非法 a 返回 0；调用方按 a<kAreaCount 自负）
+    long long& Mutable(Area a);
+};
+
+// 一条"已分配"的记录，供图示右下的表逐行列出：
+// 地址 | POU | 变量 | 类型 | 地址范围 | 状态
+// 与 CODESYS 表同构，但**取自装载期实际登记的符号**，不是让用户手填的清单。
+struct MemAllocation {
+    std::string address;    // 规范地址原文（%MW0 / %MX1.3）
+    std::string pou;        // 归属 POU 名（全局变量为空）
+    std::string var;        // 变量名
+    std::string type;       // IEC 类型名
+    long long firstByte = 0;
+    long long lastByte = 0;
+    std::string status;     // 已用 / 空闲 / 越界
+};
+
+// 一个区的用量汇总（图示左侧每张卡片）
+struct MemAreaUsage {
+    int area = 0;                 // MemoryConfig::Area
+    long long totalBytes = 0;     // 总容量
+    long long usedBytes = 0;      // 已用
+    long long freeBytes = 0;      // 可用
+    int percent = 0;              // 使用率（0..100，整数；总量 0 时为 0）
+};
+
+// 记忆区总览：分区卡片 + 逐条分配清单（runtime 汇总，编辑器只读展示）
+struct MemUsageReport {
+    std::vector<MemAreaUsage> areas;          // 固定 6 项，顺序 = MemoryConfig::Area
+    std::vector<MemAllocation> allocations;   // 全部分配记录（按区 + 地址排序）
+    bool overflow = false;                    // 有越界项（装载期已拒绝，此处为运行期新增）
+    nlohmann::json ToJson() const;
+};
+
+// ESI（EtherCAT Slave Information）导入来源记录：配置对话框从用户 ESI 文件
+// 导入 PDO 条目生成 IO 位映射后，随工程保存设备来源（运行时 v1 不消费，
+// 仅组态追溯/展示用）。
+struct EsiDeviceRef {
+    int slave = 1;         // 分配的从站位置
+    std::string name;      // ESI 设备名（如 "EL1008 8Ch. Dig. Input"）
+    std::string type;      // ESI <Type> 文本（如 "EL1008"）
+    std::string file;      // 来源 ESI 文件路径
+};
+
+struct EtherCatConfig {
+    int cycleUs = 1000;
+    std::vector<AxisConfig> axes;
+    std::vector<IoBitConfig> ioBits;
+    std::vector<EsiDeviceRef> esiDevices;
+};
+
+// ---- 网络组态（CODESYS  Device 下的"网络组态"）：把所有通信连接都摆到明面上 ----
+// 一个端口可以同时开多种协议（CODESYS 就是端口下的复选框，例如网口同时跑
+// Modbus TCP 主站与从站）。protocols 存协议名（名单见下面的 Is*Protocol）。
+// 端口本身（几个串口/几个网口）随控制器型号固定：本工程固定 2 串口 + 2 网口。
+// 默认端口矩阵：COM0(RS232) + COM1(RS485) + 网口A/网口B（控制器型号固定）
+struct EthernetPortConfig;
+inline std::vector<struct SerialPortConfig> DefaultSerialPorts();
+inline std::vector<struct EthernetPortConfig> DefaultEthernetPorts();
+struct SerialPortConfig {
+    std::string id = "COM0";              // COM0 / COM1
+    std::string type = "RS232";           // RS232 / RS485
+    std::vector<std::string> protocols;   // modbus_master / modbus_slave / free
+    int baud = 115200;
+    int parity = 0;                       // 0=偶 1=奇 2=无（与 Modbus RTU 惯例一致）
+    int dataBits = 8;
+    int stopBits = 1;
+    int unitId = 1;                       // Modbus RTU 从站地址 / 主站对端地址
+    int responseTimeoutMs = 500;
+    int interFrameDelayMs = 10;
+
+    bool Has(const std::string& p) const;
+};
+
+inline std::vector<SerialPortConfig> DefaultSerialPorts()
+{
+    SerialPortConfig com0;                       // COM0 (RS232)
+    SerialPortConfig com1;                       // COM1 (RS485)
+    com1.id = "COM1";
+    com1.type = "RS485";
+    return {com0, com1};
+}
+
+struct EthernetPortConfig {
+    std::string id = "ETH_A";             // ETH_A（网口A）/ ETH_B（网口B）
+    bool dhcp = false;
+    std::string ip = "192.168.1.100";
+    std::string mask = "255.255.255.0";
+    std::string gateway;
+    std::vector<std::string> protocols;   // modbus_tcp_master / modbus_tcp_slave /
+                                          // melsec_master / enip_scanner / enip_adapter
+    std::string peerIp;                   // 主站对端 IP（从站监听则空）
+    int tcpPort = 502;                    // 主站对端端口 / 从站监听端口
+    int unitId = 1;                       // Modbus 单元号
+    int timeoutMs = 4000;
+
+    bool Has(const std::string& p) const;
+};
+
+inline std::vector<EthernetPortConfig> DefaultEthernetPorts()
+{
+    EthernetPortConfig a;                         // 网口 A
+    EthernetPortConfig b;                         // 网口 B（另一网段，避免与 A 撞）
+    b.id = "ETH_B";
+    b.ip = "192.168.2.100";
+    return {a, b};
+}
+
+// ---- 一条数据链接：某端口上的一个协议实例，以及它把过程数据落在映像的哪一段 ----
+// 端口上的协议勾选与这里是两件事：勾选说"这条链路开着"（监听/服务/管理行为），
+// 设备说"数据怎么走"（主站问谁、问多少、落进 %I/%Q 哪一段）。运行期口径是并集：
+// 两边任一出现即视为激活，免得"勾了协议没设备"或"配了设备没勾协议"都变成
+// 静默不干活。没写任何设备 = 不产生过程数据交换（老工程行为完全不变）。
+struct NetworkDevice {
+    std::string port = "ETH_A";      // 所属端口：COM0 / COM1 / ETH_A / ETH_B
+    std::string protocol;            // 协议名（串口：modbus_master/modbus_slave/free；
+                                     // 网口：modbus_tcp_master/modbus_tcp_slave/
+                                     //      melsec_master/enip_scanner/enip_adapter）
+    std::string name;                // 设备名（日志/诊断用），可空
+    int unit = 0;                    // Modbus 单元号 / Melsec 站号 / CIP 连接号
+                                     //（0 = 继承端口 unitId）
+    std::string host;                // 主站对端地址；空 = 继承端口 peerIp（串口忽略）
+    int tcpPort = 0;                 // 对端/监听端口；0 = 继承端口 tcpPort
+    // 过程数据绑定：映像里的字节段。count=0 = 该方向不绑定（只做服务/诊断）
+    int inByte = 0;                  // %I 起始字节
+    int inCount = 0;                 // %I 字节数（0 = 不采集输入）
+    int outByte = 0;                 // %Q 起始字节
+    int outCount = 0;                // %Q 字节数（0 = 不驱动输出）
+    int pollMs = 10;                 // 主站轮询周期（0 = 每次扫描都问）
+    int addr = 0;                    // Modbus 寄存器起始地址 / Melsec D 区首地址
+    int aux = 0;                     // 协议专属：Melsec 网络号 / CIP 汇编实例号 /
+                                     //              串口 free 的帧间超时 ms
+    bool enabled = true;             // 临时停用某条链路而不删除组态
+};
+
+// NetworkConfig::ResolveDevice 的产出：端口参数与设备参数合并后的最终口径
+//（设备写了就用设备的，没写继承端口），驱动层只认这个形状，不再回头翻端口表。
+struct ResolvedDevice {
+    std::string portId;              // COM0 / COM1 / ETH_A / ETH_B
+    std::string protocol;            // 协议名
+    std::string name;                // 设备名（可空）
+    bool serial = false;             // 介质：串口 / 网口
+    std::string host;                // 对端 IP（串口为空串）
+    int tcpPort = 0;                 // 对端/监听端口
+    int unit = 1;                    // 单元号/站号/连接号
+    int baud = 115200;               // 串口参数
+    int parity = 0;                  // 0=偶 1=奇 2=无
+    int dataBits = 8;
+    int stopBits = 1;
+    std::string type = "RS232";      // RS232 / RS485（影响半双工收发方向控制）
+    int responseTimeoutMs = 500;     // 串口响应超时
+    int interFrameDelayMs = 10;      // 串口帧间隔
+    int timeoutMs = 4000;            // 网口主站对端超时（串口用 responseTimeoutMs）
+    int inByte = 0, inCount = 0;     // 过程数据绑定（见 NetworkDevice）
+    int outByte = 0, outCount = 0;
+    int pollMs = 10;
+    int addr = 0;                    // 协议专属语义见 NetworkDevice
+    int aux = 0;
+};
+
+// 内置服务（不挂在端口上，但同属"通信连接"）：端口 0 = 关闭。
+struct NetworkConfig {
+    std::vector<SerialPortConfig> serial = DefaultSerialPorts();      // COM0(RS232) / COM1(RS485)
+    std::vector<EthernetPortConfig> ethernet = DefaultEthernetPorts(); // ETH_A / ETH_B
+    int modbusServerPort = 502;                   // Modbus TCP 从站（0=关）
+    int opcUaServerPort = 4840;                   // OPC UA 服务器（0=关）
+    int deviceServerPort = 12111;                 // LA1 设备服务（0=关）
+    std::vector<NetworkDevice> devices;           // 数据链接（默认空）
+
+    // 唯一名单（同 IoConfig::IsMode 的既有先例）：工程文件、命令行、装载期都问这里
+    static bool IsSerialProtocol(const std::string& p);
+    static bool IsEthernetProtocol(const std::string& p);
+    static const char* SerialProtocolText();
+    static const char* EthernetProtocolText();
+
+    // 按端口 id 查端口配置（找不到返回 nullptr：设备写错了端口名）
+    const SerialPortConfig* FindSerial(const std::string& portId) const;
+    const EthernetPortConfig* FindEther(const std::string& portId) const;
+
+    // 合并端口参数与设备参数（设备覆盖优先）。返回 false = 组态错：
+    // 端口不存在 / 协议名不在名单 / 映像段非法（负值或超上限），err 指明哪一条。
+    bool ResolveDevice(const NetworkDevice& dev, ResolvedDevice& out,
+                       std::string* err = nullptr) const;
+};
+
+struct ProjectDoc {
+    int format = 3;
+    nlohmann::json ladder = nlohmann::json::object();  // 旧版顶层梯形图（读取迁移源；
+                                      //   保存时镜像首个 LD POU 以兼容旧工具）
+    IrProgram ir;                     // 旧版顶层 LD 编译产物（同上，兼容保留）
+    std::vector<VarDecl> globals;     // 全局变量表（VAR_GLOBAL）
+    std::vector<PouDoc> pous;         // 全部 POU（含任意多个 LD PROGRAM）
+    std::vector<TaskConfig> tasks;    // 任务配置（空 = 单任务按声明序执行全部 PROGRAM）
+    std::string stTypes;              // 数据类型声明源（TYPE...END_TYPE 文本；
+                                      //   经 StEngine::ParseTypes 解析为 StTypeTable）
+    std::string configText;           // 配置源（CONFIGURATION...END_CONFIGURATION 文本；
+                                      //   经 StEngine::ParseConfiguration 解析）。非空时
+                                      //   它是任务与程序实例的唯一事实源，覆盖上面的
+                                      //   tasks 段（装载期会点名这次覆盖，不静默改语义）
+    EtherCatConfig ethercat;
+    IoConfig io;                    // 过程映像 ↔ I/O 板的绑定
+    NetworkConfig network;          // 网络组态：串口/网口协议与内置服务端口
+    MemoryConfig memory;            // 记忆区划分：各区容量上限（装载期据此校验地址越界）
+    std::vector<LibraryRef> libraries;  // 引用的库（库管理器台账；内容已拷入 pous/stTypes）
+
+    // 序列化/反序列化（LoadFromString 接受 format 2/3；SaveToString 恒写 3）
+    std::string SaveToString(std::string* err = nullptr) const;
+    static bool LoadFromString(const std::string& text, ProjectDoc& out, std::string& err);
+    static bool LoadFromFile(const std::string& path, ProjectDoc& out, std::string& err);
+    bool SaveToFile(const std::string& path, std::string& err) const;
+
+    // JSON 层（SaveToString/LoadFromString 的公共部分）。库管理器要复用同一套
+    // POU/变量/TYPE 序列化写 .ldlib（见 LibraryDoc.hpp），不必复制一份。
+    nlohmann::json ToJson() const;
+    static bool FromJson(const nlohmann::json& j, ProjectDoc& out, std::string& err);
+
+    // 任务展开后的 PROGRAM 执行顺序：tasks 按列表展开（缺失的 POU 跳过、
+    // 未排入任何任务的 PROGRAM 追加在后）；无任务时=声明顺序。
+    std::vector<std::string> ProgramOrder() const;
+
+    // 查找 POU（不存在返回 nullptr）
+    const PouDoc* FindPou(const std::string& name) const;
+    PouDoc* FindPou(const std::string& name);
+};
+
+// 轴状态变量名派生（编辑器登记/运行时注入共用）
+// AX0 -> AX0_ACT_POS, AX0_ACT_SPD, AX0_BUSY, AX0_DONE, AX0_ERR, AX0_HOMED
+std::vector<std::string> AxisStatusVars(const std::string& axisName);
+
+// 全部"外部可见"变量的名字与声明类型：全局变量 + 各 POU 的声明表 + IO 位 + 轴状态
+// + 各 LD POU 的符号表（顺序稳定、重名先到先得）。
+// 编译 IL 时的外部变量表必须从这里取：编辑器（语法检查/启动调试）与运行时（装载）
+// 各拼一份已经漂移过一次 —— 同一个名字在两边拿到不同类型，按位/逻辑分流与
+// "未声明变量"结论就会不一致，表现是"编辑器说通过、装载期说编不过"。
+std::vector<std::pair<std::string, std::string>> VisibleVarDecls(const ProjectDoc& doc);
+
+} // namespace ladderapp

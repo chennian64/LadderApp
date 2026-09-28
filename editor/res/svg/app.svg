@@ -1,0 +1,9 @@
+<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+  <g fill="none" stroke="#ECECEC" stroke-width="1.6" stroke-linecap="round">
+    <path d="M6 3 V21"/>
+    <path d="M18 3 V21"/>
+    <path d="M6 8 H18"/>
+    <path d="M6 12 H18"/>
+    <path d="M6 16 H18"/>
+  </g>
+</svg>

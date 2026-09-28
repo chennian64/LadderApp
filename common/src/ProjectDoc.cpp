@@ -1,0 +1,1130 @@
+#include "ladderapp/common/ProjectDoc.hpp"
+#include <algorithm>
+#include <fstream>
+#include <set>
+#include <sstream>
+
+namespace ladderapp {
+
+namespace {
+
+// 带字段路径的字段读取助手：缺失用默认值，类型错误写 err 返回 false。
+bool ReadInt(const nlohmann::json& obj, const char* key, int def, int& out,
+             const std::string& path, std::string& err) {
+    if (!obj.contains(key)) { out = def; return true; }
+    const nlohmann::json& v = obj.at(key);
+    if (!v.is_number()) { err = path + "." + key + ": not a number"; return false; }
+    out = v.get<int>();
+    return true;
+}
+
+bool ReadUint(const nlohmann::json& obj, const char* key, unsigned def, unsigned& out,
+              const std::string& path, std::string& err) {
+    if (!obj.contains(key)) { out = def; return true; }
+    const nlohmann::json& v = obj.at(key);
+    if (!v.is_number()) { err = path + "." + key + ": not a number"; return false; }
+    out = v.get<unsigned>();
+    return true;
+}
+
+// 宽整数读取（记忆区容量用 long long；读成 int 会在 >2GB 时静默溢出成负数）
+bool ReadInt64(const nlohmann::json& obj, const char* key, long long def, long long& out,
+               const std::string& path, std::string& err) {
+    if (!obj.contains(key)) { out = def; return true; }
+    const nlohmann::json& v = obj.at(key);
+    if (!v.is_number()) { err = path + "." + key + ": not a number"; return false; }
+    out = v.get<long long>();
+    return true;
+}
+
+// 可选字段：缺失或类型不对就保持目标原值（即默认值），老工程照读
+void ReadOptStr(const nlohmann::json& e, const char* key, std::string& out) {
+    if (e.contains(key) && e.at(key).is_string()) out = e.at(key).get<std::string>();
+}
+void ReadOptBool(const nlohmann::json& e, const char* key, bool& out) {
+    if (e.contains(key) && e.at(key).is_boolean()) out = e.at(key).get<bool>();
+}
+
+bool ReadString(const nlohmann::json& obj, const char* key, const std::string& def,
+                std::string& out, const std::string& path, std::string& err) {
+    if (!obj.contains(key)) { out = def; return true; }
+    const nlohmann::json& v = obj.at(key);
+    if (!v.is_string()) { err = path + "." + key + ": not a string"; return false; }
+    out = v.get<std::string>();
+    return true;
+}
+
+nlohmann::json IoToJson(const IoConfig& io) {
+    nlohmann::json j;
+    j["mode"] = io.mode;
+    j["inputBytes"] = io.inputBytes;
+    j["outputBytes"] = io.outputBytes;
+    nlohmann::json map = nlohmann::json::array();
+    for (const auto& e : io.map) {
+        map.push_back({
+            {"dir", e.input ? "in" : "out"},
+            {"slave", e.slave},
+            {"slaveByte", e.slaveByte},
+            {"imageByte", e.imageByte},
+            {"count", e.count},
+        });
+    }
+    j["map"] = std::move(map);
+    return j;
+}
+
+bool LoadIo(const nlohmann::json& v, IoConfig& out, std::string& err) {
+    if (!v.is_object()) { err = "ldproj.io: not an object"; return false; }
+    if (!ReadString(v, "mode", "virtual", out.mode, "ldproj.io", err)) return false;
+    if (!IoConfig::IsMode(out.mode)) {
+        err = "ldproj.io.mode: unknown value '" + out.mode +
+              "'（可用 " + std::string(IoConfig::ModesText()) + "）";
+        return false;
+    }
+    if (!ReadInt(v, "inputBytes", 16, out.inputBytes, "ldproj.io", err)) return false;
+    if (!ReadInt(v, "outputBytes", 16, out.outputBytes, "ldproj.io", err)) return false;
+    if (out.inputBytes < 0 || out.inputBytes > IoConfig::kBytesMax ||
+        out.outputBytes < 0 || out.outputBytes > IoConfig::kBytesMax) {
+        err = "ldproj.io: inputBytes/outputBytes 必须在 0.." +
+              std::to_string(IoConfig::kBytesMax) + " 之间";
+        return false;
+    }
+    if (v.contains("map")) {
+        if (!v.at("map").is_array()) { err = "ldproj.io.map: must be array"; return false; }
+        const nlohmann::json& map = v.at("map");
+        for (size_t i = 0; i < map.size(); ++i) {
+            const nlohmann::json& e = map[i];
+            const std::string p = "ldproj.io.map[" + std::to_string(i) + "]";
+            if (!e.is_object()) { err = p + ": not an object"; return false; }
+            IoMapEntry m;
+            std::string dir;
+            if (!ReadString(e, "dir", "in", dir, p, err)) return false;
+            if (dir != "in" && dir != "out") {
+                err = p + ".dir: 只能是 in 或 out（收到 '" + dir + "'）";
+                return false;
+            }
+            m.input = dir == "in";
+            if (!ReadInt(e, "slave", 0, m.slave, p, err)) return false;
+            if (!ReadInt(e, "slaveByte", 0, m.slaveByte, p, err)) return false;
+            if (!ReadInt(e, "imageByte", 0, m.imageByte, p, err)) return false;
+            if (!ReadInt(e, "count", 1, m.count, p, err)) return false;
+            if (m.slave < 0 || m.slaveByte < 0 || m.imageByte < 0 || m.count <= 0) {
+                err = p + ": slave/slaveByte/imageByte 不能为负，count 必须 > 0";
+                return false;
+            }
+            const int cap = m.input ? out.inputBytes : out.outputBytes;
+            if (m.imageByte + m.count > cap) {
+                err = p + ": 映像字节 " + std::to_string(m.imageByte) + "+" +
+                      std::to_string(m.count) + " 超出 "
+                      + (m.input ? "inputBytes" : "outputBytes") + " = " +
+                      std::to_string(cap);
+                return false;
+            }
+            for (const auto& prev : out.map) {   // 同方向字节区间不得重叠
+                if (prev.input != m.input) continue;
+                const int a0 = prev.imageByte, a1 = prev.imageByte + prev.count;
+                const int b0 = m.imageByte, b1 = m.imageByte + m.count;
+                if (a0 < b1 && b0 < a1) {
+                    err = p + ": 映像字节 " + std::to_string(b0) + ".." +
+                          std::to_string(b1 - 1) + " 已被前面一条映射占用（" +
+                          std::to_string(a0) + ".." + std::to_string(a1 - 1) + "）";
+                    return false;
+                }
+            }
+            out.map.push_back(m);
+        }
+    }
+    return true;
+}
+
+// 记忆区的 JSON 助手（与上面同文件其余序列化助手同一口径）：MemoryToJson /
+// LoadMemory 只在本文件使用，给内部链接（沿用第 8 行开着的匿名命名空间）。
+nlohmann::json MemoryToJson(const MemoryConfig& m) {
+    nlohmann::json j;
+    j["programBytes"] = m.programBytes;
+    j["dataBytes"]    = m.dataBytes;
+    j["retainBytes"]  = m.retainBytes;
+    j["memBytes"]     = m.memBytes;
+    j["inputBytes"]   = m.inputBytes;
+    j["outputBytes"]  = m.outputBytes;
+    return j;
+}
+
+bool LoadMemory(const nlohmann::json& v, MemoryConfig& out, std::string& err) {
+    if (!v.is_object()) { err = "ldproj.memory: not an object"; return false; }
+    if (!ReadInt64(v, "programBytes", out.programBytes, out.programBytes, "ldproj.memory", err))
+        return false;
+    if (!ReadInt64(v, "dataBytes", out.dataBytes, out.dataBytes, "ldproj.memory", err))
+        return false;
+    if (!ReadInt64(v, "retainBytes", out.retainBytes, out.retainBytes, "ldproj.memory", err))
+        return false;
+    if (!ReadInt64(v, "memBytes", out.memBytes, out.memBytes, "ldproj.memory", err))
+        return false;
+    if (!ReadInt64(v, "inputBytes", out.inputBytes, out.inputBytes, "ldproj.memory", err))
+        return false;
+    if (!ReadInt64(v, "outputBytes", out.outputBytes, out.outputBytes, "ldproj.memory", err))
+        return false;
+    for (int a = 0; a < MemoryConfig::kAreaCount; ++a) {
+        const long long b = out.Bytes(static_cast<MemoryConfig::Area>(a));
+        if (b < 0 || b > MemoryConfig::kBytesMax) {
+            err = std::string("ldproj.memory.") + MemoryConfig::AreaName(
+                      static_cast<MemoryConfig::Area>(a)) + ": 容量必须在 0.." +
+                  std::to_string(MemoryConfig::kBytesMax) + " 之间（收到 " +
+                  std::to_string(b) + "）";
+            return false;
+        }
+    }
+    return true;
+}
+
+nlohmann::json EtherCatToJson(const EtherCatConfig& ec) {
+    nlohmann::json j;
+    j["cycleUs"] = ec.cycleUs;
+    nlohmann::json axes = nlohmann::json::array();
+    for (const auto& a : ec.axes) {
+        axes.push_back({
+            {"name", a.name},
+            {"slave", a.slave},
+            {"mode", a.mode},
+            {"home", {
+                {"method", a.home.method},
+                {"speedSwitch", a.home.speedSwitch},
+                {"speedZero", a.home.speedZero},
+                {"acc", a.home.acc}}},
+        });
+    }
+    j["axes"] = std::move(axes);
+    nlohmann::json bits = nlohmann::json::array();
+    for (const auto& b : ec.ioBits) {
+        bits.push_back({
+            {"name", b.name},
+            {"slave", b.slave},
+            {"idx", b.idx},
+            {"dir", b.input ? "in" : "out"},
+        });
+    }
+    j["ioBits"] = std::move(bits);
+    if (!ec.esiDevices.empty()) {
+        nlohmann::json esi = nlohmann::json::array();
+        for (const auto& d : ec.esiDevices) {
+            esi.push_back({
+                {"slave", d.slave},
+                {"name", d.name},
+                {"type", d.type},
+                {"file", d.file},
+            });
+        }
+        j["esiDevices"] = std::move(esi);
+    }
+    return j;
+}
+
+bool LoadEtherCat(const nlohmann::json& ec, EtherCatConfig& out, std::string& err) {
+    if (!ec.is_object()) { err = "ldproj.ethercat: must be object"; return false; }
+    if (!ReadInt(ec, "cycleUs", 1000, out.cycleUs, "ldproj.ethercat", err)) return false;
+    if (ec.contains("axes")) {
+        const nlohmann::json& axes = ec.at("axes");
+        if (!axes.is_array()) { err = "ldproj.ethercat.axes: must be array"; return false; }
+        for (size_t i = 0; i < axes.size(); ++i) {
+            const nlohmann::json& a = axes[i];
+            const std::string p = "ldproj.ethercat.axes[" + std::to_string(i) + "]";
+            if (!a.is_object()) { err = p + ": must be object"; return false; }
+            AxisConfig axis;
+            if (!ReadString(a, "name", "AX0", axis.name, p, err)) return false;
+            if (!ReadInt(a, "slave", 1, axis.slave, p, err)) return false;
+            if (!ReadInt(a, "mode", 1, axis.mode, p, err)) return false;
+            if (a.contains("home")) {
+                const nlohmann::json& h = a.at("home");
+                if (!h.is_object()) { err = p + ".home: must be object"; return false; }
+                if (!ReadInt(h, "method", 1, axis.home.method, p + ".home", err)) return false;
+                if (!ReadUint(h, "speedSwitch", 1000, axis.home.speedSwitch, p + ".home", err)) return false;
+                if (!ReadUint(h, "speedZero", 100, axis.home.speedZero, p + ".home", err)) return false;
+                if (!ReadUint(h, "acc", 1000, axis.home.acc, p + ".home", err)) return false;
+            }
+            out.axes.push_back(std::move(axis));
+        }
+    }
+    if (ec.contains("ioBits")) {
+        const nlohmann::json& bits = ec.at("ioBits");
+        if (!bits.is_array()) { err = "ldproj.ethercat.ioBits: must be array"; return false; }
+        for (size_t i = 0; i < bits.size(); ++i) {
+            const nlohmann::json& b = bits[i];
+            const std::string p = "ldproj.ethercat.ioBits[" + std::to_string(i) + "]";
+            if (!b.is_object()) { err = p + ": must be object"; return false; }
+            IoBitConfig bit;
+            if (!ReadString(b, "name", "", bit.name, p, err)) return false;
+            if (!ReadInt(b, "slave", 0, bit.slave, p, err)) return false;
+            if (!ReadInt(b, "idx", 0, bit.idx, p, err)) return false;
+            if (b.contains("dir")) {
+                const nlohmann::json& d = b.at("dir");
+                if (!d.is_string() || (d.get<std::string>() != "in" && d.get<std::string>() != "out")) {
+                    err = p + ".dir: must be \"in\" or \"out\"";
+                    return false;
+                }
+                bit.input = (d.get<std::string>() == "in");
+            }
+            out.ioBits.push_back(std::move(bit));
+        }
+    }
+    if (ec.contains("esiDevices")) {
+        const nlohmann::json& esi = ec.at("esiDevices");
+        if (!esi.is_array()) {
+            err = "ldproj.ethercat.esiDevices: must be array";
+            return false;
+        }
+        for (size_t i = 0; i < esi.size(); ++i) {
+            const nlohmann::json& d = esi[i];
+            const std::string p = "ldproj.ethercat.esiDevices[" + std::to_string(i) + "]";
+            if (!d.is_object()) { err = p + ": must be object"; return false; }
+            EsiDeviceRef ref;
+            if (!ReadInt(d, "slave", 1, ref.slave, p, err)) return false;
+            if (!ReadString(d, "name", "", ref.name, p, err)) return false;
+            if (!ReadString(d, "type", "", ref.type, p, err)) return false;
+            if (!ReadString(d, "file", "", ref.file, p, err)) return false;
+            out.esiDevices.push_back(std::move(ref));
+        }
+    }
+    return true;
+}
+
+// ---- 网络组态：串口 / 以太网端口与内置服务端口 ----
+nlohmann::json SerialPortToJson(const SerialPortConfig& p) {
+    nlohmann::json j = {{"id", p.id}, {"type", p.type}};
+    if (!p.protocols.empty()) j["protocols"] = p.protocols;
+    j["baud"] = p.baud;
+    j["parity"] = p.parity;
+    j["dataBits"] = p.dataBits;
+    j["stopBits"] = p.stopBits;
+    j["unitId"] = p.unitId;
+    j["responseTimeoutMs"] = p.responseTimeoutMs;
+    j["interFrameDelayMs"] = p.interFrameDelayMs;
+    return j;
+}
+
+nlohmann::json EtherPortToJson(const EthernetPortConfig& p) {
+    nlohmann::json j = {{"id", p.id}, {"dhcp", p.dhcp}, {"ip", p.ip}};
+    if (!p.mask.empty()) j["mask"] = p.mask;
+    if (!p.gateway.empty()) j["gateway"] = p.gateway;
+    if (!p.peerIp.empty()) j["peerIp"] = p.peerIp;
+    if (!p.protocols.empty()) j["protocols"] = p.protocols;
+    j["tcpPort"] = p.tcpPort;
+    j["unitId"] = p.unitId;
+    j["timeoutMs"] = p.timeoutMs;
+    return j;
+}
+
+// 读协议名数组：认不出的协议名一律丢弃（名单在 NetworkConfig::Is*Protocol）
+bool ReadProtocols(const nlohmann::json& e, const char* key,
+                   const std::vector<std::string>& defaults,
+                   std::vector<std::string>& out, const std::string& path,
+                   std::string& err) {
+    if (!e.contains(key)) { out = defaults; return true; }
+    const nlohmann::json& a = e.at(key);
+    if (!a.is_array()) { err = path + "." + key + ": must be array"; return false; }
+    for (const auto& v : a) {
+        if (!v.is_string()) { err = path + "." + key + ": must be strings"; return false; }
+        out.push_back(v.get<std::string>());
+    }
+    return true;
+}
+
+nlohmann::json NetworkToJson(const NetworkConfig& n) {
+    nlohmann::json j;
+    nlohmann::json serial = nlohmann::json::array();
+    for (const auto& p : n.serial) serial.push_back(SerialPortToJson(p));
+    j["serial"] = std::move(serial);
+    nlohmann::json eth = nlohmann::json::array();
+    for (const auto& p : n.ethernet) eth.push_back(EtherPortToJson(p));
+    j["ethernet"] = std::move(eth);
+    j["modbusServerPort"] = n.modbusServerPort;
+    j["opcUaServerPort"] = n.opcUaServerPort;
+    j["deviceServerPort"] = n.deviceServerPort;
+    if (!n.devices.empty()) {
+        nlohmann::json devs = nlohmann::json::array();
+        for (const auto& d : n.devices) {
+            nlohmann::json e = {{"port", d.port}, {"protocol", d.protocol},
+                                {"unit", d.unit}};
+            if (!d.name.empty()) e["name"] = d.name;
+            if (!d.host.empty()) e["host"] = d.host;
+            if (d.tcpPort != 0) e["tcpPort"] = d.tcpPort;
+            if (d.inByte != 0) e["inByte"] = d.inByte;
+            if (d.inCount != 0) e["inCount"] = d.inCount;
+            if (d.outByte != 0) e["outByte"] = d.outByte;
+            if (d.outCount != 0) e["outCount"] = d.outCount;
+            if (d.pollMs != 10) e["pollMs"] = d.pollMs;
+            if (d.addr != 0) e["addr"] = d.addr;
+            if (d.aux != 0) e["aux"] = d.aux;
+            if (!d.enabled) e["enabled"] = false;
+            devs.push_back(std::move(e));
+        }
+        j["devices"] = std::move(devs);
+    }
+    return j;
+}
+
+bool LoadNetwork(const nlohmann::json& nj, NetworkConfig& out, std::string& err) {
+    if (!nj.is_object()) { err = "ldproj.network: must be object"; return false; }
+    if (nj.contains("serial")) {
+        const nlohmann::json& a = nj.at("serial");
+        if (!a.is_array()) { err = "ldproj.network.serial: must be array"; return false; }
+        out.serial.clear();
+        for (size_t i = 0; i < a.size(); ++i) {
+            const std::string p = "ldproj.network.serial[" + std::to_string(i) + "]";
+            const nlohmann::json& e = a[i];
+            if (!e.is_object()) { err = p + ": must be object"; return false; }
+            SerialPortConfig s;
+            if (!ReadString(e, "id", "COM0", s.id, p, err)) return false;
+            if (!ReadString(e, "type", "RS232", s.type, p, err)) return false;
+            if (!ReadProtocols(e, "protocols", {}, s.protocols, p, err)) return false;
+            if (!ReadInt(e, "baud", 115200, s.baud, p, err)) return false;
+            if (!ReadInt(e, "parity", 0, s.parity, p, err)) return false;
+            if (!ReadInt(e, "dataBits", 8, s.dataBits, p, err)) return false;
+            if (!ReadInt(e, "stopBits", 1, s.stopBits, p, err)) return false;
+            if (!ReadInt(e, "unitId", 1, s.unitId, p, err)) return false;
+            if (!ReadInt(e, "responseTimeoutMs", 500, s.responseTimeoutMs, p, err)) return false;
+            if (!ReadInt(e, "interFrameDelayMs", 10, s.interFrameDelayMs, p, err)) return false;
+            out.serial.push_back(std::move(s));
+        }
+    }
+    if (nj.contains("ethernet")) {
+        const nlohmann::json& a = nj.at("ethernet");
+        if (!a.is_array()) { err = "ldproj.network.ethernet: must be array"; return false; }
+        out.ethernet.clear();
+        for (size_t i = 0; i < a.size(); ++i) {
+            const std::string p = "ldproj.network.ethernet[" + std::to_string(i) + "]";
+            const nlohmann::json& e = a[i];
+            if (!e.is_object()) { err = p + ": must be object"; return false; }
+            EthernetPortConfig s;
+            if (!ReadString(e, "id", "ETH_A", s.id, p, err)) return false;
+            ReadOptBool(e, "dhcp", s.dhcp);
+            if (!ReadString(e, "ip", "192.168.1.100", s.ip, p, err)) return false;
+            ReadOptStr(e, "mask", s.mask);
+            ReadOptStr(e, "gateway", s.gateway);
+            ReadOptStr(e, "peerIp", s.peerIp);
+            if (!ReadProtocols(e, "protocols", {}, s.protocols, p, err)) return false;
+            if (!ReadInt(e, "tcpPort", 502, s.tcpPort, p, err)) return false;
+            if (!ReadInt(e, "unitId", 1, s.unitId, p, err)) return false;
+            if (!ReadInt(e, "timeoutMs", 4000, s.timeoutMs, p, err)) return false;
+            out.ethernet.push_back(std::move(s));
+        }
+    }
+    // 服务端口缺省取常量值（缺 network 段/缺键的老工程行为完全不变）
+    if (!ReadInt(nj, "modbusServerPort", out.modbusServerPort, out.modbusServerPort,
+                 "ldproj.network", err))
+        return false;
+    if (!ReadInt(nj, "opcUaServerPort", out.opcUaServerPort, out.opcUaServerPort,
+                 "ldproj.network", err))
+        return false;
+    if (!ReadInt(nj, "deviceServerPort", out.deviceServerPort, out.deviceServerPort,
+                 "ldproj.network", err))
+        return false;
+    if (nj.contains("devices")) {
+        const nlohmann::json& a = nj.at("devices");
+        if (!a.is_array()) { err = "ldproj.network.devices: must be array"; return false; }
+        out.devices.clear();
+        for (size_t i = 0; i < a.size(); ++i) {
+            const std::string p = "ldproj.network.devices[" + std::to_string(i) + "]";
+            const nlohmann::json& e = a[i];
+            if (!e.is_object()) { err = p + ": must be object"; return false; }
+            NetworkDevice d;
+            if (!ReadString(e, "port", "ETH_A", d.port, p, err)) return false;
+            if (!ReadString(e, "protocol", {}, d.protocol, p, err)) return false;
+            if (!ReadString(e, "name", {}, d.name, p, err)) return false;
+            if (!ReadString(e, "host", {}, d.host, p, err)) return false;
+            if (!ReadInt(e, "unit", 0, d.unit, p, err)) return false;
+            if (!ReadInt(e, "tcpPort", 0, d.tcpPort, p, err)) return false;
+            if (!ReadInt(e, "inByte", 0, d.inByte, p, err)) return false;
+            if (!ReadInt(e, "inCount", 0, d.inCount, p, err)) return false;
+            if (!ReadInt(e, "outByte", 0, d.outByte, p, err)) return false;
+            if (!ReadInt(e, "outCount", 0, d.outCount, p, err)) return false;
+            if (!ReadInt(e, "pollMs", 10, d.pollMs, p, err)) return false;
+            if (!ReadInt(e, "addr", 0, d.addr, p, err)) return false;
+            if (!ReadInt(e, "aux", 0, d.aux, p, err)) return false;
+            ReadOptBool(e, "enabled", d.enabled);
+            // 组态自洽性：端口必须存在、协议名必须在名单里。装载期就报错，
+            // 好过驱动起来才发现连不上一个不存在的端口（省一次现场排查）。
+            const NetworkConfig& nc = out;   // out 此时已是完整端口表 + 缺省服务端口
+            ResolvedDevice rd;
+            if (!nc.ResolveDevice(d, rd, &err)) {
+                err = p + ": " + err;
+                return false;
+            }
+            out.devices.push_back(std::move(d));
+        }
+    }
+    return true;
+}
+
+nlohmann::json VarDeclToJson(const VarDecl& v) {
+    nlohmann::json j = {{"name", v.name}, {"type", v.type},
+                        {"class", v.cls}, {"init", v.init}};
+    if (!v.initText.empty()) j["initText"] = v.initText;
+    // CODESYS 声明表的扩展列：只在非默认时写，老工程与简单工程保持精简
+    if (!v.address.empty())  j["address"] = v.address;
+    if (v.retain)            j["retain"] = true;
+    if (v.constant)          j["constant"] = true;
+    if (!v.access.empty())   j["access"] = v.access;
+    if (!v.comment.empty())  j["comment"] = v.comment;
+    if (!v.attrs.empty())    j["attrs"] = v.attrs;
+    return j;
+}
+
+
+bool LoadVarDecls(const nlohmann::json& arr, std::vector<VarDecl>& out,
+                  const std::string& path, std::string& err) {
+    if (!arr.is_array()) { err = path + ": must be array"; return false; }
+    for (size_t i = 0; i < arr.size(); ++i) {
+        const nlohmann::json& e = arr[i];
+        const std::string p = path + "[" + std::to_string(i) + "]";
+        if (!e.is_object()) { err = p + ": must be object"; return false; }
+        VarDecl v;
+        if (!ReadString(e, "name", "", v.name, p, err)) return false;
+        if (!ReadString(e, "type", "INT", v.type, p, err)) return false;
+        if (!ReadString(e, "class", "VAR", v.cls, p, err)) return false;
+        if (e.contains("init")) {
+            const nlohmann::json& iv = e.at("init");
+            if (!iv.is_number()) { err = p + ".init: not a number"; return false; }
+            v.init = iv.get<long long>();
+        }
+        if (e.contains("initText") && e.at("initText").is_string())
+            v.initText = e.at("initText").get<std::string>();
+        ReadOptStr(e, "address", v.address);
+        ReadOptBool(e, "retain", v.retain);
+        ReadOptBool(e, "constant", v.constant);
+        ReadOptStr(e, "access", v.access);
+        ReadOptStr(e, "comment", v.comment);
+        ReadOptStr(e, "attrs", v.attrs);
+        out.push_back(std::move(v));
+    }
+    return true;
+}
+
+nlohmann::json PouToJson(const PouDoc& p) {
+    nlohmann::json j;
+    j["name"] = p.name;
+    j["kind"] = PouKindName(p.kind);
+    j["language"] = PouLangName(p.language);
+    nlohmann::json vars = nlohmann::json::array();
+    for (const auto& v : p.vars) vars.push_back(VarDeclToJson(v));
+    j["vars"] = std::move(vars);
+    if (p.language == PouLanguage::St || p.language == PouLanguage::Il)
+        j["text"] = p.text;
+    if (p.language == PouLanguage::Fbd) j["fbd"] = p.fbd;
+    if (p.language == PouLanguage::Sfc) j["sfc"] = p.sfc;
+    if (p.language == PouLanguage::Ld) {
+        j["ladder"] = p.ladder;
+        j["ir"] = IrToJson(p.ir);
+    }
+    return j;
+}
+
+bool LoadPou(const nlohmann::json& e, PouDoc& out, const std::string& path,
+             std::string& err) {
+    if (!e.is_object()) { err = path + ": must be object"; return false; }
+    if (!ReadString(e, "name", "", out.name, path, err)) return false;
+    if (out.name.empty()) { err = path + ".name: empty"; return false; }
+    std::string kind, lang;
+    if (!ReadString(e, "kind", "PROGRAM", kind, path, err)) return false;
+    if (!PouKindFromName(kind, out.kind)) {
+        err = path + ".kind: unknown \"" + kind + "\"";
+        return false;
+    }
+    if (!ReadString(e, "language", "st", lang, path, err)) return false;
+    if (!PouLangFromName(lang, out.language)) {
+        err = path + ".language: unknown \"" + lang + "\"";
+        return false;
+    }
+    if (e.contains("vars") &&
+        !LoadVarDecls(e.at("vars"), out.vars, path + ".vars", err))
+        return false;
+    if (out.language == PouLanguage::St || out.language == PouLanguage::Il) {
+        if (!ReadString(e, "text", "", out.text, path, err)) return false;
+    } else if (out.language == PouLanguage::Fbd) {
+        if (e.contains("fbd") && !e.at("fbd").is_object()) {
+            err = path + ".fbd: must be object";
+            return false;
+        }
+        if (e.contains("fbd")) out.fbd = e.at("fbd");
+    } else if (out.language == PouLanguage::Sfc) {
+        if (e.contains("sfc") && !e.at("sfc").is_object()) {
+            err = path + ".sfc: must be object";
+            return false;
+        }
+        if (e.contains("sfc")) out.sfc = e.at("sfc");
+    } else if (out.language == PouLanguage::Ld) {
+        if (e.contains("ladder")) {
+            if (!e.at("ladder").is_object()) {
+                err = path + ".ladder: must be object";
+                return false;
+            }
+            out.ladder = e.at("ladder");
+        }
+        if (e.contains("ir") && !IrFromJson(e.at("ir"), out.ir, err)) {
+            err = path + ".ir: " + err;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool LoadTasks(const nlohmann::json& arr, std::vector<TaskConfig>& out,
+               const std::string& path, std::string& err) {
+    if (!arr.is_array()) { err = path + ": must be array"; return false; }
+    for (size_t i = 0; i < arr.size(); ++i) {
+        const nlohmann::json& e = arr[i];
+        const std::string p = path + "[" + std::to_string(i) + "]";
+        if (!e.is_object()) { err = p + ": must be object"; return false; }
+        TaskConfig t;
+        if (!ReadString(e, "name", "MainTask", t.name, p, err)) return false;
+        if (!ReadInt(e, "intervalUs", 0, t.intervalUs, p, err)) return false;
+        if (!ReadInt(e, "priority", 0, t.priority, p, err)) return false;
+        if (e.contains("pous")) {
+            const nlohmann::json& ps = e.at("pous");
+            if (!ps.is_array()) { err = p + ".pous: must be array"; return false; }
+            for (const auto& n : ps) {
+                if (!n.is_string()) { err = p + ".pous: must be strings"; return false; }
+                t.pous.push_back(n.get<std::string>());
+            }
+        }
+        out.push_back(std::move(t));
+    }
+    return true;
+}
+
+// ---- format 2 兼容导入：st 文本数组 -> ST POU ----
+void ImportV2St(const nlohmann::json& stArr, std::vector<PouDoc>& out) {
+    for (const auto& e : stArr) {
+        if (!e.is_object()) continue;
+        PouDoc p;
+        p.kind = PouKind::Program;
+        p.language = PouLanguage::St;
+        p.name = e.value("name", "MAIN");
+        p.text = e.value("source", "");
+        out.push_back(std::move(p));
+    }
+}
+
+// 旧版顶层 ladder/ir -> 合成首个 "Main" LD POU（v2/v3 旧文件兼容）。
+// 旧执行语义 = 梯形图先于任务内 POU：故 POU 插到首位，且并入首个任务最前。
+void MigrateLegacyLadder(ProjectDoc& out) {
+    for (const auto& p : out.pous)
+        if (p.language == PouLanguage::Ld)
+            return;  // 已是新版结构（含 LD POU），忽略顶层遗留字段
+    if (!out.ladder.is_object() || out.ladder.empty())
+        return;  // 无梯形图体（纯 ST/FBD/SFC 工程或空工程）
+
+    std::string name = "Main";
+    for (int i = 1; out.FindPou(name) != nullptr; ++i)
+        name = "Main" + std::to_string(i);
+
+    PouDoc p;
+    p.name = name;
+    p.kind = PouKind::Program;
+    p.language = PouLanguage::Ld;
+    p.ladder = out.ladder;
+    p.ir = out.ir;
+    out.pous.insert(out.pous.begin(), std::move(p));
+    if (!out.tasks.empty())
+        out.tasks.front().pous.insert(out.tasks.front().pous.begin(), name);
+}
+
+} // namespace
+
+// 映像字节 → 从站字节。空表按直线 1:1；写了表就以表为准，没覆盖到的字节是"未绑定"
+//（读作 0、写丢弃）—— 猜一个默认从站会把输出打到别的设备上，比不绑更糟。
+bool IoConfig::Resolve(bool input, int imageByte, int* slave, int* slaveByte) const {
+    if (imageByte < 0 || slave == nullptr || slaveByte == nullptr) return false;
+    for (const auto& e : map) {
+        if (e.input != input) continue;
+        if (imageByte >= e.imageByte && imageByte < e.imageByte + e.count) {
+            *slave = e.slave;
+            *slaveByte = e.slaveByte + (imageByte - e.imageByte);
+            return true;
+        }
+    }
+    if (!map.empty()) return false;
+    *slave = 0;
+    *slaveByte = imageByte;
+    return true;
+}
+
+const char* PouKindName(PouKind k) {
+    switch (k) {
+    case PouKind::Program: return "PROGRAM";
+    case PouKind::FunctionBlock: return "FUNCTION_BLOCK";
+    case PouKind::Function: return "FUNCTION";
+    }
+    return "PROGRAM";
+}
+
+bool PouKindFromName(const std::string& s, PouKind& out) {
+    std::string u;
+    u.reserve(s.size());
+    for (char c : s) u.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
+    if (u == "PROGRAM") { out = PouKind::Program; return true; }
+    if (u == "FUNCTION_BLOCK") { out = PouKind::FunctionBlock; return true; }
+    if (u == "FUNCTION") { out = PouKind::Function; return true; }
+    return false;
+}
+
+const char* PouLangName(PouLanguage l) {
+    switch (l) {
+    case PouLanguage::Ld: return "ld";
+    case PouLanguage::St: return "st";
+    case PouLanguage::Il: return "il";
+    case PouLanguage::Fbd: return "fbd";
+    case PouLanguage::Sfc: return "sfc";
+    }
+    return "st";
+}
+
+bool PouLangFromName(const std::string& s, PouLanguage& out) {
+    std::string u;
+    u.reserve(s.size());
+    for (char c : s) u.push_back(static_cast<char>(tolower(static_cast<unsigned char>(c))));
+    if (u == "ld") { out = PouLanguage::Ld; return true; }
+    if (u == "st") { out = PouLanguage::St; return true; }
+    if (u == "il") { out = PouLanguage::Il; return true; }
+    if (u == "fbd") { out = PouLanguage::Fbd; return true; }
+    if (u == "sfc") { out = PouLanguage::Sfc; return true; }
+    return false;
+}
+
+nlohmann::json ProjectDoc::ToJson() const {
+    nlohmann::json j;
+    j["format"] = 3;
+    // 顶层 ladder/ir = 首个 LD POU 的镜像（旧版运行时/工具兼容；新版按 POU 读取）
+    const PouDoc* firstLd = nullptr;
+    for (const auto& p : pous)
+        if (p.language == PouLanguage::Ld) { firstLd = &p; break; }
+    j["ladder"] = firstLd != nullptr ? firstLd->ladder : nlohmann::json::object();
+    nlohmann::json pousArr = nlohmann::json::array();
+    for (const auto& p : pous) pousArr.push_back(PouToJson(p));
+    j["pous"] = std::move(pousArr);
+    nlohmann::json globalsArr = nlohmann::json::array();
+    for (const auto& v : globals) globalsArr.push_back(VarDeclToJson(v));
+    j["globals"] = std::move(globalsArr);
+    nlohmann::json tasksArr = nlohmann::json::array();
+    for (const auto& t : tasks) {
+        nlohmann::json tj = {{"name", t.name}, {"intervalUs", t.intervalUs},
+                             {"priority", t.priority}};
+        tj["pous"] = t.pous;
+        tasksArr.push_back(std::move(tj));
+    }
+    j["tasks"] = std::move(tasksArr);
+    if (!stTypes.empty()) j["stTypes"] = stTypes;
+    if (!configText.empty()) j["config"] = configText;
+    // 库台账（可选；空 = 工程没引用库，老工具读不到这个键照常工作）
+    if (!libraries.empty()) {
+        nlohmann::json libArr = nlohmann::json::array();
+        for (const auto& l : libraries) {
+            nlohmann::json lj;
+            lj["name"] = l.name;
+            if (!l.version.empty())  lj["version"] = l.version;
+            if (!l.vendor.empty())   lj["vendor"] = l.vendor;
+            if (!l.file.empty())     lj["file"] = l.file;
+            if (!l.pous.empty())     lj["pous"] = l.pous;
+            if (!l.types.empty())    lj["types"] = l.types;
+            libArr.push_back(std::move(lj));
+        }
+        j["libraries"] = std::move(libArr);
+    }
+    j["ir"] = IrToJson(firstLd != nullptr ? firstLd->ir : IrProgram{});
+    j["ethercat"] = EtherCatToJson(ethercat);
+    j["io"] = IoToJson(io);
+    j["network"] = NetworkToJson(network);   // 网络组态（端口矩阵 + 服务端口）
+    j["memory"] = MemoryToJson(memory);       // 记忆区划分（各区容量上限）
+    return j;
+}
+
+std::string ProjectDoc::SaveToString(std::string* err) const {
+    if (err) err->clear();
+    try {
+        return ToJson().dump(2);
+    } catch (const std::exception& e) {  // 例：ladder 含非法 UTF-8
+        if (err) *err = std::string("ldproj dump: ") + e.what();
+        return {};
+    }
+}
+
+bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string& err) {
+    out = ProjectDoc{};
+    if (!j.is_object()) { err = "ldproj: not an object"; return false; }
+    if (!j.contains("format") || !j.at("format").is_number()) {
+        err = "ldproj.format: missing";
+        return false;
+    }
+    out.format = j.at("format").get<int>();
+    if (out.format != 2 && out.format != 3) {
+        err = "ldproj.format: must be 2 or 3";
+        return false;
+    }
+    if (j.contains("ladder")) {
+        if (!j.at("ladder").is_object()) {
+            err = "ldproj.ladder: must be object";
+            return false;
+        }
+        out.ladder = j.at("ladder");
+    }  // 缺省 = 新版纯 POU 工程（无顶层镜像）
+
+    if (out.format == 2) {
+        // v2：st 文本数组 -> ST POU
+        if (j.contains("st") && j.at("st").is_array())
+            ImportV2St(j.at("st"), out.pous);
+    } else {
+        if (j.contains("pous")) {
+            const nlohmann::json& pousArr = j.at("pous");
+            if (!pousArr.is_array()) { err = "ldproj.pous: must be array"; return false; }
+            for (size_t i = 0; i < pousArr.size(); ++i) {
+                PouDoc p;
+                if (!LoadPou(pousArr[i], p, "ldproj.pous[" + std::to_string(i) + "]", err))
+                    return false;
+                out.pous.push_back(std::move(p));
+            }
+        }
+        if (j.contains("globals") &&
+            !LoadVarDecls(j.at("globals"), out.globals, "ldproj.globals", err))
+            return false;
+        if (j.contains("tasks") &&
+            !LoadTasks(j.at("tasks"), out.tasks, "ldproj.tasks", err))
+            return false;
+        // 数据类型声明（可选；缺省 = 工程未声明 TYPE）
+        if (j.contains("stTypes") &&
+            !ReadString(j, "stTypes", "", out.stTypes, "ldproj", err))
+            return false;
+        // 配置源（可选；缺省 = 工程不按 CONFIGURATION 跑，仍用 tasks 段）
+        if (j.contains("config") &&
+            !ReadString(j, "config", "", out.configText, "ldproj", err))
+            return false;
+        // 库台账（可选；缺省 = 工程没引用库）
+        if (j.contains("libraries") && !j.at("libraries").is_null()) {
+            const nlohmann::json& libs = j.at("libraries");
+            if (!libs.is_array()) { err = "ldproj.libraries: must be array"; return false; }
+            for (size_t i = 0; i < libs.size(); ++i) {
+                const nlohmann::json& e = libs[i];
+                const std::string p = "ldproj.libraries[" + std::to_string(i) + "]";
+                if (!e.is_object()) { err = p + ": must be object"; return false; }
+                LibraryRef l;
+                if (!ReadString(e, "name", "", l.name, p, err)) return false;
+                if (l.name.empty()) { err = p + ".name: empty"; return false; }
+                ReadOptStr(e, "version", l.version);
+                ReadOptStr(e, "vendor", l.vendor);
+                ReadOptStr(e, "file", l.file);
+                auto readStrArr = [&](const char* key, std::vector<std::string>& dst) -> bool {
+                    if (!e.contains(key)) return true;
+                    const nlohmann::json& a = e.at(key);
+                    if (!a.is_array()) { err = std::string(p) + "." + key + ": must be array"; return false; }
+                    for (const auto& s : a) {
+                        if (!s.is_string()) { err = std::string(p) + "." + key + ": must be strings"; return false; }
+                        dst.push_back(s.get<std::string>());
+                    }
+                    return true;
+                };
+                if (!readStrArr("pous", l.pous)) return false;
+                if (!readStrArr("types", l.types)) return false;
+                out.libraries.push_back(std::move(l));
+            }
+        }
+    }
+
+    if (j.contains("ir")) {
+        if (!IrFromJson(j.at("ir"), out.ir, err)) return false;
+    }  // 缺省 = 新版工程仅按 POU 存 ir
+
+    MigrateLegacyLadder(out);  // 旧版顶层 ladder -> 首个 "Main" LD POU
+
+    if (j.contains("ethercat") && !LoadEtherCat(j.at("ethercat"), out.ethercat, err))
+        return false;
+    // I/O 绑定（可选；缺省 = virtual + 16/16 字节直线映射，老工程行为不变）
+    if (j.contains("io") && !LoadIo(j.at("io"), out.io, err))
+        return false;
+    // 网络组态（可选；缺省 = 默认端口矩阵 + 服务端口常量值，老工程行为不变）
+    if (j.contains("network") && !j.at("network").is_null() &&
+        !LoadNetwork(j.at("network"), out.network, err))
+        return false;
+    // 记忆区划分（可选；缺省 = MemoryConfig 缺省容量，老工程照常装载）
+    if (j.contains("memory") && !j.at("memory").is_null() &&
+        !LoadMemory(j.at("memory"), out.memory, err))
+        return false;
+    err.clear();
+    return true;
+}
+
+bool ProjectDoc::LoadFromString(const std::string& text, ProjectDoc& out, std::string& err) {
+    nlohmann::json j;
+    try {
+        j = nlohmann::json::parse(text);
+    } catch (const nlohmann::json::parse_error& e) {
+        err = std::string("ldproj: json parse error: ") + e.what();
+        return false;
+    }
+    return FromJson(j, out, err);
+}
+
+bool ProjectDoc::LoadFromFile(const std::string& path, ProjectDoc& out, std::string& err) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { err = "cannot open file: " + path; return false; }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return LoadFromString(ss.str(), out, err);
+}
+
+bool ProjectDoc::SaveToFile(const std::string& path, std::string& err) const {
+    std::string text = SaveToString(&err);
+    if (!err.empty()) return false;
+    std::ofstream f(path, std::ios::binary);
+    if (!f) { err = "cannot open file for writing: " + path; return false; }
+    f << text;
+    if (!f.good()) { err = "write failed: " + path; return false; }
+    err.clear();
+    return true;
+}
+
+// ---- 网络组态：协议名单与端口查询 ----
+bool SerialPortConfig::Has(const std::string& p) const
+{
+    return std::find(protocols.begin(), protocols.end(), p) != protocols.end();
+}
+
+bool EthernetPortConfig::Has(const std::string& p) const
+{
+    return std::find(protocols.begin(), protocols.end(), p) != protocols.end();
+}
+
+const SerialPortConfig* NetworkConfig::FindSerial(const std::string& portId) const
+{
+    for (const auto& p : serial)
+        if (p.id == portId) return &p;
+    return nullptr;
+}
+
+const EthernetPortConfig* NetworkConfig::FindEther(const std::string& portId) const
+{
+    for (const auto& p : ethernet)
+        if (p.id == portId) return &p;
+    return nullptr;
+}
+
+bool NetworkConfig::ResolveDevice(const NetworkDevice& dev, ResolvedDevice& out,
+                                 std::string* err) const
+{
+    if (dev.port.empty()) {
+        if (err != nullptr) *err = "设备未填端口（COM0/COM1/ETH_A/ETH_B）";
+        return false;
+    }
+    const SerialPortConfig* sp = FindSerial(dev.port);
+    const EthernetPortConfig* ep = sp == nullptr ? FindEther(dev.port) : nullptr;
+    if (sp == nullptr && ep == nullptr) {
+        if (err != nullptr)
+            *err = "端口 '" + dev.port + "' 不存在（现有串口/网口 id 见 network 段）";
+        return false;
+    }
+    const bool serial = sp != nullptr;
+    // 介质与协议必须对得上：串口上的 modbus_tcp_* 是写岔了，宁可在装载期报错
+    if (serial && !IsSerialProtocol(dev.protocol)) {
+        if (err != nullptr) *err = "协议 '" + dev.protocol + "' 不能配在串口上";
+        return false;
+    }
+    if (!serial && !IsEthernetProtocol(dev.protocol)) {
+        if (err != nullptr) *err = "协议 '" + dev.protocol + "' 不能配在网口上";
+        return false;
+    }
+    if (dev.inCount < 0 || dev.outCount < 0 || dev.inByte < 0 || dev.outByte < 0 ||
+        dev.inByte + dev.inCount > IoConfig::kBytesMax ||
+        dev.outByte + dev.outCount > IoConfig::kBytesMax) {
+        if (err != nullptr)
+            *err = "映像字节段非法（负值或超过 " +
+                   std::to_string(IoConfig::kBytesMax) + " 字节上限）";
+        return false;
+    }
+    if (dev.unit < 0 || dev.unit > 247) {
+        if (err != nullptr) *err = "单元号/站号必须在 0..247";
+        return false;
+    }
+    if (dev.tcpPort < 0 || dev.tcpPort > 65535) {
+        if (err != nullptr) *err = "端口号必须在 0..65535";
+        return false;
+    }
+
+    out = ResolvedDevice{};
+    out.portId = dev.port;
+    out.protocol = dev.protocol;
+    out.name = dev.name;
+    out.serial = serial;
+    if (serial) {
+        out.type = sp->type;
+        out.baud = sp->baud;
+        out.parity = sp->parity;
+        out.dataBits = sp->dataBits;
+        out.stopBits = sp->stopBits;
+        out.responseTimeoutMs = sp->responseTimeoutMs;
+        out.interFrameDelayMs = sp->interFrameDelayMs;
+        out.unit = dev.unit > 0 ? dev.unit : sp->unitId;
+    } else {
+        out.host = !dev.host.empty() ? dev.host : ep->peerIp;
+        out.tcpPort = dev.tcpPort > 0 ? dev.tcpPort : ep->tcpPort;
+        out.unit = dev.unit > 0 ? dev.unit : ep->unitId;
+        out.timeoutMs = ep->timeoutMs;
+    }
+    out.inByte = dev.inByte;
+    out.inCount = dev.inCount;
+    out.outByte = dev.outByte;
+    out.outCount = dev.outCount;
+    out.pollMs = dev.pollMs < 0 ? 0 : dev.pollMs;
+    out.addr = dev.addr < 0 ? 0 : dev.addr;
+    out.aux = dev.aux < 0 ? 0 : dev.aux;
+    return true;
+}
+
+bool NetworkConfig::IsSerialProtocol(const std::string& p)
+{
+    return p == "modbus_master" || p == "modbus_slave" || p == "free";
+}
+
+bool NetworkConfig::IsEthernetProtocol(const std::string& p)
+{
+    return p == "modbus_tcp_master" || p == "modbus_tcp_slave" ||
+           p == "melsec_master" || p == "enip_scanner" || p == "enip_adapter";
+}
+
+const char* NetworkConfig::SerialProtocolText()
+{
+    return "modbus_master / modbus_slave / free";
+}
+
+const char* NetworkConfig::EthernetProtocolText()
+{
+    return "modbus_tcp_master / modbus_tcp_slave / melsec_master / "
+           "enip_scanner / enip_adapter";
+}
+
+std::vector<std::string> ProjectDoc::ProgramOrder() const {
+    std::vector<std::string> order;
+    auto pushUnique = [&](const std::string& name) {
+        if (name.empty()) return;
+        if (std::find(order.begin(), order.end(), name) != order.end()) return;
+        const PouDoc* p = FindPou(name);
+        if (p == nullptr || p->kind != PouKind::Program) return;
+        order.push_back(name);
+    };
+    if (!tasks.empty()) {
+        for (const auto& t : tasks)
+            for (const auto& n : t.pous) pushUnique(n);
+        // 未排入任务的 PROGRAM 追加在后（保证仍被执行）
+        for (const auto& p : pous)
+            if (p.kind == PouKind::Program) pushUnique(p.name);
+    } else {
+        for (const auto& p : pous)
+            if (p.kind == PouKind::Program) order.push_back(p.name);
+    }
+    return order;
+}
+
+const PouDoc* ProjectDoc::FindPou(const std::string& name) const {
+    for (const auto& p : pous)
+        if (p.name == name) return &p;
+    return nullptr;
+}
+
+PouDoc* ProjectDoc::FindPou(const std::string& name) {
+    for (auto& p : pous)
+        if (p.name == name) return &p;
+    return nullptr;
+}
+
+std::vector<std::string> AxisStatusVars(const std::string& axisName) {
+    return {
+        axisName + "_ACT_POS", axisName + "_ACT_SPD", axisName + "_BUSY",
+        axisName + "_DONE",    axisName + "_ERR",     axisName + "_HOMED",
+    };
+}
+
+std::vector<std::pair<std::string, std::string>> VisibleVarDecls(const ProjectDoc& doc) {
+    std::vector<std::pair<std::string, std::string>> out;
+    std::set<std::string> seen;   // 重名先到先得：与运行时"先登记者为准"同口径
+    auto add = [&](const std::string& n, const std::string& t) {
+        if (n.empty() || !seen.insert(n).second) return;
+        out.emplace_back(n, t);
+    };
+    for (const auto& g : doc.globals) add(g.name, g.type);
+    for (const auto& p : doc.pous) {
+        for (const auto& v : p.vars) add(v.name, v.type);
+        if (p.language == PouLanguage::Ld)
+            for (const auto& s : p.ir.symbols) add(s.name, s.type);
+    }
+    for (const auto& b : doc.ethercat.ioBits) add(b.name, "BOOL");
+    for (const auto& a : doc.ethercat.axes) {
+        const auto names = AxisStatusVars(a.name);
+        for (size_t i = 0; i < names.size(); ++i)
+            add(names[i], i < 2 ? "DINT" : "BOOL");   // 0/1=位置/速度，2..5=状态位
+    }
+    return out;
+}
+
+// ---- 记忆区划分的成员实现 ----
+// 定义在 ladderapp 命名空间之内（与 ProjectDoc.hpp 的声明匹配）。
+// 不能留在文件头的匿名命名空间里：那是内部链接，会与外部声明冲突。
+const char* MemoryConfig::AreaName(Area a) {
+    switch (a) {
+        case Program: return "程序";
+        case Data:    return "数据";
+        case Retain:  return "掉电保持";
+        case Mem:     return "%M 区";
+        case Input:   return "%I 区";
+        case Output:  return "%Q 区";
+        default:      return "?";
+    }
+}
+
+long long MemoryConfig::Bytes(Area a) const {
+    switch (a) {
+        case Program: return programBytes;
+        case Data:    return dataBytes;
+        case Retain:  return retainBytes;
+        case Mem:     return memBytes;
+        case Input:   return inputBytes;
+        case Output:  return outputBytes;
+        default:      return 0;
+    }
+}
+
+long long& MemoryConfig::Mutable(Area a) {
+    switch (a) {
+        case Program: return programBytes;
+        case Data:    return dataBytes;
+        case Retain:  return retainBytes;
+        case Mem:     return memBytes;
+        case Input:   return inputBytes;
+        case Output:  return outputBytes;
+        default:      return programBytes;   // 非法 a 自负，返回可写但不会被读的槽
+    }
+}
+
+nlohmann::json MemUsageReport::ToJson() const {
+    nlohmann::json j;
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& a : areas) {
+        arr.push_back({{"area", a.area},
+                       {"name", MemoryConfig::AreaName(static_cast<MemoryConfig::Area>(a.area))},
+                       {"total", a.totalBytes},
+                       {"used", a.usedBytes},
+                       {"free", a.freeBytes},
+                       {"percent", a.percent}});
+    }
+    j["areas"] = std::move(arr);
+    nlohmann::json al = nlohmann::json::array();
+    for (const auto& m : allocations) {
+        al.push_back({{"address", m.address},
+                      {"pou", m.pou},
+                      {"var", m.var},
+                      {"type", m.type},
+                      {"firstByte", m.firstByte},
+                      {"lastByte", m.lastByte},
+                      {"status", m.status}});
+    }
+    j["allocations"] = std::move(al);
+    j["overflow"] = overflow;
+    return j;
+}
+
+} // namespace ladderapp

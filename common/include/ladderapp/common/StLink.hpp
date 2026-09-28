@@ -1,0 +1,89 @@
+#pragma once
+// common 模块：ST_CALL 内联链接器（加载期把梯形图 IR 中的 OP_ST_CALL 展开为
+// 被调 POU 的指令序列）。POU 编译产物由调用方提供（编辑器/运行时经 stengine
+// 编译后注入），common 不依赖 stengine —— 用 retVar 是否为空区分
+// FUNCTION（非空）/ FUNCTION_BLOCK（空）。
+//
+// ST_CALL Op 约定（由梯形图 ELEM_ST_CALL 编译产生，schema 见 IrModel.hpp）：
+//   op    = ir::OP_ST_CALL (114)
+//   name1 = 被调 POU 名（FUNCTION_BLOCK / FUNCTION）
+//   name2 = FB 实例名（FUNCTION 可空，空则自动用 "<POU名>_<调用序号>" 前缀）
+//   name3 = 参数映射 "形参=实参,形参=实参"（实参必须是变量名，不支持字面量）
+//
+// 展开规则：
+//   1. 输入注入：映射到 VAR_INPUT（FB）/ 普通形参（FUNCTION）的实参，在 POU 体
+//      前emit 实参 → 前缀_形参 的变量拷贝；
+//   2. POU 体：全部 name1/name2/name3 按 "前缀_原名" 重定址（POU 自包含，体内
+//      所有名字均为内部变量/临时），JMP(111-113) 目标 literal 加体内基址平移；
+//   3. 输出拷贝：映射到 VAR_OUTPUT（FB）/ 返回值（FUNCTION）的实参，在体后
+//      emit 前缀_形参 → 实参 的变量拷贝。
+//   4. VAR_IN_OUT（FB）：体前 实参 → 前缀_形参，体后 前缀_形参 → 实参
+//      （拷贝进入/拷出语义，等价于单次调用的按引用传递）。
+// FB 实例状态即前缀变量，跨扫描周期保持；同一实例多处调用共享同一组前缀变量。
+
+#include <map>
+#include <string>
+#include <vector>
+#include "ladderapp/common/IrModel.hpp"
+
+namespace ladderapp {
+
+// 可被梯形图 ST_CALL 调用的 POU 编译产物
+struct StLinkedPou {
+    std::vector<IrOp> ops;                  // POU 体指令（JMP literal 为体内 0 基下标）
+    std::vector<int> opLines;               // 与 ops 平行的源码行号（1 基；-1=无源行，
+                                            // 可为空）。展开时透传给 outLines 供 FB 行断点
+    std::vector<std::string> declaredVars;  // 全部 VAR 声明（含 VAR_TEMP 等，用于命名/查重）
+    std::vector<std::string> formals;       // FUNCTION 的**形参域**（不含 TEMP/GLOBAL/
+                                            // EXTERNAL）；为空时回退 declaredVars，
+                                            // 兼容旧调用方
+    std::vector<std::string> inputs;        // 仅 FB：VAR_INPUT 名
+    std::vector<std::string> outputs;       // 仅 FB：VAR_OUTPUT 名
+    std::vector<std::string> inOuts;        // 仅 FB：VAR_IN_OUT 名
+    std::string retVar;                     // 仅 FUNCTION：返回值变量（= POU 名）
+    // 该 POU 只编译到了声明（源码落在 {disable code generation} 段里）：接口齐全、
+    // 没有可执行体。展开时报错而不是铺开一段空体 —— 静默不执行比报错难查得多。
+    bool declarationOnly = false;
+};
+
+struct StLinkError {
+    int opIndex = -1;  // 出错的 ST_CALL 在输入 ops 中的下标
+    std::string message;
+};
+
+// 展开 ops 中全部 OP_ST_CALL。任一失败则返回 false 且不修改 ops
+//（errs 非空时收集全部错误后一起返回）。
+//
+// 递归展开：被调 POU 体内还可以再出现 ST_CALL（多层调用）。展开按"遍"进行，
+// 每遍把当前段内所有调用铺开，直到不再含 OP_ST_CALL。内嵌调用的**实参侧**与
+// **实例名**随外层实例一起前缀（否则展开后会指向未前缀的里层局部名），而被调
+// POU 名与"形参"侧保持原样 —— 它们要在下一遍里继续参与查表与映射。
+//
+// 跳转重映射：展开会在段中插入算子，而 JMP(111-113) 的 literal 是目标的绝对
+// 下标，所以每遍结束时都要把"从输入透传来的 JMP"的目标按 inToOut 重映射（含
+// 上一遍已铺开的 POU 体）；本遍刚铺开的体内部跳转按 bodyBase 平移，不二次映射。
+//
+// 环检测：内联是无条件的（运行期没有调用栈），A→B→A 会在装载期无限铺开，所以
+// 展开前先对被调图做 DFS 找环，命中即整体失败并报出环路径（对齐 matiec 的
+// "POU (…) contains a self-reference and/or belongs in a circular referencing
+// loop"，但 matiec 只在声明顺序层面查，这里按实际调用图查）。
+//
+// outLines/outLinePous（可空）：与展开后 ops 平行的行号/POU 归属数组——POU 体 op
+// 填该 POU 的本地源码行号与 POU 名，其余（梯形图/pre/post）填 -1/空串。供调试器
+// 把"FB 源码行断点"映射到段内的 Op。
+// inLines/inLinePous（可空）：**输入侧**的同源数组。ST 段自带 opLines，展开时必须
+// 透传，否则段内自己的算子失去行号、该 POU 的断点整体失效（LD 段没有源行，传空
+// 即可，行为与历史一致）。
+// fnOrdinals（可空）：FUNCTION 省略实例名时的自动序号表。跨段共享同一张表才能保证
+// 同一个 FUNCTION 在不同 PROGRAM 段里不会拿到相同的 "POU_1" 前缀（前缀相同=局部槽
+// 相互别用）。传空则每次调用各自从 1 开始（历史行为）。
+bool ExpandStCalls(std::vector<IrOp>& ops,
+                   const std::map<std::string, StLinkedPou>& pous,
+                   std::vector<StLinkError>* errs = nullptr,
+                   std::vector<int>* outLines = nullptr,
+                   std::vector<std::string>* outLinePous = nullptr,
+                   std::map<std::string, int>* fnOrdinals = nullptr,
+                   const std::vector<int>* inLines = nullptr,
+                   const std::vector<std::string>* inLinePous = nullptr);
+
+} // namespace ladderapp

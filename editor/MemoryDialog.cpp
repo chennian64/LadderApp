@@ -1,0 +1,46 @@
+#include "MemoryDialog.h"
+
+#include <QHBoxLayout>
+#include <QPushButton>
+#include <QVBoxLayout>
+
+#include "MemoryPanel.h"
+
+using namespace ladderapp;
+
+MemoryDialog::MemoryDialog(const ProjectDoc& doc, QWidget* parent,
+                           const MemUsageReport* liveReport)
+    : MDialog(parent)
+{
+    setWindowTitle(tr("记忆区"));
+    resize(1000, 640);
+
+    m_panel = new MemoryPanel(this);
+    m_panel->reload(doc, liveReport);
+    connect(m_panel, &MemoryPanel::capacityChanged,
+            this, &MemoryDialog::capacityChanged);
+    connect(m_panel, &MemoryPanel::refreshRequested,
+            this, &MemoryDialog::refreshRequested);
+
+    auto* close = new QPushButton(tr("关闭"), this);
+    close->setDefault(true);
+    connect(close, &QPushButton::clicked, this, &QDialog::accept);
+    auto* foot = new QHBoxLayout;
+    foot->addStretch(1);
+    foot->addWidget(close);
+
+    auto* content = new QVBoxLayout;
+    content->addWidget(m_panel, 1);
+    content->addLayout(foot);
+    setContentLayout(content);
+}
+
+const MemoryConfig& MemoryDialog::Result() const
+{
+    return m_panel->Result();
+}
+
+void MemoryDialog::Reload(const ProjectDoc& doc, const MemUsageReport* liveReport)
+{
+    m_panel->reload(doc, liveReport);
+}

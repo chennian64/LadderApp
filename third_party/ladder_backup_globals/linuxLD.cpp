@@ -1,0 +1,74 @@
+#include "linuxUI.h"
+#include <iostream>
+#ifdef _MSC_VER
+#include <windows.h>
+#else
+#include <time.h>
+#endif
+static std::vector<HeapRecord> HeapRecords;
+
+HANDLE HeapCreateQ(DWORD  flOptions, SIZE_T dwInitialSize, SIZE_T dwMaximumSize)
+{
+    HANDLE hHeap = nullptr;
+    HeapRecord hHeapRecord;
+    hHeapRecord.dwMaximumSize = dwMaximumSize;
+    // hHeap = malloc(dwInitialSize);
+
+    if (hHeap == nullptr)
+        return nullptr;
+    
+    hHeapRecord.dwSize = dwInitialSize;
+    hHeapRecord.hHeap = hHeap;
+    hHeapRecord.dwAllocatedSizeOffset = 0;
+    hHeapRecord.HeapID = HeapRecords.size()+1;
+    HeapRecords.push_back(hHeapRecord);
+
+    return hHeap;
+}
+
+LPVOID HeapAllocQ(HANDLE hHeap, DWORD  dwFlags, SIZE_T dwBytes)
+{
+        LPVOID p = malloc(dwBytes);
+        return p;
+}
+
+BOOL HeapFreeQ(HANDLE hHeap, DWORD  dwFlags, LPVOID lpMem)
+{
+        free(lpMem);
+        return TRUEQ;
+}
+
+void OutputDebugStringQ(char* str)
+{
+
+}
+
+double GetTickCountLD(void)
+{
+#ifdef _MSC_VER
+    // Windows 实现
+    static LARGE_INTEGER freq = {0};
+    LARGE_INTEGER counter;
+
+    // 首次调用时获取频率
+    if (freq.QuadPart == 0) {
+        QueryPerformanceFrequency(&freq);
+        if (freq.QuadPart == 0) return 0; // 硬件不支持
+    }
+
+    // 获取当前计数器值
+    if (!QueryPerformanceCounter(&counter)) {
+        return 0;
+    }
+
+    // 转换为毫秒 (计数器值 / 频率 * 1000)
+    return static_cast<double>(counter.QuadPart) * 1000.0 / freq.QuadPart;
+#else
+    // Linux/macOS 实现保持不变
+    timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now))
+        return 0;
+    return now.tv_sec * 1000.0 + now.tv_nsec / 1000000.0;
+#endif
+
+}

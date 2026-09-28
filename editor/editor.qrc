@@ -1,0 +1,23 @@
+<RCC>
+  <qresource prefix="/">
+    <file>dark.qss</file>
+    <file>res/svg/app.svg</file>
+    <file>res/svg/title_min.svg</file>
+    <file>res/svg/title_max.svg</file>
+    <file>res/svg/title_restore.svg</file>
+    <file>res/svg/title_close.svg</file>
+    <file>res/svg/tab_close.svg</file>
+    <file>res/svg/check.svg</file>
+    <file>res/svg/radio_dot.svg</file>
+    <file>res/svg/spin_up.svg</file>
+    <file>res/svg/spin_down.svg</file>
+    <file>res/svg/title_min_d.svg</file>
+    <file>res/svg/title_max_d.svg</file>
+    <file>res/svg/title_restore_d.svg</file>
+    <file>res/svg/title_close_d.svg</file>
+    <file>res/svg/tab_close_d.svg</file>
+    <file>res/svg/spin_up_d.svg</file>
+    <file>res/svg/spin_down_d.svg</file>
+    <file>light.qss</file>
+  </qresource>
+</RCC>
