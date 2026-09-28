@@ -100,6 +100,7 @@ public:
     void EditActionsDialog();                       // 动作定义表
     void Relayout();
     SfcStepItem* SelectedStep() const;              // 当前选中步（工具栏用）
+    void EditStepDialog(SfcStepItem* item);         // 步编辑对话框（双击 / --shot 截图）
 
 signals:
     void chartChanged();
@@ -114,7 +115,6 @@ private:
     QPointF MidpointOf(const SfcTransition& t) const;  // 转换初始位置（端点均值）
     void addLink(const QString& transId);              // 转换下挂一条连线
     void updateLinks();
-    void EditStepDialog(SfcStepItem* item);            // 供步图元双击调用
     void EditTransitionDialog(SfcTransitionItem* item); // 供转换图元双击调用
 
     std::vector<SfcAction> m_actions;   // 动作定义（名称 + ST 体）

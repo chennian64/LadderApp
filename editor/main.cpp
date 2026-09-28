@@ -35,6 +35,7 @@
 
 #include "EditorWindow.h"
 #include "MDialog.h"
+#include "SfcEditor.h"      // 步编辑对话框直开（--shot 截图的兜底路径）
 #include "Theme.h"
 #include "ToolboxWidget.h"
 #include "maincontrols.h"   // 拉线连接端到端验证（MainControl/Circuit 常量）
@@ -873,9 +874,10 @@ int RunShotMode(QApplication& app, const QString& outDir)
             }
         }
     }
-    // SFC 步编辑对话框：合成双击打开步图元（exec 是嵌套模态循环，用一次性
-    // 定时器在循环里抓图、再 reject 掉）—— 动作表的第三列"时间"只有真开
-    // 一次才看得见
+    // SFC 步编辑对话框：直接调双击处理里的同一入口（合成鼠标事件在这套 Qt 下
+    // 不可靠 —— 实测坐标能命中步图元，事件却派给了旁边的转换图元，开出来的是
+    // "编辑转换"对话框）。exec 是嵌套模态循环，用一次性定时器在循环里抓图、
+    // 再 reject 掉 —— 动作表的第三列"时间"只有真开一次才看得见
     {
         QWidget* sfcPage = nullptr;
         if (tabs != nullptr) {
@@ -885,22 +887,19 @@ int RunShotMode(QApplication& app, const QString& outDir)
         }
         auto* view = (sfcPage != nullptr)
                          ? sfcPage->findChild<QGraphicsView*>() : nullptr;
-        QGraphicsItem* stepItem = nullptr;
+        SfcStepItem* stepItem = nullptr;
         if (view != nullptr && view->scene() != nullptr) {
             for (QGraphicsItem* it : view->scene()->items()) {
-                auto* go = dynamic_cast<QGraphicsObject*>(it);
-                if (go != nullptr
-                    && QByteArray(go->metaObject()->className()) == "SfcStepItem") {
-                    stepItem = it;
+                auto* st = dynamic_cast<SfcStepItem*>(it);
+                if (st == nullptr) continue;
+                if (stepItem == nullptr) stepItem = st;
+                if (!st->actions().empty()) {  // 优先挑挂了动作的步：表里有行可看
+                    stepItem = st;
                     break;
                 }
             }
         }
         bool dialogShot = false;
-        bool selHit = false;
-        bool hitAt = false;
-        bool inView = false;
-        QPoint vp;
         if (view != nullptr && stepItem != nullptr) {
             tabs->setCurrentWidget(sfcPage);
             PumpEvents(200);
@@ -925,29 +924,16 @@ int RunShotMode(QApplication& app, const QString& outDir)
                 dialogShot = true;
                 d->reject();
             });
-            closer.start();
-            // 目标步可能不在当前视口里（画布可滚动）：先居中，再算视口坐标，
-            // 否则合成点击会落在空白处（命中不到图元 → 不选中 → 对话框不开）
-            view->centerOn(stepItem);
-            PumpEvents(80);
-            vp = view->mapFromScene(
-                stepItem->mapToScene(stepItem->boundingRect().center()));
-            hitAt = (view->itemAt(vp) == stepItem);
-            inView = view->viewport()->rect().contains(vp);
-            for (int type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease,
-                             QEvent::MouseButtonDblClick}) {
-                QMouseEvent ev(static_cast<QEvent::Type>(type), QPointF(vp),
-                               Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                QApplication::sendEvent(view, &ev);
-            }
-            selHit = stepItem->isSelected();
-            PumpEvents(500);
+            closer.start();  // 定时器必须先起：exec 会进嵌套循环
+            auto* sc = dynamic_cast<SfcScene*>(view->scene());
+            if (sc != nullptr) sc->EditStepDialog(stepItem);
+            PumpEvents(200);
         }
-        std::fprintf(stderr,
-                     "sfc_step_dialog: %s (page=%d view=%d item=%d in=%d hit=%d sel=%d vp=%d,%d)\n",
+        const QByteArray stepName =
+            stepItem != nullptr ? stepItem->stepName().toUtf8() : QByteArray();
+        std::fprintf(stderr, "sfc_step_dialog: %s (page=%d view=%d item=%d step=%s)\n",
                      dialogShot ? "PASS" : "FAIL", sfcPage != nullptr,
-                     view != nullptr, stepItem != nullptr, inView, hitAt, selHit,
-                     vp.x(), vp.y());
+                     view != nullptr, stepItem != nullptr, stepName.constData());
     }
 
     // LD 仿真运行值芯片：进入仿真模式并启动，导通首个触点后抓画布

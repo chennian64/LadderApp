@@ -10,6 +10,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QEvent>
+#include <QFont>
 #include <QFontMetrics>
 #include <QFormLayout>
 #include <QGraphicsSceneMouseEvent>
@@ -160,19 +161,26 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
         p->setBrush(ActBodyColor());
         p->drawRoundedRect(ab, 3, 3);
         // 限定符右对齐；定时限定符把时间写在其左侧（不带时间时退化为原样）。
-        // 右侧文字先量宽，动作名按剩余宽度省略 —— 否则 "T#250ms SD" 会和名字叠字
+        // 右侧文字比动作名长得多（"T#250ms SD"），用小一号字并先量宽，动作名
+        // 按剩余宽度省略 —— 否则两者会叠字
         QString qual = QString::fromStdString(m_actions[i].qualifier);
         const QString at = QString::fromStdString(m_actions[i].time).trimmed();
         if (!at.isEmpty()) qual = at + QLatin1Char(' ') + qual;
-        const QFontMetrics fm(p->font());
-        const int qualW = fm.horizontalAdvance(qual);
+        const QFont baseFont = p->font();
+        QFont qualFont = baseFont;
+        qualFont.setPointSizeF(baseFont.pointSizeF() - 1.0);
+        const QFontMetrics fm(baseFont);
+        const QFontMetrics qfm(qualFont);
+        const int qualW = qfm.horizontalAdvance(qual);
         p->setPen(NodeSubTextColor());
         p->drawText(ab.adjusted(8, 0, -(qualW + 14), 0), Qt::AlignVCenter,
                     fm.elidedText(QString::fromStdString(m_actions[i].action),
-                                  Qt::ElideRight, qMax(0, int(ab.width()) - qualW - 22)));
+                                  Qt::ElideRight, qMax(0, int(ab.width()) - qualW - 12)));
+        p->setFont(qualFont);
         p->setPen(CanvasDark() ? QColor(0x8a, 0x9a, 0xaa) : QColor(0x8a, 0x8f, 0x96));
         p->drawText(ab.adjusted(ab.width() - qualW - 8, 0, -6, 0),
                     Qt::AlignVCenter | Qt::AlignRight, qual);
+        p->setFont(baseFont);
     }
 }
 
@@ -594,7 +602,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
         qualItems << QString::fromStdString(q);
     auto* table = new QTableWidget(int(item->actions().size()), 3, &dlg);
     table->setHorizontalHeaderLabels({tr("动作"), tr("限定符"), tr("时间")});
-    table->horizontalHeader()->setStretchLastSection(true);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->verticalHeader()->setVisible(false);
     table->setMinimumHeight(120);
     // 一行 = 一个动作挂接。时间列只在定时限定符（L/D/SD/DS/SL）下可编辑 ——
