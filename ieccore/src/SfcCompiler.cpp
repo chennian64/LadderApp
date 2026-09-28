@@ -26,7 +26,7 @@ namespace {
 
 constexpr int kSetBit = 1, kClearBit = 2;
 constexpr int kVarToLit = 4, kVarToVar = 5;
-constexpr int kAdd = 7;
+constexpr int kAdd = 7, kSub = 8;
 constexpr int kAnd = 24, kOr = 25, kNot = 27;
 constexpr int kIfBitSet = 50, kIfBitClear = 51;
 constexpr int kIfVarGrtVar = 54;   // vars[n1] > vars[n2]（倒过来写 = "小于"）
@@ -367,51 +367,180 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         Emit(kVarToVar, stepX(s.name), u2);
     }
 
-    // ---- 4. S/R 存储标志（IEC：同拍 S/R 冲突 R 优先 —— 先 S 后 R 两遍处理）----
-    for (int pass = 0; pass < 2; ++pass) {
-        const bool isSet = pass == 0;
-        for (const auto& s : c.steps) {
-            for (const auto& [action, q] : s.actions) {
-                auto it = actionCanon.find(ToLowerCopy(action));
-                if (it == actionCanon.end()) continue;  // 校验已拦截
-                if (isSet && q == "S") {
-                    Emit(kIfBitSet, stepX(s.name));
-                    Emit(kSetBit, pre + "_s_" + it->second);
-                    Emit(kEndIf);
-                } else if (!isSet && q == "R") {
-                    Emit(kIfBitSet, stepX(s.name));
-                    Emit(kClearBit, pre + "_s_" + it->second);
-                    Emit(kEndIf);
-                }
+    // ---- 3.5 进入沿/离开沿与定时量装订 ----
+    // activated = X AND NOT P（本拍刚进入该步）；deactivated = NOT X AND P（刚离开）。
+    // P 是上一拍结束时的 X（第 6 节保存），所以这两沿就是参考关联段里的
+    // activated/desactivated。按需发射，同一步的两沿各共用一份临时量。
+    std::map<std::string, std::string> enterVar, leaveVar;
+    auto edgeOf = [&](const std::string& stepName, bool enter) -> std::string {
+        std::map<std::string, std::string>& m = enter ? enterVar : leaveVar;
+        const auto it = m.find(stepName);
+        if (it != m.end()) return it->second;
+        const std::string v = pre + (enter ? "_act_" : "_dea_") + stepName;
+        const std::string t = pre + (enter ? "_actn_" : "_dean_") + stepName;
+        Emit(kVarToVar, t, enter ? stepP(stepName) : stepX(stepName));
+        Emit(kNot, t, t);
+        if (enter) Emit(kAnd, v, stepX(stepName), t);
+        else       Emit(kAnd, v, t, stepP(stepName));
+        m.emplace(stepName, v);
+        return v;
+    };
+    // 定时量槽名 _<kind>_<动作>_<步>（与 1.5 的动作时间槽 _at_ 同构；同一
+    //（动作, 步）挂多次同一限定符时槽同名 —— 各处先写后读，顺序发射不互相污染）
+    auto slot = [&](const char* kind, const std::string& act,
+                    const std::string& stepName) {
+        return pre + "_" + kind + "_" + act + "_" + stepName;
+    };
+
+    // 装订（4a）：
+    //   L/D   —— 记进入时刻 _t0_<步>（参考在 set_step 里把步的 T.value 清零，等价）。
+    //            守卫处每周期重算 elapsed = now - t0，所以"动作时间写变量"与参考
+    //            一致：每周期取变量的当前值。
+    //   SD/DS —— 进入沿起表：_srt_ = now + 动作时间，armed 位 _srton_ 置 1。参考用
+    //            "剩余时间倒数、0 = 无待定"的哨兵（SD, T#0ms 会被静默吞掉），这里
+    //            换成显式 armed 位 + 绝对截止时刻：T#0ms 就是"立即"。
+    //   DS    —— 再在离开沿撤表（SD 不撤，这是两个限定符的定义差别），见 4d。
+    //   SL    —— 置位与复位表在 4b/4c，因为同拍 S/R 冲突要 R 优先。
+    std::set<std::string> t0Armed;
+    for (const auto& s : c.steps) {
+        for (const auto& as : s.actions) {
+            if (!SfcIsTimedQualifier(as.qualifier)) continue;
+            const auto it = actionCanon.find(ToLowerCopy(as.action));
+            if (it == actionCanon.end()) continue;  // 校验已拦截
+            const std::string q = as.qualifier;
+            if (q == "L" || q == "D") {
+                if (!t0Armed.insert(s.name).second) continue;
+                Emit(kIfBitSet, edgeOf(s.name, true));
+                Emit(kVarToVar, pre + "_t0_" + s.name, now);
+                Emit(kEndIf);
+            } else if (q == "SD" || q == "DS") {
+                const std::string srt = slot("srt", it->second, s.name);
+                Emit(kIfBitSet, edgeOf(s.name, true));
+                Emit(kVarToVar, srt, now);
+                Emit(kAdd, srt, srt, slot("at", it->second, s.name));
+                Emit(kVarToLit, slot("srton", it->second, s.name), "", "", 1);
+                Emit(kEndIf);
             }
         }
     }
 
+    // ---- 4b. 置位遍（S / SL 置位与复位表 / SD / DS 到点）----
+    for (const auto& s : c.steps) {
+        for (const auto& as : s.actions) {
+            const auto it = actionCanon.find(ToLowerCopy(as.action));
+            if (it == actionCanon.end()) continue;  // 校验已拦截
+            const std::string flag = pre + "_s_" + it->second;
+            const std::string q = as.qualifier;
+            if (q == "S") {
+                Emit(kIfBitSet, stepX(s.name));
+                Emit(kSetBit, flag);
+                Emit(kEndIf);
+            } else if (q == "SL") {
+                // 激活沿置位存储 + 起复位表：t 后自动复位
+                const std::string rrt = slot("rrt", it->second, s.name);
+                Emit(kIfBitSet, edgeOf(s.name, true));
+                Emit(kSetBit, flag);
+                Emit(kVarToVar, rrt, now);
+                Emit(kAdd, rrt, rrt, slot("at", it->second, s.name));
+                Emit(kVarToLit, slot("rrton", it->second, s.name), "", "", 1);
+                Emit(kEndIf);
+            } else if (q == "SD" || q == "DS") {
+                const std::string on = slot("srton", it->second, s.name);
+                Emit(kIfBitSet, on);
+                Emit(kIfVarGrtVar, slot("srt", it->second, s.name), now);
+                Emit(kElse);  // 到点：置位存储 + 收表（只置位一次）
+                Emit(kSetBit, flag);
+                Emit(kVarToLit, on, "", "", 0);
+                Emit(kEndIf);
+                Emit(kEndIf);
+            }
+        }
+    }
+
+    // ---- 4c. 复位遍（R / SL 到点复位）—— 置于置位遍之后：同拍冲突 R 优先 ----
+    for (const auto& s : c.steps) {
+        for (const auto& as : s.actions) {
+            const auto it = actionCanon.find(ToLowerCopy(as.action));
+            if (it == actionCanon.end()) continue;  // 校验已拦截
+            const std::string flag = pre + "_s_" + it->second;
+            const std::string q = as.qualifier;
+            if (q == "R") {
+                Emit(kIfBitSet, stepX(s.name));
+                Emit(kClearBit, flag);
+                Emit(kEndIf);
+            } else if (q == "SL") {
+                const std::string on = slot("rrton", it->second, s.name);
+                Emit(kIfBitSet, on);
+                Emit(kIfVarGrtVar, slot("rrt", it->second, s.name), now);
+                Emit(kElse);  // t 到：自动复位（之后可再被 S/SL 置位）
+                Emit(kClearBit, flag);
+                Emit(kVarToLit, on, "", "", 0);
+                Emit(kEndIf);
+                Emit(kEndIf);
+            }
+        }
+    }
+
+    // ---- 4d. DS 离开沿撤表 ----
+    // 放在到点判定之后：同一拍既到点又离开时，参考的实现次序（周期头先减定时器、
+    // 关联段再撤）是到点为先。撤表只停掉未到点的计时，已置位的存储不受影响。
+    for (const auto& s : c.steps) {
+        for (const auto& as : s.actions) {
+            if (as.qualifier != "DS") continue;
+            const auto it = actionCanon.find(ToLowerCopy(as.action));
+            if (it == actionCanon.end()) continue;  // 校验已拦截
+            Emit(kIfBitSet, edgeOf(s.name, false));
+            Emit(kVarToLit, slot("srton", it->second, s.name), "", "", 0);
+            Emit(kEndIf);
+        }
+    }
+
     // ---- 5. 动作守卫 + 体 ----
+    // 守卫 = OR(各挂接条件的贡献)。存储类限定符（S/R/SD/DS/SL）的贡献都是存储
+    // 标志本身 —— 与参考"state |= stored"一致；L/D 是纯电平（不存储），P0 是
+    // 离开沿，N 是激活电平。
     for (const auto& a : c.actions) {
-        // 守卫 = OR(各挂接条件的贡献)
         const std::string guard = pre + "_g_" + a.name;
+        const std::string flag = pre + "_s_" + a.name;
         bool hasGuard = false;
+        auto contribute = [&](const std::string& cond) {
+            if (hasGuard) Emit(kOr, guard, guard, cond);
+            else Emit(kVarToVar, guard, cond);
+            hasGuard = true;
+        };
         for (const auto& s : c.steps) {
-            for (const auto& [action, q] : s.actions) {
-                if (!IEquals(action, a.name.c_str())) continue;
-                std::string cond;
-                if (q == "S" || q == "R") {
-                    cond = pre + "_s_" + a.name;
-                } else if (q == "P") {
-                    // 激活沿：X AND NOT P
-                    const std::string e = pre + "_pe_" + a.name + "_" + s.name;
-                    const std::string np = pre + "_np_" + a.name + "_" + s.name;
-                    Emit(kVarToVar, np, stepP(s.name));
-                    Emit(kNot, np, np);
-                    Emit(kAnd, e, stepX(s.name), np);
-                    cond = e;
+            for (const auto& as : s.actions) {
+                if (!IEquals(as.action, a.name.c_str())) continue;
+                const std::string q = as.qualifier;
+                if (q == "S" || q == "R" || q == "SD" || q == "DS" || q == "SL") {
+                    contribute(flag);
+                } else if (q == "P" || q == "P1") {
+                    contribute(edgeOf(s.name, true));  // 激活沿一次
+                } else if (q == "P0") {
+                    contribute(edgeOf(s.name, false));  // 失活沿一次
+                } else if (q == "L" || q == "D") {
+                    // L：X AND elapsed < 时间；D：X AND elapsed >= 时间
+                    //（参考的 __time_cmp(T.value, t) 同序：比较的两个操作数
+                    // 一个来自步、一个每周期现取）
+                    const std::string atv = slot("at", a.name, s.name);
+                    const std::string el = slot("el", a.name, s.name);
+                    const std::string qv = slot("q", a.name, s.name);
+                    Emit(kVarToVar, el, now);
+                    Emit(kSub, el, el, pre + "_t0_" + s.name);
+                    Emit(kVarToLit, qv, "", "", 0);
+                    Emit(kIfBitSet, stepX(s.name));
+                    Emit(kIfVarGrtVar, atv, el);  // 时间 > 已过 = 还没到点
+                    if (q == "L") Emit(kVarToLit, qv, "", "", 1);
+                    else {
+                        Emit(kElse);
+                        Emit(kVarToLit, qv, "", "", 1);
+                    }
+                    Emit(kEndIf);
+                    Emit(kEndIf);
+                    contribute(qv);
                 } else {  // N
-                    cond = stepX(s.name);
+                    contribute(stepX(s.name));
                 }
-                if (hasGuard) Emit(kOr, guard, guard, cond);
-                else Emit(kVarToVar, guard, cond);
-                hasGuard = true;
             }
         }
         if (!hasGuard) continue;  // 未被任何步引用（校验已报错）

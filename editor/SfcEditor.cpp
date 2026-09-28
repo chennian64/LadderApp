@@ -103,7 +103,7 @@ void SfcStepItem::setInitial(bool on)
     update();
 }
 
-void SfcStepItem::setActions(const std::vector<std::pair<std::string, std::string>>& a)
+void SfcStepItem::setActions(const std::vector<SfcActionAssoc>& a)
 {
     m_actions = a;
     prepareGeometryChange();
@@ -152,7 +152,7 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
     p->setPen(NodeTextColor());
     p->drawText(box, Qt::AlignCenter, m_name);
 
-    // 动作块（名称 + 限定符）
+    // 动作块（名称 + 限定符[+ 时间]）
     for (size_t i = 0; i < m_actions.size(); ++i) {
         const QRectF ab(4, kStepH + 2 + i * kActH, kStepW - 8, kActH - 3);
         p->setPen(QPen(ActBorderColor(), 1));
@@ -160,10 +160,13 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
         p->drawRoundedRect(ab, 3, 3);
         p->setPen(NodeSubTextColor());
         p->drawText(ab.adjusted(8, 0, -30, 0), Qt::AlignVCenter,
-                    QString::fromStdString(m_actions[i].first));
-        const QString qual = QString::fromStdString(m_actions[i].second);
+                    QString::fromStdString(m_actions[i].action));
+        // 限定符右对齐；定时限定符把时间写在其左侧（不带时间时退化为原样）
+        QString qual = QString::fromStdString(m_actions[i].qualifier);
+        const QString at = QString::fromStdString(m_actions[i].time).trimmed();
+        if (!at.isEmpty()) qual = at + QLatin1Char(' ') + qual;
         p->setPen(CanvasDark() ? QColor(0x8a, 0x9a, 0xaa) : QColor(0x8a, 0x8f, 0x96));
-        p->drawText(ab.adjusted(ab.width() - 34, 0, -6, 0),
+        p->drawText(ab.adjusted(ab.width() - 90, 0, -6, 0),
                     Qt::AlignVCenter | Qt::AlignRight, qual);
     }
 }
@@ -584,27 +587,45 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
     QStringList qualItems;
     for (const auto& q : ladderapp::SfcSupportedQualifiers())
         qualItems << QString::fromStdString(q);
-    auto* table = new QTableWidget(int(item->actions().size()), 2, &dlg);
-    table->setHorizontalHeaderLabels({tr("动作"), tr("限定符")});
+    auto* table = new QTableWidget(int(item->actions().size()), 3, &dlg);
+    table->setHorizontalHeaderLabels({tr("动作"), tr("限定符"), tr("时间")});
     table->horizontalHeader()->setStretchLastSection(true);
     table->verticalHeader()->setVisible(false);
     table->setMinimumHeight(120);
-    for (int r = 0; r < table->rowCount(); ++r) {
+    // 一行 = 一个动作挂接。时间列只在定时限定符（L/D/SD/DS/SL）下可编辑 ——
+    // 判据用 SfcIsTimedQualifier（与编译器同一事实源）。构造集中在这里，
+    // 初始填充与"添加动作块"共用。
+    auto makeRow = [&](int r, const QString& act, const QString& qual,
+                       const QString& time) {
         auto* nameC = new QComboBox(table);
         nameC->setEditable(true);
         for (const auto& a : m_actions)
             nameC->addItem(QString::fromStdString(a.name));
-        nameC->setCurrentText(QString::fromStdString(item->actions()[r].first));
+        nameC->setCurrentText(act);
         table->setCellWidget(r, 0, nameC);
         auto* qualC = new QComboBox(table);
         qualC->addItems(qualItems);
         // 工程文件里可能带着本版本不支持的限定符（加载不再拦截，交给编译报错）；
         // 若不在下拉项里，非编辑态会把显示退化成第一项并在保存时静默改写，故补进去。
-        const std::string curQual = item->actions()[r].second;
-        if (!curQual.empty() && !qualItems.contains(QString::fromStdString(curQual)))
-            qualC->addItem(QString::fromStdString(curQual));
-        qualC->setCurrentText(QString::fromStdString(curQual));
+        if (!qual.isEmpty() && !qualItems.contains(qual)) qualC->addItem(qual);
+        qualC->setCurrentText(qual.isEmpty() ? QStringLiteral("N") : qual);
         table->setCellWidget(r, 1, qualC);
+        auto* timeEdit = new QLineEdit(time, table);
+        timeEdit->setPlaceholderText(QStringLiteral("T#100ms"));
+        timeEdit->setEnabled(
+            ladderapp::SfcIsTimedQualifier(qualC->currentText().toStdString()));
+        connect(qualC, &QComboBox::currentTextChanged, timeEdit,
+                [timeEdit](const QString& q) {
+                    timeEdit->setEnabled(
+                        ladderapp::SfcIsTimedQualifier(q.toStdString()));
+                });
+        table->setCellWidget(r, 2, timeEdit);
+    };
+    for (int r = 0; r < table->rowCount(); ++r) {
+        const SfcActionAssoc& as = item->actions()[r];
+        makeRow(r, QString::fromStdString(as.action),
+                QString::fromStdString(as.qualifier),
+                QString::fromStdString(as.time));
     }
 
     auto* rowBtns = new QHBoxLayout;
@@ -621,18 +642,10 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                                     &dlg);
     lay->addWidget(bb);
-    connect(btnAdd, &QToolButton::clicked, &dlg, [this, table] {
+    connect(btnAdd, &QToolButton::clicked, &dlg, [&] {
         const int r = table->rowCount();
         table->insertRow(r);
-        auto* nameC = new QComboBox(table);
-        nameC->setEditable(true);
-        for (const auto& a : m_actions)
-            nameC->addItem(QString::fromStdString(a.name));
-        table->setCellWidget(r, 0, nameC);
-        auto* qualC = new QComboBox(table);
-        for (const auto& q : ladderapp::SfcSupportedQualifiers())
-            qualC->addItem(QString::fromStdString(q));
-        table->setCellWidget(r, 1, qualC);
+        makeRow(r, QString(), QStringLiteral("N"), QString());
     });
     connect(btnDel, &QToolButton::clicked, &dlg, [table, &dlg] {
         const int r = table->currentRow();
@@ -681,6 +694,21 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
                 seen.push_back(an.toStdString());
             }
         }
+        if (why.isEmpty()) {
+            // 定时限定符必须带动作时间 —— 这里拦一道，免得存下去等编译器报错
+            for (int r = 0; r < table->rowCount(); ++r) {
+                auto* qualC = qobject_cast<QComboBox*>(table->cellWidget(r, 1));
+                auto* timeEdit = qobject_cast<QLineEdit*>(table->cellWidget(r, 2));
+                if (qualC == nullptr) continue;
+                if (!ladderapp::SfcIsTimedQualifier(qualC->currentText().toStdString()))
+                    continue;
+                if (timeEdit == nullptr || timeEdit->text().trimmed().isEmpty()) {
+                    why = tr("限定符 '%1' 需要动作时间（如 T#100ms，或一个变量名）。")
+                              .arg(qualC->currentText());
+                    break;
+                }
+            }
+        }
         if (!why.isEmpty()) {
             QMessageBox::warning(&dlg, tr("编辑步"), why);
             return;   // 不关窗，输入保留
@@ -693,15 +721,21 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
 
     const QString newName = nameEdit->text().trimmed();
     // 收集动作挂接（校验已在对话框内完成）
-    std::vector<std::pair<std::string, std::string>> acts;
+    std::vector<SfcActionAssoc> acts;
     for (int r = 0; r < table->rowCount(); ++r) {
         auto* nameC = qobject_cast<QComboBox*>(table->cellWidget(r, 0));
         auto* qualC = qobject_cast<QComboBox*>(table->cellWidget(r, 1));
+        auto* timeEdit = qobject_cast<QLineEdit*>(table->cellWidget(r, 2));
         if (nameC == nullptr) continue;
         const QString an = nameC->currentText().trimmed();
         if (an.isEmpty()) continue;
-        acts.emplace_back(an.toStdString(),
-                          qualC != nullptr ? qualC->currentText().toStdString() : "N");
+        SfcActionAssoc as;
+        as.action = an.toStdString();
+        as.qualifier = qualC != nullptr ? qualC->currentText().toStdString() : "N";
+        // 非定时限定符的时间框是禁用态，其内容不随行保存（校验已拦定时缺时间）
+        if (timeEdit != nullptr && ladderapp::SfcIsTimedQualifier(as.qualifier))
+            as.time = timeEdit->text().trimmed().toStdString();
+        acts.push_back(std::move(as));
     }
 
     item->setName(newName);
@@ -942,16 +976,16 @@ void SfcScene::EditActionsDialog()
         auto acts = s->actions();
         bool touched = false;
         for (auto& a : acts) {
-            const auto rn = renames.find(a.first);
+            const auto rn = renames.find(a.action);
             if (rn != renames.end()) {
-                a.first = rn->second;
+                a.action = rn->second;
                 touched = true;
             }
         }
         if (!removed.empty()) {
-            std::vector<std::pair<std::string, std::string>> kept;
+            std::vector<SfcActionAssoc> kept;
             for (const auto& a : acts) {
-                if (removed.count(a.first) == 0)
+                if (removed.count(a.action) == 0)
                     kept.push_back(a);
                 else
                     touched = true;

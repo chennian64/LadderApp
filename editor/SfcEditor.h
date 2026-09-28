@@ -14,6 +14,7 @@
 #include "ladderapp/iec/SfcModel.hpp"
 
 using ladderapp::SfcAction;
+using ladderapp::SfcActionAssoc;
 using ladderapp::SfcChart;
 using ladderapp::SfcStep;
 using ladderapp::SfcTransition;
@@ -29,14 +30,11 @@ public:
     QString id() const { return m_id; }
     QString stepName() const { return m_name; }
     bool isInitial() const { return m_initial; }
-    const std::vector<std::pair<std::string, std::string>>& actions() const
-    {
-        return m_actions;
-    }
+    const std::vector<SfcActionAssoc>& actions() const { return m_actions; }
 
     void setName(const QString& n);
     void setInitial(bool on);
-    void setActions(const std::vector<std::pair<std::string, std::string>>& a);
+    void setActions(const std::vector<SfcActionAssoc>& a);
     void SyncFromChart(const SfcStep& s);
 
     QRectF boundingRect() const override;
@@ -54,7 +52,7 @@ private:
     SfcScene* m_scene{nullptr};
     QString m_id, m_name;
     bool m_initial{false};
-    std::vector<std::pair<std::string, std::string>> m_actions;
+    std::vector<SfcActionAssoc> m_actions;
 };
 
 class SfcTransitionItem : public QGraphicsObject
