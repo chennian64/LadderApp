@@ -122,3 +122,19 @@ tmp/
 temp/
 uploads/
 media/
+
+# --- LadderApp: 临时文件与测试截图 ---
+# CTest 输出
+Testing/
+# Trae IDE 本地配置
+.trae/
+# AI 助手记忆文件
+.memory.md
+build_log.txt
+# 设备管理器截图
+device_shots/
+# 编辑器/运行时各功能截图（shots_coil、shots_st 等）
+shots_*/
+# 测试代码与临时自测工程
+/test/
+tmp_selftest.ldproj

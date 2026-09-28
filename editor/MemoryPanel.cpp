@@ -1,6 +1,7 @@
 #include "MemoryPanel.h"
 
 #include <QCheckBox>
+#include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -9,6 +10,7 @@
 #include <QLineEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QStyle>
 #include <QTabBar>
@@ -233,11 +235,21 @@ void MemoryPanel::buildUi() {
     root->addLayout(hintRow);
 
     // ---- 主体：左卡片列 + 右（页签 + 工具行 + 表格）----
-    auto* cards = new QVBoxLayout;
+    // 卡片列放进滚动区：六张卡的固有高度约 640px，宿主窗口矮于它时 Qt 会**压缩**
+    // 行高，把总容量旋钮里的数字裁掉（数字右对齐，先裁高位）——滚动而非压缩。
+    auto* cardsScroll = new QScrollArea(this);
+    cardsScroll->setObjectName(QStringLiteral("areaCardsScroll"));
+    cardsScroll->setWidgetResizable(true);
+    cardsScroll->setFrameShape(QFrame::NoFrame);
+    cardsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* cardsHost = new QWidget(cardsScroll);
+    auto* cards = new QVBoxLayout(cardsHost);
+    cards->setContentsMargins(0, 0, 0, 0);
     cards->setSpacing(6);
     for (int a = 0; a < MemoryConfig::kAreaCount; ++a) {
         const QString name = MemoryConfig::AreaName(static_cast<MemoryConfig::Area>(a));
-        auto* g = new QGroupBox(QStringLiteral("%1(%2)").arg(name, MemoryConfig::AreaUnit()), this);
+        auto* g = new QGroupBox(QStringLiteral("%1(%2)").arg(name, MemoryConfig::AreaUnit()),
+                                cardsHost);
         g->setObjectName(QStringLiteral("areaCard_%1").arg(a));
         auto* hl = new QHBoxLayout(g);
         hl->setContentsMargins(8, 6, 8, 6);
@@ -262,6 +274,10 @@ void MemoryPanel::buildUi() {
         cap->setRange(0, static_cast<int>(MemoryConfig::kBytesMax));
         cap->setSingleStep(1024);
         cap->setSuffix(QStringLiteral(" B"));
+        // 数字右对齐：宽度不够会从左边裁掉高位（262144 显示成 …2144）——
+        // 连同箭头按钮一起算，至少留 130px 才放得下 8 位数 + 后缀
+        cap->setMinimumWidth(130);
+        cap->setToolTip(tr("本区总容量（字节）—— 改它就是改划分，装载期按它校验越界"));
         cap->setValue(static_cast<int>(m_mem.Bytes(static_cast<MemoryConfig::Area>(a))));
         capRow->addWidget(cap, 1);
         col->addLayout(capRow);
@@ -339,7 +355,8 @@ void MemoryPanel::buildUi() {
     right->addWidget(m_countLabel);
 
     auto* body = new QHBoxLayout;
-    body->addLayout(cards, 0);
+    cardsScroll->setWidget(cardsHost);
+    body->addWidget(cardsScroll, 0);
     body->addLayout(right, 1);
     root->addLayout(body, 1);
 

@@ -12,6 +12,8 @@
 #include <QTreeWidget>
 #include <QFile>
 #include <QJsonDocument>
+#include <QGraphicsItem>   // SFC 步编辑对话框截图（合成双击步图元）
+#include <QGraphicsView>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QIcon>
@@ -333,10 +335,12 @@ QString BuildDemoProject(const QString& path)
     {
         SfcChart ch;
         ch.actions.push_back({"Act1", "SY := 1;"});
+        ch.actions.push_back({"Act2", "SY := 0;"});
         SfcStep s; s.id = "s0"; s.name = "Step0"; s.initial = true;
         s.x = 120; s.y = 40; s.actions = {{"Act1", "N"}};
         ch.steps.push_back(s);
         s = SfcStep{}; s.id = "s1"; s.name = "Step1"; s.x = 120; s.y = 160;
+        s.actions = {{"Act2", "SD", "T#250ms"}};   // 定时限定符（截图验收用）
         ch.steps.push_back(s);
         s = SfcStep{}; s.id = "s2"; s.name = "Step2"; s.x = 40; s.y = 300;
         ch.steps.push_back(s);
@@ -869,6 +873,83 @@ int RunShotMode(QApplication& app, const QString& outDir)
             }
         }
     }
+    // SFC 步编辑对话框：合成双击打开步图元（exec 是嵌套模态循环，用一次性
+    // 定时器在循环里抓图、再 reject 掉）—— 动作表的第三列"时间"只有真开
+    // 一次才看得见
+    {
+        QWidget* sfcPage = nullptr;
+        if (tabs != nullptr) {
+            for (int i = 0; i < tabs->count(); ++i)
+                if (tabs->tabText(i).contains(QStringLiteral("SfcPrg")))
+                    sfcPage = tabs->widget(i);
+        }
+        auto* view = (sfcPage != nullptr)
+                         ? sfcPage->findChild<QGraphicsView*>() : nullptr;
+        QGraphicsItem* stepItem = nullptr;
+        if (view != nullptr && view->scene() != nullptr) {
+            for (QGraphicsItem* it : view->scene()->items()) {
+                auto* go = dynamic_cast<QGraphicsObject*>(it);
+                if (go != nullptr
+                    && QByteArray(go->metaObject()->className()) == "SfcStepItem") {
+                    stepItem = it;
+                    break;
+                }
+            }
+        }
+        bool dialogShot = false;
+        bool selHit = false;
+        bool hitAt = false;
+        bool inView = false;
+        QPoint vp;
+        if (view != nullptr && stepItem != nullptr) {
+            tabs->setCurrentWidget(sfcPage);
+            PumpEvents(200);
+            QTimer closer;
+            closer.setSingleShot(true);
+            closer.setInterval(250);
+            QObject::connect(&closer, &QTimer::timeout, [&]() {
+                // 这个对话框有父窗口（DialogParent 给的是视图），不在
+                // topLevelWidgets 里 —— 按全量控件找可见的模态 QDialog
+                QDialog* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (d == nullptr) {
+                    for (QWidget* w : QApplication::allWidgets()) {
+                        QDialog* c = qobject_cast<QDialog*>(w);
+                        if (c != nullptr && c->isVisible() && c->isModal()) {
+                            d = c;
+                            break;
+                        }
+                    }
+                }
+                if (d == nullptr) return;
+                d->grab().save(outDir + QStringLiteral("/sfc_step_dialog.png"));
+                dialogShot = true;
+                d->reject();
+            });
+            closer.start();
+            // 目标步可能不在当前视口里（画布可滚动）：先居中，再算视口坐标，
+            // 否则合成点击会落在空白处（命中不到图元 → 不选中 → 对话框不开）
+            view->centerOn(stepItem);
+            PumpEvents(80);
+            vp = view->mapFromScene(
+                stepItem->mapToScene(stepItem->boundingRect().center()));
+            hitAt = (view->itemAt(vp) == stepItem);
+            inView = view->viewport()->rect().contains(vp);
+            for (int type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease,
+                             QEvent::MouseButtonDblClick}) {
+                QMouseEvent ev(static_cast<QEvent::Type>(type), QPointF(vp),
+                               Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(view, &ev);
+            }
+            selHit = stepItem->isSelected();
+            PumpEvents(500);
+        }
+        std::fprintf(stderr,
+                     "sfc_step_dialog: %s (page=%d view=%d item=%d in=%d hit=%d sel=%d vp=%d,%d)\n",
+                     dialogShot ? "PASS" : "FAIL", sfcPage != nullptr,
+                     view != nullptr, stepItem != nullptr, inView, hitAt, selHit,
+                     vp.x(), vp.y());
+    }
+
     // LD 仿真运行值芯片：进入仿真模式并启动，导通首个触点后抓画布
     // （TON/CTU/ST_CALL 输出引脚显示实时值芯片，CODESYS 式）
     {

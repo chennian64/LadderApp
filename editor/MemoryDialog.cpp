@@ -13,7 +13,8 @@ MemoryDialog::MemoryDialog(const ProjectDoc& doc, QWidget* parent,
     : MDialog(parent)
 {
     setWindowTitle(tr("记忆区"));
-    resize(1000, 640);
+    // 六张卡的固有高度约 660px：默认给到 720 一屏放得下（矮窗口走卡片列滚动）
+    resize(1040, 720);
 
     m_panel = new MemoryPanel(this);
     m_panel->reload(doc, liveReport);

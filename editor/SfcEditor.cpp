@@ -10,6 +10,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QEvent>
+#include <QFontMetrics>
 #include <QFormLayout>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
@@ -158,15 +159,19 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
         p->setPen(QPen(ActBorderColor(), 1));
         p->setBrush(ActBodyColor());
         p->drawRoundedRect(ab, 3, 3);
-        p->setPen(NodeSubTextColor());
-        p->drawText(ab.adjusted(8, 0, -30, 0), Qt::AlignVCenter,
-                    QString::fromStdString(m_actions[i].action));
-        // 限定符右对齐；定时限定符把时间写在其左侧（不带时间时退化为原样）
+        // 限定符右对齐；定时限定符把时间写在其左侧（不带时间时退化为原样）。
+        // 右侧文字先量宽，动作名按剩余宽度省略 —— 否则 "T#250ms SD" 会和名字叠字
         QString qual = QString::fromStdString(m_actions[i].qualifier);
         const QString at = QString::fromStdString(m_actions[i].time).trimmed();
         if (!at.isEmpty()) qual = at + QLatin1Char(' ') + qual;
+        const QFontMetrics fm(p->font());
+        const int qualW = fm.horizontalAdvance(qual);
+        p->setPen(NodeSubTextColor());
+        p->drawText(ab.adjusted(8, 0, -(qualW + 14), 0), Qt::AlignVCenter,
+                    fm.elidedText(QString::fromStdString(m_actions[i].action),
+                                  Qt::ElideRight, qMax(0, int(ab.width()) - qualW - 22)));
         p->setPen(CanvasDark() ? QColor(0x8a, 0x9a, 0xaa) : QColor(0x8a, 0x8f, 0x96));
-        p->drawText(ab.adjusted(ab.width() - 90, 0, -6, 0),
+        p->drawText(ab.adjusted(ab.width() - qualW - 8, 0, -6, 0),
                     Qt::AlignVCenter | Qt::AlignRight, qual);
     }
 }
