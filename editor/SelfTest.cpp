@@ -10,10 +10,12 @@
 #include <nlohmann/json.hpp>
 
 #include "EsiImportDialog.h"
+#include "SfcEditor.h"
 #include "export.h"
 #include "maincontrols.h"
 #include "ladderapp/common/ProjectDoc.hpp"
 #include "ladderapp/common/IrModel.hpp"
+#include "ladderapp/iec/SfcModel.hpp"
 
 namespace {
 
@@ -274,6 +276,41 @@ int RunSelfTest(const QString& samplePath)
                      backLd != nullptr ? backLd->ir.ops.size() : 0,
                      back.pous.size(), back.ethercat.ioBits.size(),
                      back.ethercat.axes.size());
+    }
+
+    // 5. SFC 画布往返：模型 -> SfcScene 图元 -> Chart() -> JSON -> 模型。
+    //    转换优先级 (PRIORITY := n) 是编辑器可写字段，图元层与 JSON 层都得活下来
+    {
+        ladderapp::SfcChart src;
+        src.actions.push_back({"A", "Y0 := 1;"});
+        ladderapp::SfcStep s0;
+        s0.id = "s0";
+        s0.name = "Step0";
+        s0.initial = true;
+        s0.actions.push_back({"A", "N"});
+        ladderapp::SfcStep s1 = s0;
+        s1.id = "s1";
+        s1.name = "Step1";
+        s1.initial = false;
+        s1.actions.clear();
+        src.steps = {s0, s1};
+        src.transitions.push_back({"t0", {"s0"}, {"s1"}, "SX", 2});
+        src.transitions.push_back({"t1", {"s0"}, {"s1"}, "SY", 0});
+        SfcScene scene;
+        scene.LoadChart(src);
+        const ladderapp::SfcChart got = scene.Chart();
+        if (got.transitions.size() != 2 || got.transitions[0].priority != 2 ||
+            got.transitions[1].priority != 0)
+            fail("SfcScene 往返丢失转换优先级");
+        if (got.transitions.empty() ||
+            got.transitions[0].from != std::vector<std::string>{"s0"} ||
+            got.transitions[0].to != std::vector<std::string>{"s1"})
+            fail("SfcScene 往返丢失转换端点");
+        std::string serr;
+        ladderapp::SfcChart viaJson;
+        if (!ladderapp::SfcFromJson(ladderapp::SfcToJson(got), viaJson, serr) ||
+            viaJson.transitions[0].priority != 2)
+            fail("SFC JSON 往返丢失转换优先级: " + serr);
     }
 
     if (failures == 0) {

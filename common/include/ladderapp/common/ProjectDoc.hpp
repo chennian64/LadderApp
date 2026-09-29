@@ -72,6 +72,15 @@ struct TaskConfig {
     int intervalUs = 0;
     int priority = 0;
     std::vector<std::string> pous;
+    // 看门狗：单次激活耗时超过它就转入 ERROR、不再被激活。0 = 取 2×intervalUs
+    //（与本轮之前那条限频告警同一根线，区别是现在真的会停）。放在 pous 之后是
+    // 为了让既有的 {"名字", 周期, 优先级, {"段"}} 位置初始化照旧可用。
+    int watchdogUs = 0;
+    // SINGLE 任务（IEC 61131-3 的事件触发任务）：不按周期到期，由 ST 里的
+    // T.START() 触发一次。事件源原文只在 CONFIGURATION 文本里存台账（TaskConfig
+    // 这一层不需要：触发通道是任务服务，不是事件名）。放在最后是同样的位置初始化
+    // 兼容考虑。
+    bool single = false;
 };
 
 // 工程引用的库（.ldlib，见 LibraryDoc.hpp）。导入采用 CODESYS 的"导入"语义：
@@ -84,11 +93,32 @@ struct LibraryRef {
     std::string file;                   // 来源 .ldlib 路径
     std::vector<std::string> pous;      // 从该库导入的 POU 名
     std::vector<std::string> types;     // 从该库导入的 TYPE 名
+    std::vector<std::string> globals;   // 从该库导入的全局变量名
 };
 
 struct AxisHomeParam { int method = 1; unsigned speedSwitch = 1000, speedZero = 100, acc = 1000; };
-struct AxisConfig { std::string name = "AX0"; int slave = 1; int mode = 1; AxisHomeParam home; };
+// 轴组态。countsPerUnitNum/Den = 工程单位 -> 脉冲计数的缩放：
+//   counts = round(units * Num / Den)，速度 counts/s、加速度 counts/s² 同理；
+//   反馈反向换算 units = counts * Den / Num。两者都必须为正（装载期校验）。
+struct AxisConfig {
+    std::string name = "AX0";
+    int slave = 1;
+    int mode = 1;
+    AxisHomeParam home;
+    long long countsPerUnitNum = 1;
+    long long countsPerUnitDen = 1;
+    std::string unit = "pulse";   // 工程单位名（mm/度…，展示用）
+};
 struct IoBitConfig { std::string name; int slave = 0; int idx = 0; bool input = true; };  // dir: in/out
+// 轴组：成员为 0 基轴号（对应 ethercat.axes 下标），1..8 个且组内不重复。
+struct AxisGroupConfig { std::string name = "G0"; std::vector<int> axes; };
+// 凸轮表一个点对（主/从位置，工程单位 LREAL；主轴序列必须严格单调、至少 2 点）
+struct CamPoint { double master = 0.0; double slave = 0.0; };
+struct CamTableConfig {
+    std::string name = "C0";
+    bool periodic = false;
+    std::vector<CamPoint> points;
+};
 
 // ---- 过程映像 ↔ I/O 板的可配置绑定 ----
 // 一条映射 = "映像里连续的 count 个字节 ←→ 某从站 IO 流里从 slaveByte 起的同样长度"。
@@ -190,7 +220,13 @@ struct EtherCatConfig {
     std::vector<AxisConfig> axes;
     std::vector<IoBitConfig> ioBits;
     std::vector<EsiDeviceRef> esiDevices;
+    std::vector<AxisGroupConfig> groups;       // MC_* 轴组
+    std::vector<CamTableConfig> camTables;     // MC_CamTableSelect 凸轮表
 };
+
+// EtherCatConfig 装载期校验：缩放为正、轴/组/表命名合法且互不冲突、组轴号在范围
+// 内 1..8 不重复、凸轮表 >=2 点且主轴严格单调。合法返回 true。
+bool ValidateEtherCatConfig(const EtherCatConfig& ec, std::string& err);
 
 // ---- 网络组态（CODESYS  Device 下的"网络组态"）：把所有通信连接都摆到明面上 ----
 // 一个端口可以同时开多种协议（CODESYS 就是端口下的复选框，例如网口同时跑

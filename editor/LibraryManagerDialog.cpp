@@ -1,5 +1,13 @@
-// 库管理器实现：主对话框（导入/删除/更新 + 库清单表）与导出对话框。
+// 库管理器实现：主对话框（导入/删除/更新 + 库清单表 + 内容树 + 合一详情面板）
+// 与导出对话框。
+// 详情面板对齐 CODESYS 库管理器的"图形的 / 输入／输出 / 文档"三个视图，但不做
+// 分页 —— 按用户要求合成一屏自上而下滚动：调用盒图形（FB/FUNCTION）→ 接口表
+// → 文档正文。TYPE 条目（ENUM/STRUCT/别名）与库全局变量表（VAR_GLOBAL）用同
+// 一面板的表格形态展示。
 #include "LibraryManagerDialog.h"
+
+#include "AppIcons.h"
+#include "StandardLibrary.h"
 
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -11,42 +19,433 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QScrollArea>
+#include <QSplitter>
+#include <QTableWidget>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <QFontDatabase>
+
+#include "ladderapp/common/StDecl.hpp"
+#include "ladderapp/st/StEngine.hpp"
+
 #include <algorithm>
+#include <cmath>
+#include <utility>
 
 namespace {
 
 // 库清单表列
 enum Col { ColName = 0, ColVersion, ColVendor, ColFile, ColPous, ColTypes, ColCount };
 
+// 内容树节点角色与类别
+const int RoleKind = Qt::UserRole + 11;
+const int RoleName = Qt::UserRole + 12;
+const char kKindLibrary[] = "library";
+const char kKindPou[] = "pou";
+const char kKindType[] = "type";
+const char kKindGvl[] = "gvl";
+
 // 确认导入：列出库内容，让用户决定是否合入工程
 bool ConfirmImport(const ladderapp::LibraryDoc& lib, const QString& file, QWidget* parent)
 {
+    const QString gv = lib.globals.empty()
+                           ? QString()
+                           : QObject::tr("、全局变量 %1 个").arg(int(lib.globals.size()));
     return QMessageBox::question(
                parent, QObject::tr("添加库"),
-               QObject::tr("库「%1」%2\n\n功能块/函数 %3 个，类型 %4 个。\n"
-                           "来源：%5\n\n导入内容将拷贝进本工程。")
+               QObject::tr("库「%1」%2\n\n功能块/函数 %3 个，类型 %4 个%5。\n"
+                           "来源：%6\n\n导入内容将拷贝进本工程。")
                    .arg(QString::fromStdString(lib.name))
                    .arg(lib.version.empty()
                             ? QString()
                             : QObject::tr("（版本 %1）").arg(QString::fromStdString(lib.version)))
                    .arg(int(lib.pous.size()))
                    .arg(int(ladderapp::DeclaredTypeNames(lib.stTypes).size()))
+                   .arg(gv)
                    .arg(file),
                QMessageBox::Ok | QMessageBox::Cancel)
            == QMessageBox::Ok;
 }
 
+//-----------------------------------------------------------------------------
+// 小工具
+//-----------------------------------------------------------------------------
+
+QLabel* MakeCaption(const QString& text, QWidget* parent)
+{
+    auto* lbl = new QLabel(text, parent);
+    QFont f = lbl->font();
+    f.setBold(true);
+    lbl->setFont(f);
+    return lbl;
+}
+
+// 灰底头条（对齐 CODESYS 详情面板顶部的 "FUNCTION_BLOCK XXX" 条）
+QWidget* MakeStrip(const QString& text, QWidget* parent)
+{
+    auto* w = new QWidget(parent);
+    w->setAutoFillBackground(true);
+    QPalette p = w->palette();
+    p.setColor(QPalette::Window, p.color(QPalette::AlternateBase));
+    w->setPalette(p);
+    auto* lay = new QHBoxLayout(w);
+    lay->setContentsMargins(8, 4, 8, 4);
+    auto* lbl = new QLabel(text, w);
+    QFont f = lbl->font();
+    f.setBold(true);
+    f.setPointSizeF(f.pointSizeF() + 1.0);
+    lbl->setFont(f);
+    lay->addWidget(lbl);
+    lay->addStretch(1);
+    return w;
+}
+
+QString DimsText(const std::vector<std::pair<long long, long long>>& dims)
+{
+    QString s;
+    for (const auto& d : dims) {
+        s += (s.isEmpty() ? QStringLiteral("[") : QStringLiteral(", "));
+        s += QStringLiteral("%1..%2").arg(d.first).arg(d.second);
+    }
+    return s + QStringLiteral("]");
+}
+
+// StStructMember -> 类型显示文本（数组/定长串展开）
+QString MemberTypeText(const ladderapp::StStructMember& m)
+{
+    if (!m.dims.empty())
+        return QStringLiteral("ARRAY") + DimsText(m.dims) +
+               QStringLiteral(" OF ") + QString::fromStdString(m.type);
+    if (m.strLen > 0)
+        return QStringLiteral("STRING[%1]").arg(m.strLen);
+    return QString::fromStdString(m.type);
+}
+
+// StTypeAlias -> 类型显示文本（别名目标）
+QString AliasTypeText(const ladderapp::StTypeAlias& a)
+{
+    if (!a.dims.empty())
+        return QStringLiteral("ARRAY") + DimsText(a.dims) +
+               QStringLiteral(" OF ") + QString::fromStdString(a.type);
+    if (a.strLen > 0)
+        return QStringLiteral("STRING[%1]").arg(a.strLen);
+    QString t = QString::fromStdString(a.type);
+    if (a.hasSub)
+        t += QStringLiteral("(%1..%2)").arg(a.subLo).arg(a.subHi);
+    return t;
+}
+
+// 行内注释剥离（(* *) 块注释带跨行状态 + // 行注释），供头行/成员注释扫描用
+QString StripLineComment(const QString& raw, bool* inComment)
+{
+    QString out;
+    const int n = raw.size();
+    for (int i = 0; i < n; ++i) {
+        const QChar c = raw[i];
+        if (!*inComment && c == QLatin1Char('(') && i + 1 < n &&
+            raw[i + 1] == QLatin1Char('*')) {
+            *inComment = true;
+            ++i;
+            continue;
+        }
+        if (*inComment && c == QLatin1Char('*') && i + 1 < n &&
+            raw[i + 1] == QLatin1Char(')')) {
+            *inComment = false;
+            ++i;
+            continue;
+        }
+        if (!*inComment && c == QLatin1Char('/') && i + 1 < n &&
+            raw[i + 1] == QLatin1Char('/'))
+            break;
+        if (!*inComment)
+            out += c;
+    }
+    return out;
+}
+
+// TYPE 块的头部文档：TYPE 关键字行之前的独立注释（LeadingCommentToDoc 不认识
+// TYPE 关键字，直接喂整块会把声明原文当文档收进去）
+QString LeadingTypeComment(const std::string& block)
+{
+    const QStringList lines = QString::fromStdString(block).split(QLatin1Char('\n'));
+    bool inComment = false;
+    int codeLine = lines.size();
+    for (int i = 0; i < lines.size(); ++i) {
+        if (!StripLineComment(lines[i], &inComment).trimmed().isEmpty()) {
+            codeLine = i;   // 首条代码行（= TYPE 关键字行）
+            break;
+        }
+    }
+    return LeadingCommentToDoc(lines.mid(0, codeLine).join(QLatin1Char('\n')));
+}
+
+// ST FUNCTION 头行返回类型：FUNCTION <名> : <类型>；取不到（非 ST/无返回）为空
+QString StFunctionReturnType(const std::string& text)
+{
+    static const QRegularExpression re(
+        QStringLiteral("^\\s*FUNCTION\\s+\\w+\\s*:\\s*(\\w+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QStringList lines = QString::fromStdString(text).split(QLatin1Char('\n'));
+    bool inComment = false;
+    for (const QString& raw : lines) {
+        const QString line = StripLineComment(raw, &inComment);
+        if (!line.trimmed().isEmpty()) {
+            const auto m = re.match(line);
+            return m.hasMatch() ? m.captured(1) : QString();
+        }
+    }
+    return {};
+}
+
+// TYPE 块内"行首标识符 -> 行尾注释"（ENUM 值 / STRUCT 成员注释列的兜底，
+// 尽力而为：单行多名字只取第一个，跨行注释不追溯）
+QHash<QString, QString> BlockMemberComments(const std::string& block)
+{
+    QHash<QString, QString> out;
+    static const QRegularExpression headIdent(QStringLiteral("^\\s*([A-Za-z_]\\w*)"));
+    const QStringList lines = QString::fromStdString(block).split(QLatin1Char('\n'));
+    bool inComment = false;
+    for (const QString& raw : lines) {
+        QString code = raw;
+        QString trail;
+        if (inComment) {
+            const int e = code.indexOf(QStringLiteral("*)"));
+            if (e < 0) continue;
+            code = code.mid(e + 2);
+            inComment = false;
+        }
+        const int cs = code.indexOf(QStringLiteral("(*"));
+        if (cs >= 0) {
+            int ce = code.indexOf(QStringLiteral("*)"), cs);
+            if (ce < 0) {
+                inComment = true;
+                ce = code.size();
+            }
+            trail = code.mid(cs + 2, ce - cs - 2);
+            code = code.left(cs);
+        } else {
+            const int ls = code.indexOf(QStringLiteral("//"));
+            if (ls >= 0) {
+                trail = code.mid(ls + 2);
+                code = code.left(ls);
+            }
+        }
+        const auto m = headIdent.match(code);
+        if (!m.hasMatch()) continue;
+        const QString key = m.captured(1).toUpper();
+        const QString c = trail.trimmed();
+        if (!c.isEmpty() && !out.contains(key)) out.insert(key, c);
+    }
+    return out;
+}
+
+// VarDecl 初始化列：初值原文本优先，数值非 0 时退回数值
+QString InitTextOf(const ladderapp::VarDecl& v)
+{
+    if (!v.initText.empty()) return QString::fromStdString(v.initText);
+    return v.init != 0 ? QString::number(v.init) : QString();
+}
+
+//-----------------------------------------------------------------------------
+// POU 调用盒（CODESYS "图形的"视图）：标题栏 + 左输入/右输出引脚，变量类型
+// 灰字随名字之后。VAR_IN_OUT 两侧都画引脚。
+//-----------------------------------------------------------------------------
+class PouInterfaceBox : public QWidget
+{
+public:
+    struct Pin {
+        QString name;
+        QString type;
+        bool inout = false;
+    };
+
+    explicit PouInterfaceBox(QWidget* parent = nullptr) : QWidget(parent)
+    {
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    }
+
+    void SetTitle(const QString& t) { m_title = t; }
+    void AddLeft(const QString& name, const QString& type, bool inout = false)
+    {
+        m_left.push_back({name, type, inout});
+    }
+    void AddRight(const QString& name, const QString& type, bool inout = false)
+    {
+        m_right.push_back({name, type, inout});
+    }
+
+    QSize sizeHint() const override
+    {
+        const QFontMetricsF fm(font());
+        const QFont bf = BoldFont();
+        const QFontMetricsF bfm(bf);
+        qreal content = 0;
+        const auto rowW = [&](const Pin& p) {
+            return fm.horizontalAdvance(p.name) + 12 + fm.horizontalAdvance(p.type) + 44;
+        };
+        for (const auto& p : m_left) content = qMax(content, rowW(p));
+        for (const auto& p : m_right) content = qMax(content, rowW(p));
+        qreal w = qMax(qMax(bfm.horizontalAdvance(m_title) + 56.0, 2 * content), 240.0);
+        const int rows = qMax(int(m_left.size()), int(m_right.size()));
+        const qreal h = kTitleH + rows * kRowH + 14;
+        return QSize(int(std::ceil(w)) + 10, int(std::ceil(h)) + 10);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter pt(this);
+        const QPalette pal = palette();
+        const QRectF box(2, 2, width() - 12, height() - 8);
+
+        QColor shadow = pal.color(QPalette::Shadow);
+        shadow.setAlpha(60);
+        pt.fillRect(box.translated(4, 4), shadow);
+
+        pt.fillRect(box, pal.color(QPalette::Base));
+        QPen pen(pal.color(QPalette::WindowText), 1.2);
+        pt.setPen(pen);
+        pt.drawRect(box);
+
+        // 标题栏
+        const QRectF titleBox(box.left(), box.top(), box.width(), kTitleH);
+        pt.fillRect(titleBox, pal.color(QPalette::Button));
+        pt.drawLine(QPointF(box.left(), box.top() + kTitleH),
+                    QPointF(box.right(), box.top() + kTitleH));
+        pt.setFont(BoldFont());
+        pt.drawText(titleBox, Qt::AlignCenter, m_title);
+
+        // 引脚行
+        QFont f = font();
+        QColor dim = pal.color(QPalette::WindowText);
+        dim.setAlpha(150);
+        const int rows = qMax(int(m_left.size()), int(m_right.size()));
+        const QFontMetricsF fm(f);
+        for (int i = 0; i < rows; ++i) {
+            const qreal cy = box.top() + kTitleH + i * kRowH + kRowH / 2.0;
+            pt.setPen(pen);
+            if (i < int(m_left.size()))
+                pt.drawLine(QPointF(box.left() - 7, cy), QPointF(box.left(), cy));
+            if (i < int(m_right.size()))
+                pt.drawLine(QPointF(box.right(), cy), QPointF(box.right() + 7, cy));
+            pt.setFont(f);
+            if (i < int(m_left.size())) {
+                const Pin& p = m_left[size_t(i)];
+                pt.setPen(pen);
+                pt.drawText(QRectF(box.left() + 8, cy - kRowH / 2.0, box.width() / 2.0, kRowH),
+                            Qt::AlignLeft | Qt::AlignVCenter, p.name);
+                pt.setPen(QPen(dim));
+                pt.drawText(QRectF(box.left() + 8 + fm.horizontalAdvance(p.name) + 12,
+                                   cy - kRowH / 2.0, box.width() / 2.0, kRowH),
+                            Qt::AlignLeft | Qt::AlignVCenter, p.type);
+            }
+            if (i < int(m_right.size())) {
+                const Pin& p = m_right[size_t(i)];
+                pt.setPen(pen);
+                pt.drawText(QRectF(box.left() + box.width() / 2.0, cy - kRowH / 2.0,
+                                   box.width() / 2.0 - 8, kRowH),
+                            Qt::AlignLeft | Qt::AlignVCenter, p.name);
+                pt.setPen(QPen(dim));
+                pt.drawText(QRectF(box.left() + box.width() / 2.0 + fm.horizontalAdvance(p.name) + 12,
+                                   cy - kRowH / 2.0, box.width() / 2.0 - 20, kRowH),
+                            Qt::AlignLeft | Qt::AlignVCenter, p.type);
+            }
+        }
+    }
+
+private:
+    QFont BoldFont() const
+    {
+        QFont f = font();
+        f.setBold(true);
+        return f;
+    }
+
+    static constexpr qreal kTitleH = 26.0;
+    static constexpr qreal kRowH = 22.0;
+    QString m_title;
+    std::vector<Pin> m_left;
+    std::vector<Pin> m_right;
+};
+
+// 接口表：名称/类型/段/地址/初始化/注释（名字列加粗，对齐 CODESYS 的粗体名字列）
+QTableWidget* MakeIfaceTable(QWidget* parent)
+{
+    auto* t = new QTableWidget(parent);
+    t->setColumnCount(6);
+    t->setHorizontalHeaderLabels({QObject::tr("名称"), QObject::tr("类型"),
+                                  QObject::tr("段"), QObject::tr("地址"),
+                                  QObject::tr("初始化"), QObject::tr("注释")});
+    t->setSelectionBehavior(QAbstractItemView::SelectRows);
+    t->setSelectionMode(QAbstractItemView::SingleSelection);
+    t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    t->setShowGrid(true);
+    t->verticalHeader()->setVisible(false);
+    t->verticalHeader()->setDefaultSectionSize(28);   // 显示前取不到真实行高，直接定死
+    t->horizontalHeader()->setStretchLastSection(true);
+    t->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    t->setMaximumHeight(220);
+    return t;
+}
+
+// 行数已知后按内容放开高度上限（行少不露滚动条，行多限高滚动）
+void FinishIfaceTable(QTableWidget* t)
+{
+    const int need = t->horizontalHeader()->height() + t->rowCount() * 28 + 8;
+    t->setMaximumHeight(qMin(380, qMax(need, 80)));
+}
+
+void AddIfaceRow(QTableWidget* t, const QString& name, const QString& type,
+                 const QString& cls, const QString& addr, const QString& init,
+                 const QString& comment, bool boldName = true)
+{
+    const int r = t->rowCount();
+    t->insertRow(r);
+    auto put = [&](int col, const QString& text) {
+        t->setItem(r, col, new QTableWidgetItem(text));
+    };
+    put(0, name);
+    put(1, type);
+    put(2, cls);
+    put(3, addr);
+    put(4, init);
+    put(5, comment);
+    if (boldName) {
+        QFont f = t->item(r, 0)->font();
+        f.setBold(true);
+        t->item(r, 0)->setFont(f);
+    }
+    if (!cls.isEmpty())
+        t->item(r, 2)->setToolTip(cls);
+}
+
+// POU 声明表 -> 接口行（ST 从源码声明段抽，IL/FBD/SFC 用自带声明表）
+std::vector<ladderapp::VarDecl> PouInterfaceVars(const ladderapp::PouDoc& p)
+{
+    if (p.language == ladderapp::PouLanguage::St) {
+        std::vector<ladderapp::VarDecl> vars;
+        for (auto& v : ladderapp::ParseStDecls(p.text).vars) vars.push_back(v);
+        return vars;
+    }
+    return p.vars;
+}
+
 } // namespace
 
+//-----------------------------------------------------------------------------
+// 主对话框
+//-----------------------------------------------------------------------------
 LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* parent)
     : MDialog(parent), m_doc(doc)
 {
     setWindowTitle(tr("库管理器"));
     setModal(true);
-    resize(760, 380);
+    resize(1040, 700);
 
     auto* root = new QVBoxLayout(this);
     m_table = new QTableWidget(this);
@@ -62,6 +461,28 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
     m_table->verticalHeader()->setVisible(false);
     root->addWidget(m_table, 1);
 
+    // ---- 内容树 | 合一详情面板（图形 + 输入/输出表 + 文档）----
+    auto* panes = new QSplitter(Qt::Horizontal, this);
+    m_tree = new QTreeWidget(panes);
+    m_tree->setHeaderHidden(true);
+    m_tree->setUniformRowHeights(true);
+
+    m_detailScroll = new QScrollArea(panes);
+    m_detailScroll->setWidgetResizable(true);
+    m_detailScroll->setFrameShape(QFrame::NoFrame);
+    m_detailHost = new QWidget(m_detailScroll);
+    m_detailLay = new QVBoxLayout(m_detailHost);
+    m_detailLay->setContentsMargins(10, 8, 10, 8);
+    m_detailLay->setSpacing(8);
+    m_detailScroll->setWidget(m_detailHost);
+
+    panes->addWidget(m_tree);
+    panes->addWidget(m_detailScroll);
+    panes->setStretchFactor(0, 1);
+    panes->setStretchFactor(1, 3);
+    panes->setSizes({230, 640});
+    root->addWidget(panes, 2);
+
     auto* btns = new QHBoxLayout;
     auto* addBtn = new QPushButton(tr("添加库…"), this);
     auto* delBtn = new QPushButton(tr("删除库"), this);
@@ -75,8 +496,9 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
     root->addLayout(btns);
 
     auto* hint = new QLabel(
-        tr("导入的库内容已拷贝进工程（POU 与 TYPE 同工程自有对象一样参与编译）；"
-           "删除库会撤掉该库带入的 POU 与类型，工程自有代码不受影响。"), this);
+        tr("导入的库内容已拷贝进工程（POU、TYPE 与全局变量同工程自有对象一样参与编译）；"
+           "删除库会撤掉该库带入的 POU、类型与全局变量，工程自有代码不受影响。"
+           "选中库后可在下方查看条目的接口图形、输入／输出与文档。"), this);
     hint->setWordWrap(true);
     root->addWidget(hint);
 
@@ -84,6 +506,10 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
     connect(delBtn, &QPushButton::clicked, this, &LibraryManagerDialog::removeLibrary);
     connect(updBtn, &QPushButton::clicked, this, &LibraryManagerDialog::updateLibrary);
     connect(mkBtn, &QPushButton::clicked, this, &LibraryManagerDialog::createLibrary);
+    connect(m_table, &QTableWidget::itemSelectionChanged, this,
+            &LibraryManagerDialog::rebuildTree);
+    connect(m_tree, &QTreeWidget::currentItemChanged, this,
+            [this](QTreeWidgetItem* cur, QTreeWidgetItem*) { showDetail(cur); });
 
     reloadTable();
 }
@@ -94,6 +520,13 @@ QString LibraryManagerDialog::selectedName() const
     if (row < 0) return {};
     const QTableWidgetItem* it = m_table->item(row, ColName);
     return it == nullptr ? QString() : it->text();
+}
+
+const ladderapp::LibraryRef* LibraryManagerDialog::selectedRef() const
+{
+    const QString name = selectedName();
+    if (name.isEmpty()) return nullptr;
+    return ladderapp::FindLibrary(m_doc, name.toStdString());
 }
 
 void LibraryManagerDialog::reloadTable()
@@ -115,6 +548,277 @@ void LibraryManagerDialog::reloadTable()
     }
     if (!m_doc.libraries.empty()) m_table->selectRow(0);
     m_table->resizeColumnsToContents();
+    rebuildTree();
+}
+
+// 按当前选中的库行重建内容树：库根 → POU / 数据类型 / 全局变量表
+void LibraryManagerDialog::rebuildTree()
+{
+    m_tree->blockSignals(true);
+    m_tree->clear();
+    const ladderapp::LibraryRef* ref = selectedRef();
+    QTreeWidgetItem* select = nullptr;
+    if (ref != nullptr) {
+        QString title = QString::fromStdString(ref->name);
+        if (!ref->version.empty()) title += QStringLiteral(", ") + QString::fromStdString(ref->version);
+        if (!ref->vendor.empty()) title += QStringLiteral(" (") + QString::fromStdString(ref->vendor) + QStringLiteral(")");
+        auto* rootIt = new QTreeWidgetItem(m_tree, {title});
+        rootIt->setIcon(0, AppIcons::Get(QStringLiteral("library")));
+        rootIt->setData(0, RoleKind, QLatin1String(kKindLibrary));
+        rootIt->setData(0, RoleName, QString::fromStdString(ref->name));
+
+        for (const auto& pn : ref->pous) {
+            const ladderapp::PouDoc* p = m_doc.FindPou(pn);
+            const bool isFb = p != nullptr && p->kind == ladderapp::PouKind::FunctionBlock;
+            auto* it = new QTreeWidgetItem(rootIt, {QString::fromStdString(pn)});
+            it->setIcon(0, AppIcons::Get(QLatin1String(isFb ? "pou_fb" : "pou_fun")));
+            it->setData(0, RoleKind, QLatin1String(kKindPou));
+            it->setData(0, RoleName, QString::fromStdString(pn));
+            it->setToolTip(0, isFb ? tr("FUNCTION_BLOCK") : tr("FUNCTION"));
+        }
+        if (!ref->types.empty()) {
+            auto* typesRoot = new QTreeWidgetItem(rootIt, {tr("数据类型")});
+            typesRoot->setIcon(0, AppIcons::Get(QStringLiteral("types")));
+            // 分组节点不可选中（setDisabled 会连子树一起禁掉，枚举/结构体就点不开了）
+            typesRoot->setFlags(typesRoot->flags() & ~Qt::ItemIsSelectable);
+            for (const auto& tn : ref->types) {
+                auto* it = new QTreeWidgetItem(typesRoot, {QString::fromStdString(tn)});
+                it->setIcon(0, AppIcons::Get(QStringLiteral("types")));
+                it->setData(0, RoleKind, QLatin1String(kKindType));
+                it->setData(0, RoleName, QString::fromStdString(tn));
+            }
+            typesRoot->setExpanded(true);
+        }
+        if (!ref->globals.empty()) {
+            auto* g = new QTreeWidgetItem(rootIt, {tr("全局变量表")});
+            g->setIcon(0, AppIcons::Get(QStringLiteral("globals")));
+            g->setData(0, RoleKind, QLatin1String(kKindGvl));
+            g->setData(0, RoleName, QString::fromStdString(ref->name));
+        }
+        rootIt->setExpanded(true);
+        select = rootIt;
+    }
+    m_tree->blockSignals(false);
+    if (select != nullptr)
+        m_tree->setCurrentItem(select);
+    else
+        showDetail(nullptr);
+}
+
+void LibraryManagerDialog::clearDetail()
+{
+    // 直接 delete 而非 deleteLater：详情在 currentItemChanged（同步槽）里重建，
+    // 没有事件循环来派发 DeferredDelete，旧控件会带着上一条目内容赖在屏幕上
+    while (QLayoutItem* it = m_detailLay->takeAt(0)) {
+        if (auto* w = it->widget()) delete w;
+        delete it;
+    }
+}
+
+// 详情：图形（调用盒）→ 输入/输出表 → 文档，合一滚动面板
+void LibraryManagerDialog::showDetail(QTreeWidgetItem* cur)
+{
+    clearDetail();
+    if (cur == nullptr) {
+        auto* hint = new QLabel(
+            tr("请先在上方表格中选择一个库，再在左侧树上选择要查看的条目。"), m_detailHost);
+        hint->setWordWrap(true);
+        hint->setEnabled(false);
+        m_detailLay->addWidget(hint, 1, Qt::AlignTop | Qt::AlignHCenter);
+        return;
+    }
+    const QString kind = cur->data(0, RoleKind).toString();
+    const QString name = cur->data(0, RoleName).toString();
+
+    if (kind == QLatin1String(kKindLibrary)) {
+        const ladderapp::LibraryRef* ref = ladderapp::FindLibrary(m_doc, name.toStdString());
+        if (ref == nullptr) return;
+        m_detailLay->addWidget(MakeStrip(tr("LIBRARY %1").arg(name), m_detailHost));
+        QString info;
+        if (!ref->version.empty()) info += tr("版本：%1\n").arg(QString::fromStdString(ref->version));
+        if (!ref->vendor.empty()) info += tr("厂商：%1\n").arg(QString::fromStdString(ref->vendor));
+        if (!ref->file.empty()) info += tr("来源：%1\n").arg(QString::fromStdString(ref->file));
+        info += tr("对象：功能块/函数 %1 个，类型 %2 个，全局变量 %3 个")
+                    .arg(int(ref->pous.size()))
+                    .arg(int(ref->types.size()))
+                    .arg(int(ref->globals.size()));
+        auto* lbl = new QLabel(info, m_detailHost);
+        lbl->setWordWrap(true);
+        lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_detailLay->addWidget(lbl);
+        m_detailLay->addWidget(MakeCaption(tr("文档"), m_detailHost));
+        auto* doc = new QLabel(tr("（库级说明在导出时的「说明」字段里填写；"
+                                  "选中具体条目可查看其接口图形与注释。）"), m_detailHost);
+        doc->setWordWrap(true);
+        doc->setEnabled(false);
+        m_detailLay->addWidget(doc);
+        m_detailLay->addStretch(1);
+        return;
+    }
+
+    if (kind == QLatin1String(kKindPou)) {
+        const ladderapp::PouDoc* p = m_doc.FindPou(name.toStdString());
+        if (p == nullptr) return;
+        const bool isFb = p->kind == ladderapp::PouKind::FunctionBlock;
+        const QString retType = isFb ? QString() : StFunctionReturnType(p->text);
+
+        m_detailLay->addWidget(MakeStrip(
+            isFb ? tr("FUNCTION_BLOCK %1").arg(name)
+                 : (retType.isEmpty() ? tr("FUNCTION %1").arg(name)
+                                      : tr("FUNCTION %1 : %2").arg(name, retType)),
+            m_detailHost));
+
+        // ---- 图形：调用盒 ----
+        const std::vector<ladderapp::VarDecl> vars = PouInterfaceVars(*p);
+        auto* box = new PouInterfaceBox(m_detailHost);
+        box->SetTitle(name);
+        for (const auto& v : vars) {
+            const QString cls = QString::fromStdString(ladderapp::StClassKeyword(v.cls));
+            const QString vn = QString::fromStdString(v.name);
+            const QString vt = QString::fromStdString(v.type);
+            if (cls == QLatin1String("VAR_INPUT"))
+                box->AddLeft(vn, vt);
+            else if (cls == QLatin1String("VAR_OUTPUT"))
+                box->AddRight(vn, vt);
+            else if (cls == QLatin1String("VAR_IN_OUT")) {
+                box->AddLeft(vn, vt, true);
+                box->AddRight(vn, vt, true);
+            } else if (!isFb && cls == QLatin1String("VAR")) {
+                box->AddLeft(vn, vt);   // FUNCTION 的形参域 = VAR 声明
+            }
+        }
+        if (!isFb && !retType.isEmpty()) box->AddRight(name, retType);
+        m_detailLay->addWidget(box, 0, Qt::AlignLeft | Qt::AlignTop);
+
+        // ---- 输入／输出表 ----
+        m_detailLay->addWidget(MakeCaption(tr("输入／输出"), m_detailHost));
+        auto* t = MakeIfaceTable(m_detailHost);
+        if (!isFb && !retType.isEmpty())
+            AddIfaceRow(t, name, retType, tr("返回值"), QString(), QString(), QString());
+        for (const auto& v : vars) {
+            AddIfaceRow(t, QString::fromStdString(v.name),
+                        QString::fromStdString(v.type),
+                        QString::fromStdString(ladderapp::StClassKeyword(v.cls)),
+                        QString::fromStdString(v.address),
+                        InitTextOf(v),
+                        QString::fromStdString(v.comment));
+        }
+        FinishIfaceTable(t);
+        m_detailLay->addWidget(t);
+
+        // ---- 文档 ----
+        m_detailLay->addWidget(MakeCaption(tr("文档"), m_detailHost));
+        QString doc;
+        if (p->language == ladderapp::PouLanguage::St ||
+            p->language == ladderapp::PouLanguage::Il)
+            doc = LeadingCommentToDoc(QString::fromStdString(p->text));
+        auto* docLbl = new QLabel(doc.isEmpty()
+                                      ? tr("（该 POU 没有头部注释；各变量的注释见上表。）")
+                                      : doc,
+                                  m_detailHost);
+        docLbl->setWordWrap(true);
+        docLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        if (doc.isEmpty()) docLbl->setEnabled(false);
+        m_detailLay->addWidget(docLbl);
+        m_detailLay->addStretch(1);
+        return;
+    }
+
+    if (kind == QLatin1String(kKindType)) {
+        const std::string one = ladderapp::SelectTypeBlocks(m_doc.stTypes,
+                                                            {name.toStdString()});
+        ladderapp::StTypeTable tt;
+        ladderapp::StEngine::ParseTypes(one, tt, nullptr);
+        const auto sameName = [&](const std::string& k) {
+            return QString::fromStdString(k).compare(name, Qt::CaseInsensitive) == 0;
+        };
+
+        QString head = tr("TYPE %1").arg(name);
+        QString kindName;
+        std::vector<ladderapp::StStructMember> members;
+        std::vector<std::pair<QString, long long>> enumValues;
+        QString aliasText;
+        for (const auto& [k, v] : tt.structs)
+            if (sameName(k)) { kindName = QStringLiteral("STRUCT"); members = v; break; }
+        for (const auto& [k, v] : tt.enums)
+            if (sameName(k)) {
+                kindName = QStringLiteral("ENUM");
+                for (const auto& [vn, val] : v) enumValues.emplace_back(QString::fromStdString(vn), val);
+                break;
+            }
+        for (const auto& [k, v] : tt.aliases)
+            if (sameName(k)) { kindName = QStringLiteral("TYPE"); aliasText = AliasTypeText(v); break; }
+        if (!kindName.isEmpty()) head = tr("%1 %2").arg(kindName, name);
+        m_detailLay->addWidget(MakeStrip(head, m_detailHost));
+
+        m_detailLay->addWidget(MakeCaption(tr("输入／输出"), m_detailHost));
+        auto* t = MakeIfaceTable(m_detailHost);
+        const QHash<QString, QString> comments = BlockMemberComments(one);
+        if (kindName == QLatin1String("ENUM")) {
+            for (const auto& [vn, val] : enumValues) {
+                AddIfaceRow(t, vn, QString(), QString(), QString(), QString::number(val),
+                            comments.value(vn.toUpper()));
+                t->item(t->rowCount() - 1, 4)->setToolTip(
+                    QStringLiteral("16#") + QString::number(val, 16).toUpper());
+            }
+        } else if (kindName == QLatin1String("STRUCT")) {
+            for (const auto& m : members) {
+                AddIfaceRow(t, QString::fromStdString(m.name), MemberTypeText(m),
+                            QString(), QString(), QString(),
+                            comments.value(QString::fromStdString(m.name).toUpper()));
+            }
+        } else if (kindName == QLatin1String("TYPE")) {
+            AddIfaceRow(t, name, aliasText, QString(), QString(), QString(),
+                        comments.value(name.toUpper()));
+        }
+        if (t->rowCount() == 0) {
+            // 解析不出成员（依赖其他类型/写法超出词法兜底）：退回声明原文
+            auto* code = new QLabel(QString::fromStdString(one), m_detailHost);
+            code->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+            code->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            m_detailLay->addWidget(code);
+        } else {
+            FinishIfaceTable(t);
+            m_detailLay->addWidget(t);
+        }
+
+        m_detailLay->addWidget(MakeCaption(tr("文档"), m_detailHost));
+        const QString doc = LeadingTypeComment(one);
+        auto* docLbl = new QLabel(doc.isEmpty()
+                                      ? tr("（该类型声明没有头部注释。）")
+                                      : doc,
+                                  m_detailHost);
+        docLbl->setWordWrap(true);
+        docLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        if (doc.isEmpty()) docLbl->setEnabled(false);
+        m_detailLay->addWidget(docLbl);
+        m_detailLay->addStretch(1);
+        return;
+    }
+
+    if (kind == QLatin1String(kKindGvl)) {
+        const ladderapp::LibraryRef* ref = ladderapp::FindLibrary(m_doc, name.toStdString());
+        if (ref == nullptr) return;
+        m_detailLay->addWidget(MakeStrip(tr("VAR_GLOBAL %1").arg(name), m_detailHost));
+        m_detailLay->addWidget(MakeCaption(tr("输入／输出"), m_detailHost));
+        auto* t = MakeIfaceTable(m_detailHost);
+        for (const auto& gn : ref->globals) {
+            for (const auto& g : m_doc.globals) {
+                if (g.name != gn) continue;
+                AddIfaceRow(t, QString::fromStdString(g.name),
+                            QString::fromStdString(g.type),
+                            QStringLiteral("VAR_GLOBAL"),
+                            QString::fromStdString(g.address),
+                            InitTextOf(g),
+                            QString::fromStdString(g.comment));
+                break;
+            }
+        }
+        FinishIfaceTable(t);
+        m_detailLay->addWidget(t);
+        m_detailLay->addStretch(1);
+        return;
+    }
 }
 
 void LibraryManagerDialog::addLibrary()
@@ -129,9 +833,9 @@ void LibraryManagerDialog::addLibrary()
         QMessageBox::warning(this, tr("添加库"), QString::fromStdString(err));
         return;
     }
-    if (lib.pous.empty() && lib.stTypes.empty()) {
+    if (lib.pous.empty() && lib.stTypes.empty() && lib.globals.empty()) {
         QMessageBox::warning(this, tr("添加库"),
-                             tr("库「%1」里没有功能块/函数或类型。")
+                             tr("库「%1」里没有功能块/函数、类型或全局变量。")
                                  .arg(QString::fromStdString(lib.name)));
         return;
     }
@@ -142,12 +846,16 @@ void LibraryManagerDialog::addLibrary()
         QMessageBox::warning(this, tr("添加库"), QString::fromStdString(err));
         return;
     }
+    const QString gv = rep.globals.empty()
+                           ? QString()
+                           : tr("、%1 个全局变量").arg(int(rep.globals.size()));
     QMessageBox::information(
         this, tr("添加库"),
-        tr("已导入库「%1」：%2 个功能块/函数、%3 个类型。")
+        tr("已导入库「%1」：%2 个功能块/函数、%3 个类型%4。")
             .arg(QString::fromStdString(lib.name))
             .arg(int(rep.pous.size()))
-            .arg(int(rep.types.size())));
+            .arg(int(rep.types.size()))
+            .arg(gv));
     notifyChanged();
 }
 
@@ -161,13 +869,17 @@ void LibraryManagerDialog::removeLibrary()
     const ladderapp::LibraryRef* ref = ladderapp::FindLibrary(
         m_doc, name.toStdString());
     if (ref == nullptr) return;
+    const QString gv = ref->globals.empty()
+                           ? QString()
+                           : tr("、%1 个全局变量").arg(int(ref->globals.size()));
     const auto ret = QMessageBox::question(
         this, tr("删除库"),
-        tr("将从工程移除库「%1」及其带入的 %2 个 POU、%3 个类型。\n"
+        tr("将从工程移除库「%1」及其带入的 %2 个 POU、%3 个类型%4。\n"
            "工程自有代码不受影响。确定？")
             .arg(name)
             .arg(int(ref->pous.size()))
-            .arg(int(ref->types.size())),
+            .arg(int(ref->types.size()))
+            .arg(gv),
         QMessageBox::Ok | QMessageBox::Cancel);
     if (ret != QMessageBox::Ok) return;
     ladderapp::RemoveLibrary(m_doc, name.toStdString());
@@ -264,8 +976,13 @@ LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc, QWidg
     typeLay->addWidget(new QLabel(tr("数据类型（TYPE 声明）"), this));
     m_types = new QListWidget(this);
     typeLay->addWidget(m_types, 1);
+    auto* gvlLay = new QVBoxLayout;
+    gvlLay->addWidget(new QLabel(tr("全局变量（VAR_GLOBAL）"), this));
+    m_globals = new QListWidget(this);
+    gvlLay->addWidget(m_globals, 1);
     lists->addLayout(pouLay, 1);
     lists->addLayout(typeLay, 1);
+    lists->addLayout(gvlLay, 1);
     root->addLayout(lists, 1);
 
     auto* pathLay = new QHBoxLayout;
@@ -280,7 +997,7 @@ LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc, QWidg
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     root->addWidget(box);
 
-    // 候选清单：FB/FUNCTION POU + 已声明的 TYPE（默认全选）
+    // 候选清单：FB/FUNCTION POU + 已声明的 TYPE + 全局变量（默认全选）
     for (const auto& p : m_doc.pous) {
         if (p.kind != ladderapp::PouKind::FunctionBlock &&
             p.kind != ladderapp::PouKind::Function)
@@ -300,6 +1017,14 @@ LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc, QWidg
         it->setCheckState(Qt::Checked);
         m_types->addItem(it);
     }
+    for (const auto& g : m_doc.globals) {
+        auto* it = new QListWidgetItem(QString::fromStdString(g.name) +
+                                       QStringLiteral("  : ") +
+                                       QString::fromStdString(g.type));
+        it->setData(Qt::UserRole, QString::fromStdString(g.name));
+        it->setCheckState(Qt::Checked);
+        m_globals->addItem(it);
+    }
 
     connect(browse, &QPushButton::clicked, this, &LibraryExportDialog::browseSavePath);
     connect(box, &QDialogButtonBox::accepted, this, [this] {
@@ -308,8 +1033,9 @@ LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc, QWidg
             QMessageBox::warning(this, tr("创建库"), tr("请填写库名。"));
             return;
         }
-        if (lib.pous.empty() && lib.stTypes.empty()) {
-            QMessageBox::warning(this, tr("创建库"), tr("请至少勾选一个 POU 或类型。"));
+        if (lib.pous.empty() && lib.stTypes.empty() && lib.globals.empty()) {
+            QMessageBox::warning(this, tr("创建库"),
+                                 tr("请至少勾选一个 POU、类型或全局变量。"));
             return;
         }
         accept();
@@ -339,13 +1065,18 @@ ladderapp::LibraryDoc LibraryExportDialog::Result() const
             names->push_back(it->data(Qt::UserRole).toString().toStdString());
         }
     };
-    std::vector<std::string> pous, types;
+    std::vector<std::string> pous, types, globals;
     collect(m_pous, &pous);
     collect(m_types, &types);
+    collect(m_globals, &globals);
     for (const auto& p : m_doc.pous) {
         if (std::find(pous.begin(), pous.end(), p.name) == pous.end()) continue;
         lib.pous.push_back(p);
     }
     lib.stTypes = ladderapp::SelectTypeBlocks(m_doc.stTypes, types);
+    for (const auto& g : m_doc.globals) {
+        if (std::find(globals.begin(), globals.end(), g.name) == globals.end()) continue;
+        lib.globals.push_back(g);
+    }
     return lib;
 }

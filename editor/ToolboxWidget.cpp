@@ -24,6 +24,12 @@ const LdItem kLdRung[] = {
     {"分支", "并接分支（先选中触点）", 0x106, "branch"},
     {"输入", "可扩展输入触点", 0x21, "input"},
     {"运算块", "插入带 EN/ENO 的 POU/FB 调用（ST_CALL）", 0x52, "block"},
+    // 空运算块（CODESYS 的 "Insert Empty Box Operation"）：走输入助手选指令/POU/FB，
+    // 落地为不带 EN/ENO 引脚的运算框（首行仅类型名，能量线穿过框缘）
+    {"空运算块", "插入不带 EN/ENO 的运算块（空框）", 0x128, "block"},
+    {"跳转", "供电时跳转到同名标签处（跳过的梯级本周期不执行）", 0x12e, "jump"},
+    {"标签", "跳转目标标记（与 JMP 线圈同名配对）", 0x12f, "label"},
+    {"返回", "供电时结束本次扫描（返回到 POU 调用位置）", 0x130, "ret"},
 };
 const LdItem kLdBit[] = {
     {"常开触点", "位逻辑 · 常开", 0x21, "contact_no"},

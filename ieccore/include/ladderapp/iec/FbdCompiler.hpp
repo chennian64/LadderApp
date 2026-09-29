@@ -27,8 +27,10 @@ public:
     // cycleUs 用于 TON/TOF 的 ms -> 扫描周期数换算
     explicit FbdCompiler(int cycleUs = 1000) : cycleUs_(cycleUs) {}
 
-    // pouName 用于内部临时变量命名（跨 POU 唯一）。externalVars 未用（FBD 直接
-    // 引用共享变量表），保留与 ST/IL 引擎对称。
+    // pouName 用于内部临时变量命名（跨 POU 唯一）。externalVars = 本 POU 看得见的
+    // 变量名（接口 + 工程全局 + IO 位 + 轴状态）：为空是退化模式（老调用方只给图，
+    // 名字照写），非空是严格模式 —— var/out 节点引用表里没有的名字就报错，不再让
+    // 解释器"读即建 0"把拼错变量名变成静默错。判据与 IL 的 IlContext 同一条。
     FbdCompileResult Compile(const std::string& pouName, const FbdGraph& graph,
                              const std::vector<std::string>& externalVars = {});
 

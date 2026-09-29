@@ -11,9 +11,6 @@ struct Variable {
     DWORD   usedFlags;
 };
 
-struct AdcShadow {
-    SWORD   val;
-};
 constexpr int VAR_FLAG_TON = 0x00000001;
 constexpr int VAR_FLAG_TOF = 0x00000002;
 constexpr int VAR_FLAG_RTO = 0x00000004;
@@ -38,7 +35,6 @@ private:
     int _intPc{0};
     std::map<std::string,SingleBitItem> _singleBitItems;
     std::map<std::string,Variable> _variables;
-    std::map<std::string,AdcShadow> _adcShadows;
     std::map<std::string,std::string> _commments;
     std::map<std::string,long long> _monitorValues;   // 在线监控快照（显示用）
     bool _monitorActive{false};
@@ -65,8 +61,6 @@ public:
     void IncrementVariable(char *name);
     void SetSimulationVariable(char *name, SWORD val);
     SWORD GetSimulationVariable(char *name);
-    void SetAdcShadow(char *name, SWORD val);
-    SWORD GetAdcShadow(char *name);
     BOOL PlcCycleTimer(BOOL kill = FALSEQ);
     void SimulateOneCycle(BOOL forceRefresh);
     void StartSimulationTimer(void);

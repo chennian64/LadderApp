@@ -25,6 +25,10 @@ add_subdirectory(common)
 add_subdirectory(stengine)
 add_subdirectory(ieccore)
 add_subdirectory(irvm)
+add_subdirectory(motion)
 add_subdirectory(editor)
 add_subdirectory(runtime)
+# CTest：断言要被纳入才能当回归门（审计 §12 验收口径第 2 条）。
+# 具体分组与标签在 test/CMakeLists.txt 末尾。
+enable_testing()
 add_subdirectory(test)

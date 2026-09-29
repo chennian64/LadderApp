@@ -37,10 +37,9 @@ static QGridLayout* CommentGrid;
 static void MakeControls(void)
 {
     UiPort::NiceFont(CommentDialog);
-    QDialogButtonBox *ButtonBox = new QDialogButtonBox(QDialogButtonBox::Ok
-        | QDialogButtonBox::Cancel, Qt::Vertical,
-        CommentDialog);
+    QDialogButtonBox *ButtonBox = UiPort::MakeDialogButtons(CommentDialog);
     CommentTextbox = new QLineEdit();
+    CommentTextbox->setMinimumWidth(260);
     CommentGrid->addWidget(CommentTextbox, 0, 0);
     CommentGrid->addWidget(ButtonBox, 0, 1);
     QObject::connect(ButtonBox,
@@ -69,6 +68,7 @@ void Dialogs::ShowCommentDialog(char *comment)
     MakeControls();
     CommentTextbox->setText(comment);
     CommentTextbox->setFocus();
+    UiPort::FitDialog(CommentDialog, 420);
     int ret = Dialogs::Exec(CommentDialog);
     switch(ret)
     {

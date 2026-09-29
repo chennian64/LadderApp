@@ -93,6 +93,12 @@ public:
     // 注：FakeSetInput/FakeGetOutput 可在扫描线程外调用（内部加锁）。
     void SetFakeMode(bool enable, int slaveCount = 0);
     bool FakeMode() const { return fakeMode_; }
+    // fake 总线往返耗时：真实的 Move/JogS/Home/Enable/Stop 内部 WaitSend() 等 RT
+    // 节拍（文件头结论 3），单次几十 ms、Move 最坏数百 ms；fake 默认 0 = 立即返回，
+    // 于是"总线慢"这一条在现场会碰到的事，测试里从来复现不出来。给了这个旋钮，
+    // 就能把扫描线程卡在动作下发里，从而断言它**没有**占住变量锁（见 RuntimeEngine
+    // 的 DoScanCycle）。只在动作下发路径生效，反馈/IO 查询不受影响。
+    void FakeSetActionDelayUs(long long us) { fakeActionDelayUs_ = us; }
     void FakeSetInput(int slave, int idx, bool value);
     bool FakeGetInput(int slave, int idx);
     bool FakeGetOutput(int slave, int idx);
@@ -119,10 +125,14 @@ private:
     }
     void FakeRampLocked(FakeMotor& m, int32_t targetVel, unsigned acc, double dt);
     void FakeTickLocked(FakeMotor& m);
+    // 动作下发路径上的总线往返模拟：**不持 fakeMtx_** 地等（真实驱动里这段等待
+    // 发生在调用线程，不挡住别的从站查询）。0 时立即返回。
+    void FakeWaitBusRoundTrip();
 
     bool up_ = false;
     bool fakeMode_ = false;
     int fakeSlaveCount_ = 0;
+    long long fakeActionDelayUs_ = 0;  // fake 总线往返耗时（见 FakeSetActionDelayUs）
     std::mutex fakeMtx_;
     std::map<int, FakeMotor> fakeMotors_;
     std::map<long long, bool> fakeIn_;   // key = slave*65536 + idx

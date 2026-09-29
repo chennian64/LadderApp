@@ -4,8 +4,11 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
+#include <QMenu>
+#include <QPainterPathStroker>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -70,6 +73,9 @@ FbdBaseItem::FbdBaseItem(FbdScene* scene, const QString& id)
 {
     setFlags(ItemIsMovable | ItemIsSelectable | ItemIsFocusable);
     setFlag(ItemSendsGeometryChanges);
+    // 离屏位图缓存（多缓冲）：块的边框/引脚名/文本度量只画一次，滚动、拖动、
+    // 其它图元重绘都直接搬位图。DeviceCoordinateCache 在"只平移"时不失效。
+    setCacheMode(DeviceCoordinateCache);
 }
 
 int FbdBaseItem::HitPin(const QPointF& scenePos, bool* output) const
@@ -235,6 +241,23 @@ void FbdVarItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
     p->drawRoundedRect(r, 6, 6);
     p->setPen(NodeTextColor());
     p->drawText(r.adjusted(8, 0, -14, 0), Qt::AlignVCenter, m_name);
+    // 未声明变量：名字底下红色波浪线（画在文字之上，避免被节点描边压住）
+    if (m_undeclared) {
+        p->save();
+        p->setPen(QPen(UndeclaredColor(), 1.4));
+        const QRectF tr = r.adjusted(8, 0, -14, 0);
+        const qreal tx = tr.left();
+        const qreal tw = p->fontMetrics().horizontalAdvance(m_name);
+        const qreal ty = tr.center().y() + p->fontMetrics().height() * 0.32;
+        QPainterPath path;
+        for (int px = 0; px <= int(tw); ++px) {
+            const qreal py = ty + qSin(qreal(px) * 2.0 * M_PI / 4.0);
+            if (px == 0) path.moveTo(tx, py);
+            else path.lineTo(tx + px, py);
+        }
+        p->drawPath(path);
+        p->restore();
+    }
     p->setBrush(QColor(0x2f, 0xb3, 0x7e));
     p->setPen(Qt::NoPen);
     const QPointF c = PinPos(true, 0);
@@ -305,6 +328,22 @@ void FbdOutItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
     p->drawRoundedRect(r, 6, 6);
     p->setPen(NodeTextColor());
     p->drawText(r.adjusted(14, 0, -8, 0), Qt::AlignVCenter, m_name);
+    if (m_undeclared) {
+        p->save();
+        p->setPen(QPen(UndeclaredColor(), 1.4));
+        const QRectF tr = r.adjusted(14, 0, -8, 0);
+        const qreal tx = tr.left();
+        const qreal tw = p->fontMetrics().horizontalAdvance(m_name);
+        const qreal ty = tr.center().y() + p->fontMetrics().height() * 0.32;
+        QPainterPath path;
+        for (int px = 0; px <= int(tw); ++px) {
+            const qreal py = ty + qSin(qreal(px) * 2.0 * M_PI / 4.0);
+            if (px == 0) path.moveTo(tx, py);
+            else path.lineTo(tx + px, py);
+        }
+        p->drawPath(path);
+        p->restore();
+    }
     p->setBrush(QColor(0x4f, 0x8c, 0xff));
     p->setPen(Qt::NoPen);
     const QPointF c = PinPos(false, 0);
@@ -362,14 +401,85 @@ FbdScene::FbdScene(QObject* parent) : QGraphicsScene(parent)
 void FbdScene::drawBackground(QPainter* p, const QRectF& rect)
 {
     QGraphicsScene::drawBackground(p, rect);
-    p->setPen(QPen(CanvasGridColor(), 1));
-    constexpr qreal step = 24.0;
-    qreal x = rect.left() - std::fmod(rect.left(), step);
-    for (; x < rect.right(); x += step)
-        p->drawLine(QLineF(x, rect.top(), x, rect.bottom()));
-    qreal y = rect.top() - std::fmod(rect.top(), step);
-    for (; y < rect.bottom(); y += step)
-        p->drawLine(QLineF(rect.left(), y, rect.right(), y));
+    // 网格：预生成一格瓦片后纹理平铺（原按视口逐条画线，滚出背景缓存区时
+    // 每次都要画上百条线）。瓦片随主题重建，见 InvalidateItemCaches()。
+    constexpr int step = 24;
+    const qreal dpr = GridDpr();
+    if (m_gridTile.isNull() || !qFuzzyCompare(m_gridTileDpr, dpr)) {
+        m_gridTile = QImage(QSize(step, step) * dpr, QImage::Format_ARGB32_Premultiplied);
+        m_gridTile.setDevicePixelRatio(dpr);
+        m_gridTile.fill(Qt::transparent);
+        QPainter tp(&m_gridTile);
+        tp.setRenderHint(QPainter::Antialiasing, false);
+        tp.setPen(QPen(CanvasGridColor(), 1));
+        // 落笔收在瓦片内（0.5 起）：半分格线被裁掉会让平铺后的网格线缺一半
+        tp.drawLine(QPointF(0.5, 0), QPointF(0.5, step));
+        tp.drawLine(QPointF(0, 0.5), QPointF(step, 0.5));
+        m_gridTileDpr = dpr;
+    }
+    p->setPen(Qt::NoPen);
+    p->fillRect(rect, QBrush(m_gridTile));
+}
+
+qreal FbdScene::GridDpr() const
+{
+    const auto vs = views();
+    if (!vs.isEmpty())
+        return qMax<qreal>(vs.first()->devicePixelRatioF(), 1.0);
+    return 1.0;
+}
+
+// 主题/缩放变化时把背景瓦片与所有图元的离屏缓存作废（下次绘制重建）
+void FbdScene::InvalidateItemCaches()
+{
+    m_gridTile = QImage();
+    for (QGraphicsItem* it : items()) {
+        const QGraphicsItem::CacheMode m = it->cacheMode();
+        if (m == QGraphicsItem::NoCache) continue;
+        it->setCacheMode(QGraphicsItem::NoCache);
+        it->setCacheMode(m);   // 置回原模式会强制丢弃旧缓存
+    }
+    update();
+}
+
+// 未声明变量标注：按名单给 var/out 图元打标。图元名在双击改名后可能刚变，
+// 所以每次都按当前名字重算一遍（而不是记"哪个图元被打过标"）——图元数量是
+// 几十级别，重算比维护反向索引更不容易出错。
+void FbdScene::setUndeclaredNames(const QSet<QString>& lowerNames)
+{
+    m_undeclared = lowerNames;
+    for (QGraphicsItem* it : items()) {
+        // QGraphicsItem 不是 QObject，qobject_cast 用不了；四类节点共用基类
+        // Type（见 FbdBaseItem 注释），qgraphicsitem_cast 分不出 var/out，
+        // 所以这里走 RTTI
+        if (auto* v = dynamic_cast<FbdVarItem*>(it)) {
+            v->setUndeclared(m_undeclared.contains(v->name().toLower()));
+        } else if (auto* o = dynamic_cast<FbdOutItem*>(it)) {
+            o->setUndeclared(m_undeclared.contains(o->name().toLower()));
+        }
+    }
+}
+
+// 右键连线：直接给"删除连线"（点中后按 Del 是另一种入口；两者都走同一条清理路径）
+void FbdScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
+{
+    const QPointF sp = event->scenePos();
+    for (FbdEdgeItem* ei : m_edges) {
+        if (!ei->shape().contains(ei->mapFromScene(sp)))
+            continue;
+        QMenu menu;
+        QAction* del = menu.addAction(tr("断开连线（删除）"));
+        QAction* chosen = menu.exec(event->screenPos());
+        if (chosen == del) {
+            removeItem(ei);
+            m_edges.removeOne(ei);
+            delete ei;
+            emitChanged();
+        }
+        event->accept();
+        return;
+    }
+    QGraphicsScene::contextMenuEvent(event);
 }
 
 FbdBaseItem* FbdScene::itemById(const QString& id) const
@@ -381,6 +491,11 @@ FbdBaseItem* FbdScene::itemById(const QString& id) const
 
 void FbdScene::LoadGraph(const FbdGraph& g)
 {
+    // clear() 会删掉所有图元：先把拖拽状态清干净，否则预览线/被拖连线的指针悬空
+    m_dragItem = nullptr;
+    m_dragPin = -1;
+    m_dragLine = nullptr;
+    m_dragEdge = nullptr;
     clear();
     m_items.clear();
     m_edges.clear();
@@ -431,8 +546,43 @@ void FbdScene::addEdgeItem(const FbdEdge& e)
     auto* ei = new FbdEdgeItem(e);
     ei->setZValue(-1);
     ei->setPen(QPen(QColor(0x5a, 0xa4, 0xe6), 1.6));
+    ei->setFlag(QGraphicsItem::ItemIsSelectable, true);   // 点中后可 Del 断开
     addItem(ei);
     m_edges.append(ei);
+}
+
+// 命中区按 9px 宽的描边路径算：1.6px 的细线几乎点不中
+QPainterPath FbdEdgeItem::shape() const
+{
+    QPainterPathStroker st;
+    st.setWidth(9.0);
+    return st.createStroke(path());
+}
+
+// 选中高亮画的是粗线，包围盒要留余量（必须稳定，故用常量外扩）
+QRectF FbdEdgeItem::boundingRect() const
+{
+    return QGraphicsPathItem::boundingRect().adjusted(-4, -4, 4, 4);
+}
+
+void FbdEdgeItem::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWidget* w)
+{
+    if (!isSelected()) {
+        QGraphicsPathItem::paint(p, opt, w);
+        return;
+    }
+    // 选中：橙色粗线 + 白色内芯，明确"这条线被选中了，按 Del 断开"
+    p->setRenderHint(QPainter::Antialiasing, true);
+    p->setPen(QPen(QColor(0xff, 0x9b, 0x2c), 4.0, Qt::SolidLine, Qt::RoundCap));
+    p->drawPath(path());
+    p->setPen(QPen(QColor(0xff, 0xff, 0xff), 1.6, Qt::SolidLine, Qt::RoundCap));
+    p->drawPath(path());
+}
+
+void FbdEdgeItem::SetTarget(const QString& to, int toPin)
+{
+    m_edge.to = to.toStdString();
+    m_edge.toPin = toPin;
 }
 
 void FbdScene::updateEdgePaths()
@@ -500,6 +650,7 @@ void FbdScene::DeleteSelected()
     // 选中边
     for (FbdEdgeItem* ei : m_edges) {
         if (ei->isSelected()) {
+            if (ei == m_dragEdge) m_dragEdge = nullptr;   // 正在被拖的连线被删：别留悬空指针
             removeItem(ei);
             m_edges.removeOne(ei);
             delete ei;
@@ -516,6 +667,7 @@ void FbdScene::DeleteSelected()
         const QList<FbdEdgeItem*> edges = m_edges;
         for (FbdEdgeItem* ei : edges) {
             if (ei->edge().from == id || ei->edge().to == id) {
+                if (ei == m_dragEdge) m_dragEdge = nullptr;   // 同上：级联删除也要清
                 removeItem(ei);
                 m_edges.removeOne(ei);
                 delete ei;
@@ -556,12 +708,39 @@ void FbdScene::mousePressEvent(QGraphicsSceneMouseEvent* event)
                 m_dragItem = hitItem;
                 m_dragPin = pin;
                 m_dragOut = true;
+                m_dragEdge = nullptr;   // 从输出引脚起拖：拉新支路，不动既有连线
                 QPainterPath path(sp);
                 path.lineTo(sp);
                 m_dragLine = addPath(path, QPen(DragLineColor(), 1.6, Qt::DashLine));
                 m_dragLine->setZValue(10);
                 event->accept();
                 return;
+            }
+            // 输入侧：若该引脚上已经接着一条线，则"抓住这条线的端点"——
+            // 预览从源节点的输出引脚出发（与 CODESYS 一致），原线先隐藏；
+            // 抬起时落在别的输入引脚＝改接，落在空白＝断开。
+            FbdEdgeItem* connected = nullptr;
+            for (FbdEdgeItem* ei : m_edges) {
+                if (ei->edge().to == hitItem->id().toStdString() && ei->edge().toPin == pin) {
+                    connected = ei;
+                    break;
+                }
+            }
+            if (connected != nullptr) {
+                FbdBaseItem* src = itemById(QString::fromStdString(connected->edge().from));
+                if (src != nullptr) {
+                    m_dragItem = src;
+                    m_dragPin = connected->edge().fromPin;
+                    m_dragOut = true;
+                    m_dragEdge = connected;
+                    connected->setVisible(false);
+                    QPainterPath path(sp);
+                    path.lineTo(sp);
+                    m_dragLine = addPath(path, QPen(DragLineColor(), 1.6, Qt::DashLine));
+                    m_dragLine->setZValue(10);
+                    event->accept();
+                    return;
+                }
             }
         }
         if (hitItem == nullptr) {
@@ -605,26 +784,52 @@ void FbdScene::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
         removeItem(m_dragLine);
         delete m_dragLine;
         m_dragLine = nullptr;
+        // 是否真的拖动了（只点一下不算）：拖拽断线必须要求有位移，避免误删
+        const QPointF downPos = event->buttonDownScenePos(Qt::LeftButton);
+        const bool moved = QLineF(downPos, sp).length() > 6.0;
+        FbdEdgeItem* dragging = m_dragEdge;     // 正在改接/待断开的既有连线
+        bool changed = false;
         if (target != nullptr) {
-            // 校验：目标输入未被占用、非重复连线
+            // 校验：目标输入未被占用、非重复连线（正在拖的这条自己不算冲突）
             bool exists = false;
             for (FbdEdgeItem* ei : m_edges) {
+                if (ei == dragging) continue;
                 if (ei->edge().to == target->id().toStdString() &&
                     ei->edge().toPin == pin)
                     exists = true;
             }
             if (!exists) {
-                FbdEdge e;
-                e.from = m_dragItem->id().toStdString();
-                e.fromPin = m_dragPin;
-                e.to = target->id().toStdString();
-                e.toPin = pin;
-                addEdgeItem(e);
-                emitChanged();
+                if (dragging != nullptr) {
+                    if (moved) {   // 抓住端点拖到别的输入引脚：改接
+                        dragging->SetTarget(target->id(), pin);
+                        dragging->UpdatePath(this);
+                        changed = true;
+                    }
+                } else {           // 从输出引脚拉起一条新连线
+                    FbdEdge e;
+                    e.from = m_dragItem->id().toStdString();
+                    e.fromPin = m_dragPin;
+                    e.to = target->id().toStdString();
+                    e.toPin = pin;
+                    addEdgeItem(e);
+                    changed = true;
+                }
             }
+        } else if (dragging != nullptr && moved) {
+            // 拖到空白/非法位置松手＝断开这条连线
+            removeItem(dragging);
+            m_edges.removeOne(dragging);
+            delete dragging;
+            dragging = nullptr;
+            changed = true;
         }
+        if (dragging != nullptr)
+            dragging->setVisible(true);   // 没断开（点一下/落点非法）：原样放回
+        if (changed)
+            emitChanged();
         m_dragItem = nullptr;
         m_dragPin = -1;
+        m_dragEdge = nullptr;
         event->accept();
         return;
     }
@@ -682,8 +887,26 @@ FbdEditor::FbdEditor(QWidget* parent) : QWidget(parent)
     bl->addSpacing(12);
     auto* btnDel = new QToolButton(bar);
     btnDel->setText(tr("删除选中（Del）"));
+    btnDel->setToolTip(tr("删除选中的节点或连线\n连线也可以点中后按 Del，或直接右键"));
     bl->addWidget(btnDel);
-    auto* hint = new QLabel(tr("从输出引脚拖到输入引脚建立连线 · 双击节点编辑属性"), bar);
+    // 视图缩放：−/100%/＋ + Ctrl+滚轮（与 SFC 页一致）
+    bl->addSpacing(12);
+    auto* btnZoomOut = new QToolButton(bar);
+    btnZoomOut->setText(QStringLiteral("−"));
+    btnZoomOut->setToolTip(tr("缩小视图（Ctrl+滚轮）"));
+    bl->addWidget(btnZoomOut);
+    auto* btnZoomReset = new QToolButton(bar);
+    btnZoomReset->setText(tr("100%"));
+    btnZoomReset->setToolTip(tr("恢复 100%"));
+    bl->addWidget(btnZoomReset);
+    auto* btnZoomIn = new QToolButton(bar);
+    btnZoomIn->setText(QStringLiteral("＋"));
+    btnZoomIn->setToolTip(tr("放大视图（Ctrl+滚轮）"));
+    bl->addWidget(btnZoomIn);
+    auto* hint = new QLabel(
+        tr("从输出引脚拖到输入引脚建立连线 · 抓住输入引脚上的线拖开松手即断开"
+           "（拖到别的引脚＝改接）· 点连线后 Del / 右键也能断开 · 双击节点编辑属性"),
+        bar);
     hint->setObjectName(QStringLiteral("hintLabel"));
     bl->addStretch(1);
     bl->addWidget(hint);
@@ -695,8 +918,24 @@ FbdEditor::FbdEditor(QWidget* parent) : QWidget(parent)
     view->setRenderHint(QPainter::Antialiasing);
     view->setDragMode(QGraphicsView::RubberBandDrag);
     view->setFrameShape(QFrame::NoFrame);
+    // ---- 渲染/滚动性能（与 SFC 页同一套）----
+    // 1) 背景（底色 + 网格）缓存成位图：滚动时按区域位块搬移，不重画网格；
+    // 2) 重绘区域按"最小 + 合并"策略算，避免拖一堆连线时整视口重绘；
+    // 3) 图元自身 DeviceCoordinateCache（见 FbdBaseItem），只平移时不失效；
+    //    视口之外的图元由 QGraphicsView 的 BSP 索引直接剔除，不进入 paint。
+    view->setCacheMode(QGraphicsView::CacheBackground);
+    view->setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
+    view->installEventFilter(this);            // Del 键删除选中
+    view->viewport()->installEventFilter(this);   // Ctrl+滚轮缩放
+    m_view = view;
     lay->addWidget(view, 1);
 
+    connect(btnZoomIn, &QToolButton::clicked, this, [this] { ZoomBy(1.25); });
+    connect(btnZoomOut, &QToolButton::clicked, this, [this] { ZoomBy(1.0 / 1.25); });
+    connect(btnZoomReset, &QToolButton::clicked, this, [this] { SetZoom(1.0); });
+    connect(this, &FbdEditor::zoomChanged, this, [btnZoomReset](double z) {
+        btnZoomReset->setText(QString::number(qRound(z * 100)) + QStringLiteral("%"));
+    });
     connect(btnAdd, &QToolButton::clicked, this, [this] {
         const QPointF center = m_scene->views().first()->mapToScene(
             m_scene->views().first()->viewport()->rect().center());
@@ -778,12 +1017,42 @@ void FbdEditor::DeleteSelected()
     m_scene->DeleteSelected();
 }
 
+// ---- 视图缩放：QGraphicsView 变换，锚点取视口中心（视觉上原地放大/缩小）----
+void FbdEditor::SetZoom(double z)
+{
+    z = qBound(kZoomMin, z, kZoomMax);
+    if (qFuzzyCompare(z, m_zoom))
+        return;
+    m_zoom = z;
+    if (m_view != nullptr) {
+        const QPointF center = m_view->mapToScene(m_view->viewport()->rect().center());
+        m_view->setTransform(QTransform::fromScale(m_zoom, m_zoom));
+        m_view->centerOn(center);
+    }
+    emit zoomChanged(m_zoom);
+}
+
+void FbdEditor::ZoomBy(double factor)
+{
+    SetZoom(m_zoom * factor);
+}
+
 bool FbdEditor::eventFilter(QObject* watched, QEvent* event)
 {
     if (event->type() == QEvent::KeyPress) {
         auto* ke = static_cast<QKeyEvent*>(event);
         if (ke->key() == Qt::Key_Delete) {
             m_scene->DeleteSelected();
+            return true;
+        }
+    }
+    // Ctrl+滚轮缩放（不带 Ctrl 的滚轮照旧交给视图滚动）
+    if (event->type() == QEvent::Wheel) {
+        auto* we = static_cast<QWheelEvent*>(event);
+        if (we->modifiers() & Qt::ControlModifier) {
+            const int dy = we->angleDelta().y();
+            if (dy != 0)
+                ZoomBy(dy > 0 ? 1.1 : 1.0 / 1.1);
             return true;
         }
     }
@@ -810,6 +1079,21 @@ void FbdEditor::changeEvent(QEvent* ev)
     // 主题切换（调色板广播）：画布底色/网格按新主题取色并整幅重绘
     if (ev->type() == QEvent::ApplicationPaletteChange && m_scene != nullptr) {
         m_scene->setBackgroundBrush(CanvasBgColor());
+        m_scene->InvalidateItemCaches();   // 底色/网格/图元配色都变了：缓存作废
+        if (m_view != nullptr)
+            m_view->resetCachedContent();  // 丢掉 CacheBackground 的背景位图
         m_scene->update();
     }
+}
+
+// 未声明变量标注：给 var/out 节点打标，节点名底下画红色波浪线。
+// 名单是小写比较（IEC 标识符不区分大小写）。
+void FbdEditor::SetUndeclaredNames(const QStringList& names)
+{
+    QSet<QString> lower;
+    for (const QString& n : names) {
+        const QString t = n.trimmed();
+        if (!t.isEmpty()) lower.insert(t.toLower());
+    }
+    if (m_scene != nullptr) m_scene->setUndeclaredNames(lower);
 }

@@ -28,6 +28,21 @@
 
 namespace ladderapp {
 
+// 聚合 VAR_INPUT 形参（结构体/定界数组）逐槽拷贝计划里的一槽。
+// suffix 是相对形参基名的平面片段（".Id" / "[0]" / ".m[1]"，不含基名）。
+// kind 决定合成的拷贝算子：0=整数/BOOL（OP 5），1=浮点（OP_FVAR_TO_VAR），
+// 2=字符串（OP_STR_ASSIGN，cap 为 aux）。由 stengine 枚举后经宿主填入。
+struct StLinkedAggSlot {
+    std::string suffix;
+    int kind = 0;
+    long long cap = 0;
+};
+
+struct StLinkedAggPlan {
+    std::string formal;                  // 形参规范名（声明处大小写）
+    std::vector<StLinkedAggSlot> leaves; // 行主序的全部叶子槽
+};
+
 // 可被梯形图 ST_CALL 调用的 POU 编译产物
 struct StLinkedPou {
     std::vector<IrOp> ops;                  // POU 体指令（JMP literal 为体内 0 基下标）
@@ -40,10 +55,25 @@ struct StLinkedPou {
     std::vector<std::string> inputs;        // 仅 FB：VAR_INPUT 名
     std::vector<std::string> outputs;       // 仅 FB：VAR_OUTPUT 名
     std::vector<std::string> inOuts;        // 仅 FB：VAR_IN_OUT 名
-    std::string retVar;                     // 仅 FUNCTION：返回值变量（= POU 名）
+    // 聚合 VAR_IN_OUT 形参名（结构体/数组，与 inOuts 同名序的子集）：展开时不做
+    // 体前/体后单槽拷贝，而是把体内所有以该形参为基名的访问按标识符段边界整串
+    // 重定址到实参平面名（真按引用："sp.Id"→"<实参>.Id"、"p[2]"→"<实参>[2]"）
+    std::vector<std::string> inOutAgg;
+    // 聚合 VAR_INPUT 形参的逐槽拷贝计划：体前按计划把实参的各叶子槽搬进前缀形参槽
+    std::vector<StLinkedAggPlan> inputAgg;
+    std::string retVar;                     // 仅 FUNCTION：返回值变量（= POU 名）；
+                                            // VOID 函数为空，不能用它区分函数与 FB
+    bool isFunction = false;                // FUNCTION（含 VOID 返回）；FB/PROGRAM 为 false
+    std::vector<std::string> sharedVars;    // VAR_GLOBAL/VAR_EXTERNAL 名：展开铺体时
+                                            // 不加实例前缀（与 FB 实例化同判据），
+                                            // 否则全局被拷成每调用一份、写哪份都不对
     // 该 POU 只编译到了声明（源码落在 {disable code generation} 段里）：接口齐全、
     // 没有可执行体。展开时报错而不是铺开一段空体 —— 静默不执行比报错难查得多。
     bool declarationOnly = false;
+    // 聚合 VAR_OUTPUT 形参的逐槽拷回计划（IEC 61131-3 允许聚合输出）：体后按叶子槽
+    // 清单合成 前缀_形参→实参 的拷贝（整数 OP 5 / 浮点 OP_FVAR_TO_VAR / 字符串
+    // OP_STR_ASSIGN），与 inputAgg 镜像。
+    std::vector<StLinkedAggPlan> outputAgg;
 };
 
 struct StLinkError {

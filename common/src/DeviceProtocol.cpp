@@ -42,6 +42,9 @@ const char* ServiceName(Service s) {
         case Service::SetState:    return "SetState";
         case Service::GetVars:     return "GetVars";
         case Service::SetVars:     return "SetVars";
+        case Service::ForceVars:   return "ForceVars";
+        case Service::ReleaseForce: return "ReleaseForce";
+        case Service::GetForces:   return "GetForces";
         case Service::GetTime:     return "GetTime";
         case Service::SetTime:     return "SetTime";
         case Service::GetNet:      return "GetNet";

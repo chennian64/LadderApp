@@ -109,6 +109,61 @@ void StEditor::SetInstanceMembers(const QMap<QString, QStringList>& members)
     m_instanceMembers = members;
 }
 
+void StEditor::SetUndeclaredPromptEnabled(bool on)
+{
+    m_promptUndeclared = on;
+}
+
+void StEditor::CheckUndeclaredAtCursor()
+{
+    if (m_promptUndeclared) notifyWordCommitted(QString());
+}
+
+// 标识符"敲完"的判据：光标左侧紧邻的那个词，前后都不是词字符。
+// separator 非空表示"用户刚敲了这个分隔符"（此时不看前一个字符是不是词字符
+// ——分隔符本身就已经把词断开了）；为空表示"失焦"这类被动检查。
+void StEditor::notifyWordCommitted(const QString& separator)
+{
+    if (!m_promptUndeclared) return;
+    const int pos = textCursor().position();
+    if (pos <= 0) return;
+    const QString text = toPlainText();
+
+    int end = pos;
+    // 刚敲了分隔符：先把光标退回分隔符之前，词就在它左边
+    if (!separator.isEmpty()) {
+        if (!separator.at(0).isSpace() && !IsWordChar(separator.at(0)))
+            end = pos - separator.size();
+    }
+    if (end <= 0) return;
+    int start = end;
+    while (start > 0 && IsWordChar(text[start - 1])) --start;
+    if (start >= end) return;   // 光标左边不是词（分隔符连着分隔符）
+    if (start > 0 && IsWordChar(text[start - 1])) return;   // 词还在中间，不算敲完
+
+    const QString word = text.mid(start, end - start);
+    if (word.isEmpty()) return;
+    // 同一个词连着敲两次不重复抛（用户敲完一次弹了窗，敲第二个同名变量还会
+    // 再弹一次——那是必要的；但同一次编辑里不该抖）
+    if (word == m_lastCommittedWord && separator.isEmpty()) return;
+    m_lastCommittedWord = word;
+
+    // 文档行/列：按 QTextBlock 的口径算（\r 计入列），与红色波浪线同一坐标系
+    int line = 0;
+    int lineStart = 0;
+    for (int i = 0; i < start && i < text.size(); ++i) {
+        if (text[i] == QLatin1Char('\n')) { ++line; lineStart = i + 1; }
+    }
+    emit wordCommitted(word, line, start - lineStart);
+}
+
+void StEditor::focusOutEvent(QFocusEvent* e)
+{
+    // 失焦也算"敲完"：用户敲完标识符直接切去别的控件时同样该弹窗
+    notifyWordCommitted(QString());
+    QPlainTextEdit::focusOutEvent(e);
+}
+
 int StEditor::SidebarWidth() const
 {
     int digits = 1;
@@ -356,6 +411,19 @@ void StEditor::keyPressEvent(QKeyEvent* e)
         if (m_completer->popup()->isVisible()) updateCompleter(false);
     } else if (m_completer->popup()->isVisible()) {
         m_completer->popup()->hide();
+    }
+
+    // 未声明变量引导：敲了分隔符/回车时把光标左侧那个词抛给主窗口判定。
+    // 补全弹窗还开着时不抛——用户多半正在从候选里挑，弹窗会把它顶掉。
+    if (m_promptUndeclared &&
+        (m_completer == nullptr || !m_completer->popup()->isVisible()) &&
+        e->key() != Qt::Key_Backspace) {
+        const QString t = e->text();
+        const bool isSeparator =
+            (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) ||
+            (!t.isEmpty() && !IsWordChar(t.at(0)) && t.at(0) != QChar('.') &&
+             t.at(0) != QChar('#'));
+        if (isSeparator) notifyWordCommitted(t);
     }
 }
 

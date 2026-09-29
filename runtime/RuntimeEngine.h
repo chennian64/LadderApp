@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "ladderapp/common/IoBoard.hpp"
+#include "ladderapp/iec/IlEngine.hpp"  // IlContext（SFC 的 IL 动作体与 IL POU 共用声明表）
 #include "ladderapp/common/ProjectDoc.hpp"
 
 #include "EtherCatBridge.h"
@@ -45,7 +46,25 @@ struct ScheduledTask {
     std::vector<int> segIds;    // 该任务依序激活的执行段
     long long nextDueUs = 0;    // 相对扫描起点的下次到期时刻（μs）
     long long lastWarnUs = 0;   // 超时告警限频用
+    long long watchdogUs = 0;   // 0 = 按 2×intervalUs 取（见 WatchdogLimit）
+    long long lastUs = 0;       // 上一次激活耗时
+    long long maxUs = 0;        // 历史最大激活耗时
+    bool inError = false;       // 看门狗超时后不再被激活
+    bool stopped = false;       // 操作员/程序 t.STOP() 过：跑完当前激活后不再激活
+    bool single = false;        // SINGLE 任务（事件触发）：不按时间到期，只看 pending
+    bool pending = false;       // START() 已请求、等待下一次激活（消费后清）
+    // 看门狗线：显式配置优先，其次 2×自身周期；两者都没有（每拍都跑且没配
+    // watchdogUs）由调用方拿基周期来兜。
+    long long WatchdogLimit() const {
+        if (watchdogUs > 0) return watchdogUs;
+        return intervalUs > 0 ? 2 * intervalUs : 0;
+    }
 };
+
+// 一次激活的记账：填 lastUs/maxUs，超过看门狗线就把任务转入 ERROR 并返回 true。
+// 单线程协作式调度抢不下来，所以这是**事后判**：拦不住正在跑的这一拍，只保证
+// 下一拍不再激活。独立成函数是为了让单测能确定性地喂耗时，不必靠真实计时器。
+bool AccountActivation(ScheduledTask& t, long long usedUs, long long basePeriodUs);
 
 class RuntimeEngine {
 public:
@@ -87,6 +106,9 @@ public:
     bool FakeMode() const { return fakeMode_; }
     // 强制 fake 输入位（模拟传感器信号，StartEtherCat 后生效；非 fake 模式为 no-op）
     void FakeSetInput(int slave, int idx, bool v) { bridge_.FakeSetInput(slave, idx, v); }
+    // fake 总线往返耗时（只在动作下发上生效）：把扫描线程卡在"下发运动指令"里，
+    // 用来验在线监控的变量快照不会被总线拖住。0 = 立即返回（默认）。
+    void SetFakeActionDelayUs(long long us) { bridge_.FakeSetActionDelayUs(us); }
 
     // ---- I/O 绑定：过程映像的"对面"由工程 io 段配置（见 ProjectDoc 的 IoConfig）----
     //   virtual  = 内存虚拟通道顶替现场总线：控制台/上位机/测试都能直接预置输入、
@@ -118,6 +140,23 @@ public:
     // 排好，并把被选中任务的 nextDueUs 推进一格（落后就重置基准，不补跑）。
     // 单独开出来是为了让"谁在哪一拍跑"能被单测断言，不必起线程掐表。
     std::vector<std::size_t> TakeDueTasks(long long nowUs);
+    // 有任务因看门狗超时转入 ERROR（状态栏/控制台问的是这个；也是单测确认
+    // "拦下来了"的入口）。复位只能靠重新装载 —— IEC 的 t.RESET() 还没做。
+    bool TaskFaulted() const;
+
+    // ---- 任务控制服务（IEC 61131-3 的 t.STOP()/t.START()/t.RESET()）----
+    // 调度表归扫描线程所有，所以这三个入口只往原子位图里记请求，由扫描线程在每拍
+    // 开头落地并打日志。语义边界写在 .cpp 的 ApplyTaskRequests 上：
+    //   STOP  = **当前这次激活跑完后**不再激活（不是丢弃正在跑的，那是 KILL）；
+    //   START = 撤销 STOP；对 SINGLE 任务（事件触发）= 触发一次，被调度选中即消费；
+    //   RESET = 清掉看门狗/故障留下的 ERROR；对 SINGLE 任务连未消费的触发一起撤。
+    // RESET 只复位任务状态，**不动它的变量**：本项目是一张按名字共享的平坦槽表，
+    // "复位某任务的实例变量"会牵动别的 POU，要等每实例作用域落地才谈得上。
+    bool StopTask(const std::string& name);
+    bool StartTask(const std::string& name);
+    bool ResetTask(const std::string& name);
+    // 一行摘要（控制台 t 命令与状态栏共用同一口径）：名字/周期/优先级/段数/状态
+    std::string TaskStatusText() const;
     // 工程只读访问（供控制台交互等获取 ioBits 配置）
     const ProjectDoc& Project() const { return project_; }
 
@@ -148,11 +187,29 @@ public:
     // 名字（不凭空创建槽位），返回实际写入条数，skipped 收集被跳过的未知名字。
     std::size_t SetVars(const std::map<std::string, long long>& values,
                         std::vector<std::string>* skipped = nullptr);
-    // 写变量（带值形态）：REAL/LREAL 槽写浮点、整型槽写整数；与 SetVars 同样
-    // 只写已存在槽位（字符串槽数值写不进，进 skipped）。Modbus 保持寄存器写、
-    // OPC UA 节点写用 —— 整数视图的 SetVars 表达不了浮点。
+    // 写变量（带值形态）：REAL/LREAL 槽写浮点、整型槽写整数、字符串槽写字符串
+    //（按声明容量截断）；与 SetVars 同样只写已存在槽位，形态不符（数值写字符串槽、
+    // 字符串写数值槽）一律进 skipped。Modbus 保持寄存器写、OPC UA 节点写用 ——
+    // 整数视图的 SetVars 表达不了浮点与文本。
     std::size_t SetValues(const std::map<std::string, IrValue>& values,
                           std::vector<std::string>* skipped = nullptr);
+
+    // ---- 强制 / 撤强制（IEC 61131-5 的 force_variable / release_variable）----
+    // 与"写值"是两件事：写值只改这一格一次，下一拍程序或输入注入就把它覆盖了；
+    // 强制进 irvm 的强制表，**所有**落到那一格的写入都被吞掉（程序赋值、周期头的
+    // 输入注入、上位机写值一律），所以强制值活到撤除为止。语义判定点与形态规则
+    // 写在 IrInterpreter.h 的强制段注释上，这里只做宿主侧的三件事：按声明类型
+    // 给出形态/容量、点名被拒的名字与原因、写运行日志。
+    // 撤除后不主动恢复原值：下一拍的注入与程序执行自然带回（不留"影子值"）。
+    // 装载新工程与 Quit() 都清空强制表（CODESYS 的口径：停止/下载不带走强制）。
+    std::size_t ForceValues(const std::map<std::string, IrValue>& values,
+                            std::vector<std::pair<std::string, std::string>>* rejected = nullptr);
+    // 撤除一个/全部强制。返回撤掉的条数；名字不存在（或没被强制）返回 0。
+    bool ReleaseForce(const std::string& name);
+    std::size_t ReleaseAllForces();
+    // 强制表回读（名字 -> 强制值），与 VarValues 同锁同口径：监视表/上位机据此
+    // 把"这一格是被强制的"显示出来
+    std::map<std::string, IrValue> ForceTable();
     // 运行日志环形缓冲（上位机 GetLog 服务用）：返回最新 maxN 条，旧的在前
     std::vector<std::string> RecentLog(std::size_t maxN);
     // 变量值快照（带值形态 Int/Real/Str）：与 VarsSnapshot 同锁同语义，只是
@@ -179,11 +236,23 @@ public:
     void Log(const std::string& msg);
 
 private:
+    // IL 声明表（"这个名字是什么类型"）：POU 自己的变量 + 工程可见变量 + 只有名字的
+    // 补充项（实例状态名、IO 位等），按小写名去重、先到先得。
+    // **IL POU 与 SFC 的 IL 动作体共用这一份**：两处各拼一次的话，同一个名字在两种
+    // 宿主里可能拿到不同类型（本项目的历史账：编辑器与运行时各拼一份外部变量表，
+    // 漂移过一次），表现就是"变量表里明明有的名字，IL 里说不认识"。
+    IlContext BuildIlContext(const PouDoc* pou, const StTypeTable& types,
+                             const std::vector<StPouSignature>& catalog,
+                             const std::vector<std::string>& extraNames) const;
+
     void ScanLoop();
     // nowUs = 相对扫描起点的时刻（μs），任务到期判定用它
     void DoScanCycle(long long nowUs);
     void InjectFeedback();
-    void ExecuteActions();
+    // 动作派发：在**变量锁之外**调用（DoScanCycle 锁内只取出队列）。
+    // bridge 的 Move/JogS/Home 是同步往返、单次数十 ms 起，留在临界区里会把
+    // UI 的 VarsSnapshot 与上位机读写一起冻住。
+    void ExecuteActions(const std::vector<ServoAction>& actions);
     void WriteOutputs();
     void StopAllAxes();
     void LogScanOverrun(long long elapsedUs, long long periodUs);
@@ -229,6 +298,13 @@ private:
     int ioPanelSlave_ = 0;
     // 装载期建好，此后扫描线程只改 nextDueUs（线程内私有，无竞争）
     std::vector<ScheduledTask> schedTasks_;
+    // 任务控制的请求位图与状态镜像：位 i = 任务下标 i（>64 个任务不支持，装载期已拒）
+    std::atomic<uint64_t> reqStop_{0}, reqStart_{0}, reqReset_{0};
+    std::atomic<uint64_t> errBits_{0}, stopBits_{0};
+    std::atomic<bool> scanDone_{false};
+    // 扫描线程每拍开头把请求落到 schedTasks_ 上，并重算两个显示镜像
+    void ApplyTaskRequests();
+    int TaskIndexByName(const std::string& name) const;
     bool taskScheduled_ = false;   // false = 无任务表，整段全跑（历史行为）
     bool fakeMode_ = false;
     bool loaded_ = false;                             // LoadAndCompile 成功后置位

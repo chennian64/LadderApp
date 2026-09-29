@@ -3,6 +3,7 @@
 
 #include "ladderapp/common/DirectAddr.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <functional>
 #include <utility>
@@ -14,8 +15,22 @@ namespace {
 constexpr int kStCall = 114;   // ir::OP_ST_CALL
 constexpr int kSetVarToVar = 5; // INT_SET_VARIABLE_TO_VARIABLE
 constexpr int kSetVarToLit = 4; // INT_SET_VARIABLE_TO_LITERAL（EN 缺省注入用）
+constexpr int kFVarToVar = ir::OP_FVAR_TO_VAR;  // 138：浮点槽拷贝
+constexpr int kStrAssign = ir::OP_STR_ASSIGN;   // 166：字符串槽拷贝（aux=容量|宽标记）
+constexpr int kEnoPush = 188;   // OP_ENO_PUSH：压入当次调用的 ENO 槽名
+constexpr int kEnoPop = 189;    // OP_ENO_POP ：该次调用正常结束
 
 bool IsJmpFamily(int op) { return op >= ir::OP_JMP && op <= ir::OP_JMP_IF_BIT_SET; }
+
+// name3 承载**常量模式字**而非变量名的 Op（约定见 IrModel.hpp 各 Op 注释）：
+// 大小写 "U"/"L"、裁剪 "L"/"R"、千分位 ""/"L"。体重写时这些必须豁免
+// rebaseName，否则被前缀成 "fb_L" 之类而失效。注意 OP_FILE_OPEN 的 name3
+// 也是**实参槽名**（模式串在槽值里，见 StCodegen __FILE_OPEN 发射点），
+// 必须照常改址，不在此列。
+bool IsModeName3Op(int op) {
+    return op == ir::OP_STR_CASE || op == ir::OP_STR_TRIM ||
+           op == ir::OP_STR_ADD_DELIM || op == ir::OP_STR_SUB_DELIM;
+}
 
 bool IEquals(const std::string& a, const char* b) {
     size_t i = 0;
@@ -48,9 +63,38 @@ bool IsIdent(const std::string& s) {
         i = 1;
         if (s.size() == 1) return false;
     }
+    // 基名：字母/下划线开头的标识符
+    if (!(std::isalpha(static_cast<unsigned char>(s[i])) || s[i] == '_'))
+        return false;
     for (; i < s.size(); ++i) {
         const char c = s[i];
-        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) return false;
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') continue;
+        if (c == '.') {
+            // 结构体成员段：'.' 后必须是标识符
+            if (i + 1 >= s.size()) return false;
+            ++i;
+            if (!(std::isalpha(static_cast<unsigned char>(s[i])) || s[i] == '_'))
+                return false;
+            ++i;
+            while (i < s.size() &&
+                   (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '_'))
+                ++i;
+            --i;  // 抵消 for 的 ++i
+            continue;
+        }
+        if (c == '[') {
+            // 常量下标段：'[' 后允许负号 + 至少一位数字 + ']'
+            size_t k = i + 1;
+            if (k < s.size() && s[k] == '-') ++k;
+            if (k >= s.size() || !std::isdigit(static_cast<unsigned char>(s[k])))
+                return false;
+            while (k < s.size() && std::isdigit(static_cast<unsigned char>(s[k])))
+                ++k;
+            if (k >= s.size() || s[k] != ']') return false;
+            i = k;
+            continue;
+        }
+        return false;
     }
     return true;
 }
@@ -110,13 +154,16 @@ std::string PrefixName(const std::string& nm, const std::string& prefix) {
     return prefix + "_" + nm;
 }
 
-// 把映射串里的**实参侧**按外层实例前缀，形参侧原样保留。
-// 用于内嵌 ST_CALL：里层的局部名在外层体内已被前缀，映射的实参必须同步；
+// 把映射串里的**实参侧**按本层重定址规则改写，形参侧原样保留。
+// 用于内嵌 ST_CALL：里层的局部名在外层体内已被重定址，映射的实参必须同步；
 // 而"形参=…"的形参是里层 POU 自己的接口名，下一遍展开还要用它查表，不能动。
+// rebase 同时覆盖：普通局部名加前缀、聚合 VAR_IN_OUT 形参基名替换为实参、
+// 全局/外部名豁免、'$' 临时量与直接地址的特殊拼法。
 // 分块（name3 的多段）之间不会把一个 "形参=实参" 对拆开（intcode.cpp 的发射规则），
-// 因此可以逐段独立重写；前缀只会让段变长，收集器按 ',' 原样拼回，长度不影响读侧。
-std::string PrefixMappingActuals(const std::string& mapping,
-                                 const std::string& prefix) {
+// 因此可以逐段独立重写；收集器按 ',' 原样拼回，长度不影响读侧。
+std::string RebaseMappingActuals(
+    const std::string& mapping,
+    const std::function<std::string(const std::string&)>& rebase) {
     if (mapping.empty()) return mapping;
     std::vector<std::pair<std::string, std::string>> pairs;
     std::string err;
@@ -125,7 +172,7 @@ std::string PrefixMappingActuals(const std::string& mapping,
     for (size_t i = 0; i < pairs.size(); ++i) {
         if (i) out += ',';
         out += pairs[i].first + "=";
-        out += PrefixName(pairs[i].second, prefix);
+        out += rebase(pairs[i].second);
     }
     return out;
 }
@@ -316,7 +363,8 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 continue;
             }
             const StLinkedPou& pou = *pouPtr;
-            const bool isFunc = !pou.retVar.empty();
+            // isFunction 来自链接目录（VOID 函数 retVar 为空，不能只靠 retVar 判）
+            const bool isFunc = pou.isFunction;
 
             // 前缀：FB 必须显式实例名；FUNCTION 可省略 → 自动 "<POU>_<序号>"
             std::string prefix = call.name2;
@@ -396,8 +444,118 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 continue;
             }
 
-            // 体重写只服务"里层局部名"：直接地址与 '$' 临时量的特殊处理见 PrefixName
-            auto renamed = [&](const std::string& nm) { return PrefixName(nm, prefix); };
+            // 聚合形参分流（元数据由编译器随签名提供；老 POU 不带即全标量，
+            // 行为与历史一致）：
+            //  · bothAgg：聚合 VAR_IN_OUT（结构体/数组）——不做体前/体后单槽拷贝，
+            //    铺体时把体内以该形参为基名的访问按标识符段边界整串替换为实参
+            //    平面名（真按引用："sp.Id"→"<实参>.Id"，"p[2]"→"<实参>[2]"）；
+            //  · preAgg：聚合 VAR_INPUT——按编译器给的逐槽计划搬入，整数/浮点/
+            //    字符串各走对应拷贝算子（单槽整数拷贝会把浮点槽清零）。
+            std::vector<std::pair<std::string, std::string>> bothAgg;
+            struct PreAggInj {
+                std::string formal;
+                std::string actual;
+                const StLinkedAggPlan* plan;
+            };
+            std::vector<PreAggInj> preAgg;
+            std::vector<PreAggInj> postAgg;   // 复用同一形态：聚合 VAR_OUTPUT 拷回
+            {
+                std::vector<std::pair<std::string, std::string>> kept;
+                for (auto& pr : both) {
+                    if (ContainsCI(pou.inOutAgg, pr.first))
+                        bothAgg.push_back(std::move(pr));
+                    else
+                        kept.push_back(std::move(pr));
+                }
+                both.swap(kept);
+                kept.clear();
+                for (auto& pr : pre) {
+                    const StLinkedAggPlan* plan = nullptr;
+                    for (const auto& pl : pou.inputAgg) {
+                        if (IEquals(pl.formal, pr.first.c_str())) {
+                            plan = &pl;
+                            break;
+                        }
+                    }
+                    if (plan != nullptr)
+                        preAgg.push_back({pr.first, pr.second, plan});
+                    else
+                        kept.push_back(std::move(pr));
+                }
+                pre.swap(kept);
+                kept.clear();
+                for (auto& pr : post) {
+                    const StLinkedAggPlan* plan = nullptr;
+                    for (const auto& pl : pou.outputAgg) {
+                        if (IEquals(pl.formal, pr.first.c_str())) {
+                            plan = &pl;
+                            break;
+                        }
+                    }
+                    if (plan != nullptr)
+                        postAgg.push_back({pr.first, pr.second, plan});
+                    else
+                        kept.push_back(std::move(pr));
+                }
+                post.swap(kept);
+            }
+
+            // 体重写只服务"里层局部名"：直接地址与 '$' 临时量的特殊处理见 PrefixName。
+            // sharedVars（全局/外部）是共享作用域：加前缀会把全局拷成每次调用一份，
+            // FUNCTION/FB 体内写它就写到那份拷贝里，调用方永远看不见（同 FB 实例化
+            // 的判据，见 StCodegen 铺 result.sharedVars 处的注释）。成员/下标平面名
+            // （"g.f[0]"）按标识符段边界判共享，不能把 "g" 当整串查不到就加前缀。
+            auto sharedAt = [&](const std::string& nm) {
+                for (const auto& sv : pou.sharedVars) {
+                    if (IEquals(nm, sv.c_str())) return true;
+                    if (nm.size() > sv.size() &&
+                        IEquals(nm.substr(0, sv.size()), sv.c_str()) &&
+                        (nm[sv.size()] == '.' || nm[sv.size()] == '['))
+                        return true;
+                }
+                return false;
+            };
+            auto renamed = [&](const std::string& nm) {
+                if (sharedAt(nm)) return nm;
+                return PrefixName(nm, prefix);
+            };
+            // 聚合 IN_OUT 的形参基名 → 实参平面名（长名优先，避免 "p" 抢先匹配
+            // "pos"）。替换在标识符段边界发生（下一字符必须是 '.'/'['/串尾），
+            // 允许链式：里层把外层聚合形参再传下去时，映射实参经一次 rebase 即可
+            // 穿透多层。
+            std::vector<std::pair<std::string, std::string>> aggRefs = bothAgg;
+            std::sort(aggRefs.begin(), aggRefs.end(),
+                      [](const std::pair<std::string, std::string>& a,
+                         const std::pair<std::string, std::string>& b) {
+                          return a.first.size() > b.first.size();
+                      });
+            auto rebaseName = [&](const std::string& nmIn) -> std::string {
+                std::string nm = nmIn;
+                if (IsDirectAddrText(nm)) return nm;
+                if (!nm.empty() && nm[0] == '$') return renamed(nm);
+                bool rebased = false;
+                for (int guard = 0; guard < static_cast<int>(aggRefs.size()) + 2;
+                     ++guard) {
+                    bool hit = false;
+                    for (const auto& [f, act] : aggRefs) {
+                        const bool same = IEquals(nm, f.c_str());
+                        const bool boundary =
+                            nm.size() > f.size() &&
+                            IEquals(nm.substr(0, f.size()), f.c_str()) &&
+                            (nm[f.size()] == '.' || nm[f.size()] == '[');
+                        if (same || boundary) {
+                            nm = act + nm.substr(f.size());
+                            hit = true;
+                            rebased = true;
+                            break;
+                        }
+                    }
+                    if (!hit) break;
+                }
+                // 改址命中的名字属于调用方作用域（实参平面名），加前缀会写成
+                // "ia_b[0]" 这种两边对不上的槽；只有没动过的里层局部名才需要前缀。
+                return rebased ? nm : renamed(nm);
+            };
 
             // 被这次展开消费的整组（描述行 + 续行）在输出里统一落到"展开的第一个
             // 算子"处：跳转理论上不会指向续行，但映射必须有定义，不能留 -1。
@@ -418,13 +576,42 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 }
             }
 
-            // 1) 输入注入（VAR_INPUT + VAR_IN_OUT 拷入）
+            // ENO 上下文：被调体有 ENO 形参时把它的槽名压进解释器的调用栈。
+            // 运行期故障（子界越界/空引用/数组越界/未知 Op）会把栈上全部 ENO 置 0
+            // 再停段，于是"这次调用失败了"能沿调用链传到调用方乃至最高层，而不是
+            // 只留下一句日志。见 ir::OP_ENO_PUSH 与 IrInterpreter::Fault。
+            {
+                std::string enoCanon;
+                if (ContainsCI(pou.outputs, "ENO", &enoCanon)) {
+                    IrOp c;
+                    c.op = kEnoPush;
+                    c.name1 = renamed(enoCanon);
+                    pushSynth(std::move(c));
+                }
+            }
+
+            // 1) 输入注入（VAR_INPUT + 标量 VAR_IN_OUT 拷入；聚合 IN_OUT 无拷贝，
+            //    它在铺体时直接改址到实参存储）
             for (const auto& grp : {&pre, &both}) {
                 for (const auto& [formal, actual] : *grp) {
                     IrOp c;
                     c.op = kSetVarToVar;
                     c.name1 = renamed(formal);
                     c.name2 = actual;
+                    pushSynth(std::move(c));
+                }
+            }
+            // 聚合 VAR_INPUT：按逐槽计划把实参叶子槽搬进前缀形参空间。实参侧是
+            // 调用点已经生成好的临时空间（"$t<N>.Id"/"$t<N>[0]"），多层展开时
+            // 它随普通名字一起被前缀，两侧始终同拼法。
+            for (const PreAggInj& pa : preAgg) {
+                for (const StLinkedAggSlot& s : pa.plan->leaves) {
+                    IrOp c;
+                    c.op = s.kind == 1 ? kFVarToVar
+                           : s.kind == 2 ? kStrAssign : kSetVarToVar;
+                    c.name1 = renamed(pa.formal) + s.suffix;
+                    c.name2 = pa.actual + s.suffix;
+                    c.aux = s.cap;
                     pushSynth(std::move(c));
                 }
             }
@@ -440,8 +627,10 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 IrOp c = b;
                 if (b.op == kStCall) {
                     // 描述行/续行都只重写 name3（实参侧）；FB 的实例名 name2 同样
-                    // 是"里层视角"的名字，必须一起前缀，否则跨实例状态会串在一起
-                    c.name3 = PrefixMappingActuals(b.name3, prefix);
+                    // 是"里层视角"的名字，必须一起前缀，否则跨实例状态会串在一起。
+                    // 实参若是被调方的全局/外部名或聚合 IN_OUT 形参，按 rebase
+                    // 规则豁免/整串改址。
+                    c.name3 = RebaseMappingActuals(b.name3, rebaseName);
                     if (!b.name2.empty()) c.name2 = renamed(b.name2);
                     out.push_back(std::move(c));
                     outL.push_back(bi < pou.opLines.size() ? pou.opLines[bi] : -1);
@@ -449,11 +638,14 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                     continue;   // 上面已 push，跳过公共尾部处理（循环的 ++bi 照常）
                 }
                 // OP_ELEM_APPEND_STR 的 name1 是常量片段（".成员"/"[下标]"）而非
-                // 标识符，必须豁免重定址（name2 目标变量照常重定址）
+                // 标识符，必须豁免重定址（name2 目标变量照常重定址）。
+                // name3 同理有一类**模式字** Op：大小写/裁剪/千分位的 "U"/"L"/"R"
+                // 与文件打开的 "r"/"w"/"a" 是常量标记，不是变量名 —— 走 rebaseName
+                // 会被前缀成 "fb_L"（大小写翻转、裁剪方向错、文件模式失效）。
                 if (!c.name1.empty() && c.op != ir::OP_ELEM_APPEND_STR)
-                    c.name1 = renamed(c.name1);
-                if (!c.name2.empty()) c.name2 = renamed(c.name2);
-                if (!c.name3.empty()) c.name3 = renamed(c.name3);
+                    c.name1 = rebaseName(c.name1);
+                if (!c.name2.empty()) c.name2 = rebaseName(c.name2);
+                if (!c.name3.empty() && !IsModeName3Op(c.op)) c.name3 = rebaseName(c.name3);
                 if (IsJmpFamily(c.op)) {
                     // 体内跳转的目标必须是体内相对下标（ST/LD 的生成器都保证这点）；
                     // 越界说明产物本身畸形 —— 报出来，不能让它静默平移到段外
@@ -477,6 +669,16 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 continue;
             }
 
+            // 被调体正常跑完：弹出它的 ENO 上下文（与上面的 push 成对）
+            {
+                std::string enoCanon;
+                if (ContainsCI(pou.outputs, "ENO", &enoCanon)) {
+                    IrOp c;
+                    c.op = kEnoPop;
+                    pushSynth(std::move(c));
+                }
+            }
+
             // 3) 输出/返回值拷出（VAR_OUTPUT + VAR_IN_OUT 拷出）
             for (const auto& grp : {&post, &both}) {
                 for (const auto& [formal, actual] : *grp) {
@@ -484,6 +686,20 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                     c.op = kSetVarToVar;
                     c.name1 = actual;
                     c.name2 = renamed(formal);
+                    pushSynth(std::move(c));
+                }
+            }
+            // 聚合 VAR_OUTPUT：按计划逐槽拷回（形参侧是 前缀_形参 的各叶子槽，
+            // 单槽拷贝只会碰不存在的基名槽 "DST"）。IEC 61131-3 允许 FB/FUNCTION
+            // 输出聚合；'=>' 的目标在调用点已校验同型。
+            for (const PreAggInj& pa : postAgg) {
+                for (const StLinkedAggSlot& s : pa.plan->leaves) {
+                    IrOp c;
+                    c.op = s.kind == 1 ? kFVarToVar
+                           : s.kind == 2 ? kStrAssign : kSetVarToVar;
+                    c.name1 = pa.actual + s.suffix;
+                    c.name2 = renamed(pa.formal) + s.suffix;
+                    c.aux = s.cap;
                     pushSynth(std::move(c));
                 }
             }

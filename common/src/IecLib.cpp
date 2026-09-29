@@ -370,12 +370,35 @@ namespace ladderapp {
 const std::vector<PouDoc>& IecStandardLibrary() { return Lib(); }
 
 const PouDoc* FindLibraryPou(const std::string& name) {
-    const auto& v = Lib();
-    auto it = std::find_if(v.begin(), v.end(),
-                           [&](const PouDoc& p) { return p.name == name; });
-    return it == v.end() ? nullptr : &*it;
+    auto hit = [&](const std::vector<PouDoc>& v) -> const PouDoc* {
+        auto it = std::find_if(v.begin(), v.end(),
+                               [&](const PouDoc& p) { return p.name == name; });
+        return it == v.end() ? nullptr : &*it;
+    };
+    if (const PouDoc* p = hit(Lib())) return p;
+    return hit(McMotionLibrary());
 }
 
 bool IsLibraryPou(const std::string& name) { return FindLibraryPou(name) != nullptr; }
+
+// ---- 内置运动控制数据类型（MC_* FB 的轴/轴组引用）----
+// Id：0 基下标，对应工程 ethercat.axes / ethercat.groups，由装载期按工程配置填写，
+// 用户手改视为配置错误（装载期覆盖）。
+// bSim：后端标记（TRUE=fake/仿真，FALSE=真实 EtherCAT），内部使用。
+// 字段集刻意保持最小：PLCopen 运行时的轴状态不进结构（走 __MC_GET_* 原语），
+// 避免每个扫描周期把整轴状态刷进用户可见槽。
+const char* kBuiltinTypes = R"ST(
+TYPE AXIS_REF : STRUCT
+  Id : DINT;
+  bSim : BOOL;
+END_STRUCT;
+END_TYPE
+TYPE AXIS_GROUP_REF : STRUCT
+  Id : DINT;
+END_STRUCT;
+END_TYPE
+)ST";
+
+const char* IecBuiltinTypeSource() { return kBuiltinTypes; }
 
 } // namespace ladderapp

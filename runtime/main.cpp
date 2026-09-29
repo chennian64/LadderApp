@@ -40,7 +40,8 @@ void PrintUsage() {
         "--uaport: OPC UA 服务器端口，默认 %u，0=关闭\n"
         "以上端口的缺省值先取工程 network 段（编辑器\"网络组态\"），命令行显式指定才覆盖；\n"
         "串口/网口协议（Modbus RTU、ModbusTCP、Melsec、EtherNet/IP、自由协议）同样在那里组态。\n"
-        "运行中键盘命令: r=运行 p=暂停 s=停止 i=I/O 配置 t=任务表 0-9=翻转输入位(fake) q=退出\n",
+        "运行中键盘命令: r=运行 p=暂停 s=停止 i=I/O 配置 t=任务表 f=强制表 "
+        "0-9=翻转输入位(fake) q=退出\n",
         static_cast<unsigned>(ladderapp::proto::kDefaultPort),
         static_cast<unsigned>(ladderapp::rt::ModbusServer::kDefaultPort),
         static_cast<unsigned>(ladderapp::rt::OpcUaServer::kDefaultPort));
@@ -260,7 +261,7 @@ int main(int argc, char* argv[]) {
         return 1;  // 明确错误退出，不崩溃
     }
     engine.StartScanThread();
-    std::printf("命令: r=运行 p=暂停 s=停止 i=I/O 配置 t=任务表 q=退出\n");
+    std::printf("命令: r=运行 p=暂停 s=停止 i=I/O 配置 t=任务表 f=强制表 q=退出\n");
     if (fake) {
         if (inBits.empty()) {
             std::printf("fake 模拟: 工程无输入位，仅模拟马达/输出位\n");
@@ -353,6 +354,27 @@ int main(int argc, char* argv[]) {
                     std::printf("  %s: interval=%lld μs priority=%d 段数=%zu\n",
                                 t.name.c_str(), t.intervalUs, t.priority, t.segIds.size());
                 break;
+            case 'f': case 'F': {
+                // 强制表要能当场问出来：强制值会顶掉程序赋值与输入注入，"这一格
+                // 怎么改都不动"最先要排除的就是它还挂在强制表上。
+                const auto forces = engine.ForceTable();
+                if (forces.empty()) {
+                    std::printf("强制: 无（全部值由程序与现场决定）\n");
+                    break;
+                }
+                const auto types = engine.VarTypes();
+                std::printf("强制: %zu 处（程序赋值/输入注入/上位机写值都被吞掉，直到撤除）\n",
+                            forces.size());
+                for (const auto& kv : forces) {
+                    const auto vt = types.find(kv.first);
+                    std::printf("  %s = %s\n", kv.first.c_str(),
+                                FormatIecValueText(
+                                    kv.second,
+                                    vt != types.end() ? vt->second : std::string())
+                                    .c_str());
+                }
+                break;
+            }
             case 'q': case 'Q':
                 std::printf("命令: q → 退出\n");
                 engine.Quit();

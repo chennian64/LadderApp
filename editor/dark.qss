@@ -240,11 +240,11 @@ QComboBox::drop-down {
     width: 18px;
 }
 
+/* 同 light.qss：用 chevron 资源，别用 border 拼三角（会画成实心方块） */
 QComboBox::down-arrow {
-    image: none;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid #AAAAAA;
+    image: url(:/res/svg/spin_down.svg);
+    width: 8px;
+    height: 8px;
     margin-right: 5px;
 }
 

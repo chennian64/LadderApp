@@ -182,6 +182,24 @@ StrLitScan ScanStringLiteral(const std::string& s, size_t at, bool wide = false)
 }
 
 }  // namespace
+
+// 公开出口（声明在 ladderapp/st/StEngine.hpp）：IL 侧共用这一份 $ 转义解码。
+bool ScanIecStringLiteral(const std::string& s, size_t at, bool wide,
+                          std::string* out, std::string* err, size_t* consumed,
+                          int* lineDelta, int* colDelta) {
+    if (at >= s.size() || (s[at] != '\'' && s[at] != '"')) return false;
+    const StrLitScan r = ScanStringLiteral(s, at, wide);
+    if (!r.ok) {
+        if (err != nullptr) *err = r.err;
+        return false;
+    }
+    if (out != nullptr) *out = r.text;
+    if (consumed != nullptr) *consumed = r.consumed;
+    if (lineDelta != nullptr) *lineDelta = r.lineDelta;
+    if (colDelta != nullptr) *colDelta = r.colDelta;
+    return true;
+}
+
 void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
     const size_t n = src_.size();
     size_t i = 0;

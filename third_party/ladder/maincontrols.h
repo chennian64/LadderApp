@@ -206,6 +206,8 @@ public:
     void Init(LadderData* ld=nullptr);
     void EditSelectedElement();
     void EditElementMouseDoubleclick(int x, int y);
+    // 框外实参方块（PT/PV、输出值/变量方块）双击：选中该元件并进入编辑
+    void EditElementLeaf(ElemLeaf *leaf);
     void Undo();
     void Redo();
     BOOL CanUndo();

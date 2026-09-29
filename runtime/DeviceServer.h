@@ -101,6 +101,9 @@ private:
     proto::json SvcSetState(const proto::json& req);
     proto::json SvcGetVars(const proto::json& req);
     proto::json SvcSetVars(const proto::json& req);
+    proto::json SvcForceVars(const proto::json& req);
+    proto::json SvcReleaseForce(const proto::json& req);
+    proto::json SvcGetForces();
     proto::json SvcGetTime();
     proto::json SvcSetTime(const proto::json& req);
     proto::json SvcGetNet();

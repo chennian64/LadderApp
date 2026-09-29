@@ -105,11 +105,14 @@ struct StCallArg {
     StPos pos;
     std::string formal;
     bool isOutput = false;
+    // NOT 取反输出绑定（matiec 扩展：fb(NOT ENO => err)）：拷贝时把 BOOL 输出取反。
+    // 只对 '=>' 输出形参合法，codegen 校验形参类型必须是 BOOL。
+    bool negated = false;
     StExprPtr value;
 };
 
 struct StStmt {
-    enum class Kind { Empty, Assign, RefAssign, Call, If, Case, For, While, Repeat,
+    enum class Kind { Empty, Assign, RefAssign, Call, TaskCtl, If, Case, For, While, Repeat,
                       Exit, Continue, Return };
     Kind kind = Kind::Empty;
     StPos pos;
@@ -122,6 +125,10 @@ struct StStmt {
     // Call：被调名（FB 实例名或 FUNCTION 名）与实参表
     std::string callee;
     std::vector<StCallArg> callArgs;
+    // TaskCtl：任务服务调用 `T1.STOP()`。task=任务名原文、service=大写后的服务名；
+    // 名字对不对由代码生成对着工程任务表判，语法层不猜
+    std::string task;
+    std::string service;
     // If
     std::vector<StIfBranch> ifBranches;  // IF + ELSIF*，elseBody 为 ELSE 体
     // Case
@@ -145,7 +152,8 @@ struct StVarDecl {
     std::string name;
     std::string type;  // 元素类型名（基本类型 / 别名 / 结构体 / 枚举名）
     std::vector<StDim> dims;  // 数组维度（空 = 标量）
-    bool isPointer = false;   // POINTER TO <type>：type 即被指向的类型
+    bool isPointer = false;   // POINTER TO <type>：type 即最内层被指向的类型
+    int ptrDepth = 1;   // 指针层级：REF_TO REF_TO T 为 2（matiec -R 的多级扩展）
     // REFERENCE TO <type>：存储与指针相同（"槽编号+1"，0=未绑定），但使用侧不同：
     // 访问隐式解引用（不需要 ^），绑定走 REF= 而不是 :=
     bool isReference = false;

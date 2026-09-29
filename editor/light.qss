@@ -239,11 +239,12 @@ QComboBox::drop-down {
     width: 18px;
 }
 
+/* 下拉箭头用现成的 chevron 资源：border 拼三角的画法在 Qt 里会落成一块
+   实心方块（下拉框右侧那个方块就是这么来的），直接给图最稳 */
 QComboBox::down-arrow {
-    image: none;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid #555555;
+    image: url(:/res/svg/spin_down_d.svg);
+    width: 8px;
+    height: 8px;
     margin-right: 5px;
 }
 

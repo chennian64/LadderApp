@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 namespace ladderapp {
 namespace rt {
@@ -57,6 +58,13 @@ void EtherCatBridge::SetFakeMode(bool enable, int slaveCount) {
     fakeMode_ = enable;
     fakeSlaveCount_ = slaveCount;
     if (!enable) return;  // 保留状态便于关闭再打开；Init 会重新清空
+}
+
+// fake 总线往返：把"下发一条运动指令要占住调用线程多久"变成可控量。
+// 放在各动作函数的最前面（取 fakeMtx_ 之前），所以这段等待不会把从站状态表也锁住。
+void EtherCatBridge::FakeWaitBusRoundTrip() {
+    if (fakeActionDelayUs_ <= 0) return;
+    std::this_thread::sleep_for(std::chrono::microseconds(fakeActionDelayUs_));
 }
 
 void EtherCatBridge::FakeSetInput(int slave, int idx, bool value) {
@@ -273,6 +281,7 @@ bool EtherCatBridge::IsReady(int slave) {
 void EtherCatBridge::Move(int slave, int position, unsigned speed, unsigned acc,
                           unsigned dec, bool abs) {
     if (fakeMode_) {
+        FakeWaitBusRoundTrip();
         std::lock_guard<std::mutex> lk(fakeMtx_);
         FakeMotor& m = fakeMotors_[slave];
         FakeTickLocked(m);
@@ -289,6 +298,7 @@ void EtherCatBridge::Move(int slave, int position, unsigned speed, unsigned acc,
 }
 void EtherCatBridge::JogS(int slave, bool condition, unsigned speed, unsigned acc, unsigned dec) {
     if (fakeMode_) {
+        FakeWaitBusRoundTrip();
         std::lock_guard<std::mutex> lk(fakeMtx_);
         FakeMotor& m = fakeMotors_[slave];
         FakeTickLocked(m);
@@ -312,6 +322,7 @@ void EtherCatBridge::JogS(int slave, bool condition, unsigned speed, unsigned ac
 }
 void EtherCatBridge::Home(int slave) {
     if (fakeMode_) {
+        FakeWaitBusRoundTrip();
         std::lock_guard<std::mutex> lk(fakeMtx_);
         FakeMotor& m = fakeMotors_[slave];
         FakeTickLocked(m);
@@ -325,6 +336,7 @@ void EtherCatBridge::Home(int slave) {
 }
 void EtherCatBridge::Enable(int slave, bool enable) {
     if (fakeMode_) {
+        FakeWaitBusRoundTrip();
         std::lock_guard<std::mutex> lk(fakeMtx_);
         FakeMotor& m = fakeMotors_[slave];
         FakeTickLocked(m);
@@ -341,6 +353,7 @@ void EtherCatBridge::Enable(int slave, bool enable) {
 }
 void EtherCatBridge::Stop(int slave) {
     if (fakeMode_) {
+        FakeWaitBusRoundTrip();
         std::lock_guard<std::mutex> lk(fakeMtx_);
         FakeMotor& m = fakeMotors_[slave];
         m.vel = 0;

@@ -229,32 +229,10 @@ void IOList::ExtractNamesFromCircuit(int which, void *any)
             AppendIo(l->d.math.dest, IO_TYPE_GENERAL);
             break;
 
-        case ELEM_FORMATTED_STRING:
-            if(strlen(l->d.fmtdStr.var) > 0) {
-                AppendIo(l->d.fmtdStr.var, IO_TYPE_UART_TX);
-            }
-            break;
-
-        case ELEM_UART_SEND:
-            AppendIo(l->d.uart.name, IO_TYPE_UART_TX);
-            break;
-
-        case ELEM_UART_RECV:
-            AppendIo(l->d.uart.name, IO_TYPE_UART_RX);
-            break;
-
-        case ELEM_SET_PWM:
-            AppendIo(l->d.setPwm.name, IO_TYPE_PWM_OUTPUT);
-            break;
-
         case ELEM_CTU:
         case ELEM_CTD:
         case ELEM_CTC:
             AppendIo(l->d.counter.name, IO_TYPE_COUNTER);
-            break;
-
-        case ELEM_READ_ADC:
-            AppendIo(l->d.readAdc.name, IO_TYPE_READ_ADC);
             break;
 
         case ELEM_SHIFT_REGISTER: {
@@ -271,15 +249,10 @@ void IOList::ExtractNamesFromCircuit(int which, void *any)
             AppendIo(l->d.lookUpTable.dest, IO_TYPE_GENERAL);
             break;
 
-        case ELEM_PIECEWISE_LINEAR:
-            AppendIo(l->d.piecewiseLinear.dest, IO_TYPE_GENERAL);
-            break;
-
         case ELEM_PLACEHOLDER:
         case ELEM_COMMENT:
         case ELEM_SHORT:
         case ELEM_OPEN:
-        case ELEM_MASTER_RELAY:
         case ELEM_ONE_SHOT_RISING:
         case ELEM_ONE_SHOT_FALLING:
         case ELEM_EQU:
@@ -289,7 +262,6 @@ void IOList::ExtractNamesFromCircuit(int which, void *any)
         case ELEM_LES:
         case ELEM_LEQ:
         case ELEM_RES:
-        case ELEM_PERSIST:
         case ELEM_RANGE:
         case ELEM_SERVO_MOVE:
         case ELEM_SERVO_HOME:
@@ -545,50 +517,6 @@ new QRegularExpressionValidator(QRegularExpression("[0-1]+")));
     layout->addWidget(line);
     Dialogs::Exec(&dialog);
 }
-//-----------------------------------------------------------------------------
-// A little toolbar-style window that pops up to allow the user to set the
-// simulated value of an ADC pin.
-//-----------------------------------------------------------------------------
-void IOList::ShowAnalogSliderPopup(char *name)
-{
-    SWORD currentVal = _simulate->GetAdcShadow(name);
-    SWORD maxVal;
-    if(_plc->mcu) {
-        maxVal = _plc->mcu->adcMax;
-    } else {
-        maxVal = 1023;
-    }
-    if(maxVal == 0) {
-        LdUtil::Error(Lang::Tr("No ADC or ADC not supported for selected micro."));
-        return;
-    }
-    _analogSliderMain = UiPort::CreateWindowClient("I/O Pin",
-        100, 100, 30, 100, _ioList);
-    QVBoxLayout* AnalogSliderLayout = new QVBoxLayout(_analogSliderMain);
-    _analogSliderMain->setWindowFlags(Qt::Popup);
-    _analogSliderMain->setWindowTitle(Lang::Tr("I/O Pin"));
-    
-    _analogSliderTrackbar = new QSlider(_analogSliderMain);
-    _analogSliderTrackbar->setMinimum(0);
-    _analogSliderTrackbar->setMaximum(maxVal);
-    _analogSliderTrackbar->setTickInterval((maxVal + 1)/8);
-    _analogSliderTrackbar->setValue(currentVal);
-
-    _analogSliderLabel = new QLabel(_analogSliderMain);
-    char str[5];
-    sprintf(str, "%d",currentVal);
-    _analogSliderLabel->setText(str);
-    AnalogSliderLayout->addWidget(_analogSliderTrackbar);
-    AnalogSliderLayout->addWidget(_analogSliderLabel);
-    QObject::connect(_analogSliderTrackbar,
-        &QSlider::valueChanged,
-                     this,[&](int value){
-        AnalogSliderProc(value,name);
-    }
-        );
-    Dialogs::Exec(_analogSliderMain);
-    delete _analogSliderMain;
-}
 void IOList::ListView_RedrawItems(QTreeWidget* list, int min, int max)
 {
     int IoListSelectionPoint;
@@ -612,16 +540,6 @@ void IOList::ListView_RedrawItems(QTreeWidget* list, int min, int max)
     }
 
 }
-void IOList::AnalogSliderProc(int Value, char* name)
-{
-    char str[5];
-    sprintf(str, "%d", Value);
-    _analogSliderLabel->setText(str);
-    SWORD v = _analogSliderTrackbar->value();
-    _simulate->SetAdcShadow(name, v);
-    _simulate->SimulateOneCycle(TRUEQ);
-}
-
 void IOList::MakeControls()
 {
     QVBoxLayout* IoLayout = new QVBoxLayout(_ioDialog);
@@ -835,8 +753,6 @@ void IOList::IoListProc(NMHDRQ *h)
                 int type = _plc->io.assignment[h->item.iItem].type;
                 if(name[0] == 'X') {
                     _simulate->SimulationToggleContact(name);
-                }else if(name[0] == 'A') {
-                    ShowAnalogSliderPopup(name);
                 }else if(type==IO_TYPE_GENERAL){
                     if(h->item.iSubItem<4){
                         ShowValueSetPopup(name);

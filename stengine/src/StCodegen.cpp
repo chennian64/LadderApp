@@ -60,6 +60,7 @@ constexpr int kITor = ir::OP_ITOR, kRtoi = ir::OP_RTOI, kRoundF = ir::OP_ROUNDF;
 constexpr int kCeil = ir::OP_CEIL, kFloor = ir::OP_FLOOR;
 constexpr int kPtrOf = ir::OP_PTR_OF, kDerefLoad = ir::OP_DEREF_LOAD,
               kDerefStore = ir::OP_DEREF_STORE;
+constexpr int kElemVBase = ir::OP_ELEM_VBASE;
 constexpr int kRol = 22, kRor = 23;   // INT_SET_VARIABLE_ROL / ROR
 constexpr int kFsIn = ir::OP_FSIN, kFsCos = ir::OP_FCOS, kFtAn = ir::OP_FTAN,
               kFaSin = ir::OP_FASIN, kFaCos = ir::OP_FACOS, kFaTan = ir::OP_FATAN,
@@ -71,7 +72,25 @@ constexpr int kStrAssign = ir::OP_STR_ASSIGN;    // n1 := n2，aux = 容量
 constexpr int kStrLen = ir::OP_STR_LEN, kStrCat = ir::OP_STR_CAT,
               kStrLeft = ir::OP_STR_LEFT, kStrRight = ir::OP_STR_RIGHT,
               kStrFind = ir::OP_STR_FIND;
+// 扩展库（日期和时间/字符串）宿主 op
+constexpr int kStrCase = ir::OP_STR_CASE, kStrTrim = ir::OP_STR_TRIM,
+              kStrByteSum = ir::OP_STR_BYTE_SUM, kStrByteLen = ir::OP_STR_BYTE_LEN,
+              kStrAddDelim = ir::OP_STR_ADD_DELIM, kStrSubDelim = ir::OP_STR_SUB_DELIM;
+constexpr int kSysEpochMs = ir::OP_SYS_EPOCH_MS, kSysSetClock = ir::OP_SYS_SET_CLOCK;
+// 扩展库文件操作族（句柄语义见 common/IrModel.hpp）
+constexpr int kFileOpen = ir::OP_FILE_OPEN, kFileClose = ir::OP_FILE_CLOSE,
+              kFileGets = ir::OP_FILE_GETS, kFileEof = ir::OP_FILE_EOF,
+              kFilePuts = ir::OP_FILE_PUTS, kFileSeek = ir::OP_FILE_SEEK,
+              kFileTell = ir::OP_FILE_TELL, kFileCopy = ir::OP_FILE_COPY,
+              kFileRemove = ir::OP_FILE_REMOVE, kFileRename = ir::OP_FILE_RENAME,
+              kDirCreate = ir::OP_DIR_CREATE, kDirRemove = ir::OP_DIR_REMOVE,
+              kFileFind = ir::OP_FILE_FIND,
+              kFileWriteVal = ir::OP_FILE_WRITE_VAL, kFileReadVal = ir::OP_FILE_READ_VAL;
 constexpr int kIfStrEq = ir::OP_IF_STR_EQUALS, kIfStrLt = ir::OP_IF_STR_LESS;
+// MC 运动族（契约见 common/IrModel.hpp 260-264 与 irvm McCmdKind）
+constexpr int kMcStageI = ir::OP_MC_STAGE_I, kMcStageR = ir::OP_MC_STAGE_R,
+              kMcCmd = ir::OP_MC_CMD, kMcGetI = ir::OP_MC_GET_I,
+              kMcGetR = ir::OP_MC_GET_R;
 constexpr int kTrapRange = ir::OP_TRAP_RANGE;
 constexpr int kTrapEnum = ir::OP_TRAP_ENUM;   // 枚举转换无匹配 → 停段
 constexpr int kStrToInt = ir::OP_STR_TO_INT, kStrToReal = ir::OP_STR_TO_REAL,
@@ -83,6 +102,22 @@ constexpr int kTimeFormat = ir::OP_TIME_FORMAT, kStrToTime = ir::OP_STR_TO_TIME,
             kTimeNow = ir::OP_TIME_NOW;
 // BCD 互转（aux = 位串侧位宽，见 IrModel.hpp 的 OP_BCD_TO_BIN 注释）
 constexpr int kBcdToBin = ir::OP_BCD_TO_BIN, kBinToBcd = ir::OP_BIN_TO_BCD;
+// 数据处理指令族 + 数组批量运算族（信捷 XDPPro 对齐；Op 约定见 IrModel.hpp 191-220）
+constexpr int kSext = ir::OP_SEXT, kZext = ir::OP_ZEXT,
+              kBitsToReal = ir::OP_BITS_TO_REAL, kRealToBits = ir::OP_REAL_TO_BITS,
+              kSwapBytes = ir::OP_SWAP_BYTES, kPopcnt = ir::OP_POPCNT,
+              kRand = ir::OP_RAND, kNumToHex = ir::OP_NUM_TO_HEX,
+              kHexToNum = ir::OP_HEX_TO_NUM, kBitTest = ir::OP_BIT_TEST,
+              kRealIsOk = ir::OP_REAL_IS_OK;
+constexpr int kAryAdd = ir::OP_ARY_ADD, kArySub = ir::OP_ARY_SUB,
+              kAryMul = ir::OP_ARY_MUL, kAryDiv = ir::OP_ARY_DIV,
+              kAryMod = ir::OP_ARY_MOD, kAryAnd = ir::OP_ARY_AND,
+              kAryOr = ir::OP_ARY_OR, kAryXor = ir::OP_ARY_XOR,
+              kAryMax = ir::OP_ARY_MAX, kAryMin = ir::OP_ARY_MIN,
+              kArySum = ir::OP_ARY_SUM, kAryAve = ir::OP_ARY_AVE,
+              kArySort = ir::OP_ARY_SORT, kArySearch = ir::OP_ARY_SEARCH,
+              kAryCopy = ir::OP_ARY_COPY, kAryFill = ir::OP_ARY_FILL,
+              kXch = ir::OP_XCH, kWtoB = ir::OP_WTOB, kBtoW = ir::OP_BTOW;
 
 // 基本类型 → 日期时间种类编码（0=TIME 1=DATE 2=TOD 3=DT）
 long long TimeKindAux(StBasicType b) {
@@ -92,6 +127,22 @@ long long TimeKindAux(StBasicType b) {
         case StBasicType::Dt:   return 3;
         default: return 0;   // TIME 与"未标注"都按 TIME
     }
+}
+
+// 信捷"数组批量运算"组的名判据（IsKnownCall/TypeOfExpr 共用）
+static bool IsAryCall(const std::string& up) {
+    return up.rfind("ARY_", 0) == 0;
+}
+
+// 变异型内建（可作为调用语句使用，实参被原地写）：数组批量族 + XCH。
+// 这些名字在调用语句里先于 FB/POU 解析（EmitCallStmt），否则会撞上
+// "未声明的 POU 或 FB 实例"。
+static bool IsMutatorBuiltin(const std::string& callee) {
+    std::string up;
+    for (char c : callee)
+        up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return IsAryCall(up) || up == "XCH" || up == "BMOV" || up == "FMOV" ||
+           up == "WTOB" || up == "BTOW";
 }
 
 // BCD 族的名字/值助手（下面 TypeOfExpr/IsKnownCall 就要用，所以定义在前）
@@ -234,6 +285,13 @@ std::string ToLowerCopy(const std::string& s) {
     return r;
 }
 
+std::string ToUpperCopy(const std::string& s) {
+    std::string r = s;
+    for (char& c : r)
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return r;
+}
+
 // FB 实例不是标量变量：实例状态是 "<实例名>_<形参/内部名>" 形式的槽，由 StLink
 // 在装载期按实例前缀铺开。任何"当值读/当成员宿主"的用法都必须报错而不是读到
 // 一个不存在的槽（那会静默给出 0）。输入/输出都经调用实参绑定。
@@ -332,12 +390,30 @@ const StBasicTypeInfo* IncompleteWidth(const std::string& addr) {
 
 StCodegen::StCodegen(std::string pouName, StPouKind kind, std::string returnType,
                      const std::vector<std::string>& externalVars,
-                     const StTypeTable* types, const StPouCatalog* catalog)
+                     const StTypeTable* types, const StPouCatalog* catalog,
+                     const std::vector<std::string>* tasks,
+                     const std::vector<std::pair<std::string, std::string>>* externalDecls)
     : pou_(std::move(pouName)), kind_(kind), returnType_(std::move(returnType)),
-      types_(types), catalog_(catalog) {
+      types_(types), catalog_(catalog), tasks_(tasks) {
+    // 外部名 -> 声明类型名（精确名匹配；宿主给的是规范声明名）
+    std::map<std::string, std::string> typeOf;
+    if (externalDecls != nullptr)
+        for (const auto& d : *externalDecls) typeOf.emplace(d.first, d.second);
     for (const auto& v : externalVars) {  // 外部标量（重名取首个注册的大小写）
         canonNames_.emplace(ToLowerCopy(v), v);
-        varTypes_[v] = TypeInfo{};
+        TypeInfo ti{};
+        const auto tIt = typeOf.find(v);
+        if (tIt != typeOf.end() && !tIt->second.empty()) {
+            // 解析得出（基本/STRUCT/枚举/别名）就按真类型登记，外部结构体才能做
+            // 成员访问（工程自动生成的 AX0:AXIS_REF）；解析不出退化为无类型标量，
+            // 保持旧行为，不把宿主表不全当成用户程序的编译错误。
+            try {
+                ti = ResolveType(tIt->second, StPos{});
+            } catch (const StDiag&) {
+                ti = TypeInfo{};
+            }
+        }
+        varTypes_[v] = ti;
     }
 }
 
@@ -682,11 +758,28 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
                 t = std::move(boolTy);
                 continue;
             }
-            // Deref：p^ 的类型就是被指向的类型
+            // Deref：p^ 的类型就是被指向的类型；多级指针每 ^ 一层深度减 1，
+            // 到数据层时按 name/dims 还原（指向数组的指针还原成 Array）
             if (sfx.kind == StSuffix::Kind::Deref) {
-                if (t.k != TypeInfo::K::Pointer)
-                    Fail(sfx.pos, "变量 '" + e.name + "' 不是指针，不能使用 ^ 解引用");
-                t = ResolveType(t.name, sfx.pos);
+                // 两种情况都落在同一个判据上：非指针变量的首次 ^（t.k 不是
+                // Pointer），与多级指针解过数据层后继续 ^（ptrDepth 已减到 0、
+                // t 已还原成数据类型）。分开报"不是指针"会在 p^^^（声明 2 层）
+                // 时撒谎 —— p 明明是指针，只是层级解完了。
+                if (t.k != TypeInfo::K::Pointer || t.ptrDepth <= 0)
+                    Fail(sfx.pos, "变量 '" + e.name +
+                                    "' 不是指针或指针层级已解完，不能继续使用 ^ "
+                                    "解引用（声明更多的 REF_TO 层级）");
+                t.ptrDepth -= 1;
+                if (t.ptrDepth == 0) {
+                    const std::vector<StDim> dims = t.dims;
+                    const long long cap = t.strCap;
+                    t = ResolveType(t.name, sfx.pos);
+                    if (!dims.empty()) {
+                        t.k = TypeInfo::K::Array;
+                        t.dims = dims;
+                    }
+                    t.strCap = cap;
+                }
                 continue;
             }
             // Index
@@ -804,6 +897,27 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
                 up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
             if (up == "ADR" || up == "REF" || up == "LOC")
                 return TypeInfo{};
+            // DREF(p) 的结果类型 = 解一层后的类型（与 p^ 同一口径）：多级指针
+            // 解一层仍是指针（ptrDepth 减 1），数据层才还原 name/dims。
+            if (up == "DREF") {
+                if (e.args.size() != 1) return TypeInfo{};
+                const TypeInfo pt = TypeOfExpr(*e.args[0]);
+                if (pt.IsPointer() && !pt.name.empty()) {
+                    TypeInfo t = pt;
+                    t.ptrDepth -= 1;
+                    if (t.ptrDepth > 0) return t;   // 解出来仍是指针
+                    const std::vector<StDim> dims = t.dims;
+                    const long long cap = t.strCap;
+                    t = ResolveType(t.name, e.pos);
+                    if (!dims.empty()) {
+                        t.k = TypeInfo::K::Array;
+                        t.dims = dims;
+                    }
+                    t.strCap = cap;
+                    return t;
+                }
+                return TypeInfo{};
+            }
             // BITADR/BYTEADR/… 返回普通整数（地址分量），不在此列：它们按
             // "整数常量"走后续的类型检查才是对的
             if (up == "BITADR" || up == "BYTEADR" || up == "WORDADR" ||
@@ -856,6 +970,70 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
                     return t;
                 }
             }
+            // 数据处理族：结果类型定死，不走"实参含 REAL 即实型"的推断
+            //（CHECK_REAL/REAL_AS_BITS/FROM_HEX 吃 REAL 或文本、返回整数；
+            // BITS_AS_REAL/ARY_AVE 反之返回 REAL）
+            if (up == "BITS_AS_REAL" || up == "ARY_AVE" || up == "RAD" ||
+                up == "DEG") {
+                TypeInfo t;
+                t.name = "REAL";
+                return t;
+            }
+            if (up == "CHECK_REAL" || up == "REAL_AS_BITS" || up == "FROM_HEX") {
+                TypeInfo t;
+                t.name = "DINT";
+                return t;
+            }
+            // 扩展库：结果类型定死的一族（SUBDELIMITER 吃字符串返回实数，
+            // 不能被"实参含 REAL 即实型"或字符串推断盖掉）
+            if (up == "SUBDELIMITER" || up == "SUBDELIMITER_LR") {
+                TypeInfo t;
+                t.name = up == "SUBDELIMITER" ? "REAL" : "LREAL";
+                return t;
+            }
+            if (up == "STRINGSUM" || up == "GETBYTELEN") {
+                TypeInfo t;
+                t.name = "DINT";
+                return t;
+            }
+            if (up == "__SYS_EPOCH_MS") {
+                TypeInfo t;
+                t.name = "LINT";
+                return t;
+            }
+            // MC 运动内建（FR-6）：命令/整型读取返回 DINT，LREAL 读取返回 LREAL。
+            // 结果类型定死，不能被"实参含 REAL 即实型"推断盖掉。
+            if (up == "__MC_POWER" || up == "__MC_MOVE" || up == "__MC_GET_I") {
+                TypeInfo t;
+                t.name = "DINT";
+                return t;
+            }
+            if (up == "__MC_GET_R") {
+                TypeInfo t;
+                t.name = "LREAL";
+                return t;
+            }
+            // 文件操作族：结果类型定死的几个（句柄/位置/按类型读的变量值）
+            if (up == "__FILE_TELL") {
+                TypeInfo t;
+                t.name = "DINT";
+                return t;
+            }
+            if (up == "__FILE_READ_VAL_I") {
+                TypeInfo t;
+                t.name = "LINT";
+                return t;
+            }
+            if (up == "__FILE_READ_VAL_R") {
+                TypeInfo t;
+                t.name = "LREAL";
+                return t;
+            }
+            // 数组批量族（含 BMOV/FMOV/XCH/WTOB/BTOW）：实参是数组变量，
+            // 结果是计数/极值/索引，不参与"任一实参 REAL → 结果 REAL"
+            if (IsAryCall(up) || up == "BMOV" || up == "FMOV" || up == "XCH" ||
+                up == "WTOB" || up == "BTOW")
+                return TypeInfo{};
         }
         TypeInfo t;
         for (const auto& arg : e.args)
@@ -878,10 +1056,34 @@ bool StCodegen::IsKnownCall(const std::string& callee) {
         up == "ROL" || up == "ROR" || up == "EXPT" || up == "LN" || up == "EXP" ||
         up == "LOG" || up == "SIN" || up == "COS" || up == "TAN" || up == "ASIN" ||
         up == "ACOS" || up == "ATAN" || up == "ADR" || up == "REF" || up == "LOC" ||
+        up == "DREF" ||
         up == "BITADR" || up == "BYTEADR" || up == "WORDADR" ||
         up == "DWORDADR" || up == "LWORDADR" ||
-        up == "R_EDGE" || up == "F_EDGE" || up == "__TIME_MS" ||
-        up == "LEN" || up == "FIND" || IsStringCall(up))
+        up == "__TIME_MS" ||
+        up == "SEXT" || up == "ZEXT" || up == "SUM" || up == "BON" ||
+        up == "SWAP" || up == "RAND" || up == "AS_HEX" || up == "FROM_HEX" ||
+        up == "BITS_AS_REAL" || up == "REAL_AS_BITS" || up == "CHECK_REAL" ||
+        up == "RAD" || up == "DEG" ||
+        up == "XCH" || up == "BMOV" || up == "FMOV" || up == "WTOB" || up == "BTOW" ||
+        IsAryCall(up) ||
+        up == "LEN" || up == "FIND" || up == "STRINGSUM" || up == "GETBYTELEN" ||
+        up == "SUBDELIMITER" || up == "SUBDELIMITER_LR" ||
+        up == "__SYS_EPOCH_MS" || up == "__SYS_SET_CLOCK" ||
+        up == "__FILE_OPEN" || up == "__FILE_CLOSE" || up == "__FILE_GETS" ||
+        up == "__FILE_EOF" || up == "__FILE_PUTS" || up == "__FILE_SEEK" ||
+        up == "__FILE_TELL" || up == "__FILE_COPY" || up == "__FILE_REMOVE" ||
+        up == "__FILE_RENAME" || up == "__DIR_CREATE" || up == "__DIR_REMOVE" ||
+        up == "__FILE_FIND" || up == "__FILE_WRITE_VAL" ||
+        up == "__FILE_READ_VAL_I" || up == "__FILE_READ_VAL_R" ||
+        up == "__FILE_READ_VAL_S" || IsStringCall(up) ||
+        up == "__MC_POWER" || up == "__MC_MOVE" ||
+        up == "__MC_GET_I" || up == "__MC_GET_R")
+    // 名单里**没有** R_EDGE / F_EDGE：它们是 VAR_INPUT 的边沿**限定符**
+    // （`clk : BOOL R_EDGE`，体首过滤见 EmitEdgeFilter），不是一个可调用的内建函数。
+    // 挂在名单里的后果不是"少个函数"，而是假拒绝：用户写 `FUNCTION R_EDGE` 会撞上
+    // "与内建函数同名，调用将按内建版本解析"，可按内建版本根本不存在 —— 照这条消息
+    // 去改名字的用户只会白改一遍。名单的判据只有一条：**EmitCall/EmitStringCall 里
+    // 真有产码分支**的名字才能进。
         return true;
     ConvSpec cs;
     if (!ParseConvName(up, &cs)) return false;
@@ -899,12 +1101,18 @@ bool StCodegen::IsKnownCall(const std::string& callee) {
 }
 
 // IEC 61131-3 表：返回字符串的函数。LEN/FIND 返回整数，不在此列。
+// AS_HEX（整数 → 十六进制文本）是本项目对信捷指令的文本化扩展，结果同是字符串。
 bool StCodegen::IsStringCall(const std::string& callee) {
     std::string up;
     for (char c : callee)
         up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return up == "CONCAT" || up == "LEFT" || up == "RIGHT" || up == "MID" ||
-           up == "INSERT" || up == "DELETE" || up == "REPLACE";
+           up == "INSERT" || up == "DELETE" || up == "REPLACE" || up == "AS_HEX" ||
+           // 扩展库返回字符串的一族（大小写/裁剪/千分位文本）
+           up == "TOUCASE" || up == "TOLCASE" || up == "TRIML" || up == "TRIMR" ||
+           up == "ADDDELIMITER" || up == "ADDDELIMITER_LR" ||
+           // 文件操作族返回字符串的三个
+           up == "__FILE_GETS" || up == "__FILE_FIND" || up == "__FILE_READ_VAL_S";
 }
 
 bool StCodegen::ExprIsReal(const StExpr& e) {
@@ -951,39 +1159,13 @@ void StCodegen::CheckConstInRange(const TypeInfo& t, long long v, const StPos& p
         Fail(pos, what + " 的子范围是 " + std::to_string(t.subLo) + ".." +
                       std::to_string(t.subHi) + "，常量 " + std::to_string(v) +
                       " 越界");
-    if (b == StBasicType::Bool) {
-        if (v != 0 && v != 1)
-            Fail(pos, what + " 是 BOOL，只能取 0/1（TRUE/FALSE），收到 " +
-                          std::to_string(v));
-        return;
-    }
     const StBasicTypeInfo* info = StFindBasic(b);
-    if (info == nullptr || info->isReal) return;
-    // 字符串没有"数值范围"概念（bits 字段存的是默认容量），长度约束在
-    // 赋值点由 Op 的 aux 表达，不参与这里的常量宽度检查
-    if (info->isString) return;
-    const std::string tv = info->name;
-    const int bits = info->bits;
-    // 位串字面量（16#…/2#…/8#…）按位模式赋给同宽类型，因此一律用无符号上界；
-    // 否则 16#FFFFFFFF 赋给 DINT 会被"有符号范围"误拒
-    const bool unsignedCheck = info->isUnsigned || asBitPattern;
-    if (unsignedCheck) {
-        if (!asBitPattern && v < 0)
-            Fail(pos, what + " 是无符号类型 " + tv + "，不能赋负数 " +
-                          std::to_string(v));
-        // 64 位无符号的上界超出 long long，只能靠字面量解析阶段拦
-        if (bits < 64 && (v < 0 || v > (1LL << bits) - 1))
-            Fail(pos, what + " 是 " + tv + "，常量 " + std::to_string(v) +
-                          " 超出范围 0.." + std::to_string((1LL << bits) - 1));
-        return;
-    }
-    if (bits < 64) {
-        const long long lo = -(1LL << (bits - 1)), hi = (1LL << (bits - 1)) - 1;
-        if (v < lo || v > hi)
-            Fail(pos, what + " 是 " + tv + "，常量 " + std::to_string(v) +
-                          " 超出范围 " + std::to_string(lo) + ".." +
-                          std::to_string(hi));
-    }
+    if (info == nullptr) return;
+    // BOOL 的 0/1、有/无符号的宽度上界都在共享单元的 ConstRangeText 那一份里 ——
+    // 转换族的常量折叠侧用的是同一套判据，两处各写一遍就会出现"同一个越界常量在
+    // 赋值里报、在转换里不报"。
+    const std::string msg = ConstRangeText(*info, v, what, asBitPattern);
+    if (!msg.empty()) Fail(pos, msg);
 }
 
 // REAL（32 位）能表示的范围比 double 窄：字面量解析成 double 后仍需判断是否
@@ -1036,6 +1218,177 @@ void StCodegen::EmitStructCopy(const std::string& dst, const TypeInfo& ty,
     }
 }
 
+// 枚举聚合类型的叶子槽（与平面名 "a[i][j].f" 的书写同序）
+void StCodegen::EnumerateAggSlots(const TypeInfo& ty,
+                                  std::vector<StAggSlot>& slots,
+                                  const std::string& pre) {
+    if (ty.k == TypeInfo::K::Struct && ty.members != nullptr) {
+        for (const auto& m : *ty.members) {
+            if (!m.dims.empty()) {
+                TypeInfo at;
+                at.k = TypeInfo::K::Array;
+                at.name = m.type;
+                at.dims = m.dims;
+                at.strCap = m.strLen;
+                EnumerateAggSlots(at, slots, pre + "." + m.name);
+            } else {
+                TypeInfo mt = ResolveType(m.type, StPos{});
+                mt.strCap = m.strLen;
+                EnumerateAggSlots(mt, slots, pre + "." + m.name);
+            }
+        }
+        return;
+    }
+    if (ty.k == TypeInfo::K::Array) {
+        TypeInfo elem = ResolveType(ty.name, StPos{});
+        elem.strCap = ty.strCap;
+        std::vector<long long> idx(ty.dims.size());
+        for (size_t i = 0; i < idx.size(); ++i) idx[i] = ty.dims[i].first;
+        for (;;) {
+            std::string sub;
+            for (long long v : idx)
+                sub += "[" + std::to_string(v) + "]";
+            EnumerateAggSlots(elem, slots, pre + sub);
+            long long carry = static_cast<long long>(ty.dims.size()) - 1;
+            for (; carry >= 0; --carry) {
+                if (++idx[carry] <= ty.dims[carry].second) break;
+                idx[carry] = ty.dims[carry].first;
+            }
+            if (carry < 0) break;
+        }
+        return;
+    }
+    StAggSlot s;
+    s.suffix = pre;
+    if (ty.IsString()) {
+        s.kind = 2;
+        s.cap = ty.StrAux();
+    } else if (ty.Basic() == StBasicType::Real ||
+               ty.Basic() == StBasicType::Lreal) {
+        s.kind = 1;
+    }
+    slots.push_back(std::move(s));
+}
+
+// 聚合实参对形参的同型校验（叶子布局/维界；strictCap 控 STRING 容量）
+void StCodegen::CheckAggCompatible(const TypeInfo& act, const TypeInfo& form,
+                                   const StPos& pos, const std::string& formalName,
+                                   bool strictCap) {
+    auto shapeErr = [&](const std::string& why) {
+        Fail(pos, "聚合实参形参 '" + formalName + "' 类型不兼容：" + why);
+    };
+    auto memberTy = [&](const StStructMember& m) -> TypeInfo {
+        if (!m.dims.empty()) {
+            TypeInfo at;
+            at.k = TypeInfo::K::Array;
+            at.name = m.type;
+            at.dims = m.dims;
+            at.strCap = m.strLen;
+            return at;
+        }
+        TypeInfo mt = ResolveType(m.type, pos);
+        mt.strCap = m.strLen;
+        return mt;
+    };
+    if (form.k == TypeInfo::K::Array) {
+        if (act.k != TypeInfo::K::Array)
+            shapeErr("形参是数组，实参 '" + act.name +
+                         "' 不是数组（数组形参只能绑定数组变量/同维元素，"
+                         "不能传字面量或标量）");
+        if (act.dims.size() != form.dims.size())
+            shapeErr("维度不符：形参是 " + std::to_string(form.dims.size()) +
+                         " 维数组，实参是 " + std::to_string(act.dims.size()) + " 维");
+        for (size_t i = 0; i < form.dims.size(); ++i) {
+            if (act.dims[i] == form.dims[i]) continue;
+            shapeErr("第 " + std::to_string(i + 1) + " 维边界不符：形参 [" +
+                         std::to_string(form.dims[i].first) + ".." +
+                         std::to_string(form.dims[i].second) + "]，实参 [" +
+                         std::to_string(act.dims[i].first) + ".." +
+                         std::to_string(act.dims[i].second) + "]");
+        }
+        TypeInfo fe = ResolveType(form.name, pos);
+        fe.strCap = form.strCap;
+        TypeInfo ae = ResolveType(act.name, pos);
+        ae.strCap = act.strCap;
+        CheckAggCompatible(ae, fe, pos, formalName, strictCap);
+        return;
+    }
+    if (form.k == TypeInfo::K::Struct) {
+        if (act.k != TypeInfo::K::Struct || act.members == nullptr)
+            shapeErr("形参是结构体 '" + form.name + "'，实参 '" + act.name +
+                         "' 不是结构体类型");
+        if (form.members == nullptr)
+            shapeErr("形参结构体 '" + form.name + "' 的成员表缺失（内部错误）");
+        if (act.members->size() != form.members->size())
+            shapeErr("结构体布局不同：'" + form.name + "' 有 " +
+                         std::to_string(form.members->size()) + " 个成员，实参 '" +
+                         act.name + "' 有 " + std::to_string(act.members->size()) +
+                         " 个");
+        for (size_t i = 0; i < form.members->size(); ++i) {
+            const StStructMember& fm = (*form.members)[i];
+            const StStructMember& am = (*act.members)[i];
+            if (!IEquals(fm.name, am.name.c_str()))
+                shapeErr("第 " + std::to_string(i + 1) + " 个成员不同：形参是 '" +
+                             fm.name + "'，实参是 '" + am.name + "'");
+            CheckAggCompatible(memberTy(am), memberTy(fm), pos,
+                               formalName + "." + fm.name, strictCap);
+        }
+        return;
+    }
+    // 叶子槽：字符串形态/实整形态必须一致（与 EmitStructCopy 的逐槽拷贝口径相同，
+    // 不做隐式数值转换——聚合拷贝是整槽复制）
+    if (form.IsString() || act.IsString()) {
+        if (!form.IsString() || !act.IsString())
+            shapeErr("字符串槽与非字符串槽不能整体对应");
+        if (form.IsWide() != act.IsWide())
+            shapeErr("STRING 与 WSTRING 形态不同（请显式转码后逐成员传递）");
+        if (strictCap && form.StrCap() != act.StrCap())
+            shapeErr("STRING 容量不同（形参 [" + std::to_string(form.StrCap()) +
+                         "]，实参 [" + std::to_string(act.StrCap()) +
+                         "]；VAR_IN_OUT 两侧是同一存储）");
+        return;
+    }
+    const bool fr = form.Basic() == StBasicType::Real ||
+                    form.Basic() == StBasicType::Lreal;
+    const bool ar = act.Basic() == StBasicType::Real ||
+                    act.Basic() == StBasicType::Lreal;
+    if (fr != ar)
+        shapeErr("实型（REAL/LREAL）槽与整型槽不能整体对应（需要显式转换）");
+}
+
+// 聚合实参 → dstBase 空间的逐槽拷贝（调用点为 VAR_INPUT 聚合形参求值）
+void StCodegen::EmitAggCopy(const std::string& dstBase, const StExpr& e,
+                            const TypeInfo& formalTy, const std::string& label) {
+    if (e.kind != StExprKind::Var)
+        Fail(e.pos, "形参 '" + label +
+                        "' 是结构体/数组类型，实参必须是变量（不支持字面量或表达式）");
+    // 全后缀解析：实参可以是结构体成员/FB 数出这类访问链（wab.BIT、st.fld），
+    // 平面名与类型都落在具体的聚合槽上；suffixCount=0 会把它们退化成基名。
+    const AccessPath ap = ResolveAccess(e);
+    if (ap.hasBit)
+        Fail(e.pos, "形参 '" + label + "' 的聚合实参不能是位访问");
+    if (ap.hasVarIdx)
+        Fail(e.pos, "形参 '" + label +
+                        "' 的聚合实参暂不支持变量下标（请用裸变量或常量下标元素；"
+                        "动态元素传递留待后续版本）");
+    if (ap.type.k != TypeInfo::K::Struct && ap.type.k != TypeInfo::K::Array)
+        Fail(e.pos, "形参 '" + label + "' 是结构体/数组，实参 '" + ap.flat +
+                        "' 是标量类型 '" + ap.type.name + "'");
+    CheckAggCompatible(ap.type, formalTy, e.pos, label, /*strictCap=*/false);
+    std::vector<StAggSlot> slots;
+    EnumerateAggSlots(formalTy, slots);
+    for (const StAggSlot& s : slots) {
+        const std::string src = ap.flat + s.suffix;
+        const std::string dst = dstBase + s.suffix;
+        if (s.kind == 1)
+            Emit(kFVarToVar, dst, src);
+        else if (s.kind == 2)
+            Emit(kStrAssign, dst, src, "", IrValue(), s.cap);
+        else
+            Emit(kVarToVar, dst, src);
+    }
+}
+
 StCodegen::AccessPath StCodegen::ResolveAccess(const StExpr& varExpr, size_t suffixCount) {
     if (varExpr.kind != StExprKind::Var)
         Fail(varExpr.pos, "内部错误：访问链基必须是变量");
@@ -1059,9 +1412,38 @@ StCodegen::AccessPath StCodegen::ResolveAccess(const StExpr& varExpr, size_t suf
     }
     for (size_t si = si0; si < n; ++si) {
         const StSuffix& sfx = varExpr.suffix[si];
-        if (sfx.kind == StSuffix::Kind::Deref)
-            // ^ 由 PointerSlotOf 处理；走到这里说明是 p^.field / pp^^ 之类未支持形态
-            Fail(sfx.pos, "解引用后不能再访问成员/下标，也不支持多级解引用（请用中间变量）");
+        if (sfx.kind == StSuffix::Kind::Deref) {
+            // ^ 解引用（可多级 pp^^，也可在链中间：p^[i] / p^.field）。链中间的
+            // 解引用不占平面名：向 appends 塞一个 OP_ELEM_VBASE 段（运行时把缓冲
+            // 里的指针槽名换成被指向变量的基名），后续成员/下标段照旧追加。
+            // 尾部连续的 ^ 由调用方剥掉（PointerSlotOf），走"值语义"路径。
+            if (ap.type.k != TypeInfo::K::Pointer)
+                Fail(sfx.pos, "变量 '" + ap.flat + "' 不是指针类型，不能使用 ^ 解引用");
+            if (ap.hasBit)
+                Fail(sfx.pos, "位访问之后不能再解引用");
+            if (ap.type.ptrDepth <= 0)
+                Fail(sfx.pos, "指针层级不足，不能继续解引用（声明的 REF_TO 层数不够）");
+            ap.type.ptrDepth -= 1;
+            if (ap.type.ptrDepth == 0) {
+                // 到达数据层：还原被指向类型（指向数组的指针还原成 Array，
+                // 维度留在 TypeInfo::dims 里供后续下标段校验与边界检查）
+                const std::vector<StDim> dims = ap.type.dims;
+                const long long cap = ap.type.strCap;
+                ap.type = ResolveType(ap.type.name, sfx.pos);
+                if (!dims.empty()) {
+                    ap.type.k = TypeInfo::K::Array;
+                    ap.type.dims = dims;
+                }
+                ap.type.strCap = cap;
+            }
+            if (!ap.hasVarIdx) {
+                // 解引用是运行期动作：名字不再纯静态，之后的段全部走 appends
+                ap.hasVarIdx = true;
+                ap.base = ap.flat;
+            }
+            ap.appends.push_back(ElemAppend{false, true, "", 0, 0});
+            continue;
+        }
         if (sfx.kind == StSuffix::Kind::Bit) {
             // 位访问必须是链尾：w.3 的宿主是位串/整型，位号受声明宽度约束
             if (si + 1 != n)
@@ -1100,7 +1482,7 @@ StCodegen::AccessPath StCodegen::ResolveAccess(const StExpr& varExpr, size_t suf
                 Fail(sfx.pos, "结构体 '" + ap.type.name + "' 中没有成员 '" +
                                   sfx.member + "'");
             const std::string frag = "." + m->name;
-            if (ap.hasVarIdx) ap.appends.push_back({false, frag});
+            if (ap.hasVarIdx) ap.appends.push_back({false, false, frag, 0, 0});
             else ap.flat += frag;
             if (!m->dims.empty()) {
                 TypeInfo t;
@@ -1129,7 +1511,7 @@ StCodegen::AccessPath StCodegen::ResolveAccess(const StExpr& varExpr, size_t suf
                                   std::to_string(lo) + ".." + std::to_string(hi) +
                                   "] 内");
             const std::string frag = "[" + std::to_string(lit) + "]";
-            if (ap.hasVarIdx) ap.appends.push_back({false, frag});
+            if (ap.hasVarIdx) ap.appends.push_back({false, false, frag, 0, 0});
             else ap.flat += frag;
         } else {
             if (!ap.hasVarIdx) {
@@ -1137,7 +1519,7 @@ StCodegen::AccessPath StCodegen::ResolveAccess(const StExpr& varExpr, size_t suf
                 ap.base = ap.flat;  // 首个变量下标前的常量链成为 BASE 段
             }
             const auto [lo, hi] = ap.type.dims.front();
-            ap.appends.push_back({true, idxVar, lo, hi});
+            ap.appends.push_back({true, false, idxVar, lo, hi});
         }
         ap.type.dims.erase(ap.type.dims.begin());
         if (ap.type.dims.empty()) {
@@ -1147,37 +1529,76 @@ StCodegen::AccessPath StCodegen::ResolveAccess(const StExpr& varExpr, size_t suf
     }
     // 下标个数必须吃满声明维度（matiec：Number of subscripts/indexes does not
     // match the number of dimensions——单下标访问多维数组在其类型检查期即拒绝）。
-    // n==0 的整组访问（ADR、VAR_IN_OUT 绑定）不在此拦，避免误伤合法用途。
-    if (n > 0 && ap.type.k == TypeInfo::K::Array)
+    // n==0 的整组访问（ADR、VAR_IN_OUT 绑定）与"成员链落在整组数组上"（wab.BIT、
+    // st.arr 这类聚合拷贝/整组赋值的右值）不在此拦，避免误伤合法用途 —— 判据是
+    // 最后一个后缀是不是下标：部分索引必须拒绝，整组引用必须放行。
+    if (n > 0 && ap.type.k == TypeInfo::K::Array &&
+        varExpr.suffix[n - 1].kind == StSuffix::Kind::Index)
         Fail(varExpr.suffix[n - 1].pos,
              "数组 '" + varExpr.name + "' 的下标个数少于声明维度（还剩 " +
                  std::to_string(ap.type.dims.size()) + " 维未索引）");
+    // 链尾悬着解引用（ADR(p^) 之类）：值语法的调用方自己剥尾部 ^，走到这里说明
+    // 形态用错了，给定向报错而不是让 appends 里多个无效的 VBASE 段。
+    if (!ap.appends.empty() && ap.appends.back().isVBase)
+        Fail(varExpr.suffix[n - 1].pos,
+             "解引用链尾没有成员/下标（p^ 作值请直接用 p^ 或 DREF(p)；"
+             "取元素写 pa^[i]）");
     return ap;
 }
 
-// 校验 "p^" 形态并返回指针变量本身的扁平槽名。支持简单变量与常量下标/常量
-// 成员链前缀（fb.p^、arr[2]^）；不支持多级解引用与 p^.field（需运行期名字
-// 缓冲，明确报错而不是静默算错）。
+// 校验尾部连续 "^"（p^ / pp^^）并返回**最外层指针变量**的扁平槽名。
+// derefCount 带回层数 k：pointee 是解满 k 层后的类型（仍是指针时保持
+// K::Pointer 且 ptrDepth 已减好；中间层由调用方逐层 DEREF_LOAD 到临时槽再
+// 对最内层发 DEREF_LOAD/STORE）。支持简单变量与常量下标/常量成员链前缀
+// （fb.p^、arr[2]^）；前缀里含变量下标或中途解引用的组合精确拒绝。
 std::string StCodegen::PointerSlotOf(const StExpr& varExpr, const StPos& pos,
-                                     TypeInfo* pointee) {
+                                     TypeInfo* pointee, int* derefCount) {
     if (varExpr.kind != StExprKind::Var || varExpr.suffix.empty() ||
         varExpr.suffix.back().kind != StSuffix::Kind::Deref)
         Fail(pos, "内部错误：解引用目标必须是带 ^ 后缀的变量");
-    if (varExpr.suffix.size() >= 2 &&
-        varExpr.suffix[varExpr.suffix.size() - 2].kind == StSuffix::Kind::Deref)
-        Fail(varExpr.suffix.back().pos, "不支持多级解引用（如 pp^^），请用中间变量");
-    AccessPath ap = ResolveAccess(varExpr, varExpr.suffix.size() - 1);
+    size_t k = 0;   // 尾部连续 ^ 的个数
+    while (k < varExpr.suffix.size() &&
+           varExpr.suffix[varExpr.suffix.size() - 1 - k].kind == StSuffix::Kind::Deref)
+        ++k;
+    AccessPath ap = ResolveAccess(varExpr, varExpr.suffix.size() - k);
     if (ap.hasVarIdx)
-        Fail(pos, "被解引用的指针不能含变量下标（请用常量下标或简单变量）");
+        Fail(pos, "被解引用的指针不能含变量下标或中途解引用（请用常量下标或简单变量）");
     if (!ap.type.IsPointer())
         Fail(pos, "'" + ap.flat + "' 不是指针类型，不能使用 ^ 解引用");
-    if (pointee != nullptr) *pointee = ap.type;
+    if (ap.type.ptrDepth < static_cast<int>(k))
+        Fail(varExpr.suffix.back().pos,
+             "指针只有 " + std::to_string(ap.type.ptrDepth) + " 层，不能解引用 " +
+                 std::to_string(k) + " 次（声明更多的 REF_TO 层级）");
+    TypeInfo result = ap.type;
+    result.ptrDepth -= static_cast<int>(k);
+    if (result.ptrDepth == 0) {
+        // 数据层：还原被指向类型（指向数组时还原成 Array）
+        const std::vector<StDim> dims = result.dims;
+        const long long cap = result.strCap;
+        result = ResolveType(result.name, pos);
+        if (!dims.empty()) {
+            result.k = TypeInfo::K::Array;
+            result.dims = dims;
+        }
+        result.strCap = cap;
+    }
+    if (pointee != nullptr) *pointee = result;
+    if (derefCount != nullptr) *derefCount = static_cast<int>(k);
     return ap.flat;
 }
 
-void StCodegen::EmitElemSeq(const AccessPath& ap) {    Emit(kElemBase, ap.base);
-    for (const auto& a : ap.appends) {
-        if (a.isIdx)
+void StCodegen::EmitElemSeq(const AccessPath& ap) {
+    if (ap.appends.empty() || !ap.appends.front().isVBase)
+        Emit(kElemBase, ap.base);
+    else
+        // 首段是解引用：BASE 省掉，VBASE 直接吃掉 base 槽名（指针值）
+        Emit(kElemVBase, ap.base);
+    for (size_t i = ap.appends.empty() || !ap.appends.front().isVBase ? 0 : 1;
+         i < ap.appends.size(); ++i) {
+        const ElemAppend& a = ap.appends[i];
+        if (a.isVBase)
+            Emit(kElemVBase);   // 多级解引用：缓冲里现名仍是指针槽，再换一层
+        else if (a.isIdx)
             Emit(kElemAppendIdx, a.text, "", "", ir::PackElemBounds(a.lo, a.hi));
         else
             Emit(kElemAppendStr, a.text);
@@ -1194,11 +1615,16 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
         // 执行，初始化块在体首执行，顺序上一定是"先注入、后被清掉"）：
         // - FB 的 VAR_INPUT：由调用点注入。REAL/STRING 形参一定有形状初始化算子，
         //   不跳过就会在首次调用把实参静默清成 0/空串。
-        // - FUNCTION 的 VAR 就是它的形参域，全部由调用方注入，整体跳过。
+        // - FUNCTION 没有实例存储，它的 VAR/VAR_INPUT/VAR_OUTPUT 是形参域，全部由
+        //   调用方注入，初始化块整体跳过（FUNCTION 的裸 VAR 已在解析侧归入 Temp）。
         // 代价：未绑定的输入不再套用声明默认值，按 0/空串读（读路径按形态自动建槽，
         // 形状不会错）；声明默认值仍然生效于 PROGRAM 与 FB 的内部/输出变量。
-        if (kind_ == StPouKind::Function) continue;
-        if (d.dir == StVarDecl::Dir::In) continue;
+        // FUNCTION 这里只跳过形参域；它的裸 VAR（解析侧已归入 Temp）是**调用期局部
+        // 工作区**，不进形参表、没人注入，声明初始化必须在体首每次调用重建 —— 既不
+        // 能跟整体跳过（跨调用串值：idx := -1 这类哨兵初值失效），也不能走 $st_init
+        // 首周期段（那只执行一次，第二次调用起就读到上一轮的残留）。
+        if (kind_ == StPouKind::Function && d.dir != StVarDecl::Dir::Temp) continue;
+        if (kind_ != StPouKind::Function && d.dir == StVarDecl::Dir::In) continue;
         if (d.dims.empty()) {
             // 别名也要解析（TYPE R32 : REAL 声明的变量同样是浮点槽）
             const TypeInfo dt = VarType(d.name, d.pos);
@@ -1299,8 +1725,16 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
     }
     if (items.empty()) return;
 
-    const std::string flag = "$st_init_" + pou_;
     curLine_ = -1;
+    if (kind_ == StPouKind::Function) {
+        // Temp 初始化直线落在体首：每次调用重建（见上面注释）。
+        for (const auto& it : items)
+            Emit(it.value.IsStr() ? kStrLit
+                                  : it.value.IsReal() ? kFVarToLit : kVarToLit,
+                 it.flat, "", "", it.value, it.cap);
+        return;
+    }
+    const std::string flag = "$st_init_" + pou_;
     Emit(kIfBitClear, flag);  // 首周期标志自动创建为 0 → 进入初始化
     for (const auto& it : items)
         Emit(it.value.IsStr() ? kStrLit
@@ -1338,10 +1772,25 @@ std::string StCodegen::EmitExpr(const StExpr& e) {
             return t;
         }
         if (!e.suffix.empty() && e.suffix.back().kind == StSuffix::Kind::Deref) {
-            // p^ 作右值：读指针指向的槽（kind 随被指向类型自然保持）
-            const std::string ptr = PointerSlotOf(e, e.pos, nullptr);
+            // p^ / pp^^ 作右值：逐层 DEREF_LOAD（中间层取出的是下一级指针值，
+            // 最内层取出数据值，kind 随被指向类型自然保持）。数组/结构体的
+            // 整体解引用不是值（数组不是一等值），点名拒绝并指向可用写法。
+            TypeInfo pointee;
+            int k = 1;
+            const std::string ptr = PointerSlotOf(e, e.pos, &pointee, &k);
+            if (pointee.k == TypeInfo::K::Array)
+                Fail(e.pos, "数组指针的整体解引用 pa^ 不是值（数组不是一等类型），"
+                            "请按元素取：pa^[i]");
+            if (pointee.k == TypeInfo::K::Struct)
+                Fail(e.pos, "结构体不能整体参与表达式（请访问具体成员，如 ps^.field）");
+            std::string cur = ptr;
+            for (int i = 1; i < k; ++i) {
+                const std::string t = NewTemp();
+                Emit(kDerefLoad, t, cur);
+                cur = t;
+            }
             const std::string t = NewTemp();
-            Emit(kDerefLoad, t, ptr);
+            Emit(kDerefLoad, t, cur);
             return t;
         }
         if (e.suffix.empty()) {
@@ -1799,37 +2248,11 @@ std::string StCodegen::EmitComparison(const StExpr& e) {
 // 容量（STRING[n]）在**赋值点**通过 Op 的 aux 施加，中间临时一律不截断 ——
 // 与 IEC 的"结果长度由目标变量决定、超长时静默截断"一致。
 
-// aux 携带"按字节还是按码点"的宽标记（见 IrModel.hpp 的 PackStrAux）：中间临时
-// 一律不截断（aux 容量给 0），但 LEFT/RIGHT/LEN/FIND 的**单位**必须跟着源串形态走，
-// 所以每个站点都要把 wide 传下去。
+// 字符串连接的一条 OP_STR_CAT。`+` 与 CONCAT 共用它（IEC 里 s1 + s2 就是 CONCAT）；
+// 带宽标记的那批（LEFT/RIGHT/MID/…）在标准函数共享单元里，见 EmitSharedBuiltin。
 std::string StCodegen::EmitStrCat(const std::string& a, const std::string& b) {
     const std::string t = NewTemp();
     Emit(kStrCat, t, a, b);
-    return t;
-}
-
-std::string StCodegen::EmitStrHead(const std::string& src, const std::string& nInt,
-                                   long long aux) {
-    const std::string t = NewTemp();
-    Emit(kStrLeft, t, src, nInt, IrValue(), aux);
-    return t;
-}
-
-// src 从 1 基位置 p 到末尾。用 RIGHT(src, LEN(src)-p+1) 表达：
-//   p > 长度 → n <= 0 → RIGHT 给空串（IEC 的位置越界语义）
-//   p < 1   → n > 长度 → RIGHT 给整串（位置非法时的宽容侧）
-std::string StCodegen::EmitStrTail(const std::string& src, const std::string& pInt,
-                                   long long aux) {
-    const std::string len = NewTemp();
-    Emit(kStrLen, len, src, "", IrValue(), aux);
-    const std::string m = NewTemp();
-    Emit(kSub, m, len, pInt);
-    const std::string one = NewTemp();
-    Emit(kVarToLit, one, "", "", 1);
-    const std::string n = NewTemp();
-    Emit(kAdd, n, m, one);
-    const std::string t = NewTemp();
-    Emit(kStrRight, t, src, n, IrValue(), aux);
     return t;
 }
 
@@ -1842,11 +2265,24 @@ std::string StCodegen::EmitStringExpr(const StExpr& e) {
     if (e.kind == StExprKind::Var) {
         if (!e.suffix.empty() && e.suffix.back().kind == StSuffix::Kind::Deref) {
             TypeInfo pointee;
-            const std::string ptr = PointerSlotOf(e, e.pos, &pointee);
+            int k = 1;
+            const std::string ptr = PointerSlotOf(e, e.pos, &pointee, &k);
+            if (pointee.k == TypeInfo::K::Array)
+                Fail(e.pos, "'" + e.name + "^' 指向数组，不能按字符串使用"
+                                         "（请按元素取：pa^[i]，再 TO_STRING）");
+            if (pointee.k == TypeInfo::K::Pointer)
+                Fail(e.pos, "'" + e.name + "^' 解引用后仍是指针，不是字符串"
+                                         "（继续解引用到数据层再按字符串使用）");
             if (!ResolveType(pointee.name, e.pos).IsString())
                 Fail(e.pos, "'" + e.name + "^' 不是字符串，不能按字符串使用");
+            std::string cur = ptr;
+            for (int i = 1; i < k; ++i) {
+                const std::string t = NewTemp();
+                Emit(kDerefLoad, t, cur);
+                cur = t;
+            }
             const std::string t = NewTemp();
-            Emit(kDerefLoad, t, ptr);   // 整槽拷贝，保持字符串形态
+            Emit(kDerefLoad, t, cur);   // 整槽拷贝，保持字符串形态
             return t;
         }
         const AccessPath ap = ResolveAccess(e);
@@ -1879,7 +2315,16 @@ std::string StCodegen::EmitStringExpr(const StExpr& e) {
         return EmitStrCat(a, b);
     }
     if (e.kind == StExprKind::Call) {
-        if (IsStringCall(e.callee)) return EmitStringCall(e);
+        if (IsStringCall(e.callee)) {
+            // IEC 那一族（CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE）的序列已经进
+            // 标准函数共享单元（与 IL 共用一份）；`AS_HEX` 这类非标准扩展仍然落在
+            // EmitStringCall 里，由下面的兜底接住。
+            StBuiltinOps ops = MakeBuiltinOps(e);
+            ops.resultIsString = true;
+            std::string shared;
+            if (EmitSharedBuiltin(e.callee, e.args.size(), ops, shared)) return shared;
+            return EmitStringCall(e);
+        }
         // 选择类内建（MIN/MAX/SEL/MUX/GATE）按实参形态自行分支，结果也是字符串槽；
         // 带类型守卫，免得把纯数值调用（如 MIN(1,2)）当字符串取出来
         {
@@ -1903,102 +2348,59 @@ std::string StCodegen::EmitStringExpr(const StExpr& e) {
                 "或用 TO_STRING 显式转换）");
 }
 
+// IEC 那一族返回字符串的函数（CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE）的产码
+// 已经在标准函数共享单元里（`EmitSharedBuiltin`，与 IL 共用一份序列），这里只剩
+// **非标准**的文本扩展：`AS_HEX`（位数随声明类型）。调用方是 EmitStringExpr，它先问
+// 共享单元、没接住的名字才落到这里。
 std::string StCodegen::EmitStringCall(const StExpr& e) {
     auto is = [&](const char* k) { return IEquals(e.callee, k); };
-    auto two = [&]() {
-        if (e.args.size() != 2) Fail(e.pos, e.callee + " 需要 2 个实参");
-    };
-    auto three = [&]() {
-        if (e.args.size() != 3) Fail(e.pos, e.callee + " 需要 3 个实参");
-    };
-    // 字符串实参的宽窄必须一致：混用时"数什么"没有唯一答案（字节 vs 码点），且
-    // CONCAT 的一窄一宽会产出半 UTF-8 半原始字节的值。要跨就用
-    // STRING_TO_WSTRING / WSTRING_TO_STRING 显式转码。
-    // 返回 subject（第一个字符串实参）的 aux：中间临时不截断，只带宽标记。
-    auto strAux = [&](const char* what) {
-        bool wide = false, narrow = false;
-        for (const auto& arg : e.args) {
-            const TypeInfo t = TypeOfExpr(*arg);
-            if (!t.IsString()) continue;   // 长度/位置实参是整数
-            if (t.IsWide()) wide = true; else narrow = true;
-        }
-        if (wide && narrow)
-            Fail(e.pos, std::string(what) +
-                            " 的实参混用了 STRING/CHAR 与 WSTRING/WCHAR（两种形态"
-                            "按字节/按码点不同）。请先用 STRING_TO_WSTRING / "
-                            "WSTRING_TO_STRING 显式转码");
-        const TypeInfo s = TypeOfExpr(*e.args[0]);
-        return TypeInfo::StrAuxOf(s.IsWide());
-    };
 
-    if (is("CONCAT")) {
-        if (e.args.empty())   // matiec lib/standard_functions.txt: "IN 1 .."
-            Fail(e.pos, "CONCAT 至少需要 1 个实参（IEC 的可扩展形式）");
-        strAux("CONCAT");
-        std::string acc = EmitStringExpr(*e.args[0]);
-        for (size_t i = 1; i < e.args.size(); ++i)
-            acc = EmitStrCat(acc, EmitStringExpr(*e.args[i]));
-        return acc;
-    }
-    if (is("LEFT") || is("RIGHT")) {
-        two();
-        const long long aux = strAux(e.callee.c_str());
-        const std::string s = EmitStringExpr(*e.args[0]);
-        const std::string n = EmitExpr(*e.args[1]);   // 长度：必须是整数表达式
+    if (is("AS_HEX")) {  // 十六进制文本（位数随声明类型：WORD→4，DWORD→8）
+        if (e.args.size() != 1) Fail(e.pos, "AS_HEX 需要 1 个实参（IN）");
+        const TypeInfo at = TypeOfExpr(*e.args[0]);
+        const StBasicTypeInfo* bi = StFindBasic(StClassifyBasic(at.name));
+        if (!bi || bi->bits < 4 || bi->bits % 4 != 0)
+            Fail(e.pos, "AS_HEX 的实参必须是整型（当前 '" + at.name + "'）");
         const std::string t = NewTemp();
-        Emit(is("LEFT") ? kStrLeft : kStrRight, t, s, n, IrValue(), aux);
+        Emit(kNumToHex, t, EmitExpr(*e.args[0]), "", IrValue(), bi->bits / 4);
         return t;
     }
-    if (is("MID")) {
-        // MID(IN, L, P)：从 P 起取 L 个 = HEAD(TAIL(IN, P), L)
-        three();
-        const long long aux = strAux("MID");
-        const std::string s = EmitStringExpr(*e.args[0]);
-        const std::string l = EmitExpr(*e.args[1]);
-        const std::string p = EmitExpr(*e.args[2]);
-        return EmitStrHead(EmitStrTail(s, p, aux), l, aux);
+
+    // ---- 扩展库返回字符串的一族（大小写 / 裁剪 / 千分位文本）----
+    // 宽窄形态跟着实参走（与 LEFT 同一口径）；"U"/"L"/"R" 模式字经 name3 下传。
+    if (is("TOUCASE") || is("TOLCASE") || is("TRIML") || is("TRIMR")) {
+        if (e.args.size() != 1) Fail(e.pos, std::string(e.callee) + " 需要 1 个实参（IN）");
+        if (!TypeOfExpr(*e.args[0]).IsString())
+            Fail(e.pos, std::string(e.callee) + " 的实参必须是字符串");
+        const long long aux = ir::PackStrAux(0, TypeOfExpr(*e.args[0]).IsWide());
+        const std::string t = NewTemp();
+        if (is("TOUCASE"))      Emit(kStrCase, t, EmitStringExpr(*e.args[0]), "U", IrValue(), aux);
+        else if (is("TOLCASE")) Emit(kStrCase, t, EmitStringExpr(*e.args[0]), "L", IrValue(), aux);
+        else if (is("TRIML"))   Emit(kStrTrim, t, EmitStringExpr(*e.args[0]), "L", IrValue(), aux);
+        else                    Emit(kStrTrim, t, EmitStringExpr(*e.args[0]), "R", IrValue(), aux);
+        return t;
     }
-    if (is("DELETE")) {
-        // DELETE(IN, L, P)：删掉从 P 起的 L 个 = CAT(HEAD(IN, P-1), TAIL(IN, P+L))
-        three();
-        const long long aux = strAux("DELETE");
-        const std::string s = EmitStringExpr(*e.args[0]);
-        const std::string l = EmitExpr(*e.args[1]);
-        const std::string p = EmitExpr(*e.args[2]);
-        const std::string one = NewTemp();
-        Emit(kVarToLit, one, "", "", 1);
-        const std::string pm = NewTemp();
-        Emit(kSub, pm, p, one);
-        const std::string pl = NewTemp();
-        Emit(kAdd, pl, p, l);
-        return EmitStrCat(EmitStrHead(s, pm, aux), EmitStrTail(s, pl, aux));
+    if (is("ADDDELIMITER") || is("ADDDELIMITER_LR")) {
+        if (e.args.size() != 1) Fail(e.pos, std::string(e.callee) + " 需要 1 个实参（IN : REAL）");
+        const std::string t = NewTemp();
+        // name3 = "L" 选 LREAL 精度（%.17g），REAL 用 %.9g
+        Emit(kStrAddDelim, t, EmitRealOperand(*e.args[0]),
+             is("ADDDELIMITER_LR") ? "L" : "", IrValue(), ir::PackStrAux(0, false));
+        return t;
     }
-    if (is("INSERT") || is("REPLACE")) {
-        // INSERT(IN1, IN2, P)   ：把 IN2 插到 IN1 的第 P 个字符之前
-        // REPLACE(IN1, IN2, L, P)：把 IN1 从 P 起的 L 个字符换成 IN2
-        // L==0 时 REPLACE 退化为 INSERT，因此共用同一展开式；INSERT 补一个 0。
-        if (is("INSERT")) {
-            if (e.args.size() != 3) Fail(e.pos, "INSERT 需要 3 个实参（IN1, IN2, P）");
-        } else if (e.args.size() != 4) {
-            Fail(e.pos, "REPLACE 需要 4 个实参（IN1, IN2, L, P）");
-        }
-        const long long aux = strAux(is("INSERT") ? "INSERT" : "REPLACE");
-        const std::string a = EmitStringExpr(*e.args[0]);
-        const std::string b = EmitStringExpr(*e.args[1]);
-        const std::string l = is("INSERT") ? [&] {
-            const std::string z = NewTemp();
-            Emit(kVarToLit, z, "", "", 0);
-            return z;
-        }() : EmitExpr(*e.args[2]);
-        const std::string p = EmitExpr(*e.args[is("INSERT") ? 2 : 3]);
-        const std::string one = NewTemp();
-        Emit(kVarToLit, one, "", "", 1);
-        const std::string pm = NewTemp();
-        Emit(kSub, pm, p, one);
-        const std::string pl = NewTemp();
-        Emit(kAdd, pl, p, l);
-        return EmitStrCat(EmitStrCat(EmitStrHead(a, pm, aux), b),
-                          EmitStrTail(a, pl, aux));
+    // 文件操作族返回字符串的三个（行读 / 目录列表 / 串值读）
+    if (is("__FILE_GETS") || is("__FILE_FIND") || is("__FILE_READ_VAL_S")) {
+        if (e.args.size() != 1) Fail(e.pos, std::string(e.callee) + " 需要 1 个实参");
+        const long long kind = is("__FILE_READ_VAL_S") ? 2 : 0;
+        const std::string t = NewTemp();
+        // __FILE_FIND 的实参是路径模式（字符串），另两个是句柄（整数）
+        const std::string a =
+            is("__FILE_FIND") ? EmitStringExpr(*e.args[0]) : EmitExpr(*e.args[0]);
+        Emit(kind == 2 ? kFileReadVal : is("__FILE_GETS") ? kFileGets : kFileFind,
+             t, a, "", IrValue(),
+             kind == 2 ? ladderapp::ir::PackFileValAux(2, 0)
+                       : ir::PackStrAux(0, false));
+        return t;
     }
     Fail(e.pos, "内部错误：未知的字符串函数 '" + e.callee + "'");
 }
@@ -2006,31 +2408,10 @@ std::string StCodegen::EmitStringCall(const StExpr& e) {
 // ---- IEC 61131-3 类型转换函数族 ----
 
 // 名字形如 <Src>_TO_<Dst> 或 ANY_TO_<Dst>。只认一处 "_TO_"，且两端都不能为空。
+// 拼法解析在标准函数共享单元里（`st::ParseIecConvName`，ST 与 IL 共用一份），这里只是
+// 保持成员函数的旧调用写法。
 bool StCodegen::ParseConvName(const std::string& callee, ConvSpec* out) {
-    std::string up;
-    up.reserve(callee.size());
-    for (char c : callee)
-        up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    const size_t pos = up.find("_TO_");
-    if (pos == std::string::npos) {
-        // "TO_<目标>" 是 ANY_TO_<目标> 的通用简写（IEC 只有 <源>_TO_<目标> 与
-        // ANY_TO_<目标> 两种拼法，但 TO_STRING/TO_REAL 是各家运行时的普遍写法）。
-        // 这里按别名接受，目标类型是否受支持仍由 EmitConversion 给出精确报错。
-        constexpr const char* kPre = "TO_";
-        if (up.size() > 3 && up.compare(0, 3, kPre) == 0) {
-            out->srcName = "ANY";
-            out->dstName = up.substr(3);
-            out->anySrc = true;
-            return true;
-        }
-        return false;
-    }
-    if (pos == 0 || pos + 4 >= up.size()) return false;
-    if (up.find("_TO_", pos + 4) != std::string::npos) return false;
-    out->srcName = up.substr(0, pos);
-    out->dstName = up.substr(pos + 4);
-    out->anySrc = out->srcName == "ANY";
-    return true;
+    return ParseIecConvName(callee, out);
 }
 
 // 该类型名是否"属于标准、但本版本语言范围还没纳入"——用于给出精确原因，
@@ -2048,20 +2429,14 @@ static bool IsPendingType(const std::string& n) {
 // 去后算术右移回补。全部用既有 Op（AND/SHL/SHR）展开，因此不需要运行期宽度表。
 std::string StCodegen::NormalizeToInt(const std::string& v,
                                       const StBasicTypeInfo& target) {
-    const int bits = target.bits;
-    if (bits >= 64) return v;  // int64 已是完整宽度
-    std::string m = NewTemp();
-    Emit(kVarToLit, m, "", "", (1LL << bits) - 1);
-    std::string t = NewTemp();
-    Emit(kAnd, t, v, m);
-    if (target.isUnsigned) return t;
-    std::string sh = NewTemp();
-    Emit(kVarToLit, sh, "", "", 64 - bits);
-    std::string l = NewTemp();
-    Emit(kShl, l, t, sh);
-    std::string r = NewTemp();
-    Emit(kShr, r, l, sh);
-    return r;
+    // 序列本身在共享单元（转换族与这里共用一份，两份各写一遍迟早漂移）
+    StBuiltinOps o;
+    o.newTemp = [this] { return NewTemp(); };
+    o.emit = [this](int op, const std::string& n1, const std::string& n2,
+                    const std::string& n3, const IrValue& lit, long long aux) {
+        return static_cast<long long>(Emit(op, n1, n2, n3, lit, aux));
+    };
+    return NormalizeIntTo(o, v, target);
 }
 
 // 常量折叠：把 raw 按目标类型的位表示回读（与 NormalizeToInt 同语义）。
@@ -2076,26 +2451,15 @@ static long long FoldToInt(long long raw, const StBasicTypeInfo& target) {
                            : static_cast<long long>(u);
 }
 
+// `**` 与 EXPT 是同一件事的两种写法，产码只有一份：整段交给标准函数共享单元
+// （常量指数判据、逐次乘法的展开、三条错误文案都在 EmitSharedBuiltin 里）。
+// 名字在名单上 ⇒ 要么给出结果槽、要么由宿主 fail，不会返回 false 带着空结果往下走。
 std::string StCodegen::EmitPower(const StPos& pos, const StExpr& base,
                                  const StExpr& exp) {
-    long long n = 0;
-    if (!ExprIsReal(base) && !ExprIsReal(exp)) {
-        if (!ConstLiteral(exp, &n))
-            Fail(pos, "整数幂目前只支持常量指数（非常量指数请把操作数写成 REAL）");
-        if (n < 0)
-            Fail(pos, "整数幂的指数不能为负（负指数属 REAL 域，请把操作数写成 REAL）");
-        if (n > 64)
-            Fail(pos, "整数幂的常量指数过大（展开为逐次乘法，上限 64；"
-                      "大指数请把操作数写成 REAL 用浮点幂）");
-        const std::string b = EmitExpr(base);
-        std::string acc = NewTemp();
-        Emit(kVarToLit, acc, "", "", 1);          // n == 0 → 1
-        for (long long i = 0; i < n; ++i) Emit(kMul, acc, acc, b);
-        return acc;
-    }
-    std::string t = NewTemp();
-    Emit(kFPow, t, EmitRealOperand(base), EmitRealOperand(exp));
-    return t;
+    StBuiltinOps ops = MakeBuiltinOps(pos, {&base, &exp});
+    std::string r;
+    EmitSharedBuiltin("EXPT", 2, ops, r);
+    return r;
 }
 
 // ---- 枚举类型的转换族（<E>_TO_<INT|STRING> / <INT|STRING>_TO_<E>）----
@@ -2136,388 +2500,16 @@ bool StCodegen::EnumConvType(const ConvSpec& conv, TypeInfo* out) const {
     return true;
 }
 
-bool StCodegen::EmitEnumConversion(const StExpr& e, const ConvSpec& conv,
-                                   std::string* out) {
-    const std::string fn = e.callee;
-    const bool srcEnum = StClassifyBasic(conv.srcName) == StBasicType::Unknown &&
-                         EnumLookup(conv.srcName).values != nullptr;
-    const bool dstEnum = StClassifyBasic(conv.dstName) == StBasicType::Unknown &&
-                         EnumLookup(conv.dstName).values != nullptr;
-    if (!srcEnum && !dstEnum) return false;
-    if (e.args.size() != 1) Fail(e.pos, fn + " 需要 1 个实参");
-    const StExpr& arg = *e.args[0];
-    const EnumInfo en = EnumLookup(srcEnum ? conv.srcName : conv.dstName);
-    const std::string other = srcEnum ? conv.dstName : conv.srcName;
-    // IEC 只定义"枚举 ↔ 整数/字符串"，枚举之间没有转换（参考也不生成这一组）
-    if (srcEnum && dstEnum)
-        Fail(e.pos, fn + "：枚举 '" + en.canonName + "' 与 '" +
-                        EnumLookup(conv.dstName).canonName +
-                        "' 之间没有转换（请写 Mode_TO_INT 再 INT_TO_Color）");
-    if (conv.anySrc && dstEnum)
-        Fail(e.pos, fn + "：转成枚举 '" + en.canonName + "' 必须写明源类型（"
-                        + "INT_TO_" + conv.dstName + " / STRING_TO_" + conv.dstName + "）");
-    const StBasicTypeInfo* oi = StFindBasic(StClassifyBasic(other));
-    if (oi == nullptr)
-        Fail(e.pos, fn + "：枚举 '" + en.canonName + "' 只能与整数或字符串互转（'" +
-                        other + "' 不是 IEC 61131-3 基本类型）");
-    const bool toStr = oi->isString;
-    if (!toStr && (oi->isReal || oi->id == StBasicType::Bool || StIsTimeFamily(oi->id)))
-        Fail(e.pos, fn + "：'" + other + "' 不是整数，枚举只能与整数或字符串互转");
 
-    // 实参类型一致性：枚举侧要求"同一个枚举"（按值表身份比，别名类型算同一个）；
-    // 整数/字符串侧与普通转换同口径（未标注的字面量放行）
-    const TypeInfo at = TypeOfExpr(arg);
-    if (srcEnum) {
-        if (at.k != TypeInfo::K::Enum || EnumLookup(at.name).values != en.values)
-            Fail(e.pos, fn + " 的实参类型应为枚举 '" + en.canonName + "'，实际为 '" +
-                            (at.name.empty() ? std::string("未标注") : at.name) + "'");
-    } else if (!conv.anySrc && at.HasBasic() && at.Basic() != StClassifyBasic(other)) {
-        Fail(e.pos, fn + " 的实参类型应为 " + other + "，实际为 '" + at.name + "'");
-    }
-
-    std::string avail;
-    for (const auto& [vn, v] : *en.values) avail += (avail.empty() ? "" : ", ") + vn;
-    // 命中位仍为 0 → 没有任何枚举值匹配上：告警一次并停止本段（参考在同处写
-    // ENO := FALSE，运行期 ENO 通道见审计 §19.4）
-    auto emitMissTrap = [&](const std::string& hit) {
-        const std::string zero = NewTemp();
-        Emit(kVarToLit, zero, "", "", 0);
-        Emit(kIfEqVar, hit, zero);
-        Emit(kTrapEnum, fn + "：值不属于枚举 '" + en.canonName + "'（取值：" + avail +
-                            "），停止执行本段");
-        Emit(kEndIf);
-    };
-
-    // <E>_TO_<INT>：枚举的存储值就是它的整数取值，所以是恒等转换，只做目标宽度
-    // 规范化。参考给的是"在列表中的位置"（同文件 printEnumToInteger），显式初值时
-    // 两者不等 —— 我们按 IEC 的"枚举常量值"走，见审计 §19.6。
-    if (srcEnum && !toStr) {
-        *out = NormalizeToInt(EmitExpr(arg), *oi);
-        return true;
-    }
-
-    const long long aux = TypeInfo::StrAuxOf(oi->isWide);
-    if (srcEnum) {
-        // <E>_TO_STRING：文本形态用 IEC 字面量的写法 'COLOR#RED'（与参考同）
-        const std::string v = EmitExpr(arg);
-        const std::string t = NewTemp();
-        Emit(kStrLit, t, "", "", IrValue::FromStr(""), aux);
-        const std::string hit = NewTemp();
-        Emit(kVarToLit, hit, "", "", 0);
-        for (const auto& [vn, val] : *en.values) {
-            const std::string tv = NewTemp();
-            Emit(kVarToLit, tv, "", "", val);
-            Emit(kIfEqVar, v, tv);
-            Emit(kStrLit, t, "", "", IrValue::FromStr(en.canonName + "#" + vn), aux);
-            Emit(kVarToLit, hit, "", "", 1);
-            Emit(kEndIf);
-        }
-        emitMissTrap(hit);
-        *out = t;
-        return true;
-    }
-
-    if (toStr) {
-        // STRING_TO_<E>：参考只认裸值名（'RED'），而它自己生成的 <E>_TO_STRING 给出
-        // 的是限定名（'COLOR#RED'），两者不能往返。这里两种形态都认，把参考的这处
-        // 不自洽补齐。
-        const std::string s = EmitStringExpr(arg);
-        const std::string res = NewTemp();
-        const std::string hit = NewTemp();
-        Emit(kVarToLit, res, "", "", en.values->front().second);
-        Emit(kVarToLit, hit, "", "", 0);
-        for (const auto& [vn, val] : *en.values) {
-            const std::string forms[2] = {vn, en.canonName + "#" + vn};
-            for (const std::string& f : forms) {
-                const std::string lit = NewTemp();
-                Emit(kStrLit, lit, "", "", IrValue::FromStr(f), aux);
-                Emit(kIfStrEq, s, lit);
-                Emit(kVarToLit, res, "", "", val);
-                Emit(kVarToLit, hit, "", "", 1);
-                Emit(kEndIf);
-            }
-        }
-        emitMissTrap(hit);
-        *out = res;
-        return true;
-    }
-
-    // <INT>_TO_<E>：先判取值集合是否连续（无显式初值时就是 0..n-1）
-    const std::string v = EmitExpr(arg);
-    long long lo = en.values->front().second, hi = lo;
-    bool distinct = true;
-    std::set<long long> seen;
-    for (const auto& [vn, val] : *en.values) {
-        if (val < lo) lo = val;
-        if (val > hi) hi = val;
-        if (seen.insert(val).second == false) distinct = false;
-    }
-    const bool contiguous =
-        distinct && hi - lo + 1 == static_cast<long long>(en.values->size());
-    const bool checked = !conv.anySrc;
-    long long ci = 0;
-    if (contiguous && checked && ConstLiteral(arg, &ci) && (ci < lo || ci > hi))
-        Fail(e.pos, fn + "：常量 " + std::to_string(ci) + " 不属于枚举 '" + en.canonName +
-                        "'（取值 " + std::to_string(lo) + ".." + std::to_string(hi) + "）");
-    if (contiguous) {
-        // 连续集合：一条范围陷阱即可，与子界变量共用 OP_TRAP_RANGE 通道
-        Emit(kTrapRange, v, en.canonName, "", IrValue(lo), hi);
-        *out = v;
-        return true;
-    }
-    // 不连续（写了显式初值）：逐个比较，命中才收下
-    const std::string res = NewTemp();
-    const std::string hit = NewTemp();
-    Emit(kVarToLit, res, "", "", en.values->front().second);
-    Emit(kVarToLit, hit, "", "", 0);
-    for (const auto& [vn, val] : *en.values) {
-        const std::string tv = NewTemp();
-        Emit(kVarToLit, tv, "", "", val);
-        Emit(kIfEqVar, v, tv);
-        Emit(kVarToVar, res, v);
-        Emit(kVarToLit, hit, "", "", 1);
-        Emit(kEndIf);
-    }
-    emitMissTrap(hit);
-    *out = res;
-    return true;
-}
-
+// 转换族的产码只有一份，在标准函数共享单元里（EmitSharedConversion，见 StBuiltins.hpp）：
+// 枚举那一支、BCD 的宽度归一化、字符串/日期时间侧、受检转换的常量折叠与运行期陷阱
+// 都在那里，判据与文案逐字从本文件的旧实现搬过去。这层只剩两件事：把实参的
+// "类型身份/常量/枚举表"答给共享单元（MakeBuiltinOps），以及把 Fail 的行列定位到调用点。
 std::string StCodegen::EmitConversion(const StExpr& e, const ConvSpec& convIn) {
-    const std::string fn = e.callee;
-    if (e.args.size() != 1)
-        Fail(e.pos, fn + " 需要 1 个实参");
-    const StExpr& arg = *e.args[0];
-
-    // ---- 枚举转换族（一侧是用户枚举类型名，不进基本类型表）----
-    {
-        std::string r;
-        if (EmitEnumConversion(e, convIn, &r)) return r;
-    }
-
-    // ---- BCD 拼法先归一化：位串侧名字剥回 BYTE/WORD/DWORD/LWORD 才能进类型表 ----
-    BcdForm bf;
-    const bool bcd = MatchBcdForm(convIn.srcName, convIn.dstName, &bf);
-    ConvSpec conv = convIn;
-    if (bcd) {
-        std::string bits = bf.bitsName;
-        if (bits.empty() && !bf.encode) {
-            // 解码简写 BCD_TO_<BIN>：位串宽度只能从实参看（参考靠重载定这一维）
-            const StBasicTypeInfo* a = StFindBasic(TypeOfExpr(arg).Basic());
-            if (a != nullptr && IsBitStringId(a->id)) bits = a->name;
-            long long ci = 0;
-            if (bits.empty() && ConstLiteral(arg, &ci) && ci >= 0) {
-                // 无标注的整数（如 16#1234）取能装下它的最窄位串
-                for (const StBasicTypeInfo& t : StBasicTypes()) {
-                    if (!IsBitStringId(t.id)) continue;
-                    const unsigned long long cap =
-                        t.bits >= 64 ? ~0ULL : (1ULL << t.bits) - 1;
-                    if (static_cast<unsigned long long>(ci) <= cap) { bits = t.name; break; }
-                }
-            }
-        }
-        if (bits.empty())
-            Fail(e.pos, fn + "：无法确定 BCD 侧的位串类型，请把两侧都写明"
-                            "（编码如 USINT_TO_BCD_WORD，解码如 WORD_BCD_TO_USINT）");
-        if (!IsBitStringId(StClassifyBasic(bits)))
-            Fail(e.pos, fn + "：BCD 侧只能是位串类型（BYTE/WORD/DWORD/LWORD），'"
-                            + bits + "' 不是");
-        if (bf.encode) conv.dstName = bits; else conv.srcName = bits;
-    }
-    const StBasicType db = StClassifyBasic(conv.dstName);
-    const StBasicType sb = conv.anySrc ? StBasicType::Unknown : StClassifyBasic(conv.srcName);
-    auto unknownSide = [&](const std::string& n, const char* role) -> std::string {
-        return IsPendingType(n)
-            ? fn + "：" + role + "类型 '" + n + "' 尚未纳入本版本语言范围（阶段 1 第 4/5 项）"
-            : fn + "：" + role + "类型 '" + n + "' 不是 IEC 61131-3 基本类型";
-    };
-    if (db == StBasicType::Unknown) Fail(e.pos, unknownSide(conv.dstName, "目标"));
-    if (!conv.anySrc && sb == StBasicType::Unknown)
-        Fail(e.pos, unknownSide(conv.srcName, "源"));
-    const StBasicTypeInfo* di = StFindBasic(db);
-
-    // 具名形式（如 WORD_TO_BYTE）要求实参声明类型与名字一致；ANY_TO_ 接受任意。
-    // 实参是字面量时无类型标注（at.Basic()==Unknown），按 ANY 处理放行。
-    const TypeInfo at = TypeOfExpr(arg);
-    if (!conv.anySrc && at.Basic() != StBasicType::Unknown && at.Basic() != sb)
-        Fail(e.pos, fn + " 的实参类型应为 " + conv.srcName + "，实际为 '" + at.name + "'");
-
-    TypeInfo dt;
-    dt.name = di->name;
-    const bool checked = !conv.anySrc;  // 具名形式越界是错误；ANY_TO_ 的截断是合法语义
-
-    // BCD 的另一侧必须是数字：日期时间虽然用 int64 存但是"时间"，实型/字符串/BOOL
-    // 更没有十进制半字节的表示（ANY_TO_BCD_x 的 ANY 侧留给实参检查）
-    if (bcd) {
-        const StBasicTypeInfo* bin = StFindBasic(bf.encode ? sb : db);
-        if (bin != nullptr && !IsBcdBinarySide(*bin))
-            Fail(e.pos, fn + "：'" + (bf.encode ? conv.srcName : conv.dstName) +
-                            "' 没有 BCD 表示（BCD 两侧都得是整数或位串类型）");
-    }
-
-    // ---- 字符串侧（必须在数值侧之前分派：字符串槽不能走整数/浮点 Op）----
-    const bool srcStr = at.IsString();
-    if (di->isString) {
-        if (srcStr) {  // 字符串族内部：同形态整槽拷贝，跨形态必须转码
-            const std::string v = EmitStringExpr(arg);
-            const std::string t = NewTemp();
-            const bool dstWide = di->isWide, srcWide = at.IsWide();
-            if (dstWide == srcWide) {
-                // CHAR→STRING、WCHAR→WSTRING 这类：值就是字符序列，长度由目标容量收
-                Emit(kStrAssign, t, v, "", IrValue(), TypeInfo::StrAuxOf(dstWide));
-            } else if (dstWide) {
-                Emit(kStrToWStr, t, v);      // STRING(Latin-1 字节) → WSTRING(UTF-8)
-            } else {
-                Emit(kWStrToStr, t, v);      // WSTRING(UTF-8) → STRING(Latin-1)
-            }
-            return t;
-        }
-        if (StIsTimeFamily(at.Basic())) {
-            // TIME/DATE/TOD/DT → 文本：文本形态就是 IEC 字面量的"体"，与词法层
-            // 折叠字面量用的同一份换算（common/TimeText），所以往返自洽
-            const std::string t = NewTemp();
-            Emit(kTimeFormat, t, EmitExpr(arg), "", IrValue(), TimeKindAux(at.Basic()));
-            return t;
-        }
-        const long long dstAux = TypeInfo::StrAuxOf(di->isWide);
-        if (at.Basic() == StBasicType::Bool) {
-            // BOOL_TO_STRING 给 'TRUE'/'FALSE'（IEC 约定），而不是数值 1/0
-            const std::string v = EmitExpr(arg);
-            const std::string t = NewTemp();
-            Emit(kStrLit, t, "", "", IrValue::FromStr("FALSE"), dstAux);
-            Emit(kIfBitSet, v);
-            Emit(kStrLit, t, "", "", IrValue::FromStr("TRUE"), dstAux);
-            Emit(kEndIf);
-            return t;
-        }
-        const std::string t = NewTemp();
-        if (ExprIsReal(arg)) {
-            Emit(kStrFromReal, t, EmitRealOperand(arg), "", IrValue(), dstAux);
-            return t;
-        }
-        Emit(kStrFromInt, t, EmitExpr(arg), "", IrValue(), dstAux);
-        return t;
-    }
-    if (srcStr) {
-        if (StIsTimeFamily(db)) {
-            // 文本 → TIME/DATE/TOD/DT：可写 "T#1s" 也可写 "1s"（前缀与函数名不符时
-            // 按文本里的前缀走，那更贴近用户意图）。文本非法按运行期故障报一次并取 0
-            const std::string t = NewTemp();
-            Emit(kStrToTime, t, EmitStringExpr(arg), "", IrValue(), TimeKindAux(db));
-            return t;
-        }
-        if (di->isReal) {
-            const std::string t = NewTemp();
-            Emit(kStrToReal, t, EmitStringExpr(arg));
-            return t;
-        }
-        if (db == StBasicType::Bool)
-            Fail(e.pos, fn + "：字符串没有约定的布尔文本形式（请用数值比较）");
-        const std::string v = NewTemp();
-        Emit(kStrToInt, v, EmitStringExpr(arg));
-        return NormalizeToInt(v, *di);   // 窄目标按位宽截断（STRING_TO_BYTE 等）
-    }
-
-    // ---- 目标为实型 ----
-    if (di->isReal) {
-        long long ci = 0;
-        double cr = 0;
-        std::string t = NewTemp();
-        if (ConstRealLiteral(arg, &cr)) {
-            Emit(kFVarToLit, t, "", "", IrValue::FromReal(cr));
-            return t;
-        }
-        if (ConstLiteral(arg, &ci)) {
-            Emit(kFVarToLit, t, "", "", IrValue::FromReal(static_cast<double>(ci)));
-            return t;
-        }
-        // LREAL↔REAL 共用 double 存储：这里只做拷贝，不做 32 位舍入（已知偏差）
-        Emit(kFVarToVar, t, EmitRealOperand(arg));
-        return t;
-    }
-
-    // ---- 目标为 BOOL：非零即真 ----
-    if (db == StBasicType::Bool) {
-        if (ExprIsReal(arg))
-            Fail(e.pos, fn + "：实型不能直接转 BOOL（先用 TRUNC/ROUND 取整）");
-        std::string v = EmitExpr(arg);
-        std::string n1 = NewTemp();
-        Emit(kNot, n1, v);   // !x → 0/1
-        std::string t = NewTemp();
-        Emit(kNot, t, n1);   // !!x → 规范化为 0/1
-        return t;
-    }
-
-    // ---- 目标为整型 / 位串 ----
-    // BCD 族：到这里两侧都已是基本类型，把最后的窄化换成专用 Op（其余检查与普通
-    // 转换同走一条通道，所以实参类型一致性、常量范围这些不会漏）
-    if (bcd) {
-        // ANY_TO_BCD_x 的实参类型不限，字符串/实型/日期时间在这里拦住：
-        // 上面的通用分支会把它们按整数文本处理，得不到 BCD 位模式
-        if (at.IsString() || ExprIsReal(arg) || StIsTimeFamily(at.Basic()))
-            Fail(e.pos, fn + "：BCD 两侧都得是整数或位串类型");
-        const StBasicTypeInfo& bs = *StFindBasic(bf.encode ? db : sb);
-        long long ci = 0;
-        if (ConstLiteral(arg, &ci)) {
-            long long folded = 0;
-            if (bf.encode) {
-                if (ci < 0) Fail(e.pos, fn + "：负数没有 BCD 表示");
-                long long lim = 1;
-                for (int i = 0; i < bs.bits / 4; ++i) lim *= 10;
-                --lim;                       // 10^位数 - 1
-                if (checked && ci > lim)
-                    Fail(e.pos, fn + "：常量 " + std::to_string(ci) + " 超出 " + bs.name +
-                                    " 的 BCD 表示范围（最大 " + std::to_string(lim) + "）");
-                folded = BcdEncode(ci);      // ANY 形式越界按参考丢弃高位数字
-            } else {
-                if (!BcdDecode(ci, bs.bits, &folded))
-                    Fail(e.pos, fn + "：常量不是合法 BCD（存在大于 9 的半字节）");
-                if (checked) CheckConstInRange(dt, folded, e.pos, fn + " 的实参");
-            }
-            const std::string t = NewTemp();
-            Emit(kVarToLit, t, "", "", FoldToInt(folded, *di));
-            return t;
-        }
-        const std::string v = EmitExpr(arg);
-        const std::string t = NewTemp();
-        // aux = 位串侧位宽：运行期只在 bits/4 个半字节内编解码，越界告警一次
-        Emit(bf.encode ? kBinToBcd : kBcdToBin, t, v, "", IrValue(), bs.bits);
-        return NormalizeToInt(t, *di);
-    }
-    long long ci = 0;
-    double cr = 0;
-    if (ConstLiteral(arg, &ci)) {
-        if (checked) CheckConstInRange(dt, ci, e.pos, fn + " 的实参");
-        std::string t = NewTemp();
-        Emit(kVarToLit, t, "", "", FoldToInt(ci, *di));
-        return t;
-    }
-    if (ConstRealLiteral(arg, &cr)) {
-        const long long trunc = static_cast<long long>(cr);  // 向零取整
-        if (checked) CheckConstInRange(dt, trunc, e.pos, fn + " 的实参");
-        std::string t = NewTemp();
-        Emit(kVarToLit, t, "", "", FoldToInt(trunc, *di));
-        return t;
-    }
-    std::string v;
-    if (ExprIsReal(arg)) {
-        std::string rv = EmitRealOperand(arg);
-        v = NewTemp();
-        Emit(kRtoi, v, rv);   // 实→整：向零截断
-    } else {
-        v = EmitExpr(arg);
-    }
-    return NormalizeToInt(v, *di);
-}
-
-bool StCodegen::ArgIsString(const StExpr& e, size_t i) {
-    return TypeOfExpr(*e.args[i]).IsString();
-}
-
-std::string StCodegen::Operand(const StExpr& e, size_t i, bool str, bool real) {
-    if (str) return EmitStringExpr(*e.args[i]);
-    if (real) return EmitRealOperand(*e.args[i]);
-    return EmitExpr(*e.args[i]);
+    StBuiltinOps ops = MakeBuiltinOps(e);
+    std::string r;
+    EmitSharedConversion(convIn, e.callee, e.args.size(), ops, r);
+    return r;
 }
 
 // ---- POU 互调（阶段 1 第 1 项）----
@@ -2548,13 +2540,42 @@ StParamInfo StCodegen::ParamInfoOf(const StVarDecl& d, const TypeInfo& t) {
     p.hasSub = t.hasSub;
     p.subLo = t.subLo;
     p.subHi = t.subHi;
+    // 聚合类别随签名带走：调用点类型校验与 StLink 拷贝/重定址都要它
+    if (t.k == TypeInfo::K::Struct)
+        p.agg = 1;
+    else if (t.k == TypeInfo::K::Array) {
+        p.agg = 2;
+        p.dims = t.dims;
+    }
     return p;
 }
 
 // 签名项 -> 可用于赋值检查/存储的 TypeInfo（与 BasicTypeOnly 同一口径：
 // 命名类型不带身份，只把声明约束补回去）
 StCodegen::TypeInfo StCodegen::FormalType(const StParamInfo& p) {
+    if (p.agg == 2) {
+        // 定界数组：元素类型按本侧类型表解析（基本/结构体/枚举），维界用签名里的
+        TypeInfo t;
+        t.k = TypeInfo::K::Array;
+        t.dims = p.dims;
+        t.strCap = p.strCap;
+        t.name = p.type;
+        if (types_ != nullptr && types_->HasType(p.type)) {
+            const TypeInfo e = ResolveType(p.type, StPos{});
+            t.name = e.name;
+        }
+        return t;
+    }
+    if (p.agg == 1 && types_ != nullptr && types_->HasType(p.type)) {
+        // 命名结构体：解析出成员表，调用点才能做同型校验与逐槽拷贝
+        return ResolveType(p.type, StPos{});
+    }
     TypeInfo t = BasicTypeOnly(p.type);
+    if (p.agg == 1) t.k = TypeInfo::K::Struct;  // 本侧不认识：留名字、不带成员
+    if (p.agg == 2) {   // 定界数组：type 是元素类型名，维界在 dims
+        t.k = TypeInfo::K::Array;
+        t.dims = p.dims;
+    }
     if (p.strCap != 0) t.strCap = p.strCap;
     t.hasSub = p.hasSub;
     t.subLo = p.subLo;
@@ -2602,6 +2623,10 @@ StCodegen::TypeInfo StCodegen::FbMemberType(const std::string& instName,
     if ((types_ != nullptr && types_->HasType(p->type)) || StIsBasicType(p->type)) {
         TypeInfo t = ResolveType(p->type, pos);
         if (p->strCap != 0) t.strCap = p->strCap;
+        if (p->agg == 2) {   // 数组成员：元素类型已解析，补回声明维界
+            t.k = TypeInfo::K::Array;
+            t.dims = p->dims;
+        }
         return t;
     }
     return FormalType(*p);
@@ -2673,7 +2698,13 @@ std::string StCodegen::EmitPouCall(const StExpr& e, const StPouSignature& sig) {
     for (size_t i = 0; i < ordered.size(); ++i) {
         if (ordered[i] == nullptr) continue;   // 未绑的 EN/ENO：装载期注入缺省值
         const std::string t = NewTemp();
-        EmitCopy(t, *ordered[i], FormalType(sig.varDecls[i]), sig.varDecls[i].name);
+        if (sig.varDecls[i].agg != 0)
+            // 聚合实参：逐槽拷进临时空间（语句位 EmitPouCall 同口径），StLink 按
+            // 聚合计划把临时空间分发到 前缀_形参 的各元素槽
+            EmitAggCopy(t, *ordered[i], FormalType(sig.varDecls[i]),
+                        sig.varDecls[i].name);
+        else
+            EmitCopy(t, *ordered[i], FormalType(sig.varDecls[i]), sig.varDecls[i].name);
         pairs.push_back({sig.varDecls[i].name, t});
     }
     const std::string res = NewTemp();
@@ -2706,10 +2737,1073 @@ void StCodegen::EmitStCallOp(const StPos& pos, const std::string& pouName,
              IrValue(static_cast<long long>(i == 0 ? 0 : 1)));
 }
 
-// 内建函数：ABS(x) / MIN(a,b,...) / MAX(a,b,...) / LIMIT(MN,IN,MX) / SQRT(x)
-// 以及 IEC 61131-3 的类型转换函数族（<Src>_TO_<Dst> / ANY_TO_<Dst>，见
-// EmitConversion）与 TRUNC/ROUND/CEIL/FLOOR。实参含 REAL 时算术内建走浮点变体；
-// POU 调用不支持（经梯形图 ST_CALL）。
+// ============================================================================
+//                        标准函数 lowering 的唯一一份实现
+// 接口与设计理由见公共头 StBuiltins.hpp。这一层**只是搬移**：下面每一段序列都是
+// 原来写在 StCodegen::EmitCall 里的那些，判据、Op 选择、错误文案逐字保留，连
+// NewTemp / Emit 的**先后顺序**都没动 —— 临时量的编号会进 Op 的名字，调顺序等于
+// 改产物（ST 侧的用例是逐槽比对的）。
+// 名单与分支必须一一对应：IsSharedBuiltinName 认了却没有分支，名字会一路掉到
+// "不支持的函数"，表现是"清单里说支持、用起来说不支持"。
+// ============================================================================
+
+// 转换族的名字规格：ST 与 IL 共用这一份拼法解析（`StCodegen::ParseConvName` 就是它
+// 的成员函数门面）。判据一条没有新增：与搬移前逐字同一套分支。
+bool ParseIecConvName(const std::string& callee, StConvSpec* out) {
+    std::string up;
+    up.reserve(callee.size());
+    for (char c : callee)
+        up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    // "__" 前缀是内部辅助函数的命名空间（库内 helper 如 __DATE_TO_DAYS），
+    // 不是转换拼法——否则 helper 会被转换族按名字形状劫持（ST/IL 两侧同排）。
+    if (up.compare(0, 2, "__") == 0) return false;
+    const size_t pos = up.find("_TO_");
+    if (pos == std::string::npos) {
+        // "TO_<目标>" 是 ANY_TO_<目标> 的通用简写（IEC 只有 <源>_TO_<目标> 与
+        // ANY_TO_<目标> 两种拼法，但 TO_STRING/TO_REAL 是各家运行时的普遍写法）。
+        // 这里按别名接受，目标类型是否受支持仍由产码侧给出精确报错。
+        constexpr const char* kPre = "TO_";
+        if (up.size() > 3 && up.compare(0, 3, kPre) == 0) {
+            out->srcName = "ANY";
+            out->dstName = up.substr(3);
+            out->anySrc = true;
+            return true;
+        }
+        return false;
+    }
+    if (pos == 0 || pos + 4 >= up.size()) return false;
+    if (up.find("_TO_", pos + 4) != std::string::npos) return false;
+    out->srcName = up.substr(0, pos);
+    out->dstName = up.substr(pos + 4);
+    out->anySrc = out->srcName == "ANY";
+    return true;
+}
+
+bool IsSharedBuiltinName(const std::string& callee) {
+    static const char* const kNames[] = {
+        "ABS", "SQRT", "MIN", "MAX", "LIMIT", "SEL", "GATE", "MUX",
+        "SHL", "SHR", "ROL", "ROR", "TRUNC", "ROUND", "CEIL", "FLOOR",
+        "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "EXP", "LN", "LOG",
+        "LEN", "FIND", "EXPT",
+        // 返回字符串的一族：只在 StBuiltinOps::resultIsString 打开时被认下
+        "CONCAT", "LEFT", "RIGHT", "MID", "INSERT", "DELETE", "REPLACE",
+    };
+    for (const char* nm : kNames)
+        if (IEquals(callee, nm)) return true;
+    return false;
+}
+
+bool EmitSharedBuiltin(const std::string& callee, std::size_t argc, StBuiltinOps& ops,
+                       std::string& result) {
+    if (!IsSharedBuiltinName(callee)) return false;
+    const auto is = [&](const char* k) { return IEquals(callee, k); };
+    const std::size_t n = argc;
+
+    // 下面这些短名就是搬移前 EmitCall 里的同名成员调用，换到这一层后都只变成
+    // "问宿主"：判据一条没改。
+    const auto IsStr = [&](std::size_t i) { return ops.argForm(i) == StBuiltinOps::Str; };
+    const auto IsReal = [&](std::size_t i) { return ops.argForm(i) == StBuiltinOps::Real; };
+    const auto Slot = [&](std::size_t i, bool str, bool real) {
+        return ops.argSlot(i, str ? StBuiltinOps::Str
+                                  : real ? StBuiltinOps::Real : StBuiltinOps::Int);
+    };
+    const auto IntOp = [&](std::size_t i) { return ops.argSlot(i, StBuiltinOps::Int); };
+    const auto RealOp = [&](std::size_t i) { return ops.argSlot(i, StBuiltinOps::Real); };
+    const auto StrOp = [&](std::size_t i) { return ops.argSlot(i, StBuiltinOps::Str); };
+    const auto NewTemp = [&]() { return ops.newTemp(); };
+    // 形参默认值与 StCodegen::Emit 一致（`Emit(kEndIf)` 这种只有 Op 的写法要能用）
+    const auto Emit = [&](int op, const std::string& a = std::string(),
+                          const std::string& b = std::string(),
+                          const std::string& c = std::string(),
+                          const IrValue& lit = IrValue(),
+                          long long aux = 0) -> long long {
+        return ops.emit(op, a, b, c, lit, aux);
+    };
+    // fail 之后一律紧跟 return false：宿主实现按约定是自己抛、不返回；这里不把
+    // 正确性压在"不返回"这个假设上（见 StBuiltins.hpp 头注释第 2 条）。
+    const auto Bail = [&](const std::string& msg) { ops.fail(msg); return false; };
+
+    // ---- TRUNC / ROUND / CEIL / FLOOR：实型 → 整型（IEC 标准函数）----
+    if (is("TRUNC") || is("ROUND") || is("CEIL") || is("FLOOR")) {
+        if (n != 1) Bail(callee + " 需要 1 个实参");
+        if (!IsReal(0)) Bail(callee + " 的实参必须是 REAL/LREAL");
+        const std::string v = RealOp(0);
+        result = NewTemp();
+        Emit(is("TRUNC") ? kRtoi : is("ROUND") ? kRoundF : is("CEIL") ? kCeil : kFloor,
+             result, v);
+        return true;
+    }
+
+    // ---- 字符串函数中返回整数的两个：LEN / FIND ----
+    // （CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE 返回字符串，由
+    //  EmitStringExpr 分流；出现在数值语境时 EmitExpr 的守卫先报出来）
+    if (is("LEN") || is("FIND")) {
+        // FIND 的形参名跟着参考走：matiec 的声明是 VAR_INPUT IN1, IN2
+        // （lib/standard_functions.txt:1757），而词法侧登记给命名实参的形参表也是
+        // IN1, IN2 —— 原来这条文案写的是"（IN, SUB）"，与它自己接受的形参名不一致。
+        if (n != (is("LEN") ? 1u : 2u))
+            Bail(is("LEN") ? "LEN 需要 1 个实参（IN）" : "FIND 需要 2 个实参（IN1, IN2）");
+        // FIND 的两个实参形态必须一致（否则"位置"这个数没有单位可言）
+        if (is("FIND") && IsStr(0) && IsStr(1) && ops.argWide(0) != ops.argWide(1))
+            Bail("FIND 的 IN1 与 IN2 形态不符：一个是 STRING/CHAR、另一个是 "
+                 "WSTRING/WCHAR（返回的位置没有单位）");
+        // 宽串按码点数/定位，窄串按字节（IEC 的 WSTRING LEN 是字符数）
+        // 宽串的 aux 只带"宽"这一个标记（容量 0 = 不截断），与 TypeInfo::StrAuxOf
+        // 同一算法；这里不能去碰 StCodegen 的私有嵌套类型，所以直接调公共层的
+        // ir::PackStrAux —— 打包格式本来就只有 IrModel.hpp 一处定义。
+        const long long aux = ir::PackStrAux(0, ops.argWide(0));
+        const std::string sv = StrOp(0);
+        result = NewTemp();
+        if (is("LEN")) {
+            Emit(kStrLen, result, sv, "", IrValue(), aux);
+            return true;
+        }
+        Emit(kStrFind, result, sv, StrOp(1), IrValue(), aux);
+        return true;
+    }
+
+    // ---- 返回字符串的函数族：只在"宿主这一段要的是字符串槽"时才接 ----
+    // 序列与文案逐字搬自 StCodegen::EmitStringCall，cat/head/tail 三个辅助就地重写成
+    // lambda。**嵌套写法也照搬**（`Cat(Cat(Head(...), b), Tail(...))`）：C++ 不规定实参
+    // 求值顺序，而 MSVC 从右往左 —— 把它拆成顺序语句会改变 NewTemp 的编号，等于改产物。
+    // 接不住的一律留给调用方：数值上下文里出现 CONCAT 是**类型**错误，得让赋值侧那条
+    // 判据说话，不能先给它一个字符串槽把真正的原因盖掉。
+    if (ops.resultIsString &&
+        (is("CONCAT") || is("LEFT") || is("RIGHT") || is("MID") || is("INSERT") ||
+         is("DELETE") || is("REPLACE"))) {
+        const auto Cat = [&](const std::string& a, const std::string& b) {
+            const std::string t = NewTemp();
+            Emit(kStrCat, t, a, b);
+            return t;
+        };
+        const auto Head = [&](const std::string& src, const std::string& cnt,
+                              long long aux) {
+            const std::string t = NewTemp();
+            Emit(kStrLeft, t, src, cnt, IrValue(), aux);
+            return t;
+        };
+        // src 从 1 基位置 p 到末尾。用 RIGHT(src, LEN(src)-p+1) 表达：
+        //   p > 长度 → n <= 0 → RIGHT 给空串（IEC 的位置越界语义）
+        //   p < 1   → n > 长度 → RIGHT 给整串（位置非法时的宽容侧）
+        const auto Tail = [&](const std::string& src, const std::string& pInt,
+                              long long aux) {
+            const std::string len = NewTemp();
+            Emit(kStrLen, len, src, "", IrValue(), aux);
+            const std::string m = NewTemp();
+            Emit(kSub, m, len, pInt);
+            const std::string one = NewTemp();
+            Emit(kVarToLit, one, "", "", 1);
+            const std::string n2 = NewTemp();
+            Emit(kAdd, n2, m, one);
+            const std::string t = NewTemp();
+            Emit(kStrRight, t, src, n2, IrValue(), aux);
+            return t;
+        };
+        // 字符串实参的宽窄必须一致：混用时"数什么"没有唯一答案（字节 vs 码点），且
+        // CONCAT 的一窄一宽会产出半 UTF-8 半原始字节的值。要跨就用
+        // STRING_TO_WSTRING / WSTRING_TO_STRING 显式转码。
+        // 返回 subject（第一个字符串实参）的 aux：中间临时不截断，只带宽标记。
+        const auto StrAux = [&](const char* what) -> long long {
+            bool wide = false, narrow = false;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (!IsStr(i)) continue;   // 长度/位置实参是整数
+                if (ops.argWide(i)) wide = true; else narrow = true;
+            }
+            if (wide && narrow)
+                Bail(std::string(what) +
+                          " 的实参混用了 STRING/CHAR 与 WSTRING/WCHAR（两种形态"
+                          "按字节/按码点不同）。请先用 STRING_TO_WSTRING / "
+                          "WSTRING_TO_STRING 显式转码");
+            return ir::PackStrAux(0, ops.argWide(0));
+        };
+
+        if (is("CONCAT")) {
+            if (n == 0)   // matiec lib/standard_functions.txt: "IN 1 .."
+                Bail("CONCAT 至少需要 1 个实参（IEC 的可扩展形式）");
+            StrAux("CONCAT");
+            result = StrOp(0);
+            for (std::size_t i = 1; i < n; ++i) result = Cat(result, StrOp(i));
+            return true;
+        }
+        if (is("LEFT") || is("RIGHT")) {
+            if (n != 2) Bail(callee + " 需要 2 个实参");
+            const long long aux = StrAux(callee.c_str());
+            const std::string s = StrOp(0);
+            const std::string cnt = IntOp(1);   // 长度：必须是整数表达式
+            result = NewTemp();
+            Emit(is("LEFT") ? kStrLeft : kStrRight, result, s, cnt, IrValue(), aux);
+            return true;
+        }
+        if (is("MID")) {
+            // MID(IN, L, P)：从 P 起取 L 个 = HEAD(TAIL(IN, P), L)
+            if (n != 3) Bail(callee + " 需要 3 个实参");
+            const long long aux = StrAux("MID");
+            const std::string s = StrOp(0);
+            const std::string l = IntOp(1);
+            const std::string p = IntOp(2);
+            result = Head(Tail(s, p, aux), l, aux);
+            return true;
+        }
+        if (is("DELETE")) {
+            // DELETE(IN, L, P)：删掉从 P 起的 L 个 = CAT(HEAD(IN, P-1), TAIL(IN, P+L))
+            if (n != 3) Bail(callee + " 需要 3 个实参");
+            const long long aux = StrAux("DELETE");
+            const std::string s = StrOp(0);
+            const std::string l = IntOp(1);
+            const std::string p = IntOp(2);
+            const std::string one = NewTemp();
+            Emit(kVarToLit, one, "", "", 1);
+            const std::string pm = NewTemp();
+            Emit(kSub, pm, p, one);
+            const std::string pl = NewTemp();
+            Emit(kAdd, pl, p, l);
+            result = Cat(Head(s, pm, aux), Tail(s, pl, aux));
+            return true;
+        }
+        if (is("INSERT") || is("REPLACE")) {
+            // INSERT(IN1, IN2, P)   ：把 IN2 插到 IN1 的第 P 个字符之前
+            // REPLACE(IN1, IN2, L, P)：把 IN1 从 P 起的 L 个字符换成 IN2
+            // L==0 时 REPLACE 退化为 INSERT，因此共用同一展开式；INSERT 补一个 0。
+            if (is("INSERT")) {
+                if (n != 3) Bail("INSERT 需要 3 个实参（IN1, IN2, P）");
+            } else if (n != 4) {
+                Bail("REPLACE 需要 4 个实参（IN1, IN2, L, P）");
+            }
+            const long long aux = StrAux(is("INSERT") ? "INSERT" : "REPLACE");
+            const std::string a = StrOp(0);
+            const std::string b = StrOp(1);
+            const std::string l = is("INSERT") ? [&] {
+                const std::string z = NewTemp();
+                Emit(kVarToLit, z, "", "", 0);
+                return z;
+            }() : IntOp(2);
+            const std::string p = IntOp(is("INSERT") ? 2 : 3);
+            const std::string one = NewTemp();
+            Emit(kVarToLit, one, "", "", 1);
+            const std::string pm = NewTemp();
+            Emit(kSub, pm, p, one);
+            const std::string pl = NewTemp();
+            Emit(kAdd, pl, p, l);
+            result = Cat(Cat(Head(a, pm, aux), b), Tail(a, pl, aux));
+            return true;
+        }
+    }
+
+    // ---- 位移函数：IR 早有 Op(20-23) ----
+    // ROL/ROR 的旋转宽度 = 第一实参的声明位宽，经 literal 下传（解释器按 64 位存
+    // 储旋转在窄类型上会丢回绕位，宽度必须在 Op 里）。宽度判不出（0/非位串）按
+    // 解释器缺省 64 位存储宽度，保持旧行为。
+    if (is("SHL") || is("SHR") || is("ROL") || is("ROR")) {
+        if (n != 2) Bail(callee + " 需要 2 个实参（IN, N）");
+        if (IsReal(0) || IsReal(1)) Bail(callee + " 仅适用于位串/整型");
+        result = NewTemp();
+        long long width = 0;
+        if ((is("ROL") || is("ROR")) && ops.argType) {
+            const StBasicTypeInfo* bi = StFindBasic(ops.argType(0).basic);
+            if (bi != nullptr && !bi->isReal && !bi->isString && bi->bits > 1)
+                width = bi->bits;
+        }
+        Emit(is("SHL") ? kShl : is("SHR") ? kShr : is("ROL") ? kRol : kRor,
+             result, IntOp(0), IntOp(1), IrValue(width));
+        return true;
+    }
+
+    // ---- 选择函数 SEL / GATE / MUX（IEC 61131-3 标准函数）----
+    // 三者都是 generic 函数，ANY_STRING 同样在覆盖范围内（字符串槽必须走
+    // OP_STR_ASSIGN，落到整数拷贝上会把槽写成 0）。
+    if (is("SEL")) {
+        if (n != 3) Bail("SEL 需要 3 个实参（G, IN0, IN1）");
+        ops.requireBool(0, "SEL 的选择输入 G");
+        const bool str = IsStr(1) || IsStr(2);
+        if (str && !(IsStr(1) && IsStr(2)))
+            Bail("SEL 的两个候选值必须同为字符串或同为数值");
+        const bool real = !str && (IsReal(1) || IsReal(2));
+        const std::string g = IntOp(0);
+        const std::string i0 = Slot(1, str, real);
+        const std::string i1 = Slot(2, str, real);
+        result = NewTemp();
+        Emit(str ? kStrAssign : real ? kFVarToVar : kVarToVar, result, i0);
+        Emit(kIfBitSet, g);                       // G 非零 → 取 IN1
+        Emit(str ? kStrAssign : real ? kFVarToVar : kVarToVar, result, i1);
+        Emit(kEndIf);
+        return true;
+    }
+    if (is("GATE")) {
+        // GATE(G, IN) = G ? IN : 0。标准里 GATE 是带 ENO 的功能块，这里按
+        // 纯函数实现（无状态可省略）；DEPTH 需要跨调用状态，未实现。
+        if (n != 2) Bail("GATE 需要 2 个实参（G, IN）");
+        ops.requireBool(0, "GATE 的选择输入 G");
+        const bool str = IsStr(1);
+        const bool real = !str && IsReal(1);
+        const std::string g = IntOp(0);
+        const std::string gateIn = Slot(1, str, real);
+        result = NewTemp();
+        if (str)       Emit(kStrLit, result, "", "", IrValue::FromStr(std::string()));
+        else if (real) Emit(kFVarToLit, result, "", "", IrValue::FromReal(0.0));
+        else           Emit(kVarToLit, result, "", "", 0);
+        Emit(kIfBitSet, g);
+        Emit(str ? kStrAssign : real ? kFVarToVar : kVarToVar, result, gateIn);
+        Emit(kEndIf);
+        return true;
+    }
+    if (is("MUX")) {
+        if (n < 2)   // matiec: "K : INT; IN 0 .." → K + 至少一个候选
+            Bail("MUX 至少需要 2 个实参（K, IN0[, IN1, ...]）");
+        bool str = false, real = false;
+        for (std::size_t i = 1; i < n; ++i) {
+            if (IsStr(i)) str = true;
+            else if (IsReal(i)) real = true;
+        }
+        if (str && real) Bail("MUX 的候选值必须同为字符串或同为数值");
+        const std::string k = IntOp(0);
+        result = NewTemp();
+        Emit(str ? kStrAssign : real ? kFVarToVar : kVarToVar, result, Slot(1, str, real));
+        for (std::size_t i = 2; i < n; ++i) {
+            std::string lit = NewTemp();
+            Emit(kVarToLit, lit, "", "", static_cast<long long>(i - 1));
+            Emit(kIfEqVar, k, lit);               // K == i-1 → 取 INi
+            Emit(str ? kStrAssign : real ? kFVarToVar : kVarToVar, result,
+                 Slot(i, str, real));
+            Emit(kEndIf);
+        }
+        return true;
+    }
+
+    // ---- 实型算术函数 ----
+    {
+        int fop = 0;
+        if (is("SIN")) fop = kFsIn; else if (is("COS")) fop = kFsCos;
+        else if (is("TAN")) fop = kFtAn; else if (is("ASIN")) fop = kFaSin;
+        else if (is("ACOS")) fop = kFaCos; else if (is("ATAN")) fop = kFaTan;
+        else if (is("EXP")) fop = kFExp; else if (is("LN")) fop = kFLn;
+        else if (is("LOG")) fop = kFLog;
+        if (fop != 0) {
+            if (n != 1) Bail(callee + " 需要 1 个实参");
+            result = NewTemp();
+            Emit(fop, result, RealOp(0));         // 整型实参隐式加宽
+            return true;
+        }
+    }
+
+    if (is("ABS") || is("SQRT")) {
+        if (n != 1) Bail(is("ABS") ? "ABS 需要 1 个实参" : "SQRT 需要 1 个实参");
+        const bool real = IsReal(0);
+        const std::string v = real ? RealOp(0) : IntOp(0);
+        result = NewTemp();
+        if (is("SQRT")) {
+            Emit(real ? kFsqrt : kIsqrt, result, v);
+            return true;
+        }
+        if (real) {
+            Emit(kFabs, result, v);
+            return true;
+        }
+        // ABS：t := 0; IF v < 0 THEN t := 0 - v ELSE t := v END_IF
+        const std::string z = NewTemp();
+        Emit(kVarToLit, result, "", "", 0);
+        Emit(kIfLesLit, v, "", "", 0);
+        Emit(kVarToLit, z, "", "", 0);
+        Emit(kSub, result, z, v);
+        Emit(kElse);
+        Emit(kVarToVar, result, v);
+        Emit(kEndIf);
+        return true;
+    }
+
+    // ---- EXPT / `**`：整数幂展开成逐次乘法，浮点幂发一条 OP_FPOW ----
+    // 参考的 `**` 只有实型版本（iec2c 实测 `2 ** 3` 报 "Data type mismatch for '**'
+    // expression"，`2.0 ** k` 过），所以这里的整数幂是**有意超出参考**的扩展：只对
+    // **编译期常量**指数放开 —— 产物是一段直线序列，非常量指数就得在 IR 里做变长循环。
+    if (is("EXPT")) {
+        if (n != 2) Bail("EXPT 需要 2 个实参（IN1, IN2）");
+        if (IsReal(0) || IsReal(1)) {
+            result = NewTemp();
+            Emit(kFPow, result, RealOp(0), RealOp(1));
+            return true;
+        }
+        long long k = 0;
+        if (!ops.constInt(1, &k))
+            Bail("整数幂目前只支持常量指数（非常量指数请把操作数写成 REAL）");
+        if (k < 0)
+            Bail("整数幂的指数不能为负（负指数属 REAL 域，请把操作数写成 REAL）");
+        if (k > 64)
+            Bail("整数幂的常量指数过大（展开为逐次乘法，上限 64；"
+                 "大指数请把操作数写成 REAL 用浮点幂）");
+        const std::string b = IntOp(0);
+        result = NewTemp();
+        Emit(kVarToLit, result, "", "", 1);          // k == 0 → 1
+        for (long long i = 0; i < k; ++i) Emit(kMul, result, result, b);
+        return true;
+    }
+
+    if (is("MIN") || is("MAX")) {
+        if (n == 0)
+            Bail(std::string(is("MIN") ? "MIN" : "MAX") +
+                 " 至少需要 1 个实参（matiec 的 \"IN 1 ..\"）");
+        // matiec 的库里 MIN/MAX 另有 STRING 重载（lib/standard_functions.txt），
+        // 按字典序取最值；累加器同样是新建临时量（同下整数/实数路径）。
+        if (IsStr(0)) {
+            for (std::size_t i = 0; i < n; ++i)
+                if (!IsStr(i))
+                    { ops.failArg(i, std::string(is("MIN") ? "MIN" : "MAX") +
+                                       " 的实参必须同为字符串或同为数值"); return false; }
+            result = NewTemp();
+            Emit(kStrAssign, result, StrOp(0));
+            for (std::size_t i = 1; i < n; ++i) {
+                const std::string r = StrOp(i);
+                // 只有 IF_STR_LESS：MIN 判 r < t，MAX 判 t < r
+                std::string bit = NewTemp();
+                Emit(kClearBit, bit);
+                if (is("MIN")) Emit(kIfStrLt, r, result);
+                else           Emit(kIfStrLt, result, r);
+                Emit(kSetBit, bit);
+                Emit(kEndIf);
+                const long long j = Emit(kJmpIfBitClear, bit);
+                Emit(kStrAssign, result, r);
+                ops.fixup(j, ops.here());
+            }
+            return true;
+        }
+        const bool real = [&] {
+            for (std::size_t i = 0; i < n; ++i)
+                if (IsReal(i)) return true;
+            return false;
+        }();
+        // 累加器必须是新建临时量：IntOp(变量) 返回的是变量本身的槽名，
+        // 直接拿它当结果写会把第一个实参改掉（MIN(a, b) 静默改写 a）。
+        result = NewTemp();
+        Emit(real ? kFVarToVar : kVarToVar, result, real ? RealOp(0) : IntOp(0));
+        for (std::size_t i = 1; i < n; ++i) {
+            const std::string r = real ? RealOp(i) : IntOp(i);
+            // bit := (r < t)（MIN）或 (r > t)（MAX）——经 IF 组产生 0/1
+            std::string bit = NewTemp();
+            Emit(kClearBit, bit);
+            const int cmp = real ? kFIfGrtVar : kIfGrtVar;
+            if (is("MIN")) Emit(cmp, result, r);   // t > r ⇔ r < t
+            else           Emit(cmp, r, result);
+            Emit(kSetBit, bit);
+            Emit(kEndIf);
+            // bit 置位 = 需要替换 → 未置位时跳过拷贝（JMP_IF_BIT_CLEAR）
+            const long long j = Emit(kJmpIfBitClear, bit);
+            Emit(real ? kFVarToVar : kVarToVar, result, r);
+            ops.fixup(j, ops.here());
+        }
+        return true;
+    }
+    if (is("LIMIT")) {
+        if (n != 3) Bail("LIMIT 需要 3 个实参（MIN, IN, MAX）");
+        const bool real = IsReal(0) || IsReal(1) || IsReal(2);
+        const std::string mn = real ? RealOp(0) : IntOp(0);
+        const std::string in = real ? RealOp(1) : IntOp(1);
+        const std::string mx = real ? RealOp(2) : IntOp(2);
+        result = NewTemp();
+        Emit(real ? kFVarToVar : kVarToVar, result, in);
+        // IF in < mn THEN t := mn；IF in > mx THEN t := mx
+        for (int dir = 0; dir < 2; ++dir) {
+            // bit := (需替换)——未置位时跳过拷贝（JMP_IF_BIT_CLEAR）
+            std::string bit = NewTemp();
+            Emit(kClearBit, bit);
+            const int cmp = real ? kFIfGrtVar : kIfGrtVar;
+            if (dir == 0) Emit(cmp, mn, in);  // mn > in ⇔ in < mn
+            else          Emit(cmp, in, mx);
+            Emit(kSetBit, bit);
+            Emit(kEndIf);
+            const long long j = Emit(kJmpIfBitClear, bit);
+            Emit(real ? kFVarToVar : kVarToVar, result, dir == 0 ? mn : mx);
+            ops.fixup(j, ops.here());
+        }
+        return true;
+    }
+
+    // 名单里有、这里没有分支：宁可让调用方继续走它自己的路径去报"不支持的函数"，
+    // 也不静默产一段空码（那才是最难查的）。
+    return false;
+}
+
+// 把整数槽规范到目标类型的位表示（唯一一份序列）：按位宽截断，有符号目标再把符号位
+// 搬上去后算术右移回补。全部用既有 Op（AND/SHL/SHR）展开，因此不需要运行期宽度表。
+std::string NormalizeIntTo(StBuiltinOps& ops, const std::string& v,
+                           const StBasicTypeInfo& target) {
+    const int bits = target.bits;
+    if (bits >= 64) return v;  // int64 已是完整宽度
+    std::string m = ops.newTemp();
+    ops.emit(kVarToLit, m, "", "", (1LL << bits) - 1, 0);
+    std::string t = ops.newTemp();
+    ops.emit(kAnd, t, v, m, IrValue(), 0);
+    if (target.isUnsigned) return t;
+    std::string sh = ops.newTemp();
+    ops.emit(kVarToLit, sh, "", "", 64 - bits, 0);
+    std::string l = ops.newTemp();
+    ops.emit(kShl, l, t, sh, IrValue(), 0);
+    std::string r = ops.newTemp();
+    ops.emit(kShr, r, l, sh, IrValue(), 0);
+    return r;
+}
+
+// 常量值对目标基本类型的越界判据（唯一一份文案）。子范围不在这里 —— 那是宿主声明上
+// 更紧的约束，ST 侧先判完再调到这里。
+std::string ConstRangeText(const StBasicTypeInfo& info, long long v,
+                           const std::string& what, bool asBitPattern) {
+    if (info.id == StBasicType::Bool) {
+        if (v != 0 && v != 1)
+            return what + " 是 BOOL，只能取 0/1（TRUE/FALSE），收到 " +
+                   std::to_string(v);
+        return std::string();
+    }
+    if (info.isReal || info.isString) return std::string();
+    const std::string tv = info.name;
+    const int bits = info.bits;
+    // 位串字面量（16#…/2#…/8#…）按位模式赋给同宽类型，因此一律用无符号上界；
+    // 否则 16#FFFFFFFF 赋给 DINT 会被"有符号范围"误拒
+    const bool unsignedCheck = info.isUnsigned || asBitPattern;
+    if (unsignedCheck) {
+        if (!asBitPattern && v < 0)
+            return what + " 是无符号类型 " + tv + "，不能赋负数 " + std::to_string(v);
+        // 64 位无符号的上界超出 long long，只能靠字面量解析阶段拦
+        if (bits < 64 && (v < 0 || v > (1LL << bits) - 1))
+            return what + " 是 " + tv + "，常量 " + std::to_string(v) +
+                   " 超出范围 0.." + std::to_string((1LL << bits) - 1);
+        return std::string();
+    }
+    if (bits < 64) {
+        const long long lo = -(1LL << (bits - 1)), hi = (1LL << (bits - 1)) - 1;
+        if (v < lo || v > hi)
+            return what + " 是 " + tv + "，常量 " + std::to_string(v) +
+                   " 超出范围 " + std::to_string(lo) + ".." + std::to_string(hi);
+    }
+    return std::string();
+}
+
+// 转换族（`<Src>_TO_<Dst>` / `ANY_TO_<Dst>` / `TO_<Dst>`，含 BCD 那一组与枚举那一支）
+// 的唯一一份产码。序列、判据、错误文案逐字搬自 StCodegen::EmitConversion 与
+// StCodegen::EmitEnumConversion，`NewTemp`/`Emit` 的先后顺序没动（临时量编号会进 Op
+// 的名字）。宿主只答四件事：实参的类型身份（argType）、是不是常量（constInt/
+// constReal）、这个名字是不是枚举（enumShape）、把 Op 发进我自己的缓冲（emit）。
+// 转换名的结果类型名。BCD 的**编码**形式（`<BIN>_TO_BCD` / `<BIN>_TO_BCD_<BITS>`）
+// 结果是位串侧那个类型，不是名字里写的 BCD —— 这一条 ST 的表达式类型推断与 IL 的
+// 累加器形态都要用，各算一遍就会出现"同一条转换在两种语言里结果类型不同"。
+std::string IecConvTargetName(const StConvSpec& spec) {
+    BcdForm bf;
+    if (MatchBcdForm(spec.srcName, spec.dstName, &bf) && bf.encode) return bf.bitsName;
+    return spec.dstName;
+}
+
+bool EmitSharedConversion(const StConvSpec& specIn, const std::string& fn,
+                          std::size_t argc, StBuiltinOps& ops, std::string& result) {
+    const auto Bail = [&](const std::string& msg) { ops.fail(msg); return false; };
+    if (argc != 1) return Bail(fn + " 需要 1 个实参");
+    const auto NewTemp = [&] { return ops.newTemp(); };
+    const auto Emit = [&](int op, const std::string& a = std::string(),
+                          const std::string& b = std::string(),
+                          const std::string& c = std::string(),
+                          const IrValue& lit = IrValue(),
+                          long long aux = 0) -> long long {
+        return ops.emit(op, a, b, c, lit, aux);
+    };
+    const auto IsStr = [&] { return ops.argForm(0) == StBuiltinOps::Str; };
+    const auto IsReal = [&] { return ops.argForm(0) == StBuiltinOps::Real; };
+    const auto IntOp = [&] { return ops.argSlot(0, StBuiltinOps::Int); };
+    const auto RealOp = [&] { return ops.argSlot(0, StBuiltinOps::Real); };
+    const auto StrOp = [&] { return ops.argSlot(0, StBuiltinOps::Str); };
+    // 实参的类型身份（搬移前就是 TypeOfExpr(arg) 的那三个访问：.name / .Basic() /
+    // .IsString() / .IsWide()，现在都只问宿主）
+    const StArgType at = ops.argType(0);
+    const auto EnumOf = [&](const std::string& n, StEnumShape* s) {
+        return !n.empty() && ops.enumShape(n, s);
+    };
+
+    // ---- 枚举转换族（一侧是用户枚举类型名，不进基本类型表）----
+    StEnumShape srcEn, dstEn;
+    const bool srcEnum = StClassifyBasic(specIn.srcName) == StBasicType::Unknown &&
+                         EnumOf(specIn.srcName, &srcEn);
+    const bool dstEnum = StClassifyBasic(specIn.dstName) == StBasicType::Unknown &&
+                         EnumOf(specIn.dstName, &dstEn);
+    if (srcEnum || dstEnum) {
+        const StEnumShape& en = srcEnum ? srcEn : dstEn;
+        const std::string other = srcEnum ? specIn.dstName : specIn.srcName;
+        // IEC 只定义"枚举 ↔ 整数/字符串"，枚举之间没有转换（参考也不生成这一组）
+        if (srcEnum && dstEnum)
+            return Bail(fn + "：枚举 '" + srcEn.canonName + "' 与 '" + dstEn.canonName +
+                            "' 之间没有转换（请写 Mode_TO_INT 再 INT_TO_Color）");
+        if (specIn.anySrc && dstEnum)
+            return Bail(fn + "：转成枚举 '" + dstEn.canonName + "' 必须写明源类型（"
+                            + "INT_TO_" + specIn.dstName + " / STRING_TO_" +
+                            specIn.dstName + "）");
+        const StBasicTypeInfo* oi = StFindBasic(StClassifyBasic(other));
+        if (oi == nullptr)
+            return Bail(fn + "：枚举 '" + en.canonName + "' 只能与整数或字符串互转（'" +
+                            other + "' 不是 IEC 61131-3 基本类型）");
+        const bool toStr = oi->isString;
+        if (!toStr && (oi->isReal || oi->id == StBasicType::Bool ||
+                       StIsTimeFamily(oi->id)))
+            return Bail(fn + "：'" + other + "' 不是整数，枚举只能与整数或字符串互转");
+
+        // 实参类型一致性：枚举侧要求"同一个枚举"（按声明处的规范名比，别名算同一个）；
+        // 整数/字符串侧与普通转换同口径（未标注的字面量放行）
+        if (srcEnum) {
+            StEnumShape argEn;
+            if (!EnumOf(at.name, &argEn) || !IEquals(argEn.canonName, en.canonName.c_str()))
+                return Bail(fn + " 的实参类型应为枚举 '" + en.canonName + "'，实际为 '" +
+                                (at.name.empty() ? std::string("未标注") : at.name) + "'");
+        } else if (!specIn.anySrc && at.basic != StBasicType::Unknown &&
+                   at.basic != StClassifyBasic(other)) {
+            return Bail(fn + " 的实参类型应为 " + other + "，实际为 '" + at.name + "'");
+        }
+
+        std::string avail;
+        for (const auto& [vn, v] : en.values)
+            avail += (avail.empty() ? std::string() : ", ") + vn;
+        // 命中位仍为 0 → 没有任何枚举值匹配上：告警一次并停止本段（参考在同处写
+        // ENO := FALSE，运行期 ENO 通道见审计 §19.4）
+        const auto emitMissTrap = [&](const std::string& hit) {
+            const std::string zero = NewTemp();
+            Emit(kVarToLit, zero, "", "", 0);
+            Emit(kIfEqVar, hit, zero);
+            Emit(kTrapEnum, fn + "：值不属于枚举 '" + en.canonName + "'（取值：" +
+                                avail + "），停止执行本段");
+            Emit(kEndIf);
+        };
+
+        // <E>_TO_<INT>：枚举的存储值就是它的整数取值，所以是恒等转换，只做目标宽度
+        // 规范化。参考给的是"在列表中的位置"（同文件 printEnumToInteger），显式初值时
+        // 两者不等 —— 我们按 IEC 的"枚举常量值"走，见审计 §19.6。
+        if (srcEnum && !toStr) {
+            result = NormalizeIntTo(ops, IntOp(), *oi);
+            return true;
+        }
+
+        const long long aux = ir::PackStrAux(0, oi->isWide);
+        if (srcEnum) {
+            // <E>_TO_STRING：文本形态用 IEC 字面量的写法 'COLOR#RED'（与参考同）
+            const std::string v = IntOp();
+            const std::string t = NewTemp();
+            Emit(kStrLit, t, "", "", IrValue::FromStr(""), aux);
+            const std::string hit = NewTemp();
+            Emit(kVarToLit, hit, "", "", 0);
+            for (const auto& [vn, val] : en.values) {
+                const std::string tv = NewTemp();
+                Emit(kVarToLit, tv, "", "", val);
+                Emit(kIfEqVar, v, tv);
+                Emit(kStrLit, t, "", "", IrValue::FromStr(en.canonName + "#" + vn), aux);
+                Emit(kVarToLit, hit, "", "", 1);
+                Emit(kEndIf);
+            }
+            emitMissTrap(hit);
+            result = t;
+            return true;
+        }
+
+        if (toStr) {
+            // STRING_TO_<E>：参考只认裸值名（'RED'），而它自己生成的 <E>_TO_STRING 给出
+            // 的是限定名（'COLOR#RED'），两者不能往返。这里两种形态都认，把参考的这处
+            // 不自洽补齐。
+            const std::string s = StrOp();
+            const std::string res = NewTemp();
+            const std::string hit = NewTemp();
+            Emit(kVarToLit, res, "", "", en.values.front().second);
+            Emit(kVarToLit, hit, "", "", 0);
+            for (const auto& [vn, val] : en.values) {
+                const std::string forms[2] = {vn, en.canonName + "#" + vn};
+                for (const std::string& f : forms) {
+                    const std::string lit = NewTemp();
+                    Emit(kStrLit, lit, "", "", IrValue::FromStr(f), aux);
+                    Emit(kIfStrEq, s, lit);
+                    Emit(kVarToLit, res, "", "", val);
+                    Emit(kVarToLit, hit, "", "", 1);
+                    Emit(kEndIf);
+                }
+            }
+            emitMissTrap(hit);
+            result = res;
+            return true;
+        }
+
+        // <INT>_TO_<E>：先判取值集合是否连续（无显式初值时就是 0..n-1）
+        const std::string v = IntOp();
+        long long lo = en.values.front().second, hi = lo;
+        bool distinct = true;
+        std::set<long long> seen;
+        for (const auto& [vn, val] : en.values) {
+            if (val < lo) lo = val;
+            if (val > hi) hi = val;
+            if (seen.insert(val).second == false) distinct = false;
+        }
+        const bool contiguous =
+            distinct && hi - lo + 1 == static_cast<long long>(en.values.size());
+        const bool checkedE = !specIn.anySrc;
+        long long ci = 0;
+        if (contiguous && checkedE && ops.constInt(0, &ci) && (ci < lo || ci > hi))
+            return Bail(fn + "：常量 " + std::to_string(ci) + " 不属于枚举 '" +
+                            en.canonName + "'（取值 " + std::to_string(lo) + ".." +
+                            std::to_string(hi) + "）");
+        if (contiguous) {
+            // 连续集合：一条范围陷阱即可，与子界变量共用 OP_TRAP_RANGE 通道
+            Emit(kTrapRange, v, en.canonName, "", IrValue(lo), hi);
+            result = v;
+            return true;
+        }
+        // 不连续（写了显式初值）：逐个比较，命中才收下
+        const std::string res = NewTemp();
+        const std::string hit = NewTemp();
+        Emit(kVarToLit, res, "", "", en.values.front().second);
+        Emit(kVarToLit, hit, "", "", 0);
+        for (const auto& [vn, val] : en.values) {
+            const std::string tv = NewTemp();
+            Emit(kVarToLit, tv, "", "", val);
+            Emit(kIfEqVar, v, tv);
+            Emit(kVarToVar, res, v);
+            Emit(kVarToLit, hit, "", "", 1);
+            Emit(kEndIf);
+        }
+        emitMissTrap(hit);
+        result = res;
+        return true;
+    }
+
+    // ---- BCD 拼法先归一化：位串侧名字剥回 BYTE/WORD/DWORD/LWORD 才能进类型表 ----
+    BcdForm bf;
+    const bool bcd = MatchBcdForm(specIn.srcName, specIn.dstName, &bf);
+    StConvSpec spec = specIn;
+    if (bcd) {
+        std::string bits = bf.bitsName;
+        if (bits.empty() && !bf.encode) {
+            // 解码简写 BCD_TO_<BIN>：位串宽度只能从实参看（参考靠重载定这一维）
+            const StBasicTypeInfo* a = StFindBasic(at.basic);
+            if (a != nullptr && IsBitStringId(a->id)) bits = a->name;
+            long long ci = 0;
+            if (bits.empty() && ops.constInt(0, &ci) && ci >= 0) {
+                // 无标注的整数（如 16#1234）取能装下它的最窄位串
+                for (const StBasicTypeInfo& t : StBasicTypes()) {
+                    if (!IsBitStringId(t.id)) continue;
+                    const unsigned long long cap =
+                        t.bits >= 64 ? ~0ULL : (1ULL << t.bits) - 1;
+                    if (static_cast<unsigned long long>(ci) <= cap) { bits = t.name; break; }
+                }
+            }
+        }
+        if (bits.empty())
+            return Bail(fn + "：无法确定 BCD 侧的位串类型，请把两侧都写明"
+                            "（编码如 USINT_TO_BCD_WORD，解码如 WORD_BCD_TO_USINT）");
+        if (!IsBitStringId(StClassifyBasic(bits)))
+            return Bail(fn + "：BCD 侧只能是位串类型（BYTE/WORD/DWORD/LWORD），'"
+                            + bits + "' 不是");
+        if (bf.encode) spec.dstName = bits; else spec.srcName = bits;
+    }
+    const StBasicType db = StClassifyBasic(spec.dstName);
+    const StBasicType sb =
+        spec.anySrc ? StBasicType::Unknown : StClassifyBasic(spec.srcName);
+    const auto unknownSide = [&](const std::string& n, const char* role) -> std::string {
+        return IsPendingType(n)
+            ? fn + "：" + role + "类型 '" + n + "' 尚未纳入本版本语言范围（阶段 1 第 4/5 项）"
+            : fn + "：" + role + "类型 '" + n + "' 不是 IEC 61131-3 基本类型";
+    };
+    if (db == StBasicType::Unknown) return Bail(unknownSide(spec.dstName, "目标"));
+    if (!spec.anySrc && sb == StBasicType::Unknown)
+        return Bail(unknownSide(spec.srcName, "源"));
+    const StBasicTypeInfo* di = StFindBasic(db);
+
+    // 具名形式（如 WORD_TO_BYTE）要求实参声明类型与名字一致；ANY_TO_ 接受任意。
+    // 实参是字面量时无类型标注（at.basic==Unknown），按 ANY 处理放行。
+    if (!spec.anySrc && at.basic != StBasicType::Unknown && at.basic != sb)
+        return Bail(fn + " 的实参类型应为 " + spec.srcName + "，实际为 '" + at.name + "'");
+
+    const bool checked = !spec.anySrc;  // 具名形式越界是错误；ANY_TO_ 的截断是合法语义
+    const auto rangeMsg = [&](long long v) {
+        return ConstRangeText(*di, v, fn + " 的实参", false);
+    };
+
+    // BCD 的另一侧必须是数字：日期时间虽然用 int64 存但是"时间"，实型/字符串/BOOL
+    // 更没有十进制半字节的表示（ANY_TO_BCD_x 的 ANY 侧留给实参检查）
+    if (bcd) {
+        const StBasicTypeInfo* bin = StFindBasic(bf.encode ? sb : db);
+        if (bin != nullptr && !IsBcdBinarySide(*bin))
+            return Bail(fn + "：'" + (bf.encode ? spec.srcName : spec.dstName) +
+                            "' 没有 BCD 表示（BCD 两侧都得是整数或位串类型）");
+    }
+
+    // ---- 字符串侧（必须在数值侧之前分派：字符串槽不能走整数/浮点 Op）----
+    const bool srcStr = IsStr();
+    if (di->isString) {
+        if (srcStr) {  // 字符串族内部：同形态整槽拷贝，跨形态必须转码
+            const std::string v = StrOp();
+            const std::string t = NewTemp();
+            const bool dstWide = di->isWide, srcWide = ops.argWide(0);
+            if (dstWide == srcWide) {
+                // CHAR→STRING、WCHAR→WSTRING 这类：值就是字符序列，长度由目标容量收
+                Emit(kStrAssign, t, v, "", IrValue(), ir::PackStrAux(0, dstWide));
+            } else if (dstWide) {
+                Emit(kStrToWStr, t, v);      // STRING(Latin-1 字节) → WSTRING(UTF-8)
+            } else {
+                Emit(kWStrToStr, t, v);      // WSTRING(UTF-8) → STRING(Latin-1)
+            }
+            result = t;
+            return true;
+        }
+        if (StIsTimeFamily(at.basic)) {
+            // TIME/DATE/TOD/DT → 文本：文本形态就是 IEC 字面量的"体"，与词法层
+            // 折叠字面量用的同一份换算（common/TimeText），所以往返自洽
+            const std::string t = NewTemp();
+            Emit(kTimeFormat, t, IntOp(), "", IrValue(), TimeKindAux(at.basic));
+            result = t;
+            return true;
+        }
+        const long long dstAux = ir::PackStrAux(0, di->isWide);
+        if (at.basic == StBasicType::Bool) {
+            // BOOL_TO_STRING 给 'TRUE'/'FALSE'（IEC 约定），而不是数值 1/0
+            const std::string v = IntOp();
+            const std::string t = NewTemp();
+            Emit(kStrLit, t, "", "", IrValue::FromStr("FALSE"), dstAux);
+            Emit(kIfBitSet, v);
+            Emit(kStrLit, t, "", "", IrValue::FromStr("TRUE"), dstAux);
+            Emit(kEndIf);
+            result = t;
+            return true;
+        }
+        const std::string t = NewTemp();
+        if (IsReal()) {
+            Emit(kStrFromReal, t, RealOp(), "", IrValue(), dstAux);
+            result = t;
+            return true;
+        }
+        Emit(kStrFromInt, t, IntOp(), "", IrValue(), dstAux);
+        result = t;
+        return true;
+    }
+    if (srcStr) {
+        if (StIsTimeFamily(db)) {
+            // 文本 → TIME/DATE/TOD/DT：可写 "T#1s" 也可写 "1s"（前缀与函数名不符时
+            // 按文本里的前缀走，那更贴近用户意图）。文本非法按运行期故障报一次并取 0
+            const std::string t = NewTemp();
+            Emit(kStrToTime, t, StrOp(), "", IrValue(), TimeKindAux(db));
+            result = t;
+            return true;
+        }
+        if (di->isReal) {
+            const std::string t = NewTemp();
+            Emit(kStrToReal, t, StrOp());
+            result = t;
+            return true;
+        }
+        if (db == StBasicType::Bool)
+            return Bail(fn + "：字符串没有约定的布尔文本形式（请用数值比较）");
+        const std::string v = NewTemp();
+        Emit(kStrToInt, v, StrOp());
+        result = NormalizeIntTo(ops, v, *di);
+        return true;
+    }
+
+    // ---- 目标为实型 ----
+    if (di->isReal) {
+        long long ci = 0;
+        double cr = 0;
+        std::string t = NewTemp();
+        if (ops.constReal(0, &cr)) {
+            Emit(kFVarToLit, t, "", "", IrValue::FromReal(cr));
+            result = t;
+            return true;
+        }
+        if (ops.constInt(0, &ci)) {
+            Emit(kFVarToLit, t, "", "", IrValue::FromReal(static_cast<double>(ci)));
+            result = t;
+            return true;
+        }
+        // LREAL↔REAL 共用 double 存储：这里只做拷贝，不做 32 位舍入（已知偏差）
+        Emit(kFVarToVar, t, RealOp());
+        result = t;
+        return true;
+    }
+
+    // ---- 目标为 BOOL：非零即真 ----
+    if (db == StBasicType::Bool) {
+        if (IsReal())
+            return Bail(fn + "：实型不能直接转 BOOL（先用 TRUNC/ROUND 取整）");
+        std::string v = IntOp();
+        std::string n1 = NewTemp();
+        Emit(kNot, n1, v);   // !x → 0/1
+        std::string t = NewTemp();
+        Emit(kNot, t, n1);   // !!x → 规范化为 0/1
+        result = t;
+        return true;
+    }
+
+    // ---- 目标为整型 / 位串 ----
+    // BCD 族：到这里两侧都已是基本类型，把最后的窄化换成专用 Op（其余检查与普通
+    // 转换同走一条通道，所以实参类型一致性、常量范围这些不会漏）
+    if (bcd) {
+        // ANY_TO_BCD_x 的实参类型不限，字符串/实型/日期时间在这里拦住：
+        // 上面的通用分支会把它们按整数文本处理，得不到 BCD 位模式
+        if (srcStr || IsReal() || StIsTimeFamily(at.basic))
+            return Bail(fn + "：BCD 两侧都得是整数或位串类型");
+        const StBasicTypeInfo& bs = *StFindBasic(bf.encode ? db : sb);
+        long long ci = 0;
+        if (ops.constInt(0, &ci)) {
+            long long folded = 0;
+            if (bf.encode) {
+                if (ci < 0) return Bail(fn + "：负数没有 BCD 表示");
+                long long lim = 1;
+                for (int i = 0; i < bs.bits / 4; ++i) lim *= 10;
+                --lim;                       // 10^位数 - 1
+                if (checked && ci > lim)
+                    return Bail(fn + "：常量 " + std::to_string(ci) + " 超出 " + bs.name +
+                                    " 的 BCD 表示范围（最大 " + std::to_string(lim) + "）");
+                folded = BcdEncode(ci);      // ANY 形式越界按参考丢弃高位数字
+            } else {
+                if (!BcdDecode(ci, bs.bits, &folded))
+                    return Bail(fn + "：常量不是合法 BCD（存在大于 9 的半字节）");
+                if (checked) {
+                    const std::string msg = rangeMsg(folded);
+                    if (!msg.empty()) return Bail(msg);
+                }
+            }
+            const std::string t = NewTemp();
+            Emit(kVarToLit, t, "", "", FoldToInt(folded, *di));
+            result = t;
+            return true;
+        }
+        const std::string v = IntOp();
+        const std::string t = NewTemp();
+        // aux = 位串侧位宽：运行期只在 bits/4 个半字节内编解码，越界告警一次
+        Emit(bf.encode ? kBinToBcd : kBcdToBin, t, v, "", IrValue(), bs.bits);
+        result = NormalizeIntTo(ops, t, *di);
+        return true;
+    }
+    long long ci = 0;
+    double cr = 0;
+    if (ops.constInt(0, &ci)) {
+        if (checked) {
+            const std::string msg = rangeMsg(ci);
+            if (!msg.empty()) return Bail(msg);
+        }
+        std::string t = NewTemp();
+        Emit(kVarToLit, t, "", "", FoldToInt(ci, *di));
+        result = t;
+        return true;
+    }
+    if (ops.constReal(0, &cr)) {
+        const long long trunc = static_cast<long long>(cr);  // 向零取整
+        if (checked) {
+            const std::string msg = rangeMsg(trunc);
+            if (!msg.empty()) return Bail(msg);
+        }
+        std::string t = NewTemp();
+        Emit(kVarToLit, t, "", "", FoldToInt(trunc, *di));
+        result = t;
+        return true;
+    }
+    std::string v;
+    if (IsReal()) {
+        std::string rv = RealOp();
+        v = NewTemp();
+        Emit(kRtoi, v, rv);   // 实→整：向零截断
+    } else {
+        v = IntOp();
+    }
+    // 具名形式是**受检转换**：常量侧上面已编译期判死，非常量实参的越界只能运行期
+    // 判 —— 这里发一条 OP_TRAP_RANGE，取值与 ConstRangeText 同一套（按目标位宽与
+    // 符号性）。口径与子界变量一致：越界告警一次并停止本段，坏值不落进结果，
+    // 绝不在截断后继续算。ANY_TO_ 的截断是合法语义，不设陷阱。
+    // 64 位目标（LINT/ULINT/LWORD）判不了：int64 本身就装得下全部合法值，
+    // 按无符号上界会比会把 -1 这类合法位模式误判。
+    // 只在源类型的取值范围真正超出目标时才发陷阱，三条限定：
+    //  - 位串不参与：WORD_TO_BYTE(16#FF38) 得 16#38 是 IEC 定义的截断/扩展语义，不是错误；
+    //  - 实→整不在此处：实型可表示范围远大于任何整型，判了只会把每个
+    //    REAL_TO_INT 都变成运行期陷阱（它保持向零截断）；
+    //  - 64 位目标判不了：int64 本身装得下全部合法值，按无符号上界比较会
+    //    把 -1 这类合法位模式误判。
+    if (checked && !IsReal() && !IsBitStringId(db) && !IsBitStringId(sb) &&
+        di != nullptr && !di->isString && !di->isReal && !StIsTimeFamily(db) &&
+        db != StBasicType::Bool && sb != StBasicType::Unknown) {
+        const StBasicTypeInfo* si = StFindBasic(sb);
+        long long dlo = 0, dhi = 0, slo = 0, shi = 0;
+        auto range = [](const StBasicTypeInfo& t, long long* lo, long long* hi) {
+            if (t.bits >= 64 || t.isReal || t.isString) return false;
+            if (t.isUnsigned) { *lo = 0; *hi = (1LL << t.bits) - 1; }
+            else { *lo = -(1LL << (t.bits - 1)); *hi = (1LL << (t.bits - 1)) - 1; }
+            return true;
+        };
+        if (si != nullptr && range(*di, &dlo, &dhi) && range(*si, &slo, &shi) &&
+            (slo < dlo || shi > dhi))
+            Emit(kTrapRange, v, di->name, "", IrValue(dlo), dhi);
+    }
+    result = NormalizeIntTo(ops, v, *di);
+    return true;
+}
+
+// 把"求值一个 ST 表达式实参"适配成共享 lowering 需要的查询与动作。这里没有新
+// 判据：argForm 用的就是 TypeOfExpr/ExprIsReal，argSlot 用的就是
+// EmitExpr/EmitRealOperand/EmitStringExpr（搬走的那些分支里的 Operand(e,i,str,real)
+// 也只是这三个的分派），fail/failArg 的行列就是原来的 e.pos / e.args[i]->pos。
+// 实参表按值收进各 lambda：`**` 的两个操作数不是某个调用的 e.args（它们是二元
+// 表达式的 a/b），按引用捕获会把生命周期绑死在调用点上。
+StBuiltinOps StCodegen::MakeBuiltinOps(const StPos& failPos,
+                                       std::vector<const StExpr*> args) {
+    StBuiltinOps o;
+    o.argForm = [this, args](std::size_t i) -> StBuiltinOps::Form {
+        const TypeInfo t = TypeOfExpr(*args[i]);
+        if (t.IsString()) return StBuiltinOps::Str;
+        if (ExprIsReal(*args[i])) return StBuiltinOps::Real;
+        return StBuiltinOps::Int;
+    };
+    o.argWide = [this, args](std::size_t i) { return TypeOfExpr(*args[i]).IsWide(); };
+    o.requireBool = [this, args](std::size_t i, const char* what) {
+        CheckBoolCondition(*args[i], what);
+    };
+    o.constInt = [this, args](std::size_t i, long long* v) {
+        return ConstLiteral(*args[i], v);
+    };
+    o.constReal = [this, args](std::size_t i, double* v) {
+        return ConstRealLiteral(*args[i], v);
+    };
+    // 类型身份：name 就是 TypeOfExpr 给的那个名字，basic 就是 TypeInfo::Basic()。
+    // 这里必须由 ST 自己算好交出去 —— 共享单元拿到的只是名字，自己 classify 会把
+    // 指针/FB 实例那两类误判成"被指类型/实例类型"（Basic() 对它们是 Unknown）。
+    o.argType = [this, args](std::size_t i) -> StArgType {
+        const TypeInfo t = TypeOfExpr(*args[i]);
+        StArgType a;
+        a.name = t.name;
+        a.basic = t.Basic();
+        return a;
+    };
+    o.enumShape = [this](const std::string& n, StEnumShape* out) -> bool {
+        const EnumInfo e = EnumLookup(n);
+        if (e.values == nullptr) return false;
+        out->values = *e.values;
+        out->canonName = e.canonName;
+        return true;
+    };
+    o.argSlot = [this, args](std::size_t i, StBuiltinOps::Form f) -> std::string {
+        switch (f) {
+        case StBuiltinOps::Str: return EmitStringExpr(*args[i]);
+        case StBuiltinOps::Real: return EmitRealOperand(*args[i]);
+        default: return EmitExpr(*args[i]);
+        }
+    };
+    o.newTemp = [this] { return NewTemp(); };
+    o.emit = [this](int op, const std::string& n1, const std::string& n2,
+                    const std::string& n3, const IrValue& lit, long long aux) {
+        return static_cast<long long>(Emit(op, n1, n2, n3, lit, aux));
+    };
+    o.here = [this] { return Here(); };
+    o.fixup = [this](long long at, long long to) { Fixup(static_cast<size_t>(at), to); };
+    o.fail = [this, failPos](const std::string& msg) { Fail(failPos, msg); };
+    o.failArg = [this, args](std::size_t i, const std::string& msg) {
+        Fail(args[i]->pos, msg);
+    };
+    return o;
+}
+
+StBuiltinOps StCodegen::MakeBuiltinOps(const StExpr& e) {
+    std::vector<const StExpr*> a;
+    a.reserve(e.args.size());
+    for (const auto& p : e.args) a.push_back(p.get());
+    return MakeBuiltinOps(e.pos, std::move(a));
+}
+
+// 剩下的内建分支（搬走的那批见上面的 EmitSharedBuiltin）：逻辑时钟 __TIME_MS、
+// 类型转换族（<Src>_TO_<Dst> / ANY_TO_<Dst>，见 EmitConversion）、取地址与地址分量
+// 族（ADR/REF/LOC/DREF、BITADR/BYTEADR/…，要的是变量的访问路径不是值），
+// 以及返回字符串的函数族（在 EmitStringExpr 里分流）。
+// 实参含 REAL 时算术内建走浮点变体；POU 调用不支持（经梯形图 ST_CALL）。
 std::string StCodegen::EmitCall(const StExpr& e) {
     auto is = [&](const char* k) { return IEquals(e.callee, k); };
 
@@ -2720,6 +3814,225 @@ std::string StCodegen::EmitCall(const StExpr& e) {
         if (!e.args.empty()) Fail(e.pos, "__TIME_MS 不接受实参");
         const std::string t = NewTemp();
         Emit(kTimeNow, t, "", "");
+        return t;
+    }
+
+    // ---- 扩展库内建（库 FB 体的宿主能力；双下划线 = 非标准）----
+    // __SYS_EPOCH_MS / __SYS_SET_CLOCK：墙上时钟（与 __TIME_MS 的逻辑时钟不同源），
+    // GetSystemDate/SetSystemDate 一系经它们落地。STRINGSUM/GETBYTELEN/
+    // SUBDELIMITER(_LR) 是字符串扩展的数值结果侧。
+    if (is("__SYS_EPOCH_MS")) {
+        if (!e.args.empty()) Fail(e.pos, "__SYS_EPOCH_MS 不接受实参");
+        const std::string t = NewTemp();
+        Emit(kSysEpochMs, t, "", "");
+        return t;
+    }
+    if (is("__SYS_SET_CLOCK")) {
+        if (e.args.size() != 1) Fail(e.pos, "__SYS_SET_CLOCK 需要 1 个实参（epoch 毫秒）");
+        const std::string t = NewTemp();
+        Emit(kSysSetClock, t, EmitExpr(*e.args[0]), "");
+        return t;
+    }
+    if (is("STRINGSUM")) {
+        if (e.args.size() != 1) Fail(e.pos, "StringSum 需要 1 个实参（IN : STRING）");
+        const std::string t = NewTemp();
+        Emit(kStrByteSum, t, EmitStringExpr(*e.args[0]), "");
+        return t;
+    }
+    if (is("GETBYTELEN")) {
+        if (e.args.size() != 1) Fail(e.pos, "GetByteLen 需要 1 个实参（IN : STRING）");
+        const std::string t = NewTemp();
+        Emit(kStrByteLen, t, EmitStringExpr(*e.args[0]), "");
+        return t;
+    }
+    if (is("SUBDELIMITER") || is("SUBDELIMITER_LR")) {
+        if (e.args.size() != 1) Fail(e.pos, std::string(e.callee) + " 需要 1 个实参（IN : STRING）");
+        const std::string t = NewTemp();
+        Emit(kStrSubDelim, t, EmitStringExpr(*e.args[0]), "");
+        return t;
+    }
+
+    // ---- 扩展库文件操作族（库 FB 体的宿主能力；名字/句柄都是运行期槽值）----
+    // 约定见 common/IrModel.hpp 的 OP_FILE_* 注释：name2/name3 装实参槽名，
+    // __FILE_WRITE_VAL 的类型标签由实参形态定（整 0/实 1/串 2），读侧拆三个变体。
+    auto strArg = [&](std::size_t i) { return EmitStringExpr(*e.args[i]); };
+    if (is("__FILE_OPEN")) {
+        if (e.args.size() != 2) Fail(e.pos, "__FILE_OPEN 需要 2 个实参（文件名, 模式）");
+        const std::string t = NewTemp();
+        Emit(kFileOpen, t, strArg(0), strArg(1));
+        return t;
+    }
+    if (is("__FILE_CLOSE")) {
+        if (e.args.size() != 1) Fail(e.pos, "__FILE_CLOSE 需要 1 个实参（句柄）");
+        const std::string t = NewTemp();
+        Emit(kFileClose, t, EmitExpr(*e.args[0]), "");
+        return t;
+    }
+    if (is("__FILE_GETS")) {
+        if (e.args.size() != 1) Fail(e.pos, "__FILE_GETS 需要 1 个实参（句柄）");
+        const std::string t = NewTemp();
+        Emit(kFileGets, t, EmitExpr(*e.args[0]), "", IrValue(), ir::PackStrAux(0, false));
+        return t;
+    }
+    if (is("__FILE_EOF")) {
+        if (e.args.size() != 1) Fail(e.pos, "__FILE_EOF 需要 1 个实参（句柄）");
+        const std::string t = NewTemp();
+        Emit(kFileEof, t, EmitExpr(*e.args[0]), "");
+        return t;
+    }
+    if (is("__FILE_PUTS")) {
+        if (e.args.size() != 2) Fail(e.pos, "__FILE_PUTS 需要 2 个实参（句柄, 字符串）");
+        const std::string t = NewTemp();
+        Emit(kFilePuts, t, EmitExpr(*e.args[0]), strArg(1));
+        return t;
+    }
+    if (is("__FILE_SEEK")) {
+        if (e.args.size() != 2) Fail(e.pos, "__FILE_SEEK 需要 2 个实参（句柄, 位置）");
+        const std::string t = NewTemp();
+        Emit(kFileSeek, t, EmitExpr(*e.args[0]), EmitExpr(*e.args[1]));
+        return t;
+    }
+    if (is("__FILE_TELL")) {
+        if (e.args.size() != 1) Fail(e.pos, "__FILE_TELL 需要 1 个实参（句柄）");
+        const std::string t = NewTemp();
+        Emit(kFileTell, t, EmitExpr(*e.args[0]), "");
+        return t;
+    }
+    if (is("__FILE_COPY")) {
+        if (e.args.size() != 2) Fail(e.pos, "__FILE_COPY 需要 2 个实参（源, 目标）");
+        const std::string t = NewTemp();
+        Emit(kFileCopy, t, strArg(0), strArg(1));
+        return t;
+    }
+    if (is("__FILE_REMOVE")) {
+        if (e.args.size() != 1) Fail(e.pos, "__FILE_REMOVE 需要 1 个实参（文件名）");
+        const std::string t = NewTemp();
+        Emit(kFileRemove, t, strArg(0), "");
+        return t;
+    }
+    if (is("__FILE_RENAME")) {
+        if (e.args.size() != 2) Fail(e.pos, "__FILE_RENAME 需要 2 个实参（旧名, 新名）");
+        const std::string t = NewTemp();
+        Emit(kFileRename, t, strArg(0), strArg(1));
+        return t;
+    }
+    if (is("__DIR_CREATE")) {
+        if (e.args.size() != 1) Fail(e.pos, "__DIR_CREATE 需要 1 个实参（目录名）");
+        const std::string t = NewTemp();
+        Emit(kDirCreate, t, strArg(0), "");
+        return t;
+    }
+    if (is("__DIR_REMOVE")) {
+        if (e.args.size() != 1) Fail(e.pos, "__DIR_REMOVE 需要 1 个实参（目录名）");
+        const std::string t = NewTemp();
+        Emit(kDirRemove, t, strArg(0), "");
+        return t;
+    }
+    if (is("__FILE_FIND")) {
+        if (e.args.size() != 1) Fail(e.pos, "__FILE_FIND 需要 1 个实参（模式）");
+        const std::string t = NewTemp();
+        Emit(kFileFind, t, strArg(0), "", IrValue(), ir::PackStrAux(0, false));
+        return t;
+    }
+    if (is("__FILE_WRITE_VAL")) {
+        if (e.args.size() != 2) Fail(e.pos, "__FILE_WRITE_VAL 需要 2 个实参（句柄, 值）");
+        const TypeInfo vt = TypeOfExpr(*e.args[1]);
+        const long long kind = vt.IsString() ? 2 : ExprIsReal(*e.args[1]) ? 1 : 0;
+        const std::string t = NewTemp();
+        Emit(kFileWriteVal, t, EmitExpr(*e.args[0]),
+             kind == 2 ? strArg(1) : kind == 1 ? EmitRealOperand(*e.args[1])
+                                              : EmitExpr(*e.args[1]),
+             IrValue(), ladderapp::ir::PackFileValAux(kind, 0));
+        return t;
+    }
+    if (is("__FILE_READ_VAL_I") || is("__FILE_READ_VAL_R") || is("__FILE_READ_VAL_S")) {
+        if (e.args.size() != 1) Fail(e.pos, std::string(e.callee) + " 需要 1 个实参（句柄）");
+        const long long kind =
+            is("__FILE_READ_VAL_R") ? 1 : is("__FILE_READ_VAL_S") ? 2 : 0;
+        const std::string t = NewTemp();
+        Emit(kFileReadVal, t, EmitExpr(*e.args[0]), "", IrValue(),
+             ladderapp::ir::PackFileValAux(kind, 0));
+        return t;
+    }
+
+    // ---- MC 运动内建（FR-6；只供内置 MC_* FB 体调用，双下划线不进用户目录）----
+    // 整型实参走整数槽、运动几何量走 EmitRealOperand（整型自动加宽，LREAL 不压整）。
+    // axisId/selector 必须是整型（典型即 Axis.Id）；cmd 必须是编译期常量（子码进
+    // OP_MC_CMD literal）。selector 允许运行期表达式（票据 selector 16384+ticket*8+
+    // field），此时走 name3 变量槽。
+    auto mcRequireInt = [&](std::size_t i, const char* label) {
+        const StExpr& a = *e.args[i];
+        const TypeInfo t = TypeOfExpr(a);
+        if (t.k == TypeInfo::K::Struct || t.k == TypeInfo::K::Array ||
+            t.k == TypeInfo::K::FbInstance || t.IsString() || ExprIsReal(a))
+            Fail(a.pos, std::string("__MC_* 的") + label +
+                            "必须是整型（DINT/INT/BOOL），当前为 '" + t.name + "'");
+    };
+    auto mcRequireReal = [&](std::size_t i, const char* label) {
+        const StExpr& a = *e.args[i];
+        const TypeInfo t = TypeOfExpr(a);
+        if (t.k == TypeInfo::K::Struct || t.k == TypeInfo::K::Array ||
+            t.k == TypeInfo::K::FbInstance || t.IsString())
+            Fail(a.pos, std::string("__MC_* 的") + label +
+                            "必须是 LREAL 数值，当前为 '" + t.name + "'");
+    };
+    if (is("__MC_POWER")) {
+        if (e.args.size() != 4)
+            Fail(e.pos, "__MC_POWER 需要 4 个实参（axisId, enable, enPos, enNeg）");
+        mcRequireInt(0, "轴号 axisId ");
+        mcRequireInt(1, "使能电平 enable ");
+        mcRequireInt(2, "正向许可 enPos ");
+        mcRequireInt(3, "反向许可 enNeg ");
+        const std::string t = NewTemp();
+        Emit(kMcStageI, EmitExpr(*e.args[0]), "", "", IrValue(ir::kMcArgAxis));
+        Emit(kMcStageI, EmitExpr(*e.args[1]), "", "", IrValue(ir::kMcArgI1));
+        Emit(kMcStageI, EmitExpr(*e.args[2]), "", "", IrValue(ir::kMcArgI2));
+        Emit(kMcStageI, EmitExpr(*e.args[3]), "", "", IrValue(ir::kMcArgI3));
+        Emit(kMcCmd, "", t, "", IrValue(static_cast<long long>(ir::McCmdKind::Power)));
+        return t;
+    }
+    if (is("__MC_MOVE")) {
+        if (e.args.size() != 9)
+            Fail(e.pos, "__MC_MOVE 需要 9 个实参（axisId, cmd, pos, vel, acc, dec, "
+                        "jerk, dir, bufMode）");
+        mcRequireInt(0, "轴号 axisId ");
+        long long cmd = 0;
+        if (!TryConstInt(*e.args[1], &cmd))
+            Fail(e.args[1]->pos,
+                 "__MC_MOVE 的 cmd 必须是编译期整型常量（McCmdKind 子码，如 2=Abs）");
+        if (cmd < 1 || cmd > static_cast<long long>(ir::McCmdKind::ReleaseStop))
+            Fail(e.args[1]->pos, "__MC_MOVE 的 cmd 子码超出单轴命令范围（1..15）");
+        for (std::size_t i = 2; i <= 6; ++i)
+            mcRequireReal(i, "运动参数（pos/vel/acc/dec/jerk） ");
+        mcRequireInt(7, "方向/掩码 dir ");
+        mcRequireInt(8, "缓冲模式 bufMode ");
+        const std::string t = NewTemp();
+        Emit(kMcStageI, EmitExpr(*e.args[0]), "", "", IrValue(ir::kMcArgAxis));
+        Emit(kMcStageR, EmitRealOperand(*e.args[2]), "", "", IrValue(ir::kMcRArgPos));
+        Emit(kMcStageR, EmitRealOperand(*e.args[3]), "", "", IrValue(ir::kMcRArgVel));
+        Emit(kMcStageR, EmitRealOperand(*e.args[4]), "", "", IrValue(ir::kMcRArgAcc));
+        Emit(kMcStageR, EmitRealOperand(*e.args[5]), "", "", IrValue(ir::kMcRArgDec));
+        Emit(kMcStageR, EmitRealOperand(*e.args[6]), "", "", IrValue(ir::kMcRArgJerk));
+        Emit(kMcStageI, EmitExpr(*e.args[7]), "", "", IrValue(ir::kMcArgI1));
+        Emit(kMcStageI, EmitExpr(*e.args[8]), "", "", IrValue(ir::kMcArgI2));
+        Emit(kMcCmd, "", t, "", IrValue(cmd));
+        return t;
+    }
+    if (is("__MC_GET_I") || is("__MC_GET_R")) {
+        if (e.args.size() != 2)
+            Fail(e.pos, std::string(e.callee) + " 需要 2 个实参（axisId, selector）");
+        mcRequireInt(0, "轴号 axisId ");
+        mcRequireInt(1, "反馈选择子 selector ");
+        const std::string t = NewTemp();
+        long long sel = 0;
+        if (TryConstInt(*e.args[1], &sel)) {
+            Emit(is("__MC_GET_I") ? kMcGetI : kMcGetR, t,
+                 EmitExpr(*e.args[0]), "", IrValue(sel));
+        } else {
+            // 运行期 selector（票据编码）：name3 携带变量槽，literal 置 0。
+            Emit(is("__MC_GET_I") ? kMcGetI : kMcGetR, t,
+                 EmitExpr(*e.args[0]), EmitExpr(*e.args[1]), IrValue(0));
+        }
         return t;
     }
 
@@ -2737,23 +4050,25 @@ std::string StCodegen::EmitCall(const StExpr& e) {
         Fail(e.pos, "内部错误：内建函数 '" + e.callee +
                         "' 的形参名未登记（请补 StParser.cpp 的 StBuiltinCallFormals）");
 
+    // ---- 已声明 POU 优先（POU 互调，见 EmitPouCall）----
+    // 必须先于转换族的名字形状判定：库里 GRAY_TO_BYTE / BYTE_TO_GRAY 这类 helper
+    // 按 <源>_TO_<目标> 形状拼名，转换判定放在 POU 分派之前会把它们劫持成
+    // "源类型 GRAY 不是基本类型"的非法转换。TypeOfExpr 的 Call 分支同序。
+    if (const StPouSignature* sig = FindCallee(e.callee)) return EmitPouCall(e, *sig);
+
     // ---- 类型转换函数族 ----
     {
         ConvSpec conv;
         if (ParseConvName(e.callee, &conv)) return EmitConversion(e, conv);
     }
 
-    // ---- TRUNC / ROUND / CEIL / FLOOR：实型 → 整型（IEC 标准函数）----
-    if (is("TRUNC") || is("ROUND") || is("CEIL") || is("FLOOR")) {
-        if (e.args.size() != 1)
-            Fail(e.pos, e.callee + " 需要 1 个实参");
-        if (!ExprIsReal(*e.args[0]))
-            Fail(e.pos, e.callee + " 的实参必须是 REAL/LREAL");
-        std::string v = EmitRealOperand(*e.args[0]);
-        std::string t = NewTemp();
-        Emit(is("TRUNC") ? kRtoi : is("ROUND") ? kRoundF : is("CEIL") ? kCeil : kFloor,
-             t, v);
-        return t;
+    // ---- 与 IL 共享的标准函数 lowering（名单见 StBuiltins.hpp）----
+    // 放在转换族之后、地址族之前：共享名单与这两族的名字不重叠，插在这里不改变
+    // 任何一条既有错误文案的优先级（错误消息也是语言面的一部分）。
+    {
+        StBuiltinOps ops = MakeBuiltinOps(e);
+        std::string shared;
+        if (EmitSharedBuiltin(e.callee, e.args.size(), ops, shared)) return shared;
     }
 
     // ---- ADR / REF / LOC：取地址 ----
@@ -2776,6 +4091,26 @@ std::string StCodegen::EmitCall(const StExpr& e) {
             Fail(e.pos, e.callee + " 不支持含变量下标的访问链");
         std::string t = NewTemp();
         Emit(kPtrOf, t, ap.flat);
+        return t;
+    }
+
+    // ---- DREF(p)：matiec `-r` 的函数式解引用（iec_bison.yy:7526）＝ p^ ----
+    // 与 ADR/REF 方向相反：实参必须是指针/引用变量，取它指向的整槽（kind 保持，
+    // 所以 REAL/STRING 指向的槽不会被整数视图截断）。写侧仍用 p^：DREF 作赋值
+    // 目标需要把 Call 当左值，语法层没有这个形态（参考也没有把 DREF 放上左值侧）。
+    if (is("DREF")) {
+        if (e.args.size() != 1)
+            Fail(e.pos, "DREF 需要 1 个实参（指针/引用变量）");
+        if (e.args[0]->kind != StExprKind::Var)
+            Fail(e.pos, "DREF 的参数必须是指针或引用变量（写 p^ 也可以，两者同义）");
+        const AccessPath ap = ResolveAccess(*e.args[0]);
+        if (ap.hasVarIdx)
+            Fail(e.pos, "DREF 不支持含变量下标的访问链");
+        if (!ap.type.IsPointer())
+            Fail(e.pos, "DREF 的参数 '" + e.args[0]->name + "' 不是指针/引用类型（'" +
+                            ap.type.name + "'）—— 解引用需要 REF_TO / POINTER TO 变量");
+        std::string t = NewTemp();
+        Emit(kDerefLoad, t, ap.flat);
         return t;
     }
 
@@ -2834,239 +4169,116 @@ std::string StCodegen::EmitCall(const StExpr& e) {
                     "本工程内的普通变量没有字节地址（ADR/LOC 给的是变量槽号）");
     }
 
-    // ---- 字符串函数中返回整数的两个：LEN / FIND ----
-    // （CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE 返回字符串，由
-    //  EmitStringExpr 分流；出现在数值语境时 EmitExpr 的守卫先报出来）
-    if (is("LEN") || is("FIND")) {
-        const char* want = is("LEN") ? "LEN 需要 1 个实参（IN）"
-                                     : "FIND 需要 2 个实参（IN, SUB）";
-        if (e.args.size() != (is("LEN") ? 1u : 2u)) Fail(e.pos, want);
-        // FIND 的两个实参形态必须一致（否则"位置"这个数没有单位可言）
-        if (is("FIND") && TypeOfExpr(*e.args[0]).IsString() &&
-            TypeOfExpr(*e.args[1]).IsString() &&
-            TypeOfExpr(*e.args[0]).IsWide() != TypeOfExpr(*e.args[1]).IsWide())
-            Fail(e.pos, "FIND 的 IN 与 SUB 形态不符：一个是 STRING/CHAR、另一个是 "
-                        "WSTRING/WCHAR（返回的位置没有单位）");
-        // 宽串按码点数/定位，窄串按字节（IEC 的 WSTRING LEN 是字符数）
-        const long long aux = TypeInfo::StrAuxOf(TypeOfExpr(*e.args[0]).IsWide());
-        const std::string s = EmitStringExpr(*e.args[0]);
-        const std::string t = NewTemp();
-        if (is("LEN")) {
-            Emit(kStrLen, t, s, "", IrValue(), aux);
-            return t;
-        }
-        Emit(kStrFind, t, s, EmitStringExpr(*e.args[1]), IrValue(), aux);
-        return t;
-    }
-
-    // ---- 位移函数：IR 早有 Op(20-23)，此前只缺 ST 入口 ----
-    if (is("SHL") || is("SHR") || is("ROL") || is("ROR")) {
+    // ---- 数据处理指令族（信捷 XDPPro 对齐；Op 见 IrModel.hpp 191-201）----
+    // 常量/整型实参判据在 ConstIntArg / EmitIntArg（数组批量族共用，见下）。
+    if (is("SEXT") || is("ZEXT")) {  // 低 N 位符号扩展 / 清零（N 为常量）
         if (e.args.size() != 2)
             Fail(e.pos, e.callee + " 需要 2 个实参（IN, N）");
-        if (ExprIsReal(*e.args[0]) || ExprIsReal(*e.args[1]))
-            Fail(e.pos, e.callee + " 仅适用于位串/整型");
-        std::string t = NewTemp();
-        Emit(is("SHL") ? kShl : is("SHR") ? kShr : is("ROL") ? kRol : kRor,
-             t, EmitExpr(*e.args[0]), EmitExpr(*e.args[1]));
+        const long long bits =
+            ConstIntArg(*e.args[1], e.callee + " 的位宽 N 必须是常量表达式");
+        const std::string t = NewTemp();
+        Emit(is("SEXT") ? kSext : kZext, t, EmitIntArg(*e.args[0], e.callee), "",
+             IrValue(bits));
         return t;
     }
-
-    // ---- 选择函数 SEL / GATE / MUX（IEC 61131-3 标准函数）----
-    // 三者都是 generic 函数，ANY_STRING 同样在覆盖范围内（字符串槽必须走
-    // OP_STR_ASSIGN，落到整数拷贝上会把槽写成 0）。
-    if (is("SEL")) {
-        if (e.args.size() != 3)
-            Fail(e.pos, "SEL 需要 3 个实参（G, IN0, IN1）");
-        CheckBoolCondition(*e.args[0], "SEL 的选择输入 G");
-        const bool str = ArgIsString(e, 1) || ArgIsString(e, 2);
-        if (str && !(ArgIsString(e, 1) && ArgIsString(e, 2)))
-            Fail(e.pos, "SEL 的两个候选值必须同为字符串或同为数值");
-        const bool real = !str && (ExprIsReal(*e.args[1]) || ExprIsReal(*e.args[2]));
-        std::string g = EmitExpr(*e.args[0]);
-        std::string i0 = Operand(e, 1, str, real);
-        std::string i1 = Operand(e, 2, str, real);
-        std::string t = NewTemp();
-        Emit(str ? kStrAssign : real ? kFVarToVar : kVarToVar, t, i0);
-        Emit(kIfBitSet, g);                       // G 非零 → 取 IN1
-        Emit(str ? kStrAssign : real ? kFVarToVar : kVarToVar, t, i1);
-        Emit(kEndIf);
+    if (is("SUM")) {  // 信捷 SUM：置 1 位计数
+        if (e.args.size() != 1) Fail(e.pos, "SUM 需要 1 个实参（IN）");
+        const std::string t = NewTemp();
+        Emit(kPopcnt, t, EmitIntArg(*e.args[0], "SUM"));
         return t;
     }
-    if (is("GATE")) {
-        // GATE(G, IN) = G ? IN : 0。标准里 GATE 是带 ENO 的功能块，这里按
-        // 纯函数实现（无状态可省略）；DEPTH 需要跨调用状态，未实现。
-        if (e.args.size() != 2)
-            Fail(e.pos, "GATE 需要 2 个实参（G, IN）");
-        CheckBoolCondition(*e.args[0], "GATE 的选择输入 G");
-        const bool str = ArgIsString(e, 1);
-        const bool real = !str && ExprIsReal(*e.args[1]);
-        std::string g = EmitExpr(*e.args[0]);
-        std::string in = Operand(e, 1, str, real);
-        std::string t = NewTemp();
-        if (str)      Emit(kStrLit, t, "", "", IrValue::FromStr(std::string()));
-        else if (real) Emit(kFVarToLit, t, "", "", IrValue::FromReal(0.0));
-        else           Emit(kVarToLit, t, "", "", 0);
-        Emit(kIfBitSet, g);
-        Emit(str ? kStrAssign : real ? kFVarToVar : kVarToVar, t, in);
-        Emit(kEndIf);
+    if (is("BON")) {  // 信捷 BON：第 N 位（可为变量）测试 → 0/1
+        if (e.args.size() != 2) Fail(e.pos, "BON 需要 2 个实参（IN, N）");
+        const std::string t = NewTemp();
+        Emit(kBitTest, t, EmitIntArg(*e.args[0], "BON"), EmitIntArg(*e.args[1], "BON"));
         return t;
     }
-    if (is("MUX")) {
-        if (e.args.size() < 2)   // matiec: "K : INT; IN 0 .." → K + 至少一个候选
-            Fail(e.pos, "MUX 至少需要 2 个实参（K, IN0[, IN1, ...]）");
-        bool str = false, real = false;
-        for (size_t i = 1; i < e.args.size(); ++i) {
-            if (ArgIsString(e, i)) str = true;
-            else if (ExprIsReal(*e.args[i])) real = true;
-        }
-        if (str && real)
-            Fail(e.pos, "MUX 的候选值必须同为字符串或同为数值");
-        std::string k = EmitExpr(*e.args[0]);
-        std::string t = NewTemp();
-        Emit(str ? kStrAssign : real ? kFVarToVar : kVarToVar, t, Operand(e, 1, str, real));
-        for (size_t i = 2; i < e.args.size(); ++i) {
-            std::string lit = NewTemp();
-            Emit(kVarToLit, lit, "", "", static_cast<long long>(i - 1));
-            Emit(kIfEqVar, k, lit);               // K == i-1 → 取 INi
-            Emit(str ? kStrAssign : real ? kFVarToVar : kVarToVar, t,
-                 Operand(e, i, str, real));
-            Emit(kEndIf);
-        }
+    if (is("SWAP")) {  // 信捷 SWAP/DSWAP：字节序反转，宽度随声明类型（16/32 位）
+        if (e.args.size() != 1) Fail(e.pos, "SWAP 需要 1 个实参（IN）");
+        const TypeInfo at = TypeOfExpr(*e.args[0]);
+        const StBasicTypeInfo* bi = StFindBasic(StClassifyBasic(at.name));
+        const int width = bi && (bi->bits == 16 || bi->bits == 32) ? bi->bits / 8 : 0;
+        if (width == 0)
+            Fail(e.pos, "SWAP 的实参必须是 16/32 位整型（当前 '" + at.name + "'）");
+        const std::string t = NewTemp();
+        Emit(kSwapBytes, t, EmitExpr(*e.args[0]), "", IrValue(), width);
         return t;
     }
-
-    // ---- 实型算术函数 ----
-    {
-        int fop = 0;
-        if (is("SIN")) fop = kFsIn; else if (is("COS")) fop = kFsCos;
-        else if (is("TAN")) fop = kFtAn; else if (is("ASIN")) fop = kFaSin;
-        else if (is("ACOS")) fop = kFaCos; else if (is("ATAN")) fop = kFaTan;
-        else if (is("EXP")) fop = kFExp; else if (is("LN")) fop = kFLn;
-        else if (is("LOG")) fop = kFLog;
-        if (fop != 0) {
-            if (e.args.size() != 1)
-                Fail(e.pos, e.callee + " 需要 1 个实参");
-            std::string t = NewTemp();
-            Emit(fop, t, EmitRealOperand(*e.args[0]));   // 整型实参隐式加宽
-            return t;
-        }
-    }
-
-    // ---- EXPT / ** ----
-    if (is("EXPT")) {
-        if (e.args.size() != 2)
-            Fail(e.pos, "EXPT 需要 2 个实参（IN, EXP）");
-        return EmitPower(e.pos, *e.args[0], *e.args[1]);
-    }
-
-    if (is("ABS") || is("SQRT")) {
+    if (is("RAND")) {  // 信捷 RAND：[0, N) 伪随机（解释器内确定性序列）
         if (e.args.size() != 1)
-            Fail(e.pos, is("ABS") ? "ABS 需要 1 个实参" : "SQRT 需要 1 个实参");
-        const bool real = ExprIsReal(*e.args[0]);
-        std::string v = real ? EmitRealOperand(*e.args[0]) : EmitExpr(*e.args[0]);
-        std::string t = NewTemp();
-        if (is("SQRT")) {
-            Emit(real ? kFsqrt : kIsqrt, t, v);
-            return t;
-        }
-        if (real) {
-            Emit(kFabs, t, v);
-            return t;
-        }
-        // ABS：t := 0; IF v < 0 THEN t := 0 - v ELSE t := v END_IF
-        std::string z = NewTemp();
-        Emit(kVarToLit, t, "", "", 0);
-        Emit(kIfLesLit, v, "", "", 0);
-        Emit(kVarToLit, z, "", "", 0);
-        Emit(kSub, t, z, v);
-        Emit(kElse);
-        Emit(kVarToVar, t, v);
-        Emit(kEndIf);
+            Fail(e.pos, "RAND 需要 1 个实参（上限 N，结果 0..N-1）");
+        const long long m = ConstIntArg(*e.args[0], "RAND 的上限必须是常量表达式");
+        if (m <= 0)
+            Fail(e.args[0]->pos,
+                 "RAND 的上限必须 >= 1（收到 " + std::to_string(m) + "）");
+        const std::string t = NewTemp();
+        Emit(kRand, t, "", "", IrValue(m));
         return t;
     }
-    if (is("MIN") || is("MAX")) {
-        if (e.args.empty())
-            Fail(e.pos, std::string(is("MIN") ? "MIN" : "MAX") +
-                            " 至少需要 1 个实参（matiec 的 \"IN 1 ..\"）");
-        // matiec 的库里 MIN/MAX 另有 STRING 重载（lib/standard_functions.txt），
-        // 按字典序取最值；累加器同样是新建临时量（同下整数/实数路径）。
-        if (ArgIsString(e, 0)) {
-            for (const auto& a : e.args)
-                if (!TypeOfExpr(*a).IsString())
-                    Fail(a->pos, std::string(is("MIN") ? "MIN" : "MAX") +
-                                     " 的实参必须同为字符串或同为数值");
-            std::string t = NewTemp();
-            Emit(kStrAssign, t, EmitStringExpr(*e.args[0]));
-            for (size_t i = 1; i < e.args.size(); ++i) {
-                const std::string r = EmitStringExpr(*e.args[i]);
-                // 只有 IF_STR_LESS：MIN 判 r < t，MAX 判 t < r
-                std::string bit = NewTemp();
-                Emit(kClearBit, bit);
-                if (is("MIN")) Emit(kIfStrLt, r, t);
-                else           Emit(kIfStrLt, t, r);
-                Emit(kSetBit, bit);
-                Emit(kEndIf);
-                const size_t j = static_cast<size_t>(Emit(kJmpIfBitClear, bit));
-                Emit(kStrAssign, t, r);
-                Fixup(j, Here());
-            }
-            return t;
-        }
-        const bool real = [&] {
-            for (const auto& a : e.args)
-                if (ExprIsReal(*a)) return true;
-            return false;
-        }();
-        // 累加器必须是新建临时量：EmitExpr(Var) 返回的是变量本身的槽名，
-        // 直接拿它当结果写会把第一个实参改掉（MIN(a, b) 静默改写 a）。
-        std::string t = NewTemp();
-        Emit(real ? kFVarToVar : kVarToVar, t,
-             real ? EmitRealOperand(*e.args[0]) : EmitExpr(*e.args[0]));
-        for (size_t i = 1; i < e.args.size(); ++i) {
-            std::string r = real ? EmitRealOperand(*e.args[i]) : EmitExpr(*e.args[i]);
-            // bit := (r < t)（MIN）或 (r > t)（MAX）——经 IF 组产生 0/1
-            std::string bit = NewTemp();
-            Emit(kClearBit, bit);
-            const int cmp = real ? kFIfGrtVar : kIfGrtVar;
-            if (is("MIN")) Emit(cmp, t, r);   // t > r ⇔ r < t
-            else           Emit(cmp, r, t);
-            Emit(kSetBit, bit);
-            Emit(kEndIf);
-            // bit 置位 = 需要替换 → 未置位时跳过拷贝（JMP_IF_BIT_CLEAR）
-            const size_t j = static_cast<size_t>(Emit(kJmpIfBitClear, bit));
-            Emit(real ? kFVarToVar : kVarToVar, t, r);
-            Fixup(j, Here());
-        }
+    if (is("FROM_HEX")) {  // 十六进制文本 → 数（0x/16# 前缀可选，非法告警取 0）
+        if (e.args.size() != 1) Fail(e.pos, "FROM_HEX 需要 1 个实参（IN）");
+        if (!TypeOfExpr(*e.args[0]).IsString())
+            Fail(e.pos, "FROM_HEX 的实参必须是 STRING/WSTRING");
+        const std::string t = NewTemp();
+        Emit(kHexToNum, t, EmitStringExpr(*e.args[0]));
         return t;
     }
-    if (is("LIMIT")) {
-        if (e.args.size() != 3)
-            Fail(e.pos, "LIMIT 需要 3 个实参（MIN, IN, MAX）");
-        const bool real = ExprIsReal(*e.args[0]) || ExprIsReal(*e.args[1]) ||
-                          ExprIsReal(*e.args[2]);
-        std::string mn = real ? EmitRealOperand(*e.args[0]) : EmitExpr(*e.args[0]);
-        std::string in = real ? EmitRealOperand(*e.args[1]) : EmitExpr(*e.args[1]);
-        std::string mx = real ? EmitRealOperand(*e.args[2]) : EmitExpr(*e.args[2]);
-        std::string t = NewTemp();
-        Emit(real ? kFVarToVar : kVarToVar, t, in);
-        // IF in < mn THEN t := mn；IF in > mx THEN t := mx
-        for (int dir = 0; dir < 2; ++dir) {
-            // bit := (需替换)——未置位时跳过拷贝（JMP_IF_BIT_CLEAR）
-            std::string bit = NewTemp();
-            Emit(kClearBit, bit);
-            const int cmp = real ? kFIfGrtVar : kIfGrtVar;
-            if (dir == 0) Emit(cmp, mn, in);  // mn > in ⇔ in < mn
-            else          Emit(cmp, in, mx);
-            Emit(kSetBit, bit);
-            Emit(kEndIf);
-            const size_t j = static_cast<size_t>(Emit(kJmpIfBitClear, bit));
-            Emit(real ? kFVarToVar : kVarToVar, t, dir == 0 ? mn : mx);
-            Fixup(j, Here());
-        }
+    if (is("BITS_AS_REAL")) {  // 位型重组为 REAL（IEEE754 单精度位型解释）
+        if (e.args.size() != 1) Fail(e.pos, "BITS_AS_REAL 需要 1 个实参（IN）");
+        const std::string t = NewTemp();
+        Emit(kBitsToReal, t, EmitIntArg(*e.args[0], "BITS_AS_REAL"));
         return t;
     }
-    // ---- 不是内建函数：按 POU 签名表解析（POU 互调，见 EmitPouCall）----
-    if (const StPouSignature* sig = FindCallee(e.callee)) return EmitPouCall(e, *sig);
+    if (is("REAL_AS_BITS")) {  // REAL 的 IEEE754 单精度位型（整数承载）
+        if (e.args.size() != 1) Fail(e.pos, "REAL_AS_BITS 需要 1 个实参（IN）");
+        const std::string t = NewTemp();
+        Emit(kRealToBits, t, EmitRealOperand(*e.args[0]));
+        return t;
+    }
+    if (is("CHECK_REAL")) {  // 信捷 FloatCheck：1 = 有限值，0 = NaN/±Inf
+        if (e.args.size() != 1) Fail(e.pos, "CHECK_REAL 需要 1 个实参（IN）");
+        const std::string t = NewTemp();
+        Emit(kRealIsOk, t, EmitRealOperand(*e.args[0]));
+        return t;
+    }
+    // 信捷 RAD/DEG：角度 ↔ 弧度（实型；结果恒为 REAL，见 TypeOfExpr 的定死分支）。
+    // 常数乘法在调用点展开，不需要新 Op。
+    if (is("RAD") || is("DEG")) {
+        if (e.args.size() != 1) Fail(e.pos, e.callee + " 需要 1 个实参（IN）");
+        const std::string v = EmitRealOperand(*e.args[0]);
+        const std::string k = NewTemp();
+        Emit(kFVarToLit, k, "", "",
+             IrValue::FromReal(is("RAD") ? 0.017453292519943295
+                                         : 57.29577951308232));
+        const std::string t = NewTemp();
+        Emit(kFMul, t, v, k);
+        return t;
+    }
+    if (is("XCH")) {  // 信捷 XCH：交换两个变量（原地，整数视图）；结果 = 交换后的第一实参
+        BuiltinCallView v;
+        v.callee = e.callee;
+        v.pos = e.pos;
+        for (const auto& a : e.args) v.args.push_back(a.get());
+        std::string r;
+        if (!EmitArrayBuiltin(v, &r))
+            Fail(e.pos, "内部错误：XCH 没有产码分支");
+        return r;
+    }
+
+    // ---- 数组批量运算族（信捷"数组批量运算"组 + 传送族的块指令；Op 见 IrModel.hpp 202-220）----
+    // 目标/源实参是**数组变量本身**：基名直进 Op，不落 $st 临时槽（整体拷贝临时槽
+    // 只会拷到不存在的基名槽，运行期元素全部读 0 —— 数组实参经临时槽传参失效的
+    // 教训）。个数 N 是常量表达式。产码在 EmitArrayBuiltin，与调用语句共用。
+    {
+        BuiltinCallView v;
+        v.callee = e.callee;
+        v.pos = e.pos;
+        for (const auto& a : e.args) v.args.push_back(a.get());
+        std::string r;
+        if (EmitArrayBuiltin(v, &r)) return r;
+    }
+
+    // ---- 不是内建函数、也不在 POU 签名表里 ----
     if (catalog_ != nullptr && catalog_->empty())
         FailUnresolved(e.pos, "不支持的函数 '" + e.callee +
                                   "'（当前工程还没有其它已编译的 POU 可供调用）",
@@ -3076,8 +4288,225 @@ std::string StCodegen::EmitCall(const StExpr& e) {
                        "'（内建：ABS/MIN/MAX/LIMIT/SQRT/SEL/MUX/GATE/SHL/SHR/ROL/ROR/"
                        "EXPT/TRUNC/ROUND/CEIL/FLOOR/SIN/COS/TAN/ASIN/ACOS/ATAN/EXP/LN/LOG"
                        "/LEN/FIND/CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE"
-                       " 与 <类型>_TO_<类型>；被调 POU 须先编译成功且名字在工程内唯一）",
+                       "、取地址 ADR/REF/LOC/DREF、地址分量 BITADR/BYTEADR/WORDADR/"
+                       "DWORDADR/LWORDADR、逻辑时钟 __TIME_MS，与 <类型>_TO_<类型> 转换族；"
+                       "边沿检测是 VAR_INPUT 上的限定符（`clk : BOOL R_EDGE`），不是函数调用；"
+                       "被调 POU 须先编译成功且名字在工程内唯一）",
                    e.callee);
+}
+
+// 常量整型实参（数组批量族的个数 N、SEXT/ZEXT 的位宽）：非常量在实参处报错。
+// 字面量只有 Literal 形态是常量（一元负号是 Unary 节点，N 也不该是负的）。
+long long StCodegen::ConstIntArg(const StExpr& a, const std::string& what) {
+    if (a.kind != StExprKind::Literal || a.literal.IsReal() || a.literal.IsStr())
+        Fail(a.pos, what);
+    return a.literal.AsInt();
+}
+
+// 整型表达式实参：REAL/字符串在实参处点名报错，其余求值成槽名。
+std::string StCodegen::EmitIntArg(const StExpr& a, const std::string& fn) {
+    if (ExprIsReal(a) || TypeOfExpr(a).IsString())
+        Fail(a.pos, fn + " 的实参必须是整型");
+    return EmitExpr(a);
+}
+
+// 数组批量族 / 变异型内建的共享产码（信捷"数组批量运算"组 + 传送族的块指令 +
+// XCH；Op 见 IrModel.hpp 202-220，XCH 为 218）。表达式调用（EmitCall）与调用语句
+//（EmitCallStmt）都走这里，保证两者产出的 IR 完全同形。名字不在名单里返回 false。
+// 同时校验元素个数与元素形态：实型数组只允许 FMOV 实型填充 / BMOV 同形态整槽拷贝。
+bool StCodegen::EmitArrayBuiltin(const BuiltinCallView& v, std::string* result) {
+    std::string up;
+    for (char c : v.callee)
+        up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (!IsAryCall(up) && up != "BMOV" && up != "FMOV" && up != "WTOB" &&
+        up != "BTOW" && up != "XCH")
+        return false;
+    const auto& e = v;   // 与历史段落的名字对齐：e.callee / e.pos / e.args[i]
+    struct AryBase {
+        std::string name;
+        long long lo = 0, hi = 0;
+        bool real = false;   // 元素是否 REAL/LREAL
+    };
+    auto aryArg = [&](const StExpr& a, const std::string& role) -> AryBase {
+        if (a.kind != StExprKind::Var)
+            Fail(a.pos, role + "必须是数组变量（不接受表达式）");
+        const TypeInfo t = TypeOfExpr(a);
+        if (t.k != TypeInfo::K::Array || t.dims.size() != 1)
+            Fail(a.pos, role + "必须是一维数组变量（当前 '" + t.name + "'）");
+        const AccessPath ap = ResolveAccess(a);
+        if (ap.hasVarIdx)
+            Fail(a.pos, role + "必须是整个数组变量（不带下标/成员访问）");
+        AryBase r;
+        r.name = ap.flat;
+        r.lo = t.dims[0].first;
+        r.hi = t.dims[0].second;
+        if (const StBasicTypeInfo* bi = StFindBasic(StClassifyBasic(t.name)))
+            r.real = bi->isReal;
+        return r;
+    };
+    auto need = [&](long long n, long long lo, long long hi, const StPos& pos,
+                    const std::string& what) {
+        if (n < 1) Fail(pos, what + "的个数 N 必须 >= 1");
+        if (n > hi - lo + 1)
+            Fail(pos, what + "的个数 N 超出数组容量（要求 " + std::to_string(n) +
+                          "，声明 [" + std::to_string(lo) + ".." +
+                          std::to_string(hi) + "]）");
+    };
+    auto retCount = [&](long long n) {   // 变异族返回处理个数（可作语句调用）
+        const std::string t = NewTemp();
+        Emit(kVarToLit, t, "", "", IrValue(n));
+        return t;
+    };
+    const int opn =
+        up == "ARY_ADD" ? kAryAdd : up == "ARY_SUB" ? kArySub
+        : up == "ARY_MUL" ? kAryMul : up == "ARY_DIV" ? kAryDiv
+        : up == "ARY_MOD" ? kAryMod : up == "ARY_AND" ? kAryAnd
+        : up == "ARY_OR" ? kAryOr : up == "ARY_XOR" ? kAryXor
+        : up == "ARY_MAX" ? kAryMax : up == "ARY_MIN" ? kAryMin
+        : up == "ARY_SUM" ? kArySum : up == "ARY_AVE" ? kAryAve
+        : up == "ARY_SORT" ? kArySort : up == "ARY_SEARCH" ? kArySearch
+        : up == "BMOV" ? kAryCopy : up == "FMOV" ? kAryFill
+        : up == "WTOB" ? kWtoB : kBtoW;
+    const size_t argc = e.args.size();
+    if (up == "XCH") {  // 信捷 XCH：交换两个变量（原地，整数视图）；结果 = 交换后的第一实参
+        if (argc != 2) Fail(e.pos, "XCH 需要 2 个实参（IN1, IN2）");
+        for (int i = 0; i < 2; ++i) {
+            if (e.args[i]->kind != StExprKind::Var)
+                Fail(e.args[i]->pos, "XCH 的实参必须是变量（原地交换，不接受表达式）");
+            const AccessPath ap = ResolveAccess(*e.args[i]);
+            if (ap.hasVarIdx)
+                Fail(e.args[i]->pos, "XCH 不支持含变量下标的访问链");
+        }
+        const std::string n1 = ResolveAccess(*e.args[0]).flat;
+        const std::string n2 = ResolveAccess(*e.args[1]).flat;
+        Emit(kXch, n1, n2);
+        const std::string t = NewTemp();
+        Emit(kVarToVar, t, n1);
+        *result = t;
+        return true;
+    }
+    // 逐元素二元：D[i] := S1[i] <op> S2[i]（两个源下界必须一致）
+    if (opn == kAryAdd || opn == kArySub || opn == kAryMul || opn == kAryDiv ||
+        opn == kAryMod || opn == kAryAnd || opn == kAryOr || opn == kAryXor) {
+        if (argc != 4)
+            Fail(e.pos, e.callee + " 需要 4 个实参（目标数组, 源数组1, 源数组2, 个数 N）");
+        const AryBase d = aryArg(*e.args[0], "目标");
+        const AryBase s1 = aryArg(*e.args[1], "源数组1");
+        const AryBase s2 = aryArg(*e.args[2], "源数组2");
+        const long long n =
+            ConstIntArg(*e.args[3], e.callee + " 的个数 N 必须是常量表达式");
+        need(n, d.lo, d.hi, e.args[3]->pos, "目标");
+        need(n, s1.lo, s1.hi, e.args[3]->pos, "源数组1");
+        need(n, s2.lo, s2.hi, e.args[3]->pos, "源数组2");
+        if (d.real || s1.real || s2.real)
+            Fail(e.pos, e.callee + " 只支持整型数组（实型请逐元素运算）");
+        if (s1.lo != s2.lo)
+            Fail(e.args[2]->pos, "两个源数组的下界必须一致（" +
+                                     std::to_string(s1.lo) + " vs " +
+                                     std::to_string(s2.lo) + "）");
+        Emit(opn, d.name, s1.name, s2.name, IrValue(n),
+             ir::PackElemBounds(d.lo, s1.lo));
+        *result = retCount(n);
+        return true;
+    }
+    // 归约：极值/求和/均值（结果落临时槽）
+    if (opn == kAryMax || opn == kAryMin || opn == kArySum || opn == kAryAve) {
+        if (argc != 2)
+            Fail(e.pos, e.callee + " 需要 2 个实参（源数组, 个数 N）");
+        const AryBase s = aryArg(*e.args[0], "源");
+        const long long n =
+            ConstIntArg(*e.args[1], e.callee + " 的个数 N 必须是常量表达式");
+        need(n, s.lo, s.hi, e.args[1]->pos, "源");
+        if (s.real)
+            Fail(e.pos, e.callee + " 的源必须是整型数组（实型请逐元素运算）");
+        const std::string t = NewTemp();
+        Emit(opn, t, s.name, "", IrValue(n), ir::PackElemBounds(0, s.lo));
+        *result = t;
+        return true;
+    }
+    if (opn == kArySort) {  // 原地升序
+        if (argc != 2)
+            Fail(e.pos, "ARY_SORT 需要 2 个实参（目标数组, 个数 N）");
+        const AryBase d = aryArg(*e.args[0], "目标");
+        const long long n =
+            ConstIntArg(*e.args[1], "ARY_SORT 的个数 N 必须是常量表达式");
+        need(n, d.lo, d.hi, e.args[1]->pos, "目标");
+        if (d.real)
+            Fail(e.pos, "ARY_SORT 只支持整型数组");
+        Emit(kArySort, d.name, "", "", IrValue(n), ir::PackElemBounds(d.lo, d.lo));
+        *result = retCount(n);
+        return true;
+    }
+    if (opn == kArySearch) {  // 首个等于查找值的声明下标，未命中 0
+        if (argc != 3)
+            Fail(e.pos, "ARY_SEARCH 需要 3 个实参（源数组, 查找值, 个数 N）");
+        const AryBase s = aryArg(*e.args[0], "源");
+        const StExpr& val = *e.args[1];
+        if (ExprIsReal(val) || TypeOfExpr(val).IsString())
+            Fail(val.pos, "ARY_SEARCH 的查找值必须是整型");
+        const long long n =
+            ConstIntArg(*e.args[2], "ARY_SEARCH 的个数 N 必须是常量表达式");
+        need(n, s.lo, s.hi, e.args[2]->pos, "源");
+        const std::string t = NewTemp();
+        Emit(kArySearch, t, s.name, EmitExpr(val), IrValue(n),
+             ir::PackElemBounds(0, s.lo));
+        *result = t;
+        return true;
+    }
+    if (opn == kAryFill) {  // FMOV：整槽填充，值形态与元素形态必须一致
+        if (argc != 3)
+            Fail(e.pos, "FMOV 需要 3 个实参（目标数组, 填充值, 个数 N）");
+        const AryBase d = aryArg(*e.args[0], "目标");
+        const StExpr& val = *e.args[1];
+        if (TypeOfExpr(val).IsString())
+            Fail(val.pos, "FMOV 的填充值不支持字符串");
+        const long long n =
+            ConstIntArg(*e.args[2], "FMOV 的个数 N 必须是常量表达式");
+        need(n, d.lo, d.hi, e.args[2]->pos, "目标");
+        if (ExprIsReal(val) != d.real)
+            Fail(val.pos, d.real ? "FMOV 的目标数组是实型，填充值也必须是 REAL/LREAL"
+                                 : "FMOV 的目标数组是整型，填充值不能是 REAL/LREAL");
+        Emit(kAryFill, d.name, ExprIsReal(val) ? EmitRealOperand(val)
+                                               : EmitExpr(val),
+             "", IrValue(n), ir::PackElemBounds(d.lo, 0));
+        *result = retCount(n);
+        return true;
+    }
+    if (opn == kAryCopy) {  // BMOV：整槽块拷贝（源/目标元素形态必须一致）
+        if (argc != 3)
+            Fail(e.pos, "BMOV 需要 3 个实参（目标数组, 源数组, 个数 N）");
+        const AryBase d = aryArg(*e.args[0], "目标");
+        const AryBase s = aryArg(*e.args[1], "源");
+        const long long n =
+            ConstIntArg(*e.args[2], "BMOV 的个数 N 必须是常量表达式");
+        need(n, d.lo, d.hi, e.args[2]->pos, "目标");
+        need(n, s.lo, s.hi, e.args[2]->pos, "源");
+        if (d.real != s.real)
+            Fail(e.pos, "BMOV 的源与目标元素形态必须一致（同为整型或同为实型）");
+        Emit(kAryCopy, d.name, s.name, "", IrValue(n),
+             ir::PackElemBounds(d.lo, s.lo));
+        *result = retCount(n);
+        return true;
+    }
+    // WTOB / BTOW：字 ↔ 字节（2N 个元素一侧做容量核对）
+    const char* sig = opn == kWtoB ? "WTOB 需要 3 个实参（目标字节数组, 源字数组, 字数 N）"
+                                    : "BTOW 需要 3 个实参（目标字数组, 源字节数组, 字数 N）";
+    if (argc != 3) Fail(e.pos, sig);
+    const AryBase d = aryArg(*e.args[0], "目标");
+    const AryBase s = aryArg(*e.args[1], "源");
+    const long long n = ConstIntArg(*e.args[2], e.callee + " 的个数 N 必须是常量表达式");
+    if (d.real || s.real)
+        Fail(e.pos, std::string(opn == kWtoB ? "WTOB" : "BTOW") + " 只支持整型数组");
+    if (opn == kWtoB) {
+        need(n, s.lo, s.hi, e.args[2]->pos, "源");
+        need(2 * n, d.lo, d.hi, e.args[2]->pos, "目标");
+    } else {
+        need(2 * n, s.lo, s.hi, e.args[2]->pos, "源");
+        need(n, d.lo, d.hi, e.args[2]->pos, "目标");
+    }
+    Emit(opn, d.name, s.name, "", IrValue(n), ir::PackElemBounds(d.lo, s.lo));
+    *result = retCount(n);
+    return true;
 }
 
 // IEC 61131-3 的隐式转换只加宽、不收窄（表 22：小 ANY_INT 可以顶到大 ANY_INT，
@@ -3172,9 +4601,14 @@ void StCodegen::EmitCopy(const std::string& dst, const StExpr& e,
             Fail(e.pos, "结构体 '" + e.name +
                             "' 不能整体参与表达式运算（请访问具体成员或整体赋值）");
         if (t.IsFbInstance()) Fail(e.pos, FbInstanceUseMsg(canon, t.name));
-        EmitSubrangeTrap(dstType, canon, who);
-        Emit(kVarToVar, dst, canon);
-        return;
+        // 引用不参与"整槽拷贝"：拷过去的是地址数字（未绑定就是 0），值是静默错的。
+        // 交回 EmitExpr 的引用快路发 OP_DEREF_LOAD —— 未绑定时那是运行期故障并停段，
+        // 而不是把一个 0 当成被指变量的值。
+        if (!t.IsReference()) {
+            EmitSubrangeTrap(dstType, canon, who);
+            Emit(kVarToVar, dst, canon);
+            return;
+        }
     }
     // 其余（裸枚举值、含后缀链的元素访问等）交 EmitExpr
     std::string v = EmitExpr(e);
@@ -3261,16 +4695,12 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
             // 还能走到这里的基本只剩"指针目标带容量"这一类
             Fail(d.pos, "'" + d.type + "' 不是字符串类型，不能带 [n] 容量");
         if (d.strLen != 0 && t.IsString()) t.strCap = d.strLen;
-        if (d.dir == StVarDecl::Dir::InOut && !d.dims.empty()) {
-            // VAR_IN_OUT 目前仅支持标量（调用期整变量拷入/拷出）
-            Fail(d.pos, "VAR_IN_OUT 仅支持标量类型（不支持数组）");
-        }
         if (d.isPointer || d.isReference) {
             // POINTER TO T / REFERENCE TO T：T 必须是本版本可解析的类型；两者本身
             // 都按整数槽承载（值为"槽编号 + 1"，0 = NULL/未绑定）。区别在使用侧：
             // 引用隐式解引用（见 EmitExpr/EmitAssign 的 IsReference 分支）。
-            if (!d.dims.empty())
-                Fail(d.pos, "不支持指向数组的指针（POINTER TO ARRAY...）");
+            // 指向数组的指针合法：dims 挂在指针类型上，解引用后还原成 K::Array
+            // （元素访问 pa^[i] 走 OP_ELEM_VBASE）；多级 REF_TO 由 ptrDepth 承载。
             if (d.isReference && (d.hasInit || !d.enumInit.empty()))
                 // IEC 61131-3：引用变量不得在声明处初始化，绑定只能由 REF= 完成。
                 // 若放行，:= 会把右值当"地址数字"写进引用槽，之后每次解引用都读错槽。
@@ -3281,6 +4711,8 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
             pt.isRef = d.isReference;
             pt.name = ResolveType(d.type, d.pos).name;
             pt.strCap = d.strLen;   // POINTER TO STRING[n]：解引用赋值按此容量截断
+            pt.ptrDepth = d.ptrDepth;
+            pt.dims = d.dims;       // POINTER TO ARRAY[..] OF T：指向数组的维度
             if (pt.name.empty())
                 Fail(d.pos, "POINTER TO 的目标类型未知 '" + d.type + "'");
             varTypes_[d.name] = std::move(pt);
@@ -3291,12 +4723,11 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
             arr.dims = d.dims;
             arr.strCap = d.strLen;   // 元素为 STRING[n] 时的容量
             varTypes_[d.name] = std::move(arr);
-        } else if (t.k == TypeInfo::K::Struct && d.dir != StVarDecl::Dir::Internal &&
-                   d.dir != StVarDecl::Dir::Stat) {
-            // 结构体不能作 FB 形参方向变量（接口为标量）；VAR_STAT 是实例内部状态，
-            // 与 VAR 同性质，允许结构体
-            Fail(d.pos, "VAR_INPUT/VAR_OUTPUT/VAR_IN_OUT 不支持结构体类型 '" +
-                            d.type + "'");
+        } else if (t.k == TypeInfo::K::Struct) {
+            // 结构体形参：VAR_INPUT 按值逐槽拷入（EmitAggCopy/聚合计划），
+            // VAR_IN_OUT / VAR_OUTPUT 经 StLink 按聚合计划逐槽重定址/拷回
+            // （IEC 61131-3 允许聚合输出）。
+            varTypes_[d.name] = std::move(t);
         } else {
             varTypes_[d.name] = std::move(t);
         }
@@ -3363,8 +4794,9 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
         // 所以 VAR_TEMP/VAR_GLOBAL/VAR_EXTERNAL 必须排除在外，否则：
         //   · 带 VAR_TEMP 的 FUNCTION 会要求调用方绑定那个临时量（元数对不上直接不可调用）；
         //   · StLink 会把实参 pre-拷贝进本该每次调用重来的临时槽，跨调用串值。
-        // matiec 同口径：FUNCTION 的形参来自 VAR_INPUT/VAR（fb 形参域），temp 归
-        // 调用帧，global/external 归资源作用域。
+        // 口径：FUNCTION 的形参只来自 VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT（标准
+        // function_var_declarations 的裸 VAR 在解析侧已归入 Temp）；temp 归调用帧，
+        // global/external 归资源作用域。
         if (d.dir != StVarDecl::Dir::Temp && d.dir != StVarDecl::Dir::Global &&
             d.dir != StVarDecl::Dir::External && d.dir != StVarDecl::Dir::Stat)
             result.varDecls.push_back(ParamInfoOf(d, varTypes_[d.name]));
@@ -3392,26 +4824,54 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
             Fail(d.pos, "VAR_IN_OUT 形参 '" + d.name +
                             "' 不允许初值（由调用方绑定实际变量）");
     }
+    // 聚合 VAR_INPUT（结构体/数组）的逐槽拷贝计划：StLink 不持类型表，叶子槽清单
+    // 只能由编译器枚举。顺序/命名与 EmitStructCopy、数组平面名 "a[i][j].f" 完全一致，
+    // StLink 只需按清单合成实参→形参的逐槽拷贝。
+    for (const auto& p : result.inputDecls) {
+        if (p.agg == 0) continue;
+        StAggInputPlan plan;
+        plan.formal = p.name;
+        EnumerateAggSlots(FormalType(p), plan.leaves);
+        result.inputAggPlans.push_back(std::move(plan));
+    }
+    // 聚合 VAR_OUTPUT 的逐槽拷回计划（IEC 61131-3 允许聚合输出）。聚合 VAR_IN_OUT
+    // 走 StLink 的"铺体改址到实参"（inOutAgg 名单），不需要拷贝计划。
+    for (const auto& p : result.outputDecls) {
+        if (p.agg == 0) continue;
+        StAggInputPlan plan;
+        plan.formal = p.name;
+        EnumerateAggSlots(FormalType(p), plan.leaves);
+        result.outputAggPlans.push_back(std::move(plan));
+    }
     for (const auto& n : retains_) result.retains.push_back(n);
     for (const auto& n : constants_) result.constants.push_back(n);
     for (const auto& kv : addrOf_) result.addrOf.push_back(kv);
     result.incompleteLocs = incompleteLocs_;
     if (kind_ == StPouKind::Function) {
-        // FUNCTION 语义：函数名即返回值变量（体内 `函数名 := 表达式` 赋返回值）
-        if (canonNames_.count(ToLowerCopy(prog.name)))
-            Fail(prog.namePos, "FUNCTION 返回值名 '" + prog.name + "' 与变量声明冲突");
-        canonNames_.emplace(ToLowerCopy(prog.name), prog.name);
-        varTypes_[prog.name] = TypeInfo{};
-        // 返回值的类型身份：基本类型全都给（不只是字符串）。否则函数体内
-        // `F := A / 2.0` 会被当成"REAL 赋给整型"而拒绝 —— REAL 返回值的
-        // FUNCTION 根本写不出来。命名类型返回值保持未标注（属于本 POU 的类型表）。
-        if (StIsBasicType(returnType_)) {
-            TypeInfo rt = ResolveType(returnType_, prog.namePos);
-            rt.strCap = prog.returnStrLen;
-            varTypes_[prog.name] = std::move(rt);
+        if (IEquals(returnType_, "VOID")) {
+            // VOID 函数（matiec -b 扩展）：函数名不是返回值变量——不登记它，
+            // 体内写 "f := x" 会按未声明变量报错；retVar 留空是"无返回值"标记，
+            // 调用点（EmitPouCall/StLink）据此拒绝表达式位调用。retType 照记，
+            // 宿主签名表里 "VOID" 不是基本类型，类型推断自然落回未标注。
+            result.retType = returnType_;
+        } else {
+            // FUNCTION 语义：函数名即返回值变量（体内 `函数名 := 表达式` 赋返回值）
+            if (canonNames_.count(ToLowerCopy(prog.name)))
+                Fail(prog.namePos, "FUNCTION 返回值名 '" + prog.name +
+                                       "' 与变量声明冲突");
+            canonNames_.emplace(ToLowerCopy(prog.name), prog.name);
+            varTypes_[prog.name] = TypeInfo{};
+            // 返回值的类型身份：基本类型全都给（不只是字符串）。否则函数体内
+            // `F := A / 2.0` 会被当成"REAL 赋给整型"而拒绝 —— REAL 返回值的
+            // FUNCTION 根本写不出来。命名类型返回值保持未标注（属于本 POU 的类型表）。
+            if (StIsBasicType(returnType_)) {
+                TypeInfo rt = ResolveType(returnType_, prog.namePos);
+                rt.strCap = prog.returnStrLen;
+                varTypes_[prog.name] = std::move(rt);
+            }
+            result.retVar = prog.name;
+            result.retType = returnType_;
         }
-        result.retVar = prog.name;
-        result.retType = returnType_;
     }
     EmitInits(prog.decls);
     EmitEdgeFilter();
@@ -3431,6 +4891,7 @@ void StCodegen::EmitStmt(const StStmt& s) {
     case StStmt::Kind::Assign: EmitAssign(s); break;
     case StStmt::Kind::RefAssign: EmitRefAssign(s); break;
     case StStmt::Kind::Call: EmitCallStmt(s); break;
+    case StStmt::Kind::TaskCtl: EmitTaskCtl(s); break;
     case StStmt::Kind::If: EmitIfBranches(s.ifBranches, 0, s.elseBody); break;
     case StStmt::Kind::Case: EmitCase(s); break;
     case StStmt::Kind::For: EmitFor(s); break;
@@ -3464,6 +4925,57 @@ void StCodegen::EmitStmt(const StStmt& s) {
 // 的类型名就是 FB 类型；找不到实例名再按 POU 名当 FUNCTION 调用。产出的 kStCall
 // 与梯形图 ST_CALL 元件完全同形，交给同一个 StLink 展开器在装载期内联。
 void StCodegen::EmitCallStmt(const StStmt& s) {
+    // 变异型内建的调用语句（ARY_ADD(...); BMOV(...); XCH(a, b); 一类）：先于
+    // FB/POU 解析，求值结果（处理个数/交换值）直接丢弃，产码与表达式调用同形
+    //（EmitArrayBuiltin）。形参名调用按 StBuiltinCallFormals 对位（与表达式
+    // 调用同一张表）；不接受 '=>' 输出形参。
+    if (FindCallee(s.callee) == nullptr && IsMutatorBuiltin(s.callee)) {
+        size_t named = 0;
+        for (const auto& ca : s.callArgs) {
+            if (ca.isOutput)
+                Fail(ca.pos, "内建函数 " + s.callee + " 不支持 '=>' 输出形参");
+            if (!ca.formal.empty()) ++named;
+        }
+        if (named != 0 && named != s.callArgs.size())
+            Fail(s.pos, s.callee + " 的形参名调用与位置调用不能混用");
+        std::vector<const StCallArg*> ordered;
+        if (named == 0) {
+            for (const auto& ca : s.callArgs) ordered.push_back(&ca);
+        } else {
+            std::vector<std::string> formals;
+            if (!StBuiltinCallFormals(s.callee, s.callArgs.size(), &formals))
+                Fail(s.pos, "内部错误：内建函数 '" + s.callee +
+                                "' 的形参名未登记（请补 StParser.cpp 的 "
+                                "StBuiltinCallFormals）");
+            if (formals.size() != s.callArgs.size())
+                Fail(s.pos, s.callee + " 的实参个数不对：形参是 " +
+                                std::to_string(formals.size()) + " 个，收到 " +
+                                std::to_string(s.callArgs.size()) + " 个");
+            std::vector<const StCallArg*> byFormal(formals.size(), nullptr);
+            std::string avail;
+            for (const std::string& f : formals) avail += (avail.empty() ? "" : ", ") + f;
+            for (const auto& ca : s.callArgs) {
+                size_t at = formals.size();
+                for (size_t j = 0; j < formals.size(); ++j)
+                    if (IEquals(ca.formal, formals[j].c_str())) { at = j; break; }
+                if (at == formals.size())
+                    Fail(ca.pos, s.callee + " 没有形参 '" + ca.formal + "'（可用：" +
+                                     avail + "）");
+                if (byFormal[at] != nullptr)
+                    Fail(ca.pos, "形参 '" + formals[at] + "' 给了两次");
+                byFormal[at] = &ca;
+            }
+            ordered = std::move(byFormal);
+        }
+        BuiltinCallView v;
+        v.callee = s.callee;
+        v.pos = s.pos;
+        for (const auto* ca : ordered) v.args.push_back(ca->value.get());
+        std::string discard;
+        if (!EmitArrayBuiltin(v, &discard))
+            Fail(s.pos, "内部错误：'" + s.callee + "' 在变异型内建名单里但没有产码分支");
+        return;
+    }
     const StPouSignature* sig = nullptr;
     std::string inst;   // FB 实例前缀（= 实例变量名）；FUNCTION 留空 → 链接器给序号
     auto vit = canonNames_.find(ToLowerCopy(s.callee));
@@ -3504,6 +5016,7 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
         std::string tmp;
         TypeInfo ty;
         StPos pos;
+        bool negated = false;   // NOT 取反输出绑定（fb(NOT ENO => err)）
     };
     std::vector<PendingOut> pending;
     size_t positional = 0;   // 位置实参游标（FB 按 inputs、FUNCTION 按 varDecls 顺序）
@@ -3512,12 +5025,9 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
         const std::vector<StParamInfo>& formals = isFb ? sig->inputs : sig->varDecls;
         const StParamInfo* param = nullptr;
         if (a.formal.empty()) {
-            // 位置实参只对 FUNCTION 有意义（形参域 = 全部 VAR 声明，顺序唯一）。
-            // FB 的 VAR_INPUT/VAR_OUTPUT 是两个列表，位置实参指向哪个形参并不唯一，
-            // CODESYS/matiec 的工程约定也是 FB 调用一律命名 —— 直接报出来，
-            // 免得"看着像按顺序传进去了"却绑到了另一个形参。
-            if (isFb)
-                Fail(a.pos, "FB 调用的实参必须命名：输入用 IN := x，输出用 Q => y");
+            // 位置实参按声明顺序绑到**输入形参表**：FUNCTION 的形参域 = 全部 VAR
+            // 声明；FB 的形参域 = VAR_INPUT（matiec 同口径：positional actuals 只
+            // 绑 input_declarations，输出只能靠 => 或调用后读 inst.Q）。
             // EN/ENO 是隐式接口成员，不占位置（与 OrderCallArgs 的位置分支同口径）
             while (positional < formals.size() && IsImplicitEnEno(formals[positional].name))
                 ++positional;
@@ -3548,8 +5058,26 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
                             "没人写过的空临时量，输入方向读到 0）；请用 ':=' 绑定");
 
         if (a.isOutput) {
+            const TypeInfo ft = FormalType(*param);
+            if (ft.k == TypeInfo::K::Array || ft.k == TypeInfo::K::Struct) {
+                // 聚合输出：不经过调用点临时槽 —— 调用点未必拿得到被调方类型表的
+                // 完整形状，逐槽拷回由展开器用被调方自己的聚合计划直接落到目标。
+                if (a.negated)
+                    Fail(a.pos, "'NOT 形参 => 变量' 只能用于 BOOL 输出（聚合输出"
+                                "不支持取反）");
+                if (a.value->kind != StExprKind::Var)
+                    Fail(a.pos, "'=>' 的右侧必须是变量");
+                const AccessPath ap =
+                    ResolveAccess(*a.value, a.value->suffix.size());
+                if (ap.hasVarIdx || ap.hasBit)
+                    Fail(a.pos, "'=>' 的目标必须是简单变量/常量下标元素"
+                                "（不支持变量下标与位访问）");
+                CheckAggCompatible(ap.type, ft, a.pos, formal, /*strictCap=*/false);
+                pairs.push_back({formal, ap.flat});
+                continue;
+            }
             const std::string tmp = NewTemp();
-            pending.push_back({a.value.get(), tmp, FormalType(*param), a.pos});
+            pending.push_back({a.value.get(), tmp, ft, a.pos, a.negated});
             pairs.push_back({formal, tmp});
             continue;
         }
@@ -3559,6 +5087,26 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
                 Fail(a.pos, "VAR_IN_OUT 形参 '" + formal + "' 的实参必须是变量");
             const AccessPath ap = ResolveAccess(*a.value, 0);
             const TypeInfo ft = FormalType(*param);
+            if (param->agg != 0) {
+                // 聚合按引用：实参须是静态路径（裸变量/常量成员/常量下标元素）。
+                // 变量下标实参需要把调用方的 ELEM_* 序列搬进被调体基名，暂不支持。
+                if (ap.hasBit)
+                    Fail(a.pos, "VAR_IN_OUT 形参 '" + formal +
+                                    "' 的聚合实参不能是位访问");
+                if (ap.hasVarIdx)
+                    Fail(a.pos, "VAR_IN_OUT 形参 '" + formal +
+                                    "' 的聚合实参暂不支持变量下标（请用裸变量或"
+                                    "常量下标元素；动态元素传递留待后续版本）");
+                if ((param->agg == 1 && ap.type.k != TypeInfo::K::Struct) ||
+                    (param->agg == 2 && ap.type.k != TypeInfo::K::Array))
+                    Fail(a.pos, "VAR_IN_OUT 形参 '" + formal + "' 是 " +
+                                    (param->agg == 1 ? "结构体" : "数组") +
+                                    "类型，实参 '" + ap.flat + "' 是 '" + ap.type.name +
+                                    "'（按引用传递要求两侧同型）");
+                CheckAggCompatible(ap.type, ft, a.pos, formal, /*strictCap=*/true);
+                pairs.push_back({formal, ap.flat});
+                continue;
+            }
             // 按引用传递两侧是**同一个存储单元**，没有"转换"的余地：类型不一致就是
             // 两边按不同形态读写同一槽，静默互相写坏。IEC 要求 VAR_IN_OUT 两侧同型。
             // （两侧类型身份都明确才判，命名类型仍放行。）
@@ -3577,7 +5125,11 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
             continue;
         }
         const std::string tmp = NewTemp();
-        EmitCopy(tmp, *a.value, FormalType(*param), formal);
+        if (param->agg != 0)
+            // 聚合 VAR_INPUT：逐槽拷到临时空间，StLink 再按形参拷贝计划搬进前缀槽
+            EmitAggCopy(tmp, *a.value, FormalType(*param), formal);
+        else
+            EmitCopy(tmp, *a.value, FormalType(*param), formal);
         pairs.push_back({formal, tmp});
     }
 
@@ -3603,6 +5155,17 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
         if (ap.hasVarIdx || ap.hasBit)
             Fail(o.pos, "'=>' 的目标必须是简单变量/常量下标元素"
                         "（不支持变量下标与位访问）");
+        // NOT 取反输出（matiec 的 not_paramassign）：只对 BOOL 输出合法，
+        // 拷贝前先取反（kNot：0/1 两态的逻辑非）。
+        std::string srcSlot = o.tmp;
+        if (o.negated) {
+            if (o.ty.Basic() != StBasicType::Bool)
+                Fail(o.pos, "'NOT 形参 => 变量' 只能用于 BOOL 输出（形参类型是 '" +
+                                o.ty.name + "'）");
+            const std::string n = NewTemp();
+            Emit(kNot, n, o.tmp);
+            srcSlot = n;
+        }
         // 目标类型 = 引用时换成被指类型（写穿由 OP_DEREF_STORE 整槽拷贝，kind 跟着
         // 被指变量走）；槽形态决定拷贝算子：字符串槽必须走 OP_STR_*，否则被当整数写
         TypeInfo tgt = ap.type;
@@ -3627,7 +5190,7 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
                                 "'（需要显式 REAL_TO_INT / INT_TO_REAL 转换）");
         }
         if (ap.type.IsReference()) {
-            Emit(kDerefStore, ap.flat, o.tmp);
+            Emit(kDerefStore, ap.flat, srcSlot);
             continue;
         }
         const StBasicType b = tgt.Basic();
@@ -3636,26 +5199,160 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
                                : (b == StBasicType::Real || b == StBasicType::Lreal)
                                      ? kFVarToVar
                                      : kVarToVar;
-        Emit(copyOp, ap.flat, o.tmp, "", IrValue(),
+        Emit(copyOp, ap.flat, srcSlot, "", IrValue(),
              tgt.IsString() ? tgt.StrAux() : 0);
+    }
+
+    // ENO 沿调用链上溯：被调方的 ENO 为假 ⇒ 调用方的 ENO 跟着为假。缺这一步，
+    // "这次调用失败了"在 POU 边界上就被丢掉，上层只能读到上一次调用的残留值。
+    // 两条限定与 InjectEnEno 的判据一一对应：
+    //   - 只对 FB 实例的**语句**调用做：FUNCTION 作表达式调用时没有语句位可插指令；
+    //   - 只对调用方自己有 ENO 做：PROGRAM 由任务驱动，没有 EN/ENO 这一对。
+    // 正常路径上被调 ENO 恒真（体首 ENO := EN，而 EN 缺省注入 TRUE），所以这一条
+    // 不会改变既有程序的取值。
+    if (isFb && !inst.empty() && kind_ != StPouKind::Program) {
+        bool calleeHasEno = false;
+        for (const auto& o : sig->outputs) {
+            std::string up;
+            for (char c : o.name)
+                up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            if (up == "ENO") { calleeHasEno = true; break; }
+        }
+        if (calleeHasEno) {
+            const std::string calleeEno = inst + "_ENO";
+            const std::string t = NewTemp();
+            Emit(kAnd, t, "ENO", calleeEno);   // 0/1 两态，AND 即"两边都为真才真"
+            Emit(kVarToVar, "ENO", t);
+        }
     }
 }
 
+// 任务服务调用（IEC 61131-3 的 t.STOP()/t.START()/t.RESET()）。三个服务在协作式
+// 单线程调度里都有明确定义；其余点名拒绝，不做"收下来什么都不干"：
+//   KILL/ABORT —— 丢弃正在执行的激活要每条指令查检查点，本解释器没有；
+//   WAIT/UWAIT —— 同一线程里等另一个任务 = 等自己这一拍跑完，纯自等。
+// 复位只清任务的 ERROR/STOPPED 状态，**不动它的变量**：本项目一张平坦槽表按名字
+// 共享，"复位一个任务的变量"会牵动别的 POU，做不得（IEC 的 RESET 语义要等每实例
+// 作用域落地才谈得上）。
+void StCodegen::EmitTaskCtl(const StStmt& s) {
+    int which = -1;
+    if (s.service == "STOP") which = 0;
+    else if (s.service == "START") which = 1;
+    else if (s.service == "RESET") which = 2;
+    else if (s.service == "KILL" || s.service == "ABORT")
+        Fail(s.pos, s.task + "." + s.service + "() 本版本不提供：调度是单线程协作式的，"
+                    "正在执行的那次激活没法中途丢弃（要每条指令查检查点）。"
+                    "停一个任务请用 " + s.task + ".STOP()");
+    else
+        Fail(s.pos, s.task + "." + s.service + "() 本版本不提供：单线程里等另一个任务"
+                    "等于等自己这一拍跑完。可用的服务是 STOP()/START()/RESET()");
+    if (tasks_ == nullptr)
+        Fail(s.pos, "编译器没拿到工程任务表，无法校验任务名 '" + s.task +
+                        "'（装载期与编辑器语法检查都要把任务清单传进来，"
+                        "否则会编出一个只有运行期才炸的调用）");
+    bool found = false;
+    std::string want;
+    for (unsigned char ch : s.task)
+        want += static_cast<char>(std::toupper(ch));
+    for (const auto& n : *tasks_) {
+        std::string up;
+        for (unsigned char ch : n)
+            up += static_cast<char>(std::toupper(ch));
+        if (up == want) { found = true; break; }
+    }
+    if (!found)
+        Fail(s.pos, "工程里没有任务 '" + s.task + "'（任务名来自工程 tasks 段或 "
+                        "CONFIGURATION 里的 TASK；名字不区分大小写）");
+    Emit(ir::OP_TASK_CTL, s.task, "", "", IrValue(), which);
+}
+
+// 右值是不是指针值：指针变量（含"解引用后仍是指针"的 p^ / DREF(pp)）、
+// 取地址（&x / ADR / REF / LOC）、DREF(p)、NULL 字面量。写穿到指针槽
+// （pp^ := … / DREF(pp) := …）时用它把关，普通数据表达式会被拒。
+bool StCodegen::IsPointerValueExpr(const StExpr& e) {
+    if (e.kind == StExprKind::Unary && e.uop == StUnaryOp::AddrOf) return true;
+    if (e.kind == StExprKind::Call) {
+        const std::string up = ToUpperCopy(e.callee);
+        return up == "ADR" || up == "REF" || up == "LOC" || up == "DREF";
+    }
+    if (e.kind == StExprKind::Literal)
+        return !e.literal.IsReal() && !e.literal.IsStr() && e.literal.AsInt() == 0;
+    if (e.kind == StExprKind::Var) return TypeOfExpr(e).IsPointer();
+    return false;
+}
+
+// p^ := v / pp^^ := v / DREF(p) := v 的公共写侧。k 是解引用层数：先把前 k-1 层
+// 的指针值逐层取到临时槽（DEREF_LOAD），右值按 pointee 检查/转换进临时槽
+// （pointee 仍是指针时直接取右值的指针值槽），最后对最内层发 DEREF_STORE。
+void StCodegen::EmitDerefStore(const StPos& pos, const std::string& ptrSlot, int k,
+                               const TypeInfo& pointee, const StExpr& value) {
+    std::string cur = ptrSlot;
+    for (int i = 1; i < k; ++i) {
+        const std::string t = NewTemp();
+        Emit(kDerefLoad, t, cur);
+        cur = t;
+    }
+    std::string v;
+    if (pointee.k == TypeInfo::K::Pointer) {
+        // 写穿到指针槽：右值必须是指针值（指针变量、ADR/&x/REF/LOC、DREF、NULL）。
+        // 指针值就是整数槽内容，整槽拷贝即赋值，不走 EmitCopy 的类型检查
+        // （CheckImplicitIntConversion 对两侧 Unknown 本来就不拦，但语义上
+        // "指针 = 数据"是错写，在这里点名）。
+        if (!IsPointerValueExpr(value))
+            Fail(pos, "这里需要指针值（指针变量、ADR/REF/LOC(x)、DREF(p) 或 NULL），"
+                      "不能是普通数据表达式");
+        v = EmitExpr(value);
+    } else {
+        TypeInfo pt = pointee;   // POINTER TO STRING[n]：按声明容量截断
+        if (pt.k == TypeInfo::K::Array)
+            Fail(pos, "数组指针的整体赋值（pa^ := ...）不支持：数组不是一等值，"
+                      "请逐元素写 pa^[i] := ...");
+        if (pt.k == TypeInfo::K::Struct)
+            Fail(pos, "结构体指针的整体赋值（p^ := st）尚未支持，请逐成员经临时变量");
+        v = NewTemp();
+        EmitCopy(v, value, pt);
+    }
+    Emit(kDerefStore, cur, v);
+}
+
 void StCodegen::EmitAssign(const StStmt& s) {
+    if (s.target->kind == StExprKind::Call) {
+        // DREF(p) := v —— 函数式解引用作赋值目标（语义与 p^ := v 完全一致，
+        // matiec -R 用户程序的常见写法）。语法层已限定调用名是 DREF 且单实参。
+        if (!IEquals(s.target->callee, "DREF") || s.target->args.size() != 1 ||
+            s.target->args[0]->kind != StExprKind::Var)
+            Fail(s.pos, "内部错误：只有 DREF(指针) 能作赋值目标");
+        const AccessPath ap = ResolveAccess(*s.target->args[0]);
+        if (ap.hasVarIdx)
+            Fail(s.pos, "DREF 的参数不能含变量下标或中途解引用（请用简单指针变量）");
+        if (!ap.type.IsPointer())
+            Fail(s.pos, "DREF 的参数 '" + s.target->args[0]->name +
+                            "' 不是指针/引用类型");
+        TypeInfo pointee = ap.type;
+        pointee.ptrDepth -= 1;
+        if (pointee.ptrDepth == 0) {
+            const std::vector<StDim> dims = pointee.dims;
+            const long long cap = pointee.strCap;
+            pointee = ResolveType(pointee.name, s.pos);
+            if (!dims.empty()) {
+                pointee.k = TypeInfo::K::Array;
+                pointee.dims = dims;
+            }
+            pointee.strCap = cap;
+        }
+        EmitDerefStore(s.pos, ap.flat, 1, pointee, *s.value);
+        return;
+    }
     if (s.target->kind != StExprKind::Var)
         Fail(s.pos, "内部错误：赋值目标必须是变量");
     if (!s.target->suffix.empty() &&
         s.target->suffix.back().kind == StSuffix::Kind::Deref) {
-        // p^ := v —— 先按被指向类型做检查/转换写入一个临时槽，再整槽写回
+        // p^ := v / pp^^ := v —— 先按被指向类型做检查/转换写入一个临时槽，
+        // 再整槽写回（中间层逐层 DEREF_LOAD，见 EmitDerefStore）
         TypeInfo pointee;
-        const std::string ptr = PointerSlotOf(*s.target, s.pos, &pointee);
-        TypeInfo pt = ResolveType(pointee.name, s.pos);
-        pt.strCap = pointee.strCap;   // POINTER TO STRING[n]：按声明容量截断
-        if (pt.k == TypeInfo::K::Struct)
-            Fail(s.pos, "结构体指针的整体赋值（p^ := st）尚未支持，请逐成员经临时变量");
-        const std::string v = NewTemp();
-        EmitCopy(v, *s.value, pt);
-        Emit(kDerefStore, ptr, v);
+        int k = 1;
+        const std::string ptr = PointerSlotOf(*s.target, s.pos, &pointee, &k);
+        EmitDerefStore(s.pos, ptr, k, pointee, *s.value);
         return;
     }
     // 目标访问链校验 + 下标求值（先于右值，保证间接序列紧邻存储 Op）
@@ -3709,6 +5406,18 @@ void StCodegen::EmitAssign(const StStmt& s) {
             Fail(s.pos, "结构体类型不匹配：'" + ap.type.name + "' 与 '" +
                             src.type.name + "' 不能相互赋值");
         EmitStructCopy(ap.flat, ap.type, src.flat, s.pos);
+        return;
+    }
+    if (ap.type.k == TypeInfo::K::Array && !ap.hasVarIdx) {
+        // 数组整体赋值（war := wab.BIT 这类 FB 数出整组拷回 / 同型数组互拷）：
+        // 与聚合形参同口径逐槽拷贝。没有这条会掉进下面的标量整槽快路，把数组
+        // 基名当普通变量拷一格幽灵槽，元素一个也不落。
+        if (s.value == nullptr || s.value->kind != StExprKind::Var)
+            Fail(s.pos, "数组整体赋值的右值必须是同类型数组变量");
+        AccessPath src = ResolveAccess(*s.value);
+        if (src.type.k != TypeInfo::K::Array)
+            Fail(s.pos, "数组整体赋值类型不匹配：右值不是数组");
+        EmitAggCopy(ap.flat, *s.value, ap.type, ap.flat);
         return;
     }
     if (!ap.hasVarIdx) {
@@ -3824,6 +5533,21 @@ void StCodegen::EmitCase(const StStmt& s) {
     std::string sel = EmitExpr(*s.selector);
     std::string bit = NewTemp();  // 整个 CASE 共用一个匹配位
 
+    // 标签重叠/重复检测（matiec 的 case_elements_check）：跨分支也算——
+    // 重复标签意味着后写分支永远到不了，先给编译期错误比静默死代码好。
+    std::vector<std::pair<long long, long long>> covered;
+    auto checkCov = [&](long long lo, long long hi, const StPos& pos) {
+        auto fmt = [](long long a, long long b) {
+            return std::to_string(a) +
+                   (b != a ? ".." + std::to_string(b) : std::string());
+        };
+        for (const auto& [a, b] : covered)
+            if (lo <= b && hi >= a)
+                Fail(pos, "CASE 标签 " + fmt(lo, hi) + " 与已有的标签 " + fmt(a, b) +
+                          " 重叠或重复（每个值只能落在一个分支里）");
+        covered.push_back({lo, hi});
+    };
+
     std::vector<size_t> nextJumps(s.caseBranches.size());
     std::vector<long long> nextTargets(s.caseBranches.size(), -1);
     std::vector<std::vector<size_t>> branchJumps(s.caseBranches.size());
@@ -3853,6 +5577,7 @@ void StCodegen::EmitCase(const StStmt& s) {
                                      "（类型#值）");
                 v = EnumValue(selType.name + "#" + lb.text, cb.pos);
             }
+            checkCov(v, v, cb.pos);
             std::string tv = NewTemp();
             Emit(kVarToLit, tv, "", "", v);          // tmp := v
             Emit(kClearBit, bit);
@@ -3862,6 +5587,7 @@ void StCodegen::EmitCase(const StStmt& s) {
             branchJumps[i].push_back(static_cast<size_t>(Emit(kJmpIfBitSet, bit)));
         }
         for (const StCaseRange& r : cb.ranges) {
+            checkCov(r.lo, r.hi, cb.pos);
             // bit := (lo <= sel AND sel <= hi)：两级嵌套 IF，空真体 + ELSE
             Emit(kClearBit, bit);
             Emit(kIfLesLit, sel, "", "", IrValue(r.lo));  // IF sel < lo（不匹配）

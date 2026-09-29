@@ -119,6 +119,12 @@ struct StParamInfo {
     long long strCap = 0;
     bool hasSub = false;
     long long subLo = 0, subHi = 0;
+    // 聚合形参类别：0=标量/枚举/FB 实例，1=命名结构体（type 为结构体名），
+    // 2=定界数组（type 为元素类型名，维界在 dims）。VAR_INPUT/VAR_IN_OUT 支持
+    // 结构体与数组（MC_* 的 AXIS_REF 与 LREAL 缓冲引脚依赖它）；VAR_OUTPUT 暂不支持。
+    int agg = 0;
+    // agg==2 时的声明维界 [lo..hi]（行主序，与数组平面名 "[i][j]" 同序）
+    std::vector<std::pair<long long, long long>> dims;
 };
 
 // 可被调用的 POU 签名（POU 互调用）。由宿主在编译完一个 POU 后累加：
@@ -169,9 +175,25 @@ struct StTypeTable {
     }
 };
 
+// 聚合 VAR_INPUT 形参（结构体/定界数组）逐槽拷贝计划中的一槽。
+// suffix 是相对形参基名的平面片段：".Id" / "[0]" / ".m[1]"（不含基名）。
+// kind 决定 StLink 在调用前缀合成的拷贝算子：0=整数/BOOL（OP 5），
+// 1=浮点 REAL/LREAL（OP_FVAR_TO_VAR），2=字符串（OP_STR_ASSIGN，cap=容量）。
+// VAR_IN_OUT 聚合形参不拷贝，由 StLink 按标识符段边界重定址（见 inOutRefs）。
+struct StAggSlot {
+    std::string suffix;
+    int kind = 0;
+    long long cap = 0;
+};
+
+struct StAggInputPlan {
+    std::string formal;                 // 形参规范名（声明处大小写）
+    std::vector<StAggSlot> leaves;      // 行主序展开的全部叶子槽
+};
+
 struct StCompileResult {
     bool ok = false;
-    StPouKind kind = StPouKind::Program;
+    StPouKind kind = StPouKind::Program;    // 本 POU 的种类（SignatureOf 带走进 catalog）
     std::vector<IrOp> ops;                  // 编译产物（失败时为空）
     std::vector<int> opLines;               // 与 ops 平行的源码行号（1 基；-1=无源行，
                                             // 如表达式中间临时 Op 归属语句行）。调试断点用
@@ -197,6 +219,12 @@ struct StCompileResult {
     std::vector<StParamInfo> outputDecls;
     std::vector<StParamInfo> inOutDecls;
     std::vector<StParamInfo> varDecls;      // FUNCTION 的形参域 = 全部 VAR 声明
+    // 聚合 VAR_INPUT（结构体/数组）形参的逐槽拷贝计划，StLink 展开调用时据此合成
+    // 实参→前缀_形参 的逐槽拷贝；标量形参不在此列（走单槽拷贝）
+    std::vector<StAggInputPlan> inputAggPlans;
+    // 聚合 VAR_OUTPUT 形参的逐槽拷回计划（IEC 61131-3 允许聚合输出）；VAR_IN_OUT
+    // 聚合的计划同时登记进上面两份，展开器按方向各取所需
+    std::vector<StAggInputPlan> outputAggPlans;
     std::string retVar;                     // 仅 FUNCTION：返回值变量（= POU 名）
     std::string retType;                    // 仅 FUNCTION：返回值类型名
     // 声明的 POU 落在 {disable code generation} 段里（matiec 标准库文件的写法）：
@@ -339,7 +367,16 @@ public:
                             const std::string& source,
                             const std::vector<std::string>& externalVars = {},
                             const StTypeTable* types = nullptr,
-                            const StPouCatalog* catalog = nullptr);
+                            const StPouCatalog* catalog = nullptr,
+                            const std::vector<std::string>* tasks = nullptr,
+                            const std::vector<std::pair<std::string,
+                                                          std::string>>* externalDecls = nullptr);
+    // externalDecls：外部变量带类型表（名字, 类型名），可空。给了类型，PROGRAM 里
+    // 才能对外部结构体（工程自动生成的 AX0:AXIS_REF）做成员访问；类型解析不出按
+    // 无类型标量处理。tasks 见下。
+    // tasks = 工程里的任务名清单（tasks 段或 CONFIGURATION 的 TASK）。任务服务调用
+    // `T1.STOP()` 要照着它校验任务名：不传就是"编出一个运行期才知道对不对的调用"，
+    // 所以调用它而没给表会直接报错。
 
     // 按依赖顺序编译一批 POU（前向引用）。matiec 用 `-p` 跑一遍预处理解析 +
     // stage3 的 remove_forward_dependencies 重排 AST 达到同一目的；这里等价地
@@ -381,5 +418,17 @@ public:
     // 时仍能给出局部变量候选。
     static std::vector<std::string> CollectDeclaredVars(const std::string& source);
 };
+
+namespace st {
+// IEC 字符串字面量的解码：$ 转义族（$$ $' $" $L $N $R $T、$xx、$(hex)）、引号翻倍、
+// "$换行" 续行；宽串按码点（$XXXX / $(hex)，代理区 D800..DFFF 拒）。
+// 放公开头只为了一个理由：让 IL 侧共用 stengine 这一份实现。两处各写一遍 $ 转义，
+// 迟早一个认 $(10000) 另一个不认 —— 这类漂移最难查。
+// s[at] 必须是开引号；成功写 out/consumed（含两侧引号的字符数）与 lineDelta/colDelta，
+// 失败写 err（未闭合、未知转义、码点越界…）。
+bool ScanIecStringLiteral(const std::string& s, size_t at, bool wide,
+                          std::string* out, std::string* err, size_t* consumed,
+                          int* lineDelta = nullptr, int* colDelta = nullptr);
+}  // namespace st
 
 } // namespace ladderapp

@@ -12,6 +12,7 @@
 
 #include "StAst.hpp"
 #include "StLexer.hpp"  // StDiag
+#include "ladderapp/st/StBuiltins.hpp"  // StBuiltinOps（标准函数 lowering 的共享层）
 #include "ladderapp/common/IrModel.hpp"
 #include "ladderapp/st/StEngine.hpp"
 
@@ -21,10 +22,15 @@ class StCodegen {
 public:
     // externalVars：PROGRAM 为可引用的外部（梯形图侧）变量基名（标量）；
     // FUNCTION_BLOCK/FUNCTION 传空（自包含）。
+    // externalDecls：外部变量的带类型表（名字, 类型名），可空 = 全部按无类型标量；
+    // 给了就能在 PROGRAM 里对外部结构体（如工程自动生成的 AX0:AXIS_REF）做成员
+    // 访问。类型名解析不出来时退化为无类型标量（不因此报错）。
     // catalog：可被调用的 POU 签名表（POU 互调）；可空 = 不允许调用任何 POU。
     StCodegen(std::string pouName, StPouKind kind, std::string returnType,
               const std::vector<std::string>& externalVars,
-              const StTypeTable* types, const StPouCatalog* catalog = nullptr);
+              const StTypeTable* types, const StPouCatalog* catalog = nullptr,
+              const std::vector<std::string>* tasks = nullptr,
+              const std::vector<std::pair<std::string, std::string>>* externalDecls = nullptr);
 
     struct RunResult {
         std::vector<std::string> declaredVars;  // 全部 VAR 声明基名（声明顺序）
@@ -45,6 +51,10 @@ public:
         std::vector<StParamInfo> outputDecls;
         std::vector<StParamInfo> inOutDecls;
         std::vector<StParamInfo> varDecls;
+        // 聚合 VAR_INPUT（结构体/数组）形参的逐槽拷贝计划（宿主搬进 StLinkedPou）
+        std::vector<StAggInputPlan> inputAggPlans;
+        // 聚合 VAR_OUTPUT 形参的逐槽拷回计划；VAR_IN_OUT 聚合两侧都登记
+        std::vector<StAggInputPlan> outputAggPlans;
         std::string retVar;                     // 仅 FUNCTION：返回值变量（= POU 名）
         std::string retType;                    // 仅 FUNCTION：返回值类型名
         std::vector<int> opLines;               // 与 out 平行的源码行号（1 基；-1=无源行）
@@ -69,6 +79,9 @@ private:
         // 常量赋值必须落在 [subLo, subHi] 内
         bool hasSub = false;
         long long subLo = 0, subHi = 0;
+        // 指针层级（仅 K::Pointer 有意义）：REF_TO REF_TO T 为 2。每解引用一层
+        // 减 1，到 0 时按 name/dims 还原被指向的数据类型。
+        int ptrDepth = 1;
 
         // 基本类型身份（宽度/符号/浮点判据）。字面量等未标注类型的标量返回
         // Unknown —— 由上下文（左值类型）推断，不在此层猜测。
@@ -117,6 +130,8 @@ private:
     // 有变量下标时按段生成 OP_ELEM_* 序列（base + appends）。
     struct ElemAppend {
         bool isIdx = false;   // true: 追加下标变量（text=变量名，lo/hi 为该维边界）
+        bool isVBase = false; // true: OP_ELEM_VBASE 段（解引用：缓冲里是指针槽名，
+                              // 运行时换成被指向变量的基名；text/lo/hi 不用）
         std::string text;     // 常量片段（".成员"/"[N]"）或下标变量名
         long long lo = 0, hi = 0;  // 仅 isIdx：维度边界（运行时越界检查）
     };
@@ -160,8 +175,13 @@ private:
     // 解析访问链（含校验）。求值其中的变量下标表达式（产生 Op）。
     // suffixCount 限制只处理前 N 段后缀（解引用 p^ 需要先看 ^ 之前那段）。
     AccessPath ResolveAccess(const StExpr& varExpr, size_t suffixCount = SIZE_MAX);
-    // 校验 "p^" 形态并返回指针变量本身的扁平槽名；pointee 带回被指向类型
-    std::string PointerSlotOf(const StExpr& varExpr, const StPos& pos, TypeInfo* pointee);
+    // 校验 "p^" / "pp^^" 形态并返回**最外层指针变量**本身的扁平槽名；derefCount
+    // 非空时带回尾部连续解引用的层数 k，pointee 带回解满 k 层后的类型（仍是
+    // 指针时保持 K::Pointer 且 ptrDepth 已减；中间层由调用方逐层 DEREF_LOAD）。
+    // 支持简单变量与常量下标/常量成员链前缀（fb.p^、arr[2]^）；指针含变量下标
+    // 或中途解引用的组合精确拒绝。
+    std::string PointerSlotOf(const StExpr& varExpr, const StPos& pos,
+                              TypeInfo* pointee, int* derefCount = nullptr);
     // 发射间接访问的名字构建序列（BASE + APPEND*；ap.hasVarIdx 必为真）
     void EmitElemSeq(const AccessPath& ap);
     // 枚举常量/枚举初值解析："类型#值" -> 数值
@@ -186,11 +206,9 @@ private:
     // 枚举赋值校验：值表达式必须与目标枚举类型一致（禁整数字面量直接赋值）
     void CheckEnumAssign(const TypeInfo& lhsType, const StExpr& value, const StPos& pos);
     // ---- IEC 61131-3 类型转换函数族（<Src>_TO_<Dst> / ANY_TO_<Dst>）----
-    struct ConvSpec {
-        std::string srcName;   // 大写源类型名，或 "ANY"
-        std::string dstName;   // 大写目标类型名
-        bool anySrc = false;
-    };
+    // 规格与拼法解析都在 StBuiltins.hpp（ST 与 IL 共用一份：两边各自 split 一遍
+    // "_TO_"，早晚一个认 `TO_REAL` 另一个不认）。
+    using ConvSpec = st::StConvSpec;
     static bool ParseConvName(const std::string& callee, ConvSpec* out);
     // 被调名是否为已实现的内建/转换函数（未实现者不参与类型推断，
     // 以免"不支持的函数"被后续的赋值类型检查盖掉）
@@ -208,8 +226,8 @@ private:
     EnumInfo EnumLookup(const std::string& name) const;
     // 该转换名是否一侧为枚举；out 带结果类型（枚举侧给 K::Enum）
     bool EnumConvType(const ConvSpec& conv, TypeInfo* out) const;
-    // 是枚举转换则生成 IR 并写 out，返回 true
-    bool EmitEnumConversion(const StExpr& e, const ConvSpec& conv, std::string* out);
+    // 枚举转换的产码不在这儿：它随整个转换族一起进了标准函数共享单元
+    // （EmitSharedConversion），宿主只需要答 enumShape 那张表。
     // 该调用名是否是"返回字符串"的 IEC 标准函数（CONCAT/LEFT/RIGHT/MID/
     // INSERT/DELETE/REPLACE）；LEN/FIND 返回整数，不在此列。
     static bool IsStringCall(const std::string& callee);
@@ -228,6 +246,19 @@ private:
     // 结构体整体赋值：按成员递归展开为逐成员拷贝（含嵌套结构体与数组成员）
     void EmitStructCopy(const std::string& dstFlat, const TypeInfo& ty,
                         const std::string& srcFlat, const StPos& pos);
+    // 枚举聚合类型的全部叶子槽（行主序；pre 为相对基名的累积片段，
+    // 形如 ".Id" / "[0][1].x"），供聚合 VAR_INPUT 拷贝计划与调用点共用
+    void EnumerateAggSlots(const TypeInfo& ty, std::vector<StAggSlot>& slots,
+                           const std::string& pre = "");
+    // 聚合实参同型校验：结构体按叶子布局、数组按维界+元素。strictCap=true 时
+    // STRING 容量也必须一致（VAR_IN_OUT 两侧同一存储，不允许容量差）。
+    void CheckAggCompatible(const TypeInfo& actual, const TypeInfo& formal,
+                            const StPos& pos, const std::string& formalName,
+                            bool strictCap);
+    // 聚合（结构体/定界数组）实参 → 以 dstBase 为基名的临时/前缀空间逐槽拷贝。
+    // 实参必须是静态路径变量（裸变量/常量成员/常量下标；变量下标暂不支持）。
+    void EmitAggCopy(const std::string& dstBase, const StExpr& e,
+                     const TypeInfo& formalTy, const std::string& label);
 
     // ---- 初始化（首次进入 POU 生效；$st_<pou>_init 标志守卫）----
     void EmitInits(const std::vector<StVarDecl>& decls);
@@ -239,17 +270,12 @@ private:
     // 字符串侧：返回持有 STRING 值的槽名（临时或变量本身）。数值表达式在这里
     // 一律报错——IEC 不允许隐式 数值→字符串（必须 TO_STRING）。
     std::string EmitStringExpr(const StExpr& e);
-    // IEC 字符串函数（CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE）。MID 等
-    // 由 LEFT/RIGHT/CAT 组合而成（组合方式在两端截断语义下逐例验证过）。
+    // 字符串侧的**非标准**扩展（AS_HEX）。IEC 那一族 CONCAT/LEFT/RIGHT/MID/INSERT/
+    // DELETE/REPLACE 的产码在标准函数共享单元里（EmitSharedBuiltin，与 IL 共用一份），
+    // EmitStringExpr 先问共享单元、没接住的名字才落到这里。
     std::string EmitStringCall(const StExpr& e);
-    // 连接两个字符串槽（返回新临时）；长度/位置参数用整型槽名传入
+    // 连接两个字符串槽（返回新临时）；`+` 与 CONCAT 共用这一条 Op
     std::string EmitStrCat(const std::string& a, const std::string& b);
-    // src 的前 n 个字符 / 从 1 基位置 p 到末尾（= RIGHT(src, LEN-p+1)）。
-    // aux 带宽标记：窄串按字节切，宽串按码点切（见 IrModel.hpp 的 PackStrAux）。
-    std::string EmitStrHead(const std::string& src, const std::string& nInt,
-                            long long aux = 0);
-    std::string EmitStrTail(const std::string& src, const std::string& pInt,
-                            long long aux = 0);
     std::string EmitComparison(const StExpr& e);  // 经 IF 组产生 0/1 临时位
     // ---- POU 互调（阶段 1 第 1 项）----
     // 被调名在 catalog 中的签名（大小写不敏感）；未找到返回 nullptr。
@@ -259,8 +285,9 @@ private:
     static TypeInfo BasicTypeOnly(const std::string& tn);
     // 形参声明 -> 签名项（带 STRING[n] 容量与子界边界，供调用点检查）
     static StParamInfo ParamInfoOf(const StVarDecl& d, const TypeInfo& t);
-    // 签名项 -> 赋值/存储用的 TypeInfo（跨 POU 调用点按被调方形参类型校验）
-    static TypeInfo FormalType(const StParamInfo& p);
+    // 签名项 -> 赋值/存储用的 TypeInfo（跨 POU 调用点按被调方形参类型校验）。
+    // 非 static：定界数组/结构体形参要按本侧类型表解析元素/成员类型。
+    TypeInfo FormalType(const StParamInfo& p);
     // FB 实例的接口成员 inst.member -> 成员类型（canon 带回声明处的大小写，用作
     // 扁平槽名的后缀）。成员来自被调 FB 的接口签名（catalog）：IEC 61131-3 里 FB
     // 的内部变量对外不可见，所以只认 VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT。
@@ -283,11 +310,30 @@ private:
                       const std::string& instancePrefix,
                       const std::vector<std::pair<std::string, std::string>>& pairs);
     std::string EmitCall(const StExpr& e);        // 内建函数 ABS/MIN/MAX/LIMIT/SQRT
-    // generic 函数（SEL/GATE/MUX）的实参辅助：第 i 个实参是否字符串，以及按
-    // 字符串/实型/整数三种形态求值。字符串必须走 OP_STR_*，否则整数拷贝会把
-    // 字符串槽写成 0（形态互斥，见 common/IrModel.hpp 的 IrValue 说明）。
-    bool ArgIsString(const StExpr& e, size_t i);
-    std::string Operand(const StExpr& e, size_t i, bool str, bool real);
+    // 数组批量族 / 变异型内建（ARY_* / BMOV / FMOV / WTOB / BTOW）的共享产码：
+    // 表达式调用（EmitCall）与调用语句（EmitCallStmt）都必须产出同形 IR。
+    // 名字不在名单里返回 false（调用方继续走自己的解析路径）。
+    struct BuiltinCallView {
+        std::string callee;
+        StPos pos;
+        std::vector<const StExpr*> args;   // 借用；实参按声明顺序对位
+    };
+    bool EmitArrayBuiltin(const BuiltinCallView& v, std::string* result);
+    // 常量整型实参（数组族的个数 N / SEXT·ZEXT 的位宽）：非常量在实参处报错
+    long long ConstIntArg(const StExpr& a, const std::string& what);
+    // 整型表达式实参（不收 REAL/字符串）；fn 用于错误文案
+    std::string EmitIntArg(const StExpr& a, const std::string& fn);
+    // 把"求值一个 ST 表达式实参"适配成共享 lowering 需要的查询与动作，交给
+    // EmitSharedBuiltin 产码（名单与序列见 StBuiltins.hpp）。判据一条都不在这层
+    // 新增：它只是把 TypeOfExpr/ExprIsReal/EmitExpr/EmitRealOperand/EmitStringExpr
+    // 与 Emit/NewTemp/Fixup/Fail 按名字挂上去，搬过来的分支逐字保留原有顺序。
+    StBuiltinOps MakeBuiltinOps(const StExpr& e);
+    // 同一份适配，但实参表不在 StExpr 上：`**` 的两个操作数是二元表达式的 a/b，
+    // 不是一个调用的 e.args。failPos 是错误落点（调用点/运算符的行列）。
+    // 实参指针表**按值**收进各 lambda —— 按引用捕获会把生命周期绑死在调用点上。
+    StBuiltinOps MakeBuiltinOps(const StPos& failPos, std::vector<const StExpr*> args);
+    // （原来这两个成员是 generic 函数的实参辅助；标准函数 lowering 搬进共享单元后，
+    // 同一件事由 StBuiltinOps::argForm / argSlot 承担，这里不再留第二套入口。）
     // 表达式是否为实型（REAL/LREAL）：字面量带 kind、变量看声明类型、
     // 运算/内建函数按操作数传播。生成期据此在整数 Op 与浮点 Op 变体之间选择。
     bool ExprIsReal(const StExpr& e);
@@ -308,7 +354,16 @@ private:
 
     // ---- 语句 ----
     void EmitStmt(const StStmt& s);
+    void EmitTaskCtl(const StStmt& s);   // 任务服务调用 T1.STOP()/START()/RESET()
     void EmitAssign(const StStmt& s);
+    // p^ := v / pp^^ := v / DREF(p) := v 的公共写侧：中间层逐层 DEREF_LOAD，
+    // 右值按 pointee 检查/转换进临时槽（pointee 仍是指针时右值必须是指针表达式），
+    // 最后对最内层发 DEREF_STORE。k 是解引用层数（≥1）。
+    void EmitDerefStore(const StPos& pos, const std::string& ptrSlot, int k,
+                        const TypeInfo& pointee, const StExpr& value);
+    // 右值是不是指针值：指针变量（含解引用后仍为指针的 p^/DREF(pp)）、
+    // &x / ADR / REF / LOC、DREF(p)、NULL 字面量。
+    bool IsPointerValueExpr(const StExpr& e);
     // `r REF= x`：把 r 绑定到 x（存 x 的槽地址）。与 := 严格分开——在引用上
     // := 是写穿到被指变量，用同一个运算符就无法既绑定又写值。
     void EmitRefAssign(const StStmt& s);
@@ -327,6 +382,8 @@ private:
     std::string returnType_;
     const StTypeTable* types_ = nullptr;
     const StPouCatalog* catalog_ = nullptr;   // 可被调 POU 的签名表（可空）
+    // 工程任务名清单：任务服务调用（T1.STOP()）按它校验任务名，没传就不给过
+    const std::vector<std::string>* tasks_ = nullptr;
     std::map<std::string, TypeInfo> varTypes_;  // 规范名 -> 类型（含外部）
     // 小写名 -> 规范名（IEC 标识符不区分大小写；规范名 = 首个注册的大小写）
     std::map<std::string, std::string> canonNames_;

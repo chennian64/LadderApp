@@ -4,9 +4,11 @@
 #include "SfcEditor.h"
 #include "MDialog.h"
 
+#include <QBrush>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCursor>
+#include <QImage>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QEvent>
@@ -31,9 +33,11 @@
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QSet>
+#include <QSpinBox>
 #include <QToolButton>
 #include <QTableWidget>
 #include <QVBoxLayout>
+#include <QtMath>
 #include <cmath>
 #include <map>
 #include <set>
@@ -62,6 +66,13 @@ QColor NodeSubTextColor() { return CanvasDark() ? QColor(0xb8, 0xc4, 0xd0) : QCo
 QColor NodeSelColor()     { return CanvasDark() ? QColor(0xff, 0xff, 0xff) : QColor(0x00, 0x66, 0xbf); }
 QColor LinkColor()        { return CanvasDark() ? QColor(0x66, 0x70, 0x7c) : QColor(0xa9, 0xb0, 0xb8); }
 
+// 渲染优化开关（排障：LD_NO_SFCBUF=1 关掉背景/图元离屏缓存，回到逐帧重画）
+bool SfcRenderCacheEnabled()
+{
+    static const bool on = !qEnvironmentVariableIsSet("LD_NO_SFCBUF");
+    return on;
+}
+
 const QRegularExpressionValidator* IdentValidator()
 {
     static const QRegularExpressionValidator v(
@@ -88,6 +99,11 @@ SfcStepItem::SfcStepItem(SfcScene* scene, const SfcStep& s)
     m_actions = s.actions;
     setPos(s.x, s.y);
     setFlags(ItemIsMovable | ItemIsSelectable | ItemSendsGeometryChanges);
+    // 离屏位图缓存（多缓冲）：步的绘制结果（圆角框 + 双边框 + 动作块 + 文本
+    // 度量）只在内容变化时重画，滚动/拖动/其它图元重绘都直接搬位图。
+    // DeviceCoordinateCache 在"图元只平移"时不失效 —— 正合适拖动与滚动。
+    if (SfcRenderCacheEnabled())
+        setCacheMode(DeviceCoordinateCache);
     setToolTip(m_name + (m_initial ? QStringLiteral("（初始步）") : QString()));
 }
 
@@ -207,8 +223,32 @@ SfcTransitionItem::SfcTransitionItem(SfcScene* scene, const SfcTransition& t,
     for (const auto& f : t.from) m_from << QString::fromStdString(f);
     for (const auto& tt : t.to) m_to << QString::fromStdString(tt);
     m_condition = QString::fromStdString(t.condition);
+    m_priority = t.priority;
     setPos(pos);
     setFlags(ItemIsMovable | ItemIsSelectable | ItemSendsGeometryChanges);
+    if (SfcRenderCacheEnabled())
+        setCacheMode(DeviceCoordinateCache);   // 同上：转换横杠与条件文本走离屏缓存
+    UpdateToolTip();
+}
+
+// 同源互斥的判定顺序（排序键 = 优先级, 图形顺序）在图元上"点名"：
+// 用户不必去翻文档也知道两条同源转换同拍为真时是谁先胜出
+void SfcTransitionItem::UpdateToolTip()
+{
+    const QString rule =
+        m_priority != 0
+            ? tr("同源转换同拍为真时按优先级判定：数字小者先胜出（当前 [P%1]）。")
+                  .arg(m_priority)
+            : tr("同源转换同拍为真时按图形顺序取第一条（未指定优先级；可在双击"
+                 "打开的对话框里设置 (PRIORITY := n)）。");
+    setToolTip(tr("条件：%1\n%2").arg(m_condition, rule));
+}
+
+void SfcTransitionItem::setPriority(int p)
+{
+    m_priority = p;
+    UpdateToolTip();
+    update();
 }
 
 void SfcTransitionItem::SetEndpoints(const QStringList& froms, const QStringList& tos)
@@ -220,6 +260,7 @@ void SfcTransitionItem::SetEndpoints(const QStringList& froms, const QStringList
 void SfcTransitionItem::setCondition(const QString& c)
 {
     m_condition = c;
+    UpdateToolTip();
     update();
 }
 
@@ -231,6 +272,8 @@ void SfcTransitionItem::SyncFromChart(const SfcTransition& t)
     m_to.clear();
     for (const auto& tt : t.to) m_to << QString::fromStdString(tt);
     m_condition = QString::fromStdString(t.condition);
+    m_priority = t.priority;
+    UpdateToolTip();
 }
 
 QRectF SfcTransitionItem::boundingRect() const
@@ -251,10 +294,31 @@ void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWid
     if (m_to.size() > 1)
         p->drawRect(QRectF(-kTransW / 2, kTransH / 2 + 2, kTransW, 2));
 
-    // 条件标注（横杠上方）
+    // 条件标注（横杠上方）；带优先级时前缀 [Pn]（IEC 的 (PRIORITY := n)，
+    // 0 = 未指定不显示）—— 同源转换同拍为真时数字小者先胜出
+    QString label = m_condition;
+    if (m_priority != 0)
+        label = QStringLiteral("[P%1] ").arg(m_priority) + label;
     p->setPen(NodeSubTextColor());
-    p->drawText(QRectF(-kTransW / 2 - 60, -kTransH / 2 - 20, kTransW + 120, 16),
-                Qt::AlignCenter, m_condition);
+    const QRectF labelRect(-kTransW / 2 - 60, -kTransH / 2 - 20, kTransW + 120, 16);
+    p->drawText(labelRect, Qt::AlignCenter, label);
+    // 未声明变量：条件文本底下红色波浪线
+    if (m_undeclared) {
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+        p->setPen(QPen(SfcUndeclaredColor(), 1.4));
+        const qreal tw = p->fontMetrics().horizontalAdvance(label);
+        const qreal tx = labelRect.center().x() - tw / 2.0;
+        const qreal ty = labelRect.bottom() - 1.0;
+        QPainterPath path;
+        for (int px = 0; px <= int(tw); ++px) {
+            const qreal py = ty + qSin(qreal(px) * 2.0 * M_PI / 4.0);
+            if (px == 0) path.moveTo(tx, py);
+            else path.lineTo(tx + px, py);
+        }
+        p->drawPath(path);
+        p->restore();
+    }
 }
 
 QVariant SfcTransitionItem::itemChange(GraphicsItemChange change, const QVariant& value)
@@ -283,14 +347,45 @@ SfcScene::SfcScene(QObject* parent) : QGraphicsScene(parent)
 void SfcScene::drawBackground(QPainter* p, const QRectF& rect)
 {
     QGraphicsScene::drawBackground(p, rect);
-    p->setPen(QPen(CanvasGridColor(), 1));
-    constexpr qreal grid = 24.0;
-    qreal x = rect.left() - std::fmod(rect.left(), grid);
-    for (; x < rect.right(); x += grid)
-        p->drawLine(QLineF(x, rect.top(), x, rect.bottom()));
-    qreal y = rect.top() - std::fmod(rect.top(), grid);
-    for (; y < rect.bottom(); y += grid)
-        p->drawLine(QLineF(rect.left(), y, rect.right(), y));
+    // 网格：预生成一格瓦片后用纹理刷平铺（原来按视口逐条画线，滚动出缓存区时
+    // 每次都要画上百条线）。瓦片随主题重建，见 InvalidateItemCaches()。
+    constexpr int grid = 24;
+    const qreal dpr = GridDpr();
+    if (m_gridTile.isNull() || !qFuzzyCompare(m_gridTileDpr, dpr)) {
+        m_gridTile = QImage(QSize(grid, grid) * dpr, QImage::Format_ARGB32_Premultiplied);
+        m_gridTile.setDevicePixelRatio(dpr);
+        m_gridTile.fill(Qt::transparent);
+        QPainter tp(&m_gridTile);
+        tp.setRenderHint(QPainter::Antialiasing, false);
+        tp.setPen(QPen(CanvasGridColor(), 1));
+        // 落笔收在瓦片内（0.5 起）：半分格线被裁掉会让平铺后的网格线缺一半
+        tp.drawLine(QPointF(0.5, 0), QPointF(0.5, grid));
+        tp.drawLine(QPointF(0, 0.5), QPointF(grid, 0.5));
+        m_gridTileDpr = dpr;
+    }
+    p->setPen(Qt::NoPen);
+    p->fillRect(rect, QBrush(m_gridTile));
+}
+
+qreal SfcScene::GridDpr() const
+{
+    const auto vs = views();
+    if (!vs.isEmpty())
+        return qMax<qreal>(vs.first()->devicePixelRatioF(), 1.0);
+    return qMax<qreal>(qApp->devicePixelRatio(), 1.0);
+}
+
+// 主题/缩放变化时把背景瓦片与所有图元的离屏缓存作废（下次绘制重建）
+void SfcScene::InvalidateItemCaches()
+{
+    m_gridTile = QImage();
+    for (QGraphicsItem* it : items()) {
+        const QGraphicsItem::CacheMode m = it->cacheMode();
+        if (m == QGraphicsItem::NoCache) continue;
+        it->setCacheMode(QGraphicsItem::NoCache);
+        it->setCacheMode(m);   // 置回原模式会强制丢弃旧缓存
+    }
+    update();
 }
 
 SfcStepItem* SfcScene::stepById(const QString& id) const
@@ -298,6 +393,39 @@ SfcStepItem* SfcScene::stepById(const QString& id) const
     for (SfcStepItem* s : m_steps)
         if (s->id() == id) return s;
     return nullptr;
+}
+
+// 未声明变量标注：转换条件是 ST 表达式，扫出里面的未声明标识符后打标。
+// 每次按当前条件重算（条件可能被双击改过），转换数量是几十级别，重算即可。
+void SfcScene::setUndeclaredNames(const QSet<QString>& lowerNames)
+{
+    m_undeclared = lowerNames;
+    for (SfcTransitionItem* t : m_transitions) {
+        bool any = false;
+        if (lowerNames.isEmpty() || t->condition().isEmpty()) {
+            t->setUndeclared(false);
+            continue;
+        }
+        // 条件是一行 ST 表达式：按标识符切出来逐个查名单
+        const QString cond = t->condition();
+        int i = 0;
+        while (i < cond.size()) {
+            const QChar c = cond[i];
+            if (c.isLetter() || c == QChar('_')) {
+                const int s0 = i;
+                while (i < cond.size() &&
+                       (cond[i].isLetterOrNumber() || cond[i] == QChar('_')))
+                    ++i;
+                if (lowerNames.contains(cond.mid(s0, i - s0).toLower())) {
+                    any = true;
+                    break;
+                }
+                continue;
+            }
+            ++i;
+        }
+        t->setUndeclared(any);
+    }
 }
 
 // 转换初始位置：全部源步底边中点均值与全部目标步顶边中点均值的中点
@@ -358,6 +486,7 @@ SfcChart SfcScene::Chart() const
         for (const QString& f : t->fromIds()) tr.from.push_back(f.toStdString());
         for (const QString& tt : t->toIds()) tr.to.push_back(tt.toStdString());
         tr.condition = t->condition().toStdString();
+        tr.priority = t->priority();
         c.transitions.push_back(std::move(tr));
     }
     return c;
@@ -771,6 +900,15 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
     auto* form = new QFormLayout;
     auto* condEdit = new QLineEdit(item->condition(), &dlg);
     form->addRow(tr("条件（ST 表达式）："), condEdit);
+    // IEC 61131-3 的 (PRIORITY := n)（跟随参考 matiec 的 transition_priority）。
+    // 0 = 未指定：两条同源转换同拍为真时按图形顺序取第一条；写了数字则小的先胜出
+    //（specialValueText 只在最小值生效、不是 0，所以"未指定"写在标签里而不是靠它）
+    auto* prioSpin = new QSpinBox(&dlg);
+    prioSpin->setRange(-9999, 9999);
+    prioSpin->setValue(item->priority());
+    prioSpin->setToolTip(tr("同一源步的多条转换同拍为真时，只有优先级最小的一条触发；"
+                            "0 = 未指定（按图形顺序），排在正优先级之前、负优先级之后。"));
+    form->addRow(tr("优先级（0 = 未指定）："), prioSpin);
     lay->addLayout(form);
 
     auto* cols = new QHBoxLayout;
@@ -780,7 +918,14 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
         auto* box = new QVBoxLayout;
         box->addWidget(new QLabel(title, &dlg));
         auto* lst = new QListWidget(&dlg);
-        lst->addItems(ids);
+        // 显示步名、data(UserRole) 存 id —— 与"添加…"菜单一致。此前直接
+        // addItems(ids)：既显示裸 id，又让 UserRole 为空，按 OK 时读回的是空串，
+        // 端点被静默清掉（对话框一开一关就把转换改坏了）
+        for (const QString& id : ids) {
+            SfcStepItem* st = stepById(id);
+            auto* it = new QListWidgetItem(st != nullptr ? st->stepName() : id, lst);
+            it->setData(Qt::UserRole, id);  // 悬空 id 原样留着，由编译期点名
+        }
         lst->setMinimumHeight(110);
         box->addWidget(lst);
         auto* row = new QHBoxLayout;
@@ -849,6 +994,10 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
             why = tr("条件不能为空（永不触发的转换请写 FALSE）。");
         else if (fromList->count() == 0 || toList->count() == 0)
             why = tr("转换至少需要一个源步和一个目标步。");
+        else if (fromList->count() > 1 && toList->count() > 1)
+            why = tr("一个转换不能同时有多个源步和多个目标步：IEC 61131-3 里并行"
+                     "汇合与并行分叉各是一个转换，请拆成两条（先汇合到一个步，"
+                     "再由它分叉）。");
         if (!why.isEmpty()) {
             QMessageBox::warning(&dlg, tr("编辑转换"), why);
             return;
@@ -867,6 +1016,7 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
         tos << toList->item(i)->data(Qt::UserRole).toString();
 
     item->setCondition(c);
+    item->setPriority(prioSpin->value());
     item->SetEndpoints(froms, tos);
     updateLinks();
     emit chartChanged();
@@ -890,6 +1040,13 @@ void SfcScene::EditActionsDialog()
     body->addWidget(list);
     body->addWidget(edit, 1);
     lay->addLayout(body);
+
+    // 挂接清单（选中动作 → 哪些步以什么限定符引用它）。动作只是"被步引用"才
+    // 存在的东西：一个动作挂在多个步上时体只编译一份、各步按自己的限定符触发，
+    // 此前这件事在界面上完全看不见 —— 改一个共享动作的体会同时改掉所有引用它的步
+    auto* usage = new QLabel(&dlg);
+    usage->setWordWrap(true);
+    lay->addWidget(usage);
 
     auto* btns = new QHBoxLayout;
     auto* btnAdd = new QToolButton(&dlg);
@@ -922,12 +1079,51 @@ void SfcScene::EditActionsDialog()
         else
             edit->clear();
     };
+    // 改名后各步的旧引用要在显示时映射到新名（提交时才真正改写挂接）
+    auto currentNameOf = [&renames](const std::string& n) -> std::string {
+        const auto it = renames.find(n);
+        return it != renames.end() ? it->second : n;
+    };
+    auto UpdateUsage = [this, list, usage, &tmp, &currentNameOf] {
+        const int r = list->currentRow();
+        if (r < 0 || r >= int(tmp.size())) {
+            usage->clear();
+            return;
+        }
+        const QString name = QString::fromStdString(tmp[size_t(r)].name);
+        QStringList refs;
+        for (SfcStepItem* s : m_steps) {
+            for (const auto& as : s->actions()) {
+                if (QString::fromStdString(currentNameOf(as.action))
+                        .compare(name, Qt::CaseInsensitive) != 0)
+                    continue;
+                QString ref = s->stepName() + QStringLiteral(" (") +
+                              QString::fromStdString(as.qualifier);
+                if (!as.time.empty())
+                    ref += QStringLiteral(", ") + QString::fromStdString(as.time);
+                ref += QLatin1Char(')');
+                refs << ref;
+            }
+        }
+        if (refs.isEmpty())
+            usage->setText(tr("未被任何步挂接：定义不会执行（也不参与编译）。"));
+        else if (refs.size() == 1)
+            usage->setText(tr("被挂接：%1").arg(refs.join(QStringLiteral("、"))));
+        else
+            usage->setText(tr("被 %1 个步共享 —— 体只编译一份，各步按自己的限定符"
+                              "触发：%2")
+                               .arg(refs.size())
+                               .arg(refs.join(QStringLiteral("、"))));
+    };
+
     Reload();
     connect(list, &QListWidget::currentRowChanged, edit, [list, edit, &tmp] {
         const int r = list->currentRow();
         if (r < 0 || r >= int(tmp.size())) return;
         edit->setPlainText(QString::fromStdString(tmp[size_t(r)].body));
     });
+    connect(list, &QListWidget::currentRowChanged, usage, [UpdateUsage] { UpdateUsage(); });
+    UpdateUsage();
     connect(edit, &QPlainTextEdit::textChanged, list, [list, edit, &tmp] {
         const int r = list->currentRow();
         if (r < 0 || r >= int(tmp.size())) return;
@@ -944,7 +1140,8 @@ void SfcScene::EditActionsDialog()
         tmp.push_back({"Action" + std::to_string(n), ""});
         Reload();
     });
-    connect(btnRen, &QToolButton::clicked, this, [this, list, &tmp, &renames] {
+    connect(btnRen, &QToolButton::clicked, this,
+            [this, list, &tmp, &renames, UpdateUsage] {
         const int r = list->currentRow();
         if (r < 0 || r >= int(tmp.size())) return;
         const std::string oldName = tmp[size_t(r)].name;
@@ -970,6 +1167,7 @@ void SfcScene::EditActionsDialog()
         tmp[size_t(r)].name = newName;
         renames[oldName] = newName;
         list->item(r)->setText(QString::fromStdString(newName));
+        UpdateUsage();   // 挂接清单按新名重新解析
     });
     connect(btnDel, &QToolButton::clicked, this, [list, &tmp, &removed, Reload] {
         const int r = list->currentRow();
@@ -1041,6 +1239,20 @@ SfcEditor::SfcEditor(QWidget* parent) : QWidget(parent)
     auto* btnAlign = new QToolButton(bar);
     btnAlign->setText(tr("吸附转换"));
     bl->addWidget(btnAlign);
+    // 视图缩放：−/100%/＋ 三个按钮 + Ctrl+滚轮
+    bl->addSpacing(12);
+    auto* btnZoomOut = new QToolButton(bar);
+    btnZoomOut->setText(QStringLiteral("−"));
+    btnZoomOut->setToolTip(tr("缩小视图（Ctrl+滚轮）"));
+    bl->addWidget(btnZoomOut);
+    auto* btnZoomReset = new QToolButton(bar);
+    btnZoomReset->setText(tr("100%"));
+    btnZoomReset->setToolTip(tr("恢复 100%"));
+    bl->addWidget(btnZoomReset);
+    auto* btnZoomIn = new QToolButton(bar);
+    btnZoomIn->setText(QStringLiteral("＋"));
+    btnZoomIn->setToolTip(tr("放大视图（Ctrl+滚轮）"));
+    bl->addWidget(btnZoomIn);
     auto* hint = new QLabel(
         tr("添加步自动带转换 · 连接可实现分支/跳转 · 双击步或转换编辑"), bar);
     hint->setObjectName(QStringLiteral("hintLabel"));
@@ -1054,7 +1266,17 @@ SfcEditor::SfcEditor(QWidget* parent) : QWidget(parent)
     view->setRenderHint(QPainter::Antialiasing);
     view->setDragMode(QGraphicsView::RubberBandDrag);
     view->setFrameShape(QFrame::NoFrame);
+    // ---- 渲染/滚动性能 ----
+    // 1) 背景（底色 + 网格）缓存成位图：滚动时按区域位块搬移，不重画网格；
+    // 2) 图元重绘区域按"最小+合并"策略计算，避免拖一大堆线时整视口重绘；
+    // 3) 图元自身用 DeviceCoordinateCache（见 SfcStepItem/SfcTransitionItem），
+    //    绘制结果离屏缓存，只平移时不失效 —— 拖动/滚动都直接搬位图。
+    if (SfcRenderCacheEnabled())
+        view->setCacheMode(QGraphicsView::CacheBackground);
+    view->setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
     view->installEventFilter(this);  // Del 键删除选中
+    view->viewport()->installEventFilter(this);   // Ctrl+滚轮缩放
+    m_view = view;
     lay->addWidget(view, 1);
 
     connect(btnAdd, &QToolButton::clicked, this,
@@ -1070,10 +1292,62 @@ SfcEditor::SfcEditor(QWidget* parent) : QWidget(parent)
     connect(btnActs, &QToolButton::clicked, m_scene, &SfcScene::EditActionsDialog);
     connect(btnDel, &QToolButton::clicked, m_scene, &SfcScene::DeleteSelected);
     connect(btnAlign, &QToolButton::clicked, m_scene, &SfcScene::Relayout);
+    connect(btnZoomIn, &QToolButton::clicked, this, [this] { ZoomBy(1.25); });
+    connect(btnZoomOut, &QToolButton::clicked, this, [this] { ZoomBy(1.0 / 1.25); });
+    connect(btnZoomReset, &QToolButton::clicked, this, [this] { SetZoom(1.0); });
+    connect(this, &SfcEditor::zoomChanged, this, [btnZoomReset](double z) {
+        btnZoomReset->setText(QString::number(qRound(z * 100)) + QStringLiteral("%"));
+    });
     connect(m_scene, &SfcScene::chartChanged, this, &SfcEditor::contentChanged);
     // 撤销快照：内容每次变化先记录上一状态
     connect(m_scene, &SfcScene::chartChanged, this, [this] { RecordSnapshot(); });
     m_currentSnap = Snapshot();
+}
+
+void SfcEditor::AddStep()
+{
+    if (m_scene != nullptr) m_scene->AddStepBelow(m_scene->SelectedStep());
+}
+
+void SfcEditor::ConnectSelected()
+{
+    if (m_scene == nullptr) return;
+    SfcStepItem* sel = m_scene->SelectedStep();
+    if (sel == nullptr) {
+        QMessageBox::information(this, tr("连接"), tr("请先选中一个源步。"));
+        return;
+    }
+    m_scene->ConnectTo(sel);
+}
+
+void SfcEditor::EditStepActions()
+{
+    if (m_scene != nullptr) m_scene->EditActionsDialog();
+}
+
+void SfcEditor::AutoLayout()
+{
+    if (m_scene != nullptr) m_scene->Relayout();
+}
+
+void SfcEditor::SetZoom(double z)
+{
+    z = qBound(kZoomMin, z, kZoomMax);
+    if (qFuzzyCompare(z, m_zoom))
+        return;
+    m_zoom = z;
+    if (m_view != nullptr) {
+        // 以视口中心为锚点缩放：视觉上"原地放大/缩小"，不会跳走
+        const QPointF center = m_view->mapToScene(m_view->viewport()->rect().center());
+        m_view->setTransform(QTransform::fromScale(m_zoom, m_zoom));
+        m_view->centerOn(center);
+    }
+    emit zoomChanged(m_zoom);
+}
+
+void SfcEditor::ZoomBy(double factor)
+{
+    SetZoom(m_zoom * factor);
 }
 
 bool SfcEditor::eventFilter(QObject* watched, QEvent* event)
@@ -1082,6 +1356,16 @@ bool SfcEditor::eventFilter(QObject* watched, QEvent* event)
         auto* ke = static_cast<QKeyEvent*>(event);
         if (ke->key() == Qt::Key_Delete) {
             m_scene->DeleteSelected();
+            return true;
+        }
+    }
+    // Ctrl+滚轮缩放（不带 Ctrl 的滚轮照旧交给视图滚动）
+    if (event->type() == QEvent::Wheel) {
+        auto* we = static_cast<QWheelEvent*>(event);
+        if (we->modifiers() & Qt::ControlModifier) {
+            const int dy = we->angleDelta().y();
+            if (dy != 0)
+                ZoomBy(dy > 0 ? 1.1 : 1.0 / 1.1);
             return true;
         }
     }
@@ -1094,8 +1378,23 @@ void SfcEditor::changeEvent(QEvent* ev)
     // 主题切换（调色板广播）：画布底色/网格按新主题取色并整幅重绘
     if (ev->type() == QEvent::ApplicationPaletteChange && m_scene != nullptr) {
         m_scene->setBackgroundBrush(CanvasBgColor());
+        m_scene->InvalidateItemCaches();   // 底色/网格/图元配色都变了：缓存作废
+        const auto vs = m_scene->views();
+        for (QGraphicsView* v : vs)
+            v->resetCachedContent();       // 丢掉 CacheBackground 的背景位图
         m_scene->update();
     }
+}
+
+// 未声明变量标注：转换条件文本底下画红色波浪下划线
+void SfcEditor::SetUndeclaredNames(const QStringList& names)
+{
+    QSet<QString> lower;
+    for (const QString& n : names) {
+        const QString t = n.trimmed();
+        if (!t.isEmpty()) lower.insert(t.toLower());
+    }
+    if (m_scene != nullptr) m_scene->setUndeclaredNames(lower);
 }
 
 void SfcEditor::LoadFrom(const ladderapp::SfcChart& c)

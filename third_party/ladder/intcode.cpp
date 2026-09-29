@@ -98,39 +98,6 @@ void IntCodeBuilder::IntDumpListing(char *outFile)
                 fprintf(f, "increment '%s'", _intCode[i].name1);
                 break;
 
-            case INT_READ_ADC:
-                fprintf(f, "read adc '%s'", _intCode[i].name1);
-                break;
-
-            case INT_SET_PWM:
-                fprintf(f, "set pwm '%s' %s Hz", _intCode[i].name1,
-                    _intCode[i].name2);
-                break;
-
-            case INT_EEPROM_BUSY_CHECK:
-                fprintf(f, "set bit '%s' if EEPROM busy", _intCode[i].name1);
-                break;
-            
-            case INT_EEPROM_READ:
-                fprintf(f, "read EEPROM[%d,%d+1] into '%s'",
-                    _intCode[i].literal, _intCode[i].literal, _intCode[i].name1);
-                break;
-
-            case INT_EEPROM_WRITE:
-                fprintf(f, "write '%s' into EEPROM[%d,%d+1]",
-                    _intCode[i].name1, _intCode[i].literal, _intCode[i].literal);
-                break;
-
-            case INT_UART_SEND:
-                fprintf(f, "uart send from '%s', done? into '%s'",
-                    _intCode[i].name1, _intCode[i].name2);
-                break;
-
-            case INT_UART_RECV:
-                fprintf(f, "uart recv int '%s', have? into '%s'", 
-                    _intCode[i].name1, _intCode[i].name2);
-                break;
-
             case INT_IF_BIT_SET:
                 fprintf(f, "if '%s' {", _intCode[i].name1); indent++;
                 break;
@@ -279,12 +246,26 @@ bool IntUtil::GetNameAndBit(char* name,char* variableName,int& bit)
 //-----------------------------------------------------------------------------
 void IntCodeBuilder::Op(int op, char *name1, char *name2, char *name3, SWORD lit)
 {
+    TrackNesting(op);
     _intCode[_intCodeLen].op = op;
     if(name1) strcpy(_intCode[_intCodeLen].name1, name1);
     if(name2) strcpy(_intCode[_intCodeLen].name2, name2);
     if(name3) strcpy(_intCode[_intCodeLen].name3, name3);
     _intCode[_intCodeLen].literal = lit;
     _intCodeLen++;
+}
+//-----------------------------------------------------------------------------
+// IF 嵌套深度跟踪：INT_IF_* 进层、INT_END_IF 出层（INT_ELSE 不变层）。
+// 用于跳转/标签的"同层"校验 —— 跳进或跳出 IF 组中间会让解释器的 ELSE/END_IF
+// 配对扫描错乱，必须在编译期报出来。
+//-----------------------------------------------------------------------------
+void IntCodeBuilder::TrackNesting(int op)
+{
+    if(INT_IF_GROUP(op)) {
+        _ifDepth++;
+    } else if(op == INT_END_IF) {
+        if(_ifDepth > 0) _ifDepth--;
+    }
 }
 void IntCodeBuilder::Op(int op, char *name1, char *name2, SWORD lit)
 {
@@ -625,6 +606,55 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             }
             setLeaf=true;
             SimLeafState(&(l->poweredAfter), name);
+            break;
+        }
+        case ELEM_LBL: {
+            // 标签：不产码，登记当前位置为跳转目标。重名报错（两个 JMP 跳同一个
+            // 标签是合法的，两个同名标签不是 —— 目标不唯一）。
+            const std::string name = l->d.jmp.name;
+            if(name.empty()) {
+                LdUtil::Error(Lang::Tr("Label has no name; give it one."));
+                _labelError = true;
+                break;
+            }
+            if(_labels.count(name)) {
+                LdUtil::Error(Lang::Tr("Duplicate label '%s'."), name.c_str());
+                _labelError = true;
+                break;
+            }
+            _labels[name] = static_cast<int>(_intCodeLen);
+            _labelDepth[name] = _ifDepth;
+            break;
+        }
+        case ELEM_JMP: {
+            // 跳转线圈：供电时跳到同名标签。目标可能在其后（前向引用），
+            // 先发占位 Op，生成完毕后在 ResolveJumps 里回填。
+            char name[MAX_NAME_LEN];
+            strncpy(name, l->d.jmp.name, MAX_NAME_LEN - 1);
+            name[MAX_NAME_LEN - 1] = '\0';
+            if(name[0] == '\0') {
+                LdUtil::Error(Lang::Tr("Jump coil has no label name; double-click to set it."));
+                _labelError = true;
+                break;
+            }
+            JmpFixup f;
+            f.opIndex = _intCodeLen;
+            f.label = name;
+            f.isEnd = false;
+            f.depth = _ifDepth;
+            _jmpFixups.push_back(f);
+            Op(INT_JMP_IF_BIT_SET, stateInOut, static_cast<SWORD>(0));
+            break;
+        }
+        case ELEM_RET: {
+            // 返回线圈：供电时跳到程序末尾（结束本次扫描，后续梯级不执行）。
+            JmpFixup f;
+            f.opIndex = _intCodeLen;
+            f.label.clear();
+            f.isEnd = true;
+            f.depth = _ifDepth;
+            _jmpFixups.push_back(f);
+            Op(INT_JMP_IF_BIT_SET, stateInOut, static_cast<SWORD>(0));
             break;
         }
         case ELEM_COIL: {
@@ -1105,68 +1135,6 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             break;
         }
 
-        // These four are highly processor-dependent; the int code op does
-        // most of the highly specific work
-        {
-            case ELEM_READ_ADC:
-                Op(INT_IF_BIT_SET, stateInOut);
-                Op(INT_READ_ADC, l->d.readAdc.name);
-                Op(INT_END_IF);
-                break;
-
-            case ELEM_SET_PWM: {
-                Op(INT_IF_BIT_SET, stateInOut);
-                char line[80];
-                // ugh; need a >16 bit literal though, could be >64 kHz
-                sprintf(line, "%d", l->d.setPwm.targetFreq);
-                Op(INT_SET_PWM, l->d.readAdc.name, line);
-                Op(INT_END_IF);
-                break;
-            }
-            case ELEM_PERSIST: {
-                Op(INT_IF_BIT_SET, stateInOut);
-
-                // At startup, get the persistent variable from flash.
-                char isInit[MAX_NAME_LEN];
-                GenSymOneShot(isInit);
-                Op(INT_IF_BIT_CLEAR, isInit);
-                    Op(INT_CLEAR_BIT, Lang::Tr("$scratch"));
-                    Op(INT_EEPROM_BUSY_CHECK, Lang::Tr("$scratch"));
-                    Op(INT_IF_BIT_CLEAR, Lang::Tr("$scratch"));
-                        Op(INT_SET_BIT, isInit);
-                        Op(INT_EEPROM_READ, l->d.persist.var, _eepromAddrFree);
-                    Op(INT_END_IF);
-                Op(INT_END_IF);
-
-                // While running, continuously compare the EEPROM copy of
-                // the variable against the RAM one; if they are different,
-                // write the RAM one to EEPROM. 
-                Op(INT_CLEAR_BIT, Lang::Tr("$scratch"));
-                Op(INT_EEPROM_BUSY_CHECK, Lang::Tr("$scratch"));
-                Op(INT_IF_BIT_CLEAR, Lang::Tr("$scratch"));
-                    Op(INT_EEPROM_READ, Lang::Tr("$scratch"), _eepromAddrFree);
-                    Op(INT_IF_VARIABLE_EQUALS_VARIABLE, Lang::Tr("$scratch"),
-                        l->d.persist.var);
-                    Op(INT_ELSE);
-                        Op(INT_EEPROM_WRITE, l->d.persist.var, _eepromAddrFree);
-                    Op(INT_END_IF);
-                Op(INT_END_IF);
-
-                Op(INT_END_IF);
-
-                _eepromAddrFree += 2;
-                break;
-            }
-            case ELEM_UART_SEND:
-                Op(INT_UART_SEND, l->d.uart.name, stateInOut);
-                break;
-
-            case ELEM_UART_RECV:
-                Op(INT_IF_BIT_SET, stateInOut);
-                Op(INT_UART_RECV, l->d.uart.name, stateInOut);
-                Op(INT_END_IF);
-                break;
-        }
 
         case ELEM_ADD:
         case ELEM_SUB:
@@ -1228,18 +1196,6 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             Op(INT_END_IF);
             break;
         }
-        case ELEM_MASTER_RELAY:
-            // Tricky: must set the master control relay if we reach this
-            // instruction while the master control relay is cleared, because
-            // otherwise there is no good way for it to ever become set
-            // again.
-            Op(INT_IF_BIT_CLEAR, Lang::Tr("$mcr"));
-            Op(INT_SET_BIT, Lang::Tr("$mcr"));
-            Op(INT_ELSE);
-            Op(INT_COPY_BIT_TO_BIT, Lang::Tr("$mcr"), stateInOut);
-            Op(INT_END_IF);
-            break;
-
         case ELEM_SHIFT_REGISTER: {
             char storeName[MAX_NAME_LEN];
             GenSymOneShot(storeName);
@@ -1269,305 +1225,6 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                     Op(INT_SET_VARIABLE_TO_LITERAL, t->dest, t->vals[i]);
                 Op(INT_END_IF);
             }
-            Op(INT_END_IF);
-            break;
-        }
-        case ELEM_PIECEWISE_LINEAR: {
-            // This one is not so obvious; we have to decide how best to
-            // perform the linear interpolation, using our 16-bit fixed
-            // point math.
-            ElemPiecewiseLinear *t = &(l->d.piecewiseLinear);
-            if(t->count == 0) {
-                LdUtil::Error(Lang::Tr("Piecewise linear lookup table with zero elements!"));
-            }
-            int i;
-            int xThis = t->vals[0];
-            for(i = 1; i < t->count; i++) {
-                if(t->vals[i*2] <= xThis) {
-                    LdUtil::Error(Lang::Tr("x values in piecewise linear table must be "
-                        "strictly increasing."));
-                }
-                xThis = t->vals[i*2];
-            }
-            Op(INT_IF_BIT_SET, stateInOut);
-            for(i = t->count - 1; i >= 1; i--) {
-                int thisDx = t->vals[i*2] - t->vals[(i-1)*2];
-                int thisDy = t->vals[i*2 + 1] - t->vals[(i-1)*2 + 1];
-                // The output point is given by
-                //    yout = y[i-1] + (xin - x[i-1])*dy/dx
-                // and this is the best form in which to keep it, numerically
-                // speaking, because you can always fix numerical problems
-                // by moving the PWL points closer together.
-               
-                // Check for numerical problems, and fail if we have them.
-                if((thisDx*thisDy) >= 32767 || (thisDx*thisDy) <= -32768) {
-                    LdUtil::Error(Lang::Tr("Numerical problem with piecewise linear lookup "
-                        "table. Either make the table entries smaller, "
-                        "or space the points together more closely.\r\n\r\n"
-                        "See the help file for details."));
-                }
-
-                // Hack to avoid AVR brge issue again, since long jumps break
-                Op(INT_CLEAR_BIT, Lang::Tr("$scratch"));
-                Op(INT_IF_VARIABLE_LES_LITERAL, t->index, t->vals[i*2]+1);
-                    Op(INT_SET_BIT, Lang::Tr("$scratch"));
-                Op(INT_END_IF);
-                
-                Op(INT_IF_BIT_SET, Lang::Tr("$scratch"));
-                Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch"), t->vals[(i-1)*2]);
-                Op(INT_SET_VARIABLE_SUBTRACT, Lang::Tr("$scratch"), t->index,
-                    Lang::Tr("$scratch"), 0);
-                Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch2"), thisDx);
-                Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch3"), thisDy);
-                Op(INT_SET_VARIABLE_MULTIPLY, t->dest, Lang::Tr("$scratch"), Lang::Tr("$scratch3"),
-                    0);
-                Op(INT_SET_VARIABLE_DIVIDE, t->dest, t->dest, Lang::Tr("$scratch2"), 0);
-
-                Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch"),
-                    t->vals[(i-1)*2 + 1]);
-                Op(INT_SET_VARIABLE_ADD, t->dest, t->dest, Lang::Tr("$scratch"), 0);
-                Op(INT_END_IF);
-            }
-            Op(INT_END_IF);
-            break;
-        }
-        case ELEM_FORMATTED_STRING: {
-            // Okay, this one is terrible and ineffcient, and it's a huge pain
-            // to implement, but people want it a lot. The hard part is that
-            // we have to let the PLC keep cycling, of course, and also that
-            // we must do the integer to ASCII conversion sensisbly, with
-            // only one divide per PLC cycle.
-
-            // This variable is basically our sequencer: it is a counter that
-            // increments every time we send a character.
-            char seq[MAX_NAME_LEN];
-            GenSymFormattedString(seq);
-
-            // The variable whose value we might interpolate.
-            char *var = l->d.fmtdStr.var;
-
-            // This is the state variable for our integer-to-string conversion.
-            // It contains the absolute value of var, possibly with some
-            // of the higher powers of ten missing.
-            char convertState[MAX_NAME_LEN];
-            GenSymFormattedString(convertState);
-
-            // We might need to suppress some leading zeros.
-            char isLeadingZero[MAX_NAME_LEN];
-            GenSymFormattedString(isLeadingZero);
-
-            // This is a table of characters to transmit, as a function of the
-            // sequencer position (though we might have a hole in the middle
-            // for the variable output)
-            char outputChars[MAX_LOOK_UP_TABLE_LEN];
-
-            BOOL mustDoMinus = FALSEQ;
-
-            // The total number of characters that we transmit, including
-            // those from the interpolated variable.
-            int steps;
-
-            // The total number of digits to convert.
-            int digits = -1;
-
-            // So count that now, and build up our table of fixed things to
-            // send.
-            steps = 0;
-            char *p = l->d.fmtdStr.string;
-            while(*p) {
-                if(*p == '\\' && (isdigit(p[1]) || p[1] == '-')) {
-                    if(digits >= 0) {
-                        LdUtil::Error(Lang::Tr("Multiple escapes (\\0-9) present in format "
-                            "string, not allowed."));
-                    }
-                    p++;
-                    if(*p == '-') {
-                        mustDoMinus = TRUEQ;
-                        outputChars[steps++] = 1;
-                        p++;
-                    }
-                    if(!isdigit(*p) || (*p - '0') > 5 || *p == '0') {
-                        LdUtil::Error(Lang::Tr("Bad escape sequence following \\; for a "
-                            "literal backslash, use \\\\"));
-                    }
-                    digits = (*p - '0');
-                    int i;
-                    for(i = 0; i < digits; i++) {
-                        outputChars[steps++] = 0;
-                    }
-                } else if(*p == '\\') {
-                    p++;
-                    switch(*p) {
-                        case 'r': outputChars[steps++] = '\r'; break;
-                        case 'n': outputChars[steps++] = '\n'; break;
-                        case 'b': outputChars[steps++] = '\b'; break;
-                        case 'f': outputChars[steps++] = '\f'; break;
-                        case '\\': outputChars[steps++] = '\\'; break;
-                        case 'x': {
-                            int h, l;
-                            p++;
-                            h = HexDigit(*p);
-                            if(h >= 0) {
-                                p++;
-                                l = HexDigit(*p);
-                                if(l >= 0) {
-                                    outputChars[steps++] = (h << 4) | l;
-                                    break;
-                                }
-                            }
-                            LdUtil::Error(Lang::Tr("Bad escape: correct form is \\xAB."));
-                            break;
-                        }
-                        default:
-                            LdUtil::Error(Lang::Tr("Bad escape '\\%c'"), *p);
-                            break;
-                    }
-                } else {
-                    outputChars[steps++] = *p;
-                }
-                if(*p) p++;
-            }
-
-            if(digits >= 0 && (strlen(var) == 0)) {
-                LdUtil::Error(Lang::Tr("Variable is interpolated into formatted string, but "
-                    "none is specified."));
-            } else if(digits < 0 && (strlen(var) > 0)) {
-                LdUtil::Error(Lang::Tr("No variable is interpolated into formatted string, "
-                    "but a variable name is specified. Include a string like "
-                    "'\\-3', or leave variable name blank."));
-            }
-
-            // We want to respond to rising edges, so yes we need a one shot.
-            char oneShot[MAX_NAME_LEN];
-            GenSymOneShot(oneShot);
-
-            Op(INT_IF_BIT_SET, stateInOut);
-                Op(INT_IF_BIT_CLEAR, oneShot);
-                    Op(INT_SET_VARIABLE_TO_LITERAL, seq, static_cast<SWORD>(0));
-                Op(INT_END_IF);
-            Op(INT_END_IF);
-            Op(INT_COPY_BIT_TO_BIT, oneShot, stateInOut);
-
-            // Everything that involves seqScratch is a terrible hack to
-            // avoid an if statement with a big body, which is the risk
-            // factor for blowing up on PIC16 page boundaries.
-
-            char *seqScratch = Lang::Tr("$scratch3");
-
-            Op(INT_SET_VARIABLE_TO_VARIABLE, seqScratch, seq);
-
-            // No point doing any math unless we'll get to transmit this
-            // cycle, so check that first.
-
-            Op(INT_IF_VARIABLE_LES_LITERAL, seq, steps);
-            Op(INT_ELSE);
-                Op(INT_SET_VARIABLE_TO_LITERAL, seqScratch, -1);
-            Op(INT_END_IF);
-
-            Op(INT_CLEAR_BIT, Lang::Tr("$scratch"));
-            Op(INT_UART_SEND, Lang::Tr("$scratch"), Lang::Tr("$scratch"));
-            Op(INT_IF_BIT_SET, Lang::Tr("$scratch"));
-                Op(INT_SET_VARIABLE_TO_LITERAL, seqScratch, -1);
-            Op(INT_END_IF);
-
-            // So we transmit this cycle, so check out which character.
-            int i;
-            int digit = 0;
-            for(int i = 0; i < steps; i++) {
-                if(outputChars[i] == 0) {
-                    // Note gross hack to work around limit of range for
-                    // AVR brne op, which is +/- 64 instructions.
-                    Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch"), i);
-                    Op(INT_CLEAR_BIT, Lang::Tr("$scratch"));
-                    Op(INT_IF_VARIABLE_EQUALS_VARIABLE, Lang::Tr("$scratch"), seqScratch);
-                        Op(INT_SET_BIT, Lang::Tr("$scratch"));
-                    Op(INT_END_IF);
-
-                    Op(INT_IF_BIT_SET, Lang::Tr("$scratch"));
-
-                    // Start the integer-to-string
-
-                    // If there's no minus, then we have to load up
-                    // convertState ourselves the first time.
-                    if(digit == 0 && !mustDoMinus) {
-                        Op(INT_SET_VARIABLE_TO_VARIABLE, convertState, var);
-                    }
-                    if(digit == 0) {
-                        Op(INT_SET_BIT, isLeadingZero);
-                    }
-                    
-                    Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch"),
-                        TenToThe((digits-digit)-1));
-                    Op(INT_SET_VARIABLE_DIVIDE, Lang::Tr("$scratch2"), convertState,
-                        Lang::Tr("$scratch"), 0);
-                    Op(INT_SET_VARIABLE_MULTIPLY, Lang::Tr("$scratch"), Lang::Tr("$scratch"),
-                        Lang::Tr("$scratch2"), 0);
-                    Op(INT_SET_VARIABLE_SUBTRACT, convertState,
-                        convertState, Lang::Tr("$scratch"), 0);
-                    Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch"), '0');
-                    Op(INT_SET_VARIABLE_ADD, Lang::Tr("$scratch2"), Lang::Tr("$scratch2"),
-                        Lang::Tr("$scratch"), 0);
-
-                    // Suppress all but the last leading zero.
-                    if(digit != (digits - 1)) {
-                        Op(INT_IF_VARIABLE_EQUALS_VARIABLE, Lang::Tr("$scratch"),
-                            Lang::Tr("$scratch2"));
-                            Op(INT_IF_BIT_SET, isLeadingZero);
-                                Op(INT_SET_VARIABLE_TO_LITERAL,
-                                    Lang::Tr("$scratch2"), ' ');
-                            Op(INT_END_IF);
-                        Op(INT_ELSE);
-                            Op(INT_CLEAR_BIT, isLeadingZero);
-                        Op(INT_END_IF);
-                    }
-
-                    Op(INT_END_IF);
-
-                    digit++;
-                } else if(outputChars[i] == 1) {
-                    // do the minus; ugliness to get around the BRNE jump
-                    // size limit, though
-                    Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch"), i);
-                    Op(INT_CLEAR_BIT, Lang::Tr("$scratch"));
-                    Op(INT_IF_VARIABLE_EQUALS_VARIABLE, Lang::Tr("$scratch"), seqScratch);
-                        Op(INT_SET_BIT, Lang::Tr("$scratch"));
-                    Op(INT_END_IF);
-                    Op(INT_IF_BIT_SET, Lang::Tr("$scratch"));
-                       
-                        // Also do the `absolute value' calculation while
-                        // we're at it.
-                        Op(INT_SET_VARIABLE_TO_VARIABLE, convertState, var);
-                        Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch2"), ' ');
-                        Op(INT_IF_VARIABLE_LES_LITERAL, var, static_cast<SWORD>(0));
-                            Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch2"), '-');
-                            Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch"),
-                                static_cast<SWORD>(0));
-                            Op(INT_SET_VARIABLE_SUBTRACT, convertState,
-                                Lang::Tr("$scratch"), var, 0);
-                        Op(INT_END_IF);
-
-                    Op(INT_END_IF);
-                } else {
-                    // just another character
-                    Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch"), i);
-                    Op(INT_IF_VARIABLE_EQUALS_VARIABLE, Lang::Tr("$scratch"), seqScratch);
-                        Op(INT_SET_VARIABLE_TO_LITERAL, Lang::Tr("$scratch2"),
-                            outputChars[i]);
-                    Op(INT_END_IF);
-                }
-            }
-
-            Op(INT_IF_VARIABLE_LES_LITERAL, seqScratch, static_cast<SWORD>(0));
-            Op(INT_ELSE);
-                Op(INT_SET_BIT, Lang::Tr("$scratch"));
-                Op(INT_UART_SEND, Lang::Tr("$scratch2"), Lang::Tr("$scratch"));
-                Op(INT_INCREMENT_VARIABLE, seq);
-            Op(INT_END_IF);
-    
-            // Rung-out state: true if we're still running, else false
-            Op(INT_CLEAR_BIT, stateInOut);
-            Op(INT_IF_VARIABLE_LES_LITERAL, seq, steps);
-                Op(INT_SET_BIT, stateInOut);
             Op(INT_END_IF);
             break;
         }
@@ -1610,7 +1267,14 @@ BOOL IntCodeBuilder::GenerateIntermediateCode()
     // The EEPROM addresses for the `Make Persistent' op are assigned at
     // int code generation time.
     _eepromAddrFree = 0;
-    
+
+    // 跳转/标签状态复位（本类可能被复用多次编译）
+    _jmpFixups.clear();
+    _labels.clear();
+    _labelDepth.clear();
+    _ifDepth = 0;
+    _labelError = false;
+
     _intCodeLen = 0;
     memset(_intCode, 0, sizeof(_intCode));
 
@@ -1635,7 +1299,45 @@ BOOL IntCodeBuilder::GenerateIntermediateCode()
         IntCodeFromCircuit(ELEM_SERIES_SUBCKT, _plc->rungs[i], Lang::Tr("$rung_top"));
     }
 
-    return TRUEQ;
+    ResolveJumps();
+    return _labelError ? FALSEQ : TRUEQ;
+}
+//-----------------------------------------------------------------------------
+// 回填跳转目标：全部梯级生成完毕后调用。标签可能出现在跳转之后（前向引用），
+// 所以 JMP 的目标 literal 生成期只是占位。RET 的目标是程序末尾（Op 数组的
+// "再往后一格"：解释器主循环 pc >= 长度即结束本段）。
+//-----------------------------------------------------------------------------
+void IntCodeBuilder::ResolveJumps()
+{
+    for(const JmpFixup &f : _jmpFixups) {
+        SWORD target;
+        if(f.isEnd) {
+            // 末尾：解释器循环到 pc >= 长度自然结束（literal-1 后 ++ 抵消）
+            target = static_cast<SWORD>(_intCodeLen);
+        } else {
+            auto it = _labels.find(f.label);
+            if(it == _labels.end()) {
+                LdUtil::Error(Lang::Tr("Jump references undefined label '%s'."),
+                    f.label.c_str());
+                _labelError = true;
+                continue;
+            }
+            // 同层校验：JMP 与 LBL 必须在同一 IF 嵌套深度上（正常都为 0，即两者
+            // 都在梯级主干上）。跳进/跳出 IF 组中间会让解释器的 ELSE/END_IF 配对
+            // 扫描错乱，编译期就报出来。
+            auto dit = _labelDepth.find(f.label);
+            if(dit != _labelDepth.end() && dit->second != f.depth) {
+                LdUtil::Error(Lang::Tr("Jump '%s' and its label are on different "
+                    "nesting levels; put the label on its own rung."),
+                    f.label.c_str());
+                _labelError = true;
+                continue;
+            }
+            target = static_cast<SWORD>(it->second);
+        }
+        _intCode[f.opIndex].literal = target;
+    }
+    _jmpFixups.clear();
 }
 IntCodeBuilder::IntCodeBuilder(PlcProgram* plc):
     _plc(plc)

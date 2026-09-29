@@ -194,6 +194,11 @@ public:
     /// 带客户区尺寸的对话框窗口创建
     static QDialog* CreateWindowClient(QString windowName,
         int x, int y, int width, int height, QWidget* parent);
+    /// 对话框标准按钮：横排「确定 / 取消」（按钮挤成一条、英文文案的根源在此）
+    static QDialogButtonBox* MakeDialogButtons(QWidget* parent);
+    /// 对话框收尾：按布局算出的内容尺寸自适应（控件建完、Exec 之前调用），
+    /// minWidth 给长标签留底线；内容高于屏幕时按屏幕高度收
+    static void FitDialog(QDialog* dlg, int minWidth);
     /// 堆（校验分配器，实现见 miscutil.cpp）
     static HANDLE HeapCreateQ(DWORD flOptions, SIZE_T dwInitialSize, SIZE_T dwMaximumSize);
     static LPVOID HeapAllocQ(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes);

@@ -65,9 +65,7 @@ void Dialogs::ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly, char
     CoilGrid = new QGridLayout(CoilDialog);
     CoilDialog->setWindowTitle(QObject::tr("Coil"));
     // CoilDialog->setFixedSize(359,115);
-    QDialogButtonBox *ButtonBox = new QDialogButtonBox(QDialogButtonBox::Ok
-                                                       | QDialogButtonBox::Cancel, Qt::Vertical,
-                                                       CoilDialog);
+    QDialogButtonBox *ButtonBox = UiPort::MakeDialogButtons(CoilDialog);
     NormalRadio = new QRadioButton(QObject::tr("( ) Normal"), CoilDialog);
     NegatedRadio = new QRadioButton(QObject::tr("(/) Negated"), CoilDialog);
     SetOnlyRadio = new QRadioButton(QObject::tr("(S) Set-Only"), CoilDialog);
@@ -95,10 +93,10 @@ void Dialogs::ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly, char
     QLabel* descLabel = new QLabel(QObject::tr("Description:"));
     NameTextbox = new QLineEdit();
     UiPort::FixedFont(NameTextbox);
-    NameTextbox->setFixedWidth(155);
+    NameTextbox->setMinimumWidth(160);   // 固定宽度会在窄对话框里被压成一条缝
     DescTextbox = new QLineEdit();
     UiPort::FixedFont(DescTextbox);
-    DescTextbox->setFixedWidth(155);
+    DescTextbox->setMinimumWidth(160);
     NameGrid->addWidget(textLabel,0,0);
     NameGrid->addWidget(NameTextbox,0,1);
     NameGrid->addWidget(descLabel,1,0);
@@ -149,6 +147,7 @@ void Dialogs::ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly, char
         NormalRadio->setChecked(TRUEQ);
     }
     NameTextbox->setFocus();
+    UiPort::FitDialog(CoilDialog, 480);
     int ret = Dialogs::Exec(CoilDialog);
     switch(ret)
     {

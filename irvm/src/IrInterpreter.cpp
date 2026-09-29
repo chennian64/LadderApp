@@ -15,11 +15,26 @@
 
 #include "ladderapp/common/TimeText.hpp"  // 日期时间族文本↔值（与词法层同一份）
 
+#include <bitset>
 #include <cerrno>
+#include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <limits>
+#include <regex>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX  // 否则 windows.h 的 min/max 宏会炸掉 numeric_limits<>::min()
+#endif
+#include <windows.h>
+#undef LoadImage  // windows.h 的 LoadImage 宏会把成员函数定义改名成 LoadImageA
+#endif
 
 namespace ladderapp {
 namespace rt {
@@ -80,6 +95,13 @@ long long ISqrt(long long v) {
     while (r > 0 && r * r > v) --r;
     while ((r + 1) * (r + 1) <= v) ++r;
     return r;
+}
+
+// 数组批量运算族的元素键：基名 + 声明下标（序号 k 从 0 起，按声明下界 lo 偏移）。
+// 与 OP_ELEM_APPEND_IDX 的运行期元素命名（"arr[2]"）和数组初始化写下的 "arr[1]"
+// 槽键同构 —— 同一文本键就是同一槽。
+std::string AryKey(const std::string& base, long long lo, long long k) {
+    return base + "[" + std::to_string(lo + k) + "]";
 }
 
 bool IsSpaceCh(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
@@ -197,6 +219,118 @@ std::string Utf8TakeFirst(const std::string& s, size_t cap) {
     return s.substr(0, Utf8ByteAt(s, cap));
 }
 
+// ---- 扩展库宿主能力辅助（OP_SYS_* / OP_STR_CASE|TRIM|ADD_DELIM / OP_FILE_*）----
+
+// 本时区相对 UTC 的偏移（毫秒）：把 UTC 分解字段当本地 Civil 交给 mktime，
+// 差值即偏移（东八区为 -8h）。解释器单线程运行，localtime/gmtime 可用。
+long long UtcOffsetMs() {
+    const std::time_t t0 = std::time(nullptr);
+    std::tm g{};
+#if defined(_WIN32)
+    gmtime_s(&g, &t0);
+#else
+    g = *std::gmtime(&t0);
+#endif
+    g.tm_isdst = -1;
+    return static_cast<long long>(std::difftime(std::mktime(&g), t0)) * 1000;
+}
+
+// 本地墙上时钟的 epoch 毫秒（GetSystemDate 一系用；与 OP_TIME_NOW 的逻辑时钟
+// 不同源 —— 那里为了可复现性走累计周期，这里要的是真实日期）。
+long long EpochMsLocal() {
+    const long long utc = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::system_clock::now().time_since_epoch())
+                              .count();
+    return utc - UtcOffsetMs();
+}
+
+// 按本地 epoch 毫秒设置系统时钟（SetSystemDate 一系）。Windows 走 SetSystemTime
+// （吃 UTC，要把本地 epoch 加回偏移）；POSIX 走 clock_settime(CLOCK_REALTIME)。
+bool SetClockLocal(long long epochMsLocal) {
+    const long long utcMs = epochMsLocal + UtcOffsetMs();
+#if defined(_WIN32)
+    const std::time_t t = static_cast<std::time_t>(utcMs / 1000);
+    std::tm u{};
+    gmtime_s(&u, &t);
+    const SYSTEMTIME st{static_cast<WORD>(u.tm_year + 1900), static_cast<WORD>(u.tm_mon + 1),
+                        0, static_cast<WORD>(u.tm_mday), static_cast<WORD>(u.tm_hour),
+                        static_cast<WORD>(u.tm_min),  static_cast<WORD>(u.tm_sec),
+                        static_cast<WORD>(utcMs % 1000)};
+    return SetSystemTime(&st) != 0;
+#else
+    const timespec ts{static_cast<time_t>(utcMs / 1000), static_cast<long>(utcMs % 1000) * 1000000L};
+    return clock_settime(CLOCK_REALTIME, &ts) == 0;
+#endif
+}
+
+// 实数的千分位文本（AddDelimiter）：整数部分每 3 位插 ','；lr 选 LREAL 精度
+//（%.17g 保证 double 往返，REAL 用 %.9g 对应 float32 往返）。指数形态不处理。
+std::string FormatDelims(double v, bool lr) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, lr ? "%.17g" : "%.9g", v);
+    const std::string s(buf);
+    const size_t epos = s.find_first_of("eE");
+    size_t intEnd = s.find('.');
+    if (intEnd == std::string::npos)
+        intEnd = epos != std::string::npos ? epos : s.size();
+    const size_t intBeg = (!s.empty() && s[0] == '-') ? 1 : 0;
+    const std::string intPart = s.substr(intBeg, intEnd - intBeg);
+    std::string grouped;
+    int cnt = 0;
+    for (auto it = intPart.rbegin(); it != intPart.rend(); ++it) {
+        if (cnt && cnt % 3 == 0) grouped += ',';
+        grouped += *it;
+        ++cnt;
+    }
+    std::reverse(grouped.begin(), grouped.end());
+    return s.substr(0, intBeg) + grouped + s.substr(intEnd);
+}
+
+// 大小写折叠：窄串按 Latin-1 字节（含 À-Þ/à-þ 区间，排除 × ÷）；宽串是 UTF-8，
+// 只映射 ASCII 字节 —— 多字节序列的续字节不含 ASCII 字母值，逐字节改是安全的。
+std::string StrCaseFold(const std::string& s, bool wide, bool upper) {
+    std::string r = s;
+    for (char& ch : r) {
+        unsigned char c = static_cast<unsigned char>(ch);
+        if (upper) {
+            if (c >= 'a' && c <= 'z') c -= 32;
+            else if (!wide && c >= 0xE0 && c <= 0xFE && c != 0xF7) c -= 0x20;
+        } else {
+            if (c >= 'A' && c <= 'Z') c += 32;
+            else if (!wide && c >= 0xC0 && c <= 0xDE && c != 0xD7) c += 0x20;
+        }
+        ch = static_cast<char>(c);
+    }
+    return r;
+}
+
+// 去空白（TrimL/TrimR）：ASCII 空白逐字节处理，UTF-8 续字节安全。
+std::string StrTrimSide(const std::string& s, bool left) {
+    size_t b = 0, e = s.size();
+    if (left) while (b < e && IsSpaceCh(s[b])) ++b;
+    else while (e > b && IsSpaceCh(s[e - 1])) --e;
+    return s.substr(b, e - b);
+}
+
+// 读一行（去 \r\n）。返回 false = EOF 且无任何数据；最后一行无换行也交付。
+bool ReadFileLine(FILE* f, std::string* out) {
+    out->clear();
+    char buf[4096];
+    while (std::fgets(buf, sizeof buf, f)) {
+        *out += buf;
+        if (!out->empty() && out->back() == '\n') {
+            out->pop_back();
+            if (!out->empty() && out->back() == '\r') out->pop_back();
+            return true;
+        }
+    }
+    if (!out->empty()) {
+        if (out->back() == '\r') out->pop_back();
+        return true;
+    }
+    return false;
+}
+
 std::string Utf8TakeLast(const std::string& s, size_t take) {
     const size_t total = Utf8Len(s);
     if (take >= total) return s;
@@ -290,6 +424,10 @@ void IrInterpreter::SetBreakpoints(std::vector<BpLoc> bps) {
 }
 
 void IrInterpreter::ClearBreakpoints() { breakpoints_.clear(); }
+
+IrInterpreter::~IrInterpreter() {
+    for (const auto& [h, f] : fileTable_) (void)h, std::fclose(f);
+}
 
 void IrInterpreter::SetRetainVars(std::vector<std::string> names) {
     retains_.assign(std::make_move_iterator(names.begin()),
@@ -462,6 +600,109 @@ bool IrInterpreter::KnownVar(const std::string& name) {
     return DirectView(name) != nullptr;
 }
 
+// ---- 强制表（见头文件注释：判定点唯一，撤除后不主动恢复）----
+
+// 访问名 -> 目标槽名。别名表里 readOnly 是**这条访问**的属性，同一个变量可以同时
+// 有只读访问名与可写原名，所以只读只挡住"通过这个名字强制"，不挡住目标本身。
+std::string IrInterpreter::ForceSlot(const std::string& name, bool* readOnly) const {
+    const auto a = aliases_.find(name);
+    if (a == aliases_.end()) {
+        if (readOnly != nullptr) *readOnly = false;
+        return name;
+    }
+    if (readOnly != nullptr) *readOnly = a->second.readOnly;
+    return a->second.target;
+}
+
+bool IrInterpreter::ForcedBlocks(const std::string& name) {
+    const auto it = forced_.find(name);
+    if (it == forced_.end()) return false;
+    // 告警按名字去重：程序每拍都写同一个强制点，不去重就是把日志刷满，
+    // 真信息反而看不见。撤除后再强制（SetForce）会清掉标记，重新提醒一次。
+    if (warn_ && !forceWarned_[name]) {
+        forceWarned_[name] = true;
+        // 排版走 common 的唯一口径（FormatIecValueText）：布尔给 TRUE/FALSE、字符串给
+        // 引号形态，与监视表/上位机看到的同一份文本，免得同一个值两处写法不同
+        warn_("写入被强制表忽略: '" + name + "' 保持强制值 " +
+              FormatIecValueText(it->second, std::string()));
+    }
+    return true;
+}
+
+bool IrInterpreter::SetForce(const std::string& name, const IrValue& v, std::string& why,
+                             long long strAux, char slotForm) {
+    bool readOnly = false;
+    const std::string slot = ForceSlot(name, &readOnly);
+    if (readOnly) {
+        why = "'" + name + "' 是 READ_ONLY 的 VAR_ACCESS，不能从这里强制（请对目标变量下强制）";
+        return false;
+    }
+    // 与上位机写值同一门禁：只强制已存在的槽/已登记的直接寻址单元，
+    // 不凭空造变量（否则强制表会把幽灵名字带进快照）
+    if (!KnownVar(slot)) {
+        why = "变量 '" + slot + "' 不存在（强制不创建槽位）";
+        return false;
+    }
+    const bool direct = IsDirectName(slot);
+    const auto cur = vars_.find(slot);
+    const bool slotStr = slotForm == 's' ||
+                         (!direct && cur != vars_.end() && cur->second.IsStr());
+    const bool slotReal = slotForm == 'r' ||
+                          (!direct && !slotStr && cur != vars_.end() && cur->second.IsReal());
+    if (v.IsStr() != slotStr) {
+        why = slotStr ? ("'" + slot + "' 是字符串槽，强制值必须是字符串（收到数值）")
+                      : ("'" + slot + "' 不是字符串槽，不能用字符串强制");
+        return false;
+    }
+    if (slotStr && direct) {
+        why = "'" + slot + "' 是直接寻址单元（位/字节/字/双字/长字），没有字符串形态";
+        return false;
+    }
+    // 只有 REAL/LREAL 槽收浮点：直接寻址单元与整型/位串槽收到浮点一律拒绝，
+    // 免得"强制 %MW0 = 2.5"被静默写成 2（表里记 2.5、槽里是 2，两份真相）
+    if (v.IsReal() && !slotReal) {
+        why = "'" + slot + "' 不是 REAL/LREAL 槽，不接受浮点强制值（那是截断）";
+        return false;
+    }
+    // 改判/重下强制时先撤旧条目：否则这次"写穿"会被自己的守卫吞掉，表现是
+    // "在监视表里把强制值从 42 改成 100，程序却一动不动"——那正是这道守卫存在的
+    // 理由，所以要绕开它。登记放在写穿之后，按槽里**实际存下的值**记，于是字符串
+    // 的截断、整数加宽成 REAL 都反映进表里，而不是表与槽各一份真相。
+    forced_.erase(slot);
+    forceWarned_.erase(slot);
+    if (v.IsStr()) SetStr(slot, v.AsStr(), strAux);
+    else if (slotReal) SetReal(slot, v.AsReal());   // 整数强制值在这里按 IEC 加宽
+    else SetVar(slot, v.AsInt());
+    IrValue stored;
+    if (v.IsStr()) stored = IrValue::FromStr(GetStr(slot));
+    else if (slotReal) stored = IrValue::FromReal(GetReal(slot));
+    else stored = IrValue(GetVar(slot));
+    forced_[slot] = stored;
+    return true;
+}
+
+bool IrInterpreter::ReleaseForce(const std::string& name) {
+    bool readOnly = false;
+    const std::string slot = ForceSlot(name, &readOnly);
+    const auto it = forced_.find(slot);
+    if (it == forced_.end()) return false;
+    forced_.erase(it);
+    forceWarned_.erase(slot);   // 再强制时该重新告警一次
+    return true;
+}
+
+std::size_t IrInterpreter::ReleaseAllForces() {
+    const std::size_t n = forced_.size();
+    forced_.clear();
+    forceWarned_.clear();
+    return n;
+}
+
+bool IrInterpreter::IsForced(const std::string& name) {
+    bool readOnly = false;
+    return forced_.count(ForceSlot(name, &readOnly)) > 0;
+}
+
 std::map<std::string, long long> IrInterpreter::IntSnapshot() {
     std::map<std::string, long long> out;
     for (const auto& kv : vars_) out.emplace(kv.first, kv.second.AsInt());
@@ -596,6 +837,7 @@ void IrInterpreter::SetVar(const std::string& name, long long v) {
         SetVar(a->second.target, v);
         return;
     }
+    if (ForcedBlocks(name)) return;
     if (WriteDirect(name, v)) return;
     vars_[name] = IrValue(v);
 }
@@ -626,6 +868,7 @@ void IrInterpreter::SetReal(const std::string& name, double v) {
         SetReal(a->second.target, v);
         return;
     }
+    if (ForcedBlocks(name)) return;
     vars_[name] = IrValue::FromReal(v);
 }
 
@@ -649,6 +892,7 @@ void IrInterpreter::SetStr(const std::string& name, const std::string& v, long l
         SetStr(a->second.target, v, aux);
         return;
     }
+    if (ForcedBlocks(name)) return;
     // aux = 容量 | 宽标记（见 IrModel.hpp 的 PackStrAux）：窄串按字节截，宽串按码点截。
     // 按码点截时不会切进多字节序列中间 —— 这正是"用 UTF-8 承载 WSTRING"必须保证的。
     std::string s = v;
@@ -658,6 +902,22 @@ void IrInterpreter::SetStr(const std::string& name, const std::string& v, long l
         else if (static_cast<long long>(s.size()) > cap) s.resize(static_cast<size_t>(cap));
     }
     vars_[name] = IrValue::FromStr(std::move(s));
+}
+
+// fscanf 读到值后若停在值间空白，feof 指示器不置位（只有越过流尾才置）；
+// xEOF 语义是"后面还有没有值"——跳过值间空白再探一下，撞到流尾 feof 才置 1。
+static void ProbeFileEof(FILE* f) {
+    int c;
+    while ((c = std::fgetc(f)) != EOF && std::isspace(static_cast<unsigned char>(c))) {
+    }
+    if (c != EOF) std::ungetc(c, f);
+}
+
+FILE* IrInterpreter::FileByHandle(const std::string& handleVar) {
+    const long long h = GetVar(handleVar);
+    if (h <= 0) return nullptr;
+    const auto it = fileTable_.find(h);
+    return it == fileTable_.end() ? nullptr : it->second;
 }
 
 bool IrInterpreter::Bit(const std::string& name) { return GetVar(name) != 0; }
@@ -735,6 +995,8 @@ std::vector<ServoAction> IrInterpreter::TakeActions() {
 void IrInterpreter::CycleStart() {
     timeNs_ += cycleUs_ * 1000;   // 逻辑时钟按基周期推进（标准库定时器读它）
     staging_.clear();  // 参数暂存只在同周期内累积有效
+    mcStI_.clear();    // MC 命令暂存同生命周期（上周期残留不能拼进下一条命令）
+    mcStR_.clear();
     elemName_.clear();
     curSeg_ = 0;
     curPc_ = 0;
@@ -768,6 +1030,8 @@ void IrInterpreter::RunOneCycle() {
 bool IrInterpreter::RunActivation(const std::vector<int>& segIds) {
     // 参数暂存/元素名缓冲只在一次激活内累积（与 CycleStart 的口径一致）
     staging_.clear();
+    mcStI_.clear();
+    mcStR_.clear();
     elemName_.clear();
     paused_ = false;
     resumeSkip_ = {-1, -1};
@@ -814,6 +1078,7 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             if (src != vars_.end() && src->second.IsStr()) {
                 SetStr(a.name1, src->second.AsStr(), a.aux);
             } else if (src != vars_.end() && src->second.IsReal()) {
+                if (ForcedBlocks(a.name1)) break;
                 vars_[a.name1] = src->second;
             } else {
                 SetVar(a.name1, GetVar(a.name2));
@@ -857,17 +1122,40 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
                 << (GetVar(a.name3) & kShiftMask)));
             break;
         case OP_SHR: SetVar(a.name1, GetVar(a.name2) >> (GetVar(a.name3) & kShiftMask)); break;
-        case OP_ROL: {  // 真旋转（原版为退化的 SHL）；宽度取存储宽度 int64，
-                        // 与 simulate.cpp 的 INT_SET_VARIABLE_ROL 保持一致，
-                        // 类型模型落地后应改取操作数声明宽度
+        case OP_ROL: {  // 真旋转（原版为退化的 SHL）。旋转宽度取 literal：StCodegen
+                        // 按第一实参的声明位宽下传（8/16/32/64），IEC 语义是在
+                        // 操作数类型宽度内回绕；literal 缺省/非法（梯形图产物）回
+                        // 到 64 位存储宽度，与历史上的存储宽度语义一致。
             unsigned long long x = static_cast<unsigned long long>(GetVar(a.name2));
-            long long n = GetVar(a.name3) & kShiftMask;
-            SetVar(a.name1, static_cast<long long>((x << n) | (x >> ((64 - n) & 63))));
+            long long w = a.literal.AsInt();
+            if (w != 1 && w != 2 && w != 4 && w != 8 && w != 16 && w != 32 && w != 64)
+                w = 64;
+            if (w >= 64) {
+                const long long n = GetVar(a.name3) & kShiftMask;
+                SetVar(a.name1, static_cast<long long>((x << n) | (x >> ((64 - n) & 63))));
+            } else {
+                const unsigned long long mask = (1ULL << w) - 1;
+                const unsigned long long n =
+                    static_cast<unsigned long long>(GetVar(a.name3)) % static_cast<unsigned long long>(w);
+                x &= mask;
+                SetVar(a.name1, static_cast<long long>(((x << n) | (x >> (w - n))) & mask));
+            }
         } break;
-        case OP_ROR: {  // 真旋转（原版右移后丢低位）；同上
+        case OP_ROR: {  // 真旋转（原版右移后丢低位）。宽度口径同 OP_ROL。
             unsigned long long x = static_cast<unsigned long long>(GetVar(a.name2));
-            long long n = GetVar(a.name3) & kShiftMask;
-            SetVar(a.name1, static_cast<long long>((x >> n) | (x << ((64 - n) & 63))));
+            long long w = a.literal.AsInt();
+            if (w != 1 && w != 2 && w != 4 && w != 8 && w != 16 && w != 32 && w != 64)
+                w = 64;
+            if (w >= 64) {
+                const long long n = GetVar(a.name3) & kShiftMask;
+                SetVar(a.name1, static_cast<long long>((x >> n) | (x << ((64 - n) & 63))));
+            } else {
+                const unsigned long long mask = (1ULL << w) - 1;
+                const unsigned long long n =
+                    static_cast<unsigned long long>(GetVar(a.name3)) % static_cast<unsigned long long>(w);
+                x &= mask;
+                SetVar(a.name1, static_cast<long long>(((x >> n) | (x << (w - n))) & mask));
+            }
         } break;
 
         case OP_AND: SetVar(a.name1, GetVar(a.name2) & GetVar(a.name3)); break;
@@ -964,24 +1252,27 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
         case OP_DEREF_LOAD: {  // y := p^
             const long long slot = GetVar(a.name2) - 1;
             if (slot < 0 || static_cast<size_t>(slot) >= slotNames_.size()) {
-                WarnOnce(a.op, "解引用空指针或悬垂指针（值为 0/越界），本段停止执行");
+                Fault(a.op, "解引用空指针或悬垂指针（值为 0/越界），本段停止执行");
                 return;
             }
+            if (ForcedBlocks(a.name1)) break;
             vars_[a.name1] = vars_[slotNames_[static_cast<size_t>(slot)]];
         } break;
         case OP_DEREF_STORE: {  // p^ := v（整槽拷贝，保持 kind）
             const long long slot = GetVar(a.name1) - 1;
             if (slot < 0 || static_cast<size_t>(slot) >= slotNames_.size()) {
-                WarnOnce(a.op, "写入空指针或悬垂指针（值为 0/越界），本段停止执行");
+                Fault(a.op, "写入空指针或悬垂指针（值为 0/越界），本段停止执行");
                 return;
             }
+            // p^ := v 写穿到被指变量：那边若被强制，这次写同样要吞掉
+            if (ForcedBlocks(slotNames_[static_cast<size_t>(slot)])) break;
             vars_[slotNames_[static_cast<size_t>(slot)]] = vars_[a.name2];
         } break;
         case ladderapp::ir::OP_TRAP_RANGE: {  // 子界变量的运行期越界陷阱
             const long long v = GetVar(a.name1);
             const long long lo = a.literal.AsInt(), hi = a.aux;
             if (v < lo || v > hi) {
-                WarnOnce(a.op, "子界变量 '" + a.name2 + "' 只允许 " + std::to_string(lo) +
+                Fault(a.op, "子界变量 '" + a.name2 + "' 只允许 " + std::to_string(lo) +
                                    ".." + std::to_string(hi) + "，收到 " +
                                    std::to_string(v) + "，停止执行本段");
                 return;
@@ -991,7 +1282,7 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             // 枚举转换展开式的"全部不命中"分支：消息文本由 stengine 写进 name1
             // （见 IrModel.hpp 的 OP_TRAP_ENUM 注释），这里只负责停段——与子界越界
             // 同口径，坏值不落进变量
-            WarnOnce(a.op, a.name1);
+            Fault(a.op, a.name1);
             return;
 
         // ---- 字符串 Op ----
@@ -1192,6 +1483,23 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             DoServoAction(a);
             break;
 
+        // ---- MC 运动原语（260-264；FR-6/FR-7，只搬运不解释语义）----
+        case ladderapp::ir::OP_MC_STAGE_I:
+            DoMcStage(a, /*realStage=*/false);
+            break;
+        case ladderapp::ir::OP_MC_STAGE_R:
+            DoMcStage(a, /*realStage=*/true);
+            break;
+        case ladderapp::ir::OP_MC_CMD:
+            DoMcCommand(a);
+            break;
+        case ladderapp::ir::OP_MC_GET_I:
+            DoMcGet(a, /*realGet=*/false);
+            break;
+        case ladderapp::ir::OP_MC_GET_R:
+            DoMcGet(a, /*realGet=*/true);
+            break;
+
         // ---- 跳转（literal=段内目标 0 基下标；不参与 IF 嵌套计数；
         //      for 循环的 pc++ 使 literal-1 落在目标 Op，与 simulate 一致）----
         case ladderapp::ir::OP_BCD_TO_BIN: {
@@ -1242,6 +1550,238 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             SetVar(a.name1, TimeMs());
             break;
 
+        // ---- 扩展库宿主能力：日期和时间 / 字符串 / 文件操作 ----
+        case ladderapp::ir::OP_SYS_EPOCH_MS:
+            SetVar(a.name1, EpochMsLocal());
+            break;
+        case ladderapp::ir::OP_SYS_SET_CLOCK:
+            SetVar(a.name1, SetClockLocal(GetVar(a.name2)) ? 1 : 0);
+            break;
+        case ladderapp::ir::OP_STR_CASE:
+            SetStr(a.name1,
+                   StrCaseFold(GetStr(a.name2), ladderapp::ir::StrAuxWide(a.aux),
+                               a.name3 != "L"),
+                   a.aux);
+            break;
+        case ladderapp::ir::OP_STR_TRIM:
+            SetStr(a.name1,
+                   StrTrimSide(GetStr(a.name2), a.name3 == "L"), a.aux);
+            break;
+        case ladderapp::ir::OP_STR_BYTE_SUM: {
+            const std::string s = GetStr(a.name2);
+            long long sum = 0;
+            for (const unsigned char c : s) sum += c;
+            SetVar(a.name1, sum);
+            break;
+        }
+        case ladderapp::ir::OP_STR_BYTE_LEN:
+            SetVar(a.name1, static_cast<long long>(GetStr(a.name2).size()));
+            break;
+        case ladderapp::ir::OP_STR_ADD_DELIM:
+            SetStr(a.name1, FormatDelims(GetReal(a.name2), a.name3 == "L"), a.aux);
+            break;
+        case ladderapp::ir::OP_STR_SUB_DELIM: {
+            std::string s = GetStr(a.name2);
+            s.erase(std::remove_if(s.begin(), s.end(),
+                                   [](char c) { return c == ',' || c == ' ' || c == '_'; }),
+                    s.end());
+            IrValue v;
+            if (ParseIecNum(s, true, &v)) SetReal(a.name1, v.AsReal());
+            else {
+                WarnOnce(a.op, "SubDelimiter: 无法解析的数字文本，按 0 处理");
+                SetReal(a.name1, 0.0);
+            }
+            break;
+        }
+        case ladderapp::ir::OP_FILE_OPEN: {
+            const std::string mode = GetStr(a.name3);
+            if (mode != "r" && mode != "w" && mode != "a") {
+                WarnOnce(a.op, "FILE_OPEN: 模式必须是 'r'/'w'/'a'");
+                SetVar(a.name1, 0);
+                break;
+            }
+            FILE* f = std::fopen(GetStr(a.name2).c_str(),
+                                 mode == "r" ? "rb" : (mode == "w" ? "wb" : "ab"));
+            if (f == nullptr) {
+                WarnOnce(a.op, "FILE_OPEN: 打开失败：" + GetStr(a.name2));
+                SetVar(a.name1, 0);
+                break;
+            }
+            SetVar(a.name1, fileNextHandle_);
+            fileTable_[fileNextHandle_++] = f;
+            break;
+        }
+        case ladderapp::ir::OP_FILE_CLOSE: {
+            FILE* f = FileByHandle(a.name2);
+            long long ok = 0;
+            if (f != nullptr) {
+                ok = std::fclose(f) == 0 ? 1 : 0;
+                fileTable_.erase(GetVar(a.name2));
+            } else {
+                WarnOnce(a.op, "FILE_CLOSE: 无效句柄");
+            }
+            SetVar(a.name1, ok);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_GETS: {
+            FILE* f = FileByHandle(a.name2);
+            std::string line;
+            if (f != nullptr) ReadFileLine(f, &line);
+            else WarnOnce(a.op, "FILE_GETS: 无效句柄");
+            SetStr(a.name1, line, a.aux);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_EOF: {
+            FILE* f = FileByHandle(a.name2);
+            SetVar(a.name1, (f != nullptr && std::feof(f) != 0) ? 1 : 0);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_PUTS: {
+            FILE* f = FileByHandle(a.name2);
+            long long ok = 0;
+            if (f != nullptr) {
+                const std::string s = GetStr(a.name3);
+                ok = std::fwrite(s.data(), 1, s.size(), f) == s.size() &&
+                             std::fputc('\n', f) != EOF
+                         ? 1
+                         : 0;
+            } else {
+                WarnOnce(a.op, "FILE_PUTS: 无效句柄");
+            }
+            SetVar(a.name1, ok);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_SEEK: {
+            FILE* f = FileByHandle(a.name2);
+            SetVar(a.name1,
+                   f != nullptr &&
+                           std::fseek(f, static_cast<long>(GetVar(a.name3)), SEEK_SET) == 0
+                       ? 1
+                       : 0);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_TELL: {
+            FILE* f = FileByHandle(a.name2);
+            long long pos = -1;
+            if (f != nullptr) {
+                const long p = std::ftell(f);
+                if (p >= 0) pos = p;
+            }
+            SetVar(a.name1, pos);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_COPY: {
+            std::error_code ec;
+            const bool ok = std::filesystem::copy_file(
+                GetStr(a.name2), GetStr(a.name3),
+                std::filesystem::copy_options::overwrite_existing, ec);
+            if (!ok) WarnOnce(a.op, "FILE_COPY: 复制失败：" + GetStr(a.name2));
+            SetVar(a.name1, ok ? 1 : 0);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_REMOVE: {
+            std::error_code ec;
+            const bool ok = std::filesystem::remove(GetStr(a.name2), ec);
+            if (!ok) WarnOnce(a.op, "FILE_REMOVE: 删除失败：" + GetStr(a.name2));
+            SetVar(a.name1, ok ? 1 : 0);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_RENAME: {
+            std::error_code ec;
+            std::filesystem::rename(GetStr(a.name2), GetStr(a.name3), ec);
+            if (ec) WarnOnce(a.op, "FILE_RENAME: 改名失败：" + GetStr(a.name2));
+            SetVar(a.name1, ec ? 0 : 1);
+            break;
+        }
+        case ladderapp::ir::OP_DIR_CREATE: {
+            std::error_code ec;
+            const bool ok = std::filesystem::create_directory(GetStr(a.name2), ec);
+            if (!ok) WarnOnce(a.op, "DIR_CREATE: 创建失败：" + GetStr(a.name2));
+            SetVar(a.name1, ok ? 1 : 0);
+            break;
+        }
+        case ladderapp::ir::OP_DIR_REMOVE: {
+            std::error_code ec;
+            const bool ok = std::filesystem::remove(GetStr(a.name2), ec);
+            if (!ok) WarnOnce(a.op, "DIR_REMOVE: 删除失败（非空目录不会被删除）：" + GetStr(a.name2));
+            SetVar(a.name1, ok ? 1 : 0);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_FIND: {
+            // 模式 = 目录 + 通配文件名（如 "C:/data/*.txt"）；匹配项换行连接，非递归。
+            namespace fs = std::filesystem;
+            const std::string pat = GetStr(a.name2);
+            const fs::path p(pat);
+            const fs::path dir = p.has_parent_path() ? p.parent_path() : fs::path(".");
+            // 通配符转正则：先整体转义，再还原 * -> .*、? -> .
+            std::string rx = p.filename().string();
+            for (size_t i = 0; i < rx.size(); ++i) {
+                const char c = rx[i];
+                if (c == '*') { rx.replace(i, 1, ".*"); ++i; }
+                else if (c == '?') { rx.replace(i, 1, "."); ++i; }
+                else if (std::strchr(R"(\.^$|()[]{}+)", c) != nullptr) { rx.insert(i, "\\"); ++i; }
+            }
+            std::string list;
+            std::error_code ec;
+            if (fs::exists(dir, ec)) {
+                const std::regex re(rx);
+                for (const auto& ent : fs::directory_iterator(dir, ec)) {
+                    const std::string fn = ent.path().filename().string();
+                    if (std::regex_match(fn, re)) {
+                        if (!list.empty()) list += '\n';
+                        list += fn;
+                    }
+                }
+            } else {
+                WarnOnce(a.op, "FILE_FIND: 目录不存在：" + dir.string());
+            }
+            SetStr(a.name1, list, a.aux);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_WRITE_VAL: {
+            FILE* f = FileByHandle(a.name2);
+            long long ok = 0;
+            const long long kind = ladderapp::ir::FileValKind(a.aux);
+            if (f != nullptr) {
+                if (kind == 0) ok = std::fprintf(f, "%lld ", GetVar(a.name3)) >= 0 ? 1 : 0;
+                else if (kind == 1) ok = std::fprintf(f, "%.17g ", GetReal(a.name3)) >= 0 ? 1 : 0;
+                else {
+                    const std::string s = GetStr(a.name3);
+                    ok = std::fwrite(s.data(), 1, s.size(), f) == s.size() ? 1 : 0;
+                }
+            } else {
+                WarnOnce(a.op, "FILE_WRITE_VAL: 无效句柄");
+            }
+            SetVar(a.name1, ok);
+            break;
+        }
+        case ladderapp::ir::OP_FILE_READ_VAL: {
+            FILE* f = FileByHandle(a.name2);
+            const long long kind = ladderapp::ir::FileValKind(a.aux);
+            if (f == nullptr) {
+                WarnOnce(a.op, "FILE_READ_VAL: 无效句柄");
+                if (kind == 1) SetReal(a.name1, 0.0);
+                else SetVar(a.name1, 0);
+                break;
+            }
+            if (kind == 0) {
+                long long v = 0;
+                if (std::fscanf(f, "%lld", &v) != 1) v = 0;
+                ProbeFileEof(f);
+                SetVar(a.name1, v);
+            } else if (kind == 1) {
+                double d = 0.0;
+                if (std::fscanf(f, "%lf", &d) != 1) d = 0.0;
+                ProbeFileEof(f);
+                SetReal(a.name1, d);
+            } else {
+                std::string line;
+                ReadFileLine(f, &line);
+                SetStr(a.name1, line, a.aux);
+            }
+            break;
+        }
+
         case ladderapp::ir::OP_JMP:
             pc = static_cast<int>(a.literal.AsInt()) - 1;
             break;
@@ -1267,7 +1807,7 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             const long long idx = GetVar(a.name1);
             if (ladderapp::ir::UnpackElemBounds(a.literal.AsInt(), &lo, &hi) &&
                 (idx < lo || idx > hi)) {
-                WarnOnce(a.op, "数组下标越界：" + a.name1 + "=" +
+                Fault(a.op, "数组下标越界：" + a.name1 + "=" +
                                    std::to_string(idx) + " 不在 [" +
                                    std::to_string(lo) + ".." + std::to_string(hi) +
                                    "] 内（元素名 " + elemName_ + "[...]），停止执行本段");
@@ -1276,12 +1816,30 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             elemName_ += "[" + std::to_string(idx) + "]";
             break;
         }
+        case ladderapp::ir::OP_ELEM_VBASE: {
+            // 指针基址：把缓冲里的指针槽名换成被指向变量的基名（stengine 的
+            // p^[i] / p^.field / pp^^[i]）。首段 VBASE 带 name1（指针槽名，省掉
+            // 前置 ELEM_BASE）；链式多级解引用的后续 VBASE 不带 name1，读当前缓冲
+            // —— 那时的缓冲是上一层解析出的中间指针槽名。
+            const std::string ptrSlot = a.name1.empty() ? elemName_ : a.name1;
+            const long long slot = GetVar(ptrSlot) - 1;
+            if (slot < 0 || static_cast<size_t>(slot) >= slotNames_.size()) {
+                Fault(a.op, "解引用空指针或悬垂指针（" + ptrSlot +
+                                " 的值为 0/越界），本段停止执行");
+                return;
+            }
+            elemName_ = slotNames_[static_cast<size_t>(slot)];
+            break;
+        }
         case ladderapp::ir::OP_ELEM_LOAD:
             // 元素访问 = 按名解析出的整槽拷贝：必须保持 kind，否则 REAL 数组
             // 元素会被整数视图截断（类型匹配由生成期保证）
+            if (ForcedBlocks(a.name1)) break;
             vars_[a.name1] = vars_[elemName_];
             break;
         case ladderapp::ir::OP_ELEM_STORE:
+            // 目标元素名是 arr[i] 一类的展开名，与整槽同名同判据
+            if (ForcedBlocks(elemName_)) break;
             vars_[elemName_] = vars_[a.name1];
             break;
 
@@ -1289,12 +1847,259 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             SetVar(a.name1, ISqrt(GetVar(a.name2)));
             break;
 
+        case ladderapp::ir::OP_ENO_PUSH:
+            enoStack_.push_back(a.name1);
+            break;
+        case ladderapp::ir::OP_TASK_CTL: {
+            // 任务服务：宿主没装回调就说明这个执行环境不驱动调度器（编辑器仿真是
+            // 这种）—— 按故障处理并停段，不能静默当 no-op：那样"我停了慢任务"在
+            // 仿真里看着生效，下载到现场才不生效，是最难查的一类不一致。
+            const char* svc = a.aux == 0 ? "STOP" : a.aux == 1 ? "START" : "RESET";
+            if (!taskCtl_) {
+                Fault(a.op, "任务服务 " + a.name1 + "." + svc +
+                                "() 没有可用的任务控制通道（当前执行环境不驱动调度器）");
+                return;
+            }
+            if (!taskCtl_(a.name1, static_cast<int>(a.aux))) {
+                Fault(a.op, "任务服务 " + a.name1 + "." + svc +
+                                "() 失败：工程里没有这个名字的任务");
+                return;
+            }
+            break;
+        }
+        case ladderapp::ir::OP_ENO_POP:
+            // 判空是为了不让展开顺序把栈弹成负的（故障时整栈已清，见 Fault）
+            if (!enoStack_.empty()) enoStack_.pop_back();
+            break;
+
+        // ---- 数据处理指令族（信捷指令对齐，Op 约定见 IrModel.hpp）----
+        case ladderapp::ir::OP_SEXT: {  // 低 literal 位符号扩展
+            const long long v = GetVar(a.name2), bits = a.literal.AsInt();
+            if (bits <= 0) SetVar(a.name1, 0);
+            else if (bits >= 64) SetVar(a.name1, v);
+            else SetVar(a.name1, (v << (64 - bits)) >> (64 - bits));
+        } break;
+        case ladderapp::ir::OP_ZEXT: {  // 低 literal 位之外的高位清零
+            const long long v = GetVar(a.name2), bits = a.literal.AsInt();
+            if (bits <= 0) SetVar(a.name1, 0);
+            else if (bits >= 64) SetVar(a.name1, v);
+            else SetVar(a.name1, v & ((1LL << bits) - 1));
+        } break;
+        case ladderapp::ir::OP_BITS_TO_REAL: {  // IEEE754 单精度位型 → REAL
+            const unsigned int bits = static_cast<unsigned int>(GetVar(a.name2) & 0xFFFFFFFFLL);
+            float f = 0;
+            std::memcpy(&f, &bits, sizeof(f));
+            SetReal(a.name1, f);
+        } break;
+        case ladderapp::ir::OP_REAL_TO_BITS: {  // REAL → IEEE754 单精度位型（整数承载）
+            const float f = static_cast<float>(GetReal(a.name2));
+            unsigned int bits = 0;
+            std::memcpy(&bits, &f, sizeof(bits));
+            SetVar(a.name1, static_cast<long long>(bits));
+        } break;
+        case ladderapp::ir::OP_SWAP_BYTES: {  // 低 aux(2/4) 字节序反转：字 SWAP / 双字 DSWAP
+            const unsigned long long v = static_cast<unsigned long long>(GetVar(a.name2));
+            const int w = a.aux == 4 ? 4 : 2;
+            unsigned long long r = 0;
+            for (int b = 0; b < w; ++b)
+                r |= ((v >> (8 * b)) & 0xFFULL) << (8 * (w - 1 - b));
+            const unsigned long long mask = (1ULL << (8 * w)) - 1;
+            SetVar(a.name1, static_cast<long long>((v & ~mask) | r));
+        } break;
+        case ladderapp::ir::OP_POPCNT:  // 置 1 位计数（信捷 SUM）
+            SetVar(a.name1, static_cast<long long>(std::bitset<64>(
+                                static_cast<unsigned long long>(GetVar(a.name2))).count()));
+            break;
+        case ladderapp::ir::OP_RAND: {
+            // xorshift64* 单序列、固定种子：自测/仿真可确定性复现
+            unsigned long long x = rng_;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            rng_ = x;
+            const long long m = a.literal.AsInt();
+            SetVar(a.name1, m > 0 ? static_cast<long long>(
+                                       (x * 0x2545F4914F6CDD1DULL) %
+                                       static_cast<unsigned long long>(m))
+                                  : 0);
+        } break;
+        case ladderapp::ir::OP_NUM_TO_HEX: {
+            static const char* kHex = "0123456789ABCDEF";
+            unsigned long long v = static_cast<unsigned long long>(GetVar(a.name2));
+            char buf[16];
+            int len = 0;
+            do {
+                buf[len++] = kHex[v & 0xF];
+                v >>= 4;
+            } while (v && len < 16);
+            const long long digits = a.aux;  // 0 = 最短表示
+            while (len < digits && len < 16) buf[len++] = '0';
+            std::string s;
+            while (len > 0) s += buf[--len];
+            SetStr(a.name1, s, 0);
+        } break;
+        case ladderapp::ir::OP_HEX_TO_NUM: {
+            std::string s = GetStr(a.name2);
+            if (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+                s = s.substr(2);
+            // 复用 IEC 文本解析（16# 前缀、_ 分隔符同口径）：无前缀时补上
+            IrValue v;
+            const bool ok = ParseIecNum(s.find('#') == std::string::npos ? "16#" + s : s,
+                                        false, &v);
+            if (!ok)
+                WarnOnce(a.op, "非法十六进制文本 '" + GetStr(a.name2) + "'，结果取 0");
+            SetVar(a.name1, ok ? v.AsInt() : 0);
+        } break;
+        case ladderapp::ir::OP_BIT_TEST:  // 信捷 BON：第 N 位测试 → 0/1
+            SetVar(a.name1, (GetVar(a.name2) >> (GetVar(a.name3) & kShiftMask)) & 1);
+            break;
+        case ladderapp::ir::OP_REAL_IS_OK:  // 信捷 FloatCheck：1 = 有限值，0 = NaN/±Inf
+            SetVar(a.name1, std::isfinite(GetReal(a.name2)) ? 1 : 0);
+            break;
+
+        // ---- 数组批量运算族（信捷"数组批量运算"组 + 传送族的块指令）----
+        // 元素槽按 "基名[声明下标]" 文本键寻址；aux 打包 (目标下界, 源下界)，
+        // literal = 元素个数。源槽不存在按 0 读（与普通变量读取同口径）。
+        case ladderapp::ir::OP_ARY_ADD:
+        case ladderapp::ir::OP_ARY_SUB:
+        case ladderapp::ir::OP_ARY_MUL:
+        case ladderapp::ir::OP_ARY_DIV:
+        case ladderapp::ir::OP_ARY_MOD:
+        case ladderapp::ir::OP_ARY_AND:
+        case ladderapp::ir::OP_ARY_OR:
+        case ladderapp::ir::OP_ARY_XOR: {
+            long long dLo = 0, sLo = 0;
+            ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
+            const long long n = a.literal.AsInt();
+            for (long long k = 0; k < n; ++k) {
+                const std::string d = AryKey(a.name1, dLo, k);
+                if (ForcedBlocks(d)) continue;
+                const long long x = GetVar(AryKey(a.name2, sLo, k));
+                const long long y = GetVar(AryKey(a.name3, sLo, k));
+                long long r = 0;
+                switch (a.op) {  // 除 0/模 0 与单值运算同口径：结果 0，不停段
+                case ladderapp::ir::OP_ARY_ADD: r = x + y; break;
+                case ladderapp::ir::OP_ARY_SUB: r = x - y; break;
+                case ladderapp::ir::OP_ARY_MUL: r = x * y; break;
+                case ladderapp::ir::OP_ARY_DIV: r = y == 0 ? 0 : x / y; break;
+                case ladderapp::ir::OP_ARY_MOD: r = y == 0 ? 0 : x % y; break;
+                case ladderapp::ir::OP_ARY_AND: r = x & y; break;
+                case ladderapp::ir::OP_ARY_OR: r = x | y; break;
+                default: r = x ^ y; break;
+                }
+                SetVar(d, r);
+            }
+        } break;
+        case ladderapp::ir::OP_ARY_MAX:
+        case ladderapp::ir::OP_ARY_MIN:
+        case ladderapp::ir::OP_ARY_SUM: {
+            long long dLo = 0, sLo = 0;
+            ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
+            const long long n = a.literal.AsInt();
+            long long acc = a.op == ladderapp::ir::OP_ARY_MAX
+                                ? std::numeric_limits<long long>::min()
+                            : a.op == ladderapp::ir::OP_ARY_MIN
+                                ? std::numeric_limits<long long>::max()
+                                : 0;
+            for (long long k = 0; k < n; ++k) {
+                const long long v = GetVar(AryKey(a.name2, sLo, k));
+                if (a.op == ladderapp::ir::OP_ARY_MAX) acc = v > acc ? v : acc;
+                else if (a.op == ladderapp::ir::OP_ARY_MIN) acc = v < acc ? v : acc;
+                else acc += v;
+            }
+            SetVar(a.name1, acc);
+        } break;
+        case ladderapp::ir::OP_ARY_AVE: {  // 实型均值
+            long long dLo = 0, sLo = 0;
+            ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
+            const long long n = a.literal.AsInt();
+            double sum = 0;
+            for (long long k = 0; k < n; ++k)
+                sum += static_cast<double>(GetVar(AryKey(a.name2, sLo, k)));
+            SetReal(a.name1, n > 0 ? sum / static_cast<double>(n) : 0.0);
+        } break;
+        case ladderapp::ir::OP_ARY_SORT: {  // 原地升序（name1 既是源也是目标）
+            long long dLo = 0, sLo = 0;
+            ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
+            const long long n = a.literal.AsInt();
+            std::vector<long long> v;
+            v.reserve(static_cast<size_t>(n > 0 ? n : 0));
+            for (long long k = 0; k < n; ++k)
+                v.push_back(GetVar(AryKey(a.name1, dLo, k)));
+            std::sort(v.begin(), v.end());
+            for (long long k = 0; k < n; ++k) {
+                const std::string key = AryKey(a.name1, dLo, k);
+                if (!ForcedBlocks(key)) SetVar(key, v[static_cast<size_t>(k)]);
+            }
+        } break;
+        case ladderapp::ir::OP_ARY_SEARCH: {  // 返回声明下标（1 基数组即序号），未命中 0
+            long long dLo = 0, sLo = 0;
+            ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
+            const long long n = a.literal.AsInt();
+            const long long want = GetVar(a.name3);
+            long long at = 0;
+            for (long long k = 0; k < n && at == 0; ++k)
+                if (GetVar(AryKey(a.name2, sLo, k)) == want) at = sLo + k;
+            SetVar(a.name1, at);
+        } break;
+        case ladderapp::ir::OP_ARY_COPY: {  // 信捷 BMOV：整槽拷贝保持形态（REAL 数组不失真）
+            long long dLo = 0, sLo = 0;
+            ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
+            const long long n = a.literal.AsInt();
+            for (long long k = 0; k < n; ++k) {
+                const std::string d = AryKey(a.name1, dLo, k);
+                if (ForcedBlocks(d)) continue;
+                vars_[d] = vars_[AryKey(a.name2, sLo, k)];
+            }
+        } break;
+        case ladderapp::ir::OP_ARY_FILL: {  // 信捷 FMOV：填充值形态随源槽（REAL 源填 REAL 数组）
+            long long dLo = 0, sLo = 0;
+            ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
+            const long long n = a.literal.AsInt();
+            const IrValue val = vars_[a.name2];
+            for (long long k = 0; k < n; ++k) {
+                const std::string d = AryKey(a.name1, dLo, k);
+                if (ForcedBlocks(d)) continue;
+                vars_[d] = val;
+            }
+        } break;
+        case ladderapp::ir::OP_XCH:  // 信捷 XCH：字交换（整数视图，直接寻址单元同口径）
+            if (!ForcedBlocks(a.name1) && !ForcedBlocks(a.name2)) {
+                const long long t = GetVar(a.name1);
+                SetVar(a.name1, GetVar(a.name2));
+                SetVar(a.name2, t);
+            }
+            break;
+        case ladderapp::ir::OP_WTOB: {  // 第 k 个字拆两字节：D[2k] 低 / D[2k+1] 高（声明下标）
+            long long dLo = 0, sLo = 0;
+            ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
+            const long long n = a.literal.AsInt();
+            for (long long k = 0; k < n; ++k) {
+                const long long w = GetVar(AryKey(a.name2, sLo, k));
+                const std::string dl = AryKey(a.name1, dLo, 2 * k);
+                const std::string dh = AryKey(a.name1, dLo, 2 * k + 1);
+                if (!ForcedBlocks(dl)) SetVar(dl, w & 0xFF);
+                if (!ForcedBlocks(dh)) SetVar(dh, (w >> 8) & 0xFF);
+            }
+        } break;
+        case ladderapp::ir::OP_BTOW: {  // 两字节拼一个字：D[k] := S[2k] | S[2k+1]<<8
+            long long dLo = 0, sLo = 0;
+            ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
+            const long long n = a.literal.AsInt();
+            for (long long k = 0; k < n; ++k) {
+                const std::string d = AryKey(a.name1, dLo, k);
+                if (ForcedBlocks(d)) continue;
+                SetVar(d, (GetVar(AryKey(a.name2, sLo, 2 * k)) & 0xFF) |
+                              ((GetVar(AryKey(a.name2, sLo, 2 * k + 1)) & 0xFF) << 8));
+            }
+        } break;
+
         case OP_END_OF_PROGRAM:
             pc = n;
             return;
 
         default:  // simulate: oops()；运行时告警并停止本段（不崩溃）
-            WarnOnce(a.op, "未知 Op，停止执行本段");
+            Fault(a.op, "未知 Op，停止执行本段");
             return;
         }
     }
@@ -1361,6 +2166,128 @@ void IrInterpreter::DoServoAction(const IrOp& a) {
     }
     actions_.push_back(act);
     staging_.clear();  // 动作产生后清空暂存
+}
+
+// ---- MC 运动原语 ----
+void IrInterpreter::DoMcStage(const IrOp& a, bool realStage) {
+    const long long slot = a.literal.AsInt();
+    if (slot < 0) {
+        WarnOnce(a.op, "MC 参数槽号为负（产码错误），忽略该暂存");
+        return;
+    }
+    if (realStage)
+        mcStR_[slot] = GetReal(a.name1);
+    else
+        mcStI_[slot] = GetVar(a.name1);
+}
+
+void IrInterpreter::DoMcCommand(const IrOp& a) {
+    McCommand cmd;
+    cmd.kind = static_cast<int>(a.literal.AsInt());
+    // 稀疏槽号 → 稠密向量（越槽位补 0；codegen 契约下槽号是 kMcArg* 小整数）
+    auto densify = [](const std::map<long long, long long>& m) {
+        std::vector<long long> v;
+        if (!m.empty()) v.assign(static_cast<size_t>(m.rbegin()->first) + 1, 0);
+        for (const auto& kv : m)
+            if (kv.first >= 0) v[static_cast<size_t>(kv.first)] = kv.second;
+        return v;
+    };
+    auto densifyR = [](const std::map<long long, double>& m) {
+        std::vector<double> v;
+        if (!m.empty()) v.assign(static_cast<size_t>(m.rbegin()->first) + 1, 0.0);
+        for (const auto& kv : m)
+            if (kv.first >= 0) v[static_cast<size_t>(kv.first)] = kv.second;
+        return v;
+    };
+    cmd.iargs = densify(mcStI_);
+    cmd.rargs = densifyR(mcStR_);
+    mcStI_.clear();
+    mcStR_.clear();
+    // 轴组位置向量：从 LREAL 数组槽整包读出，宿主不必回调解释器
+    const long long vecN = a.aux;
+    if (!a.name1.empty() && vecN > 0) {
+        cmd.vectorBase = a.name1;
+        cmd.vector.reserve(static_cast<size_t>(vecN));
+        for (long long i = 0; i < vecN; ++i)
+            cmd.vector.push_back(GetReal(a.name1 + "[" + std::to_string(i) + "]"));
+    }
+    cmd.resultI = a.name2;
+    cmd.resultR = a.name3;
+
+    if (!motionHost_.command) {
+        ++mcDropped_;
+        WarnOnce(ladderapp::ir::OP_MC_CMD,
+                 "运动宿主未注册：MC 命令被丢弃（runtime/编辑器未接 motion 层时的安全降级）");
+        return;
+    }
+    const McResult res = motionHost_.command(cmd);
+    // 立即结果槽（SDO 读/票据/忙闲位）。约定：宿主接受边沿命令时 iv=票据(>0)；
+    // 拒绝时 iv 填 0 且 errorCode 非 0，解释器把结果槽写成 -errorCode，
+    // 于是 FB 体仅凭一个 DINT 返回值即可区分"票据/被拒及错误码"（FR-18 当周期
+    // Error/ErrorID 且不下发）。错误码本身不另路解释——轴级错误码消费者是 GET_I。
+    if (!cmd.resultI.empty()) {
+        long long iv = res.iv;
+        if (iv <= 0 && res.errorCode != 0)
+            iv = -static_cast<long long>(res.errorCode);
+        SetVar(cmd.resultI, iv);
+    }
+    if (!cmd.resultR.empty()) SetReal(cmd.resultR, res.rv);
+    mcActions_.push_back(std::move(cmd));
+}
+
+void IrInterpreter::DoMcGet(const IrOp& a, bool realGet) {
+    const int axis = static_cast<int>(GetVar(a.name2));
+    // selector 两种来源：编译期常量编在 literal（ReadStatus 固定 selector）；
+    // 运行期表达式（FB 的票据 selector 16384+ticket*8+field）经 name3 变量槽传入。
+    const int selector = a.name3.empty() ? static_cast<int>(a.literal.AsInt())
+                                         : static_cast<int>(GetVar(a.name3));
+    if (realGet) {
+        if (!motionHost_.getR) {
+            WarnOnce(ladderapp::ir::OP_MC_GET_R,
+                     "运动宿主未注册：__MC_GET_R 反馈按 0 返回");
+            SetReal(a.name1, 0.0);
+            return;
+        }
+        SetReal(a.name1, motionHost_.getR(axis, selector));
+    } else {
+        if (!motionHost_.getI) {
+            WarnOnce(ladderapp::ir::OP_MC_GET_I,
+                     "运动宿主未注册：__MC_GET_I 反馈按 0 返回");
+            SetVar(a.name1, 0);
+            return;
+        }
+        SetVar(a.name1, motionHost_.getI(axis, selector));
+    }
+}
+
+std::vector<McCommand> IrInterpreter::TakeMcActions() {
+    std::vector<McCommand> out = std::move(mcActions_);
+    mcActions_.clear();
+    return out;
+}
+
+void IrInterpreter::SetMotionHost(MotionHost host) {
+    motionHost_ = std::move(host);
+    mcStI_.clear();
+    mcStR_.clear();
+    mcActions_.clear();
+}
+
+void IrInterpreter::SetTaskControl(
+    std::function<bool(const std::string&, int)> cb) {
+    taskCtl_ = std::move(cb);
+}
+
+void IrInterpreter::Fault(int op, const std::string& msg) {
+    WarnOnce(op, msg);
+    // 故障要把"当次调用"沿栈整条标成失败：栈里是从最外层调用到当前被调体的
+    // ENO 槽名（StLink 在每次展开的两端发 OP_ENO_PUSH/POP）。IEC 的 ENO 语义在
+    // 这里就是"一处失败，整条链都失败"，所以整栈一起置 0，而不是只置最里层。
+    // 调用点在 Fault 之后仍然 return 停止本段，与改动前一致。
+    for (const auto& slot : enoStack_) SetVar(slot, 0);
+    // 本段停了，push 过的条目不会再有对应的 pop：不清就会把脏上下文留给
+    // 下一段/下一拍，那时某个正常跑完的调用会被上一次遗留的故障写坏。
+    enoStack_.clear();
 }
 
 void IrInterpreter::WarnOnce(int op, const std::string& msg) {

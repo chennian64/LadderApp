@@ -21,6 +21,8 @@
 // verified memory allocator, other junk.
 //-----------------------------------------------------------------------------
 #include "linuxUI.h"
+#include <QDialog>
+#include <QScreen>
 #include <stdio.h>
 #include <stdlib.h>
 #include <iostream>
@@ -124,6 +126,32 @@ QDialog* UiPort::CreateWindowClient(QString windowName,
     return h;
 }
 
+
+QDialogButtonBox* UiPort::MakeDialogButtons(QWidget* parent)
+{
+    auto* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                     Qt::Horizontal, parent);
+    box->button(QDialogButtonBox::Ok)->setText(QObject::tr("OK"));
+    box->button(QDialogButtonBox::Cancel)->setText(QObject::tr("Cancel"));
+    box->button(QDialogButtonBox::Ok)->setDefault(true);
+    return box;
+}
+
+void UiPort::FitDialog(QDialog* dlg, int minWidth)
+{
+    if(dlg == nullptr)
+        return;
+    if(minWidth > 0)
+        dlg->setMinimumWidth(minWidth);
+    dlg->adjustSize();
+    // 内容比屏幕还高（ST_CALL 形参多的 POU）时按可用高度收，别顶出屏幕
+    const QScreen* sc = dlg->screen();
+    if(sc == nullptr)
+        return;
+    const QRect avail = sc->availableGeometry();
+    if(dlg->height() > avail.height() - 80)
+        dlg->resize(dlg->width(), qMax(200, avail.height() - 80));
+}
 
 //-----------------------------------------------------------------------------
 // Set the font of a control to a pretty proportional font (typ. Tahoma).

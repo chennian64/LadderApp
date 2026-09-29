@@ -121,6 +121,25 @@ bool ParsePragma(const std::string& code, std::string& attr, std::string& rest)
 
 struct SectionFlags { bool retain = false; bool constant = false; };
 
+// s 里是否有引号外的分号（引号内的分号是数据，如 'x;y' 初值）
+bool HasSemicolonOutsideQuotes(const std::string& s)
+{
+    bool inStr = false, inWStr = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (inStr || inWStr) {
+            const char q = inStr ? '\'' : '"';
+            if (c == q) inStr = inWStr = false;
+            else if (inStr && c == '$') ++i;   // $ 转义
+            continue;
+        }
+        if (c == '\'') { inStr = true; continue; }
+        if (c == '"')  { inWStr = true; continue; }
+        if (c == ';') return true;
+    }
+    return false;
+}
+
 // 单条声明行："a[, b] [AT %MW100] : type [:= init]"（分号已由调用方剥掉）
 // 失败返回 false，调用方按原始行保留
 bool ParseOneDecl(const std::string& code, const std::string& comment,
@@ -143,8 +162,10 @@ bool ParseOneDecl(const std::string& code, const std::string& comment,
         type = Trim(rhs.substr(0, assign));
         init = Trim(rhs.substr(assign + 2));
     }
-    if (type.empty() || type.find(';') != std::string::npos) return false;
-    if (init.find(';') != std::string::npos) return false;
+    // 语句切分（SplitStmts）已按分号做过；这里再见到引号外的分号说明这行
+    // 不是一条干净的声明（如老式 "x := 1; END_VAR" 残渣）
+    if (type.empty() || HasSemicolonOutsideQuotes(type)) return false;
+    if (HasSemicolonOutsideQuotes(init)) return false;
 
     std::string address;
     const std::string lu = Upper(lhs);
@@ -203,6 +224,35 @@ bool ParseOneDecl(const std::string& code, const std::string& comment,
 const char* const kClassOrder[] = {"VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT",
                                    "VAR_TEMP", "VAR_GLOBAL", "VAR_EXTERNAL",
                                    "VAR_STAT", "VAR"};
+
+// 按分号把一段声明文本切成一条或多条声明语句（引号里的分号是数据不是分隔符，
+// 如 'a;b' 初值）；尾段没有分号也算一条。
+std::vector<std::string> SplitStmts(const std::string& s)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    bool inStr = false, inWStr = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (inStr || inWStr) {
+            cur += c;
+            const char q = inStr ? '\'' : '"';
+            if (c == q) inStr = inWStr = false;
+            else if (inStr && c == '$' && i + 1 < s.size()) cur += s[++i];
+            continue;
+        }
+        if (c == '\'') { inStr = true; cur += c; continue; }
+        if (c == '"')  { inWStr = true; cur += c; continue; }
+        if (c == ';') {
+            if (!Trim(cur).empty()) out.push_back(Trim(cur));
+            cur.clear();
+            continue;
+        }
+        cur += c;
+    }
+    if (!Trim(cur).empty()) out.push_back(Trim(cur));
+    return out;
+}
 
 std::string PragmaLine(const std::string& attr)
 {
@@ -278,6 +328,10 @@ StDeclParseResult ParseStDecls(const std::string& text)
         }
         const std::string head = HeadWord(code);
         const std::string hu = Upper(head);
+        // POU 头关键字行：其前的独立注释是 POU 文档（LeadingCommentToDoc 的领地），
+        // 不该粘给段内第一个变量
+        if (hu == "PROGRAM" || hu == "FUNCTION_BLOCK" || hu == "FUNCTION")
+            pendingComment.clear();
         if (hu == "VAR" || hu.compare(0, 4, "VAR_") == 0) {
             cls = StClassKeyword(head);
             const std::string tail = u.substr(head.size());
@@ -285,29 +339,72 @@ StDeclParseResult ParseStDecls(const std::string& text)
             if (tail.find("RETAIN") != std::string::npos &&
                 tail.find("NON_RETAIN") == std::string::npos) sec.retain = true;
             if (tail.find("CONSTANT") != std::string::npos) sec.constant = true;
-            // 同行收尾的紧凑块："VAR_INPUT x : BOOL; END_VAR"
+            // 声明可与段关键字同行（IEC 允许，CODESYS 生成的源码就是这种形态）：
+            //   VAR_INPUT x : BOOL; END_VAR   —— 同行收尾的紧凑块
+            //   VAR_OUTPUT cur : DINT;        —— 段首条声明贴在关键字后（无 END_VAR；
+            //                                    此前这个尾巴被整行丢弃 = 静默丢变量）
             const size_t ei = u.find("END_VAR");
-            if (ei != std::string::npos) {
-                const std::string inner = Trim(code.substr(head.size(), ei - head.size()));
-                if (!inner.empty() &&
-                    !ParseOneDecl(inner, pendingComment, cls, sec, pragmas, res.vars))
+            const std::string inner = Trim(code.substr(
+                head.size(), ei == std::string::npos ? std::string::npos
+                                                     : ei - head.size()));
+            if (!inner.empty()) {
+                const size_t before = res.vars.size();
+                bool ok = true;
+                for (const std::string& st : SplitStmts(inner)) {
+                    if (!ParseOneDecl(st, pendingComment, cls, sec, pragmas, res.vars)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    pragmas.clear();
+                    pendingComment.clear();
+                } else {
+                    res.vars.resize(before);   // 整行回退：半条不入表
                     res.unparsed.emplace_back(cls, Trim(raw));
+                    pragmas.clear();
+                }
+            }
+            if (ei != std::string::npos) {
                 cls.clear(); sec = SectionFlags(); pragmas.clear(); pendingComment.clear();
             }
             continue;
         }
         if (cls.empty()) continue;         // 段外的一切（POU 头、实现体）不入表
 
-        std::string stmt = code;
+        // 声明行内联段尾："enable : BOOL; END_VAR" —— 声明与 END_VAR 同行
+        const size_t endVar = u.find("END_VAR");
+        std::string stmt = endVar == std::string::npos ? code : code.substr(0, endVar);
         while (!stmt.empty() && stmt.back() == ';') stmt.pop_back();
         stmt = Trim(stmt);
+        if (stmt.empty()) {
+            // 行上只剩 END_VAR（注释已被剥掉）
+            cls.clear(); sec = SectionFlags(); pragmas.clear(); pendingComment.clear();
+            continue;
+        }
         const std::string comment = pendingComment.empty() ? std::string() : pendingComment;
-        if (ParseOneDecl(stmt, comment, cls, sec, pragmas, res.vars)) {
-            pragmas.clear();
-            pendingComment.clear();
-        } else {
-            res.unparsed.emplace_back(cls, Trim(raw));
-            pragmas.clear();
+        {
+            // 一行里多条声明（a : BOOL; b : INT := 7;）：按分号切分逐条解析，
+            // 任一条失败整行回退为 unparsed（引号里的分号不是分隔符）
+            const size_t before = res.vars.size();
+            bool ok = true;
+            for (const std::string& one : SplitStmts(stmt)) {
+                if (!ParseOneDecl(one, comment, cls, sec, pragmas, res.vars)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                pragmas.clear();
+                pendingComment.clear();
+            } else {
+                res.vars.resize(before);
+                res.unparsed.emplace_back(cls, Trim(raw));
+                pragmas.clear();
+            }
+        }
+        if (endVar != std::string::npos) {
+            cls.clear(); sec = SectionFlags(); pragmas.clear(); pendingComment.clear();
         }
     }
     return res;

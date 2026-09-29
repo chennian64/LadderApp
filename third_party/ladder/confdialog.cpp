@@ -85,9 +85,7 @@ static void MakeControls(void)
         textLabel2->setEnabled(FALSE);
     }
 
-    ButtonBox = new QDialogButtonBox(QDialogButtonBox::Ok
-        | QDialogButtonBox::Cancel, Qt::Vertical,
-        ConfDialog);
+    ButtonBox = UiPort::MakeDialogButtons(ConfDialog);
 
     char explanation[1024] = "";
 

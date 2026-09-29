@@ -393,8 +393,6 @@ void MainControl::BuildLdFbdMenu()
 
     ok(QObject::tr("Insert Network"), MNU_INSERT_RUNG_BEFORE, QKeySequence(QStringLiteral("Ctrl+I")));
     ok(QObject::tr("Insert Network Below"), MNU_INSERT_RUNG_AFTER, QKeySequence(QStringLiteral("Ctrl+T")));
-    no(QObject::tr("Insert Label"),
-       "梯形图引擎没有跳转标签元素（需要 JMP/LABEL 元素与代码生成）", QKeySequence(QStringLiteral("Ctrl+Shift+L")));
     // CODESYS 的 Ctrl+O 已被"打开工程"占用
     ok(QObject::tr("Toggle Network Comment"), MNU_RUNG_TOGGLE_COMMENT, N);
     LdFbdMenu->addSeparator();
@@ -417,10 +415,9 @@ void MainControl::BuildLdFbdMenu()
     ok(QObject::tr("Insert Set Coil"), MNU_INSERT_COIL_S, QKeySequence(QStringLiteral("Ctrl+Shift+S")));
     // CODESYS 的 Ctrl+R 已被"启动仿真"占用，这里用 Ctrl+Shift+R
     ok(QObject::tr("Insert Reset Coil"), MNU_INSERT_COIL_R, QKeySequence(QStringLiteral("Ctrl+Shift+R")));
-    no(QObject::tr("Insert Jump"),
-       "梯形图引擎没有 JMP 元素", QKeySequence(QStringLiteral("Ctrl+L")));
-    no(QObject::tr("Insert Return"),
-       "梯形图引擎没有 RET 元素", QKeySequence(QStringLiteral("Ctrl+Shift+Y")));
+    ok(QObject::tr("Insert Jump"), MNU_INSERT_JMP, QKeySequence(QStringLiteral("Ctrl+L")));
+    ok(QObject::tr("Insert Label"), MNU_INSERT_LBL, N);
+    ok(QObject::tr("Insert Return"), MNU_INSERT_RET, QKeySequence(QStringLiteral("Ctrl+Shift+Y")));
     LdFbdMenu->addSeparator();
 
     ok(QObject::tr("Insert Contact"), MNU_INSERT_CONTACTS, QKeySequence(QStringLiteral("Ctrl+K")));
@@ -1636,6 +1633,12 @@ void MainControl::EditElementMouseDoubleclick(int x, int y)
         _circuit->EditElementMouseDoubleclick(x,y,_simulate);
     }
 }
+void MainControl::EditElementLeaf(ElemLeaf *leaf)
+{
+    _thisControl=this;
+    if(IsSimulate()) return;   // 仿真模式：双击保留给输入触点翻转
+    CHANGING_PROGRAM(_circuit->EditLeafElement(leaf))
+}
 void MainControl::UndoRemember()
 {
     _circuit->UndoRemember();
@@ -1873,6 +1876,15 @@ void MainControl::ProcessMenu(int code)
 
         case MNU_INSERT_COIL_R:
             CHANGING_PROGRAM(_circuit->AddCoilRes())
+            break;
+        case MNU_INSERT_JMP:
+            CHANGING_PROGRAM(_circuit->AddJmp())
+            break;
+        case MNU_INSERT_LBL:
+            CHANGING_PROGRAM(_circuit->AddLbl())
+            break;
+        case MNU_INSERT_RET:
+            CHANGING_PROGRAM(_circuit->AddRet())
             break;
         case MNU_INSERT_TON:
             CHANGING_PROGRAM(_circuit->AddTimer(ELEM_TON))

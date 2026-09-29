@@ -20,6 +20,7 @@
 #include <memory>
 #include <sstream>
 
+#include "ladderapp/common/IrModel.hpp"  // FormatIecValueText（强制表的排版文本）
 #include "ModbusMap.h"
 #include "ModbusServer.h"
 #include "OpcUaServer.h"
@@ -601,6 +602,9 @@ proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
             case proto::Service::SetState:    return SvcSetState(req);
             case proto::Service::GetVars:     return SvcGetVars(req);
             case proto::Service::SetVars:     return SvcSetVars(req);
+            case proto::Service::ForceVars:   return SvcForceVars(req);
+            case proto::Service::ReleaseForce: return SvcReleaseForce(req);
+            case proto::Service::GetForces:   return SvcGetForces();
             case proto::Service::GetTime:     return SvcGetTime();
             case proto::Service::SetTime:     return SvcSetTime(req);
             case proto::Service::GetNet:      return SvcGetNet();
@@ -664,6 +668,9 @@ proto::json DeviceServer::SvcHello(const proto::json& req,
          proto::ServiceName(proto::Service::SetState),
          proto::ServiceName(proto::Service::GetVars),
          proto::ServiceName(proto::Service::SetVars),
+         proto::ServiceName(proto::Service::ForceVars),
+         proto::ServiceName(proto::Service::ReleaseForce),
+         proto::ServiceName(proto::Service::GetForces),
          proto::ServiceName(proto::Service::GetTime),
          proto::ServiceName(proto::Service::SetTime),
          proto::ServiceName(proto::Service::GetNet),
@@ -761,6 +768,104 @@ proto::json DeviceServer::SvcSetVars(const proto::json& req) {
     if (applied == 0 && !skipped.empty())
         return proto::MakeErr(proto::kBadRequest,
                               "变量不存在: " + skipped.front());
+    return body;
+}
+
+// ---- 强制三服务（ForceVars / ReleaseForce / GetForces）----
+// JSON 值 -> IrValue 的形态判定只有这一处：布尔与整数都是 Int（IEC 的 BOOL 在运行期
+// 就是 0/1），带小数点的是 Real，字符串是 Str。"整型槽收小数"这种形态不符不在这里
+// 拦，交给 RuntimeEngine::ForceValues 逐条点名原因 —— 判据只有一份。
+namespace {
+bool JsonToForceValue(const json& v, IrValue& out, std::string& why) {
+    if (v.is_boolean()) { out = IrValue(v.get<bool>() ? 1 : 0); return true; }
+    if (v.is_number_integer() || v.is_number_unsigned()) { out = IrValue(v.get<long long>()); return true; }
+    if (v.is_number_float()) { out = IrValue::FromReal(v.get<double>()); return true; }
+    if (v.is_string()) { out = IrValue::FromStr(v.get<std::string>()); return true; }
+    why = "值必须是数字、布尔或字符串";
+    return false;
+}
+}  // namespace
+
+proto::json DeviceServer::SvcForceVars(const proto::json& req) {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载，无变量表");
+    if (!req.contains("vars") || !req["vars"].is_object())
+        return proto::MakeErr(proto::kBadRequest, "缺少 vars 对象 {名字: 值}");
+    std::map<std::string, IrValue> values;
+    for (auto it = req["vars"].begin(); it != req["vars"].end(); ++it) {
+        IrValue v;
+        std::string why;
+        if (!JsonToForceValue(it.value(), v, why))
+            return proto::MakeErr(proto::kBadRequest, "变量 " + it.key() + " 的值不合法：" + why);
+        values[it.key()] = std::move(v);
+    }
+    if (values.empty())
+        return proto::MakeErr(proto::kBadRequest, "vars 对象为空，没有要强制的变量");
+    std::vector<std::pair<std::string, std::string>> rejected;
+    const std::size_t applied = engine_.ForceValues(values, &rejected);
+    json body = proto::MakeOk();
+    json skips = json::array();
+    for (const auto& r : rejected) skips.push_back(json{{"name", r.first}, {"why", r.second}});
+    body["applied"] = applied;
+    body["skipped"] = skips;
+    if (applied == 0) {
+        // 一条都没成：错误码之外仍把逐条原因带回（只留第一条文本的话，上位机面对
+        // "Ghost 不存在 / N 形态不符"这种两处问题就只能猜）
+        json errBody = proto::MakeErr(
+            proto::kBadRequest,
+            "强制未生效: " + (rejected.empty() ? std::string("没有可强制的变量")
+                                                : rejected.front().first + " - " + rejected.front().second));
+        errBody["applied"] = applied;
+        errBody["skipped"] = skips;
+        return errBody;
+    }
+    return body;
+}
+
+proto::json DeviceServer::SvcReleaseForce(const proto::json& req) {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载，无强制表");
+    json body = proto::MakeOk();
+    if (req.value("all", false)) {
+        const std::size_t n = engine_.ReleaseAllForces();
+        body["released"] = n;
+        body["unknown"] = json::array();
+        return body;
+    }
+    if (!req.contains("names") || !req["names"].is_array())
+        return proto::MakeErr(proto::kBadRequest, "缺少 names 数组或 all:true");
+    std::size_t released = 0;
+    json unknown = json::array();
+    for (const auto& n : req["names"]) {
+        if (!n.is_string()) continue;
+        if (engine_.ReleaseForce(n.get<std::string>())) ++released;
+        else unknown.push_back(n);
+    }
+    body["released"] = released;
+    body["unknown"] = unknown;
+    return body;
+}
+
+proto::json DeviceServer::SvcGetForces() {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载，无强制表");
+    const auto forces = engine_.ForceTable();
+    const auto types = engine_.VarTypes();
+    json arr = json::array();
+    for (const auto& kv : forces) {
+        const auto vt = types.find(kv.first);
+        json item;
+        item["name"] = kv.first;
+        // 原始值给程序用（与 GetVars 同一形态判读），排版文本给人看
+        if (kv.second.IsStr()) item["value"] = kv.second.AsStr();
+        else if (kv.second.IsReal()) item["value"] = kv.second.AsReal();
+        else item["value"] = kv.second.AsInt();
+        item["text"] = FormatIecValueText(kv.second, vt != types.end() ? vt->second : std::string());
+        arr.push_back(std::move(item));
+    }
+    json body = proto::MakeOk();
+    body["forces"] = arr;
+    body["count"] = forces.size();
     return body;
 }
 

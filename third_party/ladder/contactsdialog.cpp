@@ -75,9 +75,7 @@ static void MakeControls(void)
     QGridLayout *SourceGrid = new QGridLayout();
     QGridLayout *TypeGrid = new QGridLayout();
     QGridLayout *NameGrid = new QGridLayout();
-    QDialogButtonBox *ButtonBox = new QDialogButtonBox(QDialogButtonBox::Ok
-        | QDialogButtonBox::Cancel, Qt::Vertical,
-        ContactsDialog);
+    QDialogButtonBox *ButtonBox = UiPort::MakeDialogButtons(ContactsDialog);
     UiPort::NiceFont(ContactsDialog);
 
     ContactsGrid->setSpacing(3);
@@ -113,11 +111,11 @@ static void MakeControls(void)
     FallingCheckbox = new QRadioButton(QObject::tr("|N| Falling"), ContactsDialog);
     NormalCheckbox = new QRadioButton(QObject::tr("| | Normal"), ContactsDialog);
     UiPort::FixedFont(NameTextbox);
-    NameTextbox->setFixedWidth(155);
+    NameTextbox->setMinimumWidth(160);   // 固定宽度会在窄对话框里被压成一条缝
     NameGrid->addWidget(textLabel,0,0);
     NameGrid->addWidget(NameTextbox,0,1,1,5);
     UiPort::FixedFont(DescTextbox);
-    DescTextbox->setFixedWidth(155);
+    DescTextbox->setMinimumWidth(160);
     NameGrid->addWidget(descLabel,1,0);
     NameGrid->addWidget(DescTextbox,1,1,1,5);
     TypeGrid->addWidget(NormalCheckbox, 0,0);
@@ -225,6 +223,7 @@ void Dialogs::ShowContactsDialog(BOOL *negated, BOOL *rising,BOOL *falling,char 
         // "Normal" 永远画不上选中圈，看起来像四个态都没选。
         NormalCheckbox->setChecked(TRUEQ);
     }
+    UiPort::FitDialog(ContactsDialog, 480);
     int ret = Dialogs::Exec(ContactsDialog);
     switch(ret)
     {

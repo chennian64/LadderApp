@@ -75,10 +75,9 @@ constexpr int MNU_INSERT_SUB = 0x2d;
 constexpr int MNU_INSERT_MUL = 0x2e;
 constexpr int MNU_INSERT_DIV = 0x2f;
 constexpr int MNU_INSERT_MOV = 0x30;
-constexpr int MNU_INSERT_READ_ADC = 0x31;
-constexpr int MNU_INSERT_SET_PWM = 0x32;
-constexpr int MNU_INSERT_UART_SEND = 0x33;
-constexpr int MNU_INSERT_UART_RECV = 0x34;
+// 0x31..0x34 / 0x3d / 0x40 / 0x41 / 0x46 曾是 READ_ADC / SET_PWM / UART_SEND /
+// UART_RECV / MASTER_RLY / FMTD_STR / PERSIST / PWL 的菜单码，随对应元件一并删除。
+// 与 ELEM_* 同理：编号留空不复用。菜单码不落盘，但没有留着的理由。
 constexpr int MNU_INSERT_EQU = 0x35;
 constexpr int MNU_INSERT_NEQ = 0x36;
 constexpr int MNU_INSERT_GRT = 0x37;
@@ -87,16 +86,12 @@ constexpr int MNU_INSERT_LES = 0x39;
 constexpr int MNU_INSERT_LEQ = 0x3a;
 constexpr int MNU_INSERT_OPEN = 0x3b;
 constexpr int MNU_INSERT_SHORT = 0x3c;
-constexpr int MNU_INSERT_MASTER_RLY = 0x3d;
 constexpr int MNU_INSERT_SHIFT_REG = 0x3e;
 constexpr int MNU_INSERT_LUT = 0x3f;
-constexpr int MNU_INSERT_FMTD_STR = 0x40;
-constexpr int MNU_INSERT_PERSIST = 0x41;
 constexpr int MNU_MAKE_NORMAL = 0x42;
 constexpr int MNU_NEGATE = 0x43;
 constexpr int MNU_MAKE_SET_ONLY = 0x44;
 constexpr int MNU_MAKE_RESET_ONLY = 0x45;
-constexpr int MNU_INSERT_PWL = 0x46;
 constexpr int MNU_INSERT_CONTACTS_N = 0x47;
 constexpr int MNU_INSERT_COIL_N = 0x48;
 constexpr int MNU_INSERT_COIL_S = 0x49;
@@ -132,6 +127,9 @@ constexpr int MNU_INSERT_EXEC_BOX = 0x12A;        // 插入执行块（线圈位
 constexpr int MNU_RUNG_EDIT_TITLE = 0x12B;        // 编辑网络标题（原地改名）
 constexpr int MNU_RUNG_EDIT_COMMENT = 0x12C;      // 编辑网络注释（原地编辑）
 constexpr int MNU_RUNG_GOTO = 0x12D;              // 转到指定网络
+constexpr int MNU_INSERT_JMP = 0x12E;             // 插入跳转线圈（跳转至标签）
+constexpr int MNU_INSERT_LBL = 0x12F;             // 插入标签
+constexpr int MNU_INSERT_RET = 0x130;             // 插入返回线圈（返回到调用位置）
 
 constexpr int MNU_MCU_SETTINGS = 0x50;
 constexpr int MNU_PROCESSOR_0 = 0xa0;
@@ -200,16 +198,13 @@ constexpr int ELEM_CTD = 0x24;
 constexpr int ELEM_CTC = 0x25;
 constexpr int ELEM_SHORT = 0x26;
 constexpr int ELEM_OPEN = 0x27;
-constexpr int ELEM_READ_ADC = 0x28;
-constexpr int ELEM_SET_PWM = 0x29;
-constexpr int ELEM_UART_RECV = 0x2a;
-constexpr int ELEM_UART_SEND = 0x2b;
-constexpr int ELEM_MASTER_RELAY = 0x2c;
+// 0x28..0x2c 与 0x2f..0x31 曾是 READ_ADC / SET_PWM / UART_RECV / UART_SEND /
+// MASTER_RELAY / FORMATTED_STRING / PERSIST / PIECEWISE_LINEAR —— LDmicro 面向
+// 具体 MCU（ADC/PWM/UART/EEPROM）的非标准元件。本工程运行时没有对应硬件模型，
+// 它们导出成 IR 后会在解释器里撞“未知 Op”，故整体删除。编号**刻意留空、不复用**：
+// 旧工程 JSON 存的就是这些数值，复用会让它们被静默解析成别的元件（比加载失败危险得多）。
 constexpr int ELEM_SHIFT_REGISTER = 0x2d;
 constexpr int ELEM_LOOK_UP_TABLE = 0x2e;
-constexpr int ELEM_FORMATTED_STRING = 0x2f;
-constexpr int ELEM_PERSIST = 0x30;
-constexpr int ELEM_PIECEWISE_LINEAR = 0x31;
 constexpr int ELEM_SHL = 0x32;
 constexpr int ELEM_SHR = 0x33;
 constexpr int ELEM_ROL = 0x34;
@@ -231,6 +226,13 @@ constexpr int ELEM_ST_CALL = 0x42;
 // RS 复位优先触发器（Set/Reset 合一）：EN（本级梯级供电）时 SET 置位 Q、
 // RESET 复位 Q，同时有效时复位优先；Q 为位变量，状态由其自身保持。
 constexpr int ELEM_RS = 0x43;
+// 跳转/标签/返回（信捷指令树的"跳转至标签 / 返回到 POU 调用位置"）：
+//   ELEM_JMP 线圈供电时跳到同名 ELEM_LBL 所在位置（跳过的梯级本周期不执行）；
+//   ELEM_LBL 只登记位置不产码；ELEM_RET 线圈供电时跳到程序末尾结束本次扫描。
+// 编译为 INT_JMP_IF_BIT_SET（literal=目标 Op 下标，前向引用在生成完毕后回填）。
+constexpr int ELEM_JMP = 0x44;
+constexpr int ELEM_LBL = 0x45;
+constexpr int ELEM_RET = 0x46;
 #define CASE_LEAF \
         case ELEM_PLACEHOLDER: \
         case ELEM_COMMENT: \
@@ -268,24 +270,19 @@ constexpr int ELEM_RS = 0x43;
         case ELEM_MOVE: \
         case ELEM_SHORT: \
         case ELEM_OPEN: \
-        case ELEM_READ_ADC: \
-        case ELEM_SET_PWM: \
-        case ELEM_UART_SEND: \
-        case ELEM_UART_RECV: \
-        case ELEM_MASTER_RELAY: \
         case ELEM_SHIFT_REGISTER: \
         case ELEM_LOOK_UP_TABLE: \
-        case ELEM_PIECEWISE_LINEAR: \
-        case ELEM_FORMATTED_STRING: \
         case ELEM_RANGE: \
-        case ELEM_PERSIST: \
         case ELEM_SERVO_MOVE: \
         case ELEM_SERVO_HOME: \
         case ELEM_SERVO_ENABLE: \
         case ELEM_SERVO_JOG: \
         case ELEM_SERVO_STOP: \
         case ELEM_ST_CALL: \
-        case ELEM_RS:
+        case ELEM_RS: \
+        case ELEM_JMP: \
+        case ELEM_LBL: \
+        case ELEM_RET:
 
 struct ElemSubcktParallel;
 
@@ -340,19 +337,6 @@ struct ElemCounter {
     char    max[MAX_NAME_LEN];
 };
 
-struct ElemReadAdc {
-    char    name[MAX_NAME_LEN];
-};
-
-struct ElemSetPwm {
-    char    name[MAX_NAME_LEN];
-    int     targetFreq;
-};
-
-struct ElemUart {
-    char    name[MAX_NAME_LEN];
-};
-
 struct ElemShiftRegister {
     char    name[MAX_NAME_LEN];
     int     stages;
@@ -364,22 +348,6 @@ struct ElemLookUpTable {
     int     count;
     BOOL    editAsString;
     SWORD   vals[MAX_LOOK_UP_TABLE_LEN];
-};
-
-struct ElemPiecewiseLinear {
-    char    dest[MAX_NAME_LEN];
-    char    index[MAX_NAME_LEN];
-    int     count;
-    SWORD   vals[MAX_LOOK_UP_TABLE_LEN];
-};
-
-struct ElemFormattedString {
-    char    var[MAX_NAME_LEN];
-    char    string[MAX_LOOK_UP_TABLE_LEN];
-};
-
-struct ElemPersist {
-    char    var[MAX_NAME_LEN];
 };
 
 struct ElemRange {
@@ -416,6 +384,12 @@ struct ElemRS {
     char    q[MAX_NAME_LEN];
 };
 
+// ELEM_JMP / ELEM_LBL：跳转线圈与标签共用一个名字字段（标签名，如 "L1"）；
+// ELEM_RET 无操作数（name 留空）。
+struct ElemJmp {
+    char    name[MAX_NAME_LEN];
+};
+
 constexpr int SELECTED_NONE = 0;
 constexpr int SELECTED_ABOVE = 1;
 constexpr int SELECTED_BELOW = 2;
@@ -434,18 +408,13 @@ struct ElemLeaf {
         ElemMath            math;
         ElemCmp             cmp;
         ElemCounter         counter;
-        ElemReadAdc         readAdc;
-        ElemSetPwm       setPwm;
-        ElemUart            uart;
         ElemShiftRegister   shiftRegister;
-        ElemFormattedString fmtdStr;
         ElemLookUpTable     lookUpTable;
-        ElemPiecewiseLinear piecewiseLinear;
-        ElemPersist         persist;
         ElemRange           range;
         ElemServo           servo;
         ElemStCall          stCall;
         ElemRS              rs;
+        ElemJmp             jmp;
     }       d;
 };
 
@@ -678,12 +647,6 @@ public:
         DWORD numOnlyMask, DWORD alnumOnlyMask, DWORD fixedFontMask, char **dests,
         int nameIdx = -1, int descIdx = -1, char before = 0,
         int nameIdx2 = -1, int descIdx2 = -1, char before2 = 0);
-    static void ShowReadAdcDialog(char *name);
-    static void ShowSetPwmDialog(char *name, int *targetFreq);
-    static void ShowUartDialog(int which, char *name);
-    static void ShowFormattedStringDialog(char *var, char *string);
-    static void ShowPersistDialog(char *var);
-    static void ShowPiecewiseLinearDialog(ElemLeaf *l);
     /// 模态执行对话框（桥接回调接管时走回调）
     static int Exec(QDialog* dlg);
 };

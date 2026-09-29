@@ -4,6 +4,7 @@
 #include "ladderapp/iec/FbdCompiler.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <functional>
 #include <map>
 #include <set>
@@ -26,7 +27,6 @@ constexpr int kEndOfProgram = 255;
 
 FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph& graph,
                                       const std::vector<std::string>& externalVars) {
-    (void)externalVars;
     FbdCompileResult r;
     const FbdGraph& g = graph;
 
@@ -45,6 +45,26 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         return "$f_" + pouName + "_" + id + "_i" + std::to_string(pin);
     };
 
+    // 可见变量表（严格模式的判据）：与 IL 的 IlContext 同一口径 —— 表里没有的名字
+    // 点名，而不是编成一条指向不存在槽位的 Op。解释器是"读即建 0"，所以拼错的变量
+    // 名过去在 FBD 里既不报错也没人发现（审计 §3 的 [半成品]、§7-C8 同族）。
+    std::set<std::string> known;
+    for (const auto& v : externalVars) {
+        std::string low;
+        for (unsigned char ch : v) low += static_cast<char>(std::tolower(ch));
+        known.insert(low);
+    }
+    const bool strict = !externalVars.empty();
+    auto nameVisible = [&](const std::string& name) {
+        if (!name.empty() && name[0] == '%') return true;   // 直接寻址：住在字节映像里
+        // 成员/下标链（s.x、a[1]）：FBD 编译器手上没有类型表，判不了成员名，放行
+        if (name.find('.') != std::string::npos ||
+            name.find('[') != std::string::npos) return true;
+        std::string low;
+        for (unsigned char ch : name) low += static_cast<char>(std::tolower(ch));
+        return known.count(low) > 0;
+    };
+
     // ---- 校验 ----
     std::set<std::string> ids;
     for (const auto& n : g.nodes) {
@@ -56,6 +76,10 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         } else if (n.kind == "var" || n.kind == "out") {
             if (n.label.empty())
                 err(n.id, n.kind == "var" ? "变量节点未命名" : "输出节点未命名");
+            else if (strict && !nameVisible(n.label))
+                err(n.id, "节点 '" + n.label + "' 引用了本 POU 看不见的变量：FBD 的变量名"
+                          "必须来自 POU 接口 / 工程全局 / IO 位 / 轴状态（拼错不再凭空"
+                          "建一个 0 值槽）");
         } else if (n.kind == "const") {
             // value 即数据，无需校验
         } else {

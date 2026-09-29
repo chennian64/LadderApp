@@ -31,6 +31,12 @@ std::string ToUpperCopy(const std::string& s) {
     return r;
 }
 
+std::string ToLowerCopy(const std::string& s) {
+    std::string r = s;
+    for (char& c : r) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return r;
+}
+
 bool IEquals(const std::string& a, const char* b) {
     size_t i = 0;
     for (; i < a.size() && b[i] != '\0'; ++i) {
@@ -98,12 +104,15 @@ const OpFuncEnt kOpFuncs[] = {
     {"ADD_TOD_TIME", StBinaryOp::Add, false}, {"SUB_TOD_TIME", StBinaryOp::Sub, false},
     {"SUB_TOD_TOD", StBinaryOp::Sub, false},  {"SUB_DATE_DATE", StBinaryOp::Sub, false},
 };
+} // namespace
 
 // 标准函数的形参名（唯一事实源：matiec lib/standard_functions.txt 的 VAR_INPUT 段）。
 // 用于命名实参 f(形参名 := 表达式) 的对位——matiec 只按形参名对位，允许乱序
 // （iec2c 实测：SHL(N := 1, IN := w) 通过），但命名与位置混用、形参名写错、
 // 同一形参给两次都报错（"Invalid parameter" / "Duplicate parameter"）。
 // 返回 false = 这个名字不在表里（可能是用户 FUNCTION，交给 codegen 按其签名对位）。
+// 定义在匿名 namespace 之外：调用语句（StCodegen::EmitCallStmt）的变异型内建
+// 形参名对位与表达式调用共用这一张表（声明在 StParser.hpp）。
 bool StBuiltinCallFormals(const std::string& callee, size_t argc,
                           std::vector<std::string>* out) {
     out->clear();
@@ -115,7 +124,15 @@ bool StBuiltinCallFormals(const std::string& callee, size_t argc,
     static const char* kUnary[] = {
         "ABS",  "SQRT", "NOT",  "MOVE", "TRUNC", "ROUND", "CEIL", "FLOOR",
         "SIN",  "COS",  "TAN",  "ASIN", "ACOS",  "ATAN",  "EXP",  "LN",
-        "LOG",  "LEN",  "ADR",  "REF",
+        "LOG",  "LEN",  "ADR",  "REF",  "LOC",   "DREF",
+        // 扩展库（字符串/日期时间）返回单值的一族
+        "TOUCASE", "TOLCASE", "TRIML", "TRIMR", "STRINGSUM", "GETBYTELEN",
+        "SUBDELIMITER", "SUBDELIMITER_LR", "ADDDELIMITER", "ADDDELIMITER_LR",
+        "__SYS_EPOCH_MS", "__SYS_SET_CLOCK",
+        // 扩展库文件操作族（单实参的一群）
+        "__FILE_CLOSE", "__FILE_GETS", "__FILE_EOF", "__FILE_TELL", "__FILE_REMOVE",
+        "__DIR_CREATE", "__DIR_REMOVE", "__FILE_FIND",
+        "__FILE_READ_VAL_I", "__FILE_READ_VAL_R", "__FILE_READ_VAL_S",
     };
     for (const char* n : kUnary)
         if (IEquals(callee, n)) return fill({"IN"});
@@ -125,9 +142,12 @@ bool StBuiltinCallFormals(const std::string& callee, size_t argc,
         if (IEquals(callee, n)) return fill({"IN", "N"});
     // 二目固定形参：IN1, IN2
     static const char* kTwo[] = {
-        "EXPT", "FIND", "INSERT", "CONCAT_DAT_TOD", "CONCAT_DATE_TOD", "SUB", "DIV", "MOD",
+        "EXPT", "FIND", "CONCAT_DAT_TOD", "CONCAT_DATE_TOD", "SUB", "DIV", "MOD",
         "ADD_TIME", "SUB_TIME", "MULTIME", "DIVTIME", "ADD_DT_TIME", "SUB_DT_TIME",
         "ADD_TOD_TIME", "SUB_TOD_TIME", "SUB_TOD_TOD", "SUB_DATE_DATE",
+        // 扩展库文件操作族（库 FB 包装内部用）
+        "__FILE_OPEN", "__FILE_PUTS", "__FILE_SEEK", "__FILE_COPY", "__FILE_RENAME",
+        "__FILE_WRITE_VAL",
     };
     for (const char* n : kTwo)
         if (IEquals(callee, n)) return fill({"IN1", "IN2"});
@@ -135,6 +155,9 @@ bool StBuiltinCallFormals(const std::string& callee, size_t argc,
     if (IEquals(callee, "LEFT") || IEquals(callee, "RIGHT")) return fill({"IN", "L"});
     if (IEquals(callee, "MID") || IEquals(callee, "DELETE"))
         return fill({"IN", "L", "P"});
+    // INSERT 的形参是 (IN1, IN2, P)（matiec lib/standard_functions.txt:1733），
+    // 不是二目：按 kTwo 的 IN1,IN2 收会让命名写法 INSERT(IN1:=,IN2:=,P:=) 报"形参是 2 个"。
+    if (IEquals(callee, "INSERT")) return fill({"IN1", "IN2", "P"});
     if (IEquals(callee, "REPLACE")) return fill({"IN1", "IN2", "L", "P"});
     // 选择/限幅/多路
     if (IEquals(callee, "SEL")) return fill({"G", "IN0", "IN1"});
@@ -157,13 +180,54 @@ bool StBuiltinCallFormals(const std::string& callee, size_t argc,
         *out = names;
         return true;
     }
-    // 类型转换：<A>_TO_<B> / ANY_TO_<B>（形参统一是 IN）。这里只按名字形状判断
+    // 数据处理指令族（信捷对齐）
+    if (IEquals(callee, "SEXT") || IEquals(callee, "ZEXT") || IEquals(callee, "BON"))
+        return fill({"IN", "N"});
+    if (IEquals(callee, "SUM") || IEquals(callee, "SWAP") || IEquals(callee, "RAND") ||
+        IEquals(callee, "AS_HEX") || IEquals(callee, "FROM_HEX") ||
+        IEquals(callee, "BITS_AS_REAL") || IEquals(callee, "REAL_AS_BITS") ||
+        IEquals(callee, "CHECK_REAL") || IEquals(callee, "RAD") ||
+        IEquals(callee, "DEG"))
+        return fill({"IN"});
+    if (IEquals(callee, "XCH")) return fill({"IN1", "IN2"});
+    // 数组批量运算族：目标 D / 源 S / 第二源 S2 / 查找或填充值 IN / 个数 N
+    if (IEquals(callee, "BMOV") || IEquals(callee, "FMOV") || IEquals(callee, "WTOB") ||
+        IEquals(callee, "BTOW"))
+        return fill({"D", "S", "N"});
+    if (IEquals(callee, "ARY_ADD") || IEquals(callee, "ARY_SUB") ||
+        IEquals(callee, "ARY_MUL") || IEquals(callee, "ARY_DIV") ||
+        IEquals(callee, "ARY_MOD") || IEquals(callee, "ARY_AND") ||
+        IEquals(callee, "ARY_OR") || IEquals(callee, "ARY_XOR"))
+        return fill({"D", "S1", "S2", "N"});
+    if (IEquals(callee, "ARY_SORT")) return fill({"D", "N"});
+    if (IEquals(callee, "ARY_SEARCH")) return fill({"S", "IN", "N"});
+    if (IEquals(callee, "ARY_MAX") || IEquals(callee, "ARY_MIN") ||
+        IEquals(callee, "ARY_SUM") || IEquals(callee, "ARY_AVE"))
+        return fill({"S", "N"});
+    // MC 运动内建（FR-6；仅供内置 MC_* FB 体调用；名字不进用户目录）
+    if (IEquals(callee, "__MC_POWER"))
+        return fill({"AXISID", "ENABLE", "ENPOS", "ENNEG"});
+    if (IEquals(callee, "__MC_MOVE"))
+        return fill({"AXISID", "CMD", "POS", "VEL", "ACC", "DEC",
+                     "JERK", "DIR", "BUFMODE"});
+    if (IEquals(callee, "__MC_GET_I") || IEquals(callee, "__MC_GET_R"))
+        return fill({"AXISID", "SELECTOR"});
+    // 类型转换：<A>_TO_<B> / ANY_TO_<B> / TO_<B>（形参统一是 IN）。这里只按名字形状判断
     // ——形参名对位不需要知道转换是否合法，合法性由 codegen 的 ParseConvName 判。
+    // TO_<B> 是 ANY_TO_<B> 的通用简写（codegen 那侧同一份拼法解析认它），形参表要是
+    // 漏了这一支，`TO_STRING(IN := 5)` 就会带 named=true 走到 codegen 报"形参名未登记"。
+    // "__" 前缀是内部辅助函数的命名空间（__DATE_TO_DAYS 这类库内 helper），
+    // 不算转换拼法，交给用户 POU 解析。
     const size_t p = ToUpperCopy(callee).find("_TO_");
-    if (p != std::string::npos && p > 0 && p + 4 < callee.size()) return fill({"IN"});
+    if (p != std::string::npos && p > 0 && p + 4 < callee.size() &&
+        callee.compare(0, 2, "__") != 0)
+        return fill({"IN"});
+    // `TO_<B>` 是 ANY_TO_<B> 的通用简写，codegen 那侧按同一形状认（ParseIecConvName），
+    // 形参表漏了这一支的话 `TO_STRING(IN := 5)` 会带着 named=true 掉进"形参名未登记"
+    const std::string up = ToUpperCopy(callee);
+    if (up.size() > 3 && up.compare(0, 3, "TO_") == 0) return fill({"IN"});
     return false;
 }
-} // namespace
 
 bool StIsOpFuncName(const std::string& name) {
     for (const OpFuncEnt& e : kOpFuncs)
@@ -233,8 +297,8 @@ bool StParser::ExpandAlias(const std::string& name, const StTypeTable& tab,
                            long long* strLen) {
     auto it = tab.aliases.find(name);
     if (it == tab.aliases.end()) return false;
-    // 从最外层别名开始沿链走：维度/容量取链上第一个非空值（别名可以是
-    // "另一个别名的别名"，如 B : A; A : ARRAY[1..3] OF INT;）
+    // 从最外层别名开始沿链走：维度**沿链累积**（嵌套数组别名 B : ARRAY[0..1] OF A
+    // 与 A : ARRAY[0..1] OF INT 接成 2×2），容量取链上第一个非空值。
     std::string cur = it->second.type;
     std::vector<StDim> found;
     long long cap = it->second.strLen;
@@ -242,8 +306,7 @@ bool StParser::ExpandAlias(const std::string& name, const StTypeTable& tab,
         for (const auto& d : it->second.dims) found.push_back({d.first, d.second});
     for (int depth = 0; depth < 64 && tab.aliases.count(cur); ++depth) {
         const StTypeAlias& d = tab.aliases.at(cur);
-        if (found.empty() && !d.dims.empty())
-            for (const auto& dd : d.dims) found.push_back({dd.first, dd.second});
+        for (const auto& dd : d.dims) found.push_back({dd.first, dd.second});
         if (cap == 0) cap = d.strLen;
         cur = d.type;
     }
@@ -270,31 +333,54 @@ std::string StParser::ExpectIdent(const std::string& what) {
 // 注意 "1..3" 词法为 IntLit Dot Dot IntLit（'.' 为范围/成员共用 token）。
 std::pair<std::string, std::vector<StDim>> StParser::ParseTypeSpec(bool* isPointer,
                                                                   long long* strLen,
-                                                                  bool* isReference) {
+                                                                  bool* isReference,
+                                                                  int* ptrDepth) {
     const StToken& t0 = Peek();
-    // POINTER TO T / REFERENCE TO T：返回被指向的类型名。指针性由 isPointer 带回、
+    // POINTER TO T / REFERENCE TO T：返回最内层被指向的类型名。指针性由 isPointer 带回、
     // 引用性由 isReference 带回 —— 两者存储同为"槽编号+1"的整数，区别在使用侧：
-    // 引用隐式解引用（访问不需要 ^），绑定走 REF= 而不是 :=
+    // 引用隐式解引用（访问不需要 ^），绑定走 REF= 而不是 :=。ptrDepth 带回层级。
     if (IsKw("POINTER") || IsKw("REFERENCE")) {
         const bool ref = IsKw("REFERENCE");
         Next();
         ExpectKw("TO", ref ? "REFERENCE" : "POINTER");
-        auto inner = ParseTypeSpec(nullptr, strLen);   // 只允许一层，内层不再传标志
+        int innerDepth = 0;
+        auto inner = ParseTypeSpec(nullptr, strLen, nullptr, &innerDepth);
+        if (innerDepth > 0)
+            Fail(t0, ref ? "REFERENCE TO 的目标不能是指针/引用（引用只指向数据本身；"
+                         "多级指针请写 REF_TO/POINTER TO）"
+                         // POINTER TO REFERENCE TO T 由内层自己拒（引用只能作变量声明类型）
+                     : "POINTER TO 的目标不能是引用（REFERENCE TO 只作变量声明类型）");
         if (ref && isReference == nullptr)
             Fail(t0, "REFERENCE TO 只能用于变量声明（需要变量名来承载绑定地址）");
         if (ref && isReference != nullptr) *isReference = true;
         if (!ref && isPointer != nullptr) *isPointer = true;
-        return inner;  // 指向数组等复杂形态暂不支持，由声明处的 dims 检查兜住
+        if (ptrDepth != nullptr) *ptrDepth = 1;
+        return inner;
+    }
+    // matiec `-r` 的拼法 `REF_TO T`（iec_bison.yy:3382）＝我们的 `POINTER TO T`：
+    // 同一套"槽编号+1"存储、同一套 ^ / DREF() 解引用，只是不写 TO。
+    // 不进保留字表（与 CONSTANT/RETAIN 同口径），按"类型名位置 + 后面还跟一个类型"
+    // 的上下文识别。层级不限于一层：REF_TO REF_TO T 即二级指针（matiec -R），
+    // 逐层 ^ 解引用由 codegen 按 ptrDepth 校验。
+    if (t0.kind == StTokKind::Ident && IEquals(t0.text, "REF_TO")) {
+        Next();   // 消费 REF_TO
+        int innerDepth = 0;
+        auto inner = ParseTypeSpec(nullptr, strLen, nullptr, &innerDepth);
+        if (isPointer != nullptr) *isPointer = true;
+        if (ptrDepth != nullptr) *ptrDepth = 1 + innerDepth;
+        return inner;
     }
     if (IsKw("ARRAY")) {
         Next();
         Expect(StTokKind::LBracket, "'['（ARRAY 维度）");
         std::vector<StDim> dims;
         for (;;) {
-            const long long lo = ParseSignedInt();
+            // 边界是常量表达式：整数字面量 + 本 POU 此前声明的整型 VAR CONSTANT
+            // （matiec -a 的常量折叠口径；普通变量上界仍是变界数组，点名拒绝）
+            const long long lo = ParseConstIntBound("数组维度下界");
             Expect(StTokKind::Dot, "'..'（数组维度上下界之间）");
             Expect(StTokKind::Dot, "'..'（数组维度上下界之间）");
-            const long long hi = ParseSignedInt();
+            const long long hi = ParseConstIntBound("数组维度上界");
             if (hi < lo)
                 Fail(t0, "数组维度上界小于下界（[" + std::to_string(lo) + ".." +
                              std::to_string(hi) + "]）");
@@ -304,21 +390,31 @@ std::pair<std::string, std::vector<StDim>> StParser::ParseTypeSpec(bool* isPoint
         }
         Expect(StTokKind::RBracket, "']'（ARRAY 维度）");
         ExpectKw("OF", "ARRAY");
+        std::string elType;
+        long long elCap = 0;
         const StToken& el = Peek();
-        if (el.kind != StTokKind::Ident)
-            Fail(el, "期望数组元素类型");
-        if (IsKeyword(el.text) && !IsElemType(el.text))
-            Fail(el, "非法的数组元素类型 '" + el.text + "'");
-        Next();  // 基本类型或命名类型（命名类型编译期查 StTypeTable 校验）
-        // 元素类型的 STRING[n] 容量记在声明的 strLen 上（作用于每个元素）
-        long long elCap = ParseStringCapacity(el.text);
-        std::string elType = el.text;
+        // 嵌套数组 ARRAY[..] OF ARRAY[..] OF T（IEC 61131-3 4.2.2.1）：把内层维度
+        // 并到外层之后，行主序存储与既有的多维下标写法（a[1][2] / a[1,2]）自然成立。
+        // 仍不支持的是"整行赋值"（a[1] := b）：那需要把一行当数组值看待。
+        if (IsKw("ARRAY")) {
+            auto inner = ParseTypeSpec(nullptr, &elCap);
+            elType = inner.first;
+            for (const StDim& d : inner.second) dims.push_back(d);
+        } else {
+            if (el.kind != StTokKind::Ident) Fail(el, "期望数组元素类型");
+            if (IsKeyword(el.text) && !IsElemType(el.text))
+                Fail(el, "非法的数组元素类型 '" + el.text + "'");
+            Next();  // 基本类型或命名类型（命名类型编译期查 StTypeTable 校验）
+            elType = el.text;
+            // 元素类型的 STRING[n] 容量记在声明的 strLen 上（作用于每个元素）
+            elCap = ParseStringCapacity(el.text);
+        }
         if (types_ != nullptr) {
             std::vector<StDim> elDims;
-            if (ExpandAlias(elType, *types_, &elType, &elDims, &elCap) &&
-                !elDims.empty())
-                Fail(el, "数组元素类型不能是 ARRAY（'" + el.text +
-                             "' 是数组别名）；IEC 不支持数组的数组");
+            if (ExpandAlias(elType, *types_, &elType, &elDims, &elCap))
+                for (const StDim& d : elDims) dims.push_back(d);
+            // 数组别名作元素（TYPE ROW : ARRAY[..] OF INT 之后 a : ARRAY[..] OF ROW）
+            // 与上面同一处理：展开成维度，不再是"IEC 不支持数组的数组"那句误判
         }
         if (strLen != nullptr) *strLen = elCap;
         return {elType, dims};
@@ -427,12 +523,14 @@ StProgram StParser::ParseProgram() {
 
     if (prog.kind == StPouKind::Function) {
         // FUNCTION name : 返回类型（基本类型；整数走 int64、REAL 走浮点槽、
-        // STRING 走字符串槽并可带 [n] 容量）
+        // STRING 走字符串槽并可带 [n] 容量）。VOID 是 matiec -b 的非标准扩展：
+        // 函数无返回值，只能作为语句调用（表达式位由 codegen 点名拒绝）。
         Expect(StTokKind::Colon, "':'（FUNCTION 名后，声明返回类型）");
         const StToken& rt = Peek();
-        if (rt.kind != StTokKind::Ident || !IsElemType(rt.text))
-            Fail(rt, "不支持的返回类型 '" + rt.text + "'（须为基本类型）");
-        prog.returnType = rt.text;
+        const bool isVoid = rt.kind == StTokKind::Ident && IEquals(rt.text, "VOID");
+        if (rt.kind != StTokKind::Ident || (!IsElemType(rt.text) && !isVoid))
+            Fail(rt, "不支持的返回类型 '" + rt.text + "'（须为基本类型或 VOID）");
+        prog.returnType = isVoid ? "VOID" : rt.text;
         Next();
         prog.returnStrLen = ParseStringCapacity(rt.text);
     }
@@ -563,6 +661,11 @@ void StParser::ParseVarBlock(StProgram& prog) {
     if (dir == StVarDecl::Dir::Stat && prog.kind != StPouKind::FunctionBlock)
         Fail(Peek(), "VAR_STAT 只能用于 FUNCTION_BLOCK（PROGRAM 的保持量请用 "
                      "VAR RETAIN；FUNCTION 的局部状态本身就不存在）");
+    // FUNCTION 的裸 VAR 段是局部变量（IEC 61131-3 function_var_declarations；
+    // matiec 的 private_vt 在 FUNCTION 里同样是每次调用重建的局部量），不是形参。
+    // 落成 Temp 走调用帧工作区：不进接口（调用方不必绑定）、跨调用不保持。
+    if (dir == StVarDecl::Dir::Internal && prog.kind == StPouKind::Function)
+        dir = StVarDecl::Dir::Temp;
     Next();
 
     // 块限定符：用"下一个 token 不是 ':'"来判定它是限定符而不是变量名，
@@ -657,8 +760,9 @@ void StParser::ParseVarBlock(StProgram& prog) {
 
         bool isPtr = false;
         bool isRef = false;
+        int ptrDepth = 1;
         long long sCap = 0;
-        auto [type, dims] = ParseTypeSpec(&isPtr, &sCap, &isRef);
+        auto [type, dims] = ParseTypeSpec(&isPtr, &sCap, &isRef, &ptrDepth);
         // name : INT (0..100) —— 范围必须留住，否则"收下约束却无人校验"
         long long subLo = 0, subHi = 0;
         const bool hasSub = ParseSubrangeSuffix(type, isPtr, !dims.empty(),
@@ -686,6 +790,7 @@ void StParser::ParseVarBlock(StProgram& prog) {
         proto.dims = std::move(dims);
         proto.isPointer = isPtr;
         proto.isReference = isRef;
+        proto.ptrDepth = ptrDepth;
         proto.strLen = sCap;
         proto.dir = dir;
         proto.addr = addr;
@@ -720,6 +825,17 @@ void StParser::ParseVarBlock(StProgram& prog) {
             d.name = n.first;
             d.pos = n.second;
             prog.decls.push_back(std::move(d));
+        }
+        // 整型 VAR CONSTANT 进常量表：后声明的数组/子范围边界可以引用它
+        // （matiec -a 的常量折叠；只收整型标量，REAL/字符串/枚举常量不作边界用）。
+        if (blkConstant || dConstant) {
+            for (size_t i = prog.decls.size() - names.size(); i < prog.decls.size(); ++i) {
+                const StVarDecl& d = prog.decls[i];
+                if (!d.dims.empty() || !d.hasInit || !d.enumInit.empty() ||
+                    d.init.IsReal() || d.init.IsStr())
+                    continue;
+                constInts_[ToLowerCopy(d.name)] = d.init.AsInt();
+            }
         }
     }
     Next();  // END_VAR
@@ -757,7 +873,12 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
                     }
                     Expect(StTokKind::Colon, "':'（成员名后）");
                     long long mcap = 0;
-                    auto [mtype, mdims] = ParseTypeSpec(nullptr, &mcap);
+                    int mDepth = 0;
+                    bool mRef = false;
+                    auto [mtype, mdims] = ParseTypeSpec(nullptr, &mcap, &mRef, &mDepth);
+                    if (mDepth > 0 || mRef)
+                        Fail(m0, "结构体/数组成员暂不支持 POINTER TO / REFERENCE TO / "
+                                 "REF_TO 类型（本实现的指针只在变量声明层落地）");
                     ParseSubrangeSuffix(mtype, false, !mdims.empty(), /*acceptOnly=*/true);
                     Expect(StTokKind::Semi, "';'（成员声明末尾）");
                     for (const auto& n : names)
@@ -799,14 +920,9 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
                 long long asLo = 0, asHi = 0;
                 const bool asHas = ParseSubrangeSuffix(ttype, false, !tdims.empty(),
                                                        false, &asLo, &asHi);
-                if (!tdims.empty()) {   // IEC 无数组的数组
-                    std::string bt = ttype;
-                    std::vector<StDim> inner;
-                    long long bcap = 0;
-                    if (ExpandAlias(bt, out, &bt, &inner, &bcap) && !inner.empty())
-                        Fail(nameTok, "数组元素类型不能是 ARRAY（'" + ttype +
-                                          "' 是数组别名）");
-                }
+                // 元素是数组别名（TYPE B : ARRAY[0..1] OF A，A 本身是数组别名）就是
+                // IEC 的嵌套数组：这里**不展开也不拦**，别名沿链累积维度交给使用点
+                // （ExpandAlias），与 ParseTypeSpec 里 ARRAY OF ARRAY 同一条路。
                 if (out.structs.count(name) || out.enums.count(name) ||
                     out.aliases.count(name))
                     Fail(nameTok, "重复的类型定义 '" + name + "'");
@@ -826,20 +942,16 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
         if (Peek().kind == StTokKind::Semi) Next();  // 容忍 END_TYPE 后分号
     }
     // 结构体成员里的别名在此补展开（成员声明解析时类型表还没建全，例如成员
-    // 类型是本块后面才声明的数组别名），顺带挡掉"数组的元素还是数组"。
+    // 类型是本块后面才声明的数组别名）。成员自己是数组、别名也带维度 = IEC 的
+    // 嵌套数组，两组维度按行主序接在一起，不再是"数组的数组"报错。
     for (const auto& [sname, spos] : structPos) {
         for (auto& m : out.structs[sname]) {
             std::string mt = m.type;
             std::vector<StDim> mdims;
             long long mcap = 0;
             if (!ExpandAlias(mt, out, &mt, &mdims, &mcap)) continue;
-            if (!m.dims.empty() && !mdims.empty())
-                Fail(StToken{StTokKind::End, "", 0, spos.line, spos.col, 0},
-                     "结构体 '" + sname + "' 成员 '" + m.name +
-                         "' 不能是数组的数组（'" + m.type + "' 是数组别名）");
             m.type = std::move(mt);
-            if (m.dims.empty())
-                for (const auto& d : mdims) m.dims.push_back({d.first, d.second});
+            for (const auto& d : mdims) m.dims.push_back({d.first, d.second});
             if (m.strLen == 0) m.strLen = mcap;
         }
     }
@@ -896,6 +1008,36 @@ StStmtPtr StParser::ParseStatement() {
         stmt->kind = StStmt::Kind::Empty;
         return stmt;
     }
+    // 语句位的编译指示：matiec 的 statement_list 允许 pragma（iec_bison.yy:7886）。
+    // 只放行**不改变执行语义**的那一类（{attribute …}，判据与声明位 ConsumePragmas
+    // 同一条）；条件编译与 {__SET_VAR} 会真改程序内容或依赖 C 后端，静默跳过等于
+    // "语法收下、语义丢弃"，一律点名拒绝。
+    if (t.kind == StTokKind::Pragma) {
+        std::string low;
+        for (unsigned char ch : t.text)
+            low += static_cast<char>(std::tolower(ch));
+        if (low.rfind("attribute", 0) == 0) {
+            Next();
+            stmt->kind = StStmt::Kind::Empty;
+            return stmt;
+        }
+        if (low == "if" || low == "else" || low == "end_if" || low == "elsif" ||
+            low.rfind("if ", 0) == 0 || low.rfind("elsif ", 0) == 0 ||
+            low.rfind("define", 0) == 0)
+            Fail(t, "语句内不支持条件编译 pragma '{if}/{else}/{end_if}/{define}'："
+                    "跳过会静默改变程序内容，需要条件编译请在构建前预处理源文件");
+        if (low.find("__set_var") != std::string::npos)
+            Fail(t, "语句内不支持 '{__SET_VAR(...)}'：那是参考实现往 C 后端直接塞表达式的"
+                    "写法，本项目的运行期是 IR 解释器，没有对应物");
+        if (low.find("code generation") != std::string::npos)
+            Fail(t, "{disable/enable code generation} 只在 POU 声明前后有效"
+                    "（体内出现无法判断它管到哪一段）");
+        if (low.find("include") != std::string::npos)
+            Fail(t, "{#include} 在编译前由宿主展开，源码里不该还剩着它"
+                    "（展开失败时宿主会直接报错，不会喂给编译器）");
+        Fail(t, "语句内不支持 pragma '{" + t.text +
+                    "'}'（这里只放行不改变执行语义的 {attribute …}）");
+    }
     if (IsKw("IF")) return ParseIf();
     if (IsKw("CASE")) return ParseCase();
     if (IsKw("FOR")) return ParseFor();
@@ -924,6 +1066,34 @@ StStmtPtr StParser::ParseStatement() {
     if (t.kind == StTokKind::Ident || t.kind == StTokKind::Direct) {
         // 赋值：目标 = 标量 | 成员链 | 数组元素 | 解引用 | 直接变量
         // （pt.x := ... / arr[i] := ... / p^ := ... / %QX0.3 := ...）
+        // 任务服务调用（IEC 61131-3 的 t.STOP()/t.START()/t.RESET()）：形状与"成员链
+        // 赋值"的前缀一样（ident '.' ident），必须抢在赋值判定前分流，否则会被读成
+        // "T1.STOP := ..." 报"期望 ':='"。这里只认形状+服务名，任务名对不对由代码
+        // 生成对着工程任务表判 —— 语法层不拿变量表猜。
+        if (Peek(1).kind == StTokKind::Dot && Peek(2).kind == StTokKind::Ident &&
+            Peek(3).kind == StTokKind::LParen) {
+            std::string svc;
+            for (unsigned char ch : Peek(2).text)
+                svc += static_cast<char>(std::toupper(ch));
+            static const char* kTaskServices[] = {"STOP", "START", "RESET",
+                                                 "KILL", "ABORT", "WAIT", "UWAIT"};
+            bool isService = false;
+            for (const char* sv : kTaskServices)
+                if (svc == sv) { isService = true; break; }
+            if (isService) {
+                stmt->kind = StStmt::Kind::TaskCtl;
+                stmt->task = Next().text;   // 任务名
+                Next();                     // '.'
+                Next();                     // 服务名
+                Next();                     // '('
+                if (Peek().kind != StTokKind::RParen)
+                    Fail(Peek(), "任务服务不带实参（IEC 的 t.STOP()/START()/RESET() 无参）");
+                Next();                     // ')'
+                Expect(StTokKind::Semi, "';'（任务服务调用末尾）");
+                stmt->service = svc;
+                return stmt;
+            }
+        }
         if (Peek(1).kind == StTokKind::Assign || Peek(1).kind == StTokKind::Dot ||
             Peek(1).kind == StTokKind::LBracket || Peek(1).kind == StTokKind::Deref) {
             stmt->kind = StStmt::Kind::Assign;
@@ -946,24 +1116,53 @@ StStmtPtr StParser::ParseStatement() {
             Expect(StTokKind::Semi, "';'（REF= 绑定语句末尾）");
             return stmt;
         }
+        // 任务服务调用：`T1.STOP();` / `T1.START();` / `T1.RESET();`
+        // IEC 61131-3 把任务当可寻址对象，服务经点号调用。这里只认形状
+        //（ident '.' ident '(' ')'），任务名/服务名对不对由代码生成对着工程任务表判
+        // —— 语法层不拿名字猜，免得把一个普通结构体成员的无参调用误吞掉。
         // 调用语句：名 '(' … ')' ';'
         //   fbInst(IN := x, PT := t, Q => y);   FB 实例调用（输出经 "=>" 拷到变量）
+        //   fbInst(NOT ENO => err);             取反输出绑定（matiec 扩展，仅 BOOL 输出）
         //   myFunc(1, 2);                       FUNCTION 语句调用（返回值丢弃）
+        //   DREF(p) := v;                       函数式解引用作赋值目标（= p^ := v）
         // 与 matiec 一致：实参可命名（形参 := 表达式 / 形参 => 变量）也可位置。
         if (t.kind == StTokKind::Ident && Peek(1).kind == StTokKind::LParen) {
             stmt->kind = StStmt::Kind::Call;
             stmt->callee = t.text;
             Next();                 // 被调名
             Next();                 // '('
+            bool haveArg = false, allNamed = false;
             while (Peek().kind != StTokKind::RParen) {
                 StCallArg a;
                 a.pos = {Peek().line, Peek().col};
-                if (Peek().kind == StTokKind::Ident &&
-                    (Peek(1).kind == StTokKind::Assign ||
-                     Peek(1).kind == StTokKind::SendTo)) {
+                // NOT <输出形参> => 变量：取反输出绑定（matiec iec_bison.yy 的
+                // not_paramassign）。NOT 必须是实参开头且后随 形参名 '=>'，
+                // 否则按普通表达式解析（NOT 是运算符）。
+                const bool negatedNow = IsKw("NOT") &&
+                    Peek(1).kind == StTokKind::Ident &&
+                    Peek(2).kind == StTokKind::SendTo;
+                const bool namedNow = negatedNow ||
+                    (Peek().kind == StTokKind::Ident &&
+                     (Peek(1).kind == StTokKind::Assign ||
+                      Peek(1).kind == StTokKind::SendTo));
+                if (namedNow) {
+                    if (negatedNow) {
+                        Next();          // NOT
+                        a.negated = true;
+                    }
                     a.formal = Next().text;
                     a.isOutput = Peek().kind == StTokKind::SendTo;
                     Next();         // ':=' 或 '=>'
+                }
+                // 第 1 个实参定下形态，后面必须一致：位置游标与形参名各算各的，
+                // 混着写会让后给的实参静默改绑到别的形参（matiec 放过去）
+                if (!haveArg) {
+                    allNamed = namedNow;
+                    haveArg = true;
+                } else if (allNamed != namedNow) {
+                    Fail(Peek(), namedNow
+                                     ? "命名实参与位置实参不能混用（要么全部写形参名 := 值）"
+                                     : "位置实参与命名实参不能混用（要么全部省掉形参名）");
                 }
                 a.value = ParseExpr();
                 stmt->callArgs.push_back(std::move(a));
@@ -971,6 +1170,28 @@ StStmtPtr StParser::ParseStatement() {
                 Next();
             }
             Expect(StTokKind::RParen, "')'（调用实参列表末尾）");
+            if (Peek().kind == StTokKind::Assign) {
+                // DREF(p) := v —— 函数式解引用作赋值目标（语义 = p^ := v，
+                // matiec -R 用户程序的常见写法）。其余调用名不允许：
+                // "f(x) := v" 没有定义，收下就是猜。
+                if (!IEquals(stmt->callee, "DREF") || stmt->callArgs.size() != 1 ||
+                    !stmt->callArgs[0].formal.empty() || stmt->callArgs[0].isOutput)
+                    Fail(Peek(), "只有 DREF(指针) 能作赋值目标（'" + stmt->callee +
+                                 "(...) := ...' 不是合法语句；"
+                                 "写 p^ := ... 也可以）");
+                Next();   // ':='
+                auto target = std::make_unique<StExpr>();
+                target->kind = StExprKind::Call;
+                target->pos = stmt->pos;
+                target->callee = stmt->callee;
+                target->args.push_back(std::move(stmt->callArgs[0].value));
+                stmt->callArgs.clear();
+                stmt->kind = StStmt::Kind::Assign;
+                stmt->target = std::move(target);
+                stmt->value = ParseExpr();
+                Expect(StTokKind::Semi, "';'（赋值语句末尾）");
+                return stmt;
+            }
             Expect(StTokKind::Semi, "';'（调用语句末尾）");
             return stmt;
         }
@@ -1018,6 +1239,67 @@ long long StParser::ParseSignedInt() {
         Fail(t, "期望整数字面量");
     Next();
     return neg ? -t.intVal : t.intVal;
+}
+
+// 数组/子范围边界的常量表达式求值：字面量、整型 VAR CONSTANT 引用、
+// + - * / MOD 与一元负号。其余形态（变量、函数调用、位运算……）返回 false，
+// 由调用方给出带"什么位置、允许什么"的完整报错。
+bool StParser::EvalConstInt(const StExpr& e, long long* v) {
+    switch (e.kind) {
+    case StExprKind::Literal:
+        if (e.literal.IsReal() || e.literal.IsStr()) return false;
+        *v = e.literal.AsInt();
+        return true;
+    case StExprKind::Var:
+        if (!e.suffix.empty() || e.name.find('#') != std::string::npos) return false;
+        {   // 常量名不区分大小写（标识符全语言不区分大小写）
+            const auto it = constInts_.find(ToLowerCopy(e.name));
+            if (it == constInts_.end()) return false;
+            *v = it->second;
+            return true;
+        }
+    case StExprKind::Unary:
+        if (e.uop != StUnaryOp::Neg) return false;   // NOT / & 不是常量算术
+        { long long x = 0;
+          if (!EvalConstInt(*e.a, &x)) return false;
+          *v = -x;
+          return true; }
+    case StExprKind::Binary: {
+        long long a = 0, b = 0;
+        if (!EvalConstInt(*e.a, &a) || !EvalConstInt(*e.b, &b)) return false;
+        switch (e.bop) {
+        case StBinaryOp::Add: *v = a + b; return true;
+        case StBinaryOp::Sub: *v = a - b; return true;
+        case StBinaryOp::Mul: *v = a * b; return true;
+        case StBinaryOp::Div:
+            if (b == 0) Fail(e.pos, "常量表达式除数为 0");
+            *v = a / b;
+            return true;
+        case StBinaryOp::Mod:
+            if (b == 0) Fail(e.pos, "常量表达式 MOD 的除数为 0");
+            *v = a % b;
+            return true;
+        default: return false;   // 比较/位运算/幂不是边界表达式
+        }
+    }
+    default: return false;
+    }
+}
+
+long long StParser::ParseConstIntBound(const char* what) {
+    StExprPtr e = ParseExpr();
+    long long v = 0;
+    if (!EvalConstInt(*e, &v)) {
+        std::string extra;
+        if (e->kind == StExprKind::Var && e->suffix.empty() &&
+            e->name.find('#') == std::string::npos &&
+            constInts_.find(ToLowerCopy(e->name)) == constInts_.end())
+            extra = "：'" + e->name + "' 不是本 POU 中此前声明的整型 VAR CONSTANT"
+                      "（常量必须先声明后使用）";
+        Fail(e->pos, std::string(what) + "必须是常量表达式（整数字面量，与此前声明的"
+             "整型 VAR CONSTANT 经 + - * / MOD 组合）" + extra);
+    }
+    return v;
 }
 
 // 带符号标量字面量（整数/REAL/字符串）：声明初值与数组初始化列表用，保留 kind
@@ -1604,10 +1886,10 @@ bool StParser::ParseSubrangeSuffix(const std::string& type, bool isPtr, bool has
         Fail(Peek(), "结构体成员上的子范围约束尚未支持（范围只在变量声明处生效），"
                      "请把范围作为成员的独立类型声明，或去掉 (lo..hi)");
     const StToken& lbTok = Next();  // '('
-    const long long a = ParseSignedInt();
+    const long long a = ParseConstIntBound("子范围下界");
     Expect(StTokKind::Dot, "'..'（子范围上下界之间）");
     Expect(StTokKind::Dot, "'..'（子范围上下界之间）");
-    const long long b = ParseSignedInt();
+    const long long b = ParseConstIntBound("子范围上界");
     Expect(StTokKind::RParen, "')'（子范围）");
     if (b < a)
         Fail(lbTok, "子范围上界小于下界（" + std::to_string(a) + ".." +
@@ -1994,12 +2276,20 @@ void StParser::ParseConfigTask(std::vector<StConfigTask>& out) {
     for (;;) {
         const StToken& k = Peek();
         if (HasPrefixNoCase(k.text, "SINGLE") && k.kind == StTokKind::Ident) {
-            // 事件触发任务要 IEC_TASK 服务集（START/STOP/KILL/WAIT）才有意义：
-            // 没有触发通道，SINGLE 任务就是"永远不跑"。收下它等于给配置一个
-            // 看起来生效、实际永不激活的任务，所以直接拒。
-            Fail(k, "SINGLE 任务本版本未实现（需要 IEC_TASK 服务集提供触发/停止）");
-        }
-        if (HasPrefixNoCase(k.text, "INTERVAL") && k.kind == StTokKind::Ident) {
+            // SINGLE 任务 = 事件触发：matiec 收下 SINGLE := <源> 后也不做时间调度
+            // （stage4 只把它登记为无周期任务），真正的触发通道是 IEC_TASK 服务集
+            // —— 本项目是 T.START()/STOP()/RESET()（OP_TASK_CTL → 调度器）。
+            // 事件源收下存原文（校验用标识符），不消费它：外部事件没有运行期对应物，
+            // 收下来假装生效比拒绝更糟。装载后任务处于未触发状态，START() 触发一次。
+            Next();
+            Expect(StTokKind::Assign, "':='");
+            const StToken& st = Peek();
+            if (st.kind != StTokKind::Ident)
+                Fail(st, "SINGLE := 后面必须是事件源标识符（收到 '" + st.text + "'）");
+            tk.hasSingle = true;
+            tk.singleSource = st.text;
+            Next();
+        } else if (HasPrefixNoCase(k.text, "INTERVAL") && k.kind == StTokKind::Ident) {
             Next();
             Expect(StTokKind::Assign, "':='");
             const StToken& vt = Peek();
@@ -2029,6 +2319,9 @@ void StParser::ParseConfigTask(std::vector<StConfigTask>& out) {
     }
     Expect(StTokKind::RParen, "')'（TASK 初始化列表结束）");
     Expect(StTokKind::Semi, "';'（TASK 声明结束）");
+    if (tk.hasSingle && tk.hasInterval)
+        FailAt(t0.line, t0.col, "TASK 不能同时写 SINGLE 和 INTERVAL（事件触发与周期"
+                                "调度互斥，matiec 同口径）");
     if (!tk.hasPriority)
         FailAt(t0.line, t0.col, "TASK 必须写 PRIORITY（matiec 的 task_initialization_priority "
                                 "是必需项；缺了它，同拍多任务的先后就没有判据）");
@@ -2190,6 +2483,14 @@ std::string StParser::ParseConfigOperand(const char* what) {
     }
     if (s.empty()) Fail(Peek(), std::string(what) + " 不能为空");
     return s;
+}
+
+// 形参名表的外壳：表定义在本文件的匿名 namespace 里（ST 内部用它给命名实参对位），
+// IL 侧接内建函数时要按**同一张表**对位，所以在这里开一个导出出口，而不是让 IL
+// 再抄一张 —— 抄一张的结局是同一个函数在两种语言里形参名不一样。
+bool BuiltinCallFormals(const std::string& callee, std::size_t argc,
+                        std::vector<std::string>* out) {
+    return StBuiltinCallFormals(callee, argc, out);
 }
 
 } // namespace ladderapp::st

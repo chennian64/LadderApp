@@ -5,14 +5,22 @@
 // 都在这里点名，没有静默降级：
 //   1) 括号子表在 matiec 里是新作用域、子表累加器未初始化（读到的是 C 里的垃圾值）。
 //      这里进块先清零 —— 同一份源每次扫描必须跑出同一个结果。
-//   2) 内建函数（MIN/ABS/… 与 *_TO_* 转换族）在 IL 侧尚未接线，按名字点名报错，
-//      不编成一条"未知指令"混过去（见审计 §23 后续项）。
+//   2) 标准函数的 lowering 与 ST 共用一份（stengine 的 EmitSharedBuiltin，见
+//      StBuiltins.hpp），IL 在这里只当宿主：把实参变成槽位、说清形态、把 Op 发进
+//      自己的缓冲，**不重写第二份序列**。已接的是数值/选择/位移/取整/三角/长度/幂、
+//      返回字符串的 CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE，以及转换族
+//      <A>_TO_<B> / ANY_TO_<B> / TO_<B>（含 BCD 那一组与枚举那一支，按名字形状认）
+//      （名单的唯一出处是 IsSharedBuiltinName，转换名的拼法唯一出处是
+//      ParseIecConvName）；仍未接的是地址族 ADR/*ADR —— 这一族要的是变量的
+//      **访问路径**而不是值，得先给共享层加一条路径查询。仍然按名字点名报错，
+//      不编成一条"未知指令"混过去（审计 §27.15 / §27.16 / §27.18 / §27.19 / §27.20）。
 //   3) LDN/STN/NOT 只接受 BOOL 与位串（与本项目 ST 的 NOT 同一口径）；matiec 对整型
 //      生成 C 的 ~x（有符号宽度下结果与本模型不同），这里宁可报错也不发明取值。
 #include "ladderapp/iec/IlEngine.hpp"
 
 #include "ladderapp/common/DirectAddr.hpp"
 #include "ladderapp/common/TimeText.hpp"
+#include "ladderapp/st/StBuiltins.hpp"  // 标准函数 lowering 的共享单元
 #include "ladderapp/st/StEngine.hpp"
 
 #include <algorithm>
@@ -51,6 +59,7 @@ constexpr int kFAdd = ir::OP_FADD, kFSub = ir::OP_FSUB, kFMul = ir::OP_FMUL,
               kFDiv = ir::OP_FDIV, kFMod = ir::OP_FMOD;
 constexpr int kFVarToVar = ir::OP_FVAR_TO_VAR, kIToR = ir::OP_ITOR;
 constexpr int kStrAssign = ir::OP_STR_ASSIGN, kStrCat = ir::OP_STR_CAT;
+constexpr int kSetVarToStr = ir::OP_SET_VAR_TO_STR;
 constexpr int kTrapRange = ir::OP_TRAP_RANGE;
 constexpr int kElemBase = ir::OP_ELEM_BASE, kElemAppendStr = ir::OP_ELEM_APPEND_STR,
               kElemAppendIdx = ir::OP_ELEM_APPEND_IDX, kElemLoad = ir::OP_ELEM_LOAD,
@@ -122,7 +131,7 @@ auto FindKeyCI(M& m, const std::string& k) -> decltype(m.begin()) {
 }
 
 // ---------- 词法 ----------
-enum class TK { Word, Int, Real, Direct, Punct, Sep, End };
+enum class TK { Word, Int, Real, Direct, Str, Punct, Sep, End };
 
 struct Token {
     TK kind = TK::End;
@@ -132,6 +141,7 @@ struct Token {
     // 带类型身份的字面量：T#1s（时间族）、INT#5（类型化字面量）在词法阶段就定型；
     // 无前缀的整数字面量类型未知（poly，随上下文定型，见 IlType::poly）
     StBasicType litBase = StBasicType::Unknown;
+    bool wide = false;    // Str：双引号形态（WSTRING/WCHAR 字面量）
     TimeKind litTime = TimeKind::Time;
     int line = 0, col = 0;
 };
@@ -235,10 +245,11 @@ struct Access {
 };
 
 struct Operand {
-    enum class K { Var, Int, Real } k = K::Int;
+    enum class K { Var, Int, Real, Str } k = K::Int;
     Access access;              // k == Var
     long long ival = 0;         // k == Int（含枚举值）
     double rval = 0;            // k == Real
+    std::string sval;           // k == Str（已解码的字符序列）
     IlType type;
     int line = 0, col = 0;
 };
@@ -505,6 +516,25 @@ private:
                 t.text = w;
                 col += static_cast<int>(j - i);
                 i = j;
+                push(std::move(t));
+                continue;
+            }
+            // 字符串字面量：'…' 窄串、"…" 宽串。解码交给 stengine 的词法（同一份
+            // $ 转义实现），这里只负责把行列记到账上。
+            if (c == '\'' || c == '"') {
+                std::string text, err;
+                size_t consumed = 0;
+                int ld = 0, cd = 0;
+                if (!st::ScanIecStringLiteral(src, i, c == '"', &text, &err,
+                                              &consumed, &ld, &cd))
+                    FailAt(line, col, err);
+                Token t;
+                t.kind = TK::Str;
+                t.text = std::move(text);
+                t.wide = (c == '"');
+                i += consumed;
+                col += cd;
+                line += ld;
                 push(std::move(t));
                 continue;
             }
@@ -928,6 +958,20 @@ private:
     // allowFb：允许整体是 FB 实例（只给"实例位置"用：S/R、隐式引脚、CAL）。
     Operand ParsePlainOperand(bool allowFb = false) {
         const Token t = Cur();
+        if (t.kind == TK::Str) {
+            Advance();
+            Operand o;
+            o.k = Operand::K::Str;
+            o.sval = t.text;
+            // 容量 0 = 不截断：字符串字面量的长度由**赋值点**的目标容量收
+            //（与 ST 侧同一条规则，见 StCodegen 的 EmitCopy）
+            o.type = MakeBasic(t.wide ? StBasicType::Wstring : StBasicType::String,
+                               t.wide ? "WSTRING" : "STRING");
+            o.type.strCap = 0;
+            o.line = t.line;
+            o.col = t.col;
+            return o;
+        }
         if (t.kind == TK::Int) {
             Advance();
             Operand o;
@@ -1151,9 +1195,17 @@ private:
             Emit(kSetVarToReal, t, "", "", IrValue::FromReal(o.rval));
             return t;
         }
+        case Operand::K::Str: {
+            const std::string t = NewTemp();
+            Emit(kSetVarToStr, t, "", "", IrValue::FromStr(o.sval),
+                 ir::PackStrAux(o.type.strCap, o.type.wide));
+            return t;
+        }
         case Operand::K::Var:
             break;
         }
+        if (o.k == Operand::K::Str)
+            FailHere("字符串操作数不能用在当前位置");
         if (!o.access.hasVarIdx) return o.access.flat;
         EmitElemSeq(o.access);
         const std::string t = NewTemp();
@@ -1351,6 +1403,9 @@ private:
                      "'）");
         Advance();
         const std::string mn = m.text;
+        // 转换族按**名字形状**认（`<A>_TO_<B>` / `ANY_TO_<B>` / `TO_<B>`），不是固定名单，
+        // 所以这里先解析一次；下面"调用"那一段按解析结果分派到 EmitConvCall。
+        st::StConvSpec convSpec;
 
         // ---- 装载 / 存储 ----
         if (IEquals(mn, "LD")) {
@@ -1460,6 +1515,36 @@ private:
             args[0].line = m.line;
             args[0].col = m.col;
             EmitFbCall(0, inst.access.flat, inst.type, args, m.line, m.col);
+        } else if (st::IsSharedBuiltinName(mn) || st::ParseIecConvName(mn, &convSpec)) {
+            // 内建函数与转换族当指令用（matiec 的 function_name il_operand_list 与
+            // il_formal_funct_call 两种写法都收）。**排在用户 POU 之前**：与 ST
+            // 同一优先级 —— 但 ST 那条"POU 与内建同名"的点名不能漏，否则会出现
+            // "这个 POU 只被 IL 调用，于是谁都不报错、用户的源码静默不生效"。
+            if (FindSig(mn, StPouKind::Function) != nullptr ||
+                FindSig(mn, StPouKind::FunctionBlock) != nullptr)
+                FailAt(m.line, m.col, "POU '" + mn +
+                                          "' 与内建函数同名，调用将按内建版本解析"
+                                          "（请重命名 POU，否则改它的源码不会生效）");
+            std::vector<CallArg> args;
+            if (AtPunct("(")) {
+                args = ParseArgList();
+            } else if (!At(TK::Sep) && !At(TK::End) && !AtPunct(")")) {
+                for (;;) {
+                    CallArg a;
+                    a.line = Cur().line;
+                    a.col = Cur().col;
+                    a.value = ParsePlainOperand();
+                    args.push_back(std::move(a));
+                    if (!AtPunct(",")) break;
+                    Advance();
+                    SkipSeps();
+                }
+            }
+            // 转换名按**名字形状**认（<A>_TO_<B> / ANY_TO_<B> / TO_<B>），产码在共享单元
+            if (st::ParseIecConvName(mn, &convSpec))
+                EmitConvCall(convSpec, mn, args, m.line, m.col);
+            else
+                EmitBuiltinCall(mn, args, m.line, m.col);
         } else if (const StPouSignature* fs = FindSig(mn, StPouKind::Function)) {
             // il_formal_funct_call / function_name_no_clashes：函数名即指令
             std::vector<CallArg> args;
@@ -1482,8 +1567,14 @@ private:
         } else {
             FailAt(m.line, m.col,
                    "未知指令 '" + mn +
-                       "'（IL 指令表见 IEC 61131-3 表 73/74；本项目的内建函数"
-                       "（MIN/ABS/*_TO_* 等）尚未接到 IL 侧，需要时请声明为 FUNCTION）");
+                       "'（IL 指令表见 IEC 61131-3 表 73/74。标准函数已接到 IL 侧的"
+                       "有 ABS/SQRT/MIN/MAX/LIMIT/SEL/GATE/MUX/SHL/SHR/ROL/ROR/"
+                       "TRUNC/ROUND/CEIL/FLOOR/SIN/COS/TAN/ASIN/ACOS/ATAN/EXP/LN/LOG/"
+                       "LEN/FIND/EXPT，字符串侧的 CONCAT/LEFT/RIGHT/MID/INSERT/"
+                       "DELETE/REPLACE 也算完放累加器，转换族 <A>_TO_<B> / ANY_TO_<B> / "
+                       "TO_<B>（含 BCD 那一组与枚举那一支）同样可用；**仍未接**的是"
+                       "地址族 ADR/REF/LOC/DREF 与 BITADR/… —— 要么自己声明成 "
+                       "FUNCTION，要么等共享 lowering 把那一族搬过来）");
         }
         RequireStatementEnd();
     }
@@ -1785,6 +1876,252 @@ private:
             EmitStoreTo(dst, v, pt, "输出回写");
         }
         if (condOp != 0) Emit(kEndIf);
+    }
+
+    // 内建函数调用。lowering 在 stengine 的共享单元里，这里只填宿主：
+    // "第 i 个实参是什么形态 / 求值到指定形态落在哪个槽 / Op 发到哪 / 错误报在哪"。
+    // 把一条"函数名当指令用"的实参按形参表对好位。内建函数与转换族**共用这一份**
+    // 绑定：表只有 StParser 那一张（唯一事实源是 matiec 的 VAR_INPUT 声明），位置与
+    // 命名混用、形参名写错、同一形参给两次、个数不符都要报错，与 ST 的
+    // ResolveNamedBuiltinArgs 同口径。两条路各绑一遍，就会出现"同一个 `IN1 :=` 写法
+    // 在两种指令里一个过一个不过"。
+    std::vector<Operand> BindCallArgs(const std::string& mn, std::vector<CallArg>& raw,
+                                      int line, int col) {
+        bool anyNamed = false, anyPos = false;
+        for (const auto& a : raw) {
+            if (a.isOutput)
+                FailAt(a.line, a.col, "内建函数 '" + mn + "' 没有输出形参，不能用 '=>' 绑定");
+            if (!a.formal.empty()) anyNamed = true;
+            else anyPos = true;
+        }
+        if (anyNamed && anyPos)
+            FailAt(line, col, "内建函数 '" + mn +
+                                  "' 的实参不能位置与命名混用（全部写成 形参名 := 实参）");
+        std::vector<Operand> args(raw.size());
+        if (anyNamed) {
+            std::vector<std::string> formals;
+            if (!st::BuiltinCallFormals(mn, raw.size(), &formals))
+                FailAt(line, col, "内部错误：内建函数 '" + mn +
+                                      "' 的形参名没登记（请补 StParser.cpp 的 "
+                                      "StBuiltinCallFormals）");
+            if (formals.size() != raw.size())
+                FailAt(line, col, mn + " 的实参个数不对：形参是 " +
+                                          std::to_string(formals.size()) + " 个，收到 " +
+                                          std::to_string(raw.size()) + " 个");
+            std::vector<bool> used(formals.size(), false);
+            for (const auto& a : raw) {
+                std::size_t idx = formals.size();
+                for (std::size_t j = 0; j < formals.size(); ++j)
+                    if (SameName(formals[j], a.formal)) { idx = j; break; }
+                if (idx == formals.size()) {
+                    std::string avail;
+                    for (const std::string& f : formals)
+                        avail += (avail.empty() ? std::string() : ", ") + f;
+                    FailAt(a.line, a.col,
+                           mn + " 没有形参 '" + a.formal + "'（可用：" + avail + "）");
+                }
+                if (used[idx])
+                    FailAt(a.line, a.col, mn + " 的形参 '" + formals[idx] + "' 给了两次");
+                used[idx] = true;
+                args[idx] = a.value;
+            }
+        } else {
+            for (std::size_t i = 0; i < raw.size(); ++i) args[i] = raw[i].value;
+        }
+        return args;
+    }
+
+    // 宿主适配器：把"这条指令的实参"翻译成共享 lowering 要的查询与动作。内建函数与
+    // 转换族共用一份 —— 两张适配器迟早会在"同一个操作数是什么类型"上给出不同答案，
+    // 那正是 §27.15 立这一层时要消灭的东西。
+    // 实参下标守卫。做成成员而不是局部 lambda：宿主适配器要把这些查询
+    // **返回**给调用方再用，捕获了本帧局部对象的闭包在返回后就是悬垂引用。
+    const Operand& ArgAt(const std::vector<Operand>& args, std::size_t i) {
+        if (i >= args.size()) FailHere("内部错误：内建函数实参下标越界");
+        return args[i];
+    }
+
+    st::StBuiltinOps MakeBuiltinHostOps(const std::vector<Operand>& args, int line, int col) {
+        st::StBuiltinOps ops;
+        ops.argForm = [this, &args, line, col](std::size_t i) -> st::StBuiltinOps::Form {
+            const Operand& o = ArgAt(args, i);
+            if (o.k == Operand::K::Str || o.type.IsStr()) return st::StBuiltinOps::Str;
+            if (o.k == Operand::K::Real || o.type.IsReal()) return st::StBuiltinOps::Real;
+            return st::StBuiltinOps::Int;
+        };
+        ops.argWide = [this, &args, line, col](std::size_t i) { return ArgAt(args, i).type.wide; };
+        // 编译期常量整数实参：IL 的整数文字量（K::Int，含枚举值）就是常量，变量不是。
+        // EXPT 的整数幂路径按指数的**值**展开成逐次乘法，所以只有这条能过。
+        ops.constInt = [this, &args, line, col](std::size_t i, long long* v) {
+            const Operand& o = ArgAt(args, i);
+            if (o.k != Operand::K::Int) return false;
+            *v = o.ival;
+            return true;
+        };
+        ops.constReal = [this, &args, line, col](std::size_t i, double* v) {
+            const Operand& o = ArgAt(args, i);
+            if (o.k != Operand::K::Real) return false;
+            *v = o.rval;
+            return true;
+        };
+        // 实参的类型身份。与 ST 的 TypeOfExpr 同口径是这里的重点：
+        //  - 整数文字量（含 `WORD#16#1234` 这类带前缀的）算**未标注** —— ST 那边
+        //    字面量也不带类型身份，具名转换的"实参声明必须是 WORD"这条检查对字面量
+        //    一律放行；这边要是报成 WORD，同一条指令两种语言结论就不同了；
+        //  - TRUE/FALSE 与日期时间字面量带身份（BOOL/TIME/…），ST 同理；
+        //  - 裸枚举值带的是**那个枚举**的名字。
+        ops.argType = [this, &args, line, col](std::size_t i) -> st::StArgType {
+            const Operand& o = ArgAt(args, i);
+            st::StArgType a;
+            if (o.k == Operand::K::Real) {
+                a.name = "REAL";
+                a.basic = StBasicType::Real;
+                return a;
+            }
+            if (o.k == Operand::K::Str) {
+                const StBasicType b = o.type.wide ? StBasicType::Wstring
+                                                  : StBasicType::String;
+                if (const StBasicTypeInfo* bi = StFindBasic(b)) a.name = bi->name;
+                a.basic = b;
+                return a;
+            }
+            if (o.k == Operand::K::Int) {
+                if (o.type.isEnum) { a.name = o.type.named; return a; }
+                if (o.type.known && (o.type.IsBool() || StIsTimeFamily(o.type.basic))) {
+                    a.basic = o.type.basic;
+                    if (const StBasicTypeInfo* bi = StFindBasic(o.type.basic))
+                        a.name = bi->name;
+                    else
+                        a.name = o.type.text;
+                    return a;
+                }
+                return a;   // 其余整数字面量：未标注
+            }
+            if (!o.type.known || o.type.poly) return a;
+            if (o.type.isEnum || !o.type.named.empty()) { a.name = o.type.named; return a; }
+            a.basic = o.type.basic;
+            if (const StBasicTypeInfo* bi = StFindBasic(o.type.basic)) a.name = bi->name;
+            return a;
+        };
+        // 类型名 → 枚举表：转换族 `<E>_TO_INT` / `INT_TO_<E>` 那一支要的就是这张表。
+        // 与 ST 侧的 EnumLookup 同一套走法（大小写不敏感、允许别名链指向枚举）。
+        ops.enumShape = [this, &args, line, col](const std::string& tn, st::StEnumShape* out) -> bool {
+            if (ctx_.types == nullptr || tn.empty()) return false;
+            std::string cur = tn;
+            for (int hop = 0; hop < 8; ++hop) {
+                const auto ei = FindKeyCI(ctx_.types->enums, cur);
+                if (ei != ctx_.types->enums.end()) {
+                    out->values = ei->second;
+                    out->canonName = ei->first;
+                    return true;
+                }
+                const auto ai = FindKeyCI(ctx_.types->aliases, cur);
+                if (ai == ctx_.types->aliases.end()) return false;
+                cur = ai->second.type;
+            }
+            return false;
+        };
+        ops.argSlot = [this, &args, line, col](std::size_t i, st::StBuiltinOps::Form f) {
+            const Operand& o = ArgAt(args, i);
+            // 实型上下文里整型自动 ITOR 加宽（与 IL 自己的算术指令同一条路）
+            return f == st::StBuiltinOps::Real ? RealName(o) : ValueName(o);
+        };
+        ops.requireBool = [this, &args, line, col](std::size_t i, const char* what) {
+            const Operand& o = ArgAt(args, i);
+            if (o.type.known && !o.type.poly && !o.type.IsBool())
+                FailAt(o.line, o.col, std::string(what) + " 必须是 BOOL，收到 " +
+                                          TypeText(o.type) + "（IEC 不做真值转换）");
+        };
+        ops.newTemp = [this, &args, line, col]() { return NewTemp(); };
+        ops.emit = [this, &args, line, col](int op, const std::string& n1, const std::string& n2,
+                       const std::string& n3, const IrValue& lit, long long aux) {
+            return static_cast<long long>(Emit(op, n1, n2, n3, lit, aux));
+        };
+        ops.here = [this, &args, line, col]() { return static_cast<long long>(out_.ops.size()); };
+        ops.fixup = [this, &args, line, col](long long atIdx, long long target) {
+            if (atIdx < 0 || static_cast<std::size_t>(atIdx) >= out_.ops.size())
+                FailHere("内部错误：内建函数的跳转回填下标越界");
+            out_.ops[static_cast<std::size_t>(atIdx)].literal = IrValue(target);
+        };
+        ops.fail = [this, &args, line, col](const std::string& msg) { FailAt(line, col, msg); };
+        ops.failArg = [this, &args, line, col](std::size_t i, const std::string& msg) {
+            const Operand& o = ArgAt(args, i);
+            FailAt(o.line ? o.line : line, o.col ? o.col : col, msg);
+        };
+        // IL 的累加器形态由结果类型跟着实参/目标定，所以这里"字符串槽的结果"是
+        // 可以接受的：CONCAT/LEFT/… 算完就放在累加器里，`ST` 到 STRING 目标。
+        ops.resultIsString = true;
+        return ops;
+    }
+
+    void EmitBuiltinCall(const std::string& mn, std::vector<CallArg>& raw, int line,
+                         int col) {
+        std::vector<Operand> args = BindCallArgs(mn, raw, line, col);
+        st::StBuiltinOps ops = MakeBuiltinHostOps(args, line, col);
+
+        std::string res;
+        if (!st::EmitSharedBuiltin(mn, args.size(), ops, res))
+            FailAt(line, col, "内部错误：内建函数 '" + mn +
+                                  "' 在名单里却没有产码分支（名单与分支必须成对）");
+        // 结果落到累加器：IL 的指令语义就是"算完放在累加器里"。目标不带类型信息，
+        // 走 EmitAssign 的"按源形态原样存"那条路径 —— 与 LD 装载累加器同一条，
+        // REAL/字符串不会被整数视图截断。
+        const IlType rt = BuiltinResultType(mn, args);
+        EmitAssign(Acc(), IlType(), res, rt, mn.c_str(), line, col);
+        accType_[depth_] = rt;
+    }
+
+    // 转换族当指令用（`INT_TO_REAL(x)` / `TO_STRING(k)` / BCD 那一组 / 枚举那一支）。
+    // 产码与判据全在共享单元（StCodegen.cpp 的 EmitSharedConversion）：具名形式的
+    // 实参类型一致性、常量折叠与编译期越界、受检转换的运行期陷阱、BCD 的宽度归一化、
+    // 字符串与日期时间的两侧、枚举的比较链与 ENO 故障 —— 一条都不在这里重写。
+    void EmitConvCall(const st::StConvSpec& cs, const std::string& mn,
+                      std::vector<CallArg>& raw, int line, int col) {
+        std::vector<Operand> args = BindCallArgs(mn, raw, line, col);
+        st::StBuiltinOps ops = MakeBuiltinHostOps(args, line, col);
+        std::string res;
+        if (!st::EmitSharedConversion(cs, mn, args.size(), ops, res))
+            FailAt(line, col, "内部错误：转换名 '" + mn +
+                                  "' 两侧都判过了却没有产码分支");
+        const IlType rt = ResolveTypeText(st::IecConvTargetName(cs));
+        EmitAssign(Acc(), IlType(), res, rt, mn.c_str(), line, col);
+        accType_[depth_] = rt;
+
+    }
+
+    // 内建函数调用后的累加器形态。判据**抄 ST 侧的 TypeOfExpr**（同一批函数在两种
+    // 语言里必须给同一个结果类型，否则"ST 里编得过、IL 里同一条赋值报错"）：
+    //   实→整的（TRUNC 族）与返回整数的（LEN/FIND）定成 INT；字符串重载按实参宽窄
+    //   定 STRING/WSTRING；任一实参是实型定成 REAL；其余跟着第一个带类型的实参
+    //   （位串/整型的宽度要留住，SHL 的结果按它）。
+    static IlType BuiltinResultType(const std::string& mn, const std::vector<Operand>& args) {
+        std::string up;
+        for (char c : mn) up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (up == "TRUNC" || up == "ROUND" || up == "CEIL" || up == "FLOOR" ||
+            up == "LEN" || up == "FIND")
+            return MakeBasic(StBasicType::Int, "INT");
+        bool anyStr = false, anyWide = false, anyReal = false;
+        IlType firstTyped;
+        long long cap = 0;
+        for (const auto& o : args) {
+            const IlType& t = o.type;
+            if ((o.k == Operand::K::Str || t.IsStr()) && !anyStr) {
+                anyStr = true;
+                anyWide = t.wide;
+                cap = t.strCap;
+            }
+            if (o.k == Operand::K::Real || t.IsReal()) anyReal = true;
+            if (!firstTyped.known && t.known && !t.poly) firstTyped = t;
+        }
+        if (anyStr) {
+            IlType t = MakeBasic(anyWide ? StBasicType::Wstring : StBasicType::String,
+                                 anyWide ? "WSTRING" : "STRING");
+            t.strCap = cap;
+            return t;
+        }
+        if (anyReal) return RealType();
+        if (firstTyped.known) return firstTyped;
+        return PolyIntType();
     }
 
     void EmitFunctionCall(const StPouSignature& sig, std::vector<CallArg>& args, int line,

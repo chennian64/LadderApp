@@ -43,6 +43,17 @@ public:
     // FB 实例名 -> 成员名列表（VAR_INPUT+VAR_OUTPUT），"实例." 触发点补全
     void SetInstanceMembers(const QMap<QString, QStringList>& members);
 
+    // ---- 未声明变量引导 ----
+    // 开关打开后，用户"敲完"一个标识符（敲了分隔符/回车，或离开本编辑器）
+    // 就把那个词连同文档位置抛给主窗口，由主窗口拿权威的 VarScope 判断它是不是
+    // 未声明变量、要不要弹"添加变量"。判定放在窗口侧是刻意的：编辑器里的那份
+    // 名单是 debounce 出来的，敲得快的用户会在名单刷新前就敲完分隔符，
+    // 放在这边判会漏报。
+    void SetUndeclaredPromptEnabled(bool on);
+    bool UndeclaredPromptEnabled() const { return m_promptUndeclared; }
+    // 主动抛一次检测（失焦/切页签时用，避免用户敲完直接切走就不管了）
+    void CheckUndeclaredAtCursor();
+
     // ---- 在线监控运行值（CODESYS 式内联芯片）----
     // values：变量名 -> 已格式化的值文本。格式化在调用侧做（那里才知道值形态与
     // 声明类型）：芯片若只拿整数视图，REAL 会丢小数、STRING/WSTRING 会显示成 0。
@@ -65,11 +76,14 @@ public:
 signals:
     void breakpointsChanged();
     void pauseLineChanged(int line);
+    // 用户敲完一个标识符（word = 原文，line/col = 0 基文档位置）
+    void wordCommitted(const QString& word, int line, int col);
 
 protected:
     void keyPressEvent(QKeyEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void paintEvent(QPaintEvent* e) override;
+    void focusOutEvent(QFocusEvent* e) override;
 
 private slots:
     void updateSidebarViewport();
@@ -81,6 +95,8 @@ private:
     void updateCompleter(bool dotTriggered);
     void lineBeforeCursor(QString* word, int* dotPos) const;  // 光标前词与点位置
     void drawLiveValues();                                    // 视口内联值芯片
+    // 光标左侧的词是否"已敲完"（刚敲了分隔符/回车，或焦点将失），是则抛出
+    void notifyWordCommitted(const QString& separator);
 
     StEditorSidebar* m_sidebar{nullptr};
     QSet<int> m_breakpoints;      // 1 基文档行
@@ -92,6 +108,10 @@ private:
     QStringListModel* m_model{nullptr};
     QStringList m_words;                            // 工程动态词表
     QMap<QString, QStringList> m_instanceMembers;   // 实例 -> 成员
+
+    // 未声明变量引导
+    bool m_promptUndeclared{true};
+    QString m_lastCommittedWord;        // 上次抛出的词（去抖：同一词不连抛）
 };
 
 // 左侧边栏：断点列（点击切换）+ 行号列 + 暂停行箭头

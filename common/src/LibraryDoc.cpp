@@ -122,6 +122,7 @@ std::string LibraryDoc::SaveToString(std::string* err) const
     ProjectDoc carrier;
     carrier.pous = pous;
     carrier.stTypes = stTypes;
+    carrier.globals = globals;
     nlohmann::json j = carrier.ToJson();
     nlohmann::json meta;
     auto put = [&meta](const char* key, const std::string& v) {
@@ -175,6 +176,7 @@ bool LibraryDoc::LoadFromString(const std::string& text, LibraryDoc& out, std::s
     if (!ProjectDoc::FromJson(j, carrier, err)) return false;
     out.pous = std::move(carrier.pous);
     out.stTypes = std::move(carrier.stTypes);
+    out.globals = std::move(carrier.globals);
     err.clear();
     return true;
 }
@@ -230,6 +232,11 @@ bool ImportLibrary(const LibraryDoc& lib, const std::string& file, ProjectDoc& d
     std::vector<std::string> clashes;
     for (const auto& p : lib.pous)
         if (doc.FindPou(p.name) != nullptr) clashes.push_back("POU " + p.name);
+    for (const auto& g : lib.globals) {
+        const bool exists = std::any_of(doc.globals.begin(), doc.globals.end(),
+                                        [&](const VarDecl& v) { return v.name == g.name; });
+        if (exists) clashes.push_back("全局变量 " + g.name);
+    }
     {
         std::set<std::string> declared;
         for (const auto& n : DeclaredTypeNames(doc.stTypes)) declared.insert(Upper(n));
@@ -251,6 +258,12 @@ bool ImportLibrary(const LibraryDoc& lib, const std::string& file, ProjectDoc& d
         doc.pous.push_back(p);
         ref.pous.push_back(p.name);
         rep.pous.push_back(p.name);
+    }
+
+    for (const auto& g : lib.globals) {
+        doc.globals.push_back(g);
+        ref.globals.push_back(g.name);
+        rep.globals.push_back(g.name);
     }
 
     if (!lib.stTypes.empty()) {
@@ -282,6 +295,7 @@ void RemoveLibrary(ProjectDoc& doc, const std::string& name)
     if (it == doc.libraries.end()) return;
     const std::vector<std::string> pous = it->pous;
     const std::vector<std::string> types = it->types;
+    const std::vector<std::string> globals = it->globals;
     doc.libraries.erase(it);
     // 台账已删：仍被别的库登记的 POU/TYPE 不动（import 禁止同名，正常不会发生）
     doc.pous.erase(std::remove_if(doc.pous.begin(), doc.pous.end(),
@@ -291,6 +305,15 @@ void RemoveLibrary(ProjectDoc& doc, const std::string& name)
                                   }),
                    doc.pous.end());
     RemoveTypeBlocks(doc.stTypes, types);
+    // 全局变量同名即同源（import 已禁止重名），按台账名反删
+    if (!globals.empty()) {
+        doc.globals.erase(std::remove_if(doc.globals.begin(), doc.globals.end(),
+                                         [&](const VarDecl& v) {
+                                             return std::find(globals.begin(), globals.end(),
+                                                              v.name) != globals.end();
+                                         }),
+                          doc.globals.end());
+    }
 }
 
 std::vector<std::string> DeclaredTypeNames(const std::string& stTypes)

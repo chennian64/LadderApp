@@ -31,6 +31,7 @@
 //     会话与连接管理  0x0001 Hello   0x0002 Ping   0x0003 Error
 //     程序控制与状态  0x0010 GetState 0x0011 SetState
 //     数据访问        0x0012 GetVars  0x0013 SetVars
+//     强制访问        0x0014 ForceVars 0x0015 ReleaseForce 0x0016 GetForces
 //     时间与时钟      0x0020 GetTime  0x0021 SetTime
 //     网络与设备标识  0x0030 GetNet   0x0031 SetNet  0x0032 Identify
 //     参数与掉电保存  0x0040 GetSettings 0x0041 SetSettings
@@ -66,6 +67,21 @@ enum class Service : std::uint16_t {
     SetState    = 0x0011,  // 请求 {state:"run"|"pause"|"stop"}
     GetVars     = 0x0012,  // 请求 {} 全量 | {names:[...]} 定向 -> {vars:{..}}
     SetVars     = 0x0013,  // 请求 {vars:{name:value,...}} 写变量
+
+    // 强制（IEC 61131-5 资源管理服务的 force_variable / release_variable）。
+    // 与 SetVars 的区别是本质性的：SetVars 只改这一格一次，下一拍程序的赋值或
+    // 周期头的输入注入就把它覆盖掉；ForceVars 进运行期的强制表，此后**任何**写到
+    // 那一格的值都被吞掉（程序、注入、上位机写值一视同仁），强制值活到撤除为止。
+    // 请求 {vars:{name:value,...}}（值为数字/布尔/字符串）->
+    //   {applied:N, skipped:[{name:"..",why:".."}]}
+    // 被拒的原因逐条带回（不存在 / 形态不符 / 只读访问名），不悄悄少写。
+    ForceVars   = 0x0014,
+    // 撤强制：{names:[...]} 逐个撤，或 {all:true} 全撤 -> {released:N, unknown:[...]}
+    ReleaseForce = 0x0015,
+    // 读强制表（监视表/上位机据此显示"这一格是被强制的"）：
+    // 请求 {} -> {forces:[{name, value, text}], count:N}
+    //   value 是原始值（数字或字符串），text 是按声明类型排版的显示文本
+    GetForces   = 0x0016,
 
     GetTime     = 0x0020,  // -> {dateTime,epochMs,timeZone,uptimeMs}
     SetTime     = 0x0021,  // {dateTime:"YYYY-MM-DDTHH:MM:SS"}（本地时间）

@@ -14,6 +14,8 @@ add_executable(ladderEditor WIN32
     StDebugger.cpp
     StHighlighter.cpp
     StPouEditor.cpp
+    VarScope.cpp        # "未声明变量"符号分析（红色波浪线 + 添加变量弹窗的判定源）
+    AddVarDialog.cpp    # 未声明变量的"添加变量"弹窗（落到当前 POU 变量表）
     PouDeclPane.cpp   # POU 声明区：CODESYS 十列声明表 / 源码 双形态
     IlEditor.cpp
     IlHighlighter.cpp

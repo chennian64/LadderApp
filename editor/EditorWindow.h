@@ -13,14 +13,18 @@
 #include <QPointer>
 #include <QTimer>
 #include <QLabel>
+#include <QMap>
+#include <QSet>
 #include <map>
 #include <vector>
 
 #include "ladderapp/common/ProjectDoc.hpp"
+#include "VarScope.h"   // m_scope 是按值成员，需要完整类型（不能只前置声明）
 
 class QMenuBar;
 class QMenu;
 class QTabWidget;
+class QToolBar;
 class QTableWidget;
 class QDockWidget;
 class QPushButton;
@@ -36,6 +40,7 @@ class PouDeclPane;
 class IlEditor;
 class FbdEditor;
 class SfcEditor;
+class DrawWidget;
 class EtherCatMonitor;
 class DeviceManager;
 class ToolboxWidget;
@@ -138,7 +143,25 @@ private:
     void syncRegisteredIo();
 
     // ---- 在线监控（右侧停靠， EtherCatMonitor 持有独立 RuntimeEngine）----
-    void syncMonitor();                              // 工程更新后同步监控页
+    void syncMonitor();
+
+public:
+    // ---- 视图缩放（对当前页签的梯形图/SFC 画布生效）----
+    void ZoomCurrentView(double factor);   // factor<=0 → 回到 100%
+    double CurrentViewZoom() const;
+
+private:
+    // ---- 工具栏（CODESYS 风格：标准工具条 + 当前编辑器工具条）----
+    QToolBar* m_tbMain{nullptr};      // 新建/打开/保存 · 撤销/重做/剪贴 · 检查 · 调试 · 监控 · 缩放
+    QToolBar* m_tbEdit{nullptr};      // 随页签类型切换：梯形图/ FBD / SFC 专用按钮
+    QString m_tbEditKind;             // 已建好的编辑器工具条类型（"ld"/"fbd"/"sfc"/空）
+    void buildToolBars();
+    void rebuildEditorToolBar();
+    void refreshToolBarIcons();       // 切主题后重取图标（墨线色随主题变）
+    void insertLdElement(int mnuCode);          // 走 MainControl::ProcessMenu
+    QString currentPouLanguage() const;         // "ld"/"fbd"/"sfc"/"st"/"il"/空
+    // 当前页里的梯形图画布（无则 nullptr）
+    DrawWidget* ladderCanvasOf(QWidget* page) const;
     // 变量快照 -> 各 POU 编辑器的运行值显示（LD 方块芯片 / ST 内联芯片）
     void onMonitorVars(const std::map<std::string, long long>& numeric,
                        const std::map<std::string, std::string>& text);
@@ -165,6 +188,19 @@ private:
     // ---- 检查 / ST 支持 ----
     void checkSyntax();                              // F7：全工程多语言检查
     void refreshStSupport();                         // 补全词表 + ST_CALL 目录（debounce）
+
+    // ---- 未声明变量（红色波浪下划线 + 添加变量弹窗）----
+    // 符号集由 refreshStSupport 顺带产出；标注刷新与弹窗判定见下面两个函数
+    void markUndeclared();                           // 重算并下发各编辑器/画布的标注
+    void markUndeclaredForTab(const QString& pouName);
+    // 用户在某个编辑器里"敲完"一个标识符：判定是否未声明，是则弹添加弹窗
+    void onWordCommitted(const QString& pouName, QWidget* editor,
+                         const QString& word);
+    // 弹窗确认后把变量写进该 POU 的声明区（ST 走分栏编辑器的定义区，
+    // 其余语言走页签自带的 PouDeclPane），然后重算标注
+    bool declareVar(const QString& pouName, const ladderapp::VarDecl& v);
+    // 当前页签 POU 的声明区（ST 在 StPouEditor 内部，其余在 PouTab::decl）
+    PouDeclPane* declPaneOf(const QString& pouName) const;
 
     // ---- 调试（多语言段 irvm 内嵌仿真）----
     void startDebug();
@@ -271,4 +307,11 @@ private:
 
     // 已登记的 IO（名字 + ladder IO 类型），EtherCAT 确认后注入梯形图 IO 列表
     std::vector<std::pair<std::string, int>> m_registeredIo;
+
+    // 未声明变量检测：符号表（refreshStSupport 顺带产出）+ 弹窗重入闸
+    VarScope m_scope;
+    bool m_scopeReady{false};        // 符号表至少算过一次（空表会把一切都判成未声明）
+    bool m_askingUndeclared{false};  // 添加变量弹窗正开着，不再重入
+    // 梯形图 POU 名 -> 该 POU 里未声明的操作数名（小写），画布按名字判定
+    QMap<QString, QSet<QString>> m_ldUndeclared;
 };

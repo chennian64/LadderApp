@@ -2,6 +2,8 @@ add_library(common STATIC
     src/IrModel.cpp
     src/DirectAddr.cpp      # IEC 直接寻址解码与字节区间重叠判定
     src/IecLib.cpp
+    src/McIecLib.cpp        # MC_* 运动控制 FB 内置库（13 个点对点 FB 的 ST 源码，FR-8）
+    src/IecExtLib.cpp   # 扩展指令库（日期时间/字符串/队列/格雷码/监视/波形/滤波/PID/表格/文件/SysHC；BCD 走原生转换族）
     src/IoBoard.cpp         # I/O 板抽象 + 虚拟板（%I/%Q 映像的对面）
     src/TimeText.cpp        # 日期时间族的文本↔值（词法层与运行期共用一份）
     src/ProjectDoc.cpp

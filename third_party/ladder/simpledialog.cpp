@@ -92,9 +92,7 @@ static void MakeControls(int boxes, QStringList labels, DWORD fixedFontMask)
     //     adj = 0;
     // }
     QGridLayout* grid = new QGridLayout();
-    QDialogButtonBox *ButtonBox = new QDialogButtonBox(QDialogButtonBox::Ok
-        | QDialogButtonBox::Cancel, Qt::Vertical,
-        SimpleDialog);
+    QDialogButtonBox *ButtonBox = UiPort::MakeDialogButtons(SimpleDialog);
     UiPort::NiceFont(SimpleDialog);
     
     for(i = 0; i < boxes; i++) {
@@ -111,6 +109,8 @@ static void MakeControls(int boxes, QStringList labels, DWORD fixedFontMask)
         } else {
             UiPort::NiceFont(Textboxes[i]);
         }
+        // 输入框给个下限：否则"标签 + 框 + 按钮"挤在一行时框被压成一条缝
+        Textboxes[i]->setMinimumWidth(150);
         grid->addWidget(Textboxes[i],i,1);
     }
     SimpleGrid->addLayout(grid, 0,0);
@@ -131,8 +131,7 @@ BOOL Dialogs::ShowSimpleDialog(QString title, int boxes,QStringList labels,
 
     if(boxes > MAX_BOXES) oops();
 
-    SimpleDialog = UiPort::CreateWindowClient(title, 100, 100,
-        304, 15 + 30*(boxes < 2 ? 2 : boxes), nullptr);
+    SimpleDialog = UiPort::CreateWindowClient(title, 100, 100, 380, 140, nullptr);
     SimpleGrid = new QGridLayout(SimpleDialog);
     SimpleDialog->setWindowTitle(title);
     MakeControls(boxes, labels, fixedFontMask);
@@ -172,6 +171,7 @@ BOOL Dialogs::ShowSimpleDialog(QString title, int boxes,QStringList labels,
             Textboxes[descIdx2]->setText(EditorServices::GetDescription(names));
         });
     }
+    UiPort::FitDialog(SimpleDialog, 380);   // 按内容定尺寸：短对话框不再把行挤在一起
     int ret = Dialogs::Exec(SimpleDialog);
     switch(ret)
     {
@@ -371,33 +371,6 @@ void Dialogs::ShowRsDialog(char *set, char *reset, char *q)
         0, 0x7, 0x7, dests);
 }
 
-void Dialogs::ShowReadAdcDialog(char *name)
-{
-    QStringList labels = { QObject::tr("Destination:") };
-    char *dests[] = { name };
-    Dialogs::ShowSimpleDialog(QObject::tr("Read A/D Converter"), 1, labels, 0, 0x1, 0x1, dests);
-}
-
-void Dialogs::ShowSetPwmDialog(char *name, int *targetFreq)
-{
-    char freq[100];
-    sprintf(freq, "%d", *targetFreq);
-    QStringList labels = { QObject::tr("Duty cycle var:"), QObject::tr("Frequency (Hz):") };
-    char *dests[] = { name, freq };
-    Dialogs::ShowSimpleDialog(QObject::tr("Set PWM Duty Cycle"), 2, labels, 0x2, 0x1, 0x1, dests);
-    *targetFreq = atoi(freq);
-}
-
-void Dialogs::ShowUartDialog(int which, char *name)
-{
-    QStringList labels = { (which == ELEM_UART_RECV) ? QObject::tr("Destination:") :
-        QObject::tr("Source:") };
-    char *dests[] = { name };
-
-    Dialogs::ShowSimpleDialog((which == ELEM_UART_RECV) ? QObject::tr("Receive from UART") :
-        QObject::tr("Send to UART"), 1, labels, 0, 0x1, 0x1, dests);
-}
-
 void Dialogs::ShowMathDialog(int which, char *dest, char *op1, char *op2)
 {
     QString title;
@@ -486,25 +459,6 @@ void Dialogs::ShowShiftRegisterDialog(char *name, int *stages)
     }
 }
 
-void Dialogs::ShowFormattedStringDialog(char *var, char *string)
-{
-    QStringList labels = { QObject::tr("Variable:"), QObject::tr("String:") };
-    char *dests[] = { var, string };
-    NoCheckingOnBox[0] = TRUEQ;
-    NoCheckingOnBox[1] = TRUEQ;
-    Dialogs::ShowSimpleDialog(QObject::tr("Formatted String Over UART"), 2, labels, 0x0,
-        0x1, 0x3, dests);
-    NoCheckingOnBox[0] = FALSEQ;
-    NoCheckingOnBox[1] = FALSEQ;
-}
-
-void Dialogs::ShowPersistDialog(char *var)
-{
-    QStringList labels = { QObject::tr("Variable:") };
-    char *dests[] = { var };
-    Dialogs::ShowSimpleDialog(QObject::tr("Make Persistent"), 1, labels, 0, 1, 1, dests);
-}
-
 //-----------------------------------------------------------------------------
 // Dialog for the servo (motion) instructions: one dialog for all five types;
 // which determines the visible fields. All value fields accept either a
@@ -524,12 +478,10 @@ BOOL Dialogs::ShowServoDialog(int *which, ElemLeaf *l)
 
     BOOL RetVal = FALSEQ;
 
-    QDialog *dlg = UiPort::CreateWindowClient(title, 100, 100, 360,
-        15 + 30*4, nullptr);
+    QDialog *dlg = UiPort::CreateWindowClient(title, 100, 100, 380, 200, nullptr);
     dlg->setWindowTitle(title);
     QGridLayout *grid = new QGridLayout(dlg);
-    QDialogButtonBox *ButtonBox = new QDialogButtonBox(QDialogButtonBox::Ok
-        | QDialogButtonBox::Cancel, Qt::Vertical, dlg);
+    QDialogButtonBox *ButtonBox = UiPort::MakeDialogButtons(dlg);
     UiPort::NiceFont(dlg);
 
     QLabel *axisLabel = new QLabel(QObject::tr("Axis (0-7):"), dlg);
@@ -623,6 +575,7 @@ BOOL Dialogs::ShowServoDialog(int *which, ElemLeaf *l)
     if(decTextbox) decTextbox->setText(l->d.servo.dec);
     axisTextbox->setFocus();
 
+    UiPort::FitDialog(dlg, 400);
     if(Dialogs::Exec(dlg) == QDialog::Accepted) {
         QByteArray axis = axisTextbox->text().toUtf8();
         if(!IntUtil::IsNumber(axis.data()) ||
@@ -688,11 +641,10 @@ BOOL Dialogs::ShowStCallDialog(ElemLeaf *l)
     BOOL RetVal = FALSEQ;
 
     QDialog *dlg = UiPort::CreateWindowClient(QObject::tr("ST_CALL（调用功能块/函数）"),
-        100, 100, 430, 200, nullptr);
+        100, 100, 460, 200, nullptr);
     dlg->setWindowTitle(QObject::tr("ST_CALL（调用功能块/函数）"));
     QGridLayout *grid = new QGridLayout(dlg);
-    QDialogButtonBox *ButtonBox = new QDialogButtonBox(QDialogButtonBox::Ok
-        | QDialogButtonBox::Cancel, Qt::Vertical, dlg);
+    QDialogButtonBox *ButtonBox = UiPort::MakeDialogButtons(dlg);
     UiPort::NiceFont(dlg);
 
     QLabel *pouLabel = new QLabel(QObject::tr("POU:"), dlg);
@@ -736,6 +688,7 @@ BOOL Dialogs::ShowStCallDialog(ElemLeaf *l)
             UiPort::NiceFont(tb);
             tb->setValidator(new QRegularExpressionValidator(
                 QRegularExpression("[A-Za-z_][A-Za-z0-9_]*"), dlg));
+            tb->setMinimumWidth(180);
             tb->setText(existing.value(formal));
             grid->addWidget(lb, row, 0);
             grid->addWidget(tb, row, 1);
@@ -755,7 +708,12 @@ BOOL Dialogs::ShowStCallDialog(ElemLeaf *l)
             instTextbox->setEnabled(false);
             instTextbox->setPlaceholderText(QObject::tr("(自动)"));
         }
-        dlg->resize(430, 30 * (row + 1) + 25);
+        // 按钮必须跟着形参行数往下走：原来只在首次建行时摆一次，换成形参更多的
+        // POU 之后按钮就被形参行压住（看着像"按钮挤成一条"）
+        grid->removeWidget(ButtonBox);
+        grid->addWidget(ButtonBox, row, 0, 1, 2);
+        row++;
+        UiPort::FitDialog(dlg, 460);
     };
 
     // 初始选中元件已配置的 POU（找不到则第 0 项）
@@ -770,11 +728,11 @@ BOOL Dialogs::ShowStCallDialog(ElemLeaf *l)
     QObject::connect(pouCombo,
         static_cast<void(QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
         dlg, [&](int) { rebuildRows(); });
-    grid->addWidget(ButtonBox, row, 0, 1, 2);
     grid->setSpacing(3);
     QObject::connect(ButtonBox, SIGNAL(accepted()), dlg, SLOT(accept()));
     QObject::connect(ButtonBox, SIGNAL(rejected()), dlg, SLOT(reject()));
 
+    UiPort::FitDialog(dlg, 460);
     if(Dialogs::Exec(dlg) == QDialog::Accepted) {
         const StCallPouInfo& pou = catalog[pouCombo->currentIndex()];
         QByteArray pouName = pou.name.toUtf8();

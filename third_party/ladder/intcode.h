@@ -28,6 +28,10 @@
 #ifndef __INTCODE_H
 #define __INTCODE_H
 
+#include <map>
+#include <string>
+#include <vector>
+
 constexpr int INT_SET_BIT = 1;
 constexpr int INT_CLEAR_BIT = 2;
 constexpr int INT_COPY_BIT_TO_BIT = 3;
@@ -38,13 +42,11 @@ constexpr int INT_SET_VARIABLE_ADD = 7;
 constexpr int INT_SET_VARIABLE_SUBTRACT = 8;
 constexpr int INT_SET_VARIABLE_MULTIPLY = 9;
 constexpr int INT_SET_VARIABLE_DIVIDE = 10;
-constexpr int INT_READ_ADC = 11;
-constexpr int INT_SET_PWM = 12;
-constexpr int INT_UART_SEND = 13;
-constexpr int INT_UART_RECV = 14;
-constexpr int INT_EEPROM_BUSY_CHECK = 15;
-constexpr int INT_EEPROM_READ = 16;
-constexpr int INT_EEPROM_WRITE = 17;
+// 11..17 曾是 READ_ADC / SET_PWM / UART_SEND / UART_RECV / EEPROM_{BUSY_CHECK,READ,WRITE}
+// —— 面向具体 MCU 的非标准 Op，随对应元件一并删除。
+// **编号刻意留空、不复用**：这套编号与 common::IrModel.hpp 的 ir::OP_* 逐号对齐
+// （export.cpp 把 o.op 原样写进 IR JSON，解释器按 ir::OP_* 解释），一旦重排就会
+// 让所有后续 Op 与解释器错位。
 constexpr int INT_SET_VARIABLE_BIT = 18;
 constexpr int INT_CLEAR_VARIABLE_BIT = 19;
 constexpr int INT_SET_VARIABLE_SHL = 20;
@@ -129,6 +131,18 @@ constexpr int INT_END_OF_PROGRAM = 255;
         unsigned short _eepromAddrFree{0};
         bool _isInitOut{false};
         bool _isGenRun{false};
+        // ---- 跳转/标签（ELEM_JMP / ELEM_LBL / ELEM_RET）----
+        // JMP/RET 先发一条 literal=0 的 INT_JMP_IF_BIT_SET 占位，等全部梯级生成
+        // 完毕再回填目标（标签可能在其后 —— 前向引用）。_ifDepth 记录生成时的
+        // IF 嵌套深度：跳转与标签必须同层，否则会跳进/跳出 IF 结构中间。
+        struct JmpFixup { int opIndex; std::string label; bool isEnd; int depth; };
+        std::vector<JmpFixup> _jmpFixups;
+        std::map<std::string, int> _labels;      // 标签名(原样) -> Op 下标
+        std::map<std::string, int> _labelDepth;  // 标签名 -> 声明时 IF 嵌套深度
+        int _ifDepth{0};
+        bool _labelError{false};
+        void TrackNesting(int op);
+        void ResolveJumps();
     public:
         IntCodeBuilder(PlcProgram* _plc);
         IntCodeBuilder(PlcProgram* _plc,IntOp* opPtr,int len);

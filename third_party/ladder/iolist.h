@@ -17,11 +17,6 @@ private:
     QDialog* _ioDialog{nullptr};
     QTreeWidget* _pinList{nullptr};
     QDialogButtonBox* _buttonBox{nullptr};
-    QDialog* _analogSliderMain{nullptr};
-    QSlider* _analogSliderTrackbar{nullptr};
-    QLabel* _analogSliderLabel{nullptr};
-    BOOL _analogSliderDone{false};
-    BOOL _analogSliderCancel{false};
     PlcProgram* _plc{nullptr};
     Simulate* _simulate{nullptr};
     QTreeWidget* _ioList{nullptr};
@@ -45,9 +40,7 @@ private:
     void ShowValueSetPopup(char *name);
     void ShowValueSetPopupHex(char *name);
     void ShowValueSetPopupBin(char *name);
-    void ShowAnalogSliderPopup(char *name);
     void ShowDisplayRenamePopup(char *name);
-    void AnalogSliderProc(int Value, char* name);
     void MakeControls();
 };
 

@@ -388,6 +388,36 @@ void Circuit::AddCoilRes(void)
         UiPort::CheckFree(c);
     }
 }
+void Circuit::AddJmp(void)
+{
+    if(!CanInsertEnd) return;
+
+    ElemLeaf *c = AllocLeaf();
+    strcpy(c->d.jmp.name, "L1");
+    if(!AddLeaf(ELEM_JMP, c)){
+        UiPort::CheckFree(c);
+    }
+}
+void Circuit::AddLbl(void)
+{
+    if(!CanInsertEnd) return;
+
+    ElemLeaf *c = AllocLeaf();
+    strcpy(c->d.jmp.name, "L1");
+    if(!AddLeaf(ELEM_LBL, c)){
+        UiPort::CheckFree(c);
+    }
+}
+void Circuit::AddRet(void)
+{
+    if(!CanInsertEnd) return;
+
+    ElemLeaf *c = AllocLeaf();
+    c->d.jmp.name[0] = '\0';
+    if(!AddLeaf(ELEM_RET, c)){
+        UiPort::CheckFree(c);
+    }
+}
 void Circuit::AddTimer(int which)
 {
     if(!CanInsertOther) return;
@@ -1621,6 +1651,9 @@ void Circuit::WhatCanWeDoFromCursorAndTopology(void)
         (SelectedWhich == ELEM_COIL ||
          SelectedWhich == ELEM_RES ||
          SelectedWhich == ELEM_RS ||
+         SelectedWhich == ELEM_JMP ||
+         SelectedWhich == ELEM_LBL ||
+         SelectedWhich == ELEM_RET ||
          SelectedWhich == ELEM_ADD ||
          SelectedWhich == ELEM_SUB ||
          SelectedWhich == ELEM_MUL ||
@@ -1636,13 +1669,8 @@ void Circuit::WhatCanWeDoFromCursorAndTopology(void)
          SelectedWhich == ELEM_MOD ||
          SelectedWhich == ELEM_NEG ||
          SelectedWhich == ELEM_CTC ||
-         SelectedWhich == ELEM_READ_ADC ||
-         SelectedWhich == ELEM_SET_PWM ||
-         SelectedWhich == ELEM_MASTER_RELAY ||
          SelectedWhich == ELEM_SHIFT_REGISTER ||
          SelectedWhich == ELEM_LOOK_UP_TABLE ||
-         SelectedWhich == ELEM_PIECEWISE_LINEAR ||
-         SelectedWhich == ELEM_PERSIST ||
          SelectedWhich == ELEM_MOVE))
     {
         if(SelectedWhich == ELEM_COIL) {
@@ -1867,6 +1895,17 @@ void Circuit::EditSelectedElement(void)
                 Selected->d.rs.q);
             break;
 
+        case ELEM_JMP:
+        case ELEM_LBL: {
+            // 跳转线圈/标签：单行名字对话框（标签名，如 L1）
+            char *name = Selected->d.jmp.name;
+            char *dests[1] = { name };
+            Dialogs::ShowSimpleDialog(
+                Lang::Tr(SelectedWhich == ELEM_JMP ? "Jump" : "Label"),
+                1, { Lang::Tr("Name") }, 0, 0xFFFFFFFFu, 0xFFFFFFFFu, dests);
+            break;
+        }
+
         case ELEM_EQU:
         case ELEM_NEQ:
         case ELEM_GRT:
@@ -1943,14 +1982,26 @@ void Circuit::EditElementMouseDoubleclick(int x, int y,Simulate* sim)
             if(name[0] == 'X') {
                 sim->SimulationToggleContact(name);
             }
-        } else if(l && DisplayMatrixWhich[gx][gy] == ELEM_READ_ADC) {
-            // ShowAnalogSliderPopup(l->d.readAdc.name);
         }
     } else {
         if(DisplayMatrix[gx][gy] == Selected) {
             EditSelectedElement();
         }
     }
+}
+
+//-----------------------------------------------------------------------------
+// 框外实参方块（TON 的 PT、运算块的输出变量方块等）双击的落点：这些方块由
+// DrawInsnBox 画在显示矩阵登记格之外，按格命中不了；调用方（DrawWidget）从
+// 绘制期登记的命中表拿到元件指针，这里反查锚格、选中它，再走既有的
+// EditSelectedElement 对话框链路。
+//-----------------------------------------------------------------------------
+void Circuit::EditLeafElement(ElemLeaf *leaf)
+{
+    int gx, gy;
+    if(!leaf || !FindLeafAnchor(leaf, &gx, &gy)) return;
+    SelectElement(gx, gy, SELECTED_LEFT);
+    EditSelectedElement();
 }
 
 //-----------------------------------------------------------------------------
@@ -2733,8 +2784,6 @@ BOOL Circuit::LoadLeafFromFile(char *line, void **any, int *which)
         *which = ELEM_SHORT;
     } else if(memcmp(line, "OPEN", 4)==0) {
         *which = ELEM_OPEN;
-    } else if(memcmp(line, "MASTER_RELAY", 12)==0) {
-        *which = ELEM_MASTER_RELAY;
     } else if(sscanf(line, "SHIFT_REGISTER %s %d",
         l->d.shiftRegister.name, &(l->d.shiftRegister.stages))==2)
     {
@@ -2743,6 +2792,12 @@ BOOL Circuit::LoadLeafFromFile(char *line, void **any, int *which)
         *which = ELEM_ONE_SHOT_RISING;
     } else if(memcmp(line, "OSF", 3)==0) {
         *which = ELEM_ONE_SHOT_FALLING;
+    } else if(sscanf(line, "JMP %s", l->d.jmp.name)==1) {
+        *which = ELEM_JMP;
+    } else if(sscanf(line, "LBL %s", l->d.jmp.name)==1) {
+        *which = ELEM_LBL;
+    } else if(memcmp(line, "RET", 3)==0) {
+        *which = ELEM_RET;
     } else if((sscanf(line, "TON %s %s",
         l->d.timer.name, l->d.timer.delay)==2))
     {
@@ -2821,41 +2876,6 @@ BOOL Circuit::LoadLeafFromFile(char *line, void **any, int *which)
         *which = ELEM_LES;
     } else if(sscanf(line, "RANGE %s %s %s %s", l->d.range.max, l->d.range.min,l->d.range.base,l->d.range.op)==4) {
         *which = ELEM_RANGE;
-    } else if(sscanf(line, "READ_ADC %s", l->d.readAdc.name)==1) {
-        *which = ELEM_READ_ADC;
-    } else if(sscanf(line, "SET_PWM %s %d", l->d.setPwm.name,
-        &(l->d.setPwm.targetFreq))==2)
-    {
-        *which = ELEM_SET_PWM;
-    } else if(sscanf(line, "UART_RECV %s", l->d.uart.name)==1) {
-        *which = ELEM_UART_RECV;
-    } else if(sscanf(line, "UART_SEND %s", l->d.uart.name)==1) {
-        *which = ELEM_UART_SEND;
-    } else if(sscanf(line, "PERSIST %s", l->d.persist.var)==1) {
-        *which = ELEM_PERSIST;
-    } else if(sscanf(line, "FORMATTED_STRING %s %d", l->d.fmtdStr.var, &x)==2)
-    {
-        if(strcmp(l->d.fmtdStr.var, "(none)")==0) {
-            strcpy(l->d.fmtdStr.var, "");
-        }
-
-        char *p = line;
-        int i;
-        for(i = 0; i < 3; i++) {
-            while(!isspace(*p)) p++;
-            while( isspace(*p)) p++;
-        }
-        for(i = 0; i < x; i++) {
-            l->d.fmtdStr.string[i] = atoi(p);
-            if(l->d.fmtdStr.string[i] < 32) {
-                l->d.fmtdStr.string[i] = 'X';
-            }
-            while(!isspace(*p) && *p) p++;
-            while( isspace(*p) && *p) p++;
-        }
-        l->d.fmtdStr.string[i] = '\0';
-
-        *which = ELEM_FORMATTED_STRING;
     } else if(sscanf(line, "LOOK_UP_TABLE %s %s %d %d", l->d.lookUpTable.dest,
         l->d.lookUpTable.index, &(l->d.lookUpTable.count),
         &(l->d.lookUpTable.editAsString))==4)
@@ -2878,28 +2898,6 @@ BOOL Circuit::LoadLeafFromFile(char *line, void **any, int *which)
                 p++;
         }
         *which = ELEM_LOOK_UP_TABLE;
-    } else if(sscanf(line, "PIECEWISE_LINEAR %s %s %d",
-        l->d.piecewiseLinear.dest, l->d.piecewiseLinear.index,
-        &(l->d.piecewiseLinear.count))==3)
-    {
-        char *p = line;
-        int i;
-        // First skip over the parts that we already sscanf'd.
-        for(i = 0; i < 4; i++) {
-            while((!isspace(*p)) && *p)
-                p++;
-            while(isspace(*p) && *p)
-                p++;
-        }
-        // Then copy over the piecewise linear points.
-        for(i = 0; i < l->d.piecewiseLinear.count*2; i++) {
-            l->d.piecewiseLinear.vals[i] = atoi(p);
-            while((!isspace(*p)) && *p)
-                p++;
-            while(isspace(*p) && *p)
-                p++;
-        }
-        *which = ELEM_PIECEWISE_LINEAR;
     } else {
         // that's odd; nothing matched
         UiPort::CheckFree(l);
@@ -3158,6 +3156,15 @@ BOOL Circuit::LoadLeafFromBuffer(const QJsonObject& obj, void **any)
         strcpy(l->d.rs.q,rs["Q"].toString().toUtf8());
         break;
       }
+    case ELEM_JMP:
+    case ELEM_LBL:{
+        auto jmp=obj["Jmp"].toObject();
+        strcpy(l->d.jmp.name,jmp["Name"].toString().toUtf8());
+        break;
+      }
+    case ELEM_RET:
+        // 无操作数元件，只有 Type 字段
+        break;
     case ELEM_LOOK_UP_TABLE:{
         auto lookUpTable=obj["LookUpTable"].toObject();
         strcpy(l->d.lookUpTable.dest,lookUpTable["Dest"].toString().toUtf8());
@@ -3176,9 +3183,38 @@ BOOL Circuit::LoadLeafFromBuffer(const QJsonObject& obj, void **any)
     case ELEM_SHORT:
         // 无操作数元件，只有 Type 字段
         break;
-    default:
+    // ---- 已删除的非标准元件（LDmicro 的 MCU 专用件，见 ldmicro.h 的编号留空注释）----
+    // 旧工程里可能还有这些 Type。这里**必须显式拒绝**而不是落到 default：
+    // 它们的数值（0x28..0x2c / 0x2f..0x31）留空未复用，但一旦将来有人补上
+    // 同号元件，放行就会把旧工程的 PERSIST 静默读成新元件的半截数据。
+    // 报错点名元件，用户才知道该删哪个，而不是看到一句"加载失败"。
+    case 0x28: case 0x29: case 0x2a: case 0x2b: case 0x2c:   // ADC/PWM/UART/MASTER_RELAY
+    case 0x2f: case 0x30: case 0x31:                         // FORMAT/PERSIST/PWL
+    {
         UiPort::CheckFree(l);
+        // 消息要活到 Error 返回：Lang::Tr 返回 char*、toUtf8() 返回临时
+        // QByteArray，直接串成实参会悬垂，所以逐个落到具名局部里。
+        const QString msg = QString::fromUtf8(Lang::Tr(
+            "This project uses a ladder element (type 0x%1) that LadderApp does "
+            "not implement: READ_ADC / SET_PWM / UART_SEND / UART_RECV / "
+            "MASTER_RELAY / FORMATTED_STRING / PERSIST / PIECEWISE_LINEAR.\n\n"
+            "These are LDmicro's MCU-specific extensions and have been removed. "
+            "Please delete these elements and save again."))
+            .arg(type, 2, 16, QChar('0'));
+        const QByteArray utf8 = msg.toUtf8();
+        LdUtil::Error(utf8.constData());
         return FALSEQ;
+    }
+    default:
+    {
+        UiPort::CheckFree(l);
+        const QString msg = QString::fromUtf8(Lang::Tr(
+            "Unrecognized ladder element type 0x%1."))
+            .arg(type, 2, 16, QChar('0'));
+        const QByteArray utf8 = msg.toUtf8();
+        LdUtil::Error(utf8.constData());
+        return FALSEQ;
+    }
     }
     *any = l;
     return TRUEQ;
@@ -3540,6 +3576,16 @@ void Circuit::SaveElemToBuffer(QJsonObject& obj,int which, void *any,int depth)
             obj["Rs"]=rs;
             break;
         }
+        case ELEM_JMP:
+        case ELEM_LBL: {
+            QJsonObject jmp;
+            jmp["Name"]=l->d.jmp.name;
+            obj["Jmp"]=jmp;
+            break;
+        }
+        case ELEM_RET:
+            // 无操作数元件，只有 Type 字段
+            break;
         case ELEM_LOOK_UP_TABLE: {
                 QJsonObject lookUpTable;
                 lookUpTable["Dest"]=l->d.lookUpTable.dest;
@@ -3635,10 +3681,6 @@ void Circuit::SaveElemToFile(FILE *f, int which, void *any, int depth)
             fprintf(f, "SHORT\n");
             break;
 
-        case ELEM_MASTER_RELAY:
-            fprintf(f, "MASTER_RELAY\n");
-            break;
-
         case ELEM_SHIFT_REGISTER:
             fprintf(f, "SHIFT_REGISTER %s %d\n", l->d.shiftRegister.name,
                 l->d.shiftRegister.stages);
@@ -3724,42 +3766,18 @@ cmp:
             fprintf(f, "OSF\n");
             break;
 
-        case ELEM_READ_ADC:
-            fprintf(f, "READ_ADC %s\n", l->d.readAdc.name);
+        case ELEM_JMP:
+            fprintf(f, "JMP %s\n", l->d.jmp.name);
             break;
 
-        case ELEM_SET_PWM:
-            fprintf(f, "SET_PWM %s %d\n", l->d.setPwm.name,
-                l->d.setPwm.targetFreq);
+        case ELEM_LBL:
+            fprintf(f, "LBL %s\n", l->d.jmp.name);
             break;
 
-        case ELEM_UART_RECV:
-            fprintf(f, "UART_RECV %s\n", l->d.uart.name);
+        case ELEM_RET:
+            fprintf(f, "RET\n");
             break;
 
-        case ELEM_UART_SEND:
-            fprintf(f, "UART_SEND %s\n", l->d.uart.name);
-            break;
-
-        case ELEM_PERSIST:
-            fprintf(f, "PERSIST %s\n", l->d.persist.var);
-            break;
-
-        case ELEM_FORMATTED_STRING: {
-            int i;
-            fprintf(f, "FORMATTED_STRING ");
-            if(*(l->d.fmtdStr.var)) {
-                fprintf(f, "%s", l->d.fmtdStr.var);
-            } else {
-                fprintf(f, "(none)");
-            }
-            fprintf(f, " %d", strlen(l->d.fmtdStr.string));
-            for(i = 0; i < static_cast<int>(strlen(l->d.fmtdStr.string)); i++) {
-                fprintf(f, " %d", l->d.fmtdStr.string[i]);
-            }
-            fprintf(f, "\n");
-            break;
-        }
         case ELEM_LOOK_UP_TABLE: {
             int i;
             fprintf(f, "LOOK_UP_TABLE %s %s %d %d", l->d.lookUpTable.dest,
@@ -3771,17 +3789,6 @@ cmp:
             fprintf(f, "\n");
             break;
         }
-        case ELEM_PIECEWISE_LINEAR: {
-            int i;
-            fprintf(f, "PIECEWISE_LINEAR %s %s %d", l->d.piecewiseLinear.dest,
-                l->d.piecewiseLinear.index, l->d.piecewiseLinear.count);
-            for(i = 0; i < l->d.piecewiseLinear.count*2; i++) {
-                fprintf(f, " %d", l->d.piecewiseLinear.vals[i]);
-            }
-            fprintf(f, "\n");
-            break;
-        }
-
         case ELEM_SERIES_SUBCKT: {
             ElemSubcktSeries *s = static_cast<ElemSubcktSeries *>(any);
             int i;

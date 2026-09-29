@@ -2,6 +2,8 @@
   "ethercat": {
     "axes": [
       {
+        "countsPerUnitDen": 1,
+        "countsPerUnitNum": 1,
         "home": {
           "acc": 1000,
           "method": 1,
@@ -10,10 +12,13 @@
         },
         "mode": 1,
         "name": "AX0",
-        "slave": 1
+        "slave": 1,
+        "unit": "pulse"
       }
     ],
+    "camTables": [],
     "cycleUs": 1000,
+    "groups": [],
     "ioBits": [
       {
         "dir": "in",
@@ -71,7 +76,7 @@
       }
     ]
   },
-  "format": 3,
+  "format": 4,
   "globals": [],
   "io": {
     "inputBytes": 16,

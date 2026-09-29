@@ -3,6 +3,7 @@
 // FUNCTION_BLOCK/FUNCTION）与 TYPE...END_TYPE 数据类型块，表达式按优先级爬升。
 // 解析失败抛出 StDiag（行/列/消息）。
 #include <initializer_list>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,12 @@ namespace ladderapp::st {
 // StParser.cpp 的 kOpFuncs）。这些名字在调用点会被折成运算符，因此 POU 不能与
 // 它们同名（codegen 在 Run 里据此报错）。
 bool StIsOpFuncName(const std::string& name);
+
+// 标准函数/内建的形参名表（定义见 StParser.cpp，含信捷指令族的登记）。
+// 表达式调用（解析期命名实参对位）与调用语句（codegen 对位变异型内建）共用。
+// 返回 false = 不在表里（用户 FUNCTION / 未登记的调用）。
+bool StBuiltinCallFormals(const std::string& callee, size_t argc,
+                          std::vector<std::string>* out);
 
 class StParser {
 public:
@@ -42,7 +49,8 @@ public:
     //   resource      ::= 'RESOURCE' name 'ON' 资源类型名
     //                     {VAR_GLOBAL} {TASK} {PROGRAM} 'END_RESOURCE'
     //   task          ::= 'TASK' name '(' [INTERVAL ':=' TIME ',']
-    //                     [PRIORITY ':=' INT] ')' ';'      （SINGLE 点名拒绝）
+    //                     [PRIORITY ':=' INT] ')' ';'      （SINGLE := 事件源标识符，
+    //                                                      与 INTERVAL 互斥）
     //   program_inst  ::= 'PROGRAM' [RETAIN|NON_RETAIN] name ['WITH' task] ':' pou
     //                     ['(' name ':=' 源 | name '=>' 汇 {',' …} ')'] ';'
     // 顺序按 matiec 的 task_configuration_list program_configuration_list：
@@ -55,6 +63,10 @@ private:
     const StToken& Next();
     bool IsKw(const char* kw, size_t off = 0) const;
     [[noreturn]] void Fail(const StToken& t, const std::string& msg) const;
+    // AST 节点只有行列（StPos）：常量表达式求值这类"脱离词法游标"的错误走这里
+    [[noreturn]] void Fail(const StPos& p, const std::string& msg) const {
+        throw StDiag{p.line, p.col, msg};
+    }
     void ExpectKw(const char* kw, const std::string& blockName);
     StToken Expect(StTokKind kind, const std::string& what);
     std::string ExpectIdent(const std::string& what);
@@ -73,11 +85,11 @@ private:
                             long long* strLen);
     // 类型规格（VAR 声明/结构体成员共用）：基本类型 | 命名类型 Ident |
     // STRING[n] | ARRAY [lo..hi{, lo..hi}] OF (基本类型|Ident)。
-    // 返回 (类型名, 维度)；isPointer 带回 POINTER TO，isReference 带回 REFERENCE TO，
-    // strLen 带回 STRING[n] 容量。
+    // 返回 (类型名, 维度)；isPointer 带回 POINTER TO/REF_TO，isReference 带回 REFERENCE TO，
+    // strLen 带回 STRING[n] 容量，ptrDepth 带回指针层级（REF_TO REF_TO T 为 2）。
     std::pair<std::string, std::vector<StDim>> ParseTypeSpec(
         bool* isPointer = nullptr, long long* strLen = nullptr,
-        bool* isReference = nullptr);
+        bool* isReference = nullptr, int* ptrDepth = nullptr);
     // STRING[n] 的容量（非 STRING 类型带 [n] 直接报错；无 [n] 返回 0=默认容量）。
     // 调用点已消费类型名，这里只看紧随其后的 '['。
     long long ParseStringCapacity(const std::string& typeName);
@@ -125,6 +137,11 @@ private:
     bool AtCaseLabelStart() const;
     // 带符号整数字面量（初始化/CASE 标签/枚举值共用；-v/+v 折叠）
     long long ParseSignedInt();
+    // 常量表达式边界（数组维度/子范围上下界）：整数字面量与**本 POU 此前声明的**
+    // 整型 VAR CONSTANT 经 + - * / MOD 组合，编译期求值（matiec -a 的常量折叠；
+    // 变界数组 ARRAY[1..n]（n 是普通变量）仍拒绝——IEC 要求 non-varying）。
+    long long ParseConstIntBound(const char* what);
+    bool EvalConstInt(const StExpr& e, long long* v);
     IrValue ParseScalarLiteral();  // 整数 / REAL / '字符串' 初值（保留 kind）
     // 数组初始化列表 [e, ...]（声明初值）：元素可为标量字面量、嵌套列表（按
     // 行主序递归打平）或 n(elem) 重复形式（n 为整数字面量，elem 可为列表）。
@@ -173,6 +190,10 @@ private:
     std::vector<StToken> tk_;
     size_t pos_ = 0;
     const StTypeTable* types_ = nullptr;  // POU 编译时的工程类型表（可空）
+    // 已解析的整型 VAR CONSTANT（小写名 → 值），供数组/子范围边界的常量表达式引用。
+    // 只收录"此前声明"的：声明序即可见序，与 TYPE 表的前向引用不同口径（matiec -a
+    // 也是代码生成期折叠，同样只看得到先声明的）。
+    std::map<std::string, long long> constInts_;
 };
 
 } // namespace ladderapp::st

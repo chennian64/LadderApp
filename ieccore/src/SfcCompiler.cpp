@@ -14,6 +14,9 @@
 #include "ladderapp/iec/SfcCompiler.hpp"
 
 #include <cctype>
+
+#include <algorithm>
+#include <cctype>
 #include <map>
 #include <set>
 
@@ -69,7 +72,8 @@ bool IsIdentText(const std::string& s) {
 } // namespace
 
 SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart& chart,
-                                      const std::vector<std::string>& externalVars) {
+                                      const std::vector<std::string>& externalVars,
+                                      const IlContext* ilCtx) {
     SfcCompileResult r;
     const SfcChart& c = chart;
 
@@ -138,6 +142,15 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 bad = true;
             }
         }
+        // 同时多源又多目标：IEC 61131-3 是并行汇合与并行分叉两个图形，一个转换
+        // 画两件事没有对应语义。此前静默按"先汇合再分叉"编译 —— 图形上没有双横线
+        // 的提示，用户以为画的是别的（见 audit §20.2）。点名，不猜
+        if (t.from.size() > 1 && t.to.size() > 1)
+            err("转换 " + t.id,
+                "同时有 " + std::to_string(t.from.size()) + " 个源步和 " +
+                    std::to_string(t.to.size()) +
+                    " 个目标步：IEC 61131-3 里并行汇合与并行分叉各是一个转换，"
+                    "请拆成两条（先汇合到一个步，再由它分叉）");
         if (bad) continue;
         if (t.condition.find_first_not_of(" \t\r\n") == std::string::npos)
             err("转换 " + t.id, "转换条件不能为空");
@@ -200,6 +213,49 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         }
         *out = std::move(cr.ops);
         return true;
+    };
+
+    // IL 动作体 -> IR：与 IL POU 同一个引擎、同一张声明表（宿主传 ilCtx）。
+    // 没给表就**拒绝**而不硬编：没有声明表的 IL 是"名字照写、类型未知"的退化模式，
+    // 未声明名不点名、REAL/位串不分流，产物看着编过了但语义全靠猜。
+    auto CompileIl = [&](const std::string& segName, const std::string& statements,
+                         const std::string& context, std::vector<IrOp>* out) -> bool {
+        if (ilCtx == nullptr) {
+            err(context, "IL 动作体需要宿主给声明表（IlContext）才能编译：没有它"
+                         "未声明名不点名、类型不分流，宁可拒绝也不产一份"
+                         "看着能跑、语义靠猜的码");
+            return false;
+        }
+        IlEngine il;
+        IlCompileResult cr = il.Compile(segName, statements, *ilCtx);
+        if (!cr.ok) {
+            for (const auto& e : cr.errors)
+                err(context, "IL(动作体第 " + std::to_string(e.line) + " 行 " +
+                                  std::to_string(e.col) + " 列): " + e.message);
+            return false;
+        }
+        *out = std::move(cr.ops);
+        return true;
+    };
+
+    // 动作体语言：空串按 ST（旧工程），大小写不敏感；名单只有一处
+    //（SfcSupportedActionLanguages）。校验放在编译期是因为 SfcChart 也可以由编辑器
+    // 或测试直接搭出来，不一定过 JSON 那道校验。
+    auto langIs = [](const std::string& got, const char* want) {
+        std::string up;
+        for (char ch : got)
+            up += static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        return up == want;
+    };
+    auto actionLangIsIl = [&](const SfcAction& a) { return langIs(a.language, "IL"); };
+    auto checkActionLang = [&](const SfcAction& a, const std::string& context) -> bool {
+        if (SfcIsValidActionLanguage(a.language)) return true;
+        std::string list;
+        for (const std::string& l : SfcSupportedActionLanguages())
+            list += (list.empty() ? std::string() : " / ") + l;
+        err(context, "动作 " + a.name + " 的语言 '" + a.language +
+                         "' 不受支持（可用：" + list + "；不填按 ST）");
+        return false;
     };
 
     // 转换条件 -> 目标变量（0/1）
@@ -300,13 +356,29 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     }
 
     // ---- 2.5 同源转换优先级互斥 ----
-    // IEC 演化规则：共享同一前级步的多个转换条件同拍为真时，只允许图形上
-    // 最左（本模型中即序号最小）的一个触发；其余 fire 在此抑制。无竞争的
-    // 转换直接沿用原 fire 变量。
+    // IEC 演化规则：共享同一前级步的多个转换条件同拍为真时，只允许排序最前的
+    // 一个触发；其余 fire 在此抑制。排序键 = (priority 升序, 声明顺序)，与参考
+    // matiec 的 transition_list 插入规则一致（未指定 = 0 按序追加，带优先级的按
+    // 升序插到第一个严格更大者之前；因此未指定者排在正优先级之前、负优先级之后）。
+    // 参考对未带优先级的转换延后复位源步，于是参考里两条"都未指定"且同真的同源
+    // 转换会同拍都触发；本项目对同源组一律互斥（图形顺序兜底），这条差异是刻意的
+    //（test/sfc_test.cpp 第 10、12 组的断言就是这条语义）。
+    std::vector<size_t> rank(c.transitions.size());
+    {
+        std::vector<size_t> order(c.transitions.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            if (c.transitions[a].priority != c.transitions[b].priority)
+                return c.transitions[a].priority < c.transitions[b].priority;
+            return a < b;  // 同优先级：图形（声明）顺序
+        });
+        for (size_t r = 0; r < order.size(); ++r) rank[order[r]] = r;
+    }
     std::vector<std::string> effVars(c.transitions.size());
     for (size_t i = 0; i < c.transitions.size(); ++i) {
-        std::vector<size_t> blockers;  // 与 i 共享源步且序号更小的转换
-        for (size_t j = 0; j < i; ++j) {
+        std::vector<size_t> blockers;  // 与 i 共享源步且排序更前的转换
+        for (size_t j = 0; j < c.transitions.size(); ++j) {
+            if (j == i || rank[j] > rank[i]) continue;
             bool shared = false;
             for (const auto& fid : c.transitions[i].from) {
                 for (const auto& fjd : c.transitions[j].from) {
@@ -546,9 +618,13 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         if (!hasGuard) continue;  // 未被任何步引用（校验已报错）
         // 体（非空时在守卫内执行）
         if (a.body.find_first_not_of(" \t\r\n") != std::string::npos) {
+            const std::string ctxName = "动作 " + a.name;
+            if (!checkActionLang(a, ctxName)) return r;
+            const std::string seg = "SFC_" + pouName + "_A_" + a.name;
+            const bool asIl = actionLangIsIl(a);
             std::vector<IrOp> body;
-            if (!CompileSt("SFC_" + pouName + "_A_" + a.name, a.body,
-                           "动作 " + a.name, &body))
+            if (!(asIl ? CompileIl(seg, a.body, ctxName + "（IL）", &body)
+                       : CompileSt(seg, a.body, ctxName, &body)))
                 return r;
             Emit(kIfBitSet, guard);
             ops.insert(ops.end(), body.begin(), body.end());

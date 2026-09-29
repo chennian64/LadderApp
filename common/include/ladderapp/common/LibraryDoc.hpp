@@ -23,6 +23,7 @@ struct LibraryDoc {
     std::string description;
     std::vector<PouDoc> pous;  // FB/FUNCTION POU（PROGRAM 不进库）
     std::string stTypes;       // TYPE ... END_TYPE 声明源文本
+    std::vector<VarDecl> globals;  // 库自带的全局变量表（VAR_GLOBAL，常量包常见）
 
     std::string SaveToString(std::string* err = nullptr) const;
     static bool LoadFromString(const std::string& text, LibraryDoc& out, std::string& err);
@@ -34,6 +35,7 @@ struct LibraryDoc {
 struct LibraryImportResult {
     std::vector<std::string> pous;
     std::vector<std::string> types;
+    std::vector<std::string> globals;
 };
 
 // 把库并入工程：POU 拷入 doc.pous，TYPE 文本并入 doc.stTypes，成功后登记

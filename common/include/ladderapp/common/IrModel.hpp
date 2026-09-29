@@ -196,6 +196,18 @@ constexpr int OP_BIN_TO_BCD = 186;       // vars[n1](int) := BCD 编码(vars[n2]
 // （create_enumtype_conversion_functions.cc 生成的 ST 函数体），本项目还没有运行期
 // ENO 通道（见审计 §19.4），所以按既有故障口径：告警一次并停止本段。
 // name1 = 完整告警文本（不参与变量解析）。
+// 调用上下文的 ENO 栈：StLink 每次展开一个 POU 体，都在体的两端发这一对
+//（被调方有 ENO 形参才发）。解释器遇到运行期故障时，把**栈上全部** ENO 置 0
+// 再停止本段 —— IEC 的"一处失败，整条调用链都失败"在文本语言里的落法。
+constexpr int OP_ENO_PUSH = 188;         // name1 = 当次调用的 ENO 槽名
+constexpr int OP_ENO_POP = 189;          // 该次调用正常结束，弹出上下文
+
+// 任务控制服务（IEC 61131-3 的 t.STOP()/t.START()/t.RESET()）：name1 = 任务名，
+// aux = 0 STOP / 1 START / 2 RESET。真做不做由宿主的回调决定（见
+// IrInterpreter::SetTaskControl）—— 解释器自己不懂调度，所以**没有回调时是故障**
+// 而不是静默跳过（编辑器仿真正属于没通道的情形）。
+constexpr int OP_TASK_CTL = 190;
+
 constexpr int OP_TRAP_ENUM = 187;        // 无条件故障：name1 = 消息
 // 下面两个是**条件 Op**：与 50-59 同属 IF 组，参与 ELSE/END_IF 的嵌套计数
 // （见 intcode.h 的 INT_IF_GROUP 与 IrInterpreter 的 IsIfGroup，两处区间须一致）。
@@ -227,6 +239,161 @@ constexpr int OP_ELEM_APPEND_IDX = 122;  // name1 = 下标变量名（追加 "["
 constexpr int OP_ELEM_LOAD = 123;        // name1 = 目标；vars[name1] := vars[缓冲]
 constexpr int OP_ELEM_STORE = 124;       // name1 = 源；vars[缓冲] := vars[name1]
 constexpr int OP_ISQRT = 125;            // name1 = dest, name2 = src（整数平方根，向下取整）
+// 指针基址：把元素缓冲里的**指针槽名**（值为槽编号+1）替换成被指向变量的基名
+// （slotNames_[值-1]），后续 APPEND/LOAD/STORE 照旧。stengine 的 p^[i] / p^.field /
+// pp^^[i] 经此落地：多级就是本 Op 连续多次（中间层名字指向的仍是指针槽）。首段的
+// name1 = 指针槽名（省掉前置 ELEM_BASE）；链式后续段 name1 为空 = 读当前缓冲（上一
+// 层解析出的中间指针槽名）。空指针/悬垂值按故障停段（与 OP_DEREF_LOAD 同判据）。
+constexpr int OP_ELEM_VBASE = 126;
+
+// ---- 数据处理指令族（信捷 XDPPro 对齐；190 以上为 stengine 专用扩展区）----
+// 纯函数族（信捷"数据处理/数学函数"组；每个都是 name1=目标 的表达式求值）：
+constexpr int OP_SEXT = 191;             // vars[n1] := 对 vars[n2] 低 literal 位符号扩展
+constexpr int OP_ZEXT = 192;             // vars[n1] := vars[n2] & 低 literal 位全 1 掩码
+constexpr int OP_BITS_TO_REAL = 193;     // real[n1] := 以 vars[n2] 低 32 位为 IEEE754 单精度位型
+constexpr int OP_REAL_TO_BITS = 194;     // vars[n1] := real[n2] 的 IEEE754 单精度位型
+constexpr int OP_SWAP_BYTES = 195;       // vars[n1] := vars[n2] 低 aux(2/4) 字节序反转（SWAP/DSWAP）
+constexpr int OP_POPCNT = 196;           // vars[n1] := vars[n2] 置 1 位计数（信捷 SUM）
+constexpr int OP_RAND = 197;             // vars[n1] := [0, literal) 均匀伪随机数（信捷 RAND）
+constexpr int OP_NUM_TO_HEX = 198;       // str[n1] := vars[n2] 的十六进制文本，aux = 位宽（4/8 半角数字）
+constexpr int OP_HEX_TO_NUM = 199;       // vars[n1] := 解析 str[n2] 的十六进制文本（0x/16# 前缀可选）
+constexpr int OP_BIT_TEST = 200;         // vars[n1] := (vars[n2] >> vars[n3]) & 1（信捷 BON）
+constexpr int OP_REAL_IS_OK = 201;       // vars[n1] := real[n2] 有限（非 NaN/±Inf）? 1 : 0（信捷 FloatCheck）
+
+// 数组批量运算族（信捷"数组批量运算"组 + 传送族的块指令）。数组以**基名**寻址：
+// 元素槽是 "基名[i]" 文本键（与 OP_ELEM_* 的运行期元素名同构），aux = 首维下界
+// （ARRAY[0..7] 与 ARRAY[1..8] 的元素键都按声明下界起算），literal = 元素个数。
+// 目标/源实参必须是数组变量名（codegen 期校验，不落临时槽 —— 拷贝临时槽只会
+// 复制到不存在的基名槽，这正是"数组实参经 $st 临时槽传递全部丢值"的教训）。
+constexpr int OP_ARY_ADD = 202;          // D[i] := S1[i] + S2[i]
+constexpr int OP_ARY_SUB = 203;          // D[i] := S1[i] - S2[i]
+constexpr int OP_ARY_MUL = 204;          // D[i] := S1[i] * S2[i]
+constexpr int OP_ARY_DIV = 205;          // D[i] := S1[i] / S2[i]（除零 = 0，同整数除法口径）
+constexpr int OP_ARY_MOD = 206;          // D[i] := S1[i] mod S2[i]（模 0 = 0）
+constexpr int OP_ARY_AND = 207;          // D[i] := S1[i] and S2[i]
+constexpr int OP_ARY_OR = 208;           // D[i] := S1[i] or  S2[i]
+constexpr int OP_ARY_XOR = 209;          // D[i] := S1[i] xor S2[i]
+constexpr int OP_ARY_MAX = 210;          // vars[n1] := max(S[i])
+constexpr int OP_ARY_MIN = 211;          // vars[n1] := min(S[i])
+constexpr int OP_ARY_SUM = 212;          // vars[n1] := Σ S[i]
+constexpr int OP_ARY_AVE = 213;          // real[n1] := Σ S[i] / n（实型均值）
+constexpr int OP_ARY_SORT = 214;         // S[1..n] 原地升序排序（D := S，name2 = 基名）
+constexpr int OP_ARY_SEARCH = 215;       // vars[n1] := S 中首个等于 vars[n3] 的 1 基序号，无则 0
+constexpr int OP_ARY_COPY = 216;         // BMOV：D[i] := S[i]（整槽拷贝，kind 保持）
+constexpr int OP_ARY_FILL = 217;         // FMOV：D[i] := vars[n2]（整槽拷贝，kind 随来源）
+constexpr int OP_XCH = 218;              // 交换 vars[n1] ↔ vars[n2]（信捷 XCH，整槽交换）
+constexpr int OP_WTOB = 219;             // D[2k-1] := S[k] 低字节；D[2k] := S[k] 高字节（字拆字节）
+constexpr int OP_BTOW = 220;             // D[k] := S[2k-1] | S[2k]<<8（字节拼字）
+
+// ---- 扩展指令库（日期和时间 / 字符串 / 文件操作）的宿主能力。命名带 STR_/FILE_/
+// SYS_ 前缀与 IEC 标准 op 区分；约定与字符串族一致：aux = PackStrAux(容量, 宽)，
+// 宽串按码点处理。文件族用句柄表（解释器内 FILE* 映射，句柄 1 基、0 = 失败）。
+constexpr int OP_SYS_EPOCH_MS = 221;     // vars[n1](int) := 墙上时钟 本地 epoch 毫秒
+constexpr int OP_SYS_SET_CLOCK = 222;    // vars[n1] := 按 vars[n2](epoch ms) 设置本地时钟，成功 1/0
+constexpr int OP_STR_CASE = 223;         // vars[n1] := 大/小写(vars[n2])；name3 = "U"/"L"；aux = 容量|宽
+constexpr int OP_STR_TRIM = 224;         // vars[n1] := 去空白(vars[n2])；name3 = "L"(左)/"R"(右)；aux = 容量|宽
+constexpr int OP_STR_BYTE_SUM = 225;     // vars[n1](int) := Σ 各字节值(vars[n2])（StringSum）
+constexpr int OP_STR_BYTE_LEN = 226;     // vars[n1](int) := 字节数(vars[n2])（宽串按 UTF-8 编码后）
+constexpr int OP_STR_ADD_DELIM = 227;    // vars[n1](str) := 千分位文本(vars[n2](real))；name3 = ""(REAL)/"L"(LREAL)
+constexpr int OP_STR_SUB_DELIM = 228;    // vars[n1](real) := 去千分位/空白解析(vars[n2])；name3 = ""(REAL)/"L"
+// 文件族：name2/name3 是**变量名**（值在槽里），不是字面量 —— 文件名/句柄都是运行期值。
+constexpr int OP_FILE_OPEN = 229;        // vars[n1] := 句柄(0=失败)；name2 = 文件名，name3 = 模式 "r"/"w"/"a"
+constexpr int OP_FILE_CLOSE = 230;       // vars[n1] := 成功 1/0；name2 = 句柄变量名
+constexpr int OP_FILE_GETS = 231;        // vars[n1](str) := 一行(去换行，EOF = 空)；name2 = 句柄；aux = 容量|宽
+constexpr int OP_FILE_EOF = 232;         // vars[n1] := EOF 1/0；name2 = 句柄变量名
+constexpr int OP_FILE_PUTS = 233;        // vars[n1] := 成功 1/0；name2 = 句柄；name3 = 串变量名（写一行）
+constexpr int OP_FILE_SEEK = 234;        // vars[n1] := 成功 1/0；name2 = 句柄；name3 = 位置变量名
+constexpr int OP_FILE_TELL = 235;        // vars[n1] := 位置(-1 = 失败)；name2 = 句柄变量名
+constexpr int OP_FILE_COPY = 236;        // vars[n1] := 成功 1/0；name2 = 源文件，name3 = 目标文件
+constexpr int OP_FILE_REMOVE = 237;      // vars[n1] := 成功 1/0；name2 = 文件名
+constexpr int OP_FILE_RENAME = 238;      // vars[n1] := 成功 1/0；name2 = 旧名，name3 = 新名
+constexpr int OP_DIR_CREATE = 239;       // vars[n1] := 成功 1/0；name2 = 目录名
+constexpr int OP_DIR_REMOVE = 240;       // vars[n1] := 成功 1/0；name2 = 目录名
+constexpr int OP_FILE_FIND = 241;        // vars[n1](str) := 匹配列表(换行分隔)；name2 = 模式；aux = 容量
+// FileWriteVar2/FileReadVar2 的值槽形态：aux 高 8 位 = 类型（0 整 / 1 实 / 2 串），
+// 低 52 位仍是容量（串形态用）。
+constexpr long long kFileValKindShift = 56;                 // aux 高 8 位
+constexpr long long kFileValKindMask = 0xFFLL << kFileValKindShift;
+inline long long PackFileValAux(long long kind, long long cap) { return (kind << kFileValKindShift) | cap; }
+inline long long FileValKind(long long aux) { return (aux & kFileValKindMask) >> kFileValKindShift; }
+constexpr int OP_FILE_WRITE_VAL = 242;   // vars[n1] := 成功 1/0；name2 = 句柄；name3 = 值变量名；aux = 类型|容量
+constexpr int OP_FILE_READ_VAL = 243;    // vars[name1] := 读到的值；name2 = 句柄；aux = 类型|容量
+
+// ---- MC 运动控制原语族（FR-6/FR-7；__MC_* ST 内建函数的产码目标）----
+// 编号 260 起：既有最大 Op 为 243，244-259 刻意留空作隔离带，255 是
+// INT_END_OF_PROGRAM（third_party/ladder/intcode.h），IF 组 50-59 亦不冲突。
+// 解释器只做"搬运"：整型/浮点参数先经各自的 STAGE Op 按参数槽号暂存（LREAL 走
+// 浮点暂存，绝不压成整数），OP_MC_CMD 把整包打成 rt::McCommand 投给运动宿主
+//（IrInterpreter::SetMotionHost）；命令语义/仲裁在 motion 层，解释器不解释。
+constexpr int OP_MC_STAGE_I = 260;       // literal=参数槽号（kMcArg*）；vars[name1](整) → 整型暂存
+constexpr int OP_MC_STAGE_R = 261;       // literal=参数槽号（kMcRArg*）；real[name1] → 浮点暂存
+constexpr int OP_MC_CMD = 262;           // literal=McCmdKind；name1=位置向量 LREAL 数组基名
+                                         // （""=无向量），aux=向量元素数；
+                                         // name2=立即整数结果槽（""=无），
+                                         // name3=立即浮点结果槽（""=无）
+constexpr int OP_MC_GET_I = 263;         // vars[n1] := host.getI(vars[n2] 轴号, literal selector)
+                                         // name3 非空时 selector 改为 vars[name3]（运行期值）
+constexpr int OP_MC_GET_R = 264;         // real[n1] := host.getR(vars[n2] 轴号, literal selector)
+                                         // name3 规则同 263
+
+// MC 命令子码（stengine 产码与 irvm/宿主分派的共同契约；FR-6）。
+enum class McCmdKind : long long {
+    None = 0,
+    // 单轴（__MC_POWER 与 __MC_MOVE 的 cmd 子码）
+    Power = 1,
+    MoveAbs, MoveRel, MoveVel, MoveAdd, MoveSuper,
+    Halt, Stop, Reset, Home, SetPos, JogFwd, JogBack,
+    // JogFwd/JogBack 为规格列出的具名子码；JogLevel 是 MC_Jog 电平统一入口：
+    // iargs[kMcArgI1] 方向掩码（bit0=正转, bit1=反转，0=两电平皆撤），宿主每拍
+    // 调 SetJog。ReleaseStop 供 MC_Stop 的 Execute 下降沿解除轴锁定。
+    JogLevel, ReleaseStop,
+    // 探针（__MC_PROBE / __MC_PROBE_ABORT；触发位置在 rargs[kMcRArgR1]）
+    ProbeArm = 21,
+    ProbeAbort,
+    // SDO 读写（__MC_SDO_R/W/RB/WB；ParameterNumber 打包字在 iargs[kMcArgI1]）
+    SdoRead = 31,
+    SdoWrite,
+    SdoReadBool,
+    SdoWriteBool,
+    // 轴组（__MC_GRP_CMD；位置向量在 vector 字段，cmd 子码在 iargs[kMcArgCmd]）
+    GrpPower = 40,
+    GrpMoveDirect,
+    GrpMoveLinear,
+    GrpMoveCircular,
+    GrpStop,
+    GrpHalt,
+    GrpInterrupt,
+    GrpContinue,
+    GrpSetOverride,
+    GrpSetPos,
+    GrpHome,
+    GrpReset,
+    // 主从（__MC_GEAR/__MC_CAM/__MC_PHASE/__MC_CAM_SELECT）
+    // 占 60 区：40 区轴组有 12 个命令到 51，50 会与之撞码。
+    GearIn = 60,
+    GearInPos,
+    GearOut,
+    CamSelect,
+    CamIn,
+    CamOut,
+    Phasing,
+};
+
+// McCommand 参数槽号锚点（stengine 产码与 irvm 解包的共同契约；各 FB 原语按
+// FR-6 的引脚序把实参 STAGE 到固定槽，具体命令只取自己关心的槽）。
+constexpr int kMcArgAxis = 0;            // 主轴/本组 id（DINT，AXIS_REF.Id）
+constexpr int kMcArgAxis2 = 1;           // 第二轴/从轴 id（主从类、圆弧辅助）
+constexpr int kMcArgCmd = 2;             // 命令子码：cmd/dir/BufferMode/edge 等
+constexpr int kMcArgI1 = 3;              // 其余整型参数（enable 掩码/param 打包字…）
+constexpr int kMcArgI2 = 4;
+constexpr int kMcArgI3 = 5;
+constexpr int kMcArgI4 = 6;
+constexpr int kMcRArgPos = 0;            // 位置（工程单位 LREAL，MC_MoveAbsolute/Relative…）
+constexpr int kMcRArgVel = 1;            // 速度
+constexpr int kMcRArgAcc = 2;            // 加速度
+constexpr int kMcRArgDec = 3;            // 减速度
+constexpr int kMcRArgJerk = 4;           // Jerk（本版保留，不影响梯形曲线）
+constexpr int kMcRArgR1 = 5;             // 其余浮点参数（trigger/syncPos/phase/override…）
 
 // OP_ELEM_APPEND_IDX 的维度边界打包/解包（lo/hi 各占 32 位；lo、hi 需在
 // int32 范围内）。lo==hi==0 时打包结果为 0，与"无边界"同值 —— 该退化情形

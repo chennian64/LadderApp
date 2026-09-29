@@ -1,6 +1,8 @@
 // ieccore：SFC 数据模型实现 —— JSON 序列化。
 #include "ladderapp/iec/SfcModel.hpp"
 
+#include <cctype>
+
 namespace ladderapp {
 
 namespace {
@@ -11,6 +13,9 @@ const std::vector<std::string> kQualifiers = {"N", "S", "R", "P",  "P1", "P0",
                                               "L", "D", "SD", "DS", "SL"};
 // 定时族：动作时间必填（IEC 的 action_time，只有这五个限定符带）
 const std::vector<std::string> kTimedQualifiers = {"L", "D", "SD", "DS", "SL"};
+// 动作体语言名单（与限定符表同一处定义的理由：以前限定符在四处各自硬编码，
+// 加一个就把某处漏掉而静默丢数据。语言现在只两个值，但同一个坑不分大小）
+const std::vector<std::string> kActionLangs = {"ST", "IL"};
 } // namespace
 
 const std::vector<std::string>& SfcSupportedQualifiers() { return kQualifiers; }
@@ -20,6 +25,22 @@ bool SfcIsValidQualifier(const std::string& q) {
         if (s == q) return true;
     return false;
 }
+
+// 大小写不敏感：工程文件里写 "il" 还是 "IL" 都是同一个语言（标识符本来就不区分大小写）
+bool SfcIsValidActionLanguage(const std::string& lang) {
+    if (lang.empty()) return true;   // 空 = 沿用默认（ST），旧工程与"没填"都算合法
+    for (const std::string& want : kActionLangs) {
+        if (want.size() != lang.size()) continue;
+        bool same = true;
+        for (std::size_t i = 0; i < want.size(); ++i)
+            if (std::toupper(static_cast<unsigned char>(want[i])) !=
+                std::toupper(static_cast<unsigned char>(lang[i]))) { same = false; break; }
+        if (same) return true;
+    }
+    return false;
+}
+
+const std::vector<std::string>& SfcSupportedActionLanguages() { return kActionLangs; }
 
 bool SfcIsTimedQualifier(const std::string& q) {
     for (const auto& s : kTimedQualifiers)
@@ -32,7 +53,8 @@ nlohmann::json SfcToJson(const SfcChart& c) {
     j["version"] = 2;
     nlohmann::json acts = nlohmann::json::array();
     for (const auto& a : c.actions)
-        acts.push_back({{"name", a.name}, {"body", a.body}});
+        acts.push_back({{"name", a.name}, {"body", a.body},
+                        {"lang", a.language.empty() ? std::string("ST") : a.language}});
     j["actions"] = std::move(acts);
     nlohmann::json steps = nlohmann::json::array();
     for (const auto& s : c.steps) {
@@ -58,8 +80,11 @@ nlohmann::json SfcToJson(const SfcChart& c) {
         for (const auto& f : t.from) froms.push_back(f);
         nlohmann::json tos = nlohmann::json::array();
         for (const auto& tt : t.to) tos.push_back(tt);
-        trans.push_back({{"id", t.id}, {"from", std::move(froms)},
-                         {"to", std::move(tos)}, {"condition", t.condition}});
+        nlohmann::json tj = {{"id", t.id}, {"from", std::move(froms)},
+                             {"to", std::move(tos)}, {"condition", t.condition}};
+        // 优先级只在非 0 时写出：0 = 未指定，旧版本读不到该键时也是 0，互不干扰
+        if (t.priority != 0) tj["priority"] = t.priority;
+        trans.push_back(std::move(tj));
     }
     j["transitions"] = std::move(trans);
     return j;
@@ -75,7 +100,17 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
             SfcAction act;
             act.name = a.value("name", "");
             act.body = a.value("body", "");
+            // 旧工程没有 lang 字段：按 ST 读，行为与之前逐字一致
+            act.language = a.value("lang", std::string("ST"));
             if (act.name.empty()) { err = "sfc.actions[]: name required"; return false; }
+            if (!SfcIsValidActionLanguage(act.language)) {
+                std::string list;
+                for (const std::string& l : kActionLangs)
+                    list += (list.empty() ? std::string() : " / ") + l;
+                err = "sfc.actions[" + act.name + "].lang: 动作 " + act.name + " 的语言 '" +
+                      act.language + "' 不受支持（可用：" + list + "；不填按 ST）";
+                return false;
+            }
             out.actions.push_back(std::move(act));
         }
     }
@@ -156,6 +191,9 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
             SfcTransition tr;
             tr.id = t.value("id", "");
             tr.condition = t.value("condition", "");
+            // 旧文件没有 priority → 0（未指定）。类型不对也不抛异常，当未指定
+            if (t.contains("priority") && t.at("priority").is_number_integer())
+                tr.priority = t.at("priority").get<int>();
             if (!t.contains("from") || !t.contains("to")) {
                 err = "sfc.transitions[]: from/to required";
                 return false;

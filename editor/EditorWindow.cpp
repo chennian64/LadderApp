@@ -23,7 +23,9 @@
 #include <QTableWidget>
 #include <QTextBlock>
 #include <QTextCursor>
+#include <QToolBar>
 #include <QVBoxLayout>
+#include <functional>
 #include <QHBoxLayout>
 #include <QActionGroup>
 #include <algorithm>
@@ -33,6 +35,7 @@
 #include <nlohmann/json.hpp>
 
 #include "AppIcons.h"
+#include "AddVarDialog.h"
 #include "DeviceManager.h"
 #include "EtherCatConfigDialog.h"
 #include "EtherCatMonitor.h"
@@ -50,6 +53,7 @@
 #include "PouDialogs.h"
 #include "ProjectExplorer.h"
 #include "SfcEditor.h"
+#include "drawwindow.h"      // DrawWidget（视图缩放）
 #include "TasksDialog.h"
 #include "StDebugger.h"
 #include "StEditor.h"
@@ -58,6 +62,9 @@
 #include "ToolboxWidget.h"
 #include "PouDeclPane.h"
 #include "StandardLibrary.h"
+#include "VarScope.h"
+#include "VarScope.h"
+#include "AddVarDialog.h"
 #include <QSplitter>
 #include "ladderapp/common/StDecl.hpp"
 #include "circuit.h"
@@ -67,6 +74,7 @@
 #include "maincontrols.h"
 #include "ladderapp/common/IrModel.hpp"
 #include "ladderapp/common/IecLib.hpp"
+#include "ladderapp/common/IecExtLib.hpp"
 #include "ladderapp/common/StInclude.hpp"
 #include "ladderapp/common/StLink.hpp"
 #include "ladderapp/iec/FbdCompiler.hpp"
@@ -145,6 +153,40 @@ std::string ExpandTypesSource(const std::string& text, const std::string& projDi
     return inc.text();
 }
 
+// 装载工程类型表：先内置运动控制类型（AXIS_REF/AXIS_GROUP_REF），后工程自带
+// TYPE —— 与 runtime LoadAndCompile 同一份顺序，工程重名定义会被 ParseTypes
+// 以"重复类型"拒绝。includeErr 非空表示 {#include} 展开失败；typeErrs 收集
+// TYPE 语法错（可空）。内置源解析失败只可能是发版事故，直接返回 false。
+bool LoadProjectTypeTable(const ladderapp::ProjectDoc& doc,
+                          const std::string& projDir,
+                          ladderapp::StTypeTable& types,
+                          QString* includeErr = nullptr,
+                          std::vector<ladderapp::StError>* typeErrs = nullptr)
+{
+    // 内置运动控制类型与工程 TYPE 必须拼进同一段源码只解析一次：ParseTypes 每次
+    // 调用都会清空 out，分两次会把内置类型冲掉，也无法拒绝工程对内置类型的重名定义。
+    const std::string builtin = ladderapp::IecBuiltinTypeSource();
+    if (doc.stTypes.empty())
+        return ladderapp::StEngine::ParseTypes(builtin, types, typeErrs);
+    QString incErr;
+    const std::string typeSrc = ExpandTypesSource(doc.stTypes, projDir, &incErr);
+    if (!incErr.isEmpty()) {
+        if (includeErr != nullptr) *includeErr = incErr;
+        return false;
+    }
+    const int builtinLines =
+        static_cast<int>(std::count(builtin.begin(), builtin.end(), '\n') + 1);
+    std::vector<ladderapp::StError> local;
+    std::vector<ladderapp::StError>* errs = typeErrs != nullptr ? typeErrs : &local;
+    const bool ok =
+        ladderapp::StEngine::ParseTypes(builtin + "\n" + typeSrc, types, errs);
+    // 工程侧错误行号换算回工程 DUT 文本（内置源不可能报错，落在前缀里的行保留原样）
+    if (!ok && typeErrs != nullptr)
+        for (auto& e : *typeErrs)
+            if (e.line > builtinLines) e.line -= builtinLines;
+    return ok;
+}
+
 // 工程文件所在目录：{#include} 的解析基准（未保存的工程没有目录，退回当前工作目录）。
 std::string ProjDirOf(const QString& filePath)
 {
@@ -172,8 +214,13 @@ struct PouBuild {
     // 带类型的接口（与上面三组名字同序）：POU 互调的实参校验要靠它
     std::vector<ladderapp::StParamInfo> inputDecls, outputDecls, inOutDecls;
     std::vector<ladderapp::StParamInfo> varDecls;   // FUNCTION 形参域（不含 TEMP 等）
+    // 聚合 VAR_INPUT（结构体/数组）的逐槽拷贝计划：LinkedOf 搬进 StLinkedPou
+    std::vector<ladderapp::StAggInputPlan> inputAggPlans;
+    // 聚合 VAR_OUTPUT 的逐槽拷回计划（IEC 61131-3 允许聚合输出）
+    std::vector<ladderapp::StAggInputPlan> outputAggPlans;
     std::string retVar;
     std::string retType;
+    std::vector<std::string> sharedVars;   // VAR_GLOBAL/EXTERNAL：StLink 铺体豁免前缀
     // 定位变量（x AT %MW0）的名字→地址：仿真/调试建会话时交解释器引到 I/O 映像
     std::vector<std::pair<std::string, std::string>> addrOf;
     ladderapp::StPouKind kind = ladderapp::StPouKind::Program;
@@ -210,7 +257,26 @@ ladderapp::StLinkedPou LinkedOf(const PouBuild& b)
     lp.inputs = b.inputs;
     lp.outputs = b.outputs;
     lp.inOuts = b.inOuts;
+    // 聚合形参元数据：StLink 按引用改址 / 逐槽拷入（与 runtime 同构）
+    for (const auto& p : b.inOutDecls)
+        if (p.agg != 0) lp.inOutAgg.push_back(p.name);
+    for (const auto& pl : b.inputAggPlans) {
+        ladderapp::StLinkedAggPlan cp;
+        cp.formal = pl.formal;
+        for (const auto& s : pl.leaves)
+            cp.leaves.push_back({s.suffix, s.kind, s.cap});
+        lp.inputAgg.push_back(std::move(cp));
+    }
+    for (const auto& pl : b.outputAggPlans) {
+        ladderapp::StLinkedAggPlan cp;
+        cp.formal = pl.formal;
+        for (const auto& s : pl.leaves)
+            cp.leaves.push_back({s.suffix, s.kind, s.cap});
+        lp.outputAgg.push_back(std::move(cp));
+    }
     lp.retVar = b.retVar;
+    lp.isFunction = b.kind == ladderapp::StPouKind::Function;
+    lp.sharedVars = b.sharedVars;
     lp.declarationOnly = b.declarationOnly;
     return lp;
 }
@@ -229,8 +295,11 @@ PouBuild BuildFromSt(const ladderapp::StCompileResult& r)
     b.outputDecls = r.outputDecls;
     b.inOutDecls = r.inOutDecls;
     b.varDecls = r.varDecls;
+    b.inputAggPlans = r.inputAggPlans;
+    b.outputAggPlans = r.outputAggPlans;
     b.retVar = r.retVar;
     b.retType = r.retType;
+    b.sharedVars = r.sharedVars;
     b.addrOf = r.addrOf;
     b.kind = r.kind;
     b.declarationOnly = r.declarationOnly;
@@ -268,6 +337,8 @@ FbBatch CompileFbBatch(const std::vector<const ladderapp::PouDoc*>& projectPous,
     FbBatch batch;
     std::vector<const ladderapp::PouDoc*> all;
     for (const auto& libPou : ladderapp::IecStandardLibrary()) all.push_back(&libPou);
+    for (const auto& libPou : ladderapp::McMotionLibrary()) all.push_back(&libPou);
+    for (const auto& libPou : ladderapp::IecExtensionLibrary()) all.push_back(&libPou);
     for (const auto* p : projectPous) {
         // 与 runtime::LoadAndCompile 同一条约束：非 ST 的 FB/FUNCTION 没有链接路径
         if (p->language != ladderapp::PouLanguage::St) {
@@ -347,12 +418,22 @@ int CheckLink(const std::string& pouName,
     return static_cast<int>(errs.size());
 }
 
+// 工程里的任务名清单。ST 里写 `T1.STOP()` 时编译器照着它校验任务名 ——
+// **必须与装载期传给 stengine 的是同一份来源**（runtime 读 project_.tasks），
+// 否则就成了"编辑器报错、下载后能跑"那种两边结论不一致的老毛病。
+std::vector<std::string> TaskNamesOf(const ladderapp::ProjectDoc& doc) {
+    std::vector<std::string> v;
+    for (const auto& t : doc.tasks) v.push_back(t.name);
+    return v;
+}
+
 PouBuild BuildPou(const ladderapp::PouDoc& pou,
                   const std::vector<std::pair<std::string, std::string>>& extDecls,
                   int cycleUs,
                   const ladderapp::StTypeTable* types = nullptr,
                   const ladderapp::StPouCatalog* catalog = nullptr,
-                  const std::string& projDir = std::string())
+                  const std::string& projDir = std::string(),
+                  const std::vector<std::string>* tasks = nullptr)
 {
     PouBuild out;
     // 外部变量名列表：ST 的 externalVars 与 SFC 只认名字，IL 还要类型做分流
@@ -389,7 +470,10 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
                                   pou.kind == ladderapp::PouKind::Program
                                       ? externals
                                       : std::vector<std::string>{},
-                                  types, catalog);
+                                  types, catalog, tasks,
+                                  // 外部结构体（AX0:AXIS_REF）成员访问需要类型
+                                  pou.kind == ladderapp::PouKind::Program
+                                      ? &extDecls : nullptr);
         if (!r.ok) {
             for (const auto& e : r.errors)
                 out.errors.push_back(StDiagEntry(inc, e.line, e.col,
@@ -429,7 +513,12 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
         if (!ladderapp::FbdFromJson(pou.fbd, g, jerr))
             return fail(0, QObject::tr("FBD 数据无效：%1").arg(QString::fromStdString(jerr)));
         ladderapp::FbdCompiler fc(cycleUs);
-        auto r = fc.Compile(pou.name, g);
+        // 与 IL/ST 分支同源：变量表 + 外部可见变量。不传就会退化成"名字照写"，
+        // 出现"编辑器能过、装载期报错"（或反过来）的那种不一致结论。
+        std::vector<std::string> fbdVars;
+        for (const auto& v : pou.vars) fbdVars.push_back(v.name);
+        for (const auto& [n, t] : extDecls) fbdVars.push_back(n);
+        auto r = fc.Compile(pou.name, g, fbdVars);
         if (!r.ok) {
             for (const auto& e : r.errors)
                 out.errors.emplace_back(
@@ -501,6 +590,11 @@ EditorWindow::EditorWindow()
     m_tabs->setMovable(false);
     m_tabs->setTabsClosable(true);
     setCentralWidget(m_tabs);
+    // 切页签：刷新编辑菜单/工具栏的启用态，并切换"编辑器工具条"内容
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) {
+        updateEditMenuState();
+        rebuildEditorToolBar();
+    });
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
         if (m_devicePage != nullptr && m_tabs->widget(index) == m_devicePage) {
             closeDeviceTab();   // 关闭页签会销毁设备管理器（连接随之断开）
@@ -580,6 +674,22 @@ EditorWindow::EditorWindow()
 
     // 视图：各停靠面板开关（buildDocks 里填充，保证关掉的面板有统一恢复入口）
     m_viewMenu = m_menuBar->addMenu(tr("视图(&V)"));
+    // 视图缩放：作用于当前页签（梯形图画布 或 SFC 画布），也支持画布上 Ctrl+滚轮
+    {
+        QAction* zIn = m_viewMenu->addAction(tr("放大(&I)"));
+        zIn->setShortcut(QKeySequence::ZoomIn);
+        zIn->setStatusTip(tr("放大当前视图（Ctrl+= / 画布上 Ctrl+滚轮）"));
+        connect(zIn, &QAction::triggered, this, [this] { ZoomCurrentView(1.25); });
+        QAction* zOut = m_viewMenu->addAction(tr("缩小(&O)"));
+        zOut->setShortcut(QKeySequence::ZoomOut);
+        zOut->setStatusTip(tr("缩小当前视图（Ctrl+- / 画布上 Ctrl+滚轮）"));
+        connect(zOut, &QAction::triggered, this, [this] { ZoomCurrentView(1.0 / 1.25); });
+        QAction* zRst = m_viewMenu->addAction(tr("实际大小(&R)"));
+        zRst->setShortcut(QKeySequence(QStringLiteral("Ctrl+0")));
+        zRst->setStatusTip(tr("缩放回到 100%"));
+        connect(zRst, &QAction::triggered, this, [this] { ZoomCurrentView(0.0); });
+        m_viewMenu->addSeparator();
+    }
 
     QMenu* toolMenu = m_menuBar->addMenu(tr("工具(&T)"));
     m_toolMenu = toolMenu;
@@ -599,15 +709,19 @@ EditorWindow::EditorWindow()
     themeGroup->addAction(lightAct);
     darkAct->setChecked(ladderapp::CurrentTheme() == ladderapp::Theme::Dark);
     lightAct->setChecked(ladderapp::CurrentTheme() == ladderapp::Theme::Light);
-    connect(darkAct, &QAction::triggered, this, [] {
+    connect(darkAct, &QAction::triggered, this, [this] {
         ladderapp::SwitchTheme(ladderapp::Theme::Dark);
         StHighlighter::RetuneAll();
         IlHighlighter::RetuneAll();
+        AppIcons::RetuneAll();       // 图标墨线色随主题走（浅色底深板岩/深色底亮线）
+        refreshToolBarIcons();
     });
-    connect(lightAct, &QAction::triggered, this, [] {
+    connect(lightAct, &QAction::triggered, this, [this] {
         ladderapp::SwitchTheme(ladderapp::Theme::Light);
         StHighlighter::RetuneAll();
         IlHighlighter::RetuneAll();
+        AppIcons::RetuneAll();
+        refreshToolBarIcons();
     });
 
     QMenu* dbgMenu = m_menuBar->addMenu(tr("调试(&D)"));
@@ -626,6 +740,10 @@ EditorWindow::EditorWindow()
 
     // ---- 停靠区 ----
     buildDocks();
+
+    // ---- 工具栏（CODESYS 风格：标准 + 编辑器专用）----
+    // 放在最后建：编辑/调试命令复用菜单 action，停靠区的在线监控开关也已就位
+    buildToolBars();
 
     // 状态栏
     m_pathLabel = new QLabel(this);
@@ -734,14 +852,8 @@ EditorWindow::EditorWindow()
     m_stRefreshTimer.setSingleShot(true);
     connect(&m_stRefreshTimer, &QTimer::timeout, this, &EditorWindow::refreshStSupport);
 
-    // 构造即带默认 Main 梯形图程序（与 newProject 一致，开箱可编辑）
-    ladderapp::PouDoc mainPou;
-    mainPou.name = "Main";
-    mainPou.kind = ladderapp::PouKind::Program;
-    mainPou.language = ladderapp::PouLanguage::Ld;
-    m_doc.pous.push_back(std::move(mainPou));
-    openPouTab(QStringLiteral("Main"));
-    registerEtherCatIo();
+    // 启动时不带任何工程：不预建 POU、不开页签，界面停在"未打开工程"状态。
+    // 默认 Main 梯形图程序只在"新建工程"（newProject）时才生成。
 
     // 梯形图内容轮询（覆盖内嵌菜单新建/打开/编辑等全部路径）
     connect(&m_pollTimer, &QTimer::timeout, this, &EditorWindow::pollLadder);
@@ -889,6 +1001,14 @@ void EditorWindow::setDirty(bool dirty)
 
 void EditorWindow::updateTitleBar()
 {
+    // 启动后尚未新建/打开工程：标题不带工程名，别让人以为已经有个空工程
+    if (m_filePath.isEmpty() && m_doc.pous.empty()) {
+        setWindowTitle(tr("LadderApp"));
+        m_pathLabel->setText(tr("工程: 未打开（Ctrl+N 新建 / Ctrl+O 打开）"));
+        m_stateLabel->setText(QString());
+        m_explorer->SetProjectName(QString());
+        return;
+    }
     const QString path = m_filePath.isEmpty()
                              ? tr("(未命名工程)")
                              : QDir::toNativeSeparators(m_filePath);
@@ -1223,12 +1343,17 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
 {
     if (auto* e = qobject_cast<StPouEditor*>(editor)) {
         // 定义区/实现区任一变化 -> 标脏 + 延迟刷新补全词表
-        connect(e, &StPouEditor::contentsChanged, this, [this] {
+        connect(e, &StPouEditor::contentsChanged, this, [this, name] {
             setDirty(true);
             m_stRefreshTimer.start(300);
         });
         connect(e, &StPouEditor::breakpointsChanged, this,
                 &EditorWindow::collectBreakpoints);
+        // 敲完一个标识符 -> 判未声明、弹"添加变量"
+        connect(e->Body(), &StEditor::wordCommitted, this,
+                [this, name, e](const QString& w, int, int) {
+                    onWordCommitted(name, e->Body(), w);
+                });
     } else if (auto* e = qobject_cast<StEditor*>(editor)) {
         connect(e, &QPlainTextEdit::textChanged, this, [this] {
             setDirty(true);
@@ -1236,8 +1361,19 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
         });
         connect(e, &StEditor::breakpointsChanged, this,
                 &EditorWindow::collectBreakpoints);
+        connect(e, &StEditor::wordCommitted, this,
+                [this, name, e](const QString& w, int, int) {
+                    onWordCommitted(name, e, w);
+                });
     } else if (auto* e = qobject_cast<IlEditor*>(editor)) {
-        connect(e, &QPlainTextEdit::textChanged, this, [this] { setDirty(true); });
+        connect(e, &QPlainTextEdit::textChanged, this, [this, name] {
+            setDirty(true);
+            m_stRefreshTimer.start(300);
+        });
+        connect(e, &IlEditor::wordCommitted, this,
+                [this, name, e](const QString& w, int, int) {
+                    onWordCommitted(name, e, w);
+                });
     } else if (auto* e = qobject_cast<FbdEditor*>(editor)) {
         connect(e, &FbdEditor::contentChanged, this, [this] { setDirty(true); });
     } else if (auto* e = qobject_cast<SfcEditor*>(editor)) {
@@ -1533,6 +1669,7 @@ void EditorWindow::newProject()
     rebuildTabsFromDoc();
     openPouTab(QStringLiteral("Main"));
     setDirty(false);
+    updateTitleBar();   // setDirty 状态没变时不会刷新标题（"未打开工程" → 未命名工程）
 }
 
 void EditorWindow::openProject()
@@ -1586,6 +1723,335 @@ void EditorWindow::loadFromDoc()
     setDirty(false);
     updateTitleBar();  // setDirty 同值早退，这里强制刷新标题/路径标签
     syncMonitor();
+}
+
+//-----------------------------------------------------------------------------
+// 工具栏（CODESYS 风格）：一条标准工具条 + 一条随当前编辑器切换的专用工具条。
+// 文件/编辑/调试这些命令一律复用菜单里同一批 QAction（撤销/重做/剪贴/调试的
+// 启用态由 updateEditMenuState / updateDebugUi 统一刷新，工具栏自动跟着变），
+// 只有菜单里没留 action 引用的（新建/打开/保存/语法检查/缩放）才另建。
+//-----------------------------------------------------------------------------
+void EditorWindow::buildToolBars()
+{
+    // ---- 标准工具条 ----
+    auto* main = new QToolBar(tr("标准"), this);
+    main->setObjectName(QStringLiteral("mainToolbar"));
+    main->setMovable(false);
+    main->setFloatable(false);
+    main->setIconSize(QSize(20, 20));
+    main->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    addToolBar(Qt::TopToolBarArea, main);
+    m_tbMain = main;
+
+    auto addBtn = [this](QToolBar* tb, const char* icon, const QString& text,
+                         const QString& tip, const std::function<void()>& fn) {
+        QAction* a = tb->addAction(AppIcons::Get(QLatin1String(icon)), text);
+        a->setProperty("iconKey", QLatin1String(icon));   // 切主题后据此重取图标
+        a->setToolTip(tip.isEmpty() ? text : tip);
+        a->setStatusTip(a->toolTip());
+        connect(a, &QAction::triggered, this, [fn] { fn(); });
+        return a;
+    };
+
+    addBtn(main, "tb_new", tr("新建工程"), tr("新建工程 (Ctrl+N)"), [this] { newProject(); });
+    addBtn(main, "tb_open", tr("打开工程"), tr("打开工程 (Ctrl+O)"), [this] { openProject(); });
+    addBtn(main, "tb_save", tr("保存工程"), tr("保存工程 (Ctrl+S)"), [this] { saveProject(); });
+    main->addSeparator();
+
+    if (m_actUndo != nullptr) {
+        m_actUndo->setIcon(AppIcons::Get(QStringLiteral("tb_undo")));
+        main->addAction(m_actUndo);
+    }
+    if (m_actRedo != nullptr) {
+        m_actRedo->setIcon(AppIcons::Get(QStringLiteral("tb_redo")));
+        main->addAction(m_actRedo);
+    }
+    main->addSeparator();
+    if (m_actCut != nullptr) {
+        m_actCut->setIcon(AppIcons::Get(QStringLiteral("tb_cut")));
+        main->addAction(m_actCut);
+    }
+    if (m_actCopy != nullptr) {
+        m_actCopy->setIcon(AppIcons::Get(QStringLiteral("tb_copy")));
+        main->addAction(m_actCopy);
+    }
+    if (m_actPaste != nullptr) {
+        m_actPaste->setIcon(AppIcons::Get(QStringLiteral("tb_paste")));
+        main->addAction(m_actPaste);
+    }
+    if (m_actDelete != nullptr) {
+        m_actDelete->setIcon(AppIcons::Get(QStringLiteral("tb_delete")));
+        main->addAction(m_actDelete);
+    }
+    main->addSeparator();
+    addBtn(main, "tb_check", tr("语法检查"), tr("语法检查（全部 POU）(F7)"),
+           [this] { checkSyntax(); });
+    main->addSeparator();
+
+    // 调试：复用调试菜单的 action（启用态由 updateDebugUi 统一置灰）
+    if (m_actStart != nullptr) {
+        m_actStart->setIcon(AppIcons::Get(QStringLiteral("tb_run")));
+        main->addAction(m_actStart);
+    }
+    if (m_actContinue != nullptr) {
+        m_actContinue->setIcon(AppIcons::Get(QStringLiteral("tb_continue")));
+        main->addAction(m_actContinue);
+    }
+    if (m_actStep != nullptr) {
+        m_actStep->setIcon(AppIcons::Get(QStringLiteral("tb_step")));
+        main->addAction(m_actStep);
+    }
+    if (m_actStepLine != nullptr) {
+        m_actStepLine->setIcon(AppIcons::Get(QStringLiteral("tb_step")));
+        main->addAction(m_actStepLine);
+    }
+    if (m_actStop != nullptr) {
+        m_actStop->setIcon(AppIcons::Get(QStringLiteral("tb_stop")));
+        main->addAction(m_actStop);
+    }
+    if (m_monDock != nullptr) {
+        QAction* monAct = m_monDock->toggleViewAction();   // 在线监控（可勾选）
+        monAct->setIcon(AppIcons::Get(QStringLiteral("tb_monitor")));
+        main->addAction(monAct);
+    }
+    main->addSeparator();
+    addBtn(main, "tb_zoom_in", tr("放大"), tr("放大当前视图 (Ctrl+=)"),
+           [this] { ZoomCurrentView(1.25); });
+    addBtn(main, "tb_zoom_out", tr("缩小"), tr("缩小当前视图 (Ctrl+-)"),
+           [this] { ZoomCurrentView(1.0 / 1.25); });
+    addBtn(main, "tb_zoom_reset", tr("实际大小"), tr("缩放回到 100% (Ctrl+0)"),
+           [this] { ZoomCurrentView(0.0); });
+
+    // ---- 编辑器工具条（随页签重建）----
+    // 与标准工具条分两排（CODESYS 也是两排），窄窗口时才不会把它挤进溢出菜单
+    addToolBarBreak(Qt::TopToolBarArea);
+    m_tbEdit = new QToolBar(tr("编辑器"), this);
+    m_tbEdit->setObjectName(QStringLiteral("editorToolbar"));
+    m_tbEdit->setMovable(false);
+    m_tbEdit->setFloatable(false);
+    m_tbEdit->setIconSize(QSize(20, 20));
+    m_tbEdit->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    addToolBar(Qt::TopToolBarArea, m_tbEdit);
+    rebuildEditorToolBar();
+}
+
+// 切换主题后重取工具条图标：图标库里的前景线色随主题变（浅色底深板岩 /
+// 深色底亮线），菜单复用的那几个 action 也一并刷新
+void EditorWindow::refreshToolBarIcons()
+{
+    for (QToolBar* tb : findChildren<QToolBar*>()) {
+        for (QAction* a : tb->actions()) {
+            const QVariant k = a->property("iconKey");
+            if (k.isValid())
+                a->setIcon(AppIcons::Get(k.toString()));
+        }
+    }
+    QAction* reuse[] = {
+        m_actUndo, m_actRedo, m_actCut, m_actCopy, m_actPaste, m_actDelete,
+        m_actStart, m_actContinue, m_actStep, m_actStepLine, m_actStop,
+    };
+    const char* keys[] = {
+        "tb_undo", "tb_redo", "tb_cut", "tb_copy", "tb_paste", "tb_delete",
+        "tb_run", "tb_continue", "tb_step", "tb_step", "tb_stop",
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        if (reuse[i] != nullptr)
+            reuse[i]->setIcon(AppIcons::Get(QLatin1String(keys[i])));
+    }
+    if (m_monDock != nullptr)
+        m_monDock->toggleViewAction()->setIcon(AppIcons::Get(QStringLiteral("tb_monitor")));
+}
+
+// 当前页签对应哪种 POU 语言（LD/FBD/SFC 才有专用工具条）
+QString EditorWindow::currentPouLanguage() const
+{
+    QWidget* cur = (m_tabs != nullptr) ? m_tabs->currentWidget() : nullptr;
+    if (cur == nullptr) return QString();
+    for (const auto& [name, tab] : m_pouTabs) {
+        (void)name;
+        if (tab.page != cur) continue;
+        return QString::fromLatin1(ladderapp::PouLangName(tab.lang));   // "ld"/"st"/…
+    }
+    // 页签登记表可能还没就绪（建页过程中信号先到）：按页面里的编辑器兜底判定
+    if (cur->findChild<MainControl*>() != nullptr) return QStringLiteral("ld");
+    if (cur->findChild<FbdEditor*>() != nullptr) return QStringLiteral("fbd");
+    if (cur->findChild<SfcEditor*>() != nullptr) return QStringLiteral("sfc");
+    return QString();
+}
+
+void EditorWindow::insertLdElement(int mnuCode)
+{
+    MainControl* mc = activeLdControl();
+    if (mc == nullptr) {
+        statusBar()->showMessage(tr("梯形图指令须在 LD 页签中使用"), 4000);
+        return;
+    }
+    mc->ProcessMenu(mnuCode);
+}
+
+void EditorWindow::rebuildEditorToolBar()
+{
+    if (m_tbEdit == nullptr) return;
+    const QString kind = currentPouLanguage();
+    if (kind == m_tbEditKind) return;    // 类型没变：不重建，避免闪
+    m_tbEditKind = kind;
+    m_tbEdit->clear();
+
+    const bool graph = (kind == QStringLiteral("ld") || kind == QStringLiteral("fbd")
+                        || kind == QStringLiteral("sfc"));
+    m_tbEdit->setVisible(graph);
+    if (!graph) return;
+
+    auto addBtn = [this](const char* icon, const QString& text, const QString& tip,
+                         const std::function<void()>& fn) {
+        QAction* a = m_tbEdit->addAction(AppIcons::Get(QLatin1String(icon)), text);
+        a->setProperty("iconKey", QLatin1String(icon));   // 切主题后据此重取图标
+        a->setToolTip(tip.isEmpty() ? text : tip);
+        a->setStatusTip(a->toolTip());
+        connect(a, &QAction::triggered, this, [fn] { fn(); });
+    };
+
+    if (kind == QStringLiteral("ld")) {
+        // 梯形图：网络 / 触点 / 线圈 / 运算块 / 折叠（CODESYS LD 工具条的第一排）
+        addBtn("rung", tr("插入网络"), tr("在当前网络下方插入新网络"),
+               [this] { insertLdElement(0x15); });
+        addBtn("comment", tr("网络注释"), tr("给当前网络插入/切换注释行"),
+               [this] { insertLdElement(0x20); });
+        m_tbEdit->addSeparator();
+        addBtn("contact_no", tr("常开触点"), tr("插入常开触点 [MNU_INSERT_CONTACTS]"),
+               [this] { insertLdElement(0x21); });
+        addBtn("contact_nc", tr("常闭触点"), tr("插入常闭触点"),
+               [this] { insertLdElement(0x47); });
+        addBtn("contact_edge_up", tr("上升沿触点"), tr("插入上升沿触点"),
+               [this] { insertLdElement(0x92); });
+        addBtn("contact_edge_dn", tr("下降沿触点"), tr("插入下降沿触点"),
+               [this] { insertLdElement(0x93); });
+        m_tbEdit->addSeparator();
+        addBtn("coil", tr("线圈"), tr("插入输出线圈"),
+               [this] { insertLdElement(0x22); });
+        addBtn("coil_neg", tr("取反线圈"), tr("插入取反输出线圈"),
+               [this] { insertLdElement(0x48); });
+        addBtn("coil_s", tr("置位线圈"), tr("插入置位线圈（S）"),
+               [this] { insertLdElement(0x49); });
+        addBtn("coil_r", tr("复位线圈"), tr("插入复位线圈（R）"),
+               [this] { insertLdElement(0x4a); });
+        m_tbEdit->addSeparator();
+        addBtn("branch", tr("并联分支"), tr("先选中触点，再插入并联分支"),
+               [this] { insertLdElement(0x106); });
+        addBtn("block", tr("运算块"), tr("插入 POU/FB 调用块（可编辑引脚）"),
+               [this] { insertLdElement(0x52); });
+        addBtn("block", tr("空运算块"),
+               tr("插入不带 EN/ENO 的运算块（空框；走输入助手选指令/POU/FB）"),
+               [this] { insertLdElement(0x128); });
+        addBtn("search", tr("输入助手"), tr("打开输入助手选择指令 / 变量"),
+               [this] {
+                   if (MainControl* mc = activeLdControl()) mc->InsertViaAssistant();
+               });
+        m_tbEdit->addSeparator();
+        addBtn("tb_fold_all", tr("折叠全部网络"), tr("把所有网络折叠成一行表头"),
+               [this] { insertLdElement(0x111); });
+        addBtn("tb_unfold_all", tr("展开全部网络"), tr("展开所有网络"),
+               [this] { insertLdElement(0x112); });
+        return;
+    }
+
+    if (kind == QStringLiteral("fbd")) {
+        // FBD：插入变量/常量/输出/功能块 + 删除
+        addBtn("fbd", tr("插入变量"), tr("在视图中央插入变量节点"),
+               [this] { insertFromToolbox(QStringLiteral("fbd:var")); });
+        addBtn("fbd_const", tr("插入常量"), tr("在视图中央插入常量节点"),
+               [this] { insertFromToolbox(QStringLiteral("fbd:const")); });
+        addBtn("io_out", tr("插入输出"), tr("在视图中央插入输出节点"),
+               [this] { insertFromToolbox(QStringLiteral("fbd:out")); });
+        m_tbEdit->addSeparator();
+        addBtn("tb_delete", tr("删除选中"), tr("删除选中的节点或连线（Del）—— 点连线选中即可断开"),
+               [this] {
+                   if (auto* fe = qobject_cast<FbdEditor*>(activePageEditor()))
+                       fe->DeleteSelected();
+               });
+        return;
+    }
+
+    // SFC：加步 / 连接 / 动作 / 删除 / 吸附
+    addBtn("pou_sfc", tr("添加步"), tr("在选中步下方（或视图中央）添加一个步"),
+           [this] {
+               if (auto* se = qobject_cast<SfcEditor*>(activePageEditor())) se->AddStep();
+           });
+    addBtn("network", tr("连接到…"), tr("把选中步连接到目标步（自动带转换）"),
+           [this] {
+               if (auto* se = qobject_cast<SfcEditor*>(activePageEditor())) se->ConnectSelected();
+           });
+    addBtn("st", tr("动作定义"), tr("编辑选中步的动作（ST）"),
+           [this] {
+               if (auto* se = qobject_cast<SfcEditor*>(activePageEditor())) se->EditStepActions();
+           });
+    m_tbEdit->addSeparator();
+    addBtn("shift", tr("吸附转换"), tr("把转换重新吸附到步的中心线"),
+           [this] {
+               if (auto* se = qobject_cast<SfcEditor*>(activePageEditor())) se->AutoLayout();
+           });
+    addBtn("tb_delete", tr("删除选中"), tr("删除选中的步/转换（Del）"),
+           [this] {
+               if (auto* se = qobject_cast<SfcEditor*>(activePageEditor())) se->DeleteSelected();
+           });
+}
+
+//-----------------------------------------------------------------------------
+// 视图缩放：找到当前页签里的画布（梯形图 DrawWidget / SFC 的 QGraphicsView），
+// 按 factor 相对缩放；factor <= 0 表示回到 100%。
+//-----------------------------------------------------------------------------
+DrawWidget* EditorWindow::ladderCanvasOf(QWidget* page) const
+{
+    if (page == nullptr)
+        return nullptr;
+    const auto areas = page->findChildren<QScrollArea*>();
+    for (QScrollArea* sa : areas) {
+        if (sa->widget() != nullptr &&
+            QByteArray(sa->widget()->metaObject()->className()).contains("DrawWidget"))
+            return qobject_cast<DrawWidget*>(sa->widget());
+    }
+    return nullptr;
+}
+
+void EditorWindow::ZoomCurrentView(double factor)
+{
+    QWidget* page = (m_tabs != nullptr) ? m_tabs->currentWidget() : nullptr;
+    if (page == nullptr)
+        return;
+    if (auto* sfc = page->findChild<SfcEditor*>()) {         // SFC 页
+        if (factor <= 0.0)
+            sfc->SetZoom(1.0);
+        else
+            sfc->ZoomBy(factor);
+        return;
+    }
+    if (auto* fbd = page->findChild<FbdEditor*>()) {         // FBD 页
+        if (factor <= 0.0)
+            fbd->SetZoom(1.0);
+        else
+            fbd->ZoomBy(factor);
+        return;
+    }
+    if (DrawWidget* dw = ladderCanvasOf(page)) {             // 梯形图页（含 FBD）
+        if (factor <= 0.0)
+            dw->SetZoom(1.0);
+        else
+            dw->SetZoom(dw->Zoom() * factor);
+    }
+}
+
+double EditorWindow::CurrentViewZoom() const
+{
+    QWidget* page = (m_tabs != nullptr) ? m_tabs->currentWidget() : nullptr;
+    if (page == nullptr)
+        return 1.0;
+    if (auto* sfc = page->findChild<SfcEditor*>())
+        return sfc->Zoom();
+    if (auto* fbd = page->findChild<FbdEditor*>())
+        return fbd->Zoom();
+    if (DrawWidget* dw = ladderCanvasOf(page))
+        return dw->Zoom();
+    return 1.0;
 }
 
 void EditorWindow::syncMonitor()
@@ -2050,18 +2516,18 @@ void EditorWindow::checkSyntax()
     m_msgs->Clear();
     int errCount = 0;
 
-    // 0) 工程 TYPE 数据类型声明（ST POU 编译共用）
+    // 0) 工程 TYPE 数据类型声明（ST POU 编译共用；内置 AXIS_REF/AXIS_GROUP_REF
+    //    随类型表一并可见）
     ladderapp::StTypeTable types;
-    if (!m_doc.stTypes.empty()) {
+    {
         std::vector<ladderapp::StError> terrs;
         QString incErr;
-        const std::string typeSrc =
-            ExpandTypesSource(m_doc.stTypes, ProjDirOf(m_filePath), &incErr);
-        if (!incErr.isEmpty()) {
-            m_msgs->AddMessage(MessagePanel::Error,
-                               tr("类型: %1").arg(incErr.trimmed()), kTypesTabName);
-            ++errCount;
-        } else if (!ladderapp::StEngine::ParseTypes(typeSrc, types, &terrs)) {
+        if (!LoadProjectTypeTable(m_doc, ProjDirOf(m_filePath), types, &incErr, &terrs)) {
+            if (!incErr.isEmpty()) {
+                m_msgs->AddMessage(MessagePanel::Error,
+                                   tr("类型: %1").arg(incErr.trimmed()), kTypesTabName);
+                ++errCount;
+            }
             for (const auto& e : terrs) {
                 m_msgs->AddMessage(MessagePanel::Error,
                                    tr("类型(%1): %2").arg(e.line).arg(
@@ -2077,9 +2543,12 @@ void EditorWindow::checkSyntax()
     std::set<std::string> extSet;
     for (const auto& b : m_doc.ethercat.ioBits) extSet.insert(b.name);
     for (const auto& a : m_doc.ethercat.axes) {
+        extSet.insert(a.name);  // AXIS_REF 实例（成员访问只需基名）
         for (const auto& v : ladderapp::AxisStatusVars(a.name))
             extSet.insert(v);
     }
+    for (const auto& g : m_doc.ethercat.groups)
+        extSet.insert(g.name);  // AXIS_GROUP_REF 实例
     for (const auto& g : m_doc.globals) extSet.insert(g.name);
     for (const auto& p : m_doc.pous) {
         for (const auto& v : p.vars) extSet.insert(v.name);
@@ -2105,7 +2574,9 @@ void EditorWindow::checkSyntax()
     std::vector<std::pair<std::string, std::vector<ladderapp::IrOp>>> ldOps;
     for (const auto& p : m_doc.pous) {
         if (p.language != ladderapp::PouLanguage::Ld) continue;
-        PouBuild b = BuildPou(p, {}, m_doc.ethercat.cycleUs, &types, nullptr, ProjDirOf(m_filePath));
+        // 任务名清单要活到编译结束：取临时量地址成不了左值
+        const std::vector<std::string> taskNames = TaskNamesOf(m_doc);
+        PouBuild b = BuildPou(p, {}, m_doc.ethercat.cycleUs, &types, nullptr, ProjDirOf(m_filePath), &taskNames);
         for (const auto& [line, msg] : b.errors) {
             m_msgs->AddMessage(MessagePanel::Error,
                                tr("%1(%2): %3")
@@ -2168,8 +2639,9 @@ void EditorWindow::checkSyntax()
         const ladderapp::PouDoc* pou = m_doc.FindPou(name);
         if (pou == nullptr || pou->kind != ladderapp::PouKind::Program) continue;
         if (pou->language == ladderapp::PouLanguage::Ld) continue;
+        const std::vector<std::string> taskNames = TaskNamesOf(m_doc);
         PouBuild b = BuildPou(*pou, extDecls, m_doc.ethercat.cycleUs, &types,
-                              &catalog, ProjDirOf(m_filePath));
+                              &catalog, ProjDirOf(m_filePath), &taskNames);
         for (const auto& [line, msg] : b.errors) {
             m_msgs->AddMessage(MessagePanel::Error,
                                tr("%1(%2): %3")
@@ -2213,23 +2685,28 @@ void EditorWindow::refreshStSupport()
 {
     syncEditorsToDoc();
 
-    ladderapp::StEngine engine;
     QList<StCallPouInfo> cat;
     QStringList words;
+    // 未声明变量检测的符号表。与 words 分开：words 是"能补全出来的候选"
+    // （含关键字/类型/POU 名），m_scope 要的是"哪些名字确实是变量"，
+    // 两者口径不同，混在一起会把关键字/类型名当成"已声明变量"从而永远查不出
+    // 漏检，也无法区分"未声明变量"与"关键字"。
+    VarScope scope;
+    QStringList declaredNames;
+    QStringList nonVarNames;
     QMap<QString, QStringList> instMembers;  // FB 实例名 -> 成员
+    // 梯形图各 POU 的操作数名（= 该 POU 编译出的 IR 符号）。符号表定型后
+    // 据此算"哪些操作数没声明"，供 LD 画布画红色波浪线
+    QMap<QString, QStringList> ldOperands;
     std::map<std::string, std::pair<std::vector<std::string>,
                                     std::vector<std::string>>>
         ifaces;  // POU 名 -> (inputs, outputs)
 
-    // TYPE 声明（解析失败不影响补全；类型名照常进词表）
+    // TYPE 声明（解析失败不影响补全；类型名照常进词表）。内置运动控制类型
+    // AXIS_REF/AXIS_GROUP_REF 永远在表里（成员补全/未声明检测依赖它们）。
     ladderapp::StTypeTable types;
     std::vector<ladderapp::StError> terrs;
-    if (!m_doc.stTypes.empty()) {
-        QString incErr;
-        const std::string typeSrc =
-            ExpandTypesSource(m_doc.stTypes, ProjDirOf(m_filePath), &incErr);
-        if (incErr.isEmpty()) engine.ParseTypes(typeSrc, types, &terrs);
-    }
+    LoadProjectTypeTable(m_doc, ProjDirOf(m_filePath), types, nullptr, &terrs);
     // 项目 FB/FUNCTION 的接口：批量编译（{#include} 展开 + 按依赖顺序，前向引用不再是
     // 错误）。失败不报错——补全尽力而为，真编译错误由 F7/启动调试给出。
     std::vector<const ladderapp::PouDoc*> fbPous;
@@ -2292,19 +2769,26 @@ void EditorWindow::refreshStSupport()
                 }
             } else {
                 // 词法级变量收集（PROGRAM 语法错误也尽力提供补全）
-                for (const auto& v : ladderapp::StEngine::CollectDeclaredVars(p.text))
+                for (const auto& v : ladderapp::StEngine::CollectDeclaredVars(p.text)) {
                     words << QString::fromStdString(v);
+                    declaredNames << QString::fromStdString(v);
+                }
             }
         }
-        // IL/FBD/SFC 的声明表变量
-        for (const auto& v : p.vars)
+        // IL/FBD/SFC 的声明表变量；ST POU 的声明在源码里，上面已收
+        for (const auto& v : p.vars) {
             words << QString::fromStdString(v.name);
-        words << QString::fromStdString(p.name);  // POU 名可补全
+            declaredNames << QString::fromStdString(v.name);
+        }
+        words << QString::fromStdString(p.name);      // POU 名可补全
+        nonVarNames << QString::fromStdString(p.name);  // 但它不是变量
     }
 
     // 共享变量：全局 + 各 LD POU IR 符号 + ioBits + 轴状态变量
-    for (const auto& g : m_doc.globals)
+    for (const auto& g : m_doc.globals) {
         words << QString::fromStdString(g.name);
+        declaredNames << QString::fromStdString(g.name);
+    }
     for (const auto& p : m_doc.pous) {
         if (p.language != ladderapp::PouLanguage::Ld) continue;
         const QByteArray ladderBytes =
@@ -2317,8 +2801,14 @@ void EditorWindow::refreshStSupport()
         ladderapp::IrProgram ir;
         std::string err;
         if (!ladderapp::IrFromJson(irJson, ir, err)) continue;
-        for (const auto& s : ir.symbols)
+        for (const auto& s : ir.symbols) {
             words << QString::fromStdString(s.name);
+            // 梯形图的操作数名 = 这个 POU 自己编译出的 IR 符号。先记下来，
+            // 等符号表定型后再判哪些没声明（这些**不能**进 declaredNames：
+            // 留着的话梯形图里每个触点/线圈都"已声明"，检测彻底失效）
+            ldOperands[QString::fromStdString(p.name)]
+                << QString::fromStdString(s.name);
+        }
         // FB 实例成员：ST_CALL 配置 (实例, POU) -> "实例." 点补全
         for (const auto& op : ir.ops) {
             if (op.op != ladderapp::ir::OP_ST_CALL || op.literal != 0) continue;
@@ -2332,22 +2822,79 @@ void EditorWindow::refreshStSupport()
             instMembers[QString::fromStdString(op.name2)] = members;
         }
     }
-    for (const auto& b : m_doc.ethercat.ioBits)
+    for (const auto& b : m_doc.ethercat.ioBits) {
         words << QString::fromStdString(b.name);
-    for (const auto& a : m_doc.ethercat.axes) {
-        for (const auto& v : ladderapp::AxisStatusVars(a.name))
-            words << QString::fromStdString(v);
+        declaredNames << QString::fromStdString(b.name);
     }
-    // TYPE 声明：类型名 + 结构体成员名（补全）
+    for (const auto& a : m_doc.ethercat.axes) {
+        words << QString::fromStdString(a.name);  // AXIS_REF 实例（AX0.Id 的基名）
+        declaredNames << QString::fromStdString(a.name);
+        for (const auto& v : ladderapp::AxisStatusVars(a.name)) {
+            words << QString::fromStdString(v);
+            declaredNames << QString::fromStdString(v);
+        }
+    }
+    for (const auto& g : m_doc.ethercat.groups) {
+        words << QString::fromStdString(g.name);  // AXIS_GROUP_REF 实例
+        declaredNames << QString::fromStdString(g.name);
+    }
+    // TYPE 声明：类型名 + 结构体成员名（补全）。类型名与成员名都不是变量：
+    // 放进 declaredNames 会让"引用了不存在的变量"永远查不出来
     for (const auto& [tn, members] : types.structs) {
         words << QString::fromStdString(tn);
-        for (const auto& m : members)
+        nonVarNames << QString::fromStdString(tn);
+        for (const auto& m : members) {
             words << QString::fromStdString(m.name);
+            nonVarNames << QString::fromStdString(m.name);
+        }
     }
-    for (const auto& [en, vals] : types.enums)
+    for (const auto& [en, vals] : types.enums) {
         words << QString::fromStdString(en);
-    for (const auto& [an, target] : types.aliases)
+        nonVarNames << QString::fromStdString(en);
+        for (const auto& v : vals) nonVarNames << QString::fromStdString(v.first);
+    }
+    for (const auto& [an, target] : types.aliases) {
         words << QString::fromStdString(an);
+        nonVarNames << QString::fromStdString(an);
+    }
+
+    // 库带进来的 POU 名不是变量（引用它们是调用）；库自带的全局变量则是真正
+    // 可见的变量，要进 declared，否则引用库常量会误报未声明
+    for (const auto& l : m_doc.libraries) {
+        for (const auto& pn : l.pous)
+            nonVarNames << QString::fromStdString(pn);
+        for (const auto& gn : l.globals)
+            declaredNames << QString::fromStdString(gn);
+    }
+    // 任务名（T1.STOP() 这类调用）
+    for (const auto& t : TaskNamesOf(m_doc))
+        nonVarNames << QString::fromStdString(t);
+
+    // 符号表定型：未声明检测的"已声明"侧
+    declaredNames.removeDuplicates();
+    nonVarNames.removeDuplicates();
+    scope.AddDeclared(declaredNames);
+    scope.AddNonVar(nonVarNames);
+    m_scope = std::move(scope);
+    m_scopeReady = true;
+
+    // 梯形图：符号表定型后才能判操作数有没有声明。逐个 LD POU 算一次，
+    // 结果缓存给画布（markUndeclaredForTab 直接取，不再重编 IR）
+    m_ldUndeclared.clear();
+    for (auto it = ldOperands.cbegin(); it != ldOperands.cend(); ++it) {
+        // 本 POU 自己声明的变量也要算（声明表可能刚在编辑器里改过）
+        VarScope one = m_scope;
+        if (PouDeclPane* decl = declPaneOf(it.key())) {
+            QStringList own;
+            for (const auto& v : decl->Vars())
+                own << QString::fromStdString(v.name);
+            one.AddDeclared(own);
+        }
+        QSet<QString> und;
+        for (const QString& op : one.UndeclaredAmong(it.value()))
+            und.insert(op.toLower());
+        if (!und.isEmpty()) m_ldUndeclared.insert(it.key(), und);
+    }
 
     words.removeDuplicates();
     // 内置标准库（TON/CTU/RS/数学/比较/位运算 + stengine 内建函数）并入目录
@@ -2371,6 +2918,137 @@ void EditorWindow::refreshStSupport()
         m_typesEditor->SetCompletionWords(words);
         m_typesEditor->SetInstanceMembers(instMembers);
     }
+    // 符号表变了，各编辑器的红色波浪线要跟着重画
+    markUndeclared();
+}
+
+//-----------------------------------------------------------------------------
+// 未声明变量：红色波浪下划线 + "添加变量"弹窗
+//-----------------------------------------------------------------------------
+PouDeclPane* EditorWindow::declPaneOf(const QString& pouName) const
+{
+    const auto it = m_pouTabs.find(pouName);
+    if (it == m_pouTabs.end()) return nullptr;
+    // ST 页的声明区在 StPouEditor 内部，PouTab::decl 为空
+    if (it->second.decl != nullptr) return it->second.decl;
+    if (auto* e = qobject_cast<StPouEditor*>(it->second.editor))
+        return e->Decl();
+    return nullptr;
+}
+
+void EditorWindow::markUndeclared()
+{
+    for (const auto& [name, tab] : m_pouTabs)
+        markUndeclaredForTab(name);
+}
+
+// 给一个 POU 页签重算未声明变量，并把结果下发到该页签的各个编辑器/画布。
+// 文本类（ST 实现区/定义区、IL）走各自高亮器；图形类（LD 画布、FBD/SFC 图元）
+// 只需要"哪些名字未声明"这个集合，位置由画布自己掌握。
+void EditorWindow::markUndeclaredForTab(const QString& pouName)
+{
+    const auto it = m_pouTabs.find(pouName);
+    if (it == m_pouTabs.end()) return;
+    PouTab& tab = it->second;
+
+    // 本 POU 自己的声明也算"已声明"：ST 声明在源码里（CollectDeclaredVars 已
+    // 收），但**正在编辑**的声明表可能比文档新（用户刚在表格里加了一行），
+    // 这里再并一次，避免刚声明完还画波浪线
+    VarScope scope = m_scope;
+    if (PouDeclPane* decl = declPaneOf(pouName)) {
+        QStringList own;
+        for (const auto& v : decl->Vars())
+            own << QString::fromStdString(v.name);
+        scope.AddDeclared(own);
+    }
+
+    if (auto* e = qobject_cast<StPouEditor*>(tab.editor)) {
+        QSet<QString> names;
+        for (const auto& r : scope.ScanSt(e->Body()->toPlainText()))
+            names.insert(r.text.toLower());
+        if (e->BodyHighlighter() != nullptr) e->BodyHighlighter()->SetUndeclared(names);
+        // 定义区只标"引用了未声明变量"的地方：声明段本身不算引用，
+        // 而 ScanSt 已跳过 VAR..END_VAR，所以整段扫一遍即可
+        if (auto* dh = e->DeclHighlighter()) {
+            QSet<QString> dnames;
+            for (const auto& r : scope.ScanSt(e->Decl()->DeclText()))
+                dnames.insert(r.text.toLower());
+            dh->SetUndeclared(dnames);
+        }
+    } else if (auto* ie = qobject_cast<IlEditor*>(tab.editor)) {
+        QSet<QString> names;
+        for (const auto& r : scope.ScanIl(ie->toPlainText()))
+            names.insert(r.text.toLower());
+        if (ie->Highlighter() != nullptr) ie->Highlighter()->SetUndeclared(names);
+    } else if (tab.editor != nullptr &&
+               qobject_cast<MainControl*>(tab.editor) != nullptr) {
+        // 梯形图：名单在 refreshStSupport 里随 IR 一起算好了（那里才有条件拿到
+        // 定型后的符号表），这里直接下发。画布按名字逐个判定，所以未完成的
+        // 梯级上哪几个操作数没声明就标哪几个。
+        if (DrawWidget* dw = ladderCanvasOf(tab.page))
+            dw->SetUndeclaredNames(m_ldUndeclared.value(pouName));
+    } else if (auto* fe = qobject_cast<FbdEditor*>(tab.editor)) {
+        QStringList labels;
+        for (const auto& n : fe->Graph().nodes)
+            if (n.kind == "var" || n.kind == "out")
+                labels << QString::fromStdString(n.label);
+        fe->SetUndeclaredNames(scope.UndeclaredAmong(labels));
+    } else if (auto* se = qobject_cast<SfcEditor*>(tab.editor)) {
+        // SFC 画布上唯一以 ST 文本呈现、且能被下划线标到的，是**转换条件**。
+        // 动作体只在"动作定义"对话框里以文本编辑，画布上只画限定符/定时量，
+        // 所以不参与标注（否则动作体里的名字会把无关的转换也标红）。
+        QStringList names;
+        for (const auto& t : se->Chart().transitions)
+            for (const auto& r : scope.ScanSt(QString::fromStdString(t.condition)))
+                names << r.text;
+        se->SetUndeclaredNames(names);
+    }
+}
+
+void EditorWindow::onWordCommitted(const QString& pouName, QWidget* editor,
+                                   const QString& word)
+{
+    if (word.isEmpty()) return;
+    if (m_askingUndeclared) return;   // 弹窗期间不再重入
+    // 符号表还没算出来时不判：空表会把所有名字都当成未声明，敲一句就弹一串窗
+    if (!m_scopeReady) return;
+
+    // 判定用"本 POU 视图 + 实时声明表"，而不是 m_scope 那份 debounce 快照：
+    // 用户敲得快的时候快照可能还没刷新，用它判会漏报刚敲出来的名字
+    VarScope scope = m_scope;
+    if (PouDeclPane* decl = declPaneOf(pouName)) {
+        QStringList own;
+        for (const auto& v : decl->Vars())
+            own << QString::fromStdString(v.name);
+        scope.AddDeclared(own);
+    }
+    if (!scope.IsUndeclaredName(word)) return;
+
+    m_askingUndeclared = true;
+    // 弹窗不能在 keyPressEvent 里直接 exec：那会让编辑器在处理按键的过程中跑一整轮
+    // 嵌套事件循环（补全弹窗、光标状态都会被搅乱）。排到事件队列末尾，等这一轮
+    // 按键处理完再弹。
+    QTimer::singleShot(0, this, [this, pouName, word] {
+        AddVarDialog dlg(word, pouName, this);
+        const int r = MDialog::Exec(&dlg);
+        m_askingUndeclared = false;
+        if (r != QDialog::Accepted) return;
+        if (!declareVar(pouName, dlg.Result())) return;
+        // 声明完立刻把这条的波浪线撤掉（不等下一次 debounce）
+        markUndeclaredForTab(pouName);
+    });
+    Q_UNUSED(editor);
+}
+
+bool EditorWindow::declareVar(const QString& pouName, const ladderapp::VarDecl& v)
+{
+    PouDeclPane* decl = declPaneOf(pouName);
+    if (decl == nullptr) return false;
+    if (!decl->AppendVar(v)) return false;   // 同名已存在
+    setDirty(true);
+    // 声明表变了 -> 补全词表与符号表都要跟上
+    m_stRefreshTimer.start(50);
+    return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -2400,27 +3078,19 @@ void EditorWindow::startDebug()
     if (m_dbg->Active()) return;
     syncEditorsToDoc();
 
-    // 0) 工程 TYPE 数据类型声明
+    // 0) 工程 TYPE 数据类型声明（内置 AXIS_REF/AXIS_GROUP_REF 随之入表）
     ladderapp::StTypeTable types;
-    if (!m_doc.stTypes.empty()) {
+    {
         std::vector<ladderapp::StError> terrs;
         QString incErr;
-        const std::string typeSrc =
-            ExpandTypesSource(m_doc.stTypes, ProjDirOf(m_filePath), &incErr);
-        if (!incErr.isEmpty()) {
-            ShowCritical(tr("启动调试失败"),
-                         tr("TYPE 声明里的 {#include} 展开失败：\n%1").arg(incErr.trimmed()));
-            return;
-        }
-        if (!ladderapp::StEngine::ParseTypes(typeSrc, types, &terrs)) {
-            QString msg;
+        if (!LoadProjectTypeTable(m_doc, ProjDirOf(m_filePath), types, &incErr, &terrs)) {
+            QString msg = incErr;
             for (const auto& e : terrs)
                 msg += tr("类型(%1:%2): %3\n")
                            .arg(e.line)
                            .arg(e.col)
                            .arg(QString::fromStdString(e.message));
-            ShowCritical(tr("启动调试失败"),
-                                  tr("TYPE 声明解析失败：\n%1").arg(msg));
+            ShowCritical(tr("启动调试失败"), tr("TYPE 声明解析失败：\n%1").arg(msg));
             return;
         }
     }
@@ -2430,9 +3100,12 @@ void EditorWindow::startDebug()
     std::set<std::string> extSet;
     for (const auto& b : m_doc.ethercat.ioBits) extSet.insert(b.name);
     for (const auto& a : m_doc.ethercat.axes) {
+        extSet.insert(a.name);  // AXIS_REF 实例（成员访问只需基名）
         for (const auto& v : ladderapp::AxisStatusVars(a.name))
             extSet.insert(v);
     }
+    for (const auto& g : m_doc.ethercat.groups)
+        extSet.insert(g.name);  // AXIS_GROUP_REF 实例
     for (const auto& g : m_doc.globals) extSet.insert(g.name);
     for (const auto& p : m_doc.pous) {
         for (const auto& v : p.vars) extSet.insert(v.name);
@@ -2460,8 +3133,9 @@ void EditorWindow::startDebug()
     std::vector<std::pair<std::string, std::vector<ladderapp::IrOp>>> ldOps;
     for (const auto& p : m_doc.pous) {
         if (p.language != ladderapp::PouLanguage::Ld) continue;
+        const std::vector<std::string> taskNames = TaskNamesOf(m_doc);
         PouBuild b = BuildPou(p, {}, m_doc.ethercat.cycleUs, &types, nullptr,
-                              ProjDirOf(m_filePath));
+                              ProjDirOf(m_filePath), &taskNames);
         if (!b.ok) {
             QString msg;
             for (const auto& [line, m] : b.errors)
@@ -2540,8 +3214,9 @@ void EditorWindow::startDebug()
     for (const auto& name : m_doc.ProgramOrder()) {
         const ladderapp::PouDoc* pou = m_doc.FindPou(name);
         if (pou == nullptr || pou->kind != ladderapp::PouKind::Program) continue;
+        const std::vector<std::string> taskNames = TaskNamesOf(m_doc);
         PouBuild b = BuildPou(*pou, extDecls, m_doc.ethercat.cycleUs, &types,
-                              &catalog, ProjDirOf(m_filePath));
+                              &catalog, ProjDirOf(m_filePath), &taskNames);
         if (!b.ok) {
             QString msg;
             for (const auto& [line, m] : b.errors)

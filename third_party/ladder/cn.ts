@@ -1397,5 +1397,35 @@ Do you want to save the changes?</source>
         <source>本工程模型没有命名空间概念</source>
         <translation>本工程模型没有命名空间概念</translation>
     </message>
+    <message>
+        <location filename="insertassistant.cpp"/>
+        <source>OK</source>
+        <translation>确定</translation>
+    </message>
+    <message>
+        <location filename="insertassistant.cpp"/>
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <location filename="insertassistant.cpp"/>
+        <source>&amp;Filter</source>
+        <translation>过滤器(F)</translation>
+    </message>
+    <message>
+        <location filename="insertassistant.cpp"/>
+        <source>None</source>
+        <translation>无</translation>
+    </message>
+    <message>
+        <location filename="insertassistant.cpp"/>
+        <source>Found %1 item(s).</source>
+        <translation>发现 %1 个条目。</translation>
+    </message>
+    <message>
+        <location filename="insertassistant.cpp"/>
+        <source>Interface</source>
+        <translation>接口</translation>
+    </message>
 </context>
 </TS>

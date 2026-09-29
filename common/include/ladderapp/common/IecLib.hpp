@@ -24,10 +24,20 @@ namespace ladderapp {
 // language/text 都已填好，宿主直接当 POU 编译即可。
 const std::vector<PouDoc>& IecStandardLibrary();
 
+// MC_* 运动控制内置库（点对点 13 个 FB 的 ST 源码；FR-8/F6）。与 IecStandardLibrary
+// 同批在装载期编译，不进工程文件；探针/SDO/轴组/凸轮齿轮分册后续任务追加。
+const std::vector<PouDoc>& McMotionLibrary();
+
 // 按名字查库 POU（不存在返回 nullptr）。编辑器的语法检查与运行时装载共用。
 const PouDoc* FindLibraryPou(const std::string& name);
 
 // 该名字是否是库 POU（宿主据此把"用户定义了同名 POU"这件事报出来）
 bool IsLibraryPou(const std::string& name);
+
+// 内置运动控制数据类型源（TYPE...END_TYPE 文本）：AXIS_REF / AXIS_GROUP_REF。
+// runtime 与编辑器在解析工程自带 TYPE 之前先解析它，于是任何 ST POU 里都可以直接
+// 声明/形参使用这两个类型，用户无需在工程里手写 TYPE。用户重名定义会被
+// ParseTypes 按"重复类型"拒绝。
+const char* IecBuiltinTypeSource();
 
 } // namespace ladderapp

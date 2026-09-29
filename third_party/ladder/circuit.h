@@ -75,6 +75,11 @@ public:
     void AddCounter(int which);
     void AddServo(int which);
     void AddStCall(void);
+    // 跳转/标签/返回（信捷指令树同名指令）：JMP/RET 为线圈类（梯级末端插入），
+    // LBL 标签同样按末端插入（建议独占一个梯级）
+    void AddJmp(void);
+    void AddLbl(void);
+    void AddRet(void);
     // 输入助手选定后落地：直接生成一个配置好的 ST_CALL 指令盒（实例名自动
     // 取 <POU小写>_<n>，形参映射按目录一次建齐；FB 走 $wf_ 喂养约定）
     BOOL AddStCallFromInfo(const StCallPouInfo& info);
@@ -103,6 +108,9 @@ public:
     void MoveCursorMouseClick(int x, int y,int core);
     BOOL MoveCursorTopLeft(void);
     void EditElementMouseDoubleclick(int x, int y,Simulate* sim);
+    // 框外实参方块（PT/PV、输出值/变量方块）双击：方块画在显示矩阵登记格之外，
+    // 按格命不中；这里直接对给定叶元素定位锚格、选中并打开编辑对话框
+    void EditLeafElement(ElemLeaf *leaf);
     void EditSelectedElement(void);
     void MakeResetOnlySelected(void);
     void MakeSetOnlySelected(void);

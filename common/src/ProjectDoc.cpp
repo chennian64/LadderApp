@@ -1,5 +1,6 @@
 #include "ladderapp/common/ProjectDoc.hpp"
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -34,6 +35,16 @@ bool ReadInt64(const nlohmann::json& obj, const char* key, long long def, long l
     const nlohmann::json& v = obj.at(key);
     if (!v.is_number()) { err = path + "." + key + ": not a number"; return false; }
     out = v.get<long long>();
+    return true;
+}
+
+// LREAL 字段读取（凸轮点/MC 工程单位；缺省 0.0）
+bool ReadDouble(const nlohmann::json& obj, const char* key, double def, double& out,
+                const std::string& path, std::string& err) {
+    if (!obj.contains(key)) { out = def; return true; }
+    const nlohmann::json& v = obj.at(key);
+    if (!v.is_number()) { err = path + "." + key + ": not a number"; return false; }
+    out = v.get<double>();
     return true;
 }
 
@@ -191,9 +202,25 @@ nlohmann::json EtherCatToJson(const EtherCatConfig& ec) {
                 {"speedSwitch", a.home.speedSwitch},
                 {"speedZero", a.home.speedZero},
                 {"acc", a.home.acc}}},
+            {"countsPerUnitNum", a.countsPerUnitNum},
+            {"countsPerUnitDen", a.countsPerUnitDen},
+            {"unit", a.unit},
         });
     }
     j["axes"] = std::move(axes);
+    nlohmann::json groups = nlohmann::json::array();
+    for (const auto& g : ec.groups)
+        groups.push_back({{"name", g.name}, {"axes", g.axes}});
+    j["groups"] = std::move(groups);
+    nlohmann::json camTables = nlohmann::json::array();
+    for (const auto& t : ec.camTables) {
+        nlohmann::json pts = nlohmann::json::array();
+        for (const auto& p : t.points)
+            pts.push_back({{"master", p.master}, {"slave", p.slave}});
+        camTables.push_back(
+            {{"name", t.name}, {"periodic", t.periodic}, {"points", std::move(pts)}});
+    }
+    j["camTables"] = std::move(camTables);
     nlohmann::json bits = nlohmann::json::array();
     for (const auto& b : ec.ioBits) {
         bits.push_back({
@@ -241,7 +268,64 @@ bool LoadEtherCat(const nlohmann::json& ec, EtherCatConfig& out, std::string& er
                 if (!ReadUint(h, "speedZero", 100, axis.home.speedZero, p + ".home", err)) return false;
                 if (!ReadUint(h, "acc", 1000, axis.home.acc, p + ".home", err)) return false;
             }
+            if (!ReadInt64(a, "countsPerUnitNum", 1, axis.countsPerUnitNum, p, err)) return false;
+            if (!ReadInt64(a, "countsPerUnitDen", 1, axis.countsPerUnitDen, p, err)) return false;
+            if (!ReadString(a, "unit", "pulse", axis.unit, p, err)) return false;
             out.axes.push_back(std::move(axis));
+        }
+    }
+    // 轴组（MC_*；可选，缺省 = 无轴组）
+    if (ec.contains("groups")) {
+        const nlohmann::json& groups = ec.at("groups");
+        if (!groups.is_array()) { err = "ldproj.ethercat.groups: must be array"; return false; }
+        for (size_t i = 0; i < groups.size(); ++i) {
+            const nlohmann::json& g = groups[i];
+            const std::string p = "ldproj.ethercat.groups[" + std::to_string(i) + "]";
+            if (!g.is_object()) { err = p + ": must be object"; return false; }
+            AxisGroupConfig group;
+            if (!ReadString(g, "name", "", group.name, p, err)) return false;
+            if (g.contains("axes")) {
+                const nlohmann::json& ax = g.at("axes");
+                if (!ax.is_array()) { err = p + ".axes: must be array"; return false; }
+                for (const auto& id : ax) {
+                    if (!id.is_number()) { err = p + ".axes: must be numbers"; return false; }
+                    group.axes.push_back(id.get<int>());
+                }
+            }
+            out.groups.push_back(std::move(group));
+        }
+    }
+    // 凸轮表（MC_CamTableSelect；可选，缺省 = 无凸轮表）
+    if (ec.contains("camTables")) {
+        const nlohmann::json& tables = ec.at("camTables");
+        if (!tables.is_array()) { err = "ldproj.ethercat.camTables: must be array"; return false; }
+        for (size_t i = 0; i < tables.size(); ++i) {
+            const nlohmann::json& t = tables[i];
+            const std::string p = "ldproj.ethercat.camTables[" + std::to_string(i) + "]";
+            if (!t.is_object()) { err = p + ": must be object"; return false; }
+            CamTableConfig table;
+            if (!ReadString(t, "name", "", table.name, p, err)) return false;
+            if (t.contains("periodic")) {
+                if (!t.at("periodic").is_boolean()) {
+                    err = p + ".periodic: must be boolean";
+                    return false;
+                }
+                table.periodic = t.at("periodic").get<bool>();
+            }
+            if (t.contains("points")) {
+                const nlohmann::json& pts = t.at("points");
+                if (!pts.is_array()) { err = p + ".points: must be array"; return false; }
+                for (size_t k = 0; k < pts.size(); ++k) {
+                    const nlohmann::json& q = pts[k];
+                    const std::string pp = p + ".points[" + std::to_string(k) + "]";
+                    if (!q.is_object()) { err = pp + ": must be object"; return false; }
+                    CamPoint point;
+                    if (!ReadDouble(q, "master", 0.0, point.master, pp, err)) return false;
+                    if (!ReadDouble(q, "slave", 0.0, point.slave, pp, err)) return false;
+                    table.points.push_back(point);
+                }
+            }
+            out.camTables.push_back(std::move(table));
         }
     }
     if (ec.contains("ioBits")) {
@@ -578,6 +662,12 @@ bool LoadTasks(const nlohmann::json& arr, std::vector<TaskConfig>& out,
         if (!ReadString(e, "name", "MainTask", t.name, p, err)) return false;
         if (!ReadInt(e, "intervalUs", 0, t.intervalUs, p, err)) return false;
         if (!ReadInt(e, "priority", 0, t.priority, p, err)) return false;
+        if (!ReadInt(e, "watchdogUs", 0, t.watchdogUs, p, err)) return false;
+        // single 缺省 false（旧工程没有这项）；真值只能是 true
+        if (e.contains("single") && !e.at("single").is_boolean()) {
+            err = p + ".single: must be bool"; return false;
+        }
+        t.single = e.value("single", false);
         if (e.contains("pous")) {
             const nlohmann::json& ps = e.at("pous");
             if (!ps.is_array()) { err = p + ".pous: must be array"; return false; }
@@ -629,6 +719,68 @@ void MigrateLegacyLadder(ProjectDoc& out) {
 }
 
 } // namespace
+
+// ---- EtherCatConfig 装载期校验（轴缩放 / 轴组 / 凸轮表）----
+bool ValidateEtherCatConfig(const EtherCatConfig& ec, std::string& err) {
+    auto fail = [&](const std::string& m) { err = m; return false; };
+    // 轴名全局唯一（它们是 AXIS_REF 全局实例名），缩放必须为正
+    std::set<std::string> usedNames;
+    for (size_t i = 0; i < ec.axes.size(); ++i) {
+        const AxisConfig& a = ec.axes[i];
+        const std::string p = "ethercat.axes[" + std::to_string(i) + "]";
+        if (a.name.empty()) return fail(p + ": 轴名不能为空");
+        if (!usedNames.insert(a.name).second)
+            return fail(p + ": 轴名 '" + a.name + "' 重复（轴名必须全局唯一）");
+        if (a.countsPerUnitNum <= 0 || a.countsPerUnitDen <= 0)
+            return fail(p + ": 轴 '" + a.name +
+                        "' 的 countsPerUnitNum/countsPerUnitDen 必须都为正数（收到 " +
+                        std::to_string(a.countsPerUnitNum) + "/" +
+                        std::to_string(a.countsPerUnitDen) + "）");
+    }
+    // 轴组：名字与轴/其他组/凸轮表不重，成员 1..8、轴号在范围内且不重复
+    for (size_t i = 0; i < ec.groups.size(); ++i) {
+        const AxisGroupConfig& g = ec.groups[i];
+        const std::string p = "ethercat.groups[" + std::to_string(i) + "]";
+        if (g.name.empty()) return fail(p + ": 轴组名不能为空");
+        if (!usedNames.insert(g.name).second)
+            return fail(p + ": 名字 '" + g.name + "' 与轴/其他轴组/凸轮表重名");
+        if (g.axes.empty() || g.axes.size() > 8)
+            return fail(p + ": 轴组 '" + g.name + "' 成员数必须在 1..8 之间（收到 " +
+                        std::to_string(g.axes.size()) + "）");
+        std::set<int> seenAxes;
+        for (int id : g.axes) {
+            if (id < 0 || static_cast<size_t>(id) >= ec.axes.size())
+                return fail(p + ": 轴组成员轴号 " + std::to_string(id) +
+                            " 超出已配置轴范围 0.." +
+                            std::to_string(static_cast<int>(ec.axes.size()) - 1));
+            if (!seenAxes.insert(id).second)
+                return fail(p + ": 轴组 '" + g.name + "' 中轴号 " +
+                            std::to_string(id) + " 重复");
+        }
+    }
+    // 凸轮表：名字不重、>=2 点、有限值、主轴严格单调
+    for (size_t i = 0; i < ec.camTables.size(); ++i) {
+        const CamTableConfig& t = ec.camTables[i];
+        const std::string p = "ethercat.camTables[" + std::to_string(i) + "]";
+        if (t.name.empty()) return fail(p + ": 凸轮表名不能为空");
+        if (!usedNames.insert(t.name).second)
+            return fail(p + ": 名字 '" + t.name + "' 与轴/轴组/其他凸轮表重名");
+        if (t.points.size() < 2)
+            return fail(p + ": 凸轮表 '" + t.name + "' 至少需要 2 个点（收到 " +
+                        std::to_string(t.points.size()) + "）");
+        for (size_t k = 0; k < t.points.size(); ++k) {
+            const CamPoint& q = t.points[k];
+            if (!std::isfinite(q.master) || !std::isfinite(q.slave))
+                return fail(p + ".points[" + std::to_string(k) + "]: 主/从位置必须是有限数");
+            if (k > 0 && !(q.master > t.points[k - 1].master))
+                return fail(p + ": 主轴位置必须严格单调递增（点 " +
+                            std::to_string(k - 1) + "=" +
+                            std::to_string(t.points[k - 1].master) + "、点 " +
+                            std::to_string(k) + "=" + std::to_string(q.master) + "）");
+        }
+    }
+    return true;
+}
 
 // 映像字节 → 从站字节。空表按直线 1:1；写了表就以表为准，没覆盖到的字节是"未绑定"
 //（读作 0、写丢弃）—— 猜一个默认从站会把输出打到别的设备上，比不绑更糟。
@@ -692,7 +844,7 @@ bool PouLangFromName(const std::string& s, PouLanguage& out) {
 
 nlohmann::json ProjectDoc::ToJson() const {
     nlohmann::json j;
-    j["format"] = 3;
+    j["format"] = 4;  // v4：ethercat 增轴缩放/轴组/凸轮表（旧版缺字段按缺省读）
     // 顶层 ladder/ir = 首个 LD POU 的镜像（旧版运行时/工具兼容；新版按 POU 读取）
     const PouDoc* firstLd = nullptr;
     for (const auto& p : pous)
@@ -707,7 +859,8 @@ nlohmann::json ProjectDoc::ToJson() const {
     nlohmann::json tasksArr = nlohmann::json::array();
     for (const auto& t : tasks) {
         nlohmann::json tj = {{"name", t.name}, {"intervalUs", t.intervalUs},
-                             {"priority", t.priority}};
+                             {"priority", t.priority}, {"watchdogUs", t.watchdogUs}};
+        if (t.single) tj["single"] = true;   // 缺省 false 不落盘，旧读侧零改动
         tj["pous"] = t.pous;
         tasksArr.push_back(std::move(tj));
     }
@@ -725,6 +878,7 @@ nlohmann::json ProjectDoc::ToJson() const {
             if (!l.file.empty())     lj["file"] = l.file;
             if (!l.pous.empty())     lj["pous"] = l.pous;
             if (!l.types.empty())    lj["types"] = l.types;
+            if (!l.globals.empty())  lj["globals"] = l.globals;
             libArr.push_back(std::move(lj));
         }
         j["libraries"] = std::move(libArr);
@@ -755,8 +909,8 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
         return false;
     }
     out.format = j.at("format").get<int>();
-    if (out.format != 2 && out.format != 3) {
-        err = "ldproj.format: must be 2 or 3";
+    if (out.format != 2 && out.format != 3 && out.format != 4) {
+        err = "ldproj.format: must be 2, 3 or 4";
         return false;
     }
     if (j.contains("ladder")) {
@@ -822,6 +976,7 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                 };
                 if (!readStrArr("pous", l.pous)) return false;
                 if (!readStrArr("types", l.types)) return false;
+                if (!readStrArr("globals", l.globals)) return false;
                 out.libraries.push_back(std::move(l));
             }
         }
@@ -1054,10 +1209,13 @@ std::vector<std::pair<std::string, std::string>> VisibleVarDecls(const ProjectDo
     }
     for (const auto& b : doc.ethercat.ioBits) add(b.name, "BOOL");
     for (const auto& a : doc.ethercat.axes) {
+        add(a.name, "AXIS_REF");  // MC_* 轴引用实例（.Id/.bSim 成员由内置 TYPE 提供）
         const auto names = AxisStatusVars(a.name);
         for (size_t i = 0; i < names.size(); ++i)
             add(names[i], i < 2 ? "DINT" : "BOOL");   // 0/1=位置/速度，2..5=状态位
     }
+    for (const auto& g : doc.ethercat.groups)
+        add(g.name, "AXIS_GROUP_REF");  // MC_* 轴组引用实例
     return out;
 }
 

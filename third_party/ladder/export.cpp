@@ -35,7 +35,6 @@ static void AppendIrOp(QJsonArray& ops,QJsonObject& syms,const IntOp& o)
         case INT_CLEAR_BIT:
         case INT_IF_BIT_SET:
         case INT_IF_BIT_CLEAR:
-        case INT_EEPROM_BUSY_CHECK:
         case INT_JMP_IF_BIT_CLEAR:
         case INT_JMP_IF_BIT_SET:
             addSym(o.name1,"bool");
@@ -49,18 +48,12 @@ static void AppendIrOp(QJsonArray& ops,QJsonObject& syms,const IntOp& o)
             addSym(o.name2,"int");
             break;
         case INT_COPY_BIT_TO_VAR_BIT:
-        case INT_UART_SEND:
-        case INT_UART_RECV:
             addSym(o.name1,"int");
             addSym(o.name2,"bool");
             break;
         // 变量操作数
         case INT_SET_VARIABLE_TO_LITERAL:
         case INT_INCREMENT_VARIABLE:
-        case INT_READ_ADC:
-        case INT_SET_PWM:               // name2 是频率字面量文本，非符号
-        case INT_EEPROM_READ:
-        case INT_EEPROM_WRITE:
         case INT_SET_VARIABLE_BIT:
         case INT_CLEAR_VARIABLE_BIT:
         case INT_IF_VARIABLE_LES_LITERAL:

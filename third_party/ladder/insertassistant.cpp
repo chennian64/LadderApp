@@ -1,6 +1,12 @@
 //-----------------------------------------------------------------------------
-// 输入助手（对齐 CODESYS 的"调用助手"对话框）：从"库 → 分组 → 条目"的目录树
-// 里挑一个可插入对象，右侧实时给出文档与形参接口，确定后由调用方落地。
+// 输入助手（对齐 CODESYS 的"调用助手"对话框，图文化版）：
+//   * 左上两个页签：文本搜索 / 类别；
+//   * 类别页：左侧类别列表（全部 + 各库），右侧目录树（名称 / 类型 / 初始），
+//     库、分组、功能块、函数、梯形图元件各有图标，类型列按种类着色并倾斜；
+//   * 文本搜索页：搜索框 + "发现 N 个条目。" + 结果树，命中片段黄底高亮；
+//   * 底部：过滤器下拉、结构化显示/插入时格式化参数/插入时添加命名空间三个勾选、
+//     文档面板与形参接口表；按钮为"确定 / 取消"。
+// 图标全部用 QPainter 现场绘制：梯图库是独立 DLL，不能用编辑器的图标资源。
 //
 // 目录数据由编辑器注入（EditorServices::SetStCallCatalog）：内置标准库条目
 // 带 insertCmd（直接走 ProcessMenu 生成对应 ELEM_*），用户 POU 条目 insertCmd=0
@@ -9,25 +15,134 @@
 #include "ldmicro.h"
 #include "maincontrols.h"
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFont>
+#include <QFontMetrics>
+#include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPainter>
+#include <QPixmap>
 #include <QPlainTextEdit>
+#include <QPolygonF>
 #include <QPushButton>
-#include <QSplitter>
-#include <QTabWidget>
+#include <QStackedWidget>
+#include <QStyledItemDelegate>
+#include <QTabBar>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+
+#include <functional>
 
 namespace {
 
 // 目录条目 -> 树节点的用户数据（QVariant 里存下标，避免拷贝整个结构）
 const int kRoleIndex = Qt::UserRole + 1;
+
+// ---- 图标种类 ----
+enum GlyphKind {
+    gkLibrary,    // 库：光盘
+    gkGroup,      // 分组：包
+    gkBlock,      // FUNCTION_BLOCK：带引脚的方块
+    gkFunction,   // FUNCTION：菱形
+    gkElement,    // 梯形图元件：触点方块
+};
+
+// 16x16 逻辑尺寸、2x 贴图（高 DPI 下不糊）
+QIcon MakeGlyph(GlyphKind kind)
+{
+    const int kSize = 16;
+    QPixmap pm(kSize * 2, kSize * 2);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+
+    const QColor blue(0x3f, 0x8c, 0xf0);
+    const QColor teal(0x2a, 0x9d, 0x8f);
+    const QColor amber(0xcf, 0xa2, 0x2b);
+    const QColor violet(0x8a, 0x5c, 0xc0);
+
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const auto tint = [](const QColor& c, int a) {
+        return QColor(c.red(), c.green(), c.blue(), a);
+    };
+
+    switch(kind) {
+    case gkLibrary: {           // 光盘：外圈 + 内圈
+        p.setPen(QPen(teal, 1.4));
+        p.setBrush(tint(teal, 46));
+        p.drawEllipse(QPointF(8, 8), 6.0, 6.0);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(0xff, 0xff, 0xff, 210), 1.2));
+        p.drawEllipse(QPointF(8, 8), 2.4, 2.4);
+        break;
+    }
+    case gkGroup: {             // 包/分组：圆角矩形 + 顶部标签
+        p.setPen(QPen(amber, 1.3));
+        p.setBrush(tint(amber, 40));
+        p.drawRoundedRect(QRectF(2.0, 3.0, 12.0, 10.0), 1.6, 1.6);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(2.0, 6.2), QPointF(14.0, 6.2));
+        p.drawLine(QPointF(5.0, 3.0), QPointF(5.0, 6.2));
+        break;
+    }
+    case gkBlock: {             // 功能块：方块 + 左三右一引脚
+        p.setPen(QPen(blue, 1.3));
+        p.setBrush(tint(blue, 40));
+        p.drawRoundedRect(QRectF(4.6, 4.6, 6.8, 6.8), 1.2, 1.2);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(1.6, 6.6), QPointF(4.6, 6.6));
+        p.drawLine(QPointF(1.6, 8.0), QPointF(4.6, 8.0));
+        p.drawLine(QPointF(1.6, 9.4), QPointF(4.6, 9.4));
+        p.drawLine(QPointF(11.4, 8.0), QPointF(14.4, 8.0));
+        break;
+    }
+    case gkFunction: {          // 函数：菱形
+        QPolygonF d;
+        d << QPointF(8, 2.4) << QPointF(13.6, 8) << QPointF(8, 13.6) << QPointF(2.4, 8);
+        p.setPen(QPen(blue, 1.3));
+        p.setBrush(tint(blue, 40));
+        p.drawPolygon(d);
+        break;
+    }
+    case gkElement: {           // 梯形图元件：方块内一对触点竖线
+        p.setPen(QPen(violet, 1.3));
+        p.setBrush(tint(violet, 40));
+        p.drawRect(QRectF(3.4, 3.4, 9.2, 9.2));
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(5.6, 5.6), QPointF(5.6, 10.4));
+        p.drawLine(QPointF(10.4, 5.6), QPointF(10.4, 10.4));
+        break;
+    }
+    }
+    p.end();
+    return QIcon(pm);
+}
+
+const QIcon& Glyph(GlyphKind kind)
+{
+    static const QIcon lib = MakeGlyph(gkLibrary);
+    static const QIcon grp = MakeGlyph(gkGroup);
+    static const QIcon blk = MakeGlyph(gkBlock);
+    static const QIcon fun = MakeGlyph(gkFunction);
+    static const QIcon elm = MakeGlyph(gkElement);
+    switch(kind) {
+    case gkLibrary: return lib;
+    case gkGroup: return grp;
+    case gkBlock: return blk;
+    case gkFunction: return fun;
+    case gkElement: return elm;
+    }
+    return lib;
+}
 
 QString KindText(const StCallPouInfo& e)
 {
@@ -36,8 +151,104 @@ QString KindText(const StCallPouInfo& e)
                              : QStringLiteral("FUNCTION");
 }
 
-// 类别过滤项
+QColor KindColor(const StCallPouInfo& e)
+{
+    if(e.insertCmd != 0) return QColor(0x8a, 0x5c, 0xc0);   // 梯形图元件：紫
+    return e.isFunctionBlock ? QColor(0x2f, 0x6c, 0xc4)     // 功能块：蓝
+                             : QColor(0x1c, 0x86, 0x6a);    // 函数：绿
+}
+
+GlyphKind KindGlyph(const StCallPouInfo& e)
+{
+    if(e.insertCmd != 0) return gkElement;
+    return e.isFunctionBlock ? gkBlock : gkFunction;
+}
+
+// ---- 过滤器（组合框）选项，与 CODESYS 的"过滤器(F)"同一作用 ----
 enum KindFilter { kfAll = 0, kfBlock, kfFunction, kfElement };
+
+// 搜索结果里把命中片段画成黄底（CODESYS 的黄色高亮）
+class MatchDelegate : public QStyledItemDelegate
+{
+public:
+    explicit MatchDelegate(QObject* parent = nullptr) : QStyledItemDelegate(parent) {}
+
+    void setNeedle(const QString& n) { m_needle = n; }
+
+    void paint(QPainter* p, const QStyleOptionViewItem& opt,
+               const QModelIndex& idx) const override
+    {
+        QStyleOptionViewItem o(opt);
+        initStyleOption(&o, idx);
+        const QString text = o.text;
+        if(m_needle.isEmpty() || text.isEmpty()) {
+            QStyledItemDelegate::paint(p, opt, idx);
+            return;
+        }
+        QStyle* st = o.widget ? o.widget->style() : QApplication::style();
+        // 先按样式画底/选中态：把文字留空，文字自己画（命中片段要黄底）
+        QStyleOptionViewItem bg(o);
+        bg.text.clear();
+        st->drawControl(QStyle::CE_ItemViewItem, &bg, p, o.widget);
+
+        const QRect r = st->subElementRect(QStyle::SE_ItemViewItemText, &o, o.widget);
+        const QColor normal = o.palette.color(
+            (o.state & QStyle::State_Selected) ? QPalette::HighlightedText
+                                               : QPalette::Text);
+        const QFontMetrics fm(p->font());
+        const QString low = text.toLower();
+        const QString ndl = m_needle.toLower();
+
+        int x = r.left();
+        int pos = 0;
+        const auto drawRun = [&](const QString& s, bool hit) {
+            if(s.isEmpty()) return;
+            const int w = fm.horizontalAdvance(s);
+            if(hit) {
+                p->fillRect(QRect(x, r.top() + 1, w, r.height() - 2),
+                            QColor(0xff, 0xe6, 0x84));
+                p->setPen(QColor(0x1a, 0x1a, 0x1a));
+            } else {
+                p->setPen(normal);
+            }
+            p->drawText(QRect(x, r.top(), w + 2, r.height()),
+                        Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, s);
+            x += w;
+        };
+        for(;;) {
+            const int hit = low.indexOf(ndl, pos);
+            if(hit < 0) {
+                drawRun(text.mid(pos), false);
+                break;
+            }
+            drawRun(text.mid(pos, hit - pos), false);
+            drawRun(text.mid(hit, ndl.size()), true);
+            pos = hit + ndl.size();
+        }
+    }
+
+private:
+    QString m_needle;
+};
+
+// 叶子行：名称（带图标）/ 类型（按种类着色 + 倾斜）/ 初始
+QTreeWidgetItem* MakeLeaf(QTreeWidget* tree, QTreeWidgetItem* parent,
+                          const StCallPouInfo& e, int idx)
+{
+    auto* leaf = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(tree);
+    leaf->setText(0, e.name);
+    leaf->setIcon(0, Glyph(KindGlyph(e)));
+    leaf->setText(1, KindText(e));
+    QFont tf = leaf->font(1);
+    tf.setItalic(true);
+    leaf->setFont(1, tf);
+    leaf->setForeground(1, KindColor(e));
+    leaf->setText(2, e.version);
+    leaf->setForeground(2, QColor(0x80, 0x80, 0x80));
+    leaf->setData(0, kRoleIndex, idx);
+    leaf->setToolTip(0, QStringLiteral("%1\n%2").arg(e.name, KindText(e)));
+    return leaf;
+}
 
 } // namespace
 
@@ -52,57 +263,94 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
 
     QDialog dlg(parent);
     dlg.setWindowTitle(QObject::tr("Insert Assistant"));
-    dlg.resize(760, 620);
+    dlg.resize(840, 650);
 
-    auto* lay = new QVBoxLayout(&dlg);
-    lay->setContentsMargins(10, 10, 10, 10);
+    auto* root = new QVBoxLayout(&dlg);
+    root->setContentsMargins(10, 8, 10, 8);
+    root->setSpacing(6);
 
-    auto* top = new QHBoxLayout;
-    lay->addLayout(top, 3);
+    int filter = kfAll;
+    QString needle;
+    QString category;   // 空 = 全部库
 
-    // ---- 左：文本搜索 / 类别 两个 tab ----
-    auto* tabs = new QTabWidget(&dlg);
-    auto* searchPage = new QWidget(tabs);
-    auto* searchLay = new QVBoxLayout(searchPage);
-    searchLay->setContentsMargins(4, 4, 4, 4);
+    // ---- 左上页签：文本搜索 / 类别 ----
+    auto* tabBar = new QTabBar(&dlg);
+    tabBar->addTab(QObject::tr("Text Search"));
+    tabBar->addTab(QObject::tr("Category"));
+    tabBar->setDrawBase(false);
+    tabBar->setExpanding(false);
+    root->addWidget(tabBar);
+
+    auto* pages = new QStackedWidget(&dlg);
+    root->addWidget(pages, 3);
+
+    // 页 0：文本搜索（搜索框 + 命中计数 + 结果树）
+    auto* searchPage = new QWidget(pages);
+    auto* searchCol = new QVBoxLayout(searchPage);
+    searchCol->setContentsMargins(0, 0, 0, 0);
+    searchCol->setSpacing(4);
+    pages->addWidget(searchPage);
+
+    // 页 1：类别（左类别列表 + 右目录树）
+    auto* catPage = new QWidget(pages);
+    auto* catLay = new QHBoxLayout(catPage);
+    catLay->setContentsMargins(0, 0, 0, 0);
+    catLay->setSpacing(6);
+    pages->addWidget(catPage);
+
+    auto* cats = new QListWidget(catPage);
+    cats->setFixedWidth(190);
+    cats->setFrameShape(QFrame::StyledPanel);
+    catLay->addWidget(cats);
+
+    // 两页各一棵目录树（都是 名称 / 类型 / 初始 三列）
+    const auto makeTree = [&](QWidget* parent) {
+        auto* t = new QTreeWidget(parent);
+        t->setColumnCount(3);
+        t->setHeaderLabels({QObject::tr("Name"), QObject::tr("Type"),
+                            QObject::tr("Origin")});
+        t->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+        t->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        t->header()->setSectionResizeMode(2, QHeaderView::Interactive);
+        t->setColumnWidth(2, 240);
+        t->setRootIsDecorated(true);
+        t->setIconSize(QSize(16, 16));
+        t->setUniformRowHeights(true);
+        return t;
+    };
+    auto* tree = makeTree(catPage);
+    catLay->addWidget(tree, 1);
+    auto* searchTree = makeTree(searchPage);
+    auto* searchDelegate = new MatchDelegate(searchTree);
+    searchTree->setItemDelegate(searchDelegate);
+
     auto* find = new QLineEdit(searchPage);
     find->setPlaceholderText(QObject::tr("Search"));
-    auto* hits = new QListWidget(searchPage);
-    searchLay->addWidget(find);
-    searchLay->addWidget(hits, 1);
+    find->setClearButtonEnabled(true);
+    auto* foundLabel = new QLabel(searchPage);
+    searchCol->addWidget(find);
+    searchCol->addWidget(foundLabel);
+    searchCol->addWidget(searchTree, 1);
 
-    auto* catPage = new QWidget(tabs);
-    auto* catLay = new QVBoxLayout(catPage);
-    catLay->setContentsMargins(4, 4, 4, 4);
-    auto* kinds = new QListWidget(catPage);
-    kinds->addItem(QObject::tr("All"));
-    kinds->addItem(QObject::tr("Function Blocks"));
-    kinds->addItem(QObject::tr("Functions"));
-    kinds->addItem(QObject::tr("Ladder Elements"));
-    kinds->setCurrentRow(0);
-    catLay->addWidget(kinds, 1);
-
-    tabs->addTab(searchPage, QObject::tr("Text Search"));
-    tabs->addTab(catPage, QObject::tr("Category"));
-    top->addWidget(tabs, 1);
-
-    // ---- 右：目录树 ----
-    auto* tree = new QTreeWidget(&dlg);
-    tree->setColumnCount(3);
-    tree->setHeaderLabels({QObject::tr("Name"), QObject::tr("Type"),
-                           QObject::tr("Origin")});
-    tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    tree->header()->setSectionResizeMode(2, QHeaderView::Interactive);
-    tree->setColumnWidth(2, 260);
-    tree->setRootIsDecorated(true);
-    top->addWidget(tree, 3);
-
-    // ---- 三个勾选 ----
-    auto* optRow = new QHBoxLayout;
-    lay->addLayout(optRow);
+    // ---- 过滤器 + 结构化显示 ----
+    auto* filterRow = new QHBoxLayout;
+    root->addLayout(filterRow);
     auto* cbStructured = new QCheckBox(QObject::tr("&Structured display"), &dlg);
     cbStructured->setChecked(true);
+    filterRow->addWidget(cbStructured);
+    filterRow->addStretch(1);
+    filterRow->addWidget(new QLabel(QObject::tr("&Filter"), &dlg));
+    auto* filterBox = new QComboBox(&dlg);
+    filterBox->addItem(QObject::tr("None"), int(kfAll));
+    filterBox->addItem(QObject::tr("Function Blocks"), int(kfBlock));
+    filterBox->addItem(QObject::tr("Functions"), int(kfFunction));
+    filterBox->addItem(QObject::tr("Ladder Elements"), int(kfElement));
+    filterRow->addWidget(filterBox);
+
+    // ---- 插入选项 ----
+    auto* optRow = new QHBoxLayout;
+    root->addLayout(optRow);
+    optRow->addStretch(1);
     auto* cbFormat = new QCheckBox(QObject::tr("Format &parameters on insert"), &dlg);
     cbFormat->setChecked(true);
     cbFormat->setEnabled(false);
@@ -111,26 +359,22 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
     auto* cbNs = new QCheckBox(QObject::tr("Add &namespace on insert"), &dlg);
     cbNs->setEnabled(false);
     cbNs->setToolTip(QObject::tr("本工程模型没有命名空间概念"));
-    optRow->addWidget(cbStructured);
-    optRow->addStretch(2);
     optRow->addWidget(cbFormat);
-    optRow->addStretch(1);
+    optRow->addSpacing(16);
     optRow->addWidget(cbNs);
-    optRow->addStretch(2);
 
-    // ---- 文档 + 接口 ----
-    auto* lower = new QVBoxLayout;
-    lay->addLayout(lower, 2);
+    // ---- 文档 ----
     auto* docBox = new QGroupBox(QObject::tr("&Documentation"), &dlg);
     auto* docLay = new QVBoxLayout(docBox);
     docLay->setContentsMargins(6, 4, 6, 6);
     auto* doc = new QPlainTextEdit(docBox);
     doc->setReadOnly(true);
-    doc->setMaximumHeight(96);
+    doc->setMinimumHeight(72);
     docLay->addWidget(doc);
-    lower->addWidget(docBox);
+    root->addWidget(docBox, 1);
 
-    auto* ifBox = new QGroupBox(&dlg);
+    // ---- 形参接口 ----
+    auto* ifBox = new QGroupBox(QObject::tr("Interface"), &dlg);
     auto* ifLay = new QVBoxLayout(ifBox);
     ifLay->setContentsMargins(6, 4, 6, 6);
     auto* iface = new QTreeWidget(ifBox);
@@ -138,26 +382,28 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
     iface->setHeaderLabels({QString(), QObject::tr("Type"),
                             QObject::tr("Section"), QObject::tr("Comment")});
     iface->setRootIsDecorated(false);
+    iface->setUniformRowHeights(true);
     iface->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    iface->setMaximumHeight(120);
+    iface->header()->setStretchLastSection(true);
+    iface->setMaximumHeight(118);
     ifLay->addWidget(iface);
-    lower->addWidget(ifBox);
+    root->addWidget(ifBox);
 
     auto* buttons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     buttons->button(QDialogButtonBox::Ok)->setText(QObject::tr("OK"));
     buttons->button(QDialogButtonBox::Cancel)->setText(QObject::tr("Cancel"));
-    lay->addWidget(buttons);
+    buttons->button(QDialogButtonBox::Ok)->setDefault(true);
+    root->addWidget(buttons);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
 
-    int filter = kfAll;
-    QString needle;
-
+    // ---- 过滤 ----
     const auto passFilter = [&](const StCallPouInfo& e) {
         if(filter == kfBlock && !(e.insertCmd == 0 && e.isFunctionBlock)) return false;
         if(filter == kfFunction && !(e.insertCmd == 0 && !e.isFunctionBlock)) return false;
         if(filter == kfElement && e.insertCmd == 0) return false;
+        if(!category.isEmpty() && e.library != category) return false;
         if(!needle.isEmpty() &&
            !e.name.contains(needle, Qt::CaseInsensitive) &&
            !e.group.contains(needle, Qt::CaseInsensitive) &&
@@ -165,6 +411,7 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
         return true;
     };
 
+    // ---- 右下角文档 + 形参 ----
     const auto showDetail = [&](int idx) {
         if(idx < 0 || idx >= cat.count()) return;
         const StCallPouInfo& e = cat[idx];
@@ -194,86 +441,163 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
         }
     };
 
+    // ---- 树构建辅助 ----
+    const auto topByText = [&](const QString& text) -> QTreeWidgetItem* {
+        for(int k = 0; k < tree->topLevelItemCount(); k++)
+            if(tree->topLevelItem(k)->text(0) == text) return tree->topLevelItem(k);
+        return nullptr;
+    };
+    const auto childByText = [](QTreeWidgetItem* parent,
+                               const QString& text) -> QTreeWidgetItem* {
+        for(int k = 0; k < parent->childCount(); k++)
+            if(parent->child(k)->text(0) == text) return parent->child(k);
+        return nullptr;
+    };
+    const auto makeNode = [&](QTreeWidgetItem* parent, const QString& text,
+                              bool isLib, const QString& version) {
+        auto* it = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(tree);
+        it->setText(0, text);
+        it->setIcon(0, Glyph(isLib ? gkLibrary : gkGroup));
+        it->setText(1, QObject::tr(isLib ? "Library" : "Group"));
+        QFont f = it->font(1);
+        f.setItalic(true);
+        it->setFont(1, f);
+        it->setForeground(1, QColor(0x60, 0x60, 0x60));
+        it->setText(2, version);
+        it->setForeground(2, QColor(0x80, 0x80, 0x80));
+        return it;
+    };
+
+    // ---- 重建两棵树 ----
     const auto rebuild = [&]() {
         tree->clear();
-        hits->clear();
+        searchTree->clear();
         const bool structured = cbStructured->isChecked();
-        QHash<QString, QTreeWidgetItem*> libs, groups;
+        const bool searching = tabBar->currentIndex() == 0;
+
+        int shown = 0;
         for(int i = 0; i < cat.count(); i++) {
             const StCallPouInfo& e = cat[i];
             if(!passFilter(e)) continue;
-            QTreeWidgetItem* leaf = nullptr;
-            if(structured) {
-                QTreeWidgetItem* lib = libs.value(e.library, nullptr);
-                if(!lib) {
-                    lib = new QTreeWidgetItem(tree);
-                    lib->setText(0, e.library);
-                    lib->setText(1, QObject::tr("Library"));
-                    lib->setText(2, e.version);
-                    libs.insert(e.library, lib);
-                }
-                const QString gk = e.library + QLatin1Char('/') + e.group;
-                QTreeWidgetItem* grp = groups.value(gk, nullptr);
-                if(!grp) {
-                    grp = e.group.isEmpty() ? lib : new QTreeWidgetItem(lib);
-                    if(!e.group.isEmpty()) {
-                        grp->setText(0, e.group);
-                        grp->setText(1, QObject::tr("Group"));
-                        groups.insert(gk, grp);
-                    }
-                }
-                leaf = new QTreeWidgetItem(grp);
-            } else {
-                leaf = new QTreeWidgetItem(tree);
+            ++shown;
+            if(searching) {
+                MakeLeaf(searchTree, nullptr, e, i);
+                continue;
             }
-            leaf->setText(0, e.name);
-            leaf->setText(1, KindText(e));
-            leaf->setText(2, e.version);
-            leaf->setData(0, kRoleIndex, i);
-            hits->addItem(QStringLiteral("%1  (%2)").arg(e.name, KindText(e)));
-            hits->item(hits->count() - 1)->setData(kRoleIndex, i);
+            if(!structured) {
+                MakeLeaf(tree, nullptr, e, i);
+                continue;
+            }
+            // 结构化：全部库 → 库/分组/条目；选定某个库 → 分组/条目
+            QTreeWidgetItem* host = nullptr;
+            if(category.isEmpty()) {
+                host = topByText(e.library);
+                if(host == nullptr) host = makeNode(nullptr, e.library, true, e.version);
+            }
+            if(!e.group.isEmpty()) {
+                QTreeWidgetItem* grp = host ? childByText(host, e.group)
+                                            : topByText(e.group);
+                if(grp == nullptr) grp = makeNode(host, e.group, false, QString());
+                host = grp;
+            }
+            MakeLeaf(tree, host, e, i);
         }
         tree->expandAll();
+        searchTree->expandAll();
+        searchDelegate->setNeedle(searching ? needle : QString());
+        foundLabel->setText(QObject::tr("Found %1 item(s).").arg(shown));
+    };
+
+    // ---- 类别列表：全部 + 各库（保序）----
+    const auto rebuildCats = [&]() {
+        cats->clear();
+        cats->addItem(QObject::tr("All"));
+        QStringList libs;
+        for(const StCallPouInfo& e : cat)
+            if(!libs.contains(e.library)) libs << e.library;
+        for(const QString& l : libs) cats->addItem(l);
+        int row = 0;
+        if(!category.isEmpty())
+            for(int i = 1; i < cats->count(); i++)
+                if(cats->item(i)->text() == category) row = i;
+        cats->setCurrentRow(row);
     };
 
     const auto selectedIdx = [&]() {
-        for(const QTreeWidgetItem* it : tree->selectedItems())
+        QTreeWidget* t = (tabBar->currentIndex() == 0) ? searchTree : tree;
+        for(const QTreeWidgetItem* it : t->selectedItems())
             if(it->data(0, kRoleIndex).isValid())
                 return it->data(0, kRoleIndex).toInt();
         return -1;
     };
+    const auto syncOk = [&]() {
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(selectedIdx() >= 0);
+    };
 
-    QObject::connect(tree, &QTreeWidget::currentItemChanged, &dlg,
-                     [&](QTreeWidgetItem* cur, QTreeWidgetItem*) {
+    const auto onCurrentChanged = [&](QTreeWidgetItem* cur, QTreeWidgetItem*) {
         if(cur && cur->data(0, kRoleIndex).isValid())
             showDetail(cur->data(0, kRoleIndex).toInt());
-    });
-    QObject::connect(hits, &QListWidget::currentRowChanged, &dlg, [&](int row) {
-        if(row < 0 || row >= hits->count()) return;
-        showDetail(hits->item(row)->data(kRoleIndex).toInt());
+        syncOk();
+    };
+    QObject::connect(tree, &QTreeWidget::currentItemChanged, &dlg, onCurrentChanged);
+    QObject::connect(searchTree, &QTreeWidget::currentItemChanged, &dlg,
+                     onCurrentChanged);
+    const auto onActivated = [&](QTreeWidgetItem* it, int) {
+        if(it && it->data(0, kRoleIndex).isValid()) dlg.accept();   // 双击直接插入
+    };
+    QObject::connect(tree, &QTreeWidget::itemDoubleClicked, &dlg, onActivated);
+    QObject::connect(searchTree, &QTreeWidget::itemDoubleClicked, &dlg, onActivated);
+
+    QObject::connect(tabBar, &QTabBar::currentChanged, &dlg, [&](int i) {
+        pages->setCurrentIndex(i);
+        rebuild();
+        syncOk();
     });
     QObject::connect(find, &QLineEdit::textChanged, &dlg, [&](const QString& t) {
         needle = t.trimmed();
-        if(!needle.isEmpty()) tabs->setCurrentWidget(searchPage);
+        if(!needle.isEmpty() && tabBar->currentIndex() != 0)
+            tabBar->setCurrentIndex(0);     // 一输入就切到文本搜索页
         rebuild();
     });
-    QObject::connect(kinds, &QListWidget::currentRowChanged, &dlg, [&](int row) {
-        filter = row < 0 ? kfAll : row;
+    QObject::connect(cats, &QListWidget::currentRowChanged, &dlg, [&](int row) {
+        category = (row <= 0) ? QString() : cats->item(row)->text();
         rebuild();
+        syncOk();
     });
-    QObject::connect(cbStructured, &QCheckBox::toggled, &dlg,
-                     [&]() { rebuild(); });
+    QObject::connect(filterBox, &QComboBox::currentIndexChanged, &dlg, [&](int) {
+        filter = filterBox->currentData().toInt();
+        rebuild();
+        syncOk();
+    });
+    QObject::connect(cbStructured, &QCheckBox::toggled, &dlg, [&]() {
+        rebuild();
+        syncOk();
+    });
 
+    rebuildCats();
     rebuild();
-    // 打开时先选中第一个条目，文档/接口面板不至于一片空白
-    for(int i = 0; i < cat.count(); i++) {
-        const auto items = tree->findItems(cat[i].name, Qt::MatchExactly, 0);
-        if(items.isEmpty() || !items.first()->data(0, kRoleIndex).isValid())
-            continue;
-        tree->setCurrentItem(items.first());
-        showDetail(i);
-        break;
+    // 打开时停在"类别"页，并选中第一条，文档/接口面板不至于一片空白
+    tabBar->setCurrentIndex(1);
+    pages->setCurrentIndex(1);
+    {
+        QTreeWidgetItem* first = nullptr;
+        const std::function<void(QTreeWidgetItem*)> walk =
+            [&](QTreeWidgetItem* it) {
+                if(first != nullptr) return;
+                if(it->data(0, kRoleIndex).isValid()) {
+                    first = it;
+                    return;
+                }
+                for(int k = 0; k < it->childCount(); k++) walk(it->child(k));
+            };
+        for(int k = 0; k < tree->topLevelItemCount() && first == nullptr; k++)
+            walk(tree->topLevelItem(k));
+        if(first != nullptr) {
+            tree->setCurrentItem(first);
+            tree->scrollToItem(first);
+        }
     }
+    syncOk();
 
     if(Dialogs::Exec(&dlg) != QDialog::Accepted) return FALSEQ;
     const int idx = selectedIdx();

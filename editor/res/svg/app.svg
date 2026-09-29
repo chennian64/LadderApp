@@ -1,5 +1,6 @@
 <svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-  <g fill="none" stroke="#ECECEC" stroke-width="1.6" stroke-linecap="round">
+  <!-- 应用 logo：梯形图母线与梯级。用品牌蓝描边：浅色/深色标题栏上都看得清 -->
+  <g fill="none" stroke="#4F8CFF" stroke-width="1.8" stroke-linecap="round">
     <path d="M6 3 V21"/>
     <path d="M18 3 V21"/>
     <path d="M6 8 H18"/>

@@ -15,6 +15,7 @@
 
 class PouDeclPane;
 class StEditor;
+class StHighlighter;
 
 class StPouEditor : public QWidget
 {
@@ -28,6 +29,9 @@ public:
 
     StEditor* Body() const { return m_body; }
     PouDeclPane* Decl() const { return m_decl; }
+    // 实现区 / 定义区各自的 ST 高亮器（主窗口灌"未声明变量"名单用，画红色波浪线）
+    StHighlighter* BodyHighlighter() const { return m_bodyHl; }
+    StHighlighter* DeclHighlighter() const;   // 定义区在 PouDeclPane 里，转发过去
 
     void SetCompletionWords(const QStringList& words);
     void SetInstanceMembers(const QMap<QString, QStringList>& members);
@@ -57,6 +61,7 @@ private:
 
     PouDeclPane* m_decl{nullptr};
     StEditor* m_body{nullptr};
+    StHighlighter* m_bodyHl{nullptr};
     ladderapp::PouKind m_kind{ladderapp::PouKind::Program};
     QString m_pouName;
     QString m_endPart;

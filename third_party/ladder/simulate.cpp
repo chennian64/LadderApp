@@ -206,34 +206,6 @@ SWORD Simulate::GetSimulationVariable(char *name)
 }
 
 //-----------------------------------------------------------------------------
-// Set the shadow copy of a variable associated with a READ ADC operation. This
-// will get committed to the real copy when the rung-in condition to the
-// READ ADC is true.
-//-----------------------------------------------------------------------------
-void Simulate::SetAdcShadow(char *name, SWORD val)
-{
-    auto f=_adcShadows.find(name);
-    if(f!=_adcShadows.end()){
-        f->second.val=val;
-    }
-    AdcShadow item{val};
-    _adcShadows.insert(std::make_pair(std::string(name),item));
-}
-
-//-----------------------------------------------------------------------------
-// Return the shadow value of a variable associated with a READ ADC. This is
-// what gets copied into the real variable when an ADC read is simulated.
-//-----------------------------------------------------------------------------
-SWORD Simulate::GetAdcShadow(char *name)
-{
-    auto f=_adcShadows.find(name);
-    if(f!=_adcShadows.end()){
-        return f->second.val;
-    }
-    return 0;
-}
-
-//-----------------------------------------------------------------------------
 // Mark how a variable is used; a series of flags that we can OR together,
 // then we can check to make sure that only valid combinations have been used
 // (e.g. just a TON, an RTO with its reset, etc.). Returns nullptr for success,
@@ -417,14 +389,6 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
             MarkWithCheck(l->d.lookUpTable.dest, VAR_FLAG_ANY);
             break;
 
-        case ELEM_PIECEWISE_LINEAR:
-            MarkWithCheck(l->d.piecewiseLinear.dest, VAR_FLAG_ANY);
-            break;
-
-        case ELEM_READ_ADC:
-            MarkWithCheck(l->d.readAdc.name, VAR_FLAG_ANY);
-            break;
-
         case ELEM_ADD:
         case ELEM_SUB:
         case ELEM_MUL:
@@ -442,10 +406,6 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
             MarkWithCheck(l->d.math.dest, VAR_FLAG_ANY);
             break;
 
-        case ELEM_UART_RECV:
-            MarkWithCheck(l->d.uart.name, VAR_FLAG_ANY);
-            break;
-
         case ELEM_SHIFT_REGISTER: {
             int i;
             for(int i = 1; i < l->d.shiftRegister.stages; i++) {
@@ -456,11 +416,6 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
             break;
         }
 
-        case ELEM_PERSIST:
-        case ELEM_FORMATTED_STRING:
-        case ELEM_SET_PWM:
-        case ELEM_MASTER_RELAY:
-        case ELEM_UART_SEND:
         case ELEM_PLACEHOLDER:
         case ELEM_COMMENT:
         case ELEM_OPEN:
@@ -469,6 +424,9 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
         case ELEM_CONTACTS:
         case ELEM_ONE_SHOT_RISING:
         case ELEM_ONE_SHOT_FALLING:
+        case ELEM_JMP:
+        case ELEM_LBL:
+        case ELEM_RET:
         case ELEM_EQU:
         case ELEM_NEQ:
         case ELEM_GRT:
@@ -821,24 +779,6 @@ math:
                     IF_BODY
                 break;
 
-            case INT_SET_PWM:
-                // Dummy call will cause a warning if no one ever assigned
-                // to that variable.
-                (void)GetSimulationVariable(a->name1);
-                break;
-
-            // READ_ADC / UART：工具箱已不再提供，仅为旧工程载入后保留可执行
-            // 语义（原版走 default -> oops() = exit(1)）。ADC 用影子值，
-            // UART 不仿真串口，按 no-op 处理而不是中断本段。
-            case INT_READ_ADC:
-                SetSimulationVariable(a->name1, GetAdcShadow(a->name1));
-                break;
-
-            case INT_UART_SEND:
-            case INT_UART_RECV:
-                (void)GetSimulationVariable(a->name1);
-                break;
-
             // Servo (motion) instructions: no actual motion in the editor
             // simulator; just don't crash. The parameter staging op is a
             // no-op too (the runtime reads the slots from the variable
@@ -867,20 +807,6 @@ math:
             case INT_JMP_IF_BIT_SET:
                 if(SingleBitOn(a->name1))
                     _intPc = static_cast<int>(a->literal) - 1;
-                break;
-
-            case INT_EEPROM_BUSY_CHECK:
-                SetSingleBit(a->name1, TRUEQ);
-                break;
-
-            // Don't try to simulate the EEPROM stuff: just hold the EEPROM
-            // busy all the time, so that the program never does anything
-            // with it. INT_EEPROM_READ/WRITE 只会在 busy 检查为假时才执行，
-            // 仿真里恒忙 -> 到不了；仍保留分支以免旧工程载入即 exit(1)。
-            case INT_EEPROM_READ:
-            case INT_EEPROM_WRITE:
-                LdUtil::Error(Lang::Tr("EEPROM access is not simulated; "
-                    "instruction skipped."));
                 break;
 
             case INT_END_IF:
@@ -991,7 +917,6 @@ bool Simulate::ClearSimulationData(void)
 {
     _variables.clear();
     _singleBitItems.clear();
-    _adcShadows.clear();
     _queuedUartCharacter = -1;
     _simulateUartTxCountdown = 0;
 

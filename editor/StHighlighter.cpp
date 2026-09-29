@@ -20,10 +20,14 @@ struct ThemeColors {
 
 // 窗口背景亮度 < 128 视为暗色主题（ApplyDarkTheme 在窗口创建前设置调色板，
 // 因此构造时判定即可）
+bool IsDarkTheme()
+{
+    return QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
+}
+
 ThemeColors ColorsForCurrentTheme()
 {
-    const QColor win = QGuiApplication::palette().color(QPalette::Window);
-    if (win.lightness() < 128)
+    if (IsDarkTheme())
         return {QColor(0x56, 0x9c, 0xd6), QColor(0x4e, 0xc9, 0xb0),
                 QColor(0xb5, 0xce, 0xa8), QColor(0x6a, 0x99, 0x55),
                 QColor(0xce, 0x91, 0x78)};
@@ -60,6 +64,13 @@ void StHighlighter::RetuneAll()
         h->BuildRules();
         h->rehighlight();
     }
+}
+
+void StHighlighter::SetUndeclared(const QSet<QString>& lowerNames)
+{
+    if (m_undeclared == lowerNames) return;   // 词表没变就别整篇重画
+    m_undeclared = lowerNames;
+    rehighlight();
 }
 
 void StHighlighter::BuildRules()
@@ -128,6 +139,14 @@ void StHighlighter::BuildRules()
     m_blockCommentFormat.setForeground(c.comment);
     m_commentStart = QRegularExpression(R"(\(\*)");
     m_commentEnd = QRegularExpression(R"(\*\))");
+
+    // 未声明变量：红色波浪下划线 + 红字（红字是必要的——暗色主题下纯波浪线
+    // 在深底上几乎看不见，亮色主题下则靠红字与普通变量名区分）
+    const QColor err = IsDarkTheme() ? QColor(0xff, 0x6b, 0x6b)
+                                     : QColor(0xc0, 0x20, 0x20);
+    m_undeclaredFormat.setForeground(err);
+    m_undeclaredFormat.setFontUnderline(true);
+    m_undeclaredFormat.setUnderlineStyle(QTextCharFormat::WaveUnderline);
 }
 
 void StHighlighter::highlightBlock(const QString& text)
@@ -141,7 +160,7 @@ void StHighlighter::highlightBlock(const QString& text)
         if (!end.hasMatch()) {
             setFormat(0, text.length(), m_blockCommentFormat);
             setCurrentBlockState(1);
-            return;
+            return;   // 整行都在注释里，没有可标注的标识符
         }
         const int len = end.capturedEnd();
         setFormat(0, len, m_blockCommentFormat);
@@ -186,4 +205,60 @@ void StHighlighter::highlightBlock(const QString& text)
         pos = ce.capturedEnd();
     }
     Q_UNUSED(state);
+
+    // 3) 语义标注放最后：setFormat 是"后写覆盖先写"，放在规则之后才能保证
+    //    波浪线不会被前面的规则刷掉
+    ApplyUndeclared(text);
+}
+
+// 未声明变量的红色波浪线。独立于上面的规则循环再扫一遍，是为了让扫描逻辑
+// 自成一体（自己判注释/字符串），不与规则循环的区间切分纠缠。
+void StHighlighter::ApplyUndeclared(const QString& text)
+{
+    if (m_undeclared.isEmpty()) return;
+    const int n = text.length();
+    int i = 0;
+    // 本行开头是否还困在上一行延续下来的块注释里
+    if (previousBlockState() == 1) {
+        const int e = text.indexOf(QLatin1String("*)"));
+        if (e < 0) return;   // 整行都是注释
+        i = e + 2;
+    }
+    while (i < n) {
+        const QChar c = text[i];
+        // 行注释：整行余下都是注释
+        if (c == QChar('/') && i + 1 < n && text[i + 1] == QChar('/')) return;
+        // 块注释
+        if (c == QChar('(') && i + 1 < n && text[i + 1] == QChar('*')) {
+            const int e = text.indexOf(QLatin1String("*)"), i + 2);
+            if (e < 0) return;
+            i = e + 2;
+            continue;
+        }
+        // 字符串字面量：'...' 与 "..."（注释里提到变量名不算未声明引用）
+        if (c == QChar('\'') || c == QChar('"')) {
+            const QChar q = c;
+            ++i;
+            while (i < n) {
+                if (text[i] == QChar('$') && i + 1 < n) { i += 2; continue; }
+                if (text[i] == q) {
+                    if (i + 1 < n && text[i + 1] == q) { i += 2; continue; }
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            continue;
+        }
+        // 标识符
+        if (c.isLetter() || c == QChar('_')) {
+            const int start = i;
+            while (i < n && (text[i].isLetterOrNumber() || text[i] == QChar('_')))
+                ++i;
+            if (m_undeclared.contains(text.mid(start, i - start).toLower()))
+                setFormat(start, i - start, m_undeclaredFormat);
+            continue;
+        }
+        ++i;
+    }
 }

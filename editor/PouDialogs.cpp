@@ -1,5 +1,7 @@
 #include "PouDialogs.h"
 
+#include "PouDeclPane.h"
+
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -10,6 +12,8 @@
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QVBoxLayout>
+
+#include "ladderapp/common/StDecl.hpp"
 
 namespace {
 // IEC 标识符
@@ -111,28 +115,33 @@ GlobalsDialog::GlobalsDialog(const std::vector<ladderapp::VarDecl>& initial,
         setModal(true);
     }
     auto* lay = new QVBoxLayout(this);
-    m_table = new VarTableWidget(true, this);
-    m_table->SetVars(initial);
-    lay->addWidget(m_table);
+    // 与 POU 声明区同一个控件：表格 ⇄ 代码 两种形态都能编辑、都能查看，
+    // 类别列在全局模式下恒为 GLOBAL（表格里隐藏该列）
+    m_decl = new PouDeclPane(this, /*global=*/true);
+    m_decl->SetTitle(tr("全局变量（VAR_GLOBAL）"));
+    m_decl->LoadDecl(QString::fromStdString(ladderapp::GenerateStDeclText(initial)));
+    m_decl->SetDeclView(0);   // 默认表格形态（与既有全局变量页签观感一致）
+    lay->addWidget(m_decl);
     if (embedded) {
         // 页签模式：编辑即时生效，无按钮框
-        connect(m_table, &VarTableWidget::changed, this, &GlobalsDialog::changed);
+        connect(m_decl, &PouDeclPane::contentsChanged, this,
+                &GlobalsDialog::changed);
     } else {
         auto* buttons = new QDialogButtonBox(
             QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
         connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         lay->addWidget(buttons);
-        resize(520, 420);
+        resize(720, 420);
     }
 }
 
 std::vector<ladderapp::VarDecl> GlobalsDialog::Result() const
 {
-    return m_table->Vars();
+    return m_decl->Vars();
 }
 
 void GlobalsDialog::Reload(const std::vector<ladderapp::VarDecl>& vars)
 {
-    m_table->SetVars(vars);
+    m_decl->LoadDecl(QString::fromStdString(ladderapp::GenerateStDeclText(vars)));
 }

@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QDockWidget>
 #include <QEventLoop>
 #include <QTreeWidget>
@@ -22,6 +23,7 @@
 #include <QPalette>
 #include <QProgressBar>
 #include <QScrollArea>
+#include <QToolBar>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSlider>
@@ -36,6 +38,7 @@
 #include "EditorWindow.h"
 #include "MDialog.h"
 #include "SfcEditor.h"      // 步编辑对话框直开（--shot 截图的兜底路径）
+#include "FbdEditor.h"      // FBD 画布缩放自检
 #include "Theme.h"
 #include "ToolboxWidget.h"
 #include "maincontrols.h"   // 拉线连接端到端验证（MainControl/Circuit 常量）
@@ -345,11 +348,16 @@ QString BuildDemoProject(const QString& path)
         ch.steps.push_back(s);
         s = SfcStep{}; s.id = "s2"; s.name = "Step2"; s.x = 40; s.y = 300;
         ch.steps.push_back(s);
-        s = SfcStep{}; s.id = "s3"; s.name = "Step3"; s.x = 200; s.y = 300;
-        ch.steps.push_back(s);
+        s = SfcStep{}; s.id = "s3"; s.name = "Step3"; s.x = 300; s.y = 300;
+        ch.steps.push_back(s);   // 靠右：让 Step0->Step3 的转换横杠不压在 Step1 上
         s = SfcStep{}; s.id = "s4"; s.name = "Step4"; s.x = 120; s.y = 440;
+        s.actions = {{"Act1", "N"}};   // 与 Step0 共享 Act1（动作定义表里的挂接清单）
         ch.steps.push_back(s);
         SfcTransition t; t.id = "t0"; t.from = {"s0"}; t.to = {"s1"}; t.condition = "SX";
+        t.priority = 2;   // 选择分支：两条同源转换，优先级小者先胜出（截图验收用）
+        ch.transitions.push_back(t);
+        t = SfcTransition{}; t.id = "t3"; t.from = {"s0"}; t.to = {"s3"};
+        t.condition = "SY"; t.priority = 1;
         ch.transitions.push_back(t);
         t = SfcTransition{}; t.id = "t1"; t.from = {"s1"}; t.to = {"s2", "s3"};
         t.condition = "FORK";
@@ -480,6 +488,22 @@ int RunShotMode(QApplication& app, const QString& outDir)
                     .contains("DrawWidget")) {
                 sa->widget()->grab().save(
                     outDir + QStringLiteral("/tab0_LD_full.png"));
+                // 临时探针：抓"视口实际像素"（实时滚动路径），用于定位空白带
+                if (qEnvironmentVariableIsSet("LD_SCROLL_PROBE")) {
+                    sa->verticalScrollBar()->setValue(0);
+                    PumpEvents(80);
+                    sa->viewport()->grab().save(
+                        outDir + QStringLiteral("/probe_vp_00.png"));
+                    for (int k = 1; k <= 6; ++k) {
+                        sa->verticalScrollBar()->setValue(k * 80);
+                        PumpEvents(80);
+                        sa->viewport()->grab().save(
+                            QString("%1/probe_vp_%2.png").arg(outDir).arg(k, 2, 10, QChar('0')));
+                    }
+                    sa->verticalScrollBar()->setValue(0);
+                    PumpEvents(80);
+                    std::fprintf(stderr, "[probe] viewport grabs done\n");
+                }
                 break;
             }
         }
@@ -764,17 +788,28 @@ int RunShotMode(QApplication& app, const QString& outDir)
                     }
                 }
                 bool popped = false;
+                QString searchLabel;
+                int searchHits = -1;
                 {
+                    // 轮询等助手弹出（忙时单次 300ms 触发会漏），超时即放弃
                     QTimer closer;
-                    closer.setSingleShot(true);
-                    closer.setInterval(300);
+                    closer.setInterval(100);
+                    int ticks = 0;
                     QObject::connect(&closer, &QTimer::timeout, [&]() {
+                        if (++ticks > 30) { closer.stop(); return; }
                         for (QWidget* w : QApplication::topLevelWidgets()) {
                             QDialog* d = qobject_cast<QDialog*>(w);
                             if (d == nullptr || !d->isVisible()) continue;
-                            if (!d->windowTitle().contains("Insert Assistant"))
-                                continue;
+                            // 标题可能被翻译成中文：3 列目录树是助手的可靠特征
+                            bool looksAssistant =
+                                d->windowTitle().contains("Insert Assistant") ||
+                                d->windowTitle().contains(QStringLiteral("助手"));
+                            if (!looksAssistant)
+                                for (QTreeWidget* tw : d->findChildren<QTreeWidget*>())
+                                    if (tw->columnCount() == 3) looksAssistant = true;
+                            if (!looksAssistant) continue;
                             popped = true;
+                            closer.stop();
                             // 选中树里第一个可插入叶子：文档/接口面板应随之填上
                             const auto trees = d->findChildren<QTreeWidget*>();
                             for (QTreeWidget* tw : trees) {
@@ -801,6 +836,21 @@ int RunShotMode(QApplication& app, const QString& outDir)
                             PumpEvents(80);
                             d->grab().save(
                                 outDir + QStringLiteral("/insert_assistant.png"));
+                            // 文本搜索页：输入关键字 → "发现 N 个条目。" + 命中高亮
+                            for (QLineEdit* le : d->findChildren<QLineEdit*>()) {
+                                if (le->isReadOnly()) continue;
+                                le->setText(QStringLiteral("to"));
+                                break;
+                            }
+                            PumpEvents(150);
+                            for (QLabel* lb : d->findChildren<QLabel*>())
+                                if (lb->text().contains(QStringLiteral("发现")))
+                                    searchLabel = lb->text();
+                            for (QTreeWidget* tw : d->findChildren<QTreeWidget*>())
+                                if (tw->columnCount() == 3 && tw->isVisible())
+                                    searchHits = tw->topLevelItemCount();
+                            d->grab().save(
+                                outDir + QStringLiteral("/insert_assistant_search.png"));
                             d->reject();
                             break;
                         }
@@ -817,6 +867,13 @@ int RunShotMode(QApplication& app, const QString& outDir)
                     "tonTyped=%d popped=%d)\n",
                     assistantPass ? "PASS" : "FAIL", stdEntries, typedParams,
                     withDoc, hasTon, tonTyped, popped);
+                // 图文化改造后新增：搜索页计数标签 + 命中列表
+                const bool searchPass = searchHits > 0 && searchLabel.contains(QChar('1'))
+                                        && searchLabel.contains(QStringLiteral("条目"));
+                std::fprintf(stderr,
+                    "assistant_search: %s (标签=\"%s\" 命中=%d)\n",
+                    searchPass ? "PASS" : "FAIL", searchLabel.toUtf8().constData(),
+                    searchHits);
             }
             // 8) LD 页的声明区：CODESYS 十列表格 + 表格/代码双形态（修改3）
             {
@@ -874,10 +931,11 @@ int RunShotMode(QApplication& app, const QString& outDir)
             }
         }
     }
-    // SFC 步编辑对话框：直接调双击处理里的同一入口（合成鼠标事件在这套 Qt 下
-    // 不可靠 —— 实测坐标能命中步图元，事件却派给了旁边的转换图元，开出来的是
-    // "编辑转换"对话框）。exec 是嵌套模态循环，用一次性定时器在循环里抓图、
-    // 再 reject 掉 —— 动作表的第三列"时间"只有真开一次才看得见
+    // SFC 编辑对话框（步 / 转换）：直接调双击处理里的同一入口（合成鼠标事件在
+    // 这套 Qt 下不可靠 —— 实测坐标能命中图元，事件却派给了旁边的图元，开出来的
+    // 是另一个对话框）。exec 是嵌套模态循环，用一次性定时器在循环里抓图、再
+    // reject 掉 —— 步对话框的动作表第三列"时间"、转换对话框的优先级输入框
+    // 都只有真开一次才看得见
     {
         QWidget* sfcPage = nullptr;
         if (tabs != nullptr) {
@@ -888,25 +946,30 @@ int RunShotMode(QApplication& app, const QString& outDir)
         auto* view = (sfcPage != nullptr)
                          ? sfcPage->findChild<QGraphicsView*>() : nullptr;
         SfcStepItem* stepItem = nullptr;
+        SfcTransitionItem* transItem = nullptr;
         if (view != nullptr && view->scene() != nullptr) {
             for (QGraphicsItem* it : view->scene()->items()) {
-                auto* st = dynamic_cast<SfcStepItem*>(it);
-                if (st == nullptr) continue;
-                if (stepItem == nullptr) stepItem = st;
-                if (!st->actions().empty()) {  // 优先挑挂了动作的步：表里有行可看
-                    stepItem = st;
-                    break;
+                if (auto* st = dynamic_cast<SfcStepItem*>(it)) {
+                    if (stepItem == nullptr) stepItem = st;
+                    if (!st->actions().empty())  // 优先挑挂了动作的步：表里有行可看
+                        stepItem = st;
+                    continue;
+                }
+                if (auto* tr = dynamic_cast<SfcTransitionItem*>(it)) {
+                    if (transItem == nullptr) transItem = tr;
+                    if (tr->priority() != 0)  // 优先挑带优先级的：输入框里有值可看
+                        transItem = tr;
                 }
             }
         }
-        bool dialogShot = false;
-        if (view != nullptr && stepItem != nullptr) {
-            tabs->setCurrentWidget(sfcPage);
-            PumpEvents(200);
+        // 打开 open() 给出的模态对话框，抓图后 reject；返回值 = 是否抓到
+        auto ShotDialog = [&](const QString& file,
+                              const std::function<void()>& open) -> bool {
+            bool shot = false;
             QTimer closer;
             closer.setSingleShot(true);
             closer.setInterval(250);
-            QObject::connect(&closer, &QTimer::timeout, [&]() {
+            QObject::connect(&closer, &QTimer::timeout, [&, file]() {
                 // 这个对话框有父窗口（DialogParent 给的是视图），不在
                 // topLevelWidgets 里 —— 按全量控件找可见的模态 QDialog
                 QDialog* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
@@ -920,19 +983,41 @@ int RunShotMode(QApplication& app, const QString& outDir)
                     }
                 }
                 if (d == nullptr) return;
-                d->grab().save(outDir + QStringLiteral("/sfc_step_dialog.png"));
-                dialogShot = true;
+                d->grab().save(outDir + file);
+                shot = true;
                 d->reject();
             });
             closer.start();  // 定时器必须先起：exec 会进嵌套循环
-            auto* sc = dynamic_cast<SfcScene*>(view->scene());
-            if (sc != nullptr) sc->EditStepDialog(stepItem);
+            open();
             PumpEvents(200);
+            return shot;
+        };
+        auto* sc = (view != nullptr) ? dynamic_cast<SfcScene*>(view->scene()) : nullptr;
+        bool stepShot = false, transShot = false;
+        if (sc != nullptr && stepItem != nullptr) {
+            tabs->setCurrentWidget(sfcPage);
+            PumpEvents(200);
+            stepShot = ShotDialog(QStringLiteral("/sfc_step_dialog.png"),
+                                  [&] { sc->EditStepDialog(stepItem); });
+        }
+        if (sc != nullptr && transItem != nullptr) {
+            const QByteArray cond = transItem->condition().toUtf8();
+            const int prio = transItem->priority();
+            transShot = ShotDialog(QStringLiteral("/sfc_transition_dialog.png"),
+                                   [&] { sc->EditTransitionDialog(transItem); });
+            std::fprintf(stderr, "sfc_transition_dialog: %s (cond=%s prio=%d)\n",
+                         transShot ? "PASS" : "FAIL", cond.constData(), prio);
+        }
+        if (sc != nullptr) {   // 动作定义表：选中动作的挂接清单（共享动作可见）
+            const bool actsShot = ShotDialog(QStringLiteral("/sfc_actions_dialog.png"),
+                                             [&] { sc->EditActionsDialog(); });
+            std::fprintf(stderr, "sfc_actions_dialog: %s\n",
+                         actsShot ? "PASS" : "FAIL");
         }
         const QByteArray stepName =
             stepItem != nullptr ? stepItem->stepName().toUtf8() : QByteArray();
         std::fprintf(stderr, "sfc_step_dialog: %s (page=%d view=%d item=%d step=%s)\n",
-                     dialogShot ? "PASS" : "FAIL", sfcPage != nullptr,
+                     stepShot ? "PASS" : "FAIL", sfcPage != nullptr,
                      view != nullptr, stepItem != nullptr, stepName.constData());
     }
 
@@ -1126,14 +1211,42 @@ int RunShotMode(QApplication& app, const QString& outDir)
     // EN/ENO 的 ADD 做同图对比
     {
         auto* tabs3 = window.findChild<QTabWidget*>();
-        QWidget* ldPage = (tabs3 != nullptr && tabs3->count() > 0)
-                              ? tabs3->widget(0) : nullptr;
+        // tab0 不一定是 LD 页（此前的自检段开过别的页签）：按"含 MainControl
+        // 的页"定位，找不到再兜底 tab0
+        QWidget* ldPage = nullptr;
+        if (tabs3 != nullptr) {
+            for (int i = 0; i < tabs3->count(); ++i) {
+                if (tabs3->widget(i)->findChild<MainControl*>() != nullptr) {
+                    ldPage = tabs3->widget(i);
+                    break;
+                }
+            }
+            if (ldPage == nullptr && tabs3->count() > 0)
+                ldPage = tabs3->widget(0);
+        }
         // LD 页外面套了"声明区 + 梯级"分栏：MainControl 是子控件
         auto* mc = ldPage ? ldPage->findChild<MainControl*>() : nullptr;
+        // 画布：插入后要强制整幅重绘（矩阵与实参方块登记表都只在整幅重建
+        // 的 walkAll 趟里更新，缓冲命中的小重绘不会更新它们）
+        DrawWidget* ldCanvas = nullptr;
+        if (ldPage != nullptr) {
+            for (QScrollArea* sa : ldPage->findChildren<QScrollArea*>()) {
+                if (sa->widget() != nullptr &&
+                    QByteArray(sa->widget()->metaObject()->className())
+                        .contains("DrawWidget")) {
+                    ldCanvas = static_cast<DrawWidget*>(sa->widget());
+                    break;
+                }
+            }
+        }
         if (mc != nullptr) {
             tabs3->setCurrentWidget(ldPage);
             PumpEvents(200);
             Circuit* cir = mc->GetCircuit();
+            std::fprintf(stderr,
+                "shot: LD 自检 tab0=\"%s\" count=%d current=%d canvas=%d\n",
+                tabs3->tabText(0).toUtf8().constData(), tabs3->count(),
+                tabs3->currentIndex(), ldCanvas != nullptr ? 1 : 0);
             auto dumpLd = [&](const char* tag) {
                 QJsonDocument doc(mc->SaveJson());
                 QFile f(outDir + QStringLiteral("/noen_trace.json"));
@@ -1148,20 +1261,29 @@ int RunShotMode(QApplication& app, const QString& outDir)
             // 点。新梯级插入并重绘后，扫描矩阵中最靠上的占位符选中（并联
             // 分支会占用矩阵行，梯级序号与矩阵行不一一对应，不能写死坐标）
             auto selectPlaceholder = [&]() -> bool {
-                auto& mat = cir->GetDisplayMatrix();
-                auto& which = cir->GetDisplayMatrixWhich();
-                for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy) {
-                    for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx) {
-                        // 陈旧单元格可能是 Which==占位符但叶子已释放，
-                        // 跳过空/填充叶子防崩溃
-                        if (which[gx][gy] == ELEM_PLACEHOLDER &&
-                            mat[gx][gy] != nullptr &&
-                            mat[gx][gy] != cir->GetDisplayMatrixFiller())
-                        {
-                            mc->SelectElement(gx, gy, SELECTED_LEFT);
-                            return true;
+                for (int attempt = 0; attempt < 3; ++attempt) {
+                    auto& mat = cir->GetDisplayMatrix();
+                    auto& which = cir->GetDisplayMatrixWhich();
+                    for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy) {
+                        for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx) {
+                            // 陈旧单元格可能是 Which==占位符但叶子已释放，
+                            // 跳过空/填充叶子防崩溃
+                            if (which[gx][gy] == ELEM_PLACEHOLDER &&
+                                mat[gx][gy] != nullptr &&
+                                mat[gx][gy] != cir->GetDisplayMatrixFiller())
+                            {
+                                mc->SelectElement(gx, gy, SELECTED_LEFT);
+                                return true;
+                            }
                         }
                     }
+                    // 扫不到占位符：矩阵可能陈旧（缓冲命中的重绘不重建），
+                    // 强制整幅重绘（walkAll 重建矩阵）后再试
+                    if (ldCanvas != nullptr) {
+                        ldCanvas->MarkContentDirty();
+                        ldCanvas->grab();
+                    }
+                    PumpEvents(80);
                 }
                 return false;
             };
@@ -1191,6 +1313,339 @@ int RunShotMode(QApplication& app, const QString& outDir)
             window.insertFromToolbox(QStringLiteral("ld:2c"));  // ADD 带 EN/ENO 对比
             dumpLd("after ADD with EN");
             PumpEvents(250);
+            // 工具箱"空运算块"条目（不带 EN/ENO）：先确认条目在树里且 id 正确，
+            // 再走这条命令——开关先复位成"带 EN/ENO"，用来证明是它把 noEN 打开的
+            bool rowOk = false;
+            if (auto* tb = window.findChild<ToolboxWidget*>()) {
+                if (QTreeWidget* tw = tb->findChild<QTreeWidget*>()) {
+                    QList<QTreeWidgetItem*> stack;
+                    for (int i = 0; i < tw->topLevelItemCount(); ++i)
+                        stack << tw->topLevelItem(i);
+                    while (!stack.isEmpty()) {
+                        QTreeWidgetItem* it = stack.takeLast();
+                        if (it->text(0) == QStringLiteral("空运算块") &&
+                            it->data(0, Qt::UserRole).toString() == QStringLiteral("ld:128"))
+                            rowOk = true;
+                        for (int k = 0; k < it->childCount(); ++k) stack << it->child(k);
+                    }
+                }
+            }
+            // LD 工具条上的"空运算块"按钮
+            bool btnOk = false;
+            for (QToolBar* tb : window.findChildren<QToolBar*>())
+                for (QAction* a : tb->actions())
+                    if (a->text() == QStringLiteral("空运算块")) btnOk = true;
+            EditorServices::SetInsertWithoutEn(false);
+            tabs3->setCurrentWidget(ldPage);  // insertFromToolbox 依赖当前页签
+            PumpEvents(80);
+            window.insertFromToolbox(QStringLiteral("ld:15"));
+            PumpEvents(80);
+            selectPlaceholder();
+            const QString jsonBefore = QString::fromUtf8(
+                QJsonDocument(mc->SaveJson()).toJson(QJsonDocument::Compact));
+            const int noEnBefore = jsonBefore.count(QStringLiteral("\"NoEN\":1"));
+            bool accepted = false;
+            {
+                // 这条命令会打开输入助手（模态）：选完/关掉后才能继续
+                QTimer dismiss;
+                dismiss.setInterval(100);
+                int ticks = 0;
+                QObject::connect(&dismiss, &QTimer::timeout, [&]() {
+                    if (++ticks > 30) { dismiss.stop(); return; }
+                    for (QWidget* w : QApplication::topLevelWidgets()) {
+                        auto* dlg = qobject_cast<QDialog*>(w);
+                        if (dlg == nullptr || !dlg->isVisible()) continue;
+                        bool looks =
+                            dlg->windowTitle().contains(QStringLiteral("Insert Assistant")) ||
+                            dlg->windowTitle().contains(QStringLiteral("助手"));
+                        if (!looks)
+                            for (QTreeWidget* tw : dlg->findChildren<QTreeWidget*>())
+                                if (tw->columnCount() == 3) looks = true;
+                        if (!looks) continue;
+                        dismiss.stop();
+                        // 选中树里的 ADD 再"确定"：走完整的"助手→落地"链路
+                        for (QTreeWidget* tw : dlg->findChildren<QTreeWidget*>()) {
+                            if (tw->columnCount() != 3 || !tw->isVisible()) continue;
+                            QList<QTreeWidgetItem*> stack, leaves;
+                            for (int i = 0; i < tw->topLevelItemCount(); ++i)
+                                stack << tw->topLevelItem(i);
+                            while (!stack.isEmpty()) {
+                                QTreeWidgetItem* it = stack.takeLast();
+                                if (it->data(0, Qt::UserRole + 1).isValid()) leaves << it;
+                                for (int k = 0; k < it->childCount(); ++k)
+                                    stack << it->child(k);
+                            }
+                            QTreeWidgetItem* pick = nullptr;
+                            for (QTreeWidgetItem* it : leaves)
+                                if (it->text(0).startsWith(QStringLiteral("ADD"))) pick = it;
+                            if (pick == nullptr && !leaves.isEmpty()) pick = leaves.first();
+                            if (pick != nullptr) tw->setCurrentItem(pick);
+                            break;
+                        }
+                        PumpEvents(80);
+                        // 模态期间可能发生过绘制/更新（缓冲失效会整幅重绘，
+                        // 画布选中态可能被清），accept 前把插入点重新选回来，
+                        // 保证"助手→落地"这一步有有效插入点
+                        selectPlaceholder();
+                        accepted = true;
+                        dlg->accept();      // 确定：真正落地
+                        break;
+                    }
+                });
+                dismiss.start();
+                window.insertFromToolbox(QStringLiteral("ld:128"));   // 空运算块
+                PumpEvents(400);
+            }
+            dumpLd("after toolbox empty box");
+            // 命令本身已把开关切到"不带 EN/ENO"
+            const bool flagAimed = EditorServices::IsInsertWithoutEn();
+            // 助手"确定"落地的那一次：应当正好多一条 "NoEN":1
+            const int noEnAfterAssist = QString::fromUtf8(
+                QJsonDocument(mc->SaveJson()).toJson(QJsonDocument::Compact))
+                .count(QStringLiteral("\"NoEN\":1"));
+            // 开关生效的落地验证：再插一个 ADD（走的是同一条 noEN 写入），
+            // 数一数 JSON 里 "NoEN":1 是否 +1 —— 这就是"不带 EN/ENO 的块"
+            tabs3->setCurrentWidget(ldPage);  // 助手模态循环后确保还在 LD 页
+            PumpEvents(80);
+            window.insertFromToolbox(QStringLiteral("ld:15"));
+            PumpEvents(80);
+            selectPlaceholder();
+            window.insertFromToolbox(QStringLiteral("ld:2c"));    // ADD
+            PumpEvents(200);
+            const QString jsonAfter = QString::fromUtf8(
+                QJsonDocument(mc->SaveJson()).toJson(QJsonDocument::Compact));
+            const int noEnAfter = jsonAfter.count(QStringLiteral("\"NoEN\":1"));
+            const bool emptyPass = rowOk && btnOk && flagAimed
+                                   && (!accepted || noEnAfterAssist == noEnBefore + 1)
+                                   && noEnAfter == noEnAfterAssist + 1;
+            std::fprintf(stderr,
+                "toolbox_empty_box: %s (树条目=%d 工具条按钮=%d 切到不带EN/ENO=%d "
+                "助手确定=%d NoEN %d→%d→%d)\n",
+                emptyPass ? "PASS" : "FAIL", rowOk ? 1 : 0, btnOk ? 1 : 0,
+                flagAimed ? 1 : 0, accepted ? 1 : 0,
+                noEnBefore, noEnAfterAssist, noEnAfter);
+            std::fflush(stderr);
+
+            // 画布右键菜单里的"插入运算块 ▸ 带 / 不带 EN/ENO"：弹出来看一眼
+            // 子菜单在不在、两项都在不在（不激活——激活会走模态助手）
+            {
+                DrawWidget* dw = nullptr;
+                for (QScrollArea* sa : ldPage->findChildren<QScrollArea*>()) {
+                    if (sa->widget() != nullptr &&
+                        QByteArray(sa->widget()->metaObject()->className())
+                            .contains("DrawWidget"))
+                        dw = qobject_cast<DrawWidget*>(sa->widget());
+                }
+                bool popped = false, hasSub = false, hasBoth = false;
+                if (dw != nullptr) {
+                    QTimer poll;
+                    poll.setInterval(80);
+                    int ticks = 0;
+                    QObject::connect(&poll, &QTimer::timeout, [&]() {
+                        if (++ticks > 25) { poll.stop(); return; }
+                        auto* pop = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                        if (pop == nullptr) return;
+                        popped = true;
+                        QString all;
+                        for (QAction* a : pop->actions())
+                            all += (a->menu() ? QStringLiteral("[") : QString()) + a->text()
+                                   + (a->menu() ? QStringLiteral("]") : QString())
+                                   + QStringLiteral(" / ");
+                        std::fprintf(stderr, "[menu] 弹出菜单项：%s\n",
+                                     all.toUtf8().constData());
+                        // 菜单文字会被翻译，所以按"含 EN/ENO 的子菜单"来找，
+                        // 再看它是不是恰好一项带否定（不带/without）
+                        for (QAction* a : pop->actions()) {
+                            QMenu* sub = a->menu();
+                            if (sub == nullptr) continue;
+                            QStringList texts;
+                            for (QAction* s : sub->actions())
+                                if (!s->isSeparator()) texts << s->text();
+                            QString joined = texts.join(QStringLiteral(" | "));
+                            if (!joined.contains(QStringLiteral("EN/ENO"))) continue;
+                            hasSub = true;
+                            std::fprintf(stderr, "[menu] 插入运算块子菜单：%s\n",
+                                         joined.toUtf8().constData());
+                            int plain = 0, negated = 0;
+                            for (const QString& t : texts) {
+                                if (t.contains(QStringLiteral("不带")) ||
+                                    t.contains(QStringLiteral("without")) ||
+                                    t.contains(QStringLiteral("无"))) ++negated;
+                                else if (t.contains(QStringLiteral("EN/ENO"))) ++plain;
+                            }
+                            hasBoth = (plain == 1 && negated == 1);
+                        }
+                        poll.stop();
+                        pop->close();       // 只看不点：关掉走人
+                    });
+                    poll.start();
+                    const QPoint at(200, 200);
+                    QContextMenuEvent ce(QContextMenuEvent::Mouse, at,
+                                         dw->mapToGlobal(at));
+                    QApplication::sendEvent(dw, &ce);
+                    PumpEvents(400);
+                }
+                std::fprintf(stderr,
+                    "canvas_box_menu: %s (菜单=%d 子菜单=%d 带/不带各一=%d)\n",
+                    (dw != nullptr && popped && hasSub && hasBoth) ? "PASS" : "FAIL",
+                    popped ? 1 : 0, hasSub ? 1 : 0, hasBoth ? 1 : 0);
+                std::fflush(stderr);
+
+                // 对话框排版：依次打开 触点/线圈/计数器/ST_CALL，截图 + 断言
+                // "标签、输入框、按钮互不重叠且都在对话框内"（挤在一起=FAIL）
+                {
+                    struct DlgCase { const char* tag; int cmd; };
+                    const DlgCase cases[] = {
+                        {"dlg_stcall", MNU_INSERT_ST_CALL},   // 先跑：占位符最干净
+                        {"dlg_contacts", MNU_INSERT_CONTACTS},
+                        {"dlg_coil", MNU_INSERT_COIL},
+                        // "如果相等"等比较/数学对话框与计数器共用 ShowSimpleDialog，
+                        // 不再单列（连续插 5 个梯级后占位符扫描会不稳定）
+                    };
+                    int okCount = 0;
+                    const int total = int(sizeof(cases)/sizeof(cases[0]));
+                    for (const DlgCase& c : cases) {
+                        // 新梯级插入后光标自动落在其占位符上，直接用选中态；
+                        // 不再全矩阵扫描占位符（连续插多个梯级后扫描不稳定）
+                        window.insertFromToolbox(QStringLiteral("ld:15"));
+                        PumpEvents(150);
+                        // 这些命令是"静默插入默认元件"，对话框要走双击编辑入口
+                        if (mc != nullptr) mc->ProcessMenu(c.cmd);
+                        PumpEvents(100);
+                        ElemLeaf* sel = cir->GetSelected();   // 刚插入的元件
+                        int egx = -1, egy = -1;
+                        if (sel != nullptr) {
+                            auto& mx = cir->GetDisplayMatrix();
+                            for (int y2 = 0; y2 < DISPLAY_MATRIX_Y_SIZE && egx < 0; ++y2)
+                                for (int x2 = 0; x2 < DISPLAY_MATRIX_X_SIZE; ++x2)
+                                    if (mx[x2][y2] == sel) { egx = x2; egy = y2; break; }
+                        }
+                        if (egx < 0) {
+                            std::fprintf(stderr, "dlg_layout %s: FAIL 找不到刚插入的元件\n",
+                                         c.tag);
+                            continue;
+                        }
+                        mc->SelectElement(egx, egy, SELECTED_LEFT);
+                        const int dcx = egx*POS_WIDTH*FONT_WIDTH + X_PADDING + 4;
+                        const int dcy = egy*POS_HEIGHT*FONT_HEIGHT + Y_PADDING + 4;
+                        bool shot = false, packed = false;
+                        QString why;
+                        QTimer poll;
+                        poll.setInterval(80);
+                        int ticks = 0;
+                        QObject::connect(&poll, &QTimer::timeout, [&]() {
+                            if (++ticks > 25) {
+                                poll.stop();
+                                QString titles;
+                                for (QWidget* w : QApplication::topLevelWidgets())
+                                    if (w->isVisible())
+                                        titles += w->windowTitle() + QStringLiteral("|");
+                                std::fprintf(stderr, "[dlg] %s 超时，可见顶层窗口=%s\n",
+                                             c.tag, titles.toUtf8().constData());
+                                return;
+                            }
+                            for (QWidget* w : QApplication::topLevelWidgets()) {
+                                auto* d = qobject_cast<QDialog*>(w);
+                                if (d == nullptr || !d->isVisible()) continue;
+                                if (d->windowTitle().contains(QStringLiteral("助手"))) continue;
+                                poll.stop();
+                                shot = true;
+                                PumpEvents(120);
+                                d->grab().save(QStringLiteral("%1/%2.png")
+                                                   .arg(outDir, QLatin1String(c.tag)));
+                                // 只看直接摆在对话框/分组框上的控件，跳过下拉框内部件
+                                QList<QWidget*> kids;
+                                for (QWidget* k : d->findChildren<QWidget*>()) {
+                                    if (!k->isVisible()) continue;
+                                    const bool placed = (k->parentWidget() == d)
+                                        || (qobject_cast<QGroupBox*>(k->parentWidget()) != nullptr);
+                                    if (!placed) continue;
+                                    if (qobject_cast<QLabel*>(k) || qobject_cast<QLineEdit*>(k)
+                                        || qobject_cast<QComboBox*>(k)
+                                        || qobject_cast<QPushButton*>(k)
+                                        || qobject_cast<QRadioButton*>(k))
+                                        kids << k;
+                                }
+                                // 各控件的 rect 要换算到对话框坐标系再比（它们分属
+                                // 不同的 QGroupBox，直接比 geometry 会全判成重叠）
+                                const auto rectInDlg = [d](QWidget* k) {
+                                    return QRect(k->mapTo(d, QPoint(0, 0)), k->size());
+                                };
+                                packed = true;
+                                for (int i = 0; i < kids.size() && packed; ++i) {
+                                    const QRect ri = rectInDlg(kids[i]);
+                                    if (!d->rect().contains(ri.topLeft()) ||
+                                        !d->rect().contains(ri.bottomRight())) {
+                                        packed = false;
+                                        why = QStringLiteral("越界:");
+                                            why += kids[i]->metaObject()->className();
+                                        break;
+                                    }
+                                    for (int j = i + 1; j < kids.size(); ++j) {
+                                        if (ri.intersects(rectInDlg(kids[j]))) {
+                                            packed = false;
+                                            why = QStringLiteral("重叠:")
+                                                + QString::fromLatin1(
+                                                      kids[i]->metaObject()->className())
+                                                + QStringLiteral("×")
+                                                + QString::fromLatin1(
+                                                      kids[j]->metaObject()->className());
+                                            break;
+                                        }
+                                    }
+                                }
+                                d->reject();      // 只看不改：取消
+                                break;
+                            }
+                        });
+                        poll.start();
+                        mc->EditElementMouseDoubleclick(dcx, dcy);   // 阻塞到对话框关闭
+                        PumpEvents(200);
+                        if (shot && packed) ++okCount;
+                        std::fprintf(stderr, "dlg_layout %s: %s\n", c.tag,
+                                     shot ? (packed ? "PASS"
+                                                     : ("FAIL " + why.toUtf8()).constData())
+                                          : "FAIL 没弹出");
+                    }
+                    std::fprintf(stderr, "dialog_layout: %s (%d/%d)\n",
+                                 okCount == total ? "PASS" : "FAIL", okCount, total);
+                    std::fflush(stderr);
+
+                    // 画布避让（用户图6 的场景）：触点 + 触点 + RES 方块——
+                    // 方块的框外操作数小方块不得压到前面触点的走线/文字
+                    tabs3->setCurrentWidget(ldPage);  // 对话框段可能切过页签
+                    PumpEvents(80);
+                    window.insertFromToolbox(QStringLiteral("ld:15"));
+                    PumpEvents(150);
+                    bool placed = selectPlaceholder();
+                    for (int attempt = 0; attempt < 3 && !placed; ++attempt) {
+                        window.insertFromToolbox(QStringLiteral("ld:15"));
+                        PumpEvents(150);
+                        placed = selectPlaceholder();
+                    }
+                    if (placed && mc != nullptr) {
+                        mc->ProcessMenu(MNU_INSERT_CONTACTS);
+                        PumpEvents(80);
+                        mc->ProcessMenu(MNU_INSERT_CONTACTS);
+                        PumpEvents(80);
+                        mc->ProcessMenu(MNU_INSERT_RES);
+                        PumpEvents(200);
+                        for (QScrollArea* sa : ldPage->findChildren<QScrollArea*>()) {
+                            if (sa->widget() != nullptr &&
+                                QByteArray(sa->widget()->metaObject()->className())
+                                    .contains("DrawWidget")) {
+                                sa->widget()->grab().save(
+                                    outDir + QStringLiteral("/box_clearance.png"));
+                                break;
+                            }
+                        }
+                        std::fprintf(stderr, "box_clearance: 截图 box_clearance.png\n");
+                    } else {
+                        std::fprintf(stderr, "box_clearance: FAIL 没有可用占位符\n");
+                    }
+                    std::fflush(stderr);
+                }
+            }
             const auto areas = ldPage->findChildren<QScrollArea*>();
             for (QScrollArea* sa : areas) {
                 if (sa->widget() != nullptr &&
@@ -1305,6 +1760,228 @@ int RunShotMode(QApplication& app, const QString& outDir)
                                             .arg(QLatin1String(tag[k])));
             }
         }
+    }
+
+    // 框外实参方块双击进入编辑（修改1 验收）：ArgBoxAt 是双击处理用的同一
+    // 命中入口，命中元件后走 EditElementLeaf（双击分支同一入口）打开编辑
+    // 对话框；合成鼠标事件在这套 Qt 下不可靠，不做事件模拟。优先挑 TON 元件
+    // 的方块——用户截图里双击无效的正是它的 PT 方块。
+    {
+        // 按"含 MainControl 的页"定位 LD 页（兜底 tab0）
+        QWidget* ldPage = nullptr;
+        if (tabs != nullptr) {
+            for (int i = 0; i < tabs->count(); ++i) {
+                if (tabs->widget(i)->findChild<MainControl*>() != nullptr) {
+                    ldPage = tabs->widget(i);
+                    break;
+                }
+            }
+            if (ldPage == nullptr && tabs->count() > 0)
+                ldPage = tabs->widget(0);
+        }
+        auto* mc = ldPage ? ldPage->findChild<MainControl*>() : nullptr;
+        DrawWidget* dw = nullptr;
+        int nDW = 0;
+        if (mc != nullptr) {
+            for (QScrollArea* sa : ldPage->findChildren<QScrollArea*>()) {
+                if (sa->widget() != nullptr &&
+                    QByteArray(sa->widget()->metaObject()->className())
+                        .contains("DrawWidget")) {
+                    ++nDW;
+                    if (dw == nullptr)
+                        dw = static_cast<DrawWidget*>(sa->widget());
+                }
+            }
+        }
+        const int prevTab = (tabs != nullptr) ? tabs->currentIndex() : -1;
+        if (mc != nullptr && dw != nullptr) {
+            tabs->setCurrentWidget(ldPage);
+            PumpEvents(200);
+            // 实参方块登记表只在"整幅重建"（walkAll）趟里更新，缓冲命中的
+            // 小重绘与视口裁剪都可能让表不完整（boxes 随滚动位置漂移）。
+            // 这里把裁剪与缓冲都关掉（等价 LD_NO_CULL）再显式作废矩阵抓
+            // 一整幅，强制全量登记；测完恢复
+            const bool keepCull = dw->m_cullEnabled;
+            const bool keepBuf = dw->m_bufEnabled;
+            dw->m_cullEnabled = false;
+            dw->m_bufEnabled = false;
+            dw->MarkContentDirty();
+            dw->grab();                    // 整幅重绘 → 实参方块登记表重建
+            PumpEvents(120);
+            {
+                qreal ymin = 1e9, ymax = -1e9;
+                for (const auto& pr : dw->m_argBoxes) {
+                    ymin = qMin(ymin, pr.first.top());
+                    ymax = qMax(ymax, pr.first.bottom());
+                }
+                std::fprintf(stderr,
+                    "arg_box_probe: nDW=%d dw=%dx%d boxes=%d y=[%.0f..%.0f]\n",
+                    nDW, dw->width(), dw->height(),
+                    int(dw->m_argBoxes.size()), ymin, ymax);
+            }
+            Circuit* cir = mc->GetCircuit();
+            auto& mat = cir->GetDisplayMatrix();
+            auto& whi = cir->GetDisplayMatrixWhich();
+            auto TypeOf = [&](ElemLeaf* lf) {
+                for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                    for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                        if (mat[gx][gy] == lf) return whi[gx][gy];
+                return -1;
+            };
+            ElemLeaf* argLeaf = nullptr;
+            bool tonHit = false;
+            const int boxes = int(dw->m_argBoxes.size());
+            int hit = 0, miss = 0;
+            for (const auto& pr : dw->m_argBoxes) {
+                ElemLeaf* lf = dw->ArgBoxAt(pr.first.center());
+                if (lf == nullptr) {            // 登记表应恒可被自己中心命中
+                    ++miss;
+                    if (miss <= 3)
+                        std::fprintf(stderr,
+                            "  arg box miss: (%.1f,%.1f %.1fx%.1f)\n",
+                            pr.first.x(), pr.first.y(), pr.first.width(),
+                            pr.first.height());
+                    continue;
+                }
+                ++hit;
+                if (TypeOf(lf) == ELEM_TON) {   // 优先 TON：PT/ET 方块
+                    argLeaf = lf;
+                    tonHit = true;
+                } else if (argLeaf == nullptr) {
+                    argLeaf = lf;               // 兜底：任取一个
+                }
+            }
+            bool opened = false;
+            QString title;
+            if (argLeaf != nullptr) {
+                QTimer closer;
+                closer.setSingleShot(true);
+                closer.setInterval(300);
+                QObject::connect(&closer, &QTimer::timeout, [&]() {
+                    QWidget* md = QApplication::activeModalWidget();
+                    if (md == nullptr) {
+                        for (QWidget* w : QApplication::allWidgets())
+                            if (w->isVisible() && w->isModal()) {
+                                md = w;
+                                break;
+                            }
+                    }
+                    if (md == nullptr) return;
+                    title = md->windowTitle();
+                    opened = true;
+                    md->close();     // 等同取消：不改元件内容
+                });
+                closer.start();      // 先起定时器：编辑对话框是模态嵌套循环
+                mc->EditElementLeaf(argLeaf);
+                PumpEvents(250);
+            }
+            const bool argPass = boxes > 0 && tonHit && hit > 0 && opened;
+            std::fprintf(stderr,
+                "arg_box_dblclick: %s (boxes=%d hit=%d miss=%d ton=%d"
+                " modal=\"%s\")\n",
+                argPass ? "PASS" : "FAIL", boxes, hit, miss, tonHit,
+                title.toUtf8().constData());
+            dw->m_cullEnabled = keepCull;   // 恢复裁剪/缓冲，作废这次直画的
+            dw->m_bufEnabled = keepBuf;     // 整幅矩阵，下次绘制回到正常节奏
+            dw->MarkContentDirty();
+            PumpEvents(120);
+            if (tabs != nullptr && prevTab >= 0 && prevTab < tabs->count())
+                tabs->setCurrentIndex(prevTab);
+        } else {
+            std::fprintf(stderr, "arg_box_dblclick: FAIL (no mc/dw)\n");
+        }
+    }
+
+    // 8b) 全局变量页签：表格 + 代码双形态（修改2 验收）。灌一段带
+    // 地址/保持/注释的 VAR_GLOBAL，表格里核对字段、代码里核对往返，
+    // 结束后按备份原样恢复，不影响其它自检
+    {
+        const int prevTab = (tabs != nullptr) ? tabs->currentIndex() : -1;
+        QAction* actGlobals = nullptr;
+        for (QAction* a : window.findChildren<QAction*>()) {
+            if (a->text().contains(QStringLiteral("全局变量"))) {
+                actGlobals = a;
+                break;
+            }
+        }
+        if (actGlobals != nullptr) {
+            actGlobals->trigger();      // 打开/选中全局变量页签
+            PumpEvents(300);
+        }
+        PouDeclPane* gp = nullptr;
+        QWidget* gpPage = nullptr;
+        if (tabs != nullptr) {
+            for (int i = 0; i < tabs->count(); ++i) {
+                if (!tabs->tabText(i).contains(QStringLiteral("全局变量")))
+                    continue;
+                gpPage = tabs->widget(i);
+                gp = gpPage->findChild<PouDeclPane*>();
+                break;
+            }
+        }
+        bool gTable = false, gClsHidden = false, gFields = false;
+        bool gToggle = false, gRound = false;
+        if (gp != nullptr && gpPage != nullptr) {
+            const QString keep = gp->DeclText();   // 备份，测完恢复
+            gp->LoadDecl(QStringLiteral(
+                "VAR_GLOBAL\n"
+                "  Run AT %Q0.0 : BOOL := TRUE;   (* 运行标志 *)\n"
+                "  {attribute 'retain'}\n"
+                "  Speed : DINT := 1200;\n"
+                "END_VAR\n"));
+            gp->SetDeclView(0);
+            PumpEvents(120);
+            QTableWidget* gtbl = nullptr;
+            for (QTableWidget* t : gp->findChildren<QTableWidget*>())
+                if (t->columnCount() == 10) gtbl = t;
+            if (gtbl != nullptr) {
+                gTable = true;
+                gClsHidden = gtbl->isColumnHidden(0);   // 类别列隐藏
+                for (int r = 0; r < gtbl->rowCount(); ++r) {
+                    QTableWidgetItem* nm = gtbl->item(r, 1);
+                    if (nm != nullptr
+                        && nm->text() == QStringLiteral("Run")) {
+                        gFields = gtbl->item(r, 2) != nullptr
+                            && gtbl->item(r, 2)->text() == QStringLiteral("%Q0.0")
+                            && gtbl->item(r, 8) != nullptr
+                            && gtbl->item(r, 8)->text()
+                                   == QStringLiteral("运行标志");
+                    }
+                }
+            }
+            int gToggles = 0;
+            for (QPushButton* b : gp->findChildren<QPushButton*>())
+                if (b->isCheckable()) ++gToggles;
+            gToggle = gToggles >= 2;
+            tabs->setCurrentWidget(gpPage);
+            PumpEvents(120);
+            gpPage->grab().save(
+                outDir + QStringLiteral("/globals_table.png"));
+            gp->SetDeclView(1);
+            PumpEvents(120);
+            const QString back = gp->DeclText();
+            gRound = back.contains(QStringLiteral("Run"))
+                  && back.contains(QStringLiteral("%Q0.0"))
+                  && back.contains(QStringLiteral("运行标志"))
+                  && back.contains(QStringLiteral("retain"));
+            gpPage->grab().save(
+                outDir + QStringLiteral("/globals_text.png"));
+            gp->LoadDecl(keep);         // 恢复原全局变量
+            gp->SetDeclView(0);
+            PumpEvents(120);
+        }
+        const bool gPass = gp != nullptr && gTable && gClsHidden
+                           && gFields && gToggle && gRound;
+        std::fprintf(stderr,
+            "globals_pane: %s (pane=%d cols10=%d clshidden=%d"
+            " fields=%d toggle=%d roundtrip=%d)\n",
+            gPass ? "PASS" : "FAIL", gp != nullptr, gTable, gClsHidden,
+            gFields, gToggle, gRound);
+        PumpEvents(120);
+        // 恢复原当前页，不干扰后续自检
+        if (tabs != nullptr && prevTab >= 0 && prevTab < tabs->count())
+            tabs->setCurrentIndex(prevTab);
+        PumpEvents(80);
     }
 
     // 任务配置对话框（非模态展示后截图）
@@ -1465,6 +2142,423 @@ int RunShotMode(QApplication& app, const QString& outDir)
 
 } // namespace
 
+// 渲染 / 缩放 / 工具栏自检（LD_UICHECK=1）：独立于 --shot（不依赖演示工程序列化），
+// 直接开窗加载 e2e_sample.ldproj，检查
+//  1) 缩放后窗口尺寸 = 内容尺寸 × 缩放（缩放回来也能收回去）；
+//  2) 各缩放档位都能画出内容（抓图非空）；
+//  3) 离屏缓冲像素与直画渲染一致 —— "贴图源矩形按逻辑坐标读错行导致视口空白带"
+//     这条回归就靠它兜住（一旦按逻辑坐标传源矩形，不一致率会从 0.1% 跳到数个百分点）；
+//  4) 标准/编辑器两条工具栏在位、随页签切换重建，且"常开触点"按钮真能插入（可撤销）。
+static void RunZoomCheck(QApplication& app)
+{
+    EditorWindow window;
+    window.resize(1400, 900);
+    window.show();
+    PumpEvents(500);
+    auto* tabs = window.findChild<QTabWidget*>();
+    // 启动态：没新建/打开工程前不该有任何 POU 页签
+    std::fprintf(stderr, "[zoomcheck] 启动时页签数=%d（应为 0）标题='%s'\n",
+                 tabs != nullptr ? tabs->count() : -1, qPrintable(window.windowTitle()));
+    // 点工具栏"新建工程"：这时才应出现默认 Main 梯形图页签
+    {
+        QAction* newAct = nullptr;
+        for (QToolBar* tb : window.findChildren<QToolBar*>())
+            for (QAction* a : tb->actions())
+                if (a->text() == QStringLiteral("新建工程")) newAct = a;
+        if (newAct != nullptr) {
+            newAct->trigger();
+            PumpEvents(700);
+            QStringList tabNames;
+            if (tabs != nullptr)
+                for (int i = 0; i < tabs->count(); ++i) tabNames << tabs->tabText(i);
+            std::fprintf(stderr, "[zoomcheck] 新建工程后页签=%d [%s] 标题='%s'\n",
+                         tabs != nullptr ? tabs->count() : -1,
+                         qPrintable(tabNames.join(QStringLiteral(","))),
+                         qPrintable(window.windowTitle()));
+        }
+    }
+    if (!window.loadProjectFile(QStringLiteral("e2e_sample.ldproj")))
+        std::fprintf(stderr, "[zoomcheck] 载入 e2e_sample.ldproj 失败\n");
+    PumpEvents(600);
+
+    DrawWidget* dw = nullptr;
+    QScrollArea* sa = nullptr;
+    for (int i = 0; tabs != nullptr && i < tabs->count() && dw == nullptr; ++i) {
+        for (QScrollArea* a : tabs->widget(i)->findChildren<QScrollArea*>()) {
+            if (a->widget() != nullptr &&
+                QByteArray(a->widget()->metaObject()->className()).contains("DrawWidget")) {
+                sa = a;
+                dw = qobject_cast<DrawWidget*>(a->widget());
+                tabs->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    if (dw == nullptr || sa == nullptr) {
+        std::fprintf(stderr, "[zoomcheck] 未找到梯形图画布\n");
+        return;
+    }
+    PumpEvents(400);
+    std::fprintf(stderr, "[zoomcheck] 视口 %dx%d\n", sa->viewport()->width(),
+                 sa->viewport()->height());
+
+    // 1) 缩放 → 尺寸应随缩放变化（内容尺寸 × 缩放）
+    for (double z : {1.0, 1.5, 0.6, 1.0}) {
+        dw->SetZoom(z);
+        PumpEvents(500);
+        const QPixmap shot = dw->grab();
+        shot.save(QString("build/zoomcheck_%1.png").arg(qRound(z * 100)));
+        // 抓图里"有内容的行"统计：内容被画出来就不该是整幅空白
+        const QImage img = shot.toImage();
+        int rowsWithInk = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); x += 3) {
+                const QColor c = img.pixelColor(x, y);
+                if (c.red() < 200 || c.green() < 200 || c.blue() < 200) { ++rowsWithInk; break; }
+            }
+        }
+        std::fprintf(stderr,
+            "[zoomcheck] zoom=%.2f 画布=%dx%d 抓图=%dx%d 有内容行=%d\n",
+            z, dw->width(), dw->height(), img.width(), img.height(), rowsWithInk);
+    }
+
+    // 2) 缓冲像素 vs 直画渲染（同一内容、同一时刻）
+    dw->SetZoom(1.0);
+    PumpEvents(400);
+    sa->verticalScrollBar()->setValue(sa->verticalScrollBar()->value() + 60);
+    PumpEvents(500);
+    QRect bufRect;
+    const QImage buf = dw->DebugBackBuffer(&bufRect);
+    const QImage direct = dw->grab().toImage();
+    if (buf.isNull() || bufRect.isEmpty()) {
+        std::fprintf(stderr, "[zoomcheck] 缓冲为空（可能走了直画分支）\n");
+        return;
+    }
+    const QRect vis = dw->visibleRegion().boundingRect();
+    const qreal k = dw->devicePixelRatioF();
+    int diff = 0, total = 0, firstBad = -1;
+    for (int y = vis.top(); y <= vis.bottom() && y < dw->height(); y += 2) {
+        for (int x = vis.left(); x <= vis.right() && x < dw->width(); x += 3) {
+            const int bx = qRound((x - bufRect.left()) * k);
+            const int by = qRound((y - bufRect.top()) * k);
+            if (bx < 0 || by < 0 || bx >= buf.width() || by >= buf.height()) continue;
+            const QColor a = buf.pixelColor(bx, by);
+            const QColor b = direct.pixelColor(qRound(x * k), qRound(y * k));
+            ++total;
+            if (qAbs(a.red() - b.red()) > 24 || qAbs(a.green() - b.green()) > 24
+                || qAbs(a.blue() - b.blue()) > 24) {
+                ++diff;
+                if (firstBad < 0) firstBad = y;
+            }
+        }
+    }
+    std::fprintf(stderr,
+        "[zoomcheck] 缓冲 vs 直画：采样 %d 点，不一致 %d 点（%.2f%%）首个不一致行=%d\n",
+        total, diff, total > 0 ? 100.0 * diff / total : 0.0, firstBad);
+
+    // 4) 工具栏：标准 + 编辑器专用（随页签切换），并实际点一下 LD 插入按钮
+    {
+        // 先切走再切回，模拟真实页签切换（工具栏在 currentChanged 里重建）
+        if (tabs != nullptr && tabs->count() > 1) {
+            const int back = tabs->currentIndex();
+            tabs->setCurrentIndex((back + 1) % tabs->count());
+            PumpEvents(200);
+            tabs->setCurrentIndex(back);
+            PumpEvents(250);
+        }
+        const auto bars = window.findChildren<QToolBar*>();
+        std::fprintf(stderr, "[zoomcheck] 工具栏数=%d\n", int(bars.size()));
+        for (QToolBar* tb : bars) {
+            QStringList names;
+            for (QAction* a : tb->actions())
+                names << (a->isSeparator() ? QStringLiteral("|") : a->text());
+            const QPoint tl = tb->mapTo(&window, QPoint(0, 0));
+            std::fprintf(stderr,
+                         "[zoomcheck]   [%s] visible=%d size=%dx%d at(%d,%d) actions=%d\n",
+                         qPrintable(tb->windowTitle()), tb->isVisible() ? 1 : 0,
+                         tb->width(), tb->height(), tl.x(), tl.y(), int(tb->actions().size()));
+            std::fprintf(stderr, "[zoomcheck]   [%s] %s\n", qPrintable(tb->windowTitle()),
+                         qPrintable(names.join(QStringLiteral(" "))));
+        }
+        // 点"常开触点"：应产生一次可撤销的编辑
+        MainControl* mc = tabs != nullptr && tabs->currentWidget() != nullptr
+                              ? tabs->currentWidget()->findChild<MainControl*>()
+                              : nullptr;
+        if (mc != nullptr) {
+            QToolBar* editBar = nullptr;
+            for (QToolBar* tb : bars)
+                if (tb->windowTitle() == QStringLiteral("编辑器")) editBar = tb;
+            QAction* contact = nullptr;
+            if (editBar != nullptr)
+                for (QAction* a : editBar->actions())
+                    if (a->text() == QStringLiteral("常开触点")) contact = a;
+            const bool undoBefore = mc->CanUndo();
+            if (contact != nullptr) contact->trigger();
+            PumpEvents(300);
+            std::fprintf(stderr,
+                "[zoomcheck] 工具栏插入：按钮=%s 点击前可撤销=%d 点击后可撤销=%d\n",
+                contact != nullptr ? "找到" : "未找到", undoBefore ? 1 : 0,
+                mc->CanUndo() ? 1 : 0);
+            if (mc->CanUndo()) mc->Undo();
+            PumpEvents(200);
+        }
+        if (tabs != nullptr && tabs->count() > 1) {
+            const int back = tabs->currentIndex();
+            tabs->setCurrentIndex((back + 1) % tabs->count());
+            PumpEvents(200);
+            tabs->setCurrentIndex(back);
+            PumpEvents(250);
+        }
+        window.grab().save(QStringLiteral("build/toolbar_check.png"));
+        std::fprintf(stderr, "[zoomcheck] 窗口截图 → build/toolbar_check.png\n");
+    }
+
+    // 2a2) FBD 缩放（独立构造）：直接读视图变换
+    {
+        FbdEditor fe;
+        fe.resize(700, 500);
+        fe.show();
+        PumpEvents(300);
+        auto* view = fe.findChild<QGraphicsView*>();
+        if (view != nullptr) {
+            for (double z : {1.0, 2.0, 0.5, 1.0}) {
+                fe.SetZoom(z);
+                PumpEvents(150);
+                std::fprintf(stderr,
+                    "[zoomcheck] FBD zoom 请求=%.2f → 视图变换=%.3f (Zoom()=%.3f)\n",
+                    z, view->transform().m11(), fe.Zoom());
+            }
+            // 布两个节点 + 滚动几帧：确认画布真的画出来（背景改瓦片后别白屏），
+            // 并给出各帧耗时量级
+            ladderapp::FbdGraph g;
+            ladderapp::FbdNode a;
+            a.id = "n1"; a.kind = "var"; a.label = "IN1"; a.x = 40; a.y = 40;
+            ladderapp::FbdNode b;
+            b.id = "n2"; b.kind = "out"; b.label = "OUT1"; b.x = 260; b.y = 40;
+            g.nodes = {a, b};
+            fe.LoadFrom(g);
+            PumpEvents(300);
+            const QImage img = view->grab().toImage();
+            int ink = 0, all = 0;
+            for (int y = 0; y < img.height(); y += 3)
+                for (int x = 0; x < img.width(); x += 3) {
+                    const QColor c = img.pixelColor(x, y);
+                    ++all;
+                    if (c.red() < 200 || c.green() < 200 || c.blue() < 200) ++ink;
+                }
+            QElapsedTimer t;
+            t.start();
+            const int frames = 20;
+            for (int k = 0; k < frames; ++k) {
+                view->verticalScrollBar()->setValue(view->verticalScrollBar()->value() + 8);
+                PumpEvents(2);
+            }
+            std::fprintf(stderr,
+                "[zoomcheck] FBD 画布：非背景像素=%.2f%%  滚动 %d 帧共 %.1fms\n",
+                all > 0 ? 100.0 * ink / all : 0.0, frames, t.nsecsElapsed() / 1e6);
+            // CODESYS 式手势：抓住输入引脚上的端点拖到空白松手＝断开
+            {
+                ladderapp::FbdGraph g3;
+                ladderapp::FbdNode n1, n2;
+                n1.id = "n1"; n1.kind = "var"; n1.label = "IN1"; n1.x = 40; n1.y = 40;
+                n2.id = "n2"; n2.kind = "out"; n2.label = "OUT1"; n2.x = 300; n2.y = 40;
+                g3.nodes = {n1, n2};
+                ladderapp::FbdEdge e;
+                e.from = "n1"; e.fromPin = 0; e.to = "n2"; e.toPin = 0;
+                g3.edges.push_back(e);
+                fe.LoadFrom(g3);
+                PumpEvents(300);
+                FbdBaseItem* dst = nullptr;
+                for (QGraphicsItem* gi : view->scene()->items())
+                    if (auto* fb = qgraphicsitem_cast<FbdBaseItem*>(gi))
+                        if (fb->id() == QStringLiteral("n2")) dst = fb;
+                if (dst != nullptr) {
+                    view->centerOn(QPointF(200, 140));   // 让参与测试的节点都在视口内
+                    PumpEvents(200);
+                    // 输入引脚场景坐标 → 视口坐标，发一串真实鼠标事件
+                    const QPoint pinPt = view->mapFromScene(
+                        dst->mapToScene(dst->PinPos(false, 0)));
+                    const QPoint farPt = pinPt + QPoint(60, 150);   // 空白处
+                    const QRect vpRect = view->viewport()->rect();
+                    std::fprintf(stderr,
+                        "[zoomcheck] FBD 拖端点：引脚点=(%d,%d) 空白点=(%d,%d) 视口=%dx%d\n",
+                        pinPt.x(), pinPt.y(), farPt.x(), farPt.y(),
+                        vpRect.width(), vpRect.height());
+                    auto send = [&](QEvent::Type t, const QPoint& p, Qt::MouseButton b) {
+                        QMouseEvent ev(t, QPointF(p), view->viewport()->mapToGlobal(p),
+                                       b, b, Qt::NoModifier);
+                        QApplication::sendEvent(view->viewport(), &ev);
+                    };
+                    send(QEvent::MouseButtonPress, pinPt, Qt::LeftButton);
+                    send(QEvent::MouseMove, pinPt + QPoint(20, 30), Qt::LeftButton);
+                    send(QEvent::MouseMove, farPt, Qt::LeftButton);
+                    send(QEvent::MouseButtonRelease, farPt, Qt::LeftButton);
+                    PumpEvents(250);
+                    const int afterDragOff = int(fe.Graph().edges.size());
+
+                    // 再验"改接"：装一条 n1→n3，从 n3 的输入引脚拖到 n2 的输入引脚
+                    ladderapp::FbdNode n3;
+                    n3.id = "n3"; n3.kind = "out"; n3.label = "OUT2"; n3.x = 300; n3.y = 200;
+                    ladderapp::FbdGraph g4;
+                    g4.nodes = {n1, n2, n3};
+                    ladderapp::FbdEdge e2;
+                    e2.from = "n1"; e2.fromPin = 0; e2.to = "n3"; e2.toPin = 0;
+                    g4.edges.push_back(e2);
+                    fe.LoadFrom(g4);
+                    PumpEvents(250);
+                    // 重新装载后图元已重建：按 id 重新找（旧指针已失效）
+                    auto findNode = [&](const QString& id) {
+                        for (QGraphicsItem* gi : view->scene()->items())
+                            if (auto* fb = qgraphicsitem_cast<FbdBaseItem*>(gi))
+                                if (fb->id() == id) return fb;
+                        return static_cast<FbdBaseItem*>(nullptr);
+                    };
+                    FbdBaseItem* src3 = findNode(QStringLiteral("n3"));
+                    FbdBaseItem* dst2 = findNode(QStringLiteral("n2"));
+                    if (src3 != nullptr && dst2 != nullptr) {
+                        const QPoint from = view->mapFromScene(
+                            src3->mapToScene(src3->PinPos(false, 0)));
+                        const QPoint to = view->mapFromScene(
+                            dst2->mapToScene(dst2->PinPos(false, 0)));
+                        send(QEvent::MouseButtonPress, from, Qt::LeftButton);
+                        send(QEvent::MouseMove, (from + to) / 2, Qt::LeftButton);
+                        send(QEvent::MouseMove, to, Qt::LeftButton);
+                        send(QEvent::MouseButtonRelease, to, Qt::LeftButton);
+                        PumpEvents(250);
+                    }
+                    const ladderapp::FbdGraph gAfter = fe.Graph();
+                    std::fprintf(stderr,
+                        "[zoomcheck] FBD 拖端点：拖到空白 连线数=%d（应 0）→ 改接后 连线数=%d"
+                        " 新目标=%s（应 n2）\n",
+                        afterDragOff, int(gAfter.edges.size()),
+                        gAfter.edges.empty() ? "-" : gAfter.edges.front().to.c_str());
+                }
+            }
+
+            // 断开连线：造一条连线 → 点得中（9px 容差）→ 选中后删除应消失
+            {
+                ladderapp::FbdGraph g2;
+                ladderapp::FbdNode m1, m2;
+                m1.id = "n1"; m1.kind = "var"; m1.label = "IN1"; m1.x = 40; m1.y = 40;
+                m2.id = "n2"; m2.kind = "out"; m2.label = "OUT1"; m2.x = 300; m2.y = 40;
+                g2.nodes = {m1, m2};
+                ladderapp::FbdEdge e;
+                e.from = "n1"; e.fromPin = 0; e.to = "n2"; e.toPin = 0;
+                g2.edges.push_back(e);
+                fe.LoadFrom(g2);
+                PumpEvents(300);
+                FbdEdgeItem* edge = nullptr;
+                for (QGraphicsItem* gi : view->scene()->items())
+                    if (auto* ei = qgraphicsitem_cast<FbdEdgeItem*>(gi)) edge = ei;
+                bool hitOk = false;
+                if (edge != nullptr) {
+                    // 取路径中点，向法线偏 3px：细线本体在这里命中不到，容差区内应命中
+                    const QPainterPath pth = edge->path();
+                    const QPointF mid = pth.pointAtPercent(0.5);
+                    hitOk = edge->shape().contains(edge->mapFromScene(mid + QPointF(0, 3)));
+                    edge->setSelected(true);
+                    fe.DeleteSelected();
+                    PumpEvents(200);
+                }
+                std::fprintf(stderr,
+                    "[zoomcheck] FBD 断开连线：连线图元=%s 9px容差命中=%d 删除后连线数=%d\n",
+                    edge != nullptr ? "有" : "无", hitOk ? 1 : 0,
+                    int(fe.Graph().edges.size()));
+            }
+        }
+        fe.close();
+    }
+
+    // 2b) SFC 缩放（独立构造，工程里有没有 SFC 页都能验）：直接读视图变换
+    {
+        SfcEditor se;
+        se.resize(700, 500);
+        se.show();
+        PumpEvents(300);
+        auto* view = se.findChild<QGraphicsView*>();
+        if (view != nullptr) {
+            for (double z : {1.0, 2.0, 0.5, 1.0}) {
+                se.SetZoom(z);
+                PumpEvents(150);
+                std::fprintf(stderr,
+                    "[zoomcheck] SFC zoom 请求=%.2f → 视图变换=%.3f (Zoom()=%.3f)\n",
+                    z, view->transform().m11(), se.Zoom());
+            }
+            // SFC 的"断开"：连线是转换端点的派生显示，删转换/删步都要连边一起清
+            ladderapp::SfcChart c;
+            ladderapp::SfcStep s1, s2, s3;
+            s1.id = "s1"; s1.name = "Step1"; s1.x = 0; s1.y = 0;
+            s2.id = "s2"; s2.name = "Step2"; s2.x = 0; s2.y = 160;
+            s3.id = "s3"; s3.name = "Step3"; s3.x = 0; s3.y = 320;
+            c.steps = {s1, s2, s3};
+            ladderapp::SfcTransition t1, t2;
+            t1.id = "t1"; t1.from = {"s1"}; t1.to = {"s2"}; t1.condition = "X0";
+            t2.id = "t2"; t2.from = {"s2"}; t2.to = {"s3"}; t2.condition = "X1";
+            c.transitions = {t1, t2};
+            se.LoadFrom(c);
+            PumpEvents(300);
+            auto linkCount = [&] {
+                int n = 0;
+                for (QGraphicsItem* gi : view->scene()->items())
+                    if (qgraphicsitem_cast<QGraphicsPathItem*>(gi)) ++n;
+                return n;
+            };
+            const int n0 = int(se.Chart().transitions.size());
+            const int l0 = linkCount();
+            // 路径 1：选中转换 → Del（连线随转换一起清掉）
+            for (QGraphicsItem* gi : view->scene()->items())
+                if (auto* ti = qgraphicsitem_cast<SfcTransitionItem*>(gi))
+                    if (ti->id() == QStringLiteral("t1")) ti->setSelected(true);
+            se.DeleteSelected();
+            PumpEvents(250);
+            const int n1 = int(se.Chart().transitions.size());
+            const int l1 = linkCount();
+            // 路径 2：选中步 → Del（级联删掉挂在它上的转换与连线）
+            for (QGraphicsItem* gi : view->scene()->items())
+                if (auto* si = qgraphicsitem_cast<SfcStepItem*>(gi))
+                    if (si->id() == QStringLiteral("s2")) si->setSelected(true);
+            se.DeleteSelected();
+            PumpEvents(250);
+            std::fprintf(stderr,
+                "[zoomcheck] SFC 断开：初始 转换=%d 连线=%d → 删转换后 转换=%d 连线=%d "
+                "→ 再删步后 转换=%d 连线=%d\n",
+                n0, l0, n1, l1, int(se.Chart().transitions.size()), linkCount());
+        }
+        se.close();
+    }
+
+    // 3) SFC 视图缩放：各档位都应画出图元（非背景像素占比 > 0）
+    for (int i = 0; tabs != nullptr && i < tabs->count(); ++i) {
+        auto* sfc = tabs->widget(i)->findChild<SfcEditor*>();
+        if (sfc == nullptr)
+            continue;
+        tabs->setCurrentIndex(i);
+        PumpEvents(300);
+        auto* view = tabs->widget(i)->findChild<QGraphicsView*>();
+        if (view == nullptr)
+            break;
+        for (double z : {1.0, 1.5, 0.5, 1.0}) {
+            sfc->SetZoom(z);
+            PumpEvents(400);
+            const QImage img = view->grab().toImage();
+            int ink = 0, all = 0;
+            for (int y = 0; y < img.height(); y += 3) {
+                for (int x = 0; x < img.width(); x += 3) {
+                    const QColor c = img.pixelColor(x, y);
+                    ++all;
+                    // 网格/底色是浅灰，图元（步框、转换、连线）明显更深或带色
+                    if (c.red() < 200 || c.green() < 200 || c.blue() < 200)
+                        ++ink;
+                }
+            }
+            std::fprintf(stderr, "[zoomcheck] SFC zoom=%.2f 抓图=%dx%d 图元像素=%.2f%%\n",
+                         z, img.width(), img.height(),
+                         all > 0 ? 100.0 * ink / all : 0.0);
+        }
+        break;
+    }
+}
+
 int main(int argc, char* argv[])
 {
     QApplication app(argc, argv);
@@ -1492,6 +2586,13 @@ int main(int argc, char* argv[])
     // 兜底标题栏：QMessageBox/QInputDialog 静态调用那四十多处没有插手点，
     // 靠这里在 Show 事件上统一补装（--shot / --qsscheck 同样生效）
     MDialog::InstallAutoChrome();
+
+    // 渲染/缩放/工具栏自检（LD_UICHECK=1）：放在主题与窗口图标就绪之后，
+    // 与正常启动的界面一致
+    if (qEnvironmentVariableIsSet("LD_UICHECK")) {
+        RunZoomCheck(app);
+        return 0;
+    }
 
     // --shot <目录>：加载多语言演示工程并逐页截图（视觉验收用）
     if (args.contains("--shot")) {

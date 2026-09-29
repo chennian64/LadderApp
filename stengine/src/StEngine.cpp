@@ -211,7 +211,10 @@ StCompileResult StEngine::Compile(const std::string& pouName,
                                   const std::string& source,
                                   const std::vector<std::string>& externalVars,
                                   const StTypeTable* types,
-                                  const StPouCatalog* catalog) {
+                                  const StPouCatalog* catalog,
+                                  const std::vector<std::string>* tasks,
+                                  const std::vector<std::pair<std::string,
+                                                                std::string>>* externalDecls) {
     StCompileResult result;
 
     const auto wrap = [&pouName](const st::StDiag& d) {
@@ -246,7 +249,7 @@ StCompileResult StEngine::Compile(const std::string& pouName,
         result.kind = prog.kind;
         result.declarationOnly = prog.codeGenDisabled;
         st::StCodegen cg(pouName, prog.kind, prog.returnType, externalVars, types,
-                         catalog);
+                         catalog, tasks, externalDecls);
         st::StCodegen::RunResult rr;
         cg.Run(prog, result.ops, rr);
         result.opLines = std::move(rr.opLines);
@@ -273,6 +276,8 @@ StCompileResult StEngine::Compile(const std::string& pouName,
         result.outputDecls = std::move(rr.outputDecls);
         result.inOutDecls = std::move(rr.inOutDecls);
         result.varDecls = std::move(rr.varDecls);
+        result.inputAggPlans = std::move(rr.inputAggPlans);
+        result.outputAggPlans = std::move(rr.outputAggPlans);
         result.retType = rr.retType;
         result.retVar = std::move(rr.retVar);
         result.ok = true;

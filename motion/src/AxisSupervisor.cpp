@@ -1,0 +1,777 @@
+#include "ladderapp/motion/AxisSupervisor.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace ladderapp {
+namespace motion {
+
+namespace {
+constexpr double kEps = 1e-9;
+constexpr size_t kLedgerCap = 128;
+
+bool BadFinite(double v) { return std::isnan(v) || std::isinf(v); }
+}  // namespace
+
+AxisSupervisor::AxisSupervisor(McAxisId id, AxisMotionConfig config)
+    : id_(id), config_(std::move(config)) {}
+
+// ---- 台账 ------------------------------------------------------------------
+
+AxisSupervisor::CmdRec& AxisSupervisor::Rec(int ticket) {
+    auto it = ledger_.find(ticket);
+    if (it == ledger_.end()) {
+        it = ledger_.emplace(ticket, CmdRec{}).first;
+        it->second.ticket = ticket;
+    }
+    return it->second;
+}
+
+AxisSupervisor::CmdRec* AxisSupervisor::FindRec(int ticket) {
+    auto it = ledger_.find(ticket);
+    return it == ledger_.end() ? nullptr : &it->second;
+}
+
+void AxisSupervisor::PruneLedger() {
+    if (ledger_.size() <= kLedgerCap) return;
+    // 先收可回收的：已终结、脉冲已被读走、非错误锁存；票据号最小的最旧。
+    std::vector<int> dead;
+    for (auto& kv : ledger_) {
+        CmdRec& r = kv.second;
+        if (!r.busy && !r.active && !r.donePulse && !r.abortedPulse && !r.error)
+            dead.push_back(kv.first);
+    }
+    std::sort(dead.begin(), dead.end());
+    for (size_t i = 0; i + kLedgerCap < ledger_.size() && i < dead.size(); ++i)
+        ledger_.erase(dead[i]);
+}
+
+void AxisSupervisor::AbortTicket(int ticket, ErrorId /*e*/) {
+    CmdRec* r = FindRec(ticket);
+    if (!r) return;
+    r->busy = false;
+    r->active = false;
+    r->inVelocity = false;
+    r->abortedPulse = true;   // 中止不是错误：无 ErrorID
+}
+
+void AxisSupervisor::EnterError(ErrorId e) {
+    state_ = AxisState::ErrorDisabled;
+    axisError_ = e;
+    stopLocked_ = false;
+    jogWanted_ = jogActive_ = false;
+    activeTicket_ = -1;
+    activeFinite_ = false;
+    stopTicket_ = haltTicket_ = homeTicket_ = superTicket_ = -1;
+    superRunning_ = false;
+    homingWaitBackend_ = false;
+    queue_.clear();
+    age_ = 0.0;
+    for (auto& kv : ledger_) {
+        CmdRec& r = kv.second;
+        if (r.busy || r.active || r.inVelocity) {
+            r.busy = r.active = r.inVelocity = false;
+            r.error = true;
+            r.errorId = e;
+        }
+    }
+}
+
+// ---- 后端动作下发（工程单位 -> counts 在这一层完成）------------------------
+
+void AxisSupervisor::EmitProfileMove(bool relative, double targetAbs,
+                                     double vel, double acc, double dec,
+                                     int dir) {
+    if (!backend_) return;
+    ProfileMoveReq req;
+    req.axis = id_;
+    auto t = PositionToCounts(targetAbs, config_.scale);
+    auto v = VelocityToCounts(vel, config_.scale);
+    auto a = AccelToCounts(acc, config_.scale);
+    auto d = AccelToCounts(dec, config_.scale);
+    if (!t.ok || !v.ok || !a.ok || !d.ok) {
+        EnterError(ErrorId::Overflow);
+        return;
+    }
+    req.targetCounts = t.value;
+    req.velocityCountsPerSec = v.value;
+    req.accelCountsPerSec2 = a.value;
+    req.decelCountsPerSec2 = d.value;
+    req.relative = relative;
+    req.direction = dir;
+    BackendResult r = backend_->ProfileMove(req);
+    if (!r.ok()) EnterError(r.error);
+}
+
+// ---- 电平命令 --------------------------------------------------------------
+
+void AxisSupervisor::SetPower(bool enable, bool enablePositive,
+                              bool enableNegative) {
+    powerEnPos_ = enablePositive;
+    powerEnNeg_ = enableNegative;
+    if (enable == powerOn_ && !(enable && state_ == AxisState::Disabled)) {
+        // 电平未变（ErrorDisabled 下重复 TRUE 不动作，需先 Reset）。
+        return;
+    }
+    if (enable) {
+        if (state_ == AxisState::ErrorDisabled) return;  // 需先 MC_Reset
+        if (backend_) {
+            BackendResult r = backend_->Enable(id_, enablePositive, enableNegative);
+            if (!r.ok()) { EnterError(r.error); return; }
+        }
+        powerOn_ = true;
+        if (state_ == AxisState::Disabled) {
+            state_ = AxisState::Standby;
+            pos_ = vel_ = 0.0;   // 使能即建立坐标基准（回零/SetPosition 再改）
+        }
+    } else {
+        if (!powerOn_ && state_ == AxisState::Disabled) return;
+        // 失能：中止在动与排队命令（CommandAborted 脉冲），状态回 Disabled。
+        if (activeTicket_ >= 0) AbortTicket(activeTicket_, ErrorId::None);
+        for (auto& q : queue_) AbortTicket(q.ticket, ErrorId::None);
+        if (superTicket_ >= 0 && superTicket_ != activeTicket_)
+            AbortTicket(superTicket_, ErrorId::None);
+        queue_.clear();
+        activeTicket_ = -1;
+        activeFinite_ = false;
+        superTicket_ = -1;
+        superRunning_ = false;
+        stopTicket_ = haltTicket_ = homeTicket_ = -1;
+        stopLocked_ = false;
+        jogWanted_ = jogActive_ = false;
+        homingWaitBackend_ = false;
+        age_ = 0.0;
+        vel_ = 0.0;
+        state_ = AxisState::Disabled;
+        powerOn_ = false;
+        if (backend_) backend_->Disable(id_);
+    }
+}
+
+void AxisSupervisor::SetJog(bool forward, bool backward, double velocity,
+                            double accel, double decel) {
+    if (forward && backward) {
+        EnterError(ErrorId::DirectionConflict);
+        jogWanted_ = false;
+        return;
+    }
+    jogWanted_ = forward || backward;
+    jogFwd_ = forward;
+    jogVel_ = velocity;
+    jogA_ = accel;
+    jogD_ = decel;
+}
+
+// ---- 参数校验与提交 --------------------------------------------------------
+
+bool AxisSupervisor::ValidateMove(const MoveRequest& req, ErrorId& err) const {
+    if (BadFinite(req.position) || BadFinite(req.velocity) ||
+        BadFinite(req.accel) || BadFinite(req.decel) || BadFinite(req.jerk)) {
+        err = ErrorId::InvalidParameter;
+        return false;
+    }
+    if (req.direction < 0 || req.direction > 3) {
+        err = ErrorId::InvalidParameter;
+        return false;
+    }
+    if (req.bufferMode != 0 && req.bufferMode != 1) {
+        err = ErrorId::BufferModeInvalid;
+        return false;
+    }
+    if (req.kind == MoveKind::SetPosition) {
+        if (req.mode != 0 && req.mode != 1) {
+            err = ErrorId::InvalidParameter;
+            return false;
+        }
+        return true;   // SetPosition 不校验运动参数
+    }
+    if (req.kind == MoveKind::Home) {
+        if (req.accel < 0.0 || req.decel < 0.0) {
+            err = ErrorId::InvalidParameter;
+            return false;
+        }
+        return true;
+    }
+    // 运动命令：速度/加减速度必须为正幅值（方向由 direction/位移符号表达）。
+    if (req.velocity <= 0.0 || req.accel <= 0.0 || req.decel <= 0.0) {
+        err = ErrorId::InvalidParameter;
+        return false;
+    }
+    return true;
+}
+
+double AxisSupervisor::ChainEnd() const {
+    if (!queue_.empty()) return queue_.back().targetAbs;
+    if (activeTicket_ >= 0) return prof_.EndPosition();
+    return pos_;
+}
+
+int AxisSupervisor::AllocTicketFor(const MoveRequest& req) {
+    int t = NewTicket();
+    CmdRec& r = Rec(t);
+    r.kind = req.kind;
+    r.busy = true;
+    PruneLedger();
+    return t;
+}
+
+int AxisSupervisor::StartFinite(const MoveRequest& req, double targetAbs) {
+    int ticket = AllocTicketFor(req);
+    prof_.Start(pos_, vel_, targetAbs - pos_, req.velocity, req.accel, req.decel);
+    age_ = 0.0;
+    profVmax_ = req.velocity;
+    profA_ = req.accel;
+    profD_ = req.decel;
+    activeTicket_ = ticket;
+    activeFinite_ = true;
+    state_ = AxisState::DiscreteMotion;
+    CmdRec& r = Rec(ticket);
+    r.active = true;
+    int dir = (targetAbs >= pos_) ? 1 : 2;
+    EmitProfileMove(/*relative=*/false, targetAbs, req.velocity, req.accel,
+                    req.decel, dir);
+    return ticket;
+}
+
+void AxisSupervisor::StartQueued(const QueuedCmd& q) {
+    prof_.Start(pos_, vel_, q.targetAbs - pos_, q.req.velocity, q.req.accel,
+                q.req.decel);
+    age_ = 0.0;
+    profVmax_ = q.req.velocity;
+    profA_ = q.req.accel;
+    profD_ = q.req.decel;
+    activeTicket_ = q.ticket;
+    activeFinite_ = true;
+    state_ = AxisState::DiscreteMotion;
+    CmdRec* r = FindRec(q.ticket);
+    if (r) r->active = true;
+    int dir = (q.targetAbs >= pos_) ? 1 : 2;
+    EmitProfileMove(/*relative=*/false, q.targetAbs, q.req.velocity,
+                    q.req.accel, q.req.decel, dir);
+}
+
+void AxisSupervisor::AbortActive() {
+    if (activeTicket_ >= 0) {
+        AbortTicket(activeTicket_, ErrorId::None);
+        activeTicket_ = -1;
+        activeFinite_ = false;
+    }
+    for (auto& q : queue_) AbortTicket(q.ticket, ErrorId::None);
+    queue_.clear();
+    if (superRunning_ || (superTicket_ >= 0 && superTicket_ != activeTicket_)) {
+        AbortTicket(superTicket_, ErrorId::None);
+        superTicket_ = -1;
+        superRunning_ = false;
+    }
+    jogActive_ = false;
+}
+
+void AxisSupervisor::StartBraking(int ticket, bool /*isStop*/, double decel) {
+    // 制动距离带符号：sign(v)*v²/(2dec)；v≈0 时零距离立即停。
+    const double dist = (std::fabs(vel_) > kEps)
+                            ? (vel_ >= 0 ? 1.0 : -1.0) * vel_ * vel_ / (2.0 * decel)
+                            : 0.0;
+    prof_.Start(pos_, vel_, dist, std::max(std::fabs(vel_), decel), decel, decel);
+    age_ = 0.0;
+    profVmax_ = std::fabs(vel_);
+    profA_ = profD_ = decel;
+    activeFinite_ = true;
+    state_ = AxisState::Stopping;
+    (void)ticket;
+}
+
+void AxisSupervisor::ShiftCoordinates(double delta) {
+    pos_ += delta;
+    prof_.ShiftWorld(delta);
+    for (auto& q : queue_) q.targetAbs += delta;
+    if (backend_) {
+        auto c = PositionToCounts(delta, config_.scale);
+        if (c.ok) backend_->SetPosOffset(id_, c.value);
+    }
+}
+
+int AxisSupervisor::Submit(const MoveRequest& req, ErrorId& err) {
+    if (!ValidateMove(req, err)) return -1;
+    if (state_ == AxisState::ErrorDisabled) { err = ErrorId::AxisErrorActive; return -1; }
+    if (state_ == AxisState::Disabled) { err = ErrorId::AxisDisabled; return -1; }
+    if (stopLocked_) { err = ErrorId::AxisLocked; return -1; }
+
+    // ---- MC_SetPosition：不产生运动，只改坐标基准 ----
+    if (req.kind == MoveKind::SetPosition) {
+        int ticket = AllocTicketFor(req);
+        const double delta = (req.mode == 1) ? req.position - pos_ : req.position;
+        ShiftCoordinates(delta);   // 内部已按 counts 尽力下发 SetPosOffset
+        // 同一周期登记即完成：Done 事件在紧随的 Update 发出。
+        instantDone_.push_back(ticket);
+        return ticket;
+    }
+
+    // ---- MC_Home ----
+    if (req.kind == MoveKind::Home) {
+        if (req.bufferMode == 1) { err = ErrorId::BufferConflict; return -1; }
+        int ticket = AllocTicketFor(req);
+        AbortActive();
+        homeTicket_ = ticket;
+        state_ = AxisState::Homing;
+        homePosition_ = req.position;
+        if (backend_) {
+            HomeReq h;
+            h.axis = id_;
+            h.method = req.mode;
+            auto pc = PositionToCounts(req.position, config_.scale);
+            h.positionCounts = pc.ok ? pc.value : 0;
+            BackendResult r = backend_->Home(h);
+            if (!r.ok()) {
+                CmdRec* r0 = FindRec(ticket);
+                if (r0) { r0->busy = false; r0->error = true; r0->errorId = r.error; }
+                homeTicket_ = -1;
+                EnterError(r.error);
+                return -1;
+            }
+            homingWaitBackend_ = true;   // 等 NotifyHomingComplete
+        }
+        return ticket;
+    }
+
+    // ---- MC_MoveVelocity：无限巡航（Buffered 不支持）----
+    if (req.kind == MoveKind::Velocity) {
+        if (req.bufferMode == 1) { err = ErrorId::BufferConflict; return -1; }
+        int ticket = AllocTicketFor(req);
+        AbortActive();
+        const double sign = (req.direction == 2) ? -1.0 : 1.0;
+        const double vc = sign * req.velocity;
+        prof_.StartCruise(pos_, vel_, vc, req.accel);
+        age_ = 0.0;
+        profVmax_ = req.velocity;
+        profA_ = req.accel;
+        profD_ = req.decel;
+        activeTicket_ = ticket;
+        activeFinite_ = false;
+        state_ = AxisState::ContinuousMotion;
+        CmdRec& r = Rec(ticket);
+        r.active = true;
+        if (backend_) {
+            VelocityMoveReq v;
+            v.axis = id_;
+            auto cv = VelocityToCounts(vc, config_.scale);
+            auto a = AccelToCounts(req.accel, config_.scale);
+            auto d = AccelToCounts(req.decel, config_.scale);
+            if (!cv.ok || !a.ok || !d.ok) { EnterError(ErrorId::Overflow); return -1; }
+            v.velocityCountsPerSec = cv.value;
+            v.accelCountsPerSec2 = a.value;
+            v.decelCountsPerSec2 = d.value;
+            BackendResult br = backend_->VelMove(v);
+            if (!br.ok()) { EnterError(br.error); return -1; }
+        }
+        return ticket;
+    }
+
+    // ---- MC_MoveSuperImposed ----
+    if (req.kind == MoveKind::SuperImposed) {
+        if (req.bufferMode == 1) { err = ErrorId::BufferConflict; return -1; }
+        if (std::fabs(req.position) <= kEps) { err = ErrorId::InvalidParameter; return -1; }
+        // 无在动主命令：叠加退化为普通相对定位（票据即主命令）。
+        if (activeTicket_ < 0 || !activeFinite_) {
+            MoveRequest rel = req;
+            rel.kind = MoveKind::Relative;
+            int ticket = AllocTicketFor(req);   // 保留 SuperImposed kind 记账
+            prof_.Start(pos_, vel_, req.position, req.velocity, req.accel, req.decel);
+            age_ = 0.0;
+            profVmax_ = req.velocity;
+            profA_ = req.accel;
+            profD_ = req.decel;
+            activeTicket_ = ticket;
+            activeFinite_ = true;
+            state_ = AxisState::DiscreteMotion;
+            Rec(ticket).active = true;
+            EmitProfileMove(/*relative=*/true, pos_ + req.position, req.velocity,
+                            req.accel, req.decel, req.position > 0 ? 1 : 2);
+            return ticket;
+        }
+        // 在动：主轨迹目标延伸代数和（主命令 Active 保持），叠加层独立计时给 Done。
+        int ticket = AllocTicketFor(req);
+        superTicket_ = ticket;
+        super_.Start(0.0, 0.0, req.position, req.velocity, req.accel, req.decel);
+        superAge_ = 0.0;
+        superRunning_ = true;
+        const double newEnd = prof_.EndPosition() + req.position;
+        prof_.ReplanFromHere(age_, newEnd, profVmax_, profA_, profD_);
+        age_ = 0.0;
+        Rec(ticket).active = true;
+        return ticket;
+    }
+
+    // ---- Abs / Rel / Additive ----
+    double target = req.position;
+    if (req.kind == MoveKind::Relative) {
+        target = (req.bufferMode == 1 ? ChainEnd() : pos_) + req.position;
+    } else if (req.kind == MoveKind::Additive) {
+        target = ChainEnd() + req.position;  // Abort/Buffered 都在链尾目标上叠加
+    }
+
+    if (req.bufferMode == 1 && (activeTicket_ >= 0 || !queue_.empty())) {
+        int ticket = AllocTicketFor(req);   // busy=TRUE, active=FALSE，排队等待
+        queue_.push_back({ticket, req, target});
+        return ticket;
+    }
+
+    AbortActive();
+    return StartFinite(req, target);
+}
+
+int AxisSupervisor::SubmitStop(double decel, ErrorId& err) {
+    if (decel <= 0.0 || BadFinite(decel)) { err = ErrorId::InvalidParameter; return -1; }
+    if (state_ == AxisState::ErrorDisabled) { err = ErrorId::AxisErrorActive; return -1; }
+    if (state_ == AxisState::Disabled) { err = ErrorId::AxisDisabled; return -1; }
+
+    int ticket = NewTicket();
+    CmdRec& r = Rec(ticket);
+    r.kind = MoveKind::Absolute;
+    r.busy = true;
+    AbortActive();
+    stopLocked_ = true;
+    stopTicket_ = ticket;
+    StartBraking(ticket, /*isStop=*/true, decel);
+    if (backend_) {
+        auto d = AccelToCounts(decel, config_.scale);
+        BackendResult br = backend_->Stop(id_, d.ok ? d.value : 0);
+        if (!br.ok()) { EnterError(br.error); return -1; }
+    }
+    return ticket;
+}
+
+int AxisSupervisor::SubmitHalt(ErrorId& err) {
+    if (state_ == AxisState::ErrorDisabled) { err = ErrorId::AxisErrorActive; return -1; }
+    if (state_ == AxisState::Disabled) { err = ErrorId::AxisDisabled; return -1; }
+
+    int ticket = NewTicket();
+    CmdRec& r = Rec(ticket);
+    r.kind = MoveKind::Absolute;
+    r.busy = true;
+    const double decel = profD_ > 0.0 ? profD_ : 1.0;
+    AbortActive();
+    haltTicket_ = ticket;
+    StartBraking(ticket, /*isStop=*/false, decel);
+    if (backend_) {
+        BackendResult br = backend_->HaltRaw(id_);
+        if (!br.ok()) { EnterError(br.error); return -1; }
+    }
+    return ticket;
+}
+
+int AxisSupervisor::SubmitReset(ErrorId& err) {
+    if (state_ != AxisState::ErrorDisabled && axisError_ == ErrorId::None) {
+        // 无错可清：幂等成功（PLCopen 允许 Standby 下 Reset）。
+        int ticket = NewTicket();
+        CmdRec& r = Rec(ticket);
+        r.busy = true;
+        instantDone_.push_back(ticket);
+        return ticket;
+    }
+    if (backend_) {
+        BackendResult br = backend_->Reset(id_);
+        if (!br.ok()) { err = br.error; return -1; }
+    }
+    int ticket = NewTicket();
+    CmdRec& r = Rec(ticket);
+    r.busy = true;
+    axisError_ = ErrorId::None;
+    // 清掉错误锁存记录。
+    for (auto& kv : ledger_) {
+        if (kv.second.error) {
+            kv.second.error = false;
+            kv.second.errorId = ErrorId::None;
+        }
+    }
+    // Power 电平仍在则自动重新使能回 Standby，否则回 Disabled。
+    if (powerOn_) {
+        if (backend_) backend_->Enable(id_, powerEnPos_, powerEnNeg_);
+        state_ = AxisState::Standby;
+    } else {
+        state_ = AxisState::Disabled;
+    }
+    instantDone_.push_back(ticket);
+    return ticket;
+}
+
+void AxisSupervisor::ReleaseStop() {
+    stopLocked_ = false;
+    stopTicket_ = -1;
+    if (state_ == AxisState::Stopping) state_ = AxisState::Standby;
+}
+
+void AxisSupervisor::ReleaseCommand(int ticket) {
+    auto it = ledger_.find(ticket);
+    if (it == ledger_.end()) return;
+    CmdRec& r = it->second;
+    if (!r.busy && !r.active) ledger_.erase(it);
+}
+
+void AxisSupervisor::NotifyHomingComplete(bool success, ErrorId e) {
+    if (state_ != AxisState::Homing || homeTicket_ < 0) return;
+    homingWaitBackend_ = false;
+    int ticket = homeTicket_;
+    homeTicket_ = -1;
+    CmdRec* r = FindRec(ticket);
+    if (!success) {
+        EnterError(e != ErrorId::None ? e : ErrorId::DriveFault);
+        return;
+    }
+    pos_ = homePosition_;   // 回零完成坐标
+    vel_ = 0.0;
+    state_ = AxisState::Standby;
+    if (r) { r->busy = false; r->active = false; r->donePulse = true; }
+}
+
+void AxisSupervisor::SetExternalFeedback(double posUnits, double velUnits) {
+    extFeedback_ = true;
+    extPos_ = posUnits;
+    extVel_ = velUnits;
+}
+
+// ---- 周期推进 --------------------------------------------------------------
+
+void AxisSupervisor::Update(double dt) {
+    if (dt < 0.0) dt = 0.0;
+
+    // 无后端回零：登记后首个周期立即完成。
+    if (state_ == AxisState::Homing && homeTicket_ >= 0 && !homingWaitBackend_) {
+        NotifyHomingComplete(true);
+    }
+
+    // Jog 电平：与在动命令的关系为抢占（Aborting 语义，Jog 自身无票据输出）。
+    if (powerOn_ && state_ != AxisState::ErrorDisabled &&
+        state_ != AxisState::Homing) {
+        if (jogWanted_ && !stopLocked_) {
+            if (!jogActive_ || state_ == AxisState::Standby ||
+                (activeTicket_ >= 0 && activeFinite_)) {
+                if (activeTicket_ >= 0) AbortActive();
+                jogActive_ = true;
+                const double vc = (jogFwd_ ? 1.0 : -1.0) * jogVel_;
+                prof_.StartCruise(pos_, vel_, vc, jogA_);
+                age_ = 0.0;
+                profVmax_ = jogVel_;
+                profA_ = profD_ = jogA_;
+                activeFinite_ = false;
+                state_ = AxisState::ContinuousMotion;
+                if (backend_) {
+                    VelocityMoveReq v;
+                    v.axis = id_;
+                    auto cv = VelocityToCounts(vc, config_.scale);
+                    auto a = AccelToCounts(jogA_, config_.scale);
+                    auto d = AccelToCounts(jogD_, config_.scale);
+                    if (cv.ok && a.ok && d.ok) {
+                        v.velocityCountsPerSec = cv.value;
+                        v.accelCountsPerSec2 = a.value;
+                        v.decelCountsPerSec2 = d.value;
+                        backend_->VelMove(v);
+                    }
+                }
+            }
+        } else if (jogActive_ && !jogWanted_) {
+            // 电平撤销：减速到 0（不锁定，停后 Standby）。
+            if (state_ == AxisState::ContinuousMotion) {
+                prof_.Start(pos_, vel_,
+                            (vel_ >= 0 ? 1.0 : -1.0) * vel_ * vel_ /
+                                (2.0 * std::max(jogD_, kEps)),
+                            std::max(std::fabs(vel_), jogD_), jogD_, jogD_);
+                age_ = 0.0;
+                activeFinite_ = true;
+                state_ = AxisState::Stopping;
+                if (backend_) backend_->HaltRaw(id_);
+            } else if (state_ == AxisState::Stopping) {
+                // 制动中，保持；到位在下面统一收口。
+            }
+        }
+    }
+
+    // 轨迹推进（离散/连续/停止/Jog 制动共用）。
+    bool profileLive = state_ == AxisState::DiscreteMotion ||
+                       state_ == AxisState::ContinuousMotion ||
+                       state_ == AxisState::Stopping;
+    if (profileLive) {
+        age_ += dt;
+        pos_ = prof_.Pos(age_);
+        vel_ = prof_.Vel(age_);
+
+        // 叠加层独立计时。
+        if (superRunning_) {
+            superAge_ += dt;
+            if (super_.Done(superAge_)) {
+                superRunning_ = false;
+                if (CmdRec* s = FindRec(superTicket_)) {
+                    s->active = false;
+                    s->busy = false;
+                    s->donePulse = true;
+                }
+                superTicket_ = -1;
+            }
+        }
+
+        if (prof_.Finite() && prof_.Done(age_)) {
+            pos_ = prof_.EndPosition();
+            vel_ = 0.0;
+            if (stopTicket_ >= 0) {
+                // MC_Stop：到位发 Done；轴保持 Stopping + 锁定直到 Execute 下降沿。
+                if (CmdRec* s = FindRec(stopTicket_)) {
+                    s->busy = false;
+                    s->donePulse = true;
+                }
+                activeTicket_ = -1;
+                activeFinite_ = false;
+                state_ = AxisState::Stopping;
+                if (!stopLocked_) {   // 理论上 Stop 必锁；防御性解锁
+                    stopTicket_ = -1;
+                    state_ = AxisState::Standby;
+                }
+            } else if (haltTicket_ >= 0) {
+                if (CmdRec* s = FindRec(haltTicket_)) {
+                    s->busy = false;
+                    s->donePulse = true;
+                }
+                haltTicket_ = -1;
+                activeTicket_ = -1;
+                activeFinite_ = false;
+                state_ = AxisState::Standby;
+            } else if (jogActive_) {
+                jogActive_ = false;
+                activeTicket_ = -1;
+                state_ = AxisState::Standby;
+            } else if (activeTicket_ >= 0) {
+                int ticket = activeTicket_;
+                if (CmdRec* s = FindRec(ticket)) {
+                    s->busy = false;
+                    s->active = false;
+                    s->inVelocity = false;
+                    s->donePulse = true;
+                }
+                activeTicket_ = -1;
+                activeFinite_ = false;
+                if (!queue_.empty()) {
+                    QueuedCmd q = queue_.front();
+                    queue_.pop_front();
+                    StartQueued(q);
+                } else {
+                    state_ = AxisState::Standby;
+                }
+            }
+        } else if (activeTicket_ >= 0 && state_ == AxisState::ContinuousMotion) {
+            // 巡航到达：MoveVelocity 的 InVelocity 电平。
+            if (CmdRec* s = FindRec(activeTicket_))
+                s->inVelocity = !prof_.IsAccelerating(age_);
+        }
+    }
+
+    // 即时完成命令（SetPosition/Reset）在周期推进点发 Done 事件。
+    for (int ticket : instantDone_) {
+        if (CmdRec* s = FindRec(ticket)) {
+            s->busy = false;
+            s->donePulse = true;
+        }
+    }
+    instantDone_.clear();
+}
+
+// ---- 查询 ------------------------------------------------------------------
+
+unsigned AxisSupervisor::StatusWord() const {
+    unsigned w = 0;
+    if (state_ == AxisState::ErrorDisabled) w |= kStatError;
+    if (state_ == AxisState::Disabled) w |= kStatDisabled;
+    if (state_ == AxisState::Stopping) w |= kStatStopping;
+    if (state_ == AxisState::Homing) w |= kStatHoming;
+    if (state_ == AxisState::Standby) w |= kStatStandStill;
+    if (state_ == AxisState::DiscreteMotion) w |= kStatDiscreteMotion;
+    if (state_ == AxisState::ContinuousMotion) w |= kStatContinuousMotion;
+    if (state_ == AxisState::SynchronizedMotion) w |= kStatSynchronizedMotion;
+    if (state_ == AxisState::DiscreteMotion ||
+        state_ == AxisState::ContinuousMotion ||
+        state_ == AxisState::Stopping) {
+        if (prof_.IsAccelerating(age_)) w |= kStatAccelerating;
+        if (prof_.IsDecelerating(age_)) w |= kStatDecelerating;
+        if (state_ == AxisState::ContinuousMotion &&
+            !prof_.IsAccelerating(age_) && !prof_.IsDecelerating(age_) &&
+            std::fabs(vel_) > kEps) {
+            w |= kStatConstantVelocity;
+        }
+    }
+    return w;
+}
+
+CommandStatus AxisSupervisor::PollCommand(int ticket) {
+    CommandStatus out;
+    CmdRec* r = FindRec(ticket);
+    if (!r) return out;
+    out.busy = r->busy;
+    out.active = r->active;
+    out.inVelocity = r->inVelocity;
+    out.error = r->error;
+    out.errorId = r->errorId;
+    out.donePulse = r->donePulse;
+    out.abortedPulse = r->abortedPulse;
+    r->donePulse = false;   // 事件脉冲读后即清
+    r->abortedPulse = false;
+    return out;
+}
+
+int AxisSupervisor::TicketSelector(int ticket, TicketField field) {
+    return kTicketSelBase | ((ticket & 0x7FF) << 3) | (field & 0x7);
+}
+
+bool AxisSupervisor::DecodeTicketSelector(int selector, int& ticket,
+                                          TicketField& field) {
+    if ((selector & kTicketSelBase) == 0) return false;
+    ticket = (selector >> 3) & 0x7FF;
+    field = static_cast<TicketField>(selector & 0x7);
+    return true;
+}
+
+std::int64_t AxisSupervisor::GetI(int selector) {
+    int ticket = 0;
+    TicketField field = kTfBusy;
+    if (DecodeTicketSelector(selector, ticket, field)) {
+        // 经 PollCommand 取脉冲（读后清）；电平位不受影响。
+        CommandStatus s = PollCommand(ticket);
+        switch (field) {
+            case kTfBusy: return s.busy ? 1 : 0;
+            case kTfActive: return s.active ? 1 : 0;
+            case kTfDone: return s.donePulse ? 1 : 0;
+            case kTfAborted: return s.abortedPulse ? 1 : 0;
+            case kTfError: return s.error ? 1 : 0;
+            case kTfInVelocity: return s.inVelocity ? 1 : 0;
+            case kTfErrorId: return ErrorCode(s.errorId);
+            case kTfPacked: {
+                long long w = 0;
+                if (s.busy) w |= 1;
+                if (s.active) w |= 2;
+                if (s.donePulse) w |= 4;
+                if (s.abortedPulse) w |= 8;
+                if (s.error) w |= 16;
+                if (s.inVelocity) w |= 32;
+                return w;
+            }
+        }
+        return 0;
+    }
+    switch (selector) {
+        case kSelState: return static_cast<std::int64_t>(state_);
+        case kSelStatusWord: return StatusWord();
+        case kSelErrorId: return ErrorCode(axisError_);
+        case kSelEnabled: return Enabled() ? 1 : 0;
+        case kSelInVelocity:
+            return (state_ == AxisState::ContinuousMotion &&
+                    !prof_.IsAccelerating(age_)) ? 1 : 0;
+        default: return 0;
+    }
+}
+
+double AxisSupervisor::GetR(int selector) const {
+    switch (selector) {
+        case kSelRPosition: return extFeedback_ ? extPos_ : pos_;
+        case kSelRVelocity: return extFeedback_ ? extVel_ : vel_;
+        default: return 0.0;
+    }
+}
+
+}  // namespace motion
+}  // namespace ladderapp

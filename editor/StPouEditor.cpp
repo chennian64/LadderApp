@@ -42,7 +42,7 @@ StPouEditor::StPouEditor(QWidget* parent) : QWidget(parent)
 
     // ---- 实现区 ----
     m_body = new StEditor(this);
-    new StHighlighter(m_body->document());
+    m_bodyHl = new StHighlighter(m_body->document());
 
     // 上下分栏：定义 1 : 实现 3，可拖动
     auto* splitter = new QSplitter(Qt::Vertical, this);
@@ -211,6 +211,11 @@ void StPouEditor::SetCompletionWords(const QStringList& words)
 void StPouEditor::SetInstanceMembers(const QMap<QString, QStringList>& members)
 {
     m_body->SetInstanceMembers(members);
+}
+
+StHighlighter* StPouEditor::DeclHighlighter() const
+{
+    return m_decl->Highlighter();
 }
 
 int StPouEditor::BodyOffset() const

@@ -1,6 +1,7 @@
 #include "IlEditor.h"
 #include "IlHighlighter.h"
 
+#include <QKeyEvent>
 #include <QPainter>
 #include <QTextBlock>
 
@@ -19,7 +20,7 @@ IlEditor::IlEditor(QWidget* parent) : QPlainTextEdit(parent)
     setFrameShape(QFrame::NoFrame);
 
     m_sidebar = new IlEditorSidebar(this);
-    new IlHighlighter(document());
+    m_highlighter = new IlHighlighter(document());
 
     connect(this, &QPlainTextEdit::blockCountChanged, this,
             [this](int) { updateSidebarViewport(); });
@@ -74,6 +75,66 @@ void IlEditor::GotoLine(int line)
     setTextCursor(c);
     centerCursor();
     setFocus();
+}
+
+void IlEditor::SetUndeclaredPromptEnabled(bool on)
+{
+    m_promptUndeclared = on;
+}
+
+void IlEditor::CheckUndeclaredAtCursor()
+{
+    if (m_promptUndeclared) notifyWordCommitted(QString());
+}
+
+void IlEditor::notifyWordCommitted(const QString& separator)
+{
+    if (!m_promptUndeclared) return;
+    const int pos = textCursor().position();
+    if (pos <= 0) return;
+    const QString text = toPlainText();
+
+    auto isWordChar = [](QChar c) { return c.isLetterOrNumber() || c == QChar('_'); };
+
+    int end = pos;
+    if (!separator.isEmpty()) {
+        if (!separator.at(0).isSpace() && !isWordChar(separator.at(0)))
+            end = pos - separator.size();
+    }
+    if (end <= 0) return;
+    int start = end;
+    while (start > 0 && isWordChar(text[start - 1])) --start;
+    if (start >= end) return;
+    if (start > 0 && isWordChar(text[start - 1])) return;
+
+    const QString word = text.mid(start, end - start);
+    if (word.isEmpty()) return;
+    if (word == m_lastCommittedWord && separator.isEmpty()) return;
+    m_lastCommittedWord = word;
+
+    int line = 0, lineStart = 0;
+    for (int i = 0; i < start && i < text.size(); ++i) {
+        if (text[i] == QLatin1Char('\n')) { ++line; lineStart = i + 1; }
+    }
+    emit wordCommitted(word, line, start - lineStart);
+}
+
+void IlEditor::keyPressEvent(QKeyEvent* e)
+{
+    QPlainTextEdit::keyPressEvent(e);
+    if (!m_promptUndeclared || e->key() == Qt::Key_Backspace) return;
+    const QString t = e->text();
+    const bool isSeparator =
+        (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) ||
+        (!t.isEmpty() && !t.at(0).isLetterOrNumber() && t.at(0) != QChar('_') &&
+         t.at(0) != QChar('.') && t.at(0) != QChar('#'));
+    if (isSeparator) notifyWordCommitted(t);
+}
+
+void IlEditor::focusOutEvent(QFocusEvent* e)
+{
+    notifyWordCommitted(QString());
+    QPlainTextEdit::focusOutEvent(e);
 }
 
 IlEditorSidebar::IlEditorSidebar(IlEditor* editor)

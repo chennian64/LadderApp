@@ -18,6 +18,7 @@
 
 #include "ladderapp/common/DirectAddr.hpp"
 #include "ladderapp/common/IecLib.hpp"
+#include "ladderapp/common/IecExtLib.hpp"
 #include "ladderapp/common/StInclude.hpp"
 #include "ladderapp/common/StLink.hpp"
 #include "ladderapp/iec/FbdCompiler.hpp"
@@ -76,6 +77,34 @@ std::string NormIecType(const std::string& t) {
     for (char& c : up)
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return up;
+}
+
+// 声明类型文本 -> 字符串槽的 aux（低 52 位容量 + bit62 宽窄标记），供上位机写
+// 字符串时按**声明容量**截断：CHAR/WCHAR 是单码点，未写 [n] 用 IEC 默认 80，
+// 宽窄跟着类型名（"WSTRING"/"WCHAR" 打头）。文本认不出来就返回 0 = 不截断，
+// 与中间临时量的同一条规则。
+long long StrAuxForType(const std::string& t) {
+    std::string up;
+    for (char c : t)
+        up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (up.empty()) return 0;
+    const bool wide = up.rfind("WSTRING", 0) == 0 || up.rfind("WCHAR", 0) == 0;
+    const bool isChar = up.rfind("CHAR", 0) == 0 || up.rfind("WCHAR", 0) == 0;
+    if (!wide && !isChar && up.rfind("STRING", 0) != 0) return 0;
+    long long cap = isChar ? 1 : 80;
+    const size_t lb = up.find('[');
+    if (lb != std::string::npos) {
+        const size_t rb = up.find(']', lb + 1);
+        long long v = 0;
+        bool any = false;
+        for (size_t k = lb + 1; k != (rb == std::string::npos ? lb + 1 : rb); ++k) {
+            if (up[k] < '0' || up[k] > '9') { any = false; break; }
+            v = v * 10 + (up[k] - '0');
+            any = true;
+        }
+        if (any && v > 0) cap = v;
+    }
+    return ir::PackStrAux(cap, wide);
 }
 
 // EtherCAT 从站的数字量通道：把 bridge 的 GetIO/SetIO(slave, idx) 套成 IoChannelSource
@@ -623,6 +652,8 @@ void RuntimeEngine::BuildSchedule(const std::vector<std::string>& segmentPous) {
                       : tc.name;
         st.intervalUs = tc.intervalUs > 0 ? tc.intervalUs : 0;
         st.priority = tc.priority;
+        st.watchdogUs = tc.watchdogUs > 0 ? tc.watchdogUs : 0;
+        st.single = tc.single;
         for (const auto& p : tc.pous) {
             auto it = segOf.find(p);
             if (it == segOf.end()) {
@@ -663,21 +694,138 @@ void RuntimeEngine::BuildSchedule(const std::vector<std::string>& segmentPous) {
     for (const auto& t : schedTasks_)
         detail += " " + t.name + "(interval=" + std::to_string(t.intervalUs) +
                   "us,prio=" + std::to_string(t.priority) +
-                  ",segs=" + std::to_string(t.segIds.size()) + ")";
+                  ",watchdog=" + std::to_string(t.WatchdogLimit()) +
+                  "us,segs=" + std::to_string(t.segIds.size()) + ")";
     Log("任务调度启用:" + detail);
     if (BasePeriodUs() != EffectiveCycleUs())
         Log("基周期取最快任务周期 " + std::to_string(BasePeriodUs()) + "μs（工程扫描周期 " +
             std::to_string(EffectiveCycleUs()) + "μs）");
 }
 
+bool AccountActivation(ScheduledTask& t, long long usedUs,
+                         long long basePeriodUs) {
+    t.lastUs = usedUs;
+    if (usedUs > t.maxUs) t.maxUs = usedUs;
+    long long limit = t.WatchdogLimit();
+    if (limit <= 0) limit = basePeriodUs > 0 ? 2 * basePeriodUs : 0;
+    if (limit <= 0 || usedUs <= limit) return false;
+    t.inError = true;
+    return true;
+}
+
+bool RuntimeEngine::TaskFaulted() const {
+    // 读镜像而不是 schedTasks_：后者由扫描线程改，UI/控制台读它就是竞争
+    return errBits_.load(std::memory_order_relaxed) != 0;
+}
+
+int RuntimeEngine::TaskIndexByName(const std::string& name) const {
+    for (size_t i = 0; i < schedTasks_.size(); ++i) {
+        std::string a, b;
+        for (unsigned char ch : schedTasks_[i].name)
+            a += static_cast<char>(std::toupper(ch));
+        for (unsigned char ch : name) b += static_cast<char>(std::toupper(ch));
+        if (a == b) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+bool RuntimeEngine::StopTask(const std::string& name) {
+    const int i = TaskIndexByName(name);
+    if (i < 0) return false;
+    reqStop_.fetch_or(1ULL << i);
+    return true;
+}
+
+bool RuntimeEngine::StartTask(const std::string& name) {
+    const int i = TaskIndexByName(name);
+    if (i < 0) return false;
+    reqStart_.fetch_or(1ULL << i);
+    return true;
+}
+
+bool RuntimeEngine::ResetTask(const std::string& name) {
+    const int i = TaskIndexByName(name);
+    if (i < 0) return false;
+    reqReset_.fetch_or(1ULL << i);
+    return true;
+}
+
+void RuntimeEngine::ApplyTaskRequests() {
+    const uint64_t stop = reqStop_.exchange(0), start = reqStart_.exchange(0),
+                   reset = reqReset_.exchange(0);
+    if (stop | start | reset) {
+        for (size_t i = 0; i < schedTasks_.size(); ++i) {
+            const uint64_t bit = 1ULL << i;
+            ScheduledTask& t = schedTasks_[i];
+            if ((stop & bit) && !t.stopped) {
+                t.stopped = true;
+                Log("任务 " + t.name + " 停止：当前激活跑完后不再激活（t.STOP()）");
+            }
+            if ((stop & bit) && t.single) t.pending = false;   // 停止撤掉未消费的触发
+            if ((start & bit) && t.stopped) {
+                t.stopped = false;
+                Log("任务 " + t.name + " 启动（t.START()）");
+            }
+            // SINGLE 的 START = 触发一次（不管是否在跑，攒到下一次激活；不加日志——
+            // 周期任务里每拍都 START 的话会刷爆日志，状态行里看 pending 即可）
+            if ((start & bit) && t.single) t.pending = true;
+            if ((reset & bit) && t.inError) {
+                t.inError = false;
+                Log("任务 " + t.name + " 复位：清除 ERROR 状态（t.RESET()；"
+                    "任务变量的初值不动，那要等每实例作用域）");
+            }
+            if ((reset & bit) && t.single) t.pending = false;  // 复位连未消费的触发一起撤
+        }
+    }
+    // 显示镜像每拍重算：读侧（控制台/状态栏）只看这两个原子量
+    uint64_t e = 0, s = 0;
+    for (size_t i = 0; i < schedTasks_.size(); ++i) {
+        if (schedTasks_[i].inError) e |= 1ULL << i;
+        if (schedTasks_[i].stopped) s |= 1ULL << i;
+    }
+    errBits_.store(e, std::memory_order_relaxed);
+    stopBits_.store(s, std::memory_order_relaxed);
+}
+
+std::string RuntimeEngine::TaskStatusText() const {
+    if (schedTasks_.empty()) return "任务: 无任务表（每周期全段执行）";
+    const uint64_t e = errBits_.load(std::memory_order_relaxed);
+    const uint64_t s = stopBits_.load(std::memory_order_relaxed);
+    std::string out = "任务（基周期 " + std::to_string(BasePeriodUs()) + " μs）:";
+    for (size_t i = 0; i < schedTasks_.size(); ++i) {
+        const ScheduledTask& t = schedTasks_[i];
+        const char* st = (e & (1ULL << i))    ? "ERROR"
+                       : (s & (1ULL << i))    ? "STOPPED"
+                       : t.single && t.pending ? "PENDING"
+                       : t.single              ? "IDLE"
+                                               : "RUNNING";
+        out += " " + t.name + "[" + st + "] interval=" +
+               (t.single ? std::string("single-shot") : std::to_string(t.intervalUs) + "us") +
+               " prio=" + std::to_string(t.priority) +
+               " watchdog=" + std::to_string(t.WatchdogLimit()) +
+               " last=" + std::to_string(t.lastUs) + "us max=" + std::to_string(t.maxUs) +
+               "us segs=" + std::to_string(t.segIds.size());
+    }
+    return out;
+}
+
 std::vector<std::size_t> RuntimeEngine::TakeDueTasks(long long nowUs) {
+    // 先落地 STOP/START/RESET 的请求再决定谁跑：放在这里而不是周期开头，是为了
+    // "停过的任务下一拍就不在名单上"这个结论对控制台/单测也成立（它们不起扫描线程）。
+    ApplyTaskRequests();
     std::vector<std::size_t> due;
-    for (size_t i = 0; i < schedTasks_.size(); ++i)
-        if (schedTasks_[i].nextDueUs <= nowUs) due.push_back(i);
+    for (size_t i = 0; i < schedTasks_.size(); ++i) {
+        const ScheduledTask& t = schedTasks_[i];
+        if (t.inError || t.stopped) continue;
+        // SINGLE 任务不看时钟，只看 START() 攒下的触发；周期任务照旧按 nextDueUs
+        if (t.single ? !t.pending : t.nextDueUs > nowUs) continue;
+        due.push_back(i);
+    }
     if (due.empty()) return due;   // 这一拍没有任务到期（基周期比所有任务周期都快）
 
     // 同一拍里多个任务到期：优先级大的先跑，同优先级按声明序。单线程协作式调度，
-    // 没有真抢占也没有看门狗 —— 优先级只决定"谁先算"。
+    // 没有真抢占 —— 优先级只决定"谁先算"；看门狗是事后判（见 AccountActivation），
+    // 超时的那个任务从下一拍起不再激活。
     std::sort(due.begin(), due.end(), [this](size_t a, size_t b) {
         const ScheduledTask& x = schedTasks_[a];
         const ScheduledTask& y = schedTasks_[b];
@@ -686,6 +834,10 @@ std::vector<std::size_t> RuntimeEngine::TakeDueTasks(long long nowUs) {
     });
     for (size_t i : due) {
         ScheduledTask& t = schedTasks_[i];
+        if (t.single) {
+            t.pending = false;   // 触发随"被选中"消费（同周期任务在这里推进 nextDueUs）
+            continue;
+        }
         const long long iv = t.intervalUs > 0 ? t.intervalUs : BasePeriodUs();
         t.nextDueUs += iv;
         // 落后就重置基准、不补跑：把上一拍漏算的输出补出来，比丢一拍更危险
@@ -701,11 +853,12 @@ void RuntimeEngine::RunScheduledCycle(long long nowUs) {
         interp_.RunActivation(t.segIds);
         const long long usedUs = std::chrono::duration_cast<std::chrono::microseconds>(
                                      std::chrono::steady_clock::now() - t0).count();
-        const long long iv = t.intervalUs > 0 ? t.intervalUs : BasePeriodUs();
-        if (usedUs > 2 * iv && nowUs - t.lastWarnUs >= 1000000) {
-            t.lastWarnUs = nowUs;
-            Log("警告: 任务 " + t.name + " 执行耗时 " + std::to_string(usedUs) +
-                "μs 超过其周期 " + std::to_string(iv) + "μs 的 2 倍（已限频告警）");
+        // 看门狗：超过线就转入 ERROR 并点名一次。旧行为只是限频告警、任务照样
+        // 每拍跑，等于把"这一拍已经算不完了"这件事只写在日志里。
+        if (AccountActivation(t, usedUs, BasePeriodUs())) {
+            Log("任务 " + t.name + " 激活耗时 " + std::to_string(usedUs) +
+                "μs 超过看门狗 " + std::to_string(t.WatchdogLimit()) +
+                "μs → 转入 ERROR，后续不再激活（重新装载工程才复位）");
         }
     }
 }
@@ -736,8 +889,43 @@ void RuntimeEngine::LogScanOverrun(long long elapsedUs, long long periodUs) {
         std::to_string(periodUs) + "us 的 2 倍");
 }
 
+IlContext RuntimeEngine::BuildIlContext(const PouDoc* pou, const StTypeTable& types,
+                                        const std::vector<StPouSignature>& catalog,
+                                        const std::vector<std::string>& extraNames) const {
+    IlContext ictx;
+    std::set<std::string> have;
+    auto lowerName = [](const std::string& t) {
+        std::string r;
+        r.reserve(t.size());
+        for (char c : t)
+            r += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return r;
+    };
+    if (pou != nullptr) {
+        for (const auto& v : pou->vars) {
+            ictx.decls.push_back(IlVarDecl{v.name, v.type});
+            have.insert(lowerName(v.name));
+        }
+    }
+    for (const auto& [n, t] : VisibleVarDecls(project_)) {
+        if (!have.insert(lowerName(n)).second) continue;
+        ictx.externals.push_back(IlVarDecl{n, t});
+    }
+    for (const auto& n : extraNames) {   // 只有名字、没有类型的那批
+        if (n.empty() || !have.insert(lowerName(n)).second) continue;
+        ictx.externals.push_back(IlVarDecl{n, ""});
+    }
+    ictx.types = &types;
+    ictx.catalog = &catalog;
+    return ictx;
+}
+
 int RuntimeEngine::LoadAndCompile(const std::string& path) {
     loaded_ = false;
+    // 装载新工程先清空强制表：旧工程的槽名与新工程没有对应关系，留着就是
+    // "某个名字永远写不进去"却又说不出为什么。CODESYS 同口径（下载清强制）。
+    if (const std::size_t n = interp_.ReleaseAllForces())
+        Log("装载新工程：撤除强制 " + std::to_string(n) + " 处");
     projectPath_ = path;
     varTypes_.clear();  // 变量类型表随工程重建（见 RuntimeEngine::VarTypes）
     fbVarTypes_.clear();
@@ -753,11 +941,31 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
         std::fprintf(stderr, "加载工程失败: %s\n", err.c_str());
         return 1;
     }
+    // EtherCAT 运动组态校验（轴缩放为正、轴组成员合法、凸轮表单调等）：MC_* FB
+    // 与运行时运动管理层都假定这些不变量成立，装载期挡住比跑到一半 oops 强。
+    if (!ValidateEtherCatConfig(project_.ethercat, err)) {
+        std::fprintf(stderr, "EtherCAT 组态无效: %s\n", err.c_str());
+        return 1;
+    }
     Log("工程已加载: " + path + "（format=" + std::to_string(project_.format) +
         ", ethercat.cycleUs=" + std::to_string(project_.ethercat.cycleUs) +
         ", axes=" + std::to_string(project_.ethercat.axes.size()) +
+        ", groups=" + std::to_string(project_.ethercat.groups.size()) +
+        ", camTables=" + std::to_string(project_.ethercat.camTables.size()) +
         ", ioBits=" + std::to_string(project_.ethercat.ioBits.size()) +
         ", pous=" + std::to_string(project_.pous.size()) + "）");
+    for (const auto& g : project_.ethercat.groups) {
+        std::string axes;
+        for (int id : g.axes) {
+            if (!axes.empty()) axes += ",";
+            axes += std::to_string(id);
+        }
+        Log("  轴组 " + g.name + ": 轴 [" + axes + "]");
+    }
+    for (const auto& t : project_.ethercat.camTables) {
+        Log("  凸轮表 " + t.name + ": " + std::to_string(t.points.size()) + " 点、" +
+            (t.periodic ? "周期" : "非周期"));
+    }
 
     // 外部变量基础集（PROGRAM 可引用）：各 LD POU 符号 + IO 位 + 轴状态变量
     // + 全局变量 + 各 POU 声明变量（多语言共享同一变量表）
@@ -769,8 +977,11 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
     }
     for (const auto& b : project_.ethercat.ioBits) baseExternals.push_back(b.name);
     for (const auto& a : project_.ethercat.axes) {
+        baseExternals.push_back(a.name);  // AXIS_REF 全局实例（成员访问只需基名）
         for (const auto& n : AxisStatusVars(a.name)) baseExternals.push_back(n);
     }
+    for (const auto& g : project_.ethercat.groups)
+        baseExternals.push_back(g.name);  // AXIS_GROUP_REF 全局实例
     for (const auto& v : project_.globals) baseExternals.push_back(v.name);
     for (const auto& p : project_.pous) {
         for (const auto& v : p.vars) baseExternals.push_back(v.name);
@@ -791,12 +1002,29 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
         return 2;
     }
     StTypeTable types;
-    if (!project_.stTypes.empty()) {
+    // 内置运动控制类型（AXIS_REF/AXIS_GROUP_REF）与工程 TYPE 拼成一段文本只解析一次：
+    // ParseTypes 每次调用都会清空 out，分两次解析既查不到"工程重名定义内置类型"，
+    // 还会把先入表的内置类型冲掉。工程里重名定义会以"重复类型"被拒绝，保证 47 个
+    // MC FB 的形参类型只有一份。
+    const std::string builtinTypes = IecBuiltinTypeSource();
+    const int builtinTypeLines =
+        static_cast<int>(std::count(builtinTypes.begin(), builtinTypes.end(), '\n') + 1);
+    const std::string allTypeSrc =
+        project_.stTypes.empty() ? builtinTypes
+                                 : builtinTypes + "\n" + typeInc.text();
+    {
         std::vector<StError> terrs;
-        if (!StEngine::ParseTypes(typeInc.text(), types, &terrs)) {
-            for (const auto& e : terrs)
-                std::fprintf(stderr, "%s: %s\n",
-                             typeInc.Locate(e.line, e.col).c_str(), e.message.c_str());
+        if (!StEngine::ParseTypes(allTypeSrc, types, &terrs)) {
+            for (const auto& e : terrs) {
+                const int localLine = e.line - builtinTypeLines;
+                if (project_.stTypes.empty() || localLine <= 0)
+                    std::fprintf(stderr, "内置 TYPE:%d:%d: %s\n", e.line, e.col,
+                                 e.message.c_str());
+                else
+                    std::fprintf(stderr, "%s: %s\n",
+                                 typeInc.Locate(localLine, e.col).c_str(),
+                                 e.message.c_str());
+            }
             return 2;
         }
     }
@@ -816,6 +1044,8 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
     // 静默跑内置版本，是"看着没生效"那一类最难查的问题。
     std::vector<const PouDoc*> fbSources;
     for (const auto& libPou : IecStandardLibrary()) fbSources.push_back(&libPou);
+    for (const auto& libPou : McMotionLibrary()) fbSources.push_back(&libPou);
+    for (const auto& libPou : IecExtensionLibrary()) fbSources.push_back(&libPou);
     for (const auto& p : project_.pous) {
         if (p.kind == PouKind::Program) continue;
         fbSources.push_back(&p);
@@ -897,7 +1127,28 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
         lp.inputs = r.inputs;
         lp.outputs = r.outputs;
         lp.inOuts = r.inOuts;
+        // 聚合形参元数据：StLink 据此做按引用改址（IN_OUT 结构体/数组）与
+        // 逐槽拷入（INPUT 结构体/数组）
+        for (const auto& p : r.inOutDecls)
+            if (p.agg != 0) lp.inOutAgg.push_back(p.name);
+        for (const auto& pl : r.inputAggPlans) {
+            StLinkedAggPlan cp;
+            cp.formal = pl.formal;
+            for (const auto& s : pl.leaves)
+                cp.leaves.push_back({s.suffix, s.kind, s.cap});
+            lp.inputAgg.push_back(std::move(cp));
+        }
+        // 聚合 VAR_OUTPUT 的逐槽拷回计划（IEC 61131-3 允许聚合输出）
+        for (const auto& pl : r.outputAggPlans) {
+            StLinkedAggPlan cp;
+            cp.formal = pl.formal;
+            for (const auto& s : pl.leaves)
+                cp.leaves.push_back({s.suffix, s.kind, s.cap});
+            lp.outputAgg.push_back(std::move(cp));
+        }
         lp.retVar = r.retVar;
+        lp.isFunction = r.kind == StPouKind::Function;
+        lp.sharedVars = r.sharedVars;
         linkedPous[pou.name] = std::move(lp);
     }
 
@@ -943,6 +1194,10 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
         if (pou.language != PouLanguage::Ld) continue;
         registerFbInstances(pou.ir.ops, &externalVars);
     }
+    // 外部变量带类型表（ST PROGRAM 里访问外部结构体成员需要，例如工程自动生成的
+    // AX0:AXIS_REF 上的 .Id）。FB 实例前缀名不在此表，按无类型标量退化（旧行为）。
+    const std::vector<std::pair<std::string, std::string>> externalDecls =
+        VisibleVarDecls(project_);
 
     // PROGRAM POU：按任务顺序（无任务 = 声明顺序）逐个按语言编译为执行段；
     // LD 为正式 POU 语言 —— 每个 LD POU 用保存期编译的 ir.ops 独立成段
@@ -1043,14 +1298,18 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                 if (t.name == n) return &t;
             return static_cast<TaskConfig*>(nullptr);
         };
-        for (const auto& tk : cfg.tasks)
-            derived.push_back({tk.name, tk.hasInterval ? static_cast<int>(tk.intervalUs) : 0,
-                               tk.priority, {}});
+        for (const auto& tk : cfg.tasks) {
+            TaskConfig d{tk.name, tk.hasInterval ? static_cast<int>(tk.intervalUs) : 0,
+                         tk.priority, {}, 0, tk.hasSingle};
+            derived.push_back(std::move(d));
+        }
         for (const auto& r : cfg.resources)
-            for (const auto& tk : r.tasks)
-                derived.push_back({tk.name,
-                                   tk.hasInterval ? static_cast<int>(tk.intervalUs) : 0,
-                                   tk.priority, {}});
+            for (const auto& tk : r.tasks) {
+                TaskConfig d{tk.name,
+                             tk.hasInterval ? static_cast<int>(tk.intervalUs) : 0,
+                             tk.priority, {}, 0, tk.hasSingle};
+                derived.push_back(std::move(d));
+            }
         for (const auto* in : insts) {
             std::string tn = in->task;
             if (tn.empty()) {
@@ -1226,7 +1485,12 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                 rc = 2;
                 break;
             }
-            StCompileResult r = st.Compile(compileName, *ptext, externalVars, &types, &catalog);
+            // 任务名清单：ST 里 `T1.STOP()` 要照它校验任务名。此刻 project_.tasks
+            // 已经是最终表（CONFIGURATION 的 TASK 在前面已经覆盖过它）
+            std::vector<std::string> taskNames;
+            for (const auto& tc : project_.tasks) taskNames.push_back(tc.name);
+            StCompileResult r = st.Compile(compileName, *ptext, externalVars, &types,
+                                           &catalog, &taskNames, &externalDecls);
             if (!r.ok) {
                 const StIncludeMap& imap = progIncs.find(pou)->second;
                 for (const auto& e : r.errors)
@@ -1368,29 +1632,7 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
             // 声明表：IL 没有源码里的声明段（本项目的工程模型把变量放在变量表里），
             // 不喂进来就只剩"名字照写、类型未知"的退化行为 —— 未声明名点名、
             // 类型分流（REAL/位串）、S/R 与 CAL 的实例分流全都失效。
-            IlContext ictx;
-            std::set<std::string> have;
-            auto lowerName = [](const std::string& s) {
-                std::string r;
-                r.reserve(s.size());
-                for (char c : s)
-                    r += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                return r;
-            };
-            for (const auto& v : pou->vars) {
-                ictx.decls.push_back(IlVarDecl{v.name, v.type});
-                have.insert(lowerName(v.name));
-            }
-            for (const auto& [n, t] : VisibleVarDecls(project_)) {
-                if (!have.insert(lowerName(n)).second) continue;
-                ictx.externals.push_back(IlVarDecl{n, t});
-            }
-            for (const auto& n : externalVars) {   // 实例状态名等只有名字没有类型的
-                if (n.empty() || !have.insert(lowerName(n)).second) continue;
-                ictx.externals.push_back(IlVarDecl{n, ""});
-            }
-            ictx.types = &types;
-            ictx.catalog = &catalog;
+            const IlContext ictx = BuildIlContext(pou, types, catalog, externalVars);
             IlCompileResult r = il.Compile(pou->name, *ptext, ictx);
             if (!r.ok) {
                 const StIncludeMap& imap = progIncs.find(pou)->second;
@@ -1427,7 +1669,12 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                 break;
             }
             FbdCompiler fc(project_.ethercat.cycleUs);
-            FbdCompileResult r = fc.Compile(pou->name, g);
+            // 本 POU 看不见的变量名一律拒绝（与 IL 分支同一判据：变量表 + 工程共享
+            // 变量 + LD 符号 + IO 位 + 轴状态）
+            std::vector<std::string> fbdVars;
+            for (const auto& v : pou->vars) fbdVars.push_back(v.name);
+            for (const auto& vd : VisibleVarDecls(project_)) fbdVars.push_back(vd.first);
+            FbdCompileResult r = fc.Compile(pou->name, g, fbdVars);
             if (!r.ok) {
                 for (const auto& e : r.errors) {
                     std::fprintf(stderr, "%s: [%s] %s\n", pou->name.c_str(),
@@ -1448,7 +1695,10 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                 break;
             }
             SfcCompiler sc(project_.ethercat.cycleUs);
-            SfcCompileResult r = sc.Compile(pou->name, ch, externalVars);
+            // 声明表与 IL POU 同一份：SFC 里挂 IL 动作体时，动作体能看见的名字与类型
+            // 必须和 IL POU 里一致（否则"同一个动作在两种宿主里结论不同"）。
+            const IlContext ictx = BuildIlContext(pou, types, catalog, externalVars);
+            SfcCompileResult r = sc.Compile(pou->name, ch, externalVars, &ictx);
             if (!r.ok) {
                 for (const auto& e : r.errors) {
                     std::fprintf(stderr, "%s: %s: %s\n", pou->name.c_str(),
@@ -1503,8 +1753,11 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
         // 全局变量同名绑定同一存储），因此不参与重名归主检查
         for (const auto& b : project_.ethercat.ioBits) claim(b.name, "IO 位配置");
         for (const auto& a : project_.ethercat.axes) {
+            claim(a.name, "轴引用 AXIS_REF");
             for (const auto& n : AxisStatusVars(a.name)) claim(n, "轴状态变量");
         }
+        for (const auto& g : project_.ethercat.groups)
+            claim(g.name, "轴组引用 AXIS_GROUP_REF");
         for (const auto& v : project_.globals) claim(v.name, "全局变量表");
         for (const auto& [owner, vars] : declaredByPou) {
             for (const auto& v : vars) claim(v, "POU " + owner);
@@ -1575,6 +1828,23 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
             interp_.InitVar(names[i], 0);
             setType(names[i], i < 2 ? "DINT" : "BOOL");
         }
+    }
+    // MC_* 轴/轴组引用实例：工程每配置一个轴/组就给一个同名全局结构实例，
+    // 槽位按结构体扁平名 "<name>.<Field>" 落。Id 装载期写死为配置下标（用户手改
+    // 以工程配置为准覆盖）；bSim 跟随 --fake（MC FB 据此选仿真/真实后端行为）。
+    for (size_t i = 0; i < project_.ethercat.axes.size(); ++i) {
+        const std::string& nm = project_.ethercat.axes[i].name;
+        interp_.InitVar(nm + ".Id", static_cast<long long>(i));
+        interp_.InitVar(nm + ".bSim", fakeMode_ ? 1 : 0);
+        setType(nm, "AXIS_REF");
+        setType(nm + ".Id", "DINT");
+        setType(nm + ".bSim", "BOOL");
+    }
+    for (size_t i = 0; i < project_.ethercat.groups.size(); ++i) {
+        const std::string& nm = project_.ethercat.groups[i].name;
+        interp_.InitVar(nm + ".Id", static_cast<long long>(i));
+        setType(nm, "AXIS_GROUP_REF");
+        setType(nm + ".Id", "DINT");
     }
 
     // ---- VAR_ACCESS / VAR_CONFIG 落地（此时段表与类型表都已建齐）----
@@ -1648,6 +1918,17 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
     BuildSchedule(segmentPous);
     // 标准库定时器的时间源：逻辑时钟按**基周期**推进（有任务表时是最快任务的周期）
     interp_.SetCycleTimeUs(BasePeriodUs());
+    // ST 里 `T1.STOP()/START()/RESET()` 的执行通道：解释器不懂调度，服务由这里转发。
+    // 回调在扫描线程里跑，而三个入口只是往原子位图里记请求（扫描线程每拍开头落地），
+    // 所以自等/交叉线程调都不会撞 schedTasks_。
+    interp_.SetTaskControl([this](const std::string& n, int which) {
+        switch (which) {
+            case 0: return StopTask(n);
+            case 1: return StartTask(n);
+            case 2: return ResetTask(n);
+            default: return false;
+        }
+    });
 
     axisVars_.clear();
     for (const auto& a : project_.ethercat.axes) axisVars_.push_back(AxisStatusVars(a.name));
@@ -1710,9 +1991,10 @@ std::size_t RuntimeEngine::SetVars(const std::map<std::string, long long>& value
 std::size_t RuntimeEngine::SetValues(const std::map<std::string, IrValue>& values,
                                      std::vector<std::string>* skipped) {
     std::lock_guard<std::mutex> lk(varsMtx_);
-    // 槽位形态说了算：REAL 槽收浮点（整数写入按 IEC 加宽），整型槽收整数；
-    // 字符串槽不接受数值写入（cap 截断语义属 SetStr，这里不越权）。同 SetVars
-    // 只写已存在槽位，上位机写错名字跳过而不是凭空造变量。
+    // 槽位形态说了算：REAL 槽收浮点（整数写入按 IEC 加宽），整型槽收整数，
+    // 字符串槽收字符串并按**声明容量**截断（与程序内赋值同一条规则）。形态不符
+    // 是双向的：数值写不进字符串槽、字符串也写不进数值槽，都点名进 skipped，
+    // 不悄悄存个 0。同 SetVars 只写已存在槽位，上位机写错名字不凭空造变量。
     std::size_t applied = 0;
     // 快照在循环外取一次（循环内取是 O(N²) 全表拷贝且全程持锁）。
     const auto snap = interp_.ValueSnapshot();
@@ -1736,7 +2018,17 @@ std::size_t RuntimeEngine::SetValues(const std::map<std::string, IrValue>& value
                               t == "CHAR" || t == "WCHAR");
         const bool strSlot = declStr || (!declReal && it->second.IsStr());
         if (strSlot) {
-            // 字符串槽不接受数值写入（cap 截断语义属 SetStr，这里不越权）
+            // 字符串槽收字符串值，按声明容量截断（与程序内赋值同一条规则）。
+            // 数值写不进字符串槽：那是形态不符，点名跳过而不是悄悄存个 0。
+            if (!kv.second.IsStr()) {
+                if (skipped != nullptr) skipped->push_back(kv.first);
+                continue;
+            }
+            interp_.SetStr(kv.first, kv.second.AsStr(), StrAuxForType(t));
+            ++applied;
+            continue;
+        }
+        if (kv.second.IsStr()) {   // 反向形态不符：字符串写数值槽
             if (skipped != nullptr) skipped->push_back(kv.first);
             continue;
         }
@@ -1757,6 +2049,68 @@ std::size_t RuntimeEngine::SetValues(const std::map<std::string, IrValue>& value
         Log("上位机写变量(值形态): " + detail);
     }
     return applied;
+}
+
+// 声明类型文本 -> SetForce 的 slotForm（'r'/'s'/0）。判据与 SetValues 的分流同源：
+// 按**声明类型**而不是槽位现状，否则没被程序写过浮点的 REAL 变量会被判成整数槽。
+namespace {
+char ForceFormOf(const std::string& t) {
+    if (t == "REAL" || t == "LREAL") return 'r';
+    if (t.empty()) return 0;
+    if (t.compare(0, 6, "STRING") == 0 || t.compare(0, 7, "WSTRING") == 0 ||
+        t == "CHAR" || t == "WCHAR")
+        return 's';
+    return 0;
+}
+}  // namespace
+
+std::size_t RuntimeEngine::ForceValues(
+    const std::map<std::string, IrValue>& values,
+    std::vector<std::pair<std::string, std::string>>* rejected) {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    // 存在性先问快照（循环内取是 O(N²) 全表拷贝）：直接寻址单元住在映像里、
+    // 不在 vars_ 表内，只查 vars_ 会把 %MW0 一类说成"不存在"。
+    const auto snap = interp_.ValueSnapshot();
+    std::size_t applied = 0;
+    for (const auto& kv : values) {
+        if (snap.find(kv.first) == snap.end()) {
+            if (rejected != nullptr)
+                rejected->emplace_back(kv.first, "变量不存在（强制不创建槽位，与写值同一门禁）");
+            continue;
+        }
+        const auto vt = varTypes_.find(kv.first);
+        const std::string t = vt != varTypes_.end() ? vt->second : std::string();
+        std::string why;
+        if (!interp_.SetForce(kv.first, kv.second, why, StrAuxForType(t), ForceFormOf(t))) {
+            if (rejected != nullptr) rejected->emplace_back(kv.first, why);
+            continue;
+        }
+        ++applied;
+        Log("强制下发: " + kv.first + " = " + FormatIecValueText(kv.second, t) +
+            "（程序赋值/输入注入/上位机写值都不再改这一格，直到撤强制）");
+    }
+    return applied;
+}
+
+bool RuntimeEngine::ReleaseForce(const std::string& name) {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    if (!interp_.ReleaseForce(name)) return false;
+    const auto vt = varTypes_.find(name);
+    Log("撤除强制: " + name + "（下一拍的输入注入/程序执行自然带回原值）" +
+        (vt != varTypes_.end() ? "" : "（注意：该名字不在声明表里，可能访问的是别名）"));
+    return true;
+}
+
+std::size_t RuntimeEngine::ReleaseAllForces() {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    const std::size_t n = interp_.ReleaseAllForces();
+    if (n > 0) Log("撤除全部强制: " + std::to_string(n) + " 处");
+    return n;
+}
+
+std::map<std::string, IrValue> RuntimeEngine::ForceTable() {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    return interp_.Forces();
 }
 
 std::vector<std::string> RuntimeEngine::RecentLog(std::size_t maxN) {
@@ -1841,8 +2195,25 @@ void RuntimeEngine::StopAllAxes() {
 
 void RuntimeEngine::Quit() {
     if (quit_.exchange(true)) return;
-    if (scanThread_.joinable()) scanThread_.join();
+    if (scanThread_.joinable()) {
+        // 一个卡死的周期不能变成"进程退不掉、也没人说为什么"：阻塞式从站调用
+        //（Move/JogS/Home 设计上就是几百毫秒）与网络驱动都可能长阻塞。所以先有界
+        // 等 5s、超时就点名，然后**继续**等它收尾 —— 不 detach：那个线程还持有
+        // interp_/bridge_，带着它退出进程是未定义行为，轴还会留在运行状态。
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!scanDone_.load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (!scanDone_.load(std::memory_order_acquire))
+            Log("警告: 扫描线程 5s 内未退出（多半卡在阻塞的从站/网络调用里），"
+                "继续等待它收尾；期间请勿强杀进程，轴还没被停止");
+        scanThread_.join();
+    }
     state_ = RunState::Stopped;
+    // 停止运行带走全部强制：强制是给"在线调试这一版程序"用的临时手段，
+    // 让它在停机后还悄悄改着输出，是现场最难查的那类问题（CODESYS 同口径）。
+    if (const std::size_t n = interp_.ReleaseAllForces())
+        Log("停止运行：撤除强制 " + std::to_string(n) + " 处");
     StopAllAxes();
     net_.StopAll();   // 网络驱动先于 EtherCAT 停：它们只碰映像与 socket，不碰轴
     bridge_.Exit();
@@ -1876,23 +2247,32 @@ void RuntimeEngine::ScanLoop() {
         if (now - next > period) next = now;  // 落后过多则重置基准，避免补跑爆发
         std::this_thread::sleep_until(next);
     }
+    // Quit() 的有界等待看这个标记：只在循环真退出后才置位
+    scanDone_.store(true, std::memory_order_release);
 }
 
 void RuntimeEngine::DoScanCycle(long long nowUs) {
-    // 整周期持锁：UI 线程 VarsSnapshot 拿到的是周期边界一致快照
-    std::lock_guard<std::mutex> lk(varsMtx_);
-    InjectFeedback();
-    if (taskScheduled_) {
-        // 过程映像按**基周期**交换：一次输入采样、一次输出推送，中间按到期任务激活。
-        // 不按任务各自灌/推 —— 那样同一拍里两个任务会看到两份不同的输入。
-        interp_.CycleStart();
-        RunScheduledCycle(nowUs);
-        interp_.FlushOutputs();
-    } else {
-        interp_.RunOneCycle();   // 无任务表：段序全跑（与历史行为一致）
+    // 持锁的只有"动 interp_ / 动过程映像"这一段：UI 线程 VarsSnapshot 拿到的仍是
+    // 周期边界一致快照。运动指令挪到锁外派发 —— bridge_.Move/JogS/Home 是同步
+    // 往返（真实总线上几十 ms 起，Move 最坏数百 ms），压在临界区里时监视表、
+    // 上位机写变量、Modbus/OPC UA 读数全部一起冻住。
+    std::vector<ServoAction> actions;
+    {
+        std::lock_guard<std::mutex> lk(varsMtx_);
+        InjectFeedback();
+        if (taskScheduled_) {
+            // 过程映像按**基周期**交换：一次输入采样、一次输出推送，中间按到期任务激活。
+            // 不按任务各自灌/推 —— 那样同一拍里两个任务会看到两份不同的输入。
+            interp_.CycleStart();
+            RunScheduledCycle(nowUs);
+            interp_.FlushOutputs();
+        } else {
+            interp_.RunOneCycle();   // 无任务表：段序全跑（与历史行为一致）
+        }
+        WriteOutputs();
+        actions = interp_.TakeActions();
     }
-    ExecuteActions();
-    WriteOutputs();
+    ExecuteActions(actions);
 }
 
 void RuntimeEngine::InjectFeedback() {
@@ -1912,8 +2292,7 @@ void RuntimeEngine::InjectFeedback() {
     }
 }
 
-void RuntimeEngine::ExecuteActions() {
-    std::vector<ServoAction> actions = interp_.TakeActions();
+void RuntimeEngine::ExecuteActions(const std::vector<ServoAction>& actions) {
     const auto& axes = project_.ethercat.axes;
     for (const auto& act : actions) {
         if (act.axis < 0 || act.axis >= static_cast<int>(axes.size())) {
