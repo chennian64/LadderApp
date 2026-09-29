@@ -31,10 +31,10 @@ FUNCTION_BLOCK MC_Power
             EnablePositive : BOOL := TRUE;
             EnableNegative : BOOL := TRUE; END_VAR
   VAR_OUTPUT Status : BOOL; bRegulatorRealState : BOOL; bDriveReady : BOOL; END_VAR
-  VAR RC : DINT; EN : DINT; END_VAR
+  VAR RC : DINT; ENST : DINT; END_VAR
   RC := __MC_POWER(Axis.Id, Enable, EnablePositive, EnableNegative);
-  EN := __MC_GET_I(Axis.Id, 3);
-  Status := EN <> 0;
+  ENST := __MC_GET_I(Axis.Id, 3);
+  Status := ENST <> 0;
   bRegulatorRealState := Status;
   bDriveReady := Status;
 END_FUNCTION_BLOCK

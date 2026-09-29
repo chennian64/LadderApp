@@ -105,6 +105,7 @@ constexpr int kBcdToBin = ir::OP_BCD_TO_BIN, kBinToBcd = ir::OP_BIN_TO_BCD;
 // 数据处理指令族 + 数组批量运算族（信捷 XDPPro 对齐；Op 约定见 IrModel.hpp 191-220）
 constexpr int kSext = ir::OP_SEXT, kZext = ir::OP_ZEXT,
               kBitsToReal = ir::OP_BITS_TO_REAL, kRealToBits = ir::OP_REAL_TO_BITS,
+              kBitsToLreal = ir::OP_BITS_TO_LREAL, kLrealToBits = ir::OP_LREAL_TO_BITS,
               kSwapBytes = ir::OP_SWAP_BYTES, kPopcnt = ir::OP_POPCNT,
               kRand = ir::OP_RAND, kNumToHex = ir::OP_NUM_TO_HEX,
               kHexToNum = ir::OP_HEX_TO_NUM, kBitTest = ir::OP_BIT_TEST,
@@ -979,6 +980,25 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
                 t.name = "REAL";
                 return t;
             }
+            // 位模式复制：长字/长整型 ↔ LREAL（工具箱"数据处理/位模式复制"组的 LREAL 档）。
+            // 结果类型同样定死 —— CopyLrealToLword 收 LREAL 出 LWORD，跟着实参推断
+            // 会判成 LREAL，赋值给 LWORD 时被"REAL 不能赋给位串"误拒。
+            if (up == "BITS_AS_LREAL" || up == "COPYLWORDTOLREAL" ||
+                up == "COPYNUMTOLREAL") {
+                TypeInfo t;
+                t.name = "LREAL";
+                return t;
+            }
+            if (up == "LREAL_AS_BITS" || up == "COPYLREALTONUM") {
+                TypeInfo t;
+                t.name = "LINT";
+                return t;
+            }
+            if (up == "COPYLREALTOLWORD") {
+                TypeInfo t;
+                t.name = "LWORD";
+                return t;
+            }
             if (up == "CHECK_REAL" || up == "REAL_AS_BITS" || up == "FROM_HEX") {
                 TypeInfo t;
                 t.name = "DINT";
@@ -1063,6 +1083,9 @@ bool StCodegen::IsKnownCall(const std::string& callee) {
         up == "SEXT" || up == "ZEXT" || up == "SUM" || up == "BON" ||
         up == "SWAP" || up == "RAND" || up == "AS_HEX" || up == "FROM_HEX" ||
         up == "BITS_AS_REAL" || up == "REAL_AS_BITS" || up == "CHECK_REAL" ||
+        up == "BITS_AS_LREAL" || up == "LREAL_AS_BITS" ||
+        up == "COPYLWORDTOLREAL" || up == "COPYNUMTOLREAL" ||
+        up == "COPYLREALTOLWORD" || up == "COPYLREALTONUM" ||
         up == "RAD" || up == "DEG" ||
         up == "XCH" || up == "BMOV" || up == "FMOV" || up == "WTOB" || up == "BTOW" ||
         IsAryCall(up) ||
@@ -4233,6 +4256,22 @@ std::string StCodegen::EmitCall(const StExpr& e) {
         if (e.args.size() != 1) Fail(e.pos, "REAL_AS_BITS 需要 1 个实参（IN）");
         const std::string t = NewTemp();
         Emit(kRealToBits, t, EmitRealOperand(*e.args[0]));
+        return t;
+    }
+    // 位模式复制（64 位）：长字/长整型 ↔ LREAL。工具箱在 32 位那对
+    //（CopyDwordToReal/CopyRealToDword，引擎里是 BITS_AS_REAL/REAL_AS_BITS）之外，
+    // 给 64 位开了 4 个入口：长字↔长实数、长整型↔长实数。两边都是"原样搬 64 位"，
+    // 所以 4 个名字只映射到 2 个 Op，差别只在结果类型（见 TypeOfExpr 的定死分支）。
+    if (is("BITS_AS_LREAL") || is("CopyLwordToLreal") || is("CopyNumToLreal")) {
+        if (e.args.size() != 1) Fail(e.pos, e.callee + " 需要 1 个实参（IN）");
+        const std::string t = NewTemp();
+        Emit(kBitsToLreal, t, EmitIntArg(*e.args[0], e.callee));
+        return t;
+    }
+    if (is("LREAL_AS_BITS") || is("CopyLrealToLword") || is("CopyLrealToNum")) {
+        if (e.args.size() != 1) Fail(e.pos, e.callee + " 需要 1 个实参（IN）");
+        const std::string t = NewTemp();
+        Emit(kLrealToBits, t, EmitRealOperand(*e.args[0]));
         return t;
     }
     if (is("CHECK_REAL")) {  // 信捷 FloatCheck：1 = 有限值，0 = NaN/±Inf

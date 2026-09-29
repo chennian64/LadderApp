@@ -1897,6 +1897,19 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             std::memcpy(&bits, &f, sizeof(bits));
             SetVar(a.name1, static_cast<long long>(bits));
         } break;
+        case ladderapp::ir::OP_BITS_TO_LREAL: {  // IEEE754 双精度位型 → LREAL
+            const unsigned long long bits =
+                static_cast<unsigned long long>(GetVar(a.name2));
+            double d = 0;
+            std::memcpy(&d, &bits, sizeof(d));
+            SetReal(a.name1, d);
+        } break;
+        case ladderapp::ir::OP_LREAL_TO_BITS: {  // LREAL → IEEE754 双精度位型（整数承载）
+            const double d = GetReal(a.name2);
+            unsigned long long bits = 0;
+            std::memcpy(&bits, &d, sizeof(bits));
+            SetVar(a.name1, static_cast<long long>(bits));
+        } break;
         case ladderapp::ir::OP_SWAP_BYTES: {  // 低 aux(2/4) 字节序反转：字 SWAP / 双字 DSWAP
             const unsigned long long v = static_cast<unsigned long long>(GetVar(a.name2));
             const int w = a.aux == 4 ? 4 : 2;

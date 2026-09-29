@@ -259,6 +259,11 @@ constexpr int OP_NUM_TO_HEX = 198;       // str[n1] := vars[n2] 的十六进制�
 constexpr int OP_HEX_TO_NUM = 199;       // vars[n1] := 解析 str[n2] 的十六进制文本（0x/16# 前缀可选）
 constexpr int OP_BIT_TEST = 200;         // vars[n1] := (vars[n2] >> vars[n3]) & 1（信捷 BON）
 constexpr int OP_REAL_IS_OK = 201;       // vars[n1] := real[n2] 有限（非 NaN/±Inf）? 1 : 0（信捷 FloatCheck）
+// 64 位位模式复制（XDPPro"数据处理/位模式复制"组的 LREAL 档，4 个入口共用这两个 Op）：
+// 与 193/194 同形，只是位宽取满 —— IEEE754 双精度位型要 64 位整数承载，
+// 32 位那份做不到（会把高 32 位截掉）。
+constexpr int OP_BITS_TO_LREAL = 244;    // real[n1] := 以 vars[n2] 的 64 位为 IEEE754 双精度位型
+constexpr int OP_LREAL_TO_BITS = 245;    // vars[n1] := real[n2] 的 IEEE754 双精度位型
 
 // 数组批量运算族（信捷"数组批量运算"组 + 传送族的块指令）。数组以**基名**寻址：
 // 元素槽是 "基名[i]" 文本键（与 OP_ELEM_* 的运行期元素名同构），aux = 首维下界
@@ -320,8 +325,9 @@ constexpr int OP_FILE_WRITE_VAL = 242;   // vars[n1] := 成功 1/0；name2 = 句
 constexpr int OP_FILE_READ_VAL = 243;    // vars[name1] := 读到的值；name2 = 句柄；aux = 类型|容量
 
 // ---- MC 运动控制原语族（FR-6/FR-7；__MC_* ST 内建函数的产码目标）----
-// 编号 260 起：既有最大 Op 为 243，244-259 刻意留空作隔离带，255 是
-// INT_END_OF_PROGRAM（third_party/ladder/intcode.h），IF 组 50-59 亦不冲突。
+// 编号 260 起：既有最大 Op 为 245（244/245 是 64 位位模式复制），246-259 仍是
+// 隔离带，255 是 INT_END_OF_PROGRAM（third_party/ladder/intcode.h），
+// IF 组 50-59 亦不冲突。
 // 解释器只做"搬运"：整型/浮点参数先经各自的 STAGE Op 按参数槽号暂存（LREAL 走
 // 浮点暂存，绝不压成整数），OP_MC_CMD 把整包打成 rt::McCommand 投给运动宿主
 //（IrInterpreter::SetMotionHost）；命令语义/仲裁在 motion 层，解释器不解释。

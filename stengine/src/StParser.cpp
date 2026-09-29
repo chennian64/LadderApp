@@ -186,6 +186,9 @@ bool StBuiltinCallFormals(const std::string& callee, size_t argc,
     if (IEquals(callee, "SUM") || IEquals(callee, "SWAP") || IEquals(callee, "RAND") ||
         IEquals(callee, "AS_HEX") || IEquals(callee, "FROM_HEX") ||
         IEquals(callee, "BITS_AS_REAL") || IEquals(callee, "REAL_AS_BITS") ||
+        IEquals(callee, "BITS_AS_LREAL") || IEquals(callee, "LREAL_AS_BITS") ||
+        IEquals(callee, "CopyLwordToLreal") || IEquals(callee, "CopyNumToLreal") ||
+        IEquals(callee, "CopyLrealToLword") || IEquals(callee, "CopyLrealToNum") ||
         IEquals(callee, "CHECK_REAL") || IEquals(callee, "RAD") ||
         IEquals(callee, "DEG"))
         return fill({"IN"});

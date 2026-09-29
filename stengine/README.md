@@ -167,3 +167,24 @@ runtime `RuntimeEngine.cpp` 同一口径）。
 `__TIME_MS` 的逻辑时钟不同源——定时器要可复现，日期指令要真值）；文件族
 `__FILE_READ_VAL` 读到值后跳过值间空白探测流尾，`xEOF` 反映"后面还有没有值"
 （fscanf 停在空白时 feof 不置位，不探测会恒 FALSE）。
+
+## 2026-09-29 指令补齐收尾：64 位位模式复制与宽度感知旋转
+
+**位模式复制（64 位）**：工具箱"数据处理 / 位模式复制"组给 32 位留的是
+`BITS_AS_REAL` / `REAL_AS_BITS`，64 位档有 4 个入口：`CopyLwordToLreal`（长字→长实数）、
+`CopyNumToLreal`（长整型→长实数）、`CopyLrealToLword`、`CopyLrealToNum`，配套拼法
+`BITS_AS_LREAL` / `LREAL_AS_BITS`。全部做成引擎内建（ST 里没有"位型重解释"的写法，
+进库只会撞"与内建函数同名"的拒绝，与 BCD 同一条判据）：新增两个 Op
+`OP_BITS_TO_LREAL = 244` / `OP_LREAL_TO_BITS = 245`（`IrModel.hpp`；解释器按
+`memcpy` 搬满 64 位，`IrInterpreter.cpp`），工具箱的 4 个入口加 2 个对称拼法共 6 个
+名字，只映射到这两个 Op。
+结果类型**定死**，不跟实参推断：`CopyLwordToLreal` / `CopyNumToLreal` → LREAL，
+`CopyLrealToLword` → LWORD，`CopyLrealToNum` / `LREAL_AS_BITS` → LINT
+（跟实参推断会把 LWORD 结果判成 LREAL，赋值时被"REAL 不能赋给位串"误拒）。
+32 位那对仍只搬 32 位，双精度位型只能走 64 位档。测试锚点 `TestXinjeDataOps`。
+
+**ROL/ROR 的旋转宽度**：按**第一实参的声明位宽**旋转（`StCodegen` 的共享
+lowering 把 `bits` 经 Op 的 literal 下传，`IrInterpreter` 的 OP_ROL/ROR 按它取模，
+宽度不是 1/2/4/8/16/32/64 时回落到 64 位存储宽度 —— 梯形图产物走的就是这条缺省）。
+`ROL_DWORD(16#12345678, 8)` 只在 32 位内回绕，64 位档本来就在存储宽度内旋转，行为不变。
+此前 32 位档按 64 位宽旋转，靠库侧掩码兜底；掩码已撤销，语义回到"宽度随类型"。
