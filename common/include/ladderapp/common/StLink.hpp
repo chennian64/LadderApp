@@ -8,7 +8,9 @@
 //   op    = ir::OP_ST_CALL (114)
 //   name1 = 被调 POU 名（FUNCTION_BLOCK / FUNCTION）
 //   name2 = FB 实例名（FUNCTION 可空，空则自动用 "<POU名>_<调用序号>" 前缀）
-//   name3 = 参数映射 "形参=实参,形参=实参"（实参必须是变量名，不支持字面量）
+//   name3 = 参数映射 "形参=实参,形参=实参"（**实参必须是变量名**：画布/源码上写的
+//           字面量实参——LD 的 "PT=T#2s"、FBD 的常量节点、ST/IL 的临时槽——都由
+//           各自的前端先物化进一个槽再进映射，见 intcode.cpp 的 StCallMapping）
 //
 // 展开规则：
 //   1. 输入注入：映射到 VAR_INPUT（FB）/ 普通形参（FUNCTION）的实参，在 POU 体
@@ -27,6 +29,20 @@
 #include "ladderapp/common/IrModel.hpp"
 
 namespace ladderapp {
+
+// ---- 标准功能块引脚的 IEC 2/3 版别名（R→RESET、LD→LOAD、S1→SET1、R1→RESET1、
+// S→SET、IN→EN）。标准库已按第 3 版声明，旧名要继续能编。
+//
+// **声明必须在头里、定义放 .cpp**：stengine 的 codegen 与 common 的展开器是两条
+// 独立的形参解析路径（EmitPouCall 那条用本地 lambda，不经展开器），两边都得走这条
+// 别名表 —— 只在展开器里实现的话，ST 源码里的 `CTU1(CU := x, R := 1)` 会在 codegen
+// 阶段就报"没有形参 R"，根本走不到展开器那条兼容路径。
+const char* StFormalAlias(const std::string& name);
+// 别名回退的形参查找：v 里有 s 就命中；否则把 s 当旧名试它的别名。
+// canon 回传**声明处的规范名**（新名）—— 调用方要拿它拼前缀槽名，
+// 给别名会拼出 <实例>_R 这种不存在的槽。
+bool StFindFormal(const std::vector<std::string>& v, const std::string& s,
+                  std::string* canon = nullptr);
 
 // 聚合 VAR_INPUT 形参（结构体/定界数组）逐槽拷贝计划里的一槽。
 // suffix 是相对形参基名的平面片段（".Id" / "[0]" / ".m[1]"，不含基名）。
@@ -64,6 +80,11 @@ struct StLinkedPou {
     std::string retVar;                     // 仅 FUNCTION：返回值变量（= POU 名）；
                                             // VOID 函数为空，不能用它区分函数与 FB
     bool isFunction = false;                // FUNCTION（含 VOID 返回）；FB/PROGRAM 为 false
+    // 实例自我前缀（OOP：METHOD 与定义了方法的 FB 填 "__self"，其余为空）。方法体
+    // 里的裸成员访问在编译期被改写成 "<自我前缀>_<成员>"，展开时按它折回真正的实例
+    // 前缀：__self_x -> <实例>_x、单独的 __self -> <实例>。语义上 __self 就是 name2
+    // 的别名 —— 不在运行期引入任何新概念（见 docs/OOP实施计划.md 3.4）。
+    std::string selfVar;
     std::vector<std::string> sharedVars;    // VAR_GLOBAL/VAR_EXTERNAL 名：展开铺体时
                                             // 不加实例前缀（与 FB 实例化同判据），
                                             // 否则全局被拷成每调用一份、写哪份都不对

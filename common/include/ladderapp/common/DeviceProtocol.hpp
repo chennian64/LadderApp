@@ -30,6 +30,8 @@
 // 四、服务码（按 61131-5 分类）
 //     会话与连接管理  0x0001 Hello   0x0002 Ping   0x0003 Error
 //     程序控制与状态  0x0010 GetState 0x0011 SetState
+//     程序下载        0x0017 Download（整包工程文本；full=停机重装，
+//                      change=在线修改：周期边界换入，不打断运行）
 //     数据访问        0x0012 GetVars  0x0013 SetVars
 //     强制访问        0x0014 ForceVars 0x0015 ReleaseForce 0x0016 GetForces
 //     时间与时钟      0x0020 GetTime  0x0021 SetTime
@@ -105,6 +107,88 @@ enum class Service : std::uint16_t {
     // （对齐 CODESYS 的"编译 → 记忆区"视图）。请求 {} ->
     // {areas:[{area,name,total,used,free,percent}], allocations:[...], overflow}
     GetMemory   = 0x0071,
+
+    // ---- 诊断缓冲区（IEC 61131-5 的 diagnostic / acknowledge）----
+    // GetLog 给的是纯文本日志（人读一行话）；诊断服务给的是**结构化条目**，
+    // 上位机据此按码分类、按级别过滤、确认与清除。
+    // GetDiag  请求 {max:N, unackedOnly:bool} ->
+    //   {count, unackedErrors, entries:[{seq,uptimeMs,wallClock,code,severity,
+    //    category,text,source,line,col,count,acknowledged}]}
+    // AckDiag  请求 {} -> {acked:N}（只做标记，不删除：历史要能追溯）
+    // ClearDiag 请求 {} -> {cleared:N}
+    // ResetWarn 请求 {} -> {ok:true}（清解释器侧 WarnOnce 去重表，
+    //   之后同类故障会重新告警 —— 那条表以前是永久去重的，跑久了会漏报）
+    GetDiag     = 0x0080,
+    AckDiag     = 0x0081,
+    ClearDiag   = 0x0082,
+    ResetWarn   = 0x0083,
+
+    // 删除 PERSISTENT 保持数据（IEC 61131-3 第 3 版的 persistent 变量只认这个
+    // 显式入口：冷复位/下载都不清它）。请求 {} ->
+    //   {cleared:N}（归声明初值的内存槽个数；落盘文件一并删除）
+    ClearPersistent = 0x0084,
+
+    // 程序下载：把**整包工程文本**（ProjectDoc::SaveToString 的产物，format 3）
+    // 下发给 runtime 装载。对应 CODESYS 的 Download / Online Change 两个入口：
+    //   full   = 完整下载：先停机再装载，装载失败保持停机并带回逐条诊断。
+    //            清强制表（CODESYS 同口径：下载即清强制）。
+    //   change = 在线修改：编译与组态校验在**锁外**完成，只在周期边界换入
+    //            （换段 + 换调度表 + 删增变量初始化）。扫描线程最多被冻结一个
+    //            基周期，程序不重启：同名变量保留现值（计数器/状态机接着跑），
+    //            强制表保留，输出/轴状态不中断。组态校验失败或 IO/记忆区/网络/
+    //            EtherCAT/任务表与当前装载不一致时**拒绝**（要改这些只能 full：
+    //            它们是装载期定容、起驱动、绑通道的，运行中重连与扫描线程竞争）。
+    //            full 之外的"停机重装"语义由运行时侧决定，这里只传 mode。
+    // 请求 {mode:"full"|"change", text:"<工程文本>"} ->
+    //   {ok:true, mode, name(工程名), state(装载/换入后状态),
+    //    compileMs, switchMs(仅 change), diags:[...], notes:[...]}
+    // 失败 {ok:false, code, message, diags:[...]}：诊断逐条带回（编译错的行列、
+    // 组态拒绝的原因），**不换入** —— 旧程序原样继续运行，不会下成半包。
+    // text 上限同 kMaxPayload（8MB）：.ldproj 的 JSON 体量远小于此，
+    // 不专门做分块传输（要传更大的东西时再加，YAGNI）。
+    Download    = 0x0017,
+
+    // 源代码上传/下载的反向通道：把**设备当前装载的工程源码**取回上位机
+    // （CODESYS 的 "Load source from device" / 工程归档）。运行时侧只有编译产物
+    // 与 ProjectDoc，工程原文按需重序列化（ProjectDoc::SaveToString，format 3），
+    // 所以取回的文本与 Download 上发的文本同格式 —— 拿到就能另存 .ldproj、
+    // 改完再用 Download 全量或在线发回去。
+    // 请求 {} -> {ok:true, name(文件名), path(设备侧路径), format:3,
+    //             bytes, pouCount, text:"<工程源码>"}
+    GetSrc      = 0x0018,
+
+    // 可运行程序文件的上载（CODESYS 的 "Upload program" / 保存 PLC 程序）：
+    // 设备侧只存编译产物（执行段 + 组态 + 变量表），这里合成一份**不带源码**的
+    // 工程文本 —— 每个执行段写成 LD PROGRAM + 保存期 ir.ops，装载期 LD 分支直接
+    // 吃 ir.ops，一个编译器都不调；原生开关打开时再由 IR 后端编机器码。
+    // 与 GetSrc 的分界：GetSrc 给"整个工程的代码"，这个给"能跑的文件"。
+    // 下载（PC -> 设备）复用 Download(0x0017)：两边是同一种工程文本，装载路径
+    // 完全相同，只是文件里没有源码、编译阶段空转，起得更快。
+    // 请求 {} -> {ok:true, name, path, bytes, text:"<程序文件>"}
+    GetProg     = 0x0019,
+
+    // ---- 在线调试：断点 / 单步（CODESYS 的 Debug 菜单）----
+    // 断点位置用 (seg, pc) —— 段下标 + 段内 Op 下标（均 0 基）。**不传源码行号**：
+    // 运行期的 IrOp 没有行字段（见 IrModel.hpp），"行号 ↔ Op"的映射只存在于上位机
+    // 的编译期产物里（editor 的 opDocLines），设备侧无处可查。设备执行的就是上位机
+    // 下发的这份 IR，段划分天然一致，所以由上位机把编辑器里选中的行换算成
+    // (seg,pc) 后下发 —— 这也顺带避开了"两端编译产物必须逐字节一致"的脆弱前提。
+    // 请求 {bps:[{seg:N,pc:M},...]}（空数组 = 清断点）-> {ok:true, count}
+    SetBreakpoints = 0x0090,
+    // 调试控制：
+    //   continue = 继续跑到下一个断点（断点保留；解释器的 resumeSkip 会豁免上次
+    //              命中的那一条，不会原地立刻再停一次）
+    //   step     = 从当前执行位置再跑到下一个断点或本周期末（单步）
+    //   cycle    = 跑完一整个扫描周期（与 SetState 的 "single" 同义，区别是允许
+    //              在调试暂停态调用，且会推进调试位置）
+    // 请求 {cmd:"continue"|"step"|"cycle"} ->
+    //   {ok:true, state, paused, seg, pc, breakCount}
+    // 原生代码后端（nativeReady_）不经过解释器，断点无处可挂：前两个服务返回
+    // kUnsupported，GetDebugStatus 仍可答但带 native:true，上位机据此禁用调试 UI。
+    DebugControl = 0x0091,
+    // 调试状态查询（上位机轮询用：协议的主动推送通道尚未启用，见 seq 预留说明）
+    // 请求 {} -> {state, paused, seg, pc, breakCount, native}
+    GetDebugStatus = 0x0092,
 };
 
 // 服务码 <-> 名称（日志与测试用；未知码返回 "Unknown"）

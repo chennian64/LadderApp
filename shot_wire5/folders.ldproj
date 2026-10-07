@@ -1,0 +1,1440 @@
+{
+  "ethercat": {
+    "axes": [
+      {
+        "countsPerUnitDen": 1,
+        "countsPerUnitNum": 1,
+        "home": {
+          "acc": 1000,
+          "method": 1,
+          "speedSwitch": 1000,
+          "speedZero": 100
+        },
+        "mode": 1,
+        "name": "AX0",
+        "slave": 1,
+        "unit": "pulse"
+      }
+    ],
+    "camTables": [],
+    "cycleUs": 1000,
+    "groups": [
+      {
+        "axes": [
+          0
+        ],
+        "name": "G0"
+      }
+    ],
+    "ioBits": [
+      {
+        "dir": "in",
+        "idx": 0,
+        "name": "DI_0",
+        "slave": 0
+      },
+      {
+        "dir": "in",
+        "idx": 1,
+        "name": "DI_1",
+        "slave": 0
+      },
+      {
+        "dir": "out",
+        "idx": 0,
+        "name": "DO_Q0",
+        "slave": 0
+      }
+    ]
+  },
+  "format": 4,
+  "globals": [
+    {
+      "class": "GLOBAL",
+      "init": 0,
+      "name": "Run",
+      "type": "BOOL"
+    },
+    {
+      "class": "GLOBAL",
+      "init": 0,
+      "name": "Start",
+      "type": "BOOL"
+    },
+    {
+      "class": "GLOBAL",
+      "init": 0,
+      "name": "Done",
+      "type": "BOOL"
+    },
+    {
+      "class": "GLOBAL",
+      "init": 1200,
+      "initText": "1200",
+      "name": "Speed",
+      "type": "DINT"
+    }
+  ],
+  "io": {
+    "inputBytes": 4,
+    "map": [
+      {
+        "count": 2,
+        "dir": "in",
+        "imageByte": 0,
+        "slave": 1,
+        "slaveByte": 0
+      },
+      {
+        "count": 2,
+        "dir": "out",
+        "imageByte": 0,
+        "slave": 1,
+        "slaveByte": 0
+      }
+    ],
+    "mode": "virtual",
+    "outputBytes": 2
+  },
+  "ir": {
+    "cycleUs": 1000,
+    "ops": [],
+    "symbols": [],
+    "version": 1
+  },
+  "ladder": {
+    "Baud": 2400,
+    "Comments": {},
+    "Crystal": 4000000,
+    "Cycle": 1000,
+    "Program": [
+      {
+        "Leafs": [
+          {
+            "Coil": {
+              "Name": "Y0_0",
+              "Negated": 0,
+              "ResetOnly": 0,
+              "SetOnly": 0
+            },
+            "Type": 17
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Contacts": {
+              "Falling": 0,
+              "Name": "X0_0",
+              "Negated": 0,
+              "Rising": 0
+            },
+            "Type": 16
+          },
+          {
+            "Math": {
+              "Dest": "dest",
+              "NoEN": 1,
+              "Op1": "src",
+              "Op2": "1"
+            },
+            "Type": 25
+          },
+          {
+            "Contacts": {
+              "Falling": 0,
+              "Name": "X1",
+              "Negated": 0,
+              "Rising": 0
+            },
+            "Type": 16
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Contacts": {
+              "Falling": 0,
+              "Name": "X1",
+              "Negated": 0,
+              "Rising": 0
+            },
+            "Type": 16
+          },
+          {
+            "Contacts": {
+              "Falling": 0,
+              "Name": "X1",
+              "Negated": 0,
+              "Rising": 0
+            },
+            "Type": 16
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Type": 1
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Type": 1
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Type": 1
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Cmp": {
+              "NoEN": 1,
+              "Op1": "var",
+              "Op2": "1"
+            },
+            "Type": 29
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Move": {
+              "Dest": "dest",
+              "NoEN": 1,
+              "Src": "src"
+            },
+            "Type": 24
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Math": {
+              "Dest": "dest",
+              "Op1": "src",
+              "Op2": "1"
+            },
+            "Type": 25
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Math": {
+              "Dest": "dest",
+              "NoEN": 1,
+              "Op1": "src",
+              "Op2": "1"
+            },
+            "Type": 25
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Math": {
+              "Dest": "dest",
+              "Op1": "src",
+              "Op2": "1"
+            },
+            "Type": 25
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Type": 1
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Contacts": {
+              "Falling": 0,
+              "Name": "X0_1",
+              "Negated": 0,
+              "Rising": 0
+            },
+            "Type": 16
+          },
+          {
+            "StCall": {
+              "Instance": "Motor1",
+              "Mapping": "Cmd=X0_1,Run=Y0_1",
+              "Pou": "Motor"
+            },
+            "Type": 66
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Contacts": {
+              "Falling": 0,
+              "Name": "X0_2",
+              "Negated": 0,
+              "Rising": 0
+            },
+            "Type": 16
+          },
+          {
+            "Timer": {
+              "Delay": "500",
+              "Name": "T1"
+            },
+            "Type": 18
+          },
+          {
+            "Coil": {
+              "Name": "Y0_2",
+              "Negated": 0,
+              "ResetOnly": 0,
+              "SetOnly": 0
+            },
+            "Type": 17
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Contacts": {
+              "Falling": 0,
+              "Name": "X0_3",
+              "Negated": 0,
+              "Rising": 0
+            },
+            "Type": 16
+          },
+          {
+            "Counter": {
+              "Max": "100",
+              "Name": "C1"
+            },
+            "Type": 35
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Contacts": {
+              "Falling": 0,
+              "Name": "X0_0",
+              "Negated": 0,
+              "Rising": 0
+            },
+            "Type": 16
+          },
+          {
+            "Cmp": {
+              "Op1": "Speed",
+              "Op2": "1200"
+            },
+            "Type": 29
+          },
+          {
+            "Coil": {
+              "Name": "Y0_3",
+              "Negated": 0,
+              "ResetOnly": 0,
+              "SetOnly": 0
+            },
+            "Type": 17
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Contacts": {
+              "Falling": 0,
+              "Name": "X0_1",
+              "Negated": 0,
+              "Rising": 0
+            },
+            "Type": 16
+          },
+          {
+            "Math": {
+              "Dest": "Sum",
+              "Op1": "Speed",
+              "Op2": "1"
+            },
+            "Type": 25
+          },
+          {
+            "Move": {
+              "Dest": "Out",
+              "Src": "Sum"
+            },
+            "Type": 24
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Leafs": [
+              {
+                "Leafs": [
+                  {
+                    "Contacts": {
+                      "Falling": 0,
+                      "Name": "X0_2",
+                      "Negated": 0,
+                      "Rising": 0
+                    },
+                    "Type": 16
+                  }
+                ],
+                "Type": 2
+              },
+              {
+                "Leafs": [
+                  {
+                    "Contacts": {
+                      "Falling": 0,
+                      "Name": "X0_3",
+                      "Negated": 1,
+                      "Rising": 0
+                    },
+                    "Type": 16
+                  }
+                ],
+                "Type": 2
+              }
+            ],
+            "Type": 3
+          },
+          {
+            "Reset": {
+              "Name": "C1"
+            },
+            "Type": 21
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Leafs": [
+              {
+                "Leafs": [
+                  {
+                    "Contacts": {
+                      "Falling": 0,
+                      "Name": "X0_4",
+                      "Negated": 0,
+                      "Rising": 0
+                    },
+                    "Type": 16
+                  }
+                ],
+                "Type": 2
+              },
+              {
+                "Leafs": [
+                  {
+                    "Contacts": {
+                      "Falling": 0,
+                      "Name": "X0_5",
+                      "Negated": 0,
+                      "Rising": 0
+                    },
+                    "Type": 16
+                  }
+                ],
+                "Type": 2
+              },
+              {
+                "Leafs": [
+                  {
+                    "Contacts": {
+                      "Falling": 0,
+                      "Name": "X0_6",
+                      "Negated": 0,
+                      "Rising": 0
+                    },
+                    "Type": 16
+                  }
+                ],
+                "Type": 2
+              },
+              {
+                "StCall": {
+                  "Instance": "Fifo1",
+                  "Mapping": "PushSignal=$wf_Fifo1_PushSignal,PopSignal=$wf_Fifo1_PopSignal,InitSignal=$wf_Fifo1_InitSignal,Done=Y1_0",
+                  "Pou": "Fifo"
+                },
+                "Type": 66
+              }
+            ],
+            "Type": 3
+          },
+          {
+            "Coil": {
+              "Name": "Y0_4",
+              "Negated": 0,
+              "ResetOnly": 0,
+              "SetOnly": 0
+            },
+            "Type": 17
+          }
+        ],
+        "Type": 2
+      },
+      {
+        "Leafs": [
+          {
+            "Contacts": {
+              "Falling": 0,
+              "Name": "X0_0",
+              "Negated": 0,
+              "Rising": 0
+            },
+            "Type": 16
+          },
+          {
+            "Rs": {
+              "Q": "Y1_1",
+              "Reset": "X0_2",
+              "Set": "X0_1"
+            },
+            "Type": 67
+          }
+        ],
+        "Type": 2
+      }
+    ],
+    "Version": "1.0"
+  },
+  "memory": {
+    "dataBytes": 65536,
+    "inputBytes": 1024,
+    "memBytes": 4096,
+    "outputBytes": 1024,
+    "programBytes": 262144,
+    "retainBytes": 8192
+  },
+  "network": {
+    "deviceServerPort": 12111,
+    "ethernet": [
+      {
+        "dhcp": false,
+        "id": "ETH_A",
+        "ip": "192.168.1.100",
+        "mask": "255.255.255.0",
+        "tcpPort": 502,
+        "timeoutMs": 4000,
+        "unitId": 1
+      },
+      {
+        "dhcp": false,
+        "id": "ETH_B",
+        "ip": "192.168.2.100",
+        "mask": "255.255.255.0",
+        "tcpPort": 502,
+        "timeoutMs": 4000,
+        "unitId": 1
+      }
+    ],
+    "modbusServerPort": 502,
+    "opcUaServerPort": 4840,
+    "serial": [
+      {
+        "baud": 115200,
+        "dataBits": 8,
+        "id": "COM0",
+        "interFrameDelayMs": 10,
+        "parity": 0,
+        "responseTimeoutMs": 500,
+        "stopBits": 1,
+        "type": "RS232",
+        "unitId": 1
+      },
+      {
+        "baud": 115200,
+        "dataBits": 8,
+        "id": "COM1",
+        "interFrameDelayMs": 10,
+        "parity": 0,
+        "responseTimeoutMs": 500,
+        "stopBits": 1,
+        "type": "RS485",
+        "unitId": 1
+      }
+    ]
+  },
+  "pouFolders": [
+    "Motion",
+    "Motion/Axis"
+  ],
+  "pous": [
+    {
+      "ir": {
+        "cycleUs": 1000,
+        "ops": [],
+        "symbols": [],
+        "version": 1
+      },
+      "kind": "PROGRAM",
+      "ladder": {
+        "Baud": 2400,
+        "Comments": {},
+        "Crystal": 4000000,
+        "Cycle": 1000,
+        "Program": [
+          {
+            "Leafs": [
+              {
+                "Coil": {
+                  "Name": "Y0_0",
+                  "Negated": 0,
+                  "ResetOnly": 0,
+                  "SetOnly": 0
+                },
+                "Type": 17
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Contacts": {
+                  "Falling": 0,
+                  "Name": "X0_0",
+                  "Negated": 0,
+                  "Rising": 0
+                },
+                "Type": 16
+              },
+              {
+                "Math": {
+                  "Dest": "dest",
+                  "NoEN": 1,
+                  "Op1": "src",
+                  "Op2": "1"
+                },
+                "Type": 25
+              },
+              {
+                "Contacts": {
+                  "Falling": 0,
+                  "Name": "X1",
+                  "Negated": 0,
+                  "Rising": 0
+                },
+                "Type": 16
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Contacts": {
+                  "Falling": 0,
+                  "Name": "X1",
+                  "Negated": 0,
+                  "Rising": 0
+                },
+                "Type": 16
+              },
+              {
+                "Contacts": {
+                  "Falling": 0,
+                  "Name": "X1",
+                  "Negated": 0,
+                  "Rising": 0
+                },
+                "Type": 16
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Type": 1
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Type": 1
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Type": 1
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Cmp": {
+                  "NoEN": 1,
+                  "Op1": "var",
+                  "Op2": "1"
+                },
+                "Type": 29
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Move": {
+                  "Dest": "dest",
+                  "NoEN": 1,
+                  "Src": "src"
+                },
+                "Type": 24
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Math": {
+                  "Dest": "dest",
+                  "Op1": "src",
+                  "Op2": "1"
+                },
+                "Type": 25
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Math": {
+                  "Dest": "dest",
+                  "NoEN": 1,
+                  "Op1": "src",
+                  "Op2": "1"
+                },
+                "Type": 25
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Math": {
+                  "Dest": "dest",
+                  "Op1": "src",
+                  "Op2": "1"
+                },
+                "Type": 25
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Type": 1
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Contacts": {
+                  "Falling": 0,
+                  "Name": "X0_1",
+                  "Negated": 0,
+                  "Rising": 0
+                },
+                "Type": 16
+              },
+              {
+                "StCall": {
+                  "Instance": "Motor1",
+                  "Mapping": "Cmd=X0_1,Run=Y0_1",
+                  "Pou": "Motor"
+                },
+                "Type": 66
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Contacts": {
+                  "Falling": 0,
+                  "Name": "X0_2",
+                  "Negated": 0,
+                  "Rising": 0
+                },
+                "Type": 16
+              },
+              {
+                "Timer": {
+                  "Delay": "500",
+                  "Name": "T1"
+                },
+                "Type": 18
+              },
+              {
+                "Coil": {
+                  "Name": "Y0_2",
+                  "Negated": 0,
+                  "ResetOnly": 0,
+                  "SetOnly": 0
+                },
+                "Type": 17
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Contacts": {
+                  "Falling": 0,
+                  "Name": "X0_3",
+                  "Negated": 0,
+                  "Rising": 0
+                },
+                "Type": 16
+              },
+              {
+                "Counter": {
+                  "Max": "100",
+                  "Name": "C1"
+                },
+                "Type": 35
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Contacts": {
+                  "Falling": 0,
+                  "Name": "X0_0",
+                  "Negated": 0,
+                  "Rising": 0
+                },
+                "Type": 16
+              },
+              {
+                "Cmp": {
+                  "Op1": "Speed",
+                  "Op2": "1200"
+                },
+                "Type": 29
+              },
+              {
+                "Coil": {
+                  "Name": "Y0_3",
+                  "Negated": 0,
+                  "ResetOnly": 0,
+                  "SetOnly": 0
+                },
+                "Type": 17
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Contacts": {
+                  "Falling": 0,
+                  "Name": "X0_1",
+                  "Negated": 0,
+                  "Rising": 0
+                },
+                "Type": 16
+              },
+              {
+                "Math": {
+                  "Dest": "Sum",
+                  "Op1": "Speed",
+                  "Op2": "1"
+                },
+                "Type": 25
+              },
+              {
+                "Move": {
+                  "Dest": "Out",
+                  "Src": "Sum"
+                },
+                "Type": 24
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Leafs": [
+                  {
+                    "Leafs": [
+                      {
+                        "Contacts": {
+                          "Falling": 0,
+                          "Name": "X0_2",
+                          "Negated": 0,
+                          "Rising": 0
+                        },
+                        "Type": 16
+                      }
+                    ],
+                    "Type": 2
+                  },
+                  {
+                    "Leafs": [
+                      {
+                        "Contacts": {
+                          "Falling": 0,
+                          "Name": "X0_3",
+                          "Negated": 1,
+                          "Rising": 0
+                        },
+                        "Type": 16
+                      }
+                    ],
+                    "Type": 2
+                  }
+                ],
+                "Type": 3
+              },
+              {
+                "Reset": {
+                  "Name": "C1"
+                },
+                "Type": 21
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Leafs": [
+                  {
+                    "Leafs": [
+                      {
+                        "Contacts": {
+                          "Falling": 0,
+                          "Name": "X0_4",
+                          "Negated": 0,
+                          "Rising": 0
+                        },
+                        "Type": 16
+                      }
+                    ],
+                    "Type": 2
+                  },
+                  {
+                    "Leafs": [
+                      {
+                        "Contacts": {
+                          "Falling": 0,
+                          "Name": "X0_5",
+                          "Negated": 0,
+                          "Rising": 0
+                        },
+                        "Type": 16
+                      }
+                    ],
+                    "Type": 2
+                  },
+                  {
+                    "Leafs": [
+                      {
+                        "Contacts": {
+                          "Falling": 0,
+                          "Name": "X0_6",
+                          "Negated": 0,
+                          "Rising": 0
+                        },
+                        "Type": 16
+                      }
+                    ],
+                    "Type": 2
+                  },
+                  {
+                    "StCall": {
+                      "Instance": "Fifo1",
+                      "Mapping": "PushSignal=$wf_Fifo1_PushSignal,PopSignal=$wf_Fifo1_PopSignal,InitSignal=$wf_Fifo1_InitSignal,Done=Y1_0",
+                      "Pou": "Fifo"
+                    },
+                    "Type": 66
+                  }
+                ],
+                "Type": 3
+              },
+              {
+                "Coil": {
+                  "Name": "Y0_4",
+                  "Negated": 0,
+                  "ResetOnly": 0,
+                  "SetOnly": 0
+                },
+                "Type": 17
+              }
+            ],
+            "Type": 2
+          },
+          {
+            "Leafs": [
+              {
+                "Contacts": {
+                  "Falling": 0,
+                  "Name": "X0_0",
+                  "Negated": 0,
+                  "Rising": 0
+                },
+                "Type": 16
+              },
+              {
+                "Rs": {
+                  "Q": "Y1_1",
+                  "Reset": "X0_2",
+                  "Set": "X0_1"
+                },
+                "Type": 67
+              }
+            ],
+            "Type": 2
+          }
+        ],
+        "Version": "1.0"
+      },
+      "language": "ld",
+      "name": "Main",
+      "vars": [
+        {
+          "address": "%X0.0",
+          "class": "VAR_INPUT",
+          "comment": "启动按钮",
+          "init": 0,
+          "name": "push_b",
+          "type": "BOOL"
+        },
+        {
+          "class": "VAR",
+          "init": 0,
+          "initText": "0",
+          "name": "Result",
+          "retain": true,
+          "type": "UINT"
+        }
+      ]
+    },
+    {
+      "group": "Motion/Axis",
+      "kind": "FUNCTION_BLOCK",
+      "language": "st",
+      "name": "Motor",
+      "text": "FUNCTION_BLOCK Motor\n  VAR_INPUT Cmd : BOOL; END_VAR\n  VAR_OUTPUT Run : BOOL; END_VAR\n  (* 命令直通输出 *)\nIF <条件> THEN\n    \nEND_IF;\n  Run := Cmd;\nEND_FUNCTION_BLOCK\n",
+      "vars": []
+    },
+    {
+      "kind": "FUNCTION_BLOCK",
+      "language": "st",
+      "name": "Fifo",
+      "text": "FUNCTION_BLOCK Fifo\n  VAR_INPUT En : BOOL; PushSignal : BOOL; PopSignal : BOOL; InitSignal : BOOL; END_VAR\n  VAR_OUTPUT Done : BOOL; END_VAR\n  (* 能量行驱动 En；分支引脚直通 Done *)\n  IF En THEN Done := PushSignal AND PopSignal; ELSE Done := FALSE; END_IF;\nEND_FUNCTION_BLOCK\n",
+      "vars": []
+    },
+    {
+      "kind": "PROGRAM",
+      "language": "st",
+      "name": "Motion",
+      "text": "PROGRAM Motion\n  IF Start AND NOT Done THEN\n    Speed := 1200;\n  ELSE\n    Speed := 0;\n  END_IF;\nEND_PROGRAM\n",
+      "vars": []
+    },
+    {
+      "kind": "PROGRAM",
+      "language": "il",
+      "name": "CountUp",
+      "text": "(* IL 示例：PV 计数，到 100 置位 Q0 *)\n      LD      Run\n      AND     Start\n      JMPC    skip\n      LD      Pv\n      ADD     1\n      ST      Pv\nskip: LD      Pv\n      GE      100\n      ST      Q0\n",
+      "vars": [
+        {
+          "class": "VAR",
+          "init": 0,
+          "name": "Pv",
+          "type": "DINT"
+        },
+        {
+          "class": "VAR",
+          "init": 0,
+          "name": "Q0",
+          "type": "BOOL"
+        }
+      ]
+    },
+    {
+      "fbd": {
+        "edges": [
+          {
+            "from": "n2",
+            "fromPin": 0,
+            "to": "n3",
+            "toPin": 1
+          },
+          {
+            "from": "n3",
+            "fromPin": 0,
+            "to": "n4",
+            "toPin": 0
+          },
+          {
+            "from": "n5",
+            "fromPin": 0,
+            "to": "n7",
+            "toPin": 0
+          },
+          {
+            "from": "n6",
+            "fromPin": 0,
+            "to": "n7",
+            "toPin": 1
+          },
+          {
+            "from": "n7",
+            "fromPin": 0,
+            "to": "n8",
+            "toPin": 0
+          }
+        ],
+        "nodes": [
+          {
+            "id": "n1",
+            "kind": "var",
+            "label": "X",
+            "x": 60.0,
+            "y": 60.0
+          },
+          {
+            "id": "n2",
+            "kind": "const",
+            "value": 1,
+            "x": 60.0,
+            "y": 118.0
+          },
+          {
+            "blockType": "AND",
+            "id": "n3",
+            "kind": "block",
+            "label": "X",
+            "x": 246.0,
+            "y": 94.0
+          },
+          {
+            "id": "n4",
+            "kind": "out",
+            "label": "Y",
+            "x": 446.0,
+            "y": 147.0
+          },
+          {
+            "id": "n5",
+            "kind": "var",
+            "label": "Tick",
+            "x": 60.0,
+            "y": 176.0
+          },
+          {
+            "id": "n6",
+            "kind": "const",
+            "value": 50,
+            "x": 60.0,
+            "y": 292.0
+          },
+          {
+            "blockType": "TON",
+            "id": "n7",
+            "kind": "block",
+            "label": "T1",
+            "x": 246.0,
+            "y": 205.0
+          },
+          {
+            "id": "n8",
+            "kind": "out",
+            "label": "Late",
+            "x": 446.0,
+            "y": 205.0
+          },
+          {
+            "id": "n9",
+            "kind": "var",
+            "label": "VAR9",
+            "x": 60.0,
+            "y": 234.0
+          }
+        ],
+        "version": 1
+      },
+      "kind": "PROGRAM",
+      "language": "fbd",
+      "name": "FbdPrg",
+      "vars": [
+        {
+          "class": "VAR",
+          "init": 0,
+          "name": "X",
+          "type": "BOOL"
+        },
+        {
+          "class": "VAR",
+          "init": 0,
+          "name": "Y",
+          "type": "BOOL"
+        },
+        {
+          "class": "VAR",
+          "init": 0,
+          "name": "Tick",
+          "type": "BOOL"
+        },
+        {
+          "class": "VAR",
+          "init": 0,
+          "name": "Late",
+          "type": "BOOL"
+        }
+      ]
+    },
+    {
+      "kind": "PROGRAM",
+      "language": "sfc",
+      "name": "SfcPrg",
+      "sfc": {
+        "actions": [
+          {
+            "body": "SY := 1;",
+            "lang": "ST",
+            "name": "Act1"
+          },
+          {
+            "body": "SY := 0;",
+            "lang": "ST",
+            "name": "Act2"
+          }
+        ],
+        "steps": [
+          {
+            "actions": [
+              {
+                "action": "Act1",
+                "q": "N"
+              }
+            ],
+            "id": "s0",
+            "initial": true,
+            "name": "Step0",
+            "x": 120.0,
+            "y": 40.0
+          },
+          {
+            "actions": [
+              {
+                "action": "Act2",
+                "q": "SD",
+                "time": "T#250ms"
+              }
+            ],
+            "id": "s1",
+            "initial": false,
+            "name": "Step1",
+            "x": 120.0,
+            "y": 160.0
+          },
+          {
+            "actions": [],
+            "id": "s2",
+            "initial": false,
+            "name": "Step2",
+            "x": 40.0,
+            "y": 300.0
+          },
+          {
+            "actions": [],
+            "id": "s3",
+            "initial": false,
+            "name": "Step3",
+            "x": 300.0,
+            "y": 300.0
+          },
+          {
+            "actions": [
+              {
+                "action": "Act1",
+                "q": "N"
+              }
+            ],
+            "id": "s4",
+            "initial": false,
+            "name": "Step4",
+            "x": 120.0,
+            "y": 440.0
+          }
+        ],
+        "transitions": [
+          {
+            "condition": "SX",
+            "from": [
+              "s0"
+            ],
+            "id": "t0",
+            "priority": 2,
+            "to": [
+              "s1"
+            ]
+          },
+          {
+            "condition": "SY",
+            "from": [
+              "s0"
+            ],
+            "id": "t3",
+            "priority": 1,
+            "to": [
+              "s3"
+            ]
+          },
+          {
+            "condition": "FORK",
+            "from": [
+              "s1"
+            ],
+            "id": "t1",
+            "to": [
+              "s2",
+              "s3"
+            ]
+          },
+          {
+            "condition": "JOIN",
+            "from": [
+              "s2",
+              "s3"
+            ],
+            "id": "t2",
+            "to": [
+              "s4"
+            ]
+          }
+        ],
+        "version": 2
+      },
+      "vars": [
+        {
+          "class": "VAR",
+          "init": 0,
+          "name": "SX",
+          "type": "BOOL"
+        },
+        {
+          "class": "VAR",
+          "init": 0,
+          "name": "SY",
+          "type": "BOOL"
+        },
+        {
+          "class": "VAR",
+          "init": 0,
+          "name": "FORK",
+          "type": "BOOL"
+        },
+        {
+          "class": "VAR",
+          "init": 0,
+          "name": "JOIN",
+          "type": "BOOL"
+        }
+      ]
+    },
+    {
+      "kind": "PROGRAM",
+      "language": "st",
+      "name": "StructDemo",
+      "text": "PROGRAM StructDemo\n  VAR\n    pos : Point;\n    line : Line;\n    buf : ARRAY [0..3] OF INT;\n    mode : Mode := Mode#OFF;\n    i : INT;\n  END_VAR\n  pos.x := pos.x + 1;\n  pos.y := pos.x * 2;\n  line.a := pos;\n  line.b.y := 7;\n  line.len := line.a.x - line.b.y;\n  FOR i := 0 TO 3 DO\n    buf[i] := i * 10;\n  END_FOR;\n  IF Start THEN mode := Mode#RUN; END_IF;\nEND_PROGRAM\n",
+      "vars": []
+    }
+  ],
+  "stTypes": "TYPE Point :\n  STRUCT\n    x : INT;\n    y : INT;\n  END_STRUCT;\nEND_TYPE\n\nTYPE Line :\n  STRUCT\n    a : Point;\n    b : Point;\n    len : INT;\n  END_STRUCT;\nEND_TYPE\n\nTYPE Mode : (OFF, RUN := 5); END_TYPE\nTYPE MyInt : DINT; END_TYPE\n",
+  "tasks": [
+    {
+      "intervalUs": 0,
+      "name": "MainTask",
+      "pous": [
+        "Main",
+        "Motion",
+        "CountUp"
+      ],
+      "priority": 0,
+      "watchdogUs": 0
+    },
+    {
+      "intervalUs": 10000,
+      "name": "SlowTask",
+      "pous": [
+        "FbdPrg",
+        "StructDemo",
+        "SfcPrg"
+      ],
+      "priority": 5,
+      "watchdogUs": 0
+    }
+  ]
+}

@@ -86,15 +86,28 @@ QList<StCallPouInfo> StandardLibraryCatalog()
     QList<StCallPouInfo> c;
 
     // ---- 位逻辑 ----
+    // SR / RS 的引脚名按 IEC 61131-3 第 3 版（SR: SET1/RESET，RS: SET/RESET1）。
+    // 第 2 版拼法（S1/R、S/R1）由 StLink 的别名通道继续接受，但**目录里必须写
+    // 库里真实声明的名字** —— 目录与实现不一致时，照目录插入会得到对不上的实参名
+    //（历史上 RS 就出现过这个错位）。
+    c << entry("Standard", "Bistable Function Blocks", "SR", true, 0,
+               QObject::tr("双稳态功能块（置位优先）：SET1 置位 Q1，RESET 复位 Q1，"
+                           "两者同时有效时 Q1 为 TRUE。"),
+               {In("SET1"), In("RESET"), Out("Q1")});
     c << entry("Standard", "Bistable Function Blocks", "RS", true, MNU_INSERT_RS,
-               QObject::tr("双稳态功能块（复位优先）：SET 置位 Q1，RESET 复位 Q1，"
+               QObject::tr("双稳态功能块（复位优先）：SET 置位 Q1，RESET1 复位 Q1，"
                            "两者同时有效时 Q1 为 FALSE。"),
                {In("SET"), In("RESET1"), Out("Q1")});
+    // RE/FE 是梯形图的**原生边沿元件**（不是库 POU），语义与标准 FB
+    // R_TRIG/F_TRIG 等价；库里的两个 FB 由 EditorWindow 从 IecStandardLibrary()
+    // 补进目录，所以这里保留元件名、在文档里点名对应关系。
     c << entry("Standard", "Edge Detection", "RE", false, MNU_INSERT_OSR,
-               QObject::tr("上升沿检测：CLK 由 FALSE 变 TRUE 的那一个周期输出 TRUE。"),
+               QObject::tr("上升沿检测（LD 元件，等价于标准 FB R_TRIG）："
+                           "CLK 由 FALSE 变 TRUE 的那一个周期输出 TRUE。"),
                {In("CLK", "BOOL", "trig")});
     c << entry("Standard", "Edge Detection", "FE", false, MNU_INSERT_OSF,
-               QObject::tr("下降沿检测：CLK 由 TRUE 变 FALSE 的那一个周期输出 TRUE。"),
+               QObject::tr("下降沿检测（LD 元件，等价于标准 FB F_TRIG）："
+                           "CLK 由 TRUE 变 FALSE 的那一个周期输出 TRUE。"),
                {In("CLK", "BOOL", "trig")});
 
     // ---- 定时器 ----
@@ -118,15 +131,19 @@ QList<StCallPouInfo> StandardLibraryCatalog()
                {In("IN"), In("PT", "TIME"), Out("Q"), Out("ET", "TIME")});
 
     // ---- 计数器 ----
+    // 引脚名按 IEC 61131-3 第 3 版：RESET / LOAD（第 2 版的 R / LD 由 StLink
+    // 的别名通道继续接受）。CTUD 的 LOAD 以前在目录里整个漏了 —— 照目录插入
+    // 的 CTUD 没法装载计数初值，而库里的形参一直在那儿。
     c << entry("Standard", "Counter", "CTU", true, MNU_INSERT_CTU,
-               QObject::tr("加计数：CU 上升沿计数 +1，达到 PV 时 Q 置 TRUE；R 复位。"),
-               {In("CU"), In("R"), In("PV", "INT"), Out("Q"), Out("CV", "INT")});
+               QObject::tr("加计数：CU 上升沿计数 +1，达到 PV 时 Q 置 TRUE；RESET 清零。"),
+               {In("CU"), In("RESET"), In("PV", "INT"), Out("Q"), Out("CV", "INT")});
     c << entry("Standard", "Counter", "CTD", true, MNU_INSERT_CTD,
-               QObject::tr("减计数：LD 装载 PV，CD 上升沿计数 -1，减到 0 时 Q 置 TRUE。"),
-               {In("CD"), In("LD"), In("PV", "INT"), Out("Q"), Out("CV", "INT")});
+               QObject::tr("减计数：LOAD 装载 PV，CD 上升沿计数 -1，减到 0 时 Q 置 TRUE。"),
+               {In("CD"), In("LOAD"), In("PV", "INT"), Out("Q"), Out("CV", "INT")});
     c << entry("Standard", "Counter", "CTUD", true, MNU_INSERT_CTC,
-               QObject::tr("加减计数：CU 加、CD 减，计数达 PV 时 QU 置 TRUE，减到 0 时 QD 置 TRUE。"),
-               {In("CU"), In("CD"), In("R"), In("PV", "INT"),
+               QObject::tr("加减计数：CU 加、CD 减，RESET 清零、LOAD 装载 PV，"
+                           "计数达 PV 时 QU 置 TRUE，减到 0 时 QD 置 TRUE。"),
+               {In("CU"), In("CD"), In("RESET"), In("LOAD"), In("PV", "INT"),
                 Out("QU"), Out("QD"), Out("CV", "INT")});
 
     // ---- 比较 ----
@@ -222,7 +239,9 @@ QList<StCallPouInfo> StandardLibraryCatalog()
           In("TR", "TIME"), In("CYCLE", "TIME"), Out("BUSY"), Out("XOUT", "REAL")}},
         {"HYSTERESIS", "滞回：XIN1 与 XIN2 的差超 EPS 才翻转，防抖动的 BOOL 输出",
          {In("XIN1", "REAL"), In("XIN2", "REAL"), In("EPS", "REAL"), Out("Q")}},
-        {"RTC", "实时时钟：IN 上升沿装载 PDT，CDT = PDT + 其后流逝的时间",
+        {"RTC", "实时时钟：IN 上升沿装载 PDT，CDT = PDT + 其后流逝的时间；"
+                "IN=FALSE 时 CDT 跟随当前时间（引脚名刻意用 IEC 第 2 版的 IN，"
+                "避免与隐式使能门 EN 撞名）",
          {In("IN"), In("PDT", "DT"), Out("Q"), Out("CDT", "DT")}},
         {"SEMA", "信号量：CLAIM 抢占，RELEASE 释放，BUSY 指示已被占用",
          {In("CLAIM"), In("RELEASE"), Out("BUSY")}},

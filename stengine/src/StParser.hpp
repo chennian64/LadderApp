@@ -96,6 +96,17 @@ private:
 
     // ---- 语句 ----
     void ParseVarBlock(StProgram& prog);
+    // METHOD 声明块（FB 体内）：产物是独立的声明段 + 语句表，编译成展平名
+    // "<owner>_<方法名>" 的 FUNCTION POU（见 StMethodDecl / StEngine.hpp 的 OOP 段）。
+    StMethodDecl ParseMethodBlock(const std::string& owner);
+    // 调用实参表（位置/命名、'=>' 输出、NOT 取反输出）；光标停在 ')' 上。
+    // FB 实例 / FUNCTION / 方法调用共用（实参语法必须完全一样）。
+    void ParseCallArgs(std::vector<StCallArg>& out);
+    // 表达式位调用（FUNCTION / 内建 / 方法）的实参表；光标停在 ')' 上。
+    void ParseExprArgs(StExpr& e);
+    // OOP 方法调用：形状探测（只看 token，不建 AST）与接收者路径解析
+    bool AtMethodCallShape() const;
+    StExprPtr ParseMethodReceiver();
     // ---- CONFIGURATION 的各段（由 ParseConfiguration 驱动）----
     // 一个作用域（配置本身或某个资源）内的声明，直到结束关键字或 RESOURCE。
     // endKw 只进报错文案：源码在这里到头时，要说出**缺的是哪个关键字**。
@@ -117,8 +128,10 @@ private:
     // 声明段产物 -> 配置级全局变量；全局表带不动的形态（数组/指针/字符串/结构体）
     // 在这里点名拒绝，不收下再悄悄丢
     StConfigVar MakeConfigVar(const StVarDecl& d);    // 消费 {…} 编译指示，把 {attribute 'retain'/'non_retain'/'constant'} 折叠进
-    // 声明标志；其余 pragma 原样略过（不参与代码生成，matiec 也只是透传给后端）
-    void ConsumePragmas(bool& constant, int& retain);
+    // 声明标志；其余 pragma 原样略过（不参与代码生成，matiec 也只是透传给后端）。
+    // retain / persistent 都是三态（-1 未提及 / 0 NON_x / 1 x），这样声明行的
+    // {attribute 'non_retain'} 能盖住块级 RETAIN（与块限定符同语义）。
+    void ConsumePragmas(bool& constant, int& retain, int& persistent);
     // 标量声明初值（:= 右侧）：TRUE/FALSE | 类型名#枚举值 | 带符号整数字面量
     void ParseScalarInit(StVarDecl& d);
     StStmtPtr ParseStatement();
@@ -142,12 +155,17 @@ private:
     // 变界数组 ARRAY[1..n]（n 是普通变量）仍拒绝——IEC 要求 non-varying）。
     long long ParseConstIntBound(const char* what);
     bool EvalConstInt(const StExpr& e, long long* v);
-    IrValue ParseScalarLiteral();  // 整数 / REAL / '字符串' 初值（保留 kind）
-    // 数组初始化列表 [e, ...]（声明初值）：元素可为标量字面量、嵌套列表（按
-    // 行主序递归打平）或 n(elem) 重复形式（n 为整数字面量，elem 可为列表）。
-    // limit 是声明维度的元素总数，用于在展开重复形式前拦下超长初始化。
-    void ParseArrayInitElems(std::vector<IrValue>* out, long long limit);
-    void ParseArrayInitElem(std::vector<IrValue>* out, long long limit);
+    // 标量初值字面量：整数 / REAL / '字符串' / TRUE|FALSE（保留 kind）
+    IrValue ParseScalarLiteral();
+    // 数组初始化列表 [e, ...]（声明初值）：元素可为标量字面量（含 TRUE/FALSE、
+    // 类型限定字面量与枚举值）、嵌套列表（按行主序递归打平）或 n(elem) 重复形式
+    // （n 为整数字面量，elem 可为列表）。limit 是声明维度的元素总数，用于在展开
+    // 重复形式前拦下超长初始化。enumTexts 与 out 逐下标对齐：枚举元素存原文
+    // （"类型名#值" 或裸值名）代码生成期再解析，普通元素存空串。
+    void ParseArrayInitElems(std::vector<IrValue>* out,
+                             std::vector<std::string>* enumTexts, long long limit);
+    void ParseArrayInitElem(std::vector<IrValue>* out,
+                            std::vector<std::string>* enumTexts, long long limit);
     // 类型限定字面量 <基本类型名>#<字面量>（matiec integer_literal/real_literal/
     // bit_string_literal 与 BOOL#TRUE|FALSE|0|1），消费掉类型名与 '#'，返回值。
     // bitString 非空时写入"是否按位模式参与范围检查"。
@@ -170,6 +188,7 @@ private:
     StExprPtr ParseAnd();
     StExprPtr ParseEq();    // = <>（matiec 的 comparison）
     StExprPtr ParseRel();   // < > <= >=（matiec 的 equ_expression）
+    StExprPtr ParseShift();  // << >>（matiec 的 shift_expression）；关系 < 移位 < 加减
     StExprPtr ParseAdd();
     StExprPtr ParseMul();
     StExprPtr ParsePower();  // ** 左结合
@@ -183,8 +202,9 @@ private:
     // 形参名写错/重复报错）；名字不在表里（用户 FUNCTION）则保留形参名，
     // 由 codegen 按被调签名对位。
     void ResolveNamedBuiltinArgs(StExpr& call, const StToken& nameTok);
-    // 标识符基名 + 后缀链（.成员 / [下标]），ParseAtom 与左值共用
-    StExprPtr ParseVarWithSuffix(const StToken& nameTok);
+    // 标识符基名 + 后缀链（.成员 / [下标]），ParseAtom 与左值共用。
+    // stopAtCall=true 时在 ". 方法名 (" 之前停下（方法调用的接收者路径）。
+    StExprPtr ParseVarWithSuffix(const StToken& nameTok, bool stopAtCall = false);
     StExprPtr MakeBin(StBinaryOp op, StExprPtr l, StExprPtr r, const StToken& opTok);
 
     std::vector<StToken> tk_;

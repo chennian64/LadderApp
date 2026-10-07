@@ -45,26 +45,48 @@ static QLineEdit*    DescTextbox;
 static QGridLayout* ContactsGrid;
 char* tmpname;
 BOOL* tmpnegated;
+
+// 按 Source 单选把文本框拼成**即将写回元件的完整操作数名**（与 accept 分支
+// 里那段逐字一致：同一套前缀、同一套截断宽度）。描述回填和提交前的符号校验
+// 都用它，两处判据不能各写一份。
+static void ComposeInto(char *name2)
+{
+    // 目标字段是 MAX_NAME_LEN 宽的（ElemLeaf::d.contact.name），这里以前一律
+    // strncpy(...,16)/(...,20)：比字段窄得多，于是"拖一个长名字变量进画布、再双击
+    // 这个触点确认"就把触点悄悄重绑到另一个名字上。上限跟着字段走，超长由
+    // LdUtil::CopyBack 报可见诊断，不再静默截断。
+    const QByteArray u = NameTextbox->text().toUtf8();
+    const char *src = u.constData();
+    name2[0] = '\0';
+    if(SourceInternalRelayRadio->isChecked() || SourceInputPinRadio->isChecked() ||
+       SourceOutputPinRadio->isChecked() || SourceTimerPinRadio->isChecked() ||
+       SourceCounterPinRadio->isChecked()) {
+        name2[0] = SourceInternalRelayRadio->isChecked() ? 'R' :
+                   SourceInputPinRadio->isChecked()     ? 'X' :
+                   SourceOutputPinRadio->isChecked()    ? 'Y' :
+                   SourceTimerPinRadio->isChecked()     ? 'T' : 'C';
+        LdUtil::CopyBack(name2 + 1, static_cast<size_t>(MAX_NAME_LEN - 1), src);
+    } else {
+        LdUtil::CopyBack(name2, static_cast<size_t>(MAX_NAME_LEN), src);
+    }
+}
+
+// 这一支落在工程变量空间吗？只有 "Variable bit" 是 —— R/X/Y/T/C 前缀那几支是
+// 梯形图自己的位单元（输入/输出引脚、内部继电器、定时器/计数器位），codegen
+// 直接当槽用、运行期"读即建 0"，工程符号表里永远不会有它们。按 §27.9 的口径
+// 放行：判不了/不该判的别误报，误报比漏报烦人。
+static bool IsProjectVariableSource()
+{
+    return !(SourceInternalRelayRadio->isChecked() ||
+             SourceInputPinRadio->isChecked() ||
+             SourceOutputPinRadio->isChecked() ||
+             SourceTimerPinRadio->isChecked() ||
+             SourceCounterPinRadio->isChecked());
+}
+
 static void NameChanged(){
     char name2[MAX_NAME_LEN];
-    if(SourceInternalRelayRadio->isChecked()){
-        name2[0] = 'R';
-        strncpy(name2+1, NameTextbox->text().toStdString().c_str(),16);
-    } else if(SourceInputPinRadio->isChecked()){
-        name2[0] = 'X';
-        strncpy(name2+1, NameTextbox->text().toStdString().c_str(),16);
-    } else if(SourceOutputPinRadio->isChecked()){
-        name2[0] = 'Y';
-        strncpy(name2+1, NameTextbox->text().toStdString().c_str(),16);
-    } else if(SourceTimerPinRadio->isChecked()){
-        name2[0] = 'T';
-        strncpy(name2+1, NameTextbox->text().toStdString().c_str(),16);
-    } else if(SourceCounterPinRadio->isChecked()){
-        name2[0] = 'C';
-        strncpy(name2+1, NameTextbox->text().toStdString().c_str(),16);
-    } else {
-        strncpy(name2, NameTextbox->text().toStdString().c_str(),20);
-    }
+    ComposeInto(name2);
     DescTextbox->setText(EditorServices::GetDescription(name2));
 }
 static void MakeControls(void)
@@ -112,6 +134,8 @@ static void MakeControls(void)
     NormalCheckbox = new QRadioButton(QObject::tr("| | Normal"), ContactsDialog);
     UiPort::FixedFont(NameTextbox);
     NameTextbox->setMinimumWidth(160);   // 固定宽度会在窄对话框里被压成一条缝
+    // 操作数自动补全（候选词由编辑器经钩子给，见 EditorServices::OperandWords）
+    EditorServices::AttachOperandCompleter(NameTextbox);
     NameGrid->addWidget(textLabel,0,0);
     NameGrid->addWidget(NameTextbox,0,1,1,5);
     UiPort::FixedFont(DescTextbox);
@@ -130,13 +154,25 @@ static void MakeControls(void)
     ContactsGrid->addWidget(grouperType,1,1,3,1);
     ContactsGrid->addWidget(ButtonBox,0,2);
     QObject::connect(ButtonBox,
-        SIGNAL(accepted()),
-        ContactsDialog,
-        SLOT(accept()));
-    QObject::connect(ButtonBox,
         SIGNAL(rejected()),
         ContactsDialog,
         SLOT(reject()));
+    // 提交前的符号校验（跨 DLL 钩子见 simpledialog.cpp 文件头）：拼错的名字过去
+    // 被静默收下，红线要等编辑器的 IR 防抖才出，也没有就地声明的入口。
+    // 拦住时不关窗，光标回到名字框让用户改名。
+    QObject::connect(ButtonBox, &QDialogButtonBox::accepted, ContactsDialog, [=] {
+        if(IsProjectVariableSource()) {
+            char name2[MAX_NAME_LEN] = {};
+            ComposeInto(name2);
+            if(!EditorServices::CheckOperandNames(
+                   { QString::fromUtf8(name2) })) {
+                NameTextbox->setFocus();
+                NameTextbox->selectAll();
+                return;
+            }
+        }
+        ContactsDialog->accept();
+    });
     QObject::connect(NameTextbox, &QLineEdit::textChanged, ContactsDialog, [&](const QString& text){
         Q_UNUSED(text)
         NameChanged();
@@ -172,7 +208,10 @@ static inline void DestroyWindow (){
     delete DescTextbox;
     delete SourceVariableBitRadio;
     delete ContactsDialog;
+    ContactsDialog = nullptr;
     EditorServices::ProgramChanged();
+    // 名字已写回元件：叫宿主**同步**重算一次未声明红线（编辑即判），不等 IR 防抖
+    EditorServices::NotifyOperandsCommitted();
 }
 
 void Dialogs::ShowContactsDialog(BOOL *negated, BOOL *rising,BOOL *falling,char *name)
@@ -183,9 +222,11 @@ void Dialogs::ShowContactsDialog(BOOL *negated, BOOL *rising,BOOL *falling,char 
     ContactsDialog->setWindowTitle(QObject::tr("Contacts"));
     // CoilDialog->setFixedSize(359,115);
     MakeControls();
+    // 输入掩码允许 IEC 直接地址（%IX0.0/%MW8_000），与 CODESYS 一致；语义合法性
+    // 仍由 codegen 的 CheckOperandText/GetNameAndBit 判定。旧的 [a-zA-Z0-9_]+[.0-9]*
+    // 把 '%' 排除在外，用户根本打不进直接地址。
     NameTextbox->setValidator(
-        new QRegularExpressionValidator(
-            QRegularExpression("[a-zA-Z0-9_]+[.0-9]*")));
+        new QRegularExpressionValidator(QRegularExpression(kOperandNamePattern)));
     NameTextbox->setFocus();
 
     if(name[0] == 'R') {
@@ -229,25 +270,9 @@ void Dialogs::ShowContactsDialog(BOOL *negated, BOOL *rising,BOOL *falling,char 
     {
         case QDialog::Accepted:
         {
-            if(SourceInternalRelayRadio->isChecked())
-            {
-                name[0] = 'R';
-                strncpy(name +1, NameTextbox->text().toStdString().c_str(),16);
-            } else if(SourceInputPinRadio->isChecked()){
-                name[0] = 'X';
-                strncpy(name +1, NameTextbox->text().toStdString().c_str(),16);
-            } else if(SourceOutputPinRadio->isChecked()){
-                name[0] = 'Y';
-                strncpy(name +1, NameTextbox->text().toStdString().c_str(),16);
-            } else if(SourceTimerPinRadio->isChecked()){
-                name[0] = 'T';
-                strncpy(name +1, NameTextbox->text().toStdString().c_str(),16);
-            } else if(SourceCounterPinRadio->isChecked()){
-                name[0] = 'C';
-                strncpy(name +1, NameTextbox->text().toStdString().c_str(),16);
-            }else{
-                strncpy(name, NameTextbox->text().toStdString().c_str(),20);
-            }
+            // 与校验那步共用 ComposeInto：拼法只有一份，不会出现"校验过了、
+            // 写回时又拼成另一个名字"的分裂
+            ComposeInto(name);
             EditorServices::AddDescription(name,const_cast<char *>(DescTextbox->text().toStdString().c_str()));
             if(NegatedCheckbox->isChecked()) {
                 *negated = TRUEQ;

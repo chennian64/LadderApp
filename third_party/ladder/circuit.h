@@ -3,7 +3,13 @@
 #include "ldmicro.h"
 #include "export.h"
 #include <QJsonObject>
-constexpr int MAX_LEVELS_UNDO = 32;
+#include <map>
+#include <vector>
+// 撤销深度：每级是**整程序深拷贝快照**（PlcProgram 内嵌定长体，实测 ~70KB/级），
+// undo/redo 各一条栈，所以每个 LD 页常驻 ≈ 2 × N × 70KB。32 级（老值）≈4.5MB/页、
+// 64 级 ≈9MB/页、128 级 ≈18MB/页。取 64：比老值翻倍、内存仍是"每页个位数 MB"，
+// 多开几个 LD 页也不会把地址空间吃掉（快照拷贝是 O(1) 于级数，与深度无关）。
+constexpr int MAX_LEVELS_UNDO = 64;
 class Simulate;
 struct ProgramStack {
     PlcProgram prog[MAX_LEVELS_UNDO];
@@ -27,6 +33,14 @@ class LD_EXPORT Circuit:public QObject
 private:
     ElemLeaf *Selected{nullptr};
     int SelectedWhich{0};
+    // AddLeaf 最近一次实际落进树里的叶（占位符替换分支里是占位符原本那个叶，
+    // 不是传进去的 newElem —— 那个当场就释放了）。PasteElement 用它把"落进去
+    // 的是谁"回给调用方；失败/未插入时为 nullptr。
+    ElemLeaf *_lastAddedLeaf{nullptr};
+    // 框选多选：主选中之外的附加选中项（键为叶元素，值为其类型码）。
+    // 渲染/删除都按"主选中 + 本表"取并集；单选落地（SelectElement）、
+    // 清矩阵（ForgetEverything）与元素释放（ForgetFromGrid）时同步清理。
+    std::map<ElemLeaf*, int> MultiSel;
     BOOL CanInsertEnd{false};
     BOOL CanInsertOther{false};
     BOOL CanInsertComment{false};
@@ -36,8 +50,15 @@ private:
     ElemLeaf* DisplayMatrix[DISPLAY_MATRIX_X_SIZE][DISPLAY_MATRIX_Y_SIZE];
     int DisplayMatrixWhich[DISPLAY_MATRIX_X_SIZE][DISPLAY_MATRIX_Y_SIZE];
     ElemLeaf DisplayMatrixFiller;
-    QJsonObject _rungBuffer;
-    QJsonObject _selectBuffer;
+    // 剪贴板是进程级共享的（CODESYS 语义：网络/元件可跨 POU 复制粘贴）：
+    // 每个 LD 页一个 Circuit 实例，buffer 若是实例成员，A 页复制 B 页粘贴
+    // 就是空操作。存的是序列化 JSON 副本，跨页/跨工程粘贴都安全（重名由
+    // RenameConflictingNames 在落地前改号）。
+    static QJsonObject _rungBuffer;
+    static QJsonObject _selectBuffer;
+    // 挂起的定位请求（见 RequestSelectByPath）：-1 = 没有
+    int _pendSelRung{-1};
+    std::string _pendSelPath;
     bool _isShift{false};
 public:
     Circuit(PlcProgram* plc);
@@ -48,6 +69,12 @@ public:
     void SetComments(const QJsonObject& comments){_comments=comments;}
     ElemLeaf* GetDisplayMatrixFiller(){return &DisplayMatrixFiller;}
     ElemLeaf* GetSelected()const{return Selected;}
+    // 插入闸门只读出口（WhatCanWeDoFromCursorAndTopology 算出）。
+    // CanInsertOther = 光标右侧能接后续元件（CODESYS 式功能块串接就靠它）；
+    // CanInsertEnd   = 这个落点能放"末端元件"（线圈/JMP/RET 一类）。
+    // 自检与 UI 菜单使能需要读它们，故给一对只读口，不改写语义。
+    BOOL GetCanInsertOther()const{return CanInsertOther;}
+    BOOL GetCanInsertEnd()const{return CanInsertEnd;}
     ElemLeaf *AllocLeaf(void);
     ElemSubcktSeries *AllocSubcktSeries(void);
     ElemSubcktParallel *AllocSubcktParallel(void);
@@ -62,6 +89,9 @@ public:
     void AddCoilNeg(void);
     void AddCoilSet(void);
     void AddCoilRes(void);
+    // IEC 61131-3 §9 的边沿检测线圈：-(P)- / -(N)-
+    void AddCoilRising(void);
+    void AddCoilFalling(void);
     void AddTimer(int which);
     void AddEmpty(int which);
     void AddReset(void);
@@ -84,7 +114,33 @@ public:
     // 取 <POU小写>_<n>，形参映射按目录一次建齐；FB 走 $wf_ 喂养约定）
     BOOL AddStCallFromInfo(const StCallPouInfo& info);
     BOOL AddStCallInputBranch(void);
+    // 把指令盒的某个"位输入"变成一条喂养支路（CODESYS：BOOL 参数变连线）。
+    // box = nullptr 时用当前选中项；row < 0 = 自动取第一个尚未喂养的位输入；
+    // row >= 0 = 指定引脚行（引脚引线上按"插入触点"走这条）。ST_CALL 沿用
+    // mapping 的 $wf_ 约定；原生块（RS/RES）把形参字段改写成
+    // $wf_<程序内唯一整数>_<形参>，支路结果由产码写进该临时位。
+    BOOL AddBoxInputBranch(ElemLeaf *box, int row);
+    // 锚点元件是否直接落在喂养并联里（分支触点或方块本体）。喂养并联不接受
+    // 新成员：多余成员没有对应的喂养引脚，绘制层只能画成悬空行（用户视角
+    // "并联右边没有线"），LEFT/RIGHT 还会把方块包进 series 使整个并联退出
+    // 喂养模式。通用插入（AddLeaf）与新增并联支路入口在落地前用它拦截；
+    // 分支重排（挪支路）不走这里，放行。
+    BOOL AnchorInFeedParallel(ElemLeaf *anchor);
     void DeleteSelectedFromProgram(void);
+    // ---- 框选多选（橡皮筋）----
+    // 命中项：叶元素 + 类型码 + 它的显示矩阵锚格（第一个作主选中）
+    struct BoxSelItem {
+        ElemLeaf *leaf;
+        int which;
+        int gx;
+        int gy;
+    };
+    // 框选落地：首项成主选中（走单选路径），其余进多选集；空表＝只清多选
+    void SetBoxSelection(const std::vector<BoxSelItem> &hits);
+    BOOL IsMultiSelected(const ElemLeaf *leaf) const;
+    BOOL HasMultiSelection(void)const{ return !MultiSel.empty(); }
+    int MultiSelectionCount(void)const{ return static_cast<int>(MultiSel.size()); }
+    void ClearMultiSelection(void);
     void FreeCircuit(int which, void *any);
     void FreeEntireProgram(void);
     int RungContainingSelected(void);
@@ -93,6 +149,11 @@ public:
     // atRung<0 沿用"光标所在梯级"的旧语义。
     void DeleteSelectedRung(int atRung = -1);
     void InsertRung(BOOL afterCursor, int atRung = -1);
+    // 左侧栏"新网络"落点（CODESYS 式）的模型层：在 beforeRung 分界处新建一个
+    // 网络（其余网络顺延），并把当前选中元件搬（copy=FALSEQ）/复制（copy=TRUEQ）
+    // 进去。不走显示矩阵（InsertRung 之后矩阵是新网络插入前的旧快照），直接顶替
+    // 新网络的占位符；载荷仍走序列化→反序列化，重名避让对复制生效。
+    BOOL MoveSelectedLeafToNewRung(int beforeRung, BOOL copy);
     void PushRungDown(void);
     void PushRungUp(void);
     void NewProgram(void);
@@ -118,6 +179,11 @@ public:
     void MakeRisingSelected(void);
     void MakeFallingSelected(void);
     void NegateSelected(void);
+    // EN/ENO 修饰符（CODESYS 的 Ladder > EN/ENO 菜单）。NoEnStateOf 报告某个元件
+    // 当前的 noEN：返回 -1 = 该元件不适用（能量引脚就是它的输入信号，去掉即断输入）。
+    // ToggleSelectedNoEn 翻转选中项的修饰符，返回翻转后的值（-1 = 不适用）。
+    static int NoEnStateOf(int which, ElemLeaf *leaf);
+    int ToggleSelectedNoEn(void);
     void ForgetFromGrid(void *p);
     void ForgetEverything(void);
     void WhatCanWeDoFromCursorAndTopology(void);
@@ -129,10 +195,60 @@ public:
     BOOL SaveProjectToBuffer(QJsonObject& arr);
     void CopyElement();
     void MoveElement();
-    void PasteElement();
+    // 落地并返回"实际落进去的那个叶"（闸门挡下时返回 nullptr）——拖放路径要用
+    // 它把元件垫到用户放下的那一格（见 PadPastedToColumn）。
+    ElemLeaf *PasteElement();
+    // 拖拽移动/复制（CODESYS 式主体拖动）的落地：把选中元件搬到目标格
+    // （copy=FALSEQ）或就地复制一份（copy=TRUEQ）。目标格为空白/导线格时
+    // 锚到该处最近元件的插入侧，可跨梯级。整段事务由 MainControl 包在
+    // 一次 CHANGING_PROGRAM 里，撤销一步到位。
+    BOOL DragMoveSelectedElement(int gx, int gy, BOOL copy);
+    // 导线删除（CODESYS 式）的模型层：删除包含 target 的并联支路（整条腿；
+    // 嵌套时取最内层）。target 不在任何支路里返回 FALSEQ——串联导线是隐式
+    // 的（元件间天然连接，模型没有"断开"表示），不可删。
+    BOOL DeleteBranchContaining(ElemLeaf *target);
     void CopyRung(int atRung = -1);
     void MoveRung(int atRung = -1);
     void PasteRung(int atRung = -1);
+    // ---- 定位（交叉引用 / 编译诊断的"跳到那一级、那个元件"）----
+    // path 是"容器下标链"，下标语义与梯形图 JSON 的 Leafs[j] 一致（交叉引用索引
+    // 正是按同一套下标遍历 JSON 的）：
+    //   ""    = 该梯级里深度优先的第一个真实元件
+    //   "3"   = 该梯级 contents[3]（本身是容器就取它的第一个元件）
+    //   "3.1" = contents[3]（并联子电路）的第 1 条支路的第一个元件
+    // 占位/填充/注释不算"能指给人看的元件"，一律跳过。命中即选中该元件 ——
+    // SelectElement 会发滚动信号，所以"选中并滚到可见"这一步不用另写。
+    BOOL SelectElementByPath(int rung, const char *path);
+    // 同上的"可挂起"版：显示矩阵是**绘制期**产物（刚装载/刚开页签时是空的），
+    // 所以第一次调用可能命不中 —— 那就把请求挂起，等下一帧布局算完后补做
+    //（ApplyPendingSelection 由绘制路径调用）。与"滚到可见"同一个套路。
+    // ---- 支路（并联腿）结构编辑：选中粒度是元件，这几条以选中元件为锚 ----
+    // target 是否活在并联支路里（决定"删除支路/支路换序"能不能用）
+    BOOL IsInParallelLeg(const ElemLeaf *target) const;
+    // 支路能不能朝这个方向换序（已在并联块首/末就换不动）
+    BOOL CanMoveBranchWithinParallel(const ElemLeaf *target, BOOL up) const;
+    // 支路在并联块内上移/下移（只换两条腿的次序，不动元件本身）
+    BOOL MoveBranchWithinParallel(ElemLeaf *target, BOOL up);
+    // 这条腿（which/any 取自 ElemSubcktParallel::contents[i]）里含不含**当前选中**
+    // 元件。曾被绘制期用来把"选中所在的那条支路"整条垫色带 —— 现已不再画：色带
+    // 宽度取分支全宽，把元件左右两段走线一起圈进了同一个方框，看着像"线也被选中
+    // 了"（用户："为什么我点选并行的时候会一起选择两边的线？"）。查询本身留着，
+    // 将来若要给支路做别的（不跨走线的）指示可直接用。
+    BOOL LegContainsSelected(int which, void *any) const;
+
+    // 拖变量入图：把带名字的操作数元件落到**当前光标**处。
+    // 落点只能放收尾元件（线圈）时插线圈，否则插常开触点 —— 判据直接用菜单插入
+    // 那两条各自的闸门（CanInsertOther / CanInsertEnd），不另发明一套规则。
+    // 名字一次写进去，省掉"先插默认名 X1、再开对话框改名"两步。
+    BOOL AddOperandAtCursor(const char *name);
+    void RequestSelectByPath(int rung, const char *path);
+    void ApplyPendingSelection(void);
+    // ---- 剪贴板载荷（跨进程/跨工程的复制粘贴）----
+    // 内容就是内部那两个 JSON 缓冲（元素 / 整级），带一个 kind 判据；文本形态
+    // 是为了过系统剪贴板与 DLL 边界（C++ 对象不能跨这两条界）。
+    std::string ClipboardPayload() const;
+    BOOL SetClipboardPayload(const std::string &text);
+    bool HasClipboard() const;
     void SetShift(bool shift){_isShift=shift;}
     // ---- 网络（梯级）元数据：程序段名称 + 网络注释 + 折叠 ----
     const char *RungName(int i)const{ return RungMeta(i, true); }
@@ -144,6 +260,9 @@ public:
     void ToggleRungCollapsed(int i);
     void SetAllRungsCollapsed(bool yes);
     void ToggleRungCommentShown(int i);
+    // 禁用网络（保留图形、不参与编译）；见 ElemSubcktSeries::disabled
+    bool IsRungDisabled(int i)const;
+    void ToggleRungDisabled(int i);
     // 某梯级在屏幕上的表头是否被折叠（折叠时不画网络体，高度塌成表头行）
     int RungCount()const{ return _plc->numRungs; }
 
@@ -158,10 +277,20 @@ public:
     ElemLeaf *ConnectableLeafAt(int gx, int gy);
     // 行 gy 中离 gx 最近的叶元素（按在导线上拉线时确定节点所属梯级；左优先）
     ElemLeaf *NearestLeafInRow(int gx, int gy);
-    // 只做校验不改结构：返回 WIRE_* 代码
-    int WireConnectProbe(ElemLeaf *src, ElemLeaf *dst);
+    // 只做校验不改结构：返回 WIRE_* 代码。allowCrossRung=FALSEQ（默认）＝拉线
+    // 手势的口径：只能同梯级；元件本体拖动传 TRUEQ —— CODESYS 式"把元件从一个
+    // 网络拖进另一个网络当上/下并联支路"要走通。keepSrc=TRUEQ（复制）时源不动，
+    // 跨梯级也就不会把源梯级搬空，跳过"搬完不能剩零个元件"的兜底。
+    // wireStart=TRUEQ：线起手拉线的宽口径（CODESYS 式"拉线生成并联支路"）——
+    // 同梯级内落在同排元件、复接点/线端格解析出的元件（含与起手解析出的同一
+    // 个元件）都算有效落点，落地是在该元件旁新建触点支路；元件起手仍按窄口径
+    // （同排＝已隐式串联无需拉线，自己并自己无意义）。
+    int WireConnectProbe(ElemLeaf *src, ElemLeaf *dst,
+        BOOL allowCrossRung = FALSEQ, BOOL keepSrc = FALSEQ,
+        BOOL wireStart = FALSEQ);
     // 把 src 移动为 dst 的并联支路（above=TRUE 时 src 落在 dst 上方），返回 WIRE_* 代码
-    int ConnectLeavesInParallel(ElemLeaf *src, ElemLeaf *dst, BOOL above);
+    int ConnectLeavesInParallel(ElemLeaf *src, ElemLeaf *dst, BOOL above,
+        BOOL allowCrossRung = FALSEQ, BOOL keepSrc = FALSEQ);
     // 空白格落点：在同列上下找最近元件作并联锚点（先下后上取更近者），
     // 须与 src 同梯级；返回 WIRE_*，成功时给出锚点与新支路方位
     int WireAnchorForCell(ElemLeaf *src, int gx, int gy,
@@ -173,10 +302,47 @@ public:
     // 网络菜单"插入分支/在上面插入分支/插入并联上下触点"：以光标选中的元件为
     // 锚点插一条并联触点支路（negated=TRUE 为常闭）；返回 WIRE_* 代码
     int InsertBranchHere(BOOL above, BOOL negated);
+    // ---- CODESYS 式插入点（元件本体拖动 / 工具箱·变量表拖放的落点）----
+    // 方位码复用 selectedState 的取值：SELECTED_LEFT=插到目标元件之前、
+    // RIGHT=之后、ABOVE/BELOW=目标元件的上/下并联支路。
+    // 只读探测：把落格 (gx,gy) 处"最近的插入点"算出来（几何口径与 MoveCursorNear
+    // 完全一致，但不动光标/选中），命中返回 TRUEQ 并给出目标元件、方位与它的锚格。
+    // cursorX 为内容坐标的鼠标 x（<0 表示无），用在与目标元件同格的情形：
+    // 与 MoveCursorMouseClick 一样按格内左/右半区决定 SELECTED_LEFT/RIGHT。
+    BOOL ProbeInsertSpot(int gx, int gy, int cursorX, ElemLeaf **pTarget, int *pState,
+        int *pAnchorGx, int *pAnchorGy);
+    // 插入点能不能容纳 which 类型的元件：临时把选中指向该插入点问一次
+    // WhatCanWeDoFromCursorAndTopology（与菜单插入同一套闸门），随后完整恢复
+    // 现场。拖放预览的"悬停变绿 / 无效 ⛔"判据，不产生任何结构改动。
+    BOOL CanInsertAtSpot(ElemLeaf *target, int state, int which);
+    // 落地（工具箱/变量表拖放）：把 (gx,gy) 处的插入点设为当前选中，供
+    // ProcessMenu/AddXxx 按既有闸门与默认值插入。命中返回 TRUEQ；未命中
+    //（附近没有任何元件）返回 FALSEQ，调用方回落 MoveCursorMouseClick 老路径。
+    BOOL SelectInsertSpotAt(int gx, int gy);
+    // 落地（元件拖动）：把 src 搬为 dst 的上/下并联支路；copy=TRUEQ 时 src 保留，
+    // 克隆一份插进去（Ctrl 拖动）。返回是否成功，撤销点由命令层负责。
+    BOOL DragMoveToParallel(ElemLeaf *src, ElemLeaf *dst, BOOL above, BOOL copy);
+    // 落地（元件拖动，串联方位）：把选中元件按显式方位 state（SELECTED_LEFT=
+    // 插到 target 之前、RIGHT=之后）搬过去；copy=TRUEQ 时克隆。失败时现场
+    // 原样恢复。返回是否成功，撤销点由命令层负责。
+    BOOL DragMoveSelectedElementAt(ElemLeaf *target, int state, BOOL copy);
+    // 落地（工具箱/变量表拖放，并联方位）：把新建的 leaf/which 挂成 target 的
+    // 上/下并联支路并接管 leaf 的所有权（失败时内部释放）。
+    BOOL InsertLeafAsParallelTo(ElemLeaf *target, BOOL above, int which, ElemLeaf *leaf);
     // 选中的 ST_CALL：按 ST 目录里当前的形参表刷新映射（补齐新形参、剔除已
     // 不存在的形参），以及剔除实参为空的映射项。返回改动条数，-1 表示不适用
     int UpdateStCallParams();
     int PruneStCallParams();
+    // 选中的 ST_CALL 的被调 POU 名；无选中/该类型不符/未配置返回空串
+    //（右键"编辑源码（到下一层）"用它取钩子参数）
+    QString SelectedStCallPou(void) const;
+    // 切换选中 ST_CALL 的"隐藏默认参数"显示开关（UndoRemember 在内，可撤销）。
+    // 返回切换后的状态（1/0）；没有选中 ST_CALL 时返回 -1
+    int ToggleStCallHideDefault(void);
+    // 设置输出连接（CODESYS: Set Output Connection / Ctrl+W）：选调用盒的哪个
+    // BOOL 输出引脚当作本级梯级的能量去向（UndoRemember 在内，可撤销）。
+    // 返回 1 = 有改动，0 = 取消/没改，-1 = 没选中 ST_CALL 或没有可选引脚
+    int SetStCallOutputConn(void);
     // 光标选中元件的操作数名（触点/线圈/定时器…）；无选中或该类型没有操作数
     // 返回 FALSEQ
     BOOL SelectedOperandName(char *out, size_t cap);
@@ -190,6 +356,9 @@ Q_SIGNALS:
 private:
     BOOL CollapseUnnecessarySubckts(int which, void *any);
     BOOL DeleteSelectedFromSubckt(int which, void *any);
+    // 删除当前 Selected 这一个元素（框选多删循环把每个 victim 提为 Selected
+    // 后复用这条单删路径）
+    void DeleteOneSelected(void);
     BOOL ContainsElem(int which, void *any, ElemLeaf *seek);
     // 查找叶 seek 所在的直接父串联电路及下标（结构变换用）
     BOOL FindParentSeriesOf(int which, void *any, ElemLeaf *seek,
@@ -210,6 +379,16 @@ private:
     ElemSubcktSeries* LoadSeriesFromBuffer(const QJsonObject& obj);
     BOOL LoadLeafFromFile(char *line, void **any, int *which);
     BOOL LoadLeafFromBuffer(const QJsonObject& obj, void **any);
+    // 粘贴重名改号：片段里的定义型名字（线圈/定时器/计数器/RS-Q/移位寄存器基名/
+    // ST_CALL 实例名）与目标程序撞名时换下一个空闲尾号，片段内部引用同步改
+    void RenameConflictingNames(int which, void *any);
+    // 落点保留（CODESYS 式"元件停在放下的那一格"）：模型是顺序串联表、没有
+    // "空格"，元件贴到哪就压实在哪。把刚贴下的 pasted 垫到目标格——在它与
+    // 锚点 anchor 之间插 cells 个 ELEM_SHORT（编译期直通、绘制为贯通线），
+    // 空档就显式存在了。anchorState 是贴之前 MoveCursorNear/SelectElement
+    // 给的插入侧（RIGHT=已贴到锚点之后，LEFT=之前）。
+    void PadPastedToColumn(ElemLeaf *anchor, int anchorState, ElemLeaf *pasted,
+        int cells);
     // 定位叶元素：所在梯级 + 直接父容器（串联/并联子电路）+ 下标 + 叶类型
     BOOL LocateLeaf(ElemLeaf *seek, int *pRung, int *pParentWhich,
         void **pParent, int *pIndex, int *pWhich);

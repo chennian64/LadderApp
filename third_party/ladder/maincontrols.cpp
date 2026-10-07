@@ -43,6 +43,240 @@
 #include <QtSvg/QSvgRenderer>
 #include <QtXml/QDomDocument>
 #include <QGraphicsDropShadowEffect>
+#include <QApplication>
+#include <QPalette>
+#include <QPainter>
+#include <QPixmap>
+#include <QEvent>
+#include <QMenuBar>
+#include <map>
+
+//-----------------------------------------------------------------------------
+// 菜单图标。File/Edit/Instructions/Simulate 与 LD/FBD 菜单条目原先全是纯文字，
+// 这里补齐：
+//   * LD 元素类条目（触点/线圈/定时器/计数器/比较/四则…）直接复用工具条的
+//     qrc 单色图标（:/icons/toolbox/*.svg，经 ToolboxIcon 渲染），菜单与工具
+//     条同形好认；
+//   * 其余条目用下方 kMenuIconBodies 里的 16×16 内联 SVG glyph —— 墨线统一
+//     写 '#ink' 占位，渲染时替换成调色板 WindowText 前景色，与 ToolboxIcon
+//     同一主题口径（浅色主题深墨、深色主题亮线）。
+// 图标通过 MainControl::SetMenuIcon 设置并登记，调色板变化时
+// MainControl::changeEvent → ApplyMenuIcons 按表重取，主题切换不吃旧色。
+//-----------------------------------------------------------------------------
+static QIcon ToolboxIcon(const QString& fileName);   // 定义在文件后部（SVGLoader 之后）
+
+namespace {
+
+// 内联菜单 glyph：path/rect/circle 手绘（无 <text>，跨机渲染一致）；
+// 一律 '#ink' 墨线，实心形状写 fill='#ink'。
+const char* MenuIconBody(const QString& key)
+{
+    static const std::map<QString, QByteArray> kBodies = {
+    // 配色与编辑器 AppIcons 一套规范：蓝 #4f8cff 绿 #35c287 青 #39c5cf
+    // 琥珀 #f0b429 紫 #b06cd8 橙 #e88b3a 红 #e5534b；导线/骨架等中性笔画
+    // 写 '#ink'（渲染时取调色板前景色，随主题深浅自适配）。
+    // ---- 文件 ----
+    {"m_new", R"svg(<path d='M3 2.5 H8.5 L11.5 5.5 V10.5 H3 Z' fill='#4f8cff' fill-opacity='0.14' stroke='#4f8cff'/><path d='M8.5 2.5 V5.5 H11.5' stroke='#4f8cff'/><path d='M12.6 8.6 V13.4 M10.2 11 H15' stroke='#35c287'/>)svg"},
+    {"m_open", R"svg(<path d='M1.8 12.6 V4 Q1.8 3.1 2.7 3.1 H5.9 L7.4 5 H13.3 Q14.2 5 14.2 5.9 V12.6 Z' fill='#f0b429' fill-opacity='0.22' stroke='#f0b429'/><path d='M1.8 12.6 L3.9 7.9 H14.1 L12 12.6 Z' fill='#f0b429' fill-opacity='0.4' stroke='#f0b429'/>)svg"},
+    {"m_save", R"svg(<rect x='2.5' y='2.5' width='11' height='11' rx='1.2' fill='#4f8cff' fill-opacity='0.16' stroke='#4f8cff'/><path d='M5 2.5 V6 H11 V2.5' stroke='#4f8cff'/><rect x='4.8' y='8.8' width='6.4' height='4.7' rx='0.6' fill='#4f8cff' fill-opacity='0.55'/>)svg"},
+    {"m_saveas", R"svg(<rect x='1.8' y='1.8' width='9.6' height='9.6' rx='1.1' fill='#4f8cff' fill-opacity='0.16' stroke='#4f8cff'/><path d='M4 1.8 V5 H8.8 V1.8' stroke='#4f8cff'/><rect x='3.9' y='7.3' width='5.4' height='4.1' rx='0.5' fill='#4f8cff' fill-opacity='0.55'/><path d='M9.4 13.4 L9.8 11.4 L12.9 8.3 L14.5 9.9 L11.4 13 Z' fill='#f0b429' fill-opacity='0.9' stroke='#f0b429' stroke-width='0.9' stroke-linejoin='round'/>)svg"},
+    {"m_exit", R"svg(<path d='M9.5 2.5 H4.2 Q3.2 2.5 3.2 3.5 V12.5 Q3.2 13.5 4.2 13.5 H9.5' stroke='#e5534b'/><path d='M7 8 H13.4 M11.2 5.8 L13.4 8 L11.2 10.2' stroke='#e5534b'/>)svg"},
+    // ---- 编辑 ----
+    {"m_undo", R"svg(<path d='M6.3 4.2 L2.9 7.6 L6.3 11' stroke='#4f8cff'/><path d='M2.9 7.6 H9.3 A3.4 3.4 0 0 1 9.3 14.4 H5.9' stroke='#4f8cff'/>)svg"},
+    {"m_redo", R"svg(<path d='M9.7 4.2 L13.1 7.6 L9.7 11' stroke='#4f8cff'/><path d='M13.1 7.6 H6.7 A3.4 3.4 0 0 0 6.7 14.4 H10.1' stroke='#4f8cff'/>)svg"},
+    {"m_ins_net", R"svg(<path d='M2 3 V13 M14 3 V13' stroke='#ink'/><path d='M2 6 H14' stroke='#4f8cff'/><path d='M9 10.6 H13 M11 8.6 V12.6' stroke='#35c287'/>)svg"},
+    {"m_ins_net_b", R"svg(<path d='M2 3 V13 M14 3 V13' stroke='#ink'/><path d='M2 5.5 H14 M2 12.5 H14' stroke='#ink'/><path d='M6 9 H10 M8 7 V11' stroke='#35c287'/>)svg"},
+    {"m_rung_up", R"svg(<path d='M2 2.5 V13.5 M14 2.5 V13.5 M2 11.5 H14' stroke='#ink'/><path d='M8 8.5 V3.6 M6.2 5.4 L8 3.6 L9.8 5.4' stroke='#4f8cff'/>)svg"},
+    {"m_rung_dn", R"svg(<path d='M2 2.5 V13.5 M14 2.5 V13.5 M2 4.5 H14' stroke='#ink'/><path d='M8 7.5 V12.4 M6.2 10.6 L8 12.4 L9.8 10.6' stroke='#4f8cff'/>)svg"},
+    {"m_del_el", R"svg(<rect x='3.5' y='3.5' width='9' height='9' rx='1' stroke='#ink'/><path d='M6 6 L10 10 M10 6 L6 10' stroke='#e5534b'/>)svg"},
+    {"m_del_rung", R"svg(<path d='M2 2.5 V13.5 M14 2.5 V13.5 M2 6 H14 M2 11.5 H14' stroke='#ink'/><path d='M5.9 7.5 L10.1 9.9 M10.1 7.5 L5.9 9.9' stroke='#e5534b'/>)svg"},
+    {"m_copy", R"svg(<rect x='2.2' y='2.2' width='7.2' height='9' rx='1' stroke='#ink'/><rect x='6.6' y='4.8' width='7.2' height='9' rx='1' fill='#4f8cff' fill-opacity='0.28' stroke='#4f8cff'/>)svg"},
+    {"m_move", R"svg(<rect x='2' y='3' width='6.5' height='9.5' rx='1' stroke='#ink'/><path d='M3.8 6.2 H6.8 M3.8 8.7 H6.8' stroke='#ink'/><path d='M9.6 8 H14 M11.9 5.9 L14 8 L11.9 10.1' stroke='#4f8cff'/>)svg"},
+    {"m_paste", R"svg(<rect x='3' y='3' width='10' height='11' rx='1.2' fill='#f0b429' fill-opacity='0.16' stroke='#f0b429'/><rect x='5.8' y='1.8' width='4.4' height='2.6' rx='0.6' fill='#f0b429' fill-opacity='0.55' stroke='#f0b429' stroke-width='0.9'/><path d='M5.5 7.6 H10.5 M5.5 10.2 H8.9' stroke='#f0b429'/>)svg"},
+    {"m_add_parent", R"svg(<rect x='7.5' y='5' width='6.6' height='6' rx='1' stroke='#4f8cff'/><path d='M1.5 8 H5.4 M3.5 6.1 L5.5 8 L3.5 9.9' stroke='#4f8cff'/>)svg"},
+    // ---- 指令：LD 元素（导线触点中性墨线，属性点缀用彩色，与编辑器工具条同风格）----
+    {"m_contact", R"svg(<path d='M1.5 8 H4.5 M11.5 8 H14.5' stroke='#ink'/><path d='M4.9 5.7 V10.3 M7.5 5.7 V10.3' stroke='#ink'/>)svg"},
+    {"m_contact_n", R"svg(<path d='M1.5 8 H4.5 M11.5 8 H14.5' stroke='#ink'/><path d='M4.9 5.7 V10.3 M7.5 5.7 V10.3' stroke='#ink'/><path d='M4.2 11 L8.2 4.8' stroke='#e5534b'/>)svg"},
+    {"m_edge_up", R"svg(<path d='M1.5 9 H4.5 M11.5 9 H14.5' stroke='#ink'/><path d='M4.9 6.7 V11.3 M7.5 6.7 V11.3' stroke='#ink'/><path d='M6.2 4.4 L8 1.6 L9.8 4.4 Z' fill='#35c287'/>)svg"},
+    {"m_edge_dn", R"svg(<path d='M1.5 9 H4.5 M11.5 9 H14.5' stroke='#ink'/><path d='M4.9 6.7 V11.3 M7.5 6.7 V11.3' stroke='#ink'/><path d='M6.2 1.6 L9.8 1.6 L8 4.4 Z' fill='#e5534b'/>)svg"},
+    {"m_coil", R"svg(<path d='M1.5 8 H4.5 M11.5 8 H14.5' stroke='#ink'/><path d='M11.5 8 A3.5 3.5 0 1 0 4.5 8 A3.5 3.5 0 1 0 11.5 8' stroke='#ink'/>)svg"},
+    {"m_coil_s", R"svg(<path d='M1.5 8 H4.5 M11.5 8 H14.5' stroke='#ink'/><path d='M11.5 8 A3.5 3.5 0 1 0 4.5 8 A3.5 3.5 0 1 0 11.5 8' stroke='#ink'/><path d='M9.7 6.5 Q9.7 5.6 8 5.6 Q6.3 5.6 6.3 6.8 Q6.3 7.9 8 8 Q9.7 8.2 9.7 9.2 Q9.7 10.4 8 10.4 Q6.3 10.4 6.3 9.5' stroke='#35c287' stroke-width='1.05'/>)svg"},
+    {"m_coil_r", R"svg(<path d='M1.5 8 H4.5 M11.5 8 H14.5' stroke='#ink'/><path d='M11.5 8 A3.5 3.5 0 1 0 4.5 8 A3.5 3.5 0 1 0 11.5 8' stroke='#ink'/><path d='M6.3 10.3 V5.7 h2.1 a1.3 1.3 0 0 1 0 2.6 h-2.1 M8.5 8.4 L10.1 10.3' stroke='#e5534b' stroke-width='1.05' stroke-linejoin='round'/>)svg"},
+    {"m_res", R"svg(<path d='M13 8 A5 5 0 1 1 9.8 3.3' stroke='#e5534b'/><path d='M9.4 1.2 L10.2 3.6 L12.6 2.8' stroke='#e5534b' stroke-linejoin='round'/><circle cx='8' cy='8' r='1.1' fill='#e5534b'/>)svg"},
+    {"m_rs", R"svg(<rect x='3' y='2.6' width='10' height='4.4' rx='0.8' stroke='#35c287'/><rect x='3' y='9' width='10' height='4.4' rx='0.8' stroke='#e5534b'/><path d='M5 4.8 H8 M8 11.2 H11' stroke='#ink'/>)svg"},
+    {"m_ton", R"svg(<circle cx='8' cy='9' r='5' stroke='#4f8cff'/><path d='M8 6.6 V9 L9.8 10.3' stroke='#4f8cff'/><path d='M6.4 2.2 H9.6' stroke='#4f8cff'/>)svg"},
+    {"m_tof", R"svg(<circle cx='8' cy='9' r='5' stroke='#39c5cf'/><path d='M8 6.6 V9 L9.8 10.3' stroke='#39c5cf'/><path d='M6.4 2.2 H9.6' stroke='#39c5cf'/>)svg"},
+    {"m_rto", R"svg(<circle cx='8' cy='7.3' r='4.7' stroke='#b06cd8'/><path d='M8 4.9 V7.3 L9.8 8.7' stroke='#b06cd8'/><path d='M6.3 1.9 H9.7' stroke='#b06cd8'/><path d='M3.4 13.9 H12.6' stroke='#b06cd8' stroke-dasharray='1.7 1.3'/>)svg"},
+    {"m_ctu", R"svg(<rect x='3' y='3' width='10' height='10' rx='1.2' stroke='#4f8cff'/><path d='M8 10.6 V5.6 M5.8 7.6 L8 5.3 L10.2 7.6' stroke='#4f8cff'/>)svg"},
+    {"m_ctd", R"svg(<rect x='3' y='3' width='10' height='10' rx='1.2' stroke='#e88b3a'/><path d='M8 5.4 V10.4 M5.8 8.4 L8 10.7 L10.2 8.4' stroke='#e88b3a'/>)svg"},
+    {"m_ctc", R"svg(<path d='M13 8 A5 5 0 1 1 9.8 3.3' stroke='#b06cd8'/><path d='M9.4 1.2 L10.2 3.6 L12.6 2.8' stroke='#b06cd8' stroke-linejoin='round'/><circle cx='8' cy='8' r='1' fill='#b06cd8'/>)svg"},
+    // ---- 指令：比较 / 数学（比较琥珀、数学蓝）----
+    {"m_cmp", R"svg(<circle cx='8' cy='8' r='5.8' stroke='#e88b3a'/><path d='M5.6 6.4 H10.4 M5.6 9.6 H10.4' stroke='#e88b3a'/>)svg"},
+    {"m_eq", R"svg(<path d='M4 5.8 H12 M4 10.2 H12' stroke='#e88b3a'/>)svg"},
+    {"m_neq", R"svg(<path d='M4 5.8 H12 M4 10.2 H12 M4.6 12 L11.4 4' stroke='#e88b3a'/>)svg"},
+    {"m_grt", R"svg(<path d='M5 3.5 L11 8 L5 12.5' stroke='#e88b3a'/>)svg"},
+    {"m_geq", R"svg(<path d='M5 3.5 L11 8 L5 12.5 M5 13.8 H12' stroke='#e88b3a'/>)svg"},
+    {"m_les", R"svg(<path d='M11 3.5 L5 8 L11 12.5' stroke='#e88b3a'/>)svg"},
+    {"m_leq", R"svg(<path d='M11 3.5 L5 8 L11 12.5 M4 13.8 H11' stroke='#e88b3a'/>)svg"},
+    {"m_range", R"svg(<path d='M3.5 4 V12 M12.5 4 V12' stroke='#e88b3a'/><circle cx='8' cy='8' r='1.3' fill='#e88b3a'/><path d='M5.3 8 H6.4 M9.6 8 H10.7' stroke='#e88b3a'/>)svg"},
+    {"m_mov", R"svg(<rect x='1.8' y='5' width='6.4' height='6' rx='1' stroke='#4f8cff'/><path d='M9 8 H13.6 M11.6 5.8 L13.9 8 L11.6 10.2' stroke='#4f8cff'/>)svg"},
+    {"m_add", R"svg(<path d='M8 3.8 V12.2 M3.8 8 H12.2' stroke='#4f8cff'/>)svg"},
+    {"m_sub", R"svg(<path d='M3.8 8 H12.2' stroke='#4f8cff'/>)svg"},
+    {"m_mul", R"svg(<path d='M4.8 4.8 L11.2 11.2 M11.2 4.8 L4.8 11.2' stroke='#4f8cff'/>)svg"},
+    {"m_div", R"svg(<path d='M3.8 8 H12.2' stroke='#4f8cff'/><circle cx='8' cy='4.6' r='1' fill='#4f8cff'/><circle cx='8' cy='11.4' r='1' fill='#4f8cff'/>)svg"},
+    {"m_and", R"svg(<path d='M4 3.5 H7.4 A4.5 4.5 0 0 1 7.4 12.5 H4 Z' stroke='#4f8cff'/><path d='M1.5 8 H4 M11.9 8 H14.4' stroke='#4f8cff'/>)svg"},
+    {"m_or", R"svg(<path d='M4 3.5 Q11 3.5 13.2 8 Q11 12.5 4 12.5 Q6.4 8 4 3.5 Z' stroke='#4f8cff'/><path d='M1.5 8 H4 M13.2 8 H14.4' stroke='#4f8cff'/>)svg"},
+    {"m_xor", R"svg(<path d='M4.6 3.5 Q11.4 3.5 13.4 8 Q11.4 12.5 4.6 12.5 Q7 8 4.6 3.5 Z' stroke='#4f8cff'/><path d='M2.4 3.9 Q4.7 8 2.4 12.1' stroke='#4f8cff'/><path d='M13.4 8 H14.4' stroke='#4f8cff'/>)svg"},
+    {"m_not", R"svg(<path d='M4.5 3.5 L11.3 8 L4.5 12.5 Z' stroke='#4f8cff'/><circle cx='12.4' cy='8' r='1.1' stroke='#4f8cff'/><path d='M1.5 8 H4.5' stroke='#4f8cff'/>)svg"},
+    {"m_neg", R"svg(<path d='M5.4 3.2 Q3.2 5 3.2 8 Q3.2 11 5.4 12.8' stroke='#4f8cff'/><path d='M10.6 3.2 Q12.8 5 12.8 8 Q12.8 11 10.6 12.8' stroke='#4f8cff'/><path d='M6.4 8 H9.6' stroke='#4f8cff'/>)svg"},
+    {"m_mod", R"svg(<circle cx='5.2' cy='5.4' r='1.5' stroke='#4f8cff'/><circle cx='10.8' cy='10.6' r='1.5' stroke='#4f8cff'/><path d='M11.6 3.4 L4.4 12.6' stroke='#4f8cff'/>)svg"},
+    {"m_shl", R"svg(<path d='M12.5 4 L8 8 L12.5 12 M7.5 4 L3 8 L7.5 12' stroke='#4f8cff'/>)svg"},
+    {"m_shr", R"svg(<path d='M3.5 4 L8 8 L3.5 12 M8.5 4 L13 8 L8.5 12' stroke='#4f8cff'/>)svg"},
+    {"m_rol", R"svg(<rect x='2.5' y='2.5' width='11' height='11' rx='1.2' stroke='#4f8cff'/><path d='M4.5 9.6 A3.6 3.6 0 1 0 6.1 5.1' stroke='#4f8cff'/><path d='M6.6 3.7 L5.9 5.3 L4.2 4.8' stroke='#4f8cff' stroke-linejoin='round'/><circle cx='8' cy='8' r='0.9' fill='#4f8cff'/>)svg"},
+    {"m_ror", R"svg(<rect x='2.5' y='2.5' width='11' height='11' rx='1.2' stroke='#4f8cff'/><path d='M11.5 9.6 A3.6 3.6 0 1 1 9.9 5.1' stroke='#4f8cff'/><path d='M9.4 3.7 L10.1 5.3 L11.8 4.8' stroke='#4f8cff' stroke-linejoin='round'/><circle cx='8' cy='8' r='0.9' fill='#4f8cff'/>)svg"},
+    {"m_shiftreg", R"svg(<rect x='1.8' y='5' width='5' height='6' rx='1' stroke='#4f8cff'/><rect x='9.2' y='5' width='5' height='6' rx='1' stroke='#4f8cff' stroke-dasharray='2 1.3'/><path d='M7.2 8 H8.4 M8 6.9 L9.4 8 L8 9.1' stroke='#4f8cff'/>)svg"},
+    {"m_lut", R"svg(<rect x='2.2' y='2.8' width='11.6' height='10.4' rx='1' stroke='#39c5cf'/><path d='M2.2 6.3 H13.8 M6.1 2.8 V13.2 M10 2.8 V13.2' stroke='#39c5cf'/><circle cx='4.15' cy='4.55' r='0.8' fill='#39c5cf'/><circle cx='11.9' cy='11.4' r='0.8' fill='#39c5cf'/>)svg"},
+    // ---- 运动控制（橙，停止红）----
+    {"m_sv_move", R"svg(<circle cx='4.6' cy='8' r='2.7' stroke='#e88b3a'/><path d='M7.3 8 H11.2 M9.4 6.1 L11.4 8 L9.4 9.9' stroke='#e88b3a'/><path d='M13.4 5.8 V10.2' stroke='#e88b3a'/>)svg"},
+    {"m_sv_home", R"svg(<path d='M4.5 3 V13 M2.8 13 H6.2' stroke='#e88b3a'/><path d='M12.9 8 H6.9 M9.1 5.9 L7 8 L9.1 10.1' stroke='#e88b3a'/>)svg"},
+    {"m_sv_en", R"svg(<circle cx='8' cy='8.6' r='4.8' stroke='#e88b3a'/><path d='M8 1.6 V8' stroke='#e88b3a'/>)svg"},
+    {"m_sv_jog", R"svg(<path d='M5.4 6.4 L8 3.8 L10.6 6.4 M5.4 9.6 L8 12.2 L10.6 9.6' stroke='#e88b3a'/><path d='M8 3.8 V12.2' stroke='#e88b3a'/>)svg"},
+    {"m_sv_stop", R"svg(<rect x='4' y='4' width='8' height='8' rx='1.1' fill='#e5534b' fill-opacity='0.85' stroke='#e5534b'/>)svg"},
+    {"m_stcall", R"svg(<rect x='4.5' y='3.5' width='7' height='9' rx='1' fill='#b06cd8' fill-opacity='0.16' stroke='#b06cd8'/><path d='M1.5 6 H4.5 M1.5 10 H4.5 M11.5 8 H14.5' stroke='#ink'/><path d='M6.8 8 H9.2' stroke='#b06cd8'/>)svg"},
+    {"m_box_in", R"svg(<rect x='6.5' y='4.5' width='7' height='7' rx='1' stroke='#b06cd8'/><path d='M1.5 8 H5.6 M3.9 6.3 L5.7 8 L3.9 9.7' stroke='#4f8cff'/><path d='M10 6.3 V9.7 M8.2 8 H11.8' stroke='#b06cd8'/>)svg"},
+    {"m_timer", R"svg(<circle cx='8' cy='8.4' r='5.2' stroke='#4f8cff'/><path d='M8 5.9 V8.4 L9.9 9.8' stroke='#4f8cff'/><path d='M6.2 1.7 H9.8' stroke='#4f8cff'/>)svg"},
+    {"m_counter", R"svg(<rect x='3' y='3' width='10' height='10' rx='1.2' stroke='#4f8cff'/><path d='M8 10.6 V5.6 M5.8 7.6 L8 5.3 L10.2 7.6' stroke='#4f8cff'/>)svg"},
+    // ---- 注释/标签（绿气泡系）----
+    {"m_comment", R"svg(<path d='M2.5 4.2 Q2.5 3 3.7 3 H10.3 Q11.5 3 11.5 4.2 V8.8 Q11.5 10 10.3 10 H6 L3.2 12.8 V10 H3.7 Q2.5 10 2.5 8.8 Z' fill='#35c287' fill-opacity='0.22' stroke='#35c287'/><path d='M12.9 9 V13 M10.9 11 H14.9' stroke='#35c287'/>)svg"},
+    {"m_osr", R"svg(<path d='M2 11.5 H4.5 V5 H7.4 V11.5 H9.6' stroke='#ink'/><path d='M11.4 8.4 L13.6 11.5 H9.2 Z' fill='#35c287'/>)svg"},
+    {"m_osf", R"svg(<path d='M2 4.5 H4.5 V11 H7.4 V4.5 H9.6' stroke='#ink'/><path d='M9.2 7.6 L11.4 4.5 L13.6 7.6 Z' fill='#e5534b'/>)svg"},
+    {"m_tgl_comment", R"svg(<path d='M2.5 4.2 Q2.5 3 3.7 3 H12.3 Q13.5 3 13.5 4.2 V9 Q13.5 10.2 12.3 10.2 H6.4 L3.4 13 V10.2 H3.7 Q2.5 10.2 2.5 9 Z' fill='#35c287' fill-opacity='0.85' stroke='#35c287'/><path d='M5.3 6.6 L7.1 8.4 L10.7 4.9' stroke='#ffffff'/>)svg"},
+    {"m_ed_comment", R"svg(<path d='M2.5 4.2 Q2.5 3 3.7 3 H12.3 Q13.5 3 13.5 4.2 V9 Q13.5 10.2 12.3 10.2 H6.4 L3.4 13 V10.2 H3.7 Q2.5 10.2 2.5 9 Z' fill='#35c287' fill-opacity='0.18' stroke='#35c287'/><path d='M5.2 5.5 H10.8 M5.2 7.6 H8.6' stroke='#ink'/>)svg"},
+    {"m_ed_title", R"svg(<path d='M2.5 4.2 Q2.5 3 3.7 3 H12.3 Q13.5 3 13.5 4.2 V9 Q13.5 10.2 12.3 10.2 H6.4 L3.4 13 V10.2 H3.7 Q2.5 10.2 2.5 9 Z' fill='#35c287' fill-opacity='0.18' stroke='#35c287'/><path d='M5 6.9 H11' stroke-width='1.7' stroke='#ink'/>)svg"},
+    {"m_label", R"svg(<path d='M2.5 4.5 Q2.5 3.2 3.8 3.2 H9 L13.5 8 L9 12.8 H3.8 Q2.5 12.8 2.5 11.5 Z' fill='#f0b429' fill-opacity='0.16' stroke='#f0b429'/><circle cx='5.4' cy='8' r='1' fill='#f0b429'/>)svg"},
+    // ---- 分支/并联（蓝）----
+    {"m_branch", R"svg(<path d='M2.5 8 H6 M6 8 C8 8 8 4 10.5 4 H13.6 M6 8 C8 8 8 12 10.5 12 H13.6' stroke='#4f8cff'/>)svg"},
+    {"m_branch_a", R"svg(<path d='M2.5 8 H13.6 M6 8 C8 8 8 4 10.5 4 H13.6' stroke='#4f8cff'/>)svg"},
+    {"m_par_below", R"svg(<path d='M1.5 8 H4.3 M8.7 8 H13.6 M11.2 8 V12 H13.6' stroke='#ink'/><path d='M4.3 5.9 V10.1 M6.7 5.9 V10.1' stroke='#ink'/><circle cx='11.2' cy='8' r='1.1' fill='#4f8cff'/>)svg"},
+    {"m_par_above", R"svg(<path d='M1.5 8 H4.3 M8.7 8 H13.6 M11.2 8 V4 H13.6' stroke='#ink'/><path d='M4.3 5.9 V10.1 M6.7 5.9 V10.1' stroke='#ink'/><circle cx='11.2' cy='8' r='1.1' fill='#4f8cff'/>)svg"},
+    {"m_jump", R"svg(<path d='M1.5 8 H4.5 M11.5 8 H14.5' stroke='#ink'/><path d='M11.5 8 A3.5 3.5 0 1 0 4.5 8 A3.5 3.5 0 1 0 11.5 8' stroke='#ink'/><path d='M6.2 9.8 L9.8 6.2 M9.8 6.2 H7.5 M9.8 6.2 V8.5' stroke='#4f8cff'/>)svg"},
+    {"m_ret", R"svg(<path d='M1.5 8 H4.5 M11.5 8 H14.5' stroke='#ink'/><path d='M11.5 8 A3.5 3.5 0 1 0 4.5 8 A3.5 3.5 0 1 0 11.5 8' stroke='#ink'/><path d='M9.8 9.8 L6.2 6.2 M6.2 6.2 H8.5 M6.2 6.2 V8.5' stroke='#b06cd8'/>)svg"},
+    // ---- 运算块（蓝，EN/ENO 点青）----
+    {"m_ins_box", R"svg(<rect x='2.5' y='5' width='8.5' height='7' rx='1' stroke='#4f8cff'/><path d='M4.3 8.5 H9.2' stroke='#4f8cff'/><path d='M13.1 1.9 V6.1 M11 4 H15.2' stroke='#35c287'/>)svg"},
+    {"m_ins_box_e", R"svg(<rect x='2.5' y='5' width='8.5' height='7' rx='1' stroke='#4f8cff' stroke-dasharray='2 1.3'/><path d='M13.1 1.9 V6.1 M11 4 H15.2' stroke='#35c287'/>)svg"},
+    {"m_ins_box_en", R"svg(<rect x='3.5' y='4.5' width='8' height='7' rx='1' stroke='#4f8cff'/><circle cx='1.7' cy='8' r='0.8' fill='#39c5cf'/><circle cx='14.3' cy='8' r='0.8' fill='#39c5cf'/><path d='M5.6 8 H9.4' stroke='#4f8cff'/>)svg"},
+    {"m_par_box", R"svg(<rect x='3.5' y='2.4' width='9' height='4.7' rx='0.8' stroke='#4f8cff'/><rect x='3.5' y='8.9' width='9' height='4.7' rx='0.8' stroke='#4f8cff'/>)svg"},
+    {"m_exec_box", R"svg(<rect x='4' y='3.5' width='8' height='9' rx='1' fill='#4f8cff' fill-opacity='0.45' stroke='#4f8cff'/><path d='M1.5 6 H4 M1.5 10 H4 M12 8 H14.5' stroke='#ink'/>)svg"},
+    {"m_upd_par", R"svg(<rect x='2.5' y='4.5' width='8' height='7' rx='1' stroke='#ink'/><path d='M9.7 13.2 L10 11.5 L13.2 8.3 L14.6 9.7 L11.4 12.9 Z' fill='#f0b429' fill-opacity='0.9' stroke='#f0b429' stroke-width='0.9' stroke-linejoin='round'/>)svg"},
+    {"m_prune_par", R"svg(<rect x='2.5' y='4.5' width='8' height='7' rx='1' stroke='#ink'/><path d='M10.4 11.5 H14.2' stroke='#e5534b'/>)svg"},
+    {"m_goto", R"svg(<circle cx='10.4' cy='8' r='3.7' stroke='#ink'/><circle cx='10.4' cy='8' r='0.9' fill='#e5534b'/><path d='M1.5 8 H5.4 M3.9 6.4 L5.6 8 L3.9 9.6' stroke='#4f8cff'/>)svg"},
+    {"m_fold", R"svg(<path d='M4 9.2 L8 5.2 L12 9.2 M4 13 L8 9 L12 13' stroke='#4f8cff'/>)svg"},
+    {"m_unfold", R"svg(<path d='M4 3 L8 7 L12 3 M4 6.8 L8 10.8 L12 6.8' stroke='#35c287'/>)svg"},
+    {"m_rename", R"svg(<path d='M2.5 5 H9 M2.5 8 H7 M2.5 11 H9' stroke='#ink'/><path d='M9.6 13.4 L9.95 11.7 L13.25 8.4 L14.6 9.75 L11.3 13.05 Z' fill='#4f8cff' fill-opacity='0.9' stroke='#4f8cff' stroke-width='0.9' stroke-linejoin='round'/>)svg"},
+    // ---- 仿真 ----
+    {"m_sim_mode", R"svg(<rect x='1.8' y='3' width='12.4' height='10' rx='1.2' stroke='#39c5cf'/><path d='M3.4 8.2 H5 L6.3 5.4 L7.9 11 L9.2 8.2 H12.6' stroke='#39c5cf'/>)svg"},
+    {"m_sim_start", R"svg(<circle cx='8' cy='8' r='5.8' stroke='#35c287'/><path d='M6.6 5.5 L11.1 8 L6.6 10.5 Z' fill='#35c287'/>)svg"},
+    {"m_sim_stop", R"svg(<circle cx='8' cy='8' r='5.8' stroke='#e5534b'/><rect x='5.5' y='5.5' width='5' height='5' rx='0.8' fill='#e5534b'/>)svg"},
+    {"m_sim_cycle", R"svg(<path d='M3.4 4.4 V11.6' stroke='#4f8cff'/><path d='M6.3 5.3 L11.2 8 L6.3 10.7 Z' fill='#4f8cff'/>)svg"},
+    };
+    auto it = kBodies.find(key);
+    return it == kBodies.end() ? "" : it->second.constData();
+}
+
+// 内联 glyph → QIcon：墨线占位 '#ink' 替换为调色板前景色后交给 QSvgRenderer，
+// 16/32/64 三档位图 + 半透明 disabled 档（Fusion 深色主题下自动灰化几乎不可见，
+// 与 ToolboxIcon 的 disabled 处理同法）
+QIcon RenderMenuSvg(const QByteArray& body)
+{
+    const QColor ink = QApplication::palette().color(QPalette::WindowText);
+    QByteArray svg =
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+        "<g fill='none' stroke-linecap='round' stroke-linejoin='round'>"
+        + body + "</g></svg>";
+    svg.replace("#ink", ink.name().toLatin1());
+    QSvgRenderer renderer(svg);
+    QIcon icon;
+    if (!renderer.isValid()) return icon;
+    QVector<QPixmap> normals;
+    for (int px : {16, 32, 64}) {
+        QPixmap pm(px, px);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        renderer.render(&p, QRectF(0, 0, px, px));
+        p.end();
+        icon.addPixmap(pm);
+        normals.append(pm);
+    }
+    for (const QPixmap& pm : normals) {
+        QPixmap dis(pm.size());
+        dis.fill(Qt::transparent);
+        QPainter p(&dis);
+        p.setOpacity(0.5);
+        p.drawPixmap(0, 0, pm);
+        p.end();
+        icon.addPixmap(dis, QIcon::Disabled);
+    }
+    return icon;
+}
+
+QIcon MenuIcon(const QString& key)
+{
+    const char* body = MenuIconBody(key);
+    if (body == nullptr || body[0] == '\0') return QIcon();
+    return RenderMenuSvg(QByteArray(body));
+}
+
+} // namespace
+
+// 库内共用出口（声明见 maincontrols.h）：qrc 路径走 ToolboxIcon（自带
+// disabled 档），glyph 键走内联 SVG 渲染。draw.cpp 的网络右键菜单也用它。
+QIcon LadderMenuIcon(const QString& key)
+{
+    return key.startsWith(QLatin1Char(':')) ? ToolboxIcon(key)
+                                            : MenuIcon(key);
+}
+
+//-----------------------------------------------------------------------------
+// 菜单图标的登记与（重）应用。键以 ':' 开头 → qrc 资源路径（复用工具条图标，
+// ToolboxIcon 会在渲染时按当前调色板重新上色）；否则 → 内联 glyph 键。
+//-----------------------------------------------------------------------------
+void MainControl::SetMenuIcon(QObject* obj, const char* key)
+{
+    if (obj == nullptr || key == nullptr || key[0] == '\0') return;
+    m_menuIconKeys.append({obj, QByteArray(key)});
+    ApplyOneMenuIcon(obj, QByteArray(key));
+}
+
+void MainControl::ApplyOneMenuIcon(QObject* obj, const QByteArray& key)
+{
+    const QIcon icon = key.startsWith(':') ? ToolboxIcon(QString::fromLatin1(key))
+                                           : MenuIcon(QString::fromLatin1(key));
+    if (auto* a = qobject_cast<QAction*>(obj)) a->setIcon(icon);
+    else if (auto* m = qobject_cast<QMenu*>(obj)) m->setIcon(icon);
+}
+
+void MainControl::ApplyMenuIcons()
+{
+    for (const auto& it : m_menuIconKeys)
+        ApplyOneMenuIcon(it.first, it.second);
+}
+
+// 主题切换 → 调色板广播：菜单墨线色跟着重取（与画布 MarkContentDirty 同时机）
+void MainControl::changeEvent(QEvent* event)
+{
+    switch (event->type()) {
+    case QEvent::ApplicationPaletteChange:
+    case QEvent::PaletteChange:
+    case QEvent::StyleChange:
+    case QEvent::ThemeChange:
+        ApplyMenuIcons();
+        break;
+    default:
+        break;
+    }
+    QDialog::changeEvent(event);
+}
 
 //-----------------------------------------------------------------------------
 // ST_CALL 可调用 POU 目录（见 maincontrols.h）。编辑器在 ST 源变更后注入；
@@ -51,13 +285,68 @@
 static QList<StCallPouInfo> _stCallCatalog;
 void EditorServices::SetStCallCatalog(const QList<StCallPouInfo>& cat) { _stCallCatalog = cat; }
 QList<StCallPouInfo> EditorServices::GetStCallCatalog() { return _stCallCatalog; }
+// 输入助手的跨 DLL 出口（见 maincontrols.h 同名声明的注释）
+bool EditorServices::ShowInsertAssistant(const QList<StCallPouInfo>& cat,
+                                         StCallPouInfo* out, QWidget* parent) {
+    return Dialogs::ShowInsertAssistant(cat, out, parent) != FALSEQ;
+}
 
 //-----------------------------------------------------------------------------
 // 插入运算框 EN/ENO 选择（工具箱复选框设置；Circuit::AddMath/AddCmp/AddMove 读取）
 //-----------------------------------------------------------------------------
 static bool _insertWithoutEn = false;
-void EditorServices::SetInsertWithoutEn(bool on) { _insertWithoutEn = on; }
+// "此元件不能去掉 EN/ENO" 提示的去重位：开关每打开一次只报一次。此前是
+// circuit.cpp 里的进程级 static，报过一次之后再插多少只都悄无声息 ——
+// 用户看到的就是"选了不带、画出来还是带"。改由开关自己复位。
+static bool _noEnNoticeShown = false;
+void EditorServices::SetInsertWithoutEn(bool on) {
+    _insertWithoutEn = on;
+    if(on) _noEnNoticeShown = false;
+}
 bool EditorServices::IsInsertWithoutEn() { return _insertWithoutEn; }
+bool EditorServices::TakeNoEnNotice() {
+    if(_noEnNoticeShown) return false;
+    _noEnNoticeShown = true;
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+// LD 编辑风格（CODESYS 式 / 经典）：只被绘制层读（draw.cpp 的占位符分支与
+// 插入点刻线），模型层不感知；默认 CODESYS 式，编辑器按 EditorSettings 推送
+//-----------------------------------------------------------------------------
+static bool _ldCursorStyle = true;
+void EditorServices::SetLdCursorStyle(bool codesys) { _ldCursorStyle = codesys; }
+bool EditorServices::IsLdCursorStyle() { return _ldCursorStyle; }
+
+//-----------------------------------------------------------------------------
+// 双击/右键 ST_CALL 盒 -> 打开被调 POU 的源码（见 maincontrols.h 的说明）。
+// 钩子没注册（独立跑 ldmicro，没有宿主）时一律返回 false，调用方退回参数
+// 映射对话框 —— 行为与没有这条链路时完全一致。
+//-----------------------------------------------------------------------------
+static EditorServices::OpenPouSourceFn _openPouSourceFn = nullptr;
+static void* _openPouSourceCtx = nullptr;
+void EditorServices::SetOpenPouSourceHook(OpenPouSourceFn fn, void* ctx)
+{
+    _openPouSourceFn = fn;
+    _openPouSourceCtx = ctx;
+}
+bool EditorServices::OpenPouSource(const QString& pou)
+{
+    return _openPouSourceFn != nullptr &&
+           _openPouSourceFn(pou.toUtf8().constData(), _openPouSourceCtx) != 0;
+}
+static EditorServices::MonitorValueFn _monitorValueFn = nullptr;
+static void* _monitorValueCtx = nullptr;
+void EditorServices::SetMonitorValueHook(MonitorValueFn fn, void* ctx)
+{
+    _monitorValueFn = fn;
+    _monitorValueCtx = ctx;
+}
+void EditorServices::MonitorValueDoubleClicked(const QString& name)
+{
+    if(_monitorValueFn != nullptr && !name.isEmpty())
+        _monitorValueFn(name.toUtf8().constData(), _monitorValueCtx);
+}
 //-----------------------------------------------------------------------------
 // Create the top-level menu bar for the main window. Mostly static, but we
 // create the "select processor" menu from the list in mcutable.h dynamically.
@@ -108,7 +397,11 @@ MenuPtr MainControl::MakeMainWindowMenus(void)
     UndoMenu = new QAction(QObject::tr("&Undo"), this);
     UndoMenu->setShortcuts(QKeySequence::Undo);
     RedoMenu = new QAction(QObject::tr("&Redo"), this);
-    RedoMenu->setShortcuts(QKeySequence::Redo);
+    // Ctrl+Y 与 Ctrl+Shift+Z 都绑：QKeySequence::Redo 在 Windows 上解析为 Ctrl+Y，
+    // 但部分键盘布局/平台习惯下 Ctrl+Shift+Z 才是 redo 的实际按键 —— 只给单序列
+    // 会让后者无响应。
+    RedoMenu->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Y),
+                            QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)});
     InsertRungBeforeMenu = new QAction(QObject::tr("&Insert Rung Before"), this);
     InsertRungBeforeMenu->setShortcut(QKeySequence(Qt::SHIFT + Qt::Key_6));
     InsertRungAfterMenu = new QAction(QObject::tr("&Insert Rung After"), this);
@@ -349,6 +642,89 @@ MenuPtr MainControl::MakeMainWindowMenus(void)
     MainMenu->addMenu(EditMenu);
     MainMenu->addMenu(InstructionMenu);
     MainMenu->addMenu(SimulateMenu);
+
+    // ---- 菜单图标（LD 元素类复用工具条 qrc 图标，其余用内联 glyph）。
+    // 顶层菜单标题（File/Edit/…）不给图标：内嵌模式整条菜单栏隐藏，独立
+    // 运行时顶层标题挂图标反而突兀；内层子菜单与条目统一挂。----
+    SetMenuIcon(NewMenu, "m_new");
+    SetMenuIcon(OpenMenu, "m_open");
+    SetMenuIcon(SaveMenu, "m_save");
+    SetMenuIcon(SaveAsMenu, "m_saveas");
+    SetMenuIcon(ExitMenu, "m_exit");
+    SetMenuIcon(UndoMenu, "m_undo");
+    SetMenuIcon(RedoMenu, "m_redo");
+    SetMenuIcon(InsertRungBeforeMenu, "m_ins_net");
+    SetMenuIcon(InsertRungAfterMenu, "m_ins_net_b");
+    SetMenuIcon(PushRungUpMenu, "m_rung_up");
+    SetMenuIcon(PushRungDownMenu, "m_rung_dn");
+    SetMenuIcon(DeleteElementMenu, "m_del_el");
+    SetMenuIcon(DeleteRungMenu, "m_del_rung");
+    SetMenuIcon(CopyElementMenu, "m_copy");
+    SetMenuIcon(CopyRungMenu, "m_copy");
+    SetMenuIcon(MoveElementMenu, "m_move");
+    SetMenuIcon(MoveRungMenu, "m_move");
+    SetMenuIcon(PasteElementMenu, "m_paste");
+    SetMenuIcon(PasteRungMenu, "m_paste");
+    SetMenuIcon(AddToParentMenu, "m_add_parent");
+    SetMenuIcon(InsertCommentMenu, "m_comment");
+    SetMenuIcon(InsertContactsMenu, "m_contact");
+    SetMenuIcon(InsertCoilMenu, "m_coil");
+    SetMenuIcon(InsertOsrMenu, "m_osr");
+    SetMenuIcon(InsertOsfMenu, "m_osf");
+    SetMenuIcon(TimersMenu, "m_timer");
+    SetMenuIcon(InsertTonMenu, "m_ton");
+    SetMenuIcon(InsertTofMenu, "m_tof");
+    SetMenuIcon(InsertRtoMenu, "m_rto");
+    SetMenuIcon(InsertResMenu, "m_res");
+    SetMenuIcon(InsertRsMenu, "m_rs");
+    SetMenuIcon(CountersMenu, "m_counter");
+    SetMenuIcon(InsertCtuMenu, "m_ctu");
+    SetMenuIcon(InsertCtdMenu, "m_ctd");
+    SetMenuIcon(InsertCtcMenu, "m_ctc");
+    SetMenuIcon(ComparisonMenu, "m_cmp");
+    SetMenuIcon(InsertEquMenu, "m_eq");
+    SetMenuIcon(InsertNeqMenu, "m_neq");
+    SetMenuIcon(InsertGrtMenu, "m_grt");
+    SetMenuIcon(InsertGeqMenu, "m_geq");
+    SetMenuIcon(InsertLesMenu, "m_les");
+    SetMenuIcon(InsertLeqMenu, "m_leq");
+    SetMenuIcon(InsertRangeMenu, "m_range");
+    SetMenuIcon(InsertMovMenu, "m_mov");
+    SetMenuIcon(ArithmeticMenu, "m_add");
+    SetMenuIcon(InsertAddMenu, "m_add");
+    SetMenuIcon(InsertSubMenu, "m_sub");
+    SetMenuIcon(InsertMulMenu, "m_mul");
+    SetMenuIcon(InsertDivMenu, "m_div");
+    SetMenuIcon(InsertAndMenu, "m_and");
+    SetMenuIcon(InsertOrMenu, "m_or");
+    SetMenuIcon(InsertXorMenu, "m_xor");
+    SetMenuIcon(InsertNotMenu, "m_not");
+    SetMenuIcon(InsertNegMenu, "m_neg");
+    SetMenuIcon(InsertModMenu, "m_mod");
+    SetMenuIcon(InsertShlMenu, "m_shl");
+    SetMenuIcon(InsertShrMenu, "m_shr");
+    SetMenuIcon(InsertRolMenu, "m_rol");
+    SetMenuIcon(InsertRorMenu, "m_ror");
+    SetMenuIcon(InsertShiftRegMenu, "m_shiftreg");
+    SetMenuIcon(InsertLutMenu, "m_lut");
+    SetMenuIcon(ServoMenu, "m_sv_move");
+    SetMenuIcon(InsertServoMoveMenu, "m_sv_move");
+    SetMenuIcon(InsertServoHomeMenu, "m_sv_home");
+    SetMenuIcon(InsertServoEnableMenu, "m_sv_en");
+    SetMenuIcon(InsertServoJogMenu, "m_sv_jog");
+    SetMenuIcon(InsertServoStopMenu, "m_sv_stop");
+    SetMenuIcon(InsertStCallMenu, "m_stcall");
+    SetMenuIcon(StCallAddInputMenu, "m_box_in");
+    SetMenuIcon(MakeNormalMenu, "m_contact");
+    SetMenuIcon(NegateMenu, "m_contact_n");
+    SetMenuIcon(MakeRisingMenu, "m_edge_up");
+    SetMenuIcon(MakeFallingMenu, "m_edge_dn");
+    SetMenuIcon(MakeSetOnlyMenu, "m_coil_s");
+    SetMenuIcon(MakeResetOnlyMenu, "m_coil_r");
+    SetMenuIcon(SimulationModeMenu, "m_sim_mode");
+    SetMenuIcon(StartSimulationMenu, "m_sim_start");
+    SetMenuIcon(StopSimulationMenu, "m_sim_stop");
+    SetMenuIcon(SingleCycleMenu, "m_sim_cycle");
     return FileMenu;
 }
 
@@ -365,101 +741,141 @@ void MainControl::BuildLdFbdMenu()
 {
     LdFbdMenu = new QMenu(QObject::tr("&LD/FBD"), this);
 
-    // 有对应命令的：接 ProcessMenu（与工具栏/右键菜单同一落地路径）
-    const auto ok = [this](const QString& t, int code, const QKeySequence& k) {
+    // 有对应命令的：接 ProcessMenu（与工具栏/右键菜单同一落地路径）。
+    // icon：qrc 路径（复用工具条 LD 元素图标）或内联 glyph 键（见文件顶部说明）
+    const auto ok = [this](const QString& t, int code, const QKeySequence& k,
+                           const char* icon = nullptr) {
         QAction* a = LdFbdMenu->addAction(t);
         if(!k.isEmpty()) a->setShortcut(k);
+        SetMenuIcon(a, icon);
         connect(a, &QAction::triggered, this, [this, code] { ProcessMenu(code); });
     };
     // 引擎里没有对应概念的：照 CODESYS 摆出来但置灰，tooltip 说清为什么
     const auto no = [this](const QString& t, const char* why,
-                           const QKeySequence& k = QKeySequence()) {
+                           const QKeySequence& k = QKeySequence(),
+                           const char* icon = nullptr) {
         QAction* a = LdFbdMenu->addAction(t);
         if(!k.isEmpty()) a->setShortcut(k);   // 置灰项的快捷键不会生效，纯展示
         a->setEnabled(false);
         a->setToolTip(QString::fromUtf8(why));
+        SetMenuIcon(a, icon);
     };
     const QKeySequence N;                    // 与既有命令抢键的项：不给快捷键
-    const auto sub = [this](const QString& t) {
+    const auto sub = [this](const QString& t, const char* icon = nullptr) {
         QMenu* m = LdFbdMenu->addMenu(t);
+        SetMenuIcon(m, icon);
         return m;
     };
     const auto subOk = [this](QMenu* m, const QString& t, int code,
-                              const QKeySequence& k) {
+                              const QKeySequence& k,
+                              const char* icon = nullptr) {
         QAction* a = m->addAction(t);
         if(!k.isEmpty()) a->setShortcut(k);
+        SetMenuIcon(a, icon);
         connect(a, &QAction::triggered, this, [this, code] { ProcessMenu(code); });
     };
 
-    ok(QObject::tr("Insert Network"), MNU_INSERT_RUNG_BEFORE, QKeySequence(QStringLiteral("Ctrl+I")));
-    ok(QObject::tr("Insert Network Below"), MNU_INSERT_RUNG_AFTER, QKeySequence(QStringLiteral("Ctrl+T")));
+    ok(QObject::tr("Insert Network"), MNU_INSERT_RUNG_BEFORE, QKeySequence(QStringLiteral("Ctrl+I")), "m_ins_net");
+    ok(QObject::tr("Insert Network Below"), MNU_INSERT_RUNG_AFTER, QKeySequence(QStringLiteral("Ctrl+T")), "m_ins_net_b");
     // CODESYS 的 Ctrl+O 已被"打开工程"占用
-    ok(QObject::tr("Toggle Network Comment"), MNU_RUNG_TOGGLE_COMMENT, N);
+    ok(QObject::tr("Toggle Network Comment"), MNU_RUNG_TOGGLE_COMMENT, N, "m_tgl_comment");
     LdFbdMenu->addSeparator();
 
-    ok(QObject::tr("Insert Box Operation"), MNU_INSERT_BOX, QKeySequence(QStringLiteral("Ctrl+B")));
-    ok(QObject::tr("Insert Empty Box Operation"), MNU_INSERT_EMPTY_BOX, QKeySequence(QStringLiteral("Ctrl+Shift+B")));
-    ok(QObject::tr("Insert Box Operation with EN/ENO"), MNU_INSERT_BOX_ENENO, QKeySequence(QStringLiteral("Ctrl+Shift+E")));
+    ok(QObject::tr("Insert Box Operation"), MNU_INSERT_BOX, QKeySequence(QStringLiteral("Ctrl+B")), "m_ins_box");
+    ok(QObject::tr("Insert Empty Box Operation"), MNU_INSERT_EMPTY_BOX, QKeySequence(QStringLiteral("Ctrl+Shift+B")), "m_ins_box_e");
+    ok(QObject::tr("Insert Box Operation with EN/ENO"), MNU_INSERT_BOX_ENENO, QKeySequence(QStringLiteral("Ctrl+Shift+E")), "m_ins_box_en");
     no(QObject::tr("Insert Empty Box Operation with EN/ENO"),
-       "运算块的 EN/ENO 只有一维开关，无此独立形态", N);
+       "运算块的 EN/ENO 只有一维开关，无此独立形态", N, "m_ins_box_en");
     no(QObject::tr("Insert Parallel Box Below"),
-       "并联支路用“插入分支/并联触点”", QKeySequence(QStringLiteral("Ctrl+Shift+N")));
+       "并联支路用“插入分支/并联触点”", QKeySequence(QStringLiteral("Ctrl+Shift+N")), "m_par_box");
     no(QObject::tr("Insert Parallel EnEn Box Below"),
-       "同上", N);
+       "同上", N, "m_par_box");
     no(QObject::tr("Insert Execution Box"),
-       "执行块与运算块在本梯级模型里是同一种元素", QKeySequence(QStringLiteral("Ctrl+Shift+X")));
-    ok(QObject::tr("Add Input"), MNU_ST_CALL_ADD_INPUT, QKeySequence(QStringLiteral("Ctrl+Q")));
+       "执行块与运算块在本梯级模型里是同一种元素", QKeySequence(QStringLiteral("Ctrl+Shift+X")), "m_exec_box");
+    ok(QObject::tr("Add Input"), MNU_ST_CALL_ADD_INPUT, QKeySequence(QStringLiteral("Ctrl+Q")), "m_box_in");
     LdFbdMenu->addSeparator();
 
-    ok(QObject::tr("Insert Coil"), MNU_INSERT_COIL, QKeySequence(QStringLiteral("Ctrl+Shift+A")));
-    ok(QObject::tr("Insert Set Coil"), MNU_INSERT_COIL_S, QKeySequence(QStringLiteral("Ctrl+Shift+S")));
+    ok(QObject::tr("Insert Coil"), MNU_INSERT_COIL, QKeySequence(QStringLiteral("Ctrl+Shift+A")), "m_coil");
+    ok(QObject::tr("Insert Set Coil"), MNU_INSERT_COIL_S, QKeySequence(QStringLiteral("Ctrl+Shift+S")), "m_coil_s");
     // CODESYS 的 Ctrl+R 已被"启动仿真"占用，这里用 Ctrl+Shift+R
-    ok(QObject::tr("Insert Reset Coil"), MNU_INSERT_COIL_R, QKeySequence(QStringLiteral("Ctrl+Shift+R")));
-    ok(QObject::tr("Insert Jump"), MNU_INSERT_JMP, QKeySequence(QStringLiteral("Ctrl+L")));
-    ok(QObject::tr("Insert Label"), MNU_INSERT_LBL, N);
-    ok(QObject::tr("Insert Return"), MNU_INSERT_RET, QKeySequence(QStringLiteral("Ctrl+Shift+Y")));
+    ok(QObject::tr("Insert Reset Coil"), MNU_INSERT_COIL_R, QKeySequence(QStringLiteral("Ctrl+Shift+R")), "m_coil_r");
+    ok(QObject::tr("Insert Jump"), MNU_INSERT_JMP, QKeySequence(QStringLiteral("Ctrl+L")), "m_jump");
+    ok(QObject::tr("Insert Label"), MNU_INSERT_LBL, N, "m_label");
+    ok(QObject::tr("Insert Return"), MNU_INSERT_RET, QKeySequence(QStringLiteral("Ctrl+Shift+Y")), "m_ret");
     LdFbdMenu->addSeparator();
 
-    ok(QObject::tr("Insert Contact"), MNU_INSERT_CONTACTS, QKeySequence(QStringLiteral("Ctrl+K")));
-    ok(QObject::tr("Insert Negated Contact"), MNU_INSERT_CONTACTS_N, QKeySequence(QStringLiteral("Ctrl+Shift+W")));
+    ok(QObject::tr("Insert Contact"), MNU_INSERT_CONTACTS, QKeySequence(QStringLiteral("Ctrl+K")), "m_contact");
+    ok(QObject::tr("Insert Negated Contact"), MNU_INSERT_CONTACTS_N, QKeySequence(QStringLiteral("Ctrl+Shift+W")), "m_contact_n");
     // CODESYS 的 Ctrl+R 已被"启动仿真"占用
-    ok(QObject::tr("Insert Parallel Contact Below"), MNU_INSERT_PARALLEL_CONTACT_DOWN, N);
-    ok(QObject::tr("Insert Parallel Contact Above"), MNU_INSERT_PARALLEL_CONTACT_UP, QKeySequence(QStringLiteral("Ctrl+P")));
+    ok(QObject::tr("Insert Parallel Contact Below"), MNU_INSERT_PARALLEL_CONTACT_DOWN, N, "m_par_below");
+    ok(QObject::tr("Insert Parallel Contact Above"), MNU_INSERT_PARALLEL_CONTACT_UP, QKeySequence(QStringLiteral("Ctrl+P")), "m_par_above");
     LdFbdMenu->addSeparator();
 
     // CODESYS 的 Ctrl+N 已被"新建工程"占用
-    ok(QObject::tr("Negate"), MNU_NEGATE, N);
+    ok(QObject::tr("Negate"), MNU_NEGATE, N, "m_contact_n");
     {
-        QMenu* m = sub(QObject::tr("Edge Detection"));
+        QMenu* m = sub(QObject::tr("Edge Detection"), "m_osr");
         m->setToolTipsVisible(true);
-        subOk(m, QObject::tr("Rising Edge"), MNU_MAKE_RISING, QKeySequence(QStringLiteral("Ctrl+E")));
-        subOk(m, QObject::tr("Falling Edge"), MNU_MAKE_FALLING, N);
-        subOk(m, QObject::tr("No Edge Detection"), MNU_MAKE_NORMAL, N);
+        subOk(m, QObject::tr("Rising Edge"), MNU_MAKE_RISING, QKeySequence(QStringLiteral("Ctrl+E")), "m_edge_up");
+        subOk(m, QObject::tr("Falling Edge"), MNU_MAKE_FALLING, N, "m_edge_dn");
+        subOk(m, QObject::tr("No Edge Detection"), MNU_MAKE_NORMAL, N, "m_contact");
     }
     {
-        QMenu* m = sub(QObject::tr("Set/Reset"));
-        subOk(m, QObject::tr("Set Only"), MNU_MAKE_SET_ONLY, N);
-        subOk(m, QObject::tr("Reset Only"), MNU_MAKE_RESET_ONLY, N);
-        subOk(m, QObject::tr("Normal"), MNU_MAKE_NORMAL, N);
+        QMenu* m = sub(QObject::tr("Set/Reset"), "m_rs");
+        subOk(m, QObject::tr("Set Only"), MNU_MAKE_SET_ONLY, N, "m_coil_s");
+        subOk(m, QObject::tr("Reset Only"), MNU_MAKE_RESET_ONLY, N, "m_coil_r");
+        subOk(m, QObject::tr("Normal"), MNU_MAKE_NORMAL, N, "m_coil");
     }
-    no(QObject::tr("Set Output Connection"),
-       "输出连接在指令盒的输出引脚上直接改", QKeySequence(QStringLiteral("Ctrl+W")));
-    ok(QObject::tr("Insert Branch"), MNU_INSERT_BRANCH, QKeySequence(QStringLiteral("Ctrl+Shift+V")));
-    ok(QObject::tr("Insert Branch Above"), MNU_INSERT_BRANCH_ABOVE, QKeySequence(QStringLiteral("Ctrl+Shift+M")));
+    ok(QObject::tr("Set Output Connection"), MNU_SET_OUTPUT_CONN, QKeySequence(QStringLiteral("Ctrl+W")), "m_box_in");
+    ok(QObject::tr("Insert Branch"), MNU_INSERT_BRANCH, QKeySequence(QStringLiteral("Ctrl+Shift+V")), "m_branch");
+    ok(QObject::tr("Insert Branch Above"), MNU_INSERT_BRANCH_ABOVE, QKeySequence(QStringLiteral("Ctrl+Shift+M")), "m_branch_a");
     LdFbdMenu->addSeparator();
 
-    ok(QObject::tr("Update Parameters"), MNU_UPDATE_STCALL_PARAMS, QKeySequence(QStringLiteral("Ctrl+U")));
-    ok(QObject::tr("Delete Unused FB Parameters"), MNU_PRUNE_STCALL_PARAMS, QKeySequence(QStringLiteral("Ctrl+Del")));
+    ok(QObject::tr("Update Parameters"), MNU_UPDATE_STCALL_PARAMS, QKeySequence(QStringLiteral("Ctrl+U")), "m_upd_par");
+    ok(QObject::tr("Delete Unused FB Parameters"), MNU_PRUNE_STCALL_PARAMS, QKeySequence(QStringLiteral("Ctrl+Del")), "m_prune_par");
     LdFbdMenu->addSeparator();
 
-    ok(QObject::tr("Go To..."), MNU_RUNG_GOTO, QKeySequence(QStringLiteral("Ctrl+Shift+G")));
-    ok(QObject::tr("Edit Operand Comment"), MNU_EDIT_OPERAND_COMMENT, QKeySequence(QStringLiteral("Ctrl+J")));
-    ok(QObject::tr("Edit Network Title"), MNU_RUNG_EDIT_TITLE, QKeySequence(QStringLiteral("Ctrl+Shift+T")));
-    ok(QObject::tr("Edit Network Comment"), MNU_RUNG_EDIT_COMMENT, QKeySequence(QStringLiteral("Ctrl+Shift+C")));
+    ok(QObject::tr("Go To..."), MNU_RUNG_GOTO, QKeySequence(QStringLiteral("Ctrl+Shift+G")), "m_goto");
+    ok(QObject::tr("Edit Operand Comment"), MNU_EDIT_OPERAND_COMMENT, QKeySequence(QStringLiteral("Ctrl+J")), "m_ed_comment");
+    ok(QObject::tr("Edit Network Title"), MNU_RUNG_EDIT_TITLE, QKeySequence(QStringLiteral("Ctrl+Shift+T")), "m_ed_title");
+    ok(QObject::tr("Edit Network Comment"), MNU_RUNG_EDIT_COMMENT, QKeySequence(QStringLiteral("Ctrl+Shift+C")), "m_ed_comment");
     no(QObject::tr("Set Branch Start"),
-       "支路起点由拉线决定，无独立命令", QKeySequence(QStringLiteral("Ctrl+D")));
+       "支路起点由拉线决定，无独立命令", QKeySequence(QStringLiteral("Ctrl+D")), "m_branch");
     no(QObject::tr("Toggle Parallel Mode"),
-       "本梯级模型无并行编辑模式", N);
+       "本梯级模型无并行编辑模式", N, "m_par_box");
+    LdFbdMenu->addSeparator();
+
+    // 本地仿真（画布内嵌解释器）：库自己那份 SimulateMenu 是挂在**隐藏的主菜单**
+    // 上的，而编辑器只镜像 LdFbdMenu —— 不把这一组放进来，编辑器用户在菜单里连
+    // "有这回事"都看不到。放末尾单独一组：它不属于 CODESYS 的 LD/FBD 菜单条目集
+    // （那边挂在"在线"下），插进前面对齐好的序列反而会打乱。
+    //
+    // 四个条目**复用同一批 QAction**（勾选/置灰继续由 EnableMenuItemQ 那套维护，
+    // 这里不另建一套）。在嵌入式宿主里"启动/停止/单周期"是置灰的，而且是**故意**
+    // 置灰：画布的值此时由宿主推快照（在线监视/本机仿真），再让画布自己的定时器去
+    // 算同一批值槽，两边会互相覆盖。所以这里给每条写明原因与替代入口 —— 摆一组
+    // 点不动的条目却不说为什么，比不摆更让人困惑。
+    {
+        QMenu* sim = sub(QObject::tr("Local Simulation"), "m_sim_mode");
+        sim->setToolTipsVisible(true);
+        sim->addAction(SimulationModeMenu);
+        sim->addAction(StartSimulationMenu);
+        sim->addAction(StopSimulationMenu);
+        sim->addAction(SingleCycleMenu);
+        sim->setToolTip(QObject::tr("在编辑器里跑这一页的梯形图（画布内嵌解释器，"
+                                    "与「调试 → 启动调试（本机仿真）」是两套：后者把"
+                                    "整个工程编成 IR 在内嵌 irvm 里跑）"));
+        if(SimulationModeMenu != nullptr) {
+            SimulationModeMenu->setToolTip(QObject::tr("画布进入带电视图：值由画布自己的"
+                                                       "解释器算（或宿主推来的快照）"));
+        }
+        const QString liveNote =
+            QObject::tr("画布自己的解释器按扫描周期跑这一页；跑起来时画布按结果着色，"
+                        "触点可以直接点着切换（强制）");
+        if(StartSimulationMenu != nullptr) StartSimulationMenu->setToolTip(liveNote);
+        if(StopSimulationMenu != nullptr) StopSimulationMenu->setToolTip(liveNote);
+        if(SingleCycleMenu != nullptr) SingleCycleMenu->setToolTip(liveNote);
+    }
     MainMenu->addMenu(LdFbdMenu);
 }
 static QTranslator translate;
@@ -609,6 +1025,13 @@ void MainControl::SetMenusEnabled(BOOL canNegate, BOOL canNormal, BOOL canRising
 
     UiPort::EnableMenuItemQ(EditMenu, DeleteElementMenu,
         canDelete ? UiPort::MF_ENABLEDQ : UiPort::MF_GRAYEDQ);
+
+    // 粘贴元件也要跟着闸门置灰。PasteElement 现在会查 CanInsertOther/
+    // CanInsertEnd（见 circuit.cpp），若菜单永远可按，用户按下 Ctrl+V 后
+    // 什么都没发生、也没有任何解释 —— UI 与实际能力不一致。
+    // PasteRung 是整梯级操作，不受这两个闸门约束，故不置灰。
+    UiPort::EnableMenuItemQ(EditMenu, PasteElementMenu,
+        (canInsertOther || canInsertEnd) ? UiPort::MF_ENABLEDQ : UiPort::MF_GRAYEDQ);
 
     int t;
     t = canInsertEnd ? UiPort::MF_ENABLEDQ : UiPort::MF_GRAYEDQ;
@@ -771,25 +1194,30 @@ void MainControl::ToggleSimulationMode(void)
 //-----------------------------------------------------------------------------
 void MainControl::RefreshControlsToSettings(void)
 {
-    QTreeWidgetItem iter;
-    QTreeWidgetItem* selection;
-    if(!IoListOutOfSync) {
-        selection = IoList->currentItem();
-        IoListSelectionPoint =IoList->indexOfTopLevelItem(selection);
-    }
-    NMHDRQ h;
-    h.code = LVN_GETDISPINFOQ;
-    h.TreeFrom = IoList;
-    IoList->clear();
-    h.TreeIter.clear();
-    for(int i = 0; i < _plc->io.count; i++) {
-        h.item.iItem = i;
-        _ioList->IoListProc(&h);
-    }
-    IoList->insertTopLevelItems(0, h.TreeIter);
-    if(IoListSelectionPoint >= 0)
-    {
-        IoList->setCurrentItem(IoList->topLevelItem(IoListSelectionPoint));
+    // I/O 列表已被嵌入模式收掉（见 SetEmbeddedMode）：跳过整棵树的重建。
+    // 状态栏那三格在嵌入模式里也是隐藏的，但对象还在，照旧填（无害且省得
+    // 为"隐藏"再分叉一份填法）。
+    if(!IoListHidden) {
+        QTreeWidgetItem iter;
+        QTreeWidgetItem* selection;
+        if(!IoListOutOfSync) {
+            selection = IoList->currentItem();
+            IoListSelectionPoint =IoList->indexOfTopLevelItem(selection);
+        }
+        NMHDRQ h;
+        h.code = LVN_GETDISPINFOQ;
+        h.TreeFrom = IoList;
+        IoList->clear();
+        h.TreeIter.clear();
+        for(int i = 0; i < _plc->io.count; i++) {
+            h.item.iItem = i;
+            _ioList->IoListProc(&h);
+        }
+        IoList->insertTopLevelItems(0, h.TreeIter);
+        if(IoListSelectionPoint >= 0)
+        {
+            IoList->setCurrentItem(IoList->topLevelItem(IoListSelectionPoint));
+        }
     }
 
     if(_plc->mcu) {
@@ -798,7 +1226,11 @@ void MainControl::RefreshControlsToSettings(void)
     else {
         StatusBar[0]->setText(QObject::tr("SoftPLC"));
     }
-    auto buf=QString(QObject::tr("cycle time %1 ms")).arg(_plc->cycleTime);
+    // cycleTime 的存储口径是**微秒**（工程 JSON 的 Cycle 与 CompileLadderToIR 的
+    // cycleUs 同值，见 export.cpp 与 intcode.cpp 的 TimerPeriod）—— 旧标签按 ms
+    // 直接印，1ms 周期显示成 "cycle time 1000 ms"。这里换算回毫秒再显示。
+    auto buf=QString(QObject::tr("cycle time %1 ms"))
+                 .arg(static_cast<double>(_plc->cycleTime) / 1000.0, 0, 'g', 6);
 
     StatusBar[1]->setText(buf);
 
@@ -812,6 +1244,11 @@ void MainControl::RefreshControlsToSettings(void)
 //-----------------------------------------------------------------------------
 void MainControl::GenerateIoListDontLoseSelection(void)
 {
+    // 列表不可见时不必重建：没人看它，而 _ioList->GenerateIoList 会遍历整张
+    // 电路把所有操作数抽出来跑一遍 IOListProc —— 每次改梯级图/加载都触发，
+    // 在一个永远隐藏的控件上是白烧。
+    if(IoListHidden)
+        return;
     QTreeWidgetItem* selection;
     selection = IoList->currentItem();
     IoListSelectionPoint =IoList->indexOfTopLevelItem(selection);
@@ -874,8 +1311,23 @@ public:
     }
     QByteArray changeColorContents(const QString& fileName){
         QFile file(fileName);
-        if(!file.open(QIODevice::ReadOnly))
-            return changeColorContents(":/res/svg/funcblock.svg");
+        // 兜底图绝不能再递归自己：:/res/svg/funcblock.svg 在任何 qrc 里都
+        // 不存在，原实现一遇图标缺失就无限递归直接栈溢出。读不到就返回空，
+        // 并把缺失的路径报到 stderr（--shot 无人值守时能定位是哪个图标）。
+        if(!file.open(QIODevice::ReadOnly)) {
+            if(fileName != QLatin1String(":/res/svg/funcblock.svg"))
+                std::fprintf(stderr, "[svg] missing icon: %s\n",
+                             fileName.toUtf8().constData());
+            QFile fb(QStringLiteral(":/res/svg/funcblock.svg"));
+            if(!fb.open(QIODevice::ReadOnly)) return QByteArray();
+            QByteArray baData=fb.readAll();
+            fb.close();
+            QDomDocument doc;
+            doc.setContent(baData);
+            auto delem=doc.documentElement();
+            setAttrRecur(delem,_color.name());
+            return doc.toByteArray();
+        }
         QByteArray baData=file.readAll();
         file.close();
         QDomDocument doc;
@@ -944,25 +1396,29 @@ void MainControl::CreateToolBar()
 {
     EasyAccessTool = new QToolBar(this);
     EasyAccessTool->addSeparator();
-    ContactBtn = EasyAccessTool->addAction(ToolboxIcon(":/icons/toolbox/normal_contact.svg"),
+    // 图标一律走 LadderMenuIcon：它按 key.startswith(':') 分流（qrc 路径 → ToolboxIcon，
+    // 内联 glyph 键 → MenuIcon）。原先这里直接调 ToolboxIcon，而 ToolboxIcon 无条件
+    // QFile(key) —— 裸键（"m_contact" 这类）必然打不开，静默退化成通用 funcblock.svg，
+    // 8 个 LD 元件按钮（触点×4 / 线圈×3 / RS）图标全是兜底图，菜单里却是对的。
+    ContactBtn = EasyAccessTool->addAction(LadderMenuIcon("m_contact"),
                                            QObject::tr("Normal Contact"));
-    NegContactBtn = EasyAccessTool->addAction(ToolboxIcon(":/icons/toolbox/negated_contact.svg"),
+    NegContactBtn = EasyAccessTool->addAction(LadderMenuIcon("m_contact_n"),
                                               QObject::tr("Negated Contact"));
-    RisingContactBtn = EasyAccessTool->addAction(ToolboxIcon(":/icons/toolbox/rising.svg"),
+    RisingContactBtn = EasyAccessTool->addAction(LadderMenuIcon("m_edge_up"),
                                                  QObject::tr("Rising Contact"));
-    FallingContactBtn = EasyAccessTool->addAction(ToolboxIcon(":/icons/toolbox/falling.svg"),
+    FallingContactBtn = EasyAccessTool->addAction(LadderMenuIcon("m_edge_dn"),
                                                   QObject::tr("Falling Contact"));
 
     EasyAccessTool->addSeparator();
-    CoilBtn = EasyAccessTool->addAction(ToolboxIcon(":/icons/toolbox/normal_coil.svg"),
+    CoilBtn = EasyAccessTool->addAction(LadderMenuIcon("m_coil"),
                                         QObject::tr("Normal Coil"));
-    NegCoilBtn = EasyAccessTool->addAction(ToolboxIcon(":/icons/toolbox/negated_coil.svg"),
+    NegCoilBtn = EasyAccessTool->addAction(LadderMenuIcon(":/icons/toolbox/negated_coil.svg"),
                                            QObject::tr("Negated Coil"));
-    SetCoilBtn = EasyAccessTool->addAction(ToolboxIcon(":/icons/toolbox/set_coil.svg"),
+    SetCoilBtn = EasyAccessTool->addAction(LadderMenuIcon("m_coil_s"),
                                            QObject::tr("Set Only Coil"));
-    ResetCoilBtn = EasyAccessTool->addAction(ToolboxIcon(":/icons/toolbox/reset_coil.svg"),
+    ResetCoilBtn = EasyAccessTool->addAction(LadderMenuIcon("m_coil_r"),
                                              QObject::tr("Reset Only Coil"));
-    RsBtn = EasyAccessTool->addAction(ToolboxIcon(":/icons/toolbox/rs.svg"),
+    RsBtn = EasyAccessTool->addAction(LadderMenuIcon("m_rs"),
                                       QObject::tr("RS (Set/Reset Flip-flop)"));
     EasyAccessTool->addSeparator();
     TonBtn = EasyAccessTool->addAction(ToolboxIcon(":/icons/toolbox/ton.svg"),
@@ -1263,8 +1719,17 @@ void MainControl::MenuHandler(void)
     QObject::connect (CommandMapper, static_cast<void (QSignalMapper::*)(int)>(&QSignalMapper::mappedInt),
         this, &MainControl::ProcessMenu);
 }
+// 程序级改动（插入元件 / 改线圈型）的统一闸门。
+// **IsMonitor() 必须在这里一起判**：ProcessMenu 里那三十多条 case（注释 / 触点 /
+// 线圈 / JMP·LBL·RET / 定时器 / 计数器 / RES / RS / 移位 / 查表 / MOVE / 数学 14 /
+// 比较 6 / RANGE / 伺服 5 / ST_CALL 盒 / ST_CALL 输入支 / 线圈改型 6）全走这个宏，
+// 而逐 case 补判过的只有"插入支路""ST_CALL 参数"那几条（:2550 起）。原来这里只判
+// IsSimulate()，于是**在线监视态下从 LD/FBD 菜单或工具条插元件照样真改程序**，还会
+// UndoRemember() 推一步撤销、把工程置脏（能存能下载）。宿主侧 updateEditMenuState
+// 只置灰了通用的撤销/剪切/粘贴/删除，没置灰 LD/FBD 菜单自己那批插入动作，挡不住。
+// 逐个 case 补判容易漏（将来新增 case 又漏一个），收在这一处。
 #define CHANGING_PROGRAM(x) { \
-        if(!IsSimulate()) \
+        if(!IsSimulate() && !IsMonitor()) \
         { \
         UndoRemember(); \
         x; \
@@ -1284,7 +1749,8 @@ void MainControl::ProcessRungMenu(int code, int rung)
 
     switch(code) {
         case MNU_COPY_RUNG:
-            CHANGING_PROGRAM(_circuit->CopyRung(rung))
+            // 纯复制（函数入口已挡仿真态）：不置脏、不推撤销步，与 CopySelected 同口径
+            _circuit->CopyRung(rung);
             break;
 
         case MNU_MOVE_RUNG:
@@ -1322,6 +1788,13 @@ void MainControl::ProcessRungMenu(int code, int rung)
 
         case MNU_RUNG_TOGGLE_COMMENT:
             _circuit->ToggleRungCommentShown(rung);
+            _drawWindow->update();
+            break;
+
+        case MNU_RUNG_TOGGLE_DISABLE:
+            // 与折叠/注释不同：禁用是**语义**变更（这一段不再产码），所以要进撤销栈、
+            // 置脏、并在保存/检查期重编 —— 走 CHANGING_PROGRAM，不走 update() 就完事。
+            CHANGING_PROGRAM(_circuit->ToggleRungDisabled(rung))
             _drawWindow->update();
             break;
 
@@ -1673,6 +2146,16 @@ void MainControl::SetEmbeddedMode(void)
         EasyAccessTool->setVisible(false);
     if(MainStatusBar != nullptr)
         MainStatusBar->setVisible(false);
+    // 自带的 I/O 列表（Name/Display/Type/State/HEX/BIN）也收掉：编辑器里每个 POU
+    // 页签上方就是**同一张**变量声明表，运行模式下它自己就是监控表（带「值/准备
+    // 值」两列，见 VarTableWidget 的监控态）。再在画布下面挂一份 IO 列表，等于把
+    // 同一个东西摆两处、还各用一套刷新路径（这里是 _ioList 自己扫电路）。hide
+    // 掉它同时让 GenerateIoListDontLoseSelection 早退，省掉每次改梯级图那次
+    // 全电路遍历；独立运行 LDmicro 时它照旧显示。
+    if(IoList != nullptr) {
+        IoListHidden = TRUEQ;
+        IoList->hide();
+    }
     QAction* fileActs[] = {NewMenu, OpenMenu, SaveMenu, SaveAsMenu, ExitMenu};
     for(QAction* a : fileActs){
         if(a == nullptr)
@@ -1685,7 +2168,10 @@ void MainControl::CopySelected()
 {
     if(_circuit == nullptr)
         return;
-    CHANGING_PROGRAM(_circuit->CopyElement())
+    // 纯复制：只写剪贴板缓冲，不改程序 —— 不能包 CHANGING_PROGRAM，否则
+    // Ctrl+C 会置脏标并推出一个"按了没反应"的撤销步。
+    if(IsSimulate()) return;
+    _circuit->CopyElement();
     _drawWindow->repaint();
 }
 void MainControl::CutSelected()
@@ -1745,6 +2231,9 @@ bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
     if(srcIsWire && dstIsWire && gyDst != gySrc) {
         ElemLeaf *anchor = dst ? dst : _circuit->NearestLeafInRow(gxDst, gyDst);
         if(!anchor) return false;
+        // 拖线/支路插入都要能在撤销栈上退回去：以前这三处只调 ProgramChanged()，
+        // Ctrl+Z 会把拖线当成"不可撤销的编辑"（反而回退到更早的无关快照）
+        UndoRemember();
         if(_circuit->AddShortBranchAt(anchor,
                gySrc < gyDst ? TRUEQ : FALSEQ) == Circuit::WIRE_OK) {
             ProgramChanged();
@@ -1754,15 +2243,21 @@ bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
     }
     if(dst) {
         if(src && src == dst) return false;  // 拖回自身（如同一方块内引脚间）
-        // 落点为元件
-        int rc = _circuit->WireConnectProbe(rungLeaf, dst);
+        // 落点为元件。线起手用宽口径（CODESYS 式"拉线生成并联支路"）：同排
+        // 落点、落点解析出起手就近的同一元件（复接点/线端格）都接受，落地在
+        // 该元件旁新建触点支路；元件起手（拖元件）仍是窄口径。
+        int rc = _circuit->WireConnectProbe(rungLeaf, dst, FALSEQ, FALSEQ,
+                                            srcIsWire ? TRUEQ : FALSEQ);
         if(rc == Circuit::WIRE_OK) {
+            UndoRemember();   // 与上面同源：拖线产生的并联支路必须可撤销
             if(src) {
                 // 元件拖到元件：移动为并联支路
                 rc = _circuit->ConnectLeavesInParallel(src, dst,
                     gyDst < gySrc ? TRUEQ : FALSEQ);
             } else {
-                // 从导线拉到元件：在其旁新建触点支路
+                // 从导线拉到元件：在其旁新建触点支路。跨排按几何定上/下方位，
+                // 同排落点（含复接点）挂下方 —— 与 CODESYS 新支路默认画在能量
+                // 行下面一致
                 rc = _circuit->AddContactBranchAt(dst,
                     gyDst < gySrc ? TRUEQ : FALSEQ);
             }
@@ -1774,6 +2269,12 @@ bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
         }
         if(rc == Circuit::WIRE_CROSS_RUNG) {
             LdUtil::Error(Lang::Tr("拉线连接只能在同一梯级内进行；跨梯级请分别搭建。"));
+        } else if(rc == Circuit::WIRE_SAME_ROW) {
+            LdUtil::Error(Lang::Tr("落点和起点在同一行：并联支路要落在元件的上一行或"
+                                   "下一行。"));
+        } else if(rc == Circuit::WIRE_INVALID) {
+            LdUtil::Error(Lang::Tr("这两处连不成并联：目标元件必须与起点在同一个"
+                                   "梯级里。"));
         }
         return false;
     }
@@ -1783,20 +2284,131 @@ bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
     BOOL above = FALSEQ;
     int rc = _circuit->WireAnchorForCell(rungLeaf, gxDst, gyDst, &anchor, &above);
     if(rc == Circuit::WIRE_OK && anchor) {
+        UndoRemember();   // 空白格拖出的新触点支路同样要能撤销
         if(_circuit->AddContactBranchAt(anchor, above) == Circuit::WIRE_OK) {
             ProgramChanged();
             return true;
         }
         return false;
     }
+    // 失败要把原因说出来：拖线时只有橡皮线变红，松手后若什么都不发生，用户只能猜
+    // "是我没对准，还是这个动作本来就不允许"。按返回码给三种情形分别给话。
     if(rc == Circuit::WIRE_CROSS_RUNG) {
         LdUtil::Error(Lang::Tr("拉线连接只能在同一梯级内进行；跨梯级请分别搭建。"));
+    } else if(rc == Circuit::WIRE_SAME_ROW) {
+        LdUtil::Error(Lang::Tr("落点和起点在同一行：并联支路要落在元件的上一行或"
+                               "下一行。"));
+    } else if(rc == Circuit::WIRE_INVALID) {
+        LdUtil::Error(Lang::Tr("这个落点接不上：请落在支路里的元件上，或元件旁"
+                               "（上/下）两行的空位。"));
     }
     return false;
 }
 BOOL MainControl::MoveCursorTopLeft(void)
 {
     return _circuit->MoveCursorTopLeft();
+}
+//-----------------------------------------------------------------------------
+// 元件本体拖动落地（CODESYS 式插入点）：DrawWidget 的移动手势按插入点方位
+// 分派到两条模型路径——LEFT/RIGHT（插到目标元件前/后）沿用格锚定的
+// Circuit::DragMoveSelectedElement（内部再走一遍 MoveCursorNear 的同一套
+// 几何）；ABOVE/BELOW（目标元件的上/下并联支路）改走 DragMoveToParallel，
+// 用显式方位落地（格锚定那条对并联方位是按几何推断 above，同排嵌套会推错）。
+// 整段事务包在一次 CHANGING_PROGRAM 里——一次 Ctrl+Z 回到拖动前状态。
+//-----------------------------------------------------------------------------
+void MainControl::DropElementAtSpot(int gx, int gy, ElemLeaf *target, int spot, bool copy)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor()) return;
+    if(spot == SELECTED_ABOVE || spot == SELECTED_BELOW) {
+        ElemLeaf *src = _circuit->GetSelected();
+        if(src == nullptr || target == nullptr) return;
+        // 与 WireConnect 同口径：并联落地也要能撤销（失败不报错——拖放已用
+        // ⛔ 提示过有效性，这里静默即可，避免拖动中反复弹窗）
+        UndoRemember();
+        if(_circuit->DragMoveToParallel(src, target,
+               spot == SELECTED_ABOVE ? TRUEQ : FALSEQ,
+               copy ? TRUEQ : FALSEQ) == TRUEQ) {
+            ProgramChanged();
+        }
+        return;
+    }
+    if(target != nullptr && (spot == SELECTED_LEFT || spot == SELECTED_RIGHT)) {
+        // 串联方位（插到目标元件前/后）：方位由预览探测（ProbeInsertSpot）显式
+        // 给出，落地就走显式方位那条——老路径 DragMoveSelectedElement 用
+        // MoveCursorNear 按格几何反推，同格时永远给 RIGHT，会出现"预览说绿、
+        // 松手却贴着元件另一侧"的错位。
+        ElemLeaf *src = _circuit->GetSelected();
+        if(src == nullptr || src == target) return;   // 拖回自身：不动
+        UndoRemember();
+        if(_circuit->DragMoveSelectedElementAt(target, spot,
+               copy ? TRUEQ : FALSEQ) == TRUEQ) {
+            ProgramChanged();
+        }
+        return;
+    }
+    CHANGING_PROGRAM(_circuit->DragMoveSelectedElement(gx, gy,
+        copy ? TRUEQ : FALSEQ));
+}
+//-----------------------------------------------------------------------------
+// 左侧栏"新网络"落点（CODESYS 参考图）：在 beforeRung 分界处新建一个网络，把
+// 当前选中元件搬/复制进去。与 DropElementAtSpot 同口径：包在一次
+// CHANGING_PROGRAM 里，一次 Ctrl+Z 回到拖动前。
+//-----------------------------------------------------------------------------
+void MainControl::DropElementAsNewRung(int beforeRung, bool copy)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor()) return;
+    CHANGING_PROGRAM(_circuit->MoveSelectedLeafToNewRung(beforeRung,
+        copy ? TRUEQ : FALSEQ));
+}
+//-----------------------------------------------------------------------------
+// 工具箱/变量表拖放落地（并联方位）：把幽灵阶段造好的新建叶挂成 target 的
+// 上/下并联支路（Circuit::InsertLeafAsParallelTo 接管 leaf 所有权）。LEFT/
+// RIGHT 方位的落地不走这里——那时幽灵只是"将要插什么"的预告，实际插入仍由
+// ProcessMenu/DropOperandAtCursor 按光标插入点原样插新叶。
+//-----------------------------------------------------------------------------
+void MainControl::DropLeafAsParallel(ElemLeaf *target, bool above, int which, ElemLeaf *leaf)
+{
+    _thisControl = this;
+    if(leaf == nullptr) return;
+    // 接管语义：调用方交进来就不再持有它，本函数在"插不进去"的每条路上都要
+    // 负责释放（门控挡住、target 为空、InsertLeafAsParallelTo 失败都算）
+    if(IsSimulate() || IsMonitor() || target == nullptr) {
+        UiPort::CheckFree(leaf);
+        return;
+    }
+    UndoRemember();
+    if(_circuit->InsertLeafAsParallelTo(target, above ? TRUEQ : FALSEQ, which, leaf) == TRUEQ) {
+        ProgramChanged();
+    }
+}
+
+//-----------------------------------------------------------------------------
+// 导线删除（CODESYS 式）：选中一段画出来的走线按 Del。走线段归其右侧（被
+// 喂电的）叶，由 WireSpanOwnerAt 定位；删除包含该叶的并联支路（整条腿）。
+// 串联导线不可删（模型里导线是隐式的），DeleteBranchContaining 返回假即不动。
+//-----------------------------------------------------------------------------
+bool MainControl::DeleteBranchOfLeaf(ElemLeaf *leaf)
+{
+    if(leaf == nullptr) return false;
+    BOOL ok = FALSEQ;
+    CHANGING_PROGRAM(ok = _circuit->DeleteBranchContaining(leaf));
+    return ok == TRUEQ;
+}
+
+//-----------------------------------------------------------------------------
+// 把 box 的某个位输入变成喂养支路（CODESYS：选中引脚上的线加触点 → 该 BOOL
+// 形参变成一条支路供电）。box = nullptr 用当前选中项；row<0 = 自动挑第一个
+// 未喂养的位输入（菜单命令）。整段包在一次 CHANGING_PROGRAM 里（撤销一步到底）。
+//-----------------------------------------------------------------------------
+bool MainControl::AddBoxInputBranch(ElemLeaf *box, int row)
+{
+    if(_circuit == nullptr) return false;
+    BOOL ok = FALSEQ;
+    CHANGING_PROGRAM(ok = _circuit->AddBoxInputBranch(box, row));
+    if(_drawWindow != nullptr) _drawWindow->repaint();
+    return ok == TRUEQ;
 }
 void MainControl::MoveCursorNear(int gx, int gy)
 {
@@ -1805,6 +2417,31 @@ void MainControl::MoveCursorNear(int gx, int gy)
 void MainControl::SelectElement(int gx, int gy, int state)
 {
     _circuit->SelectElement(gx,gy,state);
+}
+BOOL MainControl::DropOperandAtCursor(const char *name)
+{
+    _thisControl = this;
+    // 与工具箱拖放同一套门控：仿真/监视态不受理编辑（画布那边已经拦了一遍，
+    // 这里是防"别的入口直接调"的第二道）
+    if(_circuit == nullptr || IsSimulate() || IsMonitor()) return FALSEQ;
+    BOOL ok = FALSEQ;
+    // 一次插入 = 一次撤销步（CHANGING_PROGRAM 里还会推脏与 ProgramChanged），
+    // 在仿真态它自己会跳过 —— 与菜单插入同一条事务口径
+    CHANGING_PROGRAM(ok = _circuit->AddOperandAtCursor(name));
+    return ok;
+}
+
+BOOL MainControl::HighlightElement(int rung, const char *path)
+{
+    // 交叉引用 / 编译诊断的"跳到那个元件"：模型层按 (梯级, 容器下标链) 选中，
+    // 滚动由 Circuit::SelectElement 发的滚动信号带出来（不是这里自己算坐标）。
+    if(_circuit == nullptr) return FALSEQ;
+    // 用"可挂起"版：刚开的页签还没经过一次布局（显示矩阵空着），同步版会直接
+    // 报失败 —— 那正是"双击引用跳过去却什么都没选中"的来源。挂起后由绘制路径
+    // 在布局算完时补做（见 Circuit::ApplyPendingSelection）。
+    _circuit->RequestSelectByPath(rung, path);
+    if(_drawWindow != nullptr) _drawWindow->update();
+    return TRUEQ;
 }
 void MainControl::ProcessMenu(int code)
 {
@@ -1876,6 +2513,14 @@ void MainControl::ProcessMenu(int code)
 
         case MNU_INSERT_COIL_R:
             CHANGING_PROGRAM(_circuit->AddCoilRes())
+            break;
+
+        case MNU_INSERT_COIL_RISING:
+            CHANGING_PROGRAM(_circuit->AddCoilRising())
+            break;
+
+        case MNU_INSERT_COIL_FALLING:
+            CHANGING_PROGRAM(_circuit->AddCoilFalling())
             break;
         case MNU_INSERT_JMP:
             CHANGING_PROGRAM(_circuit->AddJmp())
@@ -1993,7 +2638,9 @@ cmp:
             CHANGING_PROGRAM(_circuit->AddStCall())
             break;
         case MNU_ST_CALL_ADD_INPUT:
-            CHANGING_PROGRAM(_circuit->AddStCallInputBranch())
+            // "Add Input" 不再只服务 ST 功能块：任何有位输入（BOOL 形参）的
+            // 指令盒都能把那个形参变成挂触点的支路（CODESYS：BOOL 参数变连线）
+            AddBoxInputBranch(nullptr, -1);
             break;
         case MNU_MAKE_NORMAL:
             CHANGING_PROGRAM(_circuit->MakeNormalSelected())
@@ -2034,26 +2681,24 @@ cmp:
         // ---- CODESYS "LD/FBD" 菜单补进来的命令 ----
         case MNU_INSERT_BRANCH:
             if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
-            _circuit->AddShortBranchAt(_circuit->GetSelected(), FALSEQ);
-            EditorServices::ProgramChanged();
+            // 走 CHANGING_PROGRAM：它先 UndoRemember() 再改程序。原来是直接改 +
+            // ProgramChanged()，Ctrl+Z 退不回这次插入（拖线连接同一类）
+            CHANGING_PROGRAM(_circuit->AddShortBranchAt(_circuit->GetSelected(), FALSEQ));
             break;
 
         case MNU_INSERT_BRANCH_ABOVE:
             if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
-            _circuit->AddShortBranchAt(_circuit->GetSelected(), TRUEQ);
-            EditorServices::ProgramChanged();
+            CHANGING_PROGRAM(_circuit->AddShortBranchAt(_circuit->GetSelected(), TRUEQ));
             break;
 
         case MNU_INSERT_PARALLEL_CONTACT_DOWN:
             if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
-            _circuit->InsertBranchHere(FALSEQ, FALSEQ);
-            EditorServices::ProgramChanged();
+            CHANGING_PROGRAM(_circuit->InsertBranchHere(FALSEQ, FALSEQ));
             break;
 
         case MNU_INSERT_PARALLEL_CONTACT_UP:
             if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
-            _circuit->InsertBranchHere(TRUEQ, FALSEQ);
-            EditorServices::ProgramChanged();
+            CHANGING_PROGRAM(_circuit->InsertBranchHere(TRUEQ, FALSEQ));
             break;
 
         case MNU_UPDATE_STCALL_PARAMS:
@@ -2068,19 +2713,79 @@ cmp:
             EditorServices::ProgramChanged();
             break;
 
-        // 运算块/空运算块：打开输入助手，按选中的目录条目落地（CODESYS 同行为）
-        case MNU_INSERT_BOX:
-        case MNU_INSERT_BOX_ENENO:
+        // ---- ST_CALL 指令盒右键菜单（DrawWidget 命中盒子后发来的命令）----
+        case MNU_ST_CALL_OPEN_SOURCE: {
+            if(IsSimulate() || IsMonitor()) break;
+            const QString pou = _circuit->SelectedStCallPou();
+            if(pou.isEmpty()) {
+                LdUtil::Error(Lang::Tr("请先选中一个已配置的 ST 指令盒。"));
+                break;
+            }
+            // 宿主打不开（内建标准/扩展库 POU、目录里查无此名）时如实说，
+            // 别让"点了编辑源码却什么都没发生"。LdUtil::Error 是 printf 风格，
+            // 带 % 的消息先格式化成 UTF-8 再按 %s 传
+            if(!EditorServices::OpenPouSource(pou)) {
+                const QByteArray msg = QObject::tr("找不到 “%1” 的可编辑源码"
+                                                   "（内建库或 IR 级库 POU）。")
+                                           .arg(pou).toUtf8();
+                LdUtil::Error("%s", msg.constData());
+            }
+            break;
+        }
+        case MNU_ST_CALL_EDIT_PARAMS:
             if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
-            EditorServices::SetInsertWithoutEn(false);
-            InsertViaAssistant();
+            // 走既有的"编辑选中元件"链路：ST_CALL 弹 ST_CALL 配置框
+            EditSelectedElement();
             break;
 
-        case MNU_INSERT_EMPTY_BOX:
+        case MNU_ST_CALL_TOGGLE_HIDE:
             if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
+            if(_circuit->ToggleStCallHideDefault() >= 0)
+                EditorServices::ProgramChanged();
+            break;
+
+        // CODESYS 的 Set Output Connection（Ctrl+W）：选调用盒的哪个 BOOL 输出
+        // 引脚当作本级梯级的能量去向（UndoRemember 在 Circuit 里）
+        case MNU_SET_OUTPUT_CONN:
+            if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
+            if(_circuit->SetStCallOutputConn() > 0)
+                EditorServices::ProgramChanged();
+            break;
+
+        // EN/ENO 修饰符增删（CODESYS 的 Ladder > EN/ENO 菜单）：作用于**选中的
+        // 方块**。插入时的"带/不带 EN/ENO"只决定新框的初值，这条让已经画在图纸上
+        // 的框也能改 —— CODESYS 里 EN/ENO 本来就是个随时可增删的修饰符。
+        // 不适用（定时器/计数器/移位寄存器/伺服/FB 调用）时 ToggleSelectedNoEn
+        // 返回 -1，什么都不做也不标脏。
+        case MNU_BOX_TOGGLE_EN_ENO:
+            if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
+            if(_circuit->ToggleSelectedNoEn() >= 0)
+                EditorServices::ProgramChanged();
+            break;
+
+        // 运算块/空运算块：打开输入助手，按选中的目录条目落地（CODESYS 同行为）。
+        // 这两条会改进程级的 _insertWithoutEn（Circuit::AddMove/AddMath/AddCmp/AddRange
+        // 都读它），所以只在该命令存活期间临时改，用完必须还原 —— 否则双击一次空
+        // 运算块后，后面所有传送/比较/数学/区间插进来的框都悄悄没了 EN/ENO，而工具箱
+        // 那个勾选框还停在旧状态（它只在构造时读一次，见 ToolboxWidget 的 noEn）。
+        case MNU_INSERT_BOX:
+        case MNU_INSERT_BOX_ENENO: {
+            if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
+            const bool prevNoEn = EditorServices::IsInsertWithoutEn();
+            EditorServices::SetInsertWithoutEn(false);
+            InsertViaAssistant();
+            EditorServices::SetInsertWithoutEn(prevNoEn);
+            break;
+        }
+
+        case MNU_INSERT_EMPTY_BOX: {
+            if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
+            const bool prevNoEn = EditorServices::IsInsertWithoutEn();
             EditorServices::SetInsertWithoutEn(true);
             InsertViaAssistant();
+            EditorServices::SetInsertWithoutEn(prevNoEn);
             break;
+        }
 
         case MNU_EDIT_OPERAND_COMMENT: {
             if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
@@ -2119,6 +2824,17 @@ cmp:
             if(_drawWindow) _drawWindow->AskGoToRung(CurrentRungTarget());
             break;
 
+        // 网络级显示命令（折叠/展开/注释行）只在 ProcessRungMenu 里有分支，而本函数
+        // （菜单栏 / 工具栏 / 工具箱都走这里）没有 default:，从主菜单或 LD 编辑工具条
+        // 发过来就是彻底的空操作（只白 repaint 一次）。统一转发给 ProcessRungMenu，
+        // 与右键菜单走同一条路。
+        case MNU_RUNG_TOGGLE_COLLAPSE:
+        case MNU_RUNG_COLLAPSE_ALL:
+        case MNU_RUNG_EXPAND_ALL:
+        case MNU_RUNG_TOGGLE_COMMENT:
+            ProcessRungMenu(code, CurrentRungTarget());
+            break;
+
         case MNU_INSERT_RUNG_AFTER:
             CHANGING_PROGRAM(_circuit->InsertRung(TRUEQ))
             break;
@@ -2138,6 +2854,35 @@ cmp:
         case MNU_DELETE_ELEMENT:
             CHANGING_PROGRAM(_circuit->DeleteSelectedFromProgram())
             break;
+
+        // ---- 支路（并联腿）结构命令：锚点是选中元件（模型没有"支路"这个可选对象）----
+        case MNU_DELETE_BRANCH: {
+            ElemLeaf *sel = _circuit->GetSelected();
+            if(sel == nullptr || !_circuit->IsInParallelLeg(sel)) {
+                // 说清判据，而不是默默什么都不做（右键菜单里这条本来就该是灰的）
+                LdUtil::Error(Lang::Tr("选中元件不在并联支路里：先点支路中的任一元件，"
+                                       "再删除整条支路。"));
+                break;
+            }
+            CHANGING_PROGRAM(_circuit->DeleteBranchContaining(sel))
+            break;
+        }
+        case MNU_BRANCH_MOVE_UP:
+        case MNU_BRANCH_MOVE_DOWN: {
+            ElemLeaf *sel = _circuit->GetSelected();
+            const BOOL up = (code == MNU_BRANCH_MOVE_UP) ? TRUEQ : FALSEQ;
+            if(sel == nullptr || !_circuit->IsInParallelLeg(sel)) {
+                LdUtil::Error(Lang::Tr("支路换序只作用于并联支路：先点支路中的任一元件。"));
+                break;
+            }
+            if(!_circuit->CanMoveBranchWithinParallel(sel, up)) {
+                LdUtil::Error(up ? Lang::Tr("这已经是第一条支路。")
+                                 : Lang::Tr("这已经是最后一条支路。"));
+                break;
+            }
+            CHANGING_PROGRAM(_circuit->MoveBranchWithinParallel(sel, up))
+            break;
+        }
         case MNU_ADD_TO_PARENT:
             CHANGING_PROGRAM(_circuit->SetShift(AddToParentMenu->isChecked()))
             break;
@@ -2158,7 +2903,10 @@ cmp:
             break;
 
         case MNU_COPY_ELEMENT:
-            CHANGING_PROGRAM(_circuit->CopyElement())
+            // 纯复制：只写剪贴板缓冲，不改程序 —— 不能包 CHANGING_PROGRAM，
+            // 否则 Ctrl+C 就置脏标并推一个空撤销步（与 CopySelected /
+            // ProcessRungMenu 的 CopyRung 同口径）。
+            _circuit->CopyElement();
             break;
 
         case MNU_MOVE_ELEMENT:
@@ -2170,7 +2918,8 @@ cmp:
             break;
 
         case MNU_COPY_RUNG:
-            CHANGING_PROGRAM(_circuit->CopyRung())
+            // 同上：复制网络不改程序
+            _circuit->CopyRung();
             break;
 
         case MNU_MOVE_RUNG:
@@ -2211,19 +2960,31 @@ void MainControl::SetShiftDown(bool shift)
 }
 void MainControl::Release()
 {
+    // 幂等：closePouTab/closeEvent/export.cpp AttachShow/SelfTest 会显式 Release，
+    // 析构兜底随后还会再调一次——二次进入必须直接返回，否则对已删成员重放 delete
+    if(_released)
+        return;
+    _released=true;
     // 多实例：每个实例独立释放；全局字体/翻译器不在此处销毁
     for(auto c:_connections){
         disconnect(c);
     }
     _connections.clear();
     if(_fromLD){
-        _simulate->ExitSimulation();
-        _simulate->SetDrawWindow(nullptr);
+        // ld 模式：_plc/_circuit/_builder/_simulate 归 LadderData 持有，只摘掉
+        // 仿真与窗口的互相引用，本体不动
+        if(_simulate!=nullptr){
+            _simulate->ExitSimulation();
+            _simulate->SetDrawWindow(nullptr);
+        }
         delete _drawWindow;
         delete _ioList;
-    }else{
-        _builder->Release();
-        _circuit->FreeEntireProgram();
+    }else if(_plc!=nullptr){
+        // Init 从未跑过时成员全为空（_plc 已补 nullptr 初始化），整支跳过
+        if(_builder!=nullptr)
+            _builder->Release();
+        if(_circuit!=nullptr)
+            _circuit->FreeEntireProgram();
         delete _ioList;
         delete _simulate;
         delete _builder;
@@ -2231,9 +2992,21 @@ void MainControl::Release()
         delete _circuit;
         delete _plc;
     }
+    _drawWindow=nullptr;
+    _ioList=nullptr;
+    _simulate=nullptr;
+    _builder=nullptr;
+    _circuit=nullptr;
+    _plc=nullptr;
     qApp->removeTranslator(&translate);
     if(_thisControl==this)
         _thisControl=nullptr;
+}
+MainControl::~MainControl()
+{
+    // 兜底：--shot/selftest/ldmicro 等不走显式 Release 的路径由析构拆干净；
+    // Qt 子对象（_drawWindow/_ioList 若有父）手动 delete 后自动移出父表，无二重释放
+    Release();
 }
 void MainControl::Init(LadderData* ld)
 {

@@ -1,7 +1,9 @@
 #pragma once
 // 主题模块：深色/浅色两套 QPalette + QSS（dark.qss / light.qss）。
-// 切换经 QApplication::setPalette 向全部窗口广播 ApplicationPaletteChange，
-// 各自绘部件（标题栏图标 / FBD·SFC 画布 / 行号栏）据此自行换色。
+// 切换经 QApplication::setPalette 全局换调色板：Qt 6 的 ApplicationPaletteChange
+// 在 QWidget::event() 内部被 resolvePalette() 消化、不进 changeEvent()，
+// 各自绘部件（标题栏图标 / FBD·SFC 画布 / 行号栏）改听 resolve 后补发的
+// PaletteChange 自行换色。
 class QApplication;
 
 namespace ladderapp {

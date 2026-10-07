@@ -6,6 +6,7 @@
 // 值用 QVariant 承载：bool / qlonglong / qulonglong / double / QString；
 // 浏览结果是 QVariantList，元素为 QVariantMap（nodeId/browseName/namespace...）。
 #include <QObject>
+#include <QPointer>
 #include <QThread>
 #include <QVariant>
 
@@ -78,7 +79,7 @@ private:
     void Submit(quint64 id, Reply reply);
     void FailAllPending(const QString& err);
 
-    OpcUaWorker* m_worker{nullptr};
+    QPointer<OpcUaWorker> m_worker;   // QPointer：线程 finished->deleteLater 后自动置空
     QThread m_thread;
     std::map<quint64, Reply> m_pending;
     quint64 m_nextId{1};

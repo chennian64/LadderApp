@@ -6,6 +6,7 @@ add_library(ieccore STATIC
     src/FbdCompiler.cpp
     src/SfcModel.cpp
     src/SfcCompiler.cpp
+    src/PlcOpenXml.cpp   # IEC 61131-10（PLCopen TC6）工程交换：ST/IL/FBD + 全局 + 任务
 )
 
 target_include_directories(ieccore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

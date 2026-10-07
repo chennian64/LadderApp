@@ -11,9 +11,11 @@
 //      返回字符串的 CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE，以及转换族
 //      <A>_TO_<B> / ANY_TO_<B> / TO_<B>（含 BCD 那一组与枚举那一支，按名字形状认）
 //      （名单的唯一出处是 IsSharedBuiltinName，转换名的拼法唯一出处是
-//      ParseIecConvName）；仍未接的是地址族 ADR/*ADR —— 这一族要的是变量的
-//      **访问路径**而不是值，得先给共享层加一条路径查询。仍然按名字点名报错，
-//      不编成一条"未知指令"混过去（审计 §27.15 / §27.16 / §27.18 / §27.19 / §27.20）。
+//      ParseIecConvName）。
+//      地址族（ADR/REF/LOC/DREF 与 BITADR/BYTEADR/WORDADR/DWORDADR/LWORDADR）
+//      不共享 lowering 而在此**自己发射**：它们要的是变量的**访问路径**而不是
+//      值，共享层只认"槽名 → 槽名"。判据与报错逐条对齐 ST 侧的 EmitCall
+//      （见 EmitAddrFamily）。
 //   3) LDN/STN/NOT 只接受 BOOL 与位串（与本项目 ST 的 NOT 同一口径）；matiec 对整型
 //      生成 C 的 ~x（有符号宽度下结果与本模型不同），这里宁可报错也不发明取值。
 #include "ladderapp/iec/IlEngine.hpp"
@@ -50,6 +52,10 @@ constexpr int kIfFEqVar = ir::OP_IF_FVAR_EQUALS_VARIABLE;
 constexpr int kIfFGrtVar = ir::OP_IF_FVAR_GRT_VARIABLE;
 constexpr int kIfStrEq = ir::OP_IF_STR_EQUALS, kIfStrLess = ir::OP_IF_STR_LESS;
 constexpr int kEndIf = 61;
+// 地址族（ADR/REF/LOC/DREF）用的两个 Op：取地址与解引用。
+// IL 里没有 `^` 后缀，指针的取地址与解引用都是函数形态（见 EmitAddrFamily）。
+constexpr int kPtrOf = ir::OP_PTR_OF;
+constexpr int kDerefLoad = ir::OP_DEREF_LOAD;
 constexpr int kEndOfProgram = 255;
 constexpr int kJmp = ir::OP_JMP, kJmpIfBitClear = ir::OP_JMP_IF_BIT_CLEAR,
               kJmpIfBitSet = ir::OP_JMP_IF_BIT_SET;
@@ -169,6 +175,12 @@ struct IlType {
     bool isEnum = false;
     std::string fb;                    // FUNCTION_BLOCK 类型名（实例变量）
     std::string text;                  // 声明原文（诊断用）
+    // 指针/引用：层级 + 解一层后的类型。IL 里没有 `^` 后缀，取地址与解引用
+    // 都走函数形态（ADR(x) / DREF(p)，见 EmitAddrFamily），所以这里只需要把
+    // "参数到底是不是指针"与"解出来是什么"两件事说清楚 —— DREF 的实参检查
+    // 与 ST 侧的 AccessPath::IsPointer 是同一口径。
+    int ptrDepth = 0;
+    std::shared_ptr<IlType> pointee;   // ptrDepth > 0 时有效
 
     bool IsReal() const {
         return known && !poly &&
@@ -187,6 +199,17 @@ struct IlType {
     }
     bool IsStruct() const { return known && !named.empty() && !isEnum && fb.empty(); }
     bool IsFb() const { return !fb.empty(); }
+    bool IsPointer() const { return ptrDepth > 0; }
+    // 解一层后的类型：层级归零时还原成被指向类型本身（与 ST 侧 ResolveAccess
+    // 处理 `p^` 的口径一致 —— 数据层才把 name/dims 还原出来）。
+    IlType DerefOnce() const {
+        IlType t = pointee != nullptr ? *pointee : IlType();
+        if (ptrDepth > 1) {
+            t.ptrDepth = ptrDepth - 1;
+            t.pointee = pointee;
+        }
+        return t;
+    }
 };
 
 std::string TypeText(const IlType& t) {
@@ -474,11 +497,16 @@ private:
                         size_t b = j;
                         while (j < n && !isBodyDelim(src[j])) ++j;
                         const std::string body = src.substr(b, j - b);
+                        // L* 族（第 3 版）与短版同量纲（见 StBasicType 的注释），
+                        // 走同一套文本换算；类型身份由 litBase 带走。
                         const TimeKind kind =
-                            tb == StBasicType::Date ? TimeKind::Date
-                            : tb == StBasicType::Tod ? TimeKind::Tod
-                            : tb == StBasicType::Dt  ? TimeKind::Dt
-                                                     : TimeKind::Time;
+                            (tb == StBasicType::Date || tb == StBasicType::Ldate)
+                                ? TimeKind::Date
+                            : (tb == StBasicType::Tod || tb == StBasicType::Ltod)
+                                ? TimeKind::Tod
+                            : (tb == StBasicType::Dt || tb == StBasicType::Ldt)
+                                ? TimeKind::Dt
+                                : TimeKind::Time;
                         long long v = 0;
                         std::string err;
                         if (!ParseTimeBody(kind, body, &v, &err))
@@ -685,6 +713,23 @@ private:
         const std::string s = Trim(raw);
         t.text = s;
         if (s.empty()) return t;
+        // 指针/引用：POINTER TO T / REFERENCE TO T / REF_TO T，内层递归解析。
+        // 有了它，DREF(p) 才能像 ST 侧的 p^ 那样检查"实参到底是不是指针"。
+        // 三种拼法在 ST 侧是同一套存储（槽编号+1），这里也归成同一种类型。
+        if (StartsWithNoCase(s, "POINTER TO") || StartsWithNoCase(s, "REFERENCE TO") ||
+            StartsWithNoCase(s, "REF_TO")) {
+            std::string rest;
+            if (StartsWithNoCase(s, "POINTER TO")) rest = Trim(s.substr(10));
+            else if (StartsWithNoCase(s, "REFERENCE TO")) rest = Trim(s.substr(12));
+            else rest = Trim(s.substr(6));   // "REF_TO"
+            if (rest.empty()) return t;      // 光写 POINTER TO 没有目标：known=false
+            IlType inner = ResolveTypeText(rest);
+            IlType p = inner;
+            p.ptrDepth = inner.ptrDepth + 1;
+            p.pointee = std::make_shared<IlType>(inner);
+            p.text = s;
+            return p;
+        }
         if (StartsWithNoCase(s, "ARRAY")) {
             const size_t b = s.find('[');
             const size_t e = s.rfind(']');
@@ -819,6 +864,29 @@ private:
         }
         return IlType();   // 未知成员：名字照写（实例状态是扁平的 实例_成员）
     }
+    // OOP：在 FB 类型（含 EXTENDS 链）里找方法名。命中最派生的那处声明，
+    // 返回**实现签名**（catalog 里展平名 <类型>_<方法> 的 FUNCTION 签名）；
+    // 抽象方法（没有实现）返回 nullptr 并把 abstract 置真（调用点据此点名）。
+    // 判据与 ST 侧 ResolveMethodCall 同一套口径（近 -> 远，第一个声明者胜出）。
+    const StPouSignature* FindMethodImpl(const std::string& fbType, const std::string& method,
+                                         bool* abstract = nullptr) {
+        if (abstract != nullptr) *abstract = false;
+        const StPouSignature* cls = FindSig(fbType, StPouKind::FunctionBlock);
+        for (int depth = 0; cls != nullptr && depth <= 32; ++depth) {
+            for (const StMethodInfo& mi : cls->methods) {
+                if (!SameName(mi.name, method)) continue;
+                if (mi.isAbstract) {
+                    if (abstract != nullptr) *abstract = true;
+                    return nullptr;
+                }
+                return FindSig(mi.flatName, StPouKind::Function);
+            }
+            if (cls->extendsName.empty()) break;
+            cls = FindSig(cls->extendsName, StPouKind::FunctionBlock);
+        }
+        return nullptr;
+    }
+
     IlType StructMemberType(const std::string& sn, const std::string& m, int line, int col) {
         if (ctx_.types == nullptr) return IlType();
         const auto it = FindKeyCI(ctx_.types->structs, sn);
@@ -922,6 +990,12 @@ private:
         o.access.type = ty;
         for (;;) {
             if (AtPunct(".")) {
+                // OOP：". 方法名" 是方法调用的尾巴（`CAL inst.M(...)`），不属于访问
+                // 链 —— 只有当前是 FB 实例、且这个名字确实是它（含继承链）的方法时
+                // 才在这里断开，交给 CAL 分支消费。普通成员照旧往下解析。
+                if (o.access.type.IsFb() && Peek(1).kind == TK::Word &&
+                    FindMethodImpl(o.access.type.fb, Peek(1).text) != nullptr)
+                    break;
                 Advance();
                 if (Cur().kind != TK::Word)
                     FailHere("'.' 后需要成员名");
@@ -1485,9 +1559,15 @@ private:
                 Emit(kEndOfProgram);
             } else {
                 RequireBoolCurrent(mn.c_str());
-                Emit(IEquals(mn, "RETC") ? kIfBitSet : kIfBitClear, Acc());
+                // 体内 RET 必须可内联：以前编成 IF..END_IF 包 255，装载期把体内
+                // 255 改写成"跳体末"的 JMP 后会越过 END_IF，ifDepth_ 净残留。改
+                // 用条件跳转越过这一条 255（无 IF 配对）：RETC=位清零跳过返回，
+                // RETCN=位置位跳过返回。独立段里 255 仍是"结束本段"，语义不变。
+                const int skip =
+                    Emit(IEquals(mn, "RETC") ? kJmpIfBitClear : kJmpIfBitSet,
+                         Acc(), "", "", IrValue(-1));
                 Emit(kEndOfProgram);
-                Emit(kEndIf);
+                out_.ops[skip].literal = IrValue(static_cast<long long>(out_.ops.size()));
             }
         }
         // ---- 调用 ----
@@ -1500,12 +1580,46 @@ private:
             if (cond != 0) RequireBoolCurrent(mn.c_str());
             const Operand inst = ParsePlainOperand(true);
             CheckCallableInstance(inst, mn.c_str());
-            std::vector<CallArg> args;
-            if (AtPunct("(")) args = ParseArgList();
-            EmitFbCall(cond, inst.access.flat, inst.type, args, m.line, m.col);
+            // OOP：CAL inst.M(...) —— 接收者的**静态类型**沿 EXTENDS 链解算到最派生
+            // 的实现，发射成与其它调用完全同形的 ST_CALL（name1 = <类型>_<方法>、
+            // name2 = 实例前缀）。装载期 StLink 把方法体里的 __self_<成员> 折回
+            // <实例>_<成员>，于是类的实例状态被同一个实例的所有方法共享。
+            // 注意顺序：".方法名" 的消费必须在实参表**之前**（ParsePlainOperand 在
+            // 方法名处就停下了，此时的当前记号还是 '.'）。
+            if (AtPunct(".") && Peek(1).kind == TK::Word) {
+                const Token mt = Peek(1);
+                Advance();   // '.'
+                Advance();   // 方法名
+                bool isAbstract = false;
+                const StPouSignature* msig =
+                    FindMethodImpl(inst.type.fb, mt.text, &isAbstract);
+                if (msig == nullptr) {
+                    if (isAbstract)
+                        FailAt(mt.line, mt.col,
+                               "方法 '" + inst.type.fb + "." + mt.text +
+                                   "' 是 ABSTRACT 且没有具体实现（本实现的 OOP 为静态分派："
+                                   "调用点必须在编译期找到具体实现，请在派生类里 OVERRIDE）");
+                    FailAt(mt.line, mt.col, "FB '" + inst.type.fb +
+                                                "'（含继承链）没有方法 '" + mt.text + "'");
+                }
+                std::vector<CallArg> args;
+                if (AtPunct("(")) args = ParseArgList();
+                EmitCallWithSig(cond, inst.access.flat, *msig, args, m.line, m.col);
+            } else {
+                std::vector<CallArg> args;
+                if (AtPunct("(")) args = ParseArgList();
+                EmitFbCall(cond, inst.access.flat, inst.type, args, m.line, m.col);
+            }
         } else if (IEquals(mn, "S1") || IEquals(mn, "R1") || IEquals(mn, "CLK") ||
                    IEquals(mn, "CU") || IEquals(mn, "CD") || IEquals(mn, "PV") ||
-                   IEquals(mn, "IN") || IEquals(mn, "PT")) {
+                   IEquals(mn, "IN") || IEquals(mn, "PT") ||
+                   // IEC 61131-3 第 3 版的标准引脚名也算隐式引脚：库里的
+                   // SR/RS/CTU/CTD/CTUD/RTC 已按新名声明，IL 侧不认新名就会出现
+                   // "库里明明有这个引脚、IL 里却说不是引脚"（老名仍保留 —— 它们
+                   // 经 StLink 的别名通道绑到同一个槽）。
+                   IEquals(mn, "SET1") || IEquals(mn, "RESET") ||
+                   IEquals(mn, "SET") || IEquals(mn, "RESET1") ||
+                   IEquals(mn, "LOAD") || IEquals(mn, "EN")) {
             // 隐式 FB 引脚（matiec 的 XXX_CAL_operator）：CAL 实例(引脚 := 累加器)
             const Operand inst = ParsePlainOperand(true);
             CheckCallableInstance(inst, mn.c_str());
@@ -1515,6 +1629,28 @@ private:
             args[0].line = m.line;
             args[0].col = m.col;
             EmitFbCall(0, inst.access.flat, inst.type, args, m.line, m.col);
+        } else if (IsAddrFamilyName(mn)) {
+            // 地址族（ADR/REF/LOC/DREF、BITADR/BYTEADR/…）要的是操作数的
+            // **访问路径**而不是值，所以必须在"内建函数按值求值"那条分支之前
+            // 接走 —— 否则实参先被求值成槽位，拿到的就不是变量名了。
+            // 实参表两种写法都收（与下面的内建分支同一套）：括号形式与
+            // 无括号的位置参数表。
+            std::vector<CallArg> args;
+            if (AtPunct("(")) {
+                args = ParseArgList();
+            } else if (!At(TK::Sep) && !At(TK::End) && !AtPunct(")")) {
+                for (;;) {
+                    CallArg a;
+                    a.line = Cur().line;
+                    a.col = Cur().col;
+                    a.value = ParsePlainOperand();
+                    args.push_back(std::move(a));
+                    if (!AtPunct(",")) break;
+                    Advance();
+                    SkipSeps();
+                }
+            }
+            EmitAddrFamily(mn, args, m.line, m.col);
         } else if (st::IsSharedBuiltinName(mn) || st::ParseIecConvName(mn, &convSpec)) {
             // 内建函数与转换族当指令用（matiec 的 function_name il_operand_list 与
             // il_formal_funct_call 两种写法都收）。**排在用户 POU 之前**：与 ST
@@ -1572,9 +1708,9 @@ private:
                        "TRUNC/ROUND/CEIL/FLOOR/SIN/COS/TAN/ASIN/ACOS/ATAN/EXP/LN/LOG/"
                        "LEN/FIND/EXPT，字符串侧的 CONCAT/LEFT/RIGHT/MID/INSERT/"
                        "DELETE/REPLACE 也算完放累加器，转换族 <A>_TO_<B> / ANY_TO_<B> / "
-                       "TO_<B>（含 BCD 那一组与枚举那一支）同样可用；**仍未接**的是"
-                       "地址族 ADR/REF/LOC/DREF 与 BITADR/… —— 要么自己声明成 "
-                       "FUNCTION，要么等共享 lowering 把那一族搬过来）");
+                       "TO_<B>（含 BCD 那一组与枚举那一支）同样可用，地址族 "
+                       "ADR/REF/LOC/DREF 与 BITADR/BYTEADR/WORDADR/DWORDADR/LWORDADR "
+                       "也已接通）");
         }
         RequireStatementEnd();
     }
@@ -1823,6 +1959,15 @@ private:
                        ? "缺少 POU 签名表，无法解析 CAL 的形参与被调 POU"
                        : ("FUNCTION_BLOCK '" + instType.fb +
                           "' 没有可调用的编译产物（未定义或只有声明）"));
+        EmitCallWithSig(condOp, instName, *sig, args, line, col);
+    }
+
+    // 调用的一条共用尾巴：被调签名 + name2（实例前缀）已定，剩下的只有实参对位与
+    // 发射。FB 实例调用与方法调用（OOP）走同一条 —— 两者的形参域都是
+    // VAR_INPUT/VAR_OUTPUT/VAR_IN_OUT，产出的 ST_CALL 也完全同形。
+    void EmitCallWithSig(int condOp, const std::string& instName, const StPouSignature& sigRef,
+                         std::vector<CallArg>& args, int line, int col) {
+        const StPouSignature* sig = &sigRef;
         std::vector<std::pair<std::string, std::string>> pairs;
         std::vector<std::tuple<std::string, Operand, const StParamInfo*>> posts;
         if (!args.empty()) {
@@ -2071,6 +2216,121 @@ private:
         accType_[depth_] = rt;
     }
 
+    // ---- 地址族：ADR / REF / LOC / DREF / BITADR·BYTEADR·… ----
+    // 与其它内建函数的根本差别：它们要的是操作数的**访问路径**而不是值。
+    // 共享 lowering（EmitSharedBuiltin）只处理"值 → 值"的形态，所以这一族在
+    // IL 侧自己发射。判据与报错**逐条对齐 ST 侧的 EmitCall** —— 同一段源码在
+    // 两种语言里必须给出同样的结论，否则"ST 里编得过、IL 里报错"就又回来了。
+    //
+    // 为什么不并进共享层：ST 那边拿的是 AccessPath（带 hasBit/bit、结构体展开后
+    // 的平面名），IL 这边拿的是 Access（带 pieces/hasVarIdx、FB 的扁平名），两套
+    // 中间表示不同；硬并只会把两边的报错文案揉成一团，还会丢掉各自的定位信息。
+    bool IsAddrFamilyName(const std::string& mn) const {
+        const std::string up = Upper(mn);
+        return up == "ADR" || up == "REF" || up == "LOC" || up == "DREF" ||
+               up == "BITADR" || up == "BYTEADR" || up == "WORDADR" ||
+               up == "DWORDADR" || up == "LWORDADR";
+    }
+
+    void EmitAddrFamily(const std::string& mn, const std::vector<CallArg>& raw, int line,
+                        int col) {
+        const std::string up = Upper(mn);
+        const auto oneVarArg = [&]() -> const Operand& {
+            if (raw.size() != 1) FailAt(line, col, up + " 需要 1 个实参");
+            if (raw[0].isAcc)
+                FailAt(line, col, up + " 的参数必须是变量（不能是累加器）");
+            if (raw[0].value.k != Operand::K::Var)
+                FailAt(line, col, up + " 的参数必须是变量或直接寻址单元");
+            return raw[0].value;
+        };
+
+        // 取地址：ADR / REF / LOC 三者同义。IEC 说 LOC 取的是实例内地址，而本项目
+        // 里"地址"就是槽编号+1（见 IrInterpreter::SlotOf），与 ADR/REF 同一表示。
+        // 直接寻址单元不给槽地址 —— 它的地址是字节映像里的格号，拿槽号去解引用
+        // 会读到无关的槽（与 ST 侧同一条判据）。
+        if (up == "ADR" || up == "REF" || up == "LOC") {
+            const Operand& o = oneVarArg();
+            if (!o.access.base.empty() && o.access.base[0] == '%')
+                FailAt(line, col, up + " 不能作用于直接寻址单元 '" + o.access.flat +
+                                     "'（它的地址就是字节映像里的格号，请用 "
+                                     "BYTEADR/WORDADR/DWORDADR/LWORDADR/BITADR）");
+            if (o.access.hasVarIdx)
+                FailAt(line, col, up + " 不支持含变量下标的访问链");
+            const std::string tmp = NewTemp();
+            Emit(kPtrOf, tmp, o.access.flat);
+            // 结果是指针。累加器不标指针类型（IL 也没有指针运算），赋值给
+            // REF_TO 变量时由声明侧收下 —— 与 ST 侧 TypeOfExpr 给 ADR 返回
+            // 未标注类型是同一条口径。
+            EmitAssign(Acc(), IlType(), tmp, IlType(), up.c_str(), line, col);
+            accType_[depth_] = IlType();
+            return;
+        }
+
+        // DREF(p)：函数式解引用，与 ST 的 p^ 同义（IL 里没有 ^ 后缀写法）。
+        if (up == "DREF") {
+            const Operand& o = oneVarArg();
+            if (o.access.hasVarIdx)
+                FailAt(line, col, "DREF 不支持含变量下标的访问链");
+            if (!o.type.IsPointer())
+                FailAt(line, col, "DREF 的参数 '" + o.access.flat +
+                                      "' 不是指针/引用类型" +
+                                      (o.type.known ? "（" + TypeText(o.type) + "）"
+                                                    : std::string()) +
+                                      " —— 解引用需要声明成 REF_TO / POINTER TO 的"
+                                      "变量；IL 里没有 p^ 后缀，只能用 DREF");
+            const std::string tmp = NewTemp();
+            Emit(kDerefLoad, tmp, o.access.flat);
+            const IlType rt = o.type.DerefOnce();
+            EmitAssign(Acc(), IlType(), tmp, rt, up.c_str(), line, col);
+            accType_[depth_] = rt;
+            return;
+        }
+
+        // 地址分量（IEC 的 BITADR/BYTEADR/…）：直接地址在编译期就是完整的
+        // (区, 字节, 位) 信息，所以值直接折成字面量，不需要运行期支持。
+        // 区号不进地址值 —— 三个区是彼此独立的地址空间，跨区比较地址没有意义。
+        const bool bitFn = (up == "BITADR");
+        const int wantBytes = up == "BYTEADR" ? 1 : up == "WORDADR" ? 2
+                            : up == "DWORDADR" ? 4 : up == "LWORDADR" ? 8 : 0;
+        if (!bitFn && wantBytes == 0)
+            FailAt(line, col, "内部错误：地址族 '" + mn + "' 没有产码分支");
+        const Operand& o = oneVarArg();
+        const std::string& an = o.access.flat;
+        if (an.empty() || an[0] != '%')
+            FailAt(line, col, up + " 只适用于直接寻址单元（%I*/%Q*/%M*）——"
+                                  "工程内的普通变量没有字节地址（ADR/LOC 给的是变量"
+                                  "槽号）；IL 里也没有变量上的位访问写法，位号请对 "
+                                  "%MXm.n 取");
+        const DirectAddr d = ParseDirectAddr(an);
+        if (!d.ok)
+            FailAt(line, col, up + " 的参数 '" + an + "' 不是合法的直接地址");
+        long long value = 0;
+        if (bitFn) {
+            if (!d.hasBit)
+                FailAt(line, col, "BITADR 需要位寻址对象（如 %MX5.3），'" + an +
+                                      "' 没有位分量");
+            value = d.bit;
+        } else if (wantBytes != 1 && !d.isBit()) {
+            FailAt(line, col, up + " 的实参必须是位寻址对象（%X 形态或带 .n 的直接"
+                                   "地址），因为按 " + std::to_string(wantBytes) +
+                                       " 字节为单位的地址只能对位说");
+        } else if (wantBytes != 1) {
+            const long long bb = d.bitByte();
+            if (bb % wantBytes != 0)
+                FailAt(line, col, up + " 要求 " + std::to_string(wantBytes) +
+                                       " 字节对齐，而 '" + an + "' 落在字节 " +
+                                       std::to_string(bb) + " 上");
+            value = bb / wantBytes;
+        } else {
+            value = d.isBit() ? d.bitByte() : d.byte;
+        }
+        const std::string tmp = NewTemp();
+        Emit(kSetVarToLit, tmp, "", "", IrValue(value));
+        const IlType rt = MakeBasic(StBasicType::Dint, "DINT");
+        EmitAssign(Acc(), IlType(), tmp, rt, up.c_str(), line, col);
+        accType_[depth_] = rt;
+    }
+
     // 转换族当指令用（`INT_TO_REAL(x)` / `TO_STRING(k)` / BCD 那一组 / 枚举那一支）。
     // 产码与判据全在共享单元（StCodegen.cpp 的 EmitSharedConversion）：具名形式的
     // 实参类型一致性、常量折叠与编译期越界、受检转换的运行期陷阱、BCD 的宽度归一化、
@@ -2154,6 +2414,31 @@ private:
         }
         if (sig.retVar.empty())
             FailAt(line, col, "FUNCTION '" + sig.name + "' 没有返回值变量，不能作指令调用");
+        // FUNCTION 的显式形参必须全部绑定，与 ST 调用点同一口径（StCodegen 的
+        // "需要绑定全部 N 个形参"）：IEC 无默认值，漏绑的形参会读到上一次调用的
+        // 残留值。EN/ENO 是隐式接口不计数（被显式绑定时同样进了 pairs，计数要
+        // 把它们剔掉，否则"绑全形参 + 显式给 EN"反被误报）；返回值变量是函数名
+        // 本身，也不是形参。
+        size_t bound = 0;
+        for (const auto& pr : pairs)
+            if (!IsEnEno(pr.first) && !SameName(pr.first, sig.retVar)) ++bound;
+        size_t want = 0;
+        std::string wantNames;
+        for (const auto& p : sig.varDecls)
+            if (!IsEnEno(p.name)) {
+                ++want;
+                wantNames += (wantNames.empty() ? "" : ", ") + p.name;
+            }
+        for (const auto& p : sig.inOuts) {
+            ++want;
+            wantNames += (wantNames.empty() ? "" : ", ") + p.name;
+        }
+        if (bound != want)
+            FailAt(line, col, "FUNCTION '" + sig.name + "' 需要绑定全部 " +
+                                  std::to_string(want) + " 个形参（" +
+                                  (wantNames.empty() ? std::string("无参") : wantNames) +
+                                  "），已绑定 " + std::to_string(bound) +
+                                  " 个（EN/ENO 不在此列）");
         pairs.emplace_back(sig.retVar, Acc());
         EmitStCall(sig.name, std::string(), pairs);
         accType_[depth_] = ResolveTypeText(sig.retType);

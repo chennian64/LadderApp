@@ -57,6 +57,9 @@ StPouEditor::StPouEditor(QWidget* parent) : QWidget(parent)
     connect(m_decl, &PouDeclPane::contentsChanged, this, [this] {
         if (!m_loading) emit contentsChanged();
     });
+    // 定义区在监控态改「值」列 = 强制该变量，转出给主窗口
+    connect(m_decl, &PouDeclPane::forceRequested, this,
+            &StPouEditor::forceRequested);
     connect(m_body, &QPlainTextEdit::textChanged, this, [this] {
         if (!m_loading) emit contentsChanged();
     });

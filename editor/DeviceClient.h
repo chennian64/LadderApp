@@ -26,6 +26,10 @@ public:
     explicit DeviceClient(QObject* parent = nullptr);
 
     bool IsConnected() const;
+    // 是否有一次连接尝试正在进行（socket 处于 Connecting 状态）。
+    // 重连轮询必须据此让路：ConnectTo 会先 abort 掉上一条 socket，若轮询周期
+    // 短于握手耗时，就会在每次握手完成前把它掐断，永远连不上。
+    bool IsConnecting() const;
     QString PeerAddress() const;   // "ip:port"，未连接为空
     QString Host() const { return m_host; }
     quint16 Port() const { return m_port; }
@@ -57,6 +61,8 @@ private:
 
     void FailAllPending(int code, const QString& message);
     void FailOne(quint32 seq, int code, const QString& message);
+    // 请求收敛后释放其超时定时器（轮询场景下不释放会按请求累积泄漏）。
+    void RetireTimer(QTimer*& timer);
 
     QTcpSocket* m_sock{nullptr};
     ladderapp::proto::FrameReader m_reader;

@@ -25,8 +25,10 @@
 #include "ladderapp/common/IoBoard.hpp"
 #include "ladderapp/iec/IlEngine.hpp"  // IlContext（SFC 的 IL 动作体与 IL POU 共用声明表）
 #include "ladderapp/common/ProjectDoc.hpp"
+#include "ladderapp/motion/AxisSupervisor.hpp"
 
 #include "EtherCatBridge.h"
+#include "ladderapp/irnative/IrNativeRuntime.h"
 #include "ladderapp/irvm/IrInterpreter.h"
 #include "NetworkDriver.h"
 
@@ -35,6 +37,54 @@ namespace rt {
 
 enum class RunState { Stopped, Running, Paused };
 const char* StateName(RunState s);
+
+// 在线调试状态（远程断点/单步）。断点位置口径见 DeviceProtocol.hpp 的
+// SetBreakpoints： (seg,pc) 0 基，不传源码行号。
+struct DebugStatus {
+    bool     paused{false};    // 正停在断点/单步停点
+    int      seg{-1};          // 暂停所在段（非调试态为 -1）
+    int      pc{-1};           // 暂停所在段内 Op 下标
+    int      breakCount{0};    // 当前断点数
+    // 原生代码后端不经过解释器，断点无处可挂。上位机据此禁用调试 UI，而不是
+    // 让用户设了断点却发现永远不停。
+    bool     native{false};
+    RunState state{RunState::Stopped};
+};
+// SetState 的文本口径（上位机 SetState 服务与控制台共用同一份）：
+// 加进来的 "reset" / "single" 对应 IEC 61131-3 的复位与单周期，它们是**一次性动作**
+// 而不是可停留的状态 —— 执行完仍回到原来的状态，所以不进 RunState 枚举。
+bool ParseRunState(const std::string& text, RunState* out);
+bool IsActionState(const std::string& text);  // "reset" / "single"
+
+// ---- 诊断条目（IEC 61131-5 / CODESYS 口径的诊断缓冲区）----
+// 以前只有 500 条纯文本环形日志，上位机拿到的是"一行人话"，没法按码分派、
+// 没法按级别过滤、没法确认清除。结构化之后 GetDiag 服务才能把它当诊断缓冲区用。
+struct DiagEntry {
+    std::uint64_t seq = 0;       // 单调递增序号（确认/清空的定位键）
+    long long uptimeMs = 0;      // 相对启动时刻
+    std::string wallClock;       // 本地墙钟 "YYYY-MM-DD HH:MM:SS.mmm"
+    int code = 0;                // 诊断码（同因同码，便于上位机分类）
+    int severity = 0;            // DiagSeverity
+    int category = 0;            // DiagCategory
+    std::string text;
+    std::string source;          // POU / 任务名 / 模块名（可空）
+    int line = 0;                // 0 = 无定位
+    int col = 0;
+    int count = 1;               // 重复次数（同码同源合并，只推进 count 与 lastMs）
+    bool acknowledged = false;
+};
+
+enum DiagSeverity { kDiagInfo = 0, kDiagWarning = 1, kDiagError = 2, kDiagFatal = 3 };
+enum DiagCategory {
+    kDiagSystem = 0,   // 装载/调度/内存/看门狗
+    kDiagApp = 1,      // 应用运行期故障（除零、越界…）
+    kDiagComm = 2,     // 现场总线/上位机/互操作服务
+    kDiagMotion = 3,   // 轴与运动控制
+};
+
+class EtherCatMotionBackend;
+class DeferredMotionBackend;
+class FakeMotionBackend;
 
 // 一次任务激活的描述：装载期由工程任务表（以后也由 CONFIGURATION 的 TASK 分配）
 // 建好，此后只有 nextDueUs/lastWarnUs 由扫描线程自己改。放在公开位置是为了让
@@ -78,7 +128,80 @@ public:
     // 4 跨 POU 变量重名（同名变量运行期共享同一存储，须重命名或改为全局变量）；
     // 5 CONFIGURATION 无效（语法错、实例引用不是 PROGRAM、没写 WITH 而任务多于一个、
     //   连接接到非接口变量上等，逐条带行列）。
-    int LoadAndCompile(const std::string& path);
+    //
+    // includeDir 非空 = 用它（而不是 path 所在目录）解析 {#include} —— 上行下载的
+    // 工程文本没有真实落盘位置，按"当前装载工程所在目录"解析才能和保存时的口径一致。
+    // skipNetwork=true = 不启动 network 段驱动：在线修改的预编译只借这段流程拿编译
+    // 产物，现场的网络驱动归正在运行的那个引擎管，不能再起一套（端口/从站会撞）。
+    int LoadAndCompile(const std::string& path,
+                       const std::string& includeDir = std::string(),
+                       bool skipNetwork = false);
+
+    // ---- 启动工程与保持区（IEC 61131-3 的 RETAIN 掉电保持）----
+    // 没有这一层时，运行时进程一退，程序与保持变量一起消失，PLC 断电重启后
+    // 必须人工重新下载 —— 现场不接受。落盘介质见 BootProject.h。
+    //
+    // bootDir 为空 = 用默认目录 "boot"（相对运行时工作目录）。
+    void SetBootDir(const std::string& dir);
+    const std::string& BootDir() const { return bootDir_; }
+    // 记住最近一次装载/下载的工程源码。装载期与下载路径都要喂，否则"用
+    // --project 启动的工程"没有文本可持久化（磁盘上那份可能被用户改掉/删掉）。
+    void SetBootProjectText(std::string text);
+    const std::string& BootProjectText() const { return bootProjectText_; }
+    bool BootProjectExists() const;
+    // 工程 + RETAIN 一起落盘（下载成功/在线修改成功后调用）
+    bool SaveBootProject(std::string* err = nullptr);
+    // 只落 RETAIN（扫描线程按周期调用；掉电将至时这是唯一来得及写完的东西）
+    bool SaveBootRetain(std::string* err = nullptr);
+    // 只落 PERSISTENT（与 RETAIN 同一个周期落盘节拍，介质分开：boot_persistent.json）。
+    // PERSISTENT 的生命周期比 RETAIN 长 —— 冷复位不清、跨下载保留 —— 所以单独一份。
+    bool SaveBootPersistent(std::string* err = nullptr);
+    // 显式删除 PERSISTENT 数据（IEC 的"删除保持数据"）：内存值归声明初值 +
+    // 落盘文件删除。RETAIN 不受影响。返回清掉的内存槽个数。
+    std::size_t ClearPersistent(std::string* err = nullptr);
+    // 启动自动装载：读 boot 工程文本 -> 落临时文件 -> LoadAndCompile -> 恢复 RETAIN。
+    // 任一步失败都给 err 并返回 false，**不静默回退到空跑**。
+    bool LoadBootProject(std::string* err = nullptr);
+    // 掉电保存开关（DeviceSettings::powerFailSave 的真行为）：false = RAM（不落盘）。
+    // periodMs = RETAIN 的自动落盘周期（0 = 只在显式保存与退出时写）。
+    void SetRetainPersist(bool enable, long long periodMs = 5000);
+    bool RetainPersist() const { return retainPersist_; }
+    // RETAIN 现值快照（只含登记进 RETAIN 名单的变量）
+    std::map<std::string, IrValue> RetainSnapshot() const;
+    // 回写保持值；只写当前存在的槽，返回实际写入条数
+    std::size_t RestoreRetainValues(const std::map<std::string, IrValue>& values,
+                                    std::string* err = nullptr);
+
+    // ---- 在线修改（CODESYS Online Change；LA1 0x0017 mode=change）----
+    // 整包工程文本 -> 编译（锁外用临时引擎跑完整装载流程拿产物）-> 在 varsMtx_
+    // 内换段/换调度表/换类型表。扫描线程最多被冻结**一个基周期**：编译期程序照常
+    // 运行，输入输出与轴状态不中断；换入本身只是几次赋值。
+    // 保留与 CODESYS 对齐：同名变量保留现值（栈里的计数器/状态机接着算），强制表
+    // 保留，新变量按新工程的初值落地，消失的变量静默丢弃（槽留着无害）。
+    // 返回码：0 已换入；1 文本解析失败；2 编译失败；3 组态与当前装载不一致
+    //（io/memory/network/ethercat/任务表/CONFIGURATION 改了，只能完整下载）；
+    // 4 工程未装载。diags 逐条带回原因，**换入失败时正在运行的程序原样继续**。
+    //
+    // 码域警示：本函数与 LoadAndCompile 的返回码**不共用一套语义** —— 两边都有
+    // 3，含义却不同（那边 = ST_CALL 链接失败，这边 = 组态不一致）。装载期预编译
+    // 返回的 3/4/5 在这里统一折进 2（见 OnlineChange.cpp），原因由 diags 带回。
+    // 调用方不要拿本函数的 rc 去套 LoadAndCompile 的注释，反之亦然。
+    // compileMs/switchMs 非空时回填分段耗时：锁外编译 vs 锁内换入（上位机据此知道
+    // 扫描到底被冻结了多久 —— 后者才影响实时性）。
+    int OnlineChange(const std::string& projectText,
+                     std::vector<std::string>* diags = nullptr,
+                     double* compileMs = nullptr,
+                     double* switchMs = nullptr);
+
+    // ---- 可运行程序文件（LA1 0x0019 上载 / 0x0017 下载）----
+    // 运行期只存编译产物：interp_ 的执行段 + 组态 + 变量表，源码在工程文本里。
+    // 这里把三者合成一份**不带任何源码**的工程文本：每个执行段写成 LD PROGRAM，
+    // 段内容放 ir.ops（装载期 LD 分支直接吃 ir.ops，一个编译器都不调，
+    // 见 RuntimeEngine.cpp 的 `pou->language == PouLanguage::Ld` 分支）。
+    // 设备侧因此拿到的是"解释文件/编译文件"：IR 段，原生开关打开时再由
+    // TryBuildNative 直接编机器码，与源码工程装载的产物完全同一条执行路径。
+    // 空串 + err 非空 = 拒绝导出（CONFIGURATION 实例化、段数与程序对不上等）。
+    std::string DumpProgramFile(std::string& err);
 
     // EtherCAT 生命周期：Init -> 每轴 SetDCParam/SetHomeParam -> Config -> Loop
     //（内部起监控线程 + 8ms RT PDO 定时器）-> WaitRunStateAll（5s 超时打印状态继续）
@@ -94,6 +217,34 @@ public:
     void SetState(RunState s);
     RunState State() const { return state_.load(std::memory_order_relaxed); }
 
+    // ---- IEC 61131-3 的复位与单周期（CODESYS 的 Reset / Single Cycle）----
+    // 它们是一次性动作，不是可停留的状态，所以不进 RunState：
+    //   Reset(cold=false) 热复位 = 变量回到声明初值，但 RETAIN 变量保留现值；
+    //   Reset(cold=true)  冷复位 = 全部变量（含 RETAIN）回到初值，等同首次下载；
+    //   SingleCycle()     停止态下跑完整一个扫描周期（周期头采输入、周期尾推输出），
+    //                     跑完仍停在 Stopped —— 现场点动/排故用。
+    // 两处都在 varsMtx_ 内完成，与扫描线程互斥（运行中调用会等到本拍结束）。
+    // 返回 false = 当前状态不允许（SingleCycle 要求 Stopped 或 Paused）。
+    bool Reset(bool cold);
+    bool SingleCycle();
+
+    // ---- 在线调试：远程断点 / 单步（服务码 0x0090-0x0092，见 DeviceProtocol.hpp）----
+    // 断点与单步都落在解释器自带的闸门上（RunActivation/RunUntilPause 命中即置
+    // Paused 并停在断点 Op 前），所以**只在解释器后端可用**：原生后端直接跑机器
+    // code不过解释器，这两个入口返回 false，服务端据此回 kUnsupported 而不是
+    // 假装成功。
+    // 全部在 varsMtx_ 内完成，与扫描线程互斥 —— SetBreakpoints 是裸 vector 赋值，
+    // 跨线程调用是数据竞争（RuntimeEngine.h 里 varsMtx_ 的注释已写明它是唯一
+    // 与扫描线程互斥的锁）。
+    bool DebugSetBreakpoints(const std::vector<std::pair<int,int>>& bps);
+    void DebugClearBreakpoints();
+    bool DebugStep();       // 单步：再跑到下一个断点或本周期末
+    bool DebugContinue();   // 继续：清调试暂停、恢复运行（断点保留）
+    DebugStatus DebugQuery();
+    void DebugDisable();    // 退出调试：清断点与调试暂停（换工程/下载时也该走）
+    // 冷/热复位共用的初值基准：装载期拍下的"全部槽初值"快照
+    const std::map<std::string, IrValue>& ColdStartValues() const { return coldValues_; }
+
     // 周期覆盖（--cycleUs）；<=0 表示用工程 ethercat.cycleUs
     void SetCycleUs(int us) { cycleUsOverride_ = us; }
     int EffectiveCycleUs() const {
@@ -108,13 +259,21 @@ public:
     void FakeSetInput(int slave, int idx, bool v) { bridge_.FakeSetInput(slave, idx, v); }
     // fake 总线往返耗时（只在动作下发上生效）：把扫描线程卡在"下发运动指令"里，
     // 用来验在线监控的变量快照不会被总线拖住。0 = 立即返回（默认）。
-    void SetFakeActionDelayUs(long long us) { bridge_.FakeSetActionDelayUs(us); }
+    // 同时作用于 bridge 旧通道与 FakeMotionBackend（StartEtherCat 时按此值挂旋钮）。
+    void SetFakeActionDelayUs(long long us);
 
     // ---- I/O 绑定：过程映像的"对面"由工程 io 段配置（见 ProjectDoc 的 IoConfig）----
     //   virtual  = 内存虚拟通道顶替现场总线：控制台/上位机/测试都能直接预置输入、
     //              回读输出，整条"程序 → 映像 → 板"通路无需硬件即可断言
-    //   ethercat = 经 bridge 的 GetIO/SetIO 打到真实从站（idx = 字节*8 + 位，LSB 在前）
+    //   ethercat = 经映射板（bridge 的 GetIO/SetIO 经通道表）打到真实从站
     //   off      = 不接板：%I 不从外灌、%Q 不外推，直接寻址只在解释器内部自洽
+    //
+    // **命名 ioBits 与 %I/%Q 是同一条通路**（2026-09 统一）：装载期给每个 ioBit 定一个
+    // 映像字节/位并把变量名 BindDirectAddress 绑上去，读写都落在映像上，由周期头
+    // RefreshInputs 与周期尾 FlushOutputs 统一搬运。以前 ioBits 是一条旁路（周期头
+    // bridge_.GetIO 写变量、周期尾 bridge_.SetIO 读变量），"输出没出去"要分两处排查。
+    // 编址约定：%I/%Q 的第 n 字节 ↔ 所路由从站通道的第 n 个字节（有映射表时按表，
+    // idx = 字节*8 + 位，LSB 在前）。
     // 面板（控制台 0-9）始终操作虚拟通道；mode 不是 virtual 时它已经不是映像的对面，
     // 按键不改变现场 —— 加载日志与 i 命令会写明，不假装顶替了硬件。
     // 编址约定：%I 的第 n 字节 ↔ 所路由从站通道的第 n 个输入字节（有映射表时按表）。
@@ -159,6 +318,11 @@ public:
     std::string TaskStatusText() const;
     // 工程只读访问（供控制台交互等获取 ioBits 配置）
     const ProjectDoc& Project() const { return project_; }
+    // 工程与类型表的**锁内快照**（DeviceServer / ModbusServer 等服务线程用）：
+    // 在线修改会在锁内换掉 project_ 的代码段与 varTypes_，引用式读取会撞上
+    // "换到一半"的状态；拷贝一份给外部读，扫描路径不读代码段所以零影响。
+    ProjectDoc ProjectSnapshot() const;
+    std::map<std::string, std::string> VarTypesSnapshot() const;
 
     // ---- 记忆区划分（对齐 CODESYS 的"编译 → 记忆区"）----
     // 装载期按 ProjectDoc::memory 给 %M/%I/%Q 定容，并扫描全部声明算出每区已用；
@@ -235,7 +399,36 @@ public:
     // 写运行日志（同时打印 stderr 并进入环形缓冲，供 DeviceServer GetLog 读取）
     void Log(const std::string& msg);
 
+    // ---- 诊断缓冲区（结构化；与纯文本 logRing_ 并存）----
+    // 同码同源的条目合并（只推进 count），避免"每拍一条"把缓冲区冲掉 —— 但合并
+    // 不是永久去重：确认（Ack）之后再发生的同码故障会重新开一条，长期运行的
+    // 设备不会再出现"只报过一次、之后再也不报"的漏报。
+    void PushDiag(int code, int severity, int category, const std::string& text,
+                  const std::string& source = std::string(), int line = 0, int col = 0);
+    std::vector<DiagEntry> Diagnostics(std::size_t maxN) const;
+    // 确认全部（返回被确认条数）。确认只做标记，不删除 —— 历史要能追溯。
+    std::size_t AckDiagnostics();
+    std::size_t ClearDiagnostics();
+    std::size_t UnackedErrorCount() const;
+    // 清掉解释器侧的 WarnOnce 去重表（上位机"复位告警"入口）：
+    // 那条表按 Op 号永久去重，跑几个月之后再发生同类故障就再也不报了。
+    void ResetWarnHistory();
+    // 系统错误是否触发停机（DeviceSettings::stopOnSystemError 的真行为）。
+    // 只有把它接进 PushDiag，"出错停机"这个安全承诺才成立。
+    void SetStopOnError(bool stopOnSystem, bool stopOnConfig = false);
+    bool StopOnSystemError() const { return stopOnSystemError_; }
+
 private:
+    // 调试暂停：扫描循环执行完一拍后若 interp_.Paused() 为真就置位，并让
+    // RunState 落回 Paused（扫描循环下一轮不再执行）。与 RunState 分开记录，
+    // 是因为"调试暂停"和用户按 Pause 语义不同：前者保留断点表与执行位置，
+    // 后者两者都不留。
+    std::atomic<bool> debugPaused_{false};
+    // 与解释器保持一致的断点副本：解释器只提供"某点是否有断点"的单向查询，而
+    // GetDebugStatus 要把断点数量回读给上位机（设了 3 个断点却答不上来数，
+    // 上位机就没法显示"3 个断点"）。
+    std::vector<std::pair<int,int>> debugBps_;
+
     // IL 声明表（"这个名字是什么类型"）：POU 自己的变量 + 工程可见变量 + 只有名字的
     // 补充项（实例状态名、IO 位等），按小写名去重、先到先得。
     // **IL POU 与 SFC 的 IL 动作体共用这一份**：两处各拼一次的话，同一个名字在两种
@@ -248,12 +441,27 @@ private:
     void ScanLoop();
     // nowUs = 相对扫描起点的时刻（μs），任务到期判定用它
     void DoScanCycle(long long nowUs);
+    // RETAIN 的周期落盘（锁外调用；周期由 retainPersistPeriodMs_ 定）。
+    // 只写保持区不写工程：工程只在下载/在线修改时变，每拍重写是白烧 Flash。
+    void PersistRetainIfDue();
+    // 装载期尾拍下"全部槽初值"作为冷/热复位基准（锁内调用）
+    void CaptureColdValues();
+    // 装载期尾尝试从 boot 保持区恢复（锁内调用；失败只记诊断，不阻断装载）
+    void RestoreRetainFromBoot();
+    // 同上，介质是 boot_persistent.json。与 RETAIN 分开恢复：两个文件的生命周期
+    // 不同，读哪个恢复哪个，"删除 RETAIN 数据"才不会误伤 PERSISTENT。
+    void RestorePersistentFromBoot();
     void InjectFeedback();
     // 动作派发：在**变量锁之外**调用（DoScanCycle 锁内只取出队列）。
     // bridge 的 Move/JogS/Home 是同步往返、单次数十 ms 起，留在临界区里会把
     // UI 的 VarsSnapshot 与上位机读写一起冻住。
     void ExecuteActions(const std::vector<ServoAction>& actions);
-    void WriteOutputs();
+    // motion 层周期泵送（在 varsMtx_ 外调用）：排空本拍延迟总线动作 → 注入驱动
+    // 反馈/回零完成 → supervisor.Update(dt)。时序记录见 .cpp 函数头注释。
+    void PumpMotion(double dt);
+    // 装载期按工程轴表建 AxisSupervisor 并向 irvm 注册 MotionHost（锁内回调只动
+    // supervisor 台账；总线阻塞动作经 DeferredMotionBackend 延迟到锁外）。
+    void BuildMotionLayer();
     void StopAllAxes();
     void LogScanOverrun(long long elapsedUs, long long periodUs);
     // 按工程 io 段（+ --io 覆盖）构造映射板并绑给解释器；装载期调用一次
@@ -279,8 +487,33 @@ private:
     void BuildSchedule(const std::vector<std::string>& segmentPous);
     void RunScheduledCycle(long long nowUs);
 
+    // ---- IR 原生执行（IR -> C -> 本机机器码）----
+    // 装载期尝试编译一次：成功就把执行入口切到机器码，失败（测试机上没有
+    // C 编译器、或编译不过）就保持解释器 —— nativeReady_ 是那条分叉的唯一依据。
+    // 两个执行入口都**不是**替换 interp_，而是"通过它执行"：原生产物与解释器
+    // 共用同一个 IrInterpreter 实例（变量表/强制表/过程映像/IF 深度全在那边），
+    // 所以"这一段原生、那一段解释"在同一次激活里也是自洽的。
+    // 不接进调试路径（StDebugger 的断点/单步）是有意的：机器码里没有断点。
+    bool TryBuildNative(const std::vector<std::vector<IrOp>>& segments);
+    // 执行一次任务激活：原生可用走机器码，否则解释器（语义逐条一致）
+    void ActivateTask(const std::vector<int>& segIds);
+    // 执行一个完整扫描周期（无任务表时）：等价于 interp_.RunOneCycle()
+    void RunFullCycle();
+
     ProjectDoc project_;
     IrInterpreter interp_;
+    // ---- 执行耗时累计（两种执行形态共用同一口径）----
+    // 都包住"整段执行"这一步（含周期头的映像刷新与周期尾的输出刷新），所以
+    // 解释器与机器码的这两个数可以直接相减。
+    // 为什么不能拿整进程耗时来比：那里面混着装载期编译、动态库装载/卸载，
+    // 以及 selftest 自己每拍的全量变量快照与 JSON 输出 —— 那些跟"谁在驱动 Op"
+    // 毫无关系，却比执行本身大一个量级。
+    double execMs_ = 0.0;
+    long long execRuns_ = 0;     // 周期/激活次数
+    long long execSegRuns_ = 0;  // 段执行次数（与 irnative 的 [irnative 统计] 同义）
+    // 原生后端。构造顺序在 interp_ 之后不影响使用（它不持有 interp_ 引用）。
+    ladderapp::native::IrNativeRuntime native_;
+    bool nativeReady_ = false;
     EtherCatBridge bridge_;
     NetworkManager net_{*this};   // 构造顺序：在 bridge_/interp_ 之后，先用引用
     // %I/%Q 过程映像的对面：装载期按工程 io 段构造，扫描线程只读。
@@ -296,6 +529,28 @@ private:
     std::string ioMode_ = "virtual";
     std::string ioModeOverride_;   // --io；空 = 跟随工程
     int ioPanelSlave_ = 0;
+    // 一个 ioBit 在过程映像里的落点（装载期定址后只读）：ioBits 与 %I/%Q 统一成一条
+    // 通路之后，"这个命名位到底在映像的哪一格"必须能被问出来（selftest 灌通道、
+    // 上位机诊断、越界提示都用它），否则又是两处各算一遍的老毛病。
+    struct IoBitSlot {
+        int imageByte = -1;   // 映像起始字节（<0 = 没定到址）
+        int bit = 0;          // 字节内位号 0..7（bits>1 时仅为起始位的位号）
+        bool input = true;
+        int slave = 0;        // 通道侧从站号
+        int chanByte = 0;     // 该从站通道的字节号
+        int bits = 1;         // 位宽：1 = BOOL 位通道；>1 = WORD/DWORD/REAL 等多字节字段
+        // 实际占的映像字节数，按 IEC 的地址档位取整到 1/2/4。**占位与地址尺寸码必须
+        // 同源**：24 位这类非标准宽度若按 (bits+7)/8 占 3 字节、却按 %I*W 取 2 字节读，
+        // 就会漏读；若地址写成 %I*D 而只占 3 字节，就会读穿相邻通道。
+        int bytes = 1;
+    };
+    std::map<std::string, IoBitSlot> ioBitSlots_;
+    // ioBits 顶到映像之后的映像规模（可能大于工程 io.inputBytes/outputBytes 的配置值，
+    // 多出来的字节是为"表路由不到的 ioBit"新开的）；ApplyMemoryConfig 据此定容，
+    // 否则那些位会被判成越界而读 0 / 写丢弃。
+    int ioImageInBytes_ = 0;
+    int ioImageOutBytes_ = 0;
+    int ioBitDerivedBytes_ = 0;   // ioBits 顶进映像而新开的字节数（catch-all 不计）
     // 装载期建好，此后扫描线程只改 nextDueUs（线程内私有，无竞争）
     std::vector<ScheduledTask> schedTasks_;
     // 任务控制的请求位图与状态镜像：位 i = 任务下标 i（>64 个任务不支持，装载期已拒）
@@ -307,10 +562,19 @@ private:
     int TaskIndexByName(const std::string& name) const;
     bool taskScheduled_ = false;   // false = 无任务表，整段全跑（历史行为）
     bool fakeMode_ = false;
+    long long fakeActionDelayUs_ = 0;  // StartEtherCat 建后端时挂给 FakeMotionBackend
     bool loaded_ = false;                             // LoadAndCompile 成功后置位
     std::vector<std::vector<std::string>> axisVars_;  // 每轴 6 个状态变量名
+    // MC motion 层（Task 10）：每轴一个 supervisor；后端在 StartEtherCat 后挂载
+    // （selftest 不挂后端，supervisor 用内部理想剖面自行积分，位置同样推进）。
+    std::vector<std::unique_ptr<motion::AxisSupervisor>> mcAxes_;
+    std::unique_ptr<EtherCatMotionBackend> mcBackend_;
+    std::unique_ptr<FakeMotionBackend> mcFake_;  // --fake：确定性 dt 积分后端
+    std::unique_ptr<DeferredMotionBackend> mcDeferred_;
 
-    std::mutex varsMtx_;  // 在线监控快照 <-> 扫描线程整周期互斥
+    // mutable：TaskStatusText()/ProjectSnapshot()/VarTypesSnapshot() 这些 const 只读
+    // 入口也要与扫描线程互斥（在线修改在锁内换 schedTasks_/varTypes_）
+    mutable std::mutex varsMtx_;  // 在线监控快照 <-> 扫描线程整周期互斥
 
     // 变量 IEC 类型表（LoadAndCompile 构建，此后只读；Modbus/OPC UA 服务线程读）
     std::map<std::string, std::string> varTypes_;
@@ -336,6 +600,29 @@ private:
     std::vector<std::string> logRing_;     // 运行日志环形缓冲（logMtx_ 保护）
     static constexpr std::size_t kLogCapacity = 500;
     std::string projectPath_;              // LoadAndCompile 记录的工程路径
+
+    // ---- 启动工程与保持区 ----
+    std::string bootDir_;                  // 空 = 用 BootProject::DefaultDir()
+    std::string bootProjectText_;          // 最近一次装载/下载的工程源码
+    bool retainPersist_ = false;           // 掉电保存开关（powerFailSave != RAM）
+    long long retainPersistPeriodMs_ = 5000;
+    std::chrono::steady_clock::time_point lastRetainSave_{};
+    // 热启动基准：装载期（初值落地之后、扫描开始之前）拍下的全部槽值。
+    // 热复位恢复其中的非 RETAIN 项（RETAIN 保留现值）。
+    std::map<std::string, IrValue> coldValues_;
+    // 冷启动基准：工程声明表里的**声明初值**。
+    // 为什么不能拿 coldValues_ 当冷启动基准：RETAIN 变量在装载期是"保留现值"
+    // （InitVar 对已有槽直接跳过），于是那份快照里的 RETAIN 项是上一版的旧值。
+    // 冷复位要的是"刚下载完"的状态，基准只能是声明初值本身。
+    std::map<std::string, long long> declInit_;
+
+    // ---- 诊断缓冲区 ----
+    mutable std::mutex diagMtx_;
+    std::vector<DiagEntry> diags_;         // 环形（kDiagCapacity），旧的在前
+    std::uint64_t diagSeq_ = 0;
+    static constexpr std::size_t kDiagCapacity = 500;
+    bool stopOnSystemError_ = false;
+    bool stopOnConfigError_ = false;
     std::chrono::steady_clock::time_point lastOverrunLog_{};
 };
 

@@ -113,7 +113,10 @@ void Dialogs::ShowResetDialog(char *name)
             }else {
                 name[0] = 'C';
             }
-            strncpy(name +1, NameTextbox->text().toStdString().c_str(),16);
+            // 字段是 MAX_NAME_LEN 宽；以前写死 16，长名字被静默截成另一个复位目标，
+            // 而且 strncpy 超长时不写终止符。收口到 LdUtil::CopyBack。
+            const QByteArray u = NameTextbox->text().toUtf8();
+            LdUtil::CopyBack(name + 1, static_cast<size_t>(MAX_NAME_LEN - 1), u.constData());
         }
         break;
         case QDialog::Rejected:

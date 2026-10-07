@@ -20,6 +20,19 @@ constexpr int32_t kFakeHomeVel = 100000;
 // fake 默认加减速（counts/s²）：动作未给 acc/dec 时兜底
 constexpr unsigned kFakeAcc = 100000;
 
+// SDO 读写宽度掩码（1/2/4 字节）
+std::int32_t SdoSizeMask(int sizeBytes) {
+    switch (sizeBytes) {
+        case 1: return 0xFF;
+        case 2: return 0xFFFF;
+        default: return static_cast<std::int32_t>(0xFFFFFFFFu);
+    }
+}
+
+// 触摸探针 CiA402 对象
+constexpr unsigned kProbeControlObj = 0x60B9;  // 控制/状态字
+constexpr unsigned kProbePositionObj = 0x60BA; // 锁存位置（int32 counts）
+
 }  // namespace
 
 namespace {
@@ -171,6 +184,7 @@ bool EtherCatBridge::Init(const std::string& adapter, int& slaveCount, std::stri
         fakeMotors_.clear();
         fakeIn_.clear();
         fakeOut_.clear();
+        fakeSdo_.clear();
         slaveCount = fakeSlaveCount_ > 0 ? fakeSlaveCount_ : 1;
         up_ = true;
         return true;
@@ -198,6 +212,11 @@ void EtherCatBridge::SetHomeParam(int slave, int method, unsigned speedSwitch,
 }
 
 void EtherCatBridge::SetMode(int slave, int mode) {
+    if (fakeMode_) {
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        fakeMotors_[slave].mode = static_cast<std::uint8_t>(mode);
+        return;
+    }
     if (up_ && !fakeMode_) ::SetMode(static_cast<uint16_t>(slave), static_cast<uint8_t>(mode));
 }
 
@@ -216,6 +235,7 @@ void EtherCatBridge::Exit() {
         fakeMotors_.clear();
         fakeIn_.clear();
         fakeOut_.clear();
+        fakeSdo_.clear();
         up_ = false;
         return;
     }
@@ -256,7 +276,10 @@ bool EtherCatBridge::IsDone(int slave) {
     return !IsBusy(slave);  // fake：空闲即定位完成（真实模式走状态字）
 }
 bool EtherCatBridge::IsError(int slave) {
-    if (fakeMode_) return false;  // fake 不模拟故障注入
+    if (fakeMode_) {
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        return fakeMotors_[slave].fault;
+    }
     return up_ ? ::IsError(static_cast<uint16_t>(slave)) : false;
 }
 bool EtherCatBridge::IsHome(int slave) {
@@ -363,6 +386,151 @@ void EtherCatBridge::Stop(int slave) {
         return;
     }
     if (up_) ::Stop(static_cast<uint16_t>(slave));
+}
+
+// ---- 故障/诊断 ----
+
+void EtherCatBridge::Reset(int slave) {
+    if (fakeMode_) {
+        FakeWaitBusRoundTrip();
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        FakeMotor& m = fakeMotors_[slave];
+        m.fault = false;
+        m.faultCode = 0;
+        return;
+    }
+    if (up_) ::Reset(static_cast<uint16_t>(slave));
+}
+unsigned EtherCatBridge::GetErrorCode(int slave) {
+    if (fakeMode_) {
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        return fakeMotors_[slave].faultCode;
+    }
+    return up_ ? ::GetErrorCode(static_cast<uint16_t>(slave)) : 0u;
+}
+unsigned EtherCatBridge::GetState(int slave) {
+    if (fakeMode_) {
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        FakeMotor& m = fakeMotors_[slave];
+        FakeTickLocked(m);
+        // 拼装 CiA402 状态字（仅 motion 层会读的位）：
+        //   bit0 ready / bit1 switched on / bit2 enabled（使能后有效）
+        //   bit3 fault（FakeSetFault 注入）/ bit10 target reached（空闲）
+        //   bit12.. setpoint 活动位（运动中给 operation-specific bit5/0x400）
+        unsigned s = 0;
+        if (m.fault) {
+            s |= 0x8;  // fault
+        } else if (m.enabled) {
+            s |= 0x3F;  // ready..operation enabled（含电压/快速停等常通位）
+            if (!(m.moving || m.jogging || m.homing || m.vel != 0)) s |= 0x400;
+        }
+        return s;
+    }
+    return up_ ? ::GetState(static_cast<uint16_t>(slave)) : 0u;
+}
+int EtherCatBridge::GetMode(int slave) {
+    if (fakeMode_) {
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        return static_cast<int>(fakeMotors_[slave].mode);
+    }
+    return up_ ? static_cast<int>(::GetMode(static_cast<uint16_t>(slave))) : 0;
+}
+
+void EtherCatBridge::FakeSetFault(int slave, bool on, unsigned code) {
+    std::lock_guard<std::mutex> lk(fakeMtx_);
+    FakeMotor& m = fakeMotors_[slave];
+    m.fault = on;
+    m.faultCode = on ? code : 0u;
+    if (on) {  // 故障即停运动（与真实驱动 fault reaction 一致）
+        m.vel = 0;
+        m.moving = false;
+        m.jogging = false;
+        m.homing = false;
+        m.enabled = false;
+    }
+}
+
+// ---- SDO ----
+
+bool EtherCatBridge::SdoRead(int slave, unsigned index, int subindex,
+                             int sizeBytes, std::int32_t& value) {
+    if (fakeMode_) {
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        auto it = fakeSdo_.find(SdoKey(slave, index, subindex));
+        value = (it != fakeSdo_.end() ? it->second : 0) & SdoSizeMask(sizeBytes);
+        return true;  // fake 字典缺省对象按 0 读成功
+    }
+    if (!up_) return false;
+    value = ::GetSDOData(static_cast<uint16_t>(slave), static_cast<uint16_t>(index),
+                         static_cast<uint8_t>(subindex), sizeBytes);
+    return true;
+}
+bool EtherCatBridge::SdoWrite(int slave, unsigned index, int subindex,
+                              int sizeBytes, std::int32_t value) {
+    if (fakeMode_) {
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        fakeSdo_[SdoKey(slave, index, subindex)] = value & SdoSizeMask(sizeBytes);
+        return true;
+    }
+    if (!up_) return false;
+    return ::SetSDOData(static_cast<uint16_t>(slave), static_cast<uint16_t>(index),
+                        static_cast<uint8_t>(subindex), value, sizeBytes);
+}
+
+// ---- 触摸探针（0x60B9/0x60BA SDO 轮询；PDO 路径留待 Task 12）----
+
+bool EtherCatBridge::ProbeArm(int slave, bool risingEdge, bool /*onlyMeasure*/) {
+    if (fakeMode_) {
+        FakeWaitBusRoundTrip();
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        FakeMotor& m = fakeMotors_[slave];
+        FakeTickLocked(m);
+        m.probeArmed = true;
+        m.probeLatched = false;  // 首次 Poll 以当前位置锁存（见 ProbePoll）
+        m.probeLatch = m.pos;
+        return true;
+    }
+    if (!up_) return false;
+    // 0x60B9 控制：bit0=探针1使能锁存，bit1=上升沿触发，bit2=下降沿触发
+    const std::int32_t ctrl = 0x1 | (risingEdge ? 0x2 : 0x4);
+    return ::SetSDOData(static_cast<uint16_t>(slave), kProbeControlObj, 0, ctrl, 2);
+}
+void EtherCatBridge::ProbeAbort(int slave) {
+    if (fakeMode_) {
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        FakeMotor& m = fakeMotors_[slave];
+        m.probeArmed = false;
+        m.probeLatched = false;
+        return;
+    }
+    if (up_) ::SetSDOData(static_cast<uint16_t>(slave), kProbeControlObj, 0, 0, 2);
+}
+bool EtherCatBridge::ProbePoll(int slave, bool& triggered, std::int32_t& latchCounts) {
+    triggered = false;
+    latchCounts = 0;
+    if (fakeMode_) {
+        std::lock_guard<std::mutex> lk(fakeMtx_);
+        FakeMotor& m = fakeMotors_[slave];
+        if (!m.probeArmed) return true;
+        if (!m.probeLatched) {  // 布防后首次 Poll：以当前位置确定锁存
+            FakeTickLocked(m);
+            m.probeLatched = true;
+            m.probeLatch = m.pos;
+        }
+        triggered = true;  // 硬件位保持到撤防/重布防；supervisor 只收口首次
+        latchCounts = m.probeLatch;
+        return true;
+    }
+    if (!up_) return false;
+    const std::int32_t status =
+        ::GetSDOData(static_cast<uint16_t>(slave), kProbeControlObj, 0, 2);
+    // 0x60B9 状态：bit1=探针1正沿锁存有效，bit2=负沿锁存有效
+    if ((status & 0x6) != 0) {
+        triggered = true;
+        latchCounts =
+            ::GetSDOData(static_cast<uint16_t>(slave), kProbePositionObj, 0, 4);
+    }
+    return true;
 }
 
 bool EtherCatBridge::GetIO(int slave, int idx) {

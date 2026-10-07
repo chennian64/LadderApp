@@ -40,6 +40,9 @@ const char* ServiceName(Service s) {
         case Service::Error:       return "Error";
         case Service::GetState:    return "GetState";
         case Service::SetState:    return "SetState";
+        case Service::Download:    return "Download";
+        case Service::GetSrc:      return "GetSrc";
+        case Service::GetProg:     return "GetProg";
         case Service::GetVars:     return "GetVars";
         case Service::SetVars:     return "SetVars";
         case Service::ForceVars:   return "ForceVars";
@@ -56,6 +59,14 @@ const char* ServiceName(Service s) {
         case Service::GetLog:      return "GetLog";
         case Service::GetMap:      return "GetMap";
         case Service::GetMemory:   return "GetMemory";
+        case Service::GetDiag:     return "GetDiag";
+        case Service::AckDiag:     return "AckDiag";
+        case Service::ClearDiag:   return "ClearDiag";
+        case Service::ResetWarn:   return "ResetWarn";
+        case Service::ClearPersistent: return "ClearPersistent";
+        case Service::SetBreakpoints: return "SetBreakpoints";
+        case Service::DebugControl:   return "DebugControl";
+        case Service::GetDebugStatus: return "GetDebugStatus";
     }
     return "Unknown";
 }

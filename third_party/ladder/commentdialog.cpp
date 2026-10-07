@@ -77,6 +77,10 @@ void Dialogs::ShowCommentDialog(char *comment)
             strncpy(comment,
                 CommentTextbox->text().toStdString().c_str(),
                 MAX_COMMENT_LEN -1);
+            // strncpy 在源串不短于上限时不写终止符：此前全靠 ElemLeaf 初始清零才
+            // 勉强安全，一旦该字段从别的路径（长粘贴/手改工程）带进无终止串，
+            // 后续 strcpy/strlen 就是越界读。显式收尾，与其它字段同口径。
+            comment[MAX_COMMENT_LEN - 1] = '\0';
         }
         break;
         case QDialog::Rejected:

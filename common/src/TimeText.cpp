@@ -27,6 +27,71 @@ const UnitMul kUnits[] = {
 
 constexpr long long kMsPerDay = 86400000LL;
 
+// TIME 字面量体 → **纳秒**（带符号：前导 '-' 在内部就归一到符号上）。
+// 为什么不让 ParseTimeBody 自己算到底：库内的 TIME 值就是毫秒，亚毫秒一律截断，
+// 而 LD 定时器的整定值是微秒口径（旧工程里的 T#500us / 裸数字 500 都是 500 微秒），
+// 那个方向上的截断会把 0.5ms 变成 0 —— 定时器整定值归零是"当拍即通"，静默错。
+bool ParseTimeNsBody(const std::string& body, long long* ns, std::string* err) {
+    auto bad = [&](const std::string& m) { if (err) *err = m; return false; };
+    if (body.empty()) return bad("日期时间字面量缺少数值");
+
+    size_t p = 0;
+    bool neg = false;
+    if (body[0] == '-') { neg = true; p = 1; }
+    else if (body[0] == '+') { p = 1; }
+    long long nsTotal = 0;
+    bool any = false;
+    while (p < body.size()) {
+        long long num = 0;
+        if (!ScanNum(body, p, &num)) return bad("TIME 字面量缺少数字");
+        // 小数段（IEC 允许，意义落在本段单位上）：T#1.5s、T#2.25h
+        long long fracNum = 0, fracPow = 1;
+        if (p < body.size() && body[p] == '.') {
+            if (p + 1 >= body.size() ||
+                !std::isdigit(static_cast<unsigned char>(body[p + 1])))
+                return bad("TIME 字面量小数点后缺少数字");
+            for (++p; p < body.size() && std::isdigit(static_cast<unsigned char>(body[p])); ++p) {
+                if (fracPow <= 1000000000LL) {   // 超出 1e-9 的位数直接丢弃
+                    fracNum = fracNum * 10 + (body[p] - '0');
+                    fracPow *= 10;
+                }
+            }
+        }
+        long long mul = 1000000;               // 无单位时按 ms（IEC 允许纯数字）
+        if (p < body.size()) {
+            bool matched = false;
+            for (const auto& u : kUnits) {
+                const size_t ul = std::string(u.text).size();
+                if (p + ul <= body.size() && body.compare(p, ul, u.text) == 0) {
+                    p += ul; mul = u.ns; matched = true; break;
+                }
+            }
+            if (!matched)
+                return bad("TIME 字面量单位非法（d/h/m/s/ms/us/ns）");
+        }
+        nsTotal += num * mul;
+        if (fracPow > 1)   // 用长浮点换算小数段，避免 mul 与 fracNum 直接相乘溢出
+            nsTotal += static_cast<long long>(
+                static_cast<long double>(mul) * static_cast<long double>(fracNum) /
+                static_cast<long double>(fracPow));
+        any = true;
+    }
+    if (!any) return bad("TIME 字面量缺少数值");
+    *ns = neg ? -nsTotal : nsTotal;
+    return true;
+}
+
+// 拆类型前缀："T#1s" / "TIME#1s" / "D#2024-01-01"。带前缀时按**文本里的前缀**改写
+// kind（用户写的字面量比调用方的函数名更贴近他的意图），体写进 body。
+void SplitTimePrefix(TimeKind* kind, const std::string& text, std::string* body) {
+    const size_t hash = text.find('#');
+    if (hash != std::string::npos && hash > 0) {
+        TimeKind k2 = *kind;
+        if (TimeKindOfPrefix(text.substr(0, hash), &k2)) *kind = k2;
+    }
+    *body = hash == std::string::npos ? text : text.substr(hash + 1);
+}
+
 } // namespace
 
 long long DaysFromCivil(long long y, long long m, long long d) {
@@ -73,50 +138,9 @@ bool ParseTimeBody(TimeKind kind, const std::string& body, long long* val,
     if (body.empty()) return bad("日期时间字面量缺少数值");
 
     if (kind == TimeKind::Time) {
-        size_t p = 0;
-        bool neg = false;
-        if (body[0] == '-') { neg = true; p = 1; }
-        else if (body[0] == '+') { p = 1; }
-        long long nsTotal = 0;
-        bool any = false;
-        while (p < body.size()) {
-            long long num = 0;
-            if (!ScanNum(body, p, &num)) return bad("TIME 字面量缺少数字");
-            // 小数段（IEC 允许，意义落在本段单位上）：T#1.5s、T#2.25h
-            long long fracNum = 0, fracPow = 1;
-            if (p < body.size() && body[p] == '.') {
-                if (p + 1 >= body.size() ||
-                    !std::isdigit(static_cast<unsigned char>(body[p + 1])))
-                    return bad("TIME 字面量小数点后缺少数字");
-                for (++p; p < body.size() && std::isdigit(static_cast<unsigned char>(body[p])); ++p) {
-                    if (fracPow <= 1000000000LL) {   // 超出 1e-9 的位数直接丢弃
-                        fracNum = fracNum * 10 + (body[p] - '0');
-                        fracPow *= 10;
-                    }
-                }
-            }
-            long long mul = 1000000;               // 无单位时按 ms（IEC 允许纯数字）
-            if (p < body.size()) {
-                bool matched = false;
-                for (const auto& u : kUnits) {
-                    const size_t ul = std::string(u.text).size();
-                    if (p + ul <= body.size() && body.compare(p, ul, u.text) == 0) {
-                        p += ul; mul = u.ns; matched = true; break;
-                    }
-                }
-                if (!matched)
-                    return bad("TIME 字面量单位非法（d/h/m/s/ms/us/ns）");
-            }
-            nsTotal += num * mul;
-            if (fracPow > 1)   // 用长浮点换算小数段，避免 mul 与 fracNum 直接相乘溢出
-                nsTotal += static_cast<long long>(
-                    static_cast<long double>(mul) * static_cast<long double>(fracNum) /
-                    static_cast<long double>(fracPow));
-            any = true;
-        }
-        if (!any) return bad("TIME 字面量缺少数值");
-        *val = (nsTotal >= 0 ? nsTotal : -nsTotal) / 1000000;
-        if (neg) *val = -*val;
+        long long ns = 0;
+        if (!ParseTimeNsBody(body, &ns, err)) return false;
+        *val = ns / 1000000;   // 库内 TIME = 毫秒（亚毫秒按旧实现截断，逐位不变）
         return true;
     }
 
@@ -239,13 +263,20 @@ bool ParseTimeText(TimeKind kind, const std::string& text, long long* val,
                    std::string* err) {
     // 允许带类型前缀（TIME_TO_STRING 的产物就带）：前缀与 op 的 kind 不符时按
     // 文本里的前缀走 —— 用户写的字面量比调用的函数名更靠近他的意图
-    size_t hash = text.find('#');
-    if (hash != std::string::npos && hash > 0) {
-        TimeKind k2 = kind;
-        if (TimeKindOfPrefix(text.substr(0, hash), &k2)) kind = k2;
-    }
-    const std::string body = hash == std::string::npos ? text : text.substr(hash + 1);
+    std::string body;
+    SplitTimePrefix(&kind, text, &body);
     return ParseTimeBody(kind, body, val, err);
+}
+
+bool ParseTimeTextNs(const std::string& text, long long* ns, std::string* err) {
+    TimeKind kind = TimeKind::Time;
+    std::string body;
+    SplitTimePrefix(&kind, text, &body);
+    if (kind != TimeKind::Time) {   // "D#2024-01-01" 是日期，不是时长
+        if (err) *err = "不是时长字面量（T#/TIME#）";
+        return false;
+    }
+    return ParseTimeNsBody(body, ns, err);
 }
 
 } // namespace ladderapp

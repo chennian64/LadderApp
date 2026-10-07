@@ -100,8 +100,8 @@ bool IsIdent(const std::string& s) {
 }
 
 // 大小写不敏感查找（IEC 标识符不区分大小写）；命中时 canon 置声明处规范名
-bool ContainsCI(const std::vector<std::string>& v, const std::string& s,
-                std::string* canon = nullptr) {
+static bool ContainsCI(const std::vector<std::string>& v, const std::string& s,
+                       std::string* canon = nullptr) {
     for (const auto& x : v) {
         if (IEquals(x, s.c_str())) {
             if (canon != nullptr) *canon = x;
@@ -110,6 +110,57 @@ bool ContainsCI(const std::vector<std::string>& v, const std::string& s,
     }
     return false;
 }
+
+} // namespace
+
+// 标准功能块的引脚在 IEC 61131-3 第 2 版与第 3 版之间改过名。标准库已统一按
+// 第 3 版声明（RESET/LOAD/SET1/RESET1/EN），但现场存量工程与老上位机的图形是
+// 按第 2 版拼的（R/LD/S1/R1/IN）—— 直接改名会让它们全部报"未声明形参"。
+// 这里给出**旧名 → 新名**的单向别名，命中时按新名绑定（同一个槽，不是两个）。
+//
+// 为什么是单向：库里已经不存在旧名了，别名只用于"兼容旧写法"；反过来（工程写
+// 新名、库里是旧名）不存在这个组合。IN 在这里是安全的 —— 带 IN 形参的 TON/TOF/TP
+// 会被 ContainsCI 先命中，走不到别名。
+const char* StFormalAlias(const std::string& name) {
+    static const std::pair<const char*, const char*> kAliases[] = {
+        {"R", "RESET"},     // CTU / CTUD
+        {"LD", "LOAD"},     // CTD / CTUD
+        {"S1", "SET1"},     // SR
+        {"R1", "RESET1"},   // RS
+        {"S", "SET"},       // RS
+        // 这里**没有** {"IN","EN"}：RTC 的标准引脚在第 3 版是 EN，但 stengine 给
+        // 每个 FB 注入的隐式使能门也叫 EN（体首 ENO := EN + IF EN THEN 包体）。
+        // 两个 EN 语义不同（一个是"使能输出/保持时间"，一个是"这段体跑不跑"），
+        // 靠别名把它们并到一起会让 EN=FALSE 的调用把 RTC 的 ELSE 分支一起吞掉。
+        // 结果：RTC 保留第 2 版的 IN，其余标准引脚照第 3 版改名。
+    };
+    for (const auto& a : kAliases)
+        if (IEquals(a.first, name.c_str())) return a.second;
+    return nullptr;
+}
+
+// 形参查找（含标准引脚别名回退）。canon 给声明处的规范名 —— 调用方要拿它去
+// 拼前缀槽名，给别名会拼出 <实例>_R 这种不存在的槽。
+bool StFindFormal(const std::vector<std::string>& v, const std::string& s,
+                  std::string* canon) {
+    if (ContainsCI(v, s, canon)) return true;
+    const char* alias = StFormalAlias(s);
+    if (alias != nullptr && ContainsCI(v, alias, canon)) return true;
+    return false;
+}
+
+namespace {
+
+// 展开器内部沿用旧名（少改几处调用点），语义与上面两个公开入口一致
+const char* FormalAlias(const std::string& n) { return StFormalAlias(n); }
+bool FindFormal(const std::vector<std::string>& v, const std::string& s,
+                std::string* canon = nullptr) {
+    return StFindFormal(v, s, canon);
+}
+
+// 不要在这里加"别名归一表"来给判重键用：别名是上下文相关的（同一个 IN
+// 对 TOUPPER 是 IN、对 RTC 才是 EN），拿一张全局表归一会在 seen 里塞进目标块
+// 根本没有的名字，进而误伤"EN 缺省为真"的注入。判重键只能是解析出来的 canon。
 
 // "f1=a1,f2=a2" → [(f,a)]；空串 = 无映射。严格校验格式与名字合法性。
 bool ParseMapping(const std::string& s,
@@ -131,7 +182,10 @@ bool ParseMapping(const std::string& s,
         std::string formal = item.substr(0, eq);
         std::string actual = item.substr(eq + 1);
         if (!IsIdent(formal) || !IsIdent(actual)) {
-            err = "参数映射名字非法: \"" + item + "\"（形参/实参须为标识符，实参不支持字面量）";
+            // 时长字面量（T#2s）在梯形图/FBD 侧就已物化进暂存槽（见 intcode.cpp 的
+            // StCallMapping 与 FbdCompiler 的常量节点），能走到这里的字面量只剩裸
+            // 数字和写错的文本 —— 报错提示"怎么写才对"，别让人以为 T# 不被支持。
+            err = "参数映射名字非法: \"" + item + "\"（形参/实参须为标识符；时长实参写 T#2s 这类标准格式）";
             return false;
         }
         out.emplace_back(std::move(formal), std::move(actual));
@@ -376,6 +430,16 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 }
                 prefix = pouName + "_" + std::to_string(++fnOrdinalsRef[pouName]);
             }
+            // 方法（OOP）：name2 是**接收者的实例前缀** —— 类的实例状态（成员槽）与
+            // FB 的实例状态同构，所以按名字前缀化会落到 "<实例>_<成员>"，那正是我们要
+            // 的。但方法的形参/返回槽/临时量不是实例状态：它们必须是**每次调用一份**，
+            // 且不能与成员同名撞在同一个槽上（成员 x 与方法局部 x 会互相覆盖）。所以
+            // 方法体里除 __self* 之外的名字按**调用点序号**给前缀（与 FUNCTION 省略
+            // 实例名时的自动前缀同机制、同一张序号表，跨段唯一）。
+            const bool isMethod = isFunc && !pou.selfVar.empty();
+            const std::string localPrefix =
+                isMethod ? pouName + "_" + std::to_string(++fnOrdinalsRef[pouName])
+                         : prefix;
 
             std::vector<std::pair<std::string, std::string>> mapping;
             std::string merr;
@@ -395,48 +459,78 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
             // print_datatypes_error.cc:167 同样报 Duplicate parameter。
             std::vector<std::string> seen;
             for (const auto& [formal, actual] : mapping) {
-                if (ContainsCI(seen, formal)) {
-                    fail(idx, "ST_CALL '" + pouName + "': 形参 '" + formal +
-                                  "' 重复映射（后一个会静默覆盖前一个）");
-                    bad = true;
-                    break;
-                }
-                seen.push_back(formal);
+                // 判重**必须在解析出规范名之后**做，且判重键只能是规范名。
+                //
+                // 为什么不能用一张全局的"别名归一表"当判重键：别名是**上下文相关**的。
+                // IN→EN 只在 RTC 这种"新名是 EN、库里没有 IN"的块上成立；对 TOUPPER /
+                // SplitStr / Timer 这些**真的有 IN 形参**的块，IN 就是 IN。若把 IN 一律
+                // 归一成 EN，seen 里会躺着一个凭空出现的 "EN"，下面"EN 缺省为真"的注入
+                // 就以为调用方已经绑过 EN 而跳过 —— 那些块**整个体都不执行**，
+                // 表现为所有输出保持初值（曾经的 stengine_test 20 处失败）。
+                // 先解析（拿到声明处拼写 canon）+ 定方向，**再**判重 —— 判重键
+                // 只能是 canon：别名是不是成立取决于目标块的形参表，解析之前
+                // 谁也不知道 IN 到底该叫 IN 还是 EN。
                 std::string canon;
+                enum class Dir { None, Pre, Post, Both };
+                Dir dir = Dir::None;
                 if (isFunc) {
                     // 形参域用 pou.formals（不含 VAR_TEMP/VAR_GLOBAL/VAR_EXTERNAL）；
                     // 老产物没填该字段时回退 declaredVars，行为不变。
                     // VAR_IN_OUT 必须先于形参域判定：InOut 名同样进 formals
                     //（varDecls 含 InOut），先命中 domain 会被当成纯输入，
                     // 体内修改静默丢在 前缀_形参 槽里拷不回实参。
+                    // VAR_OUTPUT（含注入的 ENO）同理：Dir::Out 也进 formals，
+                    // 不先判 outputs 会落进 pre——体首 ENO := EN 写进前缀槽后
+                    // 没有拷回调用点的 '=> ' 临时槽，ENO 恒读到残留值。
                     const auto& domain =
                         pou.formals.empty() ? pou.declaredVars : pou.formals;
-                    if (IEquals(formal, pou.retVar.c_str()))
-                        post.push_back({pou.retVar, actual});
-                    else if (ContainsCI(pou.inOuts, formal, &canon))
-                        both.push_back({canon, actual});
-                    else if (ContainsCI(domain, formal, &canon))
-                        pre.push_back({canon, actual});
-                    else if (ContainsCI(pou.declaredVars, formal))
+                    if (IEquals(formal, pou.retVar.c_str())) {
+                        canon = pou.retVar;
+                        dir = Dir::Post;
+                    } else if (ContainsCI(pou.inOuts, formal, &canon)) {
+                        dir = Dir::Both;
+                    } else if (ContainsCI(pou.outputs, formal, &canon)) {
+                        dir = Dir::Post;
+                    } else if (ContainsCI(domain, formal, &canon)) {
+                        dir = Dir::Pre;
+                    } else if (ContainsCI(pou.declaredVars, formal)) {
                         fail(idx, "ST_CALL '" + pouName + "': '" + formal +
                                       "' 是 VAR_TEMP/VAR_GLOBAL/VAR_EXTERNAL，"
                                       "不能作为实参绑定（形参只能是 VAR/VAR_INPUT）");
-                    else {
+                    } else {
                         fail(idx, "ST_CALL '" + pouName + "': 未声明形参 '" + formal + "'");
                         bad = true;
                     }
                 } else {
-                    if (ContainsCI(pou.inputs, formal, &canon))
-                        pre.push_back({canon, actual});
-                    else if (ContainsCI(pou.outputs, formal, &canon))
-                        post.push_back({canon, actual});
-                    else if (ContainsCI(pou.inOuts, formal, &canon))
-                        both.push_back({canon, actual});
-                    else {
+                    // FB 走 FindFormal：标准功能块的引脚在 IEC 61131-3 第 2/3 版
+                    // 之间改过名（R→RESET、LD→LOAD、S1→SET1、R1→RESET1、IN→EN），
+                    // 旧名经别名通道绑到同一个前缀槽，存量工程不必逐条改写。
+                    if (FindFormal(pou.inputs, formal, &canon)) {
+                        dir = Dir::Pre;
+                    } else if (FindFormal(pou.outputs, formal, &canon)) {
+                        dir = Dir::Post;
+                    } else if (FindFormal(pou.inOuts, formal, &canon)) {
+                        dir = Dir::Both;
+                    } else {
                         fail(idx, "ST_CALL '" + pouName + "': '" + formal +
                                       "' 不是 VAR_INPUT/VAR_OUTPUT/VAR_IN_OUT 形参");
                         bad = true;
                     }
+                }
+                if (bad) break;
+                if (dir == Dir::None) continue;   // 已报错（VAR_TEMP 那类）
+                if (ContainsCI(seen, canon)) {
+                    fail(idx, "ST_CALL '" + pouName + "': 形参 '" + formal +
+                                  "' 重复映射（后一个会静默覆盖前一个）");
+                    bad = true;
+                    break;
+                }
+                seen.push_back(canon);
+                switch (dir) {
+                case Dir::Pre:  pre.push_back({canon, actual});  break;
+                case Dir::Post: post.push_back({canon, actual}); break;
+                case Dir::Both: both.push_back({canon, actual}); break;
+                case Dir::None: break;
                 }
             }
             if (bad) {
@@ -517,7 +611,22 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
             };
             auto renamed = [&](const std::string& nm) {
                 if (sharedAt(nm)) return nm;
-                return PrefixName(nm, prefix);
+                // OOP：方法体/类体内的实例自我前缀 __self 就是 name2（实例名）的别名。
+                // 方法体里的裸成员访问在编译期被改写成 __self_<成员>（编译期就知道
+                // 它是本类实例的槽），展开时直接折成 <实例前缀>_<成员> —— 不能走普通
+                // 前缀化，那会拼出 <实例>___self_<成员>（多一层、指向不存在的槽）。
+                // 单独出现的 __self 只在"方法里再调本类/基类方法"时作为 name2 出现
+                // （THIS.M() / SUPER.M()），折成实例前缀本身。
+                if (!pou.selfVar.empty()) {
+                    if (nm == pou.selfVar) return prefix;
+                    if (nm.size() > pou.selfVar.size() + 1 &&
+                        nm.compare(0, pou.selfVar.size(), pou.selfVar) == 0 &&
+                        nm[pou.selfVar.size()] == '_')
+                        return prefix + nm.substr(pou.selfVar.size());   // 含 '_'
+                }
+                // 普通名（含方法自己的形参/返回槽/临时量）：方法按调用点序号前缀化
+                //（localPrefix），FB/FUNCTION 按实例前缀（两者相同）。
+                return PrefixName(nm, localPrefix);
             };
             // 聚合 IN_OUT 的形参基名 → 实参平面名（长名优先，避免 "p" 抢先匹配
             // "pos"）。替换在标识符段边界发生（下一字符必须是 '.'/'['/串尾），
@@ -647,10 +756,13 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 if (!c.name2.empty()) c.name2 = rebaseName(c.name2);
                 if (!c.name3.empty() && !IsModeName3Op(c.op)) c.name3 = rebaseName(c.name3);
                 if (IsJmpFamily(c.op)) {
-                    // 体内跳转的目标必须是体内相对下标（ST/LD 的生成器都保证这点）；
-                    // 越界说明产物本身畸形 —— 报出来，不能让它静默平移到段外
+                    // 体内跳转的目标必须是体内相对下标，或恰为体长（=体尾"提前返
+                    // 回"：IL 的 RET/RETC/RETCN 编成 END_OF_PROGRAM，装载期
+                    // PreparePouBodyForInline 把体内 255 改写成目标=体长的 JMP；
+                    // LD 末端 ELEM_RET 的目标本来就是再往后一格）。越界说明产物
+                    // 本身畸形 —— 报出来，不能让它静默平移到段外
                     const long long rel = c.literal.AsInt();
-                    if (rel < 0 || rel >= static_cast<long long>(pou.ops.size())) {
+                    if (rel < 0 || rel > static_cast<long long>(pou.ops.size())) {
                         fail(static_cast<int>(idx), "POU '" + pouName +
                                         "' 体内的跳转目标 #" + std::to_string(rel) +
                                         " 越出体外（体内共 " +
@@ -711,6 +823,14 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
         // 组，插入量已定）。目标越界同样报错而不是留个悬空下标。
         for (const auto& j : jmps) {
             const long long t = j.targetIn;
+            // 梯形图 ELEM_RET 的目标刻意是"再往后一格"（解释器主循环 pc >= 长度
+            // 即结束本段，见 intcode.cpp ResolveJumps 的 isEnd 分支）。展开插入后
+            // 这一格就是新段末尾，所以按 out.size() 顺延，不能当越界报错 ——
+            // 否则任何带 RET 的梯形图都在装载期链接失败（JMP/LBL 仍要求落在真实 Op 上）。
+            if (t == static_cast<long long>(inToOut.size())) {
+                out[j.outIdx].literal = IrValue(static_cast<long long>(out.size()));
+                continue;
+            }
             if (t < 0 || t >= static_cast<long long>(inToOut.size()) ||
                 inToOut[t] < 0) {
                 fail(static_cast<int>(t), "跳转目标 #" + std::to_string(t) +

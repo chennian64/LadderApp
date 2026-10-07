@@ -1,0 +1,5 @@
+# 最小拓扑：一台虚拟伺服，作为第 1 个从站。
+# basic_instr.ldproj 里的 AX0 配的就是 slave 1（见夹具生成器 test/basic_instr_sample.cpp），
+# 所以拿它跑「马达指令」测试时，用这份拓扑最省事：
+#   ethercatSim --adapter "\Device\NPF_{B口}" --topology ethercatsim/samples/one_axis.topo
+motor name=Axis1 product=0x000C0112

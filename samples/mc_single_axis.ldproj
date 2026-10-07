@@ -1,0 +1,81 @@
+{
+  "format": 4,
+  "globals": [],
+  "ethercat": {
+    "cycleUs": 2000,
+    "axes": [
+      {
+        "countsPerUnitDen": 1,
+        "countsPerUnitNum": 1,
+        "home": {
+          "acc": 1000,
+          "method": 1,
+          "speedSwitch": 1000,
+          "speedZero": 100
+        },
+        "mode": 1,
+        "name": "AX0",
+        "slave": 1,
+        "unit": "mm"
+      }
+    ],
+    "camTables": [],
+    "groups": [],
+    "ioBits": []
+  },
+  "io": {
+    "inputBytes": 16,
+    "map": [],
+    "mode": "virtual",
+    "outputBytes": 16
+  },
+  "memory": {
+    "dataBytes": 65536,
+    "inputBytes": 1024,
+    "memBytes": 4096,
+    "outputBytes": 1024,
+    "programBytes": 262144,
+    "retainBytes": 8192
+  },
+  "ir": {
+    "cycleUs": 2000,
+    "version": 1,
+    "symbols": [
+      { "name": "$mcr", "type": "bool" }
+    ],
+    "ops": [
+      {
+        "literal": 0,
+        "name1": "$mcr",
+        "name2": "",
+        "name3": "",
+        "op": 1
+      },
+      {
+        "literal": 0,
+        "name1": "",
+        "name2": "",
+        "name3": "",
+        "op": 100
+      }
+    ]
+  },
+  "pous": [
+    {
+      "kind": "PROGRAM",
+      "language": "st",
+      "name": "MAIN",
+      "text": "PROGRAM MAIN\nVAR\n  pow : MC_Power;\n  mab : MC_MoveAbsolute;\n  rds : MC_ReadStatus;\n  rst : MC_Reset;\n  pwrEn : BOOL;\n  go : BOOL;\n  doReset : BOOL;\n  actPos : LREAL;\n  axisState : DINT;\nEND_VAR\npow(Axis := AX0, Enable := pwrEn, EnablePositive := TRUE, EnableNegative := TRUE);\nmab(Axis := AX0, Execute := go, Position := 100.0, Velocity := 200.0,\n    Acceleration := 2000.0, Deceleration := 2000.0, Jerk := 0.0,\n    Direction := 0, BufferMode := 0);\nrds(Axis := AX0, Enable := TRUE);\nrst(Axis := AX0, Execute := doReset);\nactPos := __MC_GET_R(AX0.Id, 100);\naxisState := __MC_GET_I(AX0.Id, 0);\nEND_PROGRAM",
+      "vars": []
+    }
+  ],
+  "selftest": {
+    "inputs": {
+      "0": { "pwrEn": 1 },
+      "1": { "go": 1 },
+      "305": { "go": 0, "doReset": 1 },
+      "307": { "doReset": 0 }
+    }
+  },
+  "tasks": []
+}

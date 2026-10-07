@@ -65,6 +65,9 @@ void AxisSupervisor::EnterError(ErrorId e) {
     stopTicket_ = haltTicket_ = homeTicket_ = superTicket_ = -1;
     superRunning_ = false;
     homingWaitBackend_ = false;
+    probeArmed_ = false;
+    probeWaitBackend_ = false;
+    probeTicket_ = -1;
     queue_.clear();
     age_ = 0.0;
     for (auto& kv : ledger_) {
@@ -131,6 +134,10 @@ void AxisSupervisor::SetPower(bool enable, bool enablePositive,
         for (auto& q : queue_) AbortTicket(q.ticket, ErrorId::None);
         if (superTicket_ >= 0 && superTicket_ != activeTicket_)
             AbortTicket(superTicket_, ErrorId::None);
+        if (probeTicket_ >= 0) AbortTicket(probeTicket_, ErrorId::None);
+        probeArmed_ = false;
+        probeWaitBackend_ = false;
+        probeTicket_ = -1;
         queue_.clear();
         activeTicket_ = -1;
         activeFinite_ = false;
@@ -529,6 +536,140 @@ void AxisSupervisor::SetExternalFeedback(double posUnits, double velUnits) {
     extVel_ = velUnits;
 }
 
+// ---- 触摸探针 --------------------------------------------------------------
+
+int AxisSupervisor::ArmProbe(bool risingEdge, bool onlyMeasure, ErrorId& err) {
+    if (state_ == AxisState::ErrorDisabled) { err = ErrorId::AxisErrorActive; return -1; }
+    if (state_ == AxisState::Disabled) { err = ErrorId::AxisDisabled; return -1; }
+    if (stopLocked_) { err = ErrorId::AxisLocked; return -1; }
+    // 重复布防：旧票据按中止收口（同一触发输入重新选沿）。
+    if (probeArmed_ && probeTicket_ >= 0)
+        AbortTicket(probeTicket_, ErrorId::None);
+
+    int ticket = NewTicket();
+    CmdRec& r = Rec(ticket);
+    r.busy = true;
+    r.active = true;   // active 即 FB InOperation
+    probeTicket_ = ticket;
+    probeArmed_ = true;
+    probeOnlyMeasure_ = onlyMeasure;
+    probeWaitBackend_ = false;
+    if (backend_) {
+        BackendResult br = backend_->ProbeArm(id_, risingEdge, onlyMeasure);
+        if (!br.ok()) {
+            probeArmed_ = false;
+            probeTicket_ = -1;
+            r.busy = r.active = false;
+            err = br.error;
+            EnterError(br.error);
+            return -1;
+        }
+        probeWaitBackend_ = true;   // 触发由 Update 内 ProbePoll 采样
+    }
+    return ticket;
+}
+
+int AxisSupervisor::AbortProbe(ErrorId& err) {
+    (void)err;
+    if (backend_ && probeArmed_) backend_->ProbeAbort(id_);
+    if (probeArmed_ && probeTicket_ >= 0)
+        AbortTicket(probeTicket_, ErrorId::None);
+    probeArmed_ = false;
+    probeWaitBackend_ = false;
+    probeTicket_ = -1;
+    // MC_AbortTrigger 自身的票据：登记即 Done（撤防是电平确认动作）。
+    int ticket = NewTicket();
+    Rec(ticket).busy = true;
+    instantDone_.push_back(ticket);
+    return ticket;
+}
+
+void AxisSupervisor::NotifyProbeTriggered(double positionUnits) {
+    // 后端模式的触发由 ProbePoll 采样；注入只服务无后端仿真。
+    if (probeArmed_ && !probeWaitBackend_)
+        FinalizeProbe(positionUnits);
+}
+
+// ---- SDO 参数读写 ----------------------------------------------------------
+
+int AxisSupervisor::SubmitSdoRead(std::uint32_t parameter, bool asBool,
+                                  ErrorId& err) {
+    if (state_ == AxisState::ErrorDisabled) { err = ErrorId::AxisErrorActive; return -1; }
+    if (state_ == AxisState::Disabled) { err = ErrorId::AxisDisabled; return -1; }
+    SdoPacking pk;
+    if (!DecodeSdoParameter(parameter, pk) ||
+        (asBool && pk.sizeBytes != 1)) {
+        err = ErrorId::InvalidParameter;
+        return -1;
+    }
+    const int ticket = NewTicket();
+    CmdRec& r = Rec(ticket);
+    std::int64_t v = 0;
+    if (backend_) {
+        BackendResult br = backend_->SdoRead(id_, parameter, pk.sizeBytes, v);
+        if (!br.ok()) {
+            r.error = true;
+            r.errorId = br.error;
+            r.donePulse = true;   // 以"完成带错"收口，FB 当拍可见 Error/ErrorID
+            return ticket;
+        }
+    }   // 无后端 fake：读值恒 0（写后读回由后端桩的存储模拟）
+    r.sdoInt = v;
+    r.sdoReal = static_cast<double>(v);
+    r.donePulse = true;           // 同步访问：登记即 Done
+    return ticket;
+}
+
+int AxisSupervisor::SubmitSdoWrite(std::uint32_t parameter, double value,
+                                   bool asBool, ErrorId& err) {
+    if (state_ == AxisState::ErrorDisabled) { err = ErrorId::AxisErrorActive; return -1; }
+    if (state_ == AxisState::Disabled) { err = ErrorId::AxisDisabled; return -1; }
+    SdoPacking pk;
+    if (!DecodeSdoParameter(parameter, pk) ||
+        (asBool && pk.sizeBytes != 1) || !std::isfinite(value)) {
+        err = ErrorId::InvalidParameter;
+        return -1;
+    }
+    const int ticket = NewTicket();
+    CmdRec& r = Rec(ticket);
+    const std::int64_t iv = asBool ? (value != 0.0 ? 1 : 0)
+                                   : static_cast<std::int64_t>(value);  // LREAL→整型截断
+    if (backend_) {
+        BackendResult br = backend_->SdoWrite(id_, parameter, pk.sizeBytes, iv);
+        if (!br.ok()) {
+            r.error = true;
+            r.errorId = br.error;
+        }
+    }   // 无后端 fake：丢弃写（无存储语义；写后读回用后端桩）
+    r.donePulse = true;           // 同步访问：登记即 Done（错误时 Done+Error 同拍）
+    return ticket;
+}
+
+void AxisSupervisor::FinalizeProbe(double posUnits) {
+    if (!probeArmed_) return;
+    probePos_ = posUnits;
+    const int ticket = probeTicket_;
+    probeArmed_ = false;
+    probeWaitBackend_ = false;
+    probeTicket_ = -1;
+    if (CmdRec* r = FindRec(ticket)) {
+        r->busy = false;
+        r->active = false;
+        r->donePulse = true;   // Done 仅一次
+    }
+    // onlyMeasure=FALSE：触发即中止在动运动并制动到停（PLCopen 语义），不锁定。
+    if (!probeOnlyMeasure_) {
+        const bool moving = state_ == AxisState::DiscreteMotion ||
+                            state_ == AxisState::ContinuousMotion;
+        AbortActive();
+        if (moving && std::fabs(vel_) > kEps) {
+            StartBraking(-1, /*isStop=*/false, std::max(profD_, 1.0));
+        } else if (state_ != AxisState::Stopping) {
+            state_ = AxisState::Standby;
+        }
+    }
+}
+
 // ---- 周期推进 --------------------------------------------------------------
 
 void AxisSupervisor::Update(double dt) {
@@ -537,6 +678,27 @@ void AxisSupervisor::Update(double dt) {
     // 无后端回零：登记后首个周期立即完成。
     if (state_ == AxisState::Homing && homeTicket_ >= 0 && !homingWaitBackend_) {
         NotifyHomingComplete(true);
+    }
+
+    // 后端探针轮询：硬件触发沿锁存（0x60BA counts → 工程单位）。
+    if (probeArmed_ && probeWaitBackend_ && backend_) {
+        bool triggered = false;
+        std::int64_t latchCounts = 0;
+        BackendResult br = backend_->ProbePoll(id_, triggered, latchCounts);
+        if (!br.ok()) {
+            const int ticket = probeTicket_;
+            probeArmed_ = false;
+            probeWaitBackend_ = false;
+            probeTicket_ = -1;
+            if (CmdRec* r = FindRec(ticket)) {
+                r->busy = r->active = false;
+                r->error = true;
+                r->errorId = br.error;
+            }
+            EnterError(br.error);
+        } else if (triggered) {
+            FinalizeProbe(CountsToUnits(latchCounts, config_.scale));
+        }
     }
 
     // Jog 电平：与在动命令的关系为抢占（Aborting 语义，Jog 自身无票据输出）。
@@ -654,6 +816,10 @@ void AxisSupervisor::Update(double dt) {
                 } else {
                     state_ = AxisState::Standby;
                 }
+            } else {
+                // 无主有限剖面到位：探针 !onlyMeasure 触发后的制动（票据已收口）。
+                activeFinite_ = false;
+                state_ = AxisState::Standby;
             }
         } else if (activeTicket_ >= 0 && state_ == AxisState::ContinuousMotion) {
             // 巡航到达：MoveVelocity 的 InVelocity 电平。
@@ -727,6 +893,12 @@ bool AxisSupervisor::DecodeTicketSelector(int selector, int& ticket,
 }
 
 std::int64_t AxisSupervisor::GetI(int selector) {
+    // SDO 立即数据区（0x8000）：不消费脉冲，只读票据挂载值。
+    if ((selector & kSdoSelBase) != 0) {
+        const int ticket = (selector >> 3) & 0x7FF;
+        CmdRec* r = FindRec(ticket);
+        return (r && (selector & 7) == kSdoTfInt) ? r->sdoInt : 0;
+    }
     int ticket = 0;
     TicketField field = kTfBusy;
     if (DecodeTicketSelector(selector, ticket, field)) {
@@ -766,9 +938,18 @@ std::int64_t AxisSupervisor::GetI(int selector) {
 }
 
 double AxisSupervisor::GetR(int selector) const {
+    // SDO 立即数据区（0x8000）field0：票据挂载的 LREAL 读值。
+    if ((selector & kSdoSelBase) != 0) {
+        const int ticket = (selector >> 3) & 0x7FF;
+        auto it = ledger_.find(ticket);
+        if (it != ledger_.end() && (selector & 7) == kSdoTfReal)
+            return it->second.sdoReal;
+        return 0.0;
+    }
     switch (selector) {
         case kSelRPosition: return extFeedback_ ? extPos_ : pos_;
         case kSelRVelocity: return extFeedback_ ? extVel_ : vel_;
+        case kSelRProbePos: return probePos_;
         default: return 0.0;
     }
 }

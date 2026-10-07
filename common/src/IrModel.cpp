@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace ladderapp {
 
@@ -113,7 +114,91 @@ std::string ShortestRealText(double v) {
     return buf;
 }
 
-std::string FormatIecValueText(const IrValue& v, const std::string& iecType) {
+namespace {
+
+// 声明位宽（IEC 基本类型的固定位宽）：只列"位宽就是显示宽度"的那些整数/位串类型。
+// 查不到（数组、结构体成员、字节地址串 %MW100、未标注类型）返回 0，
+// 由调用方按"能容纳当前值的最小宽度"补零。
+int DeclaredTypeBits(const std::string& iecType) {
+    struct Ent { const char* name; int bits; };
+    static const Ent table[] = {
+        {"SINT", 8},    {"USINT", 8},   {"BYTE", 8},
+        {"INT", 16},    {"UINT", 16},   {"WORD", 16},
+        {"DINT", 32},   {"UDINT", 32},  {"DWORD", 32},
+        {"LINT", 64},   {"ULINT", 64},  {"LWORD", 64},
+    };
+    for (const auto& e : table)
+        if (iecType.size() == std::strlen(e.name)) {
+            size_t i = 0;
+            for (; i < iecType.size(); ++i)
+                if (std::toupper(static_cast<unsigned char>(iecType[i])) !=
+                    static_cast<unsigned char>(e.name[i]))
+                    break;
+            if (i == iecType.size()) return e.bits;
+        }
+    return 0;
+}
+
+// IEC 时间族：显示成十进制计数值（T#… 类的语义），进制切换对它无意义
+bool IsTimeType(const std::string& iecType) {
+    static const char* names[] = {"TIME",     "LTIME",   "DATE",   "LDATE",
+                                 "TOD",      "LTOD",    "DT",     "LDT",
+                                 "TIME_OF_DAY", "DATE_AND_TIME"};
+    for (const char* n : names)
+        if (iecType.size() == std::strlen(n)) {
+            size_t i = 0;
+            for (; i < iecType.size(); ++i)
+                if (std::toupper(static_cast<unsigned char>(iecType[i])) !=
+                    static_cast<unsigned char>(n[i]))
+                    break;
+            if (i == iecType.size()) return true;
+        }
+    return false;
+}
+
+// 负数（或超宽值）按 64 位补码铺开 —— 与运行期槽位宽度一致，避免
+// "16#FFFFFFFF" 这种截断位数让人误判成 32 位量
+int BitsForValue(long long v, int declaredBits) {
+    if (declaredBits > 0) return declaredBits;
+    if (v < 0) return 64;
+    int bits = 1;
+    while ((1LL << bits) - 1 < v && bits < 64) ++bits;
+    return bits;
+}
+
+int g_displayRadix = 10;
+
+}  // namespace
+
+int DisplayRadix() { return g_displayRadix; }
+
+void SetDisplayRadix(int radix) {
+    if (radix == 10 || radix == 16 || radix == 2) g_displayRadix = radix;
+}
+
+std::string FormatIntRadix(long long v, int radix, const std::string& iecType) {
+    if (radix != 16 && radix != 2) return std::to_string(v);
+    const int bits = BitsForValue(v, DeclaredTypeBits(iecType));
+    // 无符号域铺位串：CODESYS 里 BYTE/INT/DINT 等显示的是位模式，
+    // 负数给的是补码位串，不是带符号的十进制补写
+    unsigned long long u = static_cast<unsigned long long>(v);
+    if (bits < 64) u &= (1ULL << bits) - 1ULL;
+    if (radix == 16) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%0*llX", (bits + 3) / 4, u);
+        return "16#" + std::string(buf);
+    }
+    std::string out(bits, '0');
+    for (int i = bits - 1; i >= 0; --i) {
+        out[i] = (u & 1ULL) ? '1' : '0';
+        u >>= 1;
+    }
+    return "2#" + out;
+}
+
+std::string FormatIecValueText(const IrValue& v, const std::string& iecType,
+                               int radix) {
+    const int r = radix > 0 ? radix : DisplayRadix();
     auto ci = [&iecType](const char* name) {
         size_t i = 0;
         for (; i < iecType.size() && name[i] != '\0'; ++i)
@@ -132,7 +217,8 @@ std::string FormatIecValueText(const IrValue& v, const std::string& iecType) {
     }
     if (v.IsReal()) return ShortestRealText(v.AsReal());
     if (ci("BOOL")) return v.AsInt() != 0 ? "TRUE" : "FALSE";
-    return std::to_string(v.AsInt());
+    if (IsTimeType(iecType)) return std::to_string(v.AsInt());
+    return FormatIntRadix(v.AsInt(), r, iecType);
 }
 
 } // namespace ladderapp

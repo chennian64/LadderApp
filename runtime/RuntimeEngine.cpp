@@ -26,6 +26,10 @@
 #include "ladderapp/iec/SfcCompiler.hpp"
 #include "ladderapp/st/StEngine.hpp"
 
+#include "DeferredMotionBackend.h"
+#include "EtherCatMotionBackend.h"
+#include "FakeMotionBackend.h"
+
 namespace ladderapp {
 namespace rt {
 
@@ -218,10 +222,17 @@ ladderapp::VirtualChannels& RuntimeEngine::Io()
 std::string RuntimeEngine::IoSummary() const
 {
     std::ostringstream ss;
+    // 映像规模报**生效值**：命名 ioBits 并入映像后可能把映像顶大，报工程配置值会让人
+    // 拿着 3 字节去看 4 字节的板（"表上明明只有 3 字节"—— 就是统一通路前那种两处
+    // 各说各话的误导）。
+    const int inImg = std::max(project_.io.inputBytes, ioImageInBytes_);
+    const int outImg = std::max(project_.io.outputBytes, ioImageOutBytes_);
     ss << "mode=" << ioMode_
-       << " 输入映像 " << project_.io.inputBytes << " 字节"
-       << " 输出映像 " << project_.io.outputBytes << " 字节"
-       << " 通道表 " << project_.io.map.size()
+       << " 输入映像 " << inImg << " 字节"
+       << " 输出映像 " << outImg << " 字节";
+    if (ioBitDerivedBytes_ > 0)
+        ss << "（其中 ioBits 顶入 " << ioBitDerivedBytes_ << " 字节）";
+    ss << " 通道表 " << project_.io.map.size()
        << (project_.io.Linear() ? " 条（直线 1:1）" : " 条");
     if (!ioModeOverride_.empty()) ss << "（--io 覆盖）";
     ss << " 板=" << (ioBoard_ != nullptr ? ioBoard_->Name() : "无（映像不与外部交换）")
@@ -295,9 +306,14 @@ bool RuntimeEngine::ApplyMemoryConfig()
     for (int a = 0; a < MemoryConfig::kAreaCount; ++a) memUsed_[a] = 0;
 
     // 1) 给 %M/%I/%Q 定容（0 = 不限，保持旧的自动扩容语义）
+    // %I/%Q 要按**映像的实际规模**定容：命名 ioBits 并入映像后可能把映像顶大
+    //（ioImageInBytes_/ioImageOutBytes_），定容比它小会让它读 0 / 写丢弃 ——
+    // 那正是"统一通路"之前最难查的一类问题，不能在这里又造一遍。
     interp_.SetAreaLimit(DirectArea::Mem, static_cast<size_t>(mc.memBytes));
-    interp_.SetAreaLimit(DirectArea::Input, static_cast<size_t>(mc.inputBytes));
-    interp_.SetAreaLimit(DirectArea::Output, static_cast<size_t>(mc.outputBytes));
+    interp_.SetAreaLimit(DirectArea::Input, static_cast<size_t>(
+                             std::max<long long>(mc.inputBytes, ioImageInBytes_)));
+    interp_.SetAreaLimit(DirectArea::Output, static_cast<size_t>(
+                             std::max<long long>(mc.outputBytes, ioImageOutBytes_)));
 
     // 2) 扫全部声明，登记直接寻址变量（带 POU 归属，供表里的 POU 列）
     for (const auto& g : project_.globals) {
@@ -483,8 +499,8 @@ void RuntimeEngine::ApplyIoConfig()
             "）里，按 virtual 处理");
         ioMode_ = "virtual";
     }
-    const size_t inB = static_cast<size_t>(cfg.inputBytes);
-    const size_t outB = static_cast<size_t>(cfg.outputBytes);
+    size_t inB = static_cast<size_t>(cfg.inputBytes);
+    size_t outB = static_cast<size_t>(cfg.outputBytes);
 
     // ---- 有效通道表：工程 io.map ∪ 网络数据链接 ----
     const std::vector<NetworkManager::Binding>& nets = net_.Bindings();
@@ -495,6 +511,115 @@ void RuntimeEngine::ApplyIoConfig()
         std::any_of(nets.begin(), nets.end(), [](const NetworkManager::Binding& b) {
             return b.inCount > 0 || b.outCount > 0;
         });
+
+    // ---- ioBits → 过程映像地址（**统一通路**的关键一步）----
+    // 以前 ioBits 是一条旁路：周期头用 bridge_.GetIO 直接写变量、周期尾用
+    // bridge_.SetIO 直接读变量，与 %I/%Q 映像各走各的。后果是"输出没出去"要分两条
+    // 路排查，而且 ioBits 享受不到通道表、映射板与越界检查（面板键、上位机、selftest
+    // 预置输入对它和对 %I 是两套机制）。
+    //
+    // 现在给每个 ioBit 定一个映像地址（字节+位），把名字 BindDirectAddress 绑上去：
+    // 读写就都落到映像上，由周期头的 RefreshInputs / 周期尾的 FlushOutputs 统一搬运。
+    // 定址顺序（尽量不挪动既有地址）：
+    //   1) 已有通道表能路由到 (slave, chanByte) 的，用表里的映像字节；
+    //   2) 从站 0 且表是空表语义的，按直线 1:1（映像字节 = 通道字节）；
+    //   3) 都不行就在该方向尾部新开一格，并补一条通道表条目。
+    ioBitSlots_.clear();
+    std::vector<IoMapEntry> derived;
+    int derivedForBits = 0;   // 为 ioBits 新开的映像字节数（不含补直线的 catch-all）
+    const bool linearFallback = effMap.empty();   // 空表 = 直线 1:1（历史语义）
+    auto routedImageByte = [](const std::vector<IoMapEntry>& map, bool input, int slave,
+                              int chanByte) -> int {
+        for (const auto& e : map) {
+            if (e.input != input || e.count <= 0 || e.slave != slave) continue;
+            if (chanByte < e.slaveByte || chanByte >= e.slaveByte + e.count) continue;
+            return e.imageByte + (chanByte - e.slaveByte);
+        }
+        return -1;
+    };
+    for (const auto& b : project_.ethercat.ioBits) {
+        // 位宽 >1 的通道是**多字节**字段（WORD/DWORD/LWORD/REAL...）：它不再落成单个
+        // 位，而是从某字节起占 nBytes 个字节。定址仍按起始字节走同一条路由，但占位要
+        // 按整段算 —— 否则一个 16 位模拟量只映射到 1 位，读写只剩最低位，是典型的
+        // "ESI 导进来的 AI/AO 通道不工作"。
+        const int nBits = b.bits > 1 ? b.bits : 1;
+        // 占位取整到 IEC 的地址档位（1/2/4 字节），与下面生成 %I*B/%I*W/%I*D 的判据
+        // 同源；非标准宽度（如 24 位）宁可多占一格，也不能让地址跨度大于实际占位。
+        const int nBytes = (nBits + 7) / 8 <= 1 ? 1
+                         : ((nBits + 7) / 8 <= 2 ? 2 : 4);
+        const int chanByte = b.idx / 8;
+        const int bit = b.idx % 8;
+        int img = routedImageByte(effMap, b.input, b.slave, chanByte);
+        if (img < 0) img = routedImageByte(derived, b.input, b.slave, chanByte);
+        if (img < 0 && b.slave == 0) img = chanByte;   // 直线 1:1
+        if (img < 0) {                                  // 需要新开 nBytes 格
+            if (b.input && inB + static_cast<size_t>(nBytes) >
+                               static_cast<size_t>(IoConfig::kBytesMax)) {
+                Log("I/O: ioBit '" + b.name + "' 顶不进输入映像（已用满 " +
+                    std::to_string(IoConfig::kBytesMax) + " 字节），该位读 0");
+                continue;
+            }
+            if (!b.input && outB + static_cast<size_t>(nBytes) >
+                                static_cast<size_t>(IoConfig::kBytesMax)) {
+                Log("I/O: ioBit '" + b.name + "' 顶不进输出映像（已用满 " +
+                    std::to_string(IoConfig::kBytesMax) + " 字节），该位写丢弃");
+                continue;
+            }
+            img = b.input ? static_cast<int>(inB) : static_cast<int>(outB);
+            if (b.input) inB += static_cast<size_t>(nBytes);
+            else         outB += static_cast<size_t>(nBytes);
+            derived.push_back(IoMapEntry{b.input, b.slave, chanByte, img, nBytes});
+            derivedForBits += nBytes;
+        }
+        if (img >= 0) {
+            if (b.input) inB = std::max<size_t>(inB, static_cast<size_t>(img) + nBytes);
+            else         outB = std::max<size_t>(outB, static_cast<size_t>(img) + nBytes);
+        }
+        IoBitSlot slot;
+        slot.imageByte = img;
+        slot.bit = bit;
+        slot.input = b.input;
+        slot.slave = b.slave;
+        slot.chanByte = chanByte;
+        slot.bits = nBits;
+        slot.bytes = nBytes;
+        ioBitSlots_[b.name] = slot;
+    }
+    // 直线语义下必须补 catch-all：derived 一旦非空，Route 对"表外字节"会返回未绑定，
+    // 原本 1:1 的那些字节就全变成读 0 / 写丢弃 —— 显式补回 0 号通道的直线条目。
+    if (linearFallback && !derived.empty()) {
+        auto fillGaps = [&derived](bool input, size_t total) {
+            std::vector<bool> covered(total, false);
+            for (const auto& e : derived) {
+                if (e.input != input) continue;
+                for (int k = 0; k < e.count; ++k) {
+                    const int p = e.imageByte + k;
+                    if (p >= 0 && p < static_cast<int>(total)) covered[static_cast<size_t>(p)] = true;
+                }
+            }
+            int start = -1;
+            for (size_t b = 0; b <= total; ++b) {
+                const bool cov = b < total && covered[b];
+                if (!cov && start < 0) start = static_cast<int>(b);
+                if (cov && start >= 0) {
+                    derived.push_back(IoMapEntry{input, 0, start, start,
+                                                 static_cast<int>(b) - start});
+                    start = -1;
+                }
+            }
+        };
+        fillGaps(true, inB);
+        fillGaps(false, outB);
+    }
+    // ioBit 条目排在前面：Route 取首个匹配，ioBit 的地址不该被后面的条目抢走
+    if (!derived.empty()) {
+        std::vector<IoMapEntry> merged = derived;
+        merged.insert(merged.end(), effMap.begin(), effMap.end());
+        effMap = std::move(merged);
+    }
+    ioImageInBytes_ = static_cast<int>(inB);
+    ioImageOutBytes_ = static_cast<int>(outB);
+    ioBitDerivedBytes_ = derivedForBits;
 
     // 通道表引用到的从站号（外加 0：空表按直线 1:1，全落在 0 号那一路）。
     // 网络设备的键（kSlaveBase+i）也要有通道可路由，否则映射条目解析不到源。
@@ -510,9 +635,13 @@ void RuntimeEngine::ApplyIoConfig()
         else
             virtCh_.emplace(s, ladderapp::VirtualChannels(inB * 8, outB * 8));
     }
+    // 面板顶到**输入映像第 0 字节**所路由的那个从站：面板按键的位号就是那一路上
+    // 的位号。不能取"第一条输入条目" —— ioBits 顶进来的条目可能排在前面（比如挂在
+    // 2 号从站上），那样面板键会被顶到另一路去，按了却不落在 %IX0.0。
     ioPanelSlave_ = 0;
     for (const auto& e : effMap) {
-        if (e.input) { ioPanelSlave_ = e.slave; break; }
+        if (!e.input || e.count <= 0) continue;
+        if (e.imageByte <= 0 && 0 < e.imageByte + e.count) { ioPanelSlave_ = e.slave; break; }
     }
 
     ioSrc_.clear();
@@ -545,11 +674,44 @@ void RuntimeEngine::ApplyIoConfig()
                                                               inB, outB);
     }
     interp_.BindIoBoard(ioBoard_.get());
+    // ioBit 变量名 -> 映像地址：一行绑定之后，程序里的 ioBit 与 %IX/%QX 走同一张
+    // 映像、同一套搬运（周期头 RefreshInputs / 周期尾 FlushOutputs）。
+    for (const auto& b : project_.ethercat.ioBits) {
+        const auto it = ioBitSlots_.find(b.name);
+        if (it == ioBitSlots_.end() || it->second.imageByte < 0) continue;
+        const IoBitSlot& s = it->second;
+        // 地址形态跟随位宽：位通道绑 %IX/%QX，多字节字段绑 %IB/%IW/%ID（输入）或
+        // %QB/%QW/%QD（输出）。位偏移只在位通道里有效，多字节字段从字节边界起算。
+        std::string addr;
+        if (s.bits <= 1) {
+            addr = (b.input ? "%IX" : "%QX") + std::to_string(s.imageByte) + "." +
+                   std::to_string(s.bit);
+        } else if (s.bit == 0) {
+            const char* area = b.input ? "%I" : "%Q";
+            // 尺寸码跟着**实际占位**走（1/2/4 字节 → B/W/D），不跟 bits 走：
+            // 17..24 位这类既不满 4 字节又超 2 字节的通道，取整后是 4 字节一格。
+            const char sizeCode = s.bytes <= 1 ? 'B' : (s.bytes <= 2 ? 'W' : 'D');
+            addr = std::string(area) + sizeCode + std::to_string(s.imageByte);
+        } else {
+            // 通道字节内带了位偏移的多字节字段：降级成 %MB 区间绑定，保证字节对齐。
+            // 这类工程极少（ESI 条目一般在字节边界），给条日志提示即可。
+            Log("I/O: ioBit '" + b.name + "' 位宽 " + std::to_string(s.bits) +
+                " 但起始位不是字节边界（bit=" + std::to_string(s.bit) +
+                "），按字节对齐绑定");
+            const char* area = b.input ? "%IB" : "%QB";
+            addr = std::string(area) + std::to_string(s.imageByte);
+        }
+        interp_.BindDirectAddress(b.name, addr);
+    }
     Log("I/O " + IoSummary());
+    if (!project_.ethercat.ioBits.empty())
+        Log("I/O: " + std::to_string(project_.ethercat.ioBits.size()) +
+            " 个命名 ioBits 已并入过程映像（读写与 %I/%Q 同一条通路）");
     if (ioMode_ == "off")
         Log("I/O: 不接板 —— %I 不被外灌、%Q 不推到板，控制台按键只改内存里的虚拟通道");
     else if (ioMode_ == "ethercat")
-        Log("I/O: 现场通路是 bridge 的 GetIO/SetIO；面板键与上位机写的虚拟通道不进映像");
+        Log("I/O: 现场通路是映射板（bridge 的 GetIO/SetIO 经通道表）；"
+            "面板键与上位机写的虚拟通道不进映像");
     if (netBound)
         Log("I/O: 过程数据有 " + std::to_string(nets.size()) +
             " 条网络数据链接经映射板进映像；这些字节字段由网络驱动写入，"
@@ -561,6 +723,35 @@ void RuntimeEngine::ApplyIoConfig()
 // 解释器的映像读法（小端拼字节、%MX5.9 落在第 6 字节的第 1 位），两边才不会分叉。
 bool RuntimeEngine::SeedInputChannel(const std::string& name, long long value)
 {
+    // ioBits 现在是"绑了映像地址的变量名"，不是 vars_ 里的普通槽：注入必须灌到**板**
+    // （虚拟通道）上，否则周期头 RefreshInputs 一搬运就把当前值冲掉。落点照装载期
+    // 定好的 (slave, chanByte, bit)，与 %IX 地址形态共用后面的收尾逻辑。
+    const auto bitSlot = ioBitSlots_.find(name);
+    if (bitSlot != ioBitSlots_.end()) {
+        const IoBitSlot& s = bitSlot->second;
+        if (!s.input) return true;              // 输出位无需灌入
+        if (ioMode_ != "virtual" || s.imageByte < 0) return false;
+        auto it = virtCh_.find(s.slave);
+        if (it == virtCh_.end()) return false;
+        VirtualChannels& ch = it->second;
+        if (s.bits <= 1) {
+            const size_t idx = static_cast<size_t>(s.chanByte) * 8 + static_cast<size_t>(s.bit);
+            if (idx >= ch.InputBits()) return false;
+            ch.SetInputBit(idx, value != 0);
+        } else {
+            // 多字节字段：按小端把值逐字节写进通道（与 %IB/%IW 的映像读法同口径）。
+            const int nBytes = (s.bits + 7) / 8;
+            for (int i = 0; i < nBytes; ++i) {
+                const unsigned char byteVal = static_cast<unsigned char>(
+                    (static_cast<unsigned long long>(value) >> (8 * i)) & 0xFFu);
+                const size_t base = static_cast<size_t>(s.chanByte + i) * 8;
+                if (base + 8 > ch.InputBits()) return false;
+                for (int b = 0; b < 8; ++b)
+                    ch.SetInputBit(base + static_cast<size_t>(b), (byteVal & (1u << b)) != 0);
+            }
+        }
+        return true;
+    }
     const ladderapp::DirectAddr d = ladderapp::ParseDirectAddr(name);
     if (!d.ok || d.area != ladderapp::DirectArea::Input) return true;  // 不是 %I：无需灌板
     if (ioMode_ != "virtual") return false;   // 现场板不是内存里能预置的
@@ -788,6 +979,9 @@ void RuntimeEngine::ApplyTaskRequests() {
 }
 
 std::string RuntimeEngine::TaskStatusText() const {
+    // 在线修改在锁内换 schedTasks_（BuildSchedule 的产物整表替换），控制台这个只读
+    // 入口因此也要拿同一把锁 —— 否则换表瞬间这里可能读到半张表。
+    std::lock_guard<std::mutex> lk(varsMtx_);
     if (schedTasks_.empty()) return "任务: 无任务表（每周期全段执行）";
     const uint64_t e = errBits_.load(std::memory_order_relaxed);
     const uint64_t s = stopBits_.load(std::memory_order_relaxed);
@@ -850,7 +1044,7 @@ void RuntimeEngine::RunScheduledCycle(long long nowUs) {
     for (size_t idx : TakeDueTasks(nowUs)) {
         ScheduledTask& t = schedTasks_[idx];
         const auto t0 = std::chrono::steady_clock::now();
-        interp_.RunActivation(t.segIds);
+        ActivateTask(t.segIds);
         const long long usedUs = std::chrono::duration_cast<std::chrono::microseconds>(
                                      std::chrono::steady_clock::now() - t0).count();
         // 看门狗：超过线就转入 ERROR 并点名一次。旧行为只是限频告警、任务照样
@@ -861,6 +1055,100 @@ void RuntimeEngine::RunScheduledCycle(long long nowUs) {
                 "μs → 转入 ERROR，后续不再激活（重新装载工程才复位）");
         }
     }
+}
+
+// ---- IR 原生执行（irnative）----
+
+bool RuntimeEngine::TryBuildNative(const std::vector<std::vector<IrOp>>& segments) {
+    // **默认关闭**，要试用请设 LADDERAPP_IRNATIVE=1。
+    //
+    // 为什么默认不开：收益在执行期，代价在装载期，而且**收益比直觉小得多**。
+    // 实测（全指令集样例 basic_instr：11 段、8965 个 Op、186 拍；两种形态用
+    // 同一口径计时 —— 都包住整个周期派发，见 [执行统计]）：
+    //     解释器        执行 ≈ 76~136ms（本机噪声大，取多次最小值 76ms）
+    //     机器码(-O0)   执行 ≈ 50~83ms（其中桥回调 9~15ms）
+    //     装载期编译      ≈ 4.4~8.4s（生成 15714 个原生 Op / 697 个桥区间）
+    // 即执行快约 1.5 倍，而整进程**反而慢**（多付编译 + 装载/卸载）。
+    // 所以：短跑不划算，控制周期以小时计的生产机才回本；开发期反复改程序时
+    // 这笔账是反的 —— 默认关闭、一键开启，让人按工况自己决定。
+    // 倍率上不去的主因是仍有 26.6% 的桥流量（OP_ELEM_* 一族：元素名要运行期
+    // 拼出来，静态定不了槽号）。详见 irnative 的桥内 Op 分布统计。
+    // 功能本身完整可用：语义等价已由 45 个逐 Op 对照用例 + e2e 自检确认。
+    const char* env = std::getenv("LADDERAPP_IRNATIVE");
+    if (env == nullptr || std::string(env) != "1") {
+        Log("IR 原生执行：未启用（默认关闭；设 LADDERAPP_IRNATIVE=1 试用）");
+        return false;
+    }
+    ladderapp::native::NativeBuildOptions opt;
+    // 优化级别默认取 0——**不是**因为代码质量无所谓，而是实测高优化档在编译
+    // 与执行上同时更差。同一份生成的 C（2.6MB / 5 万行 / 16411 个标签）：
+    //     -O0  3.3s    -O1  13.6s    -O2  21.9s    -Os  47.4s
+    // 原因是生成的段函数有上万条语句与分支，gcc 对它的优化是超线性的，而展开
+    // 内联之后 I-cache 装不下——多花的十几秒同时买到更慢的代码。
+    // 要换档用 LADDERAPP_IRNATIVE_OPT=1/2/3（可用来排查"是不是优化引起的差异"）。
+    opt.optLevel = 0;
+    if (const char* o = std::getenv("LADDERAPP_IRNATIVE_OPT")) {
+        const int v = std::atoi(o);
+        if (v >= 0 && v <= 3) opt.optLevel = v;
+    }
+    // 保留生成的 .c 与动态库不删（诊断生成代码时用）。
+    // 必须把路径写进日志：留下产物却不说放在哪，等于没留。
+    if (const char* k = std::getenv("LADDERAPP_IRNATIVE_KEEP")) {
+        if (std::string(k) == "1") opt.keepArtifacts = true;
+    }
+    // 传 interp_ 进去：生成代码里的槽号取自它的槽表，机器码寻址的就是它
+    // 真正持有的那块内存 —— 这是"直连"成立的前提，也是为什么同一个
+    // RuntimeEngine 只能有这一个解释器实例。
+    const ladderapp::native::NativeBuildReport rep = native_.Build(interp_, segments, opt);
+    if (rep.ok) {
+        Log("IR 原生执行：段 " + std::to_string(rep.nativeSegments) + "/" +
+            std::to_string(rep.totalSegments) + " 走机器码（原生 Op " +
+            std::to_string(rep.nativeOps) + "，桥接 Op " + std::to_string(rep.bridgeOps) + "，桥区间 " +
+            std::to_string(rep.bridgeRanges) + "）");
+        Log("  编译器 " + rep.toolchainDesc + "；代码生成 " +
+            std::to_string(static_cast<int>(rep.codegenMs)) + "ms，编译 " +
+            std::to_string(static_cast<int>(rep.compileMs)) + "ms，装载 " +
+            std::to_string(static_cast<int>(rep.loadMs)) + "ms");
+        for (const std::string& n : rep.notes) Log("  · " + n);
+        if (opt.keepArtifacts)
+            Log("  生成物已保留：" + rep.sourcePath + "\n            " + rep.libPath);
+        return true;
+    }
+    // 不是错误路径：没有 C 编译器是完全正常的一种运行形态（量产机上很常见）。
+    // 但必须把原因写进日志 —— 否则"这台机器为什么没加速"会变成要翻源码才能
+    // 回答的问题。stage 指名哪一步失败，error 是编译器原文（含行列号）。
+    Log("IR 原生执行不可用（阶段 " + rep.stage + "），本工程使用解释器：" + rep.error);
+    return false;
+}
+
+void RuntimeEngine::ActivateTask(const std::vector<int>& segIds) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (nativeReady_) {
+        native_.RunActivation(interp_, segIds);
+    } else {
+        interp_.RunActivation(segIds);
+    }
+    execMs_ += std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - t0)
+                   .count();
+    ++execRuns_;
+    execSegRuns_ += static_cast<long long>(segIds.size());
+}
+
+void RuntimeEngine::RunFullCycle() {
+    // 计时包住整个 RunOneCycle（含 CycleStart 的映像刷新与 FlushOutputs）——
+    // 两条执行形态走的是同一个函数名、同一个调用点，所以这两个数可以直接相减。
+    const auto t0 = std::chrono::steady_clock::now();
+    if (nativeReady_) {
+        native_.RunOneCycle(interp_);
+    } else {
+        interp_.RunOneCycle();
+    }
+    execMs_ += std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - t0)
+                   .count();
+    ++execRuns_;
+    execSegRuns_ += static_cast<long long>(interp_.SegmentCount());
 }
 
 void RuntimeEngine::Log(const std::string& msg) {
@@ -920,7 +1208,87 @@ IlContext RuntimeEngine::BuildIlContext(const PouDoc* pou, const StTypeTable& ty
     return ictx;
 }
 
-int RuntimeEngine::LoadAndCompile(const std::string& path) {
+namespace {
+
+// 变量声明的段别归一：编辑器声明表写 "INPUT"/"VAR_INPUT" 两种形态都收（ST 声明表
+// 用完整关键字），输出统一为 INPUT / OUTPUT / IN_OUT / VAR / TEMP / EXTERNAL / GLOBAL。
+std::string VarClsOf(const std::string& cls) {
+    std::string s;
+    s.reserve(cls.size());
+    for (char c : cls) s += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const std::string kVar = "VAR";
+    if (s.rfind(kVar, 0) == 0 && s.size() > kVar.size() && s[kVar.size()] == '_')
+        s = s.substr(kVar.size() + 1);
+    return s;
+}
+
+// 非 ST 的 FB/FUNCTION 的调用签名：接口只读变量表，不需要编译。
+// 与 stengine 的 SignatureOf 同形（catalog 里两种 POU 混放，调用点不分来源）。
+// FUNCTION 的返回值变量 = POU 名（IEC 惯例，与 ST 侧一致）；变量表里没有同名变量
+// 时按 VOID 处理（retVar 空）—— 不凭空造一个槽。
+StPouSignature SignatureOfPouDoc(const PouDoc& pou) {
+    StPouSignature sig;
+    sig.name = pou.name;
+    const bool isFunc = pou.kind == PouKind::Function;
+    sig.kind = isFunc ? StPouKind::Function : StPouKind::FunctionBlock;
+    // FUNCTION 的返回值变量 = 与 POU 同名的那个变量（IEC 惯例）。它只当返回值用：
+    // 再进一次 outputs/varDecls 会让位置实参的元数多算一个（ST 侧调 Dbl(21) 会报
+    // "缺少实参 Dbl"）—— 与 ST 函数一致：返回值写在 FUNCTION 头上，不在 VAR 段里。
+    std::string retName;
+    if (isFunc) {
+        std::string low;
+        for (char c : pou.name) low += static_cast<char>(std::tolower((unsigned char)c));
+        for (const auto& v : pou.vars) {
+            std::string vl;
+            for (char c : v.name) vl += static_cast<char>(std::tolower((unsigned char)c));
+            if (vl == low) { retName = v.name; sig.retVar = v.name; sig.retType = v.type; break; }
+        }
+    }
+    for (const auto& v : pou.vars) {
+        if (!retName.empty() && v.name == retName) continue;
+        const std::string cls = VarClsOf(v.cls);
+        StParamInfo p;
+        p.name = v.name;
+        p.type = v.type;
+        if (cls == "INPUT")
+            sig.inputs.push_back(p);
+        else if (cls == "OUTPUT")
+            sig.outputs.push_back(p);
+        else if (cls == "IN_OUT")
+            sig.inOuts.push_back(p);
+        if (isFunc && (cls == "INPUT" || cls == "OUTPUT" || cls == "IN_OUT"))
+            sig.varDecls.push_back(p);
+    }
+    return sig;
+}
+
+// 内联进段之前整理被调 FB/FUNCTION 体：
+//  1) 体尾的 END_OF_PROGRAM(255) 剥掉：它是"段结束"标记，留在被内联的体里会把
+//     调用方剩下的部分整段截断（解释器的 case 255 直接 `pc = n; return`）。各语言
+//     的编译器（LD/IL/FBD/SFC）都以它收尾，只有 ST 的 FB/FUNCTION 体不带。
+//  2) 体**内部**的 255（IL 的 RET/RETC/RETCN 就编成它）不能跟着剥 —— 以前一刀
+//     全剥，"提前返回"静默消失、RET 之后的语句照跑。改写成 OP_JMP、目标=体长
+//     （解释器坐标里就是"跳到体末"），StLink 内联时平移到本体的输出拷出位置，
+//     语义与 ST 编译器生成的 RETURN 一致。
+void PreparePouBodyForInline(std::vector<IrOp>* ops) {
+    if (ops == nullptr) return;
+    while (!ops->empty() && ops->back().op == ir::OP_END_OF_PROGRAM)
+        ops->pop_back();
+    for (IrOp& o : *ops) {
+        if (o.op != ir::OP_END_OF_PROGRAM) continue;
+        o.op = ir::OP_JMP;
+        o.name1.clear();
+        o.name2.clear();
+        o.name3.clear();
+        o.literal = IrValue(static_cast<long long>(ops->size()));
+    }
+}
+
+} // namespace
+
+int RuntimeEngine::LoadAndCompile(const std::string& path,
+                                  const std::string& includeDir,
+                                  bool skipNetwork) {
     loaded_ = false;
     // 装载新工程先清空强制表：旧工程的槽名与新工程没有对应关系，留着就是
     // "某个名字永远写不进去"却又说不出为什么。CODESYS 同口径（下载清强制）。
@@ -989,9 +1357,13 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
 
     // FB/FUNCTION 编译产物进链接目录（不作独立执行段）。v1 仅 ST。
     // 工程 TYPE...END_TYPE 数据类型声明先行解析（全部 ST POU 共用）
-    // 工程文件所在目录：{#include} 的解析基准（POU 文本、TYPE 段、配置段都从这里找）
+    // 工程文件所在目录：{#include} 的解析基准（POU 文本、TYPE 段、配置段都从这里找）。
+    // includeDir 非空时用它 —— 上行下载的工程文本落在临时目录，按临时目录解析会让
+    // 所有 {#include} 找不到文件（在线修改因此静默丢半截程序）。
     std::string projDir;
-    {
+    if (!includeDir.empty()) {
+        projDir = includeDir;
+    } else {
         const size_t sep = path.find_last_of("/\\");
         if (sep != std::string::npos) projDir = path.substr(0, sep);
     }
@@ -1035,6 +1407,8 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
     StPouCatalog catalog;
     // VAR RETAIN 变量名汇总（各 ST 编译结果 + 声明表），装载末尾交给解释器
     std::vector<std::string> retainNames;
+    // VAR PERSISTENT 名单（与 retainNames 并行收集，但落盘介质与清除时机不同）
+    std::vector<std::string> persistentNames;
     // 定位变量（x AT %MW0）的名字→地址登记，装载末尾交给解释器引到 I/O 映像上
     std::vector<std::pair<std::string, std::string>> addrBindings;
     // 未完成定位（x AT %I*）：只用于装载日志提示"偏移待组态补"，不参与绑定
@@ -1060,15 +1434,17 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
     // 而不是拼接后的偏移（诊断按 POU 名索引，同一份文本编两次也只映射一次）。
     std::map<std::string, StIncludeMap> incMaps;
     std::vector<StPouSource> fbSrcs;
+    // 与 fbSrcs 同序的 POU 文档（**只含 ST 的**）：非 ST 的 FB/FUNCTION 不进
+    // CompileInDependencyOrder，所以不能用 fbSources 的下标去取 fbResults ——
+    // 那样会越界读到不存在的结果（fbResults 比 fbSources 短）。
+    std::vector<const PouDoc*> stFbSources;
     fbSrcs.reserve(fbSources.size());
+    stFbSources.reserve(fbSources.size());
     for (const PouDoc* pp : fbSources) {
         const PouDoc& pou = *pp;
-        if (pou.language != PouLanguage::St) {
-            std::fprintf(stderr,
-                         "%s: FUNCTION_BLOCK/FUNCTION 目前仅支持 ST 语言（当前 %s）\n",
-                         pou.name.c_str(), PouLangName(pou.language));
-            return 2;
-        }
+        // 非 ST 的 FB/FUNCTION 不走这条路：它们没有 {#include}（那是 ST 的预处理
+        // 指示），体在下面的"非 ST 分派编译"里用各自语言的编译器产出。
+        if (pou.language != PouLanguage::St) continue;
         StIncludeMap inc(pou.name);
         if (!inc.Expand(pou.text, projDir, projDir)) {
             for (const auto& d : inc.diags())
@@ -1079,7 +1455,16 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
             Log("POU '" + pou.name + "' 展开 {#include}：" + std::to_string(inc.files().size()) +
                 " 个文件");
         fbSrcs.push_back(StPouSource{pou.name, inc.text(), {}});
+        stFbSources.push_back(pp);
         incMaps.emplace(pou.name, std::move(inc));
+    }
+
+    // 非 ST 的 FB/FUNCTION 先把**签名**补进目录（接口只读变量表的 cls 列，不需要
+    // 编译），这样 ST 侧的调用点也能看见它们 —— 否则"ST 调用 IL 写的 FUNCTION"
+    // 会在 ST 编译阶段就被当成未声明 POU 拒掉，而体其实编得出来。
+    for (const PouDoc* pp : fbSources) {
+        if (pp->language == PouLanguage::St) continue;
+        catalog.push_back(SignatureOfPouDoc(*pp));
     }
 
     // 按依赖顺序编译（前向引用）：源码里 FB 的书写顺序不再要求"被调方在前"，
@@ -1101,15 +1486,21 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
         return 2;
     }
 
-    for (size_t i = 0; i < fbSources.size(); ++i) {
-        const PouDoc& pou = *fbSources[i];
+    for (size_t i = 0; i < stFbSources.size() && i < fbResults.size(); ++i) {
+        const PouDoc& pou = *stFbSources[i];
         const StCompileResult& r = fbResults[i];
         if (r.declarationOnly) {
             // {disable code generation} 段里的 POU：签名进目录供调用侧校验，但没有
             // 实现。必须说出来 —— 调用点会明确报错（StLink），这里给一条装载线索。
             Log("POU '" + pou.name + "' 只有声明（源码位于 {disable code generation} 段内），不产生代码");
         }
+        // 能编过但不该静默放过的提醒（目前只有 OOP 的"方法局部名遮住同名成员"）：
+        // 装载日志里留一行，免得用户对着"明明写了成员名却读到局部量"猜半天。
+        for (const auto& w : r.warnings)
+            Log("POU '" + pou.name + "' 第 " + std::to_string(w.line) + " 行：" +
+                w.message);
         for (const auto& n : r.retains) retainNames.push_back(n);
+        for (const auto& n : r.persistents) persistentNames.push_back(n);
         for (const auto& [nm, addr] : r.addrOf) addrBindings.emplace_back(nm, addr);
         for (const auto& [nm, loc] : r.incompleteLocs)
             incompleteLocs.push_back(nm + " AT " + loc);
@@ -1149,7 +1540,31 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
         lp.retVar = r.retVar;
         lp.isFunction = r.kind == StPouKind::Function;
         lp.sharedVars = r.sharedVars;
+        // OOP：实例自我前缀 —— 装载期 StLink 按它把 __self_<成员> 折回 <实例>_<成员>、
+        // 把 THIS.M()/SUPER.M() 的 name2="__self" 折成实例前缀本身。
+        lp.selfVar = r.selfVar;
         linkedPous[pou.name] = std::move(lp);
+
+        // OOP：方法按普通 FUNCTION 登记进链接目录（展平名 <类型>_<方法>）。方法是
+        // 独立的 POU 体，装载期与 FB/FUNCTION 走同一个 StLink 展开器 —— 不登记就是
+        // "编译期说能调、装载期报未定义的 POU"。
+        for (const StMethodResult& m : r.methods) {
+            if (!m.ok) continue;
+            StLinkedPou mlp;
+            mlp.ops = m.ops;
+            mlp.opLines = m.opLines;
+            mlp.declaredVars = m.declaredVars;
+            for (const auto& p : m.sig.varDecls) mlp.formals.push_back(p.name);
+            for (const auto& p : m.sig.inputs) mlp.inputs.push_back(p.name);
+            for (const auto& p : m.sig.outputs) mlp.outputs.push_back(p.name);
+            for (const auto& p : m.sig.inOuts) mlp.inOuts.push_back(p.name);
+            mlp.retVar = m.sig.retVar;
+            mlp.isFunction = true;
+            mlp.sharedVars = m.sharedVars;
+            mlp.declarationOnly = m.declarationOnly;
+            mlp.selfVar = m.selfVar;
+            linkedPous[m.sig.name] = std::move(mlp);
+        }
     }
 
     // 编译产物中的 ST_CALL 描述行：FB 实例前缀变量补入 PROGRAM 外部变量集
@@ -1169,6 +1584,10 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                     if (it == linkedPous.end())
                         continue;  // 未定义/未编译的 POU 由 ExpandStCalls 报错
                     if (op.name2.empty()) continue;   // FUNCTION：调用点没有实例状态
+                    // OOP 方法：它的形参/局部量是按**调用点序号**命名的（见 StLink 的
+                    // localPrefix），根本没有 "<实例>_<形参>" 这种槽。按名字补登记会造出
+                    // 一批没人用的槽，还可能把正好同名的成员槽清成 0。
+                    if (it->second.isFunction && !it->second.selfVar.empty()) continue;
                     const std::string inst = prefix + op.name2;
                     for (const auto& v : it->second.inputs)
                         externals->push_back(inst + "_" + v);
@@ -1194,10 +1613,200 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
         if (pou.language != PouLanguage::Ld) continue;
         registerFbInstances(pou.ir.ops, &externalVars);
     }
+    // FBD 段的跨周期状态槽（TON/TOF 的 acc、CTU/CTD 的 cv、R/F_TRIG 的 clkp…）。
+    // 编译器把它们派生在 "$<POU>_<实例>_xxx" 名字下并在 FbdCompileResult::stateVars
+    // 里报出来，这里登记类型与槽位 —— 不登记的话这些量只活在解释器的"读即建 0"
+    // 里：上位机（LA1/Modbus/OPC UA）按类型表与槽位枚举，都看不到定时器当前
+    // 累计时间、计数器当前值这些最该被监视的量。
+    std::vector<std::string> fbdStateVarNames;
     // 外部变量带类型表（ST PROGRAM 里访问外部结构体成员需要，例如工程自动生成的
     // AX0:AXIS_REF 上的 .Id）。FB 实例前缀名不在此表，按无类型标量退化（旧行为）。
     const std::vector<std::pair<std::string, std::string>> externalDecls =
         VisibleVarDecls(project_);
+
+    // ---- 非 ST 的 FB/FUNCTION（IL / FBD / SFC / LD）：分派到各自语言的编译器 ----
+    // 以前这里是"FUNCTION_BLOCK/FUNCTION 目前仅支持 ST"的硬拒绝。现在它们与 ST 的
+    // FB/FUNCTION 一样：编译成 IrOp → 进链接目录 → 由 ExpandStCalls 在装载期内联展开。
+    // 跨语言调用因此不再要求被调方是 ST —— 被调方只需要"有接口 + 有体"这两件事。
+    //
+    // 两条必须守住的规则：
+    //  · 接口从变量表的 cls 列派生（与编辑器声明表、ST 的 VAR_INPUT/... 同一口径）；
+    //  · 体尾的 END_OF_PROGRAM(255) 剥掉（见 PreparePouBodyForInline）：留在被内联的体里
+    //    会把调用方剩下的部分整段截断。
+    // 依赖序用"重试到不动点"：非 ST POU 可以调 ST POU（签名已在目录里），也可以调
+    // 别的非 ST POU（先编出来的先进目录）。一轮没有任何进展就停，剩下的按真错误报。
+    {
+        std::vector<const PouDoc*> pending;
+        for (const PouDoc* pp : fbSources)
+            if (pp->language != PouLanguage::St)
+                pending.push_back(pp);
+
+        auto compileBody = [&](const PouDoc& pou, std::vector<IrOp>* body,
+                               std::vector<std::string>* errs) -> bool {
+            switch (pou.language) {
+            case PouLanguage::Il: {
+                const IlContext ictx = BuildIlContext(&pou, types, catalog, baseExternals);
+                IlEngine il;
+                IlCompileResult r = il.Compile(pou.name, pou.text, ictx);
+                if (!r.ok) {
+                    for (const auto& e : r.errors)
+                        errs->push_back(pou.name + ":" + std::to_string(e.line) + ":" +
+                                        std::to_string(e.col) + ": " + e.message);
+                    return false;
+                }
+                *body = std::move(r.ops);
+                return true;
+            }
+            case PouLanguage::Fbd: {
+                FbdGraph g;
+                std::string jerr;
+                if (!FbdFromJson(pou.fbd, g, jerr)) {
+                    errs->push_back(pou.name + ": FBD 数据无效: " + jerr);
+                    return false;
+                }
+                FbdCompiler fc;   // 周期实参已无效（见 FbdCompiler.hpp）
+                std::vector<std::string> vars;
+                for (const auto& v : pou.vars) vars.push_back(v.name);
+                for (const auto& [n, t] : externalDecls) vars.push_back(n);
+                // 带类型的声明表（与 SFC 分支的 decls 同源）：FBD 的 REAL 通道
+                // 按它判实型，而且必须在这里给——编辑器 F7 编译用的是同一份表，
+                // 漏掉就会出现"编辑器编得过、装载期行为不同"的两套口径。
+                std::vector<std::pair<std::string, std::string>> fbdDecls =
+                    externalDecls;
+                for (const auto& v : pou.vars) fbdDecls.emplace_back(v.name, v.type);
+                FbdCompileResult r = fc.Compile(pou.name, g, vars, &catalog, &fbdDecls);
+                if (!r.ok) {
+                    for (const auto& e : r.errors)
+                        errs->push_back(pou.name + ": [" + e.nodeId + "] " + e.message);
+                    return false;
+                }
+                // FB/FUNCTION 自己的体也可能有有状态块（TON/CTU…），状态槽一并登记。
+                // PROGRAM 段那条路径（下面 2166 行附近）同样登记，两处共用同一个
+                // DeclareState 语义，避免"程序段能监视、功能块段不能"。
+                for (const auto& sv : r.stateVars) fbdStateVarNames.push_back(sv.first);
+                *body = std::move(r.ops);
+                return true;
+            }
+            case PouLanguage::Sfc: {
+                SfcChart ch;
+                std::string jerr;
+                if (!SfcFromJson(pou.sfc, ch, jerr)) {
+                    errs->push_back(pou.name + ": SFC 数据无效: " + jerr);
+                    return false;
+                }
+                SfcCompiler sc(project_.ethercat.cycleUs);
+                std::vector<std::string> ext;
+                for (const auto& v : pou.vars) ext.push_back(v.name);
+                for (const auto& [n, t] : externalDecls) ext.push_back(n);
+                for (const auto& n : baseExternals) ext.push_back(n);
+                // 本 POU 的变量表带类型（含 FB 实例声明）：动作体里的 `Cnt1(EN := x)`
+                // 要靠它认出 Cnt1 是 FB 实例而不是普通变量。
+                std::vector<std::pair<std::string, std::string>> decls = externalDecls;
+                for (const auto& v : pou.vars) decls.emplace_back(v.name, v.type);
+                const IlContext ictx = BuildIlContext(&pou, types, catalog, ext);
+                SfcCompileResult r =
+                    sc.Compile(pou.name, ch, ext, &ictx, &types, &catalog, &decls);
+                if (!r.ok) {
+                    for (const auto& e : r.errors)
+                        errs->push_back(pou.name + ": " + e.context + ": " + e.message);
+                    return false;
+                }
+                *body = std::move(r.ops);
+                return true;
+            }
+            case PouLanguage::Ld:
+                // LD 的 FB/FUNCTION 用保存期编译好的 ir.ops（与 LD PROGRAM 同一产物）。
+                if (pou.ir.ops.empty()) {
+                    errs->push_back(pou.name + ": 梯形图还没有编译产物（先保存一次工程）");
+                    return false;
+                }
+                *body = pou.ir.ops;
+                return true;
+            case PouLanguage::Ir:
+                // IR 级库 POU：体就是随库导入的编译产物（与 LD 同为"保存期产物直接
+                // 用"，只是没有源码）。接口由下面按 vars 的公共段派生，与 FBD/SFC
+                // 的非 ST FB 完全同一套 —— 调用侧无感知。
+                if (pou.ir.ops.empty()) {
+                    errs->push_back(pou.name + ": IR POU 没有编译产物（库文件损坏或导出不完整）");
+                    return false;
+                }
+                *body = pou.ir.ops;
+                return true;
+            default:
+                errs->push_back(pou.name + ": FUNCTION_BLOCK/FUNCTION 不支持的语言 '" +
+                                PouLangName(pou.language) + "'");
+                return false;
+            }
+        };
+
+        std::set<const PouDoc*> done;
+        std::vector<std::string> lastErrs;
+        bool progress = true;
+        while (progress && done.size() < pending.size()) {
+            progress = false;
+            lastErrs.clear();
+            for (const PouDoc* pp : pending) {
+                if (done.count(pp)) continue;
+                const PouDoc& pou = *pp;
+                std::vector<IrOp> body;
+                std::vector<std::string> errs;
+                if (!compileBody(pou, &body, &errs)) {
+                    for (auto& e : errs) lastErrs.push_back(std::move(e));
+                    continue;
+                }
+                PreparePouBodyForInline(&body);
+                const bool isFunc = pou.kind == PouKind::Function;
+                // FUNCTION 的返回值变量 = 与 POU 同名的那个变量（IEC 惯例）。它只能当
+                // 返回值用：再从变量表进一次 outputs/formals 会让"位置实参"元数多算一个
+                // （ST 侧 Dbl(21) 于是报"缺少实参 Dbl"）—— 与 ST 函数一致：返回值写在
+                // FUNCTION 头上，不在 VAR 段里。
+                std::string retName;
+                if (isFunc) {
+                    std::string low;
+                    for (char c : pou.name)
+                        low += static_cast<char>(std::tolower((unsigned char)c));
+                    for (const auto& v : pou.vars) {
+                        std::string vl;
+                        for (char c : v.name)
+                            vl += static_cast<char>(std::tolower((unsigned char)c));
+                        if (vl == low) { retName = v.name; break; }
+                    }
+                }
+                StLinkedPou lp;
+                lp.ops = std::move(body);
+                lp.isFunction = isFunc;
+                lp.retVar = retName;
+                for (const auto& v : pou.vars) {
+                    lp.declaredVars.push_back(v.name);
+                    fbVarTypes_[pou.name][v.name] = NormIecType(v.type);
+                    if (!retName.empty() && v.name == retName) continue;
+                    const std::string cls = VarClsOf(v.cls);
+                    if (cls == "INPUT") {
+                        lp.inputs.push_back(v.name);
+                        if (isFunc) lp.formals.push_back(v.name);
+                    } else if (cls == "OUTPUT") {
+                        lp.outputs.push_back(v.name);
+                        if (isFunc) lp.formals.push_back(v.name);
+                    } else if (cls == "IN_OUT") {
+                        lp.inOuts.push_back(v.name);
+                        if (isFunc) lp.formals.push_back(v.name);
+                    } else if (cls == "GLOBAL" || cls == "EXTERNAL") {
+                        // 与 ST 的 sharedVars 同判据：不加实例前缀，否则全局被拷成
+                        // 每次调用一份、写哪份都不对
+                        lp.sharedVars.push_back(v.name);
+                    }
+                }
+                linkedPous[pou.name] = std::move(lp);
+                done.insert(pp);
+                progress = true;
+            }
+        }
+        if (done.size() < pending.size()) {
+            for (const auto& e : lastErrs)
+                std::fprintf(stderr, "%s\n", e.c_str());
+            return 2;
+        }
+    }
 
     // PROGRAM POU：按任务顺序（无任务 = 声明顺序）逐个按语言编译为执行段；
     // LD 为正式 POU 语言 —— 每个 LD POU 用保存期编译的 ir.ops 独立成段
@@ -1274,6 +1883,7 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                 d.cls = "VAR_GLOBAL";
                 d.address = v.addr;
                 d.retain = v.retain;
+                d.persistent = v.persistent;
                 d.constant = v.constant;
                 d.init = v.hasInit ? v.init.AsInt() : 0;
                 d.initText = v.initText;
@@ -1459,7 +2069,9 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
         if (pou == nullptr || pou->kind != PouKind::Program) continue;
 
         std::vector<IrOp> ops;
-        if (pou->language == PouLanguage::Ld) {
+        if (pou->language == PouLanguage::Ld || pou->language == PouLanguage::Ir) {
+            // LD：保存期编译产物；Ir：随库导入的编译产物（库不装 PROGRAM，这个
+            // 分支只防御手写工程文件 —— 语义与 LD 相同：产物直接用、内联展开）。
             ops = pou->ir.ops;
             if (!ops.empty() && !linkedPous.empty()) {
                 std::vector<StLinkError> linkErrs;
@@ -1519,6 +2131,7 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                 return src.prefix + "." + n;
             };
             for (const auto& n : r.retains) retainNames.push_back(Q(n));
+            for (const auto& n : r.persistents) persistentNames.push_back(Q(n));
             for (const auto& [nm, addr] : r.addrOf)
                 addrBindings.emplace_back(Q(nm), addr);
             for (const auto& [nm, loc] : r.incompleteLocs)
@@ -1668,13 +2281,22 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                 rc = 2;
                 break;
             }
-            FbdCompiler fc(project_.ethercat.cycleUs);
+            // 实参已无作用（定时器增量改走 OP_TIME_NOW 差分，见 FbdCompiler.hpp）：
+            // 传 project_.ethercat.cycleUs 是个会误导人的无效实参。
+            FbdCompiler fc;
             // 本 POU 看不见的变量名一律拒绝（与 IL 分支同一判据：变量表 + 工程共享
             // 变量 + LD 符号 + IO 位 + 轴状态）
             std::vector<std::string> fbdVars;
             for (const auto& v : pou->vars) fbdVars.push_back(v.name);
             for (const auto& vd : VisibleVarDecls(project_)) fbdVars.push_back(vd.first);
-            FbdCompileResult r = fc.Compile(pou->name, g, fbdVars);
+            // 带类型的声明表（externalDecls 就是 VisibleVarDecls(project_)，
+            // 与 SFC 分支的 sfcDecls、编辑器 F7 编译同源）：FBD 的 REAL 通道
+            // 按它判实型，链式算术的类型沿连线前推。
+            std::vector<std::pair<std::string, std::string>> fbdTyped = externalDecls;
+            for (const auto& v : pou->vars) fbdTyped.emplace_back(v.name, v.type);
+            // catalog 给进去：块节点的 blockType 可以是一个 POU 名（FB/FUNCTION），
+            // 编成 OP_ST_CALL —— 以前 FBD 只认 21 个内建块，调不了工程里的 POU。
+            FbdCompileResult r = fc.Compile(pou->name, g, fbdVars, &catalog, &fbdTyped);
             if (!r.ok) {
                 for (const auto& e : r.errors) {
                     std::fprintf(stderr, "%s: [%s] %s\n", pou->name.c_str(),
@@ -1683,7 +2305,30 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                 rc = 2;
                 break;
             }
+            // 跨周期状态槽（TON 的 acc、CTU 的 cv、边沿记忆…）登记进共享变量表。
+            // 不登记的话它们只活在解释器里：VisibleVarDecls 枚举不到，OPC UA /
+            // Modbus 侧看不到定时器当前累计时间与计数器当前值。
+            for (const auto& [svName, svType] : r.stateVars) {
+                setType(svName, svType);
+                fbdStateVarNames.push_back(svName);
+            }
             ops = std::move(r.ops);
+            // 与 LD/ST/IL 同一条展开路径：解释器没有 OP_ST_CALL 的 case，不展开会
+            // 落到"未知 Op"并停止整段（等于这个块静默不干活）。
+            registerFbInstances(ops, &externalVars);
+            if (!ops.empty() && !linkedPous.empty()) {
+                std::vector<StLinkError> linkErrs;
+                if (!ExpandStCalls(ops, linkedPous, &linkErrs, nullptr, nullptr,
+                                   &fnOrdinals)) {
+                    for (const auto& e : linkErrs) {
+                        std::fprintf(stderr, "%s: FBD 调用链接失败(op#%d): %s\n",
+                                     pou->name.c_str(), e.opIndex,
+                                     e.message.c_str());
+                    }
+                    rc = 3;
+                    break;
+                }
+            }
             for (const auto& v : pou->vars) interp_.SetVar(v.name, v.init);
         } else if (pou->language == PouLanguage::Sfc) {
             SfcChart ch;
@@ -1698,7 +2343,21 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
             // 声明表与 IL POU 同一份：SFC 里挂 IL 动作体时，动作体能看见的名字与类型
             // 必须和 IL POU 里一致（否则"同一个动作在两种宿主里结论不同"）。
             const IlContext ictx = BuildIlContext(pou, types, catalog, externalVars);
-            SfcCompileResult r = sc.Compile(pou->name, ch, externalVars, &ictx);
+            // SFC 没有源码声明段：本 POU 的变量表（含 FB 实例声明 `Cnt1 : Cnt`）要带
+            // 类型进动作体/转换条件的可见集，否则 `Cnt1(EN := x)` 退化成"'Cnt1' 是
+            // 变量、不是 FB 实例"（实例类型查不到）。可见名同步补进 ext。
+            std::vector<std::pair<std::string, std::string>> sfcDecls = externalDecls;
+            std::vector<std::string> sfcExt = externalVars;
+            for (const auto& v : pou->vars) {
+                sfcDecls.emplace_back(v.name, v.type);
+                sfcExt.push_back(v.name);
+            }
+            // 本 POU 的变量表要**带类型**进动作体的外部表：FB 实例（`Cnt1 : Cnt`）的
+            // 类型名是 FB 名，stengine 会照签名表把它认成 FB 实例（否则退化成普通变量）。
+            // 动作体/转换条件里的 POU 调用与 ST POU 同一口径：类型表 + 已编译 POU 的
+            // 签名表都要给，否则动作体里的 `fb1(IN := x)` 只能退化成未解析调用。
+            SfcCompileResult r =
+                sc.Compile(pou->name, ch, sfcExt, &ictx, &types, &catalog, &sfcDecls);
             if (!r.ok) {
                 for (const auto& e : r.errors) {
                     std::fprintf(stderr, "%s: %s: %s\n", pou->name.c_str(),
@@ -1708,6 +2367,23 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                 break;
             }
             ops = std::move(r.ops);
+            // 动作体里的 POU 调用（ST 的 `fb1(...)`、IL 的 `CAL fb1`）编成 OP_ST_CALL，
+            // 必须在这里展开：解释器没有它的 case，未展开会落到"未知 Op"并停止整段
+            // —— 以前 SFC 段不走这一步，IL 动作体写 CAL 就是那个症状。
+            registerFbInstances(ops, &externalVars);
+            if (!ops.empty() && !linkedPous.empty()) {
+                std::vector<StLinkError> linkErrs;
+                if (!ExpandStCalls(ops, linkedPous, &linkErrs, nullptr, nullptr,
+                                   &fnOrdinals)) {
+                    for (const auto& e : linkErrs) {
+                        std::fprintf(stderr, "%s: SFC 调用链接失败(op#%d): %s\n",
+                                     pou->name.c_str(), e.opIndex,
+                                     e.message.c_str());
+                    }
+                    rc = 3;
+                    break;
+                }
+            }
             for (const auto& v : pou->vars) interp_.SetVar(v.name, v.init);
         } else {  // FUNCTION_BLOCK/FUNCTION 已在上面过滤，其余语言未知
             std::fprintf(stderr, "%s: 不支持的 POU 语言\n", pou->name.c_str());
@@ -1784,6 +2460,23 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
         interp_.SetRetainVars(std::move(retains));
     }
 
+    // VAR PERSISTENT 名单（IEC 61131-3 第 3 版）：与 RETAIN 同一条"已有值就跳过
+    // 初始化"的机制，但生命周期更长 —— 冷复位不清，只有显式"删除保持数据"才清。
+    // 因此名单必须**独立**登记，混进 RETAIN 会让冷复位把该留的量一起清掉。
+    {
+        std::vector<std::string> persistents;
+        for (const auto& v : project_.globals)
+            if (v.persistent) persistents.push_back(v.name);
+        for (const auto& p : project_.pous)
+            for (const auto& v : p.vars)
+                if (v.persistent) persistents.push_back(v.name);
+        for (const auto& n : persistentNames) persistents.push_back(n);
+        std::sort(persistents.begin(), persistents.end());
+        persistents.erase(std::unique(persistents.begin(), persistents.end()),
+                          persistents.end());
+        interp_.SetPersistentVars(std::move(persistents));
+    }
+
     // 定位变量登记：名字读写因此穿过 I/O 映像，与同一格的其它写法共用存储单元。
     // 顺带把地址区间冲突在这里报出来（%MW0 与 %MB0 重叠是合法视图，不是错误；
     // 错误是**同一格被两个不同宽度的名字声明**这类自相矛盾，交给 DirectAddr 判）。
@@ -1814,6 +2507,11 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
     }
     for (const auto& p : project_.pous)
         for (const auto& v : p.vars) setType(v.name, v.type);
+    // FBD 有状态块的跨周期内部量：类型已在编译各 FBD 段时登记（setType），这里补
+    // 建槽位，让上位机在扫描线程启动前读写就能命中（否则首写被"只写已存在槽位"
+    // 守卫静默跳过，与 ioBit/轴状态同一个道理）。名字都带 $ 前缀，不与工程声明
+    // 的变量重名，也就不进跨 POU 重名检查。
+    for (const auto& n : fbdStateVarNames) interp_.InitVar(n, 0);
     // IO 位与轴状态变量是程序的已知外部变量：加载期预建槽位，上位机
     //（LA1/Modbus/OPC UA）在扫描线程启动前读写才命中 —— 否则槽位要等首个扫描
     // 周期注入反馈才创建，SetVars 的"只写已存在槽位"守卫会把首写静默跳过。
@@ -1901,19 +2599,84 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
                 std::to_string(allVarConfigs.size()) + " 条已绑定");
     }
 
-    interp_.SetWarnSink([this](const std::string& m) { Log("警告: 解释器 " + m); });
+    // 运行期故障同时进诊断缓冲区：纯文本日志只能"人读一遍"，进缓冲区之后上位机
+    // 才能按码/级别过滤、确认、清除。code 用 1000+op 号，同因同码便于合并计数。
+    interp_.SetWarnSink([this](const std::string& m) {
+        Log("警告: 解释器 " + m);
+        int op = 0;
+        if (m.compare(0, 3, "op=") == 0) {
+            const std::size_t sp = m.find(' ');
+            if (sp != std::string::npos) op = std::atoi(m.substr(3, sp - 3).c_str());
+        }
+        PushDiag(1000 + op, kDiagWarning, kDiagApp, m, "interpreter");
+    });
     // 网络组态驱动先起：Modbus/EtherNet/IP/Melsec 主站与从站的通道要在下面
-    // ApplyIoConfig 合成有效映射表之前就位（驱动起不来只记日志，不阻断装载）
+    // ApplyIoConfig 合成有效映射表之前就位（驱动起不来只记日志，不阻断装载）。
+    // skipNetwork（在线修改的预编译）：现场的驱动归正在运行的引擎管，这里不能再起
+    // 一套 —— 同一个从站会收到双份轮询，监听端口也bind 不上去。
     std::string netErr;
-    if (!net_.Setup(project_.network, netErr) && !netErr.empty()) {
-        Log("网络组态: " + netErr);
+    if (!skipNetwork) {
+        if (!net_.Setup(project_.network, netErr) && !netErr.empty()) {
+            Log("网络组态: " + netErr);
+        }
+        Log("网络组态: 驱动 " + std::to_string(net_.ActiveDriverCount()) + " 个、数据链接 " +
+            std::to_string(net_.Bindings().size()) + " 条（驱动明细见上一行）");
+    } else {
+        Log("网络组态: 预编译模式，不启动驱动（现场驱动由运行中的引擎继续持有）");
     }
-    Log("网络组态: 驱动 " + std::to_string(net_.ActiveDriverCount()) + " 个、数据链接 " +
-        std::to_string(net_.Bindings().size()) + " 条（驱动明细见上一行）");
     // 按工程 io 段接上"对面"：解释器每个周期头灌输入、周期尾推输出
     ApplyIoConfig();
     // 按工程 memory 段给 %M/%I/%Q 定容并实算各区已用（记忆区划分）
     if (!ApplyMemoryConfig()) return 6;
+    // 位宽补注：SHL/SHR/ROL/ROR/按位 NOT 必须在**操作数声明位宽**内回绕（IEC 61131-3
+    // 结果类型 = 操作数类型）。ST 段在编译期就带上了位宽；LD 段现在也在产码期带上
+    // （intcode.cpp 按宿主递进的声明表填 literal），这里只对带不上宽度的段兜底 ——
+    // FBD 的图元只存变量名，编译期拿不到声明类型。
+    // 不补的话 `w : WORD; w := SHL(w,1)` 会在 64 位存储槽上一路涨到 2^16 以上。
+    {
+        std::map<std::string, int> bits;
+        auto addBits = [&bits](const std::string& n, const std::string& t) {
+            if (n.empty()) return;
+            const StBasicType bt = StClassifyBasic(NormIecType(t));
+            const StBasicTypeInfo* info = StFindBasic(bt);
+            // 位串/整型才有位宽；BOOL 记 1 位（按位 NOT 在 1 位上等价逻辑非）。
+            // 实型/字符串/时间族不参与——它们的移位在编译期就被拒了。
+            if (info == nullptr || info->isReal || info->isString ||
+                StIsTimeFamily(bt)) return;
+            bits.emplace(n, info->bits);
+        };
+        for (const auto& v : project_.globals) addBits(v.name, v.type);
+        for (const auto& p : project_.pous)
+            for (const auto& v : p.vars) addBits(v.name, v.type);
+        // ST POU 的声明在源码里，varTypes_ 是装载期登记好的那份（含 FB 实例派生名）
+        for (const auto& [n, t] : varTypes_) addBits(n, t);
+        std::size_t nOps = 0;
+        for (auto& seg : segments) nOps += StAnnotateOpBits(seg, bits);
+        if (nOps > 0)
+            Log("位宽补注: " + std::to_string(nOps) +
+                " 处移位/旋转/按位取反按声明位宽计算");
+    }
+    // 残留调用复检：解释器没有 OP_ST_CALL 的 case，任何没被 ExpandStCalls 展开
+    // 掉的调用都会在扫描期落到"未知 Op 停段"——工程一个 FB/FUNCTION 都没有时，
+    // 五处装载期展开点全部被 `!linkedPous.empty()` 短路，这里的兜底扫描就是
+    // 唯一能把它在装载期点名的地方（引用未定义 POU、形参不匹配的静默通过路径）。
+    {
+        for (std::size_t si = 0; si < segments.size(); ++si) {
+            for (const IrOp& op : segments[si]) {
+                if (op.op != ir::OP_ST_CALL || op.literal != 0) continue;
+                std::fprintf(stderr,
+                             "%s: POU 调用 '%s' 未被展开（引用了未定义的 "
+                             "FB/FUNCTION，或装载期链接被跳过），拒绝装载\n",
+                             segmentPous[si].c_str(), op.name1.c_str());
+                rc = 3;
+            }
+        }
+        if (rc != 0) return rc;
+    }
+    // 原生编译要在 move 之前做：编译器需要读全部段的 Op（它对 segments 只读）。
+    // 失败即 nativeReady_ = false，后面三个执行入口原样走解释器 —— 装载流程
+    // 不会因为"这台机器没有 C 编译器"而失败。
+    nativeReady_ = TryBuildNative(segments);
     interp_.SetSegments(std::move(segments));
     BuildSchedule(segmentPous);
     // 标准库定时器的时间源：逻辑时钟按**基周期**推进（有任务表时是最快任务的周期）
@@ -1932,6 +2695,24 @@ int RuntimeEngine::LoadAndCompile(const std::string& path) {
 
     axisVars_.clear();
     for (const auto& a : project_.ethercat.axes) axisVars_.push_back(AxisStatusVars(a.name));
+    BuildMotionLayer();
+    // 记住工程源码：有了它，之后（下载成功/在线修改时）才能把当前程序落盘成
+    // 启动工程。下载路径会再用 SetBootProjectText 覆盖一次（下发文本才是权威），
+    // 这里兜住"用 --project 直接启动"的场景 —— 否则那种启动方式没有文本可持久化。
+    {
+        std::ifstream srcf(path, std::ios::binary);
+        if (srcf) {
+            std::ostringstream ss;
+            ss << srcf.rdbuf();
+            bootProjectText_ = ss.str();
+        }
+    }
+    // 冷/热复位基准（初值已落地、扫描还没开始，此刻拍下的就是"刚下载完"的状态）
+    CaptureColdValues();
+    // 保持区：有 boot 保持区就恢复 RETAIN / PERSISTENT 现值，没有就从初值起步
+    //（不阻断装载）。两个文件分别恢复 —— 生命周期不同，读哪个恢复哪个。
+    RestoreRetainFromBoot();
+    RestorePersistentFromBoot();
     loaded_ = true;
     return 0;
 }
@@ -2121,6 +2902,12 @@ std::vector<std::string> RuntimeEngine::RecentLog(std::size_t maxN) {
                                     logRing_.end());
 }
 
+void RuntimeEngine::SetFakeActionDelayUs(long long us) {
+    fakeActionDelayUs_ = us;
+    bridge_.FakeSetActionDelayUs(us);
+    if (mcFake_) mcFake_->SetActionDelayUs(us);
+}
+
 bool RuntimeEngine::StartEtherCat(const std::string& adapter, std::string& err) {
     if (fakeMode_) {
         // fake 模拟：从站数取工程配置最大 slave+1，覆盖所有轴与 IO 位
@@ -2135,10 +2922,14 @@ bool RuntimeEngine::StartEtherCat(const std::string& adapter, std::string& err) 
     Log("EtherCAT Init 成功: adapter=" + adapter + ", 从站数=" + std::to_string(slaveCount));
 
     for (const auto& a : project_.ethercat.axes) {
-        // 规格要求：SetDCParam(slave, cycleUs, 0)。
-        // 注意：SOEM ec_dcsync0 的 cycletime 惯例为 ns（示例代码传 8000000），
-        // 此处按规格字面传 cycleUs 值；若驱动 DC 同步异常需改为 ns（cycleUs*1000）。
-        bridge_.SetDCParam(a.slave, static_cast<unsigned>(EffectiveCycleUs()), 0);
+        // DC 同步周期必须传**纳秒**：SOEM 把这值直接写进 ESC 的 0x09A0/0x09A1
+        // 周期寄存器（单位 ns），从站据此对齐 SYNC0。EffectiveCycleUs() 是微秒
+        // （典型 1000 = 1ms），不乘 1000 会按 1µs 配 DC —— 比基周期快一千倍，
+        // 从站跟不上就报同步丢失/丢步，多轴等距同步直接失效。
+        // 处理顺序：本函数只登记参数，真正的 ec_configdc + ec_dcsync0 在
+        // bridge_.Config() 里（Config 的末尾调 ConfigDC），顺序已正确。
+        bridge_.SetDCParam(a.slave,
+                           static_cast<unsigned>(EffectiveCycleUs()) * 1000u, 0);
         bridge_.SetHomeParam(a.slave, a.home.method, a.home.speedSwitch,
                              a.home.speedZero, a.home.acc);
     }
@@ -2164,6 +2955,23 @@ bool RuntimeEngine::StartEtherCat(const std::string& adapter, std::string& err) 
     }
 
     for (const auto& a : project_.ethercat.axes) bridge_.SetMode(a.slave, a.mode);
+    // motion 层挂后端：supervisor 的总线动作经 DeferredMotionBackend 在扫描拍锁外
+    // 排空。fake 模式用 FakeMotionBackend（按基周期确定性积分，不再走 bridge 的
+    // 墙钟 FakeMotor）；真机用 EtherCatMotionBackend（SOEM 往返）。
+    if (!mcAxes_.empty()) {
+        if (fakeMode_) {
+            mcFake_ = std::make_unique<FakeMotionBackend>(mcAxes_.size());
+            mcFake_->SetActionDelayUs(fakeActionDelayUs_);
+            mcDeferred_ = std::make_unique<DeferredMotionBackend>(mcFake_.get());
+        } else {
+            std::vector<int> slaves;
+            slaves.reserve(project_.ethercat.axes.size());
+            for (const auto& a : project_.ethercat.axes) slaves.push_back(a.slave);
+            mcBackend_ = std::make_unique<EtherCatMotionBackend>(bridge_, std::move(slaves));
+            mcDeferred_ = std::make_unique<DeferredMotionBackend>(mcBackend_.get());
+        }
+        for (auto& sup : mcAxes_) sup->AttachBackend(mcDeferred_.get());
+    }
     // 主站跑起来了才问得到各从站的位数：通道表越界在这里如实报，装载期不猜
     CheckIoMapBounds();
     return true;
@@ -2185,6 +2993,11 @@ void RuntimeEngine::SetState(RunState s) {
 }
 
 void RuntimeEngine::StopAllAxes() {
+    // MC 路径：先在 motion 层解除全部电平/命令（失能会中止在动命令并锁外排空
+    // Disable/Stop 到总线）。与旧梯形图 ELEM_SERVO 通道的直接 bridge 停止并存
+    // （Task 11 再统一到同一 supervisor）。
+    for (auto& sup : mcAxes_) sup->SetPower(false, false, false);
+    if (!mcAxes_.empty()) PumpMotion(0.0);
     if (!bridge_.Up()) return;
     for (const auto& a : project_.ethercat.axes) {
         bridge_.Stop(a.slave);
@@ -2195,6 +3008,15 @@ void RuntimeEngine::StopAllAxes() {
 
 void RuntimeEngine::Quit() {
     if (quit_.exchange(true)) return;
+    // 退出前写一次保持区：正常停机（不是掉电）时这是最后一次机会，别让
+    // "重启后计数器归零"变成固定现象。RETAIN 与 PERSISTENT 各写各的介质。
+    {
+        std::string e;
+        if (!SaveBootRetain(&e) && !e.empty())
+            Log("警告: 退出时 RETAIN 落盘失败: " + e);
+        if (!SaveBootPersistent(&e) && !e.empty())
+            Log("警告: 退出时 PERSISTENT 落盘失败: " + e);
+    }
     if (scanThread_.joinable()) {
         // 一个卡死的周期不能变成"进程退不掉、也没人说为什么"：阻塞式从站调用
         //（Move/JogS/Home 设计上就是几百毫秒）与网络驱动都可能长阻塞。所以先有界
@@ -2265,14 +3087,35 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
             // 不按任务各自灌/推 —— 那样同一拍里两个任务会看到两份不同的输入。
             interp_.CycleStart();
             RunScheduledCycle(nowUs);
-            interp_.FlushOutputs();
+            // 调试闸门：命中断点时解释器停在断点 Op 前。**这一拍不推输出** ——
+            // 半截计算的结果送出去就是现场误动作（与 irvm 里"周期跑完才推输出"
+            // 的约定同一条口径）。
+            if (!interp_.Paused()) interp_.FlushOutputs();
         } else {
-            interp_.RunOneCycle();   // 无任务表：段序全跑（与历史行为一致）
+            RunFullCycle();   // 无任务表：段序全跑（与历史行为一致；闸门在 irvm 内）
         }
-        WriteOutputs();
+        // 输出只有这一条路：%Q 映像（含绑到映像上的命名 ioBits）由 FlushOutputs
+        // 周期尾一次性推到板。以前 ioBits 走 WriteOutputs 旁路直连 bridge_.SetIO，
+        // 与映像各推各的 —— 现在合并了，"输出没出去"只看映像→板这一处。
         actions = interp_.TakeActions();
+        (void)interp_.TakeMcActions();  // MC 命令已由 MotionHost 直派 supervisor
+        if (interp_.Paused()) {
+            // 命中断点：这一拍只算到一半，运动动作同样不该派发（输出已被上面的
+            // 闸门挡住），并让 RunState 落回 Paused —— 扫描循环下一轮就不再执行，
+            // 等 DebugContinue / DebugStep。
+            actions.clear();
+            debugPaused_.store(true, std::memory_order_relaxed);
+            state_.store(RunState::Paused, std::memory_order_relaxed);
+            Log("调试: 命中断点，停在段 " + std::to_string(interp_.CurrentSeg()) +
+                " 的第 " + std::to_string(interp_.CurrentPc()) + " 条指令");
+        }
     }
     ExecuteActions(actions);
+    // motion 层泵送锁外执行：延迟总线动作排空 + 反馈 + supervisor.Update(dt)
+    PumpMotion(static_cast<double>(BasePeriodUs()) / 1'000'000.0);
+    // RETAIN 周期落盘（锁外；默认 5s 一次）。掉电时最多丢一个周期的量，
+    // 而不是"从没写过保持区"。
+    PersistRetainIfDue();
 }
 
 void RuntimeEngine::InjectFeedback() {
@@ -2280,6 +3123,18 @@ void RuntimeEngine::InjectFeedback() {
     for (size_t i = 0; i < axes.size() && i < axisVars_.size(); ++i) {
         const auto& a = axes[i];
         const auto& names = axisVars_[i];  // _ACT_POS/_ACT_SPD/_BUSY/_DONE/_ERR/_HOMED
+        if (mcFake_) {
+            // fake 统一后（Task 11）：旧 6 状态变量与 MC FB 读同一运动层后端
+            // （counts 原始值，与旧 bridge FakeMotor 反馈同形态/同量程）。
+            const auto axis = static_cast<motion::McAxisId>(i);
+            interp_.SetVar(names[0], mcFake_->PositionCounts(axis));
+            interp_.SetVar(names[1], mcFake_->VelocityCounts(axis));
+            interp_.SetVar(names[2], mcFake_->IsBusyAxis(axis) ? 1 : 0);
+            interp_.SetVar(names[3], mcFake_->IsDoneAxis(axis) ? 1 : 0);
+            interp_.SetVar(names[4], mcFake_->IsErrorAxis(axis) ? 1 : 0);
+            interp_.SetVar(names[5], mcFake_->IsHomeAxis(axis) ? 1 : 0);
+            continue;
+        }
         interp_.SetVar(names[0], bridge_.ActPosition(a.slave));
         interp_.SetVar(names[1], bridge_.ActSpeed(a.slave));
         interp_.SetVar(names[2], bridge_.IsBusy(a.slave) ? 1 : 0);
@@ -2287,66 +3142,303 @@ void RuntimeEngine::InjectFeedback() {
         interp_.SetVar(names[4], bridge_.IsError(a.slave) ? 1 : 0);
         interp_.SetVar(names[5], bridge_.IsHome(a.slave) ? 1 : 0);
     }
-    for (const auto& b : project_.ethercat.ioBits) {
-        if (b.input) interp_.SetVar(b.name, bridge_.GetIO(b.slave, b.idx) ? 1 : 0);
-    }
+    // 命名 ioBits 不再在这里注入：装载期已把每个 ioBit 绑到 %I/%Q 的映像地址上，
+    // 由周期头的 RefreshInputs 统一搬运（与 %IX/%QX 同一条通路）。以前这里是第二条
+    // 旁路（bridge_.GetIO 直接写变量），"输入没进来"得两处分开查。
 }
 
 void RuntimeEngine::ExecuteActions(const std::vector<ServoAction>& actions) {
     const auto& axes = project_.ethercat.axes;
-    for (const auto& act : actions) {
-        if (act.axis < 0 || act.axis >= static_cast<int>(axes.size())) {
+    // Task 11：旧梯形图 ELEM_SERVO_*（IR 105-109）通道不再直连 bridge，统一适配到
+    // MC 同一套 AxisSupervisor——与 MC_* FB 共用仲裁/使能/剖面，后端（真机 bridge
+    // 或 fake FakeMotionBackend）由 supervisor 经 DeferredMotionBackend 锁外排空。
+    // 轴号映射不变（ServoAction.axis = ethercat.axes 0 基下标）。
+    // 旧元件数值为 counts 原始值，按轴 Scale 反算工程单位后再投 supervisor。
+    // 使能先于本拍其他动作派发（旧程序常把使能与定位放同一拍，rung 序不保证在前；
+    // 旧 bridge Move 内部也有 IsEnable 守卫，未使能静默 no-op，这里被拒同样丢弃）。
+    auto adaptOne = [&](const ServoAction& act) {
+        if (act.axis < 0 || act.axis >= static_cast<int>(axes.size()) ||
+            act.axis >= static_cast<int>(mcAxes_.size())) {
             Log("警告: 伺服动作轴号越界 axis=" + std::to_string(act.axis) +
                 "，忽略（kind=" + ServoKindName(act.kind) + "）");
-            continue;
+            return;
         }
-        int slave = axes[act.axis].slave;
-        std::string msg = std::string("伺服动作下发: kind=") + ServoKindName(act.kind) +
-                          " axis=" + std::to_string(act.axis) +
-                          " slave=" + std::to_string(slave);
+        const auto ai = static_cast<std::size_t>(act.axis);
+        auto& sup = *mcAxes_[ai];
+        // 旧 fake bridge 的 Move/JogS/Home 不看使能位（FakeMotor 直接起剖面），
+        // runtime_lock_test 等旧通道用法依赖这一行为：fake 模式下未显式使能也动。
+        // 真机路径保持严格（与驱动器内部状态字守卫等价：未使能→拒绝/no-op）。
+        const bool legacyAutoPower = fakeMode_ && !sup.PowerRequested();
+        if (legacyAutoPower && act.kind != ServoKind::Enable &&
+            act.kind != ServoKind::Stop)
+            sup.SetPower(true, true, true);
+        const motion::AxisScale& sc = sup.Scale();
+        const std::string prefix = std::string("伺服动作下发(motion): kind=") +
+                                   ServoKindName(act.kind) + " axis=" +
+                                   std::to_string(act.axis) +
+                                   " slave=" + std::to_string(axes[ai].slave);
         switch (act.kind) {
-        case ServoKind::Move:
-            msg += " pos=" + std::to_string(act.position) + " speed=" + std::to_string(act.speed) +
-                   " acc=" + std::to_string(act.acc) + " dec=" + std::to_string(act.dec) +
-                   " abs=" + (act.absMove ? "1" : "0");
-            Log(msg);
-            bridge_.Move(slave, static_cast<int>(act.position),
-                         static_cast<unsigned>(act.speed), static_cast<unsigned>(act.acc),
-                         static_cast<unsigned>(act.dec), act.absMove);
-            break;
-        case ServoKind::Jog:
-            // SERVO_JOG 映射 JogS（依据 EtherCatManager.cpp 源码研读，见
-            // EtherCatBridge.h 注释 4）：梯形图编译器只为 JOG 暂存 speed/acc/dec
-            // 三个槽位（third_party/ladder/intcode.cpp ELEM_SERVO_JOG，无 position），
-            // Jog(distance) 需要距离参数故不适用；JogS 即速度模式点动。
-            // 方向：speed 为有符号值，转 uint32 后保持二补码位型（CiA402 60FF
-            // 为有符号 32 位速度），负速即反向。
-            msg += " speed=" + std::to_string(act.speed) + " acc=" + std::to_string(act.acc) +
-                   " dec=" + std::to_string(act.dec);
-            Log(msg);
-            bridge_.JogS(slave, true, static_cast<unsigned>(act.speed),
-                         static_cast<unsigned>(act.acc), static_cast<unsigned>(act.dec));
-            break;
         case ServoKind::Enable:
-            msg += " enable=" + (act.enable ? std::string("1") : std::string("0"));
-            Log(msg);
-            bridge_.Enable(slave, act.enable);
+            // 电平使能：旧元件为沿触发但语义是"使能/失能驱动器"，SetPower 内部
+            // 保持电平直到下一次相反调用。
+            Log(prefix + " enable=" + (act.enable ? "1" : "0"));
+            sup.SetPower(act.enable, true, true);
             break;
-        case ServoKind::Home:
-            Log(msg);
-            bridge_.Home(slave);
-            break;
-        case ServoKind::Stop:
-            Log(msg);
-            bridge_.Stop(slave);
+        case ServoKind::Move: {
+            motion::MoveRequest req;
+            req.kind = act.absMove ? motion::MoveKind::Absolute
+                                   : motion::MoveKind::Relative;
+            req.position = motion::CountsToPosition(act.position, sc);
+            req.velocity = motion::CountsToVelocity(act.speed, sc);
+            req.accel = motion::CountsToAccel(act.acc, sc);
+            req.decel = motion::CountsToAccel(act.dec, sc);
+            motion::ErrorId err = motion::ErrorId::None;
+            const int ticket = sup.Submit(req, err);
+            if (ticket > 0) {
+                Log(prefix + " pos=" + std::to_string(act.position) +
+                    " speed=" + std::to_string(act.speed) +
+                    " acc=" + std::to_string(act.acc) +
+                    " dec=" + std::to_string(act.dec) +
+                    " abs=" + (act.absMove ? "1" : "0") +
+                    " ticket=" + std::to_string(ticket));
+            } else {
+                Log("警告: " + prefix + " 被 motion 层拒绝 error=" +
+                    std::to_string(static_cast<int>(err)));
+            }
             break;
         }
-    }
+        case ServoKind::Jog: {
+            // 旧 SERVO_JOG → JogS 速度模式（电平，rung 通电每拍重复下发）。
+            const double vel = motion::CountsToVelocity(act.speed, sc);
+            sup.SetJog(vel >= 0.0, vel < 0.0, std::abs(vel),
+                       motion::CountsToAccel(act.acc, sc),
+                       motion::CountsToAccel(act.dec, sc));
+            break;
+        }
+        case ServoKind::Home: {
+            motion::MoveRequest req;
+            req.kind = motion::MoveKind::Home;
+            req.position = 0.0;  // 旧元件回零完成坐标 = 0
+            motion::ErrorId err = motion::ErrorId::None;
+            const int ticket = sup.Submit(req, err);
+            if (ticket <= 0)
+                Log("警告: " + prefix + " 被 motion 层拒绝 error=" +
+                    std::to_string(static_cast<int>(err)));
+            else
+                Log(prefix + " ticket=" + std::to_string(ticket));
+            break;
+        }
+        case ServoKind::Stop: {
+            // 旧 STOP 元件无对应解除元件：用 Halt（减速到停、不锁定），
+            // 避免 MC_Stop 锁把旧通道轴永久锁在 Stopping。
+            motion::ErrorId err = motion::ErrorId::None;
+            sup.SubmitHalt(err);
+            Log(prefix);
+            break;
+        }
+        }
+    };
+    for (const auto& act : actions)
+        if (act.kind == ServoKind::Enable) adaptOne(act);
+    for (const auto& act : actions)
+        if (act.kind != ServoKind::Enable) adaptOne(act);
 }
 
-void RuntimeEngine::WriteOutputs() {
-    for (const auto& b : project_.ethercat.ioBits) {
-        if (!b.input) bridge_.SetIO(b.slave, b.idx, interp_.GetVar(b.name) != 0);
+// ---- motion 层接入（MC_* FB 经 irvm MotionHost → AxisSupervisor）-------------
+
+void RuntimeEngine::BuildMotionLayer() {
+    namespace ir = ladderapp::ir;
+    mcAxes_.clear();
+    mcBackend_.reset();
+    mcFake_.reset();
+    mcDeferred_.reset();
+    for (std::size_t i = 0; i < project_.ethercat.axes.size(); ++i) {
+        const auto& a = project_.ethercat.axes[i];
+        motion::AxisMotionConfig cfg;
+        cfg.name = a.name;
+        cfg.slave = a.slave;
+        cfg.unit = a.unit;
+        cfg.scale.num = a.countsPerUnitNum;
+        cfg.scale.den = a.countsPerUnitDen;
+        mcAxes_.push_back(std::make_unique<motion::AxisSupervisor>(
+            static_cast<motion::McAxisId>(i), cfg));
+    }
+
+    MotionHost host;
+    host.command = [this](const McCommand& c) -> McResult {
+        namespace ir = ladderapp::ir;
+        McResult res;
+        const int axis = static_cast<int>(c.I(ir::kMcArgAxis));
+        if (axis < 0 || axis >= static_cast<int>(mcAxes_.size())) {
+            res.errorCode = static_cast<unsigned>(motion::ErrorId::AxisOutOfRange);
+            return res;
+        }
+        auto& sup = *mcAxes_[static_cast<std::size_t>(axis)];
+        const auto i = [&](int slot) -> long long { return c.I(slot); };
+        const auto r = [&](int slot) -> double { return c.R(slot); };
+        const int k = c.kind;
+        if (k == static_cast<int>(ir::McCmdKind::Power)) {
+            sup.SetPower(i(ir::kMcArgI1) != 0, i(ir::kMcArgI2) != 0,
+                         i(ir::kMcArgI3) != 0);
+            res.iv = 1;
+            return res;
+        }
+        if (k == static_cast<int>(ir::McCmdKind::JogLevel) ||
+            k == static_cast<int>(ir::McCmdKind::JogFwd) ||
+            k == static_cast<int>(ir::McCmdKind::JogBack)) {
+            long long mask = i(ir::kMcArgI1);
+            if (k == static_cast<int>(ir::McCmdKind::JogFwd)) mask = 1;
+            if (k == static_cast<int>(ir::McCmdKind::JogBack)) mask = 2;
+            sup.SetJog((mask & 1) != 0, (mask & 2) != 0,
+                       r(ir::kMcRArgVel), r(ir::kMcRArgAcc), r(ir::kMcRArgDec));
+            res.iv = 1;
+            return res;
+        }
+        if (k == static_cast<int>(ir::McCmdKind::ReleaseStop)) {
+            sup.ReleaseStop();
+            res.iv = 1;
+            return res;
+        }
+        if (k == static_cast<int>(ir::McCmdKind::ProbeArm)) {
+            motion::ErrorId perr = motion::ErrorId::None;
+            int pt = sup.ArmProbe(i(ir::kMcArgI1) != 0,
+                                  i(ir::kMcArgI2) != 0, perr);
+            res.iv = pt;
+            if (pt <= 0) res.errorCode = static_cast<unsigned>(perr);
+            return res;
+        }
+        if (k == static_cast<int>(ir::McCmdKind::ProbeAbort)) {
+            motion::ErrorId perr = motion::ErrorId::None;
+            res.iv = sup.AbortProbe(perr);
+            return res;
+        }
+        if (k == static_cast<int>(ir::McCmdKind::SdoRead) ||
+            k == static_cast<int>(ir::McCmdKind::SdoReadBool)) {
+            const bool asBool = k == static_cast<int>(ir::McCmdKind::SdoReadBool);
+            motion::ErrorId serr = motion::ErrorId::None;
+            int pt = sup.SubmitSdoRead(
+                static_cast<std::uint32_t>(i(ir::kMcArgI1)), asBool, serr);
+            res.iv = pt;
+            if (pt <= 0) res.errorCode = static_cast<unsigned>(serr);
+            return res;
+        }
+        if (k == static_cast<int>(ir::McCmdKind::SdoWrite) ||
+            k == static_cast<int>(ir::McCmdKind::SdoWriteBool)) {
+            const bool asBool = k == static_cast<int>(ir::McCmdKind::SdoWriteBool);
+            const double val = asBool ? (i(ir::kMcArgI2) != 0 ? 1.0 : 0.0)
+                                      : r(ir::kMcRArgPos);
+            motion::ErrorId serr = motion::ErrorId::None;
+            int pt = sup.SubmitSdoWrite(
+                static_cast<std::uint32_t>(i(ir::kMcArgI1)), val, asBool, serr);
+            res.iv = pt;
+            if (pt <= 0) res.errorCode = static_cast<unsigned>(serr);
+            return res;
+        }
+        motion::ErrorId err = motion::ErrorId::None;
+        int ticket = 0;
+        if (k == static_cast<int>(ir::McCmdKind::Halt)) {
+            ticket = sup.SubmitHalt(err);
+        } else if (k == static_cast<int>(ir::McCmdKind::Stop)) {
+            ticket = sup.SubmitStop(r(ir::kMcRArgDec), err);
+        } else if (k == static_cast<int>(ir::McCmdKind::Reset)) {
+            ticket = sup.SubmitReset(err);
+        } else {
+            motion::MoveRequest req;
+            req.position = r(ir::kMcRArgPos);
+            req.velocity = r(ir::kMcRArgVel);
+            req.accel = r(ir::kMcRArgAcc);
+            req.decel = r(ir::kMcRArgDec);
+            req.jerk = r(ir::kMcRArgJerk);
+            req.direction = static_cast<int>(i(ir::kMcArgI1));
+            req.bufferMode = static_cast<int>(i(ir::kMcArgI2));
+            switch (k) {
+                case static_cast<int>(ir::McCmdKind::MoveAbs):
+                    req.kind = motion::MoveKind::Absolute; break;
+                case static_cast<int>(ir::McCmdKind::MoveRel):
+                    req.kind = motion::MoveKind::Relative; break;
+                case static_cast<int>(ir::McCmdKind::MoveAdd):
+                    req.kind = motion::MoveKind::Additive; break;
+                case static_cast<int>(ir::McCmdKind::MoveSuper):
+                    req.kind = motion::MoveKind::SuperImposed; break;
+                case static_cast<int>(ir::McCmdKind::MoveVel):
+                    req.kind = motion::MoveKind::Velocity; break;
+                case static_cast<int>(ir::McCmdKind::Home):
+                    req.kind = motion::MoveKind::Home; req.mode = req.direction; break;
+                case static_cast<int>(ir::McCmdKind::SetPos):
+                    req.kind = motion::MoveKind::SetPosition;
+                    req.mode = req.direction != 0 ? 1 : 0;
+                    break;
+                default:
+                    res.errorCode =
+                        static_cast<unsigned>(motion::ErrorId::InvalidParameter);
+                    return res;
+            }
+            ticket = sup.Submit(req, err);
+        }
+        res.iv = ticket;
+        if (ticket <= 0) res.errorCode = static_cast<unsigned>(err);
+        return res;
+    };
+    // 回调发生在 irvm 执行期（varsMtx_ 内、扫描线程）：supervisor 只做台账/状态机
+    // 更新，总线阻塞动作经 DeferredMotionBackend 入队，锁外 PumpMotion 排空。
+    // GET 读到的是上一拍 PumpMotion 后的快照（边沿语义：登记当拍 Busy=0）。
+    host.getI = [this](int axis, int selector) -> long long {
+        if (axis < 0 || axis >= static_cast<int>(mcAxes_.size())) return 0;
+        return mcAxes_[static_cast<std::size_t>(axis)]->GetI(selector);
+    };
+    host.getR = [this](int axis, int selector) -> double {
+        if (axis < 0 || axis >= static_cast<int>(mcAxes_.size())) return 0.0;
+        return mcAxes_[static_cast<std::size_t>(axis)]->GetR(selector);
+    };
+    interp_.SetMotionHost(std::move(host));
+}
+
+void RuntimeEngine::PumpMotion(double dt) {
+    // TR-10.3 时序：本函数整体在 varsMtx_ 外（DoScanCycle 锁释放后；selftest 同一
+    // 节拍直调）。每拍顺序：
+    //   1) Drain：FIFO 排空锁内入队的总线动作（Move/JogS/Home/Enable/Stop/Reset/
+    //      ProbeArm…），bridge 单次往返最坏数百 ms 也不冻住在线监控快照；
+    //   2) 有后端时采样驱动反馈（counts→工程单位，下一拍 FB __MC_GET_R 读到此值；
+    //      即"用上一拍反馈"）并按 Busy 下降沿收口真实回零；
+    //   3) Update(dt)：supervisor 推进梯形剖面/仲裁/探针（ProbePoll 是总线 SDO 读，
+    //      因此必须也只在锁外发生）。
+    // 无后端（selftest/未 StartEtherCat）时跳过 1/2，supervisor 用内部理想剖面
+    // 自行积分，位置同样推进、Done 脉冲照常产生。
+    if (mcAxes_.empty()) return;
+    if (mcDeferred_) mcDeferred_->Drain();
+    if (mcFake_) mcFake_->Step(dt);  // fake：动作本拍生效后确定性积分
+    const auto& axes = project_.ethercat.axes;
+    for (std::size_t i = 0; i < mcAxes_.size(); ++i) {
+        auto& sup = *mcAxes_[i];
+        const auto axis = static_cast<motion::McAxisId>(i);
+        const motion::AxisScale& sc = sup.Scale();
+        if (mcFake_) {
+            // --fake：反馈读 FakeMotionBackend（旧 6 状态变量在 InjectFeedback
+            // 同源读取，MC FB 与旧元件看到同一驱动）。
+            sup.SetExternalFeedback(
+                motion::CountsToPosition(mcFake_->PositionCounts(axis), sc),
+                motion::CountsToVelocity(mcFake_->VelocityCounts(axis), sc));
+            if (sup.State() == motion::AxisState::Homing) {
+                if (mcFake_->IsErrorAxis(axis)) {
+                    sup.NotifyHomingComplete(false, motion::ErrorId::DriveFault);
+                } else if (!mcFake_->IsBusyAxis(axis)) {
+                    sup.NotifyHomingComplete(mcFake_->IsHomeAxis(axis));
+                }
+            }
+        } else if (mcBackend_ && i < axes.size()) {
+            const int slave = axes[i].slave;
+            sup.SetExternalFeedback(
+                motion::CountsToPosition(bridge_.ActPosition(slave), sc),
+                motion::CountsToVelocity(bridge_.ActSpeed(slave), sc));
+            if (sup.State() == motion::AxisState::Homing) {
+                if (bridge_.IsError(slave)) {
+                    sup.NotifyHomingComplete(false, motion::ErrorId::DriveFault);
+                } else if (!bridge_.IsBusy(slave)) {
+                    sup.NotifyHomingComplete(bridge_.IsHome(slave));
+                }
+            }
+        }
+        sup.Update(dt);
     }
 }
 
@@ -2413,12 +3505,17 @@ int RuntimeEngine::SelfTest(const std::string& path) {
                 RunScheduledCycle(c * BasePeriodUs());
                 interp_.FlushOutputs();
             } else {
-                interp_.RunOneCycle();
+                RunFullCycle();
             }
             std::vector<ServoAction> actions = interp_.TakeActions();
+            (void)interp_.TakeMcActions();  // MC 命令已由 MotionHost 直派 supervisor
             nlohmann::json actJ = nlohmann::json::array();
             for (const auto& a : actions) actJ.push_back(ActionToJson(a));
             line["actions"] = actJ;
+
+            // 与扫描线程同节拍泵送 motion 层（selftest 无 EtherCAT/后端：
+            // supervisor 用内部理想剖面积分，位置推进与 Done 脉冲照常）。
+            PumpMotion(static_cast<double>(BasePeriodUs()) / 1'000'000.0);
 
             nlohmann::json varJ = nlohmann::json::object();
             const std::map<std::string, long long> sorted = interp_.IntSnapshot();
@@ -2426,6 +3523,46 @@ int RuntimeEngine::SelfTest(const std::string& path) {
             line["vars"] = varJ;
 
             std::printf("%s\n", line.dump().c_str());
+        }
+        // 执行耗时（与 irnative 的 [irnative 统计] 同口径，两种形态可直接比）。
+        // 单独打一条，避免被每拍的大段 JSON 淹没。
+        std::fprintf(stderr, "[执行统计] %s：周期 %lld 次、段执行 %lld 次、执行耗时 %.1f ms\n",
+                     nativeReady_ ? "机器码" : "解释器", execRuns_, execSegRuns_, execMs_);
+        // ---- 在线调试自检：断点 / 单步（设备侧真实门面）----
+        // 走的是上位机远程调试会调用的同一条路径（SetBreakpoints → DebugStep →
+        // DebugQuery → ClearBreakpoints）。输出走 stderr，不污染 stdout 的逐周期
+        // JSON —— 外部脚本在比对那份输出。
+        // 原生后端不过解释器、断点无处可挂：明确跳过，而不是让这条断言假装通过。
+        if (nativeReady_) {
+            std::fprintf(stderr, "[调试自检] 跳过：原生代码后端不支持断点\n");
+        } else {
+            int dbgFail = 0;
+            auto expect = [&dbgFail](bool cond, const char* what) {
+                if (!cond) {
+                    std::fprintf(stderr, "[调试自检] 失败：%s\n", what);
+                    ++dbgFail;
+                }
+            };
+            DebugStatus st = DebugQuery();
+            expect(!st.native, "解释器后端 native 应为 false");
+            expect(!st.paused && st.breakCount == 0, "初始应为未暂停、0 断点");
+            // 断点打在段 0 的第 0 条指令之前：首次单步从 CycleStart 的 (0,0) 出发
+            // 必然立刻命中（resumeSkip 初始为 {-1,-1}，不豁免）。
+            expect(DebugSetBreakpoints({{0, 0}}), "设置断点应被接受");
+            st = DebugQuery();
+            expect(st.breakCount == 1, "断点计数应为 1");
+            expect(DebugStep(), "单步应被接受");
+            st = DebugQuery();
+            expect(st.paused, "单步后应停在断点");
+            expect(st.seg == 0 && st.pc == 0, "应停在 (段0, 指令0)");
+            // 断点期间 RunState 必须是 Paused —— 扫描循环下一轮据此不再推进，
+            // 这是"命中断点后程序真的停住"的关键（否则只是记了个标志）。
+            expect(st.state == RunState::Paused, "断点期间 RunState 应为 Paused");
+            DebugClearBreakpoints();
+            expect(DebugQuery().breakCount == 0, "清断点后计数应为 0");
+            DebugDisable();
+            if (dbgFail == 0)
+                std::fprintf(stderr, "[调试自检] 断点/单步 OK\n");
         }
         std::printf("SELFTEST OK\n");
         std::fflush(stdout);

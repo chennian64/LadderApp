@@ -346,9 +346,18 @@ void MemoryPanel::buildUi() {
         {tr("地址"), tr("POU"), tr("变量"), tr("类型"), tr("地址范围"), tr("状态")});
     m_table->horizontalHeader()->setStretchLastSection(true);
     m_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    // 原来除"类型"外全部用默认的 Interactive，"地址/POU/变量/地址范围"四列既没有
+    // setColumnWidth 也没有 Stretch/ResizeToContents：宽地址（例如 %MB1048575-%MB1048582）
+    // 会被省略号截掉，POU 名/变量名一长就看不见，而拉宽对话框只增长最后一列
+    // （stretchLastSection），最后挤出横向滚动条。四列改成按内容自适应。
+    for (int c : {0, 1, 2, 4})
+        m_table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setAlternatingRowColors(true);
+    // 卡片列在 QScrollArea 里（高约 660px，竖向可滚），所以对话框被拖矮时全部高度
+    // 收缩量都由表格吸收，表格能被压到几行且不出现滚动条。给个下限，至少留 6 行。
+    m_table->setMinimumHeight(6 * m_table->horizontalHeader()->height() + 40);
     right->addWidget(m_table, 1);
 
     m_countLabel = new QLabel(this);

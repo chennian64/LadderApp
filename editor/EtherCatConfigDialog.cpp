@@ -93,8 +93,9 @@ EtherCatConfigDialog::EtherCatConfigDialog(const ladderapp::EtherCatConfig& cfg,
 
     // IO 位表
     mainLayout->addWidget(new QLabel(tr("IO 位映射"), this));
-    m_bits = new QTableWidget(0, 4, this);
-    m_bits->setHorizontalHeaderLabels({tr("名称"), tr("从站号"), tr("通道号"), tr("方向")});
+    m_bits = new QTableWidget(0, 5, this);
+    m_bits->setHorizontalHeaderLabels(
+        {tr("名称"), tr("从站号"), tr("通道号"), tr("位宽"), tr("方向")});
     m_bits->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     m_bits->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_bits->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -271,8 +272,20 @@ bool EtherCatConfigDialog::Validate(QString* why) const
     for (int r = 0; r < m_bits->rowCount(); ++r) {
         const QString row = tr("IO 位表第 %1 行").arg(r + 1);
         if (!checkInt(TextOf(m_bits, r, 1), tr("%1从站号").arg(row)) ||
-            !checkInt(TextOf(m_bits, r, 2), tr("%1通道号").arg(row)))
+            !checkInt(TextOf(m_bits, r, 2), tr("%1通道号").arg(row)) ||
+            !checkInt(TextOf(m_bits, r, 3), tr("%1位宽").arg(row)))
             return false;
+        const int bits = TextOf(m_bits, r, 3).isEmpty()
+                             ? 1
+                             : TextOf(m_bits, r, 3).toInt();
+        // 1..32：非标准宽度（12/24 这类）由运行期取整到 1/2/4 字节档位；上限 32 是
+        // 因为 IEC 直接地址没有 8 字节这一档，原先这里放行 64 而装载侧只认 ≤32，
+        // 于是"填了 64 的工程存完再也打不开"。
+        if (bits < 1 || bits > 32) {
+            if (why)
+                *why = tr("%1位宽只能是 1..32（当前 %2）").arg(row).arg(bits);
+            return false;
+        }
     }
     for (int r = 0; r < m_ioMap->rowCount(); ++r) {
         const QString row = tr("映射表第 %1 行").arg(r + 1);
@@ -298,10 +311,11 @@ QString EtherCatConfigDialog::Fingerprint() const
                  .arg(a.home.speedZero)
                  .arg(a.home.acc);
     for (const auto& b : cfg.ioBits)
-        s += QStringLiteral("|B%1,%2,%3,%4")
+        s += QStringLiteral("|B%1,%2,%3,%4,%5")
                  .arg(QString::fromStdString(b.name))
                  .arg(b.slave)
                  .arg(b.idx)
+                 .arg(b.bits)
                  .arg(b.input ? 1 : 0);
     for (const auto& d : cfg.esiDevices)
         s += QStringLiteral("|E%1,%2,%3,%4")
@@ -343,11 +357,12 @@ void EtherCatConfigDialog::addBitRow(const ladderapp::IoBitConfig& b)
     m_bits->setItem(r, 0, new QTableWidgetItem(QString::fromStdString(b.name)));
     m_bits->setItem(r, 1, new QTableWidgetItem(QString::number(b.slave)));
     m_bits->setItem(r, 2, new QTableWidgetItem(QString::number(b.idx)));
+    m_bits->setItem(r, 3, new QTableWidgetItem(QString::number(b.bits)));
     auto* dir = new QComboBox(m_bits);
     dir->addItem(tr("输入 (in)"), "in");
     dir->addItem(tr("输出 (out)"), "out");
     dir->setCurrentIndex(b.input ? 0 : 1);
-    m_bits->setCellWidget(r, 3, dir);
+    m_bits->setCellWidget(r, 4, dir);
 }
 
 void EtherCatConfigDialog::addIoMapRow(const ladderapp::IoMapEntry& e)
@@ -433,7 +448,10 @@ ladderapp::EtherCatConfig EtherCatConfigDialog::result() const
             continue;
         b.slave = toInt(TextOf(m_bits, r, 1), 0);
         b.idx = toInt(TextOf(m_bits, r, 2), 0);
-        if (auto* dir = qobject_cast<QComboBox*>(m_bits->cellWidget(r, 3)))
+        b.bits = toInt(TextOf(m_bits, r, 3), 1);
+        if (b.bits < 1) b.bits = 1;         // 非法位宽回落成位通道
+        if (b.bits > 32) b.bits = 32;       // 与 Validate() 同口径：过程映像没有 8 字节档
+        if (auto* dir = qobject_cast<QComboBox*>(m_bits->cellWidget(r, 4)))
             b.input = (dir->currentData().toString() == "in");
         out.ioBits.push_back(std::move(b));
     }

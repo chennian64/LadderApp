@@ -1,5 +1,9 @@
 # Ladder 梯形图编辑/执行库（LDmicro 2.3 移植，Qt6 动态库）
-# 源文件清单与原 Ladder.pro 的 SOURCES 一致（loadsave.cpp 不参与编译）
+# 源文件清单与原 Ladder.pro 的 SOURCES 一致。原 loadsave.cpp（.ld 文本格式
+# 读写）已删除：它不在本清单里、全树无人引用，且仍用 Prog/Error()/_() 等早已
+# 改名或移除的旧 API，真编不过。活的读写路径在 circuit.cpp（load/save）。
+# 同理 draw.cpp.bak_insn / draw.cpp.bak_stcall 两个 2026-09 的残留副本也已删除
+# —— 它们不参与编译，但 glob 式审查会读到，已造成过幻觉结论。
 add_library(ladder SHARED
     Config.cpp
     circuit.cpp
@@ -39,4 +43,7 @@ target_link_libraries(ladder PUBLIC
     Qt6::Widgets
     Qt6::Xml
     Qt6::Svg
+    # 定时器整定值的标准时间格式（T#2s / T#200ms）复用 common/TimeText：同一套字面量
+    # 形态在词法层、运行期、梯形图三处都要认，各写一份早晚会互相漂移
+    common
 )

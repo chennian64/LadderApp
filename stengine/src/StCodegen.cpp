@@ -7,6 +7,7 @@
 #include "StParser.hpp"  // StIsOpFuncName（POU 名与标准运算符函数重名的检查）
 
 #include "ladderapp/common/DirectAddr.hpp"  // 直接寻址解码（与运行期映像同一判据）
+#include "ladderapp/common/StLink.hpp"      // StFormalAlias（标准引脚 IEC 2/3 版别名）
 
 namespace ladderapp::st {
 
@@ -121,12 +122,17 @@ constexpr int kAryAdd = ir::OP_ARY_ADD, kArySub = ir::OP_ARY_SUB,
               kXch = ir::OP_XCH, kWtoB = ir::OP_WTOB, kBtoW = ir::OP_BTOW;
 
 // 基本类型 → 日期时间种类编码（0=TIME 1=DATE 2=TOD 3=DT）
+// L* 族与短版同量纲，编码也相同（见 StBasicType 的注释）—— 编码描述的是"值怎么
+// 与文本互换"，不是类型身份。
 long long TimeKindAux(StBasicType b) {
     switch (b) {
-        case StBasicType::Date: return 1;
-        case StBasicType::Tod:  return 2;
-        case StBasicType::Dt:   return 3;
-        default: return 0;   // TIME 与"未标注"都按 TIME
+        case StBasicType::Date:
+        case StBasicType::Ldate: return 1;
+        case StBasicType::Tod:
+        case StBasicType::Ltod:  return 2;
+        case StBasicType::Dt:
+        case StBasicType::Ldt:   return 3;
+        default: return 0;   // TIME/LTIME 与"未标注"都按 TIME
     }
 }
 
@@ -393,9 +399,12 @@ StCodegen::StCodegen(std::string pouName, StPouKind kind, std::string returnType
                      const std::vector<std::string>& externalVars,
                      const StTypeTable* types, const StPouCatalog* catalog,
                      const std::vector<std::string>* tasks,
-                     const std::vector<std::pair<std::string, std::string>>* externalDecls)
+                     const std::vector<std::pair<std::string, std::string>>* externalDecls,
+                     const OopContext& oop)
     : pou_(std::move(pouName)), kind_(kind), returnType_(std::move(returnType)),
-      types_(types), catalog_(catalog), tasks_(tasks) {
+      types_(types), catalog_(catalog), tasks_(tasks), oop_(oop),
+      selfClass_(oop.selfClass), selfBase_(oop.selfBase),
+      selfMembers_(oop.selfMembers), selfMethods_(oop.selfMethods) {
     // 外部名 -> 声明类型名（精确名匹配；宿主给的是规范声明名）
     std::map<std::string, std::string> typeOf;
     if (externalDecls != nullptr)
@@ -412,6 +421,22 @@ StCodegen::StCodegen(std::string pouName, StPouKind kind, std::string returnType
                 ti = ResolveType(tIt->second, StPos{});
             } catch (const StDiag&) {
                 ti = TypeInfo{};
+            }
+        }
+        // 外部变量的类型名可能是一个 **FB**（SFC/IL/FBD POU 的变量表里写着
+        // `Cnt1 : Cnt`）：FB 名不在类型表里，ResolveType 解析不出来就退化成无类型
+        // 标量，于是调用点报"'Cnt1' 是变量（<空>），不是 FB 实例"——宿主明明给了
+        // 类型，却因为"声明路径才有 FB 身份"而被丢掉。这里补一步：在签名表里找到
+        // 同名 FUNCTION_BLOCK 就按 FB 实例登记，与源码里 `VAR Cnt1 : Cnt` 同口径。
+        if (!ti.IsFbInstance() && catalog_ != nullptr &&
+            tIt != typeOf.end() && !tIt->second.empty()) {
+            for (const auto& s : *catalog_) {
+                if (s.kind == StPouKind::FunctionBlock &&
+                    IEquals(s.name, tIt->second.c_str())) {
+                    ti.k = TypeInfo::K::FbInstance;
+                    ti.name = s.name;
+                    break;
+                }
             }
         }
         varTypes_[v] = ti;
@@ -533,8 +558,57 @@ bool StCodegen::ConstRealLiteral(const StExpr& e, double* v) {
 
 // ---- 类型解析 ----
 
+// "标准里确实有这个类型名、但本实现没有"的清单：报错时点名。
+//
+// 为什么值得单独写一张表：这些名字**不是拼错**。用户照着 IEC 61131-3 第 3 版的
+// 文档写 `x : ANY_NUM` 或 `t : LTIME`，得到一句"未知类型"只会让他怀疑是自己打错，
+// 然后一遍遍试 —— 而真正的结论是"本版本不实现，原因如此"。整份语言文档里
+// stengine/README.md 已经列过这些缺口，但那份文档在仓库里，不在报错现场。
+//
+// 表里每项都给原因，不给"暂不支持"这种没有信息量的话。
+const char* StUnsupportedTypeNote(const std::string& name) {
+    // 泛型层级（第 3 版第 3 章）：标准函数用它们表达"任意数值/位串/字符串"形参。
+    // 本实现走的是"逐函数硬编码类型约束"，没有泛型形参机制，所以 ANY_* 不能作
+    // 变量类型，也不能作形参类型。
+    static const char* const kGeneric[] = {
+        "ANY", "ANY_NUM", "ANY_INT", "ANY_REAL", "ANY_BIT", "ANY_STRING",
+        "ANY_CHAR", "ANY_DATE", "ANY_DERIVED", "ANY_ELEMENTARY",
+        "ANY_MAGNITUDE", "ANY_DURATION", "ANY_SAFEBIT",
+    };
+    for (const char* g : kGeneric)
+        if (IEquals(g, name.c_str()))
+            return "（这是 IEC 61131-3 的泛型类型层级，用作标准函数形参的类型约束；"
+                   "它只能出现在形参位置，不能作为变量的声明类型。"
+                   "具体类型请写 INT/REAL/DWORD 等）";
+    if (IEquals("UNION", name.c_str()))
+        return "（IEC 第 3 版的联合体。用 TYPE ... UNION ... END_UNION 声明，"
+               "成员做成同一段存储的不同视图）";
+    if (name.size() > 4 && name.compare(0, 4, "SAFE") == 0)
+        return "（安全类型族。本项目没有安全运行时（无 F 运行时、无安全通信），"
+               "收下语法而不实现语义比报错更危险，因此精确拒绝）";
+    return nullptr;
+}
+
 StCodegen::TypeInfo StCodegen::ResolveType(const std::string& name,
                                            const StPos& pos, int depth) {
+    // 泛型形参（ANY_*）：体内按**整数形态**生成 —— 泛型形参的宽度要等调用点才知道
+    //（值由 StLink 整槽注入），而项目里并没有"宽度未知的整型"这一档，所以取一个
+    // 具体宽度作为体内的**记法**。
+    //
+    // 为什么是 DINT 而不是更宽的 LINT：体内形态参与赋值/比较的宽度检查，取 LINT
+    // 会让 `f : DINT; f := a + b;`（a、b 都是泛型形参）报"LINT 收窄赋给 DINT" ——
+    // 那条报错是对的检查、错的场景，会把最常见的写法全挡掉。取 DINT 后 16/32 位
+    // 实参完全正常；64 位实参（LINT/ULINT/LWORD）传入时**槽仍然是 64 位**
+    //（StLink 整槽拷贝，OP_ADD 不做位宽掩码），所以加减乘仍是全宽计算，只有
+    // 显式按位宽解释的操作（SHL/掩码/比较的宽度口径）会按 32 位走。
+    // 声明位置的合法性（只许形参、只许整数族约束）由 Parser 守住，
+    // 实参类型是否满足约束由 EmitPouCall 检查。
+    if (StGenericOf(name) != StGenericClass::None) {
+        TypeInfo t;
+        t.k = TypeInfo::K::Scalar;
+        t.name = "DINT";
+        return t;
+    }
     // 基本类型必须留住类型身份（规范大写名）：宽度/符号/浮点判据都从这里来。
     // 原来一律返回空 TypeInfo，导致 INT 与 BYTE、（将来的）REAL 在生成期无法区分。
     if (const StBasicTypeInfo* b = StFindBasic(StClassifyBasic(name))) {
@@ -545,8 +619,11 @@ StCodegen::TypeInfo StCodegen::ResolveType(const std::string& name,
     }
     if (depth > kMaxAliasDepth)
         Fail(pos, "类型别名循环引用 '" + name + "'");
-    if (types_ == nullptr)
+    if (types_ == nullptr) {
+        const char* note = StUnsupportedTypeNote(name);
+        if (note != nullptr) Fail(pos, "类型 '" + name + "' 本版本未实现 " + note);
         FailUnresolved(pos, "未知类型 '" + name + "'（工程未声明 TYPE 数据类型？）", name);
+    }
     auto ai = types_->aliases.find(name);
     if (ai != types_->aliases.end()) {
         TypeInfo t = ResolveType(ai->second.type, pos, depth + 1);
@@ -566,6 +643,26 @@ StCodegen::TypeInfo StCodegen::ResolveType(const std::string& name,
         t.members = &si->second;
         return t;
     }
+    auto uni = types_->unions.find(name);
+    if (uni != types_->unions.end()) {
+        TypeInfo t;
+        t.k = TypeInfo::K::Union;
+        t.name = name;
+        t.members = &uni->second;
+        // 基槽位宽 = 最宽成员的宽度，进位到 8/16/32/64（IR 槽的位宽档）。
+        // 成员只允许基本标量（ParseTypeDecls 已守），所以这里的解析不会递归。
+        long long bits = 0;
+        for (const auto& m : uni->second) {
+            const StBasicTypeInfo* bi = StFindBasic(StClassifyBasic(m.type));
+            if (bi != nullptr && bi->bits > bits) bits = bi->bits;
+        }
+        if (bits <= 8) bits = 8;
+        else if (bits <= 16) bits = 16;
+        else if (bits <= 32) bits = 32;
+        else bits = 64;
+        t.unionBits = bits;
+        return t;
+    }
     auto ei = types_->enums.find(name);
     if (ei != types_->enums.end()) {
         TypeInfo t;
@@ -574,13 +671,32 @@ StCodegen::TypeInfo StCodegen::ResolveType(const std::string& name,
         return t;
     }
     // 也可能是"被调 FB 还没编进来"：名字填进 symbol，宿主据此做前向引用重试
+    {
+        const char* note = StUnsupportedTypeNote(name);
+        if (note != nullptr)
+            Fail(pos, "类型 '" + name + "' 本版本未实现 " + note);
+    }
     FailUnresolved(pos, "未知类型 '" + name + "'", name);
+}
+
+// 名字能不能解析成变量（本 POU 声明的 / 本类的成员）。见头文件里的说明。
+bool StCodegen::IsKnownName(const std::string& name) const {
+    const std::string low = ToLowerCopy(name);
+    return canonNames_.count(low) > 0 || selfAlias_.count(low) > 0;
 }
 
 StCodegen::TypeInfo StCodegen::VarType(const std::string& name, const StPos& pos,
                                        std::string* canon) {
     auto it = canonNames_.find(ToLowerCopy(name));
     if (it == canonNames_.end()) {
+        // OOP：FB 体/方法体里解析不到的裸名，若命中本类（含继承链）的成员，就按
+        // "<自我前缀>_<成员>" 的扁平槽解析（装载期由 StLink 折回真正的实例前缀）。
+        // 排在 canonNames_ **之后**：方法局部/形参必须能遮住同名成员。
+        const auto sa = selfAlias_.find(ToLowerCopy(name));
+        if (sa != selfAlias_.end()) {
+            if (canon != nullptr) *canon = sa->second.flat;
+            return sa->second.type;
+        }
         const std::string addr = NormalizeDirectAddr(name);
         // 地址的另一种写法（下划线/大小写）可能已随 AT 声明登记过
         const auto ait = canonNames_.find(ToLowerCopy(addr));
@@ -667,7 +783,8 @@ StCodegen::TypeInfo StCodegen::ArithResultType(const StExpr& a, const StExpr& b,
     // 时长处理。不特殊处理这一条，`x : INT; x := d1 - d2;` 会被当成"DATE 赋给 INT"
     // 而误拒 —— 那正是我要拦的反面。
     auto dateish = [](StBasicType t) {
-        return t == StBasicType::Date || t == StBasicType::Tod || t == StBasicType::Dt;
+        return t == StBasicType::Date || t == StBasicType::Tod || t == StBasicType::Dt ||
+               t == StBasicType::Ldate || t == StBasicType::Ltod || t == StBasicType::Ldt;
     };
     if (op == StBinaryOp::Sub && dateish(ta.Basic()) && dateish(tb.Basic()))
         return TypeInfo{};
@@ -696,6 +813,16 @@ bool StCodegen::AnyArgWide(const std::vector<StExprPtr>& args) {
 // Literal→标量；"T#V"→枚举 T；变量→声明类型沿后缀链降维/取成员；
 // 一元/二元运算与内建函数→标量。
 StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
+    // 方法调用：返回类型取自被调方法的签名（与 FUNCTION 调用同一条判据）。
+    // 放在 switch 之前是因为它必须**先**做继承链解算（方法名不在函数表里）。
+    if (e.kind == StExprKind::MethodCall) {
+        const MethodTarget mt = ResolveMethodCall(*e.a, e.callee, e.pos);
+        TypeInfo t;
+        if (!mt.sig->retType.empty() && !IEquals(mt.sig->retType, "VOID"))
+            if (const StBasicTypeInfo* b = StFindBasic(StClassifyBasic(mt.sig->retType)))
+                t.name = b->name;   // 命名类型返回 → 未标注（同 FUNCTION 调用）
+        return t;
+    }
     switch (e.kind) {
     case StExprKind::Var: {
         if (e.name.find('#') != std::string::npos) {
@@ -706,7 +833,7 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
                                 "' 不是枚举，不能使用 '类型#值' 引用");
             return rt;  // ResolveType 已解析别名 → 规范枚举名
         }
-        if (canonNames_.find(ToLowerCopy(e.name)) == canonNames_.end()) {
+        if (!IsKnownName(e.name)) {
             // 裸直接变量（%MB0 这类没起过名字的地址写法）：matiec 的 direct_variable
             // 是合法变量引用，判据与自建槽都在 VarType 里，不能在这里抢先报"未声明"
             if (!e.name.empty() && e.name[0] == '%') return VarType(e.name, e.pos);
@@ -721,23 +848,30 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
             t.name = owner;
             return t;
         }
-        TypeInfo t = VarType(e.name, e.pos);
+        // 基名取**规范槽名**（方法体里的裸成员名会解析成 "<__self>_<成员>"）：
+        // 下面折 FB 实例成员时要用它当宿主名，否则嵌套实例链会拿源码里的名字去
+        // 查接口，而接口里的名字是**实例前缀**上的那一个。
+        std::string baseCanon;
+        TypeInfo t = VarType(e.name, e.pos, &baseCanon);
         for (const auto& sfx : e.suffix) {
             if (sfx.kind == StSuffix::Kind::Member) {
                 // FB 实例的成员（inst.member）：类型取自接口签名，与 ResolveAccess
                 // 同一套判据（那里负责名字，这里负责类型推断，两边必须一致）
                 if (t.IsFbInstance()) {
                     std::string canon;
-                    t = FbMemberType(e.name, t, sfx.member, sfx.pos, &canon);
+                    t = FbMemberType(baseCanon, t, sfx.member, sfx.pos, &canon);
+                    baseCanon += "_" + canon;   // 嵌套实例链：宿主名接着往后走
                     continue;
                 }
-                if (t.k != TypeInfo::K::Struct)
+                // UNION 成员也走这里取类型（成员只能是标量，所以下面 dims 分支
+                // 对它是恒假的；真正"读出的值"由 ResolveAccess 的视图转换负责）。
+                if (t.k != TypeInfo::K::Struct && t.k != TypeInfo::K::Union)
                     Fail(sfx.pos, "变量 '" + e.name + "' 的成员访问与类型不符");
                 const StStructMember* m = nullptr;
                 for (const auto& mm : *t.members)
                     if (IEquals(mm.name, sfx.member.c_str())) { m = &mm; break; }
                 if (m == nullptr)
-                    Fail(sfx.pos, "结构体 '" + t.name + "' 中没有成员 '" +
+                    Fail(sfx.pos, "结构体/联合体 '" + t.name + "' 中没有成员 '" +
                                       sfx.member + "'");
                 if (!m->dims.empty()) {
                     TypeInfo a;
@@ -864,6 +998,10 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
         // 因此一并给出身份（`b : BYTE; b := w AND 1;` 的收窄要能被查出）
         case StBinaryOp::And: case StBinaryOp::Or: case StBinaryOp::Xor:
             return ArithResultType(*e.a, *e.b, e.bop);
+        // 移位：IEC 规定结果类型 = 左操作数类型（不提升），与加减乘除不同 ——
+        // `w : WORD := w << 1` 必须在 16 位内回绕，所以身份只能取左操作数。
+        case StBinaryOp::Shl: case StBinaryOp::Shr:
+            return TypeOfExpr(*e.a);
         default:
             return TypeInfo{};  // 比较结果按整数（0/1），条件侧另有 BOOL 把关
         }
@@ -1023,7 +1161,11 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
             }
             // MC 运动内建（FR-6）：命令/整型读取返回 DINT，LREAL 读取返回 LREAL。
             // 结果类型定死，不能被"实参含 REAL 即实型"推断盖掉。
-            if (up == "__MC_POWER" || up == "__MC_MOVE" || up == "__MC_GET_I") {
+            if (up == "__MC_POWER" || up == "__MC_MOVE" ||
+                up == "__MC_PROBE" || up == "__MC_PROBE_ABORT" ||
+                up == "__MC_SDO_R" || up == "__MC_SDO_W" ||
+                up == "__MC_SDO_RB" || up == "__MC_SDO_WB" ||
+                up == "__MC_GET_I") {
                 TypeInfo t;
                 t.name = "DINT";
                 return t;
@@ -1100,6 +1242,9 @@ bool StCodegen::IsKnownCall(const std::string& callee) {
         up == "__FILE_READ_VAL_I" || up == "__FILE_READ_VAL_R" ||
         up == "__FILE_READ_VAL_S" || IsStringCall(up) ||
         up == "__MC_POWER" || up == "__MC_MOVE" ||
+        up == "__MC_PROBE" || up == "__MC_PROBE_ABORT" ||
+        up == "__MC_SDO_R" || up == "__MC_SDO_W" ||
+        up == "__MC_SDO_RB" || up == "__MC_SDO_WB" ||
         up == "__MC_GET_I" || up == "__MC_GET_R")
     // 名单里**没有** R_EDGE / F_EDGE：它们是 VAR_INPUT 的边沿**限定符**
     // （`clk : BOOL R_EDGE`，体首过滤见 EmitEdgeFilter），不是一个可调用的内建函数。
@@ -1350,9 +1495,13 @@ void StCodegen::CheckAggCompatible(const TypeInfo& act, const TypeInfo& form,
         for (size_t i = 0; i < form.members->size(); ++i) {
             const StStructMember& fm = (*form.members)[i];
             const StStructMember& am = (*act.members)[i];
-            if (!IEquals(fm.name, am.name.c_str()))
+            // 成员名必须逐字符一致（区分大小写）：聚合拷贝计划按形参的成员名拼
+            // 实参槽名，而运行期槽名取声明处拼写（SlotOf 精确查找）——放行仅大小
+            // 写不同的名字会让拷贝读写到不存在的槽，静默丢数据。
+            if (fm.name != am.name)
                 shapeErr("第 " + std::to_string(i + 1) + " 个成员不同：形参是 '" +
-                             fm.name + "'，实参是 '" + am.name + "'");
+                             fm.name + "'，实参是 '" + am.name +
+                             "'（聚合传递要求成员名逐字符一致）");
             CheckAggCompatible(memberTy(am), memberTy(fm), pos,
                                formalName + "." + fm.name, strictCap);
         }
@@ -1495,6 +1644,54 @@ StCodegen::AccessPath StCodegen::ResolveAccess(const StExpr& varExpr, size_t suf
             continue;
         }
         if (sfx.kind == StSuffix::Kind::Member) {
+            // ---- UNION 成员：共享存储的**视图**，不是子槽 ----
+            // UNION 变量只占一个槽（宽度 = 最宽成员）。成员访问不改变存储位置，
+            // 只改变"这段位模式按什么类型解释"。这里把读转换直接发射出来：
+            //   tmp := View(基槽)   （REAL/LREAL 走 BITS_TO_*，窄整数走 SEXT/ZEXT）
+            // 于是右值路径（赋值右端、比较、实参）拿到的就是成员值本身。
+            // 左值路径由 EmitAssign 收尾：写完 tmp 再按同一形态反向转回基槽。
+            // 这样"成员视图"对上层完全透明，不需要在每个使用点各改一遍。
+            if (ap.type.k == TypeInfo::K::Union) {
+                if (si + 1 != n)
+                    Fail(sfx.pos, "UNION 成员必须是访问链的最后一段（成员只能是标量，"
+                                  "没有子槽可供继续访问）");
+                if (ap.hasVarIdx || ap.hasBit)
+                    Fail(sfx.pos, "UNION 成员访问不支持变量下标/位访问的组合"
+                                  "（请先用中间变量取出成员值）");
+                const StStructMember* m = nullptr;
+                for (const auto& mm : *ap.type.members)
+                    if (IEquals(mm.name, sfx.member.c_str())) { m = &mm; break; }
+                if (m == nullptr)
+                    Fail(sfx.pos, "UNION '" + ap.type.name + "' 中没有成员 '" +
+                                      sfx.member + "'");
+                TypeInfo mt = ResolveType(m->type, sfx.pos);
+                const StBasicTypeInfo* mi = StFindBasic(mt.Basic());
+                if (mi == nullptr)
+                    Fail(sfx.pos, "UNION 成员 '" + m->name + "' 的类型 '" + m->type +
+                                      "' 无法用作视图（需要确定宽度的标量类型）");
+                if (mi->bits > ap.type.unionBits)
+                    Fail(sfx.pos, "内部错误：UNION 成员 '" + m->name + "' 的宽度超出基槽");
+                const std::string base = ap.flat;   // 基槽（视图转换之后 flat 换成临时槽）
+                const std::string view =
+                    EmitUnionView(base, mt, ap.type.unionBits, /*toMember=*/true);
+                ap.flat = view;
+                ap.unionBase = base;
+                ap.unionBits = ap.type.unionBits;   // 取旧的（ap.type 下面就被成员类型覆盖）
+                ap.type = std::move(mt);
+                continue;
+            }
+            // 嵌套实例链 outer.inner.Q：第一段成员在循环外折过，这里的 .成员 落在
+            // "成员自己又是 FB 实例"的宿主上，按同一规则再折一层（槽名仍是
+            // <实例>_<成员> 的拼法：inner_Q 在实例化时被前缀成 outer_inner_Q）。
+            if (ap.type.IsFbInstance()) {
+                if (ap.hasVarIdx || ap.hasBit)
+                    Fail(sfx.pos, "FB 实例成员 '" + sfx.member +
+                                      "' 不支持变量下标/位访问的组合（请先用中间变量）");
+                std::string innerCanon;
+                ap.type = FbMemberType(ap.flat, ap.type, sfx.member, sfx.pos, &innerCanon);
+                ap.flat += "_" + innerCanon;
+                continue;
+            }
             if (ap.type.k != TypeInfo::K::Struct)
                 Fail(sfx.pos, "变量 '" + ap.flat + "' 不是结构体，不能访问成员 '." +
                                   sfx.member + "'");
@@ -1628,9 +1825,55 @@ void StCodegen::EmitElemSeq(const AccessPath& ap) {
     }
 }
 
+// UNION 成员视图：把一段存储按成员类型重新解释。
+// 全部复用既有的"位模式复制"与"扩展"算子（OP_BITS_TO_REAL/LREAL 及其反向、
+// OP_SEXT/OP_ZEXT），因此**不需要新增运行期 Op**，也不需要改解释器。
+std::string StCodegen::EmitUnionView(const std::string& src, const TypeInfo& viewTy,
+                                     long long baseBits, bool toMember) {
+    const StBasicType vt = viewTy.Basic();
+    const StBasicTypeInfo* vi = StFindBasic(vt);
+    if (vi == nullptr) return src;   // 调用方（ResolveAccess）已保证是标量
+    const long long vBits = vi->bits;
+
+    if (vi->isReal) {
+        // 32 位 REAL 与 64 位 LREAL 各有一对专用 Op（位宽不同，Op 也不同；
+        // 用 64 位那对处理 REAL 会把相邻 4 字节也卷进来）。
+        const std::string t = NewTemp();
+        const bool wide = vt == StBasicType::Lreal;
+        if (toMember)
+            Emit(wide ? ir::OP_BITS_TO_LREAL : ir::OP_BITS_TO_REAL, t, src);
+        else
+            Emit(wide ? ir::OP_LREAL_TO_BITS : ir::OP_REAL_TO_BITS, t, src);
+        return t;
+    }
+
+    // 整数/位串/BOOL：等宽（基槽按最宽成员定宽时就是最宽那个成员）直接用，
+    // 窄成员按**声明宽度**取位 —— 方向取错会让 `u.i : INT` 读出的负数变成大正数。
+    if (vBits >= baseBits) return src;
+    const std::string t = NewTemp();
+    if (toMember) {
+        const bool isBitStr = vt == StBasicType::Byte || vt == StBasicType::Word ||
+                              vt == StBasicType::Dword || vt == StBasicType::Lword;
+        const bool signedV = !vi->isUnsigned && !isBitStr && vt != StBasicType::Bool;
+        Emit(signedV ? ir::OP_SEXT : ir::OP_ZEXT, t, src, "",
+             IrValue(static_cast<long long>(vBits)));
+    } else {
+        // 写回：窄成员要把高位清零。UNION 不跟踪活跃成员，写一个成员后其余成员
+        // 的值本就是未定义的位模式，所以**整段覆盖**比"读-改-写保高位"更贴近标准。
+        Emit(ir::OP_ZEXT, t, src, "", IrValue(static_cast<long long>(vBits)));
+    }
+    return t;
+}
+
 // ---- 初始化（首次进入 POU 生效）----
 
-void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
+// flatPrefix：扁平槽名前缀。方法里的**类状态**初始化要写成 "<__self>_<成员>"
+//（展开期折回 <实例>_<成员>），普通声明段传空串。
+// classState：true = 这批是类状态（实例成员）的初值，由 EmitClassInits 传入：
+// 它绕过下面两条"让位给调用点注入 / FUNCTION 只重建局部量"的过滤 —— 方法调用不注入
+// 类的输入形参，成员的声明初值必须补上。
+void StCodegen::EmitInits(const std::vector<StVarDecl>& decls,
+                          const std::string& flatPrefix, bool classState) {
     struct InitItem { std::string flat; IrValue value; long long cap = 0; };
     std::vector<InitItem> items;
     for (const auto& d : decls) {
@@ -1646,8 +1889,10 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
         // 工作区**，不进形参表、没人注入，声明初始化必须在体首每次调用重建 —— 既不
         // 能跟整体跳过（跨调用串值：idx := -1 这类哨兵初值失效），也不能走 $st_init
         // 首周期段（那只执行一次，第二次调用起就读到上一轮的残留）。
-        if (kind_ == StPouKind::Function && d.dir != StVarDecl::Dir::Temp) continue;
-        if (kind_ != StPouKind::Function && d.dir == StVarDecl::Dir::In) continue;
+        if (!classState) {
+            if (kind_ == StPouKind::Function && d.dir != StVarDecl::Dir::Temp) continue;
+            if (kind_ != StPouKind::Function && d.dir == StVarDecl::Dir::In) continue;
+        }
         if (d.dims.empty()) {
             // 别名也要解析（TYPE R32 : REAL 声明的变量同样是浮点槽）
             const TypeInfo dt = VarType(d.name, d.pos);
@@ -1657,14 +1902,17 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
             const StBasicType bb =
                 dt.IsReference() ? StBasicType::Unknown : dt.Basic();
             const bool realDecl = bb == StBasicType::Real || bb == StBasicType::Lreal;
-            const bool strDecl = bb == StBasicType::String || bb == StBasicType::Char ||
-                                 bb == StBasicType::Wstring || bb == StBasicType::Wchar;
+            // 走类型表的 isString：字符串族加成员（LSTRING）时这里不必再改一处
+            const StBasicTypeInfo* bbi = StFindBasic(bb);
+            const bool strDecl = bbi != nullptr && bbi->isString;
             // REAL/LREAL 标量即使没有初值也要显式建 0.0 槽：否则槽位是整数形态，
             // 监视/强制侧会把它当整数显示。字符串同理（建空串槽）。
             if (!d.hasInit) {
-                if (realDecl) items.push_back({d.name, IrValue::FromReal(0.0), 0});
+                if (realDecl)
+                    items.push_back({flatPrefix + d.name, IrValue::FromReal(0.0), 0});
                 else if (strDecl)
-                    items.push_back({d.name, IrValue::FromStr(std::string()), dt.StrAux()});
+                    items.push_back({flatPrefix + d.name,
+                                     IrValue::FromStr(std::string()), dt.StrAux()});
                 continue;
             }
             IrValue v = d.init;
@@ -1689,7 +1937,7 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
                     Fail(d.pos, who + " 是 WCHAR，初值只能是单个字符（码点），"
                                      "多字符请声明 WSTRING[n]");
                 // 超出容量的部分由赋值 Op 的 aux 在运行期截断（IEC 允许且不报错）
-                items.push_back({d.name, v, dt.StrAux()});
+                items.push_back({flatPrefix + d.name, v, dt.StrAux()});
                 continue;
             }
             if (v.IsStr())
@@ -1701,7 +1949,7 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
             if (v.IsReal()) CheckRealInRange(dt, v.AsReal(), d.pos, who);
             else CheckConstInRange(dt, v.AsInt(), d.pos, who,
                                    d.initBitString && d.enumInit.empty());
-            items.push_back({d.name, v, 0});
+            items.push_back({flatPrefix + d.name, v, 0});
             continue;
         }
         if (d.arrayInit.empty()) continue;
@@ -1725,9 +1973,9 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
                 idx[di] = d.dims[di].first + rem % len;
                 rem /= len;
             }
-            std::string flat = d.name;
+            std::string flat = flatPrefix + d.name;
             for (long long v : idx) flat += "[" + std::to_string(v) + "]";
-            const IrValue& iv = d.arrayInit[k];
+            IrValue iv = d.arrayInit[k];
             const std::string who = "数组 '" + flat + "'";
             if (elemStr) {
                 if (!iv.IsStr())
@@ -1741,6 +1989,33 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
             }
             if (iv.IsStr())
                 Fail(d.pos, who + " 的元素不是字符串，初值不能用 '字符序列' 字面量");
+            // 枚举元素（原文在 arrayInitEnums，与 arrayInit 逐下标对齐）：限定
+            // 前缀必须与元素枚举类型一致，裸值名全表查归属（二义即拒）——与标量
+            // enumInit 同口径
+            if (k < static_cast<long long>(d.arrayInitEnums.size()) &&
+                !d.arrayInitEnums[static_cast<size_t>(k)].empty()) {
+                const std::string& etxt = d.arrayInitEnums[static_cast<size_t>(k)];
+                if (et.k != TypeInfo::K::Enum)
+                    Fail(d.pos, who + " 的元素不是枚举类型，初值不能是枚举值 '" +
+                                    etxt + "'");
+                if (etxt.find('#') != std::string::npos) {
+                    const std::string tn = etxt.substr(0, etxt.find('#'));
+                    if (!IEquals(tn, et.name.c_str()))
+                        Fail(d.pos, who + " 的枚举初值类型不匹配：'" + etxt +
+                                        "' 与元素类型 '" + et.name + "' 不一致");
+                    iv = IrValue(EnumValue(etxt, d.pos));
+                } else {
+                    bool amb = false;
+                    const std::string owner = FindEnumValueOwner(etxt, &amb);
+                    if (amb)
+                        Fail(d.pos, who + " 的枚举初值 '" + etxt +
+                                        "' 与多个枚举类型的值重名，请用 类型名#值 限定");
+                    if (owner.empty())
+                        Fail(d.pos, who + " 的初值 '" + etxt +
+                                        "' 不是任何已声明枚举的值");
+                    iv = IrValue(EnumValue(owner + "#" + etxt, d.pos));
+                }
+            }
             if (iv.IsReal()) CheckRealInRange(et, iv.AsReal(), d.pos, who);
             else CheckConstInRange(et, iv.AsInt(), d.pos, who);
             items.push_back({flat, iv, 0});
@@ -1749,7 +2024,7 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
     if (items.empty()) return;
 
     curLine_ = -1;
-    if (kind_ == StPouKind::Function) {
+    if (kind_ == StPouKind::Function && !classState) {
         // Temp 初始化直线落在体首：每次调用重建（见上面注释）。
         for (const auto& it : items)
             Emit(it.value.IsStr() ? kStrLit
@@ -1757,7 +2032,7 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
                  it.flat, "", "", it.value, it.cap);
         return;
     }
-    const std::string flag = "$st_init_" + pou_;
+    const std::string flag = InitFlagName();
     Emit(kIfBitClear, flag);  // 首周期标志自动创建为 0 → 进入初始化
     for (const auto& it : items)
         Emit(it.value.IsStr() ? kStrLit
@@ -1765,6 +2040,28 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls) {
              it.flat, "", "", it.value, it.cap);
     Emit(kSetBit, flag);
     Emit(kEndIf);
+}
+
+// 首周期初始化标志的槽名。OOP 的 POU 用 **实例作用域**的名字（__self_st_init_<类>，
+// 展开期折成 <实例>_st_init_<类>）：FB 自己的体与它的**所有方法**共用同一格，
+// 于是"谁先跑到谁初始化一次"，后续调用（含从别的调用点进来的方法）不会重来一遍、
+// 也不会把已经写过的成员值冲掉。非 OOP 的 POU 仍是老名字 $st_init_<pou>。
+std::string StCodegen::InitFlagName() const {
+    if (!selfClass_.empty()) return SelfPrefix() + "_st_init_" + selfClass_;
+    return "$st_init_" + pou_;
+}
+
+// 类状态初始化（OOP）：在**方法体**首也补一遍实例成员的声明初值。
+// 为什么不能只靠 FB 自己的体：实例状态是扁平槽，成员初值挂在声明段的守卫里，而那个
+// 守卫要等 FB **被调用**才跑 —— 只调方法（`inst.M()`）而不调 `inst(...)` 的用户会
+// 拿到一整套 0 值，`VAR cv : INT := 10;` 形同虚设。这里用同一个实例作用域的守卫补上，
+// 成员的槽名写成 __self_<成员>（展开期折回 <实例>_<成员>）。
+void StCodegen::EmitClassInits() {
+    if (selfClass_.empty() || selfMembers_ == nullptr || selfMembers_->empty()) return;
+    std::vector<StVarDecl> decls;
+    decls.reserve(selfMembers_->size());
+    for (const StFbMember& m : *selfMembers_) decls.push_back(FromFbMember(m));
+    EmitInits(decls, SelfPrefix() + "_", /*classState=*/true);
 }
 
 // ---- 表达式 ----
@@ -1785,6 +2082,12 @@ std::string StCodegen::EmitExpr(const StExpr& e) {
         std::string t = NewTemp();
         Emit(e.IsRealLit() ? kFVarToLit : kVarToLit, t, "", "", e.literal);
         return t;
+    }
+    case StExprKind::MethodCall: {
+        // 方法调用表达式：静态解算（接收者类型 -> 最派生实现）+ 与 FUNCTION 调用
+        // 完全同形的 ST_CALL（实参同样先进临时槽，满足 StLink 的"实参必须是变量名"）
+        const MethodTarget mt = ResolveMethodCall(*e.a, e.callee, e.pos);
+        return EmitCallExprCommon(e, *mt.sig, mt.prefix);
     }
     case StExprKind::Var: {
         // 枚举值限定 "类型#值" → 字面量
@@ -1817,14 +2120,13 @@ std::string StCodegen::EmitExpr(const StExpr& e) {
             return t;
         }
         if (e.suffix.empty()) {
-            if (canonNames_.find(ToLowerCopy(e.name)) == canonNames_.end() &&
-                !e.name.empty() && e.name[0] == '%') {
+            if (!IsKnownName(e.name) && !e.name.empty() && e.name[0] == '%') {
                 // 裸直接变量：判据/自建槽在 VarType，走下面同一条读取路径
                 std::string canon;
                 VarType(e.name, e.pos, &canon);
                 return canon;
             }
-            if (canonNames_.find(ToLowerCopy(e.name)) == canonNames_.end()) {
+            if (!IsKnownName(e.name)) {
                 // 未声明的裸名：可能是枚举值（IEC 允许无歧义时省略 '类型#'）
                 bool amb = false;
                 const std::string owner = FindEnumValueOwner(e.name, &amb);
@@ -1949,6 +2251,8 @@ std::string StCodegen::EmitExpr(const StExpr& e) {
         case StBinaryOp::Lt: case StBinaryOp::Gt:
         case StBinaryOp::Le: case StBinaryOp::Ge:
             return EmitComparison(e);
+        case StBinaryOp::Shl: case StBinaryOp::Shr:
+            return EmitShiftOp(e);
         default: break;
         }
         // 字符串只对 '+'（连接）与比较运算有定义；其余双目运算（AND/OR/XOR/-/*//
@@ -1957,6 +2261,7 @@ std::string StCodegen::EmitExpr(const StExpr& e) {
         if (TypeOfExpr(*e.a).IsString() || TypeOfExpr(*e.b).IsString())
             Fail(e.pos, "字符串只能参与 '+'（连接）与比较运算，不能用于该运算符");
         if (e.bop == StBinaryOp::Pow) return EmitPower(e.pos, *e.a, *e.b);
+        // 移位由上面的 EmitShiftOp 分支处理（不进这里的加减/乘除分派）
         // 算术运算按操作数类型在整数/浮点 Op 变体之间分派；位运算（AND/OR/XOR）
         // 只接受位串/整型，混入 REAL 直接报错而不是静默按整数算。
         const bool real = ExprIsReal(e);
@@ -2082,6 +2387,23 @@ void StCodegen::ComparisonCands(const StExpr& e, std::vector<std::string>* out,
             for (const std::string& x : la)
                 for (const std::string& y : ra)
                     if (IEquals(x, y.c_str())) { out->push_back(x); break; }
+            if (!out->empty()) *desc = out->front();
+            return;
+        }
+        case StBinaryOp::Shl: case StBinaryOp::Shr: {
+            // 移位：左操作数是位串/整型即可（右操作数是移位量，取整型族）。
+            // 候选集仍按左操作数取 —— IEC 的结果类型就是左操作数类型。
+            std::vector<std::string> la;
+            std::string da;
+            ComparisonCands(*e.a, &la, &da);
+            for (std::string& x : la) {
+                const StBasicType bt = StClassifyBasic(x);
+                if (bt != StBasicType::Unknown && !StFindBasic(bt)->isReal &&
+                    !StFindBasic(bt)->isString) {
+                    out->push_back(x);
+                    break;
+                }
+            }
             if (!out->empty()) *desc = out->front();
             return;
         }
@@ -2366,6 +2688,22 @@ std::string StCodegen::EmitStringExpr(const StExpr& e) {
             const StBasicTypeInfo* di = StFindBasic(StClassifyBasic(conv.dstName));
             if (di != nullptr && di->isString) return EmitConversion(e, conv);
         }
+        // 返回字符串的**用户函数**：`s := Pad(V:=n)` 以前在这条判定里直接编不过
+        // ——EmitCall 认得被调 POU（FindCallee→EmitPouCall），这个表达式位的判定
+        // 却只看内建族；而语句位又不取返回值，于是 IEC 的 FUNCTION : STRING 在
+        // ST 里整体不可用，同一段逻辑只有 IL 写得出来。按 EmitCall 的同一判据走
+        // POU 互调，取回被调方的返回槽。
+        if (const StPouSignature* sig = FindCallee(e.callee)) {
+            const StBasicTypeInfo* di = StFindBasic(StClassifyBasic(sig->retType));
+            if (di != nullptr && di->isString) return EmitPouCall(e, *sig);
+        }
+    }
+    // 返回字符串的**方法**（OOP）：与返回字符串的 FUNCTION 同一条路 ——
+    // 取回被调方前缀里的返回槽，形态是字符串（OP 层整槽拷贝保持 IrValue::Str）。
+    if (e.kind == StExprKind::MethodCall) {
+        const MethodTarget mt = ResolveMethodCall(*e.a, e.callee, e.pos);
+        const StBasicTypeInfo* di = StFindBasic(StClassifyBasic(mt.sig->retType));
+        if (di != nullptr && di->isString) return EmitCallExprCommon(e, *mt.sig, mt.prefix);
     }
     Fail(e.pos, "该表达式的结果不是字符串（需要 STRING/CHAR 变量、'字面量'，"
                 "或用 TO_STRING 显式转换）");
@@ -2439,12 +2777,12 @@ bool StCodegen::ParseConvName(const std::string& callee, ConvSpec* out) {
 
 // 该类型名是否"属于标准、但本版本语言范围还没纳入"——用于给出精确原因，
 // 而不是笼统的"未知函数"（否则用户无法区分拼错名字与功能未实现）。
+//
+// 清单已经清空：WSTRING/WCHAR/LSTRING/LTIME/LDATE/LTOD/LDT 全部进了基本类型表，
+// 转换族对它们的名字自动生效，所以"属于标准但没纳入"的字符串/时间类型已经没有了。
+// 保留这个函数体（而不是删掉调用点）是为了让下一批未纳入的类型有地方挂。
 static bool IsPendingType(const std::string& n) {
-    static const char* const kPending[] = {
-        "WSTRING", "WCHAR", "LTIME",
-    };
-    for (const char* p : kPending)
-        if (n == p) return true;
+    (void)n;
     return false;
 }
 
@@ -2482,6 +2820,25 @@ std::string StCodegen::EmitPower(const StPos& pos, const StExpr& base,
     StBuiltinOps ops = MakeBuiltinOps(pos, {&base, &exp});
     std::string r;
     EmitSharedBuiltin("EXPT", 2, ops, r);
+    return r;
+}
+
+// << >>（IEC 61131-3 第 3 版 §6.6.2）。与 SHL()/SHR() 是同一件事的两种写法，
+// 所以这里不重写一遍语义：交给与函数写法同一条 lowering（EmitSharedBuiltin），
+// 宽度、类型校验、错误文案全部共用一份。
+std::string StCodegen::EmitShiftOp(const StExpr& e) {
+    // 移位量为字面量负值：IEC 不允许（N 必须是自然数），在这里点名。
+    // 解释器侧是 `& kShiftMask`，-1 会变成"移 63 位"这种看着能跑的结果 ——
+    // 比报错糟得多。常量折叠的入口（ParseConstIntBound）不覆盖运算符这一支，
+    // 所以判据放在这里。
+    long long n = 0;
+    if (TryConstInt(*e.b, &n) && n < 0) {
+        Fail(e.pos, std::string("移位量不能为负（IEC 要求 N >= 0），收到 ") +
+                    std::to_string(n));
+    }
+    StBuiltinOps ops = MakeBuiltinOps(e.pos, {e.a.get(), e.b.get()});
+    std::string r;
+    EmitSharedBuiltin(e.bop == StBinaryOp::Shl ? "SHL" : "SHR", 2, ops, r);
     return r;
 }
 
@@ -2559,6 +2916,8 @@ StParamInfo StCodegen::ParamInfoOf(const StVarDecl& d, const TypeInfo& t) {
     StParamInfo p;
     p.name = d.name;
     p.type = d.type;
+    // 泛型约束随签名走：调用点拿它检查实参类型，StLink 拿它按整数形态注入
+    p.generic = d.generic;
     p.strCap = t.IsString() ? t.StrCap() : 0;
     p.hasSub = t.hasSub;
     p.subLo = t.subLo;
@@ -2615,6 +2974,17 @@ StCodegen::TypeInfo StCodegen::FbMemberType(const std::string& instName,
                                             const TypeInfo& inst,
                                             const std::string& member,
                                             const StPos& pos, std::string* canon) {
+    // 自我访问（方法体/FB 体里的 THIS.x、__self.x、裸成员名）：成员可以是私有的，
+    // 所以查的是随编译入口传进来的**完整成员表**，不是 catalog 的公开接口。
+    if (!SelfPrefix().empty() && IEquals(instName, SelfPrefix().c_str()) &&
+        selfMembers_ != nullptr) {
+        for (const StFbMember& m : *selfMembers_)
+            if (IEquals(m.name, member.c_str())) {
+                *canon = m.name;
+                return TypeOfFbMember(m, pos);
+            }
+        Fail(pos, "类 '" + selfClass_ + "' 没有成员 '." + member + "'");
+    }
     const StPouSignature* sig = FindCallee(inst.name);
     if (sig == nullptr)
         FailUnresolved(pos, "FB 实例 '" + instName + "' 的类型 '" + inst.name +
@@ -2653,6 +3023,164 @@ StCodegen::TypeInfo StCodegen::FbMemberType(const std::string& instName,
         return t;
     }
     return FormalType(*p);
+}
+
+// ============================================================================
+//  OOP：METHOD / EXTENDS / THIS / SUPER（见 stengine/include/.../StEngine.hpp 的 OOP 段）
+// ============================================================================
+
+// StFbMember -> TypeInfo。与 Run 的声明段处理同一条判据（指针/数组/结构体/FB 实例/
+// 基本类型/命名类型），只是数据来自公共头的 StFbMember。
+StCodegen::TypeInfo StCodegen::TypeOfFbMember(const StFbMember& m, const StPos& pos) {
+    const StPos p = pos.line != 0 ? pos : StPos{m.line, m.col};
+    if (m.isPointer || m.isReference) {
+        TypeInfo pt;
+        pt.k = TypeInfo::K::Pointer;
+        pt.isRef = m.isReference;
+        const TypeInfo target = ResolveType(m.type, p);
+        pt.name = target.name;
+        pt.strCap = m.strLen;
+        pt.ptrDepth = m.ptrDepth;
+        pt.dims = m.dims;   // POINTER TO ARRAY[..] OF T：指向数组的维度
+        return pt;
+    }
+    // 成员类型是一个 **FB**：实例状态槽是 <实例>_<成员>_<成员成员>，链上还能再折
+    if (const StPouSignature* nested = FindCallee(m.type);
+        nested != nullptr && nested->kind == StPouKind::FunctionBlock) {
+        TypeInfo t;
+        t.k = TypeInfo::K::FbInstance;
+        t.name = nested->name;
+        return t;
+    }
+    if (!m.dims.empty()) {
+        TypeInfo t;
+        t.k = TypeInfo::K::Array;
+        t.dims = m.dims;
+        t.strCap = m.strLen;
+        // 元素类型：基本类型/本侧认识的命名类型按类型表解析出规范名；解析不出
+        // （被调 FB 私有的 TYPE）退化成原文，与 FormalType 同口径
+        if (StIsBasicType(m.type) || (types_ != nullptr && types_->HasType(m.type)))
+            t.name = ResolveType(m.type, p).name;
+        else
+            t.name = m.type;
+        return t;
+    }
+    if ((types_ != nullptr && types_->HasType(m.type)) || StIsBasicType(m.type)) {
+        TypeInfo t = ResolveType(m.type, p);
+        if (m.strLen != 0) t.strCap = m.strLen;
+        if (m.hasSub) {
+            t.hasSub = true;
+            t.subLo = m.subLo;
+            t.subHi = m.subHi;
+        }
+        return t;
+    }
+    TypeInfo t;   // 本侧不认识的命名类型：未标注（不猜、也不因此报错）
+    t.name = m.type;
+    return t;
+}
+
+// 正在编译的类（selfClass_）不一定会出现在 catalog 里（方法先于 FB 编译），
+// 所以"类 -> 方法表 + 基类名"的映射必须两条路都走。
+bool StCodegen::ClassLookup(const std::string& name, ClassView* out) const {
+    if (!selfClass_.empty() && IEquals(name, selfClass_.c_str())) {
+        out->name = selfClass_;
+        out->methods = selfMethods_;
+        out->extendsName = selfBase_;
+        return true;
+    }
+    const StPouSignature* s = FindCallee(name);
+    if (s == nullptr || s->kind != StPouKind::FunctionBlock) return false;
+    out->name = s->name;
+    out->methods = &s->methods;
+    out->extendsName = s->extendsName;
+    return true;
+}
+
+StCodegen::MethodTarget StCodegen::ResolveMethodCall(const StExpr& receiver,
+                                                     const std::string& method,
+                                                     const StPos& pos) {
+    std::string recvType;   // 接收者的静态 FB 类型名（方法解析的起点）
+    std::string prefix;     // StLink 的 name2（实例前缀）
+    const bool isPseudo = receiver.kind == StExprKind::Var && receiver.suffix.empty() &&
+                          (IEquals(receiver.name, "THIS") || IEquals(receiver.name, "SUPER"));
+    if (isPseudo) {
+        const bool isSuper = IEquals(receiver.name, "SUPER");
+        if (selfClass_.empty())
+            Fail(pos, std::string(isSuper ? "SUPER" : "THIS") +
+                          " 只能用在 METHOD 体内或 FB 自己的体里"
+                          "（本 POU 不属于任何 FUNCTION_BLOCK）");
+        // __self 就是 StLink 的 name2：展开时折回真正的实例前缀（见 StLink 的 selfVar）
+        prefix = SelfPrefix();
+        if (isSuper) {
+            if (selfBase_.empty())
+                Fail(pos, "SUPER 只能用在 EXTENDS 了基类的 FB 里（'" + selfClass_ +
+                              "' 没有基类）");
+            recvType = selfBase_;
+        } else {
+            recvType = selfClass_;
+        }
+    } else {
+        // 接收者：裸实例（inst / THIS 之外的本类成员实例 __self_inner）或常量成员链。
+        // **不能直接用 ResolveAccess** —— 它的"整实例不能当值读"守卫会把裸实例判成
+        // 用法错误，而方法调用的接收者恰恰就是裸实例本身。
+        if (receiver.kind != StExprKind::Var)
+            Fail(pos, "方法调用的接收者必须是 FB 实例（裸实例 / 常量成员链 / THIS / SUPER）");
+        std::string flat;
+        TypeInfo rt = VarType(receiver.name, receiver.pos, &flat);
+        for (const StSuffix& sfx : receiver.suffix) {
+            if (sfx.kind != StSuffix::Kind::Member)
+                Fail(pos, "方法调用的接收者必须是静态路径（不支持下标/位访问/解引用）；"
+                          "需要先取到中间变量再调");
+            if (!rt.IsFbInstance())
+                Fail(pos, "'" + flat + "' 是 '" +
+                              (rt.name.empty() ? std::string("未标注类型") : rt.name) +
+                              "'，不是 FB 实例，不能调用方法");
+            std::string canon;
+            rt = FbMemberType(flat, rt, sfx.member, sfx.pos, &canon);
+            flat += "_" + canon;
+        }
+        if (!rt.IsFbInstance())
+            Fail(pos, "'" + flat + "' 是 '" +
+                          (rt.name.empty() ? std::string("未标注类型") : rt.name) +
+                          "'，不是 FB 实例，不能调用方法");
+        recvType = rt.name;
+        prefix = flat;
+    }
+
+    // 沿 EXTENDS 链从**最派生**往基类找：第一个声明了该方法名的类就是本次调用绑定
+    // 的实现（OVERRIDE 的兑现点）。链断了（基类没编进来）在这里点名。
+    ClassView cur;
+    if (!ClassLookup(recvType, &cur))
+        FailUnresolved(pos, "FB 类型 '" + recvType + "' 不在可调用 POU 表里"
+                            "（被调 FB 必须先编译成功）", recvType);
+    for (int depth = 0; depth <= 32; ++depth) {
+        if (cur.methods != nullptr) {
+            for (const StMethodInfo& m : *cur.methods) {
+                if (!IEquals(m.name, method.c_str())) continue;
+                if (m.isAbstract)
+                    Fail(pos, "方法 '" + cur.name + "." + m.name + "' 是 ABSTRACT 且没有具体"
+                              "实现（本实现的 OOP 为**静态分派**：调用点按接收者的静态类型"
+                              "沿 EXTENDS 链找实现，找不到就编译不过。请在派生类里 "
+                              "OVERRIDE 出实现，或把接收者声明成实现了它的派生类）");
+                const StPouSignature* impl = FindCallee(m.flatName);
+                if (impl == nullptr)
+                    FailUnresolved(pos, "方法 '" + m.flatName + "' 的编译产物不在可调用 POU "
+                                        "表里（宿主必须把方法当普通 FUNCTION 登记）",
+                                   m.flatName);
+                MethodTarget mt;
+                mt.sig = impl;
+                mt.prefix = prefix;
+                return mt;
+            }
+        }
+        if (cur.extendsName.empty()) break;
+        ClassView up;
+        if (!ClassLookup(cur.extendsName, &up)) break;
+        cur = up;
+    }
+    Fail(pos, "FB '" + recvType + "'（含继承链）没有方法 '" + method + "'"
+              "（本实现的 OOP 为静态分派，请检查接收者类型与方法名）");
 }
 
 std::vector<const StExpr*> StCodegen::OrderCallArgs(
@@ -2697,6 +3225,13 @@ std::string StCodegen::EmitPouCall(const StExpr& e, const StPouSignature& sig) {
     if (sig.kind != StPouKind::Function)
         Fail(e.pos, "FB 调用是语句，不能出现在表达式里：请写成单独一行 " + e.callee +
                         "(IN := …, Q => …); 输出用 '=>' 绑到变量");
+    return EmitCallExprCommon(e, sig, std::string());
+}
+
+// FUNCTION 表达式调用的共用尾巴（方法调用走同一条，只差实例前缀：FUNCTION 留空
+// 让 StLink 给自动序号，方法给接收者的实例名）。
+std::string StCodegen::EmitCallExprCommon(const StExpr& e, const StPouSignature& sig,
+                                          const std::string& instancePrefix) {
     if (sig.retVar.empty())
         Fail(e.pos, "被调 POU '" + sig.name + "' 没有返回值变量，不能作为表达式调用");
     // FUNCTION 的形参域 = 它自己的全部 VAR 声明（与 common/StLink 的 pre 分类一致）
@@ -2733,7 +3268,7 @@ std::string StCodegen::EmitPouCall(const StExpr& e, const StPouSignature& sig) {
     const std::string res = NewTemp();
     pairs.push_back({sig.retVar, res});   // 返回值经 post 拷贝落到 res，即表达式值
 
-    EmitStCallOp(e.pos, sig.name, std::string(), pairs);
+    EmitStCallOp(e.pos, sig.name, instancePrefix, pairs);
     return res;
 }
 
@@ -3013,15 +3548,24 @@ bool EmitSharedBuiltin(const std::string& callee, std::size_t argc, StBuiltinOps
     }
 
     // ---- 位移函数：IR 早有 Op(20-23) ----
-    // ROL/ROR 的旋转宽度 = 第一实参的声明位宽，经 literal 下传（解释器按 64 位存
-    // 储旋转在窄类型上会丢回绕位，宽度必须在 Op 里）。宽度判不出（0/非位串）按
-    // 解释器缺省 64 位存储宽度，保持旧行为。
+    // 四个函数的**声明位宽 = 第一实参的声明位宽**，经 literal 下传（解释器按 64 位
+    // 存储槽算会把窄类型的高位丢掉/多留，宽度必须在 Op 里）。IEC 61131-3 规定这族
+    // 函数作用在 ANY_BIT 上、结果类型 = 操作数类型，所以 SHL/SHR 与 ROL/ROR 同口径。
+    // 此前只有 ROL/ROR 带了宽度，SHL/SHR 一直是 64 位槽语义：`w := SHL(w,1)` 在
+    // WORD 上会一路涨到 2^16 以上而不是回绕。宽度判不出（0/非位串整型）按解释器
+    // 缺省 64 位存储宽度，保持旧行为。
     if (is("SHL") || is("SHR") || is("ROL") || is("ROR")) {
         if (n != 2) Bail(callee + " 需要 2 个实参（IN, N）");
         if (IsReal(0) || IsReal(1)) Bail(callee + " 仅适用于位串/整型");
+        // 移位量为字面量负值：与运算符形态（EmitShiftOp）同一条点名。解释器侧是
+        // `& kShiftMask`，-1 会变成"移 63 位"这种看着能跑的结果 —— 比报错糟得多。
+        long long sh = 0;
+        if (ops.constInt && ops.constInt(1, &sh) && sh < 0)
+            Bail(callee + " 的移位量不能为负（IEC 要求 N >= 0），收到 " +
+                 std::to_string(sh));
         result = NewTemp();
         long long width = 0;
-        if ((is("ROL") || is("ROR")) && ops.argType) {
+        if (ops.argType) {
             const StBasicTypeInfo* bi = StFindBasic(ops.argType(0).basic);
             if (bi != nullptr && !bi->isReal && !bi->isString && bi->bits > 1)
                 width = bi->bits;
@@ -3243,8 +3787,12 @@ bool EmitSharedBuiltin(const std::string& callee, std::size_t argc, StBuiltinOps
     return false;
 }
 
-// 把整数槽规范到目标类型的位表示（唯一一份序列）：按位宽截断，有符号目标再把符号位
-// 搬上去后算术右移回补。全部用既有 Op（AND/SHL/SHR）展开，因此不需要运行期宽度表。
+// 把整数槽规范到目标类型的位表示（唯一一份序列）：按位宽截断，有符号目标再补
+// 符号位。符号回补只用逻辑 Op 组合——运行期的 OP_SHR 是逻辑右移（IEC 的 SHR
+// 本就定义在无符号域，见 irvm），旧的"左移再算术右移"写法在逻辑移位下失效
+// （SINT_TO_INT(-56) 会得到 200）。序列：截断值 t → 取符号位并右移到位（0/1）
+// → 0 - (0/1) 得 0/-1 全宽掩码 → 与高位掩码相与 → OR 回 t。全部用既有 Op 展开，
+// 不需要运行期宽度表。
 std::string NormalizeIntTo(StBuiltinOps& ops, const std::string& v,
                            const StBasicTypeInfo& target) {
     const int bits = target.bits;
@@ -3254,12 +3802,24 @@ std::string NormalizeIntTo(StBuiltinOps& ops, const std::string& v,
     std::string t = ops.newTemp();
     ops.emit(kAnd, t, v, m, IrValue(), 0);
     if (target.isUnsigned) return t;
+    std::string sb = ops.newTemp();
+    ops.emit(kVarToLit, sb, "", "", 1LL << (bits - 1), 0);
+    std::string s = ops.newTemp();
+    ops.emit(kAnd, s, t, sb, IrValue(), 0);
     std::string sh = ops.newTemp();
-    ops.emit(kVarToLit, sh, "", "", 64 - bits, 0);
-    std::string l = ops.newTemp();
-    ops.emit(kShl, l, t, sh, IrValue(), 0);
+    ops.emit(kVarToLit, sh, "", "", bits - 1, 0);
+    std::string bit = ops.newTemp();
+    ops.emit(kShr, bit, s, sh, IrValue(), 0);   // 操作数只剩符号位，逻辑右移即 0/1
+    std::string zero = ops.newTemp();
+    ops.emit(kVarToLit, zero, "", "", 0, 0);
+    std::string neg = ops.newTemp();
+    ops.emit(kSub, neg, zero, bit, IrValue(), 0);   // 0 - (0/1) = 0 / -1
+    std::string hi = ops.newTemp();
+    ops.emit(kVarToLit, hi, "", "", ~((1LL << bits) - 1), 0);
+    std::string ext = ops.newTemp();
+    ops.emit(kAnd, ext, neg, hi, IrValue(), 0);
     std::string r = ops.newTemp();
-    ops.emit(kShr, r, l, sh, IrValue(), 0);
+    ops.emit(kOr, r, t, ext, IrValue(), 0);
     return r;
 }
 
@@ -4041,6 +4601,79 @@ std::string StCodegen::EmitCall(const StExpr& e) {
         Emit(kMcCmd, "", t, "", IrValue(cmd));
         return t;
     }
+    if (is("__MC_PROBE")) {
+        if (e.args.size() != 3)
+            Fail(e.pos, "__MC_PROBE 需要 3 个实参（axisId, activeEdge, onlyMeasure）");
+        mcRequireInt(0, "轴号 axisId ");
+        mcRequireInt(1, "触发沿 activeEdge ");
+        mcRequireInt(2, "仅测量 onlyMeasure ");
+        const std::string t = NewTemp();
+        Emit(kMcStageI, EmitExpr(*e.args[0]), "", "", IrValue(ir::kMcArgAxis));
+        Emit(kMcStageI, EmitExpr(*e.args[1]), "", "", IrValue(ir::kMcArgI1));
+        Emit(kMcStageI, EmitExpr(*e.args[2]), "", "", IrValue(ir::kMcArgI2));
+        Emit(kMcCmd, "", t, "", IrValue(static_cast<long long>(ir::McCmdKind::ProbeArm)));
+        return t;
+    }
+    if (is("__MC_PROBE_ABORT")) {
+        if (e.args.size() != 1)
+            Fail(e.pos, "__MC_PROBE_ABORT 需要 1 个实参（axisId）");
+        mcRequireInt(0, "轴号 axisId ");
+        const std::string t = NewTemp();
+        Emit(kMcStageI, EmitExpr(*e.args[0]), "", "", IrValue(ir::kMcArgAxis));
+        Emit(kMcCmd, "", t, "",
+             IrValue(static_cast<long long>(ir::McCmdKind::ProbeAbort)));
+        return t;
+    }
+    if (is("__MC_SDO_R")) {
+        if (e.args.size() != 2)
+            Fail(e.pos, "__MC_SDO_R 需要 2 个实参（axisId, parameterNumber）");
+        mcRequireInt(0, "轴号 axisId ");
+        mcRequireInt(1, "参数号 parameterNumber ");
+        const std::string t = NewTemp();
+        Emit(kMcStageI, EmitExpr(*e.args[0]), "", "", IrValue(ir::kMcArgAxis));
+        Emit(kMcStageI, EmitExpr(*e.args[1]), "", "", IrValue(ir::kMcArgI1));
+        Emit(kMcCmd, "", t, "", IrValue(static_cast<long long>(ir::McCmdKind::SdoRead)));
+        return t;
+    }
+    if (is("__MC_SDO_W")) {
+        if (e.args.size() != 3)
+            Fail(e.pos, "__MC_SDO_W 需要 3 个实参（axisId, parameterNumber, value）");
+        mcRequireInt(0, "轴号 axisId ");
+        mcRequireInt(1, "参数号 parameterNumber ");
+        mcRequireReal(2, "写入值 value ");
+        const std::string t = NewTemp();
+        Emit(kMcStageI, EmitExpr(*e.args[0]), "", "", IrValue(ir::kMcArgAxis));
+        Emit(kMcStageI, EmitExpr(*e.args[1]), "", "", IrValue(ir::kMcArgI1));
+        Emit(kMcStageR, EmitExpr(*e.args[2]), "", "", IrValue(ir::kMcRArgPos));
+        Emit(kMcCmd, "", t, "", IrValue(static_cast<long long>(ir::McCmdKind::SdoWrite)));
+        return t;
+    }
+    if (is("__MC_SDO_RB")) {
+        if (e.args.size() != 2)
+            Fail(e.pos, "__MC_SDO_RB 需要 2 个实参（axisId, parameterNumber）");
+        mcRequireInt(0, "轴号 axisId ");
+        mcRequireInt(1, "参数号 parameterNumber ");
+        const std::string t = NewTemp();
+        Emit(kMcStageI, EmitExpr(*e.args[0]), "", "", IrValue(ir::kMcArgAxis));
+        Emit(kMcStageI, EmitExpr(*e.args[1]), "", "", IrValue(ir::kMcArgI1));
+        Emit(kMcCmd, "", t, "",
+             IrValue(static_cast<long long>(ir::McCmdKind::SdoReadBool)));
+        return t;
+    }
+    if (is("__MC_SDO_WB")) {
+        if (e.args.size() != 3)
+            Fail(e.pos, "__MC_SDO_WB 需要 3 个实参（axisId, parameterNumber, value）");
+        mcRequireInt(0, "轴号 axisId ");
+        mcRequireInt(1, "参数号 parameterNumber ");
+        mcRequireInt(2, "布尔写入值 value ");
+        const std::string t = NewTemp();
+        Emit(kMcStageI, EmitExpr(*e.args[0]), "", "", IrValue(ir::kMcArgAxis));
+        Emit(kMcStageI, EmitExpr(*e.args[1]), "", "", IrValue(ir::kMcArgI1));
+        Emit(kMcStageI, EmitExpr(*e.args[2]), "", "", IrValue(ir::kMcArgI2));
+        Emit(kMcCmd, "", t, "",
+             IrValue(static_cast<long long>(ir::McCmdKind::SdoWriteBool)));
+        return t;
+    }
     if (is("__MC_GET_I") || is("__MC_GET_R")) {
         if (e.args.size() != 2)
             Fail(e.pos, std::string(e.callee) + " 需要 2 个实参（axisId, selector）");
@@ -4632,8 +5265,7 @@ void StCodegen::EmitCopy(const std::string& dst, const StExpr& e,
         return;
     }
     if (e.kind == StExprKind::Var && e.suffix.empty() &&
-        e.name.find('#') == std::string::npos &&
-        canonNames_.count(ToLowerCopy(e.name)) > 0) {
+        e.name.find('#') == std::string::npos && IsKnownName(e.name)) {
         std::string canon;
         const TypeInfo t = VarType(e.name, e.pos, &canon);
         if (t.k == TypeInfo::K::Struct)
@@ -4692,12 +5324,300 @@ void StCodegen::EmitEdgeFilter() {
     }
 }
 
+// ---- OOP：声明/类校验 ----
+
+// Dir 的显式映射：公共头（StEngine.hpp）不能包含 StAst.hpp，所以只能用 int 承载。
+// 顺序与 st::StVarDecl::Dir 一一对应，改一处必须改两处 —— 这里放一个 static_assert
+// 挡不住（枚举值不能直接断言两者同序），所以映射用 switch，编译器会在加值时报警告。
+static int DirToInt(StVarDecl::Dir d) {
+    switch (d) {
+    case StVarDecl::Dir::Internal: return 0;
+    case StVarDecl::Dir::In:       return 1;
+    case StVarDecl::Dir::Out:      return 2;
+    case StVarDecl::Dir::InOut:    return 3;
+    case StVarDecl::Dir::Temp:     return 4;
+    case StVarDecl::Dir::Global:   return 5;
+    case StVarDecl::Dir::External: return 6;
+    case StVarDecl::Dir::Stat:     return 7;
+    }
+    return 0;
+}
+static StVarDecl::Dir IntToDir(int v) {
+    switch (v) {
+    case 1:  return StVarDecl::Dir::In;
+    case 2:  return StVarDecl::Dir::Out;
+    case 3:  return StVarDecl::Dir::InOut;
+    case 4:  return StVarDecl::Dir::Temp;
+    case 5:  return StVarDecl::Dir::Global;
+    case 6:  return StVarDecl::Dir::External;
+    case 7:  return StVarDecl::Dir::Stat;
+    default: return StVarDecl::Dir::Internal;
+    }
+}
+
+StFbMember ToFbMember(const StVarDecl& d) {
+    StFbMember m;
+    m.name = d.name;
+    m.type = d.type;
+    m.dims = d.dims;
+    m.strLen = d.strLen;
+    m.isPointer = d.isPointer;
+    m.isReference = d.isReference;
+    m.ptrDepth = d.ptrDepth;
+    m.dir = DirToInt(d.dir);
+    m.hasSub = d.hasSub;
+    m.subLo = d.subLo;
+    m.subHi = d.subHi;
+    m.addr = d.addr;
+    m.incompleteAddr = d.incompleteAddr;
+    m.retain = d.retain;
+    m.persistent = d.persistent;
+    m.constant = d.constant;
+    m.edge = d.edge;
+    m.hasInit = d.hasInit;
+    m.init = d.init;
+    m.initBitString = d.initBitString;
+    m.enumInit = d.enumInit;
+    m.arrayInit = d.arrayInit;
+    m.arrayInitEnums = d.arrayInitEnums;
+    m.line = d.pos.line;
+    m.col = d.pos.col;
+    return m;
+}
+
+StVarDecl FromFbMember(const StFbMember& m) {
+    StVarDecl d;
+    d.name = m.name;
+    d.type = m.type;
+    d.dims = m.dims;
+    d.strLen = m.strLen;
+    d.isPointer = m.isPointer;
+    d.isReference = m.isReference;
+    d.ptrDepth = m.ptrDepth;
+    d.dir = IntToDir(m.dir);
+    d.hasSub = m.hasSub;
+    d.subLo = m.subLo;
+    d.subHi = m.subHi;
+    d.addr = m.addr;
+    d.incompleteAddr = m.incompleteAddr;
+    d.retain = m.retain;
+    d.persistent = m.persistent;
+    d.constant = m.constant;
+    d.edge = m.edge;
+    d.hasInit = m.hasInit;
+    d.init = m.init;
+    d.initBitString = m.initBitString;
+    d.enumInit = m.enumInit;
+    d.arrayInit = m.arrayInit;
+    d.arrayInitEnums = m.arrayInitEnums;
+    d.pos = StPos{m.line, m.col};
+    return d;
+}
+
+std::vector<StFbMember> FbMembersOf(const std::vector<StVarDecl>& decls) {
+    std::vector<StFbMember> out;
+    for (const StVarDecl& d : decls) {
+        if (d.dir == StVarDecl::Dir::Temp || d.dir == StVarDecl::Dir::Global ||
+            d.dir == StVarDecl::Dir::External)
+            continue;
+        out.push_back(ToFbMember(d));
+    }
+    return out;
+}
+
+std::string MethodFlatName(const std::string& owner, const std::string& method) {
+    return owner + "_" + method;
+}
+
+std::vector<StMethodInfo> MethodInfosOf(const std::string& owner,
+                                        const std::vector<StMethodDecl>& decls) {
+    std::vector<StMethodInfo> out;
+    for (const StMethodDecl& md : decls) {
+        StMethodInfo mi;
+        mi.name = md.name;
+        mi.flatName = MethodFlatName(owner, md.name);
+        // 无返回值统一记成空串（与 FUNCTION 的 retType 口径一致：VOID 不算类型名）
+        mi.retType = IEquals(md.retType, "VOID") ? std::string() : md.retType;
+        mi.retStrLen = md.retStrLen;
+        mi.isAbstract = md.isAbstract;
+        mi.isOverride = md.isOverride;
+        mi.isFinal = md.isFinal;
+        out.push_back(std::move(mi));
+    }
+    return out;
+}
+
+// OVERRIDE 的签名兼容：返回类型 + 形参列表（名字与类型）必须逐项一致。
+// 为什么必须查：调用点按**静态解算到的那份签名**对位实参、按形参类型注入临时槽，
+// 而被调体是按它自己的声明生成的。签名不一致 = 实参按 A 的形参注入、体按 B 的
+// 形参读，静默串位（这是"能跑但结果莫名其妙的错"那一类，必须在编译期拦住）。
+void StCodegen::CheckOverrideSignature(const StMethodInfo& bm, const std::string& owner,
+                                       const StMethodDecl& m) {
+    const StPouSignature* bs = FindCallee(bm.flatName);
+    if (bs == nullptr) return;   // 基类方法是 ABSTRACT（本来就没有实现可对）
+    const std::string bret = bs->retType;
+    const std::string dret = IEquals(m.retType, "VOID") ? std::string() : m.retType;
+    if (!IEquals(bret, dret.c_str()))
+        Fail(m.pos, "OVERRIDE '" + owner + "." + bm.name + "' 的返回类型必须与基类一致"
+                    "（基类是 '" + (bret.empty() ? std::string("无返回值") : bret) +
+                    "'，这里是 '" + (dret.empty() ? std::string("无返回值") : dret) + "'）");
+    std::vector<std::string> bp, dp;
+    for (const StParamInfo& p : bs->varDecls)
+        if (!IsImplicitEnEno(p.name)) bp.push_back(p.name + " : " + p.type);
+    for (const StVarDecl& d : m.decls) {
+        if (d.dir != StVarDecl::Dir::In && d.dir != StVarDecl::Dir::Out &&
+            d.dir != StVarDecl::Dir::InOut)
+            continue;   // 方法局部量不是签名的一部分
+        dp.push_back(d.name + " : " + d.type);
+    }
+    bool same = bp.size() == dp.size();
+    if (same)
+        for (size_t i = 0; i < bp.size(); ++i)
+            if (!IEquals(bp[i], dp[i].c_str())) { same = false; break; }
+    if (!same) {
+        auto join = [](const std::vector<std::string>& v) {
+            std::string s;
+            for (const auto& x : v) s += (s.empty() ? "" : ", ") + x;
+            return s.empty() ? std::string("无") : s;
+        };
+        Fail(m.pos, "OVERRIDE '" + owner + "." + bm.name + "' 的形参必须与基类一致"
+                    "（基类：" + join(bp) + "；这里：" + join(dp) + "）");
+    }
+}
+
+// 编译期的类级校验：EXTENDS 的合法性（基类存在/非 FINAL）、成员不重名、
+// OVERRIDE 的配对与签名、以及"非抽象类必须把继承来的抽象方法都实现掉"。
+// 全部在**编译期**兜住：本实现是静态分派，调用点必须能静态找到具体实现，
+// 找不到就编译不过（不留到装载期 StLink 才报"未定义的 POU"）。
+void StCodegen::ValidateClass(const StProgram& prog) {
+    if (prog.kind != StPouKind::FunctionBlock) return;
+
+    // 基类链（近 -> 远）。基类的存在性与 FINAL 已由 StEngine::Compile 校验（它必须
+    // 先解析基类才能把基类成员拼进声明段），这里只按名字把链拉出来，拉不到就断链。
+    std::vector<const StPouSignature*> chain;
+    for (const StPouSignature* c = prog.extendsName.empty()
+                                       ? nullptr
+                                       : FindCallee(prog.extendsName);
+         c != nullptr && c->kind == StPouKind::FunctionBlock && chain.size() < 32;) {
+        chain.push_back(c);
+        if (c->extendsName.empty()) break;
+        c = FindCallee(c->extendsName);
+    }
+
+    // 1) 本类声明的成员不能与继承来的重名（IEC：派生类不得重声明继承的变量）。
+    //    放行的话会出现两个写同一个槽、初值互相覆盖的同名变量。prog.decls 的前
+    //    oop_.inheritedDecls 条正是**基类**拼进来的，跳过它们（基类成员当然"和自己同名"）。
+    for (size_t i = oop_.inheritedDecls; i < prog.decls.size(); ++i) {
+        const StVarDecl& d = prog.decls[i];
+        for (const StPouSignature* c : chain) {
+            for (const StFbMember& bm : c->members)
+                if (IEquals(bm.name, d.name.c_str()))
+                    Fail(d.pos, "变量 '" + d.name + "' 与基类 '" + c->name +
+                                    "' 的成员同名（继承来的成员已经有槽，重声明会得到"
+                                    "两个写同一个槽、初值互相覆盖的同名变量）");
+            for (const auto& bm : c->methods)
+                if (IEquals(bm.name, d.name.c_str()))
+                    Fail(d.pos, "变量 '" + d.name + "' 与基类 '" + c->name +
+                                    "' 的方法同名（方法名与成员名共用一层作用域）");
+        }
+    }
+
+    // 2) 方法声明：重名、与成员重名、OVERRIDE 的配对与签名
+    std::vector<std::string> seenMethods;
+    for (const StMethodDecl& m : prog.methods) {
+        for (const StVarDecl& d : prog.decls)
+            if (IEquals(d.name, m.name.c_str()))
+                Fail(m.pos, "方法 '" + m.name + "' 与本类的变量/成员同名"
+                            "（方法名与成员名共用一层作用域）");
+        for (const auto& s : seenMethods)
+            if (IEquals(s, m.name.c_str()))
+                Fail(m.pos, "方法 '" + m.name + "' 重复定义");
+        seenMethods.push_back(m.name);
+
+        const StMethodInfo* overridden = nullptr;
+        std::string overriddenOwner;
+        for (const StPouSignature* c : chain) {
+            for (const auto& bm : c->methods)
+                if (IEquals(bm.name, m.name.c_str())) {
+                    overridden = &bm;
+                    overriddenOwner = c->name;
+                    break;
+                }
+            if (overridden != nullptr) break;
+        }
+        if (m.isOverride) {
+            if (overridden == nullptr)
+                Fail(m.pos, "方法 '" + m.name + "' 标了 OVERRIDE，但继承链上（'" +
+                                prog.extendsName + "' 往上的基类）没有同名方法");
+            if (overridden->isFinal)
+                Fail(m.pos, "不能 OVERRIDE '" + overriddenOwner + "." + overridden->name +
+                                "'：它是 FINAL");
+            if (overridden->isAbstract && m.isAbstract)
+                Fail(m.pos, "方法 '" + m.name + "' 在基类 '" + overriddenOwner +
+                                "' 里已经是 ABSTRACT，重写必须给出实现（不能再次声明为 "
+                                "ABSTRACT）");
+            CheckOverrideSignature(*overridden, overriddenOwner, m);
+        } else if (overridden != nullptr) {
+            Fail(m.pos, "基类 '" + overriddenOwner + "' 已有同名方法 '" +
+                            overridden->name + "'，重写必须显式写 OVERRIDE"
+                            "（IEC 语义：不写 OVERRIDE 就是另一个新方法，会静默隐藏"
+                            "基类实现）");
+        }
+    }
+
+    // 3) 非抽象类必须把继承来的抽象方法全部实现：本实现是静态分派，调用点要在
+    //    编译期找到具体实现，找不到就编译不过 —— 所以这里必须拦住，而不是留给
+    //    调用点报"abstract 没有实现"（那样错误落在用户没写错的地方）。
+    if (!prog.isAbstract) {
+        std::vector<std::string> names = seenMethods;
+        for (const StPouSignature* c : chain)
+            for (const auto& bm : c->methods) {
+                bool dup = false;
+                for (const auto& n : names)
+                    if (IEquals(n, bm.name.c_str())) { dup = true; break; }
+                if (!dup) names.push_back(bm.name);
+            }
+        for (const std::string& nm : names) {
+            bool found = false;
+            bool abstractImpl = false;
+            std::string where;
+            for (const StMethodDecl& m : prog.methods)
+                if (IEquals(m.name, nm.c_str())) {
+                    found = true;
+                    abstractImpl = m.isAbstract;
+                    where = prog.name;
+                    break;
+                }
+            if (!found)
+                for (const StPouSignature* c : chain) {
+                    for (const auto& bm : c->methods)
+                        if (IEquals(bm.name, nm.c_str())) {
+                            found = true;
+                            abstractImpl = bm.isAbstract;
+                            where = c->name;
+                            break;
+                        }
+                    if (found) break;
+                }
+            if (found && abstractImpl)
+                Fail(prog.namePos, "FB '" + prog.name + "' 没有实现抽象方法 '" + nm +
+                                       "'（在 '" + where + "' 里声明为 ABSTRACT）。本实现的 "
+                                       "OOP 是**静态分派**：调用点必须在编译期找到具体实现，"
+                                       "请在本类里 OVERRIDE 一个具体方法，或把本类也声明为 "
+                                       "ABSTRACT");
+        }
+    }
+}
+
 void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& result) {
     out_ = &out;
     curLine_ = -1;
     lines_.clear();
     returnFixups_.clear();
     continueFixups_.clear();
+    // 类级校验（EXTENDS/OVERRIDE/ABSTRACT/FINAL）——必须排在声明段处理之前：
+    // 它决定"这个方法/成员是否合法"，也决定后面要不要报"抽象方法没实现"。
+    ValidateClass(prog);
     // 与标准"运算符函数"同名的 POU 必须点名报错：调用点会把 ADD(x, y) 这类写法
     // 折成运算符，用户改自己那个同名 FUNCTION 的源码不会生效（matiec 里这些名字
     // 也是保留的标准函数名）
@@ -4705,11 +5625,39 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
         Fail(prog.namePos, "POU 名 '" + prog.name +
                                "' 与 IEC 标准运算符函数同名（ADD/SUB/…/MOVE），"
                                "调用会按运算符解析，请改名");
+
+    // OOP：登记 __self 伪变量与成员别名（详见 stengine/include 的 OOP 段说明）。
+    // FB 自己的体与它的 METHOD 用的是**同一套槽名**：FB 体里的裸成员名由 StLink
+    // 前缀成 <实例>_<成员>，方法体里的 <__self>_<成员> 也折回同一个槽。
+    if (!SelfPrefix().empty()) {
+        TypeInfo selfTy;
+        selfTy.k = TypeInfo::K::FbInstance;
+        selfTy.name = selfClass_;
+        varTypes_[SelfPrefix()] = selfTy;
+        // THIS 与 __self 是同一个东西（THIS.x ≡ x ≡ __self.x）
+        canonNames_.emplace("this", SelfPrefix());
+        selfAlias_.clear();
+        if (selfMembers_ != nullptr)
+            for (const StFbMember& m : *selfMembers_)
+                selfAlias_[ToLowerCopy(m.name)] =
+                    SelfAlias{SelfPrefix() + "_" + m.name,
+                              TypeOfFbMember(m, StPos{m.line, m.col})};
+    }
+
     for (const auto& d : prog.decls) {
         auto dup = canonNames_.find(ToLowerCopy(d.name));
         if (dup != canonNames_.end())
             Fail(d.pos, "重复声明变量 '" + d.name + "'（与 '" + dup->second +
                             "' 冲突，标识符不区分大小写）");
+        // 方法局部/形参遮住同名成员：合法（与 matiec 的作用域口径一致），但要
+        // 说出来 —— 否则"我明明写的是成员 x，怎么读到的是形参"只能靠猜。
+        // 只在**方法**里判：FB 自己的声明段就是成员表本身（每个成员当然"和自己同名"），
+        // 在那里提醒一次等于把每个 FB 的每条输入都变成一条噪声。
+        if (kind_ == StPouKind::Function && selfAlias_.count(ToLowerCopy(d.name)))
+            result.warnings.push_back(
+                {pou_, d.pos.line, d.pos.col,
+                 "局部声明 '" + d.name + "' 遮住了本类的同名成员：本 POU 里这个名字"
+                 "指的是局部量；要访问成员请写 THIS." + d.name, ""});
         TypeInfo t;
         const StPouSignature* fb = nullptr;
         if ((types_ != nullptr && types_->HasType(d.type)) || StIsBasicType(d.type)) {
@@ -4723,6 +5671,13 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
                 Fail(d.pos, "FB 实例 '" + d.name + "' 不能声明为指针/数组");
             if (d.hasInit)
                 Fail(d.pos, "FB 实例 '" + d.name + "' 不能有初值（状态由每次调用维护）");
+            // ABSTRACT 类不能实例化（IEC 语义）：抽象类只是"接口 + 部分实现"，
+            // 被调体可能有没实现的方法，调用点会静态解算失败。在这里拦下来，
+            // 报错落在"声明实例"这一行而不是某个调用点上。
+            if (fb->isAbstract)
+                Fail(d.pos, "FB 实例 '" + d.name + "' 的类型 '" + fb->name +
+                                "' 是 ABSTRACT（抽象功能块），不能实例化；请声明成实现了"
+                                "它的派生类的实例");
             t.k = TypeInfo::K::FbInstance;
             t.name = fb->name;
         } else {
@@ -4819,6 +5774,7 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
         }
         if (d.constant) constants_.insert(d.name);
         if (d.retain) retains_.insert(d.name);
+        if (d.persistent) persistents_.insert(d.name);
         if (d.edge != 0) edgeVars_.emplace_back(d.name, d.edge);
         // VAR_TEMP 是调用期的局部工作区，不进 POU 接口；VAR_EXTERNAL 是对同名
         // 全局变量的引用（解释器变量表跨段共享一张，因此引用天然成立）；
@@ -4883,9 +5839,21 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
         result.outputAggPlans.push_back(std::move(plan));
     }
     for (const auto& n : retains_) result.retains.push_back(n);
+    for (const auto& n : persistents_) result.persistents.push_back(n);
     for (const auto& n : constants_) result.constants.push_back(n);
     for (const auto& kv : addrOf_) result.addrOf.push_back(kv);
     result.incompleteLocs = incompleteLocs_;
+    // OOP：把实例自我前缀、基类链、成员表与方法表交回签名表。派生 FB 编译时靠
+    // fbMembers 重建基类的声明段（槽的创建与初值都挂在声明上），调用点靠
+    // methodDecls 做继承链解算，装载期靠 selfVar 把 __self 折回实例前缀。
+    result.selfVar = SelfPrefix();
+    if (kind_ == StPouKind::FunctionBlock) {
+        result.extendsName = prog.extendsName;
+        result.isAbstract = prog.isAbstract;
+        result.isFinal = prog.isFinal;
+        result.fbMembers = FbMembersOf(prog.decls);
+        result.methodDecls = MethodInfosOf(prog.name, prog.methods);
+    }
     if (kind_ == StPouKind::Function) {
         if (IEquals(returnType_, "VOID")) {
             // VOID 函数（matiec -b 扩展）：函数名不是返回值变量——不登记它，
@@ -4912,6 +5880,9 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
             result.retType = returnType_;
         }
     }
+    // OOP：方法体首补一遍**类状态**（实例成员的声明初值）；FB 自己的体由下面的
+    // EmitInits(prog.decls) 覆盖同样的槽（同一个实例作用域的守卫，只生效一次）。
+    if (kind_ == StPouKind::Function) EmitClassInits();
     EmitInits(prog.decls);
     EmitEdgeFilter();
     for (const auto& s : prog.body) EmitStmt(*s);
@@ -4929,7 +5900,8 @@ void StCodegen::EmitStmt(const StStmt& s) {
     case StStmt::Kind::Empty: break;
     case StStmt::Kind::Assign: EmitAssign(s); break;
     case StStmt::Kind::RefAssign: EmitRefAssign(s); break;
-    case StStmt::Kind::Call: EmitCallStmt(s); break;
+    case StStmt::Kind::Call:
+    case StStmt::Kind::MethodCall: EmitCallStmt(s); break;
     case StStmt::Kind::TaskCtl: EmitTaskCtl(s); break;
     case StStmt::Kind::If: EmitIfBranches(s.ifBranches, 0, s.elseBody); break;
     case StStmt::Kind::Case: EmitCase(s); break;
@@ -4964,6 +5936,15 @@ void StCodegen::EmitStmt(const StStmt& s) {
 // 的类型名就是 FB 类型；找不到实例名再按 POU 名当 FUNCTION 调用。产出的 kStCall
 // 与梯形图 ST_CALL 元件完全同形，交给同一个 StLink 展开器在装载期内联。
 void StCodegen::EmitCallStmt(const StStmt& s) {
+    // 方法调用语句（OOP）：接收者静态解算（与表达式位共用 ResolveMethodCall），
+    // 之后的一切 —— 实参对位、临时槽注入、'=>' 输出、发射 ST_CALL —— 与 FUNCTION
+    // 语句调用完全共用。必须排在**最前面**：变异型内建与 FB 实例解析都按名字抢，
+    // 方法名恰好与某个内建/实例同名时会把调用解析错。
+    if (s.kind == StStmt::Kind::MethodCall) {
+        const MethodTarget mt = ResolveMethodCall(*s.target, s.callee, s.pos);
+        EmitCallStmtResolved(s, *mt.sig, mt.prefix);
+        return;
+    }
     // 变异型内建的调用语句（ARY_ADD(...); BMOV(...); XCH(a, b); 一类）：先于
     // FB/POU 解析，求值结果（处理个数/交换值）直接丢弃，产码与表达式调用同形
     //（EmitArrayBuiltin）。形参名调用按 StBuiltinCallFormals 对位（与表达式
@@ -5017,32 +5998,77 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
     }
     const StPouSignature* sig = nullptr;
     std::string inst;   // FB 实例前缀（= 实例变量名）；FUNCTION 留空 → 链接器给序号
-    auto vit = canonNames_.find(ToLowerCopy(s.callee));
-    if (vit != canonNames_.end()) {
-        const TypeInfo& vt = varTypes_[vit->second];
-        if (!vt.IsFbInstance())
-            Fail(s.pos, "'" + vit->second + "' 是变量（" + vt.name +
-                            "），不是 FB 实例，不能被调用");
-        inst = vit->second;
-        sig = FindCallee(vt.name);
-        if (sig == nullptr)
-            FailUnresolved(s.pos, "FB 实例 '" + inst + "' 的类型 '" + vt.name +
-                                      "' 不在可调用 POU 表里（被调 FB 必须先编译成功）",
-                           vt.name);
-    } else {
-        sig = FindCallee(s.callee);
-        if (sig == nullptr)
-            FailUnresolved(s.pos, "未声明的 POU 或 FB 实例 '" + s.callee +
-                                      "'（FB 调用要先声明同名实例，如 " + s.callee +
-                                      " : TON;）",
-                           s.callee);
+    // 被调者解析：先按名字找 FB 实例变量（含方法体里的成员实例 __self_<成员>），
+    // 其实例声明的类型名就是 FB 类型；找不到实例名再按 POU 名当 FUNCTION 调用。
+    {
+        std::string instName;
+        TypeInfo instType;
+        auto vit = canonNames_.find(ToLowerCopy(s.callee));
+        if (vit != canonNames_.end()) {
+            instName = vit->second;
+            const auto tv = varTypes_.find(instName);
+            if (tv != varTypes_.end()) instType = tv->second;
+        } else {
+            const auto sa = selfAlias_.find(ToLowerCopy(s.callee));
+            if (sa != selfAlias_.end()) {
+                instName = sa->second.flat;   // "__self_<成员>"：展开期折回实例前缀
+                instType = sa->second.type;
+            }
+        }
+        if (!instName.empty()) {
+            if (!instType.IsFbInstance())
+                Fail(s.pos, "'" + instName + "' 是变量（" + instType.name +
+                                "），不是 FB 实例，不能被调用");
+            inst = instName;
+            sig = FindCallee(instType.name);
+            if (sig == nullptr)
+                FailUnresolved(s.pos, "FB 实例 '" + inst + "' 的类型 '" + instType.name +
+                                          "' 不在可调用 POU 表里（被调 FB 必须先编译成功）",
+                               instType.name);
+        } else {
+            sig = FindCallee(s.callee);
+            if (sig == nullptr) {
+                // OOP：本类有同名方法时给一条点名的提示 —— 直接写 `M(...)` 是最容易踩的
+                // 地方（FUNCTION 的"函数名即返回值变量"约定让方法名同时是一个变量名，
+                // 所以这里不能按隐式 this 静默解析，否则 `M := M()` 的语义要重新定义）。
+                if (!selfClass_.empty() && selfMethods_ != nullptr)
+                    for (const StMethodInfo& mi : *selfMethods_)
+                        if (IEquals(mi.name, s.callee.c_str()))
+                            Fail(s.pos, "本类的方法请写成 THIS." + mi.name + "(...)（方法体里的 '" +
+                                            mi.name + "' 是返回值变量，直接写 " + mi.name +
+                                            "(...) 会与它冲突；静态分派下接收者必须显式给）");
+                FailUnresolved(s.pos, "未声明的 POU 或 FB 实例 '" + s.callee +
+                                          "'（FB 调用要先声明同名实例，如 " + s.callee +
+                                          " : TON;）",
+                               s.callee);
+            }
+        }
     }
+    EmitCallStmtResolved(s, *sig, inst);
+}
+
+// 调用语句的共用尾巴：被调签名与实例前缀已经解析好（FB 实例 / FUNCTION / 方法
+// 三条路都汇到这里），剩下的是实参对位、临时槽注入与 ST_CALL 发射 —— 只有一份，
+// 三种被调者的实参语义必须完全一致。
+void StCodegen::EmitCallStmtResolved(const StStmt& s, const StPouSignature& sigRef,
+                                     const std::string& inst) {
+    const StPouSignature* sig = &sigRef;
     const bool isFb = sig->kind == StPouKind::FunctionBlock;
 
-    auto findParam = [](const std::vector<StParamInfo>& v, const std::string& nm)
-        -> const StParamInfo* {
+    // 形参查找：先精确（不区分大小写）命中；再回退标准引脚别名（CTU 的 R→RESET
+    // 等）。**必须走 StFindFormal**：common 的展开器认别名，codegen 这条独立的
+    // 解析路径不认的话，ST 源码里的 `CTU1(CU := x, R := 1)` 会在编译阶段报
+    // "没有形参 R"，走不到展开器那条兼容路径 —— 别名就等于没做。
+    // canon 取回**声明处拼写**（别名映射后的新名），下面拼前缀槽名要用它。
+    auto findParam = [](const std::vector<StParamInfo>& v,
+                        const std::string& nm) -> const StParamInfo* {
         for (const auto& p : v)
             if (IEquals(p.name, nm.c_str())) return &p;
+        // 别名回退：把 nm 当旧名，在表里找它对应的新名
+        const char* alias = ladderapp::StFormalAlias(nm);
+        if (alias != nullptr)
+            for (const auto& p : v)
+                if (IEquals(p.name, alias)) return &p;
         return nullptr;
     };
 
@@ -5085,6 +6111,51 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
                                 "'（名字不区分大小写）");
         }
         const std::string formal = param->name;   // 规范化为声明处拼写
+        // 同一个形参不能绑两次。判重按**解析出来的形参**（param 指针）而不是
+        // 调用方写的名字：`c(R := a, RESET := b)` 里两个名字经别名解析后指向
+        // 同一个形参，只比字符串会放行，展开期才由 StLink 拦下（那已经晚了一步，
+        // 而且报的是链接错误）。放在这里编译期就能点名。
+        {
+            bool already = false;
+            for (const auto& pr : pairs)
+                if (pr.first == formal) { already = true; break; }
+            if (already)
+                Fail(a.pos, "形参 '" + a.formal + "' 重复绑定（解析后是同一个形参 '" +
+                                formal + "'，后一个会静默覆盖前一个）");
+        }
+        // 泛型形参：实参类型必须满足约束。这道检查是泛型机制**唯一**的落实点 ——
+        // 泛型体按整数形态生成（见 ResolveType 的泛型分支），所以放进来一个浮点
+        // 实参就等于让一段按整数算的代码去读浮点槽，静默给出错值。
+        if (param->generic != StGenericClass::None) {
+            const TypeInfo aty = TypeOfExpr(*a.value);
+            const StBasicType ab = aty.Basic();
+            const bool isLit = a.value->kind == StExprKind::Literal;
+            const bool litReal = isLit && a.value->literal.IsReal();
+            const bool litStr = isLit && a.value->literal.IsStr();
+            bool ok = false;
+            std::string got;
+            if (ab != StBasicType::Unknown) {
+                ok = StGenericAccepts(param->generic, ab);
+                got = "'" + aty.name + "'";
+            } else if (isLit && !litReal && !litStr) {
+                // 无类型标注的字面量：整数值（含 2#/16# 位串写法）落在四个整数族
+                // 约束里都成立。实数字面量与字符串字面量不成立 —— 它们的形态不是整数。
+                ok = true;
+                got = "整数字面量";
+            } else if (litReal) {
+                got = "实数字面量";
+            } else if (litStr) {
+                got = "字符串字面量";
+            } else {
+                got = "未标注类型的表达式";
+            }
+            if (!ok)
+                Fail(a.pos, "泛型形参 '" + formal + "'（" +
+                                StGenericName(param->generic) + "）不接受 " + got +
+                                "：本实现的泛型形参在体内按整数形态生成，只接受"
+                                "整型/位串实参；浮点/字符串请改用具体类型，或在调用点"
+                                "显式转换后再传");
+        }
         const bool isOut = findParam(sig->outputs, formal) != nullptr;
         const bool isInOut = findParam(sig->inOuts, formal) != nullptr;
         if (a.isOutput && !isOut && !isInOut)
@@ -5173,16 +6244,23 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
     }
 
     // FUNCTION 的**显式**形参必须全部绑定：IEC 无默认值，漏绑会读到上一次调用的
-    // 残留值。EN/ENO 例外（隐式接口，缺省由装载期注入 EN := TRUE）
-    if (!isFb && pairs.size() != ExplicitFormalCount(sig->varDecls)) {
-        std::string want;
-        for (const auto& p : sig->varDecls)
-            if (!IsImplicitEnEno(p.name)) want += (want.empty() ? "" : ", ") + p.name;
-        Fail(s.pos, sig->name + " 需要绑定全部 " +
-                        std::to_string(ExplicitFormalCount(sig->varDecls)) +
-                        " 个形参（" + (want.empty() ? std::string("无参") : want) +
-                        "），已绑定 " + std::to_string(pairs.size()) +
-                        " 个（EN/ENO 不在此列）");
+    // 残留值。EN/ENO 例外（隐式接口，缺省由装载期注入 EN := TRUE）——它们被显式
+    // 绑定（EN := … / ENO => …）时同样进了 pairs，计数要把这两个名字剔除，否则
+    // "绑全显式形参 + 显式给 EN" 反而被误报缺参。
+    if (!isFb) {
+        size_t bound = 0;
+        for (const auto& p : pairs)
+            if (!IsImplicitEnEno(p.first)) ++bound;
+        if (bound != ExplicitFormalCount(sig->varDecls)) {
+            std::string want;
+            for (const auto& p : sig->varDecls)
+                if (!IsImplicitEnEno(p.name)) want += (want.empty() ? "" : ", ") + p.name;
+            Fail(s.pos, sig->name + " 需要绑定全部 " +
+                            std::to_string(ExplicitFormalCount(sig->varDecls)) +
+                            " 个形参（" + (want.empty() ? std::string("无参") : want) +
+                            "），已绑定 " + std::to_string(bound) +
+                            " 个（EN/ENO 不在此列）");
+        }
     }
 
     EmitStCallOp(s.pos, sig->name, inst, pairs);
@@ -5396,6 +6474,20 @@ void StCodegen::EmitAssign(const StStmt& s) {
     }
     // 目标访问链校验 + 下标求值（先于右值，保证间接序列紧邻存储 Op）
     AccessPath ap = ResolveAccess(*s.target);
+    // UNION 成员作赋值目标：ResolveAccess 已经把"基槽 -> 成员视图"的读转换发射
+    // 出来，ap.flat 是那个视图临时槽。这里把右值写进临时槽，再按同一形态反向转
+    // 回基槽 —— UNION 写成员 = 整段覆盖（标准不跟踪活跃成员），所以不需要读-改-写，
+    // 也不能"保其余成员的位"（那会把一个未定义的位模式当成有意义的旧值）。
+    if (!ap.unionBase.empty()) {
+        if (ap.hasVarIdx || ap.hasBit || !ap.appends.empty())
+            Fail(s.pos, "UNION 成员赋值不支持变量下标/位访问的组合（请用中间变量）");
+        const std::string v = NewTemp();
+        EmitCopy(v, *s.value, ap.type);
+        const std::string back =
+            EmitUnionView(v, ap.type, ap.unionBits, /*toMember=*/false);
+        Emit(kVarToVar, ap.unionBase, back);
+        return;
+    }
     if (!ap.base.empty() && constants_.count(ap.base))
         Fail(s.pos, "不能对 CONSTANT 变量 '" + ap.base + "' 赋值");
     // 循环体内给 FOR 控制变量赋值会打乱步进/终止条件（matiec 直接报

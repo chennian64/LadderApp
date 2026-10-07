@@ -1,13 +1,20 @@
 #pragma once
 // IEC 61131-3 编辑器主窗口（v3 多语言 POU 工程，InoProShop 风格组织）：
-//   左：设备树（Device → PLC 逻辑 → Application → POU/任务配置/全局变量/数据类型
-//       + 故障诊断/网络组态/资源使用表/EtherCAT）
+//   左：设备树（Device → PLC 逻辑 → Application → POU/任务配置/全局变量/掉电保持变量/
+//       数据类型/符号配置 + 故障诊断/网络组态/资源使用表/EtherCAT（轴·IO 位·轴组·凸轮表））
 //   右：指令工具箱（分类指令树：梯形图元素/位逻辑/定时器/计数器/比较/数学/…
-//       + FBD 图块 + ST 片段；双击插入当前编辑器）+ 在线监控（停靠复用右区）
+//       + FBD 图块 + ST 片段；双击插入当前编辑器）+ 指令测试面板
 //   中：POU 多页签 —— 全部 POU 按语言打开（LD 为正式 POU 语言，每个梯形图
 //       POU 一个内嵌梯形图控件实例，可关闭；新建 POU 可选 LD）
 //       ST/IL 文本编辑器、FBD/SFC 图形编辑器（IL/FBD/SFC 页附变量声明表）
-//   底：消息面板（F7 检查诊断，双击定位）+ 调试监视（多语言段 irvm 内嵌仿真）
+//   底：消息面板（F8 检查诊断，双击定位）+ 调试监视（多语言段 irvm 内嵌仿真）
+//   状态栏：运行控制（网卡/模拟模式/连接/运行/暂停/停止/在线修改 + 运行状态）
+//
+// 声明与监控是**同一个控件**（CODESYS 口径）：每个 POU 页上方那张变量声明表，
+// 离线时是纯声明表，运行模式下同一张表展开「值/准备值」两列转成监控视图。
+// 因此没有独立的"监视表/在线监控面板"——变量的运行值一律回声明表看
+// （runtimeActive/updateMonitorState/applyLiveValues）。
+//
 // 工程 v3 打开/保存；UI 与实现分离：模型在 common/ieccore，编辑器只编辑模型。
 #include <QMainWindow>
 #include <QPointer>
@@ -16,10 +23,15 @@
 #include <QMap>
 #include <QSet>
 #include <map>
+#include <utility>
 #include <vector>
 
 #include "ladderapp/common/ProjectDoc.hpp"
+#include "Theme.h"    // ladderapp::Theme（applyTheme 的参数）
 #include "VarScope.h"   // m_scope 是按值成员，需要完整类型（不能只前置声明）
+
+// 调试会话期的本地高速IO 仿真器（m_hsioSim 只持指针，前置声明足够）
+namespace ladderapp { class LocalHsioSim; }
 
 class QMenuBar;
 class QMenu;
@@ -28,10 +40,16 @@ class QToolBar;
 class QTableWidget;
 class QDockWidget;
 class QPushButton;
+class QComboBox;
+class QJsonObject;
 class MainControl;
 class GlobalsDialog;
 class TasksDialog;
 class EtherCatConfigDialog;
+class MotionConfigDialog;
+class NetTopologyDialog;
+class RetainVarsDialog;
+class SymbolConfigDialog;
 class StEditor;
 class StDebugger;
 class ProjectExplorer;
@@ -42,35 +60,76 @@ class FbdEditor;
 class SfcEditor;
 class DrawWidget;
 class EtherCatMonitor;
+class EdgeMonitorPanel;
+class LocalHsioPanel;
 class DeviceManager;
+class BasicInstrPanel;
 class ToolboxWidget;
 class MemoryPanel;
+class CrossRefPane;
 
 class EditorWindow : public QMainWindow
 {
     Q_OBJECT
 public:
     EditorWindow();
+    // 析构里要先断开"运行值"通路（子控件析构时会 emit varsUpdated 回来），
+    // 见 .cpp 里析构函数的注释
+    ~EditorWindow() override;
 
     // 程序化加载工程（--shot 演示模式/自动化用；失败弹错误框并返回 false）
     bool loadProjectFile(const QString& path);
     // 打开 POU 页签（已开则选中）
     void openPou(const QString& name);
+    // 变量改名 + **全工程引用重写**（声明表里改了名就调它；公开出来也给自检/夹具用）。
+    // scopePou = 改名的那个声明表属于哪个 POU（空 = 全工程里找第一个声明它的 POU；
+    // 同名局部变量在不同 POU 里是不同变量，作用域必须问清楚）。why 给人话原因。
+    bool renameVariable(const QString& from, const QString& to,
+                        const QString& scopePou = QString(), QString* why = nullptr);
+    // 导出当前梯形图（整幅 PNG / PDF）。exportLadderTo 只做落盘（无对话框），
+    // 供自检/夹具直接调；exportLadderImage 是菜单入口（问文件名 + 回显）。
+    bool exportLadderTo(const QString& path, QString* why = nullptr);
+    void exportLadderImage();
+    // 自动化/截图用：工程的 POU 名录（名字 + 语言名 "ld"/"st"/"fbd"/"sfc"/"il"）。
+    // --uitest 的巡览按它走，换一份夹具不必改 main.cpp 里写死的名单。
+    std::vector<std::pair<QString, QString>> pouRoster() const;
+    // 自动化/截图用：按"保存"同一条收集路径（syncConfigTabs + syncEditorsToDoc +
+    // LD 重编）写盘，但不改窗口的当前路径与未保存标记 —— 探针要验的是存盘内容，
+    // 不是"窗口记得住路径"。失败返回 false（原因打到 stderr，不弹框）。
+    bool saveProjectSnapshot(const QString& path);
+
+    // 自动化用：取那个被内嵌进无边框标题栏的菜单栏。
+    // **不要用 QMainWindow::menuBar()** —— 本窗口的菜单栏是外部新建、经
+    // setMenuWidget 挂上去的；menuBar() 发现"没有官方菜单栏"时会另建一个并抢占
+    // 菜单区，把标题栏连同内嵌的菜单栏一起顶掉（标题栏被移出窗口树并隐藏）。
+    // --uitest 就踩过：第 1 帧还有标题栏，调用之后所有帧都没有了，菜单也点不到。
+    QMenuBar* menuBarWidget() const { return m_menuBar; }
     // 打开数据类型（TYPE）编辑页签（已开则选中）
     void openTypes();
+    void openConfig();                             // CONFIGURATION 源页签
+    // 打开本地高速IO 配置页签（设备树节点双击 / 截图夹具共用）
+    void openLocalHsioTab();
     // 截图/自动化：启动调试会话并单行步进 steps 次；返回最终暂停文档行（0=无）
     int startDebugAndStep(int steps);
     // 结束调试会话（自动化用）
     void stopDebug();
     // 自动化/截图模式：抑制模态错误框（错误改写 stderr），避免无人值守时阻塞
     static void SetQuietMode(bool quiet) { sQuiet_ = quiet; }
+    // 反过来也要能问：EtherCatMonitor 等子控件自己有裸 QMessageBox 的失败分支，
+    // 它们得知道现在有没有人按键（判据与 ShowCritical 同一条，见 .cpp）
+    static bool QuietMode() { return sQuiet_; }
     // 截图/自动化：显示在线监控页并连接模拟会话（需工程已保存）
     void showMonitor();
+    // 切换数值显示进制（视图菜单"显示模式" / 各面板右键菜单）：落设置并重排各处显示
+    void applyDisplayRadix(int radix);
     // 工具箱条目插入路由（自动化可直调）：ld:<MNUhex> / fbd:<TYPE> / st:<片段名>
     void insertFromToolbox(const QString& id);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    // 画布页的 Ctrl+Z/X/C/V：只在"当前页是画布且焦点不在文本控件里"时接管，
+    // 其余一律放行（文本页与输入框的内建命令照旧）。
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     // 打开的 POU 页签（页签与 POU 名对应；编辑器类型由语言决定）
@@ -103,11 +162,26 @@ private:
     void openGlobalsTab();
     void openTasksTab();
     void openEtherCatTab();
+    void openMotionTab();           // 运动组态（轴组 / 凸轮表）
+    void openNetTopologyTab(int slave = -1);   // 网络组态（从站拓扑 + 设备目录）
+    void openRetainTab();           // 掉电保持变量（RETAIN / PERSISTENT 总览）
+    void openSymbolsTab();          // 符号配置（对外导出符号清单）
     void closeGlobalsTab();
     void closeTasksTab();
     void closeEtherCatTab();
+    void closeMotionTab();
+    void closeNetTopologyTab();
+    void closeRetainTab();
+    void closeSymbolsTab();
+    void closeHsioTab();
     void syncConfigTabs();          // 配置页签 -> 文档（保存/检查/调试前统一拉取）
     void applyEtherCatPage();       // EtherCAT 页签 -> 文档（io 段校验 + IO 登记）
+    void applyMotionPage();         // 运动组态页 -> 文档（校验通过才落笔）
+    void applyNetTopologyPage();    // 网络组态页 -> 文档（从站链路，落库前重编站号）
+    // 网络组态页的联动：从站 -> 轴 / IO 位（页内算好条目，这里落库并挡命名冲突）
+    void addAxisFromNetTopo(const ladderapp::AxisConfig& axis);
+    void addBitsFromNetTopo(const std::vector<ladderapp::IoBitConfig>& bits);
+    void clearDevicePersistent();   // 保持变量页的"清除设备保持数据" -> 设备管理器
 
     // ---- 工程文件 ----
     void newProject();
@@ -115,9 +189,21 @@ private:
     bool saveProject();
     bool saveProjectAs();
     bool doSave(const QString& path);
+    // IEC 61131-10（PLCopen TC6）交换：导出用磁盘上的当前工程（先保存再导，
+    // 避免内存态与导出走两条收集路径）；导入落成 .ldproj 后走完整装载路径。
+    void exportPlcOpenXml();
+    void importPlcOpenXml();
     bool confirmDiscard();                           // dirty 询问；false=放弃操作
     void loadFromDoc();
     void addPou();
+    // POU 分组（文件夹）：新建 POU 时可指定落点；文件夹本身能建/改名/删/拖。
+    // 分组只是组织信息（PouDoc::group + ProjectDoc::pouFolders），POU 名不受影响。
+    void addPouInFolder(const QString& folder);
+    void addPouFolder(const QString& parent);
+    void renamePouFolder(const QString& path);
+    void deletePouFolder(const QString& path);
+    void movePouToFolder(const QString& pou, const QString& folder);
+    void movePouFolder(const QString& folder, const QString& target);
     void deletePou(const QString& name);
     void renamePou(const QString& name);
     void editGlobals();
@@ -142,8 +228,87 @@ private:
     void registerEtherCatIo();
     void syncRegisteredIo();
 
-    // ---- 在线监控（右侧停靠， EtherCatMonitor 持有独立 RuntimeEngine）----
+    // ---- 在线运行控制（无独立面板：控制行进状态栏，轴/IO 状态按需弹窗，
+    //      EtherCatMonitor 持有独立 RuntimeEngine）----
     void syncMonitor();
+    // 在线动作（连接/应用工程改动）前的收口：同步画布 + 保证 LD IR 是新的。
+    // forConnect=true 时还负责"脏了征询保存"（连接下载的是磁盘文件）。
+    bool prepareOnlineDoc(bool forConnect);
+    // 全部 LD POU 重编 IR（两阶段：全部成功才回写 m_doc）；dialogs=false 只
+    // 进消息面板不弹窗。false = 有 POU 编不过，m_doc 保持原 IR 不动。
+    bool recompileLdIr(bool dialogs);
+
+    // ---- 声明与监控合一（CODESYS 口径：声明表就是监控表）----
+    // 运行态 = 在线引擎在跑 || 本地梯形图仿真在跑 || 调试会话在跑。三者任一
+    // 为真，各 POU 的声明区就切到监控态：展开「值/准备值」两列、声明结构只读、
+    // 代码视图按钮禁用（运行中只能看表格）。
+    bool runtimeActive() const;
+    // 判定运行态并下发到各声明区（状态没变就不动，避免每帧刷标题/列宽）
+    void updateMonitorState();
+    // 把当前监控态下发到各声明区（运行中才新开的页签也要跟着进来）
+    void applyMonitorStateToTabs();
+    // 把 POU **正文**的只读态按 runtimeActive() 下发（ST/IL 文本、FBD/SFC 画布）。
+    // 这件事以前散在 startDebug/stopDebug 里各写一遍 setReadOnly，与监视态是两套
+    // 独立写入同一个标志（于是 FBD/SFC 在线照改、设备调试退出后再也没人解锁正文），
+    // 现在只有一个派生判据：runtimeActive()。
+    void applyBodyReadOnly();
+    // 快照下发到各声明区的「值」列（与 LD/ST 芯片同帧）
+    void applyLiveValues(const std::map<std::string, long long>& numeric,
+                         const std::map<std::string, std::string>& text);
+    // 声明表「值」列改值：按当前运行态转给在线引擎或调试器（强制）
+    void onDeclForce(const QString& pouName, const QString& name,
+                     const QString& value);
+
+    // ---- CODESYS 式"准备值"（LD 画布在线监视态）----
+    // 双击画布上的一个值 -> BOOL 直接切换准备值（不弹窗），其余弹"准备值"对话框
+    // （本函数即 EditorServices 钩子的落点，由 LD 画布在监视态双击时回调）。
+    // 名字按画布上的原样（大小写敏感）。
+    void openPrepareValueDialog(const QString& name);
+    // 监视态就地声明判据：与图形语言属性提交那条（gateGraphNames）完全同一张表
+    // （m_scope + 当前 POU 实时声明表）。只查裸标识符；m_scope 未就绪时不判。
+    bool monitorNameUndeclared(const QString& name) const;
+    // 调试菜单「写入值」/「强制值」：把 m_ldPrepared 里的准备值下发。
+    // asForce=false 走一次性写值（无 F 标记），true 走强制（带 F 标记）。
+    void applyLdPrepared(bool asForce);
+    // 调试菜单「释放值」：释放当前运行时的全部强制（F 标记随之消失）
+    void releaseLdForces();
+    // 把当前运行时的强制表 + 本窗口的准备值表推给各 LD 画布（画 F/p 标记）。
+    // 监视帧（onMonitorVars / refreshDebugVars）与每次下发动作后各调一次。
+    void pushLdMarks();
+    // 单条写值/强制：按当前运行态分流（在线引擎 / 设备 / 调试会话）。force=false
+    // 是一次性写值。失败时 why 给出可直接展示的原因。
+    bool writeOrForceVar(const QString& name, const QString& value, bool force,
+                         QString* why);
+    // 单条释放强制（同上分流）。设备侧是异步请求，返回 true 表示"已发出"。
+    bool releaseOneForce(const QString& name, QString* why);
+    // 当前运行时的强制表（名字 -> 值文本）。没在线/没调试时为空。
+    std::map<std::string, std::string> currentForceTexts();
+    // 画布双击回调的 C 入口（EditorServices::SetMonitorValueHook）
+    static void ldMonitorValueHook(const char* name, void* ctx);
+    // 最近一帧快照里该变量的显示文本（"当前值"列用）；查不到返回空串
+    QString lastValueText(const QString& name) const;
+    // 该变量在工程声明表里的 IEC 类型（"值/类型"列与 BOOL 判定用）；未知返回空串
+    QString ldVarType(const QString& name) const;
+    // 该变量当前是否被强制；forcedTextOut 回带强制值文本（准备值对话框用）
+    bool ldIsForced(const QString& name, QString* forcedTextOut) const;
+    // 微分监视器：把调试会话当前变量快照（IrValue -> 0/1）喂给面板
+    void feedEdgeMonitorFromDebug();
+
+    // ---- 本地高速IO 运行期仿真（调试会话期间驱动 LocalHsioSim）----
+    // 调试会话每次 Build 后重建仿真器并挂到状态页；会话结束摘下。
+    // HSC 当前值以 HSC*_CVNT/RISE/FALL 写进变量快照（监视表可见），
+    // PWM 波形写虚拟通道输出位（%QX 对应位），X 拨钮写虚拟通道输入位。
+    void hsioStartSimulation(bool on);
+    // 按当前节拍推进仿真并返回本帧的通道变量（HSC*_CVNT/RISE/FALL）。
+    // 周期收口（onDebugCycleFinished/onDebugPaused）调用一次：一次调试周期
+    // 就是仿真的一拍（周期 1ms 档，高速沿按周期头电平采样）。
+    std::map<std::string, long long> hsioTickFrame();
+    // hsioTickFrame 的收口包装：帧存 m_hsioFrame（进调试监视表）并刷新状态页
+    void refreshHsioFrame();
+    // 仿真器当前 Y 电平 -> 虚拟通道输出位（PWM 波形 / 停机预设落地点）
+    void hsioPushOutputs();
+    ladderapp::LocalHsioSim* m_hsioSim{nullptr};   // 调试会话期有效；owns
+    std::map<std::string, long long> m_hsioFrame;  // 最近一拍的通道变量（监视表附加行）
 
 public:
     // ---- 视图缩放（对当前页签的梯形图/SFC 画布生效）----
@@ -157,9 +322,14 @@ private:
     QString m_tbEditKind;             // 已建好的编辑器工具条类型（"ld"/"fbd"/"sfc"/空）
     void buildToolBars();
     void rebuildEditorToolBar();
+    // LD 页在前台时把该页 LD 控件自带的 "LD/FBD" 菜单挂进主窗口菜单栏（切走摘掉）。
+    // 内嵌模式下控件自带菜单栏整体隐藏，不挂这条菜单就等于没有入口。
+    void syncLdFbdMenu();
+    QAction* m_ldFbdMenuAct{nullptr};   // 菜单栏上挂着的 LD/FBD 菜单动作（没挂=空）
     void refreshToolBarIcons();       // 切主题后重取图标（墨线色随主题变）
     void insertLdElement(int mnuCode);          // 走 MainControl::ProcessMenu
     QString currentPouLanguage() const;         // "ld"/"fbd"/"sfc"/"st"/"il"/空
+    QString currentPouName() const;             // 当前页签的 POU 名（无页签为空）
     // 当前页里的梯形图画布（无则 nullptr）
     DrawWidget* ladderCanvasOf(QWidget* page) const;
     // 变量快照 -> 各 POU 编辑器的运行值显示（LD 方块芯片 / ST 内联芯片）
@@ -169,10 +339,17 @@ private:
     // ---- 工具箱（右侧停靠）----
     void showDiagnostics();                          // 设备树"故障诊断" -> 运行检查并置前消息面板
     void showResourceUsage();                        // 设备树"资源使用表" -> 资源页签
+    void openCrossRef(const QString& focusName = QString());  // 工程菜单"交叉引用表…"
 
     // ---- 编辑菜单（作用于当前页签编辑器：文本走内建命令，LD 走 MainControl）----
     void editUndo();
     void editRedo();
+    // ---- LD 的系统剪贴板（跨工程/跨实例粘贴）----
+    // 载荷 = 库侧两个 JSON 缓冲的文本打包（Circuit::ClipboardPayload），走私有
+    // MIME + 纯文本兜底。见 .cpp 里三个函数的注释。
+    void pushLdClipboard(MainControl* mc);
+    bool pullLdClipboard(MainControl* mc);
+    bool ldClipboardAvailable() const;
     void editCut();
     void editCopy();
     void editPaste();
@@ -180,14 +357,62 @@ private:
     void updateEditMenuState();                      // 菜单展开前刷新可用性
     QWidget* activePageEditor() const;               // 当前页签的编辑器（无则 nullptr）
     MainControl* activeLdControl() const;
+    // FBD 画布（编辑→剪切/复制/粘贴的转发目标；与 activeLdControl 同口径）
+    FbdEditor* activeFbdEditor() const;
     QWidget* editTextTarget() const;                 // 文本编辑命令的目标控件（可空）
+    // 查找/替换（Ctrl+F / Ctrl+H）：非模态对话框，目标 = 当前页的文本编辑器。
+    // 图形页没有文本缓冲，入口按当前页置灰。
+    void showFindReplace(bool replaceMode);
+    // 后一个消息 F4 / 前一个消息 Shift+F4：消息面板的循环游标 + 定位
+    void stepMessage(bool backward);
+
+    // ---- 编译菜单 ----
+    // rebuild=true 先把各 LD POU 已有的 ir 产物丢掉，逼它整篇重编 ——
+    // 本工程没有增量缓存，"重新编译"若不等于此，就不该摆两个菜单项骗人。
+    void compileProject(bool rebuild);
+    // 清除 = 清空消息面板；清除全部 = 再连带清掉各 ST 页的断点
+    void clearMessages(bool all);
+
+    // ---- 在线菜单 ----
+    void onlineLogin();                              // 登录到运行时（F9）
+    void onlineLogout();                             // 退出在线（Ctrl+F8）
+    void onlineDownload(bool onlineChange);          // 下载 / 在线修改（LA1 设备）
+    void onlineApplyChanges();                       // 应用工程改动（本机运行时）
+    void onlineReset(int kind);                      // 0 热 / 1 冷 / 2 初始值
+    void toggleSimulation();                         // 仿真（勾选态 = 模拟模式）
+    void updateOnlineMenuState();                    // 菜单展开前刷新可用性
+
+    // ---- 窗口菜单 + 布局持久化 ----
+    void nextEditor(bool backward);                  // Ctrl+F6 / Ctrl+Shift+F6
+    void closeAllEditors();
+    void closeTabAt(int index);                      // 页签关闭按钮与"全部关闭"共用
+    void rebuildWindowMenu();                        // aboutToShow：编辑器列表
+    void applyDefaultLayout();                       // 默认停靠排布（也是"重置布局"）
+    void saveWindowLayout();                         // closeEvent 里存
+    bool restoreWindowLayout();                      // 构造末尾恢复；false = 没有可恢复的
+
+    // ---- 工具菜单 ----
+    void showOptions();                              // 工具→选项…
+    void refreshSettingMenuChecks();                 // 选项页改过设置后回勾菜单项
+    // 换主题的全部连带动作（调色板由 SwitchTheme 落定，这里补语法高亮 / 图标墨线 /
+    // 工具条图标）。菜单与选项页共用这一条，别各写一遍。
+    void applyTheme(ladderapp::Theme t);
+    // LD 画布配色推送：按 EditorSettings 的"梯形图"组构建完整配色方案，
+    // 设为 ladder 库的默认方案（新建画布继承）并热更新所有已存在的画布
+    void ApplyLdCanvasSettings(ladderapp::Theme t);
+    // LD 编辑风格（CODESYS 式/经典）推送：与配色同一条监听链
+    void ApplyLdCursorStyle();
 
     // ---- 帮助 ----
     void showAbout();
 
     // ---- 检查 / ST 支持 ----
-    void checkSyntax();                              // F7：全工程多语言检查
+    void checkSyntax();                              // F8：全工程多语言检查
     void refreshStSupport();                         // 补全词表 + ST_CALL 目录（debounce）
+
+    // IR 级库导出的编译回调：CompilePouIrBodiesFor（EditorWindow.cpp 文件内自由
+    // 函数，openLibraryManager 注入给库管理器）—— 与 checkSyntax 同一条编译路径，
+    // 保证"导出的编译产物"与检查/装载期看到的一致。
 
     // ---- 未声明变量（红色波浪下划线 + 添加变量弹窗）----
     // 符号集由 refreshStSupport 顺带产出；标注刷新与弹窗判定见下面两个函数
@@ -202,16 +427,116 @@ private:
     // 当前页签 POU 的声明区（ST 在 StPouEditor 内部，其余在 PouTab::decl）
     PouDeclPane* declPaneOf(const QString& pouName) const;
 
-    // ---- 调试（多语言段 irvm 内嵌仿真）----
+    // ---- 图形语言（LD/FBD/SFC）属性提交的"就地校验" ----
+    // 判据、弹窗、落库路径与 ST 的 onWordCommitted 完全同一条（同一张 m_scope +
+    // 本 POU 实时声明表 + 同一个 AddVarDialog），三套语言不能各判各的。
+    // asWord=true ：text 整体就是一个标识符（LD 操作数框、FBD var/out 节点名）
+    //           false：text 是一段表达式（SFC 转换条件、动作体），先扫出其中的名字
+    // 返回 true=放行（可以落库），false=拦住（属性框保持打开，用户改名）
+    bool gateGraphNames(const QString& pouName, const QString& text,
+                        QWidget* parent, bool asWord);
+    // 拦住时给用户的三选一：就地添加变量 / 仍使用这个名字 / 回去改名
+    bool askDeclareName(const QString& pouName, const QString& name, QWidget* parent);
+    // 属性提交后**同步**刷一次该 POU 的未声明红线（LD 只编这一个 POU 的 IR，
+    // FBD/SFC 只是重扫名字）。全工程重编仍由 m_stRefreshTimer 兜底。
+    void refreshGraphUndeclaredNow(const QString& pouName);
+    // LD 那条路径：单 POU 的 IR 符号 -> 未声明名单 -> 直接下发画布（不等防抖）
+    void refreshLdUndeclaredNow(const QString& pouName);
+    // 梯形图库（ladder.dll）跨 DLL 钩子的落地函数，签名见 export.h 的
+    // OperandCheckCallback；注册在 buildUi 里做一次性动作
+    static int ldOperandCheck(int stage, const char* name, void* ctx);
+    // 同一个跨 DLL 钩子族的第二个：LD 属性框的操作数输入框要补全，来取候选词
+    //（SetOperandWordsCallback 的落地；词表与 ST 补全同一份，见 refreshStSupport）
+    static char* ldOperandWords(void* ctx);
+    // 当前内嵌梯形图控件所属的 POU 名（钩子只在 LD 页上才有上下文）
+    QString currentLdPouName() const;
+
+    // ---- 双击/右键 POU 块（FBD 画布）与 ST_CALL 盒（LD 画布）进源码 ----
+    // LD 侧经 EditorServices::SetOpenPouSourceHook 注册的落地函数（返回 1=已处理）
+    static int ldOpenPouSource(const char* pou, void* ctx);
+    // 打开被调 POU 的源码编辑页：工程/源码级库 POU 开页签（openPouTab）；IR 级
+    // 库 POU 弹"无源码"提示；内建库（Standard/Extension）查无此名返回 false，
+    // LD 侧据此退回参数映射对话框。FBD 侧的 pouSourceRequested 信号也走这里。
+    bool openPouSourceFromCanvas(const QString& pouName);
+
+    // ---- 调试（多语言段 irvm 内嵌仿真 + LA1 设备远程调试）----
+    // 暂停行反查用的一条 POU 行区间（文档行 = base + 相对行 - 1）
+    struct DbgRange { std::string pou; int base; int count; };
+    // 调试镜像：一次编译产出的"可下载段 + (seg,pc)↔文档行 映射"。
+    // 本机仿真与设备远程调试**共用同一份产物**：段的划分、Op 顺序、行号映射必须
+    // 是同一个，否则暂停回显与断点位置会各说各话。构建过程不碰任何成员，由调用方
+    // 决定把镜像交给谁 —— 内嵌解释器，或下载期缓存起来供 LA1 断点换算。
+    struct DebugImage {
+        std::vector<std::vector<ladderapp::IrOp>> segments;
+        std::vector<std::vector<int>> opDocLines;   // [seg][pc] = 全局文档行（1 基；-1=无源行）
+        std::vector<std::string> segPous;           // 段序 -> POU 名（暂停回显用）
+        std::vector<std::pair<std::string, std::string>> addrBindings;
+        std::map<std::string, int> base;            // POU 名 -> 文档行基（1 基）
+        std::vector<DbgRange> ranges;               // POU 行区间（暂停行反查）
+        std::map<std::string, int> typeBits;        // 变量名 -> 声明位宽（本机解释器用）
+    };
+    // 按给定工程文本编译出调试镜像（不下载、不建会话）。doc/projDir 分开传参是为了
+    // 远程调试能编"磁盘上那一份、也就是真正下发给设备的那一份"文本，而不是内存里
+    // 可能已经改过的文档 —— 映射只有与设备里跑的程序同源时才成立。
+    bool buildDebugImage(const ladderapp::ProjectDoc& doc, const std::string& projDir,
+                         DebugImage* out, QString* why);
+    // 文档行基：按声明顺序为 ST/IL POU 分配互不重叠的行号区间（断点与暂停回显的
+    // 坐标系）。同一份文档算出的结果恒定 —— 会话内的镜像、设备镜像、空闲时的断点
+    // 列表都走这一处，免得三份实现各差一行。任一输出指针可空。
+    static void computeDocLineBase(const ladderapp::ProjectDoc& doc,
+                                   std::map<std::string, int>* base,
+                                   std::vector<DbgRange>* ranges);
     void startDebug();
+    // "启动"按钮/菜单的统一入口：按调试面板里的"目标"分流到本机仿真或设备远程调试
+    void startDebugFromTarget();
     void debugContinue();
     void debugStepCycle();
     void debugStepLine();
     void onDebugPaused(int docLine);
     void onDebugCycleFinished();
     void refreshDebugVars();
+    // 声明类型查表：值文本按类型分流 BOOL/REAL/STRING 的排版；FB 实例的状态槽叫
+    // "实例名_形参名"，所以查名时除精确匹配还要按后缀回退一次。本机仿真与设备
+    // 两条路查的是同一张表、同一套回退规则 —— 两处各写一份迟早会显示成两种样子。
+    static std::map<std::string, std::string> DeclTypeMapOf(const ladderapp::ProjectDoc& doc);
+    static std::string DeclTypeLookup(const std::map<std::string, std::string>& types,
+                                      const std::string& name);
     void updateDebugUi();
     void clearPauseHighlights();
+
+    // ---- 设备远程调试（LA1 0x0090-0x0092：断点 / 单步 / 暂停位置回显）----
+    // 目标设备由调试面板的"目标"下拉决定；镜像来自最近一次成功下载（见
+    // onlineDownload），工程一改即作废 —— 用旧映射下发断点会落到别的指令上，
+    // 是静默错误，比"不能用"更坏。
+    // 前置条件汇总（连接/能力/镜像/native）；false 时 why 直接可展示 ——
+    // 启动失败与"启动按钮该不该亮"用的是同一套判据，不写两遍
+    bool remoteDebugReady(QString* why) const;
+    void startRemoteDebug();                   // 进入设备调试：校验镜像 + 下发断点 + 起轮询
+    void stopRemoteDebug();                    // 退出：清设备断点 + 停轮询 + 收面板
+    void devDebugControl(const QString& cmd);  // continue / step / cycle（LA1 0x0091）
+    void pollDeviceDebugStatus();              // GetDebugStatus 轮询（只在调试态跑）
+    void applyRemoteDebugStatus(const QJsonObject& reply);   // 轮询/控制应答 -> 面板与高亮
+    // 设备变量快照刷了（DeviceManager 的 GetVars 轮询）：只在设备调试态生效 ——
+    // 非调试态这条显示通路属于内嵌解释器（见 refreshDebugVars/onMonitorVars）。
+    void onDeviceVarsSnapshot();
+    // GetVars 快照 -> 编辑器显示用的两份视图（整数视图 / 文本视图）；文本口径与
+    // 内嵌解释器那条路完全一致（FormatIecValueText + 同一张声明类型表），否则同一个
+    // 变量在"本机调试"和"设备调试"下会显示成两种样子。
+    void buildDeviceVarsViews(const QJsonObject& snapshot,
+                              std::map<std::string, long long>* numeric,
+                              std::map<std::string, std::string>* text) const;
+    // 快照 -> 调试面板变量表（名字 | 值；强制列留空，设备侧的强制在强制页）
+    void fillDeviceVarsTable(const std::map<std::string, std::string>& text,
+                             const std::map<std::string, long long>& numeric);
+    void sendBreakpointsToDevice();            // 编辑器断点 -> (seg,pc) -> LA1 0x0090
+    QSet<int> breakpointDocLines() const;      // 各 ST/IL 页断点 -> 全局文档行
+    void refreshBreakpointList();              // 断点汇总表（跨 POU，含未下发原因）
+    // 断点在编辑器里改了：刷新汇总表；正在设备调试时立刻重新下发（断点是"点上就要
+    // 生效"的交互，攒到下次启动会话会让人以为没点上）
+    void onBreakpointsEdited();
+    void invalidateRemoteImage(const QString& why);   // 工程一改即作废镜像（setDirty 里调）
+    // 文档行 -> 切页签并高亮；返回是否找到了落点。本机与远程两条路共用。
+    bool highlightDocLine(int docLine, QString* where);
 
     // ---- 状态 ----
     void setDirty(bool dirty);
@@ -226,25 +551,63 @@ private:
     QMenuBar* m_menuBar{nullptr};                    // 独立菜单栏（无边框壳内嵌）
     QMenu* m_toolMenu{nullptr};                      // 工具菜单（在线监控开关挂此处）
     QMenu* m_viewMenu{nullptr};                      // 视图菜单（各停靠面板开关）
-    QAction* m_actUndo{nullptr};                     // 编辑菜单命令
-    QAction* m_actRedo{nullptr};
-    QAction* m_actCut{nullptr};
-    QAction* m_actCopy{nullptr};
-    QAction* m_actPaste{nullptr};
-    QAction* m_actDelete{nullptr};
+    QMenu* m_compileMenu{nullptr};                   // 编译菜单（检查/编译/清除）
+    QMenu* m_onlineMenu{nullptr};                    // 在线菜单（登录/下载/复位/仿真）
+    QMenu* m_windowMenu{nullptr};                    // 窗口菜单（编辑器列表在此重建）
+    // 窗口菜单里"编辑器列表"那一段的锚点：aboutToShow 时删掉锚点之后的所有项重建
+    QAction* m_windowListSep{nullptr};
+    // 在线菜单里随连接态换启用/文案的三条
+    QAction* m_actLogin{nullptr};
+    QAction* m_actLogout{nullptr};
+    QAction* m_actApplyChanges{nullptr};
+    QAction* m_actSim{nullptr};
+    QAction* m_actDownload{nullptr};
+    QAction* m_actOnlineChange{nullptr};
+    QList<QAction*> m_actResets;                     // 热/冷/初始值复位三条（未登录时置灰）
+    QPointer<QAction> m_actFind;                     // 编辑→查找（随当前页置灰）
+    QPointer<QAction> m_actReplace;
+    QPointer<class FindReplaceDialog> m_finder;      // 非模态，只建一次
+    QPointer<class OptionsDialog> m_options;         // 同上
+    int m_ldListenerId{-1};   // EditorSettings 监听器（LD 画布配色推送，析构注销）
+    // 编辑菜单命令。用 QPointer 而不是裸指针：这几条 action 同时被"编辑"菜单和
+    // 工具条引用，工具条重建/菜单栏换装时它们可能先于本窗口析构，
+    // updateEditMenuState 每次切页签都要摸一遍，裸指针就是悬垂读。
+    QPointer<QAction> m_actUndo;
+    QPointer<QAction> m_actRedo;
+    QPointer<QAction> m_actCut;
+    QPointer<QAction> m_actCopy;
+    QPointer<QAction> m_actPaste;
+    QPointer<QAction> m_actDelete;
     QPointer<QWidget> m_lastTextTarget;              // 最近聚焦的文本控件（编辑菜单用）
     ProjectExplorer* m_explorer{nullptr};
     MessagePanel* m_msgs{nullptr};
     QLabel* m_pathLabel{nullptr};
     QLabel* m_stateLabel{nullptr};
 
-    // 在线监控停靠页
-    QDockWidget* m_monDock{nullptr};
+    // 在线运行控制（控制行已并入状态栏；m_monitor 本身不在界面里）
     EtherCatMonitor* m_monitor{nullptr};
+    bool m_monitorState{false};               // 缓存：声明区当前是否处于监控态
+    QString m_lastForceMsg;                   // 强制提示去重（同句连敲不刷屏）
+    // ---- CODESYS 式准备值（LD 画布）----
+    // 画布双击 -> 对话框设准备值，调试菜单 写入值/强制值 把它下发。名字按画布原样
+    // （大小写敏感），与 Simulate::SetForceMarks 同一口径。
+    QMap<QString, QString> m_ldPrepared;
+    // 最近一帧变量快照的显示文本（"准备值"对话框的"当前值"列用它）。两条监视
+    // 通路（在线 onMonitorVars / 本机仿真 refreshDebugVars）都往这里写。
+    std::map<std::string, std::string> m_lastValueText;
+    QAction* m_actWriteVal{nullptr};     // 调试→写入值（Ctrl+F7）
+    QAction* m_actForceVal{nullptr};     // 调试→强制值（F7）
+    QAction* m_actReleaseVal{nullptr};   // 调试→释放值（Alt+F7）
+    // 调试菜单三条"值"命令的启用态（进入运行态才可用）
+    void updateValueCmdState();
 
     // 工具箱停靠页（右区，与在线监控共用）
     QDockWidget* m_toolDock{nullptr};
     ToolboxWidget* m_toolbox{nullptr};
+
+    // 基础指令测试面板停靠页（右区，默认隐藏；--uitest 靠 objectName 找它）
+    QDockWidget* m_biDock{nullptr};
+    BasicInstrPanel* m_biPanel{nullptr};
 
     // POU 页签表（键 = POU 名）
     std::map<QString, PouTab> m_pouTabs;
@@ -252,6 +615,11 @@ private:
     // 数据类型（TYPE）页签（不属于 POU，独立管理）
     QWidget* m_typesPage{nullptr};
     StEditor* m_typesEditor{nullptr};
+    // 配置（CONFIGURATION...END_CONFIGURATION）源码页签：装载期按它实例化 PROGRAM、
+    // 并配置级/资源级 VAR_GLOBAL、派生 TASK 调度表（RuntimeEngine 那条链）
+    QWidget* m_configPage{nullptr};
+    StEditor* m_configEditor{nullptr};
+    void closeConfigTab();
 
     // 资源使用表页签（不属于 POU，独立管理）：CODESYS"资源使用表"形态的
     // 记忆区视图（六区卡片 + 定位清单），与 MemoryDialog 共用 MemoryPanel
@@ -261,6 +629,12 @@ private:
     void closeResourceTab();
     void refreshResourceTab();
 
+    // 交叉引用表页签（不属于 POU，独立管理）：变量 -> 全工程引用点
+    QWidget* m_crossRefPage{nullptr};
+    CrossRefPane* m_crossRef{nullptr};
+    void openCrossRefTab();
+    void closeCrossRefTab();
+
     // 工程配置页签（全局变量 / 任务配置 / EtherCAT 组态）
     QWidget* m_globalsPage{nullptr};
     GlobalsDialog* m_globalsW{nullptr};
@@ -269,6 +643,24 @@ private:
     QWidget* m_ecPage{nullptr};
     EtherCatConfigDialog* m_ecW{nullptr};
     bool m_ecDirty{false};      // EtherCAT 页签有未应用的编辑
+    // 运动组态页签（轴组 / 凸轮表）：与 EtherCAT 同为 ethercat 段，但由它独占
+    // groups/camTables 两段（EtherCAT 页应用时从文档带过来，不覆盖）
+    QWidget* m_motionPage{nullptr};
+    MotionConfigDialog* m_motionW{nullptr};
+    bool m_motionDirty{false};
+    // 网络组态页签（EtherCAT 从站拓扑 + 设备目录）：草稿 = 从站链路
+    QWidget* m_netTopoPage{nullptr};
+    NetTopologyDialog* m_netTopoW{nullptr};
+    bool m_netTopoDirty{false};
+    // 掉电保持变量页签：勾选即时回写 VarDecl::retain / persistent
+    QWidget* m_retainPage{nullptr};
+    RetainVarsDialog* m_retainW{nullptr};
+    // 符号配置页签（只读视图：每次打开/刷新按当前文档重算）
+    QWidget* m_symbolsPage{nullptr};
+    SymbolConfigDialog* m_symbolsW{nullptr};
+    // 本地高速IO 页签（勾选即时改控件，保存时随 syncEditorsToDoc 汇总落盘）
+    QWidget* m_hsioPage{nullptr};
+    LocalHsioPanel* m_hsioW{nullptr};
     QTimer m_cfgTimer;          // 配置页签变更合并（节流；编辑直接触发 changed）
 
     // 设备管理器页签（LA1 协议连 runtime；不属于 POU，独立管理）
@@ -277,6 +669,12 @@ private:
 
     // 调试 UI
     QDockWidget* m_dbgDock{nullptr};
+    // 设备树 / 消息 两个停靠（buildDocks 里建，applyDefaultLayout 要按名字归位）
+    QDockWidget* m_explorerDock{nullptr};
+    QDockWidget* m_msgDock{nullptr};
+    // 微分监视器（底区停靠，与消息/调试同区堆叠；登记 BOOL 变量按快照帧计沿）
+    QDockWidget* m_edgeDock{nullptr};
+    EdgeMonitorPanel* m_edgeMon{nullptr};
     QWidget* m_dbgPanelWidget{nullptr};
     QTableWidget* m_dbgVars{nullptr};
     QLabel* m_dbgState{nullptr};
@@ -294,8 +692,30 @@ private:
     long long m_dbgCycle{0};
     bool m_dbgVarUpdating{false};
     std::map<std::string, int> m_dbgBase;            // POU 名 -> 文档行基（1 基）
-    struct DbgRange { std::string pou; int base; int count; };
     std::vector<DbgRange> m_dbgRanges;               // 暂停行反查（POU，行）
+    std::vector<std::string> m_dbgSegPous;           // 段序 -> POU 名（当前会话的镜像）
+    // 调试目标（面板下拉）：本机仿真用内嵌 irvm，设备走 LA1。两者互斥 ——
+    // 同时跑两套会话会让"暂停位置"和"断点"各指一份程序。
+    enum class DbgMode { None, Sim, Remote };
+    DbgMode m_dbgMode{DbgMode::None};
+    QComboBox* m_dbgTarget{nullptr};
+    // 设备调试（LA1）：镜像在**下载成功那一刻**固化，连接时不重编（见 onlineDownload）
+    DebugImage m_devDbgImage;
+    bool m_devDbgValid{false};        // 镜像可用且没被编辑作废
+    QString m_devDbgWhy;              // 不可用/作废的原因（UI 直接展示，不静默置灰）
+    QTimer* m_devDbgPoll{nullptr};    // GetDebugStatus 轮询（只在远程调试态跑）
+    bool m_devDbgPollBusy{false};     // 上一次轮询还没回来，不叠请求
+    bool m_devDbgPaused{false};
+    bool m_devDbgNative{false};       // 原生后端：断点/单步无处可挂，UI 要禁用
+    int m_devDbgSeg{-1};
+    int m_devDbgPc{-1};
+    int m_devDbgBreakCount{0};
+    bool m_devDbgSent{false};         // 本次会话是否已把断点下发过去
+    // 断点汇总（跨 POU）+ 下发状态
+    QTableWidget* m_dbgBpTable{nullptr};
+    QLabel* m_dbgBpState{nullptr};
+    QPushButton* m_btnBpSend{nullptr};
+    QPushButton* m_btnBpClear{nullptr};
 
     ladderapp::ProjectDoc m_doc;
     QString m_filePath;
@@ -311,7 +731,13 @@ private:
     // 未声明变量检测：符号表（refreshStSupport 顺带产出）+ 弹窗重入闸
     VarScope m_scope;
     bool m_scopeReady{false};        // 符号表至少算过一次（空表会把一切都判成未声明）
+    // refreshStSupport 算出的补全词表（声明表 + 类型 + POU 名 + 符号）：ST/IL 页
+    // 直接推过去，LD 属性框经 ldOperandWords 钩子来取同一份
+    QStringList m_stWords;
     bool m_askingUndeclared{false};  // 添加变量弹窗正开着，不再重入
+    // 已经排进事件队列、等着同步重算红线的那个 POU（同一次属性提交里
+    // "提交前校验"与"提交后通知"都会要求各刷一次，去重成一次）
+    QSet<QString> m_graphRefreshPending;
     // 梯形图 POU 名 -> 该 POU 里未声明的操作数名（小写），画布按名字判定
     QMap<QString, QSet<QString>> m_ldUndeclared;
 };

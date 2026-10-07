@@ -11,12 +11,28 @@
 //   DS 同 SD，但计时未到就失活则取消（已置位的仍保持）；
 //   SL 激活沿置位存储，t 后再自动复位。
 // 与参考的差异写在各自的发射点旁。
+//
+// 扩展特性（模型见 SfcModel.hpp；都是"非默认才出现"的增量，不用扩展的旧工程
+// 产物与之前逐字节一致）：
+//   宏步   —— SfcStep.subchart 非空 = 子图。每个图（根 + 每层子图）是一个编译
+//             单元（Unit），各用一套内部变量前缀 "$SFC_<pou>_M<seq>"；子图的
+//             条件/动作体可引用自己 + 祖先层的步名（同名遮蔽），父图看不到子图。
+//             子图从宿主步的激活沿开始（初始步同一拍进入）、宿主失活即整体复位、
+//             再次激活重新开始（fire 与步方程都被宿主 X 门控）。
+//   互锁   —— 动作挂接上的布尔表达式，为假时该动作这一拍不执行。只闸执行：
+//             S/SL/SD/DS 的置位与 R 的复位不受影响（那是步的存储语义）。
+//   指示器 —— 动作守卫（含互锁）为真写 TRUE、否则 FALSE 的已声明变量。
+//   步超时 —— 步连续激活达 timeout 后把 timeoutFlag（工程变量）写 1，否则写 0。
+//   步的 T（累计激活时间，毫秒）= X ? now - t0 : 0，只在文本里出现 <步>.T 或该步
+//   带超时监视时才维护；t0（进入时刻）同样按需装订。
 #include "ladderapp/iec/SfcCompiler.hpp"
 
 #include <cctype>
 
 #include <algorithm>
 #include <cctype>
+#include <deque>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -69,54 +85,204 @@ bool IsIdentText(const std::string& s) {
     return true;
 }
 
+// 片段拼接前的跳转重定位。ST/IL 编译器产出的跳转 literal 是**片段内 0 基下标**
+//（在同一份 ops 上回填，见 StCodegen::Fixup / IlEngine::ResolveJumps），不平移
+// 直接拼进 SFC 段会跳进 SFC 自己生成的初始化/步方程代码 —— FOR/WHILE/CASE 这类
+// 动作体于是挂在单个周期里（解释器没有步预算，watchdog 是事后判）。
+// IL 的 RET/RETC 编成 255（IlEngine.cpp），语义是"结束本 POU"：留着会把整个
+// SFC 段当段尾截断（解释器 case 255 直接 pc=n; return），剥掉又会直落 ——
+// 统一改写为"跳到片段尾"的 kJmp（fragEnd = 紧随片段的那个 Op）。
+void RebaseFragment(std::vector<IrOp>& frag, long long base) {
+    const long long fragEnd = base + static_cast<long long>(frag.size());
+    for (IrOp& o : frag) {
+        if (o.op == ir::OP_END_OF_PROGRAM) {
+            o.op = ir::OP_JMP;
+            o.literal = IrValue(fragEnd);
+        } else if (o.op == ir::OP_JMP || o.op == ir::OP_JMP_IF_BIT_CLEAR ||
+                   o.op == ir::OP_JMP_IF_BIT_SET) {
+            o.literal = IrValue(o.literal.AsInt() + base);
+        }
+    }
+}
+
 } // namespace
 
 SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart& chart,
                                       const std::vector<std::string>& externalVars,
-                                      const IlContext* ilCtx) {
+                                      const IlContext* ilCtx,
+                                      const StTypeTable* types,
+                                      const StPouCatalog* catalog,
+                                      const std::vector<std::pair<std::string, std::string>>*
+                                          externalDecls) {
     SfcCompileResult r;
-    const SfcChart& c = chart;
+    const StTypeTable* typesPtr = types != nullptr ? types : types_;
+    const StPouCatalog* catalogPtr = catalog != nullptr ? catalog : catalog_;
+    SfcChart c = chart;   // 本地副本：内联动作体在此合成成命名动作（见下），下游只走一条路
 
-    auto err = [&](const std::string& context, const std::string& msg) {
-        r.errors.push_back({context, msg});
+    auto err = [&](const std::string& context, const std::string& msg,
+                   const std::string& element = std::string()) {
+        r.errors.push_back({context, msg, element});
+    };
+    auto warn = [&](const std::string& context, const std::string& msg,
+                    const std::string& element = std::string()) {
+        r.warnings.push_back({context, msg, element});
     };
 
-    // ---- 校验（步名/动作名大小写不敏感 —— IEC 标识符；小写名 -> 声明规范名）----
-    std::set<std::string> stepIds, stepNames, actionNames;
-    std::map<std::string, std::string> actionCanon;  // 小写动作名 -> 声明名
-    int initialCount = 0;
-    for (const auto& s : c.steps) {
-        if (s.id.empty() || s.name.empty()) {
-            err("", "步缺少 id/name");
-            continue;
-        }
-        if (!stepIds.insert(s.id).second) err("步 " + s.name, "重复步 id '" + s.id + "'");
-        if (!stepNames.insert(ToLowerCopy(s.name)).second)
-            err("步 " + s.name, "重复步名 '" + s.name + "'");
-        if (s.initial) ++initialCount;
-        for (const auto& as : s.actions) {
-            if (!SfcIsValidQualifier(as.qualifier)) {
-                std::string list;
-                for (const auto& ok : SfcSupportedQualifiers())
-                    list += (list.empty() ? "" : "/") + ok;
-                err("步 " + s.name,
-                    "动作限定符无效 '" + as.qualifier + "'（须为 " + list + "）");
-            } else if (SfcIsTimedQualifier(as.qualifier) && TrimCopy(as.time).empty()) {
-                err("步 " + s.name,
-                    "定时限定符 '" + as.qualifier + "' 需要动作时间（TIME 字面量如 "
-                    "T#100ms，或一个已声明的变量名）—— 动作 '" + as.action + "'");
-            } else if (!SfcIsTimedQualifier(as.qualifier) &&
-                       !TrimCopy(as.time).empty()) {
-                // 非定时限定符带动作时间：标准里这个位置不写时间，静默丢掉会让
-                // 用户以为 "N, T#1s" 是个限时动作 —— 点名，不猜
-                err("步 " + s.name,
-                    "限定符 '" + as.qualifier + "' 不接受动作时间（'" + as.time +
-                        "'）：只有 L/D/SD/DS/SL 允许写时间");
+    // ---- 内联动作体 -> 合成一条命名动作（整棵图树：宏步子图里的内联体一样合成）----
+    // IEC 61131-3 的 action_block 有两种写法：引用已定义动作，或把体直接写在步旁
+    //（没有动作名）。后者在这里翻译成一条动作定义 —— 名字由（步名, 序号）合成、
+    // INL_ 前缀避开用户动作名 —— 于是守卫/存储标志/体编译/诊断对两种挂法走同一段
+    // 代码，不必在十几处都写"if 内联 else 引用"。动作表只有根一份（子图的挂接
+    // 也引用它），所以 used 集跨全树共享。
+    {
+        std::set<std::string> used;
+        for (const auto& a : c.actions) used.insert(ToLowerCopy(a.name));
+        std::function<void(SfcChart&)> synthInline = [&](SfcChart& ch) {
+            for (auto& s : ch.steps) {
+                int seq = 0;
+                for (auto& as : s.actions) {
+                    if (TrimCopy(as.body).empty()) continue;
+                    ++seq;
+                    std::string base = "INL_" + s.name + "_" + std::to_string(seq);
+                    std::string nm = base;
+                    int k = 1;
+                    while (used.count(ToLowerCopy(nm))) nm = base + "_" + std::to_string(++k);
+                    used.insert(ToLowerCopy(nm));
+                    if (as.language.empty()) as.language = "ST";
+                    c.actions.push_back({nm, as.body, as.language});
+                    as.action = nm;
+                    as.body.clear();
+                    as.language = "ST";
+                }
+                if (!s.subchart.steps.empty()) synthInline(s.subchart);
             }
-        }
+        };
+        synthInline(c);
     }
-    if (initialCount != 1)
-        err("", "SFC 必须恰好有一个初始步（当前 " + std::to_string(initialCount) + " 个）");
+
+    // ---- 校验（步名/动作名大小写不敏感 —— IEC 标识符；小写名 -> 声明规范名）----
+    // 逐层校验：每层（根 + 每层宏步子图）各自恰有一个初始步、id/步名层内唯一、
+    // 转换只引用本层步。诊断带 "宏步 X 的子图：" 前缀，元素 id 取最外层宿主宏步
+    //（编辑器的画布只有根层图元，定位要指到能看见的东西）。
+    std::set<std::string> allStepNames;   // 全树步名（跨层）
+    std::map<std::string, std::string> writtenNames;  // 已被占用的可写变量（小写 -> 占用者）
+    auto varInProject = [&](const std::string& nm) {
+        for (const auto& n : externalVars)
+            if (IEquals(n, nm.c_str())) return true;
+        return false;
+    };
+    // 指示器/超时监视位共用的判据：合法标识符 + 已声明的工程变量 + 不借步名 +
+    // 不被两处占（同一变量写两处，拍序无从定义；点名比静默后者覆盖前者好）
+    auto checkWrittenName = [&](const std::string& ctx, const std::string& what,
+                                const std::string& nm, const std::string& el) {
+        if (!IsIdentText(nm)) {
+            err(ctx, what + " '" + nm + "' 不是合法标识符", el);
+            return;
+        }
+        if (allStepNames.count(ToLowerCopy(nm)) != 0) {
+            err(ctx, what + " '" + nm + "' 是步名：步状态只读，不能当可写变量", el);
+            return;
+        }
+        if (!varInProject(nm)) {
+            err(ctx, what + " '" + nm + "' 不在工程变量表里（必须在某个 POU 的变量表里"
+                             "声明；名字不区分大小写）", el);
+            return;
+        }
+        const std::string low = ToLowerCopy(nm);
+        const auto it = writtenNames.find(low);
+        if (it == writtenNames.end())
+            writtenNames.emplace(low, what + " '" + nm + "'");
+        else
+            err(ctx, what + " '" + nm + "' 已被" + it->second +
+                         "占用（同一个变量只能挂一处）", el);
+    };
+    std::function<void(const SfcChart&, const std::string&, const std::string&)>
+        walkStepNames = [&](const SfcChart& ch, const std::string& pfx,
+                            const std::string& hostElem) {
+            for (const auto& s : ch.steps) {
+                allStepNames.insert(ToLowerCopy(s.name));
+                if (!s.subchart.steps.empty())
+                    walkStepNames(s.subchart, pfx + "宏步 " + s.name + " 的子图：",
+                                  hostElem.empty() ? s.id : hostElem);
+            }
+        };
+    walkStepNames(c, "", "");
+    std::function<void(const SfcChart&, const std::string&, const std::string&)>
+        validateSteps = [&](const SfcChart& ch, const std::string& pfx,
+                            const std::string& hostElem) {
+            std::set<std::string> stepIds, stepNames;
+            int initialCount = 0;
+            for (const auto& s : ch.steps) {
+                const std::string el = hostElem.empty() ? s.id : hostElem;
+                if (s.id.empty() || s.name.empty()) {
+                    err(pfx, "步缺少 id/name");
+                    continue;
+                }
+                if (!stepIds.insert(s.id).second)
+                    err(pfx + "步 " + s.name, "重复步 id '" + s.id + "'", el);
+                if (!stepNames.insert(ToLowerCopy(s.name)).second)
+                    err(pfx + "步 " + s.name, "重复步名 '" + s.name + "'", el);
+                if (s.initial) ++initialCount;
+                // 初始步 = 起点、终止步 = 终点，同挂一个步上图表读不出"从哪开始"。
+                // 编辑器已经互斥了复选框，这里对直改 JSON 的情形照样点名（不静默取其一）
+                if (s.initial && s.final)
+                    err(pfx + "步 " + s.name, "不能同时是初始步和终止步", el);
+                // ---- 步超时：timeout/timeoutFlag 成对给出，取值口径与动作时间一致 ----
+                const std::string sctx = pfx + "步 " + s.name;
+                const std::string toT = TrimCopy(s.timeout);
+                if (s.timeout.empty() != s.timeoutFlag.empty())
+                    err(sctx,
+                        "步超时需要成对给出 timeout（TIME 字面量或已声明变量）与 "
+                        "timeoutFlag（监视位，已声明的变量）—— 只给一个不算监视", el);
+                if (!toT.empty()) {
+                    long long ms = 0;
+                    std::string perr;
+                    if (ParseTimeText(TimeKind::Time, toT, &ms, &perr)) {
+                        if (ms < 0) err(sctx, "步超时不能为负（'" + toT + "'）", el);
+                    } else if (!IsIdentText(toT)) {
+                        err(sctx, "步超时 '" + toT + "' 无法解析：" + perr +
+                                      "；也不是变量名（步超时只能是 TIME 字面量或"
+                                      "已声明的变量）", el);
+                    } else if (!varInProject(toT)) {
+                        err(sctx, "步超时变量 '" + toT + "' 不在工程变量表里（必须在"
+                                      "某个 POU 的变量表里声明；名字不区分大小写）", el);
+                    }
+                }
+                if (!s.timeoutFlag.empty())
+                    checkWrittenName(sctx, "超时监视位", s.timeoutFlag, el);
+                for (const auto& as : s.actions) {
+                    if (!SfcIsValidQualifier(as.qualifier)) {
+                        std::string list;
+                        for (const auto& ok : SfcSupportedQualifiers())
+                            list += (list.empty() ? "" : "/") + ok;
+                        err(sctx, "动作限定符无效 '" + as.qualifier + "'（须为 " + list +
+                                      "）", el);
+                    } else if (SfcIsTimedQualifier(as.qualifier) && TrimCopy(as.time).empty()) {
+                        err(sctx,
+                            "定时限定符 '" + as.qualifier + "' 需要动作时间（TIME 字面量如 "
+                            "T#100ms，或一个已声明的变量名）—— 动作 '" + as.action + "'", el);
+                    } else if (!SfcIsTimedQualifier(as.qualifier) &&
+                               !TrimCopy(as.time).empty()) {
+                        // 非定时限定符带动作时间：标准里这个位置不写时间，静默丢掉会让
+                        // 用户以为 "N, T#1s" 是个限时动作 —— 点名，不猜
+                        err(sctx, "限定符 '" + as.qualifier + "' 不接受动作时间（'" +
+                                      as.time + "'）：只有 L/D/SD/DS/SL 允许写时间", el);
+                    }
+                    // 指示器：动作生效期间写真的已声明变量（面向 HMI 的探针）
+                    for (const auto& ind : as.indicators)
+                        checkWrittenName(sctx, "指示器", ind, el);
+                }
+                if (!s.subchart.steps.empty())
+                    validateSteps(s.subchart, pfx + "宏步 " + s.name + " 的子图：", el);
+            }
+            if (initialCount != 1)
+                err(pfx, "SFC 必须恰好有一个初始步（当前 " + std::to_string(initialCount) +
+                             " 个）");
+        };
+    validateSteps(c, "", "");
+    // 动作表只有根一份（子图的挂接也引用它），动作名全局唯一
+    std::set<std::string> actionNames;
+    std::map<std::string, std::string> actionCanon;  // 小写动作名 -> 声明名
     for (const auto& a : c.actions) {
         if (a.name.empty()) { err("", "动作缺少名称"); continue; }
         if (!actionNames.insert(ToLowerCopy(a.name)).second)
@@ -124,64 +290,347 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         else
             actionCanon[ToLowerCopy(a.name)] = a.name;
     }
-    for (const auto& t : c.transitions) {
-        if (t.from.empty() || t.to.empty()) {
-            err("转换 " + t.id, "转换缺少源步或目标步");
-            continue;
-        }
-        bool bad = false;
-        for (const auto& f : t.from) {
-            if (stepIds.count(f) == 0) {
-                err("转换 " + t.id, "源步不存在 '" + f + "'");
-                bad = true;
+    std::function<void(const SfcChart&, const std::string&, const std::string&)>
+        validateTrans = [&](const SfcChart& ch, const std::string& pfx,
+                            const std::string& hostElem) {
+            std::set<std::string> stepIds;
+            for (const auto& s : ch.steps) stepIds.insert(s.id);
+            std::set<std::string> transIds;
+            for (const auto& t : ch.transitions) {
+                const std::string el = hostElem.empty() ? t.id : hostElem;
+                if (t.id.empty()) {
+                    err(pfx + "转换", "转换缺少 id");
+                    continue;
+                }
+                // 重复 id 会让"按 id 定位图元"（连线分组、F7 定位、级联删除）指到第一条，
+                // 编辑时静默串数据 —— 与重复步名同级，必须拦。层内检查：子图的 id 由
+                // 编辑器各自编号，跨层重复是常态。
+                if (!transIds.insert(t.id).second) {
+                    err(pfx + "转换 " + t.id, "重复转换 id '" + t.id + "'", el);
+                    continue;
+                }
+                if (t.from.empty() || t.to.empty()) {
+                    err(pfx + "转换 " + t.id, "转换缺少源步或目标步", el);
+                    continue;
+                }
+                bool bad = false;
+                for (const auto& f : t.from) {
+                    if (stepIds.count(f) == 0) {
+                        err(pfx + "转换 " + t.id, "源步不存在 '" + f + "'", el);
+                        bad = true;
+                    }
+                }
+                for (const auto& tt : t.to) {
+                    if (stepIds.count(tt) == 0) {
+                        err(pfx + "转换 " + t.id, "目标步不存在 '" + tt + "'", el);
+                        bad = true;
+                    }
+                }
+                // 同时多源又多目标：IEC 61131-3 是并行汇合与并行分叉两个图形，一个转换
+                // 画两件事没有对应语义。此前静默按"先汇合再分叉"编译 —— 图形上没有双横线
+                // 的提示，用户以为画的是别的（见 audit §20.2）。点名，不猜
+                if (t.from.size() > 1 && t.to.size() > 1)
+                    err(pfx + "转换 " + t.id,
+                        "同时有 " + std::to_string(t.from.size()) + " 个源步和 " +
+                            std::to_string(t.to.size()) +
+                            " 个目标步：IEC 61131-3 里并行汇合与并行分叉各是一个转换，"
+                            "请拆成两条（先汇合到一个步，再由它分叉）", el);
+                if (bad) continue;
+                if (t.condition.find_first_not_of(" \t\r\n") == std::string::npos)
+                    err(pfx + "转换 " + t.id, "转换条件不能为空", el);
             }
-        }
-        for (const auto& tt : t.to) {
-            if (stepIds.count(tt) == 0) {
-                err("转换 " + t.id, "目标步不存在 '" + tt + "'");
-                bad = true;
+            for (const auto& s : ch.steps)
+                if (!s.subchart.steps.empty())
+                    validateTrans(s.subchart, pfx + "宏步 " + s.name + " 的子图：",
+                                  hostElem.empty() ? s.id : hostElem);
+        };
+    validateTrans(c, "", "");
+    std::function<void(const SfcChart&, const std::string&, const std::string&)>
+        checkAssocAct = [&](const SfcChart& ch, const std::string& pfx,
+                            const std::string& hostElem) {
+            for (const auto& s : ch.steps) {
+                const std::string el = hostElem.empty() ? s.id : hostElem;
+                for (const auto& as : s.actions) {
+                    if (as.action.empty())
+                        err(pfx + "步 " + s.name, "动作挂接既没有动作名也没有内联体", el);
+                    else if (actionCanon.count(ToLowerCopy(as.action)) == 0)
+                        err(pfx + "步 " + s.name, "引用未定义动作 '" + as.action + "'", el);
+                }
+                if (!s.subchart.steps.empty())
+                    checkAssocAct(s.subchart, pfx + "宏步 " + s.name + " 的子图：", el);
             }
-        }
-        // 同时多源又多目标：IEC 61131-3 是并行汇合与并行分叉两个图形，一个转换
-        // 画两件事没有对应语义。此前静默按"先汇合再分叉"编译 —— 图形上没有双横线
-        // 的提示，用户以为画的是别的（见 audit §20.2）。点名，不猜
-        if (t.from.size() > 1 && t.to.size() > 1)
-            err("转换 " + t.id,
-                "同时有 " + std::to_string(t.from.size()) + " 个源步和 " +
-                    std::to_string(t.to.size()) +
-                    " 个目标步：IEC 61131-3 里并行汇合与并行分叉各是一个转换，"
-                    "请拆成两条（先汇合到一个步，再由它分叉）");
-        if (bad) continue;
-        if (t.condition.find_first_not_of(" \t\r\n") == std::string::npos)
-            err("转换 " + t.id, "转换条件不能为空");
-    }
-    for (const auto& s : c.steps) {
-        for (const auto& as : s.actions) {
-            if (actionCanon.count(ToLowerCopy(as.action)) == 0)
-                err("步 " + s.name, "引用未定义动作 '" + as.action + "'");
-        }
-    }
+        };
+    checkAssocAct(c, "", "");
     if (!r.errors.empty()) return r;
 
-    const std::string pre = "$SFC_" + pouName;  // 内部状态变量前缀
-    auto stepX = [&](const std::string& stepName) { return pre + "_X_" + stepName; };
-    auto stepP = [&](const std::string& stepName) { return pre + "_P_" + stepName; };
-    // 步 id -> 步名
-    std::map<std::string, std::string> nameOfId;
-    for (const auto& s : c.steps) nameOfId[s.id] = s.name;
-    // 转换端点描述（诊断用）：f1,f2 -> t1,t2
-    auto joinNames = [&](const std::vector<std::string>& ids) {
-        std::string d;
-        for (size_t i = 0; i < ids.size(); ++i) {
-            if (i) d += ",";
-            const auto it = nameOfId.find(ids[i]);
-            d += it != nameOfId.end() ? it->second : ids[i];
+    // ---- 校验（图结构层面的"警告"：不拦编译，但图上值得点出来）----
+    // 死图：从初始步出发沿转换走不到的步永远不会激活 —— 多半是漏连了一条线。
+    // 只发警告是因为"多画了一个备选分支"是合法写法，把它判成错误会让能跑的工程
+    // 装不进去；宿主按严重度显示，双击可定位到那个步。每层各自算；子图里的死步
+    // 宿主定位到最外层宏步（画布上看得见的东西）。
+    {
+        std::function<void(const SfcChart&, const std::string&, const std::string&)>
+            warnLevel = [&](const SfcChart& ch, const std::string& pfx,
+                            const std::string& hostElem) {
+                std::set<std::string> reach;
+                for (const auto& s : ch.steps)
+                    if (s.initial) reach.insert(s.id);
+                bool grew = true;
+                while (grew) {
+                    grew = false;
+                    for (const auto& t : ch.transitions) {
+                        bool srcOk = !t.from.empty();
+                        for (const auto& f : t.from)
+                            if (reach.count(f) == 0) { srcOk = false; break; }
+                        if (!srcOk) continue;
+                        for (const auto& to : t.to)
+                            if (reach.insert(to).second) grew = true;
+                    }
+                }
+                for (const auto& s : ch.steps)
+                    if (reach.count(s.id) == 0)
+                        warn(pfx + "步 " + s.name,
+                             "从初始步不可达：没有任何转换能激活它（多半是漏连了线）",
+                             hostElem.empty() ? s.id : hostElem);
+                // 终止步是分支/流程的终点，自身又没有出边才算"到此为止"；有出边不报错
+                //（IEC 允许从终止步继续走），只留给人看图时自己判断。
+                for (const auto& s : ch.steps)
+                    if (!s.subchart.steps.empty())
+                        warnLevel(s.subchart, pfx + "宏步 " + s.name + " 的子图：",
+                                  hostElem.empty() ? s.id : hostElem);
+            };
+        warnLevel(c, "", "");
+    }
+
+    // ---- 编译单元（根图 + 每层宏步子图）----
+    // 每个图是一个 Unit：字节码各用一套内部前缀（根 "$SFC_<pou>"，子图
+    // "$SFC_<pou>_M<seq>"），互不撞名。子图的"可见步名"= 自己 + 祖先层
+    //（自己的同名遮蔽祖先的）；父图看不到子图的步。
+    struct StepSym {
+        const SfcStep* step = nullptr;   // 指向 c 树里的步（tRef 等按它记账）
+        std::string canon;               // 图上的规范步名
+        std::string xVar;                // 内部步状态变量
+        std::string tVar;                // 内部累计激活时间（毫秒）
+        std::string tPlain;              // .T 的合成文本名（撞名时为空 = 不支持）
+    };
+    struct Unit {
+        const SfcChart* ch = nullptr;
+        std::string namePre;             // 根 = pouName；子 = 父 + "_M<n>"
+        std::string pre;                 // "$SFC_" + namePre
+        std::string ctxPfx;              // 嵌套诊断前缀（根为空串）
+        Unit* parent = nullptr;
+        const SfcStep* owner = nullptr;  // 宿主宏步（根为空）
+        std::string gate, ownerP;        // 宿主步的 X / P 内部名
+        std::string hostElem;            // 嵌套诊断的元素 id：最外层宿主宏步（根为空）
+        std::map<std::string, StepSym> visible;     // 小写步名 -> 符号（自己 + 祖先）
+        std::map<std::string, std::string> idName;  // 本层步 id -> 步名（诊断用）
+        std::vector<std::string> ext;    // 片段编译的外部名表
+        std::vector<std::pair<std::string, std::string>> decls;
+        const std::vector<std::pair<std::string, std::string>>* declsPtr = nullptr;
+        IlContext ilCtx;
+        bool hasIl = false;
+        std::map<std::string, std::string> renames;  // 小写文本名 -> 内部名
+        std::map<std::string, std::string> enterVar, leaveVar;  // edgeOf 备忘
+        int childSeq = 0;
+    };
+    std::deque<Unit> units;   // deque：递归构建时引用稳定（push_back 不作废引用）
+    {
+        // 步名可当布尔量引用（IEC：步的状态变量就是步名）：条件写 `IF Step3 THEN`、
+        // 动作体写 `IF Step3 THEN` / `LD Step3`，编出来就是该步的内部状态变量。
+        // 两条刻意的边界（沿用旧口径）：
+        //   · 工程变量表里已有同名变量 → 变量优先（旧工程里这么写的代码行为不变）；
+        //   · 同名的是被调 POU（函数/FB）或内部变量前缀 → 不接管，否则会把一次函数
+        //     调用静默改成读步状态。
+        // 片段里编出来的名字由 renameUnitRefs 改回内部名（片段编译时看到的是用户
+        // 写的 Step3，跑的时候要读 $SFC_<pou>_X_Step3）。扩展写法 <步>.X / <步>.T
+        // 先在 substStepMembers 里换成等价文本（.X -> 裸步名；.T -> 合成的
+        // SFC_T_<步>，随后同样进改名表 —— 内部名带 $ 不是合法 ST 标识符，不能
+        // 直接写进文本）。
+        std::set<std::string> extLower;
+        for (const auto& n : externalVars) extLower.insert(ToLowerCopy(n));
+        std::set<std::string> pouLower;
+        if (catalogPtr != nullptr)
+            for (const auto& s : *catalogPtr) pouLower.insert(ToLowerCopy(s.name));
+        std::function<void(const SfcChart&, Unit*, const SfcStep*)> buildUnit =
+            [&](const SfcChart& ch, Unit* parent, const SfcStep* owner) {
+                units.emplace_back();
+                Unit& u = units.back();
+                u.ch = &ch;
+                u.parent = parent;
+                u.owner = owner;
+                if (parent == nullptr) {
+                    u.namePre = pouName;
+                } else {
+                    u.namePre = parent->namePre + "_M" + std::to_string(parent->childSeq++);
+                    u.ctxPfx = parent->ctxPfx + "宏步 " + owner->name + " 的子图：";
+                    u.gate = parent->pre + "_X_" + owner->name;
+                    u.ownerP = parent->pre + "_P_" + owner->name;
+                    u.hostElem = parent->hostElem.empty() ? owner->id : parent->hostElem;
+                }
+                u.pre = "$SFC_" + u.namePre;
+                if (parent != nullptr) u.visible = parent->visible;   // 先继承祖先
+                for (const auto& s : ch.steps) {
+                    u.idName[s.id] = s.name;
+                    const std::string low = ToLowerCopy(s.name);
+                    if (extLower.count(low) != 0 || pouLower.count(low) != 0) continue;
+                    if (low.rfind("sfc_", 0) == 0 || s.name.find('$') != std::string::npos)
+                        continue;   // 与内部变量命名空间撞车的步名不接管
+                    StepSym sy;
+                    sy.step = &s;
+                    sy.canon = s.name;
+                    sy.xVar = u.pre + "_X_" + s.name;
+                    sy.tVar = u.pre + "_T_" + s.name;
+                    // .T 的文本名：撞上工程里已有名字就不给（.T 原样留着重编报错，
+                    // 不悄悄指到别人的变量上）
+                    const std::string tPlain = "SFC_T_" + s.name;
+                    if (extLower.count(ToLowerCopy(tPlain)) == 0 &&
+                        pouLower.count(ToLowerCopy(tPlain)) == 0)
+                        sy.tPlain = tPlain;
+                    u.visible[low] = std::move(sy);   // 自己的同名覆盖祖先的
+                }
+                // 外部名 + 声明表：宿主给的表/名单打底，可见步名（BOOL）与 .T
+                // 合成名（TIME）逐个并入。宿主没给声明表就保持"没给"：另造半张
+                // 表会让其余变量的类型解析与之前不同（半张表比没有表更容易骗人）。
+                u.ext = externalVars;
+                std::set<std::string> extSeen;
+                for (const auto& n : externalVars) extSeen.insert(ToLowerCopy(n));
+                for (const auto& kv : u.visible) {
+                    const StepSym& sy = kv.second;
+                    if (extSeen.insert(kv.first).second) u.ext.push_back(sy.canon);
+                    u.renames[kv.first] = sy.xVar;
+                    if (!sy.tPlain.empty()) {
+                        u.ext.push_back(sy.tPlain);
+                        u.renames[ToLowerCopy(sy.tPlain)] = sy.tVar;
+                    }
+                }
+                if (externalDecls != nullptr) {
+                    u.decls = *externalDecls;
+                    for (const auto& kv : u.visible) {
+                        u.decls.emplace_back(kv.second.canon, "BOOL");
+                        if (!kv.second.tPlain.empty())
+                            u.decls.emplace_back(kv.second.tPlain, "TIME");
+                    }
+                    u.declsPtr = &u.decls;
+                }
+                // IL 动作体：步名以 BOOL、.T 合成名以 TIME 进宿主声明表的副本
+                //（宿主那张表是 const，不能就地改）
+                if (ilCtx != nullptr) {
+                    u.ilCtx = *ilCtx;
+                    for (const auto& kv : u.visible) {
+                        u.ilCtx.externals.push_back(IlVarDecl{kv.second.canon, "BOOL"});
+                        if (!kv.second.tPlain.empty())
+                            u.ilCtx.externals.push_back(IlVarDecl{kv.second.tPlain, "TIME"});
+                    }
+                    u.hasIl = true;
+                }
+                for (const auto& s : ch.steps)
+                    if (!s.subchart.steps.empty()) buildUnit(s.subchart, &u, &s);
+            };
+        buildUnit(c, nullptr, nullptr);
+    }
+    auto xVarOf = [](const Unit& u, const std::string& nm) { return u.pre + "_X_" + nm; };
+    auto pVarOf = [](const Unit& u, const std::string& nm) { return u.pre + "_P_" + nm; };
+    auto tVarOf = [](const Unit& u, const std::string& nm) { return u.pre + "_T_" + nm; };
+    // 转换端点描述（诊断用）：f1,f2 -> t1,t2（本层 id 表）
+    auto endpDesc = [&](const Unit& u, const SfcTransition& t) {
+        auto join = [&](const std::vector<std::string>& ids) {
+            std::string d;
+            for (size_t i = 0; i < ids.size(); ++i) {
+                if (i) d += ",";
+                const auto it = u.idName.find(ids[i]);
+                d += it != u.idName.end() ? it->second : ids[i];
+            }
+            return d;
+        };
+        return join(t.from) + "->" + join(t.to);
+    };
+    // <步>.X / <步>.T 的文本替换（跳过单引号字符串）。只认"可见步名 + 紧邻的
+    // .T/.X + 后随非标识符字符"；.T 换成合成名（随后经改名表落回内部变量），
+    // .X 换成裸步名（改名表把步名映射到内部 X）。collectOnly = 预扫描：只记账
+    // 谁被 .T 引用（决定该步要不要维护 T / 装订 t0），不改文本。
+    std::set<const SfcStep*> tRef;
+    auto substStepMembers = [&](Unit& u, const std::string& in, bool collectOnly) {
+        auto identCh = [](char c) {
+            return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+        };
+        std::string out;
+        out.reserve(in.size());
+        size_t i = 0;
+        const size_t n = in.size();
+        while (i < n) {
+            const char c = in[i];
+            if (c == '\'') {   // 字符串/字符字面量：整段照抄（'' 为双写转义）
+                out += c;
+                ++i;
+                while (i < n) {
+                    out += in[i];
+                    if (in[i] == '\'') {
+                        if (i + 1 < n && in[i + 1] == '\'') { out += in[i + 1]; i += 2; continue; }
+                        ++i;
+                        break;
+                    }
+                    ++i;
+                }
+                continue;
+            }
+            if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
+                size_t j = i + 1;
+                while (j < n && identCh(in[j])) ++j;
+                const std::string ident = in.substr(i, j - i);
+                const char mem = (j + 1 < n && in[j] == '.') ? in[j + 1] : '\0';
+                const bool isT = mem == 'T' || mem == 't';
+                const bool isX = mem == 'X' || mem == 'x';
+                if ((isT || isX) && (j + 2 >= n || !identCh(in[j + 2]))) {
+                    const auto it = u.visible.find(ToLowerCopy(ident));
+                    if (it != u.visible.end()) {
+                        const StepSym& sy = it->second;
+                        if (isT) {
+                            if (sy.tPlain.empty()) {
+                                out += ident; out += '.'; out += mem;   // 撞名：原样留
+                            } else if (collectOnly) {
+                                tRef.insert(sy.step);
+                            } else {
+                                out += sy.tPlain;
+                            }
+                        } else {
+                            out += ident;   // .X -> 裸步名（改名表换成内部 X）
+                        }
+                        i = j + 2;
+                        continue;
+                    }
+                }
+                out += ident;
+                i = j;
+                continue;
+            }
+            out += c;
+            ++i;
         }
-        return d;
+        return out;
     };
-    auto endpDesc = [&](const SfcTransition& t) {
-        return joinNames(t.from) + "->" + joinNames(t.to);
-    };
+    // 预扫描：所有会被编译的文本里谁写了 <步>.T（条件、互锁、动作体）。动作体
+    // 归属 = 第一个引用该动作的步所在单元（与第 5 节同序），可见性按那个单元算。
+    {
+        std::map<std::string, Unit*> bodyUnitOf;
+        for (Unit& u : units)
+            for (const auto& s : u.ch->steps)
+                for (const auto& as : s.actions)
+                    if (!as.action.empty())
+                        bodyUnitOf.emplace(ToLowerCopy(as.action), &u);   // 先到先得
+        for (Unit& u : units) {
+            for (const auto& t : u.ch->transitions)
+                substStepMembers(u, t.condition, true);
+            for (const auto& s : u.ch->steps)
+                for (const auto& as : s.actions)
+                    if (!TrimCopy(as.interlock).empty())
+                        substStepMembers(u, as.interlock, true);
+        }
+        for (const auto& a : c.actions) {
+            if (TrimCopy(a.body).empty()) continue;
+            const auto it = bodyUnitOf.find(ToLowerCopy(a.name));
+            if (it != bodyUnitOf.end()) substStepMembers(*it->second, a.body, true);
+        }
+    }
 
     std::vector<IrOp>& ops = r.ops;
     auto Emit = [&](int op, const std::string& n1 = "", const std::string& n2 = "",
@@ -195,46 +644,74 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         ops.push_back(std::move(o));
     };
 
-    // ST 片段编译（PROGRAM 包装）：wrapName 须为合法 ST 标识符。
-    // 合成目标变量（条件结果 sfc_<pou>_tN）一并加入外部集，否则 ST 语义检查
-    // 会报未声明。
-    std::vector<std::string> ext = externalVars;
-    auto CompileSt = [&](const std::string& wrapName, const std::string& statements,
-                         const std::string& context, std::vector<IrOp>* out) -> bool {
+    // （步名接管、外部名表、声明表、IL 上下文都已并进各 Unit —— 见上。）
+    // 片段编译成功后把"文本名"改回内部名（步名 -> X 变量、.T 合成名 -> T 变量、
+    // 互锁临时量 -> 内部槽）。名字匹配不区分大小写，与 IEC 标识符一致。
+    auto renameUnitRefs = [&](Unit& u, std::vector<IrOp>& frag) {
+        for (IrOp& o : frag)
+            for (std::string* nm : {&o.name1, &o.name2, &o.name3}) {
+                if (nm->empty()) continue;
+                const auto it = u.renames.find(ToLowerCopy(*nm));
+                if (it != u.renames.end()) *nm = it->second;
+            }
+    };
+
+    auto CompileSt = [&](Unit& u, const std::string& wrapName, const std::string& statements,
+                         const std::string& context, std::vector<IrOp>* out,
+                         const std::string& element = std::string()) -> bool {
         const std::string src =
             "PROGRAM " + wrapName + "\n" + statements + "\nEND_PROGRAM\n";
         StEngine st;
-        StCompileResult cr = st.Compile(wrapName, src, ext);
+        // types/catalog 必须传：动作体（和转换条件）里写 POU 调用时，没有类型表解析
+        // 不出聚合引脚、没有签名表认不出被调 POU —— 以前两表都空着，动作体里的
+        // `fb1(IN := x)` 只能退化成"未声明/未解析"，而装载期又不展开 SFC 段，
+        // 于是"编辑器看着过了、下载后不干活"。
+        StCompileResult cr = st.Compile(wrapName, src, u.ext, typesPtr, catalogPtr,
+                                        nullptr, u.declsPtr);
         if (!cr.ok) {
             for (const auto& e : cr.errors)
                 err(context, "ST(" + std::to_string(e.line) + ":" +
-                                 std::to_string(e.col) + "): " + e.message);
+                                 std::to_string(e.col) + "): " + e.message, element);
             return false;
         }
         *out = std::move(cr.ops);
+        renameUnitRefs(u, *out);
         return true;
     };
 
     // IL 动作体 -> IR：与 IL POU 同一个引擎、同一张声明表（宿主传 ilCtx）。
     // 没给表就**拒绝**而不硬编：没有声明表的 IL 是"名字照写、类型未知"的退化模式，
     // 未声明名不点名、REAL/位串不分流，产物看着编过了但语义全靠猜。
-    auto CompileIl = [&](const std::string& segName, const std::string& statements,
-                         const std::string& context, std::vector<IrOp>* out) -> bool {
-        if (ilCtx == nullptr) {
+    // extraDecls：调用方临时补进声明表的变量（转移条件的 IL 写法要把内部条件变量
+    // 存出来，那个名字不在宿主的表里）。用**局部拷贝**而不是改宿主的表 ——
+    // 一张表被整份工程共用，往里面塞内部名会让后续每个 POU 都看得见它。
+    auto CompileIl = [&](Unit& u, const std::string& segName, const std::string& statements,
+                         const std::string& context, std::vector<IrOp>* out,
+                         const std::string& element = std::string(),
+                         const std::vector<IlVarDecl>* extraDecls = nullptr) -> bool {
+        if (!u.hasIl) {
             err(context, "IL 动作体需要宿主给声明表（IlContext）才能编译：没有它"
                          "未声明名不点名、类型不分流，宁可拒绝也不产一份"
-                         "看着能跑、语义靠猜的码");
+                         "看着能跑、语义靠猜的码", element);
             return false;
         }
+        IlContext local;
+        const IlContext* ctx = &u.ilCtx;
+        if (extraDecls != nullptr && !extraDecls->empty()) {
+            local = u.ilCtx;
+            for (const auto& d : *extraDecls) local.decls.push_back(d);
+            ctx = &local;
+        }
         IlEngine il;
-        IlCompileResult cr = il.Compile(segName, statements, *ilCtx);
+        IlCompileResult cr = il.Compile(segName, statements, *ctx);
         if (!cr.ok) {
             for (const auto& e : cr.errors)
                 err(context, "IL(动作体第 " + std::to_string(e.line) + " 行 " +
-                                  std::to_string(e.col) + " 列): " + e.message);
+                                  std::to_string(e.col) + " 列): " + e.message, element);
             return false;
         }
         *out = std::move(cr.ops);
+        renameUnitRefs(u, *out);
         return true;
     };
 
@@ -258,35 +735,85 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         return false;
     };
 
+    // 转换条件的语言校验：与动作体同一份名单（SfcSupportedActionLanguages）。
+    // 放在编译期而不是只靠 JSON 载入校验 —— SfcChart 也能由编辑器或测试直接搭出来。
+    auto checkTransitionLang = [&](const SfcTransition& t, const std::string& context) -> bool {
+        if (SfcIsValidActionLanguage(t.language)) return true;
+        std::string list;
+        for (const std::string& l : SfcSupportedActionLanguages())
+            list += (list.empty() ? std::string() : " / ") + l;
+        err(context, "转换 " + t.id + " 的条件语言 '" + t.language +
+                         "' 不受支持（可用：" + list + "；不填按 ST）", t.id);
+        return false;
+    };
+
     // 转换条件 -> 目标变量（0/1）
-    auto CompileCondition = [&](const SfcTransition& t, int idx,
+    auto CompileCondition = [&](Unit& u, const SfcTransition& t, int idx,
                                 std::string* target) -> bool {
-        *target = "sfc_" + pouName + "_t" + std::to_string(idx);
-        ext.push_back(*target);
-        const std::string stmts = "IF " + t.condition + " THEN\n    " + *target +
-                                  " := 1;\nELSE\n    " + *target + " := 0;\nEND_IF;";
+        *target = "sfc_" + u.namePre + "_t" + std::to_string(idx);
+        u.ext.push_back(*target);
+        const std::string ctx = u.ctxPfx + "转换 " + t.id + "（" + endpDesc(u, t) + "）条件";
+        const std::string segName = "SFC_" + u.namePre + "_W" + std::to_string(idx);
+        // IL 条件（IEC 61131-3 §6.5：转移条件可以用任意 IEC 语言写）：
+        // IL 没有"表达式"概念，条件就是**累加器里的值**，所以在用户指令之后显式
+        // 追加 `ST <目标>` 把它存出来。累加器在段首由 IL 引擎清零，因此条件为空时
+        // 等价于恒 0，而不是读到上一拍的残留值（那会让空条件偶尔为真）。
+        if (langIs(t.language, "IL")) {
+            std::string text = substStepMembers(u, t.condition, false);
+            if (!text.empty() && text.back() != '\n') text += "\n";
+            text += "ST " + *target + ";";
+            // 条件变量是内部名，宿主的声明表里没有它 —— 临时补一条，否则 IL
+            // 引擎会报"未声明变量 sfc_<pou>_t<n>"。
+            const std::vector<IlVarDecl> extra = {IlVarDecl{*target, "BOOL"}};
+            std::vector<IrOp> body;
+            if (!CompileIl(u, segName, text, ctx, &body, t.id, &extra)) return false;
+            RebaseFragment(body, static_cast<long long>(ops.size()));
+            ops.insert(ops.end(), body.begin(), body.end());
+            return true;
+        }
+        const std::string stmts = "IF " + substStepMembers(u, t.condition, false) +
+                                  " THEN\n    " + *target + " := 1;\nELSE\n    " +
+                                  *target + " := 0;\nEND_IF;";
         std::vector<IrOp> body;
-        if (!CompileSt("SFC_" + pouName + "_W" + std::to_string(idx), stmts,
-                       "转换 " + endpDesc(t) + " 条件", &body))
-            return false;
+        if (!CompileSt(u, segName, stmts, ctx, &body, t.id)) return false;
+        RebaseFragment(body, static_cast<long long>(ops.size()));
         ops.insert(ops.end(), body.begin(), body.end());
         return true;
     };
 
-    // ---- 1. 首周期初始化 ----
-    const std::string init = pre + "_INIT";
+    // ---- 1. 首周期初始化（根图） ----
+    // 子图的初始步不在这里：它们的进入由宿主步的激活沿驱动（见各单元的状态方程），
+    // 于是"首次进入 / 失活后再进入"共用同一条路径。
+    const std::string rootPre = "$SFC_" + pouName;
+    const std::string init = rootPre + "_INIT";
     Emit(kIfBitClear, init);
     for (const auto& s : c.steps)
-        Emit(kVarToLit, stepX(s.name), "", "", s.initial ? 1 : 0);
+        Emit(kVarToLit, xVarOf(units.front(), s.name), "", "", s.initial ? 1 : 0);
     Emit(kSetBit, init);
     Emit(kEndIf);
 
-    // ---- 1.5 定时动作的时基与动作时间 ----
+    // ---- 1.5 时基 ----
     // now = 解释器逻辑时钟（毫秒，按基周期推进）。定时限定符一律拿它算截止时刻：
     // 既不用 SfcCompiler::cycleUs_（段可能挂在比基周期更慢的任务上，per-cycle 计数
     // 会跑快），也不用墙上时钟（selftest/单步里无法确定性复现）。
-    const std::string now = pre + "_now";
+    const std::string now = rootPre + "_now";
     Emit(ir::OP_TIME_NOW, now);
+
+    // ---- 1.6 步累计激活时间 T = X ? now - t0 : 0（只给 .T 被引用/带超时的步） ----
+    // 周期开始时算一次：此刻 X 还是上一拍结束的状态、t0 是该次激活的进入时刻，
+    // 于是"进入那一拍 T=0、此后逐拍增长、失活归零"。段内后续（条件、守卫、超时）
+    // 读到的都是本拍刚算好的值。
+    for (Unit& u : units) {
+        for (const auto& s : u.ch->steps) {
+            if (tRef.count(&s) == 0 && s.timeout.empty()) continue;
+            const std::string tv = tVarOf(u, s.name);
+            Emit(kVarToLit, tv, "", "", 0);
+            Emit(kIfBitSet, xVarOf(u, s.name));
+            Emit(kVarToVar, tv, now);
+            Emit(kSub, tv, tv, u.pre + "_t0_" + s.name);
+            Emit(kEndIf);
+        }
+    }
 
     // 动作时间取值：TIME 字面量折成毫秒；变量名在周期头读进 _at_<动作>_<步> 槽。
     // matiec 的 action_time 两种都收（iec_bison.yy 的 action_time 允许变量），
@@ -294,21 +821,23 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     // 名字写错/字面量非法都点名报错：静默按 0 处理会让"延时 1 秒"变成"立即"。
     // 每个（动作, 步）挂接一个定时量槽：_at_<动作>_<步>。同一（动作, 步）挂两次
     // 不同限定符时槽名相同 —— 两处发射各自先写后读，顺序发射所以不会互相污染
-    //（与守卫贡献临时量同一个道理）。
-    auto emitActionTimes = [&]() -> bool {
-        for (const auto& s : c.steps) {
+    //（与守卫贡献临时量同一个道理）。每个单元各自装订（槽名带单元前缀）。
+    auto emitActionTimesOf = [&](Unit& u) -> bool {
+        for (const auto& s : u.ch->steps) {
             for (const auto& as : s.actions) {
                 if (!SfcIsTimedQualifier(as.qualifier)) continue;
                 const auto it = actionCanon.find(ToLowerCopy(as.action));
                 if (it == actionCanon.end()) continue;  // 校验已拦截
-                const std::string ctx = "步 " + s.name + " 动作 '" + it->second + "'";
-                const std::string atVar = pre + "_at_" + it->second + "_" + s.name;
+                const std::string eid = u.hostElem.empty() ? s.id : u.hostElem;
+                const std::string ctx =
+                    u.ctxPfx + "步 " + s.name + " 动作 '" + it->second + "'";
+                const std::string atVar = u.pre + "_at_" + it->second + "_" + s.name;
                 const std::string t = TrimCopy(as.time);
                 long long ms = 0;
                 std::string perr;
                 if (ParseTimeText(TimeKind::Time, t, &ms, &perr)) {
                     if (ms < 0) {
-                        err(ctx, "动作时间不能为负（'" + t + "'）");
+                        err(ctx, "动作时间不能为负（'" + t + "'）", eid);
                         return false;
                     }
                     Emit(kVarToLit, atVar, "", "", ms);
@@ -326,315 +855,451 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                     if (found) continue;
                     err(ctx, "动作时间 '" + t +
                                  "' 不在工程变量表里（变量做动作时间必须在某个 POU 的"
-                                 "变量表里声明；名字不区分大小写）");
+                                 "变量表里声明；名字不区分大小写）", eid);
                     return false;
                 }
                 err(ctx, "动作时间 '" + t + "' 无法解析：" + perr +
-                             "；也不是变量名（动作时间只能是 TIME 字面量或已声明的变量）");
+                             "；也不是变量名（动作时间只能是 TIME 字面量或已声明的变量）",
+                    eid);
                 return false;
             }
         }
         return true;
     };
-    if (!emitActionTimes()) return r;
+    for (Unit& u : units)
+        if (!emitActionTimesOf(u)) return r;
 
-    // ---- 2. 转换条件与 fire ----
-    std::vector<std::string> fireVars(c.transitions.size());
-    for (size_t i = 0; i < c.transitions.size(); ++i) {
-        const SfcTransition& t = c.transitions[i];
-        std::string condVar;
-        if (!CompileCondition(t, static_cast<int>(i), &condVar)) return r;
-        // fire = 条件 AND 所有源步激活（多源 = 并行汇合，IEC 双横线语义）
-        const std::string f = pre + "_f" + std::to_string(i);
-        Emit(kVarToVar, f, condVar);
-        for (const auto& fid : t.from) {
-            const auto it = nameOfId.find(fid);
-            if (it == nameOfId.end()) continue;  // 校验已拦截
-            Emit(kAnd, f, f, stepX(it->second));
-        }
-        fireVars[i] = f;
-    }
-
-    // ---- 2.5 同源转换优先级互斥 ----
-    // IEC 演化规则：共享同一前级步的多个转换条件同拍为真时，只允许排序最前的
-    // 一个触发；其余 fire 在此抑制。排序键 = (priority 升序, 声明顺序)，与参考
-    // matiec 的 transition_list 插入规则一致（未指定 = 0 按序追加，带优先级的按
-    // 升序插到第一个严格更大者之前；因此未指定者排在正优先级之前、负优先级之后）。
-    // 参考对未带优先级的转换延后复位源步，于是参考里两条"都未指定"且同真的同源
-    // 转换会同拍都触发；本项目对同源组一律互斥（图形顺序兜底），这条差异是刻意的
-    //（test/sfc_test.cpp 第 10、12 组的断言就是这条语义）。
-    std::vector<size_t> rank(c.transitions.size());
-    {
-        std::vector<size_t> order(c.transitions.size());
-        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-            if (c.transitions[a].priority != c.transitions[b].priority)
-                return c.transitions[a].priority < c.transitions[b].priority;
-            return a < b;  // 同优先级：图形（声明）顺序
-        });
-        for (size_t r = 0; r < order.size(); ++r) rank[order[r]] = r;
-    }
-    std::vector<std::string> effVars(c.transitions.size());
-    for (size_t i = 0; i < c.transitions.size(); ++i) {
-        std::vector<size_t> blockers;  // 与 i 共享源步且排序更前的转换
-        for (size_t j = 0; j < c.transitions.size(); ++j) {
-            if (j == i || rank[j] > rank[i]) continue;
-            bool shared = false;
-            for (const auto& fid : c.transitions[i].from) {
-                for (const auto& fjd : c.transitions[j].from) {
-                    if (fid == fjd) { shared = true; break; }
-                }
-                if (shared) break;
-            }
-            if (shared) blockers.push_back(j);
-        }
-        if (blockers.empty()) {
-            effVars[i] = fireVars[i];
-            continue;
-        }
-        const std::string ef = pre + "_e" + std::to_string(i);
-        Emit(kVarToVar, ef, fireVars[i]);
-        for (size_t j : blockers) {
-            const std::string nb = pre + "_nb" + std::to_string(i) + "_" +
-                                   std::to_string(j);
-            Emit(kNot, nb, fireVars[j]);
-            Emit(kAnd, ef, ef, nb);
-        }
-        effVars[i] = ef;
-    }
-
-    // ---- 3. 步状态方程 ----
-    for (const auto& s : c.steps) {
-        const std::string inV = pre + "_in_" + s.name;
-        const std::string outV = pre + "_out_" + s.name;
-        bool hasIn = false, hasOut = false;
-        for (size_t i = 0; i < c.transitions.size(); ++i) {
-            const SfcTransition& t = c.transitions[i];
-            // 多目标（分叉）：fire 命中后所有目标步同时激活
-            bool isIn = false;
-            for (const auto& tt : t.to) isIn = isIn || tt == s.id;
-            if (isIn) {
-                if (hasIn) Emit(kOr, inV, inV, effVars[i]);
-                else Emit(kVarToVar, inV, effVars[i]);
-                hasIn = true;
-            }
-            bool isFrom = false;
-            for (const auto& f : t.from) isFrom = isFrom || f == s.id;
-            if (isFrom) {
-                if (hasOut) Emit(kOr, outV, outV, effVars[i]);
-                else Emit(kVarToVar, outV, effVars[i]);
-                hasOut = true;
-            }
-        }
-        if (!hasIn) Emit(kVarToLit, inV, "", "", 0);
-        if (!hasOut) Emit(kVarToLit, outV, "", "", 0);
-        // X' = (X AND NOT out) OR in
-        const std::string u1 = pre + "_u1_" + s.name;
-        const std::string u2 = pre + "_u2_" + s.name;
-        Emit(kVarToVar, u1, outV);
-        Emit(kNot, u1, u1);                       // 逻辑非（0/1）
-        Emit(kVarToVar, u2, stepX(s.name));
-        Emit(kAnd, u2, u2, u1);
-        Emit(kOr, u2, u2, inV);
-        Emit(kVarToVar, stepX(s.name), u2);
-    }
-
-    // ---- 3.5 进入沿/离开沿与定时量装订 ----
-    // activated = X AND NOT P（本拍刚进入该步）；deactivated = NOT X AND P（刚离开）。
-    // P 是上一拍结束时的 X（第 6 节保存），所以这两沿就是参考关联段里的
-    // activated/desactivated。按需发射，同一步的两沿各共用一份临时量。
-    std::map<std::string, std::string> enterVar, leaveVar;
-    auto edgeOf = [&](const std::string& stepName, bool enter) -> std::string {
-        std::map<std::string, std::string>& m = enter ? enterVar : leaveVar;
+    // 进入沿/离开沿（按需发射、备忘在单元里）：P/P0 守卫与定时装订/超时会在不同
+    // 节里请求同一条沿，各处共用一份临时量。
+    auto unitEdgeOf = [&](Unit& u, const std::string& stepName, bool enter) -> std::string {
+        std::map<std::string, std::string>& m = enter ? u.enterVar : u.leaveVar;
         const auto it = m.find(stepName);
         if (it != m.end()) return it->second;
-        const std::string v = pre + (enter ? "_act_" : "_dea_") + stepName;
-        const std::string t = pre + (enter ? "_actn_" : "_dean_") + stepName;
-        Emit(kVarToVar, t, enter ? stepP(stepName) : stepX(stepName));
+        const std::string v = u.pre + (enter ? "_act_" : "_dea_") + stepName;
+        const std::string t = u.pre + (enter ? "_actn_" : "_dean_") + stepName;
+        Emit(kVarToVar, t, enter ? pVarOf(u, stepName) : xVarOf(u, stepName));
         Emit(kNot, t, t);
-        if (enter) Emit(kAnd, v, stepX(stepName), t);
-        else       Emit(kAnd, v, t, stepP(stepName));
+        if (enter) Emit(kAnd, v, xVarOf(u, stepName), t);
+        else       Emit(kAnd, v, t, pVarOf(u, stepName));
         m.emplace(stepName, v);
         return v;
     };
     // 定时量槽名 _<kind>_<动作>_<步>（与 1.5 的动作时间槽 _at_ 同构；同一
     //（动作, 步）挂多次同一限定符时槽同名 —— 各处先写后读，顺序发射不互相污染）
-    auto slot = [&](const char* kind, const std::string& act,
-                    const std::string& stepName) {
-        return pre + "_" + kind + "_" + act + "_" + stepName;
+    auto unitSlot = [&](Unit& u, const char* kind, const std::string& act,
+                        const std::string& stepName) {
+        return u.pre + "_" + kind + "_" + act + "_" + stepName;
     };
 
-    // 装订（4a）：
-    //   L/D   —— 记进入时刻 _t0_<步>（参考在 set_step 里把步的 T.value 清零，等价）。
-    //            守卫处每周期重算 elapsed = now - t0，所以"动作时间写变量"与参考
-    //            一致：每周期取变量的当前值。
-    //   SD/DS —— 进入沿起表：_srt_ = now + 动作时间，armed 位 _srton_ 置 1。参考用
-    //            "剩余时间倒数、0 = 无待定"的哨兵（SD, T#0ms 会被静默吞掉），这里
-    //            换成显式 armed 位 + 绝对截止时刻：T#0ms 就是"立即"。
-    //   DS    —— 再在离开沿撤表（SD 不撤，这是两个限定符的定义差别），见 4d。
-    //   SL    —— 置位与复位表在 4b/4c，因为同拍 S/R 冲突要 R 优先。
-    std::set<std::string> t0Armed;
-    for (const auto& s : c.steps) {
-        for (const auto& as : s.actions) {
-            if (!SfcIsTimedQualifier(as.qualifier)) continue;
-            const auto it = actionCanon.find(ToLowerCopy(as.action));
-            if (it == actionCanon.end()) continue;  // 校验已拦截
-            const std::string q = as.qualifier;
-            if (q == "L" || q == "D") {
-                if (!t0Armed.insert(s.name).second) continue;
-                Emit(kIfBitSet, edgeOf(s.name, true));
-                Emit(kVarToVar, pre + "_t0_" + s.name, now);
+    // ---- 2~4. 逐单元发射（条件/fire、优先级互斥、步方程、装订、定时量）----
+    // 顺序 = units 的 DFS 序（父图先于子图）：子图方程读宿主步的 X 时读到的是
+    // 本拍刚更新过的值 —— 宿主刚激活的那一拍子图的初始步就能进来。
+    for (size_t ui = 0; ui < units.size(); ++ui) {
+        Unit& u = units[ui];
+        const SfcChart& ch = *u.ch;
+        // ---- 2. 转换条件与 fire ----
+        std::vector<std::string> fireVars(ch.transitions.size());
+        for (size_t i = 0; i < ch.transitions.size(); ++i) {
+            const SfcTransition& t = ch.transitions[i];
+            if (!checkTransitionLang(
+                    t, u.ctxPfx + "转换 " + t.id + "（" + endpDesc(u, t) + "）条件"))
+                return r;
+            std::string condVar;
+            if (!CompileCondition(u, t, static_cast<int>(i), &condVar)) return r;
+            // fire = 条件 AND 所有源步激活（多源 = 并行汇合，IEC 双横线语义）
+            const std::string f = u.pre + "_f" + std::to_string(i);
+            Emit(kVarToVar, f, condVar);
+            for (const auto& fid : t.from) {
+                const auto it = u.idName.find(fid);
+                if (it == u.idName.end()) continue;  // 校验已拦截
+                Emit(kAnd, f, f, xVarOf(u, it->second));
+            }
+            // 子图：宿主步失活 → 全部 fire 熄灭（步方程还要再乘一道 gate 兜底）
+            if (u.owner != nullptr) Emit(kAnd, f, f, u.gate);
+            fireVars[i] = f;
+        }
+
+        // ---- 2.5 同源转换优先级互斥 ----
+        // IEC 演化规则：共享同一前级步的多个转换条件同拍为真时，只允许排序最前的
+        // 一个触发；其余 fire 在此抑制。排序键 = (priority 升序, 声明顺序)，与参考
+        // matiec 的 transition_list 插入规则一致（未指定 = 0 按序追加，带优先级的按
+        // 升序插到第一个严格更大者之前；因此未指定者排在正优先级之前、负优先级之后）。
+        // 参考对未带优先级的转换延后复位源步，于是参考里两条"都未指定"且同真的同源
+        // 转换会同拍都触发；本项目对同源组一律互斥（图形顺序兜底），这条差异是刻意的
+        //（test/sfc_test.cpp 第 10、12 组的断言就是这条语义）。
+        std::vector<size_t> rank(ch.transitions.size());
+        {
+            std::vector<size_t> order(ch.transitions.size());
+            for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+                if (ch.transitions[a].priority != ch.transitions[b].priority)
+                    return ch.transitions[a].priority < ch.transitions[b].priority;
+                return a < b;  // 同优先级：图形（声明）顺序
+            });
+            for (size_t r0 = 0; r0 < order.size(); ++r0) rank[order[r0]] = r0;
+        }
+        std::vector<std::string> effVars(ch.transitions.size());
+        for (size_t i = 0; i < ch.transitions.size(); ++i) {
+            std::vector<size_t> blockers;  // 与 i 共享源步且排序更前的转换
+            for (size_t j = 0; j < ch.transitions.size(); ++j) {
+                if (j == i || rank[j] > rank[i]) continue;
+                bool shared = false;
+                for (const auto& fid : ch.transitions[i].from) {
+                    for (const auto& fjd : ch.transitions[j].from) {
+                        if (fid == fjd) { shared = true; break; }
+                    }
+                    if (shared) break;
+                }
+                if (shared) blockers.push_back(j);
+            }
+            if (blockers.empty()) {
+                effVars[i] = fireVars[i];
+                continue;
+            }
+            const std::string ef = u.pre + "_e" + std::to_string(i);
+            Emit(kVarToVar, ef, fireVars[i]);
+            for (size_t j : blockers) {
+                const std::string nb = u.pre + "_nb" + std::to_string(i) + "_" +
+                                       std::to_string(j);
+                Emit(kNot, nb, fireVars[j]);
+                Emit(kAnd, ef, ef, nb);
+            }
+            effVars[i] = ef;
+        }
+
+        // ---- 3. 步状态方程 ----
+        // 子图：_pe = 宿主步的激活沿（X AND NOT P）→ 初始步在同一拍进入；步方程
+        // 整体再乘宿主 X（gate）—— 宿主失活的那拍所有子图步清零（整体复位），
+        // 再次激活时只有初始步经 _pe 重新进入（"重新开始"）。
+        std::string pe, pen;
+        if (u.owner != nullptr) {
+            pe = u.pre + "_pe";
+            pen = u.pre + "_pen";
+            Emit(kVarToVar, pe, u.gate);
+            Emit(kVarToVar, pen, u.ownerP);
+            Emit(kNot, pen, pen);
+            Emit(kAnd, pe, pe, pen);
+        }
+        for (const auto& s : ch.steps) {
+            const std::string inV = u.pre + "_in_" + s.name;
+            const std::string outV = u.pre + "_out_" + s.name;
+            bool hasIn = false, hasOut = false;
+            for (size_t i = 0; i < ch.transitions.size(); ++i) {
+                const SfcTransition& t = ch.transitions[i];
+                // 多目标（分叉）：fire 命中后所有目标步同时激活
+                bool isIn = false;
+                for (const auto& tt : t.to) isIn = isIn || tt == s.id;
+                if (isIn) {
+                    if (hasIn) Emit(kOr, inV, inV, effVars[i]);
+                    else Emit(kVarToVar, inV, effVars[i]);
+                    hasIn = true;
+                }
+                bool isFrom = false;
+                for (const auto& f : t.from) isFrom = isFrom || f == s.id;
+                if (isFrom) {
+                    if (hasOut) Emit(kOr, outV, outV, effVars[i]);
+                    else Emit(kVarToVar, outV, effVars[i]);
+                    hasOut = true;
+                }
+            }
+            if (!hasIn) Emit(kVarToLit, inV, "", "", 0);
+            if (!hasOut) Emit(kVarToLit, outV, "", "", 0);
+            // X' = (X AND NOT out) OR in（子图再加 _pe / gate 两项）
+            const std::string u1 = u.pre + "_u1_" + s.name;
+            const std::string u2 = u.pre + "_u2_" + s.name;
+            Emit(kVarToVar, u1, outV);
+            Emit(kNot, u1, u1);                       // 逻辑非（0/1）
+            Emit(kVarToVar, u2, xVarOf(u, s.name));
+            Emit(kAnd, u2, u2, u1);
+            Emit(kOr, u2, u2, inV);
+            if (u.owner != nullptr) {
+                if (s.initial) Emit(kOr, u2, u2, pe);
+                Emit(kAnd, u2, u2, u.gate);
+            }
+            Emit(kVarToVar, xVarOf(u, s.name), u2);
+        }
+
+        // ---- 3.5 进入沿/离开沿与定时量装订 ----
+        // activated = X AND NOT P（本拍刚进入该步）；deactivated = NOT X AND P（刚离开）。
+        // P 是上一拍结束时的 X（第 6 节保存），所以这两沿就是参考关联段里的
+        // activated/desactivated。按需发射（unitEdgeOf 备忘），同一步的两沿各共用
+        // 一份临时量。
+
+        // 装订（4a）：
+        //   L/D   —— 记进入时刻 _t0_<步>（参考在 set_step 里把步的 T.value 清零，等价）。
+        //            守卫处每周期重算 elapsed = now - t0，所以"动作时间写变量"与参考
+        //            一致：每周期取变量的当前值。
+        //   SD/DS —— 进入沿起表：_srt_ = now + 动作时间，armed 位 _srton_ 置 1。参考用
+        //            "剩余时间倒数、0 = 无待定"的哨兵（SD, T#0ms 会被静默吞掉），这里
+        //            换成显式 armed 位 + 绝对截止时刻：T#0ms 就是"立即"。
+        //   DS    —— 再在离开沿撤表（SD 不撤，这是两个限定符的定义差别），见 4d。
+        //   SL    —— 置位与复位表在 4b/4c，因为同拍 S/R 冲突要 R 优先。
+        //   t0 还喂 T（.T 引用）与步超时 —— 这些步一并装订；只在需要时，产物不乱加。
+        {
+            std::set<std::string> needT0;
+            for (const auto& s : ch.steps) {
+                if (!s.timeout.empty() || tRef.count(&s) != 0) {
+                    needT0.insert(s.name);
+                    continue;
+                }
+                for (const auto& as : s.actions)
+                    if (as.qualifier == "L" || as.qualifier == "D") {
+                        needT0.insert(s.name);
+                        break;
+                    }
+            }
+            for (const auto& s : ch.steps) {
+                if (needT0.count(s.name) == 0) continue;
+                Emit(kIfBitSet, unitEdgeOf(u, s.name, true));
+                Emit(kVarToVar, u.pre + "_t0_" + s.name, now);
                 Emit(kEndIf);
-            } else if (q == "SD" || q == "DS") {
-                const std::string srt = slot("srt", it->second, s.name);
-                Emit(kIfBitSet, edgeOf(s.name, true));
+            }
+        }
+        for (const auto& s : ch.steps) {
+            for (const auto& as : s.actions) {
+                const std::string q = as.qualifier;
+                if (q != "SD" && q != "DS") continue;
+                const auto it = actionCanon.find(ToLowerCopy(as.action));
+                if (it == actionCanon.end()) continue;  // 校验已拦截
+                const std::string srt = unitSlot(u, "srt", it->second, s.name);
+                Emit(kIfBitSet, unitEdgeOf(u, s.name, true));
                 Emit(kVarToVar, srt, now);
-                Emit(kAdd, srt, srt, slot("at", it->second, s.name));
-                Emit(kVarToLit, slot("srton", it->second, s.name), "", "", 1);
+                Emit(kAdd, srt, srt, unitSlot(u, "at", it->second, s.name));
+                Emit(kVarToLit, unitSlot(u, "srton", it->second, s.name), "", "", 1);
                 Emit(kEndIf);
             }
         }
-    }
 
-    // ---- 4b. 置位遍（S / SL 置位与复位表 / SD / DS 到点）----
-    for (const auto& s : c.steps) {
-        for (const auto& as : s.actions) {
-            const auto it = actionCanon.find(ToLowerCopy(as.action));
-            if (it == actionCanon.end()) continue;  // 校验已拦截
-            const std::string flag = pre + "_s_" + it->second;
-            const std::string q = as.qualifier;
-            if (q == "S") {
-                Emit(kIfBitSet, stepX(s.name));
-                Emit(kSetBit, flag);
-                Emit(kEndIf);
-            } else if (q == "SL") {
-                // 激活沿置位存储 + 起复位表：t 后自动复位
-                const std::string rrt = slot("rrt", it->second, s.name);
-                Emit(kIfBitSet, edgeOf(s.name, true));
-                Emit(kSetBit, flag);
-                Emit(kVarToVar, rrt, now);
-                Emit(kAdd, rrt, rrt, slot("at", it->second, s.name));
-                Emit(kVarToLit, slot("rrton", it->second, s.name), "", "", 1);
-                Emit(kEndIf);
-            } else if (q == "SD" || q == "DS") {
-                const std::string on = slot("srton", it->second, s.name);
-                Emit(kIfBitSet, on);
-                Emit(kIfVarGrtVar, slot("srt", it->second, s.name), now);
-                Emit(kElse);  // 到点：置位存储 + 收表（只置位一次）
-                Emit(kSetBit, flag);
-                Emit(kVarToLit, on, "", "", 0);
-                Emit(kEndIf);
+        // ---- 4b. 置位遍（S / SL 置位与复位表 / SD / DS 到点）----
+        for (const auto& s : ch.steps) {
+            for (const auto& as : s.actions) {
+                const auto it = actionCanon.find(ToLowerCopy(as.action));
+                if (it == actionCanon.end()) continue;  // 校验已拦截
+                const std::string flag = rootPre + "_s_" + it->second;
+                const std::string q = as.qualifier;
+                if (q == "S") {
+                    Emit(kIfBitSet, xVarOf(u, s.name));
+                    Emit(kSetBit, flag);
+                    Emit(kEndIf);
+                } else if (q == "SL") {
+                    // 激活沿置位存储 + 起复位表：t 后自动复位
+                    const std::string rrt = unitSlot(u, "rrt", it->second, s.name);
+                    Emit(kIfBitSet, unitEdgeOf(u, s.name, true));
+                    Emit(kSetBit, flag);
+                    Emit(kVarToVar, rrt, now);
+                    Emit(kAdd, rrt, rrt, unitSlot(u, "at", it->second, s.name));
+                    Emit(kVarToLit, unitSlot(u, "rrton", it->second, s.name), "", "", 1);
+                    Emit(kEndIf);
+                } else if (q == "SD" || q == "DS") {
+                    const std::string on = unitSlot(u, "srton", it->second, s.name);
+                    Emit(kIfBitSet, on);
+                    Emit(kIfVarGrtVar, unitSlot(u, "srt", it->second, s.name), now);
+                    Emit(kElse);  // 到点：置位存储 + 收表（只置位一次）
+                    Emit(kSetBit, flag);
+                    Emit(kVarToLit, on, "", "", 0);
+                    Emit(kEndIf);
+                    Emit(kEndIf);
+                }
+            }
+        }
+
+        // ---- 4c. 复位遍（R / SL 到点复位）—— 置于置位遍之后：同拍冲突 R 优先 ----
+        for (const auto& s : ch.steps) {
+            for (const auto& as : s.actions) {
+                const auto it = actionCanon.find(ToLowerCopy(as.action));
+                if (it == actionCanon.end()) continue;  // 校验已拦截
+                const std::string flag = rootPre + "_s_" + it->second;
+                const std::string q = as.qualifier;
+                if (q == "R") {
+                    Emit(kIfBitSet, xVarOf(u, s.name));
+                    Emit(kClearBit, flag);
+                    Emit(kEndIf);
+                } else if (q == "SL") {
+                    const std::string on = unitSlot(u, "rrton", it->second, s.name);
+                    Emit(kIfBitSet, on);
+                    Emit(kIfVarGrtVar, unitSlot(u, "rrt", it->second, s.name), now);
+                    Emit(kElse);  // t 到：自动复位（之后可再被 S/SL 置位）
+                    Emit(kClearBit, flag);
+                    Emit(kVarToLit, on, "", "", 0);
+                    Emit(kEndIf);
+                    Emit(kEndIf);
+                }
+            }
+        }
+
+        // ---- 4d. DS 离开沿撤表 ----
+        // 放在到点判定之后：同一拍既到点又离开时，参考的实现次序（周期头先减定时器、
+        // 关联段再撤）是到点为先。撤表只停掉未到点的计时，已置位的存储不受影响。
+        for (const auto& s : ch.steps) {
+            for (const auto& as : s.actions) {
+                if (as.qualifier != "DS") continue;
+                const auto it = actionCanon.find(ToLowerCopy(as.action));
+                if (it == actionCanon.end()) continue;  // 校验已拦截
+                Emit(kIfBitSet, unitEdgeOf(u, s.name, false));
+                Emit(kVarToLit, unitSlot(u, "srton", it->second, s.name), "", "", 0);
                 Emit(kEndIf);
             }
         }
-    }
 
-    // ---- 4c. 复位遍（R / SL 到点复位）—— 置于置位遍之后：同拍冲突 R 优先 ----
-    for (const auto& s : c.steps) {
-        for (const auto& as : s.actions) {
-            const auto it = actionCanon.find(ToLowerCopy(as.action));
-            if (it == actionCanon.end()) continue;  // 校验已拦截
-            const std::string flag = pre + "_s_" + it->second;
-            const std::string q = as.qualifier;
-            if (q == "R") {
-                Emit(kIfBitSet, stepX(s.name));
-                Emit(kClearBit, flag);
-                Emit(kEndIf);
-            } else if (q == "SL") {
-                const std::string on = slot("rrton", it->second, s.name);
-                Emit(kIfBitSet, on);
-                Emit(kIfVarGrtVar, slot("rrt", it->second, s.name), now);
-                Emit(kElse);  // t 到：自动复位（之后可再被 S/SL 置位）
-                Emit(kClearBit, flag);
-                Emit(kVarToLit, on, "", "", 0);
-                Emit(kEndIf);
-                Emit(kEndIf);
+        // ---- 4e. 步超时监视 ----
+        // 限值每拍取一次（字面量写进槽；变量按声明名读，与动作时间同口径）；
+        // 监视位 = X AND T >= lim：到点写 1，未到/失活写 0。timeoutFlag 是工程
+        // 变量（不是内部量），每拍都写 —— 步离开、重启都会回到 0。
+        for (const auto& s : ch.steps) {
+            if (s.timeout.empty()) continue;   // 校验已保证与 timeoutFlag 成对
+            const std::string lim = u.pre + "_lim_" + s.name;
+            const std::string t = TrimCopy(s.timeout);
+            long long ms = 0;
+            std::string perr;
+            if (ParseTimeText(TimeKind::Time, t, &ms, &perr)) {
+                Emit(kVarToLit, lim, "", "", ms);
+            } else {   // 校验已确认是工程变量（按声明名逐字对回，保大小写）
+                for (const auto& n : externalVars)
+                    if (IEquals(n, t.c_str())) {
+                        Emit(kVarToVar, lim, n);
+                        break;
+                    }
             }
-        }
-    }
-
-    // ---- 4d. DS 离开沿撤表 ----
-    // 放在到点判定之后：同一拍既到点又离开时，参考的实现次序（周期头先减定时器、
-    // 关联段再撤）是到点为先。撤表只停掉未到点的计时，已置位的存储不受影响。
-    for (const auto& s : c.steps) {
-        for (const auto& as : s.actions) {
-            if (as.qualifier != "DS") continue;
-            const auto it = actionCanon.find(ToLowerCopy(as.action));
-            if (it == actionCanon.end()) continue;  // 校验已拦截
-            Emit(kIfBitSet, edgeOf(s.name, false));
-            Emit(kVarToLit, slot("srton", it->second, s.name), "", "", 0);
+            std::string flagName = s.timeoutFlag;
+            for (const auto& n : externalVars)
+                if (IEquals(n, s.timeoutFlag.c_str())) {
+                    flagName = n;
+                    break;
+                }
+            Emit(kVarToLit, flagName, "", "", 0);
+            Emit(kIfBitSet, xVarOf(u, s.name));
+            Emit(kIfVarGrtVar, lim, tVarOf(u, s.name));   // lim > T → 还没到
+            Emit(kElse);
+            Emit(kVarToLit, flagName, "", "", 1);
+            Emit(kEndIf);
             Emit(kEndIf);
         }
-    }
+    }   // ---- 结束：逐单元发射 ----
 
     // ---- 5. 动作守卫 + 体 ----
     // 守卫 = OR(各挂接条件的贡献)。存储类限定符（S/R/SD/DS/SL）的贡献都是存储
     // 标志本身 —— 与参考"state |= stored"一致；L/D 是纯电平（不存储），P0 是
     // 离开沿，N 是激活电平。
     for (const auto& a : c.actions) {
-        const std::string guard = pre + "_g_" + a.name;
-        const std::string flag = pre + "_s_" + a.name;
+        const std::string guard = rootPre + "_g_" + a.name;
+        const std::string flag = rootPre + "_s_" + a.name;
         bool hasGuard = false;
+        std::string firstElem;             // 体出错时的画布定位点（最外层可见图元）
+        Unit* bodyUnit = nullptr;          // 体的归属单元：第一个引用该动作的步所在层
         auto contribute = [&](const std::string& cond) {
             if (hasGuard) Emit(kOr, guard, guard, cond);
             else Emit(kVarToVar, guard, cond);
             hasGuard = true;
         };
-        for (const auto& s : c.steps) {
-            for (const auto& as : s.actions) {
-                if (!IEquals(as.action, a.name.c_str())) continue;
-                const std::string q = as.qualifier;
-                if (q == "S" || q == "R" || q == "SD" || q == "DS" || q == "SL") {
-                    contribute(flag);
-                } else if (q == "P" || q == "P1") {
-                    contribute(edgeOf(s.name, true));  // 激活沿一次
-                } else if (q == "P0") {
-                    contribute(edgeOf(s.name, false));  // 失活沿一次
-                } else if (q == "L" || q == "D") {
-                    // L：X AND elapsed < 时间；D：X AND elapsed >= 时间
-                    //（参考的 __time_cmp(T.value, t) 同序：比较的两个操作数
-                    // 一个来自步、一个每周期现取）
-                    const std::string atv = slot("at", a.name, s.name);
-                    const std::string el = slot("el", a.name, s.name);
-                    const std::string qv = slot("q", a.name, s.name);
-                    Emit(kVarToVar, el, now);
-                    Emit(kSub, el, el, pre + "_t0_" + s.name);
-                    Emit(kVarToLit, qv, "", "", 0);
-                    Emit(kIfBitSet, stepX(s.name));
-                    Emit(kIfVarGrtVar, atv, el);  // 时间 > 已过 = 还没到点
-                    if (q == "L") Emit(kVarToLit, qv, "", "", 1);
-                    else {
-                        Emit(kElse);
-                        Emit(kVarToLit, qv, "", "", 1);
+        int ilSeq = 0;   // 互锁片段的包装名序号（动作/步名不保证是合法 ST 标识符）
+        // 逐单元扫描：同一动作可被多层图的多个步引用 —— 守卫 OR 全部贡献；守卫与
+        // 存储标志按根前缀发射（跨层共享一份），因而命名不随单元走。
+        for (Unit& u : units) {
+            for (const auto& s : u.ch->steps) {
+                for (const auto& as : s.actions) {
+                    if (!IEquals(as.action, a.name.c_str())) continue;
+                    if (bodyUnit == nullptr) {
+                        bodyUnit = &u;
+                        firstElem = u.hostElem.empty() ? s.id : u.hostElem;
                     }
-                    Emit(kEndIf);
-                    Emit(kEndIf);
-                    contribute(qv);
-                } else {  // N
-                    contribute(stepX(s.name));
+                    const std::string q = as.qualifier;
+                    std::string cv;   // 本条挂接的贡献（含互锁）
+                    if (q == "S" || q == "R" || q == "SD" || q == "DS" || q == "SL") {
+                        cv = flag;
+                    } else if (q == "P" || q == "P1") {
+                        cv = unitEdgeOf(u, s.name, true);   // 激活沿一次
+                    } else if (q == "P0") {
+                        cv = unitEdgeOf(u, s.name, false);  // 失活沿一次
+                    } else if (q == "L" || q == "D") {
+                        // L：X AND elapsed < 时间；D：X AND elapsed >= 时间
+                        //（参考的 __time_cmp(T.value, t) 同序：比较的两个操作数
+                        // 一个来自步、一个每周期现取）
+                        const std::string atv = unitSlot(u, "at", a.name, s.name);
+                        const std::string el = unitSlot(u, "el", a.name, s.name);
+                        const std::string qv = unitSlot(u, "q", a.name, s.name);
+                        Emit(kVarToVar, el, now);
+                        Emit(kSub, el, el, u.pre + "_t0_" + s.name);
+                        Emit(kVarToLit, qv, "", "", 0);
+                        Emit(kIfBitSet, xVarOf(u, s.name));
+                        Emit(kIfVarGrtVar, atv, el);  // 时间 > 已过 = 还没到点
+                        if (q == "L") Emit(kVarToLit, qv, "", "", 1);
+                        else {
+                            Emit(kElse);
+                            Emit(kVarToLit, qv, "", "", 1);
+                        }
+                        Emit(kEndIf);
+                        Emit(kEndIf);
+                        cv = qv;
+                    } else {  // N
+                        cv = xVarOf(u, s.name);
+                    }
+                    // 互锁：挂接上的 ST 布尔表达式（S7-GRAPH 风格）编成单元内的布尔
+                    // 槽，贡献改为 cv AND 互锁 —— 只闸体的执行与指示器，不碰 4b/4c
+                    // 已按限定符发射的存储置位/复位（存储语义与互锁正交）。
+                    if (!TrimCopy(as.interlock).empty()) {
+                        const std::string ilv = u.pre + "_il_" + a.name + "_" + s.name;
+                        const std::string plain =
+                            "sfc_" + u.namePre + "_il_" + a.name + "_" + std::to_string(ilSeq);
+                        u.ext.push_back(plain);
+                        u.renames[ToLowerCopy(plain)] = ilv;
+                        const std::string stmts =
+                            "IF " + substStepMembers(u, as.interlock, false) +
+                            " THEN\n    " + plain + " := 1;\nELSE\n    " + plain +
+                            " := 0;\nEND_IF;";
+                        const std::string ilctx =
+                            u.ctxPfx + "步 " + s.name + " 动作 '" + a.name + "' 互锁";
+                        const std::string seg =
+                            "SFC_" + u.namePre + "_IL" + std::to_string(ilSeq++);
+                        std::vector<IrOp> ilbody;
+                        if (!CompileSt(u, seg, stmts, ilctx, &ilbody,
+                                       u.hostElem.empty() ? s.id : u.hostElem))
+                            return r;
+                        RebaseFragment(ilbody, static_cast<long long>(ops.size()));
+                        ops.insert(ops.end(), ilbody.begin(), ilbody.end());
+                        const std::string icv = u.pre + "_icv_" + a.name + "_" + s.name;
+                        Emit(kVarToVar, icv, cv);
+                        Emit(kAnd, icv, icv, ilv);
+                        cv = icv;
+                    }
+                    // 指示器（IEC Ed.3）：动作生效期间写真的已声明变量。写含互锁的
+                    // 总贡献值，且每周期都写 —— 恒假时落回 0，不留悬空真值。
+                    for (const auto& ind : as.indicators) {
+                        std::string indName = ind;
+                        for (const auto& n : externalVars)
+                            if (IEquals(n, ind.c_str())) { indName = n; break; }
+                        Emit(kVarToVar, indName, cv);
+                    }
+                    contribute(cv);
                 }
             }
         }
         if (!hasGuard) continue;  // 未被任何步引用（校验已报错）
-        // 体（非空时在守卫内执行）
+        // 体（非空时在守卫内执行）：只编一次，归属 = 第一个引用该动作的步所在单元
+        //（步名/.T 的解析按那个单元的可见性做 —— 预扫描同序记账）。
         if (a.body.find_first_not_of(" \t\r\n") != std::string::npos) {
-            const std::string ctxName = "动作 " + a.name;
+            Unit& bu = *bodyUnit;
+            const std::string ctxName = bu.ctxPfx + "动作 " + a.name;
             if (!checkActionLang(a, ctxName)) return r;
             const std::string seg = "SFC_" + pouName + "_A_" + a.name;
             const bool asIl = actionLangIsIl(a);
+            const std::string text = substStepMembers(bu, a.body, false);
             std::vector<IrOp> body;
-            if (!(asIl ? CompileIl(seg, a.body, ctxName + "（IL）", &body)
-                       : CompileSt(seg, a.body, ctxName, &body)))
+            if (!(asIl ? CompileIl(bu, seg, text, ctxName + "（IL）", &body, firstElem)
+                       : CompileSt(bu, seg, text, ctxName, &body, firstElem)))
                 return r;
             Emit(kIfBitSet, guard);
+            RebaseFragment(body, static_cast<long long>(ops.size()));
             ops.insert(ops.end(), body.begin(), body.end());
             Emit(kEndIf);
         }
     }
 
     // ---- 6. 步上一拍状态 ----
-    for (const auto& s : c.steps)
-        Emit(kVarToVar, stepP(s.name), stepX(s.name));
+    // 每单元各存一份：P = 上一拍结束时的 X。放在全部方程与动作体之后 —— 下一拍
+    // 读的 P 就是这一拍结束的 X（激活/离开沿与子图 _pe 都靠它）。
+    for (Unit& u : units)
+        for (const auto& s : u.ch->steps)
+            Emit(kVarToVar, pVarOf(u, s.name), xVarOf(u, s.name));
 
     Emit(kEndOfProgram);
 

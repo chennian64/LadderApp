@@ -16,6 +16,7 @@ class IlEditor : public QPlainTextEdit
     Q_OBJECT
 public:
     explicit IlEditor(QWidget* parent = nullptr);
+    ~IlEditor() override;   // 注销 EditorSettings 监听器
 
     void GotoLine(int line);  // 1 基跳转（消息面板定位用）
     int SidebarWidth() const;
@@ -52,6 +53,7 @@ private:
     IlHighlighter* m_highlighter{nullptr};
     bool m_promptUndeclared{true};
     QString m_lastCommittedWord;
+    int m_envListenerId{-1};   // EditorSettings 监听器（字体/制表宽跟随）
 };
 
 // 行号边栏

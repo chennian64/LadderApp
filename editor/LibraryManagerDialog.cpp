@@ -9,6 +9,7 @@
 #include "AppIcons.h"
 #include "StandardLibrary.h"
 
+#include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -40,7 +41,7 @@
 namespace {
 
 // 库清单表列
-enum Col { ColName = 0, ColVersion, ColVendor, ColFile, ColPous, ColTypes, ColCount };
+enum Col { ColName = 0, ColVersion, ColVendor, ColLevel, ColFile, ColPous, ColTypes, ColCount };
 
 // 内容树节点角色与类别
 const int RoleKind = Qt::UserRole + 11;
@@ -451,7 +452,7 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
     m_table = new QTableWidget(this);
     m_table->setColumnCount(ColCount);
     m_table->setHorizontalHeaderLabels(
-        {tr("名称"), tr("有效的版本"), tr("供应商"), tr("来源文件"),
+        {tr("名称"), tr("有效的版本"), tr("供应商"), tr("级别"), tr("来源文件"),
          tr("功能块/函数"), tr("类型")});
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -497,8 +498,9 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
 
     auto* hint = new QLabel(
         tr("导入的库内容已拷贝进工程（POU、TYPE 与全局变量同工程自有对象一样参与编译）；"
-           "删除库会撤掉该库带入的 POU、类型与全局变量，工程自有代码不受影响。"
-           "选中库后可在下方查看条目的接口图形、输入／输出与文档。"), this);
+           "源码级库带源码，可查看、可调试；IR 级库只有编译产物，可调用、可监视变量，"
+           "但无源码、不可调试。删除库会撤掉该库带入的 POU、类型与全局变量，"
+           "工程自有代码不受影响。选中库后可在下方查看条目的接口图形、输入／输出与文档。"), this);
     hint->setWordWrap(true);
     root->addWidget(hint);
 
@@ -542,6 +544,18 @@ void LibraryManagerDialog::reloadTable()
         set(ColName, QString::fromStdString(l.name))->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         set(ColVersion, QString::fromStdString(l.version));
         set(ColVendor, QString::fromStdString(l.vendor));
+        // 级别按库里 POU 的实际语言判定（台账不存级别，删除/重导后自然跟随）
+        int irCount = 0, known = 0;
+        for (const auto& pn : l.pous) {
+            const ladderapp::PouDoc* p = m_doc.FindPou(pn);
+            if (p == nullptr) continue;
+            ++known;
+            if (p->language == ladderapp::PouLanguage::Ir) ++irCount;
+        }
+        set(ColLevel, known == 0 ? QStringLiteral("—")
+                      : irCount == 0 ? tr("源码级")
+                      : irCount == known ? tr("IR 级（不可调试）")
+                                         : tr("混合"));
         set(ColFile, QString::fromStdString(l.file));
         set(ColPous, QString::number(l.pous.size()));
         set(ColTypes, QString::number(l.types.size()));
@@ -574,7 +588,10 @@ void LibraryManagerDialog::rebuildTree()
             it->setIcon(0, AppIcons::Get(QLatin1String(isFb ? "pou_fb" : "pou_fun")));
             it->setData(0, RoleKind, QLatin1String(kKindPou));
             it->setData(0, RoleName, QString::fromStdString(pn));
-            it->setToolTip(0, isFb ? tr("FUNCTION_BLOCK") : tr("FUNCTION"));
+            QString tip = isFb ? tr("FUNCTION_BLOCK") : tr("FUNCTION");
+            if (p != nullptr && p->language == ladderapp::PouLanguage::Ir)
+                tip += tr(" · IR 级（无源码，不可调试）");
+            it->setToolTip(0, tip);
         }
         if (!ref->types.empty()) {
             auto* typesRoot = new QTreeWidgetItem(rootIt, {tr("数据类型")});
@@ -638,6 +655,19 @@ void LibraryManagerDialog::showDetail(QTreeWidgetItem* cur)
         if (!ref->version.empty()) info += tr("版本：%1\n").arg(QString::fromStdString(ref->version));
         if (!ref->vendor.empty()) info += tr("厂商：%1\n").arg(QString::fromStdString(ref->vendor));
         if (!ref->file.empty()) info += tr("来源：%1\n").arg(QString::fromStdString(ref->file));
+        // 级别（与清单表同一判据：按库里 POU 的实际语言）
+        int irCount = 0, known = 0;
+        for (const auto& pn : ref->pous) {
+            const ladderapp::PouDoc* p = m_doc.FindPou(pn);
+            if (p == nullptr) continue;
+            ++known;
+            if (p->language == ladderapp::PouLanguage::Ir) ++irCount;
+        }
+        if (known > 0)
+            info += tr("级别：%1\n")
+                        .arg(irCount == 0 ? tr("源码级（可查看、可调试）")
+                             : irCount == known ? tr("IR 级（无源码，不可调试）")
+                                                : tr("混合"));
         info += tr("对象：功能块/函数 %1 个，类型 %2 个，全局变量 %3 个")
                     .arg(int(ref->pous.size()))
                     .arg(int(ref->types.size()))
@@ -660,7 +690,20 @@ void LibraryManagerDialog::showDetail(QTreeWidgetItem* cur)
         const ladderapp::PouDoc* p = m_doc.FindPou(name.toStdString());
         if (p == nullptr) return;
         const bool isFb = p->kind == ladderapp::PouKind::FunctionBlock;
-        const QString retType = isFb ? QString() : StFunctionReturnType(p->text);
+        // 返回值类型：源码级 FUNCTION 从源码头解析；IR 级没有源码，按非 ST 族
+        // 的接口约定取"与 POU 同名"的声明。
+        QString retType;
+        if (!isFb) {
+            if (p->language == ladderapp::PouLanguage::Ir) {
+                for (const auto& v : p->vars)
+                    if (QString::fromStdString(v.name).compare(name, Qt::CaseInsensitive) == 0) {
+                        retType = QString::fromStdString(v.type);
+                        break;
+                    }
+            } else {
+                retType = StFunctionReturnType(p->text);
+            }
+        }
 
         m_detailLay->addWidget(MakeStrip(
             isFb ? tr("FUNCTION_BLOCK %1").arg(name)
@@ -705,6 +748,15 @@ void LibraryManagerDialog::showDetail(QTreeWidgetItem* cur)
         }
         FinishIfaceTable(t);
         m_detailLay->addWidget(t);
+
+        // IR 级：点名"无源码"这件事，别让用户在文档区找不存在的实现说明
+        if (p->language == ladderapp::PouLanguage::Ir) {
+            auto* irNote = new QLabel(
+                tr("IR 级库 POU：仅含编译产物，无源码 —— 不可编辑、不可调试；"
+                   "接口与注释随库保留，可被工程 POU 正常调用。"), m_detailHost);
+            irNote->setWordWrap(true);
+            m_detailLay->addWidget(irNote);
+        }
 
         // ---- 文档 ----
         m_detailLay->addWidget(MakeCaption(tr("文档"), m_detailHost));
@@ -924,7 +976,7 @@ void LibraryManagerDialog::updateLibrary()
 
 void LibraryManagerDialog::createLibrary()
 {
-    LibraryExportDialog dlg(m_doc, this);
+    LibraryExportDialog dlg(m_doc, m_irCompiler, this);
     if (MDialog::Exec(&dlg) != QDialog::Accepted) return;
     const ladderapp::LibraryDoc lib = dlg.Result();
 
@@ -948,8 +1000,9 @@ void LibraryManagerDialog::createLibrary()
 //-----------------------------------------------------------------------------
 // 导出对话框
 //-----------------------------------------------------------------------------
-LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc, QWidget* parent)
-    : MDialog(parent), m_doc(doc)
+LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc,
+                                         IrBodyCompiler compileIr, QWidget* parent)
+    : MDialog(parent), m_compileIr(std::move(compileIr)), m_doc(doc)
 {
     setWindowTitle(tr("创建库"));
     setModal(true);
@@ -965,6 +1018,15 @@ LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc, QWidg
     form->addRow(tr("供应商"), m_vendor);
     m_desc = new QLineEdit(this);
     form->addRow(tr("说明"), m_desc);
+    // IR 级库：勾选后选中的 POU 全部编译成 IR 再入库（无源码，导入后不可查看、
+    // 不可调试）。没有注入编译回调（理论上只有测试宿主）时不可勾。
+    m_irLevel = new QCheckBox(
+        tr("IR 级库（仅编译产物，无源码 —— 导入后不可查看、不可调试）"), this);
+    m_irLevel->setEnabled(static_cast<bool>(m_compileIr));
+    m_irLevel->setToolTip(
+        tr("勾选后：POU 的实现体以编译后的 IR 形式随库分发，\n"
+           "接口（变量表/注释）仍然保留，可被调用、可监视变量。"));
+    form->addRow(QString(), m_irLevel);
     root->addLayout(form);
 
     auto* lists = new QHBoxLayout;
@@ -1028,6 +1090,8 @@ LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc, QWidg
 
     connect(browse, &QPushButton::clicked, this, &LibraryExportDialog::browseSavePath);
     connect(box, &QDialogButtonBox::accepted, this, [this] {
+        // IR 级：先编译后收。编译失败（弹窗列出诊断）不接受关闭，让用户改完再试。
+        if (m_irLevel->isChecked() && !buildIrBodies()) return;
         const ladderapp::LibraryDoc lib = Result();
         if (lib.name.empty()) {
             QMessageBox::warning(this, tr("创建库"), tr("请填写库名。"));
@@ -1041,6 +1105,29 @@ LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc, QWidg
         accept();
     });
     connect(box, &QDialogButtonBox::rejected, this, &QDialog::reject);
+}
+
+// IR 级导出：把勾选的 FB/FUNCTION 全部编译成 IR。产物进 m_irBodies 供 Result()
+// 取用；任一 POU 编译失败都视为整体失败（库要么全源码要么全 IR，半途失败重试）。
+bool LibraryExportDialog::buildIrBodies()
+{
+    m_irBodies.clear();
+    if (!m_compileIr) return false;
+    std::vector<std::string> names;
+    for (int i = 0; i < m_pous->count(); ++i) {
+        const QListWidgetItem* it = m_pous->item(i);
+        if (it->checkState() != Qt::Checked) continue;
+        names.push_back(it->data(Qt::UserRole).toString().toStdString());
+    }
+    if (names.empty()) return true;   // 一个 POU 都没选：交给 Result() 的空库检查
+    std::vector<std::string> errs;
+    if (m_compileIr(names, m_irBodies, errs)) return true;
+    QString detail;
+    for (const auto& e : errs) detail += QString::fromStdString(e) + QStringLiteral("\n");
+    QMessageBox::warning(this, tr("创建 IR 级库"),
+                         tr("以下 POU 编译失败，未能生成 IR：\n%1").arg(detail.trimmed()));
+    m_irBodies.clear();
+    return false;
 }
 
 void LibraryExportDialog::browseSavePath()
@@ -1069,9 +1156,50 @@ ladderapp::LibraryDoc LibraryExportDialog::Result() const
     collect(m_pous, &pous);
     collect(m_types, &types);
     collect(m_globals, &globals);
+    const bool irLevel = m_irLevel->isChecked();
     for (const auto& p : m_doc.pous) {
         if (std::find(pous.begin(), pous.end(), p.name) == pous.end()) continue;
-        lib.pous.push_back(p);
+        ladderapp::PouDoc out = p;
+        if (irLevel) {
+            // IR 级：接口落 vars。ST 的声明长在源码里（vars 平时为空），从声明段
+            // 抽出来；其余语言的接口本来就在声明表里。接口保留 = 调用侧签名、
+            // 库管理器详情、在线监视都照常工作，只是看不到实现。
+            if (out.language == ladderapp::PouLanguage::St)
+                out.vars = ladderapp::ParseStDecls(out.text).vars;
+            // FUNCTION 的返回值写在头里（ParseStDecls 抽不到）：按编译结果补成
+            // 与返回值变量同名的 VAR 声明 —— 非 ST 族的接口约定，运行时按
+            // "与 POU 同名"扫描到它（retVar 恒为 POU 名，见 StCodegen）。
+            const auto irIt = m_irBodies.find(out.name);
+            if (irIt != m_irBodies.end()) {
+                out.ir = irIt->second.ir;
+                if (out.kind == ladderapp::PouKind::Function &&
+                    !irIt->second.retVar.empty()) {
+                    const bool hasRet = std::any_of(
+                        out.vars.begin(), out.vars.end(),
+                        [&](const ladderapp::VarDecl& v) {
+                            return QString::fromStdString(v.name).compare(
+                                       QString::fromStdString(irIt->second.retVar),
+                                       Qt::CaseInsensitive) == 0;
+                        });
+                    if (!hasRet) {
+                        ladderapp::VarDecl rv;
+                        rv.name = irIt->second.retVar;
+                        rv.type = irIt->second.retType.empty()
+                                      ? QStringLiteral("INT").toStdString()
+                                      : irIt->second.retType;
+                        rv.cls = "VAR";
+                        out.vars.push_back(rv);
+                    }
+                }
+            }
+            // 剥掉全部源码形态：IR 级库文件里不该有实现体，只有接口 + 编译产物
+            out.language = ladderapp::PouLanguage::Ir;
+            out.text.clear();
+            out.fbd = nlohmann::json::object();
+            out.sfc = nlohmann::json::object();
+            out.ladder = nlohmann::json::object();
+        }
+        lib.pous.push_back(std::move(out));
     }
     lib.stTypes = ladderapp::SelectTypeBlocks(m_doc.stTypes, types);
     for (const auto& g : m_doc.globals) {

@@ -60,6 +60,12 @@ nlohmann::json SfcToJson(const SfcChart& c) {
     for (const auto& s : c.steps) {
         nlohmann::json sj = {{"id", s.id}, {"name", s.name}, {"initial", s.initial},
                              {"x", s.x}, {"y", s.y}};
+        // 终止步只在为真时写出：旧版本读不到该键 = false，语义不变
+        if (s.final) sj["final"] = true;
+        // 步超时与宏步：非默认（空）才写出 —— 旧版本读不到这些键，语义不变
+        if (!s.timeout.empty()) sj["timeout"] = s.timeout;
+        if (!s.timeoutFlag.empty()) sj["timeoutFlag"] = s.timeoutFlag;
+        if (!s.subchart.steps.empty()) sj["subchart"] = SfcToJson(s.subchart);
         nlohmann::json sa = nlohmann::json::array();
         // 原样写出：不支持的限定符由 SfcCompiler 报错，不在保存时静默删除动作
         for (const auto& a : s.actions) {
@@ -67,6 +73,15 @@ nlohmann::json SfcToJson(const SfcChart& c) {
             // 定时量只在有值时写出：非定时限定符的空 time 不进文件（旧版本读它
             // 也只当空串，互不干扰）
             if (!a.time.empty()) aj["time"] = a.time;
+            // 互锁/指示器：非默认才写出（增量字段，旧工程不受影响）
+            if (!a.interlock.empty()) aj["interlock"] = a.interlock;
+            if (!a.indicators.empty()) aj["indicators"] = a.indicators;
+            // 内联体只在有值时写出（增量字段，旧工程不受影响）；body 非空时
+            // action 可以是空串 —— 内联动作本来就没有名字
+            if (!a.body.empty()) {
+                aj["body"] = a.body;
+                aj["lang"] = a.language.empty() ? std::string("ST") : a.language;
+            }
             sa.push_back(std::move(aj));
         }
         sj["actions"] = std::move(sa);
@@ -84,6 +99,8 @@ nlohmann::json SfcToJson(const SfcChart& c) {
                              {"to", std::move(tos)}, {"condition", t.condition}};
         // 优先级只在非 0 时写出：0 = 未指定，旧版本读不到该键时也是 0，互不干扰
         if (t.priority != 0) tj["priority"] = t.priority;
+        // 条件语言：空 = ST（不写键，旧工程/旧版本互不干扰）；非空才写
+        if (!t.language.empty()) tj["lang"] = t.language;
         trans.push_back(std::move(tj));
     }
     j["transitions"] = std::move(trans);
@@ -124,9 +141,24 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
         st.id = s.value("id", "");
         st.name = s.value("name", "");
         st.initial = s.value("initial", false);
+        st.final = s.value("final", false);   // 旧文件没有该键 → false
         if (st.id.empty() || st.name.empty()) {
             err = "sfc.steps[]: id/name required";
             return false;
+        }
+        // 步超时与宏步（旧文件没有这些键 = 空/非宏步，语义不变）
+        st.timeout = s.value("timeout", "");
+        st.timeoutFlag = s.value("timeoutFlag", "");
+        if (s.contains("subchart")) {
+            if (!s.at("subchart").is_object()) {
+                err = "sfc.steps[].subchart: must be object";
+                return false;
+            }
+            std::string subErr;
+            if (!SfcFromJson(s.at("subchart"), st.subchart, subErr)) {
+                err = "步 " + st.name + " 的子图: " + subErr;
+                return false;
+            }
         }
         if (s.contains("x") && s.at("x").is_number()) st.x = s.at("x").get<double>();
         if (s.contains("y") && s.at("y").is_number()) st.y = s.at("y").get<double>();
@@ -141,10 +173,41 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
                 assoc.action = a.value("action", "");
                 assoc.qualifier = a.value("q", "N");
                 assoc.time = a.value("time", "");   // 旧文件没有该字段 → 空串
+                assoc.body = a.value("body", "");   // 内联体（无则引用模式）
+                assoc.language = a.value("lang", std::string("ST"));
+                // 互锁/指示器（旧文件没有这些键 → 空。取值合法性连同"指示器必须
+                // 是可写变量"一起交给 SfcCompiler 报错，理由同限定符）
+                assoc.interlock = a.value("interlock", "");
+                if (a.contains("indicators")) {
+                    if (!a.at("indicators").is_array()) {
+                        err = "sfc.steps[].actions[].indicators: must be array";
+                        return false;
+                    }
+                    for (const auto& ind : a.at("indicators")) {
+                        if (!ind.is_string()) {
+                            err = "sfc.steps[].actions[].indicators[]: must be string";
+                            return false;
+                        }
+                        std::string nm = ind.get<std::string>();
+                        if (nm.empty()) {
+                            err = "sfc.steps[].actions[].indicators[]: empty";
+                            return false;
+                        }
+                        assoc.indicators.push_back(std::move(nm));
+                    }
+                }
                 // 限定符是否受支持、定时量是否有值都不在此拦截：载入即整工程失败
                 // 太重，交给 SfcCompiler 逐步报错（含步名/动作名上下文）。
-                if (assoc.action.empty()) {
-                    err = "sfc.steps[].actions[]: action 名不能为空";
+                if (assoc.action.empty() && assoc.body.empty()) {
+                    err = "sfc.steps[].actions[]: action 名不能为空（或写 body 内联体）";
+                    return false;
+                }
+                if (!SfcIsValidActionLanguage(assoc.language)) {
+                    std::string list;
+                    for (const std::string& l : kActionLangs)
+                        list += (list.empty() ? std::string() : " / ") + l;
+                    err = "sfc.steps[].actions[].lang: 语言 '" + assoc.language +
+                          "' 不受支持（可用：" + list + "；不填按 ST）";
                     return false;
                 }
                 st.actions.push_back(std::move(assoc));
@@ -191,6 +254,17 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
             SfcTransition tr;
             tr.id = t.value("id", "");
             tr.condition = t.value("condition", "");
+            // 旧文件没有 lang → "ST"，行为与之前逐字一致（那时条件只能写 ST）
+            tr.language = t.value("lang", std::string("ST"));
+            if (!SfcIsValidActionLanguage(tr.language)) {
+                std::string list;
+                for (const std::string& l : kActionLangs)
+                    list += (list.empty() ? std::string() : " / ") + l;
+                err = "sfc.transitions[" + tr.id + "].lang: 转换条件 " + tr.id +
+                      " 的语言 '" + tr.language + "' 不受支持（可用：" + list +
+                      "；不填按 ST）";
+                return false;
+            }
             // 旧文件没有 priority → 0（未指定）。类型不对也不抛异常，当未指定
             if (t.contains("priority") && t.at("priority").is_number_integer())
                 tr.priority = t.at("priority").get<int>();

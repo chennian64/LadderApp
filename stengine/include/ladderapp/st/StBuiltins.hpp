@@ -24,12 +24,17 @@
 //   EXPT（ST 侧的 `**` 运算符也走这里，两种写法共用一份产码）、
 //   返回字符串的 CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE（受
 //   StBuiltinOps::wantStringSlot 门控，见下）。
-// **还没搬进来**的族仍在 `StCodegen::EmitCall` / `EmitStringExpr` 里，列出来免得
-// 被当成已共享（IL 侧这几个族仍按名字点名拒绝，不会静默降级）：
-//   - 转换族 `<A>_TO_<B>` / `ANY_TO_<B>` / `TO_<B>`（要常量折叠、枚举表、BCD 宽度，
-//     需要的是"实参的静态类型与常量值"这一整层查询，不是现在的形态查询）
-//   - 地址族 ADR/REF/LOC/DREF 与 BITADR/BYTEADR/WORDADR/DWORDADR/LWORDADR
-//     （要的是变量的**访问路径**，不是值）
+// **没搬进共享层**的族仍在各自的语言侧发射，列出来免得被当成已共享。
+// 注意"没共享"不等于"另一边不支持" —— 两门语言都接通了，只是各自发一份：
+//   - 地址族 ADR/REF/LOC/DREF 与 BITADR/BYTEADR/WORDADR/DWORDADR/LWORDADR：
+//     它们要的是变量的**访问路径**而不是值，而共享层只认"槽名 → 槽名"。
+//     ST 侧在 `StCodegen::EmitCall`、IL 侧在 `IlEngine::EmitAddrFamily`，
+//     两侧判据逐条对齐（同一段源码在两种语言里必须给出同样的结论）。
+//     之所以不硬并：ST 拿的是 AccessPath（带 hasBit/bit 与结构体展开后的平面名），
+//     IL 拿的是 Operand::access（带 pieces/hasVarIdx 与 FB 扁平名），中间表示不同。
+//   - 转换族 `<A>_TO_<B>` / `ANY_TO_<B>` / `TO_<B>`：要常量折叠、枚举表、BCD 宽度，
+//     需要的是"实参的静态类型与常量值"这一整层查询，不是现在的形态查询。
+//     （IL 侧已接，走 `IlEngine::EmitConvCall`。）
 //   - 扩展 `__TIME_MS`（IEC 没有统一的取时函数，非标准，留在 ST 侧）与信捷数据
 //     处理族（AS_HEX/FROM_HEX/SEXT/ZEXT/SUM/BON/SWAP/RAND/数组批量族）—— 非标准的
 //     东西不进共享单元，共享层只装 IEC 的那一份。

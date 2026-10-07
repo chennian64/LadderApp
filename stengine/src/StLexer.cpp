@@ -14,11 +14,18 @@ namespace {
 // （StEngine.cpp）—— 词法、语法、代码生成共用一处，不会各自漂移。
 std::string TypedLiteralIsTimeFamily(const std::string& text)
 {
+    // L* 族（第 3 版）与短版**同量纲**（见 StBasicType 的注释），所以这里返回短名，
+    // 让 LTIME#1.5s 走与 TIME#1.5s 完全相同的换算；差别只在类型身份，由
+    // StTimeLiteralType 在语法/代码生成侧给出（那边看的是类型 id，不是这个字符串）。
     switch (StTimeLiteralType(text)) {
-        case StBasicType::Time: return "TIME";
-        case StBasicType::Date: return "DATE";
-        case StBasicType::Tod:  return "TOD";
-        case StBasicType::Dt:   return "DT";
+        case StBasicType::Time:
+        case StBasicType::Ltime: return "TIME";
+        case StBasicType::Date:
+        case StBasicType::Ldate: return "DATE";
+        case StBasicType::Tod:
+        case StBasicType::Ltod:  return "TOD";
+        case StBasicType::Dt:
+        case StBasicType::Ldt:   return "DT";
         default: return std::string();
     }
 }
@@ -268,10 +275,22 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
             if (peek() == '#' && !TypedLiteralIsTimeFamily(text).empty()) {
                 const size_t hashAt = i;
                 size_t p = i + 1;
+                // 字面量体 = 连续的"体内合法字符"：字母数字（数值与单位 d/h/m/s…）、
+                // '.'（小数）、':'（时刻）、'-'（日期分隔与负号）、'+'（仅体首，
+                // T#+5s）。其余任何字符——含 + * / [ ] < > = 等运算符——都终止扫描，
+                // 让 T#1s+T#2s、D#2024-01-01+1 这类无空格紧凑写法折成"字面量 + 运算
+                // 符 + 字面量"，与 matiec 的 flex 最长匹配同效。（旧实现按"终止符
+                // 集合"反向扫描，集合里漏了运算符，整个表达式被吞进 body 后解析
+                // 失败退回，报出一个语焉不详的语法错误。）
                 size_t q = p;
-                while (q < n && src_[q] != ';' && src_[q] != ' ' && src_[q] != '\t' &&
-                       src_[q] != '\r' && src_[q] != '\n' && src_[q] != ')' &&
-                       src_[q] != ',' && src_[q] != '(') ++q;
+                while (q < n) {
+                    const char bc = src_[q];
+                    const bool bodyChar =
+                        std::isalnum(static_cast<unsigned char>(bc)) != 0 ||
+                        bc == '.' || bc == ':' || bc == '-' || (bc == '+' && q == p);
+                    if (!bodyChar) break;
+                    ++q;
+                }
                 const std::string body = src_.substr(p, q - p);
                 long long val = 0;
                 std::string err;
@@ -438,6 +457,17 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
         if (c == '<' && peek(1) == '=') {
             i += 2; col += 2;
             out.push_back({StTokKind::Le, "<=", 0, tl, tc, toff});
+            continue;
+        }
+        // << >> 必须排在 <= / >= 之后（两字符同前缀，先判长后缀）
+        if (c == '<' && peek(1) == '<') {
+            i += 2; col += 2;
+            out.push_back({StTokKind::Shl, "<<", 0, tl, tc, toff});
+            continue;
+        }
+        if (c == '>' && peek(1) == '>') {
+            i += 2; col += 2;
+            out.push_back({StTokKind::Shr, ">>", 0, tl, tc, toff});
             continue;
         }
         if (c == '>' && peek(1) == '=') {

@@ -2,7 +2,13 @@
 # 独立运行时 ladderRuntime 与编辑器在线监控页（ladderEditor）共用。
 add_library(runtimecore STATIC
     EtherCatBridge.cpp
+    EtherCatMotionBackend.cpp   # motion 层 IMotionBackend 的 EtherCAT/真机实现
+    FakeMotionBackend.cpp       # --fake：基周期确定性积分后端（Task 11）
+    DeferredMotionBackend.cpp   # 总线阻塞动作锁外排空（TR-10.3）
     RuntimeEngine.cpp
+    OnlineChange.cpp   # 在线修改（CODESYS Online Change）：锁外编译 + 周期边界换入
+    BootProject.cpp    # 启动工程/保持区落盘介质（原子写，掉电不丢程序）
+    Persistence.cpp    # 启动自动装载、RETAIN 持久化、诊断缓冲区、复位与单周期
     DeviceServer.cpp   # 设备服务：上位机（设备管理器）经 LA1 协议接入
     ModbusMap.cpp      # Modbus 地址映射表（服务端与 LA1 GetMap 共用）
     ModbusServer.cpp   # Modbus TCP 服务端（runtime = 从站）
@@ -22,6 +28,8 @@ target_link_libraries(runtimecore PUBLIC
     stengine
     ieccore   # IL/FBD/SFC 编译器（多语言 POU 分派编译）
     irvm      # IR 解释器（runtime/irvm 抽出的共用静态库）
+    irnative  # IR 原生后端（IR -> C -> 本机机器码；不可用时自动回退解释器）
+    motion    # 运动控制层（AxisSupervisor/规划器；后端接缝 IMotionBackend）
     ethercatlib
     open62541 # OPC UA 栈（third_party 合并版单文件）
     Winmm     # timeBeginPeriod/timeEndPeriod

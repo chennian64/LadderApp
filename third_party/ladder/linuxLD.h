@@ -90,6 +90,19 @@ class ColorReferanceQ : public QColor {
         this->setRgb(r,g,b);
     }
 
+    // ---- 从 QColor 取值 ----
+    // 本类继承 QColor，但一旦在类内声明了任何赋值运算符，编译器就不再为它
+    // 生成"从基类赋值"的路径；而隐式生成的拷贝赋值还会隐藏 QColor::operator=。
+    // 结果就是 `ref = someQColor;`（编辑器把配色表推给画布时到处都是）编不过，
+    // 调用方只能手工拆 RGB。这里显式补上构造与赋值，语义与 QColor 一致（含
+    // alpha），既有代码不受影响。
+    ColorReferanceQ(const QColor& c) : QColor(c) {}
+    ColorReferanceQ& operator=(const QColor& c)
+    {
+        QColor::operator=(c);
+        return *this;
+    }
+
     bool operator== (ColorReferanceQ& arg1)
     {
         if( (arg1.red() == this->red()) &&

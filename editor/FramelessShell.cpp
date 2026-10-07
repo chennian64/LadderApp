@@ -131,8 +131,11 @@ bool FramelessTitleBar::eventFilter(QObject* watched, QEvent* event)
 void FramelessTitleBar::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
-    // SwitchTheme 换调色板时向所有窗口广播，借此换深/浅色描边图标
-    if (event->type() == QEvent::ApplicationPaletteChange)
+    // SwitchTheme 换调色板时借此换深/浅色描边图标。Qt 6 里 ApplicationPaletteChange
+    // 在 QWidget::event() 内部被 resolvePalette() 消化、不进 changeEvent()，真正
+    // 到这里的是 resolve 之后补发的 PaletteChange（两个都听是为兼容不同 Qt 路径）
+    if (event->type() == QEvent::ApplicationPaletteChange ||
+        event->type() == QEvent::PaletteChange)
         refreshIcons();
 }
 

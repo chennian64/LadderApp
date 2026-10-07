@@ -107,11 +107,17 @@ constexpr int MNU_INSERT_ST_CALL = 0x52;
 constexpr int MNU_ST_CALL_ADD_INPUT = 0x53;
 // 插入 RS 指令（Set/Reset 合一的复位优先触发器方块）
 constexpr int MNU_INSERT_RS = 0x54;
+// 边沿检测线圈（IEC 61131-3 §9）：-(P)- 上升沿 / -(N)- 下降沿。
+// 命名带 RISING/FALLING 而不是 P/N —— 0x48 的 MNU_INSERT_COIL_N 已经是
+// "取反线圈"（Negated），再叫 _N 会撞名。
+constexpr int MNU_INSERT_COIL_RISING = 0x55;
+constexpr int MNU_INSERT_COIL_FALLING = 0x56;
 // ---- 网络（梯级）右键菜单：折叠与表头文字编辑（0x11x 段，避开上面的插入段）----
 constexpr int MNU_RUNG_TOGGLE_COLLAPSE = 0x110;   // 折叠/展开选择的网络
 constexpr int MNU_RUNG_COLLAPSE_ALL = 0x111;      // 折叠所有网络
 constexpr int MNU_RUNG_EXPAND_ALL = 0x112;        // 展开所有网络
 constexpr int MNU_RUNG_TOGGLE_COMMENT = 0x113;    // 切换网络注释行的显示状态
+constexpr int MNU_RUNG_TOGGLE_DISABLE = 0x114;    // 禁用/启用网络（保留图形、不参与编译）
 // ---- CODESYS "LD/FBD" 菜单补齐（0x12x 段）----
 constexpr int MNU_INSERT_BRANCH = 0x120;          // 插入分支（下方空走线支路）
 constexpr int MNU_INSERT_BRANCH_ABOVE = 0x121;    // 在上面插入分支
@@ -130,6 +136,21 @@ constexpr int MNU_RUNG_GOTO = 0x12D;              // 转到指定网络
 constexpr int MNU_INSERT_JMP = 0x12E;             // 插入跳转线圈（跳转至标签）
 constexpr int MNU_INSERT_LBL = 0x12F;             // 插入标签
 constexpr int MNU_INSERT_RET = 0x130;             // 插入返回线圈（返回到调用位置）
+// ---- ST_CALL 指令盒右键菜单（作用于选中的盒，见 DrawWidget::contextMenuEvent）----
+constexpr int MNU_ST_CALL_OPEN_SOURCE = 0x131;    // 编辑源码（到下一层）
+constexpr int MNU_ST_CALL_EDIT_PARAMS = 0x132;    // 参数映射…（打开 ST_CALL 配置框）
+constexpr int MNU_ST_CALL_TOGGLE_HIDE = 0x133;    // 隐藏默认参数（勾选切换）
+// ---- 支路（并联腿）结构编辑（0x137 段）：作用于"选中元件所在的那条并联支路" ----
+// 语义上支路不是独立可选中对象（模型的选中粒度是元件），所以这几条都以**选中元件**
+// 为锚：先点支路里的任一元件，再对整条支路下手。
+constexpr int MNU_DELETE_BRANCH = 0x137;          // 删除整条并联支路
+constexpr int MNU_BRANCH_MOVE_UP = 0x138;         // 支路上移（在并联块内换序）
+constexpr int MNU_BRANCH_MOVE_DOWN = 0x139;       // 支路下移
+// CODESYS 的 Ladder > EN/ENO 菜单：对**选中的方块**增删 EN/ENO 修饰符
+//（插入时的带/不带是一次性的选择，这条管的是"插进来之后还想改"）。
+constexpr int MNU_BOX_TOGGLE_EN_ENO = 0x13A;      // 增删选中方块的 EN/ENO 修饰符
+// CODESYS 的 Ladder > Set Output Connection（Ctrl+W）：选"哪个输出引脚是输出线"
+constexpr int MNU_SET_OUTPUT_CONN = 0x13B;        // 选输出连接引脚（仅 ST_CALL 调用盒）
 
 constexpr int MNU_MCU_SETTINGS = 0x50;
 constexpr int MNU_PROCESSOR_0 = 0xa0;
@@ -302,6 +323,13 @@ struct ElemCoil {
     BOOL    negated;
     BOOL    setOnly;
     BOOL    resetOnly;
+    // 边沿检测线圈 -(P)- / -(N)-（IEC 61131-3 §9 的 edge-detecting coil）：
+    // 只在该梯级能量**跳变**的那一拍把目标位置一个周期，其余时刻清零。
+    // 与上面三个标志互斥（四种线圈形态是单选，对话框里是同一组单选按钮）。
+    // 实现走"上次能量"隐藏位（与 OSR/OSF 元件同机制），见 intcode.cpp 的
+    // ELEM_COIL 分支：状态跨周期保持，因此不能用 $scratch 一类临时名。
+    BOOL    rising;
+    BOOL    falling;
 };
 
 struct ElemTimer {
@@ -311,8 +339,31 @@ struct ElemTimer {
 
 struct ElemReset {
     char    name[MAX_NAME_LEN];
+    int     noEN;           // 1 = without EN/ENO variant (CODESYS box modifier)
 };
 
+// ENO 说明（重要，不要再加回 eno 实参字段）：
+// LDmicro 的产码里一条梯级只有一个能量位（$rung_top），串联成员原地读改写
+// 同一个位，**不存在"每个方块一个输出位"这回事**。曾给四族加过 `eno` 输出
+// 实参（位变量名），但它在 intcode.cpp 里只有 INT_COPY_BIT_TO_BIT 的**写**、
+// 没有任何一条 Op 把它当**源**读 —— 画布上 ENO→EN 那根线是装饰性的。
+// 现在它看起来"能用"，只是因为数学族/MOVE 不改写能量位，$rung_top 穿过方块
+// 不变，下游恰好吃到等值 —— 巧合相等。链上换 TON/比较/计数器即分叉，ENO 成
+// 与梯级当前状态无关的陈旧位。
+// CODESYS 语义下 ENO 就是"本框的输出能量"，在本引擎里等价于 $rung_top 本身，
+// 故**不再单独立一个存储位**：画布仍画 ENO 引脚（它就是能量出线），
+// 但不带实参小方块。需要"框执行过"的可复用信号请用比较族的判定结果位。
+// noEN：1 = 无 EN/ENO 版本（首行仅类型名，能量线穿过框缘，CODESYS 式）。
+//       noEN=1 时该框不吃能量门控、也不改写能量线（直通），四族口径一致。
+// Scope (CODESYS-accurate): EN/ENO is a *box modifier*, not a property of the
+// instruction. CODESYS inserts an EN/ENO box by default and lets the Ladder >
+// EN/ENO menu add/remove the modifier on any box, so "without EN/ENO" is legal
+// for operators, functions and FB instances alike - it is NOT limited to
+// functions. The field therefore exists on every element whose box draws an
+// EN/ENO row: math / cmp / move / range + RES / RS / LUT. Elements whose only
+// trigger IS the rung power flow (timers, counters, shift register, servo,
+// ST_CALL) cannot lose EN/ENO: deleting the row would also delete their IN/CLK,
+// so they keep the modifier and report it via EditorServices::TakeNoEnNotice().
 struct ElemMove {
     char    src[MAX_NAME_LEN];
     char    dest[MAX_NAME_LEN];
@@ -348,6 +399,7 @@ struct ElemLookUpTable {
     int     count;
     BOOL    editAsString;
     SWORD   vals[MAX_LOOK_UP_TABLE_LEN];
+    int     noEN;           // 1 = without EN/ENO variant (CODESYS box modifier)
 };
 
 struct ElemRange {
@@ -374,6 +426,17 @@ struct ElemStCall {
     char    pou[MAX_NAME_LEN];              // 被调 POU 名
     char    instance[MAX_NAME_LEN];         // FB 实例名（FUNCTION 留空 = 自动前缀）
     char    mapping[ST_CALL_MAPPING_LEN];   // 形参映射 "pv=M0,q=Y1"
+    // 输出连接（CODESYS: Set Output Connection / Ctrl+W）：存**输出引脚形参名**，
+    // 空 = 默认（第一个输出引脚，能量原样传下去）。非空时本级梯级的能量去向改成
+    // 该引脚的映射变量（见 intcode.cpp 的 ELEM_ST_CALL）。存形参名而不是行号：
+    // 引脚表随目录与"隐藏默认参数"漂，行号会指错引脚。
+    char    outPin[MAX_NAME_LEN];
+    // 隐藏默认参数：开时方块只画映射里带实参的形参行（$wf_ 喂养线也算有实参），
+    // 留空走缺省的形参不占行。纯显示属性 —— 代码生成读 mapping，不受影响。
+    // 不能带类内初始化器：ElemLeaf 是 malloc 出来的（AllocLeaf），构造器不跑，
+    // 带了反而给 ElemLeaf 生成出被删除的默认构造（栈上 ElemLeaf 直接编不过）。
+    // 分配点（AddStCall/AddStCallFromInfo/LoadLeafFromBuffer）各自显式清零。
+    BOOL    hideUnused;
 };
 
 // ELEM_RS：复位优先触发器。set/reset 为位输入实参，q 为位输出变量；
@@ -382,6 +445,7 @@ struct ElemRS {
     char    set[MAX_NAME_LEN];
     char    reset[MAX_NAME_LEN];
     char    q[MAX_NAME_LEN];
+    int     noEN;           // 1 = without EN/ENO variant (CODESYS box modifier)
 };
 
 // ELEM_JMP / ELEM_LBL：跳转线圈与标签共用一个名字字段（标签名，如 "L1"）；
@@ -435,6 +499,10 @@ struct ElemSubcktSeries {
     char    comment[MAX_COMMENT_LEN];  // 网络注释（表头下方单独一行）
     BOOL    collapsed{false};          // 折叠：只显示表头，不画网络体
     BOOL    commentShown{false};       // 注释行是否显示（可隐藏而不清空内容）
+    // 禁用（CODESYS 的 Disable Network）：图形保留、能编辑，但**不参与编译**。
+    // 与"整级注释"的分工：注释是把这一级换成注释元件（图形没了），禁用是保留
+    // 逻辑原样、临时停用它——调试"这段是不是它的问题"时用，改回来不用重画。
+    BOOL    disabled{false};
 };
 
 struct ElemSubcktParallel {
@@ -468,6 +536,14 @@ constexpr int IO_TYPE_GENERAL = 12;
 constexpr int IO_TYPE_VARIABLE_BIT = 13;
 constexpr int NO_PIN_ASSIGNED = 0;// 梯级数上限（PlcProgram::rungs）
 constexpr int MAX_RUNGS = 99;
+
+// 元件操作数名的输入掩码（对话框里 QRegularExpressionValidator 用）。既允许普通
+// 标识符（含 IEC 的 `.` 位后缀，如 Motor.Run），也允许直接地址（%IX0.0、%MW8_000、
+// %QW1）。*这只是一层宽松的输入过滤* —— 真正的合法性由 codegen 的
+// CheckOperandText / GetNameAndBit 判定，掩码不该比它们更严，否则用户连
+// CODESYS 风格的 %I0.0 都打不进去。
+constexpr const char *kOperandNamePattern =
+    "[a-zA-Z0-9_%'-]+([.][0-9]+)*|%[IQM][XBWDL]?[0-9_]*([.][0-9]+)?";
 struct PlcProgramSingleIo {
     char        name[MAX_NAME_LEN];
     int         type;
@@ -536,6 +612,7 @@ struct SyntaxHighlightingColours {
     ColorReferanceQ    slotFill;       // 引脚输入/输出预留方块、仿真失电状态块
     ColorReferanceQ    chipBg;         // 运行值芯片底色
     ColorReferanceQ    chipText;       // 运行值芯片文字
+    ColorReferanceQ    errText;        // 未声明变量波浪线（编辑器设置可覆盖）
 };
 extern SyntaxHighlightingColours HighlightColours;
 
@@ -625,11 +702,15 @@ public:
     Dialogs() = delete;
     static void ShowCommentDialog(char *comment);
     static void ShowContactsDialog(BOOL *negated, BOOL *rising, BOOL *falling, char *name);
-    static void ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly, char *name);
+    // 五种线圈形态同一组单选：普通 / 取反 / 置位 / 复位 / 上升沿 -P- / 下降沿 -N-
+    static void ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly,
+                               BOOL *rising, BOOL *falling, char *name);
     static void ShowTimerDialog(int which, char *delay, char *name);
     static void ShowCounterDialog(int which, char *count, char *name);
+    // 对话框不再收/回 eno 实参：ENO 在 LD 里就是能量出线（$rung_top），
+    // 没有可落地的独立存储位。理由见上面 ElemMove 上方的说明。
     static void ShowMoveDialog(char *dest, char *src);
-    static void ShowRsDialog(char *set, char *reset, char *q);
+    static void ShowRsDialog(char *set, char *reset, char *q, BOOL noEn = FALSEQ);
     static void ShowCmpDialog(int which, char *op1, char *op2);
     static void ShowRangeDialog(char* max,char* min,char* base,char* op);
     static void ShowMathDialog(int which, char *dest, char *op1, char *op2);
@@ -638,6 +719,9 @@ public:
     static void ShowResetDialog(char *name);
     static BOOL ShowServoDialog(int *which, ElemLeaf *l);
     static BOOL ShowStCallDialog(ElemLeaf *l);
+    // 输出连接引脚选择（CODESYS: Set Output Connection / Ctrl+W）。pins[0] 是
+    // "默认"项，回传的是列表下标（*out）。列表由 Circuit::SetStCallOutputConn 生成
+    static BOOL ShowStCallOutPinDialog(const QStringList& pins, int cur, int* out);
     // CODESYS 式"输入助手"：从库/分组/条目目录里挑一个可插入对象
     static BOOL ShowInsertAssistant(const QList<StCallPouInfo>& cat,
                                     StCallPouInfo* out,
@@ -657,6 +741,26 @@ public:
     LdUtil() = delete;
     static void Error(char *str, ...);
     static void Error(const char *str, ...);
+    // 致命诊断：与 Error 走同一采集通道，但额外置失败标志。分界是"继续产码是不是
+    // 错程序"——越界被挡掉的 Op、位号回绕、常量溢出、定时器时基越界、ST_CALL 映射
+    // 被截断都算致命；空梯级/注释梯级只是提示（空工程本身是合法程序）。
+    // 原移植版只 fprintf(stderr)，WIN32 GUI 子系统里没人看得见，编译期报错全哑。
+    static void Fatal(const char *str, ...);
+    static void ResetDiagnostics();
+    static bool HasFatal();
+    // 把文本收进定长字段：超长时报一条可见诊断再截断（截断不当成功处理）。
+    // 各属性对话框原先各自 strncpy(...,16)/(...,20)，比字段真实宽度（MAX_NAME_LEN）
+    // 窄得多，于是"拖进来的长名字变量，双击确认后就被重绑成另一个名字"。拼法与
+    // 上限只留这一份，对话框不许再自己写一份。
+    static void CopyBack(char *dst, size_t cap, const char *src);
+    // 采集到的诊断文本，每项一行、致命行带 "致命: " 前缀。返回内部缓冲，只在下一次
+    // ResetDiagnostics 之前有效。
+    static const char *Diagnostics();
+    // 带坐标的诊断：每行 "rung\t致命\t文本"（rung 1 基，0 = 与该级无关）。
+    // 产码期由 IntCodeBuilder 在每个梯级开头登记（SetDiagRung），采集时自动带上。
+    static const char *DiagnosticsEx();
+    // 登记"当前在第几级"：只有产码循环知道这件事，所以由它设置、DiagAdd 读取。
+    static void SetDiagRung(int rung);
     static void dbp(char *str, ...);
     static char *IoTypeToString(int ioType);
 };
@@ -674,4 +778,219 @@ constexpr int DISPLAY_MATRIX_Y_SIZE = 512;// miscutil.cpp
         LdUtil::Error(Lang::Tr("Internal error at line %d file '%s'\n"), __LINE__, __FILE__); \
         exit(1); \
     }
+
+//-----------------------------------------------------------------------------
+// 指令盒（InsnBox）的"可喂养位输入"：CODESYS 里功能块的 BOOL 形参，选中它引
+// 脚上的线再加一枚 Contact，这个形参就变成一条独立支路供电（落地见
+// Circuit::AddBoxInputBranch）。下面这组工具是这条链路**唯一**的判定来源 ——
+// 渲染（draw.cpp）、改结构（circuit.cpp）、产码（intcode.cpp）三处共用；任何
+// 一处私自再写一份，迟早出现"画出来的支路和产出来的码对不上"。
+//
+// 约定：
+//  · 行号 = InsnBoxSpec 的 ins 下标；行 0 恒为梯级连接行（EN/IN），不参与喂养
+//    （去掉 EN/ENO 后第一个 BOOL 引脚顶上来的方块同此：见 BoxFirstPinOnRung）；
+//  · formal 必须与 InsnBoxSpec 里 ins[i].first **逐字一致** —— 渲染靠它在引
+//    脚表里反查行号，对不上支路就画到错误的一行；
+//  · 某形参文本以 "$wf_" 开头 = 该输入已被喂养：支路结果写进这个临时位，功能
+//    块读它。临时位名带程序内唯一的整数，见 Circuit 侧的分配逻辑；
+//  · 只列**位**输入。数值参数（PT/PV、运算操作数、RANGE/SERVO 的数值引脚）
+//    一律不可喂养 —— 把位线接到时间/数值参数上产码必错。
+//-----------------------------------------------------------------------------
+struct BoxBitPin { int row; const char *formal; };
+
+static inline BOOL BoxNameIsWf(const char *s)
+{
+    return (s != nullptr) && s[0] == '$' && s[1] == 'w' && s[2] == 'f' && s[3] == '_';
+}
+
+// 「去掉 EN/ENO 后第一个 BOOL 输入引脚就落在梯级线上」的方块 —— CODESYS 的摆
+// 法：块元素去掉 EN/ENO 后，EN/ENO 那一行整个消失，第一个 BOOL 输入引脚顶到梯
+// 级线上，梯级线直接接进这个引脚（该引脚不再有自己的实参方块），块的 BOOL 输出
+// 接着把梯级线带向右方。落地差别只有两处：引脚表行号比常态小 1（行 0 = 梯级连
+// 接行，不参与喂养），类型名改画到框体上方而不是行 0。
+// 只有"首个输入引脚是 BOOL 源"的方块能这么摆：目前是 RS 的 SET。数值输入型
+// 的 noEN 家族（比较/数学/传送/RANGE/LUT）首引脚是数值实参，不能当梯级连接点；
+// RES 的 VAR 是"被复位的目标"而不是源，两者都保留原来的空能量行摆法。
+static inline BOOL BoxFirstPinOnRung(int which, const ElemLeaf *leaf)
+{
+    if(leaf == nullptr) return FALSEQ;
+    if(which == ELEM_RS) return leaf->d.rs.noEN ? TRUEQ : FALSEQ;
+    return FALSEQ;
+}
+
+// 该指令盒的位输入引脚表（行 0 之后）。返回条数（可 > maxOut，此时只计数）
+static inline int BoxBitInputPins(int which, const ElemLeaf *leaf,
+                                  BoxBitPin *out, int maxOut)
+{
+    struct Ent { int which; int row; const char *formal; };
+    static const Ent kEnts[] = {
+        { ELEM_RS,  1, "SET"   },
+        { ELEM_RS,  2, "RESET" },
+        { ELEM_RES, 1, "VAR"   },
+    };
+    // 梯级行摆法：第一个 BOOL 引脚顶上行 0，其余引脚整体上移一行
+    const int rowShift = BoxFirstPinOnRung(which, leaf) ? -1 : 0;
+    int n = 0;
+    for(const Ent &e : kEnts) {
+        if(e.which != which) continue;
+        const int row = e.row + rowShift;
+        if(row <= 0) continue;   // 行 0 是梯级连接行，不参与喂养
+        if(out != nullptr && n < maxOut) {
+            out[n].row = row;
+            out[n].formal = e.formal;
+        }
+        n++;
+    }
+    return n;
+}
+
+// 某个位输入引脚对应的定长形参字段（不可喂养的类型/行号返回 nullptr）
+static inline char *BoxBitInputField(int which, ElemLeaf *leaf, int row)
+{
+    if(leaf == nullptr) return nullptr;
+    // 梯级行摆法的方块：表里的行号整体上移了一行，取字段时补回来
+    if(BoxFirstPinOnRung(which, leaf)) row++;
+    switch(which) {
+        case ELEM_RS:
+            return (row == 1) ? leaf->d.rs.set
+                 : (row == 2) ? leaf->d.rs.reset : nullptr;
+        case ELEM_RES:
+            return (row == 1) ? leaf->d.reset.name : nullptr;
+        default:
+            return nullptr;
+    }
+}
+
+// 已有的"喂养"输入：形式为 形参名 + $wf_ 临时位名，顺序 = 支路顺序
+struct BoxFedInput { char formal[MAX_NAME_LEN]; char actual[MAX_NAME_LEN]; };
+
+static inline int BoxFedInputs(int which, const ElemLeaf *leaf,
+                               BoxFedInput *out, int maxOut)
+{
+    if(leaf == nullptr) return 0;
+    int n = 0;
+    auto put = [&](const char *formal, int formalLen,
+                   const char *actual, int actualLen) {
+        if(out != nullptr && n < maxOut) {
+            int k = 0;
+            while(k < formalLen && k + 1 < MAX_NAME_LEN) {
+                out[n].formal[k] = formal[k];
+                k++;
+            }
+            while(k > 0 && (out[n].formal[k-1] == ' ' || out[n].formal[k-1] == '\t'))
+                k--;
+            out[n].formal[k] = '\0';
+            k = 0;
+            while(k < actualLen && k + 1 < MAX_NAME_LEN) {
+                out[n].actual[k] = actual[k];
+                k++;
+            }
+            while(k > 0 && (out[n].actual[k-1] == ' ' || out[n].actual[k-1] == '\t'))
+                k--;
+            out[n].actual[k] = '\0';
+        }
+        n++;
+    };
+
+    if(which == ELEM_ST_CALL) {
+        // ST 功能块：喂养对写在 mapping 串里（形参=$wf_<实例>_<形参>），
+        // 按 mapping 顺序即支路顺序
+        for(const char *p = leaf->d.stCall.mapping; *p != '\0'; ) {
+            const char *eq = nullptr, *q = p;
+            for(; *q != '\0' && *q != ','; q++)
+                if(*q == '=' && eq == nullptr) eq = q;
+            if(eq != nullptr) {
+                const char *a = eq + 1;
+                while(*a == ' ' || *a == '\t') a++;
+                if(BoxNameIsWf(a)) put(p, static_cast<int>(eq - p), a,
+                                       static_cast<int>(q - a));
+            }
+            if(*q == '\0') break;
+            p = q + 1;
+        }
+        return n;
+    }
+
+    BoxBitPin pins[8];
+    const int pn = BoxBitInputPins(which, leaf, pins, 8);
+    for(int i = 0; i < pn; i++) {
+        const char *v = BoxBitInputField(which,
+                                         const_cast<ElemLeaf *>(leaf), pins[i].row);
+        if(!BoxNameIsWf(v)) continue;
+        int len = 0;
+        while(v[len] != '\0') len++;
+        int flen = 0;
+        while(pins[i].formal[flen] != '\0') flen++;
+        put(pins[i].formal, flen, v, len);
+    }
+    return n;
+}
+
+static inline BOOL BoxHasFedInputs(int which, const ElemLeaf *leaf)
+{
+    return (BoxFedInputs(which, leaf, nullptr, 0) > 0) ? TRUEQ : FALSEQ;
+}
+
+//-----------------------------------------------------------------------------
+// ST_CALL 的输出连接（CODESYS: Set Output Connection / Ctrl+W）：本框把哪一个
+// 输出引脚当作本级梯级的能量去向。判据只有这一份 —— 绘制（DrawInsnBox 的出线
+// 行）、产码（该引脚的实参位）、UI（可选引脚列表）都从这里取，别再各写一份。
+//-----------------------------------------------------------------------------
+
+// mapping "形参=实参,..." 里某形参的实参（空白已去）。$wf_ 喂养位也算实参 ——
+// 它就是这个引脚的值所在。
+static inline QString StCallMappingActual(const ElemStCall &v, const QString &formal)
+{
+    const QString mapping = QString::fromUtf8(v.mapping);
+    for(const QString &pair : mapping.split(',')) {
+        const int eq = pair.indexOf('=');
+        if(eq <= 0) continue;
+        if(pair.left(eq).trimmed() == formal)
+            return pair.mid(eq + 1).trimmed();
+    }
+    return QString();
+}
+
+// 输出连接引脚在引脚表里的行号。outs 必须是**同一张**引脚表（InsnBoxSpec →
+// StCallPins 生成的那张）：行号按表算，不能自己另推。空 outPin、或 POU 换过/
+// 引脚没了 → 0（默认：第一个输出引脚），宁可按默认画也不画到错误的行上。
+static inline int StCallOutConnRow(const ElemStCall &v,
+                                   const QList<QPair<QString, QString>> &outs)
+{
+    if(v.outPin[0] == '\0') return 0;
+    const QString formal = QString::fromUtf8(v.outPin);
+    for(int i = 0; i < outs.size(); i++)
+        if(outs[i].first == formal) return i;
+    return 0;
+}
+
+// 显式选过输出连接、且该引脚有映射时的实参位；否则空串（= 保持老行为：能量
+// 原样传给后级）。喂养临时位（$wf_）不是输出值，不能当输出连接。
+static inline QString StCallOutConnActual(const ElemStCall &v)
+{
+    if(v.outPin[0] == '\0') return QString();
+    const QString a = StCallMappingActual(v, QString::fromUtf8(v.outPin));
+    return a.startsWith("$wf_") ? QString() : a;
+}
+
+// 喂养模式并联：并联的最后一个成员是带"喂养形参"的指令盒（ST_CALL 的
+// mapping 里有 $wf_ 对，或 RS/RES 这类原生块的位输入字段被写成了
+// $wf_<键>_<形参>）。此时并联分支不再复接成右母线，而是各自接到方块的
+// 一个输入引脚（行 0 = 梯级能量行，直连驱动）；支路 k ↔ 第 k 个喂养形参，
+// 顺序判定只有一份（BoxFedInputs）。渲染（draw.cpp）与通用插入拦截
+// （circuit.cpp 的 AddLeaf）共用本判定，别处不得再写副本。
+static inline BOOL IsParallelFeedMode(const ElemSubcktParallel *p,
+                                      ElemLeaf **box = nullptr,
+                                      int *boxWhich = nullptr)
+{
+    if(p == nullptr || p->count < 2) return FALSEQ;
+    const int w = p->contents[p->count-1].which;
+    if(w == ELEM_SERIES_SUBCKT || w == ELEM_PARALLEL_SUBCKT) return FALSEQ;
+    ElemLeaf *l = static_cast<ElemLeaf *>(p->contents[p->count-1].d.any);
+    if(l == nullptr || !BoxHasFedInputs(w, l)) return FALSEQ;
+    if(box) *box = l;
+    if(boxWhich) *boxWhich = w;
+    return TRUEQ;
+}
+
 #endif

@@ -111,6 +111,10 @@ Theme CurrentTheme() { return g_theme; }
 void ApplySavedTheme(QApplication& app)
 {
     app.setStyle(QStyleFactory::create("Fusion"));
+    // 过滤器走 new + 以 app 为父：**只有一条销毁路径**（app 析构时连子对象一起删）。
+    // 对比 MDialog::InstallAutoChrome 曾经踩的坑：那边是函数内 static 对象挂到 qApp
+    // 名下，于是 qApp 删一次、atexit 静态析构又删一次 —— 双重释放，进程干完活才以
+    // 0xC0000374 退出。装全局事件过滤器时，"谁负责删"必须只有一处。
     app.installEventFilter(new MenuCornerFilter(&app));  // app 生命周期，无需释放
     const QSettings s;
     g_theme = s.value(kThemeKey, QStringLiteral("dark")).toString() ==

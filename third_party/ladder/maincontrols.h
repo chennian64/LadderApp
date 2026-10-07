@@ -5,6 +5,16 @@
 #include <QToolBar>
 #include <QIcon>
 #include <QStringList>
+#include <QVector>
+#include <QPair>
+
+class QLineEdit;   // 操作数自动补全（EditorServices::AttachOperandCompleter）
+
+// 拖变量入图的载荷类型：内容是被拖的变量名（UTF-8 文本）。发送端是编辑器的
+// POU 变量表 / 交叉引用表（两个地方的实现见 editor/VarDragTable.h），接收端是
+// DrawWidget::dropEvent。与工具箱那条拖放（"application/x-LadderApp-ld-insn"，
+// 传菜单码）分开：一个说"插什么元件"，一个说"用哪个变量"，语义不同不合并。
+constexpr const char *kLdOperandMime = "application/x-LadderApp-ld-operand";
 class IOList;
 class QStatusBar;
 class Simulate;
@@ -32,12 +42,70 @@ public:
     static const char* GetDescription(char *name);
     static void SetStCallCatalog(const QList<StCallPouInfo>& cat);
     static QList<StCallPouInfo> GetStCallCatalog();
-    // 插入运算框的 EN/ENO 选择（CODESYS 式）：开启后，比较/数学/传送指令
-    // 插入为"无 EN/ENO 版本"（首行仅类型名，能量线穿过框缘）；
-    // 定时器/计数器/RS 等功能块恒带 EN/ENO，不受影响
+    // CODESYS 式"输入助手"跨 DLL 出口。Dialogs::ShowInsertAssistant 本身不在
+    // LD_EXPORT 里（那是梯形图库内部对话框），编辑器要复用它（FBD 插 POU 块、
+    // LD 插入助手）就得从这里过一道 —— EditorServices 正是为此存在的服务面。
+    static bool ShowInsertAssistant(const QList<StCallPouInfo>& cat,
+                                    StCallPouInfo* out, QWidget* parent = nullptr);
+    // 插入运算框的 EN/ENO 选择（CODESYS 式）：开启后，比较/数学/传送/RANGE 与
+    // RES/RS/查表 插入为"无 EN/ENO 版本"（首行仅类型名，能量线穿过框缘）。
+    // Fix (2026-10-07): this used to claim EN/ENO is obligatory for FB-style
+    // elements and listed RS among them. CODESYS treats EN/ENO as a box modifier
+    // that any box may drop, so RS/RES/LUT now honour the flag too. Only the
+    // elements whose trigger *is* the rung power flow cannot drop it (timer,
+    // counter, shift register, servo, ST_CALL) - they call TakeNoEnNotice().
     static void SetInsertWithoutEn(bool on);
     static bool IsInsertWithoutEn();
+    // One-shot "the modifier does not apply to this element" notice. The latch
+    // is reset every time the flag is switched on, so a user who turns the
+    // option on and then inserts a timer gets told once - instead of only once
+    // per process, which made every later insert look silently wrong.
+    static bool TakeNoEnNotice();
+    // LD 编辑风格（CODESYS 式）：开启后空程序段渲染为贯通导线（内部仍是占位叶，
+    // 点它选中、插入即替换，行为不变），并在选中元件左/右缘显示插入点刻线；
+    // 关闭 = 经典 LDmicro 观感（空段画 "--"、无刻线）。只影响绘制层，
+    // 模型/序列化/编译全不感知。默认开；编辑器在启动/切换设置时推送。
+    static void SetLdCursorStyle(bool codesys);
+    static bool IsLdCursorStyle();
+    // ---- 属性对话框提交操作数时的符号校验（跨 DLL 钩子的库内出口）----
+    // 实现体与钩子存储在 simpledialog.cpp；钩子本体是 export.h 的
+    // SetOperandCheckCallback，注册方是编辑器（符号表在那里，库内一张表都没有）。
+    // names = 这次要落库的操作数名（由各对话框自己挑：只有落在工程变量空间里的
+    // 才交过来，X/Y/R/T/C 位单元那些不交）。返回 false = 拦住这次提交，
+    // 对话框保持打开让用户改名。没注册钩子（独立跑 ldmicro）时一律放行 ——
+    // 库没有符号表，判不了也不能瞎判。
+    static bool CheckOperandNames(const QStringList& names);
+    // 对话框收工、值已写回：通知宿主立刻重算一次未声明红线（LD_NAME_DONE），
+    // 让红线"编辑即出"，而不是等 IR 防抖那一轮
+    static void NotifyOperandsCommitted();
+    // ---- 操作数自动补全（输入框侧的库内出口）----
+    // 候选词来自编辑器（跨 DLL 钩子 SetOperandWordsCallback，见 export.h 的说明）；
+    // 没注册钩子时返回空表 —— 库里没有符号表，给不出候选也不能拿别的东西凑。
+    // AttachOperandCompleter 给一个输入框挂上补全，候选为空时什么都不做
+    //（于是"独立跑 ldmicro"与"编辑器里"两种情形共用同一条调用路径）。
+    static QStringList OperandWords();
+    static void AttachOperandCompleter(QLineEdit* edit);
+    // ---- 双击/右键 ST_CALL 盒 -> 打开被调 POU 的源码编辑页 ----
+    // 宿主（编辑器）注册钩子：返回 1 = 已打开（工程/源码级库 POU）；0 = 打不了
+    // （内建标准/扩展库 POU、目录里查无此名），调用方退回参数映射对话框。
+    // 判据在宿主侧：只有它知道哪些 POU 带源码（m_doc.pous）。
+    using OpenPouSourceFn = int (*)(const char* pou, void* ctx);
+    static void SetOpenPouSourceHook(OpenPouSourceFn fn, void* ctx);
+    static bool OpenPouSource(const QString& pou);
+    // ---- 在线监视态双击一个值 -> 宿主打开 CODESYS 式"准备值"对话框 ----
+    // 监视态下元件不可选中，双击原本没有编辑入口；但 CODESYS 里双击一个值是
+    // "为下一次写值/强制准备新值"。画布只负责把双击处的**变量名**交回宿主
+    //（只有宿主知道当前运行时是引擎/调试会话/设备，以及该变量当前的值与类型），
+    // 由宿主弹对话框并决定后续的 写值 / 强制值 / 释放值。
+    using MonitorValueFn = void (*)(const char* name, void* ctx);
+    static void SetMonitorValueHook(MonitorValueFn fn, void* ctx);
+    static void MonitorValueDoubleClicked(const QString& name);
 };
+// 库内共用的菜单图标（MainControl::SetMenuIcon 同一条渲染管线）：
+// key 以 ':' 开头按 qrc 资源路径渲染（工具条那套单色 SVG），否则按内联
+// glyph 键查表（见 maincontrols.cpp MenuIconBody）。墨线色取当前调色板
+// 前景色，主题切换后重新取即换色。
+LD_EXPORT QIcon LadderMenuIcon(const QString& key);
 // LD_EXPORT：编辑器（ladderEditor）经 DLL 直接嵌入 MainControl
 class LD_EXPORT MainControl:public QDialog
 {
@@ -159,13 +227,15 @@ private:
     BOOL  IoListOutOfSync{false};
     UINT  IoListHeight = 100;
     int   IoListTop{0};
+    // 嵌入模式已把 I/O 列表收掉（监控改由页签上方的变量声明表承担）：
+    // 置位后跳过整棵树的重建，别在看不见的控件上白烧
+    BOOL  IoListHidden{FALSEQ};
     BOOL  RealTimeSimulationRunning{false};
     QMenuBar* MainMenu{nullptr};
     QStatusBar* MainStatusBar{nullptr};
     Simulate* _simulate{nullptr};
     char   CurrentSaveFile[MAX_PATH]{};
-    PlcProgram* _plc;
-    BOOL ProgramChangedNotSaved{false};
+    PlcProgram* _plc{nullptr};   // 必须置空初始化：析构兜底可能在 Init 之前走到
     QIcon*   MWIcon{nullptr};
     QScrollArea*  Scrollbar{nullptr};
     QSignalMapper* CommandMapper{nullptr};
@@ -174,14 +244,30 @@ private:
     IOList* _ioList{nullptr};
     IntCodeBuilder* _builder{nullptr};
     bool _fromLD{false};
+    // 宿主下发的在线监视态：与 _fromLD 一样让 IsMonitor() 为真（从而锁住编辑），
+    // 但不能并进 _fromLD —— 那个还承担"工程是从 .ld 文件来的"这层菜单语义。
+    bool _monitorMode{false};
     int  m_lastRungTarget{-1};   // 最近一次网络右键菜单点中的梯级
     QList<QMetaObject::Connection> _connections;
     bool _needSave{false};
+    bool _released{false};       // Release 幂等闸：显式 Release 后析构兜底再进即空转
+    // ---- 菜单图标（实现见 maincontrols.cpp 顶部"菜单图标"一节）----
+    // SetMenuIcon 把 action/子菜单与图标键记进登记表并立即渲染；键若以 ':' 开头
+    // 按 qrc 资源路径处理（复用工具条图标），否则按内联 SVG glyph 键处理。
+    // 调色板变化（主题切换）时 changeEvent → ApplyMenuIcons 按表整体重取，
+    // 墨线色跟着调色板走，与工具条 ToolboxIcon 同一口径。
+    QVector<QPair<QObject*, QByteArray>> m_menuIconKeys;
+    void ApplyOneMenuIcon(QObject* obj, const QByteArray& key);
+protected:
+    void changeEvent(QEvent* event) override;
+public:
+    void SetMenuIcon(QObject* obj, const char* key);
+    void ApplyMenuIcons();
 public:
     static MainControl* _thisControl;
 public:
     MainControl()=default;
-    ~MainControl()override=default;
+    ~MainControl()override;
     MenuPtr MakeMainWindowMenus(void);
     // CODESYS 式 "LD/FBD" 菜单：把散在 Edit/Instructions 里的命令按 CODESYS 的
     // 条目与顺序重排一遍，并补上原来没有的分支/参数/网络标题等命令
@@ -222,7 +308,38 @@ public:
     // 线段判定）；两端都是走线时落地生成短接支路而非新触点支路
     bool WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
                      bool srcIsWire = false, bool dstIsWire = false);
+    // 元件本体拖动落地（CODESYS 式插入点）：spot 是插入点方位码（复用
+    // SELECTED_LEFT/RIGHT/ABOVE/BELOW，由 DrawWidget 经 Circuit::ProbeInsertSpot
+    // 探测）。LEFT/RIGHT 走格锚定的 Circuit::DragMoveSelectedElement（内部再走
+    // MoveCursorNear 的同一套几何）；ABOVE/BELOW 走 Circuit::DragMoveToParallel
+    // 把当前选中元件搬/复制成 target 的上/下并联支路（显式方位，不靠几何推断）。
+    // copy=true 为复制。整段事务包在一次 CHANGING_PROGRAM 里，撤销一步到位。
+    void DropElementAtSpot(int gx, int gy, ElemLeaf *target, int spot, bool copy);
+    // 左侧栏"新网络"落点（CODESYS 参考图）：在 beforeRung 分界处新建一个网络，
+    // 把当前选中元件搬/复制进去（copy=true 为复制）。与 DropElementAtSpot 同口径，
+    // 整段事务包在一次 CHANGING_PROGRAM 里（撤销一步到位）。
+    void DropElementAsNewRung(int beforeRung, bool copy);
+    // 工具箱/变量表拖放落地（并联方位）：把新建叶挂成 target 的上/下并联支路
+    //（接管 leaf 所有权），与 ProcessMenu 的插入同口径包在 CHANGING_PROGRAM 里。
+    void DropLeafAsParallel(ElemLeaf *target, bool above, int which, ElemLeaf *leaf);
+    // 导线删除（CODESYS 式）：删除包含 leaf 的并联支路（整条腿）；leaf 不在
+    // 支路里时不动——串联导线是隐式的，模型里没有"断开"表示
+    bool DeleteBranchOfLeaf(ElemLeaf *leaf);
+    // 把 box 的某个位输入变成喂养支路（CODESYS：BOOL 参数变连线）。row < 0 =
+    // 自动取第一个尚未喂养的位输入；row >= 0 = 指定引脚行（在引脚引线上按
+    // "插入触点"走这条）。先把 box 设为选中再交给 Circuit（Circuit 的两条加
+    // 输入分支路径都以选中项为源），整段包在一次 CHANGING_PROGRAM 里。
+    bool AddBoxInputBranch(ElemLeaf *box, int row);
     void SelectElement(int gx, int gy, int state);
+    // 定位到某个梯级里的元件并滚到可见（交叉引用 / 编译诊断的双击跳转用）。
+    // path 见 Circuit::SelectElementByPath（"" = 该梯级第一个真实元件；
+    // "3"、"3.1" 是容器下标链）。返回 false = 梯级越界或路径不合法，
+    // 调用方据此给"找不到"的提示，而不是静默什么都不做。
+    BOOL HighlightElement(int rung, const char *path);
+    // 拖变量入图（POU 变量表 / 交叉引用表 -> 画布）：把操作数元件落到当前光标处。
+    // 与工具箱那条拖放（传菜单码）分开：这条传的是**变量名**，落点插什么由
+    // Circuit::AddOperandAtCursor 按落点闸门决定（触点优先、末端落线圈）。
+    BOOL DropOperandAtCursor(const char *name);
     void ProcessMenu(int code);
     // 网络（梯级）右键菜单：命令直接作用于点名的那个梯级，不依赖光标选中——
     // 折叠起来的梯级在显示矩阵里没有登记格，靠光标定位不到它
@@ -246,7 +363,12 @@ public:
     void PasteSelected();
     void DeleteSelected();
     void SetShiftDown(bool shift);
-    bool IsMonitor()const{return _fromLD;}
+    bool IsMonitor()const{return _fromLD || _monitorMode;}
+    // 上位机在线监视态由宿主下发（原先只有独立跑 .ld 时 _fromLD 才为真，宿主
+    // 永远 Init() 传 nullptr，于是画布上 20 多处 IsSimulate()||IsMonitor() 的编辑
+    // 闸门全都空转：实时值已经灌在图上，元件却还能照改）。
+    void SetMonitorMode(bool on) { _monitorMode = on; }
+    bool IsMonitorMode()const { return _monitorMode; }
     Circuit* GetCircuit()const{return _circuit;}
     QScrollArea* GetScrollArea()const{return Scrollbar;}
     int GetIOListTop()const{return IoListTop;}
@@ -259,10 +381,19 @@ public:
     void LoadJson(const QJsonObject& obj);
     QJsonObject SaveJson();
     bool NeedSave()const{return _needSave;}
+    // 置脏标志（CHANGING_PROGRAM 的副作用之一，见 ProgramChanged）：
+    // 编辑命令改过程序就置位、保存流程清位。原在 private 段；uitest 的
+    // "在线只读锁"判据要先清位再看命令会不会重新置位（editor/main.cpp），
+    // 独立跑 .ld 的保存询问也读它 —— 公开。
+    BOOL ProgramChangedNotSaved{false};
     void SetIOName(char* name,char* desc);
     const char* GetIOName(char* name)const;
     BOOL CheckSaveUserCancels(bool close=false);
     QMenuBar* GetMenuBar()const{return MainMenu;}
+    // CODESYS 式 "LD/FBD" 菜单（BuildLdFbdMenu 建好，父控件仍是本控件）。嵌入模式下
+    // 自带的整条菜单栏被 SetEmbeddedMode 隐藏，编辑器要把这条菜单挂进主窗口菜单栏
+    // 才够得着 —— 否则它连条目带快捷键都没有入口。
+    QMenu* GetLdFbdMenu()const{return LdFbdMenu;}
 public:
     void resizeEvent(QResizeEvent *event)override;
     void closeEvent(QCloseEvent* event)override;

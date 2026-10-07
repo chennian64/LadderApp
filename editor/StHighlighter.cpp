@@ -1,41 +1,14 @@
-// ST 语法高亮实现。配色按应用调色板亮度自动选择：亮色主题沿用浅色背景
-// 惯例（关键字深蓝加粗、类型墨绿、数字暗紫、注释绿色、运算符暗橙）；
-// 暗色主题用 Dark+ 风格浅色系（关键字亮蓝、类型青绿、数字浅绿、注释灰绿、
-// 运算符橙）。关键字大小写不敏感（与 StParser 一致）。
+// ST 语法高亮实现。配色来自 EditorSettings（深/浅主题各一套，选项→编辑器
+// 页可自定义；未自定义的角色回落内置默认，即此前的 Dark+/浅色惯例两套）。
+// 关键字大小写不敏感（与 StParser 一致）。
 #include "StHighlighter.h"
 
-#include <QGuiApplication>
-#include <QPalette>
+#include "EditorSettings.h"
+#include "StTokens.h"
+
 #include <QSet>
 
-namespace {
-
-struct ThemeColors {
-    QColor keyword;   // 关键字
-    QColor type;      // 数据类型
-    QColor number;    // 数字字面量
-    QColor comment;   // 行/块注释
-    QColor op;        // 运算符/分隔符
-};
-
-// 窗口背景亮度 < 128 视为暗色主题（ApplyDarkTheme 在窗口创建前设置调色板，
-// 因此构造时判定即可）
-bool IsDarkTheme()
-{
-    return QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
-}
-
-ThemeColors ColorsForCurrentTheme()
-{
-    if (IsDarkTheme())
-        return {QColor(0x56, 0x9c, 0xd6), QColor(0x4e, 0xc9, 0xb0),
-                QColor(0xb5, 0xce, 0xa8), QColor(0x6a, 0x99, 0x55),
-                QColor(0xce, 0x91, 0x78)};
-    return {QColor(0, 0, 139), QColor(0, 106, 78), QColor(128, 0, 128),
-            QColor(0, 128, 0), QColor(176, 64, 0)};
-}
-
-} // namespace
+using namespace ladderapp;   // TokenRole / EditorSettings 均为 ladderapp 直接成员
 
 namespace {
 // 活跃实例注册表：主题切换后统一重建配色（构造注册 / 析构注销）
@@ -76,28 +49,13 @@ void StHighlighter::SetUndeclared(const QSet<QString>& lowerNames)
 void StHighlighter::BuildRules()
 {
     m_rules.clear();
-    const ThemeColors c = ColorsForCurrentTheme();
 
-    // 关键字（与 stengine StParser 的 kKeywords 一致）
-    static const char* kKeywords[] = {
-        "PROGRAM", "END_PROGRAM",
-        "FUNCTION_BLOCK", "END_FUNCTION_BLOCK",
-        "FUNCTION", "END_FUNCTION",
-        "TYPE", "END_TYPE", "STRUCT", "END_STRUCT",
-        "VAR", "VAR_INPUT", "VAR_OUTPUT", "END_VAR",
-        "IF", "THEN", "ELSIF", "ELSE", "END_IF",
-        "CASE", "OF", "END_CASE",
-        "FOR", "TO", "BY", "DO", "END_FOR",
-        "WHILE", "END_WHILE",
-        "REPEAT", "UNTIL", "END_REPEAT",
-        "ARRAY", "AND", "OR", "XOR", "NOT", "MOD", "EXIT",
-    };
-
+    // 关键字（与 stengine StParser 的 kKeywords 大体一致；词表见 StTokens.h）
     QTextCharFormat kwFormat;
-    kwFormat.setForeground(c.keyword);
+    kwFormat.setForeground(EditorSettings::TokenColor(TokenRole::Keyword));
     kwFormat.setFontWeight(QFont::Bold);
     QString kwAlt;
-    for (const char* k : kKeywords) {
+    for (const QString& k : StKeywords()) {
         if (!kwAlt.isEmpty())
             kwAlt += '|';
         kwAlt += k;
@@ -109,42 +67,58 @@ void StHighlighter::BuildRules()
                            QRegularExpression::CaseInsensitiveOption),
                        kwFormat});
 
-    // 数据类型
+    // 数据类型（全量词表；此前只认 BOOL|INT|DINT，与补全词表脱节）
     QTextCharFormat typeFormat;
-    typeFormat.setForeground(c.type);
+    typeFormat.setForeground(EditorSettings::TokenColor(TokenRole::Type));
     typeFormat.setFontWeight(QFont::Bold);
+    QString typeAlt;
+    for (const QString& t : StTypes()) {
+        if (!typeAlt.isEmpty())
+            typeAlt += '|';
+        typeAlt += t;
+    }
     m_rules.push_back({QRegularExpression(
-                           "\\b(?:BOOL|INT|DINT)\\b",
+                           QString("\\b(?:%1)\\b").arg(typeAlt),
                            QRegularExpression::CaseInsensitiveOption),
                        typeFormat});
 
     // 十进制整数字面量
     QTextCharFormat numFormat;
-    numFormat.setForeground(c.number);
+    numFormat.setForeground(EditorSettings::TokenColor(TokenRole::Number));
     m_rules.push_back({QRegularExpression("\\b\\d+\\b"), numFormat});
 
-    // 行注释 //
-    QTextCharFormat lineCommentFormat;
-    lineCommentFormat.setForeground(c.comment);
-    m_rules.push_back({QRegularExpression("//[^\n]*"), lineCommentFormat});
-
-    // 运算符 / 分隔符
+    // 运算符 / 分隔符（先于字符串/行注释应用：后写的 setFormat 覆盖先写，
+    // 串里和注释里的运算符不会露出这里的颜色）
     QTextCharFormat opFormat;
-    opFormat.setForeground(c.op);
+    opFormat.setForeground(EditorSettings::TokenColor(TokenRole::Operator));
     m_rules.push_back({QRegularExpression(":="
                                          "|<>|<=|>=|[-+*/=<>():;,]"),
                        opFormat});
 
+    // 字符串字面量 '...' / "..."（IEC 转义：$x 与双写引号 ''；不支持跨行，
+    // 未闭合的行末尾不高亮——与此前"完全不高亮"相比已是改善）
+    QTextCharFormat strFormat;
+    strFormat.setForeground(EditorSettings::TokenColor(TokenRole::String));
+    m_rules.push_back({QRegularExpression(
+                           R"('(?:[^'$]|\$.|'')*'|"(?:[^"$]|\$.|"")*")"),
+                       strFormat});
+
+    // 行注释 // —— 必须放在普通规则**最后**：highlightBlock 按规则顺序
+    // setFormat（后写覆盖先写），行注释若排在运算符/字符串前面，注释里的
+    // :=、+、'x' 会被它们的颜色刷掉
+    QTextCharFormat lineCommentFormat;
+    lineCommentFormat.setForeground(EditorSettings::TokenColor(TokenRole::Comment));
+    m_rules.push_back({QRegularExpression("//[^\n]*"), lineCommentFormat});
+
     // 跨行块注释 (* ... *)
-    m_blockCommentFormat.setForeground(c.comment);
+    m_blockCommentFormat.setForeground(EditorSettings::TokenColor(TokenRole::Comment));
     m_commentStart = QRegularExpression(R"(\(\*)");
     m_commentEnd = QRegularExpression(R"(\*\))");
 
     // 未声明变量：红色波浪下划线 + 红字（红字是必要的——暗色主题下纯波浪线
     // 在深底上几乎看不见，亮色主题下则靠红字与普通变量名区分）
-    const QColor err = IsDarkTheme() ? QColor(0xff, 0x6b, 0x6b)
-                                     : QColor(0xc0, 0x20, 0x20);
-    m_undeclaredFormat.setForeground(err);
+    m_undeclaredFormat.setForeground(
+        EditorSettings::TokenColor(TokenRole::Error));
     m_undeclaredFormat.setFontUnderline(true);
     m_undeclaredFormat.setUnderlineStyle(QTextCharFormat::WaveUnderline);
 }

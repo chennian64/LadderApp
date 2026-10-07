@@ -86,11 +86,15 @@ public:
     virtual BackendResult SdoWrite(McAxisId axis, std::uint32_t parameterNumber,
                                    int sizeBytes, std::int64_t value) = 0;
 
-    // ---- 触摸探针（0x60B9 控制/状态 + 0x60BA 锁存位置；轮询在 Task 8 补）----
+    // ---- 触摸探针（0x60B9 控制/状态 + 0x60BA 锁存位置）----
     // risingEdge: true=上升沿触发(false=下降沿)；onlyMeasure: true 不驱动实际运动。
     virtual BackendResult ProbeArm(McAxisId axis, bool risingEdge,
                                    bool onlyMeasure) = 0;
     virtual BackendResult ProbeAbort(McAxisId axis) = 0;
+    // 布防期间 supervisor 每拍轮询：triggered=TRUE 时 latchCounts 为硬件锁存位置
+    // （counts，supervisor 负责换算工程单位并只在首次触发时收口）。
+    virtual BackendResult ProbePoll(McAxisId axis, bool& triggered,
+                                    std::int64_t& latchCounts) = 0;
 
     // ---- CSP（CiA402 mode 8）周期位置流：组/主从与单轴逐拍目标走此通道 ----
     virtual BackendResult CspEnable(McAxisId axis, bool enabled) = 0;

@@ -100,6 +100,51 @@ public:
     void SetWarnSink(WarnSink sink);
     void SetSegments(std::vector<std::vector<IrOp>> segments);
 
+    // ---- 原生代码执行支持（irnative 模块用；不影响既有解释执行路径）----
+    // 执行本段 [from, to) 区间的 Op，返回停止位置的 pc：
+    //   == to  —— 区间被完整执行
+    //   其它   —— 本段提前终止（故障 / END_OF_PROGRAM / 裸 ELSE·END_IF / 断点），
+    //             调用方应停止本段原生执行。
+    // 区间内**不得含控制流 Op**（IF 组 / ELSE / END_IF / JMP / 段尾）—— 这一约束
+    // 由 IrCWriter 在生成期保证，所以返回值不会表示"跳出区间"。
+    // 实现与 RunSegmentFrom 共用同一循环体（只是多一个上界），不存在第二份语义。
+    int RunOpRange(int segIdx, int from, int to);
+
+    // IF 嵌套深度的读写。它是跨段、跨周期保持的成员状态，生成的机器码必须能
+    // 拿到它，才能精确复刻 ELSE/END_IF 的"裸边界"判定（<= 0 即停段）。
+    int IfDepth() const { return ifDepth_; }
+    void SetIfDepth(int d) { ifDepth_ = d; }
+
+    // 段数与段内原始 Op（irnative 的 eval_if 要按 (seg, pc) 取回 IrOp）
+    std::size_t SegmentCount() const { return segments_.size(); }
+    const std::vector<IrOp>& SegmentOps(int seg) const;
+    // 条件 Op 求值：服务 OP_IF_STR_EQUALS(172) / OP_IF_STR_LESS(173)。
+    // 这两个 Op 属于 IF 组（参与 ifDepth_ 计数与 ELSE/END_IF 配对），因此必须
+    // 留在原生控制流里；但条件是字符串比较，没法用数值回调表达 —— 于是原生
+    // 代码把"条件真假"回调到这里，同用 GetStr，与解释器一份实现。
+    bool EvalIfCondition(int seg, int pc);
+
+    // 一次激活的前置清理（与 RunActivation 开头逐条一致），供原生执行门面
+    // 在同一次激活里混合"原生段"与"解释段"时复用。
+    void BeginActivation();
+    // 执行单个段（与 RunActivation 循环体逐条一致：局部 pc、不 FlushOutputs）。
+    void RunSegmentOnce(int seg);
+    // 运行期告警（供原生代码复刻 WarnOnce 的去重语义）：与解释器自身的告警
+    // 共用同一张去重表 —— 同一处告警不会因为执行形态不同而重复或消失。
+    void RaiseWarn(int opcode, const std::string& msg);
+    // 原生代码已经吞掉了一次对被强制槽的写入，这里补上"按名字限频告警"。
+    // 转调 ForcedBlocks —— 它对被强制的名字做的正是判定 + 限频告警，
+    // 生成代码与解释器于是共享同一份告警去重表，不会各报一次或都不报。
+    void NoteForcedWrite(const std::string& name);
+    // 变量位读写。与解释器内部的 ReadVarBit/WriteVarBit 是同一个实现
+    // （内联转调），公开出来只是给原生代码的回调用 —— 位操作在"直接寻址
+    // 单元落在字节映像里、普通变量落在 int64 槽里"这两条路径上分叉，
+    // 这个判断只有解释器知道，生成代码不该也无法自己复刻。
+    bool GetVarBitValue(const std::string& name, long long bit) { return ReadVarBit(name, bit); }
+    void SetVarBitValue(const std::string& name, long long bit, bool on) {
+        WriteVarBit(name, bit, on);
+    }
+
     // 执行一个完整扫描周期：从段 0 到段尾依序跑完，无暂停。
     // 仅扫描线程调用（selftest 为单线程直调）。
     void RunOneCycle();
@@ -117,6 +162,10 @@ public:
     // 设置/清除断点（可随时调用，含暂停期间）。
     void SetBreakpoints(std::vector<BpLoc> bps);
     void ClearBreakpoints();
+    // 撤掉"停在断点上"这个状态，但**不**动恢复豁免（resumeSkip_）与执行位置。
+    // Continue 用它：继续之后状态查询不能回一个已经作废的暂停位置 —— state 已经是
+    // run 却答 paused=true/seg/pc，上位机会把旧位置画成"当前暂停点"。
+    void ClearPause() { paused_ = false; }
 
     // 开始新调试周期：清参数暂存、执行位置复位 (0,0)、清暂停态。
     void CycleStart();
@@ -143,7 +192,39 @@ public:
     // 且不报错。窄串（STRING/CHAR）按字节截，宽串（WSTRING/WCHAR）按码点截。
     std::string GetStr(const std::string& name);
     void SetStr(const std::string& name, const std::string& v, long long aux);
-    const std::unordered_map<std::string, IrValue>& Vars() const { return vars_; }
+    // 槽表只读遍历。取代了旧的 `const unordered_map& Vars()`：存储层从 map
+    // 换成"槽数组 + 名字索引"之后，那个引用没法再零成本给出。它的生产调用者
+    // 是 0（只有测试用 `.count(name)` 探存在性），所以这里给三个更直白的接口。
+    std::size_t VarSlotCount() const { return slotVals_.size(); }
+    const std::string& VarSlotName(std::size_t slot) const {
+        // 越界给空串而不是越界读：irnative 的回调按槽号取名字，槽号来自本对象
+        // 的分配结果，正常不会越界；但这是公开接口，让它在错用时返回空串
+        //（表现为查不到变量）比读越界内存可控。
+        static const std::string kEmpty;
+        return slot < slotNames_.size() ? slotNames_[slot] : kEmpty;
+    }
+    const IrValue& VarSlotValue(std::size_t slot) const { return slotVals_[slot]; }
+
+    // ---- 原生代码的槽表访问（irnative 用）----
+    // 生成的机器码按 `SlotData() + 槽号 × SlotStride()` 直接寻址数值区。
+    // 用法约定（宿主侧 IrNativeRuntime 负责落实）：
+    //   1. 装载期把编译期用到的变量名逐个交给 SlotIndexOf() 换出槽号，
+    //      于是"机器码里的槽号"与"运行期存储的槽号"是同一套；
+    //   2. 每次回调（含桥）返回前刷新 LadderHost::slotBase = SlotData()，
+    //      因为槽表可能在回调里扩容、让旧基址失效。
+    const IrValue* SlotData() const { return slotVals_.empty() ? nullptr : slotVals_.data(); }
+    IrValue* SlotData() { return slotVals_.empty() ? nullptr : slotVals_.data(); }
+    static constexpr std::size_t SlotStride() { return sizeof(IrValue); }
+    // 按名字取槽号，不存在则建（与 GetVar 的"读即建 0"同口径）
+    int SlotIndexOf(const std::string& name) { return SlotOf(name); }
+
+    // 不能直连槽数组的变量名（irnative 装载期问它）：地址形态的名字（%MW0）、
+    // 登记的 AT 定位名、以及 VAR_ACCESS 访问名。
+    // 共同点是"同一个存储单元有多个句柄" —— %MW0 与 %MB0 是同一格、AT 名与它
+    // 定位的目标是同一格、访问名与目标变量是同一槽。数组下标是一对一的，
+    // 表达不了这种关系，所以这些名字的访问必须留在宿主回调上。
+    // 非 const：DirectView 会顺带填地址解析缓存。
+    std::vector<std::string> IndirectVarNames();
     // 变量是否存在（含 I/O 映像里的直接寻址单元）。监视表/上位机写入的门禁必须用
     // 它：只看 vars_ 会把 %MW0 这类当成"幽灵变量"跳过，读侧则整个从表里消失。
     bool KnownVar(const std::string& name);
@@ -203,7 +284,7 @@ public:
     // 一个自说自话的格子。不绑（nullptr）时映像仍是纯语言层存储，行为与绑之前一致。
     void BindIoBoard(IoBoard* board);
     IoBoard* BoundIoBoard() const { return ioBoard_; }
-    void RefreshInputs();   // 板 → %I
+    void RefreshInputs();   // 板 → %I（随后按强制表把被强制的输入格写回强制值）
     void FlushOutputs();    // %Q → 板
     // 名字是否是直接地址（解析结果有缓存，按名字判一次）
     bool IsDirectName(const std::string& name);
@@ -239,12 +320,25 @@ public:
     void SetTaskControl(std::function<bool(const std::string&, int)> cb);
     long long TimeMs() const { return timeNs_ / 1000000; }
 
+    // 清掉告警去重表（上位机"复位告警"入口）。
+    // WarnOnce 按 Op 号**永久**去重：同一处故障在进程生命周期内只报一次。跑几个月的
+    // 设备上，第一次除零报过之后再发生同类故障就再也不报了 —— 现场因此漏掉过故障。
+    // 清除之后同码故障会重新告警（宿主侧的诊断缓冲区另行合并计数，不会刷屏）。
+    void ClearWarnHistory();
+
     void SetRetainVars(std::vector<std::string> names);
     bool IsRetain(const std::string& name) const;
+    // ---- VAR PERSISTENT（IEC 61131-3 第 3 版）----
+    // 走的是与 RETAIN 同一条"已有值就跳过初始化"的机制，但**冷复位不清**：
+    // RETAIN 在冷复位时归声明初值，PERSISTENT 要活到宿主显式删除保持数据为止。
+    // 因此名单独立登记 —— 混进 RETAIN 名单会让冷复位把该留的量一起清掉。
+    // 落盘由宿主负责（RuntimeEngine::SaveBootPersistent），解释器只认名单。
+    void SetPersistentVars(std::vector<std::string> names);
+    bool IsPersistent(const std::string& name) const;
     // 装载期初始化：RETAIN 变量已有值则跳过（运行期写入请用 SetVar）
     void InitVar(const std::string& name, long long v);
     // 变量是否已存在（RETAIN 判定用；不建槽）
-    bool HasVar(const std::string& name) const { return vars_.count(name) > 0; }
+    bool HasVar(const std::string& name) const { return slotIds_.count(name) > 0; }
 
     // 取走本周期累积的伺服动作队列
     std::vector<ServoAction> TakeActions();
@@ -261,7 +355,9 @@ public:
 private:
     // 执行段 segIdx 从 pc 起到断点/段尾/结构边界（裸 ELSE/END_IF/未知 Op）。
     // 命中断点时置 paused_ 并停在断点 Op 前（pc 即 curPc_ 引用）。
-    void RunSegmentFrom(int segIdx, int& pc);
+    // pcLimit：执行上界（不含）。解释执行传默认的 INT_MAX；原生代码的桥用它
+    // 把"只跑这一段区间"表达出来，从而复用同一份循环体而不是另写一遍。
+    void RunSegmentFrom(int segIdx, int& pc, int pcLimit = 0x7FFFFFFF);
     // IF 条件成立/不成立的分支处理（原 IfConditionTrue/False 非递归化）：
     // IfTrue 进真体（ifDepth_++，主循环 pc++ 越过 IF Op）；
     // IfFalse 前扫到同级 ELSE（进 else 体）或同级 END_IF（越过）。
@@ -288,10 +384,17 @@ private:
     // name 必须是**解析过别名之后**的槽名，所以每条写入路径都在自己 resolve 完
     // 别名、落到存储之前调它。
     bool ForcedBlocks(const std::string& name);
+    // 周期头灌完 %I 之后按强制表回写：映像刷新是整体搬运，不走 SetVar 的闸门，
+    // 而命名 ioBits 已并入映像 —— 不补这一步，强制就顶不住输入注入。
+    void ReapplyForcedInputs();
     // 访问名 -> 目标槽名（非别名返回原名）；readOnly 通过出参带回
     std::string ForceSlot(const std::string& name, bool* readOnly) const;
     // 运行期故障的统一出口：告警一次 + 把调用链上的 ENO 全部置 0
     void Fault(int op, const std::string& msg);
+    // 段边界复位：IF 嵌套深度与 ENO 栈都是**段内**状态。段以 LD 的 RET/段尾截断等
+    // 形态提前结束时，ifDepth_ 会净残留，下一段的"裸 ELSE/END_IF 停段"判据就此偏移；
+    // 残留在 ENO 栈上的名字会让下一次故障把别的调用链的 ENO 写 0。
+    void ResetSegmentControlState();
     // 直接地址读写：命中映像返回 true（值经 v 进出），否则 false 走 vars_ 老路
     bool ReadDirect(const std::string& name, long long* v);
     bool WriteDirect(const std::string& name, long long v);
@@ -301,9 +404,22 @@ private:
     const std::vector<unsigned char>& Image(DirectArea area) const;
 
     std::vector<std::string> retains_;   // VAR RETAIN 名单（排序后二分查）
+    std::vector<std::string> persistents_;   // VAR PERSISTENT 名单（同上，语义更"长寿"）
     long long cycleUs_ = 1000;           // 逻辑时钟的推进步长
     long long timeNs_ = 0;               // 累计逻辑时间（ns）
-    std::unordered_map<std::string, IrValue> vars_;
+    // ---- 变量存储：槽数组 + 名字索引 ----
+    // 值只存在 slotVals_ 一处；拿到一个变量的值，必须先经 slotIds_ 把名字换成
+    // 槽号。为什么不直接用 unordered_map<string, IrValue>：irnative 生成的
+    // 机器码要按**槽号**直接读写数值，槽号得在装载期就定死；而 map 的键没有
+    // 稳定下标可以交给编译产物。两者共用同一套编号 —— 指针槽也用这一套
+    //（指针值 = 槽号 + 1，0 留给 NULL），于是"取地址"与"编址"不再各算各的。
+    // 槽号从 0 起、只增不减，与旧 vars_ 的"从不 erase/clear"一致。
+    // 容器必须是**连续**的 vector 而不是 deque：生成代码按 `基址 + 槽号×步长`
+    // 直接寻址，deque 的分块布局没有这个性质。代价是扩容会使旧基址失效 ——
+    // 协议是"宿主在每次回调返回前把最新基址写回 LadderHost"，生成代码每次
+    // 访问都重新读基址、从不缓存（见 irnative 的 SLOT 宏）。
+    // 本函数（VarRef）返回的引用同样只在下次可能扩容的调用前有效。
+    std::vector<IrValue> slotVals_;  // 槽号 -> 值
     // 直接寻址字节映像（下标：I=0、Q=1、M=2），以及名字 -> 解码结果的缓存
     //（缓存里同时存"不是直接地址"的否定结论，一个名字只解析一次）
     std::vector<unsigned char> image_[3];
@@ -325,8 +441,21 @@ private:
     std::unordered_map<std::string, bool> forceWarned_;  // 吞写入的告警去重
     // I/O 板（不拥有生命周期；nullptr = 未绑定，映像只做语言层存储）
     IoBoard* ioBoard_ = nullptr;
+    // 变量名 <-> 槽号的双向索引（所有变量都在这套编号里，不只是被取地址的）。
+    // slotVals_ 的下标就是这里的槽号。
     std::unordered_map<std::string, int> slotIds_;   // 变量名 -> 槽编号
     std::vector<std::string> slotNames_;             // 槽编号 -> 变量名
+    // 名字 -> 值（唯一入口）。所有访问器与"整槽拷贝"都必须走它，
+    // 否则就会绕过 slotVals_ 变成一份谁也看不见的野值。
+    // init 只在**首次建槽**时生效：读路径靠它把槽的初始形态定对（读 REAL
+    // 建 Real 形态、读字符串建 Str 形态），否则一个还没被写过的 REAL 变量
+    // 会以整型形态出生，监视表就会把它显示成整数 0。
+    IrValue& VarRef(const std::string& name, const IrValue& init);
+    // 槽上的"被强制"标志与强制表的同步。flags 是 forced_ 的缓存（唯一真相
+    // 仍是那张表），漏同步就会出现"解释器吞写入、机器码不吞"这类两条执行
+    // 路径给出不同结果的情形。直接地址不参与（它走 %I/%Q/%M 映像，不在槽
+    // 数组里）。
+    void SyncSlotForced(const std::string& slot, bool forced);
     std::unordered_map<long long, std::string> staging_;  // SERVO_PARAM 暂存: 槽位 -> 变量名
     std::vector<ServoAction> actions_;
     // MC 运动宿主与命令队列（与 actions_ 同生命周期；暂存在命令发出后清空）

@@ -307,12 +307,25 @@ OpcUaClient::OpcUaClient(QObject* parent) : QObject(parent)
 OpcUaClient::~OpcUaClient()
 {
     if (m_thread.isRunning()) {
-        // 让工作线程先关掉客户端再退出（阻塞等待，避免析构后还有请求在飞）
+        // 排队让 worker 先关客户端再退线程。不用 BlockingQueuedConnection：
+        // worker 可能正卡在一次长 UA 同步调用里，阻塞等待会把 GUI 线程一起
+        // 拖到调用返回为止。QueuedConnection + 有界等待，最多让 GUI 卡 5 秒。
         QMetaObject::invokeMethod(
             m_worker, [w = m_worker] { w->disconnectNow(); },
-            Qt::BlockingQueuedConnection);
+            Qt::QueuedConnection);
         m_thread.quit();
-        if (!m_thread.wait(5000)) m_thread.terminate();
+        if (!m_thread.wait(5000)) {
+            // 兜底：worker 卡死在同步调用里，宁可在退出时强杀也不拖死界面。
+            m_thread.terminate();
+            m_thread.wait(1000);
+        }
+    }
+    // 正常停线程时 finished->deleteLater 已回收 worker（QPointer 变空）；
+    // 线程从未启动或被 terminate 时 deleteLater 没人执行，这里直接删
+    //（线程已停，无并发触碰；此时 closeClient 只兜底清残留客户端）。
+    if (m_worker != nullptr) {
+        delete m_worker;
+        m_worker = nullptr;
     }
 }
 

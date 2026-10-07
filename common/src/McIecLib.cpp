@@ -497,6 +497,249 @@ FUNCTION_BLOCK MC_ReadStatus
 END_FUNCTION_BLOCK
 )ST";
 
+// TouchProbe（FR-6/Task 8）：本版 TriggerInput 即在 ST 侧可见的触发信号（软探针），
+// FB 体按 ActiveEdge 选沿（TRUE=上升/FALSE=下降），选中沿当拍 __MC_PROBE 布防，
+// 票据 busy/active 表达 Busy/InOperation；触发收口 Done 一次并经 GET_R(selector
+// 102) 取锁存位置。TriggerInput 回到"空闲电平"（上升沿模式=FALSE、下降沿模式=
+// TRUE）时清运动输出与票据，允许下一沿重新布防。
+const char* kMcTouchProbe = R"ST(
+FUNCTION_BLOCK MC_TouchProbe
+  VAR_IN_OUT Axis : AXIS_REF; END_VAR
+  VAR_INPUT TriggerInput : BOOL;
+            ActiveEdge : BOOL := TRUE;
+            OnlyMeasure : BOOL := FALSE; END_VAR
+  VAR_OUTPUT InOperation : BOOL; Done : BOOL; Busy : BOOL; Error : BOOL;
+             ErrorID : WORD; RecordedPosition : LREAL; END_VAR
+  VAR PREV_TRIG : BOOL; TICKET : DINT; STAT : DINT; EID : DINT; ARMEDGE : BOOL; END_VAR
+  IF TICKET <> 0 THEN
+    STAT := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 7);
+    Busy := (STAT AND 1) <> 0;
+    InOperation := (STAT AND 2) <> 0;
+    IF (STAT AND 4) <> 0 THEN
+      Done := TRUE;
+      RecordedPosition := __MC_GET_R(Axis.Id, 102);
+    END_IF;
+    IF (STAT AND 16) <> 0 THEN
+      Error := TRUE;
+      EID := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 6);
+      ErrorID := DINT_TO_WORD(EID);
+    END_IF;
+  END_IF;
+  ARMEDGE := (TriggerInput AND NOT(PREV_TRIG) AND ActiveEdge)
+         OR ((NOT TriggerInput) AND PREV_TRIG AND NOT(ActiveEdge));
+  IF ARMEDGE THEN
+    Done := FALSE; Busy := FALSE; InOperation := FALSE;
+    Error := FALSE; ErrorID := DINT_TO_WORD(0);
+    TICKET := __MC_PROBE(Axis.Id, ActiveEdge, OnlyMeasure);
+    IF TICKET < 0 THEN
+      Error := TRUE;
+      ErrorID := DINT_TO_WORD(0 - TICKET);
+      TICKET := 0;
+    END_IF;
+  END_IF;
+  IF (ActiveEdge AND NOT TriggerInput) OR (NOT(ActiveEdge) AND TriggerInput) THEN
+    Done := FALSE; Busy := FALSE; InOperation := FALSE;
+    TICKET := 0;
+  END_IF;
+  PREV_TRIG := TriggerInput;
+END_FUNCTION_BLOCK
+)ST";
+
+// AbortTrigger：TriggerInput 上升沿发 __MC_PROBE_ABORT（撤防 + AbortTrigger 自身
+// 票据登记即 Done）；回 FALSE 清输出。
+const char* kMcAbortTrigger = R"ST(
+FUNCTION_BLOCK MC_AbortTrigger
+  VAR_IN_OUT Axis : AXIS_REF; END_VAR
+  VAR_INPUT TriggerInput : BOOL; END_VAR
+  VAR_OUTPUT Done : BOOL; Busy : BOOL; Error : BOOL; ErrorID : WORD; END_VAR
+  VAR PREV_TRIG : BOOL; TICKET : DINT; STAT : DINT; EID : DINT; END_VAR
+  IF TICKET <> 0 THEN
+    STAT := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 7);
+    Busy := (STAT AND 1) <> 0;
+    IF (STAT AND 4) <> 0 THEN Done := TRUE; END_IF;
+    IF (STAT AND 16) <> 0 THEN
+      Error := TRUE;
+      EID := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 6);
+      ErrorID := DINT_TO_WORD(EID);
+    END_IF;
+  END_IF;
+  IF TriggerInput AND NOT(PREV_TRIG) THEN
+    Done := FALSE; Busy := FALSE;
+    Error := FALSE; ErrorID := DINT_TO_WORD(0);
+    TICKET := __MC_PROBE_ABORT(Axis.Id);
+    IF TICKET < 0 THEN
+      Error := TRUE;
+      ErrorID := DINT_TO_WORD(0 - TICKET);
+      TICKET := 0;
+    END_IF;
+  END_IF;
+  IF NOT TriggerInput THEN
+    Done := FALSE; Busy := FALSE;
+    TICKET := 0;
+  END_IF;
+  PREV_TRIG := TriggerInput;
+END_FUNCTION_BLOCK
+)ST";
+
+// ---- 配置类 4 FB（FR-6/Task 9）---------------------------------------------
+// ParameterNumber DWORD 打包（与 motion/SdoPacking 同一规则）：
+//   高16位=索引、bits0..7=子索引、bits8..15=字节宽度(仅 1/2/4，3 非法)。
+// SDO 为同步访问：票据登记即 Done，读值挂票据上经 0x8000 区选择子读
+// （GET_R field0=LREAL；GET_I field1=BOOL/整型）。
+
+// ReadParameter：Enable 上升沿发起一次读，Valid 在 Enable 保持期间锁存；
+// Enable=FALSE 时 Valid=FALSE、Value=0（AC-6）。
+const char* kMcReadParameter = R"ST(
+FUNCTION_BLOCK MC_ReadParameter
+  VAR_IN_OUT Axis : AXIS_REF; END_VAR
+  VAR_INPUT Enable : BOOL; ParameterNumber : DWORD; END_VAR
+  VAR_OUTPUT Valid : BOOL; Busy : BOOL; Error : BOOL;
+             ErrorID : WORD; Value : LREAL; END_VAR
+  VAR PREV_EN : BOOL; GOT : BOOL; TICKET : DINT; STAT : DINT; EID : DINT; END_VAR
+  IF TICKET <> 0 THEN
+    STAT := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 7);
+    Busy := (STAT AND 1) <> 0;
+    IF (STAT AND 4) <> 0 THEN GOT := TRUE; END_IF;
+    IF (STAT AND 16) <> 0 THEN
+      Error := TRUE;
+      EID := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 6);
+      ErrorID := DINT_TO_WORD(EID);
+    END_IF;
+  END_IF;
+  IF GOT AND NOT Error THEN
+    Valid := TRUE;
+    Value := __MC_GET_R(Axis.Id, 32768 + TICKET*8);
+  END_IF;
+  IF Enable AND NOT(PREV_EN) THEN
+    Valid := FALSE; Busy := FALSE; Error := FALSE; GOT := FALSE;
+    ErrorID := DINT_TO_WORD(0); Value := 0.0;
+    TICKET := __MC_SDO_R(Axis.Id, ParameterNumber);
+    IF TICKET < 0 THEN
+      Error := TRUE;
+      ErrorID := DINT_TO_WORD(0 - TICKET);
+      TICKET := 0;
+    END_IF;
+  END_IF;
+  IF NOT Enable THEN
+    Valid := FALSE; Busy := FALSE; Error := FALSE; GOT := FALSE;
+    ErrorID := DINT_TO_WORD(0); Value := 0.0; TICKET := 0;
+  END_IF;
+  PREV_EN := Enable;
+END_FUNCTION_BLOCK
+)ST";
+
+// WriteParameter：Execute 上升沿写一次（LREAL→整型截断在运动层），Done 锁存到
+// Execute 下降沿。
+const char* kMcWriteParameter = R"ST(
+FUNCTION_BLOCK MC_WriteParameter
+  VAR_IN_OUT Axis : AXIS_REF; END_VAR
+  VAR_INPUT Execute : BOOL; ParameterNumber : DWORD; Value : LREAL; END_VAR
+  VAR_OUTPUT Done : BOOL; Busy : BOOL; Error : BOOL; ErrorID : WORD; END_VAR
+  VAR PREV_EX : BOOL; TICKET : DINT; STAT : DINT; EID : DINT; END_VAR
+  IF TICKET <> 0 THEN
+    STAT := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 7);
+    Busy := (STAT AND 1) <> 0;
+    IF (STAT AND 4) <> 0 THEN Done := TRUE; END_IF;
+    IF (STAT AND 16) <> 0 THEN
+      Error := TRUE;
+      EID := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 6);
+      ErrorID := DINT_TO_WORD(EID);
+    END_IF;
+  END_IF;
+  IF Execute AND NOT(PREV_EX) THEN
+    Done := FALSE; Busy := FALSE;
+    Error := FALSE; ErrorID := DINT_TO_WORD(0);
+    TICKET := __MC_SDO_W(Axis.Id, ParameterNumber, Value);
+    IF TICKET < 0 THEN
+      Error := TRUE;
+      ErrorID := DINT_TO_WORD(0 - TICKET);
+      TICKET := 0;
+    END_IF;
+  END_IF;
+  IF NOT Execute THEN
+    Done := FALSE; Busy := FALSE;
+    TICKET := 0;
+  END_IF;
+  PREV_EX := Execute;
+END_FUNCTION_BLOCK
+)ST";
+
+// ReadBoolParameter：同 ReadParameter，值固定 1 字节 SDO，Value 为 BOOL。
+const char* kMcReadBoolParameter = R"ST(
+FUNCTION_BLOCK MC_ReadBoolParameter
+  VAR_IN_OUT Axis : AXIS_REF; END_VAR
+  VAR_INPUT Enable : BOOL; ParameterNumber : DWORD; END_VAR
+  VAR_OUTPUT Valid : BOOL; Busy : BOOL; Error : BOOL;
+             ErrorID : WORD; Value : BOOL; END_VAR
+  VAR PREV_EN : BOOL; GOT : BOOL; TICKET : DINT; STAT : DINT; EID : DINT; IV : DINT; END_VAR
+  IF TICKET <> 0 THEN
+    STAT := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 7);
+    Busy := (STAT AND 1) <> 0;
+    IF (STAT AND 4) <> 0 THEN GOT := TRUE; END_IF;
+    IF (STAT AND 16) <> 0 THEN
+      Error := TRUE;
+      EID := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 6);
+      ErrorID := DINT_TO_WORD(EID);
+    END_IF;
+  END_IF;
+  IF GOT AND NOT Error THEN
+    Valid := TRUE;
+    IV := __MC_GET_I(Axis.Id, 32768 + TICKET*8 + 1);
+    Value := IV <> 0;
+  END_IF;
+  IF Enable AND NOT(PREV_EN) THEN
+    Valid := FALSE; Busy := FALSE; Error := FALSE; GOT := FALSE;
+    ErrorID := DINT_TO_WORD(0); Value := FALSE;
+    TICKET := __MC_SDO_RB(Axis.Id, ParameterNumber);
+    IF TICKET < 0 THEN
+      Error := TRUE;
+      ErrorID := DINT_TO_WORD(0 - TICKET);
+      TICKET := 0;
+    END_IF;
+  END_IF;
+  IF NOT Enable THEN
+    Valid := FALSE; Busy := FALSE; Error := FALSE; GOT := FALSE;
+    ErrorID := DINT_TO_WORD(0); Value := FALSE; TICKET := 0;
+  END_IF;
+  PREV_EN := Enable;
+END_FUNCTION_BLOCK
+)ST";
+
+// WriteBoolParameter：Execute 上升沿写 1 字节布尔。
+const char* kMcWriteBoolParameter = R"ST(
+FUNCTION_BLOCK MC_WriteBoolParameter
+  VAR_IN_OUT Axis : AXIS_REF; END_VAR
+  VAR_INPUT Execute : BOOL; ParameterNumber : DWORD; Value : BOOL; END_VAR
+  VAR_OUTPUT Done : BOOL; Busy : BOOL; Error : BOOL; ErrorID : WORD; END_VAR
+  VAR PREV_EX : BOOL; TICKET : DINT; STAT : DINT; EID : DINT; END_VAR
+  IF TICKET <> 0 THEN
+    STAT := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 7);
+    Busy := (STAT AND 1) <> 0;
+    IF (STAT AND 4) <> 0 THEN Done := TRUE; END_IF;
+    IF (STAT AND 16) <> 0 THEN
+      Error := TRUE;
+      EID := __MC_GET_I(Axis.Id, 16384 + TICKET*8 + 6);
+      ErrorID := DINT_TO_WORD(EID);
+    END_IF;
+  END_IF;
+  IF Execute AND NOT(PREV_EX) THEN
+    Done := FALSE; Busy := FALSE;
+    Error := FALSE; ErrorID := DINT_TO_WORD(0);
+    TICKET := __MC_SDO_WB(Axis.Id, ParameterNumber, Value);
+    IF TICKET < 0 THEN
+      Error := TRUE;
+      ErrorID := DINT_TO_WORD(0 - TICKET);
+      TICKET := 0;
+    END_IF;
+  END_IF;
+  IF NOT Execute THEN
+    Done := FALSE; Busy := FALSE;
+    TICKET := 0;
+  END_IF;
+  PREV_EX := Execute;
+END_FUNCTION_BLOCK
+)ST";
+
 std::vector<PouDoc> Build() {
     std::vector<PouDoc> v;
     v.push_back(Fb("MC_Power", kMcPower));
@@ -510,6 +753,12 @@ std::vector<PouDoc> Build() {
     v.push_back(Fb("MC_Home", kMcHome));
     v.push_back(Fb("MC_MoveAdditive", kMcMoveAdditive));
     v.push_back(Fb("MC_MoveSuperImposed", kMcMoveSuperImposed));
+    v.push_back(Fb("MC_TouchProbe", kMcTouchProbe));
+    v.push_back(Fb("MC_AbortTrigger", kMcAbortTrigger));
+    v.push_back(Fb("MC_ReadParameter", kMcReadParameter));
+    v.push_back(Fb("MC_WriteParameter", kMcWriteParameter));
+    v.push_back(Fb("MC_ReadBoolParameter", kMcReadBoolParameter));
+    v.push_back(Fb("MC_WriteBoolParameter", kMcWriteBoolParameter));
     v.push_back(Fb("MC_SetPosition", kMcSetPosition));
     v.push_back(Fb("MC_ReadStatus", kMcReadStatus));
     return v;

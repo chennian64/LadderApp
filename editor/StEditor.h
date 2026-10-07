@@ -13,18 +13,17 @@
 #include <QStringListModel>
 #include <QMap>
 #include <QTextBlock>
+#include <QVector>
+#include <QPair>
 
 class StEditorSidebar;
-
-// ST 源码的等宽字体：StEditor 正文和 PouDeclPane 的文本视图共用一份，
-// 免得两处各自写死、切换视图时字宽对不上。
-QFont StEditorFont();
 
 class StEditor : public QPlainTextEdit
 {
     Q_OBJECT
 public:
     explicit StEditor(QWidget* parent = nullptr);
+    ~StEditor() override;   // 注销 EditorSettings 监听器
 
     // ---- 断点 ----
     QSet<int> Breakpoints() const { return m_breakpoints; }  // 1 基文档行
@@ -91,10 +90,15 @@ private slots:
     void insertCompletion(const QString& completion);
 
 private:
+    void ApplyEnvironment();   // 套用 EditorSettings 的字体/缩进/换行（含行号栏刷新）
     void updatePauseHighlight();
     void updateCompleter(bool dotTriggered);
     void lineBeforeCursor(QString* word, int* dotPos) const;  // 光标前词与点位置
-    void drawLiveValues();                                    // 视口内联值芯片
+    // 运行值芯片：以"占真实宽度的正文"形式插进源码（CODESYS 在线式），
+    // 后面的源码字符被整体右移，绝不覆盖任何字符。
+    static void BuildLiveText(const QString& source,               // 从基线生成插芯片正文
+                              const QMap<QString, QString>& values,
+                              QString* out, QVector<QPair<int, int>>* spans);
     // 光标左侧的词是否"已敲完"（刚敲了分隔符/回车，或焦点将失），是则抛出
     void notifyWordCommitted(const QString& separator);
 
@@ -103,6 +107,9 @@ private:
     bool m_breakpointsEnabled{true};
     int m_pauseLine{0};           // 0=无
     QMap<QString, QString> m_liveValues;    // 在线监控快照（名称→已格式化文本；空=不显示）
+    bool m_monitoring{false};     // 是否处于在线监控（正文里插着芯片）
+    QString m_sourceText;         // 监控开始前的原始源码（每帧重建的基线）
+    QVector<QPair<int, int>> m_chipSpans;   // 芯片段在正文里的 [start,end) 区间
 
     QCompleter* m_completer{nullptr};
     QStringListModel* m_model{nullptr};
@@ -112,6 +119,8 @@ private:
     // 未声明变量引导
     bool m_promptUndeclared{true};
     QString m_lastCommittedWord;        // 上次抛出的词（去抖：同一词不连抛）
+
+    int m_envListenerId{-1};   // EditorSettings 监听器（析构时注销）
 };
 
 // 左侧边栏：断点列（点击切换）+ 行号列 + 暂停行箭头

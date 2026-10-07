@@ -110,17 +110,20 @@ END_FUNCTION_BLOCK
 )ST";
 
 // ---- 计数器 ----
-// CTU：R 优先清零；CU 上升沿加一，CV 到 PV 就停（不再上溢）；Q = (CV >= PV)。
-// CTD：LD 装载 PV；CD 下降沿减一，CV 到 0 就停；Q = (CV <= 0)。
-// CTUD：R/LD 优先，否则 CU/CD 分别加减；QU = (CV >= PV)，QD = (CV <= 0)。
+// **引脚名按 IEC 61131-3 第 3 版**（RESET / LOAD），旧拼法 R / LD 由
+// StLink 的形参别名通道继续接受 —— 库改名是为了让"按标准文档写的工程"能直接
+// 装载，别名是为了不让存量工程一夜之间全部报"未声明形参"。
+// CTU：RESET 优先清零；CU 上升沿加一，CV 到 PV 就停（不再上溢）；Q = (CV >= PV)。
+// CTD：LOAD 装载 PV；CD 下降沿减一，CV 到 0 就停；Q = (CV <= 0)。
+// CTUD：RESET/LOAD 优先，否则 CU/CD 分别加减；QU = (CV >= PV)，QD = (CV <= 0)。
 // 变体名按标准：CTU / CTU_DINT / CTU_LINT / CTU_UDINT / CTU_ULINT。
 std::string CounterBody(const std::string& kind, const std::string& T) {
     if (kind == "CTU") {
         return "FUNCTION_BLOCK CTU" + (T == "INT" ? std::string() : "_" + T) + "\n"
-               "  VAR_INPUT  CU : BOOL;  R : BOOL;  PV : " + T + ";  END_VAR\n"
+               "  VAR_INPUT  CU : BOOL;  RESET : BOOL;  PV : " + T + ";  END_VAR\n"
                "  VAR_OUTPUT Q : BOOL := FALSE;  CV : " + T + " := 0;  END_VAR\n"
                "  VAR PREV_CU : BOOL := FALSE;  END_VAR\n"
-               "  IF R THEN\n"
+               "  IF RESET THEN\n"
                "    CV := 0;\n"
                "    Q := FALSE;\n"
                "  ELSIF CU AND NOT(PREV_CU) THEN\n"
@@ -134,10 +137,10 @@ std::string CounterBody(const std::string& kind, const std::string& T) {
     }
     if (kind == "CTD") {
         return "FUNCTION_BLOCK CTD" + (T == "INT" ? std::string() : "_" + T) + "\n"
-               "  VAR_INPUT  CD : BOOL;  LD : BOOL;  PV : " + T + ";  END_VAR\n"
+               "  VAR_INPUT  CD : BOOL;  LOAD : BOOL;  PV : " + T + ";  END_VAR\n"
                "  VAR_OUTPUT Q : BOOL := FALSE;  CV : " + T + " := 0;  END_VAR\n"
                "  VAR PREV_CD : BOOL := FALSE;  END_VAR\n"
-               "  IF LD THEN\n"
+               "  IF LOAD THEN\n"
                "    CV := PV;\n"
                "    Q := CV <= 0;\n"
                "  ELSIF CD AND NOT(PREV_CD) THEN\n"
@@ -153,14 +156,14 @@ std::string CounterBody(const std::string& kind, const std::string& T) {
     // 两种情况下 QD 都是 (CV <= 0)。
     const bool us = T == "UDINT" || T == "ULINT";
     return "FUNCTION_BLOCK CTUD" + (T == "INT" ? std::string() : "_" + T) + "\n"
-           "  VAR_INPUT  CU : BOOL;  CD : BOOL;  R : BOOL;  LD : BOOL;  PV : " + T +
+           "  VAR_INPUT  CU : BOOL;  CD : BOOL;  RESET : BOOL;  LOAD : BOOL;  PV : " + T +
            ";  END_VAR\n"
            "  VAR_OUTPUT QU : BOOL := FALSE;  QD : BOOL := FALSE;  CV : " + T +
            " := 0;  END_VAR\n"
            "  VAR PREV_CU : BOOL := FALSE;  PREV_CD : BOOL := FALSE;  END_VAR\n"
-           "  IF R THEN\n"
+           "  IF RESET THEN\n"
            "    CV := 0;\n"
-           "  ELSIF LD THEN\n"
+           "  ELSIF LOAD THEN\n"
            "    CV := PV;\n"
            "  ELSE\n"
            "    IF CU AND NOT(PREV_CU) AND CV < PV THEN\n"
@@ -180,21 +183,23 @@ std::string CounterBody(const std::string& kind, const std::string& T) {
     }
 }
 
-// ---- 双稳态与边沿（逐字照 matiec 的 bistable.txt / edge_detection.txt）----
-// SR 是置位优先（S1 与 R 同时为真时 Q1 保持真），RS 是复位优先。
+// ---- 双稳态与边沿 ----
+// 引脚名按 IEC 61131-3 第 3 版：SR 用 SET1/RESET，RS 用 SET/RESET1
+//（第 2 版与 matiec 是 S1/R 与 S/R1，由 StLink 的别名通道继续接受）。
+// SR 是置位优先（SET1 与 RESET 同时为真时 Q1 保持真），RS 是复位优先。
 const char* kSr = R"ST(
 FUNCTION_BLOCK SR
-  VAR_INPUT  S1, R : BOOL;  END_VAR
+  VAR_INPUT  SET1, RESET : BOOL;  END_VAR
   VAR_OUTPUT Q1 : BOOL;  END_VAR
-  Q1 := S1 OR ((NOT R) AND Q1);
+  Q1 := SET1 OR ((NOT RESET) AND Q1);
 END_FUNCTION_BLOCK
 )ST";
 
 const char* kRs = R"ST(
 FUNCTION_BLOCK RS
-  VAR_INPUT  S, R1 : BOOL;  END_VAR
+  VAR_INPUT  SET, RESET1 : BOOL;  END_VAR
   VAR_OUTPUT Q1 : BOOL;  END_VAR
-  Q1 := (NOT R1) AND (S OR Q1);
+  Q1 := (NOT RESET1) AND (SET OR Q1);
 END_FUNCTION_BLOCK
 )ST";
 
@@ -306,6 +311,13 @@ END_FUNCTION_BLOCK
 
 // RTC 的"当前时间"用解释器逻辑时钟（与定时器同一个源，selftest/单步可复现），
 // 即把运行启动当 1970-01-01 起走；要墙上时钟的工程可自定义同名 RTC 覆盖本库。
+//
+// **引脚刻意保留第 2 版的 IN，不跟随第 3 版改叫 EN**（其余标准 FB 都已按第 3 版）。
+// 原因不是遗漏：stengine 会给每个 FUNCTION_BLOCK 注入隐式使能门（体首
+// `ENO := EN` + `IF EN THEN <体> END_IF`），那个 EN 与 RTC 的标准引脚 EN **同名**。
+// 一旦 RTC 也声明 EN，调用方传 `EN := FALSE` 就会连 ELSE 分支一起被门控吞掉 ——
+// 而 IEC 的 RTC 恰恰要求 EN=FALSE 时**继续**把 CDT 跟到当前时间（Q 随 EN 走）。
+// 两个 EN 语义不同、名字相同，只能让出其中一个；让出的是库侧的引脚名。
 const char* kRtc = R"ST(
 FUNCTION_BLOCK RTC
   VAR_INPUT  IN : BOOL;  PDT : DT;  END_VAR

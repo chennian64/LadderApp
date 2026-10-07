@@ -119,7 +119,11 @@ bool ParsePragma(const std::string& code, std::string& attr, std::string& rest)
     return true;
 }
 
-struct SectionFlags { bool retain = false; bool constant = false; };
+struct SectionFlags {
+    bool retain = false;
+    bool persistent = false;   // IEC 第 3 版：掉电保持 + 跨下载/冷复位保留
+    bool constant = false;
+};
 
 // s 里是否有引号外的分号（引号内的分号是数据，如 'x;y' 初值）
 bool HasSemicolonOutsideQuotes(const std::string& s)
@@ -195,6 +199,7 @@ bool ParseOneDecl(const std::string& code, const std::string& comment,
     std::string access, attrs;
     for (const std::string& p : pragmas) {
         if (WordIs(p, "RETAIN"))               f.retain = true;
+        else if (WordIs(p, "PERSISTENT"))      f.persistent = true;
         else if (WordIs(p, "CONSTANT"))        f.constant = true;
         else if (WordIs(p, "PUBLIC"))          access = "public";
         else if (WordIs(p, "PRIVATE"))         access = "private";
@@ -212,6 +217,7 @@ bool ParseOneDecl(const std::string& code, const std::string& comment,
         d.initText = init;
         d.address = address;
         d.retain = f.retain;
+        d.persistent = f.persistent;
         d.constant = f.constant;
         d.access = access;
         d.attrs = attrs;
@@ -338,6 +344,11 @@ StDeclParseResult ParseStDecls(const std::string& text)
             sec = SectionFlags();
             if (tail.find("RETAIN") != std::string::npos &&
                 tail.find("NON_RETAIN") == std::string::npos) sec.retain = true;
+            // PERSISTENT 同理（NON_PERSISTENT 不置位）。注意 find("PERSISTENT")
+            // 会命中 "NON_PERSISTENT"，必须先排除它
+            if (tail.find("PERSISTENT") != std::string::npos &&
+                tail.find("NON_PERSISTENT") == std::string::npos)
+                sec.persistent = true;
             if (tail.find("CONSTANT") != std::string::npos) sec.constant = true;
             // 声明可与段关键字同行（IEC 允许，CODESYS 生成的源码就是这种形态）：
             //   VAR_INPUT x : BOOL; END_VAR   —— 同行收尾的紧凑块
@@ -435,8 +446,9 @@ std::string GenerateStDeclText(const std::vector<VarDecl>& vars,
         const auto it = byClass.find(cls);
         if (it != byClass.end()) {
             for (const VarDecl* v : it->second) {
-                if (v->retain)   out += "  " + PragmaLine("retain") + "\n";
-                if (v->constant) out += "  " + PragmaLine("constant") + "\n";
+                if (v->retain)     out += "  " + PragmaLine("retain") + "\n";
+                if (v->persistent) out += "  " + PragmaLine("persistent") + "\n";
+                if (v->constant)   out += "  " + PragmaLine("constant") + "\n";
                 if (v->access == "public")  out += "  " + PragmaLine("public") + "\n";
                 if (v->access == "private") out += "  " + PragmaLine("private") + "\n";
                 for (size_t p = 0; p < v->attrs.size();) {

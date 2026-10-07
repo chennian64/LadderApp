@@ -1,0 +1,1414 @@
+﻿{
+    "ethercat":  {
+                     "axes":  [
+                                  {
+                                      "countsPerUnitDen":  1,
+                                      "countsPerUnitNum":  1,
+                                      "home":  {
+                                                   "acc":  1000,
+                                                   "method":  1,
+                                                   "speedSwitch":  1000,
+                                                   "speedZero":  100
+                                               },
+                                      "mode":  1,
+                                      "name":  "AX0",
+                                      "slave":  1,
+                                      "unit":  "pulse"
+                                  }
+                              ],
+                     "camTables":  [
+
+                                   ],
+                     "cycleUs":  1000,
+                     "groups":  [
+
+                                ],
+                     "ioBits":  [
+                                    {
+                                        "dir":  "in",
+                                        "idx":  0,
+                                        "name":  "X0_0",
+                                        "slave":  2
+                                    },
+                                    {
+                                        "dir":  "in",
+                                        "idx":  1,
+                                        "name":  "X0_1",
+                                        "slave":  2
+                                    },
+                                    {
+                                        "dir":  "in",
+                                        "idx":  2,
+                                        "name":  "X0_2",
+                                        "slave":  2
+                                    },
+                                    {
+                                        "dir":  "in",
+                                        "idx":  3,
+                                        "name":  "X0_3",
+                                        "slave":  2
+                                    },
+                                    {
+                                        "dir":  "in",
+                                        "idx":  4,
+                                        "name":  "X0_4",
+                                        "slave":  2
+                                    },
+                                    {
+                                        "dir":  "out",
+                                        "idx":  0,
+                                        "name":  "Y0_0",
+                                        "slave":  2
+                                    },
+                                    {
+                                        "dir":  "out",
+                                        "idx":  1,
+                                        "name":  "Y0_1",
+                                        "slave":  2
+                                    },
+                                    {
+                                        "dir":  "out",
+                                        "idx":  2,
+                                        "name":  "Y0_2",
+                                        "slave":  2
+                                    },
+                                    {
+                                        "dir":  "out",
+                                        "idx":  3,
+                                        "name":  "Y0_3",
+                                        "slave":  2
+                                    }
+                                ]
+                 },
+    "format":  4,
+    "globals":  [
+
+                ],
+    "io":  {
+               "inputBytes":  16,
+               "map":  [
+
+                       ],
+               "mode":  "virtual",
+               "outputBytes":  16
+           },
+    "ir":  {
+               "cycleUs":  1000,
+               "ops":  [
+                           {
+                               "literal":  0,
+                               "name1":  "$mcr",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  1
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "start rung 1",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "$mcr",
+                               "name3":  "",
+                               "op":  3
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "start series [",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "X0_0",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  51
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  2
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  61
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "Y0_0",
+                               "name2":  "$rung_top",
+                               "name3":  "",
+                               "op":  3
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "] finish series",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "start rung 2",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "$mcr",
+                               "name3":  "",
+                               "op":  3
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "start series [",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "X0_1",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  51
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  2
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  61
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  50
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$oneShot_0000",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  51
+                           },
+                           {
+                               "literal":  10000,
+                               "name1":  "$sv_p",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  4
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$sv_p",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  110
+                           },
+                           {
+                               "literal":  2000,
+                               "name1":  "$sv_v",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  4
+                           },
+                           {
+                               "literal":  1,
+                               "name1":  "$sv_v",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  110
+                           },
+                           {
+                               "literal":  500,
+                               "name1":  "$sv_a",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  4
+                           },
+                           {
+                               "literal":  2,
+                               "name1":  "$sv_a",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  110
+                           },
+                           {
+                               "literal":  500,
+                               "name1":  "$sv_d",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  4
+                           },
+                           {
+                               "literal":  3,
+                               "name1":  "$sv_d",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  110
+                           },
+                           {
+                               "literal":  1,
+                               "name1":  "$sv_b",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  4
+                           },
+                           {
+                               "literal":  4,
+                               "name1":  "$sv_b",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  110
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  105
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  61
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  61
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$oneShot_0000",
+                               "name2":  "$rung_top",
+                               "name3":  "",
+                               "op":  3
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "] finish series",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "start rung 3",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "$mcr",
+                               "name3":  "",
+                               "op":  3
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "start series [",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "X0_2",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  51
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  2
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  61
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  50
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$oneShot_0001",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  51
+                           },
+                           {
+                               "literal":  1,
+                               "name1":  "$sv_e",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  4
+                           },
+                           {
+                               "literal":  5,
+                               "name1":  "$sv_e",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  110
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  107
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  61
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  61
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$oneShot_0001",
+                               "name2":  "$rung_top",
+                               "name3":  "",
+                               "op":  3
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "] finish series",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "start rung 4",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "$mcr",
+                               "name3":  "",
+                               "op":  3
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "start series [",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "X0_4",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  51
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  2
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  61
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "$rung_top",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  50
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "Counter",
+                               "name2":  "Counter1",
+                               "name3":  "preset=X0_4,done=Y0_3",
+                               "op":  114
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  61
+                           },
+                           {
+                               "literal":  0,
+                               "name1":  "] finish series",
+                               "name2":  "",
+                               "name3":  "",
+                               "op":  100
+                           }
+                       ],
+               "symbols":  [
+                               {
+                                   "name":  "$mcr",
+                                   "type":  "bool"
+                               },
+                               {
+                                   "name":  "$oneShot_0000",
+                                   "type":  "bool"
+                               },
+                               {
+                                   "name":  "$oneShot_0001",
+                                   "type":  "bool"
+                               },
+                               {
+                                   "name":  "$rung_top",
+                                   "type":  "bool"
+                               },
+                               {
+                                   "name":  "$sv_a",
+                                   "type":  "int"
+                               },
+                               {
+                                   "name":  "$sv_b",
+                                   "type":  "int"
+                               },
+                               {
+                                   "name":  "$sv_d",
+                                   "type":  "int"
+                               },
+                               {
+                                   "name":  "$sv_e",
+                                   "type":  "int"
+                               },
+                               {
+                                   "name":  "$sv_p",
+                                   "type":  "int"
+                               },
+                               {
+                                   "name":  "$sv_v",
+                                   "type":  "int"
+                               },
+                               {
+                                   "name":  "X0_0",
+                                   "type":  "bool"
+                               },
+                               {
+                                   "name":  "X0_1",
+                                   "type":  "bool"
+                               },
+                               {
+                                   "name":  "X0_2",
+                                   "type":  "bool"
+                               },
+                               {
+                                   "name":  "X0_4",
+                                   "type":  "bool"
+                               },
+                               {
+                                   "name":  "Y0_0",
+                                   "type":  "bool"
+                               }
+                           ],
+               "version":  1
+           },
+    "ladder":  {
+                   "Baud":  2400,
+                   "Crystal":  4000000,
+                   "Cycle":  1000,
+                   "Program":  [
+                                   {
+                                       "Leafs":  [
+                                                     {
+                                                         "Contacts":  {
+                                                                          "Falling":  0,
+                                                                          "Name":  "X0_0",
+                                                                          "Negated":  0,
+                                                                          "Rising":  0
+                                                                      },
+                                                         "Type":  16
+                                                     },
+                                                     {
+                                                         "Coil":  {
+                                                                      "Name":  "Y0_0",
+                                                                      "Negated":  0,
+                                                                      "ResetOnly":  0,
+                                                                      "SetOnly":  0
+                                                                  },
+                                                         "Type":  17
+                                                     }
+                                                 ],
+                                       "Type":  2
+                                   },
+                                   {
+                                       "Leafs":  [
+                                                     {
+                                                         "Contacts":  {
+                                                                          "Falling":  0,
+                                                                          "Name":  "X0_1",
+                                                                          "Negated":  0,
+                                                                          "Rising":  0
+                                                                      },
+                                                         "Type":  16
+                                                     },
+                                                     {
+                                                         "Servo":  {
+                                                                       "Abs":  "1",
+                                                                       "Acc":  "500",
+                                                                       "Axis":  "0",
+                                                                       "Dec":  "500",
+                                                                       "Position":  "10000",
+                                                                       "Speed":  "2000"
+                                                                   },
+                                                         "Type":  61
+                                                     }
+                                                 ],
+                                       "Type":  2
+                                   },
+                                   {
+                                       "Leafs":  [
+                                                     {
+                                                         "Contacts":  {
+                                                                          "Falling":  0,
+                                                                          "Name":  "X0_2",
+                                                                          "Negated":  0,
+                                                                          "Rising":  0
+                                                                      },
+                                                         "Type":  16
+                                                     },
+                                                     {
+                                                         "Servo":  {
+                                                                       "Abs":  "1",
+                                                                       "Acc":  "0",
+                                                                       "Axis":  "0",
+                                                                       "Dec":  "0",
+                                                                       "Position":  "0",
+                                                                       "Speed":  "0"
+                                                                   },
+                                                         "Type":  63
+                                                     }
+                                                 ],
+                                       "Type":  2
+                                   },
+                                   {
+                                       "Leafs":  [
+                                                     {
+                                                         "Contacts":  {
+                                                                          "Falling":  0,
+                                                                          "Name":  "X0_4",
+                                                                          "Negated":  0,
+                                                                          "Rising":  0
+                                                                      },
+                                                         "Type":  16
+                                                     },
+                                                     {
+                                                         "StCall":  {
+                                                                        "Instance":  "Counter1",
+                                                                        "Mapping":  "preset=X0_4,done=Y0_3",
+                                                                        "Pou":  "Counter"
+                                                                    },
+                                                         "Type":  66
+                                                     }
+                                                 ],
+                                       "Type":  2
+                                   }
+                               ]
+               },
+    "memory":  {
+                   "dataBytes":  65536,
+                   "inputBytes":  1024,
+                   "memBytes":  4096,
+                   "outputBytes":  1024,
+                   "programBytes":  262144,
+                   "retainBytes":  8192
+               },
+    "network":  {
+                    "deviceServerPort":  12111,
+                    "devices":  [
+                                    {
+                                        "addr":  4,
+                                        "host":  "127.0.0.1",
+                                        "inByte":  8,
+                                        "inCount":  4,
+                                        "name":  "loopA",
+                                        "port":  "ETH_A",
+                                        "protocol":  "modbus_tcp_master",
+                                        "tcpPort":  15020,
+                                        "unit":  0
+                                    }
+                                ],
+                    "ethernet":  [
+                                     {
+                                         "dhcp":  false,
+                                         "id":  "ETH_A",
+                                         "ip":  "192.168.1.100",
+                                         "mask":  "255.255.255.0",
+                                         "tcpPort":  502,
+                                         "timeoutMs":  4000,
+                                         "unitId":  1
+                                     },
+                                     {
+                                         "dhcp":  false,
+                                         "id":  "ETH_B",
+                                         "ip":  "192.168.2.100",
+                                         "mask":  "255.255.255.0",
+                                         "tcpPort":  502,
+                                         "timeoutMs":  4000,
+                                         "unitId":  1
+                                     }
+                                 ],
+                    "modbusServerPort":  15020,
+                    "opcUaServerPort":  4840,
+                    "serial":  [
+                                   {
+                                       "baud":  115200,
+                                       "dataBits":  8,
+                                       "id":  "COM0",
+                                       "interFrameDelayMs":  10,
+                                       "parity":  0,
+                                       "responseTimeoutMs":  500,
+                                       "stopBits":  1,
+                                       "type":  "RS232",
+                                       "unitId":  1
+                                   },
+                                   {
+                                       "baud":  115200,
+                                       "dataBits":  8,
+                                       "id":  "COM1",
+                                       "interFrameDelayMs":  10,
+                                       "parity":  0,
+                                       "responseTimeoutMs":  500,
+                                       "stopBits":  1,
+                                       "type":  "RS485",
+                                       "unitId":  1
+                                   }
+                               ]
+                },
+    "pous":  [
+                 {
+                     "ir":  {
+                                "cycleUs":  1000,
+                                "ops":  [
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$mcr",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  1
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "start rung 1",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "$mcr",
+                                                "name3":  "",
+                                                "op":  3
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "start series [",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "X0_0",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  51
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  2
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  61
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "Y0_0",
+                                                "name2":  "$rung_top",
+                                                "name3":  "",
+                                                "op":  3
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "] finish series",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "start rung 2",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "$mcr",
+                                                "name3":  "",
+                                                "op":  3
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "start series [",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "X0_1",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  51
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  2
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  61
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  50
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$oneShot_0000",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  51
+                                            },
+                                            {
+                                                "literal":  10000,
+                                                "name1":  "$sv_p",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  4
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$sv_p",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  110
+                                            },
+                                            {
+                                                "literal":  2000,
+                                                "name1":  "$sv_v",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  4
+                                            },
+                                            {
+                                                "literal":  1,
+                                                "name1":  "$sv_v",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  110
+                                            },
+                                            {
+                                                "literal":  500,
+                                                "name1":  "$sv_a",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  4
+                                            },
+                                            {
+                                                "literal":  2,
+                                                "name1":  "$sv_a",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  110
+                                            },
+                                            {
+                                                "literal":  500,
+                                                "name1":  "$sv_d",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  4
+                                            },
+                                            {
+                                                "literal":  3,
+                                                "name1":  "$sv_d",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  110
+                                            },
+                                            {
+                                                "literal":  1,
+                                                "name1":  "$sv_b",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  4
+                                            },
+                                            {
+                                                "literal":  4,
+                                                "name1":  "$sv_b",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  110
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  105
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  61
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  61
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$oneShot_0000",
+                                                "name2":  "$rung_top",
+                                                "name3":  "",
+                                                "op":  3
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "] finish series",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "start rung 3",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "$mcr",
+                                                "name3":  "",
+                                                "op":  3
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "start series [",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "X0_2",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  51
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  2
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  61
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  50
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$oneShot_0001",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  51
+                                            },
+                                            {
+                                                "literal":  1,
+                                                "name1":  "$sv_e",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  4
+                                            },
+                                            {
+                                                "literal":  5,
+                                                "name1":  "$sv_e",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  110
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  107
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  61
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  61
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$oneShot_0001",
+                                                "name2":  "$rung_top",
+                                                "name3":  "",
+                                                "op":  3
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "] finish series",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "start rung 4",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "$mcr",
+                                                "name3":  "",
+                                                "op":  3
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "start series [",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "X0_4",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  51
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  2
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  61
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "$rung_top",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  50
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "Counter",
+                                                "name2":  "Counter1",
+                                                "name3":  "preset=X0_4,done=Y0_3",
+                                                "op":  114
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  61
+                                            },
+                                            {
+                                                "literal":  0,
+                                                "name1":  "] finish series",
+                                                "name2":  "",
+                                                "name3":  "",
+                                                "op":  100
+                                            }
+                                        ],
+                                "symbols":  [
+                                                {
+                                                    "name":  "$mcr",
+                                                    "type":  "bool"
+                                                },
+                                                {
+                                                    "name":  "$oneShot_0000",
+                                                    "type":  "bool"
+                                                },
+                                                {
+                                                    "name":  "$oneShot_0001",
+                                                    "type":  "bool"
+                                                },
+                                                {
+                                                    "name":  "$rung_top",
+                                                    "type":  "bool"
+                                                },
+                                                {
+                                                    "name":  "$sv_a",
+                                                    "type":  "int"
+                                                },
+                                                {
+                                                    "name":  "$sv_b",
+                                                    "type":  "int"
+                                                },
+                                                {
+                                                    "name":  "$sv_d",
+                                                    "type":  "int"
+                                                },
+                                                {
+                                                    "name":  "$sv_e",
+                                                    "type":  "int"
+                                                },
+                                                {
+                                                    "name":  "$sv_p",
+                                                    "type":  "int"
+                                                },
+                                                {
+                                                    "name":  "$sv_v",
+                                                    "type":  "int"
+                                                },
+                                                {
+                                                    "name":  "X0_0",
+                                                    "type":  "bool"
+                                                },
+                                                {
+                                                    "name":  "X0_1",
+                                                    "type":  "bool"
+                                                },
+                                                {
+                                                    "name":  "X0_2",
+                                                    "type":  "bool"
+                                                },
+                                                {
+                                                    "name":  "X0_4",
+                                                    "type":  "bool"
+                                                },
+                                                {
+                                                    "name":  "Y0_0",
+                                                    "type":  "bool"
+                                                }
+                                            ],
+                                "version":  1
+                            },
+                     "kind":  "PROGRAM",
+                     "ladder":  {
+                                    "Baud":  2400,
+                                    "Crystal":  4000000,
+                                    "Cycle":  1000,
+                                    "Program":  [
+                                                    {
+                                                        "Leafs":  [
+                                                                      {
+                                                                          "Contacts":  {
+                                                                                           "Falling":  0,
+                                                                                           "Name":  "X0_0",
+                                                                                           "Negated":  0,
+                                                                                           "Rising":  0
+                                                                                       },
+                                                                          "Type":  16
+                                                                      },
+                                                                      {
+                                                                          "Coil":  {
+                                                                                       "Name":  "Y0_0",
+                                                                                       "Negated":  0,
+                                                                                       "ResetOnly":  0,
+                                                                                       "SetOnly":  0
+                                                                                   },
+                                                                          "Type":  17
+                                                                      }
+                                                                  ],
+                                                        "Type":  2
+                                                    },
+                                                    {
+                                                        "Leafs":  [
+                                                                      {
+                                                                          "Contacts":  {
+                                                                                           "Falling":  0,
+                                                                                           "Name":  "X0_1",
+                                                                                           "Negated":  0,
+                                                                                           "Rising":  0
+                                                                                       },
+                                                                          "Type":  16
+                                                                      },
+                                                                      {
+                                                                          "Servo":  {
+                                                                                        "Abs":  "1",
+                                                                                        "Acc":  "500",
+                                                                                        "Axis":  "0",
+                                                                                        "Dec":  "500",
+                                                                                        "Position":  "10000",
+                                                                                        "Speed":  "2000"
+                                                                                    },
+                                                                          "Type":  61
+                                                                      }
+                                                                  ],
+                                                        "Type":  2
+                                                    },
+                                                    {
+                                                        "Leafs":  [
+                                                                      {
+                                                                          "Contacts":  {
+                                                                                           "Falling":  0,
+                                                                                           "Name":  "X0_2",
+                                                                                           "Negated":  0,
+                                                                                           "Rising":  0
+                                                                                       },
+                                                                          "Type":  16
+                                                                      },
+                                                                      {
+                                                                          "Servo":  {
+                                                                                        "Abs":  "1",
+                                                                                        "Acc":  "0",
+                                                                                        "Axis":  "0",
+                                                                                        "Dec":  "0",
+                                                                                        "Position":  "0",
+                                                                                        "Speed":  "0"
+                                                                                    },
+                                                                          "Type":  63
+                                                                      }
+                                                                  ],
+                                                        "Type":  2
+                                                    },
+                                                    {
+                                                        "Leafs":  [
+                                                                      {
+                                                                          "Contacts":  {
+                                                                                           "Falling":  0,
+                                                                                           "Name":  "X0_4",
+                                                                                           "Negated":  0,
+                                                                                           "Rising":  0
+                                                                                       },
+                                                                          "Type":  16
+                                                                      },
+                                                                      {
+                                                                          "StCall":  {
+                                                                                         "Instance":  "Counter1",
+                                                                                         "Mapping":  "preset=X0_4,done=Y0_3",
+                                                                                         "Pou":  "Counter"
+                                                                                     },
+                                                                          "Type":  66
+                                                                      }
+                                                                  ],
+                                                        "Type":  2
+                                                    }
+                                                ]
+                                },
+                     "language":  "ld",
+                     "name":  "Main",
+                     "vars":  [
+
+                              ]
+                 },
+                 {
+                     "kind":  "FUNCTION_BLOCK",
+                     "language":  "st",
+                     "name":  "Counter",
+                     "text":  "FUNCTION_BLOCK Counter\nVAR_INPUT preset : INT; END_VAR\nVAR_OUTPUT done : BOOL; acc : INT; END_VAR\nacc := acc + 1;\nIF acc \u003e= preset THEN\n  done := TRUE;\nELSE\n  done := FALSE;\nEND_IF;\nEND_FUNCTION_BLOCK",
+                     "vars":  [
+
+                              ]
+                 },
+                 {
+                     "kind":  "PROGRAM",
+                     "language":  "st",
+                     "name":  "MAIN",
+                     "text":  "PROGRAM MAIN\nVAR\n  mcEn : BOOL;\n  mcGo : BOOL;\n  powM : MC_Power;\n  mabM : MC_MoveAbsolute;\n  mpos : LREAL;\nEND_VAR\npowM(Axis := AX0, Enable := mcEn, EnablePositive := TRUE, EnableNegative := TRUE);\nmabM(Axis := AX0, Execute := mcGo, Position := 5000.0, Velocity := 1000.0,\n     Acceleration := 1000.0, Deceleration := 1000.0, Jerk := 0.0,\n     Direction := 0, BufferMode := 0);\nmpos := __MC_GET_R(AX0.Id, 100);\nIF X0_3 THEN\n  Y0_1 := TRUE;\nELSE\n  Y0_1 := FALSE;\nEND_IF;\nIF Counter1_done THEN\n  Y0_2 := TRUE;\nELSE\n  Y0_2 := FALSE;\nEND_IF;\nEND_PROGRAM",
+                     "vars":  [
+
+                              ]
+                 }
+             ],
+    "selftest":  {
+                     "inputs":  {
+                                    "0":  {
+                                              "X0_1":  1,
+                                              "X0_2":  1,
+                                              "X0_4":  1
+                                          },
+                                    "1":  {
+                                              "mcEn":  1
+                                          },
+                                    "2":  {
+                                              "mcGo":  1
+                                          },
+                                    "3":  {
+                                              "X0_4":  1
+                                          },
+                                    "4":  {
+                                              "X0_4":  1
+                                          },
+                                    "510":  {
+                                                "mcGo":  1
+                                            }
+                                }
+                 },
+    "tasks":  [
+
+              ]
+}

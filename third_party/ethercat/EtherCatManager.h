@@ -118,5 +118,11 @@ private:
 	void PO2SOConfig(uint16_t slave);
 	void WaitSend();
 	bool IsIO(uint16_t slave)const;
+	// 本驱动自家那块 IO 卡在过程数据**前面**塞了一个 16 位状态字（读法 inputs+2、
+	// Ibits-16 就是为它写的）。这是厂商私有布局，不能当成所有从站的通则：
+	// 第三方 16 点 DI 模块（Ibits==16）按这条约定就会被判成"没有用户数据"、
+	// 整块卡当非 IO 用。所以判 IO 看拓扑、剥不剥状态头看型号。
+	bool HasIoStatusHeader(uint16_t slave)const;
+	int IoHeaderBits(uint16_t slave)const;   // 有状态头 = 16，否则 0
 };
 

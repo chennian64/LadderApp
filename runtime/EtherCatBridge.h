@@ -51,6 +51,9 @@ public:
     bool Up() const { return up_; }
 
     // ---- 生命周期（以下仅 Up() 后调用；未 Up 时为安全 no-op/0 值）----
+    // cycleTime 单位是**纳秒**（SOEM ec_dcsync0 的 CyclTime，直接写 ESC 周期寄存器）。
+    // 调用方若手上是扫描周期微秒，必须 ×1000 再传 —— 曾因少乘 1000 让 DC 按 1µs 配，
+    // 从站同步丢失。shiftTime 单位同为 ns。
     void SetDCParam(int slave, unsigned cycleTime, int shiftTime);
     void SetHomeParam(int slave, int method, unsigned speedSwitch, unsigned speedZero, unsigned acc);
     void SetMode(int slave, int mode);
@@ -75,8 +78,29 @@ public:
     void Home(int slave);
     void Enable(int slave, bool enable);
     void Stop(int slave);
+    // 故障复位（CiA402 controlword 0x80 序列）与驱动诊断字。
+    void Reset(int slave);
+    unsigned GetErrorCode(int slave);
+    unsigned GetState(int slave);   // CiA402 状态字 0x6041
+    int GetMode(int slave);         // CiA402 模式 0x6061
     bool GetIO(int slave, int idx);
     void SetIO(int slave, int idx, bool value);
+
+    // ---- SDO 参数访问（CiA402 字典；index/subindex/sizeBytes=1/2/4）----
+    // 真机走 ec_SDOread/write（单次总线往返）；fake 走内存字典（写按宽度掩码）。
+    // 返回 false = 读写失败（对象不存在/超时）。
+    bool SdoRead(int slave, unsigned index, int subindex, int sizeBytes,
+                 std::int32_t& value);
+    bool SdoWrite(int slave, unsigned index, int subindex, int sizeBytes,
+                  std::int32_t value);
+
+    // ---- 触摸探针（CiA402 0x60B9 控制/状态 + 0x60BA 锁存位置）----
+    // Arm：写 0x60B9 控制位（bit0 使能锁存，bit1 上升沿，bit2 下降沿）。
+    // Poll：读 0x60B9 状态，锁存有效位（bit1 正沿/bit2 负沿）置位时读 0x60BA。
+    // fake 下 Arm 后首次 Poll 以当前位置锁存（无外部触发源，确定即触发）。
+    bool ProbeArm(int slave, bool risingEdge, bool onlyMeasure);
+    void ProbeAbort(int slave);
+    bool ProbePoll(int slave, bool& triggered, std::int32_t& latchCounts);
     // 从站数字量通道位数（I/O 映射表的越界检查与加载日志用）。
     // 返回 0 = 不知道（主站未运行 / 该从站不是 IO 从站），调用侧不得据此报越界。
     // fake 模式按 kFakeIoBits 上报：没有真实 PDO 描述，报 0 会把所有映射误判成越界。
@@ -102,6 +126,9 @@ public:
     void FakeSetInput(int slave, int idx, bool value);
     bool FakeGetInput(int slave, int idx);
     bool FakeGetOutput(int slave, int idx);
+    // fake 驱动故障注入：置位后 IsError=TRUE、GetState bit3=1、GetErrorCode=code；
+    // Reset() 清除（模拟 CiA402 fault reset 序列）。
+    void FakeSetFault(int slave, bool on, unsigned code = 1);
 
 private:
     // fake 马达单轴状态（fakeMtx_ 保护；运动在 FakeTickLocked 中按 dt 积分推进）
@@ -118,10 +145,22 @@ private:
         bool homing = false;    // 回零中（向 0 运动，固定速度）
         bool enabled = false;
         bool homed = false;
+        bool fault = false;         // 驱动故障（FakeSetFault 注入，Reset 清除）
+        unsigned faultCode = 0;
+        std::uint8_t mode = 0;      // 最近一次 SetMode（GetMode 回读）
+        bool probeArmed = false;    // 触摸探针已布防
+        bool probeLatched = false;  // 已锁存（首次 Poll 置位，等 Abort/重布防）
+        std::int32_t probeLatch = 0;
     };
 
     static long long IoKey(int slave, int idx) {
         return static_cast<long long>(slave) * 65536 + idx;
+    }
+    // fake SDO 字典键：slave / index / subindex 打包（idx<65536 不与 IO 键混用）
+    static std::uint64_t SdoKey(int slave, unsigned index, int subindex) {
+        return (static_cast<std::uint64_t>(slave) << 32) |
+               (static_cast<std::uint64_t>(index) << 8) |
+               static_cast<unsigned>(subindex);
     }
     void FakeRampLocked(FakeMotor& m, int32_t targetVel, unsigned acc, double dt);
     void FakeTickLocked(FakeMotor& m);
@@ -137,6 +176,7 @@ private:
     std::map<int, FakeMotor> fakeMotors_;
     std::map<long long, bool> fakeIn_;   // key = slave*65536 + idx
     std::map<long long, bool> fakeOut_;
+    std::map<std::uint64_t, std::int32_t> fakeSdo_;  // fake SDO 字典（写时按宽度掩码）
 };
 
 } // namespace rt

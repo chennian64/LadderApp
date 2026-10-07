@@ -35,6 +35,12 @@ NewPouDialog::NewPouDialog(QWidget* parent) : QDialog(parent)
     m_name->setPlaceholderText(tr("如 MOTOR_CTRL"));
     form->addRow(tr("名称"), m_name);
 
+    // 目标分组（文件夹）：从树上"在此新建 POU…"进来时有值
+    m_folderHint = new QLabel(this);
+    m_folderHint->setObjectName(QStringLiteral("hintLabel"));
+    m_folderHint->setVisible(false);
+    form->addRow(tr("分组"), m_folderHint);
+
     m_kind = new QComboBox(this);
     m_kind->addItem(tr("程序（PROGRAM）"), int(ladderapp::PouKind::Program));
     m_kind->addItem(tr("功能块（FUNCTION_BLOCK）"), int(ladderapp::PouKind::FunctionBlock));
@@ -51,22 +57,39 @@ NewPouDialog::NewPouDialog(QWidget* parent) : QDialog(parent)
 
     auto* note = new QLabel(this);
     note->setObjectName(QStringLiteral("hintLabel"));
-    note->setText(tr("功能块与函数（v1）仅支持 ST 语言；\n"
-                     "梯形图（LD）仅用于程序（PROGRAM），新建后双击设备树条目打开。"));
+    note->setText(tr("五种语言（LD/ST/IL/FBD/SFC）都能写程序、功能块与函数。\n"
+                     "非 ST 的接口由变量表的「类别」列决定：INPUT / OUTPUT / IN_OUT；\n"
+                     "函数（FUNCTION）另需一个与 POU 同名的 OUTPUT 变量当返回值。"));
+    note->setWordWrap(true);
     form->addRow(note);
-    auto updateLangLock = [this] {
-        const bool isProgram = m_kind->currentData().toInt() ==
-                               int(ladderapp::PouKind::Program);
-        // 非 PROGRAM 类型锁定为 ST；LD 仅 PROGRAM 可选
-        if (!isProgram) {
-            m_lang->setCurrentIndex(
-                m_lang->findData(int(ladderapp::PouLanguage::St)));
-            m_lang->setEnabled(false);
-        } else {
-            m_lang->setEnabled(true);
-        }
+    // 语言不再随 POU 类型锁定：FB/FUNCTION 也能用 LD/IL/FBD/SFC 写（装载期同样
+    // 内联进调用方）。唯一要提醒的是"接口从变量表派生"，所以下面写清声明约定。
+    auto updateLangHint = [this, note] {
+        const int kind = m_kind->currentData().toInt();
+        const bool isFn = kind == int(ladderapp::PouKind::Function);
+        const bool isFb = kind == int(ladderapp::PouKind::FunctionBlock);
+        const bool isSt = m_lang->currentData().toInt() == int(ladderapp::PouLanguage::St);
+        if (isFn && !isSt)
+            note->setText(tr("函数（FUNCTION，%1 写）：接口取变量表的 INPUT/IN_OUT，\n"
+                             "返回值取「与 POU 同名的那个 OUTPUT 变量」。\n"
+                             "没写同名变量 = 无返回值（按 VOID 处理）。")
+                              .arg(m_lang->currentText()));
+        else if ((isFn || isFb) && isSt)
+            note->setText(tr("ST 写：FUNCTION_BLOCK / FUNCTION 的形参写在 VAR_INPUT / "
+                             "VAR_OUTPUT / VAR_IN_OUT 段里，\n"
+                             "函数返回值写在 POU 声明头上（FUNCTION f : INT）。"));
+        else if (isFn || isFb)
+            note->setText(tr("功能块（FUNCTION_BLOCK，%1 写）：接口取变量表的 INPUT / "
+                             "OUTPUT / IN_OUT 行，\n"
+                             "体内可用实例状态（跨扫描周期保持）。")
+                              .arg(m_lang->currentText()));
+        else
+            note->setText(tr("五种语言（LD/ST/IL/FBD/SFC）都能写程序、功能块与函数。\n"
+                             "非 ST 的接口由变量表的「类别」列决定。"));
     };
-    connect(m_kind, &QComboBox::currentIndexChanged, this, updateLangLock);
+    connect(m_kind, &QComboBox::currentIndexChanged, this, updateLangHint);
+    connect(m_lang, &QComboBox::currentIndexChanged, this, updateLangHint);
+    updateLangHint();   // 初值也要提示（默认 程序 + LD）
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                                          this);
@@ -88,14 +111,20 @@ NewPouDialog::NewPouDialog(QWidget* parent) : QDialog(parent)
     resize(380, 220);
 }
 
+void NewPouDialog::SetFolderHint(const QString& folder)
+{
+    if (m_folderHint == nullptr) return;
+    m_folderHint->setText(folder.isEmpty() ? tr("（根目录）") : folder);
+    m_folderHint->setVisible(true);
+}
+
 ladderapp::PouDoc NewPouDialog::Result() const
 {
     ladderapp::PouDoc p;
     p.name = m_name->text().trimmed().toStdString();
     p.kind = ladderapp::PouKind(m_kind->currentData().toInt());
-    p.language = m_lang->isEnabled()
-                     ? ladderapp::PouLanguage(m_lang->currentData().toInt())
-                     : ladderapp::PouLanguage::St;
+    // 语言不再随类型锁定：FB/FUNCTION 也支持 LD/IL/FBD/SFC（装载期内联展开）
+    p.language = ladderapp::PouLanguage(m_lang->currentData().toInt());
     if (p.language == ladderapp::PouLanguage::St) {
         p.text = std::string(ladderapp::PouKindName(p.kind)) + " " + p.name + "\n" +
                  (p.kind == ladderapp::PouKind::Program

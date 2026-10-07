@@ -255,7 +255,12 @@ bool ImportLibrary(const LibraryDoc& lib, const std::string& file, ProjectDoc& d
     ref.file = file;
 
     for (const auto& p : lib.pous) {
-        doc.pous.push_back(p);
+        // 分组（文件夹）是导出方工程的组织方式，对导入方没有意义：一律落根目录，
+        // 由用户自己拖进本工程的分组里。不清的话 AllFolderPaths 会按 POU 的 group
+        // 前缀凭空造出导出方那套文件夹（台账里根本没有它们）。
+        ladderapp::PouDoc imported = p;
+        imported.group.clear();
+        doc.pous.push_back(std::move(imported));
         ref.pous.push_back(p.name);
         rep.pous.push_back(p.name);
     }

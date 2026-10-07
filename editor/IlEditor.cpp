@@ -1,4 +1,5 @@
 #include "IlEditor.h"
+#include "EditorSettings.h"
 #include "IlHighlighter.h"
 
 #include <QKeyEvent>
@@ -11,11 +12,13 @@ constexpr int kMargin = 6;
 
 IlEditor::IlEditor(QWidget* parent) : QPlainTextEdit(parent)
 {
-    QFont f(QStringLiteral("Consolas"));
-    f.setStyleHint(QFont::Monospace);
-    f.setPointSize(10);
-    setFont(f);
-    setTabStopDistance(fontMetrics().horizontalAdvance(QLatin1Char(' ')) * 4);
+    // 字体/制表宽与 ST 编辑器同源（EditorSettings）；换行保持固定不折行
+    m_envListenerId = ladderapp::EditorSettings::AddListener(
+        [this] {
+            ladderapp::EditorSettings::ApplyTo(this);
+            setLineWrapMode(QPlainTextEdit::NoWrap);
+        });
+    ladderapp::EditorSettings::ApplyTo(this);
     setLineWrapMode(QPlainTextEdit::NoWrap);
     setFrameShape(QFrame::NoFrame);
 
@@ -43,6 +46,12 @@ IlEditor::IlEditor(QWidget* parent) : QPlainTextEdit(parent)
         setExtraSelections(sels);
     });
     updateSidebarViewport();
+}
+
+IlEditor::~IlEditor()
+{
+    if (m_envListenerId >= 0)
+        ladderapp::EditorSettings::RemoveListener(m_envListenerId);
 }
 
 int IlEditor::SidebarWidth() const
@@ -145,10 +154,13 @@ IlEditorSidebar::IlEditorSidebar(IlEditor* editor)
 
 void IlEditorSidebar::paintEvent(QPaintEvent*)
 {
+    using namespace ladderapp::EditorSettings;
     QPainter p(this);
-    // 行号栏配色跟随主题（与代码区背景白/黑对应）
+    // 行号栏配色走 EditorSettings"行号栏与调试"组（与 ST 侧边栏同一套：
+    // 原 IL 底色 0x18/0xf0 统一为 ST 的 37/240；右缘分隔线是 1px 细节，仍内定）
+    p.fillRect(rect(), Canvas::Color(Canvas::Sidebar, Canvas::SbLineBg));
+    // 右缘分隔线是 1px 细节，未开放配置，仍按主题内定
     const bool dark = palette().color(QPalette::Window).lightness() < 128;
-    p.fillRect(rect(), dark ? QColor(0x18, 0x18, 0x18) : QColor(0xf0, 0xf0, 0xf0));
     p.setPen(dark ? QColor(0x55, 0x55, 0x55) : QColor(0xc8, 0xc8, 0xc8));
     p.drawLine(rect().topRight(), rect().bottomRight());
 
@@ -163,10 +175,9 @@ void IlEditorSidebar::paintEvent(QPaintEvent*)
     while (block.isValid() && top <= height()) {
         if (block.isVisible() && bottom >= 0) {
             const int line = blockNumber + 1;
-            p.setPen(line == curLine ? (dark ? QColor(0xE8, 0xE8, 0xE8)
-                                             : QColor(0x1f, 0x1f, 0x1f))
-                                     : (dark ? QColor(0x6a, 0x6a, 0x6a)
-                                             : QColor(0x9a, 0x9a, 0x9a)));
+            p.setPen(Canvas::Color(Canvas::Sidebar, line == curLine
+                                                      ? Canvas::SbCurText
+                                                      : Canvas::SbLineText));
             p.drawText(0, top, width() - 2 * kMargin, fontMetrics().height(),
                        Qt::AlignRight, QString::number(line));
         }

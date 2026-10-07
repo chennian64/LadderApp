@@ -4,10 +4,15 @@
 //   - simulate 的 _needRedraw/叶子状态等 UI 副作用全部省略；
 //   - simulate DIV 除零报错停机 -> 这里按规格仅置 0（MOD 除零两侧均已置 0）；
 //   - 移位/轮转两侧都显式 &63，且 NEG/SHL/SHR/ROL/ROR 语义已对齐；
-//   - 已知残留差异：Op 27 (NOT) 两侧都是逻辑非（!x）。ST 已按声明类型分流——BOOL
-//     走 27、BYTE/WORD/DWORD 由生成期展开为"XOR 宽度掩码"（StCodegen 的 Not 分支），
-//     所以浮点/位串在 ST 侧不再有静默错；梯形图与 FBD 的操作数没有类型标注，
-//     仍只能按逻辑非处理（工具箱文案已相应改为"逻辑取反（0/1）"）。
+//   - 位宽语义统一走 Op 的 literal（DeclaredWidth/WidthMask 两个助手，SHL/SHR/ROL/
+//     ROR/OP_BIT_NOT 共用）。ST 侧由 StCodegen 按声明类型下传；梯形图/FBD 的元件与
+//     图元只存变量名、编译期拿不到类型，改由宿主装载期按声明表补注（stengine 的
+//     StAnnotateOpBits）。解析不到时按 64 位存储宽度兜底。
+//   - NOT 拆成两个 Op：OP_NOT(27) 是**逻辑非**（!x → 0/1），ST 里 !、边沿检测、
+//     布尔归一化都靠它；OP_BIT_NOT(246) 是**按位取反**（IEC 61131-3 对 ANY_BIT 的
+//     NOT 要求按位）。ST 的 NOT 生成期已按声明类型分流（BOOL 走 27，位串展开成
+//     "XOR 宽度掩码"），梯形图的字逻辑 NOT 现在走 246 + 装载期补注的位宽。
+//     FBD 的 NOT 是 BOOL 函数（块库标 boolOut），按逻辑非是对的，不动。
 // IF 组(50-59) 原为递归（IfConditionTrue/False），此处改为非递归显式扫描 +
 // ifDepth_ 计数：语义逐分支对齐原实现（见各分支注释），断点暂停/恢复可精确续跑。
 #include "ladderapp/irvm/IrInterpreter.h"
@@ -27,6 +32,7 @@
 #include <filesystem>
 #include <limits>
 #include <regex>
+#include <set>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -87,6 +93,23 @@ constexpr bool IsIfGroup(int op) {
 }
 
 constexpr long long kShiftMask = 63;  // x86 64 位移位计数硬件掩码
+
+// 移位/旋转/按位取反的**声明位宽**：由 Op 的 literal 携带（codegen 按声明类型下传，
+// LD/FBD 由宿主装载期按声明表补注）。缺省或非法定宽度一律按 64 位存储宽度处理 ——
+// 这条缺省与"梯形图产物不带宽度"和"名字在声明表里查不到"两种情况都兜得住。
+// 只认 1/2/4/8/16/32/64（IEC 全部位串/整型宽度 + BOOL 1 位）。
+int DeclaredWidth(const IrOp& a) {
+    long long w = a.literal.AsInt();
+    switch (w) {
+    case 1: case 2: case 4: case 8: case 16: case 32: case 64: return static_cast<int>(w);
+    default: return 64;
+    }
+}
+
+// 宽度掩码：w>=64 时是全 1（不截断）
+unsigned long long WidthMask(int w) {
+    return w >= 64 ? ~0ULL : ((1ULL << w) - 1ULL);
+}
 
 // 整数平方根（向下取整）：浮点估算 + 校正，保证精确且确定性。
 long long ISqrt(long long v) {
@@ -440,6 +463,17 @@ bool IrInterpreter::IsRetain(const std::string& name) const {
     return std::binary_search(retains_.begin(), retains_.end(), name);
 }
 
+void IrInterpreter::SetPersistentVars(std::vector<std::string> names) {
+    persistents_.assign(std::make_move_iterator(names.begin()),
+                        std::make_move_iterator(names.end()));
+    std::sort(persistents_.begin(), persistents_.end());
+    persistents_.shrink_to_fit();
+}
+
+bool IrInterpreter::IsPersistent(const std::string& name) const {
+    return std::binary_search(persistents_.begin(), persistents_.end(), name);
+}
+
 std::vector<unsigned char>& IrInterpreter::Image(DirectArea area) {
     return image_[area == DirectArea::Input ? 0
                   : area == DirectArea::Output ? 1 : 2];
@@ -574,6 +608,39 @@ void IrInterpreter::RefreshInputs() {
     img.resize(n, 0);
     if (n == 0) return;
     ioBoard_->ReadInputs(img.data(), n);
+    ReapplyForcedInputs();
+}
+
+// 强制表也要压住"输入注入"。映像刷新是一次整体搬运（ReadInputs 直接写 image_），
+// 不走 SetVar 那条带 ForcedBlocks 闸门的路径 —— 而命名 ioBits 现在就住在映像里
+// （与 %I/%Q 同一条通路），不补这一步的话：强制 IN0 := 0，下一拍周期头又把现场值
+// 1 灌回来，强制形同虚设。强制的语义就是"比程序与输入都优先"，所以这里按强制表
+// 把被强制的那些输入格写回强制值。
+void IrInterpreter::ReapplyForcedInputs() {
+    if (forced_.empty()) return;
+    std::vector<unsigned char>& img = Image(DirectArea::Input);
+    for (const auto& kv : forced_) {
+        const DirectAddr* pd = DirectView(kv.first);
+        if (pd == nullptr || pd->area != DirectArea::Input) continue;
+        const DirectAddr& d = *pd;
+        if (d.isBit()) {
+            const int bit = d.bit < 0 ? 0 : d.bit;
+            const long long by = d.bitByte();
+            if (by < 0 || static_cast<size_t>(by) >= img.size()) continue;
+            const unsigned char mask = static_cast<unsigned char>(1u << bit);
+            if (kv.second.AsInt() != 0) img[static_cast<size_t>(by)] |= mask;
+            else                        img[static_cast<size_t>(by)] =
+                                            static_cast<unsigned char>(img[static_cast<size_t>(by)] & ~mask);
+        } else {
+            const int nb = (d.bits > 0 ? d.bits : 8) / 8;
+            if (d.byte < 0 || nb <= 0) continue;
+            if (static_cast<size_t>(d.byte + nb) > img.size()) continue;
+            const unsigned long long u = static_cast<unsigned long long>(kv.second.AsInt());
+            for (int i = 0; i < nb; ++i)
+                img[static_cast<size_t>(d.byte) + static_cast<size_t>(i)] =
+                    static_cast<unsigned char>((u >> (8 * i)) & 0xFFu);
+        }
+    }
 }
 
 // 周期尾：%Q 映像 → 板上输出。映像比板短时按 0 补齐再推（程序这轮没写的输出点
@@ -594,9 +661,24 @@ void IrInterpreter::FlushOutputs() {
     ioBoard_->WriteOutputs(img.data(), n);
 }
 
+// 名字 -> 值的唯一入口。存储层是"槽数组（slotVals_）+ 名字索引（slotIds_）"，
+// 所以任何"给我那个变量的 IrValue"都必须从这里走 —— 旧代码里那些直接摸
+// vars_ 的地方（整槽拷贝、快照、SetForce 探形态）现在都改成本函数。
+IrValue& IrInterpreter::VarRef(const std::string& name, const IrValue& init) {
+    const auto it = slotIds_.find(name);
+    if (it != slotIds_.end()) return slotVals_[static_cast<std::size_t>(it->second)];
+    // 首次访问：分配槽号并把三个容器同步长大（slotIds_/slotNames_/slotVals_
+    // 的下标必须始终一一对应，长度也必须相等）。
+    const int id = static_cast<int>(slotNames_.size());
+    slotIds_.emplace(name, id);
+    slotNames_.push_back(name);
+    slotVals_.emplace_back(init);
+    return slotVals_.back();
+}
+
 bool IrInterpreter::KnownVar(const std::string& name) {
     if (auto a = aliases_.find(name); a != aliases_.end()) return KnownVar(a->second.target);
-    if (vars_.count(name) > 0) return true;
+    if (slotIds_.count(name) > 0) return true;
     return DirectView(name) != nullptr;
 }
 
@@ -644,11 +726,16 @@ bool IrInterpreter::SetForce(const std::string& name, const IrValue& v, std::str
         return false;
     }
     const bool direct = IsDirectName(slot);
-    const auto cur = vars_.find(slot);
-    const bool slotStr = slotForm == 's' ||
-                         (!direct && cur != vars_.end() && cur->second.IsStr());
-    const bool slotReal = slotForm == 'r' ||
-                          (!direct && !slotStr && cur != vars_.end() && cur->second.IsReal());
+    // 形态判定要看**已存在的那个槽**是什么形态。槽数组下这一步是"名字换槽号
+    // 再取值"，与旧版按名字查 map 得到的是同一份结论。
+    const auto cur = slotIds_.find(slot);
+    const auto curVal = [&]() -> const IrValue* {
+        return cur != slotIds_.end() ? &slotVals_[static_cast<std::size_t>(cur->second)] : nullptr;
+    };
+    const IrValue* curPtr = curVal();
+    const bool slotStr = slotForm == 's' || (!direct && curPtr != nullptr && curPtr->IsStr());
+    const bool slotReal =
+        slotForm == 'r' || (!direct && !slotStr && curPtr != nullptr && curPtr->IsReal());
     if (v.IsStr() != slotStr) {
         why = slotStr ? ("'" + slot + "' 是字符串槽，强制值必须是字符串（收到数值）")
                       : ("'" + slot + "' 不是字符串槽，不能用字符串强制");
@@ -678,6 +765,7 @@ bool IrInterpreter::SetForce(const std::string& name, const IrValue& v, std::str
     else if (slotReal) stored = IrValue::FromReal(GetReal(slot));
     else stored = IrValue(GetVar(slot));
     forced_[slot] = stored;
+    SyncSlotForced(slot, true);
     return true;
 }
 
@@ -688,6 +776,7 @@ bool IrInterpreter::ReleaseForce(const std::string& name) {
     if (it == forced_.end()) return false;
     forced_.erase(it);
     forceWarned_.erase(slot);   // 再强制时该重新告警一次
+    SyncSlotForced(slot, false);
     return true;
 }
 
@@ -695,7 +784,33 @@ std::size_t IrInterpreter::ReleaseAllForces() {
     const std::size_t n = forced_.size();
     forced_.clear();
     forceWarned_.clear();
+    // 槽标志是 forced_ 的缓存，必须一起清 —— 漏了会让"已经撤除的强制点"
+    // 在机器码路径上继续吞写入，而解释器路径已经不吞了。
+    // 这条是全表扫描，但撤除全部强制只在装载/停机时发生，不在热路径上。
+    for (IrValue& v : slotVals_) v.SetForced(false);
     return n;
+}
+
+std::vector<std::string> IrInterpreter::IndirectVarNames() {
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    // 地址形态的名字与登记的 AT 定位名：DirectView 一次性覆盖这两类
+    //（它先查地址语法、再查 dirAliases_ 登记表）。
+    for (const auto& kv : slotIds_) {
+        if (DirectView(kv.first) != nullptr && seen.insert(kv.first).second)
+            out.push_back(kv.first);
+    }
+    // VAR_ACCESS 访问名：它们是别名，值落在目标槽上，自己不占存储
+    for (const std::string& a : aliasOrder_)
+        if (seen.insert(a).second) out.push_back(a);
+    return out;
+}
+
+void IrInterpreter::SyncSlotForced(const std::string& slot, bool forced) {
+    if (IsDirectName(slot)) return;  // 直接地址走映像，不在槽数组里
+    const auto it = slotIds_.find(slot);
+    if (it == slotIds_.end()) return;
+    slotVals_[static_cast<std::size_t>(it->second)].SetForced(forced);
 }
 
 bool IrInterpreter::IsForced(const std::string& name) {
@@ -705,7 +820,9 @@ bool IrInterpreter::IsForced(const std::string& name) {
 
 std::map<std::string, long long> IrInterpreter::IntSnapshot() {
     std::map<std::string, long long> out;
-    for (const auto& kv : vars_) out.emplace(kv.first, kv.second.AsInt());
+    // 槽数组是唯一存储：槽号即下标，名字按同序存在 slotNames_ 里
+    for (std::size_t i = 0; i < slotVals_.size(); ++i)
+        out.emplace(slotNames_[i], slotVals_[i].AsInt());
     // 已被本项目触及的直接寻址单元（名字或裸地址形态）也出行，否则 % 侧的变量
     // 在监视表里整个看不见。这里必须**覆盖** vars_ 那一行：装载期先 SetVar 建过槽
     // 的名字后来被定位到映像时，vars_ 里那份是死值，权威值在映像里。
@@ -720,7 +837,8 @@ std::map<std::string, long long> IrInterpreter::IntSnapshot() {
 
 std::map<std::string, IrValue> IrInterpreter::ValueSnapshot() {
     std::map<std::string, IrValue> out;
-    for (const auto& kv : vars_) out.emplace(kv.first, kv.second);
+    for (std::size_t i = 0; i < slotVals_.size(); ++i)
+        out.emplace(slotNames_[i], slotVals_[i]);
     for (const auto& kv : dirCache_)
         if (kv.second.ok) out[kv.first] = IrValue(GetVar(kv.first));
     for (const auto& kv : dirAliases_) out[kv.first] = IrValue(GetVar(kv.first));
@@ -729,9 +847,9 @@ std::map<std::string, IrValue> IrInterpreter::ValueSnapshot() {
     for (const auto& alias : aliasOrder_) {
         auto a = aliases_.find(alias);
         if (a == aliases_.end()) continue;
-        auto t = vars_.find(a->second.target);
-        out[alias] = (t != vars_.end() && !IsDirectName(a->second.target))
-                         ? t->second
+        auto t = slotIds_.find(a->second.target);
+        out[alias] = (t != slotIds_.end() && !IsDirectName(a->second.target))
+                         ? slotVals_[static_cast<std::size_t>(t->second)]
                          : IrValue(GetVar(alias));
     }
     return out;
@@ -821,10 +939,8 @@ long long IrInterpreter::GetVar(const std::string& name) {
     if (auto a = aliases_.find(name); a != aliases_.end()) return GetVar(a->second.target);
     long long v = 0;
     if (ReadDirect(name, &v)) return v;
-    auto it = vars_.find(name);
-    if (it != vars_.end()) return it->second.AsInt();
-    vars_.emplace(name, IrValue(0));  // 读即建 0：保持历史行为（监视表按快照出行）
-    return 0;
+    // 读即建 0：保持历史行为（监视表按快照出行）
+    return VarRef(name, IrValue(0)).AsInt();
 }
 
 void IrInterpreter::SetVar(const std::string& name, long long v) {
@@ -839,24 +955,25 @@ void IrInterpreter::SetVar(const std::string& name, long long v) {
     }
     if (ForcedBlocks(name)) return;
     if (WriteDirect(name, v)) return;
-    vars_[name] = IrValue(v);
+    VarRef(name, IrValue(0)) = IrValue(v);
 }
 
 void IrInterpreter::InitVar(const std::string& name, long long v) {
-    // 装载期的初始化：RETAIN 变量若已有值则跳过，值就跨工程重载保留
-    // （IEC RETAIN 语义）。运行期写入仍走 SetVar，不受此限制。
+    // 装载期的初始化：RETAIN / PERSISTENT 变量若已有值则跳过，值就跨工程重载
+    // 保留（IEC 语义）。运行期写入仍走 SetVar，不受此限制。
+    // 注意这里对两者是**同一条**判定 —— 它们的差别不在"装载时保不保"，
+    // 而在宿主什么时候清除（冷复位清 RETAIN 不清 PERSISTENT，见 RuntimeEngine::Reset）。
     if (IsDirectName(name)) { WriteDirect(name, v); return; }
-    if (IsRetain(name) && vars_.count(name)) return;
-    vars_[name] = IrValue(v);
+    if ((IsRetain(name) || IsPersistent(name)) && slotIds_.count(name)) return;
+    VarRef(name, IrValue(0)) = IrValue(v);
 }
 
 double IrInterpreter::GetReal(const std::string& name) {
     if (auto a = aliases_.find(name); a != aliases_.end())
         return GetReal(a->second.target);
-    auto it = vars_.find(name);
-    if (it != vars_.end()) return it->second.AsReal();
-    vars_.emplace(name, IrValue::FromReal(0.0));
-    return 0.0;
+    // 首次读到就建**浮点形态**的 0 槽（不是整数形态）：形态是槽的固有属性，
+    // 建错了监视表会把这个 REAL 变量显示成整型。
+    return VarRef(name, IrValue::FromReal(0.0)).AsReal();
 }
 
 void IrInterpreter::SetReal(const std::string& name, double v) {
@@ -869,18 +986,14 @@ void IrInterpreter::SetReal(const std::string& name, double v) {
         return;
     }
     if (ForcedBlocks(name)) return;
-    vars_[name] = IrValue::FromReal(v);
+    VarRef(name, IrValue(0)) = IrValue::FromReal(v);
 }
 
 std::string IrInterpreter::GetStr(const std::string& name) {
     if (auto a = aliases_.find(name); a != aliases_.end())
         return GetStr(a->second.target);
-    auto it = vars_.find(name);
-    if (it == vars_.end()) {
-        vars_.emplace(name, IrValue::FromStr(std::string()));
-        return std::string();
-    }
-    return it->second.AsStr();
+    // 同 GetReal：首次读到就建**字符串形态**的空串槽
+    return VarRef(name, IrValue::FromStr(std::string())).AsStr();
 }
 
 void IrInterpreter::SetStr(const std::string& name, const std::string& v, long long aux) {
@@ -901,7 +1014,7 @@ void IrInterpreter::SetStr(const std::string& name, const std::string& v, long l
         if (ladderapp::ir::StrAuxWide(aux)) s = Utf8TakeFirst(s, static_cast<size_t>(cap));
         else if (static_cast<long long>(s.size()) > cap) s.resize(static_cast<size_t>(cap));
     }
-    vars_[name] = IrValue::FromStr(std::move(s));
+    VarRef(name, IrValue(0)) = IrValue::FromStr(std::move(s));
 }
 
 // fscanf 读到值后若停在值间空白，feof 指示器不置位（只有越过流尾才置）；
@@ -973,11 +1086,12 @@ void IrInterpreter::WriteVarBit(const std::string& name, long long bit, bool on)
 int IrInterpreter::SlotOf(const std::string& name) {
     auto it = slotIds_.find(name);
     if (it != slotIds_.end()) return it->second;
-    const int id = static_cast<int>(slotNames_.size());
-    slotNames_.push_back(name);
-    slotIds_.emplace(name, id);
-    GetVar(name);   // 顺带建槽，保证解引用写入时槽存在
-    return id;
+    // 分配一律走 VarRef：槽号索引、名字表、值数组三者必须同步长大。
+    // 这里曾经自己推进 slotNames_/slotIds_ 再调 GetVar，那套写法在旧存储
+    //（vars_ 是独立一张 map）下没问题，但换成"值按槽号存数组"之后，
+    // slotVals_ 会比 slotNames_ 短一格，紧接着按同一个编号取值就越界。
+    VarRef(name, IrValue(0));   // 顺带建槽，保证解引用写入时槽存在
+    return slotIds_.find(name)->second;
 }
 
 bool IrInterpreter::HasBreakpoint(int seg, int pc) const {
@@ -1002,6 +1116,10 @@ void IrInterpreter::CycleStart() {
     curPc_ = 0;
     paused_ = false;
     resumeSkip_ = {-1, -1};
+    // 新周期不带上一段的控制流残值：IF 体内故障（子界陷阱/越界下标/空指针）每拍
+    // 进 +1 而 END_IF 走不到，ifDepth_ 就会无界增长（终至有符号溢出 UB），并永久
+    // 废掉"裸 ELSE/END_IF 停段"这道保护。
+    ResetSegmentControlState();
     // 过程映像的采样点：周期头一次性把板上输入灌进 %I 映像。整个周期里程序读到的
     // 都是这一份快照 —— 这正是过程映像存在的理由（否则同一周期内两次读同一个输入
     // 可能得到不同的值，程序行为就取决于指令排的先后）。
@@ -1035,6 +1153,7 @@ bool IrInterpreter::RunActivation(const std::vector<int>& segIds) {
     elemName_.clear();
     paused_ = false;
     resumeSkip_ = {-1, -1};
+    ResetSegmentControlState();
     for (int seg : segIds) {
         if (seg < 0 || seg >= static_cast<int>(segments_.size())) continue;
         int pc = 0;
@@ -1046,13 +1165,81 @@ bool IrInterpreter::RunActivation(const std::vector<int>& segIds) {
     return false;
 }
 
+// ---- 原生代码（irnative）用的窄接口 ----
+// 三个方法都只是给已有实现开一扇门，不引入第二份语义：RunOpRange 复用
+// RunSegmentFrom 的同一个循环体，EvalIfCondition 复用 GetStr。
+
+int IrInterpreter::RunOpRange(int segIdx, int from, int to) {
+    if (segIdx < 0 || segIdx >= static_cast<int>(segments_.size())) return -1;
+    if (to < from) to = from;
+    int pc = from;
+    RunSegmentFrom(segIdx, pc, to);
+    return pc;
+}
+
+const std::vector<IrOp>& IrInterpreter::SegmentOps(int seg) const {
+    static const std::vector<IrOp> kEmpty;
+    if (seg < 0 || seg >= static_cast<int>(segments_.size())) return kEmpty;
+    return segments_[static_cast<size_t>(seg)];
+}
+
+// 字符串条件求值。只有 OP_IF_STR_EQUALS(172) / OP_IF_STR_LESS(173) 会走到这里
+// —— 它们是 IF 组（必须留在原生控制流里），但条件比较的是字符串。生成器保证
+// 只在这两个 Op 的位置回调本函数，default 分支纯属防御。
+void IrInterpreter::BeginActivation() {
+    // 与 RunActivation 开头逐条一致：参数暂存/元素名缓冲只在一次激活内累积
+    staging_.clear();
+    mcStI_.clear();
+    mcStR_.clear();
+    elemName_.clear();
+    paused_ = false;
+    resumeSkip_ = {-1, -1};
+    ResetSegmentControlState();
+}
+
+void IrInterpreter::RunSegmentOnce(int seg) {
+    if (seg < 0 || seg >= static_cast<int>(segments_.size())) return;
+    int pc = 0;
+    curSeg_ = seg;
+    curPc_ = 0;
+    RunSegmentFrom(seg, pc);
+}
+
+void IrInterpreter::RaiseWarn(int opcode, const std::string& msg) { WarnOnce(opcode, msg); }
+
+void IrInterpreter::NoteForcedWrite(const std::string& name) {
+    // 只借它的"判定 + 限频告警"：写入动作已由生成代码在测到标志位时跳过。
+    (void)ForcedBlocks(name);
+}
+
+bool IrInterpreter::EvalIfCondition(int seg, int pc) {
+    if (seg < 0 || seg >= static_cast<int>(segments_.size())) return false;
+    const std::vector<IrOp>& ops = segments_[static_cast<size_t>(seg)];
+    if (pc < 0 || pc >= static_cast<int>(ops.size())) return false;
+    const IrOp& a = ops[static_cast<size_t>(pc)];
+    switch (a.op) {
+    case OP_IF_STR_EQUALS:
+        return GetStr(a.name1) == GetStr(a.name2);
+    case OP_IF_STR_LESS:
+        return GetStr(a.name1) < GetStr(a.name2);
+    default:
+        // 不可达：按"故障 + 条件不成立"处理，不静默当作成立 ——
+        // 条件被误判为真会把真体当成该走的路，错得很隐蔽。
+        Fault(a.op, "原生代码请求求值的条件 Op 未知，本段停止执行");
+        return false;
+    }
+}
+
 // 契约与 Simulate::SimulateIntCode 相同：从 pc 开始执行；
 // 返回时停在 ELSE/END_IF（供 IF 嵌套扫描；非递归后仅裸 ELSE/END_IF/未知 Op
 // 提前返回）或段尾/END_OF_PROGRAM/断点。
-void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
+// pcLimit 是 irnative 的桥加进来的执行上界：区间 [start, pcLimit) 跑完即返回，
+// 循环体本身一字未动 —— 所以"桥内执行的那几个 Op"与"解释执行的那几个 Op"
+// 走的是同一段代码，语义不可能漂移。
+void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
     const std::vector<IrOp>& ops = segments_[segIdx];
     const int n = static_cast<int>(ops.size());
-    for (; pc < n; pc++) {
+    for (; pc < n && pc < pcLimit; pc++) {
         const IrOp& a = ops[pc];
 
         // 断点检查：命中 = 停在该 Op 执行前；恢复豁免 = 跨过上次暂停的 Op
@@ -1074,12 +1261,18 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             // 若一律 AsInt() 写回，字符串/浮点槽会被静默改成整数形态（形态互斥，
             // 见 IrValue 说明）。因此这里按**源槽形态**拷贝：字符串整串拷、浮点
             // 按浮点拷，其余保持历史上的整数拷贝（含"读即建 0"行为）。
-            const auto src = vars_.find(a.name2);
-            if (src != vars_.end() && src->second.IsStr()) {
-                SetStr(a.name1, src->second.AsStr(), a.aux);
-            } else if (src != vars_.end() && src->second.IsReal()) {
+            const auto src = slotIds_.find(a.name2);
+            const IrValue* srcVal =
+                (src != slotIds_.end()) ? &slotVals_[static_cast<std::size_t>(src->second)]
+                                        : nullptr;
+            if (srcVal != nullptr && srcVal->IsStr()) {
+                SetStr(a.name1, srcVal->AsStr(), a.aux);
+            } else if (srcVal != nullptr && srcVal->IsReal()) {
                 if (ForcedBlocks(a.name1)) break;
-                vars_[a.name1] = src->second;
+                // 必须先把源值**拷贝出来**再写目标：VarRef 首次见到 name1 会新增槽，
+                // 而 slotVals_ 是连续 vector，扩容会让 srcVal 立刻悬垂。
+                const IrValue v = *srcVal;
+                VarRef(a.name1, IrValue(0)) = v;
             } else {
                 SetVar(a.name1, GetVar(a.name2));
             }
@@ -1116,25 +1309,34 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             WriteVarBit(a.name1, a.literal.AsInt() & kShiftMask, false);
             break;
 
-        case OP_SHL:  // 负数左移在 C++ 里是 UB，统一走无符号域再回补
-            SetVar(a.name1, static_cast<long long>(
-                static_cast<unsigned long long>(GetVar(a.name2))
-                << (GetVar(a.name3) & kShiftMask)));
-            break;
-        case OP_SHR: SetVar(a.name1, GetVar(a.name2) >> (GetVar(a.name3) & kShiftMask)); break;
+        case OP_SHL: {  // 负数左移在 C++ 里是 UB，统一走无符号域再回补
+            const int w = DeclaredWidth(a);
+            const unsigned long long mask = WidthMask(w);
+            // 移**前**按声明位宽收一次（否则上一次留下的高位会一起被带走），
+            // 移**后**再收一次 —— 高位溢出必须在这一位宽内丢掉，这就是 IEC
+            // "结果类型 = 操作数类型"的回绕点。缺省 w=64 时两次掩码都是恒等。
+            const unsigned long long v = static_cast<unsigned long long>(GetVar(a.name2)) & mask;
+            const long long n = GetVar(a.name3) & kShiftMask;
+            SetVar(a.name1, static_cast<long long>((v << n) & mask));
+        } break;
+        case OP_SHR: {  // 逻辑右移（无符号域）；同 SHL 按声明位宽
+            const int w = DeclaredWidth(a);
+            const unsigned long long v = static_cast<unsigned long long>(GetVar(a.name2))
+                                         & WidthMask(w);
+            const long long n = GetVar(a.name3) & kShiftMask;
+            SetVar(a.name1, static_cast<long long>(v >> n));
+        } break;
         case OP_ROL: {  // 真旋转（原版为退化的 SHL）。旋转宽度取 literal：StCodegen
                         // 按第一实参的声明位宽下传（8/16/32/64），IEC 语义是在
-                        // 操作数类型宽度内回绕；literal 缺省/非法（梯形图产物）回
-                        // 到 64 位存储宽度，与历史上的存储宽度语义一致。
+                        // 操作数类型宽度内回绕；literal 缺省/非法（梯形图产物，或
+                        // 宿主装载期没能从声明表解析出宽度）回到 64 位存储宽度。
             unsigned long long x = static_cast<unsigned long long>(GetVar(a.name2));
-            long long w = a.literal.AsInt();
-            if (w != 1 && w != 2 && w != 4 && w != 8 && w != 16 && w != 32 && w != 64)
-                w = 64;
+            const int w = DeclaredWidth(a);
             if (w >= 64) {
                 const long long n = GetVar(a.name3) & kShiftMask;
                 SetVar(a.name1, static_cast<long long>((x << n) | (x >> ((64 - n) & 63))));
             } else {
-                const unsigned long long mask = (1ULL << w) - 1;
+                const unsigned long long mask = WidthMask(w);
                 const unsigned long long n =
                     static_cast<unsigned long long>(GetVar(a.name3)) % static_cast<unsigned long long>(w);
                 x &= mask;
@@ -1143,14 +1345,12 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
         } break;
         case OP_ROR: {  // 真旋转（原版右移后丢低位）。宽度口径同 OP_ROL。
             unsigned long long x = static_cast<unsigned long long>(GetVar(a.name2));
-            long long w = a.literal.AsInt();
-            if (w != 1 && w != 2 && w != 4 && w != 8 && w != 16 && w != 32 && w != 64)
-                w = 64;
+            const int w = DeclaredWidth(a);
             if (w >= 64) {
                 const long long n = GetVar(a.name3) & kShiftMask;
                 SetVar(a.name1, static_cast<long long>((x >> n) | (x << ((64 - n) & 63))));
             } else {
-                const unsigned long long mask = (1ULL << w) - 1;
+                const unsigned long long mask = WidthMask(w);
                 const unsigned long long n =
                     static_cast<unsigned long long>(GetVar(a.name3)) % static_cast<unsigned long long>(w);
                 x &= mask;
@@ -1161,7 +1361,12 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
         case OP_AND: SetVar(a.name1, GetVar(a.name2) & GetVar(a.name3)); break;
         case OP_OR:  SetVar(a.name1, GetVar(a.name2) | GetVar(a.name3)); break;
         case OP_XOR: SetVar(a.name1, GetVar(a.name2) ^ GetVar(a.name3)); break;
-        case OP_NOT: SetVar(a.name1, GetVar(a.name2) == 0 ? 1 : 0); break;  // simulate: 逻辑非 !x
+        case OP_NOT: SetVar(a.name1, GetVar(a.name2) == 0 ? 1 : 0); break;  // 逻辑非 !x（0/1）
+        case ladderapp::ir::OP_BIT_NOT: {  // 按位取反（位串语义），在声明位宽内
+            const int w = DeclaredWidth(a);
+            const unsigned long long m = WidthMask(w);
+            SetVar(a.name1, static_cast<long long>(~GetVar(a.name2) & m));
+        } break;
         case OP_MOD: {  // IEC MOD：余数符号跟随被除数，等价 n - (n/d)*d（d 向零截断）；
                         // 除零置 0 防崩溃。
             long long n = GetVar(a.name2);
@@ -1246,9 +1451,25 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
         } break;
 
         // ---- IF 组（非递归显式扫描，语义对齐 IfConditionTrue/False）----
-        case OP_PTR_OF:  // &x / ADR(x) / REF(x)：指针值 = 槽编号 + 1（0 留给 NULL）
-            SetVar(a.name1, SlotOf(a.name2) + 1);
-            break;
+        case OP_PTR_OF: {  // &x / ADR(x) / REF(x)：指针值 = 槽编号 + 1（0 留给 NULL）
+            // ADR 必须指向别名解析后的**最终存储**：过去对别名名直接建新槽，p^ 的
+            // 读写落在无人引用的幽灵槽上，与按别名直接读写（GetVar/SetVar 会跳到
+            // 目标）成了两个世界。别名链与 ForceSlot 同口径逐跳解析。
+            std::string target = a.name2;
+            for (int hop = 0; hop < 8; ++hop) {
+                const std::string nxt = ForceSlot(target, nullptr);
+                if (nxt == target) break;
+                target = nxt;
+            }
+            if (DirectView(target) != nullptr) {
+                // 直接寻址/AT 定位名没有槽（值住在 I/O 镜像里），槽号指针模型
+                // 指不到它——点名停止，而不是交出一个读写全落空的指针。
+                Fault(a.op, "ADR/REF 不支持直接寻址或 AT 定位的变量 '" + a.name2 +
+                                "'（其值在 I/O 镜像中，指针无法引用）");
+                return;
+            }
+            SetVar(a.name1, SlotOf(target) + 1);
+        } break;
         case OP_DEREF_LOAD: {  // y := p^
             const long long slot = GetVar(a.name2) - 1;
             if (slot < 0 || static_cast<size_t>(slot) >= slotNames_.size()) {
@@ -1256,7 +1477,12 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
                 return;
             }
             if (ForcedBlocks(a.name1)) break;
-            vars_[a.name1] = vars_[slotNames_[static_cast<size_t>(slot)]];
+            {
+                // 先取值再写目标：两侧都可能首次建槽，分两步求值避免依赖
+                // 赋值运算符的操作数求值顺序。
+                const IrValue v = VarRef(slotNames_[static_cast<size_t>(slot)], IrValue(0));
+                VarRef(a.name1, IrValue(0)) = v;
+            }
         } break;
         case OP_DEREF_STORE: {  // p^ := v（整槽拷贝，保持 kind）
             const long long slot = GetVar(a.name1) - 1;
@@ -1266,7 +1492,10 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             }
             // p^ := v 写穿到被指变量：那边若被强制，这次写同样要吞掉
             if (ForcedBlocks(slotNames_[static_cast<size_t>(slot)])) break;
-            vars_[slotNames_[static_cast<size_t>(slot)]] = vars_[a.name2];
+            {
+                const IrValue v = VarRef(a.name2, IrValue(0));
+                VarRef(slotNames_[static_cast<size_t>(slot)], IrValue(0)) = v;
+            }
         } break;
         case ladderapp::ir::OP_TRAP_RANGE: {  // 子界变量的运行期越界陷阱
             const long long v = GetVar(a.name1);
@@ -1835,12 +2064,18 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             // 元素访问 = 按名解析出的整槽拷贝：必须保持 kind，否则 REAL 数组
             // 元素会被整数视图截断（类型匹配由生成期保证）
             if (ForcedBlocks(a.name1)) break;
-            vars_[a.name1] = vars_[elemName_];
+            {
+                const IrValue v = VarRef(elemName_, IrValue(0));
+                VarRef(a.name1, IrValue(0)) = v;
+            }
             break;
         case ladderapp::ir::OP_ELEM_STORE:
             // 目标元素名是 arr[i] 一类的展开名，与整槽同名同判据
             if (ForcedBlocks(elemName_)) break;
-            vars_[elemName_] = vars_[a.name1];
+            {
+                const IrValue v = VarRef(a.name1, IrValue(0));
+                VarRef(elemName_, IrValue(0)) = v;
+            }
             break;
 
         case ladderapp::ir::OP_ISQRT:
@@ -2062,18 +2297,19 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc) {
             for (long long k = 0; k < n; ++k) {
                 const std::string d = AryKey(a.name1, dLo, k);
                 if (ForcedBlocks(d)) continue;
-                vars_[d] = vars_[AryKey(a.name2, sLo, k)];
+                const IrValue v = VarRef(AryKey(a.name2, sLo, k), IrValue(0));
+                VarRef(d, IrValue(0)) = v;
             }
         } break;
         case ladderapp::ir::OP_ARY_FILL: {  // 信捷 FMOV：填充值形态随源槽（REAL 源填 REAL 数组）
             long long dLo = 0, sLo = 0;
             ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
             const long long n = a.literal.AsInt();
-            const IrValue val = vars_[a.name2];
+            const IrValue val = VarRef(a.name2, IrValue(0));
             for (long long k = 0; k < n; ++k) {
                 const std::string d = AryKey(a.name1, dLo, k);
                 if (ForcedBlocks(d)) continue;
-                vars_[d] = val;
+                VarRef(d, IrValue(0)) = val;
             }
         } break;
         case ladderapp::ir::OP_XCH:  // 信捷 XCH：字交换（整数视图，直接寻址单元同口径）
@@ -2303,11 +2539,23 @@ void IrInterpreter::Fault(int op, const std::string& msg) {
     enoStack_.clear();
 }
 
+void IrInterpreter::ResetSegmentControlState() {
+    // 只在"一次激活/一个周期开始"时复位：ifDepth_ 与 enoStack_ 的跨段保持是
+    // 解释器和 irnative 共用同一份状态的既有约定（见 IrNativeRuntime.cpp 的
+    // CbBridge 双向同步），段间复位要两侧一起改才不发散。这里先把**跨周期**
+    // 那一路无界增长堵住：段被故障/LD 的 RET 提前截断时 ifDepth_ 每拍净残留，
+    // 一不会回落、二迟早有符号溢出。
+    ifDepth_ = 0;
+    enoStack_.clear();
+}
+
 void IrInterpreter::WarnOnce(int op, const std::string& msg) {
     if (warnedOps_.count(op)) return;
     warnedOps_[op] = true;
     if (warn_) warn_("op=" + std::to_string(op) + ": " + msg);
 }
+
+void IrInterpreter::ClearWarnHistory() { warnedOps_.clear(); }
 
 } // namespace rt
 } // namespace ladderapp

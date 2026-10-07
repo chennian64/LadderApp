@@ -123,18 +123,32 @@ temp/
 uploads/
 media/
 
-# --- LadderApp: 临时文件与测试截图 ---
-# CTest 输出
-Testing/
+# --- LadderApp: 产物与本地状态 ---
+# 一切生成物/运行态的统一落点（布局见 test/CMakeLists.txt 开头）：
+#   artifacts/logs/     构建与跑门的控制台输出
+#   artifacts/shots/    --shot / --uitest 逐帧截图
+#   artifacts/videos/   截图合成的 mp4
+#   artifacts/ctest/    CTest 的 Testing/ 状态目录
+#   artifacts/fixtures/ 夹具生成器产出的被测工程与清单
+#   artifacts/boot/     运行时启动工程与保持区（--boot-dir artifacts/boot）
+#   artifacts/legacy/   重组前的历史残留（归档，不删）
+artifacts/
+# 虚拟 PLC 断电重启的落盘目录（默认 boot/，可由 --boot-dir 指到 artifacts/boot）
+boot/
 # Trae IDE 本地配置
 .trae/
 # AI 助手记忆文件
 .memory.md
 build_log.txt
-# 设备管理器截图
+# 历史散落的截图目录（工具默认值已改指 artifacts/shots/，留着兜住旧习惯）
 device_shots/
-# 编辑器/运行时各功能截图（shots_coil、shots_st 等）
+library_shots/
+memory_shots/
 shots_*/
-# 测试代码与临时自测工程
-/test/
+uitest_frames*/
+videos/
+Testing/
 tmp_selftest.ldproj
+*.err
+# 测试代码（当前仍未纳入版本控制，见 docs/CODESTRUCTURE.md）
+/test/

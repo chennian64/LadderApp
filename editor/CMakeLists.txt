@@ -1,10 +1,15 @@
 # ladderEditor：Qt GUI 编辑器（嵌入 Ladder MainControl + ST 编辑 + EtherCAT 配置/在线监控）
 add_executable(ladderEditor WIN32
     main.cpp
+    RuntimeExe.cpp         # 虚拟 PLC 子进程启动器（裸 CreateProcess，替代 QProcess.start）
     EditorWindow.cpp
+    EditorSettings.cpp   # 编辑器环境设置中枢（字体/缩进/深浅语法配色 + 实时广播）
     EtherCatConfigDialog.cpp
     EsiImportDialog.cpp
     EtherCatMonitor.cpp
+    EdgeMonitorPanel.cpp   # 微分监视器：登记 BOOL 变量按快照帧计上升/下降沿
+    LocalHsioPanel.cpp     # 本地高速IO 配置页（端子轨/高速计数器/PWM/滤波/停止输出）
+    BasicInstrPanel.cpp     # 基础指令测试面板（LA1 上位机仿真，清单来自 test/basic_instr_sample）
     DeviceClient.cpp      # LA1 协议上位机客户端（TCP + 帧编解码）
     ModbusClient.cpp      # Modbus TCP 主站（QTcpSocket + MBAP 事务配对）
     OpcUaClient.cpp       # OPC UA 客户端（open62541 同步 API 跑工作线程）
@@ -16,7 +21,7 @@ add_executable(ladderEditor WIN32
     StPouEditor.cpp
     VarScope.cpp        # "未声明变量"符号分析（红色波浪线 + 添加变量弹窗的判定源）
     AddVarDialog.cpp    # 未声明变量的"添加变量"弹窗（落到当前 POU 变量表）
-    PouDeclPane.cpp   # POU 声明区：CODESYS 十列声明表 / 源码 双形态
+    PouDeclPane.cpp   # POU 声明区：声明表 / 源码 双形态；运行期同一张表即监控表
     IlEditor.cpp
     IlHighlighter.cpp
     FbdEditor.cpp
@@ -24,14 +29,25 @@ add_executable(ladderEditor WIN32
     ProjectExplorer.cpp
     ToolboxWidget.cpp
     MessagePanel.cpp
+    FindReplaceDialog.cpp   # 编辑→查找/替换（非模态，作用于当前页的文本编辑器）
+    OptionsDialog.cpp       # 工具→选项…（主题/进制/布局/查找默认 收口 + 快捷键现状表）
+    PrepareValueDialog.cpp  # CODESYS 式"准备值"对话框（在线监视态双击值弹出）
     VarTableWidget.cpp
     StandardLibrary.cpp   # 输入助手的内置标准库目录
     PouDialogs.cpp
     LibraryManagerDialog.cpp   # 库管理器（导入/删除/更新库 + 从工程导出建库）
-    NetworkConfigDialog.cpp    # 网络组态（串口/网口协议与服务端口）
+    NetworkConfigDialog.cpp    # 端口与协议组态（串口/网口协议与服务端口）
+    DeviceCatalog.cpp        # 设备目录（内置型号表 + 用户 ESI 设备库，供网络组态拖入）
+    EcatTopologyView.cpp     # EtherCAT 网络拓扑画布（主站 + 从站链路，拖入/重排/删除）
+    NetTopologyDialog.cpp    # 网络组态页签（拓扑 + 设备目录 + 从站参数）
     TasksDialog.cpp
+    MotionConfigDialog.cpp   # 运动组态（轴组 / 凸轮表 + 曲线预览）
+    RetainVarsDialog.cpp     # 掉电保持变量（RETAIN / PERSISTENT 总览与编辑）
+    SymbolConfigDialog.cpp   # 符号配置（对外导出符号清单）
     MemoryDialog.cpp      # 记忆区对话框（MDialog 壳）
     MemoryPanel.cpp       # 记忆区主体（六区卡片 + 定位清单，对话框/资源使用表页签共用）
+    CrossRef.cpp          # 交叉引用表面板（过滤 + 引用清单 + 跳转请求）
+    CrossRefIndex.cpp     # 交叉引用索引（纯数据层，crossref_test 也在控制台里跑它）
     SelfTest.cpp
     FramelessShell.cpp
     MDialog.cpp   # 主题一致的对话框基类/标题栏补装
@@ -50,6 +66,7 @@ target_link_libraries(ladderEditor PRIVATE
     QWKWidgets  # 无边框窗口（FramelessShell）
     Qt6::Svg    # AppIcons 内联 SVG 图标渲染（QSvgRenderer）
     Qt6::Network # LA1 设备通信（DeviceClient 的 QTcpSocket）
+    Qt6::Test   # --uitest 的真实鼠标/键盘事件（QTest::mouseClick / keyClicks）
 )
 
 # ladder.dll / ethercatlib.dll 随 exe 输出（运行时同目录解析）

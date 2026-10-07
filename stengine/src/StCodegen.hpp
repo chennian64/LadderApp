@@ -18,6 +18,23 @@
 
 namespace ladderapp::st {
 
+// stengine 内部的 StVarDecl <-> 公共头 StFbMember 的搬运。OOP 的继承要跨这两层：
+// 派生 FB 编译时把基类成员**重建**成本地声明（槽的创建与初值都挂在声明段上），
+// 编译结果又把本地声明交回公共头，供更下层的派生类继续搬。字段一一对应，
+// 只有 Dir 要显式映射（公共头不能包含 StAst.hpp）。
+StFbMember ToFbMember(const StVarDecl& d);
+StVarDecl FromFbMember(const StFbMember& m);
+// 声明段 -> FB 成员表：滤掉 VAR_TEMP（每次调用的工作区）与 VAR_GLOBAL/VAR_EXTERNAL
+// （共享作用域）—— 它们不构成继承的实例状态。**唯一一份判据**：派生 FB 重建基类
+// 声明（StEngine::Compile）与自省成员表（StCodegen::Run）必须得出同一张表。
+std::vector<StFbMember> FbMembersOf(const std::vector<StVarDecl>& decls);
+// 方法的展平名（catalog 里的键、StLink 的 name1）："<类型>_<方法>"。唯一一份拼法。
+std::string MethodFlatName(const std::string& owner, const std::string& method);
+// 方法声明 -> 签名元数据（调用点做继承链解算用）。FB 自己编译（Run 填 result）与
+// 它的方法的编译（StEngine 提前算出来传给 codegen）必须得出同一张表。
+std::vector<StMethodInfo> MethodInfosOf(const std::string& owner,
+                                        const std::vector<StMethodDecl>& decls);
+
 class StCodegen {
 public:
     // externalVars：PROGRAM 为可引用的外部（梯形图侧）变量基名（标量）；
@@ -26,11 +43,27 @@ public:
     // 给了就能在 PROGRAM 里对外部结构体（如工程自动生成的 AX0:AXIS_REF）做成员
     // 访问。类型名解析不出来时退化为无类型标量（不因此报错）。
     // catalog：可被调用的 POU 签名表（POU 互调）；可空 = 不允许调用任何 POU。
+    // OOP 上下文（见 StEngine.hpp 的 OOP 段）。selfClass 非空时按 OOP 处理：
+    //   · 登记 __self 伪变量（K::FbInstance(selfClass)）与 THIS；
+    //   · 体内解析不到的裸名，若命中 selfMembers 就解析成 <__self>_<成员> 槽；
+    //   · 允许 THIS.M() / SUPER.M() 与自己的方法互调。
+    // 对 **FB 自己的体** 与 **它的 METHOD** 都传（两者的成员槽拼法完全一致：FB 体
+    // 里的裸成员名由 StLink 前缀成 <实例>_<成员>，方法体里的 __self_x 折回同一个槽）。
+    struct OopContext {
+        std::string selfClass;      // 本 POU 所属的 FB 类型名（空 = 普通 POU）
+        std::string selfBase;       // selfClass 的基类名（SUPER 与链遍历的第一跳）
+        const std::vector<StFbMember>* selfMembers = nullptr;    // 含继承链的成员表
+        const std::vector<StMethodInfo>* selfMethods = nullptr;  // 本类自己声明的方法
+        // prog.decls 的前 N 条是沿 EXTENDS 链继承来的（由宿主拼进来）：成员**重名**
+        // 检查必须跳过它们（基类的成员当然会在表里"和自己重名"）。
+        size_t inheritedDecls = 0;
+    };
     StCodegen(std::string pouName, StPouKind kind, std::string returnType,
               const std::vector<std::string>& externalVars,
               const StTypeTable* types, const StPouCatalog* catalog = nullptr,
               const std::vector<std::string>* tasks = nullptr,
-              const std::vector<std::pair<std::string, std::string>>* externalDecls = nullptr);
+              const std::vector<std::pair<std::string, std::string>>* externalDecls = nullptr,
+              const OopContext& oop = OopContext{});
 
     struct RunResult {
         std::vector<std::string> declaredVars;  // 全部 VAR 声明基名（声明顺序）
@@ -41,6 +74,7 @@ public:
         std::vector<std::string> inOuts;        // VAR_IN_OUT 名（声明顺序）
         std::vector<std::string> temps;         // VAR_TEMP 名
         std::vector<std::string> retains;       // VAR RETAIN 段的变量名
+        std::vector<std::string> persistents;   // VAR PERSISTENT 段的变量名（冷复位不清）
         std::vector<std::string> constants;     // VAR CONSTANT 段的变量名
         std::vector<std::pair<std::string, std::string>> addrOf;  // 变量名 -> AT 地址
         // 变量名 -> 未完成定位原文（"%I*"/"%QW*"）：偏移待配置补，见 StAst.hpp 的
@@ -58,6 +92,21 @@ public:
         std::string retVar;                     // 仅 FUNCTION：返回值变量（= POU 名）
         std::string retType;                    // 仅 FUNCTION：返回值类型名
         std::vector<int> opLines;               // 与 out 平行的源码行号（1 基；-1=无源行）
+        // ---- OOP ----
+        // 实例自我前缀（"__self"；非 OOP 的 POU 为空）。宿主填 StLinkedPou::selfVar，
+        // 装载期展开时按它把 __self_x 折回真正的实例前缀。
+        std::string selfVar;
+        // 仅 FUNCTION_BLOCK：EXTENDS 的基类名与 ABSTRACT/FINAL 标记
+        std::string extendsName;
+        bool isAbstract = false;
+        bool isFinal = false;
+        // 本 FB 的全部状态成员（含继承链，基类在前）。宿主签名表带上它，派生 FB
+        // 编译时才能重建基类的声明（槽的创建与初值都挂在声明段上）。
+        std::vector<StFbMember> fbMembers;
+        // 本类自己声明的方法（不含继承的），进签名表供调用点做继承链解算。
+        std::vector<StMethodInfo> methodDecls;
+        // 能编过但不该静默放过的提醒（见 RunResult 的消费方）
+        std::vector<StError> warnings;
     };
 
     // 成功时填充 out 与 result；失败抛出 StDiag（out 可能已被部分写入，由调用者丢弃）。
@@ -66,13 +115,16 @@ public:
 private:
     // ---- 类型信息 ----
     struct TypeInfo {
-        enum class K { Scalar, Enum, Array, Struct, Pointer, FbInstance };
+        enum class K { Scalar, Enum, Array, Struct, Pointer, FbInstance, Union };
         K k = K::Scalar;
         std::string name;           // Scalar: 基本类型名；Enum: 枚举名；Struct: 结构体名
                                     // Array: 元素类型名；Pointer: 被指向的类型名
                                     // FbInstance: FB 类型名（实例状态槽的前缀来源）
         std::vector<StDim> dims;    // 仅 Array
-        const std::vector<StStructMember>* members = nullptr;  // 仅 Struct
+        const std::vector<StStructMember>* members = nullptr;  // 仅 Struct/Union
+        // 仅 Union：基槽的位宽（= 最宽成员的宽度进位到 8/16/32/64）。
+        // UNION 变量只占这一个槽，成员访问按各自的宽度/形态重解释它。
+        long long unionBits = 0;
         // STRING[n] 的容量（0 = 用类型表里的默认容量）。Array 时指**元素**容量。
         long long strCap = 0;
         // 子范围约束（VAR 声明的 INT(0..100) 或别名 TYPE MyR : INT(0..100)）：
@@ -101,11 +153,12 @@ private:
         bool IsReference() const { return k == K::Pointer && isRef; }
         bool isRef = false;
         bool IsFbInstance() const { return k == K::FbInstance; }
-        // 字符串形态（STRING/CHAR/WSTRING/WCHAR）：走字符串 Op，与数值槽互斥
+        // 字符串形态（STRING/CHAR/WSTRING/WCHAR/LSTRING）：走字符串 Op，与数值槽互斥。
+        // 判据集中在类型表的 isString 字段上 —— 字符串族会继续长（LSTRING 刚进来），
+        // 每加一个成员就回来补一次 `b == ...` 链是漏判的温床。
         bool IsString() const {
-            const StBasicType b = Basic();
-            return b == StBasicType::String || b == StBasicType::Char ||
-                   b == StBasicType::Wstring || b == StBasicType::Wchar;
+            const StBasicTypeInfo* i = StFindBasic(Basic());
+            return i != nullptr && i->isString;
         }
         // 宽字符族（WSTRING/WCHAR）：与窄串共用字符串 Op，但容量与 LEN/LEFT/…
         // 的位置按码点计。判据只有这一处，Op 的 aux 宽标记由它生成。
@@ -145,6 +198,13 @@ private:
         // SET/CLEAR_VARIABLE_BIT 与 IF_BIT_*_IN_VAR 三件套实现）
         bool hasBit = false;
         long long bit = 0;
+        // UNION 成员视图（仅 UNION 成员访问时非空）：flat 是**视图临时槽** ——
+        // ResolveAccess 已经把"基槽 -> 成员视图"的位模式转换发射出来，所以右值
+        // 路径（赋值右端、比较、实参）拿到的值天然正确。左值路径（赋值目标）在
+        // 写完这个临时槽后，还要按同一成员的形态反向转回基槽，基槽名就在这里。
+        // UNION 写成员 = 整段覆盖（标准不跟踪活跃成员），所以不需要读-改-写。
+        std::string unionBase;
+        long long unionBits = 0;   // 基槽位宽（写回按它判是否需要窄成员清零）
     };
 
     // ---- 游标 / 工具 ----
@@ -184,6 +244,15 @@ private:
                               TypeInfo* pointee, int* derefCount = nullptr);
     // 发射间接访问的名字构建序列（BASE + APPEND*；ap.hasVarIdx 必为真）
     void EmitElemSeq(const AccessPath& ap);
+    // UNION 成员视图的位模式转换：src 是源槽名，返回转换结果所在的槽（可能是
+    // 新建的临时槽，也可能就是 src —— 等宽整数视图不需要任何算子）。
+    //   toMember=true ：基槽 -> 成员视图（读）；REAL/LREAL 走 BITS_TO_*，
+    //                   窄整数走 SEXT/ZEXT 按声明宽度取位；
+    //   toMember=false：成员视图 -> 基槽（写回）；REAL/LREAL 走 *_TO_BITS，
+    //                   窄整数先清零高位（UNION 写成员即整段覆盖）。
+    // viewTy 必须是标量（字符串/数组/结构体成员在 ResolveAccess 处已点名拒绝）。
+    std::string EmitUnionView(const std::string& src, const TypeInfo& viewTy,
+                              long long baseBits, bool toMember);
     // 枚举常量/枚举初值解析："类型#值" -> 数值
     long long EnumValue(const std::string& scoped, const StPos& pos);
     // 裸枚举值查找：在全部枚举中找值名匹配的枚举类型；返回类型名（"" 无匹配），
@@ -234,6 +303,9 @@ private:
     // 幂：任一操作数为实型 → OP_FPOW；纯整型则要求常量指数并展开为连乘
     // （非常量整数指数需要整数幂 Op，尚未提供，明确报错而非静默浮点化）。
     std::string EmitPower(const StPos& pos, const StExpr& base, const StExpr& exp);
+    // 移位运算符 << >>（IEC 61131-3 第 3 版 §6.6.2）：与 SHL()/SHR() 函数同义，
+    // 走同一条 Op（kShl/kShr）并同样按**左操作数的声明位宽**下传 literal。
+    std::string EmitShiftOp(const StExpr& e);
     // 把 int64 值规范到目标类型的位表示：按位宽截断，有符号目标再做符号回补
     std::string NormalizeToInt(const std::string& v, const StBasicTypeInfo& target);
     // 常量取值范围/符号校验（IEC 61131-3 4.3.3）：目标类型未标注（外部变量、
@@ -260,8 +332,16 @@ private:
     void EmitAggCopy(const std::string& dstBase, const StExpr& e,
                      const TypeInfo& formalTy, const std::string& label);
 
-    // ---- 初始化（首次进入 POU 生效；$st_<pou>_init 标志守卫）----
-    void EmitInits(const std::vector<StVarDecl>& decls);
+    // ---- 初始化（首次进入 POU 生效；标志守卫）----
+    // flatPrefix 给扁平槽名加前缀（方法里的类状态写成 __self_<成员>）；
+    // classState=true 表示"实例成员的初值"（绕过形参/局部量的过滤，见实现处注释）。
+    void EmitInits(const std::vector<StVarDecl>& decls,
+                   const std::string& flatPrefix = std::string(),
+                   bool classState = false);
+    // 首周期初始化标志的槽名（OOP 用实例作用域，见实现处注释）
+    std::string InitFlagName() const;
+    // 方法体首的类状态初始化（OOP）：见实现处注释（只调方法不调 FB 时成员初值也要生效）
+    void EmitClassInits();
     // VAR_INPUT 的 R_EDGE/F_EDGE 过滤（体首，紧接 EmitInits 之后）
     void EmitEdgeFilter();
 
@@ -295,6 +375,45 @@ private:
     TypeInfo FbMemberType(const std::string& instName, const TypeInfo& inst,
                           const std::string& member, const StPos& pos,
                           std::string* canon);
+
+    // ---- OOP（METHOD / EXTENDS / THIS / SUPER，见 StEngine.hpp 的 OOP 段）----
+    // 实例自我前缀（"__self"）；非 OOP 的 POU 返回空串。
+    std::string SelfPrefix() const { return selfClass_.empty() ? std::string() : "__self"; }
+    // 名字能不能解析成变量：本 POU 声明的（canonNames_）或本类的成员（selfAlias_，
+    // 只在 FB 体/方法体里有意义）。**判据只有这一处** —— 散落的
+    // `canonNames_.count(name)` 会让"方法体里的裸成员名"在一些路径上被判成
+    // "未声明变量"，而另一些路径又能解析，表现为"同一行代码换半个表达式就不认识"。
+    // 定义在 .cpp（要 ToLowerCopy，那是 StCodegen.cpp 的内部工具）。
+    bool IsKnownName(const std::string& name) const;
+    // StFbMember -> TypeInfo。成员的类型名在**本 POU 的类型表**里解析；命名类型
+    // 本侧不认识（被调 FB 私有的 TYPE）时退化成未标注 —— 与 FormalType 同口径，
+    // 不把"宿主类型表不全"当成用户程序的错误。
+    TypeInfo TypeOfFbMember(const StFbMember& m, const StPos& pos);
+    // 方法调用的静态解算结果
+    struct MethodTarget {
+        const StPouSignature* sig = nullptr;  // 被调方法签名（展平名 <类型>_<方法>）
+        std::string prefix;                   // StLink 的 name2（实例前缀）
+    };
+    // 类视图：把"正在编译的这个类"与目录里的 FB 统一成"方法表 + 基类名"两件东西，
+    // 继承链的遍历只认这一处判据（漏一处就会出现"自己的方法看不见"这类不一致）。
+    struct ClassView {
+        const std::vector<StMethodInfo>* methods = nullptr;
+        std::string extendsName;
+        std::string name;
+    };
+    bool ClassLookup(const std::string& name, ClassView* out) const;
+    // 接收者的静态类型 -> 沿 EXTENDS 链取**最派生**的同名方法实现（OVERRIDE 的兑现点）。
+    MethodTarget ResolveMethodCall(const StExpr& receiver, const std::string& method,
+                                   const StPos& pos);
+    // 调用的共用尾巴（实参对位 / 临时槽注入 / 发射 ST_CALL）：表达式位的 FUNCTION
+    // 调用与方法调用共用，产出的 IR 与语句位完全同形。
+    std::string EmitCallExprCommon(const StExpr& e, const StPouSignature& sig,
+                                   const std::string& instancePrefix);
+    // 编译期类校验（EXTENDS/OVERRIDE/ABSTRACT/FINAL/签名兼容/成员重名），在声明段
+    // 处理之前调用；非 FUNCTION_BLOCK 直接返回。
+    void ValidateClass(const StProgram& prog);
+    void CheckOverrideSignature(const StMethodInfo& bm, const std::string& owner,
+                                const StMethodDecl& m);
     // 把源码里的调用编成与梯形图 ELEM_ST_CALL **完全同形**的 IR（op 114 描述行
     // + 续行，name3 为 "形参=实参" 分块），由 common/StLink 在装载期内联展开。
     // 复用同一个展开器而不是再造一条调用机制：ST 与 LD 产出的调用由此天然等价。
@@ -367,8 +486,13 @@ private:
     // `r REF= x`：把 r 绑定到 x（存 x 的槽地址）。与 := 严格分开——在引用上
     // := 是写穿到被指变量，用同一个运算符就无法既绑定又写值。
     void EmitRefAssign(const StStmt& s);
-    // 调用语句：FB 实例调用（fbInst(IN := x, Q => y);）与 FUNCTION 语句调用
+    // 调用语句：FB 实例调用（fbInst(IN := x, Q => y);）与 FUNCTION 语句调用；
+    // s.kind == MethodCall 时先做接收者的静态解算（ResolveMethodCall）再走同一条尾巴
     void EmitCallStmt(const StStmt& s);
+    // 调用语句的共用尾巴：被调签名与实例前缀已经解析好（FB 实例 / FUNCTION / 方法
+    // 三条路都汇到这里），实参对位、临时槽注入与 ST_CALL 发射只有一份实现。
+    void EmitCallStmtResolved(const StStmt& s, const StPouSignature& sig,
+                              const std::string& inst);
     void EmitBody(const std::vector<StStmtPtr>& body);
     void EmitIfBranches(const std::vector<StIfBranch>& branches, size_t i,
                         const std::vector<StStmtPtr>& elseBody);
@@ -395,6 +519,9 @@ private:
     std::set<std::string> constants_;
     // VAR RETAIN 段里的变量：跨周期/重载保留（解释器侧消费）
     std::set<std::string> retains_;
+    // VAR PERSISTENT 段里的变量：跨周期/重载/**冷复位**保留（解释器侧消费）。
+    // 与 retains_ 分开：冷复位只清前者，PERSISTENT 要活到显式删除为止。
+    std::set<std::string> persistents_;
     // VAR_INPUT 的边沿限定符：规范名 -> 1=R_EDGE / 2=F_EDGE，体首过滤（EmitEdgeFilter）
     std::vector<std::pair<std::string, int>> edgeVars_;
     int tempN_ = 0;
@@ -408,6 +535,21 @@ private:
     std::vector<std::string> forCtrlVars_;
     std::vector<size_t> returnFixups_;             // RETURN -> POU 体末尾
     std::vector<IrOp>* out_ = nullptr;
+
+    // ---- OOP（仅 selfClass_ 非空时有意义）----
+    OopContext oop_;
+    std::string selfClass_;   // = oop_.selfClass（沿用旧名，读起来短一些）
+    std::string selfBase_;    // = oop_.selfBase
+    const std::vector<StFbMember>* selfMembers_ = nullptr;
+    const std::vector<StMethodInfo>* selfMethods_ = nullptr;
+    // 成员别名：小写成员名 -> (扁平槽名 "<__self>_<成员>", 类型)。**只在 VarType 的
+    // canonNames_ 落空之后查** —— 方法局部/形参必须能遮住同名成员（与 matiec 的
+    // 作用域口径一致），所以这里不能用 canonNames_ 登记（它先注册者赢）。
+    struct SelfAlias {
+        std::string flat;
+        TypeInfo type;
+    };
+    std::map<std::string, SelfAlias> selfAlias_;
 };
 
 } // namespace ladderapp::st

@@ -1,0 +1,7 @@
+# 示例拓扑：两台虚拟伺服 + 一个 IO 端子（16DI/16DO + 32DI）
+# 用法：ethercatSim --adapter <网卡> --topology ethercatsim/samples/two_axis.topo
+# 顺序 = 拓扑顺序（离主站最近的排最前）
+
+motor name=Axis1 product=0x000C0112
+motor name=Axis2 product=0x000C010D
+io    name=IO1   slots=0x620,0x626

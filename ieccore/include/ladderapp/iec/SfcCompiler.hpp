@@ -4,13 +4,22 @@
 // 外部变量 = 工程共享变量表），因此 SFC 动作内可用完整 ST 语句子集。
 //
 // 动作体语言：ST 与 IL 都支持（IEC 不要求动作体是 ST，matiec 的 body_state 两种都认）。
-// 转换条件仍然只有 ST —— 那是表达式，不是一段指令序列。
+// 转换条件同样两种都支持（IEC §6.5：条件可以用任意 IEC 语言写）—— IL 条件下编译时
+// 在用户指令之后追加 `ST <条件目标>`，把累加器里的值取出来当条件。
+//
+// 宏步（step.subchart）：子图整体在宿主步激活期间运行（宿主失活 → 子图全部步复位）；
+// 子图初始步由宿主步的激活沿驱动 —— 首次进入与失活后重进共用同一条路径。
+// 互锁（assoc.interlock）：ST 布尔表达式，只闸体的执行与指示器，不干涉 S/R 存储。
+// 指示器（assoc.indicators）：动作生效（含互锁）期间写真的已声明变量。
+// 步超时（step.timeout/timeoutFlag）：激活且 T >= 限值时把监视变量写 1，其余写 0。
+// 步成员 <步>.X / <步>.T：可在条件/动作体/互锁里引用（子图可看自己的 + 祖先的
+// 步名，同名以子图为准；.T 是累计激活时间，仅对被引用/带超时的步维护）。
 //
 // 每扫描周期语义（全部编译为 IR，由 irvm 执行）：
-//   1. 首周期初始化：初始步激活（$SFC_<pou>_INIT 标志）
-//   2. 逐转换求 fire = 源步X AND 条件
-//   3. 步状态方程：X' = (X AND NOT OR(出边fire)) OR OR(入边fire)
-//   4. 动作执行：N=激活期间；P=激活沿；S/R=存储标志置/复位
+//   1. 首周期初始化：根图初始步激活（$SFC_<pou>_INIT 标志）
+//   2. 逐转换求 fire = 源步X AND 条件（子图再 AND 宿主步 X）
+//   3. 步状态方程：X' = (X AND NOT OR(出边fire)) OR OR(入边fire)（子图乘宿主 X）
+//   4. 动作执行：N=激活期间；P=激活沿；S/R=存储标志置/复位；定时族/互锁/指示器
 //   5. 步上一拍状态保存（P 沿检测用）
 #include <string>
 #include <vector>
@@ -18,18 +27,25 @@
 #include "ladderapp/common/IrModel.hpp"
 #include "ladderapp/iec/IlEngine.hpp"
 #include "ladderapp/iec/SfcModel.hpp"
+#include "ladderapp/st/StEngine.hpp"   // StTypeTable / StPouCatalog（动作体调 POU 用）
 
 namespace ladderapp {
 
 struct SfcError {
     std::string context;   // 出错对象描述（"步 Step0"、"转换 S0->S1"、"动作 Act1"）
     std::string message;
+    // 出错对象在画布上的元素 id（步 id / 转换 id；动作与全局诊断为空）。
+    // 编辑器拿它把 F7 诊断双击定位到具体图元 —— SFC 没有"源码行"，行号恒 0。
+    std::string element;
 };
 
 struct SfcCompileResult {
     bool ok = false;
     std::vector<IrOp> ops;   // 编译产物（失败时为空）
     std::vector<SfcError> errors;
+    // 警告：图上值得改但不拦编译的问题（死步/不可达步）。与 errors 分开是因为
+    // 宿主要按严重度展示 —— 混进 errors 会让"能跑的工程"被判为编译失败。
+    std::vector<SfcError> warnings;
 };
 
 class SfcCompiler {
@@ -42,12 +58,31 @@ public:
     // 类型未知"的退化产物 —— 未声明名不点名、REAL/位串不分流，表现是"编辑器里看着
     // 过了、下载后行为不对"。宁可报错也不悄悄退化（宿主侧 IL POU 走的是同一张表，
     // 见 RuntimeEngine::BuildIlContext）。
-    SfcCompileResult Compile(const std::string& pouName, const SfcChart& chart,
-                             const std::vector<std::string>& externalVars,
-                             const IlContext* ilCtx = nullptr);
+    //
+    // types / catalog：动作体与转换条件里的 **POU 调用**需要它们 —— 与 ST POU 同一
+    // 口径（stengine 的 Compile 收这两张表）。以前这里只传 externalVars，动作体里
+    // 写 `fb1(IN := x)` 会得到"未解析的调用"，而 IL 动作体的 `CAL` 甚至能编出
+    // OP_ST_CALL 却没有展开路径（运行期撞"未知 Op"整段停）。
+    // 现在两张表都传下去，产物里的 OP_ST_CALL 由宿主在装载期统一 ExpandStCalls。
+    void SetTypes(const StTypeTable* types) { types_ = types; }
+    void SetCatalog(const StPouCatalog* catalog) { catalog_ = catalog; }
+
+    // externalDecls：外部变量**带类型**表（名字, 类型名），可空。SFC 没有源码声明段，
+    // 本 POU 的变量表（含 FB 实例声明 `Cnt1 : Cnt`）就是靠它进动作体/转换条件的可见
+    // 集 —— 只给名字不给类型时，动作体里 `Cnt1(EN := x)` 会退化成"'Cnt1' 是变量，
+    // 不是 FB 实例"（实例类型查不到），于是"图看着画对了、编不过"。
+    SfcCompileResult Compile(
+        const std::string& pouName, const SfcChart& chart,
+        const std::vector<std::string>& externalVars,
+        const IlContext* ilCtx = nullptr,
+        const StTypeTable* types = nullptr,
+        const StPouCatalog* catalog = nullptr,
+        const std::vector<std::pair<std::string, std::string>>* externalDecls = nullptr);
 
 private:
     int cycleUs_;
+    const StTypeTable* types_ = nullptr;
+    const StPouCatalog* catalog_ = nullptr;
 };
 
 } // namespace ladderapp

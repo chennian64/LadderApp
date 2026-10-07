@@ -216,12 +216,33 @@ int32_t EtherCatManager::GetSDOData(uint16_t slave, uint16_t index, uint8_t subI
 	ec_SDOread(slave, index, subIndex, FALSE, &s, &data, EC_TIMEOUTRXM);
 	return data;
 }
-bool EtherCatManager::IsIO(uint16_t slave)const
+bool EtherCatManager::HasIoStatusHeader(uint16_t slave)const
 {
-	if (slave > *ecx_context.slavecount)
+	if (slave > *ecx_context.slavecount || slave == 0)
 		return false;
+	// 型号识别只用来决定"过程数据前面有没有那 16 位状态字"，不再用来决定
+	// 这块卡算不算 IO —— 那是厂商私有 ID，现场换一块第三方 IO 卡就穷举不动。
 	return ec_slave[slave].eep_man == 0x00884443 &&
 		ec_slave[slave].eep_id == 0x000B6;
+}
+int EtherCatManager::IoHeaderBits(uint16_t slave)const
+{
+	return HasIoStatusHeader(slave) ? 16 : 0;
+}
+bool EtherCatManager::IsIO(uint16_t slave)const
+{
+	if (slave > *ecx_context.slavecount || slave == 0)
+		return false;
+	// 曾按单一厂商/型号硬编码判定：只要现场换一块第三方 IO 从站（耦合器、远程 IO
+	// 模块），输入不采样、输出不推送，整条 IO 通道静默失效。改按**过程数据拓扑**
+	// 判定：不是运动从站（IsMotorHC），且剥掉本型号的状态头之后仍带输入/输出 PDO
+	// 位，就是 IO 从站。状态头约定见 HasIoStatusHeader —— 它是型号属性，不是通则：
+	// 一律按 16 位剥的话，标准 16 点 DI 模块（Ibits==16，全是用户数据）会被判成
+	// "只有状态头"而整块卡当非 IO 用。
+	if (IsMotorHC(slave))
+		return false;
+	const int32_t hdr = IoHeaderBits(slave);
+	return ec_slave[slave].Ibits - hdr > 0 || ec_slave[slave].Obits - hdr > 0;
 }
 bool EtherCatManager::IsMotorHC(uint16_t slave)const
 {
@@ -246,8 +267,10 @@ bool EtherCatManager::GetIO(uint16_t slave, uint16_t idx)
 {
 	if (!CheckIOSlave(slave))
 		return false;
-	auto address=ec_slave[slave].inputs + 2;
-	auto max = ec_slave[slave].Ibits - 16;
+	// 状态头只属于本驱动那块卡；其它从站的过程数据从头开始。
+	const int32_t hdr = IoHeaderBits(slave);
+	auto address = ec_slave[slave].inputs + hdr / 8;
+	auto max = ec_slave[slave].Ibits - hdr;
 	if (idx >= max)
 		return false;
 	auto bitIdx = idx / 8;
@@ -258,8 +281,9 @@ void EtherCatManager::SetIO(uint16_t slave, uint16_t idx, bool value)
 {
 	if (!CheckIOSlave(slave))
 		return;
-	auto address = ec_slave[slave].outputs + 2;
-	auto max = ec_slave[slave].Obits - 16;
+	const int32_t hdr = IoHeaderBits(slave);
+	auto address = ec_slave[slave].outputs + hdr / 8;
+	auto max = ec_slave[slave].Obits - hdr;
 	if (idx >= max)
 		return;
 	auto bitIdx = idx / 8;
@@ -273,13 +297,13 @@ int32_t EtherCatManager::GetInputCount(uint16_t slave)
 {
 	if (!CheckIOSlave(slave))
 		return 0;
-	return  ec_slave[slave].Ibits - 16;
+	return ec_slave[slave].Ibits - IoHeaderBits(slave);
 }
 int32_t EtherCatManager::GetOutputCount(uint16_t slave)
 {
 	if (!CheckIOSlave(slave))
 		return 0;
-	return  ec_slave[slave].Obits - 16;
+	return ec_slave[slave].Obits - IoHeaderBits(slave);
 }
 void EtherCatManager::ConfigIO(uint16_t slave)
 {
@@ -418,7 +442,13 @@ void EtherCatManager::Config()
 			PO2SOConfig(slave);
 		}
 		else if (IsIO(slave)) {
-			ConfigIO(slave);
+			// ConfigIO 写的是本驱动那块卡的私有对象（0xF050/0xF030），并且把
+			// 0x1c12/0x1c13 重新指派成 0x16ff/0x1aff 这套固定 PDO 映射。放到第三方
+			// IO 模块上就是把人家 ESI 自带的映射覆盖掉（而这些 SDO 写在这里返回值
+			// 全丢，写失败了也没人知道）。所以只对本型号执行，其它从站按其 ESI
+			// 描述的映射原样配置。
+			if (HasIoStatusHeader(slave))
+				ConfigIO(slave);
 		}
 	}
 	ConfigDC();

@@ -29,6 +29,11 @@ HANDLE UiPort::HeapCreateQ(DWORD  flOptions, SIZE_T dwInitialSize, SIZE_T dwMaxi
 LPVOID UiPort::HeapAllocQ(HANDLE hHeap, DWORD  dwFlags, SIZE_T dwBytes)
 {
         LPVOID p = malloc(dwBytes);
+        // 对齐 Win32 HeapAlloc 语义：miscutil.cpp 的 CheckMalloc 契约依赖
+        // HEAP_ZERO_MEMORY 归零。曾经直接忽略这个标志，新建程序段的
+        // name/comment 缓冲因此带着堆垃圾，画出来的页眉是一行乱码。
+        if(p != nullptr && (dwFlags & HEAP_ZERO_MEMORY))
+                memset(p, 0, dwBytes);
         return p;
 }
 

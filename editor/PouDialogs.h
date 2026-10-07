@@ -6,14 +6,20 @@
 
 class QLineEdit;
 class QComboBox;
+class QLabel;
 class PouDeclPane;
 
-// 新建 POU。约束：FUNCTION_BLOCK/FUNCTION 仅支持 ST（v1），语言选择自动锁定。
+// 新建 POU。五种语言都能写 PROGRAM / FUNCTION_BLOCK / FUNCTION（装载期对内联展开）；
+// 非 ST 的接口从变量表的「类别」列派生，对话框下方按选择给出声明约定提示。
 class NewPouDialog : public QDialog
 {
     Q_OBJECT
 public:
     explicit NewPouDialog(QWidget* parent = nullptr);
+
+    // 目标分组（POU 文件夹）：非空时在对话框里显示"将建在 xxx 下"，
+    // 让"在这个文件夹里新建"这件事在点确定前就可见（结果由调用方写进 PouDoc::group）
+    void SetFolderHint(const QString& folder);
 
     ladderapp::PouDoc Result() const;
 
@@ -21,6 +27,7 @@ private:
     QLineEdit* m_name{nullptr};
     QComboBox* m_kind{nullptr};
     QComboBox* m_lang{nullptr};
+    QLabel* m_folderHint{nullptr};
 };
 
 // 全局变量页（编辑 ProjectDoc::globals）：表格（十列声明表，类别列恒为 GLOBAL）

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<EtherCATInfo>
+  <Vendor><Id>#x00000002</Id><Name>Beckhoff</Name></Vendor>
+  <Descriptions>
+    <Devices>
+      <Device>
+        <Type ProductCode="#x04083052" RevisionNo="#x00110000">EL1008</Type>
+        <Name LcId="1033">EL1008 8Ch. Dig. Input 24V, 3ms</Name>
+        <TxPdo Fixed="1" Mandatory="1" Sm="2">
+          <Index>#x6000</Index>
+          <Name>DI Inputs</Name>
+          <Entry><Index>#x6000</Index><SubIndex>01</SubIndex><Name>Input 1</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x6000</Index><SubIndex>02</SubIndex><Name>Input 2</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x6000</Index><SubIndex>03</SubIndex><Name>Input 3</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x6000</Index><SubIndex>04</SubIndex><Name>Input 4</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x6000</Index><SubIndex>05</SubIndex><Name>Input 5</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x6000</Index><SubIndex>06</SubIndex><Name>Input 6</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x6000</Index><SubIndex>07</SubIndex><Name>Input 7</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x6000</Index><SubIndex>08</SubIndex><Name>Input 8</Name><BitLen>1</BitLen></Entry>
+        </TxPdo>
+      </Device>
+      <Device>
+        <Type ProductCode="#x04543052">EL2008</Type>
+        <Name LcId="1033">EL2008 8Ch. Dig. Output 24V, 0.5s</Name>
+        <RxPdo Fixed="1" Sm="1">
+          <Index>#x7010</Index>
+          <Name>DO Outputs</Name>
+          <Entry><Index>#x7010</Index><SubIndex>01</SubIndex><Name>Output 1</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x7010</Index><SubIndex>02</SubIndex><Name>Output 2</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x7010</Index><SubIndex>03</SubIndex><Name>Output 3</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x7010</Index><SubIndex>04</SubIndex><Name>Output 4</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x7010</Index><SubIndex>05</SubIndex><Name>Output 5</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x7010</Index><SubIndex>06</SubIndex><Name>Output 6</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x7010</Index><SubIndex>07</SubIndex><Name>Output 7</Name><BitLen>1</BitLen></Entry>
+          <Entry><Index>#x7010</Index><SubIndex>08</SubIndex><Name>Output 8</Name><BitLen>1</BitLen></Entry>
+        </RxPdo>
+      </Device>
+    </Devices>
+  </Descriptions>
+</EtherCATInfo>

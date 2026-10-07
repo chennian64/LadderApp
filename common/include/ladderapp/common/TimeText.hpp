@@ -29,6 +29,12 @@ bool ParseTimeBody(TimeKind kind, const std::string& body, long long* val,
 // 值的字面量文本形态（与 ParseTimeBody 往返自洽）。
 std::string FormatTimeBody(TimeKind kind, long long val);
 
+// 运行期字符串侧的**纳秒**分辨率入口：同上，但只认时长（T#/TIME#/LTIME#），
+// 结果按纳秒给出。为什么要更细的一档：ParseTimeBody 的毫秒结果会把亚毫秒截掉，
+// 而 LD 定时器的整定值是微秒口径（旧工程里的 T#500us 或裸数字 500 都是 500 微秒），
+// 经毫秒口径往返会把 0.5ms 静默变成 0 —— 对定时器就是"当拍即通"。
+bool ParseTimeTextNs(const std::string& text, long long* ns, std::string* err);
+
 // 运行期字符串侧的宽容入口：可带类型前缀（"T#1s"、"D#2024-02-29"），前缀与 op 的
 // kind 不符时按文本里的前缀走（更贴近用户意图），完全没前缀则按 kind。
 bool ParseTimeText(TimeKind kind, const std::string& text, long long* val,

@@ -132,8 +132,21 @@ protected:
 
 void MDialog::InstallAutoChrome()
 {
-    static AutoChromeFilter s_filter(qApp);
-    qApp->installEventFilter(&s_filter);
+    // 过滤器必须是**堆上、以 qApp 为父**的对象，且只装一次。
+    //
+    // 原来是 `static AutoChromeFilter s_filter(qApp);` —— 函数内静态对象却挂在
+    // qApp 名下，于是同一个对象有两条销毁路径：qApp（main 里的栈对象）析构时会把
+    // 子对象一起删掉，而静态对象的析构函数在 atexit 阶段还会再跑一次 —— 双重释放。
+    // 现象很能骗人：进程**把全部工作干完之后**才以 0xC0000374（堆损坏）退出，所以
+    // 抓图、结果、日志全都是好的，只有退出码是红的；而 --selftest 在装这个过滤器
+    // 之前就 return 了，所以那条路径一直"干净"，把范围指向别处。
+    // 对照 Theme.cpp 的 MenuCornerFilter：那边用的是 new + 以 app 为父，只有一条
+    // 销毁路径，所以同样"装全局事件过滤器"却不炸。
+    if (qApp == nullptr) return;
+    static bool installed = false;  // 普通 bool：无析构，不再引入第二条销毁路径
+    if (installed) return;          // 重复调用会把同一过滤器装两遍（Qt 允许多装）
+    installed = true;
+    qApp->installEventFilter(new AutoChromeFilter(qApp));
 }
 
 void MDialog::setContentLayout(QLayout* content)

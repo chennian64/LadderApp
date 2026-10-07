@@ -46,6 +46,19 @@ void ReportSkippedOp(int op)
             "skipping the rest of this section."), op);
     }
 }
+//-----------------------------------------------------------------------------
+// REAL 槽的十进制显示文本：6 位小数去掉尾随零（3.140000 → 3.14、3.000000 → 3）。
+// I/O 列表与值芯片的浮点显示共用。
+//-----------------------------------------------------------------------------
+QString RealDisplayText(double d)
+{
+    QString s = QString::number(d, 'f', 6);
+    if(s.contains('.')) {
+        while(s.endsWith('0')) s.chop(1);
+        if(s.endsWith('.')) s.chop(1);
+    }
+    return s;
+}
 void ReportNestingError(int line)
 {
     static bool reported = false;
@@ -60,6 +73,21 @@ void ReportNestingError(int line)
 long long BitMask(long long bit)
 {
     return 1LL << (bit & 63);
+}
+
+// 移位/旋转/按位取反的声明位宽：与运行期 IrInterpreter::DeclaredWidth 同一判据
+// （只认 IEC 的 1/2/4/8/16/32/64，其余一律回 64 位存储宽度），两边必须一致，
+// 否则同一个工程在编辑器仿真与现场运行会给出不同结果。
+int DeclaredWidth(SWORD literal)
+{
+    switch (literal) {
+    case 1: case 2: case 4: case 8: case 16: case 32: case 64: return literal;
+    default: return 64;
+    }
+}
+unsigned long long WidthMask(int w)
+{
+    return w >= 64 ? ~0ULL : ((1ULL << w) - 1ULL);
 }
 }  // namespace
 
@@ -156,6 +184,8 @@ void Simulate::SetSimulationVariable(char *name, SWORD val)
     auto f=_variables.find(name);
     if(f!=_variables.end()){
         f->second.val=val;
+        // 整数写把槽翻回 Int 形态（丢弃浮点视图），与运行期 IrValue 的 SetVar 一致。
+        f->second.isReal=FALSEQ;
         return;
     }
     MarkUsedVariable(name, VAR_FLAG_OTHERWISE_FORGOTTEN);
@@ -163,33 +193,205 @@ void Simulate::SetSimulationVariable(char *name, SWORD val)
 }
 
 //-----------------------------------------------------------------------------
-// 在线监控值通道：快照直写仿真存储。位名（X/Y/R 前缀）写 _singleBitItems
-// 使 SingleBitOn/DescribeForIoList 直接可用，其余（T/计数器/ST 变量）写
-// _variables；不触碰 usedFlags/intcode，仅作方块值芯片的显示数据源。
+// 浮点读：Real 形态取 fval，Int 形态按加宽读。与运行期 IrValue::AsReal 同口径
+//（整数→实型的隐式加宽），所以混着整型实参的浮点元件也能算对。
 //-----------------------------------------------------------------------------
-void Simulate::PushMonitorValues(const std::map<std::string,long long>& values)
+double Simulate::GetSimulationReal(char *name)
 {
-    _monitorValues = values;
-    _monitorActive = true;
-    for(const auto& kv : values) {
-        const std::string& name = kv.first;
-        char buf[MAX_NAME_LEN+8];
-        if(name.size() >= sizeof(buf)) continue;
-        strcpy(buf, name.c_str());
-        if(buf[0]=='X' || buf[0]=='Y' || buf[0]=='R') {
-            SetSingleBit(buf, kv.second ? TRUEQ : FALSEQ);
-        } else {
-            SetSimulationVariable(buf, (SWORD)kv.second);
+    auto f=_variables.find(name);
+    if(f!=_variables.end())
+        return f->second.isReal ? f->second.fval : static_cast<double>(f->second.val);
+    MarkUsedVariable(name, VAR_FLAG_OTHERWISE_FORGOTTEN);
+    return GetSimulationReal(name);
+}
+
+//-----------------------------------------------------------------------------
+// 浮点写：槽打成 Real 形态（fval 生效）＝ 运行期 SetReal。val 保留旧整数视图，
+// 由 GetSimulationVariable 的截断读负责，不必清零。
+//-----------------------------------------------------------------------------
+void Simulate::SetSimulationReal(char *name, double val)
+{
+    auto f=_variables.find(name);
+    if(f==_variables.end()){
+        MarkUsedVariable(name, VAR_FLAG_OTHERWISE_FORGOTTEN);
+        f=_variables.find(name);
+    }
+    f->second.fval=val;
+    f->second.isReal=TRUEQ;
+}
+
+bool Simulate::IsRealVariable(const char *name) const
+{
+    auto f=_variables.find(name);
+    return f!=_variables.end() && f->second.isReal;
+}
+
+//-----------------------------------------------------------------------------
+// 在线监控值通道：快照直写仿真存储。位名（X/Y/R 前缀，或中间码里按位使用的
+// 名字 —— 见 CollectMonitorBitNames）写 _singleBitItems，使 SingleBitOn/
+// DescribeForIoList 与带电重放直接可用；数值一律写 _variables（比较/运算的
+// 重放、按位读字的元件从那里取字值）；不触碰 usedFlags/intcode，仅作显示数据源。
+//-----------------------------------------------------------------------------
+void Simulate::PushMonitorValues(const std::map<std::string,long long>& numeric,
+                                 const std::map<std::string,std::string>& text)
+{
+    if(!_monitorActive) {
+        // 首次进入在线监视：清掉本地仿真的残留运行值（两套通路共用同一批存储，
+        // 不清会让上一次仿真的位/数值混进这一次监视的显示）。usedFlags 是
+        // "变量用途登记"，与运行值无关，保留。
+        _needRedraw = TRUEQ;
+        for(auto &kv : _singleBitItems) kv.second.powered = FALSEQ;
+        for(auto &kv : _variables) {
+            kv.second.val = 0;
+            kv.second.fval = 0.0;
+            kv.second.isReal = FALSEQ;
         }
+        // 只为显示服务的页面可能从未跑过本地仿真 —— 中间码还没生成，下面的重放
+        // 就整段空跑，poweredAfter 停在 0：常闭触点被取反成"导通"、线圈反而暗着
+        //（ldIn1 常闭 → ldQ2 那一路的既定症状）。首次进入监视时把中间码补出来，
+        // 并按中间码收齐位名清单，让快照浇灌走对存储。
+        if(_intCodeBuilder != nullptr) {
+            _intCodeBuilder->GenerateIntermediateCode();
+            CollectMonitorBitNames();
+        }
+    }
+    _monitorText = text;
+    _monitorActive = true;
+    ApplyMonitorNumeric(numeric);
+    // ---- 用真实值重算一次"带电外观" ----
+    // 触点/线圈/导线在画布上的得电着色读的是 leaf->poweredAfter，而它只由中间码
+    // 里的 INT_SIMULATE_* Op 写入；这些 Op 带编译期指针，**不导出到运行期的 IR**
+    //（见 export.cpp 的 AppendIrOp），所以现场不会送上来"哪条支路带电"。这里用
+    // 编辑器自己那份带指针的中间码，按真实输入值跑一拍把它们算出来。
+    // 跑完立刻把真实值重新灌回去，抵消这一拍的副作用（定时器/计数器推进、边沿
+    // 记忆位翻转）。组合逻辑（触点通断、串并联支路、线圈）因此与现场一致；依赖
+    // "上一拍"记忆量的时序元件属已知近似 —— 但它们的判定量（T1 拍数、CV）本身
+    // 是真实值，到点/计数到位的显示仍准确。
+    if(_intCodeBuilder != nullptr) {   // 没有 builder（未 Init 过）的实例跑不了重放
+        // 重放前必须确认这份中间码还有效：它里面的 INT_SIMULATE_* Op 带的是
+        // **指向 ElemLeaf::poweredAfter 的裸指针**，只要节点被释放/重建（工程重载、
+        // 撤销重做、增删改元件 —— 都走 CheckFree/CheckMalloc），这些指针就悬空了。
+        // 悬空码跑下去写的是已释放内存：新叶子的 poweredAfter 压根没人写（停在 0），
+        // 于是常闭触点被 draw.cpp 的取反画成"导通"、串联在它后面的线圈却暗着 ——
+        // 正是"前面 On、后面必然 On 却没涂蓝"那条症状。
+        // 判据用节点代际号（见 miscutil.cpp 的 NodeEpoch），不靠猜"有没有重载过"。
+        if(_intCodeBuilder->IsCodeStale()) {
+            _intCodeBuilder->GenerateIntermediateCode();
+            // 位名清单按新码重收：元件改过名/加过删过时清单会变，不重收就会漏掉
+            // 新名字（漏收的那个只落 _variables，位操作读 _singleBitItems 恒 0），
+            // 而清单里已不存在的旧名字会让浇灌继续往废弃的存储写。
+            _monitorBitNames.clear();
+            CollectMonitorBitNames();
+            ApplyMonitorNumeric(numeric);
+        }
+        _intPc = 0;
+        SimulateIntCode();
+        ApplyMonitorNumeric(numeric);
     }
     emit Update();
 }
 
+void Simulate::ApplyMonitorNumeric(const std::map<std::string,long long>& numeric)
+{
+    for(const auto& kv : numeric) {
+        const std::string& name = kv.first;
+        char buf[MAX_NAME_LEN+8];
+        if(name.size() >= sizeof(buf)) continue;
+        strcpy(buf, name.c_str());
+        // 位要进 _singleBitItems：重放中间码的位操作只从这里读（漏了触点/线圈
+        // 的带电外观整段画反）。判据 = X/Y/R 前缀的 I/O ∪ 中间码实际按位用过的
+        // 名字（CollectMonitorBitNames）。
+        if(buf[0]=='X' || buf[0]=='Y' || buf[0]=='R' ||
+           _monitorBitNames.count(name) > 0) {
+            SetSingleBit(buf, kv.second ? TRUEQ : FALSEQ);
+        }
+        // 字值一律也写 _variables：比较/运算重放取字值；按位读字的元件
+        //（触点写成 X0.3 这类名字时读的是字 X0）同样落在这里。
+        SetSimulationVariable(buf, (SWORD)kv.second);
+    }
+}
+
+//-----------------------------------------------------------------------------
+// 收集中间码里**按位读写**的名字：触点操作数、线圈目标、位拷贝的源/目标
+//（含边沿元件的隐藏状态位）。ApplyMonitorNumeric 原来只按 X/Y/R 前缀判位名，
+// ldIn1/ldQ2 这种普通命名的位会被写进 _variables，而重放中间码的位操作
+//（INT_IF_BIT_SET/CLEAR、INT_COPY_BIT_TO_BIT 等）只读 _singleBitItems —— 名字
+// 读不到恒 0，输入为 1 时整条梯级的得电外观都会画反。按中间码的实际用法补一份
+// 位名清单，快照里的这些名字同时落 _singleBitItems。
+//-----------------------------------------------------------------------------
+void Simulate::CollectMonitorBitNames()
+{
+    _monitorBitNames.clear();
+    if(_intCodeBuilder == nullptr)
+        return;
+    auto ic = _intCodeBuilder->GetIntCode();
+    const int icl = _intCodeBuilder->GetIntCodeLen();
+    auto add = [this](const char *n) {
+        if(n != nullptr && n[0] != '\0')
+            _monitorBitNames.insert(n);
+    };
+    for(int i = 0; i < icl; i++) {
+        switch(ic[i].op) {
+            case INT_SET_BIT:
+            case INT_CLEAR_BIT:
+            case INT_IF_BIT_SET:
+            case INT_IF_BIT_CLEAR:
+            case INT_JMP_IF_BIT_SET:
+            case INT_JMP_IF_BIT_CLEAR:
+                add(ic[i].name1);
+                break;
+            case INT_COPY_BIT_TO_BIT:
+                add(ic[i].name1);
+                add(ic[i].name2);
+                break;
+            case INT_COPY_BIT_TO_VAR_BIT:   // name1=字、name2=位
+                add(ic[i].name2);
+                break;
+            case INT_COPY_VAR_BIT_TO_BIT:   // name1=位、name2=字
+                add(ic[i].name1);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
 void Simulate::ClearMonitorValues()
 {
-    _monitorValues.clear();
+    _monitorText.clear();
     _monitorActive = false;
     emit Update();
+}
+
+QString Simulate::MonitorText(const QString& name) const
+{
+    auto f = _monitorText.find(name.toStdString());
+    return f == _monitorText.end() ? QString() : QString::fromStdString(f->second);
+}
+
+//-----------------------------------------------------------------------------
+// 强制/准备值标记（纯显示通道，见 simulate.h）。只存两份"名字 -> 文本"表并按帧
+// 触发重绘：画布在值/名字旁画 F 标记与准备值标记，不参与任何求值。
+//-----------------------------------------------------------------------------
+void Simulate::SetForceMarks(const std::map<std::string,std::string>& forced,
+                             const std::map<std::string,std::string>& prepared)
+{
+    if(_forceText == forced && _preparedText == prepared)
+        return;   // 没变就不重绘（监视帧 200ms 一次，避免无谓刷新）
+    _forceText = forced;
+    _preparedText = prepared;
+    emit Update();
+}
+
+bool Simulate::IsForcedName(const QString& name) const
+{
+    return _forceText.find(name.toStdString()) != _forceText.end();
+}
+
+QString Simulate::PreparedText(const QString& name) const
+{
+    auto f = _preparedText.find(name.toStdString());
+    return f == _preparedText.end() ? QString() : QString::fromStdString(f->second);
 }
 
 //-----------------------------------------------------------------------------
@@ -199,6 +401,9 @@ SWORD Simulate::GetSimulationVariable(char *name)
 {
     auto f=_variables.find(name);
     if(f!=_variables.end()){
+        // Real 形态的槽按整数视图读 = 截断（与运行期 IrValue::AsInt 同口径）。
+        if(f->second.isReal)
+            return static_cast<SWORD>(f->second.fval);
         return f->second.val;
     }
     MarkUsedVariable(name, VAR_FLAG_OTHERWISE_FORGOTTEN);
@@ -341,7 +546,10 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
             break;
 
         case ELEM_RS:
-            MarkWithCheck(l->d.rs.set, VAR_FLAG_ANY);
+            // 无 EN/ENO 时 SET 就是入线能量（梯级线驱动），set 字段不参与产码，
+            // 别把它登记成变量，免得 I/O 列表里多出一个用不到的位
+            if(!l->d.rs.noEN)
+                MarkWithCheck(l->d.rs.set, VAR_FLAG_ANY);
             MarkWithCheck(l->d.rs.reset, VAR_FLAG_ANY);
             MarkWithCheck(l->d.rs.q, VAR_FLAG_ANY);
             break;
@@ -630,6 +838,56 @@ void Simulate::SimulateIntCode()
                     GetSimulationVariable(a->name2));
                 break;
 
+            // ---- 浮点族（REAL 操作数）----
+            // 梯形图编译器对带小数点/指数或声明为 REAL 的操作数会产出这些 Op；
+            // 老仿真此前没有对应 case，撞 default → 本段其后全部静默停摆。语义与
+            // 运行期 IrInterpreter 的 OP_SET_VAR_TO_REAL/OP_FADD… 逐条对齐。
+            case INT_SET_VARIABLE_TO_REAL:
+                if(GetSimulationReal(a->name1) != a->realLit &&
+                    a->name1[0] != '$')
+                {
+                    _needRedraw = TRUEQ;
+                }
+                SetSimulationReal(a->name1, a->realLit);
+                break;
+
+            case INT_SET_VARIABLE_TO_FVAR:
+                if(GetSimulationReal(a->name1) != GetSimulationReal(a->name2))
+                {
+                    _needRedraw = TRUEQ;
+                }
+                SetSimulationReal(a->name1, GetSimulationReal(a->name2));
+                break;
+
+            case INT_SET_VARIABLE_FADD:
+            case INT_SET_VARIABLE_FSUB:
+            case INT_SET_VARIABLE_FMUL:
+            case INT_SET_VARIABLE_FDIV: {
+                const double x = GetSimulationReal(a->name2);
+                const double y = GetSimulationReal(a->name3);
+                double r = 0.0;
+                if(a->op == INT_SET_VARIABLE_FADD)
+                    r = x + y;
+                else if(a->op == INT_SET_VARIABLE_FSUB)
+                    r = x - y;
+                else if(a->op == INT_SET_VARIABLE_FMUL)
+                    r = x * y;
+                else {
+                    if(y == 0.0) {
+                        // 与运行期 OP_FDIV 同口径：IEEE 得 inf/NaN，但必须吭一声
+                        LdUtil::Error(Lang::Tr("Simulation: REAL division by zero; "
+                            "the result is inf/NaN."));
+                    }
+                    r = x / y;
+                }
+                if(GetSimulationReal(a->name1) != r && a->name1[0] != '$')
+                {
+                    _needRedraw = TRUEQ;
+                }
+                SetSimulationReal(a->name1, r);
+                break;
+            }
+
             case INT_INCREMENT_VARIABLE:
                 IncrementVariable(a->name1);
                 break;
@@ -663,6 +921,14 @@ void Simulate::SimulateIntCode()
                 case INT_SET_VARIABLE_NOT:
                     v = !GetSimulationVariable(a->name2);
                     goto math;
+                case INT_SET_VARIABLE_BIT_NOT: {
+                    // 字逻辑 NOT：按位取反，限定在声明位宽内（IEC ANY_BIT 的 NOT）。
+                    // 位宽走 literal（装载期按声明表补注），缺省 64 位。
+                    const int w = DeclaredWidth(a->literal);
+                    v = static_cast<SWORD>(
+                        ~GetSimulationVariable(a->name2) & static_cast<long long>(WidthMask(w)));
+                    goto math;
+                }
                 case INT_SET_VARIABLE_MOD: {
                     // IEC MOD：余数符号跟随被除数（与运行期 IrInterpreter OP_MOD 一致）
                     // 除零置 0
@@ -682,30 +948,52 @@ void Simulate::SimulateIntCode()
                     //（原版为 ~x & 0xffff 的 16 位按位取反）
                     v = 0 - GetSimulationVariable(a->name2);
                     goto math;
-                case INT_SET_VARIABLE_SHL:
+                case INT_SET_VARIABLE_SHL: {
                     // 负数左移是 UB，统一走无符号域再回补（与运行期 OP_SHL 一致）
-                    v = static_cast<SWORD>(
-                        static_cast<unsigned long long>(GetSimulationVariable(a->name2))
-                        << (GetSimulationVariable(a->name3) & 63));
-                    goto math;
-                case INT_SET_VARIABLE_SHR:
-                    v = GetSimulationVariable(a->name2) >>
-                        (GetSimulationVariable(a->name3) & 63);
-                    goto math;
-                case INT_SET_VARIABLE_ROL:{
-                    // 真旋转：原版退化为 SHL；宽度取存储宽度 int64，与运行期
-                    // 一致，类型模型落地后应改取操作数声明宽度
-                    unsigned long long x =
-                        static_cast<unsigned long long>(GetSimulationVariable(a->name2));
-                    int n = static_cast<int>(GetSimulationVariable(a->name3) & 63);
-                    v = static_cast<SWORD>((x << n) | (x >> ((64 - n) & 63)));
+                    const int w = DeclaredWidth(a->literal);
+                    const unsigned long long mask = WidthMask(w);
+                    const unsigned long long x = static_cast<unsigned long long>(
+                        GetSimulationVariable(a->name2)) & mask;
+                    // 移**后**还要再收一次：溢出到声明位宽之外的高位必须丢掉
+                    // （IEC "结果类型 = 操作数类型"的回绕点）。运行期 OP_SHL 就是
+                    // 前后各掩一次，这里原先只掩前一次，同一个 WORD 左移 8 位
+                    // 在画布仿真里能涨到 2^24，下机才回绕 —— 两边必须同值。
+                    v = static_cast<SWORD>((x << (GetSimulationVariable(a->name3) & 63)) & mask);
                     goto math;
                 }
-                case INT_SET_VARIABLE_ROR:{
-                    unsigned long long x =
-                        static_cast<unsigned long long>(GetSimulationVariable(a->name2));
-                    int n = static_cast<int>(GetSimulationVariable(a->name3) & 63);
-                    v = static_cast<SWORD>((x >> n) | (x << ((64 - n) & 63)));
+                case INT_SET_VARIABLE_SHR: {
+                    const int w = DeclaredWidth(a->literal);
+                    const unsigned long long x = static_cast<unsigned long long>(
+                        GetSimulationVariable(a->name2)) & WidthMask(w);
+                    v = static_cast<SWORD>(x >> (GetSimulationVariable(a->name3) & 63));
+                    goto math;
+                }
+                case INT_SET_VARIABLE_ROL: {
+                    // 真旋转：原版退化为 SHL。位宽取 Op 的 literal（装载期按声明表
+                    // 补注），缺省回 64 位存储宽度 —— 与运行期 OP_ROL 同一口径。
+                    const int w = DeclaredWidth(a->literal);
+                    unsigned long long x = static_cast<unsigned long long>(
+                        GetSimulationVariable(a->name2)) & WidthMask(w);
+                    const int n = static_cast<int>(GetSimulationVariable(a->name3) & 63);
+                    if (w >= 64) {
+                        v = static_cast<SWORD>((x << n) | (x >> ((64 - n) & 63)));
+                    } else {
+                        const int k = n % w;
+                        v = static_cast<SWORD>(((x << k) | (x >> (w - k))) & WidthMask(w));
+                    }
+                    goto math;
+                }
+                case INT_SET_VARIABLE_ROR: {
+                    const int w = DeclaredWidth(a->literal);
+                    unsigned long long x = static_cast<unsigned long long>(
+                        GetSimulationVariable(a->name2)) & WidthMask(w);
+                    const int n = static_cast<int>(GetSimulationVariable(a->name3) & 63);
+                    if (w >= 64) {
+                        v = static_cast<SWORD>((x >> n) | (x << ((64 - n) & 63)));
+                    } else {
+                        const int k = n % w;
+                        v = static_cast<SWORD>(((x >> k) | (x << (w - k))) & WidthMask(w));
+                    }
                     goto math;
                 }
                 case INT_SET_VARIABLE_DIVIDE: {
@@ -779,6 +1067,23 @@ math:
                     IF_BODY
                 break;
 
+            // ---- 浮点条件（REAL 比较/浮点路径的 IF）----
+            // 与运行期 OP_IF_FVAR_* 同口径：精确比较，不引入 epsilon。
+            case INT_IF_FVAR_LES_LITERAL:
+                if(GetSimulationReal(a->name1) < a->realLit)
+                    IF_BODY
+                break;
+
+            case INT_IF_FVAR_EQUALS_VARIABLE:
+                if(GetSimulationReal(a->name1) == GetSimulationReal(a->name2))
+                    IF_BODY
+                break;
+
+            case INT_IF_FVAR_GRT_VARIABLE:
+                if(GetSimulationReal(a->name1) > GetSimulationReal(a->name2))
+                    IF_BODY
+                break;
+
             // Servo (motion) instructions: no actual motion in the editor
             // simulator; just don't crash. The parameter staging op is a
             // no-op too (the runtime reads the slots from the variable
@@ -818,7 +1123,17 @@ math:
 
             // ST_CALL 描述/续行 Op：编辑器仿真不展开被调 POU（FB/函数逻辑
             // 仅在运行时经 common/StLink::ExpandStCalls 链接后可用）。
+            // 不能静默跳过：画布上"点动没反应"看起来像程序写错了，下机却会动。
+            // 按 opcode 报一次（口径同 ReportSkippedOp），但不结束本段。
             case INT_ST_CALL:
+            {
+                static bool s_stCallReported = false;
+                if(!s_stCallReported) {
+                    s_stCallReported = true;
+                    LdUtil::Error(Lang::Tr("Simulation: function-block calls are not executed "
+                        "by the built-in simulator; watch them online or with the debugger."));
+                }
+            }
                 break;
 
             default:
@@ -891,9 +1206,12 @@ void Simulate::SetAttached(bool attached)
 void Simulate::StartSimulationTimer(void)
 {
     int p = _plc->cycleTime;
+    if(p <= 0)
+        p = 1;   // 工程文件缺 Cycle 键时 toInt() 返回 0，原版在 10/_plc->cycleTime
+                 // 处整数除零当场崩进程
     if(p < 5) {
         _drawWindow->SetTimer(_drawWindow, TIMER_SIMULATEQ, 10);
-        _cyclesPerTimerTick = 10 / _plc->cycleTime;
+        _cyclesPerTimerTick = 10 / p;
     } else {
         _drawWindow->SetTimer(_drawWindow, TIMER_SIMULATEQ, p);
         _cyclesPerTimerTick = 1;
@@ -920,6 +1238,11 @@ bool Simulate::ClearSimulationData(void)
     _queuedUartCharacter = -1;
     _simulateUartTxCountdown = 0;
 
+    // 在线快照的显示文本同属"上一次监视的残留"：它和 _variables/_singleBitItems
+    // 是两套监视通路共用的落点，不清会让进入本地仿真后仍显示上一轮在线的值。
+    _monitorText.clear();
+    _monitorActive = false;
+
     CheckVariableNames();
 
     _simulateRedrawAfterNextCycle = TRUEQ;
@@ -930,6 +1253,27 @@ bool Simulate::ClearSimulationData(void)
 
     SimulateOneCycle(TRUEQ);
     return true;
+}
+//-----------------------------------------------------------------------------
+// 定时器实例的显示换算。两条口径都要对：
+//   · 判据 —— 只有本程序里**确有定时器元件**的名字才是定时器（旧实现按首字母
+//     'T' 猜，Total/Temp1 这类普通变量也被乘上周期显示成时间）；
+//   · 周期 —— 本工程的 cycleTime 是**微秒**（见 export.cpp 的 cycleUs 参数与
+//     intcode.cpp 的 TimerPeriod：`pr / _plc->cycleTime`，pr 是 µs 的 PT），
+//     乘完要 /1000 才是毫秒。旧实现把 µs 当 ms，定时器时间显示错 1000 倍
+//     （4 拍 × 1ms 周期显示成 "4.000s"）。
+//-----------------------------------------------------------------------------
+bool Simulate::IsTimerInstanceName(char *name) const
+{
+    return _intCodeBuilder != nullptr && _intCodeBuilder->IsTimerInstance(name);
+}
+QString Simulate::TimerDisplayText(char *name)
+{
+    const double dtms = GetSimulationVariable(name) *
+                        (static_cast<double>(_plc->cycleTime) / 1000.0);
+    if(dtms < 1000)
+        return QString("%1").arg(dtms,0,'f',2)+"ms";
+    return QString("%1").arg(dtms /1000,0,'f',3)+"s";
 }
 QString Simulate::DescribeForIoListDisplay(char *name)
 {
@@ -946,24 +1290,22 @@ QString Simulate::DescribeForIoList(char *name,bool isVB)
         char valueName[MAX_NAME_LEN];
         int bit=0;
         if(!IntUtil::GetNameAndBit(name,valueName,bit))
-            return "False";
+            return "FALSE";
         SWORD v=GetSimulationVariable(valueName);
-        return (v&(BitMask(bit)))!=0?"True":"False";
+        return (v&(BitMask(bit)))!=0?"TRUE":"FALSE";
     }
+    // 定时器实例先于首字母分派：只有真定时器才把拍数换算成时间
+    if(IsTimerInstanceName(name))
+        return TimerDisplayText(name);
     switch(name[0]) {
         case 'R':
         case 'X':
         case 'Y':
-            return SingleBitOn(name)?"True":"False";
-        case 'T':{
-            double dtms = GetSimulationVariable(name)*_plc->cycleTime;
-            if(dtms < 1000) {
-                return QString("%1").arg(dtms,0,'f',2)+"ms";
-            } else {
-                return QString("%1").arg(dtms /1000,0,'f',3)+"s";
-            }
-        }
+            return SingleBitOn(name)?"TRUE":"FALSE";
         default: {
+            // REAL 槽按浮点显示：整数视图会把 3.14 截成 3，纯误导
+            if(IsRealVariable(name))
+                return RealDisplayText(GetSimulationReal(name));
             SWORD v = GetSimulationVariable(name);
             return QString::number(v,10);
         }
@@ -976,18 +1318,24 @@ QString Simulate::DescribeForIoListHex(char *name,bool isVB)
         char valueName[MAX_NAME_LEN];
         int bit=0;
         if(!IntUtil::GetNameAndBit(name,valueName,bit))
-            return "False";
+            return "FALSE";
         SWORD v=GetSimulationVariable(valueName);
-        return (v&(BitMask(bit)))!=0?"True":"False";
+        return (v&(BitMask(bit)))!=0?"TRUE":"FALSE";
     }
     switch(name[0]) {
         case 'R':
         case 'X':
         case 'Y':
-            return SingleBitOn(name)?"True":"False";
-        case 'T':
-            break;
+            return SingleBitOn(name)?"TRUE":"FALSE";
         default: {
+            // 定时器：位模式没有意义，继续按时间显示（与十进制视图同口径，
+            // 不再是切到十六进制就变空白）
+            if(IsTimerInstanceName(name))
+                return TimerDisplayText(name);
+            // REAL 槽没有"十六进制视图"的自然语义：整数截断值（3.14 → 3）是纯
+            // 误导，回落十进制浮点文本。
+            if(IsRealVariable(name))
+                return RealDisplayText(GetSimulationReal(name));
             SWORD v = GetSimulationVariable(name);
             return QString::number(v,16).rightJustified(16,'0');
         }
@@ -1000,18 +1348,21 @@ QString Simulate::DescribeForIoListBin(char *name,bool isVB)
         char valueName[MAX_NAME_LEN];
         int bit=0;
         if(!IntUtil::GetNameAndBit(name,valueName,bit))
-            return "False";
+            return "FALSE";
         SWORD v=GetSimulationVariable(valueName);
-        return (v&(BitMask(bit)))!=0?"True":"False";
+        return (v&(BitMask(bit)))!=0?"TRUE":"FALSE";
     }
     switch(name[0]) {
     case 'R':
     case 'X':
     case 'Y':
-        return SingleBitOn(name)?"True":"False";
-    case 'T':
-        break;
+        return SingleBitOn(name)?"TRUE":"FALSE";
     default: {
+        // 同 Hex：定时器按时间显示、REAL 槽回落十进制浮点文本
+        if(IsTimerInstanceName(name))
+            return TimerDisplayText(name);
+        if(IsRealVariable(name))
+            return RealDisplayText(GetSimulationReal(name));
         SWORD v = GetSimulationVariable(name);
         return QString::number(v,2);
     }

@@ -1,5 +1,6 @@
 #include "PouDeclPane.h"
 #include "AppIcons.h"
+#include "EditorSettings.h"
 #include "StEditor.h"
 #include "StHighlighter.h"
 #include "VarTableWidget.h"
@@ -32,7 +33,7 @@ PouDeclPane::PouDeclPane(QWidget* parent, bool global) : QWidget(parent)
     m_btnText = new QPushButton(this);
     m_btnTable->setIcon(AppIcons::Get(QStringLiteral("decl_table")));
     m_btnText->setIcon(AppIcons::Get(QStringLiteral("decl_text")));
-    m_btnTable->setToolTip(tr("表格视图：十列声明表"));
+    m_btnTable->setToolTip(tr("表格视图：声明表 + 运行期的值/准备值两列"));
     m_btnText->setToolTip(tr("代码视图：VAR .. END_VAR 源码"));
     for (QPushButton* b : {m_btnTable, m_btnText}) {
         b->setCheckable(true);
@@ -51,8 +52,12 @@ PouDeclPane::PouDeclPane(QWidget* parent, bool global) : QWidget(parent)
     m_declText = new QPlainTextEdit(this);
     m_declText->setFrameShape(QFrame::NoFrame);
     // 这块也是 ST 源码（挂了 StHighlighter），字体得和 StEditor 正文一致，
-    // 否则 表格/文本 两个视图间一切换字宽就跳
-    m_declText->setFont(StEditorFont());
+    // 否则 表格/文本 两个视图间一切换字宽就跳。字体/缩进/换行走 EditorSettings
+    // 并注册监听，设置变更即时跟随。
+    m_envListenerId = ladderapp::EditorSettings::AddListener([this] {
+        ladderapp::EditorSettings::ApplyTo(m_declText);
+    });
+    ladderapp::EditorSettings::ApplyTo(m_declText);
     m_hl = new StHighlighter(m_declText->document());
     m_declStack->addWidget(m_table);     // 0=表格
     m_declStack->addWidget(m_declText);  // 1=文本
@@ -66,18 +71,47 @@ PouDeclPane::PouDeclPane(QWidget* parent, bool global) : QWidget(parent)
     // 表格编辑即时回写定义文本（文本始终是权威存储，切回表格时再解析回来）
     connect(m_table, &VarTableWidget::changed, this, [this] {
         if (m_loading) return;
-        if (m_view == 0)
-            m_declText->setPlainText(GenerateDeclText(m_table->Vars()));
+        if (m_view == 0) {
+            // 表格 -> 文本的往返是确定性排版：生成出来跟现在一样就别动 —— 既不发
+            // contentsChanged（宿主接的是 setDirty(true)），也不 setPlainText
+            //（那会顺手清掉光标与撤销栈）。只有真的会变才改。
+            const QString want = GenerateDeclText(m_table->Vars());
+            if (m_declText->toPlainText() == want) return;
+            m_declText->setPlainText(want);
+        }
         emit contentsChanged();
     });
     connect(m_declText, &QPlainTextEdit::textChanged, this, [this] {
         if (!m_loading) emit contentsChanged();
     });
+    // 表格「值」列改动 = 请求下装/强制该变量，转出给宿主（转给哪个运行时由
+    // 宿主按当前运行态决定：在线引擎 / 本地调试器）。
+    connect(m_table, &VarTableWidget::forceRequested, this,
+            &PouDeclPane::forceRequested);
+    // 名称列改名 -> 转给宿主做"顺带改引用"的重命名重构（本类只管声明文本，
+    // 引用分布在别的 POU 的正文/图形里，够不着）。
+    connect(m_table, &VarTableWidget::nameRenamed, this, &PouDeclPane::varRenamed);
+}
+
+PouDeclPane::~PouDeclPane()
+{
+    if (m_envListenerId >= 0)
+        ladderapp::EditorSettings::RemoveListener(m_envListenerId);
 }
 
 void PouDeclPane::SetTitle(const QString& text)
 {
-    m_title->setText(text);
+    // 只存基名，" 变量声明 / 变量监控"后缀由 applyTitle 按当前状态补 —— 切监控态
+    // 时不必让调用方再设一次标题（原来后缀拼在调用点，切状态就无从改）。
+    m_titleBase = text;
+    applyTitle();
+}
+
+void PouDeclPane::applyTitle()
+{
+    if (m_title == nullptr) return;
+    m_title->setText(m_titleBase
+                     + (m_monitorMode ? tr(" 变量监控") : tr(" 变量声明")));
 }
 
 void PouDeclPane::LoadDecl(const QString& declText)
@@ -189,8 +223,54 @@ bool PouDeclPane::AppendVar(const ladderapp::VarDecl& v)
 
 void PouDeclPane::SetReadOnly(bool on)
 {
-    m_declText->setReadOnly(on);
-    m_table->setEnabled(!on);
+    m_readOnly = on;
+    applyEditState();
+}
+
+// 源码视图的只读是两个来源的**并集**：调试会话（SetReadOnly）与运行监控态。
+// 分开记、各自直接 setReadOnly 会互相踩：调试一停就把监控态的锁解了，
+// 或者监控态一退就把调试的锁解了。
+void PouDeclPane::applyEditState()
+{
+    m_declText->setReadOnly(m_readOnly || m_monitorMode);
+    // 表格本体不禁用 —— 监控态下「值」列还得能编辑（强制值）；调试期才整体关掉。
+    m_table->setEnabled(!m_readOnly);
+}
+
+void PouDeclPane::SetMonitorMode(bool on)
+{
+    if (m_monitorMode == on) return;
+    m_monitorMode = on;
+    m_table->SetMonitorMode(on);
+    applyTitle();
+    // 运行中只能看表格：代码视图按钮禁用 + 强制切到表格。声明文本是权威存储，
+    // 若不切过去，用户会在运行中改到 VAR..END_VAR 源码，改动既不落在表格、
+    // 又和"运行中不改声明"的口径冲突（声明变更要停止->改->重新下载才生效）。
+    if (on) {
+        switchView(0);
+    }
+    applyEditState();
+    m_btnText->setEnabled(!on);
+    if (on)
+        m_btnText->setToolTip(tr("运行模式下只能使用表格视图"));
+    else
+        m_btnText->setToolTip(tr("代码视图：VAR .. END_VAR 源码"));
+}
+
+void PouDeclPane::SetLiveValues(const std::map<std::string, long long>& numeric,
+                                const std::map<std::string, std::string>& text)
+{
+    m_table->SetLiveValues(numeric, text);
+}
+
+void PouDeclPane::SetPrepared(const QString& name, const QString& value)
+{
+    m_table->SetPrepared(name, value);
+}
+
+void PouDeclPane::ClearPrepared()
+{
+    m_table->ClearPrepared();
 }
 
 void PouDeclPane::SetDeclView(int which)
@@ -217,7 +297,17 @@ void PouDeclPane::GotoDeclLine(int line)
 
 void PouDeclPane::switchView(int which)
 {
+    // 运行模式只能看表格：代码视图按钮已禁用，这里再兜一道，防止程序化
+    // SetDeclView(1)（GotoDeclLine 之类）把源码视图顶到运行中的声明区上。
+    if (which != 0 && m_monitorMode) return;
     if (which == m_view) return;
+    // 原来无条件 emit contentsChanged()，而外部接的是 setDirty(true) —— 于是**点一下
+    // 表格/代码视图切换按钮就把工程标脏**，哪怕一个字都没改，用户白白多一次保存。
+    // 声明文本 <-> 声明表的往返（common::StDecl 的 Parse/Generate）是确定性的：
+    //   · 切到代码视图(1)：表格 -> 文本，文本可能被重新排版，真的变了才标脏；
+    //   · 切回表格视图(0)：文本 -> 表格，文本原样未动，表格只是文本的一个视图
+    //     （未声明名检测读的也是 decl->Vars()，那里跟着变），不需要标脏。
+    const QString before = m_declText->toPlainText();
     if (which == 0)
         m_table->SetVars(ParseDeclVars(m_declText->toPlainText()));
     else
@@ -227,7 +317,8 @@ void PouDeclPane::switchView(int which)
     // 互斥按钮的选中态跟视图走（程序化切换 SetDeclView 也要同步）
     if (m_btnTable != nullptr) m_btnTable->setChecked(which == 0);
     if (m_btnText != nullptr) m_btnText->setChecked(which == 1);
-    emit contentsChanged();   // 往返可能重排版，允许外部标脏
+    if (which == 1 && m_declText->toPlainText() != before)
+        emit contentsChanged();   // 只有声明文本真的变了才通知外部标脏
 }
 
 //-----------------------------------------------------------------------------

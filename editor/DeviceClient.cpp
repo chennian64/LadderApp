@@ -35,6 +35,14 @@ bool DeviceClient::IsConnected() const
     return m_connected && m_sock != nullptr;
 }
 
+bool DeviceClient::IsConnecting() const
+{
+    if (m_sock == nullptr) return false;
+    const QAbstractSocket::SocketState st = m_sock->state();
+    return st == QAbstractSocket::ConnectingState ||
+           st == QAbstractSocket::HostLookupState;
+}
+
 QString DeviceClient::PeerAddress() const
 {
     if (!IsConnected()) return {};
@@ -174,7 +182,7 @@ void DeviceClient::onReadyRead()
 
         Pending pending = std::move(it->second);
         m_pending.erase(it);
-        if (pending.timer != nullptr) pending.timer->stop();
+        RetireTimer(pending.timer);
         if (pending.reply) pending.reply(reply);
     }
 }
@@ -185,7 +193,7 @@ void DeviceClient::FailAllPending(int code, const QString& message)
     std::map<quint32, Pending> pending;
     pending.swap(m_pending);
     for (auto& kv : pending) {
-        if (kv.second.timer != nullptr) kv.second.timer->stop();
+        RetireTimer(kv.second.timer);
         if (kv.second.reply)
             kv.second.reply(ErrReply(code, message));
     }
@@ -197,6 +205,14 @@ void DeviceClient::FailOne(quint32 seq, int code, const QString& message)
     if (it == m_pending.end()) return;
     Pending pending = std::move(it->second);
     m_pending.erase(it);
-    if (pending.timer != nullptr) pending.timer->stop();
+    RetireTimer(pending.timer);
     if (pending.reply) pending.reply(ErrReply(code, message));
+}
+
+void DeviceClient::RetireTimer(QTimer*& timer)
+{
+    if (timer == nullptr) return;
+    timer->stop();
+    timer->deleteLater();   // 挂在 this 上，事件循环里回收
+    timer = nullptr;
 }

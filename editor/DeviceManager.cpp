@@ -41,6 +41,8 @@
 #include <QJsonArray>
 
 #include "ladderapp/common/DeviceProtocol.hpp"
+#include "ladderapp/common/IrModel.hpp"   // DisplayRadix / FormatIntRadix（显示进制切换）
+#include "RadixMenu.hpp"
 
 namespace {
 
@@ -120,6 +122,59 @@ QString UptimeText(qint64 ms)
         .arg(s % 60, 2, 10, QLatin1Char('0'));
 }
 
+// 输入框文本 -> JSON 值。**判定顺序必须与服务端 DeviceServer 的
+// JsonToForceValue 一致**（布尔 -> 整数 -> 浮点 -> 字符串），否则"2"会被送成
+// 2.0、落进 REAL 语义，或 "2.5" 被送成字符串、被形态判据拒绝。
+// 数字一律走 C locale：中文/德语区域设置下 QLocale() 会把 "2.5" 的小数点
+// 当成分组分隔符而解析失败，静默降级成字符串。
+QJsonValue ParseForceText(const QString& text)
+{
+    const QString t = text.trimmed();
+    if (t.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0)
+        return QJsonValue(true);
+    if (t.compare(QLatin1String("false"), Qt::CaseInsensitive) == 0)
+        return QJsonValue(false);
+    bool ok = false;
+    const qint64 i = QLocale::c().toLongLong(t, &ok);
+    if (ok) return QJsonValue(i);
+    const double d = QLocale::c().toDouble(t, &ok);
+    if (ok) return QJsonValue(d);
+    return QJsonValue(t);
+}
+
+// 值 -> 显示文本：数字按进程显示进制（十进制 / 16#… / 2#…）排版。设备侧只给
+// 数值、不带声明类型，所以十六进制/二进制按"能容纳该值的最小位宽"补零（负数按
+// 64 位补码），口径与 common 的 FormatIntRadix 一致；非整数值（REAL 的小数）
+// 保持十进制最短文本。强制的权威显示文本走 GetForces 应答里的 text 字段。
+QString ForceValueText(const QJsonValue& v)
+{
+    if (v.isDouble()) {
+        const double d = v.toDouble();
+        if (d == std::floor(d) && std::fabs(d) < 1e15) {
+            const qint64 i = static_cast<qint64>(d);
+            const int radix = ladderapp::DisplayRadix();
+            if (radix != 10)
+                return QString::fromStdString(
+                    ladderapp::FormatIntRadix(i, radix, std::string()));
+            return QString::number(i);
+        }
+        return QString::number(d);
+    }
+    return v.toVariant().toString();
+}
+
+// GetForces 的权威显示文本（十进制）-> 按当前进制换算。只换算"纯整数"的那些：
+// 布尔 TRUE/FALSE、带小数点的实数、带引号的字符串没有位串语义，原样保留。
+QString RadixText(const QString& text)
+{
+    if (ladderapp::DisplayRadix() == 10) return text;
+    bool ok = false;
+    const qint64 i = QLocale::c().toLongLong(text, &ok);
+    if (!ok) return text;
+    return QString::fromStdString(
+        ladderapp::FormatIntRadix(i, ladderapp::DisplayRadix(), std::string()));
+}
+
 } // namespace
 
 // ===========================================================================
@@ -150,10 +205,8 @@ DeviceManager::DeviceManager(QWidget* parent) : QWidget(parent)
            buildPlaceholderPage(tr("用户和组"),
                                 tr("运行时侧的用户/组与权限管理尚未实现，LA1 协议"
                                    "没有对应服务码（连接无需登录）。")));
-    addNav(tr("文件夹"),
-           buildPlaceholderPage(tr("文件夹"),
-                                tr("设备文件浏览与程序上/下载通道尚未实现，LA1 协议"
-                                   "没有对应服务码。")));
+    addNav(tr("程序"), buildProgramPage());
+    addNav(tr("源代码"), buildSourcePage());
     addNav(tr("PLC shell"),
            buildPlaceholderPage(tr("PLC shell"),
                                 tr("运行时命令行通道尚未实现；设备控制请用\"状态\"页的"
@@ -164,6 +217,7 @@ DeviceManager::DeviceManager(QWidget* parent) : QWidget(parent)
     addNav(tr("系统设置"), buildSystemPage());
     addNav(tr("升级"), buildUpgradePage());
     addNav(tr("状态"), buildStatusPage());
+    addNav(tr("强制"), buildForcePage());
     addNav(tr("信息"), buildInfoPage());
 
     connect(m_nav, &QListWidget::currentRowChanged, m_stack,
@@ -262,11 +316,14 @@ QString DeviceManager::AddressText() const
 
 // ---- 通用 ----------------------------------------------------------------
 void DeviceManager::req(quint16 service, const QJsonObject& body,
-                        Handler handler)
+                         Handler handler, int timeoutMs)
 {
+    // DeviceClient 的 4s 默认是**默认实参**，这里没法直接转发"没传"，所以显式
+    // 分支：0 = 走 4s 默认，>0 = 调用方指定（下载要等整包编译，给 60s）
+    const int ms = timeoutMs > 0 ? timeoutMs : 4000;
     m_client.Request(service, body, [handler](const QJsonObject& r) {
         if (handler) handler(r);
-    });
+    }, ms);
 }
 
 bool DeviceManager::requireOk(const QString& what, const QJsonObject& reply)
@@ -290,6 +347,8 @@ void DeviceManager::registerOp(QPushButton* b)
 void DeviceManager::setConnectedUi(bool up)
 {
     m_uiConnected = up;
+    // 断线后"装载态"这个结论不再成立：留着会让调试面板对着一个空连接放行
+    if (!up) m_deviceLoaded = false;
     for (auto* b : m_opButtons) b->setEnabled(up);
     if (up) {
         m_connectBtn->setText(tr("断开"));
@@ -418,6 +477,8 @@ void DeviceManager::pollState()
             fillState(r);
     });
     refreshVars();
+    // 强制页与状态页共用 1s 轮询：谁被强制、当前值是多少，一眼看是最基本的
+    refreshForces();
 }
 
 void DeviceManager::fillState(const QJsonObject& state)
@@ -425,6 +486,9 @@ void DeviceManager::fillState(const QJsonObject& state)
     // GetState 应答：{"ok":true,"state":{...}}；SetState 应答：{"ok":true,"state":"run"}
     const QJsonValue sv = state.value(QStringLiteral("state"));
     const QJsonObject s = sv.isObject() ? sv.toObject() : state;
+    // 装载态要单独记住：'调试/断点被拒'最常见的原因就是"工程还没装载好"，
+    // 而这一点上半机侧只能从 GetState 的 loaded 字段知道（见 DeviceLoaded）
+    m_deviceLoaded = s.value(QStringLiteral("loaded")).toBool();
     StyleState(m_runState, s.value(QStringLiteral("state")).toString());
     m_runInfo->setText(
         tr("周期 %1 μs · POU %2 个 · 工程 %3 · 已运行 %4%5")
@@ -446,31 +510,687 @@ void DeviceManager::refreshVars()
     QJsonObject body;
     req(S(proto::Service::GetVars), body, [this](const QJsonObject& r) {
         if (!r.value(QStringLiteral("ok")).toBool()) return;
-        const QJsonObject vars =
-            r.value(QStringLiteral("vars")).toObject();
-        const QString filter = m_varFilter->text().trimmed();
-        std::vector<QStringList> rows;
-        QStringList names = vars.keys();
-        names.sort(Qt::CaseInsensitive);
-        for (const QString& n : names) {
-            if (!filter.isEmpty() &&
-                !n.contains(filter, Qt::CaseInsensitive))
-                continue;
-            const QJsonValue v = vars.value(n);
-            QString text;
-            if (v.isDouble()) {
-                const double d = v.toDouble();
-                // 整数值不显示成 1.2e+06 / 12345.0
-                text = (d == std::floor(d) && std::fabs(d) < 1e15)
-                           ? QString::number(static_cast<qint64>(d))
-                           : QString::number(d);
-            } else {
-                text = v.toVariant().toString();
-            }
-            rows.push_back({n, text});
-        }
-        SetRows(m_vars, rows);
+        // 状态页与强制页共用这一份快照：切进制时要从缓存重排表格，不能重新请求
+        m_forceVarsJson = r.value(QStringLiteral("vars")).toObject();
+        fillVarsRows();
+        // 调试面板的变量表也吃这一份（它不自己轮询：同一份数据两个消费者，
+        // 谁都不该再发一次 GetVars）
+        emit varsSnapshotChanged();
     });
+}
+
+// 缓存 -> 名字|值文本 行；filter 为空即全量。排版口径只有一处（ForceValueText），
+// 状态页/强制页/调试面板三处的值文本因此不可能各排各的。
+std::vector<QStringList> DeviceManager::varRows(const QString& filter) const
+{
+    // 编译期临时槽（$ 前缀，如 $st_DebugMain_0）排在最后：它们是编译器自己用的
+    // 槽位，不是用户写的变量，按字母序混在前面会把真正的变量挤到看不见的地方。
+    // 与调试面板本机那一路（refreshDebugVars）同一条口径。
+    std::vector<QStringList> rows;
+    QStringList names = m_forceVarsJson.keys();
+    names.sort(Qt::CaseInsensitive);
+    for (const QString& n : names) {
+        if (!filter.isEmpty() && !n.contains(filter, Qt::CaseInsensitive)) continue;
+        rows.push_back({n, ForceValueText(m_forceVarsJson.value(n))});
+    }
+    std::stable_sort(rows.begin(), rows.end(),
+                     [](const QStringList& a, const QStringList& b) {
+                         const bool ai = a.value(0).startsWith(QLatin1Char('$'));
+                         const bool bi = b.value(0).startsWith(QLatin1Char('$'));
+                         return ai != bi ? !ai : false;   // 只有"非$ 在前"需要动
+                     });
+    return rows;
+}
+
+// 缓存 -> 状态页变量表（不发起请求；进制切换时也走这里重排）
+void DeviceManager::fillVarsRows()
+{
+    SetRows(m_vars, varRows(m_varFilter->text().trimmed()));
+}
+
+void DeviceManager::ApplyDisplayRadix()
+{
+    // 只改显示口径：两份表都由缓存重排，不动内核
+    fillVarsRows();
+    fillForceRows();
+}
+
+void DeviceManager::showRadixMenu(QWidget* host, const QPoint& pos)
+{
+    ShowRadixMenu(host, pos, [this](int radix) {
+        ladderapp::SetDisplayRadix(radix);
+        ApplyDisplayRadix();          // 自己两页先换口径
+        emit displayRadixChanged(radix);  // 再通知宿主刷监控/调试/编辑器芯片
+    });
+}
+
+// ===========================================================================
+// 强制（ForceVars / ReleaseForce / GetForces；服务端已实现）
+// ===========================================================================
+QWidget* DeviceManager::buildForcePage()
+{
+    auto* page = new QWidget(this);
+    auto* lay = new QVBoxLayout(page);
+    lay->setContentsMargins(10, 10, 10, 10);
+    lay->setSpacing(8);
+
+    auto* hint = new QLabel(
+        tr("强制与\"状态\"页的写值不是一回事：写值只改这一格一次，下一拍程序的"
+           "赋值或周期头的输入注入就把它覆盖；强制进运行期强制表，此后的程序"
+           "赋值、输入注入、上位机写值一律被吞掉，值活到撤除为止"
+           "（IEC 61131-5 的 force_variable / release_variable）。"
+           "整包下载会清空强制表，在线修改保留。"), page);
+    hint->setObjectName(QStringLiteral("hintLabel"));
+    hint->setWordWrap(true);
+    lay->addWidget(hint);
+
+    m_forceFilter = new QLineEdit(page);
+    m_forceFilter->setPlaceholderText(tr("按变量名过滤（空 = 全部）"));
+    connect(m_forceFilter, &QLineEdit::textChanged,
+            this, [this] { fillForceRows(); });
+    lay->addWidget(m_forceFilter);
+
+    m_forceVars = MakeTable({tr("变量"), tr("当前值"), tr("强制值"), tr("已强制")},
+                            page);
+    // 变量名列跟着内容走，其余三列 Stretch 也看得清
+    m_forceVars->horizontalHeader()->setSectionResizeMode(
+        0, QHeaderView::Interactive);
+    m_forceVars->setColumnWidth(0, 220);
+    m_forceVars->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_forceVars, &QTableWidget::customContextMenuRequested, this,
+            [this](const QPoint& pos) { showRadixMenu(m_forceVars, pos); });
+    lay->addWidget(m_forceVars, 1);
+
+    auto* ops = new QHBoxLayout;
+    m_forceValue = new QLineEdit(page);
+    m_forceValue->setPlaceholderText(tr("强制值：1 / 0 / TRUE / FALSE / 数值 / 文本"));
+    auto* forceBtn = new QPushButton(tr("强制选中"), page);
+    auto* releaseBtn = new QPushButton(tr("撤强制选中"), page);
+    auto* releaseAllBtn = new QPushButton(tr("撤全部强制"), page);
+    auto* refreshBtn = new QPushButton(tr("刷新"), page);
+    registerOp(forceBtn);
+    registerOp(releaseBtn);
+    registerOp(releaseAllBtn);
+    registerOp(refreshBtn);
+    ops->addWidget(m_forceValue, 1);
+    ops->addWidget(forceBtn);
+    ops->addWidget(releaseBtn);
+    ops->addWidget(releaseAllBtn);
+    ops->addWidget(refreshBtn);
+    lay->addLayout(ops);
+
+    m_forceHint = new QLabel(tr("—"), page);
+    m_forceHint->setObjectName(QStringLiteral("hintLabel"));
+    m_forceHint->setWordWrap(true);
+    lay->addWidget(m_forceHint);
+
+    connect(forceBtn, &QPushButton::clicked,
+            this, &DeviceManager::forceSelected);
+    connect(releaseBtn, &QPushButton::clicked,
+            this, &DeviceManager::releaseSelected);
+    connect(releaseAllBtn, &QPushButton::clicked,
+            this, &DeviceManager::releaseAllForces);
+    connect(refreshBtn, &QPushButton::clicked,
+            this, &DeviceManager::refreshForces);
+    return page;
+}
+
+void DeviceManager::refreshForces()
+{
+    if (!m_client.IsConnected()) return;
+    // 两个请求：GetForces（谁被强制 + 权威显示文本）+ GetVars（全部变量的当前值）。
+    // 嵌套发而不是串两轮 DeviceManager::refresh()：这页的数据只在"打开/操作时"
+    // 才要，1s 轮询也走这条，两次请求的间隔对操作者无感。
+    req(S(proto::Service::GetForces), {}, [this](const QJsonObject& r) {
+        QJsonObject map;
+        if (r.value(QStringLiteral("ok")).toBool()) {
+            for (const auto& v : r.value(QStringLiteral("forces")).toArray()) {
+                const QJsonObject f = v.toObject();
+                map.insert(f.value(QStringLiteral("name")).toString(),
+                           f.value(QStringLiteral("text")).toString());
+            }
+        }
+        m_forceMap = map;
+        req(S(proto::Service::GetVars), {}, [this](const QJsonObject& r2) {
+            m_forceVarsJson = r2.value(QStringLiteral("ok")).toBool()
+                                  ? r2.value(QStringLiteral("vars")).toObject()
+                                  : QJsonObject();
+            fillForceRows();
+            // 强制表变了 = 设备变量的显示也跟着变（调试面板的强制列、编辑器里的
+            // 值芯片）：与状态页那份快照同一个信号，消费者不必各自去问
+            emit varsSnapshotChanged();
+        });
+    });
+}
+
+void DeviceManager::fillForceRows()
+{
+    const QString filter = m_forceFilter->text().trimmed();
+    QStringList names = m_forceVarsJson.keys();
+    names.sort(Qt::CaseInsensitive);
+    std::vector<QStringList> rows;
+    for (const QString& n : names) {
+        if (!filter.isEmpty() && !n.contains(filter, Qt::CaseInsensitive)) continue;
+        const QString forced = RadixText(m_forceMap.value(n).toString());
+        rows.push_back({n, ForceValueText(m_forceVarsJson.value(n)),
+                        forced.isEmpty() ? QStringLiteral("—") : forced,
+                        forced.isEmpty() ? QString() : tr("是")});
+    }
+    SetRows(m_forceVars, rows);
+}
+
+void DeviceManager::forceSelected()
+{
+    if (m_forceVars->currentRow() < 0 ||
+        m_forceVars->item(m_forceVars->currentRow(), 0) == nullptr) {
+        m_forceHint->setText(tr("先在表里选中一个变量"));
+        return;
+    }
+    const QString name = m_forceVars->item(m_forceVars->currentRow(), 0)->text();
+    const QString text = m_forceValue->text().trimmed();
+    if (text.isEmpty()) {
+        m_forceHint->setText(tr("先填要强制成的值"));
+        return;
+    }
+    QJsonObject vars;
+    vars[name] = ParseForceText(text);
+    QJsonObject body;
+    body[QStringLiteral("vars")] = vars;
+    req(S(proto::Service::ForceVars), body, [this, name, text](const QJsonObject& r) {
+        // 逐条被拒的原因在 skipped 里（applied==0 时服务端走错误码路径，
+        // 也把 skipped 附在应答上，所以两条路径都从这个数组拿）
+        const auto skipped = r.value(QStringLiteral("skipped")).toArray();
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            QString why = r.value(QStringLiteral("message")).toString();
+            for (const auto& v : skipped) {
+                const QJsonObject s = v.toObject();
+                if (s.value(QStringLiteral("name")).toString() == name)
+                    why = s.value(QStringLiteral("why")).toString();
+            }
+            m_forceHint->setText(tr("强制 %1 失败：%2").arg(name, why));
+            return;
+        }
+        m_forceHint->setText(skipped.isEmpty()
+                                 ? tr("已强制 %1 = %2（直到撤除）").arg(name, text)
+                                 : tr("已强制 %1 = %2（%3 条被跳过）")
+                                       .arg(name, text)
+                                       .arg(skipped.size()));
+        refreshForces();
+    });
+}
+
+void DeviceManager::releaseSelected()
+{
+    if (m_forceVars->currentRow() < 0 ||
+        m_forceVars->item(m_forceVars->currentRow(), 0) == nullptr) {
+        m_forceHint->setText(tr("先在表里选中一个变量"));
+        return;
+    }
+    const QString name = m_forceVars->item(m_forceVars->currentRow(), 0)->text();
+    QJsonObject body;
+    body[QStringLiteral("names")] = QJsonArray{name};
+    req(S(proto::Service::ReleaseForce), body,
+        [this, name](const QJsonObject& r) {
+            if (!r.value(QStringLiteral("ok")).toBool()) {
+                m_forceHint->setText(tr("撤强制失败：%1")
+                                         .arg(r.value(QStringLiteral("message"))
+                                                  .toString()));
+                return;
+            }
+            const int released = r.value(QStringLiteral("released")).toInt();
+            m_forceHint->setText(released > 0
+                                     ? tr("已撤除 %1 的强制（值由下一拍的输入注入与"
+                                          "程序执行带回）").arg(name)
+                                      : tr("%1 本来就没有被强制").arg(name));
+            refreshForces();
+        });
+}
+
+void DeviceManager::releaseAllForces()
+{
+    QJsonObject body;
+    body[QStringLiteral("all")] = true;
+    req(S(proto::Service::ReleaseForce), body, [this](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            m_forceHint->setText(tr("撤全部失败：%1")
+                                     .arg(r.value(QStringLiteral("message"))
+                                              .toString()));
+            return;
+        }
+        m_forceHint->setText(tr("已撤除 %1 处强制")
+                                 .arg(r.value(QStringLiteral("released")).toInt()));
+        refreshForces();
+    });
+}
+
+// ===========================================================================
+// 程序（整包下载 full / 在线修改 change；待 runtime 提供 Download 服务）
+// ===========================================================================
+QWidget* DeviceManager::buildProgramPage()
+{
+    auto* page = new QWidget(this);
+    auto* lay = new QVBoxLayout(page);
+    lay->setContentsMargins(10, 10, 10, 10);
+    lay->setSpacing(8);
+
+    auto* hint = new QLabel(
+        tr("整包下发 .ldproj 工程文本（ProjectDoc format 3），对应 CODESYS 的"
+           "Download / Online Change 两个入口：\n"
+           "· 完整下载：先停机再装载，装载失败保持停机并逐条带回诊断，成功后才"
+           "恢复运行，并清空强制表；\n"
+           "· 在线修改：编译与组态校验在运行之外完成，只在周期边界换入 —— 扫描"
+           "线程最多被冻结一个基周期，程序不重启：同名变量保留现值，强制表保留，"
+           "输出与轴状态不中断。IO / 记忆区 / 网络 / EtherCAT / 任务表与当前装载"
+           "不一致时被拒绝，要改这些只能完整下载。"), page);
+    hint->setObjectName(QStringLiteral("hintLabel"));
+    hint->setWordWrap(true);
+    lay->addWidget(hint);
+
+    auto* g = new QGroupBox(tr("工程文件"), page);
+    auto* gl = new QVBoxLayout(g);
+
+    auto* row = new QHBoxLayout;
+    auto* browse = new QPushButton(tr("选择 .ldproj…"), g);
+    registerOp(browse);
+    m_progFile = new QLabel(tr("尚未选择文件"), g);
+    m_progFile->setObjectName(QStringLiteral("hintLabel"));
+    m_progFile->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    row->addWidget(browse);
+    row->addWidget(m_progFile, 1);
+    gl->addLayout(row);
+
+    m_dlFull = new QRadioButton(tr("完整下载（停机重装，清强制）"), g);
+    m_dlChange = new QRadioButton(tr("在线修改（不打断运行，保留强制）"), g);
+    m_dlFull->setChecked(true);
+    gl->addWidget(m_dlFull);
+    gl->addWidget(m_dlChange);
+
+    m_dlBtn = new QPushButton(tr("下载到设备"), g);
+    registerOp(m_dlBtn);
+    connect(m_dlBtn, &QPushButton::clicked, this,
+            [this] { downloadProgram(m_dlChange->isChecked()); });
+    gl->addWidget(m_dlBtn, 0, Qt::AlignLeft);
+
+    m_dlHint = new QLabel(tr("—"), g);
+    m_dlHint->setObjectName(QStringLiteral("hintLabel"));
+    m_dlHint->setWordWrap(true);
+    gl->addWidget(m_dlHint);
+    gl->addStretch();
+    lay->addWidget(g, 1);
+
+    connect(browse, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("选择工程文件"), QString(),
+            tr("Ladder 工程文件 (*.ldproj)"));
+        if (path.isEmpty()) return;
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            QMessageBox::warning(this, tr("打开失败"),
+                                 tr("无法读取文件：%1").arg(path));
+            return;
+        }
+        const QString text = QString::fromUtf8(f.readAll());
+        // 工程文本是单对象 JSON（ProjectDoc::SaveToString）。格式不对就别发：
+        // 服务端会整体拒绝，但让用户在点击下载前就看到更省事
+        if (!text.trimmed().startsWith(QLatin1Char('{'))) {
+            QMessageBox::warning(this, tr("不是工程文件"),
+                                 tr("%1 不是 .ldproj 工程文本（应为 JSON 对象）")
+                                     .arg(QFileInfo(path).fileName()));
+            return;
+        }
+        m_dlPath = path;
+        m_dlText = text;
+        m_progFile->setText(tr("%1（%2 KB）")
+                                .arg(QFileInfo(path).fileName())
+                                .arg(text.size() / 1024.0, 0, 'f', 1));
+        m_dlHint->setText(tr("已读取，选好模式后点\"下载到设备\""));
+    });
+    return page;
+}
+
+bool DeviceManager::DownloadProjectText(const QString& text, bool onlineChange,
+                                        QString* why)
+{
+    if (!m_client.IsConnected()) {
+        if (why != nullptr)
+            *why = tr("未连接设备：先在设备管理器「通信设置」页连接 runtime。");
+        return false;
+    }
+    if (text.trimmed().isEmpty()) {
+        if (why != nullptr)
+            *why = tr("工程文本为空：请先保存工程再下载。");
+        return false;
+    }
+    // 「程序」页的"选择 .ldproj…"是给用户手挑别处文件用的；菜单这条下发的是
+    // 当前工程。两处显示必须跟着改，否则页面上还写着旧文件名、实际下发的却是
+    // 另一份，出了问题根本查不到是哪一次下载。
+    m_dlText = text;
+    m_progFile->setText(tr("当前工程（%1 KB）")
+                            .arg(text.size() / 1024.0, 0, 'f', 1));
+    (onlineChange ? m_dlChange : m_dlFull)->setChecked(true);
+    downloadProgram(onlineChange);
+    return true;
+}
+
+void DeviceManager::ClearPersistentData()
+{
+    if (!m_client.IsConnected()) {
+        emit persistentCleared(
+            false, tr("未连接设备：先在设备管理器「通信设置」页连接 runtime 后重试。"));
+        return;
+    }
+    req(S(proto::Service::ClearPersistent), QJsonObject(), [this](const QJsonObject& r) {
+        if (!requireOk(tr("清除保持数据"), r)) {
+            emit persistentCleared(false, tr("清除保持数据失败（原因见弹窗）"));
+            return;
+        }
+        const int n = r.value(QStringLiteral("cleared")).toInt();
+        // 内存槽清了但落盘文件删不掉时服务端会带回 warning：这种"半清"必须说出来，
+        // 否则下次上电又会读回旧值，用户会以为清除没生效
+        const QString warn = r.value(QStringLiteral("warning")).toString();
+        emit persistentCleared(
+            true,
+            tr("已清除保持数据：%1 个 PERSISTENT 变量归声明初值，落盘文件已删除").arg(n) +
+                (warn.isEmpty() ? QString() : tr("（⚠ %1）").arg(warn)));
+    });
+}
+
+//-----------------------------------------------------------------------------
+// 在线调试（LA1 0x0090-0x0092）：本类只做收发，不判语义
+//
+// 断点位置是 (seg,pc) 而不是源码行：运行期的 IrOp 没有行字段，"行号 ↔ Op"的映射
+// 只在上位机的编译产物里（见 DeviceProtocol.hpp 的说明）。所以"哪些行要变成哪些
+// (seg,pc)"由 EditorWindow 换算后传进来，这里不碰。
+//-----------------------------------------------------------------------------
+bool DeviceManager::HasCapability(const QString& name) const
+{
+    const QJsonArray caps = m_hello.value(QStringLiteral("capabilities")).toArray();
+    for (const QJsonValue& v : caps)
+        if (v.toString() == name) return true;
+    return false;
+}
+
+void DeviceManager::DebugSetBreakpoints(const QJsonArray& bps, DebugReply done)
+{
+    // 整批替换（空数组 = 清断点）：不做增量 —— 编辑器侧的断点表本来就是一整份，
+    // 增量下发还要在两端各维护一份差异，出错时无法判断谁对。
+    QJsonObject body;
+    body.insert(QStringLiteral("bps"), bps);
+    req(S(proto::Service::SetBreakpoints), body, std::move(done));
+}
+
+void DeviceManager::DebugControl(const QString& cmd, DebugReply done)
+{
+    QJsonObject body;
+    body.insert(QStringLiteral("cmd"), cmd);
+    req(S(proto::Service::DebugControl), body, std::move(done));
+}
+
+void DeviceManager::QueryDebugStatus(DebugReply done)
+{
+    req(S(proto::Service::GetDebugStatus), QJsonObject(), std::move(done));
+}
+
+//-----------------------------------------------------------------------------
+// 写值 / 强制（编辑器侧的"改值"入口用它；强制页是本类的自用界面，两处同一套请求）
+//-----------------------------------------------------------------------------
+void DeviceManager::RequestForce(const QString& name, const QString& valueText,
+                                ForceDone done)
+{
+    QJsonObject vars;
+    vars.insert(name, ParseForceText(valueText));
+    QJsonObject body;
+    body.insert(QStringLiteral("vars"), vars);
+    req(S(proto::Service::ForceVars), body, [this, name, done](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            // 逐条被拒的原因在 skipped 里（applied==0 时服务端走错误码路径，也把
+            // skipped 附在应答上，所以两条路径都从这个数组拿）
+            QString why = r.value(QStringLiteral("message")).toString();
+            for (const auto& v : r.value(QStringLiteral("skipped")).toArray()) {
+                const QJsonObject s = v.toObject();
+                if (s.value(QStringLiteral("name")).toString() == name)
+                    why = s.value(QStringLiteral("why")).toString();
+            }
+            if (done) done(false, why);
+            return;
+        }
+        // 成功即刷新一次：强制标记（GetForces）要立刻跟着变，不能等下一轮 1s 轮询
+        refreshForces();
+        if (done) done(true, QString());
+    });
+}
+
+void DeviceManager::RequestReleaseForce(const QString& name, ForceDone done)
+{
+    QJsonObject body;
+    body.insert(QStringLiteral("names"), QJsonArray{name});
+    req(S(proto::Service::ReleaseForce), body, [this, done](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            if (done) done(false, r.value(QStringLiteral("message")).toString());
+            return;
+        }
+        const int released = r.value(QStringLiteral("released")).toInt();
+        refreshForces();
+        if (done)
+            done(released > 0,
+                 released > 0 ? QString() : tr("该变量本来就没有被强制"));
+    });
+}
+
+void DeviceManager::RequestReleaseAllForces(ForceDone done)
+{
+    QJsonObject body;
+    body.insert(QStringLiteral("all"), true);
+    req(S(proto::Service::ReleaseForce), body, [this, done](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            if (done) done(false, r.value(QStringLiteral("message")).toString());
+            return;
+        }
+        const int released = r.value(QStringLiteral("released")).toInt();
+        refreshForces();
+        if (done) done(true, QString::number(released));
+    });
+}
+
+void DeviceManager::downloadProgram(bool onlineChange)
+{
+    if (!m_client.IsConnected()) return;
+    if (m_dlText.isEmpty()) {
+        m_dlHint->setText(tr("先选择 .ldproj 文件"));
+        return;
+    }
+    QJsonObject body;
+    body[QStringLiteral("mode")] =
+        onlineChange ? QStringLiteral("change") : QStringLiteral("full");
+    body[QStringLiteral("text")] = m_dlText;
+    m_dlBtn->setEnabled(false);
+    m_dlHint->setText(onlineChange
+                          ? tr("正在编译并换入（编译在运行之外进行，可继续监控）…")
+                          : tr("正在停机装载（装载成功后自动恢复运行）…"));
+    // 整包编译在 runtime 侧做，大工程可能数秒：超时放到 60s（普通请求 4s）
+    req(S(proto::Service::Download), body,
+        [this, onlineChange](const QJsonObject& r) {
+            onDownloadReply(r, onlineChange);
+        },
+        60000);
+}
+
+void DeviceManager::onDownloadReply(const QJsonObject& r, bool onlineChange)
+{
+    m_dlBtn->setEnabled(m_client.IsConnected());
+    if (!requireOk(onlineChange ? tr("在线修改") : tr("完整下载"), r)) {
+        // 编译/组态诊断逐条弹出：只给一句 message 的话，"哪一行错了、
+        // 是不是组态不让在线改"都得靠猜
+        const QStringList diags = [&r] {
+            QStringList lines;
+            for (const auto& v : r.value(QStringLiteral("diags")).toArray())
+                lines << v.toString();
+            return lines;
+        }();
+        if (!diags.isEmpty())
+            QMessageBox::warning(
+                this, onlineChange ? tr("在线修改被拒绝") : tr("下载失败"),
+                tr("设备回带了 %1 条诊断：\n%2")
+                    .arg(diags.size())
+                    .arg(diags.join(QStringLiteral("\n"))));
+        return;
+    }
+    const QString compile = QString::number(r.value("compileMs").toDouble(), 'f', 0);
+    QString summary = tr("已%1 %2 · 状态 %3 · 编译 %4 ms")
+                          .arg(onlineChange ? tr("在线换入") : tr("下载"),
+                               r.value(QStringLiteral("name")).toString(),
+                               r.value(QStringLiteral("state")).toString(), compile);
+    if (onlineChange)
+        summary += tr(" · 换入耗时 %1 ms")
+                       .arg(QString::number(r.value("switchMs").toDouble(), 'f', 2));
+    m_dlHint->setText(summary);
+    // 装载的工程换了：应用页 / 状态页 / 强制页的数据全部重拉（变量表可能变了，
+    // 强制表也被 full 清空）
+    refreshApp();
+    pollState();
+}
+
+// ===========================================================================
+// 源代码 / 可运行程序（GetSrc 0x0018 / GetProg 0x0019）
+// ===========================================================================
+QWidget* DeviceManager::buildSourcePage()
+{
+    auto* page = new QWidget(this);
+    auto* lay = new QVBoxLayout(page);
+    lay->setContentsMargins(10, 10, 10, 10);
+    lay->setSpacing(8);
+
+    auto* hint = new QLabel(
+        tr("两类文件，都走同一条装载路径（Download 0x0017 下发的文本）：\n"
+           "· 代码（整个工程）：全部 POU 源码 + 变量表 + 组态，设备上要编译后才能跑；\n"
+           "· 可运行程序：只有执行段（IR）+ 组态，没有源码，装载时不经过编译器，"
+           "起得更快 —— 设备侧按解释或原生直接执行它。\n"
+           "下载到设备请用\"程序\"页（选好文件后完整下载 / 在线修改）。"), page);
+    hint->setObjectName(QStringLiteral("hintLabel"));
+    hint->setWordWrap(true);
+    lay->addWidget(hint);
+
+    auto* row = new QHBoxLayout;
+    m_srcBtn = new QPushButton(tr("从设备取回代码（整个工程）"), page);
+    registerOp(m_srcBtn);
+    m_progBtn = new QPushButton(tr("从设备上载可运行程序"), page);
+    registerOp(m_progBtn);
+    m_srcSave = new QPushButton(tr("另存为…"), page);
+    registerOp(m_srcSave);
+    m_srcToProg = new QPushButton(tr("把当前程序文件下载回设备"), page);
+    registerOp(m_srcToProg);
+    row->addWidget(m_srcBtn);
+    row->addWidget(m_progBtn);
+    row->addWidget(m_srcSave);
+    row->addWidget(m_srcToProg);
+    row->addStretch();
+    lay->addLayout(row);
+
+    m_srcView = new QPlainTextEdit(page);
+    m_srcView->setReadOnly(true);
+    m_srcView->setLineWrapMode(QPlainTextEdit::NoWrap);
+    m_srcView->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    lay->addWidget(m_srcView, 1);
+
+    m_srcHint = new QLabel(tr("—"), page);
+    m_srcHint->setObjectName(QStringLiteral("hintLabel"));
+    m_srcHint->setWordWrap(true);
+    lay->addWidget(m_srcHint);
+
+    connect(m_srcBtn, &QPushButton::clicked, this, [this] { fetchSource(); });
+    connect(m_progBtn, &QPushButton::clicked, this, [this] { fetchProgram(); });
+    connect(m_srcSave, &QPushButton::clicked, this, [this] { saveFetchedText(); });
+    connect(m_srcToProg, &QPushButton::clicked, this, [this] {
+        if (m_srcText.isEmpty()) {
+            m_srcHint->setText(tr("先上载一个可运行程序文件"));
+            return;
+        }
+        if (!m_srcIsProgram) {
+            m_srcHint->setText(tr("当前窗口里是工程代码，下载请用\"程序\"页"));
+            return;
+        }
+        QJsonObject body;
+        body[QStringLiteral("mode")] = QStringLiteral("full");
+        body[QStringLiteral("text")] = m_srcText;
+        m_srcToProg->setEnabled(false);
+        m_srcHint->setText(tr("正在停机装载（成功后自动恢复运行）…"));
+        req(S(proto::Service::Download), body,
+            [this](const QJsonObject& r) { onDownloadReply(r, false); },
+            60000);
+    });
+    return page;
+}
+
+void DeviceManager::fetchSource()
+{
+    if (!m_client.IsConnected()) return;
+    m_srcBtn->setEnabled(false);
+    m_progBtn->setEnabled(false);
+    m_srcHint->setText(tr("正在从设备取回工程源代码…"));
+    req(S(proto::Service::GetSrc), QJsonObject(),
+        [this](const QJsonObject& r) { onFetchReply(r, false); },
+        60000);
+}
+
+void DeviceManager::fetchProgram()
+{
+    if (!m_client.IsConnected()) return;
+    m_srcBtn->setEnabled(false);
+    m_progBtn->setEnabled(false);
+    m_srcHint->setText(tr("正在从设备上载可运行程序…"));
+    req(S(proto::Service::GetProg), QJsonObject(),
+        [this](const QJsonObject& r) { onFetchReply(r, true); },
+        60000);
+}
+
+void DeviceManager::onFetchReply(const QJsonObject& r, bool programFile)
+{
+    m_srcBtn->setEnabled(m_client.IsConnected());
+    m_progBtn->setEnabled(m_client.IsConnected());
+    if (!requireOk(programFile ? tr("上载可运行程序") : tr("取回工程代码"), r)) {
+        m_srcHint->setText(tr("取回失败（见上方错误信息）"));
+        return;
+    }
+    m_srcText = r.value(QStringLiteral("text")).toString();
+    m_srcName = r.value(QStringLiteral("name")).toString();
+    m_srcIsProgram = programFile;
+    m_srcView->setPlainText(m_srcText);
+    const double kb = r.value(QStringLiteral("bytes")).toDouble() / 1024.0;
+    m_srcHint->setText(tr("已取回 %1（%2 KB）· 设备侧路径 %3 · 点\"另存为…\"保存，"
+                          "或经\"程序\"页下载回设备")
+                           .arg(programFile ? tr("可运行程序") : tr("工程代码"))
+                           .arg(kb, 0, 'f', 1)
+                           .arg(r.value(QStringLiteral("path")).toString()));
+}
+
+void DeviceManager::saveFetchedText()
+{
+    if (m_srcText.isEmpty()) {
+        m_srcHint->setText(tr("窗口里还没有内容：先取回代码或上载可运行程序"));
+        return;
+    }
+    const QString suggest = m_srcName.isEmpty()
+                                ? QString()
+                                : QFileInfo(m_srcName).completeBaseName() +
+                                      (m_srcIsProgram ? QStringLiteral(".ldapp")
+                                                      : QStringLiteral(".ldproj"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("另存为"), suggest,
+        m_srcIsProgram ? tr("可运行程序文件 (*.ldapp);;全部文件 (*)")
+                       : tr("Ladder 工程文件 (*.ldproj);;全部文件 (*)"));
+    if (path.isEmpty()) return;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, tr("保存失败"), tr("无法写入文件：%1").arg(path));
+        return;
+    }
+    const qint64 written = f.write(m_srcText.toUtf8());
+    f.close();
+    if (written != static_cast<qint64>(m_srcText.toUtf8().size())) {
+        QMessageBox::warning(this, tr("保存失败"), tr("写入不完整：%1").arg(path));
+        return;
+    }
+    m_srcHint->setText(tr("已保存到 %1").arg(path));
 }
 
 // ===========================================================================
@@ -1254,6 +1974,10 @@ QWidget* DeviceManager::buildStatusPage()
     filterRow->addWidget(m_varFilter, 1);
     glv->addLayout(filterRow);
     m_vars = MakeTable({tr("变量"), tr("值")}, gv);
+    // 数字监控值右键切十进制 / 16# / 2# 显示
+    m_vars->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_vars, &QTableWidget::customContextMenuRequested, this,
+            [this](const QPoint& pos) { showRadixMenu(m_vars, pos); });
     glv->addWidget(m_vars);
 
     lay->addWidget(g);

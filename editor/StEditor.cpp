@@ -1,6 +1,9 @@
 // ST 编辑器组件实现。见 StEditor.h。
 #include "StEditor.h"
 
+#include "EditorSettings.h"
+#include "StTokens.h"
+
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -15,18 +18,7 @@
 
 namespace {
 
-// ST 关键字 + 类型（补全内置词，大小写原样给出；匹配不区分大小写）
-const QStringList kStKeywords = {
-    "PROGRAM", "END_PROGRAM", "FUNCTION_BLOCK", "END_FUNCTION_BLOCK",
-    "FUNCTION", "END_FUNCTION", "VAR", "END_VAR", "VAR_INPUT", "END_VAR",
-    "VAR_OUTPUT", "END_VAR", "IF", "THEN", "ELSIF", "ELSE", "END_IF",
-    "FOR", "TO", "BY", "DO", "END_FOR", "WHILE", "END_WHILE", "REPEAT",
-    "UNTIL", "END_REPEAT", "CASE", "OF", "END_CASE", "RETURN", "AND", "OR",
-    "XOR", "NOT", "MOD", "TRUE", "FALSE",
-};
-const QStringList kStTypes = {"BOOL", "INT", "DINT", "SINT", "UINT", "UDINT",
-                              "USINT", "LINT", "ULINT", "BYTE", "WORD", "DWORD",
-                              "TIME", "REAL"};
+// ST 源码的补全内置词用 StTokens.h 的共享词表（与高亮器同一份）
 
 bool IsWordChar(QChar c)
 {
@@ -35,19 +27,14 @@ bool IsWordChar(QChar c)
 
 }  // namespace
 
-QFont StEditorFont()
-{
-    QFont f(QStringLiteral("Consolas"));
-    f.setStyleHint(QFont::Monospace);
-    f.setPointSize(10);
-    return f;
-}
-
 StEditor::StEditor(QWidget* parent)
     : QPlainTextEdit(parent)
 {
-    // 行号栏取的是 editor_->font()，跟着一起换
-    setFont(StEditorFont());
+    // 行号栏取的是 editor_->font()，跟着一起换；字体/缩进/换行由
+    // EditorSettings 统一供值，设置变更经监听器即时重刷
+    m_envListenerId = ladderapp::EditorSettings::AddListener(
+        [this] { ApplyEnvironment(); });
+    ApplyEnvironment();
 
     m_sidebar = new StEditorSidebar(this);
     connect(m_sidebar, &StEditorSidebar::clicked,
@@ -67,6 +54,20 @@ StEditor::StEditor(QWidget* parent)
     m_completer->setCompletionMode(QCompleter::PopupCompletion);
     connect(m_completer, qOverload<const QString&>(&QCompleter::activated),
             this, &StEditor::insertCompletion);
+}
+
+StEditor::~StEditor()
+{
+    if (m_envListenerId >= 0)
+        ladderapp::EditorSettings::RemoveListener(m_envListenerId);
+}
+
+void StEditor::ApplyEnvironment()
+{
+    // 字体/制表宽/换行由 EditorSettings 供值（此前写死 Consolas 10pt）；
+    // 行号栏与在线值芯片都在绘制时现读 editor_->font()，setFont 后自动跟随
+    ladderapp::EditorSettings::ApplyTo(this);
+    updateSidebarViewport();
 }
 
 void StEditor::SetBreakpoint(int line, bool on)
@@ -184,64 +185,133 @@ void StEditor::resizeEvent(QResizeEvent* e)
     setViewportMargins(SidebarWidth(), 0, 0, 0);
 }
 
+// 运行值芯片（CODESYS 在线式）：把值以"占真实宽度的正文"形式插到对应标识符
+// 后面，后面的源码字符整体右移 —— 值有自己的位置，绝不覆盖任何源码字符。
+// 帧内更新从基线源码整文重建（行数不变，断点/暂停行的文档行号保持有效）。
+
 void StEditor::SetLiveValues(const QMap<QString, QString>& values)
 {
+    // 监控结束（空帧）：把正文还原成"没插过芯片"的原始源码
+    if (values.isEmpty()) {
+        if (m_monitoring) {
+            const QSignalBlocker blockScroll(verticalScrollBar());
+            const int scroll = verticalScrollBar()->value();
+            setPlainText(m_sourceText);
+            verticalScrollBar()->setValue(scroll);
+            m_monitoring = false;
+            m_chipSpans.clear();
+        }
+        m_liveValues.clear();
+        return;
+    }
+
+    // 首次进入监控：把当前正文存成基线（之后每帧都从基线重建）
+    if (!m_monitoring) {
+        m_sourceText = toPlainText();
+        m_monitoring = true;
+    }
     m_liveValues = values;
-    viewport()->update();
+
+    // 从基线源码重建：在每个"有实时值"的标识符后面插入一段芯片正文
+    QString rebuilt;
+    QVector<QPair<int, int>> spans;
+    BuildLiveText(m_sourceText, values, &rebuilt, &spans);
+    if (rebuilt == toPlainText()) return;   // 值没变，不重写（省一次高亮重排）
+
+    const QSignalBlocker blockScroll(verticalScrollBar());
+    const int scroll = verticalScrollBar()->value();
+
+    QTextCursor cur(document());
+    cur.beginEditBlock();
+    cur.select(QTextCursor::Document);
+    cur.insertText(rebuilt);                // 基线行数不变（芯片是行内的）
+    cur.endEditBlock();
+
+    m_chipSpans = spans;
+    verticalScrollBar()->setValue(scroll);
+    viewport()->update();                   // 芯片外观由 paintEvent 叠加绘制
 }
 
-// 内联运行值芯片：正文文本中每个与快照同名的标识符后画一枚黑底白字小芯片
-//（CODESYS 在线式）。在 QPlainTextEdit::paintEvent 之后叠加绘制。
+// 从基线源码生成"插好芯片"的正文，并回填每段芯片在结果串里的 [start,end) 区间。
+// 芯片文字只是普通正文（两侧各留一个空格做内边距），所以后面的源码字符被整体
+// 右移，不存在"覆盖"——这正是"值单独占空间"的落点。芯片的外观（圆角底 + 字色）
+// 由 paintEvent 叠画在这段正文之上，避开语法高亮器对字符格式的重写。
+void StEditor::BuildLiveText(const QString& source,
+                             const QMap<QString, QString>& values,
+                             QString* out, QVector<QPair<int, int>>* spans)
+{
+    static const QRegularExpression idre(
+        QStringLiteral("[A-Za-z_][A-Za-z0-9_]*"));
+    out->clear();
+    spans->clear();
+    out->reserve(source.size() + values.size() * 8);
+
+    int last = 0;
+    auto it = idre.globalMatch(source);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const QString id = m.captured(0);
+        const auto vit = values.constFind(id);
+        if (vit == values.constEnd()) continue;   // 没有值：原样保留
+
+        out->append(source.mid(last, m.capturedEnd() - last));
+        out->append(QLatin1Char(' '));
+        const int start = out->size();
+        out->append(*vit);
+        const int end = out->size();
+        out->append(QLatin1Char(' '));
+        spans->append(qMakePair(start, end));
+        last = m.capturedEnd();
+    }
+    out->append(source.mid(last));
+}
+
+// 芯片叠加绘制：把每段芯片正文的像素矩形找出来，画圆角底 + 值文字。
+// 之所以用叠画而不是给字符套底色：正文里的语法高亮器（QSyntaxHighlighter）
+// 每次变更都会整块重设字符格式，会把套上去的底色冲掉、并把值当数字着色
+// —— 那是"颜色不对"的根因。叠画不受高亮器影响，配色只认 EditorSettings。
 void StEditor::paintEvent(QPaintEvent* e)
 {
     QPlainTextEdit::paintEvent(e);
-    drawLiveValues();
-}
+    if (m_chipSpans.isEmpty()) return;
 
-void StEditor::drawLiveValues()
-{
-    if (m_liveValues.isEmpty()) return;
+    const QColor bg = ladderapp::EditorSettings::Canvas::Color(
+        ladderapp::EditorSettings::Canvas::Sidebar,
+        ladderapp::EditorSettings::Canvas::SbChipBg);
+    const QColor fg = ladderapp::EditorSettings::Canvas::Color(
+        ladderapp::EditorSettings::Canvas::Sidebar,
+        ladderapp::EditorSettings::Canvas::SbChipText);
+
     QPainter p(viewport());
+    p.setRenderHint(QPainter::Antialiasing, true);
     QFont chipFont = font();
     chipFont.setPointSizeF(qMax(7.0, chipFont.pointSizeF() - 1.0));
-    p.setFont(chipFont);
-    const QFontMetrics fm(chipFont);
+    const QString text = toPlainText();   // 取一次，别在循环里反复整篇取词
 
-    static const QRegularExpression idre(
-        QStringLiteral("[A-Za-z_][A-Za-z0-9_]*"));
-    const qreal viewH = viewport()->height();
+    for (const auto& sp : m_chipSpans) {
+        const int start = sp.first;
+        const int end = sp.second;
+        if (start >= end) continue;
+        // 只画视口内可见的那几段：两端光标矩形都算出来（同段内即同行）
+        QTextCursor cs(document());
+        cs.setPosition(start);
+        QTextCursor ce(document());
+        ce.setPosition(end);
+        const QRect rs = cursorRect(cs);
+        const QRect re = cursorRect(ce);
+        if (rs.top() != re.top()) continue;         // 跨行（理论不会）：跳过
+        if (rs.top() > viewport()->height() || re.bottom() < 0) continue;  // 视口外
 
-    for (QTextBlock block = FirstVisibleBlock(); block.isValid();
-         block = block.next()) {
-        const QRectF geom =
-            BlockBoundingGeometry(block).translated(ContentOffset());
-        if (geom.top() > viewH) break;
-        if (!block.isVisible()) continue;
-        const QString text = block.text();
-        if (text.isEmpty()) continue;
+        QRectF chip(rs.left(), rs.top(),
+                    qMax(0, re.left() - rs.left()), rs.height());
+        chip.adjust(-3.0, -1.0, 3.0, 1.0);
+        p.setPen(Qt::NoPen);
+        p.setBrush(bg);
+        p.drawRoundedRect(chip, 3, 3);
 
-        auto it = idre.globalMatch(text);
-        while (it.hasNext()) {
-            const auto m = it.next();
-            const QString id = m.captured(0);
-            const auto vit = m_liveValues.constFind(id);
-            if (vit == m_liveValues.constEnd()) continue;
-
-            const QString vtext = *vit;
-            // Qt6 无 QTextLayout::cursorToX：经行对象取光标 x（块为单行）
-            const QTextLine line = block.layout()->lineForTextPosition(m.capturedStart());
-            int ps = m.capturedStart(), pe = m.capturedEnd();
-            const qreal x1 = geom.left() + line.cursorToX(&ps);
-            const qreal x2 = geom.left() + line.cursorToX(&pe);
-            QRectF chip(x2 + 4,
-                        geom.top() + (geom.height() - fm.height()) / 2.0,
-                        fm.horizontalAdvance(vtext) + 10.0, fm.height() + 3.0);
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor(0x20, 0x20, 0x20));
-            p.drawRoundedRect(chip, 3, 3);
-            p.setPen(Qt::white);
-            p.drawText(chip, Qt::AlignCenter, vtext);
-        }
+        p.setFont(chipFont);
+        p.setPen(QPen(fg));
+        p.drawText(chip, Qt::AlignCenter, text.mid(start, end - start));
     }
 }
 
@@ -258,7 +328,10 @@ void StEditor::updatePauseHighlight()
         QTextBlock b = document()->findBlockByNumber(m_pauseLine - 1);
         if (b.isValid()) {
             QTextEdit::ExtraSelection sel;
-            sel.format.setBackground(QColor(255, 213, 79));  // 暂停行：琥珀色全行
+            // 暂停行：琥珀色全行（颜色随"行号栏与调试"组）
+            sel.format.setBackground(ladderapp::EditorSettings::Canvas::Color(
+                ladderapp::EditorSettings::Canvas::Sidebar,
+                ladderapp::EditorSettings::Canvas::SbPause));
             sel.format.setProperty(QTextFormat::FullWidthSelection, true);
             sel.cursor = QTextCursor(b);
             sels.append(sel);
@@ -339,7 +412,7 @@ void StEditor::updateCompleter(bool dotTriggered)
         }
     }
     // 普通词补全：内置关键字/类型 + 工程词，前缀过滤
-    QStringList pool = kStKeywords + kStTypes + m_words;
+    QStringList pool = StKeywords() + StTypes() + m_words;
     QStringList hits;
     for (const QString& w : pool) {
         if (w.compare(word, Qt::CaseInsensitive) == 0 ||
@@ -385,7 +458,7 @@ void StEditor::keyPressEvent(QKeyEvent* e)
         QString word;
         int instStart;
         lineBeforeCursor(&word, &instStart);
-        QStringList pool = kStKeywords + kStTypes + m_words;
+        QStringList pool = StKeywords() + StTypes() + m_words;
         if (!word.isEmpty()) {
             QStringList hits;
             for (const QString& w : pool)
@@ -437,13 +510,12 @@ StEditorSidebar::StEditorSidebar(StEditor* editor)
 
 void StEditorSidebar::paintEvent(QPaintEvent*)
 {
+    using namespace ladderapp::EditorSettings;
     QPainter p(this);
     const int bpColW = 18;
-    // 断点列底色（跟随主题：暗色深灰 / 浅色浅灰）
-    const bool dark = palette().color(QPalette::Window).lightness() < 128;
-    p.fillRect(rect(), dark ? QColor(45, 45, 45) : QColor(226, 226, 226));
-    p.fillRect(bpColW, 0, width() - bpColW, height(),
-               dark ? QColor(37, 37, 37) : QColor(240, 240, 240));
+    // 行号栏底色（EditorSettings"行号栏与调试"组；断点列与行号列同底色，
+    // 原来断点列略浅一档的区分取消了——少一个配置项，视觉差异本就极小）
+    p.fillRect(rect(), Canvas::Color(Canvas::Sidebar, Canvas::SbLineBg));
 
     QFont f = editor_->font();
     p.setFont(f);
@@ -457,21 +529,21 @@ void StEditorSidebar::paintEvent(QPaintEvent*)
             const int line = block.blockNumber() + 1;  // 1 基
             // 断点：红色实心圆
             if (editor_->HasBreakpoint(line)) {
-                p.setBrush(QColor(229, 57, 53));
+                p.setBrush(Canvas::Color(Canvas::Sidebar, Canvas::SbBreakpoint));
                 p.setPen(Qt::NoPen);
                 p.drawEllipse(4, y + (fm.height() - 10) / 2, 10, 10);
             }
-            // 暂停行：琥珀色右向箭头
+            // 暂停行：右向箭头（与正文暂停行高亮同一角色色）
             if (line == pauseLine) {
                 const int cy = y + fm.height() / 2;
                 QPainterPath path;
                 path.moveTo(2, cy - 6); path.lineTo(12, cy); path.lineTo(2, cy + 6);
-                p.setBrush(QColor(255, 179, 0));
+                p.setBrush(Canvas::Color(Canvas::Sidebar, Canvas::SbPause));
                 p.setPen(Qt::NoPen);
                 p.drawPath(path);
             }
-            // 行号
-            p.setPen(dark ? QColor(150, 150, 150) : QColor(110, 110, 110));
+            // 行号（暂停行/断点行之外的行）
+            p.setPen(Canvas::Color(Canvas::Sidebar, Canvas::SbLineText));
             p.drawText(bpColW + 2, y, width() - bpColW - 6, fm.height(),
                        Qt::AlignRight, QString::number(line));
         }

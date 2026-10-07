@@ -30,6 +30,10 @@ const char* const kKeywords[] = {
     "EXIT", "CONTINUE", "RETURN",
     "MOD", "NOT", "AND", "OR", "XOR", "TRUE", "FALSE",
     "POINTER", "REFERENCE", "NULL",
+    // OOP（第 3 版）：METHOD 块与类修饰符。漏一个的后果只是那个词会被当成疑似
+    // 未声明变量（多一条下划线），但既然是同一份名单，就别让它漂。
+    "METHOD", "END_METHOD", "EXTENDS", "ABSTRACT", "OVERRIDE", "FINAL",
+    "THIS", "SUPER",
 };
 
 // 时间字面量的类型前缀（T#100ms / TIME#5s / LTIME#…）刻意不进名单：只按名字
@@ -175,6 +179,23 @@ void VarScope::AddDeclared(const QStringList& names)
     }
 }
 
+void VarScope::AddDeclaredTyped(const std::map<std::string, std::string>& decls)
+{
+    for (const auto& kv : decls) {
+        const QString n = QString::fromStdString(kv.first).trimmed();
+        if (n.isEmpty()) continue;
+        const QString low = n.toLower();
+        m_declared.insert(low);
+        // 已有类型不覆盖：多次并表时"先到先得"，与 m_declared 的语义一致
+        m_declTypes.emplace(low.toStdString(), kv.second);
+    }
+}
+
+const std::map<std::string, std::string>& VarScope::Declared() const
+{
+    return m_declTypes;
+}
+
 void VarScope::AddNonVar(const QStringList& names)
 {
     for (const QString& n : names) {
@@ -186,6 +207,7 @@ void VarScope::AddNonVar(const QStringList& names)
 void VarScope::Clear()
 {
     m_declared.clear();
+    m_declTypes.clear();
     m_nonVar = Keywords();
     m_nonVar.unite(BasicTypeNames());
 }
@@ -241,14 +263,31 @@ QList<UndeclaredRef> VarScope::ScanIl(const QString& text) const
     return ScanSource(text, /*stopAtParenCall=*/true, /*labelIsIdent=*/true);
 }
 
+QList<VarRef> VarScope::ScanStRefs(const QString& text) const
+{
+    return ScanSource(text, /*stopAtParenCall=*/true, /*labelIsIdent=*/false,
+                      /*declaredOnly=*/true);
+}
+
+QList<VarRef> VarScope::ScanIlRefs(const QString& text) const
+{
+    return ScanSource(text, /*stopAtParenCall=*/true, /*labelIsIdent=*/true,
+                      /*declaredOnly=*/true);
+}
+
 QList<UndeclaredRef> VarScope::ScanSource(const QString& text, bool stopAtParenCall,
-                                          bool labelIsIdent) const
+                                          bool labelIsIdent, bool declaredOnly) const
 {
     QList<UndeclaredRef> out;
     const QStringList lines = text.split(QLatin1Char('\n'));
 
     bool inBlockComment = false;   // (* ... *) 跨行延续
     bool inVarSection = false;     // VAR .. END_VAR 段内（声明，非引用）
+    // 圆括号深度：命名参数调用 `fb(IN := x, PT := y)` 里，形参名（IN/PT/...）
+    // 既不是变量也不是关键字，光看 `名字 :=` 会被误判成"未声明变量"而标红
+    // （StSweep 那页 swFb1(IN := swP1, ...) 整片红就是这个误报）。进入括号
+    // 后把"紧跟 := 的标识符"当形参名跳过 —— 这是 IEC 命名参数调用的固定形态。
+    int parenDepth = 0;
 
     for (int lineNo = 0; lineNo < lines.size(); ++lineNo) {
         // 行尾 \r 保留在串里：这样列号与 QTextBlock 的字符下标严格同源
@@ -310,6 +349,9 @@ QList<UndeclaredRef> VarScope::ScanSource(const QString& text, bool stopAtParenC
                     ++i;
                 continue;
             }
+            // ---- 括号深度（命名参数调用的形参判定要用）----
+            if (c == QChar('(')) { ++parenDepth; ++i; continue; }
+            if (c == QChar(')')) { if (parenDepth > 0) --parenDepth; ++i; continue; }
             // ---- 标识符 ----
             if (IsIdentStart(c)) {
                 const int start = i;
@@ -323,7 +365,10 @@ QList<UndeclaredRef> VarScope::ScanSource(const QString& text, bool stopAtParenC
                 if (inVarSection) continue;               // 段内是声明，跳过
                 if (m_nonVar.contains(low)) continue;     // 关键字/类型/POU/函数/成员
                 if (labelIsIdent && IlMnemonics().contains(low)) continue;  // IL 助记符
-                if (m_declared.contains(low)) continue;   // 已声明
+                // 波浪线路径要"没声明的"，交叉引用路径要"声明过的"，其余跳过规则
+                // 完全共用 —— 两份判据各写一遍迟早会漂。
+                if (declaredOnly ? !m_declared.contains(low)
+                                 : m_declared.contains(low)) continue;
 
                 // 前一个非空白字符：`.` 后面是结构体/FB 实例成员，`#` 后面是枚举值
                 int p = start - 1;
@@ -335,6 +380,27 @@ QList<UndeclaredRef> VarScope::ScanSource(const QString& text, bool stopAtParenC
                     int q = i;
                     while (q < n && (s[q] == QChar(' ') || s[q] == QChar('\t'))) ++q;
                     if (q < n && s[q] == QChar('(')) continue;
+                }
+
+                // 命名参数调用里的形参名：在括号内且紧跟 `:=`（输入/输出参数赋值）
+                // 或 `=>`（输出绑定）。这些名字属于被调对象的接口，不是本 POU 的
+                // 变量，按未声明标红是误报。
+                //
+                // `=>` 必须一起认：IEC 61131-3 里 `fb(Axis => AX0)` 是**输出参数
+                // 绑定**，运动/轴类 FB（MC_SetAxisST 等）全靠它传轴实例。早期只认
+                // `:=`，于是这类调用的形参名（Axis/Q/R…）满屏被当未声明变量标红，
+                // 而实参 AX0 反倒没人管 —— 恰好把"该报的"和"不该报的"搞反了。
+                //
+                // `=` 仍不算：那是比较（`IF (a = b) THEN`），不是形参。
+                if (parenDepth > 0) {
+                    int q = i;
+                    while (q < n && (s[q] == QChar(' ') || s[q] == QChar('\t'))) ++q;
+                    if (q < n && s[q] == QChar(':') && q + 1 < n &&
+                        s[q + 1] == QChar('='))
+                        continue;
+                    if (q + 1 < n && s[q] == QChar('=') &&
+                        s[q + 1] == QChar('>'))
+                        continue;
                 }
 
                 // 紧跟 `#`：时间字面量类型前缀（T#100ms / TIME#5s）或枚举限定名

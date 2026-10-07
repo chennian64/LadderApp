@@ -20,7 +20,11 @@ const char* PouKindName(PouKind k);                    // PROGRAM/FUNCTION_BLOCK
 bool PouKindFromName(const std::string& s, PouKind& out);  // 大小写不敏感
 
 // IEC 61131-3 五种编程语言（LD 为正式 POU 语言，可创建多个梯形图 PROGRAM）
-enum class PouLanguage { Ld, St, Il, Fbd, Sfc };
+// + Ir：IR 级库 POU（库管理器导出/导入的"不可调试"形态）。体是**保存期编译好的
+// IR**（ir 字段），没有 text/fbd/sfc/ladder 任何源码形态；接口仍在 vars 声明表
+// （cls 列），所以调用侧的签名/内联展开与普通 POU 完全同一套。PROGRAM 不进库，
+// 该语言只应出现在 FUNCTION_BLOCK/FUNCTION 上。
+enum class PouLanguage { Ld, St, Il, Fbd, Sfc, Ir };
 const char* PouLangName(PouLanguage l);                // "ld"/"st"/"il"/"fbd"/"sfc"
 bool PouLangFromName(const std::string& s, PouLanguage& out);
 
@@ -43,6 +47,7 @@ struct VarDecl {
     std::string initText;
     std::string address;                 // "AT %MW8000" 里的 "%MW8000"
     bool        retain = false;
+    bool        persistent = false;      // IEC 第 3 版：掉电保持 + 跨下载/冷复位保留
     bool        constant = false;
     std::string access;                  // ""=默认 / "public" / "private"
     std::string comment;
@@ -52,7 +57,8 @@ struct VarDecl {
 // 一个 POU：kind × language 的组合；正文按语言存放：
 //   ST/IL -> text；FBD -> fbd（ieccore::FbdModel 序列化）；SFC -> sfc（SfcModel）；
 //   LD -> ladder（ladder 库 Circuit JSON）+ ir（CompileLadderToIR 编译产物，
-//   保存期重编；运行时按 POU 取 ir.ops 组执行段）。
+//   保存期重编；运行时按 POU 取 ir.ops 组执行段）；
+//   Ir -> ir（随库导入的编译产物，无源码；运行时与 LD 同样直接取 ir.ops）。
 struct PouDoc {
     std::string name;
     PouKind kind = PouKind::Program;
@@ -63,6 +69,10 @@ struct PouDoc {
     nlohmann::json sfc = nlohmann::json::object();
     nlohmann::json ladder = nlohmann::json::object();  // LD POU：梯形图源 JSON
     IrProgram ir;                // LD POU：编译产物（保存期重编）
+    // 分组（文件夹）路径："Motion/Drives"；"" = 根目录。**纯组织信息**：POU 名
+    // 仍全局唯一，调用/引用都不带前缀（同 CODESYS 的 POU 文件夹）。放最后是为了
+    // 让既有的位置初始化列表（name/kind/language/...）照旧可用。
+    std::string group;
 };
 
 // 循环任务：按 intervalUs 周期（0=跟随 ethercat.cycleUs）依序执行 pous 中的
@@ -109,7 +119,19 @@ struct AxisConfig {
     long long countsPerUnitDen = 1;
     std::string unit = "pulse";   // 工程单位名（mm/度…，展示用）
 };
-struct IoBitConfig { std::string name; int slave = 0; int idx = 0; bool input = true; };  // dir: in/out
+// 命名 IO 通道配置：idx 是**位偏移**（字节*8 + 位，LSB 在前），与桥的
+// GetIO/SetIO 编号一致。bits 是这条通道占用的**位宽**（1..32）：
+//   * bits == 1：位变量（BOOL），传统语义；老工程读回来就是 1。
+//   * bits > 1：整型过程数据（BYTE/WORD/DWORD，如模拟量、编码器值），按
+//     idx 起、bits 位宽作为一个整型槽绑定到过程映像 —— 此前不管 ESI 报多宽都
+//     只当 1 位用，16/32 位通道的高位用户根本取不到。
+struct IoBitConfig {
+    std::string name;
+    int slave = 0;
+    int idx = 0;
+    bool input = true;
+    int bits = 1;   // 位宽；1 = BOOL 位通道（默认，老工程兼容）
+};  // dir: in/out
 // 轴组：成员为 0 基轴号（对应 ethercat.axes 下标），1..8 个且组内不重复。
 struct AxisGroupConfig { std::string name = "G0"; std::vector<int> axes; };
 // 凸轮表一个点对（主/从位置，工程单位 LREAL；主轴序列必须严格单调、至少 2 点）
@@ -205,15 +227,26 @@ struct MemUsageReport {
     nlohmann::json ToJson() const;
 };
 
-// ESI（EtherCAT Slave Information）导入来源记录：配置对话框从用户 ESI 文件
-// 导入 PDO 条目生成 IO 位映射后，随工程保存设备来源（运行时 v1 不消费，
-// 仅组态追溯/展示用）。
+// ESI（EtherCAT Slave Information）一条记录 = 链路上一台从站（耦合器/IO 模块/伺服）。
+// 运行时 v1 不消费（主站侧只按 (从站号, 位偏移) 取 IO），这里承载的是**网络组态的
+// 可视化拓扑**：数组顺序 = 链路顺序，站号 = 链路位置（1 基，自动分配，与 CODESYS
+// 的自动站号一致），轴 / IO 位通过 slave 号引用它。
 struct EsiDeviceRef {
-    int slave = 1;         // 分配的从站位置
-    std::string name;      // ESI 设备名（如 "EL1008 8Ch. Dig. Input"）
-    std::string type;      // ESI <Type> 文本（如 "EL1008"）
-    std::string file;      // 来源 ESI 文件路径
+    int slave = 1;         // 站号 = 链路位置（1 基；插入/删除/上下移后由 Renumber 重编）
+    std::string name;      // 设备名（如 "EL1008 8Ch. Dig. Input"）
+    std::string type;      // 型号（如 "EL1008"）
+    std::string vendor;    // 厂商（设备目录分组用；ESO 未声明时给 "其他"）
+    std::string kind;      // 类别（coupler/di/do/io/ai/ao/drive/other，见 EcatKindOf）
+    unsigned productCode = 0;   // ESI <ProductCode>（0 = 未声明/内置目录条目）
+    std::string revisionNo;     // ESI <RevisionNo>
+    std::string file;      // 来源 ESI 文件路径（内置设备目录条目为空）
 };
+
+// 从站类别：kind 为空时按型号推断（EK*/BK* 耦合器、EL1/2/3/4xxx 数字量/模拟量…）
+const char* InferEcatKind(const std::string& type, const std::string& name);
+const char* EcatKindOf(const EsiDeviceRef& s);
+bool IsEcatKindName(const std::string& kind);
+const char* EcatKindLabel(const std::string& kind);   // 中文短标签（树/画布徽标用）
 
 struct EtherCatConfig {
     int cycleUs = 1000;
@@ -223,6 +256,10 @@ struct EtherCatConfig {
     std::vector<AxisGroupConfig> groups;       // MC_* 轴组
     std::vector<CamTableConfig> camTables;     // MC_CamTableSelect 凸轮表
 };
+
+// 站号重编：数组顺序 = 链路位置，站号按 1..N 重排。插入/删除/上下移之后必须调用，
+// 否则轴/IO 位上的站号会指到别的设备（与 CODESYS 同一套自动站号语义）。
+void RenumberEtherCatSlaves(EtherCatConfig& ec);
 
 // EtherCatConfig 装载期校验：缩放为正、轴/组/表命名合法且互不冲突、组轴号在范围
 // 内 1..8 不重复、凸轮表 >=2 点且主轴严格单调。合法返回 true。
@@ -362,6 +399,50 @@ struct NetworkConfig {
                        std::string* err = nullptr) const;
 };
 
+// 微分监视器（GX Works 的差分监视）登记行：监控期间按变量快照帧检测边沿计数。
+// condition 存稳定小写记号（"rise"/"fall"），显示层翻译成 上升沿/下降沿；
+// 计数是运行期状态，不进工程文件。
+struct EdgeMonitorEntry {
+    std::string name;
+    std::string condition = "rise";
+    std::string comment;
+};
+
+// 本地高速IO（GX Works 的 LocalHSIO 对应物）：CPU 本体的 X/Y 端子与高速通道
+// 组态。通道与端子的占用关系是固定的（GX 同款）：高速计数器 i 占用输入端子
+// X i，PWM 输出 j 占用 Y0 / Y2。运行期语义见 common/LocalHsioSim.hpp
+//（调试会话把 X 拨钮/程序输出接到虚拟通道上，HSC 按采样到的 X 电平计沿、
+// PWM 按 freq/duty 生成波形写进输出映像，停机按 holdOnStop/yPreset 决定 Y）。
+struct LocalHsioConfig {
+    static constexpr int kXCount = 8;    // X0..X7 输入端子
+    static constexpr int kYCount = 4;    // Y0..Y3 输出端子
+    static constexpr int kHscCount = 4;  // 高速计数器 0..3（占用 X0..X3）
+    static constexpr int kPwmCount = 2;  // PWM 输出 0..1（占用 Y0 / Y2）
+    static constexpr int kPwmOutput[kPwmCount] = {0, 2};
+    // PWM 频率范围（Hz）与占空比范围（%）。上限取 GX 常见高速脉冲量级，
+    // 仿真按周期步进生成波形，上限只约束组态合法性，不承诺仿真精度。
+    static constexpr int kFreqMin = 1;
+    static constexpr int kFreqMax = 100000;
+    static constexpr int kDutyMin = 0;
+    static constexpr int kDutyMax = 100;
+
+    bool hsc[kHscCount] = {};       // 高速计数器通道使能
+    bool pwm[kPwmCount] = {};       // PWM 输出通道使能
+    int pwmFreq[kPwmCount] = {1000, 1000};   // PWM 频率（Hz）
+    int pwmDuty[kPwmCount] = {50, 50};       // PWM 占空比（%）
+    int generalFilterMs = 10;       // 一般输入滤波（ms，全 X 生效）
+    int highSpeedFilterNs200 = 1;   // 高速输入滤波（200ns 档数，被占用端子生效）
+    bool holdOnStop = true;         // PLC 停止后输出：true=输出保持 false=输出预设值
+    bool yPreset[kYCount] = {};     // 输出预设值（holdOnStop=false 时生效，true=ON）
+
+    // 全缺省 = 用户没碰过本地高速IO，工程文件不写这个段（老工程字节不变）
+    bool IsDefault() const;
+    // 输入端子 X i 是否被高速计数器占用（页签上标"高速输入"用）
+    bool XClaimedByHsc(int i) const;
+    // 输出端子 Y i 是否被 PWM 占用
+    bool YClaimedByPwm(int i) const;
+};
+
 struct ProjectDoc {
     int format = 3;
     nlohmann::json ladder = nlohmann::json::object();  // 旧版顶层梯形图（读取迁移源；
@@ -369,6 +450,10 @@ struct ProjectDoc {
     IrProgram ir;                     // 旧版顶层 LD 编译产物（同上，兼容保留）
     std::vector<VarDecl> globals;     // 全局变量表（VAR_GLOBAL）
     std::vector<PouDoc> pous;         // 全部 POU（含任意多个 LD PROGRAM）
+    // POU 分组（文件夹）台账：存"路径"而不是树 —— 一个 POU 的归属是单值
+    // （PouDoc::group），这里只需要补上"空文件夹"和声明顺序这两件树上看不见的
+    // 信息。装载期会把每个路径的各级前缀补进来，树渲染只需按前缀切分。
+    std::vector<std::string> pouFolders;
     std::vector<TaskConfig> tasks;    // 任务配置（空 = 单任务按声明序执行全部 PROGRAM）
     std::string stTypes;              // 数据类型声明源（TYPE...END_TYPE 文本；
                                       //   经 StEngine::ParseTypes 解析为 StTypeTable）
@@ -380,7 +465,17 @@ struct ProjectDoc {
     IoConfig io;                    // 过程映像 ↔ I/O 板的绑定
     NetworkConfig network;          // 网络组态：串口/网口协议与内置服务端口
     MemoryConfig memory;            // 记忆区划分：各区容量上限（装载期据此校验地址越界）
+    std::vector<EdgeMonitorEntry> edgeMonitor;  // 微分监视器登记（可选；空 = 没用过）
+    LocalHsioConfig localHsio;      // 本地高速IO 组态（全缺省不落盘，见结构体注释）
     std::vector<LibraryRef> libraries;  // 引用的库（库管理器台账；内容已拷入 pous/stTypes）
+    // 顶层未知键透传（selftest.inputs 等回归夹具段）：装载时原样收下、保存时
+    // 原样写回。以前两侧都只认已知键，工程经编辑器存一轮这些段就静默蒸发。
+    nlohmann::json extraKeys = nlohmann::json::object();
+    // 装载期降级台账（**不**落盘）：可选字段里超出模型上限的那类，装载时按上限
+    // 夹住并在这里点名，而不是让整份工程读不进来 —— 曾出现 ioBits.bits=64 存得进、
+    // 读不回（ProjectDoc 只认 1..32），于是"存完打不开"。宿主装载成功后要把它
+    // 打到消息面板；空 = 没有降级。
+    std::vector<std::string> loadWarnings;
 
     // 序列化/反序列化（LoadFromString 接受 format 2/3；SaveToString 恒写 3）
     std::string SaveToString(std::string* err = nullptr) const;
@@ -401,6 +496,18 @@ struct ProjectDoc {
     const PouDoc* FindPou(const std::string& name) const;
     PouDoc* FindPou(const std::string& name);
 };
+
+// ---- POU 分组（文件夹）路径工具（编辑器与装载期共用同一套规则）----
+// 路径用 '/' 分隔（"Motion/Drives"），"" = 根目录。分组是纯组织信息：POU 名仍
+// 全局唯一，调用/引用都不带前缀。
+std::vector<std::string> SplitGroupPath(const std::string& path);   // 跳过空段
+std::string JoinGroupPath(const std::vector<std::string>& parts);
+// 合法：空（根），或以 '/' 分隔的非空段；段内不得有 '\'、控制字符、首尾空白
+bool GroupPathValid(const std::string& path, std::string* why = nullptr);
+// 把 path 的每一级前缀补进 folders（幂等；保持既有顺序，供树按序渲染）
+void EnsureFolderPath(std::vector<std::string>& folders, const std::string& path);
+// 工程里出现的全部文件夹路径：台账 + 各 POU 归属路径的前缀，父在前（深度优先序）
+std::vector<std::string> AllFolderPaths(const ProjectDoc& doc);
 
 // 轴状态变量名派生（编辑器登记/运行时注入共用）
 // AX0 -> AX0_ACT_POS, AX0_ACT_SPD, AX0_BUSY, AX0_DONE, AX0_ERR, AX0_HOMED

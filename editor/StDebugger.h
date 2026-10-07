@@ -38,6 +38,11 @@ public:
                std::vector<std::pair<std::string, std::string>> addrBindings,
                const ladderapp::IoConfig& io,
                QString* err);
+    // 声明位宽表（变量名 -> 位宽）。调试/仿真的会话与运行期一样要给 LD/FBD 段补注
+    // 位宽：SHL/SHR/ROL/ROR/按位 NOT 必须按操作数的声明位宽回绕（IEC 61131-3），
+    // 而这两条语言的元件/图元只存变量名，编译期拿不到类型。不给的话编辑器里调试
+    // 出来的结果会和现场运行对不上（窄类型按 64 位槽算）。必须在 Build 之前设。
+    void SetTypeBits(std::map<std::string, int> bits) { typeBits_ = std::move(bits); }
 
     bool Active() const { return active_; }
 
@@ -80,7 +85,27 @@ public:
     int IoPanelSlave() const { return ioPanelSlave_; }
     // 工程 io 段落到仿真时的差异说明（无差异为空）；启动调试会话后展示一次
     const QString& IoNote() const { return ioNote_; }
-    void ForceVar(const QString& name, long long value);
+    // 监视表"双击改值"：真正走解释器的**强制**通道（IrInterpreter::SetForce），
+    // 而不是裸写。裸写（原来的 interp_.SetVar）有三个问题：程序下一个扫描周期
+    // 就把它覆盖回去；绕过了只读/别名保护；而且 SetVar 会为已不存在的名字
+    // "复活"一个幽灵槽位。
+    // 输入按该槽**当前形态**分流：浮点槽吃双精度、字符串槽吃原文、其余吃整数
+    // （BOOL 槽显示 TRUE/FALSE，这里也接受 TRUE/FALSE）。返回 false 时 why
+    // 给出可展示的原因（变量不存在、形态不符等）。
+    bool ForceVar(const QString& name, const QString& text, std::string& why);
+    // 写入值（一次性，CODESYS 的"写入值"）：与 ForceVar 同一套形态/门禁校验，
+    // 但写穿一次就撤 —— 值留在槽里直到下一拍被程序或输入注入覆盖，不进强制表、
+    // 不带 F 标记。与 ForceVar 是两件事（见实现处说明）。
+    bool WriteVar(const QString& name, const QString& text, std::string& why);
+    // 强制表回读（名字 -> 值文本）：画布据此给被强制的值画 F 标记
+    std::map<std::string, std::string> ForceTexts();
+    // 撤除强制（监视表里已强制的变量可改回自动）
+    bool ReleaseForce(const QString& name) { return interp_.ReleaseForce(name.toStdString()); }
+    // 全部撤除（调试面板右键菜单），返回撤掉的条数
+    std::size_t ReleaseAll() { return interp_.ReleaseAllForces(); }
+    bool IsForced(const QString& name) { return interp_.IsForced(name.toStdString()); }
+    // 当前强制条数（右键菜单"全部解除"的可用性判据）
+    int ForcedCount() const { return static_cast<int>(interp_.Forces().size()); }
 
     std::vector<ladderapp::rt::ServoAction> TakeActions()
     {
@@ -108,6 +133,7 @@ private:
     int ioPanelSlave_ = 0;
     QString ioNote_;
     std::vector<std::vector<int>> opDocLines_;   // 与段平行
+    std::map<std::string, int> typeBits_;        // 声明位宽（Build 时补注用）
     QSet<int> bpDocLines_;                       // 当前文档行断点（成功映射的）
     bool active_ = false;
     bool cycleFinished_ = false;

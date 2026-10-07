@@ -48,6 +48,8 @@ public:
 signals:
     void contentsChanged();
     void breakpointsChanged();
+    // 定义区表格「值」列改值 -> 请求强制该变量（转给主窗口按运行态分流）
+    void forceRequested(const QString& name, const QString& value);
 
 private:
     struct Split {

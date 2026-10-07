@@ -2461,6 +2461,286 @@ FUNCTION SHR_LWORD : LWORD
 END_FUNCTION
 )ST";
 
+// ---- 三菱 FX 风格：带进位循环移位 / 字节交换 / 交换 / 数组块移位 ----
+// RCR/RCL 是 FX 的"含进位位循环"：16 位本征宽度，进位从环的一端进、另一端出。
+// IEC 没有全局进位标志，做成实例形式（CIN 进 / C 出，两次调用可以链起来，
+// 32 位循环 = 低字 C 出接高字 CIN）。N <= 0 时不移位（Q=IN、C=CIN）。
+const char* kRcrFb = R"ST(
+(* RCR：带进位循环右移。bit0 移出成为新进位，旧进位落回 bit15。 *)
+FUNCTION_BLOCK RCR
+  VAR_INPUT IN : WORD; N : INT; CIN : BOOL; END_VAR
+  VAR_OUTPUT Q : WORD; C : BOOL; END_VAR
+  VAR_TEMP i : INT; v : WORD; lo : BOOL; cy : BOOL; END_VAR
+  v := IN;
+  cy := CIN;
+  FOR i := 1 TO N DO
+    lo := EXTRACT(v, 0);
+    v := SHR(v, 1);
+    v := PUTBIT(v, 15, cy);
+    cy := lo;
+  END_FOR;
+  Q := v;
+  C := cy;
+END_FUNCTION_BLOCK
+)ST";
+
+const char* kRclFb = R"ST(
+(* RCL：带进位循环左移。bit15 移出成为新进位，旧进位落回 bit0。 *)
+FUNCTION_BLOCK RCL
+  VAR_INPUT IN : WORD; N : INT; CIN : BOOL; END_VAR
+  VAR_OUTPUT Q : WORD; C : BOOL; END_VAR
+  VAR_TEMP i : INT; v : WORD; hi : BOOL; cy : BOOL; END_VAR
+  v := IN;
+  cy := CIN;
+  FOR i := 1 TO N DO
+    hi := EXTRACT(v, 15);
+    v := SHL(v, 1);
+    v := PUTBIT(v, 0, cy);
+    cy := hi;
+  END_FOR;
+  Q := v;
+  C := cy;
+END_FUNCTION_BLOCK
+)ST";
+
+// SWAP：字节/字交换（FX SWAP）。WORD 内高低字节对调、DWORD 内高低字对调。
+const char* kSwap16 = R"ST(
+(* SWAP16：WORD 的高低字节对调（如 16#ABCD → 16#CDAB）。 *)
+FUNCTION SWAP16 : WORD
+  VAR_INPUT IN : WORD; END_VAR
+  SWAP16 := SHL(IN, 8) OR SHR(IN, 8);
+END_FUNCTION
+)ST";
+
+const char* kSwap32 = R"ST(
+(* SWAP32：DWORD 的高低字对调（如 16#12345678 → 16#56781234）。 *)
+FUNCTION SWAP32 : DWORD
+  VAR_INPUT IN : DWORD; END_VAR
+  SWAP32 := SHL(IN, 16) OR SHR(IN, 16);
+END_FUNCTION
+)ST";
+
+// XCH：两变量交换（FX XCH）。VAR_IN_OUT 逐槽改址，调用后两实参内容互换。
+const char* kXch = R"ST(
+(* XCH：交换两个 INT 变量的内容（A↔B）。 *)
+FUNCTION_BLOCK XCH
+  VAR_IN_OUT A : INT; B : INT; END_VAR
+  VAR_TEMP t : INT; END_VAR
+  t := A;
+  A := B;
+  B := t;
+END_FUNCTION_BLOCK
+)ST";
+
+// ArySHL/ArySHR：数组元素块移位（对手工具箱 ArySHL/ArySHR 同名同义）。
+// 左移 = 元素向小下标挪 N 格，尾部补 0；右移 = 向大下标挪 N 格，头部补 0。
+// 移出数组的元素丢弃。N <= 0 原样不动。就地算法：左移升序读 i+N（还没写到）、
+// 右移用"流动寄存器"整圈轮转，都不需要降序循环或临时数组。
+const char* kAryShl = R"ST(
+(* ArySHL：数组元素左移 N 格（向小下标），尾部补 0。
+   N 截到 64 —— 再大结果同为全 0；不用 RETURN（StLink 的跳转回填不支持
+   "跳出体末"，早退一律用嵌套 IF 表达）。 *)
+FUNCTION_BLOCK ArySHL
+  VAR_IN_OUT T : ARRAY[0..63] OF REAL; END_VAR
+  VAR_INPUT N : INT; END_VAR
+  VAR_TEMP i : INT; k : INT; m : INT; END_VAR
+  m := N;
+  IF m > 64 THEN m := 64; END_IF;
+  IF m > 0 THEN
+    FOR k := 1 TO m DO
+      FOR i := 0 TO 62 DO
+        T[i] := T[i + 1];
+      END_FOR;
+      T[63] := 0;
+    END_FOR;
+  END_IF;
+END_FUNCTION_BLOCK
+)ST";
+
+const char* kAryShr = R"ST(
+(* ArySHR：数组元素右移 N 格（向大下标），头部补 0。N 截到 64。 *)
+FUNCTION_BLOCK ArySHR
+  VAR_IN_OUT T : ARRAY[0..63] OF REAL; END_VAR
+  VAR_INPUT N : INT; END_VAR
+  VAR_TEMP i : INT; k : INT; m : INT; last : REAL; cur : REAL; END_VAR
+  m := N;
+  IF m > 64 THEN m := 64; END_IF;
+  IF m > 0 THEN
+    FOR k := 1 TO m DO
+      last := 0;
+      FOR i := 0 TO 63 DO
+        cur := T[i];
+        T[i] := last;
+        last := cur;
+      END_FOR;
+    END_FOR;
+  END_IF;
+END_FUNCTION_BLOCK
+)ST";
+
+// ---- 数组移位寄存器（对手工具箱同款）：CLK 上升沿动一格，实例变量 prev 记沿 ----
+// 右移用"流动寄存器"整圈轮转（IN 从 T[0] 进、原 T[63] 落到 Q），不需要降序循环。
+const char* kAryShiftReg = R"ST(
+(* AryShiftReg：数组移位寄存器。CLK 上升沿：整表向大下标挪一格，
+   IN 装入 T[0]，原 T[63] 从尾部移出并送到 Q。 *)
+FUNCTION_BLOCK AryShiftReg
+  VAR_INPUT CLK : BOOL; IN : REAL; END_VAR
+  VAR_OUTPUT Q : REAL; END_VAR
+  VAR_IN_OUT T : ARRAY[0..63] OF REAL; END_VAR
+  VAR prev : BOOL; END_VAR
+  VAR_TEMP i : INT; carry : REAL; cur : REAL; END_VAR
+  IF CLK AND NOT prev THEN
+    carry := IN;
+    FOR i := 0 TO 63 DO
+      cur := T[i];
+      T[i] := carry;
+      carry := cur;
+    END_FOR;
+    Q := carry;
+  END_IF;
+  prev := CLK;
+END_FUNCTION_BLOCK
+)ST";
+
+const char* kAryShiftRegLR = R"ST(
+(* AryShiftRegLR：方向可选的数组移位寄存器。CLK 上升沿：
+   DIR=1 右移 —— IN 装入 T[0]，原 T[63] 移出送到 Q；
+   DIR=0 左移 —— IN 装入 T[63]，原 T[0] 移出送到 Q。 *)
+FUNCTION_BLOCK AryShiftRegLR
+  VAR_INPUT CLK : BOOL; IN : REAL; DIR : BOOL; END_VAR
+  VAR_OUTPUT Q : REAL; END_VAR
+  VAR_IN_OUT T : ARRAY[0..63] OF REAL; END_VAR
+  VAR prev : BOOL; END_VAR
+  VAR_TEMP i : INT; carry : REAL; cur : REAL; END_VAR
+  IF CLK AND NOT prev THEN
+    IF DIR THEN
+      Q := T[63];
+      carry := IN;
+      FOR i := 0 TO 63 DO
+        cur := T[i];
+        T[i] := carry;
+        carry := cur;
+      END_FOR;
+    ELSE
+      Q := T[0];
+      FOR i := 0 TO 62 DO
+        T[i] := T[i + 1];
+      END_FOR;
+      T[63] := IN;
+    END_IF;
+  END_IF;
+  prev := CLK;
+END_FUNCTION_BLOCK
+)ST";
+
+// ---- 转换：日期/时刻/日期时间 → 文本，数组块填充 ----
+// 输入就是本库日期时间族的原生类型（DATE=纪元日数、TOD=午夜毫秒、DT=纪元毫秒），
+// 与 SecToDate/SecToTod/SecToDt/GetSystemDate 的产出直接衔接。
+// 文本拼装用内建 TO_STRING + CONCAT；两位数补零用私有 __PAD2（数值判别，
+// 不依赖 LEN —— 库体里可用的是 FIND/LEFT/MID/CONCAT）。
+const char* kPad2 = R"ST(
+(* Pad2：两位数补零（9 → '09'）。注意不能带 __ 前缀 —— __ 名字在扫库链接
+   侧不可见，注册了会让 StSweep 生成的调用假红。 *)
+FUNCTION Pad2 : STRING
+  VAR_INPUT V : INT; END_VAR
+  IF V < 10 THEN
+    Pad2 := CONCAT('0', TO_STRING(V));
+  ELSE
+    Pad2 := TO_STRING(V);
+  END_IF;
+END_FUNCTION
+)ST";
+
+const char* kDateToString = R"ST(
+(* DateToString：DATE → 'YYYY-MM-DD'（如 '2026-09-30'）。
+   降到 INT 域再取余/转文本 —— LINT 的 MOD/TO_STRING 没有泛型重载；
+   字符串用临时变量逐段拼接，避开深层嵌套。 *)
+FUNCTION_BLOCK DateToString
+  VAR_INPUT D : DATE; END_VAR
+  VAR_OUTPUT S : STRING; END_VAR
+  VAR_TEMP p : LINT; y : INT; mo : INT; dy : INT;
+          m2 : STRING; d2 : STRING; sep : STRING; END_VAR
+  p := __CIVIL_PACK(DATE_TO_LINT(D));
+  y := LINT_TO_INT(p / 65536);
+  mo := LINT_TO_INT(p / 256) MOD 256;
+  dy := LINT_TO_INT(p) MOD 256;
+  sep := '-';
+  (* 补零就地做，别调 Pad2：FB/FUNCTION 体里取用户 STRING 函数的结果，连整语句
+     赋值都会被 EmitStringExpr 拒（"该表达式的结果不是字符串"）。+100 定长三位，
+     MID(IN, L, P) 从第 2 位取 2 个字符就是补零结果。 *)
+  m2 := MID(TO_STRING(mo + 100), 2, 2);
+  d2 := MID(TO_STRING(dy + 100), 2, 2);
+  S := CONCAT(CONCAT(TO_STRING(y), sep), CONCAT(m2, CONCAT(sep, d2)));
+END_FUNCTION_BLOCK
+)ST";
+
+const char* kTodToString = R"ST(
+(* TodToString：TOD → 'HH:MM:SS'（24 小时制，秒级）。 *)
+FUNCTION_BLOCK TodToString
+  VAR_INPUT T : TOD; END_VAR
+  VAR_OUTPUT S : STRING; END_VAR
+  VAR_TEMP ms : DINT; h : INT; mi : INT; se : INT;
+          h2 : STRING; mi2 : STRING; se2 : STRING; sep : STRING; END_VAR
+  ms := LINT_TO_DINT(TOD_TO_LINT(T));
+  h := DINT_TO_INT(ms / 3600000);
+  mi := DINT_TO_INT(ms / 60000) MOD 60;
+  se := DINT_TO_INT(ms / 1000) MOD 60;
+  sep := ':';
+  h2 := MID(TO_STRING(h + 100), 2, 2);
+  mi2 := MID(TO_STRING(mi + 100), 2, 2);
+  se2 := MID(TO_STRING(se + 100), 2, 2);
+  S := CONCAT(h2, CONCAT(sep, CONCAT(mi2, CONCAT(sep, se2))));
+END_FUNCTION_BLOCK
+)ST";
+
+const char* kDtToString = R"ST(
+(* DtToString：DT → 'YYYY-MM-DD HH:MM:SS'。 *)
+FUNCTION_BLOCK DtToString
+  VAR_INPUT D : DT; END_VAR
+  VAR_OUTPUT S : STRING; END_VAR
+  VAR_TEMP days : LINT; tod : DINT; p : LINT;
+          y : INT; mo : INT; dy : INT; h : INT; mi : INT; se : INT;
+          y2 : STRING; m2 : STRING; d2 : STRING; h2 : STRING;
+          mi2 : STRING; se2 : STRING; sep : STRING; END_VAR
+  days := DT_TO_LINT(D) / 86400000;
+  p := __CIVIL_PACK(days);
+  y := LINT_TO_INT(p / 65536);
+  mo := LINT_TO_INT(p / 256) MOD 256;
+  dy := LINT_TO_INT(p) MOD 256;
+  tod := LINT_TO_DINT(DT_TO_LINT(D) - days * 86400000);
+  h := DINT_TO_INT(tod / 3600000);
+  mi := DINT_TO_INT(tod / 60000) MOD 60;
+  se := DINT_TO_INT(tod / 1000) MOD 60;
+  y2 := TO_STRING(y);
+  m2 := MID(TO_STRING(mo + 100), 2, 2);
+  d2 := MID(TO_STRING(dy + 100), 2, 2);
+  h2 := MID(TO_STRING(h + 100), 2, 2);
+  mi2 := MID(TO_STRING(mi + 100), 2, 2);
+  se2 := MID(TO_STRING(se + 100), 2, 2);
+  sep := '-';
+  S := CONCAT(y2, CONCAT(sep, CONCAT(m2, CONCAT(sep,
+         CONCAT(d2, CONCAT(' ', CONCAT(h2, CONCAT(sep,
+         CONCAT(mi2, CONCAT(sep, se2))))))))));
+END_FUNCTION_BLOCK
+)ST";
+
+const char* kSetBlock = R"ST(
+(* SetBlock：把数组从下标 POS 起的 N 个元素填成 V（FX 的块填充）。
+   越界部分忽略：起点夹到 0，终点夹到 63。 *)
+FUNCTION_BLOCK SetBlock
+  VAR_IN_OUT T : ARRAY[0..63] OF REAL; END_VAR
+  VAR_INPUT POS : INT; N : INT; V : REAL; END_VAR
+  VAR_TEMP i : INT; st : INT; hi : INT; END_VAR
+  st := POS;
+  IF st < 0 THEN st := 0; END_IF;
+  hi := POS + N - 1;
+  IF hi > 63 THEN hi := 63; END_IF;
+  FOR i := st TO hi DO
+    T[i] := V;
+  END_FOR;
+END_FUNCTION_BLOCK
+)ST";
+
 std::vector<PouDoc> Build() {
     std::vector<PouDoc> v;
     // 内部工具（必须先编；CompileInDependencyOrder 也保证被调方先编）
@@ -2561,6 +2841,31 @@ std::vector<PouDoc> Build() {
     v.push_back(Fn("SHL_LWORD", kShlLword));
     v.push_back(Fn("SHR_DWORD", kShrDword));
     v.push_back(Fn("SHR_LWORD", kShrLword));
+
+    // ---- 三菱 FX 风格（对手工具箱"数据移位"同源指令；SFWR/SFRD 的 FIFO 语义
+    //      已由 FIFO/StackFIFO 覆盖，不重复提供）----
+    v.push_back(Fb("RCR", kRcrFb));
+    v.push_back(Fb("RCL", kRclFb));
+    v.push_back(Fn("SWAP16", kSwap16));
+    v.push_back(Fn("SWAP32", kSwap32));
+    v.push_back(Fb("XCH", kXch));
+    v.push_back(Fb("ArySHL", kAryShl));
+    v.push_back(Fb("ArySHR", kAryShr));
+    v.push_back(Fb("AryShiftReg", kAryShiftReg));
+    v.push_back(Fb("AryShiftRegLR", kAryShiftRegLR));
+
+    // ---- 转换（对手工具箱"数据传送"组）。三条 ToString 的可用写法（多轮编译
+    //      考试换来的引擎约束，改写时别踩回去）：FB/FUNCTION 体里取不到用户 STRING
+    //      函数的结果（整语句赋值同样被拒，EmitStringExpr 只认内建/字面量/变量），
+    //      补零只能就地做 MID(TO_STRING(n + 100), 2, 2)；Pad2 仍注册，用户在
+    //      PROGRAM 里可以直接调。拼接用 '+'（引擎里就是 CONCAT）；
+    //      Pad2 助手不能带 __ 前缀（扫库链接侧不可见）。LINT 的 MOD/TO_STRING
+    //      无泛型重载，先降到 INT 域。标识符不区分大小写（d 撞 D）。
+    v.push_back(Fn("Pad2", kPad2));
+    v.push_back(Fn("DateToString", kDateToString));
+    v.push_back(Fn("TodToString", kTodToString));
+    v.push_back(Fn("DtToString", kDtToString));
+    v.push_back(Fb("SetBlock", kSetBlock));
     // 日期和时间
     v.push_back(Fn("ChkLeapYear", kChkLeapYear));
     v.push_back(Fn("GetDaysOfMonth", kGetDaysOfMonth));

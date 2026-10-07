@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "BootProject.h"
 #include "DeviceServer.h"
 #include "EtherCatBridge.h"
 #include "ModbusServer.h"
@@ -29,8 +30,13 @@ void PrintUsage() {
         "用法:\n"
         "  LadderRuntime --project <工程.ldproj> [--adapter <网卡名>] [--fake] [--cycleUs <N>]\n"
         "                [--io <virtual|ethercat|off>] [--devport <N>] [--nodev]\n"
-        "                [--modbusport <N>] [--uaport <N>]\n"
+        "                [--modbusport <N>] [--uaport <N>] [--boot-dir <目录>]\n"
+        "  LadderRuntime [--boot-dir <目录>]      # 断电重启的正常路径：装载启动工程\n"
         "  LadderRuntime --selftest <工程.ldproj>\n"
+        "--boot-dir: 启动工程与保持区（RETAIN）的落盘目录，默认 boot/。\n"
+        "      不给 --project 时从该目录装载上次下载的程序 —— 设备断电重启后自动\n"
+        "      恢复运行，不必人工重新下载。掉电保存位置（设备设置）设为 RAM 时\n"
+        "      不落盘，那种配置下必须给 --project。\n"
         "--fake: 无硬件模拟模式（fake 马达 + fake IO，无需网卡/从站）\n"
         "--io: 覆盖工程 io.mode（缺省跟随工程；virtual=虚拟通道顶替现场总线，\n"
         "      ethercat=打到真实从站，off=%I/%Q 不与外部交换）\n"
@@ -40,8 +46,8 @@ void PrintUsage() {
         "--uaport: OPC UA 服务器端口，默认 %u，0=关闭\n"
         "以上端口的缺省值先取工程 network 段（编辑器\"网络组态\"），命令行显式指定才覆盖；\n"
         "串口/网口协议（Modbus RTU、ModbusTCP、Melsec、EtherNet/IP、自由协议）同样在那里组态。\n"
-        "运行中键盘命令: r=运行 p=暂停 s=停止 i=I/O 配置 t=任务表 f=强制表 "
-        "0-9=翻转输入位(fake) q=退出\n",
+        "运行中键盘命令: r=运行 p=暂停 s=停止 w=热复位 C=冷复位 n=单周期 d=诊断\n"
+        "                i=I/O 配置 t=任务表 f=强制表 0-9=翻转输入位(fake) q=退出\n",
         static_cast<unsigned>(ladderapp::proto::kDefaultPort),
         static_cast<unsigned>(ladderapp::rt::ModbusServer::kDefaultPort),
         static_cast<unsigned>(ladderapp::rt::OpcUaServer::kDefaultPort));
@@ -74,7 +80,7 @@ struct TimePeriodGuard {
 }  // namespace
 
 int main(int argc, char* argv[]) {
-    std::string project, adapter, selftestPath, ioMode;
+    std::string project, adapter, selftestPath, ioMode, bootDir;
     long long cycleUsArg = -1;
     // 端口默认值来自常量；--xxx 显式给了就以命令行为准，否则装载工程后取工程
     // network 段（编辑器"网络组态"里配的那个），"组态可配、CLI 可覆盖"。
@@ -135,6 +141,9 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
         }
+        else if (a == "--boot-dir") {
+            if (!next(bootDir)) { PrintUsage(); return 1; }
+        }
         else if (a == "--cycleUs") {
             std::string v;
             if (!next(v)) { PrintUsage(); return 1; }
@@ -145,7 +154,9 @@ int main(int argc, char* argv[]) {
             return 1;
         }
     }
-    if (argc <= 1 || (project.empty() && selftestPath.empty())) {
+    // 无参数且无 --project/--selftest 时不再是"用法错误"：不带工程启动正是
+    // 设备断电重启后的正常路径（装载上次下载的启动工程）。
+    if (argc <= 1 && project.empty() && selftestPath.empty() && bootDir.empty()) {
         PrintUsage();
         return 1;
     }
@@ -156,12 +167,30 @@ int main(int argc, char* argv[]) {
     if (cycleUsArg > 0) engine.SetCycleUs(static_cast<int>(cycleUsArg));
     engine.SetFakeMode(fake);
     engine.SetIoMode(ioMode);   // 空串 = 跟随工程 io.mode
+    if (!bootDir.empty()) engine.SetBootDir(bootDir);
 
     // 自动化验证模式：不触碰 EtherCAT
     if (!selftestPath.empty()) return engine.SelfTest(selftestPath);
 
-    int rc = engine.LoadAndCompile(project);  // 1=加载失败 2=ST 编译失败
-    if (rc != 0) return rc;
+    int rc = 0;
+    if (!project.empty()) {
+        rc = engine.LoadAndCompile(project);  // 1=加载失败 2=ST 编译失败
+        if (rc != 0) return rc;
+    } else {
+        // ---- 启动工程：断电重启后自动恢复运行 ----
+        // 这条路径以前完全不存在，PLC 断电重启后是空的，必须人工重新下载。
+        std::string bootErr;
+        if (!engine.LoadBootProject(&bootErr)) {
+            std::fprintf(stderr, "启动工程装载失败: %s\n", bootErr.c_str());
+            std::fprintf(stderr,
+                         "  提示: 首次运行请用 --project <工程.ldproj> 装载一次；\n"
+                         "        若希望断电后自动保留程序，请在设备设置里把"
+                         "“掉电保存位置”设为 Flash 或 SD。\n");
+            return 1;
+        }
+        std::printf("已从启动工程装载（目录 %s）\n",
+                    (bootDir.empty() ? BootProject::DefaultDir() : bootDir).c_str());
+    }
 
     // 工程 network 段（编辑器"网络组态"）是服务端口的第一来源；命令行显式给了
     // 就以命令行为准（运维现场临时改端口不该改工程文件）。
@@ -214,8 +243,14 @@ int main(int argc, char* argv[]) {
     devServer.SetInterop(&modbusServer, &opcUaServer);
     if (devPort > 0) {
         std::string devErr;
-        if (!devServer.Start(static_cast<std::uint16_t>(devPort), devErr))
+        if (!devServer.Start(static_cast<std::uint16_t>(devPort), devErr)) {
+            // 上位机（LA1）靠这个端口干活，起不来就是"半死"状态：进程还在扫，
+            // 但上位机永远连不上。早先这里只打一行 stderr 继续跑，GUI 侧看到
+            // 子进程活着便一直等连接，把整批测试干等满超时。直接退出，让调用方
+            // 明确知道起不来（换端口/报错），不留悬念。
             std::fprintf(stderr, "设备服务启动失败: %s\n", devErr.c_str());
+            return 1;
+        }
     } else {
         std::printf("设备服务已禁用（--nodev）\n");
     }
@@ -296,6 +331,43 @@ int main(int argc, char* argv[]) {
                 std::printf("命令: s → 停止\n");
                 engine.SetState(RunState::Stopped);
                 break;
+            case 'w': case 'W':
+                // 热复位：变量回声明初值，RETAIN 保留现值（IEC 61131-3）
+                std::printf("命令: w → 热复位（RETAIN 保留）\n");
+                if (!engine.Reset(false)) std::printf("  （工程未装载）\n");
+                break;
+            case 'c': case 'C':
+                // 冷复位：连 RETAIN 一起回初值，等同"刚下载完"
+                std::printf("命令: C → 冷复位（含 RETAIN）\n");
+                if (!engine.Reset(true)) std::printf("  （工程未装载）\n");
+                break;
+            case 'n': case 'N':
+                // 单周期：停止态下跑完整一拍（周期头采输入、周期尾推输出）
+                std::printf("命令: n → 单周期\n");
+                if (!engine.SingleCycle())
+                    std::printf("  （未执行：工程未装载，或当前是运行态）\n");
+                break;
+            case 'd': case 'D': {
+                const auto diags = engine.Diagnostics(20);
+                if (diags.empty()) {
+                    std::printf("诊断: 无条目\n");
+                    break;
+                }
+                std::printf("诊断: 最近 %zu 条（未确认错误 %zu 条，d → 查看，"
+                            "未确认的会在 GetDiag 里带 acknowledged=false）\n",
+                            diags.size(), engine.UnackedErrorCount());
+                for (const auto& d : diags) {
+                    static const char* kSev[] = {"信息", "警告", "错误", "致命"};
+                    static const char* kCat[] = {"系统", "应用", "通信", "运动"};
+                    std::printf("  [%s] %s %s/%s code=%d x%d %s%s\n",
+                                d.wallClock.c_str(),
+                                kSev[d.severity < 4 ? d.severity : 3],
+                                kCat[d.category < 4 ? d.category : 3], d.source.c_str(),
+                                d.code, d.count, d.text.c_str(),
+                                d.acknowledged ? "（已确认）" : "");
+                }
+                break;
+            }
             case '0': case '1': case '2': case '3': case '4':
             case '5': case '6': case '7': case '8': case '9': {
                 int idx = c - '0';

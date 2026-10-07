@@ -206,6 +206,10 @@ public:
     static void CheckHeap(char *file, int line);
     static void *CheckMalloc(size_t n);
     static void CheckFree(void *p);
+    /// 梯形图节点代际号（进程级单调计数，见 miscutil.cpp 的实现与用途）
+    static unsigned long long NodeEpoch();
+    /// 节点代际号自增：每次 CheckMalloc / CheckFree 都会调，勿另找地方记
+    static void BumpNodeEpoch();
     /// 其它平台服务
     static void OutputDebugStringQ(char* str);
     static double GetTickCountLD(void);

@@ -93,6 +93,9 @@ static inline void DestroyWindow (){
     delete ButtonBox;
     delete LutDialog;
     EditorServices::ProgramChanged();
+    // 值已写回元件：叫宿主**同步**重算一次未声明红线（编辑即判），不等 IR 防抖。
+    // 取消也走这里 —— 重算一次是幂等的。
+    EditorServices::NotifyOperandsCommitted();
 }
 
 //-----------------------------------------------------------------------------
@@ -111,12 +114,13 @@ static void MakeFixedControls(BOOL forPwl)
     DestTextbox = new QLineEdit();
     IndexTextbox = new QLineEdit();
     CountTextbox = new QLineEdit();
+    // 目的/索引允许直接地址（%MW0）与位后缀：掩码比 codegen 宽，不挡用户输入。
     DestTextbox->setValidator(
         new QRegularExpressionValidator(
-            QRegularExpression("[a-zA-Z0-9_]+")));
+            QRegularExpression(kOperandNamePattern)));
     IndexTextbox->setValidator(
         new QRegularExpressionValidator(
-            QRegularExpression("[a-zA-Z0-9_]+")));
+            QRegularExpression(kOperandNamePattern)));
     CountTextbox->setValidator(
         new QRegularExpressionValidator(
             QRegularExpression("[0-9]+")));
@@ -141,7 +145,20 @@ static void MakeFixedControls(BOOL forPwl)
         | QDialogButtonBox::Cancel, Qt::Vertical,
         LutDialog);
     LutGrid->addWidget(ButtonBox,0,1);
-    QObject::connect(ButtonBox, SIGNAL(accepted()), LutDialog, SLOT(accept()));
+    // 确定时先拿 Destination / Index 去编辑器查符号表（跨 DLL 钩子见
+    // simpledialog.cpp 文件头）：这两栏在 codegen 里就是 INT_SET_VARIABLE_TO_LITERAL
+    // 与 INT_IF_VARIABLE_EQUALS_VARIABLE 的实参（intcode.cpp ELEM_LOOK_UP_TABLE），
+    // 也就是会进 IR 符号表的操作数 —— 与触点/线圈同一口径，拼错的名字不该静默收下。
+    // 拦住时不关窗，让用户改名或就地补声明。Points 是纯数字、表格值是字面量，不查。
+    QObject::connect(ButtonBox, &QDialogButtonBox::accepted, LutDialog, [=] {
+        if(!EditorServices::CheckOperandNames(
+               { DestTextbox->text().trimmed(), IndexTextbox->text().trimmed() })) {
+            DestTextbox->setFocus();
+            DestTextbox->selectAll();
+            return;
+        }
+        LutDialog->accept();
+    });
     QObject::connect(ButtonBox, SIGNAL(rejected()), LutDialog, SLOT(reject()));
     if (!forPwl)
     {
@@ -364,10 +381,12 @@ void Dialogs::ShowLookUpTableDialog(ElemLeaf *l)
     {
         case QDialog::Accepted:
         {
-            strncpy(t->dest,
-                DestTextbox->text().toStdString().c_str(),16);
-            strncpy(t->index,
-                IndexTextbox->text().toStdString().c_str(),16);
+            // 两个字段都是 MAX_NAME_LEN 宽；原先写死 strncpy(...,16)，长名字既被
+            // 静默截断、又可能没有终止符。收口到 LdUtil::CopyBack（超长报可见诊断）。
+            const QByteArray destU = DestTextbox->text().toUtf8();
+            const QByteArray indexU = IndexTextbox->text().toUtf8();
+            LdUtil::CopyBack(t->dest, sizeof(t->dest), destU.constData());
+            LdUtil::CopyBack(t->index, sizeof(t->index), indexU.constData());
             int count = ControlCount;
             DestroyLutControls();
             // The call to DestroyLutControls updated ValuesCache, so just read

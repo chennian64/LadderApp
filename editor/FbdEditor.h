@@ -12,11 +12,17 @@
 #include <QGuiApplication>
 #include <QPalette>
 #include <QSet>
+#include <functional>
+#include <map>
+#include <string>
 #include <nlohmann/json.hpp>
 
 #include "ladderapp/iec/FbdModel.hpp"
 
+#include "EditorSettings.h"   // UndeclaredColor 走"未声明变量"角色配色
+
 using ladderapp::FbdEdge;
+using ladderapp::FbdPinsFromIface;
 using ladderapp::FbdGraph;
 using ladderapp::FbdNode;
 using ladderapp::FbdBlockInfo;
@@ -29,13 +35,29 @@ class QComboBox;
 class QGraphicsPathItem;
 class FbdScene;
 
-// 未声明变量的红色（深色主题下用亮红，亮色主题下用暗红）
+// 未声明变量的红色：走 EditorSettings 的"未声明变量"角色（选项→编辑器页
+// 可配；深浅主题各一套，默认即原来的亮红/暗红）
 inline QColor UndeclaredColor()
 {
-    return QGuiApplication::palette().color(QPalette::Window).lightness() < 128
-               ? QColor(0xff, 0x6b, 0x6b)
-               : QColor(0xc0, 0x20, 0x20);
+    return ladderapp::EditorSettings::TokenColor(ladderapp::TokenRole::Error);
 }
+
+// 一个块类型的引脚（编辑器侧的解析结果）
+//   isPou = false：21 个内建块之一，引脚名取 FbdInputPins/FbdOutputPins
+//   isPou = true ：blockType 是可调用目录里的 FB/FUNCTION 名（POU 块），
+//                  引脚数与引脚名按签名推导（与编译器同一条规则，见
+//                  FbdModel::FbdPinsFromIface）
+// 目录里查不到的 POU 名（工程刚建、还没编出签名）走 ok=false 的兜底：
+// 画布仍按 2 进 1 出画，用户至少能看见这个块，而不是节点凭空消失。
+struct FbdBlockPins {
+    bool isPou = false;
+    bool ok = false;                            // 目录里解析到了签名
+    std::vector<std::string> in, out;
+};
+
+// 按块类型解析引脚。可调用目录由 EditorWindow::refreshStSupport 注入
+// （EditorServices::SetStCallCatalog），本函数只读，不持有。
+FbdBlockPins FbdResolveBlockPins(const std::string& blockType);
 
 // ---- 节点图元基类 ----
 class FbdBaseItem : public QGraphicsObject
@@ -60,17 +82,30 @@ public:
     // 引脚场景坐标
     virtual QPointF PinPos(bool output, int idx) const = 0;
     virtual int PinCount(bool output) const = 0;
-    // 命中检测（引脚 8px 半径）；返回 pin 序号，未命中 -1
-    int HitPin(const QPointF& scenePos, bool* output) const;
+    // 命中检测（引脚 8px 半径）；返回 pin 序号，未命中 -1。
+    // 虚函数：FbdBlockItem 的"隐藏未使用参数"模式要屏蔽被藏起来的引脚。
+    virtual int HitPin(const QPointF& scenePos, bool* output) const;
 
     // 属性对话框（双击）。返回 true 表示有修改。
     virtual bool EditProperties(QWidget* parent) = 0;
+
+    // 这个图元上的"操作数名"（要拿去查符号表的就是它）：只有 var/out 节点有，
+    // 其它图元返回空串。双击编辑提交后由 FbdScene 拿去问宿主（见 setNameGate）。
+    virtual QString operandName() const { return QString(); }
+
+    // F7 诊断标红（描边加粗 + 红框）。基类统一持有：四类图元都要标，
+    // 各派生类不必各存一份。setHasError 顺带作废离屏缓存（否则红框不刷新）。
+    bool hasError() const { return m_hasError; }
+    void setHasError(bool on);
+    // 诊断色（红；与未声明波浪线同色系但更醒目）
+    static QColor ErrorColor();
 
 protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant& value) override;
 
     FbdScene* m_scene{nullptr};
     QString m_id;
+    bool m_hasError{false};
 };
 
 class FbdBlockItem;  // 前置声明（FbdScene::RenameInstance）
@@ -92,12 +127,40 @@ public:
                QWidget* widget) override;
     QPointF PinPos(bool output, int idx) const override;
     int PinCount(bool output) const override;
+    int HitPin(const QPointF& scenePos, bool* output) const override;
     bool EditProperties(QWidget* parent) override;
+
+    // 是否带跨周期状态（决定要不要实例名）：6 个内建有状态块，或目录里的
+    // FUNCTION_BLOCK（FB 的成员按<实例>_<成员>持有状态）。FUNCTION 无状态。
+    // 与 FbdCompiler 里那条 hasState 判据同源，见 FbdCompiler.cpp。
+    bool HasState() const { return m_hasState; }
+    bool IsPouBlock() const { return m_pins.isPou; }
+    // 目录里解析到了签名（ok=false 时画布按 2 进 1 出兜底画）
+    bool PinsOk() const { return m_pins.ok; }
+
+    // ---- "隐藏未使用参数"（默认参数隐藏）----
+    // 开关本身只是显示属性，随节点落盘（FbdNode::hideUnused）。
+    bool IsHideUnused() const { return m_hideUnused; }
+    void SetHideUnused(bool on);
+    // 场景在连线变化时下发的"哪些引脚有连线"掩码：隐藏模式下只画掩码里的
+    // 引脚。不在掩码里的引脚在 PinPos 里拿不到行号，HitPin 也不再命中。
+    void SetConnectedPins(const QSet<int>& inPins, const QSet<int>& outPins);
+    // 更新参数：按可调用目录重解析签名（用户改过 FB 接口后让画布上的块跟上）。
+    // 返回 true = 引脚数有变，场景要据此清掉越界的连线。
+    bool ReloadPins();
 
 private:
     QString m_type, m_label;
     int m_in{2}, m_out{1};
     qreal m_w{120};
+    FbdBlockPins m_pins;      // POU 块的引脚（内建块为空）
+    bool m_hasState{false};
+    bool m_hideUnused{false};             // 隐藏未使用（未连线）参数
+    QSet<int> m_connIn, m_connOut;        // 有连线的引脚号（场景下发）
+    // 隐藏模式下的可见引脚号（未隐藏时恒等于全量 0..n-1，见 .cpp）
+    std::vector<int> VisiblePins(bool output) const;
+    // 引脚号 -> 显示行号；被隐藏的引脚返回 -1
+    int VisibleRow(bool output, int idx) const;
 };
 
 // ---- 变量 / 常量 / 输出图元 ----
@@ -112,15 +175,25 @@ public:
     }
     QString kind() const override { return QStringLiteral("var"); }
     QString name() const { return m_name; }
+    // 双击提交后要拿去查符号表的名字（宿主注入的闸门用，见 FbdScene::setNameGate）
+    QString operandName() const override { return m_name; }
     void setName(const QString& n) { m_name = n; update(); }
     void setUndeclared(bool on) { m_undeclared = on; update(); }
-    QRectF boundingRect() const override { return QRectF(0, 0, 96, 28); }
+    // 红波浪线现值：--uitest 取证要能读到"提交后是否立刻重算到位"
+    bool isUndeclared() const { return m_undeclared; }
+    // 运行值芯片（空 = 不画）。芯片画在名字下方，节点高度随之变 —— 所以
+    // boundingRect 依赖 m_live，摆放连线时要重新算（bumpGeometry 由 setLive 做）。
+    void setLive(const QString& text);
+    bool hasLive() const { return !m_live.isEmpty(); }
+    qreal Height() const;
+    QRectF boundingRect() const override;
     void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override;
     QPointF PinPos(bool output, int) const override;
     int PinCount(bool output) const override { return output ? 1 : 0; }
     bool EditProperties(QWidget* parent) override;
 private:
     QString m_name;
+    QString m_live;
     bool m_undeclared{false};
 };
 
@@ -131,18 +204,35 @@ public:
     FbdConstItem(FbdScene* scene, const FbdNode& n) : FbdBaseItem(scene, QString::fromStdString(n.id))
     {
         m_value = n.value;
+        m_realValue = n.realValue;
+        m_isReal = n.isReal;
+        m_litText = QString::fromStdString(n.litText);
         setPos(n.x, n.y);
     }
     QString kind() const override { return QStringLiteral("const"); }
     long long value() const { return m_value; }
-    void setValue(long long v) { m_value = v; update(); }
-    QRectF boundingRect() const override { return QRectF(0, 0, 64, 28); }
+    // 实型字面量（REAL/LREAL）：REAL 通道的常量源头。isReal 为真是 realValue
+    // 生效，value 不参与（JSON 往返见 FbdModel.cpp 的 "value" 形态分流）。
+    bool isReal() const { return m_isReal; }
+    double realValue() const { return m_realValue; }
+    // 时长字面量原文（"T#2s"），空 = 普通数值常量。画布按它显示、编译按它换算
+    //（FbdNode::litText / FbdCompiler 的 ConstLitMs）
+    QString litText() const { return m_litText; }
+    QRectF boundingRect() const override
+    {
+        // 时长字面量（T#1s500ms 这类）比纯数字长：框按它加宽，免得文字压到引脚上
+        //（引脚位置取自 boundingRect，连线会跟着走）
+        return QRectF(0, 0, m_litText.isEmpty() ? 64 : 90, 28);
+    }
     void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override;
     QPointF PinPos(bool output, int) const override;
     int PinCount(bool output) const override { return output ? 1 : 0; }
     bool EditProperties(QWidget* parent) override;
 private:
     long long m_value{0};
+    double m_realValue{0.0};
+    bool m_isReal{false};
+    QString m_litText;
 };
 
 class FbdOutItem : public FbdBaseItem
@@ -156,15 +246,22 @@ public:
     }
     QString kind() const override { return QStringLiteral("out"); }
     QString name() const { return m_name; }
+    // 双击提交后要拿去查符号表的名字（与 FbdVarItem 同一条闸门）
+    QString operandName() const override { return m_name; }
     void setName(const QString& n) { m_name = n; update(); }
     void setUndeclared(bool on) { m_undeclared = on; update(); }
-    QRectF boundingRect() const override { return QRectF(0, 0, 96, 28); }
+    // 运行值芯片（空 = 不画），见 FbdVarItem::setLive
+    void setLive(const QString& text);
+    bool hasLive() const { return !m_live.isEmpty(); }
+    qreal Height() const;
+    QRectF boundingRect() const override;
     void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override;
     QPointF PinPos(bool output, int) const override;
     int PinCount(bool output) const override { return !output ? 1 : 0; }
     bool EditProperties(QWidget* parent) override;
 private:
     QString m_name;
+    QString m_live;
     bool m_undeclared{false};
 };
 
@@ -202,19 +299,77 @@ public:
 
     // 视图中心插入
     void InsertAt(const QPointF& scenePos, const QString& what);  // 块类型 / var / const / out
+    // 插入一个 POU 块（blockType = 可调用目录里的 FB/FUNCTION 名）。
+    // 返回插入的图元（取消或目录为空时 nullptr）。instanceName 为空表示让
+    // 状态块用自动生成的实例名。
+    FbdBlockItem* InsertPouBlock(const QPointF& scenePos, const QString& pouName,
+                                 const QString& instanceName = QString());
     void DeleteSelected();
-    // 状态块实例重命名（含唯一性检查）
-    void RenameInstance(FbdBlockItem* item, const QString& label);
+    // 在线监视/调试态的编辑锁（CODESYS 口径：一旦登录，画布只读，值照样刷新）。
+    // 锁的是**改图**：右键菜单、双击改属性、拖引脚连线、拖动图元全部停摆，
+    // 选中与滚动照旧（要让人看得动）。由 FbdEditor::SetEditLocked 统一驱动。
+    void SetLocked(bool on);
+    bool Locked() const { return m_locked; }
+    // 状态块实例重命名。返回 false = 与别的块重名（**未改动**），调用方要
+    // 如实告诉用户，别让"改了名却没生效"静默过去。
+    bool RenameInstance(FbdBlockItem* item, const QString& label);
+    // 生成一个未被占用的实例名（<类型><序号>）
+    QString MakeUniqueInstanceName(const QString& base) const;
 
     FbdBaseItem* itemById(const QString& id) const;
+    // ---- 整图复制/粘贴的内部实现 ----
+    // 取出选中节点与它们之间的连线（子图，id 重编号到临时空间）。返回 false = 无选中。
+    bool CollectSelection(FbdGraph* out, QPointF* minPos) const;
+    // 把一个子图落到画布：节点 id 全部重新分配（避开现有 id），坐标按 minPos
+    // 对齐到给定的落点，并新建选中项。
+    void PasteSubGraph(const FbdGraph& sub, const QPointF& dropAt);
     void RebuildEdges() { updateEdgePaths(); }
     // 主题/DPI 变化：作废网格瓦片与所有图元的离屏缓存（下次绘制重建）
     void InvalidateItemCaches();
+    // 配色/主题变更后重设所有连线的 pen（连线 pen 是创建时设置一次的，
+    // 不会像节点那样每次 paint 现取色）
+    void RetuneEdgePens();
     // 未声明变量名单（小写）-> 给 var/out 图元打标，画红色波浪下划线
     void setUndeclaredNames(const QSet<QString>& lowerNames);
+    // ---- 属性提交时的"就地校验"闸门（宿主注入）----
+    // var/out 节点的名字是 QInputDialog 收的，收完就落图 —— 拼错的名字过去静默
+    // 通过，红线要等主窗口的防抖重算。宿主（EditorWindow）把闸门塞进来后，
+    // 双击提交时先拿名字去查**编译期那一张表**：未声明就提示 + 就地"添加变量"，
+    // 用户选"回去改名"则返回 false，画布重新弹属性框。
+    // 签名：(名字, 父窗口) -> true 放行 / false 拦住。空函数 = 不校验。
+    using NameGate = std::function<bool(const QString& name, QWidget* parent)>;
+    void setNameGate(NameGate gate) { m_nameGate = std::move(gate); }
+    const NameGate& nameGate() const { return m_nameGate; }
+    // 运行值芯片：名字（小写）-> 显示文本。给 var/out 图元下发，离屏缓存要作废
+    // （芯片每拍都在变，不能缓存）。text 为空 = 没有值（不画芯片）
+    void setLiveValues(const std::map<std::string, std::string>& lowerText);
+    // F7 诊断标红：出错节点 id 集合 -> 画红框。空集合 = 全部清掉。
+    void setNodeErrors(const QStringList& elementIds);
+    // F7 诊断双击定位：选中该节点并滚到视野中央（与 SFC 的 HighlightElement 同口径）
+    void HighlightElement(const QString& elementId);
+    // 网格吸附开关（插入/拖动时取整到 FbdEditor::SnapStep 的整数倍）
+    void setSnap(bool on) { m_snap = on; }
+    bool snap() const { return m_snap; }
+    // 全选 / 自动整理（见 FbdEditor 同名接口的说明）
+    void SelectAll();
+    void AutoLayout();
+    // 按吸附开关把一个场景坐标取整（吸附关时原样返回）
+    QPointF SnapPos(const QPointF& p) const;
+    // "更新参数"：按可调用目录重解析一个 POU 块的引脚，并清掉越界连线
+    void RefreshPouBlockPins(FbdBlockItem* item);
+    // 目录注入/变更后的全量重解析：把所有 POU 块拉回真签名（装载早于目录注入
+    // 时块会停在"2 进 1 出按序号画"的兜底形态，见实现处注释）
+    void RefreshPouBlockPinsAll();
 
 signals:
     void graphChanged();
+    // 双击/右键 POU 块要求打开被调 POU 的源码编辑页（宿主决定能不能开：
+    // 工程/源码级库 POU 开页签，IR 级库给提示，内建库不做声）
+    void pouSourceRequested(const QString& pouName);
+    // 右键菜单里的整图编辑命令 —— 剪贴板在 FbdEditor 上，场景只发请求
+    void copyRequested();
+    void cutRequested();
+    void pasteRequested(const QPointF& scenePos);
 
 protected:
     void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
@@ -228,8 +383,12 @@ protected:
 
 private:
     void addEdgeItem(const FbdEdge& e);
+    // 清掉一个块的越界连线（引脚号超出当前签名范围）；有删减则发 graphChanged
+    void PruneStaleBlockEdges(FbdBlockItem* item);
     void updateEdgePaths();
     void emitChanged() { emit graphChanged(); }
+    // 编辑一个图元的属性（双击 / 右键"属性…"共用，含 var/out 的就地校验闸门）
+    bool EditItemProperties(FbdBaseItem* hit);
 
     QImage m_gridTile;                  // 网格瓦片（平铺成背景，见 drawBackground）
     qreal  m_gridTileDpr{0};
@@ -238,6 +397,16 @@ private:
     QList<FbdBaseItem*> m_items;
     QList<FbdEdgeItem*> m_edges;
     QSet<QString> m_undeclared;   // 未声明变量名（小写）
+    // 属性提交时的校验闸门（宿主注入；空 = 不校验，见 setNameGate）
+    NameGate m_nameGate;
+    // 在线运行值芯片：变量名（小写）-> 显示文本。为空 = 该变量当前没有值
+    std::map<std::string, std::string> m_live;
+    // F7 诊断标红的节点 id（LoadGraph 后需重放，同 m_undeclared 的理由）
+    QStringList m_errorIds;
+    // 网格吸附（默认关，见 FbdEditor::ToggleSnap 的说明）
+    bool m_snap{false};
+    // 编辑锁（在线监视/调试态）：见 SetLocked
+    bool m_locked{false};
 
     // 连线拖拽状态
     FbdBaseItem* m_dragItem{nullptr};
@@ -255,12 +424,39 @@ class FbdEditor : public QWidget
     Q_OBJECT
 public:
     explicit FbdEditor(QWidget* parent = nullptr);
+    ~FbdEditor() override;   // 注销 EditorSettings 监听器
 
     void LoadFrom(const ladderapp::FbdGraph& g);
     ladderapp::FbdGraph Graph() const;
 
+    // 在线监视/调试态：整块画布转只读（宿主在 applyMonitorStateToTabs 里下发，
+    // 与 LD 的 MainControl::SetMonitorMode、ST/IL 正文的 setReadOnly 同一口径）。
+    // 除了改图的命令，其余（取值、缩放、吸附开关、诊断标红、值芯片）都照常工作。
+    void SetEditLocked(bool on);
+    bool EditLocked() const { return m_editLocked; }
+
+    // ---- 剪切/复制/粘贴（整图范围）----
+    // 画布不是文本控件，编辑器的内建 Ctrl+X/C/V 到不了画布上，必须由主窗口的
+    // 编辑菜单显式转发（与 LD 的 CopySelected 同一条路）。
+    // 复制的是**选中节点 + 它们之间的连线**：只复制节点会得到一堆悬空线，
+    // 粘上去才发现没连线，比不复制更难收拾。剪贴板是进程内的（见 .cpp 的说明），
+    // 所以不跨应用；跨 POU 页签的复制/粘贴照常可用。
+    void CopySelection();      // 无选中时清空剪贴板（语义同"复制空内容"）
+    void CutSelection();       // 复制后删除选中
+    void PasteSelection();     // 无剪贴板内容时什么都不做
+    void PasteSelectionAt(const QPointF& scenePos);   // 右键菜单指定落点
+    bool HasClipboard() const; // 菜单启用判断用
+
     // 视图中心插入节点（块类型 / var / const / out）—— 工具箱调用入口
     void InsertAtViewCenter(const QString& what);
+    // 插入 POU 块：弹出"输入助手"挑一个 FB/FUNCTION，落到视图中心。
+    // 这是 FBD 唯一能拿到 POU 块的入口（工具箱的 pou: 条目走同一条）。
+    void InsertPouBlockInteractive();
+    // 插到视图中心的 POU 块（工具箱 pou:<名> 直接落地，不再弹对话框）
+    FbdBlockItem* InsertPouBlockAtViewCenter(const QString& pouName);
+    // 可调用目录刷新后的全量引脚重同步（宿主 refreshStSupport 末尾调用；
+    // 覆盖"装载早于目录注入"与"被调 POU 接口改过"两种失配，见场景侧说明）
+    void RefreshPouBlocks() { m_scene->RefreshPouBlockPinsAll(); }
 
     // 撤销/重做（快照式：内容每次变化压栈，最多 50 步）
     void Undo();
@@ -268,6 +464,21 @@ public:
     bool CanUndo() const { return !m_undo.isEmpty(); }
     bool CanRedo() const { return !m_redo.isEmpty(); }
     void DeleteSelected();   // 主窗口"编辑→删除"与 Del 键共用
+
+    // ---- 布局（网格吸附 / 全选 / 自动整理）----
+    // 网格吸附：关时插入与拖动都落在原始坐标（原样保留，不做隐式取整 ——
+    // 用户手摆的位置被偷偷挪到别的点，比不吸附更烦）；开时按 SnapStep() 取整。
+    bool SnapEnabled() const { return m_snap; }
+    // 下发到场景：SetSnap 是唯一的开关入口（工具条勾选态、程序调用都走它），
+    // 所以"吸附开没开"只存在一份，不会出现编辑器和画布各持一份而不同步
+    void SetSnap(bool on);
+    void ToggleSnap();
+    void SelectAll();      // 全选节点（Ctrl+A）
+    // 自动整理：按数据流重排成列（上游在左、同列对齐），连线尽量短。
+    // 只改坐标，不动图与连线 —— 语义不变，随时可撤销。
+    void AutoLayout();
+    // 吸附粒度（与 drawBackground 的网格步长保持一致）
+    static constexpr double SnapStep() { return 24.0; }
 
     // ---- 视图缩放（25% ~ 400%）----
     // QGraphicsView 自带变换：图元/命中/滚动条都由 Qt 处理，鼠标坐标无需换算
@@ -280,13 +491,39 @@ public:
     // ---- 未声明变量标注（红色波浪下划线）----
     // var/out 节点的名字若不在当前 POU 的可见变量表里，节点名底下画波浪线
     void SetUndeclaredNames(const QStringList& names);
+    // 属性提交的"就地校验"闸门（宿主注入，转交画布，见 FbdScene::setNameGate）
+    void SetNameGate(FbdScene::NameGate gate);
+
+    // ---- 在线监视：var/out 节点上的当前值芯片 ----
+    // 空快照 = 停机/断开，清掉所有芯片。两个表是同一帧的两种视图：数值表用于
+    // 画数字，文本表用于按声明类型格式化（REAL 要带小数、STRING 要带引号 ——
+    // 只出整数会让人以为变量没值）。传名字而不传类型给 FBD：它按 F7 那套声明
+    // 表自己判，画布与调试面板的显示因此一致。
+    void SetLiveValues(const std::map<std::string, long long>& values,
+                       const std::map<std::string, std::string>& text);
+    // 该 POU 的变量声明（名字 -> IEC 类型），用于给芯片挑格式
+    void SetDeclTypes(const std::map<std::string, std::string>& declTypes);
+
+    // ---- F7 诊断在画布上的定位 ----
+    // 画布没有"源码行"，编译器报的是节点 id（FbdError::nodeId）。这两条配套用：
+    //  · HighlightElement：双击消息面板那一行 -> 选中该节点并滚到视野中央
+    //  · SetNodeErrors：把所有出错节点的 id 标红（改动后自动清空 —— 错的是
+    //    旧图，改完还挂着红框会误导）
+    void HighlightElement(const QString& elementId);
+    void SetNodeErrors(const QStringList& elementIds);
 
 signals:
     void contentChanged();
     void zoomChanged(double zoom);
+    // 剪贴板有无内容（主窗口据此启用/禁用"粘贴"）
+    void clipboardChanged();
+    // 声明表变了（变量表改动后要重画芯片：同一个值按 REAL/INT 显示不同）
+    void declTypesChanged();
+    // 画布上的 POU 块要求打开被调 POU 的源码（双击/右键，见 FbdScene 同名信号）
+    void pouSourceRequested(const QString& pouName);
 
 protected:
-    // 主题切换（ApplicationPaletteChange）：画布底色/网格按新主题重绘
+    // 主题切换（调色板 PaletteChange）：画布底色/网格按新主题重绘
     void changeEvent(QEvent* ev) override;
     bool eventFilter(QObject* watched, QEvent* event) override;   // 画布 Del 键
 
@@ -294,13 +531,26 @@ private:
     void RecordSnapshot();
     void ApplySnapshot(const nlohmann::json& snap);
     nlohmann::json Snapshot() const;
+    // 配色设置/主题变更后的画布换装：背景刷、连线 pen、缓存作废、整幅重绘
+    void ApplyCanvasSettings();
 
     FbdScene* m_scene{nullptr};
     QGraphicsView* m_view{nullptr};
     double m_zoom{1.0};
+    QSet<QString> m_undeclared;   // 未声明变量名（小写），LoadFrom 时重放
+    // F7 诊断出错的节点 id（LoadFrom 时重放；改动后清空）
+    QStringList m_errorIds;
+    // 进程内剪贴板（见 CopySelection 的说明：不上 QClipboard）
+    FbdGraph m_clipboard;
+    QPointF m_clipMinPos;
+    // 本 POU 的变量声明（名字小写 -> IEC 类型），芯片按它挑显示格式
+    std::map<std::string, std::string> m_declTypes;
     QComboBox* m_insert{nullptr};
     QList<nlohmann::json> m_undo;
     QList<nlohmann::json> m_redo;
     nlohmann::json m_currentSnap;   // 最近一次已入栈的状态
     bool m_loadingSnap{false};      // 装载/撤销回放期间抑制快照记录
+    bool m_snap{false};             // 网格吸附（默认关：见 ToggleSnap 的说明）
+    bool m_editLocked{false};       // 在线监视/调试态只读（见 SetEditLocked）
+    int m_envListenerId{-1};        // EditorSettings 监听器（析构时注销）
 };

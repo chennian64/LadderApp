@@ -271,6 +271,11 @@ void IOList::ExtractNamesFromCircuit(int which, void *any)
         // ST_CALL：实参变量由其主元件登记；实例/内部变量由链接期展开产生，
         // 元件本身不产生 IO 表项。
         case ELEM_ST_CALL:
+        // JMP/LBL/RET：带的是标号名不是变量名，同样不进 IO 表。缺这三条时
+        // 装载带跳转的梯形图会走 default 的 oops()（编辑器打开工程即内部错误）。
+        case ELEM_JMP:
+        case ELEM_LBL:
+        case ELEM_RET:
             break;
 
         default:

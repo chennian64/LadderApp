@@ -1,5 +1,6 @@
 #include "ladderapp/common/ProjectDoc.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <set>
@@ -188,6 +189,35 @@ bool LoadMemory(const nlohmann::json& v, MemoryConfig& out, std::string& err) {
     return true;
 }
 
+// 本地高速IO 组态的成员函数定义必须在**命名空间 ladderapp 的文件作用域**里：
+// 放进上面那个匿名命名空间会直接编译不过（C2888：不能在外层命名空间的成员定义
+// 上一层嵌套）。所以这里先收掉匿名命名空间，定义完再重新打开。
+}  // namespace
+
+// ---- 本地高速IO 组态（方法实现在头文件结构体之后集中放这里，与 MemoryConfig 同规）----
+bool LocalHsioConfig::IsDefault() const {
+    for (int i = 0; i < kHscCount; ++i)
+        if (hsc[i]) return false;
+    for (int i = 0; i < kPwmCount; ++i)
+        // 频率/占空比只有通道开着才有意义：通道关着随便填都不算碰过组态
+        if (pwm[i]) return false;
+    for (int i = 0; i < kYCount; ++i)
+        if (yPreset[i]) return false;
+    return generalFilterMs == 10 && highSpeedFilterNs200 == 1 && holdOnStop;
+}
+
+bool LocalHsioConfig::XClaimedByHsc(int i) const {
+    return i >= 0 && i < kHscCount && hsc[i];   // 通道 i 固定占用 X i
+}
+
+bool LocalHsioConfig::YClaimedByPwm(int i) const {
+    for (int j = 0; j < kPwmCount; ++j)
+        if (pwm[j] && kPwmOutput[j] == i) return true;
+    return false;
+}
+
+namespace {
+
 nlohmann::json EtherCatToJson(const EtherCatConfig& ec) {
     nlohmann::json j;
     j["cycleUs"] = ec.cycleUs;
@@ -223,30 +253,46 @@ nlohmann::json EtherCatToJson(const EtherCatConfig& ec) {
     j["camTables"] = std::move(camTables);
     nlohmann::json bits = nlohmann::json::array();
     for (const auto& b : ec.ioBits) {
-        bits.push_back({
+        nlohmann::json e = {
             {"name", b.name},
             {"slave", b.slave},
             {"idx", b.idx},
             {"dir", b.input ? "in" : "out"},
-        });
+        };
+        // 稀疏落盘：位宽 1（BOOL，默认）不写，老版本读回来行为不变；
+        // 只有 >1 的整型通道才带 bits 键。写侧同样夹到 1..32 —— 与读侧的上限一致，
+        // 免得内存里一个越界值把工程写成"自己读不回来"的形状。
+        if (b.bits > 1) e["bits"] = b.bits > 32 ? 32 : b.bits;
+        bits.push_back(std::move(e));
     }
     j["ioBits"] = std::move(bits);
     if (!ec.esiDevices.empty()) {
         nlohmann::json esi = nlohmann::json::array();
         for (const auto& d : ec.esiDevices) {
-            esi.push_back({
+            // 只写非空/非零字段：老版本工程读回来不受影响，新字段也不灌一堆空串
+            nlohmann::json e = {
                 {"slave", d.slave},
                 {"name", d.name},
                 {"type", d.type},
                 {"file", d.file},
-            });
+            };
+            if (!d.vendor.empty()) e["vendor"] = d.vendor;
+            if (!d.kind.empty()) e["kind"] = d.kind;
+            if (d.productCode != 0) e["productCode"] = d.productCode;
+            if (!d.revisionNo.empty()) e["revisionNo"] = d.revisionNo;
+            esi.push_back(std::move(e));
         }
         j["esiDevices"] = std::move(esi);
     }
     return j;
 }
 
-bool LoadEtherCat(const nlohmann::json& ec, EtherCatConfig& out, std::string& err) {
+bool LoadEtherCat(const nlohmann::json& ec, EtherCatConfig& out, std::string& err,
+                  std::vector<std::string>* warn = nullptr) {
+    // 可选字段超出模型上限时按上限夹住并点名，不要让整份工程读不进来。
+    auto Note = [warn](const std::string& text) {
+        if (warn != nullptr) warn->push_back(text);
+    };
     if (!ec.is_object()) { err = "ldproj.ethercat: must be object"; return false; }
     if (!ReadInt(ec, "cycleUs", 1000, out.cycleUs, "ldproj.ethercat", err)) return false;
     if (ec.contains("axes")) {
@@ -347,6 +393,23 @@ bool LoadEtherCat(const nlohmann::json& ec, EtherCatConfig& out, std::string& er
                 }
                 bit.input = (d.get<std::string>() == "in");
             }
+            // bits 是可选的位宽（缺省 1 = BOOL 位通道，老工程不带这个键）。
+            // 上限 32：IEC 直接地址只有 %X/%B/%W/%D 四档尺寸，没有 8 字节这一档，
+            // 64 位过程数据绑不进过程映像。超出的一律夹住并点名 —— 以前这里直接
+            // return false，而对话框却允许填 64，于是"存进去的工程再也打不开"。
+            if (b.contains("bits")) {
+                if (!ReadInt(b, "bits", 1, bit.bits, p, err)) return false;
+                if (bit.bits > 32) {
+                    Note("ioBits '" + bit.name + "' 位宽 " + std::to_string(bit.bits) +
+                         " 超出过程映像上限，按 32 位绑定（高 " +
+                         std::to_string(bit.bits - 32) + " 位不映射）");
+                    bit.bits = 32;
+                } else if (bit.bits < 1) {
+                    Note("ioBits '" + bit.name + "' 位宽 " + std::to_string(bit.bits) +
+                         " 非法，按位通道（1 位）装载");
+                    bit.bits = 1;
+                }
+            }
             out.ioBits.push_back(std::move(bit));
         }
     }
@@ -365,6 +428,17 @@ bool LoadEtherCat(const nlohmann::json& ec, EtherCatConfig& out, std::string& er
             if (!ReadString(d, "name", "", ref.name, p, err)) return false;
             if (!ReadString(d, "type", "", ref.type, p, err)) return false;
             if (!ReadString(d, "file", "", ref.file, p, err)) return false;
+            // 拓扑字段（老工程没有）：厂商/类别/产品码/版本，缺省即空
+            ReadOptStr(d, "vendor", ref.vendor);
+            ReadOptStr(d, "kind", ref.kind);
+            ReadOptStr(d, "revisionNo", ref.revisionNo);
+            if (d.contains("productCode")) {
+                if (!ReadUint(d, "productCode", 0, ref.productCode, p, err)) return false;
+            }
+            if (!ref.kind.empty() && !IsEcatKindName(ref.kind)) {
+                err = p + ".kind: 未知类别 \"" + ref.kind + "\"（可用：coupler/di/do/io/ai/ao/drive/other）";
+                return false;
+            }
             out.esiDevices.push_back(std::move(ref));
         }
     }
@@ -539,6 +613,17 @@ bool LoadNetwork(const nlohmann::json& nj, NetworkConfig& out, std::string& err)
     return true;
 }
 
+// ---- POU 分组（文件夹）路径工具 ----
+namespace {
+bool IsSpaceCh(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+std::string TrimSpaces(const std::string& s) {
+    size_t b = 0, e = s.size();
+    while (b < e && IsSpaceCh(s[b])) ++b;
+    while (e > b && IsSpaceCh(s[e - 1])) --e;
+    return s.substr(b, e - b);
+}
+}  // namespace
+
 nlohmann::json VarDeclToJson(const VarDecl& v) {
     nlohmann::json j = {{"name", v.name}, {"type", v.type},
                         {"class", v.cls}, {"init", v.init}};
@@ -546,6 +631,7 @@ nlohmann::json VarDeclToJson(const VarDecl& v) {
     // CODESYS 声明表的扩展列：只在非默认时写，老工程与简单工程保持精简
     if (!v.address.empty())  j["address"] = v.address;
     if (v.retain)            j["retain"] = true;
+    if (v.persistent)        j["persistent"] = true;
     if (v.constant)          j["constant"] = true;
     if (!v.access.empty())   j["access"] = v.access;
     if (!v.comment.empty())  j["comment"] = v.comment;
@@ -574,6 +660,7 @@ bool LoadVarDecls(const nlohmann::json& arr, std::vector<VarDecl>& out,
             v.initText = e.at("initText").get<std::string>();
         ReadOptStr(e, "address", v.address);
         ReadOptBool(e, "retain", v.retain);
+        ReadOptBool(e, "persistent", v.persistent);
         ReadOptBool(e, "constant", v.constant);
         ReadOptStr(e, "access", v.access);
         ReadOptStr(e, "comment", v.comment);
@@ -588,6 +675,8 @@ nlohmann::json PouToJson(const PouDoc& p) {
     j["name"] = p.name;
     j["kind"] = PouKindName(p.kind);
     j["language"] = PouLangName(p.language);
+    // 分组只在非根时写：老工程与工具看到的字节不变（缺字段 = 根目录）
+    if (!p.group.empty()) j["group"] = p.group;
     nlohmann::json vars = nlohmann::json::array();
     for (const auto& v : p.vars) vars.push_back(VarDeclToJson(v));
     j["vars"] = std::move(vars);
@@ -599,6 +688,7 @@ nlohmann::json PouToJson(const PouDoc& p) {
         j["ladder"] = p.ladder;
         j["ir"] = IrToJson(p.ir);
     }
+    if (p.language == PouLanguage::Ir) j["ir"] = IrToJson(p.ir);
     return j;
 }
 
@@ -617,6 +707,18 @@ bool LoadPou(const nlohmann::json& e, PouDoc& out, const std::string& path,
     if (!PouLangFromName(lang, out.language)) {
         err = path + ".language: unknown \"" + lang + "\"";
         return false;
+    }
+    // 分组路径（可选；缺省 = 根目录）。格式不合法就拒：坏路径会让树渲染出
+    // 半个不存在的层级，比直接报错难查得多。
+    if (e.contains("group")) {
+        if (!e.at("group").is_string()) { err = path + ".group: must be string"; return false; }
+        std::string group = e.at("group").get<std::string>();
+        std::string why;
+        if (!GroupPathValid(group, &why)) {
+            err = path + ".group: 非法分组路径 \"" + group + "\"：" + why;
+            return false;
+        }
+        out.group = std::move(group);
     }
     if (e.contains("vars") &&
         !LoadVarDecls(e.at("vars"), out.vars, path + ".vars", err))
@@ -643,6 +745,12 @@ bool LoadPou(const nlohmann::json& e, PouDoc& out, const std::string& path,
             }
             out.ladder = e.at("ladder");
         }
+        if (e.contains("ir") && !IrFromJson(e.at("ir"), out.ir, err)) {
+            err = path + ".ir: " + err;
+            return false;
+        }
+    } else if (out.language == PouLanguage::Ir) {
+        // IR 级库 POU：只有编译产物（无 text/fbd/sfc/ladder 源码段可读）
         if (e.contains("ir") && !IrFromJson(e.at("ir"), out.ir, err)) {
             err = path + ".ir: " + err;
             return false;
@@ -719,6 +827,122 @@ void MigrateLegacyLadder(ProjectDoc& out) {
 }
 
 } // namespace
+
+// ---- POU 分组（文件夹）路径工具 ----
+// 注意放在匿名 namespace 之外：这些是头文件里对外声明的接口，放进去会与
+// ladderapp:: 的声明撞成"调用不明确"（同一个名字既有外部链接又有内部链接）。
+std::vector<std::string> SplitGroupPath(const std::string& path) {
+    std::vector<std::string> parts;
+    size_t i = 0;
+    for (;;) {
+        const size_t slash = path.find('/', i);
+        const size_t end = slash == std::string::npos ? path.size() : slash;
+        if (end > i) parts.push_back(path.substr(i, end - i));
+        if (slash == std::string::npos) break;
+        i = slash + 1;
+    }
+    return parts;
+}
+
+std::string JoinGroupPath(const std::vector<std::string>& parts) {
+    std::string out;
+    for (const std::string& seg : parts) {
+        if (seg.empty()) continue;
+        if (!out.empty()) out += '/';
+        out += seg;
+    }
+    return out;
+}
+
+bool GroupPathValid(const std::string& path, std::string* why) {
+    auto fail = [why](const std::string& m) {
+        if (why != nullptr) *why = m;
+        return false;
+    };
+    if (path.empty()) return true;   // 根目录
+    if (path.front() == '/') return fail("不能以 '/' 开头");
+    if (path.back() == '/') return fail("不能以 '/' 结尾");
+    if (path.find("//") != std::string::npos) return fail("有空段（'//'）");
+    for (const std::string& seg : SplitGroupPath(path)) {
+        // 首尾空白会让树上的名字与"移动到分组"菜单项对不上，直接不许
+        if (seg != TrimSpaces(seg)) return fail("分组名首尾不能有空白");
+        if (seg.size() > 64) return fail("单段名长度不得超过 64");
+        for (unsigned char c : seg) {
+            if (c < 0x20) return fail("分组名不能含控制字符");
+            if (c == '\\') return fail("分组名不能含反斜杠");
+        }
+    }
+    return true;
+}
+
+void EnsureFolderPath(std::vector<std::string>& folders, const std::string& path) {
+    std::vector<std::string> acc;
+    for (const std::string& seg : SplitGroupPath(path)) {
+        acc.push_back(seg);
+        const std::string p = JoinGroupPath(acc);
+        if (std::find(folders.begin(), folders.end(), p) == folders.end())
+            folders.push_back(p);
+    }
+}
+
+std::vector<std::string> AllFolderPaths(const ProjectDoc& doc) {
+    std::vector<std::string> folders;
+    for (const std::string& f : doc.pouFolders) EnsureFolderPath(folders, f);
+    for (const auto& p : doc.pous) EnsureFolderPath(folders, p.group);
+    return folders;
+}
+
+// ---- 从站类别与站号重编（网络组态拓扑视图的公共口径）----
+const char* EcatKindLabel(const std::string& kind) {
+    if (kind == "coupler") return "耦合器";
+    if (kind == "di") return "数字量输入";
+    if (kind == "do") return "数字量输出";
+    if (kind == "io") return "数字量 IO";
+    if (kind == "ai") return "模拟量输入";
+    if (kind == "ao") return "模拟量输出";
+    if (kind == "drive") return "驱动/轴";
+    return "其他";
+}
+
+bool IsEcatKindName(const std::string& kind) {
+    return kind == "coupler" || kind == "di" || kind == "do" || kind == "io" ||
+           kind == "ai" || kind == "ao" || kind == "drive" || kind == "other";
+}
+
+// 型号 → 类别（内置目录条目与老工程记录都不带 kind，落库前统一推断一次）。
+// 规则按 EtherCAT 常见厂牌：EK*/BK* 耦合器、EL1/2/3/4xxx 数字量/模拟量、
+// 伺服/驱动（含虚拟驱动）按名字里出现的关键词认。
+const char* InferEcatKind(const std::string& type, const std::string& name) {
+    std::string t = type;
+    for (auto& c : t) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    std::string n = name;
+    for (auto& c : n) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (t.rfind("EK", 0) == 0 || t.rfind("BK", 0) == 0) return "coupler";
+    if (t.rfind("EL1", 0) == 0) return "di";
+    if (t.rfind("EL2", 0) == 0) return "do";
+    if (t.rfind("EL3", 0) == 0) return "ai";
+    if (t.rfind("EL4", 0) == 0) return "ao";
+    // 伺服/驱动：常见厂牌型号（IS620N/SV660N/GR10…）与虚拟驱动
+    if (n.find("SERVO") != std::string::npos || n.find("DRIVE") != std::string::npos ||
+        n.find("AXIS") != std::string::npos || t.rfind("SV", 0) == 0 ||
+        t.rfind("IS6", 0) == 0)
+        return "drive";
+    return "other";
+}
+
+const char* EcatKindOf(const EsiDeviceRef& s) {
+    if (!s.kind.empty() && IsEcatKindName(s.kind)) return s.kind.c_str();
+    return InferEcatKind(s.type, s.name);
+}
+
+void RenumberEtherCatSlaves(EtherCatConfig& ec) {
+    for (size_t i = 0; i < ec.esiDevices.size(); ++i) {
+        ec.esiDevices[i].slave = static_cast<int>(i) + 1;
+        if (ec.esiDevices[i].kind.empty()) {
+            ec.esiDevices[i].kind = EcatKindOf(ec.esiDevices[i]);
+        }
+    }
+}
 
 // ---- EtherCatConfig 装载期校验（轴缩放 / 轴组 / 凸轮表）----
 bool ValidateEtherCatConfig(const EtherCatConfig& ec, std::string& err) {
@@ -826,6 +1050,7 @@ const char* PouLangName(PouLanguage l) {
     case PouLanguage::Il: return "il";
     case PouLanguage::Fbd: return "fbd";
     case PouLanguage::Sfc: return "sfc";
+    case PouLanguage::Ir: return "ir";
     }
     return "st";
 }
@@ -839,6 +1064,7 @@ bool PouLangFromName(const std::string& s, PouLanguage& out) {
     if (u == "il") { out = PouLanguage::Il; return true; }
     if (u == "fbd") { out = PouLanguage::Fbd; return true; }
     if (u == "sfc") { out = PouLanguage::Sfc; return true; }
+    if (u == "ir") { out = PouLanguage::Ir; return true; }
     return false;
 }
 
@@ -853,6 +1079,9 @@ nlohmann::json ProjectDoc::ToJson() const {
     nlohmann::json pousArr = nlohmann::json::array();
     for (const auto& p : pous) pousArr.push_back(PouToJson(p));
     j["pous"] = std::move(pousArr);
+    // POU 分组台账（可选；空 = 没有文件加，老工具读到没有这个键照常工作）。
+    // 只写台账里有的路径，不把"每个 POU 的 group 前缀"再展开一遍 —— 读侧会补。
+    if (!pouFolders.empty()) j["pouFolders"] = pouFolders;
     nlohmann::json globalsArr = nlohmann::json::array();
     for (const auto& v : globals) globalsArr.push_back(VarDeclToJson(v));
     j["globals"] = std::move(globalsArr);
@@ -888,6 +1117,53 @@ nlohmann::json ProjectDoc::ToJson() const {
     j["io"] = IoToJson(io);
     j["network"] = NetworkToJson(network);   // 网络组态（端口矩阵 + 服务端口）
     j["memory"] = MemoryToJson(memory);       // 记忆区划分（各区容量上限）
+    // 微分监视器登记（可选；空数组不写，老工程/回归夹具的字节保持不变）
+    if (!edgeMonitor.empty()) {
+        nlohmann::json emArr = nlohmann::json::array();
+        for (const auto& e : edgeMonitor) {
+            nlohmann::json ej;
+            ej["name"] = e.name;
+            if (!e.condition.empty()) ej["condition"] = e.condition;
+            if (!e.comment.empty())   ej["comment"] = e.comment;
+            emArr.push_back(std::move(ej));
+        }
+        j["edgeMonitor"] = std::move(emArr);
+    }
+    // 本地高速IO（可选；全缺省不写，老工程/回归夹具的字节保持不变）
+    if (!localHsio.IsDefault()) {
+        nlohmann::json lh;
+        nlohmann::json hscArr = nlohmann::json::array();
+        for (int i = 0; i < LocalHsioConfig::kHscCount; ++i)
+            hscArr.push_back(localHsio.hsc[i]);
+        lh["hsc"] = std::move(hscArr);
+        nlohmann::json pwmArr = nlohmann::json::array();
+        for (int i = 0; i < LocalHsioConfig::kPwmCount; ++i)
+            pwmArr.push_back(localHsio.pwm[i]);
+        lh["pwm"] = std::move(pwmArr);
+        lh["generalFilterMs"] = localHsio.generalFilterMs;
+        lh["highSpeedFilterNs200"] = localHsio.highSpeedFilterNs200;
+        lh["holdOnStop"] = localHsio.holdOnStop;
+        // 频率/占空比整段数组恒写：组态段一次写全，读侧 short-array 补缺省的
+        // 规则已经存在，没必要在这里做"逐元素才写非缺省"的精打细算
+        nlohmann::json freqArr = nlohmann::json::array();
+        for (int i = 0; i < LocalHsioConfig::kPwmCount; ++i)
+            freqArr.push_back(localHsio.pwmFreq[i]);
+        lh["pwmFreq"] = std::move(freqArr);
+        nlohmann::json dutyArr = nlohmann::json::array();
+        for (int i = 0; i < LocalHsioConfig::kPwmCount; ++i)
+            dutyArr.push_back(localHsio.pwmDuty[i]);
+        lh["pwmDuty"] = std::move(dutyArr);
+        nlohmann::json presetArr = nlohmann::json::array();
+        for (int i = 0; i < LocalHsioConfig::kYCount; ++i)
+            presetArr.push_back(localHsio.yPreset[i]);
+        lh["yPreset"] = std::move(presetArr);
+        j["localHsio"] = std::move(lh);
+    }
+    // 顶层未知键透传（selftest.inputs 等回归夹具段）原样带回；已知键不会被覆盖
+    if (extraKeys.is_object()) {
+        for (auto it = extraKeys.begin(); it != extraKeys.end(); ++it)
+            if (!j.contains(it.key())) j[it.key()] = it.value();
+    }
     return j;
 }
 
@@ -936,6 +1212,25 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                 out.pous.push_back(std::move(p));
             }
         }
+        // POU 分组台账（可选；缺省 = 没有文件夹）。每一级前缀都补进台账：文件里
+        // 可能只写了 "A/B" 的叶子，缺了 "A" 树就渲染不出中间层。
+        if (j.contains("pouFolders") && !j.at("pouFolders").is_null()) {
+            const nlohmann::json& folders = j.at("pouFolders");
+            if (!folders.is_array()) { err = "ldproj.pouFolders: must be array"; return false; }
+            for (size_t i = 0; i < folders.size(); ++i) {
+                const std::string p = "ldproj.pouFolders[" + std::to_string(i) + "]";
+                if (!folders[i].is_string()) { err = p + ": must be string"; return false; }
+                const std::string folder = folders[i].get<std::string>();
+                std::string why;
+                if (!GroupPathValid(folder, &why)) {
+                    err = p + ": 非法分组路径 \"" + folder + "\"：" + why;
+                    return false;
+                }
+                EnsureFolderPath(out.pouFolders, folder);
+            }
+        }
+        // POU 归属的文件夹必须真的出现在树里（手写工程可能只写了 group 没写台账）
+        for (const auto& p : out.pous) EnsureFolderPath(out.pouFolders, p.group);
         if (j.contains("globals") &&
             !LoadVarDecls(j.at("globals"), out.globals, "ldproj.globals", err))
             return false;
@@ -988,7 +1283,8 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
 
     MigrateLegacyLadder(out);  // 旧版顶层 ladder -> 首个 "Main" LD POU
 
-    if (j.contains("ethercat") && !LoadEtherCat(j.at("ethercat"), out.ethercat, err))
+    if (j.contains("ethercat") &&
+        !LoadEtherCat(j.at("ethercat"), out.ethercat, err, &out.loadWarnings))
         return false;
     // I/O 绑定（可选；缺省 = virtual + 16/16 字节直线映射，老工程行为不变）
     if (j.contains("io") && !LoadIo(j.at("io"), out.io, err))
@@ -1001,6 +1297,83 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
     if (j.contains("memory") && !j.at("memory").is_null() &&
         !LoadMemory(j.at("memory"), out.memory, err))
         return false;
+    // 微分监视器登记（可选；缺省 = 空，老工程照常装载）。非法行（无名/条件
+    // 不在记号表）丢弃而不是整份拒绝 —— 监视登记是辅助配置，不值得为它拦工程
+    if (j.contains("edgeMonitor") && j.at("edgeMonitor").is_array()) {
+        static const char* const kConds[] = {"rise", "fall"};
+        for (const auto& e : j.at("edgeMonitor")) {
+            if (!e.is_object() || !e.contains("name") || !e.at("name").is_string())
+                continue;
+            const std::string name = e.at("name").get<std::string>();
+            if (name.empty()) continue;
+            EdgeMonitorEntry entry;
+            entry.name = name;
+            if (e.contains("condition") && e.at("condition").is_string()) {
+                const std::string c = e.at("condition").get<std::string>();
+                if (std::find(std::begin(kConds), std::end(kConds), c) ==
+                    std::end(kConds))
+                    continue;
+                entry.condition = c;
+            }
+            if (e.contains("comment") && e.at("comment").is_string())
+                entry.comment = e.at("comment").get<std::string>();
+            out.edgeMonitor.push_back(std::move(entry));
+        }
+    }
+    // 本地高速IO（可选；缺省 = 全通道关闭 + 默认滤波/输出保持，老工程照常装载）。
+    // 布尔/整数数组长了按前 n 个收、短了按缺省补：组态段不值得为长度拦整份工程，
+    // 滤波越界按边界夹住（0..1000），页签一打开就能看到夹过的值。
+    if (j.contains("localHsio") && j.at("localHsio").is_object()) {
+        const nlohmann::json& lh = j.at("localHsio");
+        LocalHsioConfig& L = out.localHsio;
+        auto boolArrayOf = [&lh](const char* key, bool* dst, int n) {
+            if (!lh.contains(key) || !lh.at(key).is_array()) return;
+            int k = 0;
+            for (const auto& e : lh.at(key)) {
+                if (k >= n) break;
+                dst[k++] = e.is_boolean() && e.get<bool>();
+            }
+        };
+        boolArrayOf("hsc", L.hsc, LocalHsioConfig::kHscCount);
+        boolArrayOf("pwm", L.pwm, LocalHsioConfig::kPwmCount);
+        boolArrayOf("yPreset", L.yPreset, LocalHsioConfig::kYCount);
+        auto intArrayOf = [&lh](const char* key, int* dst, int n, int lo, int hi) {
+            if (!lh.contains(key) || !lh.at(key).is_array()) return;
+            int k = 0;
+            for (const auto& e : lh.at(key)) {
+                if (k >= n) break;
+                dst[k++] = e.is_number_integer()
+                               ? std::clamp(e.get<int>(), lo, hi) : dst[k];
+            }
+        };
+        intArrayOf("pwmFreq", L.pwmFreq, LocalHsioConfig::kPwmCount,
+                   LocalHsioConfig::kFreqMin, LocalHsioConfig::kFreqMax);
+        intArrayOf("pwmDuty", L.pwmDuty, LocalHsioConfig::kPwmCount,
+                   LocalHsioConfig::kDutyMin, LocalHsioConfig::kDutyMax);
+        if (lh.contains("generalFilterMs") && lh.at("generalFilterMs").is_number_integer())
+            L.generalFilterMs = lh.at("generalFilterMs").get<int>();
+        if (lh.contains("highSpeedFilterNs200") &&
+            lh.at("highSpeedFilterNs200").is_number_integer())
+            L.highSpeedFilterNs200 = lh.at("highSpeedFilterNs200").get<int>();
+        L.generalFilterMs = std::clamp(L.generalFilterMs, 0, 1000);
+        L.highSpeedFilterNs200 = std::clamp(L.highSpeedFilterNs200, 0, 1000);
+        if (lh.contains("holdOnStop") && lh.at("holdOnStop").is_boolean())
+            L.holdOnStop = lh.at("holdOnStop").get<bool>();
+    }
+
+    // 未知顶层键原样保留（回归夹具的 selftest.inputs 等透传段）：以前 FromJson
+    // 只认已知键、ToJson 只写已知键，工程经编辑器载入->保存一轮就静默蒸发。
+    static const char* const kKnownKeys[] = {
+        "format", "ladder", "st", "pous", "pouFolders", "globals", "tasks",
+        "stTypes", "config", "libraries", "ir", "ethercat", "io", "network",
+        "memory", "edgeMonitor", "localHsio",
+    };
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        const bool known =
+            std::find(std::begin(kKnownKeys), std::end(kKnownKeys), it.key()) !=
+            std::end(kKnownKeys);
+        if (!known) out.extraKeys[it.key()] = it.value();
+    }
     err.clear();
     return true;
 }
@@ -1207,7 +1580,15 @@ std::vector<std::pair<std::string, std::string>> VisibleVarDecls(const ProjectDo
         if (p.language == PouLanguage::Ld)
             for (const auto& s : p.ir.symbols) add(s.name, s.type);
     }
-    for (const auto& b : doc.ethercat.ioBits) add(b.name, "BOOL");
+    for (const auto& b : doc.ethercat.ioBits) {
+        // 类型随位宽而定：位通道是 BOOL，多字节通道按位宽给 BYTE/WORD/DWORD
+        // （ESI 导进来的 AI/AO、状态字等就靠这个拿到正确类型，否则会被当 BOOL 用）。
+        const char* t = "BOOL";
+        if (b.bits > 1 && b.bits <= 8)       t = "BYTE";
+        else if (b.bits > 8 && b.bits <= 16) t = "WORD";
+        else if (b.bits > 16)                t = "DWORD";
+        add(b.name, t);
+    }
     for (const auto& a : doc.ethercat.axes) {
         add(a.name, "AXIS_REF");  // MC_* 轴引用实例（.Id/.bSim 成员由内置 TYPE 提供）
         const auto names = AxisStatusVars(a.name);

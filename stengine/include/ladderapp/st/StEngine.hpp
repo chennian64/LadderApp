@@ -3,8 +3,12 @@
 // 将 POU（PROGRAM / FUNCTION_BLOCK / FUNCTION）的 ST 源码编译为与梯形图一致的
 // IR Op 序列。语言范围（2026-09-28 校订，逐条有测试锚点，见 test/stengine_test.cpp）：
 //   - 类型：13 个整型 + TIME + REAL/LREAL + STRING[n]/CHAR + WSTRING[n]/WCHAR +
-//     LWORD + DATE/TOD/DT（可声明的类型身份）+ TYPE...END_TYPE：STRUCT / 枚举 / 别名；
-//     仍缺 LTIME（LTIME# 字面量归一成 TIME）、LSTRING、UNION；
+//     LWORD + DATE/TOD/DT + 第 3 版的 LTIME/LDATE/LTOD/LDT 与 LSTRING[n]
+//     （L* 时间族与短版**同量纲**，差别是类型身份；LSTRING 的容量上限 65534）
+//     + TYPE...END_TYPE：STRUCT / 枚举 / 别名 / **UNION**（成员共享一段存储，
+//     访问按成员类型重解释该段位模式）；
+//   - 泛型形参（ANY/ANY_NUM/ANY_INT/ANY_BIT）：只允许形参位置，调用点检查实参
+//     类型；泛型体按整数形态生成，因此只支持这四个整数族约束；
 //   - 数组：ARRAY [lo..hi, ...] OF 元素类型（多维；元素可为结构体/字符串）；
 //     成员/元素访问链 a.b[i].c，变量下标走 OP_ELEM_* 间接寻址；
 //   - 指针：POINTER TO T 与 &x / ADR / p^ / NULL（整数化的"槽编号+1"表示）；
@@ -16,7 +20,15 @@
 //   - 声明段与限定符：VAR / VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT / VAR_TEMP /
 //     VAR_GLOBAL / VAR_EXTERNAL / VAR_STAT / VAR_ACCESS / VAR_CONFIG；块级
 //     CONSTANT / RETAIN / NON_RETAIN、逐条 AT 地址、BOOL 的 R_EDGE/F_EDGE 语法位、
-//     {attribute ...} pragma。仍缺 PERSISTENT、UNION；
+//     {attribute ...} pragma；
+//   - OOP（第 3 版，**静态分派**）：FUNCTION_BLOCK ABSTRACT / FINAL / EXTENDS、
+//     METHOD（含 ABSTRACT / OVERRIDE / FINAL）、THIS、SUPER.M()、实例方法调用
+//     inst.M(...)。方法编译成独立的 FUNCTION POU（展平名 "<类型>_<方法>"，体内
+//     的裸成员访问改写成隐藏前缀 __self），调用点按接收者的**静态类型**沿
+//     EXTENDS 链取最派生的实现 —— 语义是完备的而不是近似：FB 实例不是值、不可
+//     赋值/传参，所以"运行期才知道接收者类型"的场景在现有类型系统里不存在。
+//     真虚分派（把派生实例当基类用）架构上明确不做，报错文案点名。仍缺
+//     INTERFACE/IMPLEMENTS/PROPERTY（纯编译期约束，见 M2）；
 //   - 编译指示：{#include "file"} 的文件展开**不在这里**（stengine 无文件 I/O），
 //     由 common/StIncludeMap 在宿主侧展开后把文本喂进来；{disable code generation}
 //     到 {enable code generation} 区间的 POU 做完整语义检查与接口抽取但不产码
@@ -34,8 +46,9 @@
 //     <源>_TO_<目标> / ANY_TO_<目标> / TO_<目标> 转换族 + 字符串函数族；
 //   - (* *) 与 // 注释；关键字与标识符大小写不敏感（生成 Op 一律用声明处大小写
 //     作为规范名；同一 POU 内不同大小写的同名声明视为重复声明）。
-// 不支持的语法一律报出行列与具体原因，不做静默降级；刻意未实现的（LTIME/LSTRING/
-// UNION/PERSISTENT、字符串递归函数 DEPTH）在报错文案里点名。
+// 不支持的语法一律报出行列与具体原因，不做静默降级；刻意未实现的（PERSISTENT、
+// 安全类型族 SAFE*、INTERFACE/PROPERTY、字符串递归函数 DEPTH）在报错文案里点名并给原因 ——
+// 见 StCodegen 的 StUnsupportedTypeNote（"标准里有、本实现没有"vs"拼错了"）。
 // 调用模型：FUNCTION_BLOCK/FUNCTION 不单独执行，由 common/StLink 的
 // ExpandStCalls 在加载期按实例前缀内联展开进执行段。
 #include <map>
@@ -62,9 +75,16 @@ enum class StBasicType : unsigned char {
     Sint, Usint, Int, Uint,
     Dint, Udint, Lint, Ulint,
     Time, Date, Tod, Dt,   // 日期时间家族，见 StIsTimeFamily
+    // 第 3 版的 64 位时间族。本实现的 TIME/DATE/TOD/DT 本来就是 int64 承载
+    //（不是标准的 32 位），所以 L* 版与短版共用同一量纲（LTIME≡TIME=毫秒、
+    // LDT≡DT=epoch 毫秒、LDATE≡DATE=天、LTOD≡TOD=当日毫秒）。差别是**类型身份**：
+    // 赋值/比较的同型检查与转换族名字要能区分它们，这也是"标准名可写"的前提。
+    // 也就是说这里的 L 版不是"精度更高的另一套存储"，而是同一存储的标准别名。
+    Ltime, Ldate, Ltod, Ldt,
     Real, Lreal,
     String, Char,
-    Wstring, Wchar        // 宽字符族（IEC 的 WSTRING/WCHAR，按码点计数），见 isWide
+    Wstring, Wchar,       // 宽字符族（IEC 的 WSTRING/WCHAR，按码点计数），见 isWide
+    Lstring               // 第 3 版长字符串（容量上限 65534，与 STRING 同路承载）
 };
 
 struct StBasicTypeInfo {
@@ -96,6 +116,38 @@ bool StIsIntegerBasic(StBasicType t);
 // 词法器、语法分析与代码生成的比较同型检查共用这一处前缀表，避免各自硬编码漂移。
 StBasicType StTimeLiteralType(const std::string& typePrefix);
 
+// ---- IEC 61131-3 的泛型类型层级（ANY_*，第 3 版 §3.3.1）----
+//
+// 泛型**不是类型**，是形参上的约束：它描述"这一位能收哪些具体类型"。
+// 本实现把它落在接口层 —— 声明合法、调用点逐项检查实参类型是否满足约束 ——
+// 而不做"按实参实例化的泛型体"（那需要为每组实参生成一份代码；本项目的
+// FUNCTION/FB 在装载期由 StLink 内联展开，被调方体已经是按声明类型生成的 IR）。
+//
+// 于是边界必须写清楚，且由代码而不是文档来守：
+//   · 泛型形参在**体内按整数形态**生成（IR 槽的默认形态），因此调用点的实参
+//     必须是整型/位串族；实参是 REAL/LREAL/字符串/时间时在**调用点**拒绝，
+//     而不是让一段按整数生成的代码去处理浮点槽（那会静默给出错值）。
+//   · 泛型**只能出现在形参位置**（VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT / FUNCTION
+//     的 VAR 形参域）；写进 VAR_TEMP/VAR_GLOBAL 这类真实存储位置要报错 ——
+//     "任意类型"不是一个可分配存储的类型。
+enum class StGenericClass : unsigned char {
+    None = 0,
+    Any,         // ANY：任意基本类型
+    AnyNum,      // ANY_NUM：整型 + 实型
+    AnyInt,      // ANY_INT：整型（SINT..ULINT）
+    AnyReal,     // ANY_REAL：REAL/LREAL
+    AnyBit,      // ANY_BIT：BOOL/BYTE/WORD/DWORD/LWORD
+    AnyString,   // ANY_STRING：STRING/WSTRING/LSTRING/CHAR/WCHAR
+    AnyDate,     // ANY_DATE：TIME/DATE/TOD/DT 与 L* 族
+    AnyDerived,  // ANY_DERIVED：结构体/枚举/数组/FB 实例
+};
+// 名字（大小写不敏感）→ 泛型类；不是泛型名返回 None
+StGenericClass StGenericOf(const std::string& name);
+// 规范拼写（"ANY_NUM"…）；None 返回空串。报错文案与签名展示共用一处。
+const char* StGenericName(StGenericClass g);
+// 具体基本类型是否满足该泛型约束（None 恒 false）
+bool StGenericAccepts(StGenericClass g, StBasicType t);
+
 struct StError {
     std::string pou;
     int line = 0, col = 0;
@@ -119,12 +171,73 @@ struct StParamInfo {
     long long strCap = 0;
     bool hasSub = false;
     long long subLo = 0, subHi = 0;
+    // 泛型形参约束（ANY_*）：None = 具体类型。非 None 时 type 是泛型名的原文，
+    // 调用点据此检查实参类型（见 StGenericAccepts）。
+    // 注意泛型形参**不携带具体宽度**，所以调用点注入按整数形态走（见 StEngine.hpp
+    // 的 StGenericClass 说明：体内按整数生成，浮点/字符串实参在调用点拒绝）。
+    StGenericClass generic = StGenericClass::None;
     // 聚合形参类别：0=标量/枚举/FB 实例，1=命名结构体（type 为结构体名），
     // 2=定界数组（type 为元素类型名，维界在 dims）。VAR_INPUT/VAR_IN_OUT 支持
     // 结构体与数组（MC_* 的 AXIS_REF 与 LREAL 缓冲引脚依赖它）；VAR_OUTPUT 暂不支持。
     int agg = 0;
     // agg==2 时的声明维界 [lo..hi]（行主序，与数组平面名 "[i][j]" 同序）
     std::vector<std::pair<long long, long long>> dims;
+};
+
+// ---------------------------------------------------------------------------
+// OOP（IEC 61131-3 第 3 版 METHOD/EXTENDS/...）：见 docs/OOP实施计划.md
+// ---------------------------------------------------------------------------
+// 本实现的 OOP 是**静态分派**（按接收者的静态类型解算），没有运行期对象/虚表：
+//   · METHOD 编译成一个普通 FUNCTION POU，展平名 "<类型>_<方法>"，方法体里的裸
+//     成员访问在编译期改写成 "<自我前缀>_<成员>"（见 StPouSignature::selfVar）；
+//   · EXTENDS 靠**声明继承**表达：派生 FB 编译时把基类声明的成员（含初值）并进
+//     自己的声明段 —— 实例状态是扁平槽 "<实例>_<成员>"，槽的创建与初始化由声明
+//     段产生，继承只能这么落地；
+//   · 调用点按接收者的静态 FB 类型沿 EXTENDS 链找**最派生**的实现，发射成与其
+//     它跨 POU 调用完全同形的 OP_ST_CALL，装载期由 common/StLink 内联展开。
+
+// FB 的一个状态成员。字段与 stengine 内部的 StVarDecl 的数据部分一一对应：
+// EXTENDS 的继承需要在**公共头**里搬运基类的声明（含初值/形状/定位），派生 FB
+// 才能在自己的声明段里重建它们。
+struct StFbMember {
+    std::string name;
+    std::string type;                                     // 元素/标量类型名
+    std::vector<std::pair<long long, long long>> dims;    // 数组维度（空=标量）
+    long long strLen = 0;                                 // STRING[n] 容量（0=默认）
+    bool isPointer = false;
+    bool isReference = false;
+    int ptrDepth = 1;
+    // 声明段别（与 stengine 内部的 StVarDecl::Dir 同序）：
+    // 0=VAR（实例内部）/1=VAR_INPUT/2=VAR_OUTPUT/3=VAR_IN_OUT/4=VAR_TEMP/
+    // 5=VAR_GLOBAL/6=VAR_EXTERNAL/7=VAR_STAT。成员表里只出现 0..3 与 7
+    // （VAR_TEMP 是每次调用的工作区，GLOBAL/EXTERNAL 是共享作用域，都不构成继承的实例状态）。
+    int dir = 0;
+    bool hasSub = false;
+    long long subLo = 0, subHi = 0;
+    std::string addr;                  // AT 直接变量（空=未定位）
+    bool incompleteAddr = false;
+    bool retain = false;
+    bool persistent = false;
+    bool constant = false;
+    int edge = 0;                      // VAR_INPUT 的 R_EDGE(1)/F_EDGE(2)
+    bool hasInit = false;
+    IrValue init;
+    bool initBitString = false;
+    std::string enumInit;
+    std::vector<IrValue> arrayInit;
+    std::vector<std::string> arrayInitEnums;
+    int line = 0, col = 0;
+};
+
+// 一个 METHOD 的声明（FB 头里随 FB 一起被解析出来；供调用点做继承链解析）
+struct StMethodInfo {
+    std::string name;       // 方法原名（声明处大小写）
+    std::string flatName;   // 展平名 "<类型>_<方法>"（catalog 里的键、StLink 的 name1）
+    std::string retType;    // 返回类型名（空 = 无返回值）
+    long long retStrLen = 0;
+    bool isAbstract = false;
+    bool isOverride = false;
+    bool isFinal = false;
 };
 
 // 可被调用的 POU 签名（POU 互调用）。由宿主在编译完一个 POU 后累加：
@@ -139,6 +252,28 @@ struct StPouSignature {
     std::vector<StParamInfo> varDecls;  // FUNCTION 的形参域 = 全部 VAR 声明
     std::string retVar;                 // 仅 FUNCTION：返回值变量名（= POU 名）
     std::string retType;                // 仅 FUNCTION：返回值类型名
+    // ---- OOP 元数据（非 OOP 的 POU 全部留空/false，行为与历史完全一致）----
+    // FB 的基类名（FUNCTION_BLOCK ... EXTENDS X）。调用点沿它向上找方法的实现，
+    // 也用它做"抽象方法是否都实现了"的静态校验。
+    std::string extendsName;
+    bool isAbstract = false;   // FUNCTION_BLOCK ABSTRACT：不能实例化
+    bool isFinal = false;      // FUNCTION_BLOCK FINAL：不能被 EXTENDS
+    // FB 的全部**状态**成员（含沿 EXTENDS 链继承来的，基类在前），供：
+    //   · 派生 FB 编译时重建基类的声明（槽的创建与初值）；
+    //   · 方法体内 "__self.成员"（含私有成员）的类型解析。
+    // VAR_TEMP 不进这里 —— 它是每次调用的工作区，不构成继承的实例状态。
+    std::vector<StFbMember> members;
+    // 本类**自己声明**的方法（不含继承的）。调用点从静态类型所在类起沿链向上，
+    // 第一个声明了该方法名的类就是最派生的实现（OVERRIDE 的兑现点）。
+    std::vector<StMethodInfo> methods;
+    // 方法签名专用：非空 = 本签名是一个 METHOD，值是它所属的 FB 类型名；
+    // baseName 是方法原名（展示与诊断用）。
+    std::string ownerFb;
+    std::string baseName;
+    // 方法/FB 体里的实例自我前缀（"__self"）。装载期展开时按它折回真正的实例前缀
+    // （__self_x → <实例>_x、单独的 __self → <实例>），见 common/StLink 与
+    // docs/OOP实施计划.md 3.4。
+    std::string selfVar;
 };
 using StPouCatalog = std::vector<StPouSignature>;
 
@@ -165,13 +300,19 @@ struct StTypeAlias {
 struct StTypeTable {
     // 结构体名 -> 成员（有序）
     std::map<std::string, std::vector<StStructMember>> structs;
+    // 联合体名 -> 成员（有序）。成员与结构体共用 StStructMember 的表示，
+    // 但语义不同：它们**共享同一段存储**，差别只在"按哪个类型解释这段位模式"。
+    // 因此 UNION 变量只占一个槽（宽度 = 最宽成员），成员访问不产生子槽，
+    // 由 codegen 插位模式转换（见 StCodegen::ResolveAccess 的 UNION 分支）。
+    std::map<std::string, std::vector<StStructMember>> unions;
     // 枚举名 -> (值名, 数值)（有序）
     std::map<std::string, std::vector<std::pair<std::string, long long>>> enums;
     // 别名 -> 目标类型（可为基本类型、另一命名类型，或数组/定长字符串）
     std::map<std::string, StTypeAlias> aliases;
 
     bool HasType(const std::string& name) const {
-        return structs.count(name) || enums.count(name) || aliases.count(name);
+        return structs.count(name) || unions.count(name) || enums.count(name) ||
+               aliases.count(name);
     }
 };
 
@@ -191,6 +332,21 @@ struct StAggInputPlan {
     std::vector<StAggSlot> leaves;      // 行主序展开的全部叶子槽
 };
 
+// 一个 METHOD 的独立编译产物。方法是**独立的 FUNCTION POU**（展平名
+// "<类型>_<方法>"），只是体内多了一个隐藏的实例前缀 __self；宿主把每条都按普通
+// FUNCTION 登记进 catalog 与链接目录（StLinkedPou.selfVar 带上自我前缀）。
+struct StMethodResult {
+    StPouSignature sig;                  // 展平名签名（含 ownerFb/baseName/selfVar）
+    bool ok = false;
+    bool declarationOnly = false;
+    std::vector<IrOp> ops;
+    std::vector<int> opLines;
+    std::vector<std::string> declaredVars;
+    std::vector<std::string> sharedVars; // VAR_GLOBAL/VAR_EXTERNAL：展开时不加前缀
+    std::string selfVar;                 // "__self"
+    std::vector<StError> errors;
+};
+
 struct StCompileResult {
     bool ok = false;
     StPouKind kind = StPouKind::Program;    // 本 POU 的种类（SignatureOf 带走进 catalog）
@@ -207,6 +363,10 @@ struct StCompileResult {
     std::vector<std::string> inOuts;        // 仅 FB：VAR_IN_OUT 名（声明顺序）
     std::vector<std::string> temps;         // VAR_TEMP 名（调用期工作区，不进接口）
     std::vector<std::string> retains;       // VAR RETAIN 段的变量名
+    // VAR PERSISTENT 段的变量名（IEC 61131-3 第 3 版）。与 retains 分开报，因为
+    // 两者的落盘介质与清除时机不同：RETAIN 在冷复位时归初值，PERSISTENT 连冷复位
+    // 都保留，只有显式的"删除保持数据"才清（见 RuntimeEngine::Reset / ClearPersistent）。
+    std::vector<std::string> persistents;
     std::vector<std::string> constants;     // VAR CONSTANT 段的变量名
     std::vector<std::pair<std::string, std::string>> addrOf;  // 变量名 -> AT 地址
     // 变量名 -> 未完成定位原文（"sensor" -> "%I*"）。IEC 61131-3 的
@@ -232,6 +392,22 @@ struct StCompileResult {
     //（ops 为空）。宿主必须把它当"只有声明"处理——调用它要精确报错，不能当成
     // 空实现的 POU 静默跑过去。
     bool declarationOnly = false;
+    // ---- OOP ----
+    // 本 POU 的实例自我前缀（"__self"）。FB 与其 METHOD 都非空：FB 体里调用自己的
+    // 方法时 name2 写的就是它，装载期折成真正的实例前缀。宿主填 StLinkedPou::selfVar。
+    std::string selfVar;
+    // 本 POU 声明的 FB 元数据（仅 FUNCTION_BLOCK 有意义；SignatureOf 带进 catalog）
+    std::string extendsName;
+    bool isAbstract = false;
+    bool isFinal = false;
+    std::vector<StFbMember> fbMembers;
+    std::vector<StMethodInfo> methodDecls;
+    // 本 FB 声明的方法的独立编译产物（按声明序）。宿主把每条的 sig 推进 catalog、
+    // 体推进链接目录，方法才能被装载期展开。
+    std::vector<StMethodResult> methods;
+    // 能编过但不该被静默放过的提醒（不与 errors 混：能跑的工程不能被判成失败）。
+    // 目前只有 OOP 的"方法局部名遮住了同名成员"。
+    std::vector<StError> warnings;
     std::vector<StError> errors;
 };
 
@@ -418,6 +594,24 @@ public:
     // 时仍能给出局部变量候选。
     static std::vector<std::string> CollectDeclaredVars(const std::string& source);
 };
+
+// ---------------------------------------------------------------------------
+// 位宽补注（宿主装载期的一次后处理）
+// ---------------------------------------------------------------------------
+// 为什么要它：SHL/SHR/ROL/ROR/按位 NOT 的语义是"在**操作数声明位宽**内回绕"
+// （IEC 61131-3：结果类型 = 操作数类型）。ST 侧 StCodegen 编译期就知道类型，直接
+// 把位宽塞进 Op 的 literal；但梯形图元件与 FBD 图元只存变量名，编译期拿不到声明
+// 类型，只能留给宿主 —— 宿主有工程的声明表。于是这两条语言的产物在装载期过一遍这个
+// 函数，按**目标槽名**（NOT 看 name2，其余看 name1）查声明类型，把位宽补进 literal。
+//
+// 幂等：已经带了合法位宽的 Op 不覆盖（ST 侧自己算出来的更权威）。解析不到声明类型
+// 就保持原样，解释器按 64 位存储宽度兜底 —— 与"没有位宽信息"的历史行为一致，
+// 不会把窄类型算错成更宽。
+//
+// typeBits：变量名 -> 声明位宽。宿主从工程声明表（ProjectDoc::globals / pous[*].vars
+// / 解析后的 ST VAR 段）建，直接寻址单元（%MW0 一类）也一并登记。
+std::size_t StAnnotateOpBits(std::vector<ladderapp::IrOp>& ops,
+                             const std::map<std::string, int>& typeBits);
 
 namespace st {
 // IEC 字符串字面量的解码：$ 转义族（$$ $' $" $L $N $R $T、$xx、$(hex)）、引号翻倍、

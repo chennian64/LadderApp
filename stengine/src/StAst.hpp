@@ -12,12 +12,15 @@ struct StPos {
     int line = 0, col = 0;
 };
 
-enum class StExprKind { Literal, Var, Unary, Binary, Call };
+enum class StExprKind { Literal, Var, Unary, Binary, Call, MethodCall };
 enum class StUnaryOp { Neg, Plus, Not, AddrOf };
 enum class StBinaryOp {
     Add, Sub, Mul, Div, Mod, Pow,
     And, Or, Xor,
     Eq, Ne, Lt, Gt, Le, Ge,
+    // 移位运算符（IEC 61131-3 第 3 版）。与 SHL()/SHR() 函数写法同义，
+    // 优先级按 §6.6.2 排在关系运算之上、加减之下。
+    Shl, Shr,
 };
 
 struct StExpr;
@@ -63,6 +66,8 @@ struct StExpr {
     StUnaryOp uop = StUnaryOp::Neg;   // Unary
     StBinaryOp bop = StBinaryOp::Add; // Binary
     // Call（内建函数 / FUNCTION）：ABS/MIN/MAX/LIMIT/SQRT/SHL(IN := w, N := 1)…
+    // MethodCall（OOP）：a 是接收者表达式（Var 链，如 inst / inst.inner / THIS），
+    // callee 是方法名。接收者的静态类型必须是 FB 实例，方法按继承链静态解算。
     std::string callee;
     std::vector<StExprPtr> args;
     // 与 args 平行：非空 = 该实参是命名实参（形参名）。matiec 允许命名实参写进
@@ -112,8 +117,8 @@ struct StCallArg {
 };
 
 struct StStmt {
-    enum class Kind { Empty, Assign, RefAssign, Call, TaskCtl, If, Case, For, While, Repeat,
-                      Exit, Continue, Return };
+    enum class Kind { Empty, Assign, RefAssign, Call, MethodCall, TaskCtl, If, Case, For,
+                      While, Repeat, Exit, Continue, Return };
     Kind kind = Kind::Empty;
     StPos pos;
     // Assign：target 为 Var 表达式（含后缀链：标量/成员/下标元素）
@@ -151,6 +156,10 @@ using StDim = std::pair<long long, long long>;
 struct StVarDecl {
     std::string name;
     std::string type;  // 元素类型名（基本类型 / 别名 / 结构体 / 枚举名）
+    // 泛型形参约束（ANY_*，见 StEngine.hpp 的 StGenericClass）。
+    // None = 普通具体类型。只允许出现在**形参位置**（Parser 负责拦 VAR/VAR_TEMP/
+    // VAR_GLOBAL 上的泛型），体内按整数形态生成（IR 槽的默认形态）。
+    StGenericClass generic = StGenericClass::None;
     std::vector<StDim> dims;  // 数组维度（空 = 标量）
     bool isPointer = false;   // POINTER TO <type>：type 即最内层被指向的类型
     int ptrDepth = 1;   // 指针层级：REF_TO REF_TO T 为 2（matiec -R 的多级扩展）
@@ -171,6 +180,11 @@ struct StVarDecl {
     bool initBitString = false;   // 初值是 2#/8#/16# 位串字面量（范围检查按无符号宽度）
     std::string enumInit;
     std::vector<IrValue> arrayInit;
+    // 与 arrayInit 逐下标对齐的枚举元素原文（"类型名#值" 或裸值名；空 = 普通字面
+    // 量元素）。数组初始化里的枚举值在解析期拿不到值（类型表还没查），只能先记
+    // 文本，代码生成期按元素类型解析——与标量 enumInit 同一条路。重复形式 n(elem)
+    // 展开时两表同步复制，长度恒等。
+    std::vector<std::string> arrayInitEnums;
     // 形参方向（仅 FUNCTION_BLOCK 的 VAR_INPUT/VAR_OUTPUT/VAR_IN_OUT 有意义）；
     // In: VAR_INPUT, Out: VAR_OUTPUT, InOut: VAR_IN_OUT（按引用）, Internal: VAR,
     // Temp: VAR_TEMP, Global: VAR_GLOBAL, External: VAR_EXTERNAL（引用同名全局）
@@ -188,6 +202,11 @@ struct StVarDecl {
     // 由组态侧（编辑器的映像 I/O）决定补到哪一格。
     bool incompleteAddr = false;
     bool retain = false;      // 块限定符 RETAIN
+    // 块限定符 PERSISTENT（IEC 61131-3 第 3 版）：掉电保持 + **跨下载/冷复位保留**。
+    // 与 RETAIN 的差别只在"什么时候被清掉"：RETAIN 在冷复位时归初值，PERSISTENT
+    // 连冷复位都不清，只有显式的"删除保持数据"才清。两者的介质也分开落盘
+    //（boot/retain.dat 与 boot/persistent.dat），因为它们的生命周期不同。
+    bool persistent = false;
     bool constant = false;    // 块限定符 CONSTANT（赋值在代码生成期即报错）
     // 子范围约束 name : INT(0..100)（matiec subrange_specification）：
     // hasSub 为真时，赋给该变量的常量必须落在 [subLo, subHi] 内
@@ -196,11 +215,36 @@ struct StVarDecl {
     StPos pos;
 };
 
+// METHOD 声明块（IEC 61131-3 第 3 版）：FB 体内可多个。
+//   METHOD [ABSTRACT|FINAL] [OVERRIDE] 名 [: 返回类型]
+//     VAR_INPUT … END_VAR
+//     体
+//   END_METHOD
+// 本实现把它编译成**独立的 FUNCTION POU**（展平名 "<类型>_<方法>"），体内多一个
+// 隐藏的实例前缀 __self（见 StCodegen 的 selfVar_）。
+struct StMethodDecl {
+    std::string name;
+    StPos pos;
+    std::string retType;          // 空 = 无返回值
+    long long retStrLen = 0;
+    bool isAbstract = false;      // 无体；派生类必须 OVERRIDE 出具体实现
+    bool isOverride = false;      // 重写继承链上的同名方法（不写就是错误，IEC 语义）
+    bool isFinal = false;         // 不允许再被派生类重写
+    std::vector<StVarDecl> decls;
+    std::vector<StStmtPtr> body;
+};
+
 // POU 类型：StPouKind（公共枚举，见 StEngine.hpp）
 struct StProgram {
     StPouKind kind = StPouKind::Program;
     std::string name;
     StPos namePos;
+    // ---- OOP（仅 FUNCTION_BLOCK 有意义）----
+    std::string extendsName;   // FUNCTION_BLOCK … EXTENDS <名>
+    StPos extendsPos;
+    bool isAbstract = false;   // FUNCTION_BLOCK ABSTRACT：不能实例化
+    bool isFinal = false;      // FUNCTION_BLOCK FINAL：不能被 EXTENDS
+    std::vector<StMethodDecl> methods;
     std::string returnType;  // 仅 FUNCTION：返回类型名
     long long returnStrLen = 0;  // 返回类型为 STRING[n] 时的容量（0=默认）
     // POU 声明前写了 {disable code generation}：仍全量解析与类型检查（签名进

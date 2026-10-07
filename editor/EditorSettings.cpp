@@ -1,0 +1,466 @@
+// 编辑器环境设置中枢实现。见 EditorSettings.h。
+#include "EditorSettings.h"
+
+#include <QFontMetrics>
+#include <QMap>
+#include <QObject>
+#include <QPlainTextEdit>
+#include <QSettings>
+#include <QVariant>
+
+namespace ladderapp {
+
+int TokenRoleCount()
+{
+    return 8;
+}
+
+QString TokenRoleName(TokenRole r)
+{
+    switch (r) {
+    case TokenRole::Keyword:  return QObject::tr("关键字");
+    case TokenRole::Type:     return QObject::tr("数据类型");
+    case TokenRole::Number:   return QObject::tr("数字");
+    case TokenRole::Comment:  return QObject::tr("注释");
+    case TokenRole::String:   return QObject::tr("字符串");
+    case TokenRole::Operator: return QObject::tr("运算符");
+    case TokenRole::Label:    return QObject::tr("标签（IL）");
+    case TokenRole::Error:    return QObject::tr("未声明变量");
+    }
+    return {};
+}
+
+namespace EditorSettings {
+
+namespace {
+
+constexpr int kRoleCount = 8;
+
+// ---- 画布组角色表：默认值 = 改造前各画布硬编码的现值 ----
+struct CanvasRoleDef {
+    const char* key;    // 持久化键片段（editor/canvas/<组>/<深浅>/<key>）
+    const char* name;   // 中文名（选项页行标签）
+    QColor dark;
+    QColor light;
+};
+
+const CanvasRoleDef kLdRoles[] = {
+    // 与 third_party/ladder/draw.cpp SetSyntaxHighlightingColours 的两套静态
+    // 方案一致（那边是 ladder 独立使用时的兜底；编辑器嵌入后总是由这里推送）
+    {"bg",        "背景",       QColor(24, 24, 24),      QColor(255, 255, 255)},
+    {"def",       "文字/连线",   QColor(236, 236, 236),   QColor(0, 0, 0)},
+    {"selected",  "选择",       QColor(90, 180, 250),    QColor(0, 120, 212)},
+    {"bus",       "母线",       QColor(200, 200, 200),   QColor(0, 0, 0)},
+    {"name",      "元件名",     QColor(222, 140, 230),   QColor(189, 90, 197)},
+    {"comment",   "注释",       QColor(80, 200, 200),    QColor(0, 128, 128)},
+    {"lit",       "数字",       QColor(255, 140, 140),   QColor(255, 160, 160)},
+    {"rungNum",   "梯级号",     QColor(150, 150, 150),   QColor(130, 130, 130)},
+    {"boxFill",   "指令盒填充",  QColor(43, 52, 68),      QColor(0xe9, 0xef, 0xf8)},
+    {"boxBorder", "指令盒边框",  QColor(122, 142, 172),   QColor(0x60, 0x76, 0x95)},
+    {"simOn",     "仿真通电",    QColor(86, 156, 255),    QColor(0, 0, 255)},
+    {"simOff",    "仿真断电",    QColor(110, 110, 110),   QColor(50, 50, 50)},
+    {"chipBg",    "芯片背景",    QColor(236, 236, 236),   QColor(0x20, 0x20, 0x20)},
+    {"chipText",  "芯片文字",    QColor(24, 24, 24),      QColor(255, 255, 255)},
+};
+
+const CanvasRoleDef kFbdRoles[] = {
+    {"bg",          "画布背景",   QColor(0x1a, 0x1a, 0x1a), QColor(0xf7, 0xf7, 0xf8)},
+    {"grid",        "网格",       QColor(0x23, 0x23, 0x23), QColor(0xe2, 0xe3, 0xe5)},
+    {"body",        "模块体",     QColor(0x24, 0x26, 0x2c), QColor(0xff, 0xff, 0xff)},
+    {"text",        "模块文字",   QColor(0xec, 0xec, 0xec), QColor(0x1f, 0x1f, 0x1f)},
+    {"pinName",     "引脚名",     QColor(0x9a, 0xa6, 0xb4), QColor(0x5a, 0x64, 0x70)},
+    {"label",       "实例标签",   QColor(0x77, 0x84, 0x92), QColor(0x8a, 0x8f, 0x96)},
+    {"varBody",     "变量体",     QColor(0x20, 0x28, 0x38), QColor(0xe9, 0xf1, 0xfb)},
+    {"sel",         "选中描边",   QColor(0xff, 0xff, 0xff), QColor(0x00, 0x66, 0xbf)},
+    {"edge",        "连线",       QColor(0x5a, 0xa4, 0xe6), QColor(0x5a, 0xa4, 0xe6)},
+    {"dragLine",    "拖线预览",   QColor(0xff, 0xd5, 0x7a), QColor(0xd1, 0x86, 0x00)},
+    {"chipBg",      "芯片背景",   QColor(0x1d, 0x3a, 0x28), QColor(0xd8, 0xf0, 0xdc)},
+    {"chipText",    "芯片文字",   QColor(0x9f, 0xe6, 0xb4), QColor(0x14, 0x5a, 0x2c)},
+    {"error",       "错误描边",   QColor(0xff, 0x40, 0x40), QColor(0xff, 0x40, 0x40)},
+    {"accentBool",  "布尔类强调", QColor(0x4f, 0x8c, 0xff), QColor(0x4f, 0x8c, 0xff)},
+    {"accentArith", "算术类强调", QColor(0x2f, 0xb3, 0x7e), QColor(0x2f, 0xb3, 0x7e)},
+    {"accentCmp",   "比较类强调", QColor(0xe8, 0x8b, 0x3a), QColor(0xe8, 0x8b, 0x3a)},
+    {"accentOther", "其他类强调", QColor(0xb0, 0x6c, 0xd8), QColor(0xb0, 0x6c, 0xd8)},
+};
+
+const CanvasRoleDef kSfcRoles[] = {
+    {"bg",         "画布背景",    QColor(0x1a, 0x1a, 0x1a), QColor(0xf7, 0xf7, 0xf8)},
+    {"grid",       "网格",        QColor(0x23, 0x23, 0x23), QColor(0xe2, 0xe3, 0xe5)},
+    {"stepBody",   "步体",        QColor(0x20, 0x26, 0x33), QColor(0xe9, 0xf1, 0xfb)},
+    {"actBody",    "动作块体",    QColor(0x28, 0x2c, 0x34), QColor(0xdf, 0xe9, 0xf5)},
+    {"actBorder",  "动作块边框",  QColor(0x3a, 0x40, 0x4a), QColor(0xc5, 0xcb, 0xd3)},
+    {"text",       "文字",        QColor(0xec, 0xec, 0xec), QColor(0x1f, 0x1f, 0x1f)},
+    {"subText",    "次要文字",    QColor(0xb8, 0xc4, 0xd0), QColor(0x5a, 0x64, 0x70)},
+    {"sel",        "选中描边",    QColor(0xff, 0xff, 0xff), QColor(0x00, 0x66, 0xbf)},
+    {"link",       "连线",        QColor(0x66, 0x70, 0x7c), QColor(0xa9, 0xb0, 0xb8)},
+    {"transition", "转换条",      QColor(0xe8, 0x8b, 0x3a), QColor(0xe8, 0x8b, 0x3a)},
+    {"accent",     "步描边",      QColor(0x4f, 0x8c, 0xff), QColor(0x4f, 0x8c, 0xff)},
+};
+
+const CanvasRoleDef kSidebarRoles[] = {
+    // ST/IL 侧边栏共用一套（原 IL 底色 0x18/0xf0 与 ST 略有出入，统一取 ST 值）
+    {"lineBg",    "行号栏背景", QColor(37, 37, 37),     QColor(240, 240, 240)},
+    {"lineText",  "行号文字",   QColor(150, 150, 150),  QColor(110, 110, 110)},
+    {"curText",   "当前行号文字", QColor(0xe8, 0xe8, 0xe8), QColor(0x1f, 0x1f, 0x1f)},
+    {"breakpoint","断点",       QColor(229, 57, 53),    QColor(229, 57, 53)},
+    {"pause",     "暂停行",     QColor(255, 213, 79),   QColor(255, 213, 79)},
+    {"chipBg",    "芯片背景",   QColor(0x20, 0x20, 0x20), QColor(0x20, 0x20, 0x20)},
+    {"chipText",  "芯片文字",   QColor(255, 255, 255),  QColor(255, 255, 255)},
+};
+
+const struct {
+    const char* key;               // 组持久化键片段
+    const CanvasRoleDef* roles;
+    int roleCount;
+} kGroups[] = {
+    {"ld",      kLdRoles,      sizeof(kLdRoles) / sizeof(kLdRoles[0])},
+    {"fbd",     kFbdRoles,     sizeof(kFbdRoles) / sizeof(kFbdRoles[0])},
+    {"sfc",     kSfcRoles,     sizeof(kSfcRoles) / sizeof(kSfcRoles[0])},
+    {"sidebar", kSidebarRoles, sizeof(kSidebarRoles) / sizeof(kSidebarRoles[0])},
+};
+
+static_assert(sizeof(kGroups) / sizeof(kGroups[0]) == int(Canvas::GroupCount),
+              "组表与 Group 枚举必须同步");
+static_assert(int(Canvas::LdRoleCount) == int(sizeof(kLdRoles) / sizeof(kLdRoles[0])),
+              "LdRoleCount 与表必须同步");
+static_assert(int(Canvas::FbdRoleCount) == int(sizeof(kFbdRoles) / sizeof(kFbdRoles[0])),
+              "FbdRoleCount 与表必须同步");
+static_assert(int(Canvas::SfcRoleCount) == int(sizeof(kSfcRoles) / sizeof(kSfcRoles[0])),
+              "SfcRoleCount 与表必须同步");
+static_assert(int(Canvas::SbRoleCount) == int(sizeof(kSidebarRoles) / sizeof(kSidebarRoles[0])),
+              "SbRoleCount 与表必须同步");
+
+QColor CanvasDefault(Canvas::Group g, int role, Theme t)
+{
+    const QColor& c = (t == Theme::Dark) ? kGroups[g].roles[role].dark
+                                         : kGroups[g].roles[role].light;
+    return c;
+}
+
+// QSettings 里的角色键名（editor/color/<dark|light>/<key>）
+const char* RoleKey(TokenRole r)
+{
+    switch (r) {
+    case TokenRole::Keyword:  return "keyword";
+    case TokenRole::Type:     return "type";
+    case TokenRole::Number:   return "number";
+    case TokenRole::Comment:  return "comment";
+    case TokenRole::String:   return "string";
+    case TokenRole::Operator: return "operator";
+    case TokenRole::Label:    return "label";
+    case TokenRole::Error:    return "error";
+    }
+    return "";
+}
+
+// 内置默认 = 此前硬编码在 StHighlighter/IlHighlighter 里的两套调色板。
+// （字符串是新增角色：深色取柔和黄、浅色取 VS 经典暗红，与其余角色均可区分。）
+QColor DefaultColor(Theme t, TokenRole r)
+{
+    if (t == Theme::Dark) {
+        switch (r) {
+        case TokenRole::Keyword:  return QColor(0x56, 0x9c, 0xd6);
+        case TokenRole::Type:     return QColor(0x4e, 0xc9, 0xb0);
+        case TokenRole::Number:   return QColor(0xb5, 0xce, 0xa8);
+        case TokenRole::Comment:  return QColor(0x6a, 0x99, 0x55);
+        case TokenRole::String:   return QColor(0xdc, 0xdc, 0xaa);
+        case TokenRole::Operator: return QColor(0xce, 0x91, 0x78);
+        case TokenRole::Label:    return QColor(0xe8, 0x8b, 0x3a);
+        case TokenRole::Error:    return QColor(0xff, 0x6b, 0x6b);
+        }
+    } else {
+        switch (r) {
+        case TokenRole::Keyword:  return QColor(0, 0, 139);
+        case TokenRole::Type:     return QColor(0, 106, 78);
+        case TokenRole::Number:   return QColor(128, 0, 128);
+        case TokenRole::Comment:  return QColor(0, 128, 0);
+        case TokenRole::String:   return QColor(0xa3, 0x15, 0x15);
+        case TokenRole::Operator: return QColor(176, 64, 0);
+        case TokenRole::Label:    return QColor(176, 64, 0);
+        case TokenRole::Error:    return QColor(0xc0, 0x20, 0x20);
+        }
+    }
+    return {};
+}
+
+struct State {
+    QString fontFamily = QStringLiteral("Consolas");
+    int fontSize = 10;
+    int tabWidth = 4;      // 空格数
+    bool lineWrap = true;  // 与 QPlainTextEdit 缺省一致（保持 ST 编辑器现状）
+    bool ldCodesysStyle = true;   // LD 编辑风格：CODESYS 式（空段=导线+插入点刻线）
+    QColor colors[2][kRoleCount];   // [Theme][TokenRole] 源码高亮
+    // [Group][role][Theme] 画布组（各组长短不一，按最大组长开）
+    QColor canvas[int(Canvas::GroupCount)][32][2];
+
+    State() { ResetColors(); }
+
+    void ResetColors()
+    {
+        for (int t = 0; t < 2; ++t)
+            for (int r = 0; r < kRoleCount; ++r)
+                colors[t][r] = DefaultColor(static_cast<Theme>(t),
+                                            static_cast<TokenRole>(r));
+        for (int g = 0; g < int(Canvas::GroupCount); ++g) {
+            const int n = kGroups[g].roleCount;
+            for (int r = 0; r < n; ++r)
+                for (int t = 0; t < 2; ++t)
+                    canvas[g][r][t] = CanvasDefault(static_cast<Canvas::Group>(g),
+                                                    r, static_cast<Theme>(t));
+        }
+    }
+};
+
+void LoadState(State& s)
+{
+    const QSettings settings;
+    s.fontFamily = settings.value(QStringLiteral("editor/fontFamily"),
+                                  QStringLiteral("Consolas")).toString();
+    s.fontSize = qBound(6, settings.value(QStringLiteral("editor/fontSize"), 10).toInt(), 32);
+    s.tabWidth = qBound(2, settings.value(QStringLiteral("editor/tabWidth"), 4).toInt(), 8);
+    s.lineWrap = settings.value(QStringLiteral("editor/lineWrap"), true).toBool();
+    s.ldCodesysStyle = settings.value(QStringLiteral("editor/ldCodesysStyle"),
+                                      true).toBool();
+    s.ResetColors();
+    for (int t = 0; t < 2; ++t) {
+        const QString themeKey = (t == 0) ? QStringLiteral("dark")
+                                          : QStringLiteral("light");
+        for (int r = 0; r < kRoleCount; ++r) {
+            const QVariant v = settings.value(QStringLiteral("editor/color/%1/%2")
+                                                  .arg(themeKey,
+                                                       QLatin1String(RoleKey(
+                                                           static_cast<TokenRole>(r)))));
+            if (!v.isValid()) continue;
+            const QColor c(v.toString());
+            if (c.isValid()) s.colors[t][r] = c;
+        }
+        for (int g = 0; g < int(Canvas::GroupCount); ++g) {
+            const QString gk = QLatin1String(kGroups[g].key);
+            const int n = kGroups[g].roleCount;
+            for (int r = 0; r < n; ++r) {
+                const QVariant v = settings.value(
+                    QStringLiteral("editor/canvas/%1/%2/%3")
+                        .arg(gk, themeKey,
+                             QLatin1String(kGroups[g].roles[r].key)));
+                if (!v.isValid()) continue;
+                const QColor c(v.toString());
+                if (c.isValid()) s.canvas[g][r][t] = c;
+            }
+        }
+    }
+}
+
+State& S()
+{
+    static State s = [] {
+        State t;
+        LoadState(t);
+        return t;
+    }();
+    return s;
+}
+
+QMap<int, std::function<void()>>& Listeners()
+{
+    static QMap<int, std::function<void()>> m;
+    return m;
+}
+
+} // namespace
+
+QFont EditorFont()
+{
+    const State& s = S();
+    QFont f(s.fontFamily);
+    f.setStyleHint(QFont::Monospace);   // 换台没有该字族的机器时回退到等宽
+    f.setFixedPitch(true);
+    f.setPointSize(qBound(6, s.fontSize, 32));
+    return f;
+}
+
+QString FontFamily() { return S().fontFamily; }
+int FontPointSize() { return S().fontSize; }
+int TabWidth() { return S().tabWidth; }
+bool LineWrap() { return S().lineWrap; }
+bool LdCodesysStyle() { return S().ldCodesysStyle; }
+
+QColor TokenColor(TokenRole r)
+{
+    return TokenColor(r, CurrentTheme());
+}
+
+QColor TokenColor(TokenRole r, Theme t)
+{
+    return S().colors[static_cast<int>(t)][static_cast<int>(r)];
+}
+
+QColor DefaultTokenColor(TokenRole r, Theme t)
+{
+    return DefaultColor(t, r);
+}
+
+void ApplyTo(QPlainTextEdit* editor)
+{
+    if (editor == nullptr) return;
+    const QFont f = EditorFont();
+    editor->setFont(f);
+    const QFontMetrics fm(f);
+    editor->setTabStopDistance(fm.horizontalAdvance(QLatin1Char(' ')) *
+                               qMax(1, TabWidth()));
+    editor->setLineWrapMode(LineWrap() ? QPlainTextEdit::WidgetWidth
+                                       : QPlainTextEdit::NoWrap);
+}
+
+void SetFont(const QString& family, int pointSize)
+{
+    State& s = S();
+    if (!family.isEmpty()) s.fontFamily = family;
+    s.fontSize = qBound(6, pointSize, 32);
+}
+
+void SetIndent(int tabWidth, bool lineWrap)
+{
+    State& s = S();
+    s.tabWidth = qBound(2, tabWidth, 8);
+    s.lineWrap = lineWrap;
+}
+
+void SetLdCodesysStyle(bool codesys)
+{
+    S().ldCodesysStyle = codesys;
+}
+
+void SetTokenColor(TokenRole r, Theme t, const QColor& c)
+{
+    if (c.isValid()) S().colors[static_cast<int>(t)][static_cast<int>(r)] = c;
+}
+
+void ResetAllColors()
+{
+    S().ResetColors();
+}
+
+} // namespace EditorSettings
+
+namespace EditorSettings {
+namespace Canvas {
+
+QString GroupName(Group g)
+{
+    switch (g) {
+    case Ld:      return QObject::tr("梯形图（LD）");
+    case Fbd:     return QObject::tr("功能块图（FBD）");
+    case Sfc:     return QObject::tr("顺序功能图（SFC）");
+    case Sidebar: return QObject::tr("行号栏与调试");
+    case GroupCount: break;
+    }
+    return {};
+}
+
+int RoleCount(Group g)
+{
+    return kGroups[g].roleCount;
+}
+
+QString RoleName(Group g, int role)
+{
+    if (g < 0 || g >= GroupCount || role < 0 || role >= kGroups[g].roleCount)
+        return {};
+    return QObject::tr(kGroups[g].roles[role].name);
+}
+
+QColor Color(Group g, int role, Theme t)
+{
+    return S().canvas[g][role][static_cast<int>(t)];
+}
+
+QColor Color(Group g, int role)
+{
+    return Color(g, role, CurrentTheme());
+}
+
+QColor DefaultColor(Group g, int role, Theme t)
+{
+    return CanvasDefault(g, role, t);
+}
+
+void SetColor(Group g, int role, Theme t, const QColor& c)
+{
+    if (c.isValid()) S().canvas[g][role][static_cast<int>(t)] = c;
+}
+
+} // namespace Canvas
+// 这里不关 EditorSettings：Save/Reload/NotifyEditors 等仍属于它（由文件末尾
+// 统一收口）。此前多写了一个右花括号，这些函数被甩到命名空间外，于是匿名
+// namespace 里的 State / S() 都不可见（C2065/C3861）。
+
+void Save()
+{
+    const State& s = S();
+    QSettings settings;
+    // 只落盘与内置默认不同的项：以后调整内置默认值时，没自定义过的用户能跟上
+    const auto put = [&settings](const QString& key, const QVariant& cur,
+                                 const QVariant& def) {
+        if (cur == def)
+            settings.remove(key);
+        else
+            settings.setValue(key, cur);
+    };
+    put(QStringLiteral("editor/fontFamily"), s.fontFamily,
+        QStringLiteral("Consolas"));
+    put(QStringLiteral("editor/fontSize"), s.fontSize, 10);
+    put(QStringLiteral("editor/tabWidth"), s.tabWidth, 4);
+    put(QStringLiteral("editor/lineWrap"), s.lineWrap, true);
+    put(QStringLiteral("editor/ldCodesysStyle"), s.ldCodesysStyle, true);
+    for (int t = 0; t < 2; ++t) {
+        const QString themeKey = (t == 0) ? QStringLiteral("dark")
+                                          : QStringLiteral("light");
+        for (int r = 0; r < kRoleCount; ++r) {
+            const TokenRole role = static_cast<TokenRole>(r);
+            put(QStringLiteral("editor/color/%1/%2")
+                    .arg(themeKey, QLatin1String(RoleKey(role))),
+                s.colors[t][r], DefaultColor(static_cast<Theme>(t), role));
+        }
+        for (int g = 0; g < int(Canvas::GroupCount); ++g) {
+            const int n = kGroups[g].roleCount;
+            for (int r = 0; r < n; ++r) {
+                put(QStringLiteral("editor/canvas/%1/%2/%3")
+                        .arg(QLatin1String(kGroups[g].key), themeKey,
+                             QLatin1String(kGroups[g].roles[r].key)),
+                    s.canvas[g][r][t],
+                    CanvasDefault(static_cast<Canvas::Group>(g), r,
+                                  static_cast<Theme>(t)));
+            }
+        }
+    }
+}
+
+void Reload()
+{
+    State t;
+    LoadState(t);
+    S() = t;
+}
+
+int AddListener(Listener cb)
+{
+    static int nextId = 0;
+    const int id = ++nextId;
+    Listeners().insert(id, std::move(cb));
+    return id;
+}
+
+void RemoveListener(int id)
+{
+    Listeners().remove(id);
+}
+
+void NotifyEditors()
+{
+    const auto listeners = Listeners();   // 拷贝：回调里可能增删监听者
+    for (const auto& cb : listeners)
+        cb();
+}
+
+} // namespace EditorSettings
+} // namespace ladderapp

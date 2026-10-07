@@ -32,6 +32,7 @@ enum class StTokKind {
     Eq,       // =
     Ne,       // <>
     Lt, Gt, Le, Ge,
+    Shl, Shr,   // << >>  移位运算符（IEC 61131-3 第 3 版 §6.6.2；SHL/SHR 是等价的函数写法）
     LParen, RParen, Semi, Colon, Comma,
     LBracket, RBracket,  // 数组下标
     Dot,                 // 成员访问（结构体 . 字段）

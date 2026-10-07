@@ -63,8 +63,11 @@ std::vector<std::string> FbdInputPins(const std::string& type) {
     const FbdBlockInfo* b = FbdFindBlock(type);
     if (b == nullptr) return {};
     if (IEquals(type, "TON") || IEquals(type, "TOF")) return {"IN", "PT"};
-    if (IEquals(type, "CTU")) return {"CU", "R", "PV"};
-    if (IEquals(type, "CTD")) return {"CD", "LD", "PV"};
+    // 计数器引脚按 IEC 61131-3 第 3 版（RESET / LOAD）。FBD 的这几个块是原生
+    // 实现（按引脚号取线，不按名字查形参），所以改名不会改变编译结果，
+    // 但画布上显示的名字会与标准文档、与库里同名的 FB 一致。
+    if (IEquals(type, "CTU")) return {"CU", "RESET", "PV"};
+    if (IEquals(type, "CTD")) return {"CD", "LOAD", "PV"};
     if (IEquals(type, "R_TRIG") || IEquals(type, "F_TRIG")) return {"CLK"};
     if (IEquals(type, "MOVE") || IEquals(type, "NOT")) return {"IN"};
     return {"IN1", "IN2"};
@@ -75,7 +78,33 @@ std::vector<std::string> FbdOutputPins(const std::string& type) {
     if (b == nullptr) return {};
     if (IEquals(type, "TON") || IEquals(type, "TOF")) return {"Q", "ET"};
     if (IEquals(type, "CTU") || IEquals(type, "CTD")) return {"Q", "CV"};
+    // 边沿块的输出按 IEC 叫 Q（以前这里落到默认的 "OUT"）：库里的 R_TRIG/F_TRIG
+    // 声明的就是 Q，两处名字不一样时，"按引脚名接的线"在另一边找不到形参。
+    if (IEquals(type, "R_TRIG") || IEquals(type, "F_TRIG")) return {"Q"};
     return {"OUT"};
+}
+
+FbdPouPins FbdPinsFromIface(const std::vector<std::string>& inputs,
+                            const std::vector<std::string>& outputs,
+                            const std::vector<std::string>& inOuts,
+                            const std::string& retVar, bool isFunction) {
+    FbdPouPins p;
+    if (isFunction) {
+        p.in = inputs;
+        if (!retVar.empty()) p.out.push_back(retVar);
+        return p;
+    }
+    p.in = inputs;
+    p.out = outputs;
+    // IN_OUT 排在各自列表的尾部（VAR_INPUT/VAR_OUTPUT 之后）——下标要记住，
+    // 编译器靠它把 IN_OUT 只映射一次。
+    for (size_t k = 0; k < inOuts.size(); ++k) {
+        p.in.push_back(inOuts[k]);
+        p.out.push_back(inOuts[k]);
+        p.inOutIn.push_back(p.in.size() - 1);
+        p.inOutOut.push_back(p.out.size() - 1);
+    }
+    return p;
 }
 
 nlohmann::json FbdToJson(const FbdGraph& g) {
@@ -86,7 +115,17 @@ nlohmann::json FbdToJson(const FbdGraph& g) {
         nlohmann::json nj = {{"id", n.id}, {"kind", n.kind}};
         if (n.kind == "block") nj["blockType"] = n.blockType;
         if (!n.label.empty()) nj["label"] = n.label;
-        if (n.kind == "const") nj["value"] = n.value;
+        // 只在真为 1 时才写键：老工程往返逐字节不变（与 LD 的边沿线圈同一约定）
+        if (n.kind == "block" && n.hideUnused) nj["hideUnused"] = true;
+        // 实型字面量以浮点数值形态写同一个 "value" 键（存 2.0 时 nlohmann 序列化为
+        // "2.0"，读侧 is_number_float 分流）—— 不为一个新字段开新键，手改工程也只需
+        // 往 value 里写小数。
+        if (n.kind == "const") {
+            nj["value"] = n.isReal ? nlohmann::json(n.realValue)
+                                   : nlohmann::json(n.value);
+            // 时长字面量只在有时才写键：普通数值常量的产物逐字节不变（与 hideUnused 同一约定）
+            if (!n.litText.empty()) nj["litText"] = n.litText;
+        }
         nj["x"] = n.x;
         nj["y"] = n.y;
         nodes.push_back(std::move(nj));
@@ -118,8 +157,19 @@ bool FbdFromJson(const nlohmann::json& j, FbdGraph& out, std::string& err) {
         }
         if (node.kind == "block") node.blockType = n.value("blockType", "");
         node.label = n.value("label", "");
-        if (n.contains("value") && n.at("value").is_number())
-            node.value = n.at("value").get<long long>();
+        node.hideUnused = node.kind == "block" && n.value("hideUnused", false);
+        // const 的字面量：JSON 数字的整数/浮点形态分流（浮点 = 实型字面量）。
+        // 旧文件的整数走 value；手写 3（不是 3.0）想表达实型时要写 3.0 —— 与
+        // 编辑器对话框的输入规则一致（带小数点/指数才是 REAL）。
+        if (n.contains("value") && n.at("value").is_number()) {
+            if (n.at("value").is_number_float()) {
+                node.realValue = n.at("value").get<double>();
+                node.isReal = true;
+            } else {
+                node.value = n.at("value").get<long long>();
+            }
+        }
+        node.litText = n.value("litText", "");
         if (n.contains("x") && n.at("x").is_number()) node.x = n.at("x").get<double>();
         if (n.contains("y") && n.at("y").is_number()) node.y = n.at("y").get<double>();
         out.nodes.push_back(std::move(node));

@@ -21,6 +21,8 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <map>
+#include <string>
 
 // 一处未声明引用的位置。line/col 均为 **0 基**，可直接换算成
 // QTextBlock 序号与列偏移（红色波浪线与"跳到该处"都用它）。
@@ -31,6 +33,9 @@ struct UndeclaredRef {
     QString text;
 };
 
+// 交叉引用侧读法：同一份结构装的是"某个变量的一处引用"，不是"未声明项"。
+using VarRef = UndeclaredRef;
+
 class VarScope
 {
 public:
@@ -38,6 +43,12 @@ public:
 
     // 灌符号表。EditorWindow 在刷新补全词表时调用。
     void AddDeclared(const QStringList& names);   // 已声明变量（可见作用域内）
+    // 带类型的版本（名字 -> IEC 类型）。运行值芯片要按类型挑显示格式
+    // （REAL 得带小数，只出整数会让人以为变量没值）。AddDeclared 走这个的
+    // 空类型版本，两者共用一张表。
+    void AddDeclaredTyped(const std::map<std::string, std::string>& decls);
+    // 当前已声明变量的类型表（名字 -> 类型；无类型的是空串）
+    const std::map<std::string, std::string>& Declared() const;
     void AddNonVar(const QStringList& names);     // 关键字/类型/POU/函数/成员
     void Clear();
 
@@ -49,6 +60,10 @@ public:
     QList<UndeclaredRef> ScanSt(const QString& text) const;
     // IL 源码：行首 `name:` 是标签，不算变量引用。
     QList<UndeclaredRef> ScanIl(const QString& text) const;
+    // 交叉引用：同一套走查与跳过规则，但只留**已声明变量**的出现点（波浪线那条
+    // 判据正好相反）。图形语言没有文档行，操作数名由调用方从各自 JSON 里收。
+    QList<VarRef> ScanStRefs(const QString& text) const;
+    QList<VarRef> ScanIlRefs(const QString& text) const;
     // 图形编辑器（FBD 的 var/out 节点、SFC 的转换条件与动作体）与梯形图操作数：
     // 只需判断"这个名字声明了没有"，位置由各自画布自己掌握。
     bool IsUndeclaredName(const QString& name) const;
@@ -62,9 +77,15 @@ private:
     // ST/IL 共用的扫描核心。
     //   stopAtParenCall：紧跟 `(` 的标识符按函数调用放过（FOO(x) 里的 FOO）
     //   labelIsIdent   ：行首 `name:` 视为标签放过（IL）
+    //   declaredOnly   ：true = 只留已声明变量的出现点（交叉引用），false = 只留
+    //                    未声明的那些（画波浪线）
     QList<UndeclaredRef> ScanSource(const QString& text, bool stopAtParenCall,
-                                    bool labelIsIdent) const;
+                                    bool labelIsIdent, bool declaredOnly = false) const;
 
     QSet<QString> m_declared;   // 小写名
+    // 已声明变量的类型（小写名 -> IEC 类型）。m_declared 只记"有没有声明"，
+    // 这里额外记"是什么类型"——运行值芯片按它挑显示格式（REAL 要带小数）。
+    // 没有类型的名字不进这张表（AddDeclared 走的是空类型版本）。
+    std::map<std::string, std::string> m_declTypes;
     QSet<QString> m_nonVar;     // 小写名：关键字/类型/POU/函数/成员
 };

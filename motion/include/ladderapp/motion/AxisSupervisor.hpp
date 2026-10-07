@@ -96,7 +96,37 @@ enum FeedbackSelector : int {
     kSelRPosition = 100,  // GET_R：实际位置（工程单位）
     kSelRVelocity = 101,  // GET_R：实际速度（工程单位/s）
     kSelRProbePos = 102,  // GET_R：探针锁存位置（Task 8）
+
+    // SDO 立即数据选择子（Task 9）：bit15=0x8000；bits3..13=ticket；
+    // GET_R field0 = LREAL 读值；GET_I field1 = BOOL/整型读值。
+    kSdoSelBase = 0x8000,
+    kSdoTfReal = 0,
+    kSdoTfInt = 1,
 };
+
+// ---- ParameterNumber DWORD 打包（FR-6/Task 9，FB 文档中重复同一规则）----
+//   bits16..31 = 索引（CiA402 如 0x6041）；bits0..7 = 子索引；
+//   bits8..15  = 字节宽度码（仅允许 1/2/4；3 非法——没有三字节 SDO 标量）。
+// 例：0x6041 子 0、2 字节 → EncodeSdoParameter(0x6041,0,2) = 0x60410200。
+struct SdoPacking {
+    std::uint32_t index = 0;
+    std::uint8_t subindex = 0;
+    int sizeBytes = 0;
+};
+
+inline std::uint32_t EncodeSdoParameter(std::uint32_t index,
+                                        std::uint8_t subindex, int sizeBytes) {
+    return ((index & 0xFFFFU) << 16) |
+           (static_cast<std::uint32_t>(sizeBytes & 0xFF) << 8) |
+           static_cast<std::uint32_t>(subindex);
+}
+
+inline bool DecodeSdoParameter(std::uint32_t parameter, SdoPacking& out) {
+    out.index = (parameter >> 16) & 0xFFFFU;
+    out.subindex = static_cast<std::uint8_t>(parameter & 0xFFU);
+    out.sizeBytes = static_cast<int>((parameter >> 8) & 0xFFU);
+    return out.sizeBytes == 1 || out.sizeBytes == 2 || out.sizeBytes == 4;
+}
 
 class AxisSupervisor {
 public:
@@ -126,6 +156,24 @@ public:
     void ReleaseStop();
     // FB Execute 下降沿：终结票据记录（Done/CommandAborted 已无需再保持查询）。
     void ReleaseCommand(int ticket);
+
+    // ---- 触摸探针（MC_TouchProbe / MC_AbortTrigger）----
+    // 布防：返回票据（busy/active=TRUE 即 FB 的 Busy/InOperation）。触发收口后
+    // donePulse 一次、锁存位置经 GetR(kSelRProbePos) 读。onlyMeasure=FALSE 时
+    // 触发即中止在动命令并制动到停（不锁定）；TRUE 时运动不受影响。
+    int ArmProbe(bool risingEdge, bool onlyMeasure, ErrorId& err);
+    // 撤防：在等探针票据收 abortedPulse；返回的新票据登记即 Done（AbortTrigger 用）。
+    int AbortProbe(ErrorId& err);
+    // 无后端仿真/测试：以给定工程单位位置触发已布防探针（后端模式下触发由
+    // Update 内 ProbePoll 采样，注入忽略）。
+    void NotifyProbeTriggered(double positionUnits);
+
+    // ---- SDO 参数读写（MC_Read/WriteParameter 及 Bool 变体，Task 9）----
+    // 同步后端访问：返回票据（登记即 donePulse，读值挂在票据上经 SDO 选择子读），
+    // 拒绝 ≤0 + err。asBool=TRUE 时强制 size=1，值走整型槽（0/1）。
+    int SubmitSdoRead(std::uint32_t parameterNumber, bool asBool, ErrorId& err);
+    int SubmitSdoWrite(std::uint32_t parameterNumber, double value,
+                       bool asBool, ErrorId& err);
 
     // ---- 回零异步完成（真实后端）；无后端时 Update 内立即完成 ----
     void NotifyHomingComplete(bool success, ErrorId e = ErrorId::None);
@@ -179,6 +227,9 @@ private:
         bool donePulse = false;
         bool abortedPulse = false;
         ErrorId errorId = ErrorId::None;
+        // SDO 立即数据（SubmitSdoRead 同步填；写票据不用）
+        double sdoReal = 0.0;
+        std::int64_t sdoInt = 0;
     };
 
     struct QueuedCmd {
@@ -199,6 +250,7 @@ private:
     void AbortActive();                     // 中止在动+清空排队（脉冲）
     void AbortTicket(int ticket, ErrorId e);
     void EnterError(ErrorId e);
+    void FinalizeProbe(double posUnits);    // 探针触发收口（锁存+Done+可选制动）
     void ShiftCoordinates(double delta);
     void StartBraking(int ticket, bool isStop, double decel);
     void FinishActiveDone();       // 主轨迹到位：Done 脉冲 + 排队接续
@@ -249,6 +301,13 @@ private:
     int homeTicket_ = -1;
     bool homingWaitBackend_ = false;
     double homePosition_ = 0.0;
+
+    // 触摸探针
+    int probeTicket_ = -1;
+    bool probeArmed_ = false;        // 已布防等触发
+    bool probeOnlyMeasure_ = false;  // TRUE=触发不影响在动运动
+    bool probeWaitBackend_ = false;  // TRUE=触发源在后端 ProbePoll（否则等注入）
+    double probePos_ = 0.0;          // 最近一次锁存位置（工程单位，kSelRProbePos）
 
     // 反馈
     double pos_ = 0.0, vel_ = 0.0;

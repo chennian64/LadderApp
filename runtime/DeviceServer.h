@@ -34,16 +34,43 @@ class OpcUaServer;
 inline constexpr const char* kRuntimeVersion = "0.1.0";
 
 // ---------------------------------------------------------------------------
+// IP 白名单匹配（纯函数：不碰 socket，可被单测穷举）。
+//   rule 形式："192.168.1.10"（精确）/ "192.168.1.0/24"（CIDR）/ "192.168.1.*"（前缀）
+//   rules 为空 = 不限制；IPv6 只做全等（本协议不解析 v6 网段）。
+// 放在头文件里是因为"网段算错"这类缺陷用集成测试很难覆盖（本机连本机永远是
+// 127.0.0.1），而它一旦错就是"该拦的没拦"或"该放的拦了"。
+// ---------------------------------------------------------------------------
+bool IpAllowed(const std::string& ip, const std::vector<std::string>& rules);
+
+// ---------------------------------------------------------------------------
 // 设备设置：设备管理器"PLC设置 / 系统设置"页读写的持久化参数，
 // 存 runtime 工作目录 device_settings.json（掉电不丢，故名"掉电保存"）。
 // ---------------------------------------------------------------------------
 struct DeviceSettings {
+    // 下面四个"错误时停机"以前只是 UI 开关，运行时没有任何代码读它们 ——
+    // 于是"系统错误时会停机"这个安全承诺是不成立的。现在由 DeviceServer 在
+    // 装载设置后把它们接到 RuntimeEngine::SetStopOnError 上。
     bool stopOnConfigError = false;  // 组态错误时停机
     bool stopOnSystemError = false;  // 系统错误时停机
-    bool stopOnFlashError = false;   // Flash 错误时停机
-    bool stopOnSdError = false;      // SD 卡错误时停机
-    std::string powerFailSave = "RAM";    // 掉电保存位置：RAM / Flash / SD
+    bool stopOnFlashError = false;   // Flash 错误时停机（落盘失败）
+    bool stopOnSdError = false;      // SD 卡错误时停机（落盘失败）
+    // 掉电保存位置：RAM（不落盘）/ Flash / SD。后两者都落到启动目录，
+    // 区别只在运维把 --boot-dir 挂到哪里（见 BootProject.h）。
+    std::string powerFailSave = "RAM";
     std::string timeZone = "UTC+08:00";   // 时区标识（配置项，非 OS 时区）
+
+    // ---- 访问控制（此前完全没有：任何能连到端口的人都能换程序/改时钟/改网卡）----
+    // 空串/空表 = 不限制（保持既有部署能连上，不搞强制升级）。一旦配了就生效：
+    //   authToken  非空 = 除 Hello/Ping/Identify 外的服务都要求请求里带匹配令牌；
+    //   writeToken 非空 = 写类服务（Download/SetState/SetVars/ForceVars/SetTime/
+    //                     SetNet/SetSettings/AckDiag/ClearDiag/ResetWarn）要求它，
+    //                    只读服务（GetVars/GetState/GetLog/GetDiag/…）仍只需 authToken。
+    //   令牌只挡"能不能做"，不区分用户 —— 要审计到"谁做的"得再加会话与身份，
+    //   本协议当前不做（YAGNI）。
+    std::string authToken;
+    std::string writeToken;
+    // IP 白名单（"192.168.1.10" 或 "192.168.1.0/24"；空 = 不限制）
+    std::vector<std::string> allowIps;
 
     nlohmann::json ToJson() const;
     static DeviceSettings FromJson(const nlohmann::json& j);
@@ -77,6 +104,12 @@ public:
         opcUa_ = opcUa;
     }
 
+    // 设备设置文件的落盘位置（缺省 = 工作目录下的 device_settings.json）。
+    // 必须能在 Start 之前改：测试要隔离到临时目录，否则会读到开发机上的真实
+    // 配置（比如已配好的令牌），让"未配置时应当放行"的用例假失败。
+    void SetSettingsPath(const std::string& path) { settingsPath_ = path; }
+    const std::string& SettingsPath() const { return settingsPath_; }
+
 private:
     // 一条上位机连接：socket 关闭权在 Stop() 与 ClientLoop 间用 clientsMtx_
     // 转移，避免双关；finished 置位后由下一次 accept 回收（join + 擦除）。
@@ -98,6 +131,12 @@ private:
     // ---- 各服务实现 ----
     proto::json SvcHello(const proto::json& req, const std::string& peer);
     proto::json SvcGetState();
+    // ---- 在线调试：断点 / 单步（协议口径见 DeviceProtocol.hpp 的 0x0090-0x0092）----
+    // 断点位置是 (seg,pc)：运行期的 IrOp 没有行字段，"行号↔Op"的映射只在上位机
+    // 的编译期产物里，由上位机换算后送来（设备执行的就是这份 IR，段划分天然一致）。
+    proto::json SvcSetBreakpoints(const proto::json& req);
+    proto::json SvcDebugControl(const proto::json& req);
+    proto::json SvcGetDebugStatus();
     proto::json SvcSetState(const proto::json& req);
     proto::json SvcGetVars(const proto::json& req);
     proto::json SvcSetVars(const proto::json& req);
@@ -115,9 +154,29 @@ private:
     proto::json SvcGetLog(const proto::json& req);
     proto::json SvcGetMap(const std::string& peer, const std::string& localIp);  // Modbus 地址表 + OPC UA 节点表
     proto::json SvcGetMemory();   // 记忆区划分：各区用量 + 逐条分配清单
+    proto::json SvcDownload(const proto::json& req);  // full 停机重装 / change 在线换入
+    proto::json SvcGetSrc();   // 取回设备当前装载的工程源码（Download 的反向通道）
+    proto::json SvcGetProg();  // 上载可运行程序文件（执行段 + 组态，无源码）
+    proto::json SvcGetDiag(const proto::json& req);
+    proto::json SvcAckDiag();
+    proto::json SvcClearDiag();
+    proto::json SvcResetWarn();
+    proto::json SvcClearPersistent();
 
     proto::json StateBody();  // GetState/Hello 共用的状态块
-    DeviceSettings SettingsSnapshot();
+    DeviceSettings SettingsSnapshot() const;
+    // 把设置里的"UI 开关"接成运行时真行为：掉电保存 -> 启动工程落盘，
+    // 错误停机 -> 诊断触发停机。两处都是以前"设了没用"的地方。
+    void ApplySettingsToEngine();
+    // 访问控制：未通过返回 false。peer 形如 "ip:port"。
+    //   Read（write=false, admin=false）：要 authToken
+    //   Write（write=true, admin=false） ：要 writeToken；没配 writeToken 时回落 authToken
+    //   Admin（write=true, admin=true）  ：改设备设置，authToken 或 writeToken 任一即可。
+    // 为什么 Admin 要单独一档：令牌本身住在设置里，若改设置也非要 writeToken，
+    // 配好 writeToken 之后就再也改不动设置了（改设置要 writeToken、拿 writeToken
+    // 要改设置）—— 设备被自己的鉴权锁死。
+    bool Authorized(const proto::json& req, const std::string& peer, bool write,
+                    bool admin = false);
 
     RuntimeEngine& engine_;
     const ModbusServer* modbus_ = nullptr;  // 互操作服务端（未启用为 nullptr）
@@ -132,8 +191,9 @@ private:
     mutable std::mutex clientsMtx_;
     std::vector<std::shared_ptr<ClientConn>> conns_;
 
-    std::mutex settingsMtx_;
+    mutable     std::mutex settingsMtx_;
     DeviceSettings settings_;
+    std::string settingsPath_ = DeviceSettings::DefaultPath();
 
     std::chrono::steady_clock::time_point startedAt_{};
 };

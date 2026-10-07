@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -313,14 +314,20 @@ const char* StateCode(RunState s) {
 // DeviceSettings
 // ===========================================================================
 json DeviceSettings::ToJson() const {
-    return json{
+    json j{
         {"stopOnConfigError", stopOnConfigError},
         {"stopOnSystemError", stopOnSystemError},
         {"stopOnFlashError", stopOnFlashError},
         {"stopOnSdError", stopOnSdError},
         {"powerFailSave", powerFailSave},
         {"timeZone", timeZone},
+        {"allowIps", allowIps},
     };
+    // 令牌不回传明文：上位机要改只能写新值，读回来只看到"配了/没配"。
+    // 把它原样回给所有能连上的客户端，等于把门禁卡贴在门上。
+    j["authTokenSet"] = !authToken.empty();
+    j["writeTokenSet"] = !writeToken.empty();
+    return j;
 }
 
 DeviceSettings DeviceSettings::FromJson(const nlohmann::json& j) {
@@ -332,7 +339,108 @@ DeviceSettings DeviceSettings::FromJson(const nlohmann::json& j) {
     s.stopOnSdError = j.value("stopOnSdError", s.stopOnSdError);
     s.powerFailSave = j.value("powerFailSave", s.powerFailSave);
     s.timeZone = j.value("timeZone", s.timeZone);
+    // 令牌只有显式给了才覆盖（"authTokenSet" 这类只读标记不能反向进设置）
+    if (j.contains("authToken") && j["authToken"].is_string())
+        s.authToken = j["authToken"].get<std::string>();
+    if (j.contains("writeToken") && j["writeToken"].is_string())
+        s.writeToken = j["writeToken"].get<std::string>();
+    if (j.contains("allowIps") && j["allowIps"].is_array()) {
+        s.allowIps.clear();
+        for (const auto& v : j["allowIps"])
+            if (v.is_string()) s.allowIps.push_back(v.get<std::string>());
+    }
     return s;
+}
+
+// 把设置接成运行时行为。此前这些开关只被 JSON 序列化来序列化去，运行时
+// 没有任何代码读它们 —— "掉电保存"与"出错停机"因此都是空承诺。
+void DeviceServer::ApplySettingsToEngine() {
+    const DeviceSettings s = SettingsSnapshot();
+    // 掉电保存：RAM = 不落盘；Flash/SD = 落盘到启动目录
+    std::string lower;
+    lower.reserve(s.powerFailSave.size());
+    for (char c : s.powerFailSave)
+        lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const bool persist = (lower == "flash" || lower == "sd");
+    engine_.SetRetainPersist(persist);
+    // 错误停机：系统错误优先（覆盖面更广），组态错误另算一档
+    engine_.SetStopOnError(s.stopOnSystemError || s.stopOnFlashError || s.stopOnSdError,
+                           s.stopOnConfigError);
+}
+
+namespace {
+// peer 形如 "192.168.1.10:54321" -> 取出 IP 部分
+std::string PeerIpOnly(const std::string& peer) {
+    // IPv6 的 [::1]:1234 形态：取方括号内内容
+    if (!peer.empty() && peer.front() == '[') {
+        const std::size_t rb = peer.find(']');
+        return rb == std::string::npos ? peer : peer.substr(1, rb - 1);
+    }
+    const std::size_t c = peer.rfind(':');
+    return c == std::string::npos ? peer : peer.substr(0, c);
+}
+
+std::uint32_t IpToU32(const std::string& ip) {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (std::sscanf(ip.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return 0xFFFFFFFFu;
+    if (a > 255 || b > 255 || c > 255 || d > 255) return 0xFFFFFFFFu;
+    return (a << 24) | (b << 16) | (c << 8) | d;
+}
+
+}  // namespace
+
+// "192.168.1.10" 或 "192.168.1.0/24"（也容忍 "192.168.1.*"）
+bool IpMatchesOne(const std::string& ip, const std::string& rule) {
+    if (rule.empty()) return true;
+    if (rule.find(':') != std::string::npos) return ip == rule;   // IPv6 只做全等
+    const std::uint32_t addr = IpToU32(ip);
+    if (addr == 0xFFFFFFFFu) return false;
+    const std::size_t slash = rule.find('/');
+    if (slash != std::string::npos) {
+        const std::uint32_t net = IpToU32(rule.substr(0, slash));
+        const int bits = std::atoi(rule.substr(slash + 1).c_str());
+        // 位数非法一律当"不匹配"：把 0/33 当成"全放行"是最危险的失败方向
+        if (net == 0xFFFFFFFFu || bits <= 0 || bits > 32) return false;
+        const std::uint32_t mask =
+            bits == 32 ? 0xFFFFFFFFu : ~((1u << (32 - bits)) - 1u);
+        return (addr & mask) == (net & mask);
+    }
+    const std::size_t star = rule.find('*');
+    if (star != std::string::npos) {
+        const std::string pre = rule.substr(0, star);
+        return ip.size() >= pre.size() && ip.compare(0, pre.size(), pre) == 0;
+    }
+    return ip == rule;
+}
+
+bool IpAllowed(const std::string& ip, const std::vector<std::string>& rules) {
+    if (rules.empty()) return true;   // 未配置 = 不限制（既有部署照常能连）
+    for (const auto& r : rules)
+        if (IpMatchesOne(ip, r)) return true;
+    return false;
+}
+
+bool DeviceServer::Authorized(const proto::json& req, const std::string& peer,
+                              bool write, bool admin) {
+    const DeviceSettings s = SettingsSnapshot();
+    const std::string ip = PeerIpOnly(peer);
+    if (!IpAllowed(ip, s.allowIps)) return false;
+    const std::string givenWrite = req.value("writeToken", std::string());
+    const std::string givenRead = req.value("token", std::string());
+    if (admin) {
+        // 管理级（改设备设置）：任一凭据匹配即通过 —— 见头文件里"别把自己锁死"。
+        if (!s.writeToken.empty() && givenWrite == s.writeToken) return true;
+        if (!s.authToken.empty() && givenRead == s.authToken) return true;
+        return s.writeToken.empty() && s.authToken.empty();
+    }
+    if (write) {
+        if (!s.writeToken.empty()) return givenWrite == s.writeToken;
+        // 没配写令牌 = 写权限跟随管理令牌（既有部署只配一个令牌也能用）
+        if (!s.authToken.empty()) return givenRead == s.authToken;
+        return true;
+    }
+    if (!s.authToken.empty()) return givenRead == s.authToken;
+    return true;
 }
 
 std::string DeviceSettings::DefaultPath() { return "device_settings.json"; }
@@ -414,8 +522,10 @@ bool DeviceServer::Start(std::uint16_t port, std::string& err) {
 
     // 设备设置（掉电保存参数）：文件缺失=首次运行，保持默认
     std::string serr;
-    if (!settings_.Load(DeviceSettings::DefaultPath(), &serr) && !serr.empty())
+    if (!settings_.Load(settingsPath_, &serr) && !serr.empty())
         engine_.Log("设备服务: " + serr);
+    // 把设置接成运行时行为（掉电保存 -> 启动工程落盘，出错停机 -> 诊断触发停机）
+    ApplySettingsToEngine();
 
     acceptThread_ = std::thread(&DeviceServer::AcceptLoop, this);
     engine_.Log("设备服务已启动: TCP 0.0.0.0:" + std::to_string(port_) +
@@ -584,6 +694,37 @@ void DeviceServer::ClientLoop(std::shared_ptr<ClientConn> conn) {
 proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
                                    const std::string& peer,
                                    const std::string& localIp) {
+    // ---- 访问控制（在分发之前）----
+    // 此前设备服务是裸的：绑 0.0.0.0、无令牌、无白名单，能连到端口的人就能
+    // Download 换程序、SetTime 改系统时钟、SetNet 改网卡 IP。默认仍不限制
+    // （既有部署必须还能连上），一旦在设备设置里配了令牌/IP 段就生效。
+    // Hello/Ping/Identify 免检：连不上就没法知道该不该带令牌（先有引导）。
+    // 调试控制（SetBreakpoints/DebugControl）归入 write：它改的是"程序什么时候
+    // 停下来给人看" —— 能连上就能把现场的 PLC 钉在某个指令上不放，比改一个变量
+    // 的影响面大得多。GetDebugStatus 只读，不设防。
+    const bool write =
+        svc == proto::Service::Download || svc == proto::Service::SetState ||
+        svc == proto::Service::SetVars || svc == proto::Service::ForceVars ||
+        svc == proto::Service::ReleaseForce || svc == proto::Service::SetTime ||
+        svc == proto::Service::SetNet || svc == proto::Service::SetSettings ||
+        svc == proto::Service::AckDiag || svc == proto::Service::ClearDiag ||
+        svc == proto::Service::ResetWarn ||
+        svc == proto::Service::ClearPersistent ||
+        svc == proto::Service::SetBreakpoints || svc == proto::Service::DebugControl;
+    // 改设备设置属管理级：令牌就住在设置里，若这也要写令牌，配好写令牌之后
+    // 就再也改不动设置了（自己把自己锁死，见 Authorized 的头注释）。
+    const bool admin = svc == proto::Service::SetSettings;
+    const bool open = svc == proto::Service::Hello || svc == proto::Service::Ping ||
+                      svc == proto::Service::Identify || svc == proto::Service::Error;
+    if (!open && !Authorized(req, peer, write, admin)) {
+        engine_.Log(std::string("设备服务: 拒绝 ") + proto::ServiceName(svc) + "（" +
+                    peer + "，访问控制未通过）");
+        return proto::MakeErr(proto::kPermission,
+                              std::string("访问控制未通过（需要 ") +
+                                  (admin ? "authToken 或 writeToken"
+                                         : (write ? "writeToken" : "token")) +
+                                  " 或来自白名单 IP）");
+    }
     try {
         switch (svc) {
             case proto::Service::Hello:       return SvcHello(req, peer);
@@ -600,6 +741,9 @@ proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
             }
             case proto::Service::GetState:    return SvcGetState();
             case proto::Service::SetState:    return SvcSetState(req);
+            case proto::Service::SetBreakpoints: return SvcSetBreakpoints(req);
+            case proto::Service::DebugControl:   return SvcDebugControl(req);
+            case proto::Service::GetDebugStatus: return SvcGetDebugStatus();
             case proto::Service::GetVars:     return SvcGetVars(req);
             case proto::Service::SetVars:     return SvcSetVars(req);
             case proto::Service::ForceVars:   return SvcForceVars(req);
@@ -616,6 +760,14 @@ proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
             case proto::Service::GetLog:      return SvcGetLog(req);
             case proto::Service::GetMap:      return SvcGetMap(peer, localIp);
             case proto::Service::GetMemory:   return SvcGetMemory();
+            case proto::Service::Download:    return SvcDownload(req);
+            case proto::Service::GetSrc:      return SvcGetSrc();
+            case proto::Service::GetProg:     return SvcGetProg();
+            case proto::Service::GetDiag:     return SvcGetDiag(req);
+            case proto::Service::AckDiag:     return SvcAckDiag();
+            case proto::Service::ClearDiag:   return SvcClearDiag();
+            case proto::Service::ResetWarn:   return SvcResetWarn();
+            case proto::Service::ClearPersistent: return SvcClearPersistent();
             default: {
                 char hex[8];
                 std::snprintf(hex, sizeof(hex), "%04X",
@@ -680,10 +832,33 @@ proto::json DeviceServer::SvcHello(const proto::json& req,
          proto::ServiceName(proto::Service::SetSettings),
          proto::ServiceName(proto::Service::GetApp),
          proto::ServiceName(proto::Service::GetLog),
-         proto::ServiceName(proto::Service::GetMap),
-         proto::ServiceName(proto::Service::GetMemory)});
+          proto::ServiceName(proto::Service::GetMap),
+          proto::ServiceName(proto::Service::GetMemory),
+          proto::ServiceName(proto::Service::Download),
+          proto::ServiceName(proto::Service::GetSrc),
+          proto::ServiceName(proto::Service::GetProg),
+          proto::ServiceName(proto::Service::GetDiag),
+          proto::ServiceName(proto::Service::AckDiag),
+          proto::ServiceName(proto::Service::ClearDiag),
+          proto::ServiceName(proto::Service::ResetWarn),
+          proto::ServiceName(proto::Service::ClearPersistent),
+          // 在线调试（0x0090-0x0092）：服务本身就在这里，通告它，上位机才能凭 Hello
+          // 判断"要不要为这个设备点亮调试面板" —— 以前漏登记，上位机只能盲发请求。
+          // 原生后端下这三个服务只有 GetDebugStatus 答得出来（带 native:true），
+          // 断点/单步返回 kUnsupported —— 那是**运行时开关**的差异，不是能力有无，
+          // 所以照常通告，由 native 标志做更细的判断。
+          proto::ServiceName(proto::Service::SetBreakpoints),
+          proto::ServiceName(proto::Service::DebugControl),
+          proto::ServiceName(proto::Service::GetDebugStatus)});
     body["server"] = json{{"peer", peer}, {"port", port_}};
     body["state"] = StateBody();
+    // 访问控制能力通告：上位机据此知道该不该带令牌（不必先碰一次壁）
+    {
+        const DeviceSettings s = SettingsSnapshot();
+        body["auth"] = json{{"required", !s.authToken.empty()},
+                            {"writeRequired", !s.writeToken.empty()},
+                            {"ipWhitelist", !s.allowIps.empty()}};
+    }
     if (req.contains("client")) body["client"] = req["client"];
     engine_.Log("设备服务: 上位机握手 " + peer +
                 (engine_.Loaded() ? "（工程已装载）" : "（工程未装载）"));
@@ -697,26 +872,190 @@ proto::json DeviceServer::SvcGetState() {
     return proto::MakeOk(std::move(body));
 }
 
+//-----------------------------------------------------------------------------
+// 在线调试：断点 / 单步（CODESYS 的 Debug 菜单）。
+// 三个服务都只是把 RuntimeEngine 的调试门面透给上位机：真正的闸门在解释器里
+// （RunActivation / RunUntilPause 命中断点即置 Paused）。设备侧不解析源码行号 ——
+// 运行期的 IrOp 里没有行字段，由上位机把行换算成 (seg,pc) 送来。
+//-----------------------------------------------------------------------------
+proto::json DeviceServer::SvcSetBreakpoints(const proto::json& req) {
+    std::vector<std::pair<int, int>> bps;
+    if (req.contains("bps")) {
+        if (!req["bps"].is_array())
+            return proto::MakeErr(proto::kBadRequest, "bps 必须是数组");
+        for (const auto& it : req["bps"]) {
+            if (!it.is_object())
+                return proto::MakeErr(proto::kBadRequest, "bps 的元素必须是 {seg,pc} 对象");
+            const int seg = it.value("seg", -1);
+            const int pc = it.value("pc", -1);
+            if (seg < 0 || pc < 0)
+                return proto::MakeErr(proto::kBadRequest,
+                                      "断点位置非法：seg/pc 必须是非负整数");
+            bps.emplace_back(seg, pc);
+        }
+    }
+    if (!engine_.DebugSetBreakpoints(bps)) {
+        const DebugStatus st = engine_.DebugQuery();
+        if (st.native)
+            return proto::MakeErr(proto::kUnsupported,
+                                  "当前是原生代码后端（不经过解释器），不支持断点");
+        return proto::MakeErr(proto::kNotLoaded, "断点未设置（工程未装载）");
+    }
+    json body = proto::MakeOk();
+    body["count"] = static_cast<int>(bps.size());
+    return body;
+}
+
+proto::json DeviceServer::SvcDebugControl(const proto::json& req) {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载，无法调试");
+    std::string cmd;
+    const std::string want = req.value("cmd", std::string());
+    cmd.reserve(want.size());
+    for (char c : want) cmd += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    bool ok = false;
+    if (cmd == "continue") {
+        ok = engine_.DebugContinue();
+    } else if (cmd == "step") {
+        ok = engine_.DebugStep();
+    } else if (cmd == "cycle") {
+        // 与 SetState 的 "single" 同义：跑完一整个扫描周期后仍停着。区别是调试
+        // 语境下断点表保留、暂停位置照实回读。
+        ok = engine_.SingleCycle();
+        if (ok) engine_.DebugQuery();   // 单周期不推进调试位置，状态原样回读
+    } else {
+        return proto::MakeErr(proto::kBadRequest, "cmd 只能是 continue / step / cycle");
+    }
+    if (!ok) {
+        const DebugStatus st = engine_.DebugQuery();
+        if (st.native)
+            return proto::MakeErr(proto::kUnsupported,
+                                  "当前是原生代码后端（不经过解释器），不支持单步/继续");
+        return proto::MakeErr(proto::kBadRequest, "调试控制未执行（状态不允许）");
+    }
+    const DebugStatus st = engine_.DebugQuery();
+    json body = proto::MakeOk();
+    body["state"] = StateBody();
+    body["paused"] = st.paused;
+    body["seg"] = st.seg;
+    body["pc"] = st.pc;
+    body["breakCount"] = st.breakCount;
+    return body;
+}
+
+proto::json DeviceServer::SvcGetDebugStatus() {
+    const DebugStatus st = engine_.DebugQuery();
+    json body = proto::MakeOk();
+    body["state"] = StateBody();
+    body["paused"] = st.paused;
+    body["seg"] = st.seg;
+    body["pc"] = st.pc;
+    body["breakCount"] = st.breakCount;
+    body["native"] = st.native;   // 上位机据此禁用调试 UI，而不是让人设了断点却不生效
+    return body;
+}
+
 proto::json DeviceServer::SvcSetState(const proto::json& req) {
     if (!engine_.Loaded())
         return proto::MakeErr(proto::kNotLoaded,
                               "工程未装载，无法切换运行状态");
     const std::string want =
         req.value("state", std::string());  // run/pause/stop（容忍全称）
+    // IEC 61131-3 的运行模式不止三态：复位（冷/热）与单周期是一次性动作，
+    // 执行完仍回到原状态，所以不进 RunState 枚举，在这里单独分派。
+    std::string low;
+    low.reserve(want.size());
+    for (char c : want) low += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (low == "reset" || low == "warm" || low == "cold") {
+        const bool cold = (low == "cold");
+        if (!engine_.Reset(cold))
+            return proto::MakeErr(proto::kBadRequest, "复位未执行（工程未装载）");
+        json body = proto::MakeOk();
+        body["action"] = cold ? "coldReset" : "warmReset";
+        body["state"] = StateCode(engine_.State());
+        return body;
+    }
+    if (low == "single" || low == "cycle") {
+        if (!engine_.SingleCycle())
+            return proto::MakeErr(proto::kBadRequest,
+                                  "单周期未执行（工程未装载，或当前是运行态）");
+        json body = proto::MakeOk();
+        body["action"] = "singleCycle";
+        body["state"] = StateCode(engine_.State());
+        return body;
+    }
     RunState target;
-    if (want == "run" || want == "running" || want == "start")
-        target = RunState::Running;
-    else if (want == "pause" || want == "paused")
-        target = RunState::Paused;
-    else if (want == "stop" || want == "stopped")
-        target = RunState::Stopped;
-    else
+    if (!ParseRunState(want, &target))
         return proto::MakeErr(proto::kBadRequest,
-                              "state 必须是 run/pause/stop（收到 '" + want +
-                                  "'）");
+                              "state 必须是 run/pause/stop/reset/cold/single（收到 '" +
+                                  want + "'）");
     engine_.SetState(target);
     json body = proto::MakeOk();
     body["state"] = StateCode(target);
+    return body;
+}
+
+proto::json DeviceServer::SvcGetDiag(const proto::json& req) {
+    const std::size_t maxN = req.contains("max")
+                                 ? static_cast<std::size_t>(req.value("max", 200))
+                                 : 200;
+    const bool unackedOnly = req.value("unackedOnly", false);
+    auto all = engine_.Diagnostics(maxN);
+    json entries = json::array();
+    for (const auto& d : all) {
+        if (unackedOnly && d.acknowledged) continue;
+        entries.push_back(json{
+            {"seq", d.seq},
+            {"uptimeMs", d.uptimeMs},
+            {"wallClock", d.wallClock},
+            {"code", d.code},
+            {"severity", d.severity},
+            {"category", d.category},
+            {"text", d.text},
+            {"source", d.source},
+            {"line", d.line},
+            {"col", d.col},
+            {"count", d.count},
+            {"acknowledged", d.acknowledged},
+        });
+    }
+    json body = proto::MakeOk();
+    body["entries"] = entries;
+    body["count"] = entries.size();
+    body["unackedErrors"] = engine_.UnackedErrorCount();
+    return body;
+}
+
+proto::json DeviceServer::SvcAckDiag() {
+    json body = proto::MakeOk();
+    body["acked"] = engine_.AckDiagnostics();
+    return body;
+}
+
+proto::json DeviceServer::SvcClearDiag() {
+    json body = proto::MakeOk();
+    body["cleared"] = engine_.ClearDiagnostics();
+    return body;
+}
+
+proto::json DeviceServer::SvcResetWarn() {
+    // 清解释器的 WarnOnce 去重表：那张表按 Op 号永久去重，设备跑几个月之后
+    // 同类故障就再也不报了。清完再发生的会重新入诊断缓冲区。
+    engine_.ResetWarnHistory();
+    json body = proto::MakeOk();
+    body["message"] = "告警去重表已清空，同类故障将重新告警";
+    return body;
+}
+
+proto::json DeviceServer::SvcClearPersistent() {
+    // PERSISTENT（IEC 第 3 版）只认这个显式入口：冷复位/下载都不清它。
+    // 所以"删除保持数据"必须是一个独立的、要写权限的服务 —— 它是唯一能把
+    // "承诺跨一切复位的数据"清掉的操作。
+    std::string e;
+    const std::size_t n = engine_.ClearPersistent(&e);
+    json body = proto::MakeOk();
+    body["cleared"] = n;
+    if (!e.empty()) body["warning"] = "落盘文件删除失败: " + e;
     return body;
 }
 
@@ -869,6 +1208,208 @@ proto::json DeviceServer::SvcGetForces() {
     return body;
 }
 
+// ---- 程序下载（LA1 0x0017）：full = CODESYS Download，change = Online Change ----
+// 请求 {mode:"full"|"change", text:".ldproj 工程文本"}（DeviceManager 程序页发同一个
+// 请求体，只改 mode）。回 {mode,name,state,compileMs[,switchMs],diags}。
+//
+// full：SetState(Stopped)（停机顺带撤掉全部强制、全轴停下）-> LoadAndCompile 重装
+//       （装载失败保持停机）-> 恢复装载前状态。
+// change：直接从正在扫的引擎上换程序，扫描周期不停。
+proto::json DeviceServer::SvcDownload(const proto::json& req) {
+    const std::string mode = req.value("mode", std::string("full"));
+    if (mode != "full" && mode != "change")
+        return proto::MakeErr(proto::kBadRequest,
+                              "mode 必须是 full（完整下载）或 change（在线修改），收到 '" +
+                                  mode + "'");
+    std::string text = req.value("text", std::string());
+    if (text.empty())
+        return proto::MakeErr(proto::kBadRequest,
+                              "缺少 text 字段（.ldproj 工程文本，ProjectDoc JSON）");
+    std::string name = req.value("name", std::string());
+    if (name.empty()) {
+        // 名字只用于回执/日志展示；解析失败不在这里拦，后面的装载流程会给真诊断
+        try {
+            const json proj = json::parse(text);
+            if (proj.is_object()) name = proj.value("name", std::string());
+        } catch (const std::exception&) {
+        }
+        if (name.empty()) name = "(工程名待解析)";
+    }
+
+    json diags = json::array();
+    if (mode == "change") {
+        if (!engine_.Loaded()) {
+            json none = proto::MakeErr(proto::kNotLoaded,
+                                       "设备还未装载过工程，请先完整下载一次");
+            none["mode"] = mode;
+            none["name"] = name;
+            none["diags"] = diags;
+            return none;
+        }
+        std::vector<std::string> d;
+        double compileMs = 0.0;
+        double switchMs = 0.0;
+        const int rc = engine_.OnlineChange(text, &d, &compileMs, &switchMs);
+        for (auto& s : d) diags.push_back(std::move(s));
+        json body = proto::MakeOk();
+        body["mode"] = mode;
+        body["name"] = name;
+        body["compileMs"] = compileMs;
+        body["switchMs"] = switchMs;
+        if (rc != 0) {
+            body["ok"] = false;
+            body["code"] = proto::kBadRequest;
+            body["message"] = "在线修改未换入（rc=" + std::to_string(rc) +
+                              "），正在运行的程序原样继续";
+            body["diags"] = diags;
+            return body;
+        }
+        // 在线修改换了程序，启动工程要跟着换：否则设备重启后回到修改前的版本，
+        // "改了又变回去"是最难归因的那类现场问题。
+        engine_.SetBootProjectText(text);
+        std::string bootErr;
+        if (!engine_.SaveBootProject(&bootErr) && !bootErr.empty())
+            diags.push_back("启动工程未落盘: " + bootErr + "（断电重启将回到修改前的版本）");
+        body["state"] = StateCode(engine_.State());
+        body["diags"] = diags;
+        engine_.Log("设备服务: 在线修改完成 " + name + "（编译 " +
+                    std::to_string(static_cast<long long>(compileMs)) + "ms / 换入 " +
+                    std::to_string(static_cast<long long>(switchMs)) + "ms）");
+        return body;
+    }
+
+    // ---- full：停机重装 ----
+    const RunState was = engine_.State();
+    engine_.SetState(RunState::Stopped);  // 停机即撤全部强制 + 全轴停止（CODESYS 同口径）
+
+    // 工程文本落在临时目录，includeDir 用**当前装载工程所在目录**继续解析
+    // {#include}，与在线修改同口径
+    const std::string projDir = [this] {
+        const std::string& p = engine_.ProjectPath();
+        const size_t sep = p.find_last_of("/\\");
+        return sep == std::string::npos ? std::string() : p.substr(0, sep);
+    }();
+    const std::string tmpPath =
+        (std::filesystem::temp_directory_path() /
+         ("ladderapp_download_" + std::to_string(::GetCurrentProcessId()) + ".ldproj"))
+            .string();
+    {
+        std::ofstream f(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!f) {
+            json bad = proto::MakeErr(proto::kInternal,
+                                      "无法写临时工程文件: " + tmpPath);
+            bad["mode"] = mode;
+            bad["name"] = name;
+            bad["diags"] = diags;
+            return bad;
+        }
+        f << text;
+        if (!f) {
+            std::error_code ec;
+            std::filesystem::remove(tmpPath, ec);
+            json bad = proto::MakeErr(proto::kInternal,
+                                      "写临时工程文件失败: " + tmpPath);
+            bad["mode"] = mode;
+            bad["name"] = name;
+            bad["diags"] = diags;
+            return bad;
+        }
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    // LoadAndCompile 返回 int，**0 = 成功**。以前这里存进 bool 再判 `!ok`，
+    // 于是装载成功（rc=0→false）被当成失败、装载失败（rc!=0→true）反被当成成功：
+    // 完整下载在设备上永远回失败，且下面的状态恢复永远不执行。别再把它塞进 bool。
+    const int rc = engine_.LoadAndCompile(tmpPath, projDir);
+    const double compileMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+            .count();
+    std::error_code ec;
+    std::filesystem::remove(tmpPath, ec);
+
+    json body = proto::MakeOk();
+    body["mode"] = mode;
+    body["name"] = name;
+    body["compileMs"] = compileMs;
+    if (rc != 0) {
+        body["ok"] = false;
+        body["code"] = proto::kBadRequest;
+        body["message"] = "工程装载/编译失败（rc=" + std::to_string(rc) +
+                          "），设备保持停机（诊断见 runtime 日志）";
+        if (diags.empty())
+            diags.push_back("装载返回码非 0：工程文本解析或 IR 编译未通过，"
+                            "逐条原因已由 runtime 打印到日志");
+        body["diags"] = diags;
+        body["state"] = StateCode(engine_.State());
+        return body;
+    }
+    // 记住工程源码并落盘成启动工程：否则设备一断电，程序就没了，必须人工重下。
+    engine_.SetBootProjectText(text);
+    std::string bootErr;
+    if (!engine_.SaveBootProject(&bootErr) && !bootErr.empty())
+        diags.push_back("启动工程未落盘: " + bootErr + "（断电重启将回到上一个工程）");
+
+    // 恢复装载前状态：**含 Paused**。以前只恢复 Running，于是"在暂停态下载"
+    // 会偷偷变成运行态 —— 现场以为自己按了暂停，机器却动起来了。
+    if (was != RunState::Stopped) engine_.SetState(was);
+    body["state"] = StateCode(engine_.State());
+    body["diags"] = diags;
+    engine_.Log("设备服务: 完整下载完成 " + name + "，状态恢复为 " + StateName(engine_.State()));
+    return body;
+}
+
+// 工程文件名（设备侧路径的最后一段）；装载来自上行文本时路径落在临时目录，
+// 名字照旧给，上位机另存时按它命名。
+namespace {
+std::string ProjectStem(const std::string& path) {
+    const std::size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+}  // namespace
+
+proto::json DeviceServer::SvcGetSrc() {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载，没有源代码可取");
+    // 锁内拷贝、锁外序列化：序列化要走整个 POU/变量表，别把扫描线程堵在锁外头
+    const ProjectDoc doc = engine_.ProjectSnapshot();
+    std::string err;
+    const std::string text = doc.SaveToString(&err);
+    if (text.empty())
+        return proto::MakeErr(proto::kInternal,
+                              "序列化工程源代码失败: " +
+                                  (err.empty() ? std::string("未知原因") : err));
+    json body = proto::MakeOk();
+    body["name"] = ProjectStem(engine_.ProjectPath());
+    body["path"] = engine_.ProjectPath();
+    body["format"] = doc.format;
+    body["bytes"] = text.size();
+    body["pouCount"] = doc.pous.size();
+    body["text"] = text;
+    engine_.Log("设备服务: 取回工程源代码（" + std::to_string(doc.pous.size()) +
+                " 个 POU / " + std::to_string(text.size()) + " 字节）");
+    return body;
+}
+
+proto::json DeviceServer::SvcGetProg() {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载，没有可上载的程序");
+    std::string err;
+    const std::string text = engine_.DumpProgramFile(err);
+    if (text.empty())
+        return proto::MakeErr(proto::kInternal,
+                              "上载可运行程序被拒绝: " +
+                                  (err.empty() ? std::string("未知原因") : err));
+    json body = proto::MakeOk();
+    body["name"] = ProjectStem(engine_.ProjectPath());
+    body["path"] = engine_.ProjectPath();
+    body["bytes"] = text.size();
+    body["taskCount"] = engine_.Schedule().size();
+    body["text"] = text;
+    engine_.Log("设备服务: 上载可运行程序（" + std::to_string(text.size()) +
+                " 字节，无源码；下载回设备走 Download）");
+    return body;
+}
+
 proto::json DeviceServer::SvcGetTime() {
     json body = proto::MakeOk();
     body["dateTime"] = IsoNowLocal();
@@ -1009,7 +1550,7 @@ proto::json DeviceServer::SvcIdentify(const std::string& peer) {
     return body;
 }
 
-DeviceSettings DeviceServer::SettingsSnapshot() {
+DeviceSettings DeviceServer::SettingsSnapshot() const {
     std::lock_guard<std::mutex> lk(settingsMtx_);
     return settings_;
 }
@@ -1017,7 +1558,7 @@ DeviceSettings DeviceServer::SettingsSnapshot() {
 proto::json DeviceServer::SvcGetSettings() {
     json body = proto::MakeOk();
     body["settings"] = SettingsSnapshot().ToJson();
-    body["path"] = DeviceSettings::DefaultPath();
+    body["path"] = settingsPath_;
     return body;
 }
 
@@ -1032,15 +1573,16 @@ proto::json DeviceServer::SvcSetSettings(const proto::json& req) {
         settings_ = next;
     }
     std::string err;
-    if (!next.Save(DeviceSettings::DefaultPath(), &err)) {
+    if (!next.Save(settingsPath_, &err)) {
         std::lock_guard<std::mutex> lk(settingsMtx_);
         settings_ = next;  // 回写失败保留内存态，不谎称已持久化
         return proto::MakeErr(proto::kInternal, err);
     }
-    engine_.Log("设备服务: 设备设置已保存 -> " + DeviceSettings::DefaultPath());
+    ApplySettingsToEngine();   // 改了就立刻生效，不用等设备重启
+    engine_.Log("设备服务: 设备设置已保存 -> " + settingsPath_);
     json body = proto::MakeOk();
     body["settings"] = next.ToJson();
-    body["path"] = DeviceSettings::DefaultPath();
+    body["path"] = settingsPath_;
     return body;
 }
 

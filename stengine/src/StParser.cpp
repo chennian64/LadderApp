@@ -23,6 +23,12 @@ constexpr const char* kKeywords[] = {
     "EXIT", "CONTINUE", "RETURN",
     "MOD", "NOT", "AND", "OR", "XOR", "TRUE", "FALSE",
     "POINTER", "REFERENCE", "NULL",
+    // OOP（IEC 61131-3 第 3 版 §6.6.2 的 OOP 关键字族）。METHOD 块写在 FB 体内，
+    // 编译成独立的 FUNCTION POU（展平名 <类型>_<方法>，见 StEngine.hpp 的 OOP 段）。
+    // INTERFACE / PROPERTY 是 M2 的范围，**不进这张表**：它们要按"合法标识符来报
+    // 语法错"就能给出比"意外的符号"更清楚的文案（见 ParseProgram/ParseStatement）。
+    "METHOD", "END_METHOD", "EXTENDS", "ABSTRACT", "OVERRIDE", "FINAL",
+    "THIS", "SUPER",
 };
 
 std::string ToUpperCopy(const std::string& s) {
@@ -77,6 +83,10 @@ TypedLitKind TypedLitPrefix(const std::string& name) {
 bool IEqualsS(const std::string& a, const std::string& b) {
     return IEquals(a, b.c_str());
 }
+
+// 定义在下方 CONFIGURATION 段的无名块里（同一个 TU 的无名命名空间就是同一个），
+// 但结构体成员查重（AddStructMember 一侧）要先用它抛错，不前置声明就是 C3861。
+[[noreturn]] void FailAt(int line, int col, const std::string& msg);
 
 // IEC 61131-3 把 + - * / MOD AND OR XOR = <> < <= > >= 与时间算术同时定义成标准
 // 函数（matiec 的 standard_function_names.c 里也有这些名字），语义与运算符完全
@@ -215,6 +225,16 @@ bool StBuiltinCallFormals(const std::string& callee, size_t argc,
                      "JERK", "DIR", "BUFMODE"});
     if (IEquals(callee, "__MC_GET_I") || IEquals(callee, "__MC_GET_R"))
         return fill({"AXISID", "SELECTOR"});
+    if (IEquals(callee, "__MC_PROBE"))
+        return fill({"AXISID", "ACTIVEEDGE", "ONLYMEASURE"});
+    if (IEquals(callee, "__MC_PROBE_ABORT"))
+        return fill({"AXISID"});
+    if (IEquals(callee, "__MC_SDO_R") || IEquals(callee, "__MC_SDO_RB"))
+        return fill({"AXISID", "PARAMETERNUMBER"});
+    if (IEquals(callee, "__MC_SDO_W"))
+        return fill({"AXISID", "PARAMETERNUMBER", "VALUE"});
+    if (IEquals(callee, "__MC_SDO_WB"))
+        return fill({"AXISID", "PARAMETERNUMBER", "VALUE"});
     // 类型转换：<A>_TO_<B> / ANY_TO_<B> / TO_<B>（形参统一是 IN）。这里只按名字形状判断
     // ——形参名对位不需要知道转换是否合法，合法性由 codegen 的 ParseConvName 判。
     // TO_<B> 是 ANY_TO_<B> 的通用简写（codegen 那侧同一份拼法解析认它），形参表要是
@@ -289,7 +309,8 @@ bool StParser::TypeResolvable(const std::string& t, const StTypeTable& tab) {
         if (IsElemType(cur)) return true;
         auto ai = tab.aliases.find(cur);
         if (ai == tab.aliases.end())
-            return tab.structs.count(cur) > 0 || tab.enums.count(cur) > 0;
+            return tab.structs.count(cur) > 0 || tab.unions.count(cur) > 0 ||
+                   tab.enums.count(cur) > 0;
         cur = ai->second.type;
     }
     return false;
@@ -457,11 +478,13 @@ std::pair<std::string, std::vector<StDim>> StParser::ParseTypeSpec(bool* isPoint
     return {tname, {}};
 }
 
-// STRING[n] / WSTRING[n] 的容量：非字符串类型返回 0（不消费 token）。
-// 上限按 IEC 61131-3 的 STRING 定义取 254（LSTRING 未实现）。WSTRING 的 n 数的是
-// **码点**（字符）个数，不是字节 —— 单位差别由 codegen 打进 Op 的 aux 宽标记。
+// STRING[n] / WSTRING[n] / LSTRING[n] 的容量：非字符串类型返回 0（不消费 token）。
+// 上限按 IEC 61131-3 各自的定义：STRING 是 254（1 字节长度域），LSTRING 是 65534
+//（2 字节长度域）。WSTRING 的 n 数的是**码点**（字符）个数，不是字节 —— 单位差别
+// 由 codegen 打进 Op 的 aux 宽标记。
 long long StParser::ParseStringCapacity(const std::string& typeName) {
-    const bool narrow = IEqualsS(typeName, "STRING");
+    const bool lstr = IEqualsS(typeName, "LSTRING");
+    const bool narrow = IEqualsS(typeName, "STRING") || lstr;
     const bool wide = IEqualsS(typeName, "WSTRING");
     if (!narrow && !wide) {
         if (Peek().kind == StTokKind::LBracket)
@@ -471,12 +494,16 @@ long long StParser::ParseStringCapacity(const std::string& typeName) {
     if (Peek().kind != StTokKind::LBracket) return 0;
     Next();  // '['
     const long long n = ParseSignedInt();
-    Expect(StTokKind::RBracket, "']'（STRING 容量）");
-    if (n < 1 || n > 254)
+    Expect(StTokKind::RBracket, "']'（字符串容量）");
+    // 上限随类型走：把 LSTRING 也卡在 254 就等于"标准名可用、标准语义不成立"，
+    // 而放宽 STRING 到 65534 又会让 `STRING[1000]` 这种超出标准的声明被静默收下。
+    const long long cap = lstr ? 65534 : 254;
+    if (n < 1 || n > cap)
         Fail(Peek(), (wide ? std::string("WSTRING 容量（码点数）")
-                           : std::string("STRING 容量")) +
-                     "必须在 1..254 之间（收到 " + std::to_string(n) +
-                         "；更长的 LSTRING 尚未实现）");
+                           : (lstr ? std::string("LSTRING 容量")
+                                   : std::string("STRING 容量"))) +
+                     "必须在 1.." + std::to_string(cap) + " 之间（收到 " +
+                     std::to_string(n) + "）");
     return n;
 }
 
@@ -511,6 +538,15 @@ StProgram StParser::ParseProgram() {
     } else if (IsKw("FUNCTION")) {
         prog.kind = StPouKind::Function;
     } else {
+        // 同族的 M2 关键字点名拒绝：写成合法标识符时它会被当成 POU 名，报错落到
+        // "期望 PROGRAM/FUNCTION_BLOCK/FUNCTION"上，看不出"这是标准里的东西、
+        // 只是本版本还没做"。
+        if (IsKw("INTERFACE"))
+            Fail(Peek(), "INTERFACE … END_INTERFACE 本版本未实现（接口 = 方法签名集合，"
+                         "属 M2 的编译期约束；当前请用 ABSTRACT 基类代替）");
+        if (IsKw("PROPERTY"))
+            Fail(Peek(), "PROPERTY … END_PROPERTY 本版本未实现（PROPERTY 是 Get/Set 两个"
+                         "方法的语法糖，属 M2；当前请直接写 METHOD)");
         Fail(Peek(), "期望 PROGRAM / FUNCTION_BLOCK / FUNCTION（ST 源码必须以 POU 声明开始）");
     }
     const char* kindName = prog.kind == StPouKind::Program ? "PROGRAM"
@@ -521,8 +557,38 @@ StProgram StParser::ParseProgram() {
                                                               : "END_FUNCTION";
     Next();
 
+    // 类修饰符（IEC 61131-3 第 3 版）：FUNCTION_BLOCK ABSTRACT <名> / … FINAL <名>。
+    // **类名前后两种位置都收**（`FUNCTION_BLOCK ABSTRACT FB_X` 与 `FUNCTION_BLOCK
+    // FB_X ABSTRACT`）—— 位置不影响语义，强迫用户记顺序只会得到"标准写法编不过"。
+    auto eatClassModifiers = [&]() {
+        for (;;) {
+            if (IsKw("ABSTRACT")) { prog.isAbstract = true; Next(); continue; }
+            if (IsKw("FINAL")) { prog.isFinal = true; Next(); continue; }
+            break;
+        }
+    };
+    if (prog.kind == StPouKind::FunctionBlock) {
+        eatClassModifiers();
+    } else if (IsKw("ABSTRACT") || IsKw("FINAL")) {
+        Fail(Peek(), std::string("ABSTRACT / FINAL 是 FUNCTION_BLOCK 的类修饰符，"
+                                 "不能用于 ") + kindName);
+    }
+
     prog.namePos = {Peek().line, Peek().col};
     prog.name = ExpectIdent(kindName);
+    eatClassModifiers();   // 类名之后（FUNCTION_BLOCK FB_X FINAL）
+
+    // EXTENDS <基类>：只声明"成员可见性 + 接口继承 + 方法解析链"。实例状态仍是
+    // 扁平槽 "<实例>_<成员>"，所以派生 FB 编译时要把基类声明的成员（含初值）并进
+    // 自己的声明段 —— 槽的创建与初始化由声明段产生，继承只能这么落地。
+    if (prog.kind == StPouKind::FunctionBlock && IsKw("EXTENDS")) {
+        Next();
+        prog.extendsPos = {Peek().line, Peek().col};
+        prog.extendsName = ExpectIdent("基类名（EXTENDS 之后的 FUNCTION_BLOCK 名）");
+        eatClassModifiers();   // 第三种位置：FUNCTION_BLOCK X EXTENDS Y ABSTRACT
+    } else if (prog.kind != StPouKind::FunctionBlock && IsKw("EXTENDS")) {
+        Fail(Peek(), std::string("EXTENDS 只能用于 FUNCTION_BLOCK，不能用于 ") + kindName);
+    }
 
     if (prog.kind == StPouKind::Function) {
         // FUNCTION name : 返回类型（基本类型；整数走 int64、REAL 走浮点槽、
@@ -542,6 +608,16 @@ StProgram StParser::ParseProgram() {
         if (IsKw(endKw)) { Next(); break; }
         if (Peek().kind == StTokKind::End)
             Fail(Peek(), std::string(kindName) + " 缺少 " + endKw);
+        // METHOD 块（FB 体内，可多个）：编译成独立的 FUNCTION POU，见 StMethodDecl
+        if (IsKw("METHOD")) {
+            if (prog.kind != StPouKind::FunctionBlock)
+                Fail(Peek(), std::string("METHOD 只能写在 FUNCTION_BLOCK 体内（") +
+                                 kindName + " 没有实例状态也没有继承链）");
+            prog.methods.push_back(ParseMethodBlock(prog.name));
+            continue;
+        }
+        if (IsKw("INTERFACE") || IsKw("PROPERTY"))
+            Fail(Peek(), "INTERFACE / PROPERTY 本版本未实现（M2 的编译期约束）");
         if (IsKw("VAR") || IsKw("VAR_INPUT") || IsKw("VAR_OUTPUT") ||
             IsKw("VAR_IN_OUT") || IsKw("VAR_TEMP") || IsKw("VAR_GLOBAL") ||
             IsKw("VAR_EXTERNAL") || IsKw("VAR_STAT")) {
@@ -560,6 +636,89 @@ StProgram StParser::ParseProgram() {
     }
     prog.codeGenDisabled = !codeGenOn;
     return prog;
+}
+
+// METHOD 声明块。产物是一份**独立的**声明段 + 语句表：代码生成把它编译成展平名
+// "<所属类型>_<方法名>" 的 FUNCTION POU（方法体里的裸成员访问改写成 __self_<成员>）。
+// 声明段语义按 FUNCTION 走（裸 VAR = 每次调用的局部量、VAR_STAT 不允许），所以这里
+// 借一个 kind=Function 的临时 StProgram 复用 ParseVarBlock 的全部校验。
+StMethodDecl StParser::ParseMethodBlock(const std::string& owner) {
+    StMethodDecl m;
+    m.pos = {Peek().line, Peek().col};
+    Next();  // METHOD
+
+    // 修饰符（顺序任意）。ABSTRACT/FINAL/OVERRIDE 都已是关键字，不能当方法名，
+    // 所以这里没有"它到底是修饰符还是名字"的歧义（不必像 VAR 那样看下一个 token）。
+    // 写法上两种位置都收：`METHOD ABSTRACT M : INT` 与 `METHOD M : INT ABSTRACT`
+    // —— 位置不影响语义，而强迫用户记顺序只会得到"标准写法编不过"的抱怨。
+    auto eatModifiers = [&]() {
+        for (;;) {
+            if (IsKw("ABSTRACT")) {
+                if (m.isAbstract) Fail(Peek(), "METHOD 的 ABSTRACT 重复");
+                m.isAbstract = true;
+                Next();
+                continue;
+            }
+            if (IsKw("FINAL")) {
+                if (m.isFinal) Fail(Peek(), "METHOD 的 FINAL 重复");
+                m.isFinal = true;
+                Next();
+                continue;
+            }
+            if (IsKw("OVERRIDE")) {
+                if (m.isOverride) Fail(Peek(), "METHOD 的 OVERRIDE 重复");
+                m.isOverride = true;
+                Next();
+                continue;
+            }
+            break;
+        }
+    };
+    eatModifiers();
+
+    m.name = ExpectIdent("方法名");
+
+    // 返回类型可省略（= 无返回值）。与 FUNCTION 同一口径：基本类型（含 VOID）；
+    // 命名类型返回值在本实现里没有落点（跨 POU 调用只按基本类型身份校验）。
+    m.retType = "VOID";
+    if (Peek().kind == StTokKind::Colon) {
+        Next();
+        const StToken& rt = Peek();
+        if (rt.kind != StTokKind::Ident || !IsElemType(rt.text))
+            Fail(rt, "不支持的返回类型 '" + rt.text +
+                         "'（须为基本类型或 VOID；方法无返回值时省略 ': 类型'）");
+        m.retType = rt.text;
+        Next();
+        m.retStrLen = ParseStringCapacity(rt.text);
+    }
+    eatModifiers();
+
+    StProgram scratch;
+    scratch.kind = StPouKind::Function;
+    scratch.name = owner + "_" + m.name;
+    scratch.returnType = m.retType;
+    while (true) {
+        if (IsKw("END_METHOD")) { Next(); break; }
+        if (Peek().kind == StTokKind::End) Fail(Peek(), "METHOD 块缺少 END_METHOD");
+        if (IsKw("METHOD"))
+            Fail(Peek(), "METHOD 不能嵌套（方法体内不能再声明方法）");
+        if (IsKw("VAR") || IsKw("VAR_INPUT") || IsKw("VAR_OUTPUT") ||
+            IsKw("VAR_IN_OUT") || IsKw("VAR_TEMP") || IsKw("VAR_GLOBAL") ||
+            IsKw("VAR_EXTERNAL") || IsKw("VAR_STAT")) {
+            ParseVarBlock(scratch);
+            continue;
+        }
+        if (IsKw("PROGRAM") || IsKw("FUNCTION_BLOCK") || IsKw("FUNCTION"))
+            Fail(Peek(), "METHOD '" + m.name + "' 缺少 END_METHOD");
+        m.body.push_back(ParseStatement());
+    }
+    if (Peek().kind == StTokKind::Semi) Next();  // 容忍 END_METHOD 后分号
+
+    if (m.isAbstract && !m.body.empty())
+        Fail(m.pos, "ABSTRACT 方法 '" + m.name +
+                        "' 不能有方法体（具体实现写在派生类的 OVERRIDE 方法里）");
+    m.decls = std::move(scratch.decls);
+    return m;
 }
 
 // 标量声明初值：TRUE/FALSE | 类型名#枚举值 | 带符号字面量（整数/REAL/'字符串'）
@@ -589,13 +748,13 @@ void StParser::ParseScalarInit(StVarDecl& d) {
     d.init = ParseScalarLiteral();
 }
 
-// 消费当前位置的若干 {…} pragma，把已知的属性折叠进 constant/retain。
-// retain 是三态（-1 未提及 / 0 NON_RETAIN / 1 RETAIN），这样声明行的
+// 消费当前位置的若干 {…} pragma，把已知的属性折叠进 constant/retain/persistent。
+// retain 与 persistent 都是三态（-1 未提及 / 0 NON_x / 1 x），这样声明行的
 // {attribute 'non_retain'} 能盖住块级 RETAIN（与块限定符 NON_RETAIN 同语义）。
 // 非 attribute 形态（{define …}、{ilog …}）与无执行语义的属性（public/private/
 // show_type/edge_detect…）一律略过：matiec 也只是把 pragma 文本抄给后端
 // （iec_bison.yy:418-423 的注释），本项目同样不让它参与代码生成。
-void StParser::ConsumePragmas(bool& constant, int& retain) {
+void StParser::ConsumePragmas(bool& constant, int& retain, int& persistent) {
     while (Peek().kind == StTokKind::Pragma) {
         const StToken& p = Next();
         std::string low;
@@ -610,6 +769,8 @@ void StParser::ConsumePragmas(bool& constant, int& retain) {
             const std::string a = low.substr(i + 1, e - i - 1);
             if (a == "retain") retain = 1;
             else if (a == "non_retain") retain = 0;
+            else if (a == "persistent") persistent = 1;
+            else if (a == "non_persistent") persistent = 0;
             else if (a == "constant") constant = true;
             i = low.find('\'', e + 1);
         }
@@ -676,11 +837,14 @@ void StParser::ParseVarBlock(StProgram& prog) {
     // （声明一定是 name ':' ... 开头）。
     bool blkConstant = false;
     bool blkRetain = false;
+    bool blkPersistent = false;
     {   // 块级 pragma：VAR {attribute 'retain'} ... END_VAR 也接受（表格生成的
         // 文本只在逐条声明前打 pragma，块级是给用户手写留的口子）
         int r = -1;
-        ConsumePragmas(blkConstant, r);
+        int pe = -1;
+        ConsumePragmas(blkConstant, r, pe);
         if (r >= 0) blkRetain = (r == 1);
+        if (pe >= 0) blkPersistent = (pe == 1);
     }
     const bool qualsAllowed = dir != StVarDecl::Dir::Temp &&
                               dir != StVarDecl::Dir::InOut;
@@ -692,12 +856,19 @@ void StParser::ParseVarBlock(StProgram& prog) {
             blkRetain = false; eat = true;
         } else if (qualsAllowed && IsKw("RETAIN") && Peek(1).kind != StTokKind::Colon) {
             blkRetain = true; eat = true;
+        } else if (qualsAllowed && IsKw("NON_PERSISTENT") &&
+                   Peek(1).kind != StTokKind::Colon) {
+            blkPersistent = false; eat = true;
+        } else if (qualsAllowed && IsKw("PERSISTENT") &&
+                   Peek(1).kind != StTokKind::Colon) {
+            blkPersistent = true; eat = true;
         }
         if (!eat) break;
         Next();
     }
     if (!qualsAllowed) {
-        for (const char* q : {"CONSTANT", "RETAIN", "NON_RETAIN"})
+        for (const char* q : {"CONSTANT", "RETAIN", "NON_RETAIN", "PERSISTENT",
+                              "NON_PERSISTENT"})
             if (IsKw(q) && Peek(1).kind != StTokKind::Colon)
                 Fail(Peek(), std::string(q) + " 不能用于 " + dirKw);
     }
@@ -713,7 +884,8 @@ void StParser::ParseVarBlock(StProgram& prog) {
         // 不认的话编辑器表格里的保持/常量标记贴回 ST 就丢，或让用户撞词法错）
         bool dConstant = false;
         int dRetain = -1;
-        ConsumePragmas(dConstant, dRetain);
+        int dPersistent = -1;
+        ConsumePragmas(dConstant, dRetain, dPersistent);
 
         std::vector<std::pair<std::string, StPos>> names;
         const StToken& t0 = Peek();
@@ -788,6 +960,43 @@ void StParser::ParseVarBlock(StProgram& prog) {
             edgeKind = IEquals(ek.text, "R_EDGE") ? 1 : 2;
         }
 
+        // ---- 泛型形参约束（ANY_*，第 3 版 §3.3.1）----
+        // 泛型**不是集合里的一个类型**，是形参上的约束。所以两件事必须在这里守住：
+        //   1. 只允许形参位置（VAR_INPUT/VAR_OUTPUT/VAR_IN_OUT）。写进 VAR/VAR_TEMP/
+        //      VAR_GLOBAL 要拒 —— 那问的是"给一个宽度未知的变量分配存储"，无解。
+        //   2. 泛型不能带数组/指针/容量/子范围修饰：约束描述的是"收哪种标量"，
+        //      再叠加形状修饰就没有对应的实参可匹配（也超出本实现的支持范围）。
+        const StGenericClass generic = StGenericOf(type);
+        if (generic != StGenericClass::None) {
+            const bool formalPos = dir == StVarDecl::Dir::In ||
+                                   dir == StVarDecl::Dir::Out ||
+                                   dir == StVarDecl::Dir::InOut;
+            if (!formalPos)
+                Fail(t0, "泛型类型 '" + type + "' 只能声明在 VAR_INPUT / VAR_OUTPUT / "
+                         "VAR_IN_OUT 上（它是形参的类型约束，不是一个可分配存储的类型；"
+                         "普通变量请写具体类型）");
+            if (isPtr || isRef)
+                Fail(t0, "泛型类型 '" + type + "' 不能与 POINTER TO / REFERENCE TO 组合"
+                         "（约束描述的是标量实参，指针另有自己的类型检查）");
+            if (!dims.empty())
+                Fail(t0, "泛型类型 '" + type + "' 不能作数组元素（请写具体元素类型）");
+            if (sCap != 0)
+                Fail(t0, "泛型类型 '" + type + "' 不能带 [n] 容量参数");
+            if (hasSub)
+                Fail(t0, "泛型类型 '" + type + "' 不能带子范围约束 (lo..hi)");
+            // 只支持整数族约束。理由是实现在代码里的：泛型形参在体内按整数形态
+            // 生成（IR 槽的默认形态），也没有"按实参类型实例化泛型体"这一步。
+            // 收下 ANY_REAL 而按整数生成，会得到一段把浮点位模式当整数算的代码 ——
+            // 那比报错糟得多。四个整数族约束覆盖了通用工具函数的主流用法。
+            if (generic == StGenericClass::AnyReal ||
+                generic == StGenericClass::AnyString ||
+                generic == StGenericClass::AnyDate ||
+                generic == StGenericClass::AnyDerived)
+                Fail(t0, "泛型约束 '" + type + "' 本实现不支持（泛型形参在体内按整数形态"
+                         "生成，只支持 ANY / ANY_NUM / ANY_INT / ANY_BIT 四个整数族"
+                         "约束；浮点/字符串/时间/派生类型请写具体类型）");
+        }
+
         StVarDecl proto;
         proto.type = std::move(type);
         proto.dims = std::move(dims);
@@ -795,11 +1004,13 @@ void StParser::ParseVarBlock(StProgram& prog) {
         proto.isReference = isRef;
         proto.ptrDepth = ptrDepth;
         proto.strLen = sCap;
+        proto.generic = generic;
         proto.dir = dir;
         proto.addr = addr;
         proto.incompleteAddr = addrIncomplete;
         proto.constant = blkConstant || dConstant;
         proto.retain = dRetain >= 0 ? (dRetain == 1) : blkRetain;
+        proto.persistent = dPersistent >= 0 ? (dPersistent == 1) : blkPersistent;
         proto.hasSub = hasSub;
         proto.subLo = subLo;
         proto.subHi = subHi;
@@ -817,7 +1028,7 @@ void StParser::ParseVarBlock(StProgram& prog) {
                 long long total = 1;
                 for (const StDim& dim : proto.dims)
                     total *= dim.second - dim.first + 1;
-                ParseArrayInitElems(&proto.arrayInit, total);
+                ParseArrayInitElems(&proto.arrayInit, &proto.arrayInitEnums, total);
                 Expect(StTokKind::RBracket, "']'（数组初始化列表）");
             }
         }
@@ -849,7 +1060,7 @@ void StParser::ParseVarBlock(StProgram& prog) {
 
 void StParser::ParseTypeDecls(StTypeTable& out) {
     // 类型名 -> 其类型名 token 位置（用于解析后的成员类型/别名链校验报错定位）
-    std::vector<std::pair<std::string, StPos>> structPos, aliasPos;
+    std::vector<std::pair<std::string, StPos>> structPos, unionPos, aliasPos;
     while (IsKw("TYPE")) {
         Next();
         while (!IsKw("END_TYPE")) {
@@ -884,22 +1095,94 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
                                  "REF_TO 类型（本实现的指针只在变量声明层落地）");
                     ParseSubrangeSuffix(mtype, false, !mdims.empty(), /*acceptOnly=*/true);
                     Expect(StTokKind::Semi, "';'（成员声明末尾）");
-                    for (const auto& n : names)
+                    for (const auto& n : names) {
+                        // 成员名在类型内唯一（标识符大小写不敏感；成员访问与整块
+                        // 拷贝都按 IEquals 找成员，重名会"取第一个"与"拷贝后者
+                        // 覆盖前者"并存，行为含糊——matiec 同样报错）
+                        for (const auto& m : members)
+                            if (IEqualsS(m.name, n.first))
+                                FailAt(n.second.line, n.second.col,
+                                       "结构体 '" + name + "' 的成员 '" + n.first +
+                                           "' 重复定义（先见于 '" + m.name + "'）");
                         members.push_back({n.first, mtype, mdims, mcap});
+                    }
                 }
                 Next();  // END_STRUCT
-                if (out.structs.count(name) || out.enums.count(name) ||
-                    out.aliases.count(name))
+                if (out.structs.count(name) || out.unions.count(name) ||
+                    out.enums.count(name) || out.aliases.count(name))
                     Fail(nameTok, "重复的类型定义 '" + name + "'");
                 out.structs[name] = std::move(members);
                 structPos.push_back({name, StPos{nameTok.line, nameTok.col}});
+            } else if (IsKw("UNION")) {
+                // 联合体（第 3 版 §6.4.3）：UNION 成员; ... END_UNION;
+                // 与结构体的根本差别：成员**共享同一段存储**，所以 UNION 变量只占
+                // 一个槽，成员访问是"按成员类型重解释这段位模式"（见 codegen 的
+                // EmitUnionView，全部用既有的位模式复制/扩展算子实现）。
+                // 由此产生的硬约束在解析期就守住，不留到运行期才发现：
+                //   · 成员只能是标量 —— 数组/字符串需要自己的子槽，而 UNION 只有
+                //     一段存储；
+                //   · 成员不能是指针/引用 —— "槽编号"语义与"共享位模式"没有共同点。
+                Next();
+                std::vector<StStructMember> members;
+                while (!IsKw("END_UNION")) {
+                    if (Peek().kind == StTokKind::End)
+                        Fail(Peek(), "UNION 缺少 END_UNION");
+                    const StToken& m0 = Peek();
+                    std::vector<std::pair<std::string, StPos>> names;
+                    names.push_back({ExpectIdent("成员名"), StPos{m0.line, m0.col}});
+                    while (Peek().kind == StTokKind::Comma) {
+                        Next();
+                        const StToken& mi = Peek();
+                        names.push_back({ExpectIdent("成员名"), StPos{mi.line, mi.col}});
+                    }
+                    Expect(StTokKind::Colon, "':'（成员名后）");
+                    long long mcap = 0;
+                    int mDepth = 0;
+                    bool mRef = false;
+                    auto [mtype, mdims] = ParseTypeSpec(nullptr, &mcap, &mRef, &mDepth);
+                    if (mDepth > 0 || mRef)
+                        Fail(m0, "UNION 成员不能是指针/引用（成员共享同一段存储，"
+                                 "指针的'槽编号+1'语义在这里没有对应物）");
+                    if (!mdims.empty())
+                        Fail(m0, "UNION 成员不能是数组（数组需要自己的子槽，而 UNION "
+                                 "只有一段存储）。需要数组视图请拆成多个标量成员，"
+                                 "或用 STRUCT + 位模式复制函数");
+                    if (mcap != 0)
+                        Fail(m0, "UNION 成员不能是 STRING/WSTRING（字符串槽的形态与"
+                                 "数值槽互斥，无法作为同一段数值存储的视图）");
+                    Expect(StTokKind::Semi, "';'（成员声明末尾）");
+                    for (const auto& n : names) {
+                        for (const auto& m : members)
+                            if (IEqualsS(m.name, n.first))
+                                FailAt(n.second.line, n.second.col,
+                                       "UNION '" + name + "' 的成员 '" + n.first +
+                                           "' 重复定义（先见于 '" + m.name + "'）");
+                        members.push_back({n.first, mtype, {}, 0});
+                    }
+                }
+                Next();  // END_UNION
+                if (members.empty())
+                    Fail(nameTok, "UNION '" + name + "' 至少要有一个成员（没有成员的"
+                                  "联合体没有可访问的视图，八成是漏写）");
+                if (out.structs.count(name) || out.unions.count(name) ||
+                    out.enums.count(name) || out.aliases.count(name))
+                    Fail(nameTok, "重复的类型定义 '" + name + "'");
+                out.unions[name] = std::move(members);
+                unionPos.push_back({name, StPos{nameTok.line, nameTok.col}});
             } else if (Peek().kind == StTokKind::LParen) {
                 // 枚举：(V1, V2 := 5, V3)
                 Next();
                 std::vector<std::pair<std::string, long long>> values;
                 long long next = 0;
                 for (;;) {
+                    const StToken vt = Peek();
                     const std::string vname = ExpectIdent("枚举值名");
+                    // 枚举值在类型内唯一（标识符大小写不敏感；值名按 IEquals 查
+                    // 表，重名时先见者赢，行为含糊——matiec 同样报错）
+                    for (const auto& prev : values)
+                        if (IEqualsS(prev.first, vname))
+                            Fail(vt, "枚举 '" + name + "' 的值 '" + vname +
+                                         "' 重复定义（先见于 '" + prev.first + "'）");
                     long long vval = next;
                     if (Peek().kind == StTokKind::Assign) {
                         Next();
@@ -968,6 +1251,19 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
                          m.type + "' 无法解析（未知类型或别名循环引用）");
         }
     }
+    for (const auto& [uname, upos] : unionPos) {
+        // UNION 成员必须是**基本标量类型**：成员共享一段存储、访问靠位模式重解释，
+        // 所以成员类型必须有确定的宽度与形态。结构体/枚举/另一个 UNION 都没有
+        // "一段位模式"的表示，收下它们只能靠把成员拆成一堆子槽 —— 那就不再是
+        // 共享存储了。在这里一次点名，而不是留到 codegen 里报"未知类型"。
+        for (const auto& m : out.unions[uname]) {
+            if (!IsElemType(m.type))
+                Fail(StToken{StTokKind::End, "", 0, upos.line, upos.col, 0},
+                     "UNION '" + uname + "' 的成员 '" + m.name + "' 的类型 '" +
+                         m.type + "' 不是基本类型（联合体成员只能是 BOOL/整型/位串/"
+                         "REAL/LREAL/时间这类有确定宽度的标量）");
+        }
+    }
     for (const auto& [aname, apos] : aliasPos) {
         if (!TypeResolvable(aname, out))
             Fail(StToken{StTokKind::End, "", 0, apos.line, apos.col, 0},
@@ -999,6 +1295,98 @@ std::vector<StStmtPtr> StParser::ParseStmtsUntil(std::initializer_list<const cha
             Fail(t, "VAR 声明只能出现在 POU 的顶层");
         out.push_back(ParseStatement());
     }
+}
+
+// 调用实参表（位置/命名、'=>' 输出、NOT 取反输出）。光标停在 ')' 上，由调用方消费。
+// FB 实例调用 / FUNCTION 调用 / 方法调用共用这一条：三者只差"被调者怎么解析"，
+// 实参语法必须完全一样，否则"同一个写法换个被调者就不能写"。
+void StParser::ParseCallArgs(std::vector<StCallArg>& out) {
+    bool haveArg = false, allNamed = false;
+    while (Peek().kind != StTokKind::RParen) {
+        StCallArg a;
+        a.pos = {Peek().line, Peek().col};
+        // NOT <输出形参> => 变量：取反输出绑定（matiec iec_bison.yy 的
+        // not_paramassign）。NOT 必须是实参开头且后随 形参名 '=>'，
+        // 否则按普通表达式解析（NOT 是运算符）。
+        const bool negatedNow = IsKw("NOT") &&
+            Peek(1).kind == StTokKind::Ident &&
+            Peek(2).kind == StTokKind::SendTo;
+        const bool namedNow = negatedNow ||
+            (Peek().kind == StTokKind::Ident &&
+             (Peek(1).kind == StTokKind::Assign ||
+              Peek(1).kind == StTokKind::SendTo));
+        if (namedNow) {
+            if (negatedNow) {
+                Next();          // NOT
+                a.negated = true;
+            }
+            a.formal = Next().text;
+            a.isOutput = Peek().kind == StTokKind::SendTo;
+            Next();         // ':=' 或 '=>'
+        }
+        // 第 1 个实参定下形态，后面必须一致：位置游标与形参名各算各的，
+        // 混着写会让后给的实参静默改绑到别的形参（matiec 放过去）
+        if (!haveArg) {
+            allNamed = namedNow;
+            haveArg = true;
+        } else if (allNamed != namedNow) {
+            Fail(Peek(), namedNow
+                             ? "命名实参与位置实参不能混用（要么全部写形参名 := 值）"
+                             : "位置实参与命名实参不能混用（要么全部省掉形参名）");
+        }
+        a.value = ParseExpr();
+        out.push_back(std::move(a));
+        if (Peek().kind != StTokKind::Comma) break;
+        Next();
+    }
+}
+
+// 表达式位的方法调用形状探测：<基名> ( '.成员' | '[下标]' | '^' | '.位号' )* '.' 方法名 '('
+// 只看 token 形状、不建 AST（命中才真的解析；解析失败照常报精确的行列错）。这样
+// "inst.member := v" / "inst(IN := x)" / "T1.STOP()" 都不会被抢走。
+// 基名只允许标识符与 THIS/SUPER —— 其它关键字不是合法的接收者。
+bool StParser::AtMethodCallShape() const {
+    // 出界一律当文件结束：Peek 会把越界下标钳到最后一个 token 上，直接用它会让
+    // 下面的循环在"最后一个是 '.'"这种残缺源码上原地打转。
+    auto kindAt = [&](size_t off) -> StTokKind {
+        if (pos_ + off >= tk_.size()) return StTokKind::End;
+        return tk_[pos_ + off].kind;
+    };
+    if (kindAt(0) != StTokKind::Ident) return false;
+    if (IsKeyword(Peek().text) && !IEquals(Peek().text, "THIS") &&
+        !IEquals(Peek().text, "SUPER"))
+        return false;
+    size_t i = 1;
+    for (;;) {
+        if (kindAt(i) == StTokKind::LBracket) {
+            int depth = 0;   // 下标里可以再嵌 [ ]（多维下标 a[i, j] 与嵌套表达式）
+            for (;;) {
+                const StTokKind k = kindAt(i);
+                if (k == StTokKind::End) return false;
+                if (k == StTokKind::LBracket) {
+                    ++depth;
+                } else if (k == StTokKind::RBracket) {
+                    if (--depth == 0) { ++i; break; }
+                }
+                ++i;
+            }
+            continue;
+        }
+        if (kindAt(i) == StTokKind::Deref) { ++i; continue; }
+        if (kindAt(i) != StTokKind::Dot) return false;
+        const StTokKind after = kindAt(i + 1);
+        if (after != StTokKind::Ident && after != StTokKind::IntLit) return false;
+        // ". 标识符 (" = 方法名（位号是 IntLit，不参与）
+        if (after == StTokKind::Ident && kindAt(i + 2) == StTokKind::LParen) return true;
+        i += 2;
+    }
+}
+
+// 方法调用的接收者：与 ParseVarWithSuffix 同一套后缀链，但在 ". 方法名 (" 之前停下
+//（调用方随后消费 ". 方法名 ("）。支持 inst / inst.inner / arr[0] / p^ / THIS / SUPER。
+StExprPtr StParser::ParseMethodReceiver() {
+    const StToken& t = Peek();
+    return ParseVarWithSuffix(t, /*stopAtCall=*/true);
 }
 
 StStmtPtr StParser::ParseStatement() {
@@ -1097,6 +1485,21 @@ StStmtPtr StParser::ParseStatement() {
                 return stmt;
             }
         }
+        // 方法调用语句（OOP）：inst.M(...); / THIS.M(); / SUPER.M();
+        // 必须排在**赋值判定之前** —— "inst.M(" 的形状与成员链赋值的前缀一样。
+        // 任务服务白名单已经在上面分走过（`T1.STOP()` 仍按任务服务解析，方法名
+        // 恰好叫 STOP 的实例方法会被它遮住，这是有意保留的优先级）。
+        if (t.kind == StTokKind::Ident && AtMethodCallShape()) {
+            stmt->kind = StStmt::Kind::MethodCall;
+            stmt->target = ParseMethodReceiver();
+            Next();                                  // '.'
+            stmt->callee = ExpectIdent("方法名");
+            Next();                                  // '('
+            ParseCallArgs(stmt->callArgs);
+            Expect(StTokKind::RParen, "')'（方法实参列表末尾）");
+            Expect(StTokKind::Semi, "';'（方法调用语句末尾）");
+            return stmt;
+        }
         if (Peek(1).kind == StTokKind::Assign || Peek(1).kind == StTokKind::Dot ||
             Peek(1).kind == StTokKind::LBracket || Peek(1).kind == StTokKind::Deref) {
             stmt->kind = StStmt::Kind::Assign;
@@ -1134,44 +1537,7 @@ StStmtPtr StParser::ParseStatement() {
             stmt->callee = t.text;
             Next();                 // 被调名
             Next();                 // '('
-            bool haveArg = false, allNamed = false;
-            while (Peek().kind != StTokKind::RParen) {
-                StCallArg a;
-                a.pos = {Peek().line, Peek().col};
-                // NOT <输出形参> => 变量：取反输出绑定（matiec iec_bison.yy 的
-                // not_paramassign）。NOT 必须是实参开头且后随 形参名 '=>'，
-                // 否则按普通表达式解析（NOT 是运算符）。
-                const bool negatedNow = IsKw("NOT") &&
-                    Peek(1).kind == StTokKind::Ident &&
-                    Peek(2).kind == StTokKind::SendTo;
-                const bool namedNow = negatedNow ||
-                    (Peek().kind == StTokKind::Ident &&
-                     (Peek(1).kind == StTokKind::Assign ||
-                      Peek(1).kind == StTokKind::SendTo));
-                if (namedNow) {
-                    if (negatedNow) {
-                        Next();          // NOT
-                        a.negated = true;
-                    }
-                    a.formal = Next().text;
-                    a.isOutput = Peek().kind == StTokKind::SendTo;
-                    Next();         // ':=' 或 '=>'
-                }
-                // 第 1 个实参定下形态，后面必须一致：位置游标与形参名各算各的，
-                // 混着写会让后给的实参静默改绑到别的形参（matiec 放过去）
-                if (!haveArg) {
-                    allNamed = namedNow;
-                    haveArg = true;
-                } else if (allNamed != namedNow) {
-                    Fail(Peek(), namedNow
-                                     ? "命名实参与位置实参不能混用（要么全部写形参名 := 值）"
-                                     : "位置实参与命名实参不能混用（要么全部省掉形参名）");
-                }
-                a.value = ParseExpr();
-                stmt->callArgs.push_back(std::move(a));
-                if (Peek().kind != StTokKind::Comma) break;
-                Next();
-            }
+            ParseCallArgs(stmt->callArgs);
             Expect(StTokKind::RParen, "')'（调用实参列表末尾）");
             if (Peek().kind == StTokKind::Assign) {
                 // DREF(p) := v —— 函数式解引用作赋值目标（语义 = p^ := v，
@@ -1282,6 +1648,22 @@ bool StParser::EvalConstInt(const StExpr& e, long long* v) {
             if (b == 0) Fail(e.pos, "常量表达式 MOD 的除数为 0");
             *v = a % b;
             return true;
+        // 移位参与常量折叠。移位量必须落在 0..63：负值没有 IEC 语义（SHL/SHR
+        // 要求 N >= 0），≥64 超出任何位串类型的宽度——两者都报出来，而不是拿
+        // 硬件掩码把 1 SHL 64 静默折成 1。
+        case StBinaryOp::Shl:
+            if (b < 0 || b > 63)
+                Fail(e.pos, "常量表达式移位量必须在 0..63（收到 " +
+                                std::to_string(b) + "）");
+            *v = static_cast<long long>(
+                static_cast<unsigned long long>(a) << b);
+            return true;
+        case StBinaryOp::Shr:
+            if (b < 0 || b > 63)
+                Fail(e.pos, "常量表达式移位量必须在 0..63（收到 " +
+                                std::to_string(b) + "）");
+            *v = static_cast<unsigned long long>(a) >> b;
+            return true;
         default: return false;   // 比较/位运算/幂不是边界表达式
         }
     }
@@ -1308,6 +1690,12 @@ long long StParser::ParseConstIntBound(const char* what) {
 // 带符号标量字面量（整数/REAL/字符串）：声明初值与数组初始化列表用，保留 kind
 // 以免 REAL 初值被截断、字符串初值被当成数值。
 IrValue StParser::ParseScalarLiteral() {
+    // TRUE/FALSE：标量声明初值（ParseScalarInit）已先行处理，这里补齐数组初始化
+    // 元素与 VAR_CONFIG 初值两条路（matiec 的 boolean_literal 也算 constant）
+    if (Peek().kind == StTokKind::Ident && (IsKw("TRUE") || IsKw("FALSE"))) {
+        const StToken t = Next();
+        return IrValue(IEquals(t.text, "TRUE") ? 1 : 0);
+    }
     if (Peek().kind == StTokKind::StrLit || Peek().kind == StTokKind::WStrLit) {
         // 声明初值的字符串形态：窄/宽都由**声明的类型**判定，这里只取字符序列
         //（WSTRING 的码点语义在 codegen 侧按类型打 aux 宽标记）
@@ -1336,15 +1724,20 @@ IrValue StParser::ParseScalarLiteral() {
     return IrValue(neg ? -t.intVal : t.intVal);
 }
 
-// 数组初始化列表的元素序列（[ 之后的正文）：标量字面量 | 嵌套列表 [ … ]（递归
-// 打平）| n(elem) 重复形式。对齐 matiec 的接受面：平铺/嵌套/重复可混写，不做
-// 嵌套深度与维度的一致性校验（matiec 对 [[1,2]] 配一维数组同样放行），0 次重复
-// 合法（空贡献）。limit 用于在展开重复形式前拦下超长初始化，防止巨额重复
-// （如 2^40(0)）把内存打爆——matiec 在类型检查期也会拒绝超长初始化。
-void StParser::ParseArrayInitElems(std::vector<IrValue>* out, long long limit) {
+// 数组初始化列表的元素序列（[ 之后的正文）：标量字面量 | TRUE/FALSE | 类型限定
+// 字面量 | 枚举值（限定/裸）| 嵌套列表 [ … ]（递归打平）| n(elem) 重复形式。
+// 对齐 matiec 的接受面（array_initial_element 收 constant，含 boolean_literal 与
+// enumerated_value）：平铺/嵌套/重复可混写，不做嵌套深度与维度的一致性校验
+// （matiec 对 [[1,2]] 配一维数组同样放行），0 次重复合法（空贡献）。limit 用于在
+// 展开重复形式前拦下超长初始化，防止巨额重复（如 2^40(0)）把内存打爆——matiec
+// 在类型检查期也会拒绝超长初始化。enumTexts 与 out 逐下标对齐，重复形式两表同步
+// 展开。
+void StParser::ParseArrayInitElems(std::vector<IrValue>* out,
+                                   std::vector<std::string>* enumTexts,
+                                   long long limit) {
     if (Peek().kind == StTokKind::RBracket) return;   // 空列表
     for (;;) {
-        ParseArrayInitElem(out, limit);
+        ParseArrayInitElem(out, enumTexts, limit);
         if (static_cast<long long>(out->size()) > limit)
             Fail(Peek(), "数组初始化元素个数超过数组长度（声明维度共 " +
                              std::to_string(limit) + " 个元素）");
@@ -1353,10 +1746,12 @@ void StParser::ParseArrayInitElems(std::vector<IrValue>* out, long long limit) {
     }
 }
 
-void StParser::ParseArrayInitElem(std::vector<IrValue>* out, long long limit) {
+void StParser::ParseArrayInitElem(std::vector<IrValue>* out,
+                                  std::vector<std::string>* enumTexts,
+                                  long long limit) {
     if (Peek().kind == StTokKind::LBracket) {         // 嵌套列表：按行主序打平
         Next();
-        ParseArrayInitElems(out, limit);
+        ParseArrayInitElems(out, enumTexts, limit);
         Expect(StTokKind::RBracket, "']'（嵌套初始化列表末尾）");
         return;
     }
@@ -1368,11 +1763,12 @@ void StParser::ParseArrayInitElem(std::vector<IrValue>* out, long long limit) {
         Next();  // n
         Next();  // '('
         const size_t first = out->size();
-        ParseArrayInitElem(out, limit);               // 括号内恰好一个元素（可为列表）
+        ParseArrayInitElem(out, enumTexts, limit);    // 括号内恰好一个元素（可为列表）
         Expect(StTokKind::RParen, "')'（重复形式末尾）");
         const size_t one = out->size() - first;
         if (n.intVal == 0) {                          // 0 次：语法合法，空贡献
             out->resize(first);
+            enumTexts->resize(first);
             return;
         }
         if (one == 0) return;                         // n(空列表)：无需展开
@@ -1382,11 +1778,37 @@ void StParser::ParseArrayInitElem(std::vector<IrValue>* out, long long limit) {
             Fail(n, "数组初始化元素个数超过数组长度（重复 " + n.text + " 次超过声明维度）");
         out->reserve(first + static_cast<size_t>(n.intVal) * one);
         for (long long k = 1; k < n.intVal; ++k)
-            for (size_t i = 0; i < one; ++i)
+            for (size_t i = 0; i < one; ++i) {
                 out->push_back((*out)[first + i]);
+                enumTexts->push_back((*enumTexts)[first + i]);
+            }
+        return;
+    }
+    // 类型限定字面量（INT#16#FF / WORD#255 / REAL#1.5 / BOOL#TRUE）：matiec 的
+    // array_initial_element 收 constant，类型限定形态也在其中
+    if (Peek().kind == StTokKind::Ident && Peek(1).kind == StTokKind::Hash &&
+        TypedLitPrefix(Peek().text) != TypedLitKind::None) {
+        out->push_back(ParseTypedLitValue(Peek()));   // 内部自吞类型名与 '#'
+        enumTexts->push_back(std::string());
+        return;
+    }
+    // 枚举元素：限定（Color#RED）或裸值名（RED；跨枚举的二义性在代码生成期裁决）。
+    // 解析期拿不到枚举表，先记原文、占位 0，代码生成期按元素类型解析折成整数。
+    if (Peek().kind == StTokKind::Ident && Peek(1).kind == StTokKind::Hash) {
+        const StToken tn = Next();
+        Next();  // '#'
+        out->push_back(IrValue(0));
+        enumTexts->push_back(tn.text + "#" + ExpectIdent("枚举值名"));
+        return;
+    }
+    if (Peek().kind == StTokKind::Ident && !IsKw("TRUE") && !IsKw("FALSE")) {
+        const StToken t = Next();
+        out->push_back(IrValue(0));
+        enumTexts->push_back(t.text);
         return;
     }
     out->push_back(ParseScalarLiteral());
+    enumTexts->push_back(std::string());
 }
 
 void StParser::ParseCaseEntry(StCaseBranch& cb) {
@@ -1590,7 +2012,7 @@ StExprPtr StParser::ParseEq() {
 
 // 关系层（matiec 的 equ_expression，iec_bison.yy:7603）：< > <= >=
 StExprPtr StParser::ParseRel() {
-    auto lhs = ParseAdd();
+    auto lhs = ParseShift();
     while (true) {
         StBinaryOp op;
         switch (Peek().kind) {
@@ -1598,6 +2020,23 @@ StExprPtr StParser::ParseRel() {
             case StTokKind::Gt: op = StBinaryOp::Gt; break;
             case StTokKind::Le: op = StBinaryOp::Le; break;
             case StTokKind::Ge: op = StBinaryOp::Ge; break;
+            default: return lhs;
+        }
+        const StToken opTok = Next();
+        lhs = MakeBin(op, std::move(lhs), ParseShift(), opTok);
+    }
+}
+
+// 移位层（matiec 的 shift_expression，iec_bison.yy:7640）：<< >> 左结合，
+// 绑定比加减紧、比关系松。IEC 61131-3 第 3 版把它作为 SHL()/SHR() 的运算符写法，
+// 语义与那两个标准函数完全一致（故 codegen 走同一条 Op）。
+StExprPtr StParser::ParseShift() {
+    auto lhs = ParseAdd();
+    while (true) {
+        StBinaryOp op;
+        switch (Peek().kind) {
+            case StTokKind::Shl: op = StBinaryOp::Shl; break;
+            case StTokKind::Shr: op = StBinaryOp::Shr; break;
             default: return lhs;
         }
         const StToken opTok = Next();
@@ -1684,7 +2123,7 @@ StExprPtr StParser::ParseUnary() {
 // 标识符基名 + 后缀链（.成员 / [下标]）；同时处理：
 //   - 内建函数调用 Name(args...)（ABS/MIN/MAX/LIMIT/SQRT，POU 调用不支持）
 //   - 枚举值限定 类型名#值（词法：Ident Hash Ident）
-StExprPtr StParser::ParseVarWithSuffix(const StToken& nameTok) {
+StExprPtr StParser::ParseVarWithSuffix(const StToken& nameTok, bool stopAtCall) {
     auto e = std::make_unique<StExpr>();
     e->kind = StExprKind::Var;
     e->pos = {nameTok.line, nameTok.col};
@@ -1692,6 +2131,10 @@ StExprPtr StParser::ParseVarWithSuffix(const StToken& nameTok) {
     Next();  // 消费基名（调用方只 Peek 不消费）
     for (;;) {
         if (Peek().kind == StTokKind::Dot) {
+            // ". 方法名 (" 是方法调用的尾巴，不属于接收者路径（见 ParseMethodReceiver）
+            if (stopAtCall && Peek(1).kind == StTokKind::Ident &&
+                Peek(2).kind == StTokKind::LParen)
+                break;
             Next();
             const StToken& m = Peek();
             StSuffix s;
@@ -1916,6 +2359,33 @@ bool StParser::ParseSubrangeSuffix(const std::string& type, bool isPtr, bool has
     return true;
 }
 
+// 表达式位调用（FUNCTION / 内建 / 方法）的实参表：命名实参按形参名写在实参前面
+//（"IN := x"），位置与命名不能混用。光标停在 ')' 上，由调用方消费。
+void StParser::ParseExprArgs(StExpr& e) {
+    if (Peek().kind == StTokKind::RParen) return;
+    for (;;) {
+        std::string formal;
+        if (Peek().kind == StTokKind::Ident &&
+            Peek(1).kind == StTokKind::Assign) {
+            formal = Next().text;   // 形参名
+            Next();                 // ':='
+        }
+        // 第 1 个实参先定下"命名还是位置"，后面的必须同一形态
+        //（matiec：命名与位置混用报 ')' missing / Invalid parameter）
+        if (e.args.empty()) {
+            e.named = !formal.empty();
+        } else if (e.named != !formal.empty()) {
+            Fail(Peek(), e.named
+                             ? "命名实参与位置实参不能混用（要么全部写形参名 := 值）"
+                             : "位置实参与命名实参不能混用（要么全部省掉形参名）");
+        }
+        e.args.push_back(ParseExpr());
+        e.argNames.push_back(formal);
+        if (Peek().kind != StTokKind::Comma) break;
+        Next();
+    }
+}
+
 StExprPtr StParser::ParseAtom() {
     const StToken& t = Peek();
 
@@ -2002,32 +2472,25 @@ StExprPtr StParser::ParseAtom() {
             e->kind = StExprKind::Call;
             e->pos = {t.line, t.col};
             e->callee = t.text;
-            if (Peek().kind != StTokKind::RParen) {
-                for (;;) {
-                    std::string formal;
-                    if (Peek().kind == StTokKind::Ident &&
-                        Peek(1).kind == StTokKind::Assign) {
-                        formal = Next().text;   // 形参名
-                        Next();                 // ':='
-                    }
-                    // 第 1 个实参先定下"命名还是位置"，后面的必须同一形态
-                    //（matiec：命名与位置混用报 ')' missing / Invalid parameter）
-                    if (e->args.empty()) {
-                        e->named = !formal.empty();
-                    } else if (e->named != !formal.empty()) {
-                        Fail(Peek(), e->named
-                                         ? "命名实参与位置实参不能混用（要么全部写形参名 := 值）"
-                                         : "位置实参与命名实参不能混用（要么全部省掉形参名）");
-                    }
-                    e->args.push_back(ParseExpr());
-                    e->argNames.push_back(formal);
-                    if (Peek().kind != StTokKind::Comma) break;
-                    Next();
-                }
-            }
+            ParseExprArgs(*e);
             Expect(StTokKind::RParen, "')'（函数实参列表）");
             if (e->named) ResolveNamedBuiltinArgs(*e, t);
             if (StExprPtr folded = DesugarOpFuncCall(*e, t)) return folded;
+            return e;
+        }
+        // 方法调用表达式（OOP）：x := inst.M(a); / THIS.M(); / SUPER.M();
+        // 排在裸函数调用之后、"裸标识符 + 赋值"报错之前 —— 形状是
+        // "<接收者> . 方法名 ("，与"成员链变量"的区别只在末尾那个 '('。
+        if (AtMethodCallShape()) {
+            auto e = std::make_unique<StExpr>();
+            e->kind = StExprKind::MethodCall;
+            e->pos = {t.line, t.col};
+            e->a = ParseMethodReceiver();
+            Next();                                  // '.'
+            e->callee = ExpectIdent("方法名");
+            Next();                                  // '('
+            ParseExprArgs(*e);
+            Expect(StTokKind::RParen, "')'（方法实参列表）");
             return e;
         }
         if (Peek(1).kind == StTokKind::Hash) {
@@ -2183,6 +2646,24 @@ void StParser::ParseConfiguration(StConfiguration& out) {
                 if (IEqualsS(v.name, w.name))
                     FailAt(w.line, w.col,
                            "全局变量 '" + v.name + "' 在配置级与资源级重复声明");
+    // 补查同作用域与资源间的重名：变量存储按名字摊平成一张表，重名即共用同一
+    // 批槽。原先只查"配置级 vs 资源级"一层，同一 VAR_GLOBAL 块内重名、两个
+    // RESOURCE 各自声明同名全局都会漏放。
+    {
+        std::vector<std::pair<std::string, std::string>> seen;   // 小写名 -> 首见原名
+        auto collectGlobal = [&](const StConfigVar& v) {
+            const std::string low = ToLowerCopy(v.name);
+            for (const auto& s : seen)
+                if (s.first == low)
+                    FailAt(v.line, v.col,
+                           "全局变量 '" + v.name + "' 重复声明（配置内全局名唯一，与 '" +
+                               s.second + "' 重名）");
+            seen.push_back({low, v.name});
+        };
+        for (const auto& v : cfg.globals) collectGlobal(v);
+        for (const auto& r : cfg.resources)
+            for (const auto& v : r.globals) collectGlobal(v);
+    }
 
     out = std::move(cfg);
 }
@@ -2221,8 +2702,8 @@ void StParser::ParseConfigScope(const char* scope, const char* endKw,
     }
 }
 
-// VAR_GLOBAL ... END_VAR：复用 POU 的声明段解析（RETAIN/NON_RETAIN 限定符、
-// AT 直接地址、{attribute} pragma 都在同一条路上），再折算成配置级全局。
+// VAR_GLOBAL ... END_VAR：复用 POU 的声明段解析（RETAIN/NON_RETAIN/PERSISTENT
+// 限定符、AT 直接地址、{attribute} pragma 都在同一条路上），再折算成配置级全局。
 void StParser::ParseConfigGlobals(std::vector<StConfigVar>& out) {
     StProgram scratch;
     scratch.kind = StPouKind::Program;
@@ -2237,6 +2718,7 @@ StConfigVar StParser::MakeConfigVar(const StVarDecl& d) {
     v.type = d.type;
     v.addr = d.addr;
     v.retain = d.retain;
+    v.persistent = d.persistent;
     v.constant = d.constant;
     v.hasInit = d.hasInit;
     v.init = d.init;
@@ -2254,11 +2736,11 @@ StConfigVar StParser::MakeConfigVar(const StVarDecl& d) {
         FailAt(d.pos.line, d.pos.col, "配置级 VAR_GLOBAL 不支持 POINTER TO");
     if (d.isReference)
         FailAt(d.pos.line, d.pos.col, "配置级 VAR_GLOBAL 不支持 REFERENCE TO");
-    const StBasicType bt = StClassifyBasic(d.type);
-    if (d.strLen > 0 || bt == StBasicType::String || bt == StBasicType::Char ||
-        bt == StBasicType::Wstring || bt == StBasicType::Wchar)
-        FailAt(d.pos.line, d.pos.col, "配置级 VAR_GLOBAL 不支持 STRING/CHAR（全局表没有"
-                                      "字符串槽的初值通道）");
+    const StBasicTypeInfo* btInfo = StFindBasic(StClassifyBasic(d.type));
+    if (d.strLen > 0 || (btInfo != nullptr && btInfo->isString))
+        FailAt(d.pos.line, d.pos.col,
+               "配置级 VAR_GLOBAL 不支持 STRING/WSTRING/LSTRING/CHAR（全局表没有"
+               "字符串槽的初值通道）");
     if (types_ != nullptr && types_->structs.count(d.type))
         FailAt(d.pos.line, d.pos.col,
                "配置级 VAR_GLOBAL 不支持结构体类型 '" + d.type + "'");
@@ -2297,9 +2779,22 @@ void StParser::ParseConfigTask(std::vector<StConfigTask>& out) {
             Expect(StTokKind::Assign, "':='");
             const StToken& vt = Peek();
             StExprPtr e = ParseExpr();
-            if (e->kind != StExprKind::Literal || !HasPrefixNoCase(e->litText, "T#"))
-                Fail(vt, "INTERVAL 必须是 TIME 字面量（如 T#20ms）；写变量或表达式的"
-                         "动态周期需要运行期任务服务，本版本不支持");
+            // 时长前缀按类型表判定（StTimeLiteralType 是词法/语法/生成共用的
+            // 单一事实源）：T#/TIME#/LTIME# 三种拼写都合法——词法层按原文保留
+            // litText，拿 "T#" 做字符串前缀匹配会把全拼 TIME# 与 LTIME# 一并
+            // 误拒。D/DATE/TOD/DT 这类非时长前缀仍然要拒。
+            //
+            // 时长类型是 TIME 与 LTIME **两个**：第 3 版把它们分成两个类型身份
+            // （见 StBasicType 的注释），只认 Time 会把 LTIME#20ms 判成非法。
+            const size_t hash = e->litText.find('#');
+            const StBasicType tlit =
+                (e->kind == StExprKind::Literal && hash != std::string::npos)
+                    ? StTimeLiteralType(e->litText.substr(0, hash))
+                    : StBasicType::Unknown;
+            if (tlit != StBasicType::Time && tlit != StBasicType::Ltime)
+                Fail(vt, "INTERVAL 必须是 TIME/LTIME 字面量（如 T#20ms / TIME#20ms / "
+                         "LTIME#20ms）；写变量或表达式的动态周期需要运行期任务服务，"
+                         "本版本不支持");
             const long long ms = e->literal.AsInt();
             if (ms <= 0) Fail(vt, "INTERVAL 必须大于 0");
             tk.hasInterval = true;

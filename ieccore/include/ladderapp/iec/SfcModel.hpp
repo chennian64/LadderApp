@@ -12,6 +12,16 @@
 //   D（延时，步激活 t 之后执行）/ SD（延时置位存储，延时到即置位且此后保持）/
 //   DS（延时置位存储，延时未到就失活则取消）/ SL（置位存储 + t 后自动复位）。
 // 后五个是**定时限定符**，动作时间取 TIME 字面量或运行期变量（见 SfcActionAssoc）。
+// 扩展（图形语义本体之外的既定口径：IEC Ed.3 与 S7-GRAPH）：
+//   宏步（IEC 61131-3 Ed.3）：步内嵌子图（SfcStep.subchart）—— 父步激活期间子图
+//     运行，激活沿初始化、失活即整体复位、再次激活重新开始；子图内可见"自己的 +
+//     所有祖先的"步名，父图不能引用子图。
+//   互锁（S7-GRAPH 的 interlock）：动作挂接上的布尔表达式（SfcActionAssoc.interlock），
+//     为假时该动作本拍不执行 —— 只闸执行，S/SL/SD/DS 的置位与 R 的复位不受影响。
+//   指示器（IEC Ed.3 的 indicator_name_list）：动作守卫为真期间写真的 BOOL 变量
+//    （SfcActionAssoc.indicators），必须是已声明的可写变量。
+//   步超时：步连续激活达给定时间后把监视位置真（SfcStep.timeout/timeoutFlag），
+//     离开即清零；两个字段必须成对给出。
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -39,10 +49,40 @@ struct SfcAction {
 //   · 变量名（编译期取运行期的当前值；IEC 的动作时间只许字面量，
 //     matiec 的 action_time 接受变量，本项目跟随参考）
 // 定时量在编译期逐个校验（字面量解析失败且不是已知变量名 → 报错，不静默当 0）。
+//
+// 两种挂法（IEC 61131-3 的 action_block 两种形式）：
+//   · 引用：action 非空、body 空 —— 执行**已定义**的动作（体在 SfcChart.actions 里，
+//     多个步共享同一份体）；
+//   · 内联：body 非空 —— 体直接写在这条挂接上（IEC 的 "步旁小块"），action 可以
+//     留空；编译期给它合成一个唯一动作名（INL_<步>_<序号>），下游与命名动作同路。
+// 两者同时给时以 body 为准（内联），action 仅作显示备注、不参与解析。
 struct SfcActionAssoc {
     std::string action;
     std::string qualifier = "N";
     std::string time;
+    std::string body;                 // 内联体（空 = 引用模式）
+    std::string language = "ST";      // 内联体语言，仅 body 非空时有意义
+    // 互锁（S7-GRAPH 的 interlock）：布尔 ST 表达式，为假时本动作不执行。
+    // 只闸**执行**这一件事 —— 存储类限定符（S/SL/SD/DS）的置位与 R 的复位是
+    // 步的历史状态，不受互锁影响（拿互锁去拦存储会做出"互锁抖动丢历史"的怪语义）。
+    std::string interlock;
+    // 指示器（IEC Ed.3 的 indicator_name_list）：动作的守卫为真期间写 TRUE、
+    // 否则写 FALSE。名字必须是已声明的**可写**变量（步状态只读，不能当指示器），
+    // 编译期逐个校验；面向 HMI 的“这个动作现在生不生效”的探针。
+    std::vector<std::string> indicators;
+};
+
+struct SfcStep;
+struct SfcTransition;
+
+// 图。先于 SfcStep 定义：宏步的子图（SfcStep.subchart）是**按值内嵌**的 SfcChart
+// —— 深拷贝、赋值、JSON 递归全部白拿，不用另做一份子图表。反过来 SfcChart 的
+// steps/transitions 用到 C++17 的"不完整类型进 vector"支持（声明可早于完整定义，
+// 但 vector 的任何成员被引用时元素类型必须已完整 —— 都在本头文件内闭环）。
+struct SfcChart {
+    std::vector<SfcAction> actions;
+    std::vector<SfcStep> steps;
+    std::vector<SfcTransition> transitions;
 };
 
 struct SfcStep {
@@ -51,25 +91,49 @@ struct SfcStep {
     bool initial = false;
     double x = 0, y = 0; // 画布坐标
     std::vector<SfcActionAssoc> actions;  // 挂接的动作块
+    // 终止步（IEC 61131-3 的 final step）：画布上双框标记"分支/流程到此结束"。
+    // 与 initial 互斥（一个步不能既是起点又是终点）；语义上仍是普通步，编译不变。
+    // 放在末尾是刻意的：SfcStep 在单测里按位置聚合初始化，
+    // 插在中间会把 x/y/actions 整体错位一位。
+    bool final = false;
+    // ---- 以下字段同样只能追加在末尾（理由同上：位置聚合初始化） ----
+    // 步超时监视：步连续激活时间达到 timeout 后把 timeoutFlag 置 TRUE，否则
+    // FALSE（未激活也清 FALSE；重新激活重新计时）。timeout 取 TIME 字面量或
+    // 已声明的变量（与动作时间同一解析口径，变量须为 TIME 系）；timeout 与
+    // timeoutFlag **必须成对给出** —— 只给一个编译报错（没有监视位的超时
+    // 算出来也没人看得见；没有超时的监视位永远是 FALSE，纯浪费）。
+    std::string timeout;
+    std::string timeoutFlag;
+    // 宏步（IEC 61131-3 Ed.3）：子图。父步激活期间子图运行；激活沿初始化子图
+    //（子图初始步进入），失活即整体复位（子图所有步状态清零），再次激活重新开始。
+    // 子图内可见"自己的 + 所有祖先的"步名（同名时自己的遮蔽祖先的）；父图不能
+    // 引用子图的步。id 只在各自图内唯一（编辑器子图重新编号）；动作名跨整棵
+    // 图树全局唯一（动作表只有根图一份）。空 subchart.steps = 非宏步（旧工程
+    // 读不到该键，天然如此）。
+    SfcChart subchart;
 };
 
 struct SfcTransition {
     std::string id;
     std::vector<std::string> from;  // 源步 id（汇合转换 >1，须全部激活才可能触发）
     std::vector<std::string> to;    // 目标步 id（分叉转换 >1，触发后全部激活）
-    std::string condition;          // ST 布尔表达式（引用共享变量表）
+    std::string condition;          // 条件体（引用共享变量表）
     // 转换优先级（IEC 61131-3 的 "(PRIORITY := n)"，跟随参考 matiec 的
     // transition_priority）。同源转换同拍为真时只有排序最前的一条触发：
     // 先比 priority（数字小的先判定），相同再比声明（图形）顺序；0 = 未指定，
     // 与显式写 0 等价 —— 于是未指定的转换排在显式正优先级之前、负优先级之后
     //（参考的插入规则：按升序插到第一个严格更大者之前，未指定者按序追加）。
     int priority = 0;
-};
-
-struct SfcChart {
-    std::vector<SfcAction> actions;
-    std::vector<SfcStep> steps;
-    std::vector<SfcTransition> transitions;
+    // 条件语言（IEC 61131-3 §6.5：转移条件可以用任意 IEC 语言写）。
+    // 本实现支持 ST（默认）与 IL —— 与动作体共用同一份名单
+    //（SfcSupportedActionLanguages），空串 = ST（旧工程没有该字段）。
+    // IL 条件下 condition 是**指令序列**而不是表达式：编译时会在它之后追加
+    // `ST <内部条件变量>`，把累加器里的值取出来当条件（见 SfcCompiler）。
+    //
+    // **必须排在 priority 之后**：这个结构体在测试与编辑器里有大量
+    // `{"t1", {"s0"}, {"s1"}, "START", 2}` 这样的位置初始化，把新字段插进中间
+    // 会让原来给 priority 的那一项静默变成语言名。
+    std::string language;
 };
 
 // 受支持的动作限定符 —— 单一事实源：编辑器下拉、JSON 校验、编译检查共用此表。
@@ -82,7 +146,9 @@ bool SfcIsValidQualifier(const std::string& q);
 bool SfcIsTimedQualifier(const std::string& q);
 
 // JSON 互转（schema version:2 —— from/to 恒为数组；v1 字符串端点仍可加载）。
-// priority 是增量字段：只在非 0 时写出，缺省 0 = 未指定，不需要升版本
+// 增量字段一律"非默认值才写出"，读不到 = 旧工程的原语义，不需要升版本：
+// priority（转换优先级）、final（终止步）、body/lang（动作挂接的内联体）、
+// timeout/timeoutFlag/subchart（步超时与宏步）、interlock/indicators（互锁与指示器）。
 nlohmann::json SfcToJson(const SfcChart& c);
 bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err);
 

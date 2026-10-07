@@ -252,17 +252,20 @@ void UiPort::SetTextColorQ(PainterPtr hcr, ColorReferanceQ color)
 
 void UiPort::TextOutQ(QWidget* hWid, PainterPtr hcr, int nXStart, int nYStart, const char* lpString, int cchString)
 {
-    if (hcr == nullptr)
+    (void)hWid;
+    if (hcr == nullptr || lpString == nullptr || cchString <= 0)
         return;
-    int width = hWid->width();
-    int height = hWid->height();
-    BOOL resize_flag = FALSEQ;
-    QFont newFont= hcr->font();
-    char* text = static_cast<char *>(malloc(cchString));
-    strncpy(text, lpString, cchString);
-    text[cchString] = '\0';
-
-    hcr->drawText(nXStart, nYStart, QString::fromUtf8(text));
+    // Draw the cchString bytes straight from the caller's buffer. The old body
+    // round-tripped through the heap:
+    //     char* text = malloc(cchString);
+    //     strncpy(text, lpString, cchString);
+    //     text[cchString] = '\0';        // writes one byte PAST the block
+    // Every per-character call site passes cchString == 1, so that NUL write
+    // landed one byte past a 1-byte block -- corrupting the debug heap on every
+    // single glyph drawn -- and the buffer was never freed either, leaking one
+    // block per character. QByteArray(lpString, cchString) only views the bytes,
+    // so there is no allocation, no overflow and no leak.
+    hcr->drawText(nXStart, nYStart, QString::fromUtf8(QByteArray(lpString, cchString)));
 }
 
 ColorReferanceQ UiPort::GetTextColorQ(PainterPtr Hdc)

@@ -83,10 +83,12 @@ ModbusMap BuildModbusMap(RuntimeEngine& engine) {
     for (const auto& a : doc.ethercat.axes)
         for (const auto& n : AxisStatusVars(a.name)) feedbackOnly[n] = true;
 
-    // ---- 离散输入区（02，只读位）：输入位按配置序，随后每轴状态位 ----
+    // ---- 离散输入区（02，只读位）：**位**输入按配置序，随后每轴状态位 ----
+    // 位宽 >1 的输入通道是 WORD/DWORD 之类的数值反馈，进不了 1 位的离散输入区，
+    // 归到下面的输入寄存器区（04）去，否则 Modbus 客户端读到的只是它的最低位。
     int addr = 0;
     for (const auto& b : doc.ethercat.ioBits)
-        if (b.input)
+        if (b.input && b.bits <= 1)
             PushEntry(map.inputs, addr++, 1, b.name, "BOOL", true);
     for (const auto& a : doc.ethercat.axes) {
         const auto names = AxisStatusVars(a.name);
@@ -133,6 +135,17 @@ ModbusMap BuildModbusMap(RuntimeEngine& engine) {
             PushEntry(map.inputRegs, addr, 2, names[1], "DINT 低字在前", true);
             addr += 2;
         }
+    }
+    // 位宽 >1 的输入通道（模拟量、状态字）：按位宽给 1..2 个寄存器，低字在前。
+    // 放在固定块与轴反馈之后，地址按配置序稳定。
+    for (const auto& b : doc.ethercat.ioBits) {
+        if (!b.input || b.bits <= 1) continue;
+        const int nRegs = b.bits <= 16 ? 1 : 2;
+        const std::string desc = b.bits <= 8    ? "BYTE"
+                                 : b.bits <= 16 ? "WORD"
+                                                : "DWORD 低字在前";
+        PushEntry(map.inputRegs, addr, nRegs, b.name, desc, true);
+        addr += nRegs;
     }
     return map;
 }

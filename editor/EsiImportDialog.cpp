@@ -403,6 +403,12 @@ std::vector<ladderapp::IoBitConfig> EsiImportDialog::SelectedBits() const
             continue;
         b.slave = slave;
         b.idx = m_table->item(r, 5) ? m_table->item(r, 5)->text().toInt() : 0;
+        // 位长照抄 ESI 的 BitLen（第 4 列）：>1 的通道按多字节字段绑定，不再被折叠成
+        // 单一位。运行期按 IEC 的地址档位把占位取整到 1/2/4 字节，所以 12/24 这类
+        // 非标准宽度也能如实映射（原先一律降成 1 位，模拟量高位直接丢）。
+        // 上限 32：直接地址没有 8 字节这一档，更宽的通道只映射低 32 位。
+        const int bitLen = m_table->item(r, 4) ? m_table->item(r, 4)->text().toInt() : 1;
+        b.bits = bitLen <= 1 ? 1 : (bitLen > 32 ? 32 : bitLen);
         b.input = m_table->item(r, 1)
                       ? m_table->item(r, 1)->data(Qt::UserRole).toBool()
                       : true;
@@ -451,6 +457,9 @@ bool EsiImportDialog::ImportAll(int deviceIndex, int slave,
         b.name = candidate.toStdString();
         b.slave = slave;
         b.idx = e.bitOffset;
+        // 同 SelectedBits()：位宽照抄 ESI 的 BitLen，非标准宽度由运行期取整到
+        // 1/2/4 字节档位；超过 32 位的只映射低 32 位。
+        b.bits = e.bitLen <= 1 ? 1 : (e.bitLen > 32 ? 32 : e.bitLen);
         b.input = e.input;
         out->push_back(std::move(b));
     }

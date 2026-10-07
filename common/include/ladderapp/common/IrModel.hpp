@@ -17,10 +17,22 @@ namespace ladderapp {
 struct IrValue {
     enum class Kind : unsigned char { Int = 0, Real = 1, Str = 2 };
 
+    // **字段顺序是 ABI**：irnative 生成的机器码按固定偏移直接读写槽的数值区
+    //（i 在 0、d 在 8、kind 在 16、flags 在 17），因此这四个成员必须保持在
+    // std::string 之前、且顺序不变。把 s 放最后是有意的：它是唯一一个大小
+    // 与平台相关的成员（MSVC/GCC 都是 32 字节，但那是实现细节），排在末尾
+    // 可以让前面这段"数值前缀"的偏移与它无关。
+    // 改动顺序或插入成员会让生成代码静默读错值 —— irnative 在装载期会用
+    // 真实对象地址核对一次偏移，对不上就拒绝启用原生执行。
     long long i = 0;
     double d = 0;
-    std::string s;
     Kind kind = Kind::Int;
+    // 槽标志（见 SlotFlags）。目前只有"被强制"一位：强制表本身仍是
+    // IrInterpreter::forced_ 里的"名字 -> 强制值"，这里只是把"是否被强制"
+    // 复制成每个槽一个字节，好让生成的代码用一条位测试替代一次哈希查找。
+    // 两者由 SetForce/ReleaseForce 成对维护，必须同步。
+    unsigned char flags = 0;
+    std::string s;
 
     IrValue() = default;
     IrValue(long long v) : i(v), d(static_cast<double>(v)), kind(Kind::Int) {}
@@ -40,6 +52,13 @@ struct IrValue {
 
     bool IsReal() const { return kind == Kind::Real; }
     bool IsStr() const { return kind == Kind::Str; }
+
+    // 槽标志位（与 irnative 的 LadderSlotFlags 是同一组常量，必须保持一致）
+    enum SlotFlags : unsigned char {
+        kFlagForced = 0x01,  // 该槽被强制：程序写入必须被吞掉（并告警一次）
+    };
+    bool Forced() const { return (flags & kFlagForced) != 0; }
+    void SetForced(bool on) { flags = on ? (flags | kFlagForced) : (flags & ~kFlagForced); }
     // 显式视图：Int 形态取原值；Real 形态向零取整；Str 形态无数值语义返回 0
     long long AsInt() const {
         return kind == Kind::Int ? i : (kind == Kind::Real ? static_cast<long long>(d) : 0);
@@ -61,11 +80,25 @@ struct IrValue {
     friend bool operator!=(const IrValue& a, const IrValue& b) { return !(a == b); }
 };
 
+// 进程级"当前进制"设置（10/16/2）。监控表、调试监视表、LD/ST 芯片、设备管理器
+// 共用它显示同一口径的值；未设置时按 IEC 默认十进制。设备侧（runtime）不参与
+// 这一设置：上位机拿到的 GetForces 文本始终是十进制权威排版，由显示侧再换算。
+int DisplayRadix();
+void SetDisplayRadix(int radix);   // 只接受 10/16/2，其余忽略
+
 // 值的显示文本（单一事实源：在线监控表、ST 运行值芯片、调试器监视表共用）。
 // 只按值形态给结论会丢信息（REAL 显示成整数、字符串显示成 0），所以 iecType 用来
 // 决定 BOOL 的 TRUE/FALSE 与字符串的引号形态（'…' 窄串 / "…" 宽串）。
+// radix 是显示进制（0 = 取进程默认）：十进制原样，十六进制给 CODESYS 风格 16#…，
+// 二进制给 2#…（按 iecType 位宽补零：16 位补 4 个十六进制位 / 16 个二进位）。
 std::string ShortestRealText(double v);
-std::string FormatIecValueText(const IrValue& v, const std::string& iecType);
+std::string FormatIecValueText(const IrValue& v, const std::string& iecType,
+                               int radix = 0);
+
+// 按 iecType 的位宽格式化整数（CODESYS 显示模式十六进制/二进制），末位补零；
+// 已知位宽的按位宽补零，未知位宽的按"最小可容纳当前值的宽度"补零
+// （负数按 64 位补码，与运行期存储宽度一致）。rt 无效便回落十进制。
+std::string FormatIntRadix(long long v, int radix, const std::string& iecType);
 
 struct IrSymbol { std::string name; std::string type; };
 // type 取值：历史为 "bool" | "int"；后续阶段扩展为 IEC 基本类型规范名
@@ -106,6 +139,11 @@ constexpr int OP_SERVO_MOVE = 105, OP_SERVO_HOME = 106, OP_SERVO_ENABLE = 107,
               OP_SERVO_JOG = 108, OP_SERVO_STOP = 109, OP_SERVO_PARAM = 110;
 constexpr int OP_JMP = 111, OP_JMP_IF_BIT_CLEAR = 112, OP_JMP_IF_BIT_SET = 113,
               OP_ST_CALL = 114;
+// 段结束标记（third_party/ladder/intcode.h 的 INT_END_OF_PROGRAM）。解释器的
+// case 255 直接 `pc = n; return`，所以**任何被内联进段的 POU 体都必须先剥掉它** ——
+// 否则调用点之后的语句整段不执行。跨语言内联（非 ST 的 FB/FUNCTION）依赖这个常量，
+// 故提到 ir:: 而不是让宿主各自写 255。
+constexpr int OP_END_OF_PROGRAM = 255;
 
 // ---- 浮点（REAL/LREAL）Op 变体 ----
 // 与整数版语义一一对应，但只读写浮点槽：类型分派在 codegen 期按声明类型完成
@@ -264,6 +302,15 @@ constexpr int OP_REAL_IS_OK = 201;       // vars[n1] := real[n2] 有限（非 Na
 // 32 位那份做不到（会把高 32 位截掉）。
 constexpr int OP_BITS_TO_LREAL = 244;    // real[n1] := 以 vars[n2] 的 64 位为 IEEE754 双精度位型
 constexpr int OP_LREAL_TO_BITS = 245;    // vars[n1] := real[n2] 的 IEEE754 双精度位型
+// 按位取反（位串语义）。与 OP_NOT(27) 分开是有意的：
+//   · OP_NOT 是**逻辑非**（!x → 0/1），它是 ST 里 !、边沿检测、布尔归一化的承重
+//     原语，改语义会波及十几处降级；
+//   · IEC 61131-3 对位串/整型的 NOT 要求**按位取反**（结果类型 = 操作数类型）。
+// 两者对 BOOL 等价、对 WORD/DWORD/LINT 等不等价，故分成两个 Op。
+// literal = 声明位宽（8/16/32/64…）。literal 缺省/非法时按 64 位存储宽度取反，
+// 与 ROL/ROR 的缺省口径一致。位宽由 codegen 按声明类型下传（ST）或由宿主在装载期
+// 按声明表补注（LD/FBD：元件只存变量名，编译期拿不到类型）。
+constexpr int OP_BIT_NOT = 246;          // vars[n1] := ~vars[n2]，在 literal 位宽内取反
 
 // 数组批量运算族（信捷"数组批量运算"组 + 传送族的块指令）。数组以**基名**寻址：
 // 元素槽是 "基名[i]" 文本键（与 OP_ELEM_* 的运行期元素名同构），aux = 首维下界

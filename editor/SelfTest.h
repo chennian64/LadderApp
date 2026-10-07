@@ -10,3 +10,5 @@ class QString;
 int RunSelfTest(const QString& samplePath);
 // ESI 解析/清洗/非交互导入自检（0=通过）；--selftest 内部先于链路自检执行
 int RunEsiSelfTest();
+// EtherCAT 从站清单（网络组态拓扑）自检：站号重编 / 类别推断 / 工程文件往返
+int RunEcatSlavesSelfTest();

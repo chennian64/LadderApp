@@ -7,6 +7,14 @@
 //      TYPE 文本并入 ProjectDoc::stTypes，checkSyntax / refreshStSupport /
 //      RuntimeEngine::LoadAndCompile 三条链路都按"工程自带 POU"处理，无需改动；
 //   3) LibraryRef 只作台账：列表展示、删除库时反删对应 POU/TYPE、防同名重复导入。
+// 库分两个级别（按 POU 的 language 区分，不是文件级开关）：
+//   · 源码级（st/il/fbd/sfc/ld）：带源码，导入后可查看、可调试；
+//   · IR 级（language == "ir"）：POU 只有编译产物（ir.ops）+ 接口声明表（vars），
+//     没有任何源码 —— 导入后可调用、可监视变量，但看不到实现、不能调试。
+//     编译/链接按"保存期产物直接用"处理（与 LD POU 的 ir.ops 同一待遇）。
+//     导出端（编辑器库管理器"创建库"的 IR 级选项）负责把源码 POU 编译成 IR 并
+//     剥掉全部源码字段；ST POU 的接口从声明段抽出填进 vars（含 FUNCTION 返回值
+//     变量 = 与 POU 同名的 VAR 声明，非 ST 族的既有约定）。
 // 纯 C++17（无 Qt）：UI 在 editor/LibraryManagerDialog.{h,cpp}。
 #pragma once
 #include <string>

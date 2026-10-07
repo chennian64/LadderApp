@@ -25,8 +25,12 @@
 #include <QScreen>
 #include <stdio.h>
 #include <stdlib.h>
+#include <cstring>
 #include <iostream>
+#include <string>
+#include <vector>
 #include "ldmicro.h"
+#include "ladderapp/common/TimeText.hpp"
 
 // Allocate memory on a local heap
 static HANDLE MainHeap = nullptr;
@@ -77,38 +81,183 @@ void UiPort::CheckHeap(char *file, int line)
 //-----------------------------------------------------------------------------
 // Like malloc/free, but memsets memory allocated to all zeros. Also TODO some
 // checking and something sensible if it fails.
+//
+// 节点代际号：中间码里的 INT_SIMULATE_* Op 携带**指向 ElemLeaf::poweredAfter 的
+// 裸指针**。而工程重载（LoadProjectFromBuffer -> FreeEntireProgram）、撤销重做
+// （PopProgramStack 整程序 memcpy 换入另一批 rungs）、增删改元件，都会释放并重建
+// 节点 —— 旧中间码的指针随即悬空，重放时写的是已释放内存，画布涂色于是随机错乱
+//（典型症状：常闭触点被取反画成"导通"，下游线圈反而暗着）。
+// 这里在**分配/释放的唯一入口**自增一个进程级计数：Simulate 重放前比对
+// GenerateIntermediateCode 时记下的值，一变就重编中间码，不去猜"到底有没有重载过"。
+//
+// 刻意做成进程级而不是挂在 PlcProgram / IntCodeBuilder 上：撤销栈的
+// PushProgramStack/PopProgramStack 对 PlcProgram 是整体 memcpy，挂在里面的计数会被
+// 一起回滚（换回一个"看起来没变"的旧代号），反而给出假的"仍然有效"判据。
+// 挂在 IntCodeBuilder 上同理 —— 它与被指的那批节点同生共死。
+// 进程级的粒度偏粗（改 A 页会让 B 页重编一次），但重编是纯函数、代价是每次一帧，
+// 换来的正确性值得；真要收紧可退到按节点地址集合做指纹比对。
 //-----------------------------------------------------------------------------
+static unsigned long long g_nodeEpoch = 1;
+unsigned long long UiPort::NodeEpoch()
+{
+    return g_nodeEpoch;
+}
+void UiPort::BumpNodeEpoch()
+{
+    g_nodeEpoch++;
+}
 void *UiPort::CheckMalloc(size_t n)
 {
+    BumpNodeEpoch();
     void *p = UiPort::HeapAllocQ(MainHeap, HEAP_ZERO_MEMORY, n);
     return p;
 }
 void UiPort::CheckFree(void *p)
 {
+    BumpNodeEpoch();
     UiPort::HeapFreeQ(MainHeap, 0, p);
 }
 
 //-----------------------------------------------------------------------------
 // For error messages to the user; printf-like, to a message box.
+//
+// 诊断同时进 stderr 和一份可交接的采集表：WIN32 子系统里没人看 stderr，而
+// 编辑器需要知道"这次编译到底报了什么"。Error 只采集，Fatal 额外置失败标志
+// （见 ldmicro.h 里 LdUtil 的注释：判据是"继续产码是不是错程序"）。
 //-----------------------------------------------------------------------------
+namespace {
+// 一条诊断 = 文本 + **坐标**。文本是给人看的，坐标是给上位机跳转用的：
+// "这条错在第几级"只有产码期知道（见 LdUtil::SetDiagRung 的登记点），事后从
+// 消息文本里反推名字/位置既不可靠也会随措辞变。rung = 0 表示与具体某一级无关
+//（装载期/全局检查）。
+struct DiagEntry {
+    bool fatal{false};
+    int rung{0};
+    std::string text;
+};
+std::vector<DiagEntry>& DiagStore()
+{
+    static std::vector<DiagEntry> store;
+    return store;
+}
+int& DiagRungCurrent()
+{
+    static int rung = 0;
+    return rung;
+}
+bool& DiagFatal()
+{
+    static bool flag = false;
+    return flag;
+}
+// 一个病态程序（例如按级数线性展开的移位寄存器）能造出海量诊断，按上限截断，
+// 免得诊断表本身把内存吃掉。
+constexpr size_t MAX_DIAGNOSTICS = 256;
+
+void DiagAdd(bool fatal, const std::string& text)
+{
+    if(fatal) DiagFatal() = true;
+    if(DiagStore().size() >= MAX_DIAGNOSTICS)
+        return;
+    DiagEntry e;
+    e.fatal = fatal;
+    e.rung = DiagRungCurrent();
+    e.text = text;
+    DiagStore().push_back(e);
+    fprintf(stderr, "LdUtil::%s: %s\n", fatal ? "Fatal" : "Error", text.c_str());
+}
+
+// vsprintf 进定长栈缓冲是本类自己的溢出源（消息里带用户输入的名字），改 vsnprintf。
+std::string DiagFormat(const char* str, va_list f)
+{
+    char buf[1024];
+    vsnprintf(buf, sizeof(buf), str, f);
+    return buf;
+}
+}
+
 void LdUtil::Error(char *str, ...)
 {
     va_list f;
-    char buf[1024];
     va_start(f, str);
-    vsprintf(buf, str, f);
+    std::string text = DiagFormat(str, f);
     va_end(f);
-    // 原移植版把消息丢弃了，导致 oops() 静默退出；这里补上 stderr 输出
-    fprintf(stderr, "LdUtil::Error: %s", buf);
+    DiagAdd(false, text);
 }
 void LdUtil::Error(const char *str, ...)
 {
     va_list f;
-    char buf[1024];
     va_start(f, str);
-    vsprintf(buf, str, f);
+    std::string text = DiagFormat(str, f);
     va_end(f);
-    fprintf(stderr, "LdUtil::Error: %s", buf);
+    DiagAdd(false, text);
+}
+void LdUtil::Fatal(const char *str, ...)
+{
+    va_list f;
+    va_start(f, str);
+    std::string text = DiagFormat(str, f);
+    va_end(f);
+    DiagAdd(true, text);
+}
+void LdUtil::SetDiagRung(int rung)
+{
+    DiagRungCurrent() = rung;
+}
+void LdUtil::CopyBack(char *dst, size_t cap, const char *src)
+{
+    if(dst == nullptr || cap == 0)
+        return;
+    if(src == nullptr) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t n = strlen(src);
+    if(n > cap - 1) {
+        LdUtil::Error(Lang::Tr("Text too long (%d characters max), truncated: <%s>."),
+                      static_cast<int>(cap - 1), src);
+        n = cap - 1;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+void LdUtil::ResetDiagnostics()
+{
+    DiagStore().clear();
+    DiagFatal() = false;
+    DiagRungCurrent() = 0;
+}
+bool LdUtil::HasFatal()
+{
+    return DiagFatal();
+}
+const char *LdUtil::Diagnostics()
+{
+    static std::string text;
+    text.clear();
+    for(const auto& d : DiagStore()) {
+        if(!text.empty()) text += '\n';
+        if(d.fatal) text += "致命: ";
+        text += d.text;
+    }
+    return text.c_str();
+}
+// 带坐标的诊断：每行 "rung\t致命\t文本"（rung 1 基，0 = 与某一级无关）。
+// 与 Diagnostics() 同一份采集表，只是多带一列 —— 纯文本的那个接口保持原样，
+// 别处（自检、老日志）还在按它解析。
+const char *LdUtil::DiagnosticsEx()
+{
+    static std::string text;
+    text.clear();
+    for(const auto& d : DiagStore()) {
+        if(!text.empty()) text += '\n';
+        text += std::to_string(d.rung);
+        text += '\t';
+        text += d.fatal ? "1" : "0";
+        text += '\t';
+        text += d.text;
+    }
+    return text.c_str();
 }
 
 //-----------------------------------------------------------------------------
@@ -239,3 +388,49 @@ char *LdUtil::IoTypeToString(int ioType)
         default:                        return Lang::Tr("<corrupt!>");
     }
 }
+
+//-----------------------------------------------------------------------------
+// 定时器整定值（PT）文本 → 微秒：标准时间格式 T#2s / T#200ms 的判据只留这一份
+// （声明与三分支的口径见 intcode.h 的 LdTime）。单位上要紧的两点：
+//   · 字面量走 common/TimeText 的**纳秒**入口再 /1000 —— 毫秒档会把 T#500us 截成 0，
+//     而 0 微秒的定时器是"当拍即通"，静默错；
+//   · 裸数字的口径由调用方给：元件字段里的是旧版本对话框写出的微秒值（"%f" 遗留），
+//     属性对话框里新输入的按毫秒。前者既不按毫秒重算也不静默接受 —— 代码生成时报
+//     一条诊断请用户改写成 T#… 形式，对话框一确认即自动升级成字面量。
+//-----------------------------------------------------------------------------
+namespace LdTime {
+Kind Resolve(char *text, long long *us, std::string *err, bool bareIsMs)
+{
+    auto bad = [err](const std::string &why) {
+        if(err != nullptr) *err = why;
+        return Kind::Bad;
+    };
+    if(text == nullptr || text[0] == '\0')
+        return bad(Lang::Tr("整定值为空：双击元件填延时（标准写法 T#2s / T#200ms）"));
+    if(std::strchr(text, '#') != nullptr) {
+        // 含 '#' 就一定是时长字面量（IEC 标识符里不可能有 '#'）：写错了当场点名，
+        // 不退回"按变量名处理"—— 那只会换来一条无关的"未声明变量"。
+        long long ns = 0;
+        std::string why;
+        if(!ladderapp::ParseTimeTextNs(text, &ns, &why))
+            return bad(why + Lang::Tr("；标准写法如 T#2s / T#200ms / T#1.5s"));
+        *us = ns / 1000;
+        if(*us == 0)
+            return bad(Lang::Tr("整定值小于 1 微秒：定时器按微秒整定，写不出这么短的时间"));
+        return Kind::Literal;
+    }
+    if(!IntUtil::IsNumber(text)) return Kind::Name;
+    if(IntUtil::IsRealNumber(text))
+        return bad(Lang::Tr("实数常量不是合法整定值：小数请写成时长字面量（如 T#1.5s）"));
+    *us = IntUtil::CheckMakeNumber(text);
+    if(bareIsMs) *us *= 1000;   // 对话框输入按毫秒；元件字段里的旧值按微秒
+    return Kind::BareNumber;
+}
+
+std::string Text(long long us)
+{
+    if(us % 1000 == 0)
+        return "T#" + ladderapp::FormatTimeBody(ladderapp::TimeKind::Time, us / 1000);
+    return "T#" + std::to_string(us) + "us";   // 亚毫秒：只有 us 档能无损写出来
+}
+} // namespace LdTime
