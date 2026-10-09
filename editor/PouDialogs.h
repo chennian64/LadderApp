@@ -7,6 +7,7 @@
 class QLineEdit;
 class QComboBox;
 class QLabel;
+class QCheckBox;
 class PouDeclPane;
 
 // 新建 POU。五种语言都能写 PROGRAM / FUNCTION_BLOCK / FUNCTION（装载期对内联展开）；
@@ -28,6 +29,47 @@ private:
     QComboBox* m_kind{nullptr};
     QComboBox* m_lang{nullptr};
     QLabel* m_folderHint{nullptr};
+};
+
+// 添加 POU 子对象（CODESYS"添加对象"：动作/方法/属性/转移）。
+// 一个对话框按 kind 切换字段：
+//   动作/转移：名称 + 语言（五选）；
+//   方法：名称 + 语言 + 返回类型（可空）+ ABSTRACT/FINAL/OVERRIDE + 形参表；
+//   属性：名称 + 类型 + Get/Set 勾选 + 各自语言。
+// 校验：标识符合法、宿主内成员名唯一、展平名不与现有 POU 冲突；不合法时确定置灰。
+class NewMemberDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    NewMemberDialog(ladderapp::PouMemberKind kind,
+                    const ladderapp::ProjectDoc& doc,
+                    const QString& ownerName,
+                    QWidget* parent = nullptr);
+
+    ladderapp::PouMemberDoc Result() const;
+
+private:
+    ladderapp::PouMemberKind m_kind;
+    const ladderapp::ProjectDoc& m_doc;
+    QString m_owner;
+    QLineEdit* m_name{nullptr};
+    QComboBox* m_lang{nullptr};
+    QLabel* m_warn{nullptr};
+    QPushButton* m_okBtn{nullptr};
+    // 方法专用
+    QComboBox* m_returnType{nullptr};
+    QCheckBox* m_abstract{nullptr};
+    QCheckBox* m_final{nullptr};
+    QCheckBox* m_override{nullptr};
+    PouDeclPane* m_params{nullptr};
+    // 属性专用
+    QComboBox* m_propType{nullptr};
+    QCheckBox* m_hasGet{nullptr};
+    QCheckBox* m_hasSet{nullptr};
+    QComboBox* m_getLang{nullptr};
+    QComboBox* m_setLang{nullptr};
+
+    void refreshOk();
 };
 
 // 全局变量页（编辑 ProjectDoc::globals）：表格（十列声明表，类别列恒为 GLOBAL）

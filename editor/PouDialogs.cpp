@@ -2,9 +2,11 @@
 
 #include "PouDeclPane.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -22,6 +24,33 @@ const QRegularExpressionValidator* IdentValidator()
     static const QRegularExpressionValidator v(
         QRegularExpression(QStringLiteral("[A-Za-z_][A-Za-z0-9_]*")));
     return &v;
+}
+
+bool IsIdent(const QString& s)
+{
+    static const QRegularExpression re(
+        QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
+    return re.match(s).hasMatch();
+}
+
+// 五种语言下拉
+void FillLanguageCombo(QComboBox* cb)
+{
+    cb->addItem(QObject::tr("LD — 梯形图"), int(ladderapp::PouLanguage::Ld));
+    cb->addItem(QObject::tr("ST — 结构化文本"), int(ladderapp::PouLanguage::St));
+    cb->addItem(QObject::tr("IL — 指令表"), int(ladderapp::PouLanguage::Il));
+    cb->addItem(QObject::tr("FBD — 功能块图"), int(ladderapp::PouLanguage::Fbd));
+    cb->addItem(QObject::tr("SFC — 顺序功能图"), int(ladderapp::PouLanguage::Sfc));
+}
+
+// 常用 IEC 类型（可编辑，允许自定义结构/枚举类型名）
+const QStringList& CommonTypes()
+{
+    static const QStringList t = {
+        QStringLiteral("INT"),  QStringLiteral("DINT"), QStringLiteral("REAL"),
+        QStringLiteral("LREAL"), QStringLiteral("BOOL"), QStringLiteral("TIME"),
+        QStringLiteral("STRING"), QStringLiteral("WORD"), QStringLiteral("DWORD")};
+    return t;
 }
 } // namespace
 
@@ -133,6 +162,199 @@ ladderapp::PouDoc NewPouDialog::Result() const
                             std::string(ladderapp::PouKindName(p.kind)));
     }
     return p;
+}
+
+// ============================= 添加 POU 子对象 =============================
+
+NewMemberDialog::NewMemberDialog(ladderapp::PouMemberKind kind,
+                                 const ladderapp::ProjectDoc& doc,
+                                 const QString& ownerName,
+                                 QWidget* parent)
+    : QDialog(parent), m_kind(kind), m_doc(doc), m_owner(ownerName)
+{
+    QString title;
+    switch (kind) {
+    case ladderapp::PouMemberKind::Action:     title = tr("添加动作"); break;
+    case ladderapp::PouMemberKind::Method:     title = tr("添加方法"); break;
+    case ladderapp::PouMemberKind::Property:   title = tr("添加属性"); break;
+    case ladderapp::PouMemberKind::Transition: title = tr("添加转移"); break;
+    }
+    setWindowTitle(title);
+    setModal(true);
+
+    auto* lay = new QVBoxLayout(this);
+    auto* form = new QFormLayout;
+    lay->addLayout(form);
+
+    m_name = new QLineEdit(this);
+    m_name->setValidator(IdentValidator());
+    m_name->setPlaceholderText(tr("如 Reset、Speed"));
+    form->addRow(tr("名称"), m_name);
+
+    if (kind != ladderapp::PouMemberKind::Property) {
+        m_lang = new QComboBox(this);
+        FillLanguageCombo(m_lang);
+        form->addRow(tr("实现语言"), m_lang);
+    }
+
+    if (kind == ladderapp::PouMemberKind::Method) {
+        m_returnType = new QComboBox(this);
+        m_returnType->setEditable(true);
+        m_returnType->addItem(tr("（无返回值）"), QString());
+        for (const QString& t : CommonTypes()) m_returnType->addItem(t, t);
+        m_returnType->setCurrentIndex(2);   // 默认 INT（CODESYS 同默认）
+        form->addRow(tr("返回类型"), m_returnType);
+
+        m_abstract = new QCheckBox(QStringLiteral("ABSTRACT"), this);
+        m_final = new QCheckBox(QStringLiteral("FINAL"), this);
+        m_override = new QCheckBox(QStringLiteral("OVERRIDE"), this);
+        auto* flags = new QWidget(this);
+        auto* fl = new QHBoxLayout(flags);
+        fl->setContentsMargins(0, 0, 0, 0);
+        fl->addWidget(m_abstract);
+        fl->addWidget(m_final);
+        fl->addWidget(m_override);
+        fl->addStretch();
+        form->addRow(tr("标记"), flags);
+
+        // 形参表（头由模型生成：五语言统一在此声明，不用在 ST 体内另写 VAR_INPUT）
+        auto* plabel = new QLabel(tr("形参表"), this);
+        lay->addWidget(plabel);
+        m_params = new PouDeclPane(this);
+        m_params->SetTitle(tr("方法形参（VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT）"));
+        m_params->LoadDecl(QString());
+        m_params->SetDeclView(0);
+        lay->addWidget(m_params, 1);
+    } else if (kind == ladderapp::PouMemberKind::Property) {
+        m_propType = new QComboBox(this);
+        m_propType->setEditable(true);
+        for (const QString& t : CommonTypes()) m_propType->addItem(t, t);
+        m_propType->setCurrentIndex(0);   // 默认 INT
+        form->addRow(tr("类型"), m_propType);
+
+        m_hasGet = new QCheckBox(tr("Get（读取访问器）"), this);
+        m_hasGet->setChecked(true);
+        m_getLang = new QComboBox(this);
+        FillLanguageCombo(m_getLang);
+        auto* getRow = new QWidget(this);
+        auto* gl = new QHBoxLayout(getRow);
+        gl->setContentsMargins(0, 0, 0, 0);
+        gl->addWidget(m_hasGet);
+        gl->addWidget(m_getLang, 1);
+        form->addRow(tr("读取"), getRow);
+
+        m_hasSet = new QCheckBox(tr("Set（写入访问器）"), this);
+        m_setLang = new QComboBox(this);
+        FillLanguageCombo(m_setLang);
+        auto* setRow = new QWidget(this);
+        auto* sl = new QHBoxLayout(setRow);
+        sl->setContentsMargins(0, 0, 0, 0);
+        sl->addWidget(m_hasSet);
+        sl->addWidget(m_setLang, 1);
+        form->addRow(tr("写入"), setRow);
+
+        connect(m_hasGet, &QCheckBox::toggled, this, &NewMemberDialog::refreshOk);
+        connect(m_hasSet, &QCheckBox::toggled, this, &NewMemberDialog::refreshOk);
+    }
+
+    m_warn = new QLabel(this);
+    m_warn->setStyleSheet(QStringLiteral("color:#e5534b"));
+    m_warn->setWordWrap(true);
+    lay->addWidget(m_warn);
+
+    auto* buttons = new QDialogButtonBox(
+        QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    m_okBtn = buttons->button(QDialogButtonBox::Ok);
+    m_okBtn->setEnabled(false);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    lay->addWidget(buttons);
+
+    connect(m_name, &QLineEdit::textChanged, this, &NewMemberDialog::refreshOk);
+    refreshOk();
+
+    if (kind == ladderapp::PouMemberKind::Method)
+        resize(440, 520);
+    else if (kind == ladderapp::PouMemberKind::Property)
+        resize(420, 280);
+    else
+        resize(380, 210);
+}
+
+void NewMemberDialog::refreshOk()
+{
+    QString err;
+    const QString name = m_name->text().trimmed();
+    if (name.isEmpty()) {
+        err = tr("请输入名称。");
+    } else if (!IsIdent(name)) {
+        err = tr("名称必须是合法 IEC 标识符（字母或下划线开头）。");
+    } else {
+        // 宿主内成员名唯一
+        if (const auto* owner = m_doc.FindPou(m_owner.toStdString())) {
+            for (const auto& m : owner->members) {
+                if (m.name == name.toStdString()) {
+                    err = tr("宿主 %1 下已存在同名成员。").arg(m_owner);
+                    break;
+                }
+            }
+        }
+        // 展平名 <宿主>_<成员> 不与现有 POU 冲突
+        if (err.isEmpty()) {
+            const std::string flat = ladderapp::FlatMemberName(
+                m_owner.toStdString(), name.toStdString());
+            for (const auto& p : m_doc.pous) {
+                if (p.name == flat) {
+                    err = tr("内部展平名 %1 与现有 POU 冲突，请换个名字。")
+                              .arg(QString::fromStdString(flat));
+                    break;
+                }
+            }
+        }
+    }
+    if (m_kind == ladderapp::PouMemberKind::Property) {
+        m_getLang->setEnabled(m_hasGet->isChecked());
+        m_setLang->setEnabled(m_hasSet->isChecked());
+        if (err.isEmpty() && !m_hasGet->isChecked() && !m_hasSet->isChecked())
+            err = tr("属性至少需要一个访问器（Get 或 Set）。");
+    }
+    m_warn->setText(err);
+    m_okBtn->setEnabled(err.isEmpty());
+}
+
+ladderapp::PouMemberDoc NewMemberDialog::Result() const
+{
+    ladderapp::PouMemberDoc m;
+    m.name = m_name->text().trimmed().toStdString();
+    m.kind = m_kind;
+    if (m_kind == ladderapp::PouMemberKind::Property) {
+        m.propType = m_propType->currentText().trimmed().toStdString();
+        const bool get = m_hasGet->isChecked();
+        const bool set = m_hasSet->isChecked();
+        m.language = ladderapp::PouLanguage(
+            (get ? m_getLang : m_setLang)->currentData().toInt());
+        m.getter.present = get;
+        if (get)
+            m.getter.language = ladderapp::PouLanguage(
+                m_getLang->currentData().toInt());
+        m.setter.present = set;
+        if (set)
+            m.setter.language = ladderapp::PouLanguage(
+                m_setLang->currentData().toInt());
+        return m;
+    }
+    m.language = ladderapp::PouLanguage(m_lang->currentData().toInt());
+    if (m_kind == ladderapp::PouMemberKind::Method) {
+        const QVariant data = m_returnType->currentData();
+        m.returnType = (data.isValid() ? data.toString()
+                                       : m_returnType->currentText().trimmed())
+                           .toStdString();
+        m.isAbstract = m_abstract->isChecked();
+        m.isFinal = m_final->isChecked();
+        m.isOverride = m_override->isChecked();
+        m.vars = m_params->Vars();
+    }
+    return m;
 }
 
 GlobalsDialog::GlobalsDialog(const std::vector<ladderapp::VarDecl>& initial,

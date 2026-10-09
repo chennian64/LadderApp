@@ -193,6 +193,7 @@ constexpr int INT_SET_VARIABLE_TO_FVAR = 138;   // name1 := name2（浮点拷贝
         unsigned long long _codeEpoch{0};
         unsigned int _genSymCountParThis{0};
         unsigned int _genSymCountParOut{0};
+        unsigned int _genSymCountFeedPin{0};
         unsigned int _genSymCountOneShot{0};
         unsigned int _genSymCountContacts{0};
         unsigned int _genSymCountFormattedString{0};
@@ -262,6 +263,11 @@ constexpr int INT_SET_VARIABLE_TO_FVAR = 138;   // name1 := name2（浮点拷贝
         void resetGenRun(){_isGenRun=false;}
         int GetIntCodeLen()const{return _intCodeLen;}
         IntOp* GetIntCode()const{return _intCode;}
+        // 断点挂点：每级梯级首条 Op 的下标（GenerateIntermediateCode 填写；
+        // 注释级/禁用级 = -1）。Simulate 的"运行到断点"按它命中 -- 每级产码
+        // 的第一条就是 $rung_top 拷贝，顶层顺序位置，不可能与 IF 体内的
+        // 嵌套派发 pc 重合。
+        int rungFirstOpPc[MAX_RUNGS];
         // 本份中间码产出于哪个节点代际（见 miscutil.cpp 的 NodeEpoch 说明）。
         unsigned long long GetCodeEpoch()const{return _codeEpoch;}
         // 中间码是否已因节点释放/重建而失效。失效后里面的 poweredAfter 裸指针
@@ -272,6 +278,8 @@ constexpr int INT_SET_VARIABLE_TO_FVAR = 138;   // name1 := name2（浮点拷贝
     private:
         void GenSymParThis(char *dest);
         void GenSymParOut(char *dest);
+        // B3：喂养支路的内部临时位名（引脚字段里没有存量名字时现合成）
+        void GenSymFeedPin(char *dest);
         void GenSymOneShot(char *dest);
         void GenSymContacts(char *dest);
         void GenSymFormattedString(char *dest);

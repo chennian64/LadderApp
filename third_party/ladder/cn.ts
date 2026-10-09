@@ -538,7 +538,7 @@
         <location filename="coildialog.cpp" line="57"/>
         <location filename="contactsdialog.cpp" line="71"/>
         <source>Source</source>
-        <translation>来源</translation>
+        <translation type="obsolete">来源</translation>
     </message>
     <message>
         <location filename="coildialog.cpp" line="70"/>
@@ -564,12 +564,12 @@
         <location filename="coildialog.cpp" line="84"/>
         <location filename="contactsdialog.cpp" line="85"/>
         <source>Internal Relay</source>
-        <translation>内部线圈</translation>
+        <translation type="obsolete">内部线圈</translation>
     </message>
     <message>
         <location filename="coildialog.cpp" line="85"/>
         <source>Pin on MCU</source>
-        <translation>端子</translation>
+        <translation type="obsolete">端子</translation>
     </message>
     <message>
         <location filename="coildialog.cpp" line="62"/>
@@ -585,12 +585,12 @@
     <message>
         <location filename="contactsdialog.cpp" line="87"/>
         <source>Input pin</source>
-        <translation>输入端子</translation>
+        <translation type="obsolete">输入端子</translation>
     </message>
     <message>
         <location filename="contactsdialog.cpp" line="89"/>
         <source>Output pin</source>
-        <translation>输出端子</translation>
+        <translation type="obsolete">输出端子</translation>
     </message>
     <message>
         <location filename="contactsdialog.cpp" line="110"/>
@@ -813,7 +813,7 @@ Do you want to save the changes?</source>
         <location filename="coildialog.cpp" line="86"/>
         <location filename="contactsdialog.cpp" line="91"/>
         <source>Variable bit</source>
-        <translation>变量位</translation>
+        <translation type="obsolete">变量位</translation>
     </message>
     <message>
         <location filename="maincontrols.cpp" line="110"/>
@@ -970,12 +970,12 @@ Do you want to save the changes?</source>
     <message>
         <location filename="contactsdialog.cpp" line="93"/>
         <source>Timer pin</source>
-        <translation>计时器</translation>
+        <translation type="obsolete">计时器</translation>
     </message>
     <message>
         <location filename="contactsdialog.cpp" line="95"/>
         <source>Counter pin</source>
-        <translation>计数器</translation>
+        <translation type="obsolete">计数器</translation>
     </message>
     <message>
         <location filename="maincontrols.cpp" line="120"/>
@@ -1426,6 +1426,12 @@ Do you want to save the changes?</source>
         <location filename="insertassistant.cpp"/>
         <source>Interface</source>
         <translation>接口</translation>
+    </message>
+    <message>
+        <location filename="contactsdialog.cpp"/>
+        <location filename="coildialog.cpp"/>
+        <source>Variable or direct address (%IX0.0 input / %QX0.0 output / %MX0.0 internal)</source>
+        <translation>变量名或直接地址（%IX0.0 输入 / %QX0.0 输出 / %MX0.0 内部位）</translation>
     </message>
 </context>
 </TS>

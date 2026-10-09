@@ -67,7 +67,13 @@ target_link_libraries(ladderEditor PRIVATE
     Qt6::Svg    # AppIcons 内联 SVG 图标渲染（QSvgRenderer）
     Qt6::Network # LA1 设备通信（DeviceClient 的 QTcpSocket）
     Qt6::Test   # --uitest 的真实鼠标/键盘事件（QTest::mouseClick / keyClicks）
+    Qt6::PrintSupport # 文件→打印梯形图（QPrinter/QPrintDialog）
 )
+
+# --shot/--uitest 夹具的 main 帧很大（/RTC1 下所有子作用域的局部量合计在
+# 1MB 默认栈保留的边缘，加几十字节就会在调用最深的探针里 0xC00000FD：
+# 事件日志 P7=c00000fd、EXIT=127）。保留提到 32MB，一劳永逸。
+target_link_options(ladderEditor PRIVATE "/STACK:33554432")
 
 # ladder.dll / ethercatlib.dll 随 exe 输出（运行时同目录解析）
 add_custom_command(TARGET ladderEditor POST_BUILD

@@ -68,11 +68,52 @@ void RuntimeLauncher::start(const QString& program, const QStringList& args,
     si.hStdOutput = (out != INVALID_HANDLE_VALUE) ? out : ::GetStdHandle(STD_OUTPUT_HANDLE);
     si.hStdError = si.hStdOutput;
 
+    // 只继承三个标准句柄：bInheritHandles=TRUE 但不给清单时，会把进程里
+    // **所有**可继承句柄（例如 ctest 捕获本进程输出用的管道）一并传给
+    // runtime —— 本进程退出后 runtime 仍攥着那些写端，ctest 读子进程输出
+    // 等不到 EOF，会一直挂到超时。用 STARTUPINFOEX 的句柄清单把继承范围
+    // 收窄为清单内的三个标准句柄（清单优先于"全部可继承句柄"）。
+    std::vector<HANDLE> inheritList;
+    const auto addInherit = [&inheritList](HANDLE h) {
+        if (h == nullptr || h == INVALID_HANDLE_VALUE) return;
+        for (HANDLE e : inheritList)
+            if (e == h) return;
+        inheritList.push_back(h);
+    };
+    addInherit(si.hStdInput);
+    addInherit(si.hStdOutput);
+    addInherit(si.hStdError);
+    // 句柄清单里的每个句柄必须带可继承标记，否则 CreateProcess 直接报
+    // ERROR_INVALID_PARAMETER(87)：父进程的 stdout 是 ctest 给的管道句柄，
+    // 它的继承标记未必保留。我们是该句柄在本进程内的持有者，补标记不影响 ctest。
+    for (HANDLE h : inheritList)
+        ::SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+
+    STARTUPINFOEXA siex{};
+    siex.StartupInfo = si;
+    SIZE_T attrBytes = 0;
+    ::InitializeProcThreadAttributeList(nullptr, 1, 0, &attrBytes);
+    std::vector<char> attrStorage(attrBytes);
+    siex.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
+        attrStorage.data());
+    BOOL attrOk = ::InitializeProcThreadAttributeList(siex.lpAttributeList, 1, 0,
+                                                       &attrBytes);
+    if (attrOk)
+        attrOk = ::UpdateProcThreadAttribute(
+            siex.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inheritList.data(),
+            static_cast<DWORD>(inheritList.size() * sizeof(HANDLE)), nullptr,
+            nullptr);
+
     PROCESS_INFORMATION pi{};
     std::vector<char> buf(cmd.begin(), cmd.end());
     buf.push_back('\0');
-    const BOOL ok = ::CreateProcessA(nullptr, buf.data(), nullptr, nullptr, TRUE,
-                                     CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    const BOOL ok = attrOk && ::CreateProcessA(
+        nullptr, buf.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+        &siex.StartupInfo, &pi);
+    if (siex.lpAttributeList != nullptr)
+        ::DeleteProcThreadAttributeList(siex.lpAttributeList);
     ::CloseHandle(stdinRd);
     if (out != INVALID_HANDLE_VALUE) ::CloseHandle(out);
     if (!ok) {

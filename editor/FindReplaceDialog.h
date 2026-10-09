@@ -1,10 +1,12 @@
 #pragma once
 // 查找/替换（CODESYS 的 编辑→查找 / 编辑→替换）：非模态小窗，作用于当前页签的
-// 文本编辑器 —— ST 正文、IL 正文、声明区的源码视图都是 QPlainTextEdit，
-// 图形页（LD/FBD/SFC）没有文本缓冲，故入口按当前页置灰。
+// 编辑器 —— ST 正文、IL 正文、声明区的源码视图都是 QPlainTextEdit；LD 图形页
+// 没有文本缓冲，但接线到 MainControl 的 LdFind/LdReplace*（CODESYS 的
+// IEditorBasedFindReplace 口径：图形页也能查找替换，命中即选中并滚到可见）。
+// FBD/SFC 依旧没有文本缓冲也没有 LD 实参表，入口按当前页置灰。
 //
-// 目标编辑器由宿主在每次打开时 SetTarget 指定：对话框自己不跟踪焦点，
-// 免得切页签时悄悄改到另一个 POU 的文本上。
+// 目标编辑器由宿主在每次打开时 SetTarget / SetLdTarget 指定：对话框自己不跟踪
+// 焦点，免得切页签时悄悄改到另一个 POU 的文本上。两者互斥：设一个就清另一个。
 //
 // 三个匹配选项（区分大小写 / 全字匹配 / 正则）落 QSettings 的 find/* 键，
 // 与「工具→选项」页共用同一份设置。
@@ -20,6 +22,7 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
+class MainControl;
 
 class FindReplaceDialog : public MDialog
 {
@@ -29,6 +32,8 @@ public:
 
     // 换目标编辑器（宿主在每次显示对话框前调用）
     void SetTarget(QPlainTextEdit* edit);
+    // LD 图形页目标：查找/替换走 MainControl 的实参表遍历
+    void SetLdTarget(MainControl* ld);
     // 显示并把焦点交给"查找内容"。replaceMode=true 时连替换那一行一起启用。
     // 目标为空时不进对话框，直接回 false（入口本就该是灰的）。
     bool Open(bool replaceMode);
@@ -70,5 +75,6 @@ private:
     QLabel* m_result{nullptr};
 
     QPointer<QPlainTextEdit> m_edit;
+    QPointer<MainControl> m_ld;
     bool m_replaceMode{false};
 };

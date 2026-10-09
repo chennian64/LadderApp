@@ -23,6 +23,8 @@
 #include "ladderapp/common/ProjectDoc.hpp"
 #include "ladderapp/common/IrModel.hpp"
 #include "ladderapp/iec/SfcModel.hpp"
+#include "ladderapp/iec/FbdModel.hpp"
+#include "ladderapp/iec/FbdCompiler.hpp"
 
 namespace {
 
@@ -831,7 +833,8 @@ int RunSelfTest(const QString& samplePath)
     }
 
     // 5. SFC 画布往返：模型 -> SfcScene 图元 -> Chart() -> JSON -> 模型。
-    //    转换优先级 (PRIORITY := n) 是编辑器可写字段，图元层与 JSON 层都得活下来
+    //    转换优先级 (PRIORITY := n) 与 jump 跳转标记是编辑器可写字段，
+    //    图元层与 JSON 层都得活下来（jump 是纯视图标记，默认 false）
     {
         ladderapp::SfcChart src;
         src.actions.push_back({"A", "Y0 := 1;"});
@@ -848,21 +851,92 @@ int RunSelfTest(const QString& samplePath)
         src.steps = {s0, s1};
         src.transitions.push_back({"t0", {"s0"}, {"s1"}, "SX", 2});
         src.transitions.push_back({"t1", {"s0"}, {"s1"}, "SY", 0});
+        // 字段顺序：id,from,to,condition,priority,language,jump
+        src.transitions.push_back({"t2", {"s1"}, {"s0"}, "BACK", 0, "", true});
         SfcScene scene;
         scene.LoadChart(src);
         const ladderapp::SfcChart got = scene.Chart();
-        if (got.transitions.size() != 2 || got.transitions[0].priority != 2 ||
+        if (got.transitions.size() != 3 || got.transitions[0].priority != 2 ||
             got.transitions[1].priority != 0)
             fail("SfcScene 往返丢失转换优先级");
         if (got.transitions.empty() ||
             got.transitions[0].from != std::vector<std::string>{"s0"} ||
             got.transitions[0].to != std::vector<std::string>{"s1"})
             fail("SfcScene 往返丢失转换端点");
+        if (!got.transitions[2].jump || got.transitions[0].jump)
+            fail("SfcScene 往返丢失/错带 jump 标记");
         std::string serr;
         ladderapp::SfcChart viaJson;
         if (!ladderapp::SfcFromJson(ladderapp::SfcToJson(got), viaJson, serr) ||
             viaJson.transitions[0].priority != 2)
             fail("SFC JSON 往返丢失转换优先级: " + serr);
+        if (viaJson.transitions.size() != 3 || !viaJson.transitions[2].jump ||
+            viaJson.transitions[0].jump)
+            fail("SFC JSON 往返丢失/错带 jump 标记: " + serr);
+    }
+
+    // 5b. FBD 引脚修饰：JSON 往返保留 mod；编译器对 N 发出 kNot(27)；
+    //     S/R 只允许落在 out 赋值节点上（落 block 必须报错）
+    {
+        ladderapp::FbdGraph g;
+        ladderapp::FbdNode vx;
+        vx.id = "x"; vx.kind = "var"; vx.label = "X";
+        ladderapp::FbdNode cc;
+        cc.id = "c"; cc.kind = "const"; cc.value = 1;
+        ladderapp::FbdNode an;
+        an.id = "a"; an.kind = "block"; an.blockType = "AND";
+        ladderapp::FbdNode oy;
+        oy.id = "y"; oy.kind = "out"; oy.label = "Y";
+        g.nodes = {vx, cc, an, oy};
+        // 字段顺序：from,fromPin,to,toPin,mod
+        g.edges.push_back({"x", 0, "a", 0, "N"});
+        g.edges.push_back({"c", 0, "a", 1, ""});
+        g.edges.push_back({"a", 0, "y", 0, ""});
+
+        ladderapp::FbdGraph g2;
+        std::string ferr;
+        if (!ladderapp::FbdFromJson(ladderapp::FbdToJson(g), g2, ferr))
+            fail("FBD mod JSON 往返失败: " + ferr);
+        if (g2.edges.size() != 3 || g2.edges[0].mod != "N" ||
+            !g2.edges[1].mod.empty() || !g2.edges[2].mod.empty())
+            fail("FBD JSON 往返丢失/错带引脚修饰 mod");
+
+        ladderapp::FbdCompiler fc;
+        const std::vector<std::pair<std::string, std::string>> typed = {
+            {"X", "BOOL"}, {"Y", "BOOL"}};
+        ladderapp::FbdCompileResult r =
+            fc.Compile("fbmod", g2, {"X", "Y"}, nullptr, &typed, nullptr, "");
+        if (!r.errors.empty())
+            fail("FBD N 修饰编译报错: " + r.errors.front().message);
+        bool hasNot = false;
+        for (const ladderapp::IrOp& op : r.ops)
+            if (op.op == 27) { hasNot = true; break; }
+        if (!hasNot)
+            fail("FBD N 修饰未生成 kNot(27) 运算");
+
+        // S 修饰 -> out 节点：合法（条件置位）。直接 var X -> out Y，边上挂 S
+        ladderapp::FbdGraph gs;
+        gs.nodes = {vx, oy};
+        gs.edges.push_back({"x", 0, "y", 0, "S"});
+        ladderapp::FbdCompileResult rs =
+            fc.Compile("fbmod", gs, {"X", "Y"}, nullptr, &typed, nullptr, "");
+        if (!rs.errors.empty())
+            fail("FBD S 修饰作用于 out 时不应报错: " + rs.errors.front().message);
+
+        // S 修饰 -> block 输入引脚：非法（S/R 只对 out 赋值节点有意义）
+        ladderapp::FbdGraph gb;
+        ladderapp::FbdNode vx2 = vx;
+        ladderapp::FbdNode cc2 = cc;
+        ladderapp::FbdNode an2 = an;
+        ladderapp::FbdNode oy2 = oy;
+        gb.nodes = {vx2, cc2, an2, oy2};
+        gb.edges.push_back({"x", 0, "a", 0, "S"});   // S 落在 AND 块脚上
+        gb.edges.push_back({"c", 0, "a", 1, ""});
+        gb.edges.push_back({"a", 0, "y", 0, ""});
+        ladderapp::FbdCompileResult rb =
+            fc.Compile("fbmod", gb, {"X", "Y"}, nullptr, &typed, nullptr, "");
+        if (rb.errors.empty())
+            fail("FBD S 修饰落在 block 输入脚上应报错却通过了");
     }
 
     if (failures == 0) {

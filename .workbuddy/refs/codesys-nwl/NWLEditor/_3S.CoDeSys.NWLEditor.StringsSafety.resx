@@ -1,0 +1,293 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+<resheader name="resmimetype"><value>text/microsoft-resx</value></resheader><resheader name="version"><value>1.3</value></resheader><resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader><resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader><data name="NVLObjectDefaultNameSender" xml:space="preserve"><value>Out</value></data>
+  <data name="ObjNameInCodeNotSameInTab" xml:space="preserve"><value>The name of the object from the Safety code ("{0}") does not correspond to the tab name of the editor ("{1}").</value></data>
+  <data name="AppTableColumnName" xml:space="preserve"><value>Name</value></data>
+  <data name="AppTableColumnLine" xml:space="preserve"><value>Line</value></data>
+  <data name="AppTableColumnType" xml:space="preserve"><value>Type</value></data>
+  <data name="POUPropsLabelSingleCall" xml:space="preserve"><value>Single call:</value></data>
+  <data name="AppPropsLabelSignifChars" xml:space="preserve"><value>Number of significant characters for identifiers:</value></data>
+  <data name="CreatePinCommandDescription" xml:space="preserve"><value>Creates a new pin</value></data>
+  <data name="AppOtherCheckManually" xml:space="preserve"><value> The system will try to restore the editor display from the last known working code base. You then have to check the correctness of the object manually.</value></data>
+  <data name="MovePOUUpCommandDescription" xml:space="preserve"><value>Moves the selected POU up one line</value></data>
+  <data name="NVLObjectReceiverDescription" xml:space="preserve"><value>Create a new safety network variable list (Receiver)</value></data>
+  <data name="GVLObjectType" xml:space="preserve"><value>Global Variable List (Safety)</value></data>
+  <data name="AppEditorFactoryDescription" xml:space="preserve"><value>Editor for a Safety application</value></data>
+  <data name="NVLListHeaderVarList" xml:space="preserve"><value>Variable list</value></data>
+  <data name="SafetyDeclCommandCategory_Name" xml:space="preserve"><value>Safe Declarations</value></data>
+  <data name="SysInterface" xml:space="preserve"><value>System interface</value></data>
+  <data name="ErrorDevDescMismatch0" xml:space="preserve"><value>Device description mismatch for logical device {0}. Please try to reinstall the device.</value></data>
+  <data name="InconsistentDataPrintingPleaseCheck" xml:space="preserve"><value>The printed data does not correspond to the actual object content. Please check the object's print-out again.</value></data>
+  <data name="MappingParameters" xml:space="preserve"><value>I/O mapping</value></data>
+  <data name="Column" xml:space="preserve"><value>Column</value></data>
+  <data name="ErrorParamNodeNotFound0" xml:space="preserve"><value>Error parsing parameter file: {0} not found.</value></data>
+  <data name="ErrorUnknownObjectState0" xml:space="preserve"><value>Unknown Safety object state: {0}.</value></data>
+  <data name="InWork" xml:space="preserve"><value>In work</value></data>
+  <data name="SafetyNVLGotoSender_Name" xml:space="preserve"><value>Goto sender</value></data>
+  <data name="AppTableColumnContentCRC" xml:space="preserve"><value>Content CRC</value></data>
+  <data name="ParamHeaderSymbValue" xml:space="preserve"><value>Symbolic value</value></data>
+  <data name="InstancesHeaderName" xml:space="preserve"><value>Variable</value></data>
+  <data name="InstancesHeaderType" xml:space="preserve"><value>Data type</value></data>
+  <data name="DiffCompareToProject" xml:space="preserve"><value>Compare to project:</value></data>
+  <data name="ErrorNotAnIECArray" xml:space="preserve"><value>Parameter array is not a valid IEC array.</value></data>
+  <data name="AppTableColumnDomain" xml:space="preserve"><value>Domain</value></data>
+  <data name="CommonPropsLabelContentCrcPAR" xml:space="preserve"><value>Safety CRC (&amp;PAR):</value></data>
+  <data name="CommonPropsLabelContentCrcCNF" xml:space="preserve"><value>Safety CRC (&amp;CNF):</value></data>
+  <data name="CommonPropsLabelContentCrcMAP" xml:space="preserve"><value>Safety CRC (MAP):</value></data>
+  <data name="STD_LIBMAN_INST" xml:space="preserve"><value>Library Manager</value></data>
+  <data name="OptionEditor_Name" xml:space="preserve"><value>Safe FBD Options</value></data>
+  <data name="WrongInitValueForType" xml:space="preserve"><value>The initial value {0} is invalid for type {1}.</value></data>
+  <data name="NVLSenderObjectType" xml:space="preserve"><value>Safety network variable list (Sender)</value></data>
+  <data name="ErrorNoFileFoundAt0" xml:space="preserve"><value>No file found at {0}.</value></data>
+  <data name="CommentAllPOUsCommandName" xml:space="preserve"><value>Comment all</value></data>
+  <data name="SafetyDeclToggleCommentState_Name" xml:space="preserve"><value>Toggle variable comment state</value></data>
+  <data name="TypeColon" xml:space="preserve"><value>Type:</value></data>
+  <data name="ErrorParamsNoMatchOfArrays" xml:space="preserve"><value>Error writing parameter: bit length of blob parameter does not match the length of its default array.</value></data>
+  <data name="ParamHeaderComment" xml:space="preserve"><value>Description</value></data>
+  <data name="SafetyNVLSenderReferenceInvalid" xml:space="preserve"><value>&lt;invalid&gt;</value></data>
+  <data name="ErrorDeserialization0" xml:space="preserve"><value>An error occured when trying to build object {0} from the Safety code. This object may now be in an inconsistent state. It is suggested to delete it from the project.</value></data>
+  <data name="ResetMappingCommandDescription" xml:space="preserve"><value>Removes all mapping entries</value></data>
+  <data name="ErrorParamsWriteOutsideOfBlob" xml:space="preserve"><value>Error writing parameter: bits to write are outside of blob boundaries.</value></data>
+  <data name="UncommentAllPOUsCommandName" xml:space="preserve"><value>Uncomment all</value></data>
+  <data name="AppEditorFactoryName" xml:space="preserve"><value>Safety Application editor</value></data>
+  <data name="NVLListHeaderPath" xml:space="preserve"><value>Application (with path)</value></data>
+  <data name="POUBasicDescription" xml:space="preserve"><value>Create a Basic Safety POU</value></data>
+  <data name="ErrorParamsCRCSectionOutside" xml:space="preserve"><value>Blob section position for CRC is outside of blob.</value></data>
+  <data name="NVLNetworkTableHeaderDefault" xml:space="preserve"><value>default</value></data>
+  <data name="SafetyNVLShowAllSNVLReceivers_Name" xml:space="preserve"><value>Show all associated receivers</value></data>
+  <data name="SafetyNVLRefreshSNVLSenderInformation_Name" xml:space="preserve"><value>Refresh sender information</value></data>
+  <data name="DeclHeaderValue" xml:space="preserve"><value>Value</value></data>
+  <data name="DeclHeaderScope" xml:space="preserve"><value>Scope</value></data>
+  <data name="ObjNameInCodeNotSameInProj" xml:space="preserve"><value>The name of the object from the Safety code ("{0}") does not correspond to the object name in the project ("{1}").</value></data>
+  <data name="DeclHeaderDescr" xml:space="preserve"><value>Description</value></data>
+  <data name="SafetyTypeInputAssistantCategory" xml:space="preserve"><value>Safety standard types</value></data>
+  <data name="ErrorIllegalChannelType01" xml:space="preserve"><value>Illegal channel type in .sdd.xml file: {0}, bit length: {1}.</value></data>
+  <data name="DeclHeaderInitVal" xml:space="preserve"><value>Initial value</value></data>
+  <data name="POUExternalTypeName" xml:space="preserve"><value>External POU (Safety)</value></data>
+  <data name="ErrorComparingObjectNames" xml:space="preserve"><value>Error when comparing object names. The object's contents cannot be displayed.</value></data>
+  <data name="NVLConnectionID" xml:space="preserve"><value>Connection ID</value></data>
+  <data name="AppTableColumnIdent" xml:space="preserve"><value>Identification</value></data>
+  <data name="ErrorReadingStackInfo" xml:space="preserve"><value>Unable to retrieve mandatory stack information.</value></data>
+  <data name="NVLListNoValidReceivers" xml:space="preserve"><value>&lt;No valid receivers in project&gt;</value></data>
+  <data name="ErrorIllegalChannelTypeInStruct" xml:space="preserve"><value>Illegal channel type under channel type struct. Only type bits is allowed as sub channel type.</value></data>
+  <data name="AppPropsLabelMaxCalls" xml:space="preserve"><value>Maximum number of calls per network:</value></data>
+  <data name="CorruptObjectCheckPrintout" xml:space="preserve"><value>The printed data did not correspond to the actual contents of object "{0}". Please close the project, reopen it and check both the contents and the printout of the object!</value></data>
+  <data name="AppPropsLabelMaxDecls" xml:space="preserve"><value>Maximum number of declarations per object:</value></data>
+  <data name="TaskTableColumnProgram" xml:space="preserve"><value>Program</value></data>
+  <data name="DiffCurrentProject" xml:space="preserve"><value>Current project:</value></data>
+  <data name="S_APP_TYPE" xml:space="preserve"><value>Application (Safety)</value></data>
+  <data name="S_APP_DESC" xml:space="preserve"><value>Create a new safety application</value></data>
+  <data name="S_APP_INST" xml:space="preserve"><value>SafetyApp</value></data>
+  <data name="S_TASK_TYPE" xml:space="preserve"><value>Task (Safety)</value></data>
+  <data name="S_TASK_NAME" xml:space="preserve"><value>Safety Task</value></data>
+  <data name="S_TASK_DESC" xml:space="preserve"><value>Create a new Safety Task</value></data>
+  <data name="ClearPinCommandDescription" xml:space="preserve"><value>Clears an existing pin</value></data>
+  <data name="ErrorReadingSafeParamsPrompt" xml:space="preserve"><value>Error reading safe I-parameters (checksum error). The parameters cannot be edited, do you want the current values to be deleted?</value></data>
+  <data name="NVLObjectDefaultNameReceiver" xml:space="preserve"><value>In</value></data>
+  <data name="PlcLogicDescription" xml:space="preserve"><value>The logic side of the Plc</value></data>
+  <data name="ObjectDataCorruptedNoDisplay" xml:space="preserve"><value>Data corruption in object {0}. You have to close the project, reopen it and manually check the object's contents.</value></data>
+  <data name="TaskTablePrintingChecked" xml:space="preserve"><value>Execute</value></data>
+  <data name="ErrorChannelTypeArrayNoSub" xml:space="preserve"><value>Channel type array must have a sub channel specifying its type.</value></data>
+  <data name="PrevObjStateWillBeRestored" xml:space="preserve"><value>Previous object state will be restored.</value></data>
+  <data name="MappingHeaderVariable" xml:space="preserve"><value>Variable</value></data>
+  <data name="NWLPOUEditorFactory_Name" xml:space="preserve"><value>Safety NWL-editor</value></data>
+  <data name="CommonPropsLabelObjVersion" xml:space="preserve"><value>Version:</value></data>
+  <data name="AppTableColumnCreator" xml:space="preserve"><value>Creator</value></data>
+  <data name="NVLEditorFactorySenderDescription" xml:space="preserve"><value>Editor for a safety network variable list (sender side)</value></data>
+  <data name="ErrorNoDeviceObject" xml:space="preserve"><value> not a device object.</value></data>
+  <data name="NVLReceiverObjectType" xml:space="preserve"><value>Safety network variable list (Receiver)</value></data>
+  <data name="DevDescWrongNoDisplay" xml:space="preserve"><value>The created data is based on a different device description. The data cannot be displayed.</value></data>
+  <data name="NVLNetworkLabelDefaultIPAndPort" xml:space="preserve"><value>Use default destination network address and port ({0}, {1}):</value></data>
+  <data name="MappingHeaderDescr" xml:space="preserve"><value>Description</value></data>
+  <data name="OutOfMonitoringIDs" xml:space="preserve"><value>No IDs left for monitoring. You have to log out from the PLC and then login again.</value></data>
+  <data name="NVLObjectSenderDescription" xml:space="preserve"><value>Create a new safety network variable list (Sender)</value></data>
+  <data name="CannotUseDeviceMappingTooBig0" xml:space="preserve"><value>Devices of type {0} cannot be used under this application. The input or output mapping is too big.</value></data>
+  <data name="InconsistentDataPleaseCheck" xml:space="preserve"><value>The displayed data does not correspond to the actual object content. Please check the object's content again.</value></data>
+  <data name="AppPropsLabelWarnVars" xml:space="preserve"><value>Warn about unused variables and labels:</value></data>
+  <data name="ErrorParamsReadBitsOutsideOfBlob" xml:space="preserve"><value>Error reading from blob: bits to read are outside of blob boundaries.</value></data>
+  <data name="NVLNetworkListIdentRangeMin" xml:space="preserve"><value>First variablelist identifier</value></data>
+  <data name="NVLNetworkListIdentRangeMax" xml:space="preserve"><value>Last variablelist identifier</value></data>
+  <data name="ErrorReadingSafeParamsOpen" xml:space="preserve"><value>Error reading safe I-parameters (checksum error). Please try to restore them by opening the I-parameter editor manually.</value></data>
+  <data name="MultipleAppName" xml:space="preserve"><value>The application name {0} is not unique. Multiple applications with the same name in one project are not allowed.</value></data>
+  <data name="ErrorParamsNotByteAligned" xml:space="preserve"><value>Parameter bit length of types integer and enum must be byte-aligned.</value></data>
+  <data name="NVLEditorFactorySenderName" xml:space="preserve"><value>Safety NVL sender editor</value></data>
+  <data name="NoCompareViewAvailable" xml:space="preserve"><value>No comparison view available for this object.</value></data>
+  <data name="DevDescCorruptedNoCreate" xml:space="preserve"><value>The device description is corrupted or incomplete. The device cannot be used.</value></data>
+  <data name="AppPropsLabelWarnComments" xml:space="preserve"><value>Warn about missing object comments:</value></data>
+  <data name="ClearPinCommandName" xml:space="preserve"><value>Clear pin</value></data>
+  <data name="InternalErrorInPinningCode" xml:space="preserve"><value>Data corruption in application pin.</value></data>
+  <data name="GVLObjectDescription" xml:space="preserve"><value>Create a new global variable list</value></data>
+  <data name="NoInitValuesForFBs" xml:space="preserve"><value>Assigning initial values to FB types is not supported.</value></data>
+  <data name="CorruptObjectNoEditing" xml:space="preserve"><value>Data corruption in object "{0}". No data will be displayed!</value></data>
+  <data name="AppPropsLabelTreatWarnings" xml:space="preserve"><value>Treat warnings as errors:</value></data>
+  <data name="TaskListInconsistent" xml:space="preserve"><value>The list of programs to execute in the project does not correspond to the list displayed.</value></data>
+  <data name="CorruptedSPTFiles" xml:space="preserve"><value>Safe device parameters contain corrupted data. Safety Parameter Tool will be launched with the default parameters.</value></data>
+  <data name="NVLNetworkGroupOfVariablelistIdentifiers" xml:space="preserve"><value>Group of variablelist identifiers</value></data>
+  <data name="NVLEditorFactoryReceiverDescription" xml:space="preserve"><value>Editor for a safety network variable list (receiver side)</value></data>
+  <data name="MovePOUUpCommandName" xml:space="preserve"><value>Move POU up</value></data>
+  <data name="NVLObjectSender" xml:space="preserve"><value>sender</value></data>
+  <data name="NVLListHeaderReceivers" xml:space="preserve"><value>Receiver</value></data>
+  <data name="SafetyNVLValueNotReplacable" xml:space="preserve"><value>This value cannot be replaced.</value></data>
+  <data name="MappingHeaderUnit" xml:space="preserve"><value>Unit</value></data>
+  <data name="MappingHeaderType" xml:space="preserve"><value>Type</value></data>
+  <data name="ErrorNoConnectorInterface" xml:space="preserve"><value>Mandatory connector interface unavailable.</value></data>
+  <data name="ErrorUnknownObjectType" xml:space="preserve"><value>Unknown Safety object type.</value></data>
+  <data name="ProtocolParameters" xml:space="preserve"><value>Safe configuration</value></data>
+  <data name="DevDescCorruptedNoDisplay" xml:space="preserve"><value>The device description used to display the data is corrupted. The data cannot be displayed.</value></data>
+  <data name="TaskEditorFactoryName" xml:space="preserve"><value>Safety Task editor</value></data>
+  <data name="ErrorChannelTypeStructNoBits" xml:space="preserve"><value>Channel type struct must have bit sub channels if specified with a logical_type.</value></data>
+  <data name="ErrorHostParamSetNull" xml:space="preserve"><value>Host parameter set is null.</value></data>
+  <data name="POUBasicTypeName" xml:space="preserve"><value>Basic POU (Safety)</value></data>
+  <data name="ErrorMetaIsNull" xml:space="preserve"><value> meta object of SafetyApplication is null.</value></data>
+  <data name="SafetyDeclToggleCommentState_Description" xml:space="preserve"><value>Toggle variable comment state</value></data>
+  <data name="InternalErrorOccured" xml:space="preserve"><value>An internal error occured.</value></data>
+  <data name="ResetMappingCommandName" xml:space="preserve"><value>Reset mapping</value></data>
+  <data name="ErrorUnknownObjectType0" xml:space="preserve"><value>Unknown Safety object type: {0}.</value></data>
+  <data name="GVLObjectDefaultName" xml:space="preserve"><value>GVL</value></data>
+  <data name="DeclHeaderType" xml:space="preserve"><value>Type</value></data>
+  <data name="DeclHeaderName" xml:space="preserve"><value>Name</value></data>
+  <data name="DeclHeaderLine" xml:space="preserve"><value>Line</value></data>
+  <data name="POUExtendedTypeName" xml:space="preserve"><value>Extended POU (Safety)</value></data>
+  <data name="AppPropsLabelWarnContent" xml:space="preserve"><value>Warn about unused content:</value></data>
+  <data name="PropertiesDialogTabDescription" xml:space="preserve"><value>Safety properties</value></data>
+  <data name="NoInsertionOfFBWith0Inputs" xml:space="preserve"><value>Inserting a function block without inputs into a non-empty network is not possible.</value></data>
+  <data name="POUObjectDefaultName" xml:space="preserve"><value>POU</value></data>
+  <data name="NWLCommandCategory_Name" xml:space="preserve"><value>Safe FBD</value></data>
+  <data name="ObjectDataCorruptedNoChange" xml:space="preserve"><value>The object's data is corrupted. The modification will not be applied!</value></data>
+  <data name="ErrorNoConnectors" xml:space="preserve"><value>Device object has no connectors.</value></data>
+  <data name="GVLEditorFactoryName" xml:space="preserve"><value>Safety GVL Editor</value></data>
+  <data name="NVLSafetyAddressOfSender" xml:space="preserve"><value>Safety address of sender</value></data>
+  <data name="PropertiesDialogTabName" xml:space="preserve"><value>Safety</value></data>
+  <data name="ErrorUnknownLogIO" xml:space="preserve"><value> unknown Logical I/O type.</value></data>
+  <data name="ErrorUnknownUsage0" xml:space="preserve"><value>Unknown Safety useage: {0}.</value></data>
+  <data name="ErrorParamsNoDataElement0" xml:space="preserve"><value>No DataElement for blob name {0}.</value></data>
+  <data name="DeclHeaderPrepVal" xml:space="preserve"><value>Prepared value</value></data>
+  <data name="PinCorruptedAbort" xml:space="preserve"><value>Corrupted pin in application object {0}. Operation aborted.</value></data>
+  <data name="SingleCall" xml:space="preserve"><value>Single call</value></data>
+  <data name="ErrorNoIOOfRequestedType" xml:space="preserve"><value> device object does not contain Logical I/O code of the requested type.</value></data>
+  <data name="SafetyNVLNoReceivers" xml:space="preserve"><value>No receivers associated</value></data>
+  <data name="ObjOtherCheckManually" xml:space="preserve"><value> The system will try to restore the editor display from the last known working code base and mark everything as changed. You then have to check the correctness of the object manually.</value></data>
+  <data name="ErrorReadingBinaryDateForAppParams" xml:space="preserve"><value>Error trying to retrieve binary data from application parameter file.</value></data>
+  <data name="AppPropsLabelMaxNetworks" xml:space="preserve"><value>Maximum number of networks:</value></data>
+  <data name="MappingHeaderChannel" xml:space="preserve"><value>Channel</value></data>
+  <data name="SafetyDeclInsertDeclaration_Name" xml:space="preserve"><value>Insert Variable Declaration</value></data>
+  <data name="NVLNetworkTableHeaderNetworkAddress" xml:space="preserve"><value>Destination network address</value></data>
+  <data name="ErrorParamsCRCNoBlobSection" xml:space="preserve"><value>Section crc_info must contain at least one blob_section.</value></data>
+  <data name="CommentAllPOUsCommandDescription" xml:space="preserve"><value>Comment all POUs</value></data>
+  <data name="NVLNetworkTableHeaderListIdentifiers" xml:space="preserve"><value>Listidentifiers</value></data>
+  <data name="GVLEditorFactoryDescription" xml:space="preserve"><value>Editor for a safety global variable list</value></data>
+  <data name="NVLDeclarationDatasizeExceededLimit" xml:space="preserve"><value>The accumulated datasize in the declaration exceeded the allowed maximum. </value></data>
+  <data name="ImplicitCode" xml:space="preserve"><value>implicit code</value></data>
+  <data name="ErrorUnknownCodeLevel0" xml:space="preserve"><value>Unknown Safety code level: {0}.</value></data>
+  <data name="RefreshTaskListCommandName" xml:space="preserve"><value>Refresh POU list</value></data>
+  <data name="SafetyDeclCommandCategory_Description" xml:space="preserve"><value>Commands for safety declaration editor</value></data>
+  <data name="ErrorCannotSetCode" xml:space="preserve"><value>Cannot set Safety code of Logical I/O object:</value></data>
+  <data name="PrintDiffViewCommandName" xml:space="preserve"><value>Print pin comparison</value></data>
+  <data name="ErrorReadingBlobNotAligned" xml:space="preserve"><value>Error reading from blob: bit offset or bit length to read from is not byte-aligned.</value></data>
+  <data name="UncommentAllPOUsCommandDescription" xml:space="preserve"><value>Uncomment all POUs</value></data>
+  <data name="ObjectNamesCheckFailed" xml:space="preserve"><value>The list of objects in the project is different from the one used for the binary code. The operation will be aborted.</value></data>
+  <data name="DeclHeaderComment" xml:space="preserve"><value>Comment</value></data>
+  <data name="CorruptObjectAbortPrinting" xml:space="preserve"><value>Corruption detected in object '{0}'. Printing aborted.</value></data>
+  <data name="NWLPOUEditorFactory_Description" xml:space="preserve"><value>POU editor for Safety POUs (NWL)</value></data>
+  <data name="TaskEditorFactoryDescription" xml:space="preserve"><value>Editor for a Safety task</value></data>
+  <data name="SafetyNVLCommandCategory_Name" xml:space="preserve"><value>Safety NVL</value></data>
+  <data name="NVLNetworkCommunicationHeading" xml:space="preserve"><value>Communication with main PLC of {0}</value></data>
+  <data name="ErrorLogicalTypeExpected0" xml:space="preserve"><value>Logical type '{0}' expected.</value></data>
+  <data name="OptionEditor_Description" xml:space="preserve"><value>Configures settings for Safe FBD editor.</value></data>
+  <data name="POUExternalDescription" xml:space="preserve"><value>Create an external Safety POU</value></data>
+  <data name="NVLSafetyAddress" xml:space="preserve"><value>Safety address</value></data>
+  <data name="ErrorParsingSddAttribNotFound0" xml:space="preserve"><value>Error parsing .sdd.xml file. Attribute {0} not found.</value></data>
+  <data name="AppPropsLabelExecVersion" xml:space="preserve"><value>Execution version:</value></data>
+  <data name="ErrorCannotGetCode" xml:space="preserve"><value>Cannot read Safety code of Logical I/O object:</value></data>
+  <data name="ErrorChannelTypeArrayNoElems" xml:space="preserve"><value>Channel type array must have attribute elements.</value></data>
+  <data name="IllegalScope" xml:space="preserve"><value>Illegal scope: </value></data>
+  <data name="CreatePinCommandName" xml:space="preserve"><value>Create pin</value></data>
+  <data name="TaskListConsistent" xml:space="preserve"><value>The list of programs to execute in the project is consistent with the list displayed.</value></data>
+  <data name="SafetyNVLShowAllSNVLReceivers_Description" xml:space="preserve"><value>Calls a dialog that lists all receivers associated with this safety NVL</value></data>
+  <data name="SafetyNVLInputValueInvalid" xml:space="preserve"><value>Value {0} is invalid for {1}.</value></data>
+  <data name="NVLWatchdogTime" xml:space="preserve"><value>Watchdog time</value></data>
+  <data name="SafetyNVLGotoSender_Description" xml:space="preserve"><value>Opens the editor of the safety NVL sender that was selected in the editor</value></data>
+  <data name="SafetyNVLCommandCategory_Description" xml:space="preserve"><value>Commands for Safety Network variables</value></data>
+  <data name="DeclHeaderRemoteName" xml:space="preserve"><value>Remote Name</value></data>
+  <data name="CommonPropsLabelObjComment" xml:space="preserve"><value>Comment:</value></data>
+  <data name="SymbValueColon" xml:space="preserve"><value>Symbolic Value:</value></data>
+  <data name="AppPropsLabelWarnObjects" xml:space="preserve"><value>Warn about unused objects:</value></data>
+  <data name="S_LOGICALIO_FOLDER" xml:space="preserve"><value>Logical I/Os</value></data>
+  <data name="ParamHeaderValue" xml:space="preserve"><value>Value</value></data>
+  <data name="NVLCoulNotDetermineUniqueValueFor" xml:space="preserve"><value>Unable to determine unique value for '{0}'. Please check value manually.</value></data>
+  <data name="AppTableColumnVersion" xml:space="preserve"><value>Version</value></data>
+  <data name="ObjectListIncomplete" xml:space="preserve"><value>The Safety application's object list displayed might be incomplete because not all libraries have been loaded yet. The object list will be updated once this is the case.</value></data>
+  <data name="SafetyDeclInsertDeclaration_Description" xml:space="preserve"><value>Insert new variable declaration</value></data>
+  <data name="AppNoTaskObjFound" xml:space="preserve"><value>No task object found under the application.</value></data>
+  <data name="POUPropsLabelSysInterface" xml:space="preserve"><value>System interface:</value></data>
+  <data name="ScopeColon" xml:space="preserve"><value>Scope:</value></data>
+  <data name="NVLEditorFactoryReceiverName" xml:space="preserve"><value>Safety NVL receiver editor</value></data>
+  <data name="MovePOUDownCommandName" xml:space="preserve"><value>Move POU down</value></data>
+  <data name="ErrorNoParamForID0" xml:space="preserve"><value>No parameter for ID {0}.</value></data>
+  <data name="NWLFunctionBlocksCategory_Description" xml:space="preserve"><value>PLCopen Safety Function Blocks etc.</value></data>
+  <data name="NVLNetworkTableHeaderPort" xml:space="preserve"><value>Port</value></data>
+  <data name="ErrorChannelTypeNotSupported0" xml:space="preserve"><value>The mapping channel type '{0}' is not supported.</value></data>
+  <data name="SafetyNVLPrintReceiversHeading" xml:space="preserve"><value>Associated receivers</value></data>
+  <data name="LogicalIOCategoryText" xml:space="preserve"><value>Safety: logical I/O</value></data>
+  <data name="TaskTableColumnComment" xml:space="preserve"><value>Comment</value></data>
+  <data name="ErrorTypeStructOnlySuppFor" xml:space="preserve"><value>The mapping channel type 'struct' is only supported for logical_type 'byte', 'word' or 'dword'.</value></data>
+  <data name="SafetyNVLRefreshSNVLSenderInformation_Description" xml:space="preserve"><value>Refreshes the address attribute and variable list that is exported by the associated safety NVL sender</value></data>
+  <data name="ErrorReadingSddForAppParams" xml:space="preserve"><value>Error trying to read SDD file for application parameters.</value></data>
+  <data name="DataCannotBeStored" xml:space="preserve"><value>The contents cannot be stored. The entry gets discarded!</value></data>
+  <data name="PrintDiffViewCommandDescription" xml:space="preserve"><value>Prints the pin comparison of two projects.</value></data>
+  <data name="ErrorParamsCRCOutside" xml:space="preserve"><value>CRC blob position is outside of blob.</value></data>
+  <data name="NWLCommandCategory_Description" xml:space="preserve"><value>Commands for the Safe FBD editor</value></data>
+  <data name="ErrorParamsReadBytesOutsideOfBlob" xml:space="preserve"><value>Error reading from blob: bytes to read are outside of blob boundaries.</value></data>
+  <data name="CommonPropsLabelContentCrc" xml:space="preserve"><value>Safety CRC:</value></data>
+  <data name="MovePOUDownCommandDescription" xml:space="preserve"><value>Moves the selected POU down one line</value></data>
+  <data name="AppAndTaskCategoryDescription" xml:space="preserve"><value>Commands concerning Safety application and task editors</value></data>
+  <data name="AppAndTaskCategoryText" xml:space="preserve"><value>Safety: application and task</value></data>
+  <data name="ErrorParamsCRCBitLength0" xml:space="preserve"><value>CRC bit length of {0} is invalid.</value></data>
+  <data name="RefreshTaskListCommandDescription" xml:space="preserve"><value>Refreshes the POU list</value></data>
+  <data name="DeviceParameters" xml:space="preserve"><value>Safe parametrization</value></data>
+  <data name="SafetyNWLErrProgramCallFromPOU" xml:space="preserve"><value>Program cannot be called from POU</value></data>
+  <data name="PointsToImplicitCode" xml:space="preserve"><value>This position points to implicit code and cannot be resolved.</value></data>
+  <data name="InconsistentSPTFiles" xml:space="preserve"><value>Inconsistency detected when trying to save device parameters for {0} to ObjectManager. Device parameters cannot be included in download. \n\nIf this happens again, please contact your support.</value></data>
+  <data name="ErrorMultipleStacks" xml:space="preserve"><value>Only one stack instance can be defined for logical I/Os.</value></data>
+  <data name="DataDisplayedFrom0" xml:space="preserve"><value>The data displayed is from {0}.</value></data>
+  <data name="LIOCrcFileValidationFailed" xml:space="preserve"><value>The CRC validation of the .sdd.xml file is incorrect. The Logical I/O object could not be created.</value></data>
+  <data name="NVLObjectReceiver" xml:space="preserve"><value>receiver</value></data>
+  <data name="NWLFunctionBlocksCategory_Name" xml:space="preserve"><value>Safety Function blocks</value></data>
+  <data name="Decl" xml:space="preserve"><value>Declaration part</value></data>
+  <data name="Impl" xml:space="preserve"><value>Implementation part</value></data>
+  <data name="Line" xml:space="preserve"><value>Line</value></data>
+  <data name="S_PLCLOGIC" xml:space="preserve"><value>Safety Logic</value></data>
+  <data name="POUExtendedDescription" xml:space="preserve"><value>Create an Extended Safety POU</value></data>
+  <data name="NVLMaxNumReceivers" xml:space="preserve"><value>Maximum number of receivers</value></data>
+  <data name="LogicalIOCategoryDescription" xml:space="preserve"><value>Commands concerning Safety logical I/O</value></data>
+  <data name="NVLGroupOfListIdents" xml:space="preserve"><value>Group of variablelist identifiers on main PLC</value></data>
+  <data name="ParamHeaderUnit" xml:space="preserve"><value>Unit</value></data>
+  <data name="ParamHeaderName" xml:space="preserve"><value>Name</value></data>
+  </root>

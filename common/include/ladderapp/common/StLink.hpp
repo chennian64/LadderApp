@@ -91,6 +91,9 @@ struct StLinkedPou {
     // 该 POU 只编译到了声明（源码落在 {disable code generation} 段里）：接口齐全、
     // 没有可执行体。展开时报错而不是铺开一段空体 —— 静默不执行比报错难查得多。
     bool declarationOnly = false;
+    // 宿主是 PROGRAM 的成员：调用没有实例（name2 空），展开时 selfVar 折回**裸名**
+    // （__self_x → x），形参/临时量仍按调用点序号前缀。FB 成员为 false。
+    bool programScope = false;
     // 聚合 VAR_OUTPUT 形参的逐槽拷回计划（IEC 61131-3 允许聚合输出）：体后按叶子槽
     // 清单合成 前缀_形参→实参 的拷贝（整数 OP 5 / 浮点 OP_FVAR_TO_VAR / 字符串
     // OP_STR_ASSIGN），与 inputAgg 镜像。

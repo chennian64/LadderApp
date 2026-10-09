@@ -405,6 +405,17 @@ private:
     // 接收者的静态类型 -> 沿 EXTENDS 链取**最派生**的同名方法实现（OVERRIDE 的兑现点）。
     MethodTarget ResolveMethodCall(const StExpr& receiver, const std::string& method,
                                    const StPos& pos);
+    // ---- POU 属性（PROPERTY 子对象）----
+    // 沿宿主类型的 EXTENDS 链查属性（catalog 里的 Get/Set 桩或产物；未命中 name 为空）。
+    StPropertyInfo FindFbProperty(const std::string& fbType,
+                                  const std::string& member) const;
+    // 属性读折叠：instFlat 是接收者实例前缀，命中属性时发射 Get 调用并把
+    // ap.flat 换成返回临时槽、ap.type 换成属性类型；返回 true。非属性返回 false。
+    bool FoldPropertyRead(AccessPath& ap, const std::string& instFlat,
+                          const StSuffix& sfx);
+    // 属性写：s.target 形如 inst.P（可含常量成员链），命中属性时发射 Set 调用
+    // （Value 实参经临时槽），返回 true；否则返回 false 交常规赋值路径。
+    bool TryPropertyAssign(const StStmt& s);
     // 调用的共用尾巴（实参对位 / 临时槽注入 / 发射 ST_CALL）：表达式位的 FUNCTION
     // 调用与方法调用共用，产出的 IR 与语句位完全同形。
     std::string EmitCallExprCommon(const StExpr& e, const StPouSignature& sig,

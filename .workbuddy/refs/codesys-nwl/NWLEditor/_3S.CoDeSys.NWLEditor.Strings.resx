@@ -1,0 +1,421 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+<resheader name="resmimetype"><value>text/microsoft-resx</value></resheader><resheader name="version"><value>1.3</value></resheader><resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader><resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader><data name="NWLSF_CTDTool_Description" xml:space="preserve"><value>SF_CTD</value></data>
+  <data name="NWLStandardFBsCategory_Name" xml:space="preserve"><value>Safety Standard FBs</value></data>
+  <data name="NWLSF_SRTool_Description" xml:space="preserve"><value>SF_SR</value></data>
+  <data name="NWLJumpTool_Name" xml:space="preserve"><value>Jump</value></data>
+  <data name="InsertNegatedContactCommand_Description" xml:space="preserve"><value>Inserts a negated contact left to the selected element</value></data>
+  <data name="NWLConversionBoxTool_Name" xml:space="preserve"><value>Conversion</value></data>
+  <data name="InsertCoilCommand_Name" xml:space="preserve"><value>Insert Coil</value></data>
+  <data name="NWLSF_TPTool_Name" xml:space="preserve"><value>SF_TP</value></data>
+  <data name="InsertExecuteBoxCommandDescription" xml:space="preserve"><value>Inserts a new execute box into the network.</value></data>
+  <data name="NWLRtrigTool_Name" xml:space="preserve"><value>R_TRIG</value></data>
+  <data name="ILPOUEditorFactory_Description" xml:space="preserve"><value>POU editor for Instruction List language</value></data>
+  <data name="PasteAboveCommand_Name" xml:space="preserve"><value>Paste above</value></data>
+  <data name="NWLSF_TwoHandControlTypeIITool_Description" xml:space="preserve"><value>SF_TwoHandControlTypeII</value></data>
+  <data name="NWLTransitionEditorFactory_Name" xml:space="preserve"><value>Default transition Function Block Diagram editor</value></data>
+  <data name="NWLErrCouldNotConvertToIL" xml:space="preserve"><value>The following networks could not be converted to IL an will stay in their original form:</value></data>
+  <data name="NWLMuxTool_Name" xml:space="preserve"><value>MUX</value></data>
+  <data name="NWLAssignment" xml:space="preserve"><value>Assignment</value></data>
+  <data name="HintHelpCell" xml:space="preserve"><value>Insert elements here</value></data>
+  <data name="InsertConversionBoxCommand_Description" xml:space="preserve"><value>Inserts conversion operator</value></data>
+  <data name="NWLCtuTool_Description" xml:space="preserve"><value>A up counter</value></data>
+  <data name="NWLCoilSetTool_Name" xml:space="preserve"><value>Set coil</value></data>
+  <data name="NWLEmptyBoxTool_Name" xml:space="preserve"><value>Box</value></data>
+  <data name="InsertNetworkAfterCommand_Description" xml:space="preserve"><value>Inserts a new network after the selected one</value></data>
+  <data name="UpdateAllParamsCommand_Description" xml:space="preserve"><value>Updates all parameters in project</value></data>
+  <data name="InsertCustomBoxCommand_Description" xml:space="preserve"><value>Inserts a {0} box</value></data>
+  <data name="NWLNeTool_Description" xml:space="preserve"><value>A not equal comparison</value></data>
+  <data name="NWLGtTool_Name" xml:space="preserve"><value>GT</value></data>
+  <data name="WrongFont" xml:space="preserve"><value>You cannot use the font '{0}' because it does not support the 'Regular' style. Please select another font.</value></data>
+  <data name="NWLContactParallelNegatedTool_Name" xml:space="preserve"><value>Parallel negated contact</value></data>
+  <data name="ViewAsILCommand_Description" xml:space="preserve"><value>Display the networks as instruction list</value></data>
+  <data name="NWLContactNegatedTool_Name" xml:space="preserve"><value>Negated contact</value></data>
+  <data name="InsertContactParallelBelowCommand_Description" xml:space="preserve"><value>Inserts a contact parallel below to the selected element(s)</value></data>
+  <data name="NWLSelTool_Name" xml:space="preserve"><value>SEL</value></data>
+  <data name="InsertBoxParallelBelowCommand_Description" xml:space="preserve"><value>Inserts a parallel box below.</value></data>
+  <data name="InsertBoxEmptyEnEnoCommand_Name" xml:space="preserve"><value>Insert Empty Box with EN/ENO</value></data>
+  <data name="ChangeTextCommand_Description" xml:space="preserve"><value>Modifies the text of the selected element with an explicit command</value></data>
+  <data name="NWLRsTool_Name" xml:space="preserve"><value>RS</value></data>
+  <data name="GoToCommand_Description" xml:space="preserve"><value>Go to network with specified number or label</value></data>
+  <data name="InsertAssignCommand_Name" xml:space="preserve"><value>Insert Assignment</value></data>
+  <data name="HintDnDWiring" xml:space="preserve"><value>Drag your connection here to correct your wiring.</value></data>
+  <data name="InsertLabelCommand_Description" xml:space="preserve"><value>Inserts a label in the selected network</value></data>
+  <data name="NWLNotTool_Description" xml:space="preserve"><value>A boolean negation</value></data>
+  <data name="ConvertToContact" xml:space="preserve"><value>Convert to contact</value></data>
+  <data name="Forced" xml:space="preserve"><value>Forced</value></data>
+  <data name="NWLReturnTool_Name" xml:space="preserve"><value>Return</value></data>
+  <data name="NWLMethod" xml:space="preserve"><value>Method</value></data>
+  <data name="LDFactoryName" xml:space="preserve"><value>Ladder Logic Diagram (LD)</value></data>
+  <data name="NWLSF_CTUDTool_Description" xml:space="preserve"><value>SF_CTUD</value></data>
+  <data name="PasteBelowCommand_Description" xml:space="preserve"><value>Pastes contacts below the current selection</value></data>
+  <data name="NWLStSnippetCellDefaultText" xml:space="preserve"><value>Enter ST-Code here...</value></data>
+  <data name="NWLNormalizeNetworkCommand_Name" xml:space="preserve"><value>Normalize network</value></data>
+  <data name="NWLGeTool_Name" xml:space="preserve"><value>GE</value></data>
+  <data name="Prepared" xml:space="preserve"><value>Prepared</value></data>
+  <data name="NWLNotTool_Name" xml:space="preserve"><value>NOT</value></data>
+  <data name="NWLLadderElementsCategory_Name" xml:space="preserve"><value>Ladder elements</value></data>
+  <data name="InsertExecuteBoxCommandName" xml:space="preserve"><value>Insert Execute Box</value></data>
+  <data name="NWLFunctionBlock" xml:space="preserve"><value>Function block</value></data>
+  <data name="NWLErrCouldCompare" xml:space="preserve"><value>Cannot compare these objects because they are implemented with different languages.
+'{0}' is implemented with '{1}'
+'{2}' is implemented with '{3}'
+
+Please switch the view of the '{2}' to '{1}' to make the objects comparable.</value></data>
+  <data name="AppendInput" xml:space="preserve"><value>Append
+Input</value></data>
+  <data name="NWLPOUsCategory_Name" xml:space="preserve"><value>POUs</value></data>
+  <data name="TriggerCommand_Description" xml:space="preserve"><value>Sets a rising or falling trigger to an input</value></data>
+  <data name="InsertInputCommand_Description" xml:space="preserve"><value>Inserts or appends a new input pin to an existing box</value></data>
+  <data name="InsertILLineCommand_Description" xml:space="preserve"><value>Inserts a new line of instruction list in the network after the current line</value></data>
+  <data name="InsertResetCoilCommand_Name" xml:space="preserve"><value>Insert Reset coil</value></data>
+  <data name="InsertContactCommand_Name" xml:space="preserve"><value>Insert Contact</value></data>
+  <data name="ReplaceShortCut" xml:space="preserve"><value>R</value></data>
+  <data name="NWLCmdErrConnect" xml:space="preserve"><value>"Connect" command needs a output and one ore more inputs as selection</value></data>
+  <data name="InsertBoxParallelBelowCommand_Name" xml:space="preserve"><value>Insert Box Parallel (below)</value></data>
+  <data name="LDPOUEditorFactory_Name" xml:space="preserve"><value>Default Ladder Logic POU editor</value></data>
+  <data name="AddENCommand_Name" xml:space="preserve"><value>Add/remove EN/ENO</value></data>
+  <data name="NWLEmptyBoxEnEnoTool_Name" xml:space="preserve"><value>Box with EN/ENO</value></data>
+  <data name="NWLSrTool_Description" xml:space="preserve"><value>A monoflop function block with dominant set</value></data>
+  <data name="AttributeEmpty" xml:space="preserve"><value>Attribute {0} cannot be used without an attribute value.</value></data>
+  <data name="NWLBox" xml:space="preserve"><value>Box</value></data>
+  <data name="NWLSelTool_Description" xml:space="preserve"><value>A binary selector</value></data>
+  <data name="NWLCtdTool_Description" xml:space="preserve"><value>A down counter</value></data>
+  <data name="NWLOr2Tool_Description" xml:space="preserve"><value>A boolean OR operation with two inputs</value></data>
+  <data name="NWLGeTool_Description" xml:space="preserve"><value>A greater or equal comparison</value></data>
+  <data name="InsertNetworkCommand_Name" xml:space="preserve"><value>Insert Network</value></data>
+  <data name="NWLReturnTool_Description" xml:space="preserve"><value>A return from POU call</value></data>
+  <data name="InsertNegatedContactParallelBelowCommand_Name" xml:space="preserve"><value>Insert Negated Contact Parallel (below)</value></data>
+  <data name="InputAssistantCategory_LocalVariables_Name" xml:space="preserve"><value>Local variables</value></data>
+  <data name="NWLCoilTool_Description" xml:space="preserve"><value>A coil</value></data>
+  <data name="NWLSF_TPTool_Description" xml:space="preserve"><value>SF_TP</value></data>
+  <data name="NWLSF_RSTool_Description" xml:space="preserve"><value>SF_RS</value></data>
+  <data name="HintOperatorSelIn1" xml:space="preserve"><value>The input value IN1</value></data>
+  <data name="HintOperatorSelIn0" xml:space="preserve"><value>The input value IN0</value></data>
+  <data name="NWLSF_TwoHandControlTypeIIITool_Description" xml:space="preserve"><value>SF_TwoHandControlTypeIII</value></data>
+  <data name="NWLSF_MutingSeqTool_Description" xml:space="preserve"><value>SF_MutingSeq</value></data>
+  <data name="OptionEditor_Name" xml:space="preserve"><value>FBD, LD and IL editor</value></data>
+  <data name="NWLPropertyEditorFactory_Name" xml:space="preserve"><value>Default Function Block Diagram editor</value></data>
+  <data name="AddENCommand_Description" xml:space="preserve"><value>Add or remove EN/ENO connections to a FB call</value></data>
+  <data name="NWLSF_TOFTool_Name" xml:space="preserve"><value>SF_TOF</value></data>
+  <data name="ILPropertyEditorFactory_Description" xml:space="preserve"><value>Property editor for Instruction List language</value></data>
+  <data name="InsertConversionBoxCommand_Name" xml:space="preserve"><value>Insert conversion operator</value></data>
+  <data name="NWLSF_CTDTool_Name" xml:space="preserve"><value>SF_CTD</value></data>
+  <data name="NWLTonTool_Description" xml:space="preserve"><value>A timer on delay function block</value></data>
+  <data name="NWLCoilTool_Name" xml:space="preserve"><value>Coil</value></data>
+  <data name="NWLOr3Tool_Description" xml:space="preserve"><value>A boolean OR operation with three inputs</value></data>
+  <data name="NWLSF_TONTool_Name" xml:space="preserve"><value>SF_TON</value></data>
+  <data name="NWLErrNetworkPaintError" xml:space="preserve"><value>An error encountered while drawing this network.
+The contents cannot be displayed.</value></data>
+  <data name="NWLStandardFBsCategory_Description" xml:space="preserve"><value>Safety Standard function blocks</value></data>
+  <data name="InsertResetCoilCommand_Description" xml:space="preserve"><value>Inserts a reset coil in the ladder network</value></data>
+  <data name="NWLSF_ESPETool_Name" xml:space="preserve"><value>SF_ESPE</value></data>
+  <data name="NWLOr2Tool_Name" xml:space="preserve"><value>OR (2 Inputs)</value></data>
+  <data name="RepairCommand_Description" xml:space="preserve"><value>Repairs inconsistencies in POU</value></data>
+  <data name="InsertBranchCommandAbove_Name" xml:space="preserve"><value>Insert Branch above</value></data>
+  <data name="NWLSF_TwoHandControlTypeIITool_Name" xml:space="preserve"><value>SF_TwoHandControlTypeII</value></data>
+  <data name="ViewAsFBDCommand_Name" xml:space="preserve"><value>View as function block diagram</value></data>
+  <data name="NWLTofTool_Description" xml:space="preserve"><value>A timer off delay function block</value></data>
+  <data name="NWLSF_TOFTool_Description" xml:space="preserve"><value>SF_TOF</value></data>
+  <data name="ToggleParallelModeCommand_Description" xml:space="preserve"><value>Toggles the operation mode of the parallel branch between standard 'OR' and SCE branch.</value></data>
+  <data name="ViewLanguageModelCommand_Name" xml:space="preserve"><value>View Language Model...</value></data>
+  <data name="InputAssistantCategory_GlobalVariables_Name" xml:space="preserve"><value>Global variables</value></data>
+  <data name="NWLXor2Tool_Description" xml:space="preserve"><value>A boolean XOR operation with two inputs</value></data>
+  <data name="NWLContactParallelNegatedTool_Description" xml:space="preserve"><value>A parallel negated contact</value></data>
+  <data name="NWLGtTool_Description" xml:space="preserve"><value>A greater than comparison</value></data>
+  <data name="SetCommand_Name" xml:space="preserve"><value>Set/Reset</value></data>
+  <data name="NWLInputTool_Name" xml:space="preserve"><value>Input</value></data>
+  <data name="InsertBoxEmptyCommand_Description" xml:space="preserve"><value>Inserts an empty box in the fbd network </value></data>
+  <data name="NWLSF_ModeSelectorTool_Name" xml:space="preserve"><value>SF_ModeSelector</value></data>
+  <data name="NWLAssignTool_Description" xml:space="preserve"><value>A new assignment or the extension of a existing assignment</value></data>
+  <data name="NWLSF_TONTool_Description" xml:space="preserve"><value>SF_TON</value></data>
+  <data name="NWLContactParallelTool_Description" xml:space="preserve"><value>A parallel contact</value></data>
+  <data name="InsertContactParallelCommand_Description" xml:space="preserve"><value>Inserts a contact parallel above to the selected element(s)</value></data>
+  <data name="NWLFtrigTool_Description" xml:space="preserve"><value>A falling edge detection function block</value></data>
+  <data name="InsertJumpCommand_Name" xml:space="preserve"><value>Insert Jump</value></data>
+  <data name="InsertNetworkCommand_Description" xml:space="preserve"><value>Inserts a new network before the selected one</value></data>
+  <data name="InputAssistantCategory_Keywords_Name" xml:space="preserve"><value>Operators</value></data>
+  <data name="Functionblocks" xml:space="preserve"><value>Functionblocks</value></data>
+  <data name="Unforce" xml:space="preserve"><value>Unforce</value></data>
+  <data name="NWLSF_ESPETool_Description" xml:space="preserve"><value>SF_ESPE</value></data>
+  <data name="NWLPOUsCategory_Description" xml:space="preserve"><value>POUs defined in the project</value></data>
+  <data name="NWLBranchPointTool_Description" xml:space="preserve"><value>Defines parallel branch start or end point</value></data>
+  <data name="NWLConversionBoxTool_Description" xml:space="preserve"><value>Conversion operator</value></data>
+  <data name="NWLAnd2Tool_Name" xml:space="preserve"><value>AND (2 Inputs)</value></data>
+  <data name="AttributePinGroupDesc" xml:space="preserve"><value>Marks a variable declaration in a function block as member of a group.</value></data>
+  <data name="EnumValueRepresentsRawValue" xml:space="preserve"><value>'{0}' represents raw value '{1}'</value></data>
+  <data name="LDTransitionEditorFactory_Description" xml:space="preserve"><value>Transition editor for Ladder Logic language</value></data>
+  <data name="NWLTonTool_Name" xml:space="preserve"><value>TON</value></data>
+  <data name="NWLFtrigTool_Name" xml:space="preserve"><value>F_TRIG</value></data>
+  <data name="NWLEmptyBoxEnEnoTool_Description" xml:space="preserve"><value>An empty box with EN/ENO</value></data>
+  <data name="InitialValue" xml:space="preserve"><value>Initial value (declaration)</value></data>
+  <data name="SetCommand_Description" xml:space="preserve"><value>Sets a set or reset operator to an output</value></data>
+  <data name="NWLSF_F_TRIGTool_Description" xml:space="preserve"><value>SF_F_TRIG</value></data>
+  <data name="NegateCommand_Name" xml:space="preserve"><value>Negation</value></data>
+  <data name="InsertReturnCommand_Name" xml:space="preserve"><value>Insert Return</value></data>
+  <data name="NWLTofTool_Name" xml:space="preserve"><value>TOF</value></data>
+  <data name="NWLMathOperatorsCategory_Name" xml:space="preserve"><value>Math operators</value></data>
+  <data name="NWLCoilResetTool_Description" xml:space="preserve"><value>A reset coil</value></data>
+  <data name="StartHere" xml:space="preserve"><value>Start here</value></data>
+  <data name="ILFactoryName" xml:space="preserve"><value>Instruction List (IL)</value></data>
+  <data name="NWLSF_R_TRIGTool_Description" xml:space="preserve"><value>SF_R_TRIG</value></data>
+  <data name="InsertAssignCommand_Description" xml:space="preserve"><value>Inserts a assignment in the fbd network</value></data>
+  <data name="PasteBelowCommand_Name" xml:space="preserve"><value>Paste below</value></data>
+  <data name="NWLMuxTool_Description" xml:space="preserve"><value>An extensible multiplexer</value></data>
+  <data name="InsertBoxEnEnoCommand_Description" xml:space="preserve"><value>Inserts a new box with EN/ENO connections</value></data>
+  <data name="NWLLtTool_Name" xml:space="preserve"><value>LT</value></data>
+  <data name="NWLPropertyEditorFactory_Description" xml:space="preserve"><value>Property editor for Function Block Diagram language</value></data>
+  <data name="NWLSF_AntivalentTool_Name" xml:space="preserve"><value>SF_Antivalent</value></data>
+  <data name="ExportableOption_NWLEditor" xml:space="preserve"><value>FBD, LD and IL editor</value></data>
+  <data name="NWLContactTool_Description" xml:space="preserve"><value>A contact</value></data>
+  <data name="NWLPOUEditorFactory_Name" xml:space="preserve"><value>Default Function Block Diagram POU editor</value></data>
+  <data name="NWLSF_GuardMonitoringTool_Description" xml:space="preserve"><value>SF_GuardMonitoring</value></data>
+  <data name="NWLBranchTool_Name" xml:space="preserve"><value>Branch</value></data>
+  <data name="NWLContactParallelTool_Name" xml:space="preserve"><value>Parallel contact</value></data>
+  <data name="NWLLeTool_Description" xml:space="preserve"><value>A less or equal comparison</value></data>
+  <data name="NWLSF_MutingSeqTool_Name" xml:space="preserve"><value>SF_MutingSeq</value></data>
+  <data name="Instances" xml:space="preserve"><value>Instances</value></data>
+  <data name="AddOutput" xml:space="preserve"><value>Add output or jump here</value></data>
+  <data name="NWLSF_GuardLockingTool_Name" xml:space="preserve"><value>SF_GuardLocking</value></data>
+  <data name="ViewAsLadderCommand_Name" xml:space="preserve"><value>View as ladder logic</value></data>
+  <data name="NWLProgram" xml:space="preserve"><value>Program</value></data>
+  <data name="InsertExecuteBox_Name" xml:space="preserve"><value>Execute</value></data>
+  <data name="InsertContactRightCommand_Description" xml:space="preserve"><value>Inserts a contact right of the selected element (after)</value></data>
+  <data name="NWLXor2Tool_Name" xml:space="preserve"><value>XOR (2 Inputs)</value></data>
+  <data name="NWLSF_EmergencyStopTool_Name" xml:space="preserve"><value>SF_EmergencyStop</value></data>
+  <data name="NWLSF_GuardLockingTool_Description" xml:space="preserve"><value>SF_GuardLocking</value></data>
+  <data name="NWLAssignTool_Name" xml:space="preserve"><value>Assignment</value></data>
+  <data name="NWLLadderElementsCategory_Description" xml:space="preserve"><value>Contacts and coils</value></data>
+  <data name="NWLNetworkTool_Description" xml:space="preserve"><value>A new empty network</value></data>
+  <data name="NWLSF_EDMTool_Description" xml:space="preserve"><value>SF_EDM</value></data>
+  <data name="NWLAdd2Tool_Description" xml:space="preserve"><value>A addition with two inputs</value></data>
+  <data name="DisconnectToBranchCommand_Description" xml:space="preserve"><value>Disconnect all selected connections from a branch of a signal</value></data>
+  <data name="UnforceAndRestore" xml:space="preserve"><value>Unforce And Restore</value></data>
+  <data name="ConnectCommand_Description" xml:space="preserve"><value>Connect a output signal to one or more inputs</value></data>
+  <data name="GoToNetwork_NetworkNumberOutOfRange" xml:space="preserve"><value>Network number must be between 1 and {0}.</value></data>
+  <data name="NWLWarnLegacyBranchesUsage" xml:space="preserve"><value>Obsolete branch</value></data>
+  <data name="NWLSubTool_Name" xml:space="preserve"><value>SUB</value></data>
+  <data name="NWLOfferAutorepair" xml:space="preserve"><value>Double-click here to perform an autorecovery</value></data>
+  <data name="ViewAsILCommand_Name" xml:space="preserve"><value>View as instruction list</value></data>
+  <data name="NWLSF_GuardMonitoringTool_Name" xml:space="preserve"><value>SF_GuardMonitoring</value></data>
+  <data name="NWLPointerTool_Description" xml:space="preserve"><value>Normal mouse pointer to select elements</value></data>
+  <data name="RemoveUnusedFBParamsCommand_Description" xml:space="preserve"><value>Remove all parameters of a FB call, which are not used</value></data>
+  <data name="NWLEqTool_Description" xml:space="preserve"><value>A equal comparison</value></data>
+  <data name="NWLBooleanOperatorsCategory_Description" xml:space="preserve"><value>AND, OR, NOT etc.</value></data>
+  <data name="NWLSF_AntivalentTool_Description" xml:space="preserve"><value>SF_Antivalent</value></data>
+  <data name="ConnectCommand_Name" xml:space="preserve"><value>Connect</value></data>
+  <data name="PasteRightCommand_Description" xml:space="preserve"><value>Pastes contacts right to (after) the current selection</value></data>
+  <data name="NWLSF_SafetyRequestTool_Name" xml:space="preserve"><value>SF_SafetyRequest</value></data>
+  <data name="NWLNotAllTypesLoadedInfoText" xml:space="preserve"><value>The correct presentation can not be made until all types have been loaded. Please wait for a moment.</value></data>
+  <data name="NWLLimitTool_Description" xml:space="preserve"><value>A LIMIT operator</value></data>
+  <data name="NWLSF_EnableSwitchTool_Description" xml:space="preserve"><value>SF_EnableSwitch</value></data>
+  <data name="NWLAdd3Tool_Description" xml:space="preserve"><value>A addition with three inputs</value></data>
+  <data name="NWLLtTool_Description" xml:space="preserve"><value>A less than comparison</value></data>
+  <data name="NWLSF_CTUTool_Name" xml:space="preserve"><value>SF_CTU</value></data>
+  <data name="NWLSF_EnableSwitchTool_Name" xml:space="preserve"><value>SF_EnableSwitch</value></data>
+  <data name="NWLNeTool_Name" xml:space="preserve"><value>NE</value></data>
+  <data name="NWLNormalizeNetworkCommand_Description" xml:space="preserve"><value>Normalizes network by removing unused branches</value></data>
+  <data name="InsertNegatedContactCommand_Name" xml:space="preserve"><value>Insert Negated Contact</value></data>
+  <data name="InsertCoilCommand_Description" xml:space="preserve"><value>Inserts a coil in the ladder network</value></data>
+  <data name="InsertBranchCommandBelow_Name" xml:space="preserve"><value>Insert Branch below</value></data>
+  <data name="NWLErrInvalidIdentifier" xml:space="preserve"><value>Invalid identifier</value></data>
+  <data name="UpdateAllParamsCommand_Name" xml:space="preserve"><value>Update all parameters</value></data>
+  <data name="InsertBoxCommand_Description" xml:space="preserve"><value>Inserts a new box in the fbd network</value></data>
+  <data name="ILPOUEditorFactory_Name" xml:space="preserve"><value>Default Instruction List POU editor</value></data>
+  <data name="ConnectToBranchCommand_Name" xml:space="preserve"><value>Connect to Branch</value></data>
+  <data name="NWLSF_OutControlTool_Name" xml:space="preserve"><value>SF_OutControl</value></data>
+  <data name="TriggerCommand_Name" xml:space="preserve"><value>Edge Detection</value></data>
+  <data name="InsertInputAppendCommand_Name" xml:space="preserve"><value>Append Input</value></data>
+  <data name="InsertBoxEnEnoCommand_Name" xml:space="preserve"><value>Insert Box with EN/ENO</value></data>
+  <data name="NWLWarnStandaloneTreeInBranch" xml:space="preserve"><value>Standalone tree in a branch</value></data>
+  <data name="ViewAsFBDCommand_Description" xml:space="preserve"><value>Display the networks as function block diagram</value></data>
+  <data name="InputAssistantCategory_ConversionOperators_Name" xml:space="preserve"><value>Conversion operators</value></data>
+  <data name="UpdateFBParamsCommand_Description" xml:space="preserve"><value>Updates the parameter of a FB call</value></data>
+  <data name="Constant" xml:space="preserve"><value>Constant</value></data>
+  <data name="NWLSF_CTUTool_Description" xml:space="preserve"><value>SF_CTU</value></data>
+  <data name="NWLCommandCategory_Name" xml:space="preserve"><value>FBD/LD/IL</value></data>
+  <data name="NWLOr3Tool_Name" xml:space="preserve"><value>OR (3 Inputs)</value></data>
+  <data name="NWLNetworkReadOnly" xml:space="preserve"><value>Some network edit operations disabled</value></data>
+  <data name="NWLMethodEditorFactory_Description" xml:space="preserve"><value>Method editor for FBD language</value></data>
+  <data name="NWLPointerTool_Name" xml:space="preserve"><value>Pointer</value></data>
+  <data name="NWLLimitTool_Name" xml:space="preserve"><value>LIMIT</value></data>
+  <data name="PasteAboveCommand_Description" xml:space="preserve"><value>Pastes contacts above the current selection</value></data>
+  <data name="NWLSF_OutControlTool_Description" xml:space="preserve"><value>SF_OutControl</value></data>
+  <data name="NWLSF_F_TRIGTool_Name" xml:space="preserve"><value>SF_F_TRIG</value></data>
+  <data name="NWLCoilResetTool_Name" xml:space="preserve"><value>Reset coil</value></data>
+  <data name="NWLErrCouldNotPrepareOrForceFlow" xml:space="preserve"><value>Flow values cannot be forced or written.</value></data>
+  <data name="InsertBranchCommand_Name" xml:space="preserve"><value>Insert Branch</value></data>
+  <data name="InsertContactCommand_Description" xml:space="preserve"><value>Inserts a contact left to the selected element</value></data>
+  <data name="ViewAsLadderCommand_Description" xml:space="preserve"><value>Display the networks as ladder logic</value></data>
+  <data name="GoToCommand_Name" xml:space="preserve"><value>Go To...</value></data>
+  <data name="InsertBoxEmptyEnEnoCommand_Description" xml:space="preserve"><value>Inserts an empty box in the fbd network with EN/ENO connections</value></data>
+  <data name="ViewLanguageModelCommand_Description" xml:space="preserve"><value>Display the language model contribution made by this object</value></data>
+  <data name="AnyType" xml:space="preserve"><value>Any type</value></data>
+  <data name="NWLTransitionEditorFactory_Description" xml:space="preserve"><value>Transition editor for Function Block Diagram language</value></data>
+  <data name="NWLOperand" xml:space="preserve"><value>Operand</value></data>
+  <data name="NWLAdd2Tool_Name" xml:space="preserve"><value>ADD (2 Inputs)</value></data>
+  <data name="DisconnectCommand_Name" xml:space="preserve"><value>Disconnect</value></data>
+  <data name="NWLEqTool_Name" xml:space="preserve"><value>EQ</value></data>
+  <data name="NWLMethodEditorFactory_Name" xml:space="preserve"><value>Default FBD-Method editor</value></data>
+  <data name="InsertExecuteBox_Description" xml:space="preserve"><value>Executes the given ST-Snippet</value></data>
+  <data name="NWLErrCouldNotConvertFromIL" xml:space="preserve"><value>The following networks could not be converted to FBD or LD due to syntax errors in IL. They will stay in IL language:</value></data>
+  <data name="PrintPoster" xml:space="preserve"><value>Poster</value></data>
+  <data name="AttributeControlFlowDesc" xml:space="preserve"><value>Defines the controls input or output pins.</value></data>
+  <data name="NWLSF_MutingParTool_Name" xml:space="preserve"><value>SF_MutingPar</value></data>
+  <data name="AnyInteger" xml:space="preserve"><value>Any integer</value></data>
+  <data name="RepairCommand_Name" xml:space="preserve"><value>Repair POU</value></data>
+  <data name="NWLRtrigTool_Description" xml:space="preserve"><value>A rising edge detection function block</value></data>
+  <data name="HintSelectEndBranchPosition" xml:space="preserve"><value>Click to select end branch position here.</value></data>
+  <data name="ConnectToBranchCommand_Description" xml:space="preserve"><value>Connect a input to a branch of a signal</value></data>
+  <data name="NWLSF_EDMTool_Name" xml:space="preserve"><value>SF_EDM</value></data>
+  <data name="NWLAnd3Tool_Name" xml:space="preserve"><value>AND (3 Inputs)</value></data>
+  <data name="NWLBranchTool_Description" xml:space="preserve"><value>A branch element to split the signal flow</value></data>
+  <data name="NWLBranchPointTool_Name" xml:space="preserve"><value>Branch Start/End</value></data>
+  <data name="NWLLeTool_Name" xml:space="preserve"><value>LE</value></data>
+  <data name="NWLSF_TwoHandControlTypeIIITool_Name" xml:space="preserve"><value>SF_TwoHandControlTypeIII</value></data>
+  <data name="NWLSF_EquivalentTool_Name" xml:space="preserve"><value>SF_Equivalent</value></data>
+  <data name="NWLSF_TestableSafetySensorTool_Name" xml:space="preserve"><value>SF_TestableSafetySensor</value></data>
+  <data name="NWLWarnFragmentedBranch" xml:space="preserve"><value>Fragmented branch</value></data>
+  <data name="NWLPOUEditorFactory_Description" xml:space="preserve"><value>POU editor for FBD language</value></data>
+  <data name="InsertBoxEmptyCommand_Name" xml:space="preserve"><value>Insert Empty Box</value></data>
+  <data name="SetOutputCommand_Name" xml:space="preserve"><value>Set output connection</value></data>
+  <data name="NWLSubTool_Description" xml:space="preserve"><value>A subtraction</value></data>
+  <data name="NWLErrCouldNotForceEnum" xml:space="preserve"><value>Forcing or writing of enum values is not supported.</value></data>
+  <data name="PrintShrink" xml:space="preserve"><value>Shrink to fit the widest network</value></data>
+  <data name="RemoveUnusedFBParamsCommand_Name" xml:space="preserve"><value>Remove unused FB call parameters</value></data>
+  <data name="InsertContactParallelCommand_Name" xml:space="preserve"><value>Insert Contact Parallel (above)</value></data>
+  <data name="NWLContactNegatedTool_Description" xml:space="preserve"><value>A negated contact</value></data>
+  <data name="ToggleNetworkOutCommentStateCommand_Description" xml:space="preserve"><value>Toggles the state wether the network is outcommented or not</value></data>
+  <data name="NWLMulTool_Description" xml:space="preserve"><value>A multiplication</value></data>
+  <data name="HintStartPointDefined" xml:space="preserve"><value>The defined start point of parallel branch.
+Define the end point or press &lt;Esc&gt; to cancel the parallel branch insertion.</value></data>
+  <data name="NWLOtherOperatorsCategory_Description" xml:space="preserve"><value>Other Operators (SEL, MUX etc)</value></data>
+  <data name="NWLMoveTool_Name" xml:space="preserve"><value>MOVE</value></data>
+  <data name="NWLEmptyBoxTool_Description" xml:space="preserve"><value>An empty box</value></data>
+  <data name="NegateCommand_Description" xml:space="preserve"><value>Negates a input or output</value></data>
+  <data name="OptionEditor_Description" xml:space="preserve"><value>Configures settings for FBD, LD and IL editor.</value></data>
+  <data name="NWLActionEditorFactory_Description" xml:space="preserve"><value>Action editor for FBD language</value></data>
+  <data name="GoToNetworkNumberOrLabel" xml:space="preserve"><value>Network number (1-{0}) or label:</value></data>
+  <data name="NWLWarnCorruptedNetwork" xml:space="preserve"><value>The network consists of corrupted or not supported element: 
+'{0}'. 
+It is highly recommended to replace this network by creating the new one.</value></data>
+  <data name="SetOutputCommand_Description" xml:space="preserve"><value>Sets the output connection to an alternate output</value></data>
+  <data name="NWLOtherOperatorsCategory_Name" xml:space="preserve"><value>Other Operators</value></data>
+  <data name="InsertBranchCommand_Description" xml:space="preserve"><value>Inserts a branch of a signal</value></data>
+  <data name="InsertJumpCommand_Description" xml:space="preserve"><value>Inserts a jump in the network</value></data>
+  <data name="LDPropertyEditorFactory_Description" xml:space="preserve"><value>Property editor for Ladder Logic language</value></data>
+  <data name="InsertSetCoilCommand_Name" xml:space="preserve"><value>Insert Set coil</value></data>
+  <data name="NWLMathOperatorsCategory_Description" xml:space="preserve"><value>ADD, SUB, MUL, DIV etc.</value></data>
+  <data name="InsertBoxCommand_Name" xml:space="preserve"><value>Insert Box</value></data>
+  <data name="InsertNetworkAfterCommand_Name" xml:space="preserve"><value>Insert Network (below)</value></data>
+  <data name="NWLNetworkTool_Name" xml:space="preserve"><value>Network</value></data>
+  <data name="NWLSF_CTUDTool_Name" xml:space="preserve"><value>SF_CTUD</value></data>
+  <data name="InsertLabelCommand_Name" xml:space="preserve"><value>Insert label</value></data>
+  <data name="NWLActionEditorFactory_Name" xml:space="preserve"><value>Default FBD-Action editor</value></data>
+  <data name="InsertBranchCommandAbove_Description" xml:space="preserve"><value>Inserts a branch above this branch</value></data>
+  <data name="InsertReturnCommand_Description" xml:space="preserve"><value>Inserts a return in the network</value></data>
+  <data name="NWLGeneralCategory_Name" xml:space="preserve"><value>General</value></data>
+  <data name="InsertILLineCommand_Name" xml:space="preserve"><value>Insert IL line below</value></data>
+  <data name="Replace" xml:space="preserve"><value>Replace</value></data>
+  <data name="NWLSF_R_TRIGTool_Name" xml:space="preserve"><value>SF_R_TRIG</value></data>
+  <data name="LDTransitionEditorFactory_Name" xml:space="preserve"><value>Default transition Ladder Logic editor</value></data>
+  <data name="NWLMulTool_Name" xml:space="preserve"><value>MUL</value></data>
+  <data name="NWLErrCouldNotForceInvalid" xml:space="preserve"><value>It is impossible to write or force a variable with an invalid value</value></data>
+  <data name="NWLAnd3Tool_Description" xml:space="preserve"><value>A boolean AND operation with three inputs</value></data>
+  <data name="NWLBooleanOperatorsCategory_Name" xml:space="preserve"><value>Boolean Operators</value></data>
+  <data name="NWLMoveTool_Description" xml:space="preserve"><value>The move operator</value></data>
+  <data name="NWLInputTool_Description" xml:space="preserve"><value>A input to extend a operator like AND, OR, ..</value></data>
+  <data name="DeleteILLineCommand_Description" xml:space="preserve"><value>Deletes the current line of IL</value></data>
+  <data name="GoToNetwork_InvalidNetworkNumberOrLabel" xml:space="preserve"><value>Unknown network label or invalid network number.</value></data>
+  <data name="NWLSF_MutingPar_2SensorTool_Description" xml:space="preserve"><value>SF_MutingPar_2Sensor</value></data>
+  <data name="NWLFunctionBlocksCategory_Description" xml:space="preserve"><value>Trigger, Timer, Counter,Flip-Flops etc.</value></data>
+  <data name="NWLSF_SRTool_Name" xml:space="preserve"><value>SF_SR</value></data>
+  <data name="StackTrace" xml:space="preserve"><value>Stack trace</value></data>
+  <data name="NWLErrOperationFailed" xml:space="preserve"><value>Cannot perform this operation</value></data>
+  <data name="NWLCoilSetTool_Description" xml:space="preserve"><value>A set coil</value></data>
+  <data name="NWLSF_MutingPar_2SensorTool_Name" xml:space="preserve"><value>SF_MutingPar_2Sensor</value></data>
+  <data name="InsertBranchCommandBelow_Description" xml:space="preserve"><value>Inserts a branch below this branch</value></data>
+  <data name="PasteRightCommand_Name" xml:space="preserve"><value>Paste right (after)</value></data>
+  <data name="NWLAnd2Tool_Description" xml:space="preserve"><value>A boolean AND operation with two inputs</value></data>
+  <data name="SetBranchPointCommand_Name" xml:space="preserve"><value>Set Branch Start/End Point</value></data>
+  <data name="ConvertToCoil" xml:space="preserve"><value>Convert to coil</value></data>
+  <data name="InsertInputCommand_Name" xml:space="preserve"><value>Insert Input</value></data>
+  <data name="SetBranchStartPointCommand_Name" xml:space="preserve"><value>Set Branch Start Point</value></data>
+  <data name="NWLSrTool_Name" xml:space="preserve"><value>SR</value></data>
+  <data name="LDPOUEditorFactory_Description" xml:space="preserve"><value>POU editor for Ladder Logic language</value></data>
+  <data name="NWLDivTool_Description" xml:space="preserve"><value>A division</value></data>
+  <data name="InsertNegatedContactParallelBelowCommand_Description" xml:space="preserve"><value>Inserts a negated contact parallel below to the selected element(s)</value></data>
+  <data name="NWLCommandCategory_Description" xml:space="preserve"><value>Commands for the network editors</value></data>
+  <data name="UpdateFBParamsCommand_Name" xml:space="preserve"><value>Update parameters</value></data>
+  <data name="SetBranchPointCommand_Description" xml:space="preserve"><value>Sets the start and end points of the parallel branch</value></data>
+  <data name="NWLFunction" xml:space="preserve"><value>Function</value></data>
+  <data name="NWLRsTool_Description" xml:space="preserve"><value>A monoflop function block with dominant reset</value></data>
+  <data name="NWLSF_ModeSelectorTool_Description" xml:space="preserve"><value>SF_ModeSelector</value></data>
+  <data name="ILPropertyEditorFactory_Name" xml:space="preserve"><value>Default property Instruction List editor</value></data>
+  <data name="NWLSF_EmergencyStopTool_Description" xml:space="preserve"><value>SF_EmergencyStop</value></data>
+  <data name="InsertCustomBoxCommand_Name" xml:space="preserve"><value>Insert {0} box</value></data>
+  <data name="InsertContactRightCommand_Name" xml:space="preserve"><value>Insert Contact (right)</value></data>
+  <data name="NWLWarnStandaloneBranchConnector" xml:space="preserve"><value>Standalone branch connector</value></data>
+  <data name="NWLJumpTool_Description" xml:space="preserve"><value>A jump to a label</value></data>
+  <data name="NWLSF_EquivalentTool_Description" xml:space="preserve"><value>SF_Equivalent</value></data>
+  <data name="InitialValueInstance" xml:space="preserve"><value>Initial value (instance)</value></data>
+  <data name="NWLCtdTool_Name" xml:space="preserve"><value>CTD</value></data>
+  <data name="DeleteILLineCommand_Name" xml:space="preserve"><value>Delete IL line</value></data>
+  <data name="ILTransitionEditorFactory_Name" xml:space="preserve"><value>Default transition Instructon List editor</value></data>
+  <data name="NWLContactTool_Name" xml:space="preserve"><value>Contact</value></data>
+  <data name="ToggleNetworkOutCommentStateCommand_Name" xml:space="preserve"><value>Toggle network comment state</value></data>
+  <data name="InsertContactParallelBelowCommand_Name" xml:space="preserve"><value>Insert Contact Parallel (below)</value></data>
+  <data name="NWLSF_TestableSafetySensorTool_Description" xml:space="preserve"><value>SF_TestableSafetySensor</value></data>
+  <data name="ChangeTextCommand_Name" xml:space="preserve"><value>Modify Text</value></data>
+  <data name="WrongValueType" xml:space="preserve"><value>The specified value is not compatible to '{0}'.</value></data>
+  <data name="NWLGeneralCategory_Description" xml:space="preserve"><value>Network, assignment, additional Input etc.</value></data>
+  <data name="HintOperatorLimitIn" xml:space="preserve"><value>The input value</value></data>
+  <data name="HintOperatorLimitMn" xml:space="preserve"><value>The lower limit for the result</value></data>
+  <data name="HintOperatorLimitMx" xml:space="preserve"><value>The upper limit for the result</value></data>
+  <data name="NWLErrCouldNotPrepareOrForceConstants" xml:space="preserve"><value>Constants cannot be forced or written.</value></data>
+  <data name="SetBranchEndPointCommand_Name" xml:space="preserve"><value>Set Branch End Point</value></data>
+  <data name="NWLSF_SafetyRequestTool_Description" xml:space="preserve"><value>SF_SafetyRequest</value></data>
+  <data name="InsertSetCoilCommand_Description" xml:space="preserve"><value>Inserts a set coil in the ladder network</value></data>
+  <data name="ToggleParallelModeCommand_Name" xml:space="preserve"><value>Toggle Parallel Mode</value></data>
+  <data name="NWLDivTool_Name" xml:space="preserve"><value>DIV</value></data>
+  <data name="NWLOperator" xml:space="preserve"><value>Operator</value></data>
+  <data name="NWLAdd3Tool_Name" xml:space="preserve"><value>ADD (3 Inputs)</value></data>
+  <data name="LDPropertyEditorFactory_Name" xml:space="preserve"><value>Default property Ladder Logic editor</value></data>
+  <data name="NWLFunctionBlocksCategory_Name" xml:space="preserve"><value>Function blocks</value></data>
+  <data name="Accu" xml:space="preserve"><value>Accumulator</value></data>
+  <data name="NWLAction" xml:space="preserve"><value>Action</value></data>
+  <data name="HintOperatorSelG" xml:space="preserve"><value>Determines whether IN0 (FALSE) or IN1 (TRUE) is assigned to output</value></data>
+  <data name="HintOperatorMuxK" xml:space="preserve"><value>Determines the input to assign to output</value></data>
+  <data name="NWLSF_RSTool_Name" xml:space="preserve"><value>SF_RS</value></data>
+  <data name="ILTransitionEditorFactory_Description" xml:space="preserve"><value>Transition editor for Instruction List language</value></data>
+  <data name="FBDFactoryName" xml:space="preserve"><value>Function Block Diagram (FBD)</value></data>
+  <data name="NWLSF_MutingParTool_Description" xml:space="preserve"><value>SF_MutingPar</value></data>
+  <data name="NWLCtuTool_Name" xml:space="preserve"><value>CTU</value></data>
+  </root>

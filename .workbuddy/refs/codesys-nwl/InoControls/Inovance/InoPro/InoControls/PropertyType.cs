@@ -1,0 +1,27 @@
+namespace Inovance.InoPro.InoControls;
+
+public enum PropertyType
+{
+	OBJECT,
+	BOOL,
+	SBYTE,
+	BYTE,
+	SHORT,
+	USHORT,
+	INT,
+	UINT,
+	LONG,
+	ULONG,
+	FLOAT,
+	DOUBLE,
+	DECIMAL,
+	STRING,
+	ENUM,
+	COLOR,
+	FONT,
+	FILE,
+	CATEGORY,
+	EXPRESSION,
+	TEXTLIST,
+	MULTILINESTRING
+}

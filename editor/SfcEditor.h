@@ -134,6 +134,16 @@ public:
     // 并行分支：多源（汇合）/ 多目标（分叉）
     void SetEndpoints(const QStringList& froms, const QStringList& tos);
 
+    // jump 跳转（CODESYS 跳转图元）：纯视图标记 —— 编译语义与普通转换相同，
+    // 唯一目标步存在 toIds()[0]。画布在横杠下方画折线 + 右向箭头 + 目标步名，
+    // updateLinks 不再生成 to 侧链接（箭头本身就是"跳到那边"的视觉）
+    bool isJump() const { return m_jump; }
+    void setJump(bool on);
+
+    // 在线监视：该转换条件当前为真（横杠刷主题强调色，tooltip 标注）
+    void setLive(bool on);
+    bool isLive() const { return m_live; }
+
     void SyncFromChart(const SfcTransition& t);
     // 条件文本里引用了未声明变量 -> 文本底下画红色波浪线
     void setUndeclared(bool on) { m_undeclared = on; update(); }
@@ -161,15 +171,44 @@ protected:
 
 private:
     void UpdateToolTip();   // 转换的判定顺序提示（同源互斥规则）
-    qreal labelHalfWidth() const;   // 标注占的半宽（决定 boundingRect 宽度）
+    qreal labelTextWidth() const;   // 右侧条件标注的实际宽（elide 到 260 以内）
+    qreal jumpNameWidth() const;    // jump 目标名实际宽（elide 到 160 以内；非 jump 为 0）
     SfcScene* m_scene{nullptr};
     QString m_id, m_condition;
     QStringList m_from, m_to;
     int m_priority{0};
     bool m_undeclared{false};
+    bool m_jump{false};        // 跳转图元（见 isJump()，纯视图标记）
+    bool m_live{false};        // 在线：条件当前为真
     bool m_follow{true};
     bool m_dragging{false};   // 见 isDragging()
     QPointF m_pressPos;     // 拖动起点（判断"这次按下到底挪没挪"）
+};
+
+// 汇流排（CODESYS：并行=双横线、选择=单横线，横跨整组分支）。
+// updateLinks 每次全量重建：纯视觉图元，z 低于步/转换、高于连线，
+// 不参与选择/命中（鼠标穿透给底下的图元）。颜色在 paint 时现取，主题切换
+// 随场景 update() 自动换装。
+class SfcBusItem : public QGraphicsObject
+{
+public:
+    // 一根横线占 2px；parallel 画上下两根（间距 3px）
+    SfcBusItem(qreal x1, qreal x2, qreal y, bool parallel)
+        : m_rect(QRectF(qMin(x1, x2), parallel ? y - 3.0 : y,
+                        qAbs(x2 - x1), parallel ? 5.0 : 2.0)),
+          m_parallel(parallel)
+    {
+        setZValue(-0.5);
+        setAcceptedMouseButtons(Qt::NoButton);
+        setFlag(ItemIsSelectable, false);
+    }
+
+    QRectF boundingRect() const override { return m_rect; }
+    void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override;
+
+private:
+    QRectF m_rect;
+    bool m_parallel;
 };
 
 class SfcScene : public QGraphicsScene
@@ -237,9 +276,14 @@ public:
     // ---- 运行期监视：在线时把当前激活的步点亮 ----
     // 步名集合按**步名**（不是 id），大小写不敏感；传空集合 = 取消高亮
     void setLiveSteps(const QSet<QString>& lowerStepNames);
+    // 在线：转换条件当前为真的**转换 id** 集合；传空集合 = 全部取消
+    void setLiveTransitions(const QSet<QString>& ids);
 
     // F7 诊断双击定位：按步 id / 步名 / 转换 id 选中并滚到视野中央
     void HighlightElement(const QString& elementId);
+
+    // 只读查询：按步 id 找步图元（JumpTargetName 等自由助手也要用）
+    SfcStepItem* stepById(const QString& id) const;
 
 signals:
     void chartChanged();      // 内容变化（编辑/拖动结束）：压撤销快照 + 刷脏标记
@@ -251,10 +295,10 @@ protected:
 private:
     friend class SfcStepItem;
     friend class SfcTransitionItem;
-    SfcStepItem* stepById(const QString& id) const;
     QPointF MidpointOf(const SfcTransition& t) const;  // 转换初始位置（端点均值）
     void addLink(const QString& transId);              // 转换下挂一条连线
     void updateLinks();
+    void rebuildBuses();     // 全量重建选择/并行汇流排（由 updateLinks 调用）
     void updateSceneRect();   // 场景矩形跟着内容走（否则新画的图在滚动区外）
 
     QImage m_gridTile;                  // 网格瓦片（平铺成背景，见 drawBackground）
@@ -270,8 +314,10 @@ private:
     NameGate m_nameGate;                // 属性提交的校验闸门（宿主注入；空 = 不校验）
     bool m_updatingLinks{false};        // updateLinks 重入保护
     bool m_locked{false};               // 在线监视/调试态只读（见 SetLocked）
-    // 连线按转换分组（并行分支一个转换多条线；data(1)=转换 id）
+    // 连线按转换分组（并行分支一个转换多条；data(1)=转换 id）
     QMap<QString, QList<SfcLinkItem*>> m_links;
+    // 汇流排按 key 建（rebuildBuses 先删后建；key 见该函数）
+    QMap<QString, SfcBusItem*> m_buses;
 };
 
 class SfcEditor : public QWidget
@@ -325,6 +371,8 @@ public:
     // ---- 在线监视：当前激活步点亮（主窗口 monitorVars 下发）----
     // names = 激活步的步名（小写）；空集合 = 取消（停机/断开）
     void SetLiveSteps(const QSet<QString>& lowerStepNames);
+    // 在线：条件为真的转换 id 集合（空集合 = 全部取消）
+    void SetLiveTransitions(const QSet<QString>& ids);
 
     // F7 诊断定位：按元素 id（步 id/步名、转换 id）选中并滚到视野中央
     void HighlightElement(const QString& elementId);

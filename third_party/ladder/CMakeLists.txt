@@ -16,6 +16,8 @@ add_library(ladder SHARED
     intcode.cpp
     iolist.cpp
     lang.cpp
+    ldmetrics.cpp         # 度量族单出处（P1：LdMetrics + 字体实测诊断）
+    ldcell.cpp            # cell/布局层（P2/P3：诊断计数 + 档位环境解析）
     ldmicro.cpp
     linuxLD.cpp
     linuxUI.cpp

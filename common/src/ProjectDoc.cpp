@@ -670,6 +670,156 @@ bool LoadVarDecls(const nlohmann::json& arr, std::vector<VarDecl>& out,
     return true;
 }
 
+// ---- POU 子对象（成员）序列化 ----
+nlohmann::json AccessorToJson(const PropertyAccessor& a) {
+    nlohmann::json j;
+    j["language"] = PouLangName(a.language);
+    if (a.language == PouLanguage::St || a.language == PouLanguage::Il)
+        j["text"] = a.text;
+    if (a.language == PouLanguage::Fbd) j["fbd"] = a.fbd;
+    if (a.language == PouLanguage::Sfc) j["sfc"] = a.sfc;
+    if (a.language == PouLanguage::Ld) {
+        j["ladder"] = a.ladder;
+        j["ir"] = IrToJson(a.ir);
+    }
+    return j;
+}
+
+bool LoadAccessor(const nlohmann::json& e, PropertyAccessor& out,
+                  const std::string& path, std::string& err) {
+    if (!e.is_object()) { err = path + ": must be object"; return false; }
+    out.present = true;
+    std::string lang;
+    if (!ReadString(e, "language", "st", lang, path, err)) return false;
+    if (!PouLangFromName(lang, out.language)) {
+        err = path + ".language: unknown \"" + lang + "\"";
+        return false;
+    }
+    if (out.language == PouLanguage::St || out.language == PouLanguage::Il) {
+        if (!ReadString(e, "text", "", out.text, path, err)) return false;
+    } else if (out.language == PouLanguage::Fbd) {
+        if (e.contains("fbd")) {
+            if (!e.at("fbd").is_object()) { err = path + ".fbd: must be object"; return false; }
+            out.fbd = e.at("fbd");
+        }
+    } else if (out.language == PouLanguage::Sfc) {
+        if (e.contains("sfc")) {
+            if (!e.at("sfc").is_object()) { err = path + ".sfc: must be object"; return false; }
+            out.sfc = e.at("sfc");
+        }
+    } else if (out.language == PouLanguage::Ld) {
+        if (e.contains("ladder")) {
+            if (!e.at("ladder").is_object()) {
+                err = path + ".ladder: must be object";
+                return false;
+            }
+            out.ladder = e.at("ladder");
+        }
+        if (e.contains("ir") && !IrFromJson(e.at("ir"), out.ir, err)) {
+            err = path + ".ir: " + err;
+            return false;
+        }
+    }
+    return true;
+}
+
+nlohmann::json MemberToJson(const PouMemberDoc& m) {
+    nlohmann::json j;
+    j["name"] = m.name;
+    j["kind"] = PouMemberKindName(m.kind);
+    j["language"] = PouLangName(m.language);
+    if (m.language == PouLanguage::St || m.language == PouLanguage::Il)
+        j["text"] = m.text;
+    if (m.language == PouLanguage::Fbd) j["fbd"] = m.fbd;
+    if (m.language == PouLanguage::Sfc) j["sfc"] = m.sfc;
+    if (m.language == PouLanguage::Ld) {
+        j["ladder"] = m.ladder;
+        j["ir"] = IrToJson(m.ir);
+    }
+    // 方法：非 ST 形参表 / 返回类型 / 标记（缺省不写）
+    if (m.kind == PouMemberKind::Method) {
+        if (m.language != PouLanguage::St) {
+            nlohmann::json vars = nlohmann::json::array();
+            for (const auto& v : m.vars) vars.push_back(VarDeclToJson(v));
+            j["vars"] = std::move(vars);
+        }
+        if (!m.returnType.empty()) j["returnType"] = m.returnType;
+        if (m.isAbstract) j["abstract"] = true;
+        if (m.isFinal)    j["final"] = true;
+        if (m.isOverride) j["override"] = true;
+    }
+    // 属性：类型 + 存在的访问器
+    if (m.kind == PouMemberKind::Property) {
+        j["propertyType"] = m.propType;
+        if (m.getter.present) j["get"] = AccessorToJson(m.getter);
+        if (m.setter.present) j["set"] = AccessorToJson(m.setter);
+    }
+    return j;
+}
+
+bool LoadMember(const nlohmann::json& e, PouMemberDoc& out,
+                const std::string& path, std::string& err) {
+    if (!e.is_object()) { err = path + ": must be object"; return false; }
+    if (!ReadString(e, "name", "", out.name, path, err)) return false;
+    if (out.name.empty()) { err = path + ".name: empty"; return false; }
+    std::string kind;
+    if (!ReadString(e, "kind", "action", kind, path, err)) return false;
+    if (!PouMemberKindFromName(kind, out.kind)) {
+        err = path + ".kind: unknown \"" + kind + "\"";
+        return false;
+    }
+    std::string lang;
+    if (!ReadString(e, "language", "st", lang, path, err)) return false;
+    if (!PouLangFromName(lang, out.language)) {
+        err = path + ".language: unknown \"" + lang + "\"";
+        return false;
+    }
+    if (out.language == PouLanguage::St || out.language == PouLanguage::Il) {
+        if (!ReadString(e, "text", "", out.text, path, err)) return false;
+    } else if (out.language == PouLanguage::Fbd) {
+        if (e.contains("fbd")) {
+            if (!e.at("fbd").is_object()) { err = path + ".fbd: must be object"; return false; }
+            out.fbd = e.at("fbd");
+        }
+    } else if (out.language == PouLanguage::Sfc) {
+        if (e.contains("sfc")) {
+            if (!e.at("sfc").is_object()) { err = path + ".sfc: must be object"; return false; }
+            out.sfc = e.at("sfc");
+        }
+    } else if (out.language == PouLanguage::Ld) {
+        if (e.contains("ladder")) {
+            if (!e.at("ladder").is_object()) {
+                err = path + ".ladder: must be object";
+                return false;
+            }
+            out.ladder = e.at("ladder");
+        }
+        if (e.contains("ir") && !IrFromJson(e.at("ir"), out.ir, err)) {
+            err = path + ".ir: " + err;
+            return false;
+        }
+    }
+    if (out.kind == PouMemberKind::Method) {
+        if (e.contains("vars") &&
+            !LoadVarDecls(e.at("vars"), out.vars, path + ".vars", err))
+            return false;
+        ReadOptStr(e, "returnType", out.returnType);
+        ReadOptBool(e, "abstract", out.isAbstract);
+        ReadOptBool(e, "final", out.isFinal);
+        ReadOptBool(e, "override", out.isOverride);
+    }
+    if (out.kind == PouMemberKind::Property) {
+        ReadOptStr(e, "propertyType", out.propType);
+        if (e.contains("get") &&
+            !LoadAccessor(e.at("get"), out.getter, path + ".get", err))
+            return false;
+        if (e.contains("set") &&
+            !LoadAccessor(e.at("set"), out.setter, path + ".set", err))
+            return false;
+    }
+    return true;
+}
+
 nlohmann::json PouToJson(const PouDoc& p) {
     nlohmann::json j;
     j["name"] = p.name;
@@ -689,6 +839,12 @@ nlohmann::json PouToJson(const PouDoc& p) {
         j["ir"] = IrToJson(p.ir);
     }
     if (p.language == PouLanguage::Ir) j["ir"] = IrToJson(p.ir);
+    // POU 子对象：非空才写（无子对象工程字节不变）
+    if (!p.members.empty()) {
+        nlohmann::json members = nlohmann::json::array();
+        for (const auto& m : p.members) members.push_back(MemberToJson(m));
+        j["members"] = std::move(members);
+    }
     return j;
 }
 
@@ -754,6 +910,17 @@ bool LoadPou(const nlohmann::json& e, PouDoc& out, const std::string& path,
         if (e.contains("ir") && !IrFromJson(e.at("ir"), out.ir, err)) {
             err = path + ".ir: " + err;
             return false;
+        }
+    }
+    // POU 子对象（可选；缺省 = 无子对象）
+    if (e.contains("members")) {
+        if (!e.at("members").is_array()) { err = path + ".members: must be array"; return false; }
+        const nlohmann::json& arr = e.at("members");
+        for (size_t i = 0; i < arr.size(); ++i) {
+            PouMemberDoc m;
+            const std::string mp = path + ".members[" + std::to_string(i) + "]";
+            if (!LoadMember(arr[i], m, mp, err)) return false;
+            out.members.push_back(std::move(m));
         }
     }
     return true;
@@ -1041,6 +1208,262 @@ bool PouKindFromName(const std::string& s, PouKind& out) {
     if (u == "FUNCTION_BLOCK") { out = PouKind::FunctionBlock; return true; }
     if (u == "FUNCTION") { out = PouKind::Function; return true; }
     return false;
+}
+
+const char* PouMemberKindName(PouMemberKind k) {
+    switch (k) {
+    case PouMemberKind::Action:     return "action";
+    case PouMemberKind::Method:     return "method";
+    case PouMemberKind::Property:   return "property";
+    case PouMemberKind::Transition: return "transition";
+    }
+    return "action";
+}
+
+bool PouMemberKindFromName(const std::string& s, PouMemberKind& out) {
+    std::string u;
+    u.reserve(s.size());
+    for (char c : s) u.push_back(static_cast<char>(tolower(static_cast<unsigned char>(c))));
+    if (u == "action")     { out = PouMemberKind::Action;     return true; }
+    if (u == "method")     { out = PouMemberKind::Method;     return true; }
+    if (u == "property")   { out = PouMemberKind::Property;   return true; }
+    if (u == "transition") { out = PouMemberKind::Transition; return true; }
+    return false;
+}
+
+std::string FlatMemberName(const std::string& owner, const std::string& member) {
+    return owner + "_" + member;
+}
+
+const PouMemberDoc* FindMember(const PouDoc& pou, const std::string& name) {
+    for (const auto& m : pou.members)
+        if (m.name == name) return &m;
+    return nullptr;
+}
+
+PouMemberDoc* FindMember(PouDoc& pou, const std::string& name) {
+    for (auto& m : pou.members)
+        if (m.name == name) return &m;
+    return nullptr;
+}
+
+std::string AccessorFlatName(const std::string& owner, const std::string& prop,
+                             const std::string& accessor) {
+    return FlatMemberName(FlatMemberName(owner, prop), accessor);
+}
+
+namespace {
+
+// 把成员实现体按语言搬进合成 POU。
+void CopyMemberBody(PouDoc& dst, const std::string& text,
+                    const nlohmann::json& fbd, const nlohmann::json& sfc,
+                    const nlohmann::json& ladder, const IrProgram& ir) {
+    switch (dst.language) {
+    case PouLanguage::St:
+    case PouLanguage::Il:
+        dst.text = text;
+        break;
+    case PouLanguage::Fbd:
+        dst.fbd = fbd;
+        break;
+    case PouLanguage::Sfc:
+        dst.sfc = sfc;
+        break;
+    case PouLanguage::Ld:
+        dst.ladder = ladder;
+        dst.ir = ir;
+        break;
+    case PouLanguage::Ir:
+        dst.ir = ir;
+        break;
+    }
+}
+
+void CopyAccessorBody(PouDoc& dst, const PropertyAccessor& a) {
+    dst.language = a.language;
+    switch (a.language) {
+    case PouLanguage::St:
+    case PouLanguage::Il:
+        dst.text = a.text;
+        break;
+    case PouLanguage::Fbd:
+        dst.fbd = a.fbd;
+        break;
+    case PouLanguage::Sfc:
+        dst.sfc = a.sfc;
+        break;
+    case PouLanguage::Ld:
+        dst.ladder = a.ladder;
+        dst.ir = a.ir;
+        break;
+    case PouLanguage::Ir:
+        dst.ir = a.ir;
+        break;
+    }
+}
+
+} // namespace
+
+MemberSynthesis SynthesizeMemberPous(const ProjectDoc& doc) {
+    MemberSynthesis out;
+    // 展平名占用表：先放全部顶层 POU 名，成员展平名撞它们就是冲突
+    std::set<std::string> usedFlats;
+    for (const auto& p : doc.pous) usedFlats.insert(p.name);
+
+    for (const auto& ownerPou : doc.pous) {
+        if (ownerPou.kind == PouKind::Function)
+            continue;   // FUNCTION 不可携带子对象（UI 也不给入口）
+        const bool isPrg = ownerPou.kind == PouKind::Program;
+
+        std::set<std::string> memberSeen;
+        for (const auto& m : ownerPou.members) {
+            if (!memberSeen.insert(m.name).second)
+                out.errors.push_back("POU '" + ownerPou.name + "' 的成员名 '" +
+                                     m.name + "' 重复");
+
+            // 构造一条合成条目并登记展平名；冲突仍保留条目（便于诊断定位），
+            // 但错误必须点名。
+            const auto make = [&](const std::string& flat,
+                                  const std::string& accessor,
+                                  PouLanguage lang,
+                                  const std::string& retType,
+                                  bool declOnly) {
+                if (!usedFlats.insert(flat).second)
+                    out.errors.push_back(
+                        "成员展平名 '" + flat + "' 与现有 POU 或其它成员冲突");
+                SyntheticPou sp;
+                sp.owner = ownerPou.name;
+                sp.member = m.name;
+                sp.accessor = accessor;
+                sp.memberKind = m.kind;
+                sp.programOwner = isPrg;
+                sp.declarationOnly = declOnly;
+                sp.returnType = retType;
+                sp.pou.name = flat;
+                sp.pou.kind = PouKind::Function;
+                sp.pou.language = lang;
+                out.items.push_back(std::move(sp));
+                return &out.items.back();
+            };
+
+            switch (m.kind) {
+            case PouMemberKind::Action: {
+                // 动作：无参、无返回值、共享宿主全部变量
+                SyntheticPou* sp = make(FlatMemberName(ownerPou.name, m.name),
+                                        "", m.language, "", false);
+                CopyMemberBody(sp->pou, m.text, m.fbd, m.sfc, m.ladder, m.ir);
+                break;
+            }
+            case PouMemberKind::Method: {
+                // 方法：形参来自 m.vars（各语言统一），返回类型/抽象标记来自模型
+                SyntheticPou* sp = make(FlatMemberName(ownerPou.name, m.name),
+                                        "", m.language, m.returnType,
+                                        m.isAbstract);
+                sp->pou.vars = m.vars;
+                // 非 ST 体的返回槽需显式进变量表（IL/FBD 编译器靠声明表判名）：
+                // ST 路径由 FUNCTION 头隐式声明，不注入（否则重复声明）
+                if (!m.isAbstract && m.language != PouLanguage::St &&
+                    !m.returnType.empty()) {
+                    VarDecl r;
+                    r.name = m.name;
+                    r.type = m.returnType;
+                    r.cls.clear();   // 隐式返回槽标记（VarDecl 默认 "VAR"，必须显式清）
+                    sp->pou.vars.push_back(r);
+                }
+                if (!m.isAbstract)
+                    CopyMemberBody(sp->pou, m.text, m.fbd, m.sfc, m.ladder,
+                                   m.ir);
+                break;
+            }
+            case PouMemberKind::Transition: {
+                // 转移：BOOL 条件体（SfcCompiler 按名引用）
+                SyntheticPou* sp = make(FlatMemberName(ownerPou.name, m.name),
+                                        "", m.language, "BOOL", false);
+                if (m.language != PouLanguage::St) {
+                    VarDecl r;
+                    r.name = m.name;
+                    r.type = "BOOL";
+                    r.cls.clear();   // 隐式返回槽标记
+                    sp->pou.vars.push_back(r);
+                }
+                CopyMemberBody(sp->pou, m.text, m.fbd, m.sfc, m.ladder, m.ir);
+                break;
+            }
+            case PouMemberKind::Property: {
+                // 属性：合成 Get（返回属性类型）/ Set（单输入 Value）两入口
+                if (m.getter.present) {
+                    const std::string flat =
+                        AccessorFlatName(ownerPou.name, m.name, "Get");
+                    SyntheticPou* sp = make(flat, "Get", m.getter.language,
+                                            m.propType, false);
+                    if (m.getter.language != PouLanguage::St) {
+                        VarDecl r;
+                        r.name = m.name;
+                        r.type = m.propType;
+                        r.cls.clear();   // 隐式返回槽标记
+                        sp->pou.vars.push_back(r);
+                    }
+                    CopyAccessorBody(sp->pou, m.getter);
+                }
+                if (m.setter.present) {
+                    const std::string flat =
+                        AccessorFlatName(ownerPou.name, m.name, "Set");
+                    SyntheticPou* sp = make(flat, "Set", m.setter.language,
+                                            "", false);
+                    VarDecl value;
+                    value.name = "Value";
+                    value.type = m.propType;
+                    value.cls = "INPUT";
+                    sp->pou.vars.push_back(std::move(value));
+                    CopyAccessorBody(sp->pou, m.setter);
+                }
+                if (!m.getter.present && !m.setter.present)
+                    out.errors.push_back(
+                        "属性 '" + FlatMemberName(ownerPou.name, m.name) +
+                        "' 必须至少有一个访问器（Get 或 Set）");
+                break;
+            }
+            }
+        }
+    }
+    return out;
+}
+
+void PrependOwnerInitBlock(std::vector<IrOp>& body, const std::string& owner,
+                           const std::vector<VarDecl>& ownerVars) {
+    // 只处理整数初值（图形宿主的变量表初值）：实型/字符串声明初值在 ST 文本里
+    // 才有，那种宿主不会走本路径
+    std::vector<const VarDecl*> inits;
+    for (const auto& v : ownerVars)
+        if ((v.init != 0 || !v.initText.empty()) && !v.name.empty())
+            inits.push_back(&v);
+    if (inits.empty()) return;
+
+    const std::string flag = "__self_st_init_" + owner;
+    std::vector<IrOp> block;
+    // 守卫本身是一个 IF 组：真（未初始化）→ 顺序执行体；假（已初始化）→
+    // IfFalse 扫描到配对 END_IF 后跳过。**必须补末尾 END_IF**，否则假扫描找不
+    // 到配对、一路冲至段尾，把后续语句全部跳过。
+    IrOp j;
+    j.op = 51;
+    j.name1 = flag;
+    block.push_back(j);
+    for (const VarDecl* v : inits) {
+        IrOp s;
+        s.op = ir::OP_SET_VAR_TO_LITERAL;
+        s.name1 = "__self_" + v->name;
+        s.literal = IrValue(v->init);
+        block.push_back(s);
+    }
+    IrOp done;
+    done.op = 1;   // SET_BIT
+    done.name1 = flag;
+    block.push_back(done);
+    IrOp end;
+    end.op = 61;   // END_IF（与守卫 51 配对）
+    block.push_back(end);
+
+    body.insert(body.begin(), block.begin(), block.end());
 }
 
 const char* PouLangName(PouLanguage l) {

@@ -724,7 +724,9 @@ StCodegen::TypeInfo StCodegen::VarType(const std::string& name, const StPos& pos
             if (canon != nullptr) *canon = addr;
             return t;
         }
-        Fail(pos, "未声明变量 '" + name + "'");
+        // 带 symbol：名字可能是批内还没编进来的 POU（PROGRAM 接收者前向引用），
+        // CompileInDependencyOrder 据此重试；最终仍不存在时照旧报错。
+        FailUnresolved(pos, "未声明变量 '" + name + "'", name);
     }
     if (canon != nullptr) *canon = it->second;
     return varTypes_[it->second];
@@ -837,12 +839,36 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
             // 裸直接变量（%MB0 这类没起过名字的地址写法）：matiec 的 direct_variable
             // 是合法变量引用，判据与自建槽都在 VarType 里，不能在这里抢先报"未声明"
             if (!e.name.empty() && e.name[0] == '%') return VarType(e.name, e.pos);
+            // PROGRAM 接收者（Engine.X）不是变量声明、IsKnownName 当然不认识：
+            // 先按 catalog 里的程序签名放行，后缀成员在下面的循环里解析。
+            const StPouSignature* ps0 = FindCallee(e.name);
+            if (ps0 != nullptr && ps0->kind == StPouKind::Program) {
+                TypeInfo pt;
+                pt.k = TypeInfo::K::FbInstance;
+                pt.name = ps0->name;
+                for (const StSuffix& sfx0 : e.suffix) {
+                    if (sfx0.kind != StSuffix::Kind::Member || !pt.IsFbInstance())
+                        Fail(sfx0.pos, "程序 '" + ps0->name +
+                                           "' 的成员访问形式不合法");
+                    const StPropertyInfo pi0 =
+                        FindFbProperty(pt.name, sfx0.member);
+                    if (!pi0.name.empty()) {
+                        pt = ResolveType(pi0.type, sfx0.pos);
+                        continue;
+                    }
+                    std::string canon0;
+                    pt = FbMemberType(std::string(), pt, sfx0.member,
+                                      sfx0.pos, &canon0);
+                }
+                return pt;
+            }
             bool amb = false;
             const std::string owner = FindEnumValueOwner(e.name, &amb);
             if (amb)
                 Fail(e.pos, "枚举值 '" + e.name +
                                 "' 存在于多个枚举类型中，请使用 '类型#值' 限定");
-            if (owner.empty()) Fail(e.pos, "未声明变量 '" + e.name + "'");
+            if (owner.empty())
+                FailUnresolved(e.pos, "未声明变量 '" + e.name + "'", e.name);
             TypeInfo t;
             t.k = TypeInfo::K::Enum;
             t.name = owner;
@@ -852,12 +878,32 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
         // 下面折 FB 实例成员时要用它当宿主名，否则嵌套实例链会拿源码里的名字去
         // 查接口，而接口里的名字是**实例前缀**上的那一个。
         std::string baseCanon;
-        TypeInfo t = VarType(e.name, e.pos, &baseCanon);
+        TypeInfo t;
+        if (IEquals(e.name, "THIS") && !selfClass_.empty()) {
+            baseCanon = SelfPrefix();
+            t.k = TypeInfo::K::FbInstance;
+            t.name = selfClass_;
+        } else if (const StPouSignature* ps = FindCallee(e.name);
+                   ps != nullptr && ps->kind == StPouKind::Program) {
+            // PROGRAM 接收者（同 ResolveAccess）：空实例前缀
+            baseCanon.clear();
+            t.k = TypeInfo::K::FbInstance;
+            t.name = ps->name;
+        } else {
+            t = VarType(e.name, e.pos, &baseCanon);
+        }
         for (const auto& sfx : e.suffix) {
             if (sfx.kind == StSuffix::Kind::Member) {
                 // FB 实例的成员（inst.member）：类型取自接口签名，与 ResolveAccess
                 // 同一套判据（那里负责名字，这里负责类型推断，两边必须一致）
                 if (t.IsFbInstance()) {
+                    // 属性：类型取属性类型（读/写合法性在 ResolveAccess 处判）
+                    const StPropertyInfo pi = FindFbProperty(t.name, sfx.member);
+                    if (!pi.name.empty()) {
+                        t = ResolveType(pi.type, sfx.pos);
+                        baseCanon.clear();
+                        continue;
+                    }
                     std::string canon;
                     t = FbMemberType(baseCanon, t, sfx.member, sfx.pos, &canon);
                     baseCanon += "_" + canon;   // 嵌套实例链：宿主名接着往后走
@@ -1565,8 +1611,24 @@ StCodegen::AccessPath StCodegen::ResolveAccess(const StExpr& varExpr, size_t suf
     if (varExpr.kind != StExprKind::Var)
         Fail(varExpr.pos, "内部错误：访问链基必须是变量");
     AccessPath ap;
-    ap.type = VarType(varExpr.name, varExpr.pos, &ap.base);
-    ap.flat = ap.base;  // 规范名（声明处大小写）
+    // THIS.P（含属性读）：THIS 是当前宿主实例的别名（__self）
+    if (IEquals(varExpr.name, "THIS") && !selfClass_.empty()) {
+        ap.base = SelfPrefix();
+        ap.flat = ap.base;
+        ap.type.k = TypeInfo::K::FbInstance;
+        ap.type.name = selfClass_;
+    } else if (const StPouSignature* ps = FindCallee(varExpr.name);
+               ps != nullptr && ps->kind == StPouKind::Program) {
+        // PROGRAM 接收者（Engine.RP）：程序没有实例（空前缀），复用 FB 成员折叠
+        // 路径 —— 属性经 Get 调用、接口成员拼裸名（下面第一段后缀处特判）。
+        ap.base.clear();
+        ap.flat.clear();
+        ap.type.k = TypeInfo::K::FbInstance;
+        ap.type.name = ps->name;
+    } else {
+        ap.type = VarType(varExpr.name, varExpr.pos, &ap.base);
+        ap.flat = ap.base;  // 规范名（声明处大小写）
+    }
 
     const size_t n = varExpr.suffix.size() < suffixCount ? varExpr.suffix.size() : suffixCount;
     size_t si0 = 0;
@@ -1577,10 +1639,16 @@ StCodegen::AccessPath StCodegen::ResolveAccess(const StExpr& varExpr, size_t suf
         if (n == 0 || varExpr.suffix[0].kind != StSuffix::Kind::Member)
             Fail(varExpr.pos, FbInstanceUseMsg(ap.base, ap.type.name));
         const StSuffix& sfx = varExpr.suffix[0];
-        std::string memberCanon;
-        ap.type = FbMemberType(ap.base, ap.type, sfx.member, sfx.pos, &memberCanon);
-        ap.flat = ap.base + "_" + memberCanon;
-        si0 = 1;
+        // 属性读优先（inst.P → Get 调用，flat 换返回临时槽）
+        if (FoldPropertyRead(ap, ap.base, sfx)) {
+            si0 = 1;
+        } else {
+            std::string memberCanon;
+            ap.type = FbMemberType(ap.base, ap.type, sfx.member, sfx.pos, &memberCanon);
+            // PROGRAM 接收者前缀为空：槽名直接是成员名（不是 "_成员"）
+            ap.flat = ap.base.empty() ? memberCanon : ap.base + "_" + memberCanon;
+            si0 = 1;
+        }
     }
     for (size_t si = si0; si < n; ++si) {
         const StSuffix& sfx = varExpr.suffix[si];
@@ -1687,6 +1755,8 @@ StCodegen::AccessPath StCodegen::ResolveAccess(const StExpr& varExpr, size_t suf
                 if (ap.hasVarIdx || ap.hasBit)
                     Fail(sfx.pos, "FB 实例成员 '" + sfx.member +
                                       "' 不支持变量下标/位访问的组合（请先用中间变量）");
+                // 属性读（inst.inner.P）：Get 的实例前缀即当前 flat
+                if (FoldPropertyRead(ap, ap.flat, sfx)) continue;
                 std::string innerCanon;
                 ap.type = FbMemberType(ap.flat, ap.type, sfx.member, sfx.pos, &innerCanon);
                 ap.flat += "_" + innerCanon;
@@ -2133,7 +2203,8 @@ std::string StCodegen::EmitExpr(const StExpr& e) {
                 if (amb)
                     Fail(e.pos, "枚举值 '" + e.name +
                                     "' 存在于多个枚举类型中，请使用 '类型#值' 限定");
-                if (owner.empty()) Fail(e.pos, "未声明变量 '" + e.name + "'");
+                if (owner.empty())
+                    FailUnresolved(e.pos, "未声明变量 '" + e.name + "'", e.name);
                 const long long v = EnumValue(owner + "#" + e.name, e.pos);
                 std::string t = NewTemp();
                 Emit(kVarToLit, t, "", "", v);
@@ -3120,6 +3191,35 @@ StCodegen::MethodTarget StCodegen::ResolveMethodCall(const StExpr& receiver,
         } else {
             recvType = selfClass_;
         }
+    } else if (receiver.kind == StExprKind::Var && receiver.suffix.empty()) {
+        // 接收者是一个 PROGRAM（Main.Act()）：程序没有实例，方法/动作以空（自身
+        // 成员体内则是 __self）前缀调 <程序>_<成员>（programScope 由链接条目携带）。
+        const StPouSignature* psig = FindCallee(receiver.name);
+        if (psig != nullptr && psig->kind == StPouKind::Program) {
+            recvType = psig->name;
+            prefix = (!selfClass_.empty() && IEquals(selfClass_, psig->name.c_str()))
+                         ? SelfPrefix() : std::string();
+            // 落到下方"成员 FUNCTION"回退解析
+            const StPouSignature* memberSig = FindCallee(recvType + "_" + method);
+            if (memberSig != nullptr && memberSig->kind == StPouKind::Function) {
+                MethodTarget mt;
+                mt.sig = memberSig;
+                mt.prefix = prefix;
+                return mt;
+            }
+            Fail(pos, "PROGRAM '" + recvType + "' 没有动作或方法 '" + method + "'");
+        }
+        // 接收者：裸实例（inst / THIS 之外的本类成员实例 __self_inner）或常量成员链。
+        // **不能直接用 ResolveAccess** —— 它的"整实例不能当值读"守卫会把裸实例判成
+        // 用法错误，而方法调用的接收者恰恰就是裸实例本身。
+        std::string flat;
+        TypeInfo rt = VarType(receiver.name, receiver.pos, &flat);
+        if (!rt.IsFbInstance())
+            Fail(pos, "'" + flat + "' 是 '" +
+                          (rt.name.empty() ? std::string("未标注类型") : rt.name) +
+                          "'，不是 FB 实例，不能调用方法");
+        recvType = rt.name;
+        prefix = flat;
     } else {
         // 接收者：裸实例（inst / THIS 之外的本类成员实例 __self_inner）或常量成员链。
         // **不能直接用 ResolveAccess** —— 它的"整实例不能当值读"守卫会把裸实例判成
@@ -3179,8 +3279,114 @@ StCodegen::MethodTarget StCodegen::ResolveMethodCall(const StExpr& receiver,
         if (!ClassLookup(cur.extendsName, &up)) break;
         cur = up;
     }
-    Fail(pos, "FB '" + recvType + "'（含继承链）没有方法 '" + method + "'"
-              "（本实现的 OOP 为静态分派，请检查接收者类型与方法名）");
+    // 动作（以及未进 methods 表的模型方法）：成员 FUNCTION 展平名 <接收者类型>_<名>，
+    // 与方法同构（StLink 按 name2 折实例槽）。
+    if (const StPouSignature* memberSig = FindCallee(recvType + "_" + method);
+        memberSig != nullptr && memberSig->kind == StPouKind::Function) {
+        MethodTarget mt;
+        mt.sig = memberSig;
+        mt.prefix = prefix;
+        return mt;
+    }
+    Fail(pos, "FB '" + recvType + "'（含继承链）没有方法或动作 '" + method + "'"
+              "（本实现的 OOP 为静态分派，请检查接收者类型与名字）");
+}
+
+// POU 属性查找：沿宿主类型的 EXTENDS 链查 Get/Set 访问器（catalog 里的接口桩
+// 或真实编译产物）。成员编译前桩就已登记，所以宿主 POU 自己的体也能解析属性。
+StPropertyInfo StCodegen::FindFbProperty(const std::string& fbType,
+                                         const std::string& member) const {
+    StPropertyInfo result;
+    std::string cur = fbType;
+    for (int depth = 0; depth <= 32; ++depth) {
+        const StPouSignature* owner = FindCallee(cur);
+        if (owner == nullptr) break;
+        const StPouSignature* g = FindCallee(cur + "_" + member + "_Get");
+        const StPouSignature* s = FindCallee(cur + "_" + member + "_Set");
+        if (g != nullptr || s != nullptr) {
+            result.name = member;
+            result.hasGet = g != nullptr;
+            result.hasSet = s != nullptr;
+            if (g != nullptr) {
+                result.type = g->retType;
+            } else if (s != nullptr) {
+                for (const auto& p : s->varDecls)
+                    if (IEquals(p.name, "Value")) { result.type = p.type; break; }
+            }
+            return result;
+        }
+        if (owner->extendsName.empty()) break;
+        cur = owner->extendsName;
+    }
+    return result;
+}
+
+// 属性读：instFlat.P → 调 <类型>_P_Get（name2=instFlat），返回槽即读出的值。
+bool StCodegen::FoldPropertyRead(AccessPath& ap, const std::string& instFlat,
+                                 const StSuffix& sfx) {
+    const StPropertyInfo pi = FindFbProperty(ap.type.name, sfx.member);
+    if (pi.name.empty()) return false;
+    if (!pi.hasGet)
+        Fail(sfx.pos, "属性 '" + ap.type.name + "." + pi.name +
+                          "' 是只写属性（没有 Get 访问器），不能读取");
+    const StPouSignature* gs = FindCallee(ap.type.name + "_" + pi.name + "_Get");
+    if (gs == nullptr)
+        FailUnresolved(sfx.pos, "属性 '" + ap.type.name + "." + pi.name +
+                                    "' 的 Get 访问器不在可调用 POU 表里",
+                       ap.type.name + "_" + pi.name + "_Get");
+    const std::string res = NewTemp();
+    EmitStCallOp(sfx.pos, gs->name, instFlat, {{gs->retVar, res}});
+    ap.flat = res;
+    ap.type = ResolveType(pi.type, sfx.pos);
+    return true;
+}
+
+// 属性写：inst.P := v → 调 <类型>_P_Set（Value=v 经临时槽，满足 IsIdent 契约）。
+bool StCodegen::TryPropertyAssign(const StStmt& s) {
+    const StExpr& t = *s.target;
+    if (t.kind != StExprKind::Var || t.suffix.empty()) return false;
+    if (t.suffix.back().kind != StSuffix::Kind::Member) return false;
+
+    // 解析接收者前缀（最后一段后缀是属性名，不参与折叠）
+    std::string flat;
+    TypeInfo rt;
+    if (IEquals(t.name, "THIS") && !selfClass_.empty()) {
+        flat = SelfPrefix();
+        rt.k = TypeInfo::K::FbInstance;
+        rt.name = selfClass_;
+    } else if (const StPouSignature* ps = FindCallee(t.name);
+               ps != nullptr && ps->kind == StPouKind::Program) {
+        // PROGRAM 接收者：空实例前缀（程序没有实例）
+        flat.clear();
+        rt.k = TypeInfo::K::FbInstance;
+        rt.name = ps->name;
+    } else {
+        rt = VarType(t.name, t.pos, &flat);
+    }
+    for (size_t k = 0; k + 1 < t.suffix.size(); ++k) {
+        const StSuffix& sfx = t.suffix[k];
+        if (sfx.kind != StSuffix::Kind::Member || !rt.IsFbInstance())
+            return false;   // 非常规"实例链.属性"形态，交常规路径报错
+        std::string canon;
+        rt = FbMemberType(flat, rt, sfx.member, sfx.pos, &canon);
+        flat += "_" + canon;
+    }
+    if (!rt.IsFbInstance()) return false;
+    const StSuffix& last = t.suffix.back();
+    const StPropertyInfo pi = FindFbProperty(rt.name, last.member);
+    if (pi.name.empty()) return false;   // 未定义成员：常规路径会点名
+    if (!pi.hasSet)
+        Fail(last.pos, "属性 '" + rt.name + "." + pi.name +
+                           "' 是只读属性（没有 Set 访问器），不能赋值");
+    const StPouSignature* ss = FindCallee(rt.name + "_" + pi.name + "_Set");
+    if (ss == nullptr)
+        FailUnresolved(last.pos, "属性 '" + rt.name + "." + pi.name +
+                                     "' 的 Set 访问器不在可调用 POU 表里",
+                       rt.name + "_" + pi.name + "_Set");
+    const std::string val = NewTemp();
+    EmitCopy(val, *s.value, ResolveType(pi.type, last.pos), "Value");
+    EmitStCallOp(s.pos, ss->name, flat, {{"Value", val}});
+    return true;
 }
 
 std::vector<const StExpr*> StCodegen::OrderCallArgs(
@@ -5847,11 +6053,13 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
     // fbMembers 重建基类的声明段（槽的创建与初值都挂在声明上），调用点靠
     // methodDecls 做继承链解算，装载期靠 selfVar 把 __self 折回实例前缀。
     result.selfVar = SelfPrefix();
+    // 成员表对 PROGRAM 也导出：POU 子对象（动作/方法/属性）编译时要拿宿主的
+    // 全部变量做 selfMembers（PROGRAM 宿主经 catalog 签名取，见 CompileMember）。
+    result.fbMembers = FbMembersOf(prog.decls);
     if (kind_ == StPouKind::FunctionBlock) {
         result.extendsName = prog.extendsName;
         result.isAbstract = prog.isAbstract;
         result.isFinal = prog.isFinal;
-        result.fbMembers = FbMembersOf(prog.decls);
         result.methodDecls = MethodInfosOf(prog.name, prog.methods);
     }
     if (kind_ == StPouKind::Function) {
@@ -6472,6 +6680,8 @@ void StCodegen::EmitAssign(const StStmt& s) {
         EmitDerefStore(s.pos, ptr, k, pointee, *s.value);
         return;
     }
+    // 属性写优先（inst.P := v → Set 调用；不产生可写平面槽）
+    if (TryPropertyAssign(s)) return;
     // 目标访问链校验 + 下标求值（先于右值，保证间接序列紧邻存储 Op）
     AccessPath ap = ResolveAccess(*s.target);
     // UNION 成员作赋值目标：ResolveAccess 已经把"基槽 -> 成员视图"的读转换发射

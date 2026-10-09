@@ -942,6 +942,11 @@ BOOL Dialogs::ShowStCallDialog(ElemLeaf *l)
     std::vector<QLabel*> formalLabels;
     std::vector<QLineEdit*> actualBoxes;
     std::vector<QString> formalNames;
+    // 哪些行是**必填**输入（函数的 VAR_INPUT）：做了接线但漏填实参会静默少传一个
+    // 操作数（映射里没有这一对），输入缺省"Isolated"那种错误在订阅下面跑不起来还
+    // 查不着原因。FB 的输入可以留空（未连接 = 实例原值/默认值，IEC 语义），
+    // 输出留空 = 不写回目标。所以这里只对函数输入立闸。
+    std::vector<bool> requiredInputs;
     int row = 2;
 
     // 选中 POU 变化 → 重建形参映射行（已填的映射按形参名带过去）
@@ -951,10 +956,12 @@ BOOL Dialogs::ShowStCallDialog(ElemLeaf *l)
         formalLabels.clear();
         actualBoxes.clear();
         formalNames.clear();
+        requiredInputs.clear();
 
         const StCallPouInfo& pou = catalog[pouCombo->currentIndex()];
         row = 2;
-        auto addRow = [&](const QString& formal, const QString& tag) {
+        auto addRow = [&](const QString& formal, const QString& tag,
+                          bool required) {
             QLabel *lb = new QLabel(QObject::tr("%1 (%2):").arg(formal, tag), dlg);
             UiPort::NiceFont(lb);
             QLineEdit *tb = new QLineEdit(dlg);
@@ -973,16 +980,20 @@ BOOL Dialogs::ShowStCallDialog(ElemLeaf *l)
             formalLabels.push_back(lb);
             actualBoxes.push_back(tb);
             formalNames.push_back(formal);
+            requiredInputs.push_back(required);
             row++;
         };
         if(pou.isFunctionBlock) {
-            for(const QString& f : pou.inputs) addRow(f, "IN");
-            for(const QString& f : pou.inOuts) addRow(f, "IN_OUT");
-            for(const QString& f : pou.outputs) addRow(f, "OUT");
+            for(const QString& f : pou.inputs) addRow(f, "IN", false);
+            for(const QString& f : pou.inOuts) addRow(f, "IN_OUT", false);
+            for(const QString& f : pou.outputs) addRow(f, "OUT", false);
             instTextbox->setEnabled(true);
         } else {
-            for(const QString& f : pou.inputs) addRow(f, "IN");
-            addRow(pou.outputs.isEmpty() ? pou.name : pou.outputs.first(), "RET");
+            // 函数：每个 VAR_INPUT 都是必填实参（函数没有"不喂"的线圈可用 ——
+            // 未命名/漏填会让这次调用悄悄少传一个操作数）
+            for(const QString& f : pou.inputs) addRow(f, "IN", true);
+            addRow(pou.outputs.isEmpty() ? pou.name : pou.outputs.first(),
+                   "RET", false);
             instTextbox->setEnabled(false);
             instTextbox->setPlaceholderText(QObject::tr("(自动)"));
         }
@@ -1012,6 +1023,19 @@ BOOL Dialogs::ShowStCallDialog(ElemLeaf *l)
     // <实例>_<成员> 槽（运行期"读即建 0"），工程符号表里从来不会有它，
     // 拦下来只会误报。
     QObject::connect(ButtonBox, &QDialogButtonBox::accepted, dlg, [&] {
+        // 函数的必填输入（requiredInputs）留空一律拦住：漏一个实参的调用照样
+        // 能编译过，只是被调函数收到 0/默认值 —— CODESYS 也是这个口径
+        for(size_t i = 0; i < actualBoxes.size(); i++) {
+            if(i >= requiredInputs.size() || !requiredInputs[i]) continue;
+            if(actualBoxes[i]->text().trimmed().isEmpty()) {
+                UiPort::MessageBoxQ(
+                    QObject::tr("函数的输入形参 \"%1\" 必须填写实参（留空 = 未连接）。")
+                        .arg(formalNames[i]),
+                    QObject::tr("ST_CALL"), MB_OKQ, MB_ICONWARNINGQ);
+                actualBoxes[i]->setFocus();
+                return;
+            }
+        }
         QStringList probe;
         // 时长字面量（T#2s）不是标识符，宿主那道的 WorthChecking 本来就不查它
         // （与 FbdCompiler 严格模式的放行同口径）—— 这里不必另立判据。

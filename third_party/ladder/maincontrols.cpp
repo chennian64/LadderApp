@@ -2080,6 +2080,16 @@ void MainControl::ProgramChanged(void)
     ProgramChangedNotSaved = TRUEQ;
     UpdateMainWindowTitleBar();
     GenerateIoListDontLoseSelection();
+    // Canvas refresh belongs here too: menu/toolbar paths repaint at their own
+    // call sites, but the drop landing paths (DropOperandAtCursor /
+    // DropElementAtSpot / DropLeafAsParallel) and dialog commits only reach
+    // this point. Since the P2 layout cache, an edit that mutated the model
+    // without notifying the canvas kept serving the stale layout (--shot
+    // ld_operand_drop: probe PASS, picture still stuck on the pre-drop empty
+    // rung). update() == MarkContentDirty() + queued repaint on DrawWidget;
+    // putting it at the single "program changed" gate covers every edit path
+    // at once, and the duplicate calls on menu paths merge harmlessly.
+    if(_drawWindow != nullptr) _drawWindow->update();
 }
 void MainControl::ActivateItem(QTreeWidgetItem* item, int column)
 {
@@ -2333,6 +2343,18 @@ void MainControl::DropElementAtSpot(int gx, int gy, ElemLeaf *target, int spot, 
         }
         return;
     }
+    if(target != nullptr && spot == SELECTED_INSIDE) {
+        // Inside replacement (G5): dropped dead-centre on a same-family
+        // element -- contacts over contacts this round (the family gate
+        // lives in Circuit). Same transaction shape as the other branches.
+        ElemLeaf *src = _circuit->GetSelected();
+        if(src == nullptr || src == target) return;   // dropped onto itself
+        UndoRemember();
+        if(_circuit->ReplaceSelectedElementAt(target, copy ? TRUEQ : FALSEQ) == TRUEQ) {
+            ProgramChanged();
+        }
+        return;
+    }
     if(target != nullptr && (spot == SELECTED_LEFT || spot == SELECTED_RIGHT)) {
         // 串联方位（插到目标元件前/后）：方位由预览探测（ProbeInsertSpot）显式
         // 给出，落地就走显式方位那条——老路径 DragMoveSelectedElement 用
@@ -2363,6 +2385,20 @@ void MainControl::DropElementAsNewRung(int beforeRung, bool copy)
         copy ? TRUEQ : FALSEQ));
 }
 //-----------------------------------------------------------------------------
+// Drag-rung reorder landing (G3): the canvas grabbed a rung header and let go
+// at the boundary `before`. Dropping back on either of the rung's own
+// boundaries (grabbed-and-released, the everyday gesture) takes no undo step
+// and no repaint; a real move is one CHANGING_PROGRAM transaction.
+//-----------------------------------------------------------------------------
+void MainControl::DropRungAt(int from, int before)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor()) return;
+    if(before == from || before == from + 1) return;
+    UndoRemember();
+    if(_circuit->MoveRungTo(from, before) == TRUEQ) ProgramChanged();
+}
+//-----------------------------------------------------------------------------
 // 工具箱/变量表拖放落地（并联方位）：把幽灵阶段造好的新建叶挂成 target 的
 // 上/下并联支路（Circuit::InsertLeafAsParallelTo 接管 leaf 所有权）。LEFT/
 // RIGHT 方位的落地不走这里——那时幽灵只是"将要插什么"的预告，实际插入仍由
@@ -2385,6 +2421,25 @@ void MainControl::DropLeafAsParallel(ElemLeaf *target, bool above, int which, El
 }
 
 //-----------------------------------------------------------------------------
+// Feed-wire re-pin landing (G6): the canvas dragged a fed leg over to
+// another pin of the same box. Same transaction shape as the parallel
+// landing above (one CHANGING_PROGRAM per gesture; failure is silent --
+// the drag preview already showed whether the drop was valid).
+//-----------------------------------------------------------------------------
+bool MainControl::DropFeedOnPin(ElemLeaf *box, int fromRow, int toRow)
+{
+    _thisControl = this;
+    if(_circuit == nullptr || box == nullptr) return false;
+    if(IsSimulate() || IsMonitor()) return false;
+    UndoRemember();
+    if(_circuit->MoveBoxInputFeed(box, fromRow, toRow) == TRUEQ) {
+        ProgramChanged();
+        return true;
+    }
+    return false;
+}
+
+//-----------------------------------------------------------------------------
 // 导线删除（CODESYS 式）：选中一段画出来的走线按 Del。走线段归其右侧（被
 // 喂电的）叶，由 WireSpanOwnerAt 定位；删除包含该叶的并联支路（整条腿）。
 // 串联导线不可删（模型里导线是隐式的），DeleteBranchContaining 返回假即不动。
@@ -2402,13 +2457,39 @@ bool MainControl::DeleteBranchOfLeaf(ElemLeaf *leaf)
 // 形参变成一条支路供电）。box = nullptr 用当前选中项；row<0 = 自动挑第一个
 // 未喂养的位输入（菜单命令）。整段包在一次 CHANGING_PROGRAM 里（撤销一步到底）。
 //-----------------------------------------------------------------------------
-bool MainControl::AddBoxInputBranch(ElemLeaf *box, int row)
+bool MainControl::AddBoxInputBranch(ElemLeaf *box, int row,
+    BOOL negated, BOOL rising, BOOL falling)
 {
     if(_circuit == nullptr) return false;
     BOOL ok = FALSEQ;
-    CHANGING_PROGRAM(ok = _circuit->AddBoxInputBranch(box, row));
+    CHANGING_PROGRAM(ok = _circuit->AddBoxInputBranch(box, row,
+                                                      negated, rising, falling));
     if(_drawWindow != nullptr) _drawWindow->repaint();
     return ok == TRUEQ;
+}
+
+//-----------------------------------------------------------------------------
+// 选中"位输入引脚引线"时的"插入触点"：把该 BOOL 形参变成挂触点的喂养支路，
+// 与画布上 Ctrl+K 同一条模型路径。画布只能拦住按键（DrawWidget::event 的
+// ShortcutOverride），LD/FBD 菜单 / 工具条 / 工具箱这些鼠标入口全汇到
+// ProcessMenu 才第一次有机会认这个选中态 —— 在这里认，三种入口一处生效。
+// 没有引脚选中或仿真/监视态返回 false，调用方照旧走光标插入。
+//-----------------------------------------------------------------------------
+bool MainControl::ContactOnPinSelection(BOOL negated, BOOL rising, BOOL falling)
+{
+    if(_drawWindow == nullptr || IsSimulate() || IsMonitor()) return false;
+    if(!_drawWindow->HasPinSelection()) return false;
+    ElemLeaf *box = nullptr;
+    int row = -1;
+    _drawWindow->GetPinSelection(&box, &row);
+    // 与画布 Ctrl+K 同序：先摘线/引脚选中（模型一重建它们就是悬垂指针），
+    // 再做转换
+    _drawWindow->ClearPinSelection();
+    _drawWindow->ClearWireSelection();
+    // 引脚选中成立就认定"对这条引脚操作"：转换失败（Circuit 层已弹过错误）
+    // 也算已处理，不再回落到光标插入 —— 那是用户没有要求的另一个动作。
+    AddBoxInputBranch(box, row, negated, rising, falling);
+    return true;
 }
 void MainControl::MoveCursorNear(int gx, int gy)
 {
@@ -2484,18 +2565,24 @@ void MainControl::ProcessMenu(int code)
             break;
 
         case MNU_INSERT_CONTACTS:
+            // 选中"位输入引脚引线"时，插触点＝该 BOOL 形参变喂养支路（与画布
+            // Ctrl+K 同义）。工具条/工具箱/菜单全走这里，一处认齐三种入口。
+            if(ContactOnPinSelection(FALSEQ, FALSEQ, FALSEQ)) break;
             CHANGING_PROGRAM(_circuit->AddContact())
             break;
 
         case MNU_INSERT_CONTACTS_N:
+            if(ContactOnPinSelection(TRUEQ, FALSEQ, FALSEQ)) break;
             CHANGING_PROGRAM(_circuit->AddContactNeg())
             break;
 
         case MNU_INSERT_CONTACTS_R:
+            if(ContactOnPinSelection(FALSEQ, TRUEQ, FALSEQ)) break;
             CHANGING_PROGRAM(_circuit->AddContactRising())
             break;
 
         case MNU_INSERT_CONTACTS_F:
+            if(ContactOnPinSelection(FALSEQ, FALSEQ, TRUEQ)) break;
             CHANGING_PROGRAM(_circuit->AddContactFalling())
             break;
 
@@ -3096,4 +3183,11 @@ void EditorServices::AddDescription(char *name, char *desc)
 const char* EditorServices::GetDescription(char* name)
 {
     return MainControl::_thisControl->GetIOName(name);
+}
+bool EditorServices::IsTimerCounterOperand(const char* name)
+{
+    MainControl* c = MainControl::_thisControl;
+    if(c == nullptr || name == nullptr || name[0] == '\0') return false;
+    Circuit* cir = c->GetCircuit();
+    return cir != nullptr && cir->IsTimerCounterName(name);
 }

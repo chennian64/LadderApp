@@ -60,6 +60,11 @@ struct IlContext {
     std::vector<IlVarDecl> decls;       // 本 POU 的声明表
     std::vector<IlVarDecl> externals;   // 可见的外部变量（全局 + 其它 POU + IO 位 + 轴状态），
                                         // 宿主从 ProjectDoc::VisibleVarDecls 取
+    // 宿主作用域（动作 / 属性访问器子对象）：这里登记的是**宿主 POU 的变量**，
+    // 体里写裸名，规范槽名 = selfPrefix + "_" + 名字（"__self_x"）；StLink 在调用
+    // 点按接收者实例前缀折回（FB → <实例>_x，PROGRAM → x）。本 POU 同名局部声明优先。
+    std::vector<IlVarDecl> ownerDecls;
+    std::string selfPrefix = "__self";
     const StTypeTable* types = nullptr; // 结构体/枚举/别名（成员与元素访问解析；可空）
     // 可被调用的 POU 签名（FUNCTION_BLOCK / FUNCTION）。CAL 要靠它把实例名解析到
     // FB 类型，函数调用要靠它把位置参数映射到形参名；为空则这两条给"缺少签名表"。

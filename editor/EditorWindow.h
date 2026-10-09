@@ -81,6 +81,8 @@ public:
     bool loadProjectFile(const QString& path);
     // 打开 POU 页签（已开则选中）
     void openPou(const QString& name);
+    // 打开 POU 成员页签（--shot 自动化用；转发私有的 openMemberTab）
+    void openMemberTabByName(const QString& owner, const QString& member);
     // 变量改名 + **全工程引用重写**（声明表里改了名就调它；公开出来也给自检/夹具用）。
     // scopePou = 改名的那个声明表属于哪个 POU（空 = 全工程里找第一个声明它的 POU；
     // 同名局部变量在不同 POU 里是不同变量，作用域必须问清楚）。why 给人话原因。
@@ -90,6 +92,9 @@ public:
     // 供自检/夹具直接调；exportLadderImage 是菜单入口（问文件名 + 回显）。
     bool exportLadderTo(const QString& path, QString* why = nullptr);
     void exportLadderImage();
+    // 打印当前梯形图（CODESYS 文件→打印的轻量口径）：整幅 grab 后按页宽
+    // 等比缩放、纵向分页；QPrintDialog 选打印机，无 LD 页时状态栏点名。
+    void printLadder();
     // 自动化/截图用：工程的 POU 名录（名字 + 语言名 "ld"/"st"/"fbd"/"sfc"/"il"）。
     // --uitest 的巡览按它走，换一份夹具不必改 main.cpp 里写死的名单。
     std::vector<std::pair<QString, QString>> pouRoster() const;
@@ -141,6 +146,9 @@ private:
         // IL/FBD/SFC 页挂在上/下方；ST 页的声明区在 StPouEditor 内部，这里为空
         PouDeclPane* decl = nullptr;
         ladderapp::PouLanguage lang = ladderapp::PouLanguage::St;
+        // POU 子对象页（键 owner::member；属性另有 owner::member::Get/Set 内层条目）
+        bool isMember = false;
+        QString ownerName;
     };
 
     // ---- 构建 ----
@@ -206,6 +214,13 @@ private:
     void movePouFolder(const QString& folder, const QString& target);
     void deletePou(const QString& name);
     void renamePou(const QString& name);
+    // POU 子对象
+    void addMember(const QString& owner, int kind);
+    void renameMember(const QString& owner, const QString& member);
+    void deleteMember(const QString& owner, const QString& member);
+    void openMemberTab(const QString& owner, const QString& member);
+    void closeMemberTab(const QString& owner, const QString& member);
+    void syncMemberTab(const QString& key, const PouTab& tab);
     void editGlobals();
     void editTasks();
     void closeTypesTab();                            // 关闭并丢弃 TYPE 页签（重建工程时）
@@ -442,6 +457,11 @@ private:
     void refreshGraphUndeclaredNow(const QString& pouName);
     // LD 那条路径：单 POU 的 IR 符号 -> 未声明名单 -> 直接下发画布（不等防抖）
     void refreshLdUndeclaredNow(const QString& pouName);
+    // 运行期快照核对：这一帧里有没有"本 POU 用到了却没在变量表声明"的变量。
+    // 运行期（IrInterpreter / 仿真器）对未声明名一律自动建槽照常执行，画布因此
+    // 照样点亮、值也照样显示 —— 这里只把名单喊出来，不拦运行。
+    void reportUndeclaredLive(const QString& pouName,
+                              const std::map<std::string, long long>& values);
     // 梯形图库（ladder.dll）跨 DLL 钩子的落地函数，签名见 export.h 的
     // OperandCheckCallback；注册在 buildUi 里做一次性动作
     static int ldOperandCheck(int stage, const char* name, void* ctx);
@@ -740,4 +760,7 @@ private:
     QSet<QString> m_graphRefreshPending;
     // 梯形图 POU 名 -> 该 POU 里未声明的操作数名（小写），画布按名字判定
     QMap<QString, QSet<QString>> m_ldUndeclared;
+    // POU 名 -> 已经向用户喊过的那组未声明名（排序后拼接）。在线帧 200ms 一帧，
+    // 同一组名字只报一次；名单变了（新加了未声明变量 / 补齐了声明）才再报
+    QMap<QString, QString> m_undeclaredLiveReported;
 };

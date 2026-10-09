@@ -37,6 +37,8 @@ public:
 
 signals:
     void pouActivated(const QString& name);
+    // POU 子对象（动作/方法/属性/转移）双击
+    void memberActivated(const QString& owner, const QString& member);
     void addPouRequested();
     void addPouInFolderRequested(const QString& folder);   // 在指定分组里新建 POU
     void addFolderRequested(const QString& parent);        // 在 parent 下新建子文件夹
@@ -44,6 +46,10 @@ signals:
     void renameFolderRequested(const QString& path);
     void deletePouRequested(const QString& name);
     void deleteFolderRequested(const QString& path);
+    // POU 子对象：kind 为 PouMemberKind 的 int 值
+    void addMemberRequested(const QString& owner, int kind);
+    void renameMemberRequested(const QString& owner, const QString& member);
+    void deleteMemberRequested(const QString& owner, const QString& member);
     void movePouRequested(const QString& pou, const QString& folder);
     void moveFolderRequested(const QString& folder, const QString& target);
     void globalsRequested();

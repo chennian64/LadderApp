@@ -57,6 +57,7 @@
 #include <vector>
 
 #include "ladderapp/common/IrModel.hpp"
+#include "ladderapp/common/ProjectDoc.hpp"   // VarDecl：StMemberCompileInput.vars 成组用
 
 namespace ladderapp {
 
@@ -240,6 +241,15 @@ struct StMethodInfo {
     bool isFinal = false;
 };
 
+// POU 属性（PROPERTY 子对象）元数据。成员编译阶段把模型里的属性注入其
+// 宿主签名：外部 POU 与成员体里的 inst.P 据此解析为 <类型>_P_Get/_Set 调用。
+struct StPropertyInfo {
+    std::string name;       // 属性原名（声明处大小写）
+    std::string type;       // 属性类型名
+    bool hasGet = false;    // 存在 Get 访问器
+    bool hasSet = false;    // 存在 Set 访问器
+};
+
 // 可被调用的 POU 签名（POU 互调用）。由宿主在编译完一个 POU 后累加：
 // RuntimeEngine/EditorWindow 都是先编 FB/FUNCTION、后编 PROGRAM，所以调用点上
 // 被调方的签名一定已经就位。
@@ -274,6 +284,8 @@ struct StPouSignature {
     // （__self_x → <实例>_x、单独的 __self → <实例>），见 common/StLink 与
     // docs/OOP实施计划.md 3.4。
     std::string selfVar;
+    // POU 子对象：本 POU 声明的属性（含沿 EXTENDS 链解析，见 FindFbProperty）。
+    std::vector<StPropertyInfo> properties;
 };
 using StPouCatalog = std::vector<StPouSignature>;
 
@@ -593,6 +605,33 @@ public:
     // 容错：源码有语法错误时返回已收集部分。用于代码补全——PROGRAM 编译失败
     // 时仍能给出局部变量候选。
     static std::vector<std::string> CollectDeclaredVars(const std::string& source);
+
+    // ---- POU 子对象（模型成员：动作/方法/属性/转移）的 ST 编译 ----
+    // 与源码内 METHOD 完全同构：把成员体包成 FUNCTION（展平名、形参来自 vars、
+    // 返回槽名=baseName），OopContext 指向宿主（selfClass=ownerType、
+    // selfMembers=宿主全部变量），产物即 StMethodResult。宿主是 PROGRAM 时
+    // 也走这条路（调用方按 programOwner 在链接目录里标记空实例前缀）。
+    struct StMemberCompileInput {
+        std::string flatName;      // 合成 POU 名（<宿主>_<成员>[_Get/_Set]）
+        std::string ownerType;     // 宿主 POU 名
+        std::string baseName;      // 成员原名（体内返回值变量名）
+        std::string retType;       // 返回类型（""=无返回值）
+        bool programOwner = false; // PROGRAM 宿主（空实例前缀）
+        std::string bodyText;      // 成员体（ST 语句，无头无声明段）
+        std::vector<VarDecl> vars; // 形参（方法）/ Set 的 Value
+        // 方法重写校验（仅方法有意义；动作/转移/属性访问器留 false）
+        bool isMethod = false;
+        bool isOverride = false;
+        bool isFinal = false;
+        bool isAbstract = false;
+    };
+    static StMethodResult CompileMember(const StMemberCompileInput& in,
+                                        const StTypeTable* types = nullptr,
+                                        const StPouCatalog* catalog = nullptr,
+                                        const std::vector<std::string>* tasks = nullptr);
+    // 成员接口桩：成员体编译**前**登记进 catalog，让宿主/其它 POU 体对成员的调用
+    // 在编译期就可解析（真实签名编译完后按名覆盖此桩）。
+    static StPouSignature MemberStubSignature(const SyntheticPou& sp);
 };
 
 // ---------------------------------------------------------------------------

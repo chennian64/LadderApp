@@ -18,6 +18,9 @@ enum ItemRole {
     RoleCategory = Qt::UserRole + 1,  // 类目/节点：字符串标识
     RoleFolder = Qt::UserRole + 2,    // 分组文件夹节点：完整路径（"Motion/Drives"）
     RoleSlave = Qt::UserRole + 3,     // EtherCAT 从站叶：链路下标（打开网络组态时定位）
+    RoleMemberOwner = Qt::UserRole + 4,  // POU 子对象叶：宿主 POU 名
+    RoleMember = Qt::UserRole + 5,       // POU 子对象叶：成员名
+    RolePouKind = Qt::UserRole + 6,      // POU 叶：PouKind int（右键菜单判断可否加子对象）
 };
 
 // 节点标识（对应信号/动作）
@@ -65,6 +68,19 @@ QString PouKindSuffix(ladderapp::PouKind kind)
     return QStringLiteral("PRG");
 }
 
+// POU 子对象图标键（与 AppIcons 六枚新图标对应）
+const char* MemberIconKey(ladderapp::PouMemberKind kind)
+{
+    using ladderapp::PouMemberKind;
+    switch (kind) {
+    case PouMemberKind::Action:     return "member_action";
+    case PouMemberKind::Method:     return "member_method";
+    case PouMemberKind::Property:   return "member_property";
+    case PouMemberKind::Transition: return "member_transition";
+    }
+    return "member_action";
+}
+
 } // namespace
 
 ProjectExplorer::ProjectExplorer(QWidget* parent) : QTreeWidget(parent)
@@ -85,6 +101,11 @@ ProjectExplorer::ProjectExplorer(QWidget* parent) : QTreeWidget(parent)
 
     connect(this, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it, int) {
         if (it == nullptr) return;
+        const QString memberOwner = it->data(0, RoleMemberOwner).toString();
+        if (!memberOwner.isEmpty()) {
+            emit memberActivated(memberOwner, it->data(0, RoleMember).toString());
+            return;
+        }
         const QString pou = it->data(0, RolePou).toString();
         if (!pou.isEmpty()) {
             emit pouActivated(pou);
@@ -140,10 +161,51 @@ ProjectExplorer::ProjectExplorer(QWidget* parent) : QTreeWidget(parent)
         if (it != nullptr) {
             const QString pou = it->data(0, RolePou).toString();
             const QString cat = it->data(0, RoleCategory).toString();
-            if (!pou.isEmpty()) {
+            // POU 子对象（成员）：打开 / 重命名 / 删除
+            const QString memberOwner = it->data(0, RoleMemberOwner).toString();
+            if (!memberOwner.isEmpty()) {
+                const QString member = it->data(0, RoleMember).toString();
+                act("tb_open", tr("打开"),
+                    [this, memberOwner, member] {
+                        emit memberActivated(memberOwner, member);
+                    });
+                act("rename", tr("重命名…"),
+                    [this, memberOwner, member] {
+                        emit renameMemberRequested(memberOwner, member);
+                    });
+                act("tb_delete", tr("删除…"),
+                    [this, memberOwner, member] {
+                        emit deleteMemberRequested(memberOwner, member);
+                    });
+            } else if (!pou.isEmpty()) {
                 act("tb_open", tr("打开"), [this, pou] { emit pouActivated(pou); });
                 act("rename", tr("重命名…"), [this, pou] { emit renamePouRequested(pou); });
                 act("tb_delete", tr("删除"), [this, pou] { emit deletePouRequested(pou); });
+                // 添加对象（CODESYS）：仅 PROGRAM / FUNCTION_BLOCK 可拥有子对象
+                if (it->data(0, RolePouKind).toInt() !=
+                    int(ladderapp::PouKind::Function)) {
+                    QMenu* addObj = menu.addMenu(
+                        AppIcons::Get(QStringLiteral("pou_new")),
+                        tr("添加对象"));
+                    const auto memberItem =
+                        [this, &addObj, pou](const char* icon,
+                                             const QString& text,
+                                             ladderapp::PouMemberKind k) {
+                            addObj->addAction(
+                                AppIcons::Get(QLatin1String(icon)), text,
+                                [this, pou, k] {
+                                    emit addMemberRequested(pou, int(k));
+                                });
+                        };
+                    memberItem("member_action", tr("动作…"),
+                               ladderapp::PouMemberKind::Action);
+                    memberItem("member_method", tr("方法…"),
+                               ladderapp::PouMemberKind::Method);
+                    memberItem("member_property", tr("属性…"),
+                               ladderapp::PouMemberKind::Property);
+                    memberItem("member_transition", tr("转移…"),
+                               ladderapp::PouMemberKind::Transition);
+                }
                 // 归组：拖拽之外的确定性入口（拖拽在 touchpad/远程桌面上不好使）
                 QMenu* move = menu.addMenu(AppIcons::Get(QStringLiteral("folder")),
                                            tr("移动到分组"));
@@ -592,10 +654,61 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
                     PouKindSuffix(p.kind) + QStringLiteral(")")});
         it->setIcon(0, PouIcon(p.language, p.kind));
         it->setData(0, RolePou, QString::fromStdString(p.name));
+        it->setData(0, RolePouKind, int(p.kind));
         it->setToolTip(0, QStringLiteral("%1 · %2")
                               .arg(QString::fromLatin1(PouKindName(p.kind)))
                               .arg(QString::fromLatin1(PouLangName(p.language)).toUpper()));
         it->setFlags(it->flags() | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
+
+        // ---- POU 子对象（动作/方法/属性/转移）：仅 PRG/FB 可拥有 ----
+        // 成员名宿主内唯一（对话框校验），显示纯成员名（CODESYS 风格）；
+        // 属性只有一个节点，打开后页内分 Get/Set 两个子页（Task 6）。
+        if (p.kind != ladderapp::PouKind::Function) {
+            for (const auto& m : p.members) {
+                auto* mn = new QTreeWidgetItem(
+                    it, {QString::fromStdString(m.name)});
+                mn->setData(0, RoleMemberOwner, QString::fromStdString(p.name));
+                mn->setData(0, RoleMember, QString::fromStdString(m.name));
+                mn->setIcon(0, AppIcons::Get(
+                                 QLatin1String(MemberIconKey(m.kind))));
+                QString kindLabel;
+                switch (m.kind) {
+                case ladderapp::PouMemberKind::Action:
+                    kindLabel = tr("动作"); break;
+                case ladderapp::PouMemberKind::Method:
+                    kindLabel = tr("方法"); break;
+                case ladderapp::PouMemberKind::Property:
+                    kindLabel = tr("属性"); break;
+                case ladderapp::PouMemberKind::Transition:
+                    kindLabel = tr("转移"); break;
+                }
+                QString tip = kindLabel + QStringLiteral(" · ") +
+                              QString::fromLatin1(
+                                  PouLangName(m.language)).toUpper();
+                if (m.kind == ladderapp::PouMemberKind::Method) {
+                    if (!m.returnType.empty())
+                        tip += QStringLiteral(" · : ") +
+                               QString::fromStdString(m.returnType);
+                    if (m.isAbstract || m.isFinal || m.isOverride) {
+                        QStringList flags;
+                        if (m.isAbstract) flags << QStringLiteral("ABSTRACT");
+                        if (m.isFinal) flags << QStringLiteral("FINAL");
+                        if (m.isOverride) flags << QStringLiteral("OVERRIDE");
+                        tip += QStringLiteral(" · ") + flags.join(QLatin1Char('/'));
+                    }
+                } else if (m.kind == ladderapp::PouMemberKind::Property) {
+                    tip = kindLabel + QStringLiteral(" · ") +
+                          QString::fromStdString(m.propType) +
+                          QStringLiteral(" · ") +
+                          (m.getter.present ? QStringLiteral("Get") : QString()) +
+                          ((m.getter.present && m.setter.present)
+                               ? QStringLiteral("/")
+                               : QString()) +
+                          (m.setter.present ? QStringLiteral("Set") : QString());
+                }
+                mn->setToolTip(0, tip);
+            }
+        }
     }
     if (doc.pous.empty() && m_folderPaths.isEmpty()) {
         auto* hint = new QTreeWidgetItem(app, {tr("（右键新建 POU / 文件夹）")});

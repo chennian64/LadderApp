@@ -3,8 +3,11 @@
 > 状态：PERSISTENT 与 IEC 61131-10（PLCopen XML）已完整交付（2026-10，41/41 测试通过）。
 > **M1（METHOD/EXTENDS/THIS/SUPER/OVERRIDE/ABSTRACT/FINAL）已于 2026-10-01 交付**，
 > 回归锚点是 `test/oop_test.cpp`（13 组用例，走"编译 → StLink 展开 → irvm 执行"整条链）。
+> **POU 子对象（动作/方法/属性/转移，五类语言全开）已于 2026-06 交付**：
+> 属性以"POU 外部子对象 + Get/Set 页签"形态落地（CODESYS"添加对象"风格），不是原 M2 设想的
+> 源码内 `PROPERTY` 声明，见第五节与第十节。
 > 本文原为实施设计，现保留并补上落地时的偏差（见第九节）。
-> 仍遗留 IEC 61131-10 的 LD/SFC 图形交换、以及 M2（INTERFACE/IMPLEMENTS/PROPERTY）。
+> 仍遗留 IEC 61131-10 的 LD/SFC 图形交换、以及 M2 剩余的 INTERFACE/IMPLEMENTS。
 
 ---
 
@@ -13,7 +16,8 @@
 | 项 | 状态 | 说明 |
 |---|---|---|
 | **OOP M1**（METHOD/EXTENDS/THIS/SUPER/OVERRIDE/ABSTRACT/FINAL） | ✅ 已交付（2026-10-01） | 落地方式与偏差见第九节；静态分派，未引入运行期对象模型 |
-| **OOP M2**（INTERFACE/IMPLEMENTS/PROPERTY） | ❌ 未实现，方案见第五节 | 纯编译期约束，报错文案点名拒绝 |
+| **POU 子对象**（动作/方法/属性/转移） | ✅ 已交付（2026-06） | 四类成员 × 五种语言；PROGRAM/FUNCTION_BLOCK 可挂，FUNCTION 不可；落地见第十节 |
+| **OOP M2 剩余**（INTERFACE/IMPLEMENTS） | ❌ 未实现，方案见第五节 | 纯编译期约束，报错文案点名拒绝。原 M2 中的 PROPERTY 已随 POU 子对象交付（形态偏差见第十节） |
 | IEC 61131-10 的 LD/SFC 图形交换 | ❌ 明确跳过（导出/导入都点名警告） | 自有图形模型（嵌套串并联容器、无坐标）与 PLCopen 的"平面图元 + 显式连线 + 坐标"差异大。需要先做 **LD 自动布局器**（树 → (col,row) 栅格）与**导入侧图重构**（平面边集 → 串并联折叠）。FBD 同构度高，做 LD 时建议顺带核对其坐标往返 |
 | 真虚分派（运行期动态绑定） | ❌ 永不做（架构上明确放弃） | 见第六节 |
 
@@ -127,6 +131,12 @@ struct StPouSignature {
 
 M1 落地后做，均为编译期约束，不改运行时。工作量约为 M1 的 1/3。
 
+> **2026-06 更新**：M2 中的 **PROPERTY 已交付**，但形态与原设想不同 —— 不是源码内的
+> `PROPERTY P : T` 声明，而是 CODESYS"添加对象 → 属性…"的 **POU 外部子对象**：
+> 属性在设备树里挂在宿主 POU 下，打开是一个含 Get/Set 两个子页签的页签组，Get/Set
+> 各可独立选择五种语言。语义仍等价于编译 `_Get/_Set` 两个展平 FUNCTION（见第十节）。
+> **INTERFACE / IMPLEMENTS 仍未实现**。
+
 ## 六、明确不做：真虚分派（M3）
 
 把 Derived 实例"当 Base 用"需要 FB 实例可赋值/可传参——这与"实例不是值、状态是前缀槽组"的存储模型根本冲突（事实 2/3）。引入运行期类型标签 + 虚表 + 间接调用 = 放弃"装载期铺平、无调用栈"的执行模型，等于重写运行时。**决定：不做，报错文案点名**（`inst` 静态类型找不到方法实现时，提示"本实现的 OOP 为静态分派，请检查接收者类型"）。
@@ -181,3 +191,32 @@ M1 落地后做，均为编译期约束，不改运行时。工作量约为 M1 �
 7. **隐式 this 的方法调用不做**（`M()` 而不是 `THIS.M()`）：FUNCTION 的"函数名即返回值
    变量"约定让 `M` 同时是方法名与返回槽名，静默按隐式 this 解析要重新定义
    `M := M()` 的语义。报错文案会点名叫用户写 `THIS.M(...)`。
+
+---
+
+## 十、POU 子对象落地记录（2026-06）
+
+参照 CODESYS"POU 右键 → 添加对象 → 动作…/方法…/属性…/转移…"实现。规格与任务清单见
+`.trae/specs/pou-members/`。
+
+1. **四类成员、五种语言**：动作 / 方法 / 属性 / 转移；每种成员体都可用 LD/ST/IL/FBD/SFC。
+   PROGRAM 与 FUNCTION_BLOCK 可挂子对象，FUNCTION 不可。模型字段为
+   `PouDoc::members`（`PouMemberDoc`，追加在结构体末尾，存量聚合初始化不受影响）。
+2. **统一变形为 FUNCTION**：`ProjectDoc::SynthesizeMemberPous` 在收集期把成员展平成
+   `FUNCTION <宿主>_<成员>`，属性额外产生 `_Get/_Set` 两个；方法返回槽名 = 成员原名，
+   无返回成员编 `FUNCTION ... : VOID`。宿主变量经 `__self` 前缀 + StLink 折叠为
+   `<实例>_<成员>`（FB）或裸名（PROGRAM）。
+3. **图形语言成员接线**：IL 引擎区分局部/宿主声明表（局部优先）；FBD 编译器新增
+   `ownerVars` 参数，裸名命中宿主变量时改 `__self_名`；LD 成员 IR 经
+   `RewriteLdMemberIr` 改写。非 ST 成员的隐式返回槽由合成层注入（VarDecl.cls 必须
+   显式置空），图形体首经 `PrependOwnerInitBlock` 补宿主变量初值（op51 守卫块必须
+   以 op61 END_IF 配对收尾）。
+4. **SFC 命名成员**：宿主动作成员在 SFC 编译期注入为命名动作；转换条件支持命名转移
+   与 `宿主.转移` 前缀，解析为对展平 FUNCTION 的 ST 调用（`SfcOwnerMembers`）。
+5. **设备树 / 对话框 / 页签**：成员节点挂在宿主 POU 下（`ProjectExplorer`），
+   `NewMemberDialog` 一个对话框按成员类型切换字段（方法的形参表、属性的 Get/Set
+   勾选与各自语言）；属性打开为含 Get/Set 子页签的页签组。
+6. **调用盒可见**：`refreshStSupport` 把成员展平 FUNCTION 一并注入 ST 调用目录，
+   LD 的 ST_CALL 盒与 FBD 的 POU 块可按展平名选择，实例/块标签即接收者。
+7. **回归锚点**：`oop_test.cpp`（图形成员、图形方法、外部 LD/FBD 调用）与
+   `sfc_test.cpp` 第 16 节（命名转移/宿主动作）；runtime/editor `--selftest` 均输出 OK。

@@ -113,7 +113,8 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                                       const StTypeTable* types,
                                       const StPouCatalog* catalog,
                                       const std::vector<std::pair<std::string, std::string>>*
-                                          externalDecls) {
+                                          externalDecls,
+                                      const SfcOwnerMembers* ownerMembers) {
     SfcCompileResult r;
     const StTypeTable* typesPtr = types != nullptr ? types : types_;
     const StPouCatalog* catalogPtr = catalog != nullptr ? catalog : catalog_;
@@ -158,6 +159,28 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             }
         };
         synthInline(c);
+    }
+
+    // ---- 宿主动作成员 -> 注入为命名动作（体=调用展平 FUNCTION）----
+    // 走同一条动作机制：N/S/R 等限定符、守卫、互锁、指示器全部白拿。与图内已定义
+    // 动作同名 = 冲突点名（不能静默让谁覆盖谁）。
+    if (ownerMembers != nullptr) {
+        std::set<std::string> have;
+        for (const auto& a : c.actions) have.insert(ToLowerCopy(a.name));
+        for (const auto& am : ownerMembers->actions) {
+            const std::string low = ToLowerCopy(am.first);
+            if (have.count(low)) {
+                err("宿主 " + ownerMembers->owner + " 的动作成员",
+                    "动作名 '" + am.first + "' 与图内已定义动作冲突");
+                continue;
+            }
+            have.insert(low);
+            SfcAction a;
+            a.name = am.first;
+            a.body = am.second + "();";
+            a.language = "ST";
+            c.actions.push_back(std::move(a));
+        }
     }
 
     // ---- 校验（步名/动作名大小写不敏感 —— IEC 标识符；小写名 -> 声明规范名）----
@@ -754,6 +777,32 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         u.ext.push_back(*target);
         const std::string ctx = u.ctxPfx + "转换 " + t.id + "（" + endpDesc(u, t) + "）条件";
         const std::string segName = "SFC_" + u.namePre + "_W" + std::to_string(idx);
+        // 命名转移：条件整文是宿主"转移"成员名（也接受 owner.名）-> 调用展平
+        // FUNCTION 取其 BOOL 返回槽。条件是整文匹配（CODESYS 语义），不解析
+        // 复合表达式里的裸名。
+        std::string condText = TrimCopy(t.condition);
+        if (ownerMembers != nullptr) {
+            std::string memName = condText;
+            if (!ownerMembers->owner.empty()) {
+                const std::string pfx = ownerMembers->owner + ".";
+                if (condText.size() > pfx.size() &&
+                    IEquals(condText.substr(0, pfx.size()), pfx.c_str()))
+                    memName = condText.substr(pfx.size());
+            }
+            if (IsIdentText(memName)) {
+            for (const auto& tm : ownerMembers->transitions) {
+                if (!IEquals(tm.first, memName.c_str())) continue;
+                const std::string stmts = "IF " + tm.second + "() THEN\n    " +
+                                          *target + " := 1;\nELSE\n    " + *target +
+                                          " := 0;\nEND_IF;";
+                std::vector<IrOp> body;
+                if (!CompileSt(u, segName, stmts, ctx, &body, t.id)) return false;
+                RebaseFragment(body, static_cast<long long>(ops.size()));
+                ops.insert(ops.end(), body.begin(), body.end());
+                return true;
+            }
+            }
+        }
         // IL 条件（IEC 61131-3 §6.5：转移条件可以用任意 IEC 语言写）：
         // IL 没有"表达式"概念，条件就是**累加器里的值**，所以在用户指令之后显式
         // 追加 `ST <目标>` 把它存出来。累加器在段首由 IL 引擎清零，因此条件为空时

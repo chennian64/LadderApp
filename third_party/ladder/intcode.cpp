@@ -293,6 +293,85 @@ void IntCodeBuilder::SetSymPrefix(const char* pou)
     }
     snprintf(_symTag, sizeof(_symTag), "_%08x", h);
 }
+//-----------------------------------------------------------------------------
+// 喂养上下文（B3）：并联喂养分支在发射盒体之前，把"每条腿喂到哪个引脚、用哪个
+// 内部位名"放进来。名字优先取引脚字段 / mapping 里的存量文本（老档的
+// $wf_<键>_<形参> —— 这样老档产码逐字节不变），字段空着（B3 起新建的支路，
+// 引脚的实参已经搬进支路首触点、字段被清空）就现合成一个 $wf_<程序标签><序号>
+// —— 与 $parThis_* 同族，同样是纯内部量，不进变量表。喂拷贝
+// （INT_COPY_BIT_TO_BIT）与盒体发射（RS/RES 读引脚字段、ST_CALL 造 mapping）
+// 都从这里取名字，两边不可能对不上。喂养分支可以嵌套（支路里还有被喂的盒）→
+// 进分支前整份保存、出分支后还原。
+//-----------------------------------------------------------------------------
+struct LdFeedEmitPin {
+    char *field;              // 原生块：引脚字段指针（按指针认领）
+    const ElemStCall *stCall; // ST_CALL：mapping 所在（按指针认领）
+    char formal[MAX_NAME_LEN];
+    char var[MAX_NAME_LEN];   // 这条腿写进的内部位名
+};
+struct LdFeedEmitCtx {
+    const ElemLeaf *box;
+    int n;
+    LdFeedEmitPin pin[LD_FEED_MAX_LEGS];
+};
+static LdFeedEmitCtx s_feedEmit;
+
+// 这条引脚字段是不是被当前喂养分支喂着 → 是则给内部位名。字段指针唯一，
+// 兄弟盒/嵌套盒都不会串。
+static char *LdFeedEmitVarForField(char *field)
+{
+    if(field == nullptr || s_feedEmit.box == nullptr) return nullptr;
+    for(int i = 0; i < s_feedEmit.n; i++)
+        if(s_feedEmit.pin[i].field == field && s_feedEmit.pin[i].var[0] != '\0')
+            return s_feedEmit.pin[i].var;
+    return nullptr;
+}
+
+// mapping 文本里补喂着的形参：有非空实参就不动（存量文本优先，老档不变）；
+// 只有空实参对（"Formal="）就就地补上 —— 同名对出现两次下游按哪条拾取不确定；
+// 压根没有这条对就追加。
+static void LdFeedInjectActual(std::string &mapping, const char *formal,
+                               const char *var)
+{
+    const std::string want(formal);
+    size_t pos = 0;
+    while(pos <= mapping.size()) {
+        const size_t comma = mapping.find(',', pos);
+        const size_t end = (comma == std::string::npos) ? mapping.size() : comma;
+        const size_t eq = mapping.find('=', pos);
+        if(eq != std::string::npos && eq < end) {
+            std::string f = mapping.substr(pos, eq - pos);
+            const size_t fb = f.find_first_not_of(" \t");
+            const size_t fe = f.find_last_not_of(" \t");
+            f = (fb == std::string::npos) ? std::string()
+                                          : f.substr(fb, fe - fb + 1);
+            if(f == want) {
+                std::string a = mapping.substr(eq + 1, end - eq - 1);
+                const size_t ab = a.find_first_not_of(" \t");
+                const size_t ae = a.find_last_not_of(" \t");
+                a = (ab == std::string::npos) ? std::string()
+                                              : a.substr(ab, ae - ab + 1);
+                if(!a.empty()) return;
+                mapping = mapping.substr(0, eq + 1) + var +
+                          ((end < mapping.size()) ? mapping.substr(end)
+                                                 : std::string());
+                return;
+            }
+        }
+        if(comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    if(!mapping.empty()) mapping += ',';
+    mapping += formal;
+    mapping += '=';
+    mapping += var;
+}
+
+void IntCodeBuilder::GenSymFeedPin(char *dest)
+{
+    EmitName(dest, MAX_NAME_LEN, "$wf_%s%04x", _symTag, _genSymCountFeedPin);
+    _genSymCountFeedPin++;
+}
 void IntCodeBuilder::GenSymParThis(char *dest)
 {
     EmitName(dest, MAX_NAME_LEN, "$parThis_%s%04x", _symTag, _genSymCountParThis);
@@ -1090,12 +1169,12 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
         }
         case ELEM_PARALLEL_SUBCKT: {
             ElemSubcktParallel *pf = static_cast<ElemSubcktParallel *>(any);
-            // 喂养模式（CODESYS 多引脚功能块样式）：最后一个成员是带"喂养形参"
-            // 的指令盒 —— 既有 ST_CALL（mapping 里的 $wf_ 对），也有原生块
-            //（RS 的 SET/RESET、RES 的 VAR，形参字段被写成 $wf_<键>_<形参>；
-            // 判定只此一份，见 ldmicro.h 的 BoxFedInputs）。分支 m 的结果拷入
-            // 第 m 个喂养形参的临时位（行号升序 = 支路顺序），分支不复接、
-            // 不影响本级梯级状态；方块本体最后执行，EN = 本级梯级供电。
+            // 喂养模式（CODESYS 多引脚功能块样式）：最后一个成员是"引脚被支路
+            // 喂着"的指令盒 —— 喂养关系 = 并联结构，判定与顺序的唯一出处是
+            // ldmicro.h 的 LdFeedPinsOf（支路 m ↔ 第 m 条记录）。分支 m 的结果
+            // 拷入该记录的引脚所对应的位（原生块 = 该引脚的实参位；ST_CALL =
+            // mapping 里该形参的实参），分支不复接、不影响本级梯级状态；方块
+            // 本体最后执行，EN = 本级梯级供电。
             if(pf->count >= 2) {
                 const int lastWhich = pf->contents[pf->count-1].which;
                 ElemLeaf *feedBox =
@@ -1103,10 +1182,30 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                      lastWhich == ELEM_PARALLEL_SUBCKT)
                         ? nullptr
                         : static_cast<ElemLeaf *>(pf->contents[pf->count-1].d.any);
-                BoxFedInput fed[16];
+                ElemFeedPin feedPins[LD_FEED_MAX_LEGS];
                 const int fedN = (feedBox != nullptr)
-                    ? BoxFedInputs(lastWhich, feedBox, fed, 16) : 0;
+                    ? LdFeedPinsOf(pf, feedPins, LD_FEED_MAX_LEGS) : 0;
                 if(fedN > 0) {
+                    // 喂养上下文：腿 m → 引脚 m 的内部位名（存量名字优先，
+                    // 字段空着的新支路现合成）。盒体发射就靠它读引脚。
+                    const LdFeedEmitCtx saved = s_feedEmit;
+                    s_feedEmit.box = feedBox;
+                    s_feedEmit.n = 0;
+                    for(int i = 0; i < fedN && i < LD_FEED_MAX_LEGS; i++) {
+                        LdFeedEmitPin &e = s_feedEmit.pin[s_feedEmit.n];
+                        e.field = (lastWhich == ELEM_ST_CALL)
+                            ? nullptr
+                            : BoxBitInputField(lastWhich, feedBox, feedPins[i].row);
+                        e.stCall = (lastWhich == ELEM_ST_CALL) ? &feedBox->d.stCall
+                                                              : nullptr;
+                        snprintf(e.formal, sizeof(e.formal), "%s",
+                                 feedPins[i].formal);
+                        LdFeedPinOperand(lastWhich, feedBox, feedPins[i],
+                                         e.var, sizeof(e.var));
+                        if(e.var[0] == '\0') GenSymFeedPin(e.var);
+                        s_feedEmit.n++;
+                    }
+
                     Comment(Lang::Tr("start parallel feed ["));
                     for(int m = 0; m < pf->count-1; m++) {
                         char parThis[MAX_NAME_LEN];
@@ -1118,14 +1217,12 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                         IntCodeFromCircuit(pf->contents[m].which,
                             pf->contents[m].d.any, parThis);
 
-                        if(m < fedN) {
-                            char wfName[MAX_NAME_LEN];
-                            strncpy(wfName, fed[m].actual, MAX_NAME_LEN - 1);
-                            wfName[MAX_NAME_LEN - 1] = '\0';
-                            Op(INT_COPY_BIT_TO_BIT, wfName, parThis);
-                        }
+                        // 拷贝的目的位与盒体读的位是同一个名字（上下文里那份）
+                        if(m < s_feedEmit.n)
+                            Op(INT_COPY_BIT_TO_BIT, s_feedEmit.pin[m].var, parThis);
                     }
                     IntCodeFromCircuit(lastWhich, feedBox, stateInOut);
+                    s_feedEmit = saved;
                     Comment(Lang::Tr("] finish parallel feed"));
                     break;
                 }
@@ -1159,6 +1256,13 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             break;
         }
         case ELEM_CONTACTS: {
+            // 空名 = 还没补名的 ??? 占位（见 draw.cpp 的 UnnamedOperandText）：
+            // 硬报错并指明"双击补名"，而不是登记一个空符号让运行期恒 0。
+            if(l->d.contacts.name[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("触点尚未命名（画布上显示 ???）：双击它填写 "
+                                       "操作数后才能编译。"));
+                break;
+            }
             // 表达式串（"X0+X1"/"Motor.Run"/"X0 AND Y1"）不是变量名：当符号登记
             // 会恒 0（见 OperandLooksLikeExpression），先拦在编译期
             if(!CheckOperandText(l->d.contacts.name,
@@ -1323,6 +1427,12 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             break;
         }
         case ELEM_COIL: {
+        // 空名 = ??? 占位：硬报错并指明"双击补名"（同 ELEM_CONTACTS）
+        if(l->d.coil.name[0] == '\0') {
+            LdUtil::Fatal(Lang::Tr("线圈尚未命名（画布上显示 ???）：双击它填写 "
+                                   "操作数后才能编译。"));
+            break;
+        }
         // 与触点同一道闸门：表达式串当符号登记会恒 0
         if(!CheckOperandText(l->d.coil.name, Lang::Tr("线圈"))) break;
         char varName[MAX_NAME_LEN];
@@ -1447,9 +1557,12 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             // Gating follows the EN/ENO modifier, same convention as MOVE/math:
             // a box inserted "without EN/ENO" has no EN pin, so CODESYS
             // evaluates it unconditionally.
+            // VAR 被支路喂着时字段是空的：值取喂养上下文里那个内部位名
+            // （就是喂拷贝写进去的那一个，见 LdFeedEmitCtx）。
+            char *var = LdFeedEmitVarForField(l->d.reset.name);
             const bool gated = !l->d.reset.noEN;
             if(gated) Op(INT_IF_BIT_SET, stateInOut);
-            Op(INT_SET_VARIABLE_TO_LITERAL, l->d.reset.name);
+            Op(INT_SET_VARIABLE_TO_LITERAL, var ? var : l->d.reset.name);
             if(gated) Op(INT_END_IF);
             break;
         }
@@ -1464,6 +1577,10 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             // line, see BoxFirstPinOnRung). Q drives the rung onwards.
             // Re-evaluating SET/RESET every scan is the FB semantics: Q keeps
             // its own state between scans.
+            // SET/RESET 被支路喂着时字段是空的：值取喂养上下文里那个内部位名
+            // （就是喂拷贝写进去的那一个，见 LdFeedEmitCtx）。
+            char *setVar = LdFeedEmitVarForField(l->d.rs.set);
+            char *resetVar = LdFeedEmitVarForField(l->d.rs.reset);
             const bool setFromRung = (l->d.rs.noEN != 0);
             if(setFromRung) {
                 // 无 EN/ENO：EN 那一行不存在，SET 顶上梯级线 —— 入线能量就是
@@ -1471,15 +1588,20 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                 Op(INT_IF_BIT_SET, stateInOut);
                     Op(INT_SET_BIT, l->d.rs.q);
                 Op(INT_END_IF);
-                Op(INT_IF_BIT_SET, l->d.rs.reset);
+                Op(INT_IF_BIT_SET, resetVar ? resetVar : l->d.rs.reset);
                     Op(INT_CLEAR_BIT, l->d.rs.q);
                 Op(INT_END_IF);
+                // 画面上 Q 把梯级线带向右方（见 BoxFirstPinOnRung 的摆法），后级
+                // 元件就得由 Q 驱动 —— 与 ST_CALL 输出连接同款（stateInOut :=
+                // 引脚值）。q 是锁存状态，拷贝必须放在两个 IF 之外无条件执行：
+                // 复位那一拍 SET 侧能量往往还亮着，放在 IF 里后级会多亮一拍。
+                Op(INT_COPY_BIT_TO_BIT, stateInOut, l->d.rs.q);
             } else {
                 Op(INT_IF_BIT_SET, stateInOut);
-                    Op(INT_IF_BIT_SET, l->d.rs.set);
+                    Op(INT_IF_BIT_SET, setVar ? setVar : l->d.rs.set);
                         Op(INT_SET_BIT, l->d.rs.q);
                     Op(INT_END_IF);
-                    Op(INT_IF_BIT_SET, l->d.rs.reset);
+                    Op(INT_IF_BIT_SET, resetVar ? resetVar : l->d.rs.reset);
                         Op(INT_CLEAR_BIT, l->d.rs.q);
                     Op(INT_END_IF);
                 Op(INT_END_IF);
@@ -1971,7 +2093,18 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             if(l->d.stCall.pou[0] == '\0')
                 break;
             Op(INT_IF_BIT_SET, stateInOut);
-            const std::string mapping = StCallMapping(l->d.stCall);
+            std::string mapping = StCallMapping(l->d.stCall);
+            // 被支路喂着的输入形参：mapping 里没有实参（B3 起支路进引脚不再
+            // 往 mapping 写 $wf_ 对，形参保持"未连接"）就补上喂拷贝写的那个
+            // 内部位名 —— 被调方读到的就是这个位。
+            if(s_feedEmit.box == l) {
+                for(int i = 0; i < s_feedEmit.n; i++) {
+                    const LdFeedEmitPin &e = s_feedEmit.pin[i];
+                    if(e.stCall == &l->d.stCall && e.formal[0] != '\0' &&
+                       e.var[0] != '\0')
+                        LdFeedInjectActual(mapping, e.formal, e.var);
+                }
+            }
             const char *m = mapping.c_str();
             char part[MAX_NAME_LEN];
             size_t used = 0;
@@ -2228,6 +2361,7 @@ BOOL IntCodeBuilder::GenerateIntermediateCode()
 {
     _genSymCountParThis = 0;
     _genSymCountParOut = 0;
+    _genSymCountFeedPin = 0;
     _genSymCountOneShot = 0;
     _genSymCountContacts = 0;
     _genSymCountFormattedString = 0;

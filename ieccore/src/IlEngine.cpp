@@ -686,14 +686,26 @@ private:
         }
         for (const auto& d : ctx_.decls) {
             if (d.name.empty()) continue;
+            localNames_.insert(Lower(d.name));
             varTypes_.emplace(Lower(d.name), ResolveTypeText(d.type));
         }
         for (const auto& d : ctx_.externals) {
             if (d.name.empty()) continue;
+            localNames_.insert(Lower(d.name));
             varTypes_.emplace(Lower(d.name), ResolveTypeText(d.type));
         }
+        // 宿主变量：类型照常登记（名字解析要用），另登 ownerNames_ 供操作数基名
+        // 改写（→ selfPrefix_name）。本 POU 已有同名声明（局部/外部）时不登 —— 局部优先。
+        for (const auto& d : ctx_.ownerDecls) {
+            if (d.name.empty()) continue;
+            const std::string key = Lower(d.name);
+            varTypes_.emplace(key, ResolveTypeText(d.type));
+            if (localNames_.find(key) == localNames_.end())
+                ownerNames_.insert(key);
+        }
         // 没有本 POU 声明表也没有外部表 = 旧调用方的退化路径：名字照写、类型未知
-        strict_ = !ctx_.decls.empty() || !ctx_.externals.empty();
+        strict_ = !ctx_.decls.empty() || !ctx_.externals.empty() ||
+                  !ctx_.ownerDecls.empty();
     }
     const StPouSignature* FindSig(const std::string& name) const {
         if (ctx_.catalog == nullptr) return nullptr;
@@ -1195,7 +1207,11 @@ private:
             o.col = t.col;
             return o;
         }
-        return ParseAccessFrom(t.text, it->second, t.line, t.col, allowFb);
+        // 宿主变量：槽名改写为 selfPrefix_名字（StLink 调用点折回实例前缀）
+        const bool isOwner = ownerNames_.find(Lower(t.text)) != ownerNames_.end();
+        const std::string canon =
+            isOwner ? ctx_.selfPrefix + "_" + t.text : t.text;
+        return ParseAccessFrom(canon, it->second, t.line, t.col, allowFb);
     }
 
     // 表达式运算符的操作数：多一种"括号子表"
@@ -2502,6 +2518,8 @@ private:
     bool strict_ = false;
 
     std::map<std::string, IlType> varTypes_;                     // 小写名 → 类型
+    std::set<std::string> localNames_;                           // 本 POU 局部/外部名（小写）
+    std::set<std::string> ownerNames_;                           // 宿主变量名（小写）
     std::map<std::string, const StPouSignature*> sigByName_;     // 小写名 → 签名
     std::map<std::string, int> labels_;                          // 小写标签 → op 下标
     struct Fixup {

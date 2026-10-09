@@ -11,7 +11,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Xml Svg Network Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Xml Svg Network Test PrintSupport)
 
 if(MSVC)
     add_compile_options(/utf-8 /MP)

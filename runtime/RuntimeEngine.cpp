@@ -1467,6 +1467,31 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
         catalog.push_back(SignatureOfPouDoc(*pp));
     }
 
+    // POU 子对象接口桩（成员体编译前登记）：宿主自己的体与其它 POU 对成员的调用
+    // 在编译期即可解析；真实签名在成员编译段按名覆盖（upsertSig）。
+    const MemberSynthesis earlySyn = SynthesizeMemberPous(project_);
+    for (const auto& sp : earlySyn.items)
+        catalog.push_back(StEngine::MemberStubSignature(sp));
+
+    // 宿主 -> SFC 解析表：动作/转移成员名 → 展平条目（与 editor CompileFbBatch 同构）
+    const auto lcName = [](const std::string& s) {
+        std::string r;
+        for (char c : s) r += static_cast<char>(std::tolower((unsigned char)c));
+        return r;
+    };
+    std::map<std::string, SfcOwnerMembers> sfcOwners;
+    for (const auto& sp : earlySyn.items) {
+        if (sp.memberKind != PouMemberKind::Action &&
+            sp.memberKind != PouMemberKind::Transition)
+            continue;
+        auto& o = sfcOwners[lcName(sp.owner)];
+        o.owner = sp.owner;
+        if (sp.memberKind == PouMemberKind::Action)
+            o.actions.push_back({sp.member, sp.pou.name});
+        else
+            o.transitions.push_back({sp.member, sp.pou.name});
+    }
+
     // 按依赖顺序编译（前向引用）：源码里 FB 的书写顺序不再要求"被调方在前"，
     // 循环依赖（本运行时按内联展开、没有调用栈）会带着环上各条错误一起被拒绝。
     std::vector<StCompileResult> fbResults;
@@ -1642,10 +1667,15 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
                 pending.push_back(pp);
 
         auto compileBody = [&](const PouDoc& pou, std::vector<IrOp>* body,
-                               std::vector<std::string>* errs) -> bool {
+                               std::vector<std::string>* errs,
+                               const std::vector<VarDecl>* ownerVars = nullptr) -> bool {
             switch (pou.language) {
             case PouLanguage::Il: {
-                const IlContext ictx = BuildIlContext(&pou, types, catalog, baseExternals);
+                const IlContext ictx0 = BuildIlContext(&pou, types, catalog, baseExternals);
+                IlContext ictx = ictx0;
+                if (ownerVars != nullptr)
+                    for (const auto& v : *ownerVars)
+                        ictx.ownerDecls.push_back(IlVarDecl{v.name, v.type});
                 IlEngine il;
                 IlCompileResult r = il.Compile(pou.name, pou.text, ictx);
                 if (!r.ok) {
@@ -1674,7 +1704,17 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
                 std::vector<std::pair<std::string, std::string>> fbdDecls =
                     externalDecls;
                 for (const auto& v : pou.vars) fbdDecls.emplace_back(v.name, v.type);
-                FbdCompileResult r = fc.Compile(pou.name, g, vars, &catalog, &fbdDecls);
+                // 宿主变量（成员体）：裸名进可见/类型表（pou 形参已在前，局部优先）
+                std::vector<std::pair<std::string, std::string>> ownerPairs;
+                if (ownerVars != nullptr)
+                    for (const auto& v : *ownerVars) {
+                        vars.push_back(v.name);
+                        fbdDecls.emplace_back(v.name, v.type);
+                        ownerPairs.emplace_back(v.name, v.type);
+                    }
+                FbdCompileResult r = fc.Compile(
+                    pou.name, g, vars, &catalog, &fbdDecls,
+                    ownerPairs.empty() ? nullptr : &ownerPairs);
                 if (!r.ok) {
                     for (const auto& e : r.errors)
                         errs->push_back(pou.name + ": [" + e.nodeId + "] " + e.message);
@@ -1704,8 +1744,11 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
                 std::vector<std::pair<std::string, std::string>> decls = externalDecls;
                 for (const auto& v : pou.vars) decls.emplace_back(v.name, v.type);
                 const IlContext ictx = BuildIlContext(&pou, types, catalog, ext);
+                const SfcOwnerMembers* som = nullptr;
+                if (auto fit = sfcOwners.find(lcName(pou.name));
+                    fit != sfcOwners.end()) som = &fit->second;
                 SfcCompileResult r =
-                    sc.Compile(pou.name, ch, ext, &ictx, &types, &catalog, &decls);
+                    sc.Compile(pou.name, ch, ext, &ictx, &types, &catalog, &decls, som);
                 if (!r.ok) {
                     for (const auto& e : r.errors)
                         errs->push_back(pou.name + ": " + e.context + ": " + e.message);
@@ -1801,7 +1844,211 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
                 progress = true;
             }
         }
+
+        // ---- POU 子对象（动作/方法/属性/转移）合成与编译 ----
+        // 与编辑器同一入口 SynthesizeMemberPous；宿主全部就位后按依赖序编译成员。
+        MemberSynthesis syn = SynthesizeMemberPous(project_);
+        if (!syn.errors.empty()) {
+            for (const auto& e : syn.errors)
+                std::fprintf(stderr, "%s\n", e.c_str());
+            return 2;
+        }
+        // 属性元数据注入宿主签名（与编辑器同入口，成员体/外部 POU 解析 inst.P 用）
+        auto ieq = [](const std::string& a, const std::string& b) {
+            if (a.size() != b.size()) return false;
+            for (size_t k = 0; k < a.size(); ++k)
+                if (std::toupper(static_cast<unsigned char>(a[k])) !=
+                    std::toupper(static_cast<unsigned char>(b[k])))
+                    return false;
+            return true;
+        };
+        for (const auto& sp : syn.items) {
+            if (sp.memberKind != PouMemberKind::Property) continue;
+            for (auto& sig : catalog) {
+                if (!ieq(sig.name, sp.owner)) continue;
+                std::string propType = sp.returnType;
+                if (propType.empty())
+                    for (const auto& v : sp.pou.vars)
+                        if (v.name == "Value") propType = v.type;
+                StPropertyInfo* dst = nullptr;
+                for (auto& pp : sig.properties)
+                    if (ieq(pp.name, sp.member)) dst = &pp;
+                if (dst == nullptr) {
+                    StPropertyInfo pi;
+                    pi.name = sp.member;
+                    pi.type = propType;
+                    pi.hasGet = (sp.accessor == "Get");
+                    pi.hasSet = (sp.accessor == "Set");
+                    sig.properties.push_back(std::move(pi));
+                } else {
+                    if (sp.accessor == "Get") dst->hasGet = true;
+                    if (sp.accessor == "Set") dst->hasSet = true;
+                    if (dst->type.empty()) dst->type = propType;
+                }
+            }
+        }
+        // 签名按名覆盖接口桩
+        const auto upsertSig = [&](const StPouSignature& s) {
+            for (auto& q : catalog)
+                if (q.name == s.name) { q = s; return; }
+            catalog.push_back(s);
+        };
+        const size_t mcnt = syn.items.size();
+        std::vector<char> mdone(mcnt, 0);
+        bool mprogress = true;
+        while (mprogress) {
+            mprogress = false;
+            for (size_t i = 0; i < mcnt; ++i) {
+                if (mdone[i]) continue;
+                const SyntheticPou& sp = syn.items[i];
+
+                // 抽象方法：接口进 catalog，链接条目声明型（调用被拒）
+                if (sp.declarationOnly) {
+                    upsertSig(SignatureOfPouDoc(sp.pou));
+                    StLinkedPou mlp;
+                    mlp.isFunction = true;
+                    mlp.selfVar = "__self";
+                    mlp.programScope = sp.programOwner;
+                    mlp.declarationOnly = true;
+                    linkedPous[sp.pou.name] = std::move(mlp);
+                    mdone[i] = 1;
+                    mprogress = true;
+                    continue;
+                }
+
+                if (sp.pou.language == PouLanguage::St) {
+                    StEngine::StMemberCompileInput ci;
+                    ci.flatName = sp.pou.name;
+                    ci.ownerType = sp.owner;
+                    ci.baseName = sp.member;
+                    ci.retType = sp.returnType;
+                    ci.programOwner = sp.programOwner;
+                    ci.bodyText = sp.pou.text;
+                    ci.vars = sp.pou.vars;
+                    ci.isMethod =
+                        sp.memberKind == PouMemberKind::Method;
+                    if (ci.isMethod)
+                        if (const PouDoc* op = project_.FindPou(sp.owner))
+                            if (const PouMemberDoc* mm =
+                                    FindMember(*op, sp.member)) {
+                                ci.isOverride = mm->isOverride;
+                                ci.isFinal = mm->isFinal;
+                                ci.isAbstract = mm->isAbstract;
+                            }
+                    StMethodResult mres = StEngine::CompileMember(
+                        ci, &types,
+                        catalog.empty() ? nullptr : &catalog, nullptr);
+                    if (!mres.ok) {
+                        bool defer = false;
+                        for (const auto& e : mres.errors)
+                            for (size_t k = 0; k < mcnt; ++k)
+                                if (!mdone[k] &&
+                                    syn.items[k].pou.name == e.symbol)
+                                    defer = true;
+                        if (defer) continue;
+                        for (const auto& e : mres.errors)
+                            lastErrs.push_back(e.message);
+                        mdone[i] = 1;
+                        mprogress = true;
+                        continue;
+                    }
+                    StLinkedPou mlp;
+                    mlp.ops = mres.ops;
+                    mlp.opLines = mres.opLines;
+                    mlp.declaredVars = mres.declaredVars;
+                    for (const auto& p : mres.sig.varDecls)
+                        mlp.formals.push_back(p.name);
+                    for (const auto& p : mres.sig.inputs)
+                        mlp.inputs.push_back(p.name);
+                    for (const auto& p : mres.sig.outputs)
+                        mlp.outputs.push_back(p.name);
+                    for (const auto& p : mres.sig.inOuts)
+                        mlp.inOuts.push_back(p.name);
+                    mlp.retVar = mres.sig.retVar;
+                    mlp.isFunction = true;
+                    mlp.sharedVars = mres.sharedVars;
+                    mlp.selfVar = mres.selfVar;
+                    mlp.programScope = sp.programOwner;
+                    linkedPous[mres.sig.name] = std::move(mlp);
+                    upsertSig(mres.sig);
+                    mdone[i] = 1;
+                    mprogress = true;
+                } else {
+                    std::vector<IrOp> body;
+                    std::vector<std::string> errs;
+                    const PouDoc* ownerPd = project_.FindPou(sp.owner);
+                    if (!compileBody(sp.pou, &body, &errs,
+                                     ownerPd != nullptr ? &ownerPd->vars : nullptr)) {
+                        bool anyPending = false;
+                        for (size_t k = 0; k < mcnt; ++k)
+                            if (!mdone[k]) anyPending = true;
+                        if (anyPending) continue;
+                        for (auto& e : errs) lastErrs.push_back(std::move(e));
+                        mdone[i] = 1;
+                        mprogress = true;
+                        continue;
+                    }
+                    // 图形体首补宿主类初值块（ST CompileMember 已自带）
+                    if (ownerPd != nullptr)
+                        PrependOwnerInitBlock(body, sp.owner, ownerPd->vars);
+                    PreparePouBodyForInline(&body);
+                    StLinkedPou lp;
+                    lp.ops = std::move(body);
+                    lp.isFunction = true;
+                    lp.selfVar = "__self";
+                    lp.programScope = sp.programOwner;
+                    for (const auto& v : sp.pou.vars) {
+                        lp.declaredVars.push_back(v.name);
+                        fbVarTypes_[sp.pou.name][v.name] =
+                            NormIecType(v.type);
+                        // 合成层注入的隐式返回槽：不占接口形参
+                        if (v.cls.empty()) continue;
+                        const std::string cls = VarClsOf(v.cls);
+                        if (cls == "INPUT") {
+                            lp.inputs.push_back(v.name);
+                            lp.formals.push_back(v.name);
+                        } else if (cls == "OUTPUT") {
+                            lp.outputs.push_back(v.name);
+                            lp.formals.push_back(v.name);
+                        } else if (cls == "IN_OUT") {
+                            lp.inOuts.push_back(v.name);
+                            lp.formals.push_back(v.name);
+                        } else if (cls == "GLOBAL" || cls == "EXTERNAL") {
+                            lp.sharedVars.push_back(v.name);
+                        }
+                    }
+                    if (!sp.returnType.empty())
+                        lp.retVar = sp.member;   // 返回槽=成员原名
+                    linkedPous[sp.pou.name] = std::move(lp);
+                    StPouSignature sig2 = SignatureOfPouDoc(sp.pou);
+                    if (!sp.returnType.empty()) {
+                        sig2.retVar = sp.member;
+                        sig2.retType = sp.returnType;
+                    }
+                    upsertSig(sig2);
+                    mdone[i] = 1;
+                    mprogress = true;
+                }
+            }
+        }
+        for (size_t i = 0; i < mcnt; ++i) {
+            if (mdone[i]) continue;
+            lastErrs.push_back(
+                "成员 '" + syn.items[i].pou.name +
+                "' 编译失败（很可能与其它成员互相调用：本运行时按内联展开执行、"
+                "没有调用栈，成员递归不受支持）");
+        }
+
         if (done.size() < pending.size()) {
+            for (const auto& e : lastErrs)
+                std::fprintf(stderr, "%s\n", e.c_str());
+            return 2;
+        }
+        // 成员有未决错误（普通非 ST 全好的情况下 lastErrs 也可能有内容）
+        bool memberBad = false;
+        for (size_t i = 0; i < mcnt; ++i)
+            if (!mdone[i]) memberBad = true;
+        if (memberBad) {
             for (const auto& e : lastErrs)
                 std::fprintf(stderr, "%s\n", e.c_str());
             return 2;
@@ -2356,8 +2603,12 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
             // 类型名是 FB 名，stengine 会照签名表把它认成 FB 实例（否则退化成普通变量）。
             // 动作体/转换条件里的 POU 调用与 ST POU 同一口径：类型表 + 已编译 POU 的
             // 签名表都要给，否则动作体里的 `fb1(IN := x)` 只能退化成未解析调用。
+            const SfcOwnerMembers* som = nullptr;
+            if (auto fit = sfcOwners.find(lcName(pou->name));
+                fit != sfcOwners.end()) som = &fit->second;
             SfcCompileResult r =
-                sc.Compile(pou->name, ch, sfcExt, &ictx, &types, &catalog, &sfcDecls);
+                sc.Compile(pou->name, ch, sfcExt, &ictx, &types, &catalog,
+                           &sfcDecls, som);
             if (!r.ok) {
                 for (const auto& e : r.errors) {
                     std::fprintf(stderr, "%s: %s: %s\n", pou->name.c_str(),

@@ -255,6 +255,7 @@ void Simulate::PushMonitorValues(const std::map<std::string,long long>& numeric,
             CollectMonitorBitNames();
         }
     }
+    const bool textChanged = (_monitorText != text);
     _monitorText = text;
     _monitorActive = true;
     ApplyMonitorNumeric(numeric);
@@ -267,7 +268,12 @@ void Simulate::PushMonitorValues(const std::map<std::string,long long>& numeric,
     // 记忆位翻转）。组合逻辑（触点通断、串并联支路、线圈）因此与现场一致；依赖
     // "上一拍"记忆量的时序元件属已知近似 —— 但它们的判定量（T1 拍数、CV）本身
     // 是真实值，到点/计数到位的显示仍准确。
+    BOOL changed = FALSEQ;   // G11 门控判据：本拍有没有变化（块外 emit 用）
     if(_intCodeBuilder != nullptr) {   // 没有 builder（未 Init 过）的实例跑不了重放
+        // 收编此前已置位的 _needRedraw（首次进入监视在上面置位），再清零让重放
+        // 的逐 Op 差分落在干净的判据上（SimulateOneCycle 同款：1180 行）
+        changed = _needRedraw;
+        _needRedraw = FALSEQ;
         // 重放前必须确认这份中间码还有效：它里面的 INT_SIMULATE_* Op 带的是
         // **指向 ElemLeaf::poweredAfter 的裸指针**，只要节点被释放/重建（工程重载、
         // 撤销重做、增删改元件 —— 都走 CheckFree/CheckMalloc），这些指针就悬空了。
@@ -283,12 +289,20 @@ void Simulate::PushMonitorValues(const std::map<std::string,long long>& numeric,
             _monitorBitNames.clear();
             CollectMonitorBitNames();
             ApplyMonitorNumeric(numeric);
+            _needRedraw = TRUEQ;   // 中间码重建＝模型变过：本拍按"有变"处理
         }
         _intPc = 0;
         SimulateIntCode();
         ApplyMonitorNumeric(numeric);
+        changed = changed || _needRedraw;
     }
-    emit Update();
+    // 原实现这里无条件 emit Update()：经 DrawWidget::repaint()（＝MarkContentDirty
+    // ＋同步全绘）把"内容指纹 + 布局缓存纪元失配重建 + 显示矩阵整幅重建 + 离屏
+    // 缓冲整幅重画"打成 200ms×每页的常态，值没变也照付。只在真有变化时发：
+    // 带电外观变了（重放差分）或芯片文本变了（快照文本），首次进入监视已在
+    // 前面置位 _needRedraw。
+    if(changed || textChanged)
+        emit Update();
 }
 
 void Simulate::ApplyMonitorNumeric(const std::map<std::string,long long>& numeric)
@@ -538,7 +552,10 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
             break;
 
         case ELEM_RES:
-            MarkWithCheck(l->d.reset.name, VAR_FLAG_RES);
+            // 被支路喂着的引脚字段是空的（B3：实参已搬进支路首触点），空名
+            // 不登记 —— 别往变量表里塞一个 ""
+            if(l->d.reset.name[0] != '\0')
+                MarkWithCheck(l->d.reset.name, VAR_FLAG_RES);
             break;
 
         case ELEM_MOVE:
@@ -548,9 +565,10 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
         case ELEM_RS:
             // 无 EN/ENO 时 SET 就是入线能量（梯级线驱动），set 字段不参与产码，
             // 别把它登记成变量，免得 I/O 列表里多出一个用不到的位
-            if(!l->d.rs.noEN)
+            if(!l->d.rs.noEN && l->d.rs.set[0] != '\0')
                 MarkWithCheck(l->d.rs.set, VAR_FLAG_ANY);
-            MarkWithCheck(l->d.rs.reset, VAR_FLAG_ANY);
+            if(l->d.rs.reset[0] != '\0')
+                MarkWithCheck(l->d.rs.reset, VAR_FLAG_ANY);
             MarkWithCheck(l->d.rs.q, VAR_FLAG_ANY);
             break;
 

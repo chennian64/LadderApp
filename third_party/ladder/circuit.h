@@ -50,6 +50,11 @@ private:
     ElemLeaf* DisplayMatrix[DISPLAY_MATRIX_X_SIZE][DISPLAY_MATRIX_Y_SIZE];
     int DisplayMatrixWhich[DISPLAY_MATRIX_X_SIZE][DISPLAY_MATRIX_Y_SIZE];
     ElemLeaf DisplayMatrixFiller;
+    // 可变列宽：逻辑列（显示矩阵的 gx）→ 物理字符起点。每个显示行一份：同一梯级
+    // 的所有行共享一份（绘制期由 DrawWidget 提交）。顶层指令盒按内容收窄后，
+    // 它后面的元件物理上左移，逻辑列号不变 —— 命中/选中/插入都认逻辑列，只有
+    // "格 ↔ 像素" 的换算要过这张表。缺省 = 恒等（gx*POS_WIDTH）。
+    int ColPhys[DISPLAY_MATRIX_Y_SIZE][DISPLAY_MATRIX_X_SIZE + 1];
     // 剪贴板是进程级共享的（CODESYS 语义：网络/元件可跨 POU 复制粘贴）：
     // 每个 LD 页一个 Circuit 实例，buffer 若是实例成员，A 页复制 B 页粘贴
     // 就是空操作。存的是序列化 JSON 副本，跨页/跨工程粘贴都安全（重名由
@@ -68,6 +73,14 @@ public:
     QJsonObject GetComments()const{return _comments;}
     void SetComments(const QJsonObject& comments){_comments=comments;}
     ElemLeaf* GetDisplayMatrixFiller(){return &DisplayMatrixFiller;}
+    // ---- 可变列宽的格↔像素换算（内容坐标；字符 = FONT_WIDTH 像素）----
+    void ResetColPhys();                                   // 全表恢复恒等
+    // 提交一个梯级的列表：cols[0..DISPLAY_MATRIX_X_SIZE] 为各逻辑列的物理字符起点
+    void SetColPhysRows(int gyBegin, int gyEnd, const int *cols);
+    int ColPhysChar(int gx, int gy) const;                 // 逻辑列 gx 的物理字符起点
+    int CellLeftPx(int gx, int gy) const;                  // 格左缘像素
+    int CellWidthPx(int gx, int gy) const;                 // 格宽像素
+    int GxAtPx(int x, int gy) const;                       // 像素 → 逻辑列（可为负/越界）
     ElemLeaf* GetSelected()const{return Selected;}
     // 插入闸门只读出口（WhatCanWeDoFromCursorAndTopology 算出）。
     // CanInsertOther = 光标右侧能接后续元件（CODESYS 式功能块串接就靠它）；
@@ -119,13 +132,49 @@ public:
     // row >= 0 = 指定引脚行（引脚引线上按"插入触点"走这条）。ST_CALL 沿用
     // mapping 的 $wf_ 约定；原生块（RS/RES）把形参字段改写成
     // $wf_<程序内唯一整数>_<形参>，支路结果由产码写进该临时位。
-    BOOL AddBoxInputBranch(ElemLeaf *box, int row);
+    // 支路首触点的形态由 negated/rising/falling 给（默认常开）——菜单/工具条
+    // 的常闭/边沿触点条目在引脚引线选中时也走这里，首触点即该形态。
+    BOOL AddBoxInputBranch(ElemLeaf *box, int row,
+        BOOL negated = FALSEQ, BOOL rising = FALSEQ, BOOL falling = FALSEQ);
+    // Feed-wire re-pinning (CODESYS: drag a pin piece onto another pin of
+    // the same box): move the feed on pin fromRow over to pin toRow.
+    // Strictly CODESYS (NWLEditor.cs:3571-3580, ReplaceBoxInput):
+    //   . source pin <- empty operand ("", the "???" the user fills in);
+    //   . target pin <- the dragged content, $wf_ key riding along (temp
+    //     names stay unique); when the target was fed too, its old branch
+    //     is the replaced content -- freed, and the member list compacts.
+    // Branches are fed positionally (m-th branch <-> m-th fed row), so the
+    // member relocation IS the re-pin under the positional model. TRUEQ on
+    // success (undo point is the command layer's).
+    BOOL MoveBoxInputFeed(ElemLeaf *box, int fromRow, int toRow);
+    // Is legLeaf a member of some fed parallel's leg: if yes, report the fed
+    // box and the pin row it currently feeds (leg k <-> k-th fed input, rows
+    // ascending), plus the box's display type. The canvas uses this to read a
+    // "pin piece" press as "dragging a feed wire" (G6 re-pinning).
+    // FALSEQ when not a fed leg.
+    BOOL FeedLegPinOf(ElemLeaf *legLeaf, ElemLeaf **boxOut, int *fromRowOut,
+                      int *boxWhichOut = nullptr);
+    // 视图问"这个方块的这条引脚是不是由支路喂着"（喂养并联的最后一名成员才算）。
+    // 喂着的引脚不画自己的实参方块/引线 —— 接线已画成进框的分支线。判定走模型
+    // 结构（喂养并联的 feedPin），与产码/命中同源；原生块按行号对号，ST_CALL 按
+    // 形参名对号（行号在 ST 目录里，模型层推不出）。
+    BOOL BoxPinIsFed(ElemLeaf *box, int row, const QString &formal);
     // 锚点元件是否直接落在喂养并联里（分支触点或方块本体）。喂养并联不接受
     // 新成员：多余成员没有对应的喂养引脚，绘制层只能画成悬空行（用户视角
     // "并联右边没有线"），LEFT/RIGHT 还会把方块包进 series 使整个并联退出
     // 喂养模式。通用插入（AddLeaf）与新增并联支路入口在落地前用它拦截；
     // 分支重排（挪支路）不走这里，放行。
     BOOL AnchorInFeedParallel(ElemLeaf *anchor);
+    // 喂养并联的"腿上元件"：anchor 是该并联的直接成员、且不是被喂的方块本体。
+    // 这种锚点**左右**插元件是合法扩展 —— AddLeafWorker 的并联分支会就地把这条腿
+    // 包成 series（支路序号、"第 k 支路 ↔ 第 k 喂养引脚"的对号全不变），等于
+    // "在这条支路上再串一个元件"（用户："这个分支和主线一样什么都可以添加"）。
+    // 方块本体不在此列：包进 series 会让整个并联退出喂养模式，$wf_ 全悬空。
+    BOOL IsBareFeedLegElem(ElemLeaf *anchor);
+    // 在喂养块的前/后插入一个新元件（落到方块所在并联的父串联里）：
+    // 点 SET 那条线（梯级串联）要能插指令，见实现处注释。
+    BOOL InsertBesideFeedBlock(ElemLeaf *box, int state,
+                               int newWhich, ElemLeaf *newElem);
     void DeleteSelectedFromProgram(void);
     // ---- 框选多选（橡皮筋）----
     // 命中项：叶元素 + 类型码 + 它的显示矩阵锚格（第一个作主选中）
@@ -209,6 +258,13 @@ public:
     BOOL DeleteBranchContaining(ElemLeaf *target);
     void CopyRung(int atRung = -1);
     void MoveRung(int atRung = -1);
+    // Drag-rung reorder (CODESYS: drag the network margin bar): move rung
+    // `from` to the boundary `before` (0..numRungs; boundary semantics --
+    // the landing slot is the m-th gap in the ORIGINAL list). Dropping on
+    // either of the rung's own boundaries (before == from or from+1) is a
+    // no-op and returns FALSEQ. MainControl wraps the whole transaction in
+    // CHANGING_PROGRAM.
+    BOOL MoveRungTo(int from, int before);
     void PasteRung(int atRung = -1);
     // ---- 定位（交叉引用 / 编译诊断的"跳到那一级、那个元件"）----
     // path 是"容器下标链"，下标语义与梯形图 JSON 的 Leafs[j] 一致（交叉引用索引
@@ -265,6 +321,10 @@ public:
     void ToggleRungDisabled(int i);
     // 某梯级在屏幕上的表头是否被折叠（折叠时不画网络体，高度塌成表头行）
     int RungCount()const{ return _plc->numRungs; }
+    // 名字是不是本程序内某个定时器(TON/TOF/RTO)/计数器(CTU/CTD/CTC)元件的
+    // 实例。触点引用实例名即读其完成位（codegen 直接识别，不进工程变量表），
+    // CODESYS 式属性框据此跳过未声明变量校验。
+    bool IsTimerCounterName(const char *name) const;
 
     // ---- 拉线连接（CODESYS 式：按住元件拖到另一元件，重构为并联支路）----
     enum {
@@ -326,6 +386,17 @@ public:
     // 插到 target 之前、RIGHT=之后）搬过去；copy=TRUEQ 时克隆。失败时现场
     // 原样恢复。返回是否成功，撤销点由命令层负责。
     BOOL DragMoveSelectedElementAt(ElemLeaf *target, int state, BOOL copy);
+    // Drop landing (element drag, Inside = whole replacement, CODESYS
+    // Pos.Inside): move (copy=FALSEQ) / clone (copy=TRUEQ) the currently
+    // selected element onto target's slot and replace it. Same-family only
+    // -- contacts over contacts this round (ReplaceFamilyOf). FALSEQ on a
+    // family mismatch. The undo point is the command layer's (MainControl
+    // wraps the transaction in one CHANGING_PROGRAM).
+    BOOL ReplaceSelectedElementAt(ElemLeaf *target, BOOL copy);
+    // Drop landing (toolbox/variable-table drag, Inside): put the freshly
+    // built leaf/which into target's slot and replace it, taking ownership
+    // of leaf (freed internally on failure). Family mismatch rejected too.
+    BOOL InsertLeafAsReplacementOf(ElemLeaf *target, int which, ElemLeaf *leaf);
     // 落地（工具箱/变量表拖放，并联方位）：把新建的 leaf/which 挂成 target 的
     // 上/下并联支路并接管 leaf 的所有权（失败时内部释放）。
     BOOL InsertLeafAsParallelTo(ElemLeaf *target, BOOL above, int which, ElemLeaf *leaf);

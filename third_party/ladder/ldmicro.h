@@ -459,6 +459,30 @@ constexpr int SELECTED_ABOVE = 1;
 constexpr int SELECTED_BELOW = 2;
 constexpr int SELECTED_RIGHT = 3;
 constexpr int SELECTED_LEFT = 4;
+// Dropping a dragged element dead-centre on an existing same-family element
+// = whole-element replacement (CODESYS Pos.Inside: contact over contact).
+// Used for probing / drop markers only; on a hit DrawWidget lands through
+// ReplaceSelectedElementAt / InsertLeafAsReplacementOf and does NOT go
+// through the CanInsertAtSpot END/OTHER gate (replacement cares about
+// family, not about whether the downstream can be wired).
+constexpr int SELECTED_INSIDE = 5;
+
+// Replacement family for the Pos.Inside drop. This round only contacts over
+// contacts are enabled -- coils (and boxes) would need their own pin/state
+// machinery, so extend the switch when that round comes. 0 = no family.
+static inline int ReplaceFamilyOf(int which)
+{
+    switch(which) {
+        case ELEM_CONTACTS: return 1;
+        default: return 0;
+    }
+}
+
+static inline BOOL SameReplaceFamily(int a, int b)
+{
+    const int fa = ReplaceFamilyOf(a);
+    return (fa != 0 && fa == ReplaceFamilyOf(b)) ? TRUEQ : FALSEQ;
+}
 struct ElemLeaf {
     int     selectedState;
     BOOL    poweredAfter;
@@ -505,6 +529,22 @@ struct ElemSubcktSeries {
     BOOL    disabled{false};
 };
 
+//---- P5b B1：支路进引脚（喂养模式的替代结构，2026-10-08）---------------------
+// 并联的最后一个成员是"带喂养形参的指令盒"时（见 IsParallelFeedMode），每条腿
+// 其实是各接盒子的一个输入引脚。B1 把这条"腿序↔引脚"映射落成显式结构：老工程
+// 在装载出口由 $wf_ 字段折进（LdFeedPinsSync），新结构走并联对象的 "Feed" 稀疏键
+// 存读。B1 是纯加法（结构只做镜像）；B2 起查询口 LdFeedPinsOf **结构优先**，
+// 渲染/产码/编辑全读它，$wf_ 前缀不再当判据（只剩装载折叠与取号读字面量）；
+// B3 删 $wf_ 协议后结构就是唯一来源。
+//   · formal：目标引脚形参名（原生盒 = BoxBitInputPins 的表项；ST_CALL = mapping
+//     左侧的形参名 —— 行号要 POU 目录才能换算，模型层推不出）；
+//   · row：目标引脚行号；-1 = 待视图侧补（ST_CALL）。
+constexpr int LD_FEED_MAX_LEGS = 16;
+struct ElemFeedPin {
+    int  row;
+    char formal[MAX_NAME_LEN];
+};
+
 struct ElemSubcktParallel {
     struct {
         int     which;
@@ -515,6 +555,9 @@ struct ElemSubcktParallel {
         } d;
     } contents[MAX_ELEMENTS_IN_SUBCKT];
     int count;
+    // P5b B1：支路进引脚镜像（0 = 无喂养/老档缺键；AllocSubcktParallel 显式清零）。
+    int          feedLegs;
+    ElemFeedPin  feedPin[LD_FEED_MAX_LEGS];
 };
 
 struct McuIoInfo;
@@ -818,6 +861,111 @@ static inline BOOL BoxFirstPinOnRung(int which, const ElemLeaf *leaf)
     return FALSEQ;
 }
 
+// Block inserted "without EN/ENO": the whole EN/ENO row disappears. The noEN flag
+// is spread across the per-family element structs (ElemRs/ElemReset/ElemMove/
+// ElemRange/ElemLookUpTable/ElemCompare/ElemMath); this collapses it into a single
+// predicate shared by the output-side rung-wire decision.
+static inline BOOL BoxNoEn(int which, const ElemLeaf *leaf)
+{
+    if(leaf == nullptr) return FALSEQ;
+    switch(which) {
+        case ELEM_RS:            return leaf->d.rs.noEN        ? TRUEQ : FALSEQ;
+        case ELEM_RES:           return leaf->d.reset.noEN     ? TRUEQ : FALSEQ;
+        case ELEM_MOVE:          return leaf->d.move.noEN      ? TRUEQ : FALSEQ;
+        case ELEM_RANGE:         return leaf->d.range.noEN     ? TRUEQ : FALSEQ;
+        case ELEM_LOOK_UP_TABLE: return leaf->d.lookUpTable.noEN ? TRUEQ : FALSEQ;
+        case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
+        case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ:
+            return leaf->d.cmp.noEN ? TRUEQ : FALSEQ;
+        case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
+        case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
+        case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
+        case ELEM_NOT: case ELEM_NEG:
+            return leaf->d.math.noEN ? TRUEQ : FALSEQ;
+        default:
+            return FALSEQ;
+    }
+}
+
+// Does this box have any BOOL output pin -- i.e. **should a rung power wire be
+// drawn out of it**. CODESYS has two kinds of block outputs: a BOOL output is the
+// rung power wire (a plain wire segment with no argument box, cf. Q1 of the RS box
+// in the reference drawing), a numeric output is a data pin (with an argument box,
+// e.g. LastSN/Count). A box with **no BOOL output at all draws no outgoing wire**:
+// once EN/ENO is removed the ENO row vanishes entirely, leaving only numeric pins
+// -- that is exactly math/compare/MOVE/RANGE/LUT/RES (ENO *was* their power wire;
+// with it gone there is no output to speak of).
+// For any non-ST_CALL box the first BOOL output is always on row 0, so callers
+// that get TRUEQ just draw on the existing outConnRow. ST_CALL's pin table comes
+// from the POU catalog (StCallPins, carries no type info) so it is not part of
+// this table -- it keeps drawing per the explicit choice (Set Output Connection /
+// Ctrl+W, defaulting to the first output pin).
+static inline BOOL BoxHasBoolOutput(int which, const ElemLeaf *leaf)
+{
+    if(leaf == nullptr) return FALSEQ;
+    switch(which) {
+        // Always have a BOOL output: timers/counters = Q (ET/CV are numeric pins);
+        // shift register, servo = ENO
+        case ELEM_TON: case ELEM_TOF: case ELEM_RTO:
+        case ELEM_CTU: case ELEM_CTD: case ELEM_CTC:
+        case ELEM_SHIFT_REGISTER:
+        case ELEM_SERVO_MOVE: case ELEM_SERVO_HOME: case ELEM_SERVO_ENABLE:
+        case ELEM_SERVO_JOG:  case ELEM_SERVO_STOP:
+            return TRUEQ;
+        // RS: with EN/ENO the ENO is the outgoing wire; without it Q moves up
+        // (Q is BOOL too) -- both layouts have a BOOL output
+        case ELEM_RS:
+            return TRUEQ;
+        // Only ENO is a BOOL output; removing EN/ENO leaves none
+        case ELEM_RES:
+        case ELEM_MOVE:
+        case ELEM_RANGE:
+        case ELEM_LOOK_UP_TABLE:
+        case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
+        case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ:
+        case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
+        case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
+        case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
+        case ELEM_NOT: case ELEM_NEG:
+            return BoxNoEn(which, leaf) ? FALSEQ : TRUEQ;
+        // Pin table comes from the catalog with no type info: draw as before
+        // (which output pin is the connection one is decided by StCallOutConnRow)
+        case ELEM_ST_CALL:
+            return TRUEQ;
+        default:
+            return FALSEQ;
+    }
+}
+
+// F1 (CODESYS NWLEditor.cs:13201-13218): does this box's row-0 energy pin **act
+// as an EN gate**? When that pin is FALSE the box is not enabled and its pin
+// name / argument texts are drawn in the "off" colour (CODESYS draws them grey
+// and keeps EN/ENO at full colour).
+// Qualifying: the noEN families (RS/RES/MOVE/RANGE/LUT/compare/math) **while
+// they still have EN**, plus ST_CALL (always gated).
+// Excluded: timers/counters/shift/servo -- their row 0 is a functional input
+// (IN/CU/CLK/start), not a gate; a low input must not grey the pin names
+// (CODESYS keeps EN and IN as separate pins, we only have the latter).
+static inline BOOL BoxEnPinIsGate(int which, const ElemLeaf *leaf)
+{
+    if(leaf == nullptr) return FALSEQ;
+    switch(which) {
+        case ELEM_RS: case ELEM_RES: case ELEM_MOVE: case ELEM_RANGE:
+        case ELEM_LOOK_UP_TABLE:
+        case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
+        case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ:
+        case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
+        case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
+        case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
+        case ELEM_NOT: case ELEM_NEG:
+            return BoxNoEn(which, leaf) ? FALSEQ : TRUEQ;
+        case ELEM_ST_CALL:
+            return TRUEQ;
+        default:
+            return FALSEQ;
+    }
+}
+
 // 该指令盒的位输入引脚表（行 0 之后）。返回条数（可 > maxOut，此时只计数）
 static inline int BoxBitInputPins(int which, const ElemLeaf *leaf,
                                   BoxBitPin *out, int maxOut)
@@ -861,7 +1009,10 @@ static inline char *BoxBitInputField(int which, ElemLeaf *leaf, int row)
     }
 }
 
-// 已有的"喂养"输入：形式为 形参名 + $wf_ 临时位名，顺序 = 支路顺序
+// $wf_ 字面读点（B3 起只剩**迁移**用途：装载出口 / 加腿前把老档字段折进结构，
+// 见 LdFeedPinsDeriveWf）：已有的"喂养"输入，形式为 形参名 + $wf_ 临时位名，
+// 顺序 = 支路顺序。喂养判定一律看结构（ElemSubcktParallel::feedPin），不许再拿
+// 这个表判"有没有被喂养"；新建的支路也不再往字段里写 $wf_ 名。
 struct BoxFedInput { char formal[MAX_NAME_LEN]; char actual[MAX_NAME_LEN]; };
 
 static inline int BoxFedInputs(int which, const ElemLeaf *leaf,
@@ -973,12 +1124,13 @@ static inline QString StCallOutConnActual(const ElemStCall &v)
     return a.startsWith("$wf_") ? QString() : a;
 }
 
-// 喂养模式并联：并联的最后一个成员是带"喂养形参"的指令盒（ST_CALL 的
-// mapping 里有 $wf_ 对，或 RS/RES 这类原生块的位输入字段被写成了
-// $wf_<键>_<形参>）。此时并联分支不再复接成右母线，而是各自接到方块的
-// 一个输入引脚（行 0 = 梯级能量行，直连驱动）；支路 k ↔ 第 k 个喂养形参，
-// 顺序判定只有一份（BoxFedInputs）。渲染（draw.cpp）与通用插入拦截
-// （circuit.cpp 的 AddLeaf）共用本判定，别处不得再写副本。
+// 喂养模式并联：并联的最后一个成员是"引脚被支路喂着"的指令盒 —— 喂养关系写在
+// 并联结构里（ElemSubcktParallel::feedPin，支路 k ↔ 第 k 条记录），不在名字里。
+// 此时并联分支不再复接成右母线，而是各自接到方块的一个输入引脚（行 0 = 梯级
+// 能量行，直连驱动）。判定唯一出处是结构（查询口 LdFeedPinsOf），渲染
+// （draw.cpp）、产码（intcode.cpp）与通用插入拦截（circuit.cpp 的 AddLeaf）共用
+// 本判定，别处不得再写副本。结构为空（B1 之前的老档、装载折叠尚未跑到的中间态）
+// 才回落到 $wf_ 字段派生。
 static inline BOOL IsParallelFeedMode(const ElemSubcktParallel *p,
                                       ElemLeaf **box = nullptr,
                                       int *boxWhich = nullptr)
@@ -987,10 +1139,151 @@ static inline BOOL IsParallelFeedMode(const ElemSubcktParallel *p,
     const int w = p->contents[p->count-1].which;
     if(w == ELEM_SERIES_SUBCKT || w == ELEM_PARALLEL_SUBCKT) return FALSEQ;
     ElemLeaf *l = static_cast<ElemLeaf *>(p->contents[p->count-1].d.any);
-    if(l == nullptr || !BoxHasFedInputs(w, l)) return FALSEQ;
+    if(l == nullptr) return FALSEQ;
+    if(p->feedLegs <= 0 && !BoxHasFedInputs(w, l)) return FALSEQ;
     if(box) *box = l;
     if(boxWhich) *boxWhich = w;
     return TRUEQ;
+}
+
+//---- P5b B1/B2：支路进引脚的结构查询（唯一查询口）与装载折叠 -------------------
+
+// $wf_ 派生（只给装载折叠与结构为空的兜底用）：从引脚字段里的 $wf_<键>_<形参>
+// 反推"支路 k → 第 k 个被喂引脚"。老档（$wf_ 字面写着喂养关系的那一档）只有它
+// 说得清喂养关系；结构为空时也靠它兜底，老路径行为不变。B3 之后引脚字段不再是
+// $wf_（退回真实实参），这里自然派生出空表 —— 那时结构就是唯一来源。
+static inline int LdFeedPinsDeriveWf(const ElemSubcktParallel *p,
+                                     ElemFeedPin *out, int maxOut)
+{
+    if(p == nullptr || p->count < 2) return 0;
+    const int w = p->contents[p->count-1].which;
+    if(w == ELEM_SERIES_SUBCKT || w == ELEM_PARALLEL_SUBCKT) return 0;
+    ElemLeaf *box = static_cast<ElemLeaf *>(p->contents[p->count-1].d.any);
+    if(box == nullptr || !BoxHasFedInputs(w, box)) return 0;
+
+    BoxFedInput fed[LD_FEED_MAX_LEGS];
+    const int fn = BoxFedInputs(w, box, fed, LD_FEED_MAX_LEGS);
+    BoxBitPin pins[8];
+    const int pn = BoxBitInputPins(w, box, pins, 8);
+    int n = 0;
+    for(int i = 0; i < fn; i++) {
+        ElemFeedPin e;
+        e.row = -1;
+        int k = 0;
+        while(fed[i].formal[k] != '\0' && k + 1 < MAX_NAME_LEN) {
+            e.formal[k] = fed[i].formal[k];
+            k++;
+        }
+        e.formal[k] = '\0';
+        // 原生盒：形参名反查行号（ST_CALL 的形参不在表里 → 保持 -1，视图侧按
+        // 形参名对号 —— 行号要 ST 目录才能换算，模型层推不出）
+        for(int q = 0; q < pn; q++) {
+            const char *f = pins[q].formal;
+            int j = 0;
+            while(f[j] != '\0' && e.formal[j] == f[j]) j++;
+            if(f[j] == '\0' && e.formal[j] == '\0') {
+                e.row = pins[q].row;
+                break;
+            }
+        }
+        if(out != nullptr && n < maxOut) out[n] = e;
+        n++;
+    }
+    return n;
+}
+
+// 并联 → 每腿目标引脚（唯一查询口）。B3 起**结构是唯一来源**：支路 k ↔ 第 k 条
+// 记录（原生块记录带行号；ST_CALL 记录形参名、行号留 -1 供视图按形参表对号）。
+// 结构还空着（B1 之前的老档、装载折叠尚未跑到的中间态）才回落到 $wf_ 字段派生
+// —— 老档在装载出口折一次（LdFeedPinsSync，纯迁移），此后没有"字段权威"的路径：
+// 新建的支路不再往字段/mapping 写 $wf_ 名，引脚字段空着就是"被连线喂着"，
+// 内部位名由产码期合成（intcode.cpp 的喂养上下文）。**别**再按派生回写结构：
+// 新支路在字段里没有名字，派生天然比结构短，回写会把新支路抹掉。
+static inline int LdFeedPinsOf(const ElemSubcktParallel *p,
+                               ElemFeedPin *out, int maxOut)
+{
+    if(p == nullptr) return 0;
+    if(p->feedLegs <= 0) return LdFeedPinsDeriveWf(p, out, maxOut);
+    int n = 0;
+    for(int i = 0; i < p->feedLegs && i < LD_FEED_MAX_LEGS; i++) {
+        if(out != nullptr && n < maxOut) out[n] = p->feedPin[i];
+        n++;
+    }
+    return n;
+}
+
+// 喂养结构里有没有这条引脚：原生块按引脚行号，ST_CALL 按形参名（模型层推不出
+// ST_CALL 的行号）。创建侧问"这条输入是不是已经变成连线了"、视图问"这条引脚行
+// 是不是支路喂着的"都走这里，不许再拿 "$wf_" 前缀当判据。
+static inline BOOL LdFeedPinIsFedIn(const ElemSubcktParallel *par, int row,
+                                    const QString &formal)
+{
+    ElemFeedPin pins[LD_FEED_MAX_LEGS];
+    const int n = LdFeedPinsOf(par, pins, LD_FEED_MAX_LEGS);
+    for(int i = 0; i < n; i++) {
+        // 原生块记录带行号：两边都给得出行号时就**只用行号**对号，形参名不参与。
+        // 两个键取并会互相冒充 —— noEN 摆法把首个 BOOL 引脚顶到行 0 后，RESET 的
+        // 显示行号正好等于常态 SET 的行号，"这条输入已经喂过了"就此误判（AddBox
+        // InputBranch 拒绝合法喂养、绘制层把两条引脚都当成接线）。
+        if(pins[i].row >= 0 && row >= 0) {
+            if(pins[i].row == row) return TRUEQ;
+            continue;
+        }
+        // 记录没有行号（ST_CALL，行号在 ST 目录里）或调用方给不出行号时才看形参名
+        if(!formal.isEmpty() && formal == QString::fromUtf8(pins[i].formal))
+            return TRUEQ;
+    }
+    return FALSEQ;
+}
+
+// 第 k 条喂养腿的"值所在" = 产码拷分支结果的目标位：原生块取该引脚的实参字段
+// （编译器写的临时位名），ST_CALL 取 mapping 里该形参的实参。字段文本只当"这个
+// 引脚的实参"读，喂没喂一律看结构（LdFeedPinsOf）—— 名字里没有语义。
+static inline void LdFeedPinOperand(int which, const ElemLeaf *box,
+                                    const ElemFeedPin &pin, char *out, int outSize)
+{
+    if(out == nullptr || outSize <= 0) return;
+    out[0] = '\0';
+    if(box == nullptr) return;
+    int k = 0;
+    if(which == ELEM_ST_CALL) {
+        const QByteArray a = StCallMappingActual(
+            box->d.stCall, QString::fromUtf8(pin.formal)).toUtf8();
+        const int an = static_cast<int>(a.size());
+        while(k < an && k + 1 < outSize) { out[k] = a.at(k); k++; }
+        out[k] = '\0';
+        return;
+    }
+    const char *f = BoxBitInputField(which, const_cast<ElemLeaf *>(box), pin.row);
+    if(f == nullptr) return;
+    while(f[k] != '\0' && k + 1 < outSize) { out[k] = f[k]; k++; }
+    out[k] = '\0';
+}
+
+// 把 $wf_ 喂养对折进并联结构（幂等；模型装载出口调用，老工程打开即派生）。
+// 只填 $wf_ 说得清的部分：原生盒即时换算行号，ST_CALL 存形参名、行号留 -1 待
+// 视图侧补。源是**字段派生**而不是查询口 —— 装载出口要拿字段（老档的权威）
+// 重建结构；字段里没有 $wf_ 了（"Feed" 读回来的档、B3 之后的档）派生为空，
+// 此时结构自证、原样留着，别抹掉。同一趟也顺手修掉会话内漏同步的漂移。
+static inline void LdFeedPinsSync(int which, void *any)
+{
+    if(any == nullptr) return;
+    if(which == ELEM_SERIES_SUBCKT) {
+        ElemSubcktSeries *s = static_cast<ElemSubcktSeries *>(any);
+        for(int i = 0; i < s->count; i++)
+            LdFeedPinsSync(s->contents[i].which, s->contents[i].d.any);
+        return;
+    }
+    if(which != ELEM_PARALLEL_SUBCKT) return;
+    ElemSubcktParallel *p = static_cast<ElemSubcktParallel *>(any);
+    for(int i = 0; i < p->count; i++)
+        LdFeedPinsSync(p->contents[i].which, p->contents[i].d.any);
+    ElemFeedPin pins[LD_FEED_MAX_LEGS];
+    const int n = LdFeedPinsDeriveWf(p, pins, LD_FEED_MAX_LEGS);
+    if(n <= 0) return;
+    p->feedLegs = (n < LD_FEED_MAX_LEGS) ? n : LD_FEED_MAX_LEGS;
+    for(int i = 0; i < p->feedLegs; i++)
+        p->feedPin[i] = pins[i];
 }
 
 #endif

@@ -8,15 +8,15 @@
 
 | 目录 | 内容 |
 | --- | --- |
-| `common/` | 与 UI/运行期共用的数据层：`.ldproj` 读写（ProjectDoc）、IR 模型、ST 声明表与链接器（StLink）、IEC 库元数据（含 MC_* 运动库 McIecLib）、LA1 设备协议、直接寻址、记忆区 |
-| `stengine/` | ST 文本 → IR 的编译引擎（含内建类型表、产码） |
-| `ieccore/` | 图形语言编译器：FBD、SFC、IL，以及 PLCopen（IEC 61131-10）交换 |
+| `common/` | 与 UI/运行期共用的数据层：`.ldproj` 读写（ProjectDoc）、IR 模型、ST 声明表与链接器（StLink）、IEC 库元数据（含 MC_* 运动库 McIecLib）、LA1 设备协议、直接寻址、记忆区。含 POU 子对象（动作/方法/属性/转移）的模型（`PouDoc::members`）与收集期展平合成（`SynthesizeMemberPous`） |
+| `stengine/` | ST 文本 → IR 的编译引擎（含内建类型表、产码）；成员体编译（`StEngine::CompileMember`、`MemberStubSignature`） |
+| `ieccore/` | 图形语言编译器：FBD、SFC、IL，以及 PLCopen（IEC 61131-10）交换。FBD/IL 支持成员体的宿主变量前缀（ownerVars/ownerDecls），SFC 支持命名动作/命名转移 |
 | `irvm/` | IR 解释器（执行段、断点、运动宿主接缝） |
 | `irnative/` | IR → C → 本机机器码后端 |
 | `motion/` | 运动控制层（纯 C++17，无 Qt）：单轴状态机、梯形/S 曲线规划、仲裁、后端接口 |
 | `runtime/` | 虚拟/真实 PLC 运行时 `ladderRuntime`：扫描调度、EtherCAT 桥、假马达后端、Modbus 从站、OPC UA 服务器、LA1 设备服务、下载/启动工程/保持区 |
 | `ethercatsim/` | EtherCAT 虚拟从站模拟器（独立 exe，真帧进 SimRing） |
-| `editor/` | `ladderEditor`（Qt）：LD/FBD/SFC/IL/ST 编辑器、设备管理器、在线监控、指令测试面板 |
+| `editor/` | `ladderEditor`（Qt）：LD/FBD/SFC/IL/ST 编辑器、设备管理器、在线监控、指令测试面板。设备树（ProjectExplorer）挂 POU 子对象节点，NewMemberDialog 添加四类成员，成员/属性 Get/Set 页签 |
 | `third_party/` | 供应商代码：ladder（LD 编译与画布）、ethercat、open62541、qwindowkit、nlohmann、Qt 相关 |
 | `docs/` | 设计与流程文档 |
 

@@ -32,7 +32,7 @@ const char* const kKeywords[] = {
     "POINTER", "REFERENCE", "NULL",
     // OOP（第 3 版）：METHOD 块与类修饰符。漏一个的后果只是那个词会被当成疑似
     // 未声明变量（多一条下划线），但既然是同一份名单，就别让它漂。
-    "METHOD", "END_METHOD", "EXTENDS", "ABSTRACT", "OVERRIDE", "FINAL",
+    "METHOD", "END_METHOD", "PROPERTY", "EXTENDS", "ABSTRACT", "OVERRIDE", "FINAL",
     "THIS", "SUPER",
 };
 

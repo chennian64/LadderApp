@@ -54,6 +54,53 @@ struct VarDecl {
     std::string attrs;                   // 特性列，逗号分隔
 };
 
+// ---- POU 子对象（CODESYS"添加对象"：动作 / 方法 / 属性 / 转移）----
+// 仅 PROGRAM / FUNCTION_BLOCK 可携带；FUNCTION 不可。子对象名宿主内唯一，
+// 编译时展平为 "<宿主名>_<子对象名>" 的全局可调用名。
+enum class PouMemberKind { Action, Method, Property, Transition };
+const char* PouMemberKindName(PouMemberKind k);                 // action/method/property/transition
+bool PouMemberKindFromName(const std::string& s, PouMemberKind& out);  // 大小写不敏感
+
+// 属性访问器（Get / Set）：各自独立语言与实现体；Set 固定一个与属性同类型
+// 的输入 Value。实现体按 language 存放，结构与 PouDoc 的语言分支一致。
+struct PropertyAccessor {
+    bool present = false;
+    PouLanguage language = PouLanguage::St;
+    std::string text;
+    nlohmann::json fbd = nlohmann::json::object();
+    nlohmann::json sfc = nlohmann::json::object();
+    nlohmann::json ladder = nlohmann::json::object();
+    IrProgram ir;
+};
+
+// 一个 POU 子对象：
+//   动作（Action）：无形参，实现体共享宿主全部变量；
+//   方法（Method）：形参 + 可选返回值 + ABSTRACT/FINAL/OVERRIDE；ST 方法的声明
+//                   在实现源 text 内，非 ST 方法的形参放 vars；
+//   属性（Property）：类型 propType + getter/setter 两个访问器（可只有 getter）；
+//   转移（Transition）：BOOL 条件实现体，可被宿主 SFC 图按名引用。
+struct PouMemberDoc {
+    std::string name;
+    PouMemberKind kind = PouMemberKind::Action;
+    PouLanguage language = PouLanguage::St;
+    std::vector<VarDecl> vars;      // 非 ST 方法的形参表
+    // 实现体（按 language 存放，同 PouDoc）
+    std::string text;               // ST/IL 源（只存体，头由模型生成）
+    nlohmann::json fbd = nlohmann::json::object();
+    nlohmann::json sfc = nlohmann::json::object();
+    nlohmann::json ladder = nlohmann::json::object();
+    IrProgram ir;
+    // 方法专用
+    std::string returnType;         // "" = 无返回值
+    bool isAbstract = false;
+    bool isFinal = false;
+    bool isOverride = false;
+    // 属性专用
+    std::string propType = "INT";
+    PropertyAccessor getter;
+    PropertyAccessor setter;
+};
+
 // 一个 POU：kind × language 的组合；正文按语言存放：
 //   ST/IL -> text；FBD -> fbd（ieccore::FbdModel 序列化）；SFC -> sfc（SfcModel）；
 //   LD -> ladder（ladder 库 Circuit JSON）+ ir（CompileLadderToIR 编译产物，
@@ -70,10 +117,54 @@ struct PouDoc {
     nlohmann::json ladder = nlohmann::json::object();  // LD POU：梯形图源 JSON
     IrProgram ir;                // LD POU：编译产物（保存期重编）
     // 分组（文件夹）路径："Motion/Drives"；"" = 根目录。**纯组织信息**：POU 名
-    // 仍全局唯一，调用/引用都不带前缀（同 CODESYS 的 POU 文件夹）。放最后是为了
-    // 让既有的位置初始化列表（name/kind/language/...）照旧可用。
+    // 仍全局唯一，调用/引用都不带前缀（同 CODESYS 的 POU 文件夹）。
     std::string group;
+    // POU 子对象（动作/方法/属性/转移；CODESYS"添加对象"）。放在最后保持
+    // 既有位置初始化列表（name/kind/language/.../group）照旧可用。
+    std::vector<PouMemberDoc> members;
 };
+
+// 子对象展平名：<宿主名>_<子对象名>（编译/冲突判定共用同一规则）
+std::string FlatMemberName(const std::string& owner, const std::string& member);
+// 在宿主 POU 中按名查找子对象（不存在返回 nullptr）
+const PouMemberDoc* FindMember(const PouDoc& pou, const std::string& name);
+PouMemberDoc* FindMember(PouDoc& pou, const std::string& name);
+
+// ---- POU 子对象合成（供编译收集；CODESYS"添加对象"的四类成员）----
+// 成员在编译期变形成普通 FUNCTION POU：动作/属性 Get/Set/方法/转移 全部按
+// "<宿主名>_<成员名>[_Get/_Set]" 展平，体内宿主变量经 selfVar/StLink 折回
+// "<实例>_<成员>" 槽；PROGRAM 宿主没有实例（空前缀，折回裸名）。
+struct SyntheticPou {
+    std::string owner;                 // 宿主 POU 名
+    std::string member;                // 成员名
+    std::string accessor;              // 属性："Get"/"Set"；其余为 ""
+    PouMemberKind memberKind = PouMemberKind::Action;
+    bool programOwner = false;         // 宿主是 PROGRAM（空实例前缀）
+    bool declarationOnly = false;      // 抽象方法：只有接口、没有体
+    std::string returnType;            // FUNCTION 返回类型（""=无返回值）
+    PouDoc pou;                        // 合成 FUNCTION POU（名=展平名）
+};
+
+struct MemberSynthesis {
+    std::vector<SyntheticPou> items;
+    std::vector<std::string> errors;   // 结构化错误（重名/展平冲突/非法组合）
+};
+
+// 属性访问器展平名："<宿主>_<属性>_Get/Set"
+std::string AccessorFlatName(const std::string& owner, const std::string& prop,
+                             const std::string& accessor);
+
+struct ProjectDoc;   // 定义在本文件后段（529 行）：上面这条声明先用前向声明
+
+// 把工程里全部 POU 子对象合成为可编译 FUNCTION 条目。纯模型推导（不编译、
+// 不依赖 stengine），editor 与 runtime 共用同一入口。
+MemberSynthesis SynthesizeMemberPous(const ProjectDoc& doc);
+
+// 为非 ST（IL/FBD/LD）成员体首补"宿主类初值块"：等价 ST 路径 CompileMember
+// 内 EmitClassInits 的产物（同一个 __self_st_init_<宿主> 守卫），否则只调图形
+// 方法、从不调 FB 本体的用法拿不到宿主变量的声明初值。
+void PrependOwnerInitBlock(std::vector<IrOp>& body, const std::string& owner,
+                           const std::vector<VarDecl>& ownerVars);
 
 // 循环任务：按 intervalUs 周期（0=跟随 ethercat.cycleUs）依序执行 pous 中的
 // PROGRAM；priority 仅用于排序展示，v1 执行顺序 = 任务列表顺序 + 任务内声明顺序。

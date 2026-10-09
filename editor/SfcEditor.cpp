@@ -45,6 +45,7 @@
 #include <QVBoxLayout>
 #include <QtMath>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -351,6 +352,7 @@ SfcTransitionItem::SfcTransitionItem(SfcScene* scene, const SfcTransition& t,
     for (const auto& tt : t.to) m_to << QString::fromStdString(tt);
     m_condition = QString::fromStdString(t.condition);
     m_priority = t.priority;
+    m_jump = t.jump;
     setPos(pos);
     setFlags(ItemIsMovable | ItemIsSelectable | ItemSendsGeometryChanges);
     if (SfcRenderCacheEnabled())
@@ -371,7 +373,36 @@ void SfcTransitionItem::UpdateToolTip()
                   .arg(m_priority)
             : tr("同源转换同拍为真时按图形顺序取第一条（未指定优先级；可在双击"
                  "打开的对话框里设置 (PRIORITY := n)）。");
-    setToolTip(tr("条件：%1\n%2").arg(m_condition, rule));
+    QString tip = tr("条件：%1\n%2").arg(m_condition, rule);
+    if (m_jump && !m_to.isEmpty()) {
+        QString target = m_to.first();
+        if (m_scene != nullptr) {
+            if (SfcStepItem* s = m_scene->stepById(target))
+                target = s->stepName();
+        }
+        tip += tr("\n跳转（jump）：条件为真时跳到目标步 %1。").arg(target);
+    }
+    if (m_live) tip += tr("\n● 当前条件为真");
+    setToolTip(tip);
+}
+
+void SfcTransitionItem::setLive(bool on)
+{
+    if (m_live == on) return;
+    m_live = on;
+    UpdateToolTip();
+    update();
+}
+
+void SfcTransitionItem::setJump(bool on)
+{
+    if (m_jump == on) return;
+    prepareGeometryChange();   // jump 折线在横杠下方扩了包围盒
+    m_jump = on;
+    UpdateToolTip();
+    update();
+    // 链接条数随 jump 变化（jump 不画 to 侧链接），几何交给 updateLinks
+    if (m_scene != nullptr) emit m_scene->chartChanged();
 }
 
 void SfcTransitionItem::setPriority(int p)
@@ -406,6 +437,7 @@ void SfcTransitionItem::SyncFromChart(const SfcTransition& t)
     for (const auto& tt : t.to) m_to << QString::fromStdString(tt);
     m_condition = QString::fromStdString(t.condition);
     m_priority = t.priority;
+    m_jump = t.jump;
     UpdateToolTip();
 }
 
@@ -417,20 +449,53 @@ QString SfcTransitionItem::label() const
     return QStringLiteral("[P%1] ").arg(m_priority) + m_condition;
 }
 
-// 标注占的半宽：至少留出旧版的 84（横杠 + 两侧各 60 的一半），文本更长就跟着长，
-// 最宽 400 —— 再宽就是一条把整个画布都圈住的矩形，反而抢走邻近图元的点击
-qreal SfcTransitionItem::labelHalfWidth() const
+// 右侧条件区的几何常量（CODESYS：条件文本放在横杠**右侧**而不是压在上方）
+namespace {
+constexpr qreal kTransLabelGap = 6.0;    // 横杠右端到文本的间距
+constexpr qreal kTransLabelMax = 260.0;  // 文本最长 260，超出省略
+constexpr qreal kJumpNameMax = 160.0;    // jump 目标名最长 160
+constexpr qreal kJumpDrop = 12.0;        // jump 折线向下折的高度
+constexpr qreal kJumpTipX = 20.0;        // jump 箭头尖的 x
+} // namespace
+
+qreal SfcTransitionItem::labelTextWidth() const
 {
     const QFont f = m_scene != nullptr ? m_scene->font() : qApp->font();
     const QFontMetricsF fm(f);
-    const qreal half = fm.horizontalAdvance(label()) / 2.0 + 8.0;
-    return qBound(84.0, half, 400.0);
+    return qMin(fm.horizontalAdvance(label()), kTransLabelMax);
 }
 
+// jump 目标步名（查不到步就显示 id）—— tooltip/宽度/paint 三处共用
+static QString JumpTargetName(SfcScene* scene, const QStringList& to)
+{
+    if (to.isEmpty()) return QString();
+    if (scene != nullptr) {
+        if (SfcStepItem* s = scene->stepById(to.first()))
+            return s->stepName();
+    }
+    return to.first();
+}
+
+qreal SfcTransitionItem::jumpNameWidth() const
+{
+    if (!m_jump) return 0.0;
+    const QFont f = m_scene != nullptr ? m_scene->font() : qApp->font();
+    const QFontMetricsF fm(f);
+    return qMin(fm.horizontalAdvance(JumpTargetName(m_scene, m_to)), kJumpNameMax);
+}
+
+// 包围盒：横杠本体（28 命中宽）+ 右侧条件文本；jump 再向右下扩出箭头与目标名
 QRectF SfcTransitionItem::boundingRect() const
 {
-    const qreal half = labelHalfWidth();
-    return QRectF(-half, -kTransH / 2 - 20, half * 2, kTransH + 24);
+    const qreal left = -kTransW / 2 - 2.0;
+    qreal right = kTransW / 2 + kTransLabelGap + labelTextWidth() + 8.0;
+    qreal top = -13.0;
+    qreal bottom = 13.0;
+    if (m_jump) {
+        right = qMax(right, kJumpTipX + 6.0 + jumpNameWidth() + 8.0);
+        bottom = qMax(bottom, kTransH / 2 + kJumpDrop + 13.0);
+    }
+    return QRectF(left, top, right - left, bottom - top);
 }
 
 void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
@@ -438,40 +503,67 @@ void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWid
     p->setRenderHint(QPainter::Antialiasing);
     const QRectF bar(-kTransW / 2, -kTransH / 2, kTransW, kTransH);
     p->setPen(Qt::NoPen);
-    p->setBrush(isSelected() ? NodeSelColor()
-                             : Canvas::Color(Canvas::Sfc, Canvas::SfcTransition));
+    // 在线条件为真：横杠刷主题强调蓝（选中仍以选中橙为准）
+    QColor barColor = Canvas::Color(Canvas::Sfc, Canvas::SfcTransition);
+    if (m_live) barColor = Canvas::Color(Canvas::Sfc, Canvas::SfcAccent);
+    p->setBrush(isSelected() ? NodeSelColor() : barColor);
     p->drawRect(bar);
-    // IEC 61131-3 并行分支双横线：多源（汇合）上侧 / 多目标（分叉）下侧
-    if (m_from.size() > 1)
-        p->drawRect(QRectF(-kTransW / 2, -kTransH / 2 - 4, kTransW, 2));
-    if (m_to.size() > 1)
-        p->drawRect(QRectF(-kTransW / 2, kTransH / 2 + 2, kTransW, 2));
+    // 多源/多目标不再在横杠边画 48px 短双线 —— 满幅的并行/选择汇流排由
+    // SfcBusItem 在 updateLinks/rebuildBuses 里统一画。
 
-    // 条件标注（横杠上方）；带优先级时前缀 [Pn]（IEC 的 (PRIORITY := n)，
-    // 0 = 未指定不显示）—— 同源转换同拍为真时数字小者先胜出。
-    // 文本按 boundingRect 宽度省略：条件写长了原来会溢出到相邻步上
-    const QString label = this->label();
+    // 条件标注：横杠**右侧**左对齐、纵向居中；带优先级时前缀 [Pn]（IEC 的
+    // (PRIORITY := n)，0 = 未指定不显示）。长文本 elide 到 260。
+    const QString text = p->fontMetrics().elidedText(
+        label(), Qt::ElideRight, int(kTransLabelMax));
+    const qreal labelW = p->fontMetrics().horizontalAdvance(text);
+    const QRectF labelRect(kTransW / 2 + kTransLabelGap, -11,
+                           qMax(labelW, 1.0), 22);
     p->setPen(NodeSubTextColor());
-    const qreal half = labelHalfWidth();
-    const QRectF labelRect(-half, -kTransH / 2 - 20, half * 2, 16);
-    const QString shown =
-        p->fontMetrics().elidedText(label, Qt::ElideRight, qMax(0, int(half * 2) - 8));
-    p->drawText(labelRect, Qt::AlignCenter, shown);
-    // 未声明变量：条件文本底下红色波浪线
+    p->drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, text);
+    // 未声明变量：条件文本底下红色波浪线（跟随右侧文本）
     if (m_undeclared) {
         p->save();
         p->setRenderHint(QPainter::Antialiasing, true);
         p->setPen(QPen(SfcUndeclaredColor(), 1.4));
-        const qreal tw = p->fontMetrics().horizontalAdvance(shown);
-        const qreal tx = labelRect.center().x() - tw / 2.0;
+        const qreal tx = labelRect.left();
         const qreal ty = labelRect.bottom() - 1.0;
         QPainterPath path;
-        for (int px = 0; px <= int(tw); ++px) {
+        for (int px = 0; px <= int(labelW); ++px) {
             const qreal py = ty + qSin(qreal(px) * 2.0 * M_PI / 4.0);
             if (px == 0) path.moveTo(tx, py);
             else path.lineTo(tx + px, py);
         }
         p->drawPath(path);
+        p->restore();
+    }
+
+    // jump 跳转图元（CODESYS jump symbol）：横杠下沿 → 竖直下折 12 → 右向箭头，
+    // 箭头后跟目标步名。to 侧不再画普通链接（见 updateLinks）
+    if (m_jump) {
+        const qreal y0 = kTransH / 2;
+        const qreal jy = y0 + kJumpDrop;
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+        const QColor lc = LinkColor();
+        p->setPen(QPen(lc, 1.6));
+        p->setBrush(lc);
+        QPainterPath line;
+        line.moveTo(0, y0);
+        line.lineTo(0, jy);
+        line.lineTo(kJumpTipX - 9, jy);
+        p->drawPath(line);
+        QPainterPath tri;
+        tri.moveTo(kJumpTipX, jy);
+        tri.lineTo(kJumpTipX - 9, jy - 4.5);
+        tri.lineTo(kJumpTipX - 9, jy + 4.5);
+        tri.closeSubpath();
+        p->drawPath(tri);
+        const QString name = p->fontMetrics().elidedText(
+            JumpTargetName(m_scene, m_to), Qt::ElideRight, int(kJumpNameMax));
+        p->setPen(NodeSubTextColor());
+        const QRectF nr(kJumpTipX + 6, jy - 11,
+                        qMax<qreal>(p->fontMetrics().horizontalAdvance(name), 1.0), 22);
+        p->drawText(nr, Qt::AlignLeft | Qt::AlignVCenter, name);
         p->restore();
     }
 }
@@ -548,6 +640,23 @@ void SfcLinkItem::drawArrowHead(QPainter* p) const
     p->setBrush(pen().color());
     p->drawPath(tri);
     p->restore();
+}
+
+// ============================ 汇流排（选择单线 / 并行双线） ============================
+
+void SfcBusItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
+{
+    // paint 时现取配色：主题切换随场景重绘自动换装，不必进 RetuneLinkPens
+    const QColor c = LinkColor();
+    p->setPen(Qt::NoPen);
+    p->setBrush(c);
+    if (m_parallel) {
+        // 双横线：上下各 2px，中间留 1px 缝（rect 高 5：0..2 与 3..5）
+        p->drawRect(QRectF(m_rect.left(), m_rect.top(), m_rect.width(), 2));
+        p->drawRect(QRectF(m_rect.left(), m_rect.bottom() - 2, m_rect.width(), 2));
+    } else {
+        p->drawRect(m_rect);
+    }
 }
 
 // ============================ 场景 ============================
@@ -745,6 +854,15 @@ void SfcScene::setLiveSteps(const QSet<QString>& lowerStepNames)
     if (!lowerStepNames.isEmpty()) update();
 }
 
+// 在线：按转换 id 把为真的条件点亮（空集合 = 全部取消）。id 由宿主从编译器
+// 生成的转换真值槽下标反查（见 EditorWindow 的监视频块）
+void SfcScene::setLiveTransitions(const QSet<QString>& ids)
+{
+    for (SfcTransitionItem* t : m_transitions)
+        t->setLive(ids.contains(t->id()));
+    update();
+}
+
 // F7 诊断双击定位：SFC 没有"源码行"，诊断带的是画布元素 id
 //（步 id / 步名 / 转换 id）。选中 + 滚到视野中央，用户一眼看到出错的图元。
 void SfcScene::HighlightElement(const QString& elementId)
@@ -800,6 +918,7 @@ void SfcScene::LoadChart(const SfcChart& c)
     m_steps.clear();
     m_transitions.clear();
     m_links.clear();
+    m_buses.clear();   // clear() 已销毁图元，这里只清悬空指针表
     m_actions = c.actions;
 
     for (const auto& s : c.steps) {
@@ -840,6 +959,7 @@ SfcChart SfcScene::Chart() const
         for (const QString& tt : t->toIds()) tr.to.push_back(tt.toStdString());
         tr.condition = t->condition().toStdString();
         tr.priority = t->priority();
+        tr.jump = t->isJump();
         c.transitions.push_back(std::move(tr));
     }
     return c;
@@ -882,12 +1002,62 @@ static QPainterPath RoutePath(const QPointF& a, const QPointF& b)
     return p;
 }
 
+// 中段高度**固定**的折线：汇流排要求整组分支的横线段落在同一条 y（排本身），
+// 不能各走各的中点，否则排和线对不上。x 相同退化为一条竖线。
+static QPainterPath RouteThrough(const QPointF& a, const QPointF& b, qreal midY)
+{
+    QPainterPath p;
+    p.moveTo(a);
+    if (qAbs(a.x() - b.x()) < 0.75) {
+        p.lineTo(b);
+        return p;
+    }
+    p.lineTo(a.x(), midY);
+    p.lineTo(b.x(), midY);
+    p.lineTo(b);
+    return p;
+}
+
+// 选择分支的汇流排离横杠的间距（单横线）；并行为 10（双横线，见 updateLinks）
+constexpr qreal kSelBusGap = 12.0;
+constexpr qreal kParBusGap = 10.0;
+
 void SfcScene::updateLinks()
 {
     if (m_updatingLinks) return;   // 自动吸附 setPos 会回抛 geometryChanged
     m_updatingLinks = true;
+
+    // ---- 选择分支分组：单源单目标（非 jump）转换按共同端点聚类，≥2 条成组。
+    // 并行（多源/多目标）是转换自己的属性，不进选择组。汇流排高度（场景坐标）：
+    // 分叉组压在组内**最靠上**横杠之上 12；汇合组垫在**最靠下**横杠之下 12。
+    QMap<QString, QList<SfcTransitionItem*>> divGroups;
+    QMap<QString, QList<SfcTransitionItem*>> convGroups;
+    for (SfcTransitionItem* t : m_transitions) {
+        if (t->isJump()) continue;
+        if (t->fromIds().size() == 1 && t->toIds().size() == 1) {
+            divGroups[t->fromIds().first()] << t;
+            convGroups[t->toIds().first()] << t;
+        }
+    }
+    QHash<SfcTransitionItem*, qreal> divMid, convMid;
+    for (const auto& g : divGroups) {
+        if (g.size() < 2) continue;
+        qreal y = std::numeric_limits<qreal>::max();
+        for (SfcTransitionItem* t : g)
+            y = qMin(y, t->pos().y() - kTransH / 2 - kSelBusGap);
+        for (SfcTransitionItem* t : g) divMid.insert(t, y);
+    }
+    for (const auto& g : convGroups) {
+        if (g.size() < 2) continue;
+        qreal y = -std::numeric_limits<qreal>::max();
+        for (SfcTransitionItem* t : g)
+            y = qMax(y, t->pos().y() + kTransH / 2 + kSelBusGap);
+        for (SfcTransitionItem* t : g) convMid.insert(t, y);
+    }
+
     // 连线按转换分组：每条转换 = froms.size() + tos.size() 条线
     //   （源步底边 -> 转换横杠上沿；横杠下沿 -> 目标步顶边）
+    // jump 转换不生成 to 侧链接 —— 横杠下方的右向箭头就是跳转的视觉
     QSet<QString> alive;
     for (SfcTransitionItem* t : m_transitions) {
         alive.insert(t->id());
@@ -901,7 +1071,8 @@ void SfcScene::updateLinks()
             if (target != QPointF() && t->pos() != target) t->setPos(target);
         }
         QList<SfcLinkItem*>& paths = m_links[t->id()];
-        const int need = t->fromIds().size() + t->toIds().size();
+        const int toCount = t->isJump() ? 0 : t->toIds().size();
+        const int need = t->fromIds().size() + toCount;
         while (paths.size() < need)
             addLink(t->id());
         while (paths.size() > need) {
@@ -912,17 +1083,38 @@ void SfcScene::updateLinks()
         int idx = 0;
         const QPointF barTop = t->pos() + QPointF(0, -kTransH / 2);
         const QPointF barBot = t->pos() + QPointF(0, kTransH / 2);
+        // 并行汇合/分叉排的高度是这条转换自己的；选择组高度取上面的分组表
+        const qreal joinY = t->fromIds().size() > 1
+            ? barTop.y() - kParBusGap : qQNaN();
+        const qreal forkY = (!t->isJump() && t->toIds().size() > 1)
+            ? barBot.y() + kParBusGap : qQNaN();
         for (const QString& fid : t->fromIds()) {
             QPainterPath path;
             SfcStepItem* from = stepById(fid);
-            if (from != nullptr) path = RoutePath(from->BottomPoint(), barTop);
+            if (from != nullptr) {
+                if (t->fromIds().size() > 1)
+                    path = RouteThrough(from->BottomPoint(), barTop, joinY);
+                else if (divMid.contains(t))
+                    path = RouteThrough(from->BottomPoint(), barTop, divMid.value(t));
+                else
+                    path = RoutePath(from->BottomPoint(), barTop);
+            }
             paths[idx++]->setPath(path);
         }
-        for (const QString& tid : t->toIds()) {
-            QPainterPath path;
-            SfcStepItem* to = stepById(tid);
-            if (to != nullptr) path = RoutePath(barBot, to->TopPoint());
-            paths[idx++]->setPath(path);
+        if (!t->isJump()) {
+            for (const QString& tid : t->toIds()) {
+                QPainterPath path;
+                SfcStepItem* to = stepById(tid);
+                if (to != nullptr) {
+                    if (t->toIds().size() > 1)
+                        path = RouteThrough(barBot, to->TopPoint(), forkY);
+                    else if (convMid.contains(t))
+                        path = RouteThrough(barBot, to->TopPoint(), convMid.value(t));
+                    else
+                        path = RoutePath(barBot, to->TopPoint());
+                }
+                paths[idx++]->setPath(path);
+            }
         }
     }
     // 清理孤儿连线（转换已被删除）
@@ -938,7 +1130,100 @@ void SfcScene::updateLinks()
         }
     }
     m_updatingLinks = false;
+    rebuildBuses();
     updateSceneRect();
+}
+
+// 全量重建汇流排（每次 updateLinks 末调用；图数量为几十级，先删后建最省心）：
+//   并行汇合/分叉：转换多源/多目标，双横线贴横杠 10px，区间=各端点步中心 x；
+//   选择分叉/汇合：≥2 条单源/单目标转换同组，单横线贴横杠 12px，
+//                  区间含各横杠中心与共享步中心（排要盖住竖轨的横移段）。
+void SfcScene::rebuildBuses()
+{
+    for (auto it = m_buses.begin(); it != m_buses.end(); ++it) {
+        removeItem(it.value());
+        delete it.value();
+    }
+    m_buses.clear();
+    auto makeBus = [&](const QString& key, qreal x1, qreal x2, qreal y, bool parallel) {
+        auto* b = new SfcBusItem(x1, x2, y, parallel);
+        addItem(b);
+        m_buses.insert(key, b);
+    };
+    // 并行：转换自带多端
+    for (SfcTransitionItem* t : m_transitions) {
+        if (t->fromIds().size() > 1) {
+            qreal x1 = std::numeric_limits<qreal>::max();
+            qreal x2 = -std::numeric_limits<qreal>::max();
+            for (const QString& fid : t->fromIds()) {
+                if (SfcStepItem* s = stepById(fid)) {
+                    const qreal x = s->BottomPoint().x();
+                    x1 = qMin(x1, x);
+                    x2 = qMax(x2, x);
+                }
+            }
+            if (x1 <= x2)
+                makeBus(QStringLiteral("pj:") + t->id(), x1, x2,
+                        t->pos().y() - kTransH / 2 - kParBusGap, true);
+        }
+        if (!t->isJump() && t->toIds().size() > 1) {
+            qreal x1 = std::numeric_limits<qreal>::max();
+            qreal x2 = -std::numeric_limits<qreal>::max();
+            for (const QString& tid : t->toIds()) {
+                if (SfcStepItem* s = stepById(tid)) {
+                    const qreal x = s->TopPoint().x();
+                    x1 = qMin(x1, x);
+                    x2 = qMax(x2, x);
+                }
+            }
+            if (x1 <= x2)
+                makeBus(QStringLiteral("pf:") + t->id(), x1, x2,
+                        t->pos().y() + kTransH / 2 + kParBusGap, true);
+        }
+    }
+    // 选择：与 updateLinks 相同的分组规则（小幅重算，避免两边共享状态）
+    QMap<QString, QList<SfcTransitionItem*>> divGroups, convGroups;
+    for (SfcTransitionItem* t : m_transitions) {
+        if (t->isJump()) continue;
+        if (t->fromIds().size() == 1 && t->toIds().size() == 1) {
+            divGroups[t->fromIds().first()] << t;
+            convGroups[t->toIds().first()] << t;
+        }
+    }
+    for (auto it = divGroups.begin(); it != divGroups.end(); ++it) {
+        const auto& g = it.value();
+        if (g.size() < 2) continue;
+        qreal y = std::numeric_limits<qreal>::max();
+        qreal x1 = std::numeric_limits<qreal>::max();
+        qreal x2 = -std::numeric_limits<qreal>::max();
+        if (SfcStepItem* src = stepById(it.key())) {
+            x1 = qMin(x1, src->BottomPoint().x());
+            x2 = qMax(x2, src->BottomPoint().x());
+        }
+        for (SfcTransitionItem* t : g) {
+            y = qMin(y, t->pos().y() - kTransH / 2 - kSelBusGap);
+            x1 = qMin(x1, t->pos().x());
+            x2 = qMax(x2, t->pos().x());
+        }
+        makeBus(QStringLiteral("sd:") + it.key(), x1, x2, y, false);
+    }
+    for (auto it = convGroups.begin(); it != convGroups.end(); ++it) {
+        const auto& g = it.value();
+        if (g.size() < 2) continue;
+        qreal y = -std::numeric_limits<qreal>::max();
+        qreal x1 = std::numeric_limits<qreal>::max();
+        qreal x2 = -std::numeric_limits<qreal>::max();
+        if (SfcStepItem* dst = stepById(it.key())) {
+            x1 = qMin(x1, dst->TopPoint().x());
+            x2 = qMax(x2, dst->TopPoint().x());
+        }
+        for (SfcTransitionItem* t : g) {
+            y = qMax(y, t->pos().y() + kTransH / 2 + kSelBusGap);
+            x1 = qMin(x1, t->pos().x());
+            x2 = qMax(x2, t->pos().x());
+        }
+        makeBus(QStringLiteral("sc:") + it.key(), x1, x2, y, false);
+    }
 }
 
 // 场景矩形跟着内容走：固定 4000×4000 的老矩形把"画布"限死在中间，新画的步
@@ -1701,6 +1986,14 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
                        &toList, &addTo, &delTo);
     lay->addLayout(cols);
 
+    // jump 跳转（CODESYS jump symbol）：纯视图标记 —— 语义同普通转换，
+    // 画布在横杠下方画右向箭头 + 目标名、不画到目标步的连线。要求恰 1 个目标
+    auto* jumpCheck = new QCheckBox(
+        tr("跳转（jump）：横杠下画跳转箭头，不画到目标步的连线（需恰有 1 个目标步）"),
+        &dlg);
+    jumpCheck->setChecked(item->isJump());
+    lay->addWidget(jumpCheck);
+
     // 添加端点：弹出目标步菜单（已在列表中的步禁选）
     auto connectAdd = [&](QToolButton* btn, QListWidget* lst) {
         connect(btn, &QToolButton::clicked, &dlg, [this, &dlg, lst] {
@@ -1748,6 +2041,8 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
             why = tr("一个转换不能同时有多个源步和多个目标步：IEC 61131-3 里并行"
                      "汇合与并行分叉各是一个转换，请拆成两条（先汇合到一个步，"
                      "再由它分叉）。");
+        else if (jumpCheck->isChecked() && toList->count() != 1)
+            why = tr("跳转（jump）必须恰有 1 个目标步（箭头指向的那一步）。");
         if (!why.isEmpty()) {
             QMessageBox::warning(&dlg, tr("编辑转换"), why);
             return;
@@ -1773,6 +2068,7 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
     item->setCondition(c);
     item->setPriority(prioSpin->value());
     item->SetEndpoints(froms, tos);
+    item->setJump(jumpCheck->isChecked());   // 变化时内部会补一次 updateLinks
     updateLinks();
     emit chartChanged();
 }
@@ -2325,6 +2621,11 @@ void SfcEditor::SetNameGate(SfcScene::NameGate gate)
 void SfcEditor::SetLiveSteps(const QSet<QString>& lowerStepNames)
 {
     if (m_scene != nullptr) m_scene->setLiveSteps(lowerStepNames);
+}
+
+void SfcEditor::SetLiveTransitions(const QSet<QString>& ids)
+{
+    if (m_scene != nullptr) m_scene->setLiveTransitions(ids);
 }
 
 // F7 诊断定位到画布元素（SFC 没有行号，诊断带的是步/转换的元素 id）

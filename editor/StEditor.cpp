@@ -194,6 +194,10 @@ void StEditor::SetLiveValues(const QMap<QString, QString>& values)
     // 监控结束（空帧）：把正文还原成"没插过芯片"的原始源码
     if (values.isEmpty()) {
         if (m_monitoring) {
+            // 芯片还原是视图层改写：block 掉 textChanged —— StPouEditor 把它转成
+            // contentsChanged → setDirty(true)，于是每次退出监视都把工程莫名标脏
+            // （远程调试还会因此作废下载镜像）。文档对象自身的信号不拦，高亮照常。
+            const QSignalBlocker blockText(this);
             const QSignalBlocker blockScroll(verticalScrollBar());
             const int scroll = verticalScrollBar()->value();
             setPlainText(m_sourceText);
@@ -218,6 +222,7 @@ void StEditor::SetLiveValues(const QMap<QString, QString>& values)
     BuildLiveText(m_sourceText, values, &rebuilt, &spans);
     if (rebuilt == toPlainText()) return;   // 值没变，不重写（省一次高亮重排）
 
+    const QSignalBlocker blockText(this);   // 芯片插入不是源码改动，别发 textChanged
     const QSignalBlocker blockScroll(verticalScrollBar());
     const int scroll = verticalScrollBar()->value();
 

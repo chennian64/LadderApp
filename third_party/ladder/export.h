@@ -120,5 +120,19 @@ extern "C"{
     // 空串 = 没有候选；库用完即调 FreeString 释放。实现体在 simpledialog.cpp，
     // 与同批"属性框那一侧"的钩子放在一起。
     LD_EXPORT void SetOperandWordsCallback(OperandWordsCallback cb, void* ctx);
+    // ---- LdMetrics（P1 度量集中）----
+    // 把画布当前生效的度量摊平拷进 out[0..cap-1]，字段序：
+    //   [fontWidth, fontHeight, posWidth, posHeight, xPadding, yPadding,
+    //    insnPinPitch, feedLegCol]；返回写入个数（恒 8），cap < 8 或 out 为空返回 -1。
+    // --shot 探针 metrics_match_consts 用它核对"库内生效值 == 编辑器编译期常量"，
+    // 度量族从此只有一个出处（见 third_party/ladder/ldmetrics.h）。
+    LD_EXPORT int LdMetricsGetActive(int* out, int cap);
+    // ---- LdLayout（P2/P3 布局/落笔分离，见 third_party/ladder/ldcell.h）----
+    // 布局引擎诊断快照，字段序：[LD_LAYOUT 档位, 布局重建次数, cell 产出数,
+    // 推进对拍失配次数, 能量对拍失配次数, 包围盒双算失配次数,
+    // F1 EN=FALSE 灰显引脚文本行数]；返回写入个数（恒 7），cap<7 或 out 为空
+    // 返回 -1。--shot 探针 ld_layout_active 用它核对"新路径确实在跑、且推进/
+    // 能量/包围盒对拍零失配"（失配 > 0 = 布局半程与绘制函数漂移，必须查）。
+    LD_EXPORT int LdLayoutGetStats(int* out, int cap);
 }
 #endif // EXPORT_H

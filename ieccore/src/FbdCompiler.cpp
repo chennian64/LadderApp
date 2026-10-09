@@ -121,7 +121,9 @@ FbdPouPins PinsOf(const StPouSignature& s) {
 FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph& graph,
                                       const std::vector<std::string>& externalVars,
                                       const StPouCatalog* catalog,
-                                      const std::vector<std::pair<std::string, std::string>>* typedVars) {
+                                      const std::vector<std::pair<std::string, std::string>>* typedVars,
+                                      const std::vector<std::pair<std::string, std::string>>* ownerVars,
+                                      const std::string& selfPrefix) {
     FbdCompileResult r;
     const FbdGraph& g = graph;
 
@@ -169,7 +171,17 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         for (unsigned char ch : v) low += static_cast<char>(std::tolower(ch));
         known.insert(low);
     }
-    const bool strict = !externalVars.empty();
+    // 宿主变量（动作/访问器体）：加入可见表，严格校验放行；与本 POU 局部同名时
+    // 局部优先（known 里已有，不再占 ownerSlot_）。
+    std::set<std::string> ownerSlot;
+    if (ownerVars != nullptr) {
+        for (const auto& [n, t] : *ownerVars) {
+            std::string low;
+            for (unsigned char ch : n) low += static_cast<char>(std::tolower(ch));
+            if (known.insert(low).second) ownerSlot.insert(low);
+        }
+    }
+    const bool strict = !externalVars.empty() || !ownerSlot.empty();
     auto nameVisible = [&](const std::string& name) {
         if (!name.empty() && name[0] == '%') return true;   // 直接寻址：住在字节映像里
         // 成员/下标链（s.x、a[1]）：FBD 编译器手上没有类型表，判不了成员名，放行
@@ -178,6 +190,18 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         std::string low;
         for (unsigned char ch : name) low += static_cast<char>(std::tolower(ch));
         return known.count(low) > 0;
+    };
+    // 槽名改写：裸宿主名 / 以宿主名为首段的链 → selfPrefix 前缀（StLink 折回实例槽）。
+    auto slotOf = [&](const std::string& label) -> std::string {
+        if (label.empty() || label[0] == '%' || ownerSlot.empty()) return label;
+        const size_t dot = label.find('.');
+        const std::string first =
+            dot == std::string::npos ? label : label.substr(0, dot);
+        std::string low;
+        for (unsigned char ch : first) low += static_cast<char>(std::tolower(ch));
+        if (!ownerSlot.count(low)) return label;
+        return selfPrefix + "_" + first +
+               (dot == std::string::npos ? std::string() : label.substr(dot));
     };
 
     // 操作数实型判定（取数侧）：带类型的声明表是唯一依据，查不到 = Unknown。
@@ -425,7 +449,7 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
             err(n.id, "连线源节点不存在");
             return {};
         }
-        if (src->kind == "var") return src->label;
+        if (src->kind == "var") return slotOf(src->label);
         if (src->kind == "block") return outTemp(src->id, it->second->fromPin);
         if (src->kind == "const") {
             std::string t = "$f_" + pouName + "_" + src->id + "_c";
@@ -540,7 +564,7 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
 
         // 分块发射（与 stengine 的 EmitStCallOp 同一形态，块上限取小值即可）
         constexpr size_t kChunk = 8;
-        std::string inst = n.label;
+        std::string inst = slotOf(n.label);
         if (s.kind != StPouKind::Function && inst.empty())
             inst = "$f_" + pouName + "_" + n.id;   // FB 必须有实例名（状态槽靠它派生）
         bool first = true;
@@ -599,8 +623,8 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
                           "（在 ST 里显式取整，或把 '" + n.label + "' 声明为 REAL）");
                 continue;
             }
-            if (tk == OpndKind::Real) Emit(kFVarToVar, n.label, v);
-            else Emit(kVarToVar, n.label, v);
+            if (tk == OpndKind::Real) Emit(kFVarToVar, slotOf(n.label), v);
+            else Emit(kVarToVar, slotOf(n.label), v);
             continue;
         }
         if (n.kind != "block") continue;  // var/const 无操作

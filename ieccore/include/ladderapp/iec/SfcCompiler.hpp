@@ -48,6 +48,14 @@ struct SfcCompileResult {
     std::vector<SfcError> warnings;
 };
 
+// 宿主 POU 的成员解析表（CODESYS：转移可引用 POU 子对象"转移"，SFC 动作可引用
+// POU 子对象"动作"）。pair = <成员名, 展平 FUNCTION 名>。
+struct SfcOwnerMembers {
+    std::string owner;                                       // 宿主名（解析 owner.名 用）
+    std::vector<std::pair<std::string, std::string>> actions;
+    std::vector<std::pair<std::string, std::string>> transitions;
+};
+
 class SfcCompiler {
 public:
     explicit SfcCompiler(int cycleUs = 1000) : cycleUs_(cycleUs) {}
@@ -77,7 +85,8 @@ public:
         const IlContext* ilCtx = nullptr,
         const StTypeTable* types = nullptr,
         const StPouCatalog* catalog = nullptr,
-        const std::vector<std::pair<std::string, std::string>>* externalDecls = nullptr);
+        const std::vector<std::pair<std::string, std::string>>* externalDecls = nullptr,
+        const SfcOwnerMembers* ownerMembers = nullptr);
 
 private:
     int cycleUs_;

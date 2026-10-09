@@ -120,8 +120,9 @@
 
 **架构性依赖未满足，暂不承诺**
 
-- `PERSISTENT`（要掉电落盘介质）/ `INTERFACE`+`IMPLEMENTS` / `PROPERTY`（M2 的编译期约束，
-  见 `docs/OOP实施计划.md` 第五节）。
+- `INTERFACE`+`IMPLEMENTS`（M2 剩余的编译期约束，
+  见 `docs/OOP实施计划.md` 第五节；原列在此处的 PROPERTY 已随 POU 子对象交付，见
+  2026-10-08 条目）。
 - **`SAFE*` 安全类型族**：刻意不做，见上文 P4 第一条的理由（没有安全运行时，
   收下语法等于丢掉语义）。
 
@@ -369,5 +370,27 @@ DINT 记法），所以只支持 `ANY`/`ANY_NUM`/`ANY_INT`/`ANY_BIT` 四个整�
 签名，引脚由 `FbdPinsFromIface` 生成，可以直接当块用；但 FBD 图里没有"接收者"的位置，
 按展平名调用会用**匿名实例前缀**（各调用点一份状态），要共享实例状态请用 ST/IL 侧调用。
 
-**仍未做（M2）**：`INTERFACE` / `IMPLEMENTS` / `PROPERTY` —— 都是纯编译期约束，
-报告里点名拒绝，不静默收下。
+**仍未做（M2 剩余）**：`INTERFACE` / `IMPLEMENTS` —— 纯编译期约束，
+报告里点名拒绝，不静默收下。`PROPERTY` 已交付，见下条。
+
+---
+
+## 2026-10-08 POU 子对象（动作 / 方法 / 属性 / 转移）
+
+参照 CODESYS"添加对象"，为 POU 增加四类外部子对象，五种语言（LD/ST/IL/FBD/SFC）
+全开；PROGRAM 与 FUNCTION_BLOCK 可挂，FUNCTION 不可。规格见
+`.trae/specs/pou-members/`，落地细节见 `docs/OOP实施计划.md` 第十节。
+
+- **模型**：`PouDoc::members`（`PouMemberDoc`，common/ProjectDoc）；成员体按语言
+  存放，与 POU 同构。
+- **统一变形**：`ProjectDoc::SynthesizeMemberPous` 把成员展平成普通 FUNCTION
+  `<宿主>_<成员>`，属性额外产生 `_Get/_Set`；宿主变量槽经 `__self` 前缀，
+  StLink 展开时折为 `<实例>_<成员>`（FB）或裸名（PROGRAM）。
+- **属性形态偏差**：不是源码内 `PROPERTY P : T` 声明，而是挂在设备树里的外部子对象，
+  打开为 Get/Set 两个子页签，各自可独立选语言；语义仍等价 Get/Set 两个 FUNCTION。
+- **成员编译 API**：`StEngine::CompileMember`（ST 成员体）、
+  `StEngine::MemberStubSignature`（收集早期登记接口桩，支持前向引用）。
+- **图形语言**：IL 引擎区分局部/宿主声明表；FBD 编译器 `Compile` 新增 `ownerVars`
+  参数；SFC 编译器经 `SfcOwnerMembers` 支持命名动作/命名转移（`宿主.转移` 前缀）。
+- **回归锚点**：`oop_test.cpp`（TestGraphicalMembers / TestGraphicalMethods /
+  TestExternalGraphicalCalls）、`sfc_test.cpp` 第 16 节。

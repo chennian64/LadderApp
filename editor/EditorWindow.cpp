@@ -24,6 +24,8 @@
 #include <QPageLayout>   // 导出 PDF（QPdfWriter 的页面版式）
 #include <QPageSize>
 #include <QPdfWriter>
+#include <QPrintDialog>  // 打印梯形图（文件→打印）
+#include <QPrinter>
 #include <QPushButton>
 #include <QSettings>
 #include <QRegularExpression>
@@ -248,6 +250,63 @@ void PreparePouBodyForInline(std::vector<ladderapp::IrOp>* ops)
     }
 }
 
+// LD 成员（动作 / 方法 / 属性访问器）的 IR 槽名改写：LD 是保存期按裸名编译的，
+// 成员体进入合成 FUNCTION 后，宿主变量槽必须带 __self 前缀，StLink 才能在调用点
+// 折成 <实例>_x（FB）或 x（PROGRAM）。在这里把 IR 里所有命中宿主变量名的操作数
+// 收口改写 —— 元件类型很多（触点/线圈/定时器/ST_CALL…），在 IR 层只有 name1-3 三处。
+static std::string LowerCopy(const std::string& s) {
+    std::string r;
+    r.reserve(s.size());
+    for (char ch : s)
+        r += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return r;
+}
+
+void RewriteLdMemberIr(ladderapp::IrProgram* ir,
+                       const std::set<std::string>& ownerVars)
+{
+    if (ir == nullptr || ownerVars.empty()) return;
+    const auto isOwner = [&](const std::string& n) {
+        if (n.empty() || n[0] == '$' || n[0] == '%') return false;
+        std::string low;
+        for (char ch : n)
+            low += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return ownerVars.count(low) > 0;
+    };
+    const auto ownerOf = [&](const std::string& n) {
+        return std::string("__self_") + n;
+    };
+    for (auto& op : ir->ops) {
+        if (isOwner(op.name1)) op.name1 = ownerOf(op.name1);
+        if (isOwner(op.name2)) op.name2 = ownerOf(op.name2);
+        // name3 = "形参=实参(,形参=实参)*"：只改等号后的实参 token
+        if (!op.name3.empty()) {
+            std::string out3;
+            size_t pos = 0;
+            bool first = true;
+            while (pos < op.name3.size()) {
+                const size_t comma = op.name3.find(',', pos);
+                std::string pair = op.name3.substr(
+                    pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                const size_t eq = pair.find('=');
+                if (eq != std::string::npos) {
+                    std::string actual = pair.substr(eq + 1);
+                    if (isOwner(actual))
+                        pair = pair.substr(0, eq + 1) + ownerOf(actual);
+                }
+                if (!first) out3 += ",";
+                out3 += pair;
+                first = false;
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
+            op.name3 = std::move(out3);
+        }
+    }
+    for (auto& s : ir->symbols)
+        if (isOwner(s.name)) s.name = ownerOf(s.name);
+}
+
 // 工程文件所在目录：{#include} 的解析基准（未保存的工程没有目录，退回当前工作目录）。
 std::string ProjDirOf(const QString& filePath)
 {
@@ -364,6 +423,8 @@ void FillInterfaceFromVars(PouBuild& b, const ladderapp::PouDoc& pou)
     }
     for (const auto& v : pou.vars) {
         b.declaredVars.push_back(v.name);
+        // 合成层为非 ST 成员注入的隐式返回槽：不占接口形参
+        if (v.cls.empty()) continue;
         if (!retName.empty() && v.name == retName) continue;
         ladderapp::StParamInfo p;
         p.name = v.name;
@@ -518,7 +579,9 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
                   const ladderapp::StTypeTable* types = nullptr,
                   const ladderapp::StPouCatalog* catalog = nullptr,
                   const std::string& projDir = std::string(),
-                  const std::vector<std::string>* tasks = nullptr);
+                  const std::vector<std::string>* tasks = nullptr,
+                  const std::vector<ladderapp::VarDecl>* memberOwnerVars = nullptr,
+                  const ladderapp::SfcOwnerMembers* sfcOwner = nullptr);
 
 // 批量编译可调用 POU（FUNCTION_BLOCK / FUNCTION）：{#include} 先展开，再按依赖顺序
 // 编译（前向引用 —— 源码里被调方写在后面对编译器不再是错误）。标准库与前缀同
@@ -526,7 +589,8 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
 FbBatch CompileFbBatch(const std::vector<const ladderapp::PouDoc*>& projectPous,
                        const std::string& projDir, const ladderapp::StTypeTable* types,
                        int cycleUs = 1000,
-                       const std::vector<std::pair<std::string, std::string>>* extDecls = nullptr)
+                       const std::vector<std::pair<std::string, std::string>>* extDecls = nullptr,
+                       const ladderapp::ProjectDoc* projDoc = nullptr)
 {
     FbBatch batch;
     std::vector<const ladderapp::PouDoc*> all;
@@ -549,6 +613,30 @@ FbBatch CompileFbBatch(const std::vector<const ladderapp::PouDoc*>& projectPous,
         PouBuild b;
         FillInterfaceFromVars(b, *p);
         batch.catalog.push_back(SignatureOf(b, p->name));
+    }
+
+    // POU 子对象的接口桩：成员体还没编译，先把签名登记进目录 —— 宿主 POU 自己的
+    // 体与其它 POU 对成员（动作/方法/属性/转移）的调用才能在编译期解析；
+    // 真实签名编译完后按名覆盖（upsertSig，见下面的成员编译段）。
+    ladderapp::MemberSynthesis earlySyn;
+    if (projDoc != nullptr)
+        earlySyn = ladderapp::SynthesizeMemberPous(*projDoc);
+    for (const auto& sp : earlySyn.items)
+        batch.catalog.push_back(
+            ladderapp::StEngine::MemberStubSignature(sp));
+
+    // 宿主 -> SFC 解析表（非 ST 的 SFC POU 编译时用）：动作/转移成员名 → 展平条目
+    std::map<std::string, ladderapp::SfcOwnerMembers> sfcOwners;
+    for (const auto& sp : earlySyn.items) {
+        if (sp.memberKind != ladderapp::PouMemberKind::Action &&
+            sp.memberKind != ladderapp::PouMemberKind::Transition)
+            continue;
+        auto& o = sfcOwners[LowerCopy(sp.owner)];
+        o.owner = sp.owner;
+        if (sp.memberKind == ladderapp::PouMemberKind::Action)
+            o.actions.push_back({sp.member, sp.pou.name});
+        else
+            o.transitions.push_back({sp.member, sp.pou.name});
     }
 
     std::vector<ladderapp::StPouSource> srcs;
@@ -629,7 +717,11 @@ FbBatch CompileFbBatch(const std::vector<const ladderapp::PouDoc*>& projectPous,
                 const std::vector<std::pair<std::string, std::string>> ext =
                     extDecls != nullptr ? *extDecls
                                         : std::vector<std::pair<std::string, std::string>>{};
-                PouBuild b = BuildPou(*p, ext, cycleUs, types, &batch.catalog, projDir);
+                const ladderapp::SfcOwnerMembers* som = nullptr;
+                if (auto fit = sfcOwners.find(LowerCopy(p->name));
+                    fit != sfcOwners.end()) som = &fit->second;
+                PouBuild b = BuildPou(*p, ext, cycleUs, types, &batch.catalog,
+                                      projDir, nullptr, nullptr, som);
                 // 警告（目前只有 SFC 的死图/不可达步）照报：FB/FUNCTION 也可能是 SFC
                 for (const auto& [wl, wm] : b.warnings)
                     batch.warnings.emplace_back(QString::fromStdString(p->name), wl, wm);
@@ -661,7 +753,11 @@ FbBatch CompileFbBatch(const std::vector<const ladderapp::PouDoc*>& projectPous,
             const std::vector<std::pair<std::string, std::string>> ext =
                 extDecls != nullptr ? *extDecls
                                     : std::vector<std::pair<std::string, std::string>>{};
-            PouBuild b = BuildPou(*p, ext, cycleUs, types, &batch.catalog, projDir);
+            const ladderapp::SfcOwnerMembers* som = nullptr;
+            if (auto fit = sfcOwners.find(LowerCopy(p->name));
+                fit != sfcOwners.end()) som = &fit->second;
+            PouBuild b = BuildPou(*p, ext, cycleUs, types, &batch.catalog,
+                                  projDir, nullptr, nullptr, som);
             batch.ok = false;
             if (b.errors.empty()) {
                 batch.errors.emplace_back(QString::fromStdString(p->name), 0,
@@ -674,6 +770,197 @@ FbBatch CompileFbBatch(const std::vector<const ladderapp::PouDoc*>& projectPous,
                 batch.errorElements.push_back(
                     i < b.errorElements.size() ? b.errorElements[i] : QString());
             }
+        }
+    }
+
+    // ---- POU 子对象（动作/方法/属性/转移）合成与编译 ----
+    // 顶层 POU 此刻都已编完（宿主签名/体在目录里），成员经 SynthesizeMemberPous
+    // 展平成 FUNCTION 后按依赖序编译（成员之间可互调），与 runtime 同一入口。
+    if (projDoc != nullptr) {
+        ladderapp::MemberSynthesis syn =
+            ladderapp::SynthesizeMemberPous(*projDoc);
+        for (const auto& em : syn.errors) {
+            batch.ok = false;
+            batch.errors.emplace_back(QString(), 0,
+                                      QString::fromStdString(em));
+            batch.errorElements.push_back(QString());
+        }
+        // 属性元数据注入宿主签名：成员体与外部 POU 解析 inst.P 的依据
+        for (const auto& sp : syn.items) {
+            if (sp.memberKind != ladderapp::PouMemberKind::Property) continue;
+            for (auto& sig : batch.catalog) {
+                if (QString::fromStdString(sig.name).compare(
+                        QString::fromStdString(sp.owner),
+                        Qt::CaseInsensitive) != 0)
+                    continue;
+                std::string propType = sp.returnType;
+                if (propType.empty())
+                    for (const auto& v : sp.pou.vars)
+                        if (v.name == "Value") propType = v.type;
+                ladderapp::StPropertyInfo* dst = nullptr;
+                for (auto& pp : sig.properties)
+                    if (QString::fromStdString(pp.name).compare(
+                            QString::fromStdString(sp.member),
+                            Qt::CaseInsensitive) == 0)
+                        dst = &pp;
+                if (dst == nullptr) {
+                    ladderapp::StPropertyInfo pi;
+                    pi.name = sp.member;
+                    pi.type = propType;
+                    pi.hasGet = (sp.accessor == "Get");
+                    pi.hasSet = (sp.accessor == "Set");
+                    sig.properties.push_back(std::move(pi));
+                } else {
+                    if (sp.accessor == "Get") dst->hasGet = true;
+                    if (sp.accessor == "Set") dst->hasSet = true;
+                    if (dst->type.empty()) dst->type = propType;
+                }
+            }
+        }
+        // 签名登记：按名覆盖接口桩（否则桩与真实签名并存）
+        const auto upsertSig = [&](const ladderapp::StPouSignature& s) {
+            for (auto& q : batch.catalog)
+                if (q.name == s.name) { q = s; return; }
+            batch.catalog.push_back(s);
+        };
+        const size_t n = syn.items.size();
+        std::vector<char> done(n, 0);
+        bool progress = true;
+        while (progress) {
+            progress = false;
+            for (size_t i = 0; i < n; ++i) {
+                if (done[i]) continue;
+                const ladderapp::SyntheticPou& sp = syn.items[i];
+
+                // 抽象方法：只登记接口（catalog）+ 声明型链接条目（调用被拒）
+                if (sp.declarationOnly) {
+                    PouBuild ib;
+                    FillInterfaceFromVars(ib, sp.pou);
+                    upsertSig(SignatureOf(ib, sp.pou.name));
+                    ladderapp::StLinkedPou lp = LinkedOf(ib);
+                    lp.isFunction = true;
+                    lp.selfVar = "__self";
+                    lp.programScope = sp.programOwner;
+                    lp.declarationOnly = true;
+                    batch.linked[sp.pou.name] = std::move(lp);
+                    done[i] = 1;
+                    progress = true;
+                    continue;
+                }
+
+                // 错误里点名的符号若指向还没编完的成员 → 本轮推迟
+                const auto deferrable =
+                    [&](const std::vector<ladderapp::StError>& es) {
+                        for (const auto& e : es)
+                            for (size_t k = 0; k < n; ++k)
+                                if (!done[k] &&
+                                    syn.items[k].pou.name == e.symbol)
+                                    return true;
+                        return false;
+                    };
+
+                if (sp.pou.language == ladderapp::PouLanguage::St) {
+                    ladderapp::StEngine::StMemberCompileInput ci;
+                    ci.flatName = sp.pou.name;
+                    ci.ownerType = sp.owner;
+                    ci.baseName = sp.member;
+                    ci.retType = sp.returnType;
+                    ci.programOwner = sp.programOwner;
+                    ci.bodyText = sp.pou.text;
+                    ci.vars = sp.pou.vars;
+                    ci.isMethod =
+                        sp.memberKind == ladderapp::PouMemberKind::Method;
+                    if (ci.isMethod) {
+                        if (const ladderapp::PouDoc* op =
+                                projDoc->FindPou(sp.owner)) {
+                            if (const ladderapp::PouMemberDoc* mm =
+                                    ladderapp::FindMember(*op, sp.member)) {
+                                ci.isOverride = mm->isOverride;
+                                ci.isFinal = mm->isFinal;
+                                ci.isAbstract = mm->isAbstract;
+                            }
+                        }
+                    }
+                    ladderapp::StMethodResult mres =
+                        ladderapp::StEngine::CompileMember(
+                            ci, types,
+                            batch.catalog.empty() ? nullptr : &batch.catalog,
+                            nullptr);
+                    if (!mres.ok) {
+                        if (deferrable(mres.errors)) continue;
+                        batch.ok = false;
+                        for (const auto& e : mres.errors) {
+                            batch.errors.emplace_back(
+                                QString::fromStdString(sp.owner), 0,
+                                QString::fromStdString(e.message));
+                            batch.errorElements.push_back(QString());
+                        }
+                        done[i] = 1;
+                        progress = true;
+                        continue;
+                    }
+                    ladderapp::StLinkedPou lp = LinkedOfMethod(mres);
+                    lp.programScope = sp.programOwner;
+                    batch.linked[mres.sig.name] = std::move(lp);
+                    upsertSig(mres.sig);
+                    done[i] = 1;
+                    progress = true;
+                } else {
+                    // 宿主 POU 的变量表：成员体（IL/FBD）经它看到宿主全部变量
+                    const ladderapp::PouDoc* ownerPd = projDoc->FindPou(sp.owner);
+                    static const std::vector<ladderapp::VarDecl> kNoOwner;
+                    const std::vector<ladderapp::VarDecl>& ownerVars =
+                        ownerPd != nullptr ? ownerPd->vars : kNoOwner;
+                    PouBuild b = BuildPou(sp.pou, {}, cycleUs, types,
+                                          &batch.catalog, projDir, nullptr,
+                                          ownerPd != nullptr ? &ownerVars : nullptr);
+                    if (!b.ok) {
+                        bool anyPending = false;
+                        for (size_t k = 0; k < n; ++k)
+                            if (!done[k]) anyPending = true;
+                        if (anyPending) continue;   // 等成员/被调方下一轮
+                        batch.ok = false;
+                        for (const auto& [ln, em] : b.errors) {
+                            batch.errors.emplace_back(
+                                QString::fromStdString(sp.owner), ln, em);
+                            batch.errorElements.push_back(QString());
+                        }
+                        done[i] = 1;
+                        progress = true;
+                        continue;
+                    }
+                    FillInterfaceFromVars(b, sp.pou);
+                    // 成员返回槽=成员原名（不是展平名，FillInterfaceFromVars
+                    // 的同名判定不适用）
+                    if (!sp.returnType.empty()) {
+                        b.retVar = sp.member;
+                        b.retType = sp.returnType;
+                    }
+                    // 图形体首补宿主类初值块（ST 路径 CompileMember 已自带）
+                    if (ownerPd != nullptr)
+                        PrependOwnerInitBlock(b.ops, sp.owner, ownerPd->vars);
+                    PreparePouBodyForInline(&b.ops);
+                    ladderapp::StLinkedPou lp = LinkedOf(b);
+                    lp.selfVar = "__self";
+                    lp.programScope = sp.programOwner;
+                    batch.linked[sp.pou.name] = std::move(lp);
+                    upsertSig(SignatureOf(b, sp.pou.name));
+                    done[i] = 1;
+                    progress = true;
+                }
+            }
+        }
+        // 始终没编出来的成员（成员互调死结/真错误）：点名报出
+        for (size_t i = 0; i < n; ++i) {
+            if (done[i]) continue;
+            const ladderapp::SyntheticPou& sp = syn.items[i];
+            batch.ok = false;
+            batch.errors.emplace_back(
+                QString::fromStdString(sp.owner), 0,
+                QObject::tr("成员 '%1' 编译失败（很可能与其它成员互相调用：本运行时"
+                            "按内联展开执行、没有调用栈，成员递归不受支持）")
+                    .arg(QString::fromStdString(sp.pou.name)));
+            batch.errorElements.push_back(QString());
         }
     }
     return batch;
@@ -824,7 +1111,9 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
                   const ladderapp::StTypeTable* types,
                   const ladderapp::StPouCatalog* catalog,
                   const std::string& projDir,
-                  const std::vector<std::string>* tasks)
+                  const std::vector<std::string>* tasks,
+                  const std::vector<ladderapp::VarDecl>* memberOwnerVars,
+                  const ladderapp::SfcOwnerMembers* sfcOwner)
 {
     PouBuild out;
     // 外部变量名列表：ST 的 externalVars 与 SFC 只认名字，IL 还要类型做分流
@@ -889,6 +1178,9 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
             ctx.decls.push_back(ladderapp::IlVarDecl{v.name, v.type});
         for (const auto& [n, t] : extDecls)
             ctx.externals.push_back(ladderapp::IlVarDecl{n, t});
+        if (memberOwnerVars != nullptr)
+            for (const auto& v : *memberOwnerVars)
+                ctx.ownerDecls.push_back(ladderapp::IlVarDecl{v.name, v.type});
         ctx.types = types;
         ctx.catalog = catalog;
         auto r = il.Compile(pou.name, inc.text(), ctx);
@@ -918,9 +1210,19 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
         // （与 LD 的 ClassifyOperand 同一判据），链式算术的实型性沿连线前推。
         std::vector<std::pair<std::string, std::string>> fbdTyped = extDecls;
         for (const auto& v : pou.vars) fbdTyped.emplace_back(v.name, v.type);
+        // 宿主变量（成员体）：裸名进可见表/类型表（本 POU 同名形参已先在前面，局部优先）
+        std::vector<std::pair<std::string, std::string>> ownerPairs;
+        if (memberOwnerVars != nullptr) {
+            for (const auto& v : *memberOwnerVars) {
+                fbdVars.push_back(v.name);
+                fbdTyped.emplace_back(v.name, v.type);
+                ownerPairs.emplace_back(v.name, v.type);
+            }
+        }
         // 与装载期同一口径：catalog 给进去，块节点的 blockType 可以是 POU 名
         // （FB/FUNCTION），编出的 OP_ST_CALL 由 CheckLink 提前展开校验。
-        auto r = fc.Compile(pou.name, g, fbdVars, catalog, &fbdTyped);
+        auto r = fc.Compile(pou.name, g, fbdVars, catalog, &fbdTyped,
+                            ownerPairs.empty() ? nullptr : &ownerPairs);
         if (!r.ok) {
             // 逐条把 nodeId 放进 errorElements（画布定位用）：F7 报出的
             // "[n3] 输入引脚 1 未连线"必须能在画布上点亮 n3，否则用户得自己
@@ -963,7 +1265,8 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
             sfcDecls.emplace_back(v.name, v.type);
             sfcExt.push_back(v.name);
         }
-        auto r = sc.Compile(pou.name, ch, sfcExt, &ictx, types, catalog, &sfcDecls);
+        auto r = sc.Compile(pou.name, ch, sfcExt, &ictx, types, catalog, &sfcDecls,
+                            sfcOwner);
         for (const auto& w : r.warnings)
             out.warnings.emplace_back(
                 0, QObject::tr("%1：%2")
@@ -1162,6 +1465,11 @@ EditorWindow::EditorWindow()
     // 一直是缺口（此前只有 --shot 测试模式能整幅出图）。
     SetMenuIcon(fileMenu->addAction(tr("导出当前梯形图…"), this,
                                     &EditorWindow::exportLadderImage),
+                "tb_export");
+    // 打印（CODESYS 文件→打印的轻量口径）：与导出同一条整幅渲染路径，
+    // 落点换成 QPrinter 按页宽等比分页
+    SetMenuIcon(fileMenu->addAction(tr("打印梯形图…"), QKeySequence::Print, this,
+                                    &EditorWindow::printLadder),
                 "tb_export");
     fileMenu->addSeparator();
     SetMenuIcon(fileMenu->addAction(tr("退出"), QKeySequence::Quit, this, &QWidget::close),
@@ -1512,6 +1820,14 @@ EditorWindow::EditorWindow()
             this, &EditorWindow::deletePou);
     connect(m_explorer, &ProjectExplorer::renamePouRequested,
             this, &EditorWindow::renamePou);
+    connect(m_explorer, &ProjectExplorer::addMemberRequested,
+            this, &EditorWindow::addMember);
+    connect(m_explorer, &ProjectExplorer::renameMemberRequested,
+            this, &EditorWindow::renameMember);
+    connect(m_explorer, &ProjectExplorer::deleteMemberRequested,
+            this, &EditorWindow::deleteMember);
+    connect(m_explorer, &ProjectExplorer::memberActivated,
+            this, &EditorWindow::openMemberTab);
     connect(m_explorer, &ProjectExplorer::globalsRequested,
             this, &EditorWindow::editGlobals);
     connect(m_explorer, &ProjectExplorer::tasksRequested,
@@ -2230,12 +2546,19 @@ void EditorWindow::showOptions()
 void EditorWindow::showFindReplace(bool replaceMode)
 {
     auto* ed = qobject_cast<QPlainTextEdit*>(editTextTarget());
+    MainControl* ld = nullptr;
     if (ed == nullptr) {
-        statusBar()->showMessage(tr("当前页没有可查找的文本（图形画布没有字符缓冲）"), 6000);
-        return;
+        // LD 图形页也能查/换（CODESYS IEditorBasedFindReplace）：走 MainControl
+        // 的实参表遍历。FBD/SFC 仍置灰 —— 没有文本缓冲也没有实参表。
+        ld = activeLdControl();
+        if (ld == nullptr) {
+            statusBar()->showMessage(tr("当前页没有可查找的文本（图形画布没有字符缓冲）"), 6000);
+            return;
+        }
     }
     if (m_finder == nullptr) m_finder = new FindReplaceDialog(this);
-    m_finder->SetTarget(ed);
+    if (ld != nullptr) m_finder->SetLdTarget(ld);
+    else m_finder->SetTarget(ed);
     m_finder->Open(replaceMode);
 }
 
@@ -2983,6 +3306,11 @@ void EditorWindow::syncEditorsToDoc()
         m_doc.configText = m_configEditor->toPlainText().toStdString();
 
     for (const auto& [name, tab] : m_pouTabs) {
+        // POU 子对象：FindPou 找不到，走成员专用回写
+        if (tab.isMember) {
+            syncMemberTab(name, tab);
+            continue;
+        }
         ladderapp::PouDoc* pou = m_doc.FindPou(name.toStdString());
         if (pou == nullptr) continue;
         if (tab.lang == ladderapp::PouLanguage::Ld) {
@@ -3282,13 +3610,18 @@ void EditorWindow::openPouTab(const QString& name)
     PouTab tab;
     QWidget* page = createPouPage(*pou, &tab);
     if (page == nullptr) return;
+    // 先登记再挂页签：addTab 插入**第一个**页签时 Qt 会同步发一次
+    // currentChanged（-1→0），那一刻 currentWidget 已是本页 —— 登记晚了，
+    // activePageEditor() 按登记表查不到本页，currentChanged 里那三步（编辑
+    // 菜单态 / 编辑器工具条 / LD/FBD 菜单挂载）全部落空；随后的 setCurrentIndex
+    // 因索引没变不会补发信号，LD/FBD 菜单于是要切一次页签才出现。
+    m_pouTabs[name] = tab;
     const int index = m_tabs->addTab(
         page, ProjectExplorer::PouIcon(pou->language, pou->kind), name);
     m_tabs->setTabToolTip(
         index, tr("%1 · %2")
                    .arg(QString::fromLatin1(ladderapp::PouKindName(pou->kind)),
                         QString::fromLatin1(ladderapp::PouLangName(pou->language)).toUpper()));
-    m_pouTabs[name] = tab;
     m_tabs->setCurrentIndex(index);
     if (tab.lang == ladderapp::PouLanguage::Ld)
         syncRegisteredIo();  // 新梯形图控件补登 EtherCAT IO 位
@@ -3335,6 +3668,13 @@ void EditorWindow::syncClosedTabToDoc(const QString& name)
 void EditorWindow::closePouTab(const QString& name, bool eraseDoc){
     const auto it = m_pouTabs.find(name);
     if (it == m_pouTabs.end()) return;
+    // 成员页（含属性外层）：走成员关闭（内层 Get/Set 一并清）
+    if (it->second.isMember) {
+        const QStringList parts = name.split(QStringLiteral("::"));
+        if (parts.size() >= 2)
+            closeMemberTab(parts[0], parts[1]);
+        return;
+    }
     if (it->second.lang != ladderapp::PouLanguage::Ld)
         syncClosedTabToDoc(name);   // 非 LD 语言：关页前把编辑内容写回文档
     if (it->second.lang == ladderapp::PouLanguage::Ld) {
@@ -3863,6 +4203,11 @@ bool EditorWindow::loadProjectFile(const QString& path)
 void EditorWindow::openPou(const QString& name)
 {
     openPouTab(name);
+}
+
+void EditorWindow::openMemberTabByName(const QString& owner, const QString& member)
+{
+    openMemberTab(owner, member);
 }
 
 std::vector<std::pair<QString, QString>> EditorWindow::pouRoster() const
@@ -4409,6 +4754,36 @@ void EditorWindow::syncMonitor()
     }
 }
 
+// 从一帧监控快照里挑出根 SFC 单元**当前为真的转换**：编译器给每个转换条件生成
+// BOOL 槽 sfc_<pou>_t<下标>（SfcCompiler::CompileCondition，IF 分支里写 1/0），
+// 值非零即条件为真；下标按 SfcChart.transitions 的顺序，取对应转换的 id。
+// 子图槽名形如 sfc_<pou>_M0_t0（含 _M<n>），正则锚在 pou 名后的 _t 上天然排除。
+static QSet<QString> LiveSfcTransitions(
+    const QString& pouName,
+    const std::map<std::string, long long>& values,
+    SfcEditor* se)
+{
+    QSet<QString> live;
+    if (se == nullptr) return live;
+    const QRegularExpression re(
+        QStringLiteral("^sfc_") + QRegularExpression::escape(pouName.toLower()) +
+        QStringLiteral("_t(\\d+)$"));
+    const ladderapp::SfcChart chart = se->Chart();
+    for (const auto& v : values) {
+        if (v.second == 0) continue;
+        const QRegularExpressionMatch m =
+            re.match(QString::fromStdString(v.first).toLower());
+        if (!m.hasMatch()) continue;
+        bool ok = false;
+        const int idx = m.captured(1).toInt(&ok);
+        if (!ok || idx < 0 ||
+            static_cast<size_t>(idx) >= chart.transitions.size())
+            continue;
+        live.insert(QString::fromStdString(chart.transitions[idx].id));
+    }
+    return live;
+}
+
 // 在线监控变量快照 -> 各 POU 编辑器的运行值显示：
 // LD POU 直写其 Simulate（方块输出引脚画黑底白字芯片，存储本就是位/整数）；
 // ST POU 推给正文编辑器（标识符后内联芯片，文本已按值形态+声明类型格式化好）。
@@ -4427,13 +4802,24 @@ void EditorWindow::onMonitorVars(const std::map<std::string, long long>& values,
     // 空广播，跳过它，别把面板里已有的基线和"监视中"状态冲掉。
     if (m_edgeMon != nullptr && !values.empty()) m_edgeMon->FeedSnapshot(values);
 
+    // G12（可见区过滤）：快照只灌**当前可见**的 LD 页。隐藏页的 PushMonitorValues
+    // 会全模型重放一遍中间码（poweredAfter 着色用），CPU 随页数线性涨，而隐藏页
+    // 根本不画 —— CODESYS 同口径（MonitoringHelper.SetMonitoringArea 只监控可见
+    // 网络，区间外 SuspendMonitoring）。切回某页时下一拍（200ms）快照自然补上。
+    // 断开（空帧）仍逐页广播清：留着监视态的页再切回来会显示过期值且无人再清。
+    const QString activePou = currentPouName();
     for (auto& kv : m_pouTabs) {
         PouTab& tab = kv.second;
         if (tab.lang == ladderapp::PouLanguage::Ld) {
             auto* mc = qobject_cast<MainControl*>(tab.editor);
             if (mc == nullptr || mc->GetSimulate() == nullptr) continue;
-            if (values.empty()) mc->GetSimulate()->ClearMonitorValues();
-            else mc->GetSimulate()->PushMonitorValues(values, text);
+            if (values.empty()) {
+                mc->GetSimulate()->ClearMonitorValues();
+                continue;
+            }
+            if (kv.first != activePou) continue;   // 隐藏页：不灌、不重放
+            mc->GetSimulate()->PushMonitorValues(values, text);
+            reportUndeclaredLive(kv.first, values);
         } else if (tab.lang == ladderapp::PouLanguage::St) {
             auto* e = qobject_cast<StPouEditor*>(tab.editor);
             if (e == nullptr || e->Body() == nullptr) continue;
@@ -4457,6 +4843,8 @@ void EditorWindow::onMonitorVars(const std::map<std::string, long long>& values,
                 }
             }
             se->SetLiveSteps(live);
+            // 转换条件真值着色（空快照时正则匹配为空集，顺带取消高亮）
+            se->SetLiveTransitions(LiveSfcTransitions(kv.first, values, se));
         } else if (tab.lang == ladderapp::PouLanguage::Fbd) {
             // FBD 画布：给每个 var/out 图元挂上当前值芯片。快照只带 POU 看得见的
             // 变量，FBD 里引用不到的节点拿不到值 —— 那个芯片就不画（留空而不是
@@ -5065,6 +5453,88 @@ bool EditorWindow::recompileLdIr(bool dialogs)
     }
     for (auto& [pouIdx, ir] : freshIr)
         m_doc.pous[pouIdx].ir = std::move(ir);
+
+    // ---- LD 成员（动作/方法/转移/属性访问器）：保存期同口径编译 ----
+    // 产物经 RewriteLdMemberIr 把宿主变量槽改成 __self_前缀，合成 FUNCTION 内联时
+    // StLink 折回实例槽；成员 tab 的 ladder JSON 已由 syncEditorsToDoc 回写。
+    for (ladderapp::PouDoc& owner : m_doc.pous) {
+        if (owner.kind == ladderapp::PouKind::Function) continue;
+        std::set<std::string> ownerVarNames;
+        for (const auto& v : owner.vars) {
+            std::string low;
+            for (char ch : v.name)
+                low += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            ownerVarNames.insert(low);
+        }
+        const auto compileOne = [&](const std::string& who,
+                                    const nlohmann::json& ldJson,
+                                    ladderapp::IrProgram* dst) -> bool {
+            if (dst == nullptr) return false;
+            const QByteArray bytes =
+                QJsonDocument(JsonToQJsonObject(ldJson)).toJson(QJsonDocument::Compact);
+            const QByteArray flat = QByteArray::fromStdString(
+                who);   // 成员展平名（仅用于内部临时变量命名空间）
+            char* irText = CompileLadderToIR(bytes.constData(),
+                                             m_doc.ethercat.cycleUs, flat.constData(),
+                                             &ldTypes);
+            const QString whoQ = QString::fromStdString(who);
+            const QVector<LdDiagRow> diags = TakeLadderDiagnosticRows();
+            if (irText == nullptr) {
+                QString detail;
+                for (const LdDiagRow& d : diags) {
+                    const QString shown = LdDiagTextOf(d);
+                    detail += QStringLiteral("\n  · %1").arg(shown);
+                    if (m_msgs != nullptr)
+                        m_msgs->AddMessage(MessagePanel::Error, shown, whoQ, 0,
+                                           LdDiagElementOf(d));
+                }
+                if (detail.isEmpty())
+                    detail = tr("\n  · 空梯级或编辑未完成的元件");
+                if (dialogs)
+                    ShowCritical(tr("保存失败"),
+                                 tr("梯形图 '%1' 编译 IR 失败：%2").arg(whoQ, detail));
+                return false;
+            }
+            for (const LdDiagRow& d : diags) {
+                if (d.fatal) continue;
+                if (m_msgs != nullptr)
+                    m_msgs->AddMessage(MessagePanel::Warning, LdDiagTextOf(d), whoQ, 0,
+                                       LdDiagElementOf(d));
+            }
+            json irJson = json::parse(irText, nullptr, false);
+            FreeString(irText);
+            ladderapp::IrProgram ir;
+            std::string err;
+            if (irJson.is_discarded() || !ladderapp::IrFromJson(irJson, ir, err)) {
+                if (m_msgs != nullptr)
+                    m_msgs->AddMessage(MessagePanel::Error,
+                                       tr("梯形图 '%1' IR 解析失败：%2")
+                                           .arg(whoQ, QString::fromStdString(err)));
+                return false;
+            }
+            RewriteLdMemberIr(&ir, ownerVarNames);
+            *dst = std::move(ir);
+            return true;
+        };
+        for (ladderapp::PouMemberDoc& mbr : owner.members) {
+            const std::string flat0 =
+                ladderapp::FlatMemberName(owner.name, mbr.name);
+            if (mbr.kind != ladderapp::PouMemberKind::Property) {
+                if (mbr.language == ladderapp::PouLanguage::Ld &&
+                    !compileOne(flat0, mbr.ladder, &mbr.ir))
+                    return false;
+            } else {
+                if (mbr.getter.present &&
+                    mbr.getter.language == ladderapp::PouLanguage::Ld &&
+                    !compileOne(flat0 + "_Get", mbr.getter.ladder, &mbr.getter.ir))
+                    return false;
+                if (mbr.setter.present &&
+                    mbr.setter.language == ladderapp::PouLanguage::Ld &&
+                    !compileOne(flat0 + "_Set", mbr.setter.ladder, &mbr.setter.ir))
+                    return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -5208,6 +5678,50 @@ bool EditorWindow::exportLadderTo(const QString& path, QString* why)
         return false;
     }
     return true;
+}
+
+//-----------------------------------------------------------------------------
+// 打印梯形图：与 exportLadderTo 同一条数据路径（画布 grab 整幅），落点从
+// 文件换成 QPrinter —— 按页宽等比缩放、纵向分页（每页画源图的一段）。
+// CODESYS 的打印走报表系统；这里是轻量口径：把当前 LD 页整幅打出来。
+//-----------------------------------------------------------------------------
+void EditorWindow::printLadder()
+{
+    MainControl* mc = activeLdControl();
+    QWidget* canvas = mc != nullptr ? ladderCanvasOf(mc) : nullptr;
+    if (canvas == nullptr) {
+        statusBar()->showMessage(tr("当前页不是梯形图：先切到 LD 页再打印。"), 6000);
+        return;
+    }
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setPageSize(QPageSize(QPageSize::A4));
+    printer.setPageOrientation(QPageLayout::Portrait);
+    QPrintDialog dlg(&printer, this);
+    dlg.setWindowTitle(tr("打印梯形图"));
+    if (dlg.exec() != QDialog::Accepted) return;
+    const QPixmap pm = canvas->grab();
+    if (pm.isNull()) {
+        QMessageBox::warning(this, tr("打印梯形图"), tr("画布渲染失败（拿不到整幅图）。"));
+        return;
+    }
+    QPainter p(&printer);
+    if (!p.isActive()) {
+        QMessageBox::warning(this, tr("打印梯形图"), tr("打不开打印机。"));
+        return;
+    }
+    const QRect page = printer.pageLayout().paintRectPixels(printer.resolution());
+    const qreal scale = page.width() / qMax<qreal>(1, pm.width());
+    int srcY = 0;
+    for (int pageNo = 0; srcY < pm.height(); ++pageNo) {
+        if (pageNo > 0) printer.newPage();
+        const int srcH = qMin(qRound(page.height() / scale), pm.height() - srcY);
+        if (srcH <= 0) break;
+        p.drawPixmap(QRect(0, 0, page.width(), qRound(srcH * scale)), pm,
+                     QRect(0, srcY, pm.width(), srcH));
+        srcY += srcH;
+    }
+    p.end();
+    statusBar()->showMessage(tr("已发送到打印机"), 8000);
 }
 
 void EditorWindow::exportLadderImage()
@@ -6159,8 +6673,355 @@ void EditorWindow::renamePou(const QString& name)
     if (reopenGlobals) openGlobalsTab();
     for (const QString& nm : affected)
         openPouTab(nm == name ? nn : nm);
-    m_stRefreshTimer.start(50);   // 补全词表/未声明扫描按新名重来
+    m_stRefreshTimer.start(50);   // 补全词/未声明扫描按新名重来
     setDirty(true);
+}
+
+// ============================================================================
+// POU 子对象（动作/方法/属性/转移）：添加 / 重命名 / 删除 / 页签关闭
+// 成员页签键约定："<宿主>::<成员>"（Task 6 建页时照此）。
+// ============================================================================
+
+namespace {
+
+// 成员 -> 合成 PouDoc（只为复用 createPouPage；synth.name = 页签键）。
+// acc 非空时按访问器（Get/Set）的语言与实现体合成。
+ladderapp::PouDoc MakeMemberSynth(const ladderapp::PouDoc& owner,
+                                  const ladderapp::PouMemberDoc& m,
+                                  const QString& key,
+                                  ladderapp::PropertyAccessor* acc)
+{
+    ladderapp::PouDoc s;
+    s.name = key.toStdString();
+    s.kind = owner.kind;
+    s.vars = m.vars;
+    if (acc != nullptr) {
+        s.language = acc->language;
+        s.text = acc->text;
+        s.fbd = acc->fbd;
+        s.sfc = acc->sfc;
+        s.ladder = acc->ladder;
+    } else {
+        s.language = m.language;
+        s.text = m.text;
+        s.fbd = m.fbd;
+        s.sfc = m.sfc;
+        s.ladder = m.ladder;
+    }
+    // ST：StPouEditor::SplitText 没有头行时整段会丢。补 "<kind> <key>" 头行；
+    // 方法形参 / Set 的 Value 形参随声明段一起灌（头仅解析用，不回写）。
+    if (s.language == ladderapp::PouLanguage::St) {
+        std::vector<ladderapp::VarDecl> decls = s.vars;
+        if (acc != nullptr) {
+            // 是 Set 访问器：体内可见 Value : propType
+            const bool isSet =
+                key.endsWith(QStringLiteral("::Set"));
+            if (isSet) {
+                decls.clear();
+                ladderapp::VarDecl v;
+                v.name = "Value";
+                v.cls = "INPUT";
+                v.type = m.propType;
+                decls.push_back(v);
+            } else {
+                decls.clear();
+            }
+        }
+        s.text = std::string(ladderapp::PouKindName(owner.kind)) + " " +
+                 key.toStdString() + "\n" +
+                 ladderapp::GenerateStDeclText(decls) + s.text;
+    }
+    return s;
+}
+
+const char* MemberIconKeyOf(ladderapp::PouMemberKind kind)
+{
+    using ladderapp::PouMemberKind;
+    switch (kind) {
+    case PouMemberKind::Action:     return "member_action";
+    case PouMemberKind::Method:     return "member_method";
+    case PouMemberKind::Property:   return "member_property";
+    case PouMemberKind::Transition: return "member_transition";
+    }
+    return "member_action";
+}
+
+} // namespace
+
+void EditorWindow::addMember(const QString& owner, int kindInt)
+{
+    ladderapp::PouDoc* ownerPou = m_doc.FindPou(owner.toStdString());
+    if (ownerPou == nullptr ||
+        ownerPou->kind == ladderapp::PouKind::Function)
+        return;   // FUNCTION 不可拥有子对象（树菜单也不会给入口）
+    const auto kind = ladderapp::PouMemberKind(kindInt);
+    NewMemberDialog dlg(kind, m_doc, owner, this);
+    if (MDialog::Exec(&dlg) != QDialog::Accepted)
+        return;
+    ladderapp::PouMemberDoc member = dlg.Result();
+    if (ladderapp::FindMember(*ownerPou, member.name) != nullptr) {
+        QMessageBox::warning(this, tr("添加对象"),
+                             tr("宿主 %1 下已存在名为 '%2' 的成员。")
+                                 .arg(owner, QString::fromStdString(member.name)));
+        return;
+    }
+    if (m_doc.FindPou(ladderapp::FlatMemberName(ownerPou->name, member.name)) !=
+        nullptr) {
+        QMessageBox::warning(this, tr("添加对象"),
+                             tr("内部展平名 %1 与现有 POU 冲突，请换个名字。")
+                                 .arg(QString::fromStdString(ladderapp::FlatMemberName(
+                                     ownerPou->name, member.name))));
+        return;
+    }
+    ownerPou->members.push_back(std::move(member));
+    m_explorer->Rebuild(m_doc);
+    setDirty(true);
+    openMemberTab(owner, QString::fromStdString(
+                             ownerPou->members.back().name));
+}
+
+void EditorWindow::deleteMember(const QString& owner, const QString& member)
+{
+    ladderapp::PouDoc* ownerPou = m_doc.FindPou(owner.toStdString());
+    if (ownerPou == nullptr) return;
+    if (ladderapp::FindMember(*ownerPou, member.toStdString()) == nullptr)
+        return;
+    const auto r = QMessageBox::question(
+        this, tr("删除成员"),
+        tr("确定删除 %1 的成员 '%2' 吗？打开中的该成员页签将一并关闭。")
+            .arg(owner, member),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (r != QMessageBox::Yes) return;
+    // 先回写其余页签的在途编辑，再关成员页、删模型，避免下一次回写把成员"复活"
+    syncEditorsToDoc();
+    closeMemberTab(owner, member);
+    auto& ms = ownerPou->members;
+    ms.erase(std::remove_if(ms.begin(), ms.end(),
+                            [&](const ladderapp::PouMemberDoc& x) {
+                                return x.name == member.toStdString();
+                            }),
+             ms.end());
+    m_explorer->Rebuild(m_doc);
+    setDirty(true);
+}
+
+void EditorWindow::renameMember(const QString& owner, const QString& member)
+{
+    ladderapp::PouDoc* ownerPou = m_doc.FindPou(owner.toStdString());
+    if (ownerPou == nullptr) return;
+    ladderapp::PouMemberDoc* m =
+        ladderapp::FindMember(*ownerPou, member.toStdString());
+    if (m == nullptr) return;
+    bool ok = false;
+    const QString s = QInputDialog::getText(this, tr("重命名成员"),
+                                            tr("新名称："), QLineEdit::Normal,
+                                            member, &ok);
+    if (!ok) return;
+    const QString nn = s.trimmed();
+    if (!QRegularExpression(IdentPattern()).match(nn).hasMatch()) {
+        QMessageBox::warning(this, tr("重命名成员"),
+                             tr("名称必须是合法标识符。"));
+        return;
+    }
+    if (nn == member) return;
+    if (ladderapp::FindMember(*ownerPou, nn.toStdString()) != nullptr) {
+        QMessageBox::warning(this, tr("重命名成员"),
+                             tr("宿主 %1 下已存在名为 '%2' 的成员。")
+                                 .arg(owner, nn));
+        return;
+    }
+    if (m_doc.FindPou(ladderapp::FlatMemberName(ownerPou->name,
+                                                nn.toStdString())) != nullptr) {
+        QMessageBox::warning(this, tr("重命名成员"),
+                             tr("内部展平名 %1 与现有 POU 冲突，请换个名字。")
+                                 .arg(QString::fromStdString(ladderapp::FlatMemberName(
+                                     ownerPou->name, nn.toStdString()))));
+        return;
+    }
+
+    syncEditorsToDoc();
+    closeMemberTab(owner, member);
+
+    const std::string old = member.toStdString();
+    const std::string neu = nn.toStdString();
+    const std::string oldFlat = ladderapp::FlatMemberName(ownerPou->name, old);
+    const std::string newFlat = ladderapp::FlatMemberName(ownerPou->name, neu);
+    // 成员访问形如 inst.Member(...) / THIS.Member —— 全工程 ST/IL 文本里的
+    // ".<旧名>" 重写；宿主本体里另有裸名调用（PRG 动作），一并重写。
+    const QRegularExpression dotRe(
+        QStringLiteral("\\.") + QRegularExpression::escape(member) +
+            QStringLiteral("\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression bareRe(
+        QStringLiteral("\\b") + QRegularExpression::escape(member) +
+            QStringLiteral("\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression flatRe(
+        QStringLiteral("\\b") +
+            QRegularExpression::escape(QString::fromStdString(oldFlat)) +
+            QStringLiteral("\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    for (auto& p : m_doc.pous) {
+        QString t = QString::fromStdString(p.text);
+        t.replace(dotRe, QStringLiteral(".") + nn);
+        if (p.name == ownerPou->name)
+            t.replace(bareRe, nn);
+        p.text = t.toStdString();
+        // LD/FBD/SFC 图形 JSON：调用盒存的是展平名
+        for (nlohmann::json* jj : {&p.ladder, &p.fbd, &p.sfc}) {
+            if (!jj->is_object() && !jj->is_array()) continue;
+            QString d = QString::fromStdString(jj->dump());
+            d.replace(flatRe, QString::fromStdString(newFlat));
+            nlohmann::json reparsed =
+                nlohmann::json::parse(d.toStdString(), nullptr, false);
+            if (!reparsed.is_discarded()) *jj = std::move(reparsed);
+        }
+    }
+    m->name = neu;
+    m_explorer->Rebuild(m_doc);
+    setDirty(true);
+}
+
+void EditorWindow::openMemberTab(const QString& owner, const QString& member)
+{
+    const QString key = owner + QStringLiteral("::") + member;
+    if (const auto exist = m_pouTabs.find(key); exist != m_pouTabs.end()) {
+        m_tabs->setCurrentWidget(exist->second.page);
+        return;
+    }
+    ladderapp::PouDoc* ownerPou = m_doc.FindPou(owner.toStdString());
+    if (ownerPou == nullptr) return;
+    ladderapp::PouMemberDoc* m =
+        ladderapp::FindMember(*ownerPou, member.toStdString());
+    if (m == nullptr) return;
+
+    if (m->kind == ladderapp::PouMemberKind::Property) {
+        // 属性页：外层 QTabWidget；Get/Set 各为合成成员体子页
+        auto* outer = new QTabWidget;
+        PouTab ot;
+        ot.isMember = true;
+        ot.ownerName = owner;
+        ot.lang = m->language;
+        ot.page = outer;
+        const auto addAcc = [&](bool present, const QString& suffix,
+                                ladderapp::PropertyAccessor* acc,
+                                const char* icon) {
+            if (!present) return;
+            const QString ak = key + QStringLiteral("::") + suffix;
+            PouTab at;
+            QWidget* ap = createPouPage(
+                MakeMemberSynth(*ownerPou, *m, ak, acc), &at);
+            at.isMember = true;
+            at.ownerName = owner;
+            m_pouTabs[ak] = at;
+            outer->addTab(ap, AppIcons::Get(QLatin1String(icon)), suffix);
+        };
+        addAcc(m->getter.present, QStringLiteral("Get"), &m->getter,
+               "accessor_get");
+        addAcc(m->setter.present, QStringLiteral("Set"), &m->setter,
+               "accessor_set");
+        m_pouTabs[key] = ot;
+        const int idx = m_tabs->addTab(
+            outer, AppIcons::Get(QStringLiteral("member_property")), member);
+        m_tabs->setCurrentIndex(idx);
+    } else {
+        PouTab t;
+        QWidget* page = createPouPage(
+            MakeMemberSynth(*ownerPou, *m, key, nullptr), &t);
+        t.isMember = true;
+        t.ownerName = owner;
+        m_pouTabs[key] = t;
+        const int idx = m_tabs->addTab(
+            page, AppIcons::Get(QLatin1String(MemberIconKeyOf(m->kind))),
+            member);
+        m_tabs->setCurrentIndex(idx);
+    }
+}
+
+void EditorWindow::syncMemberTab(const QString& key, const PouTab& tab)
+{
+    if (tab.editor == nullptr) return;   // 属性外层条目（无编辑器）
+    const QStringList parts = key.split(QStringLiteral("::"));
+    if (parts.size() < 2) return;
+    ladderapp::PouDoc* ownerPou = m_doc.FindPou(parts[0].toStdString());
+    if (ownerPou == nullptr) return;
+    ladderapp::PouMemberDoc* m =
+        ladderapp::FindMember(*ownerPou, parts[1].toStdString());
+    if (m == nullptr) return;
+    const bool accGet = parts.size() == 3 && parts[2] == QStringLiteral("Get");
+    const bool accSet = parts.size() == 3 && parts[2] == QStringLiteral("Set");
+    ladderapp::PropertyAccessor* acc =
+        accGet ? &m->getter : accSet ? &m->setter : nullptr;
+
+    // 实现体指针（成员或访问器同构）
+    std::string* text = acc != nullptr ? &acc->text : &m->text;
+    nlohmann::json* fbd = acc != nullptr ? &acc->fbd : &m->fbd;
+    nlohmann::json* sfc = acc != nullptr ? &acc->sfc : &m->sfc;
+    nlohmann::json* ld = acc != nullptr ? &acc->ladder : &m->ladder;
+    if (tab.lang == ladderapp::PouLanguage::Ld) {
+        if (auto* mc = qobject_cast<MainControl*>(tab.editor)) {
+            const json ladder = json::parse(
+                ldCircuitJson(mc).toUtf8().constData(), nullptr, false);
+            if (!ladder.is_discarded()) *ld = ladder;
+        }
+    } else {
+        switch (tab.lang) {
+        case ladderapp::PouLanguage::St:
+            if (auto* e = qobject_cast<StPouEditor*>(tab.editor))
+                *text = e->Body()->toPlainText().toStdString();
+            break;
+        case ladderapp::PouLanguage::Il:
+            if (auto* e = qobject_cast<QPlainTextEdit*>(tab.editor))
+                *text = e->toPlainText().toStdString();
+            break;
+        case ladderapp::PouLanguage::Fbd:
+            if (auto* e = qobject_cast<FbdEditor*>(tab.editor))
+                *fbd = ladderapp::FbdToJson(e->Graph());
+            break;
+        case ladderapp::PouLanguage::Sfc:
+            if (auto* e = qobject_cast<SfcEditor*>(tab.editor))
+                *sfc = ladderapp::SfcToJson(e->Chart());
+            break;
+        default: break;
+        }
+    }
+    // 方法形参（非 ST 的 tab.decl；ST 的声明区在 StPouEditor 内；访问器不写）
+    if (acc == nullptr && m->kind == ladderapp::PouMemberKind::Method) {
+        if (tab.decl != nullptr)
+            m->vars = tab.decl->Vars();
+        else if (auto* e = qobject_cast<StPouEditor*>(tab.editor))
+            m->vars = e->Decl()->Vars();
+    }
+}
+
+void EditorWindow::closeMemberTab(const QString& owner, const QString& member)
+{
+    const QString key = owner + QStringLiteral("::") + member;
+    // 1) 回写全部相关条目（外层+Get/Set），释放 LD 实例
+    for (const auto& [k, t] : m_pouTabs) {
+        if (k != key && !k.startsWith(key + QStringLiteral("::"))) continue;
+        syncMemberTab(k, t);
+        if (t.lang == ladderapp::PouLanguage::Ld) {
+            if (auto* mc = qobject_cast<MainControl*>(t.editor)) mc->Release();
+        }
+        m_ldSnapshots.erase(k);
+    }
+    // 2) 顶层 m_tabs 移除外层页（内层子页随父部件一起删除）
+    if (const auto ot = m_pouTabs.find(key); ot != m_pouTabs.end()) {
+        const int index = m_tabs->indexOf(ot->second.page);
+        if (index >= 0) {
+            m_tabs->removeTab(index);
+            ot->second.page->deleteLater();
+        }
+    }
+    // 3) 擦除全部相关条目
+    for (auto it = m_pouTabs.begin(); it != m_pouTabs.end();) {
+        if (it->first == key ||
+            it->first.startsWith(key + QStringLiteral("::")))
+            it = m_pouTabs.erase(it);
+        else
+            ++it;
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -6783,7 +7644,8 @@ bool CompilePouIrBodiesFor(const ladderapp::ProjectDoc& doc, const std::string& 
     std::vector<std::pair<std::string, std::string>> extDeclsList;
     for (const auto& [n, t] : ladderapp::VisibleVarDecls(doc))
         extDeclsList.push_back({n, t});
-    const FbBatch fb = CompileFbBatch(fbPous, projDir, &types, cycleUs, &extDeclsList);
+    const FbBatch fb = CompileFbBatch(fbPous, projDir, &types, cycleUs, &extDeclsList,
+                                      &doc);
     for (const auto& n : names) {
         const auto it = fb.builds.find(n);
         if (it != fb.builds.end() && it->second.ok) {
@@ -6928,7 +7790,8 @@ void EditorWindow::checkSyntax()
     std::vector<std::pair<std::string, std::string>> extDeclsList;
     for (const auto& [n, t] : ladderapp::VisibleVarDecls(m_doc)) extDeclsList.push_back({n, t});
     const FbBatch fb = CompileFbBatch(fbPous, ProjDirOf(m_filePath), &types,
-                                      m_doc.ethercat.cycleUs, &extDeclsList);
+                                      m_doc.ethercat.cycleUs, &extDeclsList,
+                                      &m_doc);
     for (size_t i = 0; i < fb.errors.size(); ++i) {
         const auto& [pouName, line, msg] = fb.errors[i];
         // element：SFC 的画布图元 id（FB/FUNCTION 也能用 SFC 写，别丢了定位）
@@ -7113,7 +7976,8 @@ void EditorWindow::refreshStSupport()
     std::vector<std::pair<std::string, std::string>> extDeclsList;
     for (const auto& [n, t] : ladderapp::VisibleVarDecls(m_doc)) extDeclsList.push_back({n, t});
     const FbBatch fb = CompileFbBatch(fbPous, ProjDirOf(m_filePath), &types,
-                                      m_doc.ethercat.cycleUs, &extDeclsList);
+                                      m_doc.ethercat.cycleUs, &extDeclsList,
+                                      &m_doc);
     // 导入的 POU 归属哪个库：输入助手按库名分组（与 CODESYS 一样，库条目归在
     // 库名下而不是 "Project POUs"），版本号取库的版本
     std::map<std::string, const ladderapp::LibraryRef*> libOfPou;
@@ -7197,6 +8061,42 @@ void EditorWindow::refreshStSupport()
         }
         words << QString::fromStdString(p.name);      // POU 名可补全
         nonVarNames << QString::fromStdString(p.name);  // 但它不是变量
+    }
+
+    // POU 成员（动作/方法/属性/转移）的展平 FUNCTION：fb.catalog 里 ownerFb/baseName
+    // 非空的条目就是。LD 调用盒 / FBD POU 块按展平名选成员，输入助手按宿主分组展示。
+    {
+        QSet<QString> haveNames;
+        for (const auto& e : cat) haveNames.insert(e.name);
+        for (const auto& sig : fb.catalog) {
+            if (sig.ownerFb.empty() || sig.baseName.empty()) continue;
+            const QString flat = QString::fromStdString(sig.name);
+            if (haveNames.contains(flat)) continue;
+            StCallPouInfo info;
+            info.name = flat;
+            info.isFunctionBlock = false;
+            const auto toParam = [](const ladderapp::StParamInfo& p) {
+                StCallParamInfo q;
+                q.name = QString::fromStdString(p.name);
+                q.type = QString::fromStdString(p.type);
+                q.dir = QStringLiteral("VAR_INPUT");
+                return q;
+            };
+            for (const auto& p : sig.inputs) {
+                info.inputs << QString::fromStdString(p.name);
+                info.params.push_back(toParam(p));
+            }
+            // 返回槽（成员原名）作为唯一输出；VOID 成员没有
+            if (!sig.retVar.empty())
+                info.outputs << QString::fromStdString(sig.retVar);
+            info.library = tr("%1 的成员").arg(
+                QString::fromStdString(sig.ownerFb));
+            info.group = tr("POU 成员");
+            info.version = QStringLiteral("Project, 0.1.0");
+            cat.push_back(std::move(info));
+            words << flat;
+            nonVarNames << flat;
+        }
     }
 
     // 共享变量：全局 + 各 LD POU IR 符号 + ioBits + 轴状态变量
@@ -7625,6 +8525,18 @@ bool EditorWindow::gateGraphNames(const QString& pouName, const QString& text,
             own << QString::fromStdString(v.name);
         scope.AddDeclared(own);
     }
+    // 成员体还可见宿主 POU 的变量（动作/方法/属性/转移 同 CODESYS）
+    if (const auto mit = m_pouTabs.find(pouName);
+        mit != m_pouTabs.end() && mit->second.isMember &&
+        !mit->second.ownerName.isEmpty()) {
+        if (const ladderapp::PouDoc* op = m_doc.FindPou(
+                mit->second.ownerName.toStdString())) {
+            QStringList own;
+            for (const auto& v : op->vars)
+                own << QString::fromStdString(v.name);
+            scope.AddDeclared(own);
+        }
+    }
 
     QStringList names;
     if (asWord) {
@@ -7775,6 +8687,37 @@ void EditorWindow::refreshLdUndeclaredNow(const QString& pouName)
     else               m_ldUndeclared.insert(pouName, und);
     if (DrawWidget* dw = ladderCanvasOf(it->second.page))
         dw->SetUndeclaredNames(und);
+}
+
+// 运行期快照核对：这一帧里有没有"本 POU 用到了却没在变量表声明"的变量。
+// 为什么必须在这里喊：运行期对未声明名是"自动建槽照常执行"（IrInterpreter 的
+// SetVar 与本地仿真器的 SetSimulationVariable 同此，见各自注释），所以画布上
+// 照样点亮、值也照样有 —— 用户看到的就是"没定义却能亮"。
+// 判据直接复用 m_ldUndeclared（画布红浪线那一份，由 m_scope + 本 POU 实时声明表
+// 算出），不另写一套符号比较：两处各算各的，迟早会在"哪些名字算未声明"上分叉。
+// 只报不拦：本地试跑仍可用，但"下载到设备"前必须补齐声明。
+void EditorWindow::reportUndeclaredLive(const QString& pouName,
+                                        const std::map<std::string, long long>& values)
+{
+    if (m_msgs == nullptr || values.empty()) return;
+    const auto it = m_ldUndeclared.constFind(pouName);
+    if (it == m_ldUndeclared.constEnd() || it->isEmpty()) return;
+    QStringList hit;
+    for (const auto& kv : values) {
+        if (it->contains(QString::fromStdString(kv.first).toLower()))
+            hit << QString::fromStdString(kv.first);
+    }
+    if (hit.isEmpty()) return;
+    hit.sort();
+    const QString names = hit.join(QLatin1String(", "));
+    if (m_undeclaredLiveReported.value(pouName) == names) return;   // 同一组别再刷
+    m_undeclaredLiveReported.insert(pouName, names);
+    m_msgs->AddMessage(MessagePanel::Warning,
+                       tr("%1: 变量 %2 未在变量表声明；本机运行按新变量自动建槽执行"
+                          "（画布会点亮），下载到设备前请先在变量表声明。")
+                           .arg(pouName, names),
+                       pouName);
+    statusBar()->showMessage(tr("%1 有未声明变量：%2").arg(pouName, names), 8000);
 }
 
 QString EditorWindow::currentLdPouName() const
@@ -7971,7 +8914,8 @@ bool EditorWindow::buildDebugImage(const ladderapp::ProjectDoc& doc,
     std::vector<std::pair<std::string, std::string>> extDeclsList;
     for (const auto& [n, t] : ladderapp::VisibleVarDecls(doc)) extDeclsList.push_back({n, t});
     const FbBatch fb = CompileFbBatch(fbPous, projDir, &types,
-                                      doc.ethercat.cycleUs, &extDeclsList);
+                                      doc.ethercat.cycleUs, &extDeclsList,
+                                      &doc);
     if (!fb.ok) {
         QString msg;
         for (const auto& [pouName, line, m] : fb.errors)
@@ -8929,12 +9873,18 @@ void EditorWindow::refreshDebugVars()
         // 调试面板实时、声明表实时、梯形图方块芯片却停在初始态（线圈不亮）。
         // 在线监控走 onMonitorVars 那条链（m_monitorState 把关），本机仿真
         // 不经过那里 —— 芯片因此一直是死的，此处补齐。
+        // G12（可见区过滤）：与 onMonitorVars 同口径 —— 快照只灌当前可见的 LD 页，
+        // 隐藏页的全模型中间码重放是纯浪费；切回来时下一拍自然补上。
+        const QString activePou = currentPouName();
         for (auto& kv : m_pouTabs) {
             PouTab& tab = kv.second;
             if (tab.lang == ladderapp::PouLanguage::Ld) {
                 auto* mc = qobject_cast<MainControl*>(tab.editor);
-                if (mc != nullptr && mc->GetSimulate() != nullptr)
+                if (mc != nullptr && mc->GetSimulate() != nullptr
+                    && kv.first == activePou) {
                     mc->GetSimulate()->PushMonitorValues(numeric, text);
+                    reportUndeclaredLive(kv.first, numeric);
+                }
             } else if (tab.lang == ladderapp::PouLanguage::St) {
                 auto* e = qobject_cast<StPouEditor*>(tab.editor);
                 if (e != nullptr && e->Body() != nullptr) {
@@ -8960,6 +9910,8 @@ void EditorWindow::refreshDebugVars()
                     live.insert(kk.mid(prefix.size()));
                 }
                 se->SetLiveSteps(live);
+                // 转换条件真值着色（与在线链 onMonitorVars 同口径）
+                se->SetLiveTransitions(LiveSfcTransitions(kv.first, numeric, se));
             } else if (tab.lang == ladderapp::PouLanguage::Fbd) {
                 auto* fe = qobject_cast<FbdEditor*>(tab.editor);
                 if (fe != nullptr) fe->SetLiveValues(numeric, text);
@@ -9199,14 +10151,16 @@ void EditorWindow::updateEditMenuState()
     enable(m_actCopy, hasText || ld || fbd != nullptr);
     enable(m_actPaste, editable && (hasText || ldClip || fbdClip));
     enable(m_actDelete, editable && (ld || graph));   // 文本删除沿用键盘 Delete
-    // 查找/替换只对文本页成立：LD/FBD/SFC 画布没有可扫描的字符缓冲。
-    // 置灰时把原因写进 tooltip —— 否则用户以为这个功能"坏了"。
+    // 查找/替换：文本页走字符缓冲；LD 图形页走 MainControl 的实参表遍历
+    //（CODESYS IEditorBasedFindReplace 口径）。FBD/SFC 仍置灰 —— 没有文本
+    // 缓冲也没有实参表。置灰时把原因写进 tooltip —— 否则用户以为"坏了"。
+    const bool ldFind = ld;
     const QString graphTip =
         tr("当前页是图形画布，没有可查找的文本；切到 ST/IL 页签或声明区的源码视图再试");
     for (const QPointer<QAction>& a : { m_actFind, m_actReplace }) {
         if (a == nullptr) continue;
-        a->setEnabled(hasText);
-        a->setToolTip(hasText ? QString() : graphTip);
+        a->setEnabled(hasText || ldFind);
+        a->setToolTip((hasText || ldFind) ? QString() : graphTip);
         a->setStatusTip(a->toolTip().isEmpty()
                             ? tr("在当前页的文本里查找/替换")
                             : graphTip);

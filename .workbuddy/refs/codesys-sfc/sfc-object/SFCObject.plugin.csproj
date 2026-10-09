@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk.WindowsDesktop">
+  <PropertyGroup>
+    <AssemblyName>SFCObject.plugin</AssemblyName>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <UseWindowsForms>True</UseWindowsForms>
+    <TargetFramework>net40</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>11.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <PropertyGroup>
+    <RootNamespace />
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="_3S.CoDeSys.SFCObject.Resources.SFCSmall.ico" />
+    <None Remove="_3S.CoDeSys.SFCObject.Resources.SFCActionAssociation.ico" />
+    <None Remove="_3S.CoDeSys.SFCObject.Resources.SFCBranch.ico" />
+    <None Remove="_3S.CoDeSys.SFCObject.Resources.SFCJump.ico" />
+    <None Remove="_3S.CoDeSys.SFCObject.Resources.SFCMacro.ico" />
+    <None Remove="_3S.CoDeSys.SFCObject.Resources.SFCStep.ico" />
+    <None Remove="_3S.CoDeSys.SFCObject.Resources.SFCTrans.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.SFCObject.Resources.SFCSmall.ico" LogicalName="_3S.CoDeSys.SFCObject.Resources.SFCSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.SFCObject.Resources.SFCActionAssociation.ico" LogicalName="_3S.CoDeSys.SFCObject.Resources.SFCActionAssociation.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.SFCObject.Resources.SFCBranch.ico" LogicalName="_3S.CoDeSys.SFCObject.Resources.SFCBranch.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.SFCObject.Resources.SFCJump.ico" LogicalName="_3S.CoDeSys.SFCObject.Resources.SFCJump.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.SFCObject.Resources.SFCMacro.ico" LogicalName="_3S.CoDeSys.SFCObject.Resources.SFCMacro.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.SFCObject.Resources.SFCStep.ico" LogicalName="_3S.CoDeSys.SFCObject.Resources.SFCStep.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.SFCObject.Resources.SFCTrans.ico" LogicalName="_3S.CoDeSys.SFCObject.Resources.SFCTrans.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="Core" />
+    <Reference Include="SFCObject" />
+    <Reference Include="CommonUtility" />
+    <Reference Include="Utilities" />
+    <Reference Include="InputAssistant" />
+    <Reference Include="ProjectInfoObject" />
+    <Reference Include="TransitionObject" />
+    <Reference Include="ProjectLocalization" />
+    <Reference Include="ActionObject" />
+    <Reference Include="ProjectCompare" />
+    <Reference Include="Refactoring" />
+    <Reference Include="LibManObject" />
+    <Reference Include="WorkspaceObject" />
+    <Reference Include="Controls" />
+    <Reference Include="ImplementationObject" />
+    <Reference Include="PropertyObject" />
+    <Reference Include="POUObject" />
+    <Reference Include="VarDeclObject" />
+    <Reference Include="ApplicationObject" />
+  </ItemGroup>
+</Project>

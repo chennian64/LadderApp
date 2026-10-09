@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk.WindowsDesktop">
+  <PropertyGroup>
+    <AssemblyName>NWLEditor.plugin</AssemblyName>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <UseWindowsForms>True</UseWindowsForms>
+    <TargetFramework>net40</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>11.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <PropertyGroup>
+    <RootNamespace />
+  </PropertyGroup>
+  <ItemGroup />
+  <ItemGroup>
+    <Reference Include="System.Core" />
+    <Reference Include="Core" />
+    <Reference Include="Utilities" />
+    <Reference Include="IECTextEditor" />
+    <Reference Include="STObject" />
+    <Reference Include="OnlineUI" />
+    <Reference Include="ActionObject" />
+    <Reference Include="TextDocument" />
+    <Reference Include="Controls" />
+    <Reference Include="NWLObject" />
+    <Reference Include="Breakpoints" />
+    <Reference Include="InputAssistant" />
+    <Reference Include="AutoDeclare" />
+    <Reference Include="ToolBox" />
+    <Reference Include="POUImage" />
+    <Reference Include="LibManObject" />
+    <Reference Include="ProjectCompare" />
+    <Reference Include="POUEditor" />
+    <Reference Include="PropertyEditor" />
+    <Reference Include="Bookmarks" />
+    <Reference Include="MethodEditor" />
+    <Reference Include="TransitionEditor" />
+    <Reference Include="ActionEditor" />
+    <Reference Include="LanguageModelUtilities" />
+    <Reference Include="ProjectLocalization" />
+    <Reference Include="Refactoring" />
+    <Reference Include="LibManEditor" />
+    <Reference Include="POUObject" />
+    <Reference Include="MethodObject" />
+    <Reference Include="PropertyObject" />
+    <Reference Include="TransitionObject" />
+    <Reference Include="ImplementationObject" />
+    <Reference Include="ApplicationObject" />
+    <Reference Include="VarDeclObject" />
+  </ItemGroup>
+</Project>

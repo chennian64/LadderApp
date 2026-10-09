@@ -66,7 +66,13 @@ public:
                              const std::vector<std::string>& externalVars = {},
                              const StPouCatalog* catalog = nullptr,
                              const std::vector<std::pair<std::string, std::string>>* typedVars =
-                                 nullptr);
+                                 nullptr,
+                             // 宿主作用域（动作 / 属性访问器子对象）：这些名字是宿主 POU
+                             // 的变量，体里写裸名，规范槽名 = selfPrefix_名字；StLink 在调用
+                             // 点按实例前缀折回。本 POU 同名局部变量优先（不出现在此表即可）。
+                             const std::vector<std::pair<std::string, std::string>>* ownerVars =
+                                 nullptr,
+                             const std::string& selfPrefix = "__self");
 };
 
 } // namespace ladderapp

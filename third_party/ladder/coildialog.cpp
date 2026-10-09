@@ -2,17 +2,17 @@
 // Copyright 2007 Jonathan Westhues
 //
 // This file is part of LDmicro.
-// 
+//
 // LDmicro is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
-// 
+//
 // LDmicro is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU General Public License for more details.
-// 
+//
 // You should have received a copy of the GNU General Public License
 // along with LDmicro.  If not, see <http://www.gnu.org/licenses/>.
 //------
@@ -25,52 +25,27 @@
 #include <stdio.h>
 #include "ldmicro.h"
 #include "maincontrols.h"
-// 按 Source 单选拼出**即将写回元件的完整操作数名**（与 accept 分支同一套前缀、
-// 同一套截断宽度）：描述回填与提交前的符号校验共用一份拼法，不会两边不一致。
-// 目标字段是 ElemLeaf::d.coil.name（MAX_NAME_LEN 宽），按调用处的 16/20 截断。
-static void ComposeInto(QRadioButton* SourceInternalRelayRadio,
-                        QRadioButton* SourceMcuPinRadio,
-                        QLineEdit* NameTextbox, char *name2)
+
+// CODESYS 式属性框：不再有 R(内部继电器)/Y(MCU 引脚) 的 "Source" 单选 ——
+// 操作数就是**一个名字**（工程变量，或 %IX/%QX/%MX 直接地址）。方向由地址
+//（或变量绑定的地址）决定，对话框不拼前缀、不改写名字。目标字段是
+// ElemLeaf::d.coil.name（MAX_NAME_LEN 宽），超长报诊断，不静默截断。
+static void CopyNameInto(QLineEdit* NameTextbox, char *name2)
 {
-    // 同 contactsdialog：上限跟字段（MAX_NAME_LEN）走，超长报诊断，不静默截断。
-    const QByteArray u = NameTextbox->text().toUtf8();
-    const char *src = u.constData();
-    name2[0] = '\0';
-    if(SourceInternalRelayRadio->isChecked()){
-        name2[0] = 'R';
-        LdUtil::CopyBack(name2 + 1, static_cast<size_t>(MAX_NAME_LEN - 1), src);
-    } else if(SourceMcuPinRadio->isChecked()){
-        name2[0] = 'Y';
-        LdUtil::CopyBack(name2 + 1, static_cast<size_t>(MAX_NAME_LEN - 1), src);
-    } else {
-        LdUtil::CopyBack(name2, static_cast<size_t>(MAX_NAME_LEN), src);
-    }
+    const QByteArray u = NameTextbox->text().trimmed().toUtf8();
+    LdUtil::CopyBack(name2, static_cast<size_t>(MAX_NAME_LEN), u.constData());
 }
 
-// 只有 "Variable bit" 那一支落在工程变量空间；R（内部继电器）/Y（MCU 输出引脚）
-// 是梯形图自己的位单元，工程符号表里永远没有它们 —— 按 §27.9 的口径放行。
-static bool IsProjectVariableSource(QRadioButton* SourceInternalRelayRadio,
-                                    QRadioButton* SourceMcuPinRadio)
+static void NameChanged(QLineEdit* NameTextbox, QLineEdit* DescTextbox)
 {
-    return !(SourceInternalRelayRadio->isChecked() ||
-             SourceMcuPinRadio->isChecked());
-}
-
-static void NameChanged(QRadioButton* SourceInternalRelayRadio,
-                        QRadioButton* SourceMcuPinRadio,
-                        QLineEdit* NameTextbox,
-                        QLineEdit* DescTextbox){
     char name2[MAX_NAME_LEN];
-    ComposeInto(SourceInternalRelayRadio, SourceMcuPinRadio, NameTextbox, name2);
+    CopyNameInto(NameTextbox, name2);
     DescTextbox->setText(EditorServices::GetDescription(name2));
 }
 void Dialogs::ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly,
                              BOOL *rising, BOOL *falling, char *name)
 {
     QDialog* CoilDialog;
-    QRadioButton* SourceInternalRelayRadio;
-    QRadioButton* SourceMcuPinRadio;
-    QRadioButton* SourceVariableBitRadio;
     QRadioButton* NegatedRadio;
     QRadioButton* NormalRadio;
     QRadioButton* SetOnlyRadio;
@@ -81,13 +56,11 @@ void Dialogs::ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly,
     QLineEdit*    DescTextbox;
     QGridLayout* CoilGrid;
     QGroupBox* grouper = new QGroupBox(QObject::tr("Type"));
-    QGroupBox* grouper2 = new QGroupBox(QObject::tr("Source"));
     QGroupBox* grouperName = new QGroupBox(QObject::tr("Name"));
     QGridLayout *TypeGrid = new QGridLayout();
-    QGridLayout *SourceGrid = new QGridLayout();
     QGridLayout *NameGrid = new QGridLayout();
     CoilDialog = UiPort::CreateWindowClient(QObject::tr("Coil"),
-        100, 100, 450, 115, nullptr);
+        100, 100, 420, 115, nullptr);
     CoilGrid = new QGridLayout(CoilDialog);
     CoilDialog->setWindowTitle(QObject::tr("Coil"));
     // CoilDialog->setFixedSize(359,115);
@@ -110,84 +83,67 @@ void Dialogs::ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly,
 
     CoilGrid->setSpacing(3);
     TypeGrid->setSpacing(3);
-    SourceGrid->setSpacing(3);
+    NameGrid->setSpacing(3);
 
-    SourceInternalRelayRadio = new QRadioButton(QObject::tr("Internal Relay"), CoilDialog);
-    SourceMcuPinRadio = new QRadioButton(QObject::tr("Pin on MCU"), CoilDialog);
-    SourceVariableBitRadio = new QRadioButton(QObject::tr("Variable bit"), CoilDialog);
-    SourceGrid->addWidget(SourceInternalRelayRadio,0,0);
-    SourceGrid->addWidget(SourceMcuPinRadio,1,0);
-    SourceGrid->addWidget(SourceVariableBitRadio,2,0);
-    SourceGrid->addItem(
-                new QSpacerItem(SetOnlyRadio->width(),
-                                SetOnlyRadio->height()), 2, 0);
     QLabel* textLabel = new QLabel(QObject::tr("Name:"));
     QLabel* descLabel = new QLabel(QObject::tr("Description:"));
     NameTextbox = new QLineEdit();
     UiPort::FixedFont(NameTextbox);
-    NameTextbox->setMinimumWidth(160);   // 固定宽度会在窄对话框里被压成一条缝
+    NameTextbox->setMinimumWidth(220);   // 放下 %QX0.0 这类直接地址不显挤
     // 操作数自动补全（候选词由编辑器经钩子给，见 EditorServices::OperandWords）
     EditorServices::AttachOperandCompleter(NameTextbox);
     DescTextbox = new QLineEdit();
     UiPort::FixedFont(DescTextbox);
-    DescTextbox->setMinimumWidth(160);
+    DescTextbox->setMinimumWidth(220);
     NameGrid->addWidget(textLabel,0,0);
     NameGrid->addWidget(NameTextbox,0,1);
-    NameGrid->addWidget(descLabel,1,0);
-    NameGrid->addWidget(DescTextbox,1,1);
+    // 地址即方向的提示（CODESYS 直接地址语法）：让用户知道不用再选"内部/引脚"
+    QLabel* addrHint = new QLabel(QObject::tr(
+        "Variable or direct address (%IX0.0 input / %QX0.0 output / %MX0.0 internal)"));
+    // 用调色板里的"禁用文本"灰（深/浅主题都自适应），不要硬编码 gray
+    addrHint->setStyleSheet(QStringLiteral("color: ")
+        + QApplication::palette().color(QPalette::Disabled, QPalette::WindowText).name()
+        + QStringLiteral(";"));
+    addrHint->setWordWrap(false);
+    NameGrid->addWidget(addrHint,1,0,1,2);
+    NameGrid->addWidget(descLabel,2,0);
+    NameGrid->addWidget(DescTextbox,2,1);
     grouper->setLayout(TypeGrid);
-    grouper2->setLayout(SourceGrid);
     grouperName->setLayout(NameGrid);
-    CoilGrid->addWidget(grouper2,0,0,4,1);
-    CoilGrid->addWidget(grouperName,0,1,1,1);
-    CoilGrid->addWidget(grouper,1,1,3,1);
-    CoilGrid->addWidget(ButtonBox,0,2);
+    CoilGrid->addWidget(grouperName,0,0);
+    CoilGrid->addWidget(grouper,1,0);
+    CoilGrid->addWidget(ButtonBox,0,1,2,1,Qt::AlignTop);
     // 提交前的符号校验（跨 DLL 钩子见 simpledialog.cpp 文件头）：拼错的名字过去
     // 被静默收下，红线要等编辑器的 IR 防抖才出，也没有就地声明的入口。
     // 拦住时不关窗，光标回到名字框让用户改名。
     QObject::connect(ButtonBox, &QDialogButtonBox::accepted, CoilDialog, [=] {
-        if(IsProjectVariableSource(SourceInternalRelayRadio, SourceMcuPinRadio)) {
-            char name2[MAX_NAME_LEN] = {};
-            ComposeInto(SourceInternalRelayRadio, SourceMcuPinRadio,
-                        NameTextbox, name2);
-            if(!EditorServices::CheckOperandNames(
-                   { QString::fromUtf8(name2) })) {
-                NameTextbox->setFocus();
-                NameTextbox->selectAll();
-                return;
-            }
+        char name2[MAX_NAME_LEN] = {};
+        CopyNameInto(NameTextbox, name2);
+        if(name2[0] == '\0') {
+            NameTextbox->setFocus();
+            return;
+        }
+        if(!EditorServices::CheckOperandNames(
+               { QString::fromUtf8(name2) })) {
+            NameTextbox->setFocus();
+            NameTextbox->selectAll();
+            return;
         }
         CoilDialog->accept();
     });
     QObject::connect(ButtonBox, SIGNAL(rejected()), CoilDialog, SLOT(reject()));
     QObject::connect(NameTextbox, &QLineEdit::textChanged, CoilDialog, [&](const QString& text){
         Q_UNUSED(text)
-        NameChanged(SourceInternalRelayRadio,SourceMcuPinRadio,NameTextbox,DescTextbox);
-    });
-    QObject::connect(SourceInternalRelayRadio, &QRadioButton::clicked, CoilDialog, [&](){
-        NameChanged(SourceInternalRelayRadio,SourceMcuPinRadio,NameTextbox,DescTextbox);
-    });
-    QObject::connect(SourceMcuPinRadio, &QRadioButton::clicked, CoilDialog, [&](){
-        NameChanged(SourceInternalRelayRadio,SourceMcuPinRadio,NameTextbox,DescTextbox);
-    });
-    QObject::connect(SourceVariableBitRadio, &QRadioButton::clicked, CoilDialog, [&](){
-        NameChanged(SourceInternalRelayRadio,SourceMcuPinRadio,NameTextbox,DescTextbox);
+        NameChanged(NameTextbox,DescTextbox);
     });
     // 同 ContactsDialog：掩码要放行 IEC 直接地址（%QX0.0/%MW8_000），语义校验仍在
     // codegen 一侧。
     NameTextbox->setValidator(
         new QRegularExpressionValidator(QRegularExpression(kOperandNamePattern)));
 
-    if(name[0] == 'R') {
-        SourceInternalRelayRadio->setChecked(TRUEQ);
-        NameTextbox->setText(name + 1);
-    } else if(name[0] == 'X'||name[0] == 'Y') {
-        SourceMcuPinRadio->setChecked(TRUEQ);
-        NameTextbox->setText(name + 1);
-    } else {
-        SourceVariableBitRadio->setChecked(TRUEQ);
-        NameTextbox->setText(name);
-    }
+    // 名字原样回显：旧工程的 R0/X1/Y2 前缀名也整串显示，用户可保留或改成
+    // CODESYS 式名字/地址，对话框不再剥前缀也不再补前缀。
+    NameTextbox->setText(name);
     DescTextbox->setText(EditorServices::GetDescription(name));
     if(*negated) {
         NegatedRadio->setChecked(TRUEQ);
@@ -203,14 +159,14 @@ void Dialogs::ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly,
         NormalRadio->setChecked(TRUEQ);
     }
     NameTextbox->setFocus();
-    UiPort::FitDialog(CoilDialog, 480);
+    NameTextbox->selectAll();
+    UiPort::FitDialog(CoilDialog, 460);
     int ret = Dialogs::Exec(CoilDialog);
     switch(ret)
     {
     case QDialog::Accepted:
     {
-        // 与校验那步共用 ComposeInto：拼法只有一份
-        ComposeInto(SourceInternalRelayRadio, SourceMcuPinRadio, NameTextbox, name);
+        CopyNameInto(NameTextbox, name);
         EditorServices::AddDescription(name,const_cast<char *>(DescTextbox->text().toStdString().c_str()));
         // 五种形态互斥：每一项都要把**其余四项**显式清零。只置自己那一项的话，
         // 从"置位"改成"上升沿"会留下 setOnly，而 codegen 里先命中的分支会赢 ——
@@ -260,9 +216,6 @@ void Dialogs::ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly,
         case QDialog::Rejected:
         break;
     }
-    delete SourceInternalRelayRadio;
-    delete SourceMcuPinRadio;
-    delete SourceVariableBitRadio;
     delete NormalRadio;
     delete NegatedRadio;
     delete SetOnlyRadio;

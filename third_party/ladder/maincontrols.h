@@ -70,11 +70,15 @@ public:
     // ---- 属性对话框提交操作数时的符号校验（跨 DLL 钩子的库内出口）----
     // 实现体与钩子存储在 simpledialog.cpp；钩子本体是 export.h 的
     // SetOperandCheckCallback，注册方是编辑器（符号表在那里，库内一张表都没有）。
-    // names = 这次要落库的操作数名（由各对话框自己挑：只有落在工程变量空间里的
-    // 才交过来，X/Y/R/T/C 位单元那些不交）。返回 false = 拦住这次提交，
-    // 对话框保持打开让用户改名。没注册钩子（独立跑 ldmicro）时一律放行 ——
-    // 库没有符号表，判不了也不能瞎判。
+    // names = 这次要落库的操作数名。CODESYS 式属性框里名字就是一个操作数
+    //（变量名或 %IX/%QX/%MX 直接地址；'%' 地址宿主侧直接放行）。返回
+    // false = 拦住这次提交，对话框保持打开让用户改名。没注册钩子（独立跑
+    // ldmicro）时一律放行 —— 库没有符号表，判不了也不能瞎判。
     static bool CheckOperandNames(const QStringList& names);
+    // 名字是不是当前梯形图程序里的定时器/计数器元件实例（触点引用实例名即读
+    // 其完成位，codegen 直接识别，不进工程变量符号表）。属性框对这类名字不走
+    // 未声明校验 —— 对应旧版 "Timer pin/Counter pin" 来源单选的放行口径。
+    static bool IsTimerCounterOperand(const char* name);
     // 对话框收工、值已写回：通知宿主立刻重算一次未声明红线（LD_NAME_DONE），
     // 让红线"编辑即出"，而不是等 IR 防抖那一轮
     static void NotifyOperandsCommitted();
@@ -314,7 +318,13 @@ public:
     // MoveCursorNear 的同一套几何）；ABOVE/BELOW 走 Circuit::DragMoveToParallel
     // 把当前选中元件搬/复制成 target 的上/下并联支路（显式方位，不靠几何推断）。
     // copy=true 为复制。整段事务包在一次 CHANGING_PROGRAM 里，撤销一步到位。
+    // SELECTED_INSIDE (G5): dropped dead-centre on a same-family element --
+    // whole-element replacement via Circuit::ReplaceSelectedElementAt.
     void DropElementAtSpot(int gx, int gy, ElemLeaf *target, int spot, bool copy);
+    // Drag-rung reorder landing (G3, CODESYS: drag the network margin bar):
+    // move rung `from` to the boundary `before` (see Circuit::MoveRungTo).
+    // Same transaction shape as DropElementAtSpot (one undo step).
+    void DropRungAt(int from, int before);
     // 左侧栏"新网络"落点（CODESYS 参考图）：在 beforeRung 分界处新建一个网络，
     // 把当前选中元件搬/复制进去（copy=true 为复制）。与 DropElementAtSpot 同口径，
     // 整段事务包在一次 CHANGING_PROGRAM 里（撤销一步到位）。
@@ -329,7 +339,21 @@ public:
     // 自动取第一个尚未喂养的位输入；row >= 0 = 指定引脚行（在引脚引线上按
     // "插入触点"走这条）。先把 box 设为选中再交给 Circuit（Circuit 的两条加
     // 输入分支路径都以选中项为源），整段包在一次 CHANGING_PROGRAM 里。
-    bool AddBoxInputBranch(ElemLeaf *box, int row);
+    // negated/rising/falling 给支路首触点的形态（默认常开）。
+    bool AddBoxInputBranch(ElemLeaf *box, int row,
+        BOOL negated = FALSEQ, BOOL rising = FALSEQ, BOOL falling = FALSEQ);
+    // Feed-wire re-pin landing (G6, CODESYS: drag a pin piece onto another
+    // pin of the same box): move the feed on pin fromRow over to pin toRow.
+    // Same transaction shape as DropLeafAsParallel; returns true when the
+    // model accepted the re-pin.
+    bool DropFeedOnPin(ElemLeaf *box, int fromRow, int toRow);
+    // 选中"位输入引脚引线"时的"插入触点"（LD/FBD 菜单/工具条/工具箱共用）：
+    // 该 BOOL 形参变成挂触点的喂养支路，与画布上 Ctrl+K 同一条模型路径。
+    // 画布的 ShortcutOverride 只拦得住按键，鼠标入口全汇到 ProcessMenu 才第一
+    // 次有机会认这个选中态。返回 true = 已按"引脚引线选中"处理（转换失败也在
+    // Circuit 层报过错），调用方不再走光标插入；false = 没有引脚选中（或仿真/
+    // 监视态），照旧走光标插入。
+    bool ContactOnPinSelection(BOOL negated, BOOL rising, BOOL falling);
     void SelectElement(int gx, int gy, int state);
     // 定位到某个梯级里的元件并滚到可见（交叉引用 / 编译诊断的双击跳转用）。
     // path 见 Circuit::SelectElementByPath（"" = 该梯级第一个真实元件；
@@ -380,6 +404,31 @@ public:
     void Load(const QString& fileName);
     void LoadJson(const QJsonObject& obj);
     QJsonObject SaveJson();
+    // ---- F2/F3：扩展实参（CODESYS ExecuteInsertInputCommand / Del 删多余脚）----
+    bool BoxAddExtraInputAt(ElemLeaf *box);
+    bool BoxRemoveExtraInputAt(ElemLeaf *box, int idx);
+    void ToggleBoxExtraFoldAt(ElemLeaf *box);
+    // 编辑第 idx 个扩展实参的文本（双击扩展行弹窗后的写回口；纯数据接口，
+    // 无弹窗 —— 供 --shot 夹具与对话框调用方复用）
+    bool BoxEditExtraInputAt(ElemLeaf *box, int idx, const QString &text);
+    // ---- 书签/断点（CODESYS BookmarkMgr / IHasModifiableBreakpoints）----
+    // 都不走撤销栈（与 CODESYS 一致）；atRung<0 = 光标所在梯级。
+    void ToggleBookmarkAtRung(int atRung = -1);
+    void GotoBookmark(BOOL backward);       // F2/Shift+F2：跳相邻书签并滚到可见
+    void ToggleBreakpointAtRung(int atRung = -1);
+    void ClearBookmarks();
+    void ClearBreakpoints();
+    // ---- LD 查找/替换（图形页目标；FindReplaceDialog 的 LD 适配用）----
+    bool LdFind(const QString &term, bool cs, bool regex, bool whole,
+                bool forward);
+    int  LdReplaceAll(const QString &from, const QString &to,
+                      bool cs, bool whole);
+    // "替换"：推进游标到下一处命中并当场改写。返回 1=已替换，0=命中但字段
+    // 不可写（折叠元件），-1=没有命中。
+    int  LdReplaceOne(const QString &from, const QString &to,
+                      bool cs, bool whole);
+    // F7：接受在线更改（重拍基线、清外圈）
+    void AcceptOnlineChanges();
     bool NeedSave()const{return _needSave;}
     // 置脏标志（CHANGING_PROGRAM 的副作用之一，见 ProgramChanged）：
     // 编辑命令改过程序就置位、保存流程清位。原在 private 段；uitest 的

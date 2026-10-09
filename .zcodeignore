@@ -1,0 +1,180 @@
+# --- Operating System ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+
+# --- IDE / Editor ---
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+*.project
+*.classpath
+.settings/
+.ropeproject/
+
+# --- Build outputs ---
+build/
+dist/
+out/
+target/
+bin/
+obj/
+*.o
+*.obj
+*.exe
+*.dll
+*.lib
+*.a
+*.so
+*.dylib
+*.class
+*.jar
+*.war
+
+# --- Dependencies / Package directories ---
+node_modules/
+vendor/
+packages/
+.gradle/
+jspm_packages/
+bower_components/
+
+# --- Python ---
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+venv/
+env/
+.mypy_cache/
+.pytest_cache/
+
+# --- Java / Kotlin ---
+*.class
+*.jar
+*.war
+target/
+*.gradle/
+build/
+
+# --- C / C++ ---
+*.o
+*.obj
+*.exe
+*.dll
+*.lib
+*.a
+*.so
+*.dylib
+moc_*.cpp
+ui_*.h
+qrc_*.cpp
+
+# --- C# / .NET ---
+*.exe
+*.dll
+*.pdb
+*.suo
+bin/
+obj/
+*.csproj.user
+*.cache
+*.log
+packages/
+*.nupkg
+.vs/
+
+# --- Node / JavaScript / TypeScript ---
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# --- Rust ---
+target/
+Cargo.lock
+
+# --- Go ---
+vendor/
+
+# --- Environment / Config files with secrets ---
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# --- Logs & Databases ---
+*.log
+*.sqlite
+*.sqlite3
+*.db
+
+# --- Temporary files ---
+tmp/
+temp/
+uploads/
+media/
+
+# --- LadderApp: 产物与本地状态 ---
+# 一切生成物/运行态的统一落点（布局见 test/CMakeLists.txt 开头）：
+#   artifacts/logs/     构建与跑门的控制台输出
+#   artifacts/shots/    --shot / --uitest 逐帧截图
+#   artifacts/videos/   截图合成的 mp4
+#   artifacts/ctest/    CTest 的 Testing/ 状态目录
+#   artifacts/fixtures/ 夹具生成器产出的被测工程与清单
+#   artifacts/boot/     运行时启动工程与保持区（--boot-dir artifacts/boot）
+#   artifacts/legacy/   重组前的历史残留（归档，不删）
+artifacts/
+# 虚拟 PLC 断电重启的落盘目录（默认 boot/，可由 --boot-dir 指到 artifacts/boot）
+boot/
+# Trae IDE 本地配置
+.trae/
+# AI 助手记忆文件
+.memory.md
+build_log.txt
+# 历史散落的截图目录（工具默认值已改指 artifacts/shots/，留着兜住旧习惯）
+device_shots/
+library_shots/
+memory_shots/
+shots_*/
+uitest_frames*/
+videos/
+Testing/
+tmp_selftest.ldproj
+*.err
+# 测试代码（当前仍未纳入版本控制，见 docs/CODESTRUCTURE.md）
+/test/
+
+# ===== ↑ 以上同步自 .gitignore（「从 .gitignore 同步」只重写以上部分）=====
+.git/
+.hg/
+.svn/
+site-packages/
+coverage/
+htmlcov/
+lcov-report/
+cmakefiles/
+cmake-build-*/
+bazel-*/
+pods/
+deriveddata/
+storybook-static/
+playwright-report/
+test-results/
+allure-results/
+allure-report/
+cdk.out/
+*.dist-info/
+eggs/
+pip-wheel-metadata/
+wheels/
+# ----- ↑ 以上为 ZCode 默认排除规则（自定义规则请写在本行下方，不会被同步/恢复改动）-----
+# 自定义规则写在下方（本行提示可删除）

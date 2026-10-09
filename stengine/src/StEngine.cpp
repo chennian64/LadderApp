@@ -8,6 +8,7 @@
 #include "StCodegen.hpp"
 #include "StLexer.hpp"
 #include "StParser.hpp"
+#include "ladderapp/common/StDecl.hpp"
 
 namespace ladderapp {
 
@@ -685,6 +686,243 @@ StCompileResult StEngine::Compile(const std::string& pouName,
         result.errors.push_back(wrap(d));
     }
     return result;
+}
+
+StMethodResult StEngine::CompileMember(const StMemberCompileInput& in,
+                                       const StTypeTable* types,
+                                       const StPouCatalog* catalog,
+                                       const std::vector<std::string>* tasks) {
+    StMethodResult mr;
+    mr.sig.name = in.flatName;
+    mr.sig.kind = StPouKind::Function;
+    mr.sig.ownerFb = in.ownerType;
+    mr.sig.baseName = in.baseName;
+    mr.sig.selfVar = "__self";
+    mr.selfVar = "__self";
+
+    // 1) 组 FUNCTION 源：头用 baseName（体内返回槽=成员原名，同源码内 METHOD），
+    //    形参/Value 由声明文本生成。无返回值的成员（动作/Set）走既有的 VOID 约定
+    //    （解析器不接受无 ':' 的 FUNCTION；VOID 函数 retVar 空、表达式位调用被拒）。
+    std::string src = "FUNCTION " + in.baseName +
+                      " : " + (in.retType.empty() ? "VOID" : in.retType) + "\n";
+    // GenerateStDeclText 会剥掉末尾换行，这里补一个，避免 END_VAR 与体首行粘连
+    const std::string declText = GenerateStDeclText(in.vars);
+    if (!declText.empty()) src += declText + "\n";
+    src += in.bodyText;
+    if (!in.bodyText.empty() && in.bodyText.back() != '\n') src += "\n";
+    src += "END_FUNCTION\n";
+
+    const auto wrapDiag = [&](const st::StDiag& d) {
+        StError e;
+        e.pou = in.flatName;
+        e.line = d.line;
+        e.col = d.col;
+        e.message = "成员 '" + in.flatName + "'：" + d.msg;
+        e.symbol = d.symbol;
+        return e;
+    };
+
+    st::StLexer lexer(src);
+    std::vector<st::StToken> tokens;
+    std::vector<st::StDiag> diags;
+    lexer.Tokenize(tokens, diags);
+    if (!diags.empty()) {
+        for (const auto& d : diags) mr.errors.push_back(wrapDiag(d));
+        return mr;
+    }
+
+    try {
+        st::StParser parser(std::move(tokens), types);
+        st::StProgram prog = parser.ParseProgram();
+        // 与源码内 METHOD 同口径注入 EN/ENO（运行期故障沿 ENO 报调用方）
+        InjectEnEno(prog);
+
+        const auto findSig = [catalog](const std::string& name)
+                                 -> const StPouSignature* {
+            if (catalog == nullptr) return nullptr;
+            for (const auto& s : *catalog)
+                if (IEquals(s.name, name.c_str())) return &s;
+            return nullptr;
+        };
+
+        // 宿主信息：成员表（selfMembers 解析 __self.成员）、宿主自己的方法、基类
+        const StPouSignature* owner = findSig(in.ownerType);
+        std::vector<StFbMember> selfMembers;
+        std::vector<StMethodInfo> selfMethods;
+        std::string extendsName;
+        if (owner != nullptr) {
+            selfMembers = owner->members;
+            selfMethods = owner->methods;
+            extendsName = owner->extendsName;
+        }
+
+        // 2) 重写校验（仅方法、宿主是 FB 时链上才有同名方法）
+        if (in.isMethod && owner != nullptr &&
+            owner->kind == StPouKind::FunctionBlock) {
+            // 继承链（近 -> 远）
+            std::vector<const StPouSignature*> chain;
+            for (const StPouSignature* c =
+                     extendsName.empty() ? nullptr : findSig(extendsName);
+                 c != nullptr && c->kind == StPouKind::FunctionBlock &&
+                 chain.size() < 32;) {
+                chain.push_back(c);
+                if (c->extendsName.empty()) break;
+                c = findSig(c->extendsName);
+            }
+            const StMethodInfo* base = nullptr;
+            const StPouSignature* baseOwner = nullptr;
+            for (const StPouSignature* c : chain) {
+                for (const auto& bm : c->methods)
+                    if (IEquals(bm.name, in.baseName.c_str())) {
+                        base = &bm;
+                        baseOwner = c;
+                        break;
+                    }
+                if (base != nullptr) break;
+            }
+            if (in.isOverride) {
+                if (base == nullptr)
+                    throw st::StDiag{prog.namePos.line, prog.namePos.col,
+                        "方法 '" + in.baseName + "' 标了 OVERRIDE，但继承链上（'" +
+                            extendsName + "' 往上的基类）没有同名方法"};
+                if (base->isFinal)
+                    throw st::StDiag{prog.namePos.line, prog.namePos.col,
+                        "不能 OVERRIDE '" + baseOwner->name + "." + base->name +
+                            "'：它是 FINAL"};
+                // 签名比较：返回类型 + 形参（名:型，跳过隐式 EN/ENO）
+                const StPouSignature* bs = findSig(base->flatName);
+                const std::string bret =
+                    bs != nullptr ? bs->retType : base->retType;
+                if (!IEquals(bret, in.retType.c_str()))
+                    throw st::StDiag{prog.namePos.line, prog.namePos.col,
+                        "OVERRIDE '" + in.ownerType + "." + in.baseName +
+                            "' 的返回类型必须与基类一致（基类是 '" +
+                            (bret.empty() ? "无返回值" : bret) + "'，这里是 '" +
+                            (in.retType.empty() ? "无返回值" : in.retType) +
+                            "'）"};
+                if (bs != nullptr) {
+                    std::vector<std::string> bp, dp;
+                    for (const auto& p : bs->varDecls)
+                        if (!IEquals(p.name, "EN") && !IEquals(p.name, "ENO"))
+                            bp.push_back(p.name + ":" + p.type);
+                    for (const auto& d : in.vars) {
+                        if (d.cls != "INPUT" && d.cls != "OUTPUT" &&
+                            d.cls != "IN_OUT")
+                            continue;
+                        dp.push_back(d.name + ":" + d.type);
+                    }
+                    bool same = bp.size() == dp.size();
+                    if (same)
+                        for (size_t i = 0; i < bp.size(); ++i)
+                            if (!IEquals(bp[i], dp[i].c_str())) {
+                                same = false;
+                                break;
+                            }
+                    if (!same)
+                        throw st::StDiag{prog.namePos.line, prog.namePos.col,
+                            "OVERRIDE '" + in.ownerType + "." + in.baseName +
+                                "' 的形参列表必须与基类一致"};
+                }
+            } else if (base != nullptr) {
+                throw st::StDiag{prog.namePos.line, prog.namePos.col,
+                    "基类 '" + baseOwner->name + "' 已有同名方法 '" + base->name +
+                        "'，重写必须显式写 OVERRIDE（IEC 语义：不写 OVERRIDE 就是"
+                        "另一个新方法，会静默隐藏基类实现）"};
+            }
+        }
+
+        // 3) 代码生成（与源码内 METHOD 同一条 codegen 路径）
+        st::StCodegen::OopContext oop;
+        oop.selfClass = in.ownerType;
+        oop.selfBase = extendsName;
+        oop.selfMembers = &selfMembers;
+        oop.selfMethods = &selfMethods;
+        const StPouCatalog* catPtr =
+            catalog == nullptr || catalog->empty() ? nullptr : catalog;
+        st::StCodegen cg(in.flatName, StPouKind::Function, prog.returnType, {},
+                         types, catPtr, tasks, nullptr, oop);
+        st::StCodegen::RunResult mrr;
+        cg.Run(prog, mr.ops, mrr);
+
+        StCompileResult r;
+        r.kind = StPouKind::Function;
+        r.ops = mr.ops;
+        r.opLines = mrr.opLines;
+        r.declaredVars = mrr.declaredVars;
+        r.sharedVars = mrr.sharedVars;
+        r.inputs = mrr.inputs;
+        r.outputs = mrr.outputs;
+        r.inOuts = mrr.inOuts;
+        r.inputDecls = mrr.inputDecls;
+        r.outputDecls = mrr.outputDecls;
+        r.inOutDecls = mrr.inOutDecls;
+        r.varDecls = mrr.varDecls;
+        r.retVar = mrr.retVar;
+        r.retType = mrr.retType;
+        r.selfVar = mrr.selfVar;
+        r.warnings = mrr.warnings;
+        r.ok = true;
+
+        mr.opLines = std::move(mrr.opLines);
+        mr.declaredVars = std::move(mrr.declaredVars);
+        mr.sharedVars = std::move(mrr.sharedVars);
+
+        // 签名 = 展平名（catalog 键/StLink name1）；ownerFb/baseName 覆盖
+        StPouSignature sig = SignatureOf(r, in.flatName);
+        sig.ownerFb = in.ownerType;
+        sig.baseName = in.baseName;
+        sig.selfVar = "__self";
+        mr.sig = std::move(sig);
+        mr.ok = true;
+    } catch (const st::StDiag& d) {
+        mr.ops.clear();
+        mr.declaredVars.clear();
+        mr.errors.push_back(wrapDiag(d));
+    }
+    return mr;
+}
+
+// 变量区分类归一：VAR_INPUT -> INPUT（与 editor/runtime 侧同名辅助一致）。
+static std::string VarClsOfStub(const std::string& cls) {
+    std::string s;
+    s.reserve(cls.size());
+    for (char c : cls) s += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const std::string kVar = "VAR";
+    if (s.rfind(kVar, 0) == 0 && s.size() > kVar.size() && s[kVar.size()] == '_')
+        s = s.substr(kVar.size() + 1);
+    return s;
+}
+
+// 成员接口桩（成员体编译前登记）：SyntheticPou -> FUNCTION 签名。
+// 返回槽约定：Get=属性名、方法/转移=成员名、Set/动作=无返回。
+StPouSignature StEngine::MemberStubSignature(const SyntheticPou& sp) {
+    StPouSignature sig;
+    sig.name = sp.pou.name;
+    sig.kind = StPouKind::Function;
+    sig.ownerFb = sp.owner;
+    sig.baseName = sp.member;
+    sig.selfVar = "__self";
+    sig.retType = sp.returnType.empty() ? "VOID" : sp.returnType;
+    for (const auto& v : sp.pou.vars) {
+        const std::string cls = VarClsOfStub(v.cls);
+        StParamInfo p;
+        p.name = v.name;
+        p.type = v.type;
+        if (cls == "INPUT") {
+            sig.inputs.push_back(p);
+            sig.varDecls.push_back(p);
+        } else if (cls == "OUTPUT") {
+            sig.outputs.push_back(p);
+            sig.varDecls.push_back(p);
+        } else if (cls == "IN_OUT") {
+            sig.inOuts.push_back(p);
+            sig.varDecls.push_back(p);
+        }
+    }
+    if (sp.accessor == "Get" || sp.memberKind == PouMemberKind::Method ||
+        sp.memberKind == PouMemberKind::Transition)
+        sig.retVar = sp.member;
+    return sig;
 }
 
 // 编译结果的接口部分 -> 调用签名（宿主累加进 StPouCatalog 用的同一份判据）

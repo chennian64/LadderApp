@@ -52,7 +52,12 @@ ElemSubcktSeries * Circuit::AllocSubcktSeries(void)
 }
 ElemSubcktParallel * Circuit::AllocSubcktParallel(void)
 {
-    return static_cast<ElemSubcktParallel *>(UiPort::CheckMalloc(sizeof(ElemSubcktParallel)));
+    // P5b B1：malloc 不跑类内初始化器（同 AllocLeaf 的坑）——feedLegs/feedPin
+    // 必须显式清零，否则 LdFeedPinsOf 会把堆垃圾当结构读。
+    ElemSubcktParallel *p = static_cast<ElemSubcktParallel *>(
+        UiPort::CheckMalloc(sizeof(ElemSubcktParallel)));
+    if(p != nullptr) memset(p, 0, sizeof(*p));
+    return p;
 }
 static void ManageLineEnding(char* line)
 {
@@ -272,6 +277,22 @@ BOOL Circuit::AnchorInFeedParallel(ElemLeaf *anchor)
                               &feedBox, &feedWhich);
 }
 
+BOOL Circuit::IsBareFeedLegElem(ElemLeaf *anchor)
+{
+    if(anchor == nullptr) return FALSEQ;
+    int prung = -1, pwhich = 0, pindex = -1, pleafWhich = 0;
+    void *pparent = nullptr;
+    if(!LocateLeaf(anchor, &prung, &pwhich, &pparent, &pindex, &pleafWhich))
+        return FALSEQ;
+    if(pwhich != ELEM_PARALLEL_SUBCKT) return FALSEQ;
+    ElemSubcktParallel *par = static_cast<ElemSubcktParallel *>(pparent);
+    ElemLeaf *feedBox = nullptr;
+    int feedWhich = 0;
+    if(!IsParallelFeedMode(par, &feedBox, &feedWhich)) return FALSEQ;
+    // 喂养并联的成员布局是 [腿 0]…[腿 n-1][方块本体]，末位才是方块
+    return (pindex >= 0 && pindex < par->count - 1) ? TRUEQ : FALSEQ;
+}
+
 //-----------------------------------------------------------------------------
 // 梯级终结符：落在梯级最右端的元件（线圈 / 复位 / 跳转 / 标签 / 返回 / 计数线圈）。
 // 它们右侧不允许再出现任何元件 —— LD 的硬性结构约束，也是本工程"一条梯级最多
@@ -284,7 +305,45 @@ static bool IsRungTerminator(int which)
            which == ELEM_LBL || which == ELEM_RET || which == ELEM_CTC;
 }
 
+// 容器在父串联里的位置（实现在文件下方，见 FindContainerSlot；这里前置声明）。
+static BOOL FindContainerSlot(int which, void *any, void *seek,
+    ElemSubcktSeries **ps, int *pindex);
+
 //-----------------------------------------------------------------------------
+// 在喂养块的**前/后**插入一个新元件：落到方块所在的并联在**父串联**里的下标上。
+// 点 SET 那条线（梯级串联）本来就该能插触点/指令（用户："Set 这个线不能插入指令"、
+// "插入还是在 Reset"）—— 以前方块本体的左右插一律被拒，插入就掉到上一次选中的
+// RESET 支路里去了。走 AddLeafWorker 的锚定语义不行：方块的直接父容器是并联，
+// "插到方块左边"会被当成往并联里加成员（＝多一条没有喂养引脚的腿，画不出来）。
+//-----------------------------------------------------------------------------
+BOOL Circuit::InsertBesideFeedBlock(ElemLeaf *box, int state,
+    int newWhich, ElemLeaf *newElem)
+{
+    int rung = -1, pwhich = 0, pindex = -1, leafWhich = 0;
+    void *pparent = nullptr;
+    if(!LocateLeaf(box, &rung, &pwhich, &pparent, &pindex, &leafWhich)) return FALSEQ;
+    if(pwhich != ELEM_PARALLEL_SUBCKT || rung < 0 || rung >= _plc->numRungs)
+        return FALSEQ;
+    ElemSubcktSeries *ps = nullptr;
+    int pidx = -1;
+    if(!FindContainerSlot(ELEM_SERIES_SUBCKT, _plc->rungs[rung], pparent, &ps, &pidx))
+        return FALSEQ;
+    if(ps == nullptr || pidx < 0) return FALSEQ;
+    if(ps->count >= (MAX_ELEMENTS_IN_SUBCKT-1)) {
+        LdUtil::Error(Lang::Tr("Too many elements in subcircuit!"));
+        return FALSEQ;
+    }
+    const int at = (state == SELECTED_LEFT) ? pidx : pidx + 1;
+    memmove(&ps->contents[at+1], &ps->contents[at],
+            (ps->count - at)*sizeof(ps->contents[0]));
+    ps->contents[at].d.leaf = newElem;
+    ps->contents[at].which = newWhich;
+    (ps->count)++;
+    _lastAddedLeaf = newElem;
+    WhatCanWeDoFromCursorAndTopology();
+    return TRUEQ;
+}
+
 // Add the specified leaf node in the position indicated by the cursor. We
 // will search through the entire program using AddLeafWorker to find the
 // insertion point, and AddLeafWorker will stick it in at the requested
@@ -301,18 +360,28 @@ BOOL Circuit::AddLeaf(int newWhich, ElemLeaf *newElem)
     if(Selected->selectedState == SELECTED_RIGHT && IsRungTerminator(SelectedWhich))
         return FALSEQ;
 
-    // 喂养并联不接受通用插入：AddLeafWorker 会把新元素插成并联的一个成员，
-    // 而它没有对应的喂养引脚 —— 绘制层按"第 k 支路 ↔ 第 k 喂养引脚"对号，
-    // 多余成员只能画成悬空行（用户视角："并联右边没有线"）；LEFT/RIGHT 还
-    // 会把方块包进 series，让整个并联退出喂养模式。选中项落在并联的直接
-    // 成员里（分支触点或方块本体）时插入必然进并联，拦下并指路；落在分支
-    // 内部的 series 里（多触点串联支路）则放行，属合法扩展。
+    // 喂养并联的插入闸门（口径与 InsertBesideFeedBlock / AddLeafWorker 的并联分支
+    // 完全一致）：
+    //   腿上的元件 + 左/右：AddLeafWorker 的并联分支会就地把这条腿包成 series，
+    //     支路序号与引脚对号都不变（用户："这个分支和主线一样什么都可以添加"）。
+    //   方块本体   + 左/右：插到整个喂养块的**前/后**（落到父串联里，见
+    //     InsertBesideFeedBlock）—— 点 SET 那条线要能插东西。
+    //   其余（任何成员的上/下插）：多出一条没有对应喂养引脚的腿，绘制层只能画成
+    //     悬空行（用户视角："并联右边没有线"），拦下。
     if(AnchorInFeedParallel(Selected)) {
-        LdUtil::Error(Lang::Tr(
-            "喂养支路里不能直接插入元件：请点选方块输入引脚上的线，"
-            "按 Ctrl+K 插入触点（该 BOOL 形参变连线）。"));
-        return FALSEQ;
+        const BOOL leftRight = (Selected->selectedState == SELECTED_LEFT ||
+                                Selected->selectedState == SELECTED_RIGHT);
+        if(!leftRight) {
+            LdUtil::Error(Lang::Tr(
+                "喂养并联里只能左右插元件：请选中支路上的元件或方块本体，"
+                "在它的左边或右边插入（支路的上/下方不行）。"));
+            return FALSEQ;
+        }
+        if(!IsBareFeedLegElem(Selected))
+            return InsertBesideFeedBlock(Selected, Selected->selectedState,
+                                         newWhich, newElem);
     }
+
 
     _lastAddedLeaf = nullptr;
     int i;
@@ -350,7 +419,7 @@ void Circuit::AddContact(void)
     if(!CanInsertOther) return;
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.contacts.name, "X1");
+    c->d.contacts.name[0] = '\0';
     c->d.contacts.negated = FALSEQ;
     c->d.contacts.rising = FALSEQ;
     c->d.contacts.falling = FALSEQ;
@@ -363,7 +432,7 @@ void Circuit::AddContactNeg(void)
     if(!CanInsertOther) return;
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.contacts.name, "X1");
+    c->d.contacts.name[0] = '\0';
     c->d.contacts.negated = TRUEQ;
     c->d.contacts.rising = FALSEQ;
     c->d.contacts.falling = FALSEQ;
@@ -375,7 +444,7 @@ void Circuit::AddContactRising(void)
 {
     if(!CanInsertOther) return;
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.contacts.name, "X1");
+    c->d.contacts.name[0] = '\0';
     c->d.contacts.negated = FALSEQ;
     c->d.contacts.rising = TRUEQ;
     c->d.contacts.falling = FALSEQ;
@@ -387,7 +456,7 @@ void Circuit::AddContactFalling(void)
 {
     if(!CanInsertOther) return;
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.contacts.name, "X1");
+    c->d.contacts.name[0] = '\0';
     c->d.contacts.negated = FALSEQ;
     c->d.contacts.rising = FALSEQ;
     c->d.contacts.falling = TRUEQ;
@@ -400,7 +469,7 @@ void Circuit::AddCoil(void)
     if(!CanInsertEnd) return;
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.coil.name, "Y1");
+    c->d.coil.name[0] = '\0';
     c->d.coil.negated = FALSEQ;
     c->d.coil.setOnly = FALSEQ;
     c->d.coil.resetOnly = FALSEQ;
@@ -415,7 +484,7 @@ void Circuit::AddCoilNeg(void)
     if(!CanInsertEnd) return;
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.coil.name, "Y1");
+    c->d.coil.name[0] = '\0';
     c->d.coil.negated = TRUEQ;
     c->d.coil.setOnly = FALSEQ;
     c->d.coil.resetOnly = FALSEQ;
@@ -431,7 +500,7 @@ void Circuit::AddCoilSet(void)
     if(!CanInsertEnd) return;
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.coil.name, "Y1");
+    c->d.coil.name[0] = '\0';
     c->d.coil.negated = FALSEQ;
     c->d.coil.setOnly = TRUEQ;
     c->d.coil.resetOnly = FALSEQ;
@@ -447,7 +516,7 @@ void Circuit::AddCoilRes(void)
     if(!CanInsertEnd) return;
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.coil.name, "Y1");
+    c->d.coil.name[0] = '\0';
     c->d.coil.negated = FALSEQ;
     c->d.coil.setOnly = FALSEQ;
     c->d.coil.resetOnly = TRUEQ;
@@ -464,7 +533,7 @@ void Circuit::AddCoilRising(void)
     if(!CanInsertEnd) return;
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.coil.name, "Y1");
+    c->d.coil.name[0] = '\0';
     c->d.coil.negated = FALSEQ;
     c->d.coil.setOnly = FALSEQ;
     c->d.coil.resetOnly = FALSEQ;
@@ -481,7 +550,7 @@ void Circuit::AddCoilFalling(void)
     if(!CanInsertEnd) return;
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.coil.name, "Y1");
+    c->d.coil.name[0] = '\0';
     c->d.coil.negated = FALSEQ;
     c->d.coil.setOnly = FALSEQ;
     c->d.coil.resetOnly = FALSEQ;
@@ -575,7 +644,13 @@ void Circuit::AddReset(void)
 // 双击指令盒可改。
 void Circuit::AddRs(void)
 {
-    if(!CanInsertEnd) return;
+    // 指令盒不是梯级终结符（终结符只有线圈/RES/JMP/LBL/RET/CTC，见 IsRungTerminator）：
+    // 插在串联中间只是把后面的元件右移，梯级依旧合法。原来这里问 CanInsertEnd，而
+    // 那个闸门只在"选中项是本梯级最后一个元件"时才开 —— 于是点 SET 那条线（锚点
+    // 是 X1 之后、喂养方块之前）插 RS 永远被第一行挡掉（用户："为什么这个地方插入
+    // 不了 RS 指令"）。按"非终结符落点"看 CanInsertOther，与 AddCounter 里 CTC 与
+    // 其它框分开判的口径一致。
+    if(!CanInsertOther) return;
 
     ElemLeaf *t = AllocLeaf();
     strcpy(t->d.rs.set, "X1");
@@ -588,7 +663,7 @@ void Circuit::AddRs(void)
 }
 void Circuit::AddShiftRegister(void)
 {
-    if(!CanInsertEnd) return;
+    if(!CanInsertOther) return;   // 同 AddRs：框按落点闸门判，不是终结符闸门
     // The rung power flow doubles as the shift clock here (the codegen body is
     // a one-shot on $rung_top), so this one cannot lose its EN/ENO row.
     NoteNoEnNotApplicable();
@@ -603,7 +678,7 @@ void Circuit::AddShiftRegister(void)
 }
 void Circuit::AddLookUpTable(void)
 {
-    if(!CanInsertEnd) return;
+    if(!CanInsertOther) return;   // 同 AddRs：框按落点闸门判，不是终结符闸门
 
     ElemLeaf *t = AllocLeaf();
     strcpy(t->d.lookUpTable.dest, "dest");
@@ -617,7 +692,7 @@ void Circuit::AddLookUpTable(void)
 }
 void Circuit::AddMove(void)
 {
-    if(!CanInsertEnd) return;
+    if(!CanInsertOther) return;   // 同 AddRs：框按落点闸门判，不是终结符闸门
 
     ElemLeaf *t = AllocLeaf();
     strcpy(t->d.move.dest, "dest");
@@ -629,7 +704,7 @@ void Circuit::AddMove(void)
 }
 void Circuit::AddMath(int which)
 {
-    if(!CanInsertEnd) return;
+    if(!CanInsertOther) return;   // 同 AddRs：框按落点闸门判，不是终结符闸门
 
     ElemLeaf *t = AllocLeaf();
     strcpy(t->d.math.dest, "dest");
@@ -718,8 +793,9 @@ void Circuit::AddStCall(void)
 
 //-----------------------------------------------------------------------------
 // 输入助手选定一个 POU 后的落地：把 pou/instance/mapping 一次填好再入图。
-// 功能块的输入形参按 $wf_<实例>_<形参> 喂养约定建映射（渲染与代码生成都按这
-// 一对把分支拉线到对应引脚行）；函数与输出形参留空待用户填实参。
+// 所有实参默认**留空**（不填默认值）：空 = 未连接（IEC 语义 —— FB 输出保持
+// 实例原值、函数返回值不给；本运行时读 0）。默认值由 POU 的形参声明给出，
+// 双击指令盒（ShowStCallDialog）逐行填实参。
 //-----------------------------------------------------------------------------
 BOOL Circuit::AddStCallFromInfo(const StCallPouInfo &info)
 {
@@ -751,11 +827,8 @@ BOOL Circuit::AddStCallFromInfo(const StCallPouInfo &info)
     QStringList parts;
     for(const StCallParamInfo &q : params) {
         if(q.dir == QLatin1String("VAR_OUTPUT")) continue;
-        const bool feed = info.isFunctionBlock &&
-                          q.dir != QLatin1String("VAR_IN_OUT");
-        parts << (q.name + QLatin1Char('=') +
-                  (feed ? QStringLiteral("$wf_%1_%2").arg(inst, q.name)
-                        : QString()));
+        // 输入/IN_OUT 一律空实参（不预填）：连接关系只在用户显式填值后存在。
+        parts << (q.name + QLatin1Char('='));
     }
     const QByteArray map = parts.join(QLatin1Char(',')).toUtf8();
 
@@ -816,6 +889,49 @@ BOOL Circuit::FindParentSeriesOf(int which, void *any, ElemLeaf *seek,
 }
 
 //-----------------------------------------------------------------------------
+// 容器在父串联里的位置（FindParentSeriesOf 的容器版：那里的 seek 是叶，这里找的是
+// 容器本身）。喂养块的"插到方块前/后"要落到方块所在的**并联**在父串联里的下标上。
+//-----------------------------------------------------------------------------
+static BOOL FindContainerSlot(int which, void *any, void *seek,
+    ElemSubcktSeries **ps, int *pindex)
+{
+    switch(which) {
+        case ELEM_SERIES_SUBCKT: {
+            ElemSubcktSeries *s = static_cast<ElemSubcktSeries *>(any);
+            for(int i = 0; i < s->count; i++) {
+                if(s->contents[i].d.any == seek) {
+                    *ps = s;
+                    *pindex = i;
+                    return TRUEQ;
+                }
+                if(s->contents[i].which == ELEM_SERIES_SUBCKT ||
+                   s->contents[i].which == ELEM_PARALLEL_SUBCKT)
+                {
+                    if(FindContainerSlot(s->contents[i].which,
+                        s->contents[i].d.any, seek, ps, pindex))
+                    {
+                        return TRUEQ;
+                    }
+                }
+            }
+            break;
+        }
+        case ELEM_PARALLEL_SUBCKT: {
+            ElemSubcktParallel *p = static_cast<ElemSubcktParallel *>(any);
+            for(int i = 0; i < p->count; i++) {
+                if(FindContainerSlot(p->contents[i].which,
+                    p->contents[i].d.any, seek, ps, pindex))
+                {
+                    return TRUEQ;
+                }
+            }
+            break;
+        }
+    }
+    return FALSEQ;
+}
+
+//-----------------------------------------------------------------------------
 // 给选中的 ST_CALL 指令盒添加一个输入触点分支（CODESYS 多引脚喂养样式）：
 // 盒所在的串联位置变为“并联[新触点, …已有分支, 盒]”，每个分支接到方块的
 // 一个输入形参，映射记为 形参=$wf_<实例>_<形参>（代码生成时把分支结果拷入
@@ -863,30 +979,11 @@ BOOL Circuit::AddStCallInputBranch(void)
             existing.insert(pair.left(eq).trimmed(), pair.mid(eq + 1).trimmed());
     }
 
-    // 下一个空闲输入形参（跳过第 0 个能量输入）
-    QString target;
-    for(int i = 1; i < info->inputs.count(); i++) {
-        if(!existing.contains(info->inputs[i])) {
-            target = info->inputs[i];
-            break;
-        }
-    }
-    if(target.isEmpty()) {
-        LdUtil::Error(Lang::Tr("该 POU 的输入形参已全部映射，无法再添加输入分支。"));
-        return FALSEQ;
-    }
-
-    QString pair = target + "=$wf_" + inst + "_" + target;
-    QString newMapping = mapping.isEmpty() ? pair : mapping + "," + pair;
-    if(newMapping.size() >= ST_CALL_MAPPING_LEN) {
-        LdUtil::Error(Lang::Tr("ST_CALL 映射总长超限，无法再添加输入分支。"));
-        return FALSEQ;
-    }
-
     // 盒的直接父容器：未喂养时挂在串联电路里，喂过一条后挂在喂养并联里。
     // FindParentSeriesOf 的 PARALLEL 分支只向下递归、不直接匹配，盒一进并联
     // 就再也定位不到（"已是喂养并联"那个分支此前是死代码，第二次 Add Input
-    // 必报"无法定位"）—— 直接用 LocateLeaf 的父容器分流。
+    // 必报"无法定位"）—— 直接用 LocateLeaf 的父容器分流。挑目标形参要看
+    // 结构里的喂养记录，所以先定位再挑。
     int boxRung = -1, parentWhich = 0, pidx = -1, boxWhich = 0;
     void *parentAny = nullptr;
     if(!LocateLeaf(box, &boxRung, &parentWhich, &parentAny, &pidx, &boxWhich)) {
@@ -916,9 +1013,35 @@ BOOL Circuit::AddStCallInputBranch(void)
         return FALSEQ;
     }
 
+    // 已喂养的盒：父并联就是那条喂养并联（喂养记录在里面，认领判定要用）
+    const ElemSubcktParallel *parNow = nullptr;
+    {
+        ElemLeaf *fb = nullptr;
+        int fw = 0;
+        if(pp != nullptr && IsParallelFeedMode(pp, &fb, &fw) && fb == box)
+            parNow = pp;
+    }
+
+    // 下一个空闲输入形参（跳过第 0 个能量输入）。"已有" = 映射指向非空实参，
+    // **或**喂养结构里有它（B3 起支路进引脚不再往 mapping 写 $wf_ 对，喂养
+    // 关系只看结构）；AddStCallFromInfo 现在一律落空实参对（未连接），那种
+    // 不算认领 —— 否则所有输入都显示"已映射"，再也接不上支路。
+    QString target;
+    for(int i = 1; i < info->inputs.count(); i++) {
+        if(existing.value(info->inputs[i]).isEmpty() &&
+           !LdFeedPinIsFedIn(parNow, -1, info->inputs[i])) {
+            target = info->inputs[i];
+            break;
+        }
+    }
+    if(target.isEmpty()) {
+        LdUtil::Error(Lang::Tr("该 POU 的输入形参已全部映射，无法再添加输入分支。"));
+        return FALSEQ;
+    }
+
     // 新触点（常开）
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.contacts.name, "X1");
+    c->d.contacts.name[0] = '\0';
     c->d.contacts.negated = FALSEQ;
     c->d.contacts.rising = FALSEQ;
     c->d.contacts.falling = FALSEQ;
@@ -955,7 +1078,24 @@ BOOL Circuit::AddStCallInputBranch(void)
         return FALSEQ;
     }
 
-    strcpy(box->d.stCall.mapping, newMapping.toUtf8().constData());
+    // 结构：新腿 → 形参记录（ST_CALL 记录形参名；行号要 ST 目录才换算 → -1）。
+    // 支路顺序 = 记录顺序：新记录追加在末尾。结构还空着的老档先把字段派生折
+    // 进来，免得挤掉已喂的形参。mapping 不再动：这条腿的实参由产码期合成的
+    // 内部位名喂进去（见 intcode.cpp 的喂养上下文），形参本身保持"未连接"。
+    {
+        ElemSubcktParallel *hp = (pp != nullptr)
+            ? pp
+            : static_cast<ElemSubcktParallel *>(ps->contents[bidx].d.parallel);
+        if(hp != nullptr) {
+            if(hp->feedLegs <= 0) LdFeedPinsSync(ELEM_PARALLEL_SUBCKT, hp);
+            if(hp->feedLegs < LD_FEED_MAX_LEGS) {
+                hp->feedPin[hp->feedLegs].row = -1;
+                snprintf(hp->feedPin[hp->feedLegs].formal, MAX_NAME_LEN, "%s",
+                         target.toUtf8().constData());
+                hp->feedLegs++;
+            }
+        }
+    }
 
     // 选中新触点，便于继续改名
     Selected = c;
@@ -967,58 +1107,10 @@ BOOL Circuit::AddStCallInputBranch(void)
 }
 
 //-----------------------------------------------------------------------------
-// 收集程序里已用的 $wf_ 临时位"键"（$wf_<键>_<形参> 里的 <键>）。只有带 $wf_
-// 前缀的形参才会出现在这里：ST_CALL 的 mapping 与原生块的位输入字段。键既可能
-// 是实例名（ST_CALL 的 $wf_Fifo1_PushSignal）也可能是整数（原生块的
-// $wf_3_SET），这里只收整数键，给新支路挑一个程序内不重名的号 —— 两条支路共用
-// 同一个临时位会互相踩值，且"对着哪条支路都看不出来"。
-//-----------------------------------------------------------------------------
-static void CollectWfKeys(int which, void *any, std::vector<int> *used)
-{
-    switch(which) {
-        case ELEM_SERIES_SUBCKT: {
-            ElemSubcktSeries *s = static_cast<ElemSubcktSeries *>(any);
-            for(int i = 0; i < s->count; i++)
-                CollectWfKeys(s->contents[i].which, s->contents[i].d.any, used);
-            break;
-        }
-        case ELEM_PARALLEL_SUBCKT: {
-            ElemSubcktParallel *p = static_cast<ElemSubcktParallel *>(any);
-            for(int i = 0; i < p->count; i++)
-                CollectWfKeys(p->contents[i].which, p->contents[i].d.any, used);
-            break;
-        }
-        default: {
-            ElemLeaf *l = static_cast<ElemLeaf *>(any);
-            if(l == nullptr) break;
-            BoxFedInput fed[16];
-            const int n = BoxFedInputs(which, l, fed, 16);
-            for(int i = 0; i < n; i++) {
-                const char *k = fed[i].actual;      // "$wf_<键>_..."
-                if(!BoxNameIsWf(k)) continue;
-                k += 4;
-                if(*k < '0' || *k > '9') continue;  // 实例名键：不参与整数取号
-                int v = 0;
-                bool ok = true;
-                for(; *k != '\0' && *k != '_'; k++) {
-                    if(*k < '0' || *k > '9') { ok = false; break; }
-                    v = v*10 + (*k - '0');
-                    if(v > 100000) { ok = false; break; }
-                }
-                if(ok && v > 0 &&
-                   std::find(used->begin(), used->end(), v) == used->end())
-                    used->push_back(v);
-            }
-            break;
-        }
-    }
-}
-
-//-----------------------------------------------------------------------------
 // 把指令盒的一个"位输入"变成喂养支路（CODESYS：BOOL 参数变连线）：
 // 盒所在的串联位置变为 并联[支路…, 盒]，支路 k 接到该盒的第 k 个位输入引脚
-// （引脚行号升序 = BoxFedInputs 的顺序），形参字段改写为 $wf_<键>_<形参>，
-// 产码时把支路结果写进那个临时位、功能块照原样读它。
+// （引脚行号升序 = 喂养结构的顺序），形参字段清空，产码时给这条腿合成一个
+// 内部临时位、把支路结果写进去，功能块读同一个名字（见 intcode.cpp）。
 //
 // 原来的操作数不会丢：新支路的第一枚触点直接沿用旧值（SET=X1 → 支路上就是
 // 一枚 X1 触点），所以"变连线"只改画法与供电方式，逻辑等价。
@@ -1026,9 +1118,10 @@ static void CollectWfKeys(int which, void *any, std::vector<int> *used)
 // box = nullptr：用当前选中项；
 // row < 0：自动取第一个尚未喂养的位输入（菜单命令用）；
 // row >= 0：指定引脚行（在引脚引线上按"插入触点"走这条）。
-// ST_CALL 仍走 AddStCallInputBranch 那条既有路径（mapping 里的 $wf_ 对）。
+// ST_CALL 仍走 AddStCallInputBranch 那条既有路径（喂养结构里的形参记录）。
 //-----------------------------------------------------------------------------
-BOOL Circuit::AddBoxInputBranch(ElemLeaf *box, int row)
+BOOL Circuit::AddBoxInputBranch(ElemLeaf *box, int row,
+    BOOL negated, BOOL rising, BOOL falling)
 {
     if(box == nullptr) box = Selected;
     if(box == nullptr) {
@@ -1059,6 +1152,19 @@ BOOL Circuit::AddBoxInputBranch(ElemLeaf *box, int row)
         LdUtil::Error(Lang::Tr("该指令盒没有可以变成连线的位输入。"));
         return FALSEQ;
     }
+    // 盒已经喂养过的话，它的直接父容器就是那个喂养并联（结构里带着已喂引脚）。
+    // "这条输入是不是已经变成连线了"一律看结构（LdFeedPinIsFedIn），不再看
+    // 字段文本是不是 $wf_ 开头。
+    // 只有"这个盒子就是该并联的喂养目标"时，那个并联的喂养记录才在说这条输入。
+    // 普通并联（盒只是某一腿、或并联里根本不是喂养摆法）不许拿自己的记录冒充：
+    // 判定与 BoxPinIsFed 同源（IsParallelFeedMode），免得一边说没喂、一边说过。
+    const ElemSubcktParallel *parNow = nullptr;
+    if(boxParentWhich == ELEM_PARALLEL_SUBCKT) {
+        const ElemSubcktParallel *par0 =
+            static_cast<const ElemSubcktParallel *>(boxParent);
+        ElemLeaf *feedBox = nullptr;
+        if(IsParallelFeedMode(par0, &feedBox) && feedBox == box) parNow = par0;
+    }
 
     int target = -1;
     char oldVal[MAX_NAME_LEN];
@@ -1072,15 +1178,18 @@ BOOL Circuit::AddBoxInputBranch(ElemLeaf *box, int row)
         }
         const char *f = BoxBitInputField(bwhich, box, row);
         if(f == nullptr) return FALSEQ;
-        if(BoxNameIsWf(f)) {
-            LdUtil::Error(Lang::Tr("该输入已经是连线了。"));
+        if(LdFeedPinIsFedIn(parNow, row, QString())) {
+            LdUtil::Error(Lang::Tr(
+                "该输入已经是连线了：要在这条支路上再串元件，请点选支路上的"
+                "元件后用插入菜单/工具箱（可左右插）。"));
             return FALSEQ;
         }
         snprintf(oldVal, sizeof(oldVal), "%s", f);
     } else {
         for(int i = 0; i < pn; i++) {
             const char *f = BoxBitInputField(bwhich, box, pins[i].row);
-            if(f == nullptr || BoxNameIsWf(f)) continue;
+            if(f == nullptr || LdFeedPinIsFedIn(parNow, pins[i].row, QString()))
+                continue;
             target = pins[i].row;
             snprintf(oldVal, sizeof(oldVal), "%s", f);
             break;
@@ -1094,15 +1203,6 @@ BOOL Circuit::AddBoxInputBranch(ElemLeaf *box, int row)
     const char *formal = nullptr;
     for(int i = 0; i < pn; i++)
         if(pins[i].row == target) formal = pins[i].formal;
-
-    // 临时位名：$wf_<键>_<形参>，键取程序内最小空闲整数
-    std::vector<int> used;
-    for(int i = 0; i < _plc->numRungs; i++)
-        CollectWfKeys(ELEM_SERIES_SUBCKT, _plc->rungs[i], &used);
-    int key = 1;
-    while(std::find(used.begin(), used.end(), key) != used.end()) key++;
-    char wfName[MAX_NAME_LEN];
-    snprintf(wfName, sizeof(wfName), "$wf_%d_%s", key, formal);
 
     // 盒的直接父容器（LocateLeaf 已经给出）：未喂养时盒直接挂在某个串联电路
     // 里，喂过至少一条后盒挂在喂养并联里。FindParentSeriesOf 只认前一种
@@ -1131,22 +1231,27 @@ BOOL Circuit::AddBoxInputBranch(ElemLeaf *box, int row)
         return FALSEQ;
     }
 
-    // 新支路：常开触点，沿用原本的位操作数
+    // 新支路：触点（形态按调用方给，默认常开），沿用原本的位操作数（空名 =
+    // ??? 占位，交给弹窗补）。菜单的常闭/边沿条目在引脚引线选中时也走这里，
+    // 首触点即该形态 —— 与普通光标插入的四种触点入口一一对应。
     ElemLeaf *c = AllocLeaf();
-    snprintf(c->d.contacts.name, sizeof(c->d.contacts.name), "%s",
-             (oldVal[0] != '\0' && oldVal[0] != '$') ? oldVal : "X1");
-    c->d.contacts.negated = FALSEQ;
-    c->d.contacts.rising = FALSEQ;
-    c->d.contacts.falling = FALSEQ;
+    if(oldVal[0] != '\0' && oldVal[0] != '$')
+        snprintf(c->d.contacts.name, sizeof(c->d.contacts.name), "%s", oldVal);
+    else
+        c->d.contacts.name[0] = '\0';
+    c->d.contacts.negated = negated;
+    c->d.contacts.rising = rising;
+    c->d.contacts.falling = falling;
 
-    // 支路顺序 = BoxFedInputs 的顺序（原生块＝引脚行升序），所以新支路插在
-    // "行号比它小的已喂养输入"条数处，而不是一律追加到末尾 —— 先给 RESET 加、
-    // 再给 SET 加时，SET 的支路必须落到最前，否则两条支路会喂错引脚。
+    // 支路顺序 = 喂养结构的顺序（原生块＝引脚行升序），所以新支路插在"行号比它
+    // 小的已喂养输入"条数处，而不是一律追加到末尾 —— 先给 RESET 加、再给 SET
+    // 加时，SET 的支路必须落到最前，否则两条支路会喂错引脚。
     int pos = 0;
-    for(int i = 0; i < pn; i++) {
-        if(pins[i].row >= target) continue;
-        if(BoxNameIsWf(BoxBitInputField(bwhich, box, pins[i].row)))
-            pos++;
+    {
+        ElemFeedPin fp[LD_FEED_MAX_LEGS];
+        const int fn = LdFeedPinsOf(parNow, fp, LD_FEED_MAX_LEGS);
+        for(int i = 0; i < fn; i++)
+            if(fp[i].row >= 0 && fp[i].row < target) pos++;
     }
 
     if(pp != nullptr) {
@@ -1181,7 +1286,35 @@ BOOL Circuit::AddBoxInputBranch(ElemLeaf *box, int row)
         return FALSEQ;
     }
 
-    snprintf(BoxBitInputField(bwhich, box, target), MAX_NAME_LEN, "%s", wfName);
+    // 结构：新腿 → 引脚记录（与腿同序；原生块记录行号，行号升序即支路顺序）。
+    // 结构还空着（老档第一次在本会话里加支路）就先把字段派生折进来，再插新
+    // 记录 —— 否则已喂的引脚会被新记录挤掉。
+    {
+        ElemSubcktParallel *hp = (pp != nullptr)
+            ? pp
+            : static_cast<ElemSubcktParallel *>(ps->contents[bidx].d.parallel);
+        if(hp != nullptr) {
+            if(hp->feedLegs <= 0) LdFeedPinsSync(ELEM_PARALLEL_SUBCKT, hp);
+            if(hp->feedLegs < LD_FEED_MAX_LEGS) {
+                int at = (pos < 0) ? 0 : pos;
+                if(at > hp->feedLegs) at = hp->feedLegs;
+                for(int i = hp->feedLegs; i > at; i--)
+                    hp->feedPin[i] = hp->feedPin[i-1];
+                hp->feedPin[at].row = target;
+                snprintf(hp->feedPin[at].formal, MAX_NAME_LEN, "%s",
+                         (formal != nullptr) ? formal : "");
+                hp->feedLegs++;
+            }
+        }
+    }
+
+    // 引脚本来的实参已经搬进支路首触点，字段清空 —— 这个引脚从此"被连线喂
+    // 着"（喂养关系看结构），内部临时位名由产码期合成（intcode.cpp 的喂养
+    // 上下文），字段里不再写 $wf_。
+    {
+        char *fld = BoxBitInputField(bwhich, box, target);
+        if(fld != nullptr) fld[0] = '\0';
+    }
 
     // 选中新触点，便于继续改名
     Selected = c;
@@ -1382,6 +1515,270 @@ void Circuit::DeleteSelectedFromProgram(void)
 }
 
 //-----------------------------------------------------------------------------
+// 喂养支路的"还原实参"（Ctrl+K 的逆，摘除成员之前调用）：把喂养并联 par 第 k
+// 条腿对应的引脚从 $wf_<键>_<形参> 改回该腿首触点的操作数，并把这条喂养记录从
+// 结构里摘掉。不还原就摘腿，并联塌回串联后引脚的 $wf 指向一个没人写的临时位
+// —— 复位等输入从此永远读不到。腿里没有触点（罕见）时还原成空名，留给用户填。
+//-----------------------------------------------------------------------------
+// 第 k 条腿对着的引脚行，唯一出处是喂养结构（LdFeedPinsOf）。ST_CALL 的记录
+// 行号是 -1（行号要 ST 目录才能换算，模型层推不出）→ 返回 -1，调用方按"不是
+// 原生引脚"处理（摘腿不动 mapping，与改造前同口径）。
+static int FedPinRowAt(const ElemSubcktParallel *par, int k)
+{
+    ElemFeedPin pins[LD_FEED_MAX_LEGS];
+    const int n = LdFeedPinsOf(par, pins, LD_FEED_MAX_LEGS);
+    if(k < 0 || k >= n) return -1;
+    return pins[k].row;
+}
+
+// First contact operand of leg k (feeding legs start with a contact); empty
+// when there is none, and '$' names are dropped (the contact is itself fed
+// by something else -- an operand pointing at a temp bit nobody writes is
+// worse than an empty "???" the user can fill in). ONE rule, shared by leg
+// removal and by feed re-pinning.
+static void LegFirstContactName(const ElemSubcktParallel *par, int k,
+                                char *out, size_t outSize)
+{
+    out[0] = '\0';
+    if(par == nullptr || k < 0 || k >= par->count) return;
+    const auto &leg = par->contents[k];
+    if(leg.which == ELEM_CONTACTS && leg.d.leaf != nullptr) {
+        snprintf(out, outSize, "%s", leg.d.leaf->d.contacts.name);
+    } else if(leg.which == ELEM_SERIES_SUBCKT && leg.d.series != nullptr) {
+        for(int i = 0; i < leg.d.series->count; i++)
+            if(leg.d.series->contents[i].which == ELEM_CONTACTS
+               && leg.d.series->contents[i].d.leaf != nullptr) {
+                snprintf(out, outSize, "%s",
+                         leg.d.series->contents[i].d.leaf->d.contacts.name);
+                break;
+            }
+    }
+    if(out[0] == '$') out[0] = '\0';
+}
+
+static void UnfeedPinForRemovedLeg(ElemSubcktParallel *par, int k)
+{
+    ElemLeaf *box = nullptr;
+    int boxWhich = 0;
+    if(!IsParallelFeedMode(par, &box, &boxWhich)) return;
+    ElemFeedPin pins[LD_FEED_MAX_LEGS];
+    const int n = LdFeedPinsOf(par, pins, LD_FEED_MAX_LEGS);
+    const int row = (k >= 0 && k < n) ? pins[k].row : -1;
+    char nm[MAX_NAME_LEN];
+    LegFirstContactName(par, k, nm, sizeof(nm));
+    // 原生块：引脚的实参改回这条腿的首触点操作数（老档的 $wf_ 名就此退掉）。
+    // ST_CALL 记录没有行号：mapping 里的实参不动 —— 老档那条 $wf_ 对留着也
+    // 只是把死位传进调用（与改造前同口径），记录一摘这个引脚就不再算被喂。
+    if(row >= 0) {
+        char *fld = BoxBitInputField(boxWhich, box, row);
+        if(fld != nullptr) snprintf(fld, MAX_NAME_LEN, "%s", nm);
+    }
+    // 结构：这条腿带着的引脚记录一并摘掉（支路 k ↔ 第 k 条记录）。结构为空
+    // （老档没折过）时无事可做。
+    for(int i = k; i + 1 < par->feedLegs; i++)
+        par->feedPin[i] = par->feedPin[i+1];
+    if(par->feedLegs > 0) par->feedLegs--;
+}
+
+// 这枚叶所在的腿被摘除后会不会空：裸腿（腿＝叶本身）恒会；串联腿只在只剩这
+// 一枚时算 —— 还有别的成员＝支路照旧，引脚不动。
+static BOOL LegEmptiesWithout(const ElemSubcktParallel *par, int k,
+                              const ElemLeaf *leaf)
+{
+    if(par == nullptr || k < 0 || k >= par->count) return FALSEQ;
+    const auto &leg = par->contents[k];
+    if(leg.which == ELEM_SERIES_SUBCKT) {
+        const ElemSubcktSeries *s = leg.d.series;
+        return (s != nullptr && s->count == 1 && s->contents[0].d.leaf == leaf)
+                   ? TRUEQ : FALSEQ;
+    }
+    return leg.d.leaf == leaf ? TRUEQ : FALSEQ;
+}
+
+static BOOL FindInnermostParallelLeg(ElemSubcktSeries *ss,
+                                     const ElemLeaf *target,
+                                     ElemSubcktParallel **outPar, int *outLeg);
+static void FreeSeriesDeep(Circuit *cir, ElemSubcktSeries *ss);
+
+//-----------------------------------------------------------------------------
+// Feed-wire re-pinning (G6). See circuit.h for the contract. CODESYS treats
+// the drop as a REPLACE, not a swap (NWLEditor.cs:3571-3580): the dragged
+// pin gets an empty operand and the target pin receives the dragged content
+// -- the target's old content is destroyed. Same here:
+//   . source pin field <- "" (the empty operand; the "???" the user fills
+//     in, the fallback LegFirstContactName already documents);
+//   . the source branch leg re-lands on the slot matching the target row.
+//     Branches feed pins positionally -- m-th branch -> m-th fed row (rows
+//     ascending); that is exactly what intcode's INT_COPY_BIT_TO_BIT loop
+//     and the canvas feed lines derive -- so the leg moves, everything else
+//     keeps its row;
+//   . target pin was fed too -> its old leg is the replaced content: freed,
+//     the member list compacts.
+//-----------------------------------------------------------------------------
+BOOL Circuit::MoveBoxInputFeed(ElemLeaf *box, int fromRow, int toRow)
+{
+    if(box == nullptr || fromRow == toRow) return FALSEQ;
+    // Native boxes only: their feed names live in the pin fields. ST_CALL
+    // keeps the pairs inside the mapping string and never reaches here
+    // (FeedLegPinOf reports no row for it, so the gesture cannot start).
+    int bRung = -1, bParentWhich = 0, bIndex = -1, bwhich = 0;
+    void *bParent = nullptr;
+    if(!LocateLeaf(box, &bRung, &bParentWhich, &bParent, &bIndex, &bwhich))
+        return FALSEQ;
+    if(bParentWhich != ELEM_PARALLEL_SUBCKT) return FALSEQ;
+    ElemSubcktParallel *par = static_cast<ElemSubcktParallel *>(bParent);
+    ElemLeaf *feedBox = nullptr;
+    int feedWhich = 0;
+    if(!IsParallelFeedMode(par, &feedBox, &feedWhich) || feedBox != box)
+        return FALSEQ;
+
+    BoxBitPin pins[8];
+    const int pn = BoxBitInputPins(bwhich, box, pins, 8);
+    if(pn <= 0) return FALSEQ;
+    char *fromFld = BoxBitInputField(bwhich, box, fromRow);
+    char *toFld = BoxBitInputField(bwhich, box, toRow);
+    if(fromFld == nullptr || toFld == nullptr) return FALSEQ;
+
+    // 喂养关系看结构（原生块记录带行号；ST_CALL 的记录没有行号 → 不参与重接，
+    // 详见本函数头）。Fed rows ascending <-> branch slots (slot m = contents[m]).
+    const int branchN = par->count - 1;   // members before the box
+    int fedRow[8];
+    int fn = 0, fromIdx = -1, toIdx = -1;
+    ElemFeedPin feedPins[LD_FEED_MAX_LEGS];
+    const int feedN = LdFeedPinsOf(par, feedPins, LD_FEED_MAX_LEGS);
+    for(int i = 0; i < feedN; i++) {
+        if(feedPins[i].row < 0) continue;
+        if(fn < 8) fedRow[fn] = feedPins[i].row;
+        if(feedPins[i].row == fromRow) fromIdx = fn;
+        if(feedPins[i].row == toRow) toIdx = fn;
+        fn++;
+    }
+    if(fn < 1 || fn > branchN) return FALSEQ;   // dangling members: don't touch
+    if(fromIdx < 0 || fromIdx >= fn) return FALSEQ;   // source pin is not fed
+
+    // The moved content is the branch itself; neither pin keeps an operand
+    // (B3: no $wf_ name is written into the fields any more -- intcode's feed
+    // context hands each leg its internal temp name at compile time, see
+    // circuit.h). Only the target pin's formal is needed, for the record.
+    const char *toFormal = "";
+    for(int i = 0; i < pn; i++)
+        if(pins[i].row == toRow) toFormal = pins[i].formal;
+
+    // Landing slot: after every remaining fed row still above toRow (slot
+    // order mirrors row order; toRow itself never counts -- toRow < toRow).
+    int p = 0;
+    for(int i = 0; i < fn; i++)
+        if(i != fromIdx && fedRow[i] < toRow) p++;
+
+    if(toIdx >= 0) {
+        // Target was fed: its old branch is the content CODESYS replaces --
+        // destroy it, compact, then the source leg relocates in what is left.
+        const auto victim = par->contents[toIdx];
+        if(victim.which == ELEM_SERIES_SUBCKT)
+            FreeSeriesDeep(this, victim.d.series);
+        else {
+            ForgetFromGrid(victim.d.leaf);
+            UiPort::CheckFree(victim.d.leaf);
+        }
+        for(int j = toIdx + 1; j < par->count; j++)
+            par->contents[j - 1] = par->contents[j];
+        par->count--;
+        if(fromIdx > toIdx) fromIdx--;
+    }
+    {
+        const auto moved = par->contents[fromIdx];
+        if(p > fromIdx)
+            for(int i = fromIdx; i < p; i++)
+                par->contents[i] = par->contents[i+1];
+        else if(p < fromIdx)
+            for(int i = fromIdx; i > p; i--)
+                par->contents[i] = par->contents[i-1];
+        par->contents[p] = moved;
+    }
+
+    // Source pin <- empty operand, target pin <- the moved content (CODESYS
+    // ReplaceBoxInput(.., a fresh operand tree) destroys the target's old
+    // operand, so both fields end up empty).
+    fromFld[0] = '\0';
+    toFld[0] = '\0';
+
+    // 结构：记录序 = 腿序，跟着腿搬 —— 目标行原本的腿被销毁，它的记录一并
+    // 摘掉；搬动的记录改成目标引脚的行/形参。记录数与腿数对不上（老档没折过
+    // 或档被改坏）时不碰结构：字段已清，产码按腿的位置发内部位名。
+    if(par->feedLegs > 0 && fn == static_cast<int>(par->feedLegs)) {
+        int aN = (par->feedLegs < LD_FEED_MAX_LEGS) ? par->feedLegs
+                                                    : LD_FEED_MAX_LEGS;
+        if(toIdx >= 0 && toIdx < aN) {
+            for(int i = toIdx; i + 1 < aN; i++)
+                par->feedPin[i] = par->feedPin[i+1];
+            aN--;
+            if(fromIdx > toIdx) fromIdx--;
+        }
+        if(fromIdx >= 0 && fromIdx < aN) {
+            const ElemFeedPin moved = par->feedPin[fromIdx];
+            int at = (p < 0) ? 0 : p;
+            if(at > aN - 1) at = aN - 1;
+            if(at > fromIdx)
+                for(int i = fromIdx; i < at; i++) par->feedPin[i] = par->feedPin[i+1];
+            else if(at < fromIdx)
+                for(int i = fromIdx; i > at; i--) par->feedPin[i] = par->feedPin[i-1];
+            par->feedPin[at] = moved;
+            par->feedPin[at].row = toRow;
+            snprintf(par->feedPin[at].formal, MAX_NAME_LEN, "%s", toFormal);
+        }
+        par->feedLegs = aN;
+    }
+
+    LdFeedPinsSync(ELEM_PARALLEL_SUBCKT, par);
+    WhatCanWeDoFromCursorAndTopology();
+    return TRUEQ;
+}
+
+//-----------------------------------------------------------------------------
+// See circuit.h. Used by the canvas: gripping a leg member whose leg feeds a
+// box pin = the "drag the feed wire" gesture (G6).
+//-----------------------------------------------------------------------------
+BOOL Circuit::FeedLegPinOf(ElemLeaf *legLeaf, ElemLeaf **boxOut, int *fromRowOut,
+                           int *boxWhichOut)
+{
+    if(legLeaf == nullptr) return FALSEQ;
+    for(int r = 0; r < _plc->numRungs; r++) {
+        ElemSubcktParallel *par = nullptr;
+        int leg = -1;
+        if(!FindInnermostParallelLeg(_plc->rungs[r], legLeaf, &par, &leg))
+            continue;
+        if(par == nullptr || leg < 0 || leg >= par->count - 1)
+            return FALSEQ;   // the box itself is the last member, not a leg
+        ElemLeaf *box = nullptr;
+        int boxWhich = 0;
+        if(!IsParallelFeedMode(par, &box, &boxWhich)) return FALSEQ;
+        const int row = FedPinRowAt(par, leg);
+        if(row < 0) return FALSEQ;   // native fed pins only (ST_CALL: no rows)
+        if(boxOut) *boxOut = box;
+        if(fromRowOut) *fromRowOut = row;
+        if(boxWhichOut) *boxWhichOut = boxWhich;
+        return TRUEQ;
+    }
+    return FALSEQ;
+}
+
+//-----------------------------------------------------------------------------
+// See circuit.h. 视图用：这个方块的这条引脚行是不是由支路喂着。
+//-----------------------------------------------------------------------------
+BOOL Circuit::BoxPinIsFed(ElemLeaf *box, int row, const QString &formal)
+{
+    if(box == nullptr) return FALSEQ;
+    int rung = -1, pWhich = 0, idx = -1, bwhich = 0;
+    void *pAny = nullptr;
+    if(!LocateLeaf(box, &rung, &pWhich, &pAny, &idx, &bwhich)) return FALSEQ;
+    if(pWhich != ELEM_PARALLEL_SUBCKT) return FALSEQ;
+    ElemSubcktParallel *par = static_cast<ElemSubcktParallel *>(pAny);
+    ElemLeaf *feedBox = nullptr;
+    if(!IsParallelFeedMode(par, &feedBox) || feedBox != box) return FALSEQ;
+    return LdFeedPinIsFedIn(par, row, formal);
+}
+
+//-----------------------------------------------------------------------------
 // 删除当前 Selected 一个元素。原来是 DeleteSelectedFromProgram 的全部内容，
 // 框选多删要循环复用，原样抽成这个函数。
 //-----------------------------------------------------------------------------
@@ -1390,6 +1787,16 @@ void Circuit::DeleteOneSelected(void)
     if(!Selected || Selected->selectedState == SELECTED_NONE) return;
     int i = RungContainingSelected();
     if(i < 0) return;
+
+    // 喂养支路的触点被删＝该引脚还原成实参（Ctrl+K 的逆）：挂在删除入口一处，
+    // Del/剪切/拖动搬家（全都经 DeleteSelectedFromProgram）都自动走到。
+    if(SelectedWhich == ELEM_CONTACTS) {
+        ElemSubcktParallel *par = nullptr;
+        int leg = -1;
+        if(FindInnermostParallelLeg(_plc->rungs[i], Selected, &par, &leg)
+           && LegEmptiesWithout(par, leg, Selected))
+            UnfeedPinForRemovedLeg(par, leg);
+    }
 
     if(_plc->rungs[i]->count == 1 &&
         _plc->rungs[i]->contents[0].which != ELEM_PARALLEL_SUBCKT)
@@ -1782,6 +2189,38 @@ void Circuit::PushRungUp(void)
 }
 
 //-----------------------------------------------------------------------------
+// Drag-rung reorder (G3): move rung `from` to the boundary `before`
+// (0..numRungs). Boundary semantics: `before` is the m-th gap of the
+// ORIGINAL list, so dropping on either of the rung's own boundaries
+// (before == from or from+1) is a no-op. Rungs are just pointers in the
+// program array -- Selected (a leaf somewhere inside them) stays valid.
+//-----------------------------------------------------------------------------
+BOOL Circuit::MoveRungTo(int from, int before)
+{
+    if(_plc == nullptr) return FALSEQ;
+    if(from < 0 || from >= _plc->numRungs) return FALSEQ;
+    if(before < 0 || before > _plc->numRungs) return FALSEQ;
+    if(before == from || before == from + 1) return FALSEQ;
+
+    ElemSubcktSeries *moving = _plc->rungs[from];
+    if(before > from) {
+        // Moving down: rungs (from+1 .. before-1) shift up by one, the moved
+        // rung lands at before-1 (boundaries past the source lose one slot).
+        for(int i = from; i < before - 1; i++)
+            _plc->rungs[i] = _plc->rungs[i+1];
+        _plc->rungs[before - 1] = moving;
+    } else {
+        // Moving up: rungs (before .. from-1) shift down by one.
+        for(int i = from; i > before; i--)
+            _plc->rungs[i] = _plc->rungs[i-1];
+        _plc->rungs[before] = moving;
+    }
+
+    WhatCanWeDoFromCursorAndTopology();
+    return TRUEQ;
+}
+
+//-----------------------------------------------------------------------------
 // Start a new project. Give them one rung, with a coil (that they can
 // never delete) and nothing else.
 //-----------------------------------------------------------------------------
@@ -1927,6 +2366,10 @@ void * Circuit::DeepCopy(int which, void *any)
             ElemSubcktParallel *n = AllocSubcktParallel();
             ElemSubcktParallel *p = static_cast<ElemSubcktParallel *>(any);
             n->count = p->count;
+            // P5b B1：喂养结构跟着副本走（撤销/复制粘贴的快照要自洽）
+            n->feedLegs = p->feedLegs;
+            for(int i = 0; i < p->feedLegs && i < LD_FEED_MAX_LEGS; i++)
+                n->feedPin[i] = p->feedPin[i];
             for(int i = 0; i < p->count; i++) {
                 n->contents[i].which = p->contents[i].which;
                 n->contents[i].d.any = DeepCopy(p->contents[i].which,
@@ -2076,6 +2519,65 @@ BOOL Circuit::CanRedo(void)
 Circuit::Circuit(PlcProgram* plc):
     _plc(plc)
 {
+    ResetColPhys();
+}
+
+//-----------------------------------------------------------------------------
+// 可变列宽：逻辑列 → 物理字符起点（见 circuit.h ColPhys 的说明）
+//-----------------------------------------------------------------------------
+void Circuit::ResetColPhys()
+{
+    for(int j = 0; j < DISPLAY_MATRIX_Y_SIZE; j++)
+        for(int i = 0; i <= DISPLAY_MATRIX_X_SIZE; i++)
+            ColPhys[j][i] = i*POS_WIDTH;
+}
+
+void Circuit::SetColPhysRows(int gyBegin, int gyEnd, const int *cols)
+{
+    if(cols == nullptr) return;
+    if(gyBegin < 0) gyBegin = 0;
+    if(gyEnd > DISPLAY_MATRIX_Y_SIZE) gyEnd = DISPLAY_MATRIX_Y_SIZE;
+    for(int j = gyBegin; j < gyEnd; j++)
+        for(int i = 0; i <= DISPLAY_MATRIX_X_SIZE; i++)
+            ColPhys[j][i] = cols[i];
+}
+
+int Circuit::ColPhysChar(int gx, int gy) const
+{
+    if(gy < 0 || gy >= DISPLAY_MATRIX_Y_SIZE) return gx*POS_WIDTH;
+    if(gx < 0) return gx*POS_WIDTH;
+    if(gx > DISPLAY_MATRIX_X_SIZE)   // 表外：沿用末项的偏移继续按整格外推
+        return ColPhys[gy][DISPLAY_MATRIX_X_SIZE]
+               + (gx - DISPLAY_MATRIX_X_SIZE)*POS_WIDTH;
+    return ColPhys[gy][gx];
+}
+
+int Circuit::CellLeftPx(int gx, int gy) const
+{
+    return X_PADDING + ColPhysChar(gx, gy)*FONT_WIDTH;
+}
+
+int Circuit::CellWidthPx(int gx, int gy) const
+{
+    return (ColPhysChar(gx + 1, gy) - ColPhysChar(gx, gy))*FONT_WIDTH;
+}
+
+int Circuit::GxAtPx(int x, int gy) const
+{
+    const int d = x - X_PADDING;
+    // 左边距内沿用原先的"向零截断"（(x-X_PADDING)/(POS_WIDTH*FONT_WIDTH)）：
+    // 母线与网格之间那一小段仍算 gx=0，调用方（落点判定）依赖这个口径
+    if(d < 0) return d/(POS_WIDTH*FONT_WIDTH);
+    const int c = d/FONT_WIDTH;
+    if(gy < 0 || gy >= DISPLAY_MATRIX_Y_SIZE) return c/POS_WIDTH;
+    // 最大的 g 使 ColPhys[g] <= c（表内线性找，33 项）
+    int g = 0;
+    while(g < DISPLAY_MATRIX_X_SIZE && ColPhys[gy][g + 1] <= c) g++;
+    if(g == DISPLAY_MATRIX_X_SIZE) {
+        // 越过表尾：沿末项偏移按整格外推
+        g += (c - ColPhys[gy][DISPLAY_MATRIX_X_SIZE])/POS_WIDTH;
+    }
+    return g;
 }
 //-----------------------------------------------------------------------------
 // Find the address in the DisplayMatrix of the selected leaf element. Set
@@ -2121,6 +2623,12 @@ void Circuit::SelectElement(int gx, int gy, int state)
     // 落在显示表之外（宽梯级/缩小视图时点在 32 列右边）：那里没有元件，
     // 直接读 DisplayMatrix[gx][gy] 会把表外内存当 ElemLeaf 指针使。
     if(gx >= DISPLAY_MATRIX_X_SIZE || gy >= DISPLAY_MATRIX_Y_SIZE) return;
+
+    // 残格防崩：全量重建/ForgetFromGrid 曾留下"which 已登记、leaf 已空"的格
+    // （布局收缩后旧格不再被登记）。把 Selected 换成 nullptr 会在下面第一行
+    // 就解引用崩溃 —— 这种格子当作"没有元件"，选中原地保留。（填充器格不挡：
+    // 点空白选中 DisplayMatrixFiller 是既有语义，见 MoveCursorMouseClick。）
+    if(DisplayMatrix[gx][gy] == nullptr) return;
 
     // 单选落地：上一次的框选整体让位（victim 状态还原；旧主选中下面也换掉）
     if(!MultiSel.empty()) ClearMultiSelection();
@@ -2284,11 +2792,12 @@ void Circuit::WhatCanWeDoFromCursorAndTopology(void)
                 SelectedWhich == ELEM_ROR || SelectedWhich == ELEM_SHR ||
                 SelectedWhich == ELEM_MOD || SelectedWhich == ELEM_NEG ||
                 SelectedWhich == ELEM_MOVE;
-            // 但"没有 ENO 引脚"不等于"框后接不上"：RS 的 Q 是位输出，产码里
-            // SimLeafState(&poweredAfter, rs.q) 明确把能量带出去（CODESYS 里 RS 的
-            // Q 也是直接串后继元件的），所以它在下面单独放行。原先它与线圈/JMP/
-            // LBL/RET（真正的梯级终结符）同列，右向落点两个闸门全关 —— 用户报的
-            // "RS 后面接不了线圈/触点"就是这条：点它右缘时插什么都被挡掉。
+            // 但"没有 ENO 引脚"不等于"框后接不上"：RS 无 EN/ENO 时 Q 坐在梯级行 0
+            // 上，产码把后级能量接到 Q（intcode.cpp 的 ELEM_RS：stateInOut :=
+            // rs.q；CODESYS 里 RS 的 Q 也是直接串后继元件的），所以它在下面单独
+            // 放行。原先它与线圈/JMP/LBL/RET（真正的梯级终结符）同列，右向落点
+            // 两个闸门全关 —— 用户报的"RS 后面接不了线圈/触点"就是这条：点它右缘
+            // 时插什么都被挡掉。
             const bool boxCarriesPower =
                 boxWithEno || SelectedWhich == ELEM_RS;
             // 但"框后能续元件"与"框后能落终结符"是**两件事**：
@@ -2341,6 +2850,18 @@ void Circuit::WhatCanWeDoFromCursorAndTopology(void)
         CanInsertEnd = FALSEQ;
         CanInsertOther = FALSEQ;
     }
+    // 喂养并联的插入闸门（口径与 AddLeaf / InsertBesideFeedBlock 完全一致）：
+    // 只有**上/下插**拦下（会多出一条没有对应喂养引脚的腿）；左右插一律放行 ——
+    // 腿上的元件是把这条腿扩成串联，方块本体是插到整个喂养块的前/后。两者不一致
+    // 时的后果是"预览说绿、松手先删源再被 AddLeaf 拒"，源元件就没了
+    //（DragMoveSelectedElementAt 只在闸门拒收时自愈，AddLeaf 的拒绝不在它检查范围里）。
+    if(Selected != nullptr && AnchorInFeedParallel(Selected) &&
+       Selected->selectedState != SELECTED_LEFT &&
+       Selected->selectedState != SELECTED_RIGHT)
+    {
+        CanInsertEnd = FALSEQ;
+        CanInsertOther = FALSEQ;
+    }
     EnabledMenu(canNegate, canNormal,canRising,canFalling,canResetOnly, canSetOnly, canDelete,
         CanInsertEnd, CanInsertOther, canPushDown, canPushUp, CanInsertComment);
 }
@@ -2356,6 +2877,10 @@ void Circuit::ForgetFromGrid(void *p)
         for(int j = 0; j < DISPLAY_MATRIX_Y_SIZE; j++) {
             if(DisplayMatrix[i][j] == p) {
                 DisplayMatrix[i][j] = nullptr;
+                // 类型登记跟着叶走：留下 which 就是"which 在、leaf 空"的残格，
+                // 点击路径（NormalizeBoxClickSide → SelectElement）会拿它当
+                // 真元件选中，直接踩空指针
+                DisplayMatrixWhich[i][j] = 0;
             }
         }
     }
@@ -2465,6 +2990,64 @@ void Circuit::MoveCursorKeyboard(int keyCode)
             break;
         }
     }
+}
+
+//-----------------------------------------------------------------------------
+// CODESYS 式属性框：触点/线圈名是一个实例名时（定时器/计数器元件），codegen
+// 直接读它的 $name_bit 完成位（见 intcode.cpp CollectTimerCounterNames），
+// 该名字不进工程变量符号表。属性框提交前据此跳过"未声明变量"校验——
+// 与旧版 "Timer pin/Counter pin" 来源单选同一口径。
+//-----------------------------------------------------------------------------
+static bool LeafTreeHasTcName(int which, void *any, const char *name)
+{
+    switch(which) {
+        case ELEM_SERIES_SUBCKT: {
+            ElemSubcktSeries *s = static_cast<ElemSubcktSeries *>(any);
+            for(int i = 0; i < s->count; i++) {
+                if(LeafTreeHasTcName(s->contents[i].which,
+                                     s->contents[i].d.any, name))
+                    return true;
+            }
+            return false;
+        }
+        case ELEM_PARALLEL_SUBCKT: {
+            ElemSubcktParallel *p = static_cast<ElemSubcktParallel *>(any);
+            for(int i = 0; i < p->count; i++) {
+                if(LeafTreeHasTcName(p->contents[i].which,
+                                     p->contents[i].d.any, name))
+                    return true;
+            }
+            return false;
+        }
+        case ELEM_TON:
+        case ELEM_TOF:
+        case ELEM_RTO: {
+            ElemLeaf *l = static_cast<ElemLeaf *>(any);
+            return QString::compare(QString::fromUtf8(l->d.timer.name),
+                                    QString::fromUtf8(name),
+                                    Qt::CaseInsensitive) == 0;
+        }
+        case ELEM_CTU:
+        case ELEM_CTD:
+        case ELEM_CTC: {
+            ElemLeaf *l = static_cast<ElemLeaf *>(any);
+            return QString::compare(QString::fromUtf8(l->d.counter.name),
+                                    QString::fromUtf8(name),
+                                    Qt::CaseInsensitive) == 0;
+        }
+        default:
+            return false;
+    }
+}
+
+bool Circuit::IsTimerCounterName(const char *name) const
+{
+    if(name == nullptr || name[0] == '\0' || _plc == nullptr) return false;
+    for(int i = 0; i < _plc->numRungs; i++) {
+        if(LeafTreeHasTcName(ELEM_SERIES_SUBCKT, _plc->rungs[i], name))
+            return true;
+    }
+    return false;
 }
 
 //-----------------------------------------------------------------------------
@@ -2600,8 +3183,8 @@ void Circuit::EditElementMouseDoubleclick(int x, int y,Simulate* sim)
 
     y += FONT_HEIGHT/2;
 
-    int gx = (x - X_PADDING)/(POS_WIDTH*FONT_WIDTH);
     int gy = (y - Y_PADDING)/(POS_HEIGHT*FONT_HEIGHT);
+    int gx = GxAtPx(x, gy);   // 可变列宽：像素 → 逻辑列过梯级的列表
 
     // 显示表之外的像素：那里没有登记过任何单元，读表就是把表外内存当 ElemLeaf 指针。
     if(gx < 0 || gy < 0 || gx >= DISPLAY_MATRIX_X_SIZE || gy >= DISPLAY_MATRIX_Y_SIZE)
@@ -2661,8 +3244,8 @@ void Circuit::MoveCursorMouseClick(int x, int y,int ColsAvailable)
 
     y += FONT_HEIGHT/2;
 
-    int gx0 = (x - X_PADDING)/(POS_WIDTH*FONT_WIDTH);
     int gy0 = (y - Y_PADDING)/(POS_HEIGHT*FONT_HEIGHT);
+    int gx0 = GxAtPx(x, gy0);   // 可变列宽：像素 → 逻辑列过梯级的列表
 
     int gx = gx0;
     int gy = gy0 /*+ ScrollYOffset*/;
@@ -2679,13 +3262,13 @@ void Circuit::MoveCursorMouseClick(int x, int y,int ColsAvailable)
                     DisplayMatrix[i][j]->selectedState = SELECTED_NONE;
             }
         }
-        int dx = x - (gx0*POS_WIDTH*FONT_WIDTH + X_PADDING);
+        int dx = x - CellLeftPx(gx0, gy0);
         int dy = y - (gy0*POS_HEIGHT*FONT_HEIGHT + Y_PADDING);
 
         int dtop = dy;
         int dbottom = POS_HEIGHT*FONT_HEIGHT - dy;
         int dleft = dx;
-        int dright = POS_WIDTH*FONT_WIDTH - dx;
+        int dright = CellWidthPx(gx0, gy0) - dx;
 
         int extra = 1;
         if(DisplayMatrixWhich[gx][gy] == ELEM_COMMENT) {
@@ -2694,13 +3277,13 @@ void Circuit::MoveCursorMouseClick(int x, int y,int ColsAvailable)
             extra = ColsAvailable;
         } else {
             if((gx > 0) && (DisplayMatrix[gx-1][gy] == DisplayMatrix[gx][gy])) {
-                dleft += POS_WIDTH*FONT_WIDTH;
+                dleft += CellWidthPx(gx-1, gy);
                 extra = 2;
             }
             if((gx < (DISPLAY_MATRIX_X_SIZE-1)) &&
                 (DisplayMatrix[gx+1][gy] == DisplayMatrix[gx][gy]))
             {
-                dright += POS_WIDTH*FONT_WIDTH;
+                dright += CellWidthPx(gx+1, gy);
                 extra = 2;
             }
         }
@@ -3120,6 +3703,11 @@ int Circuit::WireConnectProbe(ElemLeaf *src, ElemLeaf *dst, BOOL allowCrossRung,
         ElemSubcktParallel *p = static_cast<ElemSubcktParallel *>(dp);
         if(p->count >= (MAX_ELEMENTS_IN_SUBCKT-1)) return WIRE_INVALID;
     }
+    // 喂养并联不接受新成员（同 AddLeaf / AddContactBranchAt 的拦截，理由见
+    // AnchorInFeedParallel）：支路与方块输入引脚一一对应，多挂一条腿没有引脚可接，
+    // 只能画成悬空行。判在这里＝预览（元件拖动 / 拉线的落点判据）与落地
+    //（InsertAsParallelTo）同一口径，不会"预览说绿、落地没反应"。
+    if(AnchorInFeedParallel(dst)) return WIRE_INVALID;
     return WIRE_OK;
 }
 
@@ -3150,6 +3738,10 @@ int Circuit::ConnectLeavesInParallel(ElemLeaf *src, ElemLeaf *dst, BOOL above,
         (s->count)--;
     } else {
         ElemSubcktParallel *p = static_cast<ElemSubcktParallel *>(srcParent);
+        // 摘掉的若是喂养支路的腿、且这条腿就此空掉：先把该引脚的 $wf_ 还原成实参
+        //（Ctrl+K 的逆），与删除路径（DeleteOneSelected）同一判据。不还原，并联塌回
+        // 串联后那个喂养位再没人写 —— 复位等输入从此永远读不到。
+        if(LegEmptiesWithout(p, srcIndex, src)) UnfeedPinForRemovedLeg(p, srcIndex);
         memmove(&p->contents[srcIndex], &p->contents[srcIndex+1],
             (p->count - srcIndex - 1)*sizeof(p->contents[0]));
         (p->count)--;
@@ -3169,6 +3761,9 @@ int Circuit::ConnectLeavesInParallel(ElemLeaf *src, ElemLeaf *dst, BOOL above,
 BOOL Circuit::InsertAsParallelTo(ElemLeaf *newLeaf, int newWhich, ElemLeaf *dst,
     BOOL above)
 {
+    // 喂养并联不接受新成员（理由见 AnchorInFeedParallel）。唯一的落点就是元件拖动 /
+    // 工具箱拖放的并联方位，预览已在 WireConnectProbe / CanInsertAtSpot 里同步拒收。
+    if(AnchorInFeedParallel(dst)) return FALSEQ;
     int dstRung, dstParentWhich, dstIndex, dstWhich;
     void *dstParent = nullptr;
     if(!LocateLeaf(dst, &dstRung, &dstParentWhich, &dstParent, &dstIndex, &dstWhich))
@@ -3276,8 +3871,8 @@ int Circuit::WireAnchorForCell(ElemLeaf *src, int gx, int gy,
 }
 
 //-----------------------------------------------------------------------------
-// 在锚点元件旁挂一条新触点支路（常开触点，默认名 X1，与工具箱插入一致）。
-// 这是扁平梯级上创建第一条并联支路的“拉线到空白处”手势。
+// 在锚点元件旁挂一条新触点支路（常开触点，默认名留空即 ??? 占位，与工具箱插入
+// 一致）。这是扁平梯级上创建第一条并联支路的“拉线到空白处”手势。
 //-----------------------------------------------------------------------------
 int Circuit::AddContactBranchAt(ElemLeaf *anchor, BOOL above)
 {
@@ -3291,7 +3886,7 @@ int Circuit::AddContactBranchAt(ElemLeaf *anchor, BOOL above)
     }
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.contacts.name, "X1");
+    c->d.contacts.name[0] = '\0';
     c->d.contacts.negated = FALSEQ;
     c->d.contacts.rising = FALSEQ;
     c->d.contacts.falling = FALSEQ;
@@ -3356,7 +3951,7 @@ int Circuit::InsertBranchHere(BOOL above, BOOL negated)
     }
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.contacts.name, "X1");
+    c->d.contacts.name[0] = '\0';
     c->d.contacts.negated = negated;
     c->d.contacts.rising = FALSEQ;
     c->d.contacts.falling = FALSEQ;
@@ -3402,8 +3997,8 @@ BOOL Circuit::ProbeInsertSpot(int gx, int gy, int cursorX, ElemLeaf **pTarget, i
     if(VALID_LEAF(DisplayMatrix[gx][gy])) {
         int state = SELECTED_RIGHT;
         if(cursorX >= 0) {
-            const int cellL = gx*POS_WIDTH*FONT_WIDTH + X_PADDING;
-            if(int(cursorX) - cellL < POS_WIDTH*FONT_WIDTH/2)
+            const int cellL = CellLeftPx(gx, gy);
+            if(int(cursorX) - cellL < CellWidthPx(gx, gy)/2)
                 state = SELECTED_LEFT;
         }
         return hit(gx, gy, state);
@@ -3471,6 +4066,9 @@ BOOL Circuit::CanInsertAtSpot(ElemLeaf *target, int state, int which)
         // DragMoveToParallel（约束在 WireConnectProbe：同梯级、不同显示行，
         // 由 DrawWidget 侧按拖动源补充），工具箱/变量表走 InsertLeafAsParallelTo
         //（任何真实叶都能挂）。照闸门判会把"真能插"的并联落点标成 ⛔。
+        // 例外：喂养并联的成员连"并联腿"也挂不上（InsertAsParallelTo 会拒），
+        // 预览要照落地口径给 ⛔，不能放行之后什么都不发生。
+        if(AnchorInFeedParallel(target)) return FALSEQ;
         return TRUEQ;
     }
 
@@ -3559,8 +4157,8 @@ BOOL Circuit::InsertLeafAsParallelTo(ElemLeaf *target, BOOL above, int which, El
 
 //-----------------------------------------------------------------------------
 // 选中 ST_CALL 指令盒的映射维护：
-//   UpdateStCallParams —— 按 ST 目录里当前的形参表补齐缺失的输入形参（喂养
-//     模式下记为 形参=$wf_<实例>_<形参>）、剔除目录里已不存在的形参；
+//   UpdateStCallParams —— 按 ST 目录里当前的形参表剔除已不存在的形参；新形参
+//     **不预填**实参（空 = 未连接，连接关系只在用户显式填值后存在）；
 //   PruneStCallParams —— 只剔除实参为空的映射项。
 // 两者都只动 mapping 字符串，不改电路拓扑。返回改动条数，-1 表示不适用。
 //-----------------------------------------------------------------------------
@@ -3594,7 +4192,6 @@ int Circuit::UpdateStCallParams()
     }
     ElemLeaf *box = Selected;
     const QString pou = QString::fromUtf8(box->d.stCall.pou);
-    const QString inst = QString::fromUtf8(box->d.stCall.instance);
     if(pou.isEmpty()) {
         LdUtil::Error(Lang::Tr("该指令盒尚未配置 POU，请先双击完成配置。"));
         return -1;
@@ -3612,21 +4209,16 @@ int Circuit::UpdateStCallParams()
     QMap<QString, QString> m = SplitStCallMapping(box->d.stCall.mapping);
     QSet<QString> formals;
     int changed = 0;
-    const auto addFormals = [&](const QStringList &list, bool feedWire) {
-        for(const QString &f : list) {
-            formals.insert(f);
-            if(!m.contains(f)) {
-                // 功能块在喂养模式下新形参接一条虚拟线位，其余留空待填
-                m.insert(f, (feedWire && !inst.isEmpty())
-                              ? QStringLiteral("$wf_%1_%2").arg(inst, f)
-                              : QString());
-                ++changed;
-            }
-        }
+    // 新形参一律**不预填实参**（空 = 未连接，IEC 语义；默认值由 POU 的形参声明
+    // 给出）。历史上功能块输入会预填 "$wf_<实例>_<形参>" 这个喂养临时的 —— 没人
+    // 喂养时它恒 0，等于把"默认值"静默换成 0。喂养照样能加：那个位由
+    // AddStCallInputBranch 现取现填。
+    const auto addFormals = [&](const QStringList &list) {
+        for(const QString &f : list) formals.insert(f);
     };
-    addFormals(info->inputs, true);
-    addFormals(info->inOuts, true);
-    addFormals(info->outputs, false);
+    addFormals(info->inputs);
+    addFormals(info->inOuts);
+    addFormals(info->outputs);
     for(auto it = m.constBegin(); it != m.constEnd(); ++it)
         if(!formals.contains(it.key())) ++changed;
     for(const QString &f : m.keys())
@@ -4233,6 +4825,18 @@ ElemSubcktParallel* Circuit::LoadParallelFromBuffer(const QJsonObject& o)
         if(cnt >= MAX_ELEMENTS_IN_SUBCKT) return nullptr;
     }
      ret->count = cnt;
+    // P5b B1：支路进引脚结构（稀疏键；老档缺键 → feedLegs=0，装载出口再由
+    // $wf_ 折进）。行号 -1 = 待视图侧补（ST_CALL）。
+    const QJsonArray feed = o["Feed"].toArray();
+    for(const auto &v : feed) {
+        if(ret->feedLegs >= LD_FEED_MAX_LEGS) break;
+        const QJsonObject f = v.toObject();
+        ElemFeedPin &e = ret->feedPin[ret->feedLegs];
+        e.row = f.contains("Row") ? f["Row"].toInt() : -1;
+        if(e.row < 0) e.row = -1;
+        CopyMetaText(e.formal, sizeof(e.formal), f["Pin"].toString());
+        ret->feedLegs++;
+    }
     return ret;
 }
 BOOL Circuit::LoadLeafFromBuffer(const QJsonObject& obj, void **any)
@@ -4528,6 +5132,10 @@ void Circuit::PadPastedToColumn(ElemLeaf *anchor, int anchorState,
 BOOL Circuit::DragMoveSelectedElement(int gx, int gy, BOOL copy)
 {
     if(Selected == nullptr) return FALSEQ;
+    // 喂养并联的直接成员（支路触点 / 方块本体）不走这条"就近锚定"兜底：锚点是删掉
+    // 源之后才按格反查的，反查落到喂养并联上就插不回去（闸门拒收），源元件白丢。
+    // 宁可不动 —— 落点有元件时走的是显式方位的 DragMoveSelectedElementAt。
+    if(AnchorInFeedParallel(Selected)) return FALSEQ;
 
     // 源的登记格（自愈回退用）：扫矩阵找到它自己
     int srcGx = -1, srcGy = -1;
@@ -4585,6 +5193,11 @@ BOOL Circuit::DragMoveSelectedElementAt(ElemLeaf *target, int state, BOOL copy)
     if(Selected == nullptr || target == nullptr) return FALSEQ;
     if(state != SELECTED_LEFT && state != SELECTED_RIGHT) return FALSEQ;
     if(target == Selected) return FALSEQ;    // 拖回自身：不动（撤销点也不该开）
+    // 目标就在喂养并联里：腿上的元件左右落＝把这条腿扩成串联；方块本体左右落＝
+    // 插到整个喂养块的前/后（AddLeaf 里的 InsertBesideFeedBlock）。这里**先**判
+    // —— 下面的顺序是"先删源再插"，删完才发现插不回去，源元件就没了（贴回原位
+    // 只是自愈，同一处也不收时同样白丢）。上/下（并联腿）对喂养并联一律不收。
+    // 方位闸门在函数开头已收窄成 LEFT/RIGHT，这里不再另判。
     int agx = -1, agy = -1;
     if(!FindLeafAnchor(target, &agx, &agy)) return FALSEQ;
 
@@ -4610,6 +5223,97 @@ BOOL Circuit::DragMoveSelectedElementAt(ElemLeaf *target, int state, BOOL copy)
         return FALSEQ;
     }
     PasteElement();
+    return TRUEQ;
+}
+//-----------------------------------------------------------------------------
+// Inside replacement (G5, CODESYS Pos.Inside "drop dead-centre to replace"):
+// the dragged element lands ON an existing same-family element and takes its
+// slot, surroundings untouched. Contacts over contacts only this round.
+//-----------------------------------------------------------------------------
+BOOL Circuit::InsertLeafAsReplacementOf(ElemLeaf *target, int which, ElemLeaf *leaf)
+{
+    if(target == nullptr || leaf == nullptr) return FALSEQ;
+    if(which <= 0 || which == ELEM_PLACEHOLDER || which == ELEM_PADDING ||
+        which == ELEM_COMMENT)
+    {
+        UiPort::CheckFree(leaf);
+        return FALSEQ;
+    }
+    int tRung = -1, tParentWhich = 0, tIndex = -1, tWhich = 0;
+    void *tParent = nullptr;
+    if(!LocateLeaf(target, &tRung, &tParentWhich, &tParent, &tIndex, &tWhich)) {
+        UiPort::CheckFree(leaf);
+        return FALSEQ;
+    }
+    if(!SameReplaceFamily(which, tWhich)) {
+        UiPort::CheckFree(leaf);
+        return FALSEQ;
+    }
+    // Take the target out and drop the new element into its very slot: the
+    // container entry keeps its position, so series order / parallel leg
+    // number (and thereby any feed association) are untouched.
+    const int state = target->selectedState;
+    ForgetFromGrid(target);
+    UiPort::CheckFree(target);
+    if(tParentWhich == ELEM_SERIES_SUBCKT) {
+        ElemSubcktSeries *s = static_cast<ElemSubcktSeries *>(tParent);
+        s->contents[tIndex].which = which;
+        s->contents[tIndex].d.any = leaf;
+    } else if(tParentWhich == ELEM_PARALLEL_SUBCKT) {
+        ElemSubcktParallel *p = static_cast<ElemSubcktParallel *>(tParent);
+        p->contents[tIndex].which = which;
+        p->contents[tIndex].d.any = leaf;
+    } else {
+        UiPort::CheckFree(leaf);   // unreachable: LocateLeaf yields the above two
+        return FALSEQ;
+    }
+    Selected = leaf;
+    SelectedWhich = which;
+    leaf->selectedState = (state != SELECTED_NONE) ? state : SELECTED_LEFT;
+    WhatCanWeDoFromCursorAndTopology();
+    return TRUEQ;
+}
+
+BOOL Circuit::ReplaceSelectedElementAt(ElemLeaf *target, BOOL copy)
+{
+    if(Selected == nullptr || target == nullptr) return FALSEQ;
+    if(target == Selected) return FALSEQ;   // dropped onto itself: no-op
+    int tRung = -1, tParentWhich = 0, tIndex = -1, tWhich = 0;
+    void *tParent = nullptr;
+    if(!LocateLeaf(target, &tRung, &tParentWhich, &tParent, &tIndex, &tWhich))
+        return FALSEQ;
+    if(!SameReplaceFamily(SelectedWhich, tWhich)) return FALSEQ;
+
+    // Payload: the dragged element itself through the clipboard buffer (the
+    // same serialisation route as move/copy). Renaming never fires for
+    // contacts (they define no names) but keeps copy semantics uniform.
+    SaveElemToBuffer(_selectBuffer, SelectedWhich, Selected, 0);
+    void *any = nullptr;
+    if(!LoadLeafFromBuffer(_selectBuffer, &any) || any == nullptr) return FALSEQ;
+    ElemLeaf *leaf = static_cast<ElemLeaf *>(any);
+    const int watch = _selectBuffer["Type"].toInt();
+    RenameConflictingNames(watch, leaf);
+
+    if(copy == TRUEQ)
+        return InsertLeafAsReplacementOf(target, watch, leaf);
+
+    // Move: swap the payload in FIRST (no failure path after this point),
+    // then delete the source -- a drag landing is copy + delete-source,
+    // exactly the CODESYS combination.
+    ElemLeaf *src = Selected;
+    const int srcWhich = SelectedWhich;
+    if(!InsertLeafAsReplacementOf(target, watch, leaf)) return FALSEQ;
+
+    Selected = src;
+    SelectedWhich = srcWhich;
+    DeleteSelectedFromProgram();
+
+    // Selection lands on the replacement (the drag's cargo), not on wherever
+    // the source deletion parked the caret.
+    Selected = leaf;
+    SelectedWhich = watch;
+    leaf->selectedState = SELECTED_LEFT;
+    WhatCanWeDoFromCursorAndTopology();
     return TRUEQ;
 }
 //-----------------------------------------------------------------------------
@@ -4648,8 +5352,17 @@ static void FreeSeriesDeep(Circuit *cir, ElemSubcktSeries *ss)
     for(int i = 0; i < ss->count; i++) {
         if(ss->contents[i].which == ELEM_PARALLEL_SUBCKT) {
             ElemSubcktParallel *par = ss->contents[i].d.parallel;
-            for(int k = 0; k < par->count; k++)
-                FreeSeriesDeep(cir, par->contents[k].d.series);
+            // Legs are a series subckt or a bare leaf (see DeleteLegInSeries):
+            // telling them apart keeps the leaf out of the series reader.
+            for(int k = 0; k < par->count; k++) {
+                if(par->contents[k].which == ELEM_SERIES_SUBCKT) {
+                    FreeSeriesDeep(cir, par->contents[k].d.series);
+                } else {
+                    ElemLeaf *leaf = par->contents[k].d.leaf;
+                    cir->ForgetFromGrid(leaf);
+                    UiPort::CheckFree(leaf);
+                }
+            }
             UiPort::CheckFree(par);
         } else {
             ElemLeaf *leaf = ss->contents[i].d.leaf;
@@ -4705,6 +5418,8 @@ static BOOL DeleteLegInSeries(Circuit *cir, ElemSubcktSeries *ss, ElemLeaf *targ
                 bare ? (par->contents[k].d.any == static_cast<const void *>(target))
                      : SeriesContainsLeaf(par->contents[k].d.series, target);
             if(!hit) continue;
+            // 摘掉的是喂养支路的腿：先把该引脚还原成实参（不然 $wf 悬空）
+            UnfeedPinForRemovedLeg(par, k);
             if(bare) {
                 cir->ForgetFromGrid(par->contents[k].d.leaf);
                 UiPort::CheckFree(par->contents[k].d.leaf);
@@ -4980,7 +5695,7 @@ void ForEachLdMappingActual(const char *mapping,
 }
 
 // 映射串的实参侧按改名表重写：实参文本命中就整体换；"$wf_<实例>_<形参>" 这种
-// 喂养临时的前缀随实例名走，保持与 AddStCallFromInfo/输入分支同一命名约定
+// 喂养临时的前缀随实例名走，与 AddStCallInputBranch 同一命名约定
 std::string RewriteLdMapping(const std::string &m,
                              const std::map<std::string, std::string> &ren)
 {
@@ -5350,6 +6065,10 @@ BOOL Circuit::LoadProjectFromBuffer(const QJsonObject& proj)
         rung++;
     }
     _plc->numRungs = rung;
+    // P5b B1：装载出口把 $wf_ 喂养对折进结构（幂等；老工程打开即派生，新档由
+    // "Feed" 读回的值自证）。B1 不换消费点，喂养旧路径仍权威。
+    for(int i = 0; i < _plc->numRungs; i++)
+        LdFeedPinsSync(ELEM_SERIES_SUBCKT, _plc->rungs[i]);
     if(rung==0)
         goto failed;
     // 描述表整张跟着工程走：键缺失 = "这份工程没有描述"，必须清成空表。
@@ -5686,6 +6405,19 @@ void Circuit::SaveElemToBuffer(QJsonObject& obj,int which, void *any,int depth)
                 leafs.append(leaf);
             }
             obj["Leafs"]=leafs;
+            // P5b B1：支路进引脚结构（稀疏写；无喂养/老工程不写键，逐字节不变）
+            ElemFeedPin feedPins[LD_FEED_MAX_LEGS];
+            const int feedN = LdFeedPinsOf(s, feedPins, LD_FEED_MAX_LEGS);
+            if(feedN > 0) {
+                QJsonArray feed;
+                for(int i = 0; i < feedN && i < LD_FEED_MAX_LEGS; i++) {
+                    QJsonObject pin;
+                    pin["Pin"]=feedPins[i].formal;
+                    if(feedPins[i].row >= 0) pin["Row"]=feedPins[i].row;
+                    feed.append(pin);
+                }
+                obj["Feed"]=feed;
+            }
             break;
         }
         case ELEM_ONE_SHOT_RISING:

@@ -25,7 +25,7 @@ inline const QStringList& StKeywords()
         "ARRAY", "AND", "OR", "XOR", "NOT", "MOD", "EXIT", "RETURN",
         "SHL", "SHR", "ROL", "ROR",   // IEC 61131-3 标准函数（移位/循环移位）
         // OOP（第 3 版）
-        "METHOD", "END_METHOD", "EXTENDS", "ABSTRACT", "OVERRIDE", "FINAL",
+        "METHOD", "END_METHOD", "PROPERTY", "EXTENDS", "ABSTRACT", "OVERRIDE", "FINAL",
         "THIS", "SUPER",
         "TRUE", "FALSE",
     };

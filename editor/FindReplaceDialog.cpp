@@ -1,5 +1,7 @@
 #include "FindReplaceDialog.h"
 
+#include "maincontrols.h"   // LD 图形页目标：LdFind / LdReplace*
+
 #include <QCheckBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -124,21 +126,31 @@ bool FindReplaceDialog::eventFilter(QObject* watched, QEvent* ev)
 void FindReplaceDialog::SetTarget(QPlainTextEdit* edit)
 {
     m_edit = edit;
+    m_ld.clear();   // 文本/LD 两类目标互斥
+}
+
+void FindReplaceDialog::SetLdTarget(MainControl* ld)
+{
+    m_ld = ld;
+    m_edit.clear();
 }
 
 bool FindReplaceDialog::Open(bool replaceMode)
 {
-    if (m_edit == nullptr) return false;
+    if (m_edit == nullptr && m_ld == nullptr) return false;
     m_replaceMode = replaceMode;
     m_repl->setEnabled(replaceMode);
     m_replBtn->setEnabled(replaceMode);
     m_replAllBtn->setEnabled(replaceMode);
     m_result->clear();
     // 选中了文本就拿它当查找词：在代码里选中一个变量名再按 Ctrl+F，
-    // 期望是"找这个名字"，而不是弹出一个空框让人重打一遍
-    const QString sel = m_edit->textCursor().selectedText();
-    if (!sel.isEmpty() && !sel.contains(QChar(QLatin1Char('\n'))) && sel.size() <= 128)
-        m_find->setText(sel);
+    // 期望是"找这个名字"，而不是弹出一个空框让人重打一遍。
+    // LD 目标没有文本选区可读，跳过预填。
+    if (m_edit != nullptr) {
+        const QString sel = m_edit->textCursor().selectedText();
+        if (!sel.isEmpty() && !sel.contains(QChar(QLatin1Char('\n'))) && sel.size() <= 128)
+            m_find->setText(sel);
+    }
     show();
     raise();
     m_find->setFocus();
@@ -198,10 +210,22 @@ void FindReplaceDialog::findPrev() { doFind(true); }
 
 void FindReplaceDialog::doFind(bool backward)
 {
-    QPlainTextEdit* ed = m_edit.data();
-    if (ed == nullptr) { say(tr("当前页没有可查找的文本"), true); return; }
     const QString term = m_find->text();
     if (term.isEmpty()) { say(tr("查找内容为空")); return; }
+
+    // LD 图形页目标：命中即选中该元件并滚到可见（对话框自己不滚画布，
+    // MainControl::LdFind 已处理），绕回语义一致
+    if (MainControl* ld = m_ld.data()) {
+        if (ld->LdFind(term, m_case->isChecked(), m_regex->isChecked(),
+                       m_word->isChecked(), !backward))
+            say(tr("已定位到“%1”").arg(term));
+        else
+            say(tr("未找到“%1”").arg(term));
+        return;
+    }
+
+    QPlainTextEdit* ed = m_edit.data();
+    if (ed == nullptr) { say(tr("当前页没有可查找的文本"), true); return; }
 
     QTextDocument* doc = ed->document();
     const QTextCursor cur = ed->textCursor();
@@ -234,10 +258,25 @@ void FindReplaceDialog::doFind(bool backward)
 
 void FindReplaceDialog::replaceOne()
 {
-    QPlainTextEdit* ed = m_edit.data();
-    if (ed == nullptr) { say(tr("当前页没有可替换的文本"), true); return; }
     const QString term = m_find->text();
     if (term.isEmpty()) { say(tr("查找内容为空")); return; }
+
+    if (MainControl* ld = m_ld.data()) {
+        // LD："替换" = 推进游标到下一处命中并当场改写（图形页没有文本选区，
+        // "看到才换"的口径落不了地）；-1 = 没有命中，0 = 命中但不可写
+        const int r = ld->LdReplaceOne(term, m_repl->text(),
+                                       m_case->isChecked(), m_word->isChecked());
+        if (r < 0)
+            say(tr("未找到“%1”").arg(term));
+        else if (r == 0)
+            say(tr("该命中项当前不可替换（元件被折叠），已定位"));
+        else
+            say(tr("已替换 1 处"));
+        return;
+    }
+
+    QPlainTextEdit* ed = m_edit.data();
+    if (ed == nullptr) { say(tr("当前页没有可替换的文本"), true); return; }
 
     const QTextCursor cur = ed->textCursor();
     // 当前选区就是命中项 -> 就地替换；否则只定位不替换（免得把用户没看到的
@@ -253,10 +292,27 @@ void FindReplaceDialog::replaceOne()
 
 void FindReplaceDialog::replaceAll()
 {
-    QPlainTextEdit* ed = m_edit.data();
-    if (ed == nullptr) { say(tr("当前页没有可替换的文本"), true); return; }
     const QString term = m_find->text();
     if (term.isEmpty()) { say(tr("查找内容为空")); return; }
+
+    if (MainControl* ld = m_ld.data()) {
+        // LD 的全替换走实参表遍历（不支持正则——字段文本改写是字面替换）；
+        // 勾着正则时明说，别让人以为正则生效了
+        if (m_regex->isChecked()) {
+            say(tr("LD 页的替换暂不支持正则表达式"), true);
+            return;
+        }
+        const int n = ld->LdReplaceAll(term, m_repl->text(),
+                                       m_case->isChecked(), m_word->isChecked());
+        if (n == 0)
+            say(tr("未找到“%1”，没有替换").arg(term));
+        else
+            say(tr("已替换 %1 处（Ctrl+Z 一次撤销全部）").arg(n));
+        return;
+    }
+
+    QPlainTextEdit* ed = m_edit.data();
+    if (ed == nullptr) { say(tr("当前页没有可替换的文本"), true); return; }
 
     QTextDocument* doc = ed->document();
     const QString repl = m_repl->text();

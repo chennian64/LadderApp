@@ -163,6 +163,9 @@ bool FindFormal(const std::vector<std::string>& v, const std::string& s,
 // 根本没有的名字，进而误伤"EN 缺省为真"的注入。判重键只能是解析出来的 canon。
 
 // "f1=a1,f2=a2" → [(f,a)]；空串 = 无映射。严格校验格式与名字合法性。
+// 空实参（"f="）跳过：未连接的形参不该进 ST 展开（IEC 语义 —— 未连接即用
+// 形参默认值/实例原值，不是传一个空名进去）。来源：LD 侧默认映射（输入/输出
+// 都不预填实参），FBD 侧未接的插槽也会这样落盘。
 bool ParseMapping(const std::string& s,
                   std::vector<std::pair<std::string, std::string>>& out,
                   std::string& err) {
@@ -181,14 +184,16 @@ bool ParseMapping(const std::string& s,
         }
         std::string formal = item.substr(0, eq);
         std::string actual = item.substr(eq + 1);
-        if (!IsIdent(formal) || !IsIdent(actual)) {
-            // 时长字面量（T#2s）在梯形图/FBD 侧就已物化进暂存槽（见 intcode.cpp 的
-            // StCallMapping 与 FbdCompiler 的常量节点），能走到这里的字面量只剩裸
-            // 数字和写错的文本 —— 报错提示"怎么写才对"，别让人以为 T# 不被支持。
-            err = "参数映射名字非法: \"" + item + "\"（形参/实参须为标识符；时长实参写 T#2s 这类标准格式）";
-            return false;
+        if (!actual.empty()) {
+            if (!IsIdent(formal) || !IsIdent(actual)) {
+                // 时长字面量（T#2s）在梯形图/FBD 侧就已物化进暂存槽（见 intcode.cpp 的
+                // StCallMapping 与 FbdCompiler 的常量节点），能走到这里的字面量只剩裸
+                // 数字和写错的文本 —— 报错提示"怎么写才对"，别让人以为 T# 不被支持。
+                err = "参数映射名字非法: \"" + item + "\"（形参/实参须为标识符；时长实参写 T#2s 这类标准格式）";
+                return false;
+            }
+            out.emplace_back(std::move(formal), std::move(actual));
         }
-        out.emplace_back(std::move(formal), std::move(actual));
         if (comma == s.size()) break;
         i = comma + 1;
     }
@@ -401,8 +406,18 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
 
             const std::string& pouName = call.name1;
             const StLinkedPou* pouPtr = nullptr;  // POU 名大小写不敏感（IEC 标识符）
-            for (const auto& [k, v] : pous) {
-                if (IEquals(k, pouName.c_str())) { pouPtr = &v; break; }
+            // 精确匹配优先，其次才大小写不敏感：IEC 标识符大小写不敏感，而调用
+            // 方（编辑器 CompileFbBatch / runtime LoadAndCompile）都按"工程同名
+            // 覆盖库版本"建表，pous 里同名条目最多一条 —— 但工程写 Fifo、标准库里
+            // 有 FIFO 时，线性 IEquals 扫描按 map 键序先撞上库版本（'I' < 'i'），
+            // 形参表就变成库那一套，调用点形参被判成不存在。所以先精确再回退。
+            auto exact = pous.find(pouName);
+            if (exact != pous.end()) {
+                pouPtr = &exact->second;
+            } else {
+                for (const auto& [k, v] : pous) {
+                    if (IEquals(k, pouName.c_str())) { pouPtr = &v; break; }
+                }
             }
             if (pouPtr == nullptr) {
                 fail(idx, "ST_CALL 引用未定义的 POU '" + pouName + "'");
@@ -420,15 +435,21 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
             // isFunction 来自链接目录（VOID 函数 retVar 为空，不能只靠 retVar 判）
             const bool isFunc = pou.isFunction;
 
-            // 前缀：FB 必须显式实例名；FUNCTION 可省略 → 自动 "<POU>_<序号>"
+            // 前缀：FB 必须显式实例名；FUNCTION 可省略 → 自动 "<POU>_<序号>"。
+            // PROGRAM 成员（programScope）没有实例：name2 空就是空前缀。
             std::string prefix = call.name2;
             if (prefix.empty()) {
-                if (!isFunc) {
-                    fail(idx, "FUNCTION_BLOCK '" + pouName + "' 调用缺少实例名");
-                    idx = nextIdx;
-                    continue;
+                if (pou.programScope) {
+                    prefix = "";
+                } else {
+                    if (!isFunc) {
+                        fail(idx, "FUNCTION_BLOCK '" + pouName + "' 调用缺少实例名");
+                        idx = nextIdx;
+                        continue;
+                    }
+                    prefix = pouName + "_" +
+                             std::to_string(++fnOrdinalsRef[pouName]);
                 }
-                prefix = pouName + "_" + std::to_string(++fnOrdinalsRef[pouName]);
             }
             // 方法（OOP）：name2 是**接收者的实例前缀** —— 类的实例状态（成员槽）与
             // FB 的实例状态同构，所以按名字前缀化会落到 "<实例>_<成员>"，那正是我们要
@@ -621,8 +642,13 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                     if (nm == pou.selfVar) return prefix;
                     if (nm.size() > pou.selfVar.size() + 1 &&
                         nm.compare(0, pou.selfVar.size(), pou.selfVar) == 0 &&
-                        nm[pou.selfVar.size()] == '_')
+                        nm[pou.selfVar.size()] == '_') {
+                        // PROGRAM 成员：__self_x → x（剥掉下划线）；
+                        // FB 方法：__self_x → <实例>_x
+                        if (prefix.empty())
+                            return nm.substr(pou.selfVar.size() + 1);
                         return prefix + nm.substr(pou.selfVar.size());   // 含 '_'
+                    }
                 }
                 // 普通名（含方法自己的形参/返回槽/临时量）：方法按调用点序号前缀化
                 //（localPrefix），FB/FUNCTION 按实例前缀（两者相同）。
