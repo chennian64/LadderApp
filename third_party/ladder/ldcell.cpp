@@ -46,7 +46,7 @@ int LdEnvParallelBrace()
 int LdEnvContactChar()
 {
     static int s_on = -1;
-    if(s_on < 0) s_on = LdReadEnvInt("LD_CONTACT_CHAR", 0, 0, 1);
+    if(s_on < 0) s_on = LdReadEnvInt("LD_CONTACT_CHAR", 1, 0, 1);
     return s_on;
 }
 

@@ -29,6 +29,7 @@
 #include "ladderapp/common/ProjectDoc.hpp"
 #include "Theme.h"    // ladderapp::Theme（applyTheme 的参数）
 #include "VarScope.h"   // m_scope 是按值成员，需要完整类型（不能只前置声明）
+#include "export.h"     // LD_OPER_HINT_*（图形语言就地校验的槽类型提示，B-2）
 
 // 调试会话期的本地高速IO 仿真器（m_hsioSim 只持指针，前置声明足够）
 namespace ladderapp { class LocalHsioSim; }
@@ -447,11 +448,23 @@ private:
     // 本 POU 实时声明表 + 同一个 AddVarDialog），三套语言不能各判各的。
     // asWord=true ：text 整体就是一个标识符（LD 操作数框、FBD var/out 节点名）
     //           false：text 是一段表达式（SFC 转换条件、动作体），先扫出其中的名字
+    // typeHint ：槽的类型提示（LD_OPER_HINT_*，B-2）：自动声明与 AddVarDialog 的
+    //           预选类型用它决定；FBD/SFC 与看不出槽语义的调用点给 ANY。
     // 返回 true=放行（可以落库），false=拦住（属性框保持打开，用户改名）
     bool gateGraphNames(const QString& pouName, const QString& text,
-                        QWidget* parent, bool asWord);
-    // 拦住时给用户的三选一：就地添加变量 / 仍使用这个名字 / 回去改名
-    bool askDeclareName(const QString& pouName, const QString& name, QWidget* parent);
+                        QWidget* parent, bool asWord,
+                        int typeHint = LD_OPER_HINT_ANY);
+    // 自动声明开（默认，键 ld/autoDeclare）时跳过弹窗：直接按 typeHint 落声明。
+    // 关掉时走三选一：就地添加变量 / 仍使用这个名字 / 回去改名。
+    bool askDeclareName(const QString& pouName, const QString& name, QWidget* parent,
+                        int typeHint = LD_OPER_HINT_ANY);
+    // 工具→选项→常规→智能编码 的"自动声明未声明的变量"（键与 OptionsDialog
+    // 的 kKeyAutoDeclare 必须一致）。默认开 = CODESYS EnableAutoDeclare 默认值。
+    bool autoDeclareEnabled() const;
+    // 静默自动声明一条（B-2）：类别照 AddVarDialog 的默认（VAR_INPUT），
+    // 类型按槽提示（NUM=INT，其余=BOOL）。落库失败（没有声明表/同名）返回 false，
+    // 不弹任何窗 —— 调用方决定是继续放行还是提示。
+    bool autoDeclareName(const QString& pouName, const QString& name, int typeHint);
     // 属性提交后**同步**刷一次该 POU 的未声明红线（LD 只编这一个 POU 的 IR，
     // FBD/SFC 只是重扫名字）。全工程重编仍由 m_stRefreshTimer 兜底。
     void refreshGraphUndeclaredNow(const QString& pouName);
@@ -464,7 +477,7 @@ private:
                               const std::map<std::string, long long>& values);
     // 梯形图库（ladder.dll）跨 DLL 钩子的落地函数，签名见 export.h 的
     // OperandCheckCallback；注册在 buildUi 里做一次性动作
-    static int ldOperandCheck(int stage, const char* name, void* ctx);
+    static int ldOperandCheck(int stage, const char* name, int typeHint, void* ctx);
     // 同一个跨 DLL 钩子族的第二个：LD 属性框的操作数输入框要补全，来取候选词
     //（SetOperandWordsCallback 的落地；词表与 ST 补全同一份，见 refreshStSupport）
     static char* ldOperandWords(void* ctx);
@@ -703,6 +716,9 @@ private:
     QAction* m_actStep{nullptr};
     QAction* m_actStepLine{nullptr};
     QAction* m_actStop{nullptr};
+    // 断点（转发给 LD 页 ProcessMenu，本窗口不持有断点模型）
+    QAction* m_actBpToggle{nullptr};
+    QAction* m_actBpDisable{nullptr};
     QPushButton* m_btnStart{nullptr};    // 调试面板按钮（与菜单 action 同步置灰）
     QPushButton* m_btnContinue{nullptr};
     QPushButton* m_btnStep{nullptr};

@@ -32,6 +32,7 @@
 #include <QPalette>
 #include <QProgressBar>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QStackedWidget>  // --devdbg：设备管理器页栈（通信设置页）
 #include <QTcpSocket>      // --devdbg：等运行时端口就绪
 #include <QToolBar>
@@ -2396,8 +2397,50 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                         bool jsonChanged = false;
                         bool viaFallback = false;
                         QString setBefore, setAfter;
+                        // 临时取证（抖动族修复）：三拍打印该盒引脚引线的登记状态
+                        auto dumpPin = [&](const char* tag) {
+                            int nPin = 0, nBox = 0, nRow1 = 0;
+                            qreal sx0 = 0, sx1 = 0, sy = 0;
+                            for (const auto& sp : dwg->m_wireSpans) {
+                                if (sp.pinRow < 0) continue;
+                                ++nPin;
+                                if (sp.pinBox == rs3) {
+                                    ++nBox;
+                                    if (sp.pinRow == 1) {
+                                        ++nRow1;
+                                        sx0 = sp.x0; sx1 = sp.x1; sy = sp.y;
+                                    }
+                                }
+                            }
+                            std::fprintf(stderr,
+                                "pinwire_dbg %s: nSpan=%u nPin=%d nBox=%d "
+                                "row1=%d span=[%.0f..%.0f]@%.0f\n",
+                                tag, (unsigned)dwg->m_wireSpans.size(),
+                                nPin, nBox, nRow1, sx0, sx1, sy);
+                        };
                         if (wireMidOk) {
                             const QPoint ctr = wireMid.toPoint();
+                            // 三判据（松手处理器同款）+ 表状态
+                            {
+                                QRectF vr0; bool v0 = false;
+                                const bool span0 = dwg->WireSpanAt(
+                                    QPointF(ctr), &vr0, &v0) == TRUEQ;
+                                ElemLeaf* pb0 = nullptr; int pr0 = -1;
+                                const bool pin0 = dwg->PinWireAt(
+                                    QPointF(ctr), &pb0, &pr0) == TRUEQ;
+                                int gx0 = -1, gy0 = -1;
+                                dwg->PosToGrid(ctr, &gx0, &gy0);
+                                const bool glyph0 = (gx0 >= 0 && gy0 >= 0)
+                                    && dwg->OnLeafGlyphAt(
+                                           gx0, gy0, QPointF(ctr)) == TRUEQ;
+                                std::fprintf(stderr,
+                                    "pinwire_dbg pre: span=%d vert=%d pin=%d "
+                                    "pinRow=%d glyph=%d g=(%d,%d)\n",
+                                    span0 ? 1 : 0, v0 ? 1 : 0,
+                                    pin0 ? 1 : 0, pr0,
+                                    glyph0 ? 1 : 0, gx0, gy0);
+                                dumpPin("pre");
+                            }
                             QMouseEvent pr(QEvent::MouseButtonPress,
                                 QPointF(ctr), Qt::LeftButton,
                                 Qt::LeftButton, Qt::NoModifier);
@@ -2407,6 +2450,7 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                 Qt::NoButton, Qt::NoModifier);
                             QApplication::sendEvent(dw, &rl);
                             PumpEvents(150);
+                            dumpPin("post");
                             pinSelRowGot = dwg->m_pinSelRow;
                             selected = dwg->HasPinSelection()
                                 && dwg->m_pinSelBox == rs3
@@ -2420,6 +2464,7 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                             if (!dwg->HasPinSelection()) {
                                 dwg->SelectPinWireByBox(rs3, 1);
                                 viaFallback = true;
+                                dumpPin("fb");
                                 pinSelRowGot = dwg->m_pinSelRow;
                                 selected = dwg->HasPinSelection()
                                     && dwg->m_pinSelBox == rs3
@@ -2779,27 +2824,175 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                          dwg->Zoom());
                             // noEN 形态（SET 顶梯级线、RESET 引脚行上移，实参方块
                             // 只剩 RESET 行 1 一个）喂 RESET，返回支路触点的格。
+                            int prepSteps = 0;   // prepU 已推进的模型改动步数
                             auto prepU = [&](int* pgx, int* pgy,
                                              QString* opName) -> bool {
                                 *pgx = -1;
                                 *pgy = -1;
                                 ElemLeaf* r0 = findRsLeaf();
-                                if (r0 == nullptr) return false;
+                                if (r0 == nullptr) {
+                                    std::fprintf(stderr,
+                                        "feed_pin_ux_prep: fail(no RS)\n");
+                                    return false;
+                                }
+                                {
+                                    BoxBitPin pp0[8];
+                                    const int nn0 = BoxBitInputPins(
+                                        ELEM_RS, r0, pp0, 8);
+                                    QString pl;
+                                    for (int i = 0; i < nn0; ++i)
+                                        pl += QStringLiteral("%1/%2 ")
+                                                  .arg(pp0[i].row)
+                                                  .arg(QString::fromUtf8(
+                                                      pp0[i].formal));
+                                    // 矩阵里所有 RS 格（看清 r0 到底是哪一个：
+                                    // 本夹具历史上出现"两个 RS、findRsLeaf 取行号
+                                    // 最小"的歧义，2026-10-10 定位用）
+                                    QString rsList;
+                                    {
+                                        auto& dmR = cir->GetDisplayMatrix();
+                                        auto& mwR = cir
+                                            ->GetDisplayMatrixWhich();
+                                        for (int gy = 0;
+                                             gy < DISPLAY_MATRIX_Y_SIZE;
+                                             ++gy)
+                                            for (int gx = 0;
+                                                 gx < DISPLAY_MATRIX_X_SIZE;
+                                                 ++gx)
+                                                if (mwR[gx][gy] == ELEM_RS
+                                                    && dmR[gx][gy] != nullptr)
+                                                    rsList += QStringLiteral(
+                                                        "(%1,%2:%3)")
+                                                        .arg(gx).arg(gy)
+                                                        .arg((quintptr)dmR[gx][gy]
+                                                             == (quintptr)r0
+                                                                 ? "THIS"
+                                                                 : "other");
+                                    }
+                                    std::fprintf(stderr,
+                                        "feed_pin_ux_prep: beforeNoEn r0=%p "
+                                        "noEN=%d pins=[%s] set=\"%s\" "
+                                        "reset=\"%s\" rsCells=%s\n",
+                                        (void*)r0, (int)r0->d.rs.noEN,
+                                        pl.toUtf8().constData(),
+                                        r0->d.rs.set, r0->d.rs.reset,
+                                        rsList.toUtf8().constData());
+                                }
                                 r0->d.rs.noEN = TRUEQ;
                                 dwg->MarkContentDirty();
                                 dw->grab();
                                 PumpEvents(120);
                                 r0 = findRsLeaf();
-                                if (r0 == nullptr) return false;
+                                if (r0 == nullptr) {
+                                    std::fprintf(stderr,
+                                        "feed_pin_ux_prep: fail(RS lost "
+                                        "after dirty+grab)\n");
+                                    return false;
+                                }
                                 const QString op =
                                     QString::fromUtf8(r0->d.rs.reset);
-                                if (!mc->AddBoxInputBranch(r0, 1))
+                                std::fprintf(stderr,
+                                    "feed_pin_ux_prep: afterNoEn r0=%p "
+                                    "noEN=%d firstOnRung=%d set=\"%s\" "
+                                    "reset=\"%s\"\n",
+                                    (void*)r0, (int)r0->d.rs.noEN,
+                                    (int)BoxFirstPinOnRung(ELEM_RS, r0),
+                                    r0->d.rs.set, r0->d.rs.reset);
+                                // 喂养前快照：全矩阵 contacts 格（喂养后取差集 = 新腿）
+                                QSet<QString> preSet;
+                                {
+                                    auto& dmP = cir->GetDisplayMatrix();
+                                    auto& mwP = cir->GetDisplayMatrixWhich();
+                                    for (int gy = 0;
+                                         gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                                        for (int gx = 0;
+                                             gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                                            if (mwP[gx][gy] == ELEM_CONTACTS
+                                                && dmP[gx][gy] != nullptr)
+                                                preSet.insert(
+                                                    QStringLiteral("%1:%2")
+                                                        .arg(gx).arg(gy));
+                                }
+                                if (!mc->AddBoxInputBranch(r0, 1)) {
+                                    std::fprintf(stderr,
+                                        "feed_pin_ux_prep: fail(feed row 1, "
+                                        "op=\"%s\")\n",
+                                        op.toUtf8().constData());
                                     return false;
+                                }
+                                ++prepSteps;
+                                std::fprintf(stderr,
+                                    "feed_pin_ux_prep: afterFeed "
+                                    "noEN=%d firstOnRung=%d set=\"%s\" "
+                                    "reset=\"%s\"\n",
+                                    (int)r0->d.rs.noEN,
+                                    (int)BoxFirstPinOnRung(ELEM_RS, r0),
+                                    r0->d.rs.set, r0->d.rs.reset);
                                 dwg->MarkContentDirty();
                                 dw->grab();
                                 PumpEvents(120);
                                 auto& dm = cir->GetDisplayMatrix();
                                 auto& mw = cir->GetDisplayMatrixWhich();
+                                // 差集扫描：喂养新增的 contacts 格 = 新腿的触点。
+                                // 不按名字猜（那是 2026-10-10 之前失败的原因：新腿
+                                // 出现在 gx=31 这种远离 RS 的格上，按 "gx<rx0 且
+                                // 名字==reset 字段"永远扫不到）。
+                                {
+                                    int ngx = -1, ngy = -1;
+                                    QString nn, allNew;
+                                    for (int gy = 0;
+                                         gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                                        for (int gx = 0;
+                                             gx < DISPLAY_MATRIX_X_SIZE; ++gx) {
+                                            if (mw[gx][gy] != ELEM_CONTACTS
+                                                || dm[gx][gy] == nullptr)
+                                                continue;
+                                            if (preSet.contains(
+                                                    QStringLiteral("%1:%2")
+                                                        .arg(gx).arg(gy)))
+                                                continue;
+                                            const QString nm =
+                                                QString::fromUtf8(dm[gx][gy]
+                                                    ->d.contacts.name);
+                                            if (allNew.size() < 200)
+                                                allNew += QStringLiteral(
+                                                    "(%1,%2:%3)")
+                                                    .arg(gx).arg(gy).arg(nm);
+                                            if (ngx < 0 || nm == op) {
+                                                ngx = gx;
+                                                ngy = gy;
+                                                nn = nm;
+                                            }
+                                        }
+                                    ElemLeaf* selC = cir->GetSelected();
+                                    QString rsPost;
+                                    for (int gy = 0;
+                                         gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                                        for (int gx = 0;
+                                             gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                                            if (mw[gx][gy] == ELEM_RS
+                                                && dm[gx][gy] != nullptr)
+                                                rsPost += QStringLiteral(
+                                                    "(%1,%2)").arg(gx).arg(gy);
+                                    std::fprintf(stderr,
+                                        "feed_pin_ux_prep: newCells=%s "
+                                        "rsCellsPost=%s sel=%p name=\"%s\"\n",
+                                        allNew.isEmpty()
+                                            ? "(none)"
+                                            : allNew.toUtf8().constData(),
+                                        rsPost.isEmpty()
+                                            ? "(none)"
+                                            : rsPost.toUtf8().constData(),
+                                        (void*)selC,
+                                        selC != nullptr
+                                            ? selC->d.contacts.name : "-");
+                                    if (ngx >= 0) {
+                                        *pgx = ngx;
+                                        *pgy = ngy;
+                                        if (opName != nullptr) *opName = nn;
+                                        return true;
+                                    }
+                                }
                                 int rx0 = DISPLAY_MATRIX_X_SIZE;
                                 int ry0 = DISPLAY_MATRIX_Y_SIZE, ry1 = -1;
                                 for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE;
@@ -2827,6 +3020,64 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                             return true;
                                         }
                                     }
+                                // 扫不到腿：把 RS 的行带 + 放宽几行的邻带里读到
+                                // 的触点全打出来 —— 看清喂养触点被登记到了哪一
+                                // 行，再决定扫描窗口怎么改（本探针历史上从未
+                                // 跑到过这里之后的步骤）。
+                                if (ry1 < ry0) {
+                                    std::fprintf(stderr,
+                                        "feed_pin_ux_prep: fail(no RS cell "
+                                        "in matrix) rx0=%d ry0=%d ry1=%d\n",
+                                        rx0, ry0, ry1);
+                                    return false;
+                                }
+                                {
+                                    QString seen;
+                                    const int gyLo = qMax(0, ry0 - 3);
+                                    for (int gy = gyLo; gy <= ry1 + 2; ++gy)
+                                        for (int gx = 0; gx <= rx0 + 2;
+                                             ++gx) {
+                                            if (dm[gx][gy] == nullptr
+                                                || mw[gx][gy] == 0)
+                                                continue;
+                                            if (seen.size() < 260) {
+                                                if (!seen.isEmpty())
+                                                    seen += QLatin1Char(' ');
+                                                seen += QStringLiteral(
+                                                    "(%1,%2:%3@%4)")
+                                                    .arg(gx).arg(gy)
+                                                    .arg(QString::fromUtf8(
+                                                        dm[gx][gy]
+                                                            ->d.contacts.name))
+                                                    .arg(mw[gx][gy]);
+                                            }
+                                        }
+                                    // 全矩阵里名字 == op（重置变量）的触点位置
+                                    QString hitOp;
+                                    for (int gy = 0;
+                                         gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                                        for (int gx = 0;
+                                             gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                                            if (mw[gx][gy] == ELEM_CONTACTS
+                                                && dm[gx][gy] != nullptr
+                                                && op == QString::fromUtf8(
+                                                    dm[gx][gy]
+                                                        ->d.contacts.name))
+                                                hitOp += QStringLiteral(
+                                                    "(%1,%2)").arg(gx).arg(gy);
+                                    std::fprintf(stderr,
+                                        "feed_pin_ux_prep: fail(leg not "
+                                        "found) op=\"%s\" rx0=%d rsRows=%d..%d "
+                                        "cells[%d..%d]=%s hitsOp=%s\n",
+                                        op.toUtf8().constData(), rx0,
+                                        ry0, ry1, gyLo, ry1 + 2,
+                                        seen.isEmpty()
+                                            ? "(none)"
+                                            : seen.toUtf8().constData(),
+                                        hitOp.isEmpty()
+                                            ? "(none)"
+                                            : hitOp.toUtf8().constData());
+                                }
                                 return false;
                             };
                             // ① 点 RESET 实参方块 → ProcessMenu（工具箱拖放的
@@ -2890,7 +3141,8 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                             // ②③ 重喂 → 拖（被拦）→ 点选 → Del（还原实参）
                             int pgx = -1, pgy = -1;
                             QString opU;
-                            if (!prepU(&pgx, &pgy, &opU)) {
+                            const bool prepOk = prepU(&pgx, &pgy, &opU);
+                            if (!prepOk) {
                                 std::fprintf(stderr,
                                     "feed_pin_ux_drag_out: SKIP (prep)\n"
                                     "feed_pin_ux_del_unfeed: SKIP (prep)\n");
@@ -2920,6 +3172,41 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                             haveDrawn = true;
                                             break;
                                         }
+                                }
+                                // 诊断：新腿叶的所有矩阵格 + 所有走线段 + cell 几何
+                                {
+                                    ElemLeaf* legD =
+                                        cir->GetDisplayMatrix()[pgx][pgy];
+                                    QString cellsD, spansD;
+                                    auto& dmD = cir->GetDisplayMatrix();
+                                    for (int gy2 = 0;
+                                         gy2 < DISPLAY_MATRIX_Y_SIZE; ++gy2)
+                                        for (int gx2 = 0;
+                                             gx2 < DISPLAY_MATRIX_X_SIZE; ++gx2)
+                                            if (dmD[gx2][gy2] == legD)
+                                                cellsD += QStringLiteral(
+                                                    "(%1,%2)").arg(gx2).arg(gy2);
+                                    for (const auto& sp2 : dwg->m_wireSpans)
+                                        if (sp2.owner == legD)
+                                            spansD += QStringLiteral(
+                                                "[%1..%2]@%3r%4 ")
+                                                .arg(sp2.x0).arg(sp2.x1)
+                                                .arg(sp2.y).arg(sp2.pinRow);
+                                    std::fprintf(stderr,
+                                        "feed_pin_ux_leg: pg=(%d,%d) leg=%p "
+                                        "cells=%s cellL=%d cellW=%d midPx=%d "
+                                        "lead=%.1f..%.1f drawY=%.1f "
+                                        "spans=%s\n",
+                                        pgx, pgy, (void*)legD,
+                                        cellsD.isEmpty()
+                                            ? "(none)"
+                                            : cellsD.toUtf8().constData(),
+                                        cellL, cellW, midPx,
+                                        (double)leadL, (double)leadR,
+                                        (double)drawY,
+                                        spansD.isEmpty()
+                                            ? "(none)"
+                                            : spansD.toUtf8().constData());
                                 }
                                 const QPoint body = haveDrawn
                                     ? QPoint(qRound(leadR) + 2, qRound(drawY))
@@ -3292,6 +3579,35 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                     "feed_pin_ux_restore: %s\n",
                                     mc->SaveJson() == baseU ? "PASS"
                                                             : "FAIL");
+                            }
+                            // 收尾合流处：prepU 失败时它可能已经把引脚喂了
+                            // （喂成功、后面却扫不到腿）—— 那一步要照样撤回来；
+                            // 而 noEN 标志是**探针自己**摆的夹具状态（不属于被
+                            // 测功能），原先只在成功路径里还原过一次：prep 一
+                            // 失败 NoEN=1 就漏给后面的 rs_no_en /
+                            // rs_noen_insert_after，把它们连带拖红
+                            //（2026-10-10 定位）。无论走哪条路径都还到 baseU。
+                            if (!prepOk) {
+                                int undone = 0;
+                                while (prepSteps > 0 && mc->CanUndo()) {
+                                    mc->Undo();
+                                    PumpEvents(120);
+                                    --prepSteps;
+                                    ++undone;
+                                }
+                                ElemLeaf* rEndU = findRsLeaf();
+                                const bool hadNoEn = rEndU != nullptr
+                                    && rEndU->d.rs.noEN == TRUEQ;
+                                if (hadNoEn)
+                                    rEndU->d.rs.noEN = FALSEQ;
+                                dwg->MarkContentDirty();
+                                dw->grab();
+                                PumpEvents(120);
+                                std::fprintf(stderr,
+                                    "feed_pin_ux_prep_cleanup: undo=%d "
+                                    "noen=%d backToBase=%d\n",
+                                    undone, hadNoEn ? 1 : 0,
+                                    mc->SaveJson() == baseU ? 1 : 0);
                             }
                         }
                     }
@@ -3771,7 +4087,7 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                 && !dwg->m_feedPinDrag
                                 && dwg->m_feedPinFromRow == 1
                                 && dwg->m_feedPinBox == rs;
-                            const QPoint to(edge - 6, int(dwg->FeedPinRowY(2)));
+                            const QPoint to(edge - 6, int(dwg->FeedPinRowY(rs, 2)));
                             sendDrag(from, to, false);
                             const bool hoverOk = dwg->m_feedPinDrag
                                 && dwg->m_feedPinToRow == 2
@@ -4135,11 +4451,6 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                     std::fflush(stderr);
                 }
             }
-            // 崩溃排查用临时早退（PROBE_STOP_AFTER_C=1 时才生效；定案后删除）
-            if (qEnvironmentVariableIsSet("PROBE_STOP_AFTER_C")) {
-                std::fprintf(stderr, "probe stopped after (c)\n");
-                return 0;
-            }
             // 7) 网络表头：程序段名称 + 网络注释 + 折叠（CODESYS 式）
             //    改模型后同步重绘，表头命中区由 DrawWidget 每帧登记
             {
@@ -4170,8 +4481,12 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 if (dwg != nullptr) {
                     dwg->StartRungTextEdit(2, FALSEQ);
                     PumpEvents(80);
-                    QLineEdit *ed = dw->findChild<QLineEdit*>();
-                    if (ed != nullptr && ed->isVisible()) {
+                    // 画布上不止一个 QLineEdit 子控件了（网络表头编辑框 + 文字单元就地
+                    // 编辑面板）：要找的是"当前打开的那个"，按可见性取，别用作序第一个
+                    QLineEdit *ed = nullptr;
+                    for (QLineEdit *c : dw->findChildren<QLineEdit*>())
+                        if (c->isVisible()) { ed = c; break; }
+                    if (ed != nullptr) {
                         ed->setText(QStringLiteral("模拟量标定"));
                         QKeyEvent ret(QEvent::KeyPress, Qt::Key_Return,
                                       Qt::NoModifier);
@@ -4224,7 +4539,508 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                         PumpEvents(200);
                     }
                 }
-                // 命令通路：插入网络（在下方）应让梯级数 +1
+                // 8) CODESYS NWLTextCell：画布文字单元（类型名/实例名/输入实参/输出
+            //    目标）的点选→就地编辑→「…」输入助手。对齐反编译源：
+            //      · NWLTextCell.OnClick      —— 点一下选中，已选中的再点一下 BeginEdit
+            //      · NWLTextCell.BeginEdit    —— 面板宽 = 单元宽 + 按钮宽 + 6*zoom，
+            //                                    右端 "..." 按钮（ST_BUTTONTEXT）
+            //      · NWLTextCell.OnButtonClick—— CreateInputAssistantService().Invoke()
+            //      · OnInlineTextBoxKeyDown   —— Esc 取消；Enter 提交（单行编辑器默认）
+            //    五问：① 四个挂载点都登记成可编单元（kind 0/1/2/3）；
+            //          ② 点两次进编辑，面板几何/按钮文本与算式逐项相符；
+            //          ③ 回车把新值写回模型（实例名 + 引脚实参 mapping），Esc 不写；
+            //          ④ 「…」弹出助手并把选中值写回（含"选中即收口"）；
+            //          ⑤ 触点/线圈操作数名（kind 4）同样可编并写回模型。
+            if (dwg != nullptr && cir != nullptr) {
+                const QJsonObject tcbBase = mc->SaveJson();
+                // 断言前提：画布可编辑 —— 与其它 LD 探针同一约定（见本文件下方
+                // simBefore 那一组）：仿真/监视态下盒内文字会被在线值替换、编辑
+                // 通路也会分流，先还原成编辑态再断言，收尾处恢复原状。
+                const bool tcSimBefore = mc->IsSimulate();
+                if(tcSimBefore) mc->ToggleSimulationMode();
+                const bool tcMonBefore = mc->IsMonitorMode();
+                if(tcMonBefore) mc->SetMonitorMode(false);
+                PumpEvents(200);
+                // 每次改动/重绘后模型与登记表都可能重建：一律现查现取，不跨边界持指针
+                auto findMotor = [&](int* gxOut, int* gyOut) -> ElemLeaf* {
+                    auto& dm = cir->GetDisplayMatrix();
+                    auto& mw = cir->GetDisplayMatrixWhich();
+                    for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                        for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                            if (mw[gx][gy] == ELEM_ST_CALL && dm[gx][gy] != nullptr
+                                && QString::fromUtf8(dm[gx][gy]->d.stCall.pou)
+                                       == QLatin1String("Motor")) {
+                                if (gxOut) *gxOut = gx;
+                                if (gyOut) *gyOut = gy;
+                                return dm[gx][gy];
+                            }
+                    return nullptr;
+                };
+                // 登记项按值取（每次重绘 m_textCells 整个重建，引用会当场失效）；
+                // 必须按**叶指针**过滤 —— demo 里别的盒（TON/CTU/Fifo…）同样会
+                // 登记自己的实例名/实参单元，不筛就是"数到别人身上"。
+                auto cellOf = [&](ElemLeaf* box, int kind, int idx,
+                                  bool* found) -> DrawWidget::TextCellHit {
+                    for (const auto& c : dwg->m_textCells)
+                        if (c.box == box && c.kind == kind && c.idx == idx) {
+                            if (found) *found = true;
+                            return c;
+                        }
+                    if (found) *found = false;
+                    return DrawWidget::TextCellHit();
+                };
+                auto clickCellTwice = [&](ElemLeaf* box, int kind, int idx) -> bool {
+                    bool found = false;
+                    const DrawWidget::TextCellHit c = cellOf(box, kind, idx, &found);
+                    if (!found) return false;
+                    QRect r = dwg->ToWidget(c.r.toAlignedRect());
+                    if (r.isNull() || r.width() <= 0) return false;
+                    // 目标要落在**可见区**里才点得到。画布控件是滚动内容：rect() 是
+                    // 整幅（几千像素高），点在 rect() 内不等于在视口里 —— 判可见性
+                    // 只能用 visibleRegion()（画布自己的边缘自动滚动也这么判，见
+                    // DrawWidget::AutoscrollTick）。
+                    if (!dwg->visibleRegion().boundingRect().contains(r.center())) {
+                        // 滚到视口正中：SelectElement 那种"滚到可见"会把框顶贴到
+                        // 视口上沿，框上方那行实例名单元恰好被切掉，点了等于没点
+                        const QRect vis = dwg->visibleRegion().boundingRect();
+                        QScrollArea* sa = mc->GetScrollArea();
+                        if (sa == nullptr || vis.isEmpty()) return false;
+                        sa->horizontalScrollBar()->setValue(
+                            sa->horizontalScrollBar()->value()
+                            + (r.center().x() - vis.center().x()));
+                        sa->verticalScrollBar()->setValue(
+                            sa->verticalScrollBar()->value()
+                            + (r.center().y() - vis.center().y()));
+                        PumpEvents(150);
+                        dwg->MarkContentDirty();
+                        dwg->repaint();
+                        PumpEvents(150);
+                        found = false;
+                        const DrawWidget::TextCellHit c2 = cellOf(box, kind, idx, &found);
+                        if (!found) return false;
+                        r = dwg->ToWidget(c2.r.toAlignedRect());
+                        if (r.isNull() || r.width() <= 0) return false;
+                        std::fprintf(stderr, "ld_textcell_scroll: kind=%d idx=%d\n",
+                                     kind, idx);
+                        std::fflush(stderr);
+                    }
+                    // 前置选中态清干净：本探针排在 feed_pin_ux 之后，那边刚选过的
+                    // 引脚线/走线若还挂着，"点别处＝撤选中"会把第一枪吃掉，两枪就
+                    // 只够选中、开不了面板（夹具问题，不是 App 的问题）
+                    dwg->ClearPinSelection();
+                    dwg->ClearWireSelection();
+                    // 两枪打在同一个点上（QTest 的单击自带 >双击间隔 的延时，不会
+                    // 被合成双击）：第一枪选中、第二枪开编。落空重试 —— 与
+                    // feed_pin_ux 那条"合成点击在本夹具里偶发落空"同款处置
+                    bool opened = false;
+                    for (int t = 0; t < 3 && !opened; ++t) {
+                        bool f2 = false;
+                        const DrawWidget::TextCellHit cc = cellOf(box, kind, idx, &f2);
+                        if (!f2) return false;
+                        const QRect rr = dwg->ToWidget(cc.r.toAlignedRect());
+                        if (rr.isNull() || rr.width() <= 0) return false;
+                        const QPoint pp = rr.center();
+                        // 画布上的合成点击一律**直接投递**给画布控件：sendEvent
+                        // 不过窗口路由，event->pos() 就是这里给的坐标。本文件里
+                        // QTest::mouseClick 只用于按钮这类真子控件（组框/弹窗），
+                        // 打画布上会因窗口路由落不到这个滚动区里的画布上 ——
+                        // 前后两条探针（g6_pin_repin / rung_header）用的都是
+                        // 直投这条路。
+                        auto clickCellOnce = [&](const QPoint& at) {
+                            QMouseEvent pr(QEvent::MouseButtonPress, QPointF(at),
+                                           Qt::LeftButton, Qt::LeftButton,
+                                           Qt::NoModifier);
+                            QApplication::sendEvent(dw, &pr);
+                            QMouseEvent rl(QEvent::MouseButtonRelease, QPointF(at),
+                                           Qt::LeftButton, Qt::NoButton,
+                                           Qt::NoModifier);
+                            QApplication::sendEvent(dw, &rl);
+                            PumpEvents(60);
+                        };
+                        clickCellOnce(pp);   // 第一枪：选中（粉底）
+                        clickCellOnce(pp);   // 第二枪：开编（NWLTextCell.OnClick）
+                        opened = dwg->m_textEdit != nullptr
+                                 && dwg->m_textEdit->isVisible();
+                    }
+                    if (!opened) {
+                        bool f3 = false;
+                        const DrawWidget::TextCellHit c3 = cellOf(box, kind, idx, &f3);
+                        // App 自己在这个点上的判定（与 press 分支同一条路）：
+                        // hit 非空却开不了面板 → 机制问题；hit 空 → 坐标/命中问题
+                        const DrawWidget::TextCellHit* dh =
+                            f3 ? dwg->TextCellAt(QPointF(c3.r.center())) : nullptr;
+                        std::fprintf(stderr,
+                            "ld_textcell_miss: kind=%d idx=%d inVis=%d pinSel=%d "
+                            "editing=%d appHit=%d/%d\n",
+                            kind, idx,
+                            (f3 && dwg->visibleRegion().boundingRect().contains(
+                                       dwg->ToWidget(c3.r.toAlignedRect()).center()))
+                                ? 1 : 0,
+                            dwg->HasPinSelection() ? 1 : 0,
+                            dwg->textCellEditing() ? 1 : 0,
+                            dh != nullptr ? 1 : 0,
+                            dh != nullptr ? dh->kind : -1);
+                        std::fflush(stderr);
+                    }
+                    return opened;
+                };
+                auto sendKey = [&](QWidget* w, int key) {
+                    QKeyEvent ke(QEvent::KeyPress, key, Qt::NoModifier);
+                    QApplication::sendEvent(w, &ke);
+                    PumpEvents(80);
+                };
+                auto motorInstance = [&]() -> QString {
+                    int gx = -1, gy = -1;
+                    ElemLeaf* m = findMotor(&gx, &gy);
+                    return m != nullptr ? QString::fromUtf8(m->d.stCall.instance)
+                                        : QString();
+                };
+                // 步进标记：探针若卡死/被终止，最后一枚标记就是案发点（无标记 =
+                // 卡在标记与上一枚之间）。全部带 fflush —— 卡住时缓冲里的行看不到。
+                auto step = [&](const char* s) {
+                    std::fprintf(stderr, "tc_step: %s\n", s);
+                    std::fflush(stderr);
+                };
+
+                step("0-prep");
+                dwg->MarkContentDirty();
+                dwg->repaint();
+                PumpEvents(120);
+
+                int mbGx0 = -1, mbGy0 = -1;
+                ElemLeaf* motor0 = findMotor(&mbGx0, &mbGy0);
+
+                // ① 四类单元都登记上了，且文本就是画出来的那几段
+                int k0 = 0, k1 = 0, k2 = 0, k3 = 0;
+                QString t0, t1, t2, t3;
+                for (const auto& c : dwg->m_textCells) {
+                    if (c.box != motor0) continue;
+                    if (c.kind == 0) { ++k0; t0 = c.text; }
+                    else if (c.kind == 1) { ++k1; t1 = c.text; }
+                    else if (c.kind == 2) { ++k2; if (c.idx == 1) t2 = c.text; }
+                    else if (c.kind == 3) { ++k3; if (c.idx == 1) t3 = c.text; }
+                }
+                const bool regOk = (k0 == 1 && k1 == 1 && k2 >= 1 && k3 >= 1)
+                                   && t0 == QLatin1String("Motor")
+                                   && t1 == QLatin1String("Motor1")
+                                   && t2 == QLatin1String("X0_1")
+                                   && t3 == QLatin1String("Y0_1");
+
+                step("1-reg done");
+                // ② 实例名：点两次进编辑 + 面板几何/按钮文本
+                bool editOk = false, geoOk = false, btnOk = false;
+                if (motor0 != nullptr && clickCellTwice(motor0, 1, -1)) {
+                    editOk = true;
+                    QLineEdit* ed = dwg->m_textEdit;
+                    QToolButton* btn = dwg->m_textEditBtn;
+                    bool found = false;
+                    const DrawWidget::TextCellHit c = cellOf(motor0, 1, -1, &found);
+                    const QRect cr = found ? dwg->ToWidget(c.r.toAlignedRect()) : QRect();
+                    const QFontMetrics fm(ed->font());
+                    const int btnW = fm.horizontalAdvance(QStringLiteral("...")) +
+                                     (dwg->m_zoom < 1.0 ? qRound(10.0 * dwg->m_zoom) : 10);
+                    geoOk = (ed->text() == QLatin1String("Motor1"))
+                            && (btn != nullptr)
+                            && (ed->width() == cr.width() + qRound(6.0 * dwg->m_zoom))
+                            && (btn->x() == ed->x() + ed->width())
+                            && (btn->height() == cr.height() + 1);
+                    btnOk = (btn != nullptr) && btn->isVisible()
+                            && btn->text() == QLatin1String("...")
+                            && qAbs(btn->width() - qMax(18, btnW)) <= 1;
+                }
+                dwg->grab().save(outDir + QStringLiteral("/ld_textcell_edit.png"));
+                step("2-edit done");
+
+                // ③ 回车提交 / Esc 取消
+                bool commitOk = false, escOk = false;
+                if (editOk && dwg->m_textEdit != nullptr) {
+                    dwg->m_textEdit->setText(QStringLiteral("Motor2"));
+                    step("3-commit enter");
+                    sendKey(dwg->m_textEdit, Qt::Key_Return);
+                    step("3-commit sent");
+                    commitOk = motorInstance() == QLatin1String("Motor2")
+                               && (dwg->m_textEdit == nullptr || !dwg->m_textEdit->isVisible());
+                }
+                {
+                    int gx = -1, gy = -1;
+                    ElemLeaf* m = findMotor(&gx, &gy);
+                    if (m != nullptr && clickCellTwice(m, 1, -1)) {
+                        dwg->m_textEdit->setText(QStringLiteral("Motor9"));
+                        sendKey(dwg->m_textEdit, Qt::Key_Escape);
+                        escOk = motorInstance() == QLatin1String("Motor2");
+                    }
+                }
+                step("3-esc done");
+
+                // ④ 引脚实参：写回字段，再清空成"未写"。靶子用 TON 的 PT（TIME
+                // 型）而不是 Motor 的 Cmd —— 位输入的实参方块被老的"引脚引线"
+                // 命中表占着（点它 = 选引脚，喂料/拖出全建立在这上面），文字单元
+                // 在那一块让位，见 DrawWidget::TextCellAt 里的让位说明。拿它当靶
+                // 子只会测到"引脚被选中"，测不到实参写回。
+                // 附带钉住命中优先级：这个 TON 的 PT 格（框外实参方块）与下一梯级
+                // CTU 的实例名带在密集版面下会相交（名字带是整框宽的），点格中心
+                // 必须开 PT 格、不能开到 C1 的名字格 —— TextCellHit::h 的贴身命中
+                // 那一趟就是为它立的。
+                bool pinOk = false, clearOk = false;
+                step("4-pin");
+                {
+                    auto findTon = [&]() -> ElemLeaf* {
+                        auto& dm = cir->GetDisplayMatrix();
+                        auto& mw = cir->GetDisplayMatrixWhich();
+                        for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                            for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                                if (mw[gx][gy] == ELEM_TON && dm[gx][gy] != nullptr)
+                                    return dm[gx][gy];
+                        return nullptr;
+                    };
+                    ElemLeaf* t0 = findTon();
+                    if (t0 != nullptr && clickCellTwice(t0, 2, 1)) {
+                        dwg->m_textEdit->setText(QStringLiteral("T#10ms"));
+                        sendKey(dwg->m_textEdit, Qt::Key_Return);
+                        ElemLeaf* t1 = findTon();
+                        pinOk = (t1 != nullptr)
+                                && QString::fromUtf8(t1->d.timer.delay)
+                                       == QLatin1String("T#10ms");
+                        if (t1 != nullptr && clickCellTwice(t1, 2, 1)) {
+                            dwg->m_textEdit->setText(QString());
+                            sendKey(dwg->m_textEdit, Qt::Key_Return);
+                            ElemLeaf* t2 = findTon();
+                            clearOk = (t2 != nullptr)
+                                      && QString::fromUtf8(t2->d.timer.delay)
+                                             .isEmpty();
+                        }
+                    }
+                }
+
+                // ⑤ 「…」：弹出操作数助手（编辑框里就是当前值），选中即写回并收口。
+                // 优先走真事件（QTest::mouseClick 打在按钮上）—— 那才是用户手点的那条
+                // 路；真事件没把窗点起来时再补一次 btn->click()，用来区分"事件没路由到
+                // 按钮"（命中/几何问题）和"按钮回调本身不弹窗"（助手通路问题）。
+                step("5-asst");
+                bool asstPopped = false, asstOk = false;
+                QString asstVia = QStringLiteral("none");
+                QString btnAt = QStringLiteral("-");
+                {
+                    int gx = -1, gy = -1;
+                    ElemLeaf* m = findMotor(&gx, &gy);
+                    // 复刻真实用户点按钮那一刻的焦点环境：窗口激活、焦点在画布上
+                    // （"按钮把焦点交给画布"才有这回事；不做这一步，编辑框可能压
+                    // 根儿没拿到焦点、无焦点可抢，断言就失去意义了）
+                    if (QWidget* w = dwg->window()) {
+                        QApplication::setActiveWindow(w);
+                        w->raise();
+                    }
+                    dwg->setFocus();
+                    PumpEvents(120);
+                    if (m != nullptr && clickCellTwice(m, 1, -1)) {
+                        QLineEdit* ed = dwg->m_textEdit;
+                        QToolButton* btn = dwg->m_textEditBtn;
+                        if (btn != nullptr && ed != nullptr) {
+                            // 修复不变量（点 "..." 焦点被画布抢走 → 失焦提交 →
+                            // 面板先关）：按钮的焦点代理必须是编辑框，且此刻焦点
+                            // 真在编辑框上 —— 这两个条件正是 Qt 焦点扫描在按钮处
+                            // 的 break 判据（QApplicationPrivate::
+                            // giveFocusAccordingToFocusPolicy 的"代理已持焦点"）。
+                            const bool proxyOk = (btn->focusProxy() == ed)
+                                                 && ed->hasFocus();
+                            // 模态窗发现：activeModalWidget 认不到时退到"全量控件里找
+                            // 可见的模态 QDialog"—— 与上方 SFC ShotDialog 同款兜底
+                            // （有父窗口的对话框不进 topLevelWidgets）
+                            auto findModal = []() -> QWidget* {
+                                if (QWidget* w = QApplication::activeModalWidget())
+                                    return w;
+                                for (QWidget* w : QApplication::allWidgets())
+                                    if (auto* d = qobject_cast<QDialog*>(w))
+                                        if (d->isVisible() && d->isModal()) return d;
+                                return nullptr;
+                            };
+                            bool drove = false;
+                            auto drive = [&](QWidget* mw) {
+                                if (drove) return;
+                                drove = true;
+                                if (auto* in = qobject_cast<QInputDialog*>(mw)) {
+                                    if (QLineEdit* led = in->findChild<QLineEdit*>())
+                                        led->setText(QStringLiteral("X0_0"));
+                                    in->accept();
+                                    return;
+                                }
+                                if (auto* dlg = qobject_cast<QDialog*>(mw)) {
+                                    QDialogButtonBox* box =
+                                        dlg->findChild<QDialogButtonBox*>();
+                                    if (box != nullptr &&
+                                        box->button(QDialogButtonBox::Ok) != nullptr)
+                                        box->button(QDialogButtonBox::Ok)->click();
+                                    else
+                                        dlg->accept();
+                                }
+                            };
+                            QTimer poll;
+                            poll.setInterval(60);
+                            QObject::connect(&poll, &QTimer::timeout, [&]() {
+                                QWidget* mw = findModal();
+                                if (mw == nullptr) return;
+                                asstPopped = true;
+                                drive(mw);
+                            });
+                            // 「…」在按钮中点上"点得到"吗：那一点上实际是谁
+                            const QPoint gc = btn->mapToGlobal(
+                                QPoint(btn->width() / 2, btn->height() / 2));
+                            QWidget* hit = QApplication::widgetAt(gc);
+                            btnAt = (hit != nullptr)
+                                ? QString::fromLatin1(hit->metaObject()->className())
+                                : QStringLiteral("null");
+                            std::fprintf(stderr,
+                                "ld_textcell_btn: at=%s geo=%d,%d,%d,%d dwg=%dx%d "
+                                "vreg=%d\n",
+                                btnAt.toLatin1().constData(), btn->x(), btn->y(),
+                                btn->width(), btn->height(), dwg->width(),
+                                dwg->height(), btn->visibleRegion().isEmpty() ? 0 : 1);
+                            std::fflush(stderr);
+                            poll.start();
+                            step("5-button press");
+                            // 真窗口系统事件（QTest::mouseClick → 自发事件）：只有
+                            // 自发事件才走 Qt 的点击焦点转移（giveFocusAccordingTo
+                            // FocusPolicy）—— 用户手点 "..." 的那条路。从前的直投
+                            // sendEvent 不是自发事件、不走焦点转移，于是"点按钮焦点
+                            // 被画布抢走 → 失焦提交 → 面板先于 release 被拆"这个真
+                            // bug 在这条探针下永远是绿的（假绿）。按钮是 QAbstractButton，
+                            // 松开仍在按钮内就会发 clicked。
+                            QTest::mouseClick(btn, Qt::LeftButton, Qt::NoModifier,
+                                              btn->rect().center());
+                            PumpEvents(500);
+                            if (asstPopped) asstVia = QStringLiteral("mouse");
+                            if (!asstPopped) {
+                                // 窗口路由没到按钮时退到直投（非自发）：只验证按钮
+                                // 回调接线，不再证明"焦点不被画布抢"
+                                const QPointF bc(btn->width() / 2.0,
+                                                 btn->height() / 2.0);
+                                QMouseEvent pr(QEvent::MouseButtonPress, bc,
+                                               Qt::LeftButton, Qt::LeftButton,
+                                               Qt::NoModifier);
+                                QApplication::sendEvent(btn, &pr);
+                                QMouseEvent rl(QEvent::MouseButtonRelease, bc,
+                                               Qt::LeftButton, Qt::NoButton,
+                                               Qt::NoModifier);
+                                QApplication::sendEvent(btn, &rl);
+                                PumpEvents(500);
+                                if (asstPopped) asstVia = QStringLiteral("sendEvent");
+                            }
+                            if (!asstPopped) {   // 都不动：走按钮回调（助手通路本身）
+                                btn->click();
+                                PumpEvents(500);
+                                if (asstPopped) asstVia = QStringLiteral("click");
+                            }
+                            poll.stop();
+                            step("5-asst done");
+                            const QString inst = motorInstance();
+                            const bool panelGone = (dwg->m_textEdit == nullptr
+                                                    || !dwg->m_textEdit->isVisible());
+                            std::fprintf(stderr,
+                                "ld_textcell_asst: inst='%s' popped=%d proxy=%d "
+                                "fpx=%d edf=%d panelGone=%d\n",
+                                inst.toUtf8().constData(), asstPopped ? 1 : 0,
+                                proxyOk ? 1 : 0,
+                                (btn->focusProxy() == ed) ? 1 : 0,
+                                ed->hasFocus() ? 1 : 0, panelGone ? 1 : 0);
+                            std::fflush(stderr);
+                            asstOk = asstPopped && !inst.isEmpty()
+                                     && proxyOk && panelGone;
+                        }
+                    }
+                }
+
+                // ⑤b 触点/线圈的操作数名（kind 4）：名字带登记成可编单元，点两次
+                // 开面板（初值 = 剥格式字节后的当前名；空名给空串、不给 "???" 占位），
+                // 回车写回模型（触点 = d.contacts.name、线圈 = d.coil.name）。红线/
+                // 自动声明是宿主侧 LD_NAME_DONE 的事，这里只钉可编与写回。
+                bool leafPresent = false, leafReg = false, leafEdit = false;
+                bool leafWrite = false;
+                bool coilPresent = false, coilReg = false, coilEdit = false;
+                bool coilWrite = false;
+                step("5b-leaf");
+                {
+                    auto findLeafWhich = [&](int w) -> ElemLeaf* {
+                        auto& dm = cir->GetDisplayMatrix();
+                        auto& mw = cir->GetDisplayMatrixWhich();
+                        for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                            for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                                if (mw[gx][gy] == w && dm[gx][gy] != nullptr)
+                                    return dm[gx][gy];
+                        return nullptr;
+                    };
+                    auto leafName = [](ElemLeaf* lf, int w) -> QByteArray {
+                        if (lf == nullptr) return QByteArray();
+                        return QByteArray(w == ELEM_CONTACTS ? lf->d.contacts.name
+                                                             : lf->d.coil.name);
+                    };
+                    auto checkLeaf = [&](int w, const char* tag, bool& present,
+                                         bool& reg, bool& editOk2, bool& write) {
+                        ElemLeaf* lf = findLeafWhich(w);
+                        if (lf == nullptr) return;
+                        present = true;
+                        bool found = false;
+                        cellOf(lf, 4, -1, &found);
+                        reg = found;
+                        if (!found || !clickCellTwice(lf, 4, -1)) return;
+                        // 初值：剥掉 \x01..\x03 格式字节的当前名（空名 -> 空串，
+                        // 绘制层的 "???" 占位不进编辑框）
+                        QString want = QString::fromUtf8(leafName(lf, w));
+                        want.remove(QChar(0x01)).remove(QChar(0x02))
+                            .remove(QChar(0x03));
+                        editOk2 = (dwg->m_textEdit != nullptr)
+                                  && dwg->m_textEdit->text() == want;
+                        if (!editOk2) return;
+                        dwg->m_textEdit->setText(QStringLiteral("X0_9"));
+                        sendKey(dwg->m_textEdit, Qt::Key_Return);
+                        ElemLeaf* lf2 = findLeafWhich(w);
+                        write = (lf2 != nullptr)
+                                && QString::fromUtf8(leafName(lf2, w))
+                                       == QLatin1String("X0_9");
+                        std::fprintf(stderr,
+                            "ld_textcell_leaf: %s reg=%d edit=%d write=%d name=%s\n",
+                            tag, reg ? 1 : 0, editOk2 ? 1 : 0, write ? 1 : 0,
+                            leafName(lf2, w).constData());
+                        std::fflush(stderr);
+                    };
+                    checkLeaf(ELEM_CONTACTS, "contact", leafPresent, leafReg,
+                              leafEdit, leafWrite);
+                    checkLeaf(ELEM_COIL, "coil", coilPresent, coilReg,
+                              coilEdit, coilWrite);
+                }
+                step("5b-leaf done");
+
+                // 收尾：把工程恢复成探针前那份（本探针就改过 POU/实例/映射）
+                step("6-restore");
+                cir->LoadProjectFromBuffer(tcbBase);
+                dwg->MarkContentDirty();
+                PumpEvents(150);
+                // 恢复进入前的画布模式（外面本来开着仿真/监视就还回去）
+                if(tcMonBefore) mc->SetMonitorMode(true);
+                if(tcSimBefore) mc->ToggleSimulationMode();
+                PumpEvents(150);
+
+                const bool leafOk = leafPresent && leafReg && leafEdit && leafWrite;
+                const bool coilOk = !coilPresent
+                                    || (coilReg && coilEdit && coilWrite);
+                const bool textCellPass = regOk && editOk && geoOk && btnOk &&
+                                          commitOk && escOk && pinOk && clearOk &&
+                                          asstOk && leafOk && coilOk;
+                std::fprintf(stderr,
+                    "ld_textcell: %s (reg=%d/%d/%d/%d edit=%d geo=%d btn=%d "
+                    "commit=%d esc=%d pin=%d clear=%d asst=%d/%d via=%s at=%s "
+                    "leaf=%d/%d/%d coil=%d/%d/%d/%d)\n",
+                    textCellPass ? "PASS" : "FAIL", k0, k1, k2, k3,
+                    editOk ? 1 : 0, geoOk ? 1 : 0, btnOk ? 1 : 0,
+                    commitOk ? 1 : 0, escOk ? 1 : 0, pinOk ? 1 : 0,
+                    clearOk ? 1 : 0, asstPopped ? 1 : 0, asstOk ? 1 : 0,
+                    asstVia.toLatin1().constData(), btnAt.toLatin1().constData(),
+                    leafReg ? 1 : 0, leafEdit ? 1 : 0, leafWrite ? 1 : 0,
+                    coilPresent ? 1 : 0, coilReg ? 1 : 0, coilEdit ? 1 : 0,
+                    coilWrite ? 1 : 0);
+                std::fflush(stderr);
+                step("7-end");
+            }
+            // 命令通路：插入网络（在下方）应让梯级数 +1
                 const int rungsBefore = mc->GetProg()->numRungs;
                 mc->ProcessRungMenu(MNU_INSERT_RUNG_AFTER, 0);
                 const bool okInsert = mc->GetProg()->numRungs == rungsBefore + 1;
@@ -6083,6 +6899,423 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                     "往返幂等=%d)\n",
                     (fpTbl == 8) ? "PASS" : "FAIL", fpTbl, oldOk ? 1 : 0,
                     storeOk ? 1 : 0, idemOk ? 1 : 0);
+                std::fflush(stderr);
+            }
+
+            // ---- F2/F3 (CODESYS NWLBoxCell extensible inputs): family gate,
+            // add-to-cap/fold/remove on a scratch Circuit (display-matrix rows
+            // registered by hand - LeafWhichOf resolves through them), JSON
+            // round-trip of the sparse ExtraIns/FoldExtra keys, and chained
+            // codegen (each extra input = one more op after the base ADD). ----
+            {
+                static ElemLeaf f2Add;
+                static PlcProgram f2Plc;
+                static ElemSubcktSeries f2S;
+                std::memset(&f2Add, 0, sizeof f2Add);
+                std::memset(&f2S, 0, sizeof f2S);
+                std::strcpy(f2Add.d.math.dest, "D");
+                std::strcpy(f2Add.d.math.op1, "A");
+                std::strcpy(f2Add.d.math.op2, "B");
+                static Circuit f2Cir(&f2Plc);
+                f2Cir.GetDisplayMatrix()[5][5] = &f2Add;
+                f2Cir.GetDisplayMatrixWhich()[5][5] = ELEM_ADD;
+                int f2 = 0;
+                f2 += (BoxExtraInputCap(ELEM_ADD) == MAX_BOX_EXTRA_INS &&
+                       BoxExtraInputCap(ELEM_SUB) == 0) ? 1 : 0;          // 1
+                f2 += (f2Cir.BoxCanAddExtraInput(ELEM_ADD, &f2Add)
+                       == TRUEQ) ? 1 : 0;                                 // 2
+                for (int i = 0; i < MAX_BOX_EXTRA_INS; i++)
+                    f2Cir.BoxAddExtraInput(&f2Add);
+                f2 += (f2Cir.BoxAddExtraInput(&f2Add) == FALSEQ &&
+                       f2Add.d.math.extraCount == MAX_BOX_EXTRA_INS) ? 1 : 0; // 3
+                std::strcpy(f2Add.d.math.extraIn[0], "3");
+                std::strcpy(f2Add.d.math.extraIn[1], "4");
+                std::strcpy(f2Add.d.math.extraIn[2], "5");
+                std::strcpy(f2Add.d.math.extraIn[3], "6");
+                f2Cir.ToggleBoxExtraFold(&f2Add);
+                f2 += (f2Add.d.math.extraFold == 1 &&
+                       f2Cir.BoxExtraFoldState(ELEM_ADD, &f2Add) == 1) ? 1 : 0; // 4
+                // JSON round-trip of the sparse keys
+                f2S.count = 1;
+                f2S.contents[0].which = ELEM_ADD;
+                f2S.contents[0].d.leaf = &f2Add;
+                f2Plc.rungs[0] = &f2S;
+                f2Plc.numRungs = 1;
+                QJsonObject f2Json;
+                f2Cir.SaveProjectToBuffer(f2Json);
+                const QJsonArray f2Ex =
+                    f2Json["Program"].toArray().at(0).toObject()["Leafs"]
+                        .toArray().at(0).toObject()["Math"].toObject()
+                        ["ExtraIns"].toArray();
+                f2 += (f2Ex.size() == 4 && f2Ex.at(0).toString()
+                           == QLatin1String("3")) ? 1 : 0;                // 5
+                f2Plc.numRungs = 0;
+                f2Plc.rungs[0] = nullptr;
+                bool f2Load = false;
+                if (f2Cir.LoadProjectFromBuffer(f2Json) == TRUEQ &&
+                    f2Plc.numRungs == 1) {
+                    ElemLeaf* rl = f2Plc.rungs[0]->contents[0].d.leaf;
+                    f2Load = (rl != nullptr && rl->d.math.extraCount == 4 &&
+                              std::strcmp(rl->d.math.extraIn[0], "3") == 0 &&
+                              rl->d.math.extraFold == 1);
+                    // re-register: BoxRemoveExtraInput resolves the family
+                    // through LeafWhichOf (display matrix is render-fed)
+                    if (rl != nullptr) {
+                        f2Cir.GetDisplayMatrix()[5][5] = rl;
+                        f2Cir.GetDisplayMatrixWhich()[5][5] = ELEM_ADD;
+                        f2Load = f2Load &&
+                            f2Cir.BoxRemoveExtraInput(rl, 0) == TRUEQ &&
+                            rl->d.math.extraCount == 3 &&
+                            std::strcmp(rl->d.math.extraIn[0], "4") == 0;
+                    }
+                }
+                f2 += f2Load ? 1 : 0;                                   // 6
+                // codegen: base ADD vs 3 chained extras = +3 ops. Uses the
+                // exported CompileLadderToIR (IntCodeBuilder symbols are not
+                // exported from ladder.dll); the first-op-pc hook that feeds
+                // the breakpoint table is covered end-to-end by bp_sim_pause.
+                int f2Len0 = -1, f2Len1 = -1;
+                {
+                    ElemLeaf* rl = f2Plc.rungs[0]->contents[0].d.leaf;
+                    if (rl != nullptr) {
+                        rl->d.math.extraCount = 0;   // baseline: no extras
+                        QJsonObject jBase;
+                        f2Cir.SaveProjectToBuffer(jBase);
+                        const std::string txt0 = QJsonDocument(jBase)
+                            .toJson(QJsonDocument::Compact).toStdString();
+                        char* ir0 = CompileLadderToIR(txt0.c_str(), 1000);
+                        if (ir0 != nullptr) {
+                            const nlohmann::json p0 =
+                                nlohmann::json::parse(ir0, nullptr, false);
+                            if (!p0.is_discarded() && p0.contains("ops"))
+                                f2Len0 = int(p0["ops"].size());
+                            FreeString(ir0);
+                        }
+                        rl->d.math.extraCount = 3;   // "4","5","6" again
+                        QJsonObject jExt;
+                        f2Cir.SaveProjectToBuffer(jExt);
+                        const std::string txt1 = QJsonDocument(jExt)
+                            .toJson(QJsonDocument::Compact).toStdString();
+                        char* ir1 = CompileLadderToIR(txt1.c_str(), 1000);
+                        if (ir1 != nullptr) {
+                            const nlohmann::json p1 =
+                                nlohmann::json::parse(ir1, nullptr, false);
+                            if (!p1.is_discarded() && p1.contains("ops"))
+                                f2Len1 = int(p1["ops"].size());
+                            FreeString(ir1);
+                        }
+                    }
+                }
+                f2 += (f2Len0 > 0 && f2Len1 == f2Len0 + 3) ? 1 : 0;     // 7
+                // F2 drag-insert (CODESYS Up triangle, NWLBoxConnectorCell): a
+                // new empty input is born BEFORE idx (not only at the tail).
+                // State here: extras = {"4","5","6"}, count 3.
+                ElemLeaf* f2Ins = f2Plc.rungs[0]->contents[0].d.leaf;
+                if (f2Ins != nullptr) {
+                    f2 += (f2Cir.BoxInsertExtraInput(f2Ins, 1) == TRUEQ &&
+                           f2Ins->d.math.extraCount == 4 &&
+                           std::strcmp(f2Ins->d.math.extraIn[0], "4") == 0 &&
+                           f2Ins->d.math.extraIn[1][0] == '\0' &&
+                           std::strcmp(f2Ins->d.math.extraIn[2], "5") == 0 &&
+                           std::strcmp(f2Ins->d.math.extraIn[3], "6") == 0)
+                              ? 1 : 0;                                   // 8
+                    // full group = same gate as the append path; idx clamps to
+                    // [0, count] at both ends (CODESYS drops onto a pin edge)
+                    f2 += (f2Cir.BoxInsertExtraInput(f2Ins, 99) == FALSEQ &&
+                           f2Cir.BoxRemoveExtraInput(f2Ins, 1) == TRUEQ &&
+                           f2Ins->d.math.extraCount == 3 &&
+                           f2Cir.BoxInsertExtraInput(f2Ins, 99) == TRUEQ &&
+                           f2Ins->d.math.extraCount == 4 &&
+                           f2Ins->d.math.extraIn[3][0] == '\0' &&
+                           std::strcmp(f2Ins->d.math.extraIn[0], "4") == 0 &&
+                           f2Cir.BoxRemoveExtraInput(f2Ins, 3) == TRUEQ &&
+                           f2Cir.BoxInsertExtraInput(f2Ins, -1) == TRUEQ &&
+                           f2Ins->d.math.extraCount == 4 &&
+                           f2Ins->d.math.extraIn[0][0] == '\0' &&
+                           std::strcmp(f2Ins->d.math.extraIn[1], "4") == 0)
+                              ? 1 : 0;                                   // 9
+                }
+                f2Cir.FreeEntireProgram();
+                std::fprintf(stderr,
+                    "f2_extra_inputs: %s (判据表=%d/9 产码基础=%d 产码扩展=%d)\n",
+                    (f2 == 9) ? "PASS" : "FAIL", f2, f2Len0, f2Len1);
+                std::fflush(stderr);
+            }
+
+            // ---- 书签/断点（CODESYS BookmarkMgr / IHasModifiableBreakpoints,
+            // rung-granular, undo-free): numbering, ring navigation, renumber
+            // after removal, breakpoint set/clear, JSON round-trip. ----
+            {
+                static ElemLeaf bmC[3];
+                static ElemSubcktSeries bmS[3];
+                static PlcProgram bmPlc;
+                static Circuit bmCir(&bmPlc);
+                for (int i = 0; i < 3; i++) {
+                    std::memset(&bmC[i], 0, sizeof bmC[i]);
+                    std::memset(&bmS[i], 0, sizeof bmS[i]);
+                    std::snprintf(bmC[i].d.contacts.name, MAX_NAME_LEN, "B%d", i);
+                    bmS[i].count = 1;
+                    bmS[i].contents[0].which = ELEM_CONTACTS;
+                    bmS[i].contents[0].d.leaf = &bmC[i];
+                    bmPlc.rungs[i] = &bmS[i];
+                }
+                bmPlc.numRungs = 3;
+                int bm = 0;
+                bmCir.ToggleRungBookmark(0);
+                bmCir.ToggleRungBookmark(2);
+                bm += (bmS[0].bookmark == 1 && bmS[2].bookmark == 2) ? 1 : 0; // 1
+                bm += (bmCir.GotoNeighbourRungBookmark(0, FALSEQ) == 2) ? 1 : 0; // 2
+                bm += (bmCir.GotoNeighbourRungBookmark(2, TRUEQ) == 0) ? 1 : 0;  // 3
+                bm += (bmCir.GotoNeighbourRungBookmark(1, FALSEQ) == 2) ? 1 : 0; // 4
+                bmCir.ToggleRungBookmark(0);   // removed → renumber 1..N
+                bm += (bmS[2].bookmark == 1) ? 1 : 0;                    // 5
+                bmCir.ToggleRungBreakpoint(1);
+                const std::vector<int> bps = bmCir.BreakpointRungs();
+                bm += (bps.size() == 1 && bps[0] == 1) ? 1 : 0;          // 6
+                bmCir.ClearAllRungBreakpoints();
+                bm += bmCir.BreakpointRungs().empty() ? 1 : 0;           // 7
+                // round-trip: only rung 2 carries a bookmark (sparse key)
+                QJsonObject bmJson;
+                bmCir.SaveProjectToBuffer(bmJson);
+                bmPlc.numRungs = 0;
+                for (int i = 0; i < 3; i++) bmPlc.rungs[i] = nullptr;
+                bool bmRt = false;
+                if (bmCir.LoadProjectFromBuffer(bmJson) == TRUEQ &&
+                    bmPlc.numRungs == 3 && bmPlc.rungs[2] != nullptr) {
+                    bmRt = (bmPlc.rungs[0]->bookmark == 0 &&
+                            bmPlc.rungs[2]->bookmark == 1);
+                }
+                bm += bmRt ? 1 : 0;                                      // 8
+                bmCir.FreeEntireProgram();
+                std::fprintf(stderr,
+                    "bookmark_breakpoint: %s (判据表=%d/8 往返=%d)\n",
+                    (bm == 8) ? "PASS" : "FAIL", bm, bmRt ? 1 : 0);
+                std::fflush(stderr);
+            }
+
+            // ---- LD 查找/替换（FindReplaceDialog 的图形页目标，机制表）：
+            // substring/whole-word matching, cursor advance + wrap,
+            // replace-current-hit, replace-everywhere count. ----
+            {
+                static ElemLeaf frC[2];
+                static ElemSubcktSeries frS[2];
+                static PlcProgram frPlc;
+                static Circuit frCir(&frPlc);
+                std::memset(frC, 0, sizeof frC);
+                std::memset(frS, 0, sizeof frS);
+                std::strcpy(frC[0].d.contacts.name, "X1");
+                std::strcpy(frC[1].d.contacts.name, "X12");
+                for (int i = 0; i < 2; i++) {
+                    frS[i].count = 1;
+                    frS[i].contents[0].which = ELEM_CONTACTS;
+                    frS[i].contents[0].d.leaf = &frC[i];
+                    frPlc.rungs[i] = &frS[i];
+                }
+                frPlc.numRungs = 2;
+                QJsonObject frJson;
+                frCir.SaveProjectToBuffer(frJson);
+                frPlc.numRungs = 0;
+                for (int i = 0; i < 2; i++) frPlc.rungs[i] = nullptr;
+                int fr = 0;
+                bool frLoaded = frCir.LoadProjectFromBuffer(frJson) == TRUEQ;
+                int fRung = -1, fGx = -1, fGy = -1;
+                if (frLoaded) {
+                    const char* n0 = frPlc.rungs[0]->contents[0].d.leaf
+                                         ->d.contacts.name;
+                    // substring: X1 hits rung0, then rung1 (X12), then wraps
+                    const bool h1 = frCir.FindOperandFrom(
+                        QStringLiteral("X1"), false, false, false, 0, true,
+                        &fRung, &fGx, &fGy);
+                    fr += (h1 && fRung == 0) ? 1 : 0;                    // 1
+                    const bool h2 = frCir.FindOperandFrom(
+                        QStringLiteral("X1"), false, false, false, 0, true,
+                        &fRung, &fGx, &fGy);
+                    fr += (h2 && fRung == 1) ? 1 : 0;                    // 2
+                    const bool h3 = frCir.FindOperandFrom(
+                        QStringLiteral("X1"), false, false, false, 0, true,
+                        &fRung, &fGx, &fGy);
+                    fr += (h3 && fRung == 0) ? 1 : 0;                    // 3
+                    // whole word: only rung0; the cursor sits on it, second
+                    // call finds nothing else
+                    const bool hw = frCir.FindOperandFrom(
+                        QStringLiteral("X1"), false, false, true, 0, true,
+                        &fRung, &fGx, &fGy);
+                    const bool hw2 = frCir.FindOperandFrom(
+                        QStringLiteral("X1"), false, false, true, 0, true,
+                        &fRung, &fGx, &fGy);
+                    fr += (hw && fRung == 0 && !hw2) ? 1 : 0;            // 4
+                    // replace the current hit in place
+                    const int rep = frCir.ReplaceCurrentHit(
+                        QStringLiteral("X9"));
+                    fr += (rep == 1 && std::strcmp(n0, "X9") == 0) ? 1 : 0; // 5
+                    // everywhere: one occurrence left
+                    const int rall = frCir.ReplaceOperandEverywhere(
+                        QStringLiteral("X9"), QStringLiteral("X1"),
+                        false, false);
+                    fr += (rall == 1 && std::strcmp(n0, "X1") == 0) ? 1 : 0; // 6
+                }
+                frCir.FreeEntireProgram();
+                std::fprintf(stderr,
+                    "ld_find_replace: %s (判据表=%d/6 装载=%d)\n",
+                    (fr == 6) ? "PASS" : "FAIL", fr, frLoaded ? 1 : 0);
+                std::fflush(stderr);
+            }
+
+            // ---- Ctrl+A / Ctrl+End / G7 两段式状态机（活工程 + 真键盘事件）：
+            // 全选走 Circuit 层与 QTest 键盘双路；G7 验武装/解除/Esc 取消的
+            // 状态迁移（落点复用 WireConnect，由既有拉线探针覆盖）。----
+            {
+                tabs3->setCurrentWidget(ldPage);
+                PumpEvents(80);
+                int sc = 0;
+                auto selN = [&]() {
+                    auto& dmS = cir->GetDisplayMatrix();
+                    std::vector<ElemLeaf*> seen;
+                    for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                        for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx) {
+                            ElemLeaf* l = dmS[gx][gy];
+                            if (l == nullptr) continue;
+                            bool dup = false;
+                            for (ElemLeaf* p : seen)
+                                if (p == l) { dup = true; break; }
+                            if (!dup && (cir->GetSelected() == l ||
+                                         cir->IsMultiSelected(l)))
+                                seen.push_back(l);
+                        }
+                    return int(seen.size());
+                };
+                cir->SelectAllElements();
+                sc += (selN() >= 2) ? 1 : 0;                             // 1
+                if (ldCanvas != nullptr) {
+                    QTest::keyClick(ldCanvas, Qt::Key_A, Qt::ControlModifier);
+                    PumpEvents(60);
+                    sc += (selN() >= 2) ? 1 : 0;                         // 2
+                    PumpEvents(30);
+                    // Ctrl+End: real keyboard lands a selection at the tail
+                    QTest::keyClick(ldCanvas, Qt::Key_End, Qt::ControlModifier);
+                    PumpEvents(60);
+                    sc += (cir->GetSelected() != nullptr) ? 1 : 0;       // 3
+                }
+                cir->MoveCursorTopLeft();
+                std::fprintf(stderr,
+                    "select_all_cursor: %s (判据=%d/3 全选数=%d)\n",
+                    (sc == 3) ? "PASS" : "FAIL", sc, selN());
+                // G7 two-stage branch: arm/unarm state machine
+                if (ldCanvas != nullptr) {
+                    int g7 = 0;
+                    g7 += (!ldCanvas->m_branchArm) ? 1 : 0;              // 1
+                    QTest::keyClick(ldCanvas, Qt::Key_B);   // no wire sel
+                    g7 += (!ldCanvas->m_branchArm) ? 1 : 0;              // 2
+                    ldCanvas->m_branchArm = true;   // pretend armed (state only)
+                    QTest::keyClick(ldCanvas, Qt::Key_B);   // re-press = drop
+                    g7 += (!ldCanvas->m_branchArm) ? 1 : 0;              // 3
+                    ldCanvas->m_branchArm = true;
+                    QTest::keyClick(ldCanvas, Qt::Key_Escape);  // cancel
+                    g7 += (!ldCanvas->m_branchArm) ? 1 : 0;              // 4
+                    std::fprintf(stderr,
+                        "g7_two_stage: %s (判据=%d/4)\n",
+                        (g7 == 4) ? "PASS" : "FAIL", g7);
+                } else {
+                    std::fprintf(stderr, "g7_two_stage: FAIL (no canvas)\n");
+                }
+                std::fflush(stderr);
+            }
+
+            // ---- F7 在线更改外圈 + F6 在线并联（监视态）：拍基线 → 改模型 →
+            // diff 命中（changed）→ 接受后清空；并联在线 grab 为 F6 的出图 +
+            // 不崩软闸（芯片本体是 Above 层叠加物，无独立命中表可断言）。----
+            {
+                int t7 = 0;
+                bool f7Ran = false;
+                if (mc != nullptr && ldCanvas != nullptr) {
+                    ElemLeaf* firstC = nullptr;
+                    auto plc7 = mc->GetProg();
+                    std::function<void(int, void*)> walk7 =
+                        [&](int which, void* any) {
+                            if (firstC != nullptr) return;
+                            if (which == ELEM_SERIES_SUBCKT) {
+                                auto* s = static_cast<ElemSubcktSeries*>(any);
+                                for (int k = 0; k < s->count && !firstC; k++)
+                                    walk7(s->contents[k].which,
+                                          s->contents[k].d.any);
+                            } else if (which == ELEM_PARALLEL_SUBCKT) {
+                                auto* p = static_cast<ElemSubcktParallel*>(any);
+                                for (int k = 0; k < p->count && !firstC; k++)
+                                    walk7(p->contents[k].which,
+                                          p->contents[k].d.any);
+                            } else if (which == ELEM_CONTACTS) {
+                                firstC = static_cast<ElemLeaf*>(any);
+                            }
+                        };
+                    for (int i = 0; i < plc7->numRungs && !firstC; i++)
+                        if (plc7->rungs[i])
+                            walk7(ELEM_SERIES_SUBCKT, plc7->rungs[i]);
+                    if (firstC != nullptr) {
+                        f7Ran = true;
+                        mc->SetMonitorMode(true);
+                        ldCanvas->MarkContentDirty();
+                        PumpEvents(150);
+                        ldCanvas->grab();          // baseline snapshot
+                        char oldName[MAX_NAME_LEN];
+                        std::strcpy(oldName, firstC->d.contacts.name);
+                        firstC->d.contacts.name[0] = 'Z';
+                        firstC->d.contacts.name[1] = '\0';
+                        ldCanvas->MarkContentDirty();
+                        PumpEvents(150);
+                        ldCanvas->grab();          // diff pass
+                        t7 += (!ldCanvas->m_onlineDiff.empty()) ? 1 : 0; // 1
+                        bool hasChanged = false;
+                        for (const auto& it : ldCanvas->m_onlineDiff)
+                            if (it.state == 3) hasChanged = true;
+                        t7 += hasChanged ? 1 : 0;                        // 2
+                        mc->AcceptOnlineChanges();   // re-baseline, clear
+                        t7 += (ldCanvas->m_onlineDiff.empty() &&
+                               ldCanvas->m_onlineBaseValid) ? 1 : 0;     // 3
+                        std::strcpy(firstC->d.contacts.name, oldName);
+                        // F6: parallel eval chips ride the online grab
+                        ldCanvas->MarkContentDirty();
+                        PumpEvents(120);
+                        ldCanvas->grab().save(
+                            outDir + QStringLiteral("/f6_parallel_online.png"));
+                        mc->SetMonitorMode(false);
+                        ldCanvas->MarkContentDirty();
+                        PumpEvents(120);
+                        ldCanvas->grab();          // leave monitor clean
+                    }
+                }
+                std::fprintf(stderr,
+                    "f7_online_diff: %s (判据=%d/3 有触点=%d)\n",
+                    (f7Ran && t7 == 3) ? "PASS" : "FAIL", t7, f7Ran ? 1 : 0);
+                std::fflush(stderr);
+            }
+
+            // ---- 断点 × 仿真暂停（LD 断点挂在本地仿真的 op 流上）：挂断点 →
+            // 进仿真（产码 + ReloadBreakpoints）→ 手动单拍在首条断点级停住 →
+            // 继续恢复。----
+            {
+                int tB = 0;
+                Circuit* cirB = mc->GetCircuit();
+                auto plcB = mc->GetProg();
+                cirB->ClearAllRungBreakpoints();
+                for (int i = 0; i < plcB->numRungs; i++)
+                    if (plcB->rungs[i]) plcB->rungs[i]->breakpoint = TRUEQ;
+                mc->ToggleSimulationMode();    // enters simulate: codegen+reload
+                Simulate* simB = mc->GetSimulate();
+                if (simB != nullptr) {
+                    simB->SimulateOneCycle(FALSEQ);   // single step → first bp
+                    tB += simB->BreakpointPaused() ? 1 : 0;              // 1
+                    tB += (simB->BreakpointHitRung() >= 0) ? 1 : 0;      // 2
+                    simB->BreakpointContinue();
+                    tB += (!simB->BreakpointPaused()) ? 1 : 0;           // 3
+                }
+                cirB->ClearAllRungBreakpoints();
+                mc->StopSimulation();
+                mc->ToggleSimulationMode();
+                PumpEvents(150);
+                std::fprintf(stderr,
+                    "bp_sim_pause: %s (判据=%d/3 命中梯级=%d)\n",
+                    (tB == 3) ? "PASS" : "FAIL", tB,
+                    (simB != nullptr) ? simB->BreakpointHitRung() : -1);
                 std::fflush(stderr);
             }
 
@@ -8814,6 +10047,52 @@ static int GateCaseDropVar(EditorWindow& window, UiFilm& film)
                 px, py, landed ? "是" : "否", emptyRejected ? "是" : "否");
     if (!landed) { std::fprintf(stderr, "uitest[dropvar]: 拖进去的变量名没进元件\n"); ++bad; }
     if (!emptyRejected) { std::fprintf(stderr, "uitest[dropvar]: 空名也插进了元件\n"); ++bad; }
+
+    // 声明文本拖入（CODESYS 拖 "name : TYPE" 建元件，Common.GetVariableToDeclare）：
+    // ST 页/别处选中的文本走 text/plain，ParseDeclText 解出名字后与变量表拖放同路
+    // （含未声明名过符号闸门）。BOOL 与裸名落常开触点；带非 BOOL 类型的文本 LD 没有
+    // 接受它的落点，dragEnter 就拒（与 CODESYS LD 上无 cell 的 AcceptDropAt 同效）。
+    {
+        QMimeData tm;
+        tm.setText(QStringLiteral("qdDragTxt : BOOL"));
+        QDragEnterEvent ten(QPoint(px, py), Qt::CopyAction, &tm, Qt::LeftButton,
+                            Qt::NoModifier);
+        dw->dragEnterEvent(&ten);
+        const bool textAccepted = ten.isAccepted();
+        QDropEvent tdp(QPointF(px, py), Qt::CopyAction, &tm, Qt::LeftButton,
+                       Qt::NoModifier);
+        dw->dropEvent(&tdp);
+        PumpEvents(250);
+        QJsonObject s3;
+        cir->SaveProjectToBuffer(s3);
+        const bool textLanded = QString::fromUtf8(
+            QJsonDocument(s3).toJson(QJsonDocument::Compact))
+            .contains(QStringLiteral("qdDragTxt"));
+
+        QMimeData im;
+        im.setText(QStringLiteral("qdDragInt : INT"));
+        QDragEnterEvent ien(QPoint(px, py), Qt::CopyAction, &im, Qt::LeftButton,
+                            Qt::NoModifier);
+        dw->dragEnterEvent(&ien);
+        const bool intRejected = !ien.isAccepted();
+
+        std::printf("uitest[decltext]: \"qdDragTxt : BOOL\" 受理=%s 落触点=%s ; "
+                    "\"qdDragInt : INT\" 被拒=%s\n",
+                    textAccepted ? "是" : "否", textLanded ? "是" : "否",
+                    intRejected ? "是" : "否");
+        if (!textAccepted) {
+            std::fprintf(stderr, "uitest[decltext]: BOOL 声明文本拖入没被受理\n");
+            ++bad;
+        }
+        if (!textLanded) {
+            std::fprintf(stderr, "uitest[decltext]: 声明文本的名字没进元件\n");
+            ++bad;
+        }
+        if (!intRejected) {
+            std::fprintf(stderr, "uitest[decltext]: 非 BOOL 声明文本也被受理了\n");
+            ++bad;
+        }
+    }
 
     // 导出当前梯形图：整幅 PNG + PDF 落盘（数据路径没有对话框，夹具可以直接调）。
     // 断言的是"真出了图"：PNG 得有实打实的像素、PDF 得是 %PDF 开头 —— 只看返回值

@@ -2,11 +2,12 @@
 // 工具→选项：把散在视图/工具菜单里的进程级设置收口到一处（CODESYS 的 工具→选项…）。
 //
 // 三个页签：
-//   常规   — 主题 / 数值进制 / 窗口布局 / 查找默认（只收"已有权威状态源"的项）：
+//   常规   — 主题 / 数值进制 / 窗口布局 / 查找默认 / 自动声明（只收"已有权威状态源"的项）：
 //             主题     → ladderapp::CurrentTheme()/SwitchTheme()（Theme.cpp）
 //             数值进制 → ladderapp::DisplayRadix()/SetDisplayRadix()（IrModel）
 //             窗口布局 → QSettings 的 ui/restoreLayout（EditorWindow 存取 state 时读）
 //             查找默认 → QSettings 的 find/*（与 FindReplaceDialog 同一份键）
+//             自动声明 → QSettings 的 ld/autoDeclare（EditorWindow::askDeclareName 读）
 //   编辑器 — ST/IL 编辑环境（EditorSettings）：字体、缩进、深浅两套语法配色。
 //             与常规页"确定才生效"不同，这页**实时应用**（改了立刻刷到所有打开
 //             的编辑器，所见即所得）；取消/关闭时 reject() 从 QSettings 重载并
@@ -44,6 +45,10 @@ public:
         bool findCase{ false };
         bool findWord{ false };
         bool findRegex{ false };
+        // 自动声明未声明变量（B-2，键 ld/autoDeclare）：图形语言属性框提交新名字
+        // 时不再弹三选一，直接按槽类型提示落声明。默认开 = CODESYS 的
+        // SmartCodingOptionsHelper.EnableAutoDeclare 默认值；关掉回到"弹窗引导"。
+        bool autoDeclare{ true };
     };
 
     explicit OptionsDialog(QWidget* parent = nullptr);
@@ -82,6 +87,7 @@ private:
     QCheckBox* m_findCase{ nullptr };
     QCheckBox* m_findWord{ nullptr };
     QCheckBox* m_findRegex{ nullptr };
+    QCheckBox* m_autoDeclare{ nullptr };
 
     // ---- 编辑器页 ----
     QComboBox* m_fontFamily{ nullptr };

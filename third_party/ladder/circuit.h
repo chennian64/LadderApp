@@ -46,6 +46,13 @@ private:
     BOOL CanInsertComment{false};
     PlcProgram* _plc{nullptr};
     QJsonObject _comments;
+    // 结构世代：整程序重建（FreeEntireProgram / PopProgramStack）时自增。
+    // 那些路径会释放并重建全部节点，而分配器常把同尺寸的块复用回**同一地址** ——
+    // 此时绘制侧"rung 指针比较"（LdRungLayout::key）与"内容深度指纹"都会看起来
+    // 没变，按级缓存的布局被误命中，落笔期拿到的 cell.leaf / cell.parallel 即是
+    // 悬垂指针（读到堆上他人数据里"看起来合理"的 count/载荷，版面据此算错）。
+    // DrawWidget::LayoutEpoch 把它混进哈希：一代只作废一次布局缓存。
+    unsigned _structGen{0};
     UndoStack _undo;
     ElemLeaf* DisplayMatrix[DISPLAY_MATRIX_X_SIZE][DISPLAY_MATRIX_Y_SIZE];
     int DisplayMatrixWhich[DISPLAY_MATRIX_X_SIZE][DISPLAY_MATRIX_Y_SIZE];
@@ -69,7 +76,10 @@ public:
     Circuit(PlcProgram* plc);
     ~Circuit()=default;
     decltype(DisplayMatrix)& GetDisplayMatrix(){return DisplayMatrix;}
+    const decltype(DisplayMatrix)& GetDisplayMatrix() const {return DisplayMatrix;}
     decltype(DisplayMatrixWhich)& GetDisplayMatrixWhich(){return DisplayMatrixWhich; }
+    const decltype(DisplayMatrixWhich)& GetDisplayMatrixWhich() const
+        {return DisplayMatrixWhich; }
     QJsonObject GetComments()const{return _comments;}
     void SetComments(const QJsonObject& comments){_comments=comments;}
     ElemLeaf* GetDisplayMatrixFiller(){return &DisplayMatrixFiller;}
@@ -192,6 +202,8 @@ public:
     void ClearMultiSelection(void);
     void FreeCircuit(int which, void *any);
     void FreeEntireProgram(void);
+    // 结构世代（见成员区注释）：整程序重建一次 +1，绘制侧布局纪元读它
+    unsigned StructGen(void)const{ return _structGen; }
     int RungContainingSelected(void);
     // 梯级级命令：atRung>=0 时直接对该下标操作（网络右键菜单点谁作用谁，
     // 不依赖光标选中——折叠起来的梯级在显示矩阵里没有登记格）；
@@ -266,6 +278,79 @@ public:
     // CHANGING_PROGRAM.
     BOOL MoveRungTo(int from, int before);
     void PasteRung(int atRung = -1);
+    // ---- F2/F3 (CODESYS NWLBoxCell.cs extensible inputs + pin-group fold) ----
+    // Extensible families (ADD/MUL/AND/OR/XOR) may carry extra input operands
+    // beyond op1/op2. BoxAddExtraInput appends one (empty); BoxInsertExtraInput
+    // inserts one empty at position idx (F2 drag-insert, CODESYS Up triangle);
+    // BoxRemoveExtraInput drops index idx (only while count > 2: CODESYS
+    // MinInputPinCount rule); ToggleBoxExtraFold folds/unfolds the extra-input
+    // group (F3). The *At mutation wrappers are called under the caller's
+    // CHANGING_PROGRAM.
+    // 程序表只读访问（F5 监控芯片按变量类型取最坏位数）
+    PlcProgram* Plc(void)const{ return _plc; }
+    BOOL BoxCanAddExtraInput(int which, const ElemLeaf *leaf) const;
+    BOOL BoxAddExtraInput(ElemLeaf *box);
+    BOOL BoxInsertExtraInput(ElemLeaf *box, int idx);
+    BOOL BoxRemoveExtraInput(ElemLeaf *box, int idx);
+    void ToggleBoxExtraFold(ElemLeaf *box);
+    int  BoxExtraFoldState(int which, const ElemLeaf *leaf) const;
+    // ---- 书签/断点（CODESYS BookmarkMgr / IHasModifiableBreakpoints）----
+    // 梯级粒度、不走撤销栈（与 CODESYS 一致：书签在 undo 之外，DeepCopy 快照
+    // 会原样带着走）。atRung<0 = 光标所在梯级。ToggleRungBookmark 返回设置后
+    // 的书签编号（0 = 已清除）；GotoNeighbourRungBookmark 返回目标梯级下标
+    //（-1 = 全程序没有书签），调用方负责滚动定位。
+    int  ToggleRungBookmark(int atRung = -1);
+    int  GotoNeighbourRungBookmark(int fromRung, BOOL backward);
+    void ClearAllRungBookmarks(void);
+    void ToggleRungBreakpoint(int atRung = -1);
+    void ClearAllRungBreakpoints(void);
+    // 当前生效的断点梯级清单（仿真暂停高亮 / 清单对话框共用）
+    std::vector<int> BreakpointRungs(void) const;
+    // ---- B-4: element-level breakpoints (CODESYS BreakPointList) ----
+    // The rung-level flag above stays for networks; the element flag
+    // (ElemLeaf::breakpoint) marks one leaf and pauses the simulation before
+    // that element's first op (intcode registers the pc). Toggle does not
+    // enter the undo stack (same contract as the rung-level toggles).
+    // RungHasElementBreakpoint feeds the network margin dot, which aggregates
+    // both levels like CODESYS's network breakpoint list.
+    void ToggleElementBreakpoint(ElemLeaf *leaf);
+    void ClearAllElementBreakpoints(void);
+    BOOL RungHasElementBreakpoint(int rung) const;
+    // 禁用态（CODESYS Enable/Disable Breakpoint）：只对**已打上**的断点有意
+    // 义 —— 没打上的不动（避免"禁用一个不存在的断点"的中间态）。梯级级同名
+    // 语义。RungHasEnabledElementBreakpoint 供表头圆点判空心（全禁才空心）。
+    void ToggleElementBreakpointOff(ElemLeaf *leaf);
+    void ToggleRungBreakpointOff(int atRung = -1);
+    BOOL RungHasEnabledElementBreakpoint(int rung) const;
+    // ---- Ctrl+A / Ctrl+End（CODESYS ISupportsMultiSelection / EndOfDocument）----
+    void SelectAllElements(void);
+    BOOL MoveCursorBottomRight(void);
+    // ---- LD 查找/替换（图形页目标；CODESYS IEditorBasedFindReplace）----
+    // 从 startRung 起（forward=false 反向）找下一个实参含 term 的元件，返回
+    // true 时 outRung/outGx/outGy 给出梯级与显示矩阵锚格（调用方滚动+选中）。
+    // 连续"下一个"由内部 last-find 指针推进，换词/换向自动重置。
+    bool FindOperandFrom(const QString &term, bool cs, bool regex, bool whole,
+                         int startRung, bool forward,
+                         int *outRung, int *outGx, int *outGy);
+    // 全程序把实参 from 改成 to（触点/线圈/盒实参/扩展实参/跳转标签），返回
+    // 替换次数；调用方包 CHANGING_PROGRAM（撤销一步）。
+    int  ReplaceOperandEverywhere(const QString &from, const QString &to,
+                                  bool cs, bool whole);
+    // 把 FindOperandFrom 游标停在的那个字段改写为 to（"替换当前命中项"），
+    // 返回 1 = 已替换。游标无效或字段索引失配返回 0。
+    int  ReplaceCurrentHit(const QString &to);
+    // FindOperandFrom 的推进游标（换词/换选项自动重置；元件被撤销回收时
+    // 下一轮查找也会自愈）
+    QString m_findTerm;
+    ElemLeaf *m_findLeaf{nullptr};
+    int  m_findRung{-1};
+    // index of the matched operand within LdCollectLeafOperands' list, kept
+    // so "replace current hit" knows which char field to rewrite
+    int  m_findField{-1};
+    bool m_findForward{true}, m_findCs{false}, m_findRegex{false},
+         m_findWhole{false};
+    // 显示矩阵反查元件的类型码（F2 加/删实参时判族）
+    int  LeafWhichOf(const ElemLeaf *leaf) const;
     // ---- 定位（交叉引用 / 编译诊断的"跳到那一级、那个元件"）----
     // path 是"容器下标链"，下标语义与梯形图 JSON 的 Leafs[j] 一致（交叉引用索引
     // 正是按同一套下标遍历 JSON 的）：
@@ -351,11 +436,8 @@ public:
     // 把 src 移动为 dst 的并联支路（above=TRUE 时 src 落在 dst 上方），返回 WIRE_* 代码
     int ConnectLeavesInParallel(ElemLeaf *src, ElemLeaf *dst, BOOL above,
         BOOL allowCrossRung = FALSEQ, BOOL keepSrc = FALSEQ);
-    // 空白格落点：在同列上下找最近元件作并联锚点（先下后上取更近者），
-    // 须与 src 同梯级；返回 WIRE_*，成功时给出锚点与新支路方位
-    int WireAnchorForCell(ElemLeaf *src, int gx, int gy,
-        ElemLeaf **pAnchor, BOOL *pAbove);
-    // 在锚点元件旁挂一条新触点支路（默认常开触点 X1，与工具箱插入一致）
+    // 在锚点元件旁挂一条新触点支路（above=TRUE 插在锚点的上一位，即新腿占住
+    // 锚点原来的行、锚点顺次下移——拉线松手时的 CODESYS 指示点形态）
     int AddContactBranchAt(ElemLeaf *anchor, BOOL above);
     // 在锚点元件旁挂一条纯短接支路（ELEM_SHORT，即 CODESYS 式"拉一条网络线"）
     int AddShortBranchAt(ElemLeaf *anchor, BOOL above);
@@ -414,6 +496,12 @@ public:
     // BOOL 输出引脚当作本级梯级的能量去向（UndoRemember 在内，可撤销）。
     // 返回 1 = 有改动，0 = 取消/没改，-1 = 没选中 ST_CALL 或没有可选引脚
     int SetStCallOutputConn(void);
+    // CODESYS NWLTextCell 就地编辑的写回口（**不限于选中元件**：画布上直接
+    // 点到哪一格就编哪一格）。kind 与 DrawWidget::TextCellHit::kind 同口径。
+    // TextCellHit 的登记与这里的写回共用 ldmicro.h 的 BoxTextField/可编判定，
+    // 不会出现"能点不能写"。UndoRemember 在内（可撤销）。返回 TRUEQ = 已写入。
+    BOOL EditBoxText(ElemLeaf *box, int kind, int idx, const QString& formal,
+                     const QString& text);
     // 光标选中元件的操作数名（触点/线圈/定时器…）；无选中或该类型没有操作数
     // 返回 FALSEQ
     BOOL SelectedOperandName(char *out, size_t cap);

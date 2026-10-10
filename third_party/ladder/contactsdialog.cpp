@@ -127,7 +127,7 @@ static void MakeControls(void)
         // 同一口径放行，不弹"未声明变量"。
         if(!EditorServices::IsTimerCounterOperand(name2) &&
            !EditorServices::CheckOperandNames(
-               { QString::fromUtf8(name2) })) {
+               { QString::fromUtf8(name2) }, LD_OPER_HINT_BOOL)) {
             NameTextbox->setFocus();
             NameTextbox->selectAll();
             return;

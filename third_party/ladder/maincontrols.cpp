@@ -94,6 +94,9 @@ const char* MenuIconBody(const QString& key)
     {"m_move", R"svg(<rect x='2' y='3' width='6.5' height='9.5' rx='1' stroke='#ink'/><path d='M3.8 6.2 H6.8 M3.8 8.7 H6.8' stroke='#ink'/><path d='M9.6 8 H14 M11.9 5.9 L14 8 L11.9 10.1' stroke='#4f8cff'/>)svg"},
     {"m_paste", R"svg(<rect x='3' y='3' width='10' height='11' rx='1.2' fill='#f0b429' fill-opacity='0.16' stroke='#f0b429'/><rect x='5.8' y='1.8' width='4.4' height='2.6' rx='0.6' fill='#f0b429' fill-opacity='0.55' stroke='#f0b429' stroke-width='0.9'/><path d='M5.5 7.6 H10.5 M5.5 10.2 H8.9' stroke='#f0b429'/>)svg"},
     {"m_add_parent", R"svg(<rect x='7.5' y='5' width='6.6' height='6' rx='1' stroke='#4f8cff'/><path d='M1.5 8 H5.4 M3.5 6.1 L5.5 8 L3.5 9.9' stroke='#4f8cff'/>)svg"},
+    // ---- 断点（调试：实心 = 启用，空心 = 禁用态）----
+    {"m_bp", R"svg(<circle cx='8' cy='8' r='4.6' fill='#e5534b'/>)svg"},
+    {"m_bp_off", R"svg(<circle cx='8' cy='8' r='4.6' fill='none' stroke='#e5534b' stroke-width='1.4'/>)svg"},
     // ---- 指令：LD 元素（导线触点中性墨线，属性点缀用彩色，与编辑器工具条同风格）----
     {"m_contact", R"svg(<path d='M1.5 8 H4.5 M11.5 8 H14.5' stroke='#ink'/><path d='M4.9 5.7 V10.3 M7.5 5.7 V10.3' stroke='#ink'/>)svg"},
     {"m_contact_n", R"svg(<path d='M1.5 8 H4.5 M11.5 8 H14.5' stroke='#ink'/><path d='M4.9 5.7 V10.3 M7.5 5.7 V10.3' stroke='#ink'/><path d='M4.2 11 L8.2 4.8' stroke='#e5534b'/>)svg"},
@@ -1972,6 +1975,213 @@ QJsonObject MainControl::SaveJson()
     _circuit->SaveProjectToBuffer(obj);
     return obj;
 }
+
+//-----------------------------------------------------------------------------
+// F2/F3 (CODESYS NWLBoxCell.cs ExecuteInsertInputCommand / Del 删多余脚)：
+// 扩展实参的加/插/删/折叠。整个事务包在一次 CHANGING_PROGRAM 里（撤销一步）；
+// 容量/族判定先做，避免"没加成也推了一步撤销"。
+//-----------------------------------------------------------------------------
+bool MainControl::BoxAddExtraInputAt(ElemLeaf *box)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor() || box == nullptr) return false;
+    const int which = _circuit->LeafWhichOf(box);
+    if(_circuit->BoxCanAddExtraInput(which, box) == FALSEQ) return false;
+    CHANGING_PROGRAM(_circuit->BoxAddExtraInput(box););
+    return true;
+}
+
+// F2 drag-insert (CODESYS NWLBoxConnectorCell Up triangle): the "+" was
+// dragged onto a pin's top edge instead of clicked -- the new empty input is
+// born BEFORE that pin rather than at the group's tail.
+bool MainControl::BoxInsertExtraInputAt(ElemLeaf *box, int idx)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor() || box == nullptr) return false;
+    const int which = _circuit->LeafWhichOf(box);
+    if(_circuit->BoxCanAddExtraInput(which, box) == FALSEQ) return false;
+    if(idx < 0) return false;
+    CHANGING_PROGRAM(_circuit->BoxInsertExtraInput(box, idx););
+    return true;
+}
+
+bool MainControl::BoxRemoveExtraInputAt(ElemLeaf *box, int idx)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor() || box == nullptr) return false;
+    if(box->d.math.extraCount <= 0) return false;
+    CHANGING_PROGRAM(_circuit->BoxRemoveExtraInput(box, idx););
+    return true;
+}
+
+void MainControl::ToggleBoxExtraFoldAt(ElemLeaf *box)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor() || box == nullptr) return;
+    CHANGING_PROGRAM(_circuit->ToggleBoxExtraFold(box););
+}
+
+bool MainControl::BoxEditExtraInputAt(ElemLeaf *box, int idx, const QString &text)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor() || box == nullptr) return false;
+    if(idx < 0 || idx >= MAX_BOX_EXTRA_INS || idx >= box->d.math.extraCount)
+        return false;
+    const QByteArray utf8 = text.left(MAX_NAME_LEN - 1).toUtf8();
+    CHANGING_PROGRAM(
+        memset(box->d.math.extraIn[idx], 0, MAX_NAME_LEN);
+        strncpy(box->d.math.extraIn[idx], utf8.constData(), MAX_NAME_LEN - 1);
+    );
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+// CODESYS NWLTextCell 就地编辑的写回口（画布文字单元：类型名/实例名/引脚实参/
+// 输出目标）。与 BoxEditExtraInputAt 的区别只在撤销口径：写回逻辑收在
+// Circuit::EditBoxText 里（它自己 UndoRemember），这里只做"仿真/监视态不受理"
+// 的门控与写后广播 —— 与 MNU_UPDATE_STCALL_PARAMS 那两条同款，不再套
+// CHANGING_PROGRAM（那会记两步撤销：一步空动作）。
+// 写回后必须 NotifyOperandsCommitted：宿主按新操作数名立刻重算"未声明"红线，
+// 否则编辑完名字要等到下一次编译才变色。
+//-----------------------------------------------------------------------------
+bool MainControl::BoxEditTextAt(ElemLeaf *box, int kind, int idx,
+                                const QString &formal, const QString &text)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor() || box == nullptr) return false;
+    if(_circuit->EditBoxText(box, kind, idx, formal, text) != TRUEQ) return false;
+    EditorServices::ProgramChanged();
+    EditorServices::NotifyOperandsCommitted();
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+// 书签/断点（CODESYS BookmarkMgr / IHasModifiableBreakpoints）：梯级粒度，
+// 不走撤销栈（DeepCopy 快照会原样带着走，undo 一条编辑不会丢标记）。
+//-----------------------------------------------------------------------------
+void MainControl::ToggleBookmarkAtRung(int atRung)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor()) return;
+    _circuit->ToggleRungBookmark(atRung);
+    _drawWindow->repaint();
+}
+
+void MainControl::GotoBookmark(BOOL backward)
+{
+    _thisControl = this;
+    const int from = _circuit->RungContainingSelected();
+    const int r = _circuit->GotoNeighbourRungBookmark(from, backward);
+    if(r < 0) return;
+    HighlightElement(r, "");   // 选中该梯级第一个元件并滚到可见
+}
+
+void MainControl::ToggleBreakpointAtRung(int atRung)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor()) return;
+    // B-4: element level first. With a non-comment element under the cursor
+    // F9 toggles its own breakpoint (CODESYS BreakPointList is keyed by the
+    // element); with nothing selectable it falls back to the rung-level flag.
+    ElemLeaf *sel = _circuit->GetSelected();
+    if(sel != nullptr && _circuit->LeafWhichOf(sel) != ELEM_COMMENT)
+        _circuit->ToggleElementBreakpoint(sel);
+    else
+        _circuit->ToggleRungBreakpoint(atRung);
+    // 断点集变了：若仿真在跑，命中表下一轮重编/重载时刷新；编辑态下只重画
+    _drawWindow->repaint();
+}
+
+void MainControl::ToggleBreakpointOff(int atRung)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor()) return;
+    // 与 F9 同一条优先链：元素禁个元素的，没有选中的可断元素就禁梯级的。
+    // Circuit 侧对"没打上断点"的情形一律不动（不制造中间态）。
+    ElemLeaf *sel = _circuit->GetSelected();
+    if(sel != nullptr && _circuit->LeafWhichOf(sel) != ELEM_COMMENT)
+        _circuit->ToggleElementBreakpointOff(sel);
+    else
+        _circuit->ToggleRungBreakpointOff(atRung);
+    _drawWindow->repaint();
+}
+
+void MainControl::ClearBookmarks()
+{
+    _thisControl = this;
+    _circuit->ClearAllRungBookmarks();
+    _drawWindow->repaint();
+}
+
+void MainControl::ClearBreakpoints()
+{
+    _thisControl = this;
+    _circuit->ClearAllRungBreakpoints();
+    _drawWindow->repaint();
+}
+
+//-----------------------------------------------------------------------------
+// LD 查找/替换（FindReplaceDialog 的图形页目标）：查找命中后选中并滚到可见；
+// 替换整个事务包进一次 CHANGING_PROGRAM。
+//-----------------------------------------------------------------------------
+bool MainControl::LdFind(const QString &term, bool cs, bool regex, bool whole,
+                         bool forward)
+{
+    _thisControl = this;
+    int rung = -1, gx = -1, gy = -1;
+    int start = _circuit->RungContainingSelected();
+    if(start < 0) start = forward ? 0 : _circuit->Plc()->numRungs - 1;
+    if(!_circuit->FindOperandFrom(term, cs, regex, whole, start, forward,
+                                  &rung, &gx, &gy))
+        return false;
+    if(gx >= 0 && gy >= 0)
+        SelectElement(gx, gy, SELECTED_LEFT);
+    else
+        HighlightElement(rung, "");   // 折叠/滚出矩阵：退回"滚到该梯级"
+    _drawWindow->repaint();
+    return true;
+}
+
+int MainControl::LdReplaceAll(const QString &from, const QString &to,
+                              bool cs, bool whole)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor()) return 0;
+    int n = 0;
+    CHANGING_PROGRAM(n = _circuit->ReplaceOperandEverywhere(from, to, cs, whole););
+    return n;
+}
+
+// "替换"按钮：推进查找游标到下一处命中，然后当场改写那一处（CODESYS 的
+// 替换语义 = 定位 + 就地换，不是"看到才换"——LD 页没有文本选区可依）。
+// 找不到命中返回 -1（对话框提示"未找到"），找到并替换返回 1，找到但命中
+// 字段不可写（折叠元件）返回 0。
+int MainControl::LdReplaceOne(const QString &from, const QString &to,
+                              bool cs, bool whole)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor()) return -1;
+    int rung = -1, gx = -1, gy = -1;
+    int start = _circuit->RungContainingSelected();
+    if(start < 0) start = 0;
+    if(!_circuit->FindOperandFrom(from, cs, false, whole, start, true,
+                                  &rung, &gx, &gy))
+        return -1;
+    int n = 0;
+    CHANGING_PROGRAM(n = _circuit->ReplaceCurrentHit(to););
+    if(gx >= 0 && gy >= 0)
+        SelectElement(gx, gy, SELECTED_LEFT);
+    else
+        HighlightElement(rung, "");
+    _drawWindow->repaint();
+    return n;
+}
+
+void MainControl::AcceptOnlineChanges()
+{
+    _thisControl = this;
+    if(_drawWindow != nullptr) _drawWindow->AcceptOnlineChanges();
+}
 void MainControl::LoadJson(const QJsonObject& prog)
 {
     if(!_circuit->LoadProjectFromBuffer(prog)) {
@@ -2214,18 +2424,15 @@ void MainControl::MoveCursorMouseClick(int x, int y)
     _circuit->MoveCursorMouseClick(x,y,_drawWindow->GetColsAvailable());
 }
 //-----------------------------------------------------------------------------
-// 拉线连接（CODESYS 式）：把 (gxSrc,gySrc) 处元件拖连到 (gxDst,gyDst) 处元件，
-// 重构为并联支路。返回是否成功；跨梯级时给出错误提示，其余失败静默。
-//-----------------------------------------------------------------------------
-//-----------------------------------------------------------------------------
 // 拉线连接（CODESYS 式）：把 (gxSrc,gySrc) 处拖连到 (gxDst,gyDst) 处。
 // 按在元件上：拖到元件＝移动为并联支路；拖到空白＝拖出新触点支路。
-// 按在导线上（节点）：拖到元件或空白＝在其旁新建触点支路；拖到另一条导线
-// 且分属不同能量行＝拉一条短接连线（ELEM_SHORT 支路）。
+// 按在导线上（节点）：拖到另一行导线＝拉一条短接连线（ELEM_SHORT 支路）；
+// 拖到元件＝在其旁新建触点支路；拖到同行导线或空白＝在**被按住那条线的位置**
+// 插入一条新 "???" 空触点腿（CODESYS 指示点语义，新腿占按点行、选中）。
 // 不搬动既有元件。跨梯级时给出错误提示，其余失败静默。
 //-----------------------------------------------------------------------------
 bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
-    bool srcIsWire, bool dstIsWire)
+    bool srcIsWire, bool dstIsWire, ElemLeaf *dstHint)
 {
     _thisControl=this;  // 多实例：本次编辑属于当前绘制窗口所在实例
     if(IsSimulate() || IsMonitor()) return false;
@@ -2235,9 +2442,10 @@ bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
     ElemLeaf *rungLeaf = src ? src : _circuit->NearestLeafInRow(gxSrc, gySrc);
     if(!rungLeaf) return false;  // 梯级间空隙，无梯级上下文
 
-    ElemLeaf *dst = _circuit->ConnectableLeafAt(gxDst, gyDst);
-    // 线→线：两端都按在画出来的走线上、且分属不同能量行 → 在目标节点所属
-    // 元件旁拉一条短接支路（ELEM_SHORT 编译期直通，即 CODESYS 的网络连线）
+    // 落点元件：绘制层已解析好（喂养腿锚定）就用它，否则按格反查
+    ElemLeaf *dst = dstHint ? dstHint : _circuit->ConnectableLeafAt(gxDst, gyDst);
+    // 线→线（不同能量行）：在目标节点所属元件旁拉一条短接支路（ELEM_SHORT
+    // 编译期直通，即 CODESYS 的网络连线）
     if(srcIsWire && dstIsWire && gyDst != gySrc) {
         ElemLeaf *anchor = dst ? dst : _circuit->NearestLeafInRow(gxDst, gyDst);
         if(!anchor) return false;
@@ -2289,30 +2497,19 @@ bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
         return false;
     }
 
-    // 落点为空白格：挂靠同列最近元件，拖出一条新触点支路
-    ElemLeaf *anchor = nullptr;
-    BOOL above = FALSEQ;
-    int rc = _circuit->WireAnchorForCell(rungLeaf, gxDst, gyDst, &anchor, &above);
-    if(rc == Circuit::WIRE_OK && anchor) {
-        UndoRemember();   // 空白格拖出的新触点支路同样要能撤销
-        if(_circuit->AddContactBranchAt(anchor, above) == Circuit::WIRE_OK) {
-            ProgramChanged();
-            return true;
-        }
-        return false;
+    // 落点空白或同行导线：新腿插在**被按住那条线的位置**上（CODESYS 的指示点
+    // 语义：两指示点落在同一条线/同一点时，InsertParallelBranch 走的是"在该点
+    // 插一条空操作数腿"那条路，见 NWLEditor.cs:9865-9879 的 InsertContact
+    // (bParallel:true) 与 :9921-9938 的 "???" 末腿）。锚点 = 按点行内最近的
+    // 那个元件（rungLeaf，行锁定——旧代码按落点同列上下扫会跨行捞到上一行的
+    // 元件，触点就"跑到上面去了"）；新腿插在锚点的上一位，占住按点所在的这一
+    // 行（原元件顺次下移），这正是参考图里 ??? 落在被拉那条线那行的形态。
+    UndoRemember();   // 拖线产生的支路必须可撤销
+    if(_circuit->AddContactBranchAt(rungLeaf, TRUEQ) == Circuit::WIRE_OK) {
+        ProgramChanged();
+        return true;
     }
-    // 失败要把原因说出来：拖线时只有橡皮线变红，松手后若什么都不发生，用户只能猜
-    // "是我没对准，还是这个动作本来就不允许"。按返回码给三种情形分别给话。
-    if(rc == Circuit::WIRE_CROSS_RUNG) {
-        LdUtil::Error(Lang::Tr("拉线连接只能在同一梯级内进行；跨梯级请分别搭建。"));
-    } else if(rc == Circuit::WIRE_SAME_ROW) {
-        LdUtil::Error(Lang::Tr("落点和起点在同一行：并联支路要落在元件的上一行或"
-                               "下一行。"));
-    } else if(rc == Circuit::WIRE_INVALID) {
-        LdUtil::Error(Lang::Tr("这个落点接不上：请落在支路里的元件上，或元件旁"
-                               "（上/下）两行的空位。"));
-    }
-    return false;
+    return false;   // 失败原因（喂养并联拒收等）由 AddContactBranchAt 内部给出
 }
 BOOL MainControl::MoveCursorTopLeft(void)
 {
@@ -2499,16 +2696,26 @@ void MainControl::SelectElement(int gx, int gy, int state)
 {
     _circuit->SelectElement(gx,gy,state);
 }
-BOOL MainControl::DropOperandAtCursor(const char *name)
+BOOL MainControl::DropOperandAtCursor(const char *name, int typeHint)
 {
     _thisControl = this;
     // 与工具箱拖放同一套门控：仿真/监视态不受理编辑（画布那边已经拦了一遍，
     // 这里是防"别的入口直接调"的第二道）
     if(_circuit == nullptr || IsSimulate() || IsMonitor()) return FALSEQ;
+    const QString qname = QString::fromUtf8(name != nullptr ? name : "").trimmed();
+    if(qname.isEmpty()) return FALSEQ;
+    // 与属性框同一条符号闸门（跨 DLL 钩子）：未声明名在这里就地补声明 ——
+    // 自动声明开（默认）静默落库，关掉走三选一，"回去改名"即本次拖放作废。
+    // 变量表拖进来的名字本就来自声明表，这一步对它是空转；从 ST 页拖声明文本
+    // 进来（ParseDeclText 解出的名字）才真需要它。
+    if(!EditorServices::CheckOperandNames(QStringList(qname), typeHint))
+        return FALSEQ;
     BOOL ok = FALSEQ;
     // 一次插入 = 一次撤销步（CHANGING_PROGRAM 里还会推脏与 ProgramChanged），
     // 在仿真态它自己会跳过 —— 与菜单插入同一条事务口径
-    CHANGING_PROGRAM(ok = _circuit->AddOperandAtCursor(name));
+    CHANGING_PROGRAM(ok = _circuit->AddOperandAtCursor(qname.toUtf8().constData()));
+    if(ok == TRUEQ)
+        EditorServices::NotifyOperandsCommitted();   // 值已写回：立刻重算一次红线
     return ok;
 }
 
@@ -2829,6 +3036,18 @@ cmp:
             if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
             if(_circuit->ToggleStCallHideDefault() >= 0)
                 EditorServices::ProgramChanged();
+            break;
+
+        // 断点（CODESYS Debug 菜单）：切换 = F9 同款链路；禁用 = Enable/Disable
+        // Breakpoint。两条都不走撤销栈（断点标记在 undo 之外，与书签同契约）。
+        case MNU_BREAKPOINT_TOGGLE:
+            if(IsSimulate() || IsMonitor()) break;
+            ToggleBreakpointAtRung();
+            break;
+
+        case MNU_BREAKPOINT_DISABLE:
+            if(IsSimulate() || IsMonitor()) break;
+            ToggleBreakpointOff();
             break;
 
         // CODESYS 的 Set Output Connection（Ctrl+W）：选调用盒的哪个 BOOL 输出
@@ -3155,7 +3374,12 @@ void MainControl::Init(LadderData* ld)
     }));
     _connections.append(QObject::connect(_simulate, &Simulate::UpdateSettings,this, &MainControl::RefreshControlsToSettings));
     _connections.append(QObject::connect(_simulate, &Simulate::Update,this, [this](){
-        _drawWindow->repaint();
+        // G11：监视/仿真帧不走 MarkContentDirty —— 那会 bump 内容版本（布局纪
+        // 元失配 → 全部梯级布局重建）、作废显示矩阵（walkAll）、顺手清掉走线/
+        // 引脚选中。模型没动，按 Simulate 的差分台账局部重画即可。
+        _drawWindow->MonitorRepaint(_simulate->MonitorPowDirty(),
+                                    _simulate->MonitorVarDirty());
+        _simulate->ClearMonitorDirt();
         RefreshControlsToSettings();
     }));
     _thisControl=this;

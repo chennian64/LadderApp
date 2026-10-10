@@ -3,6 +3,8 @@
 #include "ldmicro.h"
 #include "maincontrols.h"
 #include <QImage>
+#include <QJsonObject>
+#include <QLineF>
 #include <QMenu>
 #include <QPair>
 #include <QTimer>
@@ -13,11 +15,13 @@
 #include <QRegion>
 #include <QSet>
 #include <QString>
+#include <set>
 #include <vector>
 #include <utility>
 #include "ldcell.h"
 #include "ldlayout.h"
 class QLineEdit;
+class QToolButton;
 // LD_EXPORT：编辑器（ladderEditor）在 --shot 里 qobject_cast 到 DrawWidget 驱动
 // 网络表头的原地编辑，需要它的 metaObject/成员符号可见
 class LD_EXPORT DrawWidget : public QWidget
@@ -72,18 +76,34 @@ private:
     QRect VisibleViewportRect() const;
     // 内容指纹：update()/repaint() 之外直接改模型时也能发现"内容变了"
     quint64 ContentFingerprint() const;
+    // A-3: buffer-validity input for the Above-pass riders (gesture flags,
+    // cursor style, live view, diff set size) - see draw.cpp.
+    quint64 AboveDecoFingerprint() const;
     // 一趟绘制：只画 cull 范围内的图元；fullWalk=真时整幅重建显示矩阵与登记表
     void  RenderLadder(PainterPtr Hcr, const QRect &cull, bool fullWalk);
     // 易变覆盖层（走线选中高亮、拉线预览）：不进缓冲，逐帧画在内容之上
     void  PresentOverlays(PainterPtr Hcr, const QRect &clip);
     bool  EnsureBackBuffer(const QRect &want);
     // ---- P2/P3：布局/落笔分离（2026-10-08，见 docs/LadderApp绘制管线改造规划）----
-    // 每梯级一条 flat cell 列表（LdRungLayout）：布局按"内容版本 + 几何相关
-    // 全局量"的纪元失效；落笔只读产物、不再做度量。整级判定不混用：梯级内
+    // 每梯级一条 flat cell 列表（LdRungLayout）：布局按"逐梯级深度指纹 + 几何
+    // 相关全局量"的纪元失效；落笔只读产物、不再做度量。整级判定不混用：梯级内
     // 出现并联或未迁移叶（JMP/LBL/RET 族）时整级回退旧路径。
+    // 失效粒度（2026-10-09 起）：**逐梯级** —— 编辑只让被改的梯级重建，其余
+    // 级的缓存继续命中（见 m_rungFP 的说明）。
     std::vector<LdRungLayout> m_rungLayouts;
     std::vector<BOOL> m_pwScratch;   // 落笔前按产出顺序预推的能量态（分层遍历用）
-    quint64 m_frameFingerprint{0};   // 本帧内容指纹（paintEvent 算一次；LayoutEpoch 读）
+    quint64 m_frameFingerprint{0};   // 本帧内容指纹（paintEvent 算一次；缓冲版本读）
+    // ---- P3 增量重建（2026-10-09）：逐梯级深度指纹 ----
+    // 原布局纪元把"全局内容版本"混进去，任何一次编辑让**所有**梯级的缓存一起
+    // 失配 → 改一个触点也整幅重排。改为：全局量只留"真的与具体梯级无关"的项
+    // （光标/仿真/编辑态/尺寸/列宽），**梯级自身的内容由逐级深度指纹判定**
+    // （RungFingerprint 递归整棵子树，含每个叶的操作数字段 —— 浅指纹逮不住
+    // "占位符原地换叶"这一类改动，那正是 2026-10-08 记录过的"模型已变画面不动"）。
+    // 指纹只在内容可能变过时重算（MarkContentDirty 置脏），滚动/悬停/覆盖层
+    // 这些"内容没变"的重绘一次都不算。
+    std::vector<quint64> m_rungFP;   // 逐梯级深度指纹（下标 = 梯级号）
+    bool                 m_rungFPValid{false};
+    quint64              m_fpAtRungRebuild{0};  // 上次重算时的浅指纹（兜底检测用）
     int     m_ldLayoutLevel{-1};     // LD_LAYOUT 档位（进程内解析一次；-1=未读）
     int     LdLayoutLevel();         // LD_LAYOUT 档位（进程内解析一次）
     quint64 LayoutEpoch() const;     // 布局纪元：内容版本 + 几何相关全局量
@@ -92,7 +112,10 @@ private:
     void    LayoutWalkElement(int which, void *elem, int *cx, int *cy, LdRungLayout &L);
     void    BuildRungLayout(PainterPtr Hcr, int rungIndex, ElemSubcktSeries *rung,
                             int topRow);
-    bool    RungLayoutUsable(const LdRungLayout &L, const ElemSubcktSeries *rung) const;
+    bool    RungLayoutUsable(const LdRungLayout &L, const ElemSubcktSeries *rung,
+                             int rungIndex) const;
+    void    EnsureRungFingerprints();       // 内容变过才重算逐梯级深度指纹
+    quint64 RungFingerprint(const ElemSubcktSeries *rg) const;
     void    PaintRungLayout(PainterPtr Hcr, int rungIndex);
     void    PaintCell(PainterPtr Hcr, const LdCell &cell, BOOL poweredBefore,
                       bool diag = true);
@@ -117,15 +140,20 @@ private:
     struct LdRegSizes {
         size_t wireSpans, wireSpansV, feedLegs, pinArgBoxes, argBoxes;
         size_t valueChips, monitorValues, rungHeaders, toolTips;
+        size_t extraUi;            // F2/F3：扩展实参命中登记（同 append-only 口径）
+        size_t textCells;          // CODESYS NWLTextCell：就地编辑文本单元登记
+        size_t fedBoxBody;         // 拉长喂养方块的整框命中矩形登记
+        size_t feedBoxRows;        // 拉长喂养方块的引脚显示行映射登记
         qreal  lastInsnBoxRight;
     };
     LdRegSizes SaveRegSizes() const;
     void       RestoreRegSizes(const LdRegSizes &s);
-    // 9 张登记表的唯一清空点（只在整幅重建趟调用）。清单与 SaveRegSizes 一一
-    // 对应：新增登记表两处一起加 —— 漏清一张会留下"which 在、leaf 空"的残格
+    // 11 张登记表的唯一清空点（只在整幅重建趟调用）。清单与 SaveRegSizes 一一
+    // 对应：新增登记表三处一起加 —— 漏清一张会留下"which 在、leaf 空"的残格
     // （点线闪退），漏了截断则是一轮轮变长的重复登记。
     void    ClearRegistries(int numRungs);
-    void    LdReportAdvanceMismatch(int which, int expect, int actual);
+    void    LdReportAdvanceMismatch(int which, int expect, int actual,
+                                    int gx = -1, int gy = -1);
     void    LdReportPowMismatch(int which);
     // ---- P5 包围盒（2026-10-08）：容器几何由子树推出（CODESYS Formation 同原理）----
     // LdBuildBounds：一趟递归同时产出宽（列）/高（POS_HEIGHT 行）与喂养车道结论；
@@ -135,14 +163,20 @@ private:
     // 各一份、注释要求"两边算法必须一致"）。m_feedLaneBase 契约同旧代码。
     void    LdAllocFeedLanes(ElemSubcktParallel *p, const ElemFeedPin *pins, int pinsN,
                              const QList<QPair<QString, QString>> &ins,
-                             int boxRows, int laneBase, int laneRow[16],
-                             int pinRow[16], int *laneCountOut, int *charHOut);
-    // P5 双算对拍失配点名（每类一次 stderr + 计数；--shot 探针 ld_layout_active 读）
-    void    LdReportBoundsMismatch(int which, const char *what, int expect, int actual);
+                             int boxRows, int laneBase, int laneRow[LD_FEED_MAX_LEGS],
+                             int pinRow[LD_FEED_MAX_LEGS], int *laneCountOut,
+                             int *charHOut);
 public:
     // 内容变化统一入口：编辑/仿真刷新都经 update()/repaint()，这里递增版本，
     // 版本一变离屏缓冲整体作废（渲染结果不再可信）
     void MarkContentDirty();
+    // G11 真·局部失效：监视态帧的轻量重绘入口。模型没动（内容版本/布局纪元/
+    // 显示矩阵/选中态全部原地不动），变的只是带电着色（可按显示矩阵定位到元
+    // 件）或值/芯片文本（定位不了）。挖掉受影响区域的缓冲有效区，paintEvent
+    // 只重画挖空的部分；varDirty 或对不上号时退回"可见区整体重画"，仍免去布
+    // 局重建与矩阵 walkAll。同步直绘（QWidget::repaint），不走 UpdateRequest
+    // 兜底 —— 那条路会 bump 内容版本、把布局纪元搅浑。
+    void MonitorRepaint(const std::set<BOOL *> &powDirty, bool varDirty);
     // P6 种子自检：布局产出的登记格（cell.gx/gy）与旧登记路径（落笔时
     // DrawLeafBody 写显示矩阵）必须指向同一个模型叶。返回不一致格数
     // （0 = 一致），检查过的 cell 数经 *checkedCellsOut 返回。
@@ -393,6 +427,77 @@ public:
     void DrawWirePreview(PainterPtr Hcr);
     // 走线选中段高亮（CODESYS 式整段网络线着色）
     void DrawSelectedWire(PainterPtr Hcr);
+    // ---- G7: two-stage branch command (CODESYS NWLEditor.SetBranchPoint) ----
+    // 选中一段走线后按 B（或 LD 菜单命令）武装起点（CODESYS Salmon 高亮），
+    // 全网络可落点亮起（FindPossibleEndPoints，浅蓝）；第二击落在候选上即
+    // InsertParallelBranch 切段入并联并追加 "???" 空腿。Esc 解除武装
+    //（CODESYS：Escape 清 _startPointSel）。
+    bool    m_branchArm{false};
+    int     m_branchRung{-1};
+    QPointF m_branchAnchor;          // 起点走线段锚点（内容像素坐标，同 m_wireSelPos）
+    void DrawBranchArm(PainterPtr Hcr);   // 武装高亮 + 全行候选（浅蓝）
+    // ---- F2/F3: 扩展实参的命中登记（"(-" 括号 / "+" 加实参 / 组折叠 / 行点选）----
+    struct ExtraUiHit {
+        QRectF r;        // 内容像素命中区
+        ElemLeaf *box;
+        int kind;        // 0 = extra row, 1 = "+", 2 = fold toggle
+        int idx;         // kind==0：扩展实参下标
+    };
+    std::vector<ExtraUiHit> m_extraUi;
+    ElemLeaf *m_extraSelBox{nullptr};   // 点选的扩展实参行（Del = 删该实参）
+    int        m_extraSelIdx{-1};
+    // ---- F2 drag-to-insert: the "+" button can be dragged onto a pin's top
+    // edge to insert a new empty input BEFORE that pin (CODESYS
+    // NWLBoxConnectorCell.PaintDropPositions Up triangle); the plain click
+    // still appends at the end. Candidate triangles are snapshotted when the
+    // drag arms -- the content paint that fills m_extraUi does not re-run
+    // while the overlay animates, so a later read would target edited rows.
+    bool   m_inputDragPress{false};
+    bool   m_inputDrag{false};
+    QPoint m_inputDragPressPos;
+    ElemLeaf *m_inputDragBox{nullptr};
+    int    m_inputDragToIdx{-1};       // hovered extra index (insert before it)
+    bool   m_inputDragValid{false};
+    struct InputDragMark { qreal cx; qreal baseY; int extraIdx; QRectF hit; };
+    InputDragMark m_inputDragMarks[MAX_BOX_EXTRA_INS];
+    int    m_inputDragMarkN{0};
+    int    m_inputDragMarkHit{-1};
+    void   SnapshotInputDragMarks();
+    void   UpdateInputDrag(const QPoint &p);
+    void   DrawInputDragMarkers(PainterPtr Hcr);
+    // ---- 平移（CODESYS 中键拖动平移画布）----
+    bool   m_panning{false};
+    QPoint m_panLast;
+    // ---- 放大镜（CODESYS loupe）：开启后光标旁浮层显示放大区域 ----
+    bool m_magnifier{false};
+    void DrawMagnifier(PainterPtr Hcr);
+    // ---- F7: 在线更改外圈（CODESYS Added/Deleted/Changed/Accepted 配色）----
+    // 进入在线（监视）时拍 JSON 基线；程序变更后按"梯级内序号"配对 diff，
+    // 绘制期给新增/删除/更改的元件画 2px 外圈；"接受更改"= 基线重拍。
+    QJsonObject m_onlineBase;
+    bool m_onlineBaseValid{false};
+    struct OnlineDiffItem { int rung; int idx; int state; ElemLeaf *leaf; };
+    std::vector<OnlineDiffItem> m_onlineDiff;
+    unsigned long long m_onlineDiffEpoch{0};
+    void RefreshOnlineDiff();
+    void AcceptOnlineChanges();
+    // A-3: riders of the Above paint pass, per rung (insert cursor + diff rings).
+    void DrawRungAboveDeco(PainterPtr Hcr, int rungIndex);
+    void DrawOnlineDiffRings(PainterPtr Hcr, int rungFilter = -1);
+    // ---- 书签/断点：表头侧栏标记（书签编号牌 / 断点圆点）----
+    void DrawRungMarks(PainterPtr Hcr, int rung, const QRectF &headerRect);
+    // ---- B-4/B: element-level breakpoints and the current execution
+    // position (CODESYS BreakPointList / ChangeExecutionPosition keyed by
+    // the element). Both paint as flat backplates UNDER the elements
+    // (LightCoral for a breakpoint, Yellow for the paused hit), matching the
+    // CODESYS Z order: NWLNetworkCell paints them in its own Cell pass,
+    // which GfxEdControl runs before the child element cells. So they ride
+    // our Below layer. L may be null on the legacy path - the rect then
+    // comes from the grid geometry (LeafPixelRect).
+    void DrawRungDebugUnderlays(PainterPtr Hcr, int rungIndex,
+                                const LdRungLayout *L);
+    void DrawElemBpWalk(PainterPtr Hcr, const LdRungLayout *L, int which,
+                        void *any, ElemLeaf *hit);
     void ResetWireDrag();
     // ---- 走线段命中（CODESYS 式网络线选择）----
     // 绘制时按像素登记每一条画出来的走线（水平 + 竖直），命中测试与高亮都以
@@ -486,7 +591,8 @@ public:
     BOOL GrabFeedPinPiece(const QPointF &p);   // press routing: fills the drag state
     void UpdateFeedPinDrag(const QPoint &p);   // hover: pick the target row
     void DrawFeedPinDrag(PainterPtr Hcr);      // overlay: candidates + ghost
-    qreal FeedPinRowY(int row) const;          // pin row -> content px (DrawLineF formula)
+    qreal FeedPinRowY(const ElemLeaf *box, int row) const;  // pin row -> content px
+                      // （拉长方块的显示行先查 FeedBoxDisplayRow 再套 DrawLineF 式）
     bool   m_feedPinPress{false};      // pressed the pin piece (below the drag threshold)
     bool   m_feedPinDrag{false};       // armed: past the drag threshold
     QPoint m_feedPinPressPos;
@@ -554,6 +660,71 @@ public:
     // （内容坐标），双击时据此反查元件并进入编辑（同 m_valueChips 的模式）
     std::vector<std::pair<QRectF, ElemLeaf *>> m_argBoxes;
     ElemLeaf *ArgBoxAt(const QPointF &p) const;
+    // ---- CODESYS NWLTextCell：画布文字单元的就地编辑 + 「…」输入助手 ----
+    // 与 CODESYS 同构：一套**统一文本单元**挂在五个位置上 ——
+    //   ① 盒类型名（kind 0）② 盒实例名（kind 1）
+    //   ③ 输入引脚实参（kind 2）④ 输出引脚目标（kind 3）
+    //   ⑤ 触点/线圈操作数名（kind 4，符号上方那行文字）
+    // 交互（NWLTextCell.OnClick）：点一下＝选中（Selected，粉底 247,226,234），
+    // 已选中的再点一下＝BeginEdit —— 浮出编辑面板：宽度 = 单元宽 + 按钮宽 +
+    // 6*zoom，右端一枚 "..." 按钮（ST_BUTTONTEXT），点它发起输入助手；Enter
+    // 提交、Esc 取消、失焦提交。引脚**名**（Cmd/Run 这些形参名）不是单元 ——
+    // CODESYS 里它们是 NWLUnselectableTextCell，只读；可编的是实参值。
+    // 能量行（行 0 = EN/ENO、IN/CU）不登记：CODESYS 里那一行是梯级连接行。
+    struct TextCellHit {
+        QRectF r;        // 内容像素命中区（引脚行含框外实参方块）
+        // 贴身命中区：**文字/实参方块真的画在哪儿**（不带"好点中"的加宽）。密集
+        // 版面下（并联腿、贴得很近的两级方块）上一格的实例名/类型名命中带会压到
+        // 本格的实参方块上 —— 反查优先给"贴身命中"的那一个，避免点着 T#5ms 的
+        // 方块却开出一个不相干的名字格。空矩形 = 退化为 r（旧口径）。
+        QRectF h;
+        ElemLeaf *box;
+        int kind;        // 0 = 类型名, 1 = 实例名, 2 = 输入实参, 3 = 输出目标,
+                         // 4 = 触点/线圈操作数名
+        int idx;         // kind 2/3：引脚行号（InsnBoxSpec 的 ins/outs 下标）
+        QString formal;  // kind 2/3：形参名（ST_CALL 写回 mapping 按它定位）
+        QString text;    // 当前可编文本（编辑框初值）
+    };
+    std::vector<TextCellHit> m_textCells;    // 每次绘制重建（append-only + 截断）
+    // 选中态按 (box, kind, idx) 存而不是登记表下标：登记表每帧重建，下标会漂
+    ElemLeaf *m_textSelBox{nullptr};
+    int      m_textSelKind{-1};
+    int      m_textSelIdx{-1};
+    // 这一枪按在文字单元上：点选/进编辑在**按下**时就定了，松手不许再落到
+    // "选元件/选线"那条路上（否则点一格实参会顺手选中那条引脚线、点实例名
+    // 会选中整个盒）。与 m_inputDragPress 同一个套路：按下置位、松手自收。
+    bool     m_textCellPress{false};
+    // 就地编辑面板：编辑框 + "..." 按钮（都是本 widget 的子控件，浮在画布上）
+    QLineEdit   *m_textEdit{nullptr};
+    QToolButton *m_textEditBtn{nullptr};
+    ElemLeaf *m_textEditBox{nullptr};
+    int      m_textEditKind{-1};
+    int      m_textEditIdx{-1};
+    QString  m_textEditFormal;    // 形参名（kind 2/3 写回 mapping 用）
+    QString  m_textEditOrig;      // 取消用：进入编辑时的原文
+    // 正在调输入助手（"..." 的那一下）：助手是模态窗，它一开焦点就离开编辑框，
+    // 会撞上 eventFilter 的"失焦即提交"——那一下提交会把面板收掉，助手选完的
+    // 值再也没处落。CODESYS 靠面板 GotFocus 把焦点弹回编辑框躲开这回事
+    // （NWLTextCell.OnPanelGotFocus :780），这里用标志位等价表达。
+    bool     m_textAsstBusy{false};
+    // 悬停高亮（NWLTextCell.OnPaintCellLayer：CellUnderMouse → LightGray 底）
+    ElemLeaf *m_textHoverBox{nullptr};
+    int      m_textHoverKind{-1};
+    int      m_textHoverIdx{-1};
+    bool     m_textHoverSet{false};
+    const TextCellHit *TextCellAt(const QPointF &p) const;
+    const TextCellHit *TextCellForSel() const;        // 当前选中态对应的登记项
+    bool  TextCellSame(const TextCellHit &h) const;   // 与当前选中态同单元？
+    void  SelectTextCell(const TextCellHit &h);
+    void  ClearTextCellSel();
+    void  BeginTextCellEdit(const TextCellHit &h);
+    void  CommitTextCellEdit();
+    void  AbortTextCellEdit();
+    void  EndTextCellEdit(bool commit);
+    void  InvokeTextCellAssistant();      // "..." → 输入助手（按 kind 选分类）
+    void  DrawTextCellSelection(PainterPtr Hcr);   // 选中/悬停底（覆盖层）
+    void  UpdateTextCellHover(const QPoint &viewportPt);   // 悬停单元变化时重绘
+    bool  textCellEditing() const { return m_textEditBox != nullptr; }
     // ---- 网络表头：程序段名称 + 网络注释 + 折叠 + 右键菜单 ----
     // 每个梯级在 body 之前占 1~2 个整格（POS_HEIGHT 的整数倍），保证
     // DisplayMatrix 的 gy = cy/POS_HEIGHT 行对齐不被表头打乱。表头在第 0 行，
@@ -589,6 +760,7 @@ public:
     int m_rungEditIdx{-1};      // 正在编辑的梯级；-1 表示没有
     BOOL m_rungEditIsComment{false};
     QFont m_rungHdrFont;        // 每次绘制时从画表头的 painter 抄下，原地编辑框同字体
+    QFont m_textCellFont;       // 同上：指令盒文字单元的就地编辑框用这一份字体
     QSet<QString> m_undeclared; // 未声明的操作数名（小写）
     bool  m_wireDragging{false};   // 已越过拖动阈值，正在拉线
     bool  m_wireValid{false};      // 当前落点可连接（预览着色用）
@@ -645,6 +817,33 @@ private:
     // CountHeightOfElement 与 DrawElement 的串联循环都推进它；喂养并联分支读完
     // 即作废（下一子项重设；画腿内容时临时清 0 —— 腿内容自成一个行空间）。
     int m_feedLaneBase{0};
+    // 喂养方块引脚行重排（CODESYS 拉长方块 = 参考图 4）：喂养并联画被喂方块前，
+    // 把每条腿的"引脚索引 → 显示行"写在这里（行单位 = **字符行**，即该腿的
+    // 车道行；常规引脚的标称显示行 = 索引 × INSN_PIN_PITCH，由 FeedBoxDisplayRow
+    // 兜底换算）。DrawInsnBox 据此把该引脚的引脚名/走线/实参方块改画到它的来线
+    // 车道行上，盒底拉长到最低引脚显示行 —— 支路收线水平段与引脚引线同 y 直插
+    //（BoxTreePainter.cs:4895-4923：引脚名 Y = 来线子树版面 Y；
+    // :4267-4288 盒高 = 引脚组外接框 + 表头）。N=0 = 常规方块（引脚行 = 索引）。
+    int m_feedStretchN{0};
+    int m_feedStretchIdx[LD_FEED_MAX_LEGS]{};
+    int m_feedStretchVal[LD_FEED_MAX_LEGS]{};
+    // 拉长方块的整框命中矩形（绘制时登记，内容坐标）：拉长段落在显示矩阵登记行
+    // 之外，点框体选中/双击编辑要按像素命中表反查（点载体行为见 mousePress/
+    // mouseDoubleClick 的 FedBoxBodyAt 分支）。
+    std::vector<std::pair<QRectF, ElemLeaf *>> m_fedBoxBody;
+    const std::pair<QRectF, ElemLeaf *> *FedBoxBodyAt(const QPointF &p) const;
+    // 拉长方块的引脚显示行（绘制时登记，跨帧留存）：G6 喂养引脚拖拽发生在落笔
+    // 之后的事件里，而 m_feedStretch* 是落笔期瞬态、画完即清 —— 绘制时把同一份
+    // 映射抄存一份给鼠标期反查（候选菱形/命中带 y 要落在引脚**画出来的**行上）。
+    // append-only + 截断，与其它登记表同纪律；反查取最近一条。
+    struct FeedBoxRows {
+        ElemLeaf *box;
+        int n;
+        int idx[LD_FEED_MAX_LEGS];
+        int val[LD_FEED_MAX_LEGS];
+    };
+    std::vector<FeedBoxRows> m_feedBoxRows;
+    int FeedBoxDisplayRow(const ElemLeaf *box, int pinRow) const;
     int CountWidthOfElement(int which, void *elem, int soFar);
     void NormText(PainterPtr Hcr);
     void EmphText(PainterPtr Hcr);
@@ -672,6 +871,12 @@ private:
     void DrawEndRung(PainterPtr Hcr, int cx, int cy);
     void DrawLine(PainterPtr Hcr, int sx, int sy, int dx,int dy);
     void DrawLineF(PainterPtr Hcr, qreal sx, qreal sy, qreal dx,qreal dy);
+    // Wire stroke width tiers (CODESYS PaintObjects.GetAnyPen): offline 1px,
+    // online-monitored (sim colours) 3px; the 2px "P" tier is our bus rect.
+    qreal WireStrokeWidth(const QColor &c) const;
+    // One wire segment through the width tier; caller pen restored afterwards.
+    void StrokeWireLine(PainterPtr Hcr, const QLineF &ln);
+    void DrawLineNoSpan(PainterPtr Hcr, qreal sx, qreal sy, qreal dx, qreal dy);
     void DrawChars(PainterPtr Hcr, int cx, int cy, const char *str,bool powered,
         int yPxOffset = 0);
     int ScreenColsAvailable(void);

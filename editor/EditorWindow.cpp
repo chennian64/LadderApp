@@ -1698,6 +1698,17 @@ EditorWindow::EditorWindow()
     m_actStep->setShortcut(QKeySequence(Qt::Key_F10));
     m_actStepLine->setShortcut(QKeySequence(Qt::Key_F11));
     m_actStop->setShortcut(QKeySequence("Shift+F5"));
+    // 断点：模型在 LD 页控件里，本窗口只做转发（insertLdElement 已带"非 LD 页"
+    // 兜底提示）。不绑 F9 —— 该键归工具栏"连接运行"，画布里那条 F9 不受影响。
+    dbgMenu->addSeparator();
+    m_actBpToggle = dbgMenu->addAction(
+        tr("切换断点"), this, [this] { insertLdElement(MNU_BREAKPOINT_TOGGLE); });
+    SetMenuIcon(m_actBpToggle, "m_bp");
+    m_actBpToggle->setStatusTip(tr("在当前元件/梯级上切换断点（LD 画布里也可用 F9）"));
+    m_actBpDisable = dbgMenu->addAction(
+        tr("禁用/启用断点"), this, [this] { insertLdElement(MNU_BREAKPOINT_DISABLE); });
+    SetMenuIcon(m_actBpDisable, "m_bp_off");
+    m_actBpDisable->setStatusTip(tr("只对已打上断点的元件/梯级有效：仿真跳过但标记保留"));
 
     // ---- 在线值命令（CODESYS 的 写入值/强制值/释放值）----
     // 与 CODESYS 分工一致：先双击画布上的值设"准备值"，再用这两条把它下发 ——
@@ -2534,6 +2545,8 @@ void EditorWindow::showOptions()
     s.setValue(QStringLiteral("find/caseSensitive"), v.findCase);
     s.setValue(QStringLiteral("find/wholeWords"), v.findWord);
     s.setValue(QStringLiteral("find/regex"), v.findRegex);
+    // 键与 OptionsDialog.cpp 的 kKeyAutoDeclare 同名常量一致（B-2）
+    s.setValue(QStringLiteral("ld/autoDeclare"), v.autoDeclare);
     if (v.theme != ladderapp::CurrentTheme()) applyTheme(v.theme);
     if (v.radix != ladderapp::DisplayRadix()) applyDisplayRadix(v.radix);
     if (m_finder != nullptr) m_finder->SetMatchOptions(v.findCase, v.findWord, v.findRegex);
@@ -4886,15 +4899,16 @@ bool EditorWindow::runtimeActive() const
     // 在线：引擎连着就一直算在线态（暂停/停止时快照照样广播，值只是不动）——
     // 与 CODESYS 一致：一旦登录，声明区就是监控视图，不会中途变回可编辑。
     if (m_monitor != nullptr && m_monitor->Connected()) return true;
-    // 画布内嵌仿真的**实时运行**：只看当前前台的 LD 页。这个状态在编辑器里基本
-    // 不会为真 —— 嵌入式宿主下画布只做监控着色（值来自下面几条路推的快照），
-    // "启动/停止/单周期"在 LD/FBD 菜单的本地仿真组里是**特意置灰并写明原因**的
-    // （见 MainControl::BuildLdFbdMenu）。这里保留判据是为了自动化/截图模式那条
-    // 直接驱动路径（main.cpp 的 ld_simulate）：它确实会把画布跑起来。
-    // RealTimeSimulationRunning 是 MainControl 的私有成员，走公开的 Simulate 句柄。
+    // 画布内嵌仿真：只看当前前台的 LD 页，判据 = **已进入仿真模式**（B-1 起）。
+    // 它与触点点按切换（circuit.cpp 的 SimulationToggleContact）、写值/强制下发
+    // 共用一个生命周期：进入模式 = 画布自己的存储就是运行现场。此前把
+    // IsRuning()（周期内重入标志，几乎恒假）一并当判据，等于这一支从不成立，
+    // 独立 LDmicro / 自动化(--shot) 路径因此拿不到值命令。嵌入式宿主里
+    // "启动/停止/单周期"特意置灰（值由宿主推快照，见 BuildLdFbdMenu），但模式
+    // 本身可进 —— 进了就按"画布自己算"的口径给全能力，与触点切换同一条线。
     if (auto* mc = activeLdControl()) {
         if (auto* sim = mc->GetSimulate();
-            sim != nullptr && sim->IsInSimulateMode() && sim->IsRuning())
+            sim != nullptr && sim->IsInSimulateMode())
             return true;
     }
     // 本地调试会话（irvm 内嵌仿真）
@@ -4986,8 +5000,8 @@ void EditorWindow::applyLiveValues(const std::map<std::string, long long>& numer
 }
 
 // 声明表「值」列改值 -> 强制。按当前运行态分流：在线引擎走 Engine 的强制表；
-// 本地调试会话走调试器的强制表；本地梯形图仿真没有强制通路，明确告知而不是
-// 假装成功（那一格会被下一拍覆盖，用户会以为"写了没反应"）。
+// 设备会话走 LA1 的 ForceVars；本地调试会话走调试器的强制表；画布内嵌仿真走
+// simulate.* 的本地强制表（B-1）。一个都没有时绝不假装成功，明确告知。
 void EditorWindow::onDeclForce(const QString& pouName, const QString& name,
                                const QString& value)
 {
@@ -5048,9 +5062,23 @@ void EditorWindow::onDeclForce(const QString& pouName, const QString& name,
                      .arg(name, value, QString::fromStdString(reason)));
         return;
     }
+    // 画布内嵌仿真（独立 LDmicro / 自动化路径）：强制进 simulate.* 的本地强制表，
+    // 每拍重施（程序写进去的值被盖回），与在线/调试两条路同语义
+    if (auto* mc = activeLdControl()) {
+        if (auto* sim = mc->GetSimulate();
+            sim != nullptr && sim->IsInSimulateMode()) {
+            QString w;
+            const bool ok = sim->LocalWriteValue(name, value, /*asForce=*/true, &w);
+            say(ok ? MessagePanel::Info : MessagePanel::Error,
+                ok ? tr("仿真已强制 %1 = %2（撤除前程序写入被盖回）").arg(name, value)
+                   : tr("仿真无法强制 %1 = %2：%3").arg(name, value, w));
+            pushLdMarks();
+            return;
+        }
+    }
     say(MessagePanel::Info,
-        tr("本地梯形图仿真没有强制通路：%1 的值下一拍就会被程序或输入覆盖。"
-           "要固定它请用在线连接或调试会话。").arg(name));
+        tr("当前没有可写的运行时：%1 的值下一拍就会被程序或输入覆盖。"
+           "要固定它请进入画布仿真、在线连接或调试会话。").arg(name));
 }
 
 //-----------------------------------------------------------------------------
@@ -5112,11 +5140,23 @@ void EditorWindow::openPrepareValueDialog(const QString& name)
         return;
     }
     // CODESYS 自动声明：画布上点到的名字也可能是"当初坚持使用"的未声明操作数
-    // —— 对它设准备值无从谈起（运行时根本没有这个槽）。弹同一个 AddVarDialog
-    // 落到当前 POU 的声明表里，声明完按原意图继续（BOOL 切换 / 弹窗）。
+    // —— 对它设准备值无从谈起（运行时根本没有这个槽）。自动声明开（默认，B-2）
+    // 就直接按 BOOL 落一条（双击监视值本就是位变量场景）继续原意图；关掉时弹
+    // 同一个 AddVarDialog（默认类型即 BOOL），用户自己定。声明完都按原意图继续。
     if (monitorNameUndeclared(name)) {
         const QString pouName = currentPouName();
-        if (pouName.isEmpty() || m_askingUndeclared) return;
+        if (pouName.isEmpty()) return;
+        if (autoDeclareEnabled()) {
+            if (!autoDeclareName(pouName, name, LD_OPER_HINT_BOOL)) {
+                statusBar()->showMessage(
+                    tr("无法把 %1 加进 %2 的变量表（同名已存在）").arg(name, pouName),
+                    6000);
+                return;
+            }
+            openPrepareValueDialog(name);    // 已声明：按原意图继续
+            return;
+        }
+        if (m_askingUndeclared) return;
         m_askingUndeclared = true;
         AddVarDialog dlg(name, pouName, this);
         const int r = MDialog::Exec(&dlg);
@@ -5141,8 +5181,9 @@ void EditorWindow::openPrepareValueDialog(const QString& name)
 
     // CODESYS：BOOL 不弹窗 —— 双击直接把准备值在 TRUE/FALSE 间切换。切换基准是
     // "生效值"（已有准备值优先，否则当前值）；切出来的值与当前值相同时收掉准备
-    // 值（画布上不再显示 = 什么都没准备）。非 BOOL 仍弹对话框（文本得编辑）。
-    if (isBool) {
+    // 值（画布上不再显示 = 什么都没准备）。**已被强制的** BOOL 例外：照 CODESYS
+    // 重开对话框改强制值本身（翻转准备值对已冻结的格没有意义）。非 BOOL 仍弹框。
+    if (isBool && !forced) {
         const QString effective = !prepared.isEmpty() ? prepared : cur;
         const bool effTrue =
             effective.compare(QStringLiteral("TRUE"), Qt::CaseInsensitive) == 0 ||
@@ -5260,6 +5301,17 @@ void EditorWindow::releaseLdForces()
                                        : tr("当前没有强制值"), 5000);
         return;
     }
+    // 画布内嵌仿真：撤掉 simulate.* 的本地强制表
+    if (auto* mc = activeLdControl()) {
+        if (auto* sim = mc->GetSimulate();
+            sim != nullptr && sim->IsInSimulateMode()) {
+            const int n = sim->LocalReleaseAllForces();
+            pushLdMarks();
+            statusBar()->showMessage(n > 0 ? tr("已释放 %1 个强制值").arg(n)
+                                           : tr("当前没有强制值"), 5000);
+            return;
+        }
+    }
     statusBar()->showMessage(tr("当前没有在线的运行时，无可释放的强制"), 4000);
 }
 
@@ -5306,6 +5358,18 @@ bool EditorWindow::writeOrForceVar(const QString& name, const QString& value,
         if (!ok && why != nullptr) *why = QString::fromStdString(r);
         return ok;
     }
+    // 画布内嵌仿真（独立 LDmicro / 自动化路径）：写入口在 simulate.* 里
+    // （LocalWriteValue）。放在最后 —— 在线/调试在跑时它们才是真正的运行时，
+    // 不能被画布自己的存储遮蔽。
+    if (auto* mc = activeLdControl()) {
+        if (auto* sim = mc->GetSimulate();
+            sim != nullptr && sim->IsInSimulateMode()) {
+            QString w;
+            const bool ok = sim->LocalWriteValue(name, value, force, &w);
+            if (!ok && why != nullptr) *why = w;
+            return ok;
+        }
+    }
     if (why != nullptr)
         *why = tr("当前没有在线的运行时（请先登录在线或启动调试）");
     return false;
@@ -5322,6 +5386,12 @@ bool EditorWindow::releaseOneForce(const QString& name, QString* why)
         return true;   // 异步下发，已发出
     }
     if (m_dbg != nullptr && m_dbg->Active()) return m_dbg->ReleaseForce(name);
+    // 画布内嵌仿真：单条释放走 simulate.* 的本地强制表（与上面同序，最后兜底）
+    if (auto* mc = activeLdControl()) {
+        if (auto* sim = mc->GetSimulate();
+            sim != nullptr && sim->IsInSimulateMode() && sim->LocalReleaseForce(name))
+            return true;
+    }
     if (why != nullptr) *why = tr("当前没有可释放的运行时");
     return false;
 }
@@ -5337,6 +5407,12 @@ std::map<std::string, std::string> EditorWindow::currentForceTexts()
         return out;
     }
     if (m_dbg != nullptr && m_dbg->Active()) return m_dbg->ForceTexts();
+    // 画布内嵌仿真：强制表在 simulate.* 里（F 标记 / 对话框 forced 判据共用）
+    if (auto* mc = activeLdControl()) {
+        if (auto* sim = mc->GetSimulate();
+            sim != nullptr && sim->IsInSimulateMode())
+            return sim->LocalForceTexts();
+    }
     return {};
 }
 
@@ -5630,8 +5706,30 @@ bool EditorWindow::saveProjectAs()
 // 数据路径与"选文件"分开：exportLadderTo 是纯函数式的落盘（自检/夹具/脚本直接调），
 // 菜单那条只负责问文件名。整幅而不是视口 —— 画布控件本身就是内容尺寸（在
 // QScrollArea 里被撑到内容大小），grab() 拿到的就是整张梯形图。
-// PDF 按 A4 横向装一页等比缩放（超长梯级宁可小一点也不裁切）。
+// PDF 按页宽等比缩放、纵向续页（超长梯级分成多页，与 printLadder 同一份分幅
+// 口径 —— 一份"分页"两处消费，别在两边各写一遍）。
 //-----------------------------------------------------------------------------
+
+// 整幅分页落笔：按页宽等比缩放，源图超出页高的部分纵向续页。返回用了几页。
+// QPrinter 与 QPdfWriter 都是 QPagedPaintDevice，打印与 PDF 导出共用它；
+// 分辨率由调用方给（resolution() 在两个子类上，不在基类）。
+static int PaintPagedPixmap(QPainter& p, QPagedPaintDevice& dev, const QPixmap& pm,
+                            int resolution)
+{
+    const QRect page = dev.pageLayout().paintRectPixels(resolution);
+    const qreal scale = page.width() / qMax<qreal>(1, pm.width());
+    int srcY = 0, pages = 0;
+    for(; srcY < pm.height(); ++pages) {
+        if(pages > 0) dev.newPage();
+        const int srcH = qMin(qRound(page.height() / scale), pm.height() - srcY);
+        if(srcH <= 0) break;
+        p.drawPixmap(QRect(0, 0, page.width(), qRound(srcH * scale)), pm,
+                     QRect(0, srcY, pm.width(), srcH));
+        srcY += srcH;
+    }
+    return pages;
+}
+
 bool EditorWindow::exportLadderTo(const QString& path, QString* why)
 {
     auto say = [why](const QString& s) {
@@ -5663,13 +5761,9 @@ bool EditorWindow::exportLadderTo(const QString& path, QString* why)
             say(tr("打不开 PDF 写入器：%1").arg(path));
             return false;
         }
-        const QRectF page = w.pageLayout().paintRectPixels(w.resolution());
-        const QSizeF target =
-            QSizeF(pm.size()).scaled(page.size() * 0.94, Qt::KeepAspectRatio);
-        p.translate(page.center());
-        p.scale(target.width() / qMax(1, pm.width()),
-                target.height() / qMax(1, pm.height()));
-        p.drawPixmap(QPointF(-pm.width() / 2.0, -pm.height() / 2.0), pm);
+        // 纵向续页（与 printLadder 同一份分幅口径）：按页宽等比缩放，超长梯级
+        // 分成多页，而不是整幅缩到一页上小到看不清
+        PaintPagedPixmap(p, w, pm, w.resolution());
         p.end();
         return true;
     }
@@ -5709,19 +5803,10 @@ void EditorWindow::printLadder()
         QMessageBox::warning(this, tr("打印梯形图"), tr("打不开打印机。"));
         return;
     }
-    const QRect page = printer.pageLayout().paintRectPixels(printer.resolution());
-    const qreal scale = page.width() / qMax<qreal>(1, pm.width());
-    int srcY = 0;
-    for (int pageNo = 0; srcY < pm.height(); ++pageNo) {
-        if (pageNo > 0) printer.newPage();
-        const int srcH = qMin(qRound(page.height() / scale), pm.height() - srcY);
-        if (srcH <= 0) break;
-        p.drawPixmap(QRect(0, 0, page.width(), qRound(srcH * scale)), pm,
-                     QRect(0, srcY, pm.width(), srcH));
-        srcY += srcH;
-    }
+    // 分幅口径与 PDF 导出共用（PaintPagedPixmap）：按页宽等比、纵向续页
+    const int pages = PaintPagedPixmap(p, printer, pm, printer.resolution());
     p.end();
-    statusBar()->showMessage(tr("已发送到打印机"), 8000);
+    statusBar()->showMessage(tr("已发送到打印机（%1 页）").arg(pages), 8000);
 }
 
 void EditorWindow::exportLadderImage()
@@ -8391,8 +8476,12 @@ void EditorWindow::markUndeclaredForTab(const QString& pouName)
         // 梯形图：名单在 refreshStSupport 里随 IR 一起算好了（那里才有条件拿到
         // 定型后的符号表），这里直接下发。画布按名字逐个判定，所以未完成的
         // 梯级上哪几个操作数没声明就标哪几个。
-        if (DrawWidget* dw = ladderCanvasOf(tab.page))
+        if (DrawWidget* dw = ladderCanvasOf(tab.page)) {
+            if (qEnvironmentVariableIsSet("LD_TRACE_CLICK"))
+                fprintf(stderr, "click_dbg editor push undeclared(tab) n=%d\n",
+                        (int)m_ldUndeclared.value(pouName).size());
             dw->SetUndeclaredNames(m_ldUndeclared.value(pouName));
+        }
     } else if (auto* fe = qobject_cast<FbdEditor*>(tab.editor)) {
         QStringList labels;
         for (const auto& n : fe->Graph().nodes)
@@ -8507,10 +8596,18 @@ bool WorthChecking(const QString& name)
 {
     return VarScope::IsIdent(name);
 }
+
+// 槽类型提示 -> 声明类型名（B-2）：NUM 槽给 INT（LD 字运算的默认宽度），
+// 其余（BOOL/ANY）给 BOOL —— 与 CODESYS 推断不出上下文时的兜底 BOOL 同口径。
+// 自动声明与 AddVarDialog 预选共用这一份映射，两处别各写各的。
+QString DeclTypeNameForHint(int hint)
+{
+    return hint == LD_OPER_HINT_NUM ? QStringLiteral("INT") : QStringLiteral("BOOL");
+}
 } // namespace
 
 bool EditorWindow::gateGraphNames(const QString& pouName, const QString& text,
-                                  QWidget* parent, bool asWord)
+                                  QWidget* parent, bool asWord, int typeHint)
 {
     // 表还没算出来时不判：空表会把所有名字都当成未声明，一次提交弹一串窗
     if (!m_scopeReady) return true;
@@ -8572,18 +8669,52 @@ bool EditorWindow::gateGraphNames(const QString& pouName, const QString& text,
     m_askingUndeclared = true;
     bool allowed = true;
     for (const QString& n : names) {
-        if (!askDeclareName(pouName, n, parent)) { allowed = false; break; }
+        if (!askDeclareName(pouName, n, parent, typeHint)) { allowed = false; break; }
     }
     m_askingUndeclared = false;
     return allowed;
 }
 
-// 三选一：就地加声明（默认）/ 坚持用这个名字（放行，交给 F7 与红线去说）/
-// 回去改名（拦住，属性框保持打开）。与 ST 那条弹窗用的是同一个 AddVarDialog，
-// 落库同样走 declareVar -> 当前 POU 变量表。
-bool EditorWindow::askDeclareName(const QString& pouName, const QString& name,
-                                  QWidget* parent)
+// 自动声明开关（工具→选项→常规→智能编码）。键与 OptionsDialog.cpp 的
+// kKeyAutoDeclare、showOptions 的写入点必须一致。默认开 = CODESYS 的
+// SmartCodingOptionsHelper.EnableAutoDeclare 默认值（SmartCodingOptionsHelper.cs:45）。
+bool EditorWindow::autoDeclareEnabled() const
 {
+    const QSettings s;
+    return s.value(QStringLiteral("ld/autoDeclare"), true).toBool();
+}
+
+// 静默自动声明一条（B-2）：不弹任何窗。既没声明表、又同名已存在时返回 false，
+// 由调用方决定后续（LD 提交路径放行交给红线/F7，监视态双击只提示不继续）。
+bool EditorWindow::autoDeclareName(const QString& pouName, const QString& name,
+                                   int typeHint)
+{
+    ladderapp::VarDecl v;
+    v.name = name.toStdString();
+    // 类别照 AddVarDialog 的默认（VAR_INPUT）：自动路径没有问的余地，
+    // 产出的那条必须是"同一对话框一路默认点确定"会得到的那条
+    v.cls = "VAR_INPUT";
+    v.type = DeclTypeNameForHint(typeHint).toStdString();
+    if (!declareVar(pouName, v)) return false;
+    // 声明完立刻把红线撤掉（不等 IR 防抖那一轮）
+    markUndeclaredForTab(pouName);
+    return true;
+}
+
+// 提交了未声明名字时的落点：自动声明开（默认）直接静默建声明；关掉走三选一
+//（就地加声明（默认）/ 坚持用这个名字（放行，交给 F7 与红线去说）/ 回去改名
+//（拦住，属性框保持打开））。两条路用的是同一个 AddVarDialog，落库同样走
+// declareVar -> 当前 POU 变量表。
+bool EditorWindow::askDeclareName(const QString& pouName, const QString& name,
+                                  QWidget* parent, int typeHint)
+{
+    // CODESYS 式自动声明：不弹三选一，按槽类型提示直接落声明。落库失败
+    // （该页没有声明表）也放行 —— 自动路径的意义就是不停下来，红线与 F7 兜底。
+    if (autoDeclareEnabled()) {
+        autoDeclareName(pouName, name, typeHint);
+        return true;
+    }
+
     // 第 4 参是 StandardButtons（不是 Icon）—— 图标已在第 1 参给过了，
     // 这里传 NoButton：三个按钮下面用 addButton 加，别让 Qt 再塞一个 Ok
     QMessageBox box(QMessageBox::Warning, tr("未声明的变量"),
@@ -8605,7 +8736,9 @@ bool EditorWindow::askDeclareName(const QString& pouName, const QString& name,
         return box.clickedButton() == rename ? false : true;
     }
 
-    AddVarDialog dlg(name, pouName, parent ? parent : this);
+    // 预选类型按槽提示（B-2）：NUM 槽给 INT，其余 BOOL —— 与自动声明同一份映射
+    AddVarDialog dlg(name, pouName, parent ? parent : this,
+                     DeclTypeNameForHint(typeHint));
     if (MDialog::Exec(&dlg) != QDialog::Accepted) return false;  // 取消：回去改名
     const ladderapp::VarDecl v = dlg.Result();
     if (!declareVar(pouName, v)) {
@@ -8685,8 +8818,12 @@ void EditorWindow::refreshLdUndeclaredNow(const QString& pouName)
     // 缓存一并更新：防抖那一轮重算时不要把刚判好的名单再刷回旧值
     if (und.isEmpty()) m_ldUndeclared.remove(pouName);
     else               m_ldUndeclared.insert(pouName, und);
-    if (DrawWidget* dw = ladderCanvasOf(it->second.page))
+    if (DrawWidget* dw = ladderCanvasOf(it->second.page)) {
+        if (qEnvironmentVariableIsSet("LD_TRACE_CLICK"))
+            fprintf(stderr, "click_dbg editor push undeclared(now) n=%d\n",
+                    (int)und.size());
         dw->SetUndeclaredNames(und);
+    }
 }
 
 // 运行期快照核对：这一帧里有没有"本 POU 用到了却没在变量表声明"的变量。
@@ -8733,7 +8870,9 @@ QString EditorWindow::currentLdPouName() const
 
 // 梯形图库（ladder.dll）的属性框在"确定"时过来查名字 —— 符号表在编辑器这一侧，
 // 库里一张表都没有，所以只能回调（跨 DLL 形态与 SetMessageboxCallback 同一条）。
-int EditorWindow::ldOperandCheck(int stage, const char* name, void* ctx)
+// typeHint（export.h 的 LD_OPER_HINT_*）：属性框按槽语义点名，自动声明与
+// AddVarDialog 预选类型用它；老式调用方给 ANY。
+int EditorWindow::ldOperandCheck(int stage, const char* name, int typeHint, void* ctx)
 {
     auto* self = static_cast<EditorWindow*>(ctx);
     if (self == nullptr) return 1;
@@ -8745,7 +8884,7 @@ int EditorWindow::ldOperandCheck(int stage, const char* name, void* ctx)
         return 1;
     }
     return self->gateGraphNames(pouName, QString::fromUtf8(name ? name : ""),
-                               self, true)
+                               self, true, typeHint)
                ? 1
                : 0;
 }
@@ -10064,6 +10203,9 @@ void EditorWindow::updateDebugUi()
     enable(m_actStep, ctl);
     enable(m_actStepLine, ctl);
     enable(m_actStop, active);
+    // 断点：编辑态可打/可禁，运行态交给画布 F9/右键（那里同样拒绝运行态改点）
+    enable(m_actBpToggle, !active);
+    enable(m_actBpDisable, !active);
     // 底部面板按钮同步置灰（原实现只管菜单 action，面板按钮点了没反应）
     if (m_btnStart != nullptr) {
         m_btnStart->setEnabled(!active);

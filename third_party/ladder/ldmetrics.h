@@ -58,4 +58,14 @@ LdMetrics LdMetricsMeasure(const QFont& f);
 // 取样点必须走绘制同款的字体变换路径（见 draw.cpp InitForDrawing）。
 void LdMetricsReportFontOnce(const QFont& f);
 
+// ---- Inline field accessors (reconstructed 2026-10-09 after the encoding-
+// corruption rewind dropped them; usage sites in draw.cpp / circuit.cpp /
+// ldcell.cpp read the active metrics through these instead of the struct). ----
+inline int LdmFontWidth()  { return LdMetricsActive().fontWidth; }
+inline int LdmFontHeight() { return LdMetricsActive().fontHeight; }
+inline int LdmPosWidth()   { return LdMetricsActive().posWidth; }
+inline int LdmPosHeight()  { return LdMetricsActive().posHeight; }
+inline int LdmXPadding()   { return LdMetricsActive().xPadding; }
+inline int LdmYPadding()   { return LdMetricsActive().yPadding; }
+
 #endif // LDMETRICS_H

@@ -140,6 +140,11 @@ constexpr int MNU_INSERT_RET = 0x130;             // 插入返回线圈（返回
 constexpr int MNU_ST_CALL_OPEN_SOURCE = 0x131;    // 编辑源码（到下一层）
 constexpr int MNU_ST_CALL_EDIT_PARAMS = 0x132;    // 参数映射…（打开 ST_CALL 配置框）
 constexpr int MNU_ST_CALL_TOGGLE_HIDE = 0x133;    // 隐藏默认参数（勾选切换）
+// ---- 断点（CODESYS Debug 菜单：F9 = 切换；Enable/Disable Breakpoint = 禁用态）----
+// 元素优先、梯级兜底，与 F9 走同一条 MainControl 路径；禁用态只对**已打上**的
+// 断点有意义（没打上的不会有"禁用一个不存在的断点"这种中间态）。
+constexpr int MNU_BREAKPOINT_TOGGLE = 0x134;      // 切换断点（F9 同款）
+constexpr int MNU_BREAKPOINT_DISABLE = 0x135;     // 禁用/启用断点（标记保留，不停）
 // ---- 支路（并联腿）结构编辑（0x137 段）：作用于"选中元件所在的那条并联支路" ----
 // 语义上支路不是独立可选中对象（模型的选中粒度是元件），所以这几条都以**选中元件**
 // 为锚：先点支路里的任一元件，再对整条支路下手。
@@ -245,7 +250,9 @@ constexpr int ELEM_SERVO_STOP = 0x41;// ST 功能块/函数调用：双击配置
 // INT_ST_CALL 描述 Op（映射超长时续行），由运行时/链接器在加载期内联展开。
 constexpr int ELEM_ST_CALL = 0x42;
 // RS 复位优先触发器（Set/Reset 合一）：EN（本级梯级供电）时 SET 置位 Q、
-// RESET 复位 Q，同时有效时复位优先；Q 为位变量，状态由其自身保持。
+// RESET 复位 Q，同时有效时复位优先。锁存状态在每个盒自己的实例位里保持
+//（FB 实例语义，见 intcode.cpp ELEM_RS）；Q 操作数只是每次扫描被赋值的
+// 下游变量 —— 多只盒共用同一 Q 变量时各自独立，与 CODESYS 的 RS FB 同口径。
 constexpr int ELEM_RS = 0x43;
 // 跳转/标签/返回（信捷指令树的"跳转至标签 / 返回到 POU 调用位置"）：
 //   ELEM_JMP 线圈供电时跳到同名 ELEM_LBL 所在位置（跳过的梯级本周期不执行）；
@@ -318,6 +325,16 @@ struct ElemContacts {
     BOOL    falling;
 };
 
+// ELEM_ONE_SHOT_RISING / FALLING：CODESYS 的 R_TRIG / F_TRIG（标准库 FB，画成
+// 指令盒：CLK 入、Q 出，框体上方是实例名）。方块的触发源就是梯级能流本身
+//（CLK 顶上梯级行，见 BoxFirstPinOnRung），固定无 EN/ENO —— CODESYS 里
+// R_TRIG/F_TRIG 插入时就没有 EN/ENO 那一行。
+// name = 实例名（自动编号 R_TRIG_1/F_TRIG_1…）：边沿状态位按它命名
+//（$trig_<tag>_<name>，见 intcode.cpp），重名即共享边沿状态。
+struct ElemOneShot {
+    char    name[MAX_NAME_LEN];    // 实例名（"R_TRIG_1"/"F_TRIG_1"…）
+};
+
 struct ElemCoil {
     char    name[MAX_NAME_LEN];
     BOOL    negated;
@@ -370,11 +387,26 @@ struct ElemMove {
     int     noEN;           // 1 = 无 EN/ENO 版本（首行仅类型名，能量线穿过框缘，CODESYS 式）
 };
 
+// F2 (CODESYS): upper bound of extra (beyond op1/op2) inputs an extensible
+// box may carry -- CODESYS caps operand counts per type; we cap the chain at 4
+// extras (6 inputs total), plenty for real arithmetic chains.
+constexpr int MAX_BOX_EXTRA_INS = 4;
+
 struct ElemMath {
     char    op1[MAX_NAME_LEN];
     char    op2[MAX_NAME_LEN];
     char    dest[MAX_NAME_LEN];
     int     noEN;           // 1 = 无 EN/ENO 版本
+    // F2 (CODESYS NWLBoxCell.cs:203-243): extensible inputs. The associative
+    // operators (ADD/MUL/AND/OR/XOR) may carry extra input operands beyond
+    // op1/op2 -- drawn as a "(-" bracket with a "+" hot zone on the box edge
+    // (CODESYS DrawExtensibleInputParenthesis / ExecuteInsertInputCommand),
+    // removed with Del while count > 2, folded as a pin group (F3). intcode
+    // chains them as dest = dest OP extra[i]. ElemLeaf is malloc'd
+    // (AllocLeaf): every allocation point must zero these explicitly.
+    int     extraCount;     // 0..MAX_BOX_EXTRA_INS
+    int     extraFold;      // F3: 1 = extra-input group drawn folded
+    char    extraIn[MAX_BOX_EXTRA_INS][MAX_NAME_LEN];
 };
 
 struct ElemCmp {
@@ -411,12 +443,15 @@ struct ElemRange {
 };
 
 struct ElemServo {
+    char    name[MAX_NAME_LEN];     // 实例名（MC 式：SERVO_MOVE_1…，框体上方显示）
     char    axis[MAX_NAME_LEN];     // axis number "0".."7" (must be a number)
     char    abs[MAX_NAME_LEN];      // MOVE: '1' absolute / '0' relative; ENABLE: '1' enable / '0' disable
     char    position[MAX_NAME_LEN]; // MOVE: variable name or number
     char    speed[MAX_NAME_LEN];    // JOG/MOVE: variable name or number (may be negative for JOG)
     char    acc[MAX_NAME_LEN];      // JOG/MOVE: variable name or number
     char    dec[MAX_NAME_LEN];      // JOG/MOVE: variable name or number
+    // 伺服指令 = CODESYS SoftMotion 的 MC_* 功能块实例（MC_MoveAbsolute_1…）：
+    // name 是实例名，显示/编辑/存档同 RS，边沿状态位按它命名（$sv_<tag>_<name>）
 };
 
 // ELEM_ST_CALL：调用 ST FUNCTION_BLOCK / FUNCTION。mapping 为 "形参=实参,..."
@@ -440,8 +475,13 @@ struct ElemStCall {
 };
 
 // ELEM_RS：复位优先触发器。set/reset 为位输入实参，q 为位输出变量；
-// Q 的状态由变量自身保持（等效 Set 线圈 + Reset 线圈合并）。
+// 锁存由每盒自己的实例位保持（FB 实例语义），q 每次扫描被赋值。
+// name = 实例名（CODESYS 的 RS 是带实例存储的功能块，插入自动编号 RS_1、
+// RS_2…）。它显示在框体上方、双击会话框/框上文字可改，并且是产码锁存位的
+// 键（$rs_<tag>_<name>，见 intcode.cpp 的 ELEM_RS）——两盒重名即共享锁存，
+// 所以插入取空闲编号、粘贴走 RenameConflictingNames 避重。
 struct ElemRS {
+    char    name[MAX_NAME_LEN];   // 实例名（"RS_1"…）
     char    set[MAX_NAME_LEN];
     char    reset[MAX_NAME_LEN];
     char    q[MAX_NAME_LEN];
@@ -483,6 +523,22 @@ static inline BOOL SameReplaceFamily(int a, int b)
     const int fa = ReplaceFamilyOf(a);
     return (fa != 0 && fa == ReplaceFamilyOf(b)) ? TRUEQ : FALSEQ;
 }
+
+// F2: which operators are extensible (CODESYS flags ADD/MUL and the bitwise
+// associative operators extensible -- DrawExtensibleInputParenthesis only
+// runs when the box has Extensible input cells). Chaining is semantic for
+// exactly these families, so the cap is 0 for everything else (SUB/DIV/shifts
+// are NOT associative and stay 2-input).
+static inline int BoxExtraInputCap(int which)
+{
+    switch(which) {
+        case ELEM_ADD: case ELEM_MUL:
+        case ELEM_AND: case ELEM_OR: case ELEM_XOR:
+            return MAX_BOX_EXTRA_INS;
+        default:
+            return 0;
+    }
+}
 struct ElemLeaf {
     int     selectedState;
     BOOL    poweredAfter;
@@ -502,8 +558,19 @@ struct ElemLeaf {
         ElemServo           servo;
         ElemStCall          stCall;
         ElemRS              rs;
+        ElemOneShot         oneShot;
         ElemJmp             jmp;
     }       d;
+    // B-4: element-level breakpoint (CODESYS BreakPointList hangs breakpoints
+    // off the element; the rung-level flag lives on ElemSubcktSeries and stays
+    // independent). Appended at the end on purpose so every existing member
+    // keeps its offset. Fresh leaves are zeroed by AllocLeaf, DeepCopy's
+    // whole-leaf memcpy carries it, and the JSON side stores a sparse
+    // "Breakpoint" key (written only when set).
+    // breakpointOff = 禁用态（CODESYS BreakPointList 的 Enable/Disable）：
+    // 标记还在、画布上画空心，但仿真不停在它上面。
+    BOOL    breakpoint{false};
+    BOOL    breakpointOff{false};
 };
 
 struct ElemSubcktSeries {
@@ -527,6 +594,15 @@ struct ElemSubcktSeries {
     // 与"整级注释"的分工：注释是把这一级换成注释元件（图形没了），禁用是保留
     // 逻辑原样、临时停用它——调试"这段是不是它的问题"时用，改回来不用重画。
     BOOL    disabled{false};
+    // 书签/断点（CODESYS：BookmarkMgr / IHasModifiableBreakpoints，梯级粒度）。
+    // bookmark = 书签编号（0 = 无；1..N 按全程序顺序发号，显示在表头左缘）；
+    // breakpoint = 断点标记（仿真运行到该梯级首条 Op 前暂停，见 simulate.cpp）；
+    // breakpointOff = 禁用态（CODESYS Enable/Disable Breakpoint）：标记保留、
+    // 表头圆点画空心，仿真不停。与 collapsed 一样挂在梯级结构上：增删/移动/
+    // 复制梯级时 DeepCopy 要带着走。
+    int     bookmark{0};
+    BOOL    breakpoint{false};
+    BOOL    breakpointOff{false};
 };
 
 //---- P5b B1：支路进引脚（喂养模式的替代结构，2026-10-08）---------------------
@@ -753,7 +829,8 @@ public:
     // 对话框不再收/回 eno 实参：ENO 在 LD 里就是能量出线（$rung_top），
     // 没有可落地的独立存储位。理由见上面 ElemMove 上方的说明。
     static void ShowMoveDialog(char *dest, char *src);
-    static void ShowRsDialog(char *set, char *reset, char *q, BOOL noEn = FALSEQ);
+    static void ShowRsDialog(char *set, char *reset, char *q, char *name,
+                             BOOL noEn = FALSEQ);
     static void ShowCmpDialog(int which, char *op1, char *op2);
     static void ShowRangeDialog(char* max,char* min,char* base,char* op);
     static void ShowMathDialog(int which, char *dest, char *op1, char *op2);
@@ -769,6 +846,13 @@ public:
     static BOOL ShowInsertAssistant(const QList<StCallPouInfo>& cat,
                                     StCallPouInfo* out,
                                     QWidget* parent = nullptr);
+    // 操作数版输入助手（CODESYS NWLTextCell 的 "..." → InputAssistant 的
+    // Variables 分类）：就地编辑一个操作数/实例名文本单元时，从符号表候选里
+    // 搜着选一个。words 为空（宿主没装操作数词表回调）时退化为普通文本输入框，
+    // 不让 "..." 变成"点了没反应"。
+    static BOOL ShowOperandAssistant(const QStringList& words, const QString& title,
+                                     const QString& cur, QString* out,
+                                     QWidget* parent = nullptr);
     static void ShowConfDialog(void);
     static BOOL ShowSimpleDialog(QString title, int boxes, QStringList labels,
         DWORD numOnlyMask, DWORD alnumOnlyMask, DWORD fixedFontMask, char **dests,
@@ -858,6 +942,9 @@ static inline BOOL BoxFirstPinOnRung(int which, const ElemLeaf *leaf)
 {
     if(leaf == nullptr) return FALSEQ;
     if(which == ELEM_RS) return leaf->d.rs.noEN ? TRUEQ : FALSEQ;
+    // R_TRIG / F_TRIG（CODESYS 单触发 FB）：CLK 就是梯级线接进来的那一位，
+    // 固定无 EN/ENO 那一行（CODESYS 里这两个 FB 插入时就没有）
+    if(which == ELEM_ONE_SHOT_RISING || which == ELEM_ONE_SHOT_FALLING) return TRUEQ;
     return FALSEQ;
 }
 
@@ -870,6 +957,9 @@ static inline BOOL BoxNoEn(int which, const ElemLeaf *leaf)
     if(leaf == nullptr) return FALSEQ;
     switch(which) {
         case ELEM_RS:            return leaf->d.rs.noEN        ? TRUEQ : FALSEQ;
+        // R_TRIG / F_TRIG 固定无 EN/ENO（CODESYS 默认形态，CLK 顶梯级行）
+        case ELEM_ONE_SHOT_RISING:
+        case ELEM_ONE_SHOT_FALLING: return TRUEQ;
         case ELEM_RES:           return leaf->d.reset.noEN     ? TRUEQ : FALSEQ;
         case ELEM_MOVE:          return leaf->d.move.noEN      ? TRUEQ : FALSEQ;
         case ELEM_RANGE:         return leaf->d.range.noEN     ? TRUEQ : FALSEQ;
@@ -915,6 +1005,10 @@ static inline BOOL BoxHasBoolOutput(int which, const ElemLeaf *leaf)
         // RS: with EN/ENO the ENO is the outgoing wire; without it Q moves up
         // (Q is BOOL too) -- both layouts have a BOOL output
         case ELEM_RS:
+            return TRUEQ;
+        // R_TRIG / F_TRIG: Q 是 BOOL 输出，行 0 把梯级线带向右方
+        case ELEM_ONE_SHOT_RISING:
+        case ELEM_ONE_SHOT_FALLING:
             return TRUEQ;
         // Only ENO is a BOOL output; removing EN/ENO leaves none
         case ELEM_RES:
@@ -1007,6 +1101,132 @@ static inline char *BoxBitInputField(int which, ElemLeaf *leaf, int row)
         default:
             return nullptr;
     }
+}
+
+//-----------------------------------------------------------------------------
+// 文本单元（CODESYS NWLTextCell）的可编字段定位 —— draw.cpp 的 m_textCells
+// 登记 / 就地编辑提交两侧共用同一份表：登记决定"哪儿能点"，提交决定"往哪写"，
+// 两处各写一份迟早变成"点了编辑框却写不进去"。
+//
+// kind 口径与 DrawWidget::TextCellHit::kind 一致：
+//   0 = 盒类型名   1 = 盒实例名   2 = 输入引脚实参   3 = 输出引脚目标
+//   4 = 触点/线圈操作数名（符号上方那行文字）
+// idx  = 引脚行号（kind 2/3；= InsnBoxSpec 的 ins/outs 下标，行 0 = 能量行不登记）
+// 返回**定长 char 缓冲**（容量 MAX_NAME_LEN），不可编的单元返回 nullptr。
+// ST_CALL 不在这里：它的引脚实参住在 mapping 串里（形参=实参,…），
+// 类型名/实例名是两个独立字段 —— 由 Circuit::EditStCallText 单独处理。
+//-----------------------------------------------------------------------------
+static inline char *BoxTextField(int which, ElemLeaf *leaf, int kind, int idx)
+{
+    if(leaf == nullptr) return nullptr;
+    if(kind == 1) {          // 实例名（框体上方那行文字）
+        switch(which) {
+            case ELEM_TON: case ELEM_TOF: case ELEM_RTO:
+                return leaf->d.timer.name;
+            case ELEM_CTU: case ELEM_CTD: case ELEM_CTC:
+                return leaf->d.counter.name;
+            case ELEM_RS:
+                return leaf->d.rs.name;
+            case ELEM_SERVO_MOVE: case ELEM_SERVO_HOME:
+            case ELEM_SERVO_ENABLE: case ELEM_SERVO_JOG: case ELEM_SERVO_STOP:
+                return leaf->d.servo.name;
+            case ELEM_ONE_SHOT_RISING: case ELEM_ONE_SHOT_FALLING:
+                return leaf->d.oneShot.name;
+            default:
+                return nullptr;
+        }
+    }
+    if(kind == 2) {          // 输入引脚实参
+        switch(which) {
+            case ELEM_TON: case ELEM_TOF: case ELEM_RTO:
+                return (idx == 1) ? leaf->d.timer.delay : nullptr;   // PT
+            case ELEM_CTU: case ELEM_CTD: case ELEM_CTC:
+                return (idx == 1) ? leaf->d.counter.max : nullptr;   // PV
+            case ELEM_RS:
+                return (idx == 1) ? leaf->d.rs.set
+                     : (idx == 2) ? leaf->d.rs.reset : nullptr;
+            case ELEM_RES:
+                return (idx == 1) ? leaf->d.reset.name : nullptr;    // VAR
+            case ELEM_MOVE:
+                return (idx == 1) ? leaf->d.move.src : nullptr;      // IN
+            case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
+            case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ:
+                return (idx == 1) ? leaf->d.cmp.op1
+                     : (idx == 2) ? leaf->d.cmp.op2 : nullptr;
+            case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
+            case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
+            case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
+            case ELEM_NOT: case ELEM_NEG:
+                if(idx == 1) return leaf->d.math.op1;
+                if(idx == 2) return leaf->d.math.op2;
+                // IN3..：扩展实参（行号 = 2 + 扩展下标，见 InsnBoxSpec）
+                if(idx >= 3 && idx - 3 < MAX_BOX_EXTRA_INS &&
+                   idx - 3 < leaf->d.math.extraCount)
+                    return leaf->d.math.extraIn[idx - 3];
+                return nullptr;
+            case ELEM_LOOK_UP_TABLE:
+                return (idx == 1) ? leaf->d.lookUpTable.index : nullptr;   // IDX
+            case ELEM_SERVO_MOVE:
+                return (idx == 1) ? leaf->d.servo.axis
+                     : (idx == 2) ? leaf->d.servo.position
+                     : (idx == 3) ? leaf->d.servo.speed
+                     : (idx == 4) ? leaf->d.servo.acc
+                     : (idx == 5) ? leaf->d.servo.dec
+                     : (idx == 6) ? leaf->d.servo.abs : nullptr;
+            case ELEM_SERVO_JOG:
+                return (idx == 1) ? leaf->d.servo.axis
+                     : (idx == 2) ? leaf->d.servo.speed
+                     : (idx == 3) ? leaf->d.servo.acc
+                     : (idx == 4) ? leaf->d.servo.dec : nullptr;
+            case ELEM_SERVO_ENABLE:
+                return (idx == 1) ? leaf->d.servo.axis
+                     : (idx == 2) ? leaf->d.servo.abs : nullptr;   // STATE
+            case ELEM_SERVO_HOME:
+            case ELEM_SERVO_STOP:
+                return (idx == 1) ? leaf->d.servo.axis : nullptr;      // AX
+            // RANGE 的 IN 是 "op - base"、RNG 是 "min~max"、SHIFT 的 REG 是
+            // "name[0..n]"：都是**渲染出来的复合文本**，没有单一对应字段 ——
+            // 不登记（CODESYS 里它们同样不是单个可编操作数单元）。
+            default:
+                return nullptr;
+        }
+    }
+    if(kind == 3) {          // 输出引脚目标
+        switch(which) {
+            case ELEM_RS:
+                return (idx == 1) ? leaf->d.rs.q : nullptr;          // Q
+            case ELEM_MOVE:
+                return (idx == 1) ? leaf->d.move.dest : nullptr;     // OUT
+            case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
+            case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
+            case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
+            case ELEM_NOT: case ELEM_NEG:
+                return (idx == 1) ? leaf->d.math.dest : nullptr;     // OUT
+            case ELEM_LOOK_UP_TABLE:
+                return (idx == 1) ? leaf->d.lookUpTable.dest : nullptr;
+            default:
+                return nullptr;
+        }
+    }
+    if(kind == 4) {          // 触点/线圈的操作数名（符号上方那行文字）
+        switch(which) {
+            case ELEM_CONTACTS: return leaf->d.contacts.name;
+            case ELEM_COIL:     return leaf->d.coil.name;
+            default:            return nullptr;
+        }
+    }
+    return nullptr;
+}
+
+// 该单元能不能就地编辑：登记（绘制侧）与命中（交互侧）都问这一处。
+// 类型名（kind 0）只有 ST_CALL 能改（改被调 POU）；定时器/计数器的 "TON"/"CTU"
+// 是家族名而不是独立字段，改它等于换元件，不在本轮范围。
+static inline BOOL BoxTextCellEditable(int which, ElemLeaf *leaf, int kind, int idx)
+{
+    if(leaf == nullptr) return FALSEQ;
+    if(kind == 0) return (which == ELEM_ST_CALL) ? TRUEQ : FALSEQ;
+    if(which == ELEM_ST_CALL) return TRUEQ;      // 类型/实例/引脚实参全走 mapping
+    return BoxTextField(which, leaf, kind, idx) != nullptr ? TRUEQ : FALSEQ;
 }
 
 // $wf_ 字面读点（B3 起只剩**迁移**用途：装载出口 / 加腿前把老档字段折进结构，

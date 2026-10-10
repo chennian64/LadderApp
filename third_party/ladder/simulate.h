@@ -1,6 +1,7 @@
 #ifndef SIMULATE_H
 #define SIMULATE_H
 #include <set>
+#include <vector>
 #include "linuxUI.h"
 #include "export.h"  // LD_EXPORT（编辑器经 DLL 调用监控值写入接口）
 struct SingleBitItem {
@@ -38,6 +39,12 @@ class LD_EXPORT Simulate:public QObject
 private:
     BOOL _inSimulationMode{false};
     BOOL _needRedraw{false};
+    // G11 真局部失效：本拍差分台账。"带电着色变了哪些槽位"（&leaf->poweredAfter
+    // 或 &rungPowered[i] —— SimState 同一机制产出）+ "值/文本变了没有"（变了但
+    // 定位不到具体元件）。Update() 的接收方取走画脏区后调 ClearMonitorDirt；
+    // 无变化拍保持空。
+    std::set<BOOL*> _powDirty;
+    bool _varDirty{false};
     BOOL _simulateRedrawAfterNextCycle{false};
     int _simulateUartTxCountdown{0};
     int _queuedUartCharacter{0};
@@ -97,6 +104,24 @@ public:
     // 定时器的时间显示文本（拍数 × 扫描周期 → ms/s；周期口径见实现处说明）
     QString TimerDisplayText(char *name);
     void SimulationToggleContact(char *name);
+    // ---- 本地仿真的写值/强制下发（B-1，对应 CODESYS IChangeForceValueService2）----
+    // 独立 LDmicro / 自动化(--shot) 路径下画布自己的仿真就是运行时：这里给出三条
+    // 命令的写入口，语义与编辑器侧一致 ——
+    //   写值（asForce=false）：只改一次存储，下一拍程序照常覆盖（无 F 标记）；
+    //   强制（asForce=true）：改存储并登记，之后每拍结束重施 —— 程序本拍写进去的
+    //     值会被盖回，即运行期 IrInterpreter::forced_ 的"谁都改不动"；
+    //   释放：撤登记，值恢复自由。
+    // 只写本地仿真存储（_singleBitItems/_variables），不触碰中间码结构；位名判据
+    // 与监视快照同源（X/Y/R 前缀 ∪ 中间码按位用过的名字）。强制表与本次仿真会话
+    // 同生命周期：进入仿真（ClearSimulationData）与退出仿真（ExitSimulation）都清。
+    bool LocalWriteValue(const QString& name, const QString& text, bool asForce,
+                         QString* why);
+    bool LocalReleaseForce(const QString& name);
+    int  LocalReleaseAllForces(void);
+    // 该名字是否被本地强制；textOut 回带强制值文本（F 标记与对话框用）
+    bool IsLocalForced(const QString& name, QString* textOut = nullptr) const;
+    // 本地强制表回读（名字 -> 值文本），与运行期 ForceTexts 同用途
+    std::map<std::string,std::string> LocalForceTexts() const;
     // ---- 在线监控值通道：EtherCatMonitor 的变量快照直写仿真存储（位名写
     // _singleBitItems，其余写 _variables），方块据此显示实时值芯片；
     // 仅作显示数据源，不参与 intcode 求值，与本地仿真互斥使用 ----
@@ -110,6 +135,12 @@ public:
     void PushMonitorValues(const std::map<std::string,long long>& numeric,
                            const std::map<std::string,std::string>& text);
     void ClearMonitorValues();
+    // G11：本拍监视态差分台账（见 _powDirty/_varDirty）。emit Update() 后由接收
+    // 方消费并 ClearMonitorDirt；台账为空的 emit 也存在（整帧刷新标志触发），
+    // 接收方按保守全可见重画处理。
+    const std::set<BOOL*> &MonitorPowDirty() const { return _powDirty; }
+    bool MonitorVarDirty() const { return _varDirty; }
+    void ClearMonitorDirt() { _powDirty.clear(); _varDirty = false; }
     bool HasMonitorValues()const{return _monitorActive;}
     // 在线快照的显示文本；没有该名字返回空串（调用方回落到本地仿真取值）
     QString MonitorText(const QString& name) const;
@@ -130,6 +161,29 @@ public:
     bool IsRuning()const{return _simulating;}
     bool IsAttached()const{return _isAttached;}
     void SetAttached(bool attached);
+    // ---- LD breakpoints (CODESYS IHasModifiableBreakpoints; B-4 added the
+    // element level next to the rung level) ----
+    // Called on simulate start / recompile: rebuild the hit table from
+    // IntCodeBuilder::rungFirstOpPc (rung level) and elemBreakpointPcs
+    // (element level). A hit lets the current cycle run to completion, then
+    // stops the timer; the canvas highlights the hit rung / element.
+    // BreakpointContinue resumes.
+    void ReloadBreakpoints(void);
+    bool BreakpointPaused(void) const { return _bpPaused; }
+    int  BreakpointHitRung(void) const { return _bpHitRung; }
+    // B-4: the hit element-level breakpoint (nullptr = rung-level hit or none).
+    ElemLeaf *BreakpointHitElement(void) const { return _bpHitLeaf; }
+    void BreakpointContinue(void);
+    // ---- LD single-stepping (debugger Step; only meaningful while paused) ----
+    // BreakpointStep = F11 "step": advance the execution stream to the next
+    // stop after the current hit and freeze there again. The stop set is the
+    // breakpoint table (both levels) plus every rung boundary -- so with no
+    // breakpoints in the way it walks rung by rung. Cycles still run to
+    // completion; the pause marker just moves (same compromise as a hit).
+    // BreakpointStepCycle = F10 "single cycle": run exactly one unfinished
+    // cycle and pause again regardless of breakpoints.
+    void BreakpointStep(void);
+    void BreakpointStepCycle(void);
 Q_SIGNALS:
     void UpdateSettings();
     void Update();
@@ -138,6 +192,20 @@ private:
     void ApplyMonitorNumeric(const std::map<std::string,long long>& numeric);
     // 扫描中间码，收齐按位读写的名字（ApplyMonitorNumeric 的位路由判据）
     void CollectMonitorBitNames();
+    // 本地强制表（见 LocalWriteValue）：名字 -> 已解析强制值 + 展示文本。
+    // kind：0=位 / 1=整数 / 2=实数，与三类存储写入一一对应。
+    struct LocalForceSlot {
+        int    kind{1};
+        BOOL   bit{FALSEQ};
+        SWORD  num{0};
+        double real{0.0};
+    };
+    std::map<std::string,LocalForceSlot> _localForced;
+    std::map<std::string,std::string>    _localForceText;
+    // 把一段已解析的本地值写进存储；值真的变了返回 true（画脏用）
+    bool ApplyLocalSlot(char* name, const LocalForceSlot& slot);
+    // 每拍结束把强制值盖回存储（SimulateOneCycle 尾部调用）
+    void ApplyLocalForces(void);
     char *MarkUsedVariable(char *name, DWORD flag);
     static char *ConflictText(DWORD had, DWORD add);
     void MarkWithCheck(char *name, int flag);
@@ -147,6 +215,29 @@ private:
     void IfConditionFalse(void);
     void SetLeafState(IntOp* a);
     void SimulateIntCode();
+    // Hit table (filled by ReloadBreakpoints): rung-level entries carry
+    // pc = rungFirstOpPc[rung] and leaf = nullptr; element-level entries come
+    // from IntCodeBuilder::elemBreakpointPcs (pc/leaf of the element).
+    struct BpEntry { int pc; int rung; ElemLeaf *leaf; };
+    std::vector<BpEntry> _bpPcs;
+    bool _bpPaused{false};
+    bool _bpCycleHit{false};
+    int  _bpHitRung{-1};
+    ElemLeaf *_bpHitLeaf{nullptr};
+    // pc of the last recorded hit; BreakpointStep picks the next stop after
+    // it. -1 when unknown (fresh reload / plain continue).
+    int  _bpHitPc{-1};
+    // One-shot F11 step target: a pc to freeze on (>=0 while armed) plus the
+    // rung it belongs to. Cleared on hit, continue and reload.
+    int  _stepPc{-1};
+    int  _stepRung{-1};
+    // One-shot F10 single-cycle: the next finished cycle pauses even without
+    // a hit. Same clearing rules as the step target.
+    bool _stepAtCycleEnd{false};
+    // Next stop strictly after afterPc in execution order (breakpoints + rung
+    // boundaries). Wraps around the cycle; false when the stop set is empty
+    // or holds nothing but afterPc itself.
+    bool NextStopAfter(int afterPc, int *pc, int *rung, ElemLeaf **leaf) const;
 };
 
 

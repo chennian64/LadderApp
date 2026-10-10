@@ -74,7 +74,10 @@ public:
     //（变量名或 %IX/%QX/%MX 直接地址；'%' 地址宿主侧直接放行）。返回
     // false = 拦住这次提交，对话框保持打开让用户改名。没注册钩子（独立跑
     // ldmicro）时一律放行 —— 库没有符号表，判不了也不能瞎判。
-    static bool CheckOperandNames(const QStringList& names);
+    // typeHint = 槽的类型提示（LD_OPER_HINT_*，B-2）：宿主"自动声明"时用它决定
+    // 声明类型，槽语义由调用点（各属性对话框包装函数）点名。
+    static bool CheckOperandNames(const QStringList& names,
+                                  int typeHint = LD_OPER_HINT_ANY);
     // 名字是不是当前梯形图程序里的定时器/计数器元件实例（触点引用实例名即读
     // 其完成位，codegen 直接识别，不进工程变量符号表）。属性框对这类名字不走
     // 未声明校验 —— 对应旧版 "Timer pin/Counter pin" 来源单选的放行口径。
@@ -309,9 +312,12 @@ public:
     void MoveCursorNear(int gx, int gy);
     // 拉线连接（CODESYS 式）：拖拽两端网格坐标，重构为并联支路
     // srcIsWire/dstIsWire：两端是否按/落在画出来的走线上（由 DrawWidget 按像素
-    // 线段判定）；两端都是走线时落地生成短接支路而非新触点支路
+    // 线段判定）；两端都是走线时落地生成短接支路而非新触点支路。
+    // dstHint：DrawWidget 侧已解析好的落点元件（喂养腿锚定用——落点解析到喂养
+    // 方块本体/压在腿行带上时，绘制层改锚到那条腿再交过来）；空则按格反查
     bool WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
-                     bool srcIsWire = false, bool dstIsWire = false);
+                     bool srcIsWire = false, bool dstIsWire = false,
+                     ElemLeaf *dstHint = nullptr);
     // 元件本体拖动落地（CODESYS 式插入点）：spot 是插入点方位码（复用
     // SELECTED_LEFT/RIGHT/ABOVE/BELOW，由 DrawWidget 经 Circuit::ProbeInsertSpot
     // 探测）。LEFT/RIGHT 走格锚定的 Circuit::DragMoveSelectedElement（内部再走
@@ -360,10 +366,12 @@ public:
     // "3"、"3.1" 是容器下标链）。返回 false = 梯级越界或路径不合法，
     // 调用方据此给"找不到"的提示，而不是静默什么都不做。
     BOOL HighlightElement(int rung, const char *path);
-    // 拖变量入图（POU 变量表 / 交叉引用表 -> 画布）：把操作数元件落到当前光标处。
-    // 与工具箱那条拖放（传菜单码）分开：这条传的是**变量名**，落点插什么由
-    // Circuit::AddOperandAtCursor 按落点闸门决定（触点优先、末端落线圈）。
-    BOOL DropOperandAtCursor(const char *name);
+    // 拖变量入图（POU 变量表 / 交叉引用表 / ST 页选中的声明文本 -> 画布）：把操作数
+    // 元件落到当前光标处。与工具箱那条拖放（传菜单码）分开：这条传的是**变量名**，
+    // 落点插什么由 Circuit::AddOperandAtCursor 按落点闸门决定（触点优先、末端落
+    // 线圈）。typeHint 走与属性框同一条符号闸门（EditorServices::
+    // CheckOperandNames）：未声明名就地补声明，默认 BOOL（LD 触点/线圈只吃 BOOL）。
+    BOOL DropOperandAtCursor(const char *name, int typeHint = LD_OPER_HINT_BOOL);
     void ProcessMenu(int code);
     // 网络（梯级）右键菜单：命令直接作用于点名的那个梯级，不依赖光标选中——
     // 折叠起来的梯级在显示矩阵里没有登记格，靠光标定位不到它
@@ -406,16 +414,31 @@ public:
     QJsonObject SaveJson();
     // ---- F2/F3：扩展实参（CODESYS ExecuteInsertInputCommand / Del 删多余脚）----
     bool BoxAddExtraInputAt(ElemLeaf *box);
+    bool BoxInsertExtraInputAt(ElemLeaf *box, int idx);   // F2 drag-insert
     bool BoxRemoveExtraInputAt(ElemLeaf *box, int idx);
     void ToggleBoxExtraFoldAt(ElemLeaf *box);
     // 编辑第 idx 个扩展实参的文本（双击扩展行弹窗后的写回口；纯数据接口，
     // 无弹窗 —— 供 --shot 夹具与对话框调用方复用）
     bool BoxEditExtraInputAt(ElemLeaf *box, int idx, const QString &text);
+    // ---- CODESYS NWLTextCell：画布文本单元的就地编辑写回口 ----
+    // kind 与 DrawWidget::TextCellHit::kind 同口径（0 类型名 / 1 实例名 /
+    // 2 输入实参 / 3 输出目标），idx = 引脚行号，formal = 形参名（kind 2/3）。
+    // 空串 = 清成"未连接"。纯数据接口（无弹窗）：DrawWidget 的编辑面板与
+    // --shot 夹具共用。仿真/监视态不受理（与逐 case 补判过的插入动作同口径）。
+    bool BoxEditTextAt(ElemLeaf *box, int kind, int idx, const QString &formal,
+                       const QString &text);
     // ---- 书签/断点（CODESYS BookmarkMgr / IHasModifiableBreakpoints）----
     // 都不走撤销栈（与 CODESYS 一致）；atRung<0 = 光标所在梯级。
     void ToggleBookmarkAtRung(int atRung = -1);
     void GotoBookmark(BOOL backward);       // F2/Shift+F2：跳相邻书签并滚到可见
+    // B-4: element level first - with a (non-comment) element under the
+    // cursor F9 toggles the element breakpoint; otherwise it falls back to
+    // the rung-level flag (same contract as before).
     void ToggleBreakpointAtRung(int atRung = -1);
+    // 禁用/启用断点（CODESYS Enable/Disable Breakpoint）：元素优先、梯级兜底，
+    // 只对已打上的断点生效；禁用的断点画空心、仿真不停（见 simulate.cpp 的
+    // ReloadBreakpoints 过滤）。
+    void ToggleBreakpointOff(int atRung = -1);
     void ClearBookmarks();
     void ClearBreakpoints();
     // ---- LD 查找/替换（图形页目标；FindReplaceDialog 的 LD 适配用）----

@@ -197,6 +197,9 @@ constexpr int INT_SET_VARIABLE_TO_FVAR = 138;   // name1 := name2（浮点拷贝
         unsigned int _genSymCountOneShot{0};
         unsigned int _genSymCountContacts{0};
         unsigned int _genSymCountFormattedString{0};
+        // ELEM_RS 的实例锁存位（FB 实例语义，见 intcode.cpp 的 ELEM_RS）
+        // —— 正常路径按实例名出键，这里的序号只是"无名旧档"的回退
+        unsigned int _genSymCountRsState{0};
         // ST_CALL 实参里直写的时长字面量物化计数器（见 StCallMapping）
         unsigned int _stCallLitSeq{0};
         unsigned short _eepromAddrFree{0};
@@ -268,6 +271,13 @@ constexpr int INT_SET_VARIABLE_TO_FVAR = 138;   // name1 := name2（浮点拷贝
         // 的第一条就是 $rung_top 拷贝，顶层顺序位置，不可能与 IF 体内的
         // 嵌套派发 pc 重合。
         int rungFirstOpPc[MAX_RUNGS];
+        // B-4: element-level breakpoint hooks (CODESYS BreakPointList keyed by
+        // the element): first op pc + owning rung + the element itself. Filled
+        // during generation; Simulate::ReloadBreakpoints turns these into hit
+        // table entries. Containers are not elements; comments/placeholders
+        // emit no op of their own and are never registered.
+        struct ElemBpEntry { int pc; int rung; ElemLeaf *leaf; };
+        std::vector<ElemBpEntry> elemBreakpointPcs;
         // 本份中间码产出于哪个节点代际（见 miscutil.cpp 的 NodeEpoch 说明）。
         unsigned long long GetCodeEpoch()const{return _codeEpoch;}
         // 中间码是否已因节点释放/重建而失效。失效后里面的 poweredAfter 裸指针
@@ -276,13 +286,21 @@ constexpr int INT_SET_VARIABLE_TO_FVAR = 138;   // name1 := name2（浮点拷贝
         BOOL IsCodeStale()const{return _codeEpoch != UiPort::NodeEpoch();}
         void Release();
     private:
+        // B-4: rung currently being generated (-1 = outside the rung loop).
+        // Element-level breakpoint hooks record this rung number.
+        int _bpCurRung{-1};
         void GenSymParThis(char *dest);
         void GenSymParOut(char *dest);
         // B3：喂养支路的内部临时位名（引脚字段里没有存量名字时现合成）
         void GenSymFeedPin(char *dest);
+        // 单触发/伺服边沿状态位的**回退**合成（实例名为空的旧档才走这里；
+        // 正常路径按实例名出 $trig_/$sv_ 键，见 intcode.cpp 的 ONE_SHOT/SERVO）
         void GenSymOneShot(char *dest);
         void GenSymContacts(char *dest);
         void GenSymFormattedString(char *dest);
+        // ELEM_RS 实例锁存位名的**回退**合成（实例名为空的旧档；正常路径
+        // 按实例名出键，见 intcode.cpp 的 ELEM_RS）
+        void GenSymRsState(char *dest);
         void Op(int op, char *name1, char *name2, char *name3, SWORD lit);
         void Op(int op, char *name1, char *name2, SWORD lit);
         void Op(int op, char *name1, SWORD lit);

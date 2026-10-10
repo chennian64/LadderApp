@@ -13,9 +13,8 @@
 //     DrawInsnBox 一路）。落笔期不再算几何。委托口径 = 同一个函数、同一组入参，
 //     与旧路径像素一致（这是本步能"零回归"的底气所在）。
 //
-// 过渡期混合模式：整级判定 —— 梯级里出现并联子电路或未迁移叶（JMP/LBL/RET 族）
-// 时整级回退旧路径（级内不混用，避免落笔次序漂移）。LD_LAYOUT=0 可强制全旧路径
-// （新旧对拍用）。
+// 过渡期混合模式：整级判定 —— 梯级里出现并联子电路或未迁移叶时整级回退旧路径
+// （级内不混用，避免落笔次序漂移）。LD_LAYOUT=0 可强制全旧路径（新旧对拍用）。
 //
 // 刻意简化（不照抄 CODESYS）：不做树形容器、不做 Id→Cell 哈希表；每梯级一条
 // flat 列表，模型指针（ElemLeaf*）天然就是键。
@@ -49,11 +48,11 @@ struct LdBounds {
     int boxCol{-1};        // 方块起列（绝对列 = qMax(soFar, FEED_LEG_COL+maxBranchW)）
     int boxCols{0};        // 方块列宽（InsnBoxCols）
     int maxBranchW{0};     // 支路最大宽（列；= legCols）
-    int branchN{0};        // 支路数（p->count-1 截 16）
-    int branchW[16]{};     // 各支路宽（列；收线起点/双算对拍）
+    int branchN{0};        // 支路数（p->count-1 截 LD_FEED_MAX_LEGS）
+    int branchW[LD_FEED_MAX_LEGS]{};   // 各支路宽（列；收线起点/双算对拍）
     int laneCount{0};      // 参与车道分配的腿数
-    int laneRow[16]{};     // 每腿车道行（字符行，相对梯级起点 cy0）
-    int pinRow[16]{};      // 每腿引脚行
+    int laneRow[LD_FEED_MAX_LEGS]{};   // 每腿车道行（字符行，相对梯级起点 cy0）
+    int pinRow[LD_FEED_MAX_LEGS]{};    // 每腿引脚行
 };
 
 struct LdCell {
@@ -74,6 +73,10 @@ struct LdCell {
     // ---- 命中/矩阵口径（与旧 DrawLeafBody 尾部登记同一算式；P6 由布局接登记）----
     int gx{-1}, gy{-1};        // 登记格（指令盒取末格为锚）
     QRectF bounds;             // px 外接框（内容坐标；盒=框本体，其余=格宽）
+    // ---- 行尾族（JMP/LBL/RET，B-3）：本 cell 之前的补格逻辑列区间 [padGx0, padGx1)
+    // —— 布局复刻 DrawEndOfLine 的补格走法；补格的矩阵登记（ELEM_PADDING）
+    // 由 CommitRungMatrix 提交（落笔期由 DrawEndOfLine 重画走线）----
+    int padGx0{-1}, padGx1{-1};
 };
 
 // ---- 诊断计数（--shot 探针 ld_layout_active 读；见 export.h LdLayoutGetStats）----
@@ -85,16 +88,22 @@ extern unsigned LdDiagBoundsMismatch;   // P5 包围盒双算对拍失配次数�
 extern unsigned LdDiagEnInactive;       // F1 EN=FALSE 灰显的引脚文本行数（信息量）
 
 // LD_LAYOUT：布局引擎档位。0=全旧路径；1=仅触点/线圈/占位符；2=+短接/断开/
-// 注释/边沿触点；3=+指令盒族；4=+并联容器（默认；几何由 LdBuildBounds 推出，
-// 落笔整块委托 DrawElement）。整级判定，级内不混用。
+// 注释/边沿触点；3=+指令盒族与行尾族（JMP/LBL/RET）；4=+并联容器（默认；
+// 几何由 LdBuildBounds 推出，落笔整块委托 DrawElement）。整级判定，级内不混用。
 int LdEnvLayoutLevel();
 // LD_BOUNDS：P5 包围盒对拍的诊断开关（默认 1：只报诊断；0=关）。
 int LdEnvBoundsDiag();
-// LD_BRACE：P7-1 并联大括号（CODESYS NWLBraceConnectorCell 双线档；默认 0=关，
-// 走既有复接竖线）。
+// LD_BRACE：P7-1 并联复接竖线，两档对齐 CODESYS NWLBraceConnectorCell。档位
+// 判据＝对方 UseParallelLines（BoxTreePainter.cs:3236-3248）：!_bAlwaysSingleBranchLine
+// && Mode != 0 —— 触点/普通并联是 OR（Mode 0）画单线，box 并联（SCE，Mode != 0）
+// 才画双线。我方并联全为 OR 语义 ⇒ 默认 0=单线档（2026-10-10 用户按实机截图
+// 改判"垂直并行线是一条线"；A-1 的"默认 1"漏读了 Mode==0 分支）；双线档留作
+// 观察档（LD_BRACE=1）供未来 SCE 形态：
+// 0=单线档（对方 !_bDoubled：括号中心一根竖线，离线 1px/带电 3px）；
+// 1=双线档（对方 _bDoubled：离线轮廓＝主线+副线+收口，带电实心填充）。
 int LdEnvParallelBrace();
-// LD_CONTACT_CHAR：P7-2 触点修饰符单字符化（CODESYS Negation2→'/'；默认 0=关，
-// 取反走斜线）。
+// LD_CONTACT_CHAR：P7-2 触点修饰符单字符化（CODESYS Negation2→'/'；默认 1，
+// A-1 起放开；0=走斜线）。
 int LdEnvContactChar();
 
 #endif // LDCELL_H

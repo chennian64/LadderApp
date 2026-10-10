@@ -132,9 +132,12 @@ nlohmann::json FbdToJson(const FbdGraph& g) {
     }
     j["nodes"] = std::move(nodes);
     nlohmann::json edges = nlohmann::json::array();
-    for (const auto& e : g.edges)
+    for (const auto& e : g.edges) {
         edges.push_back({{"from", e.from}, {"fromPin", e.fromPin},
                          {"to", e.to}, {"toPin", e.toPin}});
+        // modifier written only when non-empty (old projects read none)
+        if (!e.mod.empty()) edges.back()["mod"] = e.mod;
+    }
     j["edges"] = std::move(edges);
     return j;
 }
@@ -185,6 +188,8 @@ bool FbdFromJson(const nlohmann::json& j, FbdGraph& out, std::string& err) {
                 edge.fromPin = e.at("fromPin").get<int>();
             if (e.contains("toPin") && e.at("toPin").is_number())
                 edge.toPin = e.at("toPin").get<int>();
+            if (e.contains("mod") && e.at("mod").is_string())
+                edge.mod = e.at("mod").get<std::string>();
             if (edge.from.empty() || edge.to.empty()) {
                 err = "fbd.edges[]: from/to required";
                 return false;

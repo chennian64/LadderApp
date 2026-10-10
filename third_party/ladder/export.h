@@ -19,12 +19,19 @@ typedef void (*DialogChromeCallback)(void* dlg);
 // 用途：属性对话框（触点/线圈/定时器/计数器/数学框…）在"确定"落库**之前**，把
 // 即将写回元件的操作数名交回编辑器查符号表。判据必须与编译期同一张表
 // （POU 变量 + VisibleVarDecls + 全局），否则又会造出"编辑器能过、装载期报错"。
-//   LD_NAME_ASK ：name=待校验名。返回 0=拦住（对话框保持打开，让用户改名），
+//   LD_NAME_ASK ：name=待校验名、typeHint=槽的类型提示（见 LD_OPER_HINT_*）。
+//                 返回 0=拦住（对话框保持打开，让用户改名），
 //                 1=放行（已声明 / 按 §27.9 口径放过 / 就地补了声明 / 用户坚持照用）。
 //   LD_NAME_DONE：对话框已收工、值已写回（name 传空串）。宿主据此**同步**重算一次
 //                 该 POU 的未声明红线，不再等 IR 防抖。返回值忽略。
-typedef int (*OperandCheckCallback)(int stage, const char* name, void* ctx);
+typedef int (*OperandCheckCallback)(int stage, const char* name, int typeHint, void* ctx);
 enum { LD_NAME_ASK = 0, LD_NAME_DONE = 1 };
+// 操作数槽的类型提示（B-2）：宿主"自动声明未声明变量"时用它决定声明类型，
+// 是 CODESYS TypeAnalyzer 的廉价近似 —— 布尔元件槽给 BOOL，数值/时间等字槽给
+// NUM（声明成 INT），给不出时 ANY（按 CODESYS 的兜底声明成 BOOL）。
+// 槽语义只有对话框自己知道（触点/线圈=位；运算/比较/定时值/查表=字），所以由
+// 调用点的包装函数点名，不靠猜。
+enum { LD_OPER_HINT_ANY = 0, LD_OPER_HINT_BOOL = 1, LD_OPER_HINT_NUM = 2 };
 // 操作数候选词（自动补全用）：对话框构造时同步问一次编辑器拿到了哪些变量名。
 // 返回 new[] 分配的 UTF-8 文本、'\n' 分隔，空串 = 无候选；库用 FreeString 释放。
 // 为什么走钩子而不是让库自己算：候选词的权威来源是工程的声明表 + 类型表 +

@@ -27,6 +27,7 @@
 4. **模型层原则上不动，P5 是唯一例外。** `circuit.cpp` / `intcode.cpp` / `simulate.cpp` / 撤销的
    接口与语义不碰；改造主体限定在 ladder.dll 的视图侧（拆分 `draw.cpp` + 新增文件）。
    P5b/P5c（支路进引脚与喂养退役）需要配套的模型/序列化改动（目标引脚字段 + `$wf_` 迁移），
+   已随 §10 落地；并联通用树（§11）在同一轮把版面收敛成单一出处。
    序列化必须前向兼容（旧工程可读、迁移幂等，见 §4-P5 与 §5 红线 1）。
 
 ### 0.1 进度快照（2026-10-08 复审时点）
@@ -38,9 +39,9 @@
 | P2 布局/落笔分离 | **已落地至默认档 3**：触点/线圈/占位符/短接/断开/注释/边沿触点/指令盒族全迁；并联块与 JMP/LBL/RET 族按计划整级回退旧路径 | `ldcell.h:60-62`（0–3 档定义）、`ldcell.cpp:26`（默认 3）、`draw.cpp:6827`（整级判定）、`ldcell.h:54-58`（对拍诊断计数） |
 | P3 布局持久化 | **完成（2026-10-09 核验）**：`m_rungLayouts` 逐梯级布局缓存，`CommitRungMatrix` 单点登记（与 P6 命中迁移共用同一条链） | `draw.cpp`/`drawwindow.h` |
 | P4 三层绘制 | **完成（2026-10-09 核验）**：`PaintRungLayout` 按布局缓存分层绘制 | `draw.cpp` |
-| P5 | P5a ✅ 完成并验证（`LdBounds`/`LdBuildBounds`/双算对拍全零）；**P5b-B1 ✅ 已落地并验证（行为零变化）**；B2/B3（=P5c）未做，实施设计见 §4-P5 末（含三条事实修正 + B1/B2/B3 分轮） | `ldmicro.h:517-535`、`circuit.cpp`（Alloc 清零 / 存读 `"Feed"` / 装载出口 sync） |
+| P5 | **全部落地（10-09）**：P5a ✅（`LdBounds`/`LdBuildBounds`）；P5b-B1 ✅（支路进引脚结构镜像）；P5c+B3 ✅（喂养退役，见 §10）；**并联通用树 ✅（10-09 晚，见 §11）** —— `LdBuildBounds` 升为唯一版面出处，量宽/量高/列宽表/落笔四处各只调一次，落笔收成单条成员循环（去向 RAIL/PIN） | `ldmicro.h:517-535`、`circuit.cpp`（Alloc 清零 / 存读 `"Feed"` / 装载出口 sync）、`draw.cpp:1242`（规划器）/`:7587-7905`（落笔） |
 | P6 命中单一来源 | **完成（2026-10-09）**：登记逻辑抽成单一函数、由布局路径（`CommitRungMatrix`）驱动，落笔期不再写矩阵；幽灵绘制改临时 `LdCell` 走 `PaintCell`；登记表"快照-截断"；8 处守卫收敛为 1 处预览早退；列宽表由 `L.curCols` 反填、`CommitRungColMap` 退役；新增探针 `ld_matrix_residual`（residual=0）、`ld_reg_stable`（42→42）全绿，Release 全量 --shot 两轮判定集合一致 | `draw.cpp`/`drawwindow.h`、`editor/main.cpp`（探针） |
-| P7 | **两项落地 + 两项决策（2026-10-09）**：P7-1 大括号并联（`LD_BRACE=1`）与 P7-2 触点单字符装饰（`LD_CONTACT_CHAR=1`）落地并过统一验证；P7-3 字体驱动行高转独立轮次（见 §4-P7）；P7-4 在线值入 cell 决策保持覆盖层芯片（=G11 队列）。F1（EN=FALSE 灰显）此前已落地 | `ldcell.h/.cpp`（开关）、`draw.cpp`（括号/装饰）、§4-P7（记录） |
+| P7 | **两项落地 + 两项决策（2026-10-09）**：P7-1 并联复接竖线（`LD_BRACE`，10-10 起默认 `0`＝单线/OR 口径）与 P7-2 触点单字符装饰（`LD_CONTACT_CHAR=1`）落地并过统一验证；P7-3 字体驱动行高转独立轮次（见 §4-P7）；P7-4 在线值入 cell 决策保持覆盖层芯片（=G11 队列）。F1（EN=FALSE 灰显）此前已落地 | `ldcell.h/.cpp`（开关）、`draw.cpp`（复接竖线/装饰）、§4-P7（记录） |
 | G11/G12 监控管线 | **两步落地（2026-10-09）**：①廉价半步——条件 emit + 可见区过滤（已过统一验证）；②真·局部失效——监视帧轻路径 + 脏槽位挖除（落码完成；统一验证被并行会话 ladder WIP 阻塞，自动链在跑，数字待补），见 §4-监控管线 | `simulate.cpp`、`EditorWindow.cpp`、`draw.cpp`/`drawwindow.h`、`maincontrols.cpp`、§4-监控管线（记录） |
 
 > 复审补充的反编译证据行号基于 `.workbuddy/tmp/codesys-re/`（ctl_src = GfxEd 宿主层，
@@ -386,6 +387,15 @@ BoxTreePainter（IBoxTreeVisitor，游标式）→ 产出两棵树：
 - 绘制/命中只读缓存；`walkAll` 的整清 9 张表逻辑退役（表随布局缓存走）。
 - **验收**：complex_line（82 格）滚动/悬停/编辑的响应不退化；diff=0。
 - **收益**：重绘不再 O(模型)；"重建时机"从一个布尔变成脏集，顺带干掉 2.3 的一批悬垂状态。
+- **补丁（2026-10-10）：缓存键还须含"结构世代"** —— 装载（`LoadProjectFromBuffer`
+  → `FreeEntireProgram`）与撤销换栈（`PopProgramStack`）会释放并重建**全部**节点，
+  而分配器常把同尺寸的块复用回**同一地址**：此时 `LdRungLayout::key`（rung 指针比较）
+  与内容深度指纹都会"看起来没变"，缓存被误命中，落笔期 `PaintCell` 解引用的是悬垂的
+  `cell.leaf` / `cell.parallel`（读到堆上他人数据里"看起来合理"的 count/载荷），
+  落笔重算的 `LdBuildBounds` 与布局期 `cell.par` 不一致 —— `--shot` 的 `ld_layout_active`
+  报 `advMismatch`（点名 `which=0x03`，实测约 10% 偶发；**改动前基线 `shot_base22` 亦现**）。
+  修法：`Circuit::_structGen` 在上述两处自增，`DrawWidget::LayoutEpoch()` 混入
+  `StructGen()` —— 一次整批重建只作废一次全部布局缓存，其余编辑仍走逐梯级深度指纹。
 
 ### P4 三层绘制（中）【✅ 完成 2026-10-08：PaintRungLayout 对每梯级 cells 跑三遍 Below→Cell→Above；能量预推 LdPowAfterCell 按层取用】
 
@@ -534,12 +544,17 @@ BoxTreePainter（IBoxTreeVisitor，游标式）→ 产出两棵树：
 
 **落地记录（2026-10-09）**：
 
-- **P7-1 大括号并联 ✅**：`LD_BRACE=1`（默认 0）。CODESYS `Visit(IBoxTreeParallel)` 左右
-  各一枚 `NWLBraceConnectorCell`（宽 2px、`Doubled=UseParallelLines` 双线档；OEM
-  "NWL/AlwaysSingleBranchLines" 才退单线档）。实现：复接主线沿用既有 `VerticalWire`
-  （跨度＝首行中线→末行中线，即组高），副线左移 2px 随主线逐行着色，顶/底横边在
-  首末行中线收口成"["；左右两处对称，纯画线、不登记命中（与 `VerticalWire` 同口径，
-  交互零影响）。并联块贴左母线时左侧照旧不画（母线已连通）。
+- **P7-1 并联复接竖线 ✅**：`LD_BRACE`。CODESYS `Visit(IBoxTreeParallel)` 左右各一枚
+  `NWLBraceConnectorCell`（宽 2px），档位 `Doubled = UseParallelLines(ibtp)`
+  （`BoxTreePainter.cs:3236-3248`：`!_bAlwaysSingleBranchLines && Mode != 0`）——触点/
+  普通并联是 OR（`Mode == 0`）⇒ **单线**，box 并联（SCE，`Mode != 0`）才双线；OEM
+  "NWL/AlwaysSingleBranchLines" 强制单线。**默认档 10-08 曾为 0、10-09 被 A-1 放开为 1、
+  10-10 按用户实机截图裁决改回 `0`＝单线档**（"垂直并行线是一条线"；A-1 的"默认 1"
+  漏读了 `Mode == 0` 分支）；双线档保留为 `LD_BRACE=1` 观察档（供未来 SCE 形态并联）。
+  实现：单线档＝复接主线一根 `VerticalWire`（跨度＝首行中线→末行中线，即组高；离线
+  1px/在线 3px 由 `StrokeWireLine` 按导线色自动分档）；双线档另加副线左移 2px + 顶/底
+  收口成"[" + 带电实心填充（FillRectangle 档）；左右两处对称，纯画线、不登记命中
+  （与 `VerticalWire` 同口径，交互零影响）。并联块贴左母线时左侧照旧不画（母线已连通）。
 - **P7-2 触点单字符装饰 ✅**：`LD_CONTACT_CHAR=1`（默认 0）。CODESYS `NWLContactCell`
   修饰符 = 单字符 `DrawString` 居中（Negation2→'/'、Rtrig→'P'、Ftrig→'N'、Set2→'S'、
   Reset→'R'）。实现：取反触点从斜线 `DrawLineF` 改走 P/N 同一条 `DrawBoxMark("/")`
@@ -554,12 +569,22 @@ BoxTreePainter（IBoxTreeVisitor，游标式）→ 产出两棵树：
   独立的 `monitoringTextCell` 悬浮在操作数上方并 union 进布局 bounds——与我们的
   覆盖层芯片同构。"状态入 cell + 局部失效"＝G11（§2.12），按本规划建议排在架构
   收尾之后，不与观感轮混账。芯片宽度类型兜底无需另动（双方都是按实测文本量宽）。
-- **验证（Release，二进制 10:30，新鲜度 DLL > 源码）**：构建 exit=0；`--selftest` 两遍
-  OK；默认关双轮 65 探针仅 1 处相邻翻转（`box_bool_to_wire_pinwire`，抖动）；开关开
+- **验证（10-09，Release，二进制 10:30，新鲜度 DLL > 源码）**：构建 exit=0；`--selftest`
+  两遍 OK；默认关双轮 65 探针仅 1 处相邻翻转（`box_bool_to_wire_pinwire`，抖动）；开关开
   vs 默认关探针 0 回归 / 0 消失 / 0 新增；对照图
   `artifacts/p7_zoom_{a1,b}_brace.png`（单竖线+斜线 → 双线括号+"/"字符）。
   默认关像素零回归为结构性保证（新绘制调用全部在 env 门控内，默认 0 时调用序列
   与 P6 逐条相同）。
+- **验证（10-10，默认档 1→0 复验，Debug + Release 各一轮 `--shot`）**：probe_diff.py
+  join 判定全部 PASS（0 回归 / 0 消失 / 0 新增 / 0 集合变化；Debug brace1/brace2、Release
+  默认档 对基线 tc3 均逐项一致）。像素差**有且仅有**副线及其收口被删——典型
+  `bbox=(247,y,248,y+70) ndiff=70`；`f6_parallel_online.png` bbox=(247,4303,248,4373)；
+  Release 默认档与 Debug brace1（默认 0）`f6` **像素逐位相同（ndiff=0）**＝Release 行为
+  与 Debug 一致；`LD_BRACE=1` 轮 `f6` 与基线 tc3 同（副线仍在）＝双线档仍可达、只差这
+  一条副线。对照图 `artifacts/p7_zoom_c{1,2,3}_brace_single_*.png`（旧＝双竖线，新＝单竖线）。
+  注：首轮 brace0 因构建失败未部署新 DLL 而"零差异"（假绿，已剔除）；`ld_layout_active`/
+  `rs_no_en_ir` 判红与 `rs_noen_after_contact` 红波浪抖动系并行会话/已知异步推送所致，
+  双档同现，与本项无关（待并行会话收工后复看）。
 
 ### 4-P7 附：监控管线廉价半步（G11 条件 emit + G12 可见区过滤）—— 2026-10-09
 
@@ -759,3 +784,48 @@ Debug 构建 exit=0 ；Release 构建 exit=0 ；--selftest 两遍 SELFTEST OK（
 **已知坑**：`--shot` 同一二进制两轮之间有内在抖动（合成点击落空、时序窗口），判读按"集合差"
 而不是单条判定；后台另有并行会话在改同一工作树（`editor/main.cpp`、`ladder/*`），
 基线比对要认准"同一次构建 + 相邻两轮"。
+
+---
+
+## 11. 并联通用树落地记录（2026-10-09 晚）
+
+**口径**：并联只有一条版面算法（CODESYS `Visit(IBoxTreeParallel)` 口径）—— 逐支路递归、
+块的进出口行取首支路、括号高由末支路推。旧的"喂养 / 普通并联"两条各自算版面的专用分支退役。
+
+**结构**
+
+| 位置 | 变更 |
+|---|---|
+| `draw.cpp:1165-1182` | 规划器段头：明确 `LdBuildBounds` 是**唯一版面出处**，四处消费点各只调一次 |
+| `draw.cpp:1242` `LdBuildBounds` | 规划器本体（原样保留喂充分支的算式，作为**唯一**实现）；副作用契约不变（推进 `m_feedLaneBase`） |
+| `draw.cpp:1197` `LdAllocFeedLanes` | 降级为规划器内部步骤（唯一调用方 = `LdBuildBounds`） |
+| `draw.cpp:3395-3403` `CountWidthOfElement` | 并联入口 → `LdBuildBounds(...).wCols`（宽度契约：用完恢复车道基线） |
+| `draw.cpp:3431-3437` `CountHeightOfElement` | 并联入口 → `LdBuildBounds(...).hRows`（不恢复基线，与旧净推进量一致） |
+| `draw.cpp:469-495` `MeasureElementCols` | 并联分支 → 用规划器的 `boxCol`（列宽表请求），旧内联算式删 |
+| `draw.cpp:7587-7905` `DrawElement` | 落笔：单条成员循环（`memberN` 逐成员递归到自己的带上），**去向**决定收尾 —— RAIL（右/左复接竖线，`7824` 起）/ PIN（收线进方块引脚 + 方块垫在最上层，`7742` 起） |
+| 删除 | `LdReportBoundsMismatch` + `s_boundsCheckDepth`（唯一出处后无第二算可对拍）；模拟态 `"+"` 特例（CODESYS 无此图元） |
+
+**副作用契约（改并联前必读）**
+- `CountWidthOfElement` 的并联入口**保存/恢复** `m_feedLaneBase`（宽度递归不改基线）；
+  `CountHeightOfElement` 的并联入口**不恢复**（净推进量与旧内联路径相同）。
+- 喂养腿的行号在两处口径不同：`LdBounds::laneRow/pinRow` 是**引脚行栅格单位**（1 单位 =
+  `INSN_PIN_PITCH` = 2 字符行）；落笔侧的 `legLane[]/legPin[]` 是**字符行**（×`INSN_PIN_PITCH`）。
+- 被喂方块**不在**成员循环里画（要先量框缘、再垫在收线之上）；`m_feedLegRow` 只当标志位用
+  （`>= 0`），值是行号但不被消费。
+
+**验证（2026-10-09 20:05-20:20）**
+
+```
+Debug 构建 exit=0（20:05:19）/ Release 构建 exit=0（20:06:57），0 error
+--shot 全量一轮（build/shot2.log，EXIT=4）+ 与 15:13 基线（build/shot_recovered2.log）时序 diff：
+  · 判定序列 78 行 vs 78 行，唯一差异 = 已知抖动 stcall_out_conn / stcall_out_conn_roundtrip
+    （PASS → SKIP (no Motor box)）
+  · 全部带数值判定逐项一致（含 rs_no_en/rs_noen_insert_after/box_input_value_chip 三个
+    基线本就 FAIL 的项、toolbox_empty_box NoEN 4→5→5、box_en_inactive 灰显行=19、
+    feed_pin_ux PASS、g6_pin_repin PASS）
+  · 布局诊断：ld_layout_active PASS (level=4 advMismatch=0 powMismatch=0 boundsMismatch=0
+    enGray=8)、ld_matrix_residual PASS、ld_reg_stable PASS、feedpin_model PASS
+```
+
+**注**：`ld_layout_active` 的 `layouts/cells` 累计数会随夹具场景链漂移（SKIP 多则重建少），
+不作为回归判据；判据是差值集合与 `*Mismatch=0`。

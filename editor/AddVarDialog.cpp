@@ -32,7 +32,7 @@ QStringList BasicTypeNames()
 }  // namespace
 
 AddVarDialog::AddVarDialog(const QString& name, const QString& pouName,
-                           QWidget* parent)
+                           QWidget* parent, const QString& defaultType)
     : QDialog(parent)
 {
     setWindowTitle(tr("添加变量"));
@@ -61,7 +61,10 @@ AddVarDialog::AddVarDialog(const QString& name, const QString& pouName,
     m_type = new QComboBox(this);
     m_type->addItems(BasicTypeNames());
     m_type->setEditable(true);   // 允许 ARRAY / 自定义类型名
-    m_type->setCurrentText(QStringLiteral("BOOL"));
+    // 预选类型由调用点点名（B-2 的槽类型提示）；空值按历史默认 BOOL 兜底
+    m_type->setCurrentText(defaultType.trimmed().isEmpty()
+                               ? QStringLiteral("BOOL")
+                               : defaultType.trimmed());
     m_init = new QLineEdit(this);
     m_init->setPlaceholderText(tr("如 FALSE / 0 / 'abc'"));
     m_comment = new QLineEdit(this);

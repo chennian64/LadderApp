@@ -101,6 +101,8 @@ nlohmann::json SfcToJson(const SfcChart& c) {
         if (t.priority != 0) tj["priority"] = t.priority;
         // 条件语言：空 = ST（不写键，旧工程/旧版本互不干扰）；非空才写
         if (!t.language.empty()) tj["lang"] = t.language;
+        // jump token: sparse key (old projects read nothing = false)
+        if (t.jump) tj["jump"] = true;
         trans.push_back(std::move(tj));
     }
     j["transitions"] = std::move(trans);
@@ -256,6 +258,7 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
             tr.condition = t.value("condition", "");
             // 旧文件没有 lang → "ST"，行为与之前逐字一致（那时条件只能写 ST）
             tr.language = t.value("lang", std::string("ST"));
+            tr.jump = t.value("jump", false);
             if (!SfcIsValidActionLanguage(tr.language)) {
                 std::string list;
                 for (const std::string& l : kActionLangs)

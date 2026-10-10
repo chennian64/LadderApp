@@ -134,6 +134,9 @@ struct SfcTransition {
     // `{"t1", {"s0"}, {"s1"}, "START", 2}` 这样的位置初始化，把新字段插进中间
     // 会让原来给 priority 的那一项静默变成语言名。
     std::string language;
+    // Jump-token transition (SFC jump to a step): no condition body, appended
+    // at the end on purpose (positional aggregate init in tests/editor).
+    bool jump = false;
 };
 
 // 受支持的动作限定符 —— 单一事实源：编辑器下拉、JSON 校验、编译检查共用此表。

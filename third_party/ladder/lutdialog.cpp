@@ -152,7 +152,8 @@ static void MakeFixedControls(BOOL forPwl)
     // 拦住时不关窗，让用户改名或就地补声明。Points 是纯数字、表格值是字面量，不查。
     QObject::connect(ButtonBox, &QDialogButtonBox::accepted, LutDialog, [=] {
         if(!EditorServices::CheckOperandNames(
-               { DestTextbox->text().trimmed(), IndexTextbox->text().trimmed() })) {
+               { DestTextbox->text().trimmed(), IndexTextbox->text().trimmed() },
+               LD_OPER_HINT_NUM)) {
             DestTextbox->setFocus();
             DestTextbox->selectAll();
             return;

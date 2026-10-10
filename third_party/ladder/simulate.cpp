@@ -240,6 +240,7 @@ void Simulate::PushMonitorValues(const std::map<std::string,long long>& numeric,
         // 不清会让上一次仿真的位/数值混进这一次监视的显示）。usedFlags 是
         // "变量用途登记"，与运行值无关，保留。
         _needRedraw = TRUEQ;
+        _varDirty = true;   // 首进＝全体着色/芯片都可能变：保守全可见重画
         for(auto &kv : _singleBitItems) kv.second.powered = FALSEQ;
         for(auto &kv : _variables) {
             kv.second.val = 0;
@@ -290,6 +291,7 @@ void Simulate::PushMonitorValues(const std::map<std::string,long long>& numeric,
             CollectMonitorBitNames();
             ApplyMonitorNumeric(numeric);
             _needRedraw = TRUEQ;   // 中间码重建＝模型变过：本拍按"有变"处理
+            _varDirty = true;      // 重建后槽位指针全换：脏台账对不上号，保守全画
         }
         _intPc = 0;
         SimulateIntCode();
@@ -374,6 +376,7 @@ void Simulate::ClearMonitorValues()
 {
     _monitorText.clear();
     _monitorActive = false;
+    _varDirty = true;   // 监视态全清：着色整体回退，保守全可见重画
     emit Update();
 }
 
@@ -394,6 +397,7 @@ void Simulate::SetForceMarks(const std::map<std::string,std::string>& forced,
         return;   // 没变就不重绘（监视帧 200ms 一次，避免无谓刷新）
     _forceText = forced;
     _preparedText = prepared;
+    _varDirty = true;   // F/准备值标记散布在各名字旁，定位不了：全可见重画
     emit Update();
 }
 
@@ -758,14 +762,18 @@ void Simulate::SetLeafState(IntOp* a)
     char valueName[MAX_NAME_LEN];
     int bit=0;
     if(!IntUtil::GetNameAndBit(a->name1,valueName,bit)){
-        if(*(a->poweredAfter)!=SingleBitOn(a->name1))
+        if(*(a->poweredAfter)!=SingleBitOn(a->name1)) {
             _needRedraw=TRUEQ;
+            _powDirty.insert(a->poweredAfter);   // G11：脏槽位
+        }
         *(a->poweredAfter)=SingleBitOn(a->name1);
     }else{
         auto get=GetSimulationVariable(valueName);
         auto pw=(get&(BitMask(bit)))!=0;
-        if(*(a->poweredAfter) != pw)
+        if(*(a->poweredAfter) != pw) {
             _needRedraw = TRUEQ;
+            _powDirty.insert(a->poweredAfter);   // G11：脏槽位
+        }
         *(a->poweredAfter) = pw;
     }
 }
@@ -780,12 +788,52 @@ void Simulate::SimulateIntCode()
     auto ic=_intCodeBuilder->GetIntCode();
     auto icl=_intCodeBuilder->GetIntCodeLen();
     for(; _intPc < icl; _intPc++) {
+        // LD breakpoints (CODESYS IHasModifiableBreakpoints / BreakPointList):
+        // rung-level and element-level entries share this table and fire on
+        // the first op of the rung / element. The pcs are top-level sequential
+        // positions, so a plain pc compare is exact and cheap. The cycle runs
+        // to completion; SimulateOneCycle stops the timer afterwards.
+        if(!_bpCycleHit) {
+            bool hit = false;
+            const bool stepping = (_stepPc >= 0);
+            if(!_bpPcs.empty()) {
+                for(const BpEntry &bp : _bpPcs) {
+                    if(bp.pc != _intPc) continue;
+                    // In a step cycle the stream re-runs from pc 0, so stops
+                    // at or before the position we just left would freeze
+                    // again before the marker ever moves. Stepping means
+                    // "advance past the current hit": ignore those.
+                    if(stepping && bp.pc <= _bpHitPc) continue;
+                    _bpCycleHit = true;
+                    _bpHitRung = bp.rung;
+                    _bpHitLeaf = bp.leaf;   // B-4: nullptr = rung-level hit
+                    _bpHitPc = _intPc;
+                    hit = true;
+                    break;
+                }
+            }
+            // F11 step: freeze on the armed target pc. Checked after the
+            // breakpoint table so a coinciding breakpoint keeps its leaf info.
+            if(!hit && stepping && _intPc == _stepPc) {
+                _bpCycleHit = true;
+                _bpHitRung = _stepRung;
+                _bpHitLeaf = nullptr;
+                _bpHitPc = _intPc;
+            }
+            if(_bpCycleHit) {
+                // any freeze consumes the one-shot step target
+                _stepPc = -1;
+                _stepRung = -1;
+            }
+        }
         IntOp *a = &ic[_intPc];
         switch(a->op) {
             case INT_SIMULATE_NODE_STATE:
                 if(strcmp(a->name1,"$rung_top")==0){
-                    if(*(a->poweredAfter) != SingleBitOn(a->name1))
+                    if(*(a->poweredAfter) != SingleBitOn(a->name1)) {
                         _needRedraw = TRUEQ;
+                        _powDirty.insert(a->poweredAfter);   // G11：脏槽位（含梯级门控）
+                    }
                     *(a->poweredAfter) = SingleBitOn(a->name1);
                 }
                 break;
@@ -842,6 +890,7 @@ void Simulate::SimulateIntCode()
                     a->literal && a->name1[0] != '$')
                 {
                     _needRedraw = TRUEQ;
+                    _varDirty = true;   // G11：值变了但定位不到元件，退全可见重画
                 }
                 SetSimulationVariable(a->name1, a->literal);
                 break;
@@ -851,6 +900,7 @@ void Simulate::SimulateIntCode()
                     GetSimulationVariable(a->name2))
                 {
                     _needRedraw = TRUEQ;
+                    _varDirty = true;
                 }
                 SetSimulationVariable(a->name1,
                     GetSimulationVariable(a->name2));
@@ -865,6 +915,7 @@ void Simulate::SimulateIntCode()
                     a->name1[0] != '$')
                 {
                     _needRedraw = TRUEQ;
+                    _varDirty = true;
                 }
                 SetSimulationReal(a->name1, a->realLit);
                 break;
@@ -873,6 +924,7 @@ void Simulate::SimulateIntCode()
                 if(GetSimulationReal(a->name1) != GetSimulationReal(a->name2))
                 {
                     _needRedraw = TRUEQ;
+                    _varDirty = true;
                 }
                 SetSimulationReal(a->name1, GetSimulationReal(a->name2));
                 break;
@@ -901,6 +953,7 @@ void Simulate::SimulateIntCode()
                 if(GetSimulationReal(a->name1) != r && a->name1[0] != '$')
                 {
                     _needRedraw = TRUEQ;
+                    _varDirty = true;
                 }
                 SetSimulationReal(a->name1, r);
                 break;
@@ -1033,6 +1086,7 @@ void Simulate::SimulateIntCode()
 math:
                     if(GetSimulationVariable(a->name1) != v) {
                         _needRedraw = TRUEQ;
+                        _varDirty = true;
                         SetSimulationVariable(a->name1, v);
                     }
                     break;
@@ -1190,6 +1244,11 @@ void Simulate::SimulateOneCycle(BOOL forceRefresh)
     if(_simulating)
         return;
 
+    // 梯级断点暂停中：定时器已停，这里是防止残留的定时 tick/手动单周期
+    // 把暂停状态悄悄冲掉
+    if(_bpPaused)
+        return;
+
     _simulating = TRUEQ;
     _needRedraw = FALSEQ;
 
@@ -1201,6 +1260,17 @@ void Simulate::SimulateOneCycle(BOOL forceRefresh)
 
     _intPc = 0;
     SimulateIntCode();
+    // B-1：本地强制值盖回。放在周期尾 —— 程序本拍写进去的值在这里被盖掉，
+    // 下一拍照常读到强制值（"谁都改不动"的本地口径）；显示取的是盖回后的
+    // 存储，所以画面也稳定停在强制值上。
+    ApplyLocalForces();
+    // 本周期穿过了断点，或武装了单周期（F10）：执行完整个周期（保证画面
+    // 状态自洽）后停摆
+    if((_bpCycleHit || _stepAtCycleEnd) && !_bpPaused) {
+        _bpPaused = true;
+        _stepAtCycleEnd = false;
+        _drawWindow->KillTimer(_drawWindow, TIMER_SIMULATEQ);
+    }
     if(_drawWindow!=nullptr){
         if(_needRedraw || _simulateRedrawAfterNextCycle || forceRefresh) {
             Update();
@@ -1209,6 +1279,119 @@ void Simulate::SimulateOneCycle(BOOL forceRefresh)
         if(_needRedraw) _simulateRedrawAfterNextCycle = TRUEQ;
     }
     _simulating = FALSEQ;
+}
+
+//-----------------------------------------------------------------------------
+// Breakpoints: rebuild the hit table on simulate start / recompile. Rung-level
+// pcs come from rungFirstOpPc (registered by the last generation run); B-4
+// element-level entries come from IntCodeBuilder::elemBreakpointPcs, which the
+// generator recorded as (pc, rung, leaf) for every breakpointed element.
+//-----------------------------------------------------------------------------
+void Simulate::ReloadBreakpoints(void)
+{
+    _bpPcs.clear();
+    _bpCycleHit = false;
+    _bpHitRung = -1;
+    _bpHitLeaf = nullptr;
+    _bpHitPc = -1;
+    _stepPc = -1;
+    _stepRung = -1;
+    _stepAtCycleEnd = false;
+    if(_intCodeBuilder == nullptr || _plc == nullptr) return;
+    for(int i = 0; i < _plc->numRungs && i < MAX_RUNGS; i++) {
+        if(_plc->rungs[i] == nullptr || !_plc->rungs[i]->breakpoint) continue;
+        // CODESYS Enable/Disable Breakpoint：禁用的断点留在表里供显示，但不停
+        if(_plc->rungs[i]->breakpointOff) continue;
+        const int pc = _intCodeBuilder->rungFirstOpPc[i];
+        if(pc >= 0) _bpPcs.push_back(BpEntry{pc, i, nullptr});
+    }
+    for(const IntCodeBuilder::ElemBpEntry &e : _intCodeBuilder->elemBreakpointPcs) {
+        // 元素级同理：leaf 上的禁用标志在装载/编辑后都有效（指针由最后一次
+        // 产码登记，重编会清表重建，不存在悬空）
+        if(e.leaf != nullptr && e.leaf->breakpointOff) continue;
+        _bpPcs.push_back(BpEntry{e.pc, e.rung, e.leaf});
+    }
+}
+
+void Simulate::BreakpointContinue(void)
+{
+    _bpPaused = false;
+    _bpCycleHit = false;
+    _bpHitRung = -1;
+    _bpHitLeaf = nullptr;
+    _bpHitPc = -1;
+    _stepPc = -1;
+    _stepRung = -1;
+    _stepAtCycleEnd = false;
+    if(IsInSimulateMode()) StartSimulationTimer();
+}
+
+//-----------------------------------------------------------------------------
+// F11 "step": pick the next stop after the last hit in execution order.
+// Candidates are the breakpoint table (both levels) plus every rung
+// boundary, so with no breakpoints in the way the marker walks rung by
+// rung. Stops that follow the current pc win; otherwise the search wraps,
+// exactly like the cyclic stream itself (e.g. only one rung -> its own
+// boundary is all there is, and the step becomes a no-op).
+//-----------------------------------------------------------------------------
+bool Simulate::NextStopAfter(int afterPc, int *pc, int *rung, ElemLeaf **leaf) const
+{
+    // Candidates: every breakpoint entry plus every rung boundary. First
+    // pass takes the nearest stop strictly after afterPc (in pc order, which
+    // is the execution order); if that set is empty the second pass wraps
+    // around the cycle and takes the nearest stop before afterPc.
+    auto scan = [&](bool wrapped, bool *found) {
+        auto step = [&](int cpc, int crung, ElemLeaf *cleaf) {
+            if(cpc < 0) return;
+            if(!wrapped && cpc <= afterPc) return;
+            if(wrapped && cpc >= afterPc) return;
+            if(!*found) {
+                *pc = cpc; *rung = crung; *leaf = cleaf;
+                *found = true;
+                return;
+            }
+            if(cpc < *pc) { *pc = cpc; *rung = crung; *leaf = cleaf; }
+            else if(cpc == *pc && cleaf != nullptr && *leaf == nullptr) {
+                // same pc on both tables: the breakpoint entry is richer
+                *rung = crung; *leaf = cleaf;
+            }
+        };
+        for(const BpEntry &bp : _bpPcs) step(bp.pc, bp.rung, bp.leaf);
+        if(_intCodeBuilder != nullptr && _plc != nullptr) {
+            for(int i = 0; i < _plc->numRungs && i < MAX_RUNGS; i++) {
+                if(_plc->rungs[i] == nullptr) continue;
+                step(_intCodeBuilder->rungFirstOpPc[i], i, nullptr);
+            }
+        }
+    };
+    bool found = false;
+    scan(false, &found);
+    if(!found) scan(true, &found);
+    return found;
+}
+
+void Simulate::BreakpointStep(void)
+{
+    if(!_bpPaused) return;
+    if(_plc == nullptr) return;
+    int pc = -1, rung = -1;
+    ElemLeaf *leaf = nullptr;
+    if(!NextStopAfter(_bpHitPc, &pc, &rung, &leaf)) return;   // no other stop
+    _stepPc = pc;
+    _stepRung = rung;
+    _stepAtCycleEnd = false;
+    _bpPaused = false;
+    _bpCycleHit = false;
+    if(IsInSimulateMode()) StartSimulationTimer();
+}
+
+void Simulate::BreakpointStepCycle(void)
+{
+    if(!_bpPaused) return;
+    _stepAtCycleEnd = true;
+    _bpPaused = false;
+    _bpCycleHit = false;
+    if(IsInSimulateMode()) StartSimulationTimer();
 }
 void Simulate::SetAttached(bool attached)
 {
@@ -1245,6 +1428,9 @@ void Simulate::ExitSimulation(void)
 {
     SetAttached(false);
     _simulateRedrawAfterNextCycle = FALSEQ;
+    // B-1：退出仿真即释放全部本地强制（与运行期"停止/退出即解冻"同口径）
+    _localForced.clear();
+    _localForceText.clear();
 }
 //-----------------------------------------------------------------------------
 // Clear out all the parameters relating to the previous simulation.
@@ -1261,6 +1447,11 @@ bool Simulate::ClearSimulationData(void)
     _monitorText.clear();
     _monitorActive = false;
 
+    // B-1：本地强制表与本次仿真会话同生命周期 —— 重新进入仿真（本函数由
+    // ToggleSimulationMode 的进入分支调用）即清，避免上一轮的强制值借尸还魂。
+    _localForced.clear();
+    _localForceText.clear();
+
     CheckVariableNames();
 
     _simulateRedrawAfterNextCycle = TRUEQ;
@@ -1269,6 +1460,12 @@ bool Simulate::ClearSimulationData(void)
         return false;
     }
 
+    // B-1：本地写值的位名判据与监视快照同源。此前这份清单只在首帧在线快照
+    //（PushMonitorValues）时收集，本地仿真路径没有对应调用点 —— 不补的话
+    // ldIn1 这类普通命名的位在 LocalWriteValue 里会被当成整数字来写。
+    CollectMonitorBitNames();
+
+    ReloadBreakpoints();   // 重编后断点 pc 表跟着刷新
     SimulateOneCycle(TRUEQ);
     return true;
 }
@@ -1396,6 +1593,168 @@ void Simulate::SimulationToggleContact(char *name)
     SetSingleBit(name, !SingleBitOn(name));
     UpdateSettings();
 }
+
+//-----------------------------------------------------------------------------
+// 本地写值/强制/释放（B-1，语义详见 simulate.h 处的说明）。位名判据与监视
+// 快照（ApplyMonitorNumeric）同源：X/Y/R 前缀的 I/O ∪ 中间码里按位用过的
+// 名字（CollectMonitorBitNames）—— ldIn1 这类普通命名的位才不会被当字写。
+//-----------------------------------------------------------------------------
+// 位文本折值：TRUE/FALSE（大小写不限）与 1/0。折不动返回 false。
+static bool LocalParseBitText(const QString& text, BOOL* out)
+{
+    const QString t = text.trimmed();
+    if(t.compare(QStringLiteral("TRUE"), Qt::CaseInsensitive) == 0 ||
+       t == QStringLiteral("1")) {
+        *out = TRUEQ;
+        return true;
+    }
+    if(t.compare(QStringLiteral("FALSE"), Qt::CaseInsensitive) == 0 ||
+       t == QStringLiteral("0")) {
+        *out = FALSEQ;
+        return true;
+    }
+    return false;
+}
+
+bool Simulate::ApplyLocalSlot(char* name, const LocalForceSlot& slot)
+{
+    switch(slot.kind) {
+    case 0:
+        if(SingleBitOn(name) != slot.bit) { SetSingleBit(name, slot.bit); return true; }
+        return false;
+    case 1:
+        if(GetSimulationVariable(name) != slot.num) {
+            SetSimulationVariable(name, slot.num);
+            return true;
+        }
+        return false;
+    default:
+        if(GetSimulationReal(name) != slot.real) {
+            SetSimulationReal(name, slot.real);
+            return true;
+        }
+        return false;
+    }
+}
+
+void Simulate::ApplyLocalForces(void)
+{
+    if(_localForced.empty())
+        return;
+    bool changed = false;
+    for(const auto& kv : _localForced) {
+        // 进表时已过 MAX_NAME_LEN 校验，这里只读名字
+        char buf[MAX_NAME_LEN];
+        strcpy(buf, kv.first.c_str());
+        if(ApplyLocalSlot(buf, kv.second))
+            changed = true;
+    }
+    if(changed) {
+        // 值被盖回：定位不到具体元件，按 G11 口径退全可见重画
+        _varDirty = true;
+        _needRedraw = TRUEQ;
+    }
+}
+
+bool Simulate::LocalWriteValue(const QString& name, const QString& text,
+                               bool asForce, QString* why)
+{
+    const QString n = name.trimmed();
+    if(n.isEmpty()) {
+        if(why != nullptr) *why = QString::fromUtf8(Lang::Tr("变量名为空"));
+        return false;
+    }
+    const QByteArray nb = n.toUtf8();
+    if(nb.size() >= MAX_NAME_LEN) {
+        if(why != nullptr) *why = QString::fromUtf8(Lang::Tr("变量名过长"));
+        return false;
+    }
+    char buf[MAX_NAME_LEN];
+    strcpy(buf, nb.constData());
+
+    const bool isBit = buf[0]=='X' || buf[0]=='Y' || buf[0]=='R' ||
+                       _monitorBitNames.count(buf) > 0;
+    const QString t = text.trimmed();
+    LocalForceSlot slot;
+    if(isBit) {
+        BOOL b = FALSEQ;
+        if(!LocalParseBitText(t, &b)) {
+            if(why != nullptr)
+                *why = QString::fromUtf8(Lang::Tr("位变量需要 TRUE/FALSE（或 1/0）"));
+            return false;
+        }
+        slot.kind = 0;
+        slot.bit = b;
+    } else {
+        bool dOk = false;
+        const double d = t.toDouble(&dOk);
+        bool iOk = false;
+        const long long i = t.toLongLong(&iOk);
+        if(IsRealVariable(buf) || (dOk && !iOk)) {
+            // REAL 槽按浮点吃；文本是浮点字面量（3.5 / 1e3）也按实数走
+            if(!dOk) {
+                if(why != nullptr)
+                    *why = QString::fromUtf8(Lang::Tr("该变量是 REAL，需要浮点值"));
+                return false;
+            }
+            slot.kind = 2;
+            slot.real = d;
+        } else if(iOk) {
+            slot.kind = 1;
+            slot.num = static_cast<SWORD>(i);
+        } else {
+            if(why != nullptr)
+                *why = QString::fromUtf8(
+                    Lang::Tr("需要十进制整数或浮点数（位变量用 TRUE/FALSE）"));
+            return false;
+        }
+    }
+
+    // 先写穿一次：写值＝这一次；强制＝立刻生效 + 登记（之后每拍重施）
+    const bool changed = ApplyLocalSlot(buf, slot);
+    if(asForce) {
+        _localForced[buf] = slot;
+        _localForceText[buf] = t.toStdString();
+    }
+    if(changed) {
+        _varDirty = true;
+        _needRedraw = TRUEQ;
+        emit Update();
+    }
+    return true;
+}
+
+bool Simulate::LocalReleaseForce(const QString& name)
+{
+    const std::string key = name.toStdString();
+    if(_localForced.erase(key) == 0)
+        return false;
+    _localForceText.erase(key);
+    return true;
+}
+
+int Simulate::LocalReleaseAllForces(void)
+{
+    const int n = static_cast<int>(_localForced.size());
+    _localForced.clear();
+    _localForceText.clear();
+    return n;
+}
+
+bool Simulate::IsLocalForced(const QString& name, QString* textOut) const
+{
+    const auto it = _localForceText.find(name.toStdString());
+    if(it == _localForceText.end())
+        return false;
+    if(textOut != nullptr) *textOut = QString::fromStdString(it->second);
+    return true;
+}
+
+std::map<std::string,std::string> Simulate::LocalForceTexts() const
+{
+    return _localForceText;
+}
+
 Simulate::Simulate(PlcProgram* plc,IntCodeBuilder* builder,DrawWidget* drawWindow):
     _plc(plc),_intCodeBuilder(builder),_drawWindow(drawWindow)
 {

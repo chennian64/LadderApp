@@ -32,6 +32,9 @@ const char kKeyRestoreLayout[] = "ui/restoreLayout";
 const char kKeyCase[] = "find/caseSensitive";
 const char kKeyWord[] = "find/wholeWords";
 const char kKeyRegex[] = "find/regex";
+// 与 EditorWindow::askDeclareName 读的那个键同名（B-2）：两处必须一致，
+// 否则"选项里关了自动声明、提交新名字时仍被静默声明"。
+const char kKeyAutoDeclare[] = "ld/autoDeclare";
 }
 
 OptionsDialog::OptionsDialog(QWidget* parent) : MDialog(parent)
@@ -149,6 +152,26 @@ void OptionsDialog::buildGeneralPage(QWidget* page)
     findTip->setWordWrap(true);
     findLay->addWidget(findTip);
     lay->addWidget(findBox);
+
+    // ---- 智能编码 ----
+    auto* smartBox = new QGroupBox(tr("智能编码"), page);
+    auto* smartLay = new QVBoxLayout(smartBox);
+    m_autoDeclare = new QCheckBox(
+        tr("自动声明未声明的变量（提交新名字时直接按槽类型建声明，不再逐条弹窗）"),
+        page);
+    m_autoDeclare->setToolTip(
+        tr("与 CODESYS 智能编码的「自动声明」同口径：触点/线圈/RS 等位槽声明成 "
+           "BOOL，数学/比较/定时值等字槽声明成 INT。\n"
+           "关掉后回到三选一引导（添加变量… / 仍使用这个名字 / 回去改名）。"));
+    smartLay->addWidget(m_autoDeclare);
+    auto* smartTip = new QLabel(
+        tr("开（默认）＝ CODESYS 的 SmartCoding→自动声明：连续输入或批量拖放"
+           "不再被逐条弹窗拦停；拼错的名字会被静默建槽，属预期取舍。"),
+        page);
+    smartTip->setObjectName(QStringLiteral("hintLabel"));
+    smartTip->setWordWrap(true);
+    smartLay->addWidget(smartTip);
+    lay->addWidget(smartBox);
     lay->addStretch(1);
 }
 
@@ -421,6 +444,7 @@ void OptionsDialog::Load()
     m_findCase->setChecked(s.value(QLatin1String(kKeyCase), false).toBool());
     m_findWord->setChecked(s.value(QLatin1String(kKeyWord), false).toBool());
     m_findRegex->setChecked(s.value(QLatin1String(kKeyRegex), false).toBool());
+    m_autoDeclare->setChecked(s.value(QLatin1String(kKeyAutoDeclare), true).toBool());
 }
 
 OptionsDialog::Values OptionsDialog::Get() const
@@ -433,6 +457,7 @@ OptionsDialog::Values OptionsDialog::Get() const
     v.findCase = m_findCase->isChecked();
     v.findWord = m_findWord->isChecked();
     v.findRegex = m_findRegex->isChecked();
+    v.autoDeclare = m_autoDeclare->isChecked();
     return v;
 }
 
@@ -444,6 +469,7 @@ void OptionsDialog::restoreDefaults()
     m_findCase->setChecked(false);
     m_findWord->setChecked(false);
     m_findRegex->setChecked(false);
+    m_autoDeclare->setChecked(true);   // 内置默认 = 开（CODESYS 同款默认）
 
     // 编辑器页：字体/缩进回内置默认并即时生效，配色两套全部回内置默认
     {

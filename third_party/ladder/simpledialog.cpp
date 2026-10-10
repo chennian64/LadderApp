@@ -80,7 +80,7 @@ LD_EXPORT void SetOperandCheckCallback(OperandCheckCallback cb, void* ctx)
 }
 }
 
-bool EditorServices::CheckOperandNames(const QStringList& names)
+bool EditorServices::CheckOperandNames(const QStringList& names, int typeHint)
 {
     // 没注册钩子（独立跑 ldmicro、或编辑器侧还没建 LD 页）一律放行：
     // 库里没有符号表，判不了也不能瞎判
@@ -88,7 +88,8 @@ bool EditorServices::CheckOperandNames(const QStringList& names)
     for(const QString& n : names) {
         if(n.trimmed().isEmpty()) continue;
         const QByteArray u = n.toUtf8();
-        if(_operandCheck(LD_NAME_ASK, u.constData(), _operandCheckCtx) == 0)
+        if(_operandCheck(LD_NAME_ASK, u.constData(), typeHint,
+                         _operandCheckCtx) == 0)
             return false;   // 宿主拦住：对话框保持打开，让用户改名
     }
     return true;
@@ -97,7 +98,8 @@ bool EditorServices::CheckOperandNames(const QStringList& names)
 void EditorServices::NotifyOperandsCommitted()
 {
     if(_operandCheck == nullptr) return;
-    _operandCheck(LD_NAME_DONE, "", _operandCheckCtx);
+    // DONE 通知不带槽语义：名字已经写回元件，typeHint 无意义，凑齐签名即可
+    _operandCheck(LD_NAME_DONE, "", LD_OPER_HINT_ANY, _operandCheckCtx);
 }
 
 //-----------------------------------------------------------------------------
@@ -250,7 +252,8 @@ static BOOL ShowSimpleDialogImpl(DWORD nameCheckMask, QString title, int boxes,
                                  DWORD fixedFontMask, char **dests,
                                  int nameIdx = -1, int descIdx = -1, char before = 0,
                                  int nameIdx2 = -1, int descIdx2 = -1,
-                                 char before2 = 0, DWORD optionalMask = 0);
+                                 char before2 = 0, DWORD optionalMask = 0,
+                                 int typeHint = LD_OPER_HINT_ANY);
 
 BOOL Dialogs::ShowSimpleDialog(QString title, int boxes,QStringList labels,
                       DWORD numOnlyMask,DWORD alnumOnlyMask,
@@ -277,7 +280,7 @@ static BOOL ShowSimpleDialogImpl(DWORD nameCheckMask, QString title, int boxes,
                                  DWORD fixedFontMask, char **dests,
                                  int nameIdx, int descIdx, char before,
                                  int nameIdx2, int descIdx2, char before2,
-                                 DWORD optionalMask)
+                                 DWORD optionalMask, int typeHint)
 {
     BOOL RetVal = FALSEQ;
 
@@ -326,7 +329,7 @@ static BOOL ShowSimpleDialogImpl(DWORD nameCheckMask, QString title, int boxes,
                 if(before2 != 0 && k == nameIdx2) continue;
                 probe << Textboxes[k]->text().trimmed();
             }
-            if(!EditorServices::CheckOperandNames(probe)) return;
+            if(!EditorServices::CheckOperandNames(probe, typeHint)) return;
             SimpleDialog->accept();
         });
     }
@@ -476,7 +479,7 @@ void Dialogs::ShowTimerDialog(int which, char *delay, char *name)
     // 允许 T，但 '#' 不在集合里），改由确认时的 LdTime::Resolve 逐条判。
     // optionalMask=0x02：bit1 是描述框，留空 = 清空描述（必填的是实例名与整定值）
     if(ShowSimpleDialogImpl(0x5, s, 3, labels, 0x0, 0x1, (1 << 0), dests, 0, 1, 'T',
-                            -1, -1, 0, 0x02)) {
+                            -1, -1, 0, 0x02, LD_OPER_HINT_NUM)) {
         name[0] = 'T';
         strcpy(name+1, nameBuf);
         EditorServices::AddDescription(name,descBuf);
@@ -522,7 +525,7 @@ void Dialogs::ShowCounterDialog(int which, char *maxV, char *name)
     // 掩码 0x5：实例名框（'C' 前缀，Impl 里跳过）+ 预设值框（可写变量名）
     // optionalMask=0x02：bit1 是描述框，留空 = 清空描述
     if(ShowSimpleDialogImpl(0x5, title, 3, labels, 0x0, 0x5, 0x1, dests, 0, 1, 'C',
-                             -1, -1, 0, 0x02)){
+                             -1, -1, 0, 0x02, LD_OPER_HINT_NUM)){
         EditorServices::AddDescription(name,descBuf);
     }
 }
@@ -538,7 +541,7 @@ void Dialogs::ShowRangeDialog(char* max,char* min,char* base,char* op)
     // 四栏全是被比较的操作数（无描述框、无前缀实例名），都是必填真变量槽。
     // 原先第 5 栏是 ENO 引出槽（掩码 0x1f/optionalMask 0x10），ENO 机制下线后删除。
     ShowSimpleDialogImpl(0xf, title, 4, labels, 0x0, 0xf, 0xf, dests,
-                         -1, -1, 0, -1, -1, 0, 0);
+                         -1, -1, 0, -1, -1, 0, 0, LD_OPER_HINT_NUM);
 }
 void Dialogs::ShowCmpDialog(int which, char *op1, char *op2)
 {
@@ -583,7 +586,7 @@ void Dialogs::ShowCmpDialog(int which, char *op1, char *op2)
     // 掩码 0x3：两个被比较的操作数，都是必填真变量槽。
     // 原先第 3 栏是 ENO 引出槽（掩码 0x7/optionalMask 0x04），ENO 机制下线后删除。
     ShowSimpleDialogImpl(0x3, title, 2, labels, 0, 0x3, 0x3, dests,
-                         -1, -1, 0, -1, -1, 0, 0);
+                         -1, -1, 0, -1, -1, 0, 0, LD_OPER_HINT_NUM);
 }
 
 void Dialogs::ShowMoveDialog(char *dest, char *src)
@@ -600,8 +603,11 @@ void Dialogs::ShowMoveDialog(char *dest, char *src)
     // 掩码 0x5：dest(bit0) + src(bit2) 两个变量槽要查（bit1/bit3 是描述框，不查）。
     // optionalMask=0xA：两个描述框可留空。
     // 原先 bit4 是 ENO 引出槽（掩码 0x15/optionalMask 含 0x10），ENO 机制下线后删除。
+    // 注意实参个数：before2 位（第 14 个）必须补上那个 0 —— 之前漏了它，
+    // 0xA 落进 before2、optionalMask 丢成默认 0：src 框既没有补全也不进
+    // 符号校验，描述联动查的是 "\n<name>"，两个描述框还变成了必填。
     if(ShowSimpleDialogImpl(0x5, QObject::tr("Move"), 4, labels, 0, 0x5, 0x5, dests,
-                            0, 1, 0, 2, 3, 0xA)){
+                            0, 1, 0, 2, 3, 0, 0xA, LD_OPER_HINT_NUM)){
         if(!IntUtil::IsNumber(dest))
             EditorServices::AddDescription(dest,descDBuf);
         if(!IntUtil::IsNumber(src))
@@ -609,18 +615,23 @@ void Dialogs::ShowMoveDialog(char *dest, char *src)
     }
 }
 
-// RS 复位优先触发器：SET/RESET 位输入实参 + Q 位输出变量
-void Dialogs::ShowRsDialog(char *set, char *reset, char *q, BOOL noEn)
+// RS 复位优先触发器：实例名 + SET/RESET 位输入实参 + Q 位输出变量
+void Dialogs::ShowRsDialog(char *set, char *reset, char *q, char *name, BOOL noEn)
 {
     // 无 EN/ENO 时 SET 就是梯级线接进来的那一位（见 BoxFirstPinOnRung），
     // set 字段不参与产码 —— 标签上直接说清楚，免得用户改了没反应
-    QStringList labels = { noEn ? QObject::tr("置位输入 SET（由梯级线驱动，本框无效）:")
+    QStringList labels = { QObject::tr("实例名（框体上方显示）:"),
+                           noEn ? QObject::tr("置位输入 SET（由梯级线驱动，本框无效）:")
                                 : QObject::tr("置位输入 SET:"),
                            QObject::tr("复位输入 RESET:"),
                            QObject::tr("输出 Q:") };
-    char *dests[] = { set, reset, q };
-    ShowSimpleDialogImpl(0x7, QObject::tr("RS（复位优先触发器）"), 3, labels,
-        0, 0x7, 0x7, dests);
+    char *dests[] = { name, set, reset, q };
+    // SET/RESET/Q（bit1/2/3）是位操作数：查符号表 + BOOL 类型提示；实例名
+    //（bit0）不查 —— 它住在 RS 实例命名空间里（产码状态位的键，见 intcode.cpp
+    // 的 $rs_），不是工程变量，符号表里永远没有它，拦下来只会误报（与定时器
+    // 的 'T' 前缀实例名同理）。alnumOnlyMask 连实例名一起给：标识符字符集。
+    ShowSimpleDialogImpl(0xE, QObject::tr("RS（复位优先触发器）"), 4, labels,
+        0, 0xF, 0xF, dests, -1, -1, 0, -1, -1, 0, 0, LD_OPER_HINT_BOOL);
 }
 
 void Dialogs::ShowMathDialog(int which, char *dest, char *op1, char *op2)
@@ -680,7 +691,7 @@ void Dialogs::ShowMathDialog(int which, char *dest, char *op1, char *op2)
         // optionalMask=0x2：描述框可留空。
         // 原先 bit4 是 ENO 引出槽（掩码 0x1D/optionalMask 含 0x10），ENO 机制下线后删除。
         if(ShowSimpleDialogImpl(0xD, title, 4, labels, 0, 0xD, 0xD, dests,
-                                0, 1, 0, -1, -1, 0, 0x2)){
+                                0, 1, 0, -1, -1, 0, 0x2, LD_OPER_HINT_NUM)){
             if(!IntUtil::IsNumber(dest)){
                 EditorServices::AddDescription(dest,descDBuf);
             }
@@ -693,7 +704,7 @@ void Dialogs::ShowMathDialog(int which, char *dest, char *op1, char *op2)
         // 掩码 0x5：目标(bit0) + 唯一源操作数(bit2) 要查（bit1 是描述框）。
         // optionalMask=0x2：描述框可留空。
         if(ShowSimpleDialogImpl(0x5, title, 3, labels, 0, 0x5, 0x5, dests,
-                                0, 1, 0, -1, -1, 0, 0x2)){
+                                0, 1, 0, -1, -1, 0, 0x2, LD_OPER_HINT_NUM)){
             if(!IntUtil::IsNumber(dest)){
                 EditorServices::AddDescription(dest,descDBuf);
             }
@@ -708,9 +719,12 @@ void Dialogs::ShowShiftRegisterDialog(char *name, int *stages)
 
     QStringList labels = { QObject::tr("Name:"), QObject::tr("Stages:") };
     char *dests[] = { name, stagesStr };
-    // 掩码 0x1：只有名字框是变量槽（位存储基名）；stages 是纯数字
+    // 掩码 0x1：只有名字框是变量槽（位存储基名）；stages 是纯数字。
+    // 类型提示 BOOL：基名的各级 name0..nameN 都是位（intcode.cpp ELEM_SHIFT_REGISTER
+    // 按位拷贝），自动声明/对话框的默认类型都该落在位上。
     ShowSimpleDialogImpl(0x1, QObject::tr("Shift Register"), 2, labels,
-                         0x2, 0x1, 0x1, dests);
+                         0x2, 0x1, 0x1, dests, -1, -1, 0, -1, -1, 0, 0,
+                         LD_OPER_HINT_BOOL);
     *stages = atoi(stagesStr);
 
     if(*stages <= 0 || *stages >= 200) {
@@ -744,16 +758,25 @@ BOOL Dialogs::ShowServoDialog(int *which, ElemLeaf *l)
     QDialogButtonBox *ButtonBox = UiPort::MakeDialogButtons(dlg);
     UiPort::NiceFont(dlg);
 
+    // 实例名（CODESYS SoftMotion 的 MC_* 是 FB 实例，名字显示在框体上方）。
+    // 不查符号表：实例名住在实例命名空间（产码边沿状态位的键，见 intcode.cpp
+    // 的 $sv_），不是工程变量。
+    QLabel *nameLabel = new QLabel(QObject::tr("实例名（框体上方显示）:"), dlg);
+    QLineEdit *nameTextbox = new QLineEdit(dlg);
+    UiPort::NiceFont(nameTextbox);
+    grid->addWidget(nameLabel, 0, 0);
+    grid->addWidget(nameTextbox, 0, 1);
+
     QLabel *axisLabel = new QLabel(QObject::tr("Axis (0-7):"), dlg);
     QLineEdit *axisTextbox = new QLineEdit(dlg);
     UiPort::NiceFont(axisTextbox);
     axisTextbox->setValidator(
         new QRegularExpressionValidator(QRegularExpression("[0-7]")));
 
-    grid->addWidget(axisLabel, 0, 0);
-    grid->addWidget(axisTextbox, 0, 1);
+    grid->addWidget(axisLabel, 1, 0);
+    grid->addWidget(axisTextbox, 1, 1);
 
-    int row = 1;
+    int row = 2;
     QCheckBox *absCheckbox = nullptr;
     QLabel *posLabel = nullptr, *spdLabel = nullptr, *accLabel = nullptr,
            *decLabel = nullptr;
@@ -824,17 +847,19 @@ BOOL Dialogs::ShowServoDialog(int *which, ElemLeaf *l)
     grid->addWidget(ButtonBox, row, 0, 1, 2);
     grid->setSpacing(3);
     // 四个 (var/number) 框都是变量槽：确定时先去编辑器查符号表，未声明就拦住
-    // 让用户改名或就地补声明（与 simple dialog 那批同一道闸、同一张表）
+    // 让用户改名或就地补声明（与 simple dialog 那批同一道闸、同一张表）。
+    // 类型提示 NUM：位置/速度/加减速在产码里都是字变量槽。
     QObject::connect(ButtonBox, &QDialogButtonBox::accepted, dlg, [=] {
         QStringList probe;
         for(QLineEdit* tb : { posTextbox, spdTextbox, accTextbox, decTextbox })
             if(tb != nullptr) probe << tb->text().trimmed();
-        if(!EditorServices::CheckOperandNames(probe)) return;
+        if(!EditorServices::CheckOperandNames(probe, LD_OPER_HINT_NUM)) return;
         dlg->accept();
     });
     QObject::connect(ButtonBox, SIGNAL(rejected()), dlg, SLOT(reject()));
 
     // load current values
+    nameTextbox->setText(l->d.servo.name);
     axisTextbox->setText(l->d.servo.axis);
     if(absCheckbox) absCheckbox->setChecked(strcmp(l->d.servo.abs, "0") != 0);
     if(posTextbox) posTextbox->setText(l->d.servo.position);
@@ -851,6 +876,8 @@ BOOL Dialogs::ShowServoDialog(int *which, ElemLeaf *l)
         {
             LdUtil::Error(Lang::Tr("Axis must be a number between 0 and 7."));
         } else {
+            CopyBack(l->d.servo.name, sizeof(l->d.servo.name),
+                     nameTextbox->text().toUtf8().constData());
             strcpy(l->d.servo.axis, axis.constData());
             if(absCheckbox) {
                 strcpy(l->d.servo.abs, absCheckbox->isChecked() ? "1" : "0");

@@ -26,6 +26,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -603,5 +604,81 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
     const int idx = selectedIdx();
     if(idx < 0 || idx >= cat.count()) return FALSEQ;
     *out = cat[idx];
+    return TRUEQ;
+}
+
+//-----------------------------------------------------------------------------
+// 操作数版输入助手（CODESYS NWLTextCell 的 "..." → InputAssistant 的
+// Variables/ILOperand 分类）：就地编辑一个引脚实参或实例名时，从宿主注入的
+// 符号表词表里搜着挑一个。与上面那个目录助手同款交互，但只有一列候选 ——
+// 操作数没有库/分组/接口那些层级。
+// words 为空（宿主没装 SetOperandWordsCallback）时退化成普通文本输入框：
+// "..." 不能变成"点了没反应"，那样用户只会以为功能坏了。
+//-----------------------------------------------------------------------------
+BOOL Dialogs::ShowOperandAssistant(const QStringList& words, const QString& title,
+                                   const QString& cur, QString* out,
+                                   QWidget* parent)
+{
+    if(out == nullptr) return FALSEQ;
+    if(words.isEmpty()) {
+        bool ok = false;
+        const QString t = QInputDialog::getText(parent, title, title + ":",
+                                                QLineEdit::Normal, cur, &ok);
+        if(!ok) return FALSEQ;
+        *out = t;
+        return TRUEQ;
+    }
+
+    QDialog dlg(parent);
+    dlg.setWindowTitle(title);
+    auto* vbox = new QVBoxLayout(&dlg);
+    auto* search = new QLineEdit(&dlg);
+    search->setPlaceholderText(QObject::tr("搜索符号…"));
+    vbox->addWidget(search);
+    auto* list = new QListWidget(&dlg);
+    list->setUniformItemSizes(true);
+    vbox->addWidget(list, 1);
+    auto* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                     &dlg);
+    vbox->addWidget(box);
+    QObject::connect(box, SIGNAL(accepted()), &dlg, SLOT(accept()));
+    QObject::connect(box, SIGNAL(rejected()), &dlg, SLOT(reject()));
+    QObject::connect(list, &QListWidget::itemDoubleClicked, &dlg, &QDialog::accept);
+
+    // 过滤：子串匹配（大小写不敏感），空串显示全部。候选顺序照宿主词表原序
+    const auto refill = [&](const QString& needle) {
+        list->clear();
+        for(const QString& w : words) {
+            if(!needle.isEmpty() && !w.contains(needle, Qt::CaseInsensitive)) continue;
+            list->addItem(w);
+        }
+        if(list->count() > 0) {
+            list->setCurrentRow(0);
+            // 当前值就在候选里时停到它上面（回车即原样提交，不会误改成第一个）
+            if(!cur.isEmpty()) {
+                for(int i = 0; i < list->count(); i++)
+                    if(list->item(i)->text().compare(cur, Qt::CaseInsensitive) == 0) {
+                        list->setCurrentRow(i);
+                        list->scrollToItem(list->item(i));
+                        break;
+                    }
+            }
+        }
+    };
+    QObject::connect(search, &QLineEdit::textChanged, &dlg,
+                     [&](const QString& t) { refill(t); });
+    refill(QString());
+
+    search->setFocus();
+    search->selectAll();
+    if(Dialogs::Exec(&dlg) != QDialog::Accepted) return FALSEQ;
+    QListWidgetItem* it = list->currentItem();
+    if(it == nullptr) {
+        // 没有候选（搜索无结果）而用户按了确定：把搜索框里的字原样回传，
+        // 等价于"我就是要写这个名字"（未声明名照样能编，宿主会给红线）
+        *out = search->text().trimmed();
+        return TRUEQ;
+    }
+    *out = it->text();
     return TRUEQ;
 }

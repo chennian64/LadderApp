@@ -372,6 +372,13 @@ void IntCodeBuilder::GenSymFeedPin(char *dest)
     EmitName(dest, MAX_NAME_LEN, "$wf_%s%04x", _symTag, _genSymCountFeedPin);
     _genSymCountFeedPin++;
 }
+void IntCodeBuilder::GenSymRsState(char *dest)
+{
+    // RS 锁存位的**回退**键（实例名为空的旧档才走这里）；正常路径按实例名
+    // 出 "$rs_<tag>_<name>"（见 ELEM_RS）
+    EmitName(dest, MAX_NAME_LEN, "$rs_%s%04x", _symTag, _genSymCountRsState);
+    _genSymCountRsState++;
+}
 void IntCodeBuilder::GenSymParThis(char *dest)
 {
     EmitName(dest, MAX_NAME_LEN, "$parThis_%s%04x", _symTag, _genSymCountParThis);
@@ -1153,6 +1160,16 @@ char * IntCodeBuilder::VarFromExprReal(char *expr, char *tempName)
 void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
 {
     ElemLeaf *l = static_cast<ElemLeaf *>(any);
+    // B-4: element-level breakpoint hook (CODESYS BreakPointList is keyed by
+    // the element). Record the pc of the element's first op together with its
+    // rung; Simulate stops the cycle there. Containers are not elements, and
+    // comments/placeholders emit no op of their own - they must not claim the
+    // next element's first pc.
+    if(_bpCurRung >= 0 && which != ELEM_SERIES_SUBCKT &&
+       which != ELEM_PARALLEL_SUBCKT && which != ELEM_COMMENT &&
+       which != ELEM_PLACEHOLDER && l != nullptr && l->breakpoint) {
+        elemBreakpointPcs.push_back(ElemBpEntry{_intCodeLen, _bpCurRung, l});
+    }
     BOOL setLeaf=false;
     switch(which) {
         case ELEM_SERIES_SUBCKT: {
@@ -1569,7 +1586,13 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
 
         // RS 复位优先触发器（Set/Reset 合一）：本级梯级供电（EN）时，
         // SET 置位 Q、RESET 复位 Q。SET 先评估、RESET 后评估 → 两者同时
-        // 有效时复位优先。Q 为位变量，状态由其自身在扫描间保持。
+        // 有效时复位优先。状态由**本盒自己的锁存位**在扫描间保持（FB 实例
+        // 语义，CODESYS 的 RS 是带实例存储的功能块：引脚 Q 的值 = 实例自己
+        // 的锁存输出，Q 操作数只是每次扫描被赋值的下游变量——BoxTreePainter
+        // 的 SetBoxOutputMonitor 取的就是实例输出）。旧实现把锁存直接建在
+        // Q 变量上：多只盒写同一个变量时互相串电（用户实测："逻辑问题，
+        // 没有得电却亮了"——本支路没通，Q 却读到别只盒刚写进共享变量的 1，
+        // 输出引线与喂养收线被点蓝）。
         case ELEM_RS: {
             // noEN=1: the EN/ENO row is gone and, exactly like CODESYS, the
             // first Bool input (SET) takes the rung connection - the incoming
@@ -1582,32 +1605,47 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             char *setVar = LdFeedEmitVarForField(l->d.rs.set);
             char *resetVar = LdFeedEmitVarForField(l->d.rs.reset);
             const bool setFromRung = (l->d.rs.noEN != 0);
+            // 锁存位键 = 实例名（FB 实例语义，与 CODESYS 的 <实例>.<成员> 同构；
+            // 实例名保证程序内唯一，见 Circuit::AddRs/RenameConflictingNames）。
+            // 无名（还没过装载出口的极端旧档）= 退回序号键。
+            char stateName[MAX_NAME_LEN];
+            if(l->d.rs.name[0] != '\0')
+                EmitName(stateName, sizeof(stateName), "$rs_%s_%s",
+                         _symTag, l->d.rs.name);
+            else
+                GenSymRsState(stateName);
             if(setFromRung) {
                 // 无 EN/ENO：EN 那一行不存在，SET 顶上梯级线 —— 入线能量就是
                 // SET（画面上 SET 直接坐在梯级线上，见 BoxFirstPinOnRung）
                 Op(INT_IF_BIT_SET, stateInOut);
-                    Op(INT_SET_BIT, l->d.rs.q);
+                    Op(INT_SET_BIT, stateName);
                 Op(INT_END_IF);
                 Op(INT_IF_BIT_SET, resetVar ? resetVar : l->d.rs.reset);
-                    Op(INT_CLEAR_BIT, l->d.rs.q);
+                    Op(INT_CLEAR_BIT, stateName);
                 Op(INT_END_IF);
+                // Q 操作数 = 输出映射（CODESYS 的 Q=>变量）：每次扫描把实例
+                // 输出写进变量；没填 Q 的盒没有下游可写
+                if(l->d.rs.q[0] != '\0')
+                    Op(INT_COPY_BIT_TO_BIT, l->d.rs.q, stateName);
                 // 画面上 Q 把梯级线带向右方（见 BoxFirstPinOnRung 的摆法），后级
                 // 元件就得由 Q 驱动 —— 与 ST_CALL 输出连接同款（stateInOut :=
-                // 引脚值）。q 是锁存状态，拷贝必须放在两个 IF 之外无条件执行：
+                // 引脚值）。锁存状态拷贝必须放在两个 IF 之外无条件执行：
                 // 复位那一拍 SET 侧能量往往还亮着，放在 IF 里后级会多亮一拍。
-                Op(INT_COPY_BIT_TO_BIT, stateInOut, l->d.rs.q);
+                Op(INT_COPY_BIT_TO_BIT, stateInOut, stateName);
             } else {
                 Op(INT_IF_BIT_SET, stateInOut);
                     Op(INT_IF_BIT_SET, setVar ? setVar : l->d.rs.set);
-                        Op(INT_SET_BIT, l->d.rs.q);
+                        Op(INT_SET_BIT, stateName);
                     Op(INT_END_IF);
                     Op(INT_IF_BIT_SET, resetVar ? resetVar : l->d.rs.reset);
-                        Op(INT_CLEAR_BIT, l->d.rs.q);
+                        Op(INT_CLEAR_BIT, stateName);
                     Op(INT_END_IF);
+                    if(l->d.rs.q[0] != '\0')
+                        Op(INT_COPY_BIT_TO_BIT, l->d.rs.q, stateName);
                 Op(INT_END_IF);
             }
             setLeaf=true;
-            SimLeafState(&(l->poweredAfter), l->d.rs.q);
+            SimLeafState(&(l->poweredAfter), stateName);
             break;
         }
 
@@ -1941,8 +1979,15 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             break;
         }
         case ELEM_ONE_SHOT_RISING: {
+            // 边沿状态位按实例名（CODESYS R_TRIG 的实例自带状态；与插入顺序
+            // 无关、重名才共享——实例名由 Circuit 保证程序内唯一）。无名旧档
+            // 退回序号键。
             char storeName[MAX_NAME_LEN];
-            GenSymOneShot(storeName);
+            if(l->d.oneShot.name[0] != '\0')
+                EmitName(storeName, MAX_NAME_LEN, "$trig_%s_%s",
+                         _symTag, l->d.oneShot.name);
+            else
+                GenSymOneShot(storeName);
 
             Op(INT_COPY_BIT_TO_BIT, Lang::Tr("$scratch"), stateInOut);
             Op(INT_IF_BIT_SET, storeName);
@@ -1953,7 +1998,11 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
         }
         case ELEM_ONE_SHOT_FALLING: {
             char storeName[MAX_NAME_LEN];
-            GenSymOneShot(storeName);
+            if(l->d.oneShot.name[0] != '\0')
+                EmitName(storeName, MAX_NAME_LEN, "$trig_%s_%s",
+                         _symTag, l->d.oneShot.name);
+            else
+                GenSymOneShot(storeName);
         
             Op(INT_COPY_BIT_TO_BIT, Lang::Tr("$scratch"), stateInOut);
 
@@ -2040,7 +2089,13 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             }
 
             char storeName[MAX_NAME_LEN];
-            GenSymOneShot(storeName);
+            // 边沿状态位按实例名（SoftMotion FB 实例自带状态，与插入顺序无关；
+            // 无名旧档退回序号键）
+            if(l->d.servo.name[0] != '\0')
+                EmitName(storeName, MAX_NAME_LEN, "$sv_%s_%s",
+                         _symTag, l->d.servo.name);
+            else
+                GenSymOneShot(storeName);
             Op(INT_IF_BIT_SET, stateInOut);
                 Op(INT_IF_BIT_CLEAR, storeName);
                     if(which == ELEM_SERVO_MOVE) {
@@ -2275,6 +2330,29 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
 
             Op(intOp, l->d.math.dest, op1, op2, opBits);
 
+            // F2 (CODESYS extensible inputs): chain the extra operands onto
+            // dest for the associative families -- dest = dest OP extra[i].
+            // Literals are materialized through the same scratch slots as
+            // op1/op2 (VarFromExpr / VarFromExprReal); blank rows are
+            // placeholder slots, not zeros, and are skipped.
+            if(BoxExtraInputCap(which) > 0) {
+                const int nEx = qMin(l->d.math.extraCount, MAX_BOX_EXTRA_INS);
+                for(int ei = 0; ei < nEx; ei++) {
+                    if(l->d.math.extraIn[ei][0] == '\0') continue;
+                    if(realPath) {
+                        const int fop = (which == ELEM_ADD)
+                            ? INT_SET_VARIABLE_FADD : INT_SET_VARIABLE_FMUL;
+                        char *ex = VarFromExprReal(l->d.math.extraIn[ei],
+                                                   Lang::Tr("$fscratch2"));
+                        Op(fop, l->d.math.dest, l->d.math.dest, ex, 0);
+                    } else {
+                        char *ex = VarFromExpr(l->d.math.extraIn[ei],
+                                               Lang::Tr("$scratch2"));
+                        Op(intOp, l->d.math.dest, l->d.math.dest, ex, 0);
+                    }
+                }
+            }
+
             if(gated) Op(INT_END_IF);
             // ENO 输出实参已下线：ENO 在本引擎里就是能量出线（$rung_top），
             // 没有独立的可落地存储位，理由见 ldmicro.h 的 ElemMove 上方说明。
@@ -2394,6 +2472,11 @@ BOOL IntCodeBuilder::GenerateIntermediateCode()
     Op(INT_SET_BIT, Lang::Tr("$mcr"));
 
     int i;
+    // 断点挂点表复位：每级在进入产码前登记自己的首条 Op 下标
+    for(int i = 0; i < MAX_RUNGS; i++) rungFirstOpPc[i] = -1;
+    // B-4: element-level hooks too - stale entries from the previous compile
+    // must not survive a rebuild.
+    elemBreakpointPcs.clear();
     for(int i = 0; i < _plc->numRungs; i++) {
         if(_plc->rungs[i]->count == 1 &&
             _plc->rungs[i]->contents[0].which == ELEM_COMMENT)
@@ -2411,12 +2494,15 @@ BOOL IntCodeBuilder::GenerateIntermediateCode()
         if(_plc->rungs[i]->disabled) {
             continue;
         }
+        rungFirstOpPc[i] = _intCodeLen;
+        _bpCurRung = i;   // B-4: element-level hooks record this rung
         Comment(Lang::Tr(""));
         Comment(Lang::Tr("start rung %d"), i+1);
         Op(INT_COPY_BIT_TO_BIT, Lang::Tr("$rung_top"), Lang::Tr("$mcr"));
         SimState(&(_plc->rungPowered[i]), Lang::Tr("$rung_top"));
         IntCodeFromCircuit(ELEM_SERIES_SUBCKT, _plc->rungs[i], Lang::Tr("$rung_top"));
     }
+    _bpCurRung = -1;   // B-4: out of rung scope
 
     ResolveJumps();
     // 坐标登记归零：出了产码循环之后（例如装载/IO 表的检查）再报的错不该顶着

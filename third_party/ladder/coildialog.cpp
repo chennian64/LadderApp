@@ -124,7 +124,7 @@ void Dialogs::ShowCoilDialog(BOOL *negated, BOOL *setOnly, BOOL *resetOnly,
             return;
         }
         if(!EditorServices::CheckOperandNames(
-               { QString::fromUtf8(name2) })) {
+               { QString::fromUtf8(name2) }, LD_OPER_HINT_BOOL)) {
             NameTextbox->setFocus();
             NameTextbox->selectAll();
             return;

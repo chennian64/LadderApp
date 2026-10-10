@@ -84,6 +84,9 @@ struct FbdEdge {
     int fromPin = 0;       // 源输出引脚
     std::string to;        // 目标节点 id
     int toPin = 0;         // 目标输入引脚
+    // Pin modifier on the target input (N/! etc.); empty = none. Appended at
+    // the end on purpose (positional aggregate init in tests/editor).
+    std::string mod;
 };
 
 struct FbdGraph {
