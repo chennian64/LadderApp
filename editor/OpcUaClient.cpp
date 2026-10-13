@@ -9,7 +9,7 @@ namespace {
 // open62541 状态码 -> 简短可读文本
 QString StatusText(UA_StatusCode rc)
 {
-    return QStringLiteral("OPC UA 错误：%1")
+    return QObject::tr("OPC UA 错误：%1")
         .arg(QString::fromLatin1(UA_StatusCode_name(rc)));
 }
 
@@ -114,10 +114,10 @@ void OpcUaWorker::disconnectNow()
 void OpcUaWorker::read(quint64 id, const QString& nodeId)
 {
     auto* client = static_cast<UA_Client*>(m_client);
-    if (client == nullptr) { fail(id, QStringLiteral("未连接")); return; }
+    if (client == nullptr) { fail(id, QObject::tr("未连接")); return; }
     UA_NodeId nid;
     if (!ParseNodeId(nodeId, &nid)) {
-        fail(id, QStringLiteral("NodeId 格式非法：%1").arg(nodeId));
+        fail(id, QObject::tr("NodeId 格式非法：%1").arg(nodeId));
         return;
     }
     UA_Variant v;
@@ -129,9 +129,9 @@ void OpcUaWorker::read(quint64 id, const QString& nodeId)
         err = StatusText(rc);
     } else if (UA_Variant_isScalar(&v)) {
         out = VariantToQ(v);
-        if (!out.isValid()) err = QStringLiteral("该节点类型暂不支持显示");
+        if (!out.isValid()) err = QObject::tr("该节点类型暂不支持显示");
     } else {
-        err = QStringLiteral("暂不支持数组节点");
+        err = QObject::tr("暂不支持数组节点");
     }
     UA_Variant_clear(&v);
     UA_NodeId_clear(&nid);
@@ -142,10 +142,10 @@ void OpcUaWorker::read(quint64 id, const QString& nodeId)
 void OpcUaWorker::write(quint64 id, const QString& nodeId, const QVariant& value)
 {
     auto* client = static_cast<UA_Client*>(m_client);
-    if (client == nullptr) { fail(id, QStringLiteral("未连接")); return; }
+    if (client == nullptr) { fail(id, QObject::tr("未连接")); return; }
     UA_NodeId nid;
     if (!ParseNodeId(nodeId, &nid)) {
-        fail(id, QStringLiteral("NodeId 格式非法：%1").arg(nodeId));
+        fail(id, QObject::tr("NodeId 格式非法：%1").arg(nodeId));
         return;
     }
     // 先读节点数据类型，按节点的 OPC UA 类型构造写入值（避免类型不匹配被拒）
@@ -158,7 +158,7 @@ void OpcUaWorker::write(quint64 id, const QString& nodeId, const QVariant& value
     if (rc != UA_STATUSCODE_GOOD) {
         err = StatusText(rc);
     } else if (dt.namespaceIndex != 0) {
-        err = QStringLiteral("非内置数据类型的节点不支持写入");
+        err = QObject::tr("非内置数据类型的节点不支持写入");
     } else {
         switch (dt.identifier.numeric) {
         case 1: { // Boolean
@@ -225,7 +225,7 @@ void OpcUaWorker::write(quint64 id, const QString& nodeId, const QVariant& value
             break;
         }
         default:
-            err = QStringLiteral("该节点的数据类型不支持写入（ns0;i=%1）")
+            err = QObject::tr("该节点的数据类型不支持写入（ns0;i=%1）")
                       .arg(dt.identifier.numeric);
             break;
         }
@@ -244,10 +244,10 @@ void OpcUaWorker::write(quint64 id, const QString& nodeId, const QVariant& value
 void OpcUaWorker::browse(quint64 id, const QString& nodeId)
 {
     auto* client = static_cast<UA_Client*>(m_client);
-    if (client == nullptr) { fail(id, QStringLiteral("未连接")); return; }
+    if (client == nullptr) { fail(id, QObject::tr("未连接")); return; }
     UA_NodeId nid;
     if (!ParseNodeId(nodeId, &nid)) {
-        fail(id, QStringLiteral("NodeId 格式非法：%1").arg(nodeId));
+        fail(id, QObject::tr("NodeId 格式非法：%1").arg(nodeId));
         return;
     }
     UA_BrowseDescription bd;
@@ -352,7 +352,7 @@ void OpcUaClient::Submit(quint64 id, Reply reply)
 void OpcUaClient::Read(const QString& nodeId, Reply reply)
 {
     if (!m_connected || m_worker == nullptr) {
-        if (reply) reply(false, QVariant(), QStringLiteral("OPC UA 未连接"));
+        if (reply) reply(false, QVariant(), QObject::tr("OPC UA 未连接"));
         return;
     }
     const quint64 id = m_nextId++;
@@ -365,7 +365,7 @@ void OpcUaClient::Read(const QString& nodeId, Reply reply)
 void OpcUaClient::Write(const QString& nodeId, const QVariant& value, Reply reply)
 {
     if (!m_connected || m_worker == nullptr) {
-        if (reply) reply(false, QVariant(), QStringLiteral("OPC UA 未连接"));
+        if (reply) reply(false, QVariant(), QObject::tr("OPC UA 未连接"));
         return;
     }
     const quint64 id = m_nextId++;
@@ -378,7 +378,7 @@ void OpcUaClient::Write(const QString& nodeId, const QVariant& value, Reply repl
 void OpcUaClient::Browse(const QString& nodeId, Reply reply)
 {
     if (!m_connected || m_worker == nullptr) {
-        if (reply) reply(false, QVariant(), QStringLiteral("OPC UA 未连接"));
+        if (reply) reply(false, QVariant(), QObject::tr("OPC UA 未连接"));
         return;
     }
     const quint64 id = m_nextId++;
@@ -408,11 +408,11 @@ void OpcUaClient::onRequestResult(quint64 id, bool ok, const QVariant& value,
 
 void OpcUaClient::onClientClosed()
 {
-    FailAllPending(QStringLiteral("OPC UA 连接已断开"));
+    FailAllPending(QObject::tr("OPC UA 连接已断开"));
     if (m_connected || m_connecting) {
         m_connected = false;
         m_connecting = false;
-        emit connectionResult(false, QStringLiteral("连接已关闭"));
+        emit connectionResult(false, QObject::tr("连接已关闭"));
     }
     emit disconnected();
 }

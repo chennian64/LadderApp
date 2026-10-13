@@ -19,10 +19,10 @@
 namespace {
 
 const char* kVendorBeckhoff = "Beckhoff";
-const char* kVendorInovance = "汇川（Inovance）";
-const char* kVendorVirtual = "虚拟从站（ethercatsim）";
-const char* kVendorOther = "通用";
-const char* kVendorUser = "用户 ESI 库";
+const char* kVendorInovance = QT_TRANSLATE_NOOP("QObject", "汇川（Inovance）");
+const char* kVendorVirtual = QT_TRANSLATE_NOOP("QObject", "虚拟从站（ethercatsim）");
+const char* kVendorOther = QT_TRANSLATE_NOOP("QObject", "通用");
+const char* kVendorUser = QT_TRANSLATE_NOOP("QObject", "用户 ESI 库");
 
 // 内置型号表。位/通道数只用于"一键生成 IO 位/加轴"的便利操作；真要按 PDO 精确
 // 映射仍然走 ESI 导入对话框（那里解析真实 ESI）。
@@ -37,42 +37,42 @@ struct BuiltinRow {
 
 const BuiltinRow kBuiltin[] = {
     // ---- Beckhoff：耦合器 / 数字量 / 模拟量 ----
-    {"EK1100", "EtherCAT 耦合器 EK1100（2 端口，分支起点）", kVendorBeckhoff, "coupler", 0, 0, 0, 0, false},
-    {"EK1110", "EtherCAT 扩展端子 EK1110", kVendorBeckhoff, "coupler", 0, 0, 0, 0, false},
-    {"EK1122", "EtherCAT 分支端子 EK1122（2 个网口）", kVendorBeckhoff, "coupler", 0, 0, 0, 0, false},
-    {"EL1002", "EL1002 2 通道数字量输入（24V DC）", kVendorBeckhoff, "di", 2, 0, 0, 0, false},
-    {"EL1004", "EL1004 4 通道数字量输入（24V DC）", kVendorBeckhoff, "di", 4, 0, 0, 0, false},
-    {"EL1008", "EL1008 8 通道数字量输入（24V DC）", kVendorBeckhoff, "di", 8, 0, 0, 0, false},
-    {"EL1012", "EL1012 2 通道数字量输入（24V DC，滤波 3ms）", kVendorBeckhoff, "di", 2, 0, 0, 0, false},
-    {"EL1014", "EL1014 4 通道数字量输入（24V DC，滤波 3ms）", kVendorBeckhoff, "di", 4, 0, 0, 0, false},
-    {"EL1018", "EL1018 8 通道数字量输入（24V DC，滤波 3ms）", kVendorBeckhoff, "di", 8, 0, 0, 0, false},
-    {"EL1252", "EL1252 2 通道数字量输入（带时间戳）", kVendorBeckhoff, "di", 2, 0, 0, 0, false},
-    {"EL2002", "EL2002 2 通道数字量输出（24V DC）", kVendorBeckhoff, "do", 0, 2, 0, 0, false},
-    {"EL2004", "EL2004 4 通道数字量输出（24V DC）", kVendorBeckhoff, "do", 0, 4, 0, 0, false},
-    {"EL2008", "EL2008 8 通道数字量输出（24V DC，0.5A）", kVendorBeckhoff, "do", 0, 8, 0, 0, false},
-    {"EL2016", "EL2016 16 通道数字量输出（24V DC）", kVendorBeckhoff, "do", 0, 16, 0, 0, false},
-    {"EL2622", "EL2622 2 通道继电器输出", kVendorBeckhoff, "do", 0, 2, 0, 0, false},
-    {"EL3102", "EL3102 2 通道模拟量输入（±10V，16 位）", kVendorBeckhoff, "ai", 0, 0, 2, 0, false},
-    {"EL3104", "EL3104 4 通道模拟量输入（±10V，16 位）", kVendorBeckhoff, "ai", 0, 0, 4, 0, false},
-    {"EL3162", "EL3162 2 通道模拟量输入（0…10V，16 位）", kVendorBeckhoff, "ai", 0, 0, 2, 0, false},
-    {"EL3202", "EL3202 2 通道 RTD 输入（PT100）", kVendorBeckhoff, "ai", 0, 0, 2, 0, false},
-    {"EL4002", "EL4002 2 通道模拟量输出（0…10V，12 位）", kVendorBeckhoff, "ao", 0, 0, 0, 2, false},
-    {"EL4004", "EL4004 4 通道模拟量输出（0…10V，12 位）", kVendorBeckhoff, "ao", 0, 0, 0, 4, false},
-    {"EL4132", "EL4132 2 通道模拟量输出（±10V，16 位）", kVendorBeckhoff, "ao", 0, 0, 0, 2, false},
+    {"EK1100", QT_TRANSLATE_NOOP("QObject", "EtherCAT 耦合器 EK1100（2 端口，分支起点）"), kVendorBeckhoff, "coupler", 0, 0, 0, 0, false},
+    {"EK1110", QT_TRANSLATE_NOOP("QObject", "EtherCAT 扩展端子 EK1110"), kVendorBeckhoff, "coupler", 0, 0, 0, 0, false},
+    {"EK1122", QT_TRANSLATE_NOOP("QObject", "EtherCAT 分支端子 EK1122（2 个网口）"), kVendorBeckhoff, "coupler", 0, 0, 0, 0, false},
+    {"EL1002", QT_TRANSLATE_NOOP("QObject", "EL1002 2 通道数字量输入（24V DC）"), kVendorBeckhoff, "di", 2, 0, 0, 0, false},
+    {"EL1004", QT_TRANSLATE_NOOP("QObject", "EL1004 4 通道数字量输入（24V DC）"), kVendorBeckhoff, "di", 4, 0, 0, 0, false},
+    {"EL1008", QT_TRANSLATE_NOOP("QObject", "EL1008 8 通道数字量输入（24V DC）"), kVendorBeckhoff, "di", 8, 0, 0, 0, false},
+    {"EL1012", QT_TRANSLATE_NOOP("QObject", "EL1012 2 通道数字量输入（24V DC，滤波 3ms）"), kVendorBeckhoff, "di", 2, 0, 0, 0, false},
+    {"EL1014", QT_TRANSLATE_NOOP("QObject", "EL1014 4 通道数字量输入（24V DC，滤波 3ms）"), kVendorBeckhoff, "di", 4, 0, 0, 0, false},
+    {"EL1018", QT_TRANSLATE_NOOP("QObject", "EL1018 8 通道数字量输入（24V DC，滤波 3ms）"), kVendorBeckhoff, "di", 8, 0, 0, 0, false},
+    {"EL1252", QT_TRANSLATE_NOOP("QObject", "EL1252 2 通道数字量输入（带时间戳）"), kVendorBeckhoff, "di", 2, 0, 0, 0, false},
+    {"EL2002", QT_TRANSLATE_NOOP("QObject", "EL2002 2 通道数字量输出（24V DC）"), kVendorBeckhoff, "do", 0, 2, 0, 0, false},
+    {"EL2004", QT_TRANSLATE_NOOP("QObject", "EL2004 4 通道数字量输出（24V DC）"), kVendorBeckhoff, "do", 0, 4, 0, 0, false},
+    {"EL2008", QT_TRANSLATE_NOOP("QObject", "EL2008 8 通道数字量输出（24V DC，0.5A）"), kVendorBeckhoff, "do", 0, 8, 0, 0, false},
+    {"EL2016", QT_TRANSLATE_NOOP("QObject", "EL2016 16 通道数字量输出（24V DC）"), kVendorBeckhoff, "do", 0, 16, 0, 0, false},
+    {"EL2622", QT_TRANSLATE_NOOP("QObject", "EL2622 2 通道继电器输出"), kVendorBeckhoff, "do", 0, 2, 0, 0, false},
+    {"EL3102", QT_TRANSLATE_NOOP("QObject", "EL3102 2 通道模拟量输入（±10V，16 位）"), kVendorBeckhoff, "ai", 0, 0, 2, 0, false},
+    {"EL3104", QT_TRANSLATE_NOOP("QObject", "EL3104 4 通道模拟量输入（±10V，16 位）"), kVendorBeckhoff, "ai", 0, 0, 4, 0, false},
+    {"EL3162", QT_TRANSLATE_NOOP("QObject", "EL3162 2 通道模拟量输入（0…10V，16 位）"), kVendorBeckhoff, "ai", 0, 0, 2, 0, false},
+    {"EL3202", QT_TRANSLATE_NOOP("QObject", "EL3202 2 通道 RTD 输入（PT100）"), kVendorBeckhoff, "ai", 0, 0, 2, 0, false},
+    {"EL4002", QT_TRANSLATE_NOOP("QObject", "EL4002 2 通道模拟量输出（0…10V，12 位）"), kVendorBeckhoff, "ao", 0, 0, 0, 2, false},
+    {"EL4004", QT_TRANSLATE_NOOP("QObject", "EL4004 4 通道模拟量输出（0…10V，12 位）"), kVendorBeckhoff, "ao", 0, 0, 0, 4, false},
+    {"EL4132", QT_TRANSLATE_NOOP("QObject", "EL4132 2 通道模拟量输出（±10V，16 位）"), kVendorBeckhoff, "ao", 0, 0, 0, 2, false},
     // ---- 汇川（Inovance）：远程 IO 与伺服 ----
-    {"GR10-EC", "GR10-EC EtherCAT 耦合器（远程 IO 起点）", kVendorInovance, "coupler", 0, 0, 0, 0, false},
-    {"GL10-1600ENDT", "GL10-1600ENDT 16 点数字量输入", kVendorInovance, "di", 16, 0, 0, 0, false},
-    {"GL10-3200ENDT", "GL10-3200ENDT 32 点数字量输出", kVendorInovance, "do", 0, 32, 0, 0, false},
-    {"IS620N", "IS620N 伺服驱动器（EtherCAT，CoE）", kVendorInovance, "drive", 0, 0, 0, 0, true},
-    {"SV635N", "SV635N 伺服驱动器（EtherCAT，CoE）", kVendorInovance, "drive", 0, 0, 0, 0, true},
-    {"SV660N", "SV660N 伺服驱动器（EtherCAT，CoE）", kVendorInovance, "drive", 0, 0, 0, 0, true},
-    {"SV680N", "SV680N 伺服驱动器（EtherCAT，CoE）", kVendorInovance, "drive", 0, 0, 0, 0, true},
-    {"SV820N", "SV820N 伺服驱动器（EtherCAT，CoE）", kVendorInovance, "drive", 0, 0, 0, 0, true},
+    {"GR10-EC", QT_TRANSLATE_NOOP("QObject", "GR10-EC EtherCAT 耦合器（远程 IO 起点）"), kVendorInovance, "coupler", 0, 0, 0, 0, false},
+    {"GL10-1600ENDT", QT_TRANSLATE_NOOP("QObject", "GL10-1600ENDT 16 点数字量输入"), kVendorInovance, "di", 16, 0, 0, 0, false},
+    {"GL10-3200ENDT", QT_TRANSLATE_NOOP("QObject", "GL10-3200ENDT 32 点数字量输出"), kVendorInovance, "do", 0, 32, 0, 0, false},
+    {"IS620N", QT_TRANSLATE_NOOP("QObject", "IS620N 伺服驱动器（EtherCAT，CoE）"), kVendorInovance, "drive", 0, 0, 0, 0, true},
+    {"SV635N", QT_TRANSLATE_NOOP("QObject", "SV635N 伺服驱动器（EtherCAT，CoE）"), kVendorInovance, "drive", 0, 0, 0, 0, true},
+    {"SV660N", QT_TRANSLATE_NOOP("QObject", "SV660N 伺服驱动器（EtherCAT，CoE）"), kVendorInovance, "drive", 0, 0, 0, 0, true},
+    {"SV680N", QT_TRANSLATE_NOOP("QObject", "SV680N 伺服驱动器（EtherCAT，CoE）"), kVendorInovance, "drive", 0, 0, 0, 0, true},
+    {"SV820N", QT_TRANSLATE_NOOP("QObject", "SV820N 伺服驱动器（EtherCAT，CoE）"), kVendorInovance, "drive", 0, 0, 0, 0, true},
     // ---- 本机运行时真能对接的虚拟从站（ethercatsim）----
-    {"VirtualIo", "虚拟 IO 从站（ethercatsim，16 入 / 16 出）", kVendorVirtual, "io", 16, 16, 0, 0, false},
-    {"VirtualDrive", "虚拟伺服轴（ethercatsim，可跑 MC_* 运动）", kVendorVirtual, "drive", 0, 0, 0, 0, true},
+    {"VirtualIo", QT_TRANSLATE_NOOP("QObject", "虚拟 IO 从站（ethercatsim，16 入 / 16 出）"), kVendorVirtual, "io", 16, 16, 0, 0, false},
+    {"VirtualDrive", QT_TRANSLATE_NOOP("QObject", "虚拟伺服轴（ethercatsim，可跑 MC_* 运动）"), kVendorVirtual, "drive", 0, 0, 0, 0, true},
     // ---- 兜底 ----
-    {"GenericECAT", "通用 EtherCAT 从站（PDO 手填 / 后配 ESI）", kVendorOther, "other", 0, 0, 0, 0, false},
+    {"GenericECAT", QT_TRANSLATE_NOOP("QObject", "通用 EtherCAT 从站（PDO 手填 / 后配 ESI）"), kVendorOther, "other", 0, 0, 0, 0, false},
 };
 
 // 从站记录 -> 目录条目（工程里已有的从站回填目录/拓扑用）
@@ -94,13 +94,19 @@ EcCatalogDevice FromSlave(const ladderapp::EsiDeviceRef& s)
 
 QString EcCatalogDevice::KindLabel() const
 {
-    return QString::fromUtf8(ladderapp::EcatKindLabel(kind.toStdString()));
+    // labels resolve via the "Lang" context (app_en.ts holds CJK-source->English entries; zh passes through)
+    return QCoreApplication::translate("Lang",
+                                       ladderapp::EcatKindLabel(kind.toStdString()));
 }
 
 QString EcCatalogDevice::Detail() const
 {
     QStringList parts;
-    parts << (vendor.isEmpty() ? QStringLiteral("未知厂商") : vendor) << KindLabel();
+    // vendor/name are language-neutral data (used in MIME/caches); display looks them up in the QObject context;
+    // msgids are extracted by the kBuiltin table's QT_TRANSLATE_NOOP ("QObject" context aligned on both sides)
+    parts << (vendor.isEmpty() ? QObject::tr("未知厂商")
+                               : QObject::tr(vendor.toUtf8().constData()))
+          << KindLabel();
     if (diBits > 0) parts << QObject::tr("%1 点 DI").arg(diBits);
     if (doBits > 0) parts << QObject::tr("%1 点 DO").arg(doBits);
     if (aiCh > 0) parts << QObject::tr("%1 通道 AI").arg(aiCh);

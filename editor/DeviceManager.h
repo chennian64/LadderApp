@@ -45,6 +45,13 @@ public:
     explicit DeviceManager(QWidget* parent = nullptr);
 
     bool IsConnected() const { return m_client.IsConnected(); }
+    // whether a connect attempt is in flight (the reconnect poll yields to it; same criterion as DeviceClient)
+    bool IsConnecting() const { return m_client.IsConnecting(); }
+    // Programmatic connect (called after the host launches the virtual PLC): fill the two
+    // boxes on the communication settings page, then reuse doConnect - what the user sees is the pair that actually connected.
+    void ConnectTo(const QString& host, quint16 port);
+    // Explicit disconnect (host tears down the virtual PLC; no-op when not connected)
+    void Disconnect() { m_client.Disconnect(); }
     QString AddressText() const;   // "ip:port"；未连接为空（状态栏用）
     // 设备侧 GetState 的 loaded：工程是否已装载。断点/单步被拒最常见的原因就是它
     // 还是假（"连上了但还没下载"），调用方据此给出人话而不是等设备回一个错误码。

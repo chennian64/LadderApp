@@ -6,6 +6,8 @@
 #include "IlHighlighter.h"
 #include "MDialog.h"
 #include "StHighlighter.h"
+#include "maincontrols.h"  // EditorServices: cross-DLL input-assistant exports
+#include "ToolboxWidget.h"  // ToolboxWidget::DragMime (the drag payload type; one definition)
 
 #include <QBrush>
 #include <QCheckBox>
@@ -14,11 +16,14 @@
 #include <QImage>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDropEvent>   // toolbox drag-drop (common parent of DragEnter/DragMove/Drop)
 #include <QEvent>
 #include <QFont>
 #include <QFontMetrics>
 #include <QFormLayout>
+#include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsSceneMouseEvent>
+#include <QMimeData>
 #include <QGraphicsView>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -42,12 +47,24 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTableWidget>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtMath>
 #include <cmath>
 #include <limits>
 #include <map>
 #include <set>
+
+// maincontrols.h pulls in the ladder-library headers, which include <windows.h>
+// without NOMINMAX; the min/max macros break the std::numeric_limits<...>::max()
+// call sites further down (C2589/C2059). Nothing in this translation unit needs
+// them - it is Qt-only from here on, so drop them.
+#ifdef max
+#undef max
+#endif
+#ifdef min
+#undef min
+#endif
 
 namespace {
 
@@ -104,6 +121,98 @@ QWidget* DialogParent(SfcScene* scene)
                                     : static_cast<QWidget*>(scene->views().first());
 }
 
+//-----------------------------------------------------------------------------
+// Category input assistant (CODESYS' invocation assistant is a tree organized by category: the
+// transition-condition context carries symbol / jump label / keyword, see
+// [SO]SFCJumpLabelsInputAssistantCategory etc.). The library's Dialogs::ShowOperandAssistant has
+// only a flat list -- fine for LD's operand slots (one kind there), but SFC conditions need
+// categories, so the tree is built editor-side with word lists supplied per category by callers.
+// With all three empty (no host symbol hook, no steps yet) it degrades to a text input box:
+// "…" must not become "clicked, nothing happened" -- same rule as the library's.
+//-----------------------------------------------------------------------------
+struct AssistGroup {
+    QString title;
+    QStringList words;
+};
+
+bool ShowGroupedAssistant(QWidget* parent, const QString& title, const QString& cur,
+                          const QVector<AssistGroup>& groups, QString* out)
+{
+    if (out == nullptr) return false;
+    bool any = false;
+    for (const auto& g : groups)
+        if (!g.words.isEmpty()) { any = true; break; }
+    if (!any) {
+        bool ok = false;
+        const QString t = QInputDialog::getText(parent, title, title + ":",
+                                                QLineEdit::Normal, cur, &ok);
+        if (!ok) return false;
+        *out = t;
+        return true;
+    }
+
+    QDialog dlg(parent);
+    dlg.setWindowTitle(title);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* search = new QLineEdit(&dlg);
+    search->setPlaceholderText(QObject::tr("搜索…"));
+    lay->addWidget(search);
+    auto* tree = new QTreeWidget(&dlg);
+    tree->setHeaderHidden(true);
+    tree->setRootIsDecorated(true);
+    lay->addWidget(tree, 1);
+    auto* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                     &dlg);
+    lay->addWidget(box);
+    QObject::connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    QObject::connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    const auto refill = [&](const QString& needle) {
+        tree->clear();
+        for (const auto& g : groups) {
+            QStringList hits;
+            for (const QString& w : g.words)
+                if (needle.isEmpty() || w.contains(needle, Qt::CaseInsensitive))
+                    hits << w;
+            if (hits.isEmpty()) continue;
+            auto* top = new QTreeWidgetItem(tree, QStringList{g.title});
+            for (const QString& w : hits)
+                top->addChild(new QTreeWidgetItem(top, QStringList{w}));
+            top->setExpanded(true);
+        }
+        // select the current value when it is among the candidates (Enter then commits it as-is, picking nothing else)
+        if (!cur.isEmpty()) {
+            for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+                QTreeWidgetItem* t = tree->topLevelItem(i);
+                for (int j = 0; j < t->childCount(); ++j) {
+                    if (t->child(j)->text(0).compare(cur, Qt::CaseInsensitive) == 0) {
+                        tree->setCurrentItem(t->child(j));
+                        tree->scrollToItem(t->child(j));
+                        return;
+                    }
+                }
+            }
+        }
+        if (tree->topLevelItemCount() > 0 &&
+            tree->topLevelItem(0)->childCount() > 0)
+            tree->setCurrentItem(tree->topLevelItem(0)->child(0));
+    };
+    refill(QString());
+    QObject::connect(search, &QLineEdit::textChanged, &dlg,
+                     [&](const QString& t) { refill(t); });
+    QObject::connect(tree, &QTreeWidget::itemDoubleClicked, &dlg,
+                     [&](QTreeWidgetItem* item, int) {
+        if (item != nullptr && item->parent() != nullptr) dlg.accept();
+    });
+
+    if (MDialog::Exec(&dlg) != QDialog::Accepted) return false;
+    QTreeWidgetItem* sel = tree->currentItem();
+    // selecting a category header does not count as picking a word (Enter on a category row must not stuff the category name into the condition)
+    if (sel == nullptr || sel->parent() == nullptr) return false;
+    *out = sel->text(0);
+    return true;
+}
+
 } // namespace
 
 // 步的工具提示：三种角色（普通/初始/终止）都点出来 —— 终止步与初始步画布上
@@ -116,6 +225,11 @@ void SfcStepItem::RefreshToolTip()
     if (isMacro()) t += tr("（宏步：含子图）");
     if (!m_timeout.trimmed().isEmpty())
         t += tr("（步超时：%1）").arg(m_timeout.trimmed());
+    if (!m_minTime.trimmed().isEmpty())
+        t += tr("（最短激活时间：%1）").arg(m_minTime.trimmed());
+    if (!m_entryAction.isEmpty()) t += tr("（进入动作：%1）").arg(m_entryAction);
+    if (!m_exitAction.isEmpty()) t += tr("（离开动作：%1）").arg(m_exitAction);
+    if (m_marked) t += tr("（该步有诊断错误，详见消息面板）");
     setToolTip(t);
 }
 
@@ -131,6 +245,11 @@ SfcStepItem::SfcStepItem(SfcScene* scene, const SfcStep& s)
     m_actions = s.actions;
     m_timeout = QString::fromStdString(s.timeout);
     m_timeoutFlag = QString::fromStdString(s.timeoutFlag);
+    m_minTime = QString::fromStdString(s.minTime);
+    m_entryAction = QString::fromStdString(s.entryAction);
+    m_exitAction = QString::fromStdString(s.exitAction);
+    m_breakpoint = s.breakpoint;
+    m_breakpointOff = s.breakpoint && s.breakpointOff;
     m_subchart = s.subchart;
     setPos(s.x, s.y);
     setFlags(ItemIsMovable | ItemIsSelectable | ItemSendsGeometryChanges);
@@ -189,6 +308,40 @@ void SfcStepItem::setTimeout(const QString& t, const QString& f)
     RefreshToolTip();
 }
 
+// MinTime and the entry/exit action cells: plain stored text, the step dialog
+// validates them before the item is touched (same as setTimeout above).
+void SfcStepItem::setMinTime(const QString& t)
+{
+    m_minTime = t;
+    RefreshToolTip();
+}
+
+void SfcStepItem::setEdgeActions(const QString& entry, const QString& exit)
+{
+    m_entryAction = entry;
+    m_exitAction = exit;
+    RefreshToolTip();
+    update();
+}
+
+// breakpoint marks skip chartChanged: they are not "the chart changed" (that is the exit that
+// dirties the project and drops diagnostic boxes) -- F9's path emits breakpointsChanged instead.
+// Disabled state only applies to an already-set breakpoint.
+void SfcStepItem::setBreakpoint(bool on, bool off)
+{
+    const bool o = on && off;
+    if (m_breakpoint == on && m_breakpointOff == o) return;
+    m_breakpoint = on;
+    m_breakpointOff = o;
+    // the base plate lives in the offscreen cache: without invalidation, F9 looks like "pressed, canvas unchanged"
+    if (cacheMode() != QGraphicsItem::NoCache) {
+        const QGraphicsItem::CacheMode m = cacheMode();
+        setCacheMode(QGraphicsItem::NoCache);
+        setCacheMode(m);
+    }
+    update();
+}
+
 void SfcStepItem::SyncFromChart(const SfcStep& s)
 {
     m_id = QString::fromStdString(s.id);
@@ -198,6 +351,11 @@ void SfcStepItem::SyncFromChart(const SfcStep& s)
     m_actions = s.actions;
     m_timeout = QString::fromStdString(s.timeout);
     m_timeoutFlag = QString::fromStdString(s.timeoutFlag);
+    m_minTime = QString::fromStdString(s.minTime);
+    m_entryAction = QString::fromStdString(s.entryAction);
+    m_exitAction = QString::fromStdString(s.exitAction);
+    m_breakpoint = s.breakpoint;
+    m_breakpointOff = s.breakpoint && s.breakpointOff;
     m_subchart = s.subchart;
     RefreshToolTip();
     setPos(s.x, s.y);
@@ -224,6 +382,25 @@ QPointF SfcStepItem::TopPoint() const
 
 void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
 {
+    // Breakpoint base plate: drawn below the step box ink (following LD's Below layer); enabled =
+    // LightCoral over the whole block, disabled = outline only ("still here, no stop"). The badges'
+    // slots are all taken (macro/E/X top-right, diagnostic red dot bottom-right), so breakpoints use
+    // a plate instead of a dot.
+    if (m_breakpoint) {
+        const QRectF plate = QRectF(-2, -2, kStepW + 4, ItemHeight() + 4);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, false);
+        if (m_breakpointOff) {
+            p->setPen(QPen(QColor(0xF0, 0x80, 0x80), 1.2));
+            p->setBrush(Qt::NoBrush);
+            p->drawRect(plate);
+        } else {
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(0xF0, 0x80, 0x80));
+            p->drawRect(plate);
+        }
+        p->restore();
+    }
     p->setRenderHint(QPainter::Antialiasing);
     // 配色：初始步绿、终止步琥珀（IEC 语义色，内定不开放）、普通步蓝（可配）。
     // IEC 里初始步与终止步都是双框，只靠框形分不出来，颜色 + 工具提示负责点名。
@@ -274,6 +451,58 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
         p->setPen(Qt::white);
         p->drawText(br, Qt::AlignCenter, badge);
         p->setFont(baseFont);
+    }
+
+    // Entry/exit action cells (CODESYS E/X): top-left badges, drawn only when
+    // the slot references an action - the step dialog is the editing entry
+    // point, the badge is the "this step has one" marker (same convention as
+    // the macro badge on the right).
+    if (!m_entryAction.isEmpty() || !m_exitAction.isEmpty()) {
+        const QFont baseFont = p->font();
+        QFont badgeFont = baseFont;
+        badgeFont.setPointSizeF(baseFont.pointSizeF() - 1.0);
+        badgeFont.setBold(true);
+        p->setFont(badgeFont);
+        const QFontMetrics bfm(badgeFont);
+        const QColor badgeBg(0x8a, 0x5c, 0xd6, m_live ? 235 : 170);
+        qreal bx = 4;
+        auto drawBadge = [&](const QString& text) {
+            const qreal bw = bfm.horizontalAdvance(text) + 8;
+            const QRectF br(bx, 4, bw, 14);
+            p->setPen(Qt::NoPen);
+            p->setBrush(badgeBg);
+            p->drawRoundedRect(br, 3, 3);
+            p->setPen(Qt::white);
+            p->drawText(br, Qt::AlignCenter, text);
+            bx += bw + 3;
+        };
+        if (!m_entryAction.isEmpty()) drawBadge(QStringLiteral("E"));
+        if (!m_exitAction.isEmpty()) drawBadge(QStringLiteral("X"));
+        p->setFont(baseFont);
+    }
+
+    // Online cumulative active time: a small line at the step's lower-left (bottom-right holds the
+    // diagnostic badge; they don't fight for space). The host reads it from the $SFC_<pou>_T_<step>
+    // slot the compiler keeps per step (see SfcCompiler 1.6) -- logical clock, the same number as
+    // .T/timeout/qualifiers; wall-clock math would disagree with L/D decisions in actions.
+    if (!m_liveTime.isEmpty()) {
+        const QFont baseFont = p->font();
+        QFont tf = baseFont;
+        tf.setPointSizeF(baseFont.pointSizeF() - 1.0);
+        p->setFont(tf);
+        p->setPen(NodeSubTextColor());
+        p->drawText(QRectF(6, kStepH - 16, kStepW - 24, 13),
+                    Qt::AlignLeft | Qt::AlignVCenter, m_liveTime);
+        p->setFont(baseFont);
+    }
+
+    // Diagnostic attachment (CODESYS MessageIndication): a red dot at the step's lower-right = this
+    // step carries a compile/link error. Bottom-right because macro and E/X badges own the top-right;
+    // message badges must not be mixed into that row.
+    if (m_marked) {
+        p->setPen(Qt::NoPen);
+        p->setBrush(SfcUndeclaredColor());
+        p->drawEllipse(QPointF(kStepW - 9.0, kStepH - 9.0), 4.5, 4.5);
     }
 
     // 动作块（名称 + 限定符[+ 时间]）
@@ -351,8 +580,11 @@ SfcTransitionItem::SfcTransitionItem(SfcScene* scene, const SfcTransition& t,
     for (const auto& f : t.from) m_from << QString::fromStdString(f);
     for (const auto& tt : t.to) m_to << QString::fromStdString(tt);
     m_condition = QString::fromStdString(t.condition);
+    m_language = QString::fromStdString(t.language);
     m_priority = t.priority;
     m_jump = t.jump;
+    m_breakpoint = t.breakpoint;
+    m_breakpointOff = t.breakpoint && t.breakpointOff;
     setPos(pos);
     setFlags(ItemIsMovable | ItemIsSelectable | ItemSendsGeometryChanges);
     if (SfcRenderCacheEnabled())
@@ -382,6 +614,7 @@ void SfcTransitionItem::UpdateToolTip()
         }
         tip += tr("\n跳转（jump）：条件为真时跳到目标步 %1。").arg(target);
     }
+    if (m_marked) tip += tr("\n该转换上有诊断错误（见消息面板对应行）。");
     if (m_live) tip += tr("\n● 当前条件为真");
     setToolTip(tip);
 }
@@ -436,9 +669,27 @@ void SfcTransitionItem::SyncFromChart(const SfcTransition& t)
     m_to.clear();
     for (const auto& tt : t.to) m_to << QString::fromStdString(tt);
     m_condition = QString::fromStdString(t.condition);
+    m_language = QString::fromStdString(t.language);
     m_priority = t.priority;
     m_jump = t.jump;
+    m_breakpoint = t.breakpoint;
+    m_breakpointOff = t.breakpoint && t.breakpointOff;
     UpdateToolTip();
+}
+
+// see SfcStepItem::setBreakpoint: a breakpoint is not "the chart changed"; only invalidating the cache draws the plate
+void SfcTransitionItem::setBreakpoint(bool on, bool off)
+{
+    const bool o = on && off;
+    if (m_breakpoint == on && m_breakpointOff == o) return;
+    m_breakpoint = on;
+    m_breakpointOff = o;
+    if (cacheMode() != QGraphicsItem::NoCache) {
+        const QGraphicsItem::CacheMode m = cacheMode();
+        setCacheMode(QGraphicsItem::NoCache);
+        setCacheMode(m);
+    }
+    update();
 }
 
 // 条件标注（含 [Pn] 前缀）—— boundingRect 量宽与 paint 用同一份，免得画的和
@@ -487,7 +738,11 @@ qreal SfcTransitionItem::jumpNameWidth() const
 // 包围盒：横杠本体（28 命中宽）+ 右侧条件文本；jump 再向右下扩出箭头与目标名
 QRectF SfcTransitionItem::boundingRect() const
 {
-    const qreal left = -kTransW / 2 - 2.0;
+    qreal left = -kTransW / 2 - 2.0;
+    // The diagnostic red dot is drawn OUTSIDE the bar's left end (the right side belongs to the
+    // condition annotation); when present, extend the left bounding edge or clicks outside the rect
+    // get clipped and stop landing.
+    if (m_marked) left = -kTransW / 2 - 15.0;
     qreal right = kTransW / 2 + kTransLabelGap + labelTextWidth() + 8.0;
     qreal top = -13.0;
     qreal bottom = 13.0;
@@ -500,6 +755,22 @@ QRectF SfcTransitionItem::boundingRect() const
 
 void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
 {
+    // breakpoint base plate (same drawing as SfcStepItem::paint): bar + condition annotation sit on the plate
+    if (m_breakpoint) {
+        const QRectF plate = boundingRect().adjusted(-2.0, -2.0, 2.0, 2.0);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, false);
+        if (m_breakpointOff) {
+            p->setPen(QPen(QColor(0xF0, 0x80, 0x80), 1.2));
+            p->setBrush(Qt::NoBrush);
+            p->drawRect(plate);
+        } else {
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(0xF0, 0x80, 0x80));
+            p->drawRect(plate);
+        }
+        p->restore();
+    }
     p->setRenderHint(QPainter::Antialiasing);
     const QRectF bar(-kTransW / 2, -kTransH / 2, kTransW, kTransH);
     p->setPen(Qt::NoPen);
@@ -508,6 +779,15 @@ void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWid
     if (m_live) barColor = Canvas::Color(Canvas::Sfc, Canvas::SfcAccent);
     p->setBrush(isSelected() ? NodeSelColor() : barColor);
     p->drawRect(bar);
+    // Diagnostic attachment (CODESYS MessageIndication): a red dot at the bar's left end = this
+    // transition carries a compile/link error. Distinct from the red wavy underline for "undeclared
+    // variable in the condition": that one is a name lookup failure, this one is the compiler naming
+    // the element. The dot shares the same red (same message: "error here").
+    if (m_marked) {
+        p->setPen(Qt::NoPen);
+        p->setBrush(SfcUndeclaredColor());
+        p->drawEllipse(QPointF(-kTransW / 2 - 8.0, 0.0), 4.5, 4.5);
+    }
     // 多源/多目标不再在横杠边画 48px 短双线 —— 满幅的并行/选择汇流排由
     // SfcBusItem 在 updateLinks/rebuildBuses 里统一画。
 
@@ -733,6 +1013,21 @@ SfcStepItem* SfcScene::stepById(const QString& id) const
     return nullptr;
 }
 
+SfcTransitionItem* SfcScene::transById(const QString& id) const
+{
+    for (SfcTransitionItem* t : m_transitions)
+        if (t->id() == id) return t;
+    return nullptr;
+}
+
+QStringList SfcScene::stepNames() const
+{
+    QStringList out;
+    for (const SfcStepItem* s : m_steps)
+        if (s != nullptr) out << s->stepName();
+    return out;
+}
+
 // 未声明变量标注：转换条件是 ST 表达式，扫出里面的未声明标识符后打标。
 // 每次按当前条件重算（条件可能被双击改过），转换数量是几十级别，重算即可。
 void SfcScene::setUndeclaredNames(const QSet<QString>& lowerNames)
@@ -791,6 +1086,28 @@ void SfcScene::setAncestorStepNames(const QStringList& names)
 {
     m_ancestorSteps = names;
     if (!m_undeclared.isEmpty()) setUndeclaredNames(m_undeclared);
+}
+
+// 输入助手的符号作用域（见头文件）。纯数据，不触发任何重绘/标脏 —— 它只喂对话框。
+void SfcScene::setScopedOperandWords(const QStringList& local, const QStringList& global)
+{
+    m_localWords = local;
+    m_globalWords = global;
+}
+
+// 助手要展示的符号分组。宿主下发过任一份作用域就按局部/全局拆开（CODESYS 的 Variables
+// 类别里这两项本来是两个独立开关）；两份都空 = 宿主没下发，退回单组平表 —— 拆分不该
+// 让任何老调用点失去候选词。
+QList<SfcAssistGroup> SfcScene::operandAssistantGroups() const
+{
+    QList<SfcAssistGroup> out;
+    if (m_localWords.isEmpty() && m_globalWords.isEmpty()) {
+        out.append({tr("符号"), EditorServices::OperandWords()});
+    } else {
+        out.append({tr("局部变量"), m_localWords});
+        out.append({tr("全局变量"), m_globalWords});
+    }
+    return out;
 }
 
 // 整词替换成等长空格：长度不变，条件里其它名字的位置与拼法都不受影响，宿主那边
@@ -854,13 +1171,127 @@ void SfcScene::setLiveSteps(const QSet<QString>& lowerStepNames)
     if (!lowerStepNames.isEmpty()) update();
 }
 
-// 在线：按转换 id 把为真的条件点亮（空集合 = 全部取消）。id 由宿主从编译器
-// 生成的转换真值槽下标反查（见 EditorWindow 的监视频块）
+void SfcScene::setLiveStepTimes(const QMap<QString, QString>& lowerNameToText)
+{
+    m_lastStepTimes = lowerNameToText;   // kept for a later SetShowStepTimes(true)
+    for (SfcStepItem* s : m_steps) {
+        const QString t = lowerNameToText.value(s->stepName().toLower());
+        // Option off (ShowOnlineStepTime disabled): the host keeps pushing, the canvas stays clean.
+        s->setLiveTime(m_showStepTimes ? t : QString());
+    }
+    update();
+}
+
+void SfcScene::SetShowStepTimes(bool on)
+{
+    if (m_showStepTimes == on) return;
+    m_showStepTimes = on;
+    // Replay the last push so a toggle-on is instant (the host's next refresh would also do it,
+    // but that can be a while away -- and off must never leave stale text hanging).
+    for (SfcStepItem* s : m_steps) {
+        const QString t = m_lastStepTimes.value(s->stepName().toLower());
+        s->setLiveTime(on ? t : QString());
+    }
+    update();
+}
+
+// 在线：按转换 id 把为真的条件点亮（空集合 = 全部取消）。id 由宿主从编译器// 生成的转换真值槽下标反查（见 EditorWindow 的监视频块）
 void SfcScene::setLiveTransitions(const QSet<QString>& ids)
 {
     for (SfcTransitionItem* t : m_transitions)
         t->setLive(ids.contains(t->id()));
     update();
+}
+
+// Diagnostic attachment (CODESYS MessageIndication equivalent): project "this element has an
+// error" onto items. Keys follow HighlightElement exactly (step id / step name / transition id,
+// step names case-insensitive) -- the compiler emits exactly these three, and diverging rules
+// would let double-click navigate while the badge fails to draw. Replayed in full every compile:
+// anything off the list must be cleared, or a fixed diagram keeps showing a stale badge --
+// reporting an error that no longer exists (FBD's SetNodeErrors does the same; see the compile
+// exit in EditorWindow).
+void SfcScene::setMarkedElements(const QSet<QString>& keys)
+{
+    for (SfcStepItem* s : m_steps) {
+        const bool on = keys.contains(s->id()) ||
+                        keys.contains(s->stepName()) ||
+                        keys.contains(s->stepName().toLower());
+        s->setMarked(on);
+    }
+    for (SfcTransitionItem* t : m_transitions)
+        t->setMarked(keys.contains(t->id()));
+}
+
+// F9 tri-state: none -> breakpoint -> disabled -> none (the same rule as the FBD canvas).
+bool SfcScene::ToggleBreakpointOnSelected()
+{
+    bool changed = false;
+    for (QGraphicsItem* it : selectedItems()) {
+        if (auto* s = qgraphicsitem_cast<SfcStepItem*>(it)) {
+            if (!s->hasBreakpoint()) s->setBreakpoint(true, false);
+            else if (!s->breakpointOff()) s->setBreakpoint(true, true);
+            else s->setBreakpoint(false, false);
+            changed = true;
+        } else if (auto* t = qgraphicsitem_cast<SfcTransitionItem*>(it)) {
+            if (!t->hasBreakpoint()) t->setBreakpoint(true, false);
+            else if (!t->breakpointOff()) t->setBreakpoint(true, true);
+            else t->setBreakpoint(false, false);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+// recursive helper for SfcScene::ClearBreakpoints: walk a chart model and drop every mark.
+// Macro-step sub-charts nest one chart per step -- the same shape EditorWindow::elementBreakpoints
+// walks when it folds keys into device positions.
+static bool ClearChartBreakpoints(ladderapp::SfcChart* c)
+{
+    bool changed = false;
+    for (auto& s : c->steps) {
+        if (s.breakpoint || s.breakpointOff) {
+            s.breakpoint = false;
+            s.breakpointOff = false;
+            changed = true;
+        }
+        if (!s.subchart.steps.empty() && ClearChartBreakpoints(&s.subchart)) changed = true;
+    }
+    for (auto& t : c->transitions) {
+        if (t.breakpoint || t.breakpointOff) {
+            t.breakpoint = false;
+            t.breakpointOff = false;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+// "Clear all": the debug panel button promises to clear every POU's breakpoints, canvas marks
+// included. Sub-chart marks are cleared in the step's stored sub-chart model too: they carry a
+// layer-chain key and would otherwise keep stopping the debugger invisibly.
+bool SfcScene::ClearBreakpoints()
+{
+    bool changed = false;
+    for (SfcStepItem* s : m_steps) {
+        if (s->hasBreakpoint() || s->breakpointOff()) {
+            s->setBreakpoint(false, false);
+            changed = true;
+        }
+        if (!s->subchart().steps.empty()) {
+            SfcChart c = s->subchart();
+            if (ClearChartBreakpoints(&c)) {
+                s->setSubchart(c);
+                changed = true;
+            }
+        }
+    }
+    for (SfcTransitionItem* t : m_transitions) {
+        if (t->hasBreakpoint() || t->breakpointOff()) {
+            t->setBreakpoint(false, false);
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 // F7 诊断双击定位：SFC 没有"源码行"，诊断带的是画布元素 id
@@ -934,6 +1365,38 @@ void SfcScene::LoadChart(const SfcChart& c)
     updateLinks();
 }
 
+// Load-time self-heal: promote the visually first (topmost-leftmost) step when
+// the chart has steps but no initial one. Mirrors AddStepBelow ("first step
+// becomes initial") and matches the compiler rule "exactly one initial step".
+// Called from SfcEditor::LoadFrom on external loads only - undo/redo replay
+// restores snapshots verbatim, since the user may be in the middle of moving
+// the initial flag between steps.
+bool SfcScene::EnsureInitialStep()
+{
+    if (m_steps.isEmpty()) return false;
+    for (SfcStepItem* s : m_steps)
+        if (s != nullptr && s->isInitial()) return false;
+    // Promote the visual first step (topmost, then leftmost): the list order is
+    // insertion order, which is arbitrary in old / hand-edited files, and the
+    // flag used to land on whatever step happened to be created first.
+    SfcStepItem* pick = nullptr;
+    for (SfcStepItem* s : m_steps) {
+        if (s == nullptr) continue;
+        if (pick == nullptr) {
+            pick = s;
+            continue;
+        }
+        const QPointF ps = s->pos();
+        const QPointF pp = pick->pos();
+        if (ps.y() < pp.y() - 0.5) pick = s;
+        else if (qAbs(ps.y() - pp.y()) <= 0.5 && ps.x() < pp.x()) pick = s;
+    }
+    if (pick == nullptr) return false;
+    pick->setInitial(true);
+    emit chartChanged();   // real content change: undo snapshot + host dirty flag
+    return true;
+}
+
 SfcChart SfcScene::Chart() const
 {
     SfcChart c;
@@ -949,7 +1412,12 @@ SfcChart SfcScene::Chart() const
         st.actions = s->actions();
         st.timeout = s->timeout().trimmed().toStdString();
         st.timeoutFlag = s->timeoutFlag().trimmed().toStdString();
+        st.minTime = s->minTime().trimmed().toStdString();
+        st.entryAction = s->entryAction().trimmed().toStdString();
+        st.exitAction = s->exitAction().trimmed().toStdString();
         st.subchart = s->subchart();   // 宏步子图（空 = 普通步）
+        st.breakpoint = s->hasBreakpoint();
+        st.breakpointOff = s->breakpointOff();
         c.steps.push_back(std::move(st));
     }
     for (SfcTransitionItem* t : m_transitions) {
@@ -958,11 +1426,179 @@ SfcChart SfcScene::Chart() const
         for (const QString& f : t->fromIds()) tr.from.push_back(f.toStdString());
         for (const QString& tt : t->toIds()) tr.to.push_back(tt.toStdString());
         tr.condition = t->condition().toStdString();
+        // ST (and empty) is the model default: omit it so an ST chart keeps its
+        // exact JSON shape on a load/save round-trip. Only a non-ST language is
+        // carried explicitly (this is what keeps IL conditions from being
+        // silently downgraded to ST by a save).
+        const QString lang = t->conditionLanguage();
+        if (!lang.isEmpty() && lang.compare(QStringLiteral("ST"), Qt::CaseInsensitive) != 0)
+            tr.language = lang.toStdString();
         tr.priority = t->priority();
         tr.jump = t->isJump();
+        tr.breakpoint = t->hasBreakpoint();
+        tr.breakpointOff = t->breakpointOff();
         c.transitions.push_back(std::move(tr));
     }
     return c;
+}
+
+// ==================== Sub-graph copy / paste ====================
+//
+// (NextSeq is defined further down; paste needs it for id re-numbering.)
+static long long NextSeq(const QList<SfcStepItem*>& steps,
+                         const QList<SfcTransitionItem*>& trans, char prefix);
+
+// The clip is "selected steps + every transition between them" (same rule as
+// FBD's CollectSelection: carrying only the nodes would paste dangling bars).
+// A transition whose endpoints are only half selected stays on the original
+// canvas - it still describes an edge to a step that is not part of the copy.
+bool SfcScene::CollectSelection(SfcChart* out, QPointF* minPos) const
+{
+    out->actions.clear();   // the action table lives on the root chart
+    out->steps.clear();
+    out->transitions.clear();
+
+    QSet<QString> picked;
+    double x0 = 0, y0 = 0;
+    bool first = true;
+    for (SfcStepItem* s : m_steps) {
+        if (s == nullptr || !s->isSelected()) continue;
+        picked.insert(s->id());
+        SfcStep st;
+        st.id = s->id().toStdString();
+        st.name = s->stepName().toStdString();
+        st.initial = s->isInitial();
+        st.final = s->isFinal();
+        st.x = s->pos().x();
+        st.y = s->pos().y();
+        st.actions = s->actions();
+        st.timeout = s->timeout().trimmed().toStdString();
+        st.timeoutFlag = s->timeoutFlag().trimmed().toStdString();
+        st.minTime = s->minTime().trimmed().toStdString();
+        st.entryAction = s->entryAction().trimmed().toStdString();
+        st.exitAction = s->exitAction().trimmed().toStdString();
+        st.subchart = s->subchart();
+        st.breakpoint = s->hasBreakpoint();
+        st.breakpointOff = s->breakpointOff();
+        out->steps.push_back(std::move(st));
+        if (first) {
+            x0 = s->pos().x();
+            y0 = s->pos().y();
+            first = false;
+        } else {
+            x0 = qMin(x0, s->pos().x());
+            y0 = qMin(y0, s->pos().y());
+        }
+    }
+    if (picked.isEmpty()) return false;
+
+    for (SfcTransitionItem* t : m_transitions) {
+        if (t == nullptr) continue;
+        bool allIn = true;
+        for (const QString& f : t->fromIds())
+            if (!picked.contains(f)) { allIn = false; break; }
+        for (const QString& tt : t->toIds())
+            if (allIn && !picked.contains(tt)) { allIn = false; break; }
+        if (!allIn) continue;
+        SfcTransition tr;
+        tr.id = t->id().toStdString();
+        for (const QString& f : t->fromIds()) tr.from.push_back(f.toStdString());
+        for (const QString& tt : t->toIds()) tr.to.push_back(tt.toStdString());
+        tr.condition = t->condition().toStdString();
+        const QString lang = t->conditionLanguage();
+        if (!lang.isEmpty() && lang.compare(QStringLiteral("ST"), Qt::CaseInsensitive) != 0)
+            tr.language = lang.toStdString();
+        tr.priority = t->priority();
+        tr.jump = t->isJump();
+        tr.breakpoint = t->hasBreakpoint();
+        tr.breakpointOff = t->breakpointOff();
+        out->transitions.push_back(std::move(tr));
+    }
+    *minPos = QPointF(x0, y0);
+    return true;
+}
+
+// Name policy for pasted copies: try the original first, and when it clashes
+// (with a step already on the canvas or with a name this batch handed out,
+// case-insensitive - the same test as the compiler's "step names unique per
+// layer") fall back to <name>_1/_2/...
+static QString UniqueStepName(const QSet<QString>& used, const QString& want)
+{
+    if (!used.contains(want.toLower())) return want;
+    for (int i = 1;; ++i) {
+        const QString cand = want + QLatin1Char('_') + QString::number(i);
+        if (!used.contains(cand.toLower())) return cand;
+    }
+}
+
+void SfcScene::PasteSubGraph(const SfcChart& sub, const QPointF& dropAt)
+{
+    if (m_locked) return;                 // online monitor mode: canvas is read-only
+    if (sub.steps.empty()) return;
+
+    // Existing names (case-insensitive) seed the collision set; every renamed
+    // or fresh copy is inserted so two copies inside one clip never clash.
+    QSet<QString> usedNames;
+    bool hasInitial = false;
+    for (SfcStepItem* s : m_steps) {
+        if (s == nullptr) continue;
+        usedNames.insert(s->stepName().toLower());
+        if (s->isInitial()) hasInitial = true;
+    }
+
+    double x0 = 0, y0 = 0;
+    bool first = true;
+    for (const auto& s : sub.steps) {
+        if (first) { x0 = s.x; y0 = s.y; first = false; }
+        else { x0 = qMin(x0, s.x); y0 = qMin(y0, s.y); }
+    }
+
+    clearSelection();
+    QHash<QString, QString> idMap;   // old id -> new id
+    long long stepN = NextSeq(m_steps, m_transitions, 's');
+    for (const auto& s : sub.steps) {
+        SfcStep c = s;
+        c.id = "s" + std::to_string(stepN++);
+        c.name = UniqueStepName(usedNames, QString::fromStdString(s.name)).toStdString();
+        usedNames.insert(QString::fromStdString(c.name).toLower());
+        // Exactly one initial step is a compile-time rule: a copy must not bring
+        // a second one (cut+paste still keeps it - the source is gone by then).
+        if (hasInitial) c.initial = false;
+        if (c.initial) hasInitial = true;
+        c.x = s.x - x0 + dropAt.x();
+        c.y = s.y - y0 + dropAt.y();
+        // Sub-chart (macro step) rides along verbatim: its layers have their own
+        // id/name namespace and its initial flags are validated per layer.
+        idMap.insert(QString::fromStdString(s.id), QString::fromStdString(c.id));
+
+        auto* it = new SfcStepItem(this, c);
+        m_steps.append(it);
+        addItem(it);
+        it->setSelected(true);
+    }
+    long long transN = NextSeq(m_steps, m_transitions, 't');
+    for (const auto& t : sub.transitions) {
+        SfcTransition tr = t;
+        tr.id = "t" + std::to_string(transN++);
+        bool ok = true;
+        for (auto& f : tr.from) {
+            const QString nid = idMap.value(QString::fromStdString(f));
+            if (nid.isEmpty()) { ok = false; break; }
+            f = nid.toStdString();
+        }
+        for (auto& tt : tr.to) {
+            const QString nid = idMap.value(QString::fromStdString(tt));
+            if (nid.isEmpty()) { ok = false; break; }
+            tt = nid.toStdString();
+        }
+        if (!ok) continue;   // endpoint not in the clip: drop the transition
+        auto* ti = new SfcTransitionItem(this, tr, MidpointOf(tr));
+        m_transitions.append(ti);
+        addItem(ti);
+        ti->setSelected(true);
+    }
+    updateLinks();
+    emit chartChanged();   // undo snapshot + dirty flag
 }
 
 void SfcScene::addLink(const QString& transId)
@@ -1274,9 +1910,9 @@ void SfcScene::SetLocked(bool on)
     update();
 }
 
-void SfcScene::AddStepBelow(SfcStepItem* above)
+SfcStepItem* SfcScene::AddStepBelow(SfcStepItem* above)
 {
-    if (m_locked) return;   // 在线监视/调试态：改图命令一律不走
+    if (m_locked) return nullptr;   // 在线监视/调试态：改图命令一律不走
     SfcStep s;
     const long long n = NextSeq(m_steps, m_transitions, 's');
     s.id = "s" + std::to_string(n);
@@ -1314,12 +1950,209 @@ void SfcScene::AddStepBelow(SfcStepItem* above)
         updateLinks();
     }
     emit chartChanged();
+    return it;
+}
+
+//-----------------------------------------------------------------------------
+// Insert "transition + step" ABOVE the given step: split the existing incoming edge in two
+// (source step -> new step -> this step). Vertical space is freed by shifting "this step and
+// everything below" down one row -- transitions re-snap afterwards via updateLinks; user-placed
+// transitions (follows()==false) keep their position, an insert must not override deliberate
+// placement. Only valid when the step has exactly one incoming edge from a single source:
+// multiple incoming edges are a merge, and inserting above one merge leg would silently rewrite
+// the merge's meaning -- don't guess for the user.
+//-----------------------------------------------------------------------------
+SfcStepItem* SfcScene::AddStepAbove(SfcStepItem* below)
+{
+    if (m_locked || below == nullptr) return nullptr;
+    QList<SfcTransitionItem*> ins;
+    for (SfcTransitionItem* t : m_transitions) {
+        if (t->isJump()) continue;
+        if (t->toIds().contains(below->id())) ins.push_back(t);
+    }
+    if (ins.size() != 1 || ins.first()->fromIds().size() != 1) return nullptr;
+    SfcTransitionItem* tin = ins.first();
+    SfcStepItem* src = stepById(tin->fromIds().first());
+    if (src == nullptr) return nullptr;
+
+    const qreal dy = below->ItemHeight() + 70;   // same row pitch as AddStepBelow
+    for (SfcStepItem* s : m_steps) {
+        if (s == nullptr || s->pos().y() < below->pos().y() - 1.0) continue;
+        s->setPos(s->pos().x(), s->pos().y() + dy);
+    }
+
+    SfcStep ns;
+    const long long n = NextSeq(m_steps, m_transitions, 's');
+    ns.id = "s" + std::to_string(n);
+    ns.name = "Step" + std::to_string(n);
+    ns.x = below->pos().x();
+    ns.y = below->pos().y() - dy;               // lands in the row just freed
+    auto* it = new SfcStepItem(this, ns);
+    m_steps.append(it);
+    addItem(it);
+    it->setSelected(true);
+
+    // the original incoming edge now points at the new step; a transition is added between the new step and below
+    tin->SetEndpoints(tin->fromIds(), QStringList{it->id()});
+    SfcTransition nt;
+    const long long tn = NextSeq(m_steps, m_transitions, 't');
+    nt.id = "t" + std::to_string(tn);
+    nt.from = {it->id().toStdString()};
+    nt.to = {below->id().toStdString()};
+    nt.condition = "FALSE";
+    auto* ti = new SfcTransitionItem(
+        this, nt, (it->BottomPoint() + below->TopPoint()) / 2);
+    m_transitions.append(ti);
+    addItem(ti);
+
+    updateLinks();
+    emit chartChanged();
+    return it;
+}
+
+//-----------------------------------------------------------------------------
+// One new leg of a choice branch: same source step as anchor, another "transition + step", with
+// the new step level with the anchor's target and offset one column sideways. The bus lines need
+// no manual drawing -- rebuildBuses groups "multiple single-target transitions out of one source
+// step" and one updateLinks run produces the choice fork and merge bars (same result as CODESYS'
+// Insert Branch Left/Right: it too just places the leg left or right). Only applies to plain
+// transitions with one source and one sink: adding legs to a multi-end transition on a parallel
+// bar would change the fork kind -- not guessed here.
+//-----------------------------------------------------------------------------
+bool SfcScene::AddBranchLeg(SfcTransitionItem* anchor, bool toRight)
+{
+    if (m_locked || anchor == nullptr) return false;
+    if (anchor->isJump()) return false;
+    if (anchor->fromIds().size() != 1 || anchor->toIds().size() != 1) return false;
+    SfcStepItem* src = stepById(anchor->fromIds().first());
+    SfcStepItem* tgt = stepById(anchor->toIds().first());
+    if (src == nullptr || tgt == nullptr) return false;
+
+    SfcStep ns;
+    const long long n = NextSeq(m_steps, m_transitions, 's');
+    ns.id = "s" + std::to_string(n);
+    ns.name = "Step" + std::to_string(n);
+    // one column = step width + 60px gap (same scale as choice-branch placement); the new step is level with anchor's target
+    ns.x = tgt->pos().x() + (toRight ? 1.0 : -1.0) * (kStepW + 60.0);
+    ns.y = tgt->pos().y();
+    auto* it = new SfcStepItem(this, ns);
+    m_steps.append(it);
+    addItem(it);
+    it->setSelected(true);
+
+    SfcTransition nt;
+    const long long tn = NextSeq(m_steps, m_transitions, 't');
+    nt.id = "t" + std::to_string(tn);
+    nt.from = {src->id().toStdString()};
+    nt.to = {it->id().toStdString()};
+    nt.condition = "FALSE";
+    auto* ti = new SfcTransitionItem(
+        this, nt, (src->BottomPoint() + it->TopPoint()) / 2);
+    m_transitions.append(ti);
+    addItem(ti);
+
+    updateLinks();
+    emit chartChanged();
+    return true;
+}
+
+// Toolbox drags "step" into the canvas (CODESYS' AbstractSFCToolBoxItem + AcceptDropAt):
+//   1) the drop point lies on a transition -- splice the step into that chain (source step ->
+//      new step -> original target), i.e. "insert step above" on the transition's target. If the
+//      target is not unique (merge), do not fake a hit -- that would quietly turn the merge into
+//      "one leg grew a step".
+//   2) the drop point lies on a step -- insert below that step (same feel as the toolbar's
+//      "insert rung").
+//   3) blank space -- start an isolated step at the point; isolated steps are named by the
+//      compiler, not silently waved through.
+// macro=true opens the step's property dialog right after insertion: a macro step without a
+// sub-diagram is half done; let the user draw it on the spot instead of leaving a block that
+// "looks like a macro step but won't compile".
+bool SfcScene::DropStep(const QPointF& at, bool macro)
+{
+    if (m_locked) return false;
+    // Hits always resolve to "the nearest one", never "the first one iterated": a transition's
+    // boundingRect includes its condition annotation on the right (hundreds of pixels); on a dense
+    // page one transition's rect covers a neighbour's bar. First-match semantics would splice the
+    // step into B while the user pressed A's bar -- harder to diagnose than a miss.
+    SfcTransitionItem* hitT = nullptr;
+    qreal bestT = 1e18;
+    for (SfcTransitionItem* t : m_transitions) {
+        if (t == nullptr) continue;
+        if (!t->sceneBoundingRect().adjusted(-24, -24, 24, 24).contains(at)) continue;
+        const qreal d = QLineF(at, t->pos()).length();
+        if (d < bestT) { bestT = d; hitT = t; }
+    }
+    if (hitT != nullptr) {
+        if (hitT->toIds().size() != 1) return false;   // merge: don't guess, and don't fall back to a blank-space landing
+        SfcStepItem* to = stepById(hitT->toIds().first());
+        if (to == nullptr) return false;
+        SfcStepItem* ns = AddStepAbove(to);
+        if (ns == nullptr) return false;
+        if (macro) EditStepDialog(ns);
+        return true;
+    }
+    SfcStepItem* hitS = nullptr;
+    qreal bestS = 1e18;
+    for (SfcStepItem* s : m_steps) {
+        if (s == nullptr) continue;
+        if (!s->sceneBoundingRect().adjusted(-16, -16, 16, 16).contains(at)) continue;
+        const qreal d = QLineF(at, s->pos()).length();
+        if (d < bestS) { bestS = d; hitS = s; }
+    }
+    if (hitS != nullptr) {
+        SfcStepItem* ns = AddStepBelow(hitS);
+        if (ns != nullptr && macro) EditStepDialog(ns);
+        return ns != nullptr;
+    }
+    SfcStep st;
+    const long long n = NextSeq(m_steps, m_transitions, 's');
+    st.id = "s" + std::to_string(n);
+    st.name = "Step" + std::to_string(n);
+    st.x = at.x() - kStepW / 2;
+    st.y = at.y() - kStepH / 2;
+    if (m_steps.isEmpty()) st.initial = true;   // same rule as AddStepBelow: the first step is the initial step
+    auto* it = new SfcStepItem(this, st);
+    m_steps.append(it);
+    addItem(it);
+    it->setSelected(true);
+    updateLinks();
+    emit chartChanged();
+    if (macro) EditStepDialog(it);
+    return true;
+}
+
+// Toolbox drags "transition" into the canvas = adds another branch leg to that step (a second
+// transition from the same source). In this model two steps always already have a transition
+// between them, so "insert another transition" really means adding a choice-branch leg -- the bus
+// lines are drawn by rebuildBuses, no manual work. Left/right depends on which side of the step
+// the drop point lies.
+bool SfcScene::DropBranch(const QPointF& at)
+{
+    if (m_locked) return false;
+    SfcStepItem* hit = nullptr;
+    qreal best = 1e18;
+    for (SfcStepItem* s : m_steps) {
+        if (s == nullptr) continue;
+        if (!s->sceneBoundingRect().adjusted(-16, -16, 16, 16).contains(at)) continue;
+        const qreal d = QLineF(at, s->pos()).length();
+        if (d < best) { best = d; hit = s; }
+    }
+    if (hit == nullptr) return false;
+    QList<SfcTransitionItem*> outs;
+    for (SfcTransitionItem* t : m_transitions) {
+        if (t == nullptr || t->isJump()) continue;
+        if (t->fromIds().size() == 1 && t->fromIds().first() == hit->id() &&
+            t->toIds().size() == 1)
+            outs.push_back(t);
+    }
+    if (outs.isEmpty()) return false;
+    return AddBranchLeg(outs.first(), at.x() >= hit->pos().x());
 }
 
 void SfcScene::ConnectTo(SfcStepItem* from)
 {
     if (from == nullptr) return;
-    if (m_locked) return;   // 在线监视/调试态：接线是改图
     QMenu menu;
     for (SfcStepItem* s : m_steps) {
         if (s == from) continue;
@@ -1400,6 +2233,97 @@ SfcStepItem* SfcScene::SelectedStep() const
     for (SfcStepItem* s : m_steps)
         if (s->isSelected()) return s;
     return nullptr;
+}
+
+// Canvas context menu: the SFC canvas had none at all, so the clipboard had no
+// entry point beyond the main edit menu. Requests are emitted (not executed) -
+// the buffer lives in SfcEditor, one code path with menu/shortcuts/context menu.
+// A right-click on blank canvas keeps the current selection (QGraphicsScene's
+// base handler would clear it before the menu opens, turning "copy" into "copy
+// nothing").
+void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
+{
+    event->accept();
+    QMenu menu;
+    // The items under the drop point decide whether the "insert" group is offered (CODESYS' Insert
+    // Trans/Step Before, Insert Branch Left/Right are likewise enabled per selected element). When
+    // greyed out it must say why -- a user right-clicking a merge bar and not knowing why the buttons
+    // are grey is worse than not having the feature.
+    QGraphicsItem* hit = itemAt(event->scenePos(), QTransform());
+    auto* hitStep = dynamic_cast<SfcStepItem*>(hit);
+    auto* hitTrans = dynamic_cast<SfcTransitionItem*>(hit);
+    QAction* aboveAct = hitStep != nullptr
+        ? menu.addAction(tr("在上方插入步")) : nullptr;
+    QAction* branchLAct = hitTrans != nullptr
+        ? menu.addAction(tr("向左插入分支")) : nullptr;
+    QAction* branchRAct = hitTrans != nullptr
+        ? menu.addAction(tr("向右插入分支")) : nullptr;
+    if (aboveAct != nullptr) {
+        const bool ok = !m_locked &&
+            [&] {
+                int ins = 0;
+                for (SfcTransitionItem* t : m_transitions) {
+                    if (t->isJump()) continue;
+                    if (t->toIds().contains(hitStep->id())) {
+                        ++ins;
+                        if (t->fromIds().size() != 1) return false;
+                    }
+                }
+                return ins == 1;
+            }();
+        aboveAct->setEnabled(ok);
+        if (!ok) aboveAct->setToolTip(tr("这一步不是"
+            "单源单入边的下游（多条入边=汇合，或还没有入边）；"
+            "在汇合点上方插单步会改变汇合语义。改用上方那一步的「在下方插入步」。"));
+    }
+    if (branchLAct != nullptr || branchRAct != nullptr) {
+        const bool ok = !m_locked && !hitTrans->isJump() &&
+                        hitTrans->fromIds().size() == 1 &&
+                        hitTrans->toIds().size() == 1;
+        const QString why = ok ? QString() : tr(
+            hitTrans->isJump() ? "跳转转换只有一条腿，不分叉。"
+                               : "这条转换接的是并行汇流排（多端），加腿会改变分叉类型；"
+                                 "请选中普通（单源单汇）的转换再插分支。");
+        if (branchLAct != nullptr) {
+            branchLAct->setEnabled(ok);
+            if (!ok) branchLAct->setToolTip(why);
+        }
+        if (branchRAct != nullptr) {
+            branchRAct->setEnabled(ok);
+            if (!ok) branchRAct->setToolTip(why);
+        }
+    }
+    if (aboveAct != nullptr || branchLAct != nullptr) menu.addSeparator();
+    QAction* copyAct = menu.addAction(tr("复制"));
+    QAction* cutAct = menu.addAction(tr("剪切"));
+    QAction* pasteAct = menu.addAction(tr("粘贴到此处"));
+    menu.addSeparator();
+    QAction* delAct = menu.addAction(tr("删除（Del）"));
+    QAction* selAllAct = menu.addAction(tr("全选"));
+    const bool hasSel = !selectedItems().isEmpty();
+    copyAct->setEnabled(hasSel);
+    // Editing commands are disabled while the canvas is read-only (online
+    // monitor/debug); copy stays live like in the edit menu.
+    cutAct->setEnabled(hasSel && !m_locked);
+    pasteAct->setEnabled(!m_locked);   // empty buffer silently no-ops
+    delAct->setEnabled(hasSel && !m_locked);
+    QAction* chosen = menu.exec(event->screenPos());
+    if (chosen == nullptr) return;
+    if (chosen == copyAct) emit copyRequested();
+    else if (chosen == cutAct) emit cutRequested();
+    else if (chosen == pasteAct) emit pasteRequested(event->scenePos());
+    else if (chosen == delAct) DeleteSelected();
+    else if (aboveAct != nullptr && chosen == aboveAct) AddStepAbove(hitStep);
+    else if (branchLAct != nullptr && chosen == branchLAct)
+        AddBranchLeg(hitTrans, false);
+    else if (branchRAct != nullptr && chosen == branchRAct)
+        AddBranchLeg(hitTrans, true);
+    else if (chosen == selAllAct) {
+        for (SfcStepItem* s : m_steps)
+            if (s != nullptr) s->setSelected(true);
+        for (SfcTransitionItem* t : m_transitions)
+            if (t != nullptr) t->setSelected(true);
+    }
 }
 
 void SfcScene::Relayout()
@@ -1529,11 +2453,39 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
     // 工程变量，步激活且累计激活时间 T >= 限值时写 1，其余写 0。只填一个会被
     // 编译器点名，这里同样当场拦住（校验在 accepted 里）。
     auto* timeoutEdit = new QLineEdit(item->timeout(), &dlg);
-    timeoutEdit->setPlaceholderText(QStringLiteral("T#5s 或变量名（留空 = 不监视）"));
+    timeoutEdit->setPlaceholderText(QObject::tr("T#5s 或变量名（留空 = 不监视）"));
     auto* tflagEdit = new QLineEdit(item->timeoutFlag(), &dlg);
     tflagEdit->setPlaceholderText(tr("监视位（已声明的 BOOL 变量）"));
     form->addRow(tr("步超时："), timeoutEdit);
     form->addRow(tr("超时监视位："), tflagEdit);
+    // MinTime (CODESYS): the step must stay active this long before its outgoing
+    // transitions are evaluated at all (see SfcModel.hpp). Value rules match the
+    // step timeout: TIME literal or declared variable, empty = no limit.
+    auto* minTimeEdit = new QLineEdit(item->minTime(), &dlg);
+    minTimeEdit->setObjectName(QStringLiteral("sfcMinTime"));   // --shot probe hook
+    minTimeEdit->setPlaceholderText(QObject::tr("T#2s 或变量名（留空 = 不限）"));
+    minTimeEdit->setToolTip(tr("步激活不足该时间时，它的出边转换不判定（编译期校验取值）。"));
+    form->addRow(tr("最短激活时间："), minTimeEdit);
+    // Entry/exit action cells (CODESYS E/X): run once on the step's activation /
+    // deactivation edge. Editable combos seeded with the defined action names;
+    // typed names are checked against the action table on save (same gate as
+    // association references).
+    auto* entryCombo = new QComboBox(&dlg);
+    auto* exitCombo = new QComboBox(&dlg);
+    entryCombo->setObjectName(QStringLiteral("sfcEntryAction"));   // --shot probe hook
+    exitCombo->setObjectName(QStringLiteral("sfcExitAction"));
+    for (QComboBox* cbo : {entryCombo, exitCombo}) {
+        cbo->setEditable(true);
+        cbo->addItem(QString());   // empty = none
+        for (const auto& a : m_actions) cbo->addItem(QString::fromStdString(a.name));
+        cbo->setInsertPolicy(QComboBox::NoInsert);
+    }
+    entryCombo->setCurrentText(item->entryAction());
+    exitCombo->setCurrentText(item->exitAction());
+    entryCombo->setToolTip(tr("步激活沿执行一次的具名动作（可留空）。"));
+    exitCombo->setToolTip(tr("步失活沿执行一次的具名动作（可留空）。"));
+    form->addRow(tr("进入动作："), entryCombo);
+    form->addRow(tr("离开动作："), exitCombo);
     lay->addLayout(form);
 
     // 宏步（内嵌子图）：子图在宿主步激活期间运行、失活即整体复位（见 SfcModel.hpp）。
@@ -1836,6 +2788,34 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
                 return;   // 闸门拦住：不关窗，输入保留
         }
         if (why.isEmpty()) {
+            // Entry/exit cells reference the action table - same rules as
+            // association rows: the name must be an identifier and must exist
+            // (an undefined name is offered for creation instead of being
+            // silently blocked).
+            for (QComboBox* cbo : {entryCombo, exitCombo}) {
+                const QString nm = cbo->currentText().trimmed();
+                if (nm.isEmpty()) continue;
+                if (!QRegularExpression(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"))
+                         .match(nm).hasMatch()) {
+                    why = tr("动作名 '%1' 不是合法标识符。").arg(nm);
+                    break;
+                }
+                if (actionDefined(nm)) continue;
+                const auto ret = QMessageBox::question(
+                    &dlg, tr("编辑步"),
+                    tr("动作 '%1' 还没有定义。创建一个空定义吗？").arg(nm),
+                    QMessageBox::Yes | QMessageBox::No);
+                if (ret == QMessageBox::Yes) {
+                    m_actions.push_back({nm.toStdString(), std::string()});
+                } else {
+                    why = tr("进入/离开动作引用了未定义动作 '%1'。"
+                             "请先在\"动作定义\"里创建它。")
+                              .arg(nm);
+                    break;
+                }
+            }
+        }
+        if (why.isEmpty()) {
             // 互锁是 ST 表达式；指示器是逐个变量名 —— 都过同一道就地校验闸门
             for (int r = 0; r < table->rowCount(); ++r) {
                 auto* ilEdit = qobject_cast<QLineEdit*>(table->cellWidget(r, 3));
@@ -1919,6 +2899,9 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
     item->setFinal(finCheck->isChecked());
     item->setActions(acts);
     item->setTimeout(timeoutEdit->text().trimmed(), tflagEdit->text().trimmed());
+    item->setMinTime(minTimeEdit->text().trimmed());
+    item->setEdgeActions(entryCombo->currentText().trimmed(),
+                         exitCombo->currentText().trimmed());
     // 宏步子图：取消勾选 = 删除（accepted 里已问过）；勾着且编辑过才落回图元
     if (!macroCheck->isChecked()) item->setSubchart(SfcChart{});
     else if (subEdited) item->setSubchart(pendingSub);
@@ -1926,6 +2909,25 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
 }
 
 // ---- 双击转换：条件 + 并行分支端点（多源汇合 / 多目标分叉） ----
+// Drop the assistant's pick into an expression field: replace the identifier at
+// the caret (or insert there when the caret is not on one). A transition
+// condition is a whole expression - replacing the entire text would wipe its
+// other terms out, and the assistant on an ST expression field is also a
+// "replace the current word" action.
+static void InsertIdentifierAtCursor(QLineEdit* edit, const QString& word)
+{
+    const QString text = edit->text();
+    const auto isWordChar = [](QChar c) {
+        return c.isLetterOrNumber() || c == QLatin1Char('_');
+    };
+    int b = edit->cursorPosition();
+    int e = b;
+    while (b > 0 && isWordChar(text.at(b - 1))) --b;
+    while (e < text.size() && isWordChar(text.at(e))) ++e;
+    edit->setText(text.left(b) + word + text.mid(e));
+    edit->setCursorPosition(b + word.length());
+}
+
 void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
 {
     QDialog dlg(DialogParent(this));
@@ -1933,8 +2935,69 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
     auto* lay = new QVBoxLayout(&dlg);
 
     auto* form = new QFormLayout;
+    // Condition row = line edit + "..." assistant button. CODESYS puts its input
+    // assistant on the right edge of a text cell (NWLTextCell.OnButtonClick ->
+    // InputAssistant, Variables category); the word list is the same one the LD
+    // property dialogs and ST completion use (EditorServices::OperandWords).
     auto* condEdit = new QLineEdit(item->condition(), &dlg);
-    form->addRow(tr("条件（ST 表达式）："), condEdit);
+    EditorServices::AttachOperandCompleter(condEdit);   // popup while typing
+    auto* condRow = new QWidget(&dlg);
+    auto* condLay = new QHBoxLayout(condRow);
+    condLay->setContentsMargins(0, 0, 0, 0);
+    condLay->setSpacing(4);
+    condLay->addWidget(condEdit, 1);
+    auto* condAsst = new QToolButton(condRow);
+    condAsst->setText(QStringLiteral("…"));
+    condAsst->setToolTip(tr("输入助手：从符号表里选一个变量插入到光标处"));
+    condLay->addWidget(condAsst);
+    form->addRow(tr("条件："), condRow);
+    // Condition language (IEC 61131-3 6.5): ST expression or IL instruction
+    // list (model field SfcTransition::language). The editor did not store this
+    // field before, so opening a chart with an IL condition and saving it
+    // silently downgraded the condition to ST - now it is selectable and kept.
+    auto* langCombo = new QComboBox(&dlg);
+    for (const auto& l : ladderapp::SfcSupportedActionLanguages())
+        langCombo->addItem(QString::fromStdString(l));
+    {
+        QString cur = item->conditionLanguage();
+        if (cur.isEmpty()) cur = QStringLiteral("ST");
+        const int idx = langCombo->findText(cur, Qt::MatchFixedString);
+        if (idx >= 0) langCombo->setCurrentIndex(idx);
+    }
+    langCombo->setToolTip(tr("条件语言：ST 表达式，或 IL 指令序列（IL 条件下编译器"
+                             "会在指令之后再取一次累加器当判定值）。"));
+    form->addRow(tr("条件语言："), langCombo);
+    // Gate the condition with the scanner table its language calls for: IL
+    // mnemonics are not ST keywords, so the wrong table flags all of them.
+    auto langIsIl = [langCombo] {
+        return langCombo->currentText().compare(QLatin1String("IL"),
+                                               Qt::CaseInsensitive) == 0;
+    };
+    connect(condAsst, &QToolButton::clicked, &dlg, [this, condEdit, &dlg] {
+        // The assistant is modal: focus leaves this dialog while it runs; put
+        // the pick into the edit box and hand the focus back afterwards.
+        // Categories follow CODESYS' transition-condition context: symbols (host word list), jump labels
+        // (step names of this diagram -- a jump's target is a STEP NAME, and the symbol table entry is
+        // the step state variable, so without listing them users could only copy from the canvas), plus
+        // boolean literals and operators.
+        QVector<AssistGroup> groups;
+        // Symbols come scope-split from the host (local / global, CODESYS' Variables category) --
+        // or as the single flat fallback when the host pushed nothing; see operandAssistantGroups().
+        for (const SfcAssistGroup& g : operandAssistantGroups())
+            groups.append({g.title, g.words});
+        groups.append({tr("跳转标签（步名）"), stepNames()});
+        groups.append({tr("布尔字面量与运算符"),
+                       {QStringLiteral("TRUE"), QStringLiteral("FALSE"),
+                        QStringLiteral("AND"), QStringLiteral("OR"),
+                        QStringLiteral("XOR"), QStringLiteral("NOT")}});
+        QString picked;
+        if (!ShowGroupedAssistant(&dlg, tr("输入助手"), condEdit->text(), groups,
+                                  &picked))
+            return;
+        if (picked.isEmpty()) return;
+        InsertIdentifierAtCursor(condEdit, picked);
+        condEdit->setFocus();
+    });
     // IEC 61131-3 的 (PRIORITY := n)（跟随参考 matiec 的 transition_priority）。
     // 0 = 未指定：两条同源转换同拍为真时按图形顺序取第一条；写了数字则小的先胜出
     //（specialValueText 只在最小值生效、不是 0，所以"未指定"写在标签里而不是靠它）
@@ -2051,7 +3114,9 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
         // 过去只等主窗口的防抖红线。这里在"点确定"那一刻去查编译期那一张表，
         // 拦住则不关窗；放行时 gateGraphNames 已顺带排了一次同步重算。
         // 步名由 gateNames 统一挖掉，否则每个引用了步的条件都会误报。
-        if (!gateNames(condEdit->text(), &dlg)) return;
+        // The language combo decides which scanner table the host uses (IL
+        // mnemonics are not ST keywords - the wrong table flags all of them).
+        if (!gateNames(condEdit->text(), &dlg, langIsIl())) return;
         dlg.accept();
     });
     connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
@@ -2066,6 +3131,7 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
         tos << toList->item(i)->data(Qt::UserRole).toString();
 
     item->setCondition(c);
+    item->setConditionLanguage(langCombo->currentText());
     item->setPriority(prioSpin->value());
     item->SetEndpoints(froms, tos);
     item->setJump(jumpCheck->isChecked());   // 变化时内部会补一次 updateLinks
@@ -2164,6 +3230,11 @@ void SfcScene::EditActionsDialog()
             ref += QLatin1Char(')');
             return ref;
         };
+        // Entry/exit cells reference the same table: count them as E / X so the
+        // "no association would run this" hint stays truthful.
+        auto refCell = [](const QString& stepName, QChar tag) {
+            return stepName + QStringLiteral(" (") + tag + QLatin1Char(')');
+        };
         QStringList refs;
         // 根步 + 宏步子图逐层扫：子图里挂的就是同一个定义，漏了会误报"不会执行"
         std::function<void(const SfcChart&, const QString&)> scanSub =
@@ -2175,6 +3246,14 @@ void SfcScene::EditActionsDialog()
                             continue;
                         refs << refOf(prefix + QString::fromStdString(s.name), as);
                     }
+                    if (QString::fromStdString(s.entryAction)
+                            .compare(name, Qt::CaseInsensitive) == 0)
+                        refs << refCell(prefix + QString::fromStdString(s.name),
+                                        QLatin1Char('E'));
+                    if (QString::fromStdString(s.exitAction)
+                            .compare(name, Qt::CaseInsensitive) == 0)
+                        refs << refCell(prefix + QString::fromStdString(s.name),
+                                        QLatin1Char('X'));
                     if (!s.subchart.steps.empty())
                         scanSub(s.subchart, prefix + QString::fromStdString(s.name) +
                                                 QStringLiteral("/"));
@@ -2187,6 +3266,10 @@ void SfcScene::EditActionsDialog()
                     continue;
                 refs << refOf(s->stepName(), as);
             }
+            if (s->entryAction().compare(name, Qt::CaseInsensitive) == 0)
+                refs << refCell(s->stepName(), QLatin1Char('E'));
+            if (s->exitAction().compare(name, Qt::CaseInsensitive) == 0)
+                refs << refCell(s->stepName(), QLatin1Char('X'));
             if (s->isMacro())
                 scanSub(s->subchart(), s->stepName() + QStringLiteral("/"));
         }
@@ -2435,6 +3518,9 @@ SfcEditor::SfcEditor(QWidget* parent, bool subchartMode) : QWidget(parent)
 
     auto* view = new QGraphicsView(new SfcScene(this), this);
     m_scene = qobject_cast<SfcScene*>(view->scene());
+    // Apply the step-time display option at birth (the listener below re-applies it on change).
+    if (m_scene != nullptr)
+        m_scene->SetShowStepTimes(ladderapp::EditorSettings::SfcStepTime());
     view->setRenderHint(QPainter::Antialiasing);
     view->setDragMode(QGraphicsView::RubberBandDrag);
     view->setFrameShape(QFrame::NoFrame);
@@ -2448,6 +3534,11 @@ SfcEditor::SfcEditor(QWidget* parent, bool subchartMode) : QWidget(parent)
     view->setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
     view->installEventFilter(this);  // Del 键删除选中
     view->viewport()->installEventFilter(this);   // Ctrl+滚轮缩放
+    // Toolbox drops (sfc:step / sfc:macro / sfc:trans) are handled by an event filter on the
+    // viewport; acceptDrops must be enabled on the viewport for Qt to deliver them (by default drops
+    // go only to the scene).
+    view->setAcceptDrops(true);
+    view->viewport()->setAcceptDrops(true);
     m_view = view;
     lay->addWidget(view, 1);
 
@@ -2473,6 +3564,10 @@ SfcEditor::SfcEditor(QWidget* parent, bool subchartMode) : QWidget(parent)
     connect(m_scene, &SfcScene::chartChanged, this, &SfcEditor::contentChanged);
     // 撤销快照：内容每次变化先记录上一状态
     connect(m_scene, &SfcScene::chartChanged, this, [this] { RecordSnapshot(); });
+    // Canvas context-menu clipboard commands (drop point = right-click pos)
+    connect(m_scene, &SfcScene::copyRequested, this, &SfcEditor::CopySelection);
+    connect(m_scene, &SfcScene::cutRequested, this, &SfcEditor::CutSelection);
+    connect(m_scene, &SfcScene::pasteRequested, this, &SfcEditor::PasteSelectionAt);
     m_currentSnap = Snapshot();
 }
 
@@ -2512,6 +3607,26 @@ void SfcEditor::AutoLayout()
     if (m_scene != nullptr) m_scene->Relayout();
 }
 
+// A breakpoint is not "editing the chart": online-watch/debug states must still set them (paused
+// on one step, the next breakpoint has to be placed right then), so m_editLocked is ignored; it
+// also skips chartChanged -- that exit dirties the project and drops diagnostic badges, while a
+// breakpoint is neither a semantic change nor a new diagnostic.
+bool SfcEditor::ToggleBreakpoint()
+{
+    if (m_scene == nullptr) return false;
+    if (!m_scene->ToggleBreakpointOnSelected()) return false;
+    emit breakpointsChanged();
+    return true;
+}
+
+bool SfcEditor::ClearBreakpoints()
+{
+    if (m_scene == nullptr) return false;
+    if (!m_scene->ClearBreakpoints()) return false;
+    emit breakpointsChanged();
+    return true;
+}
+
 void SfcEditor::SetZoom(double z)
 {
     z = qBound(kZoomMin, z, kZoomMax);
@@ -2536,10 +3651,63 @@ void SfcEditor::ZoomBy(double factor)
 
 bool SfcEditor::eventFilter(QObject* watched, QEvent* event)
 {
+    // ---- toolbox drags "step / macro step / transition" into the canvas (CODESYS' AcceptDropAt hanging drop) ----
+    // drop events land on the viewport. Only sfc:-prefixed payloads are claimed; others (ld:/fbd:/…) are refused --
+    // accepting without a landing spot turns the cursor into a false "can drop" signal, worse than refusing.
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove ||
+        event->type() == QEvent::Drop) {
+        // Qt6 exposes no QDragEvent layer: DragEnter inherits DragMove inherits Drop,
+        // so taking payload/position via the common parent QDropEvent is enough (acceptProposedAction lives there too)
+        auto* de = static_cast<QDropEvent*>(event);
+        const QString role = [&] {
+            if (!de->mimeData()->hasFormat(QLatin1String(ToolboxWidget::DragMime())))
+                return QString();
+            return QString::fromUtf8(de->mimeData()->data(
+                QLatin1String(ToolboxWidget::DragMime())));
+        }();
+        if (!role.startsWith(QStringLiteral("sfc:")))
+            return QWidget::eventFilter(watched, event);
+        if (event->type() != QEvent::Drop) {
+            de->acceptProposedAction();
+            return true;
+        }
+        de->acceptProposedAction();
+        const QPointF at = m_view != nullptr
+            ? m_view->mapToScene(de->position().toPoint()) : QPointF();
+        bool ok = false;
+        if (role == QLatin1String("sfc:trans")) ok = m_scene->DropBranch(at);
+        else ok = m_scene->DropStep(at, role == QLatin1String("sfc:macro"));
+        if (!ok) {
+            // The drop did not land (canvas read-only, on a non-spliceable transition, or the step has no
+            // branchable outgoing edge): say why nothing happened; don't let users think dragging broke.
+            QMessageBox::information(
+                m_view, tr("插入 SFC 元素"),
+                tr("落点上没有能接住它的元素（画布只读、转换是汇合/跳转、"
+                   "或那枚步没有单条出边可分支）。\n可以改拖到空白处放一枚孤立步起手。"));
+        }
+        return true;
+    }
     if (event->type() == QEvent::KeyPress) {
         auto* ke = static_cast<QKeyEvent*>(event);
         if (ke->key() == Qt::Key_Delete) {
             m_scene->DeleteSelected();
+            return true;
+        }
+        // F9 = breakpoint tri-state. The toolbar's "connect & run" holds the same key as a window-level
+        // shortcut; the ShortcutOverride branch below claims it first so this one gets its turn (same
+        // trick as the FBD and LD canvases).
+        if (ke->key() == Qt::Key_F9 && !ke->modifiers()) {
+            // Nothing selected -> the toggle is a no-op; report it in the status bar instead of
+            // eating the key silently (same exit as the FBD canvas).
+            if (!ToggleBreakpoint())
+                emit hintMessage(tr("先在画布上选中步或转换"));
+            return true;
+        }
+    }
+    if (event->type() == QEvent::ShortcutOverride) {
+        auto* ko = static_cast<QKeyEvent*>(event);
+        if (ko->key() == Qt::Key_F9 && !ko->modifiers()) {
+            event->accept();
             return true;
         }
     }
@@ -2556,6 +3724,17 @@ bool SfcEditor::eventFilter(QObject* watched, QEvent* event)
     return QWidget::eventFilter(watched, event);
 }
 
+// Toolbox DOUBLE-CLICK (no landing gesture): use the view center as the drop point, same rule as
+// FBD's InsertAtViewCenter. When the center is blank it starts an isolated step -- an intentional
+// choice: a double-click means "add an element here"; don't let it fail silently.
+bool SfcEditor::InsertToolboxElement(const QString& role)
+{
+    if (m_scene == nullptr || m_view == nullptr) return false;
+    const QPointF at = m_view->mapToScene(m_view->viewport()->rect().center());
+    if (role == QLatin1String("sfc:trans")) return m_scene->DropBranch(at);
+    return m_scene->DropStep(at, role == QLatin1String("sfc:macro"));
+}
+
 SfcEditor::~SfcEditor()
 {
     if (m_envListenerId >= 0)
@@ -2567,6 +3746,8 @@ void SfcEditor::ApplyCanvasSettings()
     if (m_scene != nullptr) {
         m_scene->setBackgroundBrush(CanvasBgColor());
         m_scene->RetuneLinkPens();
+        // Step-time display option (OptionsDialog editor page) rides the same broadcast.
+        m_scene->SetShowStepTimes(ladderapp::EditorSettings::SfcStepTime());
         // 底色/网格/图元配色都变了：离屏缓存全部作废
         m_scene->InvalidateItemCaches();
         m_scene->update();
@@ -2589,7 +3770,18 @@ void SfcEditor::changeEvent(QEvent* ev)
 }
 
 // 未声明变量标注：转换条件文本底下画红色波浪下划线
+void SfcEditor::SetMarkedElements(const QStringList& elementIds)
+{
+    QSet<QString> keys;
+    for (const QString& n : elementIds) {
+        const QString t = n.trimmed();
+        if (!t.isEmpty()) keys.insert(t);
+    }
+    if (m_scene != nullptr) m_scene->setMarkedElements(keys);
+}
+
 void SfcEditor::SetUndeclaredNames(const QStringList& names)
+
 {
     QSet<QString> lower;
     for (const QString& n : names) {
@@ -2602,6 +3794,11 @@ void SfcEditor::SetUndeclaredNames(const QStringList& names)
 void SfcEditor::SetAncestorStepNames(const QStringList& names)
 {
     if (m_scene != nullptr) m_scene->setAncestorStepNames(names);
+}
+
+void SfcEditor::SetScopedOperandWords(const QStringList& local, const QStringList& global)
+{
+    if (m_scene != nullptr) m_scene->setScopedOperandWords(local, global);
 }
 
 // 动作体/内联体的未声明扫描：把主窗口的 VarScope 扫描器塞给场景，对话框里的
@@ -2623,6 +3820,11 @@ void SfcEditor::SetLiveSteps(const QSet<QString>& lowerStepNames)
     if (m_scene != nullptr) m_scene->setLiveSteps(lowerStepNames);
 }
 
+void SfcEditor::SetLiveStepTimes(const QMap<QString, QString>& lowerNameToText)
+{
+    if (m_scene != nullptr) m_scene->setLiveStepTimes(lowerNameToText);
+}
+
 void SfcEditor::SetLiveTransitions(const QSet<QString>& ids)
 {
     if (m_scene != nullptr) m_scene->setLiveTransitions(ids);
@@ -2637,6 +3839,19 @@ void SfcEditor::HighlightElement(const QString& elementId)
 void SfcEditor::LoadFrom(const ladderapp::SfcChart& c)
 {
     m_scene->LoadChart(c);
+    if (!m_loadingSnap) {
+        // External load (tab opened / project switched): heal a chart that has
+        // steps but no initial step - the compiler rejects it outright, and old
+        // files or hand-edited JSON commonly miss the flag. Undo/redo replay
+        // (m_loadingSnap) must restore snapshots verbatim instead.
+        if (m_scene->EnsureInitialStep()) {
+            // The heal changed the in-memory chart vs. the file: let the host dirty
+            // the tab so the fix can be saved. Deferred, because the host attaches
+            // its contentChanged listener only after this load call returns.
+            QMetaObject::invokeMethod(this, [this] { emit contentChanged(); },
+                                      Qt::QueuedConnection);
+        }
+    }
     // 初始视口对准内容（否则图元偏在画布一角需手动滚动）
     if (!m_scene->views().isEmpty() && !m_scene->itemsBoundingRect().isNull())
         m_scene->views().first()->centerOn(m_scene->itemsBoundingRect().center());
@@ -2651,6 +3866,39 @@ void SfcEditor::LoadFrom(const ladderapp::SfcChart& c)
 ladderapp::SfcChart SfcEditor::Chart() const
 {
     return m_scene->Chart();
+}
+
+//-----------------------------------------------------------------------------
+// Whole-canvas render for export/print. Bounds = the items bounding rect (the
+// drawing itself, not the 4000x4000 scene rect whose margin would dwarf it),
+// padded so the grid frame around the content stays visible. Rendered at 2x:
+// print/PDF output lands near 300 dpi and a screen-resolution bitmap upscaled
+// to page width would be mush. Very large charts fall back to 1x so the pixel
+// allocation stays sane. Empty chart -> null pixmap (caller reports it).
+//-----------------------------------------------------------------------------
+QPixmap SfcEditor::RenderFullCanvas() const
+{
+    if (m_scene == nullptr)
+        return QPixmap();
+    QRectF src = m_scene->itemsBoundingRect();
+    if (src.isEmpty())
+        return QPixmap();
+    src.adjust(-24, -24, 24, 24);
+    constexpr double kMaxEdge = 8192.0;   // guard against huge allocations
+    const double scale =
+        (src.width() > kMaxEdge / 2 || src.height() > kMaxEdge / 2) ? 1.0 : 2.0;
+    QImage img((src.size() * scale).toSize(), QImage::Format_ARGB32_Premultiplied);
+    if (img.isNull())
+        return QPixmap();
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+    // Target is src*scale and the image was sized as src*scale - same aspect,
+    // so IgnoreAspectRatio maps exactly (no letterboxing maths needed).
+    m_scene->render(&p, QRectF(img.rect()), src, Qt::IgnoreAspectRatio);
+    p.end();
+    return QPixmap::fromImage(img);
 }
 
 nlohmann::json SfcEditor::Snapshot() const
@@ -2709,3 +3957,49 @@ void SfcEditor::DeleteSelected()
     if (m_editLocked) return;
     m_scene->DeleteSelected();
 }
+
+// ---- Canvas clipboard ----
+//
+// In-process buffer (same reasoning as FBD's: a sub-graph would need a MIME
+// convention for QClipboard while in-project paste is the whole use case).
+void SfcEditor::CopySelection()
+{
+    QPointF minPos;
+    m_clipboard = SfcChart();
+    if (m_scene->CollectSelection(&m_clipboard, &minPos))
+        m_clipMinPos = minPos;
+    emit clipboardChanged();
+}
+
+void SfcEditor::CutSelection()
+{
+    if (m_editLocked) return;   // cut = copy + delete: online keeps copy only
+    QPointF minPos;
+    m_clipboard = SfcChart();
+    if (m_scene->CollectSelection(&m_clipboard, &minPos)) {
+        m_clipMinPos = minPos;
+        m_scene->DeleteSelected();   // transitions ride along (cascade delete)
+    }
+    emit clipboardChanged();
+}
+
+void SfcEditor::PasteSelection()
+{
+    if (m_editLocked) return;
+    if (m_clipboard.steps.empty()) return;
+    // Drop point: view centre (the clip lands aligned by its top-left corner,
+    // same convention as FBD). Pasted items end up selected for follow-up work.
+    QPointF dropAt = m_clipMinPos;
+    if (m_view != nullptr)
+        dropAt = m_view->mapToScene(m_view->viewport()->rect().center());
+    m_scene->PasteSubGraph(m_clipboard, dropAt);
+}
+
+void SfcEditor::PasteSelectionAt(const QPointF& scenePos)
+{
+    if (m_editLocked) return;
+    if (m_clipboard.steps.empty()) return;
+    m_scene->PasteSubGraph(m_clipboard, scenePos);
+}
+
+bool SfcEditor::HasClipboard() const { return !m_clipboard.steps.empty(); }

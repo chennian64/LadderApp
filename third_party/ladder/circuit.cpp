@@ -584,7 +584,11 @@ void Circuit::AddJmp(void)
     if(!CanInsertEnd) return;
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.jmp.name, "L1");
+    // Label name starts empty: the user types it (double-click the coil).
+    // Empty is caught at compile time with an actionable message (intcode.cpp
+    // ELEM_JMP/ELEM_LBL) instead of every fresh jump defaulting to the same
+    // placeholder target.
+    c->d.jmp.name[0] = '\0';
     if(!AddLeaf(ELEM_JMP, c)){
         UiPort::CheckFree(c);
     }
@@ -594,7 +598,7 @@ void Circuit::AddLbl(void)
     if(!CanInsertEnd) return;
 
     ElemLeaf *c = AllocLeaf();
-    strcpy(c->d.jmp.name, "L1");
+    c->d.jmp.name[0] = '\0';   // same as AddJmp: user-filled label name
     if(!AddLeaf(ELEM_LBL, c)){
         UiPort::CheckFree(c);
     }
@@ -728,9 +732,13 @@ void Circuit::AddTimer(int which)
 
     ElemLeaf *t = AllocLeaf();
     snprintf(t->d.timer.name, MAX_NAME_LEN, "%s", LdNextTcName(_plc, "T").c_str());
-    // 新元件的默认整定值用标准格式（与属性对话框同一口径）：旧默认 "100" 是
-    // 微秒（=100μs，比任何扫描周期都短，插进来就"时基非法"报致命）
-    strcpy(t->d.timer.delay, "T#100ms");
+    // PT (delay) starts empty: CODESYS-style user-filled (double-click the box,
+    // standard form T#2s / T#200ms). An empty PT fails at compile time with an
+    // actionable message (LdTime::Resolve -> TimerPreset, intcode.cpp), so no
+    // preset here -- a pre-filled "T#100ms" looked like a chosen time and was
+    // never the user's. (The older "100" default was worse: microseconds that
+    // were shorter than any scan period, a fatal on first compile.)
+    t->d.timer.delay[0] = '\0';
     if(!AddLeaf(which, t)){
         UiPort::CheckFree(t);
     }
@@ -761,7 +769,10 @@ void Circuit::AddReset(void)
     if(!CanInsertEnd) return;
 
     ElemLeaf *t = AllocLeaf();
-    strcpy(t->d.reset.name, "T1");
+    // Target starts empty (user-filled via the dialog's timer/counter picker;
+    // a feed branch into the VAR pin also works). An empty target without a
+    // feed branch fails at compile time (intcode.cpp ELEM_RES).
+    t->d.reset.name[0] = '\0';
     // AllocLeaf is malloc: class initializers never run, so every new field
     // must be written explicitly here (and at every other allocation site).
     t->d.reset.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
@@ -769,8 +780,11 @@ void Circuit::AddReset(void)
         UiPort::CheckFree(t);
     }
 }
-// RS 复位优先触发器（Set/Reset 合一）：默认 SET=X1、RESET=X2、Q=Y1，
-// 实例名取当前程序里最小的空闲编号；双击指令盒可改（含实例名）。
+// RS reset-dominant flip-flop (combined Set/Reset). The SET/RESET/Q operands are
+// deliberately NOT pre-filled: like CODESYS, the user adds them by hand (dialog
+// or a feed branch). Only the instance name is auto-numbered to the smallest
+// free "RS_n". An empty SET/RESET without a feed branch fails at compile time
+// (see intcode.cpp ELEM_RS); an empty Q simply skips the output mapping.
 void Circuit::AddRs(void)
 {
     // 指令盒不是梯级终结符（终结符只有线圈/RES/JMP/LBL/RET/CTC，见 IsRungTerminator）：
@@ -786,9 +800,11 @@ void Circuit::AddRs(void)
     LdAllInstanceNames(_plc, &rsNames);
     snprintf(t->d.rs.name, MAX_NAME_LEN, "%s",
              LdNextInstanceName("RS", rsNames).c_str());
-    strcpy(t->d.rs.set, "X1");
-    strcpy(t->d.rs.reset, "X2");
-    strcpy(t->d.rs.q, "Y1");
+    // Operands start empty (AllocLeaf is malloc: clear explicitly). The user
+    // fills SET/RESET/Q via the dialog or a feed branch -- nothing pre-filled.
+    t->d.rs.set[0] = '\0';
+    t->d.rs.reset[0] = '\0';
+    t->d.rs.q[0] = '\0';
     t->d.rs.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
     if(!AddLeaf(ELEM_RS, t)){
         UiPort::CheckFree(t);
@@ -802,7 +818,10 @@ void Circuit::AddShiftRegister(void)
     NoteNoEnNotApplicable();
 
     ElemLeaf *t = AllocLeaf();
-    strcpy(t->d.shiftRegister.name, "reg");
+    // Base name starts empty: it is the register's bit-vector name (name0..
+    // nameN) and is both the display text and a real variable namespace, so
+    // the user picks it. An empty name fails at compile time (ELEM_SHIFT_REGISTER).
+    t->d.shiftRegister.name[0] = '\0';
     t->d.shiftRegister.stages = 16;
 
     if(!AddLeaf(ELEM_SHIFT_REGISTER, t)){
@@ -814,8 +833,10 @@ void Circuit::AddLookUpTable(void)
     if(!CanInsertOther) return;   // 同 AddRs：框按落点闸门判，不是终结符闸门
 
     ElemLeaf *t = AllocLeaf();
-    strcpy(t->d.lookUpTable.dest, "dest");
-    strcpy(t->d.lookUpTable.index, "index");
+    // Dest/index start empty (user-filled via the table dialog); both are
+    // required operands and are checked at compile time (ELEM_LOOK_UP_TABLE).
+    t->d.lookUpTable.dest[0] = '\0';
+    t->d.lookUpTable.index[0] = '\0';
     t->d.lookUpTable.count = 0;
     t->d.lookUpTable.editAsString = 0;
     t->d.lookUpTable.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
@@ -828,8 +849,10 @@ void Circuit::AddMove(void)
     if(!CanInsertOther) return;   // 同 AddRs：框按落点闸门判，不是终结符闸门
 
     ElemLeaf *t = AllocLeaf();
-    strcpy(t->d.move.dest, "dest");
-    strcpy(t->d.move.src, "src");
+    // Dest/source start empty: CODESYS-style, the user fills both (dialog or
+    // inline text cells). Empty operands fail at compile time (ELEM_MOVE).
+    t->d.move.dest[0] = '\0';
+    t->d.move.src[0] = '\0';
     t->d.move.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
     if(!AddLeaf(ELEM_MOVE, t)){
         UiPort::CheckFree(t);
@@ -840,9 +863,12 @@ void Circuit::AddMath(int which)
     if(!CanInsertOther) return;   // 同 AddRs：框按落点闸门判，不是终结符闸门
 
     ElemLeaf *t = AllocLeaf();
-    strcpy(t->d.math.dest, "dest");
-    strcpy(t->d.math.op1, "src");
-    strcpy(t->d.math.op2, "1");
+    // Dest/operands start empty (CODESYS-style, user-filled; constants are
+    // legal text). Empty required operands fail at compile time (math cases
+    // in intcode.cpp). NOT/NEG have no op2.
+    t->d.math.dest[0] = '\0';
+    t->d.math.op1[0] = '\0';
+    t->d.math.op2[0] = '\0';
     t->d.math.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
     // F2: AllocLeaf does not zero (malloc) -- extensible-input state must be
     // initialized here or the box would read heap garbage as extra operands.
@@ -857,8 +883,10 @@ void Circuit::AddCmp(int which)
     if(!CanInsertOther) return;
 
     ElemLeaf *t = AllocLeaf();
-    strcpy(t->d.cmp.op1, "var");
-    strcpy(t->d.cmp.op2, "1");
+    // Both compared operands start empty (user-filled); checked at compile
+    // time (ELEM_EQU..ELEM_LEQ in intcode.cpp).
+    t->d.cmp.op1[0] = '\0';
+    t->d.cmp.op2[0] = '\0';
     t->d.cmp.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
     if(!AddLeaf(which, t)){
         UiPort::CheckFree(t);
@@ -869,10 +897,12 @@ void Circuit::AddRange()
     if(!CanInsertOther) return;
 
     ElemLeaf *t = AllocLeaf();
-    strcpy(t->d.range.max, "1");
-    strcpy(t->d.range.min, "-1");
-    strcpy(t->d.range.base, "0");
-    strcpy(t->d.range.op, "var");
+    // All four operands start empty (user-filled); each is checked at compile
+    // time (ELEM_RANGE in intcode.cpp).
+    t->d.range.max[0] = '\0';
+    t->d.range.min[0] = '\0';
+    t->d.range.base[0] = '\0';
+    t->d.range.op[0] = '\0';
     t->d.range.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
     if(!AddLeaf(ELEM_RANGE, t)){
         UiPort::CheckFree(t);
@@ -889,7 +919,11 @@ void Circuit::AddCounter(int which)
 
     ElemLeaf *t = AllocLeaf();
     snprintf(t->d.counter.name, MAX_NAME_LEN, "%s", LdNextTcName(_plc, "C").c_str());
-    strcpy(t->d.counter.max, "100");
+    // PV (preset) starts empty: user-filled in the dialog (constant or a
+    // variable name). An empty PV fails at compile time with an actionable
+    // message (RequireTcParam, intcode.cpp) -- a pre-filled "100" looked like
+    // a chosen preset and was never the user's.
+    t->d.counter.max[0] = '\0';
     if(!AddLeaf(which, t)){
         UiPort::CheckFree(t);
     }
@@ -908,12 +942,19 @@ void Circuit::AddServo(int which)
         snprintf(t->d.servo.name, MAX_NAME_LEN, "%s",
                  LdNextInstanceName(LdInstanceNamePrefix(which), taken).c_str());
     }
+    // Axis number and abs/rel are pickers, not operands: the dialog constrains
+    // axis to 0-7 and abs is a checkbox (absolute = its checked state), so both
+    // keep their well-defined selector defaults.
     strcpy(t->d.servo.axis, "0");
     strcpy(t->d.servo.abs, "1");
-    strcpy(t->d.servo.position, "1000");
-    strcpy(t->d.servo.speed, "1000");
-    strcpy(t->d.servo.acc, "100");
-    strcpy(t->d.servo.dec, "100");
+    // Motion parameters start empty (CODESYS-style user-filled; constants are
+    // legal text). Empty fields fail at compile time with the field name
+    // (servo cases in intcode.cpp). The old 1000/1000/100/100 presets looked
+    // like chosen values and were never the user's.
+    t->d.servo.position[0] = '\0';
+    t->d.servo.speed[0] = '\0';
+    t->d.servo.acc[0] = '\0';
+    t->d.servo.dec[0] = '\0';
     if(!AddLeaf(which, t)){
         UiPort::CheckFree(t);
     }
@@ -2161,7 +2202,7 @@ static void CopyMetaText(char *dst, size_t cap, const QString &src)
         // 截断在这里从来不是"用户写太长被对话框挡住"（对话框侧按同一上限限长），
         // 只可能是手改/外部生成的工程文件。而名字字段被截等于悄悄换了一个变量，
         // 所以判致命，让整条编译失败并点名，不要留下看不见的差异。
-        LdUtil::Fatal("工程文件字段过长（最多 %d 字节），已截断：'%s'",
+        LdUtil::Fatal(QObject::tr("工程文件字段过长（最多 %d 字节），已截断：'%s'"),
                       static_cast<int>(cap - 1), u.constData());
     }
     size_t n = qMin<size_t>(static_cast<size_t>(u.size()), cap - 1);
@@ -4390,7 +4431,7 @@ static int CountLeavesIn(void *any, int which)
 }
 
 int Circuit::WireConnectProbe(ElemLeaf *src, ElemLeaf *dst, BOOL allowCrossRung,
-    BOOL keepSrc, BOOL wireStart)
+    BOOL keepSrc, BOOL wireStart, BOOL parallelSpot)
 {
     if(!src || !dst) return WIRE_INVALID;
     // 线起手时 src 只是"起手格就近解析出的元件"，落点解析出同一个元件完全可能
@@ -4420,9 +4461,14 @@ int Circuit::WireConnectProbe(ElemLeaf *src, ElemLeaf *dst, BOOL allowCrossRung,
     } else {
         // 锚点同一显示行：元件起手＝已在一条能量线上（隐式串联），无需拉线；
         // 线起手＝"在该元件旁新建并联触点支路"的正常手势，放行（方位由落地按
-        // 几何给，同排落点挂下方）
+        // 几何给，同排落点挂下方）。
+        // parallelSpot (dragging an element body onto the △▽ parallel zone): allow same-row too -- landing
+        // detaches src from the chain and wraps it as dst's parallel leg, after which src sits on another
+        // display row; refusing same-row made element-to-element parallel drags within one row always
+        // blocked (user-observed: "parallel select doesn't work"). The toolbox/variable-table drop path
+        // (CanInsertAtSpot) already allowed △▽, so both drop entries now share one rule.
         int sgx, sgy, dgx, dgy;
-        if(!wireStart && FindLeafAnchor(src, &sgx, &sgy) &&
+        if(!wireStart && !parallelSpot && FindLeafAnchor(src, &sgx, &sgy) &&
             FindLeafAnchor(dst, &dgx, &dgy) && sgy == dgy)
         {
             return WIRE_SAME_ROW;
@@ -4447,9 +4493,10 @@ int Circuit::WireConnectProbe(ElemLeaf *src, ElemLeaf *dst, BOOL allowCrossRung,
 // src 元素指针直接搬移（深拷贝不需要，原元素不释放）。
 //-----------------------------------------------------------------------------
 int Circuit::ConnectLeavesInParallel(ElemLeaf *src, ElemLeaf *dst, BOOL above,
-    BOOL allowCrossRung, BOOL keepSrc)
+    BOOL allowCrossRung, BOOL keepSrc, BOOL parallelSpot)
 {
-    int rc = WireConnectProbe(src, dst, allowCrossRung, keepSrc);
+    int rc = WireConnectProbe(src, dst, allowCrossRung, keepSrc,
+                              FALSEQ, parallelSpot);
     if(rc != WIRE_OK) return rc;
 
     int srcRung, srcParentWhich, srcIndex, srcWhich;
@@ -4805,10 +4852,14 @@ BOOL Circuit::DragMoveToParallel(ElemLeaf *src, ElemLeaf *dst, BOOL above, BOOL 
     if(!src || !dst || src == dst) return FALSEQ;
     // 元件本体拖动是允许跨梯级的（把别处的元件拖到目标上/下方当并联支路）；
     // 复制不动源元件，keepSrc=copy —— 跨梯级复制不会把源梯级搬空。
-    if(WireConnectProbe(src, dst, TRUEQ, copy) != WIRE_OK) return FALSEQ;
+    // parallelSpot=TRUEQ: same-row allowed too (src and dst on one display row) -- landing detaches src
+    // from the chain and wraps it as dst's parallel leg, matching the preview (ProbeSpot's △▽ rule).
+    if(WireConnectProbe(src, dst, TRUEQ, copy, FALSEQ, TRUEQ) != WIRE_OK)
+        return FALSEQ;
 
     if(copy == FALSEQ)
-        return ConnectLeavesInParallel(src, dst, above, TRUEQ, FALSEQ) == WIRE_OK;
+        return ConnectLeavesInParallel(src, dst, above, TRUEQ, FALSEQ,
+                                       TRUEQ) == WIRE_OK;
 
     // 复制：克隆一份再挂上去（源保持不动）。序列化→反序列化沿用剪贴板载荷，
     // 与 PasteElement 同一条路；重名避让对克隆件同样生效。
@@ -6936,7 +6987,7 @@ BOOL Circuit::LoadProjectFromBuffer(const QJsonObject& proj)
         // 也按它 disable），唯独读文件这条路直接 _plc->rungs[rung++] 不判界：
         // ≥99 个网络的工程会把 rungs[] 之后的 rungPowered[]/numRungs 冲掉。
         if(rung >= MAX_RUNGS) {
-            LdUtil::Fatal("工程文件的网络数（%d）超过上限 %d。",
+            LdUtil::Fatal(QObject::tr("工程文件的网络数（%d）超过上限 %d。"),
                           static_cast<int>(prog.size()), MAX_RUNGS);
             goto failed;
         }

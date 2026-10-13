@@ -59,6 +59,112 @@ const FbdBlockInfo* FbdFindBlock(const std::string& type) {
     return nullptr;
 }
 
+// ---- Pin modifier helpers (shared by editor and compiler) ----
+
+bool FbdValidMod(const std::string& mod) {
+    if (mod.empty()) return true;
+    return IEquals(mod, "N") || IEquals(mod, "S") || IEquals(mod, "R") ||
+           IEquals(mod, "P") || IEquals(mod, "F");
+}
+
+std::string FbdCanonMod(const std::string& mod) {
+    std::string up;
+    up.reserve(mod.size());
+    for (unsigned char c : mod)
+        up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return up;
+}
+
+bool FbdIsRealTypeText(const std::string& t) {
+    size_t p = 0;
+    while (p < t.size() && (t[p] == ' ' || t[p] == '\t')) ++p;
+    std::string head;
+    while (p < t.size() &&
+           (std::isalnum(static_cast<unsigned char>(t[p])) || t[p] == '_')) {
+        head += static_cast<char>(std::tolower(static_cast<unsigned char>(t[p])));
+        ++p;
+    }
+    return head == "real" || head == "lreal";
+}
+
+// ---- Source-side realness: see FbdModel.hpp for the contract ----
+
+FbdRealness FbdComputeRealness(
+    const FbdGraph& g,
+    const std::function<bool(const std::string&)>& declIsReal,
+    const std::function<bool(const std::string&, int)>& pouOutIsReal)
+{
+    FbdRealness rn;
+    std::map<std::string, const FbdNode*> byId;
+    for (const auto& n : g.nodes) byId[n.id] = &n;
+    std::map<std::pair<std::string, int>, const FbdEdge*> inEdge;
+    for (const auto& e : g.edges) inEdge[{e.to, e.toPin}] = &e;
+    auto inputReal = [&](const FbdNode& n, int pin) -> bool {
+        const auto it = inEdge.find({n.id, pin});
+        if (it == inEdge.end()) return false;
+        const auto src = byId.find(it->second->from);
+        if (src == byId.end()) return false;
+        return FbdSourceIsReal(*src->second, it->second->fromPin, rn, declIsReal);
+    };
+    // Topological post-order over block/out nodes (same dependency shape as the
+    // compiler's emitter). A cycle leaves ok=false and the table partial: the
+    // compiler rejects cycles with its own error; the editor tolerates this.
+    std::map<std::string, int> state;   // 0 unvisited / 1 visiting / 2 done
+    bool cycle = false;
+    std::function<void(const FbdNode*)> visit = [&](const FbdNode* n) {
+        if (cycle || n == nullptr) return;
+        int& s = state[n->id];
+        if (s == 2) return;
+        if (s == 1) { cycle = true; return; }
+        s = 1;
+        for (const auto& e : g.edges) {
+            if (e.to != n->id) continue;
+            const auto it = byId.find(e.from);
+            if (it != byId.end() &&
+                (it->second->kind == "block" || it->second->kind == "out"))
+                visit(it->second);
+            if (cycle) return;
+        }
+        s = 2;
+        if (n->kind != "block") return;   // out nodes never feed; nothing to record
+        const FbdBlockInfo* b = FbdFindBlock(n->blockType);
+        bool real = false;
+        if (b == nullptr) {
+            real = pouOutIsReal(n->blockType, 0);   // POU block (or unknown type)
+        } else {
+            const std::string bt = b->type;
+            if (bt == "ADD" || bt == "SUB" || bt == "MUL" || bt == "DIV")
+                real = inputReal(*n, 0) || inputReal(*n, 1);
+            else if (bt == "MOVE")
+                real = inputReal(*n, 0);
+            // everything else (logic/comparison/timer/counter/edge) is int/bit
+        }
+        rn.outReal[n->id] = real;
+    };
+    for (const auto& n : g.nodes)
+        if (n.kind == "block" || n.kind == "out") visit(&n);
+    if (cycle) rn.ok = false;
+    return rn;
+}
+
+bool FbdSourceIsReal(const FbdNode& src, int outPin, const FbdRealness& rn,
+                     const std::function<bool(const std::string&)>& declIsReal)
+{
+    if (src.kind == "var") return declIsReal(src.label);
+    if (src.kind == "const") return src.isReal;
+    if (src.kind == "block") {
+        if (outPin != 0) return false;   // side outputs (ET/CV...) are integral
+        const auto it = rn.outReal.find(src.id);
+        return it != rn.outReal.end() && it->second;
+    }
+    return false;
+}
+
+bool FbdBlockExtensible(const std::string& type) {
+    return IEquals(type, "AND") || IEquals(type, "OR") || IEquals(type, "XOR") ||
+           IEquals(type, "ADD") || IEquals(type, "MUL");
+}
+
 std::vector<std::string> FbdInputPins(const std::string& type) {
     const FbdBlockInfo* b = FbdFindBlock(type);
     if (b == nullptr) return {};
@@ -117,6 +223,12 @@ nlohmann::json FbdToJson(const FbdGraph& g) {
         if (!n.label.empty()) nj["label"] = n.label;
         // 只在真为 1 时才写键：老工程往返逐字节不变（与 LD 的边沿线圈同一约定）
         if (n.kind == "block" && n.hideUnused) nj["hideUnused"] = true;
+        // Sparse pin-layout flags: written only when set (same convention).
+        if (n.kind == "block" && n.extraInputs > 0) nj["extraInputs"] = n.extraInputs;
+        if (n.kind == "block" && n.hasEn) nj["en"] = true;
+        // breakpoint flags are likewise written only when set (old projects lack the keys = no breakpoints)
+        if (n.breakpoint) nj["Breakpoint"] = true;
+        if (n.breakpoint && n.breakpointOff) nj["BreakpointOff"] = true;
         // 实型字面量以浮点数值形态写同一个 "value" 键（存 2.0 时 nlohmann 序列化为
         // "2.0"，读侧 is_number_float 分流）—— 不为一个新字段开新键，手改工程也只需
         // 往 value 里写小数。
@@ -161,6 +273,17 @@ bool FbdFromJson(const nlohmann::json& j, FbdGraph& out, std::string& err) {
         if (node.kind == "block") node.blockType = n.value("blockType", "");
         node.label = n.value("label", "");
         node.hideUnused = node.kind == "block" && n.value("hideUnused", false);
+        if (node.kind == "block") {
+            if (n.contains("extraInputs") && n.at("extraInputs").is_number()) {
+                node.extraInputs = n.at("extraInputs").get<int>();
+                if (node.extraInputs < 0) {
+                    err = "fbd.nodes[].extraInputs: must be >= 0";
+                    return false;
+                }
+            }
+            if (n.contains("en") && n.at("en").is_boolean())
+                node.hasEn = n.at("en").get<bool>();
+        }
         // const 的字面量：JSON 数字的整数/浮点形态分流（浮点 = 实型字面量）。
         // 旧文件的整数走 value；手写 3（不是 3.0）想表达实型时要写 3.0 —— 与
         // 编辑器对话框的输入规则一致（带小数点/指数才是 REAL）。
@@ -173,6 +296,10 @@ bool FbdFromJson(const nlohmann::json& j, FbdGraph& out, std::string& err) {
             }
         }
         node.litText = n.value("litText", "");
+        node.breakpoint = n.value("Breakpoint", false);
+        // Disabled state only means something on an already-set breakpoint: an Off without one is ignored
+        // on read, so a dangling Off key is not folded into a new breakpoint on the next save.
+        node.breakpointOff = node.breakpoint && n.value("BreakpointOff", false);
         if (n.contains("x") && n.at("x").is_number()) node.x = n.at("x").get<double>();
         if (n.contains("y") && n.at("y").is_number()) node.y = n.at("y").get<double>();
         out.nodes.push_back(std::move(node));
@@ -188,8 +315,22 @@ bool FbdFromJson(const nlohmann::json& j, FbdGraph& out, std::string& err) {
                 edge.fromPin = e.at("fromPin").get<int>();
             if (e.contains("toPin") && e.at("toPin").is_number())
                 edge.toPin = e.at("toPin").get<int>();
-            if (e.contains("mod") && e.at("mod").is_string())
+            if (e.contains("mod")) {
+                // Reject invalid modifiers here instead of silently dropping
+                // them: a hand-edited project with "mod": "X" used to load as
+                // "no modifier" -- the canvas showed nothing and the compiler
+                // never complained.
+                if (!e.at("mod").is_string()) {
+                    err = "fbd.edges[].mod: must be string";
+                    return false;
+                }
                 edge.mod = e.at("mod").get<std::string>();
+                if (!FbdValidMod(edge.mod)) {
+                    err = "fbd.edges[].mod: invalid pin modifier '" + edge.mod +
+                          "' (valid: N / S / R / P / F, empty = none)";
+                    return false;
+                }
+            }
             if (edge.from.empty() || edge.to.empty()) {
                 err = "fbd.edges[]: from/to required";
                 return false;

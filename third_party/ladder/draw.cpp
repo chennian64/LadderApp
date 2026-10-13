@@ -328,7 +328,9 @@ void DrawWidget::keyPressEvent(QKeyEvent* event)
     case Qt::Key_F9:
         // Breakpoint (CODESYS Debug menu: F9 toggles at the cursor). B-4:
         // element level first (element rect) - the rung flag is the fallback
-        // when nothing selectable sits under the cursor.
+        // when nothing selectable sits under the cursor. This branch only
+        // gets the key because event()'s ShortcutOverride clause claims F9
+        // from the host window's connect & run shortcut while in edit state.
         if(!_control->IsSimulate() && !_control->IsMonitor()) {
             _control->ToggleBreakpointAtRung();
             repaint();
@@ -1587,12 +1589,13 @@ void DrawWidget::ProbeSpot(const QPoint &contentPos, bool copy)
     if(m_moveLeaf != nullptr && (m_spotState == SELECTED_ABOVE ||
                                  m_spotState == SELECTED_BELOW)) {
         // 元件拖动落到上/下并联腿：落地走 DragMoveToParallel，约束比闸门更具体
-        // （WireConnectProbe：不与源同处一条显示行、且搬完源梯级不能空），
-        // 按它判才与落地一致。元件本体拖动是允许跨梯级的（把一个元件从别的网络
-        // 拖到目标上/下方当并联支路），故 allowCrossRung=TRUEQ；Ctrl 复制不动源，
-        // keepSrc 跟着 copy 走。
+        // （WireConnectProbe：搬完源梯级不能空），按它判才与落地一致。元件本体
+        // 拖动是允许跨梯级的（把一个元件从别的网络拖到目标上/下方当并联支路），
+        // 故 allowCrossRung=TRUEQ；Ctrl 复制不动源，keepSrc 跟着 copy 走。
+        // parallelSpot=TRUEQ: same-row is allowed too -- detaching src from the chain into dst's parallel
+        // leg re-flows it to another row anyway; same-row is no longer a veto. Same rule at landing (DragMoveToParallel).
         m_spotValid = cir->WireConnectProbe(m_moveLeaf, target, TRUEQ,
-            copy ? TRUEQ : FALSEQ) == Circuit::WIRE_OK;
+            copy ? TRUEQ : FALSEQ, FALSEQ, TRUEQ) == Circuit::WIRE_OK;
     } else if(target != nullptr && m_spotState == SELECTED_INSIDE) {
         // Replacement needs the family match only -- that gate already ran
         // during the INSIDE upgrade above, so a live INSIDE state is a valid
@@ -2963,13 +2966,17 @@ void DrawWidget::DrawMonitorMark(PainterPtr Hcr, int cx, int cy, const char *nam
     qreal nameX = (cx + extra/2.0)*FONT_WIDTH + X_PADDING;
     qreal nameY = (cy + POS_HEIGHT/2 - 1)*FONT_HEIGHT + Y_PADDING - 6;
     // 右侧标记：F 徽标与 <值> 蓝徽可并存 —— 已强制的变量再切一次准备值，
-    // 两边都要看得见（与值芯片那侧同一口径）
+    // 两边都要看得见（与值芯片那侧同一口径）。徽标落在**名字行**（与名字同
+    // 行，底沿收在触点杆/线圈通电框顶 cy·16+9 之上）：此前画在 nameY+2，下半
+    // 截压进杆/通电框的纵向范围，又先于符号落笔，被后画的竖杆和状态方块盖住
+    //（"F 标记看不到"）。
     qreal mx = nameX + len*FONT_WIDTH + 2;
+    const qreal markY = nameY - 11;   // 名字基线上方 11px ≈ 名字行顶（字高 16、上抬 6）
     if(forced) {
-        DrawForceBadge(Hcr, mx, nameY + 2, QStringLiteral("F"));
+        DrawForceBadge(Hcr, mx, markY, QStringLiteral("F"));
         mx += 15;   // F 徽标 13px + 2px 间距
     }
-    if(!prep.isEmpty()) DrawPreparedBadge(Hcr, mx, nameY + 2, prep);
+    if(!prep.isEmpty()) DrawPreparedBadge(Hcr, mx, markY, prep);
 }
 
 void DrawWidget:: mouseReleaseEvent(QMouseEvent* event)
@@ -3741,24 +3748,30 @@ struct SymbolColours {
                       // 永远用 BackColor 系配色，得电不改符号本色）
     QColor fill;      // 竖杆填充
     QColor flowFill;  // 在线得电档"通电框"填充（= simOn，与走线/线圈/母线
-                      // 同一份"通电蓝"；描边取 darker(200)，不另设主题项）
+                      // 同一份"通电蓝"；描边 2026-10-13 起与线圈/失电档同用
+                      // outline，原"darker(200) 深一档"废弃）
+    QColor offFill;   // online unpowered state-square fill (= slotFill, the same entry as the coil's unpowered
+                      // entry; the stroke still uses outline)
 };
 
 //-----------------------------------------------------------------------------
 // CODESYS 风格触点竖杆：两根"填充 + 描边"的细杆，描边不随得电变色。
 // 在线（仿真/监视）态的能量表达——得电 = 两杆之间一枚"通电框"：simOn 蓝
-// 填充 + 自身深一档的描边，与两杆之间各留 2~3px 底色缝（InoProShop 原档
-// 实拍 2026-10-10：杆 x203..208／框 x211..226／杆 x230..235，缝 2~3px、
-// 边 1px 深蓝、填充纯蓝、满符号高——框浮在空档正中，不贴杆、更不是把
-// 空档填死的实心条，用户拍板"不能填满"）；失电 = 中间什么都不画
-// （CODESYS FlowNotReached 的 Light(LightGray) 板在浅色底上近隐形，暗色
-// 主题的等价物就是不画，状态交给走线蓝/灰）。注意：3S 反编译源
+// 填充 + 符号 outline 描边（2026-10-13 用户拍板"触点描边改成 def"与线圈
+// 方块同规；原按实拍定的"深一档蓝边"废弃），与两杆之间各留 2~3px 底色缝
+//（InoProShop 原档实拍 2026-10-10：杆 x203..208／框 x211..226／杆
+// x230..235，缝 2~3px、填充纯蓝、满符号高——框浮在空档正中，不贴杆、
+// 更不是把空档填死的实心条，用户拍板"不能填满"）；失电 = 同一位置一枚居中状态
+// square: slotFill fill + symbol outline, same as the coil's unpowered row (user 2026-10-12:
+// "the center square is needed too, just not blue -- see Coil" -- no powered dots on the
+// unpowered gap/old row; the contact keeps a square like the coil and only turns blue when powered).
+// Note: the 3S decompiled source
 // NWLContactCell.cs:149-167 的 Inflate(4,4) 外扩色板在汇川实机上并不存在
 // （原档截图杆外四周全是网络底色）——反编译源 ≠ 实机渲染，以原档截图为
 // 准。历史教训：这块"闭合指示"最早是 13×20"状态方块"（失电档填
 // slotFill＋浅色描边＝暗色下黑洞，用户投诉"白色的底黑色的条"）；后来先
-// 改外扩框、再改贴杆满档实心条，都离实机差一步。定稿口径：**得电＝留缝
-// 通电框、失电＝空、杆永远中性色**。
+// 改外扩框、再改贴杆满档实心条，都离实机差一步。2026-10-12 起失电档
+// restore the square (slotFill follows the theme now; no more white-on-black hole in dark mode).
 //-----------------------------------------------------------------------------
 // 触点竖杆的像素几何：宽 3、高 22（CONTACT_BAR_W/H 定义在文件常量区，
 // 与 ProbeSpot 的命中判定共用一份，不允许两处各写一个数）。
@@ -4265,20 +4278,22 @@ static void DrawContactBars(QPainter *Hcr, qreal x1c, qreal x2c, qreal barMidPx,
     const qreal bx2 = ContactBarLeftPx(x2c);
 
     Hcr->setRenderHint(QPainter::Antialiasing, false);
-    if(sim && pw) {
-        // 得电：两杆之间一枚"通电框"——不贴杆（缝按画笔中线 3px：杆/框的
-        // 1px 描边各吃掉半像素，可见缝 ~2px，对齐原档的 2~3px）、深一档
-        // 描边、满符号高。几何逐像素照搬 InoProShop 原档：内档 21px＝缝
-        // 2~3＋框 16＋缝 2~3，我们的内档（杆距 24－杆宽 3）恰好也是
-        // 21px。走线止于两杆外侧（调用方的 DrawLineF 到 x1 / 自 x2 起），
-        // "闭合"由缝＋框＋导线颜色合表；失电不进此分支，两杆之间就是
-        // 空的（开放触点）。
+    if(sim) {
+        // A centered "state square" between the two bars (same rule as the coil's always-on square, see the function header):
+        // 得电 = "通电框"——不贴杆（缝按画笔中线 3px：杆/框的 1px 描边各吃掉
+        // 半像素，可见缝 ~2px，对齐原档的 2~3px）、满符号高；描边与失电档/
+        // 线圈同用符号 outline（= def，2026-10-13 用户拍板"触点描边改成 def"，
+        // 原按实拍定的"深一档 darker(200) 蓝边"废弃——与线圈方块同规）；
+        // unpowered = slotFill square in the same place + symbol outline (no blue). Pixel-for-pixel geometry
+        // 照搬 InoProShop 原档：内档 21px＝缝 2~3＋框 16＋缝 2~3，我们的
+        // -- our inner gap (bar distance 24 - bar width 3) is exactly 21px too. Wires stop outside the two bars (the caller's
+        // DrawLineF 到 x1 / 自 x2 起），"闭合"由缝＋框＋导线颜色合表。
         const QRectF inner(bx1 + CONTACT_BAR_W, barMidPx - CONTACT_BAR_H/2.0,
                            bx2 - (bx1 + CONTACT_BAR_W), CONTACT_BAR_H);
         const QRectF flow = inner.adjusted(3.0, 0.0, -3.0, 0.0);
         if(flow.width() >= 3.0) {
-            Hcr->setPen(QPen(sc.flowFill.darker(200)));
-            Hcr->setBrush(sc.flowFill);
+            Hcr->setPen(QPen(sc.outline));
+            Hcr->setBrush(pw ? sc.flowFill : sc.offFill);
             Hcr->drawRect(flow);
         }
         Hcr->setBrush(Qt::NoBrush);
@@ -4524,15 +4539,17 @@ static int GhostFillLeaf(int mnu, ElemLeaf *g)
     case MNU_INSERT_COIL_R:      g->d.coil.resetOnly = TRUEQ; return ELEM_COIL;
     case MNU_INSERT_COIL_RISING: g->d.coil.rising = TRUEQ; return ELEM_COIL;
     case MNU_INSERT_COIL_FALLING: g->d.coil.falling = TRUEQ; return ELEM_COIL;
-    case MNU_INSERT_JMP: strcpy(g->d.jmp.name, "L1"); return ELEM_JMP;
-    case MNU_INSERT_LBL: strcpy(g->d.jmp.name, "L1"); return ELEM_LBL;
+    case MNU_INSERT_JMP: return ELEM_JMP;       // label name empty (user-filled)
+    case MNU_INSERT_LBL: return ELEM_LBL;
     case MNU_INSERT_RET: return ELEM_RET;
-    case MNU_INSERT_RES: strcpy(g->d.reset.name, "T1");
+    case MNU_INSERT_RES:
+        // Target empty (see AddReset); preview keeps noEN only.
         g->d.reset.noEN = noEN; return ELEM_RES;
     case MNU_INSERT_RS:
-        strcpy(g->d.rs.name, "RS_1");   // 幽灵预览的默认实例名（落地由 AddRs 编号）
-        strcpy(g->d.rs.set, "X1"); strcpy(g->d.rs.reset, "X2");
-        strcpy(g->d.rs.q, "Y1"); g->d.rs.noEN = noEN; return ELEM_RS;
+        // Preview carries the instance name only -- SET/RESET/Q stay empty in
+        // AddRs too (CODESYS-style, user-filled); memset above cleared them.
+        strcpy(g->d.rs.name, "RS_1");
+        g->d.rs.noEN = noEN; return ELEM_RS;
     case MNU_INSERT_OSR:
         strcpy(g->d.oneShot.name, "R_TRIG_1");   // 预览默认名（落地由 AddEmpty 编号）
         return ELEM_ONE_SHOT_RISING;
@@ -4542,30 +4559,30 @@ static int GhostFillLeaf(int mnu, ElemLeaf *g)
     case MNU_INSERT_TON:
     case MNU_INSERT_TOF:
     case MNU_INSERT_RTO:
-        strcpy(g->d.timer.name, "T1"); strcpy(g->d.timer.delay, "T#100ms");
+        // Instance name only; PT stays empty in AddTimer too (user-filled).
+        strcpy(g->d.timer.name, "T1");
         return mnu == MNU_INSERT_TON ? ELEM_TON
              : mnu == MNU_INSERT_TOF ? ELEM_TOF : ELEM_RTO;
     case MNU_INSERT_CTU:
     case MNU_INSERT_CTD:
     case MNU_INSERT_CTC:
-        strcpy(g->d.counter.name, "C1"); strcpy(g->d.counter.max, "100");
+        // Instance name only; PV stays empty in AddCounter too (user-filled).
+        strcpy(g->d.counter.name, "C1");
         return mnu == MNU_INSERT_CTU ? ELEM_CTU
              : mnu == MNU_INSERT_CTD ? ELEM_CTD : ELEM_CTC;
     case MNU_INSERT_SHIFT_REG:
-        strcpy(g->d.shiftRegister.name, "reg");
+        // Base name empty in AddShiftRegister too (user-filled).
         g->d.shiftRegister.stages = 16;
         return ELEM_SHIFT_REGISTER;
     case MNU_INSERT_LUT:
-        strcpy(g->d.lookUpTable.dest, "dest");
-        strcpy(g->d.lookUpTable.index, "index");
+        // Dest/index empty in AddLookUpTable too (user-filled).
         g->d.lookUpTable.noEN = noEN;
         return ELEM_LOOK_UP_TABLE;
     case MNU_INSERT_MOV:
-        strcpy(g->d.move.dest, "dest"); strcpy(g->d.move.src, "src");
+        // Dest/source empty in AddMove too (user-filled).
         g->d.move.noEN = noEN; return ELEM_MOVE;
     case MNU_INSERT_RANGE:
-        strcpy(g->d.range.max, "1"); strcpy(g->d.range.min, "-1");
-        strcpy(g->d.range.base, "0"); strcpy(g->d.range.op, "var");
+        // All four operands empty in AddRange too (user-filled).
         g->d.range.noEN = noEN; return ELEM_RANGE;
     case MNU_INSERT_ST_CALL: return ELEM_ST_CALL;
     case MNU_INSERT_SERVO_MOVE: case MNU_INSERT_SERVO_HOME:
@@ -4581,9 +4598,9 @@ static int GhostFillLeaf(int mnu, ElemLeaf *g)
                  : elem == ELEM_SERVO_HOME ? "SERVO_HOME"
                  : elem == ELEM_SERVO_ENABLE ? "SERVO_ENABLE"
                  : elem == ELEM_SERVO_JOG ? "SERVO_JOG" : "SERVO_STOP");
+        // Axis/abs are selector defaults (AddServo keeps them too); the four
+        // motion parameters stay empty in AddServo (user-filled).
         strcpy(g->d.servo.axis, "0"); strcpy(g->d.servo.abs, "1");
-        strcpy(g->d.servo.position, "1000"); strcpy(g->d.servo.speed, "1000");
-        strcpy(g->d.servo.acc, "100"); strcpy(g->d.servo.dec, "100");
         return elem;
     }
     default: {
@@ -4615,12 +4632,13 @@ static int GhostFillLeaf(int mnu, ElemLeaf *g)
             case MNU_INSERT_LEQ: elem = ELEM_LEQ; break;
             default: return 0;
             }
-            strcpy(g->d.cmp.op1, "var"); strcpy(g->d.cmp.op2, "1");
+            // Both compared operands stay empty in AddCmp too (user-filled).
             g->d.cmp.noEN = noEN;
             return elem;
         }
-        strcpy(g->d.math.dest, "dest"); strcpy(g->d.math.op1, "src");
-        strcpy(g->d.math.op2, "1"); g->d.math.noEN = noEN;
+        // Math operands stay empty in AddMath too (user-filled): preview shows
+        // blank operand cells, exactly what lands on drop.
+        g->d.math.noEN = noEN;
         // memset already cleared these; explicit for safety if that memset
         // ever moves (extraCount drives layout, garbage = crash)
         g->d.math.extraCount = 0; g->d.math.extraFold = 0;
@@ -4831,9 +4849,11 @@ void DrawWidget::DrawInsertMarkers(PainterPtr Hcr)
 }
 
 //-----------------------------------------------------------------------------
-// 元件拖动观感（CODESYS 式）：源元件画粉色半透明底 + 虚线框（它还在原地，
-// 松手才真的搬走）。不再牵灰色引导折线 —— 元件拉与线拉互斥，折线预览只属于
-// 拉线手势（DrawWirePreview）；元件拖动时由插入点标记（◇▢△▽）指路。
+// 元件拖动观感（CODESYS 式）：源元件画蓝色半透明底 + 虚线框（它还在原地，
+// actually moves on release). Colors share DrawDropHighlight's landing-preview highlight set
+// (HighlightColours.selected, per light/dark theme) -- user: "the source element being dragged should not be pink; use blue"
+// 不要粉红底，用蓝色"。不再牵灰色引导折线 —— 元件拉与线拉互斥，折线预览
+// 只属于拉线手势（DrawWirePreview）；元件拖动时由插入点标记（◇▢△▽）指路。
 //-----------------------------------------------------------------------------
 void DrawWidget::DrawDragLeader(PainterPtr Hcr)
 {
@@ -4842,8 +4862,11 @@ void DrawWidget::DrawDragLeader(PainterPtr Hcr)
     if(r.isNull()) return;
     Hcr->save();
     Hcr->setRenderHint(QPainter::Antialiasing, true);
-    Hcr->setPen(QPen(QColor(206, 105, 158), 1.0, Qt::DashLine));
-    Hcr->setBrush(QColor(232, 130, 180, 56));
+    const QColor col(HighlightColours.selected);
+    QColor fill = col;
+    fill.setAlpha(40);
+    Hcr->setPen(QPen(col, 1.5, Qt::DashLine));
+    Hcr->setBrush(fill);
     Hcr->drawRect(r);
     Hcr->restore();
 }
@@ -5623,6 +5646,14 @@ const char *UnnamedOperandText(const char *name)
     return (name != nullptr && name[0] != '\0') ? name : "???";
 }
 
+// QString version: the instruction box's pin argument table (InsnBoxSpec's ins/outs) is QString;
+// the placeholder rule matches the const char* version -- the "???" literal may appear in exactly
+// one place.
+QString UnnamedOperandText(const QString &name)
+{
+    return name.isEmpty() ? QStringLiteral("???") : name;
+}
+
 //-----------------------------------------------------------------------------
 // 未声明名单（编辑器推给画布的"操作数名画红线"名单）与模型结构无关：它只决定名字
 // 画红线还是黑字，不动拓扑、不释放任何叶。因此**不能**走 MarkContentDirty —— 那会
@@ -5796,7 +5827,10 @@ BOOL DrawWidget::DrawEndOfLine(PainterPtr Hcr, int which, ElemLeaf *leaf,
     }
     case ELEM_RES: {
         ElemReset *r = &leaf->d.reset;
-        CenterWithSpaces(Hcr, *cx, *cy, r->name, poweredAfter, TRUEQ);
+        // Empty target = not filled in yet: same "???" placeholder as the
+        // contacts/coils (see UnnamedOperandText).
+        CenterWithSpaces(Hcr, *cx, *cy, UnnamedOperandText(r->name), poweredAfter,
+                         TRUEQ);
         CenterWithWires(Hcr, *cx, *cy, "{RES}", poweredBefore, poweredAfter);
         break;
     }
@@ -5833,8 +5867,13 @@ BOOL DrawWidget::DrawEndOfLine(PainterPtr Hcr, int which, ElemLeaf *leaf,
         char bot[MAX_NAME_LEN+20];
         memset(bot, ' ', sizeof(bot));
         bot[0] = '{';
-        sprintf(bot+2, "%s0..%d", leaf->d.shiftRegister.name,
-                leaf->d.shiftRegister.stages-1);
+        // Empty base name = not filled in yet: show the "???" placeholder
+        // instead of a "0..15" range that looks like a real register.
+        if(leaf->d.shiftRegister.name[0] != '\0')
+            sprintf(bot+2, "%s0..%d", leaf->d.shiftRegister.name,
+                    leaf->d.shiftRegister.stages-1);
+        else
+            sprintf(bot+2, "%s", UnnamedOperandText(leaf->d.shiftRegister.name));
         bot[strlen(bot)] = ' ';
         bot[13] = '}';
         bot[14] = '\0';
@@ -5851,14 +5890,15 @@ BOOL DrawWidget::DrawEndOfLine(PainterPtr Hcr, int which, ElemLeaf *leaf,
         str = Lang::Tr("LUT");
         memset(top, ' ', sizeof(top));
         top[0] = '{';
-        sprintf(top+2, "%s :=", dest);
+        // Empty dest/index = not filled in yet: "???" placeholder (as elsewhere).
+        sprintf(top+2, "%s :=", UnnamedOperandText(dest));
         top[strlen(top)] = ' ';
         top[13] = '}';
         top[14] = '\0';
         CenterWithSpaces(Hcr, *cx, *cy, top, poweredAfter, FALSEQ);
         memset(bot, ' ', sizeof(bot));
         bot[0] = '{';
-        sprintf(bot+2, " %s[%s]", str, index);
+        sprintf(bot+2, " %s[%s]", str, UnnamedOperandText(index));
         bot[strlen(bot)] = ' ';
         bot[13] = '}';
         bot[14] = '\0';
@@ -5893,14 +5933,17 @@ BOOL DrawWidget::DrawEndOfLine(PainterPtr Hcr, int which, ElemLeaf *leaf,
     case ELEM_JMP: {
         // 跳转线圈：名称在上，符号 ">>"（信捷的 JMP 样式）
         BOOL pw = leaf->poweredAfter;
-        CenterWithSpaces(Hcr, *cx, *cy, leaf->d.jmp.name, pw, TRUEQ);
+        // Empty label name = not filled in yet: "???" placeholder.
+        CenterWithSpaces(Hcr, *cx, *cy, UnnamedOperandText(leaf->d.jmp.name), pw,
+                         TRUEQ);
         CenterWithWires(Hcr, *cx, *cy, "(>>)", pw, pw);
         break;
     }
     case ELEM_LBL: {
         // 标签：名称在上，"LBL" 标记在下（不画线圈弧，只占位登记）
         BOOL pw = leaf->poweredAfter;
-        CenterWithSpaces(Hcr, *cx, *cy, leaf->d.jmp.name, pw, TRUEQ);
+        CenterWithSpaces(Hcr, *cx, *cy, UnnamedOperandText(leaf->d.jmp.name), pw,
+                         TRUEQ);
         CenterWithWires(Hcr, *cx, *cy, "--o--", pw, pw);
         break;
     }
@@ -6278,8 +6321,13 @@ bool DrawWidget::InsnBoxSpec(int which, ElemLeaf *leaf, QString *type, QString *
         ElemShiftRegister *sr = &leaf->d.shiftRegister;
         *type = "SHIFT";
         ins.append({ "EN", QString() });
-        ins.append({ "REG", QString("%1[0..%2]").arg(QString::fromUtf8(sr->name))
-                                                     .arg(sr->stages - 1) });
+        // empty base name = not filled yet: leave the composite string empty so the argument square draws
+        // the "???" placeholder (same decision as the old canvas' SHIFT branch) -- otherwise it would draw
+        // "[0..15]", looking like a real register
+        ins.append({ "REG", sr->name[0] == '\0'
+                    ? QString()
+                    : QString("%1[0..%2]").arg(QString::fromUtf8(sr->name))
+                                          .arg(sr->stages - 1) });
         outs.append({ "ENO", QString() });
         return true;
     }
@@ -6567,11 +6615,14 @@ qreal DrawWidget::InsnBoxLeftEdgeC(PainterPtr Hcr, int which, ElemLeaf *leaf,
     for(int k = 1; k < ins.size(); k++) {
         // 支路喂着的引脚不画自己的实参方块（接线已画成进框的分支线），宽度也
         // 不为它让位 —— 喂没喂看模型结构，不看实参名是不是 $wf_ 开头
-        if(ins[k].second.isEmpty() ||
-           _control->GetCircuit()->BoxPinIsFed(leaf, k, ins[k].first) != FALSEQ)
+        if(_control->GetCircuit()->BoxPinIsFed(leaf, k, ins[k].first) != FALSEQ)
             continue;
+        // empty argument draws a "???" placeholder square (same rule as DrawInsnBox on the draw side):
+        // reservation and placement must agree here, or placeholder squares are mis-measured as too wide
+        // and squeezed into the box
+        const QString argText = UnnamedOperandText(ins[k].second);
         qreal argW = qBound<qreal>(argSqMinW,
-                                   fmw.horizontalAdvance(ins[k].second) + 10,
+                                   fmw.horizontalAdvance(argText) + 10,
                                    chanMaxW);
         // 值芯片通道：不论当前是否在线（仿真/监视）都按**最坏值宽**预留 —— 与
         // 落笔侧（DrawInsnBox 的 F5 预留）同一算式。以前这里只在 vals 时加宽：
@@ -6991,12 +7042,18 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
             // 母线/被前一方块挡死）才改放框内；两处都放不下才回退纯文本
             const qreal sqMinW = argSqMinW, sqMaxW = 120, sqH = 26;
             const qreal sqTop = wireRow*FONT_HEIGHT + Y_PADDING - FONT_HEIGHT/4 - sqH/2;
-            if(!ins[i].second.isEmpty() && !wfFeed && i > 0) {
+            // Unfed input pins (row > 0) always draw the argument square: empty arguments draw the "???"
+            // placeholder (same rule as contacts/coils/RES, see UnnamedOperandText) -- without the placeholder
+            // the row would show only the pin name, and feedable bit inputs would additionally show a dangling
+            // lead sticking out of the box, reading as "a pin whose wire was deleted" instead of "a parameter
+            // waiting to be filled".
+            if(!wfFeed && i > 0) {
                 UiPort::SelectObjectQ(Hcr, FixedWidthFont);
                 QFontMetrics fm(Hcr->font());
+                const QString argText = UnnamedOperandText(ins[i].second);
                 // 注意：want 是"想给方块多宽"，最小也要 sqMinW，否则 "1"、
                 // "C1" 这类短操作数会被误判成放不下而挤进框内
-                qreal want = fm.horizontalAdvance(ins[i].second) + 10;
+                qreal want = fm.horizontalAdvance(argText) + 10;
                 want = qBound(sqMinW, want, sqMaxW);
                 qreal outW = qMin(want, box.left() - 6 - argWall);
                 if(outW >= sqMinW) {
@@ -7009,7 +7066,7 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
                         inArgBox = QRectF(box.left() + 8, sqTop, inW, sqH);
                         inNameXOff = 8 + inW + 6 - 4;
                     } else {
-                        inText += " := " + ins[i].second;
+                        inText += " := " + argText;
                     }
                 }
             }
@@ -7084,15 +7141,17 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
             UiPort::SelectObjectQ(Hcr, FixedWidthFont);
             QFontMetrics fm(Hcr->font());
             Hcr->setPen(QPen(pinTextCol));
-            QString full = ins[i].second;
-            QString t = fm.elidedText(full, Qt::ElideRight,
+            QString full = ins[i].second;   // raw argument: the watch/chip criteria read this one
+            // squares draw the placeholder rule (empty -> "???"); model and edit panel still hold the empty string
+            const QString disp = UnnamedOperandText(full);
+            QString t = fm.elidedText(disp, Qt::ElideRight,
                                       static_cast<int>(inArgBox.width() - 8));
             qreal tx = inArgBox.right() - 4 - fm.horizontalAdvance(t);
             qreal baseY = wireRow*FONT_HEIGHT + Y_PADDING - FONT_HEIGHT/4 + 5;
             Hcr->drawText(QPointF(tx, baseY), t);
-            if(t != full)
+            if(t != disp)
                 NoteTip(QRectF(tx, baseY - fm.ascent(),
-                               fm.horizontalAdvance(t), fm.height()), full);
+                               fm.horizontalAdvance(t), fm.height()), disp);
             // 登记双击命中表：这些实参方块画在显示矩阵登记格之外
             m_argBoxes.push_back(std::make_pair(inArgBox, leaf));
             // 可喂养位输入的实参方块同时进"引脚引线"命中表：点它＝点它那根线
@@ -7236,6 +7295,12 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
             UiPort::SelectObjectQ(Hcr, FixedWidthFont);
             QFontMetrics fm(Hcr->font());
             const QString full = outs[i].second;
+            // empty target = not filled yet: editable output targets (RS' Q, MOVE/math/LUT's OUT) draw the
+            // "???" placeholder, same rule as input arguments/contacts/coils (see UnnamedOperandText); value
+            // slots (timer/counter ET/CV) are not fillable at all -- their empty square stays as before.
+            const QString disp =
+                BoxTextField(which, leaf, 3, i) != nullptr
+                    ? UnnamedOperandText(full) : full;
             qreal sqW = 26;
             if(!vtext.isEmpty()) {
                 sqW = qMax(26.0, fm.horizontalAdvance(vtext) + 10.0);
@@ -7252,10 +7317,10 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
             } else {
                 // 无值可显示：变量名画进方块内；宽度按文本量算，但不越过本
                 // 元件占用的列尾（免得压住后继元件的引脚区）
-                if(!full.isEmpty()) {
+                if(!disp.isEmpty()) {
                     const qreal room = (cx + physW)*FONT_WIDTH
                                      + X_PADDING - sqL - 2;
-                    sqW = qBound(26.0, fm.horizontalAdvance(full) + 10.0,
+                    sqW = qBound(26.0, fm.horizontalAdvance(disp) + 10.0,
                                  qMin(120.0, qMax(26.0, room)));
                 }
                 QPen sqPen(border);
@@ -7265,17 +7330,17 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
                                                      : HighlightColours.bg);
                 Hcr->drawRect(QRectF(sqL, sqTop, sqW, 26));
                 Hcr->setBrush(Qt::NoBrush);
-                if(!full.isEmpty()) {
+                if(!disp.isEmpty()) {
                     UiPort::SelectObjectQ(Hcr, FixedWidthFont);
-                    QString t = fm.elidedText(full, Qt::ElideRight,
+                    QString t = fm.elidedText(disp, Qt::ElideRight,
                                               static_cast<int>(sqW - 8));
                     qreal tx = sqL + sqW - 4 - fm.horizontalAdvance(t);
                     qreal baseY = wireRow*FONT_HEIGHT + Y_PADDING - FONT_HEIGHT/4 + 5;
                     Hcr->setPen(QPen(HighlightColours.def));
                     Hcr->drawText(QPointF(tx, baseY), t);
-                    if(t != full)
+                    if(t != disp)
                         NoteTip(QRectF(tx, baseY - fm.ascent(),
-                                       fm.horizontalAdvance(t), fm.height()), full);
+                                       fm.horizontalAdvance(t), fm.height()), disp);
                 }
             }
             if(outRightMax < sqL + sqW) outRightMax = sqL + sqW;
@@ -7758,11 +7823,12 @@ BOOL DrawWidget::DrawLeafBody(PainterPtr Hcr, int which, ElemLeaf *leaf, int *cx
         const bool hit = CullHitCells(*cx - 1, *cy - 1,
                                       POS_WIDTH + 2, POS_HEIGHT + 2);
         const SymbolColours sc{HighlightColours.def, HighlightColours.boxFill,
-                               HighlightColours.simOn};
+                               HighlightColours.simOn, HighlightColours.slotFill};
         if(hit)
             DrawContactBars(Hcr, x1, x2, barMidPx, sc, sim, pw);
         // 标记：得电时落在中间的实心蓝条上，用黑墨（黑墨对 simOn 蓝两套主题
-        // 都可读）；失电/离线落在画布上，用符号描边色/导线色。
+        // 都可读）；失电落在失电方块（slotFill）上、离线落在画布上，用符号
+        // outline color / wire color.
         QColor markClr = sim ? (pw ? QColor(0, 0, 0) : QColor(HighlightColours.def))
                              : wireClr;
         qreal barCxPx = (x1 + x2)/2.0*FONT_WIDTH + X_PADDING + FONT_WIDTH/2;
@@ -8849,6 +8915,18 @@ bool DrawWidget::event(QEvent *event)
                 event->accept();
                 return true;
             }
+        }
+    }
+    // F9: the editor keeps "connect & run" on F9 as a window-level shortcut; while the canvas is
+    // in edit state the key means "toggle breakpoint" (keyPressEvent case F9, element first) --
+    // the same steal the FBD/SFC canvases do. Out of edit state that branch would not act, so
+    // leave the key alone and connect/disconnect keeps working.
+    if(event->type() == QEvent::ShortcutOverride) {
+        QKeyEvent *keF9 = static_cast<QKeyEvent *>(event);
+        if(keF9->key() == Qt::Key_F9 && !keF9->modifiers() &&
+           !_control->IsSimulate() && !_control->IsMonitor()) {
+            event->accept();
+            return true;
         }
     }
     // 导线选中时把 Del 从"删除元件"的 QAction 快捷键那里抢过来
@@ -10425,6 +10503,7 @@ void DrawWidget::BeginTextCellEdit(const TextCellHit &h)
     const int wantIdx = h.idx;
     const QString wantFormal = h.formal;
     const QString wantText = h.text;
+    const TextCellHit cell = h;   // full copy: the registry is rebuilt on repaint; h is only a reference into it
     const QRect view = ToWidget(h.r.toAlignedRect());
     // 已在编同一格：别重开面板（双击的第二下会走到这儿）
     if(textCellEditing() && m_textEditBox == wantBox &&
@@ -10440,6 +10519,7 @@ void DrawWidget::BeginTextCellEdit(const TextCellHit &h)
     m_textEditIdx = wantIdx;
     m_textEditFormal = wantFormal;
     m_textEditOrig = wantText;
+    m_textEditCell = cell;   // copy: reused to reopen the same cell when the commit is blocked by the symbol gate
 
     if(m_textEdit == nullptr) {
         m_textEdit = new QLineEdit(this);
@@ -10509,12 +10589,30 @@ void DrawWidget::CommitTextCellEdit()
     const QString formal = m_textEditFormal;
     const QString txt = m_textEdit->text();
     const QString orig = m_textEditOrig;
+    const TextCellHit cell = m_textEditCell;
     EndTextCellEdit(true);
     if(box == nullptr) return;
     if(txt.trimmed() == orig.trimmed()) return;   // 没改：不留撤销步
-    // 写回走 MainControl → Circuit（UndoRemember + ProgramChanged + 红线重算）
-    if(!_control->BoxEditTextAt(box, kind, idx, formal, txt)) {
-        // 写回被拒（仿真/监视态、超长映射、字段不可编）：把选中态收掉，别让
+    // 写回走 MainControl → Circuit（符号闸门 + UndoRemember + ProgramChanged +
+    // red-line recompute). When the gate blocks (user cancels in "add variable" / chooses "go back
+    // and rename"), nothing is written back; the panel is pulled back to the same cell, keeping the
+    // just-typed string for further edits -- the CODESYS edit box stays open awaiting the rename anyway;
+    // the user should not have to click the cell again.
+    bool blockedBySymbol = false;
+    if(!_control->BoxEditTextAt(box, kind, idx, formal, txt, &blockedBySymbol)) {
+        if(blockedBySymbol) {
+            TextCellHit back = cell;
+            back.box = box;
+            BeginTextCellEdit(back);
+            if(m_textEdit != nullptr) {
+                m_textEdit->setText(txt);
+                m_textEdit->selectAll();
+                m_textEdit->setFocus();
+            }
+            QWidget::update();   // selection underlay/hover are overlays; reopening this cell needs one repaint
+            return;
+        }
+        // 其它写回被拒（仿真/监视态、超长映射、字段不可编）：把选中态收掉，别让
         // 画面上留着一个"看起来能编却没编成"的高亮格
         ClearTextCellSel();
     }

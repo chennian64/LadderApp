@@ -31,6 +31,26 @@
 
 namespace ladderapp {
 
+// element -> ops span (canvas breakpoints / single-step / pause highlight). [firstOp, lastOp) is the
+// MAIN BLOCK's interval: for a transition = condition + fire, for a step = the state equation
+// (action guards/timing are emitted in later segments and not merged in -- merging would make
+// "paused on this step" land somewhere semantically unrelated).
+// key = step id / transition id, the same ids as `SfcError::element` and
+// `SfcScene::HighlightElement`.
+// Elements inside a macro-step sub-diagram carry a layer-chain prefix (host step id + "/", nested
+// chains concatenate, e.g. "s2/s5/"): sub-diagram ids are re-issued from s0 in each diagram, so
+// without the chain they collide within one segment (the breakpoint lands on the sub-diagram's
+// node but stops on the parent's same-id step). Root-diagram keys are byte-for-byte unchanged,
+// and diagnostics (`SfcError::element`) also stay bare ids -- sub-diagram diagnostics land on the
+// sub-diagram window's canvas, where bare ids are correct.
+// The three boundaries match FbdNodeSpan: compile-time indices (recompute after ExpandStCalls),
+// spans mark ownership only, breakpoints hit the first op only.
+struct SfcElementSpan {
+    std::string element;   // step id or transition id (sub-diagram elements carry the layer-chain prefix)
+    int firstOp = 0;
+    int lastOp = 0;        // exclusive
+};
+
 struct SfcError {
     std::string context;   // 出错对象描述（"步 Step0"、"转换 S0->S1"、"动作 Act1"）
     std::string message;
@@ -46,6 +66,8 @@ struct SfcCompileResult {
     // 警告：图上值得改但不拦编译的问题（死步/不可达步）。与 errors 分开是因为
     // 宿主要按严重度展示 —— 混进 errors 会让"能跑的工程"被判为编译失败。
     std::vector<SfcError> warnings;
+    // element -> ops span (DFS order of units, parent diagram before sub-diagrams). See SfcElementSpan.
+    std::vector<SfcElementSpan> elementSpans;
 };
 
 // 宿主 POU 的成员解析表（CODESYS：转移可引用 POU 子对象"转移"，SFC 动作可引用

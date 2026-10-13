@@ -4,8 +4,10 @@
 // 行号映射：构建时把每段每个 Op 折算为文档行号（1 基，-1=无源行），
 // 文档行断点 <-> (段,Op) 断点、暂停 (段,Op) -> 文档行 均经此表。
 #include <QObject>
+#include <QHash>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QMap>
 
 #include <string>
@@ -28,6 +30,10 @@ public:
     // segments：段 0 = 梯形图 IR（ST_CALL 已展开）；其后为各 ST PROGRAM 编译段。
     // opDocLines：与 segments 平行，每 Op 的文档行号（1 基；-1=无源行，
     //   梯形图本体的 Op 均为 -1，FB 内联展开的 Op 折算为 FB POU 文档行）。
+    // segPous: parallel to segments; segment -> PROGRAM POU name (element breakpoints are POU-qualified:
+    //   both diagrams call their nodes "n3"; without the POU the ids cross into another diagram).
+    // opElements: parallel to segments; per-Op canvas element owner (indices AFTER expansion;
+    //   empty string = no owner; LD/ST/IL segments have an all-empty table).
     // 返回 false 时 err 给出原因。
     // addrBindings：各段的定位变量登记（名字 -> %地址），交解释器引到 I/O 映像。
     //   少了它，`x AT %MW0` 写的是名字槽、`%MW0`/`b AT %MB0` 读的是映像，同一格静默分裂。
@@ -35,6 +41,8 @@ public:
     //   ethercat 只能由虚拟通道顶替，差异写进 IoNote()，不静默换成别的）。
     bool Build(std::vector<std::vector<ladderapp::IrOp>> segments,
                std::vector<std::vector<int>> opDocLines,
+               std::vector<std::string> segPous,
+               std::vector<std::vector<std::string>> opElements,
                std::vector<std::pair<std::string, std::string>> addrBindings,
                const ladderapp::IoConfig& io,
                QString* err);
@@ -50,11 +58,27 @@ public:
     void SetBreakpoints(const QSet<int>& docLines);
     QSet<int> BreakpointDocLines() const { return bpDocLines_; }
 
+    // Canvas element breakpoints: POU name -> element keys that carry breakpoints (FBD = node id,
+    // SFC = step id / transition id; the same id set as diagnostic navigation). Exactly one rule for
+    // placing a breakpoint: the pc where the key FIRST appears in the post-expansion ownership table
+    // -- spans mark ownership, not execution exclusivity (blocks with EN gates sit inside IF...END_IF
+    // and the span still emits temporaries for other nodes), so breakpoints hit the first op only,
+    // same as LD element breakpoints. Keys with no owner (pure sources, ownerless after expansion)
+    // are ignored.
+    void SetElementBreakpoints(const QHash<QString, QStringList>& keysByPou);
+
+    // Canvas element key at the pause point (empty = no owner). Rule: from the current pc look
+    // DOWNWARD for the nearest non-empty owner -- stopped inside an unfolded FB body it reports the
+    // box/transition that called it in, not "no owner" (body ops and expander-synthesized copies
+    // stay empty; see StLink's outElem notes).
+    QString PauseElement() const;
+
     // 开始新周期（复位执行位置/参数暂存；变量跨周期保持）
     void CycleStart();
 
     // 从当前位置继续：命中断点返回 true（PausedDocLine 给出暂停行）；
-    // 本周期跑完返回 false（cycleFinished 置位，再次 Continue 前自动 CycleStart）。
+    // 本周期跑完返回 false（周期收口，下次 Continue 自动 CycleStart 开新拍；
+    // a freshly created session that hasn't run a scan also starts at the cycle top).
     bool Continue();
 
     // 单周期：从周期头跑一个完整周期，遇断点停（返回 true）。
@@ -62,7 +86,7 @@ public:
 
     // 逐行步进（F11）：从当前暂停位置执行到下一条有源码映射的语句行。
     // 未暂停时从周期头步进到首条语句行。命中返回 true（PausedDocLine 给出行）；
-    // 本周期没有下一条语句行则跑完（cycleFinished，返回 false）。
+    // 本周期没有下一条语句行则跑完（周期收口，返回 false）。
     bool StepLine();
 
     // 暂停信息
@@ -124,6 +148,10 @@ signals:
 private:
     // 按工程 io 段接仿真的过程映像（Build 内调用一次，会话期只读）
     void BindSimulationIo(const ladderapp::IoConfig& io);
+    // Document-line breakpoints and element breakpoints fold together into the interpreter's (seg,pc)
+    // set. Both channels feed the same interpreter breakpoint table, so a change on either side must
+    // re-push the WHOLE table (SetBreakpoints replaces; pushing half drops the other half).
+    void applyBreakpoints();
 
     ladderapp::rt::IrInterpreter interp_;
     // 仿真侧的 %I/%Q 对面：与运行期同用 MappedIoBoard + 虚拟通道，所以通道表、
@@ -133,8 +161,32 @@ private:
     int ioPanelSlave_ = 0;
     QString ioNote_;
     std::vector<std::vector<int>> opDocLines_;   // 与段平行
+    std::vector<std::string> segPous_;           // parallel to segments: POU qualifier for element breakpoints
+    std::vector<std::vector<std::string>> opElements_;   // parallel to segments: per-Op element owner
     std::map<std::string, int> typeBits_;        // 声明位宽（Build 时补注用）
     QSet<int> bpDocLines_;                       // 当前文档行断点（成功映射的）
+    QHash<QString, QStringList> bpElements_;     // current canvas element breakpoints (POU name -> keys)
     bool active_ = false;
-    bool cycleFinished_ = false;
+    // Whether the current cycle is open (true after CycleStart; false after cycle close / Reset /
+    // rebuild). "Has it ever run" must not stand in: a fresh session that hasn't run a scan still
+    // opens with CycleStart (sampling %I, advancing the logical clock) or the first scan reads a cold
+    // image and TON loses one scan.
+    bool cycleOpen_ = false;
 };
+
+// ---- the two table lookups behind canvas element breakpoints ----
+// The ownership table (opElements + segPous) is one compile product with two consumers far
+// apart: the local session (StDebugger, feeding irvm) and the device session (EditorWindow,
+// folding keys into the (seg,pc) positions the device speaks). Keeping one definition per
+// consumer would let the two drift, and the symptom would be "the device stops somewhere
+// else than the local run" -- so the rules live here, shared.
+//
+// (seg,pc) set of one POU-qualified element key: within every segment of that POU, the FIRST pc
+// whose owner is the key (spans mark ownership, not execution exclusivity -- see the class docs
+// above). Empty result = the key owns no op (pure source / ownerless after expansion).
+std::vector<std::pair<int, int>> ElementBreakpointOps(
+    const std::vector<std::vector<std::string>>& opElements,
+    const std::vector<std::string>& segPous, const QString& pou, const QString& key);
+// Nearest non-empty owner at or after (seg,pc); empty = the position has no owner at all
+// (see the class docs: stopped inside an unfolded FB body reports the caller's element).
+QString ElementOwnerAt(const std::vector<std::vector<std::string>>& opElements, int seg, int pc);

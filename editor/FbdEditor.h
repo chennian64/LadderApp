@@ -9,6 +9,7 @@
 #include <QGraphicsObject>
 #include <QGraphicsView>
 #include <QImage>
+#include <QPixmap>
 #include <QGuiApplication>
 #include <QPalette>
 #include <QSet>
@@ -32,8 +33,15 @@ using ladderapp::FbdInputPins;
 using ladderapp::FbdOutputPins;
 
 class QComboBox;
+class QLineEdit;
+class QToolButton;
 class QGraphicsPathItem;
 class FbdScene;
+struct StCallPouInfo;
+
+// Catalog entries insertable into the FBD canvas as POU blocks (criterion and the RS special
+// case: see FbdEditor.cpp's FbdPouCallables). Canvas and self-test share this; don't fork it.
+QList<StCallPouInfo> FbdPouCallables(const QList<StCallPouInfo>& cat);
 
 // 未声明变量的红色：走 EditorSettings 的"未声明变量"角色（选项→编辑器页
 // 可配；深浅主题各一套，默认即原来的亮红/暗红）
@@ -43,7 +51,7 @@ inline QColor UndeclaredColor()
 }
 
 // 一个块类型的引脚（编辑器侧的解析结果）
-//   isPou = false：21 个内建块之一，引脚名取 FbdInputPins/FbdOutputPins
+//   isPou = false：22 个内建块之一，引脚名取 FbdInputPins/FbdOutputPins
 //   isPou = true ：blockType 是可调用目录里的 FB/FUNCTION 名（POU 块），
 //                  引脚数与引脚名按签名推导（与编译器同一条规则，见
 //                  FbdModel::FbdPinsFromIface）
@@ -89,6 +97,15 @@ public:
     // 属性对话框（双击）。返回 true 表示有修改。
     virtual bool EditProperties(QWidget* parent) = 0;
 
+    // ---- Inline edit cell (FBD counterpart of CODESYS NWLTextCell) ----
+    // Returns this cell's editable text and rect in item-local coordinates; false = this cell is not
+    // inline-editable (const values parse per int/real/T# forms; stateless blocks have no instance
+    // name), and the caller falls back to the dialog. The rect must share its origin with the paint
+    // positioning, otherwise "where clicks land" and "where the text is drawn" diverge and the user
+    // clicks forever without opening an editor (same pitfall on the LD side: ldmicro.h's
+    // BoxTextField/BoxTextCellEditable keep registration, hit-test and write-back on one rule).
+    virtual bool InlineCellRect(QRectF* rect, QString* text) const;
+
     // 这个图元上的"操作数名"（要拿去查符号表的就是它）：只有 var/out 节点有，
     // 其它图元返回空串。双击编辑提交后由 FbdScene 拿去问宿主（见 setNameGate）。
     virtual QString operandName() const { return QString(); }
@@ -100,12 +117,25 @@ public:
     // 诊断色（红；与未声明波浪线同色系但更醒目）
     static QColor ErrorColor();
 
+    // ---- Canvas breakpoints (CODESYS element breakpoints; F9 toggles tri-state) ----
+    // State lives in the model (FbdNode::breakpoint/breakpointOff); items are only its display and edit
+    // surface: LoadGraph pushes down, Graph reads back -- breakpoints persist with the project.
+    bool hasBreakpoint() const { return m_breakpoint; }
+    bool breakpointOff() const { return m_breakpointOff; }
+    void setBreakpoint(bool on, bool off);
+
 protected:
+    // Breakpoint base plate: drawn below the item's ink (following LD's Below layer -- pins/text must
+    // sit on top, the other order smears block text). Enabled = LightCoral fill of the whole block,
+    // disabled = outline only ("mark kept, no stop"). Each item calls this at the top of paint.
+    void DrawBreakpointPlate(QPainter* p);
     QVariant itemChange(GraphicsItemChange change, const QVariant& value) override;
 
     FbdScene* m_scene{nullptr};
     QString m_id;
     bool m_hasError{false};
+    bool m_breakpoint{false};
+    bool m_breakpointOff{false};
 };
 
 class FbdBlockItem;  // 前置声明（FbdScene::RenameInstance）
@@ -134,6 +164,10 @@ public:
     // FUNCTION_BLOCK（FB 的成员按<实例>_<成员>持有状态）。FUNCTION 无状态。
     // 与 FbdCompiler 里那条 hasState 判据同源，见 FbdCompiler.cpp。
     bool HasState() const { return m_hasState; }
+    // The instance name (bottom row of the block) is inline-editable. It does NOT go through the symbol
+    // gate: instance names are the block state's namespace, not project variables (consistent with the
+    // dialog path and the host's NameGate rules).
+    bool InlineCellRect(QRectF* rect, QString* text) const override;
     bool IsPouBlock() const { return m_pins.isPou; }
     // 目录里解析到了签名（ok=false 时画布按 2 进 1 出兜底画）
     bool PinsOk() const { return m_pins.ok; }
@@ -149,9 +183,36 @@ public:
     // 返回 true = 引脚数有变，场景要据此清掉越界的连线。
     bool ReloadPins();
 
+    // ---- Extra input pins / EN-ENO (opt-in pin layout, B-5/B-6) ----
+    // Inputs layout: [lib pins][extra pins][EN?]; outputs: [lib pins][ENO?].
+    // Everything is driven from FbdScene helpers (AddBlockExtraInput /
+    // RemoveBlockExtraInput / ToggleBlockEn) so edge remapping and change
+    // notifications stay in one place.
+    bool CanExtend() const;            // builtin AND/OR/XOR/ADD/MUL (grows pins)
+    static int MaxExtraInputs() { return 8; }
+    int ExtraInputs() const { return m_extraIn; }
+    bool HasEn() const { return m_en; }
+    int BaseInputs() const { return m_baseIn; }
+    int BaseOutputs() const { return m_baseOut; }
+    // EN input pin index (-1 when not loaded) / ENO output pin index (-1).
+    int EnPinIndex() const { return m_en ? m_baseIn + m_extraIn : -1; }
+    int EnoPinIndex() const { return m_en ? m_baseOut : -1; }
+    // Can the last extra pin be removed? A wire on the doomed row blocks it.
+    bool CanRemoveExtraInput() const;
+    // Apply a new layout. false = nothing changed (over cap / unsupported / same value).
+    bool SetExtraInputs(int n);
+    bool SetEn(bool on);
+    // "+"/"−" hotspot in the title band: 0 = none, 1 = add pin, 2 = remove pin
+    int HitExtendButton(const QPointF& scenePos) const;
+    // Pin display name (extra pins continue IN3/IN4...; EN/ENO naming; POU falls back to the index)
+    QString PinName(bool output, int idx) const;
+
 private:
     QString m_type, m_label;
     int m_in{2}, m_out{1};
+    int m_baseIn{2}, m_baseOut{1};        // counts from library/signature (no extras, no EN/ENO)
+    int m_extraIn{0};                     // extra input pins (extensible built-ins only)
+    bool m_en{false};                     // EN/ENO loaded (built-in blocks only)
     qreal m_w{120};
     FbdBlockPins m_pins;      // POU 块的引脚（内建块为空）
     bool m_hasState{false};
@@ -161,6 +222,9 @@ private:
     std::vector<int> VisiblePins(bool output) const;
     // 引脚号 -> 显示行号；被隐藏的引脚返回 -1
     int VisibleRow(bool output, int idx) const;
+    // Item-local rects of the "+"/"−" squares (add/remove extra pin) in the title band
+    QRectF PlusButtonRect() const;
+    QRectF MinusButtonRect() const;
 };
 
 // ---- 变量 / 常量 / 输出图元 ----
@@ -177,6 +241,7 @@ public:
     QString name() const { return m_name; }
     // 双击提交后要拿去查符号表的名字（宿主注入的闸门用，见 FbdScene::setNameGate）
     QString operandName() const override { return m_name; }
+    bool InlineCellRect(QRectF* rect, QString* text) const override;
     void setName(const QString& n) { m_name = n; update(); }
     void setUndeclared(bool on) { m_undeclared = on; update(); }
     // 红波浪线现值：--uitest 取证要能读到"提交后是否立刻重算到位"
@@ -185,6 +250,12 @@ public:
     // boundingRect 依赖 m_live，摆放连线时要重新算（bumpGeometry 由 setLive 做）。
     void setLive(const QString& text);
     bool hasLive() const { return !m_live.isEmpty(); }
+    // ---- CODESYS force / prepared-value badges (LD parity; see FbdScene::setForceMarks) ----
+    // Display-only state (never feeds evaluation): forced draws the red "F" square, a non-empty
+    // prepared text draws the blue "<v>" badge next to it. Right-aligned inside the name row.
+    void setForceMark(bool forced, const QString& prepared);
+    bool isForced() const { return m_forced; }
+    QString preparedText() const { return m_prepared; }
     qreal Height() const;
     QRectF boundingRect() const override;
     void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override;
@@ -195,6 +266,8 @@ private:
     QString m_name;
     QString m_live;
     bool m_undeclared{false};
+    bool m_forced{false};
+    QString m_prepared;
 };
 
 class FbdConstItem : public FbdBaseItem
@@ -248,11 +321,16 @@ public:
     QString name() const { return m_name; }
     // 双击提交后要拿去查符号表的名字（与 FbdVarItem 同一条闸门）
     QString operandName() const override { return m_name; }
+    bool InlineCellRect(QRectF* rect, QString* text) const override;
     void setName(const QString& n) { m_name = n; update(); }
     void setUndeclared(bool on) { m_undeclared = on; update(); }
     // 运行值芯片（空 = 不画），见 FbdVarItem::setLive
     void setLive(const QString& text);
     bool hasLive() const { return !m_live.isEmpty(); }
+    // 强制/准备值标记，见 FbdVarItem::setForceMark
+    void setForceMark(bool forced, const QString& prepared);
+    bool isForced() const { return m_forced; }
+    QString preparedText() const { return m_prepared; }
     qreal Height() const;
     QRectF boundingRect() const override;
     void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override;
@@ -263,6 +341,8 @@ private:
     QString m_name;
     QString m_live;
     bool m_undeclared{false};
+    bool m_forced{false};
+    QString m_prepared;
 };
 
 // ---- 连线 ----
@@ -274,6 +354,11 @@ public:
     void UpdatePath(FbdScene* scene);
     // 把连线改接到别的输入引脚（CODESYS 式"抓住端点拖到另一引脚"）
     void SetTarget(const QString& to, int toPin);
+    // Pin modifier ("" | N | S | R | P | F). Callers validate through
+    // ladderapp::FbdValidMod first (the context menu only offers valid ones).
+    // Notifies the scene about the geometry change: the marker sits outside the
+    // plain path bounds and must repaint.
+    void SetMod(const QString& mod);
 
     // 连线要"点得中、删得掉"：细线本身只有 1.6px，命中区按 9px 描边算；
     // 选中时画橙色粗线高亮（CODESYS 式），所以包围盒要留出余量。
@@ -283,6 +368,9 @@ public:
                QWidget* widget) override;
 
 private:
+    // Marker anchor: on the wire, ~16px before the target pin (the curve is
+    // horizontal there, so the marker sits on a clean run of the line).
+    QPointF ModifierCenter() const;
     FbdEdge m_edge;
 };
 
@@ -313,6 +401,14 @@ public:
     // 状态块实例重命名。返回 false = 与别的块重名（**未改动**），调用方要
     // 如实告诉用户，别让"改了名却没生效"静默过去。
     bool RenameInstance(FbdBlockItem* item, const QString& label);
+    // Inline-edit commit entry point (used by the canvas overlay). The criteria are fully shared with
+    // the dialog path: validate the charset first, then the host-injected symbol gate (an undeclared
+    // name pops "add variable" on the spot); if blocked, the text is left alone. blockedBySymbol tells
+    // the caller "the symbol gate blocked this", so it can pull the edit field back and let the user
+    // keep the typed string instead of silently dropping it as an ordinary failure.
+    // Instance names (FbdBlockItem) skip the gate: not project variables (see RenameInstance).
+    bool CommitInlineText(FbdBaseItem* item, const QString& text,
+                          bool* blockedBySymbol = nullptr);
     // 生成一个未被占用的实例名（<类型><序号>）
     QString MakeUniqueInstanceName(const QString& base) const;
 
@@ -331,6 +427,11 @@ public:
     void RetuneEdgePens();
     // 未声明变量名单（小写）-> 给 var/out 图元打标，画红色波浪下划线
     void setUndeclaredNames(const QSet<QString>& lowerNames);
+    // This POU's declaration table (lowercase name -> IEC type text). The edge
+    // context menu disables modifier entries that clash with the compiler based
+    // on it (no N/P/F on reals, no S/R onto real targets); the test is shared
+    // with FbdCompiler, so anything clickable compiles.
+    void setDeclTypes(const std::map<std::string, std::string>& lower);
     // ---- 属性提交时的"就地校验"闸门（宿主注入）----
     // var/out 节点的名字是 QInputDialog 收的，收完就落图 —— 拼错的名字过去静默
     // 通过，红线要等主窗口的防抖重算。宿主（EditorWindow）把闸门塞进来后，
@@ -340,13 +441,46 @@ public:
     using NameGate = std::function<bool(const QString& name, QWidget* parent)>;
     void setNameGate(NameGate gate) { m_nameGate = std::move(gate); }
     const NameGate& nameGate() const { return m_nameGate; }
+
+    // ---- Online/debug "write value / force value" (CODESYS edits the cell on the canvas) ----
+    // The canvas only answers "which variable sits on this node" and "write or force"; which channel
+    // the value reaches (local-sim force table / local runtime / device ForceVars) is decided by the
+    // host's single writeOrForceVar -- no second set of dispatch rules here (the three channels would
+    // drift apart).
+    // Signature: (variable name, value text, force?, reason out) -> true if it landed.
+    using ValueWriteHook =
+        std::function<bool(const QString& name, const QString& text, bool force,
+                           QString* why)>;
+    void setValueWriteHook(ValueWriteHook hook) { m_valueWrite = std::move(hook); }
+    bool HasValueWriteHook() const { return static_cast<bool>(m_valueWrite); }
+    // Perform one write/force: the name comes from the item's operand (var/out are project variables;
+    // block pins are parameter slots and constants cannot be written there -- that path is the watch
+    // table). A missing name or a host without the hook returns false and writes the reason into why --
+    // the menu path pops it, the self-test asserts it against the host's arguments.
+    bool writeOperandValue(FbdBaseItem* item, const QString& text, bool force,
+                           QString* why);
     // 运行值芯片：名字（小写）-> 显示文本。给 var/out 图元下发，离屏缓存要作废
     // （芯片每拍都在变，不能缓存）。text 为空 = 没有值（不画芯片）
     void setLiveValues(const std::map<std::string, std::string>& lowerText);
+    // ---- 强制 / 准备值标记（CODESYS 口径，与 LD 的 Simulate::SetForceMarks 同一用途）----
+    // forced = 已被强制的"名字 -> 值文本"，prepared = 已下发但尚未生效的"名字 -> 准备值文本"。
+    // 两条都是**纯显示**通道：不参与求值（值仍只走 setLiveValues），所以不影响任何执行结果。
+    // 名字按小写匹配（与 m_live 同一口径，LD 侧那张表是大小写敏感的，画布这边统一小写）。
+    // 与 m_live 一样在 LoadGraph 之后重放：切页/撤销回放不该把 F 角标弄丢。
+    void setForceMarks(const std::map<std::string, std::string>& forced,
+                       const std::map<std::string, std::string>& prepared);
     // F7 诊断标红：出错节点 id 集合 -> 画红框。空集合 = 全部清掉。
     void setNodeErrors(const QStringList& elementIds);
     // F7 诊断双击定位：选中该节点并滚到视野中央（与 SFC 的 HighlightElement 同口径）
     void HighlightElement(const QString& elementId);
+    // F9 tri-state toggle (none -> breakpoint -> disabled -> none) on the selected nodes.
+    // var/const are pure sources: they emit no op, so a breakpoint on them would never stop (CODESYS
+    // element breakpoints only exist on blocks and outputs), hence refused with the reason in why.
+    // Returns true = at least one changed (caller dirties the project and re-pushes the breakpoint table).
+    bool ToggleBreakpointOnSelected(QString* why);
+    // Drop every breakpoint mark on this canvas (enabled or disabled ones alike). True = something
+    // changed; the caller then re-pushes the breakpoint table (same exit as F9).
+    bool ClearBreakpoints();
     // 网格吸附开关（插入/拖动时取整到 FbdEditor::SnapStep 的整数倍）
     void setSnap(bool on) { m_snap = on; }
     bool snap() const { return m_snap; }
@@ -360,9 +494,26 @@ public:
     // 目录注入/变更后的全量重解析：把所有 POU 块拉回真签名（装载早于目录注入
     // 时块会停在"2 进 1 出按序号画"的兜底形态，见实现处注释）
     void RefreshPouBlockPinsAll();
+    // ---- Scene-level extra-input / EN-ENO ops (B-5/B-6) ----
+    // A pin-layout change also remaps the affected edges (EN sits after the extra
+    // pins, so adding/removing one shifts its row) and records an undo snapshot --
+    // all in one place, shared by the menu and the title-band hotspots.
+    void AddBlockExtraInput(FbdBlockItem* item);
+    void RemoveBlockExtraInput(FbdBlockItem* item);
+    void ToggleBlockEn(FbdBlockItem* item);
+    // Is anything wired to EN/ENO? Unloading is blocked while yes (dropping pins strands wires).
+    bool BlockEnWired(const FbdBlockItem* item) const;
+    // ---- Ortho routing (H-V-H polyline) ----
+    // View-only switch: every wire re-routes immediately (the drag preview shares
+    // the same shape, see BuildFbdEdgePath)
+    void SetOrthoRouting(bool on);
+    bool OrthoRouting() const { return m_ortho; }
 
 signals:
     void graphChanged();
+    // Double-click landed on an inline-editable cell: the scene cannot create widgets (QGraphicsScene),
+    // so the editor opens an overlay on the cell's scene rect. Non-editable items still use the dialog.
+    void inlineEditRequested(FbdBaseItem* item);
     // 双击/右键 POU 块要求打开被调 POU 的源码编辑页（宿主决定能不能开：
     // 工程/源码级库 POU 开页签，IR 级库给提示，内建库不做声）
     void pouSourceRequested(const QString& pouName);
@@ -383,12 +534,22 @@ protected:
 
 private:
     void addEdgeItem(const FbdEdge& e);
+    // Online-state context-menu "write value / force value": collect -> writeOperandValue -> pop the
+    // reason on failure. The default comes from the chip's current text (writes usually tweak what is
+    // there; typing from scratch invites format errors).
+    void AskAndWriteValue(FbdBaseItem* hit, bool force);
     // 清掉一个块的越界连线（引脚号超出当前签名范围）；有删减则发 graphChanged
     void PruneStaleBlockEdges(FbdBlockItem* item);
     void updateEdgePaths();
     void emitChanged() { emit graphChanged(); }
     // 编辑一个图元的属性（双击 / 右键"属性…"共用，含 var/out 的就地校验闸门）
     bool EditItemProperties(FbdBaseItem* hit);
+    // Is name a scalar real in this POU's declaration table? (reads m_declTypes,
+    // shares FbdIsRealTypeText; unknown = false, never guess)
+    bool IsRealDecl(const QString& name) const;
+    // Move edges attached to one pin of a block from fromPin to toPin (remap
+    // after a pin-layout shift; only input pins ever move today)
+    void RemapBlockPinEdges(const QString& blockId, int fromPin, int toPin);
 
     QImage m_gridTile;                  // 网格瓦片（平铺成背景，见 drawBackground）
     qreal  m_gridTileDpr{0};
@@ -397,14 +558,25 @@ private:
     QList<FbdBaseItem*> m_items;
     QList<FbdEdgeItem*> m_edges;
     QSet<QString> m_undeclared;   // 未声明变量名（小写）
+    // This POU's declaration table (lowercase name -> type text), see setDeclTypes
+    std::map<std::string, std::string> m_declTypes;
     // 属性提交时的校验闸门（宿主注入；空 = 不校验，见 setNameGate）
     NameGate m_nameGate;
+    // Online/debug write/force exit (host-injected; null = the canvas offers neither)
+    ValueWriteHook m_valueWrite;
     // 在线运行值芯片：变量名（小写）-> 显示文本。为空 = 该变量当前没有值
     std::map<std::string, std::string> m_live;
+    // 强制 / 准备值标记（名字小写 -> 值文本），见 setForceMarks；LoadGraph 后重放
+    std::map<std::string, std::string> m_forced;
+    std::map<std::string, std::string> m_prepared;
+    // 把 m_forced/m_prepared 摊到 var/out 图元（setForceMarks 与 LoadGraph 共用）
+    void applyForceMarks();
     // F7 诊断标红的节点 id（LoadGraph 后需重放，同 m_undeclared 的理由）
     QStringList m_errorIds;
     // 网格吸附（默认关，见 FbdEditor::ToggleSnap 的说明）
     bool m_snap{false};
+    // Ortho routing (H-V-H polyline; default off = cubic bezier)
+    bool m_ortho{false};
     // 编辑锁（在线监视/调试态）：见 SetLocked
     bool m_locked{false};
 
@@ -429,6 +601,12 @@ public:
     void LoadFrom(const ladderapp::FbdGraph& g);
     ladderapp::FbdGraph Graph() const;
 
+    // ---- Whole-canvas render (file -> export / print) ----
+    // Renders the full scene content (not just the viewport) into one pixmap so
+    // EditorWindow can treat every graphical page uniformly: grab full image,
+    // page it. Empty pixmap on an empty graph.
+    QPixmap RenderFullCanvas() const;
+
     // 在线监视/调试态：整块画布转只读（宿主在 applyMonitorStateToTabs 里下发，
     // 与 LD 的 MainControl::SetMonitorMode、ST/IL 正文的 setReadOnly 同一口径）。
     // 除了改图的命令，其余（取值、缩放、吸附开关、诊断标红、值芯片）都照常工作。
@@ -449,6 +627,14 @@ public:
 
     // 视图中心插入节点（块类型 / var / const / out）—— 工具箱调用入口
     void InsertAtViewCenter(const QString& what);
+    // ---- Inline text cell editing (CODESYS NWLTextCell equivalent, same rules as the LD canvas) ----
+    // Overlay = QLineEdit + "…" button on the right, mounted on the view (not a scene item): Qt input
+    // widgets are not QGraphicsItems, and CODESYS does the same.
+    void BeginInlineEdit(FbdBaseItem* item);
+    void CommitInlineEdit();      // Enter/focus-out: goes through FbdScene::CommitInlineText
+    void AbortInlineEdit();       // Esc: original text kept, panel closed
+    void EndInlineEdit();         // closes the panel only (clears edit state, hands focus back to the canvas)
+    bool InlineEditing() const { return m_inlineItem != nullptr; }
     // 插入 POU 块：弹出"输入助手"挑一个 FB/FUNCTION，落到视图中心。
     // 这是 FBD 唯一能拿到 POU 块的入口（工具箱的 pou: 条目走同一条）。
     void InsertPouBlockInteractive();
@@ -473,6 +659,12 @@ public:
     // 所以"吸附开没开"只存在一份，不会出现编辑器和画布各持一份而不同步
     void SetSnap(bool on);
     void ToggleSnap();
+    // Ortho routing (H-V-H polyline; default off = cubic bezier). View-only --
+    // the routing form is a reading habit, not graph content, so it is never saved
+    // or undone. This is the single entry (toolbar and programmatic calls); the
+    // scene only re-routes (FbdScene::SetOrthoRouting).
+    void SetOrthoRouting(bool on);
+    bool OrthoRouting() const { return m_ortho; }
     void SelectAll();      // 全选节点（Ctrl+A）
     // 自动整理：按数据流重排成列（上游在左、同列对齐），连线尽量短。
     // 只改坐标，不动图与连线 —— 语义不变，随时可撤销。
@@ -493,6 +685,10 @@ public:
     void SetUndeclaredNames(const QStringList& names);
     // 属性提交的"就地校验"闸门（宿主注入，转交画布，见 FbdScene::setNameGate）
     void SetNameGate(FbdScene::NameGate gate);
+    // Online/debug write/force exit (host-injected, forwarded to the canvas; see FbdScene::setValueWriteHook)
+    void SetValueWriteHook(FbdScene::ValueWriteHook hook) {
+        m_scene->setValueWriteHook(std::move(hook));
+    }
 
     // ---- 在线监视：var/out 节点上的当前值芯片 ----
     // 空快照 = 停机/断开，清掉所有芯片。两个表是同一帧的两种视图：数值表用于
@@ -501,6 +697,10 @@ public:
     // 表自己判，画布与调试面板的显示因此一致。
     void SetLiveValues(const std::map<std::string, long long>& values,
                        const std::map<std::string, std::string>& text);
+    // 画布上的强制 / 准备值标记（F 角标与 <值> 徽标，与 LD 画布同口径；见 FbdScene::setForceMarks）。
+    // 由宿主每帧随在线快照一起推（强制可能来自本帧之外的其他入口），纯显示、不影响求值。
+    void SetForceMarks(const std::map<std::string, std::string>& forced,
+                       const std::map<std::string, std::string>& prepared);
     // 该 POU 的变量声明（名字 -> IEC 类型），用于给芯片挑格式
     void SetDeclTypes(const std::map<std::string, std::string>& declTypes);
 
@@ -512,15 +712,28 @@ public:
     void HighlightElement(const QString& elementId);
     void SetNodeErrors(const QStringList& elementIds);
 
+    // ---- Canvas breakpoints (F9) ----
+    // Toggle tri-state on the selected nodes (criteria: FbdScene::ToggleBreakpointOnSelected).
+    // Emit breakpointsChanged only when something really changed: the table must be re-pushed, but no
+    // selection / a refusal must not disturb the host.
+    bool ToggleBreakpoint(QString* why = nullptr);
+    // "Clear all" entry for the debug panel button: drop every breakpoint on this canvas.
+    // Emits breakpointsChanged only on a real change (same contract as ToggleBreakpoint).
+    bool ClearBreakpoints();
+
 signals:
     void contentChanged();
     void zoomChanged(double zoom);
     // 剪贴板有无内容（主窗口据此启用/禁用"粘贴"）
     void clipboardChanged();
-    // 声明表变了（变量表改动后要重画芯片：同一个值按 REAL/INT 显示不同）
-    void declTypesChanged();
     // 画布上的 POU 块要求打开被调 POU 的源码（双击/右键，见 FbdScene 同名信号）
     void pouSourceRequested(const QString& pouName);
+    // F9 toggled breakpoint marks: the host re-pushes the breakpoint table from the latest document and
+    // refreshes the summary (the same exit as the ST page's breakpointsChanged).
+    void breakpointsChanged();
+    // Non-blocking hint for a refused canvas action (e.g. F9 with nothing to toggle): the host shows
+    // it transiently in the status bar -- a modal box would block editing, silence would look broken.
+    void hintMessage(const QString& text);
 
 protected:
     // 主题切换（调色板 PaletteChange）：画布底色/网格按新主题重绘
@@ -543,14 +756,19 @@ private:
     // 进程内剪贴板（见 CopySelection 的说明：不上 QClipboard）
     FbdGraph m_clipboard;
     QPointF m_clipMinPos;
-    // 本 POU 的变量声明（名字小写 -> IEC 类型），芯片按它挑显示格式
-    std::map<std::string, std::string> m_declTypes;
     QComboBox* m_insert{nullptr};
+    // Inline-edit overlay: the item being edited + its original text on entry (Esc and the "unchanged"
+    // check both use it). Beyond that the pointers own nothing -- parented to the view, they die with it.
+    QLineEdit* m_inline{nullptr};
+    QToolButton* m_inlineBtn{nullptr};
+    FbdBaseItem* m_inlineItem{nullptr};
+    QString m_inlineOrig;
     QList<nlohmann::json> m_undo;
     QList<nlohmann::json> m_redo;
     nlohmann::json m_currentSnap;   // 最近一次已入栈的状态
     bool m_loadingSnap{false};      // 装载/撤销回放期间抑制快照记录
     bool m_snap{false};             // 网格吸附（默认关：见 ToggleSnap 的说明）
+    bool m_ortho{false};            // ortho routing (default off; see SetOrthoRouting)
     bool m_editLocked{false};       // 在线监视/调试态只读（见 SetEditLocked）
     int m_envListenerId{-1};        // EditorSettings 监听器（析构时注销）
 };

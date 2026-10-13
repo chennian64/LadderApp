@@ -23,52 +23,33 @@
 // string that is passed, using the appropriate (selected by a #define)
 // table. If it fails then it just returns the English.
 // Jonathan Westhues, Apr 2007
+//
+// i18n rework (2026-10-11): LDmicro's compile-time static language table retired; everything goes
+// through the Qt translator (context = "Lang", provided by :/i18n/app_*.qm installed at editor
+// startup; extraction chain: lupdate's -tr-function-alias "tr+=Tr"). With no translator installed
+// or no match, the input string is returned as-is -- identical to the historical behavior.
+// Translations are cached in a thread_local QMap -- node addresses survive later insertions, so
+// returned values stay stable for the process lifetime; language switching is "restart to apply",
+// so in-process caches never need invalidation.
 //-----------------------------------------------------------------------------
 #include "linuxUI.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QMap>
 #include "ldmicro.h"
-struct LangTable {
-    char *from;
-    char *to;
-};
 
-struct LangTableSet {
-    LangTable   *tab;
-    int          n;
-};
-
-// These are the actual translation tables, so should be included in just
-// one place.
 char *Lang::Tr(const char *in)
 {
-    LangTableSet *l;
-
-#if defined(LDLANG_EN)
-    return const_cast<char *>(in);
-#elif defined(LDLANG_DE)
-    l = &LangDe;
-#elif defined(LDLANG_FR)
-    l = &LangFr;
-#elif defined(LDLANG_ES)
-    l = &LangEs;
-#elif defined(LDLANG_IT)
-    l = &LangIt;
-#elif defined(LDLANG_TR)
-    l = &LangTr;
-#elif defined(LDLANG_PT)
-    l = &LangPt;
-#else
-#   error "Unrecognized language!"
-#endif
-
-    int i;
-
-    for(int i = 0; i < l->n; i++) {
-        if(strcmp(in, l->tab[i].from)==0) {
-            return l->tab[i].to;
-        }
+    if (!in)
+        return const_cast<char *>("");
+    static thread_local QMap<QByteArray, QByteArray> cache;
+    const QByteArray key(in);
+    QMap<QByteArray, QByteArray>::const_iterator it = cache.constFind(key);
+    if (it == cache.constEnd()) {
+        cache.insert(key, QCoreApplication::translate("Lang", in).toUtf8());
+        it = cache.constFind(key);
     }
-
-    return const_cast<char *>(in);
+    return const_cast<char *>(it.value().constData());
 }

@@ -25,9 +25,9 @@ inline void AddRadixActions(QMenu* menu, const std::function<void(int)>& onPick)
         const char* text;
         const char* icon;
     } modes[] = {
-        {10, QT_TR_NOOP("十进制显示（默认）"), "radix_dec"},
-        {16, QT_TR_NOOP("十六进制显示（16#…）"), "radix_hex"},
-        {2, QT_TR_NOOP("二进制显示（2#…）"), "radix_bin"},
+        {10, QT_TRANSLATE_NOOP("QObject", "十进制显示（默认）"), "radix_dec"},
+        {16, QT_TRANSLATE_NOOP("QObject", "十六进制显示（16#…）"), "radix_hex"},
+        {2, QT_TRANSLATE_NOOP("QObject", "二进制显示（2#…）"), "radix_bin"},
     };
     const int cur = ladderapp::DisplayRadix();
     for (const auto& m : modes) {

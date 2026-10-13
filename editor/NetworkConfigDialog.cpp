@@ -36,9 +36,9 @@ struct ProtocolLabel {
 const std::vector<ProtocolLabel>& SerialProtocols()
 {
     static const std::vector<ProtocolLabel> kProtocols = {
-        {"modbus_master", QT_TR_NOOP("Modbus 主站")},
-        {"modbus_slave", QT_TR_NOOP("Modbus 从站")},
-        {"free", QT_TR_NOOP("自由协议")},
+        {"modbus_master", QT_TRANSLATE_NOOP("QObject", "Modbus 主站")},
+        {"modbus_slave", QT_TRANSLATE_NOOP("QObject", "Modbus 从站")},
+        {"free", QT_TRANSLATE_NOOP("QObject", "自由协议")},
     };
     return kProtocols;
 }
@@ -46,11 +46,11 @@ const std::vector<ProtocolLabel>& SerialProtocols()
 const std::vector<ProtocolLabel>& EtherProtocols()
 {
     static const std::vector<ProtocolLabel> kProtocols = {
-        {"modbus_tcp_master", QT_TR_NOOP("ModbusTCP 主站")},
-        {"modbus_tcp_slave", QT_TR_NOOP("ModbusTCP 从站")},
-        {"melsec_master", QT_TR_NOOP("Melsec 主站")},
-        {"enip_scanner", QT_TR_NOOP("EtherNet/IP 主站")},
-        {"enip_adapter", QT_TR_NOOP("EtherNet/IP 从站")},
+        {"modbus_tcp_master", QT_TRANSLATE_NOOP("QObject", "ModbusTCP 主站")},
+        {"modbus_tcp_slave", QT_TRANSLATE_NOOP("QObject", "ModbusTCP 从站")},
+        {"melsec_master", QT_TRANSLATE_NOOP("QObject", "Melsec 主站")},
+        {"enip_scanner", QT_TRANSLATE_NOOP("QObject", "EtherNet/IP 主站")},
+        {"enip_adapter", QT_TRANSLATE_NOOP("QObject", "EtherNet/IP 从站")},
     };
     return kProtocols;
 }
@@ -64,10 +64,10 @@ QStringList BaudRates()
 const std::vector<ProtocolLabel>& PortChoices()
 {
     static const std::vector<ProtocolLabel> kPorts = {
-        {"COM0", QT_TR_NOOP("COM0 (RS232)")},
-        {"COM1", QT_TR_NOOP("COM1 (RS485)")},
-        {"ETH_A", QT_TR_NOOP("网口A")},
-        {"ETH_B", QT_TR_NOOP("网口B")},
+        {"COM0", QT_TRANSLATE_NOOP("QObject", "COM0 (RS232)")},
+        {"COM1", QT_TRANSLATE_NOOP("QObject", "COM1 (RS485)")},
+        {"ETH_A", QT_TRANSLATE_NOOP("QObject", "网口A")},
+        {"ETH_B", QT_TRANSLATE_NOOP("QObject", "网口B")},
     };
     return kPorts;
 }
@@ -197,7 +197,7 @@ void NetworkConfigDialog::buildSerialPage(int index,
     auto* protoLay = new QGridLayout(protoGroup);
     int col = 0;
     for (const auto& p : SerialProtocols()) {
-        auto* chk = new QCheckBox(tr(p.text), protoGroup);
+        auto* chk = new QCheckBox(QObject::tr(p.text), protoGroup);
         chk->setChecked(cfg.Has(p.key));
         protoLay->addWidget(chk, 0, col++);
         m_serialChecks[index].emplace_back(p.key, chk);
@@ -259,7 +259,7 @@ void NetworkConfigDialog::buildEtherPage(int index,
     auto* protoLay = new QGridLayout(protoGroup);
     int row = 0, col = 0;
     for (const auto& p : EtherProtocols()) {
-        auto* chk = new QCheckBox(tr(p.text), protoGroup);
+        auto* chk = new QCheckBox(QObject::tr(p.text), protoGroup);
         chk->setChecked(cfg.Has(p.key));
         protoLay->addWidget(chk, row, col);
         if (++col >= 3) { col = 0; ++row; }
@@ -375,7 +375,7 @@ void NetworkConfigDialog::buildDevicesPage(const ladderapp::NetworkConfig& cfg)
     m_devLinkPort = new QComboBox(m_devFormBox);
     m_devLinkPort->setObjectName("devLinkPort");
     for (const auto& p : PortChoices())
-        m_devLinkPort->addItem(tr(p.text), QString::fromStdString(p.key));
+        m_devLinkPort->addItem(QObject::tr(p.text), QString::fromStdString(p.key));
     form->addRow(tr("所属端口"), m_devLinkPort);
     m_devProto = new QComboBox(m_devFormBox);
     form->addRow(tr("协议"), m_devProto);
@@ -470,7 +470,7 @@ void NetworkConfigDialog::buildDevicesPage(const ladderapp::NetworkConfig& cfg)
             const QSignalBlocker blocker(m_devProto);
             m_devProto->clear();
             for (const auto& p : list)
-                m_devProto->addItem(tr(p.text), QString::fromStdString(p.key));
+                m_devProto->addItem(QObject::tr(p.text), QString::fromStdString(p.key));
             for (int i = 0; i < m_devProto->count(); ++i) {
                 if (m_devProto->itemData(i).toString().toStdString() == keep) {
                     m_devProto->setCurrentIndex(i);
@@ -534,7 +534,7 @@ void NetworkConfigDialog::refreshDevicesTable()
             IsSerialPortId(d.port) ? FindLabel(SerialProtocols(), d.protocol)
                                    : FindLabel(EtherProtocols(), d.protocol);
         m_devTable->setItem(int(r), 2,
-                            makeItem(label != nullptr ? tr(label->text)
+                            makeItem(label != nullptr ? QObject::tr(label->text)
                                                       : tr("（未知协议）")));
         m_devTable->setItem(int(r), 3, makeItem(
             QString::fromStdString(d.name)));
@@ -587,17 +587,17 @@ void NetworkConfigDialog::loadDevicesForm(int row)
     const auto& ports = PortChoices();
     const ProtocolLabel* portLabel = FindLabel(ports, d.port);
     if (portLabel != nullptr) {
-        m_devLinkPort->setCurrentText(tr(portLabel->text));
+        m_devLinkPort->setCurrentText(QObject::tr(portLabel->text));
     } else {
         m_devLinkPort->setCurrentIndex(serial ? 0 : 2);
     }
     const auto& protos = serial ? SerialProtocols() : EtherProtocols();
     m_devProto->clear();
     for (const auto& p : protos)
-        m_devProto->addItem(tr(p.text), QString::fromStdString(p.key));
+        m_devProto->addItem(QObject::tr(p.text), QString::fromStdString(p.key));
     const ProtocolLabel* pLabel = FindLabel(protos, d.protocol);
     if (pLabel != nullptr) {
-        m_devProto->setCurrentText(tr(pLabel->text));
+        m_devProto->setCurrentText(QObject::tr(pLabel->text));
     } else if (m_devProto->count() > 0) {
         // 工程里存了名单外协议（手改 JSON 才会有）：以表单口径为准写回，
         // 不让表里留着连装载期 ResolveDevice 都过不了的岔协议

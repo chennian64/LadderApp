@@ -798,8 +798,18 @@ struct McuIoInfo {
 struct StCallParamInfo {
     QString name;
     QString type = QStringLiteral("BOOL");
-    QString dir;      // VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT
+    QString dir;      // VAR_INPUT / VAR_OUTPUT / VAR_INPUT_OUT
     QString comment;
+};
+// 结构化操作数候选（输入助手的类型/地址列与作用域分组）：宿主经
+// SetOperandTableCallback 给 C 结构（export.h 的 LdOperandEntry），库内
+// 转成这份 QString 形态给对话框；纯名表（OperandWords）转换来时 type/addr
+// 为空、local=-1（未知）—— 助手据此不分组、地址列空白。
+struct LdOperandCandidate {
+    QString name;
+    QString type;
+    QString addr;
+    int local = -1;   // 1 局部 / 0 全局 / 2 关键字；-1 = 未知
 };
 struct StCallPouInfo {
     QString name;
@@ -813,6 +823,10 @@ struct StCallPouInfo {
     QString doc;                                   // 文档面板正文
     QString version;                               // "初始"列：库, 版本 (厂商)
     int     insertCmd = 0;   // 非 0：内置元件，落地走 ProcessMenu；0：ST 调用盒
+    QString retType;                               // FUNCTION: return type text
+                                                   // (empty for FB); the shared
+                                                   // realness source for both the
+                                                   // compiler and the FBD menu.
     QList<StCallParamInfo> params;                 // 带类型/段/注释的完整接口
 };
 
@@ -848,11 +862,14 @@ public:
                                     QWidget* parent = nullptr);
     // 操作数版输入助手（CODESYS NWLTextCell 的 "..." → InputAssistant 的
     // Variables 分类）：就地编辑一个操作数/实例名文本单元时，从符号表候选里
-    // 搜着选一个。words 为空（宿主没装操作数词表回调）时退化为普通文本输入框，
-    // 不让 "..." 变成"点了没反应"。
-    static BOOL ShowOperandAssistant(const QStringList& words, const QString& title,
-                                     const QString& cur, QString* out,
-                                     QWidget* parent = nullptr);
+    // 搜着选一个。entries 为空（宿主没装操作数词表回调）时退化为普通文本输入框，
+    // 不让 "..." 变成"点了没反应"。候选带类型/地址/作用域（输入助手的
+    // "地址列"与"局部/全局分离"两个开关据此生效；纯名表 type/addr 为空、
+    // local=-1，助手不分组、地址列空白）。
+    static BOOL ShowOperandAssistant(
+        const QVector<LdOperandCandidate>& entries,
+        const QString& title, const QString& cur, QString* out,
+        QWidget* parent = nullptr);
     static void ShowConfDialog(void);
     static BOOL ShowSimpleDialog(QString title, int boxes, QStringList labels,
         DWORD numOnlyMask, DWORD alnumOnlyMask, DWORD fixedFontMask, char **dests,
@@ -868,11 +885,17 @@ public:
     LdUtil() = delete;
     static void Error(char *str, ...);
     static void Error(const char *str, ...);
+    // Translated-text version: tr()/QObject::tr() return QString directly; don't hand-convert to
+    // char* at call sites. The implementation converts the QString to UTF-8 and feeds the same
+    // DiagFormat (vsnprintf is UTF-8-byte transparent; high bytes don't collide with '%').
+    // varargs arguments are the same as the char* version.
+    static void Error(QString str, ...);
     // 致命诊断：与 Error 走同一采集通道，但额外置失败标志。分界是"继续产码是不是
     // 错程序"——越界被挡掉的 Op、位号回绕、常量溢出、定时器时基越界、ST_CALL 映射
     // 被截断都算致命；空梯级/注释梯级只是提示（空工程本身是合法程序）。
     // 原移植版只 fprintf(stderr)，WIN32 GUI 子系统里没人看得见，编译期报错全哑。
     static void Fatal(const char *str, ...);
+    static void Fatal(QString str, ...);
     static void ResetDiagnostics();
     static bool HasFatal();
     // 把文本收进定长字段：超长时报一条可见诊断再截断（截断不当成功处理）。
@@ -1227,6 +1250,59 @@ static inline BOOL BoxTextCellEditable(int which, ElemLeaf *leaf, int kind, int 
     if(kind == 0) return (which == ELEM_ST_CALL) ? TRUEQ : FALSEQ;
     if(which == ELEM_ST_CALL) return TRUEQ;      // 类型/实例/引脚实参全走 mapping
     return BoxTextField(which, leaf, kind, idx) != nullptr ? TRUEQ : FALSEQ;
+}
+
+//-----------------------------------------------------------------------------
+// Slot-kind hint the inline-edit write-back asks the symbol gate for (LD_OPER_HINT_*) -- item by
+// item aligned with the Show*Dialog batch's hints passed to CheckOperandNames: declaring the same
+// name as INT in a dialog and as BOOL in inline editing would create a second rule set (the host's
+// auto-declare and AddVarDialog's preselected type both read this hint; see
+// EditorWindow::DeclTypeNameForHint).
+// Returns -1 = this cell is not a project-variable slot; don't query the symbol table (blocking
+// would only false-alarm):
+//   - kind 0 type name / kind 1 instance name -- instance names live in LDmicro's own namespace
+//     (codegen state keys $rs_ / 'T'·'C' prefixes); the project variable table never has them
+//   - servo AX (axis number) and ABS (absolute/relative, enable flags) -- numbers and flags
+//   - RES' VAR -- 'T'/'C'-prefixed timer/counter instance names (see resetdialog.cpp)
+// ELEM_ST_CALL is not in this table: its arguments live in the mapping string and parameter types
+// are decided by the callee POU; like ShowStCallParams, defer to the host as ANY.
+//-----------------------------------------------------------------------------
+static inline int BoxOperandHint(int which, int kind, int idx)
+{
+    if(kind == 4) return LD_OPER_HINT_BOOL;   // contact/coil operand name (same as Coil/ContactsDialog)
+    if(kind != 2 && kind != 3) return -1;     // kind 0/1: type names and instance names are not variable slots
+    switch(which) {
+        case ELEM_RS:
+            return LD_OPER_HINT_BOOL;                              // SET/RESET/Q
+        case ELEM_RES:
+            return -1;                                             // 'T'/'C' instance name
+        case ELEM_TON: case ELEM_TOF: case ELEM_RTO:
+        case ELEM_CTU: case ELEM_CTD: case ELEM_CTC:
+            return idx == 1 ? LD_OPER_HINT_NUM : -1;               // PT / PV
+        case ELEM_MOVE:
+            return LD_OPER_HINT_NUM;                               // IN / OUT
+        case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
+        case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ:
+            return LD_OPER_HINT_NUM;                               // the two compared sides
+        case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
+        case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
+        case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
+        case ELEM_NOT: case ELEM_NEG:
+            return LD_OPER_HINT_NUM;                               // OUT / source operands
+        case ELEM_LOOK_UP_TABLE:
+            return LD_OPER_HINT_NUM;                               // IDX / OUT
+        case ELEM_SERVO_MOVE:                                       // 1=AX 6=ABS, not variables
+            return (idx >= 2 && idx <= 5) ? LD_OPER_HINT_NUM : -1;
+        case ELEM_SERVO_JOG:                                        // 1=AX, not a variable
+            return (idx >= 2 && idx <= 4) ? LD_OPER_HINT_NUM : -1;
+        case ELEM_SERVO_ENABLE:                                     // AX / enable flag
+        case ELEM_SERVO_HOME: case ELEM_SERVO_STOP:                 // AX only
+            return -1;
+        case ELEM_ST_CALL:
+            return LD_OPER_HINT_ANY;                               // parameter types follow the callee POU
+        default:
+            return LD_OPER_HINT_ANY;
+    }
 }
 
 // $wf_ 字面读点（B3 起只剩**迁移**用途：装载出口 / 加腿前把老档字段折进结构，

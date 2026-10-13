@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 #include "ladderapp/common/IrModel.hpp"   // ShortestRealText（实型常量导出文本）
@@ -350,7 +351,88 @@ void WriteBodyText(Writer& w, const char* tag, const std::string& text) {
 }
 
 // ---- FBD 图 <-> XML ----
-void WriteFbdBody(Writer& w, const FbdGraph& g) {
+
+// Variable-class normalization (same semantics as VarClsOf in
+// editor/EditorWindow.cpp: "VAR_INPUT" -> "INPUT", both spellings are accepted
+// when writing the declaration table).
+std::string ClsNorm(const std::string& cls) {
+    std::string s;
+    s.reserve(cls.size());
+    for (char c : cls) s += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (s.size() >= 4 && s.compare(0, 4, "VAR_") == 0) s = s.substr(4);
+    return s;
+}
+
+// POU name (lowercase) -> pins. The criteria are copied from the compile side
+// / editor FillInterfaceFromVars (editor/EditorWindow.cpp:407): an FB takes
+// VAR_INPUT/VAR_OUTPUT/VAR_IN_OUT; a FUNCTION's formal-parameter domain is all
+// three classes (in declaration order, same as the editor's varDecls), and the
+// return value is the variable named after the POU. Everything goes through
+// FbdPinsFromIface - argument-for-argument identical to the FbdCompiler call
+// that assembles call-block pins.
+// The export side uses it to write real pin names for non-built-in blocks (POU
+// calls): an ST POU declares its interface in source (vars is empty), so such
+// blocks keep the old behavior (no pin names).
+std::map<std::string, FbdPouPins> BuildPouPinMap(const ProjectDoc& doc) {
+    std::map<std::string, FbdPouPins> map;
+    for (const auto& p : doc.pous) {
+        if (p.kind == PouKind::Program) continue;   // only FB/FUNCTION can be called as blocks
+        const bool isFunc = (p.kind == PouKind::Function);
+        std::string ret;
+        if (isFunc)
+            for (const auto& v : p.vars)
+                if (Lower(v.name) == Lower(p.name)) { ret = v.name; break; }
+        std::vector<std::string> in, out, io;
+        for (const auto& v : p.vars) {
+            if (v.cls.empty()) continue;
+            if (!ret.empty() && v.name == ret) continue;   // the return value does not take a formal-parameter slot
+            const std::string c = ClsNorm(v.cls);
+            if (isFunc) {
+                if (c == "INPUT" || c == "OUTPUT" || c == "IN_OUT")
+                    in.push_back(v.name);
+            } else if (c == "INPUT") {
+                in.push_back(v.name);
+            } else if (c == "OUTPUT") {
+                out.push_back(v.name);
+            } else if (c == "IN_OUT") {
+                io.push_back(v.name);
+            }
+        }
+        map[Lower(p.name)] = FbdPinsFromIface(in, out, io, ret, isFunc);
+    }
+    return map;
+}
+
+// Block pin resolution: built-in blocks use the built-in table; a type absent
+// from it means a POU call, resolved via the document-derived pin map.
+std::vector<std::string> ResolveInputPins(const std::string& type,
+                                          const std::map<std::string, FbdPouPins>& pouPins) {
+    std::vector<std::string> pins = FbdInputPins(type);
+    if (!pins.empty()) return pins;
+    const auto it = pouPins.find(Lower(type));
+    return it != pouPins.end() ? it->second.in : pins;
+}
+std::vector<std::string> ResolveOutputPins(const std::string& type,
+                                           const std::map<std::string, FbdPouPins>& pouPins) {
+    std::vector<std::string> pins = FbdOutputPins(type);
+    if (!pins.empty()) return pins;
+    const auto it = pouPins.find(Lower(type));
+    return it != pouPins.end() ? it->second.out : pins;
+}
+
+// connection element: refLocalId plus an optional pin modifier. mod (N invert
+// / S / R / P / F) is the editor's pin modifier; the PLCopen connection element
+// has no attribute for it - write it as an extension attribute: readers that do
+// not know it will ignore it (semantics degrade to "no modifier", never worse),
+// our import side reads it back, so round trips keep the information.
+void WriteConnection(Writer& w, const FbdEdge& e) {
+    std::vector<std::pair<std::string, std::string>> attrs{{"refLocalId", e.from}};
+    if (!e.mod.empty()) attrs.push_back({"mod", e.mod});
+    w.Leaf("connection", attrs);
+}
+
+void WriteFbdBody(Writer& w, const FbdGraph& g,
+                  const std::map<std::string, FbdPouPins>& pouPins) {
     w.Open("FBD");
     auto pos = [&](Writer& w2, double x, double y) {
         char xs[24], ys[24];
@@ -365,15 +447,15 @@ void WriteFbdBody(Writer& w, const FbdGraph& g) {
             if (!n.label.empty()) attrs.push_back({"instanceName", n.label});
             w.Open("block", attrs);
             pos(w, n.x, n.y);
-            const auto inPins = FbdInputPins(n.blockType);
-            const auto outPins = FbdOutputPins(n.blockType);
+            const auto inPins = ResolveInputPins(n.blockType, pouPins);
+            const auto outPins = ResolveOutputPins(n.blockType, pouPins);
             w.Open("inputVariables");
             for (std::size_t i = 0; i < inPins.size(); ++i) {
                 w.Open("variable", {{"formalParameter", inPins[i]}});
                 w.Open("connectionPointIn");
                 for (const auto& e : g.edges)
                     if (e.to == n.id && e.toPin == static_cast<int>(i))
-                        w.Leaf("connection", {{"refLocalId", e.from}});
+                        WriteConnection(w, e);
                 w.Close();
                 w.Close();
             }
@@ -395,7 +477,7 @@ void WriteFbdBody(Writer& w, const FbdGraph& g) {
             w.Open("connectionPointIn");
             for (const auto& e : g.edges)
                 if (e.to == n.id)
-                    w.Leaf("connection", {{"refLocalId", e.from}});
+                    WriteConnection(w, e);
             w.Close();
             w.Close();
         } else if (n.kind == "const") {
@@ -413,6 +495,22 @@ void WriteFbdBody(Writer& w, const FbdGraph& g) {
 
 bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
     auto idOf = [](const Node& n) { return n.Attr("localId"); };
+    // connection@mod read path: validates against the SAME name list as the JSON side (FbdModel.cpp's
+    // edges[].mod). Only the handling differs: in our own project files "mod":"X" means hand-edited
+    // corruption and the whole load must fail; in foreign PLCopen files one bad modifier must not kill
+    // the import -- but it cannot be taken at face value either. Dropping it must be reported, or the
+    // canvas simply shows nothing until FbdCompiler's syntax check complains, and users cannot tell
+    // the junk came in with the import.
+    auto readMod = [&res](const Node& c, const std::string& where) -> std::string {
+        const std::string m = c.Attr("mod");
+        if (m.empty()) return m;
+        if (!FbdValidMod(m)) {
+            res.warnings.push_back(where + ": 非法引脚修饰 '" + m +
+                                   "'（合法：N/S/R/P/F，空=无），已按无修饰导入");
+            return std::string();
+        }
+        return m;
+    };
     for (const Node* b : fbd.Children("block")) {
         FbdNode n;
         n.id = idOf(*b);
@@ -425,22 +523,36 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
                 n.y = std::stod(p->Attr("y"));
             } catch (...) {}
         }
-        // 输入连边：connection 的 refLocalId -> from；formalParameter -> toPin
+        // Input edges: connection refLocalId -> from; formalParameter -> toPin.
+        // Name match first (built-in pin names); when it fails, fall back to the
+        // **inputVariables order** - in PLCopen the variable order is the pin
+        // order, and POU-call pins are not in the built-in table; without the
+        // fallback all of their wires would pile up on pin 0.
         const auto inPins = FbdInputPins(n.blockType);
-        if (const Node* ivs = b->Child("inputVariables"))
+        if (const Node* ivs = b->Child("inputVariables")) {
+            std::size_t k = 0;
             for (const Node* v : ivs->Children("variable")) {
                 if (const Node* cp = v->Child("connectionPointIn"))
                     for (const Node* c : cp->Children("connection")) {
+                        const std::string fp = c->Attr("formalParameter",
+                                                       v->Attr("formalParameter"));
+                        int pin = -1;
+                        for (std::size_t i = 0; i < inPins.size(); ++i)
+                            if (Lower(inPins[i]) == Lower(fp)) {
+                                pin = static_cast<int>(i);
+                                break;
+                            }
+                        if (pin < 0) pin = static_cast<int>(k);
                         FbdEdge e;
                         e.from = c->Attr("refLocalId");
                         e.to = n.id;
-                        const std::string fp = c->Attr("formalParameter",
-                                                      v->Attr("formalParameter"));
-                        for (std::size_t i = 0; i < inPins.size(); ++i)
-                            if (Lower(inPins[i]) == Lower(fp)) e.toPin = static_cast<int>(i);
+                        e.toPin = pin;
+                        e.mod = readMod(*c, "block " + n.id + " 输入连线");
                         g.edges.push_back(e);
                     }
+                ++k;
             }
+        }
         g.nodes.push_back(std::move(n));
     }
     for (const Node* b : fbd.Children("inVariable")) {
@@ -489,6 +601,7 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
                 FbdEdge e;
                 e.from = c->Attr("refLocalId");
                 e.to = n.id;
+                e.mod = readMod(*c, "outVariable " + n.id + " 输入连线");
                 g.edges.push_back(e);
             }
         if (n.label.empty()) {
@@ -632,6 +745,9 @@ bool ExportPlcOpenXml(const ProjectDoc& doc, const std::string& projectName,
     }
     w.Close();   // dataTypes
     w.Open("pous");
+    // POU-call pin map (built once for the whole export; see the criteria note
+    // on BuildPouPinMap)
+    const auto pouPins = BuildPouPinMap(doc);
     for (const auto& p : doc.pous) {
         if (p.language == PouLanguage::Ld || p.language == PouLanguage::Sfc ||
             p.language == PouLanguage::Ir) {
@@ -654,7 +770,7 @@ bool ExportPlcOpenXml(const ProjectDoc& doc, const std::string& projectName,
             if (!FbdFromJson(p.fbd, g, jerr) && !jerr.empty())
                 result.warnings.push_back("POU '" + p.name + "' 的 FBD 数据读不出来（" +
                                           jerr + "），body 为空");
-            WriteFbdBody(w, g);
+            WriteFbdBody(w, g, pouPins);
         }
         w.Close();   // body
         w.Close();   // pou

@@ -41,6 +41,10 @@ void IOList::DestroyWindow()
 //-----------------------------------------------------------------------------
 void IOList::AppendIo(char *name, int type)
 {
+    // empty names don't enter the I/O table: empty inserts and unfilled operands (MOVE targets, math
+    // family, lookup targets...) reach here; an empty entry would only add a nameless ghost row to the
+    // assignment dialog.
+    if(name == nullptr || name[0] == '\0') return;
     int i;
     for(i = 0; i < _plc->io.count; i++) {
         if(strcmp(_plc->io.assignment[i].name, name)==0) {
@@ -68,6 +72,8 @@ void IOList::AppendIo(char *name, int type)
 //-----------------------------------------------------------------------------
 void IOList::AppendIoSeenPreviously(char *name, int type, int pin)
 {
+    // empty names as in AppendIo (also keeps the name+1 below from reading past the terminator)
+    if(name == nullptr || name[0] == '\0') return;
     if(strcmp(name+1, "new")==0) return;
 
     int i;
@@ -236,6 +242,8 @@ void IOList::ExtractNamesFromCircuit(int which, void *any)
             break;
 
         case ELEM_SHIFT_REGISTER: {
+            // empty base name (unnamed): "%s%d" would spell "0".."N" ghost names; skip this element
+            if(l->d.shiftRegister.name[0] == '\0') break;
             int i;
             for(int i = 0; i < l->d.shiftRegister.stages; i++) {
                 char str[MAX_NAME_LEN+10];

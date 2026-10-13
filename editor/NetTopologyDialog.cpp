@@ -2,6 +2,7 @@
 #include "NetTopologyDialog.h"
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -58,7 +59,9 @@ protected:
 
 QString KindLabelOf(const QString& kind)
 {
-    return QString::fromUtf8(EcatKindLabel(kind.toStdString()));
+    // label translated via the "Lang" context (same as DeviceCatalog::KindLabel)
+    return QCoreApplication::translate("Lang",
+                                       EcatKindLabel(kind.toStdString()));
 }
 
 const char* kKinds[] = {"coupler", "di", "do", "io", "ai", "ao", "drive", "other", nullptr};
@@ -104,8 +107,10 @@ void NetTopologyDialog::buildUi(const ProjectDoc& doc, bool embedded)
                              "（也可以直接把目录里的设备拖到画布上的插入位置）"),
                           [this] { addSelectedDevice(); });
     addDev->setObjectName(QStringLiteral("accentButton"));
+    addDev->setProperty("probeAnchor", QStringLiteral("ntAddDev"));   // stable probe/test anchor (objectName is occupied by the stylesheet)
     m_delBtn = addBtn(tr("删除从站（Del）"), tr("删除选中的从站（后面的站号自动前移）"),
                       [this] { m_view->RemoveCurrent(); });
+    m_delBtn->setObjectName(QStringLiteral("ntDelSlave"));   // stable probe/test anchor (text varies by language)
     m_leftBtn = addBtn(tr("◀ 左移"), tr("与左边一台交换位置（站号随之交换）"),
                        [this] { m_view->MoveCurrent(-1); });
     m_rightBtn = addBtn(tr("右移 ▶"), tr("与右边一台交换位置（站号随之交换）"),
@@ -227,6 +232,7 @@ void NetTopologyDialog::buildUi(const ProjectDoc& doc, bool embedded)
 
     auto* acts = new QHBoxLayout;
     m_axisBtn = new QPushButton(tr("添加为轴"), box);
+    m_axisBtn->setObjectName(QStringLiteral("ntAddAxis"));   // stable probe/test anchor (text varies by language)
     m_axisBtn->setToolTip(tr("按该从站的站号建一条轴（AXIS_REF），默认 1:1 工程单位\n"
                              "轴表在「EtherCAT 组态」页签里可以再细调"));
     m_bitsBtn = new QPushButton(tr("生成 IO 位…"), box);
@@ -238,6 +244,7 @@ void NetTopologyDialog::buildUi(const ProjectDoc& doc, bool embedded)
     if (embedded) {
         auto* apply = new QPushButton(tr("应用到工程"), box);
         apply->setObjectName(QStringLiteral("accentButton"));
+        apply->setProperty("probeAnchor", QStringLiteral("ntApply"));   // stable probe/test anchor (objectName is occupied by the stylesheet)
         apply->setToolTip(tr("把当前链路写入工程（保存 / 运行检查前也会自动应用）"));
         connect(apply, &QPushButton::clicked, this, [this] { emit applyRequested(); });
         acts->addWidget(apply);
@@ -335,7 +342,10 @@ void NetTopologyDialog::rebuildCatalog()
         const EcCatalogDevice& d = devs[size_t(idx)];
         if (group == nullptr || d.vendor != curVendor) {
             curVendor = d.vendor;
-            group = new QTreeWidgetItem(m_catalog, {curVendor, QString()});
+            // Group titles are translated at display time (msgids extracted from the DeviceCatalog table's NOOP);
+            // comparisons still use the source curVendor (the data), so language switches don't affect grouping.
+            group = new QTreeWidgetItem(
+                m_catalog, {QObject::tr(curVendor.toUtf8().constData()), QString()});
             group->setFirstColumnSpanned(false);
             group->setFlags(Qt::ItemIsEnabled);   // 分组行：不可选（也就拖不动）
             QFont f = group->font(0);
@@ -348,7 +358,9 @@ void NetTopologyDialog::rebuildCatalog()
         item->setIcon(0, AppIcons::Get(QStringLiteral("ec_") + (d.kind.isEmpty() ? QStringLiteral("other") : d.kind)));
         item->setData(0, Qt::UserRole, idx);
         item->setToolTip(0, tr("%1\n类别：%2\n来源：%3")
-                                .arg(d.name.isEmpty() ? d.type : d.name)
+                                .arg(d.name.isEmpty()
+                                         ? d.type
+                                         : QObject::tr(d.name.toUtf8().constData()))
                                 .arg(d.KindLabel())
                                 .arg(d.file.isEmpty() ? tr("内置型号表")
                                                       : QDir::toNativeSeparators(d.file)));

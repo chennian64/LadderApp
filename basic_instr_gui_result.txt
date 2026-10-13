@@ -1,5 +1,7 @@
 == 基础指令面板结果 ==
-已测 3，通过 3，失败 0
+已测 5，通过 5，失败 0
 PASS  LD 位逻辑 · ldQ1  常开触点+线圈：断电
 PASS  LD 定时器 · ldQ11  TON：Delay=4000μs 周期 1000μs → 第 4 拍到点
+PASS  LD 计数器 · ldC1  CTU：3 个脉冲
 PASS  FBD 布尔 · fbQAND  AND：fbIn1=1 fbIn2=0
+PASS  SFC 动作 · sfP1  P1：初始步激活沿置位

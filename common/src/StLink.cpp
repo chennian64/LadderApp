@@ -310,7 +310,9 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                    std::vector<std::string>* outLinePous,
                    std::map<std::string, int>* fnOrdinals,
                    const std::vector<int>* inLines,
-                   const std::vector<std::string>* inLinePous) {
+                   const std::vector<std::string>* inLinePous,
+                   std::vector<std::string>* outElem,
+                   const std::vector<std::string>* inElem) {
     std::vector<StLinkError> localErrs;
     auto fail = [&](int idx, const std::string& msg) {
         localErrs.push_back({idx, msg});
@@ -336,12 +338,15 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
 
     // 一遍展开：把 in 里的全部 ST_CALL 铺开成 out。归属性数组同步随行。
     auto runPass = [&](const std::vector<IrOp>& in, const std::vector<int>& inL,
-                       const std::vector<std::string>& inLP, std::vector<IrOp>& out,
+                       const std::vector<std::string>& inLP,
+                       const std::vector<std::string>& inE, std::vector<IrOp>& out,
                        std::vector<int>& outL,
-                       std::vector<std::string>& outLP) -> bool {
+                       std::vector<std::string>& outLP,
+                       std::vector<std::string>& outE) -> bool {
         out.clear();
         outL.clear();
         outLP.clear();
+        outE.clear();
         out.reserve(in.size() + 64);
 
         // JMP(111-113) 的 literal 是**目标 Op 的绝对下标**（解释器 pc=literal-1 后
@@ -358,12 +363,13 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
         std::vector<PendingJmp> jmps;
 
         auto pushThrough = [&](const IrOp& o, int ln, const std::string& lp,
-                               size_t inIdx) {
+                               const std::string& le, size_t inIdx) {
             inToOut[inIdx] = static_cast<long long>(out.size());
             if (IsJmpFamily(o.op)) jmps.push_back({out.size(), o.literal.AsInt()});
             out.push_back(o);
             outL.push_back(ln);
             outLP.push_back(lp);
+            outE.push_back(le);
         };
         // 本次展开自己造出来的算子（输入/输出拷贝）：不是输入 op，既不参与
         // inToOut 映射，也绝不可能是 JMP（只有 kSetVarToVar）
@@ -371,6 +377,7 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
             out.push_back(std::move(o));
             outL.push_back(-1);
             outLP.emplace_back();
+            outE.emplace_back();
         };
 
         // ST_CALL 分组：literal=0 描述行 + 其后 literal=1 续行（映射分块，
@@ -381,6 +388,7 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
             if (call.op != kStCall) {
                 pushThrough(call, idx < (int)inL.size() ? inL[idx] : -1,
                             idx < (int)inLP.size() ? inLP[idx] : std::string(),
+                            idx < (int)inE.size() ? inE[idx] : std::string(),
                             static_cast<size_t>(idx));
                 ++idx;
                 continue;
@@ -770,6 +778,7 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                     out.push_back(std::move(c));
                     outL.push_back(bi < pou.opLines.size() ? pou.opLines[bi] : -1);
                     outLP.push_back(pouName);
+                    outE.emplace_back();   // body op belongs to no element on this segment's canvas
                     continue;   // 上面已 push，跳过公共尾部处理（循环的 ++bi 照常）
                 }
                 // OP_ELEM_APPEND_STR 的 name1 是常量片段（".成员"/"[下标]"）而非
@@ -801,6 +810,7 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 out.push_back(std::move(c));
                 outL.push_back(bi < pou.opLines.size() ? pou.opLines[bi] : -1);
                 outLP.push_back(pouName);
+                outE.emplace_back();
             }
             if (bodyBad) {
                 idx = nextIdx;
@@ -874,9 +884,12 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
     std::vector<int> curL = inLines != nullptr ? *inLines : std::vector<int>{};
     std::vector<std::string> curLP =
         inLinePous != nullptr ? *inLinePous : std::vector<std::string>{};
+    std::vector<std::string> curE =
+        inElem != nullptr ? *inElem : std::vector<std::string>{};
     std::vector<IrOp> nxt;
     std::vector<int> nxtL;
     std::vector<std::string> nxtLP;
+    std::vector<std::string> nxtE;
     const size_t maxPasses = pous.size() + 2;
     size_t passes = 0;
     while (HasStCall(cur)) {
@@ -885,10 +898,11 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                         " 遍内收敛（调用链过深或存在未被检出的环）");
             break;
         }
-        if (!runPass(cur, curL, curLP, nxt, nxtL, nxtLP)) break;
+        if (!runPass(cur, curL, curLP, curE, nxt, nxtL, nxtLP, nxtE)) break;
         cur.swap(nxt);
         curL.swap(nxtL);
         curLP.swap(nxtLP);
+        curE.swap(nxtE);
     }
     if (HasStCall(cur)) cur = ops;   // 出错路径：保持"失败不落盘"的契约
 
@@ -898,6 +912,7 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
     }
     if (outLines) *outLines = std::move(curL);
     if (outLinePous) *outLinePous = std::move(curLP);
+    if (outElem) *outElem = std::move(curE);
     ops.swap(cur);
     return true;
 }

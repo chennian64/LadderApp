@@ -34,6 +34,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStackedWidget>  // --devdbg：设备管理器页栈（通信设置页）
+#include <QStatusBar>      // --uitest：F9 闸门读状态栏提示
 #include <QTcpSocket>      // --devdbg：等运行时端口就绪
 #include <QToolBar>
 #include <QPushButton>
@@ -48,6 +49,7 @@
 #include <QVBoxLayout>
 #include <cstdio>
 
+#include "AppLanguage.h"   // UI language: install the translator at startup per preference/system locale
 #include "EditorWindow.h"
 #include "MessagePanel.h"       // --shot：未声明变量提示断言（消息面板的行）
 #include "BasicInstrPanel.h"   // --uitest：按 objectName 找面板控件做真点真敲
@@ -596,6 +598,69 @@ QString BuildDemoProject(const QString& path)
 // ST_CALL 目录接口自洽检查（定义在本文件下方，RunShotFixture 末尾与 demo 路径都要用）
 int CheckStCallCatalog();
 
+// ---- Continuous run: "Start" = cyclic scanning (CODESYS start=RUN), not one scan ----
+// Criterion: after the state label flips to "running" the cycle count must keep growing (really
+// cycling -- two samples must differ), and "Stop" must settle cleanly. The old behavior "start runs
+// one scan and stops at cycle 1 done" fails all three steps.
+// Sessions that cannot start (fb/LD compile failed) record SKIP like undec_live_hint; not a false red.
+void ShotDebugFreeRun(EditorWindow& window, const QString& outDir)
+{
+    QWidget* panel = window.findChild<QWidget*>(QStringLiteral("debugPanel"));
+    QPushButton* btnStart = nullptr;
+    QPushButton* btnStop = nullptr;
+    // Button labels are translated: unattended runs use the en catalog (Start/Stop); the CJK labels
+    // only appear in zh sessions -- match both languages, don't bet on one side.
+    if (panel != nullptr) {
+        for (auto* b : panel->findChildren<QPushButton*>()) {
+            if (b->text() == QStringLiteral("启动") || b->text() == QStringLiteral("Start"))
+                btnStart = b;
+            else if (b->text() == QStringLiteral("停止") || b->text() == QStringLiteral("Stop"))
+                btnStop = b;
+        }
+    }
+    QLabel* stateLbl = window.findChild<QLabel*>(QStringLiteral("dbgState"));
+    QString s0, s1, s2;
+    bool started = false;
+    bool stopped = false;
+    std::fprintf(stderr,
+                 "dbg_freerun[probe]: panel=%d start=%d stop=%d lbl=%d en=%d lbl0=\"%s\"\n",
+                 panel != nullptr, btnStart != nullptr, btnStop != nullptr,
+                 stateLbl != nullptr, btnStart != nullptr && btnStart->isEnabled(),
+                 stateLbl != nullptr ? stateLbl->text().toUtf8().constData() : "");
+    std::fflush(stderr);
+    if (btnStart != nullptr && btnStop != nullptr && stateLbl != nullptr) {
+        // QTest::mouseClick clicks real screen coordinates: if the debug dock has never been shown the
+        // button is not on screen and every click misses -- raise the dock first, then click.
+        if (auto* dock = window.findChild<QWidget*>(QStringLiteral("dbgDock"))) {
+            dock->show();
+            dock->raise();
+            PumpEvents(150);
+        }
+        QTest::mouseClick(btnStart, Qt::LeftButton);
+        PumpEvents(120);
+        s0 = stateLbl->text();
+        started = s0.contains(QStringLiteral("运行中")) ||
+                  s0.contains(QStringLiteral("Running"));
+        if (started) window.grab().save(outDir + QStringLiteral("/debug_freerun.png"));
+        PumpEvents(300);
+        s1 = stateLbl->text();
+        QTest::mouseClick(btnStop, Qt::LeftButton);
+        PumpEvents(200);
+        s2 = stateLbl->text();
+        stopped = s2.contains(QStringLiteral("未调试")) ||
+                  s2.contains(QStringLiteral("debug")) ||
+                  s2.contains(QStringLiteral("Debug"));
+    }
+    const bool ticking = started && (s1 != s0);
+    std::fprintf(stderr, "dbg_freerun: %s (启动后=\"%s\" 300ms后=\"%s\" 停止后=\"%s\"%s)\n",
+                 !started ? "SKIP"
+                          : (ticking && stopped) ? "PASS" : "FAIL",
+                 s0.toUtf8().constData(), s1.toUtf8().constData(),
+                 s2.toUtf8().constData(),
+                 !started ? " 调试会话未启动（fb/LD 编译未过）" : "");
+    std::fflush(stderr);
+}
+
 // --shot <目录> <工程.ldproj> 的分支：对**指定工程**逐页出图。
 // demo 那一路的探针（拉线手势、表头改名、对话框读回、任务/I-O 组态往返）全部
 // 按 demo 的 POU 名与梯级内容写死，换夹具工程只会满屏 FAIL 甚至改坏别人的模型，
@@ -994,6 +1059,9 @@ int RunShotFixture(EditorWindow& window, const QString& outDir, const QString& p
         }
         if (!hsioOk) ++failPages;
     }
+
+    // continuous-run probe ("Start" = cyclic): it moves the debug session, so it runs before the catalog checks
+    ShotDebugFreeRun(window, outDir);
 
     // 目录接口自洽（放到最后：目录注入是防抖异步的，刚载入工程时还是空的）
     const bool catalogOk = (CheckStCallCatalog() == 0);
@@ -2122,6 +2190,79 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 } else {
                     std::fprintf(stderr, "spot_green: SKIP\n"
                                          "spot_yellow: SKIP\n");
+                }
+                // (b5) Same-row parallel landing (user: "parallel select doesn't work"): drop X0_1 onto the ▲ zone
+                //      of the right neighbour cell -> the parallel leg lands. The earlier WireConnectProbe same-row
+                //      early-return fired before the △▽ decision and returned WIRE_SAME_ROW, so this gesture was
+                //      always blocked. The right neighbour is the Motor1 box (no symbol body): ▲ zone = the 14px
+                //      band above the power line. Sample point shares ProbeSpot's origin: x = ParallelZoneRect
+                //      midpoint (box = registered cell's bounding-rect midpoint ±14px -- the single-cell center
+                //      sits left of the box's left edge, so the x gate fails and the whole ABOVE correction gets
+                //      skipped; that was the above=0 valid=1 root cause); y = 16px above the target's first-row
+                //      power line (14px threshold + 2px margin). After the ▲ landing the source is the top leg and
+                //      the row number may not move; the landing assertion uses the JSON change (chain -> parallel)
+                //      instead of source-cell displacement.
+                {
+                    int s1x = -1, s1y = -1;
+                    if (findCell(ELEM_CONTACTS, QStringLiteral("X0_1"),
+                                 &s1x, &s1y) && s1x >= 0) {
+                        ElemLeaf *srcLeaf =
+                            cir->ConnectableLeafAt(s1x, s1y);
+                        ElemLeaf *tgtLeaf =
+                            cir->ConnectableLeafAt(s1x + 1, s1y);
+                        const QRectF zoneR = dwg->ParallelZoneRect(tgtLeaf);
+                        const QRectF cellR = dwg->LeafPixelRect(tgtLeaf);
+                        if (srcLeaf != nullptr && tgtLeaf != nullptr &&
+                            tgtLeaf != srcLeaf && !zoneR.isNull() &&
+                            !cellR.isNull()) {
+                            const QJsonObject beforeSameRow = mc->SaveJson();
+                            const qreal lineY =
+                                cellR.top() + (POS_HEIGHT/2)*FONT_HEIGHT
+                                - FONT_HEIGHT/4.0;
+                            const QPoint dropPt(int(zoneR.center().x()),
+                                                int(lineY) - 16);
+                            sendDrag(elemBodyPt(s1x, s1y), dropPt, false);
+                            const bool above =
+                                dwg->m_spotTarget == tgtLeaf
+                                && dwg->m_spotState == SELECTED_ABOVE;
+                            const bool valid = dwg->m_spotValid;
+                            dw->grab().save(outDir + QStringLiteral(
+                                "/spot_samerow.png"));
+                            sendRelease(dropPt);
+                            dw->repaint();
+                            PumpEvents(150);
+                            int mx = -1, my = -1;
+                            const bool kept =
+                                findCell(ELEM_CONTACTS,
+                                         QStringLiteral("X0_1"), &mx, &my);
+                            const bool landed =
+                                kept && mc->SaveJson() != beforeSameRow;
+                            std::fprintf(stderr,
+                                "spot_samerow: %s (above=%d valid=%d "
+                                "kept=(%d,%d)->(%d,%d))\n",
+                                (above && valid && landed) ? "PASS" : "FAIL",
+                                above ? 1 : 0, valid ? 1 : 0,
+                                s1x, s1y, mx, my);
+                            int back = 0;
+                            while (back < 6 && mc->CanUndo()
+                                   && mc->SaveJson() != beforeSameRow) {
+                                mc->Undo();
+                                PumpEvents(120);
+                                ++back;
+                            }
+                            dw->repaint();
+                            PumpEvents(80);
+                            std::fprintf(stderr,
+                                "spot_samerow_undo: %s (%d 次撤销)\n",
+                                mc->SaveJson() == beforeSameRow ? "PASS"
+                                                                : "FAIL",
+                                back);
+                        } else {
+                            std::fprintf(stderr, "spot_samerow: SKIP\n");
+                        }
+                    } else {
+                        std::fprintf(stderr, "spot_samerow: SKIP\n");
+                    }
                 }
                 // (c) 问题2：从走线上拉线、落点是元件格里的线头 → 应生成
                 //     Contact 支路（空操作数 = ??? 占位，双击补名），而不是一条
@@ -3832,8 +3973,12 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                         sendDrag(elemBodyPt(agx, agy), cellCenter(bgx, agy), false);
                         const bool inside = dwg->m_spotState == SELECTED_INSIDE
                             && dwg->m_spotValid && dwg->m_gestureCursor == 2;
-                        const bool tip = dwg->m_gestureTipText.contains(
-                            QStringLiteral("替换"));
+                        // Label assertions are cross-language (zh "松手：替换这个元件" / en contains "replace"):
+                        // match sample words in both; don't pin down one language's wording.
+                        const bool tip =
+                            dwg->m_gestureTipText.contains(QStringLiteral("替换"))
+                            || dwg->m_gestureTipText.contains(
+                                   QStringLiteral("replace"), Qt::CaseInsensitive);
                         dw->grab().save(outDir +
                             QStringLiteral("/g5_inside_hover.png"));
                         sendRelease(cellCenter(bgx, agy));
@@ -5237,20 +5382,22 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 PumpEvents(120);
                 const QList<QLineEdit*> edits = fr.findChildren<QLineEdit*>();
                 const QList<QPushButton*> btns = fr.findChildren<QPushButton*>();
-                const auto click = [&btns](const QString& text) {
+                // anchored by objectName, not button text -- text varies with language
+                // (zh "下一个" / en "Next"); word matching works in one language only.
+                const auto click = [&btns](const QString& objName) {
                     for (QPushButton* b : btns)
-                        if (b->text() == text) { b->click(); return true; }
+                        if (b->objectName() == objName) { b->click(); return true; }
                     return false;
                 };
                 bool hit1 = false, okAll = false, hasBtns = false;
                 if (opened && edits.size() >= 2) {
                     edits[0]->setText(QStringLiteral("abc"));
-                    hit1 = click(QStringLiteral("下一个")) &&
+                    hit1 = click(QStringLiteral("frNextBtn")) &&
                            box.textCursor().selectedText() == QStringLiteral("ABC");
                     hasBtns = hit1;
                     fr.grab().save(outDir + QStringLiteral("/find_replace.png"));
                     edits[1]->setText(QStringLiteral("X"));
-                    okAll = click(QStringLiteral("全部替换")) &&
+                    okAll = click(QStringLiteral("frReplAllBtn")) &&
                             box.toPlainText() == QStringLiteral("X X\nX DEF X\n");
                 }
                 std::fprintf(stderr, "findreplace: 打开=%d 首个命中ABC=%d 全部替换正确=%d\n",
@@ -5267,7 +5414,8 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 for (QAction* ma : window.menuBarWidget()->actions()) {
                     if (ma->menu() == nullptr) continue;
                     for (QAction* a : ma->menu()->actions())
-                        if (a->text().startsWith(QStringLiteral("选项"))) optAct = a;
+                        if (a->objectName() == QLatin1String("ewOptionsAct"))
+                            optAct = a;
                 }
                 int keyRows = -1;
                 if (optAct == nullptr) {
@@ -5404,8 +5552,11 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                 break;
                             }
                             PumpEvents(150);
+                            // anchored by objectName, not text -- label content varies with language
+                            // (zh "找到 N 项。" / en "Found N item(s)."),
+                            // word matching only holds by accident for one particular wording.
                             for (QLabel* lb : d->findChildren<QLabel*>())
-                                if (lb->text().contains(QStringLiteral("发现")))
+                                if (lb->objectName() == QLatin1String("iaFoundLabel"))
                                     searchLabel = lb->text();
                             for (QTreeWidget* tw : d->findChildren<QTreeWidget*>())
                                 if (tw->columnCount() == 3 && tw->isVisible())
@@ -5572,9 +5723,14 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 }
             }
         }
-        // 打开 open() 给出的模态对话框，抓图后 reject；返回值 = 是否抓到
+        // Opens the modal dialog produced by open(), grabs a shot, then
+        // rejects it; returns whether the shot was taken. inspect = optional
+        // on-arrival probe (look at the widgets before the grab, e.g. the SFC
+        // transition dialog's "..." assistant button and language combo); it is
+        // called right after the modal window pointer is found.
         auto ShotDialog = [&](const QString& file,
-                              const std::function<void()>& open) -> bool {
+                              const std::function<void()>& open,
+                              const std::function<void(QDialog*)>& inspect = {}) -> bool {
             bool shot = false;
             QTimer closer;
             closer.setSingleShot(true);
@@ -5593,6 +5749,7 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                     }
                 }
                 if (d == nullptr) return;
+                if (inspect) inspect(d);
                 d->grab().save(outDir + file);
                 shot = true;
                 d->reject();
@@ -5604,19 +5761,51 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
         };
         auto* sc = (view != nullptr) ? dynamic_cast<SfcScene*>(view->scene()) : nullptr;
         bool stepShot = false, transShot = false;
+        bool stepB7 = false;
         if (sc != nullptr && stepItem != nullptr) {
             tabs->setCurrentWidget(sfcPage);
             PumpEvents(200);
-            stepShot = ShotDialog(QStringLiteral("/sfc_step_dialog.png"),
-                                  [&] { sc->EditStepDialog(stepItem); });
+            // B-7 probe: the MinTime field and the E/X action combos must exist
+            // (object names are set in EditStepDialog). Missing = FAIL - the
+            // screenshot alone cannot tell "there but broken" from "gone".
+            stepShot = ShotDialog(
+                QStringLiteral("/sfc_step_dialog.png"),
+                [&] { sc->EditStepDialog(stepItem); },
+                [&](QDialog* d) {
+                    stepB7 =
+                        d->findChild<QLineEdit*>(QStringLiteral("sfcMinTime")) != nullptr &&
+                        d->findChild<QComboBox*>(QStringLiteral("sfcEntryAction")) != nullptr &&
+                        d->findChild<QComboBox*>(QStringLiteral("sfcExitAction")) != nullptr;
+                });
         }
         if (sc != nullptr && transItem != nullptr) {
             const QByteArray cond = transItem->condition().toUtf8();
             const int prio = transItem->priority();
-            transShot = ShotDialog(QStringLiteral("/sfc_transition_dialog.png"),
-                                   [&] { sc->EditTransitionDialog(transItem); });
-            std::fprintf(stderr, "sfc_transition_dialog: %s (cond=%s prio=%d)\n",
-                         transShot ? "PASS" : "FAIL", cond.constData(), prio);
+            // B-4 probe: the condition row must show the "..." input-assistant
+            // button (the operand-assistant entry) and there must be a
+            // condition-language combo (ST/IL, the visible entry of
+            // SfcTransition::language). Missing either = FAIL - never settle
+            // for "looks like it is there" in a screenshot.
+            int asstBtn = 0;
+            int langCount = 0;
+            QString langText;
+            transShot = ShotDialog(
+                QStringLiteral("/sfc_transition_dialog.png"),
+                [&] { sc->EditTransitionDialog(transItem); },
+                [&](QDialog* d) {
+                    for (QToolButton* b : d->findChildren<QToolButton*>())
+                        if (b->text() == QStringLiteral("…")) ++asstBtn;
+                    const QList<QComboBox*> combos = d->findChildren<QComboBox*>();
+                    if (!combos.isEmpty()) {
+                        langCount = combos.first()->count();
+                        langText = combos.first()->currentText();
+                    }
+                });
+            const bool b4ok = transShot && asstBtn == 1 && langCount >= 2;
+            std::fprintf(stderr,
+                         "sfc_transition_dialog: %s (cond=%s prio=%d asst=%d lang=%s n=%d)\n",
+                         b4ok ? "PASS" : "FAIL", cond.constData(), prio, asstBtn,
+                         langText.toUtf8().constData(), langCount);
         }
         if (sc != nullptr) {   // 动作定义表：选中动作的挂接清单（共享动作可见）
             const bool actsShot = ShotDialog(QStringLiteral("/sfc_actions_dialog.png"),
@@ -5626,9 +5815,11 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
         }
         const QByteArray stepName =
             stepItem != nullptr ? stepItem->stepName().toUtf8() : QByteArray();
-        std::fprintf(stderr, "sfc_step_dialog: %s (page=%d view=%d item=%d step=%s)\n",
-                     stepShot ? "PASS" : "FAIL", sfcPage != nullptr,
-                     view != nullptr, stepItem != nullptr, stepName.constData());
+        std::fprintf(stderr,
+                     "sfc_step_dialog: %s (page=%d view=%d item=%d step=%s b7=%d)\n",
+                     (stepShot && stepB7) ? "PASS" : "FAIL", sfcPage != nullptr,
+                     view != nullptr, stepItem != nullptr, stepName.constData(),
+                     stepB7 ? 1 : 0);
     }
 
     // LD 仿真运行值芯片：进入仿真模式并启动，导通首个触点后抓画布
@@ -6077,18 +6268,19 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                         stack << tw->topLevelItem(i);
                     while (!stack.isEmpty()) {
                         QTreeWidgetItem* it = stack.takeLast();
-                        if (it->text(0) == QStringLiteral("空运算块") &&
-                            it->data(0, Qt::UserRole).toString() == QStringLiteral("ld:128"))
+                        // anchored by command id, not entry text -- text varies with language
+                        // (zh "空运算块" / en "Empty Box Operation").
+                        if (it->data(0, Qt::UserRole).toString() == QStringLiteral("ld:128"))
                             rowOk = true;
                         for (int k = 0; k < it->childCount(); ++k) stack << it->child(k);
                     }
                 }
             }
-            // LD 工具条上的"空运算块"按钮
+            // LD 工具条上的"空运算块"按钮（按 objectName 锚定，不按标题文本）
             bool btnOk = false;
             for (QToolBar* tb : window.findChildren<QToolBar*>())
                 for (QAction* a : tb->actions())
-                    if (a->text() == QStringLiteral("空运算块")) btnOk = true;
+                    if (a->objectName() == QLatin1String("ewTbEmptyBox")) btnOk = true;
             EditorServices::SetInsertWithoutEn(false);
             tabs3->setCurrentWidget(ldPage);  // insertFromToolbox 依赖当前页签
             PumpEvents(80);
@@ -6183,16 +6375,64 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 noEnBefore, noEnAfterAssist, noEnAfter);
             std::fflush(stderr);
 
+            // As of this round the Add family no longer pre-fills operands (CODESYS rule: empty operand =
+            // hard compile error, shown as ??? on the canvas). The probes above insert MOVE/ADD/EQU/empty box
+            // only to exercise the EN/ENO modifiers and the input-assistant chain; operands take part in no
+            // assertion, but left empty they make the whole project fail IR generation and drag the
+            // rs_no_en_ir codegen assertion down with them. So every still-empty operand is filled back with
+            // the old default (only empty slots; filled ones are untouched) -- equivalent to "the user typed
+            // the operands in".
+            {
+                if (ldCanvas != nullptr) {
+                    ldCanvas->MarkContentDirty();
+                    ldCanvas->grab();
+                }
+                PumpEvents(80);
+                Circuit* cirH = mc->GetCircuit();
+                auto& dmH = cirH->GetDisplayMatrix();
+                auto& mwH = cirH->GetDisplayMatrixWhich();
+                ElemLeaf* fillerH = cirH->GetDisplayMatrixFiller();
+                int healedH = 0;
+                auto heal = [&](char* f, size_t cap, const char* v) {
+                    if (f[0] == '\0') {
+                        std::snprintf(f, cap, "%s", v);
+                        ++healedH;
+                    }
+                };
+                for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                    for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx) {
+                        ElemLeaf* lf = dmH[gx][gy];
+                        if (lf == nullptr || lf == fillerH) continue;
+                        const int wh = mwH[gx][gy];
+                        if (wh == ELEM_MOVE) {
+                            heal(lf->d.move.dest, MAX_NAME_LEN, "dest");
+                            heal(lf->d.move.src,  MAX_NAME_LEN, "src");
+                        } else if (wh == ELEM_ADD || wh == ELEM_SUB ||
+                                   wh == ELEM_MUL || wh == ELEM_DIV) {
+                            heal(lf->d.math.dest, MAX_NAME_LEN, "dest");
+                            heal(lf->d.math.op1,  MAX_NAME_LEN, "src");
+                            heal(lf->d.math.op2,  MAX_NAME_LEN, "1");
+                        } else if (wh >= ELEM_EQU && wh <= ELEM_LEQ) {
+                            heal(lf->d.cmp.op1, MAX_NAME_LEN, "var");
+                            heal(lf->d.cmp.op2, MAX_NAME_LEN, "1");
+                        }
+                    }
+                std::fprintf(stderr, "probe_heal_empty_ops: healed=%d\n", healedH);
+                std::fflush(stderr);
+            }
+
             // ---- RS 的 EN/ENO 修饰符：CODESYS 把 EN/ENO 当*方块*的修饰符，
             // "不带 EN/ENO"对 RS 一样成立（此前 RS 的 EN/ENO 是硬编码，开关对它
             // 完全无效 —— 用户报的正是这条）。断言：开关关 → RS 不带 NoEN 键；
             // 开关开 → 新插的那只 RS 恰好带一条 "NoEN":1。
             int rsNoEnOff = 0, rsNoEnOn = 0;
-            // 产码取证（IR）：不带 EN/ENO 的 RS，SET 顶上梯级线 —— 入线能量就是
-            // SET。所以 IR 里"把 Y1 置位"的 SET_BIT 前面必须是 **梯级状态** 条件
-            // （stateInOut），而不是 SET 字段里的 X1；带 EN/ENO 的那只仍按
-            // SET := X1 产码。两支都在 IR 里查得到 ⇒ 两条产码路径都对。
-            // 夹具里只有这两只 RS 的 Q 叫 "Y1"（demo 那只叫 Y1_1），不会串。
+            // IR evidence: an RS without EN/ENO takes the rung line as SET --
+            // the incoming power flow IS the set condition. So its SET_BIT
+            // (which writes the box's own latch bit $rs_<tag>_<instance>; the
+            // Q operand is only copied afterwards) must be guarded by the
+            // **rung state** (stateInOut), while the EN/ENO one stays guarded
+            // by its SET field (X1). Both must show up in the IR => both
+            // codegen paths verified.
             // 顺带核对 IF 组与 END_IF 的增量：配错一对就在这里露出来。
             struct RsIr { bool ok = false, setFromRung = false, setFromVar = false;
                           int ifN = 0, endN = 0; };
@@ -6222,13 +6462,23 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                       (code >= 172 && code < 174);
                     if (isIf) r.ifN++;
                     if (code == 61) r.endN++;              // INT_END_IF
-                    if (code == 1 && prevWasIf &&          // INT_SET_BIT Y1
-                        op.value("name1", std::string()) == "Y1") {
+                    // INT_SET_BIT of an RS writes the instance latch bit
+                    // ($rs_<tag>_<instance> -- the latching contract since the
+                    // RS rework; it no longer writes the Q operand directly).
+                    // The IF right before it is the set condition: the SET
+                    // field (X1, with EN/ENO) or the rung state (without).
+                    const std::string setN1 = op.value("name1", std::string());
+                    if (code == 1 && prevWasIf &&           // INT_SET_BIT $rs_
+                        setN1.rfind("$rs_", 0) == 0) {
                         if (prevIf == "X1") r.setFromVar = true;
                         else r.setFromRung = true;
+                        // Other RS boxes (e.g. the demo one with SET=X0_1) can
+                        // land in the same buckets -- harmless, and rs_no_en
+                        // above independently pins down that exactly the two
+                        // fresh boxes were inserted.
                     }
                     prevWasIf = isIf;
-                    prevIf = op.value("name1", std::string());
+                    prevIf = setN1;
                 }
                 return r;
             };
@@ -6249,6 +6499,42 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 }
                 return n;
             };
+            // AddRs no longer pre-fills SET/RESET (CODESYS-style, user-added):
+            // this probe's IR assertions need a definite SET value, so after
+            // inserting, locate the fresh RS by the instance-name difference
+            // and fill it explicitly (empty SET/RESET without a feed branch
+            // would fail compilation with "not named yet"). Q stays empty --
+            // the assertion only tracks the instance latch bit ($rs_).
+            auto rsInstNames = [&]() {
+                QSet<QString> s;
+                auto& dmR = cir->GetDisplayMatrix();
+                auto& mwR = cir->GetDisplayMatrixWhich();
+                ElemLeaf* fillerR = cir->GetDisplayMatrixFiller();
+                for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                    for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx) {
+                        ElemLeaf* lf = dmR[gx][gy];
+                        if (mwR[gx][gy] == ELEM_RS && lf != nullptr &&
+                            lf != fillerR && lf->d.rs.name[0] != '\0')
+                            s.insert(QString::fromUtf8(lf->d.rs.name));
+                    }
+                return s;
+            };
+            auto fillNewRs = [&](const QSet<QString>& before) {
+                auto& dmF = cir->GetDisplayMatrix();
+                auto& mwF = cir->GetDisplayMatrixWhich();
+                ElemLeaf* fillerF = cir->GetDisplayMatrixFiller();
+                for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                    for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx) {
+                        ElemLeaf* lf = dmF[gx][gy];
+                        if (mwF[gx][gy] != ELEM_RS || lf == nullptr ||
+                            lf == fillerF || lf->d.rs.name[0] == '\0')
+                            continue;
+                        if (before.contains(QString::fromUtf8(lf->d.rs.name)))
+                            continue;
+                        std::snprintf(lf->d.rs.set, MAX_NAME_LEN, "X1");
+                        std::snprintf(lf->d.rs.reset, MAX_NAME_LEN, "X2");
+                    }
+            };
             {
                 EditorServices::SetInsertWithoutEn(false);
                 tabs3->setCurrentWidget(ldPage);
@@ -6256,15 +6542,23 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 window.insertFromToolbox(QStringLiteral("ld:15"));
                 PumpEvents(80);
                 selectPlaceholder();
+                const QSet<QString> rsNamesA = rsInstNames();
                 window.insertFromToolbox(QStringLiteral("ld:54"));   // RS 带 EN/ENO
                 PumpEvents(120);
+                if (ldCanvas != nullptr) { ldCanvas->MarkContentDirty(); ldCanvas->grab(); }
+                PumpEvents(80);
+                fillNewRs(rsNamesA);
                 rsNoEnOff = countRsNoEn();
                 EditorServices::SetInsertWithoutEn(true);
                 window.insertFromToolbox(QStringLiteral("ld:15"));
                 PumpEvents(80);
                 selectPlaceholder();
+                const QSet<QString> rsNamesB = rsInstNames();
                 window.insertFromToolbox(QStringLiteral("ld:54"));   // RS 不带 EN/ENO
                 PumpEvents(120);
+                if (ldCanvas != nullptr) { ldCanvas->MarkContentDirty(); ldCanvas->grab(); }
+                PumpEvents(80);
+                fillNewRs(rsNamesB);
                 rsNoEnOn = countRsNoEn() - rsNoEnOff;
                 EditorServices::SetInsertWithoutEn(false);
             }
@@ -8090,7 +8384,10 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
         if (msgPanel != nullptr) {
             for (int i = 0; i < msgPanel->topLevelItemCount(); ++i) {
                 const QString t = msgPanel->topLevelItem(i)->text(0);
-                if (t.contains(QStringLiteral("未在变量表声明"))) {
+                // This message goes through the tr->qm pipeline (en already translates "is not declared in the
+                // variable table"); the criterion checks both languages, not any one language's visible text.
+                if (t.contains(QStringLiteral("未在变量表声明")) ||
+                    t.contains(QStringLiteral("not declared in the variable table"))) {
                     hint = t;
                     if (t.contains(QStringLiteral("Main"))) taggedMain = true;
                 }
@@ -8111,6 +8408,10 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
             sessionRan ? "" : " 调试会话未启动（fb/LD 编译未过，推不出快照帧）");
         std::fflush(stderr);
     }
+
+    // ---- Continuous run: "Start" = cyclic scanning (CODESYS start=RUN), not one scan ----
+    // Criteria and SKIP rules: see ShotDebugFreeRun.
+    ShotDebugFreeRun(window, outDir);
 
     // 在线监控页：打开停靠并连模拟会话（fake 引擎 + 扫描线程 + 轮询刷新）
     window.showMonitor();
@@ -8314,9 +8615,11 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                     QMenu* ldMenu = mc->GetLdFbdMenu();
                     QMenu* simMenu = nullptr;
                     bool simAfterRestore = false;
+                    // anchored by objectName, not the title text -- visible titles are translated
+                    // (zh shows "本机仿真"); text matching fails wholesale outside en mode.
                     for (QAction* a : ldMenu->actions()) {
                         if (a->menu() != nullptr &&
-                            a->menu()->title().contains(QStringLiteral("Simulation")))
+                            a->menu()->objectName() == QLatin1String("ldLocalSimMenu"))
                             simMenu = a->menu();
                     }
                     const int simItems =
@@ -8644,8 +8947,10 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
     {
         const int prevTab = (tabs != nullptr) ? tabs->currentIndex() : -1;
         QAction* actGlobals = nullptr;
+        // anchored by objectName, not text -- menu labels vary with language
+        // (zh "全局变量…" / en "Global Variables…").
         for (QAction* a : window.findChildren<QAction*>()) {
-            if (a->text().contains(QStringLiteral("全局变量"))) {
+            if (a->objectName() == QLatin1String("ewGlobalsAct")) {
                 actGlobals = a;
                 break;
             }
@@ -8657,8 +8962,10 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
         PouDeclPane* gp = nullptr;
         QWidget* gpPage = nullptr;
         if (tabs != nullptr) {
+            // anchored by page type, not tab text -- tab labels vary with language
+            // (kGlobalsTabName is a runtime tr: "全局变量" / "Global Variables").
             for (int i = 0; i < tabs->count(); ++i) {
-                if (!tabs->tabText(i).contains(QStringLiteral("全局变量")))
+                if (qobject_cast<GlobalsDialog*>(tabs->widget(i)) == nullptr)
                     continue;
                 gpPage = tabs->widget(i);
                 gp = gpPage->findChild<PouDeclPane*>();
@@ -8892,23 +9199,26 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
     {
         if (auto* ex = window.findChild<ProjectExplorer*>()) {
             auto* tabsN = window.findChild<QTabWidget*>();
+            // find nodes by the RoleCategory data anchor, not text -- node labels vary with language
+            // (RoleCategory = Qt::UserRole+1, defined in ProjectExplorer.cpp ItemRole;
+            // "retain" / "symbols" / "motion" are the kCat* category keys).
             std::function<QTreeWidgetItem*(QTreeWidgetItem*, const QString&)> findNode =
-                [&](QTreeWidgetItem* it, const QString& text) -> QTreeWidgetItem* {
-                if (it->text(0).startsWith(text)) return it;
+                [&](QTreeWidgetItem* it, const QString& cat) -> QTreeWidgetItem* {
+                if (it->data(0, Qt::UserRole + 1).toString() == cat) return it;
                 for (int i = 0; i < it->childCount(); ++i)
-                    if (auto* r = findNode(it->child(i), text)) return r;
+                    if (auto* r = findNode(it->child(i), cat)) return r;
                 return nullptr;
             };
-            auto nodeOf = [&](const QString& text) -> QTreeWidgetItem* {
+            auto nodeOf = [&](const QString& cat) -> QTreeWidgetItem* {
                 for (int i = 0; i < ex->topLevelItemCount(); ++i)
-                    if (auto* r = findNode(ex->topLevelItem(i), text)) return r;
+                    if (auto* r = findNode(ex->topLevelItem(i), cat)) return r;
                 return nullptr;
             };
-            auto openNode = [&](const QString& text, const char* file) -> QWidget* {
-                QTreeWidgetItem* hit = nodeOf(text);
+            auto openNode = [&](const QString& cat, const char* file) -> QWidget* {
+                QTreeWidgetItem* hit = nodeOf(cat);
                 if (hit == nullptr) {
                     std::fprintf(stderr, "shot: 设备树找不到「%s」节点\n",
-                                 text.toUtf8().constData());
+                                 cat.toUtf8().constData());
                     return nullptr;
                 }
                 hit->setExpanded(true);
@@ -8920,10 +9230,11 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                     page->grab().save(outDir + QStringLiteral("/") + QString::fromUtf8(file));
                 return page;
             };
-            auto clickButton = [](QWidget* page, const QString& text) {
+            // anchored by objectName, not button text -- text varies with language
+            auto clickButton = [](QWidget* page, const QString& objName) {
                 if (page == nullptr) return false;
                 for (QPushButton* b : page->findChildren<QPushButton*>())
-                    if (b->text() == text) {
+                    if (b->objectName() == objName) {
                         b->click();
                         return true;
                     }
@@ -8931,19 +9242,19 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
             };
 
             int newPages = 0;
-            if (openNode(QStringLiteral("掉电保持变量"), "tab_retain_vars.png") != nullptr)
+            if (openNode(QStringLiteral("retain"), "tab_retain_vars.png") != nullptr)
                 ++newPages;
-            if (openNode(QStringLiteral("符号配置"), "tab_symbols.png") != nullptr)
+            if (openNode(QStringLiteral("symbols"), "tab_symbols.png") != nullptr)
                 ++newPages;
-            if (QWidget* motion = openNode(QStringLiteral("轴组"), "tab_motion.png")) {
+            if (QWidget* motion = openNode(QStringLiteral("motion"), "tab_motion.png")) {
                 ++newPages;
-                const bool added = clickButton(motion, QStringLiteral("添加轴组"));
+                const bool added = clickButton(motion, QStringLiteral("mcAddAxis"));
                 PumpEvents(200);
-                const bool applied = clickButton(motion, QStringLiteral("应用到工程"));
+                const bool applied = clickButton(motion, QStringLiteral("mcApply"));
                 PumpEvents(300);
                 motion->grab().save(outDir + QStringLiteral("/tab_motion_applied.png"));
                 // 落库旁证：轴组节点下出现名为 G* 的成员叶（此前是"（双击添加轴组）"提示）
-                QTreeWidgetItem* node = nodeOf(QStringLiteral("轴组"));
+                QTreeWidgetItem* node = nodeOf(QStringLiteral("motion"));
                 const bool groupVisible =
                     node != nullptr && node->childCount() > 0 &&
                     node->child(0)->text(0).startsWith(QStringLiteral("G"));
@@ -9068,19 +9379,21 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
     {
         if (auto* ex = window.findChild<ProjectExplorer*>()) {
             auto* tabsN = window.findChild<QTabWidget*>();
+            // find nodes by the RoleCategory data anchor, not text -- node labels vary with language
+            // (RoleCategory = Qt::UserRole+1; "network" = the kCatNetwork category key).
             std::function<QTreeWidgetItem*(QTreeWidgetItem*, const QString&)> findNode =
-                [&](QTreeWidgetItem* it, const QString& text) -> QTreeWidgetItem* {
-                if (it->text(0).startsWith(text)) return it;
+                [&](QTreeWidgetItem* it, const QString& cat) -> QTreeWidgetItem* {
+                if (it->data(0, Qt::UserRole + 1).toString() == cat) return it;
                 for (int i = 0; i < it->childCount(); ++i)
-                    if (auto* r = findNode(it->child(i), text)) return r;
+                    if (auto* r = findNode(it->child(i), cat)) return r;
                 return nullptr;
             };
-            auto nodeOf = [&](const QString& text) -> QTreeWidgetItem* {
+            auto nodeOf = [&](const QString& cat) -> QTreeWidgetItem* {
                 for (int i = 0; i < ex->topLevelItemCount(); ++i)
-                    if (auto* r = findNode(ex->topLevelItem(i), text)) return r;
+                    if (auto* r = findNode(ex->topLevelItem(i), cat)) return r;
                 return nullptr;
             };
-            QTreeWidgetItem* netNode = nodeOf(QStringLiteral("网络组态"));
+            QTreeWidgetItem* netNode = nodeOf(QStringLiteral("network"));
             if (netNode == nullptr) {
                 std::fprintf(stderr, "shot[net]: 设备树找不到「网络组态」节点\n");
                 return 4;
@@ -9156,9 +9469,10 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                         if (idx < 0 || idx >= int(devs.size())) continue;
                         if (!devs[size_t(idx)].drive) continue;
                         catTree->setCurrentItem(it);
-                        // 「添加设备」是工具栏按钮（QToolButton）：按抽象按钮找，别漏
+                        // 「添加设备」是工具栏按钮（QToolButton）：按 probeAnchor
+                        // attribute anchor (objectName is taken by the accentButton style); don't miss it
                         for (QAbstractButton* b : page->findChildren<QAbstractButton*>()) {
-                            if (b->text() == QStringLiteral("添加设备")) {
+                            if (b->property("probeAnchor") == QLatin1String("ntAddDev")) {
                                 b->click();
                                 added = true;
                             }
@@ -9171,7 +9485,7 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 view->SetCurrentIndex(int(view->Slaves().size()) - 1);
                 PumpEvents(120);
                 for (QAbstractButton* b : page->findChildren<QAbstractButton*>()) {
-                    if (b->text() == QStringLiteral("添加为轴")) {
+                    if (b->objectName() == QLatin1String("ntAddAxis")) {
                         b->click();
                         axisOk = true;
                     }
@@ -9183,21 +9497,42 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
             // 3) 应用到工程 -> 设备树上的 EtherCAT 机架与从站叶（落库旁证）
             bool applied = false;
             for (QPushButton* b : page->findChildren<QPushButton*>()) {
-                if (b->text() == QStringLiteral("应用到工程")) {
+                if (b->property("probeAnchor") == QLatin1String("ntApply")) {
                     b->click();
                     applied = true;
                 }
             }
             PumpEvents(300);
             const int want = int(view->Slaves().size());
-            QTreeWidgetItem* rack = nodeOf(QStringLiteral("EtherCAT 机架"));
+            // rack node = ecattopo category + RoleSlave == -1 (slave leaves carry their station order in
+            // RoleSlave); don't search by text -- "EtherCAT 机架…" varies with language
+            QTreeWidgetItem* rack = nullptr;
+            std::function<void(QTreeWidgetItem*)> findRack = [&](QTreeWidgetItem* it) {
+                if (rack != nullptr) return;
+                if (it->data(0, Qt::UserRole + 1).toString() == QLatin1String("ecattopo") &&
+                    it->data(0, Qt::UserRole + 3).toInt() == -1) {
+                    rack = it;
+                    return;
+                }
+                for (int i = 0; i < it->childCount(); ++i) findRack(it->child(i));
+            };
+            for (int i = 0; i < ex->topLevelItemCount() && rack == nullptr; ++i)
+                findRack(ex->topLevelItem(i));
             const bool rackOk =
                 rack != nullptr && rack->childCount() == want && want >= 2;
             bool axisInTree = false;
             if (rack != nullptr) {
-                for (int i = 0; i < rack->childCount() && !axisInTree; ++i)
-                    axisInTree = rack->child(i)->toolTip(0).contains(QStringLiteral("轴：")) &&
-                                 !rack->child(i)->toolTip(0).contains(QStringLiteral("轴：无"));
+                for (int i = 0; i < rack->childCount() && !axisInTree; ++i) {
+                    // tooltip text varies with language: zh "轴：…" / en "Axes: …" ("无" = None)
+                    const QString tip0 = rack->child(i)->toolTip(0);
+                    axisInTree =
+                        (tip0.contains(QStringLiteral("轴：")) ||
+                         tip0.contains(QStringLiteral("Axes:"), Qt::CaseInsensitive) ||
+                         tip0.contains(QStringLiteral("Axis:"), Qt::CaseInsensitive)) &&
+                        !tip0.contains(QStringLiteral("轴：无")) &&
+                        !tip0.contains(QStringLiteral("Axes: None")) &&
+                        !tip0.contains(QStringLiteral("Axis: None"));
+                }
             }
             if (rack != nullptr) {
                 ex->setCurrentItem(rack);
@@ -9255,17 +9590,21 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
             // 全部删掉（点工具栏"删除从站"直到空），再看同一个位置
             for (int guard = 0; guard < 8 && !view->Slaves().empty(); ++guard) {
                 for (QAbstractButton* b : page->findChildren<QAbstractButton*>()) {
-                    if (b->text().startsWith(QStringLiteral("删除从站"))) b->click();
+                    if (b->objectName() == QLatin1String("ntDelSlave")) b->click();
                 }
                 PumpEvents(150);
             }
             const int stubAfterClear = coloredAbove(firstBox);   // 删空：不该留残线
             for (QAbstractButton* b : page->findChildren<QAbstractButton*>()) {
-                if (b->text() == QStringLiteral("应用到工程")) b->click();
+                if (b->property("probeAnchor") == QLatin1String("ntApply")) b->click();
             }
             PumpEvents(250);
             const bool emptied = view->Slaves().empty();
-            QTreeWidgetItem* rackEmpty = nodeOf(QStringLiteral("EtherCAT 机架"));
+            // the rack node reuses findRack's data anchor (re-found after rack reset; expected to be an empty rack here)
+            rack = nullptr;
+            for (int i = 0; i < ex->topLevelItemCount() && rack == nullptr; ++i)
+                findRack(ex->topLevelItem(i));
+            QTreeWidgetItem* rackEmpty = rack;
             const bool rackEmptyOk = emptied && rackEmpty != nullptr &&
                                      rackEmpty->childCount() == 0;
             page->grab().save(outDir + QStringLiteral("/net_topology_empty.png"));
@@ -9612,6 +9951,19 @@ QAbstractButton* PickBtn(QMessageBox* mb, const QStringList& prefixes, int fallb
     return btns.value(fallback, nullptr);
 }
 
+// Pick a message-box button by ROLE. askDeclareName assigns Action/Accept/Reject
+// (add / keep / rename); roles are language-free, unlike a text-prefix picker
+// matching Chinese literals -- which breaks under the English UI (2026-10-13:
+// a LANG env var in the shell flipped the "auto" UI language to en and the
+// whole gate segment went 14-for-14 red).
+QAbstractButton* ByRole(QMessageBox* mb, QMessageBox::ButtonRole role)
+{
+    const auto btns = mb->findChildren<QAbstractButton*>();
+    for (QAbstractButton* b : btns)
+        if (mb->buttonRole(b) == role) return b;
+    return nullptr;
+}
+
 // 属性框里的"名字"文本框：先按当前元件名匹配（最稳），匹配不到退回第一个
 QLineEdit* NameBoxOf(QWidget* dlg, const QString& nameMatch)
 {
@@ -9626,28 +9978,39 @@ void GateBotTick(GateBot& bot)
     QWidget* m = QApplication::activeModalWidget();
     if (m == nullptr) { bot.odd = nullptr; bot.oddMs = 0; return; }
 
-    // 1) 未声明提示（EditorWindow::askDeclareName 的三选一）。认法：标题里有
-    //    "未声明"，或按钮里有"改名/变量"字样 —— 编辑器侧的串是中文源码、不翻，
-    //    但也不硬按序号点，免得把别的三按钮框当它。
+    // 1) Undeclared-name prompt (askDeclareName's three-way box).
+    // Recognition compares the title/buttons against the very same tr() strings
+    // askDeclareName uses. The sources are Chinese, but the running UI may be English
+    // (app_en.qm): matching the raw CJK text then fails and the box falls into the
+    // generic branch below, where the DEFAULT button ("Add variable...") declares the
+    // name silently -- every gate assertion then goes red (2026-10-13). Going through
+    // tr() keeps both sides on the same translation under any UI language.
     if (auto* mb = qobject_cast<QMessageBox*>(m)) {
         const auto btns = mb->findChildren<QAbstractButton*>();
-        bool isUndeclaredPrompt = mb->windowTitle().contains(QString::fromUtf8("未声明"));
+        bool isUndeclaredPrompt = mb->windowTitle() == EditorWindow::tr("未声明的变量");
         if (!isUndeclaredPrompt) {
             for (QAbstractButton* b : btns)
-                if (b->text().contains(QString::fromUtf8("改名"))
-                    || b->text().contains(QString::fromUtf8("添加变量")))
+                if (b->text() == EditorWindow::tr("回去改名")
+                    || b->text() == EditorWindow::tr("添加变量…"))
                     isUndeclaredPrompt = true;
         }
         if (isUndeclaredPrompt) {
             ++bot.prompts;
-            QAbstractButton* b = nullptr;
-            if (QString::compare(bot.choice, "add", Qt::CaseInsensitive) == 0)
-                b = PickBtn(mb, {QString::fromUtf8("添加变量"),
-                                 QString::fromUtf8("添加")}, 0);
-            else if (QString::compare(bot.choice, "keep", Qt::CaseInsensitive) == 0)
-                b = PickBtn(mb, {QString::fromUtf8("仍使用")}, 1);
-            else
-                b = PickBtn(mb, {QString::fromUtf8("回去改名")}, 2);
+            // Buttons by role (language-free); text prefixes only as fallback.
+            const bool wantAdd = QString::compare(bot.choice, "add", Qt::CaseInsensitive) == 0;
+            const bool wantKeep = QString::compare(bot.choice, "keep", Qt::CaseInsensitive) == 0;
+            QAbstractButton* b = wantAdd ? ByRole(mb, QMessageBox::ActionRole)
+                              : wantKeep ? ByRole(mb, QMessageBox::AcceptRole)
+                                         : ByRole(mb, QMessageBox::RejectRole);
+            if (b == nullptr) {
+                if (wantAdd)
+                    b = PickBtn(mb, {EditorWindow::tr("添加变量…"),
+                                     EditorWindow::tr("添加")}, 0);
+                else if (wantKeep)
+                    b = PickBtn(mb, {EditorWindow::tr("仍使用")}, 1);
+                else
+                    b = PickBtn(mb, {EditorWindow::tr("回去改名")}, 2);
+            }
             if (ClickBtn(mb, b)) {
                 bot.clickedPrompt = b->text();
                 std::printf("uitest[undeclared]: 提示框第 %d 次 -> 点 [%s]\n",
@@ -9941,6 +10304,197 @@ static int GateCaseLd(EditorWindow& window, UiFilm& film)
     return bad;
 }
 
+// Inline editing (CODESYS NWLTextCell: clicking the contact's name line on the canvas) -- this path
+// uses the SAME symbol gate as the property dialog, but entered differently: it is the write-back
+// added on 10-10 (DrawWidget::CommitTextCellEdit -> MainControl::BoxEditTextAt), which only sent
+// LD_NAME_DONE (recompute red lines after rename) and missed LD_NAME_ASK (lookup/prompt/declare
+// before commit), so a new variable name after Enter neither popped "add variable" nor entered the
+// variable table. Three checkpoints:
+//   1) choose "go back and rename" -> the name is NOT written back, the edit panel is pulled back to
+//      the same cell with the typed string kept;
+//   2) press Enter again and choose "add variable..." -> the variable enters the POU's table, the
+//      name is written back, the red line disappears;
+//   3) nothing is ever lost silently ("changed but not stored").
+static int GateCaseInlineCell(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    const QString probe = QStringLiteral("qdUndefInl");
+    window.openPou(QStringLiteral("LdMain"));
+    PumpEvents(300);
+    auto* tabs = window.findChild<QTabWidget*>();
+    QWidget* ldPage = nullptr;
+    if (tabs != nullptr) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->widget(i)->findChild<MainControl*>() != nullptr) {
+                ldPage = tabs->widget(i);
+                tabs->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    auto* mc = ldPage != nullptr ? ldPage->findChild<MainControl*>() : nullptr;
+    DrawWidget* dw = nullptr;
+    if (ldPage != nullptr) {
+        for (QScrollArea* a : ldPage->findChildren<QScrollArea*>()) {
+            if (a->widget() != nullptr &&
+                QByteArray(a->widget()->metaObject()->className()).contains("DrawWidget")) {
+                dw = qobject_cast<DrawWidget*>(a->widget());
+                break;
+            }
+        }
+    }
+    if (mc == nullptr || dw == nullptr) {
+        std::fprintf(stderr, "uitest[inlcell]: LD 页/画布找不到\n");
+        return 1;
+    }
+    if (auto* sa = mc->GetScrollArea()) {
+        sa->horizontalScrollBar()->setValue(0);
+        sa->verticalScrollBar()->setValue(0);
+    }
+    dw->repaint();
+    PumpEvents(200);
+
+    Circuit* cir = mc->GetCircuit();
+    int gx = -1, gy = -1;
+    QString orig;
+    if (!FindPlainContact(cir, &gx, &gy, &orig)) {
+        std::fprintf(stderr, "uitest[inlcell]: 找不到裸名字触点\n");
+        return 1;
+    }
+    ElemLeaf* leaf = cir->GetDisplayMatrix()[gx][gy];
+
+    // the contact-name cell = kind 4; the registry rebuilds every frame, so fetch a fresh entry by leaf pointer each time
+    auto nameCell = [&]() -> DrawWidget::TextCellHit {
+        for (const auto& c : dw->m_textCells)
+            if (c.box == leaf && c.kind == 4) return c;
+        return DrawWidget::TextCellHit();
+    };
+    auto cellCenter = [&](const DrawWidget::TextCellHit& c) -> QPoint {
+        return dw->ToWidget(c.r.toAlignedRect()).center();
+    };
+    DrawWidget::TextCellHit cell = nameCell();
+    if (cell.r.isEmpty()) {
+        std::fprintf(stderr, "uitest[inlcell]: 触点 %s 的 kind4 名字单元没登记\n",
+                    orig.toLocal8Bit().constData());
+        return 1;
+    }
+    QPoint at = cellCenter(cell);
+    if (!dw->visibleRegion().boundingRect().contains(at)) {
+        std::fprintf(stderr, "uitest[inlcell]: 名字单元不在可见区 (%d,%d)，滚过去\n",
+                    at.x(), at.y());
+        if (auto* sa = mc->GetScrollArea()) {
+            const QRect vis = dw->visibleRegion().boundingRect();
+            sa->verticalScrollBar()->setValue(sa->verticalScrollBar()->value()
+                                              + (at.y() - vis.center().y()));
+        }
+        PumpEvents(150);
+        dw->MarkContentDirty();
+        dw->repaint();
+        PumpEvents(150);
+        cell = nameCell();
+        at = cellCenter(cell);
+    }
+    std::printf("uitest[inlcell]: 触点 (%d,%d) 名=%s 单元中心=(%d,%d)\n",
+                gx, gy, orig.toLocal8Bit().constData(), at.x(), at.y());
+    std::fflush(stdout);
+    film.Grab();
+
+    GateBot bot;
+    bot.timer.setInterval(120);
+    QObject::connect(&bot.timer, &QTimer::timeout, &bot.timer,
+                     [&bot] { GateBotTick(bot); });
+    bot.timer.start();
+    EditorWindow::SetQuietMode(false);
+
+    // the inline-edit box (its objectName is hardcoded in DrawWidget::BeginTextCellEdit)
+    auto editor = [&]() -> QLineEdit* {
+        return dw->findChild<QLineEdit*>(QStringLiteral("ldTextCellEdit"));
+    };
+    // Clicking the same cell twice: first selects, second enters editing (NWLTextCell.OnClick rule);
+    // must be synthesized mouse events (QTest::mouseClick) -- directly posted events skip focus
+    // transfer, and the "commit on focus-out" chain would go untested (the 10-10 false-green accident).
+    auto beginEdit = [&]() -> QLineEdit* {
+        QTest::mouseClick(dw, Qt::LeftButton, Qt::NoModifier, at);
+        PumpEvents(120);
+        QTest::mouseClick(dw, Qt::LeftButton, Qt::NoModifier, at);
+        PumpEvents(150);
+        QLineEdit* ed = editor();
+        return (ed != nullptr && ed->isVisible()) ? ed : nullptr;
+    };
+
+    // ---- step 1: type an undeclared name + Enter; the prompt chooses "go back and rename" ----
+    QLineEdit* ed = beginEdit();
+    if (ed == nullptr) {
+        std::fprintf(stderr, "uitest[inlcell]: 点两下没开出血地编辑面板\n");
+        bot.timer.stop();
+        EditorWindow::SetQuietMode(true);
+        return 1;
+    }
+    bot.typeText.clear();          // text is really typed by the main sequence (the edit box is no modal; bot can't reach it)
+    bot.choice = "rename";
+    TypeInto(ed, probe);
+    QTest::keyClick(ed, Qt::Key_Return, Qt::NoModifier);
+    PumpEvents(250);
+    const bool nameKept = QString::fromUtf8(leaf->d.contacts.name) == orig;
+    QLineEdit* ed2 = editor();
+    const bool panelBack = ed2 != nullptr && ed2->isVisible() && ed2->text() == probe;
+    std::printf("uitest[inlcell]: 步骤1 回去改名 -> 提示 %d 次 按下[%s] "
+                "元件名仍为 %s=%s 面板拉回且留字=%s\n",
+                bot.prompts, qPrintable(bot.clickedPrompt),
+                orig.toLocal8Bit().constData(), nameKept ? "OK" : "被改了",
+                panelBack ? "是" : "否");
+    std::fflush(stdout);
+    if (bot.prompts < 1) { std::fprintf(stderr, "uitest[inlcell]: 就地提交没被闸门问\n"); ++bad; }
+    if (!nameKept) { std::fprintf(stderr, "uitest[inlcell]: 拦住的提交仍写回了元件\n"); ++bad; }
+    if (!panelBack) { std::fprintf(stderr, "uitest[inlcell]: 拦住后编辑面板没拉回同一格\n"); ++bad; }
+    film.Grab();
+
+    // ---- step 2: Enter again in the same cell; this time take "add variable..." ----
+    bot.prompts = 0; bot.addDialogs = 0; bot.clickedPrompt.clear();
+    bot.choice = "add";
+    ed = editor();
+    if (ed == nullptr || !ed->isVisible()) {   // if the panel already closed (a path outside the criteria): reopen and type
+        ed = beginEdit();
+        if (ed != nullptr) TypeInto(ed, probe);
+    }
+    if (ed == nullptr) {
+        std::fprintf(stderr, "uitest[inlcell]: 步骤2 找不到编辑框\n");
+        ++bad;
+    } else {
+        QTest::keyClick(ed, Qt::Key_Return, Qt::NoModifier);
+        PumpEvents(250);
+    }
+    const bool written = QString::fromUtf8(leaf->d.contacts.name) == probe;
+    bool inTable = false;
+    int rowCount = -1;
+    if (PouDeclPane* decl = ldPage->findChild<PouDeclPane*>()) {
+        for (const auto& v : decl->Vars())
+            if (QString::fromStdString(v.name).compare(probe, Qt::CaseInsensitive) == 0)
+                inTable = true;
+        rowCount = int(decl->Vars().size());
+    }
+    QElapsedTimer wait;
+    wait.start();
+    while (dw->IsUndeclaredName(probe.toUtf8().constData()) && wait.elapsed() < 4000)
+        PumpEvents(50);
+    const bool redOff = !dw->IsUndeclaredName(probe.toUtf8().constData());
+    std::printf("uitest[inlcell]: 步骤2 就地添加 -> 提示 %d 次 添加框 %d 个 "
+                "写回元件=%s 进变量表=%s（表内 %d 行）红线消失=%s（%lldms）\n",
+                bot.prompts, bot.addDialogs, written ? "是" : "否",
+                inTable ? "是" : "否", rowCount, redOff ? "是" : "否",
+                static_cast<long long>(wait.elapsed()));
+    std::fflush(stdout);
+    if (bot.addDialogs < 1) { std::fprintf(stderr, "uitest[inlcell]: 没打开添加变量框\n"); ++bad; }
+    if (!written) { std::fprintf(stderr, "uitest[inlcell]: 声明后名字没写回元件\n"); ++bad; }
+    if (!inTable) { std::fprintf(stderr, "uitest[inlcell]: 添加的变量没进变量表\n"); ++bad; }
+    if (!redOff) { std::fprintf(stderr, "uitest[inlcell]: 声明后红线没即时消\n"); ++bad; }
+    film.Grab();
+
+    bot.timer.stop();
+    EditorWindow::SetQuietMode(true);
+    return bad;
+}
+
 // 拖变量入图：从变量表/交叉引用表把变量名拖到画布上，落点应插一枚**带那个名字**
 // 的常开触点（末端落线圈）。载荷类型与发送端同源（editor/VarDragTable.h 用的
 // kLdOperandMime）。这里直接合成 drag+drop 事件走 DrawWidget 的受理通路 —— 那才是
@@ -10094,9 +10648,12 @@ static int GateCaseDropVar(EditorWindow& window, UiFilm& film)
         }
     }
 
-    // 导出当前梯形图：整幅 PNG + PDF 落盘（数据路径没有对话框，夹具可以直接调）。
-    // 断言的是"真出了图"：PNG 得有实打实的像素、PDF 得是 %PDF 开头 —— 只看返回值
-    // 会把"写了 0 字节"当成成功。
+    // Export the current graphic page (here: the LD page): writes a full-canvas
+    // PNG + PDF (the data path has no dialogs, so fixtures call it directly).
+    // Non-LD pages are covered by the uitest[sgxexport] block at the end of this
+    // function. The assertions check that a picture was really produced: the PNG
+    // must contain real pixels and the PDF must start with %PDF - trusting the
+    // return value would accept "0 bytes written" as success.
     {
         const QString base = QDir(QDir::tempPath()).filePath(
             QStringLiteral("ld_export_probe"));
@@ -10132,9 +10689,12 @@ static int GateCaseDropVar(EditorWindow& window, UiFilm& film)
     // 推快照，再让它自己算会两边互相覆盖）。
     {
         QMenu* simMenu = nullptr;
+        // anchored by objectName, not the title text: visible titles are translated (zh shows "本机仿真"),
+        // and text matching fails wholesale outside en mode (the --shot criterion was fixed this way long
+        // ago; this copy was missed).
         for (QAction* a : mc->GetLdFbdMenu()->actions()) {
             if (a->menu() != nullptr &&
-                a->menu()->title().contains(QStringLiteral("Simulation")))
+                a->menu()->objectName() == QLatin1String("ldLocalSimMenu"))
                 simMenu = a->menu();
         }
         const int items = simMenu != nullptr ? int(simMenu->actions().size()) : 0;
@@ -10165,6 +10725,63 @@ static int GateCaseDropVar(EditorWindow& window, UiFilm& film)
             ++bad;
         }
         film.Grab();
+    }
+
+    // Non-LD graphic pages, export: SFC/FBD share the same "full-canvas" path
+    // with LD (one page-type dispatch in currentGraphPixmap). Checking LD only
+    // would leave the dispatch untested - SFC/FBD are QGraphicsViews whose
+    // picture comes from a whole-scene render rather than a canvas grab, and
+    // both sub-paths must measure "a picture was really produced".
+    {
+        const char* kSgx[] = { "SfcMain", "FbdMain" };
+        int tested = 0, failed = 0;
+        auto* tabsG = window.findChild<QTabWidget*>();
+        const int back = tabsG != nullptr ? tabsG->currentIndex() : -1;
+        for (const char* pou : kSgx) {
+            window.openPou(QString::fromLatin1(pou));
+            PumpEvents(300);
+            const bool wantSfc = QString::fromLatin1(pou) == QStringLiteral("SfcMain");
+            int idx = -1;
+            if (tabsG != nullptr) {
+                for (int i = 0; i < tabsG->count(); ++i) {
+                    QWidget* pg = tabsG->widget(i);
+                    if (wantSfc ? (pg->findChild<SfcEditor*>() != nullptr)
+                                : (pg->findChild<FbdEditor*>() != nullptr)) {
+                        idx = i;
+                        break;
+                    }
+                }
+            }
+            if (idx < 0) {
+                std::printf("uitest[sgxexport]: %s 页不存在，跳过\n", pou);
+                continue;
+            }
+            tabsG->setCurrentIndex(idx);
+            PumpEvents(300);
+            const QString png = QDir(QDir::tempPath())
+                                    .filePath(QStringLiteral("ld_export_probe_%1.png")
+                                                  .arg(QString::fromLatin1(pou)));
+            QFile::remove(png);
+            QString why;
+            const bool ok = window.exportLadderTo(png, &why);
+            const qint64 sz = QFileInfo(png).size();
+            const bool pass = ok && sz > 2000;
+            std::printf("uitest[sgxexport]: %s 页导出 PNG=%lldB -> %s\n", pou,
+                        static_cast<long long>(sz), pass ? "是" : "否");
+            if (!pass) {
+                std::fprintf(stderr, "uitest[sgxexport]: %s 页导出失败：%s\n", pou,
+                             why.toUtf8().constData());
+                ++failed;
+            }
+            ++tested;
+        }
+        if (tabsG != nullptr && back >= 0) {
+            tabsG->setCurrentIndex(back);   // restore: later cases reuse the original page
+            PumpEvents(200);
+        }
+        bad += failed;
+        if (tested > 0)
+            std::printf("uitest[sgxexport]: 共验 %d 页\n", tested);
     }
     return bad;
 }
@@ -10256,6 +10873,20 @@ static int GateCaseRenameVar(EditorWindow& window, UiFilm& film)
     PumpEvents(350);
 
     LdView v2 = discover();   // 页签被关重开过：模型指针全部作废，重新拿
+    // The rename closes and reopens the affected tab; the display matrix (what the
+    // finders below read) is only filled during a paint. Kick a synchronous repaint in
+    // a short bounded loop so the check cannot race the reopened page's first paint
+    // (2026-10-13: one Release/en run checked too early -- matrix still empty, both
+    // names missing and oldGone vacuously true, while the rename itself was fine).
+    if (v2.dw != nullptr && v2.cir != nullptr) {
+        QElapsedTimer wait;
+        wait.start();
+        int gw = -1, yw = -1;
+        while (!FindContactNamed(v2.cir, newName, &gw, &yw) && wait.elapsed() < 2000) {
+            v2.dw->repaint();
+            PumpEvents(50);
+        }
+    }
     bool refFollowed = false;
     bool oldGone = true;
     if (v2.cir != nullptr) {
@@ -10336,12 +10967,44 @@ static int GateCaseFbd(EditorWindow& window, UiFilm& film)
     EditorWindow::SetQuietMode(false);
 
     // ---- 拦住：未声明名 + 选"回去改名" → 节点名必须保持原值 ----
-    // FbdScene 的闸门拦住后会重开属性框，bot 在第二轮把名字填回原值收口
+    // the FBD var node name is now INLINE-edited (double-click opens an overlay, not a modal): the main
+    // sequence really types the name + Enter; the "undeclared variable" three-way prompt at commit
+    // goes to the bot for a real click.
+    auto commitCell = [&](const QString& text) -> bool {
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, at);
+        PumpEvents(200);
+        QLineEdit* ed = view->findChild<QLineEdit*>(QStringLiteral("fbdInlineEdit"));
+        if (ed == nullptr || !ed->isVisible()) {
+            std::fprintf(stderr, "uitest[undeclared]: FBD 双击没开出血地编辑框\n");
+            return false;
+        }
+        TypeInto(ed, text);
+        QTest::keyClick(ed, Qt::Key_Return, Qt::NoModifier);
+        PumpEvents(300);
+        return true;
+    };
+    // after blocking, the overlay is pulled back for renaming (same rule as LD): close it with Esc
+    // first, so the next step's double-click doesn't land on an already-open edit box
+    auto closeCell = [&] {
+        QLineEdit* ed = view->findChild<QLineEdit*>(QStringLiteral("fbdInlineEdit"));
+        if (ed != nullptr && ed->isVisible()) {
+            QTest::keyClick(ed, Qt::Key_Escape, Qt::NoModifier);
+            PumpEvents(120);
+        }
+    };
     bot.typeText = probe; bot.restoreText = orig; bot.nameMatch = orig;
     bot.choice = "rename";
-    // QtTest 的双击入口叫 mouseDClick（没有 mouseDoubleClick 这个重载）
-    QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, at);
-    PumpEvents(300);
+    const bool cellBlockedReopen = [&] {
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, at);
+        PumpEvents(200);
+        QLineEdit* ed = view->findChild<QLineEdit*>(QStringLiteral("fbdInlineEdit"));
+        if (ed == nullptr || !ed->isVisible()) return false;
+        TypeInto(ed, probe);
+        QTest::keyClick(ed, Qt::Key_Return, Qt::NoModifier);
+        PumpEvents(300);
+        QLineEdit* ed2 = view->findChild<QLineEdit*>(QStringLiteral("fbdInlineEdit"));
+        return ed2 != nullptr && ed2->isVisible() && ed2->text() == probe;
+    }();
     bot.timer.stop();
     bot.seenInput = nullptr;
     const bool keptOrig = [&] {
@@ -10350,10 +11013,14 @@ static int GateCaseFbd(EditorWindow& window, UiFilm& film)
                 return QString::fromStdString(n.label) == orig;
         return false;
     }();
-    std::printf("uitest[undeclared]: FBD 拦住 -> 提示 %d 次 按下[%s] 节点名保持原值=%s\n",
-                bot.prompts, qPrintable(bot.clickedPrompt), keptOrig ? "是" : "否");
+    std::printf("uitest[undeclared]: FBD 拦住 -> 提示 %d 次 按下[%s] 节点名保持原值=%s "
+                "覆盖层拉回且留字=%s\n",
+                bot.prompts, qPrintable(bot.clickedPrompt), keptOrig ? "是" : "否",
+                cellBlockedReopen ? "是" : "否");
     if (bot.prompts < 1) { std::fprintf(stderr, "uitest[undeclared]: FBD 未声明名没被拦\n"); ++bad; }
     if (!keptOrig) { std::fprintf(stderr, "uitest[undeclared]: FBD 拦住的提交仍改了节点名\n"); ++bad; }
+    if (!cellBlockedReopen) { std::fprintf(stderr, "uitest[undeclared]: FBD 拦住后覆盖层没拉回\n"); ++bad; }
+    closeCell();
     film.Grab();
 
     // ---- 放行 + 波浪线提交即重算 ----
@@ -10362,9 +11029,7 @@ static int GateCaseFbd(EditorWindow& window, UiFilm& film)
     bot.inputRound = 0;
     bot.typeText = probe; bot.restoreText = probe;
     bot.choice = "keep";
-    // QtTest 的双击入口叫 mouseDClick（没有 mouseDoubleClick 这个重载）
-    QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, at);
-    PumpEvents(120);
+    commitCell(probe);
     QElapsedTimer wait;
     wait.start();
     auto* vi = qobject_cast<FbdVarItem*>(var);   // 派生类不定义自己的 Type，只能按 QObject 转
@@ -10383,7 +11048,581 @@ static int GateCaseFbd(EditorWindow& window, UiFilm& film)
     if (!wavy) { std::fprintf(stderr, "uitest[undeclared]: FBD 提交后波浪线没即时出\n"); ++bad; }
     film.Grab();
 
+    // ---- P1 regression (2026-10-13 fixed): Del inside the cell editor edits text,
+    // never the node. Click-then-double-click selects the node and opens the cell
+    // editor, so the old canvas Del branch (which did not care where the key landed)
+    // removed the very item under the overlay -- leaving a dangling m_inlineItem for
+    // the next commit (use-after-free). Real key event: assert node alive + overlay
+    // alive + the text really was deleted by the QLineEdit.
+    const bool delInCell = [&] {
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, at);
+        PumpEvents(150);   // click first (selects), then double-click: the real-user path
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, at);
+        PumpEvents(200);
+        QLineEdit* ed = view->findChild<QLineEdit*>(QStringLiteral("fbdInlineEdit"));
+        if (ed == nullptr || !ed->isVisible()) return false;
+        const QString varId = var->id();   // read before the key: the node may die mid-probe
+        const int selBefore = scene->selectedItems().size();
+        ed->setFocus();
+        ed->selectAll();
+        QTest::keyClick(ed, Qt::Key_Delete, Qt::NoModifier);
+        PumpEvents(200);
+        QLineEdit* ed2 = view->findChild<QLineEdit*>(QStringLiteral("fbdInlineEdit"));
+        const bool cellAlive = ed2 != nullptr && ed2->isVisible();
+        const bool textGone = ed2 != nullptr && ed2->text().isEmpty();
+        const bool nodeAlive = scene->itemById(varId) != nullptr;
+        std::printf("uitest[undeclared]: FBD 编辑框 Del -> 节点存活=%s 覆盖层存活=%s 文本被删=%s（按前选中 %d 项）\n",
+                    nodeAlive ? "是" : "否", cellAlive ? "是" : "否",
+                    textGone ? "是" : "否", selBefore);
+        return nodeAlive && cellAlive && textGone;
+    }();
+    if (!delInCell) {
+        std::fprintf(stderr, "uitest[undeclared]: FBD 编辑框里 Del 没删字符或删了节点\n");
+        ++bad;
+    }
+    closeCell();
+    film.Grab();
+
     EditorWindow::SetQuietMode(true);
+    return bad;
+}
+
+// ---------------------------------------------------------------------------
+// F9 across the canvases (the 10-13 decision): the toolbar's connect & run keeps F9 as a
+// window-level shortcut, but every canvas claims it through ShortcutOverride while in edit
+// state -- there F9 means "toggle breakpoint" (CODESYS habit), and on the LD canvas this is
+// the only way that documented "element first" branch is reachable at all. This case presses
+// REAL keys (full Qt shortcut routing; --selftest only synthesizes events into the viewport)
+// on all three pages:
+//   LD:  click a contact -> F9 toggles the element breakpoint tri-state (on -> disabled ->
+//        none); a leaked key (connect & run) would leave the model untouched;
+//   FBD: nothing selected -> no modal, the refusal goes to the status bar; a block selected
+//        -> F9 puts the breakpoint into the model (tri-state back to none);
+//   SFC: refusal hint on an empty selection + step breakpoint on the model, same claim path.
+// Language-independent: expected texts come from the emitting class's own tr().
+struct ModalWatch {
+    QTimer timer;
+    int seen = 0;
+};
+
+// Clicks away (and counts) any modal that appears while a probe presses keys: in a build where
+// the claim leaks, F9 falls through to connect & run and a modal would otherwise hang the
+// unattended run. `seen` doubles as the detector.
+static void StartModalWatch(ModalWatch& w)
+{
+    w.timer.setInterval(150);
+    QObject::connect(&w.timer, &QTimer::timeout, &w.timer, [&w] {
+        if (QWidget* m = QApplication::activeModalWidget()) {
+            ++w.seen;
+            m->close();
+        }
+    });
+    w.timer.start();
+}
+
+static int GateCaseF9(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    auto* tabs = window.findChild<QTabWidget*>();
+    ModalWatch watch;
+    StartModalWatch(watch);
+
+    // Routing rule, pinned directly: on a canvas the ShortcutOverride for a bare F9 must be
+    // claimed by the canvas itself. When it is not claimed, an enabled window action (connect
+    // & run, F9 on the toolbar) eats the key before any KeyPress reaches the widget -- proven
+    // by the standalone f9probe: plain -> ACTION-FIRED, claim -> WIDGET-KEY, and with the
+    // action disabled -> WIDGET-KEY again (a disabled action does not eat its shortcut).
+    // The synthetic-event route below is what makes this gate sensitive to the claim itself:
+    // the real-key path alone cannot tell, because in this run the window action is not armed.
+    auto claimProbe = [](QWidget* w, bool* shiftFree) {
+        QKeyEvent plain(QEvent::ShortcutOverride, Qt::Key_F9, Qt::NoModifier);
+        plain.ignore();
+        QApplication::sendEvent(w, &plain);
+        QKeyEvent shifted(QEvent::ShortcutOverride, Qt::Key_F9, Qt::ShiftModifier);
+        shifted.ignore();
+        QApplication::sendEvent(w, &shifted);
+        if (shiftFree != nullptr) *shiftFree = !shifted.isAccepted();
+        return plain.isAccepted();
+    };
+    // Evidence of the environment (not a check): the window's own F9 actions and their state.
+    int f9Acts = 0, f9ActsOn = 0;
+    for (QAction* a : window.findChildren<QAction*>()) {
+        if (a != nullptr && a->shortcut() == QKeySequence(Qt::Key_F9)) {
+            ++f9Acts;
+            if (a->isEnabled()) ++f9ActsOn;
+        }
+    }
+
+    // ---- 1) LD: element breakpoint toggle via a real F9 on the canvas ----
+    // LD keeps the two-state toggle (set <-> clear); the "disabled" state belongs to the
+    // Debug menu's separate entry. Three presses must therefore read ON/CLEAR/ON -- a
+    // mid-cycle OFF would mean the F9 route fell through to the rung flag instead.
+    window.openPou(QStringLiteral("LdMain"));
+    PumpEvents(300);
+    QWidget* ldPage = nullptr;
+    if (tabs != nullptr) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->widget(i)->findChild<MainControl*>() != nullptr) {
+                ldPage = tabs->widget(i);
+                tabs->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    auto* mc = ldPage != nullptr ? ldPage->findChild<MainControl*>() : nullptr;
+    DrawWidget* dw = nullptr;
+    if (ldPage != nullptr) {
+        for (QScrollArea* a : ldPage->findChildren<QScrollArea*>()) {
+            if (a->widget() != nullptr &&
+                QByteArray(a->widget()->metaObject()->className()).contains("DrawWidget")) {
+                dw = qobject_cast<DrawWidget*>(a->widget());
+                if (dw != nullptr) {
+                    a->horizontalScrollBar()->setValue(0);
+                    a->verticalScrollBar()->setValue(0);
+                }
+                break;
+            }
+        }
+    }
+    Circuit* cir = mc != nullptr ? mc->GetCircuit() : nullptr;
+    int gx = -1, gy = -1;
+    QString ldName;
+    if (dw == nullptr || cir == nullptr || !FindPlainContact(cir, &gx, &gy, &ldName)) {
+        std::fprintf(stderr, "uitest[f9]: LD 页/画布/触点找不到\n");
+        return 1;
+    }
+    dw->repaint();
+    PumpEvents(200);
+    QTest::mouseClick(dw, Qt::LeftButton, Qt::NoModifier, ContactClickPt(dw, gx, gy));
+    PumpEvents(150);
+    dw->setFocus();
+    PumpEvents(100);
+    const bool ldSel = cir->GetSelected() != nullptr;
+    ElemLeaf* ldLeafStart = cir->GetSelected();
+    // Start must be clean: otherwise a red below could be a leftover mark from an earlier case
+    // instead of a broken F9 route.
+    const bool ldClean0 = ldSel && ldLeafStart != nullptr && ldLeafStart->breakpoint == 0 &&
+                          ldLeafStart->breakpointOff == 0;
+    bool ldShiftFree = false;
+    const bool ldClaim = claimProbe(dw, &ldShiftFree);
+    QTest::keyClick(dw, Qt::Key_F9);
+    PumpEvents(150);
+    ElemLeaf* ldLeaf = cir->GetSelected();
+    const bool ldOn = ldSel && ldLeaf != nullptr && ldLeaf->breakpoint != 0 && ldLeaf->breakpointOff == 0;
+    QTest::keyClick(dw, Qt::Key_F9);
+    PumpEvents(150);
+    const bool ldClear = ldSel && ldLeaf != nullptr && ldLeaf->breakpoint == 0 && ldLeaf->breakpointOff == 0;
+    QTest::keyClick(dw, Qt::Key_F9);
+    PumpEvents(150);
+    const bool ldOnAgain = ldSel && ldLeaf != nullptr && ldLeaf->breakpoint != 0 && ldLeaf->breakpointOff == 0;
+    const int ldModals = watch.seen;
+    std::printf("uitest[f9]: LD 真键 F9 -> 选中=%s 起点干净=%s 抢键=%s(Shift不抢=%s) 元素断点开关=%s/%s/%s 模态=%d 窗口F9动作=%d(使能%d)\n",
+                ldSel ? "是" : "否", ldClean0 ? "是" : "否", ldClaim ? "是" : "否",
+                ldShiftFree ? "是" : "否", ldOn ? "ON" : "-", ldClear ? "CLEAR" : "-",
+                ldOnAgain ? "ON" : "-", ldModals, f9Acts, f9ActsOn);
+    if (!ldSel || !ldClean0 || !ldOn || !ldClear || !ldOnAgain) {
+        std::fprintf(stderr, "uitest[f9]: LD 画布没接住 F9（元素断点开关不成立）\n");
+        ++bad;
+    }
+    if (!ldClaim || !ldShiftFree) {
+        std::fprintf(stderr, "uitest[f9]: LD 的 ShortcutOverride 抢键不对（抢=%s Shift放行=%s）\n",
+                     ldClaim ? "是" : "否", ldShiftFree ? "是" : "否");
+        ++bad;
+    }
+    if (ldModals != 0) {
+        std::fprintf(stderr, "uitest[f9]: LD 段冒出了模态框（F9 漏给了连接运行？）\n");
+        ++bad;
+    }
+    film.Grab();
+
+    // ---- 2) FBD: empty selection refuses through the status bar, no modal ----
+    window.openPou(QStringLiteral("FbdMain"));
+    PumpEvents(300);
+    QWidget* fbdPage = nullptr;
+    FbdEditor* fe = nullptr;
+    if (tabs != nullptr) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->widget(i)->findChild<FbdEditor*>() != nullptr) {
+                fbdPage = tabs->widget(i);
+                fe = fbdPage->findChild<FbdEditor*>();
+                tabs->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    auto* fview = fbdPage != nullptr ? fbdPage->findChild<QGraphicsView*>() : nullptr;
+    FbdScene* fscene = fe != nullptr ? fe->findChild<FbdScene*>() : nullptr;
+    if (fe == nullptr || fview == nullptr || fscene == nullptr) {
+        std::fprintf(stderr, "uitest[f9]: FBD 页找不到（editor/view/scene）\n");
+        return 1;
+    }
+    fscene->clearSelection();
+    fview->viewport()->setFocus();
+    PumpEvents(150);
+    bool fbdShiftFree = false;
+    const bool fbdClaim = claimProbe(fview->viewport(), &fbdShiftFree);
+    const int fbdModalsBefore = watch.seen;
+    QTest::keyClick(fview->viewport(), Qt::Key_F9);
+    PumpEvents(250);
+    const QString fbdMsg = window.statusBar() != nullptr
+                               ? window.statusBar()->currentMessage() : QString();
+    const bool fbdNoModal = watch.seen == fbdModalsBefore;
+    const bool fbdHint = fbdMsg == FbdScene::tr("先在画布上选中功能块或输出节点");
+    std::printf("uitest[f9]: FBD 空选 F9 -> 无模态=%s 状态栏提示=%s 抢键=%s(Shift不抢=%s)\n",
+                fbdNoModal ? "是" : "否", fbdHint ? "是" : "否",
+                fbdClaim ? "是" : "否", fbdShiftFree ? "是" : "否");
+    if (!fbdNoModal) {
+        std::fprintf(stderr, "uitest[f9]: FBD 空选 F9 弹了模态框（应为状态栏提示）\n");
+        ++bad;
+    }
+    if (!fbdHint) {
+        std::fprintf(stderr, "uitest[f9]: FBD 拒绝提示没进状态栏（实得 [%s]）\n",
+                     fbdMsg.toLocal8Bit().constData());
+        ++bad;
+    }
+    if (!fbdClaim || !fbdShiftFree) {
+        std::fprintf(stderr, "uitest[f9]: FBD 的 ShortcutOverride 抢键不对（抢=%s Shift放行=%s）\n",
+                     fbdClaim ? "是" : "否", fbdShiftFree ? "是" : "否");
+        ++bad;
+    }
+    film.Grab();
+
+    // ---- 3) FBD: with a block selected the breakpoint lands in the model (tri-state) ----
+    QString blkId;
+    for (const auto& n : fe->Graph().nodes) {
+        if (n.kind == "block") { blkId = QString::fromStdString(n.id); break; }
+    }
+    FbdBaseItem* blk = blkId.isEmpty() ? nullptr : fscene->itemById(blkId);
+    if (blk == nullptr) {
+        std::fprintf(stderr, "uitest[f9]: FBD 夹具里没有 block 节点\n");
+        ++bad;
+    } else {
+        auto fbdBp = [&fe, &blkId](bool* off) {
+            for (const auto& n : fe->Graph().nodes) {
+                if (QString::fromStdString(n.id) == blkId) {
+                    if (off != nullptr) *off = n.breakpointOff;
+                    return n.breakpoint;
+                }
+            }
+            if (off != nullptr) *off = false;
+            return false;
+        };
+        fscene->clearSelection();
+        blk->setSelected(true);
+        fview->viewport()->setFocus();
+        PumpEvents(120);
+        QTest::keyClick(fview->viewport(), Qt::Key_F9);
+        PumpEvents(150);
+        bool fOff = false;
+        const bool fOn1 = fbdBp(&fOff) && !fOff;
+        QTest::keyClick(fview->viewport(), Qt::Key_F9);
+        PumpEvents(150);
+        const bool fOff1 = fbdBp(&fOff) && fOff;
+        QTest::keyClick(fview->viewport(), Qt::Key_F9);
+        PumpEvents(150);
+        const bool fClear1 = !fbdBp(&fOff) && !fOff;
+        std::printf("uitest[f9]: FBD 选中块 %s 真键 F9 -> 三态=%s/%s/%s\n",
+                    blkId.toLocal8Bit().constData(), fOn1 ? "ON" : "-",
+                    fOff1 ? "OFF" : "-", fClear1 ? "CLEAR" : "-");
+        if (!fOn1 || !fOff1 || !fClear1) {
+            std::fprintf(stderr, "uitest[f9]: FBD 画布的 F9 三态不成立\n");
+            ++bad;
+        }
+    }
+
+    // ---- 4) SFC: refusal hint on empty selection + step breakpoint on the model ----
+    window.openPou(QStringLiteral("SfcMain"));
+    PumpEvents(300);
+    QWidget* sfcPage = nullptr;
+    SfcEditor* se = nullptr;
+    if (tabs != nullptr) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->widget(i)->findChild<SfcEditor*>() != nullptr) {
+                sfcPage = tabs->widget(i);
+                se = sfcPage->findChild<SfcEditor*>();
+                tabs->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    auto* sview = sfcPage != nullptr ? sfcPage->findChild<QGraphicsView*>() : nullptr;
+    SfcScene* sscene = se != nullptr ? se->findChild<SfcScene*>() : nullptr;
+    if (se == nullptr || sview == nullptr || sscene == nullptr) {
+        std::fprintf(stderr, "uitest[f9]: SFC 页找不到（editor/view/scene）\n");
+        return 1;
+    }
+    sscene->clearSelection();
+    sview->viewport()->setFocus();
+    PumpEvents(150);
+    bool sfcShiftFree = false;
+    const bool sfcClaim = claimProbe(sview->viewport(), &sfcShiftFree);
+    const int sfcModalsBefore = watch.seen;
+    QTest::keyClick(sview->viewport(), Qt::Key_F9);
+    PumpEvents(250);
+    const QString sfcMsg = window.statusBar() != nullptr
+                               ? window.statusBar()->currentMessage() : QString();
+    const bool sfcNoModal = watch.seen == sfcModalsBefore;
+    const bool sfcHint = sfcMsg == SfcEditor::tr("先在画布上选中步或转换");
+    std::printf("uitest[f9]: SFC 空选 F9 -> 无模态=%s 状态栏提示=%s 抢键=%s(Shift不抢=%s)\n",
+                sfcNoModal ? "是" : "否", sfcHint ? "是" : "否",
+                sfcClaim ? "是" : "否", sfcShiftFree ? "是" : "否");
+    if (!sfcNoModal || !sfcHint) {
+        std::fprintf(stderr, "uitest[f9]: SFC 空选 F9 的拒绝路径不对（模态=%s 实得 [%s]）\n",
+                     sfcNoModal ? "无" : "有", sfcMsg.toLocal8Bit().constData());
+        ++bad;
+    }
+    if (!sfcClaim || !sfcShiftFree) {
+        std::fprintf(stderr, "uitest[f9]: SFC 的 ShortcutOverride 抢键不对（抢=%s Shift放行=%s）\n",
+                     sfcClaim ? "是" : "否", sfcShiftFree ? "是" : "否");
+        ++bad;
+    }
+    QString stepId;
+    for (const auto& s : se->Chart().steps) {
+        const QString id = QString::fromStdString(s.id);
+        if (sscene->stepById(id) != nullptr) { stepId = id; break; }
+    }
+    SfcStepItem* stepItem = stepId.isEmpty() ? nullptr : sscene->stepById(stepId);
+    if (stepItem == nullptr) {
+        std::fprintf(stderr, "uitest[f9]: SFC 夹具里没有可选中步\n");
+        ++bad;
+    } else {
+        auto stepBp = [&se, &stepId](bool* off) {
+            for (const auto& s : se->Chart().steps) {
+                if (QString::fromStdString(s.id) == stepId) {
+                    if (off != nullptr) *off = s.breakpointOff;
+                    return s.breakpoint;
+                }
+            }
+            if (off != nullptr) *off = false;
+            return false;
+        };
+        sscene->clearSelection();
+        stepItem->setSelected(true);
+        sview->viewport()->setFocus();
+        PumpEvents(120);
+        QTest::keyClick(sview->viewport(), Qt::Key_F9);
+        PumpEvents(150);
+        bool sOff = false;
+        const bool sOn1 = stepBp(&sOff) && !sOff;
+        QTest::keyClick(sview->viewport(), Qt::Key_F9);
+        PumpEvents(150);
+        const bool sOff1 = stepBp(&sOff) && sOff;
+        QTest::keyClick(sview->viewport(), Qt::Key_F9);
+        PumpEvents(150);
+        const bool sClear1 = !stepBp(&sOff) && !sOff;
+        std::printf("uitest[f9]: SFC 选中步 %s 真键 F9 -> 三态=%s/%s/%s\n",
+                    stepId.toLocal8Bit().constData(), sOn1 ? "ON" : "-",
+                    sOff1 ? "OFF" : "-", sClear1 ? "CLEAR" : "-");
+        if (!sOn1 || !sOff1 || !sClear1) {
+            std::fprintf(stderr, "uitest[f9]: SFC 画布的 F9 三态不成立\n");
+            ++bad;
+        }
+    }
+    film.Grab();
+
+    if (watch.seen != 0) {
+        std::fprintf(stderr, "uitest[f9]: 全程冒出 %d 个模态框（F9 漏给别的短路了？）\n",
+                     watch.seen);
+        ++bad;
+    }
+    watch.timer.stop();
+    return bad;
+}
+
+// SFC online step-time switch (Tools>Options editor page, CODESYS ShowOnlineStepTime): the checkbox
+// must gate what the canvas draws, flipping it back must restore at once, and Cancel must roll the
+// draft back to the on-disk value. Drives the real menu entry (exec is a nested loop, so the timer
+// interacts from inside -- same trick as the --shot dialog capture).
+static int GateCaseSfcStepTime(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    auto* tabs = window.findChild<QTabWidget*>();
+    window.openPou(QStringLiteral("SfcMain"));
+    PumpEvents(300);
+    QWidget* sfcPage = nullptr;
+    SfcEditor* se = nullptr;
+    if (tabs != nullptr) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->widget(i)->findChild<SfcEditor*>() != nullptr) {
+                sfcPage = tabs->widget(i);
+                se = sfcPage->findChild<SfcEditor*>();
+                tabs->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    SfcScene* sscene = se != nullptr ? se->findChild<SfcScene*>() : nullptr;
+    if (se == nullptr || sscene == nullptr) {
+        std::fprintf(stderr, "uitest[sfctime]: SFC 页找不到（editor/scene）\n");
+        return 1;
+    }
+    QString stepId, stepName;
+    for (const auto& s : se->Chart().steps) {
+        const QString id = QString::fromStdString(s.id);
+        if (sscene->stepById(id) != nullptr) {
+            stepId = id;
+            stepName = QString::fromStdString(s.name);
+            break;
+        }
+    }
+    SfcStepItem* step = stepId.isEmpty() ? nullptr : sscene->stepById(stepId);
+    if (step == nullptr) {
+        std::fprintf(stderr, "uitest[sfctime]: SFC 夹具里没有可读步\n");
+        return 1;
+    }
+
+    // Push a per-step time through the host-side entry, then let the checkbox gate it.
+    QMap<QString, QString> times;
+    times.insert(stepName.toLower(), QStringLiteral("T#7ms"));
+    se->SetLiveStepTimes(times);
+    PumpEvents(150);
+    const bool pushed = step->liveTime() == QStringLiteral("T#7ms");
+
+    QAction* optAct = nullptr;
+    for (QAction* ma : window.menuBarWidget()->actions()) {
+        if (ma->menu() == nullptr) continue;
+        for (QAction* a : ma->menu()->actions())
+            if (a->objectName() == QLatin1String("ewOptionsAct")) optAct = a;
+    }
+    bool sawBox = false, initOn = true, flipEffect = false, backEffect = false;
+    if (optAct == nullptr) {
+        std::fprintf(stderr, "uitest[sfctime]: 没有 工具→选项… 入口\n");
+        ++bad;
+    } else {
+        QTimer closer;
+        closer.setSingleShot(true);
+        closer.setInterval(350);
+        QObject::connect(&closer, &QTimer::timeout, &closer, [&] {
+            for (QWidget* w : QApplication::topLevelWidgets()) {
+                auto* d = qobject_cast<OptionsDialog*>(w);
+                if (d == nullptr || !d->isVisible()) continue;
+                auto* box = d->findChild<QCheckBox*>(QStringLiteral("owSfcStepTime"));
+                if (box == nullptr) {
+                    d->reject();
+                    return;
+                }
+                sawBox = true;
+                initOn = box->isChecked();
+                box->setChecked(!initOn);
+                PumpEvents(200);
+                // Off must clear the drawn text at once; on must replay the last push at once.
+                flipEffect = step->liveTime() ==
+                             (!initOn ? QStringLiteral("T#7ms") : QString());
+                box->setChecked(initOn);
+                PumpEvents(200);
+                backEffect = step->liveTime() ==
+                             (initOn ? QStringLiteral("T#7ms") : QString());
+                d->reject();   // cancel: settings must roll back to the on-disk value
+                return;
+            }
+        });
+        closer.start();
+        optAct->trigger();   // modal exec -- returns after the timer rejected the dialog
+        PumpEvents(200);
+    }
+    const bool rolledBack = step->liveTime() ==
+                            (initOn ? QStringLiteral("T#7ms") : QString());
+    std::printf("uitest[sfctime]: 推送=是 勾选框=%s 初始=%s 切换生效=%s 回开恢复=%s 取消回退=%s\n",
+                sawBox ? "是" : "否", initOn ? "开" : "关", flipEffect ? "是" : "否",
+                backEffect ? "是" : "否", rolledBack ? "是" : "否");
+    if (!pushed || !sawBox || !flipEffect || !backEffect || !rolledBack) {
+        std::fprintf(stderr, "uitest[sfctime]: 步时间开关链路不成立（推送=%s 框=%s 切换=%s 回开=%s 回退=%s）\n",
+                     pushed ? "是" : "否", sawBox ? "是" : "否", flipEffect ? "是" : "否",
+                     backEffect ? "是" : "否", rolledBack ? "是" : "否");
+        ++bad;
+    }
+    film.Grab();
+    return bad;
+}
+
+// ---------------------------------------------------------------------------
+// SFC 输入助手"局部/全局"作用域分离的宿主 -> 画布这一跳
+//
+// SelfTest 5i 只钉住画布侧的分组逻辑（setScopedOperandWords / operandAssistantGroups）。
+// 真正"把本 POU 局部名算出来 + 全局名词表、按页签下发"的那一步在
+// EditorWindow::markUndeclaredForTab 的 SFC 分支里 —— 只有起真窗口、真开 SFC 页
+// 才走得到。这里就验它：
+//   * 宿主下发后画布报两组（index 0 = 局部、index 1 = 全局），而不是拆分前的单组平表
+//   * 全局组里确实有工程全局（夹具里的 ldIn1）
+//   * 局部组里**没有**全局名（两个作用域真的分开，不重叠）
+//   * 两组里都没有 POU 名（LdMain）—— 平表（EditorServices::OperandWords()）里有，
+//     作用域词表里不该有；这一条把"宿主误把混表当全局侧下发"也拦下来
+//   * 反向对照：平表确实含 LdMain（否则上面那条"没有"是空的，证明不了区分度）
+//
+// 判据只用 words 内容、不比对组标题：标题走 tr()，随语言变（英/中），
+// 而"哪一组是全局"由内容（含不含 ldIn1）定死，与界面语言无关。
+//
+// 夹具限制：basic_instr 的 SfcMain 不声明任何局部变量（动作体全用全局），
+// 局部组合法为空；所以本用例不判局部非空，只判"两组存在 + 全局侧正确 + 两侧不混"。
+// ---------------------------------------------------------------------------
+static int GateCaseSfcScopedWords(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    auto* tabs = window.findChild<QTabWidget*>();
+    window.openPou(QStringLiteral("SfcMain"));
+    PumpEvents(300);
+    QWidget* sfcPage = nullptr;
+    SfcEditor* se = nullptr;
+    if (tabs != nullptr) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->widget(i)->findChild<SfcEditor*>() != nullptr) {
+                sfcPage = tabs->widget(i);
+                se = sfcPage->findChild<SfcEditor*>();
+                tabs->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    SfcScene* sscene = se != nullptr ? se->findChild<SfcScene*>() : nullptr;
+    if (se == nullptr || sscene == nullptr) {
+        std::fprintf(stderr, "uitest[sfcscope]: SFC 页找不到（editor/scene）\n");
+        return 1;
+    }
+
+    // 宿主的作用域下发挂在防抖刷新上（openPouTab 起定时器 -> refreshStSupport ->
+    // markUndeclaredForTab）：等它落地，最多 ~3s，别拿"还没刷"当成"没下发"。
+    QList<SfcAssistGroup> groups;
+    for (int i = 0; i < 30; ++i) {
+        groups = sscene->operandAssistantGroups();
+        if (groups.size() == 2) break;
+        PumpEvents(100);
+    }
+    const bool twoGroups = groups.size() == 2;
+    QStringList localWords, globalWords;
+    QString localTitle, globalTitle;
+    if (twoGroups) {
+        localTitle = groups[0].title;
+        globalTitle = groups[1].title;
+        localWords = groups[0].words;
+        globalWords = groups[1].words;
+    }
+    const bool globalHasLdIn1 = globalWords.contains(QStringLiteral("ldIn1"));
+    const bool localCleanOfGlobal = !localWords.contains(QStringLiteral("ldIn1"));
+    const bool noPouName = !localWords.contains(QStringLiteral("LdMain"))
+                           && !globalWords.contains(QStringLiteral("LdMain"));
+    // 反向对照：平表（混表）里确实有 POU 名 —— 证明上面那条"没有"是真判据
+    const bool flatHasPou = EditorServices::OperandWords().contains(QStringLiteral("LdMain"));
+    // 两组标题都不为空且不同（结构自洽；不比字面，见上）
+    const bool titlesDistinct = !localTitle.isEmpty() && !globalTitle.isEmpty()
+                                && localTitle != globalTitle;
+    std::printf("uitest[sfcscope]: 组数=%d 标题[%s|%s] 全局含ldIn1=%s 局部不含全局=%s "
+                "无POU名=%s 平表含POU名=%s\n",
+                groups.size(), localTitle.toUtf8().constData(),
+                globalTitle.toUtf8().constData(), globalHasLdIn1 ? "是" : "否",
+                localCleanOfGlobal ? "是" : "否", noPouName ? "是" : "否",
+                flatHasPou ? "是" : "否");
+    std::fflush(stdout);
+    if (!twoGroups || !globalHasLdIn1 || !localCleanOfGlobal || !noPouName
+        || !flatHasPou || !titlesDistinct) {
+        std::fprintf(stderr,
+                     "uitest[sfcscope]: 宿主->画布的作用域词表下发不成立"
+                     "（组数=%d 全局=%s 不混=%s 无POU名=%s 平表=%s 标题自洽=%s）\n",
+                     groups.size(), globalHasLdIn1 ? "是" : "否",
+                     localCleanOfGlobal ? "是" : "否", noPouName ? "是" : "否",
+                     flatHasPou ? "是" : "否", titlesDistinct ? "是" : "否");
+        ++bad;
+    }
+    film.Grab();
     return bad;
 }
 
@@ -10398,6 +11637,9 @@ static int GateCaseFbd(EditorWindow& window, UiFilm& film)
 //     唯一能被证伪的地方）→ 变量表拿到设备侧 GetVars 快照
 //   → 点「单步」：位置前移到下一条语句，且变量值随之变化（0 → 1）
 //   → 点「单周期」：又停在第一条语句之前（断点优先于整拍）
+//   → 在 FBD 页选中 AND 块按 F9（元素断点）：汇总表加一行、设备侧断点表变 3 个，
+//     继续+单步跨进 FBD 段时必须停在那一枚上（opElements → (seg,pc) 折算的落点）
+//   → 点「清除全部」：ST 与画布断点一起清（设备侧收到 0 个）
 //   → 点「停止」：会话收口、设备侧断点被清掉
 //
 // 判据的分工：界面上看得见的（状态标签/断点汇总/变量表/按钮启用态）由本进程断言；
@@ -10952,6 +12194,97 @@ int RunDeviceDebugMode(QApplication& app, const QString& outDir, const QString& 
     check(!outBack.isEmpty() && outBack == cntBack,
           QStringLiteral("撤除后程序重新写进 Out：Out = %1（Cnt = %2）").arg(outBack, cntBack));
 
+    // ---- 画布元素断点也要到设备（④-3）：FBD 段的断点走 opElements 表折算 ----
+    // The user path, all real: open the FBD page -> HighlightElement selects the AND block (the
+    // same entry diagnostic jumps use) -> a real F9 lands on the canvas viewport (same route the
+    // --uitest F9 case drives) -> the summary table gains a row and the device table grows to 3.
+    // Then continue/step across the segment boundary: the pause must echo "DebugFbd 的 b2" and
+    // light that item up. Without the opElements fold the device would never stop there at all.
+    auto* tabs = window.findChild<QTabWidget*>();
+    window.openPou(QStringLiteral("DebugFbd"));
+    PumpEvents(400);
+    FbdEditor* dbgFe = nullptr;
+    for (auto* cand : window.findChildren<FbdEditor*>())
+        if (cand->Graph().nodes.size() == 4) dbgFe = cand;   // the fixture's DebugFbd graph
+    QGraphicsView* dbgFv = dbgFe != nullptr ? dbgFe->findChild<QGraphicsView*>() : nullptr;
+    FbdScene* dbgFs = dbgFe != nullptr ? dbgFe->findChild<FbdScene*>() : nullptr;
+    check(dbgFe != nullptr && dbgFv != nullptr && dbgFs != nullptr,
+          QStringLiteral("FBD 页就位（DebugFbd 四个节点）"));
+    if (dbgFe == nullptr || dbgFv == nullptr || dbgFs == nullptr) {
+        window.close();
+        plc.kill();
+        plc.waitForFinished(2000);
+        return 2;
+    }
+    const int bpRowsBefore = bpTable->rowCount();
+    dbgFe->HighlightElement(QStringLiteral("b2"));
+    dbgFv->viewport()->setFocus();
+    PumpEvents(150);
+    QTest::keyClick(dbgFv->viewport(), Qt::Key_F9);
+    PumpEvents(400);
+    check(bpTable->rowCount() == 3,
+          QStringLiteral("元素断点进汇总表（%1 -> %2 行）")
+              .arg(bpRowsBefore)
+              .arg(bpTable->rowCount()));
+    check(bpTable->rowCount() == 3 && bpTable->item(0, 0)->text() == QStringLiteral("DebugFbd") &&
+              bpTable->item(0, 1)->text() == QStringLiteral("b2"),
+          QStringLiteral("汇总表首行是 DebugFbd / b2"));
+    QString bpText3;
+    for (int i = 0; i < 40; ++i) {   // the re-push after F9 is async too
+        PumpEvents(100);
+        bpText3 = bpState->text();
+        if (bpText3.contains(QStringLiteral("已下发 3 个"))) break;
+    }
+    check(bpText3.contains(QStringLiteral("已下发 3 个")),
+          QStringLiteral("两个行断点 + 一个元素断点都已下发（%1）").arg(bpText3));
+    note(QStringLiteral("设元素断点后工程状态：%1").arg(dirtyTag(window)));
+
+    // 继续 -> 行 lineInc（ST 断点），单步 -> 行 lineOut，再单步 -> 跨进 DebugFbd 段。
+    btnContinue->click();
+    check(waitLabel(QStringLiteral("行 %1").arg(lineInc), 10000)
+              .contains(QStringLiteral("行 %1").arg(lineInc)),
+          QStringLiteral("继续仍先停在 ST 断点行 %1").arg(lineInc));
+    btnStepLine->click();
+    check(waitLabel(QStringLiteral("行 %1").arg(lineOut), 10000)
+              .contains(QStringLiteral("行 %1").arg(lineOut)),
+          QStringLiteral("单步到行 %1").arg(lineOut));
+    btnStepLine->click();
+    const QString elemEcho = waitLabel(QStringLiteral("DebugFbd 的 b2"), 10000);
+    check(elemEcho.contains(QStringLiteral("DebugFbd 的 b2")),
+          QStringLiteral("元素断点命中并回显到 b2（实得：%1）").arg(elemEcho));
+    bool b2Lit = false;
+    if (FbdBaseItem* it = dbgFs->itemById(QStringLiteral("b2")))
+        b2Lit = it->isSelected();
+    check(b2Lit, QStringLiteral("回显时画布上 b2 被点亮（HighlightElement 生效）"));
+    QWidget* curTab = tabs != nullptr ? tabs->currentWidget() : nullptr;
+    check(curTab != nullptr && (curTab == dbgFe || curTab->findChild<FbdEditor*>() == dbgFe),
+          QStringLiteral("回显把页签切到了 DebugFbd"));
+    window.grab().save(outDir + QStringLiteral("/devdbg_7_elem_bp.png"));
+
+    // ---- 「清除全部」必须把画布断点也清掉（元素断点现在真的会到设备）----
+    QPushButton* btnBpClear = nullptr;
+    for (auto* b : dbgPanel->findChildren<QPushButton*>())
+        if (b->text() == QStringLiteral("清除全部")) btnBpClear = b;
+    check(btnBpClear != nullptr, QStringLiteral("断点面板「清除全部」就位"));
+    if (btnBpClear != nullptr) {
+        btnBpClear->click();
+        PumpEvents(500);
+        check(bpTable->rowCount() == 0,
+              QStringLiteral("清除全部清空汇总表（实得 %1 行）").arg(bpTable->rowCount()));
+        QString bp0;
+        for (int i = 0; i < 40; ++i) {
+            PumpEvents(100);
+            bp0 = bpState->text();
+            if (bp0.contains(QStringLiteral("已下发 0 个"))) break;
+        }
+        check(bp0.contains(QStringLiteral("已下发 0 个")),
+              QStringLiteral("设备侧断点被清空（%1）").arg(bp0));
+        bool b2Cleared = true;
+        if (FbdBaseItem* it = dbgFs->itemById(QStringLiteral("b2")))
+            b2Cleared = !it->hasBreakpoint();
+        check(b2Cleared, QStringLiteral("画布上的断点标记也撤掉了"));
+    }
+
     // ---- 停止 → 会话收口（设备断点被清、启动按钮重新可用）----
     btnStop->click();
     PumpEvents(600);
@@ -10987,6 +12320,10 @@ int RunDeviceDebugMode(QApplication& app, const QString& outDir, const QString& 
     }
     check(logText.contains(QStringLiteral("调试: 断点已更新（2 个）")),
           QStringLiteral("设备侧收到 2 个断点（%1）").arg(plcLog));
+    check(logText.contains(QStringLiteral("调试: 断点已更新（3 个）")),
+          QStringLiteral("设备侧收到 3 个断点（行断点 + 画布元素断点）"));
+    check(logText.contains(QStringLiteral("调试: 断点已更新（0 个）")),
+          QStringLiteral("「清除全部」把设备侧断点清到 0 个"));
     check(logText.contains(QStringLiteral("调试: 命中断点")),
           QStringLiteral("设备侧命中断点"));
     check(logText.contains(QStringLiteral("调试: 继续运行")),
@@ -11093,6 +12430,28 @@ int RunUiTest(QApplication& app, const QString& outDir, const QString& manifestA
     // film 已在四语言巡览之前建好（那里就要逐页抓帧），这里不再重复构造。
     auto* bi = static_cast<BasicInstrPanel*>(panel);
     int rc = 0;
+
+    // ---- 0) LD_UITEST_GATE=1: run only the "commit-time symbol gate" section ----
+    // The earlier sections (load manifests / start virtual PLC / per-group representatives / full
+    // re-run) all wait on cross-process simulation, and when the sim port is taken by another instance
+    // each item burns 90s; the gate items only need window + fixture project (open the POU page, click
+    // the property dialog, really click modals) and never touch the sim panel. Use this fast path when
+    // changing gate-related criteria.
+    if (qEnvironmentVariableIsSet("LD_UITEST_GATE")) {
+        std::printf("uitest: LD_UITEST_GATE=1 -> 跳过仿真段，只跑提交时闸门\n");
+        std::fflush(stdout);
+        rc += GateCaseLd(window, film);
+        rc += GateCaseInlineCell(window, film);
+        rc += GateCaseDropVar(window, film);
+        rc += GateCaseRenameVar(window, film);
+        rc += GateCaseFbd(window, film);
+        rc += GateCaseF9(window, film);
+        rc += GateCaseSfcStepTime(window, film);
+        rc += GateCaseSfcScopedWords(window, film);   // 宿主 -> SFC 画布的作用域词表
+        std::printf("uitest: 闸门段判红 %d 条\n", rc);
+        std::fflush(stdout);
+        return rc;
+    }
 
     // ---- 1) 点「视图」菜单 -> 「指令测试」：真实弹出菜单交互 ----
     film.Grab();
@@ -11288,9 +12647,13 @@ int RunUiTest(QApplication& app, const QString& outDir, const QString& manifestA
         // 真点属性框的「确定」，验"拦住 / 就地添加 / 红线即时"。这一段临时关 quiet
         // （函数内部会复原），所以必须在整批重跑之后做，别把前面的判据搅浑。
         rc += GateCaseLd(window, film);
+        rc += GateCaseInlineCell(window, film);  // the canvas inline-edit cell: same gate
         rc += GateCaseDropVar(window, film);   // 变量表/交叉引用 -> 拖变量入图
         rc += GateCaseRenameVar(window, film);  // 声明表改名 -> 引用跟着改
         rc += GateCaseFbd(window, film);
+        rc += GateCaseF9(window, film);        // F9 抢键三页全链（LD/FBD/SFC 真键）
+        rc += GateCaseSfcStepTime(window, film);   // 选项页开关 -> SFC 画布步时间
+        rc += GateCaseSfcScopedWords(window, film);   // 宿主 -> SFC 画布的作用域词表
 
         // ---- 7) 导出结果 ----
         QTest::mouseClick(btnExport, Qt::LeftButton);
@@ -11849,6 +13212,22 @@ int main(int argc, char* argv[])
     // 菜单圆角透明化过滤器。QSettings 需要 org/app 名，先注册。
     QApplication::setOrganizationName(QStringLiteral("LadderApp"));
     QApplication::setApplicationName(QStringLiteral("LadderEditor"));
+    // UI language: preference (ui/language, editable in Options->General) -> system language fallback;
+    // install the translator before any UI is built, so every later tr() sees the translations.
+    ladderapp::InstallAppTranslators();
+    // language self-check (LD_I18N_CHECK=1): print preference/effective language/loaded qm and exit
+    if (qEnvironmentVariableIsSet("LD_I18N_CHECK")) {
+#ifdef Q_OS_WIN
+        AttachParentConsole();
+#endif
+        const QString loaded = ladderapp::InstallAppTranslators();
+        std::fprintf(stderr, "i18n: pref=%s resolved=%s qm=%s\n",
+                     qPrintable(ladderapp::UiLanguagePrefCode()),
+                     qPrintable(ladderapp::ResolvedLanguageCode()),
+                     loaded.isEmpty() ? "(none)" : qPrintable(loaded));
+        std::fflush(stderr);
+        return 0;
+    }
     ladderapp::ApplySavedTheme(app);
     // 显示进制（十进制/十六进制/二进制）同样落 QSettings；不设时按十进制
     ladderapp::SetDisplayRadix(

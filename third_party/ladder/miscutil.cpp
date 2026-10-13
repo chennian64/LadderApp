@@ -192,11 +192,29 @@ void LdUtil::Error(const char *str, ...)
     va_end(f);
     DiagAdd(false, text);
 }
+// QString overload: takes tr()'s product directly, converts to UTF-8 and shares the char* path. The
+// temporary QByteArray lives for the whole full expression (DiagFormat runs inside it); constData is safe.
+void LdUtil::Error(QString str, ...)
+{
+    va_list f;
+    va_start(f, str);
+    std::string text = DiagFormat(str.toUtf8().constData(), f);
+    va_end(f);
+    DiagAdd(false, text);
+}
 void LdUtil::Fatal(const char *str, ...)
 {
     va_list f;
     va_start(f, str);
     std::string text = DiagFormat(str, f);
+    va_end(f);
+    DiagAdd(true, text);
+}
+void LdUtil::Fatal(QString str, ...)
+{
+    va_list f;
+    va_start(f, str);
+    std::string text = DiagFormat(str.toUtf8().constData(), f);
     va_end(f);
     DiagAdd(true, text);
 }

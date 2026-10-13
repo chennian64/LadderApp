@@ -16,6 +16,7 @@
 // （runtimeActive/updateMonitorState/applyLiveValues）。
 //
 // 工程 v3 打开/保存；UI 与实现分离：模型在 common/ieccore，编辑器只编辑模型。
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QPointer>
 #include <QTimer>
@@ -23,6 +24,7 @@
 #include <QMap>
 #include <QSet>
 #include <map>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -34,6 +36,9 @@
 // 调试会话期的本地高速IO 仿真器（m_hsioSim 只持指针，前置声明足够）
 namespace ladderapp { class LocalHsioSim; }
 
+// virtual-PLC child process (m_vplc is a bare pointer; the full type lives in RuntimeExe.h, included in the cpp)
+class RuntimeLauncher;
+
 class QMenuBar;
 class QMenu;
 class QTabWidget;
@@ -43,6 +48,7 @@ class QDockWidget;
 class QPushButton;
 class QComboBox;
 class QJsonObject;
+class QPixmap;
 class MainControl;
 class GlobalsDialog;
 class TasksDialog;
@@ -89,13 +95,21 @@ public:
     // 同名局部变量在不同 POU 里是不同变量，作用域必须问清楚）。why 给人话原因。
     bool renameVariable(const QString& from, const QString& to,
                         const QString& scopePou = QString(), QString* why = nullptr);
-    // 导出当前梯形图（整幅 PNG / PDF）。exportLadderTo 只做落盘（无对话框），
-    // 供自检/夹具直接调；exportLadderImage 是菜单入口（问文件名 + 回显）。
+    // Export the current graphic page (full-canvas PNG / PDF): LD canvas grab
+    // / SFC, FBD whole-scene render (one page-type dispatch in
+    // currentGraphPixmap). exportLadderTo writes to disk only (no dialog) for
+    // self-tests/fixtures; exportLadderImage is the menu entry (asks for a file
+    // name and echoes the result).
     bool exportLadderTo(const QString& path, QString* why = nullptr);
     void exportLadderImage();
-    // 打印当前梯形图（CODESYS 文件→打印的轻量口径）：整幅 grab 后按页宽
-    // 等比缩放、纵向分页；QPrintDialog 选打印机，无 LD 页时状态栏点名。
+    // Print the current graphic page (lightweight take on CODESYS File > Print):
+    // same render path as export, with the sink being a QPrinter - scaled to the
+    // page width, paged vertically; non-graphic pages are named in the status bar.
     void printLadder();
+    // Full-canvas render of the current graphic page: LD canvas widget / SFC /
+    // FBD scene. Export and print share this one page-type dispatch.
+    // Non-graphic pages and empty diagrams return a null pixmap; why explains.
+    QPixmap currentGraphPixmap(QString* why = nullptr) const;
     // 自动化/截图用：工程的 POU 名录（名字 + 语言名 "ld"/"st"/"fbd"/"sfc"/"il"）。
     // --uitest 的巡览按它走，换一份夹具不必改 main.cpp 里写死的名单。
     std::vector<std::pair<QString, QString>> pouRoster() const;
@@ -288,9 +302,10 @@ private:
     void applyLdPrepared(bool asForce);
     // 调试菜单「释放值」：释放当前运行时的全部强制（F 标记随之消失）
     void releaseLdForces();
-    // 把当前运行时的强制表 + 本窗口的准备值表推给各 LD 画布（画 F/p 标记）。
+    // 把当前运行时的强制表 + 本窗口的准备值表推给各图形画布（LD 的 F/p 标记、
+    // FBD 芯片旁的 F 角标与 <值> 徽标 —— 两者同一份表、同一口径）。
     // 监视帧（onMonitorVars / refreshDebugVars）与每次下发动作后各调一次。
-    void pushLdMarks();
+    void pushForceMarks();
     // 单条写值/强制：按当前运行态分流（在线引擎 / 设备 / 调试会话）。force=false
     // 是一次性写值。失败时 why 给出可直接展示的原因。
     bool writeOrForceVar(const QString& name, const QString& value, bool force,
@@ -375,6 +390,7 @@ private:
     MainControl* activeLdControl() const;
     // FBD 画布（编辑→剪切/复制/粘贴的转发目标；与 activeLdControl 同口径）
     FbdEditor* activeFbdEditor() const;
+    SfcEditor* activeSfcEditor() const;              // SFC canvas (same contract as the FBD one above)
     QWidget* editTextTarget() const;                 // 文本编辑命令的目标控件（可空）
     // 查找/替换（Ctrl+F / Ctrl+H）：非模态对话框，目标 = 当前页的文本编辑器。
     // 图形页没有文本缓冲，入口按当前页置灰。
@@ -396,6 +412,9 @@ private:
     void onlineApplyChanges();                       // 应用工程改动（本机运行时）
     void onlineReset(int kind);                      // 0 热 / 1 冷 / 2 初始值
     void toggleSimulation();                         // 仿真（勾选态 = 模拟模式）
+    void toggleVirtualPlc();                         // virtual PLC (current project, LA1)
+    void stopVirtualPlc();                           // stop the virtual-PLC child (idempotent reap)
+    void vplcConnectTick();                          // LA1 connect retry after the process starts
     void updateOnlineMenuState();                    // 菜单展开前刷新可用性
 
     // ---- 窗口菜单 + 布局持久化 ----
@@ -418,6 +437,10 @@ private:
     void ApplyLdCanvasSettings(ladderapp::Theme t);
     // LD 编辑风格（CODESYS 式/经典）推送：与配色同一条监听链
     void ApplyLdCursorStyle();
+    // "操作数尺寸"改过（工具→选项→编辑器）：库侧已落盘 + 改内存态，
+    // 这里作废所有 LD 画布的布局缓存（度量不在 RungFingerprint 里，
+    // 只 MarkContentDirty 不够 —— 要整幅重算才会按新格子排版）
+    void ApplyLdOperandSizes();
 
     // ---- 帮助 ----
     void showAbout();
@@ -442,6 +465,10 @@ private:
     bool declareVar(const QString& pouName, const ladderapp::VarDecl& v);
     // 当前页签 POU 的声明区（ST 在 StPouEditor 内部，其余在 PouTab::decl）
     PouDeclPane* declPaneOf(const QString& pouName) const;
+    // 某 POU 自己的声明名（输入助手"局部变量"那一组）。来源与符号表同源：ST 取源码
+    // 声明段、其余语言取声明表；声明面板是实时编辑的，可能比文档新，所以并进去
+    //（与 LD 未声明检测那条路同一优先级）。全局侧见 m_globalWords。
+    QStringList localVarNamesOf(const QString& pouName) const;
 
     // ---- 图形语言（LD/FBD/SFC）属性提交的"就地校验" ----
     // 判据、弹窗、落库路径与 ST 的 onWordCommitted 完全同一条（同一张 m_scope +
@@ -450,16 +477,19 @@ private:
     //           false：text 是一段表达式（SFC 转换条件、动作体），先扫出其中的名字
     // typeHint ：槽的类型提示（LD_OPER_HINT_*，B-2）：自动声明与 AddVarDialog 的
     //           预选类型用它决定；FBD/SFC 与看不出槽语义的调用点给 ANY。
+    // isIl     ：which scanner table an expression is scanned with - IL mnemonics
+    //           (LD/STN/...) are not ST keywords, so scanning an IL condition
+    //            with the ST table reports every mnemonic as undeclared.
     // 返回 true=放行（可以落库），false=拦住（属性框保持打开，用户改名）
     bool gateGraphNames(const QString& pouName, const QString& text,
                         QWidget* parent, bool asWord,
-                        int typeHint = LD_OPER_HINT_ANY);
-    // 自动声明开（默认，键 ld/autoDeclare）时跳过弹窗：直接按 typeHint 落声明。
-    // 关掉时走三选一：就地添加变量 / 仍使用这个名字 / 回去改名。
+                        int typeHint = LD_OPER_HINT_ANY, bool isIl = false);
+    // 自动声明开（键 ld/autoDeclare，**默认关**）时跳过弹窗：直接按 typeHint 落声明。
+    // 关掉（默认）走三选一：就地添加变量 / 仍使用这个名字 / 回去改名。
     bool askDeclareName(const QString& pouName, const QString& name, QWidget* parent,
                         int typeHint = LD_OPER_HINT_ANY);
     // 工具→选项→常规→智能编码 的"自动声明未声明的变量"（键与 OptionsDialog
-    // 的 kKeyAutoDeclare 必须一致）。默认开 = CODESYS EnableAutoDeclare 默认值。
+    // kKeyAutoDeclare in OptionsDialog must match). Default off = undeclared names prompt first, added only on confirmation.
     bool autoDeclareEnabled() const;
     // 静默自动声明一条（B-2）：类别照 AddVarDialog 的默认（VAR_INPUT），
     // 类型按槽提示（NUM=INT，其余=BOOL）。落库失败（没有声明表/同名）返回 false，
@@ -502,6 +532,12 @@ private:
     struct DebugImage {
         std::vector<std::vector<ladderapp::IrOp>> segments;
         std::vector<std::vector<int>> opDocLines;   // [seg][pc] = 全局文档行（1 基；-1=无源行）
+        // [seg][pc] = canvas element id of this segment (FBD = node id, SFC = step/transition id; empty = no owner).
+        // the third side table next to opDocLines: graphic languages have no source lines, so breakpoints and pause echo
+        // must key on elements. **Runtime** indices splatted during expansion (compile-time spans are scattered by ExpandStCalls);
+        // ops of inlined FB bodies and synthetic copies stay empty - a pause inside a body walks down to the nearest non-empty owner
+        // and reports the element that called it in. LD/ST/IL segments leave the table empty.
+        std::vector<std::vector<std::string>> opElements;
         std::vector<std::string> segPous;           // 段序 -> POU 名（暂停回显用）
         std::vector<std::pair<std::string, std::string>> addrBindings;
         std::map<std::string, int> base;            // POU 名 -> 文档行基（1 基）
@@ -525,6 +561,10 @@ private:
     void debugContinue();
     void debugStepCycle();
     void debugStepLine();
+    // free run for local simulation (CODESYS "start/continue" semantics): cyclic scan, stops only on a breakpoint hit
+    void startDebugFreeRun();
+    void stopDebugFreeRun();
+    void debugRunTick();
     void onDebugPaused(int docLine);
     void onDebugCycleFinished();
     void refreshDebugVars();
@@ -561,8 +601,19 @@ private:
     // 快照 -> 调试面板变量表（名字 | 值；强制列留空，设备侧的强制在强制页）
     void fillDeviceVarsTable(const std::map<std::string, std::string>& text,
                              const std::map<std::string, long long>& numeric);
-    void sendBreakpointsToDevice();            // 编辑器断点 -> (seg,pc) -> LA1 0x0090
+    // editor breakpoints -> (seg,pc) -> LA1 0x0090. Two sources fold into one batch: ST/IL line
+    // breakpoints through opDocLines, FBD/SFC canvas element breakpoints through opElements (the
+    // fold shares its rule with the local session, see ElementBreakpointOps). LD rung breakpoints
+    // have no element table to fold through, so they are not sent.
+    void sendBreakpointsToDevice();
     QSet<int> breakpointDocLines() const;      // 各 ST/IL 页断点 -> 全局文档行
+    // enabled breakpoints of the graphic pages (FBD nodes / SFC steps and transitions) -> POU name : element key table.
+    // reads the **live items on the tabs**, not m_doc: breakpoints are set via F9 right now, and at that instant syncEditorsToDoc
+    // may not have run yet - same rule as breakpointDocLines reading the ST page's live breakpoint set.
+    QHash<QString, QStringList> elementBreakpoints() const;
+    // a pause landed on one element of a graphic segment: switch tabs and highlight it (FbdEditor/SfcEditor::HighlightElement
+    // shares the exit with diagnostic jumps, so "where it paused" and "where the error is" mark the canvas the same way).
+    bool highlightPauseElement(const QString& pou, const QString& element);
     void refreshBreakpointList();              // 断点汇总表（跨 POU，含未下发原因）
     // 断点在编辑器里改了：刷新汇总表；正在设备调试时立刻重新下发（断点是"点上就要
     // 生效"的交互，攒到下次启动会话会让人以为没点上）
@@ -594,6 +645,15 @@ private:
     QAction* m_actLogout{nullptr};
     QAction* m_actApplyChanges{nullptr};
     QAction* m_actSim{nullptr};
+    QAction* m_actVplc{nullptr};                     // Online > Virtual PLC (current project)
+    // virtual-PLC child + connect retry: it runs the current project (passed via --project); devport starts
+    // listening only after the project is loaded/compiled, so the LA1 connect retries as BasicInstrPanel does
+    std::unique_ptr<RuntimeLauncher> m_vplc;
+    QString m_vplcLog;                               // child stdout/stderr persisted to disk
+    quint16 m_vplcPort{0};
+    bool m_vplcAutoDl{false};      // auto re-download after the LA1 handshake (aligns the breakpoint map)
+    QTimer* m_vplcRetry{nullptr};
+    qint64 m_vplcDeadline{0};
     QAction* m_actDownload{nullptr};
     QAction* m_actOnlineChange{nullptr};
     QList<QAction*> m_actResets;                     // 热/冷/初始值复位三条（未登录时置灰）
@@ -726,6 +786,8 @@ private:
     QPushButton* m_btnStop{nullptr};
     StDebugger* m_dbg{nullptr};
     long long m_dbgCycle{0};
+    QTimer m_dbgRunTimer;                          // free-run driver (the beat only paces UI refresh)
+    QElapsedTimer m_dbgRunClock;                   // wall clock aligned to the interpreter clock (1ms/tick)
     bool m_dbgVarUpdating{false};
     std::map<std::string, int> m_dbgBase;            // POU 名 -> 文档行基（1 基）
     std::vector<DbgRange> m_dbgRanges;               // 暂停行反查（POU，行）
@@ -747,6 +809,9 @@ private:
     int m_devDbgPc{-1};
     int m_devDbgBreakCount{0};
     bool m_devDbgSent{false};         // 本次会话是否已把断点下发过去
+    // size of the last push (lines + element keys after the (seg,pc) fold): the summary label
+    // shows it next to the device-side count, so a mismatch (an unmappable breakpoint) is visible
+    int m_devDbgSentCount{0};
     // 断点汇总（跨 POU）+ 下发状态
     QTableWidget* m_dbgBpTable{nullptr};
     QLabel* m_dbgBpState{nullptr};
@@ -770,6 +835,9 @@ private:
     // refreshStSupport 算出的补全词表（声明表 + 类型 + POU 名 + 符号）：ST/IL 页
     // 直接推过去，LD 属性框经 ldOperandWords 钩子来取同一份
     QStringList m_stWords;
+    // 同一遍算出的**全局侧**词表（全局表 + EtherCAT I/O + 轴/组状态 + 库全局），与各 POU
+    // 自己的局部名一起喂给输入助手的"局部/全局"两组（见 localVarNamesOf）。
+    QStringList m_globalWords;
     bool m_askingUndeclared{false};  // 添加变量弹窗正开着，不再重入
     // 已经排进事件队列、等着同步重算红线的那个 POU（同一次属性提交里
     // "提交前校验"与"提交后通知"都会要求各刷一次，去重成一次）

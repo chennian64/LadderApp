@@ -27,7 +27,7 @@ add_library(ladder SHARED
     resetdialog.cpp
     simpledialog.cpp
     simulate.cpp
-    ldmicro.qrc      # AUTORCC 处理（icons/toolbox/*.svg 与 cn.qm 保持相对路径结构）
+    ldmicro.qrc      # AUTORCC 处理（icons/toolbox/*.svg 保持相对路径结构；cn.qm 已退役不再打包）
 )
 
 target_compile_definitions(ladder PRIVATE LD_LIBRARY)

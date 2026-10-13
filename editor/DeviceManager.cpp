@@ -370,6 +370,13 @@ void DeviceManager::setUaOpsEnabled(bool up)
 }
 
 // ---- 连接 ----------------------------------------------------------------
+void DeviceManager::ConnectTo(const QString& host, quint16 port)
+{
+    m_host->setText(host);
+    m_port->setValue(static_cast<int>(port));
+    doConnect();
+}
+
 void DeviceManager::doConnect()
 {
     const QString host = m_host->text().trimmed();
@@ -1627,15 +1634,15 @@ QWidget* DeviceManager::buildSystemPage()
     auto* tzLay = new QGridLayout;
     m_tz = new QComboBox(gTime);
     struct { const char* label; const char* id; } kZones[] = {
-        {"(UTC+08:00) 北京，重庆，香港", "UTC+08:00"},
-        {"(UTC+09:00) 东京，首尔", "UTC+09:00"},
-        {"(UTC+00:00) 协调世界时", "UTC+00:00"},
-        {"(UTC+01:00) 柏林，巴黎，罗马", "UTC+01:00"},
-        {"(UTC-05:00) 纽约，多伦多", "UTC-05:00"},
-        {"(UTC-08:00) 洛杉矶，温哥华", "UTC-08:00"},
+        {QT_TRANSLATE_NOOP("QObject", "(UTC+08:00) 北京，重庆，香港"), "UTC+08:00"},
+        {QT_TRANSLATE_NOOP("QObject", "(UTC+09:00) 东京，首尔"), "UTC+09:00"},
+        {QT_TRANSLATE_NOOP("QObject", "(UTC+00:00) 协调世界时"), "UTC+00:00"},
+        {QT_TRANSLATE_NOOP("QObject", "(UTC+01:00) 柏林，巴黎，罗马"), "UTC+01:00"},
+        {QT_TRANSLATE_NOOP("QObject", "(UTC-05:00) 纽约，多伦多"), "UTC-05:00"},
+        {QT_TRANSLATE_NOOP("QObject", "(UTC-08:00) 洛杉矶，温哥华"), "UTC-08:00"},
     };
     for (const auto& z : kZones)
-        m_tz->addItem(QString::fromUtf8(z.label), QString::fromLatin1(z.id));
+        m_tz->addItem(QObject::tr(z.label), QString::fromLatin1(z.id));
     auto* tzWrite = new QPushButton(tr("写入"), gTime);
     auto* tzRead = new QPushButton(tr("读取"), gTime);
     registerOp(tzWrite);
@@ -2344,7 +2351,7 @@ void DeviceManager::refreshModbusMapTable()
     const QJsonObject map =
         m_mbMapJson.value(QStringLiteral("map")).toObject();
     m_mbMap->setRowCount(0);
-    const char* labels[4] = {"线圈", "离散输入", "保持寄存器", "输入寄存器"};
+    const char* labels[4] = {QT_TRANSLATE_NOOP("QObject", "线圈"), QT_TRANSLATE_NOOP("QObject", "离散输入"), QT_TRANSLATE_NOOP("QObject", "保持寄存器"), QT_TRANSLATE_NOOP("QObject", "输入寄存器")};
     for (int reg = 0; reg < 4; ++reg) {
         const QJsonArray arr =
             map.value(QLatin1String(kRegions[reg].jsonKey)).toArray();
@@ -2353,7 +2360,7 @@ void DeviceManager::refreshModbusMapTable()
             const int r = m_mbMap->rowCount();
             m_mbMap->insertRow(r);
             auto* regionItem =
-                new QTableWidgetItem(QString::fromUtf8(labels[reg]));
+                new QTableWidgetItem(QObject::tr(labels[reg]));
             regionItem->setData(Qt::UserRole, reg); // 区序号（读写分派用）
             m_mbMap->setItem(r, kMbRegion, regionItem);
             m_mbMap->setItem(r, kMbAddr,

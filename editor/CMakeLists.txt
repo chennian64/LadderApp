@@ -29,8 +29,10 @@ add_executable(ladderEditor WIN32
     ProjectExplorer.cpp
     ToolboxWidget.cpp
     MessagePanel.cpp
+    DiagI18n.cpp           # 诊断显示端短语英文化（方案 B；词表见 build/gen_diag_i18n.py）
     FindReplaceDialog.cpp   # 编辑→查找/替换（非模态，作用于当前页的文本编辑器）
     OptionsDialog.cpp       # 工具→选项…（主题/进制/布局/查找默认 收口 + 快捷键现状表）
+    OperandSizesDialog.cpp  # "操作数尺寸"弹窗（CODESYS OperandSizesDialog：操作数格宽/高）
     PrepareValueDialog.cpp  # CODESYS 式"准备值"对话框（在线监视态双击值弹出）
     VarTableWidget.cpp
     StandardLibrary.cpp   # 输入助手的内置标准库目录
@@ -52,6 +54,7 @@ add_executable(ladderEditor WIN32
     FramelessShell.cpp
     MDialog.cpp   # 主题一致的对话框基类/标题栏补装
     Theme.cpp     # 深/浅主题（ApplySavedTheme/SwitchTheme，main 启动时应用）
+    AppLanguage.cpp       # 界面语言中枢（ui/language 偏好 + 启动装 :/i18n/*.qm）
     editor.qrc   # dark.qss + 标题栏/应用 SVG 图标
 )
 
@@ -67,7 +70,7 @@ target_link_libraries(ladderEditor PRIVATE
     Qt6::Svg    # AppIcons 内联 SVG 图标渲染（QSvgRenderer）
     Qt6::Network # LA1 设备通信（DeviceClient 的 QTcpSocket）
     Qt6::Test   # --uitest 的真实鼠标/键盘事件（QTest::mouseClick / keyClicks）
-    Qt6::PrintSupport # 文件→打印梯形图（QPrinter/QPrintDialog）
+    Qt6::PrintSupport # 文件→打印当前图形页（QPrinter/QPrintDialog）
 )
 
 # --shot/--uitest 夹具的 main 帧很大（/RTC1 下所有子作用域的局部量合计在

@@ -36,14 +36,17 @@ class ToolboxTree : public QTreeWidget
 {
 public:
     using QTreeWidget::QTreeWidget;
-    static const char* LdMime() { return "application/x-LadderApp-ld-insn"; }
+    static const char* LdMime() { return ToolboxWidget::DragMime(); }
 protected:
     void startDrag(Qt::DropActions) override
     {
         QTreeWidgetItem* it = currentItem();
         if (it == nullptr) return;
         const QString id = it->data(0, RoleId).toString();
-        if (!id.startsWith(QStringLiteral("ld:"))) return;
+        // LD elements and SFC elements are both draggable (same payload mime; landing ends claim their
+        // own prefixes); pou:/fbd:/st: entries with double-click routing only still don't drag.
+        if (!id.startsWith(QStringLiteral("ld:")) &&
+            !id.startsWith(QStringLiteral("sfc:"))) return;
         auto* mime = new QMimeData;
         mime->setData(QLatin1String(LdMime()), id.toUtf8());
         auto* drag = new QDrag(this);
@@ -58,89 +61,89 @@ protected:
 // icon：AppIcons 键
 struct LdItem { const char* name; const char* desc; int mnu; const char* icon; };
 const LdItem kLdRung[] = {
-    {"网络", "插入新的梯级（网络）", 0x15, "rung"},
-    {"注释", "插入梯级注释框", 0x20, "comment"},
-    {"分支", "并接分支（先选中触点）", 0x120, "branch"},
-    {"输入", "可扩展输入触点", 0x21, "input"},
-    {"运算块", "插入带 EN/ENO 的 POU/FB 调用（ST_CALL）", 0x52, "block"},
+    {QT_TRANSLATE_NOOP("QObject", "网络"), QT_TRANSLATE_NOOP("QObject", "插入新的梯级（网络）"), 0x15, "rung"},
+    {QT_TRANSLATE_NOOP("QObject", "注释"), QT_TRANSLATE_NOOP("QObject", "插入梯级注释框"), 0x20, "comment"},
+    {QT_TRANSLATE_NOOP("QObject", "分支"), QT_TRANSLATE_NOOP("QObject", "并接分支（先选中触点）"), 0x120, "branch"},
+    {QT_TRANSLATE_NOOP("QObject", "输入"), QT_TRANSLATE_NOOP("QObject", "可扩展输入触点"), 0x21, "input"},
+    {QT_TRANSLATE_NOOP("QObject", "运算块"), QT_TRANSLATE_NOOP("QObject", "插入带 EN/ENO 的 POU/FB 调用（ST_CALL）"), 0x52, "block"},
     // 空运算块（CODESYS 的 "Insert Empty Box Operation"）：走输入助手选指令/POU/FB，
     // 落地为不带 EN/ENO 引脚的运算框（首行仅类型名，能量线穿过框缘）
-    {"空运算块", "插入不带 EN/ENO 的运算块（空框）", 0x128, "block"},
-    {"跳转", "供电时跳转到同名标签处（跳过的梯级本周期不执行）", 0x12e, "jump"},
-    {"标签", "跳转目标标记（与 JMP 线圈同名配对）", 0x12f, "label"},
-    {"返回", "供电时结束本次扫描（返回到 POU 调用位置）", 0x130, "ret"},
+    {QT_TRANSLATE_NOOP("QObject", "空运算块"), QT_TRANSLATE_NOOP("QObject", "插入不带 EN/ENO 的运算块（空框）"), 0x128, "block"},
+    {QT_TRANSLATE_NOOP("QObject", "跳转"), QT_TRANSLATE_NOOP("QObject", "供电时跳转到同名标签处（跳过的梯级本周期不执行）"), 0x12e, "jump"},
+    {QT_TRANSLATE_NOOP("QObject", "标签"), QT_TRANSLATE_NOOP("QObject", "跳转目标标记（与 JMP 线圈同名配对）"), 0x12f, "label"},
+    {QT_TRANSLATE_NOOP("QObject", "返回"), QT_TRANSLATE_NOOP("QObject", "供电时结束本次扫描（返回到 POU 调用位置）"), 0x130, "ret"},
 };
 const LdItem kLdBit[] = {
-    {"常开触点", "位逻辑 · 常开", 0x21, "contact_no"},
-    {"常闭触点", "位逻辑 · 常闭", 0x47, "contact_nc"},
-    {"上升沿触点", "位逻辑 · 上升沿触点", 0x92, "contact_edge_up"},
-    {"下降沿触点", "位逻辑 · 下降沿触点", 0x93, "contact_edge_dn"},
-    {"线圈", "输出线圈", 0x22, "coil"},
-    {"取反线圈", "取反输出线圈", 0x48, "coil_neg"},
-    {"置位线圈 (S)", "置位保持（S）", 0x49, "coil_s"},
-    {"复位线圈 (R)", "复位（R）", 0x4a, "coil_r"},
+    {QT_TRANSLATE_NOOP("QObject", "常开触点"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 常开"), 0x21, "contact_no"},
+    {QT_TRANSLATE_NOOP("QObject", "常闭触点"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 常闭"), 0x47, "contact_nc"},
+    {QT_TRANSLATE_NOOP("QObject", "上升沿触点"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 上升沿触点"), 0x92, "contact_edge_up"},
+    {QT_TRANSLATE_NOOP("QObject", "下降沿触点"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 下降沿触点"), 0x93, "contact_edge_dn"},
+    {QT_TRANSLATE_NOOP("QObject", "线圈"), QT_TRANSLATE_NOOP("QObject", "输出线圈"), 0x22, "coil"},
+    {QT_TRANSLATE_NOOP("QObject", "取反线圈"), QT_TRANSLATE_NOOP("QObject", "取反输出线圈"), 0x48, "coil_neg"},
+    {QT_TRANSLATE_NOOP("QObject", "置位线圈 (S)"), QT_TRANSLATE_NOOP("QObject", "置位保持（S）"), 0x49, "coil_s"},
+    {QT_TRANSLATE_NOOP("QObject", "复位线圈 (R)"), QT_TRANSLATE_NOOP("QObject", "复位（R）"), 0x4a, "coil_r"},
     // IEC 61131-3 §9 的边沿检测线圈：只在该梯级能量跳变的那一拍输出一个周期
-    {"上升沿线圈 (P)", "位逻辑 · 边沿检测线圈（IEC -(P)-）", 0x55, "coil"},
-    {"下降沿线圈 (N)", "位逻辑 · 边沿检测线圈（IEC -(N)-）", 0x56, "coil"},
-    {"复位 RES", "复位定时器/计数器", 0x26, "res"},
-    {"RS 触发器", "置位/复位触发器", 0x54, "rs"},
-    {"上升沿检测", "单脉冲上升沿（OSR）", 0x27, "osr"},
-    {"下降沿检测", "单脉冲下降沿（OSF）", 0x28, "osf"},
+    {QT_TRANSLATE_NOOP("QObject", "上升沿线圈 (P)"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 边沿检测线圈（IEC -(P)-）"), 0x55, "coil"},
+    {QT_TRANSLATE_NOOP("QObject", "下降沿线圈 (N)"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 边沿检测线圈（IEC -(N)-）"), 0x56, "coil"},
+    {QT_TRANSLATE_NOOP("QObject", "复位 RES"), QT_TRANSLATE_NOOP("QObject", "复位定时器/计数器"), 0x26, "res"},
+    {QT_TRANSLATE_NOOP("QObject", "RS 触发器"), QT_TRANSLATE_NOOP("QObject", "置位/复位触发器"), 0x54, "rs"},
+    {QT_TRANSLATE_NOOP("QObject", "上升沿检测"), QT_TRANSLATE_NOOP("QObject", "单脉冲上升沿（OSR）"), 0x27, "osr"},
+    {QT_TRANSLATE_NOOP("QObject", "下降沿检测"), QT_TRANSLATE_NOOP("QObject", "单脉冲下降沿（OSF）"), 0x28, "osf"},
 };
 const LdItem kLdTimer[] = {
-    {"TON 接通延时", "接通延时定时器", 0x23, "timer"},
-    {"TOF 关断延时", "关断延时定时器", 0x24, "timer"},
-    {"RTO 保持延时", "保持型接通延时定时器", 0x25, "timer"},
+    {QT_TRANSLATE_NOOP("QObject", "TON 接通延时"), QT_TRANSLATE_NOOP("QObject", "接通延时定时器"), 0x23, "timer"},
+    {QT_TRANSLATE_NOOP("QObject", "TOF 关断延时"), QT_TRANSLATE_NOOP("QObject", "关断延时定时器"), 0x24, "timer"},
+    {QT_TRANSLATE_NOOP("QObject", "RTO 保持延时"), QT_TRANSLATE_NOOP("QObject", "保持型接通延时定时器"), 0x25, "timer"},
 };
 const LdItem kLdCounter[] = {
-    {"CTU 加计数", "递增计数器", 0x29, "counter"},
-    {"CTD 减计数", "递减计数器", 0x2a, "counter"},
-    {"CTC 循环计数", "循环计数器", 0x2b, "counter"},
+    {QT_TRANSLATE_NOOP("QObject", "CTU 加计数"), QT_TRANSLATE_NOOP("QObject", "递增计数器"), 0x29, "counter"},
+    {QT_TRANSLATE_NOOP("QObject", "CTD 减计数"), QT_TRANSLATE_NOOP("QObject", "递减计数器"), 0x2a, "counter"},
+    {QT_TRANSLATE_NOOP("QObject", "CTC 循环计数"), QT_TRANSLATE_NOOP("QObject", "循环计数器"), 0x2b, "counter"},
 };
 const LdItem kLdCompare[] = {
-    {"EQU =", "比较相等", 0x35, "cmp_eq"},
-    {"NEQ <>", "比较不等", 0x36, "cmp_ne"},
-    {"GRT >", "大于", 0x37, "cmp_gt"},
-    {"GEQ >=", "大于等于", 0x38, "cmp_ge"},
-    {"LES <", "小于", 0x39, "cmp_lt"},
-    {"LEQ <=", "小于等于", 0x3a, "cmp_le"},
-    {"RANGE 区间", "区间判断（下限..上限）", 0x4b, "cmp_range"},
+    {"EQU =", QT_TRANSLATE_NOOP("QObject", "比较相等"), 0x35, "cmp_eq"},
+    {"NEQ <>", QT_TRANSLATE_NOOP("QObject", "比较不等"), 0x36, "cmp_ne"},
+    {"GRT >", QT_TRANSLATE_NOOP("QObject", "大于"), 0x37, "cmp_gt"},
+    {"GEQ >=", QT_TRANSLATE_NOOP("QObject", "大于等于"), 0x38, "cmp_ge"},
+    {"LES <", QT_TRANSLATE_NOOP("QObject", "小于"), 0x39, "cmp_lt"},
+    {"LEQ <=", QT_TRANSLATE_NOOP("QObject", "小于等于"), 0x3a, "cmp_le"},
+    {QT_TRANSLATE_NOOP("QObject", "RANGE 区间"), QT_TRANSLATE_NOOP("QObject", "区间判断（下限..上限）"), 0x4b, "cmp_range"},
 };
 const LdItem kLdMath[] = {
-    {"ADD 加", "加法", 0x2c, "math_add"},
-    {"SUB 减", "减法", 0x2d, "math_sub"},
-    {"MUL 乘", "乘法", 0x2e, "math_mul"},
-    {"DIV 除", "除法", 0x2f, "math_div"},
-    {"MOD 取模", "取模", 0x9d, "math_mod"},
-    {"NEG 取负", "算术取负", 0x9c, "math_neg"},
-    {"MOV 传送", "赋值传送", 0x30, "math_mov"},
+    {QT_TRANSLATE_NOOP("QObject", "ADD 加"), QT_TRANSLATE_NOOP("QObject", "加法"), 0x2c, "math_add"},
+    {QT_TRANSLATE_NOOP("QObject", "SUB 减"), QT_TRANSLATE_NOOP("QObject", "减法"), 0x2d, "math_sub"},
+    {QT_TRANSLATE_NOOP("QObject", "MUL 乘"), QT_TRANSLATE_NOOP("QObject", "乘法"), 0x2e, "math_mul"},
+    {QT_TRANSLATE_NOOP("QObject", "DIV 除"), QT_TRANSLATE_NOOP("QObject", "除法"), 0x2f, "math_div"},
+    {QT_TRANSLATE_NOOP("QObject", "MOD 取模"), QT_TRANSLATE_NOOP("QObject", "取模"), 0x9d, "math_mod"},
+    {QT_TRANSLATE_NOOP("QObject", "NEG 取负"), QT_TRANSLATE_NOOP("QObject", "算术取负"), 0x9c, "math_neg"},
+    {QT_TRANSLATE_NOOP("QObject", "MOV 传送"), QT_TRANSLATE_NOOP("QObject", "赋值传送"), 0x30, "math_mov"},
 };
 const LdItem kLdWord[] = {
-    {"AND 与", "按位与", 0x98, "gate_and"},
-    {"OR 或", "按位或", 0x99, "gate_or"},
-    {"XOR 异或", "按位异或", 0x9a, "gate_xor"},
-    {"NOT 取反", "逻辑取反（0/1）", 0x9b, "gate_not"},
+    {QT_TRANSLATE_NOOP("QObject", "AND 与"), QT_TRANSLATE_NOOP("QObject", "按位与"), 0x98, "gate_and"},
+    {QT_TRANSLATE_NOOP("QObject", "OR 或"), QT_TRANSLATE_NOOP("QObject", "按位或"), 0x99, "gate_or"},
+    {QT_TRANSLATE_NOOP("QObject", "XOR 异或"), QT_TRANSLATE_NOOP("QObject", "按位异或"), 0x9a, "gate_xor"},
+    {QT_TRANSLATE_NOOP("QObject", "NOT 取反"), QT_TRANSLATE_NOOP("QObject", "逻辑取反（0/1）"), 0x9b, "gate_not"},
 };
 // 注：查表 LUT 之后的"折线 PWL / 掉电保持 PERSIST / 格式化字符串 / READ_ADC /
 // SET_PWM / UART"曾在此列出，但 MainControl::ProcessMenu 无对应 case、也没有
 // 编辑对话框（点击无反应，只有旧工程能载入）；且 IEC 61131-3 不要求这些梯形图
 // 元件，故从工具箱移除。要重新提供需先补 ProcessMenu 分支 + 对话框 + 运行期语义。
 const LdItem kLdData[] = {
-    {"查表 LUT", "查找表", 0x3f, "data"},
+    {QT_TRANSLATE_NOOP("QObject", "查表 LUT"), QT_TRANSLATE_NOOP("QObject", "查找表"), 0x3f, "data"},
 };
 const LdItem kLdShift[] = {
-    {"SHL 左移", "位左移", 0x94, "shift"},
-    {"SHR 右移", "位右移", 0x95, "shift"},
-    {"ROL 循环左移", "循环左移", 0x96, "shift"},
-    {"ROR 循环右移", "循环右移", 0x97, "shift"},
-    {"移位寄存器", "移位寄存器", 0x3e, "shift"},
+    {QT_TRANSLATE_NOOP("QObject", "SHL 左移"), QT_TRANSLATE_NOOP("QObject", "位左移"), 0x94, "shift"},
+    {QT_TRANSLATE_NOOP("QObject", "SHR 右移"), QT_TRANSLATE_NOOP("QObject", "位右移"), 0x95, "shift"},
+    {QT_TRANSLATE_NOOP("QObject", "ROL 循环左移"), QT_TRANSLATE_NOOP("QObject", "循环左移"), 0x96, "shift"},
+    {QT_TRANSLATE_NOOP("QObject", "ROR 循环右移"), QT_TRANSLATE_NOOP("QObject", "循环右移"), 0x97, "shift"},
+    {QT_TRANSLATE_NOOP("QObject", "移位寄存器"), QT_TRANSLATE_NOOP("QObject", "移位寄存器"), 0x3e, "shift"},
 };
 const LdItem kLdServo[] = {
-    {"轴运动 MOVE", "轴运动（绝对/相对）", 0x4c, "motion"},
-    {"轴回原 HOME", "轴回原点", 0x4d, "motion"},
-    {"轴使能 ENABLE", "轴使能/去使能", 0x4e, "motion"},
-    {"轴点动 JOG", "轴点动", 0x4f, "motion"},
-    {"轴停止 STOP", "轴停止", 0x51, "motion"},
+    {QT_TRANSLATE_NOOP("QObject", "轴运动 MOVE"), QT_TRANSLATE_NOOP("QObject", "轴运动（绝对/相对）"), 0x4c, "motion"},
+    {QT_TRANSLATE_NOOP("QObject", "轴回原 HOME"), QT_TRANSLATE_NOOP("QObject", "轴回原点"), 0x4d, "motion"},
+    {QT_TRANSLATE_NOOP("QObject", "轴使能 ENABLE"), QT_TRANSLATE_NOOP("QObject", "轴使能/去使能"), 0x4e, "motion"},
+    {QT_TRANSLATE_NOOP("QObject", "轴点动 JOG"), QT_TRANSLATE_NOOP("QObject", "轴点动"), 0x4f, "motion"},
+    {QT_TRANSLATE_NOOP("QObject", "轴停止 STOP"), QT_TRANSLATE_NOOP("QObject", "轴停止"), 0x51, "motion"},
 };
 
 // FBD 图块（FbdBlockLibrary 的 **type** 字段 + var/const/out 节点）。
@@ -149,21 +152,21 @@ const LdItem kLdServo[] = {
 // 填 title 的话查不到就静默 return，双击毫无反应。title 已经在 name 里体现了。
 struct FbdItem { const char* name; const char* type; const char* icon; };
 const FbdItem kFbdBlocks[] = {
-    {"AND 与", "AND", "gate_and"}, {"OR 或", "OR", "gate_or"},
-    {"XOR 异或", "XOR", "gate_xor"}, {"NOT 非", "NOT", "gate_not"},
+    {QT_TRANSLATE_NOOP("QObject", "AND 与"), "AND", "gate_and"}, {QT_TRANSLATE_NOOP("QObject", "OR 或"), "OR", "gate_or"},
+    {QT_TRANSLATE_NOOP("QObject", "XOR 异或"), "XOR", "gate_xor"}, {QT_TRANSLATE_NOOP("QObject", "NOT 非"), "NOT", "gate_not"},
     {"ADD +", "ADD", "math_add"}, {"SUB -", "SUB", "math_sub"},
     {"MUL *", "MUL", "math_mul"}, {"DIV /", "DIV", "math_div"},
-    {"MOD 取模", "MOD", "math_mod"}, {"MOVE 传送", "MOVE", "math_mov"},
+    {QT_TRANSLATE_NOOP("QObject", "MOD 取模"), "MOD", "math_mod"}, {QT_TRANSLATE_NOOP("QObject", "MOVE 传送"), "MOVE", "math_mov"},
     {"EQ =", "EQ", "cmp_eq"}, {"NE <>", "NE", "cmp_ne"},
     {"GT >", "GT", "cmp_gt"}, {"LT <", "LT", "cmp_lt"},
     {"GE >=", "GE", "cmp_ge"}, {"LE <=", "LE", "cmp_le"},
-    {"TON 接通延时", "TON", "timer"}, {"TOF 关断延时", "TOF", "timer"},
-    {"CTU 加计数", "CTU", "counter"}, {"CTD 减计数", "CTD", "counter"},
-    {"R_TRIG 上升沿", "R_TRIG", "contact_edge_up"}, {"F_TRIG 下降沿", "F_TRIG", "contact_edge_dn"},
+    {QT_TRANSLATE_NOOP("QObject", "TON 接通延时"), "TON", "timer"}, {QT_TRANSLATE_NOOP("QObject", "TOF 关断延时"), "TOF", "timer"},
+    {QT_TRANSLATE_NOOP("QObject", "CTU 加计数"), "CTU", "counter"}, {QT_TRANSLATE_NOOP("QObject", "CTD 减计数"), "CTD", "counter"},
+    {QT_TRANSLATE_NOOP("QObject", "R_TRIG 上升沿"), "R_TRIG", "contact_edge_up"}, {QT_TRANSLATE_NOOP("QObject", "F_TRIG 下降沿"), "F_TRIG", "contact_edge_dn"},
 };
 const FbdItem kFbdNodes[] = {
-    {"变量节点", "var", "globals"}, {"常量节点", "const", "fbd_const"},
-    {"输出节点", "out", "io_out"},
+    {QT_TRANSLATE_NOOP("QObject", "变量节点"), "var", "globals"}, {QT_TRANSLATE_NOOP("QObject", "常量节点"), "const", "fbd_const"},
+    {QT_TRANSLATE_NOOP("QObject", "输出节点"), "out", "io_out"},
 };
 
 // ST 片段（插入光标处）
@@ -181,7 +184,7 @@ const StItem kStSnippets[] = {
      "WHILE <条件> DO\n    \nEND_WHILE;\n"},
     {"REPEAT",
      "REPEAT\n    \nUNTIL <条件>\nEND_REPEAT;\n"},
-    {"注释",
+    {QT_TRANSLATE_NOOP("QObject", "注释"),
      "(* 注释 *)"},
 };
 
@@ -197,11 +200,11 @@ struct ExtGroupRule {
 const ExtGroupRule kExtGroups[] = {
     // 转换组放最前：ToString/SetBlock 先于其他字面前缀规则命中
     //（如 DateToString 同时含 "Date"，否则会先落进"日期时间"）
-    {"转换", "ext_fx", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "转换"), "ext_fx", [](const QString& n) {
         return n.endsWith(QLatin1String("ToString")) ||
                n == QLatin1String("SetBlock") ||
                n == QLatin1String("Pad2"); }},
-    {"时序与脉冲", "ext_pulse", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "时序与脉冲"), "ext_pulse", [](const QString& n) {
         return n == QLatin1String("Up") || n == QLatin1String("Down") ||
                n == QLatin1String("PLS") || n == QLatin1String("PLF") ||
                n == QLatin1String("ALT") || n == QLatin1String("BOUT") ||
@@ -210,14 +213,14 @@ const ExtGroupRule kExtGroups[] = {
                n == QLatin1String("GEN") || n == QLatin1String("FREQ_MEAS"); }},
     {"PID", "ext_pid", [](const QString& n) {
         return n.startsWith(QLatin1String("PID")) || n == QLatin1String("PD"); }},
-    {"滤波", "ext_filter", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "滤波"), "ext_filter", [](const QString& n) {
         return n.endsWith(QLatin1String("Filter")); }},
-    {"报警与比较", "ext_alarm", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "报警与比较"), "ext_alarm", [](const QString& n) {
         return n == QLatin1String("LIMITALARM") || n == QLatin1String("ZoneCmp") ||
                n == QLatin1String("TableCmp") || n.startsWith(QLatin1String("AryCmp")); }},
-    {"格雷码", "ext_gray", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "格雷码"), "ext_gray", [](const QString& n) {
         return n.contains(QLatin1String("GRAY")); }},
-    {"位处理", "ext_bit", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "位处理"), "ext_bit", [](const QString& n) {
         return n == QLatin1String("BSET") || n == QLatin1String("BRST") ||
                n == QLatin1String("EXTRACT") || n == QLatin1String("PUTBIT") ||
                n == QLatin1String("PACK") || n == QLatin1String("UNPACK") ||
@@ -225,39 +228,39 @@ const ExtGroupRule kExtGroups[] = {
                n.startsWith(QLatin1String("BYTE_AS_")) ||
                n.startsWith(QLatin1String("WORD_AS_")) ||
                n.startsWith(QLatin1String("DWORD_AS_")); }},
-    {"数组运算", "ext_array", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "数组运算"), "ext_array", [](const QString& n) {
         return n.startsWith(QLatin1String("Ary")); }},
-    {"表格与记录", "ext_table", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "表格与记录"), "ext_table", [](const QString& n) {
         return n.endsWith(QLatin1String("_TAB")) ||
                n.startsWith(QLatin1String("Rec")); }},
-    {"字符串", "ext_str", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "字符串"), "ext_str", [](const QString& n) {
         return n.startsWith(QLatin1String("Str")) ||
                n.startsWith(QLatin1String("TO")) || n == QLatin1String("Trim") ||
                n == QLatin1String("GetChar") || n == QLatin1String("SplitStr") ||
                n == QLatin1String("JoinStr") || n == QLatin1String("ClearString"); }},
-    {"移位·字节", "ext_byteshift", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "移位·字节"), "ext_byteshift", [](const QString& n) {
         return n.startsWith(QLatin1String("ROL_")) ||
                n.startsWith(QLatin1String("ROR_")) ||
                n.startsWith(QLatin1String("SHL_")) ||
                n.startsWith(QLatin1String("SHR_")); }},
-    {"FX 移位与交换", "ext_byteshift", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "FX 移位与交换"), "ext_byteshift", [](const QString& n) {
         return n.startsWith(QLatin1String("RCR")) ||
                n.startsWith(QLatin1String("RCL")) ||
                n.startsWith(QLatin1String("SWAP")) ||
                n == QLatin1String("XCH"); }},
-    {"日期时间", "ext_clock", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "日期时间"), "ext_clock", [](const QString& n) {
         return n.contains(QLatin1String("Date")) || n.contains(QLatin1String("Time")) ||
                n.contains(QLatin1String("Sec")) || n.contains(QLatin1String("Dt")) ||
                n.contains(QLatin1String("Tod")) || n.contains(QLatin1String("Year")) ||
                n.contains(QLatin1String("Month")) || n.contains(QLatin1String("Week")) ||
                n.startsWith(QLatin1String("SysHC")); }},
-    {"数学·扩展", "ext_fx", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "数学·扩展"), "ext_fx", [](const QString& n) {
         return n.contains(QLatin1String("LREAL")) ||
                n.startsWith(QLatin1String("EXPT")) ||
                n.startsWith(QLatin1String("ATAN2")) ||
                n.startsWith(QLatin1String("LOG")) ||
                n.startsWith(QLatin1String("MOD_")); }},
-    {"FIFO·栈", "ext_stack", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "FIFO·栈"), "ext_stack", [](const QString& n) {
         return n.contains(QLatin1String("FIFO")) ||
                n.startsWith(QLatin1String("Stack")); }},
 };
@@ -267,21 +270,21 @@ const ExtGroupRule kExtGroups[] = {
 // 命中者进基本指令对应组（与 LD 元件表并排），未命中者落"扩展指令"兜底。
 // 组名/顺序照抄 AutoShop 工具箱截图：定时器 → 计数器 → … → 数学函数。
 const ExtGroupRule kBasicPouGroups[] = {
-    {"定时器", "timer", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "定时器"), "timer", [](const QString& n) {
         return n == QLatin1String("AccumulationTimer") ||
                n == QLatin1String("Timer") || n == QLatin1String("TP") ||
                n == QLatin1String("RTC"); }},
-    {"计数器", "counter", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "计数器"), "counter", [](const QString& n) {
         // CTU/CTD 有原生 LD 元件（代码里跳过），CTUD 没有 —— 它必须落进这一组，
         // 否则库里有实现而工具箱里选不到。
         return n.startsWith(QLatin1String("CT")); }},
-    {"数据转换", "data", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "数据转换"), "data", [](const QString& n) {
         return n.endsWith(QLatin1String("ToString")) ||
                n == QLatin1String("SetBlock"); }},
-    {"队列", "ext_stack", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "队列"), "ext_stack", [](const QString& n) {
         return n.contains(QLatin1String("FIFO")) ||
                n.startsWith(QLatin1String("Stack")); }},
-    {"日期和时间", "ext_clock", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "日期和时间"), "ext_clock", [](const QString& n) {
         return n.contains(QLatin1String("Date")) ||
                n.contains(QLatin1String("Time")) ||
                n.contains(QLatin1String("Sec")) ||
@@ -292,7 +295,7 @@ const ExtGroupRule kBasicPouGroups[] = {
                n.contains(QLatin1String("Week")) ||
                n.contains(QLatin1String("Days")) ||
                n == QLatin1String("SysHC_NTPClient"); }},
-    {"诊断", "ext_sys", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "诊断"), "ext_sys", [](const QString& n) {
         return n.endsWith(QLatin1String("Diagnose")) ||
                n.endsWith(QLatin1String("ModuleInfo")) ||
                n == QLatin1String("DiagnosticMessage") ||
@@ -300,33 +303,33 @@ const ExtGroupRule kBasicPouGroups[] = {
                n.contains(QLatin1String("Persistent")) ||
                n == QLatin1String("SysHC_Appbackup") ||
                n == QLatin1String("SysHC_SaveAllRetains"); }},
-    {"系统", "ext_sys", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "系统"), "ext_sys", [](const QString& n) {
         return n.startsWith(QLatin1String("SysHC")) ||
                n.startsWith(QLatin1String("Get")); }},
-    {"PID控制", "ext_pid", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "PID控制"), "ext_pid", [](const QString& n) {
         return n.startsWith(QLatin1String("PID")) ||
                n == QLatin1String("PD"); }},
-    {"过程控制", "ext_process", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "过程控制"), "ext_process", [](const QString& n) {
         return n == QLatin1String("DERIVATIVE") ||
                n == QLatin1String("INTEGRAL") || n == QLatin1String("RAMP") ||
                n == QLatin1String("SEMA"); }},
-    {"滤波", "ext_filter", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "滤波"), "ext_filter", [](const QString& n) {
         return n.endsWith(QLatin1String("Filter")); }},
-    {"模拟监视", "ext_alarm", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "模拟监视"), "ext_alarm", [](const QString& n) {
         return n == QLatin1String("HYSTERESIS") ||
                n == QLatin1String("LIMITALARM"); }},
-    {"模拟波形", "ext_pulse", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "模拟波形"), "ext_pulse", [](const QString& n) {
         return n == QLatin1String("BLINK") || n == QLatin1String("GEN") ||
                n == QLatin1String("FREQ_MEAS"); }},
-    {"表格和区间", "ext_table", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "表格和区间"), "ext_table", [](const QString& n) {
         return n.endsWith(QLatin1String("_TAB")) ||
                n.startsWith(QLatin1String("Rec")); }},
-    {"文件操作", "ext_file", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "文件操作"), "ext_file", [](const QString& n) {
         return n.startsWith(QLatin1String("File")) ||
                n.startsWith(QLatin1String("Dir")); }},
-    {"格雷码转换", "ext_gray", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "格雷码转换"), "ext_gray", [](const QString& n) {
         return n.contains(QLatin1String("GRAY")); }},
-    {"位逻辑运算", "bit", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "位逻辑运算"), "bit", [](const QString& n) {
         return n == QLatin1String("Up") || n == QLatin1String("Down") ||
                n == QLatin1String("PLS") || n == QLatin1String("PLF") ||
                n == QLatin1String("ALT") || n == QLatin1String("BOUT") ||
@@ -339,34 +342,34 @@ const ExtGroupRule kBasicPouGroups[] = {
                n.startsWith(QLatin1String("DWORD_AS_")) ||
                n == QLatin1String("AryAnd") || n == QLatin1String("AryOr") ||
                n == QLatin1String("AryXor") || n == QLatin1String("AryOrN"); }},
-    {"选择", "data", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "选择"), "data", [](const QString& n) {
         return n == QLatin1String("SEL") || n == QLatin1String("MUX") ||
                n == QLatin1String("MIN") || n == QLatin1String("MAX") ||
                n == QLatin1String("LIMIT") ||
                n == QLatin1String("AryMax") || n == QLatin1String("AryMin") ||
                n == QLatin1String("ArySearch") ||
                n == QLatin1String("ArySearch2"); }},
-    {"比较器", "compare", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "比较器"), "compare", [](const QString& n) {
         return n == QLatin1String("ZoneCmp") ||
                n == QLatin1String("TableCmp") ||
                n.startsWith(QLatin1String("AryCmp")); }},
-    {"字符串", "ext_str", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "字符串"), "ext_str", [](const QString& n) {
         return n.startsWith(QLatin1String("Str")) ||
                n.startsWith(QLatin1String("TO")) ||
                n == QLatin1String("Trim") || n == QLatin1String("GetChar") ||
                n == QLatin1String("SplitStr") || n == QLatin1String("JoinStr") ||
                n == QLatin1String("ClearString"); }},
-    {"数据移位", "shift", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "数据移位"), "shift", [](const QString& n) {
         return n.startsWith(QLatin1String("ROL_")) ||
                n.startsWith(QLatin1String("ROR_")) ||
                n.startsWith(QLatin1String("SHL_")) ||
                n.startsWith(QLatin1String("SHR_")) ||
                n == QLatin1String("RCR") || n == QLatin1String("RCL") ||
                n == QLatin1String("ArySHL") || n == QLatin1String("ArySHR"); }},
-    {"数据处理", "data", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "数据处理"), "data", [](const QString& n) {
         return n == QLatin1String("SWAP16") || n == QLatin1String("SWAP32") ||
                n == QLatin1String("XCH"); }},
-    {"数学函数", "math", [](const QString& n) {
+    {QT_TRANSLATE_NOOP("QObject", "数学函数"), "math", [](const QString& n) {
         return n.contains(QLatin1String("LREAL")) ||
                n.startsWith(QLatin1String("EXPT")) ||
                n.startsWith(QLatin1String("ATAN2")) ||
@@ -383,74 +386,81 @@ const ExtGroupRule kBasicPouGroups[] = {
 struct BfnItem { const char* name; const char* group; const char* desc; const char* code; };
 const BfnItem kBfnSnippets[] = {
     // ---- 字符串 ----
-    {"CONCAT", "字符串", "字符串连接", "OUT := CONCAT(IN1, IN2);"},
-    {"DELETE", "字符串", "字符串删除", "OUT := DELETE(IN, L, P);"},
-    {"FIND", "字符串", "字符串查找", "i := FIND(IN1, IN2);"},
-    {"INSERT", "字符串", "字符串插入", "OUT := INSERT(IN1, IN2, P);"},
-    {"REPLACE", "字符串", "字符串替换", "OUT := REPLACE(IN1, IN2, L, P);"},
-    {"LEFT", "字符串", "从左边取字符串", "OUT := LEFT(IN, L);"},
-    {"LEN", "字符串", "获取字符串长度", "i := LEN(IN);"},
-    {"MID", "字符串", "从中间取字符串", "OUT := MID(IN, L, P);"},
-    {"RIGHT", "字符串", "从右边取字符串", "OUT := RIGHT(IN, L);"},
-    {"StringSum", "字符串", "计算字符串的和值", "i := StringSum(IN);"},
-    {"AddDelimiter", "字符串", "实数带分隔符的字符串写入", "OUT := AddDelimiter(IN);"},
-    {"AddDelimiter_LR", "字符串", "长实数带分隔符的字符串写入", "OUT := AddDelimiter_LR(IN);"},
-    {"SubDelimiter", "字符串", "实数字符串读取分隔符删除", "r := SubDelimiter(IN);"},
-    {"SubDelimiter_LR", "字符串", "长实数字符串读取分隔符删除", "r := SubDelimiter_LR(IN);"},
-    {"GetByteLen", "字符串", "字符串·获取字节数", "i := GetByteLen(IN);"},
-    {"TrimL", "字符串", "字符串·左侧调整", "OUT := TrimL(IN);"},
-    {"TrimR", "字符串", "字符串·右侧调整", "OUT := TrimR(IN);"},
+    {"CONCAT", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "字符串连接"), "OUT := CONCAT(IN1, IN2);"},
+    {"DELETE", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "字符串删除"), "OUT := DELETE(IN, L, P);"},
+    {"FIND", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "字符串查找"), "i := FIND(IN1, IN2);"},
+    {"INSERT", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "字符串插入"), "OUT := INSERT(IN1, IN2, P);"},
+    {"REPLACE", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "字符串替换"), "OUT := REPLACE(IN1, IN2, L, P);"},
+    {"LEFT", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "从左边取字符串"), "OUT := LEFT(IN, L);"},
+    {"LEN", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "获取字符串长度"), "i := LEN(IN);"},
+    {"MID", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "从中间取字符串"), "OUT := MID(IN, L, P);"},
+    {"RIGHT", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "从右边取字符串"), "OUT := RIGHT(IN, L);"},
+    {"StringSum", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "计算字符串的和值"), "i := StringSum(IN);"},
+    {"AddDelimiter", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "实数带分隔符的字符串写入"), "OUT := AddDelimiter(IN);"},
+    {"AddDelimiter_LR", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "长实数带分隔符的字符串写入"), "OUT := AddDelimiter_LR(IN);"},
+    {"SubDelimiter", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "实数字符串读取分隔符删除"), "r := SubDelimiter(IN);"},
+    {"SubDelimiter_LR", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "长实数字符串读取分隔符删除"), "r := SubDelimiter_LR(IN);"},
+    {"GetByteLen", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "字符串·获取字节数"), "i := GetByteLen(IN);"},
+    {"TrimL", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "字符串·左侧调整"), "OUT := TrimL(IN);"},
+    {"TrimR", QT_TRANSLATE_NOOP("QObject", "字符串"), QT_TRANSLATE_NOOP("QObject", "字符串·右侧调整"), "OUT := TrimR(IN);"},
     // ---- 数据处理 ----
-    {"BMOV", "数据处理", "数据成批传送", "BMOV(D, S, N);"},
-    {"FMOV", "数据处理", "数据一对多传送", "FMOV(D, S, N);"},
-    {"WTOB", "数据处理", "字节单位的数据分离", "WTOB(D, S, N);"},
-    {"BTOW", "数据处理", "字节单位的数据结合", "BTOW(D, S, N);"},
-    {"SWAP", "数据处理", "高低字节交换（16/32 位随类型）", "OUT := SWAP(IN);"},
-    {"BON", "数据处理", "ON位判断", "b := BON(IN, N) <> 0;"},
-    {"SUM", "数据处理", "ON位总数", "i := SUM(IN);"},
-    {"Rand", "数据处理", "生成随机数", "i := Rand(N);"},
-    {"CheckReal", "数据处理", "实数检查（异常位宽）", "i := CheckReal(IN);"},
-    {"AryAddV", "数据处理", "数组元素加法", "AryAddV(D, S1, S2, N);"},
-    {"ArySubV", "数据处理", "数组元素减法", "ArySubV(D, S1, S2, N);"},
-    {"AryMean", "数据处理", "数组元素的平均值计算", "r := AryMean(S, N);"},
-    {"BITS_AS_REAL", "数据处理", "位模式复制·双字复制到实数", "r := BITS_AS_REAL(IN);"},
-    {"REAL_AS_BITS", "数据处理", "位模式复制·实数复制到双字", "d := REAL_AS_BITS(IN);"},
-    {"BITS_AS_LREAL", "数据处理", "位模式复制·长字复制到长实数", "lr := BITS_AS_LREAL(IN);"},
-    {"LREAL_AS_BITS", "数据处理", "位模式复制·长实数复制到长字", "lw := LREAL_AS_BITS(IN);"},
-    {"CopyLwordToLreal", "数据处理", "位模式复制·长字复制到长实数", "lr := CopyLwordToLreal(IN);"},
-    {"CopyNumToLreal", "数据处理", "位模式复制·长整型整数复制到长实数", "lr := CopyNumToLreal(IN);"},
-    {"CopyLrealToLword", "数据处理", "位模式复制·长实数复制到长字", "lw := CopyLrealToLword(IN);"},
-    {"CopyLrealToNum", "数据处理", "位模式复制·长实数复制到长整型整数", "li := CopyLrealToNum(IN);"},
-    {"Byte_To_HexString", "数据处理", "BYTE类型转16进制形式字符串", "OUT := Byte_To_HexString(IN);"},
-    {"Word_To_HexString", "数据处理", "WORD类型转16进制形式字符串", "OUT := Word_To_HexString(IN);"},
-    {"Dword_To_HexString", "数据处理", "DWORD类型转16进制形式字符串", "OUT := Dword_To_HexString(IN);"},
+    {"BMOV", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "数据成批传送"), "BMOV(D, S, N);"},
+    {"FMOV", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "数据一对多传送"), "FMOV(D, S, N);"},
+    {"WTOB", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "字节单位的数据分离"), "WTOB(D, S, N);"},
+    {"BTOW", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "字节单位的数据结合"), "BTOW(D, S, N);"},
+    {"SWAP", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "高低字节交换（16/32 位随类型）"), "OUT := SWAP(IN);"},
+    {"BON", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "ON位判断"), "b := BON(IN, N) <> 0;"},
+    {"SUM", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "ON位总数"), "i := SUM(IN);"},
+    {"Rand", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "生成随机数"), "i := Rand(N);"},
+    {"CheckReal", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "实数检查（异常位宽）"), "i := CheckReal(IN);"},
+    {"AryAddV", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "数组元素加法"), "AryAddV(D, S1, S2, N);"},
+    {"ArySubV", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "数组元素减法"), "ArySubV(D, S1, S2, N);"},
+    {"AryMean", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "数组元素的平均值计算"), "r := AryMean(S, N);"},
+    {"BITS_AS_REAL", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "位模式复制·双字复制到实数"), "r := BITS_AS_REAL(IN);"},
+    {"REAL_AS_BITS", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "位模式复制·实数复制到双字"), "d := REAL_AS_BITS(IN);"},
+    {"BITS_AS_LREAL", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "位模式复制·长字复制到长实数"), "lr := BITS_AS_LREAL(IN);"},
+    {"LREAL_AS_BITS", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "位模式复制·长实数复制到长字"), "lw := LREAL_AS_BITS(IN);"},
+    {"CopyLwordToLreal", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "位模式复制·长字复制到长实数"), "lr := CopyLwordToLreal(IN);"},
+    {"CopyNumToLreal", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "位模式复制·长整型整数复制到长实数"), "lr := CopyNumToLreal(IN);"},
+    {"CopyLrealToLword", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "位模式复制·长实数复制到长字"), "lw := CopyLrealToLword(IN);"},
+    {"CopyLrealToNum", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "位模式复制·长实数复制到长整型整数"), "li := CopyLrealToNum(IN);"},
+    {"Byte_To_HexString", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "BYTE类型转16进制形式字符串"), "OUT := Byte_To_HexString(IN);"},
+    {"Word_To_HexString", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "WORD类型转16进制形式字符串"), "OUT := Word_To_HexString(IN);"},
+    {"Dword_To_HexString", QT_TRANSLATE_NOOP("QObject", "数据处理"), QT_TRANSLATE_NOOP("QObject", "DWORD类型转16进制形式字符串"), "OUT := Dword_To_HexString(IN);"},
     // ---- 数学函数 ----
-    {"RAD", "数学函数", "角度转换为弧度", "r := RAD(IN);"},
-    {"DEG", "数学函数", "弧度转换为角度", "r := DEG(IN);"},
+    {"RAD", QT_TRANSLATE_NOOP("QObject", "数学函数"), QT_TRANSLATE_NOOP("QObject", "角度转换为弧度"), "r := RAD(IN);"},
+    {"DEG", QT_TRANSLATE_NOOP("QObject", "数学函数"), QT_TRANSLATE_NOOP("QObject", "弧度转换为角度"), "r := DEG(IN);"},
     // ---- 数据转换 ----
-    {"TRUNCATE", "数据转换", "浮点数据截尾取整", "i := TRUNCATE(IN);"},
-    {"NumToHexString", "数据转换", "固定长度16进制字符串转换", "OUT := NumToHexString(IN);"},
-    {"HexStringToNum", "数据转换", "将16进制字符串格式转换为整数", "i := HexStringToNum(IN);"},
+    {"TRUNCATE", QT_TRANSLATE_NOOP("QObject", "数据转换"), QT_TRANSLATE_NOOP("QObject", "浮点数据截尾取整"), "i := TRUNCATE(IN);"},
+    {"NumToHexString", QT_TRANSLATE_NOOP("QObject", "数据转换"), QT_TRANSLATE_NOOP("QObject", "固定长度16进制字符串转换"), "OUT := NumToHexString(IN);"},
+    {"HexStringToNum", QT_TRANSLATE_NOOP("QObject", "数据转换"), QT_TRANSLATE_NOOP("QObject", "将16进制字符串格式转换为整数"), "i := HexStringToNum(IN);"},
     // ---- BCD码转换 ----
-    {"BCD_TO_BYTE", "BCD码转换", "BCD码转字节类型", "by := BCD_TO_BYTE(IN);"},
-    {"BCD_TO_INT", "BCD码转换", "BCD码转有符号整数类型", "i := BCD_TO_INT(IN);"},
-    {"BCD_TO_WORD", "BCD码转换", "BCD码转字类型", "w := BCD_TO_WORD(IN);"},
-    {"BCD_TO_DWORD", "BCD码转换", "BCD码转双字类型", "dw := BCD_TO_DWORD(IN);"},
-    {"BYTE_TO_BCD", "BCD码转换", "字节类型转BCD码", "w := BYTE_TO_BCD(IN);"},
-    {"INT_TO_BCD", "BCD码转换", "有符号整数类型转BCD码", "w := INT_TO_BCD(IN);"},
-    {"WORD_TO_BCD", "BCD码转换", "字类型转BCD码", "dw := WORD_TO_BCD(IN);"},
-    {"DWORD_TO_BCD", "BCD码转换", "双字类型转BCD码", "dw := DWORD_TO_BCD(IN);"},
+    {"BCD_TO_BYTE", QT_TRANSLATE_NOOP("QObject", "BCD码转换"), QT_TRANSLATE_NOOP("QObject", "BCD码转字节类型"), "by := BCD_TO_BYTE(IN);"},
+    {"BCD_TO_INT", QT_TRANSLATE_NOOP("QObject", "BCD码转换"), QT_TRANSLATE_NOOP("QObject", "BCD码转有符号整数类型"), "i := BCD_TO_INT(IN);"},
+    {"BCD_TO_WORD", QT_TRANSLATE_NOOP("QObject", "BCD码转换"), QT_TRANSLATE_NOOP("QObject", "BCD码转字类型"), "w := BCD_TO_WORD(IN);"},
+    {"BCD_TO_DWORD", QT_TRANSLATE_NOOP("QObject", "BCD码转换"), QT_TRANSLATE_NOOP("QObject", "BCD码转双字类型"), "dw := BCD_TO_DWORD(IN);"},
+    {"BYTE_TO_BCD", QT_TRANSLATE_NOOP("QObject", "BCD码转换"), QT_TRANSLATE_NOOP("QObject", "字节类型转BCD码"), "w := BYTE_TO_BCD(IN);"},
+    {"INT_TO_BCD", QT_TRANSLATE_NOOP("QObject", "BCD码转换"), QT_TRANSLATE_NOOP("QObject", "有符号整数类型转BCD码"), "w := INT_TO_BCD(IN);"},
+    {"WORD_TO_BCD", QT_TRANSLATE_NOOP("QObject", "BCD码转换"), QT_TRANSLATE_NOOP("QObject", "字类型转BCD码"), "dw := WORD_TO_BCD(IN);"},
+    {"DWORD_TO_BCD", QT_TRANSLATE_NOOP("QObject", "BCD码转换"), QT_TRANSLATE_NOOP("QObject", "双字类型转BCD码"), "dw := DWORD_TO_BCD(IN);"},
     // ---- 日期和时间（时间算术；SUB_DT_DT 尚未实现，不列）----
-    {"ADD_TOD_TIME", "日期和时间", "时刻和时间的加法", "t := ADD_TOD_TIME(IN1, IN2);"},
-    {"ADD_DT_TIME", "日期和时间", "日期时刻和时间的加法", "t := ADD_DT_TIME(IN1, IN2);"},
-    {"SUB_TOD_TIME", "日期和时间", "时刻和时间的减法", "t := SUB_TOD_TIME(IN1, IN2);"},
-    {"SUB_TOD_TOD", "日期和时间", "时刻减法", "t := SUB_TOD_TOD(IN1, IN2);"},
-    {"SUB_DATE_DATE", "日期和时间", "日期减法", "t := SUB_DATE_DATE(IN1, IN2);"},
-    {"MULTIME", "日期和时间", "时间乘法", "t := MULTIME(IN1, IN2);"},
-    {"DIVTIME", "日期和时间", "时间除法", "t := DIVTIME(IN1, IN2);"},
+    {"ADD_TOD_TIME", QT_TRANSLATE_NOOP("QObject", "日期和时间"), QT_TRANSLATE_NOOP("QObject", "时刻和时间的加法"), "t := ADD_TOD_TIME(IN1, IN2);"},
+    {"ADD_DT_TIME", QT_TRANSLATE_NOOP("QObject", "日期和时间"), QT_TRANSLATE_NOOP("QObject", "日期时刻和时间的加法"), "t := ADD_DT_TIME(IN1, IN2);"},
+    {"SUB_TOD_TIME", QT_TRANSLATE_NOOP("QObject", "日期和时间"), QT_TRANSLATE_NOOP("QObject", "时刻和时间的减法"), "t := SUB_TOD_TIME(IN1, IN2);"},
+    {"SUB_TOD_TOD", QT_TRANSLATE_NOOP("QObject", "日期和时间"), QT_TRANSLATE_NOOP("QObject", "时刻减法"), "t := SUB_TOD_TOD(IN1, IN2);"},
+    {"SUB_DATE_DATE", QT_TRANSLATE_NOOP("QObject", "日期和时间"), QT_TRANSLATE_NOOP("QObject", "日期减法"), "t := SUB_DATE_DATE(IN1, IN2);"},
+    {"MULTIME", QT_TRANSLATE_NOOP("QObject", "日期和时间"), QT_TRANSLATE_NOOP("QObject", "时间乘法"), "t := MULTIME(IN1, IN2);"},
+    {"DIVTIME", QT_TRANSLATE_NOOP("QObject", "日期和时间"), QT_TRANSLATE_NOOP("QObject", "时间除法"), "t := DIVTIME(IN1, IN2);"},
 };
 
 } // namespace
+
+const char* ToolboxWidget::DragMime()
+{
+    // Must match draw.cpp's kToolboxLdMime letter for letter -- that one lives in ladder.dll (cross-
+    // DLL it is unreachable); changing here means changing there. The LD canvas accepts this one type.
+    return "application/x-LadderApp-ld-insn";
+}
 
 QString ToolboxWidget::StSnippet(const QString& name)
 {
@@ -540,7 +550,7 @@ void ToolboxWidget::buildTree()
             parent, {QObject::tr(it.name), QObject::tr(it.desc)});
         leaf->setIcon(0, AppIcons::Get(QLatin1String(it.icon)));
         leaf->setData(0, RoleId, QStringLiteral("ld:%1").arg(it.mnu, 2, 16, QChar('0')));
-        leaf->setToolTip(0, QStringLiteral("梯形图（LD）· %1").arg(QObject::tr(it.desc)));
+        leaf->setToolTip(0, QObject::tr("梯形图（LD）· %1").arg(QObject::tr(it.desc)));
         return leaf;
     };
 
@@ -580,10 +590,36 @@ void ToolboxWidget::buildTree()
     auto* proc = addGroup(basic, tr("过程控制"), "ext_process");
     addGroup(basic, tr("系统"), "ext_sys");
 
+    // ---- SFC elements (CODESYS' SFCToolBoxItem family: dragged into the sequential function chart) ----
+    // Only the three that really land are listed: on a transition = splice into the chain; on a step =
+    // insert below it or add a branch leg; blank space = start an isolated step. Jump is NOT an entry
+    // -- a jump is a mark on a transition, and without a target step it is an empty transition that
+    // cannot compile; an entry that never lands is worse than no entry (tick "jump" in the transition
+    // dialog instead).
+    auto* sfc = addGroup(basic, tr("SFC 元素"), "basic");
+    const auto addSfc = [this](QTreeWidgetItem* parent, const QString& name,
+                               const QString& role, const QString& tip) {
+        auto* leaf = new QTreeWidgetItem(parent, {name});
+        leaf->setIcon(0, AppIcons::Get(QStringLiteral("basic")));
+        leaf->setData(0, RoleId, role);
+        leaf->setToolTip(0, tip);
+        return leaf;
+    };
+    addSfc(sfc, tr("步"), QStringLiteral("sfc:step"),
+           tr("顺序功能图（SFC）· 步\n拖到转换上 = 接进这条链；拖到步上 = 插在它下面；"
+              "拖到空白 = 在该点放一枚孤立步。双击则落在画布中央。"));
+    addSfc(sfc, tr("宏步（含子图）"), QStringLiteral("sfc:macro"),
+           tr("顺序功能图（SFC）· 宏步\n落点规则与「步」相同，插入后立刻打开该步的属性框"
+              "画子图（宏步没有子图就是编不过的半成品）。"));
+    addSfc(sfc, tr("转换（分支腿）"), QStringLiteral("sfc:trans"),
+           tr("顺序功能图（SFC）· 给落点那枚步再引一条分支腿（选择分支）。"
+              "两条步之间必然已有转换，所以「再插一条」就是加分支；"
+              "汇流排由画布自动补。落点没有可分支的步则不动作。"));
+
     // 标题 → 组节点：kLd* 表预建的组直接复用（同名即同组），其余按需新建。
     // kBasicPouGroups / kBfnSnippets 的组名必须与上面的 tr(...) 完全一致。
     auto groupByTitle = [&](const char* title, const char* icon) -> QTreeWidgetItem* {
-        const QString t = tr(title);
+        const QString t = QObject::tr(title);
         for (int i = 0; i < basic->childCount(); ++i)
             if (basic->child(i)->text(0) == t)
                 return basic->child(i);
@@ -619,7 +655,7 @@ void ToolboxWidget::buildTree()
             e.isFunctionBlock ? "pou_fb" : "pou_fun")));
         leaf->setData(0, RoleId, QStringLiteral("pou:") + e.name);
         leaf->setToolTip(0,
-            QStringLiteral("标准库 %1 · %2\n双击：LD 页插入调用盒，ST/IL 页插入调用文本")
+            QObject::tr("标准库 %1 · %2\n双击：LD 页插入调用盒，ST/IL 页插入调用文本")
                 .arg(e.isFunctionBlock ? tr("功能块") : tr("函数"), e.doc));
     }
 
@@ -629,12 +665,12 @@ void ToolboxWidget::buildTree()
     // 插入调用文本（LD 页可把同一文本写进执行块的 ST 区，路由见 EditorWindow）。
     for (const auto& f : kBfnSnippets) {
         QTreeWidgetItem* g = groupByTitle(f.group, "data");
-        auto* leaf = new QTreeWidgetItem(g, {tr(f.name), tr(f.desc)});
+        auto* leaf = new QTreeWidgetItem(g, {QObject::tr(f.name), QObject::tr(f.desc)});
         leaf->setIcon(0, AppIcons::Get(QStringLiteral("pou_fun")));
         leaf->setData(0, RoleId, QStringLiteral("st:") + QString::fromUtf8(f.name));
         leaf->setToolTip(0,
-            QStringLiteral("标准内建函数 · %1\n双击：ST/IL 页插入调用文本（LD 页可写入执行块的 ST 区）")
-                .arg(tr(f.desc)));
+            QObject::tr("标准内建函数 · %1\n双击：ST/IL 页插入调用文本（LD 页可写入执行块的 ST 区）")
+                .arg(QObject::tr(f.desc)));
     }
 
     // ---- 两个内置库（标准 + 扩展）统一按汇川基本目录归组 ----
@@ -668,7 +704,7 @@ void ToolboxWidget::buildTree()
             leaf->setIcon(0, AppIcons::Get(QLatin1String(fb ? "pou_fb" : "pou_fun")));
             leaf->setData(0, RoleId, QStringLiteral("pou:") + n);
             leaf->setToolTip(0,
-                QStringLiteral("内置库 %1 · %2\n双击：LD 页插入调用盒，ST/IL 页插入调用文本")
+                QObject::tr("内置库 %1 · %2\n双击：LD 页插入调用盒，ST/IL 页插入调用文本")
                     .arg(fb ? tr("功能块") : tr("函数"), doc.isEmpty() ? n : doc));
         }
     }
@@ -686,14 +722,14 @@ void ToolboxWidget::buildTree()
         auto* leaf = new QTreeWidgetItem(fbd, {QObject::tr(b.name), QStringLiteral("FBD")});
         leaf->setIcon(0, AppIcons::Get(QLatin1String(b.icon)));
         leaf->setData(0, RoleId, QStringLiteral("fbd:%1").arg(QString::fromLatin1(b.type)));
-        leaf->setToolTip(0, QStringLiteral("功能块图（FBD）· %1")
+        leaf->setToolTip(0, QObject::tr("功能块图（FBD）· %1")
                                 .arg(QString::fromLatin1(b.type)));
     }
     for (const auto& b : kFbdNodes) {
         auto* leaf = new QTreeWidgetItem(fbd, {QObject::tr(b.name), QStringLiteral("FBD")});
         leaf->setIcon(0, AppIcons::Get(QLatin1String(b.icon)));
         leaf->setData(0, RoleId, QStringLiteral("fbd:%1").arg(QString::fromLatin1(b.type)));
-        leaf->setToolTip(0, QStringLiteral("功能块图（FBD）节点"));
+        leaf->setToolTip(0, QObject::tr("功能块图（FBD）节点"));
     }
 
     // ST 片段（ST/IL 页光标处插入文本）
@@ -706,7 +742,7 @@ void ToolboxWidget::buildTree()
         leaf->setIcon(0, AppIcons::Get(QStringLiteral("st")));
         leaf->setData(0, RoleId,
                       QStringLiteral("st:%1").arg(QString::fromLatin1(s.name)));
-        leaf->setToolTip(0, QStringLiteral("ST/IL 文本 · 插入光标处"));
+        leaf->setToolTip(0, QObject::tr("ST/IL 文本 · 插入光标处"));
     }
 
     auto* motion = new QTreeWidgetItem(m_tree, {tr("运动控制指令")});
@@ -731,7 +767,7 @@ void ToolboxWidget::buildTree()
         // 有专属图标（ext_file / ext_sys），不再挤在一个"其他"里共用一枚。
         std::vector<QTreeWidgetItem*> nodes;
         for (const auto& r : kExtGroups)
-            nodes.push_back(addGroup(ext, tr(r.title), r.icon));
+            nodes.push_back(addGroup(ext, QObject::tr(r.title), r.icon));
         nodes.push_back(addGroup(ext, tr("文件"), "ext_file"));
         nodes.push_back(addGroup(ext, tr("系统与诊断"), "ext_sys"));
         for (const QString& n : extLeft) {
@@ -754,7 +790,7 @@ void ToolboxWidget::buildTree()
             leaf->setIcon(0, AppIcons::Get(QLatin1String(fb ? "pou_fb" : "pou_fun")));
             leaf->setData(0, RoleId, QStringLiteral("pou:") + n);
             leaf->setToolTip(0,
-                QStringLiteral("扩展库 %1 · %2\n双击：LD 页插入运算块，ST/IL 页插入调用文本")
+                QObject::tr("扩展库 %1 · %2\n双击：LD 页插入运算块，ST/IL 页插入调用文本")
                     .arg(fb ? tr("功能块") : tr("函数"), n));
         }
         std::fprintf(stderr, "[toolbox] 扩展指令兜底 %d 条 / %zu 组\n",

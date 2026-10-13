@@ -5,6 +5,8 @@
 // 编辑器只编辑/序列化模型，编译在纯 C++ 侧完成。
 #include <string>
 #include <vector>
+#include <functional>
+#include <map>
 #include <nlohmann/json.hpp>
 
 #include "ladderapp/common/IrModel.hpp"
@@ -28,7 +30,30 @@ const FbdBlockInfo* FbdFindBlock(const std::string& type);
 std::vector<std::string> FbdInputPins(const std::string& type);
 std::vector<std::string> FbdOutputPins(const std::string& type);
 
-// ---- POU 块（blockType = 一个 POU 名，而不是 21 个内建块之一）----
+// ---- Pin modifier (FbdEdge::mod) and real-type test: shared by editor and
+// compiler, single source of truth (do not re-implement either side) ----
+
+// Valid modifiers: "" = none | "N" negate | "S" set | "R" reset | "P" rising
+// edge | "F" falling edge (case-insensitive). Used by the JSON reader, the
+// edge context menu and the compiler's validation.
+bool FbdValidMod(const std::string& mod);
+// Canonical upper-case spelling; empty stays empty. Invalid values are
+// up-cased too: validate with FbdValidMod first, never treat this as a check.
+std::string FbdCanonMod(const std::string& mod);
+
+// True for scalar REAL/LREAL declaration text (leading blanks skipped, then
+// the identifier head is compared). Same rule as LD's IntUtil::IsRealType:
+// aliases are not resolved, "ARRAY [0..3] OF REAL" starts with ARRAY so it
+// stays false. The compiler picks the real channel with it; the editor disables
+// pin modifiers that make no sense on reals (same rule as the compiler).
+bool FbdIsRealTypeText(const std::string& t);
+
+// Extensible blocks: commutative operations whose input side can grow extra
+// pins (folded left-to-right by the compiler). Editor shows the "+" buttons
+// only for these; the compiler rejects extraInputs on anything else.
+bool FbdBlockExtensible(const std::string& type);
+
+// ---- POU 块（blockType = 一个 POU 名，而不是 22 个内建块之一）----
 //
 // 引脚表规则只有一条，提到 FbdModel 是为了让**编译器与编辑器画布共用**：两边
 // 各算一套就会出现"编译认这个块、画布按 2 进 1 出画"的错位 —— 工程文件里存
@@ -77,6 +102,23 @@ struct FbdNode {
     // 编译以 litText 为准（见 FbdCompiler 的 ConstLitMs）。
     std::string litText;
     double x = 0, y = 0;   // 画布坐标（编辑器布局用，编译忽略）
+    // ---- Appended at the end on purpose (positional aggregate init elsewhere) ----
+    // Extra commutative input pins (AND/OR/XOR/ADD/MUL only). The compiler folds
+    // input 0..base+extra-1 left to right; the editor owns the pin layout.
+    // JSON key "extraInputs", written only when > 0.
+    int extraInputs = 0;
+    // EN/ENO gating pins (opt-in, built-in blocks only). The input side grows an
+    // "EN" pin at the end (index base+extraInputs), the output side an "ENO" pin
+    // at the end (index base outputs); the compiler emits IF EN THEN <body>
+    // END_IF with ENO := EN. JSON key "en": true, written only when set.
+    bool hasEn = false;
+    // Canvas breakpoints (CODESYS element breakpoints; LD uses the same pair of keys). Breakpoints
+    // belong to the document, not the debug session, so they persist with the diagram; both tables
+    // resolve (POU, node id) -> pc from this. JSON keys "Breakpoint"/"BreakpointOff" are written only
+    // when set -- old projects without the keys have no breakpoints and stay byte-for-byte identical
+    // (no version bump). Off = disabled: mark kept, debugger skips (CODESYS Enable/Disable Breakpoint).
+    bool breakpoint = false;
+    bool breakpointOff = false;
 };
 
 struct FbdEdge {
@@ -93,6 +135,33 @@ struct FbdGraph {
     std::vector<FbdNode> nodes;
     std::vector<FbdEdge> edges;
 };
+
+// ---- Source-side realness: shared by the compiler and the editor menu ----
+//
+// Both sides must agree on "is this source value real?": the compiler picks the
+// integer/float channel with it (and reports "cannot apply to a real value"
+// errors), while the editor's pin-modifier menu disables entries whose
+// selection would trip exactly those errors. The block case needs a forward
+// propagation (ADD/SUB/MUL/DIV follow their wired inputs, MOVE follows its
+// source, POU blocks their signature), so it lives here, once, driven by two
+// callbacks:
+//   declIsReal(name)        declaration-table lookup for var/out labels
+//   pouOutIsReal(type, pin) POU signature output typing; no signature = false
+struct FbdRealness {
+    std::map<std::string, bool> outReal;   // node id -> main output is real
+    bool ok = true;                        // false: cycle (partial results only)
+};
+FbdRealness FbdComputeRealness(
+    const FbdGraph& g,
+    const std::function<bool(const std::string&)>& declIsReal,
+    const std::function<bool(const std::string&, int)>& pouOutIsReal);
+
+// Sure-real test for the value read from (src, outPin) -- the single lookup
+// rule both consumers use: var -> declIsReal, const -> isReal, block -> main
+// output (pin 0) via the propagated table (side outputs such as ET/CV are
+// integral), anything else -> false.
+bool FbdSourceIsReal(const FbdNode& src, int outPin, const FbdRealness& rn,
+                     const std::function<bool(const std::string&)>& declIsReal);
 
 // JSON 互转（schema 版本 version:1）
 nlohmann::json FbdToJson(const FbdGraph& g);

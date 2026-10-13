@@ -22,6 +22,12 @@
 //    （SfcActionAssoc.indicators），必须是已声明的可写变量。
 //   步超时：步连续激活达给定时间后把监视位置真（SfcStep.timeout/timeoutFlag），
 //     离开即清零；两个字段必须成对给出。
+//   MinTime (CODESYS): a step's outgoing transitions are not evaluated until the
+//     step has been active for at least minTime - the trigger contribution
+//     changes from `<step>.x` to `<step>.x AND <step>.t >= minTime`.
+//   Entry/exit actions (CODESYS E/X cells): a named action executed once on the
+//     step's activation / deactivation edge (SfcStep.entryAction/exitAction);
+//     same edges as the P/P0 qualifiers.
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -111,6 +117,24 @@ struct SfcStep {
     // 图树全局唯一（动作表只有根图一份）。空 subchart.steps = 非宏步（旧工程
     // 读不到该键，天然如此）。
     SfcChart subchart;
+    // MinTime (CODESYS): the step must have been active for at least minTime
+    // before its outgoing transitions are evaluated - the contribution to a
+    // transition's trigger becomes `<step>.x AND <step>.t >= minTime` (t =
+    // elapsed time of the current activation). Value follows the step-timeout
+    // rules: TIME literal or a declared variable; negative values are a
+    // compile error. Empty = no limit (readers of old projects see no key).
+    std::string minTime;
+    // Entry/exit action (CODESYS E/X cells): the name of an action from the
+    // action table, executed once on the step's activation / deactivation edge.
+    // Same edges as qualifier P (activation) / P0 (deactivation); the only
+    // difference is the storage slot. Empty = none.
+    std::string entryAction;
+    std::string exitAction;
+    // Canvas breakpoints (same rule as LD/FBD: breakpoints belong to the document, persisted with the
+    // diagram). JSON keys "Breakpoint"/"BreakpointOff", written only when set -- old projects have
+    // no breakpoints without the keys.
+    bool breakpoint = false;
+    bool breakpointOff = false;
 };
 
 struct SfcTransition {
@@ -137,6 +161,9 @@ struct SfcTransition {
     // Jump-token transition (SFC jump to a step): no condition body, appended
     // at the end on purpose (positional aggregate init in tests/editor).
     bool jump = false;
+    // canvas breakpoint (same as SfcStep: persisted with the diagram via keys "Breakpoint"/"BreakpointOff", written only when set)
+    bool breakpoint = false;
+    bool breakpointOff = false;
 };
 
 // 受支持的动作限定符 —— 单一事实源：编辑器下拉、JSON 校验、编译检查共用此表。
@@ -148,10 +175,21 @@ bool SfcIsValidQualifier(const std::string& q);
 // 时间输入框，编译器据它决定是否要求动作时间。
 bool SfcIsTimedQualifier(const std::string& q);
 
+// ---- 画布断点的元素 key（单一规则：画布与单测共用这一条，不再是两份镜像）----
+// 只收**启用态**的标记：breakpointOff 是"留着标记但不停"，不能进调试器。
+// 宏步子图按步逐层内嵌，而子图内 id 在每张图里都从 s0 重编，所以子图元素要带图层链前缀
+//（"<宿主步id>/"，再深一层 "<a>/<b>/"）。这个拼法就是与 SfcCompiler 的
+// SfcElementSpan::element 的**契约**（见 SfcCompiler 的 elemPfx 注释）：这里产出的 key
+// 必须是编译器发过的 key，否则断点在画布上打得上、调试器却永远停不住。
+// EditorWindow::elementBreakpoints() 按 POU 分组用本函数；sfc_test 用它在三层以上嵌套
+// 对齐编译器（此前宿主侧的拼链是"同一规则的镜像"，三层以上没跑过端到端）。
+std::vector<std::string> SfcBreakpointKeys(const SfcChart& chart);
+
 // JSON 互转（schema version:2 —— from/to 恒为数组；v1 字符串端点仍可加载）。
 // 增量字段一律"非默认值才写出"，读不到 = 旧工程的原语义，不需要升版本：
 // priority（转换优先级）、final（终止步）、body/lang（动作挂接的内联体）、
 // timeout/timeoutFlag/subchart（步超时与宏步）、interlock/indicators（互锁与指示器）。
+// minTime/entryAction/exitAction (MinTime + entry/exit action cells).
 nlohmann::json SfcToJson(const SfcChart& c);
 bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err);
 

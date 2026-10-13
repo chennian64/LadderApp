@@ -26,10 +26,31 @@ struct FbdError {
     std::string message;
 };
 
+// element -> op span (the mapping used by canvas breakpoints / single-step / pause highlight).
+// [firstOp, lastOp) is the ops interval this node emits, appended in emission (topological) order.
+// Three boundaries to state:
+//   - These are COMPILE-TIME indices. When the host loads, StLink::ExpandStCalls rewrites the op
+//     array (one call becomes a segment), voiding every span -- same pitfall as opDocLines;
+//     consumers must recompute from the expansion table afterwards, never use this as-is (see the
+//     DebugImage section in EditorWindow).
+//   - A span marks ownership, not execution exclusivity: blocks with EN gates sit inside
+//     IF...END_IF and the span still emits temporaries for other nodes. So breakpoints hit the
+//     FIRST op only (same rule as LD element breakpoints); "which element is paused" is looked up
+//     as "the narrowest span containing this pc".
+//   - Nodes that emit no op (out pins left empty etc.) are not in this table: giving them a span
+//     would only produce "set but never stopping" breakpoints.
+struct FbdNodeSpan {
+    std::string nodeId;
+    int firstOp = 0;
+    int lastOp = 0;   // exclusive
+};
+
 struct FbdCompileResult {
     bool ok = false;
     std::vector<IrOp> ops;   // 编译产物（失败时为空）
     std::vector<FbdError> errors;
+    // node -> ops span (emission order). See FbdNodeSpan's three boundaries.
+    std::vector<FbdNodeSpan> nodeSpans;
     // 本段新建的跨周期状态槽（TON/TOF 的 acc、CTU/CTD 的 cv/clkp、R/F_TRIG 的
     // clkp…），名字 → 类型。宿主（RuntimeEngine）拿它把状态槽登记进共享变量表，
     // 否则这些槽只活在解释器里：编辑器调试面板看不到，OPC UA / Modbus 侧按
@@ -52,7 +73,7 @@ public:
     // 解释器"读即建 0"把拼错变量名变成静默错。判据与 IL 的 IlContext 同一条。
     //
     // catalog（可空）：可调用 POU（FB/FUNCTION）的签名表。给了它，块节点的 blockType
-    // 除了 21 个内建块之外还可以是**一个 POU 名** —— 编成与 LD/ST/IL 同形的
+    // 除了 22 个内建块之外还可以是**一个 POU 名** —— 编成与 LD/ST/IL 同形的
     // OP_ST_CALL(114)，由宿主在装载期统一 ExpandStCalls 内联展开。不给就是旧行为
     // （只认内建块，POU 名报"未知功能块类型"）。
     //

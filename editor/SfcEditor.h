@@ -8,6 +8,7 @@
 #include <QWidget>
 #include <QGraphicsScene>
 #include <QGraphicsObject>
+#include <QPixmap>
 #include <QMap>
 #include <QSet>
 #include <QStringList>
@@ -27,6 +28,13 @@ using ladderapp::SfcStep;
 using ladderapp::SfcTransition;
 
 class SfcScene;
+
+// 转换条件输入助手的一行类别（标题 + 候选词）。对话框侧把它铺成树的一级节点；
+// 单独抽出来是为了让"符号按作用域拆成哪几组"这条规则可被自检直接读（模态框点不了）。
+struct SfcAssistGroup {
+    QString title;
+    QStringList words;
+};
 
 // 未声明变量的红色：走 EditorSettings 的"未声明变量"角色（选项→编辑器页可配；
 // 深浅主题各一套，默认即原来的亮红/暗红），与 ST/IL/FBD/LD 同一来源
@@ -69,6 +77,10 @@ public:
     const SfcChart& subchart() const { return m_subchart; }
     QString timeout() const { return m_timeout; }        // 步超时（TIME 或变量名）
     QString timeoutFlag() const { return m_timeoutFlag; } // 超时监视位（工程变量）
+    QString minTime() const { return m_minTime; }         // MinTime (TIME or variable name)
+    // Entry/exit action cells (CODESYS E/X): names from the action table
+    QString entryAction() const { return m_entryAction; }
+    QString exitAction() const { return m_exitAction; }
     const std::vector<SfcActionAssoc>& actions() const { return m_actions; }
 
     // 步本体 + 动作块的高度（不含选中态虚线框的外扩）—— 摆位/间距用它，
@@ -81,10 +93,26 @@ public:
     void setActions(const std::vector<SfcActionAssoc>& a);
     void setSubchart(const SfcChart& c);
     void setTimeout(const QString& t, const QString& f);
+    void setMinTime(const QString& t);
+    void setEdgeActions(const QString& entry, const QString& exit);
     void SyncFromChart(const SfcStep& s);
     // 在线监视：该步当前激活（画布点亮）
     void setLive(bool on) { m_live = on; update(); }
     bool isLive() const { return m_live; }
+    // Online cumulative active time (IEC literal text like "T#1234ms"; empty = hidden). The duration
+    // only means something while the step is alive, so the host pushes text only for active steps.
+    void setLiveTime(const QString& text) { m_liveTime = text; update(); }
+    QString liveTime() const { return m_liveTime; }
+    // Diagnostic attachment (CODESYS MessageIndication): this step has a compile/link error -> red dot
+    // at the lower-right (macro and E/X badges own the upper-right; message badges are not mixed in).
+    void setMarked(bool on) { m_marked = on; RefreshToolTip(); update(); }
+    bool isMarked() const { return m_marked; }
+    // Canvas breakpoint (F9 tri-state; state in the model as SfcStep::breakpoint): a full base plate
+    // below the step box, taking no badge slot (macro/E/X top-right, diagnostic dot bottom-right are
+    // all taken). Disabled = outline only.
+    void setBreakpoint(bool on, bool off);
+    bool hasBreakpoint() const { return m_breakpoint; }
+    bool breakpointOff() const { return m_breakpointOff; }
 
     QRectF boundingRect() const override;
     void paint(QPainter* painter, const QStyleOptionGraphicsItem* option,
@@ -108,10 +136,15 @@ private:
     bool m_initial{false};
     bool m_final{false};
     bool m_live{false};       // 在线监视：当前激活
+    QString m_liveTime;       // online cumulative active-time text (empty = hidden; see setLiveTime)
+    bool m_marked{false};     // diagnostic attachment: this step has an error (red dot lower-right; see setMarked)
+    bool m_breakpoint{false};       // canvas breakpoint (see setBreakpoint)
+    bool m_breakpointOff{false};    // disabled: mark kept, no stop
     // 这次按下到底挪没挪（挪了才发 chartChanged：单击选中不该把文件标脏）
     bool m_dragMoved{false};
     std::vector<SfcActionAssoc> m_actions;
     QString m_timeout, m_timeoutFlag;   // 步超时（编译期校验成对给出）
+    QString m_minTime, m_entryAction, m_exitAction;   // MinTime + entry/exit cells
     SfcChart m_subchart;                // 宏步的子图（空 = 普通步）
 };
 
@@ -131,6 +164,13 @@ public:
     int priority() const { return m_priority; }   // 0 = 未指定（按图形顺序）
     void setCondition(const QString& c);
     void setPriority(int p);
+    // Condition language (IEC 61131-3 6.5): empty or "ST" = ST expression,
+    // "IL" = IL instruction list (model field SfcTransition::language). The
+    // editor used to drop this field, silently downgrading an IL condition to
+    // ST on the next save - storing it and writing it back in Chart() /
+    // CollectSelection closes that gap.
+    QString conditionLanguage() const { return m_language; }   // ""/ST | "IL"
+    void setConditionLanguage(const QString& l) { m_language = l; }
     // 并行分支：多源（汇合）/ 多目标（分叉）
     void SetEndpoints(const QStringList& froms, const QStringList& tos);
 
@@ -143,6 +183,16 @@ public:
     // 在线监视：该转换条件当前为真（横杠刷主题强调色，tooltip 标注）
     void setLive(bool on);
     bool isLive() const { return m_live; }
+    // Diagnostic attachment (CODESYS MessageIndication): this element has an error -> red dot at the
+    // bar's left end. Unlike the "undeclared" wavy line on conditions, this is the compile/link error
+    // anchor, replayed on every compile.
+    void setMarked(bool on) { m_marked = on; UpdateToolTip(); update(); }
+    bool isMarked() const { return m_marked; }
+    // Canvas breakpoint (same tri-state as steps; state in the model as SfcTransition::breakpoint):
+    // the base plate sits below the bar and its condition annotation (disabled = outline only).
+    void setBreakpoint(bool on, bool off);
+    bool hasBreakpoint() const { return m_breakpoint; }
+    bool breakpointOff() const { return m_breakpointOff; }
 
     void SyncFromChart(const SfcTransition& t);
     // 条件文本里引用了未声明变量 -> 文本底下画红色波浪线
@@ -175,11 +225,15 @@ private:
     qreal jumpNameWidth() const;    // jump 目标名实际宽（elide 到 160 以内；非 jump 为 0）
     SfcScene* m_scene{nullptr};
     QString m_id, m_condition;
+    QString m_language;        // condition language (""/ST | "IL", see above)
     QStringList m_from, m_to;
     int m_priority{0};
     bool m_undeclared{false};
     bool m_jump{false};        // 跳转图元（见 isJump()，纯视图标记）
     bool m_live{false};        // 在线：条件当前为真
+    bool m_marked{false};      // diagnostic attachment: this transition has an error (red dot at the bar's left end)
+    bool m_breakpoint{false};  // canvas breakpoint (see setBreakpoint)
+    bool m_breakpointOff{false};
     bool m_follow{true};
     bool m_dragging{false};   // 见 isDragging()
     QPointF m_pressPos;     // 拖动起点（判断"这次按下到底挪没挪"）
@@ -219,8 +273,58 @@ public:
 
     void LoadChart(const SfcChart& c);
     SfcChart Chart() const;  // 从图元重建（坐标/名称/条件以图元为准，动作定义取自 m_actions）
+    // Load-time self-heal (CODESYS SetFirst semantics): when the chart has steps
+    // but none of them is initial, promote the first step. The compiler demands
+    // exactly one initial step (SfcCompiler validation) and old files or
+    // hand-edited JSON often lack the flag - fix it on open instead of leaving
+    // the user to guess. Returns true when a step was promoted. Undo/redo replay
+    // does NOT call this (a snapshot must be restored verbatim).
+    bool EnsureInitialStep();
 
-    void AddStepBelow(SfcStepItem* above);          // above 可空（放视图中心）
+    // ---- Canvas clipboard (SfcEditor owns the buffer; these two are the
+    // collection / drop points) ----
+    // Collect selected steps plus every transition whose endpoints all lie in
+    // that set (half-selected transitions stay behind - copying steps without
+    // their transitions would paste dangling bars). actions are not copied (the
+    // action table lives on the root chart, references stay valid).
+    // minPos = top-left corner of the selected steps, used to align the drop.
+    // Returns false when nothing is selected.
+    bool CollectSelection(SfcChart* out, QPointF* minPos) const;
+    // Drop a sub-graph: step/transition ids are re-numbered (reusing the old ids
+    // would collide with the items already on the canvas), copies whose names
+    // clash are renamed to <name>_1/_2... ("step names unique per layer" is a
+    // compile-time check), the initial flag is stripped when the chart already
+    // has an initial step (that flag must stay unique), and coordinates are
+    // offset to dropAt. Pasted items end up selected; updateLinks + chartChanged
+    // run afterwards (undo snapshot + dirty flag).
+    void PasteSubGraph(const SfcChart& sub, const QPointF& dropAt);
+
+    // returns the new step item (so a drop can open its dialog right away); null = canvas read-only or refused
+    SfcStepItem* AddStepBelow(SfcStepItem* above);  // above 可空（放视图中心）
+    // Insert "transition + step" ABOVE the given step (mirror of AddStepBelow). Only when the step
+    // has exactly one single-source incoming edge: inserting a plain step at a merge would rewrite
+    // the merge as "one leg grew a step" -- a different graph, not guessed here; callers (context
+    // menu) grey out accordingly.
+    // same as above; returns the new step item (drops open its dialog right away), null = refused
+    SfcStepItem* AddStepAbove(SfcStepItem* below);
+    // Insert another "transition + step" on the transition's source side = a new choice-branch leg
+    // (CODESYS' Insert Branch Left/Right). Bus lines need no manual drawing: rebuildBuses groups
+    // "multiple single-target transitions out of one source step" and the bar appears by itself.
+    // Again only for plain single-source/single-sink transitions.
+    bool AddBranchLeg(SfcTransitionItem* anchor, bool toRight);
+    // Toolbox drags "step" onto the canvas (CODESYS' AbstractSFCToolBoxItem + hanging drop):
+    // drop on a transition = splice into that chain (source step -> new step -> original target,
+    // i.e. "insert step above" on the transition's target); on/near a step = insert below it;
+    // neither = start an isolated step at the point (isolated steps are named at compile time,
+    // not silently waved through).
+    // macro=true opens the step's property dialog right away -- a macro step without a sub-diagram
+    // is half done; let the user draw it on the spot instead of leaving a block that "looks like a
+    // macro step but won't compile".
+    bool DropStep(const QPointF& at, bool macro);
+    // Toolbox drags "transition" into the canvas = adds another branch leg to the step at the drop
+    // point (two steps in this model always already have a transition between them, so "insert
+    // another" really means adding a choice leg; left/right depends on the drop side).
+    bool DropBranch(const QPointF& at);
     void ConnectTo(SfcStepItem* from);              // 弹出目标选择
     void DeleteSelected();
     // 在线监视/调试态只读（与 FbdScene::SetLocked、LD 的 SetMonitorMode 同一口径）：
@@ -244,6 +348,15 @@ public:
     // 祖先步名（宏步子图窗口用）：编译器里子图可见祖先步（继承 parent->visible），
     // 子图文本引用祖先步名是合法布尔引用 —— 滤除/挖空名单不算上它就是误报红线
     void setAncestorStepNames(const QStringList& names);
+    // ---- 转换条件输入助手的符号作用域（CODESYS 的 Variables 类别里"局部/全局"是两个开关）----
+    // 宿主按页签下发：local = 本 POU 自己声明的名字，global = 全项目可见名（全局表 +
+    // EtherCAT I/O + 轴/组状态 + 库全局）。两份都空 = 宿主没下发，助手退回原来那份
+    // 平表（EditorServices::OperandWords()，拆分前的行为），老调用点一个字不用改。
+    void setScopedOperandWords(const QStringList& local, const QStringList& global);
+    // 助手要展示的符号分组（只读）：宿主下发过任一份作用域 -> 「局部变量」/「全局变量」
+    // 两组；都没下发 -> 单组平表。对话框本身要点鼠标，所以把这条规则单独留成查询口，
+    // 自检据此钉住拆分口径而不必驱动模态框。
+    QList<SfcAssistGroup> operandAssistantGroups() const;
     // 滤掉步名：步名在条件/动作体里是合法布尔引用（编译成步状态变量），但工程
     // 符号表里没有它们 —— 不滤就会被画成"未声明"的红线（误报比漏报烦人）
     QSet<QString> filterStepNames(const QSet<QString>& lowerNames) const;
@@ -264,33 +377,74 @@ public:
     // 转换条件、动作名、动作体/内联体都是在对话框里敲的，提交后只等主窗口的
     // 防抖重算出红线 —— 拼错的名字当场是静默通过的。宿主（EditorWindow）把闸门
     // 塞进来后，点"确定"时先去查**编译期那一张表**：未声明就提示 + 就地"添加变量"，
-    // 用户选"回去改名"则不关窗。签名：(文本, 父窗口) -> true 放行 / false 拦住。
-    // 文本可以是单个名字，也可以是一段 ST 表达式（宿主按标识符扫描拆分）。
-    using NameGate = std::function<bool(const QString& text, QWidget* parent)>;
+    // The gate may reject ("go back and fix the name"): the dialog stays open,
+    // the typed text is preserved. Signature: (text, parent, isIl) -> true lets
+    // it through / false blocks. The text is either a single name or a whole
+    // expression (the host splits it by scanning identifiers).
+    // isIl tells the host which scanner table to use: IL mnemonics (LD/STN/...)
+    // are not ST keywords, so scanning an IL condition with the ST table reports
+    // every mnemonic as an undeclared variable.
+    using NameGate = std::function<bool(const QString& text, QWidget* parent, bool isIl)>;
     void setNameGate(NameGate gate) { m_nameGate = std::move(gate); }
     // 空闸门 = 不校验（独立跑画布/单测时）。步名在这里统一挖掉，两个调用点
     // （转换条件 / 动作体）就不必各写一遍
-    bool gateNames(const QString& text, QWidget* parent) const
-    { return !m_nameGate || m_nameGate(maskStepNames(text), parent); }
+    bool gateNames(const QString& text, QWidget* parent, bool isIl = false) const
+    { return !m_nameGate || m_nameGate(maskStepNames(text), parent, isIl); }
 
     // ---- 运行期监视：在线时把当前激活的步点亮 ----
     // 步名集合按**步名**（不是 id），大小写不敏感；传空集合 = 取消高亮
     void setLiveSteps(const QSet<QString>& lowerStepNames);
+    // Online cumulative active time: key = step name (lowercase, same rule as setLiveSteps), value =
+    // display text. Only active steps (host-picked) get text, everything else is cleared -- last
+    // frame's duration must not linger as "still timing".
+    void setLiveStepTimes(const QMap<QString, QString>& lowerNameToText);
+    // Tools>Options switch (CODESYS "ShowOnlineStepTime", OptionsDialog editor page): display-only
+    // gate for the step-time text above. The last push is kept, so flipping it back on restores the
+    // text immediately instead of waiting for the host's next refresh.
+    void SetShowStepTimes(bool on);
+    bool ShowStepTimes() const { return m_showStepTimes; }
     // 在线：转换条件当前为真的**转换 id** 集合；传空集合 = 全部取消
     void setLiveTransitions(const QSet<QString>& ids);
 
     // F7 诊断双击定位：按步 id / 步名 / 转换 id 选中并滚到视野中央
     void HighlightElement(const QString& elementId);
+    // Diagnostic attachment (CODESYS MessageIndication): elements with errors get red-dot badges.
+    // Keys follow HighlightElement (step id / step name / transition id); replayed in full on every
+    // compile, anything off the list is cleared.
+    void setMarkedElements(const QSet<QString>& keys);
+
+    // F9 tri-state (none -> breakpoint -> disabled -> none) on the selected step/transition. Both
+    // steps and transitions are execution units (steps emit the state equation, transitions emit the
+    // condition + fire), so unlike FBD there is no per-kind refusal -- there var/const are pure
+    // sources emitting nothing. Returns false = nothing selected.
+    bool ToggleBreakpointOnSelected();
+    // Drop every breakpoint mark on this chart -- steps, transitions and macro-step sub-charts
+    // (sub-chart keys carry the layer chain; a leftover mark in there would keep stopping the
+    // debugger while the root canvas shows nothing). True = something changed.
+    bool ClearBreakpoints();
 
     // 只读查询：按步 id 找步图元（JumpTargetName 等自由助手也要用）
     SfcStepItem* stepById(const QString& id) const;
+    // same, by transition id (the context menu's "insert branch" and the self-test use it as the anchor)
+    SfcTransitionItem* transById(const QString& id) const;
+    // All step names of the diagram (in appearance order): the transition-condition input assistant
+    // uses them as the "jump label" category (CODESYS' SFCJumpLabelsInputAssistantCategory -- a jump
+    // target IS a step name, not found in the symbol table, so without listing them users could only
+    // copy from the canvas).
+    QStringList stepNames() const;
 
 signals:
     void chartChanged();      // 内容变化（编辑/拖动结束）：压撤销快照 + 刷脏标记
     void geometryChanged();   // 纯几何刷新（拖动中的逐像素）：只重画连线，不压快照
+    // Canvas context-menu clipboard commands (the buffer itself lives in
+    // SfcEditor, same forwarding pattern as FBD)
+    void copyRequested();
+    void cutRequested();
+    void pasteRequested(const QPointF& scenePos);   // drop point = right-click pos
 
 protected:
     void drawBackground(QPainter* painter, const QRectF& rect) override;
+    void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;
 
 private:
     friend class SfcStepItem;
@@ -309,7 +463,12 @@ private:
     QList<SfcTransitionItem*> m_transitions;
     QSet<QString> m_undeclared;         // 未声明变量名（小写）
     QStringList m_ancestorSteps;        // 祖先步名（子图窗口灌入；见 setAncestorStepNames）
+    QStringList m_localWords;           // 本 POU 自己的声明名（见 setScopedOperandWords）
+    QStringList m_globalWords;          // 全项目可见名（同上）
     QSet<QString> m_live;               // 在线激活的步（小写步名）
+    // Online step-time display gate + the last push (kept so a toggle-on can restore instantly).
+    bool m_showStepTimes{true};
+    QMap<QString, QString> m_lastStepTimes;
     BodyScanner m_bodyScan;             // 动作体未声明扫描器（可空 = 不标）
     NameGate m_nameGate;                // 属性提交的校验闸门（宿主注入；空 = 不校验）
     bool m_updatingLinks{false};        // updateLinks 重入保护
@@ -332,6 +491,12 @@ public:
     void LoadFrom(const ladderapp::SfcChart& c);
     ladderapp::SfcChart Chart() const;
 
+    // ---- Whole-canvas render (file -> export / print) ----
+    // Renders the full scene content (not just the viewport) into one pixmap so
+    // EditorWindow can treat every graphical page uniformly: grab full image,
+    // page it. Empty pixmap on an empty chart.
+    QPixmap RenderFullCanvas() const;
+
     // 在线监视/调试态：整张 SFC 图转只读（宿主在 applyMonitorStateToTabs 里下发）。
     // 点亮激活步、缩放、取值都不受影响。
     void SetEditLocked(bool on);
@@ -343,6 +508,13 @@ public:
     bool CanUndo() const { return !m_undo.isEmpty(); }
     bool CanRedo() const { return !m_redo.isEmpty(); }
     void DeleteSelected();   // 主窗口"编辑→删除"与 Del 键共用
+    // ---- Canvas clipboard (edit menu / canvas context menu / shortcuts share
+    // it; in-process, same semantics as FBD) ----
+    void CopySelection();     // no selection clears the buffer ("copy nothing")
+    void CutSelection();      // copy then delete (copy-only while online)
+    void PasteSelection();    // drops at the view centre; no-op without a buffer
+    void PasteSelectionAt(const QPointF& scenePos);   // drop at a chosen point
+    bool HasClipboard() const;    // menu enable state
     // 主窗口工具栏入口（与页内小工具条同一批命令）
     void AddStep();          // 在选中步下方（无选中则视图中心）加一步
     void ConnectSelected();  // 把选中步连接到目标步
@@ -361,25 +533,47 @@ public:
     // 画布上标的是**转换条件**（一条 ST 表达式）；动作体与内联体的下划线标在
     // 各自的编辑框里（那才是它们的文本呈现处），扫描器由主窗口灌入。
     void SetUndeclaredNames(const QStringList& names);
+    // Diagnostic attachment: compiler-named canvas elements (step id / step name / transition id) ->
+    // red-dot badges on items. Same exit as FbdEditor::SetNodeErrors; the host pushes the full set
+    // on every compile.
+    void SetMarkedElements(const QStringList& elementIds);
     // 祖先步名（编辑宏步子图的独立窗口用）：子图文本可合法引用祖先步名，
     // 灌进场景，过滤/挖空名单把它算进来 —— 详情见 SfcScene::setAncestorStepNames
     void SetAncestorStepNames(const QStringList& names);
+    // 输入助手的符号作用域（宿主按页签下发；见 SfcScene::setScopedOperandWords）
+    void SetScopedOperandWords(const QStringList& local, const QStringList& global);
     void SetBodyScanner(SfcScene::BodyScanner scan);
     // 属性提交（转换条件/动作名/动作体）的校验闸门，转交给场景（见 SfcScene::setNameGate）
     void SetNameGate(SfcScene::NameGate gate);
 
     // ---- 在线监视：当前激活步点亮（主窗口 monitorVars 下发）----
     // names = 激活步的步名（小写）；空集合 = 取消（停机/断开）
-    void SetLiveSteps(const QSet<QString>& lowerStepNames);
+    void SetLiveSteps(const QSet<QString>& lowerStepNames);    // step online time (CODESYS' "show step online time"): host reads the same frame's monitor snapshot,
+    // per-step $SFC_<pou>_T_<step> slot; key = step name (lowercase). Empty set = clear all.
+    void SetLiveStepTimes(const QMap<QString, QString>& lowerNameToText);
+    // Toolbox double-click (no landing gesture): insert sfc:step / sfc:macro / sfc:trans with the
+    // view center as the drop point. Same rule as FbdEditor::InsertAtViewCenter.
+    bool InsertToolboxElement(const QString& role);
     // 在线：条件为真的转换 id 集合（空集合 = 全部取消）
     void SetLiveTransitions(const QSet<QString>& ids);
 
     // F7 诊断定位：按元素 id（步 id/步名、转换 id）选中并滚到视野中央
     void HighlightElement(const QString& elementId);
 
+    // F9: toggle breakpoint tri-state on the selected step/transition; emit breakpointsChanged only on a real change (host re-pushes the table)
+    bool ToggleBreakpoint();
+    // "Clear all" entry for the debug panel button (same contract as ToggleBreakpoint:
+    // breakpointsChanged only on a real change).
+    bool ClearBreakpoints();
+
 signals:
     void contentChanged();
     void zoomChanged(double zoom);
+    void clipboardChanged();   // buffer changed: main window refreshes "paste"
+    void breakpointsChanged();
+    // Same contract as the FBD canvas: a refused canvas action reports through a transient
+    // status-bar hint instead of a modal box or silence.
+    void hintMessage(const QString& text);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;  // 视图 Del 键
@@ -395,6 +589,11 @@ private:
     SfcScene* m_scene{nullptr};
     QGraphicsView* m_view{nullptr};
     double m_zoom{1.0};
+    // In-process clipboard (same as FBD: never goes to QClipboard - a sub-graph
+    // would need a MIME convention, while in-project page-to-page paste is the
+    // whole use case)
+    SfcChart m_clipboard;
+    QPointF m_clipMinPos;
     QList<nlohmann::json> m_undo;
     QList<nlohmann::json> m_redo;
     nlohmann::json m_currentSnap;   // 最近一次已入栈的状态

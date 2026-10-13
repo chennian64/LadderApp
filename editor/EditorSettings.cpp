@@ -47,65 +47,65 @@ struct CanvasRoleDef {
 const CanvasRoleDef kLdRoles[] = {
     // 与 third_party/ladder/draw.cpp SetSyntaxHighlightingColours 的两套静态
     // 方案一致（那边是 ladder 独立使用时的兜底；编辑器嵌入后总是由这里推送）
-    {"bg",        "背景",       QColor(24, 24, 24),      QColor(255, 255, 255)},
-    {"def",       "文字/连线",   QColor(236, 236, 236),   QColor(0, 0, 0)},
-    {"selected",  "选择",       QColor(90, 180, 250),    QColor(0, 120, 212)},
-    {"bus",       "母线",       QColor(200, 200, 200),   QColor(0, 0, 0)},
-    {"name",      "元件名",     QColor(222, 140, 230),   QColor(189, 90, 197)},
-    {"comment",   "注释",       QColor(80, 200, 200),    QColor(0, 128, 128)},
-    {"lit",       "数字",       QColor(255, 140, 140),   QColor(255, 160, 160)},
-    {"rungNum",   "梯级号",     QColor(150, 150, 150),   QColor(130, 130, 130)},
-    {"boxFill",   "指令盒填充",  QColor(43, 52, 68),      QColor(0xe9, 0xef, 0xf8)},
-    {"boxBorder", "指令盒边框",  QColor(122, 142, 172),   QColor(0x60, 0x76, 0x95)},
-    {"simOn",     "仿真通电",    QColor(86, 156, 255),    QColor(0, 0, 255)},
-    {"simOff",    "仿真断电",    QColor(110, 110, 110),   QColor(50, 50, 50)},
-    {"chipBg",    "芯片背景",    QColor(236, 236, 236),   QColor(0x20, 0x20, 0x20)},
-    {"chipText",  "芯片文字",    QColor(24, 24, 24),      QColor(255, 255, 255)},
+    {"bg",        QT_TRANSLATE_NOOP("QObject", "背景"),       QColor(24, 24, 24),      QColor(255, 255, 255)},
+    {"def",       QT_TRANSLATE_NOOP("QObject", "文字/连线"),   QColor(236, 236, 236),   QColor(0, 0, 0)},
+    {"selected",  QT_TRANSLATE_NOOP("QObject", "选择"),       QColor(90, 180, 250),    QColor(0, 120, 212)},
+    {"bus",       QT_TRANSLATE_NOOP("QObject", "母线"),       QColor(200, 200, 200),   QColor(0, 0, 0)},
+    {"name",      QT_TRANSLATE_NOOP("QObject", "元件名"),     QColor(222, 140, 230),   QColor(189, 90, 197)},
+    {"comment",   QT_TRANSLATE_NOOP("QObject", "注释"),       QColor(80, 200, 200),    QColor(0, 128, 128)},
+    {"lit",       QT_TRANSLATE_NOOP("QObject", "数字"),       QColor(255, 140, 140),   QColor(255, 160, 160)},
+    {"rungNum",   QT_TRANSLATE_NOOP("QObject", "梯级号"),     QColor(150, 150, 150),   QColor(130, 130, 130)},
+    {"boxFill",   QT_TRANSLATE_NOOP("QObject", "指令盒填充"),  QColor(43, 52, 68),      QColor(0xe9, 0xef, 0xf8)},
+    {"boxBorder", QT_TRANSLATE_NOOP("QObject", "指令盒边框"),  QColor(122, 142, 172),   QColor(0x60, 0x76, 0x95)},
+    {"simOn",     QT_TRANSLATE_NOOP("QObject", "仿真通电"),    QColor(86, 156, 255),    QColor(0, 0, 255)},
+    {"simOff",    QT_TRANSLATE_NOOP("QObject", "仿真断电"),    QColor(110, 110, 110),   QColor(50, 50, 50)},
+    {"chipBg",    QT_TRANSLATE_NOOP("QObject", "芯片背景"),    QColor(236, 236, 236),   QColor(0x20, 0x20, 0x20)},
+    {"chipText",  QT_TRANSLATE_NOOP("QObject", "芯片文字"),    QColor(24, 24, 24),      QColor(255, 255, 255)},
 };
 
 const CanvasRoleDef kFbdRoles[] = {
-    {"bg",          "画布背景",   QColor(0x1a, 0x1a, 0x1a), QColor(0xf7, 0xf7, 0xf8)},
-    {"grid",        "网格",       QColor(0x23, 0x23, 0x23), QColor(0xe2, 0xe3, 0xe5)},
-    {"body",        "模块体",     QColor(0x24, 0x26, 0x2c), QColor(0xff, 0xff, 0xff)},
-    {"text",        "模块文字",   QColor(0xec, 0xec, 0xec), QColor(0x1f, 0x1f, 0x1f)},
-    {"pinName",     "引脚名",     QColor(0x9a, 0xa6, 0xb4), QColor(0x5a, 0x64, 0x70)},
-    {"label",       "实例标签",   QColor(0x77, 0x84, 0x92), QColor(0x8a, 0x8f, 0x96)},
-    {"varBody",     "变量体",     QColor(0x20, 0x28, 0x38), QColor(0xe9, 0xf1, 0xfb)},
-    {"sel",         "选中描边",   QColor(0xff, 0xff, 0xff), QColor(0x00, 0x66, 0xbf)},
-    {"edge",        "连线",       QColor(0x5a, 0xa4, 0xe6), QColor(0x5a, 0xa4, 0xe6)},
-    {"dragLine",    "拖线预览",   QColor(0xff, 0xd5, 0x7a), QColor(0xd1, 0x86, 0x00)},
-    {"chipBg",      "芯片背景",   QColor(0x1d, 0x3a, 0x28), QColor(0xd8, 0xf0, 0xdc)},
-    {"chipText",    "芯片文字",   QColor(0x9f, 0xe6, 0xb4), QColor(0x14, 0x5a, 0x2c)},
-    {"error",       "错误描边",   QColor(0xff, 0x40, 0x40), QColor(0xff, 0x40, 0x40)},
-    {"accentBool",  "布尔类强调", QColor(0x4f, 0x8c, 0xff), QColor(0x4f, 0x8c, 0xff)},
-    {"accentArith", "算术类强调", QColor(0x2f, 0xb3, 0x7e), QColor(0x2f, 0xb3, 0x7e)},
-    {"accentCmp",   "比较类强调", QColor(0xe8, 0x8b, 0x3a), QColor(0xe8, 0x8b, 0x3a)},
-    {"accentOther", "其他类强调", QColor(0xb0, 0x6c, 0xd8), QColor(0xb0, 0x6c, 0xd8)},
+    {"bg",          QT_TRANSLATE_NOOP("QObject", "画布背景"),   QColor(0x1a, 0x1a, 0x1a), QColor(0xf7, 0xf7, 0xf8)},
+    {"grid",        QT_TRANSLATE_NOOP("QObject", "网格"),       QColor(0x23, 0x23, 0x23), QColor(0xe2, 0xe3, 0xe5)},
+    {"body",        QT_TRANSLATE_NOOP("QObject", "模块体"),     QColor(0x24, 0x26, 0x2c), QColor(0xff, 0xff, 0xff)},
+    {"text",        QT_TRANSLATE_NOOP("QObject", "模块文字"),   QColor(0xec, 0xec, 0xec), QColor(0x1f, 0x1f, 0x1f)},
+    {"pinName",     QT_TRANSLATE_NOOP("QObject", "引脚名"),     QColor(0x9a, 0xa6, 0xb4), QColor(0x5a, 0x64, 0x70)},
+    {"label",       QT_TRANSLATE_NOOP("QObject", "实例标签"),   QColor(0x77, 0x84, 0x92), QColor(0x8a, 0x8f, 0x96)},
+    {"varBody",     QT_TRANSLATE_NOOP("QObject", "变量体"),     QColor(0x20, 0x28, 0x38), QColor(0xe9, 0xf1, 0xfb)},
+    {"sel",         QT_TRANSLATE_NOOP("QObject", "选中描边"),   QColor(0xff, 0xff, 0xff), QColor(0x00, 0x66, 0xbf)},
+    {"edge",        QT_TRANSLATE_NOOP("QObject", "连线"),       QColor(0x5a, 0xa4, 0xe6), QColor(0x5a, 0xa4, 0xe6)},
+    {"dragLine",    QT_TRANSLATE_NOOP("QObject", "拖线预览"),   QColor(0xff, 0xd5, 0x7a), QColor(0xd1, 0x86, 0x00)},
+    {"chipBg",      QT_TRANSLATE_NOOP("QObject", "芯片背景"),   QColor(0x1d, 0x3a, 0x28), QColor(0xd8, 0xf0, 0xdc)},
+    {"chipText",    QT_TRANSLATE_NOOP("QObject", "芯片文字"),   QColor(0x9f, 0xe6, 0xb4), QColor(0x14, 0x5a, 0x2c)},
+    {"error",       QT_TRANSLATE_NOOP("QObject", "错误描边"),   QColor(0xff, 0x40, 0x40), QColor(0xff, 0x40, 0x40)},
+    {"accentBool",  QT_TRANSLATE_NOOP("QObject", "布尔类强调"), QColor(0x4f, 0x8c, 0xff), QColor(0x4f, 0x8c, 0xff)},
+    {"accentArith", QT_TRANSLATE_NOOP("QObject", "算术类强调"), QColor(0x2f, 0xb3, 0x7e), QColor(0x2f, 0xb3, 0x7e)},
+    {"accentCmp",   QT_TRANSLATE_NOOP("QObject", "比较类强调"), QColor(0xe8, 0x8b, 0x3a), QColor(0xe8, 0x8b, 0x3a)},
+    {"accentOther", QT_TRANSLATE_NOOP("QObject", "其他类强调"), QColor(0xb0, 0x6c, 0xd8), QColor(0xb0, 0x6c, 0xd8)},
 };
 
 const CanvasRoleDef kSfcRoles[] = {
-    {"bg",         "画布背景",    QColor(0x1a, 0x1a, 0x1a), QColor(0xf7, 0xf7, 0xf8)},
-    {"grid",       "网格",        QColor(0x23, 0x23, 0x23), QColor(0xe2, 0xe3, 0xe5)},
-    {"stepBody",   "步体",        QColor(0x20, 0x26, 0x33), QColor(0xe9, 0xf1, 0xfb)},
-    {"actBody",    "动作块体",    QColor(0x28, 0x2c, 0x34), QColor(0xdf, 0xe9, 0xf5)},
-    {"actBorder",  "动作块边框",  QColor(0x3a, 0x40, 0x4a), QColor(0xc5, 0xcb, 0xd3)},
-    {"text",       "文字",        QColor(0xec, 0xec, 0xec), QColor(0x1f, 0x1f, 0x1f)},
-    {"subText",    "次要文字",    QColor(0xb8, 0xc4, 0xd0), QColor(0x5a, 0x64, 0x70)},
-    {"sel",        "选中描边",    QColor(0xff, 0xff, 0xff), QColor(0x00, 0x66, 0xbf)},
-    {"link",       "连线",        QColor(0x66, 0x70, 0x7c), QColor(0xa9, 0xb0, 0xb8)},
-    {"transition", "转换条",      QColor(0xe8, 0x8b, 0x3a), QColor(0xe8, 0x8b, 0x3a)},
-    {"accent",     "步描边",      QColor(0x4f, 0x8c, 0xff), QColor(0x4f, 0x8c, 0xff)},
+    {"bg",         QT_TRANSLATE_NOOP("QObject", "画布背景"),    QColor(0x1a, 0x1a, 0x1a), QColor(0xf7, 0xf7, 0xf8)},
+    {"grid",       QT_TRANSLATE_NOOP("QObject", "网格"),        QColor(0x23, 0x23, 0x23), QColor(0xe2, 0xe3, 0xe5)},
+    {"stepBody",   QT_TRANSLATE_NOOP("QObject", "步体"),        QColor(0x20, 0x26, 0x33), QColor(0xe9, 0xf1, 0xfb)},
+    {"actBody",    QT_TRANSLATE_NOOP("QObject", "动作块体"),    QColor(0x28, 0x2c, 0x34), QColor(0xdf, 0xe9, 0xf5)},
+    {"actBorder",  QT_TRANSLATE_NOOP("QObject", "动作块边框"),  QColor(0x3a, 0x40, 0x4a), QColor(0xc5, 0xcb, 0xd3)},
+    {"text",       QT_TRANSLATE_NOOP("QObject", "文字"),        QColor(0xec, 0xec, 0xec), QColor(0x1f, 0x1f, 0x1f)},
+    {"subText",    QT_TRANSLATE_NOOP("QObject", "次要文字"),    QColor(0xb8, 0xc4, 0xd0), QColor(0x5a, 0x64, 0x70)},
+    {"sel",        QT_TRANSLATE_NOOP("QObject", "选中描边"),    QColor(0xff, 0xff, 0xff), QColor(0x00, 0x66, 0xbf)},
+    {"link",       QT_TRANSLATE_NOOP("QObject", "连线"),        QColor(0x66, 0x70, 0x7c), QColor(0xa9, 0xb0, 0xb8)},
+    {"transition", QT_TRANSLATE_NOOP("QObject", "转换条"),      QColor(0xe8, 0x8b, 0x3a), QColor(0xe8, 0x8b, 0x3a)},
+    {"accent",     QT_TRANSLATE_NOOP("QObject", "步描边"),      QColor(0x4f, 0x8c, 0xff), QColor(0x4f, 0x8c, 0xff)},
 };
 
 const CanvasRoleDef kSidebarRoles[] = {
     // ST/IL 侧边栏共用一套（原 IL 底色 0x18/0xf0 与 ST 略有出入，统一取 ST 值）
-    {"lineBg",    "行号栏背景", QColor(37, 37, 37),     QColor(240, 240, 240)},
-    {"lineText",  "行号文字",   QColor(150, 150, 150),  QColor(110, 110, 110)},
-    {"curText",   "当前行号文字", QColor(0xe8, 0xe8, 0xe8), QColor(0x1f, 0x1f, 0x1f)},
-    {"breakpoint","断点",       QColor(229, 57, 53),    QColor(229, 57, 53)},
-    {"pause",     "暂停行",     QColor(255, 213, 79),   QColor(255, 213, 79)},
-    {"chipBg",    "芯片背景",   QColor(0x20, 0x20, 0x20), QColor(0x20, 0x20, 0x20)},
-    {"chipText",  "芯片文字",   QColor(255, 255, 255),  QColor(255, 255, 255)},
+    {"lineBg",    QT_TRANSLATE_NOOP("QObject", "行号栏背景"), QColor(37, 37, 37),     QColor(240, 240, 240)},
+    {"lineText",  QT_TRANSLATE_NOOP("QObject", "行号文字"),   QColor(150, 150, 150),  QColor(110, 110, 110)},
+    {"curText",   QT_TRANSLATE_NOOP("QObject", "当前行号文字"), QColor(0xe8, 0xe8, 0xe8), QColor(0x1f, 0x1f, 0x1f)},
+    {"breakpoint",QT_TRANSLATE_NOOP("QObject", "断点"),       QColor(229, 57, 53),    QColor(229, 57, 53)},
+    {"pause",     QT_TRANSLATE_NOOP("QObject", "暂停行"),     QColor(255, 213, 79),   QColor(255, 213, 79)},
+    {"chipBg",    QT_TRANSLATE_NOOP("QObject", "芯片背景"),   QColor(0x20, 0x20, 0x20), QColor(0x20, 0x20, 0x20)},
+    {"chipText",  QT_TRANSLATE_NOOP("QObject", "芯片文字"),   QColor(255, 255, 255),  QColor(255, 255, 255)},
 };
 
 const struct {
@@ -189,6 +189,7 @@ struct State {
     int tabWidth = 4;      // 空格数
     bool lineWrap = true;  // 与 QPlainTextEdit 缺省一致（保持 ST 编辑器现状）
     bool ldCodesysStyle = true;   // LD 编辑风格：CODESYS 式（空段=导线+插入点刻线）
+    bool sfcStepTime = true;      // SFC online step-time display (built-in default = on, keeps the current look)
     QColor colors[2][kRoleCount];   // [Theme][TokenRole] 源码高亮
     // [Group][role][Theme] 画布组（各组长短不一，按最大组长开）
     QColor canvas[int(Canvas::GroupCount)][32][2];
@@ -221,6 +222,7 @@ void LoadState(State& s)
     s.lineWrap = settings.value(QStringLiteral("editor/lineWrap"), true).toBool();
     s.ldCodesysStyle = settings.value(QStringLiteral("editor/ldCodesysStyle"),
                                       true).toBool();
+    s.sfcStepTime = settings.value(QStringLiteral("editor/sfcStepTime"), true).toBool();
     s.ResetColors();
     for (int t = 0; t < 2; ++t) {
         const QString themeKey = (t == 0) ? QStringLiteral("dark")
@@ -283,6 +285,7 @@ int FontPointSize() { return S().fontSize; }
 int TabWidth() { return S().tabWidth; }
 bool LineWrap() { return S().lineWrap; }
 bool LdCodesysStyle() { return S().ldCodesysStyle; }
+bool SfcStepTime() { return S().sfcStepTime; }
 
 QColor TokenColor(TokenRole r)
 {
@@ -328,6 +331,11 @@ void SetIndent(int tabWidth, bool lineWrap)
 void SetLdCodesysStyle(bool codesys)
 {
     S().ldCodesysStyle = codesys;
+}
+
+void SetSfcStepTime(bool on)
+{
+    S().sfcStepTime = on;
 }
 
 void SetTokenColor(TokenRole r, Theme t, const QColor& c)
@@ -412,6 +420,7 @@ void Save()
     put(QStringLiteral("editor/tabWidth"), s.tabWidth, 4);
     put(QStringLiteral("editor/lineWrap"), s.lineWrap, true);
     put(QStringLiteral("editor/ldCodesysStyle"), s.ldCodesysStyle, true);
+    put(QStringLiteral("editor/sfcStepTime"), s.sfcStepTime, true);
     for (int t = 0; t < 2; ++t) {
         const QString themeKey = (t == 0) ? QStringLiteral("dark")
                                           : QStringLiteral("light");

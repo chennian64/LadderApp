@@ -54,7 +54,7 @@ void ModbusClient::Disconnect()
         m_sock->abort();
         onSocketDisconnected();
     } else {
-        FailAllPending(QStringLiteral("连接已断开"));
+        FailAllPending(QObject::tr("连接已断开"));
         if (m_connected) {
             m_connected = false;
             emit disconnected();
@@ -70,7 +70,7 @@ void ModbusClient::onSocketConnected()
 
 void ModbusClient::onSocketDisconnected()
 {
-    FailAllPending(QStringLiteral("连接已断开"));
+    FailAllPending(QObject::tr("连接已断开"));
     if (m_connected) {
         m_connected = false;
         emit disconnected();
@@ -83,7 +83,7 @@ void ModbusClient::onSocketError(const QString& msg)
     if (m_sock->state() == QAbstractSocket::UnconnectedState &&
         !m_connected && m_pending.empty())
         return;
-    FailAllPending(QStringLiteral("传输错误：%1").arg(msg));
+    FailAllPending(QObject::tr("传输错误：%1").arg(msg));
     emit transportError(msg);
 }
 
@@ -92,11 +92,11 @@ void ModbusClient::Send(quint8 func, const QByteArray& payload, Pending pending)
 {
     if (!m_connected || m_sock->state() != QAbstractSocket::ConnectedState) {
         if (pending.kind == Pending::Kind::Bits && pending.bits)
-            pending.bits(false, {}, QStringLiteral("未连接到 Modbus 服务"));
+            pending.bits(false, {}, QObject::tr("未连接到 Modbus 服务"));
         else if (pending.kind == Pending::Kind::Regs && pending.regs)
-            pending.regs(false, {}, QStringLiteral("未连接到 Modbus 服务"));
+            pending.regs(false, {}, QObject::tr("未连接到 Modbus 服务"));
         else if (pending.kind == Pending::Kind::Write && pending.write)
-            pending.write(false, QStringLiteral("未连接到 Modbus 服务"));
+            pending.write(false, QObject::tr("未连接到 Modbus 服务"));
         return;
     }
 
@@ -116,14 +116,14 @@ void ModbusClient::Send(quint8 func, const QByteArray& payload, Pending pending)
     pending.timer = new QTimer(this);
     pending.timer->setSingleShot(true);
     const std::function<void()> fail = [this, tid] {
-        FailOne(tid, QStringLiteral("Modbus 请求超时"));
+        FailOne(tid, QObject::tr("Modbus 请求超时"));
     };
     QObject::connect(pending.timer, &QTimer::timeout, this, fail);
     pending.timer->start(4000);
 
     m_pending[tid] = pending;
     if (m_sock->write(frame) != frame.size())
-        FailOne(tid, QStringLiteral("发送失败"));
+        FailOne(tid, QObject::tr("发送失败"));
 }
 
 void ModbusClient::ReadBits(quint8 func, quint16 addr, quint16 qty,
@@ -170,7 +170,7 @@ void ModbusClient::WriteCoils(quint16 addr, const QVector<bool>& values,
     p.kind = Pending::Kind::Write;
     p.write = std::move(reply);
     if (values.isEmpty()) {
-        if (p.write) p.write(false, QStringLiteral("线圈数量为 0"));
+        if (p.write) p.write(false, QObject::tr("线圈数量为 0"));
         return;
     }
     QByteArray payload;
@@ -204,7 +204,7 @@ void ModbusClient::WriteRegs(quint16 addr, const QVector<quint16>& values,
     p.kind = Pending::Kind::Write;
     p.write = std::move(reply);
     if (values.isEmpty()) {
-        if (p.write) p.write(false, QStringLiteral("寄存器数量为 0"));
+        if (p.write) p.write(false, QObject::tr("寄存器数量为 0"));
         return;
     }
     QByteArray payload;
@@ -219,11 +219,11 @@ void ModbusClient::WriteRegs(quint16 addr, const QVector<quint16>& values,
 QString ModbusClient::ExceptionText(quint8 code)
 {
     switch (code) {
-    case 0x01: return QStringLiteral("非法功能码");
-    case 0x02: return QStringLiteral("非法地址（越界或写只读区）");
-    case 0x03: return QStringLiteral("非法值/非法数量");
-    case 0x04: return QStringLiteral("从站故障");
-    default:   return QStringLiteral("异常码 %1").arg(code);
+    case 0x01: return QObject::tr("非法功能码");
+    case 0x02: return QObject::tr("非法地址（越界或写只读区）");
+    case 0x03: return QObject::tr("非法值/非法数量");
+    case 0x04: return QObject::tr("从站故障");
+    default:   return QObject::tr("异常码 %1").arg(code);
     }
 }
 
@@ -235,7 +235,7 @@ void ModbusClient::onReadyRead()
         const quint16 pid = WordAt(m_buf, 2);
         const int len = WordAt(m_buf, 4);
         if (pid != 0 || len < 2 || len > 254) {
-            emit transportError(QStringLiteral("Modbus 帧格式非法"));
+            emit transportError(QObject::tr("Modbus 帧格式非法"));
             Disconnect();
             return;
         }
@@ -261,11 +261,11 @@ void ModbusClient::HandleResponse(quint16 tid, quint8 /*unit*/,
     }
     if (pdu.isEmpty()) {
         if (p.kind == Pending::Kind::Bits && p.bits)
-            p.bits(false, {}, QStringLiteral("空应答"));
+            p.bits(false, {}, QObject::tr("空应答"));
         else if (p.kind == Pending::Kind::Regs && p.regs)
-            p.regs(false, {}, QStringLiteral("空应答"));
+            p.regs(false, {}, QObject::tr("空应答"));
         else if (p.write)
-            p.write(false, QStringLiteral("空应答"));
+            p.write(false, QObject::tr("空应答"));
         return;
     }
 
@@ -283,7 +283,7 @@ void ModbusClient::HandleResponse(quint16 tid, quint8 /*unit*/,
         return;
     }
     if (func != p.func) { // 功能码不配对：当传输错处理
-        const QString err = QStringLiteral("应答功能码不匹配");
+        const QString err = QObject::tr("应答功能码不匹配");
         if (p.kind == Pending::Kind::Bits && p.bits)
             p.bits(false, {}, err);
         else if (p.kind == Pending::Kind::Regs && p.regs)
@@ -295,7 +295,7 @@ void ModbusClient::HandleResponse(quint16 tid, quint8 /*unit*/,
 
     if (p.kind == Pending::Kind::Bits) {
         if (pdu.size() < 2) {
-            if (p.bits) p.bits(false, {}, QStringLiteral("应答过短"));
+            if (p.bits) p.bits(false, {}, QObject::tr("应答过短"));
             return;
         }
         const int byteCount = ByteAt(pdu, 1);
@@ -311,7 +311,7 @@ void ModbusClient::HandleResponse(quint16 tid, quint8 /*unit*/,
 
     if (p.kind == Pending::Kind::Regs) {
         if (pdu.size() < 2) {
-            if (p.regs) p.regs(false, {}, QStringLiteral("应答过短"));
+            if (p.regs) p.regs(false, {}, QObject::tr("应答过短"));
             return;
         }
         const int byteCount = ByteAt(pdu, 1);
@@ -327,7 +327,7 @@ void ModbusClient::HandleResponse(quint16 tid, quint8 /*unit*/,
     if (p.write)
         p.write(pdu.size() >= 5, pdu.size() >= 5
                                      ? QString()
-                                     : QStringLiteral("写应答过短"));
+                                     : QObject::tr("写应答过短"));
 }
 
 // ---- 失败收敛 ------------------------------------------------------------

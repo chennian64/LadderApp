@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <set>
 #include <utility>
 
 #include "ladderapp/st/StEngine.hpp"  // StAnnotateOpBits（位宽补注）
@@ -27,7 +28,7 @@ bool ParseSlotText(const ladderapp::IrValue& cur, const QString& text,
         bool ok = false;
         const double d = text.toDouble(&ok);
         if (!ok) {
-            why = "该变量是 REAL/LREAL，需要浮点值";
+            why = QObject::tr("该变量是 REAL/LREAL，需要浮点值").toStdString();
             return false;
         }
         *v = ladderapp::IrValue::FromReal(d);
@@ -40,7 +41,7 @@ bool ParseSlotText(const ladderapp::IrValue& cur, const QString& text,
     bool ok = false;
     const long long i = t.toLongLong(&ok);
     if (!ok) {
-        why = "该变量是整型/位串，需要十进制整数";
+        why = QObject::tr("该变量是整型/位串，需要十进制整数").toStdString();
         return false;
     }
     *v = ladderapp::IrValue(i);
@@ -49,10 +50,46 @@ bool ParseSlotText(const ladderapp::IrValue& cur, const QString& text,
 
 }   // namespace
 
+// ---- shared element-ownership lookups (declared in StDebugger.h) ----
+std::vector<std::pair<int, int>> ElementBreakpointOps(
+    const std::vector<std::vector<std::string>>& opElements,
+    const std::vector<std::string>& segPous, const QString& pou, const QString& key)
+{
+    std::vector<std::pair<int, int>> out;
+    const std::string pouName = pou.toStdString();
+    const std::string k = key.toStdString();
+    // size guard only: the two tables are parallel by construction (both emitted per POU in
+    // buildDebugImage); a mismatch is a caller bug and must not read out of bounds.
+    const size_t segs = std::min(opElements.size(), segPous.size());
+    for (size_t seg = 0; seg < segs; ++seg) {
+        if (segPous[seg] != pouName) continue;
+        const auto& elems = opElements[seg];
+        for (int pc = 0; pc < static_cast<int>(elems.size()); ++pc) {
+            if (elems[pc] != k) continue;
+            out.emplace_back(static_cast<int>(seg), pc);
+            break;   // first op only: a span marks ownership, not a stop region
+        }
+    }
+    return out;
+}
+
+QString ElementOwnerAt(const std::vector<std::vector<std::string>>& opElements, int seg, int pc)
+{
+    if (seg < 0 || seg >= static_cast<int>(opElements.size())) return QString();
+    const auto& elems = opElements[seg];
+    // nearest non-empty owner downward: stopped inside an unfolded FB body, report the box or
+    // transition that called it in (body ops and expander-synthesized copies stay empty).
+    for (int i = pc < 0 ? 0 : pc; i < static_cast<int>(elems.size()); ++i)
+        if (!elems[i].empty()) return QString::fromStdString(elems[i]);
+    return QString();
+}
+
 StDebugger::StDebugger(QObject* parent) : QObject(parent) {}
 
 bool StDebugger::Build(std::vector<std::vector<IrOp>> segments,
                        std::vector<std::vector<int>> opDocLines,
+                       std::vector<std::string> segPous,
+                       std::vector<std::vector<std::string>> opElements,
                        std::vector<std::pair<std::string, std::string>> addrBindings,
                        const ladderapp::IoConfig& io,
                        QString* err)
@@ -63,6 +100,10 @@ bool StDebugger::Build(std::vector<std::vector<IrOp>> segments,
     }
     if (segments.size() != opDocLines.size()) {
         if (err) *err = tr("行号映射与段数不一致");
+        return false;
+    }
+    if (segments.size() != opElements.size() || segments.size() != segPous.size()) {
+        if (err) *err = tr("元素归属表与段数不一致");
         return false;
     }
     // 位宽补注（与 RuntimeEngine 同一口径）：ST 段编译期已带位宽；LD/FBD 段按
@@ -81,11 +122,13 @@ bool StDebugger::Build(std::vector<std::vector<IrOp>> segments,
     for (const auto& [nm, addr] : addrBindings)
         interp_.BindDirectAddress(nm, addr);
     opDocLines_ = std::move(opDocLines);
+    segPous_ = std::move(segPous);
+    opElements_ = std::move(opElements);
     active_ = true;
-    cycleFinished_ = false;
+    cycleOpen_ = false;
     interp_.ClearBreakpoints();
-    // 重新应用文档行断点
-    if (!bpDocLines_.isEmpty()) SetBreakpoints(bpDocLines_);
+    // re-apply breakpoints (both tables: document lines + canvas elements)
+    applyBreakpoints();
     return true;
 }
 
@@ -131,9 +174,21 @@ void StDebugger::BindSimulationIo(const ladderapp::IoConfig& io)
 void StDebugger::SetBreakpoints(const QSet<int>& docLines)
 {
     bpDocLines_ = docLines;
+    applyBreakpoints();
+}
+
+void StDebugger::SetElementBreakpoints(const QHash<QString, QStringList>& keysByPou)
+{
+    bpElements_ = keysByPou;
+    applyBreakpoints();
+}
+
+// both breakpoint tables fold into one (seg,pc) set: the interpreter only knows positions; the line/element axes live here.
+void StDebugger::applyBreakpoints()
+{
     if (!active_) return;
     std::vector<BpLoc> bps;
-    for (int line : docLines) {
+    for (int line : bpDocLines_) {
         for (size_t seg = 0; seg < opDocLines_.size(); ++seg) {
             const auto& lines = opDocLines_[seg];
             for (int pc = 0; pc < static_cast<int>(lines.size()); ++pc)
@@ -141,7 +196,22 @@ void StDebugger::SetBreakpoints(const QSet<int>& docLines)
                     bps.push_back({static_cast<int>(seg), pc});
         }
     }
+    for (auto it = bpElements_.cbegin(); it != bpElements_.cend(); ++it) {
+        const QString& pou = it.key();
+        for (const QString& key : it.value()) {
+            // rule + table walk shared with the device-side send path (ElementBreakpointOps)
+            for (const auto& loc : ElementBreakpointOps(opElements_, segPous_, pou, key))
+                bps.push_back({loc.first, loc.second});
+        }
+    }
     interp_.SetBreakpoints(std::move(bps));
+}
+
+QString StDebugger::PauseElement() const
+{
+    if (!interp_.Paused()) return QString();
+    // rule shared with the device-side echo path (ElementOwnerAt)
+    return ElementOwnerAt(opElements_, interp_.CurrentSeg(), interp_.CurrentPc());
 }
 
 int StDebugger::PauseDocLine() const
@@ -158,20 +228,19 @@ int StDebugger::PauseDocLine() const
 void StDebugger::CycleStart()
 {
     if (!active_) return;
-    cycleFinished_ = false;
+    cycleOpen_ = true;
     interp_.CycleStart();
 }
 
 bool StDebugger::Continue()
 {
     if (!active_) return false;
-    if (!interp_.Paused() && cycleFinished_) CycleStart();  // 新周期
+    if (!interp_.Paused() && !cycleOpen_) CycleStart();  // 新周期（含会话首拍）
     if (interp_.RunUntilPause()) {
-        cycleFinished_ = false;
         emit paused(PauseDocLine());
         return true;
     }
-    cycleFinished_ = true;
+    cycleOpen_ = false;
     emit cycleFinished();
     return false;
 }
@@ -189,28 +258,45 @@ bool StDebugger::StepLine()
     // 临时断点：全部有源码映射的 Op 上，排除当前暂停行（同一条语句编译为
     // 多个 Op，行内步进应跨到下一条语句）。不经 SetBreakpoints（避免覆盖
     // bpDocLines_），步进结束即还原文档行断点。
+    // Graphical segments (FBD/SFC) have no source lines; the "next statement" slot is taken by the
+    // CANVAS ELEMENT: each key counts one step point at its FIRST-occurrence Op -- same rule as
+    // breakpoints (a span marks ownership; stopping again on a continuation op of the same element
+    // would stand still). The element currently being stepped must be excluded entirely, or F11 at
+    // its first op stands still. Unfolded FB bodies and expander-synthesized copies have no owner, so
+    // F11 in graphical segments steps box-to-box without falling into callee bodies.
     const bool wasPaused = interp_.Paused();
     const int curLine = wasPaused ? PauseDocLine() : -1;
+    const std::string curElem =
+        wasPaused ? PauseElement().toStdString() : std::string();
     std::vector<BpLoc> tmp;
     for (size_t seg = 0; seg < opDocLines_.size(); ++seg) {
         const auto& lines = opDocLines_[seg];
+        const bool hasElem = seg < opElements_.size() &&
+                             opElements_[seg].size() == lines.size();
+        std::set<std::string> stepped;
         for (int pc = 0; pc < static_cast<int>(lines.size()); ++pc) {
             const int ln = lines[pc];
-            if (ln < 0 || (wasPaused && ln == curLine)) continue;
-            tmp.push_back({static_cast<int>(seg), pc});
+            if (ln >= 0) {
+                if (!(wasPaused && ln == curLine))
+                    tmp.push_back({static_cast<int>(seg), pc});
+                continue;
+            }
+            if (!hasElem) continue;
+            const std::string& k = opElements_[seg][pc];
+            if (k.empty() || k == curElem) continue;
+            if (stepped.insert(k).second) tmp.push_back({static_cast<int>(seg), pc});
         }
     }
     interp_.SetBreakpoints(std::move(tmp));
 
-    if (!wasPaused && cycleFinished_) CycleStart();
+    if (!wasPaused && !cycleOpen_) CycleStart();
     const bool hit = interp_.RunUntilPause();
     SetBreakpoints(bpDocLines_);  // 还原
     if (hit) {
-        cycleFinished_ = false;
         emit paused(PauseDocLine());
         return true;
     }
-    cycleFinished_ = true;
+    cycleOpen_ = false;
     emit cycleFinished();
     return false;
 }
@@ -226,7 +312,7 @@ static bool ResolveSlotValue(ladderapp::rt::IrInterpreter& interp, const QString
     const auto snap = interp.ValueSnapshot();
     const auto it = snap.find(name.toStdString());
     if (it == snap.end()) {
-        why = "变量不存在（强制/写值都不创建槽位）";
+        why = QObject::tr("变量不存在（强制/写值都不创建槽位）").toStdString();
         return false;
     }
     return ParseSlotText(it->second, text, out, why);
@@ -273,7 +359,10 @@ void StDebugger::Reset()
     interp_.ClearBreakpoints();
     interp_.SetSegments({});
     opDocLines_.clear();
+    segPous_.clear();
+    opElements_.clear();
     bpDocLines_.clear();
+    bpElements_.clear();
     active_ = false;
-    cycleFinished_ = false;
+    cycleOpen_ = false;
 }

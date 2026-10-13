@@ -1,5 +1,7 @@
 <RCC>
   <qresource prefix="/">
+    <file>i18n/app_en.qm</file>
+    <file>i18n/app_zh_CN.qm</file>
     <file>dark.qss</file>
     <file>res/svg/app.svg</file>
     <file>res/svg/title_min.svg</file>

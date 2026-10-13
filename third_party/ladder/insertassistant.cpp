@@ -329,6 +329,9 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
     find->setPlaceholderText(QObject::tr("Search"));
     find->setClearButtonEnabled(true);
     auto* foundLabel = new QLabel(searchPage);
+    // Stable, text-independent anchor for probes/tests: the label text is
+    // translated (zh "找到 %1 项。"), so lookups must not match on content.
+    foundLabel->setObjectName(QStringLiteral("iaFoundLabel"));
     searchCol->addWidget(find);
     searchCol->addWidget(foundLabel);
     searchCol->addWidget(searchTree, 1);
@@ -610,17 +613,24 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
 //-----------------------------------------------------------------------------
 // 操作数版输入助手（CODESYS NWLTextCell 的 "..." → InputAssistant 的
 // Variables/ILOperand 分类）：就地编辑一个引脚实参或实例名时，从宿主注入的
-// 符号表词表里搜着挑一个。与上面那个目录助手同款交互，但只有一列候选 ——
+// 符号表候选里搜着挑一个。与上面那个目录助手同款交互，但只有一列候选 ——
 // 操作数没有库/分组/接口那些层级。
-// words 为空（宿主没装 SetOperandWordsCallback）时退化成普通文本输入框：
-// "..." 不能变成"点了没反应"，那样用户只会以为功能坏了。
+// entries 为空（宿主没装 SetOperandTableCallback / SetOperandWordsCallback）时
+// 退化成普通文本输入框："..." 不能变成"点了没反应"，那样用户只会以为功能坏了。
+//
+// 开关组（CODESYS IAdapterInputAssistant 的用户可见子集，宿主
+// "工具→选项→编辑器→输入助手"写 QSettings 组 ld，本对话框打开时读一次）：
+//   iaAddressColumn  地址列（默认 true）：候选带地址时多一列
+//   iaSeparateScopes 局部/全局分离（默认 false，同 CODESYS 默认）：候选按
+//                   local 字段分三组（局部变量 / 全局变量 / 关键字）
+//  纯名表（local=-1）两种开关都无外形变化 —— 老宿主行为逐字节不变。
 //-----------------------------------------------------------------------------
-BOOL Dialogs::ShowOperandAssistant(const QStringList& words, const QString& title,
-                                   const QString& cur, QString* out,
-                                   QWidget* parent)
+BOOL Dialogs::ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
+                                   const QString& title, const QString& cur,
+                                   QString* out, QWidget* parent)
 {
     if(out == nullptr) return FALSEQ;
-    if(words.isEmpty()) {
+    if(entries.isEmpty()) {
         bool ok = false;
         const QString t = QInputDialog::getText(parent, title, title + ":",
                                                 QLineEdit::Normal, cur, &ok);
@@ -629,56 +639,145 @@ BOOL Dialogs::ShowOperandAssistant(const QStringList& words, const QString& titl
         return TRUEQ;
     }
 
+    // ---- 开关（打开时读一次；对话框不在绘制热路径，QSettings 直读无碍）----
+    // 与宿主 OptionsDialog 同一份仓库（显式 org/app：库与编辑器在 DLL 边界两侧）
+    const QSettings iaSettings(QStringLiteral("LadderApp"),
+                               QStringLiteral("LadderEditor"));
+    const bool showAddr = iaSettings.value(QStringLiteral("ld/iaAddressColumn"),
+                                           true).toBool();
+    const bool separateScopes =
+        iaSettings.value(QStringLiteral("ld/iaSeparateScopes"), false).toBool()
+        // 只有结构化表（local != -1）才谈得上分组
+        && entries[0].local >= 0;
+
     QDialog dlg(parent);
     dlg.setWindowTitle(title);
     auto* vbox = new QVBoxLayout(&dlg);
     auto* search = new QLineEdit(&dlg);
     search->setPlaceholderText(QObject::tr("搜索符号…"));
     vbox->addWidget(search);
-    auto* list = new QListWidget(&dlg);
-    list->setUniformItemSizes(true);
+
+    // 名称 / 类型 / 地址 三列；地址列关掉时只两列（类型列吃掉剩余宽度）
+    auto* list = new QTreeWidget(&dlg);
+    list->setColumnCount(3);
+    list->setHeaderLabels({QObject::tr("Name"), QObject::tr("Type"),
+                           QObject::tr("Address")});
+    list->setRootIsDecorated(separateScopes);
+    list->setUniformRowHeights(true);
+    list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    list->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    list->header()->setSectionResizeMode(2, QHeaderView::Interactive);
+    list->setColumnWidth(2, 140);
+    list->setColumnHidden(2, !showAddr);
     vbox->addWidget(list, 1);
+
     auto* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                                      &dlg);
     vbox->addWidget(box);
     QObject::connect(box, SIGNAL(accepted()), &dlg, SLOT(accept()));
     QObject::connect(box, SIGNAL(rejected()), &dlg, SLOT(reject()));
-    QObject::connect(list, &QListWidget::itemDoubleClicked, &dlg, &QDialog::accept);
 
-    // 过滤：子串匹配（大小写不敏感），空串显示全部。候选顺序照宿主词表原序
+    // 候选下标存在行数据里（分组行不带：它们不是候选）
+    const int kRoleIndex = Qt::UserRole + 1;
+    const auto makeLeaf = [&](QTreeWidgetItem* host, int idx) {
+        auto* it = host ? new QTreeWidgetItem(host) : new QTreeWidgetItem(list);
+        it->setText(0, entries[idx].name);
+        it->setText(1, entries[idx].type);
+        it->setText(2, entries[idx].addr);
+        it->setData(0, kRoleIndex, idx);
+        return it;
+    };
+    const auto makeGroup = [&](const QString& text) {
+        auto* it = new QTreeWidgetItem(list);
+        it->setText(0, text);
+        QFont f = it->font(0);
+        f.setBold(true);
+        it->setFont(0, f);
+        return it;
+    };
+
+    // 过滤：子串匹配（大小写不敏感），空串显示全部。候选顺序照宿主表原序
     const auto refill = [&](const QString& needle) {
         list->clear();
-        for(const QString& w : words) {
-            if(!needle.isEmpty() && !w.contains(needle, Qt::CaseInsensitive)) continue;
-            list->addItem(w);
+        const auto match = [&](int i) {
+            return needle.isEmpty()
+                   || entries[i].name.contains(needle, Qt::CaseInsensitive);
+        };
+        if(separateScopes) {
+            // 三组各一个父节点；组内空着就整组不摆（搜索后不留空标题）
+            struct G { int local; const char* name; };
+            const G groups[] = {{1, QT_TR_NOOP("局部变量")},
+                                {0, QT_TR_NOOP("全局变量")},
+                                {2, QT_TR_NOOP("关键字")}};
+            QTreeWidgetItem* firstLeaf = nullptr;
+            for(const G& g : groups) {
+                QTreeWidgetItem* host = nullptr;
+                for(int i = 0; i < entries.size(); i++) {
+                    if(entries[i].local != g.local || !match(i)) continue;
+                    if(host == nullptr) host = makeGroup(QObject::tr(g.name));
+                    makeLeaf(host, i);
+                    if(firstLeaf == nullptr) firstLeaf = host->child(0);
+                }
+            }
+            list->expandAll();
+            if(firstLeaf != nullptr) list->setCurrentItem(firstLeaf);
+        } else {
+            for(int i = 0; i < entries.size(); i++)
+                if(match(i)) makeLeaf(nullptr, i);
+            if(list->topLevelItemCount() > 0)
+                list->setCurrentItem(list->topLevelItem(0));
         }
-        if(list->count() > 0) {
-            list->setCurrentRow(0);
-            // 当前值就在候选里时停到它上面（回车即原样提交，不会误改成第一个）
-            if(!cur.isEmpty()) {
-                for(int i = 0; i < list->count(); i++)
-                    if(list->item(i)->text().compare(cur, Qt::CaseInsensitive) == 0) {
-                        list->setCurrentRow(i);
-                        list->scrollToItem(list->item(i));
-                        break;
-                    }
+        // 当前值就在候选里时停到它上面（回车即原样提交，不会误改成第一个）
+        if(!cur.isEmpty()) {
+            for(int pass = 0; pass < 2; pass++) {
+                QTreeWidgetItem* hit = nullptr;
+                const std::function<void(QTreeWidgetItem*)> walk =
+                    [&](QTreeWidgetItem* it) {
+                        if(hit != nullptr) return;
+                        for(int k = 0; k < it->childCount(); k++) walk(it->child(k));
+                        if(hit == nullptr && it->data(0, kRoleIndex).isValid()
+                           && it->text(0).compare(cur, Qt::CaseInsensitive) == 0)
+                            hit = it;
+                    };
+                for(int k = 0; k < list->topLevelItemCount(); k++)
+                    walk(list->topLevelItem(k));
+                if(hit != nullptr) {
+                    list->setCurrentItem(hit);
+                    list->scrollToItem(hit);
+                    break;
+                }
+                if(pass == 1) break;   // 第二趟也找不到：维持首项
+                // 分组模式下第一趟漏了（当前值恰好是组节点文本不可达）—— 不会，
+                // walk 已覆盖全部叶子；这里 break 只为结构清晰
+                break;
             }
         }
     };
     QObject::connect(search, &QLineEdit::textChanged, &dlg,
                      [&](const QString& t) { refill(t); });
+    QObject::connect(list, &QTreeWidget::itemDoubleClicked, &dlg, [&](QTreeWidgetItem* it, int) {
+        if(it != nullptr && it->data(0, kRoleIndex).isValid()) dlg.accept();
+    });
+    const auto syncOk = [&]() {
+        QTreeWidgetItem* it = list->currentItem();
+        const bool has = it != nullptr && it->data(0, kRoleIndex).isValid();
+        box->button(QDialogButtonBox::Ok)->setEnabled(has);
+    };
+    QObject::connect(list, &QTreeWidget::currentItemChanged, &dlg,
+                     [&](QTreeWidgetItem*, QTreeWidgetItem*) { syncOk(); });
     refill(QString());
+    syncOk();
 
     search->setFocus();
     search->selectAll();
     if(Dialogs::Exec(&dlg) != QDialog::Accepted) return FALSEQ;
-    QListWidgetItem* it = list->currentItem();
-    if(it == nullptr) {
+    QTreeWidgetItem* it = list->currentItem();
+    if(it == nullptr || !it->data(0, kRoleIndex).isValid()) {
         // 没有候选（搜索无结果）而用户按了确定：把搜索框里的字原样回传，
         // 等价于"我就是要写这个名字"（未声明名照样能编，宿主会给红线）
         *out = search->text().trimmed();
         return TRUEQ;
     }
-    *out = it->text();
+    *out = it->text(0);
     return TRUEQ;
 }

@@ -124,6 +124,17 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                    const std::string& element = std::string()) {
         r.errors.push_back({context, msg, element});
     };
+    // Every failure exit funnels through here: a failed compile must not leak a
+    // partial ops/elementSpans stream. Consumers index into both tables, and a
+    // "failed but non-empty" result is exactly the stale-index trap the element
+    // spans were built to avoid -- the header promises "empty on failure", and
+    // this is the one place that keeps the promise true on all paths.
+    auto fail = [&]() -> SfcCompileResult {
+        r.ok = false;
+        r.ops.clear();
+        r.elementSpans.clear();
+        return r;
+    };
     auto warn = [&](const std::string& context, const std::string& msg,
                     const std::string& element = std::string()) {
         r.warnings.push_back({context, msg, element});
@@ -273,6 +284,25 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 }
                 if (!s.timeoutFlag.empty())
                     checkWrittenName(sctx, "超时监视位", s.timeoutFlag, el);
+                // ---- MinTime (CODESYS): same value rules as the step timeout ----
+                // TIME literal or a declared variable; negative / unparsable /
+                // not-in-project are all named. No pairing (there is no companion
+                // field); empty = no limit.
+                const std::string mnT = TrimCopy(s.minTime);
+                if (!mnT.empty()) {
+                    long long ms = 0;
+                    std::string perr;
+                    if (ParseTimeText(TimeKind::Time, mnT, &ms, &perr)) {
+                        if (ms < 0) err(sctx, "最短激活时间不能为负（'" + mnT + "'）", el);
+                    } else if (!IsIdentText(mnT)) {
+                        err(sctx, "最短激活时间 '" + mnT + "' 无法解析：" + perr +
+                                      "；也不是变量名（最短激活时间只能是 TIME 字面量"
+                                      "或已声明的变量）", el);
+                    } else if (!varInProject(mnT)) {
+                        err(sctx, "最短激活时间变量 '" + mnT + "' 不在工程变量表里（必须"
+                                      "在某个 POU 的变量表里声明；名字不区分大小写）", el);
+                    }
+                }
                 for (const auto& as : s.actions) {
                     if (!SfcIsValidQualifier(as.qualifier)) {
                         std::string list;
@@ -379,12 +409,23 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                     else if (actionCanon.count(ToLowerCopy(as.action)) == 0)
                         err(pfx + "步 " + s.name, "引用未定义动作 '" + as.action + "'", el);
                 }
+                // Entry/exit action cells (CODESYS E/X): they reference a named
+                // action from the action table - same gate as associations, a
+                // typo is reported instead of silently doing nothing.
+                if (!s.entryAction.empty() &&
+                    actionCanon.count(ToLowerCopy(s.entryAction)) == 0)
+                    err(pfx + "步 " + s.name,
+                        "进入动作引用未定义动作 '" + s.entryAction + "'", el);
+                if (!s.exitAction.empty() &&
+                    actionCanon.count(ToLowerCopy(s.exitAction)) == 0)
+                    err(pfx + "步 " + s.name,
+                        "离开动作引用未定义动作 '" + s.exitAction + "'", el);
                 if (!s.subchart.steps.empty())
                     checkAssocAct(s.subchart, pfx + "宏步 " + s.name + " 的子图：", el);
             }
         };
     checkAssocAct(c, "", "");
-    if (!r.errors.empty()) return r;
+    if (!r.errors.empty()) return fail();
 
     // ---- 校验（图结构层面的"警告"：不拦编译，但图上值得点出来）----
     // 死图：从初始步出发沿转换走不到的步永远不会激活 —— 多半是漏连了一条线。
@@ -430,7 +471,6 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     // "$SFC_<pou>_M<seq>"），互不撞名。子图的"可见步名"= 自己 + 祖先层
     //（自己的同名遮蔽祖先的）；父图看不到子图的步。
     struct StepSym {
-        const SfcStep* step = nullptr;   // 指向 c 树里的步（tRef 等按它记账）
         std::string canon;               // 图上的规范步名
         std::string xVar;                // 内部步状态变量
         std::string tVar;                // 内部累计激活时间（毫秒）
@@ -445,8 +485,14 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         const SfcStep* owner = nullptr;  // 宿主宏步（根为空）
         std::string gate, ownerP;        // 宿主步的 X / P 内部名
         std::string hostElem;            // 嵌套诊断的元素 id：最外层宿主宏步（根为空）
+        // Layer-chain prefix of element ids (root diagram = empty; sub-diagram of macro step s2 = "s2/",
+        // deeper = "s2/s5/"). Sub-diagram ids are re-issued from s0 in each diagram (editor and model both
+        // enforce per-diagram uniqueness), so sub-diagram elements must carry the chain to stay
+        // identifiable in the segment -- breakpoints use exactly this (the canvas concatenates the same string).
+        std::string elemPfx;
         std::map<std::string, StepSym> visible;     // 小写步名 -> 符号（自己 + 祖先）
         std::map<std::string, std::string> idName;  // 本层步 id -> 步名（诊断用）
+        std::map<std::string, const SfcStep*> byId; // this chart's step id -> step (MinTime gate)
         std::vector<std::string> ext;    // 片段编译的外部名表
         std::vector<std::pair<std::string, std::string>> decls;
         const std::vector<std::pair<std::string, std::string>>* declsPtr = nullptr;
@@ -454,6 +500,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         bool hasIl = false;
         std::map<std::string, std::string> renames;  // 小写文本名 -> 内部名
         std::map<std::string, std::string> enterVar, leaveVar;  // edgeOf 备忘
+        std::map<std::string, std::string> minGateVar;          // MinTime gate memo
         int childSeq = 0;
     };
     std::deque<Unit> units;   // deque：递归构建时引用稳定（push_back 不作废引用）
@@ -489,17 +536,18 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                     u.gate = parent->pre + "_X_" + owner->name;
                     u.ownerP = parent->pre + "_P_" + owner->name;
                     u.hostElem = parent->hostElem.empty() ? owner->id : parent->hostElem;
+                    u.elemPfx = parent->elemPfx + owner->id + "/";
                 }
                 u.pre = "$SFC_" + u.namePre;
                 if (parent != nullptr) u.visible = parent->visible;   // 先继承祖先
                 for (const auto& s : ch.steps) {
                     u.idName[s.id] = s.name;
+                    u.byId[s.id] = &s;
                     const std::string low = ToLowerCopy(s.name);
                     if (extLower.count(low) != 0 || pouLower.count(low) != 0) continue;
                     if (low.rfind("sfc_", 0) == 0 || s.name.find('$') != std::string::npos)
                         continue;   // 与内部变量命名空间撞车的步名不接管
                     StepSym sy;
-                    sy.step = &s;
                     sy.canon = s.name;
                     sy.xVar = u.pre + "_X_" + s.name;
                     sy.tVar = u.pre + "_T_" + s.name;
@@ -569,10 +617,11 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     };
     // <步>.X / <步>.T 的文本替换（跳过单引号字符串）。只认"可见步名 + 紧邻的
     // .T/.X + 后随非标识符字符"；.T 换成合成名（随后经改名表落回内部变量），
-    // .X 换成裸步名（改名表把步名映射到内部 X）。collectOnly = 预扫描：只记账
-    // 谁被 .T 引用（决定该步要不要维护 T / 装订 t0），不改文本。
-    std::set<const SfcStep*> tRef;
-    auto substStepMembers = [&](Unit& u, const std::string& in, bool collectOnly) {
+    // Text substitution for <step>.X / <step>.T (single-quoted strings skipped). Only recognizes
+    // "visible step name + adjacent .T/.X + following non-identifier char"; .T is replaced by the
+    // synthesized name (later mapped back to the internal variable via the rename table),
+    // .X 换成裸步名（改名表把步名映射到内部 X）。
+    auto substStepMembers = [&](Unit& u, const std::string& in) {
         auto identCh = [](char c) {
             return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
         };
@@ -610,8 +659,6 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                         if (isT) {
                             if (sy.tPlain.empty()) {
                                 out += ident; out += '.'; out += mem;   // 撞名：原样留
-                            } else if (collectOnly) {
-                                tRef.insert(sy.step);
                             } else {
                                 out += sy.tPlain;
                             }
@@ -631,29 +678,9 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         }
         return out;
     };
-    // 预扫描：所有会被编译的文本里谁写了 <步>.T（条件、互锁、动作体）。动作体
-    // 归属 = 第一个引用该动作的步所在单元（与第 5 节同序），可见性按那个单元算。
-    {
-        std::map<std::string, Unit*> bodyUnitOf;
-        for (Unit& u : units)
-            for (const auto& s : u.ch->steps)
-                for (const auto& as : s.actions)
-                    if (!as.action.empty())
-                        bodyUnitOf.emplace(ToLowerCopy(as.action), &u);   // 先到先得
-        for (Unit& u : units) {
-            for (const auto& t : u.ch->transitions)
-                substStepMembers(u, t.condition, true);
-            for (const auto& s : u.ch->steps)
-                for (const auto& as : s.actions)
-                    if (!TrimCopy(as.interlock).empty())
-                        substStepMembers(u, as.interlock, true);
-        }
-        for (const auto& a : c.actions) {
-            if (TrimCopy(a.body).empty()) continue;
-            const auto it = bodyUnitOf.find(ToLowerCopy(a.name));
-            if (it != bodyUnitOf.end()) substStepMembers(*it->second, a.body, true);
-        }
-    }
+    // There used to be a pre-scan pass here ("who writes <step>.T", deciding whether the step maintains
+    // T / binds t0). T is now maintained for every step (see 1.6), so that pass has nothing to ask --
+    // retired together with tRef.
 
     std::vector<IrOp>& ops = r.ops;
     auto Emit = [&](int op, const std::string& n1 = "", const std::string& n2 = "",
@@ -808,7 +835,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         // 追加 `ST <目标>` 把它存出来。累加器在段首由 IL 引擎清零，因此条件为空时
         // 等价于恒 0，而不是读到上一拍的残留值（那会让空条件偶尔为真）。
         if (langIs(t.language, "IL")) {
-            std::string text = substStepMembers(u, t.condition, false);
+            std::string text = substStepMembers(u, t.condition);
             if (!text.empty() && text.back() != '\n') text += "\n";
             text += "ST " + *target + ";";
             // 条件变量是内部名，宿主的声明表里没有它 —— 临时补一条，否则 IL
@@ -820,7 +847,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             ops.insert(ops.end(), body.begin(), body.end());
             return true;
         }
-        const std::string stmts = "IF " + substStepMembers(u, t.condition, false) +
+        const std::string stmts = "IF " + substStepMembers(u, t.condition) +
                                   " THEN\n    " + *target + " := 1;\nELSE\n    " +
                                   *target + " := 0;\nEND_IF;";
         std::vector<IrOp> body;
@@ -848,13 +875,19 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     const std::string now = rootPre + "_now";
     Emit(ir::OP_TIME_NOW, now);
 
-    // ---- 1.6 步累计激活时间 T = X ? now - t0 : 0（只给 .T 被引用/带超时的步） ----
+    // ---- 1.6 步累计激活时间 T = X ? now - t0 : 0（每一步都维护） ----
+    // Why no longer "on demand": the canvas' "step online time" is a regular online-watch criterion
+    // (the switch in CODESYS' OptionsHelper corresponds to it), and watches read the frame's slot
+    // snapshot -- with T only on steps that reference .T or have timeout/MinTime, "wanting to see
+    // another step's time" would mean "attach a timeout to it first", forcing the wrong tool for the
+    // job. The extra cost is 5 integer slot ops per step per scan, on the order of one timing
+    // qualifier action, buying deterministic readable online durations.
+    // Deactivation zeroes it (not "stops at last value"): same rule as .T semantics and 4a's elapsed.
     // 周期开始时算一次：此刻 X 还是上一拍结束的状态、t0 是该次激活的进入时刻，
     // 于是"进入那一拍 T=0、此后逐拍增长、失活归零"。段内后续（条件、守卫、超时）
     // 读到的都是本拍刚算好的值。
     for (Unit& u : units) {
         for (const auto& s : u.ch->steps) {
-            if (tRef.count(&s) == 0 && s.timeout.empty()) continue;
             const std::string tv = tVarOf(u, s.name);
             Emit(kVarToLit, tv, "", "", 0);
             Emit(kIfBitSet, xVarOf(u, s.name));
@@ -916,7 +949,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         return true;
     };
     for (Unit& u : units)
-        if (!emitActionTimesOf(u)) return r;
+        if (!emitActionTimesOf(u)) return fail();
 
     // 进入沿/离开沿（按需发射、备忘在单元里）：P/P0 守卫与定时装订/超时会在不同
     // 节里请求同一条沿，各处共用一份临时量。
@@ -932,6 +965,38 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         else       Emit(kAnd, v, t, pVarOf(u, stepName));
         m.emplace(stepName, v);
         return v;
+    };
+    // MinTime gate (CODESYS semantics): 0 while the step has been active for
+    // less than minTime, 1 once T >= minTime. Comparison mirrors the timeout
+    // monitor in 4e ("MIN > T -> not reached yet", inverted); the limit is read
+    // per cycle (literals go to the slot, variables by declared name - same
+    // rules as action times / step timeout). A step sourcing several
+    // transitions shares one gate (memoized per unit): emitted at first request,
+    // later transitions just AND the same variable.
+    auto unitMinTimeGate = [&](Unit& u, const SfcStep& s) -> std::string {
+        const auto it = u.minGateVar.find(s.name);
+        if (it != u.minGateVar.end()) return it->second;
+        const std::string lim = u.pre + "_mnt_" + s.name;
+        const std::string gv = u.pre + "_mng_" + s.name;
+        const std::string t = TrimCopy(s.minTime);
+        long long ms = 0;
+        std::string perr;
+        if (ParseTimeText(TimeKind::Time, t, &ms, &perr)) {
+            Emit(kVarToLit, lim, "", "", ms);
+        } else {   // validation confirmed a project variable (match the declared
+                   // spelling to keep the case)
+            for (const auto& n : externalVars)
+                if (IEquals(n, t.c_str())) {
+                    Emit(kVarToVar, lim, n);
+                    break;
+                }
+        }
+        Emit(kVarToLit, gv, "", "", 1);
+        Emit(kIfVarGrtVar, lim, tVarOf(u, s.name));   // MIN > T -> not reached yet
+        Emit(kVarToLit, gv, "", "", 0);
+        Emit(kEndIf);
+        u.minGateVar.emplace(s.name, gv);
+        return gv;
     };
     // 定时量槽名 _<kind>_<动作>_<步>（与 1.5 的动作时间槽 _at_ 同构；同一
     //（动作, 步）挂多次同一限定符时槽同名 —— 各处先写后读，顺序发射不互相污染）
@@ -950,22 +1015,31 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         std::vector<std::string> fireVars(ch.transitions.size());
         for (size_t i = 0; i < ch.transitions.size(); ++i) {
             const SfcTransition& t = ch.transitions[i];
+            // span start of the transition's main block (condition + fire); see SfcElementSpan
+            const size_t spanFirst = ops.size();
             if (!checkTransitionLang(
                     t, u.ctxPfx + "转换 " + t.id + "（" + endpDesc(u, t) + "）条件"))
-                return r;
+                return fail();
             std::string condVar;
-            if (!CompileCondition(u, t, static_cast<int>(i), &condVar)) return r;
+            if (!CompileCondition(u, t, static_cast<int>(i), &condVar)) return fail();
             // fire = 条件 AND 所有源步激活（多源 = 并行汇合，IEC 双横线语义）
+            // Source-step contribution for steps with MinTime: X AND T >= MIN
+            // (CODESYS: outgoing transitions are not judged before the minimum
+            // activation time). T comes from 1.6, the gate from unitMinTimeGate.
             const std::string f = u.pre + "_f" + std::to_string(i);
             Emit(kVarToVar, f, condVar);
             for (const auto& fid : t.from) {
                 const auto it = u.idName.find(fid);
                 if (it == u.idName.end()) continue;  // 校验已拦截
                 Emit(kAnd, f, f, xVarOf(u, it->second));
+                const auto sit = u.byId.find(fid);
+                if (sit == u.byId.end() || sit->second->minTime.empty()) continue;
+                Emit(kAnd, f, f, unitMinTimeGate(u, *sit->second));
             }
             // 子图：宿主步失活 → 全部 fire 熄灭（步方程还要再乘一道 gate 兜底）
             if (u.owner != nullptr) Emit(kAnd, f, f, u.gate);
             fireVars[i] = f;
+            r.elementSpans.push_back({u.elemPfx + t.id, int(spanFirst), int(ops.size())});
         }
 
         // ---- 2.5 同源转换优先级互斥 ----
@@ -1030,6 +1104,8 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             Emit(kAnd, pe, pe, pen);
         }
         for (const auto& s : ch.steps) {
+            // span start of the step's main block (in/out resolution + state equation); see SfcElementSpan
+            const size_t stepSpanFirst = ops.size();
             const std::string inV = u.pre + "_in_" + s.name;
             const std::string outV = u.pre + "_out_" + s.name;
             bool hasIn = false, hasOut = false;
@@ -1066,6 +1142,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 Emit(kAnd, u2, u2, u.gate);
             }
             Emit(kVarToVar, xVarOf(u, s.name), u2);
+            r.elementSpans.push_back({u.elemPfx + s.id, int(stepSpanFirst), int(ops.size())});
         }
 
         // ---- 3.5 进入沿/离开沿与定时量装订 ----
@@ -1083,22 +1160,9 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         //            换成显式 armed 位 + 绝对截止时刻：T#0ms 就是"立即"。
         //   DS    —— 再在离开沿撤表（SD 不撤，这是两个限定符的定义差别），见 4d。
         //   SL    —— 置位与复位表在 4b/4c，因为同拍 S/R 冲突要 R 优先。
-        //   t0 还喂 T（.T 引用）与步超时 —— 这些步一并装订；只在需要时，产物不乱加。
+        //   t0 also feeds T (every step's cumulative active time needs it; see 1.6) and step timeouts -- so it is bound per step.
         {
-            std::set<std::string> needT0;
             for (const auto& s : ch.steps) {
-                if (!s.timeout.empty() || tRef.count(&s) != 0) {
-                    needT0.insert(s.name);
-                    continue;
-                }
-                for (const auto& as : s.actions)
-                    if (as.qualifier == "L" || as.qualifier == "D") {
-                        needT0.insert(s.name);
-                        break;
-                    }
-            }
-            for (const auto& s : ch.steps) {
-                if (needT0.count(s.name) == 0) continue;
                 Emit(kIfBitSet, unitEdgeOf(u, s.name, true));
                 Emit(kVarToVar, u.pre + "_t0_" + s.name, now);
                 Emit(kEndIf);
@@ -1292,7 +1356,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                         u.ext.push_back(plain);
                         u.renames[ToLowerCopy(plain)] = ilv;
                         const std::string stmts =
-                            "IF " + substStepMembers(u, as.interlock, false) +
+                            "IF " + substStepMembers(u, as.interlock) +
                             " THEN\n    " + plain + " := 1;\nELSE\n    " + plain +
                             " := 0;\nEND_IF;";
                         const std::string ilctx =
@@ -1302,7 +1366,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                         std::vector<IrOp> ilbody;
                         if (!CompileSt(u, seg, stmts, ilctx, &ilbody,
                                        u.hostElem.empty() ? s.id : u.hostElem))
-                            return r;
+                            return fail();
                         RebaseFragment(ilbody, static_cast<long long>(ops.size()));
                         ops.insert(ops.end(), ilbody.begin(), ilbody.end());
                         const std::string icv = u.pre + "_icv_" + a.name + "_" + s.name;
@@ -1320,6 +1384,21 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                     }
                     contribute(cv);
                 }
+                // Entry/exit action cells (CODESYS E/X): run once on the step's
+                // activation / deactivation edge. Shares the very same edge
+                // variables as qualifiers P/P0 (unitEdgeOf), so subchart gating
+                // and edge memoization come for free. Interlock/indicators are
+                // association-level concepts - a cell has no association, so
+                // neither applies.
+                for (int edge = 0; edge < 2; ++edge) {
+                    const std::string& ref = edge == 0 ? s.entryAction : s.exitAction;
+                    if (ref.empty() || !IEquals(ref.c_str(), a.name.c_str())) continue;
+                    if (bodyUnit == nullptr) {
+                        bodyUnit = &u;
+                        firstElem = u.hostElem.empty() ? s.id : u.hostElem;
+                    }
+                    contribute(unitEdgeOf(u, s.name, edge == 0));
+                }
             }
         }
         if (!hasGuard) continue;  // 未被任何步引用（校验已报错）
@@ -1328,14 +1407,14 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         if (a.body.find_first_not_of(" \t\r\n") != std::string::npos) {
             Unit& bu = *bodyUnit;
             const std::string ctxName = bu.ctxPfx + "动作 " + a.name;
-            if (!checkActionLang(a, ctxName)) return r;
+            if (!checkActionLang(a, ctxName)) return fail();
             const std::string seg = "SFC_" + pouName + "_A_" + a.name;
             const bool asIl = actionLangIsIl(a);
-            const std::string text = substStepMembers(bu, a.body, false);
+            const std::string text = substStepMembers(bu, a.body);
             std::vector<IrOp> body;
             if (!(asIl ? CompileIl(bu, seg, text, ctxName + "（IL）", &body, firstElem)
                        : CompileSt(bu, seg, text, ctxName, &body, firstElem)))
-                return r;
+                return fail();
             Emit(kIfBitSet, guard);
             RebaseFragment(body, static_cast<long long>(ops.size()));
             ops.insert(ops.end(), body.begin(), body.end());
@@ -1352,11 +1431,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
 
     Emit(kEndOfProgram);
 
-    if (!r.errors.empty()) {
-        r.ok = false;
-        r.ops.clear();
-        return r;
-    }
+    if (!r.errors.empty()) return fail();
     r.ok = true;
     return r;
 }

@@ -91,7 +91,25 @@ public:
     // AttachOperandCompleter 给一个输入框挂上补全，候选为空时什么都不做
     //（于是"独立跑 ldmicro"与"编辑器里"两种情形共用同一条调用路径）。
     static QStringList OperandWords();
+    // 结构化候选（类型/地址/作用域，输入助手的地址列与分组用）：宿主注册了
+    // SetOperandTableCallback 就从钩子取；没注册时由 OperandWords 的纯名表
+    // 转换而来（type/addr 空、local=-1 未知）—— 两种来源对助手是同一形状
+    // （LdOperandCandidate 定义在 ldmicro.h，本文件不重复声明）。
+    static QVector<LdOperandCandidate> OperandEntries();
     static void AttachOperandCompleter(QLineEdit* edit);
+    // Panel-side export of the operand input assistant (the "..." button). Like
+    // Dialogs::ShowInsertAssistant, Dialogs::ShowOperandAssistant is not in
+    // LD_EXPORT (it is an internal ladder-lib dialog); editor-side "..." buttons
+    // must go through this service face. true = user picked; *out holds the name.
+    // 结构化候选重载：带类型/地址/作用域（地址列与局部/全局分组生效）。
+    static bool ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
+                                     const QString& title, const QString& cur,
+                                     QString* out, QWidget* parent = nullptr);
+    // 老签名（纯名表）保留：外部调用方不必跟着改；内部转成结构化候选
+    // （type/addr 空、local 未知）。
+    static bool ShowOperandAssistant(const QStringList& words, const QString& title,
+                                     const QString& cur, QString* out,
+                                     QWidget* parent = nullptr);
     // ---- 双击/右键 ST_CALL 盒 -> 打开被调 POU 的源码编辑页 ----
     // 宿主（编辑器）注册钩子：返回 1 = 已打开（工程/源码级库 POU）；0 = 打不了
     // （内建标准/扩展库 POU、目录里查无此名），调用方退回参数映射对话框。
@@ -423,10 +441,14 @@ public:
     // ---- CODESYS NWLTextCell：画布文本单元的就地编辑写回口 ----
     // kind 与 DrawWidget::TextCellHit::kind 同口径（0 类型名 / 1 实例名 /
     // 2 输入实参 / 3 输出目标），idx = 引脚行号，formal = 形参名（kind 2/3）。
-    // 空串 = 清成"未连接"。纯数据接口（无弹窗）：DrawWidget 的编辑面板与
-    // --shot 夹具共用。仿真/监视态不受理（与逐 case 补判过的插入动作同口径）。
+    // empty string = clear to "unconnected".
+    // Variable slots (those BoxOperandHint recognizes among 2/3/4) pass, before write-back, the SAME
+    // symbol gate as the property dialogs: undeclared names go to the editor for lookup and an
+    // "add variable" prompt as needed. blockedBySymbol (may be null) tells the caller "the symbol
+    // 而不是当成普通写回失败静默丢掉。仿真/监视态不受理（与逐 case 补判过的插入
+    // actions verified case-by-case).
     bool BoxEditTextAt(ElemLeaf *box, int kind, int idx, const QString &formal,
-                       const QString &text);
+                       const QString &text, bool *blockedBySymbol = nullptr);
     // ---- 书签/断点（CODESYS BookmarkMgr / IHasModifiableBreakpoints）----
     // 都不走撤销栈（与 CODESYS 一致）；atRung<0 = 光标所在梯级。
     void ToggleBookmarkAtRung(int atRung = -1);

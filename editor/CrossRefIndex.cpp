@@ -68,7 +68,7 @@ void CollectDecls(const ladderapp::ProjectDoc& doc, DeclMap& globals, LocalMap& 
 {
     for (const auto& g : doc.globals) {
         const QString n = Ld(g.name);
-        globals.insert(n.toLower(), DeclKey{n, Ld(g.type), QStringLiteral("全局")});
+        globals.insert(n.toLower(), DeclKey{n, Ld(g.type), QObject::tr("全局")});
     }
     for (const auto& p : doc.pous) {
         const QString pou = Ld(p.name);

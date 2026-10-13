@@ -294,6 +294,30 @@ bool EditorServices::ShowInsertAssistant(const QList<StCallPouInfo>& cat,
     return Dialogs::ShowInsertAssistant(cat, out, parent) != FALSEQ;
 }
 
+// Operand-side input-assistant export (see maincontrols.h): same reason as the
+// one above - the Dialogs class is not LD_EXPORT, so the editor side (the "..."
+// button on an SFC transition condition) enters through here.
+bool EditorServices::ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
+                                          const QString& title, const QString& cur,
+                                          QString* out, QWidget* parent) {
+    return Dialogs::ShowOperandAssistant(entries, title, cur, out, parent) != FALSEQ;
+}
+
+// 老签名（纯名表）：转成结构化候选（type/addr 空、local=-1 未知），
+// 助手行为与"纯名形态"一致（不分组、地址列空白）。
+bool EditorServices::ShowOperandAssistant(const QStringList& words,
+                                          const QString& title, const QString& cur,
+                                          QString* out, QWidget* parent) {
+    QVector<LdOperandCandidate> entries;
+    entries.reserve(words.size());
+    for(const QString& w : words) {
+        LdOperandCandidate e;
+        e.name = w;
+        entries.push_back(std::move(e));
+    }
+    return Dialogs::ShowOperandAssistant(entries, title, cur, out, parent) != FALSEQ;
+}
+
 //-----------------------------------------------------------------------------
 // 插入运算框 EN/ENO 选择（工具箱复选框设置；Circuit::AddMath/AddCmp/AddMove 读取）
 //-----------------------------------------------------------------------------
@@ -754,13 +778,13 @@ void MainControl::BuildLdFbdMenu()
         connect(a, &QAction::triggered, this, [this, code] { ProcessMenu(code); });
     };
     // 引擎里没有对应概念的：照 CODESYS 摆出来但置灰，tooltip 说清为什么
-    const auto no = [this](const QString& t, const char* why,
+    const auto no = [this](const QString& t, const QString& why,
                            const QKeySequence& k = QKeySequence(),
                            const char* icon = nullptr) {
         QAction* a = LdFbdMenu->addAction(t);
         if(!k.isEmpty()) a->setShortcut(k);   // 置灰项的快捷键不会生效，纯展示
         a->setEnabled(false);
-        a->setToolTip(QString::fromUtf8(why));
+        a->setToolTip(why);
         SetMenuIcon(a, icon);
     };
     const QKeySequence N;                    // 与既有命令抢键的项：不给快捷键
@@ -788,13 +812,13 @@ void MainControl::BuildLdFbdMenu()
     ok(QObject::tr("Insert Empty Box Operation"), MNU_INSERT_EMPTY_BOX, QKeySequence(QStringLiteral("Ctrl+Shift+B")), "m_ins_box_e");
     ok(QObject::tr("Insert Box Operation with EN/ENO"), MNU_INSERT_BOX_ENENO, QKeySequence(QStringLiteral("Ctrl+Shift+E")), "m_ins_box_en");
     no(QObject::tr("Insert Empty Box Operation with EN/ENO"),
-       "运算块的 EN/ENO 只有一维开关，无此独立形态", N, "m_ins_box_en");
+       QObject::tr("运算块的 EN/ENO 只有一维开关，无此独立形态"), N, "m_ins_box_en");
     no(QObject::tr("Insert Parallel Box Below"),
-       "并联支路用“插入分支/并联触点”", QKeySequence(QStringLiteral("Ctrl+Shift+N")), "m_par_box");
+       QObject::tr("并联支路用“插入分支/并联触点”"), QKeySequence(QStringLiteral("Ctrl+Shift+N")), "m_par_box");
     no(QObject::tr("Insert Parallel EnEn Box Below"),
-       "同上", N, "m_par_box");
+       QObject::tr("同上"), N, "m_par_box");
     no(QObject::tr("Insert Execution Box"),
-       "执行块与运算块在本梯级模型里是同一种元素", QKeySequence(QStringLiteral("Ctrl+Shift+X")), "m_exec_box");
+       QObject::tr("执行块与运算块在本梯级模型里是同一种元素"), QKeySequence(QStringLiteral("Ctrl+Shift+X")), "m_exec_box");
     ok(QObject::tr("Add Input"), MNU_ST_CALL_ADD_INPUT, QKeySequence(QStringLiteral("Ctrl+Q")), "m_box_in");
     LdFbdMenu->addSeparator();
 
@@ -843,9 +867,9 @@ void MainControl::BuildLdFbdMenu()
     ok(QObject::tr("Edit Network Title"), MNU_RUNG_EDIT_TITLE, QKeySequence(QStringLiteral("Ctrl+Shift+T")), "m_ed_title");
     ok(QObject::tr("Edit Network Comment"), MNU_RUNG_EDIT_COMMENT, QKeySequence(QStringLiteral("Ctrl+Shift+C")), "m_ed_comment");
     no(QObject::tr("Set Branch Start"),
-       "支路起点由拉线决定，无独立命令", QKeySequence(QStringLiteral("Ctrl+D")), "m_branch");
+       QObject::tr("支路起点由拉线决定，无独立命令"), QKeySequence(QStringLiteral("Ctrl+D")), "m_branch");
     no(QObject::tr("Toggle Parallel Mode"),
-       "本梯级模型无并行编辑模式", N, "m_par_box");
+       QObject::tr("本梯级模型无并行编辑模式"), N, "m_par_box");
     LdFbdMenu->addSeparator();
 
     // 本地仿真（画布内嵌解释器）：库自己那份 SimulateMenu 是挂在**隐藏的主菜单**
@@ -860,6 +884,9 @@ void MainControl::BuildLdFbdMenu()
     // 点不动的条目却不说为什么，比不摆更让人困惑。
     {
         QMenu* sim = sub(QObject::tr("Local Simulation"), "m_sim_mode");
+        // Stable, text-independent anchor for probes/tests: the visible title is
+        // translated (zh "本机仿真"), so lookups must not match on caption text.
+        sim->setObjectName(QStringLiteral("ldLocalSimMenu"));
         sim->setToolTipsVisible(true);
         sim->addAction(SimulationModeMenu);
         sim->addAction(StartSimulationMenu);
@@ -2027,6 +2054,17 @@ bool MainControl::BoxEditExtraInputAt(ElemLeaf *box, int idx, const QString &tex
     if(IsSimulate() || IsMonitor() || box == nullptr) return false;
     if(idx < 0 || idx >= MAX_BOX_EXTRA_INS || idx >= box->d.math.extraCount)
         return false;
+    // Same symbol gate as inline editing (BoxEditTextAt): this path is the QInputDialog fallback for
+    // when the extended row is not registered as a text cell (the group folded into [+n]); it used to
+    // write the text straight into extraIn, so an undeclared new variable neither prompted nor got
+    // declared. Math-family extended arguments are value slots -- the hint follows ShowMathDialog: NUM.
+    const QString val = text.trimmed();
+    if(!val.isEmpty()) {
+        const int hint = BoxOperandHint(_circuit->LeafWhichOf(box), 2, 3 + idx);
+        if(hint >= 0 &&
+           !EditorServices::CheckOperandNames(QStringList(val), hint))
+            return false;   // blocked by the gate: don't write back
+    }
     const QByteArray utf8 = text.left(MAX_NAME_LEN - 1).toUtf8();
     CHANGING_PROGRAM(
         memset(box->d.math.extraIn[idx], 0, MAX_NAME_LEN);
@@ -2041,14 +2079,39 @@ bool MainControl::BoxEditExtraInputAt(ElemLeaf *box, int idx, const QString &tex
 // Circuit::EditBoxText 里（它自己 UndoRemember），这里只做"仿真/监视态不受理"
 // 的门控与写后广播 —— 与 MNU_UPDATE_STCALL_PARAMS 那两条同款，不再套
 // CHANGING_PROGRAM（那会记两步撤销：一步空动作）。
-// 写回后必须 NotifyOperandsCommitted：宿主按新操作数名立刻重算"未声明"红线，
+//
+// Before writing back, EditorServices::CheckOperandNames must pass (LD_NAME_ASK): this path used to
+// send only LD_NAME_DONE -- "recompute red lines once the name is already in the element" -- so an
+// undeclared new variable neither popped "add variable" nor got silently declared: the canvas looks
+// fixed while the variable table has no such entry. The property dialogs (Coil/Contacts/Simple/
+// Lut/Servo...) and the toolbox/variable-table drops (DropOperandAtCursor) all pass this gate;
+// inline editing was the one that missed it. Slot semantics come from BoxOperandHint, the same
+// table as the dialogs.
+//
+// 写回后仍要 NotifyOperandsCommitted：宿主按新操作数名立刻重算"未声明"红线，
 // 否则编辑完名字要等到下一次编译才变色。
 //-----------------------------------------------------------------------------
 bool MainControl::BoxEditTextAt(ElemLeaf *box, int kind, int idx,
-                                const QString &formal, const QString &text)
+                                const QString &formal, const QString &text,
+                                bool *blockedBySymbol)
 {
     _thisControl = this;
+    if(blockedBySymbol != nullptr) *blockedBySymbol = false;
     if(IsSimulate() || IsMonitor() || box == nullptr) return false;
+    const QString val = text.trimmed();
+    if(!val.isEmpty() && _circuit != nullptr) {
+        const int hint = BoxOperandHint(_circuit->LeafWhichOf(box), kind, idx);
+        // As in ContactsDialog, allow this POU's timer/counter instance names: that is LDmicro's own
+        // instance namespace (codegen reads its $name_bit); the project symbol table never has them.
+        const QByteArray utf8 = val.toUtf8();
+        const bool tcInstance = kind == 4 &&
+                                EditorServices::IsTimerCounterOperand(utf8.constData());
+        if(hint >= 0 && !tcInstance &&
+           !EditorServices::CheckOperandNames(QStringList(val), hint)) {
+            if(blockedBySymbol != nullptr) *blockedBySymbol = true;
+            return false;   // blocked by the gate: don't write back; wait for the user to rename
+        }
+    }
     if(_circuit->EditBoxText(box, kind, idx, formal, text) != TRUEQ) return false;
     EditorServices::ProgramChanged();
     EditorServices::NotifyOperandsCommitted();

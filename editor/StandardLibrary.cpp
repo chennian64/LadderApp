@@ -115,10 +115,10 @@ QList<StCallPouInfo> StandardLibraryCatalog()
         return QObject::tr("%1：IN 为 TRUE 时计时，PT 到时按 %2 输出 Q；ET 为已计时间。")
             .arg(QString::fromLatin1(kind),
                  QString::fromLatin1(kind) == QLatin1String("TON")
-                     ? QStringLiteral("置位 Q")
+                     ? QObject::tr("置位 Q")
                      : (QString::fromLatin1(kind) == QLatin1String("TOF")
-                            ? QStringLiteral("在 IN 落沿后延时断开 Q")
-                            : QStringLiteral("输出一个定宽脉冲 Q")));
+                            ? QObject::tr("在 IN 落沿后延时断开 Q")
+                            : QObject::tr("输出一个定宽脉冲 Q")));
     };
     c << entry("Standard", "Timer", "TON", true, MNU_INSERT_TON,
                timerDoc("TON"),
@@ -195,61 +195,61 @@ QList<StCallPouInfo> StandardLibraryCatalog()
     // ---- stengine 认识、但没有专属梯形图元件的内建函数：落地为 ST_CALL 盒 ----
     struct FnRow { const char* n; const char* group; const char* doc; };
     const FnRow fns[] = {
-        {"ABS",   "Mathematical Function", "绝对值"},
-        {"SQRT",  "Mathematical Function", "平方根"},
-        {"EXP",   "Mathematical Function", "e 的 N 次幂"},
-        {"LN",    "Mathematical Function", "自然对数"},
-        {"LOG",   "Mathematical Function", "常用对数"},
-        {"SIN",   "Mathematical Function", "正弦"},
-        {"COS",   "Mathematical Function", "余弦"},
-        {"TAN",   "Mathematical Function", "正切"},
-        {"ASIN",  "Mathematical Function", "反正弦"},
-        {"ACOS",  "Mathematical Function", "反余弦"},
-        {"ATAN",  "Mathematical Function", "反正切"},
-        {"MIN",   "Mathematical Function", "取较小值"},
-        {"MAX",   "Mathematical Function", "取较大值"},
-        {"TRUNC", "Mathematical Function", "截断取整"},
-        {"ROUND", "Mathematical Function", "四舍五入"},
-        {"CEIL",  "Mathematical Function", "向上取整"},
-        {"FLOOR", "Mathematical Function", "向下取整"},
-        {"SEL",   "Miscellaneous",         "按 G 在 IN0/IN1 之间选择"},
-        {"MUX",   "Miscellaneous",         "按 K 从 IN0..IN7 里选一个"},
+        {"ABS",   "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "绝对值")},
+        {"SQRT",  "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "平方根")},
+        {"EXP",   "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "e 的 N 次幂")},
+        {"LN",    "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "自然对数")},
+        {"LOG",   "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "常用对数")},
+        {"SIN",   "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "正弦")},
+        {"COS",   "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "余弦")},
+        {"TAN",   "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "正切")},
+        {"ASIN",  "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "反正弦")},
+        {"ACOS",  "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "反余弦")},
+        {"ATAN",  "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "反正切")},
+        {"MIN",   "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "取较小值")},
+        {"MAX",   "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "取较大值")},
+        {"TRUNC", "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "截断取整")},
+        {"ROUND", "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "四舍五入")},
+        {"CEIL",  "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "向上取整")},
+        {"FLOOR", "Mathematical Function", QT_TRANSLATE_NOOP("QObject", "向下取整")},
+        {"SEL",   "Miscellaneous",         QT_TRANSLATE_NOOP("QObject", "按 G 在 IN0/IN1 之间选择")},
+        {"MUX",   "Miscellaneous",         QT_TRANSLATE_NOOP("QObject", "按 K 从 IN0..IN7 里选一个")},
     };
     for(const FnRow& f : fns)
         c << entry("Standard", f.group, f.n, false, 0,
                    QObject::tr("%1（stengine 内建函数，插入为 ST 调用盒）")
-                       .arg(QString::fromUtf8(f.doc)),
+                       .arg(QObject::tr(f.doc)),
                    {In("IN1", "REAL"), In("IN2", "REAL"), Out("OUT", "REAL")});
 
     // ---- 过程控制（无专属梯形图元件，插入为 ST 调用盒；与库 IecLib.cpp 同名同参）----
     struct PidRow { const char* n; const char* doc;
                     std::initializer_list<StCallParamInfo> ps; };
     const PidRow pids[] = {
-        {"DERIVATIVE", "微分：XOUT 为 XIN 对时间的微分（CYCLE 为采样周期，s）",
+        {"DERIVATIVE", QT_TRANSLATE_NOOP("QObject", "微分：XOUT 为 XIN 对时间的微分（CYCLE 为采样周期，s）"),
          {In("RUN"), In("XIN", "REAL"), In("CYCLE", "TIME"), Out("XOUT", "REAL")}},
-        {"INTEGRAL", "积分：RUN 时累加 XIN，R1 复位到 X0",
+        {"INTEGRAL", QT_TRANSLATE_NOOP("QObject", "积分：RUN 时累加 XIN，R1 复位到 X0"),
          {In("RUN"), In("R1"), In("XIN", "REAL"), In("X0", "REAL"),
           In("CYCLE", "TIME"), Out("Q"), Out("XOUT", "REAL")}},
-        {"PID", "PID 调节：AUTO 时按 KP/TR/TD 闭环输出，手动时跟踪 X0",
+        {"PID", QT_TRANSLATE_NOOP("QObject", "PID 调节：AUTO 时按 KP/TR/TD 闭环输出，手动时跟踪 X0"),
          {In("AUTO"), In("PV", "REAL"), In("SP", "REAL"), In("X0", "REAL"),
           In("KP", "REAL"), In("TR", "REAL"), In("TD", "REAL"),
           In("CYCLE", "TIME"), Out("XOUT", "REAL")}},
-        {"RAMP", "斜坡：RUN 时经 TR 时长从当前值匀变到 X1，BUSY 指示进行中",
+        {"RAMP", QT_TRANSLATE_NOOP("QObject", "斜坡：RUN 时经 TR 时长从当前值匀变到 X1，BUSY 指示进行中"),
          {In("RUN"), In("X0", "REAL"), In("X1", "REAL"),
           In("TR", "TIME"), In("CYCLE", "TIME"), Out("BUSY"), Out("XOUT", "REAL")}},
-        {"HYSTERESIS", "滞回：XIN1 与 XIN2 的差超 EPS 才翻转，防抖动的 BOOL 输出",
+        {"HYSTERESIS", QT_TRANSLATE_NOOP("QObject", "滞回：XIN1 与 XIN2 的差超 EPS 才翻转，防抖动的 BOOL 输出"),
          {In("XIN1", "REAL"), In("XIN2", "REAL"), In("EPS", "REAL"), Out("Q")}},
-        {"RTC", "实时时钟：IN 上升沿装载 PDT，CDT = PDT + 其后流逝的时间；"
+        {"RTC", QT_TRANSLATE_NOOP("QObject", "实时时钟：IN 上升沿装载 PDT，CDT = PDT + 其后流逝的时间；"
                 "IN=FALSE 时 CDT 跟随当前时间（引脚名刻意用 IEC 第 2 版的 IN，"
-                "避免与隐式使能门 EN 撞名）",
+                "避免与隐式使能门 EN 撞名）"),
          {In("IN"), In("PDT", "DT"), Out("Q"), Out("CDT", "DT")}},
-        {"SEMA", "信号量：CLAIM 抢占，RELEASE 释放，BUSY 指示已被占用",
+        {"SEMA", QT_TRANSLATE_NOOP("QObject", "信号量：CLAIM 抢占，RELEASE 释放，BUSY 指示已被占用"),
          {In("CLAIM"), In("RELEASE"), Out("BUSY")}},
     };
     for(const PidRow& p : pids)
         c << entry("Standard", "Process Control", p.n, true, 0,
                    QObject::tr("%1（IEC 61131-3 标准功能块，插入为 ST 调用盒）")
-                       .arg(QString::fromUtf8(p.doc)),
+                       .arg(QObject::tr(p.doc)),
                    p.ps);
 
     // ---- 触点/线圈：CODESYS 里不是"库条目"，但输入助手里给个入口更顺手 ----

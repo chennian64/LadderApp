@@ -94,12 +94,16 @@ void Dialogs::ShowResetDialog(char *name)
     NameTextbox->setValidator(
         new QRegularExpressionValidator(QRegularExpression("[a-zA-Z0-9_]+")));
 
-    if(name[0] == 'T') {
-        TypeTimerRadio->setChecked(TRUEQ);
-    } else{
+    // The name is stored with a 'T'/'C' prefix (name+1 is the user-visible part). Empty fields (AddReset
+    // inserts empty now) must display as an empty string -- reading name+1 directly would consume the
+    // next malloc'd byte (AllocLeaf runs no in-class initializers); the old default "T1" used to cover
+    // this up.
+    if(name[0] == 'C') {
         TypeCounterRadio->setChecked(TRUEQ);
+    } else {
+        TypeTimerRadio->setChecked(TRUEQ);   // empty / 'T' / old value: default to timer
     }
-    NameTextbox->setText(name + 1);
+    NameTextbox->setText(name[0] != '\0' ? name + 1 : "");
     NameTextbox->setFocus();
 
     int ret = Dialogs::Exec(ResetDialog);
@@ -107,16 +111,19 @@ void Dialogs::ShowResetDialog(char *name)
     {
         case QDialog::Accepted:
         {
-            if(TypeTimerRadio->isChecked())
-            {
-                name[0] = 'T';
-            }else {
-                name[0] = 'C';
+            // Leaving the name empty = clear back to "unnamed" (matching the insert default; intcode.cpp's
+            // ELEM_RES stops it at compile time and prompts a double-click fill). Must not land as the bare
+            // prefix "T"/"C" -- that is a nonexistent timer/counter name and would silently add a variable.
+            const QByteArray u = NameTextbox->text().trimmed().toUtf8();
+            if(u.isEmpty()) {
+                name[0] = '\0';
+            } else {
+                name[0] = TypeTimerRadio->isChecked() ? 'T' : 'C';
+                // 字段是 MAX_NAME_LEN 宽；以前写死 16，长名字被静默截成另一个复位
+                // 目标，而且 strncpy 超长时不写终止符。收口到 LdUtil::CopyBack。
+                LdUtil::CopyBack(name + 1, static_cast<size_t>(MAX_NAME_LEN - 1),
+                                 u.constData());
             }
-            // 字段是 MAX_NAME_LEN 宽；以前写死 16，长名字被静默截成另一个复位目标，
-            // 而且 strncpy 超长时不写终止符。收口到 LdUtil::CopyBack。
-            const QByteArray u = NameTextbox->text().toUtf8();
-            LdUtil::CopyBack(name + 1, static_cast<size_t>(MAX_NAME_LEN - 1), u.constData());
         }
         break;
         case QDialog::Rejected:

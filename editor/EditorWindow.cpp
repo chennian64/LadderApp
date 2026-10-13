@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QClipboard>     // LD 的系统剪贴板（跨工程粘贴）
 #include <QCloseEvent>
+#include <QDateTime>     // deadline of the virtual-PLC connect retry
 #include <QComboBox>
 #include <QMimeData>
 #include <QDockWidget>
@@ -24,8 +25,9 @@
 #include <QPageLayout>   // 导出 PDF（QPdfWriter 的页面版式）
 #include <QPageSize>
 #include <QPdfWriter>
-#include <QPrintDialog>  // 打印梯形图（文件→打印）
+#include <QPrintDialog>  // 打印当前图形页（文件→打印）
 #include <QPrinter>
+#include <QProcess>      // language switch "restart now": startDetached launches a new instance
 #include <QPushButton>
 #include <QSettings>
 #include <QRegularExpression>
@@ -69,6 +71,7 @@
 #include "SymbolConfigDialog.h"
 #include "CrossRef.h"
 #include "EditorSettings.h"
+#include "AppLanguage.h"   // UI language (Options > General: preference persisted, restart-to-apply hint)
 #include "NetworkConfigDialog.h"
 #include "OptionsDialog.h"
 #include "Theme.h"
@@ -76,6 +79,7 @@
 #include "IlEditor.h"
 #include "IlHighlighter.h"
 #include "MessagePanel.h"
+#include "DiagI18n.h"
 #include "PouDialogs.h"
 #include "ProjectExplorer.h"
 #include "SfcEditor.h"
@@ -87,6 +91,7 @@
 #include "StPouEditor.h"
 #include "ToolboxWidget.h"
 #include "PouDeclPane.h"
+#include "RuntimeExe.h"       // LocateLadderRuntimeExe / FreeLoopbackPort / RuntimeLauncher
 #include "StandardLibrary.h"
 #include "VarScope.h"
 #include "VarScope.h"
@@ -168,7 +173,7 @@ QString IdentPattern() { return QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"); }
 std::string ExpandTypesSource(const std::string& text, const std::string& projDir,
                               QString* incErr)
 {
-    ladderapp::StIncludeMap inc(QStringLiteral("类型").toStdString());
+    ladderapp::StIncludeMap inc(QObject::tr("类型").toStdString());
     if (!inc.Expand(text, projDir, projDir)) {
         if (incErr != nullptr) {
             *incErr = QString();
@@ -315,21 +320,29 @@ std::string ProjDirOf(const QString& filePath)
 }
 
 // 数据类型（TYPE）页签名（非标识符，不会与 POU 名冲突）
-const QString kTypesTabName = QStringLiteral("数据类型");
-const QString kConfigTabName = QStringLiteral("配置");
+const QString kTypesTabName = QObject::tr("数据类型");
+const QString kConfigTabName = QObject::tr("配置");
 // 资源使用表页签名
-const QString kResTabName = QStringLiteral("资源使用表");
+const QString kResTabName = QObject::tr("资源使用表");
 // 工程配置页签名（非标识符，不会与 POU 名冲突）
-const QString kGlobalsTabName = QStringLiteral("全局变量");
-const QString kTasksTabName = QStringLiteral("任务配置");
+const QString kGlobalsTabName = QObject::tr("全局变量");
+const QString kTasksTabName = QObject::tr("任务配置");
 const QString kEtherCatTabName = QStringLiteral("EtherCAT");
-const QString kMotionTabName = QStringLiteral("运动组态");
-const QString kNetTopoTabName = QStringLiteral("网络组态");
-const QString kRetainTabName = QStringLiteral("掉电保持变量");
-const QString kSymbolsTabName = QStringLiteral("符号配置");
-const QString kHsioTabName = QStringLiteral("本地高速IO");
+const QString kMotionTabName = QObject::tr("运动组态");
+const QString kNetTopoTabName = QObject::tr("网络组态");
+const QString kRetainTabName = QObject::tr("掉电保持变量");
+const QString kSymbolsTabName = QObject::tr("符号配置");
+const QString kHsioTabName = QObject::tr("本地高速IO");
 
 // ---- POU 编译（与 runtime::LoadAndCompile 同构，供检查/调试共用） ----
+// Element -> ops compile-time spans: same shape as FbdNodeSpan / SfcElementSpan
+// (key = canvas element id, [firstOp, lastOp) in emission order). The host only splats it into a per-op ownership table for the debug session.
+struct PouElementSpan {
+    std::string key;
+    int firstOp = 0;
+    int lastOp = 0;   // exclusive
+};
+
 struct PouBuild {
     bool ok = false;
     std::vector<ladderapp::IrOp> ops;
@@ -374,6 +387,10 @@ struct PouBuild {
     std::vector<ladderapp::StMethodResult> methods;
     // LD：完整编译产物（符号表供外部变量集推导）
     ladderapp::IrProgram ldIr;
+    // FBD/SFC: element -> ops compile-time spans (the map behind canvas breakpoints / pause echo).
+    // **Compile-time** indices: a load-time ExpandStCalls rewrites the op arrays and voids them all,
+    // so they are splatted into the per-op ownership table once inside buildDebugImage and never exported.
+    std::vector<PouElementSpan> elementSpans;
 };
 
 // 编译产物 -> 调用侧签名 / 链接目录项。三处宿主（checkSyntax / startDebug /
@@ -1235,6 +1252,10 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
             return out;
         }
         out.ops = std::move(r.ops);
+        // Node id -> ops span: a breakpoint lands on the first Op emitted by that node (same key
+        // convention as errorElements / FbdEditor::HighlightElement)
+        for (const auto& s : r.nodeSpans)
+            out.elementSpans.push_back({s.nodeId, s.firstOp, s.lastOp});
         out.ok = true;
         return out;
     }
@@ -1283,6 +1304,10 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
             return out;
         }
         out.ops = std::move(r.ops);
+        // Step id / transition id -> ops span (same key convention as SfcError::element and
+        // SfcScene::HighlightElement, so breakpoints and diagnostic jumps cannot fork into two rules)
+        for (const auto& s : r.elementSpans)
+            out.elementSpans.push_back({s.element, s.firstOp, s.lastOp});
         out.ok = true;
         return out;
     }
@@ -1461,14 +1486,17 @@ EditorWindow::EditorWindow()
                 "tb_export");
     SetMenuIcon(fileMenu->addAction(tr("导入 PLCopen XML…"), this, &EditorWindow::importPlcOpenXml),
                 "tb_import");
-    // 导出当前梯形图（PNG/PDF）：PLCopen 那条明确跳过 LD —— 图形语言的"带出去"
-    // 一直是缺口（此前只有 --shot 测试模式能整幅出图）。
-    SetMenuIcon(fileMenu->addAction(tr("导出当前梯形图…"), this,
+    // Export the current graphic page (PNG/PDF): LD canvas grab / SFC/FBD
+    // full-scene render - one shared "full-canvas" path (the PLCopen route
+    // explicitly skips graphic languages; this is the only take-out channel,
+    // and before this only --shot could render a full page).
+    SetMenuIcon(fileMenu->addAction(tr("导出当前图形页…"), this,
                                     &EditorWindow::exportLadderImage),
                 "tb_export");
-    // 打印（CODESYS 文件→打印的轻量口径）：与导出同一条整幅渲染路径，
-    // 落点换成 QPrinter 按页宽等比分页
-    SetMenuIcon(fileMenu->addAction(tr("打印梯形图…"), QKeySequence::Print, this,
+    // Print (lightweight take on CODESYS File > Print): same full-canvas
+    // render + pagination as export, with the sink being a QPrinter
+    // (QPrintDialog picks the printer).
+    SetMenuIcon(fileMenu->addAction(tr("打印当前图形页…"), QKeySequence::Print, this,
                                     &EditorWindow::printLadder),
                 "tb_export");
     fileMenu->addSeparator();
@@ -1565,8 +1593,10 @@ EditorWindow::EditorWindow()
     QMenu* pouMenu = m_menuBar->addMenu(tr("工程(&P)"));
     SetMenuIcon(pouMenu->addAction(tr("新建 POU…"), QKeySequence::New, this, &EditorWindow::addPou),
                 "pou_new");
-    SetMenuIcon(pouMenu->addAction(tr("全局变量…"), this, &EditorWindow::editGlobals),
-                "globals");
+    QAction* globalsAct =
+        pouMenu->addAction(tr("全局变量…"), this, &EditorWindow::editGlobals);
+    globalsAct->setObjectName(QStringLiteral("ewGlobalsAct"));   // stable probe/test anchor (the visible text varies with language)
+    SetMenuIcon(globalsAct, "globals");
     SetMenuIcon(pouMenu->addAction(tr("任务配置…"), this, &EditorWindow::editTasks),
                 "taskcfg");
     SetMenuIcon(pouMenu->addAction(tr("EtherCAT 配置…"), this, &EditorWindow::etherCatConfig),
@@ -1624,13 +1654,14 @@ EditorWindow::EditorWindow()
     // 用户看不到"登录 / 下载 / 复位"这些动词。两条在线通路各自的入口分得很清：
     //   登录/退出/应用工程改动/复位/仿真 -> 本机运行时（EtherCatMonitor 的引擎）
     //   下载/在线修改                    -> 已连接的远程设备（LA1，设备管理器）
+    //   Virtual PLC (current project)    -> launch a runtime child process (--fake), then the device path
     m_onlineMenu = m_menuBar->addMenu(tr("在线(&O)"));
     m_actLogin = m_onlineMenu->addAction(tr("登录到运行时"), this,
                                          &EditorWindow::onlineLogin);
     m_actLogin->setShortcut(QKeySequence(QStringLiteral("Alt+F8")));
     SetMenuIcon(m_actLogin, "tb_run");
     m_actLogin->setStatusTip(tr("装载当前工程并起扫描线程"
-                                "（要一键连/断请用工具条的“连接运行”，它占 F9）"));
+                                "（要一键连/断请用工具条的“连接运行”）"));
     m_actLogout = m_onlineMenu->addAction(tr("退出在线"), this,
                                           &EditorWindow::onlineLogout);
     m_actLogout->setShortcut(QKeySequence(QStringLiteral("Ctrl+F8")));
@@ -1673,6 +1704,13 @@ EditorWindow::EditorWindow()
                               "运行时装载时就定了，换模式要先退出在线"));
     SetMenuIcon(m_actSim, "tb_monitor");
     m_onlineMenu->addSeparator();
+    m_actVplc = m_onlineMenu->addAction(tr("虚拟 PLC（当前工程）"), this,
+                                        &EditorWindow::toggleVirtualPlc);
+    m_actVplc->setCheckable(true);
+    m_actVplc->setStatusTip(tr("拉起 ladderRuntime.exe（--fake --io virtual）跑当前工程，"
+                               "并经 LA1 连进设备管理器 —— 模拟现场、不碰真实硬件"));
+    SetMenuIcon(m_actVplc, "device");
+    m_onlineMenu->addSeparator();
     // 原"设备"菜单只有这一条，且下载/登录都在此处了，就并进来（少一档菜单，
     // 也让"设备管理器"出现在用户找它的那个位置）
     SetMenuIcon(m_onlineMenu->addAction(tr("设备管理器…"), this,
@@ -1698,13 +1736,15 @@ EditorWindow::EditorWindow()
     m_actStep->setShortcut(QKeySequence(Qt::Key_F10));
     m_actStepLine->setShortcut(QKeySequence(Qt::Key_F11));
     m_actStop->setShortcut(QKeySequence("Shift+F5"));
-    // 断点：模型在 LD 页控件里，本窗口只做转发（insertLdElement 已带"非 LD 页"
-    // 兜底提示）。不绑 F9 —— 该键归工具栏"连接运行"，画布里那条 F9 不受影响。
+    // Breakpoints: the model lives in the LD page widget; this window only forwards (insertLdElement
+    // already carries the non-LD-page fallback tip). No F9 binding here -- on a canvas F9 is claimed
+    // by the canvas itself via ShortcutOverride (toggle breakpoint); elsewhere it stays with the
+    // toolbar's connect & run.
     dbgMenu->addSeparator();
     m_actBpToggle = dbgMenu->addAction(
         tr("切换断点"), this, [this] { insertLdElement(MNU_BREAKPOINT_TOGGLE); });
     SetMenuIcon(m_actBpToggle, "m_bp");
-    m_actBpToggle->setStatusTip(tr("在当前元件/梯级上切换断点（LD 画布里也可用 F9）"));
+    m_actBpToggle->setStatusTip(tr("在当前元件/梯级上切换断点（画布上也可用 F9）"));
     m_actBpDisable = dbgMenu->addAction(
         tr("禁用/启用断点"), this, [this] { insertLdElement(MNU_BREAKPOINT_DISABLE); });
     SetMenuIcon(m_actBpDisable, "m_bp_off");
@@ -1761,8 +1801,12 @@ EditorWindow::EditorWindow()
     connect(lightAct, &QAction::triggered, this,
             [this] { applyTheme(ladderapp::Theme::Light); });
     toolMenu->addSeparator();
-    SetMenuIcon(toolMenu->addAction(tr("选项…"), this, &EditorWindow::showOptions),
-                "config");
+    QAction* optionsAct =
+        toolMenu->addAction(tr("选项…"), this, &EditorWindow::showOptions);
+    // Stable, text-independent anchor for probes/tests: the caption is
+    // translated (en "Options…"), so lookups must not match on text.
+    optionsAct->setObjectName(QStringLiteral("ewOptionsAct"));
+    SetMenuIcon(optionsAct, "config");
 
     // ---- 窗口 ----
     // 此前完全没有这一档：切页签只能点标签、停靠布局关一次软件就全复位。
@@ -1984,6 +2028,11 @@ EditorWindow::EditorWindow()
     connect(m_dbg, &StDebugger::paused, this, &EditorWindow::onDebugPaused);
     connect(m_dbg, &StDebugger::cycleFinished, this, &EditorWindow::onDebugCycleFinished);
 
+    // Free-run driver for local simulation. The 30ms tick only paces UI refresh; scan ticks are
+    // caught up to the wall clock in debugRunTick (interpreter clock 1ms/tick), decoupling speed from refresh rate.
+    m_dbgRunTimer.setInterval(30);
+    connect(&m_dbgRunTimer, &QTimer::timeout, this, &EditorWindow::debugRunTick);
+
     // ST 支持刷新 debounce（补全词表/ST_CALL 目录）。单发是 debounce 的语义
     // 本体：start() 重置计时，缺 setSingleShot 会退化成 300ms 常驻轮询，
     // 每次触发都全量重编 FB/FUNCTION 与各 LD POU 的 IR。
@@ -2078,6 +2127,18 @@ void EditorWindow::ApplyLdCursorStyle()
     EditorServices::SetLdCursorStyle(
         ladderapp::EditorSettings::LdCodesysStyle());
     // 风格只影响绘制层（占位符渲染/插入点刻线）：作废内容版本让画布整幅重绘
+    for (DrawWidget* dw : findChildren<DrawWidget*>())
+        dw->MarkContentDirty();
+}
+
+//-----------------------------------------------------------------------------
+// "操作数尺寸"改过（工具→选项→编辑器 → OperandSizesDialog 确定）。
+// 库侧 LdSetOperandSizes 已落盘并改了进程级内存态；度量不在
+// RungFingerprint 里，只作废指纹画布仍按旧格子排版，必须整幅重算 ——
+// MarkContentDirty 会清指纹/显示矩阵/实参方块登记表，下一次绘制全量重建。
+//-----------------------------------------------------------------------------
+void EditorWindow::ApplyLdOperandSizes()
+{
     for (DrawWidget* dw : findChildren<DrawWidget*>())
         dw->MarkContentDirty();
 }
@@ -2326,6 +2387,102 @@ void EditorWindow::toggleSimulation()
     updateOnlineMenuState();
 }
 
+// ---- Virtual PLC (current project) --------------------------------------------
+// The whole-project flavor of BasicInstrPanel's "launch ladderRuntime.exe --fake --io virtual":
+// it runs the project being edited instead of a fixed test fixture, and uses the device manager's LA1 path -
+// download / online edit / force / remote debug all follow the existing paths. The runtime only
+// loads from disk, so prepareOnlineDoc's save gate runs first; the breakpoint map is frozen at download
+// time, so a full download is repeated after the handshake to align m_devDbgImage with the device IR (see onlineDownload).
+void EditorWindow::toggleVirtualPlc()
+{
+    if (m_vplc && m_vplc->state() != RuntimeLauncher::NotRunning) {
+        stopVirtualPlc();
+        statusBar()->showMessage(tr("虚拟 PLC 已停止"), 6000);
+        return;
+    }
+    if (m_filePath.isEmpty() && !saveProjectAs()) return;  // never saved to disk: give it a home first
+    if (!prepareOnlineDoc(true)) return;                   // ask to save when dirty
+    const QString exe = LocateLadderRuntimeExe();
+    if (exe.isEmpty()) {
+        ShowCritical(tr("虚拟 PLC"),
+                     tr("找不到 ladderRuntime.exe（先构建 ladderRuntime 目标）"));
+        return;
+    }
+    const quint16 port = FreeLoopbackPort();
+    if (port == 0) {
+        statusBar()->showMessage(tr("取不到空闲端口"), 6000);
+        return;
+    }
+    m_vplcPort = port;
+    m_vplcLog = QDir::tempPath() + QStringLiteral("/ladderapp_vplc.log");
+    if (!m_vplc) m_vplc = std::make_unique<RuntimeLauncher>();
+    // --project is mandatory: without one (and without a startup project) the runtime exits immediately (main.cpp)
+    const QStringList args{
+        QStringLiteral("--project"),    m_filePath,
+        QStringLiteral("--fake"),       QStringLiteral("--io"),
+        QStringLiteral("virtual"),      QStringLiteral("--cycleUs"),
+        QStringLiteral("1000"),         QStringLiteral("--devport"),
+        QString::number(port),
+        // the device manager uses LA1 only; Modbus/OPC UA are off so they don't hold their default ports
+        QStringLiteral("--modbusport"), QStringLiteral("0"),
+        QStringLiteral("--uaport"),     QStringLiteral("0") };
+    m_vplc->start(exe, args, m_vplcLog);
+    if (!m_vplc->waitForStarted(5000)) {
+        ShowCritical(tr("虚拟 PLC"),
+                     tr("子进程没起来：%1").arg(m_vplc->errorString()));
+        return;
+    }
+    m_msgs->AddMessage(MessagePanel::Info,
+                       tr("虚拟 PLC 已启动（LA1 端口 %1，日志 %2）")
+                           .arg(port)
+                           .arg(QDir::toNativeSeparators(m_vplcLog)));
+    m_vplcAutoDl = true;
+    openDeviceManager();                       // idempotent: just switches to the tab when it already exists
+    // devport starts listening only after the project is loaded/compiled, so a direct connect usually hits "not listening yet":
+    // retry every 300ms like BasicInstrPanel, giving up once the deadline passes
+    m_vplcDeadline = QDateTime::currentMSecsSinceEpoch() + 60000;
+    if (m_vplcRetry == nullptr) {
+        m_vplcRetry = new QTimer(this);
+        m_vplcRetry->setInterval(300);
+        connect(m_vplcRetry, &QTimer::timeout, this, &EditorWindow::vplcConnectTick);
+    }
+    vplcConnectTick();
+    m_vplcRetry->start();
+}
+
+void EditorWindow::vplcConnectTick()
+{
+    if (m_devicePage == nullptr) return;
+    if (m_devicePage->IsConnected()) {         // handshake done: onDeviceConnectionChanged takes over
+        m_vplcRetry->stop();
+        return;
+    }
+    if (QDateTime::currentMSecsSinceEpoch() > m_vplcDeadline) {
+        m_vplcRetry->stop();
+        m_vplcAutoDl = false;
+        statusBar()->showMessage(tr("虚拟 PLC 连接超时，日志 %1")
+                                     .arg(QDir::toNativeSeparators(m_vplcLog)), 10000);
+        return;
+    }
+    // ConnectTo aborts the previous socket: an in-flight handshake must be left alone (same criterion as BasicInstrPanel)
+    if (!m_devicePage->IsConnecting())
+        m_devicePage->ConnectTo(QStringLiteral("127.0.0.1"), m_vplcPort);
+}
+
+void EditorWindow::stopVirtualPlc()
+{
+    m_vplcAutoDl = false;
+    if (m_vplcRetry != nullptr) m_vplcRetry->stop();
+    if (m_devicePage != nullptr) m_devicePage->Disconnect();
+    if (m_vplc && m_vplc->state() != RuntimeLauncher::NotRunning) {
+        // must really wait for exit: an orphan would hold the port and burn CPU (the BasicInstrPanel lesson)
+        m_vplc->terminate();
+        if (!m_vplc->waitForFinished(3000)) m_vplc->kill();
+        m_vplc->waitForFinished(2000);
+    }
+    if (m_actVplc != nullptr) m_actVplc->setChecked(false);
+}
+
 void EditorWindow::updateOnlineMenuState()
 {
     if (m_onlineMenu == nullptr) return;
@@ -2365,6 +2522,9 @@ void EditorWindow::updateOnlineMenuState()
         m_actSim->setToolTip(up ? tr("运行时装载时已定了模式，换模式要先退出在线")
                                 : QString());
     }
+    if (m_actVplc != nullptr)
+        m_actVplc->setChecked(m_vplc != nullptr &&
+                              m_vplc->state() != RuntimeLauncher::NotRunning);
     updateValueCmdState();
 }
 
@@ -2506,7 +2666,13 @@ void EditorWindow::refreshSettingMenuChecks()
 
 void EditorWindow::showOptions()
 {
-    if (m_options == nullptr) m_options = new OptionsDialog(this);
+    if (m_options == nullptr) {
+        m_options = new OptionsDialog(this);
+        // "操作数尺寸…"子对话框在编辑器页内就地应用（库侧落盘），这里只接
+        // "该重算了"的信号让各 LD 画布作废布局缓存。对话框是单例，只接一次
+        connect(m_options, &OptionsDialog::ldOperandSizesChanged, this,
+                &EditorWindow::ApplyLdOperandSizes);
+    }
     m_options->Load();
     // 快捷键表按菜单栏里真实的 QAction 生成：本程序不支持改键位，但"哪个命令占着
     // 哪个键"要能一次看全 —— LD/FBD 菜单挂进来时会因撞键被摘掉快捷键，
@@ -2551,6 +2717,26 @@ void EditorWindow::showOptions()
     if (v.radix != ladderapp::DisplayRadix()) applyDisplayRadix(v.radix);
     if (m_finder != nullptr) m_finder->SetMatchOptions(v.findCase, v.findWord, v.findRegex);
     refreshSettingMenuChecks();
+
+    // UI language (applies on restart): remember the current effective language code, compare after writing -
+    // unchanged (e.g. Auto -> zh_CN on a Chinese system) means no nag; only a real change prompts a restart.
+    const QString langBefore = ladderapp::ResolvedLanguageCode();
+    ladderapp::SetUiLanguagePref(v.language);
+    if (langBefore != ladderapp::ResolvedLanguageCode()) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Information);
+        box.setWindowTitle(tr("界面语言"));
+        box.setText(tr("界面语言已更改，重启编辑器后生效。"));
+        QPushButton* restartBtn = box.addButton(tr("立即重启"), QMessageBox::AcceptRole);
+        box.addButton(tr("稍后"), QMessageBox::RejectRole);
+        box.exec();
+        // go through the normal close flow (confirmDiscard handles unsaved projects); only on a real close launch the new instance,
+        // a cancelled close keeps the current language, with the preference on disk taking effect next start.
+        if (box.clickedButton() == restartBtn && close()) {
+            QProcess::startDetached(QCoreApplication::applicationFilePath(), QStringList());
+            qApp->quit();
+        }
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -2712,8 +2898,9 @@ void EditorWindow::buildDocks()
         addDockToggle(msg, tr("消息面板"), "msg_panel");
         addDockToggle(m_dbgDock, tr("调试面板"), "debug_panel");
         addDockToggle(m_edgeDock, tr("微分监视器"), "tb_monitor");
-        // 这里原来挂着一个"连接/断开运行时"(F9)：CODESYS 的登录/退出本来就属于
-        // "在线"档，F9 已搬到 在线→登录到运行时（同一个键，老习惯不变）。
+        // A "connect/disconnect runtime" button used to hang at this spot. Runtime control now lives
+        // in the toolbar's connect & run (which owns F9) plus the status-bar runtime widgets; the
+        // Online menu keeps login/logout (Alt+F8 / Ctrl+F8) as in CODESYS.
     }
     syncMonitor();
     updateMonitorState();
@@ -2778,14 +2965,18 @@ void EditorWindow::buildDebugPanel()
     auto* bpRow = new QHBoxLayout;
     m_dbgBpTable = new QTableWidget(0, 2, panel);
     m_dbgBpTable->setObjectName(QStringLiteral("dbgBpTable"));
-    m_dbgBpTable->setHorizontalHeaderLabels({tr("POU"), tr("行")});
+    m_dbgBpTable->setHorizontalHeaderLabels({tr("POU"), tr("位置")});
     m_dbgBpTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_dbgBpTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_dbgBpTable->verticalHeader()->setVisible(false);
     m_dbgBpTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_dbgBpTable->setMaximumHeight(96);
-    m_dbgBpTable->setToolTip(tr("断点目前只对 ST/IL 的源码行成立（图形语言还没有就地断点 "
-                                "UI）；设备调试按下载期固化的映射把行号换算成段内指令号下发"));
+    // the ST/IL column holds doc lines, FBD/SFC hold canvas element ids (the one F9 marked). Both
+    // coordinate systems fold into (seg,pc) on the way to the device: lines through opDocLines,
+    // element keys through opElements (the same ownership table the local session uses, so a device
+    // run and a local run stop on the same Op).
+    m_dbgBpTable->setToolTip(tr("ST/IL 按源码行、FBD/SFC 按画布元素（选中后 F9 切换）；"
+                                "设备调试按下载期固化的映射把两者换算成段内指令号下发"));
     bpRow->addWidget(m_dbgBpTable, 1);
     auto* bpBtns = new QVBoxLayout;
     m_btnBpSend = new QPushButton(tr("下发断点"), panel);
@@ -2806,6 +2997,12 @@ void EditorWindow::buildDebugPanel()
                 if (sp->Body() != nullptr) sp->Body()->ClearBreakpoints();
             } else if (auto* se = qobject_cast<StEditor*>(tab.editor)) {
                 se->ClearBreakpoints();
+            } else if (auto* fe = qobject_cast<FbdEditor*>(tab.editor)) {
+                // canvas marks: now that element breakpoints are sent to the device too, "clear all"
+                // must take them or the device keeps stopping at marks the table no longer shows
+                fe->ClearBreakpoints();
+            } else if (auto* sfe = qobject_cast<SfcEditor*>(tab.editor)) {
+                sfe->ClearBreakpoints();
             }
         }
         collectBreakpoints();   // 本机会话（若在跑）同步换表
@@ -3157,6 +3354,25 @@ void EditorWindow::insertFromToolbox(const QString& id)
         statusBar()->showMessage(tr("FBD 图节点须在 FBD 页签中使用"), 4000);
         return;
     }
+    if (id.startsWith(QStringLiteral("sfc:"))) {
+        // SFC elements (step / macro step / branch leg): double-click drops at the current SFC page's view center; drag-drop goes through
+        // SfcEditor's viewport event filter (it resolves the element from the drop point, see SfcScene::DropStep)
+        QWidget* cur = m_tabs->currentWidget();
+        for (const auto& [name, tab] : m_pouTabs) {
+            (void)name;
+            if (tab.page != cur) continue;
+            if (auto* se = qobject_cast<SfcEditor*>(tab.editor)) {
+                if (!se->InsertToolboxElement(id.mid(4)))
+                    statusBar()->showMessage(
+                        tr("落点上没有能接住的元素（画布只读，或那枚步没有可分支的出边）"),
+                        4000);
+            } else
+                statusBar()->showMessage(tr("SFC 元素须在 SFC 页签中使用"), 4000);
+            return;
+        }
+        statusBar()->showMessage(tr("SFC 元素须在 SFC 页签中使用"), 4000);
+        return;
+    }
     if (id.startsWith(QStringLiteral("pou:"))) {
         // 扩展指令（IecExtensionLibrary 的 POU）：双击工具箱条目的落地路由。
         // 形参接口从 EditorServices 目录取 —— refreshStSupport 把扩展库与工程 POU
@@ -3405,6 +3621,18 @@ QWidget* EditorWindow::createPouPage(const ladderapp::PouDoc& pou, PouTab* out)
         e->SetNameGate([this, fbdPou](const QString& text, QWidget* parent) {
             return gateGraphNames(fbdPou, text, parent, true);
         });
+        // Canvas "write value / force value" menu in online/debug state: the delivery rule is the exact same one the debug panel and LD canvas use
+        // (writeOrForceVar dispatches by path: local runtime / device LA1 / local-sim forcing table).
+        // the canvas only hands over the variable name and value text - three copies of the dispatch would drift.
+        e->SetValueWriteHook([this](const QString& name, const QString& text,
+                                    bool force, QString* why) {
+            if (!writeOrForceVar(name, text, force, why)) return false;
+            // refresh a frame right after the write so the chip reflects the cell immediately; a debug session parked on a
+            // breakpoint will not advance by itself, and "no reaction on click" reads as "the value did not get in".
+            pushForceMarks();
+            if (m_dbg != nullptr && m_dbg->Active()) refreshDebugVars();
+            return true;
+        });
         // 双击/右键 POU 块 -> 打开被调 POU 的源码编辑页（工程/源码级库 POU；
         // 内建库查无此名时给一句提示，别让"点了没反应"）
         connect(e, &FbdEditor::pouSourceRequested, this,
@@ -3425,9 +3653,12 @@ QWidget* EditorWindow::createPouPage(const ladderapp::PouDoc& pou, PouTab* out)
             e->LoadFrom(ch);
         // 转换条件与动作体是一段 ST 表达式（可以引用多个变量），所以 asWord=false：
         // 由 gateGraphNames 用 ST 扫描器把里面的未声明名逐个挑出来。
+        // When the condition language is IL (SfcTransition::language) the IL table
+        // is used instead - otherwise mnemonics like LD/STN get rejected as
+        // undeclared names (the dialog passes isIl from its language combo).
         const QString sfcPou = QString::fromStdString(pou.name);
-        e->SetNameGate([this, sfcPou](const QString& text, QWidget* parent) {
-            return gateGraphNames(sfcPou, text, parent, false);
+        e->SetNameGate([this, sfcPou](const QString& text, QWidget* parent, bool isIl) {
+            return gateGraphNames(sfcPou, text, parent, false, LD_OPER_HINT_ANY, isIl);
         });
         out->editor = e;
         editorWidget = e;
@@ -3605,8 +3836,30 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
             e->SetNodeErrors({});
             m_stRefreshTimer.start(300);
         });
+        // F9 toggled a breakpoint: the summary table and both sessions (local table swap / device push) must follow.
+        // breakpoints do not dirty the project - a breakpoint is not a semantic edit, and dirtying would turn "toggled a breakpoint" into "project has unsaved changes".
+        connect(e, &FbdEditor::breakpointsChanged, this, [this] {
+            onBreakpointsEdited();
+            collectBreakpoints();
+        });
+        // Refused canvas action (e.g. F9 with nothing to toggle): transient status-bar hint.
+        connect(e, &FbdEditor::hintMessage, this, [this](const QString& text) {
+            statusBar()->showMessage(text, 4000);
+        });
     } else if (auto* e = qobject_cast<SfcEditor*>(editor)) {
-        connect(e, &SfcEditor::contentChanged, this, [this] { setDirty(true); });
+        // same rule as FBD: any chart edit clears the diagnostic badges - they describe the **old** chart,
+        // and leaving red dots after an edit reports an error that no longer exists
+        connect(e, &SfcEditor::contentChanged, this, [this, e] {
+            setDirty(true);
+            e->SetMarkedElements({});
+        });
+        connect(e, &SfcEditor::breakpointsChanged, this, [this] {
+            onBreakpointsEdited();
+            collectBreakpoints();
+        });
+        connect(e, &SfcEditor::hintMessage, this, [this](const QString& text) {
+            statusBar()->showMessage(text, 4000);
+        });
     }
     Q_UNUSED(name);
 }
@@ -4069,6 +4322,14 @@ void EditorWindow::closeDeviceTab()
 void EditorWindow::onDeviceConnectionChanged(bool up, const QString& text)
 {
     updateOnlineMenuState();   // 下载/在线修改 的目标就是这条 LA1 连接
+    // Final step of the virtual PLC: the --project process is loaded, but the breakpoint map only hardens at download
+    // time - after the handshake, one full download aligns m_devDbgImage with the device IR.
+    // the connect-retry timer stops here too (IsConnected already holds; the next tick would stop it anyway).
+    if (up && m_vplcAutoDl) {
+        m_vplcAutoDl = false;
+        if (m_vplcRetry != nullptr) m_vplcRetry->stop();
+        onlineDownload(false);
+    }
     // 调试目标下拉跟着连接走：设备项未连接时仍然列出（"为什么不能选它"比"没有这一项"
     // 更好回答），tooltip 直接说去哪儿连。
     if (m_dbgTarget != nullptr) {
@@ -4101,6 +4362,10 @@ int EditorWindow::startDebugAndStep(int steps)
 {
     startDebug();
     if (!m_dbg->Active()) return 0;
+    // automation needs stepping semantics: the free run armed by startDebug stops, one full tick first, then a single line
+    // (same convention as the old "start = run the first cycle"; the stepping assertions do not change).
+    stopDebugFreeRun();
+    m_dbg->StepCycle();
     int line = 0;
     for (int i = 0; i < steps; ++i) {
         m_dbg->StepLine();
@@ -4346,7 +4611,8 @@ void EditorWindow::buildToolBars()
         // F9 落在这条开关上（不是"在线→登录到运行时"）：F9 一直是"连/断"的肌肉
         // 记忆，而登录项在已在线时是置灰的 —— 置灰项占着活键就成了死键。
         QAction* toggle = addBtn(main, "tb_monitor", tr("连接运行"),
-                   tr("连接/断开运行时（F9，也可用状态栏的连接按钮）"),
+                   tr("连接/断开运行时（画布外按 F9；画布上按 F9 是切换断点。"
+                      "也可用状态栏的连接按钮）"),
                    [this] {
                        if (m_monitor == nullptr) return;
                        if (m_monitor->Connected()) m_monitor->Disconnect();
@@ -4574,6 +4840,7 @@ void EditorWindow::rebuildEditorToolBar()
         a->setToolTip(tip.isEmpty() ? text : tip);
         a->setStatusTip(a->toolTip());
         connect(a, &QAction::triggered, this, [fn] { fn(); });
+        return a;
     };
 
     if (kind == QStringLiteral("ld")) {
@@ -4608,9 +4875,11 @@ void EditorWindow::rebuildEditorToolBar()
                [this] { insertLdElement(0x120); });
         addBtn("block", tr("运算块"), tr("插入 POU/FB 调用块（可编辑引脚）"),
                [this] { insertLdElement(0x52); });
-        addBtn("block", tr("空运算块"),
-               tr("插入不带 EN/ENO 的运算块（空框；走输入助手选指令/POU/FB）"),
-               [this] { insertLdElement(0x128); });
+        QAction* emptyBoxAct =
+            addBtn("block", tr("空运算块"),
+                   tr("插入不带 EN/ENO 的运算块（空框；走输入助手选指令/POU/FB）"),
+                   [this] { insertLdElement(0x128); });
+        emptyBoxAct->setObjectName(QStringLiteral("ewTbEmptyBox"));   // stable probe/test anchor
         addBtn("search", tr("输入助手"), tr("打开输入助手选择指令 / 变量"),
                [this] {
                    if (MainControl* mc = activeLdControl()) mc->InsertViaAssistant();
@@ -4767,6 +5036,31 @@ void EditorWindow::syncMonitor()
     }
 }
 
+// Online accumulated active time: the compiler maintains $SFC_<pou>_T_<step> for **each step** (ms, logical clock,
+// see SfcCompiler 1.6 - the same number .T references, step timeouts and timer qualifiers read, so this canvas
+// duration and the L/D checks inside actions cannot contradict each other). Text only for the active step: the slot
+// resets on deactivation, and a "T#0ms" line on every grey step is noise, not information.
+// sub-chart cells use slot names like $sfc_<pou>_M0_t_<step>, and anchoring the prefix at "_t_" after the pou name excludes them
+// (same rule as the _x_ case above: sub-chart step activity is not in this frame's live set anyway).
+static QMap<QString, QString> LiveSfcStepTimes(
+    const QString& pouName, const QSet<QString>& liveNames,
+    const std::map<std::string, long long>& values)
+{
+    QMap<QString, QString> out;
+    if (liveNames.isEmpty() || values.empty()) return out;
+    const QString prefix = QStringLiteral("$sfc_") + pouName.toLower() +
+                           QStringLiteral("_t_");
+    for (const auto& v : values) {
+        const QString k = QString::fromStdString(v.first).toLower();
+        if (!k.startsWith(prefix)) continue;
+        const QString step = k.mid(prefix.size());
+        if (!liveNames.contains(step)) continue;
+        if (v.second <= 0) continue;   // the entry tick is 0, nothing worth showing
+        out.insert(step, QStringLiteral("T#%1ms").arg(v.second));
+    }
+    return out;
+}
+
 // 从一帧监控快照里挑出根 SFC 单元**当前为真的转换**：编译器给每个转换条件生成
 // BOOL 槽 sfc_<pou>_t<下标>（SfcCompiler::CompileCondition，IF 分支里写 1/0），
 // 值非零即条件为真；下标按 SfcChart.transitions 的顺序，取对应转换的 id。
@@ -4856,6 +5150,8 @@ void EditorWindow::onMonitorVars(const std::map<std::string, long long>& values,
                 }
             }
             se->SetLiveSteps(live);
+            // accumulated time of active steps (CODESYS "step online time"): the _t_ slots in the same frame snapshot
+            se->SetLiveStepTimes(LiveSfcStepTimes(kv.first, live, values));
             // 转换条件真值着色（空快照时正则匹配为空集，顺带取消高亮）
             se->SetLiveTransitions(LiveSfcTransitions(kv.first, values, se));
         } else if (tab.lang == ladderapp::PouLanguage::Fbd) {
@@ -4872,7 +5168,7 @@ void EditorWindow::onMonitorVars(const std::map<std::string, long long>& values,
     // （F / p）推给 LD 画布 —— 强制可能来自本帧之外的其他入口（声明表、调试面板），
     // 所以每帧同步一次而不是只在"我们自己的下发动作"后同步。
     if (!text.empty()) m_lastValueText = text;
-    pushLdMarks();
+    pushForceMarks();
 }
 
 void EditorWindow::showMonitor()
@@ -5072,7 +5368,7 @@ void EditorWindow::onDeclForce(const QString& pouName, const QString& name,
             say(ok ? MessagePanel::Info : MessagePanel::Error,
                 ok ? tr("仿真已强制 %1 = %2（撤除前程序写入被盖回）").arg(name, value)
                    : tr("仿真无法强制 %1 = %2：%3").arg(name, value, w));
-            pushLdMarks();
+            pushForceMarks();
             return;
         }
     }
@@ -5191,13 +5487,13 @@ void EditorWindow::openPrepareValueDialog(const QString& name)
         const QString next = effTrue ? QStringLiteral("FALSE") : QStringLiteral("TRUE");
         if (!cur.isEmpty() && next.compare(cur, Qt::CaseInsensitive) == 0) {
             m_ldPrepared.remove(name);
-            pushLdMarks();
+            pushForceMarks();
             statusBar()->showMessage(
                 tr("%1 的准备值与当前值相同，不设准备值").arg(name), 5000);
             return;
         }
         m_ldPrepared.insert(name, next);
-        pushLdMarks();
+        pushForceMarks();
         statusBar()->showMessage(
             tr("%1 准备值 = %2（Ctrl+F7 写入值 / F7 强制值）").arg(name, next), 6000);
         return;
@@ -5209,7 +5505,7 @@ void EditorWindow::openPrepareValueDialog(const QString& name)
     switch (dlg.Chosen()) {
     case PrepareValueDialog::DeletePrepared:
         m_ldPrepared.remove(name);
-        pushLdMarks();
+        pushForceMarks();
         statusBar()->showMessage(tr("已删除 %1 的准备值").arg(name), 4000);
         return;
     case PrepareValueDialog::ReleaseForce: {
@@ -5219,7 +5515,7 @@ void EditorWindow::openPrepareValueDialog(const QString& name)
         else
             statusBar()->showMessage(
                 tr("解除 %1 的强制失败：%2").arg(name, why), 6000);
-        pushLdMarks();
+        pushForceMarks();
         return;
     }
     case PrepareValueDialog::Prepare:
@@ -5232,13 +5528,13 @@ void EditorWindow::openPrepareValueDialog(const QString& name)
         // CODESYS：准备值与当前值相同就不显示准备值（等于什么都没准备）
         if (!cur.isEmpty() && v.compare(cur, Qt::CaseInsensitive) == 0) {
             m_ldPrepared.remove(name);
-            pushLdMarks();
+            pushForceMarks();
             statusBar()->showMessage(
                 tr("%1 的准备值与当前值相同，不设准备值").arg(name), 5000);
             return;
         }
         m_ldPrepared.insert(name, v);
-        pushLdMarks();
+        pushForceMarks();
         statusBar()->showMessage(
             tr("%1 准备值 = %2（Ctrl+F7 写入值 / F7 强制值）").arg(name, v), 6000);
         return;
@@ -5267,7 +5563,7 @@ void EditorWindow::applyLdPrepared(bool asForce)
             errs << tr("%1（%2）").arg(it.key(), why);
         }
     }
-    pushLdMarks();
+    pushForceMarks();
     if (errs.isEmpty())
         statusBar()->showMessage(
             asForce ? tr("已强制 %1 个值（带 F 标记，Alt+F7 释放）").arg(okN)
@@ -5282,21 +5578,21 @@ void EditorWindow::releaseLdForces()
 {
     if (m_monitor != nullptr && m_monitor->Connected()) {
         const auto n = m_monitor->ReleaseAllForces();
-        pushLdMarks();
+        pushForceMarks();
         statusBar()->showMessage(n > 0 ? tr("已释放 %1 个强制值").arg(n)
                                        : tr("当前没有强制值"), 5000);
         return;
     }
     if (m_dbgMode == DbgMode::Remote && m_devicePage != nullptr) {
         m_devicePage->RequestReleaseAllForces([this](bool, const QString&) {
-            pushLdMarks();
+            pushForceMarks();
         });
         statusBar()->showMessage(tr("已请求设备侧释放全部强制"), 5000);
         return;
     }
     if (m_dbg != nullptr && m_dbg->Active()) {
         const auto n = m_dbg->ReleaseAll();
-        pushLdMarks();
+        pushForceMarks();
         statusBar()->showMessage(n > 0 ? tr("已释放 %1 个强制值").arg(n)
                                        : tr("当前没有强制值"), 5000);
         return;
@@ -5306,7 +5602,7 @@ void EditorWindow::releaseLdForces()
         if (auto* sim = mc->GetSimulate();
             sim != nullptr && sim->IsInSimulateMode()) {
             const int n = sim->LocalReleaseAllForces();
-            pushLdMarks();
+            pushForceMarks();
             statusBar()->showMessage(n > 0 ? tr("已释放 %1 个强制值").arg(n)
                                            : tr("当前没有强制值"), 5000);
             return;
@@ -5315,7 +5611,7 @@ void EditorWindow::releaseLdForces()
     statusBar()->showMessage(tr("当前没有在线的运行时，无可释放的强制"), 4000);
 }
 
-void EditorWindow::pushLdMarks()
+void EditorWindow::pushForceMarks()
 {
     const std::map<std::string, std::string> forced = currentForceTexts();
     std::map<std::string, std::string> prep;
@@ -5323,10 +5619,17 @@ void EditorWindow::pushLdMarks()
         prep[it.key().toStdString()] = it.value().toStdString();
     for (auto& kv : m_pouTabs) {
         PouTab& tab = kv.second;
-        if (tab.lang != ladderapp::PouLanguage::Ld) continue;
-        auto* mc = qobject_cast<MainControl*>(tab.editor);
-        if (mc == nullptr || mc->GetSimulate() == nullptr) continue;
-        mc->GetSimulate()->SetForceMarks(forced, prep);
+        if (tab.lang == ladderapp::PouLanguage::Ld) {
+            auto* mc = qobject_cast<MainControl*>(tab.editor);
+            if (mc == nullptr || mc->GetSimulate() == nullptr) continue;
+            mc->GetSimulate()->SetForceMarks(forced, prep);
+        } else if (tab.lang == ladderapp::PouLanguage::Fbd) {
+            // FBD 画布：同一份强制/准备表（芯片旁的 F 角标与 <值> 徽标，CODESYS 口径）。
+            // 此前只推 LD，FBD 上写值/强制后芯片会反映现值却从不出现 F 标记。
+            auto* fe = qobject_cast<FbdEditor*>(tab.editor);
+            if (fe == nullptr) continue;
+            fe->SetForceMarks(forced, prep);
+        }
     }
 }
 
@@ -5348,7 +5651,7 @@ bool EditorWindow::writeOrForceVar(const QString& name, const QString& value,
             return false;
         }
         m_devicePage->RequestForce(name, value,
-                                   [this](bool, const QString&) { pushLdMarks(); });
+                                   [this](bool, const QString&) { pushForceMarks(); });
         return true;
     }
     if (m_dbg != nullptr && m_dbg->Active()) {
@@ -5381,7 +5684,7 @@ bool EditorWindow::releaseOneForce(const QString& name, QString* why)
         return m_monitor->ReleaseForce(name);
     if (m_dbgMode == DbgMode::Remote && m_devicePage != nullptr) {
         m_devicePage->RequestReleaseForce(name, [this](bool, const QString&) {
-            pushLdMarks();
+            pushForceMarks();
         });
         return true;   // 异步下发，已发出
     }
@@ -5701,13 +6004,16 @@ bool EditorWindow::saveProjectAs()
 }
 
 //-----------------------------------------------------------------------------
-// 导出当前梯形图（整幅）为 PNG 或 PDF。
+// Export the current graphic page (full canvas) as PNG or PDF.
 //
-// 数据路径与"选文件"分开：exportLadderTo 是纯函数式的落盘（自检/夹具/脚本直接调），
-// 菜单那条只负责问文件名。整幅而不是视口 —— 画布控件本身就是内容尺寸（在
-// QScrollArea 里被撑到内容大小），grab() 拿到的就是整张梯形图。
-// PDF 按页宽等比缩放、纵向续页（超长梯级分成多页，与 printLadder 同一份分幅
-// 口径 —— 一份"分页"两处消费，别在两边各写一遍）。
+// The data path is separate from "picking a file": exportLadderTo is the pure
+// save-to-disk (self-tests/fixtures/scripts call it directly), while the menu
+// entry only asks for the file name. Full canvas, not viewport: the LD canvas
+// widget is content-sized (it grows to the content inside the QScrollArea), so
+// grab() yields the whole ladder; SFC/FBD are QGraphicsViews, where the full
+// picture comes from RenderFullCanvas() rendering the scene (background and
+// grid included). PDF scales to the page width and continues on further pages
+// (one shared pagination recipe with printLadder - don't write it twice).
 //-----------------------------------------------------------------------------
 
 // 整幅分页落笔：按页宽等比缩放，源图超出页高的部分纵向续页。返回用了几页。
@@ -5730,6 +6036,36 @@ static int PaintPagedPixmap(QPainter& p, QPagedPaintDevice& dev, const QPixmap& 
     return pages;
 }
 
+//-----------------------------------------------------------------------------
+// Full-canvas render of the current graphic page: SFC / FBD whole scene, else
+// the LD canvas grab. Export and print share this one page-type dispatch (do
+// not write another "what is the current page" check on either side). Text
+// pages (ST/declarations/config) and empty diagrams return a null pixmap, with
+// a human-readable reason filled into why - both callers turn it straight into
+// a status-bar / dialog message.
+//-----------------------------------------------------------------------------
+QPixmap EditorWindow::currentGraphPixmap(QString* why) const
+{
+    auto empty = [why](const QString& s) {
+        if (why != nullptr) *why = s;
+        return QPixmap();
+    };
+    if (SfcEditor* sfc = activeSfcEditor()) {          // SFC page
+        const QPixmap pm = sfc->RenderFullCanvas();
+        return pm.isNull() ? empty(tr("SFC 图是空的：没有可导出的内容。")) : pm;
+    }
+    if (FbdEditor* fbd = activeFbdEditor()) {          // FBD page
+        const QPixmap pm = fbd->RenderFullCanvas();
+        return pm.isNull() ? empty(tr("FBD 图是空的：没有可导出的内容。")) : pm;
+    }
+    if (MainControl* mc = activeLdControl()) {         // LD page
+        QWidget* canvas = ladderCanvasOf(mc);
+        const QPixmap pm = canvas != nullptr ? canvas->grab() : QPixmap();
+        return pm.isNull() ? empty(tr("画布渲染失败（拿不到整幅图）。")) : pm;
+    }
+    return empty(tr("当前页没有可导出的图形（梯形图/功能块图/SFC）：先切到图形页再试。"));
+}
+
 bool EditorWindow::exportLadderTo(const QString& path, QString* why)
 {
     auto say = [why](const QString& s) {
@@ -5739,15 +6075,12 @@ bool EditorWindow::exportLadderTo(const QString& path, QString* why)
         say(tr("没有给文件名。"));
         return false;
     }
-    MainControl* mc = activeLdControl();
-    QWidget* canvas = mc != nullptr ? ladderCanvasOf(mc) : nullptr;
-    if (canvas == nullptr) {
-        say(tr("当前页不是梯形图：先切到 LD 页再导出。"));
-        return false;
-    }
-    const QPixmap pm = canvas->grab();
+    const QPixmap pm = currentGraphPixmap(why);
     if (pm.isNull()) {
-        say(tr("画布渲染失败（拿不到整幅图）。"));
+        // currentGraphPixmap fills why for every failure shape; the guard is
+        // just for callers that passed no why (the API allows nullptr).
+        if (why != nullptr && why->isEmpty())
+            say(tr("画布渲染失败（拿不到整幅图）。"));
         return false;
     }
     if (path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
@@ -5775,32 +6108,29 @@ bool EditorWindow::exportLadderTo(const QString& path, QString* why)
 }
 
 //-----------------------------------------------------------------------------
-// 打印梯形图：与 exportLadderTo 同一条数据路径（画布 grab 整幅），落点从
-// 文件换成 QPrinter —— 按页宽等比缩放、纵向分页（每页画源图的一段）。
-// CODESYS 的打印走报表系统；这里是轻量口径：把当前 LD 页整幅打出来。
+// Print the current graphic page: same data path as exportLadderTo (the full
+// canvas from currentGraphPixmap), with the sink being a QPrinter - scaled to
+// the page width, paged vertically (each page draws one slice of the source).
+// CODESYS prints through its report system; this is the lightweight take:
+// print the current graphic page as one full picture.
 //-----------------------------------------------------------------------------
 void EditorWindow::printLadder()
 {
-    MainControl* mc = activeLdControl();
-    QWidget* canvas = mc != nullptr ? ladderCanvasOf(mc) : nullptr;
-    if (canvas == nullptr) {
-        statusBar()->showMessage(tr("当前页不是梯形图：先切到 LD 页再打印。"), 6000);
+    QString gwhy;
+    const QPixmap pm = currentGraphPixmap(&gwhy);
+    if (pm.isNull()) {
+        statusBar()->showMessage(gwhy, 6000);
         return;
     }
     QPrinter printer(QPrinter::HighResolution);
     printer.setPageSize(QPageSize(QPageSize::A4));
     printer.setPageOrientation(QPageLayout::Portrait);
     QPrintDialog dlg(&printer, this);
-    dlg.setWindowTitle(tr("打印梯形图"));
+    dlg.setWindowTitle(tr("打印当前图形页"));
     if (dlg.exec() != QDialog::Accepted) return;
-    const QPixmap pm = canvas->grab();
-    if (pm.isNull()) {
-        QMessageBox::warning(this, tr("打印梯形图"), tr("画布渲染失败（拿不到整幅图）。"));
-        return;
-    }
     QPainter p(&printer);
     if (!p.isActive()) {
-        QMessageBox::warning(this, tr("打印梯形图"), tr("打不开打印机。"));
+        QMessageBox::warning(this, tr("打印当前图形页"), tr("打不开打印机。"));
         return;
     }
     // 分幅口径与 PDF 导出共用（PaintPagedPixmap）：按页宽等比、纵向续页
@@ -5818,18 +6148,18 @@ void EditorWindow::exportLadderImage()
                              ? QStringLiteral("ladder")
                              : QFileInfo(m_filePath).completeBaseName();
     const QString path = QFileDialog::getSaveFileName(
-        this, tr("导出当前梯形图"),
+        this, tr("导出当前图形页"),
         QDir(dir).filePath(base + QStringLiteral(".png")),
         tr("PNG 图片 (*.png);;PDF 文档 (*.pdf)"));
     if (path.isEmpty()) return;
     QString why;
     if (!exportLadderTo(path, &why)) {
-        QMessageBox::warning(this, tr("导出当前梯形图"), why);
+        QMessageBox::warning(this, tr("导出当前图形页"), why);
         return;
     }
     const QFileInfo fi(path);
     m_msgs->AddMessage(MessagePanel::Info,
-                       tr("已导出当前梯形图：%1（%2 KB）")
+                       tr("已导出当前图形页：%1（%2 KB）")
                            .arg(fi.fileName())
                            .arg(qMax<qint64>(1, fi.size() / 1024)));
     statusBar()->showMessage(tr("已导出 %1").arg(fi.fileName()), 8000);
@@ -5953,6 +6283,7 @@ void EditorWindow::closeEvent(QCloseEvent* event)
         return;
     }
     saveWindowLayout();   // 停靠/工具条排布：不存的话每次启动都回到默认（CODESYS 会记住）
+    stopVirtualPlc();     // the virtual PLC is our child: not reaping it leaves an orphan holding the port and CPU
     if (!m_ladderReleased) {
         m_ladderReleased = true;
         m_pollTimer.stop();
@@ -7965,14 +8296,16 @@ void EditorWindow::checkSyntax()
         const std::vector<std::string> taskNames = TaskNamesOf(m_doc);
         PouBuild b = BuildPou(*pou, extDecls, m_doc.ethercat.cycleUs, &types,
                               &catalog, ProjDirOf(m_filePath), &taskNames);
-        // FBD：把出错节点的 id 收起来，循环后一次性下发到画布（红框 + 可双击定位）
-        QStringList fbdErrIds;
+        // 图形页：把出错画布元素的 id 收起来，循环后一次性下发（FBD 红框、SFC 红点；
+        // element-id conventions match each side's double-click resolution - a jump that fails to highlight means the two rules forked)
+        QStringList graphErrIds;
         for (size_t i = 0; i < b.errors.size(); ++i) {
             const int line = b.errors[i].first;
             const QString elem =
                 i < b.errorElements.size() ? b.errorElements[i] : QString();
-            if (pou->language == ladderapp::PouLanguage::Fbd && !elem.isEmpty())
-                fbdErrIds << elem;
+            if ((pou->language == ladderapp::PouLanguage::Fbd ||
+                 pou->language == ladderapp::PouLanguage::Sfc) && !elem.isEmpty())
+                graphErrIds << elem;
             m_msgs->AddMessage(MessagePanel::Error,
                                tr("%1(%2): %3")
                                    .arg(QString::fromStdString(pou->name))
@@ -7981,13 +8314,16 @@ void EditorWindow::checkSyntax()
                                QString::fromStdString(pou->name), line, elem);
             ++errCount;
         }
-        if (pou->language == ladderapp::PouLanguage::Fbd) {
+        {
             // m_pouTabs 按 QString 键；POU 名在文档侧是 std::string，不换算的话
             // std::map<QString, …>::find 直接编不过（与其余调用点同一写法）
             const auto tit = m_pouTabs.find(QString::fromStdString(pou->name));
-            if (tit != m_pouTabs.end())
+            if (tit != m_pouTabs.end()) {
                 if (auto* fe = qobject_cast<FbdEditor*>(tit->second.editor))
-                    fe->SetNodeErrors(fbdErrIds);
+                    fe->SetNodeErrors(graphErrIds);
+                else if (auto* se = qobject_cast<SfcEditor*>(tit->second.editor))
+                    se->SetMarkedElements(graphErrIds);
+            }
         }
         // 警告不计入错误数（死图/不可达步是"值得改"，不是"编不过"）
         for (const auto& [line, msg] : b.warnings)
@@ -8039,6 +8375,10 @@ void EditorWindow::refreshStSupport()
     // 漏检，也无法区分"未声明变量"与"关键字"。
     VarScope scope;
     QStringList declaredNames;
+    // 全局侧名字单独记一份（与 declaredNames 同一遍收，不会漂移）：输入助手要把符号
+    // 按作用域拆成"局部/全局"两组，这里收的就是"全局"那一侧（全局表 + EtherCAT I/O +
+    // 轴/组状态 + 库全局）。各 POU 自己的局部名不在这里，按页签现算（localVarNamesOf）。
+    QStringList globalNames;
     QStringList nonVarNames;
     QMap<QString, QStringList> instMembers;  // FB 实例名 -> 成员
     // 梯形图各 POU 的操作数名（= 该 POU 编译出的 IR 符号）。符号表定型后
@@ -8093,6 +8433,7 @@ void EditorWindow::refreshStSupport()
                     for (const auto& v : b.varDecls)
                         info.inputs << QString::fromStdString(v.name);
                     info.outputs << QString::fromStdString(b.retVar);
+                    info.retType = QString::fromStdString(b.retType);
                 }
                 // 带类型/段/注释的完整接口（输入助手用）：
                 //   ST 从声明源码抽（唯一事实源是源码）；其余语言的接口本来就写在
@@ -8174,6 +8515,7 @@ void EditorWindow::refreshStSupport()
             // 返回槽（成员原名）作为唯一输出；VOID 成员没有
             if (!sig.retVar.empty())
                 info.outputs << QString::fromStdString(sig.retVar);
+            info.retType = QString::fromStdString(sig.retType);
             info.library = tr("%1 的成员").arg(
                 QString::fromStdString(sig.ownerFb));
             info.group = tr("POU 成员");
@@ -8188,6 +8530,7 @@ void EditorWindow::refreshStSupport()
     for (const auto& g : m_doc.globals) {
         words << QString::fromStdString(g.name);
         declaredNames << QString::fromStdString(g.name);
+        globalNames << QString::fromStdString(g.name);
     }
     // 与保存路径同一张声明表：这里编出来的 IR 符号要拿去判"未声明的操作数"，
     // 类型表缺席的话 REAL 变量的浮点 Op 就不会出现，两条路径的 IR 会不一致。
@@ -8235,18 +8578,22 @@ void EditorWindow::refreshStSupport()
     for (const auto& b : m_doc.ethercat.ioBits) {
         words << QString::fromStdString(b.name);
         declaredNames << QString::fromStdString(b.name);
+        globalNames << QString::fromStdString(b.name);
     }
     for (const auto& a : m_doc.ethercat.axes) {
         words << QString::fromStdString(a.name);  // AXIS_REF 实例（AX0.Id 的基名）
         declaredNames << QString::fromStdString(a.name);
+        globalNames << QString::fromStdString(a.name);
         for (const auto& v : ladderapp::AxisStatusVars(a.name)) {
             words << QString::fromStdString(v);
             declaredNames << QString::fromStdString(v);
+            globalNames << QString::fromStdString(v);
         }
     }
     for (const auto& g : m_doc.ethercat.groups) {
         words << QString::fromStdString(g.name);  // AXIS_GROUP_REF 实例
         declaredNames << QString::fromStdString(g.name);
+        globalNames << QString::fromStdString(g.name);
     }
     // TYPE 声明：类型名 + 结构体成员名（补全）。类型名与成员名都不是变量：
     // 放进 declaredNames 会让"引用了不存在的变量"永远查不出来
@@ -8273,8 +8620,10 @@ void EditorWindow::refreshStSupport()
     for (const auto& l : m_doc.libraries) {
         for (const auto& pn : l.pous)
             nonVarNames << QString::fromStdString(pn);
-        for (const auto& gn : l.globals)
+        for (const auto& gn : l.globals) {
             declaredNames << QString::fromStdString(gn);
+            globalNames << QString::fromStdString(gn);
+        }
     }
     // 任务名（T1.STOP() 这类调用）
     for (const auto& t : TaskNamesOf(m_doc))
@@ -8387,6 +8736,10 @@ void EditorWindow::refreshStSupport()
     // 留一份给 LD 属性框的自动补全（同一次算出来的词表，不再另算一遍）：
     // 库侧经 SetOperandWordsCallback 回来取，见 ldOperandWords
     m_stWords = words;
+    // 全局侧词表（输入助手的"全局变量"那一组）：与 declaredNames 同一遍收出来的
+    // globalNames，去重后留着；各 POU 的局部名按页签现算（localVarNamesOf）。
+    globalNames.removeDuplicates();
+    m_globalWords = globalNames;
     for (const auto& [name, tab] : m_pouTabs) {
         if (auto* e = qobject_cast<StPouEditor*>(tab.editor)) {
             e->SetCompletionWords(words);
@@ -8425,6 +8778,27 @@ PouDeclPane* EditorWindow::declPaneOf(const QString& pouName) const
     if (auto* e = qobject_cast<StPouEditor*>(it->second.editor))
         return e->Decl();
     return nullptr;
+}
+
+// 某 POU 自己的声明名（输入助手"局部变量"那一组）。来源与符号表同源：ST 的声明在
+// 源码声明段里，其余语言在声明表 p.vars 里；声明面板是实时编辑的、可能比文档新，
+// 所以并进去 —— 与 LD 未声明检测那条路同一优先级（它也用 decl->Vars()）。
+QStringList EditorWindow::localVarNamesOf(const QString& pouName) const
+{
+    QStringList out;
+    for (const auto& p : m_doc.pous) {
+        if (QString::fromStdString(p.name) != pouName) continue;
+        if (p.language == ladderapp::PouLanguage::St)
+            for (const auto& v : ladderapp::StEngine::CollectDeclaredVars(p.text))
+                out << QString::fromStdString(v);
+        for (const auto& v : p.vars) out << QString::fromStdString(v.name);
+        break;
+    }
+    if (PouDeclPane* decl = declPaneOf(pouName))
+        for (const auto& v : decl->Vars())
+            if (!v.name.empty()) out << QString::fromStdString(v.name);
+    out.removeDuplicates();
+    return out;
 }
 
 void EditorWindow::markUndeclared()
@@ -8507,15 +8881,27 @@ void EditorWindow::markUndeclaredForTab(const QString& pouName)
         QStringList names;
         std::function<void(const ladderapp::SfcChart&)> walkSfc =
             [&names, &scope, &walkSfc](const ladderapp::SfcChart& ch) {
-                for (const auto& t : ch.transitions)
-                    for (const auto& r :
-                         scope.ScanSt(QString::fromStdString(t.condition)))
-                        names << r.text;
+                for (const auto& t : ch.transitions) {
+                    // The condition language picks the scanner table (same test
+                    // as SfcCompiler's langIs("IL")): IL mnemonics are not in
+                    // the ST keyword table, so an ST scan flags all of them.
+                    const QString cond = QString::fromStdString(t.condition);
+                    const bool il = QString::fromStdString(t.language)
+                                        .compare(QStringLiteral("IL"),
+                                                 Qt::CaseInsensitive) == 0;
+                    const QList<UndeclaredRef> rs = il ? scope.ScanIl(cond)
+                                                       : scope.ScanSt(cond);
+                    for (const auto& r : rs) names << r.text;
+                }
                 for (const auto& s : ch.steps)
                     walkSfc(s.subchart);
             };
         walkSfc(rootChart);
         se->SetUndeclaredNames(names);
+        // 输入助手的符号按作用域拆开（CODESYS 的 Variables 类别里"局部/全局"是两个独立
+        // 开关）：本 POU 自己的声明 + 全项目可见名。宿主那份混表 m_stWords 留给别的入口，
+        // 画布不该拿一份分不出作用域的词表去当"符号"。
+        se->SetScopedOperandWords(localVarNamesOf(pouName), m_globalWords);
         // 动作体编辑器要一个"给文本返回未声明集"的扫描器：与 ST 页同一张符号表
         //（含 POU 变量/全局/类型/POU 名），IL 指令名走 ScanIl 的指令表，
         // 扫错了会把 LD/ST 这类助记符误判成变量
@@ -8607,7 +8993,7 @@ QString DeclTypeNameForHint(int hint)
 } // namespace
 
 bool EditorWindow::gateGraphNames(const QString& pouName, const QString& text,
-                                  QWidget* parent, bool asWord, int typeHint)
+                                  QWidget* parent, bool asWord, int typeHint, bool isIl)
 {
     // 表还没算出来时不判：空表会把所有名字都当成未声明，一次提交弹一串窗
     if (!m_scopeReady) return true;
@@ -8641,8 +9027,11 @@ bool EditorWindow::gateGraphNames(const QString& pouName, const QString& text,
         if (WorthChecking(t) && scope.IsUndeclaredName(t)) names << t;
     } else {
         // 表达式（SFC 转换条件/动作体）：用 ST 扫描器把里面的未声明名挑出来，
-        // 注释/字符串/关键字/调用名那套跳过规则与 ST 页完全共用
-        for (const auto& r : scope.ScanSt(text)) names << r.text;
+        // 注释/字符串/关键字/调用名那套跳过规则与 ST 页完全共用。
+        // IL conditions switch to the IL table: mnemonics like LD/STN are not ST
+        // keywords, scanning them with the ST table flags the whole condition.
+        const QList<UndeclaredRef> rs = isIl ? scope.ScanIl(text) : scope.ScanSt(text);
+        for (const auto& r : rs) names << r.text;
         names.removeDuplicates();
     }
 
@@ -8676,12 +9065,14 @@ bool EditorWindow::gateGraphNames(const QString& pouName, const QString& text,
 }
 
 // 自动声明开关（工具→选项→常规→智能编码）。键与 OptionsDialog.cpp 的
-// kKeyAutoDeclare、showOptions 的写入点必须一致。默认开 = CODESYS 的
-// SmartCodingOptionsHelper.EnableAutoDeclare 默认值（SmartCodingOptionsHelper.cs:45）。
+// kKeyAutoDeclare、showOptions 的写入点必须一致。
+// Default **off** = an undeclared name prompts first (three-way choice -> set name/class/address/
+// type/initial value in "添加变量…" / "Add Variable…"), confirmed before entering the table - matching CODESYS
+// in-place declaration (asked once, user decides, otherwise nothing added). The checkbox enables silent auto-declare (VAR_INPUT per slot hint).
 bool EditorWindow::autoDeclareEnabled() const
 {
     const QSettings s;
-    return s.value(QStringLiteral("ld/autoDeclare"), true).toBool();
+    return s.value(QStringLiteral("ld/autoDeclare"), false).toBool();
 }
 
 // 静默自动声明一条（B-2）：不弹任何窗。既没声明表、又同名已存在时返回 false，
@@ -8701,10 +9092,11 @@ bool EditorWindow::autoDeclareName(const QString& pouName, const QString& name,
     return true;
 }
 
-// 提交了未声明名字时的落点：自动声明开（默认）直接静默建声明；关掉走三选一
-//（就地加声明（默认）/ 坚持用这个名字（放行，交给 F7 与红线去说）/ 回去改名
-//（拦住，属性框保持打开））。两条路用的是同一个 AddVarDialog，落库同样走
-// declareVar -> 当前 POU 变量表。
+// 提交了未声明名字时的落点：默认（自动声明关）走三选一（就地加声明（默认按钮）/
+// 坚持用这个名字（放行，交给 F7 与红线去说）/ 回去改名（拦住，属性框保持打开）），
+// picking "添加变量…" / "Add Variable…" opens AddVarDialog for class/address/type/initial value - only confirmation inserts it.
+// checking "自动声明" / "Auto-declare" in Tools > Options skips all that and declares silently from the slot hint. Both paths share the same AddVarDialog / declareVar flow.
+// AddVarDialog，落库同样走 declareVar -> 当前 POU 变量表。
 bool EditorWindow::askDeclareName(const QString& pouName, const QString& name,
                                   QWidget* parent, int typeHint)
 {
@@ -8962,6 +9354,33 @@ void EditorWindow::collectBreakpoints()
 {
     if (!m_dbg || !m_dbg->Active()) return;
     m_dbg->SetBreakpoints(breakpointDocLines());
+    m_dbg->SetElementBreakpoints(elementBreakpoints());
+}
+
+// canvas element breakpoints: grouped by POU name (every chart names its nodes "n3"; without the POU
+// qualifier they would leak into each other's charts). Disabled ones (breakpointOff) stay out - they mean "keep the mark, do not stop".
+QHash<QString, QStringList> EditorWindow::elementBreakpoints() const
+{
+    QHash<QString, QStringList> out;
+    for (const auto& [name, tab] : m_pouTabs) {
+        if (auto* fe = qobject_cast<FbdEditor*>(tab.editor)) {
+            QStringList keys;
+            for (const auto& n : fe->Graph().nodes)
+                if (n.breakpoint && !n.breakpointOff)
+                    keys << QString::fromStdString(n.id);
+            if (!keys.isEmpty()) out.insert(name, keys);
+        } else if (auto* se = qobject_cast<SfcEditor*>(tab.editor)) {
+            // Layer-chain spelling is ONE shared rule now (ladderapp::SfcBreakpointKeys), not a second
+            // copy living here: it must match SfcCompiler's SfcElementSpan::element keys byte for byte,
+            // or a breakpoint the canvas sets is never reached by the debugger. sfc_test pins that
+            // alignment at 3+ nesting levels (the old copy had only ever run at two).
+            QStringList keys;
+            for (const auto& k : ladderapp::SfcBreakpointKeys(se->Chart()))
+                keys << QString::fromStdString(k);
+            if (!keys.isEmpty()) out.insert(name, keys);
+        }
+    }
+    return out;
 }
 
 // 各 ST/IL 页的断点 -> 全局文档行。断点属于"文档的哪一行"，不属于某个会话，
@@ -9058,7 +9477,9 @@ bool EditorWindow::buildDebugImage(const ladderapp::ProjectDoc& doc,
     if (!fb.ok) {
         QString msg;
         for (const auto& [pouName, line, m] : fb.errors)
-            msg += tr("%1(%2): %3\n").arg(pouName).arg(line).arg(m);
+            // diagnostic text into the error box (modal in non-quiet mode / [msgbox] on stderr in quiet mode),
+            // English-ized at the display end like the panel - AddMessage is idempotent, so no double substitution
+            msg += tr("%1(%2): %3\n").arg(pouName).arg(line).arg(DiagI18n::Translate(m));
         *why = tr("FB/FUNCTION 编译失败：\n%1").arg(msg);
         return false;
     }
@@ -9078,7 +9499,7 @@ bool EditorWindow::buildDebugImage(const ladderapp::ProjectDoc& doc,
                 msg += tr("%1(%2): %3\n")
                            .arg(QString::fromStdString(p.name))
                            .arg(line)
-                           .arg(m);
+                           .arg(DiagI18n::Translate(m));
             *why = tr("梯形图 '%1' 编译失败：\n%2")
                        .arg(QString::fromStdString(p.name), msg);
             return false;
@@ -9152,6 +9573,7 @@ bool EditorWindow::buildDebugImage(const ladderapp::ProjectDoc& doc,
     //    （LD 为正式 POU 语言：BuildPou 编译其梯形图源，ST_CALL 内联展开）
     std::vector<std::vector<ladderapp::IrOp>> segments;
     std::vector<std::vector<int>> opDocLines;
+    std::vector<std::vector<std::string>> opElements;
     std::vector<std::string> segPous;   // 与 segments 平行：暂停回显要说"停在哪个 POU"
     std::vector<std::pair<std::string, std::string>> addrBindings;
     // FUNCTION 省略实例名时的自动序号：跨段共享，避免两段各自从 1 起导致
@@ -9169,7 +9591,7 @@ bool EditorWindow::buildDebugImage(const ladderapp::ProjectDoc& doc,
                 msg += tr("%1(%2): %3\n")
                            .arg(QString::fromStdString(pou->name))
                            .arg(line)
-                           .arg(m);
+                           .arg(DiagI18n::Translate(m));
             *why = tr("POU '%1' 编译失败：\n%2")
                        .arg(QString::fromStdString(pou->name), msg);
             return false;
@@ -9191,10 +9613,23 @@ bool EditorWindow::buildDebugImage(const ladderapp::ProjectDoc& doc,
                                          });
         std::vector<int> outLines;
         std::vector<std::string> outLinePous;
+        // canvas element ownership: compile-time spans are splatted into a per-op array (one key covers the segment it emitted).
+        // expansion changes the op count and voids compile-time indices on the spot - the same trap as opDocLines, so this
+        // array is handed to the expander to be recomputed alongside.
+        std::vector<std::string> opElem;
+        if (!b.elementSpans.empty()) {
+            opElem.assign(b.ops.size(), std::string());
+            for (const auto& sp : b.elementSpans)
+                for (int i = sp.firstOp;
+                     i < sp.lastOp && i < static_cast<int>(opElem.size()); ++i)
+                    opElem[i] = sp.key;
+        }
+        std::vector<std::string> outElem;
         if (anyCall && !linked.empty()) {
             std::vector<ladderapp::StLinkError> linkErrs;
             if (!ladderapp::ExpandStCalls(b.ops, linked, &linkErrs, &outLines,
-                                          &outLinePous, &fnOrdinals, &b.opLines)) {
+                                          &outLinePous, &fnOrdinals, &b.opLines,
+                                          nullptr, &outElem, &opElem)) {
                 QString msg;
                 for (const auto& e : linkErrs)
                     msg += tr("Op[%1]: %2\n")
@@ -9234,12 +9669,19 @@ bool EditorWindow::buildDebugImage(const ladderapp::ProjectDoc& doc,
         }
         segments.push_back(std::move(b.ops));
         opDocLines.push_back(std::move(lines));
+        // only graphic segments have an element table: expanded ones take the post-expansion table (indices parallel to ops), unexpanded ones keep the
+        // compile-time splat as final. LD/ST/IL segments leave it empty (they have no canvas element ids).
+        std::vector<std::string> elems;
+        if (!b.elementSpans.empty())
+            elems = !outElem.empty() ? std::move(outElem) : std::move(opElem);
+        opElements.push_back(std::move(elems));
         segPous.push_back(pou->name);
         for (const auto& [nm, addr] : b.addrOf) addrBindings.emplace_back(nm, addr);
     }
 
     out->segments = std::move(segments);
     out->opDocLines = std::move(opDocLines);
+    out->opElements = std::move(opElements);
     out->segPous = std::move(segPous);
     out->addrBindings = std::move(addrBindings);
     out->base = std::move(base);
@@ -9285,6 +9727,8 @@ void EditorWindow::startDebug()
     // 6) 建会话 + 断点 + UI 进入调试态
     QString err;
     if (!m_dbg->Build(std::move(img.segments), std::move(img.opDocLines),
+                      std::vector<std::string>(m_dbgSegPous),
+                      std::move(img.opElements),
                       std::move(img.addrBindings), m_doc.io, &err)) {
         m_dbgMode = DbgMode::None;
         ShowCritical(tr("启动调试失败"), err);
@@ -9312,11 +9756,12 @@ void EditorWindow::startDebug()
     m_dbgVars->setEditTriggers(QAbstractItemView::DoubleClicked);
     refreshDebugVars();
     updateDebugUi();
-    debugStepCycle();  // 启动即执行第一个周期（遇断点停）
+    startDebugFreeRun();  // start = cyclic scan (CODESYS start = RUN; stops only on a breakpoint hit)
 }
 
 void EditorWindow::stopDebug()
 {
+    stopDebugFreeRun();
     // 设备调试的"停止"= 退出调试会话（清设备断点、停轮询），**不**改变设备的运行
     // 状态：机器是停是走是现场的事，退出调试顺手把它启动起来太危险。
     if (m_dbgMode == DbgMode::Remote) {
@@ -9362,7 +9807,9 @@ void EditorWindow::debugContinue()
         return;
     }
     if (!m_dbg || !m_dbg->Active()) return;
-    m_dbg->Continue();  // 结果经 paused/cycleFinished 信号驱动 UI
+    // continue = back to the cyclic scan (breakpoints still stop), not just one tick - same semantics as CODESYS "continue".
+    // 「继续」同语义；要一拍一拍看用「单周期」。结果经 paused/cycleFinished 驱动 UI
+    startDebugFreeRun();
 }
 
 void EditorWindow::debugStepCycle()
@@ -9373,6 +9820,7 @@ void EditorWindow::debugStepCycle()
         return;
     }
     if (!m_dbg || !m_dbg->Active()) return;
+    stopDebugFreeRun();  // stepping and free run are exclusive: stop the loop, then run one whole tick
     m_dbg->StepCycle();
 }
 
@@ -9385,6 +9833,7 @@ void EditorWindow::debugStepLine()
         return;
     }
     if (!m_dbg || !m_dbg->Active()) return;
+    stopDebugFreeRun();  // same: stop the loop, then one line
     m_dbg->StepLine();
 }
 
@@ -9429,8 +9878,34 @@ bool EditorWindow::highlightDocLine(int docLine, QString* where)
     return false;
 }
 
+// graphic segments have no "source line": a pause can only be resolved to a canvas element - switch to that POU's tab
+// and highlight it through the same exit F7 diagnostics use (HighlightElement = select + scroll into view).
+// the key convention matches the compile-time element spans (FBD node id / SFC step id / transition id);
+// a fork shows up as "diagnostics can jump there but breakpoints will not stick".
+bool EditorWindow::highlightPauseElement(const QString& pou, const QString& element)
+{
+    if (pou.isEmpty() || element.isEmpty()) return false;
+    openPouTab(pou);
+    const auto it = m_pouTabs.find(pou);
+    if (it == m_pouTabs.end()) return false;
+    if (auto* fe = qobject_cast<FbdEditor*>(it->second.editor)) {
+        fe->HighlightElement(element);
+        return true;
+    }
+    if (auto* se = qobject_cast<SfcEditor*>(it->second.editor)) {
+        // sub-chart element keys carry the layer chain ("s2/s5"): the on-screen canvas only shows the root chart, so highlight the **host
+        // macro step**, and the status bar line carries the full chain (open the sub-chart from the macro step properties to see inside).
+        // root-chart keys have no slash and pass through as-is.
+        const int slash = element.indexOf(QLatin1Char('/'));
+        se->HighlightElement(slash < 0 ? element : element.left(slash));
+        return true;
+    }
+    return false;
+}
+
 void EditorWindow::onDebugPaused(int docLine)
 {
+    stopDebugFreeRun();           // a breakpoint stops the free run (CODESYS: hit = pause)
     clearPauseHighlights();
     feedEdgeMonitorFromDebug();   // 断点暂停也有一帧：计到暂停那一刻的沿
     refreshDebugVars();
@@ -9445,8 +9920,17 @@ void EditorWindow::onDebugPaused(int docLine)
         updateDebugUi();
         return;
     }
-    // 没有源行落点（LD/FBD/SFC 段的本体）：段与 PROGRAM 一一对应，至少说清是哪个 POU
+    // 没有源行落点（LD/FBD/SFC 段的本体）：图形段按画布元素认那一枚并点亮它，
+    // when ownership cannot be resolved (LD segments, pure source elements) only "paused in POU" remains to say
     const QString segPou = SegPouName(m_dbgSegPous, m_dbg->PauseSeg());
+    const QString elem = m_dbg->PauseElement();
+    if (!segPou.isEmpty() && !elem.isEmpty() && highlightPauseElement(segPou, elem)) {
+        m_dbgState->setText(
+            tr("已暂停：%1 的 %2（F5 继续 / F10 单周期 / F11 单行）")
+                .arg(segPou, elem));
+        updateDebugUi();
+        return;
+    }
     m_dbgState->setText(segPou.isEmpty()
                             ? tr("已暂停")
                             : tr("已暂停：%1（图形段，没有源码行）").arg(segPou));
@@ -9457,11 +9941,55 @@ void EditorWindow::onDebugCycleFinished()
 {
     ++m_dbgCycle;
     feedEdgeMonitorFromDebug();   // 每个周期收口就是一帧快照：微分监视按它计沿
+    if (m_dbgRunTimer.isActive()) {
+        // free run: monitor frames keep arriving (edge/HSC ticks must not be dropped), but the variable table / tags / status page refresh on
+        // the tick beat (debugRunTick drains them) - rebuilding the whole table every tick would choke the UI.
+        if (m_hsioSim != nullptr) m_hsioFrame = hsioTickFrame();
+        return;
+    }
     refreshHsioFrame();           // HSIO 仿真同一拍推进：HSC/PWM 变量进监视帧
     clearPauseHighlights();
     refreshDebugVars();
-    m_dbgState->setText(tr("周期 %1 完成（F5 下一周期 / F10 重跑）").arg(m_dbgCycle));
+    m_dbgState->setText(tr("周期 %1 完成（F5 继续运行 / F10 重跑）").arg(m_dbgCycle));
     updateDebugUi();
+}
+
+// free run (CODESYS "start/continue" semantics): cyclic scan, stops only on a breakpoint hit.
+// the driver is a timer, not a tight loop - the UI must stay alive and monitor frames drain on the beat.
+// ticks are caught up to the wall clock: the interpreter clock advances 1ms per tick (IrInterpreter::SetCycleTimeUs default),
+// so TON/TOF are observed at real-machine speed under the 1ms/tick pace, independent of the UI refresh rate.
+void EditorWindow::startDebugFreeRun()
+{
+    if (m_dbgMode != DbgMode::Sim || m_dbg == nullptr || !m_dbg->Active()) return;
+    clearPauseHighlights();   // resuming from a breakpoint: once running, nothing is "parked on a line"
+    if (!m_dbgRunTimer.isActive()) {
+        m_dbgRunClock.start();
+        m_dbgRunTimer.start();
+    }
+    m_dbgState->setText(tr("运行中（周期 %1）").arg(m_dbgCycle));
+}
+
+void EditorWindow::stopDebugFreeRun()
+{
+    m_dbgRunTimer.stop();
+}
+
+void EditorWindow::debugRunTick()
+{
+    if (m_dbgMode != DbgMode::Sim || m_dbg == nullptr || !m_dbg->Active()) {
+        stopDebugFreeRun();
+        return;
+    }
+    qint64 due = m_dbgRunClock.restart();   // logical clock 1ms/tick <-> wall clock 1ms/tick
+    if (due < 1) due = 1;
+    if (due > 100) due = 100;   // no catch-up burst after a stall (same rule as the runtime scan loop)
+    for (qint64 i = 0; i < due && m_dbgRunTimer.isActive(); ++i) {
+        m_dbg->Continue();   // run one tick; a breakpoint hit stops the timer via paused
+        if (m_dbg->Paused()) return;
+    }
+    if (m_hsioW != nullptr && m_hsioSim != nullptr) m_hsioW->RefreshStatus();
+    refreshDebugVars();
+    m_dbgState->setText(tr("运行中（周期 %1）").arg(m_dbgCycle));
 }
 
 //-----------------------------------------------------------------------------
@@ -9550,6 +10078,7 @@ void EditorWindow::startRemoteDebug()
     m_devDbgSeg = -1;
     m_devDbgPc = -1;
     m_devDbgSent = false;
+    m_devDbgSentCount = 0;
     // 变量表切到设备来源：只读（改值/强制在设备管理器「强制」页），内容立刻用最近
     // 一次 GetVars 快照填上；之后由 DeviceManager 的 1s 轮询继续供数（见
     // onDeviceVarsSnapshot）。设备侧没有推送通道，只能回读。
@@ -9577,6 +10106,7 @@ void EditorWindow::stopRemoteDebug()
     const bool wasPaused = m_devDbgPaused;
     m_devDbgPaused = false;
     m_devDbgSent = false;
+    m_devDbgSentCount = 0;
     m_devDbgSeg = -1;
     m_devDbgPc = -1;
     m_dbgMode = DbgMode::None;
@@ -9696,23 +10226,45 @@ void EditorWindow::applyRemoteDebugStatus(const QJsonObject& reply)
             m_dbgState->setText(tr("设备已暂停：%1（F5 继续 / F10 单周期 / F11 单步）")
                                     .arg(where));
     } else {
-        // 没有源行落点：切到那个 POU 的页签 —— 高亮不了具体行，至少让人看到是哪个 POU
-        if (!segPou.isEmpty()) openPouTab(segPou);
-        if (m_dbgState != nullptr) {
-            m_dbgState->setText(
-                segPou.isEmpty()
-                    ? tr("设备已暂停：段 %1 第 %2 条指令（F5 继续 / F10 单周期 / F11 单步）")
-                          .arg(m_devDbgSeg)
-                          .arg(m_devDbgPc)
-                    : tr("设备已暂停：%1 第 %2 条指令（该语言暂无行级映射，"
-                         "F5 继续 / F10 单周期 / F11 单步）")
-                          .arg(segPou)
-                          .arg(m_devDbgPc));
+        // graphic segment (FBD/SFC): there is no source line, so resolve the pause through the
+        // element ownership table and light that item up -- same rule as the local session's
+        // PauseElement (ElementOwnerAt: stopped inside an unfolded FB body it reports the box or
+        // transition that called it in). When nothing owns the position, fall back to "which POU".
+        const QString elem =
+            ElementOwnerAt(m_devDbgImage.opElements, m_devDbgSeg, m_devDbgPc);
+        if (!segPou.isEmpty() && !elem.isEmpty() && highlightPauseElement(segPou, elem)) {
+            if (m_dbgState != nullptr)
+                m_dbgState->setText(
+                    tr("设备已暂停：%1 的 %2（F5 继续 / F10 单周期 / F11 单步）")
+                        .arg(segPou, elem));
+        } else {
+            // 没有源行落点：切到那个 POU 的页签 —— 高亮不了具体行，至少让人看到是哪个 POU
+            if (!segPou.isEmpty()) openPouTab(segPou);
+            if (m_dbgState != nullptr) {
+                m_dbgState->setText(
+                    segPou.isEmpty()
+                        ? tr("设备已暂停：段 %1 第 %2 条指令（F5 继续 / F10 单周期 / F11 单步）")
+                              .arg(m_devDbgSeg)
+                              .arg(m_devDbgPc)
+                        : tr("设备已暂停：%1 第 %2 条指令（该语言暂无元素映射，"
+                             "F5 继续 / F10 单周期 / F11 单步）")
+                              .arg(segPou)
+                              .arg(m_devDbgPc));
+            }
         }
     }
     updateDebugUi();
 }
 
+// breakpoints -> the (seg,pc) set the device speaks. Three sources fold into one batch:
+//   - ST/IL document lines, through opDocLines;
+//   - canvas element keys (FBD nodes / SFC steps and transitions), through opElements --
+//     the same ownership table the local session uses (ElementBreakpointOps), so a device
+//     session and a local run stop on the same Op for the same breakpoint;
+//   - LD rung breakpoints are **not** here: the LD compiler emits no element spans (the rung
+//     marker is consumed by the LD canvas simulator), so there is no (seg,pc) to send.
+// The device never learns about lines or element ids: identity mapping stays editor-side, so
+// any device speaking the 0x0090 shape works without a protocol change.
 void EditorWindow::sendBreakpointsToDevice()
 {
     if (m_devicePage == nullptr || !m_devicePage->IsConnected()) return;
@@ -9721,15 +10273,23 @@ void EditorWindow::sendBreakpointsToDevice()
         return;
     }
     QJsonArray bps;
+    // defensive dedup: the line table and the element table are separate sources folding into ONE
+    // position space, and the device-side count is user-visible -- a duplicate would inflate it
+    // without adding a stop point.
+    std::set<std::pair<int, int>> seen;
+    auto addBp = [&bps, &seen](int seg, int pc) {
+        if (!seen.insert({seg, pc}).second) return;
+        QJsonObject bp;
+        bp.insert(QStringLiteral("seg"), seg);
+        bp.insert(QStringLiteral("pc"), pc);
+        bps.append(bp);
+    };
     for (int line : breakpointDocLines()) {
         for (size_t seg = 0; seg < m_devDbgImage.opDocLines.size(); ++seg) {
             const auto& lines = m_devDbgImage.opDocLines[seg];
             for (int pc = 0; pc < static_cast<int>(lines.size()); ++pc) {
                 if (lines[pc] != line) continue;
-                QJsonObject bp;
-                bp.insert(QStringLiteral("seg"), static_cast<int>(seg));
-                bp.insert(QStringLiteral("pc"), pc);
-                bps.append(bp);
+                addBp(static_cast<int>(seg), pc);
                 // 一行只挂**第一个** Op：一行可能编出多个 Op（FB 调用展开等），
                 // 而设备侧的单步只有"跑到下一个断点"这一种，同行的第二个断点会让
                 // 单步原地停在同一个源码行上，看起来像没动。
@@ -9738,7 +10298,14 @@ void EditorWindow::sendBreakpointsToDevice()
             }
         }
     }
+    const QHash<QString, QStringList> elemBps = elementBreakpoints();
+    for (auto it = elemBps.cbegin(); it != elemBps.cend(); ++it)
+        for (const QString& key : it.value())
+            for (const auto& loc : ElementBreakpointOps(m_devDbgImage.opElements,
+                                                        m_devDbgImage.segPous, it.key(), key))
+                addBp(loc.first, loc.second);
     m_devDbgSent = true;
+    m_devDbgSentCount = bps.size();
     m_devicePage->DebugSetBreakpoints(bps, [this](const QJsonObject& r) {
         if (!r.value(QStringLiteral("ok")).toBool()) {
             m_devDbgSent = false;
@@ -9771,10 +10338,22 @@ void EditorWindow::refreshBreakpointList()
                                            const QPair<QString, int>& b) {
         return a.first == b.first ? a.second < b.second : a.first < b.first;
     });
-    m_dbgBpTable->setRowCount(rows.size());
-    for (int i = 0; i < rows.size(); ++i) {
-        auto* nameIt = new QTableWidgetItem(rows[i].first);
-        auto* lineIt = new QTableWidgetItem(QString::number(rows[i].second));
+    // canvas breakpoints follow the same POU's line breakpoints: graphic segments have no "line" to sort by, so the position column holds the element id
+    // (the one F9 marked); sorting still prefers POU, then position
+    QVector<QPair<QString, QString>> pos;
+    for (const auto& r : rows)
+        pos.push_back({r.first, QString::number(r.second)});
+    const QHash<QString, QStringList> elemBps = elementBreakpoints();
+    for (auto it = elemBps.cbegin(); it != elemBps.cend(); ++it)
+        for (const QString& k : it.value()) pos.push_back({it.key(), k});
+    std::sort(pos.begin(), pos.end(), [](const QPair<QString, QString>& a,
+                                          const QPair<QString, QString>& b) {
+        return a.first == b.first ? a.second < b.second : a.first < b.first;
+    });
+    m_dbgBpTable->setRowCount(pos.size());
+    for (int i = 0; i < pos.size(); ++i) {
+        auto* nameIt = new QTableWidgetItem(pos[i].first);
+        auto* lineIt = new QTableWidgetItem(pos[i].second);
         nameIt->setFlags(nameIt->flags() & ~Qt::ItemIsEditable);
         lineIt->setFlags(lineIt->flags() & ~Qt::ItemIsEditable);
         m_dbgBpTable->setItem(i, 0, nameIt);
@@ -9783,16 +10362,21 @@ void EditorWindow::refreshBreakpointList()
     if (m_dbgBpState != nullptr) {
         QString text;
         if (m_dbgMode == DbgMode::Remote)
-            text = tr("已下发 %1 个（设备侧共 %2 个）").arg(rows.size()).arg(m_devDbgBreakCount);
+            // N = what the last push actually carried (lines + elements after the (seg,pc) fold);
+            // the device-side number is what the device acked -- a gap between them means some
+            // breakpoint owns no op and could not be folded into a position.
+            text = tr("已下发 %1 个（设备侧共 %2 个）")
+                       .arg(m_devDbgSentCount)
+                       .arg(m_devDbgBreakCount);
         else if (m_devDbgValid)
-            text = tr("映射就绪（%1 个断点）：启动设备调试时下发").arg(rows.size());
+            text = tr("映射就绪（%1 个断点）：启动设备调试时下发").arg(pos.size());
         else
             text = m_devDbgWhy.isEmpty()
                        ? tr("映射未就绪：先下载一次（见「在线→下载」）")
                        : tr("映射不可用：%1").arg(m_devDbgWhy);
         m_dbgBpState->setText(text);
     }
-    if (m_btnBpSend != nullptr) m_btnBpSend->setEnabled(m_devDbgValid && rows.size() > 0);
+    if (m_btnBpSend != nullptr) m_btnBpSend->setEnabled(m_devDbgValid && pos.size() > 0);
     if (m_btnBpClear != nullptr) m_btnBpClear->setEnabled(true);
 }
 
@@ -10049,6 +10633,8 @@ void EditorWindow::refreshDebugVars()
                     live.insert(kk.mid(prefix.size()));
                 }
                 se->SetLiveSteps(live);
+                // accumulated time of active steps (same rule as the online chain onMonitorVars; the _t_ slots of the same frame)
+                se->SetLiveStepTimes(LiveSfcStepTimes(kv.first, live, numeric));
                 // 转换条件真值着色（与在线链 onMonitorVars 同口径）
                 se->SetLiveTransitions(LiveSfcTransitions(kv.first, numeric, se));
             } else if (tab.lang == ladderapp::PouLanguage::Fbd) {
@@ -10059,7 +10645,7 @@ void EditorWindow::refreshDebugVars()
     }
     // 本机仿真同样把强制/准备标记推给 LD 画布（调试会话的强制来自监视表双击/
     // 声明表，本函数是每拍收口，正好当同步点）。
-    pushLdMarks();
+    pushForceMarks();
 }
 
 // ---- 设备调试态的变量值：GetVars 快照 -> 编辑器显示通路 ----
@@ -10251,6 +10837,12 @@ FbdEditor* EditorWindow::activeFbdEditor() const
     return qobject_cast<FbdEditor*>(activePageEditor());
 }
 
+// SFC canvas: same shape as activeFbdEditor (the clipboard commands route here)
+SfcEditor* EditorWindow::activeSfcEditor() const
+{
+    return qobject_cast<SfcEditor*>(activePageEditor());
+}
+
 QWidget* EditorWindow::editTextTarget() const
 {
     // 最近聚焦的文本控件优先（菜单弹出后焦点已离开编辑器），
@@ -10271,10 +10863,12 @@ void EditorWindow::updateEditMenuState()
     const bool ld = activeLdControl() != nullptr;
     QWidget* ed = activePageEditor();
     FbdEditor* fbd = qobject_cast<FbdEditor*>(ed);
-    const bool graph = fbd != nullptr || qobject_cast<SfcEditor*>(ed) != nullptr;
-    // FBD 画布现在也接剪切/复制/粘贴了（见 editCut/editCopy/editPaste）：
+    SfcEditor* sfc = qobject_cast<SfcEditor*>(ed);
+    const bool graph = fbd != nullptr || sfc != nullptr;
+    // FBD/SFC 画布都接剪切/复制/粘贴了（见 editCut/editCopy/editPaste）：
     // "粘贴"还要看剪贴板有没有内容，没内容时置灰比点了没反应好。
     const bool fbdClip = fbd != nullptr && fbd->HasClipboard();
+    const bool sfcClip = sfc != nullptr && sfc->HasClipboard();
     // 运行态（在线/仿真/调试）：改图动作一律置灰，别让人点了没反应去猜。
     // "复制"留着 —— 它不改图，CODESYS 在线态也照样能复制走内容。
     const bool editable = !m_monitorState;
@@ -10289,9 +10883,9 @@ void EditorWindow::updateEditMenuState()
     const bool ldClip =
         ld && activeLdControl() != nullptr &&
         (ldClipboardAvailable() || activeLdControl()->GetCircuit()->HasClipboard());
-    enable(m_actCut, editable && (hasText || ld || fbd != nullptr));
-    enable(m_actCopy, hasText || ld || fbd != nullptr);
-    enable(m_actPaste, editable && (hasText || ldClip || fbdClip));
+    enable(m_actCut, editable && (hasText || ld || fbd != nullptr || sfc != nullptr));
+    enable(m_actCopy, hasText || ld || fbd != nullptr || sfc != nullptr);
+    enable(m_actPaste, editable && (hasText || ldClip || fbdClip || sfcClip));
     enable(m_actDelete, editable && (ld || graph));   // 文本删除沿用键盘 Delete
     // 查找/替换：文本页走字符缓冲；LD 图形页走 MainControl 的实参表遍历
     //（CODESYS IEditorBasedFindReplace 口径）。FBD/SFC 仍置灰 —— 没有文本
@@ -10381,6 +10975,7 @@ void EditorWindow::editCut()
     // 画布不是文本控件，编辑器的内建 Ctrl+X 到不了这里 —— 必须显式转发，
     // 否则 FBD 页的"剪切"是空操作（与"删掉选中"只差一个粘贴）。
     if (auto* f = activeFbdEditor()) { f->CutSelection(); return; }
+    if (auto* s = activeSfcEditor()) { s->CutSelection(); return; }
 }
 
 void EditorWindow::editCopy()
@@ -10394,6 +10989,7 @@ void EditorWindow::editCopy()
         return;
     }
     if (auto* f = activeFbdEditor()) { f->CopySelection(); return; }
+    if (auto* s = activeSfcEditor()) { s->CopySelection(); return; }
 }
 
 void EditorWindow::editPaste()
@@ -10415,6 +11011,7 @@ void EditorWindow::editPaste()
         return;
     }
     if (auto* f = activeFbdEditor()) { f->PasteSelection(); return; }
+    if (auto* s = activeSfcEditor()) { s->PasteSelection(); return; }
 }
 
 void EditorWindow::editDelete()

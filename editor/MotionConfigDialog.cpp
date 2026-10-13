@@ -172,7 +172,8 @@ MotionConfigDialog::MotionConfigDialog(const EtherCatConfig& cfg, QWidget* paren
         return b;
     };
     auto* gRow = new QHBoxLayout;
-    addBtn(gRow, tr("添加轴组"), [this] { addGroup(); });
+    addBtn(gRow, tr("添加轴组"), [this] { addGroup(); })->setObjectName(
+        QStringLiteral("mcAddAxis"));   // stable probe/test anchor (text varies by language)
     addBtn(gRow, tr("删除轴组"), [this] { removeGroup(); });
     addBtn(gRow, tr("上移"), [this] { moveGroup(-1); });
     addBtn(gRow, tr("下移"), [this] { moveGroup(1); });
@@ -292,6 +293,7 @@ MotionConfigDialog::MotionConfigDialog(const EtherCatConfig& cfg, QWidget* paren
         main->addWidget(m_hint);
         auto* row = new QHBoxLayout;
         auto* apply = new QPushButton(tr("应用到工程"), this);
+        apply->setObjectName(QStringLiteral("mcApply"));   // stable probe/test anchor (text varies by language)
         connect(apply, &QPushButton::clicked, this, [this] {
             QString why;
             if (!Validate(&why)) {

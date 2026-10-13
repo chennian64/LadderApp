@@ -2,6 +2,7 @@
 
 #include "EditorSettings.h"
 #include "IlHighlighter.h"
+#include "OperandSizesDialog.h"
 #include "StHighlighter.h"
 
 #include <QCheckBox>
@@ -112,6 +113,18 @@ void OptionsDialog::buildGeneralPage(QWidget* page)
     // ---- 界面 ----
     auto* uiBox = new QGroupBox(tr("界面"), page);
     auto* uiLay = new QVBoxLayout(uiBox);
+    // Language: the tri-state preference persists to ui/language; "auto" follows the system language.
+    // Takes effect after restart (same as CODESYS); the host prompts for a restart on OK.
+    auto* langRow = new QHBoxLayout;
+    langRow->addWidget(new QLabel(tr("语言"), page));
+    m_lang = new QComboBox(page);
+    m_lang->addItem(tr("自动（跟随系统）"), int(ladderapp::UiLanguage::Auto));
+    m_lang->addItem(QObject::tr("简体中文"), int(ladderapp::UiLanguage::Chinese));
+    m_lang->addItem(QStringLiteral("English"), int(ladderapp::UiLanguage::English));
+    m_lang->setToolTip(tr("界面语言（简体中文 / English）。修改后需重启编辑器生效。"));
+    langRow->addWidget(m_lang, 1);
+    uiLay->addLayout(langRow);
+
     auto* themeRow = new QHBoxLayout;
     themeRow->addWidget(new QLabel(tr("主题"), page));
     m_dark = new QRadioButton(tr("深色"), page);
@@ -162,11 +175,12 @@ void OptionsDialog::buildGeneralPage(QWidget* page)
     m_autoDeclare->setToolTip(
         tr("与 CODESYS 智能编码的「自动声明」同口径：触点/线圈/RS 等位槽声明成 "
            "BOOL，数学/比较/定时值等字槽声明成 INT。\n"
-           "关掉后回到三选一引导（添加变量… / 仍使用这个名字 / 回去改名）。"));
+           "默认关：未声明的名字先弹窗问（添加变量… / 仍使用这个名字 / 回去改名），"
+           "在\"添加变量\"里设好类别/地址/类型才算新增。"));
     smartLay->addWidget(m_autoDeclare);
     auto* smartTip = new QLabel(
-        tr("开（默认）＝ CODESYS 的 SmartCoding→自动声明：连续输入或批量拖放"
-           "不再被逐条弹窗拦停；拼错的名字会被静默建槽，属预期取舍。"),
+        tr("关（默认）＝ 未声明的名字先弹窗问，在\"添加变量\"里设好才算新增；"
+           "开＝连续输入或批量拖放不再被逐条弹窗拦停，代价是拼错的名字会被静默建槽。"),
         page);
     smartTip->setObjectName(QStringLiteral("hintLabel"));
     smartTip->setWordWrap(true);
@@ -222,7 +236,29 @@ void OptionsDialog::buildEditorPage(QWidget* page)
     ldLay->addWidget(m_ldCodesys);
     ldLay->addWidget(m_ldClassic);
     ldLay->addStretch(1);
+    // 操作数格尺寸（CODESYS OptionControl 的"编辑操作数尺寸…"按钮 → OperandSizesDialog）
+    auto* sizesBtn = new QPushButton(tr("操作数尺寸…"), page);
+    sizesBtn->setObjectName(QStringLiteral("owLdOperandSizes"));
+    sizesBtn->setToolTip(tr("调梯形图操作数格的宽/高（字符栅格口径），对所有梯形图页生效"));
+    connect(sizesBtn, &QPushButton::clicked, this, [this] {
+        OperandSizesDialog dlg(this);
+        if (MDialog::Exec(&dlg) == QDialog::Accepted && dlg.changed())
+            emit ldOperandSizesChanged();
+    });
+    ldLay->addWidget(sizesBtn);
     lay->addWidget(ldBox);
+
+    // ---- Sequential Function Chart ----
+    auto* sfcBox = new QGroupBox(tr("顺序功能图"), page);
+    auto* sfcLay = new QHBoxLayout(sfcBox);
+    m_sfcStepTime = new QCheckBox(tr("显示在线步时间"), page);
+    // Stable, text-independent probe anchor (captions are translated; tests must not match text).
+    m_sfcStepTime->setObjectName(QStringLiteral("owSfcStepTime"));
+    m_sfcStepTime->setToolTip(tr("在线时在每个步下方显示累计激活时间（CODESYS ShowOnlineStepTime）；"
+                                 "关掉只是不显示，不影响程序与数据"));
+    sfcLay->addWidget(m_sfcStepTime);
+    sfcLay->addStretch(1);
+    lay->addWidget(sfcBox);
 
     // ---- 语法配色 ----
     auto* colorBox = new QGroupBox(tr("语法配色"), page);
@@ -290,6 +326,11 @@ void OptionsDialog::buildEditorPage(QWidget* page)
     connect(m_ldClassic, &QRadioButton::toggled, this, [this](bool on) {
         if (!on) return;
         ladderapp::EditorSettings::SetLdCodesysStyle(false);
+        ladderapp::EditorSettings::NotifyEditors();
+    });
+    // SFC step-time display: memory state + the same broadcast chain down to the SFC scene.
+    connect(m_sfcStepTime, &QCheckBox::toggled, this, [this](bool on) {
+        ladderapp::EditorSettings::SetSfcStepTime(on);
         ladderapp::EditorSettings::NotifyEditors();
     });
 }
@@ -404,6 +445,8 @@ void OptionsDialog::applyEditorDraft()
 
 void OptionsDialog::Load()
 {
+    m_lang->setCurrentIndex(
+        qMax(0, m_lang->findData(int(ladderapp::UiLanguagePref()))));
     m_dark->setChecked(ladderapp::CurrentTheme() == ladderapp::Theme::Dark);
     m_light->setChecked(ladderapp::CurrentTheme() == ladderapp::Theme::Light);
     const int radix = ladderapp::DisplayRadix();
@@ -420,7 +463,8 @@ void OptionsDialog::Load()
         // 此刻还停在初始位（字号下限 6 / 制表符 2 / 不换行）的值写回内存态，
         // 后面 setValue 再读回来就成了被污染的值（点"确定"还会落盘）。
         const QSignalBlocker b1(m_fontFamily), b2(m_fontSize),
-            b3(m_tabWidth), b4(m_wrap), b5(m_ldCodesys), b6(m_ldClassic);
+            b3(m_tabWidth), b4(m_wrap), b5(m_ldCodesys), b6(m_ldClassic),
+            b7(m_sfcStepTime);
         int fi = m_fontFamily->findText(family);
         if (fi < 0) {   // 用户手改过注册表/字族不在固定宽度列表里：补进去保真显示
             m_fontFamily->addItem(family);
@@ -432,6 +476,7 @@ void OptionsDialog::Load()
         m_wrap->setChecked(ladderapp::EditorSettings::LineWrap());
         (ladderapp::EditorSettings::LdCodesysStyle() ? m_ldCodesys : m_ldClassic)
             ->setChecked(true);
+        m_sfcStepTime->setChecked(ladderapp::EditorSettings::SfcStepTime());
     }
     // 默认编辑当前主题那一套（另一套随时可切过去改）
     (ladderapp::CurrentTheme() == ladderapp::Theme::Dark ? m_palDark : m_palLight)
@@ -444,12 +489,13 @@ void OptionsDialog::Load()
     m_findCase->setChecked(s.value(QLatin1String(kKeyCase), false).toBool());
     m_findWord->setChecked(s.value(QLatin1String(kKeyWord), false).toBool());
     m_findRegex->setChecked(s.value(QLatin1String(kKeyRegex), false).toBool());
-    m_autoDeclare->setChecked(s.value(QLatin1String(kKeyAutoDeclare), true).toBool());
+    m_autoDeclare->setChecked(s.value(QLatin1String(kKeyAutoDeclare), false).toBool());
 }
 
 OptionsDialog::Values OptionsDialog::Get() const
 {
     Values v;
+    v.language = static_cast<ladderapp::UiLanguage>(m_lang->currentData().toInt());
     v.theme = m_light->isChecked() ? ladderapp::Theme::Light
                                    : ladderapp::Theme::Dark;
     v.radix = m_radix->currentData().toInt();
@@ -463,27 +509,32 @@ OptionsDialog::Values OptionsDialog::Get() const
 
 void OptionsDialog::restoreDefaults()
 {
+    m_lang->setCurrentIndex(
+        qMax(0, m_lang->findData(int(ladderapp::UiLanguage::Auto))));
     m_dark->setChecked(true);
     m_radix->setCurrentIndex(0);
     m_restoreLayout->setChecked(true);
     m_findCase->setChecked(false);
     m_findWord->setChecked(false);
     m_findRegex->setChecked(false);
-    m_autoDeclare->setChecked(true);   // 内置默认 = 开（CODESYS 同款默认）
+    m_autoDeclare->setChecked(false);  // 内置默认 = 关（未声明名先弹窗问，确认才新增）
 
     // 编辑器页：字体/缩进回内置默认并即时生效，配色两套全部回内置默认
     {
         // 同 Load()：灌值期间屏蔽信号，最后统一应用一次
         const QSignalBlocker b1(m_fontFamily), b2(m_fontSize),
-            b3(m_tabWidth), b4(m_wrap), b5(m_ldCodesys), b6(m_ldClassic);
+            b3(m_tabWidth), b4(m_wrap), b5(m_ldCodesys), b6(m_ldClassic),
+            b7(m_sfcStepTime);
         const int fi = m_fontFamily->findText(QStringLiteral("Consolas"));
         m_fontFamily->setCurrentIndex(fi >= 0 ? fi : 0);
         m_fontSize->setValue(10);
         m_tabWidth->setValue(4);
         m_wrap->setChecked(true);
         m_ldCodesys->setChecked(true);   // 内置默认 = CODESYS 式
+        m_sfcStepTime->setChecked(true); // built-in default = shown
     }
     ladderapp::EditorSettings::SetLdCodesysStyle(true);
+    ladderapp::EditorSettings::SetSfcStepTime(true);
     ladderapp::EditorSettings::ResetAllColors();
     updateSwatches();
     applyEditorDraft();

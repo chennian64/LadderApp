@@ -1,5 +1,6 @@
 #include "ProjectExplorer.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QDropEvent>
 #include <QHash>
@@ -459,7 +460,7 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
             const QString kind = QString::fromStdString(ladderapp::EcatKindOf(s));
             const QString text =
                 tr("站 %1  ·  %2").arg(s.slave).arg(QString::fromStdString(
-                    s.type.empty() ? QStringLiteral("（未命名）").toStdString() : s.type));
+                    s.type.empty() ? QObject::tr("（未命名）").toStdString() : s.type));
             auto* leaf = new QTreeWidgetItem(
                 rack, {text + (s.name.empty() ? QString()
                                               : tr("  ·  ") + QString::fromStdString(s.name))});
@@ -477,8 +478,9 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
             leaf->setToolTip(0, tr("%1\n类别：%2 · 厂商：%3\n轴：%4 · IO 位：%5%6")
                                     .arg(s.name.empty() ? tr("（设备名未填）")
                                                         : QString::fromStdString(s.name))
-                                    .arg(QString::fromUtf8(
-                                        ladderapp::EcatKindLabel(kind.toStdString())))
+                                    .arg(QCoreApplication::translate(
+                                        "Lang", ladderapp::EcatKindLabel(
+                                                    kind.toStdString())))
                                     .arg(s.vendor.empty() ? tr("（未声明）")
                                                           : QString::fromStdString(s.vendor))
                                     .arg(axes.isEmpty() ? tr("无")
@@ -530,7 +532,7 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
         port->setExpanded(true);
         for (const auto& p : e.protocols) {
             portLeaf(port, QString::fromStdString(p),
-                     QString::fromLatin1("%1：%2:%3，单元号 %4")
+                     QObject::tr("%1：%2:%3，单元号 %4")
                          .arg(QString::fromStdString(e.id))
                          .arg(QString::fromStdString(e.ip))
                          .arg(e.tcpPort)

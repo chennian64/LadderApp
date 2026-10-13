@@ -1132,6 +1132,25 @@ bool IntCodeBuilder::CheckOperandText(const char *text, const char *what)
     return false;
 }
 //-----------------------------------------------------------------------------
+// Write-target gate (coil / Move-Math destination / RS output): the names
+// TRUE/FALSE belong to the constant-contact pseudo-symbols - ELEM_CONTACTS
+// evaluates them as literal constants by name, so no contact ever reads them
+// back as variables. Using one as a write target produces a value that
+// nothing can read: the project silently gains a "written but never read"
+// variable. CODESYS rejects these names as "not a variable" too; report
+// fatal and let the caller skip the element (same shape as CheckOperandText).
+//-----------------------------------------------------------------------------
+static bool CheckWriteTargetText(const char *text, const char *what)
+{
+    if(text == nullptr || text[0] == '\0') return true;
+    const QString q = QString::fromLatin1(text).toLower();
+    if(q != "true" && q != "false") return true;
+    LdUtil::Fatal(Lang::Tr("%s 不能是常量 '%s'：TRUE/FALSE 是常量触点的专用符号，"
+                           "写进去的值没有任何触点读得回来。请改用变量名。"),
+                  what, text);
+    return false;
+}
+//-----------------------------------------------------------------------------
 // VarFromExpr 的实型版。两条规则：
 //   · 常量一律物化进**浮点**暂存槽：整型常量按 IEC 的隐式加宽变 double
 //     （`speed(REAL) > 5` 里的 5 就是这条），实数常量走 CheckMakeReal；
@@ -1334,17 +1353,19 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                     name=ctName;
                 }
                 if(nameQ.toLower()=="true"){
-                    if(l->d.contacts.negated) {
-                        Op(INT_CLEAR_BIT, name);
-                    }else{
-                        Op(INT_SET_BIT, name);
-                    }
+                    // Constant contact: materialize the literal's value into the
+                    // "TRUE"/"FALSE" slot (the symbol's single home in the symbol
+                    // table; the generic test block below reads it). Do NOT fold
+                    // negation in here - negation is applied exactly once, by
+                    // that test block (IF_BIT_SET vs IF_BIT_CLEAR). Folding it in
+                    // at both places cancelled out, so `-|/|-TRUE` / `-|/|-FALSE`
+                    // silently lost the negation and always behaved like the
+                    // plain literal (canvas colouring inverted for negated
+                    // contacts, so the picture and the logic lied together).
+                    // Regression: edge_coil_test TestConstContacts.
+                    Op(INT_SET_BIT, name);
                 }else if(nameQ.toLower()=="false"){
-                    if(!l->d.contacts.negated) {
-                        Op(INT_CLEAR_BIT, name);
-                    }else{
-                        Op(INT_SET_BIT, name);
-                    }
+                    Op(INT_CLEAR_BIT, name);
                 }
                 if(!l->d.contacts.rising&&!l->d.contacts.falling){
                     if(l->d.contacts.negated) {
@@ -1399,7 +1420,10 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             // 标签是合法的，两个同名标签不是 —— 目标不唯一）。
             const std::string name = l->d.jmp.name;
             if(name.empty()) {
-                LdUtil::Error(Lang::Tr("Label has no name; give it one."));
+                // empty name = ??? placeholder (AddLbl inserted without a name): hard error pointing at the
+                // double-click remedy (same family as contacts/coils/RES); don't register an empty label.
+                LdUtil::Fatal(Lang::Tr("标签尚未命名（画布上显示 ???）：双击它填写 "
+                                       "名字后才能编译。"));
                 _labelError = true;
                 break;
             }
@@ -1419,7 +1443,10 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             strncpy(name, l->d.jmp.name, MAX_NAME_LEN - 1);
             name[MAX_NAME_LEN - 1] = '\0';
             if(name[0] == '\0') {
-                LdUtil::Error(Lang::Tr("Jump coil has no label name; double-click to set it."));
+                // empty name = ??? placeholder (AddJmp inserted without a name): hard error, double-click to fill;
+                // no placeholder Op jumping to an empty label (same ELEM_LBL family).
+                LdUtil::Fatal(Lang::Tr("跳转线圈尚未命名（画布上显示 ???）：双击它填写 "
+                                       "目标标签后才能编译。"));
                 _labelError = true;
                 break;
             }
@@ -1452,6 +1479,9 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
         }
         // 与触点同一道闸门：表达式串当符号登记会恒 0
         if(!CheckOperandText(l->d.coil.name, Lang::Tr("线圈"))) break;
+        // Write target: a coil named TRUE/FALSE writes a value no contact can
+        // read back (see CheckWriteTargetText).
+        if(!CheckWriteTargetText(l->d.coil.name, Lang::Tr("线圈"))) break;
         char varName[MAX_NAME_LEN];
         int bit=0;
         // 边沿线圈 -(P)- / -(N)-（IEC 61131-3 §9）：只在该梯级能量**跳变**的那一拍
@@ -1500,7 +1530,10 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             SimLeafState(&(l->poweredAfter), l->d.coil.name);
             break;
         }
-        if(IntUtil::GetNameAndBit(l->d.contacts.name,varName,bit)){
+        // Field access fix: this is the coil branch, read d.coil.name (union
+        // layout made it harmless before - contacts.name and coil.name share
+        // offset 0 - but the wrong member was confusing).
+        if(IntUtil::GetNameAndBit(l->d.coil.name,varName,bit)){
             if(l->d.coil.negated) {
                 Op(INT_IF_BIT_SET, stateInOut);
                 Op(INT_CLEAR_VARIABLE_BIT, varName,bit);
@@ -1577,6 +1610,16 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             // VAR 被支路喂着时字段是空的：值取喂养上下文里那个内部位名
             // （就是喂拷贝写进去的那一个，见 LdFeedEmitCtx）。
             char *var = LdFeedEmitVarForField(l->d.reset.name);
+            // Empty operand + pin not fed = the target was never filled in
+            // (AddReset inserts it empty on purpose, CODESYS style). Fail like
+            // the unnamed contact/coil -- emitting SET_VARIABLE_TO_LITERAL ""
+            // would silently create an empty-named slot. A fed pin keeps its
+            // field empty and is fine: `var` carries the synthesized feed bit.
+            if(var == nullptr && l->d.reset.name[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("RES 的复位目标尚未命名：双击指令盒填写定时器/"
+                                       "计数器（或喂入一条支路）后才能编译。"));
+                break;
+            }
             const bool gated = !l->d.reset.noEN;
             if(gated) Op(INT_IF_BIT_SET, stateInOut);
             Op(INT_SET_VARIABLE_TO_LITERAL, var ? var : l->d.reset.name);
@@ -1602,9 +1645,32 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             // its own state between scans.
             // SET/RESET 被支路喂着时字段是空的：值取喂养上下文里那个内部位名
             // （就是喂拷贝写进去的那一个，见 LdFeedEmitCtx）。
+            // Q is the output-mapping write target: reject the TRUE/FALSE
+            // constant names like every other write target (see
+            // CheckWriteTargetText). Boxes without a downstream write keep the
+            // field empty and skip the mapping below.
+            if(l->d.rs.q[0] != '\0' &&
+               !CheckWriteTargetText(l->d.rs.q, Lang::Tr("RS 输出")))
+                break;
             char *setVar = LdFeedEmitVarForField(l->d.rs.set);
             char *resetVar = LdFeedEmitVarForField(l->d.rs.reset);
             const bool setFromRung = (l->d.rs.noEN != 0);
+            // Empty operand + pin not fed = the operand was never filled in
+            // (AddRs inserts the box with empty SET/RESET on purpose, CODESYS
+            // style). Fail like the unnamed contact/coil -- emitting
+            // IF_BIT_SET "" would silently read an empty-named slot. A fed pin
+            // keeps its field empty and is fine: setVar/resetVar above carry
+            // the synthesized feed bit name in that case.
+            if(!setFromRung && setVar == nullptr && l->d.rs.set[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("RS 的置位输入 SET 尚未命名：双击指令盒填写 "
+                                       "操作数（或喂入一条支路）后才能编译。"));
+                break;
+            }
+            if(resetVar == nullptr && l->d.rs.reset[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("RS 的复位输入 RESET 尚未命名：双击指令盒填写 "
+                                       "操作数（或喂入一条支路）后才能编译。"));
+                break;
+            }
             // 锁存位键 = 实例名（FB 实例语义，与 CODESYS 的 <实例>.<成员> 同构；
             // 实例名保证程序内唯一，见 Circuit::AddRs/RenameConflictingNames）。
             // 无名（还没过装载出口的极端旧档）= 退回序号键。
@@ -1874,6 +1940,14 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
         case ELEM_LEQ:
         case ELEM_NEQ:
         case ELEM_EQU: {
+            // empty operand = not filled yet (AddCmp inserted empty): VarFromExpr returns the empty string as-is
+            // and would silently compare against an empty name slot. Same message family as contacts/coils
+            // (double-click to fill).
+            if(l->d.cmp.op1[0] == '\0' || l->d.cmp.op2[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("比较指令的操作数尚未命名：双击指令盒填写 "
+                                       "两个操作数后才能编译。"));
+                break;
+            }
             // 实型通道：任一侧是"确定的实型"就整体按浮点比较（另一侧由 GetReal
             // 加宽读，正是 IEC 的整型/实型混合比较语义）。比较的结果是**位**，
             // 没有"把 REAL 槽按整数视图写坏"的风险，所以不像 MOVE/数学族那样要求
@@ -1933,6 +2007,14 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             break;
         }
         case ELEM_RANGE:{
+            // empty operand = not filled yet (AddRange inserted with all four slots empty): max/min/base/op are
+            // all required ($max/$min are composed from max/min+base before comparison). Same message family.
+            if(l->d.range.max[0] == '\0' || l->d.range.min[0] == '\0' ||
+               l->d.range.base[0] == '\0' || l->d.range.op[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("RANGE 指令的操作数尚未命名：双击指令盒填写 "
+                                       "上限/下限/基准/操作数后才能编译。"));
+                break;
+            }
             // RANGE 是整数比较：四个操作数上的实数常量都会被 atoll 静默截断
             // （3.9 → 3），在产码前逐个拦下（见 RejectRealInIntPath）。
             RejectRealInIntPath(l->d.range.max, "RANGE upper limit");
@@ -2022,6 +2104,23 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                 LdUtil::Error(Lang::Tr("Move instruction: '%s' not a valid destination."),
                     l->d.move.dest);
             }
+            // Destination is a write target: TRUE/FALSE rejected (see
+            // CheckWriteTargetText).
+            if(!CheckWriteTargetText(l->d.move.dest, Lang::Tr("传送目的地"))) break;
+            // Empty operands = not filled in yet (AddMove inserts them empty,
+            // CODESYS style): emitting a SET_VARIABLE_TO_* op with an empty
+            // name would silently read/write an empty-named slot. Fail with
+            // the same "double-click" guidance as the unnamed contact/coil.
+            if(l->d.move.dest[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("MOVE 的传送目的地尚未命名：双击指令盒填写 "
+                                       "操作数后才能编译。"));
+                break;
+            }
+            if(l->d.move.src[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("MOVE 的源操作数尚未命名：双击指令盒填写 "
+                                       "操作数后才能编译。"));
+                break;
+            }
             // 实型通道：源或目标任一是"确定的实型"就走浮点 Op。
             // 目标声明为整型而实参是实数时**不**升级，只报一条诊断保持整数路径 ——
             // 那是用户写的类型不符，静默把 REAL 视图写进 INT 槽（或反过来把
@@ -2087,6 +2186,28 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             if(axis < 0 || axis > 7) {
                 LdUtil::Error(Lang::Tr("Servo instruction: axis %d out of range (0-7)."), axis);
             }
+
+            // Servo motion parameters are user-filled (AddServo inserts them
+            // empty; the dialog writes the fields directly). An empty field
+            // would reach VarFromExpr and be compiled as the variable name ""
+            // -- a slot nothing writes, silently read as 0. Gate per
+            // instruction: HOME/STOP take no parameter, ENABLE uses the abs
+            // checkbox only. Same "double-click" family as the unnamed
+            // contact/coil.
+            const auto servoRequire = [&](const char *field, const char *what) {
+                if(field[0] != '\0') return true;
+                LdUtil::Fatal(Lang::Tr("伺服指令的 %s 尚未填写：双击指令盒填写参数后 "
+                                       "才能编译。"), what);
+                return false;
+            };
+            if(which == ELEM_SERVO_MOVE &&
+               !servoRequire(l->d.servo.position, "Position")) break;
+            if((which == ELEM_SERVO_MOVE || which == ELEM_SERVO_JOG) &&
+               !servoRequire(l->d.servo.speed, "Speed")) break;
+            if((which == ELEM_SERVO_MOVE || which == ELEM_SERVO_JOG) &&
+               !servoRequire(l->d.servo.acc, "Acceleration")) break;
+            if((which == ELEM_SERVO_MOVE || which == ELEM_SERVO_JOG) &&
+               !servoRequire(l->d.servo.dec, "Deceleration")) break;
 
             char storeName[MAX_NAME_LEN];
             // 边沿状态位按实例名（SoftMotion FB 实例自带状态，与插入顺序无关；
@@ -2232,6 +2353,33 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                 LdUtil::Error(Lang::Tr("Math instruction: '%s' not a valid destination."),
                     l->d.math.dest);
             }
+            // Destination is a write target: TRUE/FALSE rejected (see
+            // CheckWriteTargetText).
+            if(!CheckWriteTargetText(l->d.math.dest, Lang::Tr("运算目的地"))) break;
+            // Empty operands = not filled in yet (AddMath inserts them empty,
+            // CODESYS style): VarFromExpr returns the text unchanged, so an
+            // empty operand would silently read an empty-named slot. Fail with
+            // the same "double-click" guidance as the unnamed contact/coil.
+            if(l->d.math.dest[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("运算指令的运算目的地尚未命名：双击指令盒填写 "
+                                       "操作数后才能编译。"));
+                break;
+            }
+            if(l->d.math.op1[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("运算指令的操作数尚未命名：双击指令盒填写 "
+                                       "操作数后才能编译。"));
+                break;
+            }
+            // NOT/NEG are unary (their dialog edits no second operand and
+            // AddMath leaves op2 empty): only the binary families require op2.
+            // Blank F2 extra-input rows are placeholders and are skipped by the
+            // chain below, so they are legal.
+            if(which != ELEM_NOT && which != ELEM_NEG &&
+               l->d.math.op2[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("运算指令的操作数尚未命名：双击指令盒填写 "
+                                       "操作数后才能编译。"));
+                break;
+            }
             // 实型通道只有算术四则（ADD/SUB/MUL/DIV）：按位族（AND/OR/XOR/NOT）与
             // 移位/旋转族在 IR 里没有浮点形态，语义上也不该有，永不升级。
             const bool isArith = (which == ELEM_ADD || which == ELEM_SUB ||
@@ -2359,6 +2507,13 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             break;
         }
         case ELEM_SHIFT_REGISTER: {
+            // empty base name = unnamed yet (AddShiftRegister inserted empty): the "%s%d" expansion below would
+            // spell "0".."N" ghost names nobody recognizes. Same message family.
+            if(l->d.shiftRegister.name[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("移位寄存器的基名尚未命名：双击指令盒填写 "
+                                       "变量名后才能编译。"));
+                break;
+            }
             char storeName[MAX_NAME_LEN];
             GenSymOneShot(storeName);
             Op(INT_IF_BIT_SET, stateInOut);
@@ -2379,6 +2534,14 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             // God this is stupid; but it will have to do, at least until I
             // add new int code instructions for this.
             int i;
+            // empty target/index = not filled yet (AddLookUpTable inserted empty): the Ops below read the
+            // fields as-is (no VarFromExpr), so an empty field is an empty name slot. Same message family.
+            if(l->d.lookUpTable.dest[0] == '\0' ||
+               l->d.lookUpTable.index[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("查表指令的目标/索引尚未命名：双击指令盒填写 "
+                                       "操作数后才能编译。"));
+                break;
+            }
             // A lookup is a pure function of Index, so the "without EN/ENO"
             // variant simply runs unconditionally (no EN pin to gate it).
             const bool gated = !l->d.lookUpTable.noEN;

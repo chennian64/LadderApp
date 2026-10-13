@@ -93,6 +93,10 @@ unsigned long long WidthMask(int w)
 
 void Simulate::SetName(char* name,char* display)
 {
+    // empty names are not registered: empty inserts and unfilled operands (MOVE targets, math family,
+    // servo params...) reach here, and an "" entry in the description table only adds an empty line to
+    // the watch surface; GetName("") has nothing to return anyway (find misses -> "").
+    if(name == nullptr || name[0] == '\0') return;
     auto f=_commments.find(name);
     if(f!=_commments.end()){
         f->second=display;
@@ -166,6 +170,9 @@ void Simulate::SetSingleBit(char *name, BOOL state)
 //-----------------------------------------------------------------------------
 void Simulate::IncrementVariable(char *name)
 {
+    // empty names have no slot (see MarkUsedVariable's guard) and are given up directly -- otherwise
+    // the SetSimulationVariable recursion below cannot create a slot either.
+    if(name == nullptr || name[0] == '\0') return;
     auto f=_variables.find(name);
     if(f!=_variables.end()){
         f->second.val++;
@@ -181,6 +188,9 @@ void Simulate::IncrementVariable(char *name)
 //-----------------------------------------------------------------------------
 void Simulate::SetSimulationVariable(char *name, SWORD val)
 {
+    // empty names aren't written and can't create a slot (MarkUsedVariable skips them): the guard must
+    // be here, or find misses -> register (no-op) -> recurse into itself -> stack overflow.
+    if(name == nullptr || name[0] == '\0') return;
     auto f=_variables.find(name);
     if(f!=_variables.end()){
         f->second.val=val;
@@ -198,6 +208,9 @@ void Simulate::SetSimulationVariable(char *name, SWORD val)
 //-----------------------------------------------------------------------------
 double Simulate::GetSimulationReal(char *name)
 {
+    // empty names have no slot (see MarkUsedVariable's guard): return 0 directly; don't go through
+    // "register then re-read" -- with empty-name registration skipped that path recurses forever.
+    if(name == nullptr || name[0] == '\0') return 0.0;
     auto f=_variables.find(name);
     if(f!=_variables.end())
         return f->second.isReal ? f->second.fval : static_cast<double>(f->second.val);
@@ -211,6 +224,9 @@ double Simulate::GetSimulationReal(char *name)
 //-----------------------------------------------------------------------------
 void Simulate::SetSimulationReal(char *name, double val)
 {
+    // empty names have no slot (see MarkUsedVariable's guard): with registration skipped the find below
+    // lands on end() and dereferencing is UB -- bail out here.
+    if(name == nullptr || name[0] == '\0') return;
     auto f=_variables.find(name);
     if(f==_variables.end()){
         MarkUsedVariable(name, VAR_FLAG_OTHERWISE_FORGOTTEN);
@@ -417,6 +433,9 @@ QString Simulate::PreparedText(const QString& name) const
 //-----------------------------------------------------------------------------
 SWORD Simulate::GetSimulationVariable(char *name)
 {
+    // empty names have no slot and can never create one (MarkUsedVariable skips them; see there):
+    // return 0 directly, don't go through "register then re-read" -- skipped registration recurses forever.
+    if(name == nullptr || name[0] == '\0') return 0;
     auto f=_variables.find(name);
     if(f!=_variables.end()){
         // Real 形态的槽按整数视图读 = 截断（与运行期 IrValue::AsInt 同口径）。
@@ -436,6 +455,13 @@ SWORD Simulate::GetSimulationVariable(char *name)
 //-----------------------------------------------------------------------------
 char * Simulate::MarkUsedVariable(char *name, DWORD flag)
 {
+    // empty names are not registered: empty inserts and unfilled operands reach here (at compile time
+    // CheckVariableNamesCircuit MarkWithChecks MOVE targets / math family / lookup targets etc.; they
+    // may be empty on the canvas) -- registering would add an "" line to the variable table and give
+    // checks like RTO-without-RES a ghost variable. An empty name is never a legal operand either
+    // (a separate fatal gate at compile time), so every "register then re-read on miss" path treats it
+    // as "read 0 / drop writes" (see the individual guards).
+    if(name == nullptr || name[0] == '\0') return nullptr;
     auto f=_variables.find(name);
     if(f==_variables.end()){
         Variable v{0,flag};
@@ -573,7 +599,8 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
                 MarkWithCheck(l->d.rs.set, VAR_FLAG_ANY);
             if(l->d.rs.reset[0] != '\0')
                 MarkWithCheck(l->d.rs.reset, VAR_FLAG_ANY);
-            MarkWithCheck(l->d.rs.q, VAR_FLAG_ANY);
+            if(l->d.rs.q[0] != '\0')
+                MarkWithCheck(l->d.rs.q, VAR_FLAG_ANY);
             break;
 
         // Servo instructions: only the parameters given as variable names
@@ -637,6 +664,8 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
             break;
 
         case ELEM_SHIFT_REGISTER: {
+            // empty base name (unnamed): "%s%d" would spell "1".."N" ghost names; skip this element
+            if(l->d.shiftRegister.name[0] == '\0') break;
             int i;
             for(int i = 1; i < l->d.shiftRegister.stages; i++) {
                 char str[MAX_NAME_LEN+10];

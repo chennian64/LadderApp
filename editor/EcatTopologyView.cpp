@@ -76,7 +76,9 @@ QString KindIconKey(const QString& kind)
 }
 QString KindText(const QString& kind)
 {
-    return QString::fromUtf8(ladderapp::EcatKindLabel(kind.toStdString()));
+    // label translated via the "Lang" context (same as DeviceCatalog::KindLabel)
+    return QCoreApplication::translate("Lang",
+                                       ladderapp::EcatKindLabel(kind.toStdString()));
 }
 
 QPainterPath RoundedPath(const QRectF& r, qreal radius)

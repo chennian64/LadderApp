@@ -64,8 +64,8 @@ BasicInstrPanel::BasicInstrPanel(QWidget* parent) : QWidget(parent), u(std::make
     connect(u->client, &DeviceClient::connected, this, [this] {
         u->conn->stop();
         m_connDeadline = 0;
-        log(QString::fromUtf8("已连接 %1").arg(u->client->PeerAddress()));
-        u->connBtn->setText(QString::fromUtf8("断开"));
+        log(QObject::tr("已连接 %1").arg(u->client->PeerAddress()));
+        u->connBtn->setText(QObject::tr("断开"));
         u->status->setText(statusText());
         if (m_rewinding) {
             // 冷复位重启完成：时间线回到 s0 之前，接着把刚才那一批重放到目标步
@@ -75,11 +75,11 @@ BasicInstrPanel::BasicInstrPanel(QWidget* parent) : QWidget(parent), u(std::make
         }
     });
     connect(u->client, &DeviceClient::disconnected, this, [this] {
-        u->connBtn->setText(QString::fromUtf8("连接"));
+        u->connBtn->setText(QObject::tr("连接"));
         u->status->setText(statusText());
     });
     connect(u->client, &DeviceClient::transportError, this, [this](const QString& m) {
-        log(QString::fromUtf8("传输错误：%1").arg(m));
+        log(QObject::tr("传输错误：%1").arg(m));
     });
     connect(u->tick, &QTimer::timeout, this, &BasicInstrPanel::onTick);
     // 连接重试：虚拟 PLC 子进程要先把工程装进引擎（约 1s）才开 LA1 监听，
@@ -128,9 +128,9 @@ void BasicInstrPanel::buildUi()
     auto* row1 = new QHBoxLayout();
     u->manifestPath = new QLineEdit(defaultManifestPath(), this);
     u->manifestPath->setObjectName(QStringLiteral("biManifestPath"));
-    u->loadBtn = new QPushButton(QString::fromUtf8("载入清单"), this);
+    u->loadBtn = new QPushButton(QObject::tr("载入清单"), this);
     u->loadBtn->setObjectName(QStringLiteral("biLoad"));
-    row1->addWidget(new QLabel(QString::fromUtf8("清单"), this));
+    row1->addWidget(new QLabel(QObject::tr("清单"), this));
     row1->addWidget(u->manifestPath, 1);
     row1->addWidget(u->loadBtn);
     root->addLayout(row1);
@@ -143,11 +143,11 @@ void BasicInstrPanel::buildUi()
     u->port->setObjectName(QStringLiteral("biPort"));
     u->port->setRange(1, 65535);
     u->port->setValue(static_cast<int>(ladderapp::proto::kDefaultPort));
-    u->connBtn = new QPushButton(QString::fromUtf8("连接"), this);
+    u->connBtn = new QPushButton(QObject::tr("连接"), this);
     u->connBtn->setObjectName(QStringLiteral("biConnect"));
-    u->simBtn = new QPushButton(QString::fromUtf8("启动虚拟 PLC"), this);
+    u->simBtn = new QPushButton(QObject::tr("启动虚拟 PLC"), this);
     u->simBtn->setObjectName(QStringLiteral("biSim"));
-    u->status = new QLabel(QString::fromUtf8("未连接"), this);
+    u->status = new QLabel(QObject::tr("未连接"), this);
     u->status->setObjectName(QStringLiteral("biStatus"));
     row2->addWidget(new QLabel(QStringLiteral("host"), this));
     row2->addWidget(u->host);
@@ -165,10 +165,10 @@ void BasicInstrPanel::buildUi()
     lb->setContentsMargins(0, 0, 0, 0);
     u->search = new QLineEdit(leftBox);
     u->search->setObjectName(QStringLiteral("biSearch"));
-    u->search->setPlaceholderText(QString::fromUtf8("过滤指令/分组…"));
+    u->search->setPlaceholderText(QObject::tr("过滤指令/分组…"));
     u->tree = new QTreeWidget(leftBox);
     u->tree->setObjectName(QStringLiteral("biTree"));
-    u->tree->setHeaderLabels({ QString::fromUtf8("条目"), QString::fromUtf8("判定") });
+    u->tree->setHeaderLabels({ QObject::tr("条目"), QObject::tr("判定") });
     u->tree->setUniformRowHeights(true);
     // 判定表不是输入区：可编辑单元格会拉起就地编辑器，既可能把期望值改掉，
     // 也让真实点击走查在切页时踩到临时控件的生命周期
@@ -179,24 +179,24 @@ void BasicInstrPanel::buildUi()
     auto* rightBox = new QWidget(split);
     auto* rb = new QVBoxLayout(rightBox);
     rb->setContentsMargins(0, 0, 0, 0);
-    u->detail = new QLabel(QString::fromUtf8("选中左侧条目看细节"), rightBox);
+    u->detail = new QLabel(QObject::tr("选中左侧条目看细节"), rightBox);
     u->detail->setObjectName(QStringLiteral("biDetail"));
     u->detail->setWordWrap(true);
     u->vars = new QTableWidget(0, 4, rightBox);
     u->vars->setObjectName(QStringLiteral("biVars"));
-    u->vars->setHorizontalHeaderLabels({ QString::fromUtf8("变量"), QString::fromUtf8("期望"),
-                                         QString::fromUtf8("实得"), QString::fromUtf8("判定") });
+    u->vars->setHorizontalHeaderLabels({ QObject::tr("变量"), QObject::tr("期望"),
+                                         QObject::tr("实得"), QObject::tr("判定") });
     u->vars->setEditTriggers(QAbstractItemView::NoEditTriggers);
     u->vars->horizontalHeader()->setStretchLastSection(true);
     rb->addWidget(u->detail);
     rb->addWidget(u->vars, 1);
 
     auto* row3 = new QHBoxLayout();
-    u->runOneBtn = new QPushButton(QString::fromUtf8("测这一条"), rightBox);
+    u->runOneBtn = new QPushButton(QObject::tr("测这一条"), rightBox);
     u->runOneBtn->setObjectName(QStringLiteral("biRunOne"));
-    u->runAllBtn = new QPushButton(QString::fromUtf8("全部跑一遍"), rightBox);
+    u->runAllBtn = new QPushButton(QObject::tr("全部跑一遍"), rightBox);
     u->runAllBtn->setObjectName(QStringLiteral("biRunAll"));
-    u->exportBtn = new QPushButton(QString::fromUtf8("导出结果"), rightBox);
+    u->exportBtn = new QPushButton(QObject::tr("导出结果"), rightBox);
     u->exportBtn->setObjectName(QStringLiteral("biExport"));
     row3->addWidget(u->runOneBtn);
     row3->addWidget(u->runAllBtn);
@@ -239,12 +239,12 @@ void BasicInstrPanel::buildUi()
         const QString path = QDir::current().filePath(QStringLiteral("basic_instr_gui_result.txt"));
         QFile f(path);
         if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-            log(QString::fromUtf8("导不出去：%1").arg(path));
+            log(QObject::tr("导不出去：%1").arg(path));
             return;
         }
         f.write(summaryText().toUtf8());
         f.close();
-        log(QString::fromUtf8("结果已导出：%1").arg(path));
+        log(QObject::tr("结果已导出：%1").arg(path));
     });
     connect(u->search, &QLineEdit::textChanged, this, &BasicInstrPanel::onSearch);
     connect(u->tree, &QTreeWidget::itemSelectionChanged, this,
@@ -260,13 +260,13 @@ bool BasicInstrPanel::loadManifest(const QString& path)
 {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        log(QString::fromUtf8("清单打不开：%1").arg(path));
+        log(QObject::tr("清单打不开：%1").arg(path));
         return false;
     }
     QJsonParseError pe{};
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
     if (!doc.isObject()) {
-        log(QString::fromUtf8("清单不是对象：%1").arg(pe.errorString()));
+        log(QObject::tr("清单不是对象：%1").arg(pe.errorString()));
         return false;
     }
     const QJsonObject root = doc.object();
@@ -297,7 +297,7 @@ bool BasicInstrPanel::loadManifest(const QString& path)
         m_kindOf.insert(it.var, it.kind);
         if (it.live == 0) {
             it.verdict = 3;
-            it.note = QString::fromUtf8("单扫描脉冲：%1").arg(it.note);
+            it.note = QObject::tr("单扫描脉冲：%1").arg(it.note);
         }
         m_items.push_back(it);
     }
@@ -318,11 +318,11 @@ bool BasicInstrPanel::loadManifest(const QString& path)
     }
     const int trigStep = m_sweepStep;
     if (trigStep < 0 && sweepCalls > 0)
-        log(QString::fromUtf8("驱动步里没有 swTrig=1 的触发步，库扫描条目无法在面板上跑"));
+        log(QObject::tr("驱动步里没有 swTrig=1 的触发步，库扫描条目无法在面板上跑"));
     for (const QJsonValue& v : sweep.value(QStringLiteral("rows")).toArray()) {
         const QJsonObject o = v.toObject();
         Item it;
-        it.group = QString::fromUtf8("库·") + o.value(QStringLiteral("group")).toString();
+        it.group = QObject::tr("库·") + o.value(QStringLiteral("group")).toString();
         it.name = o.value(QStringLiteral("pou")).toString();
         for (const QJsonValue& r : o.value(QStringLiteral("result")).toArray())
             it.resultSlots << r.toString();
@@ -339,7 +339,7 @@ bool BasicInstrPanel::loadManifest(const QString& path)
             it.step = -3;
             it.live = 0;
             it.verdict = 3;
-            it.note = QString::fromUtf8("夹具未生成触发垫片");
+            it.note = QObject::tr("夹具未生成触发垫片");
         } else {
             it.var = QStringLiteral("swSweepCalls");
             it.kind = QStringLiteral("reg");
@@ -349,8 +349,8 @@ bool BasicInstrPanel::loadManifest(const QString& path)
             // SINGLE 任务是异步激活的，凭证什么时候写满取决于调度：按"窗口里采到过"判
             it.pulse = 1;
             it.note = it.resultSlots.isEmpty()
-                          ? QString::fromUtf8("无返回值/无输出槽")
-                          : QString::fromUtf8("结果槽 %1").arg(it.resultSlots.join(QStringLiteral(", ")));
+                          ? QObject::tr("无返回值/无输出槽")
+                          : QObject::tr("结果槽 %1").arg(it.resultSlots.join(QStringLiteral(", ")));
         }
         m_items.push_back(it);
     }
@@ -358,7 +358,7 @@ bool BasicInstrPanel::loadManifest(const QString& path)
         const QJsonObject o = v.toObject();
         if (o.value(QStringLiteral("covered")).toInt() == 1) continue;
         Item it;
-        it.group = QString::fromUtf8("LD 未覆盖");
+        it.group = QObject::tr("LD 未覆盖");
         it.name = o.value(QStringLiteral("item")).toString();
         it.var = it.name;
         it.kind = QStringLiteral("skip");
@@ -371,7 +371,7 @@ bool BasicInstrPanel::loadManifest(const QString& path)
     for (const QJsonValue& v : root.value(QStringLiteral("gaps")).toArray()) {
         const QJsonObject o = v.toObject();
         Item it;
-        it.group = QString::fromUtf8("实测偏差/缺口");
+        it.group = QObject::tr("实测偏差/缺口");
         it.name = o.value(QStringLiteral("area")).toString();
         it.var = it.name;
         it.kind = QStringLiteral("gap");
@@ -382,7 +382,7 @@ bool BasicInstrPanel::loadManifest(const QString& path)
         m_items.push_back(it);
     }
     rebuildTree();
-    log(QString::fromUtf8("清单已载入：%1 条可测项、%2 个驱动步")
+    log(QObject::tr("清单已载入：%1 条可测项、%2 个驱动步")
             .arg(m_items.size()).arg(m_steps.size()));
     return true;
 }
@@ -419,9 +419,9 @@ void BasicInstrPanel::refreshVerdicts()
             const Item& it = m_items[idx];
             QString text;
             switch (it.verdict) {
-            case 1: text = QString::fromUtf8("通过"); break;
-            case 2: text = QString::fromUtf8("失败"); break;
-            case 3: text = QString::fromUtf8("仅按拍判"); break;
+            case 1: text = QObject::tr("通过"); break;
+            case 2: text = QObject::tr("失败"); break;
+            case 3: text = QObject::tr("仅按拍判"); break;
             default: text = QString::fromUtf8("—"); break;
             }
             c->setText(1, text);
@@ -469,14 +469,14 @@ void BasicInstrPanel::showDetail(int idx)
         : QString::number(it.expect);
     QString judge;
     if (it.step == -3)
-        judge = QString::fromUtf8("不可跑：这一条只作说明（缺口/门禁/仅按拍判）");
+        judge = QObject::tr("不可跑：这一条只作说明（缺口/门禁/仅按拍判）");
     else if (it.live == 0)
-        judge = QString::fromUtf8("单扫描脉冲：实时侧采不到，由 --selftest 按拍判");
+        judge = QObject::tr("单扫描脉冲：实时侧采不到，由 --selftest 按拍判");
     else if (it.var == QLatin1String("swSweepCalls"))
-        judge = QString::fromUtf8("清零凭证 → 触发库扫描（SINGLE 任务）→ 读回 swSweepCalls=%1")
+        judge = QObject::tr("清零凭证 → 触发库扫描（SINGLE 任务）→ 读回 swSweepCalls=%1")
                     .arg(expectTxt);
     else
-        judge = QString::fromUtf8("判据变量 %1，期望 %2（驱动步 %3）")
+        judge = QObject::tr("判据变量 %1，期望 %2（驱动步 %3）")
                     .arg(it.var, expectTxt).arg(it.step);
     u->detail->setText(QString::fromUtf8("<b>%1 · %2</b><br>%3<br>%4")
                            .arg(it.group, it.name, judge, it.note));
@@ -494,10 +494,10 @@ void BasicInstrPanel::showDetail(int idx)
             m_lastVals.contains(names[i]) ? QString::number(m_lastVals.value(names[i]))
                                           : QStringLiteral("-")));
         u->vars->setItem(i, 3, new QTableWidgetItem(judged
-            ? (it.verdict == 1 ? QString::fromUtf8("通过")
-                               : it.verdict == 2 ? QString::fromUtf8("失败")
+            ? (it.verdict == 1 ? QObject::tr("通过")
+                               : it.verdict == 2 ? QObject::tr("失败")
                                                  : QStringLiteral("—"))
-            : QStringLiteral("参考")));
+            : QObject::tr("参考")));
     }
 }
 
@@ -523,7 +523,7 @@ bool BasicInstrPanel::selectItem(const QString& group, const QString& name)
 bool BasicInstrPanel::ensureConnected()
 {
     if (u->client->IsConnected()) return true;
-    log(QString::fromUtf8("未连接：先「启动虚拟 PLC」，或填 host:port 后「连接」"));
+    log(QObject::tr("未连接：先「启动虚拟 PLC」，或填 host:port 后「连接」"));
     return false;
 }
 
@@ -541,10 +541,10 @@ void BasicInstrPanel::onConnectRetry()
     if (m_connDeadline != 0 && QDateTime::currentMSecsSinceEpoch() > m_connDeadline) {
         u->conn->stop();
         m_connDeadline = 0;
-        log(QString::fromUtf8("连不上 %1:%2（%3 已过）")
+        log(QObject::tr("连不上 %1:%2（%3 已过）")
                 .arg(u->host->text()).arg(u->port->value())
-                .arg(m_plcLog.isEmpty() ? QString::fromUtf8("在线设备")
-                                        : QString::fromUtf8("虚拟 PLC 日志 %1").arg(m_plcLog)));
+                .arg(m_plcLog.isEmpty() ? QObject::tr("在线设备")
+                                        : QObject::tr("虚拟 PLC 日志 %1").arg(m_plcLog)));
         // 冷复位重启等不到连接：无论 rewinding 与否都要把面板从"跑测中"放出来，
         // 否则 m_busy 永远是 true，整批会干等满 15 分钟才由 film 超时收场。
         if (m_busy) {
@@ -571,7 +571,7 @@ void BasicInstrPanel::onConnectClicked()
 {
     if (u->client->IsConnected()) {
         u->client->Disconnect();
-        log(QString::fromUtf8("已断开"));
+        log(QObject::tr("已断开"));
         return;
     }
     beginConnect(10000);
@@ -587,7 +587,7 @@ bool BasicInstrPanel::startSimulation()
 {
     const QString exe = runtimeExePath();
     if (exe.isEmpty()) {
-        log(QString::fromUtf8("找不到 ladderRuntime.exe（先构建 ladderRuntime 目标）"));
+        log(QObject::tr("找不到 ladderRuntime.exe（先构建 ladderRuntime 目标）"));
         return false;
     }
     QDir up = QFileInfo(u->manifestPath->text()).absoluteDir();
@@ -598,12 +598,12 @@ bool BasicInstrPanel::startSimulation()
     QString proj = up.filePath(stem + QStringLiteral(".ldproj"));
     if (!QFileInfo::exists(proj)) proj = up.filePath(QStringLiteral("basic_instr.ldproj"));
     if (!QFileInfo::exists(proj)) {
-        log(QString::fromUtf8("找不到虚拟 PLC 工程：%1（先跑 basic_instr_sample）").arg(proj));
+        log(QObject::tr("找不到虚拟 PLC 工程：%1（先跑 basic_instr_sample）").arg(proj));
         return false;
     }
     const quint16 p = freePort();
     if (p == 0) {
-        log(QString::fromUtf8("取不到空闲端口"));
+        log(QObject::tr("取不到空闲端口"));
         return false;
     }
     m_plcPort = p;
@@ -618,15 +618,15 @@ bool BasicInstrPanel::startSimulation()
                             // 命令行门（basic_instr_host_test）抢固定端口
                             QStringLiteral("--modbusport"), QStringLiteral("0"),
                             QStringLiteral("--uaport"), QStringLiteral("0") };
-    log(QString::fromUtf8("启动虚拟 PLC：%1").arg(args.join(QLatin1Char(' '))));
+    log(QObject::tr("启动虚拟 PLC：%1").arg(args.join(QLatin1Char(' '))));
     m_plc->start(exe, args, m_plcLog);
     if (!m_plc->waitForStarted(5000)) {
-        log(QString::fromUtf8("子进程没起来：%1").arg(m_plc->errorString()));
+        log(QObject::tr("子进程没起来：%1").arg(m_plc->errorString()));
         return false;
     }
     u->host->setText(QStringLiteral("127.0.0.1"));
     u->port->setValue(static_cast<int>(p));
-    u->simBtn->setText(QString::fromUtf8("停止虚拟 PLC"));
+    u->simBtn->setText(QObject::tr("停止虚拟 PLC"));
     beginConnect(30000);
     return true;
 }
@@ -645,9 +645,9 @@ void BasicInstrPanel::stopSimulation()
         m_plc->terminate();
         if (!m_plc->waitForFinished(3000)) m_plc->kill();
         m_plc->waitForFinished(2000);
-        log(QString::fromUtf8("虚拟 PLC 已停止，日志：%1").arg(m_plcLog));
+        log(QObject::tr("虚拟 PLC 已停止，日志：%1").arg(m_plcLog));
     }
-    if (u) u->simBtn->setText(QString::fromUtf8("启动虚拟 PLC"));
+    if (u) u->simBtn->setText(QObject::tr("启动虚拟 PLC"));
     // 停机后芯片上留的是最后一拍的数，会误导：清掉
     m_lastVals.clear();
     emit varsUpdated({}, {});
@@ -660,7 +660,7 @@ void BasicInstrPanel::runSelected()
 {
     const auto sel = u->tree->selectedItems();
     if (sel.isEmpty() || sel.first()->childCount() > 0) {
-        log(QString::fromUtf8("先在左侧选中一条"));
+        log(QObject::tr("先在左侧选中一条"));
         return;
     }
     beginRun({ sel.first()->data(0, Qt::UserRole).toInt() }, QString());
@@ -671,7 +671,7 @@ void BasicInstrPanel::runAll()
     QVector<int> all;
     for (int i = 0; i < m_items.size(); ++i)
         if (m_items[i].live != 0 && m_items[i].step >= 0) all.push_back(i);
-    beginRun(all, QString::fromUtf8("整批"));
+    beginRun(all, QObject::tr("整批"));
 }
 
 void BasicInstrPanel::setBusy(bool b)
@@ -679,22 +679,22 @@ void BasicInstrPanel::setBusy(bool b)
     m_busy = b;
     u->runOneBtn->setEnabled(!b);
     u->runAllBtn->setEnabled(!b);
-    u->status->setText(b ? QString::fromUtf8("跑测中…") : statusText());
+    u->status->setText(b ? QObject::tr("跑测中…") : statusText());
     emit busyChanged(b);
 }
 
 QString BasicInstrPanel::statusText() const
 {
     const QString link = (m_client && m_client->IsConnected())
-        ? QString::fromUtf8("已连接 %1").arg(m_client->PeerAddress())
-        : QString::fromUtf8("未连接");
-    return QString::fromUtf8("%1 ｜ 通过 %2 / 失败 %3 / 已测 %4")
+        ? QObject::tr("已连接 %1").arg(m_client->PeerAddress())
+        : QObject::tr("未连接");
+    return QObject::tr("%1 ｜ 通过 %2 / 失败 %3 / 已测 %4")
         .arg(link).arg(m_passed).arg(m_failed).arg(m_run);
 }
 
 QString BasicInstrPanel::summaryText() const
 {
-    QString s = QString::fromUtf8("== 基础指令面板结果 ==\n已测 %1，通过 %2，失败 %3\n")
+    QString s = QObject::tr("== 基础指令面板结果 ==\n已测 %1，通过 %2，失败 %3\n")
                     .arg(m_run).arg(m_passed).arg(m_failed);
     for (const Item& it : m_items) {
         if (it.verdict != 1 && it.verdict != 2) continue;
@@ -715,11 +715,11 @@ void BasicInstrPanel::beginRun(QVector<int> itemIdx, const QString& what)
                                  }),
                   itemIdx.end());
     if (itemIdx.isEmpty()) {
-        log(QString::fromUtf8("没有可实时判定的条目（单扫描脉冲只归 --selftest）"));
+        log(QObject::tr("没有可实时判定的条目（单扫描脉冲只归 --selftest）"));
         return;
     }
     if (m_busy) {
-        log(QString::fromUtf8("上一批还没跑完"));
+        log(QObject::tr("上一批还没跑完"));
         return;
     }
     // 判据依赖"从 s0 一路按驱动步走过来"的状态：计数器 CV 是跨步累加的（s3/s5/s7
@@ -735,11 +735,11 @@ void BasicInstrPanel::beginRun(QVector<int> itemIdx, const QString& what)
         if (!isSim) {
             // 在线（真机）不能替用户冷复位，只能把驱动步重放一遍并讲明白：
             // 计数/累加类判据会带着上一轮的值，偏大属正常。
-            log(QString::fromUtf8("时间线已过 s%1：真机不做冷复位，重放驱动步后判据可能偏大")
+            log(QObject::tr("时间线已过 s%1：真机不做冷复位，重放驱动步后判据可能偏大")
                     .arg(m_curStep));
             m_curStep = -1;
         } else {
-            log(QString::fromUtf8("时间线已过 s%1：重启虚拟 PLC 从 s0 重放").arg(m_curStep));
+            log(QObject::tr("时间线已过 s%1：重启虚拟 PLC 从 s0 重放").arg(m_curStep));
             m_queue = itemIdx;
             m_batchLabel = what;
             m_rewinding = true;
@@ -760,7 +760,7 @@ void BasicInstrPanel::beginRun(QVector<int> itemIdx, const QString& what)
             QTimer::singleShot(40000, this, [this, gen] {
                 if (!m_rewinding || gen != m_rewindGen) return;
                 m_rewinding = false;
-                log(QString::fromUtf8("虚拟 PLC 重启后没连上，本次跑测中止"));
+                log(QObject::tr("虚拟 PLC 重启后没连上，本次跑测中止"));
                 finishRun();
             });
             return;
@@ -825,7 +825,7 @@ void BasicInstrPanel::drive(int step, const QVector<int>& judge)
                                        QJsonObject{{QStringLiteral("swSweepCalls"), 0}}}},
                            [this, w, then](const QJsonObject& r) {
                                if (!r.value(QStringLiteral("ok")).toBool())
-                                   log(QString::fromUtf8("清零 swSweepCalls 被拒：%1")
+                                   log(QObject::tr("清零 swSweepCalls 被拒：%1")
                                            .arg(r.value(QStringLiteral("message")).toString()));
                                if (w.isEmpty()) { then(); return; }
                                u->client->Request(
@@ -833,7 +833,7 @@ void BasicInstrPanel::drive(int step, const QVector<int>& judge)
                                    QJsonObject{{QStringLiteral("vars"), w}},
                                    [this, then](const QJsonObject& rr) {
                                        if (!rr.value(QStringLiteral("ok")).toBool())
-                                           log(QString::fromUtf8("下发触发被拒：%1")
+                                           log(QObject::tr("下发触发被拒：%1")
                                                    .arg(rr.value(QStringLiteral("message")).toString()));
                                        then();
                                    },
@@ -846,7 +846,7 @@ void BasicInstrPanel::drive(int step, const QVector<int>& judge)
                        QJsonObject{{QStringLiteral("vars"), w}},
                        [this, then](const QJsonObject& r) {
                            if (!r.value(QStringLiteral("ok")).toBool())
-                               log(QString::fromUtf8("下发输入被拒：%1")
+                               log(QObject::tr("下发输入被拒：%1")
                                        .arg(r.value(QStringLiteral("message")).toString()));
                            then();
                        },
@@ -867,7 +867,7 @@ void BasicInstrPanel::waitCyclesThen(QVector<int> idxs, int step)
             const long long base = static_cast<long long>(
                 vars.value(QStringLiteral("scanCount")).toDouble(-1));
             if (base < 0) {
-                log(QString::fromUtf8("读不到 scanCount（工程不是本次夹具？）"));
+                log(QObject::tr("读不到 scanCount（工程不是本次夹具？）"));
                 for (int i : idxs) { m_items[i].verdict = 2; ++m_failed; ++m_run; }
                 refreshVerdicts();
                 pump();
@@ -949,7 +949,7 @@ void BasicInstrPanel::onTick()
                 } else {
                     u->tick->stop();
                     if (m_tickBudget > m_tickLimit)
-                        log(QString::fromUtf8("等拍超时（%1=%2 目标=%3）")
+                        log(QObject::tr("等拍超时（%1=%2 目标=%3）")
                                 .arg(m_waitVar).arg(now).arg(m_targetValue));
                     readBack(m_batch);
                 }
@@ -985,7 +985,7 @@ void BasicInstrPanel::readBack(QVector<int> idxs)
                 if (!vars.contains(ask)) {
                     it.verdict = 2;
                     ++m_failed;
-                    log(QString::fromUtf8("%1 · %2：读不到 %3").arg(it.group, it.name, ask));
+                    log(QObject::tr("%1 · %2：读不到 %3").arg(it.group, it.name, ask));
                     continue;
                 }
                 const long long got = static_cast<long long>(vars.value(ask).toDouble());
@@ -999,7 +999,7 @@ void BasicInstrPanel::readBack(QVector<int> idxs)
                 it.verdict = ok ? 1 : 2;
                 ok ? ++m_passed : ++m_failed;
                 if (!ok)
-                    log(QString::fromUtf8("%1 · %2：期望 %3 实得 %4（窗口采样 %5 次、采到过=%6、"
+                    log(QObject::tr("%1 · %2：期望 %3 实得 %4（窗口采样 %5 次、采到过=%6、"
                                           "脉冲=%7、步=%8）—— %9")
                             .arg(it.group, it.name).arg(it.expect).arg(got)
                             .arg(m_tickBudget)
@@ -1008,7 +1008,7 @@ void BasicInstrPanel::readBack(QVector<int> idxs)
                             .arg(m_batchStep)
                             .arg(it.note.left(48)));
                 else if (!instant)
-                    log(QString::fromUtf8("%1 · %2：末值 %3，窗口里采到过期望 %4（脉冲量）")
+                    log(QObject::tr("%1 · %2：末值 %3，窗口里采到过期望 %4（脉冲量）")
                             .arg(it.group, it.name).arg(got).arg(it.expect));
             }
             refreshVerdicts();
@@ -1036,8 +1036,8 @@ void BasicInstrPanel::AfterRead()
 void BasicInstrPanel::finishRun()
 {
     setBusy(false);
-    log(QString::fromUtf8("%1 跑完：通过 %2 / 失败 %3 / 累计 %4")
-            .arg(m_batchLabel.isEmpty() ? QString::fromUtf8("单条") : m_batchLabel)
+    log(QObject::tr("%1 跑完：通过 %2 / 失败 %3 / 累计 %4")
+            .arg(m_batchLabel.isEmpty() ? QObject::tr("单条") : m_batchLabel)
             .arg(m_passed).arg(m_failed).arg(m_run));
     refreshVerdicts();
 }

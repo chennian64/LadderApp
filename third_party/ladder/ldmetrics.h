@@ -49,8 +49,9 @@ static_assert(kLdMetricsDefault.yPadding   == Y_PADDING,   "LdMetrics.yPadding �
 
 class QFont;
 
-// 当前生效的度量（今天恒等于 kLdMetricsDefault；P7 字体实测接管后改这里，
-// 调用点不再动 —— 这正是"收成一个访问入口"的意义）。
+// 当前生效的度量（默认恒等于 kLdMetricsDefault；posWidth/posHeight 可被
+// "操作数尺寸"对话框经 LdSetOperandSizes 覆盖，QSettings 组 ld）。
+// P7 字体实测接管后改这里，调用点不再动 —— 这正是"收成一个访问入口"的意义。
 const LdMetrics& LdMetricsActive();
 // 字体实测候选值（只做诊断，不生效）：horizontalAdvance("0") 与 height()。
 LdMetrics LdMetricsMeasure(const QFont& f);

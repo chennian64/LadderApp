@@ -432,10 +432,11 @@ public:
     // （同排＝已隐式串联无需拉线，自己并自己无意义）。
     int WireConnectProbe(ElemLeaf *src, ElemLeaf *dst,
         BOOL allowCrossRung = FALSEQ, BOOL keepSrc = FALSEQ,
-        BOOL wireStart = FALSEQ);
+        BOOL wireStart = FALSEQ, BOOL parallelSpot = FALSEQ);
     // 把 src 移动为 dst 的并联支路（above=TRUE 时 src 落在 dst 上方），返回 WIRE_* 代码
     int ConnectLeavesInParallel(ElemLeaf *src, ElemLeaf *dst, BOOL above,
-        BOOL allowCrossRung = FALSEQ, BOOL keepSrc = FALSEQ);
+        BOOL allowCrossRung = FALSEQ, BOOL keepSrc = FALSEQ,
+        BOOL parallelSpot = FALSEQ);
     // 在锚点元件旁挂一条新触点支路（above=TRUE 插在锚点的上一位，即新腿占住
     // 锚点原来的行、锚点顺次下移——拉线松手时的 CODESYS 指示点形态）
     int AddContactBranchAt(ElemLeaf *anchor, BOOL above);

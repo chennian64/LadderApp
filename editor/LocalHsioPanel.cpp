@@ -22,13 +22,12 @@ using ladderapp::LocalHsioSim;
 namespace {
 // 端子轨行：用途标注 + 端子名。被占用时用途换成"高速输入/PWM输出"并换主题色
 // —— 端子占用关系是固定的（结构体注释），这里只把状态画出来。
-// 字面量是 UTF-8 中文，必须 fromUtf8 解码（QLatin1String 会按 Latin-1 错拆）。
-QString RailText(bool claimed, const char* general, const char* claimedText,
+// the "two" texts go through tr() and are passed by the caller (QString); no local fromUtf8 anymore.
+QString RailText(bool claimed, const QString& general, const QString& claimedText,
                  const QString& name)
 {
     return QStringLiteral("%1  ——  %2")
-        .arg(claimed ? QString::fromUtf8(claimedText) : QString::fromUtf8(general),
-             name);
+        .arg(claimed ? claimedText : general, name);
 }
 
 const char* kRailAccent = "color:#e0a030; font-weight:bold;";  // 被高速通道占用
@@ -404,7 +403,7 @@ void LocalHsioPanel::refreshTerminals()
     // 所以 m_cfg 之类的基线不需要 —— Result/Load 直接走控件）
     for (int i = 0; i < LocalHsioConfig::kXCount; ++i) {
         const bool hs = i < LocalHsioConfig::kHscCount && m_hsc[i]->isChecked();
-        m_xRail[i]->setText(RailText(hs, "一般输入", "高速输入",
+        m_xRail[i]->setText(RailText(hs, QObject::tr("一般输入"), QObject::tr("高速输入"),
                                      tr("X%1").arg(i)));
         m_xRail[i]->setStyleSheet(hs ? QLatin1String(kRailAccent) : QString());
     }
@@ -412,7 +411,7 @@ void LocalHsioPanel::refreshTerminals()
         const bool pwm =
             (i == LocalHsioConfig::kPwmOutput[0] && m_pwm[0]->isChecked()) ||
             (i == LocalHsioConfig::kPwmOutput[1] && m_pwm[1]->isChecked());
-        m_yRail[i]->setText(RailText(pwm, "一般输出", "PWM输出",
+        m_yRail[i]->setText(RailText(pwm, QObject::tr("一般输出"), QObject::tr("PWM输出"),
                                      tr("Y%1").arg(i)));
         m_yRail[i]->setStyleSheet(pwm ? QLatin1String(kRailAccent) : QString());
     }

@@ -3,7 +3,9 @@
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
 #include <QDropEvent>
 #include <QFile>
+#include <QGraphicsView>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QJsonObject>
 #include <QMimeData>
 #include <QTemporaryDir>
@@ -14,7 +16,10 @@
 #include <nlohmann/json.hpp>
 
 #include "EsiImportDialog.h"
+#include "FbdEditor.h"
 #include "SfcEditor.h"
+#include "StandardLibrary.h"   // StandardLibraryCatalog (criteria for the FBD insert catalog)
+#include "ldmicro.h"           // full definition of StCallPouInfo
 #include "circuit.h"      // 拖放自检：Circuit（选中态判定）
 #include "drawwindow.h"   // 拖放/带电视图自检：DrawWidget
 #include "export.h"
@@ -875,6 +880,221 @@ int RunSelfTest(const QString& samplePath)
             fail("SFC JSON 往返丢失/错带 jump 标记: " + serr);
     }
 
+    // 5a2. SFC fine-grained insert commands: "insert step above" (splits the incoming edge in two) and
+    // "insert branch leg" (CODESYS' Insert Trans/Step Before, Insert Branch Left/Right).
+    // Criteria look at item-level endpoints and the Chart() write-back, not pixels.
+    {
+        ladderapp::SfcChart src;
+        ladderapp::SfcStep a;
+        a.id = "s0"; a.name = "Step0"; a.initial = true; a.y = 0;
+        ladderapp::SfcStep b;
+        b.id = "s1"; b.name = "Step1"; b.y = 200;
+        src.steps = {a, b};
+        src.transitions.push_back({"t0", {"s0"}, {"s1"}, "X", 0, "", false});
+        SfcScene scene;
+        scene.LoadChart(src);
+
+        // guard: the initial step has no incoming edge, so "insert step above" must refuse
+        if (scene.AddStepAbove(scene.stepById(QStringLiteral("s0"))))
+            fail("SFC 无入边的步不该允许「在上方插入步」");
+
+        if (!scene.AddStepAbove(scene.stepById(QStringLiteral("s1"))))
+            fail("SFC「在上方插入步」失败（单源单入边应当可插）");
+        ladderapp::SfcChart c1 = scene.Chart();
+        if (c1.steps.size() != 3 || c1.transitions.size() != 2) {
+            fail("SFC 插步后步/转换数目不对: steps=" +
+                 std::to_string(c1.steps.size()) + " trans=" +
+                 std::to_string(c1.transitions.size()));
+        }
+        // topology must stay s0 -> new step -> s1: s0's edge no longer ends at s1, and the new step has an edge into s1
+        std::string mid;
+        for (const auto& t : c1.transitions)
+            if (t.from.size() == 1 && t.from[0] == "s0" && t.to.size() == 1)
+                if (t.to[0] != "s1") mid = t.to[0];
+        bool midIntoTail = false;
+        for (const auto& t : c1.transitions)
+            if (t.from.size() == 1 && t.from[0] == mid && t.to.size() == 1 &&
+                t.to[0] == "s1")
+                midIntoTail = true;
+        if (mid.empty() || !midIntoTail)
+            fail("SFC 插步没有把入边一分为二（s0 -> 新步 -> s1）");
+
+        // branch leg: anchored on the s0 -> new-step transition, a second leg to the right = two plain edges from one source step
+        SfcTransitionItem* anchor = nullptr;
+        for (const auto& t : c1.transitions)
+            if (t.from.size() == 1 && t.from[0] == "s0")
+                if (anchor == nullptr) anchor = scene.transById(QString::fromStdString(t.id));
+        if (anchor == nullptr) {
+            fail("SFC 拿不到分支锚点转换");
+        } else {
+            if (!scene.AddBranchLeg(anchor, true))
+                fail("SFC「向右插入分支」失败");
+            const ladderapp::SfcChart c2 = scene.Chart();
+            int fromS0 = 0;
+            for (const auto& t : c2.transitions)
+                if (t.from.size() == 1 && t.from[0] == "s0") ++fromS0;
+            if (fromS0 != 2)
+                fail("SFC 分支加腿后 s0 应当引出两条单边转换，实得 " +
+                     std::to_string(fromS0));
+            // the new leg's step sits level with the anchor's target, offset sideways (same height = a choice branch, not a chain)
+            std::string legStep;
+            for (const auto& t : c2.transitions)
+                if (t.from.size() == 1 && t.from[0] == "s0" && t.to.size() == 1 &&
+                    t.id != anchor->id().toStdString())
+                    legStep = t.to[0];
+            SfcStepItem* ls = legStep.empty() ? nullptr
+                              : scene.stepById(QString::fromStdString(legStep));
+            SfcStepItem* as = scene.stepById(QString::fromStdString(mid));
+            if (ls == nullptr || as == nullptr)
+                fail("SFC 分支腿的目标步找不到");
+            else if (qAbs(ls->pos().y() - as->pos().y()) > 1.0 ||
+                     ls->pos().x() <= as->pos().x())
+                fail("SFC 分支腿应当与锚点目标步同高且偏右");
+        }
+    }
+
+    // 5a3. SFC diagnostic attachment (CODESYS MessageIndication equivalent): badges must resolve to
+    // items by step id / step name / transition id (the same parsing as double-click navigation), and
+    // every compile REPLAYS THE FULL SET -- a stale red dot from the previous compile would report an
+    // error that no longer exists.
+    {
+        ladderapp::SfcChart src;
+        ladderapp::SfcStep a;
+        a.id = "s0"; a.name = "Step0"; a.initial = true;
+        ladderapp::SfcStep b;
+        b.id = "s1"; b.name = "Step1"; b.y = 200;
+        src.steps = {a, b};
+        src.transitions.push_back({"t0", {"s0"}, {"s1"}, "X", 0, "", false});
+        SfcScene scene;
+        scene.LoadChart(src);
+
+        QSet<QString> keys;
+        keys.insert(QStringLiteral("Step1"));     // step name
+        keys.insert(QStringLiteral("t0"));         // transition id
+        scene.setMarkedElements(keys);
+        if (!scene.stepById(QStringLiteral("s1"))->isMarked())
+            fail("SFC 按步名挂的诊断角标没生效");
+        if (!scene.transById(QStringLiteral("t0"))->isMarked())
+            fail("SFC 按转换 id 挂的诊断角标没生效");
+
+        QSet<QString> only;
+        only.insert(QStringLiteral("s0"));         // step id
+        scene.setMarkedElements(only);
+        if (!scene.stepById(QStringLiteral("s0"))->isMarked())
+            fail("SFC 按步 id 挂的诊断角标没生效");
+        if (scene.stepById(QStringLiteral("s1"))->isMarked() ||
+            scene.transById(QStringLiteral("t0"))->isMarked())
+            fail("SFC 诊断角标没做全量重放（上一次那批还挂着）");
+
+        scene.setMarkedElements(QSet<QString>());
+        if (scene.stepById(QStringLiteral("s0"))->isMarked())
+            fail("SFC 空名单不该留下任何角标");
+    }
+
+    // 5a4. Step online-time push: only listed steps get text, and steps absent from the list must be
+    // cleared (a step that was active last frame would otherwise look "still timing" on the canvas).
+    {
+        ladderapp::SfcChart src;
+        ladderapp::SfcStep a;
+        a.id = "s0"; a.name = "Step0"; a.initial = true;
+        ladderapp::SfcStep b;
+        b.id = "s1"; b.name = "Step1"; b.y = 200;
+        src.steps = {a, b};
+        src.transitions.push_back({"t0", {"s0"}, {"s1"}, "X", 0, "", false});
+        SfcScene scene;
+        scene.LoadChart(src);
+
+        QMap<QString, QString> times;
+        times.insert(QStringLiteral("step0"), QStringLiteral("T#3ms"));
+        scene.setLiveStepTimes(times);
+        if (scene.stepById(QStringLiteral("s0"))->liveTime() !=
+            QStringLiteral("T#3ms"))
+            fail("SFC 步在线时间没落到图元（按步名小写匹配）");
+        if (!scene.stepById(QStringLiteral("s1"))->liveTime().isEmpty())
+            fail("SFC 不在名单里的步不该有时长文本");
+
+        scene.setLiveStepTimes(QMap<QString, QString>());
+        if (!scene.stepById(QStringLiteral("s0"))->liveTime().isEmpty())
+            fail("SFC 空表没把上一次的时长撤干净");
+
+        // ShowOnlineStepTime option (OptionsDialog editor page -> EditorSettings::SetSfcStepTime):
+        // a display-only gate. Off must clear what is drawn and keep ignoring pushes; flipping it
+        // back on must replay the last push instead of waiting for the host's next refresh.
+        scene.setLiveStepTimes(times);
+        scene.SetShowStepTimes(false);
+        if (!scene.stepById(QStringLiteral("s0"))->liveTime().isEmpty())
+            fail("SFC 关掉步时间显示后画布还留着时长文本");
+        scene.setLiveStepTimes(times);   // host keeps pushing while the option is off
+        if (!scene.stepById(QStringLiteral("s0"))->liveTime().isEmpty())
+            fail("SFC 关着步时间显示时的新推送不该落文本");
+        scene.SetShowStepTimes(true);
+        if (scene.stepById(QStringLiteral("s0"))->liveTime() != QStringLiteral("T#3ms"))
+            fail("SFC 重新打开步时间没把最近一次推送恢复回来");
+    }
+
+    // 5a5. Toolbox drag-drop landing criteria (CODESYS' AcceptDropAt / hanging drop).
+    // Goes through the scene's landing interface, not real dragging (macro steps pop a property dialog;
+    // unattended runs must not hang on modals).
+    {
+        ladderapp::SfcChart src;
+        ladderapp::SfcStep a;
+        a.id = "s0"; a.name = "Step0"; a.initial = true; a.x = 0; a.y = 0;
+        ladderapp::SfcStep b;
+        b.id = "s1"; b.name = "Step1"; b.x = 0; b.y = 200;
+        src.steps = {a, b};
+        src.transitions.push_back({"t0", {"s0"}, {"s1"}, "X", 0, "", false});
+        SfcScene scene;
+        scene.LoadChart(src);
+
+        // (1) dropping "transition" onto a source step = adds another branch leg (a second edge from the same source)
+        if (!scene.DropBranch(scene.stepById(QStringLiteral("s0"))
+                                  ->sceneBoundingRect().center()))
+            fail("SFC 拖转换到单出边的步上应当加分支腿");
+        ladderapp::SfcChart c1 = scene.Chart();
+        int fromS0 = 0;
+        for (const auto& t : c1.transitions)
+            if (t.from.size() == 1 && t.from[0] == "s0") ++fromS0;
+        if (fromS0 != 2 || c1.steps.size() != 3)
+            fail("SFC 分支腿落点结果不对：出边 " + std::to_string(fromS0) +
+                 " 步 " + std::to_string(c1.steps.size()));
+
+        // (2) dropping "step" onto a transition = splices into the chain (s0 -> new step -> s1)
+        if (!scene.DropStep(scene.transById(QStringLiteral("t0"))->pos(), false))
+            fail("SFC 拖步到转换上应当接进这条链");
+        const ladderapp::SfcChart c2 = scene.Chart();
+        // Splice criterion: the transition into s1 no longer comes from s0 but from the newly inserted
+        // step, and s0 has an edge pointing right at it. (Don't take "s0's edge whose to != s1" as the new
+        // step -- the previous test's branch leg is also an s0 edge with to != s1 and would be mistaken
+        // for it.)
+        std::string mid;
+        for (const auto& t : c2.transitions)
+            if (t.to.size() == 1 && t.to[0] == "s1" && t.from.size() == 1 &&
+                t.from[0] != "s0")
+                mid = t.from[0];
+        bool s0IntoMid = false;
+        for (const auto& t : c2.transitions)
+            if (t.from.size() == 1 && t.from[0] == "s0" && t.to.size() == 1 &&
+                t.to[0] == mid)
+                s0IntoMid = true;
+        if (mid.empty() || !s0IntoMid)
+            fail("SFC 压在转换上的拖放没有接链（s0 -> 新步 -> s1）");
+
+        // (3) dropping "step" on blank space = start an isolated step there, without creating a transition
+        const int stepsBefore = int(scene.Chart().steps.size());
+        const int transBefore = int(scene.Chart().transitions.size());
+        if (!scene.DropStep(QPointF(3000, 3000), false))
+            fail("SFC 空白处的拖放应当落一枚孤立步");
+        const ladderapp::SfcChart c3 = scene.Chart();
+        if (int(c3.steps.size()) != stepsBefore + 1 ||
+            int(c3.transitions.size()) != transBefore)
+            fail("SFC 孤立步起手多带/少带了转换");
+
+        // (4) a step with no branchable outgoing edge (s1 is the tail): dropping "transition" must do nothing, not force an edge
+        if (scene.DropBranch(scene.stepById(QStringLiteral("s1"))
+                                 ->sceneBoundingRect().center()))
+            fail("SFC 无出边的步上拖转换不该成功");
+    }
+
     // 5b. FBD 引脚修饰：JSON 往返保留 mod；编译器对 N 发出 kNot(27)；
     //     S/R 只允许落在 out 赋值节点上（落 block 必须报错）
     {
@@ -937,6 +1157,742 @@ int RunSelfTest(const QString& samplePath)
             fc.Compile("fbmod", gb, {"X", "Y"}, nullptr, &typed, nullptr, "");
         if (rb.errors.empty())
             fail("FBD S 修饰落在 block 输入脚上应报错却通过了");
+    }
+
+    // 5b2. FBD's POU insert catalog: entries that are real FBs in the library and have no built-in FBD
+    // block of the same type must be selectable. RS carries the LD-only insert command in the static
+    // catalog, and EditorWindow de-dupes POUs by name when merging, so the linkable RS from the
+    // library was always shadowed by that LD entry -- SR inserts in FBD, RS did not, while CODESYS'
+    // FBD palette treats the two bistable blocks as equal.
+    {
+        const QList<StCallPouInfo> callables = FbdPouCallables(StandardLibraryCatalog());
+        auto has = [&callables](const char* n) {
+            for (const auto& e : callables)
+                if (e.name == QLatin1String(n)) return true;
+            return false;
+        };
+        if (!has("RS")) fail("FBD 插入目录选不到 RS（IecLib 里明明是标准 FB）");
+        if (!has("SR")) fail("FBD 插入目录选不到 SR");
+        // Entries with a built-in block form already (TON/CTU...) must not get a second entry point; those
+        // with only an LD element form and no library POU (RE/FE/LIMIT...) would fail to link at compile
+        // time and must stay excluded.
+        for (const char* n : { "TON", "CTU", "R_TRIG", "RE", "FE", "LIMIT", "MOVE" })
+            if (has(n)) fail(std::string("FBD 插入目录不该出现 ") + n);
+    }
+
+    // 5c. FBD pin layout (B-5/B-6): extra input pins + EN/ENO must survive the
+    //     item/JSON round trip, and shrinking the pin set must shift the EN edge
+    //     by one row (EN sits after the extra pins; the scene does the remap).
+    {
+        ladderapp::FbdGraph g;
+        ladderapp::FbdNode vx;
+        vx.id = "x"; vx.kind = "var"; vx.label = "X";
+        ladderapp::FbdNode vc;
+        vc.id = "c"; vc.kind = "const"; vc.value = 1;
+        ladderapp::FbdNode ve;
+        ve.id = "e"; ve.kind = "var"; ve.label = "E";
+        ladderapp::FbdNode an;
+        an.id = "a"; an.kind = "block"; an.blockType = "AND";
+        an.extraInputs = 2;
+        an.hasEn = true;
+        ladderapp::FbdNode oy;
+        oy.id = "y"; oy.kind = "out"; oy.label = "Y";
+        g.nodes = {vx, vc, ve, an, oy};
+        g.edges.push_back({"x", 0, "a", 0, ""});
+        g.edges.push_back({"c", 0, "a", 1, ""});
+        g.edges.push_back({"e", 0, "a", 4, ""});   // EN = 2 library + 2 extra pins
+        g.edges.push_back({"a", 0, "y", 0, ""});
+
+        ladderapp::FbdGraph g2;
+        std::string ferr;
+        if (!ladderapp::FbdFromJson(ladderapp::FbdToJson(g), g2, ferr))
+            fail("FBD extra-pin/EN JSON round trip failed: " + ferr);
+        if (g2.nodes.size() != 5 || g2.nodes[3].extraInputs != 2 || !g2.nodes[3].hasEn)
+            fail("FBD JSON round trip lost extraInputs/hasEn");
+
+        FbdScene scene;
+        scene.LoadGraph(g2);
+        auto* blk = qobject_cast<FbdBlockItem*>(scene.itemById(QStringLiteral("a")));
+        if (blk == nullptr) {
+            fail("FbdScene: block item 'a' not found");
+        } else {
+            if (blk->PinCount(false) != 5 || blk->PinCount(true) != 2)
+                fail("FBD item pin counts miss the extra pins / EN");
+            if (blk->PinName(false, 2) != QLatin1String("IN3") ||
+                blk->PinName(false, 4) != QLatin1String("EN") ||
+                blk->PinName(true, 1) != QLatin1String("ENO"))
+                fail("FBD item pin naming (IN3/EN/ENO) is wrong");
+            if (blk->EnPinIndex() != 4 || blk->EnoPinIndex() != 1)
+                fail("FBD item EN/ENO pin indexes are wrong");
+            // Item -> Graph: the pin layout must ride with the item
+            bool layoutKept = false;
+            for (const auto& n : scene.Graph().nodes)
+                if (n.id == "a") layoutKept = n.extraInputs == 2 && n.hasEn;
+            if (!layoutKept)
+                fail("FbdScene round trip lost extraInputs/hasEn");
+            if (!blk->CanRemoveExtraInput())
+                fail("last extra pin is unwired, removal should be allowed");
+            scene.RemoveBlockExtraInput(blk);
+            bool enMoved = false;
+            for (const auto& e : scene.Graph().edges)
+                if (e.from == "e" && e.to == "a") enMoved = e.toPin == 3;
+            if (!enMoved)
+                fail("FBD EN edge did not shift after removing an extra pin");
+            scene.AddBlockExtraInput(blk);
+            enMoved = false;
+            for (const auto& e : scene.Graph().edges)
+                if (e.from == "e" && e.to == "a") enMoved = e.toPin == 4;
+            if (!enMoved)
+                fail("FBD EN edge did not shift back after adding an extra pin");
+
+            // B-1: ortho routing must reshape the wires (bezier -> H-V-H with
+            // straight line segments; the bezier path has none)
+            scene.SetOrthoRouting(true);
+            bool sawOrtho = false;
+            for (QGraphicsItem* gi : scene.items()) {
+                if (auto* ei = dynamic_cast<FbdEdgeItem*>(gi)) {
+                    const QPainterPath p = ei->path();
+                    int lines = 0;
+                    for (int i = 0; i < p.elementCount(); ++i)
+                        if (p.elementAt(i).type == QPainterPath::LineToElement) ++lines;
+                    sawOrtho = lines >= 2;
+                    break;
+                }
+            }
+            if (!sawOrtho)
+                fail("FBD ortho routing did not reshape the edge path");
+            scene.SetOrthoRouting(false);
+        }
+
+        // 5c2. Extensible-input family parity: the FBD block family and the LD box rule must name the
+        // same operators. IEC 61131-3 marks exactly ADD/MUL/AND/OR/XOR extensible, and chained
+        // (left-fold) semantics are only valid for associative families -- widening one side alone
+        // would let the same program mean different things in LD vs FBD, so pin the sets together.
+        {
+            struct FamPair { const char* type; int elem; };
+            const FamPair must[] = {
+                {"AND", ELEM_AND}, {"OR", ELEM_OR}, {"XOR", ELEM_XOR},
+                {"ADD", ELEM_ADD}, {"MUL", ELEM_MUL},
+            };
+            for (const FamPair& f : must) {
+                if (!ladderapp::FbdBlockExtensible(f.type))
+                    fail(std::string("FBD extensible family is missing ") + f.type +
+                         " (LD allows extra inputs on it)");
+                if (BoxExtraInputCap(f.elem) <= 0)
+                    fail(std::string("LD extensible family is missing ") + f.type +
+                         " (FBD allows extra inputs on it)");
+            }
+            // Non-associative ops must stay binary on BOTH sides (chaining would change meaning).
+            const FamPair binary[] = {
+                {"SUB", ELEM_SUB}, {"DIV", ELEM_DIV}, {"MOD", ELEM_MOD},
+            };
+            for (const FamPair& f : binary) {
+                if (ladderapp::FbdBlockExtensible(f.type))
+                    fail(std::string("FBD treats non-associative ") + f.type +
+                         " as extensible (chaining changes semantics)");
+                if (BoxExtraInputCap(f.elem) > 0)
+                    fail(std::string("LD treats non-associative ") + f.type +
+                         " as extensible (chaining changes semantics)");
+            }
+            if (ladderapp::FbdBlockExtensible("NOT") ||
+                ladderapp::FbdBlockExtensible("TON") ||
+                ladderapp::FbdBlockExtensible("EQ"))
+                fail("FBD extensible family picked up a unary/state/comparison block");
+        }
+
+        // Copy/paste anchor: the pasted copy normalises on the clip's min corner
+        // (topmost-leftmost), same rule as the SFC canvas and the copy-side
+        // CollectSelection minPos - not the first node in the clip's list.
+        {
+            FbdScene pasteScene;
+            ladderapp::FbdGraph clip;
+            ladderapp::FbdNode firstNode;   // first in the clip, but NOT the min corner
+            firstNode.id = "a";
+            firstNode.kind = "var";
+            firstNode.label = "px1";
+            firstNode.x = 300;
+            firstNode.y = 220;
+            ladderapp::FbdNode cornerNode;
+            cornerNode.id = "b";
+            cornerNode.kind = "out";
+            cornerNode.label = "py1";
+            cornerNode.x = 100;
+            cornerNode.y = 60;
+            clip.nodes = {firstNode, cornerNode};
+            pasteScene.PasteSubGraph(clip, QPointF(400, 400));
+            bool sawFirst = false, sawCorner = false;
+            for (const auto& n : pasteScene.Graph().nodes) {
+                if (n.label == "px1") {
+                    sawFirst = true;
+                    if (n.x != 600 || n.y != 560)
+                        fail("FBD paste must offset from the min corner, not the first node");
+                }
+                if (n.label == "py1") {
+                    sawCorner = true;
+                    if (n.x != 400 || n.y != 400)
+                        fail("FBD paste did not land the min corner on the drop point");
+                }
+            }
+            if (!sawFirst || !sawCorner)
+                fail("FBD paste dropped nodes");
+        }
+    }
+
+    // 5d. SFC editor batch (A-4/B-2 + condition language). Covered here because
+    //     it is editor-side behaviour: the load-time initial-step self-heal,
+    //     sub-graph copy/paste re-numbering, and the condition language
+    //     surviving an item round trip (it used to be dropped silently).
+    {
+        ladderapp::SfcChart src;
+        ladderapp::SfcStep s0;
+        s0.id = "s0";
+        s0.name = "Step0";
+        s0.x = 0;
+        s0.y = 0;
+        // Deliberately no initial step: the loader promotes the first one.
+        ladderapp::SfcStep s1 = s0;
+        s1.id = "s1";
+        s1.name = "Step1";
+        s1.y = 100;
+        ladderapp::SfcStep s2 = s0;
+        s2.id = "s2";
+        s2.name = "Step2";
+        s2.y = 200;
+        src.steps = {s0, s1, s2};
+        // Field order: id, from, to, condition, priority, language, jump.
+        // t0 connects both steps of the future clip; t1 reaches outside it (it
+        // must stay behind); t2 carries an IL condition (language round trip).
+        src.transitions.push_back({"t0", {"s0"}, {"s1"}, "FALSE", 0, "", false});
+        src.transitions.push_back({"t1", {"s1"}, {"s2"}, "FALSE", 0, "", false});
+        src.transitions.push_back({"t2", {"s2"}, {"s0"}, "LD X\nST Q", 0, "IL", false});
+
+        SfcScene scene;
+        scene.LoadChart(src);
+        if (scene.Chart().steps[0].initial)
+            fail("SFC LoadChart must not invent an initial flag by itself");
+        if (!scene.EnsureInitialStep())
+            fail("SFC EnsureInitialStep did not promote a first step");
+        {
+            const ladderapp::SfcChart c = scene.Chart();
+            if (!c.steps[0].initial || c.steps[1].initial || c.steps[2].initial)
+                fail("SFC EnsureInitialStep promoted the wrong step");
+        }
+        if (scene.EnsureInitialStep())
+            fail("SFC EnsureInitialStep is not idempotent");
+
+        // Out-of-order steps: promote the VISUAL first step (topmost, then
+        // leftmost), not the one that merely came first in the file.
+        {
+            ladderapp::SfcChart odd;
+            ladderapp::SfcStep low;
+            low.id = "sA";
+            low.name = "Low";
+            low.x = 0;
+            low.y = 300;
+            ladderapp::SfcStep high;
+            high.id = "sB";
+            high.name = "High";
+            high.x = 160;
+            high.y = 0;
+            odd.steps = {low, high};   // insertion-first is the BOTTOM step
+            SfcScene sc;
+            sc.LoadChart(odd);
+            int fired = 0;
+            QObject::connect(&sc, &SfcScene::chartChanged, &sc,
+                             [&fired] { ++fired; });
+            if (!sc.EnsureInitialStep())
+                fail("SFC EnsureInitialStep (out-of-order) promoted nothing");
+            if (fired != 1)
+                fail("SFC EnsureInitialStep must announce the change (chartChanged)");
+            if (sc.EnsureInitialStep())
+                fail("SFC EnsureInitialStep is not idempotent (out-of-order)");
+            if (fired != 1)
+                fail("SFC EnsureInitialStep announced a change while idempotent");
+            const ladderapp::SfcChart promoted = sc.Chart();
+            for (const auto& st : promoted.steps) {
+                const bool want = (st.id == "sB");
+                if (st.initial != want)
+                    fail("SFC EnsureInitialStep must promote the topmost step, "
+                         "not the insertion-first one");
+            }
+        }
+
+        // Load-time heal must reach the host's dirty-flag flow. The host attaches
+        // its contentChanged listener only after load (createPouPage loads first,
+        // connects later), so the notify has to be deferred - a synchronous emit
+        // during LoadFrom would be lost.
+        {
+            SfcEditor healed;
+            ladderapp::SfcChart legacy;
+            ladderapp::SfcStep only;
+            only.id = "s0";
+            only.name = "Step0";
+            only.x = 0;
+            only.y = 0;
+            legacy.steps = {only};
+            healed.LoadFrom(legacy);   // heal happens here, before any listener
+            int notified = 0;
+            QObject::connect(&healed, &SfcEditor::contentChanged, &healed,
+                             [&notified] { ++notified; });
+            QApplication::processEvents();
+            if (notified != 1)
+                fail("SFC load-time heal must notify the host (deferred contentChanged)");
+            // A chart that already has its initial step must not dirty the tab.
+            const int base = notified;
+            ladderapp::SfcChart fine = legacy;
+            fine.steps[0].initial = true;
+            healed.LoadFrom(fine);
+            QApplication::processEvents();
+            if (notified != base)
+                fail("SFC LoadFrom must not notify when nothing was healed");
+        }
+
+        // ---- sub-graph clip: only fully selected transitions ride along ----
+        ladderapp::SfcChart sub;
+        QPointF minPos;
+        if (scene.CollectSelection(&sub, &minPos))
+            fail("SFC CollectSelection returned true with nothing selected");
+        SfcStepItem* p0 = scene.stepById(QStringLiteral("s0"));
+        SfcStepItem* p1 = scene.stepById(QStringLiteral("s1"));
+        if (p0 == nullptr || p1 == nullptr) {
+            fail("SFC selftest: step lookup failed");
+        } else {
+            p0->setSelected(true);
+            p1->setSelected(true);
+        }
+        if (!scene.CollectSelection(&sub, &minPos))
+            fail("SFC CollectSelection failed on a non-empty selection");        if (sub.steps.size() != 2 || sub.transitions.size() != 1 ||
+            sub.transitions[0].id != "t0")
+            fail("SFC CollectSelection picked the wrong sub-graph");
+        if (minPos != QPointF(0, 0))
+            fail("SFC CollectSelection minPos is wrong");
+
+        // ---- paste: fresh ids, de-clashed names, single initial step ----
+        scene.PasteSubGraph(sub, QPointF(400, 400));
+        const ladderapp::SfcChart after = scene.Chart();
+        if (after.steps.size() != 5 || after.transitions.size() != 4)
+            fail("SFC PasteSubGraph item counts are wrong");
+        int initials = 0;
+        QSet<QString> names, ids;
+        for (const auto& s : after.steps) {
+            if (s.initial) ++initials;
+            names.insert(QString::fromStdString(s.name));
+            ids.insert(QString::fromStdString(s.id));
+        }
+        if (initials != 1)
+            fail("SFC paste must keep exactly one initial step");
+        if (names.size() != 5)
+            fail("SFC paste produced duplicate step names");
+        if (ids.size() != 5)
+            fail("SFC paste produced duplicate step ids");
+        if (after.steps[3].x != 400 || after.steps[3].y != 400)
+            fail("SFC paste did not offset the copy to the drop point");
+        if (after.steps[3].name != "Step0_1" || after.steps[4].name != "Step1_1")
+            fail("SFC paste renamed copies the wrong way");
+        SfcStepItem* pasted = scene.stepById(QStringLiteral("s3"));
+        if (pasted == nullptr || !pasted->isSelected())
+            fail("SFC pasted steps must end up selected");
+        bool sawPastedTrans = false;
+        for (const auto& t : after.transitions) {
+            if (t.id == "t0" || t.id == "t1" || t.id == "t2") continue;
+            sawPastedTrans = true;
+            if (t.from.empty() || t.to.empty() || t.from[0] != "s3" || t.to[0] != "s4")
+                fail("SFC pasted transition did not rewire to the copied steps");
+        }
+        if (!sawPastedTrans)
+            fail("SFC paste did not create a transition");
+
+        // ---- condition language survives item -> Chart() (IL kept, ST clean) ----
+        for (const auto& t : after.transitions) {
+            if (t.id == "t2" && t.language != "IL")
+                fail("SFC condition language (IL) did not survive Chart()");
+            if (t.id == "t0" && !t.language.empty())
+                fail("SFC ST condition must not gain a language tag");
+        }
+
+        // ---- MinTime / entry-exit cells survive item -> Chart() (B-7) ----
+        if (p1 == nullptr) {
+            fail("SFC selftest: step lookup for the B-7 fields failed");
+        } else {
+            p1->setMinTime(QStringLiteral("T#250ms"));
+            p1->setEdgeActions(QStringLiteral("OnEnter"), QStringLiteral("OnExit"));
+            const ladderapp::SfcChart c7 = scene.Chart();
+            if (c7.steps[1].minTime != "T#250ms" ||
+                c7.steps[1].entryAction != "OnEnter" ||
+                c7.steps[1].exitAction != "OnExit")
+                fail("SFC MinTime / entry-exit cells did not survive Chart()");
+        }
+    }
+
+    // 5e. Canvas element breakpoints (downstream of the F9 entry): tri-state toggle, refusal on
+    // pure-source nodes, sparse-key persistence, item <-> model round-trip. Criteria go through the
+    // scene's toggle interface, not real key presses -- F9 must wrest the shortcut from the toolbar's
+    // window-level "connect & run" via ShortcutOverride, which is unreliable headless.
+    {
+        auto fbdNode = [](const char* id, const char* kind, const char* type,
+                          const char* label) {
+            ladderapp::FbdNode n;
+            n.id = id;
+            n.kind = kind;
+            n.blockType = type;
+            n.label = label;
+            return n;
+        };
+        ladderapp::FbdGraph g;
+        g.nodes.push_back(fbdNode("v", "var", "", "X"));
+        g.nodes.push_back(fbdNode("b", "block", "NOT", ""));
+        g.nodes.push_back(fbdNode("o", "out", "", "Y"));
+        g.edges.push_back({"v", 0, "b", 0});
+        g.edges.push_back({"b", 0, "o", 0});
+
+        FbdScene scene;
+        scene.LoadGraph(g);
+        auto select = [&scene](const char* id) {
+            scene.clearSelection();
+            FbdBaseItem* it = scene.itemById(QString::fromLatin1(id));
+            if (it != nullptr) it->setSelected(true);
+        };
+        auto flags = [](const ladderapp::FbdGraph& gr, const char* id,
+                        bool* on, bool* off) {
+            for (const auto& n : gr.nodes) {
+                if (n.id != id) continue;
+                *on = n.breakpoint;
+                *off = n.breakpointOff;
+                return;
+            }
+            *on = *off = false;
+        };
+        QString why;
+        bool on = false, off = false;
+
+        // (1) function block: none -> breakpoint -> disabled -> none
+        select("b");
+        if (!scene.ToggleBreakpointOnSelected(&why)) fail("FBD 在块上打断点被拒");
+        flags(scene.Graph(), "b", &on, &off);
+        if (!on || off) fail("FBD 第一次 F9 该是启用态断点");
+        if (!scene.ToggleBreakpointOnSelected(&why)) fail("FBD 切禁用态被拒");
+        flags(scene.Graph(), "b", &on, &off);
+        if (!on || !off) fail("FBD 第二次 F9 该是禁用态（标记保留但不停）");
+        if (!scene.ToggleBreakpointOnSelected(&why)) fail("FBD 撤断点被拒");
+        flags(scene.Graph(), "b", &on, &off);
+        if (on || off) fail("FBD 第三次 F9 该回到无断点");
+
+        // (2) out is an execution unit too (it emits the assignment), so it can take one
+        select("o");
+        if (!scene.ToggleBreakpointOnSelected(&why)) fail("FBD 在输出节点上打断点被拒");
+        flags(scene.Graph(), "o", &on, &off);
+        if (!on) fail("FBD 输出节点的断点没进模型");
+
+        // (3) var is a pure source emitting no op: a breakpoint would never stop -- must refuse with a reason
+        select("v");
+        why.clear();
+        scene.ToggleBreakpointOnSelected(&why);
+        if (why.isEmpty()) fail("FBD 给纯源节点打断点该点名原因");
+        flags(scene.Graph(), "v", &on, &off);
+        if (on || off) fail("FBD 被拒绝的纯源节点不该留下断点");
+
+        // (4) persisted tri-state shape: keys are written only when set (old projects lack them = no breakpoints)
+        ladderapp::FbdGraph g2;
+        g2.nodes.push_back(fbdNode("b1", "block", "NOT", ""));
+        FbdScene sc2;
+        sc2.LoadGraph(g2);
+        sc2.clearSelection();
+        sc2.itemById("b1")->setSelected(true);
+        sc2.ToggleBreakpointOnSelected(&why);        // enable
+        json j1 = FbdToJson(sc2.Graph());
+        if (!j1["nodes"][0].contains("Breakpoint") ||
+            j1["nodes"][0].contains("BreakpointOff"))
+            fail("FBD 启用态只该写 Breakpoint 一个键");
+        sc2.ToggleBreakpointOnSelected(&why);        // disable
+        json j2 = FbdToJson(sc2.Graph());
+        if (!j2["nodes"][0].contains("Breakpoint") ||
+            !j2["nodes"][0].contains("BreakpointOff"))
+            fail("FBD 禁用态两个键都该写出");
+        // base-plate state must replay with the items (survives tab switches / undo replay)
+        const ladderapp::FbdGraph kept = sc2.Graph();
+        FbdScene sc3;
+        sc3.LoadGraph(kept);
+        FbdBaseItem* kb = sc3.itemById("b1");
+        if (kb == nullptr || !kb->hasBreakpoint() || !kb->breakpointOff())
+            fail("FBD 断点标记没有随 LoadGraph 重放");
+
+        // (5) SFC: steps and transitions both qualify, a multi-selection toggles together; a dangling Off is dropped on read
+        ladderapp::SfcChart src;
+        ladderapp::SfcStep s0;
+        s0.id = "s0"; s0.name = "Step0"; s0.initial = true;
+        ladderapp::SfcStep s1;
+        s1.id = "s1"; s1.name = "Step1";
+        src.steps = {s0, s1};
+        ladderapp::SfcTransition tr;
+        tr.id = "t0"; tr.from = {"s0"}; tr.to = {"s1"}; tr.condition = "X";
+        src.transitions.push_back(tr);
+        SfcScene sscene;
+        sscene.LoadChart(src);
+        sscene.clearSelection();
+        sscene.stepById("s1")->setSelected(true);
+        sscene.transById("t0")->setSelected(true);
+        if (!sscene.ToggleBreakpointOnSelected()) fail("SFC 步/转换打断点被拒");
+        ladderapp::SfcChart c1 = sscene.Chart();
+        if (!c1.steps[1].breakpoint || !c1.transitions[0].breakpoint)
+            fail("SFC 多选切换只落了一半");
+        if (c1.steps[0].breakpoint) fail("SFC 没选中的步不该带上断点");
+        sscene.ToggleBreakpointOnSelected();
+        ladderapp::SfcChart c2 = sscene.Chart();
+        if (!c2.steps[1].breakpointOff) fail("SFC 第二次该进禁用态");
+        json sj = SfcToJson(c2);
+        sj["steps"][0]["BreakpointOff"] = true;      // dangling Off (no Breakpoint)
+        ladderapp::SfcChart back;
+        std::string serr;
+        if (!SfcFromJson(sj, back, serr) || back.steps[0].breakpoint ||
+            back.steps[0].breakpointOff)
+            fail("SFC 悬空的 BreakpointOff 该读回即丢弃");
+    }
+
+    // 5f. F9 at the KEY level: synthesize one ShortcutOverride and one KeyPress into the canvas viewport.
+    // Real key presses must pass Qt's shortcut routing and are unreliable headless (the ldfbd_menu
+    // Ctrl+T flake is the same class), so only our own link is verified here: the filter wrests F9 from
+    // the toolbar's window-level shortcut (ShortcutOverride gets accepted), and afterwards really
+    // toggles the breakpoint into the model.
+    {
+        auto fbdBpGraph = [] {
+            ladderapp::FbdGraph g;
+            ladderapp::FbdNode vx;
+            vx.id = "v"; vx.kind = "var"; vx.label = "X";
+            ladderapp::FbdNode bn;
+            bn.id = "b"; bn.kind = "block"; bn.blockType = "NOT";
+            ladderapp::FbdNode on;
+            on.id = "o"; on.kind = "out"; on.label = "Y";
+            g.nodes = {vx, bn, on};
+            g.edges.push_back({"v", 0, "b", 0});
+            g.edges.push_back({"b", 0, "o", 0});
+            return g;
+        };
+        FbdEditor fed;
+        fed.LoadFrom(fbdBpGraph());
+        QGraphicsView* fview = fed.findChild<QGraphicsView*>();
+        FbdScene* fsc = fview != nullptr ? qobject_cast<FbdScene*>(fview->scene()) : nullptr;
+        if (fsc == nullptr) {
+            fail("FBD 画布拿不到视图/场景（合成 F9 无从投递）");
+        } else {
+            fsc->clearSelection();
+            fsc->itemById(QStringLiteral("b"))->setSelected(true);
+            QKeyEvent ov(QEvent::ShortcutOverride, Qt::Key_F9, Qt::NoModifier);
+            QApplication::sendEvent(fview->viewport(), &ov);
+            if (!ov.isAccepted())
+                fail("F9 的 ShortcutOverride 没被画布接住：工具条\"连接运行\"会吃掉它");
+            QKeyEvent kp(QEvent::KeyPress, Qt::Key_F9, Qt::NoModifier);
+            QApplication::sendEvent(fview->viewport(), &kp);
+            bool on = false;
+            for (const auto& n : fed.Graph().nodes)
+                if (n.id == "b") on = n.breakpoint;
+            if (!on) fail("合成 F9 没有把断点切进模型");
+        }
+
+        // same for SFC: select a step -> synthesize F9 -> that step in Chart() carries the breakpoint
+        ladderapp::SfcChart src;
+        ladderapp::SfcStep s0;
+        s0.id = "s0"; s0.name = "Step0"; s0.initial = true;
+        ladderapp::SfcStep s1;
+        s1.id = "s1"; s1.name = "Step1";
+        src.steps = {s0, s1};
+        SfcEditor sed;
+        sed.LoadFrom(src);
+        QGraphicsView* sview = sed.findChild<QGraphicsView*>();
+        SfcScene* ssc = sview != nullptr ? qobject_cast<SfcScene*>(sview->scene()) : nullptr;
+        if (ssc == nullptr) {
+            fail("SFC 画布拿不到视图/场景（合成 F9 无从投递）");
+        } else {
+            ssc->clearSelection();
+            ssc->stepById(QStringLiteral("s1"))->setSelected(true);
+            QKeyEvent ov(QEvent::ShortcutOverride, Qt::Key_F9, Qt::NoModifier);
+            QApplication::sendEvent(sview->viewport(), &ov);
+            if (!ov.isAccepted())
+                fail("SFC 的 F9 ShortcutOverride 没被画布接住");
+            QKeyEvent kp(QEvent::KeyPress, Qt::Key_F9, Qt::NoModifier);
+            QApplication::sendEvent(sview->viewport(), &kp);
+            bool on = false;
+            for (const auto& st : sed.Chart().steps)
+                if (st.id == "s1") on = st.breakpoint;
+            if (!on) fail("SFC 合成 F9 没有把断点切进步里");
+        }
+    }
+
+    // 5g. Online-state canvas write/force (CODESYS edits the cell right on the diagram): what the
+    // canvas hands the host must be "var/out operand name + value text + freeze?". A stub hook captures
+    // the arguments here -- the real collection path AskAndWriteValue needs a person clicking input
+    // boxes; the self-test only checks the arguments and gating at the host boundary.
+    {
+        auto mk = [](const char* id, const char* kind, const char* label) {
+            ladderapp::FbdNode n;
+            n.id = id; n.kind = kind; n.label = label;
+            return n;
+        };
+        ladderapp::FbdGraph g;
+        ladderapp::FbdNode bl = mk("b", "block", "");
+        bl.blockType = "NOT";
+        ladderapp::FbdNode cc = mk("c", "const", "");
+        cc.value = 1;
+        g.nodes = {mk("v", "var", "X"), bl, mk("o", "out", "Y"), cc};
+        g.edges.push_back({"v", 0, "b", 0});
+        g.edges.push_back({"b", 0, "o", 0});
+
+        FbdScene sc;
+        sc.LoadGraph(g);
+        if (sc.HasValueWriteHook()) fail("FBD 画布不该自带写值出口（那是宿主注入的）");
+        QString gotName, gotText;
+        bool gotForce = false;
+        int calls = 0;
+        sc.setValueWriteHook([&](const QString& name, const QString& text, bool force,
+                                 QString* why) {
+            ++calls;
+            gotName = name;
+            gotText = text;
+            gotForce = force;
+            if (why != nullptr) why->clear();
+            return true;
+        });
+        if (!sc.HasValueWriteHook()) fail("FBD 写值出口注入后读不到");
+        QString why;
+        if (!sc.writeOperandValue(sc.itemById(QStringLiteral("v")),
+                                  QStringLiteral("1"), false, &why) ||
+            calls != 1 || gotName != QStringLiteral("X") ||
+            gotText != QStringLiteral("1") || gotForce)
+            fail("FBD var 节点的写值没按 (变量名,值,写入) 交给宿主");
+        if (!sc.writeOperandValue(sc.itemById(QStringLiteral("o")),
+                                  QStringLiteral("0"), true, &why) ||
+            gotName != QStringLiteral("Y") || !gotForce)
+            fail("FBD out 节点的强制没按 (变量名,值,强制) 交给宿主");
+
+        // Blocks and constants are not "a writable variable": block pins are parameter slots (written via
+        // the watch table under <instance>_<param>), constants cannot be written at all. Refuse on the spot
+        // rather than sending the instance name / literal down.
+        calls = 0;
+        why.clear();
+        if (sc.writeOperandValue(sc.itemById(QStringLiteral("b")),
+                                 QStringLiteral("1"), false, &why) ||
+            calls != 0 || why.isEmpty())
+            fail("FBD 功能块不该有写值入口");
+        if (sc.writeOperandValue(sc.itemById(QStringLiteral("c")),
+                                 QStringLiteral("2"), false, &why) ||
+            calls != 0)
+            fail("FBD 常量节点不该有写值入口");
+
+        // host has no exit (offline / canvas run standalone): refuse with a clear reason, never silently pretend success
+        FbdScene sc2;
+        sc2.LoadGraph(g);
+        why.clear();
+        if (sc2.writeOperandValue(sc2.itemById(QStringLiteral("v")),
+                                  QStringLiteral("1"), false, &why) ||
+            why.isEmpty())
+            fail("FBD 没有写值出口时该拒绝并给原因");
+    }
+
+    // 5h. Canvas force / prepared-value marks (CODESYS draws an F badge next to the value chip).
+    // The host feeds the FBD canvas the same forced/prepared tables it feeds the LD canvas; the
+    // canvas must mark the var/out nodes carrying them, match names case-insensitively, replay the
+    // marks across LoadGraph (tab switch / undo), and clear when the table empties (release).
+    // Display-only: it never touches evaluation (values still come from SetLiveValues).
+    {
+        auto mk = [](const char* id, const char* kind, const char* label) {
+            ladderapp::FbdNode n;
+            n.id = id; n.kind = kind; n.label = label;
+            return n;
+        };
+        ladderapp::FbdGraph g;
+        g.nodes = {mk("v", "var", "X"), mk("z", "var", "Z"), mk("o", "out", "Y")};
+
+        FbdScene sc;
+        sc.LoadGraph(g);
+        auto varX = [&sc]() { return dynamic_cast<FbdVarItem*>(sc.itemById(QStringLiteral("v"))); };
+        auto varZ = [&sc]() { return dynamic_cast<FbdVarItem*>(sc.itemById(QStringLiteral("z"))); };
+        auto outY = [&sc]() { return dynamic_cast<FbdOutItem*>(sc.itemById(QStringLiteral("o"))); };
+        if (varX() == nullptr || varZ() == nullptr || outY() == nullptr)
+            fail("FBD 强制标记用例拿不到 var/out 图元");
+
+        // The runtime reports names with its own casing; the node is "X". Matching must be case-insensitive
+        // (same rule as the value chips: FbdEditor lowercases before handing the table down).
+        sc.setForceMarks({{"x", "TRUE"}}, {{"y", "1"}});
+        if (!varX()->isForced() || !varX()->preparedText().isEmpty())
+            fail("FBD 强制表没按大小写无关落到 var 图元");
+        if (outY()->isForced() || outY()->preparedText() != QStringLiteral("1"))
+            fail("FBD 准备值没落到 out 图元");
+        if (varZ()->isForced() || !varZ()->preparedText().isEmpty())
+            fail("FBD 不在表里的图元不该被挂上标记");
+
+        // Release (empty tables) must clear every mark -- "撤除强制" otherwise has no canvas feedback
+        sc.setForceMarks({}, {});
+        if (varX()->isForced() || !outY()->preparedText().isEmpty())
+            fail("FBD 空表该撤净强制/准备标记");
+
+        // Marks are display state held by the items, so a scene rebuild (undo replay / tab reload
+        // calls LoadGraph again on the same scene) must re-apply them from the retained tables.
+        sc.setForceMarks({{"X", "TRUE"}}, {{"Y", "0"}});
+        sc.LoadGraph(sc.Graph());
+        if (!varX()->isForced())
+            fail("FBD 强制标记没有随 LoadGraph 重放");
+        if (outY()->preparedText() != QStringLiteral("0"))
+            fail("FBD 准备值没有随 LoadGraph 重放");
+
+        // Editor-level forward: FbdEditor::SetForceMarks must reach the scene (that is the host's exit)
+        FbdEditor fed;
+        fed.LoadFrom(g);
+        QGraphicsView* fview = fed.findChild<QGraphicsView*>();
+        FbdScene* fsc = fview != nullptr ? qobject_cast<FbdScene*>(fview->scene()) : nullptr;
+        if (fsc == nullptr) {
+            fail("FBD 画布拿不到视图/场景（强制标记转发无从验证）");
+        } else {
+            fed.SetForceMarks({{"x", "TRUE"}}, {});
+            auto* fx = dynamic_cast<FbdVarItem*>(fsc->itemById(QStringLiteral("v")));
+            if (fx == nullptr || !fx->isForced())
+                fail("FbdEditor::SetForceMarks 没把标记转发到画布");
+            fed.SetForceMarks({}, {});
+            if (fx->isForced()) fail("FbdEditor::SetForceMarks 空表没撤净标记");
+        }
+    }
+
+    // 5i. Transition-condition input assistant: the symbol category is scope-split (CODESYS' Variables
+    // category carries local / global as separate switches). The host pushes this POU's own declarations
+    // and the project-wide names; the dialog itself needs a person clicking, so the rule is pinned via
+    // the scene's read-only query. Pushing nothing must fall back to the single flat list -- the split
+    // must not cost any other caller its candidates.
+    {
+        SfcScene sc;
+        if (sc.operandAssistantGroups().size() != 1)
+            fail("SFC 助手没下发作用域时该是单组平表");
+
+        sc.setScopedOperandWords({QStringLiteral("LocalA"), QStringLiteral("LocalB")},
+                                 {QStringLiteral("GlobalX")});
+        const QList<SfcAssistGroup> g1 = sc.operandAssistantGroups();
+        if (g1.size() != 2) {
+            fail("SFC 助手下发作用域后该拆成局部/全局两组");
+        } else {
+            if (g1[0].words != QStringList({QStringLiteral("LocalA"), QStringLiteral("LocalB")}))
+                fail("SFC 助手第一组不是本 POU 的局部名");
+            if (g1[1].words != QStringList({QStringLiteral("GlobalX")}))
+                fail("SFC 助手第二组不是全局名");
+        }
+        // only the global side pushed: still two groups (the dialog skips the empty one)
+        sc.setScopedOperandWords({}, {QStringLiteral("GlobalX")});
+        if (sc.operandAssistantGroups().size() != 2)
+            fail("SFC 助手只下发全局侧也该拆组（空组由对话框跳过）");
+        // clearing both returns to the fallback
+        sc.setScopedOperandWords({}, {});
+        if (sc.operandAssistantGroups().size() != 1)
+            fail("SFC 助手作用域清空后该退回单组平表");
+
+        // editor-level forward: SfcEditor::SetScopedOperandWords must reach the scene
+        SfcEditor sed;
+        QGraphicsView* sview = sed.findChild<QGraphicsView*>();
+        SfcScene* ssc = sview != nullptr ? qobject_cast<SfcScene*>(sview->scene()) : nullptr;
+        if (ssc == nullptr) {
+            fail("SFC 画布拿不到视图/场景（作用域转发无从验证）");
+        } else {
+            sed.SetScopedOperandWords({QStringLiteral("P")}, {QStringLiteral("G")});
+            const QList<SfcAssistGroup> g2 = ssc->operandAssistantGroups();
+            if (g2.size() != 2 || g2[0].words != QStringList({QStringLiteral("P")}) ||
+                g2[1].words != QStringList({QStringLiteral("G")}))
+                fail("SfcEditor::SetScopedOperandWords 没把作用域转发到画布");
+        }
     }
 
     if (failures == 0) {

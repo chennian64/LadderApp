@@ -57,21 +57,9 @@ bool IEquals(const std::string& a, const char* b) {
     return a.size() == i && b[i] == '\0';
 }
 
-// 声明类型文本是否是实型：只认标量 REAL/LREAL（跳过前导空白取标识符头再比）。
-// 与 LD 的 IntUtil::IsRealType 同一判据 —— 别名（MyReal : REAL）不解析，
-// "ARRAY [0..3] OF REAL" 的头标识符是 ARRAY，自然落回假。判不出来的地方
-// 一律走整数路径（与 LD 的 OPND_UNK 同一条：绝不"猜着升级"）。
-bool IsRealTypeText(const std::string& t) {
-    size_t p = 0;
-    while (p < t.size() && (t[p] == ' ' || t[p] == '\t')) ++p;
-    std::string head;
-    while (p < t.size() &&
-           (std::isalnum(static_cast<unsigned char>(t[p])) || t[p] == '_')) {
-        head += static_cast<char>(std::tolower(static_cast<unsigned char>(t[p])));
-        ++p;
-    }
-    return head == "real" || head == "lreal";
-}
+// The real-type test for declaration text lives in FbdModel (shared): the
+// editor's "pin modifier" menu disable-state and this file's real-channel
+// selection must judge the very same thing.
 
 // 操作数的实型判定，三态（与 LD 的 IntCodeBuilder::OperandKind 同构）：
 // Real = 确定的实型（声明 REAL/LREAL 或实型字面量）；Int = 确定的非实型；
@@ -137,9 +125,19 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         return nullptr;
     };
     auto isPouBlock = [&](const std::string& type) { return pouSig(type) != nullptr; };
-    auto pinCount = [&](const std::string& type, bool inputSide) -> int {
-        if (const FbdBlockInfo* b = FbdFindBlock(type)) return inputSide ? b->inputs : b->outputs;
-        if (const StPouSignature* s = pouSig(type)) {
+    // Effective pin count of a node (extra input pins and EN/ENO included).
+    // Single source for both the edge-number validation and the emission --
+    // computing this twice is how "compiles but the canvas drew it differently"
+    // bugs are born. Layout: inputs = [lib pins][extra][EN], outputs =
+    // [lib pins][ENO].
+    auto nodePinCount = [&](const FbdNode& n, bool inputSide) -> int {
+        if (const FbdBlockInfo* b = FbdFindBlock(n.blockType)) {
+            const int base = inputSide ? b->inputs : b->outputs;
+            const int extra =
+                inputSide ? std::max(0, n.extraInputs) : 0;   // extra pins live on the input side
+            return base + extra + (n.hasEn ? 1 : 0);
+        }
+        if (const StPouSignature* s = pouSig(n.blockType)) {
             const FbdPouPins p = PinsOf(*s);
             return static_cast<int>(inputSide ? p.in.size() : p.out.size());
         }
@@ -214,7 +212,7 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
             name.find('[') != std::string::npos) return OpndKind::Unknown;
         for (const auto& [n, t] : *typedVars) {
             if (IEquals(name, n.c_str()))
-                return IsRealTypeText(t) ? OpndKind::Real : OpndKind::Int;
+                return FbdIsRealTypeText(t) ? OpndKind::Real : OpndKind::Int;
         }
         return OpndKind::Unknown;
     };
@@ -224,12 +222,12 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         const FbdPouPins pins = PinsOf(s);
         if (pin < 0 || static_cast<size_t>(pin) >= pins.out.size()) return false;
         if (s.kind == StPouKind::Function)
-            return !s.retVar.empty() && IsRealTypeText(s.retType);
+            return !s.retVar.empty() && FbdIsRealTypeText(s.retType);
         const std::string& nm = pins.out[static_cast<size_t>(pin)];
         for (const auto& d : s.outputs)
-            if (IEquals(nm, d.name.c_str())) return IsRealTypeText(d.type);
+            if (IEquals(nm, d.name.c_str())) return FbdIsRealTypeText(d.type);
         for (const auto& d : s.inOuts)
-            if (IEquals(nm, d.name.c_str())) return IsRealTypeText(d.type);
+            if (IEquals(nm, d.name.c_str())) return FbdIsRealTypeText(d.type);
         return false;
     };
 
@@ -240,9 +238,25 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         if (!ids.insert(n.id).second) { err(n.id, "重复节点 id '" + n.id + "'"); continue; }
         if (n.kind == "block") {
             // 内建块库 或 catalog 里的 FB/FUNCTION —— 都不是才报错。
-            if (FbdFindBlock(n.blockType) == nullptr && !isPouBlock(n.blockType))
+            if (FbdFindBlock(n.blockType) == nullptr && !isPouBlock(n.blockType)) {
                 err(n.id, "未知功能块类型 '" + n.blockType +
                           "'（也不是工程里可调用的 FB/FUNCTION）");
+            } else {
+                // Pin-layout flags: extensible inputs and EN/ENO are built-in
+                // block features only (POU blocks own their EN via the callee
+                // interface); a pin nobody could ever wire is an error, not a
+                // silent no-op.
+                const bool builtin = FbdFindBlock(n.blockType) != nullptr;
+                if (n.extraInputs < 0)
+                    err(n.id, "扩展输入脚数不能为负（extraInputs=" +
+                                  std::to_string(n.extraInputs) + "）");
+                else if (n.extraInputs > 0 &&
+                         !(builtin && FbdBlockExtensible(n.blockType)))
+                    err(n.id, "该块类型不支持扩展输入脚（仅 AND/OR/XOR/ADD/MUL 可加脚）");
+                if (n.hasEn && !builtin)
+                    err(n.id, "EN/ENO 装载只支持内建块（POU 块的 EN 由被调 POU 的"
+                              "接口声明）");
+            }
         } else if (n.kind == "var" || n.kind == "out") {
             if (n.label.empty())
                 err(n.id, n.kind == "var" ? "变量节点未命名" : "输出节点未命名");
@@ -300,7 +314,7 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
             continue;
         }
         if (src->kind == "block") {
-            if (e.fromPin < 0 || e.fromPin >= pinCount(src->blockType, false)) {
+            if (e.fromPin < 0 || e.fromPin >= nodePinCount(*src, false)) {
                 err(src->id, "输出引脚号越界 " + std::to_string(e.fromPin));
                 continue;
             }
@@ -309,7 +323,7 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
             continue;
         }
         if (dst->kind == "block") {
-            if (e.toPin < 0 || e.toPin >= pinCount(dst->blockType, true)) {
+            if (e.toPin < 0 || e.toPin >= nodePinCount(*dst, true)) {
                 err(dst->id, "输入引脚号越界 " + std::to_string(e.toPin));
                 continue;
             }
@@ -321,6 +335,21 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         } else {
             err(dst->id, "该节点类型不能作为连线目标");
             continue;
+        }
+        // Pin-modifier syntax check (name list shared with the editor menu via
+        // FbdValidMod). The edge is still registered below on purpose: the
+        // modifier is broken, not the wire, so we must not cascade a second
+        // "pin not connected" error on top of this one.
+        if (!FbdValidMod(e.mod)) {
+            err(e.to, "非法引脚修饰 '" + e.mod +
+                          "'（合法值：N 取反 / S 置位 / R 复位 / P 上升沿 / F 下降沿）");
+        } else {
+            const std::string emod = FbdCanonMod(e.mod);
+            // S/R is "conditionally write the target" -- it only exists on out
+            // assignment nodes (IEC set/reset coil semantics).
+            if ((emod == "S" || emod == "R") && dst->kind != "out")
+                err(e.to, "S/R 修饰只能作用于输出赋值节点（out）：对功能块输入引脚"
+                          "没有对应语义");
         }
         inEdge[key] = &e;
     }
@@ -354,20 +383,28 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
     }
     // visit 为后序（依赖先入序），order 已是 源->汇 的拓扑序
 
-    // ---- 沿拓扑序前推的实型性（产码侧的判据）----
-    // 块的主输出是否实型：算术四则跟实参走（任一实型 → 实型），MOVE 跟源走，
-    // 比较/逻辑/定时器/计数器/边沿都是位或整数，POU 块看签名声明。
-    // 前推是必须的：ADD(REAL, x) 的输出临时是实型槽，若下游 MUL 不知道这件事，
-    // 整数 Op 会按整数视图读实型槽（GetVar 截断），链式表达式第二环就丢小数。
-    std::map<std::string, bool> outReal;   // 节点 id -> 主输出是否实型
+    // ---- Main-output realness (the emitter's source-side typing) ----
+    // The propagation (arithmetic follows its wired inputs, MOVE follows its
+    // source, POU blocks their signature, everything else is int/bit) lives in
+    // FbdModel: the editor's pin-modifier menu computes the very same table to
+    // disable entries this emission would reject -- one rule, two consumers.
+    // The compiler needs it for source-side typing: ADD(REAL, x)'s output temp
+    // is a real slot, and an unaware downstream MUL would read it through the
+    // integer view (GetVar truncation), losing the fraction in chain two.
+    const FbdRealness realness = FbdComputeRealness(
+        g, [&](const std::string& nm) { return declKind(nm) == OpndKind::Real; },
+        [&](const std::string& t, int pin) {
+            const StPouSignature* s = pouSig(t);
+            return s != nullptr && pouOutIsReal(*s, pin);
+        });
     auto sourceKind = [&](const FbdNode& src, int outPin) -> OpndKind {
         if (src.kind == "var") return declKind(src.label);
         if (src.kind == "const") return src.isReal ? OpndKind::Real : OpndKind::Int;
         if (src.kind == "block") {
             if (outPin != 0) return OpndKind::Int;   // ET/CV 等副输出都是整型
-            auto it = outReal.find(src.id);
-            return (it != outReal.end() && it->second) ? OpndKind::Real
-                                                       : OpndKind::Int;
+            auto it = realness.outReal.find(src.id);
+            return (it != realness.outReal.end() && it->second) ? OpndKind::Real
+                                                               : OpndKind::Int;
         }
         return OpndKind::Unknown;   // out 节点不能作源（校验已拦）
     };
@@ -437,8 +474,22 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         r.stateVars.emplace_back(name, type);
     };
 
-    // 输入引脚取值名：无连线 -> 错误（返回空串）；const -> 物化到临时
-    auto InputRef = [&](const FbdNode& n, int pin) -> std::string {
+    // Boolean normalization: nb := 0; IF x; nb := 1; END_IF
+    auto NormBool = [&](const std::string& x) -> std::string {
+        std::string nb = "$f_" + pouName + "_" + x + "_b";
+        // x may be a temp name; derive the normalized name directly (unique
+        // within one cycle)
+        Emit(kVarToLit, nb, "", "", 0);
+        Emit(kIfBitSet, x);
+        Emit(kVarToLit, nb, "", "", 1);
+        Emit(kEndIf);
+        return nb;
+    };
+
+    // Raw input value (no pin modifier): no edge -> error (empty string);
+    // const -> materialized into a temp. Modifier wrapping is the single
+    // choke point in InputRef right below.
+    auto RawInputRef = [&](const FbdNode& n, int pin) -> std::string {
         auto it = inEdge.find({n.id, pin});
         if (it == inEdge.end()) {
             err(n.id, "输入引脚 " + std::to_string(pin) + " 未连线");
@@ -475,6 +526,54 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         }
         err(n.id, "连线源节点类型无效");
         return {};
+    };
+
+    // Modifier-wrapped input read -- the single point every input value goes
+    // through. N = logical negation (OP_NOT tests truthiness on its own).
+    // P/F = edge detection with a declared per-pin state slot; the result is
+    // resolved once per (to,pin) because the detect-then-update sequence must
+    // not run twice (a second run would always see the fresh prev).
+    // S/R is NOT handled here: it means "conditionally write the target" and
+    // only exists on out nodes (see the out branch in the emission loop).
+    std::map<std::string, std::string> modResolved;
+    auto InputRef = [&](const FbdNode& n, int pin) -> std::string {
+        auto it = inEdge.find({n.id, pin});
+        if (it == inEdge.end()) return RawInputRef(n, pin);   // not wired: raw path reports it
+        const std::string m = FbdCanonMod(it->second->mod);
+        if (m != "N" && m != "P" && m != "F") return RawInputRef(n, pin);
+        const std::string rk = n.id + "#" + std::to_string(pin);
+        const auto hit = modResolved.find(rk);
+        if (hit != modResolved.end()) return hit->second;
+        const std::string v = RawInputRef(n, pin);
+        if (v.empty()) return {};
+        const FbdNode* src = nodeById(it->second->from);
+        if (src != nullptr && sourceKind(*src, it->second->fromPin) == OpndKind::Real) {
+            // Reject on reals (same rule as the editor menu's disable-state):
+            // logical negation / edge detection are bit semantics, not scalar.
+            err(n.id, "引脚修饰 " + m + " 不能作用在实型值上（" +
+                          std::to_string(pin) + " 号输入引脚）");
+            return {};
+        }
+        const std::string base =
+            "$f_" + pouName + "_" + n.id + "_m" + std::to_string(pin);
+        std::string outV;
+        if (m == "N") {
+            outV = base + "_n";
+            Emit(kNot, outV, v);
+        } else {   // P / F edge detection
+            const std::string prev =
+                "$" + pouName + "_" + n.id + "_m" + std::to_string(pin) + "_p";
+            DeclareState(prev, "BOOL");
+            const std::string sb = NormBool(v);
+            const std::string nn = base + "_r";
+            outV = base + "_q";
+            // P: q := sb AND NOT prev ; F: q := NOT sb AND prev ; then prev := sb
+            Emit(kNot, nn, m == "P" ? prev : sb);
+            Emit(kAnd, outV, m == "P" ? sb : nn, m == "P" ? nn : prev);
+            Emit(kVarToVar, prev, sb);
+        }
+        modResolved[rk] = outV;
+        return outV;
     };
 
     // ---- POU 块（blockType = catalog 里的 FB / FUNCTION）----
@@ -597,27 +696,54 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         return b != nullptr ? std::string(b->type) : t;
     };
 
-    // 布尔归一化：nb := 0; IF x; nb := 1; END_IF
-    auto NormBool = [&](const std::string& x) -> std::string {
-        std::string nb = "$f_" + pouName + "_" + x + "_b";
-        // x 可能是临时名，直接派生归一化名（同周期内唯一）
-        Emit(kVarToLit, nb, "", "", 0);
-        Emit(kIfBitSet, x);
-        Emit(kVarToLit, nb, "", "", 1);
-        Emit(kEndIf);
-        return nb;
+    // Node->ops span bookkeeping uses "close the previous round at the top of the next": this loop has
+    // several continue branches (out modifiers/type forks, unknown blocks, unconnected pins...), and a
+    // close at the loop body's end would be skipped by them -- showing up as "some nodes in the table,
+    // some not", harder to trace than the whole table missing.
+    std::string spanPrev;
+    size_t spanFirst = ops.size();
+    auto closeSpan = [&](const char* who) {
+        if (spanPrev.empty()) return;
+        const size_t upto = ops.size();
+        if (upto > spanFirst)
+            r.nodeSpans.push_back({spanPrev, int(spanFirst), int(upto)});
+        (void)who;
     };
-
     for (const FbdNode* np : order) {
         const FbdNode& n = *np;
+        closeSpan("next");
+        spanFirst = ops.size();
+        spanPrev = n.id;
         if (n.kind == "out") {
             std::string v = InputRef(n, 0);
             if (v.empty()) continue;
+            const OpndKind tk = declKind(n.label);
+            // S/R pin modifier = conditional set / reset (IEC set/reset coil):
+            // IF v THEN target := 1/0 END_IF, otherwise the target keeps its
+            // previous value. Syntax-checked to out targets in the edge loop;
+            // reals are rejected on both sides (set/reset are bit semantics).
+            const auto eit = inEdge.find({n.id, 0});
+            const std::string emod =
+                eit == inEdge.end() ? std::string() : FbdCanonMod(eit->second->mod);
+            if (emod == "S" || emod == "R") {
+                if (tk == OpndKind::Real) {
+                    err(n.id, "S/R 修饰的目标 '" + n.label + "' 声明为实型：置位/复位是"
+                              "位语义（目标请用 BOOL/整型，或改直连赋值）");
+                    continue;
+                }
+                if (inputKind(n, 0) == OpndKind::Real) {
+                    err(n.id, "S/R 修饰的条件值不能来自实型（'" + n.label + "'）");
+                    continue;
+                }
+                Emit(kIfBitSet, v);
+                    Emit(kVarToLit, slotOf(n.label), "", "", emod == "S" ? 1 : 0);
+                Emit(kEndIf);
+                continue;
+            }
             // 目标声明为实型：一律用浮点写（v 无论是实型槽还是整型槽，GetReal 都
             // 给出正确值）——"REAL 槽绝不能被整数 Op 写"这条硬约束在 FBD 侧的落点。
             // 目标声明为整型而值是实型：点名拒绝（与 LD 的 MOVE 同一判据），
             // 静默截断或静默把槽翻形态都比"吭一声"更糟。
-            const OpndKind tk = declKind(n.label);
             if (tk == OpndKind::Int && inputKind(n, 0) == OpndKind::Real) {
                 err(n.id, "输出节点 '" + n.label + "' 声明为非实型，实型值不能写入"
                           "（在 ST 里显式取整，或把 '" + n.label + "' 声明为 REAL）");
@@ -632,54 +758,93 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         const FbdBlockInfo* b = FbdFindBlock(bt);
         const StPouSignature* psig = b == nullptr ? pouSig(bt) : nullptr;
         if (b == nullptr && psig == nullptr) continue;
-        // 主输出实型性前推（供下游块分类；必须在取输入之前登记——本节点自身的
-        // 判据用 inputKind 读上游，与本条无循环依赖，拓扑序保证上游已登记）。
-        bool nodeOutReal = false;
-        if (b != nullptr) {
-            if (bt == "ADD" || bt == "SUB" || bt == "MUL" || bt == "DIV")
-                nodeOutReal = inputKind(n, 0) == OpndKind::Real ||
-                              inputKind(n, 1) == OpndKind::Real;
-            else if (bt == "MOVE")
-                nodeOutReal = inputKind(n, 0) == OpndKind::Real;
-        } else {
-            nodeOutReal = pouOutIsReal(*psig, 0);
-        }
-        outReal[n.id] = nodeOutReal;
         const std::string q = outTemp(n.id, 0);
         if (psig != nullptr) {   // POU 块：调工程/库里的 FB / FUNCTION
             EmitPouBlock(n, *psig);
             continue;
         }
 
+        // EN gating (opt-in per block, built-in blocks only -- validated above).
+        // Layout: EN is the last input pin, ENO the last output pin. The whole
+        // body is skipped when EN is false (IEC: block not executed; stateful
+        // blocks hold their state). ENO mirrors EN, written after the gate.
+        const bool gated = n.hasEn;
+        std::string enb;
+        if (gated) {
+            const int enIdx = b->inputs + std::max(0, n.extraInputs);
+            if (inEdge.find({n.id, enIdx}) == inEdge.end()) {
+                // Clearer than the generic "input pin N is not wired": EN is a
+                // deliberately added pin, the fix is either wiring it or
+                // turning the EN/ENO load off.
+                err(n.id, bt + " 已装载 EN/ENO：EN 引脚必须连线（或关掉 EN/ENO 装载）");
+                continue;
+            }
+            std::string en = InputRef(n, enIdx);
+            if (en.empty()) continue;
+            enb = NormBool(en);
+            Emit(kIfBitSet, enb);
+        }
+
         if (bt == "AND" || bt == "OR" || bt == "XOR") {
-            std::string a = InputRef(n, 0), c = InputRef(n, 1);
-            if (a.empty() || c.empty()) continue;
-            std::string ab = NormBool(a), cb = NormBool(c);
-            Emit(bt == "AND" ? kAnd : bt == "OR" ? kOr : kXor, q, ab, cb);
+            // Left fold over every input pin (extras included). The last fold
+            // writes straight into q, so the 2-input op stream stays
+            // byte-identical to the fixed-arity form.
+            const int nIn = b->inputs + std::max(0, n.extraInputs);
+            std::string acc;
+            bool bad = false;
+            for (int i = 0; i < nIn; ++i) {
+                std::string x = InputRef(n, i);
+                if (x.empty()) { bad = true; break; }
+                std::string xb = NormBool(x);
+                if (i == 0) { acc = xb; continue; }
+                const std::string dst =
+                    i == nIn - 1 ? q
+                                 : "$f_" + pouName + "_" + n.id + "_f" +
+                                       std::to_string(i);
+                Emit(bt == "AND" ? kAnd : bt == "OR" ? kOr : kXor, dst, acc, xb);
+                acc = dst;
+            }
+            if (bad) continue;
         } else if (bt == "NOT") {
             std::string a = InputRef(n, 0);
             if (a.empty()) continue;
             Emit(kNot, q, NormBool(a));  // OP_NOT = 逻辑非（0/1）
         } else if (bt == "ADD" || bt == "SUB" || bt == "MUL" || bt == "DIV" ||
                    bt == "MOD") {
-            std::string a = InputRef(n, 0), c = InputRef(n, 1);
-            if (a.empty() || c.empty()) continue;
+            // ADD/MUL accept extra commutative pins and fold left to right;
+            // SUB/DIV/MOD stay binary (not extensible). The last fold writes
+            // into q, so the 2-input stream stays byte-identical.
+            const int nIn = b->inputs + std::max(0, n.extraInputs);
             // 实型通道只覆盖四则（MOD 在 IEC 里只对 ANY_INT 定义，永不升级；
             // 按位/移位族语义上也不该有浮点形态 —— 与 LD 的 isArith 同一条）。
-            // 任一操作数确定是实型 → 浮点变体，整型操作数由 GetReal 加宽读。
-            const bool realPath =
-                bt != "MOD" && (inputKind(n, 0) == OpndKind::Real ||
-                                inputKind(n, 1) == OpndKind::Real);
-            const int op = realPath
-                               ? (bt == "ADD" ? kFAdd : bt == "SUB" ? kFSub
-                                                      : bt == "MUL" ? kFMul : kFDiv)
-                               : (bt == "ADD" ? kAdd
-                                              : bt == "SUB" ? kSub
-                                                            : bt == "MUL" ? kMul
-                                                                          : bt == "DIV"
-                                                                                ? kDiv
-                                                                                : kMod);
-            Emit(op, q, a, c);
+            // 任一操作脚确定是实型 → 浮点变体，整型操作数由 GetReal 加宽读。
+            bool realPath = false;
+            if (bt != "MOD")
+                for (int i = 0; i < nIn; ++i)
+                    if (inputKind(n, i) == OpndKind::Real) { realPath = true; break; }
+            std::string acc;
+            bool bad = false;
+            for (int i = 0; i < nIn; ++i) {
+                std::string x = InputRef(n, i);
+                if (x.empty()) { bad = true; break; }
+                if (i == 0) { acc = x; continue; }
+                const std::string dst =
+                    i == nIn - 1 ? q
+                                 : "$f_" + pouName + "_" + n.id + "_f" +
+                                       std::to_string(i);
+                const int op = realPath
+                                   ? (bt == "ADD" ? kFAdd : bt == "SUB" ? kFSub
+                                                          : bt == "MUL" ? kFMul : kFDiv)
+                                   : (bt == "ADD" ? kAdd
+                                                  : bt == "SUB" ? kSub
+                                                                : bt == "MUL" ? kMul
+                                                                              : bt == "DIV"
+                                                                                    ? kDiv
+                                                                                    : kMod);
+                Emit(op, dst, acc, x);
+                acc = dst;
+            }
+            if (bad) continue;
         } else if (bt == "MOVE") {
             std::string a = InputRef(n, 0);
             if (a.empty()) continue;
@@ -921,13 +1086,23 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         } else {
             err(n.id, "未知功能块类型 '" + bt + "'");
         }
+        if (gated) {
+            // Close the EN gate and publish ENO (mirrors EN, so downstream
+            // blocks can chain on "did this one run").
+            Emit(kEndIf);
+            Emit(kVarToVar, outTemp(n.id, b->outputs), enb);
+        }
     }
+    closeSpan("last");   // close the last round: no next iteration will do it
 
     Emit(kEndOfProgram);
 
     if (!r.errors.empty()) {
         r.ok = false;
         r.ops.clear();
+        // The span table lives and dies with ops: products cleared but stale indices kept would still
+        // "look usable", and consumers (canvas breakpoints) would push breakpoints at out-of-range pcs.
+        r.nodeSpans.clear();
         return r;
     }
     r.ok = true;

@@ -2,7 +2,8 @@
 // 工具→选项：把散在视图/工具菜单里的进程级设置收口到一处（CODESYS 的 工具→选项…）。
 //
 // 三个页签：
-//   常规   — 主题 / 数值进制 / 窗口布局 / 查找默认 / 自动声明（只收"已有权威状态源"的项）：
+//   常规   — 语言 / 主题 / 数值进制 / 窗口布局 / 查找默认 / 自动声明（只收"已有权威状态源"的项）：
+//             language -> QSettings ui/language (AppLanguage; applied on restart, host prompts)
 //             主题     → ladderapp::CurrentTheme()/SwitchTheme()（Theme.cpp）
 //             数值进制 → ladderapp::DisplayRadix()/SetDisplayRadix()（IrModel）
 //             窗口布局 → QSettings 的 ui/restoreLayout（EditorWindow 存取 state 时读）
@@ -18,6 +19,7 @@
 //            会因撞键被摘掉快捷键的时候。
 #include "MDialog.h"
 
+#include "AppLanguage.h"
 #include "Theme.h"
 
 #include <QPair>
@@ -39,16 +41,18 @@ public:
     // 收口后的设置值（点"确定"时由宿主取走并应用；编辑器页不在其中，
     // 那一页实时应用，宿主只需在 Accepted 后调 EditorSettings::Save()）
     struct Values {
+        ladderapp::UiLanguage language{ ladderapp::UiLanguage::Auto };  // applied on restart
         ladderapp::Theme theme{ ladderapp::Theme::Dark };
         int radix{ 10 };              // 10 / 16 / 2
         bool restoreLayout{ true };   // 启动时恢复上次窗口布局
         bool findCase{ false };
         bool findWord{ false };
         bool findRegex{ false };
-        // 自动声明未声明变量（B-2，键 ld/autoDeclare）：图形语言属性框提交新名字
-        // 时不再弹三选一，直接按槽类型提示落声明。默认开 = CODESYS 的
-        // SmartCodingOptionsHelper.EnableAutoDeclare 默认值；关掉回到"弹窗引导"。
-        bool autoDeclare{ true };
+        // 自动声明未声明变量（B-2，键 ld/autoDeclare）：勾上后图形语言属性框/就地
+        // 编辑提交新名字时不再弹三选一，直接按槽类型提示落声明。**默认关** = 未声明
+        // The name pops a dialog for the user to set and only enters the variable table once confirmed in
+        // "add variable" (CODESYS' on-the-spot declaration semantics).
+        bool autoDeclare{ false };
     };
 
     explicit OptionsDialog(QWidget* parent = nullptr);
@@ -65,6 +69,11 @@ public:
     // 都走这里）先把磁盘上的值拉回来再广播，打开中的编辑器回到改动前样子
     void reject() override;
 
+Q_SIGNALS:
+    // "操作数尺寸…"子对话框确定且值真变了：宿主据此作废各 LD 画布的布局
+    // 缓存（库侧 LdSetOperandSizes 已落盘，这里只发"该重算了"的信号）
+    void ldOperandSizesChanged();
+
 private:
     void buildGeneralPage(QWidget* page);
     void buildEditorPage(QWidget* page);
@@ -80,6 +89,7 @@ private:
     void setColorValue(int role, const QColor& c);
 
     // ---- 常规页 ----
+    QComboBox* m_lang{ nullptr };
     QRadioButton* m_dark{ nullptr };
     QRadioButton* m_light{ nullptr };
     QComboBox* m_radix{ nullptr };
@@ -96,6 +106,7 @@ private:
     QCheckBox* m_wrap{ nullptr };
     QRadioButton* m_ldCodesys{ nullptr };  // LD 编辑风格（推给 ladder 库绘制层）
     QRadioButton* m_ldClassic{ nullptr };
+    QCheckBox* m_sfcStepTime{ nullptr };   // SFC online step-time display (pushed to the SFC scene)
     QComboBox* m_cfgGroup{ nullptr };      // 正在配置哪块 UI（源码/各画布）
     QRadioButton* m_palDark{ nullptr };    // 正在编辑哪一套配色
     QRadioButton* m_palLight{ nullptr };

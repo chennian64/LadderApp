@@ -702,6 +702,10 @@ public:
     int      m_textEditIdx{-1};
     QString  m_textEditFormal;    // 形参名（kind 2/3 写回 mapping 用）
     QString  m_textEditOrig;      // 取消用：进入编辑时的原文
+    // A copy of the currently edited cell's registry entry: when the commit is blocked by the symbol
+    // gate, the panel is pulled back to the SAME cell (the registry rebuilds every frame; don't keep a
+    // reference into it).
+    TextCellHit m_textEditCell{};
     // 正在调输入助手（"..." 的那一下）：助手是模态窗，它一开焦点就离开编辑框，
     // 会撞上 eventFilter 的"失焦即提交"——那一下提交会把面板收掉，助手选完的
     // 值再也没处落。CODESYS 靠面板 GotFocus 把焦点弹回编辑框躲开这回事

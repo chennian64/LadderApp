@@ -49,6 +49,10 @@ FindReplaceDialog::FindReplaceDialog(QWidget* parent) : MDialog(parent)
     m_nextBtn = mkBtn(tr("下一个"), tr("向下查找（Return）"));
     m_replBtn = mkBtn(tr("替换"), tr("替换当前命中项并跳到下一个"));
     m_replAllBtn = mkBtn(tr("全部替换"), tr("在整篇文本里替换所有命中项（一次撤销）"));
+    // Stable, text-independent anchors for probes/tests: button captions are
+    // translated (en "Next" / "Replace All"), so lookups must not match on text.
+    m_nextBtn->setObjectName(QStringLiteral("frNextBtn"));
+    m_replAllBtn->setObjectName(QStringLiteral("frReplAllBtn"));
 
     m_case = new QCheckBox(tr("区分大小写"), this);
     m_word = new QCheckBox(tr("全字匹配"), this);

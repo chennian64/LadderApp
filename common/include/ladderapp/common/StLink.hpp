@@ -131,6 +131,13 @@ struct StLinkError {
 // fnOrdinals（可空）：FUNCTION 省略实例名时的自动序号表。跨段共享同一张表才能保证
 // 同一个 FUNCTION 在不同 PROGRAM 段里不会拿到相同的 "POU_1" 前缀（前缀相同=局部槽
 // 相互别用）。传空则每次调用各自从 1 开始（历史行为）。
+// outElem / inElem (may be null): a third array parallel to outLines/outLinePous, meaning
+// "which canvas element this op belongs to" (FBD = node id, SFC = step/transition id); "" = none.
+// Only ops passed through from inputs keep the original key: expander-synthesized copies and
+// unfolded POU bodies stay empty -- a body op belongs to the callee's diagram, and mixing it
+// into the caller's segment would tangle the element ids of the two diagrams. "Which box to
+// report when stopped inside an FB body" = nearest non-empty owner downward from pc; only
+// graphical (FBD/SFC) segments feed inElem (LD/ST/IL have no canvas element id, pass empty).
 bool ExpandStCalls(std::vector<IrOp>& ops,
                    const std::map<std::string, StLinkedPou>& pous,
                    std::vector<StLinkError>* errs = nullptr,
@@ -138,6 +145,8 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                    std::vector<std::string>* outLinePous = nullptr,
                    std::map<std::string, int>* fnOrdinals = nullptr,
                    const std::vector<int>* inLines = nullptr,
-                   const std::vector<std::string>* inLinePous = nullptr);
+                   const std::vector<std::string>* inLinePous = nullptr,
+                   std::vector<std::string>* outElem = nullptr,
+                   const std::vector<std::string>* inElem = nullptr);
 
 } // namespace ladderapp

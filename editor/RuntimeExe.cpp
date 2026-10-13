@@ -55,7 +55,7 @@ void RuntimeLauncher::start(const QString& program, const QStringList& args,
     if (!::CreatePipe(&stdinRd, &stdinWr, &sa, 4096)) {
         if (out != INVALID_HANDLE_VALUE) ::CloseHandle(out);
         m_error = FailedToStart;
-        m_errorString = QStringLiteral("CreatePipe 失败：%1").arg(::GetLastError());
+        m_errorString = QObject::tr("CreatePipe 失败：%1").arg(::GetLastError());
         return;
     }
     ::SetHandleInformation(stdinWr, HANDLE_FLAG_INHERIT, 0);
@@ -119,7 +119,7 @@ void RuntimeLauncher::start(const QString& program, const QStringList& args,
     if (!ok) {
         ::CloseHandle(stdinWr);
         m_error = FailedToStart;
-        m_errorString = QStringLiteral("CreateProcess 失败：%1").arg(::GetLastError());
+        m_errorString = QObject::tr("CreateProcess 失败：%1").arg(::GetLastError());
         return;
     }
     m_proc = pi.hProcess;

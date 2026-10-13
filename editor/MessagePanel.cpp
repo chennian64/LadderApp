@@ -1,5 +1,7 @@
 #include "MessagePanel.h"
 
+#include "DiagI18n.h"
+
 #include <QHeaderView>
 
 namespace {
@@ -71,8 +73,12 @@ bool MessagePanel::StepToNext(bool backward)
 void MessagePanel::AddMessage(Severity sev, const QString& text, const QString& pou,
                               int line, const QString& element)
 {
+    // Display-side English (i18n plan B): concatenated CJK diagnostics without a Qt base are replaced
+    // here; en mode substitutes phrase by phrase, zh mode passes DiagI18n's empty table through
+    // (identity, zero impact).
+    const QString shown = DiagI18n::Translate(text);
     auto* it = new QTreeWidgetItem(this);
-    it->setText(0, text);
+    it->setText(0, shown);
     // 分级色按当前主题取：暗色用粉彩亮色，浅色用加深的对比色
     const bool dark = palette().color(QPalette::Window).lightness() < 128;
     const QColor color = sev == Error ? (dark ? QColor(0xf1, 0x6b, 0x6b)

@@ -1,7 +1,6 @@
 <RCC>
     <qresource prefix="/">
         <file alias="ldmicro.ico">ldmicro.ico</file>
-        <file>cn.qm</file>
         <file>icons/toolbox/add_calc.svg</file>
         <file>icons/toolbox/ctd.svg</file>
         <file>icons/toolbox/ctu.svg</file>

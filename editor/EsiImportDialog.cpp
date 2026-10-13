@@ -148,8 +148,7 @@ EsiParseResult EsiImportDialog::ParseEsiXml(const QString& text)
             if (name == QLatin1String("Entry") && inEntry) {
                 inEntry = false;
                 if (curEntry.bitLen <= 0) {
-                    out.warnings << QStringLiteral(
-                        "跳过位长无效的条目 %1/%2：%3")
+                    out.warnings << QObject::tr("跳过位长无效的条目 %1/%2：%3")
                         .arg(curEntry.pdoIndex, 4, 16, QChar('0'))
                         .arg(curEntry.subIndex)
                         .arg(curEntry.name);
@@ -170,14 +169,14 @@ EsiParseResult EsiImportDialog::ParseEsiXml(const QString& text)
     }
 
     if (xs.hasError()) {
-        out.error = QStringLiteral("ESI 解析失败（行 %1）：%2")
+        out.error = QObject::tr("ESI 解析失败（行 %1）：%2")
                         .arg(xs.lineNumber())
                         .arg(xs.errorString());
         return out;
     }
     // 根元素校验：读到过 Device 才算 ESI
     if (out.devices.empty()) {
-        out.error = QStringLiteral("未在文件中找到 ESI 设备描述"
+        out.error = QObject::tr("未在文件中找到 ESI 设备描述"
                                    "（EtherCATInfo/Descriptions/Devices/Device）");
         return out;
     }
@@ -325,7 +324,7 @@ bool EsiImportDialog::LoadFile(const QString& path)
     m_device->clear();
     for (size_t i = 0; i < m_parsed.devices.size(); ++i) {
         const EsiDevice& d = m_parsed.devices[i];
-        const QString label = QStringLiteral("%1 — %2（%3 个条目）")
+        const QString label = QObject::tr("%1 — %2（%3 个条目）")
                                   .arg(d.type.isEmpty() ? tr("(未命名)") : d.type,
                                        d.name.isEmpty() ? tr("(无名称)") : d.name)
                                   .arg(d.entries.size());
@@ -441,7 +440,7 @@ bool EsiImportDialog::ImportAll(int deviceIndex, int slave,
         return false;
     }
     if (deviceIndex < 0 || deviceIndex >= int(m_parsed.devices.size())) {
-        if (err) *err = QStringLiteral("设备下标越界：%1").arg(deviceIndex);
+        if (err) *err = QObject::tr("设备下标越界：%1").arg(deviceIndex);
         return false;
     }
     const EsiDevice& dev = m_parsed.devices[size_t(deviceIndex)];

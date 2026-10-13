@@ -37,6 +37,25 @@ enum { LD_OPER_HINT_ANY = 0, LD_OPER_HINT_BOOL = 1, LD_OPER_HINT_NUM = 2 };
 // 为什么走钩子而不是让库自己算：候选词的权威来源是工程的声明表 + 类型表 +
 // 符号表，全在编辑器侧（ST 的补全用的就是同一份词表，见 refreshStSupport）。
 typedef char* (*OperandWordsCallback)(void* ctx);
+// 结构化操作数候选表（输入助手的"地址列/局部全局分离"用）：OperandWordsCallback
+// 只给名字，助手要画类型/地址、按作用域分组就得要字段。形状与 C ABI 入口
+// 照 LdVarTypeTable 的先例：{数组指针, 长度}，entry 的 const char* 指向宿主
+// 容器里的字符串，生命期由调用方保证（同步调用，栈上局部 vector 即可）。
+// local：1 = 当前 POU 局部、0 = 全局、2 = 关键字/非变量候选（CODESYS
+// InputAssistantUseKeywordsInVariables 的对应物，由宿主按开关决定是否并入）。
+// 没注册本钩子时助手退回 OperandWords 的纯名形态（地址列空、不分组）——
+// 老宿主（独立跑 ldmicro）行为逐字节不变。
+struct LdOperandEntry {
+    const char* name;
+    const char* type;   // IEC 类型名（"INT"/"BOOL"…），空 = 未知
+    const char* addr;   // 直接地址（"%MW100"），空 = 无
+    int local;
+};
+struct LdOperandTable {
+    const LdOperandEntry* entries;  // nullptr 或 count<=0 = 空表
+    int count;
+};
+typedef const LdOperandTable* (*OperandTableCallback)(void* ctx);
 // 编译期可选的"变量声明类型表"：LD 元件只把操作数文本存进 ElemLeaf（char
 // MAX_NAME_LEN），编译链里没有任何类型信息，所以纯名字（speed）看不出是 INT 还是
 // REAL。宿主（编辑器）把工程的声明表传进来，编译器才敢发浮点变体 Op；表里查不到
@@ -127,13 +146,27 @@ extern "C"{
     // 空串 = 没有候选；库用完即调 FreeString 释放。实现体在 simpledialog.cpp，
     // 与同批"属性框那一侧"的钩子放在一起。
     LD_EXPORT void SetOperandWordsCallback(OperandWordsCallback cb, void* ctx);
+    // 结构化操作数候选表提供者（见文件头 LdOperandTable）：输入助手据此画
+    // 类型/地址列、按作用域分组。实现体在 simpledialog.cpp（与
+    // SetOperandWordsCallback 同址）。同步调用，宿主栈上现算即可。
+    LD_EXPORT void SetOperandTableCallback(OperandTableCallback cb, void* ctx);
     // ---- LdMetrics（P1 度量集中）----
     // 把画布当前生效的度量摊平拷进 out[0..cap-1]，字段序：
     //   [fontWidth, fontHeight, posWidth, posHeight, xPadding, yPadding,
     //    insnPinPitch, feedLegCol]；返回写入个数（恒 8），cap < 8 或 out 为空返回 -1。
-    // --shot 探针 metrics_match_consts 用它核对"库内生效值 == 编辑器编译期常量"，
+    // --shot 探针 metrics_match_consts 用它核对"默认态（无 ld/operandWidth、
+    // ld/operandHeight 键）下库内生效值 == 编辑器编译期常量"，
     // 度量族从此只有一个出处（见 third_party/ladder/ldmetrics.h）。
     LD_EXPORT int LdMetricsGetActive(int* out, int cap);
+    // 操作数格尺寸（CODESYS Options.Singleton.OperandWidth/OperandHeight 的
+    // 对等物）：宿主"工具→选项→编辑器→操作数尺寸…"确定时调用。内存态与
+    // QSettings（组 ld）在本函数内一并落，宿主不要另写盘；取值范围在库内
+    // 钳位（posWidth 8..40 字符、posHeight 2..8 行）。调用后宿主必须让各
+    // LD 画布 MarkContentDirty（布局缓存与显示矩阵不含度量值，只作废指纹
+    // 不够——要整幅重算）。
+    LD_EXPORT void LdSetOperandSizes(int w, int h);
+    // 回读当前生效的操作数格尺寸（对话框打开时回显；w/h 可为空）。
+    LD_EXPORT void LdGetOperandSizes(int* w, int* h);
     // ---- LdLayout（P2/P3 布局/落笔分离，见 third_party/ladder/ldcell.h）----
     // 布局引擎诊断快照，字段序：[LD_LAYOUT 档位, 布局重建次数, cell 产出数,
     // 推进对拍失配次数, 能量对拍失配次数, 包围盒双算失配次数,

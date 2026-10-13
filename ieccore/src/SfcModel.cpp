@@ -48,6 +48,25 @@ bool SfcIsTimedQualifier(const std::string& q) {
     return false;
 }
 
+// Recursive collector behind SfcBreakpointKeys: steps then transitions at each diagram, descending
+// into a macro step's sub-chart right after the step itself (the host's order, kept stable).
+// pfx is the layer chain of the diagram being walked ("" at the root).
+static void CollectSfcBreakpointKeys(const SfcChart& c, const std::string& pfx,
+                                     std::vector<std::string>* out) {
+    for (const auto& s : c.steps) {
+        if (s.breakpoint && !s.breakpointOff) out->push_back(pfx + s.id);
+        if (!s.subchart.steps.empty()) CollectSfcBreakpointKeys(s.subchart, pfx + s.id + "/", out);
+    }
+    for (const auto& t : c.transitions)
+        if (t.breakpoint && !t.breakpointOff) out->push_back(pfx + t.id);
+}
+
+std::vector<std::string> SfcBreakpointKeys(const SfcChart& chart) {
+    std::vector<std::string> keys;
+    CollectSfcBreakpointKeys(chart, std::string(), &keys);
+    return keys;
+}
+
 nlohmann::json SfcToJson(const SfcChart& c) {
     nlohmann::json j;
     j["version"] = 2;
@@ -65,7 +84,13 @@ nlohmann::json SfcToJson(const SfcChart& c) {
         // 步超时与宏步：非默认（空）才写出 —— 旧版本读不到这些键，语义不变
         if (!s.timeout.empty()) sj["timeout"] = s.timeout;
         if (!s.timeoutFlag.empty()) sj["timeoutFlag"] = s.timeoutFlag;
+        if (!s.minTime.empty()) sj["minTime"] = s.minTime;
+        if (!s.entryAction.empty()) sj["entryAction"] = s.entryAction;
+        if (!s.exitAction.empty()) sj["exitAction"] = s.exitAction;
         if (!s.subchart.steps.empty()) sj["subchart"] = SfcToJson(s.subchart);
+        // breakpoint flags are written only when set: old projects lack the keys = no breakpoints, no semantic change
+        if (s.breakpoint) sj["Breakpoint"] = true;
+        if (s.breakpoint && s.breakpointOff) sj["BreakpointOff"] = true;
         nlohmann::json sa = nlohmann::json::array();
         // 原样写出：不支持的限定符由 SfcCompiler 报错，不在保存时静默删除动作
         for (const auto& a : s.actions) {
@@ -103,6 +128,8 @@ nlohmann::json SfcToJson(const SfcChart& c) {
         if (!t.language.empty()) tj["lang"] = t.language;
         // jump token: sparse key (old projects read nothing = false)
         if (t.jump) tj["jump"] = true;
+        if (t.breakpoint) tj["Breakpoint"] = true;
+        if (t.breakpoint && t.breakpointOff) tj["BreakpointOff"] = true;
         trans.push_back(std::move(tj));
     }
     j["transitions"] = std::move(trans);
@@ -151,6 +178,14 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
         // 步超时与宏步（旧文件没有这些键 = 空/非宏步，语义不变）
         st.timeout = s.value("timeout", "");
         st.timeoutFlag = s.value("timeoutFlag", "");
+        // MinTime + entry/exit actions (absent keys in old files = no limit /
+        // none, semantics unchanged)
+        st.minTime = s.value("minTime", "");
+        st.entryAction = s.value("entryAction", "");
+        st.exitAction = s.value("exitAction", "");
+        // breakpoints (old files lack the keys = none); Off only means something on an already-set breakpoint
+        st.breakpoint = s.value("Breakpoint", false);
+        st.breakpointOff = st.breakpoint && s.value("BreakpointOff", false);
         if (s.contains("subchart")) {
             if (!s.at("subchart").is_object()) {
                 err = "sfc.steps[].subchart: must be object";
@@ -259,6 +294,8 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
             // 旧文件没有 lang → "ST"，行为与之前逐字一致（那时条件只能写 ST）
             tr.language = t.value("lang", std::string("ST"));
             tr.jump = t.value("jump", false);
+            tr.breakpoint = t.value("Breakpoint", false);
+            tr.breakpointOff = tr.breakpoint && t.value("BreakpointOff", false);
             if (!SfcIsValidActionLanguage(tr.language)) {
                 std::string list;
                 for (const std::string& l : kActionLangs)

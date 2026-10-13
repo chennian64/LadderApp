@@ -136,6 +136,50 @@ QStringList EditorServices::OperandWords()
     return out;
 }
 
+// ---- 结构化候选表（SetOperandTableCallback 的库内出口）----
+// 与 OperandWords 同一条跨 DLL 模式：宿主同步现算（栈上 vector），库侧
+// 拷进 QVector 后即用完 —— 指针不越过本次调用。
+static OperandTableCallback _operandTable = nullptr;
+static void* _operandTableCtx = nullptr;
+
+extern "C"{
+LD_EXPORT void SetOperandTableCallback(OperandTableCallback cb, void* ctx)
+{
+    _operandTable = cb;
+    _operandTableCtx = ctx;
+}
+}
+
+QVector<LdOperandCandidate> EditorServices::OperandEntries()
+{
+    QVector<LdOperandCandidate> out;
+    if(_operandTable != nullptr) {
+        const LdOperandTable* t = _operandTable(_operandTableCtx);
+        if(t != nullptr && t->entries != nullptr && t->count > 0) {
+            out.reserve(t->count);
+            for(int i = 0; i < t->count; i++) {
+                const LdOperandEntry& e = t->entries[i];
+                LdOperandCandidate o;
+                o.name  = QString::fromUtf8(e.name ? e.name : "");
+                o.type  = QString::fromUtf8(e.type ? e.type : "");
+                o.addr  = QString::fromUtf8(e.addr ? e.addr : "");
+                o.local = e.local;
+                if(!o.name.isEmpty()) out.push_back(std::move(o));
+            }
+            return out;
+        }
+    }
+    // 老宿主 / 未注册：纯名表转换（local=-1 未知，助手据此不分组、地址列空）
+    const QStringList words = OperandWords();
+    out.reserve(words.size());
+    for(const QString& w : words) {
+        LdOperandCandidate o;
+        o.name = w;
+        out.push_back(std::move(o));
+    }
+    return out;
+}
+
 void EditorServices::AttachOperandCompleter(QLineEdit* edit)
 {
     if(edit == nullptr) return;
@@ -269,6 +313,23 @@ BOOL Dialogs::ShowSimpleDialog(QString title, int boxes,QStringList labels,
 }
 
 //-----------------------------------------------------------------------------
+// Number-prefix literal normalization: 16#FF / 2#1010 / 10#42 -> decimal text (the storage side
+// parses decimal only). Required and optional slots share this -- making a slot "optional"
+// (optionalMask) must not change how non-empty values are stored, or the same field would store
+// two shapes depending on the mask spelling.
+//-----------------------------------------------------------------------------
+static QString NormalizeLdText(const QString &text)
+{
+    if(text.startsWith("16#"))
+        return QString::number(text.mid(3).toLongLong(nullptr, 16));
+    if(text.startsWith("2#"))
+        return QString::number(text.mid(2).toLongLong(nullptr, 2));
+    if(text.startsWith("10#"))
+        return QString::number(text.mid(3).toLongLong(nullptr, 10));
+    return text;
+}
+
+//-----------------------------------------------------------------------------
 // nameCheckMask：哪些文本框的内容是"落在工程变量空间里的操作数名"，确定时要先去
 // 编辑器查符号表。只能由调用方点名 —— "这一栏是变量、还是跳转标签、还是描述"
 // 是语义知识，拿 alnumOnlyMask 之类的字符集掩码去猜会把跳转标签（LDmicro 自己的
@@ -373,33 +434,28 @@ static BOOL ShowSimpleDialogImpl(DWORD nameCheckMask, QString title, int boxes,
         {
             for(i = 0; i < boxes; i++) {
                 if((optionalMask & (1u << i)) != 0) {
-                    // 可选槽（ENO 引出、描述）：空是**合法值**，必须原样写回。
+                    // 可选槽（操作数留空/描述）：空是**合法值**，必须原样写回。
                     // 以前它们和必填槽走同一条路，留空既报 "Empty textbox; not
-                    // permitted" 又不写回，于是填过的 ENO 再也删不掉、注释清不干净
+                    // permitted" 又不写回，于是填过的值再也删不掉、注释清不干净
                     // （包装函数事后把临时缓冲拷回字段，带回的就是那个旧值）。
-                    const size_t cap = (i == descIdx || i == descIdx2)
+                    // Operand and required slots share the same numeric normalization (NormalizeLdText); the description
+                    // box is free text and is not normalized.
+                    const bool isDesc = (i == descIdx || i == descIdx2);
+                    const size_t cap = isDesc
                                            ? static_cast<size_t>(MAX_COMMENT_LEN)
                                            : static_cast<size_t>(MAX_NAME_LEN);
-                    CopyBack(dests[i], cap, Textboxes[i]->text().toUtf8().constData());
+                    const QString t = isDesc
+                        ? Textboxes[i]->text()
+                        : NormalizeLdText(Textboxes[i]->text());
+                    CopyBack(dests[i], cap, t.toUtf8().constData());
                 } else {
                     char get[MAX_NAME_LEN]={};
                     // SendMessage(Textboxes[i], WM_GETTEXT, 15, (LPARAM)get);
                     QString text=Textboxes[i]->text();
-                    if(text.startsWith("16#")){
-                        auto texts=text.mid(3);
-                        auto value=texts.toLongLong(nullptr,16);
+                    if(text.startsWith("16#") || text.startsWith("2#") ||
+                       text.startsWith("10#")){
                         CopyBack(dests[i], MAX_NAME_LEN,
-                                 QString::number(value).toUtf8().constData());
-                    }else if(text.startsWith("2#")){
-                        auto texts=text.mid(2);
-                        auto value=texts.toLongLong(nullptr,2);
-                        CopyBack(dests[i], MAX_NAME_LEN,
-                                 QString::number(value).toUtf8().constData());
-                    }else if(text.startsWith("10#")){
-                        auto texts=text.mid(3);
-                        auto value=texts.toLongLong(nullptr,10);
-                        CopyBack(dests[i], MAX_NAME_LEN,
-                                 QString::number(value).toUtf8().constData());
+                                 NormalizeLdText(text).toUtf8().constData());
                     }else{
                         // 原来 strncpy(get, text.c_str(), text.size())：get 是 128 定长，
                         // 而 text.size() 是 UTF-8 字节数，一个长名字/中文串当场写穿栈
@@ -477,29 +533,39 @@ void Dialogs::ShowTimerDialog(int which, char *delay, char *name)
     //（延时写变量名时就是真操作数）。alnumOnlyMask 只留 Name 框：延时框的"操作数名"
     // 字符集 validator 连标准字面量的 'T' 都打不进去（"^...[A-Za-z_]..." 那个分支
     // 允许 T，但 '#' 不在集合里），改由确认时的 LdTime::Resolve 逐条判。
-    // optionalMask=0x02：bit1 是描述框，留空 = 清空描述（必填的是实例名与整定值）
+    // optionalMask=0x06: bit1 description box, bit2 setpoint box may be empty -- PT, like the element
+    // body, is "filled in by the user later" (AddTimer no longer pre-fills; CODESYS rule); an empty PT
+    // is written back as-is (a filled one can also be cleared), and TimerPreset stops it at compile
+    // time with a double-click-to-fill prompt. Only the instance name stays required.
     if(ShowSimpleDialogImpl(0x5, s, 3, labels, 0x0, 0x1, (1 << 0), dests, 0, 1, 'T',
-                            -1, -1, 0, 0x02, LD_OPER_HINT_NUM)) {
+                            -1, -1, 0, 0x06, LD_OPER_HINT_NUM)) {
         name[0] = 'T';
         strcpy(name+1, nameBuf);
         EditorServices::AddDescription(name,descBuf);
-        long long us = 0;
-        std::string why;
-        const LdTime::Kind k = LdTime::Resolve(delBuf, &us, &why, /*bareIsMs=*/true);
-        if(k == LdTime::Kind::Bad) {
-            LdUtil::Error(Lang::Tr("延时 '%s' 不可用：%s"), delBuf, why.c_str());
-        } else if(k == LdTime::Kind::Name) {
-            CopyBack(delay, MAX_NAME_LEN, delBuf);       // 变量名：原样存
-        } else if(us <= 0) {
-            LdUtil::Error(Lang::Tr("Delay cannot be zero or negative."));
-        } else if(us > 2147000000LL) {   // 上限 = 编译期 TimerPeriod 的 int 微秒
-            LdUtil::Error(Lang::Tr("延时过长：最大 2147 秒。"));
-        } else if(k == LdTime::Kind::Literal) {
-            CopyBack(delay, MAX_NAME_LEN, delBuf);       // 标准字面量：原样存
+        if(delBuf[0] == '\0') {
+            // empty PT = not filled yet (matching the insert default): writing back as-is is what allows
+            // clearing an old value; bad/empty values are gated at compile time (intcode.cpp's TimerPreset via
+            // LdTime::Resolve reports a fatal).
+            delay[0] = '\0';
         } else {
-            // 裸数字按毫秒（新口径）→ 存成标准写法，元件从此不再有"裸数字是微秒还是
-            // 毫秒"的二义
-            CopyBack(delay, MAX_NAME_LEN, LdTime::Text(us).c_str());
+            long long us = 0;
+            std::string why;
+            const LdTime::Kind k = LdTime::Resolve(delBuf, &us, &why, /*bareIsMs=*/true);
+            if(k == LdTime::Kind::Bad) {
+                LdUtil::Error(Lang::Tr("延时 '%s' 不可用：%s"), delBuf, why.c_str());
+            } else if(k == LdTime::Kind::Name) {
+                CopyBack(delay, MAX_NAME_LEN, delBuf);   // 变量名：原样存
+            } else if(us <= 0) {
+                LdUtil::Error(Lang::Tr("Delay cannot be zero or negative."));
+            } else if(us > 2147000000LL) {   // 上限 = 编译期 TimerPeriod 的 int 微秒
+                LdUtil::Error(Lang::Tr("延时过长：最大 2147 秒。"));
+            } else if(k == LdTime::Kind::Literal) {
+                CopyBack(delay, MAX_NAME_LEN, delBuf);   // 标准字面量：原样存
+            } else {
+                // 裸数字按毫秒（新口径）→ 存成标准写法，元件从此不再有"裸数字是微秒还是
+                // 毫秒"的二义
+                CopyBack(delay, MAX_NAME_LEN, LdTime::Text(us).c_str());
+            }
         }
     }
 }
@@ -523,9 +589,10 @@ void Dialogs::ShowCounterDialog(int which, char *maxV, char *name)
     CopyBack(descBuf, sizeof(descBuf), EditorServices::GetDescription(name));
     char *dests[] = { name+1, descBuf, maxV };
     // 掩码 0x5：实例名框（'C' 前缀，Impl 里跳过）+ 预设值框（可写变量名）
-    // optionalMask=0x02：bit1 是描述框，留空 = 清空描述
+    // optionalMask=0x06：bit1 描述框、bit2 预设值框都可留空 —— PV 与插入默认一致
+    // is "filled in by the user later": empty writes back as-is (clearable); RequireTcParam stops it at compile time.
     if(ShowSimpleDialogImpl(0x5, title, 3, labels, 0x0, 0x5, 0x1, dests, 0, 1, 'C',
-                             -1, -1, 0, 0x02, LD_OPER_HINT_NUM)){
+                             -1, -1, 0, 0x06, LD_OPER_HINT_NUM)){
         EditorServices::AddDescription(name,descBuf);
     }
 }
@@ -538,10 +605,12 @@ void Dialogs::ShowRangeDialog(char* max,char* min,char* base,char* op)
                            QObject::tr("Base value:")
                          };
     char *dests[] = { op ,max, min, base};
-    // 四栏全是被比较的操作数（无描述框、无前缀实例名），都是必填真变量槽。
+    // 四栏全是被比较的操作数（无描述框、无前缀实例名），都是真变量槽。
     // 原先第 5 栏是 ENO 引出槽（掩码 0x1f/optionalMask 0x10），ENO 机制下线后删除。
+    // optionalMask=0xF: all four operands may be empty (matching the insert default; user fills later) --
+    // empty writes back as-is (clearable); intcode.cpp's ELEM_RANGE stops it at compile time.
     ShowSimpleDialogImpl(0xf, title, 4, labels, 0x0, 0xf, 0xf, dests,
-                         -1, -1, 0, -1, -1, 0, 0, LD_OPER_HINT_NUM);
+                         -1, -1, 0, -1, -1, 0, 0xF, LD_OPER_HINT_NUM);
 }
 void Dialogs::ShowCmpDialog(int which, char *op1, char *op2)
 {
@@ -583,10 +652,12 @@ void Dialogs::ShowCmpDialog(int which, char *op1, char *op2)
     }
     QStringList labels = { QObject::tr("'Closed' if:"), l2 };
     char *dests[] = { op1, op2 };
-    // 掩码 0x3：两个被比较的操作数，都是必填真变量槽。
+    // 掩码 0x3：两个被比较的操作数。
     // 原先第 3 栏是 ENO 引出槽（掩码 0x7/optionalMask 0x04），ENO 机制下线后删除。
+    // optionalMask=0x3: both sides may be empty (matching the insert default; user fills later) -- empty
+    // writes back as-is (clearable); intcode.cpp's ELEM_EQU..LEQ stops it at compile time.
     ShowSimpleDialogImpl(0x3, title, 2, labels, 0, 0x3, 0x3, dests,
-                         -1, -1, 0, -1, -1, 0, 0, LD_OPER_HINT_NUM);
+                         -1, -1, 0, -1, -1, 0, 0x3, LD_OPER_HINT_NUM);
 }
 
 void Dialogs::ShowMoveDialog(char *dest, char *src)
@@ -601,13 +672,14 @@ void Dialogs::ShowMoveDialog(char *dest, char *src)
     CopyBack(descSBuf, sizeof(descSBuf), EditorServices::GetDescription(src));
     char *dests[] = { dest,descDBuf,src,descSBuf};
     // 掩码 0x5：dest(bit0) + src(bit2) 两个变量槽要查（bit1/bit3 是描述框，不查）。
-    // optionalMask=0xA：两个描述框可留空。
+    // optionalMask=0xF: all four slots may be empty -- dest/src match the insert default (user fills
+    // later), empty writes back as-is (clearable); intcode.cpp's ELEM_MOVE stops it at compile time.
     // 原先 bit4 是 ENO 引出槽（掩码 0x15/optionalMask 含 0x10），ENO 机制下线后删除。
     // 注意实参个数：before2 位（第 14 个）必须补上那个 0 —— 之前漏了它，
     // 0xA 落进 before2、optionalMask 丢成默认 0：src 框既没有补全也不进
     // 符号校验，描述联动查的是 "\n<name>"，两个描述框还变成了必填。
     if(ShowSimpleDialogImpl(0x5, QObject::tr("Move"), 4, labels, 0, 0x5, 0x5, dests,
-                            0, 1, 0, 2, 3, 0, 0xA, LD_OPER_HINT_NUM)){
+                            0, 1, 0, 2, 3, 0, 0xF, LD_OPER_HINT_NUM)){
         if(!IntUtil::IsNumber(dest))
             EditorServices::AddDescription(dest,descDBuf);
         if(!IntUtil::IsNumber(src))
@@ -630,8 +702,15 @@ void Dialogs::ShowRsDialog(char *set, char *reset, char *q, char *name, BOOL noE
     //（bit0）不查 —— 它住在 RS 实例命名空间里（产码状态位的键，见 intcode.cpp
     // 的 $rs_），不是工程变量，符号表里永远没有它，拦下来只会误报（与定时器
     // 的 'T' 前缀实例名同理）。alnumOnlyMask 连实例名一起给：标识符字符集。
+    // SET/RESET/Q are optional slots (optionalMask 0xE): empty is a legal
+    // value and must be written back as-is -- AddRs now inserts the box with
+    // all three operands empty (CODESYS-style, user-filled), and a filled
+    // operand must stay clearable (e.g. to switch that pin to a feed branch;
+    // feeding never relies on the field text). Empty SET/RESET without a feed
+    // branch is caught at compile time (intcode.cpp ELEM_RS). The instance
+    // name stays required.
     ShowSimpleDialogImpl(0xE, QObject::tr("RS（复位优先触发器）"), 4, labels,
-        0, 0xF, 0xF, dests, -1, -1, 0, -1, -1, 0, 0, LD_OPER_HINT_BOOL);
+        0, 0xF, 0xF, dests, -1, -1, 0, -1, -1, 0, 0xE, LD_OPER_HINT_BOOL);
 }
 
 void Dialogs::ShowMathDialog(int which, char *dest, char *op1, char *op2)
@@ -688,10 +767,12 @@ void Dialogs::ShowMathDialog(int which, char *dest, char *op1, char *op2)
         CopyBack(descDBuf, sizeof(descDBuf), EditorServices::GetDescription(dest));
         char *dests[] = { dest, descDBuf, op1, op2 };
         // 掩码 0xD：目标(bit0) + 两个源操作数(bit2/bit3) 要查（bit1 是描述框，不查）。
-        // optionalMask=0x2：描述框可留空。
+        // optionalMask=0xF：目标/两个操作数与描述框全部可留空 —— 操作数与插入默认
+        // matching the default (user fills later), empty writes back as-is (clearable); empty operands are
+        // stopped at compile time (intcode.cpp's math family).
         // 原先 bit4 是 ENO 引出槽（掩码 0x1D/optionalMask 含 0x10），ENO 机制下线后删除。
         if(ShowSimpleDialogImpl(0xD, title, 4, labels, 0, 0xD, 0xD, dests,
-                                0, 1, 0, -1, -1, 0, 0x2, LD_OPER_HINT_NUM)){
+                                0, 1, 0, -1, -1, 0, 0xF, LD_OPER_HINT_NUM)){
             if(!IntUtil::IsNumber(dest)){
                 EditorServices::AddDescription(dest,descDBuf);
             }
@@ -702,9 +783,10 @@ void Dialogs::ShowMathDialog(int which, char *dest, char *op1, char *op2)
         CopyBack(descDBuf, sizeof(descDBuf), EditorServices::GetDescription(dest));
         char *dests[] = { dest, descDBuf, op1 };
         // 掩码 0x5：目标(bit0) + 唯一源操作数(bit2) 要查（bit1 是描述框）。
-        // optionalMask=0x2：描述框可留空。
+        // optionalMask=0x7：目标/唯一操作数/描述框全部可留空（与插入默认一致），
+        // empty writes back as-is; empty operands are stopped at compile time.
         if(ShowSimpleDialogImpl(0x5, title, 3, labels, 0, 0x5, 0x5, dests,
-                                0, 1, 0, -1, -1, 0, 0x2, LD_OPER_HINT_NUM)){
+                                0, 1, 0, -1, -1, 0, 0x7, LD_OPER_HINT_NUM)){
             if(!IntUtil::IsNumber(dest)){
                 EditorServices::AddDescription(dest,descDBuf);
             }
@@ -722,8 +804,10 @@ void Dialogs::ShowShiftRegisterDialog(char *name, int *stages)
     // 掩码 0x1：只有名字框是变量槽（位存储基名）；stages 是纯数字。
     // 类型提示 BOOL：基名的各级 name0..nameN 都是位（intcode.cpp ELEM_SHIFT_REGISTER
     // 按位拷贝），自动声明/对话框的默认类型都该落在位上。
+    // optionalMask=0x1: the base name may be empty (AddShiftRegister no longer pre-fills; user fills
+    // later) -- empty writes back as-is (clearable); intcode.cpp's ELEM_SHIFT_REGISTER stops it at compile time.
     ShowSimpleDialogImpl(0x1, QObject::tr("Shift Register"), 2, labels,
-                         0x2, 0x1, 0x1, dests, -1, -1, 0, -1, -1, 0, 0,
+                         0x2, 0x1, 0x1, dests, -1, -1, 0, -1, -1, 0, 0x1,
                          LD_OPER_HINT_BOOL);
     *stages = atoi(stagesStr);
 
