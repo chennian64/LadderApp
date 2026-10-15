@@ -678,6 +678,7 @@ nlohmann::json AccessorToJson(const PropertyAccessor& a) {
         j["text"] = a.text;
     if (a.language == PouLanguage::Fbd) j["fbd"] = a.fbd;
     if (a.language == PouLanguage::Sfc) j["sfc"] = a.sfc;
+    if (a.language == PouLanguage::Cfc) j["cfc"] = a.cfc;
     if (a.language == PouLanguage::Ld) {
         j["ladder"] = a.ladder;
         j["ir"] = IrToJson(a.ir);
@@ -707,6 +708,11 @@ bool LoadAccessor(const nlohmann::json& e, PropertyAccessor& out,
             if (!e.at("sfc").is_object()) { err = path + ".sfc: must be object"; return false; }
             out.sfc = e.at("sfc");
         }
+    } else if (out.language == PouLanguage::Cfc) {
+        if (e.contains("cfc")) {
+            if (!e.at("cfc").is_object()) { err = path + ".cfc: must be object"; return false; }
+            out.cfc = e.at("cfc");
+        }
     } else if (out.language == PouLanguage::Ld) {
         if (e.contains("ladder")) {
             if (!e.at("ladder").is_object()) {
@@ -732,6 +738,7 @@ nlohmann::json MemberToJson(const PouMemberDoc& m) {
         j["text"] = m.text;
     if (m.language == PouLanguage::Fbd) j["fbd"] = m.fbd;
     if (m.language == PouLanguage::Sfc) j["sfc"] = m.sfc;
+    if (m.language == PouLanguage::Cfc) j["cfc"] = m.cfc;
     if (m.language == PouLanguage::Ld) {
         j["ladder"] = m.ladder;
         j["ir"] = IrToJson(m.ir);
@@ -786,6 +793,11 @@ bool LoadMember(const nlohmann::json& e, PouMemberDoc& out,
             if (!e.at("sfc").is_object()) { err = path + ".sfc: must be object"; return false; }
             out.sfc = e.at("sfc");
         }
+    } else if (out.language == PouLanguage::Cfc) {
+        if (e.contains("cfc")) {
+            if (!e.at("cfc").is_object()) { err = path + ".cfc: must be object"; return false; }
+            out.cfc = e.at("cfc");
+        }
     } else if (out.language == PouLanguage::Ld) {
         if (e.contains("ladder")) {
             if (!e.at("ladder").is_object()) {
@@ -834,6 +846,7 @@ nlohmann::json PouToJson(const PouDoc& p) {
         j["text"] = p.text;
     if (p.language == PouLanguage::Fbd) j["fbd"] = p.fbd;
     if (p.language == PouLanguage::Sfc) j["sfc"] = p.sfc;
+    if (p.language == PouLanguage::Cfc) j["cfc"] = p.cfc;
     if (p.language == PouLanguage::Ld) {
         j["ladder"] = p.ladder;
         j["ir"] = IrToJson(p.ir);
@@ -864,6 +877,10 @@ bool LoadPou(const nlohmann::json& e, PouDoc& out, const std::string& path,
         err = path + ".language: unknown \"" + lang + "\"";
         return false;
     }
+    // INTERFACE 是纯声明（只有方法签名，没有体、没有图形表示），语言固定为 ST：
+    // 工程文件里写了别的语言也归一到 ST，免得下游按 language 分派时走进
+    // "非 ST 的 FB/FUNCTION" 那条路（那条路假定有体可编，接口没有）。
+    if (out.kind == PouKind::Interface) out.language = PouLanguage::St;
     // 分组路径（可选；缺省 = 根目录）。格式不合法就拒：坏路径会让树渲染出
     // 半个不存在的层级，比直接报错难查得多。
     if (e.contains("group")) {
@@ -893,6 +910,14 @@ bool LoadPou(const nlohmann::json& e, PouDoc& out, const std::string& path,
             return false;
         }
         if (e.contains("sfc")) out.sfc = e.at("sfc");
+    } else if (out.language == PouLanguage::Cfc) {
+        // CFC 体：与 FBD/SFC 同一形态（图 JSON 原样存，编译期再解析），
+        // 结构合法性由 CfcFromJson 在使用点校验 —— 存档侧不重复把关。
+        if (e.contains("cfc") && !e.at("cfc").is_object()) {
+            err = path + ".cfc: must be object";
+            return false;
+        }
+        if (e.contains("cfc")) out.cfc = e.at("cfc");
     } else if (out.language == PouLanguage::Ld) {
         if (e.contains("ladder")) {
             if (!e.at("ladder").is_object()) {
@@ -1196,6 +1221,7 @@ const char* PouKindName(PouKind k) {
     case PouKind::Program: return "PROGRAM";
     case PouKind::FunctionBlock: return "FUNCTION_BLOCK";
     case PouKind::Function: return "FUNCTION";
+    case PouKind::Interface: return "INTERFACE";
     }
     return "PROGRAM";
 }
@@ -1207,6 +1233,7 @@ bool PouKindFromName(const std::string& s, PouKind& out) {
     if (u == "PROGRAM") { out = PouKind::Program; return true; }
     if (u == "FUNCTION_BLOCK") { out = PouKind::FunctionBlock; return true; }
     if (u == "FUNCTION") { out = PouKind::Function; return true; }
+    if (u == "INTERFACE") { out = PouKind::Interface; return true; }
     return false;
 }
 
@@ -1292,6 +1319,13 @@ void CopyAccessorBody(PouDoc& dst, const PropertyAccessor& a) {
     case PouLanguage::Sfc:
         dst.sfc = a.sfc;
         break;
+    case PouLanguage::Cfc:
+        // 子对象（动作/方法/访问器）用 CFC：体的**存档段**在 P9 才随
+        // AccessorToJson/MemberToJson 一起补（对侧 CFC 可作五种宿主的语言，
+        // [CE]CFC*EditorFactory 那五对工厂就是这件事）。这里先把体拷过去，
+        // 补存档时不会再动这一处。
+        dst.cfc = a.cfc;
+        break;
     case PouLanguage::Ld:
         dst.ladder = a.ladder;
         dst.ir = a.ir;
@@ -1311,8 +1345,10 @@ MemberSynthesis SynthesizeMemberPous(const ProjectDoc& doc) {
     for (const auto& p : doc.pous) usedFlats.insert(p.name);
 
     for (const auto& ownerPou : doc.pous) {
-        if (ownerPou.kind == PouKind::Function)
-            continue;   // FUNCTION 不可携带子对象（UI 也不给入口）
+        // FUNCTION 不可携带子对象（UI 也不给入口）；INTERFACE 只有方法签名，
+        // 更不可能挂动作/属性/转移 —— 它的"方法"就是接口方法本身（写在源文本里）。
+        if (ownerPou.kind == PouKind::Function || ownerPou.kind == PouKind::Interface)
+            continue;
         const bool isPrg = ownerPou.kind == PouKind::Program;
 
         std::set<std::string> memberSeen;
@@ -1474,6 +1510,7 @@ const char* PouLangName(PouLanguage l) {
     case PouLanguage::Fbd: return "fbd";
     case PouLanguage::Sfc: return "sfc";
     case PouLanguage::Ir: return "ir";
+    case PouLanguage::Cfc: return "cfc";
     }
     return "st";
 }
@@ -1488,6 +1525,7 @@ bool PouLangFromName(const std::string& s, PouLanguage& out) {
     if (u == "fbd") { out = PouLanguage::Fbd; return true; }
     if (u == "sfc") { out = PouLanguage::Sfc; return true; }
     if (u == "ir") { out = PouLanguage::Ir; return true; }
+    if (u == "cfc") { out = PouLanguage::Cfc; return true; }
     return false;
 }
 

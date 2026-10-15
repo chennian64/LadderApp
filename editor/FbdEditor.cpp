@@ -15,6 +15,7 @@
 #include <QGuiApplication>
 #include <QHash>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLineEdit>
@@ -34,6 +35,7 @@
 #include "ladderapp/iec/FbdModel.hpp"
 #include "ladderapp/common/IecLib.hpp"   // IecStandardLibrary (checks whether a name is a real POU in the library)
 #include "ladderapp/common/IecExtLib.hpp" // IecExtensionLibrary (same question, for the extension-instruction set)
+#include "SceneKeepOut.h"   // 打印分幅的保留区矩形（RenderFullCanvas）
 #include "ladderapp/common/IrModel.hpp"  // ShortestRealText（实型常量的显示文本）
 #include "ladderapp/common/TimeText.hpp"  // ParseTimeText（常量节点里的时长字面量）
 
@@ -96,6 +98,7 @@ constexpr qreal kPinR = 4.0;
 constexpr qreal kNodeH = 28.0;      // var/out 图元单行高度
 constexpr qreal kLiveH = 15.0;      // 运行值芯片那一行
 constexpr qreal kExtBtn = 14.0;     // "+"/"−" expand-input buttons in the title band
+constexpr qreal kBoxIcon = 14.0;    // box-type icon in the title band's left slot
 
 // 在线运行值芯片的配色（与调试表/变量表的在线态同一套：绿底深字）
 // 芯片描边是 1px 细节，未开放配置，仍按主题内定
@@ -116,7 +119,7 @@ const QRegularExpression kIdent(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
 // ==================== 块类型的引脚解析（内建块 / POU 块） ====================
 //
 // 编译器的引脚规则在 FbdModel::FbdPinsFromIface（与编辑器共用，见该函数注释）。
-// 这里只负责把"blockType 字符串"落到一份具体的引脚表：先查 22 个内建块，再查
+// 这里只负责把"blockType 字符串"落到一份具体的引脚表：先查 24 个内建块，再查
 // 可调用目录（EditorServices 那份，由 EditorWindow::refreshStSupport 注入），
 // 目录里没有就按 2 进 1 出兜底 —— 画布宁可画歪也不要让节点凭空消失，
 // 编译器会点名报"未知功能块类型"或"引脚号越界"。
@@ -289,11 +292,81 @@ void FbdBaseItem::DrawBreakpointPlate(QPainter* p)
     p->restore();
 }
 
+// ---- 盒类型图标（CODESYS Options.ShowBoxIcon，默认开）----
+//
+// 图标来源是工具箱那套内联 glyph 表（maincontrols.cpp MenuIconBody 的键），经
+// LadderMenuIcon 渲染 —— 与工具条/右键菜单同一条绘制链，墨线色取自调色板，
+// 主题切换自动换色。只映射 24 个内建块；POU 块（blockType 是用户 POU 名）与
+// 未知类型没有图标，返回空串。大小写不敏感，与 FbdFindBlock 同一口径（IEC 标识符）。
+QString FbdBoxIconKey(const QString& blockType)
+{
+    const QString t = blockType.trimmed().toUpper();
+    static const QHash<QString, QString> kKeys = {
+        // 布尔逻辑
+        {QStringLiteral("AND"), QStringLiteral("m_and")},
+        {QStringLiteral("OR"),  QStringLiteral("m_or")},
+        {QStringLiteral("XOR"), QStringLiteral("m_xor")},
+        {QStringLiteral("NOT"), QStringLiteral("m_not")},
+        // 算术
+        {QStringLiteral("ADD"),  QStringLiteral("m_add")},
+        {QStringLiteral("SUB"),  QStringLiteral("m_sub")},
+        {QStringLiteral("MUL"),  QStringLiteral("m_mul")},
+        {QStringLiteral("DIV"),  QStringLiteral("m_div")},
+        {QStringLiteral("MOD"),  QStringLiteral("m_mod")},
+        {QStringLiteral("MIN"),  QStringLiteral("m_min")},
+        {QStringLiteral("MAX"),  QStringLiteral("m_max")},
+        {QStringLiteral("MOVE"), QStringLiteral("m_move")},
+        // 比较
+        {QStringLiteral("EQ"), QStringLiteral("m_eq")},
+        {QStringLiteral("NE"), QStringLiteral("m_neq")},
+        {QStringLiteral("GT"), QStringLiteral("m_grt")},
+        {QStringLiteral("LT"), QStringLiteral("m_les")},
+        {QStringLiteral("GE"), QStringLiteral("m_geq")},
+        {QStringLiteral("LE"), QStringLiteral("m_leq")},
+        // 定时器 / 计数器 / 边沿
+        {QStringLiteral("TON"), QStringLiteral("m_ton")},
+        {QStringLiteral("TOF"), QStringLiteral("m_tof")},
+        {QStringLiteral("CTU"), QStringLiteral("m_ctu")},
+        {QStringLiteral("CTD"), QStringLiteral("m_ctd")},
+        {QStringLiteral("R_TRIG"), QStringLiteral("m_edge_up")},
+        {QStringLiteral("F_TRIG"), QStringLiteral("m_edge_dn")},
+    };
+    return kKeys.value(t);
+}
+
+namespace {
+
+// LadderMenuIcon 每次调用都重建 QSvgRenderer + 三档位图；画布重绘里逐块调用太贵，
+// 按"键 + 当前墨线色"缓存：主题切换 = 新键，自然换色，旧档只多占两三个图标。
+QIcon CachedBoxIcon(const QString& key)
+{
+    const QString ck = key + QLatin1Char('@') +
+                       QApplication::palette().color(QPalette::WindowText).name();
+    static QHash<QString, QIcon> cache;
+    const auto it = cache.constFind(ck);
+    if (it != cache.constEnd()) return it.value();
+    const QIcon icon = LadderMenuIcon(key);
+    cache.insert(ck, icon);
+    return icon;
+}
+
+} // namespace
+
 // ============================ FbdBlockItem ============================
 
 FbdBlockItem::FbdBlockItem(FbdScene* scene, const FbdNode& n)
     : FbdBaseItem(scene, QString::fromStdString(n.id))
 {
+    ApplyType(n);
+    setPos(n.x, n.y);
+}
+
+// 类型 -> 引脚基数/扩展输入/EN-ENO/有状态/宽度/提示 的唯一推导处。构造与
+// FbdScene::ChangeBlockType 共用这一份：抄两遍就会长出"新建的块与改过类型的块
+// 行为不同"的差（改过类型的块留着旧类型的扩展脚，编译器按新类型的引脚表取值）。
+void FbdBlockItem::ApplyType(const FbdNode& n)
+{
+    prepareGeometryChange();   // 改类型会动宽高与行位（构造路径上这句无害）
     m_type = QString::fromStdString(n.blockType);
     m_label = QString::fromStdString(n.label);
     m_hideUnused = n.hideUnused;   // "隐藏未使用参数"随节点落盘（见 FbdNode 注释）
@@ -314,6 +387,11 @@ FbdBlockItem::FbdBlockItem(FbdScene* scene, const FbdNode& n)
     if (b != nullptr) {
         m_extraIn = qMax(0, n.extraInputs);
         m_en = n.hasEn;
+    } else {
+        // 扩展输入与 EN/ENO 是**内建块**的功能（POU 块的引脚来自签名，固定）：换到非内建
+        // 类型时不关掉这两个标志，编译器就会收到"POU 块带 EN/扩展脚"的节点并点名报错。
+        m_extraIn = 0;
+        m_en = false;
     }
     m_in = m_baseIn + m_extraIn + (m_en ? 1 : 0);
     m_out = m_baseOut + (m_en ? 1 : 0);
@@ -332,7 +410,6 @@ FbdBlockItem::FbdBlockItem(FbdScene* scene, const FbdNode& n)
     }
     m_w = qMax<qreal>(110, 46 + QFontMetricsF(QGuiApplication::font())
                                   .horizontalAdvance(m_type) * 1.4);
-    setPos(n.x, n.y);
     QString tip = m_type;
     if (m_label.isEmpty() && m_hasState)
         tip += tr("（未命名实例）");
@@ -455,6 +532,21 @@ QRectF FbdBlockItem::boundingRect() const
     return QRectF(0, 0, m_w, kHeaderH + rows * kRowH + (m_label.isEmpty() ? 4 : kLabelH));
 }
 
+// 盒类型图标：开关关 / 该类型没有图标 → 无（画与不画、标题是否让位都看这一处）。
+// 矩形留在 boundingRect 之内（左槽，与标题带同高），FBD 图元被裁在自己的框里，
+// 挂到框外会被裁掉。
+bool FbdBlockItem::HasBoxIcon() const
+{
+    return ladderapp::EditorSettings::FbdShowBoxIcon() && !FbdBoxIconKey(m_type).isEmpty();
+}
+
+QRectF FbdBlockItem::BoxIconRect() const
+{
+    if (!HasBoxIcon()) return QRectF();
+    const QRectF r = boundingRect();
+    return QRectF(r.left() + 3, r.top() + (kHeaderH - kBoxIcon) / 2.0, kBoxIcon, kBoxIcon);
+}
+
 // "+"/"−" expand-input buttons in the title band (CODESYS shows the same pair
 // as "(- ... +"). enabled=false means the action is blocked right now (the last
 // extra pin is wired), so the button is drawn dimmed: visible but inert.
@@ -474,6 +566,18 @@ static void DrawExtendButton(QPainter* p, const QRectF& rr, bool plus, bool enab
     if (plus)
         p->drawLine(QPointF(c.x(), c.y() - h), QPointF(c.x(), c.y() + h));
     p->restore();
+}
+
+// 标题带里"类型名"那格：右侧让给 +/− 扩展按钮，左侧让给块图标（有图标时居中标题
+// 也让出同样的宽度）。paint 与就地编辑命中都走这里。
+QRectF FbdBlockItem::TitleTextRect() const
+{
+    const QRectF r = boundingRect();
+    QRectF titleR(r.left(), r.top(), r.width(), kHeaderH);
+    if (CanExtend()) titleR.adjust(0, 0, -(kExtBtn * 2 + 7), 0);
+    const QRectF iconR = BoxIconRect();
+    if (!iconR.isNull()) titleR.adjust(kBoxIcon + 6, 0, 0, 0);
+    return titleR;
 }
 
 void FbdBlockItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
@@ -498,8 +602,13 @@ void FbdBlockItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
     p->setClipping(false);
 
     // Reserve the button slots at top right so the centered title never covers them
-    QRectF titleR(r.left(), r.top(), r.width(), kHeaderH);
-    if (CanExtend()) titleR.adjust(0, 0, -(kExtBtn * 2 + 7), 0);
+    QRectF titleR = TitleTextRect();
+    // Box-type icon in the title band's left slot (CODESYS Options.ShowBoxIcon, default
+    // on). Kept inside boundingRect: FBD figures are clipped to their frame, so an icon
+    // hung outside it would be cut off. The centered title gives up the same slot width.
+    const QRectF iconR = BoxIconRect();
+    if (!iconR.isNull())
+        CachedBoxIcon(FbdBoxIconKey(m_type)).paint(p, iconR.toRect(), Qt::AlignCenter, QIcon::Normal);
     p->setPen(QColor(0xec, 0xec, 0xec));
     p->drawText(titleR, Qt::AlignCenter, m_type);
     // Extend buttons: "−" left, "+" right; minus only with extra pins, dimmed when blocked
@@ -1057,7 +1166,15 @@ bool FbdConstItem::EditProperties(QWidget* parent)
         parent, tr("常量"), tr("常量值："), QLineEdit::Normal,
         ConstText(m_value, m_isReal, m_realValue, m_litText), &ok);
     if (!ok) return false;
-    const QString t = s.trimmed();
+    return ApplyConstText(s, parent);
+}
+
+// 解析并落地一个字面量。对话框与就地提交（FbdScene::CommitInlineText 的 ConstValue 格）
+// 共用这一份判据：两条路各写一遍就会"双击能改、就地改不了"或反之，而两边都会把同一个
+// 文本写进同一个节点。
+bool FbdConstItem::ApplyConstText(const QString& raw, QWidget* parent)
+{
+    const QString t = raw.trimmed();
     // 去掉 IEC 的数字分隔符（1_000_000）再解析
     QString plain = t;
     plain.remove(QLatin1Char('_'));
@@ -1409,6 +1526,28 @@ bool FbdScene::writeOperandValue(FbdBaseItem* item, const QString& text, bool fo
     return m_valueWrite(name, text, force, why);
 }
 
+// 释放强制：与写值同一个立场 —— 画布只交出"变量名"，撤哪条通路上的强制由宿主的
+// releaseOneForce 判（本机仿真强制表 / 本机运行时 / 设备 LA1 三处它都认得）。
+bool FbdScene::IsOperandForced(const QString& name) const
+{
+    if (name.isEmpty()) return false;
+    return m_forced.count(name.toLower().toStdString()) > 0;
+}
+
+bool FbdScene::releaseOperandValue(FbdBaseItem* item, QString* why)
+{
+    const QString name = item != nullptr ? item->operandName() : QString();
+    if (name.isEmpty()) {
+        if (why) *why = tr("这一枚图元上不是一个工程变量，没有可释放的强制");
+        return false;
+    }
+    if (!m_valueRelease) {
+        if (why) *why = tr("宿主没有给释放强制的出口");
+        return false;
+    }
+    return m_valueRelease(name, why);
+}
+
 // Collect the value -> dispatch -> pop the reason on failure. Collection lives here rather than in
 // the host because only the canvas knows the chip's current text, and writes usually just tweak it
 // (REAL decimals, T# durations, quoted STRINGs -- typing from scratch is where formats go wrong).
@@ -1645,9 +1784,23 @@ void FbdScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
             wAct->setToolTip(tr("改这一格一次：下一拍被程序或输入覆盖，不带 F 标记"));
             QAction* fAct = menu.addAction(tr("强制值…"));
             fAct->setToolTip(tr("冻结这一格：程序与输入都写不进去，直到释放"));
+            // 第三条：就地释放这一格的强制。原来只有监视表右键与调试菜单「释放值」
+            //（全量）两条路，画布上看得到 F 角标却要在别处找那一格。
+            QAction* rAct = menu.addAction(tr("释放强制"));
+            rAct->setToolTip(tr("撤销这一格的冻结，让它回到被程序回写"));
+            rAct->setEnabled(m_valueRelease &&
+                             IsOperandForced(hitv->operandName()));
             QAction* chosen = menu.exec(event->screenPos());
             if (chosen == wAct || chosen == fAct)
                 AskAndWriteValue(hitv, chosen == fAct);
+            else if (chosen == rAct) {
+                QString why;
+                if (!releaseOperandValue(hitv, &why)) {
+                    QWidget* parent = views().isEmpty() ? nullptr : views().first();
+                    QMessageBox::warning(parent, tr("释放强制"),
+                                         why.isEmpty() ? tr("没能释放（原因未知）") : why);
+                }
+            }
         }
         event->accept();
         return;
@@ -2263,7 +2416,7 @@ QString FbdScene::MakeUniqueInstanceName(const QString& base) const
 void FbdScene::InsertAt(const QPointF& scenePos, const QString& what)
 {
     // "pou:<名>" = 插一个 POU 块（工具箱扩展指令的落地形式，与框内"插入功能块/
-    // 函数"按钮走同一条路径）。其余按 22 个内建块 / var / const / out 处理。
+    // 函数"按钮走同一条路径）。其余按 24 个内建块 / var / const / out 处理。
     if (what.startsWith(QLatin1String("pou:"))) {
         InsertPouBlock(scenePos, what.mid(4));
         return;
@@ -2598,38 +2751,97 @@ void FbdScene::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 // opened somewhere else" (same family of rules on the LD canvas, see ldmicro.h's BoxTextField/BoxTextCellEditable).
 // BoxTextField / BoxTextCellEditable）。
 //-----------------------------------------------------------------------------
-bool FbdBaseItem::InlineCellRect(QRectF* rect, QString* text) const
+bool FbdBaseItem::InlineCellRect(const QPointF& scenePos, QRectF* rect, QString* text,
+                                 FbdInlineCell* kind) const
 {
+    Q_UNUSED(scenePos);
     Q_UNUSED(rect);
     Q_UNUSED(text);
-    return false;   // not inline-editable by default (const nodes use the dialog: values parse per int/real/T# kind)
+    Q_UNUSED(kind);
+    return false;   // not inline-editable by default
 }
 
-bool FbdBlockItem::InlineCellRect(QRectF* rect, QString* text) const
+// 一个方块上有两格：标题带的**类型名**与底行的**实例名**（有状态块才有后者）。
+// 按落点判是哪一格 —— 只问"这个块可不可编"就会在用户点类型名时开出实例名面板。
+bool FbdBlockItem::InlineCellRect(const QPointF& scenePos, QRectF* rect, QString* text,
+                                  FbdInlineCell* kind) const
 {
-    if (!m_hasState) return false;   // stateless blocks have no instance-name row
+    const QPointF local = mapFromScene(scenePos);
     const QRectF r = boundingRect();
-    if (rect) *rect = QRectF(r.left() + 6, r.bottom() - kLabelH - 1,
-                             r.width() - 12, kLabelH);
-    if (text) *text = m_label;
-    return true;
+    if (m_hasState) {
+        const QRectF inst(r.left() + 6, r.bottom() - kLabelH - 1, r.width() - 12, kLabelH);
+        if (inst.contains(local)) {
+            if (rect) *rect = inst;
+            if (text) *text = m_label;
+            if (kind) *kind = FbdInlineCell::Instance;
+            return true;
+        }
+    }
+    const QRectF typeR = TitleTextRect();
+    if (typeR.contains(local)) {
+        if (rect) *rect = typeR;
+        if (text) *text = m_type;
+        if (kind) *kind = FbdInlineCell::BlockType;
+        return true;
+    }
+    return false;
 }
 
-bool FbdVarItem::InlineCellRect(QRectF* rect, QString* text) const
+bool FbdVarItem::InlineCellRect(const QPointF& scenePos, QRectF* rect, QString* text,
+                                FbdInlineCell* kind) const
 {
     const QRectF r = boundingRect();
     const QRectF nameRow(0, 0, r.width(), hasLive() ? kNodeH : r.height());
+    if (!nameRow.contains(mapFromScene(scenePos))) return false;
     if (rect) *rect = nameRow.adjusted(8, 0, -14, 0);
     if (text) *text = m_name;
+    if (kind) *kind = FbdInlineCell::Name;
     return true;
 }
 
-bool FbdOutItem::InlineCellRect(QRectF* rect, QString* text) const
+bool FbdOutItem::InlineCellRect(const QPointF& scenePos, QRectF* rect, QString* text,
+                                FbdInlineCell* kind) const
 {
     const QRectF r = boundingRect();
     const QRectF nameRow(0, 0, r.width(), hasLive() ? kNodeH : r.height());
+    if (!nameRow.contains(mapFromScene(scenePos))) return false;
     if (rect) *rect = nameRow.adjusted(14, 0, -8, 0);
     if (text) *text = m_name;
+    if (kind) *kind = FbdInlineCell::Name;
+    return true;
+}
+
+// 常量值格：整框就是一行值（画布按 litText 或数值文本居中画），命中即开编。
+bool FbdConstItem::InlineCellRect(const QPointF& scenePos, QRectF* rect, QString* text,
+                                  FbdInlineCell* kind) const
+{
+    const QRectF r = boundingRect();
+    if (!r.contains(mapFromScene(scenePos))) return false;
+    if (rect) *rect = r.adjusted(4, 2, -4, -2);
+    if (text) *text = ConstText(m_value, m_isReal, m_realValue, m_litText);
+    if (kind) *kind = FbdInlineCell::ConstValue;
+    return true;
+}
+
+// 改块类型：重导引脚（ApplyType）+ 清掉越界连线。内建块之间、内建块与 POU 块之间
+// 都能换 —— 换之前选错被调 POU 只能删了重插，是无状态块唯一的"改不了类型"缺口。
+bool FbdScene::ChangeBlockType(FbdBlockItem* item, const QString& type)
+{
+    if (item == nullptr || m_locked) return false;
+    const QString t = type.trimmed();
+    if (t.isEmpty() || !kIdent.match(t).hasMatch()) return false;
+    if (!t.compare(item->blockType(), Qt::CaseInsensitive)) return false;
+    // ApplyType 只读这几个字段：把当前画布状态连同新类型拼成一个节点再重导，
+    // 免得"改类型"与"新建块"两条路对引脚的理解不一致。
+    ladderapp::FbdNode n;
+    n.id = item->id().toStdString();
+    n.blockType = t.toStdString();
+    n.label = item->label().toStdString();
+    n.hideUnused = item->IsHideUnused();
+    item->ApplyType(n);
+    PruneStaleBlockEdges(item);
+    item->update();
+    emitChanged();
     return true;
 }
 
@@ -2637,7 +2849,7 @@ bool FbdOutItem::InlineCellRect(QRectF* rect, QString* text) const
 // (EditItemProperties' kIdent + m_nameGate + emitChanged): LD just closed the "inline edit bypasses
 // the symbol gate" hole today, so FBD must not reopen it -- validate the charset, then ask the gate;
 // if it blocks, not a single character changes.
-bool FbdScene::CommitInlineText(FbdBaseItem* item, const QString& raw,
+bool FbdScene::CommitInlineText(FbdBaseItem* item, const QString& raw, FbdInlineCell kind,
                                 bool* blockedBySymbol)
 {
     if (blockedBySymbol) *blockedBySymbol = false;
@@ -2645,8 +2857,24 @@ bool FbdScene::CommitInlineText(FbdBaseItem* item, const QString& raw,
     const QString t = raw.trimmed();
     QWidget* parent = views().isEmpty() ? nullptr : static_cast<QWidget*>(views().first());
 
+    // 先按"是哪一格"分流，再按图元分流：一个方块上有两格（类型名 / 实例名），
+    // 只看图元类型就会在用户改类型名时去改实例名，或反过来把字面量拿去过标识符闸门。
+    if (kind == FbdInlineCell::BlockType) {
+        auto* b = qobject_cast<FbdBlockItem*>(item);
+        if (b == nullptr) return false;
+        return ChangeBlockType(b, t);
+    }
+    if (kind == FbdInlineCell::ConstValue) {
+        auto* c = qobject_cast<FbdConstItem*>(item);
+        if (c == nullptr) return false;
+        if (!c->ApplyConstText(t, parent)) return false;
+        emitChanged();
+        return true;
+    }
+
     if (auto* b = qobject_cast<FbdBlockItem*>(item)) {
         // instance names skip the gate (not project variables), but uniqueness guards the rename: duplicates are refused
+        if (kind != FbdInlineCell::Instance) return false;
         if (!kIdent.match(t).hasMatch() || t == b->label()) return false;
         return RenameInstance(b, t);
     }
@@ -2698,18 +2926,19 @@ void FbdScene::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
         }
     }
     if (hit != nullptr) {
-        if (auto* b = qobject_cast<FbdBlockItem*>(hit); b != nullptr && b->IsPouBlock()) {
-            emit pouSourceRequested(b->blockType());
+        // 落点先问"是不是某一格"：方块上有类型名格与实例名格两格，POU 块的"双击开源码"
+        // 要让位给点在文字格上的就地编辑（对侧 NWLTextCell 双击=BeginEdit 就是这个优先级），
+        // 双击在别处仍然开源码。
+        QRectF cell;
+        QString cur;
+        FbdInlineCell kind = FbdInlineCell::None;
+        if (hit->InlineCellRect(event->scenePos(), &cell, &cur, &kind)) {
+            emit inlineEditRequested(hit, event->scenePos());
             event->accept();
             return;
         }
-        // Inline-editable cells (var/out names, stateful-block instance names): double-click opens the overlay,
-        // matching CODESYS' "double-click the cell = BeginEdit"; everything else (constants, stateless blocks)
-        // still opens the dialog.
-        QRectF cell;
-        QString cur;
-        if (hit->InlineCellRect(&cell, &cur)) {
-            emit inlineEditRequested(hit);
+        if (auto* b = qobject_cast<FbdBlockItem*>(hit); b != nullptr && b->IsPouBlock()) {
+            emit pouSourceRequested(b->blockType());
             event->accept();
             return;
         }
@@ -2868,16 +3097,33 @@ bool EditorWindow::eventFilter(QObject* watched, QEvent* event)
 // (EndInlineEdit), then ask the gate -- the gate may open a modal, and by then the edit field
 // must be gone, otherwise the modal's focus transfer commits again inside a nested event loop.
 //-----------------------------------------------------------------------------
-void FbdEditor::BeginInlineEdit(FbdBaseItem* item)
+// Expected type for the input assistant's type filter (preselect; see FbdInlineTypeHint).
+QString FbdInlineTypeHint(const FbdBaseItem* item)
+{
+    const auto* blk = qobject_cast<const FbdBlockItem*>(item);
+    if (blk == nullptr || !blk->HasState()) return QString();
+    return blk->blockType();
+}
+
+void FbdEditor::BeginInlineEdit(FbdBaseItem* item, const QPointF& scenePos)
 {
     if (m_editLocked || m_scene == nullptr || m_view == nullptr || item == nullptr)
         return;
     if (!m_scene->items().contains(item)) return;   // item already deleted (undo replay etc.): don't open an orphan editor
     QRectF cell;
     QString cur;
-    if (!item->InlineCellRect(&cell, &cur)) return;
+    FbdInlineCell kind = FbdInlineCell::None;
+    if (!item->InlineCellRect(scenePos, &cell, &cur, &kind)) return;
     if (InlineEditing()) CommitInlineEdit();          // switching cells commits the previous one first (CODESYS BeginEdit order)
     if (InlineEditing()) return;                      // the previous cell is still awaiting a rename: don't steal its editor
+
+    m_inlineCell = kind;
+    m_inlinePos = scenePos;
+    // Expected type for the input assistant's type filter (preselect). Only the block
+    // instance-name cell can supply one: it edits an FB instance, so the block's own type is
+    // the natural narrowing. Variable/out cells are project variables whose pin type is not
+    // available on the canvas (POU block pins store names only), so they get no preselect.
+    m_inlineTypeHint = (kind == FbdInlineCell::Instance) ? FbdInlineTypeHint(item) : QString();
 
     if (m_inline == nullptr) {
         m_inline = new QLineEdit(m_view);
@@ -2894,10 +3140,26 @@ void FbdEditor::BeginInlineEdit(FbdBaseItem* item)
         m_inlineBtn->setFocusProxy(m_inline);          // don't get the direction wrong: reversed, and typing is dead
         QObject::connect(m_inlineBtn, &QToolButton::clicked, this, [this] {
             if (m_inline == nullptr) return;
+            // 按"是哪一格"选助手（与 LD 画布的 InvokeTextCellAssistant 同一分派）：类型格要
+            // 的是**可插入的 POU/块目录**，操作数格要的才是符号表词表。常量格没有助手可言
+            //（值是字面量、不是符号），那一格在下面不摆按钮。
+            if (m_inlineCell == FbdInlineCell::BlockType) {
+                StCallPouInfo pickedPou;
+                if (!EditorServices::ShowInsertAssistant(EditorServices::GetStCallCatalog(),
+                                                         &pickedPou, m_view))
+                    return;
+                m_inline->setText(pickedPou.name);
+                m_inline->setFocus();
+                return;
+            }
             QString picked;
+            // Type filter (see BeginInlineEdit): the cell that knows its expected type preselects
+            // the assistant's type combo. Empty hint = no preselect (combo starts at "all types").
+            LdOperandFilter filter;
+            filter.type = m_inlineTypeHint;
             if (!EditorServices::ShowOperandAssistant(
-                    EditorServices::OperandWords(), tr("输入助手"),
-                    m_inline->text(), &picked, m_view))
+                    EditorServices::OperandEntries(), tr("输入助手"),
+                    m_inline->text(), &picked, m_view, filter))
                 return;
             if (picked.isEmpty()) return;
             m_inline->setText(picked);
@@ -2918,7 +3180,11 @@ void FbdEditor::BeginInlineEdit(FbdBaseItem* item)
     m_inlineItem = item;
     m_inlineOrig = cur;
     m_inline->show();
-    m_inlineBtn->show();
+    // 常量格不摆"…"：它的值是字面量，符号表词表与 POU 目录都帮不上忙
+    if (m_inlineBtn != nullptr) {
+        if (kind == FbdInlineCell::ConstValue) m_inlineBtn->hide();
+        else m_inlineBtn->show();
+    }
     m_inline->raise();
     m_inlineBtn->raise();
     m_inline->setFocus();
@@ -2929,6 +3195,8 @@ void FbdEditor::EndInlineEdit()
 {
     m_inlineItem = nullptr;
     m_inlineOrig.clear();
+    m_inlineCell = FbdInlineCell::None;
+    m_inlineTypeHint.clear();
     if (m_inline != nullptr) m_inline->hide();
     if (m_inlineBtn != nullptr) m_inlineBtn->hide();
     // hand focus back to the canvas: otherwise later keys (Del/arrows) are eaten by the hidden editor
@@ -2947,15 +3215,17 @@ void FbdEditor::CommitInlineEdit()
     FbdBaseItem* item = m_inlineItem;
     const QString text = m_inline->text();
     const QString orig = m_inlineOrig;
+    const FbdInlineCell kind = m_inlineCell;      // EndInlineEdit 会清掉它，先取
+    const QPointF pos = m_inlinePos;              // 闸门拦下改名要回到同一格
     EndInlineEdit();
     if (text.trimmed() == orig.trimmed()) return;   // unchanged: don't push an undo step
     bool blocked = false;
-    if (m_scene->CommitInlineText(item, text, &blocked)) return;
+    if (m_scene->CommitInlineText(item, text, kind, &blocked)) return;
     if (blocked) {
         // The gate blocked an undeclared name (cancel / "go back and rename"): keep the text and pull the
         // panel back to the same cell with the typed string intact for further edits -- the CODESYS edit
         // box stays open awaiting the rename anyway.
-        BeginInlineEdit(item);
+        BeginInlineEdit(item, pos);
         if (m_inline != nullptr) {
             m_inline->setText(text);
             m_inline->selectAll();
@@ -3215,7 +3485,9 @@ FbdEditor::FbdEditor(QWidget* parent) : QWidget(parent)
     // When a double-click lands on an inline-editable cell the scene only sends a request (it is a
     // QGraphicsScene and cannot create input widgets); the editor mounts the overlay on the viewport.
     connect(m_scene, &FbdScene::inlineEditRequested, this,
-            [this](FbdBaseItem* item) { BeginInlineEdit(item); });
+            [this](FbdBaseItem* item, const QPointF& scenePos) {
+                BeginInlineEdit(item, scenePos);
+            });
     lay->addWidget(view, 1);
 
     connect(btnZoomIn, &QToolButton::clicked, this, [this] { ZoomBy(1.25); });
@@ -3445,7 +3717,7 @@ ladderapp::FbdGraph FbdEditor::Graph() const
 // to page width would be mush. Very large graphs fall back to 1x so the pixel
 // allocation stays sane. Empty graph -> null pixmap (caller reports it).
 //-----------------------------------------------------------------------------
-QPixmap FbdEditor::RenderFullCanvas() const
+QPixmap FbdEditor::RenderFullCanvas(QVector<QRect>* keepOut) const
 {
     if (m_scene == nullptr)
         return QPixmap();
@@ -3456,6 +3728,8 @@ QPixmap FbdEditor::RenderFullCanvas() const
     constexpr double kMaxEdge = 8192.0;   // guard against huge allocations
     const double scale =
         (src.width() > kMaxEdge / 2 || src.height() > kMaxEdge / 2) ? 1.0 : 2.0;
+    if (keepOut != nullptr)
+        *keepOut = ladderapp::SceneKeepOutRects(m_scene, src, scale);
     QImage img((src.size() * scale).toSize(), QImage::Format_ARGB32_Premultiplied);
     if (img.isNull())
         return QPixmap();
@@ -3557,10 +3831,14 @@ QList<StCallPouInfo> FbdPouCallables(const QList<StCallPouInfo>& cat)
     };
     QList<StCallPouInfo> out;
     for (const auto& e : cat) {
+        // 有内建块形态的名字一律不进这张表：工具栏下拉已经能插它们，再列一遍＝
+        // 同一个块两个入口；而且从这条路进来的是"POU 块"语义（块标签当接收者），
+        // 编译器却按内建块处理，标签会被静默忽略。TON/CTU/R_TRIG… 早就靠下面那个
+        // 判断排除了，但标准库把 MIN/MAX 登记成 insertCmd==0 的函数（"无专属梯形图
+        // 元件 → 以 ST 调用盒落地"），它们现在也是内建块 —— 判据提上来一起盖住。
+        if (ladderapp::FbdFindBlock(e.name.toStdString()) != nullptr) continue;
         if (e.insertCmd == 0) { out.push_back(e); continue; }
-        if (isLibraryPou(e.name) &&
-            ladderapp::FbdFindBlock(e.name.toStdString()) == nullptr)
-            out.push_back(e);
+        if (isLibraryPou(e.name)) out.push_back(e);
     }
     return out;
 }

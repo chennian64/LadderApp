@@ -135,6 +135,12 @@ struct SfcStep {
     // no breakpoints without the keys.
     bool breakpoint = false;
     bool breakpointOff = false;
+    // Element comment (CODESYS' per-element "Comment" attribute: the editor shows
+    // it, and it is multi-line). Purely descriptive - the compiler never reads it,
+    // it never affects semantics. Appended at the end on purpose (positional
+    // aggregate init in tests/editor). JSON key "Comment", written only when
+    // non-empty: readers of old projects see an empty comment.
+    std::string comment;
 };
 
 struct SfcTransition {
@@ -164,6 +170,9 @@ struct SfcTransition {
     // canvas breakpoint (same as SfcStep: persisted with the diagram via keys "Breakpoint"/"BreakpointOff", written only when set)
     bool breakpoint = false;
     bool breakpointOff = false;
+    // Element comment (same as SfcStep: descriptive only, never read by the
+    // compiler). Appended at the end on purpose (positional aggregate init).
+    std::string comment;
 };
 
 // 受支持的动作限定符 —— 单一事实源：编辑器下拉、JSON 校验、编译检查共用此表。

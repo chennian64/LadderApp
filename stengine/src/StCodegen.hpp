@@ -544,7 +544,14 @@ private:
     // 处于体内（含嵌套）的 FOR 控制变量（小写名）：体内再给它赋值要报错
     //（matiec: "Assignment to FOR control variable is not allowed"）。
     std::vector<std::string> forCtrlVars_;
+    // JMP/LABEL（IEC 派生元素 + CFC 页内控制流的落点）
+    void EmitLabel(const StStmt& s);
+    void EmitJump(const StStmt& s);
     std::vector<size_t> returnFixups_;             // RETURN -> POU 体末尾
+    // 标签名（折叠大小写）-> 该标签处的 Here()；跳转先占位、体尾统一回填
+    std::map<std::string, long long> labelPcs_;
+    struct JmpFixup { std::string label; std::string key; size_t at; StPos pos; };
+    std::vector<JmpFixup> jmpFixups_;
     std::vector<IrOp>* out_ = nullptr;
 
     // ---- OOP（仅 selfClass_ 非空时有意义）----

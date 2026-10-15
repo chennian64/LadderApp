@@ -69,6 +69,10 @@ signals:
     void contentsChanged();
     // 声明表里给变量改名（旧名, 新名）—— 宿主接这条做跨语言的引用重命名
     void varRenamed(const QString& from, const QString& to);
+    // 声明表里删了变量（名字列表）—— 宿主接这条做跨语言的"删变量"重构
+    // （CFC：删同名输入/输出元件 + 剪悬空连线）。与 varRenamed 同一时机：
+    // 行已经没了，宿主拿到的就是"确定被删"的名单。
+    void varsDeleted(const QStringList& names);
     // 用户在表格「值」列改了值：请求把 name 置成 value（宿主转给运行时）
     void forceRequested(const QString& name, const QString& value);
 

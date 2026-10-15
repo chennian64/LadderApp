@@ -326,7 +326,8 @@ ctest -C Debug -R "<单套件名>" --output-on-failure   # 定位单点失败用
 - **`noEN` 只覆盖 4 类方块是**正确的**：CODESYS 里定时器/计数器/功能块调用总是带 EN/ENO，
   没有"无 EN/ENO 版本"。本轮补的是**点名**：工具箱那个开关是全局的，对不适用的元件
   现在会报一条"该元件总是有 EN/ENO"，不再默默按带 EN 的版本插。
-- 其余结构性欠账不变：LD/SFC 的 PLCopenXML 交换（`PlcOpenXml.hpp:14` 明确跳过）、
+- ~~其余结构性欠账不变：LD/SFC 的 PLCopenXML 交换~~（**已落 10-14**：LD/SFC 双向，判据 `plcopen_test`，
+  落地记录 `docs/IEC61131-10-LD-SFC图形交换落地记录-2026-10-14.md`）、
   LD 断点与图上高亮（需要"Op → 元件 id"映射，与 FBD 同批做）、`PERSISTENT` 掉电落盘、
   热重装、`MAX_RUNGS=99` 与画布 32 列上限。
 

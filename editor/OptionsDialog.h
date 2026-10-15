@@ -53,6 +53,24 @@ public:
         // The name pops a dialog for the user to set and only enters the variable table once confirmed in
         // "add variable" (CODESYS' on-the-spot declaration semantics).
         bool autoDeclare{ false };
+        // Input-assistant switch group (the user-visible subset of CODESYS'
+        // IAdapterInputAssistant; the keys live in the QSettings group "ld",
+        // written by the host on OK and read by the DLL when the dialog opens):
+        bool iaAddressColumn{ true };    // show the address column when the candidates carry addresses
+        bool iaSeparateScopes{ false };  // group candidates by local/global (CODESYS default: off)
+        bool iaKeywords{ true };         // mix ST keywords into the variable candidates
+        bool iaPouCategory{ true };      // the catalog assistant gets a separate "POU" category
+        // Keywords form their own group even when local/global are not split (CODESYS
+        // InputAssistantUseKeywordsInVariables / InputAssistantKeywordsCategory are
+        // independent of InputAssistantSeparateLocalAndGlobalVars; default true).
+        bool iaKeywordCategory{ true };
+        // Print pagination (the user-visible subset of CODESYS' PrintFitMethod /
+        // PrintAvoidElementsCut / PrintMarkConnections; the keys live in the
+        // QSettings group "print" and are read when print/PDF export paints -
+        // like CODESYS, only OK applies them):
+        int printFit{ 1 };                  // 0 = Poster (1:1 tiling) / 1 = Shrink (default, vertical continuation)
+        bool printAvoidCut{ false };        // Poster only: nudge page cuts onto gaps within a +/-5% window
+        bool printMarkConnections{ false }; // draw page-edge marks where a cut crosses content
     };
 
     explicit OptionsDialog(QWidget* parent = nullptr);
@@ -99,6 +117,18 @@ private:
     QCheckBox* m_findRegex{ nullptr };
     QCheckBox* m_autoDeclare{ nullptr };
 
+    // ---- editor page - input-assistant switches ----
+    QCheckBox* m_iaAddressColumn{ nullptr };
+    QCheckBox* m_iaSeparateScopes{ nullptr };
+    QCheckBox* m_iaKeywords{ nullptr };
+    QCheckBox* m_iaPouCategory{ nullptr };
+    QCheckBox* m_iaKeywordCategory{ nullptr };
+
+    // ---- editor page - print pagination ----
+    QComboBox* m_printFit{ nullptr };
+    QCheckBox* m_printAvoidCut{ nullptr };
+    QCheckBox* m_printMarkConnections{ nullptr };
+
     // ---- 编辑器页 ----
     QComboBox* m_fontFamily{ nullptr };
     QSpinBox* m_fontSize{ nullptr };
@@ -107,6 +137,7 @@ private:
     QRadioButton* m_ldCodesys{ nullptr };  // LD 编辑风格（推给 ladder 库绘制层）
     QRadioButton* m_ldClassic{ nullptr };
     QCheckBox* m_sfcStepTime{ nullptr };   // SFC online step-time display (pushed to the SFC scene)
+    QCheckBox* m_fbdShowBoxIcon{ nullptr }; // FBD box-type icon (CODESYS Options.ShowBoxIcon, default on)
     QComboBox* m_cfgGroup{ nullptr };      // 正在配置哪块 UI（源码/各画布）
     QRadioButton* m_palDark{ nullptr };    // 正在编辑哪一套配色
     QRadioButton* m_palLight{ nullptr };

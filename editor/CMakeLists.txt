@@ -8,6 +8,7 @@ add_executable(ladderEditor WIN32
     EsiImportDialog.cpp
     EtherCatMonitor.cpp
     EdgeMonitorPanel.cpp   # 微分监视器：登记 BOOL 变量按快照帧计上升/下降沿
+    SfcFlagPanel.cpp       # SFC 运行期标志面板：12 个已实现标志的实时值 + 输入标志置/清按钮
     LocalHsioPanel.cpp     # 本地高速IO 配置页（端子轨/高速计数器/PWM/滤波/停止输出）
     BasicInstrPanel.cpp     # 基础指令测试面板（LA1 上位机仿真，清单来自 test/basic_instr_sample）
     DeviceClient.cpp      # LA1 协议上位机客户端（TCP + 帧编解码）
@@ -25,6 +26,7 @@ add_executable(ladderEditor WIN32
     IlEditor.cpp
     IlHighlighter.cpp
     FbdEditor.cpp
+    CfcEditor.cpp
     SfcEditor.cpp
     ProjectExplorer.cpp
     ToolboxWidget.cpp
@@ -33,6 +35,7 @@ add_executable(ladderEditor WIN32
     FindReplaceDialog.cpp   # 编辑→查找/替换（非模态，作用于当前页的文本编辑器）
     OptionsDialog.cpp       # 工具→选项…（主题/进制/布局/查找默认 收口 + 快捷键现状表）
     OperandSizesDialog.cpp  # "操作数尺寸"弹窗（CODESYS OperandSizesDialog：操作数格宽/高）
+    PrintPaginate.cpp       # print/export pagination maths (Shrink continuation / Poster tiling / avoidCut / cut marks)
     PrepareValueDialog.cpp  # CODESYS 式"准备值"对话框（在线监视态双击值弹出）
     VarTableWidget.cpp
     StandardLibrary.cpp   # 输入助手的内置标准库目录
@@ -50,6 +53,12 @@ add_executable(ladderEditor WIN32
     MemoryPanel.cpp       # 记忆区主体（六区卡片 + 定位清单，对话框/资源使用表页签共用）
     CrossRef.cpp          # 交叉引用表面板（过滤 + 引用清单 + 跳转请求）
     CrossRefIndex.cpp     # 交叉引用索引（纯数据层，crossref_test 也在控制台里跑它）
+    DiffCore.cpp          # generic 4-state diff core (LCS alignment + Same/Added/Deleted/Changed + navigation)
+    DiffJson.cpp          # shared JSON normalisation for the diff adapters (drop x/y, comments, whitespace)
+    LdDiff.cpp            # LD rung-level diff adapter (project JSON -> normalized per-rung keys + labels)
+    SfcDiff.cpp           # SFC element-level diff adapter (chart JSON -> step/transition/action keys)
+    ProjectDiff.cpp       # project-level compare (POU alignment by name + per-POU content diff)
+    DiffView.cpp          # embedded diff viewer (side-by-side table + next/prev + accept/reject)
     SelfTest.cpp
     FramelessShell.cpp
     MDialog.cpp   # 主题一致的对话框基类/标题栏补装

@@ -17,6 +17,7 @@ const char* PouKindName(StPouKind k) {
     case StPouKind::Program:       return "PROGRAM";
     case StPouKind::FunctionBlock: return "FUNCTION_BLOCK";
     case StPouKind::Function:      return "FUNCTION";
+    case StPouKind::Interface:     return "INTERFACE";
     }
     return "?";
 }
@@ -35,14 +36,14 @@ bool IEquals(const std::string& a, const char* b) {
 
 bool IsPouStartKw(const std::string& text) {
     return IEquals(text, "PROGRAM") || IEquals(text, "FUNCTION_BLOCK") ||
-           IEquals(text, "FUNCTION");
+           IEquals(text, "FUNCTION") || IEquals(text, "INTERFACE");
 }
 
 // END_* 结束关键字不能作为 POU 名（"FUNCTION_BLOCK\nEND_FUNCTION_BLOCK"
 // 这类未写完的源码应报告缺名，而不是把 END 关键字当名字切出假 POU）
 bool IsPouEndKw(const std::string& text) {
     return IEquals(text, "END_PROGRAM") || IEquals(text, "END_FUNCTION_BLOCK") ||
-           IEquals(text, "END_FUNCTION");
+           IEquals(text, "END_FUNCTION") || IEquals(text, "END_INTERFACE");
 }
 
 }  // namespace
@@ -415,6 +416,23 @@ StCompileResult StEngine::Compile(const std::string& pouName,
             return nullptr;
         };
 
+        // ---- OOP M2：INTERFACE（只有方法签名，不产码、无实例状态）----
+        // 父接口链在这里只做"存在性 + 类型正确"的核对：本接口的方法表就是**自己声明的
+        // 那些**（契约清单在 IMPLEMENTS 核对时沿 extendsName 现走一遍，见 ValidateClass），
+        // 不把父接口的方法并进来 —— 并进来会让同一份方法在多个接口里各有一条记录，
+        // 出错时"契约来自哪个接口"就说不清了。
+        if (prog.kind == StPouKind::Interface) {
+            if (!prog.extendsName.empty()) {
+                const StPouSignature* base = findSig(prog.extendsName);
+                if (base == nullptr || base->kind != StPouKind::Interface)
+                    throw st::StDiag{prog.extendsPos.line, prog.extendsPos.col,
+                                     "EXTENDS 的父接口 '" + prog.extendsName +
+                                         "' 不是已编译的 INTERFACE（父接口必须先编译成功；"
+                                         "宿主按依赖序重试时会自动排顺序）",
+                                     prog.extendsName};
+            }
+        }
+
         // ---- OOP：EXTENDS（声明继承）----
         // 实例状态是扁平槽 "<实例>_<成员>"，槽的**创建与初始化**都由声明段产生
         // （EmitInits 的 $st_init_<pou> 守卫也挂在声明的 POU 上），所以派生 FB 必须
@@ -444,10 +462,11 @@ StCompileResult StEngine::Compile(const std::string& pouName,
         // EN/ENO 隐式接口（IEC 61131-3 表：function_declaration / function_block_declaration
         // 的 var1_declarations 里 EN/ENO 是隐式存在的；matiec 的 en_param_declaration
         // iec_bison.yy:3808 / eno_param_declaration:4093 同口径）。
-        // PROGRAM 由任务驱动、没有调用点，所以不加。
+        // PROGRAM 由任务驱动、没有调用点，所以不加；INTERFACE 没有体也没有调用点，同理。
         // 必须在拼进基类声明**之后**：基类已经声明过 EN/ENO 时不能再注入一份
         //（派生实例只有一组前缀槽，两份 EN 会撞"重复声明"）。
-        if (prog.kind != StPouKind::Program) InjectEnEno(prog);
+        if (prog.kind != StPouKind::Program && prog.kind != StPouKind::Interface)
+            InjectEnEno(prog);
 
         // ---- OOP：METHOD ----
         // 每个方法编译成一个**独立的 FUNCTION POU**（展平名 "<类型>_<方法>"，体内多
@@ -667,6 +686,9 @@ StCompileResult StEngine::Compile(const std::string& pouName,
         result.isFinal = rr.isFinal;
         result.fbMembers = std::move(rr.fbMembers);
         result.methodDecls = std::move(rr.methodDecls);
+        // OOP M2：接口契约清单（IMPLEMENTS 后面的名字）。RunResult 不带它（codegen 只
+        // 需要它做校验，不需要回传），这里从 AST 直接带出去供宿主/编辑器展示。
+        result.implementsNames = prog.implementsNames;
         for (const auto& w : rr.warnings) result.warnings.push_back(w);
         result.methods = std::move(methodResults);
         // 方法的错误已经进了 result.errors：有一个编不过就整条失败（宿主按 ok 判定，
@@ -945,6 +967,7 @@ static StPouSignature SignatureOf(const StCompileResult& r, const std::string& n
     sig.isFinal = r.isFinal;
     sig.members = r.fbMembers;
     sig.methods = r.methodDecls;
+    sig.implementsNames = r.implementsNames;
     return sig;
 }
 
@@ -1087,16 +1110,25 @@ std::vector<StPouInfo> StEngine::SplitPous(const std::string& source,
     for (size_t i = 0; i + 1 < tokens.size(); ++i) {
         const auto& t = tokens[i];
         if (t.kind != st::StTokKind::Ident || !IsPouStartKw(t.text)) continue;
-        const auto& next = tokens[i + 1];
         // POU 前的 pragma 归属这个 POU：{disable code generation} 写在声明前，
         // 切片把它丢掉就等于静默取消了这个开关（切片是从关键字处开始的）。
         size_t pre = t.offset;
         for (size_t k = i; k > 0 && tokens[k - 1].kind == st::StTokKind::Pragma; --k)
             pre = tokens[k - 1].offset;
         Start s{t.offset, pre, t.text, "", t.line, t.col};
-        if (next.kind == st::StTokKind::Ident && !IsPouStartKw(next.text) &&
-            !IsPouEndKw(next.text))
-            s.name = next.text;
+        // 类修饰符（ABSTRACT / FINAL）允许写在**名字之前**（`FUNCTION_BLOCK ABSTRACT X`），
+        // 取名字时要跳过它们 —— 否则登记名会变成 "ABSTRACT"，调用方按真名解析全部落空
+        // （表现：派生类 EXTENDS 真名时找不到基类）。
+        size_t ni = i + 1;
+        while (ni < tokens.size() && tokens[ni].kind == st::StTokKind::Ident &&
+               (IEquals(tokens[ni].text, "ABSTRACT") || IEquals(tokens[ni].text, "FINAL")))
+            ++ni;
+        if (ni < tokens.size()) {
+            const auto& nm = tokens[ni];
+            if (nm.kind == st::StTokKind::Ident && !IsPouStartKw(nm.text) &&
+                !IsPouEndKw(nm.text))
+                s.name = nm.text;
+        }
         starts.push_back(std::move(s));
     }
     for (size_t i = 0; i < starts.size(); ++i) {
@@ -1111,6 +1143,7 @@ std::vector<StPouInfo> StEngine::SplitPous(const std::string& source,
         info.startOffset = begin;
         info.kind = IEquals(starts[i].kw, "PROGRAM") ? StPouKind::Program
                   : IEquals(starts[i].kw, "FUNCTION_BLOCK") ? StPouKind::FunctionBlock
+                  : IEquals(starts[i].kw, "INTERFACE") ? StPouKind::Interface
                                                             : StPouKind::Function;
         // 去掉切片尾部多余空白
         size_t e = end;

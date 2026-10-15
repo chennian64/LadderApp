@@ -26,7 +26,7 @@ const QRegularExpression kVarOpen(
 const QRegularExpression kVarEndAny("\\bEND_VAR\\b",
                                     QRegularExpression::CaseInsensitiveOption);
 const QRegularExpression kEndKeyword(
-    "^\\s*END_(FUNCTION_BLOCK|PROGRAM|FUNCTION)\\b",
+    "^\\s*END_(FUNCTION_BLOCK|PROGRAM|FUNCTION|INTERFACE)\\b",
     QRegularExpression::CaseInsensitiveOption);
 
 } // namespace
@@ -97,14 +97,14 @@ QString StPouEditor::StripComments(const QString& line, bool* inComment)
     return out;
 }
 
-StPouEditor::Split StPouEditor::SplitText(const QString& text)
+StPouEditor::Split StPouEditor::SplitText(const QString& text, ladderapp::PouKind kind)
 {
     const QStringList lines = text.split(QLatin1Char('\n'));
     Split sp;
 
-    // 头行：首个非空行且以 PROGRAM/FUNCTION_BLOCK/FUNCTION 开头
+    // 头行：首个非空行且以 PROGRAM/FUNCTION_BLOCK/FUNCTION/INTERFACE 开头
     const QRegularExpression hdr(
-        "^\\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\\b",
+        "^\\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE)\\b",
         QRegularExpression::CaseInsensitiveOption);
     int h = -1;
     for (int i = 0; i < lines.size(); ++i) {
@@ -117,22 +117,31 @@ StPouEditor::Split StPouEditor::SplitText(const QString& text)
     // 定义部分：从头行后扫到首条语句（VAR 块与期间空行/注释归定义）
     int bodyStart = lines.size();
     if (sp.hasHeader) {
-        bool inComment = false;
-        bool inVar = false;
-        for (int i = h + 1; i < lines.size(); ++i) {
-            const QString code = StripComments(lines[i], &inComment);
-            const QString t = code.trimmed();
-            if (inVar) {
-                if (kVarEndAny.match(t).hasMatch()) inVar = false;
-                continue;  // 块内行恒属定义
+        if (kind == ladderapp::PouKind::Interface) {
+            // INTERFACE 没有变量定义段：整段（含方法签名）都进实现区，定义区恒空。
+            // 不加这一支也能"凑巧"对（下面那圈扫描碰到首行 METHOD 就 break，decl 只剩
+            // 头行与 METHOD 之间的空行/注释），但那会把接口的**前导注释**塞进定义面板，
+            // 而且 BodyOffset() 会跟着漂 —— 方法体内设的断点映射到全文行号时就差这几行。
+            // 这里显式定死"接口没有定义段"这条不变量，别依赖扫描的巧合。
+            bodyStart = h + 1;
+        } else {
+            bool inComment = false;
+            bool inVar = false;
+            for (int i = h + 1; i < lines.size(); ++i) {
+                const QString code = StripComments(lines[i], &inComment);
+                const QString t = code.trimmed();
+                if (inVar) {
+                    if (kVarEndAny.match(t).hasMatch()) inVar = false;
+                    continue;  // 块内行恒属定义
+                }
+                if (t.isEmpty()) continue;  // 空行/纯注释：留待归属判定
+                if (kVarOpen.match(t).hasMatch()) {
+                    inVar = !kVarEndAny.match(t).hasMatch();  // 单行块同行闭合
+                    continue;
+                }
+                bodyStart = i;  // 首条语句
+                break;
             }
-            if (t.isEmpty()) continue;  // 空行/纯注释：留待归属判定
-            if (kVarOpen.match(t).hasMatch()) {
-                inVar = !kVarEndAny.match(t).hasMatch();  // 单行块同行闭合
-                continue;
-            }
-            bodyStart = i;  // 首条语句
-            break;
         }
         sp.decl = lines.mid(h + 1, bodyStart - (h + 1)).join(QLatin1Char('\n'));
     }
@@ -163,10 +172,13 @@ void StPouEditor::Load(const ladderapp::PouDoc& pou)
                          .arg(QLatin1String(ladderapp::PouKindName(m_kind)),
                               m_pouName));
 
-    const Split sp = SplitText(QString::fromStdString(pou.text));
+    const Split sp = SplitText(QString::fromStdString(pou.text), pou.kind);
     m_decl->LoadDecl(sp.decl);
     m_body->setPlainText(sp.body);
     m_endPart = sp.endPart;
+    // 接口没有变量定义段（定义区恒空），把上半面板收起来：留着空表会让用户以为
+    // 能在接口里声明变量，而接口的成员只能是方法签名。
+    m_decl->setVisible(pou.kind != ladderapp::PouKind::Interface);
     m_loading = false;
 }
 

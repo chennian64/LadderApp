@@ -46,6 +46,7 @@ constexpr int kFAdd = 131, kFSub = 132, kFMul = 133, kFDiv = 134;
 constexpr int kFVarToVar = 138;   // ir::OP_FVAR_TO_VAR：vars[n1] := (double)vars[n2]
 constexpr int kIfFLesLit = 57;    // ir::OP_IF_FVAR_LES_LITERAL（浮点 < 实型字面量）
 constexpr int kIfFEqVar = 58;     // ir::OP_IF_FVAR_EQUALS_VARIABLE（浮点 ==）
+constexpr int kFIfGrtVar = 59;    // ir::OP_IF_FVAR_GRT_VARIABLE（浮点 >；MIN/MAX 用）
 
 bool IEquals(const std::string& a, const char* b) {
     size_t i = 0;
@@ -120,8 +121,15 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
     // 内建块在同一套判据下被检查，而不是另开一条容易漏的路径。
     auto pouSig = [&](const std::string& type) -> const StPouSignature* {
         if (catalog == nullptr || type.empty()) return nullptr;
-        for (const auto& s : *catalog)
-            if (IEquals(s.name, type.c_str())) return &s;
+        for (const auto& s : *catalog) {
+            if (!IEquals(s.name, type.c_str())) continue;
+            // INTERFACE 不是可调用块（只有方法签名、没有实现，不产码）：这里当作
+            // "不存在"，让块校验落到"未知功能块类型…（也不是工程里可调用的
+            // FB/FUNCTION）"那条点名错误上。放它过去就会按 FB 发一条指向空体的调用，
+            // 编辑期看不出问题、装载期才以"未定义的 POU"暴露，文案还对不上。
+            if (s.kind == StPouKind::Interface) return nullptr;
+            return &s;
+        }
         return nullptr;
     };
     auto isPouBlock = [&](const std::string& type) { return pouSig(type) != nullptr; };
@@ -843,6 +851,34 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
                                                                                     : kMod);
                 Emit(op, dst, acc, x);
                 acc = dst;
+            }
+            if (bad) continue;
+        } else if (bt == "MIN" || bt == "MAX") {
+            // 最值：**不引入新运行期算子** —— 累加器（本节点的输出临时量 q）从第 0
+            // 脚起，逐脚比较、需要替换才拷贝。与 ST/IL 侧 EmitSharedBuiltin 的
+            // MIN/MAX lowering 是同一条语义（那边用"位 + JMP_IF_BIT_CLEAR"跳过拷贝，
+            // 这里直接用 IF/END_IF：同一判断的两种写法，结果一致）。
+            // 累加器必须是**每节点独立临时量**：拿某个实参当累加器会让 MIN(a, b)
+            // 静默改写 a —— 共享 lowering 的头注释专门点过这个坑。
+            const int nIn = b->inputs + std::max(0, n.extraInputs);
+            // 实型通道：任一输入脚确定是实型 → 浮点比较/拷贝，整型操作数由 GetReal
+            // 加宽读（与算术族、比较族同一条判据；结果是值不是位，判松不会造成
+            // 静默错值）。
+            bool realPath = false;
+            for (int i = 0; i < nIn; ++i)
+                if (inputKind(n, i) == OpndKind::Real) { realPath = true; break; }
+            std::string x0 = InputRef(n, 0);
+            if (x0.empty()) continue;
+            Emit(realPath ? kFVarToVar : kVarToVar, q, x0);
+            bool bad = false;
+            for (int i = 1; i < nIn; ++i) {
+                std::string x = InputRef(n, i);
+                if (x.empty()) { bad = true; break; }
+                // MIN: q > x → q := x ；MAX: x > q → q := x
+                if (bt == "MIN") Emit(realPath ? kFIfGrtVar : kIfGrtVar, q, x);
+                else             Emit(realPath ? kFIfGrtVar : kIfGrtVar, x, q);
+                Emit(realPath ? kFVarToVar : kVarToVar, q, x);
+                Emit(kEndIf);
             }
             if (bad) continue;
         } else if (bt == "MOVE") {

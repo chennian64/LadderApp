@@ -79,6 +79,8 @@ const std::map<QString, QByteArray> kIcons = {
 {"pou_sfc", R"svg(<rect x='5.5' y='1.8' width='5' height='2.8' rx='0.5' fill='#e88b3a'/><rect x='1.8' y='11.4' width='5' height='2.8' rx='0.5' stroke='#e88b3a' stroke-width='1.1'/><rect x='9.2' y='11.4' width='5' height='2.8' rx='0.5' stroke='#e88b3a' stroke-width='1.1'/><path d='M8 4.6 v3.2 M8 7.8 L4.3 11.4 M8 7.8 L11.7 11.4' stroke='#e88b3a' stroke-width='1.1' stroke-linecap='round' stroke-linejoin='round'/>)svg"},
 {"pou_fb", R"svg(<rect x='4' y='4' width='8' height='8' rx='1.2' stroke='#b06cd8' stroke-width='1.2'/><rect x='6.5' y='6.5' width='3' height='3' rx='0.5' fill='#b06cd8'/><path d='M6 4 V2.2 M10 4 V2.2 M6 14 V12.2 M10 14 V12.2 M4 6 H2.2 M4 10 H2.2 M14 6 H12.2 M14 10 H12.2' stroke='#b06cd8' stroke-width='1.1' stroke-linecap='round'/>)svg"},
 {"pou_fun", R"svg(<path d='M11.5 3 C9.5 3 9.3 4.6 9.3 6 V12 C9.3 13.2 8.6 13.5 7.8 13.2' stroke='#d8a04c' stroke-width='1.5' stroke-linecap='round'/><path d='M5.5 7.6 h6.6' stroke='#d8a04c' stroke-width='1.5' stroke-linecap='round'/>)svg"},
+// 接口（OOP M2）：虚框（只有契约、没有实现）+ 两条方法签名
+{"pou_itf", R"svg(<rect x='3' y='3' width='10' height='10' rx='1.4' fill='none' stroke='#3aa6b9' stroke-width='1.2' stroke-dasharray='2.2 1.6'/><path d='M5.8 6.6 h4.4 M5.8 9.4 h3' stroke='#3aa6b9' stroke-width='1.1' stroke-linecap='round'/>)svg"},
 // ---- POU 子对象（CODESYS"添加对象"）：文档底座 + 类别色记号 ----
 // 动作：绿色执行三角
 {"member_action", R"svg(<path d='M4 2.2 h5.6 L12.6 5.2 V13.8 H4 Z' fill='none' stroke='#6b7787' stroke-width='1.05' stroke-linejoin='round'/><path d='M9.6 2.2 V5.2 h3' fill='none' stroke='#6b7787' stroke-width='0.9' stroke-linejoin='round'/><path d='M6.7 7.7 L10.4 9.6 L6.7 11.5 Z' fill='#35c287'/>)svg"},
@@ -104,6 +106,12 @@ const std::map<QString, QByteArray> kIcons = {
 {"data", R"svg(<ellipse cx='8' cy='4' rx='5' ry='1.8' stroke='#2fb37e' stroke-width='1.2'/><path d='M3 4 v8 c0 1 2.2 1.8 5 1.8 s5 -0.8 5 -1.8 V4' stroke='#2fb37e' stroke-width='1.2'/><path d='M3 8 c0 1 2.2 1.8 5 1.8 S13 9 13 8' stroke='#2fb37e' stroke-width='1.2'/>)svg"},
 {"shift", R"svg(<path d='M3.5 4 L8 8 L3.5 12 M8.5 4 L13 8 L8.5 12' stroke='#4f8cff' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/>)svg"},
 {"fbd", R"svg(<rect x='2' y='3.8' width='4.6' height='3.4' rx='0.7' stroke='#4f8cff' stroke-width='1.1'/><rect x='9.4' y='8.8' width='4.6' height='3.4' rx='0.7' stroke='#4f8cff' stroke-width='1.1'/><path d='M6.6 5.5 h2.2 v5 h0.6' stroke='#4f8cff' stroke-width='1.1' stroke-linecap='round' stroke-linejoin='round'/>)svg"},
+{"cfc", R"svg(<rect x='2' y='2.8' width='5.2' height='3.8' rx='0.8' stroke='#c07ae0' stroke-width='1.2'/><rect x='8.8' y='9.4' width='5.2' height='3.8' rx='0.8' stroke='#c07ae0' stroke-width='1.2'/><path d='M7.2 4.7 h2.4 v6.6' stroke='#c07ae0' stroke-width='1.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/><path d='M4.6 6.6 v3.9 h1.6' stroke='#c07ae0' stroke-width='1.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/>)svg"},
+// CFC 工具箱鼠标工具三枚（指针 / 输入引脚 / 输出引脚）。与元件图标同一族色（紫），
+// 但形状刻意区分：指针是箭头，两个引脚工具是"盒 + 侧向短桩"。
+{"cfc_pointer", R"svg(<path d='M4 2.6 L4 12.2 L6.5 9.9 L8.1 13.4 L9.8 12.6 L8.2 9.2 L11.6 8.9 Z' fill='#c07ae0'/>)svg"},
+{"cfc_inpin", R"svg(<rect x='6.4' y='4' width='7' height='8' rx='1' stroke='#c07ae0' stroke-width='1.2'/><path d='M2 8 H6.4' stroke='#c07ae0' stroke-width='1.3' stroke-linecap='round'/><circle cx='2.2' cy='8' r='1.1' fill='#c07ae0'/>)svg"},
+{"cfc_outpin", R"svg(<rect x='2.6' y='4' width='7' height='8' rx='1' stroke='#c07ae0' stroke-width='1.2'/><path d='M9.6 8 H14' stroke='#c07ae0' stroke-width='1.3' stroke-linecap='round'/><circle cx='13.8' cy='8' r='1.1' fill='#c07ae0'/>)svg"},
 {"fbd_const", R"svg(<path d='M8 2.5 L13.5 8 L8 13.5 L2.5 8 Z' stroke='#f0b429' stroke-width='1.2' stroke-linejoin='round'/><circle cx='8' cy='8' r='1.1' fill='#f0b429'/>)svg"},
 {"st", R"svg(<path d='M3 3.5 h8 M3 6.5 h10 M5.5 9.5 h5.5 M5.5 12.5 h4' stroke='#35c287' stroke-width='1.4' stroke-linecap='round'/>)svg"},
 {"ext", R"svg(<path d='M5.5 2.5 V6 M10.5 2.5 V6' stroke='#e88b3a' stroke-width='1.4' stroke-linecap='round'/><path d='M4 6 h8 v2.4 A4 4 0 0 1 8.9 12.3 V14 H7.1 V12.3 A4 4 0 0 1 4 8.4 Z' stroke='#e88b3a' stroke-width='1.2' stroke-linejoin='round'/>)svg"},

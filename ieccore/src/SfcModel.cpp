@@ -91,6 +91,8 @@ nlohmann::json SfcToJson(const SfcChart& c) {
         // breakpoint flags are written only when set: old projects lack the keys = no breakpoints, no semantic change
         if (s.breakpoint) sj["Breakpoint"] = true;
         if (s.breakpoint && s.breakpointOff) sj["BreakpointOff"] = true;
+        // Element comment: sparse key (old projects read nothing = empty comment)
+        if (!s.comment.empty()) sj["Comment"] = s.comment;
         nlohmann::json sa = nlohmann::json::array();
         // 原样写出：不支持的限定符由 SfcCompiler 报错，不在保存时静默删除动作
         for (const auto& a : s.actions) {
@@ -130,6 +132,8 @@ nlohmann::json SfcToJson(const SfcChart& c) {
         if (t.jump) tj["jump"] = true;
         if (t.breakpoint) tj["Breakpoint"] = true;
         if (t.breakpoint && t.breakpointOff) tj["BreakpointOff"] = true;
+        // Element comment: sparse key (old projects read nothing = empty comment)
+        if (!t.comment.empty()) tj["Comment"] = t.comment;
         trans.push_back(std::move(tj));
     }
     j["transitions"] = std::move(trans);
@@ -186,6 +190,7 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
         // breakpoints (old files lack the keys = none); Off only means something on an already-set breakpoint
         st.breakpoint = s.value("Breakpoint", false);
         st.breakpointOff = st.breakpoint && s.value("BreakpointOff", false);
+        st.comment = s.value("Comment", "");   // old files lack the key = empty
         if (s.contains("subchart")) {
             if (!s.at("subchart").is_object()) {
                 err = "sfc.steps[].subchart: must be object";
@@ -296,6 +301,7 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
             tr.jump = t.value("jump", false);
             tr.breakpoint = t.value("Breakpoint", false);
             tr.breakpointOff = tr.breakpoint && t.value("BreakpointOff", false);
+            tr.comment = t.value("Comment", "");   // old files lack the key = empty
             if (!SfcIsValidActionLanguage(tr.language)) {
                 std::string list;
                 for (const std::string& l : kActionLangs)

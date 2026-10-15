@@ -16,16 +16,24 @@
 // 步名，同名以子图为准；.T 是累计激活时间，仅对被引用/带超时的步维护）。
 //
 // 每扫描周期语义（全部编译为 IR，由 irvm 执行）：
+//   0. 运行期标志段（CODESYS 生成式 ST 周期头，段序逐段对齐 SFCImplementations-
+//      Collector 的 Implementations）：tip 沿两槽 → SFCInit/SFCReset 重初始化
+//      （Init 跳本拍、Reset 贯穿）→ SFCPause/SFCQuitError 冻结跳拍 →
+//      SFCTrans := FALSE。详见 SfcCompiler.cpp 的 0~0.8 节。
 //   1. 首周期初始化：根图初始步激活（$SFC_<pou>_INIT 标志）
-//   2. 逐转换求 fire = 源步X AND 条件（子图再 AND 宿主步 X）
+//   2. 逐转换求 fire = 源步X AND 条件（子图再 AND 宿主步 X；条件先过 tip 族
+//      改写 (cond) AND NOT SFCTipMode OR TipEdge）
 //   3. 步状态方程：X' = (X AND NOT OR(出边fire)) OR OR(入边fire)（子图乘宿主 X）
-//   4. 动作执行：N=激活期间；P=激活沿；S/R=存储标志置/复位；定时族/互锁/指示器
-//   5. 步上一拍状态保存（P 沿检测用）
+//   4. 动作执行：N=激活期间；P=激活沿；S/R=存储标志置/复位；定时族/互锁/指示器；
+//      步超时监视同时写 timeoutFlag 与（SFCEnableLimit 门控的）错误三元组
+//   5. 动作守卫 + 体；随后转换触发处置 SFCTrans := TRUE / SFCCurrentStep := '<后继>'
+//   6. 步上一拍状态保存（P 沿检测用）
 #include <string>
 #include <vector>
 
 #include "ladderapp/common/IrModel.hpp"
 #include "ladderapp/iec/IlEngine.hpp"
+#include "ladderapp/iec/SfcFlags.hpp"
 #include "ladderapp/iec/SfcModel.hpp"
 #include "ladderapp/st/StEngine.hpp"   // StTypeTable / StPouCatalog（动作体调 POU 用）
 
@@ -68,6 +76,11 @@ struct SfcCompileResult {
     std::vector<SfcError> warnings;
     // element -> ops span (DFS order of units, parent diagram before sub-diagrams). See SfcElementSpan.
     std::vector<SfcElementSpan> elementSpans;
+    // 运行期标志槽记账（CODESYS FlagDefinition 的 12 个已实现项，逐项一行）。
+    // slot 是有效写目标（SfcFlagTarget：工程同名变量优先，否则内部槽），
+    // bound 标记是否绑到工程变量。与 SfcStepActivationVarName 同一本契约：
+    // 宿主/监控表/单测按这里的名字寻址，改编译器拼法必须同步改这里。
+    std::vector<SfcFlagSlot> flagSlots;
 };
 
 // 宿主 POU 的成员解析表（CODESYS：转移可引用 POU 子对象"转移"，SFC 动作可引用
@@ -77,6 +90,21 @@ struct SfcOwnerMembers {
     std::vector<std::pair<std::string, std::string>> actions;
     std::vector<std::pair<std::string, std::string>> transitions;
 };
+
+// 步激活状态槽名 —— **外部激活入口**（编辑器与运行期只有这一条拼法）。
+// 编译产物里每个步有一个 BOOL 状态槽 "$SFC_<pou>_X_<步名>"（根图口径；与
+// SfcCompiler.cpp 的 xVarOf 同拼法：u.pre = "$SFC_" + pouName，u.pre + "_X_" + 步名）。
+// 它既是"该步是否激活"的唯一真相，也是"置步 / 复位步"（CODESYS 的 activate step）
+// 的落点：把这个槽当强制目标下发，运行期的强制表会吞掉步状态方程的写入，该步就停在
+// 被置的状态上（置位=TRUE 保持激活 / 复位=FALSE 保持失活），撤强制后恢复自然演化。
+// 之所以能这么做，是因为步方程 `X' = (X AND NOT out) OR in` 走的是普通写槽，
+// 而 IrInterpreter::SetVar 的第一句就是 `if (ForcedBlocks(name)) return;`。
+// **契约**：本函数产出的名字必须是编译器发过的槽名，否则画布上置步"看着成功、
+// 运行期毫无反应"。EditorWindow 用它拼强制目标名；sfc_test 用它对齐编译器产物。
+inline std::string SfcStepActivationVarName(const std::string& pouName,
+                                            const std::string& stepName) {
+    return "$SFC_" + pouName + "_X_" + stepName;
+}
 
 class SfcCompiler {
 public:

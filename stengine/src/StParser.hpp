@@ -99,6 +99,10 @@ private:
     // METHOD 声明块（FB 体内）：产物是独立的声明段 + 语句表，编译成展平名
     // "<owner>_<方法名>" 的 FUNCTION POU（见 StMethodDecl / StEngine.hpp 的 OOP 段）。
     StMethodDecl ParseMethodBlock(const std::string& owner);
+    // 接口方法（INTERFACE 体内）：**只有签名没有体**。允许的声明段只有
+    // VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT（其余段在这里点名拒绝），体内出现任何
+    // 语句都是错误 —— 接口不产码，编译期只拿它做 IMPLEMENTS 的契约核对。
+    StMethodDecl ParseInterfaceMethod(const std::string& owner);
     // 调用实参表（位置/命名、'=>' 输出、NOT 取反输出）；光标停在 ')' 上。
     // FB 实例 / FUNCTION / 方法调用共用（实参语法必须完全一样）。
     void ParseCallArgs(std::vector<StCallArg>& out);

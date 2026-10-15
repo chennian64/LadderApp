@@ -5,6 +5,7 @@
 #include "HintLabel.h"     // 可缩的提示行（长提示不该顶高本页最小宽度）
 #include "IlHighlighter.h"
 #include "MDialog.h"
+#include "SceneKeepOut.h"        // 打印分幅的保留区矩形（RenderFullCanvas）
 #include "StHighlighter.h"
 #include "maincontrols.h"  // EditorServices: cross-DLL input-assistant exports
 #include "ToolboxWidget.h"  // ToolboxWidget::DragMime (the drag payload type; one definition)
@@ -230,6 +231,9 @@ void SfcStepItem::RefreshToolTip()
     if (!m_entryAction.isEmpty()) t += tr("（进入动作：%1）").arg(m_entryAction);
     if (!m_exitAction.isEmpty()) t += tr("（离开动作：%1）").arg(m_exitAction);
     if (m_marked) t += tr("（该步有诊断错误，详见消息面板）");
+    // Element comment (CODESYS' "Comment" attribute): descriptive text, shown as a
+    // second tooltip line. The compiler never reads it.
+    if (!m_comment.trimmed().isEmpty()) t += QStringLiteral("\n") + m_comment.trimmed();
     setToolTip(t);
 }
 
@@ -248,6 +252,7 @@ SfcStepItem::SfcStepItem(SfcScene* scene, const SfcStep& s)
     m_minTime = QString::fromStdString(s.minTime);
     m_entryAction = QString::fromStdString(s.entryAction);
     m_exitAction = QString::fromStdString(s.exitAction);
+    m_comment = QString::fromStdString(s.comment);
     m_breakpoint = s.breakpoint;
     m_breakpointOff = s.breakpoint && s.breakpointOff;
     m_subchart = s.subchart;
@@ -324,6 +329,14 @@ void SfcStepItem::setEdgeActions(const QString& entry, const QString& exit)
     update();
 }
 
+// Element comment: descriptive text only (the compiler never reads it). Kept out of
+// the item's geometry, so no prepareGeometryChange - only the tooltip changes.
+void SfcStepItem::setComment(const QString& c)
+{
+    m_comment = c;
+    RefreshToolTip();
+}
+
 // breakpoint marks skip chartChanged: they are not "the chart changed" (that is the exit that
 // dirties the project and drops diagnostic boxes) -- F9's path emits breakpointsChanged instead.
 // Disabled state only applies to an already-set breakpoint.
@@ -354,6 +367,7 @@ void SfcStepItem::SyncFromChart(const SfcStep& s)
     m_minTime = QString::fromStdString(s.minTime);
     m_entryAction = QString::fromStdString(s.entryAction);
     m_exitAction = QString::fromStdString(s.exitAction);
+    m_comment = QString::fromStdString(s.comment);
     m_breakpoint = s.breakpoint;
     m_breakpointOff = s.breakpoint && s.breakpointOff;
     m_subchart = s.subchart;
@@ -453,6 +467,31 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
         p->setFont(baseFont);
     }
 
+    // Online "置步/复位步" (CODESYS activate step): this step's compiled state slot
+    // ($SFC_<pou>_X_<name>) is held in the runtime force table, so the step is stuck in the set
+    // state. Red "F" badge, same colour/shape as the FBD canvas and LD's DrawForceBadge. It takes
+    // the leftmost slot of the top badge row; the E/X badges shift right when it is up (the
+    // top-right corner is the macro badge's, the bottom-right the diagnostic dot's).
+    qreal forceBadgeRight = 4.0;
+    if (m_forced) {
+        const QFont baseFont = p->font();
+        QFont bf = baseFont;
+        bf.setPointSizeF(baseFont.pointSizeF() - 1.0);
+        bf.setBold(true);
+        p->setFont(bf);
+        const QFontMetrics bfm(bf);
+        const QString badge = QStringLiteral("F");
+        const qreal bw = bfm.horizontalAdvance(badge) + 8;
+        const QRectF br(4, 4, bw, 14);
+        p->setPen(Qt::NoPen);
+        p->setBrush(QColor(0xD1, 0x34, 0x38, m_live ? 235 : 200));   // 强制红（同 FBD/LD）
+        p->drawRoundedRect(br, 3, 3);
+        p->setPen(Qt::white);
+        p->drawText(br, Qt::AlignCenter, badge);
+        p->setFont(baseFont);
+        forceBadgeRight = 4 + bw + 3;
+    }
+
     // Entry/exit action cells (CODESYS E/X): top-left badges, drawn only when
     // the slot references an action - the step dialog is the editing entry
     // point, the badge is the "this step has one" marker (same convention as
@@ -465,7 +504,7 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
         p->setFont(badgeFont);
         const QFontMetrics bfm(badgeFont);
         const QColor badgeBg(0x8a, 0x5c, 0xd6, m_live ? 235 : 170);
-        qreal bx = 4;
+        qreal bx = forceBadgeRight;   // 被置步时给 "F" 角标让位（见上面的强制角标）
         auto drawBadge = [&](const QString& text) {
             const qreal bw = bfm.horizontalAdvance(text) + 8;
             const QRectF br(bx, 4, bw, 14);
@@ -580,6 +619,7 @@ SfcTransitionItem::SfcTransitionItem(SfcScene* scene, const SfcTransition& t,
     for (const auto& f : t.from) m_from << QString::fromStdString(f);
     for (const auto& tt : t.to) m_to << QString::fromStdString(tt);
     m_condition = QString::fromStdString(t.condition);
+    m_comment = QString::fromStdString(t.comment);
     m_language = QString::fromStdString(t.language);
     m_priority = t.priority;
     m_jump = t.jump;
@@ -616,6 +656,8 @@ void SfcTransitionItem::UpdateToolTip()
     }
     if (m_marked) tip += tr("\n该转换上有诊断错误（见消息面板对应行）。");
     if (m_live) tip += tr("\n● 当前条件为真");
+    // Element comment (CODESYS' "Comment" attribute): descriptive text, tooltip only.
+    if (!m_comment.trimmed().isEmpty()) tip += QStringLiteral("\n") + m_comment.trimmed();
     setToolTip(tip);
 }
 
@@ -660,6 +702,14 @@ void SfcTransitionItem::setCondition(const QString& c)
     update();
 }
 
+// Element comment: descriptive text only (the compiler never reads it). The bar's
+// geometry does not depend on it, so no prepareGeometryChange - only the tooltip changes.
+void SfcTransitionItem::setComment(const QString& c)
+{
+    m_comment = c;
+    UpdateToolTip();
+}
+
 void SfcTransitionItem::SyncFromChart(const SfcTransition& t)
 {
     prepareGeometryChange();
@@ -669,6 +719,7 @@ void SfcTransitionItem::SyncFromChart(const SfcTransition& t)
     m_to.clear();
     for (const auto& tt : t.to) m_to << QString::fromStdString(tt);
     m_condition = QString::fromStdString(t.condition);
+    m_comment = QString::fromStdString(t.comment);
     m_language = QString::fromStdString(t.language);
     m_priority = t.priority;
     m_jump = t.jump;
@@ -1294,6 +1345,34 @@ bool SfcScene::ClearBreakpoints()
     return changed;
 }
 
+// 在线"置步/复位步"（见头文件 SfcStepActivate）：画布只交出"步名 + 想要的状态"。
+// 为什么不在画布这边拼 $SFC_<pou>_X_<步名>：画布不知道 POU 名（宏步子图窗口里更是
+// 另一张图），而且"落哪条通路"是宿主 writeOrForceVar 的事 —— 画布复算第二套就会
+// 与 FBD 的写值/强制漂开。所以这一跳只做参数转发与拒绝原因的产出。
+bool SfcScene::activateStep(const QString& stepName, SfcStepActivate what, QString* why)
+{
+    if (stepName.trimmed().isEmpty()) {
+        if (why) *why = tr("这一枚图元不是一个步");
+        return false;
+    }
+    if (!m_stepActivate) {
+        if (why) *why = tr("宿主没有给置步出口（需先登录在线或启动调试）");
+        return false;
+    }
+    return m_stepActivate(stepName, what, why);
+}
+
+// 被强制压住的步名（小写）-> "F" 角标。空集合 = 全部撤净（停机/断开）。
+// 名字按小写比对（与 m_live 同一口径；宿主侧拿到的强制表键是槽名，POU 名的大小写
+// 不保证，所以统一折成小写再比）。
+void SfcScene::setForcedSteps(const QSet<QString>& lowerStepNames)
+{
+    for (SfcStepItem* s : m_steps) {
+        if (s == nullptr) continue;
+        s->setForced(lowerStepNames.contains(s->stepName().toLower()));
+    }
+}
+
 // F7 诊断双击定位：SFC 没有"源码行"，诊断带的是画布元素 id
 //（步 id / 步名 / 转换 id）。选中 + 滚到视野中央，用户一眼看到出错的图元。
 void SfcScene::HighlightElement(const QString& elementId)
@@ -1415,6 +1494,7 @@ SfcChart SfcScene::Chart() const
         st.minTime = s->minTime().trimmed().toStdString();
         st.entryAction = s->entryAction().trimmed().toStdString();
         st.exitAction = s->exitAction().trimmed().toStdString();
+        st.comment = s->comment().trimmed().toStdString();
         st.subchart = s->subchart();   // 宏步子图（空 = 普通步）
         st.breakpoint = s->hasBreakpoint();
         st.breakpointOff = s->breakpointOff();
@@ -1437,6 +1517,7 @@ SfcChart SfcScene::Chart() const
         tr.jump = t->isJump();
         tr.breakpoint = t->hasBreakpoint();
         tr.breakpointOff = t->breakpointOff();
+        tr.comment = t->comment().trimmed().toStdString();
         c.transitions.push_back(std::move(tr));
     }
     return c;
@@ -1477,6 +1558,7 @@ bool SfcScene::CollectSelection(SfcChart* out, QPointF* minPos) const
         st.minTime = s->minTime().trimmed().toStdString();
         st.entryAction = s->entryAction().trimmed().toStdString();
         st.exitAction = s->exitAction().trimmed().toStdString();
+        st.comment = s->comment().trimmed().toStdString();
         st.subchart = s->subchart();
         st.breakpoint = s->hasBreakpoint();
         st.breakpointOff = s->breakpointOff();
@@ -1512,6 +1594,7 @@ bool SfcScene::CollectSelection(SfcChart* out, QPointF* minPos) const
         tr.jump = t->isJump();
         tr.breakpoint = t->hasBreakpoint();
         tr.breakpointOff = t->breakpointOff();
+        tr.comment = t->comment().trimmed().toStdString();
         out->transitions.push_back(std::move(tr));
     }
     *minPos = QPointF(x0, y0);
@@ -1962,6 +2045,16 @@ SfcStepItem* SfcScene::AddStepBelow(SfcStepItem* above)
 // multiple incoming edges are a merge, and inserting above one merge leg would silently rewrite
 // the merge's meaning -- don't guess for the user.
 //-----------------------------------------------------------------------------
+bool SfcScene::MakeInitialStep(SfcStepItem* step)
+{
+    if (m_locked || step == nullptr || step->isInitial()) return false;
+    for (SfcStepItem* s : m_steps)
+        if (s != step) s->setInitial(false);
+    step->setInitial(true);
+    emit chartChanged();
+    return true;
+}
+
 SfcStepItem* SfcScene::AddStepAbove(SfcStepItem* below)
 {
     if (m_locked || below == nullptr) return nullptr;
@@ -2293,6 +2386,31 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
             if (!ok) branchRAct->setToolTip(why);
         }
     }
+    // ---- 设为初始步（对侧 [SE]SetInitStepCommand）----
+    // 没有这条命令时，改初始步只能逐步开步对话框；而且"把初始步让给下一个"要两步才做
+    // 得完（先给新的勾上、再旧的取消）。这条一步到位，并且天然带 Contains 护栏的语义
+    // （置一个必清其余，图里永远不会被点成 0 个初始步）。
+    QAction* initAct = nullptr;
+    if (hitStep != nullptr && !hitStep->isInitial()) {
+        if (aboveAct != nullptr || branchLAct != nullptr) menu.addSeparator();
+        initAct = menu.addAction(tr("设为初始步"));
+        initAct->setEnabled(!m_locked);
+        if (m_locked)
+            initAct->setToolTip(tr("在线/调试态图是只读的"));
+    }
+    // ---- 在线"置步 / 复位步"（CODESYS 的 activate step）----
+    // 只在在线/调试态（m_locked）出现 —— 恰恰只有登录之后才谈得上置步（与 FBD 画布的
+    // 写值/强制同一条"早退分支的唯一例外"）。步是状态、转换是表达式，所以只有步有这一组。
+    // 保持可点：宿主没给出口时由 activateStep 返回原因并弹出来，比灰着不解释更清楚。
+    QAction* actStepAct = nullptr;
+    QAction* deactStepAct = nullptr;
+    QAction* relStepAct = nullptr;
+    if (m_locked && hitStep != nullptr) {
+        menu.addSeparator();
+        actStepAct = menu.addAction(tr("置步（激活）"));
+        deactStepAct = menu.addAction(tr("复位步（失活）"));
+        relStepAct = menu.addAction(tr("释放置步"));
+    }
     if (aboveAct != nullptr || branchLAct != nullptr) menu.addSeparator();
     QAction* copyAct = menu.addAction(tr("复制"));
     QAction* cutAct = menu.addAction(tr("剪切"));
@@ -2314,10 +2432,22 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     else if (chosen == pasteAct) emit pasteRequested(event->scenePos());
     else if (chosen == delAct) DeleteSelected();
     else if (aboveAct != nullptr && chosen == aboveAct) AddStepAbove(hitStep);
+    else if (initAct != nullptr && chosen == initAct) MakeInitialStep(hitStep);
     else if (branchLAct != nullptr && chosen == branchLAct)
         AddBranchLeg(hitTrans, false);
     else if (branchRAct != nullptr && chosen == branchRAct)
         AddBranchLeg(hitTrans, true);
+    else if (chosen == actStepAct || chosen == deactStepAct || chosen == relStepAct) {
+        const SfcStepActivate what = chosen == actStepAct   ? SfcStepActivate::Activate
+                                     : chosen == deactStepAct ? SfcStepActivate::Deactivate
+                                                              : SfcStepActivate::Release;
+        QString why;
+        if (!activateStep(hitStep->stepName(), what, &why)) {
+            QWidget* parent = views().isEmpty() ? nullptr : views().first();
+            QMessageBox::warning(parent, tr("置步"),
+                                 why.isEmpty() ? tr("没能下发（原因未知）") : why);
+        }
+    }
     else if (chosen == selAllAct) {
         for (SfcStepItem* s : m_steps)
             if (s != nullptr) s->setSelected(true);
@@ -2486,6 +2616,14 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
     exitCombo->setToolTip(tr("步失活沿执行一次的具名动作（可留空）。"));
     form->addRow(tr("进入动作："), entryCombo);
     form->addRow(tr("离开动作："), exitCombo);
+    // Element comment (CODESYS' per-element "Comment" attribute; multi-line there too):
+    // descriptive only, never read by the compiler, shown in the element tooltip.
+    auto* commentEdit = new QPlainTextEdit(item->comment(), &dlg);
+    commentEdit->setObjectName(QStringLiteral("sfcComment"));   // --shot probe hook
+    commentEdit->setPlaceholderText(
+        tr("元素注释（可留空；只显示在提示里，不参与编译）"));
+    commentEdit->setFixedHeight(60);
+    form->addRow(tr("注释："), commentEdit);
     lay->addLayout(form);
 
     // 宏步（内嵌子图）：子图在宿主步激活期间运行、失活即整体复位（见 SfcModel.hpp）。
@@ -2853,6 +2991,20 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
             QMessageBox::warning(&dlg, tr("编辑步"), why);
             return;   // 不关窗，输入保留
         }
+        // 取消"初始步"勾选的护栏（对侧 [SE]SFCInitStepHandler.cs:60-84 的 Contains 档：
+        // 摘掉这一个之前先看还有没有别的初始步）。不拦的话用户能把图改成 0 个初始步，
+        // 编译器随后整体报"必须恰有一个初始步" —— 现场表现是"我就点了个取消，整个 SFC
+        // 编不过了"。勾上时那一条"清掉其他步的初始标记"是既有行为，不动。
+        if (!initCheck->isChecked() && item->isInitial()) {
+            bool another = false;
+            for (SfcStepItem* s : m_steps)
+                if (s != item && s->isInitial()) { another = true; break; }
+            if (!another) {
+                why = tr("这是图里唯一的初始步：先把另一个步设成初始步，再取消这一格的勾选。");
+                QMessageBox::warning(&dlg, tr("编辑步"), why);
+                return;   // 不关窗，勾选保持原样
+            }
+        }
         dlg.accept();
     });
     connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
@@ -2902,6 +3054,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
     item->setMinTime(minTimeEdit->text().trimmed());
     item->setEdgeActions(entryCombo->currentText().trimmed(),
                          exitCombo->currentText().trimmed());
+    item->setComment(commentEdit->toPlainText().trimmed());
     // 宏步子图：取消勾选 = 删除（accepted 里已问过）；勾着且编辑过才落回图元
     if (!macroCheck->isChecked()) item->setSubchart(SfcChart{});
     else if (subEdited) item->setSubchart(pendingSub);
@@ -3007,6 +3160,14 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
     prioSpin->setToolTip(tr("同一源步的多条转换同拍为真时，只有优先级最小的一条触发；"
                             "0 = 未指定（按图形顺序），排在正优先级之前、负优先级之后。"));
     form->addRow(tr("优先级（0 = 未指定）："), prioSpin);
+    // Element comment (CODESYS' per-element "Comment" attribute): descriptive only,
+    // never read by the compiler, shown in the element tooltip.
+    auto* commentEdit = new QPlainTextEdit(item->comment(), &dlg);
+    commentEdit->setObjectName(QStringLiteral("sfcComment"));   // --shot probe hook
+    commentEdit->setPlaceholderText(
+        tr("元素注释（可留空；只显示在提示里，不参与编译）"));
+    commentEdit->setFixedHeight(60);
+    form->addRow(tr("注释："), commentEdit);
     lay->addLayout(form);
 
     auto* cols = new QHBoxLayout;
@@ -3133,6 +3294,7 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
     item->setCondition(c);
     item->setConditionLanguage(langCombo->currentText());
     item->setPriority(prioSpin->value());
+    item->setComment(commentEdit->toPlainText().trimmed());
     item->SetEndpoints(froms, tos);
     item->setJump(jumpCheck->isChecked());   // 变化时内部会补一次 updateLinks
     updateLinks();
@@ -3876,29 +4038,118 @@ ladderapp::SfcChart SfcEditor::Chart() const
 // to page width would be mush. Very large charts fall back to 1x so the pixel
 // allocation stays sane. Empty chart -> null pixmap (caller reports it).
 //-----------------------------------------------------------------------------
-QPixmap SfcEditor::RenderFullCanvas() const
+// ---- 打印/导出用的整幅渲染（宏步递归展开，见下面 RenderFullCanvas 的说明）----
+namespace {
+
+struct SfcPrintPage {
+    QImage img;
+    QRectF src;            // 场景坐标下这张图的取景矩形
+    double scale = 1.0;
+    QString title;         // 只有宏步子图那一页有（"宏步 Step1"，嵌套再带父链）
+    QVector<QRect> keep;   // 这一页自己的保留区（位图坐标，compose 时按 y 偏移搬）
+};
+
+// 一张图表渲染成位图。顶层场景与临时子图场景共用这条路径：两处各写一遍映射就会
+// 长出"子图的清晰度/取景跟根图不一样"的差。
+SfcPrintPage RenderSfcScenePage(SfcScene* sc)
 {
-    if (m_scene == nullptr)
-        return QPixmap();
-    QRectF src = m_scene->itemsBoundingRect();
-    if (src.isEmpty())
-        return QPixmap();
+    SfcPrintPage pg;
+    if (sc == nullptr) return pg;
+    QRectF src = sc->itemsBoundingRect();
+    if (src.isEmpty()) return pg;
     src.adjust(-24, -24, 24, 24);
     constexpr double kMaxEdge = 8192.0;   // guard against huge allocations
     const double scale =
         (src.width() > kMaxEdge / 2 || src.height() > kMaxEdge / 2) ? 1.0 : 2.0;
     QImage img((src.size() * scale).toSize(), QImage::Format_ARGB32_Premultiplied);
-    if (img.isNull())
-        return QPixmap();
+    if (img.isNull()) return pg;
     img.fill(Qt::transparent);
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
     // Target is src*scale and the image was sized as src*scale - same aspect,
     // so IgnoreAspectRatio maps exactly (no letterboxing maths needed).
-    m_scene->render(&p, QRectF(img.rect()), src, Qt::IgnoreAspectRatio);
+    sc->render(&p, QRectF(img.rect()), src, Qt::IgnoreAspectRatio);
     p.end();
-    return QPixmap::fromImage(img);
+    pg.img = img;
+    pg.src = src;
+    pg.scale = scale;
+    pg.keep = ladderapp::SceneKeepOutRects(sc, src, scale);
+    return pg;
+}
+
+constexpr int kMacroTitleH = 28;      // 宏步标题行（位图像素，含在展开页里）
+constexpr int kMacroGap = 16;
+constexpr int kMacroDepthCap = 8;     // 子图嵌子图的兜底（画布上不该出现 8 层，防失控）
+
+// 先本层、再逐个宏步把自己的子图接在下面（含递归）。对侧同款：[SE]SFCPrintPainter.cs:46-80
+// 的 PrintMacros —— 宏步在打印稿上不能只是一个写着"宏"的框，读图的人要看得见里面。
+void AppendSfcPagesWithMacros(SfcScene* sc, const QString& titleChain, int depth,
+                              QVector<SfcPrintPage>* out)
+{
+    if (sc == nullptr || depth > kMacroDepthCap) return;
+    SfcPrintPage self = RenderSfcScenePage(sc);
+    if (self.img.isNull()) return;
+    self.title = titleChain;
+    out->push_back(self);
+    const ladderapp::SfcChart c = sc->Chart();
+    for (const auto& s : c.steps) {
+        if (s.subchart.steps.empty()) continue;      // 没子图的普通步不展开
+        SfcScene sub;                                // 栈上临时场景，不挂视图
+        sub.LoadChart(s.subchart);
+        const QString chain =
+            titleChain.isEmpty()
+                ? QObject::tr("宏步 %1").arg(QString::fromStdString(s.name.empty()
+                                                                        ? s.id : s.name))
+                : QObject::tr("%1 / 宏步 %2").arg(
+                      titleChain, QString::fromStdString(s.name.empty() ? s.id : s.name));
+        AppendSfcPagesWithMacros(&sub, chain, depth + 1, out);
+    }
+}
+
+} // namespace
+
+QPixmap SfcEditor::RenderFullCanvas(QVector<QRect>* keepOut) const
+{
+    if (m_scene == nullptr)
+        return QPixmap();
+    QVector<SfcPrintPage> pages;
+    AppendSfcPagesWithMacros(m_scene, QString(), 0, &pages);
+    if (pages.isEmpty())
+        return QPixmap();
+    if (keepOut != nullptr) keepOut->clear();   // 逐页追加，先清空调用方传进来的表
+    if (pages.size() == 1) {
+        // 没有宏步：走回既有那张图，尺寸与保留区与改动前逐字节一致
+        const SfcPrintPage& only = pages.first();
+        if (keepOut != nullptr) *keepOut = only.keep;
+        return QPixmap::fromImage(only.img);
+    }
+    int w = 0, h = 0;
+    for (const auto& p : pages) {
+        w = qMax(w, p.img.width());
+        h += p.img.height() + (p.title.isEmpty() ? 0 : kMacroTitleH + 4) + kMacroGap;
+    }
+    QImage big(w, qMax(1, h), QImage::Format_ARGB32_Premultiplied);
+    big.fill(Qt::transparent);
+    QPainter p(&big);
+    QFont titleFont = p.font();
+    titleFont.setBold(true);
+    int y = 0;
+    for (const auto& pg : pages) {
+        if (!pg.title.isEmpty()) {
+            p.setFont(titleFont);
+            p.setPen(QColor(0x33, 0x33, 0x33));
+            p.drawText(QRect(0, y, w, kMacroTitleH),
+                       Qt::AlignLeft | Qt::AlignVCenter, pg.title);
+            y += kMacroTitleH + 4;
+        }
+        p.drawImage(0, y, pg.img);
+        if (keepOut != nullptr)
+            for (const QRect& r : pg.keep) keepOut->append(r.translated(0, y));
+        y += pg.img.height() + kMacroGap;
+    }
+    p.end();
+    return QPixmap::fromImage(big);
 }
 
 nlohmann::json SfcEditor::Snapshot() const

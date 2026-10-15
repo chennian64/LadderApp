@@ -65,6 +65,7 @@ class PouDeclPane;
 class IlEditor;
 class FbdEditor;
 class SfcEditor;
+class CfcEditor;
 class DrawWidget;
 class EtherCatMonitor;
 class EdgeMonitorPanel;
@@ -95,6 +96,12 @@ public:
     // 同名局部变量在不同 POU 里是不同变量，作用域必须问清楚）。why 给人话原因。
     bool renameVariable(const QString& from, const QString& to,
                         const QString& scopePou = QString(), QString* why = nullptr);
+    // 删变量 + **CFC 侧联动清理**（声明表里删了行就调它；公开出来也给自检/夹具用）。
+    // scopePou = 删行的那个声明表属于哪个 POU（局部变量只在自己 POU 里可见，别越界）。
+    // 落点只有 CFC：按变量名删"名字槽正好是它"的输入/输出元件 + CfcPruneConnections
+    // 剪悬空线；复合表达式里的残留引用按对侧保守口径不删元件，只在消息面板报数。
+    // why 只给人话的**失败**原因；"删完了但还有残留引用"这类走消息面板（返回 true）。
+    bool dropVariable(const QString& name, const QString& scopePou, QString* why = nullptr);
     // Export the current graphic page (full-canvas PNG / PDF): LD canvas grab
     // / SFC, FBD whole-scene render (one page-type dispatch in
     // currentGraphPixmap). exportLadderTo writes to disk only (no dialog) for
@@ -106,10 +113,15 @@ public:
     // same render path as export, with the sink being a QPrinter - scaled to the
     // page width, paged vertically; non-graphic pages are named in the status bar.
     void printLadder();
+    void printCfcPages();   // CFC 逐页打印（P6）：每页一张纸 + 跨页续接标记
     // Full-canvas render of the current graphic page: LD canvas widget / SFC /
     // FBD scene. Export and print share this one page-type dispatch.
     // Non-graphic pages and empty diagrams return a null pixmap; why explains.
-    QPixmap currentGraphPixmap(QString* why = nullptr) const;
+    // keepOut：这次出图的内容保留区（源图像素坐标），打印分幅按坐标避让切线用
+    //（SceneKeepOut.h / PaginateGraph 的 keepOut 参数）。LD 侧没有导出的元素矩形表，
+    // 那一页仍是空表 = 退回像素探针判据。
+    QPixmap currentGraphPixmap(QString* why = nullptr,
+                               QVector<QRect>* keepOut = nullptr) const;
     // 自动化/截图用：工程的 POU 名录（名字 + 语言名 "ld"/"st"/"fbd"/"sfc"/"il"）。
     // --uitest 的巡览按它走，换一份夹具不必改 main.cpp 里写死的名单。
     std::vector<std::pair<QString, QString>> pouRoster() const;
@@ -302,6 +314,8 @@ private:
     void applyLdPrepared(bool asForce);
     // 调试菜单「释放值」：释放当前运行时的全部强制（F 标记随之消失）
     void releaseLdForces();
+    // 在线对照（F7 四色外圈）的收口：accept=true 认作新基线，false 退回基线。
+    void applyOnlineDiffChoice(bool accept);
     // 把当前运行时的强制表 + 本窗口的准备值表推给各图形画布（LD 的 F/p 标记、
     // FBD 芯片旁的 F 角标与 <值> 徽标 —— 两者同一份表、同一口径）。
     // 监视帧（onMonitorVars / refreshDebugVars）与每次下发动作后各调一次。
@@ -391,6 +405,7 @@ private:
     // FBD 画布（编辑→剪切/复制/粘贴的转发目标；与 activeLdControl 同口径）
     FbdEditor* activeFbdEditor() const;
     SfcEditor* activeSfcEditor() const;              // SFC canvas (same contract as the FBD one above)
+    CfcEditor* activeCfcEditor() const;              // CFC canvas (toolbox insert + print/PDF render source)
     QWidget* editTextTarget() const;                 // 文本编辑命令的目标控件（可空）
     // 查找/替换（Ctrl+F / Ctrl+H）：非模态对话框，目标 = 当前页的文本编辑器。
     // 图形页没有文本缓冲，入口按当前页置灰。
@@ -428,6 +443,9 @@ private:
 
     // ---- 工具菜单 ----
     void showOptions();                              // 工具→选项…
+    void showLdDiff();                               // 工具→比较 POU…（LD 梯级级 / SFC 元素级 diff）
+    void showProjectDiff();                          // 工具→比较工程…（两个 .ldproj 逐 POU 对照）
+    void showCfcGeneratedSt();                       // 工具→查看生成的 ST（CFC）…（P9 语言模型查看器）
     void refreshSettingMenuChecks();                 // 选项页改过设置后回勾菜单项
     // 换主题的全部连带动作（调色板由 SwitchTheme 落定，这里补语法高亮 / 图标墨线 /
     // 工具条图标）。菜单与选项页共用这一条，别各写一遍。
@@ -511,8 +529,18 @@ private:
     // 同一个跨 DLL 钩子族的第二个：LD 属性框的操作数输入框要补全，来取候选词
     //（SetOperandWordsCallback 的落地；词表与 ST 补全同一份，见 refreshStSupport）
     static char* ldOperandWords(void* ctx);
+    // The third member of the same cross-DLL hook family: the structured candidate
+    // table (the landing of SetOperandTableCallback). The input assistant's
+    // "显示地址列" (address column) / "局部/全局分离" (separate scopes) switches
+    // consume it; entries carry type/address/scope (1 = local / 0 = global /
+    // 2 = keyword / -1 = unknown). The returned pointer targets the storage members
+    // below and is valid **only during the synchronous call** (the library copies
+    // it on the spot - same lifetime contract as LdVarTypeTable in export.h).
+    static const LdOperandTable* ldOperandTable(void* ctx);
     // 当前内嵌梯形图控件所属的 POU 名（钩子只在 LD 页上才有上下文）
     QString currentLdPouName() const;
+    // 当前页签的 POU 名（LD/SFC 都可比；不在可编辑页上时为空）
+    QString currentComparablePouName() const;
 
     // ---- 双击/右键 POU 块（FBD 画布）与 ST_CALL 盒（LD 画布）进源码 ----
     // LD 侧经 EditorServices::SetOpenPouSourceHook 注册的落地函数（返回 1=已处理）
@@ -691,6 +719,8 @@ private:
     QAction* m_actWriteVal{nullptr};     // 调试→写入值（Ctrl+F7）
     QAction* m_actForceVal{nullptr};     // 调试→强制值（F7）
     QAction* m_actReleaseVal{nullptr};   // 调试→释放值（Alt+F7）
+    QAction* m_actAcceptOnline{nullptr};  // 调试→接受在线更改为新基线
+    QAction* m_actRejectOnline{nullptr};  // 调试→回退到在线基线
     // 调试菜单三条"值"命令的启用态（进入运行态才可用）
     void updateValueCmdState();
 
@@ -768,6 +798,12 @@ private:
     // 微分监视器（底区停靠，与消息/调试同区堆叠；登记 BOOL 变量按快照帧计沿）
     QDockWidget* m_edgeDock{nullptr};
     EdgeMonitorPanel* m_edgeMon{nullptr};
+    // SFC 运行期标志面板（底区停靠，与微分监视器同区堆叠）：12 个已实现标志
+    // 随当前 SFC 页显示（喂帧见 onMonitorVars / feedEdgeMonitorFromDebug），
+    // 输入标志（Init/Reset/Pause/单步…）经 flagWriteRequested 交回本窗口走
+    // writeOrForceVar（与画布置步同一出口）。
+    QDockWidget* m_sfcFlagDock{nullptr};
+    class SfcFlagPanel* m_sfcFlags{nullptr};
     QWidget* m_dbgPanelWidget{nullptr};
     QTableWidget* m_dbgVars{nullptr};
     QLabel* m_dbgState{nullptr};
@@ -838,6 +874,15 @@ private:
     // 同一遍算出的**全局侧**词表（全局表 + EtherCAT I/O + 轴/组状态 + 库全局），与各 POU
     // 自己的局部名一起喂给输入助手的"局部/全局"两组（见 localVarNamesOf）。
     QStringList m_globalWords;
+    // Storage behind the structured candidate table (the ldOperandTable hook
+    // returns pointers into it): an entry's const char* points at the constData
+    // of a QByteArray inside m_operandTableBytes - a QString::toUtf8() temporary
+    // must not be referenced (it dies when the call ends). Synchronous-call
+    // semantics: rebuilt as a whole on every hook entry, and the library copies
+    // the table on the spot.
+    std::vector<LdOperandEntry> m_operandTableStore;
+    std::vector<QByteArray> m_operandTableBytes;
+    LdOperandTable m_operandTableHdr;
     bool m_askingUndeclared{false};  // 添加变量弹窗正开着，不再重入
     // 已经排进事件队列、等着同步重算红线的那个 POU（同一次属性提交里
     // "提交前校验"与"提交后通知"都会要求各刷一次，去重成一次）

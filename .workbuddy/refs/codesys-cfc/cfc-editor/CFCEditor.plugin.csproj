@@ -1,0 +1,192 @@
+<Project Sdk="Microsoft.NET.Sdk.WindowsDesktop">
+  <PropertyGroup>
+    <AssemblyName>CFCEditor.plugin</AssemblyName>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <UseWindowsForms>True</UseWindowsForms>
+    <TargetFramework>net40</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>11.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <PropertyGroup>
+    <RootNamespace />
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.BoxSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.CFCPropertysmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.CFCSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.CFCTransitionSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.CommentSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.ComposerSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.CreateMacroSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.EnEnoSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.InputPinSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.InputSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.JumpSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.LabelSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.MoveDownSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.MoveUpSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.NegateSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OutputPinSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OutputSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.PointerSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.PropertiesSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.ResetPinsSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.ReturnSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.SelectorSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.SendToBackSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.SendToFrontSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.SetResetNoneSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.SetResetResetSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.SetResetSetSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.RemoveUnusedPinsSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.ConnectSelectedPinsSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.CFCMethodSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.EnumSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.PropertySmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.TransitionSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.VarInOutSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.VarInputSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.VarOutputSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.VarSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.VarStatSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.VarTempSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.ConnectionMarkSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.SourceConnectionMarkSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.SinkConnectionMarkSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.SelectedConnectedPinsSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.PageSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.ParameterSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.SectionSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorAddBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorAndBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorDivBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorEqBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorGeBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorGtBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorLeBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorLtBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorMulBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorNeBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorOrBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorSubBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.OperatorXorBig.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.PrintPage.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.PrintPoster.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.RepealGroup.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.PointerControlpoint.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.ExplicitRoutingSmallBackground.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.ExplicitRoutingSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.RefAssignSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.CreateGroup.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.CFCActionSmall.ico" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.PadlockOpen.png" />
+    <None Remove="_3S.CoDeSys.CFCEditor.Resources.Padlock.png" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.BoxSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.BoxSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.CFCPropertysmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.CFCPropertysmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.CFCSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.CFCSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.CFCTransitionSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.CFCTransitionSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.CommentSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.CommentSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.ComposerSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.ComposerSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.CreateMacroSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.CreateMacroSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.EnEnoSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.EnEnoSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.InputPinSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.InputPinSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.InputSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.InputSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.JumpSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.JumpSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.LabelSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.LabelSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.MoveDownSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.MoveDownSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.MoveUpSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.MoveUpSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.NegateSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.NegateSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OutputPinSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OutputPinSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OutputSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OutputSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.PointerSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.PointerSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.PropertiesSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.PropertiesSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.ResetPinsSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.ResetPinsSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.ReturnSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.ReturnSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.SelectorSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.SelectorSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.SendToBackSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.SendToBackSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.SendToFrontSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.SendToFrontSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.SetResetNoneSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.SetResetNoneSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.SetResetResetSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.SetResetResetSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.SetResetSetSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.SetResetSetSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.RemoveUnusedPinsSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.RemoveUnusedPinsSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.ConnectSelectedPinsSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.ConnectSelectedPinsSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.CFCMethodSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.CFCMethodSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.EnumSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.EnumSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.PropertySmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.PropertySmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.TransitionSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.TransitionSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.VarInOutSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.VarInOutSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.VarInputSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.VarInputSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.VarOutputSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.VarOutputSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.VarSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.VarSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.VarStatSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.VarStatSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.VarTempSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.VarTempSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.ConnectionMarkSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.ConnectionMarkSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.SourceConnectionMarkSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.SourceConnectionMarkSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.SinkConnectionMarkSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.SinkConnectionMarkSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.SelectedConnectedPinsSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.SelectedConnectedPinsSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.PageSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.PageSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.ParameterSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.ParameterSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.SectionSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.SectionSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorAddBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorAddBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorAndBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorAndBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorDivBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorDivBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorEqBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorEqBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorGeBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorGeBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorGtBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorGtBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorLeBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorLeBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorLtBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorLtBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorMulBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorMulBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorNeBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorNeBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorOrBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorOrBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorSubBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorSubBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.OperatorXorBig.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.OperatorXorBig.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.PrintPage.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.PrintPage.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.PrintPoster.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.PrintPoster.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.RepealGroup.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.RepealGroup.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.PointerControlpoint.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.PointerControlpoint.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.ExplicitRoutingSmallBackground.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.ExplicitRoutingSmallBackground.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.ExplicitRoutingSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.ExplicitRoutingSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.RefAssignSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.RefAssignSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.CreateGroup.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.CreateGroup.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.CFCActionSmall.ico" LogicalName="_3S.CoDeSys.CFCEditor.Resources.CFCActionSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.PadlockOpen.png" LogicalName="_3S.CoDeSys.CFCEditor.Resources.PadlockOpen.png" />
+    <EmbeddedResource Include="_3S.CoDeSys.CFCEditor.Resources.Padlock.png" LogicalName="_3S.CoDeSys.CFCEditor.Resources.Padlock.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="System.Core" />
+    <Reference Include="Core" />
+    <Reference Include="CFCObject" />
+    <Reference Include="Utilities" />
+    <Reference Include="Controls" />
+    <Reference Include="Breakpoints" />
+    <Reference Include="CFCEditor" />
+    <Reference Include="InputAssistant" />
+    <Reference Include="Bookmarks" />
+    <Reference Include="IECTextEditor" />
+    <Reference Include="ToolBox" />
+    <Reference Include="OnlineUI" />
+    <Reference Include="Refactoring" />
+    <Reference Include="ProjectLocalization" />
+    <Reference Include="ImplementationObject" />
+    <Reference Include="ProjectCompare" />
+    <Reference Include="PInvoke" />
+    <Reference Include="POUEditor" />
+    <Reference Include="PropertyEditor" />
+    <Reference Include="AutoDeclare" />
+    <Reference Include="MethodEditor" />
+    <Reference Include="TransitionEditor" />
+    <Reference Include="ActionEditor" />
+    <Reference Include="LanguageModelUtilities" />
+    <Reference Include="POUObject" />
+    <Reference Include="ActionObject" />
+    <Reference Include="MethodObject" />
+    <Reference Include="PropertyObject" />
+    <Reference Include="TransitionObject" />
+    <Reference Include="ControlsContrib" />
+    <Reference Include="POUImage" />
+    <Reference Include="ApplicationObject" />
+    <Reference Include="VarDeclObject" />
+  </ItemGroup>
+</Project>

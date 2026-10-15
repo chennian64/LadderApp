@@ -22,6 +22,8 @@
 #include "ladderapp/common/StInclude.hpp"
 #include "ladderapp/common/StLink.hpp"
 #include "ladderapp/iec/FbdCompiler.hpp"
+#include "ladderapp/iec/CfcCompiler.hpp"   // CFC -> ST 文本 -> stengine
+#include "ladderapp/iec/CfcModel.hpp"
 #include "ladderapp/iec/IlEngine.hpp"
 #include "ladderapp/iec/SfcCompiler.hpp"
 #include "ladderapp/st/StEngine.hpp"
@@ -1230,7 +1232,11 @@ StPouSignature SignatureOfPouDoc(const PouDoc& pou) {
     StPouSignature sig;
     sig.name = pou.name;
     const bool isFunc = pou.kind == PouKind::Function;
-    sig.kind = isFunc ? StPouKind::Function : StPouKind::FunctionBlock;
+    // INTERFACE 正常走不到这里（它的语言固定为 ST，签名由 stengine 编译产出）。映射
+    // 仍写全：漏掉它就会静默落成 FunctionBlock —— 那正是"接口被当成 FB 调用"的入口。
+    sig.kind = pou.kind == PouKind::Interface ? StPouKind::Interface
+             : isFunc                         ? StPouKind::Function
+                                              : StPouKind::FunctionBlock;
     // FUNCTION 的返回值变量 = 与 POU 同名的那个变量（IEC 惯例）。它只当返回值用：
     // 再进一次 outputs/varDecls 会让位置实参的元数多算一个（ST 侧调 Dbl(21) 会报
     // "缺少实参 Dbl"）—— 与 ST 函数一致：返回值写在 FUNCTION 头上，不在 VAR 段里。
@@ -1514,6 +1520,16 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
     for (size_t i = 0; i < stFbSources.size() && i < fbResults.size(); ++i) {
         const PouDoc& pou = *stFbSources[i];
         const StCompileResult& r = fbResults[i];
+        // INTERFACE 只提供契约：它的方法签名已在 CompileInDependencyOrder 里随
+        // catalog 登记（IMPLEMENTS 的核对就靠那份签名）。它没有体、不能被调用，
+        // 所以不进 linkedPous —— 留一个空体条目会让"接口被调用"在装载期静默变成
+        // "什么都不做"，编译期那条点名报错就形同虚设。
+        // 与上面的 declarationOnly 同一条口径：能装载但不是可执行 POU，就说一句。
+        if (r.kind == StPouKind::Interface) {
+            Log("POU '" + pou.name + "' 是 INTERFACE（只有方法签名、没有实现），"
+                "不产生代码、不参与装载；IMPLEMENTS 它的 FUNCTION_BLOCK 按契约核对签名");
+            continue;
+        }
         if (r.declarationOnly) {
             // {disable code generation} 段里的 POU：签名进目录供调用侧校验，但没有
             // 实现。必须说出来 —— 调用点会明确报错（StLink），这里给一条装载线索。
@@ -1724,6 +1740,48 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
                 // PROGRAM 段那条路径（下面 2166 行附近）同样登记，两处共用同一个
                 // DeclareState 语义，避免"程序段能监视、功能块段不能"。
                 for (const auto& sv : r.stateVars) fbdStateVarNames.push_back(sv.first);
+                *body = std::move(r.ops);
+                return true;
+            }
+            case PouLanguage::Cfc: {
+                // CFC 体：图 JSON -> CfcGraph -> 生成的 ST 文本 -> stengine。
+                // 可见表/带类型表与 FBD、SFC 分支同一份来源（externalDecls + 本 POU
+                // 变量表），少了它就会出现"编辑器编得过、装载期行为不同"的两套口径。
+                CfcGraph cg;
+                std::string jerr;
+                if (!CfcFromJson(pou.cfc, cg, jerr)) {
+                    errs->push_back(pou.name + ": CFC 数据无效: " + jerr);
+                    return false;
+                }
+                std::vector<std::string> ext;
+                for (const auto& v : pou.vars) ext.push_back(v.name);
+                for (const auto& [n, t] : externalDecls) ext.push_back(n);
+                for (const auto& n : baseExternals) ext.push_back(n);
+                std::vector<std::pair<std::string, std::string>> decls = externalDecls;
+                for (const auto& v : pou.vars) decls.emplace_back(v.name, v.type);
+                std::vector<std::pair<std::string, std::string>> ownerPairs;
+                if (ownerVars != nullptr)
+                    for (const auto& v : *ownerVars) {
+                        ext.push_back(v.name);
+                        decls.emplace_back(v.name, v.type);
+                        ownerPairs.emplace_back(v.name, v.type);
+                    }
+                CfcCompiler cc;
+                // 工艺参数发射形态与编辑器 BuildPou 的 CFC 分支同一条判据
+                // （FUNCTION 与合成出来的成员体走调用点内联，PROGRAM/FB 走复位期一次）。
+                const auto paramEmission = pou.kind == PouKind::Function
+                                               ? CfcParamEmission::InlineEachScan
+                                               : CfcParamEmission::InitOncePerReset;
+                CfcCompileResult r = cc.Compile(pou.name, cg, ext, &types, &catalog,
+                                                &decls, paramEmission);
+                if (!r.ok) {
+                    for (const auto& e : r.errors)
+                        errs->push_back(pou.name + ": " + e.context + ": " + e.message);
+                    return false;
+                }
+                // 隐式网变量是编译期派生名：工程声明表看不到它们（这正是 hide 通道
+                // 想要的），但在线监视要能读，所以与 FBD 的状态槽走同一本登记账。
+                for (const auto& iv : r.implicitVars) fbdStateVarNames.push_back(iv.first);
                 *body = std::move(r.ops);
                 return true;
             }

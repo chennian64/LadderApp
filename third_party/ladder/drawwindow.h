@@ -481,6 +481,11 @@ public:
     unsigned long long m_onlineDiffEpoch{0};
     void RefreshOnlineDiff();
     void AcceptOnlineChanges();
+    // 反方向：把画布回退到进监视那一刻的基线（丢掉本地还没下发的改动）。
+    // 与 Accept 成对 —— 只有"接受"没有"回退"，看完四色外圈就只能手工改回去。
+    bool RejectOnlineChanges();
+    int  OnlineDiffCount() const { return static_cast<int>(m_onlineDiff.size()); }
+    bool HasOnlineBaseline() const { return m_onlineBaseValid; }
     // A-3: riders of the Above paint pass, per rung (insert cursor + diff rings).
     void DrawRungAboveDeco(PainterPtr Hcr, int rungIndex);
     void DrawOnlineDiffRings(PainterPtr Hcr, int rungFilter = -1);

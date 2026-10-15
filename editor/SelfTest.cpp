@@ -8,6 +8,7 @@
 #include <QKeyEvent>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QPainter>
 #include <QTemporaryDir>
 #include <cstdio>
 #include <cstdlib>
@@ -17,10 +18,19 @@
 
 #include "EsiImportDialog.h"
 #include "FbdEditor.h"
+#include "CfcEditor.h"   // 写值格判据（CfcEditor::WritableOperandName 是静态纯函数）
+#include "PouDeclPane.h"   // 接口 ST 编辑器自检（case 5t）：Decl()->isHidden()
+#include "PrintPaginate.h"   // print/export pagination (pure maths; case 5l)
 #include "SfcEditor.h"
+#include "StPouEditor.h"   // 接口/普通 POU 的 ST 分栏编辑器往返（case 5t）
 #include "StandardLibrary.h"   // StandardLibraryCatalog (criteria for the FBD insert catalog)
 #include "ldmicro.h"           // full definition of StCallPouInfo
 #include "circuit.h"      // 拖放自检：Circuit（选中态判定）
+#include "ldneighbor.h"   // 邻居链纯核心（case 5q）
+#include "DiffCore.h"     // 通用 diff 核心（case 5r）
+#include "LdDiff.h"       // LD 梯级级 diff 适配（case 5r）
+#include "SfcDiff.h"      // SFC 元素级 diff 适配（case 5s）
+#include "ProjectDiff.h"  // 项目级比较（case 5s）
 #include "drawwindow.h"   // 拖放/带电视图自检：DrawWidget
 #include "export.h"
 #include "maincontrols.h"
@@ -28,6 +38,7 @@
 #include "ladderapp/common/ProjectDoc.hpp"
 #include "ladderapp/common/IrModel.hpp"
 #include "ladderapp/iec/SfcModel.hpp"
+#include "ladderapp/iec/SfcCompiler.hpp"   // SfcStepActivationVarName (置步槽名契约)
 #include "ladderapp/iec/FbdModel.hpp"
 #include "ladderapp/iec/FbdCompiler.hpp"
 
@@ -443,6 +454,34 @@ int RunSelfTest(const QString& samplePath)
             auto& mat = mc.GetCircuit()->GetDisplayMatrix();
             auto& whi = mc.GetCircuit()->GetDisplayMatrixWhich();
             auto* filler = mc.GetCircuit()->GetDisplayMatrixFiller();
+
+            // (a3) 元素级邻居链（CODESYS GfxCellBoundsList）：真实布局出的显示
+            // 矩阵上的集成检查 —— 链必须双向（右邻回指自己），且至少存在一条
+            // 横向邻居（否则说明"矩阵 → 邻居条目"的映射没建起来）。边界为空
+            // 与几何规则的逐格断言在 case 5q 的合成矩形上做。
+            {
+                int checked = 0;
+                bool broken = false;
+                for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE && !broken; ++gy) {
+                    for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE && !broken; ++gx) {
+                        ElemLeaf* e = mat[gx][gy];
+                        if (!e || e == filler) continue;
+                        if (ElemLeaf* r = circ->NeighborOf(e, Circuit::NB_RIGHT)) {
+                            if (circ->NeighborOf(r, Circuit::NB_LEFT) != e)
+                                broken = true;
+                            else
+                                ++checked;
+                        }
+                    }
+                }
+                if (broken)
+                    fail("邻居链：真实矩阵上右邻没有回指（双向链断了）");
+                else if (checked == 0)
+                    fail("邻居链：真实矩阵上一条横向邻居都没找到");
+                else
+                    std::fprintf(stderr, "selftest: 元素级邻居链 OK\n");
+            }
+
             for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE && fx < 0; ++gy) {
                 for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx) {
                     if (whi[gx][gy] == ELEM_CONTACTS && mat[gx][gy] &&
@@ -953,6 +992,35 @@ int RunSelfTest(const QString& samplePath)
         }
     }
 
+    // 5a2b. 「设为初始步」+ 唯一初始步护栏（对侧 SetInitStepCommand / SFCInitStepHandler
+    // 的 Contains 档）。命令侧天然是"置一个必清其余"，所以图里永远不会被点成 0 个初始步；
+    // 步对话框那一侧取消勾选时也要拦（拦在对话框里，无头驱动不了模态框 -> 那里未进判据）。
+    {
+        ladderapp::SfcChart src;
+        ladderapp::SfcStep a;
+        a.id = "s0"; a.name = "Step0"; a.initial = true; a.y = 0;
+        ladderapp::SfcStep b;
+        b.id = "s1"; b.name = "Step1"; b.y = 200;
+        src.steps = {a, b};
+        src.transitions.push_back({"t0", {"s0"}, {"s1"}, "X", 0, "", false});
+        SfcScene scene;
+        scene.LoadChart(src);
+
+        if (!scene.MakeInitialStep(scene.stepById(QStringLiteral("s1"))))
+            fail("SFC「设为初始步」失败");
+        const ladderapp::SfcChart c = scene.Chart();
+        int initials = 0;
+        for (const auto& s : c.steps) if (s.initial) ++initials;
+        if (initials != 1) fail("设完初始步应当恰好一个初始步，实得 " + std::to_string(initials));
+        bool moved = false;
+        for (const auto& s : c.steps)
+            if (s.id == "s1") moved = s.initial;
+        if (!moved) fail("SFC 初始步没让给被设的那一步");
+        // 已经是初始步 = 没改动（撤销栈里不该留一步空的）
+        if (scene.MakeInitialStep(scene.stepById(QStringLiteral("s1"))))
+            fail("SFC 重复设同一枚初始步不该算改动");
+    }
+
     // 5a3. SFC diagnostic attachment (CODESYS MessageIndication equivalent): badges must resolve to
     // items by step id / step name / transition id (the same parsing as double-click navigation), and
     // every compile REPLAYS THE FULL SET -- a stale red dot from the previous compile would report an
@@ -1175,8 +1243,11 @@ int RunSelfTest(const QString& samplePath)
         if (!has("SR")) fail("FBD 插入目录选不到 SR");
         // Entries with a built-in block form already (TON/CTU...) must not get a second entry point; those
         // with only an LD element form and no library POU (RE/FE/LIMIT...) would fail to link at compile
-        // time and must stay excluded.
-        for (const char* n : { "TON", "CTU", "R_TRIG", "RE", "FE", "LIMIT", "MOVE" })
+        // time and must stay excluded. MIN/MAX are the same case as TON/CTU: the standard library lists
+        // them as insertCmd==0 functions ("no dedicated LD element -> drop an ST call box"), so before
+        // they became built-in FBD blocks they DID show up here -- now the built-in form wins and the
+        // assistant must not offer a second, POU-block-shaped entry point for the same name.
+        for (const char* n : { "TON", "CTU", "R_TRIG", "RE", "FE", "LIMIT", "MOVE", "MIN", "MAX" })
             if (has(n)) fail(std::string("FBD 插入目录不该出现 ") + n);
     }
 
@@ -1893,6 +1964,811 @@ int RunSelfTest(const QString& samplePath)
                 g2[1].words != QStringList({QStringLiteral("G")}))
                 fail("SfcEditor::SetScopedOperandWords 没把作用域转发到画布");
         }
+    }
+
+    // 5j. FBD input assistant: type filter (CODESYS narrows the box-instance cell's assistant to
+    // the block's type). The dialog itself needs a person clicking, so the rule is pinned through
+    // the two pure helpers the dialog and the self-test share (the type list built from the
+    // candidates, and the per-candidate match), plus the one canvas-side rule that supplies the
+    // preselect (stateful block instance cell -> block type; var/out cells -> none).
+    {
+        const auto mk = [](const char* name, const char* type) {
+            LdOperandCandidate c;
+            c.name = QString::fromLatin1(name);
+            c.type = QString::fromLatin1(type);
+            return c;
+        };
+        const QVector<LdOperandCandidate> es = {
+            mk("a", "BOOL"), mk("b", "INT"), mk("c", "bool"),   // case duplicate kept once
+            mk("d", ""), mk("e", "TON")};
+        const QStringList types = EditorServices::OperandTypeChoices(es);
+        if (types != QStringList({QStringLiteral("BOOL"), QStringLiteral("INT"),
+                                  QStringLiteral("TON")}))
+            fail("输入助手类型下拉条目不对（去重 / 排序 / 跳过空类型）");
+
+        // Empty filter = everything passes (no combo -> byte-identical to the old behaviour)
+        for (const auto& e : es)
+            if (!EditorServices::OperandMatchesType(e, QString()))
+                fail("输入助手空类型过滤该全过");
+        if (!EditorServices::OperandMatchesType(mk("x", "ton"), QStringLiteral("TON")))
+            fail("输入助手类型过滤该大小写无关");
+        if (EditorServices::OperandMatchesType(mk("x", "INT"), QStringLiteral("TON")))
+            fail("输入助手类型过滤放过了不同类型");
+        // A typeless candidate must not slip through while the filter is on (else it is a no-op)
+        if (EditorServices::OperandMatchesType(mk("x", ""), QStringLiteral("TON")))
+            fail("输入助手类型过滤给未知类型开了后门");
+
+        // Preselect index: 0 = "all types", i+1 = types[i]; a miss falls back to "all types"
+        // (the expected type may have no candidate at all, e.g. an FBD instance name).
+        if (EditorServices::OperandTypeComboIndex(types, QStringLiteral("TON")) != 3)
+            fail("输入助手类型预选没选中命中的类型");
+        if (EditorServices::OperandTypeComboIndex(types, QStringLiteral("ton")) != 3)
+            fail("输入助手类型预选该大小写无关");
+        if (EditorServices::OperandTypeComboIndex(types, QStringLiteral("REAL")) != 0)
+            fail("输入助手类型预选没命中时该退回“全部类型”");
+        if (EditorServices::OperandTypeComboIndex(types, QString()) != 0)
+            fail("输入助手空类型预选该停在“全部类型”");
+
+        // Canvas-side preselect: only a stateful block's instance cell names a type.
+        ladderapp::FbdGraph g;
+        ladderapp::FbdNode t; t.id = "t"; t.kind = "block"; t.blockType = "TON";
+        ladderapp::FbdNode a2; a2.id = "a2"; a2.kind = "block"; a2.blockType = "AND";
+        ladderapp::FbdNode v; v.id = "v"; v.kind = "var"; v.label = "X";
+        ladderapp::FbdNode o; o.id = "o"; o.kind = "out"; o.label = "Y";
+        g.nodes = {t, a2, v, o};
+        FbdScene sc;
+        sc.LoadGraph(g);
+        const auto* bt = qobject_cast<const FbdBlockItem*>(sc.itemById(QStringLiteral("t")));
+        const auto* ba = qobject_cast<const FbdBlockItem*>(sc.itemById(QStringLiteral("a2")));
+        const auto* bv = qobject_cast<const FbdVarItem*>(sc.itemById(QStringLiteral("v")));
+        const auto* bo = qobject_cast<const FbdOutItem*>(sc.itemById(QStringLiteral("o")));
+        if (bt == nullptr || ba == nullptr || bv == nullptr || bo == nullptr) {
+            fail("输入助手类型预选用例拿不到 FBD 图元");
+        } else {
+            if (FbdInlineTypeHint(bt) != QStringLiteral("TON"))
+                fail("带状态盒实例名单元格该给出块类型作为类型过滤预选");
+            if (!FbdInlineTypeHint(ba).isEmpty())
+                fail("无状态盒不该给出类型过滤预选");
+            if (!FbdInlineTypeHint(bv).isEmpty() || !FbdInlineTypeHint(bo).isEmpty())
+                fail("变量/输出单元格不该给出类型过滤预选");
+        }
+    }
+
+    // 5k. Online "置步 / 复位步" (CODESYS activate step): a step has no writable variable (a
+    // transition is an expression, a step is a state), so the equivalent entry forces the step's
+    // compiled state slot $SFC_<pou>_X_<name>. Two rules are pinned here: the naming contract (the
+    // editor builds the force target from it -- a drift means "the menu looks like it worked, the
+    // runtime does nothing") and the canvas -> host hand-off (step name + desired state only, since
+    // the canvas does not know the POU name; refused with a reason when the host has no exit).
+    {
+        // Naming contract: byte-for-byte the string SfcCompiler emits for the root chart's step
+        // state slot (xVarOf: u.pre + "_X_" + name, u.pre == "$SFC_" + pouName).
+        if (ladderapp::SfcStepActivationVarName("SfcPou", "S0") != "$SFC_SfcPou_X_S0")
+            fail("步激活槽名拼法不对（置步的强制目标会打空）");
+
+        ladderapp::SfcChart src;
+        ladderapp::SfcStep a;
+        a.id = "s0"; a.name = "S0"; a.initial = true;
+        ladderapp::SfcStep b = a;
+        b.id = "s1"; b.name = "S1"; b.initial = false; b.y = 120;
+        src.steps = {a, b};
+        src.transitions = {{"t0", {"s0"}, {"s1"}, "START"}};
+
+        SfcScene scene;
+        scene.LoadChart(src);
+        QString gotName, why;
+        int gotWhat = -1, calls = 0;
+        scene.setStepActivateHook([&](const QString& n, SfcStepActivate what, QString*) {
+            ++calls; gotName = n; gotWhat = static_cast<int>(what);
+            return true;
+        });
+        if (!scene.HasStepActivateHook()) fail("置步出口注入后读不到");
+        if (!scene.activateStep(QStringLiteral("S1"), SfcStepActivate::Activate, &why) ||
+            calls != 1 || gotName != QStringLiteral("S1") ||
+            gotWhat != static_cast<int>(SfcStepActivate::Activate))
+            fail("置步没按 (步名, 激活) 交给宿主");
+        calls = 0;
+        scene.activateStep(QStringLiteral("S0"), SfcStepActivate::Release, &why);
+        if (calls != 1 || gotName != QStringLiteral("S0") ||
+            gotWhat != static_cast<int>(SfcStepActivate::Release))
+            fail("释放置步没按 (步名, 释放) 交给宿主");
+
+        // No hook (offline / host did not inject) -> refuse with a reason, not a silent no-op.
+        SfcScene scene2;
+        scene2.LoadChart(src);
+        why.clear();
+        if (scene2.activateStep(QStringLiteral("S0"), SfcStepActivate::Activate, &why) ||
+            why.isEmpty())
+            fail("没有置步出口时该拒绝并给原因");
+        // An empty step name is refused before the hook is even consulted.
+        calls = 0;
+        why.clear();
+        if (scene.activateStep(QString(), SfcStepActivate::Activate, &why) || calls != 0 ||
+            why.isEmpty())
+            fail("空步名不该进置步出口");
+
+        // Forced-step marks: the host pushes the lowercased step names whose state slot sits in the
+        // force table -> exactly those steps show the "F" badge; an empty set clears everything.
+        scene.setForcedSteps(QSet<QString>{QStringLiteral("s1")});
+        SfcStepItem* si0 = scene.stepById(QStringLiteral("s0"));
+        SfcStepItem* si1 = scene.stepById(QStringLiteral("s1"));
+        if (si0 == nullptr || si1 == nullptr) {
+            fail("置步标记用例拿不到步图元");
+        } else {
+            if (si0->isForced()) fail("置步标记串到了没被强制的步上");
+            if (!si1->isForced()) fail("被强制的步该有置步标记");
+            scene.setForcedSteps(QSet<QString>());
+            if (si1->isForced()) fail("空集合该撤净置步标记");
+        }
+    }
+
+    // 5l. Print pagination (the PrintFitMethod / PrintAvoidElementsCut / PrintMarkConnections
+    // landing in editor/PrintPaginate.{h,cpp}). The module is pure, so the maths is pinned on
+    // synthetic canvases: the Shrink branch (pixel-compatible with the historic page-width
+    // recipe), the Poster grid (1:1 at a 96dpi base), the avoidCut shift window, and the
+    // "this cut crosses content" probe that feeds the page-edge connection marks.
+    {
+        const int before = failures;   // print the case summary only when this block stayed clean
+        const auto mkCanvas = [](int w, int h) {
+            QImage im(w, h, QImage::Format_RGB32);
+            im.fill(QColor(255, 255, 255));
+            return im;
+        };
+        const auto ink = [](QImage& im, int x, int y, int w, int h) {
+            QPainter p(&im);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(0, 0, 0));
+            p.drawRect(x, y, w, h);
+        };
+        using ladderapp::GraphPrintOptions;
+        using ladderapp::PaginateGraph;
+        using ladderapp::PrintFit;
+
+        // Shrink at scale 1: a 100x250 source on a 100x100 page -> 3 stacked slices (100/100/50).
+        {
+            const QImage im = mkCanvas(100, 250);
+            qreal sc = 0;
+            const auto sl = PaginateGraph(im.size(), QSize(100, 100), GraphPrintOptions(),
+                                          300, im, &sc);
+            if (sl.size() != 3 || !qFuzzyCompare(sc, 1.0))
+                fail("打印分幅：适应页宽的页数/缩放不对");
+            else if (sl[0].y != 0 || sl[0].h != 100 || sl[1].y != 100 || sl[1].h != 100 ||
+                     sl[2].y != 200 || sl[2].h != 50 || sl[0].cols != 1 || sl[0].rows != 3 ||
+                     sl[0].rightNeighbor || !sl[0].bottomNeighbor || sl[2].bottomNeighbor)
+                fail("打印分幅：适应页宽的切片几何不对");
+        }
+
+        // Shrink with a real scale: a 200x400 source on a 100x100 page -> scale 0.5, two slices
+        // of 200 source rows each (the historic recipe scales to the page width, no 1.0 cap).
+        {
+            const QImage im = mkCanvas(200, 400);
+            qreal sc = 0;
+            const auto sl = PaginateGraph(im.size(), QSize(100, 100), GraphPrintOptions(),
+                                          300, im, &sc);
+            if (sl.size() != 2 || !qFuzzyCompare(sc, 0.5) || sl[0].h != 200 || sl[1].h != 200)
+                fail("打印分幅：按页宽缩放后的续页行高不对");
+        }
+
+        // Shrink cut probe: a wire crossing the cut row counts as "content cut"; a block that
+        // merely ends right above the cut does not.
+        {
+            QImage im = mkCanvas(100, 200);
+            ink(im, 50, 80, 2, 40);   // x=50..51, y=80..119 -> crosses y=100
+            qreal sc = 0;
+            const auto sl = PaginateGraph(im.size(), QSize(100, 100), GraphPrintOptions(),
+                                          300, im, &sc);
+            if (sl.size() != 2 || !sl[0].cutContentBottom)
+                fail("打印分幅：跨页导线没被判成“切到内容”");
+
+            QImage im2 = mkCanvas(100, 200);
+            ink(im2, 40, 60, 10, 40);   // block ends at y=99 -> does not cross
+            const auto sl2 = PaginateGraph(im2.size(), QSize(100, 100), GraphPrintOptions(),
+                                           300, im2, &sc);
+            if (sl2.size() != 2 || sl2[0].cutContentBottom)
+                fail("打印分幅：正好收在切口上的内容被误判成“切到内容”");
+        }
+
+        // Poster at 96dpi = 1:1: a 250x150 source on a 100x100 page -> a 3x2 grid.
+        {
+            const QImage im = mkCanvas(250, 150);
+            GraphPrintOptions o;
+            o.fit = PrintFit::Poster;
+            qreal sc = 0;
+            const auto sl = PaginateGraph(im.size(), QSize(100, 100), o, 96, im, &sc);
+            if (sl.size() != 6 || !qFuzzyCompare(sc, 1.0))
+                fail("打印分幅：海报式的拼页页数不对");
+            else if (sl[0].cols != 3 || sl[0].rows != 2 || sl[0].x != 0 || sl[0].w != 100 ||
+                     !sl[0].rightNeighbor || !sl[0].bottomNeighbor || sl[2].x != 200 ||
+                     sl[2].w != 50 || sl[2].rightNeighbor || sl[3].y != 100 || sl[3].h != 50 ||
+                     sl[3].bottomNeighbor)
+                fail("打印分幅：海报式的网格几何不对");
+        }
+
+        // Poster at 192dpi = double size: the same 250x150 source needs a 5x3 grid
+        // (page side in source pixels = 100 / 2 = 50).
+        {
+            const QImage im = mkCanvas(250, 150);
+            GraphPrintOptions o;
+            o.fit = PrintFit::Poster;
+            qreal sc = 0;
+            const auto sl = PaginateGraph(im.size(), QSize(100, 100), o, 192, im, &sc);
+            if (sl.size() != 15 || !qFuzzyCompare(sc, 2.0))
+                fail("打印分幅：海报式的 96dpi 基准换算不对");
+        }
+
+        // avoidCut: ink runs up to x=102 with a clean column at x=103, so the interior cut
+        // nominally at x=100 (5px window) shifts to 103 and stops reporting "cut"; without
+        // avoidCut the cut stays at 100 and does report it (ink on both sides of the line).
+        {
+            QImage im = mkCanvas(250, 120);
+            ink(im, 0, 20, 103, 40);    // x=0..102
+            ink(im, 104, 20, 146, 40);  // x=104..249
+            GraphPrintOptions off;
+            off.fit = PrintFit::Poster;
+            qreal sc = 0;
+            const auto plain = PaginateGraph(im.size(), QSize(100, 100), off, 96, im, &sc);
+            if (plain.size() != 6 || plain[0].x != 0 || plain[1].x != 100)
+                fail("打印分幅：海报式（不避让）的内部切点不对");
+            else if (!plain[0].cutContentRight)
+                fail("打印分幅：没避让时切口切到内容却没报（标记会缺）");
+
+            GraphPrintOptions on = off;
+            on.avoidCut = true;
+            const auto avoided = PaginateGraph(im.size(), QSize(100, 100), on, 96, im, &sc);
+            if (avoided.size() != 6 || avoided[1].x != 103)
+                fail("打印分幅：avoidCut 没把切点平移到空白列");
+            else if (avoided[0].cutContentRight)
+                fail("打印分幅：avoidCut 平移到空白列后仍报“切到内容”");
+        }
+
+        // A null probe: the geometry stays, the pixel flags stay false (no crash on an
+        // offline render that has no bitmap).
+        {
+            const auto sl = PaginateGraph(QSize(100, 250), QSize(100, 100), GraphPrintOptions(),
+                                          300, QImage(), nullptr);
+            if (sl.size() != 3 || sl[0].cutContentBottom)
+                fail("打印分幅：无探针图时不该报“切到内容”");
+        }
+
+        // 坐标级避让（keepOut）：切线不许落在内容矩形**内部**，两侧留缝就够。
+        // 像素判据在这里会失效 —— 画布整幅涂黑（每个像素都是墨），但矩形之间真有 6px
+        // 的空道：按像素找不到空地，按坐标能找到。这条正是"切线切进文字行"那类问题的闸。
+        {
+            QImage im = mkCanvas(250, 120);
+            ink(im, 0, 0, 250, 120);                 // 满幅墨（像素判据无处可退）
+            QVector<QRect> keep;
+            keep << QRect(0, 0, 103, 120)            // 元素 1：x=0..102，压住名义切线 100
+                 << QRect(110, 0, 140, 120);         // 元素 2：x=110..249
+            GraphPrintOptions on;
+            on.fit = PrintFit::Poster;
+            on.avoidCut = true;
+            qreal sc = 0;
+            // 同一份矩形表、开关关掉：切线留在 100（在元素 1 内部），必须报"切到内容"
+            GraphPrintOptions off = on;
+            off.avoidCut = false;
+            const auto stayed = PaginateGraph(im.size(), QSize(100, 100), off, 96, im, &sc, &keep);
+            if (stayed.size() != 6 || stayed[1].x != 100)
+                fail("打印分幅：keepOut 在 avoidCut=false 时不该动切点");
+            else if (!stayed[0].cutContentRight)
+                fail("打印分幅：keepOut 判据下压在元素里的切线没被报成“切到内容”");
+            const auto geo = PaginateGraph(im.size(), QSize(100, 100), on, 96, im, &sc, &keep);
+            if (geo.size() != 6 || geo[1].x != 103)
+                fail("打印分幅：keepOut 没把竖切推到矩形之间的空道里");
+            else if (geo[0].cutContentRight)
+                fail("打印分幅：keepOut 避让到空道后仍报“切到内容”");
+        }
+
+        // Shrink 档此前**完全没有避让**（只有 Poster 生效）。现在同一条窗口判据也管纵向
+        // 续页的切线；默认（avoidCut=false）必须逐字节保持既有发布输出。
+        // 版面故意把两块内容压在两条名义切线（y=100、y=200）上：不避让就两条都"切到内容"，
+        // 避让后两条都退到 y=105 / y=205 的空道上（窗口 = 页高的 5% = 5px）。
+        {
+            QImage im = mkCanvas(100, 300);
+            ink(im, 0, 0, 100, 300);
+            QVector<QRect> keep;
+            keep << QRect(0, 90, 100, 15)            // y=90..104：压住名义切线 100
+                 << QRect(0, 190, 100, 15);          // y=190..204：压住名义切线 200
+            qreal sc = 0;
+            GraphPrintOptions off;                   // 默认档：不许受 keepOut 影响
+            const auto plain = PaginateGraph(im.size(), QSize(100, 100), off, 300, im, &sc, &keep);
+            if (plain.size() != 3 || plain[1].y != 100 || plain[2].y != 200)
+                fail("打印分幅：Shrink 默认档受了 keepOut 影响（发布输出口径变了）");
+            else if (!plain[0].cutContentBottom || !plain[1].cutContentBottom)
+                fail("打印分幅：keepOut 判据下，压在内容里的切线没被报成“切到内容”");
+
+            GraphPrintOptions on = off;
+            on.avoidCut = true;
+            const auto avoided = PaginateGraph(im.size(), QSize(100, 100), on, 300, im, &sc, &keep);
+            if (avoided.size() != 3 || avoided[1].y != 105 || avoided[2].y != 205)
+                fail("打印分幅：Shrink 档没按 keepOut 避让横切线");
+            else if (avoided[0].cutContentBottom || avoided[1].cutContentBottom)
+                fail("打印分幅：Shrink 避让到空道后仍报“切到内容”");
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 打印分幅 OK\n");
+    }
+
+    // 5m. Operand-assistant scope slots (CODESYS' InputAssistantKeywordsCategory is a category of
+    // its own, independent of InputAssistantSeparateLocalAndGlobalVars; only the local/global split
+    // is gated by that switch). The assistant is a modal dialog, so the rule is pinned through the
+    // pure helper the dialog and the self-test share (EditorServices::OperandGroupOf), the same way
+    // 5j pins the type filter: -1 = flat, 0 = local, 1 = global, 2 = keywords.
+    {
+        const int before = failures;   // print the case summary only when this block stayed clean
+        const auto mk = [](int local) {
+            LdOperandCandidate c;
+            c.name = QStringLiteral("x");
+            c.local = local;
+            return c;
+        };
+        const auto groupOf = [&](int local, bool split, bool kw) {
+            return EditorServices::OperandGroupOf(mk(local), split, kw);
+        };
+        // Plain name table (the legacy host injected names only): never grouped, whatever the switches say
+        for (int split = 0; split < 2; split++)
+            for (int kw = 0; kw < 2; kw++)
+                if (groupOf(-1, split != 0, kw != 0) != -1)
+                    fail("操作数助手：纯名表（local=-1）不该分组");
+        // The split switch only cuts local vs global: local -> 0, global -> 1
+        if (groupOf(1, true, false) != 0 || groupOf(0, true, false) != 1 ||
+            groupOf(1, true, true) != 0 || groupOf(0, true, true) != 1)
+            fail("操作数助手：局部/全局分离开着时的档位不对");
+        // ... and with it off both stay flat, whatever the keyword switch says
+        for (int kw = 0; kw < 2; kw++)
+            if (groupOf(1, false, kw != 0) != -1 || groupOf(0, false, kw != 0) != -1)
+                fail("操作数助手：分离关着时局部/全局该平铺");
+        // The keyword slot depends on the keyword switch alone (the reference keeps its
+        // KeywordsCategory independent of the local/global split)
+        if (groupOf(2, false, true) != 2 || groupOf(2, true, true) != 2)
+            fail("操作数助手：关键字档该独立于局部/全局分离");
+        if (groupOf(2, false, false) != -1 || groupOf(2, true, false) != -1)
+            fail("操作数助手：关键字开关关着时关键字该混进平表");
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 操作数助手档位 OK\n");
+    }
+
+    // 5q. Element-level 4-neighbour query / bidirectional chain (CODESYS
+    // GfxCellBoundsList, ported to ldnb). Pure integer geometry, so it is
+    // pinned on synthetic rectangles: the traversal rules (the biggest
+    // perpendicular overlap wins, ties break on the smallest gap), the empty
+    // boundary for a valid anchor, the wrap to the opposite extreme when there
+    // is no anchor, and the mutual property of the chain.
+    {
+        const int before = failures;
+        const auto item = [](int l, int t, int r, int b, int id) {
+            ldnb::Item it;
+            it.rect.left = l; it.rect.top = t;
+            it.rect.right = r; it.rect.bottom = b;
+            it.id = id;
+            return it;
+        };
+
+        // A three-element row: A(0..10) B(20..30) C(40..50), same vertical band.
+        const std::vector<ldnb::Item> row = {
+            item(0, 0, 10, 10, 0), item(20, 0, 30, 10, 1), item(40, 0, 50, 10, 2)};
+        if (ldnb::FindNeighbor(row, 0, ldnb::DirRight) != 1 ||
+            ldnb::FindNeighbor(row, 1, ldnb::DirRight) != 2 ||
+            ldnb::FindNeighbor(row, 1, ldnb::DirLeft) != 0 ||
+            ldnb::FindNeighbor(row, 2, ldnb::DirLeft) != 1)
+            fail("邻居链：同一行的左右邻居不对");
+        // A valid anchor never wraps: the boundary is simply empty.
+        if (ldnb::FindNeighbor(row, 0, ldnb::DirLeft) != -1 ||
+            ldnb::FindNeighbor(row, 2, ldnb::DirRight) != -1 ||
+            ldnb::FindNeighbor(row, 0, ldnb::DirUp) != -1 ||
+            ldnb::FindNeighbor(row, 0, ldnb::DirDown) != -1)
+            fail("邻居链：边界处该没有邻居");
+
+        // The perpendicular band is a filter, not just a preference: C is
+        // closer (gap 1) but sits on a different band, so B (gap 2, same band)
+        // must win -- otherwise a Left/Right from one rung could land on
+        // another rung.
+        {
+            const std::vector<ldnb::Item> ov = {
+                item(0, 0, 10, 10, 0), item(12, 0, 20, 10, 1), item(11, 50, 20, 60, 2)};
+            if (ldnb::FindNeighbor(ov, 0, ldnb::DirRight) != 1)
+                fail("邻居链：候选必须与锚点共享垂直跨度");
+        }
+
+        // A one-cell element must not be its own neighbour (the half-space
+        // test alone would let it match itself on the cell grid).
+        {
+            const std::vector<ldnb::Item> one = {
+                item(3, 0, 3, 0, 0), item(9, 0, 9, 0, 1)};
+            if (ldnb::FindNeighbor(one, 0, ldnb::DirLeft) != -1 ||
+                ldnb::FindNeighbor(one, 0, ldnb::DirUp) != -1 ||
+                ldnb::FindNeighbor(one, 0, ldnb::DirRight) != 1)
+                fail("邻居链：单格元件不该把自己当邻居");
+        }
+
+        // No anchor -> wrap to the opposite extreme (CODESYS FindX(null)).
+        if (ldnb::FindNeighbor(row, -1, ldnb::DirLeft) != 2 ||
+            ldnb::FindNeighbor(row, -1, ldnb::DirRight) != 0)
+            fail("邻居链：无锚点时应环绕到对侧极值");
+
+        // Vertical stack: two rows, the second directly under the first.
+        {
+            const std::vector<ldnb::Item> col = {
+                item(0, 0, 10, 10, 0), item(0, 20, 10, 30, 1)};
+            if (ldnb::FindNeighbor(col, 0, ldnb::DirDown) != 1 ||
+                ldnb::FindNeighbor(col, 1, ldnb::DirUp) != 0 ||
+                ldnb::FindNeighbor(col, 0, ldnb::DirUp) != -1)
+                fail("邻居链：上/下邻居不对");
+        }
+
+        // The chain agrees with the single queries and is mutual both ways.
+        {
+            const std::vector<ldnb::Links> L = ldnb::BuildLinks(row);
+            if (L[0].right != 1 || L[0].left != -1 ||
+                L[1].left != 0 || L[1].right != 2 ||
+                L[2].left != 1 || L[2].right != -1)
+                fail("邻居链：双向链的左右指针不对");
+            for (std::size_t i = 0; i < L.size(); i++) {
+                if (L[i].right >= 0 && L[(std::size_t)L[i].right].left != (int)i)
+                    fail("邻居链：右邻没有回指");
+                if (L[i].down >= 0 && L[(std::size_t)L[i].down].up != (int)i)
+                    fail("邻居链：下邻没有回指");
+            }
+        }
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 邻居链四邻查询 OK\n");
+    }
+
+    // 5r. Generic diff core + LD rung-level adapter (CODESYS NWLDiff /
+    // NetworkDiff / IEmbeddedDiffViewer, ported to diffcore + lddiff). The
+    // four states (Same/Added/Deleted/Changed), the counts, the NextDiff /
+    // PrevDiff navigation and the accept bookkeeping are pinned on plain
+    // string keys; the LD adapter is then pinned on the two ignore switches
+    // (comments / whitespace) it exposes.
+    {
+        const int before = failures;
+
+        // Identical lists -> no diff, every row Same, navigation empty.
+        {
+            const diffcore::Result r =
+                diffcore::Compare({"a", "b", "c"}, {"a", "b", "c"});
+            if (r.rows.size() != 3 || r.diffCount() != 0 || r.isDiff(0) ||
+                diffcore::FirstDiff(r) != -1 || diffcore::LastDiff(r) != -1 ||
+                (int)r.accepts.size() != 3)
+                fail("diff：相同序列应无差异");
+            for (const diffcore::Accept a : r.accepts)
+                if (a != diffcore::AcceptPending)
+                    fail("diff：接受态初值应为待定");
+        }
+
+        // Pure insertion at the tail -> one Added, nothing else.
+        {
+            const diffcore::Result r =
+                diffcore::Compare({"a", "b", "c"}, {"a", "b", "c", "d"});
+            if (r.additions != 1 || r.deletions != 0 || r.changes != 0 ||
+                r.diffCount() != 1)
+                fail("diff：尾部新增计数不对");
+            const int last = (int)r.rows.size() - 1;
+            if (r.rows[last].state != diffcore::StateAdded ||
+                r.rows[last].right != 3 || r.rows[last].left != -1)
+                fail("diff：新增行应只在右侧");
+        }
+
+        // Pure deletion in the middle -> one Deleted, nothing else.
+        {
+            const diffcore::Result r =
+                diffcore::Compare({"a", "b", "c"}, {"a", "c"});
+            if (r.deletions != 1 || r.additions != 0 || r.changes != 0)
+                fail("diff：中部删除计数不对");
+            if (r.rows[1].state != diffcore::StateDeleted ||
+                r.rows[1].left != 1 || r.rows[1].right != -1)
+                fail("diff：删除行应只在左侧");
+        }
+
+        // Substitution -> one Changed pairing a left with a right slot.
+        {
+            const diffcore::Result r =
+                diffcore::Compare({"a", "b", "c"}, {"a", "x", "c"});
+            if (r.changes != 1 || r.additions != 0 || r.deletions != 0)
+                fail("diff：修改计数不对");
+            if (r.rows[1].state != diffcore::StateChanged ||
+                r.rows[1].left != 1 || r.rows[1].right != 1)
+                fail("diff：修改行应左右成对");
+        }
+
+        // Navigation lands on every non-Same row, both directions.
+        {
+            const diffcore::Result r = diffcore::Compare(
+                {"a", "b", "c", "d", "e"}, {"a", "X", "c", "Y", "e"});
+            if (r.diffCount() != 2) fail("diff：两处修改的计数不对");
+            const int f = diffcore::FirstDiff(r);
+            const int l = diffcore::LastDiff(r);
+            if (f < 0 || l < 0 || f == l) fail("diff：首/末差异定位不对");
+            if (diffcore::NextDiff(r, -1) != f)
+                fail("diff：从头找下一处应命中首处");
+            if (diffcore::PrevDiff(r, f) != -1)
+                fail("diff：首处之前应无差异");
+            if (diffcore::NextDiff(r, f) != l)
+                fail("diff：首处之后应命中末处");
+            if (diffcore::NextDiff(r, l) != -1)
+                fail("diff：末处之后应无差异");
+            if (diffcore::PrevDiff(r, l) != f)
+                fail("diff：末处之前应命中首处");
+        }
+
+        // LD adapter: the two ignore switches each collapse a pair of rungs
+        // that differ only in what they are told to ignore.
+        {
+            QJsonObject la, lb;
+            la[QStringLiteral("RungComment")] = QStringLiteral("启动");
+            lb[QStringLiteral("RungComment")] = QStringLiteral("停止");
+            QJsonArray pa, pb;
+            pa.append(la);
+            pb.append(lb);
+            if (lddiff::RungKeys(pa, true, false) !=
+                lddiff::RungKeys(pb, true, false))
+                fail("diff：忽略注释后两梯级应相同");
+            if (lddiff::RungKeys(pa, false, false) ==
+                lddiff::RungKeys(pb, false, false))
+                fail("diff：不忽略注释时两梯级应不同");
+
+            QJsonObject oa, ob;
+            oa[QStringLiteral("Name")] = QStringLiteral("X1");
+            ob[QStringLiteral("Name")] = QStringLiteral("X1   ");
+            QJsonObject ra, rb;
+            ra[QStringLiteral("Leafs")] = QJsonArray{oa};
+            rb[QStringLiteral("Leafs")] = QJsonArray{ob};
+            QJsonArray qa, qb;
+            qa.append(ra);
+            qb.append(rb);
+            if (lddiff::RungKeys(qa, false, true) !=
+                lddiff::RungKeys(qb, false, true))
+                fail("diff：忽略空白后两梯级应相同");
+            if (lddiff::RungKeys(qa, false, false) ==
+                lddiff::RungKeys(qb, false, false))
+                fail("diff：不忽略空白时两梯级应不同");
+        }
+
+        // 梯级 → 元件那一层（对侧 NetworkDiff）：变化梯级点「详情」时按元件逐个对齐。
+        // 判据：元件数对得上、只有改名的那枚元件键变、坐标/注释开关同样生效。
+        {
+            auto rungOf = [](const QJsonArray& leafs) {
+                QJsonObject r;
+                r[QStringLiteral("Leafs")] = leafs;
+                r[QStringLiteral("RungName")] = QStringLiteral("R");
+                return QJsonValue(r);
+            };
+            auto elem = [](const QString& kind, const QString& name, int x) {
+                QJsonObject e;
+                e[QStringLiteral("Kind")] = kind;
+                QJsonObject c;
+                c[QStringLiteral("Name")] = name;
+                e[QStringLiteral("Contacts")] = c;
+                e[QStringLiteral("x")] = x;      // 画布坐标恒被 Normalize 丢掉
+                return QJsonValue(e);
+            };
+            const QJsonArray la{elem(QStringLiteral("CONTACT"), QStringLiteral("X1"), 10),
+                                elem(QStringLiteral("CONTACT"), QStringLiteral("X2"), 20)};
+            const QJsonArray lb{elem(QStringLiteral("CONTACT"), QStringLiteral("X1"), 99),
+                                elem(QStringLiteral("CONTACT"), QStringLiteral("Y2"), 20)};
+            std::vector<std::string> ka, kb;
+            QStringList labA, labB;
+            lddiff::RungElementKeys(rungOf(la), false, false, &ka, &labA);
+            lddiff::RungElementKeys(rungOf(lb), false, false, &kb, &labB);
+            if (ka.size() != 2 || kb.size() != 2)
+                fail("diff：梯级内元素键表条数不对");
+            if (labA.size() != 2 || labA.at(0).isEmpty())
+                fail("diff：元素标签没填上（下钻窗口会是一片空白）");
+            if (ka[0] != kb[0])
+                fail("diff：只改了画布坐标的元件不该算差异");
+            if (ka[1] == kb[1])
+                fail("diff：改了操作数名却没被判成差异");
+            const diffcore::Result sub = diffcore::Compare(ka, kb);
+            if (sub.changes != 1 || sub.additions != 0 || sub.deletions != 0)
+                fail("diff：梯级内下钻的计数不对");
+        }
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 差异核心与 LD 适配 OK\n");
+    }
+
+    // 5s. SFC element adapter + project-level compare (CODESYS SFCDiff /
+    // project compare). SFC is linearised into an ordered element list (steps,
+    // transitions, actions) with the canvas coordinates dropped -- moving a
+    // step must not read as a change. The project compare aligns POUs by name
+    // and promotes a same-name row to Changed when its content differs.
+    {
+        const int before = failures;
+
+        auto step = [](const QString& id, const QString& name, int x, int y) {
+            QJsonObject o;
+            o[QStringLiteral("id")] = id;
+            o[QStringLiteral("name")] = name;
+            o[QStringLiteral("initial")] = false;
+            o[QStringLiteral("x")] = x;
+            o[QStringLiteral("y")] = y;
+            return o;
+        };
+
+        // Coordinates are dropped: the same chart with a moved step is equal.
+        {
+            QJsonObject a, b;
+            QJsonArray sa, sb;
+            sa.append(step(QStringLiteral("s0"), QStringLiteral("Start"), 0, 0));
+            sb.append(step(QStringLiteral("s0"), QStringLiteral("Start"), 100, 50));
+            a[QStringLiteral("steps")] = sa;
+            b[QStringLiteral("steps")] = sb;
+            if (sfcdiff::ChartKeys(a, false, false) != sfcdiff::ChartKeys(b, false, false))
+                fail("diff：SFC 步仅移动坐标不应算差异");
+        }
+
+        // A real change (renamed step) is a difference.
+        {
+            QJsonObject a, b;
+            QJsonArray sa, sb;
+            sa.append(step(QStringLiteral("s0"), QStringLiteral("Start"), 0, 0));
+            sb.append(step(QStringLiteral("s0"), QStringLiteral("Begin"), 0, 0));
+            a[QStringLiteral("steps")] = sa;
+            b[QStringLiteral("steps")] = sb;
+            if (sfcdiff::ChartKeys(a, false, false) == sfcdiff::ChartKeys(b, false, false))
+                fail("diff：SFC 步改名应算差异");
+        }
+
+        // ignoreComments drops the element comment.
+        {
+            QJsonObject a, b;
+            QJsonArray sa, sb;
+            QJsonObject s1 = step(QStringLiteral("s0"), QStringLiteral("Start"), 0, 0);
+            QJsonObject s2 = step(QStringLiteral("s0"), QStringLiteral("Start"), 0, 0);
+            s1[QStringLiteral("Comment")] = QStringLiteral("x");
+            s2[QStringLiteral("Comment")] = QStringLiteral("y");
+            sa.append(s1);
+            sb.append(s2);
+            a[QStringLiteral("steps")] = sa;
+            b[QStringLiteral("steps")] = sb;
+            if (sfcdiff::ChartKeys(a, true, false) != sfcdiff::ChartKeys(b, true, false))
+                fail("diff：忽略注释后 SFC 步应相同");
+            if (sfcdiff::ChartKeys(a, false, false) == sfcdiff::ChartKeys(b, false, false))
+                fail("diff：不忽略注释时 SFC 步应不同");
+        }
+
+        // Element count covers steps + transitions + actions.
+        {
+            QJsonObject c;
+            QJsonArray st, tr, ac;
+            st.append(step(QStringLiteral("s0"), QStringLiteral("A"), 0, 0));
+            st.append(step(QStringLiteral("s1"), QStringLiteral("B"), 0, 0));
+            QJsonObject t0;
+            t0[QStringLiteral("id")] = QStringLiteral("t0");
+            tr.append(t0);
+            QJsonObject a0;
+            a0[QStringLiteral("name")] = QStringLiteral("Act");
+            ac.append(a0);
+            c[QStringLiteral("steps")] = st;
+            c[QStringLiteral("transitions")] = tr;
+            c[QStringLiteral("actions")] = ac;
+            if (sfcdiff::ElementCount(c) != 4)
+                fail("diff：SFC 元素计数不对");
+        }
+
+        // Project compare: added / deleted POU on either side.
+        {
+            ladderapp::ProjectDoc l, r;
+            ladderapp::PouDoc p;
+            p.name = "Main";
+            p.language = ladderapp::PouLanguage::St;
+            p.text = "x := 1;";
+            ladderapp::PouDoc gone = p;
+            gone.name = "Gone";
+            gone.text = "y := 2;";
+            ladderapp::PouDoc fresh = p;
+            fresh.name = "New";
+            fresh.text = "z := 3;";
+            l.pous.push_back(p);
+            l.pous.push_back(gone);
+            r.pous.push_back(p);
+            r.pous.push_back(fresh);
+            const diffcore::Result top = projectdiff::Compare(l, r, false, false);
+            if (top.rows.size() != 3 || top.additions != 1 || top.deletions != 1 ||
+                top.changes != 0)
+                fail("diff：项目比较的四态计数不对");
+        }
+
+        // Same name but changed content -> Changed.
+        {
+            ladderapp::ProjectDoc l, r;
+            ladderapp::PouDoc p1;
+            p1.name = "Main";
+            p1.language = ladderapp::PouLanguage::St;
+            p1.text = "x := 1;";
+            ladderapp::PouDoc p2 = p1;
+            p2.text = "x := 2;";
+            l.pous.push_back(p1);
+            r.pous.push_back(p2);
+            const diffcore::Result top = projectdiff::Compare(l, r, false, false);
+            if (top.changes != 1 || top.additions != 0 || top.deletions != 0)
+                fail("diff：同名 POU 内容变化应算修改");
+        }
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: SFC 与工程比较 OK\n");
+    }
+
+    // 5t. OOP M2 INTERFACE in the ST POU editor. An interface has no declaration section:
+    // its method signatures live in the body (METHOD..END_METHOD). Pinned here: the
+    // declaration pane is collapsed, its text stays empty (the leading comment must NOT be
+    // swallowed into it -- that would also shift BodyOffset() and mis-map breakpoints set
+    // inside methods), and Text() round-trips the source byte-for-byte. The FUNCTION_BLOCK
+    // control block guards the ordinary split path against a regression (it must keep its
+    // pane and collect its VAR block).
+    {
+        const int before = failures;
+        const auto roundTrip = [&](ladderapp::PouKind kind, const char* name,
+                                   const std::string& text, bool expectDecl) {
+            ladderapp::PouDoc p;
+            p.name = name;
+            p.kind = kind;
+            p.language = ladderapp::PouLanguage::St;
+            p.text = text;
+            StPouEditor ed;
+            ed.Load(p);
+            const std::string tag(name);
+            if (ed.Text().toStdString() != text)
+                fail("ST 编辑器：" + tag + " 往返不一致");
+            if (!ed.Decl()->isHidden() != expectDecl)
+                fail("ST 编辑器：" + tag + " 定义面板显隐不对");
+            if (ed.Decl()->DeclText().trimmed().isEmpty() != !expectDecl)
+                fail("ST 编辑器：" + tag + " 定义区内容不对");
+            if (!ed.Vars().empty() != expectDecl)
+                fail("ST 编辑器：" + tag + " 定义区变量收集不对");
+        };
+        // INTERFACE：定义面板收起、Vars 为空；方法里的 VAR_INPUT 归实现区。
+        roundTrip(ladderapp::PouKind::Interface, "IThing",
+                  "INTERFACE IThing\n"
+                  "  (* only method signatures, no implementation *)\n"
+                  "  METHOD Add : INT\n"
+                  "  VAR_INPUT\n"
+                  "    A : INT;\n"
+                  "    B : INT;\n"
+                  "  END_VAR\n"
+                  "  END_METHOD\n"
+                  "END_INTERFACE\n",
+                  /*expectDecl=*/false);
+        // 对照：普通 FB 保持定义面板、收得到自己的 VAR 块。
+        roundTrip(ladderapp::PouKind::FunctionBlock, "Fb",
+                  "FUNCTION_BLOCK Fb\n"
+                  "VAR_INPUT\n"
+                  "  A : INT;\n"
+                  "END_VAR\n"
+                  "  A := A;\n"
+                  "END_FUNCTION_BLOCK\n",
+                  /*expectDecl=*/true);
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 接口 ST 编辑器 OK\n");
+    }
+
+    // 5u. 在线写值的"哪一格可写"判据（CFC 侧）。输入/输出元件的文本是一段 ST 表达式，
+    // 只有单个标识符才指得着一个工程变量；`a + b` / `T#5s` / `rec.in` / `arr[3]` 这些
+    // 没有"这一格的变量"可写 —— 放过它们就会出现"点了写入值、宿主往一个不存在的名字
+    // 上写"。规则收在 CfcEditor::WritableOperandName，菜单与这条判据共用同一份。
+    {
+        const int before = failures;
+        auto expectName = [&](const char* raw, const char* want) {
+            const QString got = CfcEditor::WritableOperandName(QString::fromUtf8(raw));
+            const QString exp = QString::fromUtf8(want);
+            if (got != exp) {
+                ++failures;
+                std::fprintf(stderr, "selftest 5u: [%s] 期望[%s] 实得[%s]\n",
+                             raw, exp.toUtf8().constData(), got.toUtf8().constData());
+            }
+        };
+        expectName("MotorOn", "MotorOn");        // 单标识符 = 可写
+        expectName("  MotorOn ", "MotorOn");     // 前后空白让位
+        expectName("_t2", "_t2");
+        expectName("a1_B", "a1_B");
+        expectName("", "");                      // 空格 = 无处可写
+        expectName("a + b", "");                 // 表达式
+        expectName("T#5s", "");                  // 时长字面量
+        expectName("rec.in", "");                // 成员访问（归监视表按 <实例>_<成员> 写）
+        expectName("arr[3]", "");                // 下标
+        expectName("2speed", "");                // 数字开头不是标识符
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 写值格判据 OK\n");
     }
 
     if (failures == 0) {

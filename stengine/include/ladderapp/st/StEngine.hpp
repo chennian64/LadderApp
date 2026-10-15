@@ -27,8 +27,9 @@
 //     的裸成员访问改写成隐藏前缀 __self），调用点按接收者的**静态类型**沿
 //     EXTENDS 链取最派生的实现 —— 语义是完备的而不是近似：FB 实例不是值、不可
 //     赋值/传参，所以"运行期才知道接收者类型"的场景在现有类型系统里不存在。
-//     真虚分派（把派生实例当基类用）架构上明确不做，报错文案点名。仍缺
-//     INTERFACE/IMPLEMENTS/PROPERTY（纯编译期约束，见 M2）；
+//     真虚分派（把派生实例当基类用）架构上明确不做，报错文案点名。
+//     INTERFACE/IMPLEMENTS 已落（M2：接口 = 方法签名集合，FB 的 IMPLEMENTS 在编译期
+//     核对契约；纯编译期约束、运行期零表示）；仍缺 PROPERTY（源码内声明形态）；
 //   - 编译指示：{#include "file"} 的文件展开**不在这里**（stengine 无文件 I/O），
 //     由 common/StIncludeMap 在宿主侧展开后把文本喂进来；{disable code generation}
 //     到 {enable code generation} 区间的 POU 做完整语义检查与接口抽取但不产码
@@ -47,7 +48,7 @@
 //   - (* *) 与 // 注释；关键字与标识符大小写不敏感（生成 Op 一律用声明处大小写
 //     作为规范名；同一 POU 内不同大小写的同名声明视为重复声明）。
 // 不支持的语法一律报出行列与具体原因，不做静默降级；刻意未实现的（PERSISTENT、
-// 安全类型族 SAFE*、INTERFACE/PROPERTY、字符串递归函数 DEPTH）在报错文案里点名并给原因 ——
+// 安全类型族 SAFE*、PROPERTY、字符串递归函数 DEPTH）在报错文案里点名并给原因 ——
 // 见 StCodegen 的 StUnsupportedTypeNote（"标准里有、本实现没有"vs"拼错了"）。
 // 调用模型：FUNCTION_BLOCK/FUNCTION 不单独执行，由 common/StLink 的
 // ExpandStCalls 在加载期按实例前缀内联展开进执行段。
@@ -62,9 +63,12 @@
 namespace ladderapp {
 
 // POU 类型：PROGRAM（独立执行段）/ FUNCTION_BLOCK（实例状态，可被梯形图调用）/
-// FUNCTION（无状态，函数名即返回值变量，可被梯形图调用）
-enum class StPouKind { Program, FunctionBlock, Function };
-const char* PouKindName(StPouKind k);  // "PROGRAM"/"FUNCTION_BLOCK"/"FUNCTION"
+// FUNCTION（无状态，函数名即返回值变量，可被梯形图调用）/
+// INTERFACE（OOP M2：**只有方法签名、没有实例也没有体**。它不进执行段、不能实例化、
+// 不能被调用；存在的唯一意义是给 FUNCTION_BLOCK 的 IMPLEMENTS 提供"契约清单"，
+// 由 StCodegen::ValidateClass 在编译期核对。纯编译期约束，运行期零表示）
+enum class StPouKind { Program, FunctionBlock, Function, Interface };
+const char* PouKindName(StPouKind k);  // "PROGRAM"/"FUNCTION_BLOCK"/"FUNCTION"/"INTERFACE"
 
 // ---- IEC 61131-3 基本数据类型表（单一事实源）----
 // 语法分析（StParser）、代码生成（StCodegen）与编辑器变量表下拉共用这一张表。
@@ -236,6 +240,10 @@ struct StMethodInfo {
     std::string flatName;   // 展平名 "<类型>_<方法>"（catalog 里的键、StLink 的 name1）
     std::string retType;    // 返回类型名（空 = 无返回值）
     long long retStrLen = 0;
+    // 形参表（按声明序，只含 VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT；不含隐式 EN/ENO）。
+    // IMPLEMENTS 的契约核对靠它：接口方法与实现方法的"返回类型 + 形参逐项"必须一致。
+    // （OVERRIDE 那条路走 catalog 里的编译签名，这里不参与，见 CheckOverrideSignature。）
+    std::vector<StParamInfo> params;
     bool isAbstract = false;
     bool isOverride = false;
     bool isFinal = false;
@@ -268,6 +276,11 @@ struct StPouSignature {
     std::string extendsName;
     bool isAbstract = false;   // FUNCTION_BLOCK ABSTRACT：不能实例化
     bool isFinal = false;      // FUNCTION_BLOCK FINAL：不能被 EXTENDS
+    // ---- OOP M2：INTERFACE / IMPLEMENTS（纯编译期约束）----
+    // FB 声明的接口清单（FUNCTION_BLOCK … IMPLEMENTS I1, I2，声明序）。编译期由
+    // ValidateClass 核对"接口存在、且本类沿继承链把接口的每个方法都实现掉（签名一致）"。
+    // INTERFACE 自身的签名里放它自己的方法（methods），extendsName 是父接口。
+    std::vector<std::string> implementsNames;
     // FB 的全部**状态**成员（含沿 EXTENDS 链继承来的，基类在前），供：
     //   · 派生 FB 编译时重建基类的声明（槽的创建与初值）；
     //   · 方法体内 "__self.成员"（含私有成员）的类型解析。
@@ -414,6 +427,11 @@ struct StCompileResult {
     bool isFinal = false;
     std::vector<StFbMember> fbMembers;
     std::vector<StMethodInfo> methodDecls;
+    // ---- OOP M2：INTERFACE / IMPLEMENTS ----
+    // FUNCTION_BLOCK 声明的接口清单（IMPLEMENTS 后面的名字，声明序）。宿主把它带进
+    // catalog，编辑器据此展示"本 FB 实现了哪些接口"。INTERFACE 自己的方法表就是
+    // methodDecls（它的方法没有体，只有签名）。
+    std::vector<std::string> implementsNames;
     // 本 FB 声明的方法的独立编译产物（按声明序）。宿主把每条的 sig 推进 catalog、
     // 体推进链接目录，方法才能被装载期展开。
     std::vector<StMethodResult> methods;

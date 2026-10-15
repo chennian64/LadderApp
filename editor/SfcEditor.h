@@ -36,6 +36,22 @@ struct SfcAssistGroup {
     QStringList words;
 };
 
+// ---- 在线"置步 / 复位步"（CODESYS 的 activate step）----
+// SFC 的图元上没有"一个可写变量"（转换条件是一段表达式、步是一个状态），所以它的
+// 对等入口是把该步的**编译产物状态槽** `$SFC_<pou>_X_<步名>` 当强制目标下发
+// （见 ieccore 的 SfcStepActivationVarName）：运行期强制表会吞掉步状态方程的写入，
+// 该步就停在被置的状态上，撤强制后恢复自然演化。
+// 画布只交出"步名 + 想要的状态"，具体落到哪条通路（本机仿真强制表 / 本机运行时 /
+// 设备 LA1 的 ForceVars）由宿主那一份 writeOrForceVar 判 —— 与 FBD 的写值/强制同一
+// 口径，画布不复算第二套。
+enum class SfcStepActivate {
+    Activate,     // 置步（激活）：X 强制 TRUE，保持激活
+    Deactivate,   // 复位步（失活）：X 强制 FALSE，保持失活
+    Release,      // 释放置步：撤强制，回到自然演化
+};
+using SfcStepActivateHook =
+    std::function<bool(const QString& stepName, SfcStepActivate what, QString* why)>;
+
 // 未声明变量的红色：走 EditorSettings 的"未声明变量"角色（选项→编辑器页可配；
 // 深浅主题各一套，默认即原来的亮红/暗红），与 ST/IL/FBD/LD 同一来源
 inline QColor SfcUndeclaredColor()
@@ -81,6 +97,9 @@ public:
     // Entry/exit action cells (CODESYS E/X): names from the action table
     QString entryAction() const { return m_entryAction; }
     QString exitAction() const { return m_exitAction; }
+    // Element comment (CODESYS' per-element "Comment" attribute): descriptive only,
+    // shown in the tooltip. Never read by the compiler.
+    QString comment() const { return m_comment; }
     const std::vector<SfcActionAssoc>& actions() const { return m_actions; }
 
     // 步本体 + 动作块的高度（不含选中态虚线框的外扩）—— 摆位/间距用它，
@@ -95,6 +114,7 @@ public:
     void setTimeout(const QString& t, const QString& f);
     void setMinTime(const QString& t);
     void setEdgeActions(const QString& entry, const QString& exit);
+    void setComment(const QString& c);   // element comment (tooltip only; see comment())
     void SyncFromChart(const SfcStep& s);
     // 在线监视：该步当前激活（画布点亮）
     void setLive(bool on) { m_live = on; update(); }
@@ -113,6 +133,10 @@ public:
     void setBreakpoint(bool on, bool off);
     bool hasBreakpoint() const { return m_breakpoint; }
     bool breakpointOff() const { return m_breakpointOff; }
+    // 在线"置步/复位步"：该步的编译产物状态槽被强制表压住 -> 红底反白 "F" 角标
+    // （与 FBD 画布 / LD 的 DrawForceBadge 同色同形）。纯显示，不改任何执行结果。
+    void setForced(bool on) { if (m_forced == on) return; m_forced = on; update(); }
+    bool isForced() const { return m_forced; }
 
     QRectF boundingRect() const override;
     void paint(QPainter* painter, const QStyleOptionGraphicsItem* option,
@@ -140,11 +164,13 @@ private:
     bool m_marked{false};     // diagnostic attachment: this step has an error (red dot lower-right; see setMarked)
     bool m_breakpoint{false};       // canvas breakpoint (see setBreakpoint)
     bool m_breakpointOff{false};    // disabled: mark kept, no stop
+    bool m_forced{false};           // 在线置步/复位步：状态槽在强制表里（见 setForced）
     // 这次按下到底挪没挪（挪了才发 chartChanged：单击选中不该把文件标脏）
     bool m_dragMoved{false};
     std::vector<SfcActionAssoc> m_actions;
     QString m_timeout, m_timeoutFlag;   // 步超时（编译期校验成对给出）
     QString m_minTime, m_entryAction, m_exitAction;   // MinTime + entry/exit cells
+    QString m_comment;                                // element comment (tooltip only)
     SfcChart m_subchart;                // 宏步的子图（空 = 普通步）
 };
 
@@ -161,8 +187,12 @@ public:
     QStringList fromIds() const { return m_from; }
     QStringList toIds() const { return m_to; }
     QString condition() const { return m_condition; }
+    // Element comment (CODESYS' per-element "Comment" attribute): descriptive only,
+    // shown in the tooltip. Never read by the compiler.
+    QString comment() const { return m_comment; }
     int priority() const { return m_priority; }   // 0 = 未指定（按图形顺序）
     void setCondition(const QString& c);
+    void setComment(const QString& c);   // element comment (tooltip only; see comment())
     void setPriority(int p);
     // Condition language (IEC 61131-3 6.5): empty or "ST" = ST expression,
     // "IL" = IL instruction list (model field SfcTransition::language). The
@@ -225,6 +255,7 @@ private:
     qreal jumpNameWidth() const;    // jump 目标名实际宽（elide 到 160 以内；非 jump 为 0）
     SfcScene* m_scene{nullptr};
     QString m_id, m_condition;
+    QString m_comment;         // element comment (tooltip only)
     QString m_language;        // condition language (""/ST | "IL", see above)
     QStringList m_from, m_to;
     int m_priority{0};
@@ -307,6 +338,10 @@ public:
     // menu) grey out accordingly.
     // same as above; returns the new step item (drops open its dialog right away), null = refused
     SfcStepItem* AddStepAbove(SfcStepItem* below);
+    // 设为初始步（对侧 SetInitStepCommand）：置这一个、清其余 —— 图里因此永远不会
+    // 被点成 0 个初始步（步对话框那一侧的 Contains 护栏说的是同一件事）。
+    // 返回假 = 没改动（它本来就是初始步）或在线只读态。
+    bool MakeInitialStep(SfcStepItem* step);
     // Insert another "transition + step" on the transition's source side = a new choice-branch leg
     // (CODESYS' Insert Branch Left/Right). Bus lines need no manual drawing: rebuildBuses groups
     // "multiple single-target transitions out of one source step" and the bar appears by itself.
@@ -423,6 +458,16 @@ public:
     // debugger while the root canvas shows nothing). True = something changed.
     bool ClearBreakpoints();
 
+    // ---- 在线"置步 / 复位步"（CODESYS 的 activate step；见 SfcStepActivate）----
+    // 宿主注入出口：画布只交出"步名 + 想要的状态"，落哪条通路由宿主的 writeOrForceVar 判。
+    void setStepActivateHook(SfcStepActivateHook hook) { m_stepActivate = std::move(hook); }
+    bool HasStepActivateHook() const { return static_cast<bool>(m_stepActivate); }
+    // 对某一步执行置步/复位/释放。没有出口（离线/宿主没给）时返回 false 并把原因写进 why ——
+    // 菜单路径据此弹原因，自检据此断言"画布交给宿主的是步名 + 状态"。
+    bool activateStep(const QString& stepName, SfcStepActivate what, QString* why);
+    // 被强制压住的步名（小写）集合 -> 画 "F" 角标。空集合 = 全部撤净（停机/断开）。
+    void setForcedSteps(const QSet<QString>& lowerStepNames);
+
     // 只读查询：按步 id 找步图元（JumpTargetName 等自由助手也要用）
     SfcStepItem* stepById(const QString& id) const;
     // same, by transition id (the context menu's "insert branch" and the self-test use it as the anchor)
@@ -471,6 +516,7 @@ private:
     QMap<QString, QString> m_lastStepTimes;
     BodyScanner m_bodyScan;             // 动作体未声明扫描器（可空 = 不标）
     NameGate m_nameGate;                // 属性提交的校验闸门（宿主注入；空 = 不校验）
+    SfcStepActivateHook m_stepActivate; // 在线置步/复位步出口（宿主注入；空 = 不提供，见 setStepActivateHook）
     bool m_updatingLinks{false};        // updateLinks 重入保护
     bool m_locked{false};               // 在线监视/调试态只读（见 SetLocked）
     // 连线按转换分组（并行分支一个转换多条；data(1)=转换 id）
@@ -495,7 +541,9 @@ public:
     // Renders the full scene content (not just the viewport) into one pixmap so
     // EditorWindow can treat every graphical page uniformly: grab full image,
     // page it. Empty pixmap on an empty chart.
-    QPixmap RenderFullCanvas() const;
+    // keepOut：导出位图像素坐标下的内容保留区（打印分幅按坐标避让切线用，
+    // 见 SceneKeepOut.h）。给 nullptr 时行为与既有一致。
+    QPixmap RenderFullCanvas(QVector<QRect>* keepOut = nullptr) const;
 
     // 在线监视/调试态：整张 SFC 图转只读（宿主在 applyMonitorStateToTabs 里下发）。
     // 点亮激活步、缩放、取值都不受影响。
@@ -545,6 +593,14 @@ public:
     void SetBodyScanner(SfcScene::BodyScanner scan);
     // 属性提交（转换条件/动作名/动作体）的校验闸门，转交给场景（见 SfcScene::setNameGate）
     void SetNameGate(SfcScene::NameGate gate);
+    // 在线"置步/复位步"出口（宿主注入，转交画布；见 SfcScene::setStepActivateHook）
+    void SetStepActivateHook(SfcStepActivateHook hook) {
+        m_scene->setStepActivateHook(std::move(hook));
+    }
+    // 被强制压住的步名（小写）-> 画 "F" 角标（见 SfcScene::setForcedSteps）
+    void SetForcedSteps(const QSet<QString>& lowerStepNames) {
+        m_scene->setForcedSteps(lowerStepNames);
+    }
 
     // ---- 在线监视：当前激活步点亮（主窗口 monitorVars 下发）----
     // names = 激活步的步名（小写）；空集合 = 取消（停机/断开）

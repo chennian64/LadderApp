@@ -3,8 +3,10 @@
 // 声明表 / VAR..END_VAR 源码 双形态互切），下半为"实现"（语句体，带断点边栏/
 // 补全/暂停行高亮的 StEditor）。
 //
-// 全文 = 头行（PROGRAM/FUNCTION_BLOCK/FUNCTION 名）+ 定义部分（VAR...END_VAR）
+// 全文 = 头行（PROGRAM/FUNCTION_BLOCK/FUNCTION/INTERFACE 名）+ 定义部分（VAR...END_VAR）
 //      + 实现部分 + END_... 结束部分；Text() 随时重组完整 ST 源码。
+// INTERFACE 是例外：没有定义部分，方法签名（METHOD…END_METHOD）整段落在实现区，
+// 定义面板收起（见 SplitText 的 kind 分支）。
 // 断点/暂停行以全文相对行为准：实现编辑器行号 = 全文相对行 - BodyOffset()。
 #include <QWidget>
 #include <QMap>
@@ -58,7 +60,7 @@ private:
         QString body;     // 实现部分（语句体）
         QString endPart;  // END_... 及其后内容
     };
-    static Split SplitText(const QString& text);
+    static Split SplitText(const QString& text, ladderapp::PouKind kind);
     static QString StripComments(const QString& line, bool* inComment);
 
     PouDeclPane* m_decl{nullptr};

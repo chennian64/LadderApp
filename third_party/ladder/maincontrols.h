@@ -96,6 +96,29 @@ public:
     // 转换而来（type/addr 空、local=-1 未知）—— 两种来源对助手是同一形状
     // （LdOperandCandidate 定义在 ldmicro.h，本文件不重复声明）。
     static QVector<LdOperandCandidate> OperandEntries();
+    // ---- 输入助手的类型过滤规则（纯函数：对话框与自检共用同一份口径）----
+    // 候选里出现过的类型（去重、保留原拼法、按小写键序）——"类型"下拉的条目
+    // （不含"全部类型"那一项）。纯名表返回空表（助手据此不摆下拉）。
+    static QStringList OperandTypeChoices(const QVector<LdOperandCandidate>& entries);
+    // "类型"下拉的预选下标（0 = "全部类型"，i+1 = types[i]）：type 空、或没命中
+    // 任何类型 -> 0。**没命中就退回"全部类型"**是有意的 —— 期望类型可能在本 POU
+    // 里一个实例都没有（FBD 盒实例名就是这种：实例名不必是已声明变量），预选到
+    // 一个空类型只会让助手一开就是空列表。
+    static int OperandTypeComboIndex(const QStringList& types, const QString& type);
+    // 单个候选在给定类型过滤下是否入选：type 空 = 不过滤；否则按大小写不敏感
+    // 比对候选自带的 type（候选没类型 = 不入选 —— 过滤开着时不给"类型未知"的
+    // 名字开后门，否则过滤形同虚设）。
+    static bool OperandMatchesType(const LdOperandCandidate& e, const QString& type);
+    // 候选的"档位"归属（纯函数：对话框与自检共用同一份口径）。返回值：
+    //   0 = 局部变量 / 1 = 全局变量 / 2 = 关键字 / -1 = 不成组（平铺）
+    // CODESYS 的 VariableTextCellContext 把关键字摆成**独立的一档**
+    //（InputAssistantKeywordsCategory，恒独立于 SeparateLocalAndGlobalVars）；
+    // SeparateLocalAndGlobalVars 只管局部/全局那一刀。我方原先把"关键字成组"
+    // 绑在 iaSeparateScopes 上，于是默认（分离关）关键字只能混在平表里 ——
+    // keywordGroup 把它解耦出来。纯名表（local 全 -1，老宿主）恒 -1：没有
+    // 作用域就谈不上分档。
+    static int OperandGroupOf(const LdOperandCandidate& e, bool separateScopes,
+                              bool keywordGroup);
     static void AttachOperandCompleter(QLineEdit* edit);
     // Panel-side export of the operand input assistant (the "..." button). Like
     // Dialogs::ShowInsertAssistant, Dialogs::ShowOperandAssistant is not in
@@ -105,6 +128,12 @@ public:
     static bool ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
                                      const QString& title, const QString& cur,
                                      QString* out, QWidget* parent = nullptr);
+    // 带类型过滤的重载：编辑点知道期望类型时给 filter.type，助手按它预选"类型"
+    // 下拉（候选没带类型/该类型一个都没有时自动退回"全部类型"）。
+    static bool ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
+                                     const QString& title, const QString& cur,
+                                     QString* out, QWidget* parent,
+                                     const LdOperandFilter& filter);
     // 老签名（纯名表）保留：外部调用方不必跟着改；内部转成结构化候选
     // （type/addr 空、local 未知）。
     static bool ShowOperandAssistant(const QStringList& words, const QString& title,
@@ -474,6 +503,10 @@ public:
                       bool cs, bool whole);
     // F7：接受在线更改（重拍基线、清外圈）
     void AcceptOnlineChanges();
+    // 回退到在线基线（= 不接受这些改动）。返回假 = 还没有基线可退。
+    bool RejectOnlineChanges();
+    int  OnlineDiffCount() const;
+    bool HasOnlineBaseline() const;
     bool NeedSave()const{return _needSave;}
     // 置脏标志（CHANGING_PROGRAM 的副作用之一，见 ProgramChanged）：
     // 编辑命令改过程序就置位、保存流程清位。原在 private 段；uitest 的

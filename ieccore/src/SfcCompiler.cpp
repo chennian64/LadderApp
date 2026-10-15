@@ -25,6 +25,13 @@
 //   步超时 —— 步连续激活达 timeout 后把 timeoutFlag（工程变量）写 1，否则写 0。
 //   步的 T（累计激活时间，毫秒）= X ? now - t0 : 0，只在文本里出现 <步>.T 或该步
 //   带超时监视时才维护；t0（进入时刻）同样按需装订。
+//
+// 运行期标志（CODESYS FlagDefinition 15 项，本文件 0~0.8 节与 4e/5.5 节发射）：
+//   SFCInit/SFCReset 重初始化、SFCPause/SFCQuitError 冻结跳拍、SFCTrans 单拍
+//   脉冲、错误三元组 SFCError/SFCErrorStep/SFCErrorPOU（步超限时置，初始化/
+//   暂停/确认时清）、SFCCurrentStep 当前步名、tip 族（SFCTip/SFCTipMode +
+//   TipEdge/TipSave 两个内部辅助槽）的单步与条件闸。槽名契约见 SfcFlags.hpp；
+//   用户条件/动作体里的裸标志名经改名表落回有效目标（工程同名变量优先）。
 #include "ladderapp/iec/SfcCompiler.hpp"
 
 #include <cctype>
@@ -133,6 +140,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         r.ok = false;
         r.ops.clear();
         r.elementSpans.clear();
+        r.flagSlots.clear();
         return r;
     };
     auto warn = [&](const std::string& context, const std::string& msg,
@@ -503,6 +511,24 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         std::map<std::string, std::string> minGateVar;          // MinTime gate memo
         int childSeq = 0;
     };
+    // ---- SFC 运行期标志：有效写目标解析（边界见 SfcFlags.hpp 的 SfcFlagTarget）----
+    // 每个已实现标志一行记账进 r.flagSlots（宿主/监控表/单测的对账面具）。
+    // 与下面 buildUnit 的文本接管必须同一边界：工程变量表命中同名 → 不接管、
+    // 机制写工程变量（CODESYS"标志即变量"）；否则接管、机制写内部槽。
+    // 类型不符（给得出声明表时核对）直接编译失败 —— STRING 标志落到 INT 变量上
+    // 会被解释器按 Str 形态改写槽，那是静默换值，比报错坏得多。
+    std::map<int, std::string> flagSlot;   // SfcFlag(int) -> 有效写目标
+    for (SfcFlag f : SfcImplementedFlags()) {
+        std::string tgt, terr;
+        bool bound = false;
+        if (!SfcFlagTarget(pouName, f, externalVars, externalDecls, &tgt, &bound,
+                           &terr)) {
+            err("POU " + pouName + " 的 SFC 标志", terr);
+            return fail();
+        }
+        flagSlot[static_cast<int>(f)] = tgt;
+        r.flagSlots.push_back({SfcFlagName(f), SfcFlagType(f), tgt, bound});
+    }
     std::deque<Unit> units;   // deque：递归构建时引用稳定（push_back 不作废引用）
     {
         // 步名可当布尔量引用（IEC：步的状态变量就是步名）：条件写 `IF Step3 THEN`、
@@ -574,6 +600,22 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                         u.renames[ToLowerCopy(sy.tPlain)] = sy.tVar;
                     }
                 }
+                // SFC 运行期标志（CODESYS FlagDefinition）：POU 级、各单元共享
+                // 同一组目标。裸名进 ext/改名表，与步名同一条边界：撞上工程
+                // 变量、被调 POU 名、或已被同名步接管就不接管（工程变量优先时
+                // 用户文本写的裸名本来就指向该变量，机制写的也是它）。
+                // unitFlags 是下面 decls / ilCtx 两个消费点的同源名单 ——
+                // 同一判断只在这里做一次，避免三处走样。
+                std::vector<SfcFlag> unitFlags;
+                for (SfcFlag sf : SfcImplementedFlags()) {
+                    const std::string nm = SfcFlagName(sf);
+                    const std::string low = ToLowerCopy(nm);
+                    if (extLower.count(low) != 0 || pouLower.count(low) != 0) continue;
+                    if (u.renames.count(low) != 0) continue;   // 同名步已接管
+                    unitFlags.push_back(sf);
+                    if (extSeen.insert(low).second) u.ext.push_back(nm);
+                    u.renames[low] = flagSlot[static_cast<int>(sf)];
+                }
                 if (externalDecls != nullptr) {
                     u.decls = *externalDecls;
                     for (const auto& kv : u.visible) {
@@ -581,6 +623,8 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                         if (!kv.second.tPlain.empty())
                             u.decls.emplace_back(kv.second.tPlain, "TIME");
                     }
+                    for (SfcFlag sf : unitFlags)
+                        u.decls.emplace_back(SfcFlagName(sf), SfcFlagType(sf));
                     u.declsPtr = &u.decls;
                 }
                 // IL 动作体：步名以 BOOL、.T 合成名以 TIME 进宿主声明表的副本
@@ -592,6 +636,9 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                         if (!kv.second.tPlain.empty())
                             u.ilCtx.externals.push_back(IlVarDecl{kv.second.tPlain, "TIME"});
                     }
+                    for (SfcFlag sf : unitFlags)
+                        u.ilCtx.externals.push_back(
+                            IlVarDecl{SfcFlagName(sf), SfcFlagType(sf)});
                     u.hasIl = true;
                 }
                 for (const auto& s : ch.steps)
@@ -599,6 +646,8 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             };
         buildUnit(c, nullptr, nullptr);
     }
+    // 根图（u.pre == "$SFC_" + pouName）的 X 槽就是 SfcStepActivationVarName 的口径 ——
+    // 编辑器/运行期拿它做"置步"的强制目标（外部激活入口），改动这里的拼法要同步那条契约。
     auto xVarOf = [](const Unit& u, const std::string& nm) { return u.pre + "_X_" + nm; };
     auto pVarOf = [](const Unit& u, const std::string& nm) { return u.pre + "_P_" + nm; };
     auto tVarOf = [](const Unit& u, const std::string& nm) { return u.pre + "_T_" + nm; };
@@ -692,6 +741,28 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         o.name3 = n3;
         o.literal = lit;
         ops.push_back(std::move(o));
+    };
+    // 字符串槽写字面量（STRING 标志：SFCCurrentStep/SFCErrorStep/SFCErrorPOU）。
+    // aux=0 = 不截断：内部槽没有声明容量这一真相源（CODESYS 的 STRING[80]
+    // 截断在这里没有对应物，宁可不截）；绑到工程变量时同理，声明表只给类型。
+    auto EmitStr = [&](const std::string& slot, const std::string& text) {
+        IrOp o;
+        o.op = ir::OP_SET_VAR_TO_STR;
+        o.name1 = slot;
+        o.literal = IrValue::FromStr(text);
+        o.aux = 0;
+        ops.push_back(std::move(o));
+    };
+    // "RETURN"（跳过本拍）：先发占位 JMP，收尾时统一回填到段尾指令下标
+    // （解释器 case 255 = 结束本 POU）。Init/Pause/QuitError 三个块用它。
+    std::vector<size_t> retJumps;
+    auto EmitRet = [&]() {
+        retJumps.push_back(ops.size());
+        Emit(ir::OP_JMP);
+    };
+    // SFC 运行期标志的有效写目标（工程同名变量优先，见 SfcFlags.hpp）
+    auto F = [&](SfcFlag f) -> const std::string& {
+        return flagSlot[static_cast<int>(f)];
     };
 
     // （步名接管、外部名表、声明表、IL 上下文都已并进各 Unit —— 见上。）
@@ -857,23 +928,88 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         return true;
     };
 
+    // ---- 0. 运行期标志段（CODESYS 生成式 ST 的周期头；对侧段序见
+    // SFCImplementationsCollector.Implementations：tip 沿 → Init/Reset →
+    // Pause/QuitError → TransFlag → …）----
+    // 本实现每拍都发全套（对侧按标志开关裁剪；标志槽闲着时各发射恒等空操作，
+    // 少一处"开了开关才生效"的隐藏分支）。now 提前到本节：重初始化/冻结块
+    // 要写 t0（对侧 _t := TIME()）。
+    const std::string rootPre = "$SFC_" + pouName;
+    const std::string tipEdge = SfcTipEdgeVarName(pouName);
+    const std::string tipSave = SfcTipSaveVarName(pouName);
+    {
+        const std::string nt = rootPre + "_ntip";
+        Emit(kNot, nt, tipSave);
+        Emit(kAnd, tipEdge, F(SfcFlag::Tip), nt);       // TipEdge := SFCTip AND NOT TipSave
+        Emit(kVarToVar, tipSave, F(SfcFlag::Tip));      // TipSave := SFCTip
+    }
+    const std::string now = rootPre + "_now";
+    Emit(ir::OP_TIME_NOW, now);
+
+    // ---- 0.1 SFCInit / SFCReset 重初始化（CODESYS _sbInitResetFlag + initFlagCode）----
+    // 语义：清错误三元组 → 所有步按 initial 复位（根图按 initial 赋值、子图步
+    // 一律归零 —— 子图方程里的宿主 gate 下一拍会兜底）→ t0 刷新使激活时间从 0
+    // 起算（对侧：非初始步 _t := TIME()、激活时后继 ._t := TIME()/.t := t#0ms
+    // 的合并等价）→ SFCCurrentStep := '<初始步>'（对侧只有初始步追加这一行）。
+    // Init 额外**跳过本拍**（RETURN）；Reset 重初始化后本拍继续自然演化
+    // （条件读到的就是刚复位的 X，与对侧一致）。
+    // 已知单缓冲差异：对侧 Init 跳段尾时 x := _x（可见状态提交）也跳过，Init 的
+    // 效果晚一拍可见；本实现直接写 X，当拍即生效（与第 1 节首周期门控同一边界）。
+    {
+        std::string initStepName;
+        for (const auto& s : c.steps)
+            if (s.initial) { initStepName = s.name; break; }
+        const std::string ir = rootPre + "_initrst";
+        Emit(kVarToVar, ir, F(SfcFlag::Init));
+        Emit(kOr, ir, ir, F(SfcFlag::Reset));
+        Emit(kIfBitSet, ir);
+        Emit(kVarToLit, F(SfcFlag::Error), "", "", 0);
+        EmitStr(F(SfcFlag::ErrorStep), "");
+        EmitStr(F(SfcFlag::ErrorPOU), "");
+        for (const auto& s : c.steps)
+            Emit(kVarToLit, xVarOf(units.front(), s.name), "", "", s.initial ? 1 : 0);
+        for (size_t ui = 1; ui < units.size(); ++ui)
+            for (const auto& s : units[ui].ch->steps)
+                Emit(kVarToLit, xVarOf(units[ui], s.name), "", "", 0);
+        for (const auto& s : c.steps)
+            Emit(kVarToVar, rootPre + "_t0_" + s.name, now);
+        if (!initStepName.empty()) EmitStr(F(SfcFlag::CurrentStep), initStepName);
+        Emit(kEndIf);
+        Emit(kIfBitSet, F(SfcFlag::Init));             // IF SFCInit THEN RETURN
+        EmitRet();
+        Emit(kEndIf);
+    }
+
+    // ---- 0.2 SFCPause / SFCQuitError（CODESYS _sbPauseFlag）----
+    // 两者同构：清错误三元组 + 刷新 t0（对侧每步 _t := TIME()：暂停期间 T 保持
+    // 现值不增长，释放后从 ~0 重新起算）+ 跳过本拍其余全部 —— 条件、步方程、
+    // 动作全不跑，整棵树冻结。SFCQuitError 在对侧仅错误标志启用时才生成这段，
+    // 这里恒发（标志闲置 = 恒假）。
+    for (int pi = 0; pi < 2; ++pi) {
+        Emit(kIfBitSet, F(pi == 0 ? SfcFlag::Pause : SfcFlag::QuitError));
+        Emit(kVarToLit, F(SfcFlag::Error), "", "", 0);
+        EmitStr(F(SfcFlag::ErrorStep), "");
+        EmitStr(F(SfcFlag::ErrorPOU), "");
+        for (const auto& s : c.steps)
+            Emit(kVarToVar, rootPre + "_t0_" + s.name, now);
+        EmitRet();
+        Emit(kEndIf);
+    }
+
+    // ---- 0.3 SFCTrans := FALSE（CODESYS _sbTransFlag）----
+    // 每拍先清、转换触发段（5.5）再置 1 —— 它是"本拍有转换发生"的单拍脉冲。
+    // 刻意放在 pause 块之后：暂停拍不清（对侧段序如此；释放后第一拍由这里收尾）。
+    Emit(kVarToLit, F(SfcFlag::Trans), "", "", 0);
+
     // ---- 1. 首周期初始化（根图） ----
     // 子图的初始步不在这里：它们的进入由宿主步的激活沿驱动（见各单元的状态方程），
     // 于是"首次进入 / 失活后再进入"共用同一条路径。
-    const std::string rootPre = "$SFC_" + pouName;
     const std::string init = rootPre + "_INIT";
     Emit(kIfBitClear, init);
     for (const auto& s : c.steps)
         Emit(kVarToLit, xVarOf(units.front(), s.name), "", "", s.initial ? 1 : 0);
     Emit(kSetBit, init);
     Emit(kEndIf);
-
-    // ---- 1.5 时基 ----
-    // now = 解释器逻辑时钟（毫秒，按基周期推进）。定时限定符一律拿它算截止时刻：
-    // 既不用 SfcCompiler::cycleUs_（段可能挂在比基周期更慢的任务上，per-cycle 计数
-    // 会跑快），也不用墙上时钟（selftest/单步里无法确定性复现）。
-    const std::string now = rootPre + "_now";
-    Emit(ir::OP_TIME_NOW, now);
 
     // ---- 1.6 步累计激活时间 T = X ? now - t0 : 0（每一步都维护） ----
     // Why no longer "on demand": the canvas' "step online time" is a regular online-watch criterion
@@ -1008,6 +1144,15 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     // ---- 2~4. 逐单元发射（条件/fire、优先级互斥、步方程、装订、定时量）----
     // 顺序 = units 的 DFS 序（父图先于子图）：子图方程读宿主步的 X 时读到的是
     // 本拍刚更新过的值 —— 宿主刚激活的那一拍子图的初始步就能进来。
+    // transFlags：转换触发处的标志置位清单（CODESYS _sbTransitionAssignment 的
+    // 位置在动作体之后、步提交之前，所以这里只记账、5.5 节才发射），每项 =
+    // (触发条件 effVars, 后继步名)。多后继（分叉）只记**最后一个**目标名：
+    // 对侧的 _stFlags 逐个后继追加、后者覆盖前者，顺序 ST 下最后者胜。
+    struct TransFlagSet {
+        std::string cond;
+        std::string target;   // SFCCurrentStep := '<target>'
+    };
+    std::vector<TransFlagSet> transFlags;
     for (size_t ui = 0; ui < units.size(); ++ui) {
         Unit& u = units[ui];
         const SfcChart& ch = *u.ch;
@@ -1022,6 +1167,21 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 return fail();
             std::string condVar;
             if (!CompileCondition(u, t, static_cast<int>(i), &condVar)) return fail();
+            // tip 族改写（CODESYS GenerateTransCondition，SFCTip 启用时）：
+            //   ((cond) AND NOT SFCTipMode OR __SFCTipEdge)
+            // 语义：TipMode 置真 = 单步模式，普通条件被闸断、只有 SFCTip 按钮的
+            // 上升沿能推进（TipEdge）；TipMode 为假时 TipEdge 是叠加在条件上的
+            // 强制触发。标志闲置（全 0）时恒等于 cond —— 对侧按开关裁剪，这里
+            // 恒发，行为等价。
+            {
+                const std::string tw = u.pre + "_tw" + std::to_string(i);
+                const std::string tn = u.pre + "_tn" + std::to_string(i);
+                Emit(kVarToVar, tw, condVar);
+                Emit(kNot, tn, F(SfcFlag::TipMode));
+                Emit(kAnd, tw, tw, tn);
+                Emit(kOr, tw, tw, tipEdge);
+                condVar = tw;
+            }
             // fire = 条件 AND 所有源步激活（多源 = 并行汇合，IEC 双横线语义）
             // Source-step contribution for steps with MinTime: X AND T >= MIN
             // (CODESYS: outgoing transitions are not judged before the minimum
@@ -1088,6 +1248,22 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 Emit(kAnd, ef, ef, nb);
             }
             effVars[i] = ef;
+        }
+
+        // ---- 2.6 转换触发标志记账（发射在 5.5：CODESYS 的 TransitionAssignment
+        // 位于动作体之后、步提交之前）----
+        // 条件用**优先级互斥后**的 effVars：被抑制的转换不算"发生了转换"
+        // （对侧靠 IF/ELSE 的分支结构达到同一效果）。SFCCurrentStep 记最后一个
+        // 目标步名（分叉时对侧逐个后继追加、最后者胜）。
+        for (size_t i = 0; i < ch.transitions.size(); ++i) {
+            const SfcTransition& t = ch.transitions[i];
+            std::string target;
+            for (const auto& tid : t.to) {
+                const auto it = u.idName.find(tid);
+                if (it != u.idName.end()) target = it->second;   // 最后者胜
+            }
+            if (target.empty()) continue;
+            transFlags.push_back({effVars[i], target});
         }
 
         // ---- 3. 步状态方程 ----
@@ -1258,6 +1434,15 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         // 限值每拍取一次（字面量写进槽；变量按声明名读，与动作时间同口径）；
         // 监视位 = X AND T >= lim：到点写 1，未到/失活写 0。timeoutFlag 是工程
         // 变量（不是内部量），每拍都写 —— 步离开、重启都会回到 0。
+        //
+        // 同一 lim 同时驱动 CODESYS 的 MaxTime 错误三元组（VisitStep 的
+        // "IF SFCEnableLimit AND step.t >= max THEN" 分支）：激活且超限时写
+        // SFCError := TRUE / SFCErrorStep := '<步>' / SFCErrorPOU := '<POU>'。
+        // timeout 字段就是 MaxTime 的输入（模型里没有第二个时间字段），现有
+        // timeoutFlag 监视与三元组是两个独立输出、互不影响。
+        // 门控（对侧结构）：SFCEnableLimit 总闸（默认 0 = 不报，HMI/用户代码置 1
+        // 武装）；SFCTipMode 置真 = 单步调试期，暂停报错（对侧 IF NOT SFCTipMode）。
+        // 每拍满足即写（不是沿）—— 与对侧一致。
         for (const auto& s : ch.steps) {
             if (s.timeout.empty()) continue;   // 校验已保证与 timeoutFlag 成对
             const std::string lim = u.pre + "_lim_" + s.name;
@@ -1284,6 +1469,19 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             Emit(kIfVarGrtVar, lim, tVarOf(u, s.name));   // lim > T → 还没到
             Emit(kElse);
             Emit(kVarToLit, flagName, "", "", 1);
+            Emit(kEndIf);
+            Emit(kEndIf);
+            // CODESYS MaxTime 错误三元组（与上面共用本拍刚写的 lim 槽）
+            Emit(kIfBitSet, xVarOf(u, s.name));
+            Emit(kIfVarGrtVar, lim, tVarOf(u, s.name));   // lim > T → 还没到
+            Emit(kElse);
+            Emit(kIfBitSet, F(SfcFlag::EnableLimit));
+            Emit(kIfBitClear, F(SfcFlag::TipMode));
+            Emit(kVarToLit, F(SfcFlag::Error), "", "", 1);
+            EmitStr(F(SfcFlag::ErrorStep), s.name);
+            EmitStr(F(SfcFlag::ErrorPOU), pouName);
+            Emit(kEndIf);
+            Emit(kEndIf);
             Emit(kEndIf);
             Emit(kEndIf);
         }
@@ -1422,6 +1620,17 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         }
     }
 
+    // ---- 5.5 转换触发标志（CODESYS _sbTransitionAssignment 的位置：动作体
+    // 之后、步提交之前）----
+    // 每拍由 5 的动作体先读 SFCCurrentStep —— 读到的是上一拍的值（对侧同序：
+    // 动作在 TransitionAssignment 之前），下一拍起才是新的当前步名。
+    for (const auto& tf : transFlags) {
+        Emit(kIfBitSet, tf.cond);
+        Emit(kVarToLit, F(SfcFlag::Trans), "", "", 1);
+        EmitStr(F(SfcFlag::CurrentStep), tf.target);
+        Emit(kEndIf);
+    }
+
     // ---- 6. 步上一拍状态 ----
     // 每单元各存一份：P = 上一拍结束时的 X。放在全部方程与动作体之后 —— 下一拍
     // 读的 P 就是这一拍结束的 X（激活/离开沿与子图 _pe 都靠它）。
@@ -1429,6 +1638,10 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         for (const auto& s : u.ch->steps)
             Emit(kVarToVar, pVarOf(u, s.name), xVarOf(u, s.name));
 
+    // ---- 收尾：RETURN 占位回填到段尾（Init/Pause/QuitError 的"跳过本拍"）----
+    // 目标 = 紧随其后的 END_OF_PROGRAM 下标：解释器 case 255 = 结束本 POU。
+    for (size_t idx : retJumps)
+        ops[idx].literal = IrValue(static_cast<long long>(ops.size()));
     Emit(kEndOfProgram);
 
     if (!r.errors.empty()) return fail();

@@ -14,8 +14,11 @@
 #include <sstream>
 
 #include "ladderapp/common/IrModel.hpp"   // ShortestRealText（实型常量导出文本）
+#include "ladderapp/common/StDecl.hpp"    // ParseStDecls（ST POU 的接口在源码里）
 #include "ladderapp/common/XmlLite.hpp"
 #include "ladderapp/iec/FbdModel.hpp"
+#include "ladderapp/iec/PlcOpenSfc.hpp"   // SFC 体的导入导出（IEC 61131-10）
+#include "ladderapp/iec/PlcOpenLd.hpp"    // LD 体的导入导出（IEC 61131-10）
 
 namespace ladderapp {
 namespace {
@@ -343,11 +346,20 @@ const char* BodyTagOf(PouLanguage l) {
 
 // ST/IL 源码的 xhtml 容器（PLCopen 约定 body 文本住在 xhtml 命名空间里）
 void WriteBodyText(Writer& w, const char* tag, const std::string& text) {
+    // ppx:formattedText 要求正有一个 xhtml 命名空间的子元素。用 <xhtml:p> 而不是
+    // 裸 <xhtml>：后者落在 <project> 声明的默认命名空间（plcopen）里，schema 不收。
     w.Open(tag);
-    w.Open("xhtml", {{"xmlns:xhtml", "http://www.w3.org/1999/xhtml"}});
+    w.Open("xhtml:p", {{"xmlns:xhtml", "http://www.w3.org/1999/xhtml"}});
     w.Cdata(text);
     w.Close();
     w.Close();
+}
+// formattedText 正文：新写的是 <xhtml:p>，老档/第三方文件可能写裸 <xhtml>，
+// 两者都收（读侧的回退只影响自家老文件，不影响导出）。
+std::string ReadFmtBody(const Node& b) {
+    const Node* x = b.Child("xhtml:p");
+    if (x == nullptr) x = b.Child("xhtml");
+    return x != nullptr ? x->text : b.text;
 }
 
 // ---- FBD 图 <-> XML ----
@@ -371,19 +383,30 @@ std::string ClsNorm(const std::string& cls) {
 // FbdPinsFromIface - argument-for-argument identical to the FbdCompiler call
 // that assembles call-block pins.
 // The export side uses it to write real pin names for non-built-in blocks (POU
-// calls): an ST POU declares its interface in source (vars is empty), so such
-// blocks keep the old behavior (no pin names).
+// calls). Interface source of truth: IL/FBD/SFC/LD POUs keep it in `vars`; an
+// ST POU declares it in the source text (vars stays empty), so we parse the
+// text with ParseStDecls. That is the same priority the editor uses
+// (localVarNamesOf: ST -> source, others -> vars); without it an ST FB called
+// from an FBD graph would export blocks with no pin names at all.
 std::map<std::string, FbdPouPins> BuildPouPinMap(const ProjectDoc& doc) {
     std::map<std::string, FbdPouPins> map;
     for (const auto& p : doc.pous) {
-        if (p.kind == PouKind::Program) continue;   // only FB/FUNCTION can be called as blocks
+        // only FB/FUNCTION can be called as blocks; INTERFACE is a compile-time
+        // contract with no implementation, so it is not a callable block either.
+        if (p.kind == PouKind::Program || p.kind == PouKind::Interface) continue;
         const bool isFunc = (p.kind == PouKind::Function);
+        const std::vector<VarDecl>* decls = &p.vars;
+        std::vector<VarDecl> parsed;
+        if (p.language == PouLanguage::St && p.vars.empty()) {
+            parsed = ParseStDecls(p.text).vars;
+            decls = &parsed;
+        }
         std::string ret;
         if (isFunc)
-            for (const auto& v : p.vars)
+            for (const auto& v : *decls)
                 if (Lower(v.name) == Lower(p.name)) { ret = v.name; break; }
         std::vector<std::string> in, out, io;
-        for (const auto& v : p.vars) {
+        for (const auto& v : *decls) {
             if (v.cls.empty()) continue;
             if (!ret.empty() && v.name == ret) continue;   // the return value does not take a formal-parameter slot
             const std::string c = ClsNorm(v.cls);
@@ -471,14 +494,18 @@ void WriteFbdBody(Writer& w, const FbdGraph& g,
             w.Leaf("expression", n.label);
             w.Close();
         } else if (n.kind == "out") {
+            // fbdObjects 的 outVariable 子元素顺序是**固定的**：
+            // position, connectionPointIn(minOccurs=0), expression(必填), addData,
+            // documentation。表达式写在连线之前 —— 反过来的话按 schema 校验的
+            // 阅读器会直接拒收整个文件。
             w.Open("outVariable", {{"localId", n.id}});
             pos(w, n.x, n.y);
-            w.Leaf("expression", n.label);
             w.Open("connectionPointIn");
             for (const auto& e : g.edges)
                 if (e.to == n.id)
                     WriteConnection(w, e);
             w.Close();
+            w.Leaf("expression", n.label);
             w.Close();
         } else if (n.kind == "const") {
             w.Open("inVariable", {{"localId", n.id}});
@@ -692,7 +719,7 @@ bool ExportPlcOpenXml(const ProjectDoc& doc, const std::string& projectName,
     result.warnings.clear();
     Writer w;
     w.Header();
-    w.Open("project", {{"xmlns", "http://www.plcopen.org/xml/tc6/0201"},
+    w.Open("project", {{"xmlns", "http://www.plcopen.org/xml/tc6_0201"},
                        {"xmlns:xhtml", "http://www.w3.org/1999/xhtml"}});
     w.Open("fileHeader");
     w.Leaf("companyName", "LadderApp");
@@ -749,18 +776,47 @@ bool ExportPlcOpenXml(const ProjectDoc& doc, const std::string& projectName,
     // on BuildPouPinMap)
     const auto pouPins = BuildPouPinMap(doc);
     for (const auto& p : doc.pous) {
-        if (p.language == PouLanguage::Ld || p.language == PouLanguage::Sfc ||
-            p.language == PouLanguage::Ir) {
+        // INTERFACE 在 PLCopen（IEC 61131-10）交换格式里没有对应表示：schema 的
+        // pouType 只有 program / functionBlock / function。如实报"未导出"比悄悄按
+        // program 导出去强 —— 后者再导入回来就变成一个空程序，用户完全看不出丢了东西。
+        if (p.kind == PouKind::Interface) {
             result.warnings.push_back(
-                "POU '" + p.name + "'（" +
-                std::string(p.language == PouLanguage::Ld ? "LD" : p.language == PouLanguage::Sfc ? "SFC" : "IR") +
-                "）不支持 PLCopen 交换，未导出 —— 请用 .ldproj 保存完整工程");
+                "POU '" + p.name + "'（INTERFACE）在 PLCopen 交换格式里没有对应表示，"
+                "未导出 —— 请用 .ldproj 保存完整工程");
+            continue;
+        }
+        if (p.language == PouLanguage::Ir) {
+            result.warnings.push_back(
+                "POU '" + p.name + "'（IR，无源码的编译产物）不支持 PLCopen 交换，"
+                "未导出 —— 请用 .ldproj 保存完整工程");
+            continue;
+        }
+        // CFC（连续功能图）在 IEC 61131-10 / PLCopen TC6 里**没有对应图元**：
+        // schema 的 body 只收 ST/IL/FBD/LD/SFC。对侧 CODESYS 也没有 CFC↔FBD 转换器
+        // （refs/codesys-cfc 全树无 converter），故没有可照抄的降级口径。
+        // 这里的取舍与 INTERFACE/IR 同一条：**如实拒绝**比降级出去强 —— 无论是
+        // 导成空 body（再导入变成一个看不出丢了东西的空 POU）还是硬塞进 FBD
+        // （会静默丢页/网标/反馈环/选择器·合成器），都是"看着成功其实错了"的事故源。
+        if (p.language == PouLanguage::Cfc) {
+            result.warnings.push_back(
+                "POU '" + p.name + "'（CFC）在 PLCopen 交换格式里没有对应图元，"
+                "未导出 —— 请用 .ldproj 保存完整工程");
             continue;
         }
         w.Open("pou", {{"name", p.name}, {"pouType", PouTypeText(p.kind)}});
         // interface：LD/IL/FBD/SFC 的声明表在 vars；ST 的声明长在源码里（不拆）
         if (p.language != PouLanguage::St && !p.vars.empty())
             WriteInterface(w, p.vars, result);
+        // SFC：命名动作体住在 POU 级 <actions>（schema 的 pou 序列：interface →
+        // actions → transitions → body），图元里的 <actionBlock> 只按名引用。
+        SfcChart sfcChart;
+        if (p.language == PouLanguage::Sfc) {
+            std::string jerr;
+            if (!SfcFromJson(p.sfc, sfcChart, jerr) && !jerr.empty())
+                result.warnings.push_back("POU '" + p.name + "' 的 SFC 数据读不出来（" +
+                                          jerr + "），body 为空");
+            WriteSfcActions(w, sfcChart, result);
+        }
         w.Open("body");
         if (p.language == PouLanguage::St || p.language == PouLanguage::Il) {
             WriteBodyText(w, BodyTagOf(p.language), p.text);
@@ -771,6 +827,10 @@ bool ExportPlcOpenXml(const ProjectDoc& doc, const std::string& projectName,
                 result.warnings.push_back("POU '" + p.name + "' 的 FBD 数据读不出来（" +
                                           jerr + "），body 为空");
             WriteFbdBody(w, g, pouPins);
+        } else if (p.language == PouLanguage::Sfc) {
+            WriteSfcBody(w, sfcChart, result);
+        } else if (p.language == PouLanguage::Ld) {
+            WriteLdBody(w, p.ladder, result);
         }
         w.Close();   // body
         w.Close();   // pou
@@ -852,11 +912,10 @@ bool ImportPlcOpenXml(const std::string& xmlText, ProjectDoc& doc,
                             p.language = PouLanguage::Il;
                         } else if (tag == "fbd") {
                             p.language = PouLanguage::Fbd;
-                        } else if (tag == "ld" || tag == "sfc") {
-                            result.warnings.push_back(
-                                "POU '" + p.name + "' 的 " + b.name +
-                                " body 不支持导入（本项目 LD/SFC 请用 .ldproj）");
-                            continue;
+                        } else if (tag == "sfc") {
+                            p.language = PouLanguage::Sfc;
+                        } else if (tag == "ld") {
+                            p.language = PouLanguage::Ld;
                         } else {
                             result.warnings.push_back("POU '" + p.name +
                                                       "' 的 body 类型 <" + b.name +
@@ -867,12 +926,22 @@ bool ImportPlcOpenXml(const std::string& xmlText, ProjectDoc& doc,
                             FbdGraph g;
                             ReadFbdBody(b, g, result);
                             p.fbd = FbdToJson(g);
+                        } else if (p.language == PouLanguage::Sfc) {
+                            SfcChart chart;
+                            ReadSfcBody(b, chart, result);
+                            if (const Node* acts = pn->Child("actions"))
+                                ReadSfcActions(*acts, chart, result);
+                            p.sfc = SfcToJson(chart);
+                        } else if (p.language == PouLanguage::Ld) {
+                            // LD 的骨架扩展挂在 body 级 addData 上，所以传 body
+                            nlohmann::json ladder;
+                            ReadLdBody(*body, ladder, result);
+                            p.ladder = ladder;
                         } else {
-                            // ST/IL：xhtml 容器里的文本（CDATA 已拼进 text）。
+                            // ST/IL：formattedText 容器里的文本（CDATA 已拼进 text）。
                             // Writer 的文本容器不落缩进，所以这里就是源码本体；
                             // 第三方文件的排版空白用 TrimPad 宽容收下。
-                            const Node* x = b.Child("xhtml");
-                            p.text = x != nullptr ? x->text : b.text;
+                            p.text = ReadFmtBody(b);
                         }
                     }
                 }

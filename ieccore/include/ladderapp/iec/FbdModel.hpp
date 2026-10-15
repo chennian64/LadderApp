@@ -22,7 +22,9 @@ struct FbdBlockInfo {
     bool boolOut;         // 主输出是否布尔（0/1）
 };
 
-// v1 支持的功能块库（与 IR 指令一一对应）
+// FBD 支持的功能块库。多数块与 IR 指令一一对应；MIN/MAX 是例外 —— 它们由编译器
+// 降级成"比较 + 条件拷贝"的一小段**既有** Op（与 ST/IL 侧的 EmitSharedBuiltin 同一条
+// 语义），因此不占新的运行期算子、也不需要三个后端各加一条分派。
 const std::vector<FbdBlockInfo>& FbdBlockLibrary();
 const FbdBlockInfo* FbdFindBlock(const std::string& type);
 
@@ -53,7 +55,7 @@ bool FbdIsRealTypeText(const std::string& t);
 // only for these; the compiler rejects extraInputs on anything else.
 bool FbdBlockExtensible(const std::string& type);
 
-// ---- POU 块（blockType = 一个 POU 名，而不是 22 个内建块之一）----
+// ---- POU 块（blockType = 一个 POU 名，而不是 24 个内建块之一）----
 //
 // 引脚表规则只有一条，提到 FbdModel 是为了让**编译器与编辑器画布共用**：两边
 // 各算一套就会出现"编译认这个块、画布按 2 进 1 出画"的错位 —— 工程文件里存

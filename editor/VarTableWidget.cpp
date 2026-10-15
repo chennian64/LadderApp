@@ -191,12 +191,26 @@ VarTableWidget::VarTableWidget(bool global, QWidget* parent, bool stMode)
     });
     connect(btnDel, &QPushButton::clicked, this, [this] {
         const auto rows = m_table->selectionModel()->selectedRows();
+        // 先把被删行的名字收下来：removeRow 之后行号重排，事后再认领就只剩"表变了"。
+        // 空名行跳过（没有对应变量，重构侧无对象可删）。
+        QStringList deleted;
+        for (const auto& mi : rows) {
+            const int r = mi.row();
+            if (r < 0 || r >= m_table->rowCount()) continue;
+            if (QTableWidgetItem* it = m_table->item(r, m_colName)) {
+                const QString nm = it->text().trimmed();
+                if (!nm.isEmpty()) deleted << nm;
+            }
+        }
         m_updating = true;
         for (int i = rows.size() - 1; i >= 0; --i)
             m_table->removeRow(rows[i].row());
         m_updating = false;
         snapshotNames();   // 行号变了：旧名快照跟着重排
         emit changed();
+        // 专门的"这些变量没了"信号（对齐文档 §6.2）：宿主据此做删变量重构。
+        // 只在真有删除时发；changed() 先发但语义只是"表变了"。
+        if (!deleted.isEmpty()) emit variablesDeleted(deleted);
     });
 
     connect(m_table, &QTableWidget::cellChanged, this,

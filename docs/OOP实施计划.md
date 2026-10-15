@@ -6,8 +6,10 @@
 > **POU 子对象（动作/方法/属性/转移，五类语言全开）已于 2026-06 交付**：
 > 属性以"POU 外部子对象 + Get/Set 页签"形态落地（CODESYS"添加对象"风格），不是原 M2 设想的
 > 源码内 `PROPERTY` 声明，见第五节与第十节。
+> **M2（INTERFACE / IMPLEMENTS）已于 2026-10-14 交付** —— 纯编译期契约约束，不改运行期；
+> 落地记录见第十一节。
 > 本文原为实施设计，现保留并补上落地时的偏差（见第九节）。
-> 仍遗留 IEC 61131-10 的 LD/SFC 图形交换、以及 M2 剩余的 INTERFACE/IMPLEMENTS。
+> 仍遗留 IEC 61131-10 的 LD/SFC 图形交换。
 
 ---
 
@@ -17,7 +19,7 @@
 |---|---|---|
 | **OOP M1**（METHOD/EXTENDS/THIS/SUPER/OVERRIDE/ABSTRACT/FINAL） | ✅ 已交付（2026-10-01） | 落地方式与偏差见第九节；静态分派，未引入运行期对象模型 |
 | **POU 子对象**（动作/方法/属性/转移） | ✅ 已交付（2026-06） | 四类成员 × 五种语言；PROGRAM/FUNCTION_BLOCK 可挂，FUNCTION 不可；落地见第十节 |
-| **OOP M2 剩余**（INTERFACE/IMPLEMENTS） | ❌ 未实现，方案见第五节 | 纯编译期约束，报错文案点名拒绝。原 M2 中的 PROPERTY 已随 POU 子对象交付（形态偏差见第十节） |
+| **OOP M2**（INTERFACE/IMPLEMENTS） | ✅ 已交付（2026-10-14） | 纯编译期契约约束：接口不产码、不进装载、不可调用；报错文案点名拒绝。落地记录见第十一节。原 M2 中的 PROPERTY 已随 POU 子对象交付（形态偏差见第十节） |
 | IEC 61131-10 的 LD/SFC 图形交换 | ❌ 明确跳过（导出/导入都点名警告） | 自有图形模型（嵌套串并联容器、无坐标）与 PLCopen 的"平面图元 + 显式连线 + 坐标"差异大。需要先做 **LD 自动布局器**（树 → (col,row) 栅格）与**导入侧图重构**（平面边集 → 串并联折叠）。FBD 同构度高，做 LD 时建议顺带核对其坐标往返 |
 | 真虚分派（运行期动态绑定） | ❌ 永不做（架构上明确放弃） | 见第六节 |
 
@@ -135,7 +137,7 @@ M1 落地后做，均为编译期约束，不改运行时。工作量约为 M1 �
 > `PROPERTY P : T` 声明，而是 CODESYS"添加对象 → 属性…"的 **POU 外部子对象**：
 > 属性在设备树里挂在宿主 POU 下，打开是一个含 Get/Set 两个子页签的页签组，Get/Set
 > 各可独立选择五种语言。语义仍等价于编译 `_Get/_Set` 两个展平 FUNCTION（见第十节）。
-> **INTERFACE / IMPLEMENTS 仍未实现**。
+> **INTERFACE / IMPLEMENTS 已于 2026-10-14 交付**（落地记录见第十一节）。
 
 ## 六、明确不做：真虚分派（M3）
 
@@ -220,3 +222,66 @@ M1 落地后做，均为编译期约束，不改运行时。工作量约为 M1 �
    LD 的 ST_CALL 盒与 FBD 的 POU 块可按展平名选择，实例/块标签即接收者。
 7. **回归锚点**：`oop_test.cpp`（图形成员、图形方法、外部 LD/FBD 调用）与
    `sfc_test.cpp` 第 16 节（命名转移/宿主动作）；runtime/editor `--selftest` 均输出 OK。
+
+---
+
+## 十一、M2 INTERFACE / IMPLEMENTS 落地记录（2026-10-14）
+
+原设计（第五节 / 3.3 表格最后一行）就是"**纯编译期约束，不做运行期表示**"，落地时严格照此执行：
+接口是**方法签名的集合**，没有体、不产码、不进装载、不可实例化、不可调用；FUNCTION_BLOCK 用
+`IMPLEMENTS` 声明实现，编译器核对签名。**运行期一行没动** —— 无对象模型、无虚表、无间接调用。
+
+### 11.1 语义口径
+
+| 项 | 口径 |
+|---|---|
+| `INTERFACE I` … `END_INTERFACE` | 新 POU 种类 `StPouKind::Interface`（`PouKind::Interface`）。体内只允许 `METHOD` 声明（签名），任何语句/实现体一律编译期点名拒绝 |
+| 接口方法 | 只收 `VAR_INPUT` / `VAR_OUTPUT` / `VAR_IN_OUT`；返回类型 + 形参逐项参与契约比对 |
+| `FUNCTION_BLOCK B IMPLEMENTS I` | 契约**沿继承链累积**：基类声明过的 `IMPLEMENTS` 对派生类同样有效；抽象类可以把契约留给派生类 |
+| 契约核对 | 沿接口 `EXTENDS` 链收方法全集 → 沿 FB 链找实现 → 返回类型与形参逐项比对；缺一项即点名报错（`FailUnresolved(..., ifaceName)`，接口不存在时点名接口名） |
+| 不可调用 | 表达式位（`EmitPouCall`）与语句位（`EmitCallStmtResolved`）各一条守卫，文案统一指向"请声明一个实现了它的 FUNCTION_BLOCK 实例来调用" |
+| 不进装载 | 接口编译产物是空 ops，装载期**显式跳过** `linkedPous` 并打一条装载日志。留空体条目会让"接口被调用"在装载期静默变成"什么都不做" |
+| 不可作为变量类型 | 沿用既有类型系统路径点名拒绝（`不能作为变量类型`） |
+
+### 11.2 分层接线（每层都有关键点）
+
+1. **stengine**：`StPouKind` 加 `Interface`；`StMethodInfo` 加 `params`（契约比对用）；`StPouSignature`
+   加 `implementsNames`；`StProgram` 加 `implementsNames` + `implementsPos`。关键字表加
+   `INTERFACE / END_INTERFACE / IMPLEMENTS`；`ParseInterfaceMethod` 收签名、拒实现体（修饰符两处
+   位置都查）。`ValidateClass` 末尾第 4 段做 IMPLEMENTS 契约核对；`Run` 开头对接口短路（不产码）。
+   顺带修了 `SplitPous` 一个既有缺陷：`FUNCTION_BLOCK ABSTRACT X` 曾被登记成 `"ABSTRACT"`。
+2. **模型层**：`PouKind` 加 `Interface`；`SynthesizeMemberPous` 跳过接口（接口不挂子对象）。
+   `LoadPou` 里把接口的 `language` 归一为 **ST** —— 接口是纯声明（无体、无图形表示），归一免得下游
+   按 language 分派时走进"非 ST 的 FB/FUNCTION"那条假定有体可编的路。
+3. **运行时**：`SignatureOfPouDoc` 三目链补 Interface（否则静默落成 FunctionBlock）；登记循环里
+   接口 `continue`（不进 linkedPous）+ 装载日志（**这是"漏跳过"唯一的外部可观测点** —— 接口编译
+   产物是空 ops、不进执行段，没有日志的话漏跳过零症状）。
+4. **编辑器**：`CompileFbBatch` 结果循环跳过接口（不进 linked/builds —— 留空体条目会让 LD/FBD
+   画布能在 ST_CALL 候选表里选到它）；`addMember` 与 LD 成员保存期编译循环一并跳过；设备树
+   `PouKindSuffix` 出 `ITF` + 虚线框 `pou_itf` 图标；`PouDialogs` 加"接口（INTERFACE）"种类并把
+   语言锁到 ST；`StPouEditor::SplitText` 显式定死"接口没有定义段"（`BodyOffset()` 不漂，方法体内
+   断点映射才准），`Load` 里隐藏定义面板；`StTokens.h` / `VarScope.cpp` 词表同步。
+5. **ieccore**：`FbdCompiler::pouSig` 把接口当作"不存在"（否则按 FB 发一条指向空体的调用，编辑期
+   看不出、装载期才以"未定义的 POU"暴露且文案对不上）；`PlcOpenXml` 不导出接口并给一条警告
+   （PLCopen 交换格式里接口没有对应表示）。
+
+### 11.3 判据
+
+- **单元**：`test/unit/oop_test.cpp`（接口 `IMPLEMENTS` 契约、签名不一致点名、接口不可调用——
+  表达式位与语句位各一条、接口不进 `linkedPous`）；`test/unit/runtime_load_test.cpp` 新增 4 组
+  端到端（真 `RuntimeEngine::LoadAndCompile`：装载日志 + 契约合规跑通、契约违规致命、不可调用
+  致命、不可作为变量类型致命）；`test/unit/fbd_test.cpp` 新增 FBD 块引用接口名 → 编译期点名拒绝。
+- **编辑器自检**：`editor/SelfTest.cpp` 新增 case **5t** —— 接口 ST 编辑器往返（文本一致、定义面板
+  隐藏、定义区内容为空、变量表为空）+ FUNCTION_BLOCK 对照。
+- **灵敏度**：F1–F10 十次翻转全部精确命中（改坏生产码 → 判据必红；恢复 → 必绿）：
+  `StCodegen::Run` 接口短路 / `ValidateClass` IMPLEMENTS 段 / 表达式位守卫 / 语句位守卫 /
+  `ParseInterfaceMethod` 体拒绝 / runtime 接口跳过+日志 / `m_decl->setVisible` /
+  `SplitText` 接口分支 / `PouKindFromName` 的 INTERFACE 映射 / `FbdCompiler::pouSig` 过滤。
+  其中 F10 的判据特意钉在**点名的 `未知功能块类型` 错误**上而非笼统 `!r.ok`：过滤被拿掉后接口会
+  按 FB 走引脚校验、仍然 `!r.ok`（引脚越界），只断言 `!r.ok` 翻转不会判红。
+
+### 11.4 与 CODESYS 的差异（有意保留）
+
+- **不做运行期多态**：接口变量/接口参数不存在（FB 实例本来就不是值），所以 `IThing` 只能出现在
+  `IMPLEMENTS` 声明位。这是静态去虚化架构的直接推论（见第三节 3.1），不是遗漏。
+- **接口不进 PLCopen XML 导出**：给警告而不是静默丢弃；完整工程请用 `.ldproj`。

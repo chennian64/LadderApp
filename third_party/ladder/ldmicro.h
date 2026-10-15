@@ -811,6 +811,12 @@ struct LdOperandCandidate {
     QString addr;
     int local = -1;   // 1 局部 / 0 全局 / 2 关键字；-1 = 未知
 };
+// 输入助手的类型过滤（可选）：候选带类型（结构化表）时，对话框多一个"类型"
+// 下拉，把候选按 type 收窄。type 非空 = 按它**预选**（编辑点知道期望类型时给，
+// 例如盒实例名单元格给块类型）；纯名表（type 全空）不显示下拉。
+struct LdOperandFilter {
+    QString type;   // 预选类型（空 = 全部类型）
+};
 struct StCallPouInfo {
     QString name;
     bool isFunctionBlock = false;
@@ -823,6 +829,11 @@ struct StCallPouInfo {
     QString doc;                                   // 文档面板正文
     QString version;                               // "初始"列：库, 版本 (厂商)
     int     insertCmd = 0;   // 非 0：内置元件，落地走 ProcessMenu；0：ST 调用盒
+    // Project-owned POU (not an imported library): the "POU" category and its
+    // filtering key off this data anchor, NOT the library text (that is
+    // tr("Project POUs"), which follows the UI language - matching on it in
+    // the library would drop the whole category on an English UI).
+    bool    isProjectPou = false;
     QString retType;                               // FUNCTION: return type text
                                                    // (empty for FB); the shared
                                                    // realness source for both the
@@ -870,6 +881,11 @@ public:
         const QVector<LdOperandCandidate>& entries,
         const QString& title, const QString& cur, QString* out,
         QWidget* parent = nullptr);
+    // 带类型过滤的重载（编辑点知道期望类型时给 filter.type；见 LdOperandFilter）
+    static BOOL ShowOperandAssistant(
+        const QVector<LdOperandCandidate>& entries,
+        const QString& title, const QString& cur, QString* out,
+        QWidget* parent, const LdOperandFilter& filter);
     static void ShowConfDialog(void);
     static BOOL ShowSimpleDialog(QString title, int boxes, QStringList labels,
         DWORD numOnlyMask, DWORD alnumOnlyMask, DWORD fixedFontMask, char **dests,

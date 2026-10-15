@@ -48,6 +48,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <cstdio>
+#include <utility>          // --uitest：FBD 图标闸门返回 (有图标数, 出框数)
 
 #include "AppLanguage.h"   // UI language: install the translator at startup per preference/system locale
 #include "EditorWindow.h"
@@ -67,6 +68,7 @@
 #include "PouDialogs.h"    // --shot：四类"添加对象"对话框出图
 #include "ProjectExplorer.h"  // --shot：设备树展开成员节点
 #include "SfcEditor.h"      // 步编辑对话框直开（--shot 截图的兜底路径）
+#include "SfcFlagPanel.h"   // --uitest：SFC 运行期标志面板（行结构/喂帧映射/输入按钮回绝）
 #include "FbdEditor.h"      // FBD 画布缩放自检
 #include "Theme.h"
 #include "ToolboxWidget.h"
@@ -84,6 +86,7 @@
 #include "AddVarDialog.h" // 未声明闸门取证：认出"就地添加变量"框并点「添加」
 #include "PouDeclPane.h"  // 同上：断言名字真进了当前 POU 的变量声明表
 #include <QTableWidget>
+#include <QTableWidgetItem>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMenuBar>
@@ -99,12 +102,16 @@
 #include "EtherCatConfigDialog.h"
 #include "ProjectExplorer.h"
 #include "SelfTest.h"
+#include "DiffView.h"      // 工具→比较 POU… 的嵌入 diff 视图（闸门 lddiff）
+#include "SfcDiff.h"       // SFC 元素级 diff 适配（闸门 sfcdiff）
+#include "ProjectDiff.h"   // 项目级比较（闸门 prjdiff）
 #include "export.h"
 #include "ldmetrics.h"     // P1 度量族：metrics_match_consts 探针读 INSN_PIN_PITCH 等
 #include "ladderapp/common/ProjectDoc.hpp"
 #include "ladderapp/common/IrModel.hpp"   // SetDisplayRadix（显示进制的持久化还原）
 #include "ladderapp/iec/FbdModel.hpp"
 #include "ladderapp/iec/SfcModel.hpp"
+#include "ladderapp/iec/SfcFlags.hpp"   // SfcImplementedFlags/SfcFlagName：标志面板与 sfc_test 同一本契约
 
 #ifdef Q_OS_WIN
 #define WIN32_LEAN_AND_MEAN
@@ -7565,6 +7572,24 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                         mc->AcceptOnlineChanges();   // re-baseline, clear
                         t7 += (ldCanvas->m_onlineDiff.empty() &&
                                ldCanvas->m_onlineBaseValid) ? 1 : 0;     // 3
+                        // 在线对照的**两条收口**都得有入口（此前只有 --shot 探针调过
+                        // AcceptOnlineChanges，用户看完外圈没有任何菜单可点）。
+                        // 这里先重放同一处改动，再走"回退到基线"，画布必须回到原名。
+                        std::strcpy(firstC->d.contacts.name, "Q9");
+                        ldCanvas->MarkContentDirty();
+                        PumpEvents(150);
+                        ldCanvas->grab();          // diff pass again
+                        const bool menuAnchors =
+                            window.findChild<QAction*>(QStringLiteral("ewAcceptOnlineAct")) != nullptr &&
+                            window.findChild<QAction*>(QStringLiteral("ewRejectOnlineAct")) != nullptr;
+                        t7 += menuAnchors ? 1 : 0;                        // 4
+                        const bool rejected = mc->RejectOnlineChanges();
+                        PumpEvents(150);
+                        ldCanvas->grab();          // 让回退后的画布重画一次
+                        char afterReject[MAX_NAME_LEN];
+                        std::strcpy(afterReject, firstC->d.contacts.name);
+                        t7 += (rejected && std::strcmp(afterReject, oldName) == 0 &&
+                               mc->OnlineDiffCount() == 0) ? 1 : 0;       // 5
                         std::strcpy(firstC->d.contacts.name, oldName);
                         // F6: parallel eval chips ride the online grab
                         ldCanvas->MarkContentDirty();
@@ -7578,8 +7603,8 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                     }
                 }
                 std::fprintf(stderr,
-                    "f7_online_diff: %s (判据=%d/3 有触点=%d)\n",
-                    (f7Ran && t7 == 3) ? "PASS" : "FAIL", t7, f7Ran ? 1 : 0);
+                    "f7_online_diff: %s (判据=%d/5 有触点=%d)\n",
+                    (f7Ran && t7 == 5) ? "PASS" : "FAIL", t7, f7Ran ? 1 : 0);
                 std::fflush(stderr);
             }
 
@@ -11083,6 +11108,204 @@ static int GateCaseFbd(EditorWindow& window, UiFilm& film)
     closeCell();
     film.Grab();
 
+    // ---- 就地单元格 -> 输入助手的类型过滤预选（FBD 侧唯一给得出期望类型的一跳）----
+    // 带状态盒的实例名单元格编辑的是一个 FB 实例，块类型就是天然的收窄条件；宿主必须
+    // 把它交给助手。SelfTest 5j 只钉规则本身（FbdInlineTypeHint / 类型表 / 匹配 / 预选
+    // 下标），"BeginInlineEdit 真的存下了它"这一跳只有真开页签走得到。
+    {
+        FbdBaseItem* stateful = nullptr;
+        QString stType;
+        for (const auto& n : fe->Graph().nodes) {
+            if (n.kind != "block") continue;
+            auto* blk = qobject_cast<FbdBlockItem*>(scene->itemById(QString::fromStdString(n.id)));
+            if (blk == nullptr || !blk->HasState()) continue;
+            stateful = blk;
+            stType = blk->blockType();
+            break;
+        }
+        if (stateful == nullptr) {
+            std::fprintf(stderr, "uitest[fbdtype]: FBD 夹具里没有带状态块（实例名单元格无从验证）\n");
+            ++bad;
+        } else {
+            // 落点取实例名行（方框底边上方 2px）：一格一落点，BeginInlineEdit 现在按
+            // 位置判"是哪一格"，随意指一个点就可能开到类型格上去。
+            const QPointF instPos = stateful->mapToScene(
+                QPointF(stateful->boundingRect().center().x(),
+                        stateful->boundingRect().bottom() - 2.0));
+            fe->BeginInlineEdit(stateful, instPos);
+            PumpEvents(200);
+            const bool cellOpen = fe->InlineEditing();
+            const bool isInstance = fe->inlineCell() == FbdInlineCell::Instance;
+            const QString hint = fe->inlineTypeHint();
+            fe->EndInlineEdit();
+            PumpEvents(120);
+            std::printf("uitest[fbdtype]: 块=%s 单元格=%s 格型=%s 预选类型=%s\n",
+                        stType.toUtf8().constData(), cellOpen ? "是" : "否",
+                        isInstance ? "实例名" : "其它", hint.toUtf8().constData());
+            std::fflush(stdout);
+            if (!cellOpen || !isInstance || hint != stType) {
+                std::fprintf(stderr,
+                             "uitest[fbdtype]: 盒实例名单元格没把块类型交给输入助手"
+                             "（块=%s 格型=%s 实得=[%s]）\n",
+                             stType.toUtf8().constData(),
+                             isInstance ? "实例名" : "其它",
+                             hint.toUtf8().constData());
+                ++bad;
+            }
+            // 宿主注入的两条在线出口都在（写值/强制 + 释放强制）。缺一条就是画布上
+            // 摆得出一项、点了却没反应 —— 释放强制此前正是这样没有入口。
+            if (!fe->HasValueHooks()) {
+                std::fprintf(stderr,
+                             "uitest[fbdtype]: FBD 画布没拿到写值/释放强制两条宿主出口\n");
+                ++bad;
+            }
+        }
+    }
+
+    // ---- 就地单元格补口：块**类型名**格 与 常量**值**格（CODESYS 把两者都做成 NWLTextCell）----
+    // 提交走 FbdScene::CommitInlineText 出口（无头下真敲键盘不可靠，与 uitest 里其它画布
+    // 跳同一做法）。改完必须还原：闸门跑完，夹具那份工程要还是原样。
+    {
+        int cellBad = 0;
+        FbdBlockItem* blk = nullptr;
+        for (const auto& n : fe->Graph().nodes) {
+            if (n.kind != "block") continue;
+            auto* b = qobject_cast<FbdBlockItem*>(scene->itemById(QString::fromStdString(n.id)));
+            if (b == nullptr) continue;
+            blk = b;
+            break;
+        }
+        const QString typeBefore = blk != nullptr ? blk->blockType() : QString();
+        const QString typeWant =
+            typeBefore.compare(QStringLiteral("TON"), Qt::CaseInsensitive) == 0
+                ? QStringLiteral("TOF") : QStringLiteral("TON");
+        bool typeHit = false, typeApplied = false, typeRestored = false;
+        if (blk != nullptr) {
+            const QPointF p = blk->mapToScene(blk->TitleTextRect().center());
+            fe->BeginInlineEdit(blk, p);
+            PumpEvents(160);
+            typeHit = fe->InlineEditing() &&
+                      fe->inlineCell() == FbdInlineCell::BlockType;
+            fe->EndInlineEdit();
+            typeApplied = scene->CommitInlineText(blk, typeWant, FbdInlineCell::BlockType);
+            PumpEvents(120);
+            if (blk->blockType() != typeWant) typeApplied = false;
+            typeRestored = scene->CommitInlineText(blk, typeBefore, FbdInlineCell::BlockType);
+            PumpEvents(120);
+            if (blk->blockType() != typeBefore) typeRestored = false;
+        } else {
+            ++cellBad;   // FBD 夹具没有块 = 这一跳根本没验到
+        }
+        FbdConstItem* cst = nullptr;
+        for (const auto& n : fe->Graph().nodes) {
+            if (n.kind != "const") continue;
+            cst = qobject_cast<FbdConstItem*>(scene->itemById(QString::fromStdString(n.id)));
+            if (cst != nullptr) break;
+        }
+        bool constHit = false, constApplied = false, constSame = false, constRestored = false;
+        if (cst != nullptr) {
+            const long long v0 = cst->value();
+            const QPointF cp = cst->mapToScene(cst->boundingRect().center());
+            fe->BeginInlineEdit(cst, cp);
+            PumpEvents(160);
+            constHit = fe->InlineEditing() && fe->inlineCell() == FbdInlineCell::ConstValue;
+            fe->EndInlineEdit();
+            constApplied = scene->CommitInlineText(cst, QStringLiteral("7"),
+                                                   FbdInlineCell::ConstValue);
+            PumpEvents(120);
+            if (cst->value() != 7) constApplied = false;
+            // 同值再提交不算改动（不留空撤销步，与实例名那条同判据）
+            constSame = !scene->CommitInlineText(cst, QStringLiteral("7"),
+                                                 FbdInlineCell::ConstValue);
+            constRestored = scene->CommitInlineText(
+                cst, QString::number(v0), FbdInlineCell::ConstValue);
+            PumpEvents(120);
+            if (cst->value() != v0) constRestored = false;
+        } else {
+            ++cellBad;   // 夹具没有常量节点 = 这一跳没验到
+        }
+        if (!typeHit || !typeApplied || !typeRestored) ++cellBad;
+        if (!constHit || !constApplied || !constSame || !constRestored) ++cellBad;
+        std::printf("uitest[fbdcell]: 类型格=%s 改=%s 还原=%s 常量格=%s 常量改=%s 同值不动=%s 常量还原=%s\n",
+                    typeHit ? "是" : "否", typeApplied ? "是" : "否", typeRestored ? "是" : "否",
+                    constHit ? "是" : "否", constApplied ? "是" : "否",
+                    constSame ? "是" : "否", constRestored ? "是" : "否");
+        std::fflush(stdout);
+        if (cellBad != 0) {
+            std::fprintf(stderr,
+                         "uitest[fbdcell]: 就地单元格没接住（类型名格 / 常量值格有一条不对）\n");
+            bad += cellBad;
+        }
+        film.Grab();
+    }
+
+    // ---- A-1: 盒类型图标（CODESYS Options.ShowBoxIcon，默认开）----
+    // 三层判据：①纯映射表（画布与闸门共用 FbdBoxIconKey，大小写不敏感 / POU 无图标）；
+    // ②真开页签后逐块读回（内建块有图标、图标矩形落在包围盒内 —— FBD 图元裁在自己框里）；
+    // ③把开关关掉 → 全灭、再打开 → 全回来（证明读的是开关，不是常量真）。
+    {
+        int iconBad = 0;
+        struct { const char* type; const char* key; } kExpect[] = {
+            {"TON", "m_ton"}, {"AND", "m_and"}, {"EQ", "m_eq"}, {"R_TRIG", "m_edge_up"},
+            {"MIN", "m_min"}, {"MAX", "m_max"},     // 最值内建块（A-1 之后新增）
+            {"ton", "m_ton"},                       // 大小写不敏感（IEC 标识符）
+            {"Machine", ""}, {"", ""},              // POU 块 / 空类型 -> 无图标
+        };
+        for (const auto& e : kExpect) {
+            const QString got = FbdBoxIconKey(QString::fromLatin1(e.type));
+            if (got != QString::fromLatin1(e.key)) {
+                std::fprintf(stderr, "uitest[fbdicon]: 映射表 %s 期望[%s] 实得[%s]\n",
+                             e.type, e.key, got.toUtf8().constData());
+                ++iconBad;
+            }
+        }
+        auto countIcons = [&]() -> std::pair<int, int> {
+            int on = 0, outside = 0;
+            for (const auto& n : fe->Graph().nodes) {
+                if (n.kind != "block") continue;
+                auto* blk = qobject_cast<FbdBlockItem*>(
+                    scene->itemById(QString::fromStdString(n.id)));
+                if (blk == nullptr || !blk->HasBoxIcon()) continue;
+                ++on;
+                const QRectF ir = blk->BoxIconRect();
+                if (ir.isNull() || !blk->boundingRect().contains(ir)) ++outside;
+            }
+            return {on, outside};
+        };
+        const auto on = countIcons();
+        ladderapp::EditorSettings::SetFbdShowBoxIcon(false);
+        ladderapp::EditorSettings::NotifyEditors();
+        PumpEvents(150);
+        const auto off = countIcons();
+        ladderapp::EditorSettings::SetFbdShowBoxIcon(true);
+        ladderapp::EditorSettings::NotifyEditors();
+        PumpEvents(150);
+        const auto back = countIcons();
+        std::printf("uitest[fbdicon]: 映射表错=%d 开关开=%d 出框=%d 开关关=%d 恢复=%d\n",
+                    iconBad, on.first, on.second, off.first, back.first);
+        std::fflush(stdout);
+        if (iconBad > 0) {
+            std::fprintf(stderr, "uitest[fbdicon]: FbdBoxIconKey 映射表不符\n");
+            ++bad;
+        }
+        if (on.first < 1) {
+            std::fprintf(stderr, "uitest[fbdicon]: FBD 夹具里内建块一个图标都没有\n");
+            ++bad;
+        }
+        if (on.second > 0) {
+            std::fprintf(stderr, "uitest[fbdicon]: 图标矩形越出包围盒（会被裁）\n");
+            ++bad;
+        }
+        if (off.first != 0) {
+            std::fprintf(stderr, "uitest[fbdicon]: 开关关掉后图标还亮着\n");
+            ++bad;
+        }
+        if (back.first != on.first) {
+            std::fprintf(stderr, "uitest[fbdicon]: 开关恢复后图标没回来\n");
+            ++bad;
+        }
+    }
+
     EditorWindow::SetQuietMode(true);
     return bad;
 }
@@ -11433,6 +11656,405 @@ static int GateCaseF9(EditorWindow& window, UiFilm& film)
 // must gate what the canvas draws, flipping it back must restore at once, and Cancel must roll the
 // draft back to the on-disk value. Drives the real menu entry (exec is a nested loop, so the timer
 // interacts from inside -- same trick as the --shot dialog capture).
+// 输入助手开关组的"宿主 → 选项页"这一跳（A-2）：助手对话框本身是模态框，没法无人
+// 值守驱动（规则层由 SelfTest 5m 的纯函数钉住），但"选项页里真有这几个控件、勾选
+// 状态跟着落盘值走、翻一下 Get() 就跟着翻"这一跳只有真开对话框走得到。
+// 照 GateCaseSfcStepTime 的安全套路：**只读 + reject**，不 accept —— 免得把用户
+// 的 QSettings 连同其它选项一起重写一遍。
+static int GateCaseIaSwitches(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    QAction* optAct = nullptr;
+    for (QAction* ma : window.menuBarWidget()->actions()) {
+        if (ma->menu() == nullptr) continue;
+        for (QAction* a : ma->menu()->actions())
+            if (a->objectName() == QLatin1String("ewOptionsAct")) optAct = a;
+    }
+    if (optAct == nullptr) {
+        std::fprintf(stderr, "uitest[iasw]: 没有 工具→选项… 入口\n");
+        return 1;
+    }
+    const char* kBoxes[] = {"owIaAddressColumn", "owIaSeparateScopes", "owIaKeywords",
+                            "owIaPouCategory", "owIaKeywordCategory",
+                            "owFbdShowBoxIcon"};   // A-1 的后端早就齐了，这一行补的是入口
+    int seen = 0, mismatch = 0;
+    bool flipped = false, restored = false;
+    bool iconFlipped = false, iconRestored = false;
+    const QSettings settings;
+    const bool diskValue = settings.value(QStringLiteral("ld/iaKeywordCategory"), true).toBool();
+    QTimer closer;
+    closer.setSingleShot(true);
+    closer.setInterval(350);
+    QObject::connect(&closer, &QTimer::timeout, &closer, [&] {
+        for (QWidget* w : QApplication::topLevelWidgets()) {
+            auto* d = qobject_cast<OptionsDialog*>(w);
+            if (d == nullptr || !d->isVisible()) continue;
+            QCheckBox* kwBox = nullptr;
+            QCheckBox* iconBox = nullptr;
+            for (const char* name : kBoxes) {
+                auto* box = d->findChild<QCheckBox*>(QString::fromLatin1(name));
+                if (box == nullptr) continue;
+                ++seen;
+                if (qstrcmp(name, "owIaKeywordCategory") == 0) kwBox = box;
+                if (qstrcmp(name, "owFbdShowBoxIcon") == 0) iconBox = box;
+            }
+            if (kwBox != nullptr) {
+                // 勾选态必须是落盘值（构造时读 QSettings），翻一下 Get() 要跟着翻
+                if (kwBox->isChecked() != diskValue) ++mismatch;
+                kwBox->setChecked(!diskValue);
+                flipped = d->Get().iaKeywordCategory == !diskValue;
+                kwBox->setChecked(diskValue);
+                restored = d->Get().iaKeywordCategory == diskValue;
+            }
+            if (iconBox != nullptr) {
+                // 盒图标开关走 EditorSettings 内存态（与"显示在线步时间"同一模板）：
+                // 初值要读的是内存态，翻一下内存态要跟着翻，翻回去别把会话状态留下。
+                const bool mem = ladderapp::EditorSettings::FbdShowBoxIcon();
+                if (iconBox->isChecked() != mem) ++mismatch;
+                iconBox->setChecked(!mem);
+                iconFlipped = ladderapp::EditorSettings::FbdShowBoxIcon() == !mem;
+                iconBox->setChecked(mem);
+                iconRestored = ladderapp::EditorSettings::FbdShowBoxIcon() == mem;
+            }
+            d->reject();   // 只读：设置必须原样留在盘上
+            return;
+        }
+    });
+    closer.start();
+    optAct->trigger();
+    PumpEvents(900);
+    closer.stop();
+    std::printf("uitest[iasw]: 选项页开关组 控件=%d/6 初值不符=%d 翻转生效=%s 回读恢复=%s "
+                "图标翻转=%s 图标回读=%s\n",
+                seen, mismatch, flipped ? "是" : "否", restored ? "是" : "否",
+                iconFlipped ? "是" : "否", iconRestored ? "是" : "否");
+    std::fflush(stdout);
+    if (seen != 6) {
+        std::fprintf(stderr, "uitest[iasw]: 选项页开关缺件（实得 %d/6）\n", seen);
+        ++bad;
+    }
+    if (mismatch != 0) {
+        std::fprintf(stderr, "uitest[iasw]: 勾选态与落盘/内存值不一致\n");
+        ++bad;
+    }
+    if (!flipped || !restored) {
+        std::fprintf(stderr, "uitest[iasw]: 关键字档勾选没进 OptionsDialog::Get()\n");
+        ++bad;
+    }
+    if (!iconFlipped || !iconRestored) {
+        std::fprintf(stderr, "uitest[iasw]: 盒图标勾选没接进 EditorSettings 的读写\n");
+        ++bad;
+    }
+    film.Grab();
+    return bad;
+}
+
+// C-3: element-level neighbour chain -> arrow-key navigation + Shift extension.
+// Drives a real LD page so the wiring is covered, not just the pure rules
+// (those are case 5q): the arrow key must land on the neighbour the chain
+// reports, Shift+arrow must extend the selection instead of moving the cursor,
+// and an element with nothing on that side must stay put (a valid anchor never
+// wraps).
+static int GateCaseLdNeighbor(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    auto* tabs = window.findChild<QTabWidget*>();
+    QWidget* ldPage = nullptr;
+    if (tabs != nullptr) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->widget(i)->findChild<MainControl*>() != nullptr) {
+                ldPage = tabs->widget(i);
+                tabs->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    auto* mc = ldPage != nullptr ? ldPage->findChild<MainControl*>() : nullptr;
+    DrawWidget* canvas = nullptr;
+    if (ldPage != nullptr) {
+        for (QScrollArea* sa : ldPage->findChildren<QScrollArea*>()) {
+            if (sa->widget() != nullptr &&
+                QByteArray(sa->widget()->metaObject()->className()).contains("DrawWidget")) {
+                canvas = static_cast<DrawWidget*>(sa->widget());
+                break;
+            }
+        }
+    }
+    if (mc == nullptr || canvas == nullptr) {
+        std::fprintf(stderr, "uitest[ldnb]: LD 页/画布找不到\n");
+        return 1;
+    }
+    PumpEvents(200);
+    canvas->MarkContentDirty();
+    canvas->grab();
+    PumpEvents(200);
+
+    Circuit* cir = mc->GetCircuit();
+    auto& dm = cir->GetDisplayMatrix();
+    ElemLeaf* filler = cir->GetDisplayMatrixFiller();
+
+    auto anchorOf = [&](ElemLeaf* leaf, int* gx, int* gy) {
+        for (int y = 0; y < DISPLAY_MATRIX_Y_SIZE; y++)
+            for (int x = 0; x < DISPLAY_MATRIX_X_SIZE; x++)
+                if (dm[x][y] == leaf) { *gx = x; *gy = y; return true; }
+        return false;
+    };
+
+    // A probe element whose chain has a right neighbour, and an edge element
+    // with nothing on its left.
+    ElemLeaf* probe = nullptr;
+    ElemLeaf* right = nullptr;
+    for (int y = 0; y < DISPLAY_MATRIX_Y_SIZE && probe == nullptr; y++)
+        for (int x = 0; x < DISPLAY_MATRIX_X_SIZE; x++) {
+            ElemLeaf* e = dm[x][y];
+            if (e == nullptr || e == filler) continue;
+            if (ElemLeaf* r = cir->NeighborOf(e, Circuit::NB_RIGHT)) {
+                probe = e;
+                right = r;
+                break;
+            }
+        }
+    ElemLeaf* edge = nullptr;
+    for (int y = 0; y < DISPLAY_MATRIX_Y_SIZE && edge == nullptr; y++)
+        for (int x = 0; x < DISPLAY_MATRIX_X_SIZE; x++) {
+            ElemLeaf* e = dm[x][y];
+            if (e == nullptr || e == filler) continue;
+            if (cir->NeighborOf(e, Circuit::NB_LEFT) == nullptr) { edge = e; break; }
+        }
+
+    bool stepOk = false, shiftOk = false, edgeOk = false;
+    int extCount = 0;
+    if (probe != nullptr && right != nullptr) {
+        int px = -1, py = -1;
+        if (anchorOf(probe, &px, &py)) {
+            mc->SelectElement(px, py, SELECTED_LEFT);
+            PumpEvents(60);
+            mc->MoveCursorKeyboard(VK_RIGHTQ);
+            PumpEvents(60);
+            stepOk = (cir->GetSelected() == right);
+
+            // Shift+arrow extends: the neighbour becomes the cursor and the old
+            // element stays in the multi-selection.
+            mc->SelectElement(px, py, SELECTED_LEFT);
+            PumpEvents(60);
+            cir->ClearMultiSelection();
+            mc->SetShiftDown(true);
+            mc->MoveCursorKeyboard(VK_RIGHTQ);
+            mc->SetShiftDown(false);
+            PumpEvents(60);
+            extCount = cir->MultiSelectionCount();
+            shiftOk = (cir->GetSelected() == right) && extCount >= 1;
+        }
+    }
+    if (edge != nullptr) {
+        int ex = -1, ey = -1;
+        if (anchorOf(edge, &ex, &ey)) {
+            mc->SelectElement(ex, ey, SELECTED_LEFT);
+            PumpEvents(60);
+            ElemLeaf* before = cir->GetSelected();
+            mc->MoveCursorKeyboard(VK_LEFTQ);
+            PumpEvents(60);
+            edgeOk = (cir->GetSelected() == before);
+        }
+    }
+    cir->ClearMultiSelection();
+
+    std::printf("uitest[ldnb]: 右邻步进=%s Shift扩展=%s(多选=%d) 边界不动=%s\n",
+                stepOk ? "是" : "否", shiftOk ? "是" : "否", extCount,
+                edgeOk ? "是" : "否");
+    std::fflush(stdout);
+    if (probe == nullptr || right == nullptr) {
+        std::fprintf(stderr, "uitest[ldnb]: 夹具里找不到带右邻的元件\n");
+        ++bad;
+    } else {
+        if (!stepOk) {
+            std::fprintf(stderr, "uitest[ldnb]: 方向键没落到邻居链的右邻\n");
+            ++bad;
+        }
+        if (!shiftOk) {
+            std::fprintf(stderr, "uitest[ldnb]: Shift+方向 没有扩展选择\n");
+            ++bad;
+        }
+    }
+    if (edge == nullptr) {
+        std::fprintf(stderr, "uitest[ldnb]: 夹具里找不到左边界元件\n");
+        ++bad;
+    } else if (!edgeOk) {
+        std::fprintf(stderr, "uitest[ldnb]: 边界元件的方向键该原地不动\n");
+        ++bad;
+    }
+    film.Grab();
+    return bad;
+}
+
+// LD 嵌入 diff 视图（工具→比较 LD POU…）。宿主接线只锚定菜单项，控件层直接
+// 用合成 diff 结果建一个不 exec 的 DiffView —— 模态对话框会卡住闸门，而这里
+// 要的是"行态/计数/导航/着色"这些能稳定判定的东西。
+static int GateCaseLdDiff(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+
+    // 1) 宿主接线：工具菜单里的"比较 LD POU…"锚点必须在
+    QAction* act = window.findChild<QAction*>(QStringLiteral("ewLdDiffAct"));
+    if (act == nullptr) {
+        std::fprintf(stderr, "uitest[lddiff]: 找不到 工具→比较 LD POU… 菜单项\n");
+        ++bad;
+    }
+
+    // 2) 控件层：合成一份结果（1 处修改 + 1 处尾部新增），直接建 DiffView
+    const diffcore::Result res =
+        diffcore::Compare({"a", "b", "c"}, {"a", "x", "c", "d"});
+    QStringList lt, rt;
+    for (int i = 0; i < 3; ++i) lt << QStringLiteral("L%1").arg(i + 1);
+    for (int i = 0; i < 4; ++i) rt << QStringLiteral("R%1").arg(i + 1);
+
+    auto* view = new DiffView(res, lt, rt, QStringLiteral("A"), QStringLiteral("B"),
+                              &window);
+    // 闸门自己删：关掉 WA_DeleteOnClose，避免 close() 与 delete 双删
+    view->setAttribute(Qt::WA_DeleteOnClose, false);
+
+    const int first = diffcore::FirstDiff(res);
+    const int last = diffcore::LastDiff(res);
+    const bool rowOk = (view->rowCount() == (int)res.rows.size());
+    const bool cntOk = (view->diffCount() == 2);   // 1 Changed + 1 Added
+    const bool colOk = (view->table() != nullptr && view->table()->columnCount() == 3);
+    const bool stateOk = (view->stateOfRow(first) == (int)diffcore::StateChanged);
+    const bool selOk = (view->currentRow() == first);   // 打开时自动选中首处
+    const bool nextOk = view->goNextDiff() && view->currentRow() == last;
+    const bool prevOk = view->goPrevDiff() && view->currentRow() == first;
+
+    bool tintOk = false;
+    if (view->table() != nullptr && first >= 0) {
+        QTableWidgetItem* it = view->table()->item(first, 0);
+        tintOk = it != nullptr && it->background().color().alpha() > 0;
+    }
+    const QString sum = view->summaryText();
+
+    std::printf("uitest[lddiff]: 菜单=%s 行数=%d 计数=%d 列数=%d 首处选中=%s "
+                "下一处=%s 上一处=%s 着色=%s 摘要=\"%s\"\n",
+                act != nullptr ? "有" : "无", view->rowCount(), view->diffCount(),
+                colOk ? 3 : 0, selOk ? "是" : "否", nextOk ? "是" : "否",
+                prevOk ? "是" : "否", tintOk ? "是" : "否", qPrintable(sum));
+    std::fflush(stdout);
+
+    if (!rowOk) { std::fprintf(stderr, "uitest[lddiff]: 行数与 diff 结果不符\n"); ++bad; }
+    if (!cntOk) { std::fprintf(stderr, "uitest[lddiff]: 差异计数不对\n"); ++bad; }
+    if (!colOk) { std::fprintf(stderr, "uitest[lddiff]: 表格不是三列\n"); ++bad; }
+    if (!stateOk) { std::fprintf(stderr, "uitest[lddiff]: 首处差异的态不对\n"); ++bad; }
+    if (!selOk) { std::fprintf(stderr, "uitest[lddiff]: 打开时没选中首处差异\n"); ++bad; }
+    if (!nextOk) { std::fprintf(stderr, "uitest[lddiff]: 下一处差异没跳到新增行\n"); ++bad; }
+    if (!prevOk) { std::fprintf(stderr, "uitest[lddiff]: 上一处差异没跳回修改行\n"); ++bad; }
+    if (!tintOk) { std::fprintf(stderr, "uitest[lddiff]: 差异行没有着色\n"); ++bad; }
+
+    delete view;
+
+    film.Grab();
+    return bad;
+}
+
+// SFC element diff + project-level compare. Both are exercised on synthetic
+// documents (the fixture need not carry two SFC POUs or two project files), and
+// the host wiring is pinned on the two tool-menu anchors.
+static int GateCaseDiffExt(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+
+    QAction* ldAct = window.findChild<QAction*>(QStringLiteral("ewLdDiffAct"));
+    QAction* prjAct = window.findChild<QAction*>(QStringLiteral("ewProjectDiffAct"));
+    if (ldAct == nullptr || prjAct == nullptr) {
+        std::fprintf(stderr, "uitest[sfcdiff]: 找不到 工具→比较… 菜单项\n");
+        ++bad;
+    }
+
+    // SFC: two charts that differ by one renamed step -> exactly one change.
+    {
+        auto step = [](const QString& id, const QString& name) {
+            QJsonObject o;
+            o[QStringLiteral("id")] = id;
+            o[QStringLiteral("name")] = name;
+            o[QStringLiteral("x")] = 0;
+            o[QStringLiteral("y")] = 0;
+            return o;
+        };
+        QJsonObject la, ra;
+        QJsonArray ls, rs;
+        ls.append(step(QStringLiteral("s0"), QStringLiteral("Start")));
+        ls.append(step(QStringLiteral("s1"), QStringLiteral("Wait")));
+        rs.append(step(QStringLiteral("s0"), QStringLiteral("Start")));
+        rs.append(step(QStringLiteral("s1"), QStringLiteral("Hold")));   // renamed
+        la[QStringLiteral("steps")] = ls;
+        ra[QStringLiteral("steps")] = rs;
+
+        std::vector<std::string> lk, rk;
+        QStringList ltexts, rtexts;
+        sfcdiff::ChartKeyLabels(la, false, false, &lk, &ltexts);
+        sfcdiff::ChartKeyLabels(ra, false, false, &rk, &rtexts);
+        const diffcore::Result res = diffcore::Compare(lk, rk);
+
+        auto* view = new DiffView(res, ltexts, rtexts,
+                                  QStringLiteral("A"), QStringLiteral("B"), &window);
+        view->setAttribute(Qt::WA_DeleteOnClose, false);
+        const int first = diffcore::FirstDiff(res);
+        const bool selOk = (view->currentRow() == first);
+        const bool ok = (view->diffCount() == 1) && (view->rowCount() == 2) && selOk;
+        std::printf("uitest[sfcdiff]: 菜单=%s 计数=%d 行数=%d 首处选中=%s\n",
+                    ldAct != nullptr ? "有" : "无", view->diffCount(), view->rowCount(),
+                    selOk ? "是" : "否");
+        std::fflush(stdout);
+        if (!ok) {
+            std::fprintf(stderr, "uitest[sfcdiff]: SFC diff 计数/定位不对\n");
+            ++bad;
+        }
+        delete view;
+    }
+
+    // Project: same-name POU changed + one extra POU on the right.
+    {
+        ladderapp::ProjectDoc l, r;
+        ladderapp::PouDoc p;
+        p.name = "Main";
+        p.language = ladderapp::PouLanguage::St;
+        p.text = "x := 1;";
+        ladderapp::PouDoc changed = p;
+        changed.text = "x := 2;";
+        ladderapp::PouDoc extra = p;
+        extra.name = "Extra";
+        l.pous.push_back(p);
+        r.pous.push_back(changed);
+        r.pous.push_back(extra);
+
+        std::vector<diffcore::Result> subs;
+        const diffcore::Result res = projectdiff::Compare(l, r, false, false, &subs);
+        const std::vector<projectdiff::Entry> le = projectdiff::EntriesOf(l, false, false);
+        const std::vector<projectdiff::Entry> re = projectdiff::EntriesOf(r, false, false);
+        QStringList lt, rt;
+        for (const auto& e : le) lt << QString::fromStdString(e.name);
+        for (const auto& e : re) rt << QString::fromStdString(e.name);
+
+        auto* view = new DiffView(res, lt, rt,
+                                  QStringLiteral("L"), QStringLiteral("R"), &window);
+        view->setAttribute(Qt::WA_DeleteOnClose, false);
+        view->setDetailProvider([](int) -> QDialog* { return nullptr; });
+        QPushButton* detailBtn =
+            view->findChild<QPushButton*>(QStringLiteral("diffDetail"));
+        const bool detailOn = detailBtn != nullptr && detailBtn->isEnabled();
+        const bool ok = (res.changes == 1) && (res.additions == 1) &&
+                        (res.deletions == 0) && (res.rows.size() == 2) && detailOn;
+        std::printf("uitest[prjdiff]: 菜单=%s 改=%d 增=%d 删=%d 行数=%d 详情按钮=%s\n",
+                    prjAct != nullptr ? "有" : "无", res.changes, res.additions,
+                    res.deletions, (int)res.rows.size(), detailOn ? "是" : "否");
+        std::fflush(stdout);
+        if (!ok) {
+            std::fprintf(stderr, "uitest[prjdiff]: 项目比较四态/详情按钮不对\n");
+            ++bad;
+        }
+        delete view;
+    }
+
+    film.Grab();
+    return bad;
+}
+
 static int GateCaseSfcStepTime(EditorWindow& window, UiFilm& film)
 {
     int bad = 0;
@@ -11620,6 +12242,255 @@ static int GateCaseSfcScopedWords(EditorWindow& window, UiFilm& film)
                      groups.size(), globalHasLdIn1 ? "是" : "否",
                      localCleanOfGlobal ? "是" : "否", noPouName ? "是" : "否",
                      flatHasPou ? "是" : "否", titlesDistinct ? "是" : "否");
+        ++bad;
+    }
+    film.Grab();
+    return bad;
+}
+
+// ---------------------------------------------------------------------------
+// SFC 在线"置步 / 复位步"（CODESYS 的 activate step）：宿主 -> 画布的出口注入。
+// 只在"真 EditorWindow"上才成立的那部分判据：宿主确实给 SFC 页注入了置步出口
+//（SelfTest 5k 用的是桩出口，证不了宿主这一跳）；以及离线时宿主诚实地回绝
+//（不是静默当成功）。参数转发本身（步名 + 状态、无出口时拒绝）由 5k 钉。
+// ---------------------------------------------------------------------------
+// SFC 打印/导出的宏步递归展开（对侧 [SE]SFCPrintPainter 的 PrintMacros）：宏步在打印稿
+// 上不能只是一个写着"宏"的框。判据走真实渲染路径（临时 SfcEditor + 带子图的图），
+// 不在别处再写一份"应该有哪几页"的镜像规则。
+// 在线对照的两条收口（接受为新基线 / 回退到基线）要有菜单入口：此前 AcceptOnlineChanges
+// 只被 --shot 探针调过，用户看完四色外圈无处可点。这里判"入口在、且没基线时不骗人"。
+static int GateCaseOnlineDiffMenu(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    window.openPou(QStringLiteral("LdMain"));
+    PumpEvents(250);
+    QAction* accept = window.findChild<QAction*>(QStringLiteral("ewAcceptOnlineAct"));
+    QAction* reject = window.findChild<QAction*>(QStringLiteral("ewRejectOnlineAct"));
+    const bool both = accept != nullptr && reject != nullptr;
+    // 离线（没进过监视）= 没有基线：两条都该灰着，且画布侧也诚实地说"没有可退的"
+    MainControl* mc = nullptr;
+    if (auto* tabs = window.findChild<QTabWidget*>()) {
+        for (int i = 0; i < tabs->count(); ++i)
+            if (auto* c = tabs->widget(i)->findChild<MainControl*>()) {
+                mc = c;
+                tabs->setCurrentIndex(i);
+                break;
+            }
+    }
+    const bool noBase = mc == nullptr || !mc->HasOnlineBaseline();
+    const bool greyed = both && !accept->isEnabled() && !reject->isEnabled();
+    const bool refusesOffline = mc != nullptr && !mc->RejectOnlineChanges();
+    std::printf("uitest[olddiff]: 入口=%s 离线无基线=%s 灰着=%s 回退拒绝=%s\n",
+                both ? "是" : "否", noBase ? "是" : "否", greyed ? "是" : "否",
+                refusesOffline ? "是" : "否");
+    std::fflush(stdout);
+    if (!both || !noBase || !greyed || !refusesOffline) {
+        std::fprintf(stderr, "uitest[olddiff]: 在线对照入口判红\n");
+        ++bad;
+    }
+    film.Grab();
+    return bad;
+}
+
+static int GateCaseSfcMacroPrint(UiFilm& film)
+{
+    int bad = 0;
+    ladderapp::SfcChart with;
+    {
+        ladderapp::SfcStep a;
+        a.id = "s0"; a.name = "Start"; a.initial = true; a.y = 0;
+        ladderapp::SfcStep m;
+        m.id = "s1"; m.name = "Macro1"; m.y = 200;
+        ladderapp::SfcChart sub;
+        ladderapp::SfcStep s0;
+        s0.id = "s0"; s0.name = "SubStart"; s0.initial = true; s0.y = 0;
+        ladderapp::SfcStep s1;
+        s1.id = "s1"; s1.name = "SubRun"; s1.y = 200;
+        sub.steps = {s0, s1};
+        sub.transitions.push_back({"t0", {"s0"}, {"s1"}, "X", 0, "", false});
+        m.subchart = sub;
+        with.steps = {a, m};
+        with.transitions.push_back({"t0", {"s0"}, {"s1"}, "GO", 0, "", false});
+    }
+    ladderapp::SfcChart plain = with;
+    plain.steps[1].subchart = ladderapp::SfcChart{};   // 同一个图，只把子图摘掉
+
+    SfcEditor expanded;
+    expanded.LoadFrom(with);
+    SfcEditor base;
+    base.LoadFrom(plain);
+    const QPixmap pmExpanded = expanded.RenderFullCanvas();
+    const QPixmap pmPlain = base.RenderFullCanvas();
+    const bool grew = !pmExpanded.isNull() && !pmPlain.isNull() &&
+                      pmExpanded.height() > pmPlain.height() + 100;
+    // 保留区也要跟着长（不然分幅的坐标避让只覆盖第一页）
+    QVector<QRect> keepExpanded, keepPlain;
+    expanded.RenderFullCanvas(&keepExpanded);
+    base.RenderFullCanvas(&keepPlain);
+    const bool keepGrew = keepExpanded.size() > keepPlain.size();
+    std::printf("uitest[sfcmacro]: 根图高=%d 展开高=%d 变长=%s 保留区 %d->%d\n",
+                pmPlain.height(), pmExpanded.height(), grew ? "是" : "否",
+                keepPlain.size(), keepExpanded.size());
+    std::fflush(stdout);
+    if (!grew || !keepGrew) {
+        std::fprintf(stderr,
+                     "uitest[sfcmacro]: 宏步子图没进打印稿（或对页没跟着长）\n");
+        ++bad;
+    }
+    film.Grab();
+    return bad;
+}
+
+static int GateCaseSfcStepActivate(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    auto* tabs = window.findChild<QTabWidget*>();
+    window.openPou(QStringLiteral("SfcMain"));
+    PumpEvents(300);
+    SfcEditor* se = nullptr;
+    if (tabs != nullptr) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (auto* e = tabs->widget(i)->findChild<SfcEditor*>()) {
+                se = e;
+                tabs->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    SfcScene* sscene = se != nullptr ? se->findChild<SfcScene*>() : nullptr;
+    if (se == nullptr || sscene == nullptr) {
+        std::fprintf(stderr, "uitest[sfcstep]: SFC 页找不到（editor/scene）\n");
+        return 1;
+    }
+    const bool hookIn = sscene->HasStepActivateHook();
+    const QStringList names = sscene->stepNames();
+    const QString first = names.isEmpty() ? QString() : names.first();
+    QString why;
+    const bool offlineRefused = !first.isEmpty() &&
+        !sscene->activateStep(first, SfcStepActivate::Activate, &why) && !why.isEmpty();
+    std::printf("uitest[sfcstep]: 出口注入=%s 首步=%s 离线拒绝=%s\n",
+                hookIn ? "是" : "否", first.toUtf8().constData(),
+                offlineRefused ? "是" : "否");
+    std::fflush(stdout);
+    if (!hookIn || first.isEmpty() || !offlineRefused) {
+        std::fprintf(stderr,
+                     "uitest[sfcstep]: 置步出口注入/离线回绝不成立"
+                     "（注入=%s 首步='%s' 拒绝=%s）\n",
+                     hookIn ? "是" : "否", first.toUtf8().constData(),
+                     offlineRefused ? "是" : "否");
+        ++bad;
+    }
+    film.Grab();
+    return bad;
+}
+
+// SFC 运行期标志面板（CODESYS FlagDefinition 15 项里的 12 个已实现项）：
+// 行结构（顺序/类型/输入行）、值列映射（BOOL 读数值帧、STRING 读文本帧、
+// 缺槽 "—"、键大小写归一）、无 POU 喂空、输入按钮经宿主 writeOrForceVar
+// 下落（离线 = 诚实回绝，不静默丢）。喂帧映射是面板纯逻辑，但 --selftest
+// 跑在 QApplication 之前、构造不了 QWidget，所以整块经真窗口的真面板验
+// （与 GateCaseIaSwitches 同路）；宿主那半的槽名契约由 sfc_test 22a 钉着。
+static int GateCaseSfcFlags(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    window.openPou(QStringLiteral("SfcMain"));
+    PumpEvents(300);
+    auto* panel =
+        window.findChild<SfcFlagPanel*>(QStringLiteral("sfcFlagPanel"));
+    if (panel == nullptr) {
+        std::fprintf(stderr, "uitest[sfcflags]: 标志面板找不到（sfcFlagPanel）\n");
+        return 1;
+    }
+    // ---- 行结构：12 行，顺序与 SfcImplementedFlags()（= 对侧表序）一致 ----
+    const std::vector<ladderapp::SfcFlag> fl = ladderapp::SfcImplementedFlags();
+    const int rows = panel->FlagCount();
+    int inputs = 0;
+    bool structOk = rows == static_cast<int>(fl.size());
+    for (int i = 0; structOk && i < rows; ++i) {
+        if (panel->FlagNameAt(i) !=
+                QString::fromUtf8(ladderapp::SfcFlagName(fl[i])) ||
+            panel->FlagTypeAt(i) !=
+                QString::fromUtf8(ladderapp::SfcFlagType(fl[i])))
+            structOk = false;
+        if (panel->FlagIsInputAt(i)) ++inputs;
+    }
+    if (inputs != 7) structOk = false;   // 输入标志 7 行，只读 5 行
+    // ---- 喂一帧合成快照：键用发射时的大小写 + 一枚全小写证归一 ----
+    std::map<std::string, long long> vals;
+    std::map<std::string, std::string> text;
+    vals[QStringLiteral("$SFC_SfcMain_F_SFCError").toStdString()] = 1;
+    vals[QStringLiteral("$SFC_SfcMain_F_SFCTip").toStdString()] = 0;
+    vals[QStringLiteral("$SFC_SfcMain_F_SFCTipMode").toStdString()] = 1;
+    vals[QStringLiteral("$sfc_sfcmain_f_sfcenablelimit").toStdString()] = 1;
+    text[QStringLiteral("$SFC_SfcMain_F_SFCCurrentStep").toStdString()] = "S1";
+    text[QStringLiteral("$SFC_SfcMain_F_SFCErrorStep").toStdString()] = "S2";
+    text[QStringLiteral("$SFC_SfcMain_F_SFCErrorPOU").toStdString()] = "SfcMain";
+    panel->FeedFrame(QStringLiteral("SfcMain"), vals, text);
+    const bool mapOk =
+        panel->ValueTextOf("SFCError") == "TRUE" &&
+        panel->ValueTextOf("SFCTip") == "FALSE" &&
+        panel->ValueTextOf("SFCTipMode") == "TRUE" &&
+        panel->ValueTextOf("SFCEnableLimit") == "TRUE" &&   // 全小写键命中
+        panel->ValueTextOf("SFCCurrentStep") == "S1" &&
+        panel->ValueTextOf("SFCErrorStep") == "S2" &&
+        panel->ValueTextOf("SFCErrorPOU") == "SfcMain" &&
+        panel->ValueTextOf("SFCTrans") == "—" &&   // 没喂的槽 = —（没值 ≠ 值是 0）
+        panel->ValueTextOf("SFCPause") == "—" &&
+        panel->PouName() == "SfcMain";
+    // 空 POU（当前页不是 SFC）：值列全 —、翻页不跳表
+    panel->FeedFrame(QString(), vals, text);
+    const bool emptyOk = panel->ValueTextOf("SFCCurrentStep") == "—" &&
+                         panel->PouName().isEmpty();
+    panel->FeedFrame(QStringLiteral("SfcMain"), vals, text);   // 按钮点击要带 POU 名
+    // ---- 输入按钮：离线点击 = 诚实回绝（note 非空且带原因）----
+    auto* note = panel->findChild<QLabel*>(QStringLiteral("sfcFlagNote"));
+    QPushButton* setBtn = panel->SetButtonOf("SFCPause");
+    QPushButton* clrBtn = panel->ClearButtonOf("SFCPause");
+    const bool btnOk = setBtn != nullptr && clrBtn != nullptr &&
+                       panel->SetButtonOf("SFCError") == nullptr;   // 只读行无钮
+    if (btnOk) {
+        if (note != nullptr) note->clear();
+        setBtn->click();
+        PumpEvents(50);
+    }
+    const bool refuseOk =
+        note != nullptr && !note->text().isEmpty() &&
+        note->text().contains(QStringLiteral("写入被拒"));
+    // ---- 有效槽名：面板必须问宿主，不能自己拼（10-15 复核的那条 bound 缺陷）----
+    // ① 夹具里 SFCInit 没有同名工程变量 → 解析结果就是内部槽（证明解析器真的接上了，
+    //    而不是面板里留着的另一份拼法）。
+    const QString internal = QStringLiteral("$SFC_SfcMain_F_SFCInit");
+    const bool slotWired = panel->SlotNameOf("SFCInit") == internal;
+    // ② 换一个"同名工程变量优先"的解析器再喂一帧：读值的键必须换成声明拼写。
+    //    规则本身（bound/声明拼写/类型不符）由 sfc_test 22b 钉，这里只钉"面板按解析
+    //    结果读"这一跳 —— 与仓库一贯的两层分工一致（规则层 + 宿主→画布/面板层）。
+    panel->setSlotResolver([](const QString& pou, ladderapp::SfcFlag f, QString*) {
+        const QString n = QString::fromLatin1(ladderapp::SfcFlagName(f));
+        if (n == QLatin1String("SFCInit")) return QStringLiteral("MyInitFlag");
+        return QString::fromStdString(ladderapp::SfcFlagVarName(pou.toStdString(), f));
+    });
+    std::map<std::string, long long> boundVals;
+    boundVals[QStringLiteral("MyInitFlag").toStdString()] = 1;
+    boundVals[QStringLiteral("$SFC_SfcMain_F_SFCTip").toStdString()] = 0;
+    panel->FeedFrame(QStringLiteral("SfcMain"), boundVals, {});
+    const bool boundOk = panel->SlotNameOf("SFCInit") == QStringLiteral("MyInitFlag") &&
+                         panel->ValueTextOf("SFCInit") == QStringLiteral("TRUE") &&
+                         panel->ValueTextOf("SFCTip") == QStringLiteral("FALSE");
+    std::printf("uitest[sfcflags]: 行结构=%s 输入行=%d 值映射=%s 空POU=%s "
+                "按钮=%s 离线回绝=%s 槽名接线=%s bound读值=%s\n",
+                structOk ? "是" : "否", inputs, mapOk ? "是" : "否",
+                emptyOk ? "是" : "否", btnOk ? "是" : "否",
+                refuseOk ? "是" : "否", slotWired ? "是" : "否",
+                boundOk ? "是" : "否");
+    std::fflush(stdout);
+    if (!structOk || !mapOk || !emptyOk || !btnOk || !refuseOk || !slotWired || !boundOk) {
+        std::fprintf(stderr,
+                     "uitest[sfcflags]: 判红（结构=%s 输入行=%d 映射=%s 空=%s "
+                     "钮=%s 回绝=%s 接线=%s bound=%s）\n",
+                     structOk ? "是" : "否", inputs, mapOk ? "是" : "否",
+                     emptyOk ? "是" : "否", btnOk ? "是" : "否",
+                     refuseOk ? "是" : "否", slotWired ? "是" : "否",
+                     boundOk ? "是" : "否");
         ++bad;
     }
     film.Grab();
@@ -12447,7 +13318,15 @@ int RunUiTest(QApplication& app, const QString& outDir, const QString& manifestA
         rc += GateCaseFbd(window, film);
         rc += GateCaseF9(window, film);
         rc += GateCaseSfcStepTime(window, film);
+        rc += GateCaseIaSwitches(window, film);   // 宿主 -> 选项页的输入助手开关组
+        rc += GateCaseLdNeighbor(window, film);   // 宿主 -> LD 画布的邻居链导航
+        rc += GateCaseLdDiff(window, film);       // 宿主 -> LD 嵌入 diff 视图
+        rc += GateCaseDiffExt(window, film);      // 宿主 -> SFC diff + 项目比较
         rc += GateCaseSfcScopedWords(window, film);   // 宿主 -> SFC 画布的作用域词表
+        rc += GateCaseSfcStepActivate(window, film);   // 宿主 -> SFC 画布的置步出口
+        rc += GateCaseSfcMacroPrint(film);              // 打印稿里的宏步递归展开
+        rc += GateCaseOnlineDiffMenu(window, film);     // 在线对照两条收口的入口
+        rc += GateCaseSfcFlags(window, film);   // SFC 运行期标志面板（行结构/喂帧映射/输入按钮回绝）
         std::printf("uitest: 闸门段判红 %d 条\n", rc);
         std::fflush(stdout);
         return rc;
@@ -12653,7 +13532,15 @@ int RunUiTest(QApplication& app, const QString& outDir, const QString& manifestA
         rc += GateCaseFbd(window, film);
         rc += GateCaseF9(window, film);        // F9 抢键三页全链（LD/FBD/SFC 真键）
         rc += GateCaseSfcStepTime(window, film);   // 选项页开关 -> SFC 画布步时间
+        rc += GateCaseIaSwitches(window, film);    // 选项页输入助手开关组（控件存在 + 勾选态）
+        rc += GateCaseLdNeighbor(window, film);    // LD 画布邻居链（方向键步进 + Shift 扩展）
+        rc += GateCaseLdDiff(window, film);        // LD 嵌入 diff 视图（行态/计数/导航/着色）
+        rc += GateCaseDiffExt(window, film);       // SFC diff + 项目比较（元素级 / POU 级）
         rc += GateCaseSfcScopedWords(window, film);   // 宿主 -> SFC 画布的作用域词表
+        rc += GateCaseSfcStepActivate(window, film);   // 宿主 -> SFC 画布的置步出口
+        rc += GateCaseSfcMacroPrint(film);              // 打印稿里的宏步递归展开
+        rc += GateCaseOnlineDiffMenu(window, film);     // 在线对照两条收口的入口
+        rc += GateCaseSfcFlags(window, film);   // SFC 运行期标志面板（行结构/喂帧映射/输入按钮回绝）
 
         // ---- 7) 导出结果 ----
         QTest::mouseClick(btnExport, Qt::LeftButton);

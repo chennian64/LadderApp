@@ -118,7 +118,7 @@ struct StCallArg {
 
 struct StStmt {
     enum class Kind { Empty, Assign, RefAssign, Call, MethodCall, TaskCtl, If, Case, For,
-                      While, Repeat, Exit, Continue, Return };
+                      While, Repeat, Exit, Continue, Return, Jump, Label };
     Kind kind = Kind::Empty;
     StPos pos;
     // Assign：target 为 Var 表达式（含后缀链：标量/成员/下标元素）
@@ -127,6 +127,11 @@ struct StStmt {
     //   （IEC 61131-3 v3 / CODESYS 的 Data Type: REFERENCE TO 同一口径）
     std::unique_ptr<StExpr> target;
     StExprPtr value;
+    // Jump/Label：标签名。JMP 是 IEC 61131-3 的派生语言元素，CFC 的页内跳转元件
+    // 就发它（[CO]CFCJumpElement.cs:62-89 的形状 IF c THEN JMP lbl; END_IF、
+    // [CO]CFCLabelElement.cs:60 的 lbl:）。名字按 IEC 标识符口径比较（不区分大小写），
+    // 所以这里存原文、解析与产码各自折叠。
+    std::string label;
     // Call：被调名（FB 实例名或 FUNCTION 名）与实参表
     std::string callee;
     std::vector<StCallArg> callArgs;
@@ -239,9 +244,13 @@ struct StProgram {
     StPouKind kind = StPouKind::Program;
     std::string name;
     StPos namePos;
-    // ---- OOP（仅 FUNCTION_BLOCK 有意义）----
-    std::string extendsName;   // FUNCTION_BLOCK … EXTENDS <名>
+    // ---- OOP（FUNCTION_BLOCK / INTERFACE 有意义）----
+    std::string extendsName;   // FUNCTION_BLOCK … EXTENDS <名>；INTERFACE … EXTENDS <接口>
     StPos extendsPos;
+    // FUNCTION_BLOCK … IMPLEMENTS I1, I2：接口契约清单（声明序）。编译期由
+    // ValidateClass 核对"接口存在 + 本类沿继承链实现了接口的每个方法（签名一致）"。
+    std::vector<std::string> implementsNames;
+    StPos implementsPos;
     bool isAbstract = false;   // FUNCTION_BLOCK ABSTRACT：不能实例化
     bool isFinal = false;      // FUNCTION_BLOCK FINAL：不能被 EXTENDS
     std::vector<StMethodDecl> methods;

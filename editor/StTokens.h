@@ -27,6 +27,8 @@ inline const QStringList& StKeywords()
         // OOP（第 3 版）
         "METHOD", "END_METHOD", "PROPERTY", "EXTENDS", "ABSTRACT", "OVERRIDE", "FINAL",
         "THIS", "SUPER",
+        // OOP M2：接口与实现声明（INTERFACE 只有方法签名、由 FB 用 IMPLEMENTS 兑现）
+        "INTERFACE", "END_INTERFACE", "IMPLEMENTS",
         "TRUE", "FALSE",
     };
     return k;

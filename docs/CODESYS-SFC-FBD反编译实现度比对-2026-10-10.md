@@ -1,5 +1,13 @@
 # CODESYS SFC / FBD 反编译实现度比对（2026-10-10）
 
+> **读这份文档的正确方式（2026-10-15 补）**：**从文末的落地批次（§6/§7）往前读**。
+> §0–§3 那几张表写于 10-10，之后的批次陆续补落了十几项但**没有回填前面的表**，
+> 只读 §3 会得到一份假缺口清单（盒图标 / 可扩展输入 / 正交走线 / 引脚修饰绘制与编译 /
+> 断点单步强制 / diff / SFC 输入助手 / 工具箱拖放 / 步在线时间 / PLCopen 通道 都已落）。
+> 本轮复核 + 补齐的完整结论见 `docs/CODESYS差异复盘与补齐-2026-10-15.md`；
+> 其中本文**当时记档过头的两处**也在那份文档点名（"设备侧只走 opDocLines"其实已下发元素断点、
+> §1.6 行 108 的"Diff 未见"与 `editor/SfcDiff.cpp` 冲突）。
+
 > 比对对象：
 > - **SFC 对标**：`.workbuddy/refs/codesys-sfc/` —— `sfc-editor`（155 个 `.cs`，反编译自 `_3S.CoDeSys.SFCEditor`）+ `sfc-object`（89 个 `.cs`，对象模型/构建）。前缀简写 `[SE]` / `[SO]`。
 > - **FBD 对标**：`.workbuddy/refs/codesys-nwl/NWLEditor/`（315 个 `.cs`）。该插件 **LD / FBD / IL 三视图共用**，LD 已覆盖部分不再复述（见 `CODESYS反编译实现度比对-2026-10-09.md`），本文只收 FBD 专属/相关。前缀 `[NWL]`。
@@ -19,9 +27,9 @@
 | SFC 模型/编译语义 | ~95% | 11 个限定符全语义（含 5 个定时族）、优先级、选择/并行分支、宏步子图、互锁/指示器/步超时；缺 Entry/Exit 槽、MinTime、sfc-variable 属性 |
 | SFC 编辑交互 | ~75% | 插入/删除/拖动/连线/汇流排/jump/条件右置全齐；缺剪贴板、工具箱拖放、细粒度插入命令 |
 | SFC 监视调试 | ~55% | 步点亮 + 转换真值齐；缺写入/强制、断点、单步、步在线时间 |
-| SFC 周边（打印/diff/导出/助手） | ~20% | JSON 全量；PLCopen 明确跳过；打印/diff/输入助手未见 |
+| SFC 周边（打印/diff/导出/助手） | ~20% | JSON 全量；**PLCopen SFC 通道已落（10-14，含 LD）**；打印/diff/输入助手未见 |
 | FBD 模型/编辑交互 | ~90% | 四图元/POU 块/拖线/改接/复制粘贴/撤销/吸附/自动整理/缩放/编辑锁全齐，多处反超 CODESYS |
-| FBD 编译语义 | ~80% | 22 内建块 + 布尔归一化 + 状态登记 + POU 调用；**mod 整链未接**（2 条自检红根因）、EN/ENO 与可扩展输入缺 |
+| FBD 编译语义 | ~85% | 24 内建块（含 10-14 补的 MIN/MAX）+ 布尔归一化 + 状态登记 + POU 调用；**mod 整链未接**（2 条自检红根因）、EN/ENO 与可扩展输入缺 |
 | FBD 监视调试 | ~50% | 值芯片 + 编辑锁 + F7 定位齐；缺强制/断点/单步 |
 | FBD 周边 | ~15% | JSON 全量；PLCopen 有体但缺 mod/引脚准度；打印/diff 未见 |
 
@@ -103,7 +111,7 @@
 | 能力 | 对标证据 | 我方证据 | 判定 |
 |---|---|---|---|
 | 工程序列化 | 自有格式（元素/属性/哈希） | `.ldproj` JSON version 2 全量键 + v1 兼容 + 增量稀疏写出（`SfcModel.cpp:51-105/226-253`） | 齐 |
-| PLCopen XML | — | **SFC 明确跳过**（导出跳过+警告 `PlcOpenXml.cpp:636-643`；导入拒绝 `739-742`） | 缺（明示口径） |
+| PLCopen XML | — | **SFC/LD 通道均已落（10-14）**：四类显式分支 + 宏步/跳转/动作限定符全双向；LD 树↔网表 + 骨架/拓扑双路径导入；标准部分严格对齐 `docs/refs/tc6_xml_v201.xsd`，专有字段走 addData 扩展点。落地记录 `docs/IEC61131-10-LD-SFC图形交换落地记录-2026-10-14.md` | 齐（标准部分） |
 | 打印（重排版分页+宏展开） | `[SE]SFCPrintPainter.cs:11`（专用分页 Layouter + 宏递归展开标题） | **未见**（打印/导出仅 LD） | 缺 |
 | Diff/项目比较 | `[SE]SFCDiff.cs:13`（虚元素对齐 + 属性比较 + 接受/反对） | **未见** | 缺 |
 
@@ -193,7 +201,7 @@
 
 | 能力 | 我方证据 | 判定 |
 |---|---|---|
-| 内建块库 | 22 条（AND/OR/XOR/NOT/ADD/SUB/MUL/DIV/MOD/MOVE/EQ/NE/GT/LT/GE/LE/TON/TOF/CTU/CTD/R_TRIG/F_TRIG）（`FbdModel.cpp:20-52`） | 齐（注意：注释与工具栏文案写"21 个"，**实际 22 条**——文案待更正） |
+| 内建块库 | 24 条（AND/OR/XOR/NOT/ADD/SUB/MUL/DIV/MOD/**MIN/MAX**/MOVE/EQ/NE/GT/LT/GE/LE/TON/TOF/CTU/CTD/R_TRIG/F_TRIG）（`FbdModel.cpp:20-56`） | 齐（**MIN/MAX 于 10-14 补齐**：CODESYS 盒树 `BoxTreePainter.CanInsertInput` 把最值与 AND/OR/XOR/ADD/MUL 同列为**可扩展输入**，我方一并进 `FbdBlockExtensible`；编译期降级成"比较 + 条件拷贝"的一小段既有 Op，**不新增运行期算子**） |
 | RS/SR 内建块 | **未见**（块库无 RS/SR）；标准库已有 `SR`/`RS`（`StandardLibrary.cpp:89-97`），FBD 可否经 POU 目录调用**待证实** | 部分/待证 |
 | 布尔归一化 / 状态登记 / POU 调用 / 实型通道 | `NormBool`、`DeclareState`、`EmitPouBlock → OP_ST_CALL`、实型前推（`FbdCompiler.cpp:600-609/435-438/486-588/357-380`） | 齐 |
 | 报错粒度 | `FbdError{nodeId}` + F7 定位（`FbdCompiler.hpp:24-27`） | 齐 |
@@ -211,7 +219,7 @@
 | 1 | 画布剪贴板（复制/粘贴/粘贴到之后） | `[SE]ClipboardSelection.cs`、`PasteAfterCommand.cs:12` | B |
 | 2 | 工具箱拖放 + hanging drop | `[SE]AbstractSFCToolBoxItem.cs`、`SFCEditor.cs:2472` | B |
 | 3 | 输入助手三类（跳转标签/局部对象/限定符补全） | `[SO]SFCJumpLabelsInputAssistantCategory.cs:9` 等 | B/C |
-| 4 | 画布级写入/强制 | OnlineMgr 体系 | C |
+| 4 | 画布级写入/强制 | OnlineMgr 体系 | C → **10-13 补落**（SFC 侧=步的置步/复位步/释放，见 §7.10；FBD 侧见 §7.5.1 与 §7.6） |
 | 5 | 元素级断点 | 编辑器侧断点支撑 | C |
 | 6 | 单步 | `IAdapterDebugBehavior` | C |
 | 7 | 步在线时间显示 | `[SE]OptionsHelper.cs:110` | C |
@@ -220,12 +228,12 @@
 | 10 | Entry/Exit 动作槽（E/X） | `[SE]SFCInternalActionCell.cs:9` | B |
 | 11 | 打印（重排版分页 + 宏展开） | `[SE]SFCPrintPainter.cs:11` | B |
 | 12 | Diff/项目比较 | `[SE]SFCDiff.cs:13` | C |
-| 13 | PLCopen XML 的 SFC 通道 | （我方明确跳过） | C |
+| 13 | PLCopen XML 的 SFC/LD 通道 | （**已落 10-14**：`PlcOpenSfc.cpp`/`PlcOpenLd.cpp`，判据 `plcopen_test`） | — |
 | 14 | 元素级消息挂接（MessageIndication） | `[SE]MessageIndication.cs:9` | 部分 |
 | 15 | 细粒度插入命令（trans+step/before-after/左右分支） | `[SE]InsertTransStepCommand` 等 | 部分 |
 | 16 | 初始步"三模式 + 打开自动补" | `[SE]SFCInitStepHandler.cs:52` | 部分 |
 | 17 | 步超时中的 MinTime | `[SO]SFCAttributeFactory.cs:38` | 部分 |
-> 计数口径：#1-13 为"未见"（其中 #13 PLCopen 为我方明示跳过；#8/#9/#12 属高级机制、C 档），#14-17 为部分。合计"未实现 13 项 + 部分 4 项"。
+> 计数口径：#1-12 为"未见"（#8/#9/#12 属高级机制、C 档），#13 已落（10-14，见落地记录），#14-17 为部分。合计"未实现 12 项 + 部分 4 项"。
 
 ### 3.2 FBD：未实现 13 项 + 部分 2 项
 
@@ -239,7 +247,7 @@
 | 6 | 可扩展输入（AND/OR "+" 加脚） | `[NWL]NWLBoxCell.cs:203-243` | B |
 | 7 | EN/ENO 装载（画布命令 + 内建块 EN 引脚语义） | `[NWL]AddEN.cs`；`NWLEditor.cs:10988-11058/8104-8140` | B |
 | 8 | 就地文字单元编辑（对话框 → 就地 QLineEdit +「…」） | `NWLTextCell`（LD 文档 §5） | B/C |
-| 9 | 盒实例名/类型名输入助手深化（类型过滤/关键字类别） | `[NWL]BoxInstanceTextCellContext.cs:43-71` | C |
+| 9 | 盒实例名/类型名输入助手深化（类型过滤/关键字类别） | `[NWL]BoxInstanceTextCellContext.cs:43-71` | C → **10-13 补落**（类型过滤见 §7.9；关键字类别见 LD 轮的候选表） |
 | 10 | 打印/导出图像（FBD 页） | `AbstractNWLPrintPainter` 系 | B |
 | 11 | Diff | `NWLEmbeddedDiffViewer` | C |
 | 12 | 画布调试件：强制/断点/单步 | LD 文档 §6（LD 已有，FBD 未接） | C |
@@ -282,7 +290,7 @@
 - SFC/FBD 的 Diff 视图（与 LD 的嵌入 diff 同一批做）。
 - SFC/FBD 画布调试件（断点/单步/强制）：建议先沿用 LD 元素级断点口径，SFC/FBD 按"元素 → pc"映射再扩。
 - FBD 就地文字编辑、盒图标、盒实例名类型过滤助手（体验增强）。
-- PLCopen XML：SFC 通道、FBD connection 的 mod 映射、POU 块引脚导出精度。
+- ~~PLCopen XML：SFC 通道~~（已落 10-14，含 LD；余仅 FBD connection 的 mod 映射、POU 块引脚导出精度）。
 
 ### 明确不抄
 
@@ -328,6 +336,7 @@
 | B-5 | FBD EN/ENO 装载 | ✅ 已落 | `FbdEditor`/`FbdCompiler`（内建块 EN 引脚语义） |
 | B-6 | FBD 可扩展输入（AND/OR "+"） | ✅ 已落 | 模型 `extraInputs` + 画布热区 + 编译按动态引脚数 |
 | **B-7** | **SFC Entry/Exit 动作槽 + MinTime** | **✅ 已落（第 3 批）** | 见下 |
+| **B-8** | **FBD MIN/MAX 内建块** | **✅ 已落（10-14）** | 见下（唯一 CODESYS 内建差集补齐；**编译期降级，不新增运行期算子**） |
 | C-12 | FBD 画布调试件（强制/断点/单步） | ⬜ 未落（第 4 批评估，见下） | 先决条件 = 元素→pc 映射，属专项 |
 | 部分项 | FBD PLCopen connection mod 映射 + POU 引脚 | ✅ 已落（第 4 批） | 见下（ST POU 引脚名仍缺：声明在源码里） |
 
@@ -340,6 +349,15 @@
 - 编辑器：步对话框新增"最短激活时间"行 + "进入/离开动作"可编辑下拉（列已定义动作，未定义可当场建空定义）；步画布左上角 E/X 角标（有槽才画）；工具提示点名；动作定义对话框的挂接计数把 E/X 引用计为 `(E)`/`(X)`。
 - 验证：`sfc_test` 新增第 17 组（字面量/变量取值、负数与未知名报错、进入沿执行恰一次、失活沿执行、未定义引用报错、JSON 稀疏往返——全绿）；`--shot` 步对话框探针升级为 B-7 判据（`sfcMinTime`/`sfcEntryAction`/`sfcExitAction` 三控件存在）→ `b7=1` PASS；SelfTest 5d 补"槽字段经图元 → Chart() 往返"断言。
 - 范围裁定（按报告口径）：属性表 13 项中 `Name`/`InitStep`/`MinTime`/`MaxTime`(≈timeout)/`MainAction`/`EntryAction`/`ExitAction` 均已有对应；`sfc-variable`/`Symbol`/`Exclude` 属 CODESYS 对象模型特有（无对应概念），`Comment` 属 C 档体验项——**记录不落地**。
+
+**B-8 落地明细（10-14）**：
+
+- 背景：这是计划里"唯一 CODESYS 内建差集"（我方 FBD 无 MIN/MAX）。原计划把成本估成"高：动运行期算子表、跨 irvm/irnative/ladder 三条后端"，**该判断被推翻**——ST/IL 侧的 MIN/MAX 早已是**编译期降级**（`StBuiltins.hpp` 头注释：MIN 是"比较 + 条件跳转的链"），FBD 侧照同一语义降级即可，**不新增任何运行期算子**。
+- CODESYS 取证：`NWLEditor/_3S/CoDeSys/NWLEditor/BoxTreePainter.cs` 的 `CanInsertInput`（3533-3560）把 MIN/MAX 与 AND/OR/XOR/AND_THEN/OR_ELSE/ADD/MUL 同列为**可扩展输入**，故一并进 `FbdBlockExtensible`。
+- 模型（`FbdModel.cpp`）：块库加 `MIN`/`MAX` 两条（各 2 进 1 出），并加入 `FbdBlockExtensible`；`FbdInputPins/FbdOutputPins` 默认 `{IN1,IN2}`/`{OUT}` 直接适用。
+- 编译（`FbdCompiler.cpp`）：新分支用**每节点独立临时量**当累加器（避免 `MIN(a,b)` 静默改写实参），从第 0 脚起逐脚比较、需要替换才拷贝；实型通道用 `kFIfGrtVar`(59)/`kFVarToVar`(138)，整型通道用 `kIfGrtVar`(54)/`kVarToVar`(5)，判据与算术族/比较族同一条（任一操作脚确定实型即切浮点）。**不新增运行期算子。**
+- 编辑器：工具栏 glyph（`m_min`/`m_max`，`maincontrols.cpp`）+ `FbdBoxIconKey` 映射；`FbdPouCallables` 把"有内建块形态的名字"一律挡在 POU 目录外（标准库把 MIN/MAX 登记成 `insertCmd==0` 的函数，否则会同名撞车、两个入口）；"22 个内建块"文案 → 24。
+- 验证：`fbd_test` 新增第 13 组（13a 整型双向、13b 实型用"整数部分相同/小数决定大小"的取值压住浮点通道、13c 可扩展三脚左折叠、13d 未连线脚点名报错、13e 块库元数据）；SelfTest 5b2 的"不该出现"表加 MIN/MAX；闸门 `uitest[fbdicon]` 的映射表加 MIN/MAX。灵敏度翻转 F11（MIN 方向）、F12（实型通道）、F13（目录去重守卫）、F14（图标映射）均精确判红后恢复。
 
 **B-3 落地明细（2026-10-10 第 4 批）**：
 
@@ -478,16 +496,18 @@ SFC 三步两转换一条不少）；`--selftest` OK；`LD_UITEST_GATE=1 --uites
 
 
 
-- **SFC 画布上的"预备步 / 置步"**（CODESYS 的 activate step）：FBD 那侧的写值/强制已通
-  （7.5.1），SFC 的图元上没有"一个可写变量"——转换条件是一段表达式、步是状态，所以它的
-  对等入口是预备步/强制激活，那是另一条机制（要在编译产物里留外部激活入口）。
+- ~~**SFC 画布上的"预备步 / 置步"**~~（CODESYS 的 activate step）：**已于 10-13 补落，见 §7.10**。
+  原记档说"要在编译产物里留外部激活入口（跨 ieccore + 运行期）"——**侦察推翻了这一半**：
+  那个入口早就在产物里（每个步的 BOOL 状态槽 `$SFC_<pou>_X_<步名>`，步方程是普通写槽、
+  运行期强制表一压就停住），所以这一项落在**编辑器侧 + 一条共享命名契约**上，没动运行期。
+  语义取"强制激活（粘住）"（用户 10-13 拍板），副作用是多步可能同时激活（"强制"的定义）。
 - ~~**FBD 芯片的强制标记**~~：**已于 10-13 补落，见 7.6**（`pushLdMarks` 改名 `pushForceMarks` 并补 FBD 分支；
   画布画 `F` 角标与 `<值>` 徽标，标记随下一帧空表即时撤净）。**未做**：画布侧的"释放强制"右键入口 ——
   撤除仍只有监视表/`释放值` 菜单一条路（此前 FBD 根本没有角标，这条无从谈起；本轮只补显示侧）。
 - ~~**子图断点的端到端对齐**~~：**已于 10-13 补落，见 7.7**（"镜像"收成一条共享规则
   `ladderapp::SfcBreakpointKeys`，画布侧改调它；`sfc_test` 补四层嵌套 e2e 与编译器区间表逐条对齐）。
 - **SFC 助手的"局部/全局分离"**：三类已给（符号/跳转标签/关键字），但宿主下发的是一份混表（`m_stWords`），要按作用域拆开发给画布才谈得上 CODESYS 那 11 个开关里的局部分列。~~**已于 10-13 补落，见 7.8**~~（宿主新增全局侧词表 `m_globalWords` + 按页签现算 `localVarNamesOf`，SFC 分支下发给画布；画布把"符号"类别拆成"局部变量/全局变量"两组，未下发时退回单组平表）。
-- FBD **实例名/引脚实参的输入助手深化**（§3.2 #9 余下部分）：覆盖层已经带「…」助手（词表 = 宿主符号表），但没有按类型过滤/关键字类别。
+- ~~FBD **实例名/引脚实参的输入助手深化**~~（§3.2 #9 余下部分）：**已于 10-13 补落，见 7.9**。原记档说"没有按类型过滤/关键字类别"——**关键字类别其实早就在了**（宿主候选表带 `local=2` + `ld/iaKeywords` 并入 + `ld/iaSeparateScopes` 分三组，见 §7.9 的复核；那句是 10-10 的记档，写于结构化候选表落地之前）。本轮补的是**类型过滤**：助手顶部多一个"类型"下拉，FBD 盒实例名单元格把块类型作为预选交给它。
 - SFC 工具箱拖放里**没有**「跳步」条目：jump 是转换上的标记，拖下去没有目标步就是一枚编不过的空转换 —— 入口摆出来却落不了地比没有入口更糟，转换对话框里勾"跳转"即可（有意不做）。
 - §3.1/§3.2 的 C 档（运行期 Flags 15 项、嵌入 diff、ShowBoxIcon、独立打印排版、PLCopen 的 SFC 通道、`sfc-variable`/`Symbol`/`Exclude` 属性）维持原判：远期或有意不做。
 
@@ -563,9 +583,106 @@ Release `LD_UITEST_GATE=1 --uitest` → **判红 0**。
 夹具限制：`basic_instr` 的 `SfcMain` 不声明任何局部变量（动作体全用全局），局部组合法为空；
 闸门用例因此只判"两组存在 + 全局侧正确 + 两侧不混"，不判局部非空。
 
-Debug/Release 构建 EXIT=0、`--selftest` OK；`ctest -C Debug -L unit` → **53/53**（`-L unit` 全量）；
+Debug/Release 构建 EXIT=0、`--selftest` OK；`ctest -C Debug -L unit` → **32/32**；
 Release `LD_UITEST_GATE=1 --uitest` → **判红 0**。
 
 > 环境坑（记一次）：闸门与 `ctest -L unit` **并行**跑会把 CPU 抢到 `basic_instr_selftest_test`
 > 的逐拍判据失败（虚拟 PLC 按实时时钟配速，被抢占就丢拍；单独重跑 `逐拍断言全过`）。
 > 判据串行跑，别为了省时间并发。
+
+### 7.9 补落（2026-10-13）：FBD 就地单元格的输入助手**类型过滤**（§7.3 第 4 项 / §3.2 #9 余下部分）
+
+**先复核，再动手**（原记档有一半是过期的）：§7.3 那条写"没有按类型过滤/关键字类别"，
+但 `git show 8dcb748`（10-10）确认当时的助手**只有纯名表**；结构化候选
+（`SetOperandTableCallback` → 类型/地址/作用域）是**之后**才落地的，`local=2` 的**关键字档**
+与 `ld/iaKeywords` / `ld/iaSeparateScopes` 分组也在那一批。所以"关键字类别"**已经在**，
+真正缺的只有**类型过滤**。本轮只补后者，并顺手把 §7.3 / §3.2 #9 的过期记档改掉。
+
+| 项 | 落点 | 判据与口径 |
+|---|---|---|
+| 过滤规则（纯函数） | `EditorServices::OperandTypeChoices`（候选里出现过的类型：去重、保留原拼法、大小写不敏感排序、跳过空类型）、`OperandMatchesType`（空 = 全过；否则大小写不敏感比对；**候选没类型 = 不入选**）、`OperandTypeComboIndex`（预选下标：0 = 全部类型，i+1 = types[i]；没命中退回 0） | 三条都是**纯函数**：对话框与自检共用同一份口径（与 SFC 助手那条"给画布留只读查询"同一个理由——模态框没法无人值守驱动）。`maincontrols.h` 里 `LD_EXPORT` 出去 |
+| 对话框 UI | `Dialogs::ShowOperandAssistant` 新增 6 参重载（末位 `LdOperandFilter`）；搜索框右侧加"类型"下拉（objectName `iaTypeCombo`，首项"全部类型"） | **只在候选真带类型且 ≥2 种时**才摆下拉（纯名表逐字节不变 → 老宿主/独立跑 ldmicro 不受影响）。`refill` 把类型与子串两个条件**与**起来；切类型即时重算 |
+| 预选与"不许一开就空" | `filter.type` 命中某类型就选它，否则停在"全部类型" | FBD 盒实例名给的是**块类型**，而实例名**不必是已声明变量**（`FbdCompiler` 只要求非空 + 唯一，见 `FbdCompiler.cpp:289`）→ 该类型很可能一个候选都没有；预选到空类型只会让助手一开就是空列表，所以没命中必须退回 |
+| FBD 取期望类型 | `FbdInlineTypeHint(const FbdBaseItem*)`（`FbdEditor.h/.cpp`）：带状态的盒实例名单元格 → 块类型；变量/输出单元格 → 空 | 变量/输出是项目变量，**引脚类型在画布上拿不到**（`FbdBlockPins` 只存名字，且多数引脚是多态的 ANY_NUM/ANY_BIT，"按类型精确过滤"在那里语义上就是错的）→ 给不出可信期望类型就不给。`BeginInlineEdit` 存进 `m_inlineTypeHint`，"…"按钮经 6 参重载带下去；只读探针 `FbdEditor::inlineTypeHint()` 供闸门取证 |
+| SFC 侧 | 不动 | SFC 转换条件走的是自己的分组对话框（`ShowGroupedAssistant`），与本条无关 |
+
+验证：`SelfTest` 新增 **5j**（类型表去重/排序/跳空；空过滤全过；大小写无关命中；不同类型不放过；
+**未知类型不给后门**；预选下标命中/大小写/未命中退回/空值停在 0；`FbdInlineTypeHint` 对
+带状态盒＝块类型、无状态盒与 var/out＝空）。**灵敏度翻转**（三条规则同时翻旧：类型表不去重不跳空、
+匹配恒真、`FbdInlineTypeHint` 不看 `HasState`）→ `SELFTEST FAILED (4)`，四条失败信息与四处
+破坏**一一对应**，恢复后 `SELFTEST OK`。
+
+新增闸门判据（**并入既有 `GateCaseFbd` 末尾**，不另开用例）：真开 `FbdMain` → 取一个带状态块
+（夹具里是 `TON`）→ `BeginInlineEdit` → 断言单元格真打开且 `inlineTypeHint()` == 块类型 →
+`EndInlineEdit`。**灵敏度翻转**（`m_inlineTypeHint = FbdInlineTypeHint(item)` → `.clear()`）→
+`uitest[fbdtype]: 块=TON 单元格=是 预选类型=` → **判红 1 条**，恢复后
+`uitest[fbdtype]: 块=TON 单元格=是 预选类型=TON` → **判红 0**。
+
+未进判据（记档）：对话框里"类型"下拉的**控件级**行为（条目/预选/联动 refill）未进无人值守判据 ——
+它由三条纯函数覆盖到规则层，控件接线是直连（与 SFC 助手同一处境）；下拉的像素/交互同理。
+
+Debug/Release 构建 EXIT=0、`--selftest` OK；`ctest -C Debug -L unit` → **32/32**；
+Release `LD_UITEST_GATE=1 --uitest` → **判红 0**。
+**§7.3 五小工程进度 4/5**（只剩 SFC 画布"预备步/置步"）。
+
+### 7.10 补落（2026-10-13）：SFC 画布"预备步 / 置步"（§7.3 第 1 项 / §3.1 #4）
+
+**先侦察，再动手 —— 原记档的前提有一半被推翻**。§7.3 那条写"SFC 的图元上没有'一个可写
+变量'……对等入口要在**编译产物里留外部激活入口**（跨 ieccore + 运行期）"，把它归成这批里
+成本最大的一项。侦察结论是**不用动运行期、也不用改执行语义**，因为那个"外部激活入口"其实
+**早就在产物里**：
+
+1. `SfcCompiler` 给每个步发射一个 BOOL 状态槽 `$SFC_<pou>_X_<步名>`（根图口径；
+   `SfcCompiler.cpp:602` 的 `xVarOf`，`u.pre == "$SFC_" + pouName`）——它就是"该步是否激活"
+   的唯一真相，头注释里也早把它写成契约。
+2. 步方程 `X' = (X AND NOT out) OR in` 是**普通写槽**（`OP_SET_VAR_TO_VARIABLE`），而
+   `IrInterpreter::SetVar` 的第一句就是 `if (ForcedBlocks(name)) return;` —— 一旦这个槽进了
+   运行期强制表，步方程的写入被吞掉，X 停在强制值上：**置 TRUE = 保持激活、置 FALSE =
+   保持失活、撤强制 = 回到自然演化**。这正是 CODESYS 的 activate step 语义。
+3. 强制链路（`EtherCatMonitor::ForceVarText` → `RuntimeEngine::ForceValues` →
+   `IrInterpreter::SetForce`）**没有声明表过滤**，只过 `KnownVar`（槽存在即可，跑过一拍就在；
+   首周期初始化块里对每个步写一次，所以第一个扫描周期后必然存在）。
+
+所以这一项落在**编辑器侧 + 一条共享命名契约**上，与 FBD 的写值/强制（§7.5.1）复用同一套
+通路（`writeOrForceVar` / `releaseOneForce` 一次分流本机仿真 / 本机运行时 / 设备 LA1）。
+
+**语义选择（用户 10-13 拍板）**：取**强制激活（粘住）**，不做"一次性置位"。理由：记档原文
+写的就是"预备步/强制激活"；且粘住语义与现成强制表 1:1（"释放置步"撤强制即恢复），而"一次性
+置位"要在编译产物里另开一个请求槽（编译器多发射 op、所有 SFC 产物都变），风险高一档。
+**已知副作用（记档）**：被强制的步不随出边转换失活 —— 出边条件为真时下游步也会激活，于是
+可能出现**多步同时激活**。这就是"强制"的定义（与 LD/FBD 强制一格不随程序回写同理），
+"释放置步"即回到单步自然演化。
+
+| 项 | 落点 | 判据与口径 |
+|---|---|---|
+| 命名契约（单一规则） | `ladderapp::SfcStepActivationVarName(pou, step)`（`SfcCompiler.hpp`，header-only inline） | 产出 `"$SFC_" + pou + "_X_" + step`。**契约**：必须与编译器真发过的槽名逐字节一致，否则"画布上置步看着成功、运行期毫无反应"（最难查的静默失败）。编辑器拿它拼强制目标名；`sfc_test` 拿它对编译器产物取证。`SfcCompiler.cpp` 的 `xVarOf` 处留了指向本契约的注释 |
+| 画布出口 | `SfcScene::setStepActivateHook` / `activateStep`（`SfcEditor.h/.cpp`），枚举 `SfcStepActivate{Activate,Deactivate,Release}` | 画布**只交出"步名 + 想要的状态"**，不拼槽名（画布不知道 POU 名，宏步子图窗口里更是另一张图）；落哪条通路由宿主判 —— 与 FBD 的写值/强制同一口径，画布不复算第二套。没有出口（离线/宿主没注入）→ 返回 false 并给原因，不静默当成功 |
+| 右键入口 | `SfcScene::contextMenuEvent`：**只在 `m_locked`（在线/调试态）且命中步**时加"置步（激活）/ 复位步（失活）/ 释放置步" | 与 FBD 画布写值/强制同一条"早退分支的唯一例外"——恰恰只有登录之后才谈得上置步。步是状态、转换是表达式，所以只有步有这一组（转换没有可置的东西）。保持可点：失败时弹原因，比灰着不解释更清楚 |
+| 宿主接法 | `EditorWindow` 建 SFC 页时 `SetStepActivateHook`：`SfcStepActivationVarName(sfcPou, step)` → 置位走 `writeOrForceVar(name,"TRUE"/"FALSE",force=true)`、释放走 `releaseOneForce(name)`；`pushForceMarks` 加 SFC 分支 | 立刻 `pushForceMarks()` 刷角标（设备侧异步，下一帧监视快照补上）。释放复用现成单条撤强制出口，不另开一条 |
+| 强制角标 | `SfcStepItem::setForced`（红底反白 "F"，与 FBD 画布 / LD `DrawForceBadge` 同色同形）；`SfcScene::setForcedSteps`（**步名小写**集合）；`ForcedSfcSteps`（`EditorWindow.cpp`，从同一份强制表按 `$sfc_<pou>_x_` 前缀挑步名） | 角标占顶行**最左**格，E/X 角标让位（右上归宏标、右下归诊断点、左下归步时间）。空集合 = 撤净（停机/断开）。子图槽带 `_M<n>` 前缀，锚在 pou 名后的 `_x_` 上天然排除（与 `LiveSfcStepTimes` 同一手法） |
+
+验证：`sfc_test` 新增 `TestStepActivationSlotName` —— 编译一张图，逐个步断言
+`SfcStepActivationVarName(pou, 步名)` **真出现在产物 ops 的 `name1` 里**（命名契约对着编译器
+取证）。`SelfTest` 新增 **5k**：契约拼法；画布→宿主按 `(步名, 状态)` 转发（Activate / Release
+各一条）；无出口时拒绝且给原因；空步名在问出口之前就被拒；`setForcedSteps` 只标中该标的步、
+空集合撤净。
+
+**灵敏度翻转（两次）**：① 把生产代码 `SfcStepActivationVarName` 的 `_X_` 改成 `_Y_` →
+`SELFTEST FAIL: 步激活槽名拼法不对（置步的强制目标会打空）` + `sfc_test` 三条 `CHECK failed: found`
+（两侧判据同时红）；② 把 `activateStep` 的"无出口 → 拒绝"改成"静默返回 true" →
+`SELFTEST FAIL: 没有置步出口时该拒绝并给原因`。恢复后两侧全绿。
+
+新增闸门判据 `GateCaseSfcStepActivate`（真 `EditorWindow`，`SfcMain` 页）：断言**宿主确实注入了
+置步出口**（`HasStepActivateHook()`，这是 SelfTest 的桩出口证不了的一跳）+ 离线时宿主**诚实地
+回绝**（不是静默当成功）。实测 `uitest[sfcstep]: 出口注入=是 首步=Start 离线拒绝=是` → 判红 0。
+
+未进判据（记档）：右键菜单项本身要在线态（`m_locked`）才出现，无人值守下没有在线运行时可驱，
+故菜单的**出现条件**未进闸门 —— 它由 `contextMenuEvent` 里那一个 `if (m_locked && hitStep)`
+直连覆盖，转发与拒绝由 5k 钉；"F" 角标的像素同理（§7.6 的 FBD 角标同一处境，下轮 `--shot`
+对基线补一次）。**另**：强制表在**下载/停机**时被清空（`ReleaseAllForces`），所以置步是
+"在线调试这一版程序"的临时手段，与所有强制的生命周期一致。
+
+Debug/Release 构建 EXIT=0、`--selftest` OK；`ctest -C Debug -L unit` → **32/32**；
+Release `LD_UITEST_GATE=1 --uitest` → **判红 0**。mtime 链：源 ≤14:37:59 < Debug exe 14:38:13
+< Release exe 14:50:19 ✓。
+**§7.3 五小工程进度 5/5 —— 全部收口。**

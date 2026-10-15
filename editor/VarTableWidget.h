@@ -51,6 +51,12 @@ signals:
     // 与 changed() 的分工：changed() 只管"声明改了"（重排声明文本 + 标脏），
     // 这条专门给"改名要顺带改引用"用 —— 宿主据此做跨 POU 的重命名重构。
     void nameRenamed(const QString& from, const QString& to);
+    // 删了变量（names = 被删掉的名字，按删除前行序；空名行不进表）。
+    // 与 changed() 的分工：changed() 在改名/删行的**两条路径上都会先发**，语义只是
+    // "表变了"，宿主没法据此分辨"这个没人认的名字是被删了"还是"改名中途一闪的旧名" ——
+    // 在 changed() 上做"删变量重构"会把用户正在改名的元件误删（见对齐文档 §6.2）。
+    // 这条只在**行真的被移除**后发，专供宿主做"删变量"的跨图重构（CFC 删元件/剪悬空线）。
+    void variablesDeleted(const QStringList& names);
     // 用户改了「值」列：请求把 name 置成 value（宿主转发给运行时写值/强制）
     void forceRequested(const QString& name, const QString& value);
 

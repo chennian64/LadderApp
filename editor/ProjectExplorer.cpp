@@ -65,6 +65,8 @@ QString PouKindSuffix(ladderapp::PouKind kind)
     case PouKind::Program: return QStringLiteral("PRG");
     case PouKind::FunctionBlock: return QStringLiteral("FB");
     case PouKind::Function: return QStringLiteral("FUN");
+    // 接口：ITF（与 CODESYS 一样按"声明无体"归类，名字与图标都与可调用 POU 区分开）
+    case PouKind::Interface: return QStringLiteral("ITF");
     }
     return QStringLiteral("PRG");
 }
@@ -182,9 +184,13 @@ ProjectExplorer::ProjectExplorer(QWidget* parent) : QTreeWidget(parent)
                 act("tb_open", tr("打开"), [this, pou] { emit pouActivated(pou); });
                 act("rename", tr("重命名…"), [this, pou] { emit renamePouRequested(pou); });
                 act("tb_delete", tr("删除"), [this, pou] { emit deletePouRequested(pou); });
-                // 添加对象（CODESYS）：仅 PROGRAM / FUNCTION_BLOCK 可拥有子对象
+                // 添加对象（CODESYS）：仅 PROGRAM / FUNCTION_BLOCK 可拥有子对象。
+                // INTERFACE 的方法写在源码体里（INTERFACE…METHOD…END_INTERFACE），
+                // 不走"子对象"这套存储，所以也不给入口。
                 if (it->data(0, RolePouKind).toInt() !=
-                    int(ladderapp::PouKind::Function)) {
+                        int(ladderapp::PouKind::Function) &&
+                    it->data(0, RolePouKind).toInt() !=
+                        int(ladderapp::PouKind::Interface)) {
                     QMenu* addObj = menu.addMenu(
                         AppIcons::Get(QStringLiteral("pou_new")),
                         tr("添加对象"));
@@ -339,6 +345,8 @@ QIcon ProjectExplorer::PouIcon(ladderapp::PouLanguage lang, ladderapp::PouKind k
     using ladderapp::PouLanguage;
     if (kind == PouKind::FunctionBlock) return AppIcons::Get(QStringLiteral("pou_fb"));
     if (kind == PouKind::Function) return AppIcons::Get(QStringLiteral("pou_fun"));
+    // 接口：语言恒为 ST，但图标按"契约"单独给一枚（虚框），不跟 ST 的源码图标混
+    if (kind == PouKind::Interface) return AppIcons::Get(QStringLiteral("pou_itf"));
     const char* key = "pou_ld";
     switch (lang) {
     case PouLanguage::Ld:  key = "pou_ld";  break;
@@ -346,6 +354,7 @@ QIcon ProjectExplorer::PouIcon(ladderapp::PouLanguage lang, ladderapp::PouKind k
     case PouLanguage::Il:  key = "pou_il";  break;
     case PouLanguage::Fbd: key = "pou_fbd"; break;
     case PouLanguage::Sfc: key = "pou_sfc"; break;
+    case PouLanguage::Cfc: key = "pou_fbd"; break;  // 暂借 FBD 图标：对侧 CFC 有独立图标，P3 随编辑器一起补
     case PouLanguage::Ir: break;   // IR 级 POU 只有 FB/FUNCTION（上方已返回图标）
     }
     return AppIcons::Get(QLatin1String(key));
@@ -665,7 +674,10 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
         // ---- POU 子对象（动作/方法/属性/转移）：仅 PRG/FB 可拥有 ----
         // 成员名宿主内唯一（对话框校验），显示纯成员名（CODESYS 风格）；
         // 属性只有一个节点，打开后页内分 Get/Set 两个子页（Task 6）。
-        if (p.kind != ladderapp::PouKind::Function) {
+        // INTERFACE 不在此列：它的方法是源码体里的声明（SynthesizeMemberPous 也跳过
+        // 接口宿主），有成员数据反而是坏文件。
+        if (p.kind != ladderapp::PouKind::Function &&
+            p.kind != ladderapp::PouKind::Interface) {
             for (const auto& m : p.members) {
                 auto* mn = new QTreeWidgetItem(
                     it, {QString::fromStdString(m.name)});

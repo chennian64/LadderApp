@@ -186,30 +186,11 @@ void DrawWidget::keyPressEvent(QKeyEvent* event)
     switch(wParam)
     {
     case VK_UPQ:
-        if(shift)
-        {
-            if(!_control->IsMonitor())
-                _control->ProcessMenu(MNU_PUSH_RUNG_UP);
-        }
-        else
-        {
-            _control->MoveCursorKeyboard(wParam);
-        }
-
-        repaint();
-        break;
-
     case VK_DOWNQ:
-        if(shift)
-        {
-            if(!_control->IsMonitor())
-                _control->ProcessMenu(MNU_PUSH_RUNG_DOWN);
-        }
-        else
-        {
-            _control->MoveCursorKeyboard(wParam);
-        }
-
+        // Shift+方向 = 扩展选择（CODESYS OnKeyDown 对方向键不看 Shift，由
+        // MoveToCell 读 Control.ModifierKeys 决定是否扩展选区）。梯级上/下移
+        // 因此改绑 Ctrl+Shift+↑/↓（见 MainControl 的 PushRung*Menu 快捷键）。
+        _control->MoveCursorKeyboard(wParam);
         repaint();
         break;
 
@@ -224,6 +205,8 @@ void DrawWidget::keyPressEvent(QKeyEvent* event)
         // CODESYS 的走格键：Tab 沿梯级往右一格、Shift+Tab 往左一格（Qt 把 Shift+Tab
         // 报成 Key_Backtab）。方向键也能走，但 Tab 是手不用离开主键盘的那条路；
         // LDmicro 原版没有它，Tab 会掉进 Qt 的焦点切换、把焦点从画布上丢掉。
+        // 与 CODESYS 一致：Shift+Tab 同样落在扩展选择上（走 MoveCursorKeyboard，
+        // 它读 SetShiftDown 下来的修饰键）。
         _control->MoveCursorKeyboard(wParam == VK_TABQ ? VK_RIGHTQ : VK_LEFTQ);
         event->accept();
         repaint();
@@ -9718,6 +9701,23 @@ void DrawWidget::AcceptOnlineChanges()
     repaint();
 }
 
+// 反方向：把画布回退到进监视那一刻拍的基线。与 Accept 成对 —— 只有"接受"没有"回退"，
+// 用户看完四色外圈就只能手工把元件改回去。装载走 MainControl::LoadJson 那一条既有的
+// "从 JSON 缓冲装程序"出口（不自己拼 circuit 状态），基线随之重拍、外圈清空。
+bool DrawWidget::RejectOnlineChanges()
+{
+    if(!m_onlineBaseValid || _control == nullptr) return false;
+    const QJsonObject baseline = m_onlineBase;   // 先取副本：装载过程会重画并可能重算
+    _control->LoadJson(baseline);
+    m_onlineBase = baseline;
+    m_onlineBaseValid = true;
+    m_onlineDiff.clear();
+    m_onlineDiffEpoch = LayoutEpoch();
+    MarkContentDirty();
+    repaint();
+    return true;
+}
+
 void DrawWidget::DrawOnlineDiffRings(PainterPtr Hcr, int rungFilter)
 {
     if(!_control->IsMonitor() || m_onlineDiff.empty()) return;
@@ -10679,7 +10679,7 @@ void DrawWidget::InvokeTextCellAssistant()
                               : (kind == 2) ? tr("Input argument")
                               : (kind == 3) ? tr("Output argument")
                                             : tr("Operand");   // kind 4：触点/线圈名
-        if(!Dialogs::ShowOperandAssistant(EditorServices::OperandWords(), title,
+        if(!Dialogs::ShowOperandAssistant(EditorServices::OperandEntries(), title,
                                          m_textEdit->text(), &out, this))
             return;
         m_textEdit->setText(out);

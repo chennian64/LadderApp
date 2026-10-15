@@ -97,6 +97,7 @@ int TabWidth();                // 制表符宽度（空格数）
 bool LineWrap();               // 自动换行
 bool LdCodesysStyle();         // LD 编辑风格：CODESYS 式（空段=导线、插入点刻线/幽灵）
 bool SfcStepTime();            // SFC online step-time display (CODESYS ShowOnlineStepTime; off = no accumulated time on canvas)
+bool FbdShowBoxIcon();         // FBD box-type icon in the title band (CODESYS Options.ShowBoxIcon; default on)
 
 QColor TokenColor(TokenRole r);               // 当前主题下的颜色
 QColor TokenColor(TokenRole r, Theme t);      // 指定主题下的颜色
@@ -111,6 +112,7 @@ void SetFont(const QString& family, int pointSize);
 void SetIndent(int tabWidth, bool lineWrap);
 void SetLdCodesysStyle(bool codesys);   // 经 EditorWindow 监听器推给 ladder 库
 void SetSfcStepTime(bool on);           // pushed to the SFC scene through the listener (display only, never data)
+void SetFbdShowBoxIcon(bool on);        // display only; the FBD canvas repaints through the listener
 void SetTokenColor(TokenRole r, Theme t, const QColor& c);
 void ResetAllColors();   // 源码高亮 + 全部画布组回内置默认（内存态）
 

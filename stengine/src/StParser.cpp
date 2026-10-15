@@ -25,10 +25,12 @@ constexpr const char* kKeywords[] = {
     "POINTER", "REFERENCE", "NULL",
     // OOP（IEC 61131-3 第 3 版 §6.6.2 的 OOP 关键字族）。METHOD 块写在 FB 体内，
     // 编译成独立的 FUNCTION POU（展平名 <类型>_<方法>，见 StEngine.hpp 的 OOP 段）。
-    // INTERFACE / PROPERTY 是 M2 的范围，**不进这张表**：它们要按"合法标识符来报
-    // 语法错"就能给出比"意外的符号"更清楚的文案（见 ParseProgram/ParseStatement）。
+    // INTERFACE … END_INTERFACE 是独立 POU（只有方法签名、没有体），FUNCTION_BLOCK
+    // 用 IMPLEMENTS 声明契约清单；两者都是纯编译期约束（M2），运行期零表示。
+    // PROPERTY 仍是 M2 未做项，**不进这张表**：它要按"合法标识符来报语法错"就能给出
+    // 比"意外的符号"更清楚的文案（见 ParseProgram/ParseStatement）。
     "METHOD", "END_METHOD", "EXTENDS", "ABSTRACT", "OVERRIDE", "FINAL",
-    "THIS", "SUPER",
+    "THIS", "SUPER", "INTERFACE", "END_INTERFACE", "IMPLEMENTS",
 };
 
 std::string ToUpperCopy(const std::string& s) {
@@ -537,23 +539,27 @@ StProgram StParser::ParseProgram() {
         prog.kind = StPouKind::FunctionBlock;
     } else if (IsKw("FUNCTION")) {
         prog.kind = StPouKind::Function;
+    } else if (IsKw("INTERFACE")) {
+        // OOP M2：接口 = 方法签名集合。它是一等 POU（自己的源文件 / 设备树条目），
+        // 但**不产码、不能实例化、不能被调用** —— 编译期只拿它给 IMPLEMENTS 当契约。
+        prog.kind = StPouKind::Interface;
     } else {
         // 同族的 M2 关键字点名拒绝：写成合法标识符时它会被当成 POU 名，报错落到
         // "期望 PROGRAM/FUNCTION_BLOCK/FUNCTION"上，看不出"这是标准里的东西、
         // 只是本版本还没做"。
-        if (IsKw("INTERFACE"))
-            Fail(Peek(), "INTERFACE … END_INTERFACE 本版本未实现（接口 = 方法签名集合，"
-                         "属 M2 的编译期约束；当前请用 ABSTRACT 基类代替）");
         if (IsKw("PROPERTY"))
             Fail(Peek(), "PROPERTY … END_PROPERTY 本版本未实现（PROPERTY 是 Get/Set 两个"
                          "方法的语法糖，属 M2；当前请直接写 METHOD)");
-        Fail(Peek(), "期望 PROGRAM / FUNCTION_BLOCK / FUNCTION（ST 源码必须以 POU 声明开始）");
+        Fail(Peek(), "期望 PROGRAM / FUNCTION_BLOCK / FUNCTION / INTERFACE"
+                     "（ST 源码必须以 POU 声明开始）");
     }
     const char* kindName = prog.kind == StPouKind::Program ? "PROGRAM"
                          : prog.kind == StPouKind::FunctionBlock ? "FUNCTION_BLOCK"
+                         : prog.kind == StPouKind::Interface ? "INTERFACE"
                                                                  : "FUNCTION";
     const char* endKw = prog.kind == StPouKind::Program ? "END_PROGRAM"
                       : prog.kind == StPouKind::FunctionBlock ? "END_FUNCTION_BLOCK"
+                      : prog.kind == StPouKind::Interface ? "END_INTERFACE"
                                                               : "END_FUNCTION";
     Next();
 
@@ -578,16 +584,39 @@ StProgram StParser::ParseProgram() {
     prog.name = ExpectIdent(kindName);
     eatClassModifiers();   // 类名之后（FUNCTION_BLOCK FB_X FINAL）
 
-    // EXTENDS <基类>：只声明"成员可见性 + 接口继承 + 方法解析链"。实例状态仍是
-    // 扁平槽 "<实例>_<成员>"，所以派生 FB 编译时要把基类声明的成员（含初值）并进
+    // EXTENDS <基类 / 父接口>：FB 声明"成员可见性 + 接口继承 + 方法解析链"，实例状态
+    // 仍是扁平槽 "<实例>_<成员>"，所以派生 FB 编译时要把基类声明的成员（含初值）并进
     // 自己的声明段 —— 槽的创建与初始化由声明段产生，继承只能这么落地。
-    if (prog.kind == StPouKind::FunctionBlock && IsKw("EXTENDS")) {
+    // INTERFACE EXTENDS 父接口：本接口的方法清单 = 自己的 + 父接口链上的全部方法，
+    // 这样 IMPLEMENTS 只需按一张扁平清单核对（与 CODESYS 的接口继承同口径）。
+    const bool canExtends = prog.kind == StPouKind::FunctionBlock ||
+                            prog.kind == StPouKind::Interface;
+    if (canExtends && IsKw("EXTENDS")) {
         Next();
         prog.extendsPos = {Peek().line, Peek().col};
-        prog.extendsName = ExpectIdent("基类名（EXTENDS 之后的 FUNCTION_BLOCK 名）");
+        prog.extendsName = ExpectIdent(prog.kind == StPouKind::Interface
+                                           ? "父接口名（EXTENDS 之后的 INTERFACE 名）"
+                                           : "基类名（EXTENDS 之后的 FUNCTION_BLOCK 名）");
         eatClassModifiers();   // 第三种位置：FUNCTION_BLOCK X EXTENDS Y ABSTRACT
-    } else if (prog.kind != StPouKind::FunctionBlock && IsKw("EXTENDS")) {
-        Fail(Peek(), std::string("EXTENDS 只能用于 FUNCTION_BLOCK，不能用于 ") + kindName);
+    } else if (!canExtends && IsKw("EXTENDS")) {
+        Fail(Peek(), std::string("EXTENDS 只能用于 FUNCTION_BLOCK 或 INTERFACE，"
+                                 "不能用于 ") + kindName);
+    }
+
+    // IMPLEMENTS I1, I2（IEC 61131-3 第 3 版 §6.6.2.2）：只属于 FUNCTION_BLOCK。
+    // 这里只把名字收下；"接口存在 / 方法是否实现齐全 / 签名是否一致"由 StCodegen 的
+    // ValidateClass 在编译期核对（它能看到继承链与 catalog）。
+    if (prog.kind == StPouKind::FunctionBlock && IsKw("IMPLEMENTS")) {
+        prog.implementsPos = {Peek().line, Peek().col};
+        Next();
+        for (;;) {
+            prog.implementsNames.push_back(ExpectIdent("接口名（IMPLEMENTS 之后的 INTERFACE 名）"));
+            if (Peek().kind == StTokKind::Comma) { Next(); continue; }
+            break;
+        }
+        eatClassModifiers();
+    } else if (prog.kind != StPouKind::FunctionBlock && IsKw("IMPLEMENTS")) {
+        Fail(Peek(), std::string("IMPLEMENTS 只能用于 FUNCTION_BLOCK，不能用于 ") + kindName);
     }
 
     if (prog.kind == StPouKind::Function) {
@@ -608,6 +637,21 @@ StProgram StParser::ParseProgram() {
         if (IsKw(endKw)) { Next(); break; }
         if (Peek().kind == StTokKind::End)
             Fail(Peek(), std::string(kindName) + " 缺少 " + endKw);
+        // INTERFACE 体：只允许 METHOD 签名块（接口不声明状态、不写语句）。
+        if (prog.kind == StPouKind::Interface) {
+            if (IsKw("METHOD")) {
+                prog.methods.push_back(ParseInterfaceMethod(prog.name));
+                continue;
+            }
+            if (IsKw("VAR") || IsKw("VAR_INPUT") || IsKw("VAR_OUTPUT") ||
+                IsKw("VAR_IN_OUT") || IsKw("VAR_TEMP") || IsKw("VAR_GLOBAL") ||
+                IsKw("VAR_EXTERNAL") || IsKw("VAR_STAT"))
+                Fail(Peek(), "INTERFACE 不能声明变量（接口 = 方法签名集合，没有实例状态；"
+                             "变量请声明在实现它的 FUNCTION_BLOCK 里）");
+            if (IsKw("PROPERTY"))
+                Fail(Peek(), "PROPERTY 本版本未实现（属 M2 的语法糖）");
+            Fail(Peek(), "INTERFACE 体内只允许 METHOD … END_METHOD（接口只有方法签名）");
+        }
         // METHOD 块（FB 体内，可多个）：编译成独立的 FUNCTION POU，见 StMethodDecl
         if (IsKw("METHOD")) {
             if (prog.kind != StPouKind::FunctionBlock)
@@ -616,8 +660,10 @@ StProgram StParser::ParseProgram() {
             prog.methods.push_back(ParseMethodBlock(prog.name));
             continue;
         }
-        if (IsKw("INTERFACE") || IsKw("PROPERTY"))
-            Fail(Peek(), "INTERFACE / PROPERTY 本版本未实现（M2 的编译期约束）");
+        if (IsKw("INTERFACE"))
+            Fail(Peek(), "INTERFACE … END_INTERFACE 必须是独立的 POU（不能嵌套在别的 POU 体内）");
+        if (IsKw("PROPERTY"))
+            Fail(Peek(), "PROPERTY 本版本未实现（属 M2 的语法糖，当前请直接写 METHOD）");
         if (IsKw("VAR") || IsKw("VAR_INPUT") || IsKw("VAR_OUTPUT") ||
             IsKw("VAR_IN_OUT") || IsKw("VAR_TEMP") || IsKw("VAR_GLOBAL") ||
             IsKw("VAR_EXTERNAL") || IsKw("VAR_STAT")) {
@@ -630,7 +676,8 @@ StProgram StParser::ParseProgram() {
     if (Peek().kind == StTokKind::Semi) Next();  // 容忍结束关键字后分号
     consumeTopPragmas();                          // 尾部的 code generation 开关
     if (Peek().kind != StTokKind::End) {
-        if (IsKw("PROGRAM") || IsKw("FUNCTION_BLOCK") || IsKw("FUNCTION"))
+        if (IsKw("PROGRAM") || IsKw("FUNCTION_BLOCK") || IsKw("FUNCTION") ||
+            IsKw("INTERFACE"))
             Fail(Peek(), "一个源文件只允许包含一个 POU（由编辑器拆分为多个条目）");
         Fail(Peek(), std::string(endKw) + " 之后存在多余内容");
     }
@@ -717,6 +764,68 @@ StMethodDecl StParser::ParseMethodBlock(const std::string& owner) {
     if (m.isAbstract && !m.body.empty())
         Fail(m.pos, "ABSTRACT 方法 '" + m.name +
                         "' 不能有方法体（具体实现写在派生类的 OVERRIDE 方法里）");
+    m.decls = std::move(scratch.decls);
+    return m;
+}
+
+// 接口方法（INTERFACE 体内）：只有签名、没有体。与 ParseMethodBlock 的差别集中在两处：
+//   · 不允许 ABSTRACT / OVERRIDE / FINAL（接口方法本就是"待实现"的契约，没有类层级可言）；
+//   · 声明段只允许 VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT（接口没有实例状态，
+//     VAR / VAR_TEMP / VAR_STAT / VAR_GLOBAL / VAR_EXTERNAL 在这里点名拒绝）。
+// 体内出现任何语句都是错误 —— 接口不产码，IMPLEMENTS 的核对只按签名比对。
+StMethodDecl StParser::ParseInterfaceMethod(const std::string& owner) {
+    StMethodDecl m;
+    m.pos = {Peek().line, Peek().col};
+    Next();  // METHOD
+
+    if (IsKw("ABSTRACT") || IsKw("OVERRIDE") || IsKw("FINAL"))
+        Fail(Peek(), "接口方法只能声明签名，不能带 ABSTRACT / OVERRIDE / FINAL 修饰符"
+                     "（接口方法本身就是待实现的契约）");
+    m.name = ExpectIdent("接口方法名");
+
+    m.retType = "VOID";
+    if (Peek().kind == StTokKind::Colon) {
+        Next();
+        const StToken& rt = Peek();
+        if (rt.kind != StTokKind::Ident || !IsElemType(rt.text))
+            Fail(rt, "不支持的返回类型 '" + rt.text +
+                         "'（须为基本类型或 VOID；方法无返回值时省略 ': 类型'）");
+        m.retType = rt.text;
+        Next();
+        m.retStrLen = ParseStringCapacity(rt.text);
+    }
+    // 修饰符两种位置都查（`METHOD OVERRIDE Go` 与 `METHOD Go : INT OVERRIDE`）：
+    // 位置不影响语义，漏查一处就会得到"标准写法编过了、换个位置编不过"的怪现象。
+    if (IsKw("ABSTRACT") || IsKw("OVERRIDE") || IsKw("FINAL"))
+        Fail(Peek(), "接口方法只能声明签名，不能带 ABSTRACT / OVERRIDE / FINAL 修饰符"
+                     "（接口方法本身就是待实现的契约）");
+
+    StProgram scratch;
+    scratch.kind = StPouKind::Function;
+    scratch.name = owner + "_" + m.name;
+    scratch.returnType = m.retType;
+    while (true) {
+        if (IsKw("END_METHOD")) { Next(); break; }
+        if (Peek().kind == StTokKind::End)
+            Fail(Peek(), "接口方法 '" + m.name + "' 缺少 END_METHOD");
+        if (IsKw("VAR_INPUT") || IsKw("VAR_OUTPUT") || IsKw("VAR_IN_OUT")) {
+            ParseVarBlock(scratch);
+            continue;
+        }
+        if (IsKw("VAR") || IsKw("VAR_TEMP") || IsKw("VAR_GLOBAL") ||
+            IsKw("VAR_EXTERNAL") || IsKw("VAR_STAT"))
+            Fail(Peek(), "接口方法 '" + m.name + "' 只允许 VAR_INPUT / VAR_OUTPUT / "
+                         "VAR_IN_OUT（接口没有实例状态，也没有每次调用的工作区）");
+        if (IsKw("METHOD"))
+            Fail(Peek(), "METHOD 不能嵌套");
+        if (IsKw("PROGRAM") || IsKw("FUNCTION_BLOCK") || IsKw("FUNCTION") ||
+            IsKw("INTERFACE"))
+            Fail(Peek(), "接口方法 '" + m.name + "' 缺少 END_METHOD");
+        Fail(Peek(), "接口方法 '" + m.name + "' 只能有声明，不能有实现体"
+                     "（实现写在 IMPLEMENTS 它的 FUNCTION_BLOCK 里）");
+    }
+    if (Peek().kind == StTokKind::Semi) Next();  // 容忍 END_METHOD 后分号
+
     m.decls = std::move(scratch.decls);
     return m;
 }
@@ -1454,7 +1563,41 @@ StStmtPtr StParser::ParseStatement() {
         return stmt;
     }
 
+    // JMP <标签> ; —— IEC 61131-3 的派生语言元素。故意**不**进上面的保留字表：
+    // 现有工程里叫 jmp 的变量不该因为这次改动变非法，所以按"JMP 紧跟一个标识符"
+    // 的形状判定（三个字母 + 后面是 Ident 才算）。CFC 的跳转元件发的就是这条。
+    if (t.kind == StTokKind::Ident && t.text.size() == 3) {
+        static const char kJmpWord[3] = {'j', 'm', 'p'};
+        bool isJmp = true;
+        for (int i = 0; i < 3; ++i) {
+            const char c = static_cast<char>(
+                std::tolower(static_cast<unsigned char>(t.text[static_cast<size_t>(i)])));
+            if (c != kJmpWord[i]) { isJmp = false; break; }
+        }
+        if (isJmp) {
+            if (Peek(1).kind != StTokKind::Ident) Fail(t, "JMP 后面要跟标签名");
+            Next();                                   // 吃掉 JMP
+            stmt->kind = StStmt::Kind::Jump;
+            stmt->label = Next().text;                // 标签名原文
+            if (Peek().kind == StTokKind::Semi) Next();
+            return stmt;
+        }
+    }
+
     if (t.kind == StTokKind::Ident || t.kind == StTokKind::Direct) {
+        // 标签语句 `lbl:`（[CO]CFCLabelElement.cs:60 发的就是 Text.Text + ":"）。
+        // 必须抢在赋值/任务调用判定之前；`x := 1` 的冒号后面跟的是 := 而不是
+        // 语句结束，所以"Ident 紧跟 Colon"这一条就足够区分。CASE 的分支标签由
+        // ParseCase 自己收（stengine 里走 ParseCaseEntry），不会落到这条上。
+        if (t.kind == StTokKind::Ident && Peek(1).kind == StTokKind::Colon) {
+            stmt->kind = StStmt::Kind::Label;
+            stmt->label = t.text;
+            Next();   // 标签名
+            Next();   // ':'
+            if (Peek().kind == StTokKind::Semi) Next();   // 允许 `lbl: ;` 写法
+            return stmt;
+        }
+
         // 赋值：目标 = 标量 | 成员链 | 数组元素 | 解引用 | 直接变量
         // （pt.x := ... / arr[i] := ... / p^ := ... / %QX0.3 := ...）
         // 任务服务调用（IEC 61131-3 的 t.STOP()/t.START()/t.RESET()）：形状与"成员链

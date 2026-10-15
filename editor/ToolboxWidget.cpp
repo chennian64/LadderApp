@@ -43,10 +43,11 @@ protected:
         QTreeWidgetItem* it = currentItem();
         if (it == nullptr) return;
         const QString id = it->data(0, RoleId).toString();
-        // LD elements and SFC elements are both draggable (same payload mime; landing ends claim their
-        // own prefixes); pou:/fbd:/st: entries with double-click routing only still don't drag.
+        // LD / SFC / CFC elements are all draggable (same payload mime; the landing canvas claims its own
+        // prefix). pou:/fbd:/st: entries with double-click routing only still don't drag.
         if (!id.startsWith(QStringLiteral("ld:")) &&
-            !id.startsWith(QStringLiteral("sfc:"))) return;
+            !id.startsWith(QStringLiteral("sfc:")) &&
+            !id.startsWith(QStringLiteral("cfc:"))) return;
         auto* mime = new QMimeData;
         mime->setData(QLatin1String(LdMime()), id.toUtf8());
         auto* drag = new QDrag(this);
@@ -167,6 +168,42 @@ const FbdItem kFbdBlocks[] = {
 const FbdItem kFbdNodes[] = {
     {QT_TRANSLATE_NOOP("QObject", "变量节点"), "var", "globals"}, {QT_TRANSLATE_NOOP("QObject", "常量节点"), "const", "fbd_const"},
     {QT_TRANSLATE_NOOP("QObject", "输出节点"), "out", "io_out"},
+};
+
+// CFC（连续功能图）元件族。id 后缀与 CfcEditor::InsertAtViewCenter 的种类字符串配对，
+// 由 EditorWindow::insertFromToolbox 的 "cfc:" 前缀路由落地（双击 = 当前 CFC 页视图中心）。
+// 对侧实机工具箱共 15 项，"指针 / 控制点 / 输入引脚 / 输出引脚"是鼠标工具
+// （分别对应 P5 的绕径路由与控制点、拖放加脚），不在这里列；这里收"能落地成元件"的 12 类
+// （实机 11 项 + 我方页元件，见 CfcModel.hpp 的 cfc::Kind）。
+struct CfcItem { const char* name; const char* id; const char* icon; };
+const CfcItem kCfcItems[] = {
+    {QT_TRANSLATE_NOOP("QObject", "运算块"), "box", "gate_and"},
+    {QT_TRANSLATE_NOOP("QObject", "输入"), "input", "globals"},
+    {QT_TRANSLATE_NOOP("QObject", "输出"), "output", "io_out"},
+    {QT_TRANSLATE_NOOP("QObject", "连接标记源"), "sourceMark", "symbol"},
+    {QT_TRANSLATE_NOOP("QObject", "连接标记-库"), "sinkMark", "symbol"},
+    {QT_TRANSLATE_NOOP("QObject", "跳转"), "jump", "fbd"},
+    {QT_TRANSLATE_NOOP("QObject", "标签"), "label", "fbd"},
+    {QT_TRANSLATE_NOOP("QObject", "返回"), "return", "fbd"},
+    {QT_TRANSLATE_NOOP("QObject", "选择器"), "selector", "types"},
+    {QT_TRANSLATE_NOOP("QObject", "合成器"), "composer", "types"},
+    {QT_TRANSLATE_NOOP("QObject", "注释"), "comment", "fbd_const"},
+    {QT_TRANSLATE_NOOP("QObject", "页"), "page", "application"},
+};
+
+// CFC 鼠标工具（实机工具箱头三项）。它们不是元件，而是改变"下一次点击"语义的
+// 粘性工具：双击选中后，点画布上的复杂元件就给它加一脚（对侧
+// AddInputPinToComplexElementCommand / AddOutputPinToComplexElementCommand）。
+// id 走 cfc:tool.* 前缀，由 EditorWindow::insertFromToolbox 路由到
+// CfcEditor::SetTool；也可拖到盒上直接加脚（CfcView 的 dropEvent）。
+struct CfcToolItem { const char* name; const char* id; const char* icon; const char* tip; };
+const CfcToolItem kCfcTools[] = {
+    {QT_TRANSLATE_NOOP("QObject", "指针"), "tool.select", "cfc_pointer",
+     QT_TRANSLATE_NOOP("QObject", "常规选择/拖拽（退出引脚工具）")},
+    {QT_TRANSLATE_NOOP("QObject", "输入引脚"), "tool.inpin", "cfc_inpin",
+     QT_TRANSLATE_NOOP("QObject", "点复杂元件给它加一个输入脚（或拖到盒上）")},
+    {QT_TRANSLATE_NOOP("QObject", "输出引脚"), "tool.outpin", "cfc_outpin",
+     QT_TRANSLATE_NOOP("QObject", "点复杂元件给它加一个输出脚（或拖到盒上）")},
 };
 
 // ST 片段（插入光标处）
@@ -455,13 +492,6 @@ const BfnItem kBfnSnippets[] = {
 
 } // namespace
 
-const char* ToolboxWidget::DragMime()
-{
-    // Must match draw.cpp's kToolboxLdMime letter for letter -- that one lives in ladder.dll (cross-
-    // DLL it is unreachable); changing here means changing there. The LD canvas accepts this one type.
-    return "application/x-LadderApp-ld-insn";
-}
-
 QString ToolboxWidget::StSnippet(const QString& name)
 {
     for (const auto& s : kStSnippets)
@@ -730,6 +760,27 @@ void ToolboxWidget::buildTree()
         leaf->setIcon(0, AppIcons::Get(QLatin1String(b.icon)));
         leaf->setData(0, RoleId, QStringLiteral("fbd:%1").arg(QString::fromLatin1(b.type)));
         leaf->setToolTip(0, QObject::tr("功能块图（FBD）节点"));
+    }
+
+    // CFC 图：元件族（CfcEditor::InsertAtViewCenter 落点 = 当前 CFC 页视图中心）。
+    // 与 FBD 组并列常驻 —— 与 FBD/ST 组同一取舍（不随当前页签显隐，免得工具箱闪烁）。
+    auto* cfc = new QTreeWidgetItem(m_tree, {tr("CFC 图")});
+    cfc->setIcon(0, AppIcons::Get(QStringLiteral("cfc")));
+    cfc->setFirstColumnSpanned(true);
+    cfc->setData(0, RoleDefaultExpand, false);
+    // 鼠标工具三项置顶（对侧实机工具箱头三项也是它们）：指针 / 输入引脚 / 输出引脚。
+    // 它们不落元件，只切换画布的"下一次点击"语义（见 CfcEditor::SetTool）。
+    for (const auto& t : kCfcTools) {
+        auto* leaf = new QTreeWidgetItem(cfc, {QObject::tr(t.name), QStringLiteral("工具")});
+        leaf->setIcon(0, AppIcons::Get(QLatin1String(t.icon)));
+        leaf->setData(0, RoleId, QStringLiteral("cfc:%1").arg(QString::fromLatin1(t.id)));
+        leaf->setToolTip(0, QObject::tr("CFC 工具 · %1").arg(QObject::tr(t.tip)));
+    }
+    for (const auto& c : kCfcItems) {
+        auto* leaf = new QTreeWidgetItem(cfc, {QObject::tr(c.name), QStringLiteral("CFC")});
+        leaf->setIcon(0, AppIcons::Get(QLatin1String(c.icon)));
+        leaf->setData(0, RoleId, QStringLiteral("cfc:%1").arg(QString::fromLatin1(c.id)));
+        leaf->setToolTip(0, QObject::tr("连续功能图（CFC）· 插入当前页视图中心"));
     }
 
     // ST 片段（ST/IL 页光标处插入文本）

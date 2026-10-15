@@ -2,6 +2,7 @@
 #define CIRCUIT_H
 #include "ldmicro.h"
 #include "export.h"
+#include "ldneighbor.h"
 #include <QJsonObject>
 #include <map>
 #include <vector>
@@ -227,6 +228,19 @@ public:
     BOOL CanRedo(void);
     void SelectElement(int gx, int gy, int state);
     void MoveCursorKeyboard(int keyCode);
+    // ---- 元素级邻居双向链（CODESYS GfxCellBoundsList / INeighborCells）----
+    // 方向码与 ldnb::Dir 同序。查询是"元素级"而非"格级"：一个元件在显示矩阵
+    // 里占多格（指令盒）时只算一条，包围盒取它占据的全部格。
+    // NeighborOf 走几何规则（重叠优先、间隙次之），边界处没有邻居返回 nullptr
+    //（与 CODESYS FindX(cell) 一致，只有 cell==null 才环绕）。链按需从当前
+    // 显示矩阵重建 —— 布局是绘制期产物，缓存会跨帧失效。
+    enum { NB_LEFT = ldnb::DirLeft, NB_UP = ldnb::DirUp,
+           NB_RIGHT = ldnb::DirRight, NB_DOWN = ldnb::DirDown };
+    ElemLeaf *NeighborOf(const ElemLeaf *leaf, int dir) const;
+    // Shift+方向 = 扩展选择（CODESYS MoveToCell 读修饰键 → CellSelectionHandler）：
+    // 当前主选中并入多选集，dir 方向的邻居成为新主选中（焦点前移 + 选区扩张）。
+    // 边界无邻居返回 FALSEQ，现场不动。
+    BOOL ExtendSelectionDir(int dir);
     void MoveCursorMouseClick(int x, int y,int core);
     BOOL MoveCursorTopLeft(void);
     void EditElementMouseDoubleclick(int x, int y,Simulate* sim);
@@ -562,6 +576,13 @@ private:
         BOOL above);
     void SaveElemToFile(FILE *f, int which, void *any, int depth);
     void SaveElemToBuffer(QJsonObject& arr,int which, void *any,int depth);
+    // 邻居链缓存（见 NeighborOf）：按当前显示矩阵重建。mutable —— 查询是 const，
+    // 而链是绘制期布局的派生物，不能反过来要求布局先来登记。
+    void RebuildNeighborChain(void) const;
+    mutable std::vector<ldnb::Item> _nbItems;
+    mutable std::vector<ElemLeaf *> _nbLeaf;             // id -> 叶
+    mutable std::vector<ldnb::Links> _nbLinks;           // id -> 四邻 id
+    mutable std::map<const ElemLeaf *, int> _nbIndex;    // 叶 -> id
 };
 
 #endif // CIRCUIT_H

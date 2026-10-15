@@ -73,7 +73,7 @@ public:
     // 解释器"读即建 0"把拼错变量名变成静默错。判据与 IL 的 IlContext 同一条。
     //
     // catalog（可空）：可调用 POU（FB/FUNCTION）的签名表。给了它，块节点的 blockType
-    // 除了 22 个内建块之外还可以是**一个 POU 名** —— 编成与 LD/ST/IL 同形的
+    // 除了 24 个内建块之外还可以是**一个 POU 名** —— 编成与 LD/ST/IL 同形的
     // OP_ST_CALL(114)，由宿主在装载期统一 ExpandStCalls 内联展开。不给就是旧行为
     // （只认内建块，POU 名报"未知功能块类型"）。
     //

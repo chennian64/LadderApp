@@ -43,6 +43,7 @@
 #include <QtSvg/QSvgRenderer>
 #include <QtXml/QDomDocument>
 #include <QGraphicsDropShadowEffect>
+#include <QSet>
 #include <QApplication>
 #include <QPalette>
 #include <QPainter>
@@ -133,6 +134,9 @@ const char* MenuIconBody(const QString& key)
     {"m_not", R"svg(<path d='M4.5 3.5 L11.3 8 L4.5 12.5 Z' stroke='#4f8cff'/><circle cx='12.4' cy='8' r='1.1' stroke='#4f8cff'/><path d='M1.5 8 H4.5' stroke='#4f8cff'/>)svg"},
     {"m_neg", R"svg(<path d='M5.4 3.2 Q3.2 5 3.2 8 Q3.2 11 5.4 12.8' stroke='#4f8cff'/><path d='M10.6 3.2 Q12.8 5 12.8 8 Q12.8 11 10.6 12.8' stroke='#4f8cff'/><path d='M6.4 8 H9.6' stroke='#4f8cff'/>)svg"},
     {"m_mod", R"svg(<circle cx='5.2' cy='5.4' r='1.5' stroke='#4f8cff'/><circle cx='10.8' cy='10.6' r='1.5' stroke='#4f8cff'/><path d='M11.6 3.4 L4.4 12.6' stroke='#4f8cff'/>)svg"},
+    // 最值：向下收拢 = 取较小，向上收拢 = 取较大（与 FBD 盒类型图标同一张表）
+    {"m_min", R"svg(<path d='M4 3.4 L8 8.4 L12 3.4' stroke='#4f8cff'/><path d='M3.2 11.6 H12.8' stroke='#4f8cff'/>)svg"},
+    {"m_max", R"svg(<path d='M4 12.6 L8 7.6 L12 12.6' stroke='#4f8cff'/><path d='M3.2 4.4 H12.8' stroke='#4f8cff'/>)svg"},
     {"m_shl", R"svg(<path d='M12.5 4 L8 8 L12.5 12 M7.5 4 L3 8 L7.5 12' stroke='#4f8cff'/>)svg"},
     {"m_shr", R"svg(<path d='M3.5 4 L8 8 L3.5 12 M8.5 4 L13 8 L8.5 12' stroke='#4f8cff'/>)svg"},
     {"m_rol", R"svg(<rect x='2.5' y='2.5' width='11' height='11' rx='1.2' stroke='#4f8cff'/><path d='M4.5 9.6 A3.6 3.6 0 1 0 6.1 5.1' stroke='#4f8cff'/><path d='M6.6 3.7 L5.9 5.3 L4.2 4.8' stroke='#4f8cff' stroke-linejoin='round'/><circle cx='8' cy='8' r='0.9' fill='#4f8cff'/>)svg"},
@@ -303,6 +307,59 @@ bool EditorServices::ShowOperandAssistant(const QVector<LdOperandCandidate>& ent
     return Dialogs::ShowOperandAssistant(entries, title, cur, out, parent) != FALSEQ;
 }
 
+// 带类型过滤的重载：编辑点知道期望类型时经 filter 预选"类型"下拉（见 LdOperandFilter）
+bool EditorServices::ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
+                                          const QString& title, const QString& cur,
+                                          QString* out, QWidget* parent,
+                                          const LdOperandFilter& filter) {
+    return Dialogs::ShowOperandAssistant(entries, title, cur, out, parent, filter) != FALSEQ;
+}
+
+// 类型过滤规则（纯函数，见 maincontrols.h）：下拉条目 = 候选里出现过的类型，
+// 去重（大小写不敏感）、保留原拼法、按大小写不敏感排序 —— 稳定可测。
+QStringList EditorServices::OperandTypeChoices(const QVector<LdOperandCandidate>& entries)
+{
+    QStringList out;
+    QSet<QString> seen;   // 小写键
+    for(const LdOperandCandidate& e : entries) {
+        if(e.type.isEmpty()) continue;
+        const QString k = e.type.toLower();
+        if(seen.contains(k)) continue;
+        seen.insert(k);
+        out << e.type;
+    }
+    out.sort(Qt::CaseInsensitive);
+    return out;
+}
+
+int EditorServices::OperandTypeComboIndex(const QStringList& types, const QString& type)
+{
+    const QString want = type.trimmed();
+    if(want.isEmpty()) return 0;
+    for(int i = 0; i < types.size(); i++)
+        if(types[i].compare(want, Qt::CaseInsensitive) == 0) return i + 1;
+    return 0;   // 没命中 -> "全部类型"（见头文件注释：预选到空类型只会一开就空列表）
+}
+
+bool EditorServices::OperandMatchesType(const LdOperandCandidate& e, const QString& type)
+{
+    if(type.isEmpty()) return true;
+    return e.type.compare(type, Qt::CaseInsensitive) == 0;
+}
+
+// 档位归属（纯函数，见 maincontrols.h）：局部/全局成组看 separateScopes，
+// 关键字成组看 keywordGroup —— 两个开关各管一刀（对侧：关键字档恒独立）。
+int EditorServices::OperandGroupOf(const LdOperandCandidate& e, bool separateScopes,
+                                   bool keywordGroup)
+{
+    switch(e.local) {
+    case 2:  return keywordGroup ? 2 : -1;          // 关键字 -> 档 2
+    case 1:  return separateScopes ? 0 : -1;        // 局部变量 -> 档 0
+    case 0:  return separateScopes ? 1 : -1;        // 全局变量 -> 档 1
+    default: return -1;                             // -1 未知（纯名表）：平铺
+    }
+}
+
 // 老签名（纯名表）：转成结构化候选（type/addr 空、local=-1 未知），
 // 助手行为与"纯名形态"一致（不分组、地址列空白）。
 bool EditorServices::ShowOperandAssistant(const QStringList& words,
@@ -433,10 +490,12 @@ MenuPtr MainControl::MakeMainWindowMenus(void)
     InsertRungBeforeMenu->setShortcut(QKeySequence(Qt::SHIFT + Qt::Key_6));
     InsertRungAfterMenu = new QAction(QObject::tr("&Insert Rung After"), this);
     InsertRungAfterMenu->setShortcut(QKeySequence(Qt::SHIFT + Qt::Key_V));
+    // Shift+方向 归"扩展选择"（CODESYS OnKeyDown/MoveToCell 口径），梯级上/下移
+    // 因此让到 Ctrl+Shift+↑/↓（见 DrawWidget::keyPressEvent 的分支）。
     PushRungUpMenu = new QAction(QObject::tr("&Move Selected Rung Up"), this);
-    PushRungUpMenu->setShortcut(QKeySequence(Qt::SHIFT + Qt::Key_Up));
+    PushRungUpMenu->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Up));
     PushRungDownMenu = new QAction(QObject::tr("&Move Selected Rung Down"), this);
-    PushRungDownMenu->setShortcut(QKeySequence(Qt::SHIFT + Qt::Key_Down));
+    PushRungDownMenu->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Down));
     DeleteElementMenu = new QAction(QObject::tr("&Delete Selected Element"), this);
     DeleteElementMenu->setShortcut(QKeySequence(Qt::Key_Delete));
     DeleteRungMenu = new QAction(QObject::tr("&Delete Rung"), this);
@@ -2244,6 +2303,22 @@ void MainControl::AcceptOnlineChanges()
 {
     _thisControl = this;
     if(_drawWindow != nullptr) _drawWindow->AcceptOnlineChanges();
+}
+
+bool MainControl::RejectOnlineChanges()
+{
+    _thisControl = this;
+    return _drawWindow != nullptr && _drawWindow->RejectOnlineChanges();
+}
+
+int MainControl::OnlineDiffCount() const
+{
+    return _drawWindow != nullptr ? _drawWindow->OnlineDiffCount() : 0;
+}
+
+bool MainControl::HasOnlineBaseline() const
+{
+    return _drawWindow != nullptr && _drawWindow->HasOnlineBaseline();
 }
 void MainControl::LoadJson(const QJsonObject& prog)
 {

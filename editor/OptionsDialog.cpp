@@ -3,6 +3,7 @@
 #include "EditorSettings.h"
 #include "IlHighlighter.h"
 #include "OperandSizesDialog.h"
+#include "PrintPaginate.h"
 #include "StHighlighter.h"
 
 #include <QCheckBox>
@@ -36,6 +37,12 @@ const char kKeyRegex[] = "find/regex";
 // 与 EditorWindow::askDeclareName 读的那个键同名（B-2）：两处必须一致，
 // 否则"选项里关了自动声明、提交新名字时仍被静默声明"。
 const char kKeyAutoDeclare[] = "ld/autoDeclare";
+// Same three keys EditorWindow::printLadder / exportLadderTo read (print
+// pagination): the two sites must agree, or "the option is set but printing
+// still uses the old recipe".
+const char kKeyPrintFit[] = "print/fitMethod";
+const char kKeyPrintAvoidCut[] = "print/avoidElementsCut";
+const char kKeyPrintMark[] = "print/markConnections";
 }
 
 OptionsDialog::OptionsDialog(QWidget* parent) : MDialog(parent)
@@ -248,6 +255,35 @@ void OptionsDialog::buildEditorPage(QWidget* page)
     ldLay->addWidget(sizesBtn);
     lay->addWidget(ldBox);
 
+    // ---- Input assistant ----
+    auto* iaBox = new QGroupBox(tr("输入助手"), page);
+    auto* iaLay = new QVBoxLayout(iaBox);
+    m_iaAddressColumn = new QCheckBox(tr("显示地址列"), page);
+    m_iaAddressColumn->setObjectName(QStringLiteral("owIaAddressColumn"));
+    m_iaAddressColumn->setToolTip(tr("操作数助手候选带直接地址（%MW100 这类）时多一列"));
+    iaLay->addWidget(m_iaAddressColumn);
+    m_iaSeparateScopes = new QCheckBox(tr("局部/全局分离"), page);
+    m_iaSeparateScopes->setObjectName(QStringLiteral("owIaSeparateScopes"));
+    m_iaSeparateScopes->setToolTip(tr("候选按作用域分两组（局部变量 / 全局变量），"
+                                      "不勾则平铺（CODESYS 默认口径）\n"
+                                      "关键字那一档由「关键字单列一档」单独管"));
+    iaLay->addWidget(m_iaSeparateScopes);
+    m_iaKeywords = new QCheckBox(tr("变量候选中包含关键字"), page);
+    m_iaKeywords->setObjectName(QStringLiteral("owIaKeywords"));
+    m_iaKeywords->setToolTip(tr("候选里混入 ST 关键字（与源码编辑器的补全池子同一份词表）"));
+    iaLay->addWidget(m_iaKeywords);
+    m_iaPouCategory = new QCheckBox(tr("目录助手单列 POU 分类"), page);
+    m_iaPouCategory->setObjectName(QStringLiteral("owIaPouCategory"));
+    m_iaPouCategory->setToolTip(tr("插入助手的类别列表把工程自建 FB/FUNCTION 单列一档"));
+    iaLay->addWidget(m_iaPouCategory);
+    m_iaKeywordCategory = new QCheckBox(tr("关键字单列一档"), page);
+    m_iaKeywordCategory->setObjectName(QStringLiteral("owIaKeywordCategory"));
+    m_iaKeywordCategory->setToolTip(
+        tr("操作数助手把关键字候选摆成独立的一组（与「局部/全局分离」无关；"
+           "CODESYS 的关键字档本就恒独立）\n不勾则关键字混在候选里"));
+    iaLay->addWidget(m_iaKeywordCategory);
+    lay->addWidget(iaBox);
+
     // ---- Sequential Function Chart ----
     auto* sfcBox = new QGroupBox(tr("顺序功能图"), page);
     auto* sfcLay = new QHBoxLayout(sfcBox);
@@ -259,6 +295,70 @@ void OptionsDialog::buildEditorPage(QWidget* page)
     sfcLay->addWidget(m_sfcStepTime);
     sfcLay->addStretch(1);
     lay->addWidget(sfcBox);
+
+    // ---- Function Block Diagram ----
+    // CODESYS Options.ShowBoxIcon（默认开）：FBD 盒标题带左槽画块类型图标。
+    // 纯显示属性，不落工程文件；后端四件套（EditorSettings 的读/写/默认/广播）早就齐了，
+    // 这一行补的是入口 —— 没有它用户只能改注册表才能关掉图标。
+    auto* fbdBox = new QGroupBox(tr("功能块图"), page);
+    auto* fbdLay = new QHBoxLayout(fbdBox);
+    m_fbdShowBoxIcon = new QCheckBox(tr("盒标题带显示类型图标"), page);
+    // Stable, text-independent probe anchor (captions are translated; tests must not match text).
+    m_fbdShowBoxIcon->setObjectName(QStringLiteral("owFbdShowBoxIcon"));
+    m_fbdShowBoxIcon->setToolTip(tr("在 FBD 功能块标题带左槽画块类型图标（CODESYS ShowBoxIcon）；"
+                                    "关掉只是不画图标，不影响引脚、程序与数据"));
+    fbdLay->addWidget(m_fbdShowBoxIcon);
+    fbdLay->addStretch(1);
+    lay->addWidget(fbdBox);
+
+    // ---- Print pagination ----
+    // Shared by print and PDF export (EditorWindow::PaintGraphPages reads the
+    // three keys when it paints); the algorithm lives in editor/PrintPaginate.h
+    // and the defaults reproduce the historic output.
+    auto* printBox = new QGroupBox(tr("打印分幅"), page);
+    auto* printLay = new QVBoxLayout(printBox);
+    auto* fitRow = new QHBoxLayout;
+    fitRow->addWidget(new QLabel(tr("缩放方式"), page));
+    m_printFit = new QComboBox(page);
+    // data matches CODESYS' PrintFitMethod values (0 = Poster / 1 = Shrink)
+    m_printFit->addItem(tr("海报式（1:1 实际尺寸，超出页面自动拼页）"),
+                        int(ladderapp::PrintFit::Poster));
+    m_printFit->addItem(tr("适应页宽（按页宽等比缩放，超长纵向续页）"),
+                        int(ladderapp::PrintFit::Shrink));
+    m_printFit->setToolTip(
+        tr("海报式按 96dpi 基准 1:1 出图，内容比一页大就分幅拼页（CODESYS 的默认）；"
+           "适应页宽是历史口径（超长梯级分多页，不整幅缩到一页上小到看不清）"));
+    fitRow->addWidget(m_printFit, 1);
+    printLay->addLayout(fitRow);
+    m_printAvoidCut = new QCheckBox(tr("避免在元素中间分页（仅海报式）"), page);
+    m_printAvoidCut->setObjectName(QStringLiteral("owPrintAvoidCut"));
+    m_printAvoidCut->setToolTip(
+        tr("分页切点在 ±5% 页边窗口内平移到最近的空白处，避免把元件/文本切成两半；"
+           "窗口内没有空白就保持原位，并在页缘如实画连接标记"));
+    printLay->addWidget(m_printAvoidCut);
+    m_printMarkConnections =
+        new QCheckBox(tr("分页切断内容时在页缘画连接标记"), page);
+    m_printMarkConnections->setObjectName(QStringLiteral("owPrintMarkConnections"));
+    m_printMarkConnections->setToolTip(
+        tr("切口切断内容（导线/元件跨页）时，相邻两页的页缘各画一个指向邻页的"
+           "红色三角，提示\"此边的内容接邻页\""));
+    printLay->addWidget(m_printMarkConnections);
+    lay->addWidget(printBox);
+    // Enablement chain as in CODESYS (OptionControl.cs:145-147): avoidCut is
+    // only checkable under Poster; markConnections hangs below avoidCut - but
+    // our Shrink mode cuts content by nature, so that mode stays open too
+    // (the relaxation sits at the tail, the reference shape is untouched).
+    const auto updatePrintEnabled = [this] {
+        const bool poster =
+            m_printFit->currentData().toInt() == int(ladderapp::PrintFit::Poster);
+        m_printAvoidCut->setEnabled(poster);
+        m_printMarkConnections->setEnabled(!poster || m_printAvoidCut->isChecked());
+    };
+    connect(m_printFit, &QComboBox::currentIndexChanged, this,
+            [updatePrintEnabled](int) { updatePrintEnabled(); });
+    connect(m_printAvoidCut, &QCheckBox::toggled, this,
+            [updatePrintEnabled](bool) { updatePrintEnabled(); });
+    updatePrintEnabled();
 
     // ---- 语法配色 ----
     auto* colorBox = new QGroupBox(tr("语法配色"), page);
@@ -331,6 +431,11 @@ void OptionsDialog::buildEditorPage(QWidget* page)
     // SFC step-time display: memory state + the same broadcast chain down to the SFC scene.
     connect(m_sfcStepTime, &QCheckBox::toggled, this, [this](bool on) {
         ladderapp::EditorSettings::SetSfcStepTime(on);
+        ladderapp::EditorSettings::NotifyEditors();
+    });
+    // FBD box-type icon: memory state + the same broadcast chain down to the FBD canvas.
+    connect(m_fbdShowBoxIcon, &QCheckBox::toggled, this, [this](bool on) {
+        ladderapp::EditorSettings::SetFbdShowBoxIcon(on);
         ladderapp::EditorSettings::NotifyEditors();
     });
 }
@@ -464,7 +569,7 @@ void OptionsDialog::Load()
         // 后面 setValue 再读回来就成了被污染的值（点"确定"还会落盘）。
         const QSignalBlocker b1(m_fontFamily), b2(m_fontSize),
             b3(m_tabWidth), b4(m_wrap), b5(m_ldCodesys), b6(m_ldClassic),
-            b7(m_sfcStepTime);
+            b7(m_sfcStepTime), b8(m_fbdShowBoxIcon);
         int fi = m_fontFamily->findText(family);
         if (fi < 0) {   // 用户手改过注册表/字族不在固定宽度列表里：补进去保真显示
             m_fontFamily->addItem(family);
@@ -477,6 +582,7 @@ void OptionsDialog::Load()
         (ladderapp::EditorSettings::LdCodesysStyle() ? m_ldCodesys : m_ldClassic)
             ->setChecked(true);
         m_sfcStepTime->setChecked(ladderapp::EditorSettings::SfcStepTime());
+        m_fbdShowBoxIcon->setChecked(ladderapp::EditorSettings::FbdShowBoxIcon());
     }
     // 默认编辑当前主题那一套（另一套随时可切过去改）
     (ladderapp::CurrentTheme() == ladderapp::Theme::Dark ? m_palDark : m_palLight)
@@ -490,6 +596,33 @@ void OptionsDialog::Load()
     m_findWord->setChecked(s.value(QLatin1String(kKeyWord), false).toBool());
     m_findRegex->setChecked(s.value(QLatin1String(kKeyRegex), false).toBool());
     m_autoDeclare->setChecked(s.value(QLatin1String(kKeyAutoDeclare), false).toBool());
+    // Input-assistant switches (the same keys the DLL-side insertassistant.cpp
+    // reads; both sites must share the defaults)
+    m_iaAddressColumn->setChecked(
+        s.value(QStringLiteral("ld/iaAddressColumn"), true).toBool());
+    m_iaSeparateScopes->setChecked(
+        s.value(QStringLiteral("ld/iaSeparateScopes"), false).toBool());
+    m_iaKeywords->setChecked(
+        s.value(QStringLiteral("ld/iaKeywords"), true).toBool());
+    m_iaPouCategory->setChecked(
+        s.value(QStringLiteral("ld/iaPouCategory"), true).toBool());
+    m_iaKeywordCategory->setChecked(
+        s.value(QStringLiteral("ld/iaKeywordCategory"), true).toBool());
+    // Print pagination (read when print/export paints; both sites default to
+    // Shrink with both switches off)
+    {
+        const int fit = s.value(QLatin1String(kKeyPrintFit),
+                                int(ladderapp::PrintFit::Shrink))
+                            .toInt();
+        const int fi = m_printFit->findData(fit);
+        m_printFit->setCurrentIndex(
+            fi >= 0 ? fi
+                    : qMax(0, m_printFit->findData(int(ladderapp::PrintFit::Shrink))));
+        m_printAvoidCut->setChecked(
+            s.value(QLatin1String(kKeyPrintAvoidCut), false).toBool());
+        m_printMarkConnections->setChecked(
+            s.value(QLatin1String(kKeyPrintMark), false).toBool());
+    }
 }
 
 OptionsDialog::Values OptionsDialog::Get() const
@@ -504,6 +637,14 @@ OptionsDialog::Values OptionsDialog::Get() const
     v.findWord = m_findWord->isChecked();
     v.findRegex = m_findRegex->isChecked();
     v.autoDeclare = m_autoDeclare->isChecked();
+    v.iaAddressColumn = m_iaAddressColumn->isChecked();
+    v.iaSeparateScopes = m_iaSeparateScopes->isChecked();
+    v.iaKeywords = m_iaKeywords->isChecked();
+    v.iaPouCategory = m_iaPouCategory->isChecked();
+    v.iaKeywordCategory = m_iaKeywordCategory->isChecked();
+    v.printFit = m_printFit->currentData().toInt();
+    v.printAvoidCut = m_printAvoidCut->isChecked();
+    v.printMarkConnections = m_printMarkConnections->isChecked();
     return v;
 }
 
@@ -518,13 +659,25 @@ void OptionsDialog::restoreDefaults()
     m_findWord->setChecked(false);
     m_findRegex->setChecked(false);
     m_autoDeclare->setChecked(false);  // 内置默认 = 关（未声明名先弹窗问，确认才新增）
+    // Input-assistant switches back to the built-in defaults (matching the
+    // DLL-side Ia* defaults)
+    m_iaAddressColumn->setChecked(true);
+    m_iaSeparateScopes->setChecked(false);
+    m_iaKeywords->setChecked(true);
+    m_iaPouCategory->setChecked(true);
+    // Print pagination back to the built-in defaults: Shrink (historic
+    // recipe) + both switches off
+    m_printFit->setCurrentIndex(
+        qMax(0, m_printFit->findData(int(ladderapp::PrintFit::Shrink))));
+    m_printAvoidCut->setChecked(false);
+    m_printMarkConnections->setChecked(false);
 
     // 编辑器页：字体/缩进回内置默认并即时生效，配色两套全部回内置默认
     {
         // 同 Load()：灌值期间屏蔽信号，最后统一应用一次
         const QSignalBlocker b1(m_fontFamily), b2(m_fontSize),
             b3(m_tabWidth), b4(m_wrap), b5(m_ldCodesys), b6(m_ldClassic),
-            b7(m_sfcStepTime);
+            b7(m_sfcStepTime), b8(m_fbdShowBoxIcon);
         const int fi = m_fontFamily->findText(QStringLiteral("Consolas"));
         m_fontFamily->setCurrentIndex(fi >= 0 ? fi : 0);
         m_fontSize->setValue(10);
@@ -532,9 +685,11 @@ void OptionsDialog::restoreDefaults()
         m_wrap->setChecked(true);
         m_ldCodesys->setChecked(true);   // 内置默认 = CODESYS 式
         m_sfcStepTime->setChecked(true); // built-in default = shown
+        m_fbdShowBoxIcon->setChecked(true);  // CODESYS ShowBoxIcon default = on
     }
     ladderapp::EditorSettings::SetLdCodesysStyle(true);
     ladderapp::EditorSettings::SetSfcStepTime(true);
+    ladderapp::EditorSettings::SetFbdShowBoxIcon(true);
     ladderapp::EditorSettings::ResetAllColors();
     updateSwatches();
     applyEditorDraft();

@@ -34,6 +34,8 @@ const char* const kKeywords[] = {
     // 未声明变量（多一条下划线），但既然是同一份名单，就别让它漂。
     "METHOD", "END_METHOD", "PROPERTY", "EXTENDS", "ABSTRACT", "OVERRIDE", "FINAL",
     "THIS", "SUPER",
+    // OOP M2：INTERFACE 及其方法签名、FB 的 IMPLEMENTS 声明
+    "INTERFACE", "END_INTERFACE", "IMPLEMENTS",
 };
 
 // 时间字面量的类型前缀（T#100ms / TIME#5s / LTIME#…）刻意不进名单：只按名字

@@ -4,8 +4,8 @@
 //
 // 定位能力按语言分两档，且**如实标出来**：
 //   - ST / IL：源码有文档行，给 行:列（1 基，可直接喂 GotoLine）；
-//   - LD / FBD / SFC：图形语言没有"行"这个概念，只定位到"梯级 N · 元件 M"/
-//     "节点 n7"/"转换 t2 条件"，line = -1。宁可定位粗，也不假装能跳。
+//   - LD / FBD / SFC / CFC：图形语言没有"行"这个概念，只定位到"梯级 N · 元件 M"/
+//     "节点 n7"/"转换 t2 条件"/"元件 12"，line = -1。宁可定位粗，也不假装能跳。
 //
 // 标识符走查与跳过规则复用 VarScope 那一份（注释/字符串/%地址/.成员/声明段/调用名
 // 都放过），两边不会漂出两套判据；UI 在 CrossRef.h 的 CrossRefPane。
@@ -29,7 +29,7 @@ struct CrossRefHit {
     QString varType;
     QString declaredBy;  // 声明归属："全局" 或 POU 名
     QString pou;         // 引用所在 POU
-    QString lang;        // ST / IL / LD / FBD / SFC
+    QString lang;        // ST / IL / LD / FBD / SFC / CFC
     QString where;       // 图形语言的人类可读定位（文本语言为空，看 line/col）
     int line = -1;       // 1 基文档行；-1 = 该语言无行概念（不可跳转）
     int col = -1;        // 1 基列

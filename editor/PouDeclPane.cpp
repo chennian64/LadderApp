@@ -91,6 +91,10 @@ PouDeclPane::PouDeclPane(QWidget* parent, bool global) : QWidget(parent)
     // 名称列改名 -> 转给宿主做"顺带改引用"的重命名重构（本类只管声明文本，
     // 引用分布在别的 POU 的正文/图形里，够不着）。
     connect(m_table, &VarTableWidget::nameRenamed, this, &PouDeclPane::varRenamed);
+    // 删行 -> 转给宿主做"删变量"重构（与改名同一时机：行已没、名单已定）。
+    // 不改走 changed()：那条在改名路径上先于 nameRenamed 发，分不清"删了"与
+    // "改名中途的旧名"（对齐文档 §6.2 的第一个坑）。
+    connect(m_table, &VarTableWidget::variablesDeleted, this, &PouDeclPane::varsDeleted);
 }
 
 PouDeclPane::~PouDeclPane()

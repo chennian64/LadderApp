@@ -30,6 +30,11 @@ const std::vector<FbdBlockInfo>& FbdBlockLibrary() {
         {"MUL",    "*", 2, 1, false},
         {"DIV",    "/", 2, 1, false},
         {"MOD",    "MOD", 2, 1, false},
+        // 最值（IEC 标准函数 MIN/MAX）。CODESYS 的 FBD 盒树把它们与 AND/OR/ADD/MUL
+        // 同列为**可扩展输入**（BoxTreePainter.CanInsertInput：AND/OR/XOR/ADD/MUL/
+        // MIN/MAX 恒可加脚），所以这里也进 FbdBlockExtensible。
+        {"MIN",    "MIN", 2, 1, false},
+        {"MAX",    "MAX", 2, 1, false},
         {"MOVE",   "MOVE", 1, 1, false},
         // 比较（输出 0/1）
         {"EQ",     "=", 2, 1, true},
@@ -162,7 +167,8 @@ bool FbdSourceIsReal(const FbdNode& src, int outPin, const FbdRealness& rn,
 
 bool FbdBlockExtensible(const std::string& type) {
     return IEquals(type, "AND") || IEquals(type, "OR") || IEquals(type, "XOR") ||
-           IEquals(type, "ADD") || IEquals(type, "MUL");
+           IEquals(type, "ADD") || IEquals(type, "MUL") ||
+           IEquals(type, "MIN") || IEquals(type, "MAX");
 }
 
 std::vector<std::string> FbdInputPins(const std::string& type) {

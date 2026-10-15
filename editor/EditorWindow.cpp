@@ -14,6 +14,11 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QDialog>            // 查看生成的 ST（CFC）对话框
+#include <QDialogButtonBox>
+#include <QFont>
+#include <QLabel>
+#include <QPlainTextEdit>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -25,6 +30,7 @@
 #include <QPageLayout>   // 导出 PDF（QPdfWriter 的页面版式）
 #include <QPageSize>
 #include <QPdfWriter>
+#include <QPolygon>      // page-edge connection marks (print/PDF triangles)
 #include <QPrintDialog>  // 打印当前图形页（文件→打印）
 #include <QPrinter>
 #include <QProcess>      // language switch "restart now": startDetached launches a new instance
@@ -56,6 +62,7 @@
 #include "EtherCatConfigDialog.h"
 #include "EtherCatMonitor.h"
 #include "EdgeMonitorPanel.h"
+#include "SfcFlagPanel.h"   // SFC runtime flags: live values of the 12 implemented flags + input flag set/clear buttons
 #include "FindReplaceDialog.h"
 #include "FramelessShell.h"
 #include "MDialog.h"
@@ -74,8 +81,14 @@
 #include "AppLanguage.h"   // UI language (Options > General: preference persisted, restart-to-apply hint)
 #include "NetworkConfigDialog.h"
 #include "OptionsDialog.h"
+#include "DiffView.h"      // 工具→比较 POU…（嵌入 diff 视图）
+#include "LdDiff.h"        // LD 梯级级 diff 适配（ladder JSON → 规范化 key）
+#include "SfcDiff.h"       // SFC 元素级 diff 适配（chart JSON → 步/转换/动作 key）
+#include "ProjectDiff.h"   // 项目级比较（按 POU 名对齐 + 逐 POU 内容 diff）
 #include "Theme.h"
 #include "FbdEditor.h"
+#include "CfcEditor.h"   // CFC 画布（P3）：图元制与 FbdEditor 同形态，模型是 CfcGraph
+#include "ladderapp/iec/CfcCompiler.hpp"   // F7 编译 CFC POU 走的那条语言分支
 #include "IlEditor.h"
 #include "IlHighlighter.h"
 #include "MessagePanel.h"
@@ -116,6 +129,8 @@
 #include "ladderapp/iec/SfcCompiler.hpp"
 #include "ladderapp/iec/SfcModel.hpp"
 #include "ladderapp/st/StEngine.hpp"
+#include "PrintPaginate.h"   // print/export pagination (Shrink continuation / Poster tiling / avoidCut / cut marks)
+#include "StTokens.h"    // StKeywords(): the keyword class of the structured candidate table (same list as ST completion)
 
 namespace {
 
@@ -387,6 +402,9 @@ struct PouBuild {
     std::vector<ladderapp::StMethodResult> methods;
     // LD：完整编译产物（符号表供外部变量集推导）
     ladderapp::IrProgram ldIr;
+    // CFC：图物化出来的 ST 文本（"查看生成的 ST"对话框的唯一数据源）。
+    // 只有 CFC 这条文本路线会填；ST/IL 的源码本身就是文本，图形语言的产物在 ops 里。
+    std::string generatedSt;
     // FBD/SFC: element -> ops compile-time spans (the map behind canvas breakpoints / pause echo).
     // **Compile-time** indices: a load-time ExpandStCalls rewrites the op arrays and voids them all,
     // so they are splatted into the per-op ownership table once inside buildDebugImage and never exported.
@@ -684,6 +702,10 @@ FbBatch CompileFbBatch(const std::vector<const ladderapp::PouDoc*>& projectPous,
         // 失败条目是默认构造的（CompileInDependencyOrder 只把**成功**的结果写进 out，
         // errors 恒空），这里只管产物；诊断全从下面的 errs 落地。
         if (!results[i].ok) continue;
+        // INTERFACE 只提供契约（方法签名已随 catalog 登记，IMPLEMENTS 的核对靠它）。
+        // 它没有体、不能被调用，所以不进 linked/builds —— 留一个空体条目会让它在
+        // ST_CALL 候选表里被当成可调用 POU（LD/FBD 画布就能选到它）。
+        if (results[i].kind == ladderapp::StPouKind::Interface) continue;
         // 能编过但不该静默放过的提醒（目前只有 OOP 的"方法局部名遮住同名成员"）：
         // 与 SFC 的死图/不可达步同一条通道（面板里的 Warning，不计入错误数）。
         for (const auto& w : results[i].warnings)
@@ -1259,6 +1281,47 @@ PouBuild BuildPou(const ladderapp::PouDoc& pou,
         out.ok = true;
         return out;
     }
+    if (pou.language == ladderapp::PouLanguage::Cfc) {
+        // CFC：图 -> 生成的 ST 文本 -> stengine（与装载期同一条路，见
+        // RuntimeEngine.cpp 的 case PouLanguage::Cfc）。诊断的 element 是元件 id，
+        // F7 双击就能在画布上点亮那个元件，与 FBD 的 [n3] 同一套键。
+        ladderapp::CfcGraph g;
+        std::string jerr;
+        if (!ladderapp::CfcFromJson(pou.cfc, g, jerr))
+            return fail(0, QObject::tr("CFC 数据无效：%1").arg(QString::fromStdString(jerr)));
+        std::vector<std::string> cfcVars = externals;
+        for (const auto& v : pou.vars) cfcVars.push_back(v.name);
+        std::vector<std::pair<std::string, std::string>> cfcDecls = extDecls;
+        for (const auto& v : pou.vars) cfcDecls.emplace_back(v.name, v.type);
+        ladderapp::CfcCompiler cc;
+        // 工艺参数发射形态按 POU 种类分档（对侧 [CO]Common.cs:65-75）：FUNCTION —— 含
+        // 我方编译成合成 FUNCTION POU 的 method/action/transition/属性访问器体 —— 走
+        // 调用点内联（每拍生效），PROGRAM/FB 走复位期一次。装载期给的是同一条判据
+        // （RuntimeEngine 的 case PouLanguage::Cfc），两侧不一致就会出现"编辑期改得住、
+        // 下载后被覆盖"这种只有实机才暴露的差。
+        const auto paramEmission = pou.kind == ladderapp::PouKind::Function
+                                       ? ladderapp::CfcParamEmission::InlineEachScan
+                                       : ladderapp::CfcParamEmission::InitOncePerReset;
+        auto r = cc.Compile(pou.name, g, cfcVars, types, catalog, &cfcDecls, paramEmission);
+        for (const auto& w : r.warnings)
+            out.warnings.emplace_back(
+                0, QObject::tr("%1：%2")
+                       .arg(QString::fromStdString(w.context),
+                            QString::fromStdString(w.message)));
+        if (!r.ok) {
+            for (const auto& e : r.errors) {
+                out.errors.emplace_back(0, QString::fromStdString(e.message));
+                out.errorElements.push_back(QString::fromStdString(e.element));
+            }
+            return out;
+        }
+        out.ops = std::move(r.ops);
+        for (const auto& s : r.elementSpans)
+            out.elementSpans.push_back({s.element, s.firstOp, s.lastOp});
+        out.generatedSt = std::move(r.generatedSt);   // "查看生成的 ST"（P9 语言模型查看器）
+        out.ok = true;
+        return out;
+    }
     if (pou.language == ladderapp::PouLanguage::Sfc) {
         ladderapp::SfcChart ch;
         std::string jerr;
@@ -1428,6 +1491,11 @@ EditorWindow::EditorWindow()
     // 类型 + POU 名 + 符号，与 ST 补全同一份）也只在这个进程里有 —— 库那边
     // 只负责"问一次、装到输入框上"。见简化对话框的 AttachOperandCompleter。
     SetOperandWordsCallback(&EditorWindow::ldOperandWords, this);
+    // Structured candidate table (the source the input assistant's "address
+    // column" and "separate local/global" switches consume): the same "the
+    // symbol table lives in the host" rationale as above - the hook hands over
+    // entries with type/address/scope attached.
+    SetOperandTableCallback(&EditorWindow::ldOperandTable, this);
     // LD 画布双击/右键用户自定义 FB/函数盒（ST_CALL）时过来打开 POU 源码页：
     // "能不能开"要看本工程的 POU 名册，判据只能在宿主这侧
     EditorServices::SetOpenPouSourceHook(&EditorWindow::ldOpenPouSource, this);
@@ -1498,6 +1566,9 @@ EditorWindow::EditorWindow()
     // (QPrintDialog picks the printer).
     SetMenuIcon(fileMenu->addAction(tr("打印当前图形页…"), QKeySequence::Print, this,
                                     &EditorWindow::printLadder),
+                "tb_export");
+    // CFC 逐页打印（P6）：CFC 的页是一等 item，逐页出图比整幅分幅更贴近实机
+    SetMenuIcon(fileMenu->addAction(tr("打印 CFC 各页…"), this, &EditorWindow::printCfcPages),
                 "tb_export");
     fileMenu->addSeparator();
     SetMenuIcon(fileMenu->addAction(tr("退出"), QKeySequence::Quit, this, &QWidget::close),
@@ -1773,6 +1844,20 @@ EditorWindow::EditorWindow()
     m_actReleaseVal->setShortcut(QKeySequence(QStringLiteral("Alt+F7")));
     m_actReleaseVal->setStatusTip(tr("释放当前运行时的全部强制，F 标记消失"));
     SetMenuIcon(m_actReleaseVal, "tb_reset");
+    // ---- 在线对照的两条收口（F7 四色外圈的"接受 / 回退"）----
+    // 外圈此前只有绘制，**没有任何入口**：LD 的 AcceptOnlineChanges 只被 --shot 探针调过。
+    // 接受 = 把当前画布认作新基线（外圈清掉）；回退 = 退回进监视那一刻的基线。
+    dbgMenu->addSeparator();
+    m_actAcceptOnline = dbgMenu->addAction(tr("接受在线更改为新基线"), this,
+                                           [this] { applyOnlineDiffChoice(true); });
+    m_actAcceptOnline->setObjectName(QStringLiteral("ewAcceptOnlineAct"));
+    m_actAcceptOnline->setStatusTip(
+        tr("把画布现在这版认作基线，清掉新增/删除/更改的四色外圈"));
+    m_actRejectOnline = dbgMenu->addAction(tr("回退到在线基线"), this,
+                                           [this] { applyOnlineDiffChoice(false); });
+    m_actRejectOnline->setObjectName(QStringLiteral("ewRejectOnlineAct"));
+    m_actRejectOnline->setStatusTip(
+        tr("丢掉本地还没下发的改动，把画布退回进入监视时那一刻的那版"));
     updateValueCmdState();
 
     // ---- 工具 ----
@@ -1800,6 +1885,27 @@ EditorWindow::EditorWindow()
             [this] { applyTheme(ladderapp::Theme::Dark); });
     connect(lightAct, &QAction::triggered, this,
             [this] { applyTheme(ladderapp::Theme::Light); });
+    toolMenu->addSeparator();
+    QAction* ldDiffAct =
+        toolMenu->addAction(tr("比较 POU…"), this, &EditorWindow::showLdDiff);
+    // Stable, text-independent probe/test anchor (caption is translated).
+    ldDiffAct->setObjectName(QStringLiteral("ewLdDiffAct"));
+    SetMenuIcon(ldDiffAct, "tb_window");
+    ldDiffAct->setStatusTip(tr("把当前 POU 与另一个 LD/SFC POU 逐元素对照"));
+    QAction* prjDiffAct =
+        toolMenu->addAction(tr("比较工程…"), this, &EditorWindow::showProjectDiff);
+    prjDiffAct->setObjectName(QStringLiteral("ewProjectDiffAct"));
+    SetMenuIcon(prjDiffAct, "tb_window");
+    prjDiffAct->setStatusTip(tr("选两个 .ldproj，逐 POU 对照差异"));
+    toolMenu->addSeparator();
+    // CFC 的"语言模型查看器"：把当前 CFC POU 物化出来的 ST 文本显示出来。
+    // 对应 CODESYS 的 ViewLanguageModelCommand —— 它是 CFC 唯一的可读物证
+    // （引脚表达式、隐式变量、{attribute 'hide'}、发射序都在里面）。
+    QAction* cfcStAct =
+        toolMenu->addAction(tr("查看生成的 ST（CFC）…"), this, &EditorWindow::showCfcGeneratedSt);
+    cfcStAct->setObjectName(QStringLiteral("ewCfcStAct"));
+    SetMenuIcon(cfcStAct, "cfc");
+    cfcStAct->setStatusTip(tr("把当前 CFC POU 物化出来的 ST 文本显示出来（排错 / 对齐 CODESYS）"));
     toolMenu->addSeparator();
     QAction* optionsAct =
         toolMenu->addAction(tr("选项…"), this, &EditorWindow::showOptions);
@@ -1986,6 +2092,12 @@ EditorWindow::EditorWindow()
                     // FBD 同理：诊断带的是节点 id（"输入引脚 1 未连线"要能落到图元上）
                     fe->HighlightElement(element);
                     fe->setFocus();
+                    return;
+                }
+                if (auto* ce = qobject_cast<CfcEditor*>(it->second.editor)) {
+                    // CFC 同 FBD/SFC：诊断与 elementSpans 的键都是元件 id
+                    ce->HighlightElement(element);
+                    ce->setFocus();
                     return;
                 }
                 if (auto* mc = qobject_cast<MainControl*>(it->second.editor)) {
@@ -2664,6 +2776,281 @@ void EditorWindow::refreshSettingMenuChecks()
     }
 }
 
+// 工具→查看生成的 ST（CFC）…：CFC 的唯一可读物证。
+// 走与 checkSyntax / 导出完全相同的编译路径（LoadProjectTypeTable + CompileFbBatch +
+// BuildPou），所以对话框里看到的文本就是装载期要编的那份 —— 排错时不会"编辑器一套、
+// 装载期另一套"。对应 CODESYS 的 ViewLanguageModelCommand。
+void EditorWindow::showCfcGeneratedSt()
+{
+    syncEditorsToDoc();
+    const QString name = currentComparablePouName();
+    const ladderapp::PouDoc* pou =
+        name.isEmpty() ? nullptr : m_doc.FindPou(name.toStdString());
+    if (pou == nullptr) {
+        QMessageBox::information(this, tr("查看生成的 ST"),
+                                 tr("请先切到一个 CFC POU 页签。"));
+        return;
+    }
+    if (pou->language != ladderapp::PouLanguage::Cfc) {
+        QMessageBox::information(
+            this, tr("查看生成的 ST"),
+            tr("「%1」不是 CFC POU。这条查看器只对 CFC 有意义 —— "
+               "ST/IL 的源码本身就是文本，图形语言的产物在编译结果里。").arg(name));
+        return;
+    }
+
+    // 工程类型表（ST 编译共用；类型不对时下游全是连锁错，先挡在这里）
+    ladderapp::StTypeTable types;
+    {
+        QString incErr;
+        std::vector<ladderapp::StError> terrs;
+        if (!LoadProjectTypeTable(m_doc, ProjDirOf(m_filePath), types, &incErr, &terrs)) {
+            QStringList msgs;
+            if (!incErr.isEmpty()) msgs << incErr;
+            for (const auto& e : terrs) msgs << QString::fromStdString(e.message);
+            QMessageBox::warning(this, tr("查看生成的 ST"),
+                                 tr("工程类型表编译失败：\n%1").arg(msgs.join(QLatin1Char('\n'))));
+            return;
+        }
+    }
+    std::vector<const ladderapp::PouDoc*> fbPous;
+    for (const auto& p : m_doc.pous)
+        if (p.kind != ladderapp::PouKind::Program) fbPous.push_back(&p);
+    std::vector<std::pair<std::string, std::string>> extDecls;
+    for (const auto& [n, t] : ladderapp::VisibleVarDecls(m_doc))
+        extDecls.push_back({n, t});
+    const FbBatch fb = CompileFbBatch(fbPous, ProjDirOf(m_filePath), &types,
+                                      m_doc.ethercat.cycleUs, &extDecls, &m_doc);
+    const std::vector<std::string> taskNames = TaskNamesOf(m_doc);
+    const PouBuild b = BuildPou(*pou, extDecls, m_doc.ethercat.cycleUs, &types,
+                                &fb.catalog, ProjDirOf(m_filePath), &taskNames);
+    if (!b.ok) {
+        QStringList msgs;
+        for (const auto& e : b.errors) msgs << e.second;
+        QMessageBox::warning(this, tr("查看生成的 ST"),
+                             tr("CFC 编译失败，没有可查看的 ST：\n%1")
+                                 .arg(msgs.join(QLatin1Char('\n'))));
+        return;
+    }
+    if (b.generatedSt.empty()) {
+        QMessageBox::information(this, tr("查看生成的 ST"),
+                                 tr("「%1」是空的：画布上还没有元件。").arg(name));
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("生成的 ST — %1").arg(name));
+    dlg.resize(760, 560);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* hint = new QLabel(tr("CFC 图物化出来的 ST 文本（只读）。发射序 = 画布文档序；"
+                               "隐式变量带 {attribute 'hide'}。"), &dlg);
+    hint->setWordWrap(true);
+    lay->addWidget(hint);
+    auto* view = new QPlainTextEdit(&dlg);
+    view->setReadOnly(true);
+    view->setLineWrapMode(QPlainTextEdit::NoWrap);
+    view->setFont(QFont(QStringLiteral("Consolas"), 10));
+    view->setPlainText(QString::fromStdString(b.generatedSt));
+    lay->addWidget(view, 1);
+    auto* box = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(box);
+    dlg.exec();
+}
+
+void EditorWindow::showLdDiff()
+{
+    // 先把各页签的编辑器内容刷回文档，否则比较的是上一次保存的快照
+    syncEditorsToDoc();
+
+    // 可比 POU：LD（梯级 JSON）与 SFC（图 JSON）各有一条适配器；
+    // 其它语言没有可逐元素对齐的图。
+    QStringList names;
+    for (const auto& p : m_doc.pous)
+        if (p.language == ladderapp::PouLanguage::Ld ||
+            p.language == ladderapp::PouLanguage::Sfc ||
+            p.language == ladderapp::PouLanguage::Cfc)
+            names.append(QString::fromStdString(p.name));
+    if (names.size() < 2) {
+        QMessageBox::information(
+            this, tr("比较 POU"),
+            tr("至少需要两个梯形图（LD）、顺序功能图（SFC）或连续功能图（CFC）POU 才能比较。"));
+        return;
+    }
+
+    // 左侧：当前页签的 POU；不在可比页上时退回第一个
+    QString leftName = currentComparablePouName();
+    if (leftName.isEmpty() || !names.contains(leftName))
+        leftName = names.first();
+
+    QStringList candidates = names;
+    candidates.removeAll(leftName);
+    bool ok = false;
+    const QString rightName = QInputDialog::getItem(
+        this, tr("比较 POU"),
+        tr("把「%1」与哪个 POU 逐元素对照？").arg(leftName),
+        candidates, 0, false, &ok);
+    if (!ok || rightName.isEmpty()) return;
+
+    const ladderapp::PouDoc* lp = m_doc.FindPou(leftName.toStdString());
+    const ladderapp::PouDoc* rp = m_doc.FindPou(rightName.toStdString());
+    if (lp == nullptr || rp == nullptr) return;
+
+    diffcore::Result res;
+    QStringList lTexts, rTexts;
+    if (lp->language == ladderapp::PouLanguage::Cfc ||
+        rp->language == ladderapp::PouLanguage::Cfc) {
+        // CFC：元件级（对齐 CfcDiff —— 以元件为身份，文本/修饰进签名，坐标不进）。
+        // 页是容器不进键表；连接按"源引脚 > 目标引脚"当一条键。
+        ladderapp::CfcGraph lg, rg;
+        std::string lerr, rerr;
+        if (!ladderapp::CfcFromJson(lp->cfc, lg, lerr) ||
+            !ladderapp::CfcFromJson(rp->cfc, rg, rerr)) {
+            QMessageBox::warning(this, tr("比较 POU"), tr("CFC 图读不出来，无法比较。"));
+            return;
+        }
+        auto keysOf = [](const ladderapp::CfcGraph& g, std::vector<std::string>& keys,
+                         QStringList& labels) {
+            for (const auto& e : g.items) {
+                if (e.kind == ladderapp::cfc::Page) continue;
+                keys.push_back("E:" + ladderapp::CfcElementSignature(e, false, false));
+                QString nm = QString::fromStdString(e.name());
+                if (nm.isEmpty()) nm = QString::fromStdString(e.instance());
+                labels.append(QStringLiteral("%1 %2")
+                                  .arg(QString::fromLatin1(ladderapp::cfc::KindName(e.kind)), nm)
+                                  .trimmed());
+            }
+            for (const auto& c : g.connections) {
+                keys.push_back("C:" + std::to_string(c.sourcePinId) + ">" +
+                               std::to_string(c.destPinId));
+                labels.append(tr("连线 %1→%2").arg(c.sourcePinId).arg(c.destPinId));
+            }
+        };
+        std::vector<std::string> lk, rk;
+        keysOf(lg, lk, lTexts);
+        keysOf(rg, rk, rTexts);
+        res = diffcore::Compare(lk, rk);
+    } else if (lp->language == ladderapp::PouLanguage::Sfc ||
+        rp->language == ladderapp::PouLanguage::Sfc) {
+        // SFC：元素级（步/转换/动作），忽略画布坐标
+        const QJsonObject lc = JsonToQJsonObject(lp->sfc);
+        const QJsonObject rc = JsonToQJsonObject(rp->sfc);
+        std::vector<std::string> lk, rk;
+        sfcdiff::ChartKeyLabels(lc, false, false, &lk, &lTexts);
+        sfcdiff::ChartKeyLabels(rc, false, false, &rk, &rTexts);
+        res = diffcore::Compare(lk, rk);
+    } else {
+        // LD：梯级级（对齐 CODESYS NWLDiff：先按 network 对齐，再看元素）
+        const QJsonArray lProg = lddiff::ProgramOf(JsonToQJsonObject(lp->ladder));
+        const QJsonArray rProg = lddiff::ProgramOf(JsonToQJsonObject(rp->ladder));
+        res = diffcore::Compare(lddiff::RungKeys(lProg, false, false),
+                                lddiff::RungKeys(rProg, false, false));
+        for (int i = 0; i < lProg.size(); ++i)
+            lTexts.append(lddiff::RungLabel(lProg.at(i), i));
+        for (int i = 0; i < rProg.size(); ++i)
+            rTexts.append(lddiff::RungLabel(rProg.at(i), i));
+    }
+
+    auto* dlg = new DiffView(res, lTexts, rTexts, leftName, rightName, this);
+    if (lp->language != ladderapp::PouLanguage::Sfc &&
+        rp->language != ladderapp::PouLanguage::Sfc &&
+        lp->language != ladderapp::PouLanguage::Cfc &&
+        rp->language != ladderapp::PouLanguage::Cfc) {
+        // 只有 LD 需要"梯级 → 元件"这一层下钻（SFC/CFC 的键表本来就是元素级）。
+        // 对侧是 NWLDiff 对齐 network、NetworkDiff 再对齐元素的两段式。
+        const QJsonArray lProg = lddiff::ProgramOf(JsonToQJsonObject(lp->ladder));
+        const QJsonArray rProg = lddiff::ProgramOf(JsonToQJsonObject(rp->ladder));
+        const diffcore::Result snap = res;
+        dlg->setObjectName(QStringLiteral("ldRungDiffView"));
+        dlg->setDetailProvider(
+            [lProg, rProg, snap, leftName, rightName, this](int row) -> QDialog* {
+                if (row < 0 || row >= (int)snap.rows.size()) return nullptr;
+                const diffcore::Row& r = snap.rows[(size_t)row];
+                if (r.state == diffcore::StateSame) return nullptr;
+                std::vector<std::string> lk, rk;
+                QStringList ll, rl;
+                if (r.left >= 0 && r.left < lProg.size())
+                    lddiff::RungElementKeys(lProg.at(r.left), false, false, &lk, &ll);
+                if (r.right >= 0 && r.right < rProg.size())
+                    lddiff::RungElementKeys(rProg.at(r.right), false, false, &rk, &rl);
+                if (lk.empty() && rk.empty()) return nullptr;
+                auto* sub = new DiffView(diffcore::Compare(lk, rk), ll, rl,
+                                         leftName + tr(" · 梯级 %1").arg(r.left + 1),
+                                         rightName + tr(" · 梯级 %1").arg(r.right + 1),
+                                         this);
+                sub->setObjectName(QStringLiteral("ldElemDiffView"));
+                return sub;
+            });
+    }
+    MDialog::Exec(dlg);   // 统一模态入口（主题/居中/销毁）
+}
+
+void EditorWindow::showProjectDiff()
+{
+    // 项目级比较：选两个 .ldproj（左=基线，右=对照），逐 POU 对照
+    const QString leftPath = QFileDialog::getOpenFileName(
+        this, tr("选择基线工程"), QString(), tr("LadderApp 工程 (*.ldproj)"));
+    if (leftPath.isEmpty()) return;
+    const QString rightPath = QFileDialog::getOpenFileName(
+        this, tr("选择对照工程"), QString(), tr("LadderApp 工程 (*.ldproj)"));
+    if (rightPath.isEmpty()) return;
+
+    ladderapp::ProjectDoc left, right;
+    std::string err;
+    if (!ladderapp::ProjectDoc::LoadFromFile(leftPath.toStdString(), left, err)) {
+        QMessageBox::warning(this, tr("比较工程"),
+                             tr("无法读取基线工程：%1").arg(QString::fromStdString(err)));
+        return;
+    }
+    if (!ladderapp::ProjectDoc::LoadFromFile(rightPath.toStdString(), right, err)) {
+        QMessageBox::warning(this, tr("比较工程"),
+                             tr("无法读取对照工程：%1").arg(QString::fromStdString(err)));
+        return;
+    }
+
+    const std::vector<projectdiff::Entry> le = projectdiff::EntriesOf(left, false, false);
+    const std::vector<projectdiff::Entry> re = projectdiff::EntriesOf(right, false, false);
+    std::vector<diffcore::Result> subs;
+    const diffcore::Result res = projectdiff::Compare(left, right, false, false, &subs);
+
+    const QString leftLabel = QFileInfo(leftPath).fileName();
+    const QString rightLabel = QFileInfo(rightPath).fileName();
+
+    auto entryLabel = [](const projectdiff::Entry& e) {
+        return QStringLiteral("%1 (%2)")
+            .arg(QString::fromStdString(e.name),
+                 QString::fromStdString(e.lang).toUpper());
+    };
+    QStringList lTexts, rTexts;
+    for (const auto& e : le) lTexts.append(entryLabel(e));
+    for (const auto& e : re) rTexts.append(entryLabel(e));
+
+    auto* dlg = new DiffView(res, lTexts, rTexts, leftLabel, rightLabel, this);
+    // 下钻：选中一行 → 打开该 POU 的逐元素 diff（键摘要）
+    dlg->setDetailProvider(
+        [this, res, subs, le, re](int row) -> QDialog* {
+            if (row < 0 || row >= (int)subs.size()) return nullptr;
+            const diffcore::Row& top = res.rows[(std::size_t)row];
+            if (top.left < 0 || top.right < 0) return nullptr;  // 单侧存在：无内容可对照
+            if (subs[(std::size_t)row].rows.empty()) return nullptr;
+            auto summary = [](const std::string& key) {
+                QString s = QString::fromStdString(key);
+                const int colon = s.indexOf(QLatin1Char(':'));
+                if (colon >= 0) s = s.mid(colon + 1);
+                if (s.size() > 90) s = s.left(87) + QStringLiteral("...");
+                return s;
+            };
+            QStringList ls, rs;
+            for (const auto& k : le[(std::size_t)top.left].keys) ls.append(summary(k));
+            for (const auto& k : re[(std::size_t)top.right].keys) rs.append(summary(k));
+            return new DiffView(subs[(std::size_t)row], ls, rs,
+                                QString::fromStdString(le[(std::size_t)top.left].name),
+                                QString::fromStdString(re[(std::size_t)top.right].name),
+                                this);
+        });
+    MDialog::Exec(dlg);
+}
+
 void EditorWindow::showOptions()
 {
     if (m_options == nullptr) {
@@ -2713,6 +3100,16 @@ void EditorWindow::showOptions()
     s.setValue(QStringLiteral("find/regex"), v.findRegex);
     // 键与 OptionsDialog.cpp 的 kKeyAutoDeclare 同名常量一致（B-2）
     s.setValue(QStringLiteral("ld/autoDeclare"), v.autoDeclare);
+    // Input-assistant switches (read by insertassistant.cpp / ldOperandTable when they open)
+    s.setValue(QStringLiteral("ld/iaAddressColumn"), v.iaAddressColumn);
+    s.setValue(QStringLiteral("ld/iaSeparateScopes"), v.iaSeparateScopes);
+    s.setValue(QStringLiteral("ld/iaKeywords"), v.iaKeywords);
+    s.setValue(QStringLiteral("ld/iaPouCategory"), v.iaPouCategory);
+    s.setValue(QStringLiteral("ld/iaKeywordCategory"), v.iaKeywordCategory);
+    // Print pagination (read by EditorWindow::printLadder / exportLadderTo when they paint)
+    s.setValue(QStringLiteral("print/fitMethod"), v.printFit);
+    s.setValue(QStringLiteral("print/avoidElementsCut"), v.printAvoidCut);
+    s.setValue(QStringLiteral("print/markConnections"), v.printMarkConnections);
     if (v.theme != ladderapp::CurrentTheme()) applyTheme(v.theme);
     if (v.radix != ladderapp::DisplayRadix()) applyDisplayRadix(v.radix);
     if (m_finder != nullptr) m_finder->SetMatchOptions(v.findCase, v.findWord, v.findRegex);
@@ -2775,6 +3172,39 @@ void EditorWindow::stepMessage(bool backward)
     }
     if (!m_msgs->StepToNext(backward))
         statusBar()->showMessage(tr("没有可定位的消息：这些诊断都没带 POU 归属"), 6000);
+}
+
+// SFC 标志的**有效名字**（面板读值与写值共用这一个出口）。名字一律由 ieccore 的
+// SfcFlagTarget 给：工程声明表命中同名变量时 CODESYS 的语义是"标志即变量"（bound=true，
+// 用声明拼写），没命中才是内部槽 "$SFC_<pou>_F_<FLAG>"。
+// 之前面板与写值各自拼 SfcFlagVarName，绑定态下读的是一个不存在的键（值列恒 "—"）、
+// 写的是一格不存在的变量（点了没反应）—— 同一条规则抄两遍就会各抄错一半，这里收成一处。
+static QString SfcFlagEffectiveName(const ladderapp::ProjectDoc& doc,
+                                    const QString& pouName, ladderapp::SfcFlag f,
+                                    QString* why)
+{
+    if (pouName.isEmpty()) return QString();
+    std::vector<std::string> names;
+    std::vector<std::pair<std::string, std::string>> decls;
+    const ladderapp::PouDoc* pou = doc.FindPou(pouName.toStdString());
+    if (pou != nullptr)
+        for (const auto& v : pou->vars) {
+            names.push_back(v.name);
+            decls.emplace_back(v.name, v.type);
+        }
+    for (const auto& [n, t] : ladderapp::VisibleVarDecls(doc)) {
+        names.push_back(n);
+        decls.emplace_back(n, t);
+    }
+    std::string slot;
+    bool bound = false;
+    std::string typeError;
+    if (!ladderapp::SfcFlagTarget(pouName.toStdString(), f, names, &decls, &slot, &bound,
+                                  &typeError)) {
+        if (why != nullptr) *why = QString::fromStdString(typeError);
+        return QString();
+    }
+    return QString::fromStdString(slot);
 }
 
 void EditorWindow::buildDocks()
@@ -2860,6 +3290,54 @@ void EditorWindow::buildDocks()
     tabifyDockWidget(m_dbgDock, m_edgeDock);
     m_edgeDock->hide();
 
+    // SFC 运行期标志面板（底区，与微分监视器同区堆叠，默认收起）：CODESYS
+    // FlagDefinition 15 项里的 12 个已实现项各一行，值列随快照帧刷新（BOOL 读
+    // 数值帧、STRING 读文本帧）；输入标志（Init/Reset/QuitError/Pause/Tip/
+    // TipMode/EnableLimit）带置/清按钮 = 在线态 SFC 工具条的对等物。喂帧见
+    // onMonitorVars / feedEdgeMonitorFromDebug（与画布点灯同一帧）；写值交回
+    // writeOrForceVar —— 与 FBD 画布写值/画布置步同一出口，不复算分发。
+    m_sfcFlagDock = new QDockWidget(tr("SFC 标志"), this);
+    m_sfcFlagDock->setObjectName(QStringLiteral("sfcFlagDock"));
+    m_sfcFlags = new SfcFlagPanel(m_sfcFlagDock);
+    m_sfcFlags->setObjectName(QStringLiteral("sfcFlagPanel"));
+    // 面板读值与下面写值走**同一个**解析出口（工程声明表命中同名变量时 CODESYS 的语义是
+    // "标志即变量"，读写都落那个工程变量；没命中才落内部槽）。
+    m_sfcFlags->setSlotResolver([this](const QString& p, ladderapp::SfcFlag f, QString* why) {
+        return SfcFlagEffectiveName(m_doc, p, f, why);
+    });
+    connect(m_sfcFlags, &SfcFlagPanel::flagWriteRequested, this,
+            [this](const QString& pou, ladderapp::SfcFlag flag, bool on) {
+                QString why;
+                const QString name = SfcFlagEffectiveName(m_doc, pou, flag, &why);
+                if (name.isEmpty()) {
+                    // 同名但类型不符（CODESYS 判"标志与同名工程变量必须同型"）：点名，
+                    // 不拿内部槽的名字去写一格不存在的变量
+                    m_sfcFlags->ShowNote(tr("写入被拒：%1").arg(why));
+                    return;
+                }
+                QString rwhy;
+                if (!writeOrForceVar(
+                        name, on ? QStringLiteral("TRUE")
+                                 : QStringLiteral("FALSE"),
+                        /*force=*/false, &rwhy)) {
+                    // 诚实回绝：离线/无运行时时不静默丢（与画布写值同口径）
+                    m_sfcFlags->ShowNote(tr("写入被拒：%1").arg(rwhy));
+                    return;
+                }
+                m_sfcFlags->ShowNote(
+                    tr("已写入 %1 = %2")
+                        .arg(name, on ? QStringLiteral("TRUE")
+                                      : QStringLiteral("FALSE")));
+                // 写完推一帧：本地调试停在断点上不会自己前进，"点了没反应"
+                // 会被读成"没写进去"
+                pushForceMarks();
+                if (m_dbg != nullptr && m_dbg->Active()) refreshDebugVars();
+            });
+    m_sfcFlagDock->setWidget(m_sfcFlags);
+    addDockWidget(Qt::BottomDockWidgetArea, m_sfcFlagDock);
+    tabifyDockWidget(m_edgeDock, m_sfcFlagDock);
+    m_sfcFlagDock->hide();
+
     // 基础指令测试面板（右区，默认隐藏）。它自己起虚拟 PLC 子进程并按 LA1 连，
     // 所以不依赖工程是否已装载；objectName 是给 --uitest 的 findChild 用的。
     m_biDock = new QDockWidget(tr("指令测试"), this);
@@ -2898,6 +3376,7 @@ void EditorWindow::buildDocks()
         addDockToggle(msg, tr("消息面板"), "msg_panel");
         addDockToggle(m_dbgDock, tr("调试面板"), "debug_panel");
         addDockToggle(m_edgeDock, tr("微分监视器"), "tb_monitor");
+        addDockToggle(m_sfcFlagDock, tr("SFC 标志"), "pou_sfc");
         // A "connect/disconnect runtime" button used to hang at this spot. Runtime control now lives
         // in the toolbar's connect & run (which owns F9) plus the status-bar runtime widgets; the
         // Online menu keeps login/logout (Alt+F8 / Ctrl+F8) as in CODESYS.
@@ -3003,6 +3482,8 @@ void EditorWindow::buildDebugPanel()
                 fe->ClearBreakpoints();
             } else if (auto* sfe = qobject_cast<SfcEditor*>(tab.editor)) {
                 sfe->ClearBreakpoints();
+            } else if (auto* ce = qobject_cast<CfcEditor*>(tab.editor)) {
+                ce->ClearBreakpoints();
             }
         }
         collectBreakpoints();   // 本机会话（若在跑）同步换表
@@ -3354,6 +3835,23 @@ void EditorWindow::insertFromToolbox(const QString& id)
         statusBar()->showMessage(tr("FBD 图节点须在 FBD 页签中使用"), 4000);
         return;
     }
+    if (id.startsWith(QStringLiteral("cfc:"))) {
+        // CFC 元件（盒/输入/输出/网标/跳转/标签/返回/选择器/构造器/注释/页）：
+        // 双击工具箱条目 -> 当前 CFC 页的视图中心落地。与 FBD 分支同一形态，
+        // 引脚数由 CfcScene::InsertElement 按种类给（见 CfcEditor::InsertAtViewCenter）。
+        // cfc:tool.* 是鼠标工具（指针/输入引脚/输出引脚），只切画布的点击语义，不落元件。
+        CfcEditor* ce = activeCfcEditor();
+        if (ce == nullptr) {
+            statusBar()->showMessage(tr("CFC 元件须在 CFC 页签中使用"), 4000);
+            return;
+        }
+        const QString what = id.mid(4);
+        if (what == QLatin1String("tool.select")) ce->SetTool(CfcTool::Select);
+        else if (what == QLatin1String("tool.inpin")) ce->SetTool(CfcTool::AddInputPin);
+        else if (what == QLatin1String("tool.outpin")) ce->SetTool(CfcTool::AddOutputPin);
+        else ce->InsertAtViewCenter(what);
+        return;
+    }
     if (id.startsWith(QStringLiteral("sfc:"))) {
         // SFC elements (step / macro step / branch leg): double-click drops at the current SFC page's view center; drag-drop goes through
         // SfcEditor's viewport event filter (it resolves the element from the drop point, see SfcScene::DropStep)
@@ -3572,6 +4070,10 @@ void EditorWindow::syncEditorsToDoc()
             if (auto* e = qobject_cast<FbdEditor*>(tab.editor))
                 pou->fbd = ladderapp::FbdToJson(e->Graph());
             break;
+        case ladderapp::PouLanguage::Cfc:
+            if (auto* e = qobject_cast<CfcEditor*>(tab.editor))
+                pou->cfc = ladderapp::CfcToJson(e->Graph());
+            break;
         case ladderapp::PouLanguage::Sfc:
             if (auto* e = qobject_cast<SfcEditor*>(tab.editor))
                 pou->sfc = ladderapp::SfcToJson(e->Chart());
@@ -3633,6 +4135,14 @@ QWidget* EditorWindow::createPouPage(const ladderapp::PouDoc& pou, PouTab* out)
             if (m_dbg != nullptr && m_dbg->Active()) refreshDebugVars();
             return true;
         });
+        // 画布上的"释放强制"：撤这一格的冻结走宿主现成的单条撤强制出口（此前撤除只有
+        // 监视表右键与调试菜单「释放值」两条路，画布看得见 F 角标却要自己去别处找）
+        e->SetValueReleaseHook([this](const QString& name, QString* why) {
+            if (!releaseOneForce(name, why)) return false;
+            pushForceMarks();
+            if (m_dbg != nullptr && m_dbg->Active()) refreshDebugVars();
+            return true;
+        });
         // 双击/右键 POU 块 -> 打开被调 POU 的源码编辑页（工程/源码级库 POU；
         // 内建库查无此名时给一句提示，别让"点了没反应"）
         connect(e, &FbdEditor::pouSourceRequested, this,
@@ -3643,6 +4153,74 @@ QWidget* EditorWindow::createPouPage(const ladderapp::PouDoc& pou, PouTab* out)
                                         "（内建库 POU 没有可编辑源码）。").arg(pouName));
                     }
                 });
+        out->editor = e;
+        editorWidget = e;
+    } else if (pou.language == ladderapp::PouLanguage::Cfc) {
+        // CFC 画布：模型是唯一真相（CfcGraph），图元只投影元件；与 FBD 同一道名字闸门
+        // 与同一套"双击盒身打开被调 POU 源码"的通路。
+        auto* e = new CfcEditor;
+        ladderapp::CfcGraph g;
+        std::string jerr;
+        if (ladderapp::CfcFromJson(pou.cfc, g, jerr))
+            e->LoadFrom(g);
+        const QString cfcPou = QString::fromStdString(pou.name);
+        e->SetNameGate([this, cfcPou](const QString& text, QWidget* parent) {
+            return gateGraphNames(cfcPou, text, parent, true);
+        });
+        // 连线按类型着色（P8）与"按接口次序重排引脚"（P8）的底料：本 POU 的声明变量。
+        // 名统一小写做键（与画布/监视同一口径）；开关在 CFC 右键菜单里切，缺省关 ——
+        // 不开时这份表不影响任何渲染。
+        {
+            std::map<std::string, std::string> types;
+            std::vector<std::string> iface;
+            iface.reserve(pou.vars.size());
+            for (const auto& v : pou.vars) {
+                if (v.name.empty()) continue;
+                std::string key = v.name;
+                for (char& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                types[key] = v.type;
+                iface.push_back(v.name);
+            }
+            e->SetWireTypeMap(std::move(types));
+            e->SetInterfaceVars(std::move(iface));
+            // 在线/调试态的写值 / 强制 / 释放强制：交回宿主那一份 writeOrForceVar /
+            // releaseOneForce（与 FBD 画布、画布置步、SFC 标志面板同一个出口）。
+            // 之前 CFC 只有角标显示，F 标记画得出来却没有任何下发入口。
+            e->SetValueHooks(
+                [this](const QString& name, const QString& text, bool force,
+                       QString* why) {
+                    if (!writeOrForceVar(name, text, force, why)) return false;
+                    pushForceMarks();
+                    if (m_dbg != nullptr && m_dbg->Active()) refreshDebugVars();
+                    return true;
+                },
+                [this](const QString& name, QString* why) {
+                    if (!releaseOneForce(name, why)) return false;
+                    pushForceMarks();
+                    if (m_dbg != nullptr && m_dbg->Active()) refreshDebugVars();
+                    return true;
+                });
+        }
+        connect(e, &CfcEditor::pouSourceRequested, this,
+                [this](const QString& pouName) {
+                    if (!openPouSourceFromCanvas(pouName)) {
+                        ShowCritical(tr("编辑源码"),
+                                     tr("工程里没有名为 “%1” 的功能块/函数"
+                                        "（内建库 POU 没有可编辑源码）。").arg(pouName));
+                    }
+                });
+        // 图一变就置脏并重算未声明名（与 FBD/SFC 同口径）。断点不算语义改动，不置脏。
+        connect(e, &CfcEditor::contentChanged, this, [this] {
+            setDirty(true);
+            m_stRefreshTimer.start(300);
+        });
+        connect(e, &CfcEditor::breakpointsChanged, this, [this] {
+            onBreakpointsEdited();
+            collectBreakpoints();
+        });
+        connect(e, &CfcEditor::hintMessage, this, [this](const QString& text) {
+            statusBar()->showMessage(text, 4000);
+        });
         out->editor = e;
         editorWidget = e;
     } else if (pou.language == ladderapp::PouLanguage::Sfc) {
@@ -3659,6 +4237,23 @@ QWidget* EditorWindow::createPouPage(const ladderapp::PouDoc& pou, PouTab* out)
         const QString sfcPou = QString::fromStdString(pou.name);
         e->SetNameGate([this, sfcPou](const QString& text, QWidget* parent, bool isIl) {
             return gateGraphNames(sfcPou, text, parent, false, LD_OPER_HINT_ANY, isIl);
+        });
+        // 在线"置步/复位步"（CODESYS 的 activate step）：步没有"可写变量"，对等入口是把该步
+        // 的编译产物状态槽 $SFC_<pou>_X_<步名> 当强制目标下发（见 SfcStepActivationVarName；
+        // 强制表吞掉步状态方程的写入，于是该步停在被置的状态上，撤强制恢复自然演化）。
+        // 落哪条通路（本机仿真 / 本机运行时 / 设备 LA1）全由 writeOrForceVar 判 —— 与 FBD
+        // 画布的写值/强制同一口径，画布那边不复算第二套。
+        e->SetStepActivateHook([this, sfcPou](const QString& stepName,
+                                              SfcStepActivate what, QString* why) {
+            const QString name = QString::fromStdString(ladderapp::SfcStepActivationVarName(
+                sfcPou.toStdString(), stepName.toStdString()));
+            if (what == SfcStepActivate::Release) return releaseOneForce(name, why);
+            const QString val = what == SfcStepActivate::Activate ? QStringLiteral("TRUE")
+                                                                  : QStringLiteral("FALSE");
+            if (!writeOrForceVar(name, val, /*force=*/true, why)) return false;
+            pushForceMarks();   // 立刻刷角标；设备侧是异步的，下一帧监视快照会补上
+            if (m_dbg != nullptr && m_dbg->Active()) refreshDebugVars();
+            return true;
         });
         out->editor = e;
         editorWidget = e;
@@ -3919,6 +4514,10 @@ void EditorWindow::syncClosedTabToDoc(const QString& name)
     case ladderapp::PouLanguage::Fbd:
         if (auto* e = qobject_cast<FbdEditor*>(it->second.editor))
             pou->fbd = ladderapp::FbdToJson(e->Graph());
+        break;
+    case ladderapp::PouLanguage::Cfc:
+        if (auto* e = qobject_cast<CfcEditor*>(it->second.editor))
+            pou->cfc = ladderapp::CfcToJson(e->Graph());
         break;
     case ladderapp::PouLanguage::Sfc:
         if (auto* e = qobject_cast<SfcEditor*>(it->second.editor))
@@ -5061,6 +5660,24 @@ static QMap<QString, QString> LiveSfcStepTimes(
     return out;
 }
 
+// 强制表里属于某个 POU 根图的**步激活槽**（$SFC_<pou>_X_<步名>）-> 步名（小写）集合。
+// 在线"置步/复位步"就是把这些槽当强制目标下发（见 SfcStepActivationVarName）；画布据此
+// 画 "F" 角标。子图槽名形如 $sfc_<pou>_M0_x_<步>，锚在 pou 名后的 _x_ 上天然排除
+//（与 LiveSfcStepTimes / LiveSfcTransitions 同一手法）。
+static QSet<QString> ForcedSfcSteps(const QString& pouName,
+                                    const std::map<std::string, std::string>& forced)
+{
+    QSet<QString> out;
+    const QString prefix = QStringLiteral("$sfc_") + pouName.toLower() +
+                           QStringLiteral("_x_");
+    for (const auto& kv : forced) {
+        const QString k = QString::fromStdString(kv.first).toLower();
+        if (!k.startsWith(prefix)) continue;
+        out.insert(k.mid(prefix.size()));
+    }
+    return out;
+}
+
 // 从一帧监控快照里挑出根 SFC 单元**当前为真的转换**：编译器给每个转换条件生成
 // BOOL 槽 sfc_<pou>_t<下标>（SfcCompiler::CompileCondition，IF 分支里写 1/0），
 // 值非零即条件为真；下标按 SfcChart.transitions 的顺序，取对应转换的 id。
@@ -5161,7 +5778,24 @@ void EditorWindow::onMonitorVars(const std::map<std::string, long long>& values,
             auto* fe = qobject_cast<FbdEditor*>(tab.editor);
             if (fe == nullptr) continue;
             fe->SetLiveValues(values, text);
+        } else if (tab.lang == ladderapp::PouLanguage::Cfc) {
+            // CFC 画布：输入/输出/网标元件上的值芯片 + 连线按流量着色。快照只带
+            // POU 看得见的变量；元件文本不是简单操作数（表达式 / 盒引脚是形参槽）
+            // 时就没有单个值可显示 —— 那个元件留空、连线落回中性色（"没值"≠"值是 0"）。
+            auto* ce = qobject_cast<CfcEditor*>(tab.editor);
+            if (ce == nullptr) continue;
+            ce->SetLiveValues(text);
         }
+    }
+
+    // SFC 标志面板：只跟当前页 —— 活动页是 SFC 才喂真实 POU 名（其余页喂空 =
+    // 值列全 "—"，翻页不跳表）。与上面 Sfc 分支的画布点灯同一帧快照；标志槽
+    // 前缀是 _F_（见 SfcFlagVarName），与步状态槽 _X_ 不会混。
+    if (m_sfcFlags != nullptr) {
+        QString sfcPou;
+        if (qobject_cast<SfcEditor*>(activePageEditor()) != nullptr)
+            sfcPou = activePou;
+        m_sfcFlags->FeedFrame(sfcPou, values, text);
     }
 
     // 记下这一帧的显示文本（"准备值"对话框的"当前值"列用它），并把强制/准备标记
@@ -5274,6 +5908,8 @@ void EditorWindow::applyBodyReadOnly()
             fe->SetEditLocked(ro);
         } else if (auto* sce = qobject_cast<SfcEditor*>(tab.editor)) {
             sce->SetEditLocked(ro);
+        } else if (auto* ce = qobject_cast<CfcEditor*>(tab.editor)) {
+            ce->SetEditLocked(ro);
         }
     }
     if (m_typesEditor != nullptr) m_typesEditor->setReadOnly(ro);
@@ -5629,6 +6265,17 @@ void EditorWindow::pushForceMarks()
             auto* fe = qobject_cast<FbdEditor*>(tab.editor);
             if (fe == nullptr) continue;
             fe->SetForceMarks(forced, prep);
+        } else if (tab.lang == ladderapp::PouLanguage::Sfc) {
+            // SFC 画布：步没有可写变量，被强制的是"步激活槽"（见 SfcStepActivationVarName）。
+            // 从同一份强制表里挑出本 POU 的步名 -> 画 "F" 角标（停机/断开时表为空即撤净）。
+            auto* se = qobject_cast<SfcEditor*>(tab.editor);
+            if (se == nullptr) continue;
+            se->SetForcedSteps(ForcedSfcSteps(kv.first, forced));
+        } else if (tab.lang == ladderapp::PouLanguage::Cfc) {
+            // CFC 画布：输入/输出/网标元件上挂 F 角标与 <准备值>（同一份强制/准备表）。
+            auto* ce = qobject_cast<CfcEditor*>(tab.editor);
+            if (ce == nullptr) continue;
+            ce->SetForceMarks(forced, prep);
         }
     }
 }
@@ -5747,6 +6394,35 @@ void EditorWindow::updateValueCmdState()
     if (m_actWriteVal != nullptr) m_actWriteVal->setEnabled(run);
     if (m_actForceVal != nullptr) m_actForceVal->setEnabled(run);
     if (m_actReleaseVal != nullptr) m_actReleaseVal->setEnabled(run);
+    // 在线对照两条只在"当前页是 LD 且已有基线"时可点（别的语言没有这套外圈）
+    MainControl* mc = activeLdControl();
+    const bool hasBase = mc != nullptr && mc->HasOnlineBaseline();
+    if (m_actAcceptOnline != nullptr) m_actAcceptOnline->setEnabled(hasBase);
+    if (m_actRejectOnline != nullptr) m_actRejectOnline->setEnabled(hasBase);
+}
+
+void EditorWindow::applyOnlineDiffChoice(bool accept)
+{
+    MainControl* mc = activeLdControl();
+    if (mc == nullptr) {
+        statusBar()->showMessage(tr("当前页不是梯形图：在线对照的外圈只画在 LD 画布上"), 6000);
+        return;
+    }
+    if (!mc->HasOnlineBaseline()) {
+        statusBar()->showMessage(tr("还没有在线基线（先进监视再谈接受/回退）"), 6000);
+        return;
+    }
+    if (accept) {
+        mc->AcceptOnlineChanges();
+        statusBar()->showMessage(tr("已把当前这版认作在线基线"), 5000);
+        return;
+    }
+    if (!mc->RejectOnlineChanges()) {
+        statusBar()->showMessage(tr("回退失败：基线装不回去"), 6000);
+        return;
+    }
+    setDirty(true);
+    statusBar()->showMessage(tr("已回退到进入监视时那一版（本地未下发的改动已丢弃）"), 6000);
 }
 
 void EditorWindow::applyDisplayRadix(int radix)
@@ -5837,7 +6513,10 @@ bool EditorWindow::recompileLdIr(bool dialogs)
     // 产物经 RewriteLdMemberIr 把宿主变量槽改成 __self_前缀，合成 FUNCTION 内联时
     // StLink 折回实例槽；成员 tab 的 ladder JSON 已由 syncEditorsToDoc 回写。
     for (ladderapp::PouDoc& owner : m_doc.pous) {
-        if (owner.kind == ladderapp::PouKind::Function) continue;
+        // FUNCTION 没有子对象；INTERFACE 的方法写在源码体里、也没有画布成员
+        if (owner.kind == ladderapp::PouKind::Function ||
+            owner.kind == ladderapp::PouKind::Interface)
+            continue;
         std::set<std::string> ownerVarNames;
         for (const auto& v : owner.vars) {
             std::string low;
@@ -6012,28 +6691,90 @@ bool EditorWindow::saveProjectAs()
 // widget is content-sized (it grows to the content inside the QScrollArea), so
 // grab() yields the whole ladder; SFC/FBD are QGraphicsViews, where the full
 // picture comes from RenderFullCanvas() rendering the scene (background and
-// grid included). PDF scales to the page width and continues on further pages
-// (one shared pagination recipe with printLadder - don't write it twice).
+// grid included). PDF/print share one pagination recipe (PaintGraphPages;
+// modes live in Options -> Editor -> "打印分幅" / Print pagination - don't write it twice).
 //-----------------------------------------------------------------------------
 
-// 整幅分页落笔：按页宽等比缩放，源图超出页高的部分纵向续页。返回用了几页。
-// QPrinter 与 QPdfWriter 都是 QPagedPaintDevice，打印与 PDF 导出共用它；
-// 分辨率由调用方给（resolution() 在两个子类上，不在基类）。
-static int PaintPagedPixmap(QPainter& p, QPagedPaintDevice& dev, const QPixmap& pm,
-                            int resolution)
+// Pagination painter (print and PDF export share this one recipe; the
+// algorithm lives in PrintPaginate.h):
+//   - Shrink (default) = scale to page width, continue vertically - a
+//     pixel-for-pixel replica of the historic behaviour;
+//   - Poster = 1:1 at a 96dpi base, tiled in both directions (optional avoidCut);
+//   - markConnections = red page-edge marks where a cut crosses content.
+// QPrinter and QPdfWriter are both QPagedPaintDevice; the resolution comes
+// from the caller (resolution() lives on the two subclasses, not on the base).
+// Returns the number of pages used.
+static int PaintGraphPages(QPainter& p, QPagedPaintDevice& dev, const QPixmap& pm,
+                           int resolution,
+                           const QVector<QRect>* keepOut = nullptr)
 {
     const QRect page = dev.pageLayout().paintRectPixels(resolution);
-    const qreal scale = page.width() / qMax<qreal>(1, pm.width());
-    int srcY = 0, pages = 0;
-    for(; srcY < pm.height(); ++pages) {
-        if(pages > 0) dev.newPage();
-        const int srcH = qMin(qRound(page.height() / scale), pm.height() - srcY);
-        if(srcH <= 0) break;
-        p.drawPixmap(QRect(0, 0, page.width(), qRound(srcH * scale)), pm,
-                     QRect(0, srcY, pm.width(), srcH));
-        srcY += srcH;
+    // The three switch keys match OptionsDialog (print/*); both sites must
+    // share the defaults: Shrink + both off = the historic output recipe
+    const QSettings s;
+    ladderapp::GraphPrintOptions opt;
+    opt.fit = s.value(QStringLiteral("print/fitMethod"),
+                      int(ladderapp::PrintFit::Shrink)).toInt() ==
+                      int(ladderapp::PrintFit::Poster)
+                  ? ladderapp::PrintFit::Poster
+                  : ladderapp::PrintFit::Shrink;
+    opt.avoidCut =
+        s.value(QStringLiteral("print/avoidElementsCut"), false).toBool();
+    // Enablement chain as in the options page (CODESYS hangs markConnections
+    // below avoidCut; our Shrink mode cuts content by nature, so it stays open):
+    // when the chain is not satisfied the stored tick does not take effect
+    const bool markAllowed =
+        opt.fit == ladderapp::PrintFit::Shrink ||
+        (opt.fit == ladderapp::PrintFit::Poster && opt.avoidCut);
+    opt.markConnections =
+        markAllowed &&
+        s.value(QStringLiteral("print/markConnections"), false).toBool();
+
+    qreal scale = 1.0;
+    const QVector<ladderapp::GraphPrintSlice> slices = ladderapp::PaginateGraph(
+        pm.size(), page.size(), opt, resolution, pm.toImage(), &scale, keepOut);
+    if(slices.isEmpty()) return 0;
+
+    for(int i = 0; i < slices.size(); ++i) {
+        if(i > 0) dev.newPage();
+        const ladderapp::GraphPrintSlice& sl = slices[i];
+        // Shrink takes the full page width (pixel-identical to the historic
+        // output); Poster uses the 1:1 scale
+        const int destW = opt.fit == ladderapp::PrintFit::Shrink
+                              ? page.width()
+                              : qRound(sl.w * scale);
+        const QRect dest(0, 0, destW, qRound(sl.h * scale));
+        p.drawPixmap(dest, pm, QRect(sl.x, sl.y, sl.w, sl.h));
+        if(!opt.markConnections) continue;
+        // Connection marks: where a cut crosses content, both neighbouring
+        // pages get a red triangle pointing to the other page (the left/top
+        // marks derive from the neighbour's cutContentRight/Bottom - both sides
+        // of one cut are marked). Size ~1mm (scales with the output dpi); the
+        // colour is theme-independent: the mark belongs to the printed sheet.
+        const int m = qMax(8, resolution / 24);
+        const int cx = dest.center().x();
+        const int cy = dest.center().y();
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(200, 40, 40));
+        const auto tri = [&p](const QPoint& a, const QPoint& b, const QPoint& c) {
+            QPolygon poly;
+            poly << a << b << c;
+            p.drawPolygon(poly);
+        };
+        if(sl.cutContentRight && sl.rightNeighbor)   // right edge, apex to the right
+            tri({dest.right() - m, cy - m / 2}, {dest.right() - m, cy + m / 2},
+                {dest.right(), cy});
+        if(sl.col > 0 && slices[i - 1].cutContentRight)   // left edge, apex to the left
+            tri({dest.left() + m, cy - m / 2}, {dest.left() + m, cy + m / 2},
+                {dest.left(), cy});
+        if(sl.cutContentBottom && sl.bottomNeighbor)   // bottom edge, apex down
+            tri({cx - m / 2, dest.bottom() - m}, {cx + m / 2, dest.bottom() - m},
+                {cx, dest.bottom()});
+        if(sl.row > 0 && slices[i - sl.cols].cutContentBottom)   // top edge, apex up
+            tri({cx - m / 2, dest.top() + m}, {cx + m / 2, dest.top() + m},
+                {cx, dest.top()});
     }
-    return pages;
+    return slices.size();
 }
 
 //-----------------------------------------------------------------------------
@@ -6044,26 +6785,31 @@ static int PaintPagedPixmap(QPainter& p, QPagedPaintDevice& dev, const QPixmap& 
 // a human-readable reason filled into why - both callers turn it straight into
 // a status-bar / dialog message.
 //-----------------------------------------------------------------------------
-QPixmap EditorWindow::currentGraphPixmap(QString* why) const
+QPixmap EditorWindow::currentGraphPixmap(QString* why, QVector<QRect>* keepOut) const
 {
     auto empty = [why](const QString& s) {
         if (why != nullptr) *why = s;
         return QPixmap();
     };
+    if (keepOut != nullptr) keepOut->clear();   // LD 页留空 = 分幅退回像素探针
     if (SfcEditor* sfc = activeSfcEditor()) {          // SFC page
-        const QPixmap pm = sfc->RenderFullCanvas();
+        const QPixmap pm = sfc->RenderFullCanvas(keepOut);
         return pm.isNull() ? empty(tr("SFC 图是空的：没有可导出的内容。")) : pm;
     }
     if (FbdEditor* fbd = activeFbdEditor()) {          // FBD page
-        const QPixmap pm = fbd->RenderFullCanvas();
+        const QPixmap pm = fbd->RenderFullCanvas(keepOut);
         return pm.isNull() ? empty(tr("FBD 图是空的：没有可导出的内容。")) : pm;
+    }
+    if (CfcEditor* cfc = activeCfcEditor()) {          // CFC page
+        const QPixmap pm = cfc->RenderFullCanvas(keepOut);
+        return pm.isNull() ? empty(tr("CFC 图是空的：没有可导出的内容。")) : pm;
     }
     if (MainControl* mc = activeLdControl()) {         // LD page
         QWidget* canvas = ladderCanvasOf(mc);
         const QPixmap pm = canvas != nullptr ? canvas->grab() : QPixmap();
         return pm.isNull() ? empty(tr("画布渲染失败（拿不到整幅图）。")) : pm;
     }
-    return empty(tr("当前页没有可导出的图形（梯形图/功能块图/SFC）：先切到图形页再试。"));
+    return empty(tr("当前页没有可导出的图形（梯形图/功能块图/SFC/CFC）：先切到图形页再试。"));
 }
 
 bool EditorWindow::exportLadderTo(const QString& path, QString* why)
@@ -6075,7 +6821,8 @@ bool EditorWindow::exportLadderTo(const QString& path, QString* why)
         say(tr("没有给文件名。"));
         return false;
     }
-    const QPixmap pm = currentGraphPixmap(why);
+    QVector<QRect> keepOut;
+    const QPixmap pm = currentGraphPixmap(why, &keepOut);
     if (pm.isNull()) {
         // currentGraphPixmap fills why for every failure shape; the guard is
         // just for callers that passed no why (the API allows nullptr).
@@ -6094,9 +6841,10 @@ bool EditorWindow::exportLadderTo(const QString& path, QString* why)
             say(tr("打不开 PDF 写入器：%1").arg(path));
             return false;
         }
-        // 纵向续页（与 printLadder 同一份分幅口径）：按页宽等比缩放，超长梯级
-        // 分成多页，而不是整幅缩到一页上小到看不清
-        PaintPagedPixmap(p, w, pm, w.resolution());
+        // Same pagination recipe as printLadder (Options -> Editor ->
+        // "打印分幅" / Print pagination: Shrink by default, Poster/avoidCut/
+        // connection marks optional)
+        PaintGraphPages(p, w, pm, w.resolution(), &keepOut);
         p.end();
         return true;
     }
@@ -6117,7 +6865,8 @@ bool EditorWindow::exportLadderTo(const QString& path, QString* why)
 void EditorWindow::printLadder()
 {
     QString gwhy;
-    const QPixmap pm = currentGraphPixmap(&gwhy);
+    QVector<QRect> keepOut;
+    const QPixmap pm = currentGraphPixmap(&gwhy, &keepOut);
     if (pm.isNull()) {
         statusBar()->showMessage(gwhy, 6000);
         return;
@@ -6133,14 +6882,58 @@ void EditorWindow::printLadder()
         QMessageBox::warning(this, tr("打印当前图形页"), tr("打不开打印机。"));
         return;
     }
-    // 分幅口径与 PDF 导出共用（PaintPagedPixmap）：按页宽等比、纵向续页
-    const int pages = PaintPagedPixmap(p, printer, pm, printer.resolution());
+    // Shared with PDF export (PaintGraphPages; the switches: Options -> Editor -> "打印分幅" / Print pagination)
+    const int pages = PaintGraphPages(p, printer, pm, printer.resolution(), &keepOut);
     p.end();
     statusBar()->showMessage(tr("已发送到打印机（%1 页）").arg(pages), 8000);
 }
 
-void EditorWindow::exportLadderImage()
+// CFC 逐页打印（P6）：每张 CFC 页出一张纸，页名当标题，跨页网标带"→ 页 N"续接标记。
+// 没有页的旧 CFC 图回退到整幅打印（与 printLadder 同路）。
+void EditorWindow::printCfcPages()
 {
+    CfcEditor* cfc = activeCfcEditor();
+    if (cfc == nullptr) {
+        statusBar()->showMessage(tr("先切到一个 CFC POU 页签。"), 6000);
+        return;
+    }
+    const std::vector<long> pages = cfc->PageIds();
+    if (pages.empty()) { printLadder(); return; }   // 无页：整幅打印
+
+    std::vector<QPixmap> pms;
+    pms.reserve(pages.size());
+    for (long pid : pages) {
+        QPixmap pm = cfc->RenderPage(pid);
+        if (!pm.isNull()) pms.push_back(pm);
+    }
+    if (pms.empty()) {
+        statusBar()->showMessage(tr("CFC 各页都是空的：没有可打印的内容。"), 6000);
+        return;
+    }
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setPageSize(QPageSize(QPageSize::A4));
+    printer.setPageOrientation(QPageLayout::Landscape);
+    QPrintDialog dlg(&printer, this);
+    dlg.setWindowTitle(tr("打印 CFC 各页"));
+    if (dlg.exec() != QDialog::Accepted) return;
+    QPainter p(&printer);
+    if (!p.isActive()) {
+        QMessageBox::warning(this, tr("打印 CFC 各页"), tr("打不开打印机。"));
+        return;
+    }
+    const QRectF area = printer.pageRect(QPrinter::DevicePixel);
+    for (size_t i = 0; i < pms.size(); ++i) {
+        if (i > 0) printer.newPage();
+        const QSizeF sz = pms[i].size().scaled(area.size().toSize(), Qt::KeepAspectRatio);
+        const QRectF dst(area.x() + (area.width() - sz.width()) / 2.0,
+                         area.y() + (area.height() - sz.height()) / 2.0, sz.width(), sz.height());
+        p.drawPixmap(dst, pms[i], QRectF(pms[i].rect()));
+    }
+    p.end();
+    statusBar()->showMessage(tr("已发送到打印机（%1 页）").arg(pms.size()), 8000);
+}
+
+void EditorWindow::exportLadderImage(){
     const QString dir = m_filePath.isEmpty()
                             ? QDir::homePath()
                             : QFileInfo(m_filePath).absolutePath();
@@ -6614,6 +7407,7 @@ void EditorWindow::deletePou(const QString& name)
         scanText(p.name, p.ladder.dump());
         scanText(p.name, p.fbd.dump());
         scanText(p.name, p.sfc.dump());
+        scanText(p.name, p.cfc.dump());
     };
     for (const auto& p : m_doc.pous) scanPou(p);
     if (!refs.isEmpty()) {
@@ -6973,6 +7767,50 @@ void RewriteFbdJsonVarLabelRefs(json& j, const std::string& from, const std::str
     walk(j);
 }
 
+// ---- CFC JSON 重写（走模型，别手抠 JSON 键：文本槽的下标约定住在 CfcModel 里）----
+// 变量引用只住在两个槽里：输入/输出元件的**名字槽**（表达式 / 赋值目标），以及
+// 盒的**实例名槽**（FB 实例变量）。**引脚标签是形参名不是变量**（[CO]CFCBoxElement
+// 的实参来自连线，见 CfcCompiler::argExpr），网标名是网络标识、选择器/构造器的
+// 输出/输入文本是成员名 —— 都不是变量，一律不改。
+void RewriteCfcJsonVarRefs(json& j, const std::string& from, const std::string& to)
+{
+    if (!j.is_object() || j.empty()) return;
+    ladderapp::CfcGraph g;
+    std::string err;
+    if (!ladderapp::CfcFromJson(j, g, err)) return;   // 读不出来就别动（别把坏档写得更坏）
+    bool touched = false;
+    for (auto& e : g.items) {
+        if (e.kind == ladderapp::cfc::Input || e.kind == ladderapp::cfc::Output) {
+            std::string n = e.name();
+            if (RewriteStIdents(n, from, to) > 0) { e.setName(n); touched = true; }
+        } else if (e.kind == ladderapp::cfc::Box) {
+            std::string inst = e.instance();
+            if (RewriteStIdents(inst, from, to) > 0) { e.setInstance(inst); touched = true; }
+        }
+    }
+    if (touched) j = ladderapp::CfcToJson(g);
+}
+
+// POU 名引用：CFC 盒的名字槽就是被调 POU / 运算符名。内建运算符名与转换名不认
+// （与 FBD 的 FbdFindBlock 守卫同一取舍：与内建块同名的 POU 无法区分意图）。
+void RewriteCfcJsonPouRefs(json& j, const std::string& from, const std::string& to)
+{
+    if (!j.is_object() || j.empty()) return;
+    if (ladderapp::CfcFindOperator(from) != nullptr) return;
+    std::string conv;
+    if (ladderapp::CfcIsConversionName(from, conv)) return;
+    ladderapp::CfcGraph g;
+    std::string err;
+    if (!ladderapp::CfcFromJson(j, g, err)) return;
+    bool touched = false;
+    for (auto& e : g.items) {
+        if (e.kind != ladderapp::cfc::Box) continue;
+        std::string n = e.name();
+        if (RewriteStIdents(n, from, to) > 0) { e.setName(n); touched = true; }
+    }
+    if (touched) j = ladderapp::CfcToJson(g);
+}
+
 } // namespace
 
 void EditorWindow::renamePou(const QString& name)
@@ -7024,7 +7862,8 @@ void EditorWindow::renamePou(const QString& name)
                 hit = said(v.type);
             }
             if (!hit)
-                hit = said(p->ladder.dump()) || said(p->fbd.dump()) || said(p->sfc.dump());
+                hit = said(p->ladder.dump()) || said(p->fbd.dump()) || said(p->sfc.dump()) ||
+                      said(p->cfc.dump());
         }
         if (hit) affected << tabName;
     }
@@ -7064,6 +7903,7 @@ void EditorWindow::renamePou(const QString& name)
         if (hadRetVar) {
             RewriteLdJsonOperandRefs(pou->ladder, old, neu);
             RewriteFbdJsonVarLabelRefs(pou->fbd, old, neu);
+            RewriteCfcJsonVarRefs(pou->cfc, old, neu);
         }
     }
     for (auto& p : m_doc.pous) {
@@ -7073,6 +7913,7 @@ void EditorWindow::renamePou(const QString& name)
         RewriteLdJsonPouRefs(p.ladder, old, neu);
         RewriteFbdJsonPouRefs(p.fbd, old, neu);
         RewriteSfcJsonTextRefs(p.sfc, old, neu);
+        RewriteCfcJsonPouRefs(p.cfc, old, neu);
     }
     for (auto& g : m_doc.globals)
         RewriteStIdents(g.type, old, neu);
@@ -7117,12 +7958,14 @@ ladderapp::PouDoc MakeMemberSynth(const ladderapp::PouDoc& owner,
         s.fbd = acc->fbd;
         s.sfc = acc->sfc;
         s.ladder = acc->ladder;
+        s.cfc = acc->cfc;
     } else {
         s.language = m.language;
         s.text = m.text;
         s.fbd = m.fbd;
         s.sfc = m.sfc;
         s.ladder = m.ladder;
+        s.cfc = m.cfc;
     }
     // ST：StPouEditor::SplitText 没有头行时整段会丢。补 "<kind> <key>" 头行；
     // 方法形参 / Set 的 Value 形参随声明段一起灌（头仅解析用，不回写）。
@@ -7168,8 +8011,9 @@ void EditorWindow::addMember(const QString& owner, int kindInt)
 {
     ladderapp::PouDoc* ownerPou = m_doc.FindPou(owner.toStdString());
     if (ownerPou == nullptr ||
-        ownerPou->kind == ladderapp::PouKind::Function)
-        return;   // FUNCTION 不可拥有子对象（树菜单也不会给入口）
+        ownerPou->kind == ladderapp::PouKind::Function ||
+        ownerPou->kind == ladderapp::PouKind::Interface)
+        return;   // FUNCTION/INTERFACE 不可拥有子对象（树菜单也不会给入口）
     const auto kind = ladderapp::PouMemberKind(kindInt);
     NewMemberDialog dlg(kind, m_doc, owner, this);
     if (MDialog::Exec(&dlg) != QDialog::Accepted)
@@ -7374,6 +8218,7 @@ void EditorWindow::syncMemberTab(const QString& key, const PouTab& tab)
     nlohmann::json* fbd = acc != nullptr ? &acc->fbd : &m->fbd;
     nlohmann::json* sfc = acc != nullptr ? &acc->sfc : &m->sfc;
     nlohmann::json* ld = acc != nullptr ? &acc->ladder : &m->ladder;
+    nlohmann::json* cfc = acc != nullptr ? &acc->cfc : &m->cfc;
     if (tab.lang == ladderapp::PouLanguage::Ld) {
         if (auto* mc = qobject_cast<MainControl*>(tab.editor)) {
             const json ladder = json::parse(
@@ -7397,6 +8242,10 @@ void EditorWindow::syncMemberTab(const QString& key, const PouTab& tab)
         case ladderapp::PouLanguage::Sfc:
             if (auto* e = qobject_cast<SfcEditor*>(tab.editor))
                 *sfc = ladderapp::SfcToJson(e->Chart());
+            break;
+        case ladderapp::PouLanguage::Cfc:
+            if (auto* e = qobject_cast<CfcEditor*>(tab.editor))
+                *cfc = ladderapp::CfcToJson(e->Graph());
             break;
         default: break;
         }
@@ -7465,9 +8314,13 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
         say(tr("'%1' 不是合法标识符：变量名用字母/数字/下划线，且不以数字开头。").arg(t));
         return false;
     }
-    syncEditorsToDoc();
+    // 作用域先解析、后回写。交互改名路径上，声明表里的新名要等**这一次**
+    // syncEditorsToDoc() 才第一次落 m_doc（cellChanged 的顺序是 changed() 先发、
+    // nameRenamed() 后发，而宿主只把 changed 当"标脏"，不动 m_doc）—— 放到 sync
+    // 之后再按旧名找声明，会因为"文档里已经是新名"误报"没有名为旧名的变量"，
+    // 引用重写整个跳过：单方面对、引用全掉。程序化调用（自检/夹具）进入时文档
+    // 通常还是旧名，两种入口都落在同一侧。
     const std::string old = f.toStdString();
-    const std::string neu = t.toStdString();
 
     // 谁声明了它：全局变量，还是某个 POU 的局部。**同名在不同 POU 里是不同变量**，
     // 所以作用域必须问清楚：调用方（哪个声明表改了名）给出 scopePou；给不出就在
@@ -7505,6 +8358,8 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
             return false;
         }
     }
+    syncEditorsToDoc();
+    const std::string neu = t.toStdString();
     const auto inScope = [&scope](const ladderapp::PouDoc& p) {
         return !scope.isEmpty() &&
                QString::fromStdString(p.name).compare(scope, Qt::CaseInsensitive) == 0;
@@ -7523,7 +8378,7 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
         const ladderapp::PouDoc* p = m_doc.FindPou(tabName.toStdString());
         if (p == nullptr) continue;
         bool hit = said(p->text) || said(p->ladder.dump()) || said(p->fbd.dump()) ||
-                   said(p->sfc.dump());
+                   said(p->sfc.dump()) || said(p->cfc.dump());
         if (!hit) {
             for (const auto& v : p->vars) {
                 // 声明表里的名字也要算上：**声明它的那个 POU** 必须一起关重开，
@@ -7550,7 +8405,8 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
             continue;   // 局部变量只在自己 POU 里可见
         }
         if (own && !isGlobal) {
-            // 声明表里的名字（表格是权威，这里同步进文档，关重开时才不会顶回旧名）
+            // 声明表里的名字：表格是权威（交互路径上上面的 syncEditorsToDoc() 已把
+            // 新名落进 p.vars，这里是空转）；程序化调用（文档还没回过写）时兜这一句。
             for (auto& v : p.vars) {
                 if (IEqA(v.name, old)) v.name = neu;
             }
@@ -7559,6 +8415,7 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
         RewriteLdJsonOperandRefs(p.ladder, old, neu);
         RewriteFbdJsonVarLabelRefs(p.fbd, old, neu);
         RewriteSfcJsonTextRefs(p.sfc, old, neu);
+        RewriteCfcJsonVarRefs(p.cfc, old, neu);
         for (auto& v : p.vars)
             RewriteStIdents(v.type, old, neu);
     }
@@ -8464,6 +9321,10 @@ void EditorWindow::refreshStSupport()
                 info.library = libIt != libOfPou.end()
                                    ? QString::fromStdString(libIt->second->name)
                                    : tr("Project POUs");
+                // Data anchor (the filter criterion of the input assistant's
+                // "POU" category): do NOT match on the library text - that is a
+                // tr string and reads differently on an English UI.
+                info.isProjectPou = (libIt == libOfPou.end());
                 info.group = info.isFunctionBlock ? tr("功能块") : tr("函数");
                 info.version = libIt != libOfPou.end()
                                    ? QString::fromStdString(libIt->second->version)
@@ -9260,6 +10121,18 @@ QString EditorWindow::currentLdPouName() const
     return QString();
 }
 
+QString EditorWindow::currentComparablePouName() const
+{
+    // 当前页签的 POU 名（LD / SFC / CFC 都有可比适配器）。按页签控件反查；
+    // 反查不到（监控页/无页签）就没有上下文，交给调用处退回第一个。
+    if (m_tabs == nullptr) return QString();
+    QWidget* cur = m_tabs->currentWidget();
+    if (cur == nullptr) return QString();
+    for (const auto& [name, tab] : m_pouTabs)
+        if (tab.page == cur) return name;
+    return QString();
+}
+
 // 梯形图库（ladder.dll）的属性框在"确定"时过来查名字 —— 符号表在编辑器这一侧，
 // 库里一张表都没有，所以只能回调（跨 DLL 形态与 SetMessageboxCallback 同一条）。
 // typeHint（export.h 的 LD_OPER_HINT_*）：属性框按槽语义点名，自动声明与
@@ -9297,6 +10170,97 @@ char* EditorWindow::ldOperandWords(void* ctx)
     char* out = new char[static_cast<size_t>(text.size()) + 1]{};
     memcpy(out, text.constData(), static_cast<size_t>(text.size()));
     return out;
+}
+
+//-----------------------------------------------------------------------------
+// Structured candidate table (the SetOperandTableCallback landing): the source
+// the input assistant's "address column" and "separate local/global" switches
+// consume. Same "the symbol table lives in the host" rationale as
+// ldOperandWords; computed on demand (synchronous call), entries carry
+// type/address/scope:
+//    1 = current POU local (live declaration table + PouDoc.vars + ST source names)
+//    0 = global (m_doc.globals)
+//    2 = keywords (the iaKeywords switch, default true; same word list as StEditor completion)
+//   -1 = unknown scope (mixed-table fallback: EtherCAT I/O, axis/group state, library globals, POU names...)
+// The fallback class keeps the candidate set a **superset** of the plain name
+// list - otherwise the assistant would be weaker than the property-box completer.
+//-----------------------------------------------------------------------------
+const LdOperandTable* EditorWindow::ldOperandTable(void* ctx)
+{
+    auto* self = static_cast<EditorWindow*>(ctx);
+    if (self == nullptr) return nullptr;
+    // Same "compute first when it has never run" guard as ldOperandWords
+    if (self->m_stWords.isEmpty() && !self->m_doc.pous.empty())
+        self->refreshStSupport();
+    const QString pouName = self->currentLdPouName();
+
+    self->m_operandTableBytes.clear();
+    self->m_operandTableStore.clear();
+    // The entry's const char* must point into storage that outlives the call:
+    // the QByteArrays go into a vector and the pointers take constData (their
+    // data lives on the heap, so vector reallocation does not move it)
+    const auto intern = [self](const QString& s) -> const char* {
+        self->m_operandTableBytes.emplace_back(s.toUtf8());
+        return self->m_operandTableBytes.back().constData();
+    };
+    QSet<QString> seen;   // declaration table wins on duplicates, first come first served (same dedup as the plain list)
+    const auto add = [&](const QString& name, const QString& type,
+                         const QString& addr, int local) {
+        if (name.isEmpty() || seen.contains(name)) return;
+        seen.insert(name);
+        LdOperandEntry e;
+        e.name = intern(name);
+        e.type = type.isEmpty() ? nullptr : intern(type);
+        e.addr = addr.isEmpty() ? nullptr : intern(addr);
+        e.local = local;
+        self->m_operandTableStore.push_back(e);
+    };
+
+    // 1) Current POU local: the live declaration table wins (a row the user just
+    //    added is in there), PouDoc.vars is the fallback; ST source declarations
+    //    contribute names only (types would need declaration parsing - showing no
+    //    type beats showing a wrong one)
+    if (PouDeclPane* decl = self->declPaneOf(pouName)) {
+        for (const auto& v : decl->Vars()) {
+            if (v.name.empty()) continue;
+            add(QString::fromStdString(v.name), QString::fromStdString(v.type),
+                QString::fromStdString(v.address), 1);
+        }
+    }
+    for (const auto& p : self->m_doc.pous) {
+        if (QString::fromStdString(p.name) != pouName) continue;
+        for (const auto& v : p.vars)
+            add(QString::fromStdString(v.name), QString::fromStdString(v.type),
+                QString::fromStdString(v.address), 1);
+        if (p.language == ladderapp::PouLanguage::St) {
+            for (const auto& v : ladderapp::StEngine::CollectDeclaredVars(p.text))
+                add(QString::fromStdString(v), QString(), QString(), 1);
+        }
+        break;
+    }
+    // 2) Global table (type/address present)
+    for (const auto& g : self->m_doc.globals)
+        add(QString::fromStdString(g.name), QString::fromStdString(g.type),
+            QString::fromStdString(g.address), 0);
+    // 3) Keywords (CODESYS InputAssistantUseKeywordsInVariables, default true):
+    //    the same word list StEditor.cpp's completion pool uses (StTokens.h)
+    {
+        const QSettings s(QStringLiteral("LadderApp"),
+                          QStringLiteral("LadderEditor"));
+        if (s.value(QStringLiteral("ld/iaKeywords"), true).toBool())
+            for (const QString& k : StKeywords())
+                add(k, QString(), QString(), 2);
+    }
+    // 4) Fallback: the remaining mixed-table names join as "unknown scope" (candidate set >= the plain list)
+    for (const QString& w : self->m_stWords)
+        add(w, QString(), QString(), -1);
+
+    self->m_operandTableHdr.entries =
+        self->m_operandTableStore.empty() ? nullptr
+                                          : self->m_operandTableStore.data();
+    self->m_operandTableHdr.count =
+        static_cast<int>(self->m_operandTableStore.size());
+    return &self->m_operandTableHdr;
 }
 
 // LD 画布双击/右键 ST_CALL 盒（EditorServices::OpenPouSource 钩子的落地函数）。
@@ -9377,6 +10341,13 @@ QHash<QString, QStringList> EditorWindow::elementBreakpoints() const
             QStringList keys;
             for (const auto& k : ladderapp::SfcBreakpointKeys(se->Chart()))
                 keys << QString::fromStdString(k);
+            if (!keys.isEmpty()) out.insert(name, keys);
+        } else if (auto* ce = qobject_cast<CfcEditor*>(tab.editor)) {
+            // CFC 元素断点的键 = 元件 id 的十进制串（与 CfcCompiler::CfcElementSpan::element
+            // 同一套键）。禁用的（state 2）不进表 —— 与 FBD 的 breakpointOff 同口径。
+            QStringList keys;
+            for (const auto& kv : ce->Breakpoints())
+                if (kv.second == 1) keys << QString::number(kv.first);
             if (!keys.isEmpty()) out.insert(name, keys);
         }
     }
@@ -9900,6 +10871,11 @@ bool EditorWindow::highlightPauseElement(const QString& pou, const QString& elem
         se->HighlightElement(slash < 0 ? element : element.left(slash));
         return true;
     }
+    if (auto* ce = qobject_cast<CfcEditor*>(it->second.editor)) {
+        // CFC 断点暂停：element 是元件 id，点亮该元件（与 FBD/SFC 同一出口）
+        ce->HighlightElement(element);
+        return true;
+    }
     return false;
 }
 
@@ -10382,19 +11358,33 @@ void EditorWindow::refreshBreakpointList()
 
 void EditorWindow::feedEdgeMonitorFromDebug()
 {
-    if (m_edgeMon == nullptr || !m_dbg || !m_dbg->Active()) return;
+    if (!m_dbg || !m_dbg->Active()) return;
     // IrValue -> 0/1：调试快照是全量槽位（含 FB 实例内部量），非 0 即当 TRUE
     // 判沿。REAL 槽按 d != 0、STRING 槽按非空 —— 微分监视登记的通常是 BOOL
     // 声明名，落不到这两种形态，但 IO 位/实例成员混进快照时也不至于崩。
     std::map<std::string, long long> numeric;
+    std::map<std::string, std::string> text;   // STRING 槽的显示文本：SFC 标志面板的 CurrentStep/ErrorStep 一族读它
     for (const auto& [k, v] : m_dbg->Vars()) {
+        if (v.kind == ladderapp::IrValue::Kind::Str) {
+            text.emplace(k, v.s);
+            numeric.emplace(k, v.s.empty() ? 0 : 1);
+            continue;
+        }
         const long long n = v.kind == ladderapp::IrValue::Kind::Int ? v.i
                             : v.kind == ladderapp::IrValue::Kind::Real
                                 ? (v.d != 0 ? 1 : 0)
                                 : (!v.s.empty() ? 1 : 0);
         numeric.emplace(k, n);
     }
-    if (!numeric.empty()) m_edgeMon->FeedSnapshot(numeric);
+    if (m_edgeMon != nullptr && !numeric.empty()) m_edgeMon->FeedSnapshot(numeric);
+    // SFC 标志面板：与上面同一帧。只跟当前页（活动页是 SFC 才喂 POU 名，
+    // 其余页喂空 = 值列 "—"）。
+    if (m_sfcFlags != nullptr) {
+        QString sfcPou;
+        if (qobject_cast<SfcEditor*>(activePageEditor()) != nullptr)
+            sfcPou = currentPouName();
+        m_sfcFlags->FeedFrame(sfcPou, numeric, text);
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -10843,6 +11833,13 @@ SfcEditor* EditorWindow::activeSfcEditor() const
     return qobject_cast<SfcEditor*>(activePageEditor());
 }
 
+// CFC canvas: same shape as activeFbdEditor / activeSfcEditor. Also the render
+// source for print/PDF (currentGraphPixmap) and the toolbox insert target.
+CfcEditor* EditorWindow::activeCfcEditor() const
+{
+    return qobject_cast<CfcEditor*>(activePageEditor());
+}
+
 QWidget* EditorWindow::editTextTarget() const
 {
     // 最近聚焦的文本控件优先（菜单弹出后焦点已离开编辑器），
@@ -10864,11 +11861,13 @@ void EditorWindow::updateEditMenuState()
     QWidget* ed = activePageEditor();
     FbdEditor* fbd = qobject_cast<FbdEditor*>(ed);
     SfcEditor* sfc = qobject_cast<SfcEditor*>(ed);
-    const bool graph = fbd != nullptr || sfc != nullptr;
-    // FBD/SFC 画布都接剪切/复制/粘贴了（见 editCut/editCopy/editPaste）：
+    CfcEditor* cfc = qobject_cast<CfcEditor*>(ed);
+    const bool graph = fbd != nullptr || sfc != nullptr || cfc != nullptr;
+    // FBD/SFC/CFC 画布都接剪切/复制/粘贴了（见 editCut/editCopy/editPaste）：
     // "粘贴"还要看剪贴板有没有内容，没内容时置灰比点了没反应好。
     const bool fbdClip = fbd != nullptr && fbd->HasClipboard();
     const bool sfcClip = sfc != nullptr && sfc->HasClipboard();
+    const bool cfcClip = cfc != nullptr && cfc->HasClipboard();
     // 运行态（在线/仿真/调试）：改图动作一律置灰，别让人点了没反应去猜。
     // "复制"留着 —— 它不改图，CODESYS 在线态也照样能复制走内容。
     const bool editable = !m_monitorState;
@@ -10883,9 +11882,9 @@ void EditorWindow::updateEditMenuState()
     const bool ldClip =
         ld && activeLdControl() != nullptr &&
         (ldClipboardAvailable() || activeLdControl()->GetCircuit()->HasClipboard());
-    enable(m_actCut, editable && (hasText || ld || fbd != nullptr || sfc != nullptr));
-    enable(m_actCopy, hasText || ld || fbd != nullptr || sfc != nullptr);
-    enable(m_actPaste, editable && (hasText || ldClip || fbdClip || sfcClip));
+    enable(m_actCut, editable && (hasText || ld || fbd != nullptr || sfc != nullptr || cfc != nullptr));
+    enable(m_actCopy, hasText || ld || fbd != nullptr || sfc != nullptr || cfc != nullptr);
+    enable(m_actPaste, editable && (hasText || ldClip || fbdClip || sfcClip || cfcClip));
     enable(m_actDelete, editable && (ld || graph));   // 文本删除沿用键盘 Delete
     // 查找/替换：文本页走字符缓冲；LD 图形页走 MainControl 的实参表遍历
     //（CODESYS IEditorBasedFindReplace 口径）。FBD/SFC 仍置灰 —— 没有文本
@@ -10912,6 +11911,7 @@ void EditorWindow::editUndo()
     QWidget* ed = activePageEditor();
     if (auto* f = qobject_cast<FbdEditor*>(ed)) { f->Undo(); return; }
     if (auto* s = qobject_cast<SfcEditor*>(ed)) { s->Undo(); return; }
+    if (auto* c = qobject_cast<CfcEditor*>(ed)) { c->Undo(); return; }
 }
 
 void EditorWindow::editRedo()
@@ -10923,6 +11923,7 @@ void EditorWindow::editRedo()
     QWidget* ed = activePageEditor();
     if (auto* f = qobject_cast<FbdEditor*>(ed)) { f->Redo(); return; }
     if (auto* s = qobject_cast<SfcEditor*>(ed)) { s->Redo(); return; }
+    if (auto* c = qobject_cast<CfcEditor*>(ed)) { c->Redo(); return; }
 }
 
 // ---- LD 的系统剪贴板（跨工程/跨实例粘贴）----
@@ -10976,6 +11977,7 @@ void EditorWindow::editCut()
     // 否则 FBD 页的"剪切"是空操作（与"删掉选中"只差一个粘贴）。
     if (auto* f = activeFbdEditor()) { f->CutSelection(); return; }
     if (auto* s = activeSfcEditor()) { s->CutSelection(); return; }
+    if (auto* c = activeCfcEditor()) { c->CutSelection(); return; }
 }
 
 void EditorWindow::editCopy()
@@ -10990,6 +11992,7 @@ void EditorWindow::editCopy()
     }
     if (auto* f = activeFbdEditor()) { f->CopySelection(); return; }
     if (auto* s = activeSfcEditor()) { s->CopySelection(); return; }
+    if (auto* c = activeCfcEditor()) { c->CopySelection(); return; }
 }
 
 void EditorWindow::editPaste()
@@ -11012,6 +12015,7 @@ void EditorWindow::editPaste()
     }
     if (auto* f = activeFbdEditor()) { f->PasteSelection(); return; }
     if (auto* s = activeSfcEditor()) { s->PasteSelection(); return; }
+    if (auto* c = activeCfcEditor()) { c->PasteSelection(); return; }
 }
 
 void EditorWindow::editDelete()
@@ -11030,6 +12034,7 @@ void EditorWindow::editDelete()
     QWidget* ed = activePageEditor();
     if (auto* f = qobject_cast<FbdEditor*>(ed)) { f->DeleteSelected(); return; }
     if (auto* s = qobject_cast<SfcEditor*>(ed)) { s->DeleteSelected(); return; }
+    if (auto* c = qobject_cast<CfcEditor*>(ed)) { c->DeleteSelected(); return; }
 }
 
 //-----------------------------------------------------------------------------

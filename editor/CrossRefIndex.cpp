@@ -9,6 +9,7 @@
 #include "VarScope.h"
 #include "ladderapp/common/ProjectDoc.hpp"
 #include "ladderapp/common/StDecl.hpp"
+#include "ladderapp/iec/CfcModel.hpp"
 
 namespace {
 
@@ -270,6 +271,28 @@ QVector<CrossRefHit> BuildCrossIndex(const ladderapp::ProjectDoc& doc,
         case ladderapp::PouLanguage::Ir:
             // IR 级库 POU：没有源码可供交叉引用扫描
             break;
+        case ladderapp::PouLanguage::Cfc: {
+            // 变量引用只住在两个槽里：输入/输出元件的名字槽（表达式 / 赋值目标）、
+            // 盒的实例名槽（FB 实例变量）。引脚标签是形参名、网标名是网络标识、
+            // 选择器/构造器的文本是成员名 —— 都不算引用（与 renameVariable 的
+            // RewriteCfcJsonVarRefs 同一张口径表）。
+            ladderapp::CfcGraph g;
+            std::string jerr;
+            if (!ladderapp::CfcFromJson(p.cfc, g, jerr)) break;
+            for (const auto& e : g.items) {
+                if (e.kind == ladderapp::cfc::Input || e.kind == ladderapp::cfc::Output) {
+                    AddOperandRefs(Ld(e.name()), false, scope, pou, QStringLiteral("CFC"),
+                                   QObject::tr("元件 %1").arg(e.id), globals, locals, &hits);
+                } else if (e.kind == ladderapp::cfc::Box) {
+                    const std::string inst = e.instance();
+                    if (!inst.empty())
+                        AddOperandRefs(Ld(inst), false, scope, pou, QStringLiteral("CFC"),
+                                       QObject::tr("元件 %1 · 实例名").arg(e.id), globals,
+                                       locals, &hits);
+                }
+            }
+            break;
+        }
         }
     }
 

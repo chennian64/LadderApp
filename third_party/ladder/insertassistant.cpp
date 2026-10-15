@@ -35,6 +35,7 @@
 #include <QPlainTextEdit>
 #include <QPolygonF>
 #include <QPushButton>
+#include <QSettings>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
 #include <QTabBar>
@@ -253,6 +254,17 @@ QTreeWidgetItem* MakeLeaf(QTreeWidget* tree, QTreeWidgetItem* parent,
 
 } // namespace
 
+// The catalog assistant switch (CODESYS IAdapterInputAssistant::InputAssistantAddPOUsCategory,
+// Adapter.cs default true): whether the category list gets a separate "POU" class
+// (project-owned FB/FUNCTION, insertCmd==0 and not part of a built-in library).
+// Same QSettings store/group as the operand assistant.
+bool IaPouCategory()
+{
+    const QSettings s(QStringLiteral("LadderApp"),
+                      QStringLiteral("LadderEditor"));
+    return s.value(QStringLiteral("ld/iaPouCategory"), true).toBool();
+}
+
 BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo* out,
                          QWidget* parent)
 {
@@ -273,6 +285,7 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
     int filter = kfAll;
     QString needle;
     QString category;   // 空 = 全部库
+    bool    pouOnly = false;   // the "POU" category selected (project POUs, filtered by the isProjectPou anchor)
 
     // ---- 左上页签：文本搜索 / 类别 ----
     auto* tabBar = new QTabBar(&dlg);
@@ -407,6 +420,9 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
         if(filter == kfBlock && !(e.insertCmd == 0 && e.isFunctionBlock)) return false;
         if(filter == kfFunction && !(e.insertCmd == 0 && !e.isFunctionBlock)) return false;
         if(filter == kfElement && e.insertCmd == 0) return false;
+        // the "POU" category keys off the data anchor (the library text is a tr
+        // string that follows the UI language and cannot be matched)
+        if(pouOnly && !e.isProjectPou) return false;
         if(!category.isEmpty() && e.library != category) return false;
         if(!needle.isEmpty() &&
            !e.name.contains(needle, Qt::CaseInsensitive) &&
@@ -512,18 +528,41 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
         foundLabel->setText(QObject::tr("Found %1 item(s).").arg(shown));
     };
 
-    // ---- 类别列表：全部 + 各库（保序）----
+    // ---- Category list: All + the optional "POU" project class + each library (stable order) ----
+    // The "POU" item exists only when the data anchor does (project POUs present);
+    // its filter key is the pouOnly flag, not text (the library text follows the
+    // UI language and cannot be a key).
     const auto rebuildCats = [&]() {
         cats->clear();
         cats->addItem(QObject::tr("All"));
         QStringList libs;
-        for(const StCallPouInfo& e : cat)
-            if(!libs.contains(e.library)) libs << e.library;
+        bool hasProject = false;
+        const bool pouCat = IaPouCategory();
+        for(const StCallPouInfo& e : cat) {
+            if(e.isProjectPou) {
+                hasProject = true;
+                // With the "POU" class on, project POUs belong to that class only
+                // and no longer form a second class under the library text
+                // "Project POUs"; with it off (or no project POUs) the old
+                // behaviour stands - the library text (tr("Project POUs"))
+                // forms the class naturally.
+                if(pouCat) continue;
+            }
+            if(!e.library.isEmpty() && !libs.contains(e.library))
+                libs << e.library;
+        }
+        if(pouCat && hasProject)
+            cats->addItem(QObject::tr("POU"));
         for(const QString& l : libs) cats->addItem(l);
         int row = 0;
-        if(!category.isEmpty())
+        if(pouOnly) {
+            // the "POU" class always sits first (right after All)
+            if(cats->count() > 1 && cats->item(1)->text() == QObject::tr("POU"))
+                row = 1;
+        } else if(!category.isEmpty()) {
             for(int i = 1; i < cats->count(); i++)
                 if(cats->item(i)->text() == category) row = i;
+        }
         cats->setCurrentRow(row);
     };
 
@@ -564,7 +603,9 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
         rebuild();
     });
     QObject::connect(cats, &QListWidget::currentRowChanged, &dlg, [&](int row) {
-        category = (row <= 0) ? QString() : cats->item(row)->text();
+        // the "POU" class keys off the pouOnly flag, not text (text follows the UI language)
+        pouOnly = (row > 0 && cats->item(row)->text() == QObject::tr("POU"));
+        category = (row <= 0 || pouOnly) ? QString() : cats->item(row)->text();
         rebuild();
         syncOk();
     });
@@ -623,11 +664,27 @@ BOOL Dialogs::ShowInsertAssistant(const QList<StCallPouInfo>& cat, StCallPouInfo
 //   iaAddressColumn  地址列（默认 true）：候选带地址时多一列
 //   iaSeparateScopes 局部/全局分离（默认 false，同 CODESYS 默认）：候选按
 //                   local 字段分三组（局部变量 / 全局变量 / 关键字）
+//   iaKeywordCategory 关键字单列一档（默认 true，同 CODESYS 的
+//                   InputAssistantUseKeywordsInVariables）：关键字自成一组，
+//                   **与 iaSeparateScopes 无关**（对侧的 KeywordsCategory 本就
+//                   恒独立于 SeparateLocalAndGlobalVars）—— 不勾才混进平表
 //  纯名表（local=-1）两种开关都无外形变化 —— 老宿主行为逐字节不变。
+//-----------------------------------------------------------------------------
+// 类型过滤（可选，见 LdOperandFilter）：候选带类型时顶部多一个"类型"下拉，
+// 按 type 收窄候选（编辑点知道期望类型就经 filter.type 预选，例如 FBD 盒
+// 实例名单元格给块类型）。纯名表（type 全空）不显示下拉 —— 老宿主逐字节不变。
 //-----------------------------------------------------------------------------
 BOOL Dialogs::ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
                                    const QString& title, const QString& cur,
                                    QString* out, QWidget* parent)
+{
+    return ShowOperandAssistant(entries, title, cur, out, parent, LdOperandFilter());
+}
+
+BOOL Dialogs::ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
+                                   const QString& title, const QString& cur,
+                                   QString* out, QWidget* parent,
+                                   const LdOperandFilter& filter)
 {
     if(out == nullptr) return FALSEQ;
     if(entries.isEmpty()) {
@@ -649,20 +706,49 @@ BOOL Dialogs::ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
         iaSettings.value(QStringLiteral("ld/iaSeparateScopes"), false).toBool()
         // 只有结构化表（local != -1）才谈得上分组
         && entries[0].local >= 0;
+    // Keywords get their own group independently of the local/global split: CODESYS
+    // always adds a separate InputAssistantKeywordsCategory (gated by
+    // InputAssistantUseKeywordsInVariables, default true), while
+    // InputAssistantSeparateLocalAndGlobalVars only splits local vs global. Tying
+    // the keyword group to iaSeparateScopes made the default (split off) assistant
+    // a flat list, which does not match the reference category structure.
+    const bool keywordGroup =
+        iaSettings.value(QStringLiteral("ld/iaKeywordCategory"), true).toBool()
+        && entries[0].local >= 0;
+    // 类型过滤只在候选真带类型时摆出来（纯名表 type 全空 -> 没有下拉可摆）
+    const QStringList typeChoices = EditorServices::OperandTypeChoices(entries);
 
     QDialog dlg(parent);
     dlg.setWindowTitle(title);
     auto* vbox = new QVBoxLayout(&dlg);
+    auto* topRow = new QHBoxLayout();
     auto* search = new QLineEdit(&dlg);
     search->setPlaceholderText(QObject::tr("搜索符号…"));
-    vbox->addWidget(search);
+    topRow->addWidget(search, 1);
+    QComboBox* typeCombo = nullptr;
+    if(typeChoices.size() > 1) {
+        typeCombo = new QComboBox(&dlg);
+        typeCombo->setObjectName(QStringLiteral("iaTypeCombo"));
+        typeCombo->addItem(QObject::tr("全部类型"), QString());
+        for(const QString& t : typeChoices) typeCombo->addItem(t, t);
+        // 预选：编辑点给的期望类型在候选里就选它（不在就保持"全部类型"，
+        // 免得一开就空列表 —— 期望类型可能在本 POU 里一个实例都没有）
+        typeCombo->setCurrentIndex(
+            EditorServices::OperandTypeComboIndex(typeChoices, filter.type));
+        typeCombo->setToolTip(QObject::tr("按类型过滤候选"));
+        topRow->addWidget(typeCombo);
+    }
+    vbox->addLayout(topRow);
+    const auto selectedType = [&]() -> QString {
+        return typeCombo == nullptr ? QString() : typeCombo->currentData().toString();
+    };
 
     // 名称 / 类型 / 地址 三列；地址列关掉时只两列（类型列吃掉剩余宽度）
     auto* list = new QTreeWidget(&dlg);
     list->setColumnCount(3);
     list->setHeaderLabels({QObject::tr("Name"), QObject::tr("Type"),
                            QObject::tr("Address")});
-    list->setRootIsDecorated(separateScopes);
+    list->setRootIsDecorated(separateScopes || keywordGroup);
     list->setUniformRowHeights(true);
     list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     list->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
@@ -697,64 +783,81 @@ BOOL Dialogs::ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
     };
 
     // 过滤：子串匹配（大小写不敏感），空串显示全部。候选顺序照宿主表原序
+    // Locate the current value: walk the whole tree (groups included) for a leaf
+    // with the same name and park on it (Enter then re-submits it unchanged
+    // instead of silently picking the first entry); no hit = each mode keeps its
+    // own first item.
+    const auto selectCurrent = [&]() {
+        if(cur.isEmpty()) return;
+        QTreeWidgetItem* hit = nullptr;
+        const std::function<void(QTreeWidgetItem*)> walk =
+            [&](QTreeWidgetItem* it) {
+                if(hit != nullptr) return;
+                for(int k = 0; k < it->childCount(); k++) walk(it->child(k));
+                if(hit == nullptr && it->data(0, kRoleIndex).isValid()
+                   && it->text(0).compare(cur, Qt::CaseInsensitive) == 0)
+                    hit = it;
+            };
+        for(int k = 0; k < list->topLevelItemCount() && hit == nullptr; k++)
+            walk(list->topLevelItem(k));
+        if(hit != nullptr) {
+            list->setCurrentItem(hit);
+            list->scrollToItem(hit);
+        }
+    };
     const auto refill = [&](const QString& needle) {
         list->clear();
+        const QString wantType = selectedType();
         const auto match = [&](int i) {
+            if(!EditorServices::OperandMatchesType(entries[i], wantType))
+                return false;
             return needle.isEmpty()
                    || entries[i].name.contains(needle, Qt::CaseInsensitive);
         };
-        if(separateScopes) {
-            // 三组各一个父节点；组内空着就整组不摆（搜索后不留空标题）
-            struct G { int local; const char* name; };
-            const G groups[] = {{1, QT_TR_NOOP("局部变量")},
-                                {0, QT_TR_NOOP("全局变量")},
-                                {2, QT_TR_NOOP("关键字")}};
-            QTreeWidgetItem* firstLeaf = nullptr;
-            for(const G& g : groups) {
-                QTreeWidgetItem* host = nullptr;
-                for(int i = 0; i < entries.size(); i++) {
-                    if(entries[i].local != g.local || !match(i)) continue;
-                    if(host == nullptr) host = makeGroup(QObject::tr(g.name));
-                    makeLeaf(host, i);
-                    if(firstLeaf == nullptr) firstLeaf = host->child(0);
-                }
+        const auto groupOf = [&](int i) {
+            return EditorServices::OperandGroupOf(entries[i], separateScopes, keywordGroup);
+        };
+        // 未成组的候选先按宿主原序平铺（CODESYS 的 Variables 档在前）
+        for(int i = 0; i < entries.size(); i++)
+            if(groupOf(i) < 0 && match(i)) makeLeaf(nullptr, i);
+        // 成组的档各一个父节点（局部/全局/关键字，见 OperandGroupOf 的档位定义）；
+        // 组内空着就整组不摆（搜索后不留空标题）
+        struct G { int slot; const char* name; };
+        const G groups[] = {{0, QT_TR_NOOP("局部变量")},
+                            {1, QT_TR_NOOP("全局变量")},
+                            {2, QT_TR_NOOP("关键字")}};
+        for(const G& g : groups) {
+            QTreeWidgetItem* host = nullptr;
+            for(int i = 0; i < entries.size(); i++) {
+                if(groupOf(i) != g.slot || !match(i)) continue;
+                if(host == nullptr) host = makeGroup(QObject::tr(g.name));
+                makeLeaf(host, i);
             }
-            list->expandAll();
-            if(firstLeaf != nullptr) list->setCurrentItem(firstLeaf);
-        } else {
-            for(int i = 0; i < entries.size(); i++)
-                if(match(i)) makeLeaf(nullptr, i);
-            if(list->topLevelItemCount() > 0)
-                list->setCurrentItem(list->topLevelItem(0));
         }
-        // 当前值就在候选里时停到它上面（回车即原样提交，不会误改成第一个）
-        if(!cur.isEmpty()) {
-            for(int pass = 0; pass < 2; pass++) {
-                QTreeWidgetItem* hit = nullptr;
-                const std::function<void(QTreeWidgetItem*)> walk =
-                    [&](QTreeWidgetItem* it) {
-                        if(hit != nullptr) return;
-                        for(int k = 0; k < it->childCount(); k++) walk(it->child(k));
-                        if(hit == nullptr && it->data(0, kRoleIndex).isValid()
-                           && it->text(0).compare(cur, Qt::CaseInsensitive) == 0)
-                            hit = it;
-                    };
-                for(int k = 0; k < list->topLevelItemCount(); k++)
-                    walk(list->topLevelItem(k));
-                if(hit != nullptr) {
-                    list->setCurrentItem(hit);
-                    list->scrollToItem(hit);
-                    break;
-                }
-                if(pass == 1) break;   // 第二趟也找不到：维持首项
-                // 分组模式下第一趟漏了（当前值恰好是组节点文本不可达）—— 不会，
-                // walk 已覆盖全部叶子；这里 break 只为结构清晰
+        list->expandAll();
+        // 默认停第一个可选中的叶子（组节点不可选）—— 平铺项在前时就是第一项，
+        // 全成组时就是第一组的第一个孩子（与旧分组行为一致）
+        const std::function<QTreeWidgetItem*(QTreeWidgetItem*)> firstLeaf =
+            [&](QTreeWidgetItem* it) -> QTreeWidgetItem* {
+                if(it == nullptr) return nullptr;
+                if(it->data(0, kRoleIndex).isValid()) return it;
+                for(int k = 0; k < it->childCount(); k++)
+                    if(QTreeWidgetItem* hit = firstLeaf(it->child(k))) return hit;
+                return nullptr;
+            };
+        for(int k = 0; k < list->topLevelItemCount(); k++)
+            if(QTreeWidgetItem* hit = firstLeaf(list->topLevelItem(k))) {
+                list->setCurrentItem(hit);
                 break;
             }
-        }
+        selectCurrent();
     };
     QObject::connect(search, &QLineEdit::textChanged, &dlg,
                      [&](const QString& t) { refill(t); });
+    if(typeCombo != nullptr)
+        QObject::connect(typeCombo,
+                         QOverload<int>::of(&QComboBox::currentIndexChanged),
+                         &dlg, [&](int) { refill(search->text()); });
     QObject::connect(list, &QTreeWidget::itemDoubleClicked, &dlg, [&](QTreeWidgetItem* it, int) {
         if(it != nullptr && it->data(0, kRoleIndex).isValid()) dlg.accept();
     });

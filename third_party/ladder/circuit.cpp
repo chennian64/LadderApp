@@ -3691,10 +3691,78 @@ int Circuit::ReplaceCurrentHit(const QString &to)
 }
 
 //-----------------------------------------------------------------------------
+// 元素级邻居链（CODESYS GfxCellBoundsList 移植）。
+//
+// 显示矩阵是"格级"的：一个指令盒在矩阵里占好几格。导航要的是"元素级"邻居，
+// 所以先把每个叶元素在矩阵里占据的格收成一个包围盒（一条 Item），再交给
+// ldnb::BuildLinks 求四邻。矩阵很小（DISPLAY_MATRIX_X_SIZE × Y_SIZE），按需
+// 重建比维护失效信号更稳：布局是绘制期产物，没有可靠的结构变更通知。
+//-----------------------------------------------------------------------------
+void Circuit::RebuildNeighborChain(void) const
+{
+    _nbItems.clear();
+    _nbLeaf.clear();
+    _nbIndex.clear();
+
+    const auto &dm = GetDisplayMatrix();
+    for(int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; gy++) {
+        for(int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; gx++) {
+            ElemLeaf *leaf = dm[gx][gy];
+            if(!VALID_LEAF(leaf)) continue;
+            auto it = _nbIndex.find(leaf);
+            if(it == _nbIndex.end()) {
+                ldnb::Item item;
+                item.id = (int)_nbItems.size();
+                item.rect.left = item.rect.right = gx;
+                item.rect.top = item.rect.bottom = gy;
+                _nbIndex[leaf] = item.id;
+                _nbLeaf.push_back(leaf);
+                _nbItems.push_back(item);
+            } else {
+                ldnb::Item &item = _nbItems[it->second];
+                if(gx < item.rect.left)   item.rect.left = gx;
+                if(gx > item.rect.right)  item.rect.right = gx;
+                if(gy < item.rect.top)    item.rect.top = gy;
+                if(gy > item.rect.bottom) item.rect.bottom = gy;
+            }
+        }
+    }
+
+    _nbLinks = ldnb::BuildLinks(_nbItems);
+}
+
+ElemLeaf *Circuit::NeighborOf(const ElemLeaf *leaf, int dir) const
+{
+    if(leaf == nullptr) return nullptr;
+    if(dir < NB_LEFT || dir > NB_DOWN) return nullptr;
+
+    RebuildNeighborChain();
+
+    auto it = _nbIndex.find(leaf);
+    if(it == _nbIndex.end()) return nullptr;
+    const ldnb::Links &L = _nbLinks[it->second];
+
+    int nb = -1;
+    switch(dir) {
+        case NB_LEFT:  nb = L.left;  break;
+        case NB_RIGHT: nb = L.right; break;
+        case NB_UP:    nb = L.up;    break;
+        case NB_DOWN:  nb = L.down;  break;
+    }
+    if(nb < 0 || nb >= (int)_nbLeaf.size()) return nullptr;
+    return _nbLeaf[nb];
+}
+
+//-----------------------------------------------------------------------------
 // 方向键换选中的元件。以前它同时兼着"挪插入点"：先在当前元件上从左/右（或
 // 上/下）翻到另一侧，翻到头才跳到邻居，所以要两下才动一个元件。现在插入点
 // 只由鼠标点中的位置决定（见 MoveCursorMouseClick），键盘选中一律落在
 // SELECTED_LEFT —— 与 MoveCursorTopLeft、插入新元件之后的默认值同一个口径。
+//
+// 邻居从"同排/同列扫描"改为元素级四邻查询（CODESYS GetSelectable*NeighborCell
+// → GfxCellBoundsList）：重叠优先、间隙次之，所以并联支路上的元件也能按几何
+// 邻接跳转，而不是只能在同一显示行里挪。边界没有邻居＝不动（CODESYS FindX(cell)
+// 不环绕；只有 cell==null 才环绕，那是 MoveCursorTopLeft 那条路）。
 //-----------------------------------------------------------------------------
 void Circuit::MoveCursorKeyboard(int keyCode)
 {
@@ -3703,42 +3771,68 @@ void Circuit::MoveCursorKeyboard(int keyCode)
         return;
     }
 
-    int i, j;
-    if(!FindSelected(&i, &j)) {
+    int dir = -1;
+    switch(keyCode) {
+        case VK_LEFTQ:  dir = NB_LEFT;  break;
+        case VK_RIGHTQ: dir = NB_RIGHT; break;
+        case VK_UPQ:    dir = NB_UP;    break;
+        case VK_DOWNQ:  dir = NB_DOWN;  break;
+        default:        return;
+    }
+
+    // 注释横贯整行，没有左右邻居可言（沿用旧口径；几何上它左右总能捞到
+    // 别的行的元件，那对用户是噪声）。
+    if(SelectedWhich == ELEM_COMMENT && (dir == NB_LEFT || dir == NB_RIGHT))
+        return;
+
+    // Shift+方向 = 扩展选择（CODESYS MoveToCell 读 Control.ModifierKeys，
+    // 把 bShift 交给 CellSelectionHandler）。
+    if(_isShift) {
+        ExtendSelectionDir(dir);
         return;
     }
 
-    switch(keyCode) {
-        case VK_LEFTQ:
-        case VK_RIGHTQ: {
-            // 注释横贯整行，没有左右邻居可言
-            if(SelectedWhich == ELEM_COMMENT) break;
-            const int step = (keyCode == VK_LEFTQ) ? -1 : 1;
-            // 多列元件（指令方块、注释以外的宽元件）在显示矩阵里占好几格，
-            // 跳过同属 Selected 的格子，否则会在自己身上打转
-            for(i += step; i >= 0 && i < DISPLAY_MATRIX_X_SIZE; i += step) {
-                if(VALID_LEAF(DisplayMatrix[i][j]) && DisplayMatrix[i][j] != Selected)
-                    break;
-            }
-            if(i >= 0 && i < DISPLAY_MATRIX_X_SIZE) {
-                SelectElement(i, j, SELECTED_LEFT);
-            }
-            break;
-        }
-        case VK_UPQ:
-        case VK_DOWNQ: {
-            const int step = (keyCode == VK_UPQ) ? -1 : 1;
-            // 多行方块同理：跨行的元件要整块跳过去
-            for(j += step; j >= 0 && j < DISPLAY_MATRIX_Y_SIZE; j += step) {
-                if(VALID_LEAF(DisplayMatrix[i][j]) && DisplayMatrix[i][j] != Selected)
-                    break;
-            }
-            if(j >= 0 && j < DISPLAY_MATRIX_Y_SIZE) {
-                SelectElement(i, j, SELECTED_LEFT);
-            }
-            break;
-        }
+    ElemLeaf *nb = NeighborOf(Selected, dir);
+    if(nb == nullptr) return;
+
+    int gx, gy;
+    if(!FindLeafAnchor(nb, &gx, &gy)) return;
+    SelectElement(gx, gy, SELECTED_LEFT);
+}
+
+//-----------------------------------------------------------------------------
+// Shift+方向 = 扩展选择。与 CODESYS MoveToCell(bShift) 一致：焦点前移到邻居，
+// 原选中项留在选区里（这里落在 MultiSel，渲染/删除都取"主选中 ∪ MultiSel"）。
+// SelectElement 会清多选，所以先把旧选区收下来，落地后再并回去。
+//-----------------------------------------------------------------------------
+BOOL Circuit::ExtendSelectionDir(int dir)
+{
+    if(!Selected || Selected->selectedState == SELECTED_NONE) return FALSEQ;
+    if(SelectedWhich == ELEM_COMMENT && (dir == NB_LEFT || dir == NB_RIGHT))
+        return FALSEQ;
+
+    ElemLeaf *nb = NeighborOf(Selected, dir);
+    if(nb == nullptr) return FALSEQ;
+
+    int gx, gy;
+    if(!FindLeafAnchor(nb, &gx, &gy)) return FALSEQ;
+
+    ElemLeaf *prev = Selected;
+    const int prevWhich = SelectedWhich;
+
+    // 旧多选先抄一份：SelectElement 内部 ClearMultiSelection 会把 victim 的
+    // 选中态还原，落地后要按原样补回去。
+    std::map<ElemLeaf *, int> keep = MultiSel;
+    if(prev != nullptr) keep[prev] = prevWhich;
+
+    SelectElement(gx, gy, SELECTED_LEFT);
+
+    for(const auto &kv : keep) {
+        if(kv.first == nullptr || kv.first == Selected) continue;
+        MultiSel[kv.first] = kv.second;
+        kv.first->selectedState = SELECTED_LEFT;
     }
+    return TRUEQ;
 }
 
 //-----------------------------------------------------------------------------

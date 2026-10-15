@@ -190,6 +190,7 @@ struct State {
     bool lineWrap = true;  // 与 QPlainTextEdit 缺省一致（保持 ST 编辑器现状）
     bool ldCodesysStyle = true;   // LD 编辑风格：CODESYS 式（空段=导线+插入点刻线）
     bool sfcStepTime = true;      // SFC online step-time display (built-in default = on, keeps the current look)
+    bool fbdShowBoxIcon = true;   // FBD 盒类型图标（CODESYS Options.ShowBoxIcon，默认开）
     QColor colors[2][kRoleCount];   // [Theme][TokenRole] 源码高亮
     // [Group][role][Theme] 画布组（各组长短不一，按最大组长开）
     QColor canvas[int(Canvas::GroupCount)][32][2];
@@ -223,6 +224,7 @@ void LoadState(State& s)
     s.ldCodesysStyle = settings.value(QStringLiteral("editor/ldCodesysStyle"),
                                       true).toBool();
     s.sfcStepTime = settings.value(QStringLiteral("editor/sfcStepTime"), true).toBool();
+    s.fbdShowBoxIcon = settings.value(QStringLiteral("editor/fbdShowBoxIcon"), true).toBool();
     s.ResetColors();
     for (int t = 0; t < 2; ++t) {
         const QString themeKey = (t == 0) ? QStringLiteral("dark")
@@ -286,6 +288,7 @@ int TabWidth() { return S().tabWidth; }
 bool LineWrap() { return S().lineWrap; }
 bool LdCodesysStyle() { return S().ldCodesysStyle; }
 bool SfcStepTime() { return S().sfcStepTime; }
+bool FbdShowBoxIcon() { return S().fbdShowBoxIcon; }
 
 QColor TokenColor(TokenRole r)
 {
@@ -336,6 +339,11 @@ void SetLdCodesysStyle(bool codesys)
 void SetSfcStepTime(bool on)
 {
     S().sfcStepTime = on;
+}
+
+void SetFbdShowBoxIcon(bool on)
+{
+    S().fbdShowBoxIcon = on;
 }
 
 void SetTokenColor(TokenRole r, Theme t, const QColor& c)
@@ -421,6 +429,7 @@ void Save()
     put(QStringLiteral("editor/lineWrap"), s.lineWrap, true);
     put(QStringLiteral("editor/ldCodesysStyle"), s.ldCodesysStyle, true);
     put(QStringLiteral("editor/sfcStepTime"), s.sfcStepTime, true);
+    put(QStringLiteral("editor/fbdShowBoxIcon"), s.fbdShowBoxIcon, true);
     for (int t = 0; t < 2; ++t) {
         const QString themeKey = (t == 0) ? QStringLiteral("dark")
                                           : QStringLiteral("light");

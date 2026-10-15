@@ -39,6 +39,17 @@ class QGraphicsPathItem;
 class FbdScene;
 struct StCallPouInfo;
 
+// 就地编辑格的身份（CODESYS 的 NWLTextCell 家族：类型名格、实例名格、变量名格…各自
+// 有自己的写回路径）。一个图元可以有**好几格**（方块 = 标题带类型名 + 底行实例名），
+// 所以判"点在哪一格"必须看落点，不能只问"这个图元可不可编"。
+enum class FbdInlineCell {
+    None = 0,
+    Name,        // var/out 节点的操作数名（过符号闸门）
+    Instance,    // 有状态块的实例名（不过闸门：它不是工程变量）
+    BlockType,   // 块的类型名（换被调 POU / 换内建块）
+    ConstValue,  // 常量值（按 int/real/T# 三种形态解析）
+};
+
 // Catalog entries insertable into the FBD canvas as POU blocks (criterion and the RS special
 // case: see FbdEditor.cpp's FbdPouCallables). Canvas and self-test share this; don't fork it.
 QList<StCallPouInfo> FbdPouCallables(const QList<StCallPouInfo>& cat);
@@ -51,7 +62,7 @@ inline QColor UndeclaredColor()
 }
 
 // 一个块类型的引脚（编辑器侧的解析结果）
-//   isPou = false：22 个内建块之一，引脚名取 FbdInputPins/FbdOutputPins
+//   isPou = false：24 个内建块之一，引脚名取 FbdInputPins/FbdOutputPins
 //   isPou = true ：blockType 是可调用目录里的 FB/FUNCTION 名（POU 块），
 //                  引脚数与引脚名按签名推导（与编译器同一条规则，见
 //                  FbdModel::FbdPinsFromIface）
@@ -98,13 +109,17 @@ public:
     virtual bool EditProperties(QWidget* parent) = 0;
 
     // ---- Inline edit cell (FBD counterpart of CODESYS NWLTextCell) ----
-    // Returns this cell's editable text and rect in item-local coordinates; false = this cell is not
-    // inline-editable (const values parse per int/real/T# forms; stateless blocks have no instance
-    // name), and the caller falls back to the dialog. The rect must share its origin with the paint
-    // positioning, otherwise "where clicks land" and "where the text is drawn" diverge and the user
-    // clicks forever without opening an editor (same pitfall on the LD side: ldmicro.h's
-    // BoxTextField/BoxTextCellEditable keep registration, hit-test and write-back on one rule).
-    virtual bool InlineCellRect(QRectF* rect, QString* text) const;
+    // Returns the editable cell that **contains scenePos** (false = 这一格不可就地编辑，
+    // 调用方回落到对话框), its rect in item-local coordinates, the current text and which
+    // cell it was. A block carries two cells (标题带的类型名 + 底行的实例名), so the hit
+    // must be positional -- asking only "is this item editable" would open the instance
+    // editor when the user clicked the type band. The rect must share its origin with the
+    // paint positioning, otherwise "where clicks land" and "where the text is drawn"
+    // diverge and the user clicks forever without opening an editor (same pitfall on the
+    // LD side: ldmicro.h's BoxTextField/BoxTextCellEditable keep registration, hit-test
+    // and write-back on one rule).
+    virtual bool InlineCellRect(const QPointF& scenePos, QRectF* rect, QString* text,
+                                FbdInlineCell* kind) const;
 
     // 这个图元上的"操作数名"（要拿去查符号表的就是它）：只有 var/out 节点有，
     // 其它图元返回空串。双击编辑提交后由 FbdScene 拿去问宿主（见 setNameGate）。
@@ -140,6 +155,20 @@ protected:
 
 class FbdBlockItem;  // 前置声明（FbdScene::RenameInstance）
 
+// 就地单元格的输入助手"期望类型"（类型过滤的预选值）：
+//   带状态的盒实例名单元格 -> 该块的类型（编辑的是一个 FB 实例，按类型收窄最自然）；
+//   其余（变量/输出单元格）-> 空 —— 它们是项目变量，引脚类型在画布上拿不到
+//   （POU 块的引脚只存名字，见 FbdBlockPins），给不出可信的期望类型。
+// 纯函数（不碰画布状态），BeginInlineEdit 与自检共用同一份口径。
+QString FbdInlineTypeHint(const FbdBaseItem* item);
+
+// Box-type icon key for a block, drawn in the title band's left slot (CODESYS
+// Options.ShowBoxIcon). Returns an inline glyph key understood by LadderMenuIcon
+// (maincontrols.cpp) for the built-in blocks, or an empty string for anything else
+// (POU blocks / unknown types have no icon). Pure function: the canvas and the
+// gate case read the same table, so they cannot drift apart.
+QString FbdBoxIconKey(const QString& blockType);
+
 // ---- 功能块图元 ----
 class FbdBlockItem : public FbdBaseItem
 {
@@ -164,13 +193,28 @@ public:
     // FUNCTION_BLOCK（FB 的成员按<实例>_<成员>持有状态）。FUNCTION 无状态。
     // 与 FbdCompiler 里那条 hasState 判据同源，见 FbdCompiler.cpp。
     bool HasState() const { return m_hasState; }
+    // 类型 -> 引脚/有状态/宽度/提示 的唯一推导处：构造与"改块类型"共用这一份。
+    // 抄两遍就会长出"新建的块与改过类型的块行为不同"的差（同一形状的引脚数、
+    // 实例名行、扩展输入与 EN/ENO 的取舍都在这里）。
+    void ApplyType(const ladderapp::FbdNode& n);
+    // 标题带里"类型名"那格的矩形：paint 与就地编辑命中共用一个算式（两处各写一遍就会
+    // 长成"点文字点不中、点空白却开编辑"，LD 侧同类坑记在 ldmicro.h 的 BoxTextField）。
+    QRectF TitleTextRect() const;
     // The instance name (bottom row of the block) is inline-editable. It does NOT go through the symbol
     // gate: instance names are the block state's namespace, not project variables (consistent with the
     // dialog path and the host's NameGate rules).
-    bool InlineCellRect(QRectF* rect, QString* text) const override;
+    bool InlineCellRect(const QPointF& scenePos, QRectF* rect, QString* text,
+               FbdInlineCell* kind) const override;
     bool IsPouBlock() const { return m_pins.isPou; }
     // 目录里解析到了签名（ok=false 时画布按 2 进 1 出兜底画）
     bool PinsOk() const { return m_pins.ok; }
+
+    // ---- 盒类型图标（标题带左槽）----
+    // 开关是全局显示属性（EditorSettings::FbdShowBoxIcon，CODESYS 默认开），
+    // 图标来源 FbdBoxIconKey。BoxIconRect 在"无图标 / 开关关"时返回空矩形，
+    // 画与不画、标题让位都由它一处决定。
+    bool HasBoxIcon() const;
+    QRectF BoxIconRect() const;
 
     // ---- "隐藏未使用参数"（默认参数隐藏）----
     // 开关本身只是显示属性，随节点落盘（FbdNode::hideUnused）。
@@ -241,7 +285,8 @@ public:
     QString name() const { return m_name; }
     // 双击提交后要拿去查符号表的名字（宿主注入的闸门用，见 FbdScene::setNameGate）
     QString operandName() const override { return m_name; }
-    bool InlineCellRect(QRectF* rect, QString* text) const override;
+    bool InlineCellRect(const QPointF& scenePos, QRectF* rect, QString* text,
+               FbdInlineCell* kind) const override;
     void setName(const QString& n) { m_name = n; update(); }
     void setUndeclared(bool on) { m_undeclared = on; update(); }
     // 红波浪线现值：--uitest 取证要能读到"提交后是否立刻重算到位"
@@ -301,6 +346,13 @@ public:
     QPointF PinPos(bool output, int) const override;
     int PinCount(bool output) const override { return output ? 1 : 0; }
     bool EditProperties(QWidget* parent) override;
+    // 常量值现在也是就地编辑格（CODESYS 把常量文字也做成 NWLTextCell）。它过的不是标识符
+    // 闸门而是**字面量**解析（int / real / T# 三种形态），所以写回走 ApplyConstText。
+    bool InlineCellRect(const QPointF& scenePos, QRectF* rect, QString* text,
+                        FbdInlineCell* kind) const override;
+    // 解析并落地一个字面量文本；非法就点名并保持原值。对话框与就地提交共用这一份判据
+    //（两条路各写一遍就会"双击能改、就地改不了"或反之）。
+    bool ApplyConstText(const QString& raw, QWidget* parent);
 private:
     long long m_value{0};
     double m_realValue{0.0};
@@ -321,7 +373,8 @@ public:
     QString name() const { return m_name; }
     // 双击提交后要拿去查符号表的名字（与 FbdVarItem 同一条闸门）
     QString operandName() const override { return m_name; }
-    bool InlineCellRect(QRectF* rect, QString* text) const override;
+    bool InlineCellRect(const QPointF& scenePos, QRectF* rect, QString* text,
+               FbdInlineCell* kind) const override;
     void setName(const QString& n) { m_name = n; update(); }
     void setUndeclared(bool on) { m_undeclared = on; update(); }
     // 运行值芯片（空 = 不画），见 FbdVarItem::setLive
@@ -401,13 +454,19 @@ public:
     // 状态块实例重命名。返回 false = 与别的块重名（**未改动**），调用方要
     // 如实告诉用户，别让"改了名却没生效"静默过去。
     bool RenameInstance(FbdBlockItem* item, const QString& label);
+    // 改块类型（无状态块的属性框此前只能看信息、换不了类型 —— 选错被调 POU 只能删了
+    // 重插）。重导引脚 + 清掉越界连线；返回 false = 名字没变或非法。
+    bool ChangeBlockType(FbdBlockItem* item, const QString& type);
     // Inline-edit commit entry point (used by the canvas overlay). The criteria are fully shared with
     // the dialog path: validate the charset first, then the host-injected symbol gate (an undeclared
     // name pops "add variable" on the spot); if blocked, the text is left alone. blockedBySymbol tells
     // the caller "the symbol gate blocked this", so it can pull the edit field back and let the user
     // keep the typed string instead of silently dropping it as an ordinary failure.
     // Instance names (FbdBlockItem) skip the gate: not project variables (see RenameInstance).
-    bool CommitInlineText(FbdBaseItem* item, const QString& text,
+    // `kind` says **which cell** was open: a block carries two of them (type / instance) and a
+    // const's value is not an identifier at all -- committing without the kind would rename the
+    // block type when the user meant the instance, and run a literal through the identifier gate.
+    bool CommitInlineText(FbdBaseItem* item, const QString& text, FbdInlineCell kind,
                           bool* blockedBySymbol = nullptr);
     // 生成一个未被占用的实例名（<类型><序号>）
     QString MakeUniqueInstanceName(const QString& base) const;
@@ -453,6 +512,15 @@ public:
                            QString* why)>;
     void setValueWriteHook(ValueWriteHook hook) { m_valueWrite = std::move(hook); }
     bool HasValueWriteHook() const { return static_cast<bool>(m_valueWrite); }
+    // 释放强制（在线/调试态右键的第三条）：撤掉这一格的冻结，让它回到被程序回写。
+    // 出口是宿主那一份 releaseOneForce（与监视表右键、调试菜单「释放值」同一个），
+    // 画布不复算第二套分流。
+    using ValueReleaseHook = std::function<bool(const QString& name, QString* why)>;
+    void setValueReleaseHook(ValueReleaseHook hook) { m_valueRelease = std::move(hook); }
+    bool HasValueReleaseHook() const { return static_cast<bool>(m_valueRelease); }
+    // 这一格现在是不是被强制着：菜单用它决定"释放强制"可不可点（对侧也是按现值给态）
+    bool IsOperandForced(const QString& name) const;
+    bool releaseOperandValue(FbdBaseItem* item, QString* why);
     // Perform one write/force: the name comes from the item's operand (var/out are project variables;
     // block pins are parameter slots and constants cannot be written there -- that path is the watch
     // table). A missing name or a host without the hook returns false and writes the reason into why --
@@ -513,7 +581,7 @@ signals:
     void graphChanged();
     // Double-click landed on an inline-editable cell: the scene cannot create widgets (QGraphicsScene),
     // so the editor opens an overlay on the cell's scene rect. Non-editable items still use the dialog.
-    void inlineEditRequested(FbdBaseItem* item);
+    void inlineEditRequested(FbdBaseItem* item, const QPointF& scenePos);
     // 双击/右键 POU 块要求打开被调 POU 的源码编辑页（宿主决定能不能开：
     // 工程/源码级库 POU 开页签，IR 级库给提示，内建库不做声）
     void pouSourceRequested(const QString& pouName);
@@ -564,6 +632,8 @@ private:
     NameGate m_nameGate;
     // Online/debug write/force exit (host-injected; null = the canvas offers neither)
     ValueWriteHook m_valueWrite;
+    // 释放强制的出口（宿主注入；与写值同为"一条出口"，画布不自己分流）
+    ValueReleaseHook m_valueRelease;
     // 在线运行值芯片：变量名（小写）-> 显示文本。为空 = 该变量当前没有值
     std::map<std::string, std::string> m_live;
     // 强制 / 准备值标记（名字小写 -> 值文本），见 setForceMarks；LoadGraph 后重放
@@ -605,7 +675,9 @@ public:
     // Renders the full scene content (not just the viewport) into one pixmap so
     // EditorWindow can treat every graphical page uniformly: grab full image,
     // page it. Empty pixmap on an empty graph.
-    QPixmap RenderFullCanvas() const;
+    // keepOut：导出位图像素坐标下的内容保留区（打印分幅按坐标避让切线用，
+    // 见 SceneKeepOut.h）。给 nullptr 时行为与既有一致。
+    QPixmap RenderFullCanvas(QVector<QRect>* keepOut = nullptr) const;
 
     // 在线监视/调试态：整块画布转只读（宿主在 applyMonitorStateToTabs 里下发，
     // 与 LD 的 MainControl::SetMonitorMode、ST/IL 正文的 setReadOnly 同一口径）。
@@ -630,11 +702,16 @@ public:
     // ---- Inline text cell editing (CODESYS NWLTextCell equivalent, same rules as the LD canvas) ----
     // Overlay = QLineEdit + "…" button on the right, mounted on the view (not a scene item): Qt input
     // widgets are not QGraphicsItems, and CODESYS does the same.
-    void BeginInlineEdit(FbdBaseItem* item);
+    void BeginInlineEdit(FbdBaseItem* item, const QPointF& scenePos);
     void CommitInlineEdit();      // Enter/focus-out: goes through FbdScene::CommitInlineText
     void AbortInlineEdit();       // Esc: original text kept, panel closed
     void EndInlineEdit();         // closes the panel only (clears edit state, hands focus back to the canvas)
     bool InlineEditing() const { return m_inlineItem != nullptr; }
+    // 就地单元格的期望类型（输入助手的类型过滤预选值）。只读探针：--uitest 要能读到
+    // "编辑盒实例名时宿主真的把块类型交给了助手"这一跳（规则本身见 FbdInlineTypeHint）。
+    QString inlineTypeHint() const { return m_inlineTypeHint; }
+    // 现在开着的是哪一格（--uitest 取证用：判据按枚举比，不按可见文本）
+    FbdInlineCell inlineCell() const { return m_inlineCell; }
     // 插入 POU 块：弹出"输入助手"挑一个 FB/FUNCTION，落到视图中心。
     // 这是 FBD 唯一能拿到 POU 块的入口（工具箱的 pou: 条目走同一条）。
     void InsertPouBlockInteractive();
@@ -688,6 +765,14 @@ public:
     // Online/debug write/force exit (host-injected, forwarded to the canvas; see FbdScene::setValueWriteHook)
     void SetValueWriteHook(FbdScene::ValueWriteHook hook) {
         m_scene->setValueWriteHook(std::move(hook));
+    }
+    // 释放强制的出口（同上，转交画布；判据用 HasValueHooks 读"宿主真注入了没"）
+    void SetValueReleaseHook(FbdScene::ValueReleaseHook hook) {
+        m_scene->setValueReleaseHook(std::move(hook));
+    }
+    bool HasValueHooks() const {
+        return m_scene != nullptr && m_scene->HasValueWriteHook() &&
+               m_scene->HasValueReleaseHook();
     }
 
     // ---- 在线监视：var/out 节点上的当前值芯片 ----
@@ -763,6 +848,11 @@ private:
     QToolButton* m_inlineBtn{nullptr};
     FbdBaseItem* m_inlineItem{nullptr};
     QString m_inlineOrig;
+    // 就地单元格的期望类型（输入助手的类型过滤预选值；空 = 不预选）。编辑点算一次、
+    // 点 "..." 时用 —— 目前只有"盒实例名"单元格给得出（= 块类型），见 BeginInlineEdit。
+    QString m_inlineTypeHint;
+    FbdInlineCell m_inlineCell{FbdInlineCell::None};
+    QPointF m_inlinePos;   // 重开面板（闸门拦下改名）要回到同一格
     QList<nlohmann::json> m_undo;
     QList<nlohmann::json> m_redo;
     nlohmann::json m_currentSnap;   // 最近一次已入栈的状态

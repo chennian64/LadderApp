@@ -15,8 +15,11 @@
 namespace ladderapp {
 
 // ---- IEC 61131-3 POU 类型与语言 ----
-enum class PouKind { Program, FunctionBlock, Function };
-const char* PouKindName(PouKind k);                    // PROGRAM/FUNCTION_BLOCK/FUNCTION
+// Interface（OOP M2）：接口 = 方法签名集合。它是**一等工程对象**（设备树里有自己的
+// 条目、能打开编辑），但语言固定为 ST（源文本 INTERFACE … END_INTERFACE），不产码、
+// 不能被实例化也不能被调用 —— 只给 FUNCTION_BLOCK 的 IMPLEMENTS 当编译期契约。
+enum class PouKind { Program, FunctionBlock, Function, Interface };
+const char* PouKindName(PouKind k);                    // PROGRAM/FUNCTION_BLOCK/FUNCTION/INTERFACE
 bool PouKindFromName(const std::string& s, PouKind& out);  // 大小写不敏感
 
 // IEC 61131-3 五种编程语言（LD 为正式 POU 语言，可创建多个梯形图 PROGRAM）
@@ -24,7 +27,7 @@ bool PouKindFromName(const std::string& s, PouKind& out);  // 大小写不敏感
 // IR**（ir 字段），没有 text/fbd/sfc/ladder 任何源码形态；接口仍在 vars 声明表
 // （cls 列），所以调用侧的签名/内联展开与普通 POU 完全同一套。PROGRAM 不进库，
 // 该语言只应出现在 FUNCTION_BLOCK/FUNCTION 上。
-enum class PouLanguage { Ld, St, Il, Fbd, Sfc, Ir };
+enum class PouLanguage { Ld, St, Il, Fbd, Sfc, Ir, Cfc };
 const char* PouLangName(PouLanguage l);                // "ld"/"st"/"il"/"fbd"/"sfc"
 bool PouLangFromName(const std::string& s, PouLanguage& out);
 
@@ -71,6 +74,8 @@ struct PropertyAccessor {
     nlohmann::json sfc = nlohmann::json::object();
     nlohmann::json ladder = nlohmann::json::object();
     IrProgram ir;
+    // CFC 体（追加在最后，理由同 PouDoc::cfc）
+    nlohmann::json cfc = nlohmann::json::object();
 };
 
 // 一个 POU 子对象：
@@ -99,6 +104,8 @@ struct PouMemberDoc {
     std::string propType = "INT";
     PropertyAccessor getter;
     PropertyAccessor setter;
+    // CFC 体（追加在最后，理由同 PouDoc::cfc）
+    nlohmann::json cfc = nlohmann::json::object();
 };
 
 // 一个 POU：kind × language 的组合；正文按语言存放：
@@ -122,6 +129,9 @@ struct PouDoc {
     // POU 子对象（动作/方法/属性/转移；CODESYS"添加对象"）。放在最后保持
     // 既有位置初始化列表（name/kind/language/.../group）照旧可用。
     std::vector<PouMemberDoc> members;
+    // CFC 体（ieccore::CfcGraph 的序列化）。**追加在最后**：上面的字段被位置式
+    // 初始化列表用到，插在中间会让既有的 PouDoc{…} 全部错位而不报错。
+    nlohmann::json cfc = nlohmann::json::object();
 };
 
 // 子对象展平名：<宿主名>_<子对象名>（编译/冲突判定共用同一规则）

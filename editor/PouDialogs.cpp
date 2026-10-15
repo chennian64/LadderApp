@@ -13,6 +13,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 #include "ladderapp/common/StDecl.hpp"
@@ -33,7 +34,7 @@ bool IsIdent(const QString& s)
     return re.match(s).hasMatch();
 }
 
-// 五种语言下拉
+// 六种语言下拉（IEC 61131-3 第 3 版把 CFC 列成第六种语言，与 LD/FBD/SFC 同档）
 void FillLanguageCombo(QComboBox* cb)
 {
     cb->addItem(QObject::tr("LD — 梯形图"), int(ladderapp::PouLanguage::Ld));
@@ -41,6 +42,7 @@ void FillLanguageCombo(QComboBox* cb)
     cb->addItem(QObject::tr("IL — 指令表"), int(ladderapp::PouLanguage::Il));
     cb->addItem(QObject::tr("FBD — 功能块图"), int(ladderapp::PouLanguage::Fbd));
     cb->addItem(QObject::tr("SFC — 顺序功能图"), int(ladderapp::PouLanguage::Sfc));
+    cb->addItem(QObject::tr("CFC — 连续功能图"), int(ladderapp::PouLanguage::Cfc));
 }
 
 // 常用 IEC 类型（可编辑，允许自定义结构/枚举类型名）
@@ -74,6 +76,7 @@ NewPouDialog::NewPouDialog(QWidget* parent) : QDialog(parent)
     m_kind->addItem(tr("程序（PROGRAM）"), int(ladderapp::PouKind::Program));
     m_kind->addItem(tr("功能块（FUNCTION_BLOCK）"), int(ladderapp::PouKind::FunctionBlock));
     m_kind->addItem(tr("函数（FUNCTION）"), int(ladderapp::PouKind::Function));
+    m_kind->addItem(tr("接口（INTERFACE）"), int(ladderapp::PouKind::Interface));
     form->addRow(tr("类型"), m_kind);
 
     m_lang = new QComboBox(this);
@@ -82,11 +85,12 @@ NewPouDialog::NewPouDialog(QWidget* parent) : QDialog(parent)
     m_lang->addItem(tr("IL — 指令表"), int(ladderapp::PouLanguage::Il));
     m_lang->addItem(tr("FBD — 功能块图"), int(ladderapp::PouLanguage::Fbd));
     m_lang->addItem(tr("SFC — 顺序功能图"), int(ladderapp::PouLanguage::Sfc));
+    m_lang->addItem(tr("CFC — 连续功能图"), int(ladderapp::PouLanguage::Cfc));
     form->addRow(tr("语言"), m_lang);
 
     auto* note = new QLabel(this);
     note->setObjectName(QStringLiteral("hintLabel"));
-    note->setText(tr("五种语言（LD/ST/IL/FBD/SFC）都能写程序、功能块与函数。\n"
+    note->setText(tr("六种语言（LD/ST/IL/FBD/SFC/CFC）都能写程序、功能块与函数。\n"
                      "非 ST 的接口由变量表的「类别」列决定：INPUT / OUTPUT / IN_OUT；\n"
                      "函数（FUNCTION）另需一个与 POU 同名的 OUTPUT 变量当返回值。"));
     note->setWordWrap(true);
@@ -97,8 +101,25 @@ NewPouDialog::NewPouDialog(QWidget* parent) : QDialog(parent)
         const int kind = m_kind->currentData().toInt();
         const bool isFn = kind == int(ladderapp::PouKind::Function);
         const bool isFb = kind == int(ladderapp::PouKind::FunctionBlock);
+        const bool isItf = kind == int(ladderapp::PouKind::Interface);
+        // INTERFACE 的语言固定为 ST：方法签名只有 ST 语法写得出（METHOD…END_METHOD），
+        // 图形语言没有"只有声明、没有体"的表示。这里把语言锁到 ST —— 否则会生成一个
+        // 语言与类型矛盾的工程对象，装载期又会被归一，用户看到的和存下的不是一回事。
+        if (isItf) {
+            const int stIdx = m_lang->findData(int(ladderapp::PouLanguage::St));
+            if (stIdx >= 0 && m_lang->currentIndex() != stIdx) {
+                const QSignalBlocker block(m_lang);
+                m_lang->setCurrentIndex(stIdx);
+            }
+        }
+        m_lang->setEnabled(!isItf);
         const bool isSt = m_lang->currentData().toInt() == int(ladderapp::PouLanguage::St);
-        if (isFn && !isSt)
+        if (isItf)
+            note->setText(tr("接口（INTERFACE）：只有方法签名、没有实现（不产生代码、不能实例化、\n"
+                             "不能被调用）。语言固定 ST，方法写在声明体里：\n"
+                             "INTERFACE 名字 … METHOD M : INT VAR_INPUT … END_VAR END_METHOD …\n"
+                             "END_INTERFACE；功能块用 IMPLEMENTS 声明实现它，编译器核对签名。"));
+        else if (isFn && !isSt)
             note->setText(tr("函数（FUNCTION，%1 写）：接口取变量表的 INPUT/IN_OUT，\n"
                              "返回值取「与 POU 同名的那个 OUTPUT 变量」。\n"
                              "没写同名变量 = 无返回值（按 VOID 处理）。")
@@ -113,7 +134,7 @@ NewPouDialog::NewPouDialog(QWidget* parent) : QDialog(parent)
                              "体内可用实例状态（跨扫描周期保持）。")
                               .arg(m_lang->currentText()));
         else
-            note->setText(tr("五种语言（LD/ST/IL/FBD/SFC）都能写程序、功能块与函数。\n"
+            note->setText(tr("六种语言（LD/ST/IL/FBD/SFC/CFC）都能写程序、功能块与函数。\n"
                              "非 ST 的接口由变量表的「类别」列决定。"));
     };
     connect(m_kind, &QComboBox::currentIndexChanged, this, updateLangHint);
@@ -155,11 +176,28 @@ ladderapp::PouDoc NewPouDialog::Result() const
     // 语言不再随类型锁定：FB/FUNCTION 也支持 LD/IL/FBD/SFC（装载期内联展开）
     p.language = ladderapp::PouLanguage(m_lang->currentData().toInt());
     if (p.language == ladderapp::PouLanguage::St) {
-        p.text = std::string(ladderapp::PouKindName(p.kind)) + " " + p.name + "\n" +
-                 (p.kind == ladderapp::PouKind::Program
-                      ? "  (* 在此编写程序，变量与其它 POU 共享 *)\nEND_PROGRAM"
-                      : "  (* 在此编写逻辑 *)\nEND_" +
-                            std::string(ladderapp::PouKindName(p.kind)));
+        if (p.kind == ladderapp::PouKind::Interface) {
+            // 接口模板：方法签名以注释形式给出示例（生成即能编过，同时把语法摆出来）。
+            // 不预置一个真方法：那会立刻让每个 IMPLEMENTS 它的功能块都要实现该方法。
+            p.text = "INTERFACE " + p.name + "\n" +
+                     "  (* 接口只有方法签名、没有实现：不产生代码、不能实例化、不能被调用。\n" +
+                     "     方法写在声明体里，例：\n" +
+                     "       METHOD Add : INT\n" +
+                     "       VAR_INPUT\n" +
+                     "         A : INT;\n" +
+                     "         B : INT;\n" +
+                     "       END_VAR\n" +
+                     "       END_METHOD\n" +
+                     "     功能块用 IMPLEMENTS " + p.name +
+                     " 声明实现，编译器核对签名是否一致。 *)\n" +
+                     "END_INTERFACE";
+        } else {
+            p.text = std::string(ladderapp::PouKindName(p.kind)) + " " + p.name + "\n" +
+                     (p.kind == ladderapp::PouKind::Program
+                          ? "  (* 在此编写程序，变量与其它 POU 共享 *)\nEND_PROGRAM"
+                          : "  (* 在此编写逻辑 *)\nEND_" +
+                                std::string(ladderapp::PouKindName(p.kind)));
+        }
     }
     return p;
 }

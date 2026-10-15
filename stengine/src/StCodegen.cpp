@@ -3428,6 +3428,12 @@ std::vector<const StExpr*> StCodegen::OrderCallArgs(
 }
 
 std::string StCodegen::EmitPouCall(const StExpr& e, const StPouSignature& sig) {
+    // INTERFACE 只有方法签名、没有实现（不产码、无实例、无返回槽）：任何调用形态都
+    // 必须点名拒绝。放任它落到下面"按 FUNCTION 调用"的分支上，装载期会在 linkedPous
+    // 里查到一个空体条目，静默什么都不做 —— 那是"看着调了、其实没执行"最难查的一类。
+    if (sig.kind == StPouKind::Interface)
+        Fail(e.pos, "INTERFACE '" + sig.name + "' 只有方法签名、没有实现，不能被调用；"
+                        "请声明一个实现了它的 FUNCTION_BLOCK 实例来调用");
     if (sig.kind != StPouKind::Function)
         Fail(e.pos, "FB 调用是语句，不能出现在表达式里：请写成单独一行 " + e.callee +
                         "(IN := …, Q => …); 输出用 '=>' 绑到变量");
@@ -5635,6 +5641,22 @@ std::string MethodFlatName(const std::string& owner, const std::string& method) 
     return owner + "_" + method;
 }
 
+// 一条 VAR_INPUT/VAR_OUTPUT/VAR_IN_OUT 声明 -> 签名用的 StParamInfo。与
+// MethodStubSignature 的 push() 同口径，但不需要类型表（"逐项一致"的比对只看
+// 名字/类型/维度/容量，结构体的 agg 标记不参与判定）。
+static StParamInfo ParamInfoOfDecl(const StVarDecl& d) {
+    StParamInfo p;
+    p.name = d.name;
+    p.type = d.type;
+    p.generic = d.generic;
+    p.hasSub = d.hasSub;
+    p.subLo = d.subLo;
+    p.subHi = d.subHi;
+    if (!d.dims.empty()) { p.agg = 2; p.dims = d.dims; }
+    p.strCap = d.strLen;
+    return p;
+}
+
 std::vector<StMethodInfo> MethodInfosOf(const std::string& owner,
                                         const std::vector<StMethodDecl>& decls) {
     std::vector<StMethodInfo> out;
@@ -5645,6 +5667,13 @@ std::vector<StMethodInfo> MethodInfosOf(const std::string& owner,
         // 无返回值统一记成空串（与 FUNCTION 的 retType 口径一致：VOID 不算类型名）
         mi.retType = IEquals(md.retType, "VOID") ? std::string() : md.retType;
         mi.retStrLen = md.retStrLen;
+        // 形参表（只含三个接口方向；VAR/VAR_TEMP/... 是每次调用的局部量，不是签名）
+        for (const StVarDecl& d : md.decls) {
+            if (d.dir != StVarDecl::Dir::In && d.dir != StVarDecl::Dir::Out &&
+                d.dir != StVarDecl::Dir::InOut)
+                continue;
+            mi.params.push_back(ParamInfoOfDecl(d));
+        }
         mi.isAbstract = md.isAbstract;
         mi.isOverride = md.isOverride;
         mi.isFinal = md.isFinal;
@@ -5813,6 +5842,107 @@ void StCodegen::ValidateClass(const StProgram& prog) {
                                        "ABSTRACT");
         }
     }
+
+    // 4) OOP M2：IMPLEMENTS 契约（纯编译期）。契约**沿继承链累积**：基类声明过的
+    //    IMPLEMENTS 对派生类同样有效（IEC 语义：实现了接口是一种类型属性，会被继承），
+    //    所以抽象基类可以把契约留给派生类，而具体类必须把它兑现。一次核对三件事：
+    //    接口存在且确为 INTERFACE、接口的每个方法沿继承链都有**具体实现**、
+    //    实现与接口的签名逐项一致。
+    std::vector<std::pair<std::string, std::string>> contracts;   // (接口名, 声明者)
+    auto addContract = [&contracts](const std::string& n, const std::string& who) {
+        for (const auto& c : contracts)
+            if (IEquals(c.first, n.c_str())) return;
+        contracts.emplace_back(n, who);
+    };
+    for (const std::string& n : prog.implementsNames) addContract(n, prog.name);
+    for (const StPouSignature* c : chain)
+        for (const std::string& n : c->implementsNames) addContract(n, c->name);
+
+    for (const auto& [ifaceName, declarer] : contracts) {
+        const StPos at = (declarer == prog.name && !prog.implementsNames.empty())
+                             ? prog.implementsPos
+                             : prog.namePos;
+        const StPouSignature* iface = FindCallee(ifaceName);
+        if (iface == nullptr || iface->kind != StPouKind::Interface)
+            // 带 symbol：接口可能排在调用方之后编译，宿主按依赖序重试时会再来一轮。
+            FailUnresolved(at, "IMPLEMENTS 的接口 '" + ifaceName +
+                                   "' 不是已编译的 INTERFACE（接口必须先编译成功；"
+                                   "宿主按依赖序重试时会自动排顺序）",
+                           ifaceName);
+        // 契约清单 = 接口自身 + 沿它的 EXTENDS 链继承来的全部方法（子接口重名覆盖父接口，
+        // 与 FB 的方法解析链同一条"最派生者胜"口径）。
+        std::vector<const StMethodInfo*> wants;
+        std::vector<std::string> owners;
+        for (const StPouSignature* c = iface;
+             c != nullptr && c->kind == StPouKind::Interface && wants.size() < 512;) {
+            for (const StMethodInfo& im : c->methods) {
+                bool dup = false;
+                for (const StMethodInfo* w : wants)
+                    if (IEquals(w->name, im.name.c_str())) { dup = true; break; }
+                if (dup) continue;
+                wants.push_back(&im);
+                owners.push_back(c->name);
+            }
+            if (c->extendsName.empty()) break;
+            c = FindCallee(c->extendsName);
+        }
+        for (size_t wi = 0; wi < wants.size(); ++wi) {
+            const StMethodInfo& im = *wants[wi];
+            // 实现点：本类 -> 基类链，第一个同名方法（与 OOP 的方法解析链同一条）。
+            const StMethodDecl* own = nullptr;
+            for (const StMethodDecl& m : prog.methods)
+                if (IEquals(m.name, im.name.c_str())) { own = &m; break; }
+            const StMethodInfo* inh = nullptr;
+            if (own == nullptr)
+                for (const StPouSignature* c : chain) {
+                    for (const auto& bm : c->methods)
+                        if (IEquals(bm.name, im.name.c_str())) { inh = &bm; break; }
+                    if (inh != nullptr) break;
+                }
+            const bool concrete = own != nullptr ? !own->isAbstract
+                                                 : (inh != nullptr && !inh->isAbstract);
+            if (!concrete) {
+                if (prog.isAbstract) continue;   // 抽象类把契约留给派生类
+                Fail(prog.namePos, "FB '" + prog.name + "' 声明了 IMPLEMENTS '" + ifaceName +
+                                       "'（来自 '" + declarer + "'），但没有实现接口方法 '" +
+                                       im.name + "'（契约来自接口 '" + owners[wi] + "'）。请在本"
+                                       "类里写出该方法，或把本类也声明为 ABSTRACT");
+            }
+            // 签名逐项一致：返回类型 + 形参（名字与类型）。
+            std::vector<std::string> wp, gp;
+            for (const StParamInfo& p : im.params) wp.push_back(p.name + " : " + p.type);
+            std::string wret = im.retType, gret;
+            if (own != nullptr) {
+                for (const StVarDecl& d : own->decls) {
+                    if (d.dir != StVarDecl::Dir::In && d.dir != StVarDecl::Dir::Out &&
+                        d.dir != StVarDecl::Dir::InOut)
+                        continue;
+                    gp.push_back(d.name + " : " + d.type);
+                }
+                gret = IEquals(own->retType, "VOID") ? std::string() : own->retType;
+            } else {
+                for (const StParamInfo& p : inh->params) gp.push_back(p.name + " : " + p.type);
+                gret = inh->retType;
+            }
+            bool same = IEquals(wret, gret.c_str()) && wp.size() == gp.size();
+            if (same)
+                for (size_t k = 0; k < wp.size(); ++k)
+                    if (!IEquals(wp[k], gp[k].c_str())) { same = false; break; }
+            if (!same) {
+                auto join = [](const std::vector<std::string>& v) {
+                    std::string s;
+                    for (const auto& x : v) s += (s.empty() ? "" : ", ") + x;
+                    return s.empty() ? std::string("无") : s;
+                };
+                Fail(own != nullptr ? own->pos : prog.namePos,
+                     "FB '" + prog.name + "' 的 '" + im.name + "' 与接口 '" + owners[wi] +
+                         "' 的签名不一致（接口：" +
+                         (wret.empty() ? std::string("无返回值") : wret) + " " + join(wp) +
+                         "；这里：" + (gret.empty() ? std::string("无返回值") : gret) + " " +
+                         join(gp) + "）");
+            }
+        }
+    }
 }
 
 void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& result) {
@@ -5821,6 +5951,15 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
     lines_.clear();
     returnFixups_.clear();
     continueFixups_.clear();
+    labelPcs_.clear();
+    jmpFixups_.clear();
+    // OOP M2：INTERFACE 只有方法签名，**不产码**（运行期零表示）。这里只把方法表
+    // 交回签名表供宿主登记；IMPLEMENTS 的契约核对在 ValidateClass 里做。
+    if (prog.kind == StPouKind::Interface) {
+        result.extendsName = prog.extendsName;
+        result.methodDecls = MethodInfosOf(prog.name, prog.methods);
+        return;
+    }
     // 类级校验（EXTENDS/OVERRIDE/ABSTRACT/FINAL）——必须排在声明段处理之前：
     // 它决定"这个方法/成员是否合法"，也决定后面要不要报"抽象方法没实现"。
     ValidateClass(prog);
@@ -5868,6 +6007,12 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
         const StPouSignature* fb = nullptr;
         if ((types_ != nullptr && types_->HasType(d.type)) || StIsBasicType(d.type)) {
             t = ResolveType(d.type, d.pos);
+        } else if ((fb = FindCallee(d.type)) != nullptr &&
+                   fb->kind == StPouKind::Interface) {
+            // OOP M2：接口是**编译期契约**，没有实例也没有状态 —— 它不能被声明成变量
+            // （IEC 第 3 版的接口引用变量本实现不做：FB 实例不是值，静态分派已完备）。
+            Fail(d.pos, "INTERFACE '" + fb->name + "' 不能作为变量类型（接口是编译期契约，"
+                            "没有实例也没有状态；请声明成实现了它的 FUNCTION_BLOCK 实例）");
         } else if ((fb = FindCallee(d.type)) != nullptr &&
                    fb->kind == StPouKind::FunctionBlock) {
             // FB 实例声明：类型名指向已编译的 FUNCTION_BLOCK，而不是 TYPE 声明的
@@ -6098,6 +6243,14 @@ void StCodegen::Run(const StProgram& prog, std::vector<IrOp>& out, RunResult& re
     // FUNCTION 返回值为最后一次赋值，符合 IEC）
     const long long bodyEnd = Here();
     for (size_t at : returnFixups_) Fixup(at, bodyEnd);
+    // JMP 的目标是标签处的下标：标签可能出现在 JMP 之后（向后跳），所以同样
+    // 要等整段发完再回填。找不到标签就点名 —— 悄悄编成"跳到 0"会让整段体重跑，
+    // 那是最难查的一类错（与对侧把错误塞成 {error} pragma 的立场一致：宁可报错）
+    for (const auto& j : jmpFixups_) {
+        auto it = labelPcs_.find(j.key);
+        if (it == labelPcs_.end()) Fail(j.pos, "JMP 的目标标签 \"" + j.label + "\" 不存在");
+        Fixup(j.at, it->second);
+    }
     result.opLines = std::move(lines_);
     out_ = nullptr;
 }
@@ -6136,7 +6289,37 @@ void StCodegen::EmitStmt(const StStmt& s) {
         // StLink 展开时会随体内 JMP 一起平移（literal += bodyBase）
         returnFixups_.push_back(static_cast<size_t>(Emit(kJmp)));
         break;
+    case StStmt::Kind::Label:
+        EmitLabel(s);
+        break;
+    case StStmt::Kind::Jump:
+        EmitJump(s);
+        break;
     }
+}
+
+// 标签名按 IEC 标识符口径不区分大小写，所以比较前先就地折叠（只处理 ASCII，
+// 与非 ASCII 标识符一律按原文互不混同 —— 与变量名的既有折叠规则同一取向）。
+static std::string FoldLabelName(const std::string& s) {
+    std::string r;
+    r.reserve(s.size());
+    for (char c : s) r.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+    return r;
+}
+
+void StCodegen::EmitLabel(const StStmt& s) {
+    const std::string key = FoldLabelName(s.label);
+    if (labelPcs_.count(key) != 0)
+        Fail(s.pos, "标签 \"" + s.label + "\" 重复定义");
+    // 标签自己不发 Op：Here() 就是"下一条语句的第一条 Op"，跳转literal 直接用它
+    labelPcs_[key] = Here();
+}
+
+void StCodegen::EmitJump(const StStmt& s) {
+    if (s.label.empty()) Fail(s.pos, "JMP 缺少标签名");
+    const size_t at = static_cast<size_t>(Emit(kJmp));
+    // label 存原文（诊断文案要按用户写的样子回显），key 存折叠后的比较键
+    jmpFixups_.push_back(JmpFixup{s.label, FoldLabelName(s.label), at, s.pos});
 }
 
 // 调用语句（阶段 1 第 1 项的第二片）：FB 实例调用与 FUNCTION 语句调用。
@@ -6261,6 +6444,11 @@ void StCodegen::EmitCallStmt(const StStmt& s) {
 void StCodegen::EmitCallStmtResolved(const StStmt& s, const StPouSignature& sigRef,
                                      const std::string& inst) {
     const StPouSignature* sig = &sigRef;
+    // INTERFACE 是编译期契约，没有体也没有实例：语句位调用同样必须点名拒绝（与
+    // EmitPouCall 的表达式位判定同一口径），否则会发出一条指向空体 POU 的 ST_CALL。
+    if (sig->kind == StPouKind::Interface)
+        Fail(s.pos, "INTERFACE '" + sig->name + "' 只有方法签名、没有实现，不能被调用；"
+                        "请声明一个实现了它的 FUNCTION_BLOCK 实例来调用");
     const bool isFb = sig->kind == StPouKind::FunctionBlock;
 
     // 形参查找：先精确（不区分大小写）命中；再回退标准引脚别名（CTU 的 R→RESET
