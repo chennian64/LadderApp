@@ -36,6 +36,9 @@
 // 调试会话期的本地高速IO 仿真器（m_hsioSim 只持指针，前置声明足够）
 namespace ladderapp { class LocalHsioSim; }
 
+// 差异回写的入参（diffcore::Result 只在 .cpp 里才被真正读取，这里一个引用足够）
+namespace diffcore { struct Result; }
+
 // virtual-PLC child process (m_vplc is a bare pointer; the full type lives in RuntimeExe.h, included in the cpp)
 class RuntimeLauncher;
 
@@ -87,6 +90,17 @@ public:
 
     // 程序化加载工程（--shot 演示模式/自动化用；失败弹错误框并返回 false）
     bool loadProjectFile(const QString& path);
+    // 当前工程文件路径（换工程前后要能复位的那条路：无人值守闸门会临时载入
+    // 一份合成工程，跑完得把它换回去，否则后面的用例看到的是别人的工程）
+    QString projectFilePath() const { return m_filePath; }
+    // 差异回写的落地（对侧 *EmbeddedDiffViewer.Finish(bCommit)：整表重建左 POU）。
+    // 公开出来是为了让无人值守闸门能真跑这条路 —— 比较对话框是模态的，点不动。
+    bool applyPouDiff(const QString& leftName, const QString& rightName,
+                      const diffcore::Result& res, QString* why);
+    // 只读查询：某个 POU 的正文 JSON（按语言取 ladder / sfc / cfc 里的那一份）。
+    // 上面那条回写同样是"写进文档"的，无人值守要核对"文档里真变成了什么"就靠它
+    //（与 SfcScene::operandAssistantGroups 同一手法：留查询口，不留第二份实现）。
+    nlohmann::json pouBodyOf(const QString& name) const;
     // 打开 POU 页签（已开则选中）
     void openPou(const QString& name);
     // 打开 POU 成员页签（--shot 自动化用；转发私有的 openMemberTab）
@@ -186,6 +200,7 @@ private:
     void openPouTab(const QString& name);            // 已开则选中，未开则创建
     void closePouTab(const QString& name, bool eraseDoc);
     void syncClosedTabToDoc(const QString& name);    // 关页前的单页回写（非 LD）
+    void reloadPouPage(const QString& name);         // 文档 -> 已开的页签（反方向）
     QWidget* createPouPage(const ladderapp::PouDoc& pou, PouTab* out);
     StEditor* stEditorOf(const QString& name) const;
     void connectEditorSignals(const QString& name, QWidget* editor);

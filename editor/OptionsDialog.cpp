@@ -286,14 +286,53 @@ void OptionsDialog::buildEditorPage(QWidget* page)
 
     // ---- Sequential Function Chart ----
     auto* sfcBox = new QGroupBox(tr("顺序功能图"), page);
-    auto* sfcLay = new QHBoxLayout(sfcBox);
+    auto* sfcLay = new QVBoxLayout(sfcBox);
+    auto* sfcTop = new QHBoxLayout();
     m_sfcStepTime = new QCheckBox(tr("显示在线步时间"), page);
     // Stable, text-independent probe anchor (captions are translated; tests must not match text).
     m_sfcStepTime->setObjectName(QStringLiteral("owSfcStepTime"));
     m_sfcStepTime->setToolTip(tr("在线时在每个步下方显示累计激活时间（CODESYS ShowOnlineStepTime）；"
                                  "关掉只是不显示，不影响程序与数据"));
-    sfcLay->addWidget(m_sfcStepTime);
-    sfcLay->addStretch(1);
+    sfcTop->addWidget(m_sfcStepTime);
+    sfcTop->addStretch(1);
+    sfcLay->addLayout(sfcTop);
+
+    // 画布几何那六个数。对侧 [E]OptionsHelper 存的是字符网格格数（步宽 6、限定符宽
+    // 3），我方画布是像素，所以这里给的是像素档、缺省取改造前硬编码的现值 —— 不改
+    // 就一个字的外观都不动。限定符留位填 0 = 按文本实测（也是改造前的行为）。
+    auto* geo = new QGridLayout();
+    auto addSpin = [&](int row, const QString& title, const QString& objName,
+                       int lo, int hi, int val, QSpinBox** out, const QString& tip) {
+        geo->addWidget(new QLabel(title, page), row, 0);
+        auto* sp = new QSpinBox(page);
+        sp->setObjectName(objName);
+        sp->setRange(lo, hi);
+        sp->setValue(val);
+        sp->setSuffix(QStringLiteral(" px"));
+        sp->setToolTip(tip);
+        geo->addWidget(sp, row, 1);
+        *out = sp;
+    };
+    addSpin(0, tr("步宽"), QStringLiteral("owSfcStepWidth"), 60, 400,
+            ladderapp::EditorSettings::SfcStepWidth(), &m_sfcStepW,
+            tr("步框的宽度（缺省 120）"));
+    addSpin(1, tr("步高"), QStringLiteral("owSfcStepHeight"), 20, 200,
+            ladderapp::EditorSettings::SfcStepHeight(), &m_sfcStepH,
+            tr("步框的高度（缺省 40）；动作块接着往下长，一行占「动作行高」"));
+    addSpin(2, tr("动作行高"), QStringLiteral("owSfcActionHeight"), 10, 60,
+            ladderapp::EditorSettings::SfcActionHeight(), &m_sfcActH,
+            tr("一步挂的每个动作块那一行的高度（缺省 20）"));
+    addSpin(3, tr("转换宽"), QStringLiteral("owSfcTransWidth"), 20, 200,
+            ladderapp::EditorSettings::SfcTransWidth(), &m_sfcTransW,
+            tr("转换那根横杠的宽度（缺省 48）"));
+    addSpin(4, tr("转换高"), QStringLiteral("owSfcTransHeight"), 2, 20,
+            ladderapp::EditorSettings::SfcTransHeight(), &m_sfcTransH,
+            tr("转换那根横杠的粗细（缺省 6）；并行分支画两根，间距跟着它走"));
+    addSpin(5, tr("限定符留位"), QStringLiteral("owSfcQualifierWidth"), 0, 200,
+            ladderapp::EditorSettings::SfcQualifierWidth(), &m_sfcQualW,
+            tr("动作块右侧给限定符（N/P/S/R/SD…）留的宽度（缺省 0 = 按文字实测）。"
+               "对侧 QualifierWidth 就是这一列的列宽，填大一点能让各行动作对齐"));
+    sfcLay->addLayout(geo);
     lay->addWidget(sfcBox);
 
     // ---- Function Block Diagram ----
@@ -433,6 +472,11 @@ void OptionsDialog::buildEditorPage(QWidget* page)
         ladderapp::EditorSettings::SetSfcStepTime(on);
         ladderapp::EditorSettings::NotifyEditors();
     });
+    // SFC 画布几何六个数：改一个就整组交回去 + 广播一次（实时预览，与配色同一条链）
+    for (QSpinBox* sp : {m_sfcStepW, m_sfcStepH, m_sfcActH,
+                         m_sfcTransW, m_sfcTransH, m_sfcQualW})
+        connect(sp, qOverload<int>(&QSpinBox::valueChanged), this,
+                [this] { applySfcGeometry(); });
     // FBD box-type icon: memory state + the same broadcast chain down to the FBD canvas.
     connect(m_fbdShowBoxIcon, &QCheckBox::toggled, this, [this](bool on) {
         ladderapp::EditorSettings::SetFbdShowBoxIcon(on);
@@ -536,6 +580,17 @@ void OptionsDialog::updateSwatches()
     }
 }
 
+// SFC 画布几何：控件六个数整组交回内存态并广播 —— 打开中的 SFC 画布在
+// ApplyCanvasSettings 里重报图元边界，改一个数字就能看到步框真的变宽变高。
+// 整组交（而不是六个各自 setter）是因为一次改动只该广播一次。
+void OptionsDialog::applySfcGeometry()
+{
+    ladderapp::EditorSettings::SetSfcGeometry(
+        m_sfcStepW->value(), m_sfcStepH->value(), m_sfcActH->value(),
+        m_sfcTransW->value(), m_sfcTransH->value(), m_sfcQualW->value());
+    ladderapp::EditorSettings::NotifyEditors();
+}
+
 void OptionsDialog::applyEditorDraft()
 {
     if (m_fontFamily == nullptr) return;   // 构造期信号早于控件齐备
@@ -569,7 +624,9 @@ void OptionsDialog::Load()
         // 后面 setValue 再读回来就成了被污染的值（点"确定"还会落盘）。
         const QSignalBlocker b1(m_fontFamily), b2(m_fontSize),
             b3(m_tabWidth), b4(m_wrap), b5(m_ldCodesys), b6(m_ldClassic),
-            b7(m_sfcStepTime), b8(m_fbdShowBoxIcon);
+            b7(m_sfcStepTime), b8(m_fbdShowBoxIcon),
+            b9(m_sfcStepW), b10(m_sfcStepH), b11(m_sfcActH),
+            b12(m_sfcTransW), b13(m_sfcTransH), b14(m_sfcQualW);
         int fi = m_fontFamily->findText(family);
         if (fi < 0) {   // 用户手改过注册表/字族不在固定宽度列表里：补进去保真显示
             m_fontFamily->addItem(family);
@@ -583,6 +640,12 @@ void OptionsDialog::Load()
             ->setChecked(true);
         m_sfcStepTime->setChecked(ladderapp::EditorSettings::SfcStepTime());
         m_fbdShowBoxIcon->setChecked(ladderapp::EditorSettings::FbdShowBoxIcon());
+        m_sfcStepW->setValue(ladderapp::EditorSettings::SfcStepWidth());
+        m_sfcStepH->setValue(ladderapp::EditorSettings::SfcStepHeight());
+        m_sfcActH->setValue(ladderapp::EditorSettings::SfcActionHeight());
+        m_sfcTransW->setValue(ladderapp::EditorSettings::SfcTransWidth());
+        m_sfcTransH->setValue(ladderapp::EditorSettings::SfcTransHeight());
+        m_sfcQualW->setValue(ladderapp::EditorSettings::SfcQualifierWidth());
     }
     // 默认编辑当前主题那一套（另一套随时可切过去改）
     (ladderapp::CurrentTheme() == ladderapp::Theme::Dark ? m_palDark : m_palLight)
@@ -677,7 +740,9 @@ void OptionsDialog::restoreDefaults()
         // 同 Load()：灌值期间屏蔽信号，最后统一应用一次
         const QSignalBlocker b1(m_fontFamily), b2(m_fontSize),
             b3(m_tabWidth), b4(m_wrap), b5(m_ldCodesys), b6(m_ldClassic),
-            b7(m_sfcStepTime), b8(m_fbdShowBoxIcon);
+            b7(m_sfcStepTime), b8(m_fbdShowBoxIcon),
+            b9(m_sfcStepW), b10(m_sfcStepH), b11(m_sfcActH),
+            b12(m_sfcTransW), b13(m_sfcTransH), b14(m_sfcQualW);
         const int fi = m_fontFamily->findText(QStringLiteral("Consolas"));
         m_fontFamily->setCurrentIndex(fi >= 0 ? fi : 0);
         m_fontSize->setValue(10);
@@ -686,9 +751,16 @@ void OptionsDialog::restoreDefaults()
         m_ldCodesys->setChecked(true);   // 内置默认 = CODESYS 式
         m_sfcStepTime->setChecked(true); // built-in default = shown
         m_fbdShowBoxIcon->setChecked(true);  // CODESYS ShowBoxIcon default = on
+        m_sfcStepW->setValue(120);
+        m_sfcStepH->setValue(40);
+        m_sfcActH->setValue(20);
+        m_sfcTransW->setValue(48);
+        m_sfcTransH->setValue(6);
+        m_sfcQualW->setValue(0);      // 0 = 按限定符文本实测留位
     }
     ladderapp::EditorSettings::SetLdCodesysStyle(true);
     ladderapp::EditorSettings::SetSfcStepTime(true);
+    ladderapp::EditorSettings::SetSfcGeometry(120, 40, 20, 48, 6, 0);
     ladderapp::EditorSettings::SetFbdShowBoxIcon(true);
     ladderapp::EditorSettings::ResetAllColors();
     updateSwatches();

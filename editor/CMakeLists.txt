@@ -57,6 +57,7 @@ add_executable(ladderEditor WIN32
     DiffJson.cpp          # shared JSON normalisation for the diff adapters (drop x/y, comments, whitespace)
     LdDiff.cpp            # LD rung-level diff adapter (project JSON -> normalized per-rung keys + labels)
     SfcDiff.cpp           # SFC element-level diff adapter (chart JSON -> step/transition/action keys)
+    CfcDiff.cpp           # CFC element-level diff adapter (graph -> element/connection keys + merge)
     ProjectDiff.cpp       # project-level compare (POU alignment by name + per-POU content diff)
     DiffView.cpp          # embedded diff viewer (side-by-side table + next/prev + accept/reject)
     SelfTest.cpp

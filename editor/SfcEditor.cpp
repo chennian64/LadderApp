@@ -35,6 +35,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QToolTip>   // 单插一根空杠之后：在鼠标处说清"下一步接哪"（不弹模态框）
 #include <QMessageBox>
 #include <QPainter>
 #include <QPalette>
@@ -79,11 +80,14 @@ QColor SfcCanvasColor(int role)
         ladderapp::EditorSettings::Canvas::Sfc, role);
 }
 
-constexpr qreal kStepW = 120.0;
-constexpr qreal kStepH = 40.0;
-constexpr qreal kActH = 20.0;
-constexpr qreal kTransW = 48.0;
-constexpr qreal kTransH = 6.0;
+// 画布几何走「工具→选项→顺序功能图」那一组（缺省值 = 改造前这里硬编码的字面值，
+// 未自定义时外观零变化）。单位是画布像素/场景单位，不是对侧的字符网格格数：
+// 对侧那套 StepWidth=6/QualifierWidth=3 是网格档，照抄进来画布就没法看了。
+inline qreal SfcStepW() { return ladderapp::EditorSettings::SfcStepWidth(); }
+inline qreal SfcStepH() { return ladderapp::EditorSettings::SfcStepHeight(); }
+inline qreal SfcActH() { return ladderapp::EditorSettings::SfcActionHeight(); }
+inline qreal SfcTransW() { return ladderapp::EditorSettings::SfcTransWidth(); }
+inline qreal SfcTransH() { return ladderapp::EditorSettings::SfcTransHeight(); }
 
 // ---- 画布/图元配色：EditorSettings 画布组供值（深浅主题各一套）----
 // paint 每次重绘取色；设置变更经 EditorSettings 监听器（ApplyCanvasSettings）
@@ -289,7 +293,7 @@ void SfcStepItem::setFinal(bool on)
 
 qreal SfcStepItem::ItemHeight() const
 {
-    return kStepH + qreal(m_actions.size()) * kActH;
+    return SfcStepH() + qreal(m_actions.size()) * SfcActH();
 }
 
 void SfcStepItem::setActions(const std::vector<SfcActionAssoc>& a)
@@ -380,18 +384,18 @@ void SfcStepItem::SyncFromChart(const SfcStep& s)
 // ItemHeight()，别用这里返回的高度 —— 否则每挪一步间距就多 12px。
 QRectF SfcStepItem::boundingRect() const
 {
-    return QRectF(-6, -6, kStepW + 12, ItemHeight() + 12);
+    return QRectF(-6, -6, SfcStepW() + 12, ItemHeight() + 12);
 }
 
 QPointF SfcStepItem::BottomPoint() const
 {
     // 含动作块：不含的话连线会从最后一行动作块中间穿出来
-    return mapToScene(QPointF(kStepW / 2, ItemHeight()));
+    return mapToScene(QPointF(SfcStepW() / 2, ItemHeight()));
 }
 
 QPointF SfcStepItem::TopPoint() const
 {
-    return mapToScene(QPointF(kStepW / 2, 0));
+    return mapToScene(QPointF(SfcStepW() / 2, 0));
 }
 
 void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
@@ -401,7 +405,7 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
     // slots are all taken (macro/E/X top-right, diagnostic red dot bottom-right), so breakpoints use
     // a plate instead of a dot.
     if (m_breakpoint) {
-        const QRectF plate = QRectF(-2, -2, kStepW + 4, ItemHeight() + 4);
+        const QRectF plate = QRectF(-2, -2, SfcStepW() + 4, ItemHeight() + 4);
         p->save();
         p->setRenderHint(QPainter::Antialiasing, false);
         if (m_breakpointOff) {
@@ -421,7 +425,7 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
     const QColor accent = m_initial ? QColor(0x2f, 0xb3, 0x7e)
                         : m_final   ? QColor(0xd9, 0x9a, 0x2b)
                                     : Canvas::Color(Canvas::Sfc, Canvas::SfcAccent);
-    const QRectF box(0, 0, kStepW, kStepH);
+    const QRectF box(0, 0, SfcStepW(), SfcStepH());
 
     QColor body = StepBodyColor();
     if (m_live) {   // 在线激活：底色向 accent 混一点，运行时一眼看出当前步
@@ -458,7 +462,7 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
         const QFontMetrics bfm(badgeFont);
         const QString badge = tr("宏");
         const qreal bw = bfm.horizontalAdvance(badge) + 8;
-        const QRectF br(kStepW - bw - 4, 4, bw, 14);
+        const QRectF br(SfcStepW() - bw - 4, 4, bw, 14);
         p->setPen(Qt::NoPen);
         p->setBrush(QColor(0x4f, 0x8c, 0xff, m_live ? 235 : 170));
         p->drawRoundedRect(br, 3, 3);
@@ -530,7 +534,7 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
         tf.setPointSizeF(baseFont.pointSizeF() - 1.0);
         p->setFont(tf);
         p->setPen(NodeSubTextColor());
-        p->drawText(QRectF(6, kStepH - 16, kStepW - 24, 13),
+        p->drawText(QRectF(6, SfcStepH() - 16, SfcStepW() - 24, 13),
                     Qt::AlignLeft | Qt::AlignVCenter, m_liveTime);
         p->setFont(baseFont);
     }
@@ -541,12 +545,12 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
     if (m_marked) {
         p->setPen(Qt::NoPen);
         p->setBrush(SfcUndeclaredColor());
-        p->drawEllipse(QPointF(kStepW - 9.0, kStepH - 9.0), 4.5, 4.5);
+        p->drawEllipse(QPointF(SfcStepW() - 9.0, SfcStepH() - 9.0), 4.5, 4.5);
     }
 
     // 动作块（名称 + 限定符[+ 时间]）
     for (size_t i = 0; i < m_actions.size(); ++i) {
-        const QRectF ab(4, kStepH + 2 + i * kActH, kStepW - 8, kActH - 3);
+        const QRectF ab(4, SfcStepH() + 2 + i * SfcActH(), SfcStepW() - 8, SfcActH() - 3);
         p->setPen(QPen(ActBorderColor(), 1));
         p->setBrush(ActBodyColor());
         p->drawRoundedRect(ab, 3, 3);
@@ -561,7 +565,8 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
         qualFont.setPointSizeF(baseFont.pointSizeF() - 1.0);
         const QFontMetrics fm(baseFont);
         const QFontMetrics qfm(qualFont);
-        const int qualW = qfm.horizontalAdvance(qual);
+        const int qualW = qMax(qfm.horizontalAdvance(qual),
+                               ladderapp::EditorSettings::SfcQualifierWidth());
         p->setPen(NodeSubTextColor());
         p->drawText(ab.adjusted(8, 0, -(qualW + 14), 0), Qt::AlignVCenter,
                     fm.elidedText(QString::fromStdString(m_actions[i].action),
@@ -789,17 +794,17 @@ qreal SfcTransitionItem::jumpNameWidth() const
 // 包围盒：横杠本体（28 命中宽）+ 右侧条件文本；jump 再向右下扩出箭头与目标名
 QRectF SfcTransitionItem::boundingRect() const
 {
-    qreal left = -kTransW / 2 - 2.0;
+    qreal left = -SfcTransW() / 2 - 2.0;
     // The diagnostic red dot is drawn OUTSIDE the bar's left end (the right side belongs to the
     // condition annotation); when present, extend the left bounding edge or clicks outside the rect
     // get clipped and stop landing.
-    if (m_marked) left = -kTransW / 2 - 15.0;
-    qreal right = kTransW / 2 + kTransLabelGap + labelTextWidth() + 8.0;
+    if (m_marked) left = -SfcTransW() / 2 - 15.0;
+    qreal right = SfcTransW() / 2 + kTransLabelGap + labelTextWidth() + 8.0;
     qreal top = -13.0;
     qreal bottom = 13.0;
     if (m_jump) {
         right = qMax(right, kJumpTipX + 6.0 + jumpNameWidth() + 8.0);
-        bottom = qMax(bottom, kTransH / 2 + kJumpDrop + 13.0);
+        bottom = qMax(bottom, SfcTransH() / 2 + kJumpDrop + 13.0);
     }
     return QRectF(left, top, right - left, bottom - top);
 }
@@ -823,7 +828,7 @@ void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWid
         p->restore();
     }
     p->setRenderHint(QPainter::Antialiasing);
-    const QRectF bar(-kTransW / 2, -kTransH / 2, kTransW, kTransH);
+    const QRectF bar(-SfcTransW() / 2, -SfcTransH() / 2, SfcTransW(), SfcTransH());
     p->setPen(Qt::NoPen);
     // 在线条件为真：横杠刷主题强调蓝（选中仍以选中橙为准）
     QColor barColor = Canvas::Color(Canvas::Sfc, Canvas::SfcTransition);
@@ -837,7 +842,7 @@ void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWid
     if (m_marked) {
         p->setPen(Qt::NoPen);
         p->setBrush(SfcUndeclaredColor());
-        p->drawEllipse(QPointF(-kTransW / 2 - 8.0, 0.0), 4.5, 4.5);
+        p->drawEllipse(QPointF(-SfcTransW() / 2 - 8.0, 0.0), 4.5, 4.5);
     }
     // 多源/多目标不再在横杠边画 48px 短双线 —— 满幅的并行/选择汇流排由
     // SfcBusItem 在 updateLinks/rebuildBuses 里统一画。
@@ -847,7 +852,7 @@ void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWid
     const QString text = p->fontMetrics().elidedText(
         label(), Qt::ElideRight, int(kTransLabelMax));
     const qreal labelW = p->fontMetrics().horizontalAdvance(text);
-    const QRectF labelRect(kTransW / 2 + kTransLabelGap, -11,
+    const QRectF labelRect(SfcTransW() / 2 + kTransLabelGap, -11,
                            qMax(labelW, 1.0), 22);
     p->setPen(NodeSubTextColor());
     p->drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, text);
@@ -871,7 +876,7 @@ void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWid
     // jump 跳转图元（CODESYS jump symbol）：横杠下沿 → 竖直下折 12 → 右向箭头，
     // 箭头后跟目标步名。to 侧不再画普通链接（见 updateLinks）
     if (m_jump) {
-        const qreal y0 = kTransH / 2;
+        const qreal y0 = SfcTransH() / 2;
         const qreal jy = y0 + kJumpDrop;
         p->save();
         p->setRenderHint(QPainter::Antialiasing, true);
@@ -992,6 +997,14 @@ void SfcBusItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
 
 // ============================ 场景 ============================
 
+// 动作挂接的插入位次（规则本体在头文件那段注释里，这里只落那条算术）
+int SfcActionInsertIndex(int rowCount, int focusRow, bool after)
+{
+    if (rowCount < 0) rowCount = 0;
+    if (focusRow < 0 || focusRow >= rowCount) return after ? rowCount : 0;
+    return after ? focusRow + 1 : focusRow;
+}
+
 SfcScene::SfcScene(QObject* parent) : QGraphicsScene(parent)
 {
     setSceneRect(-2000, -2000, 4000, 4000);
@@ -1054,6 +1067,20 @@ void SfcScene::InvalidateItemCaches()
         it->setCacheMode(QGraphicsItem::NoCache);
         it->setCacheMode(m);   // 置回原模式会强制丢弃旧缓存
     }
+    update();
+}
+
+// 几何选项变了之后的一次完整换装：逐个图元先报"边界要变了"再重画。少了这一句，
+// boundingRect 按新尺寸算出来但场景里还留着旧矩形 —— 命中区、选中框、连线端点
+// 都会按老步宽走（看起来就是"改了选项没反应，点哪儿都不是那儿"）。
+void SfcScene::RefreshGeometry()
+{
+    for (SfcStepItem* s : m_steps)
+        if (s != nullptr) s->RefreshMetrics();
+    for (SfcTransitionItem* t : m_transitions)
+        if (t != nullptr) t->RefreshMetrics();
+    updateLinks();
+    updateSceneRect();
     update();
 }
 
@@ -1763,14 +1790,14 @@ void SfcScene::updateLinks()
         if (g.size() < 2) continue;
         qreal y = std::numeric_limits<qreal>::max();
         for (SfcTransitionItem* t : g)
-            y = qMin(y, t->pos().y() - kTransH / 2 - kSelBusGap);
+            y = qMin(y, t->pos().y() - SfcTransH() / 2 - kSelBusGap);
         for (SfcTransitionItem* t : g) divMid.insert(t, y);
     }
     for (const auto& g : convGroups) {
         if (g.size() < 2) continue;
         qreal y = -std::numeric_limits<qreal>::max();
         for (SfcTransitionItem* t : g)
-            y = qMax(y, t->pos().y() + kTransH / 2 + kSelBusGap);
+            y = qMax(y, t->pos().y() + SfcTransH() / 2 + kSelBusGap);
         for (SfcTransitionItem* t : g) convMid.insert(t, y);
     }
 
@@ -1800,8 +1827,8 @@ void SfcScene::updateLinks()
             delete p;
         }
         int idx = 0;
-        const QPointF barTop = t->pos() + QPointF(0, -kTransH / 2);
-        const QPointF barBot = t->pos() + QPointF(0, kTransH / 2);
+        const QPointF barTop = t->pos() + QPointF(0, -SfcTransH() / 2);
+        const QPointF barBot = t->pos() + QPointF(0, SfcTransH() / 2);
         // 并行汇合/分叉排的高度是这条转换自己的；选择组高度取上面的分组表
         const qreal joinY = t->fromIds().size() > 1
             ? barTop.y() - kParBusGap : qQNaN();
@@ -1883,7 +1910,7 @@ void SfcScene::rebuildBuses()
             }
             if (x1 <= x2)
                 makeBus(QStringLiteral("pj:") + t->id(), x1, x2,
-                        t->pos().y() - kTransH / 2 - kParBusGap, true);
+                        t->pos().y() - SfcTransH() / 2 - kParBusGap, true);
         }
         if (!t->isJump() && t->toIds().size() > 1) {
             qreal x1 = std::numeric_limits<qreal>::max();
@@ -1897,7 +1924,7 @@ void SfcScene::rebuildBuses()
             }
             if (x1 <= x2)
                 makeBus(QStringLiteral("pf:") + t->id(), x1, x2,
-                        t->pos().y() + kTransH / 2 + kParBusGap, true);
+                        t->pos().y() + SfcTransH() / 2 + kParBusGap, true);
         }
     }
     // 选择：与 updateLinks 相同的分组规则（小幅重算，避免两边共享状态）
@@ -1920,7 +1947,7 @@ void SfcScene::rebuildBuses()
             x2 = qMax(x2, src->BottomPoint().x());
         }
         for (SfcTransitionItem* t : g) {
-            y = qMin(y, t->pos().y() - kTransH / 2 - kSelBusGap);
+            y = qMin(y, t->pos().y() - SfcTransH() / 2 - kSelBusGap);
             x1 = qMin(x1, t->pos().x());
             x2 = qMax(x2, t->pos().x());
         }
@@ -1937,7 +1964,7 @@ void SfcScene::rebuildBuses()
             x2 = qMax(x2, dst->TopPoint().x());
         }
         for (SfcTransitionItem* t : g) {
-            y = qMax(y, t->pos().y() + kTransH / 2 + kSelBusGap);
+            y = qMax(y, t->pos().y() + SfcTransH() / 2 + kSelBusGap);
             x1 = qMin(x1, t->pos().x());
             x2 = qMax(x2, t->pos().x());
         }
@@ -2008,7 +2035,7 @@ SfcStepItem* SfcScene::AddStepBelow(SfcStepItem* above)
     } else if (!views().isEmpty()) {
         const QPointF center = views().first()->mapToScene(
             views().first()->viewport()->rect().center());
-        s.x = center.x() - kStepW / 2;
+        s.x = center.x() - SfcStepW() / 2;
         s.y = center.y();
     }
     if (m_steps.isEmpty())  // 首个步默认初始步
@@ -2051,6 +2078,386 @@ bool SfcScene::MakeInitialStep(SfcStepItem* step)
     for (SfcStepItem* s : m_steps)
         if (s != step) s->setInitial(false);
     step->setInitial(true);
+    emit chartChanged();
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+// 跳转（对侧 [CE]InsertJumpCommand / InsertJumpAfterCommand）。我方跳转不是一种
+// 新图元，而是"恰好一个目标的转换 + jump 标记"：画布把到目标那侧的连线换成右向
+// 箭头 + 目标步名，编译语义仍是一条转换。目标从弹出来的步名清单里挑 —— 对侧那一
+// 格是完成列表，候选只有步与并行分支（[O]SFCLabelItemCollector.cs:19-46 不给转换/
+// 动作/跳转名），我方按同口径只列步。
+// "跳转只能在分支末端"不在这里拦：对侧也是报在编译期（[CO]SFCErrorCollector.cs:
+// 228-237 Error.JumpOnlyAtEndOfBranch），画得出来、编不过，与 CFC 的 REF= 同一口径。
+//-----------------------------------------------------------------------------
+bool SfcScene::InsertJumpTo(SfcStepItem* from, SfcStepItem* target, QString* why)
+{
+    if (m_locked) {
+        if (why) *why = tr("在线/调试态图是只读的");
+        return false;
+    }
+    if (from == nullptr || target == nullptr) {
+        if (why) *why = tr("跳转要有起点与目标两个步");
+        return false;
+    }
+    if (from == target) {
+        if (why) *why = tr("跳转不能跳回自己那一步");
+        return false;
+    }
+    SfcTransition t;
+    const long long tn = NextSeq(m_steps, m_transitions, 't');
+    t.id = "t" + std::to_string(tn);
+    t.from = { from->id().toStdString() };
+    t.to = { target->id().toStdString() };
+    // 跳转是无条件的：走到这里就跳。要"满足条件才跳"就该在它前面那条转换上写条件
+    t.condition = "TRUE";
+    t.jump = true;
+    auto* ti = new SfcTransitionItem(
+        this, t, (from->BottomPoint() + target->TopPoint()) / 2);
+    m_transitions.append(ti);
+    addItem(ti);
+    ti->setSelected(true);
+    updateLinks();
+    emit chartChanged();
+    return true;
+}
+
+bool SfcScene::InsertJumpStep(SfcStepItem* from, QString* why)
+{
+    if (m_locked) {
+        if (why) *why = tr("在线/调试态图是只读的");
+        return false;
+    }
+    if (from == nullptr) {
+        if (why) *why = tr("要先选中一个步，跳转才有起点");
+        return false;
+    }
+    QMenu menu;
+    QMap<QAction*, SfcStepItem*> byAction;
+    for (SfcStepItem* s : m_steps) {
+        if (s == nullptr || s == from) continue;
+        byAction.insert(menu.addAction(s->stepName()), s);
+    }
+    if (byAction.isEmpty()) {
+        if (why) *why = tr("图里没有可以当跳转目标的第二个步（跳转不能跳回自己）");
+        return false;
+    }
+    QAction* picked = menu.exec(QCursor::pos());
+    if (picked == nullptr) return false;   // 用户取消：不给原因，也别报"失败"
+    return InsertJumpTo(from, byAction.value(picked, nullptr), why);
+}
+
+bool SfcScene::InsertJumpFrom(SfcTransitionItem* anchor, bool before, QString* why)
+{
+    if (anchor == nullptr) {
+        if (why) *why = tr("要先选中一条转换");
+        return false;
+    }
+    // 对侧的守卫（[CE]SFCEditor.cs:2066-2098）：菜单里"在后"要求焦点是转换或非并行
+    // 分支，"在前"要求前一个 sibling 是其中之一。我方只有转换这一种锚点，多端的
+    // 那条接的是并行排，起跳点说不清 —— 回绝并说清。
+    if (anchor->fromIds().size() != 1 || anchor->toIds().size() != 1) {
+        if (why) *why = tr("这条转换接的是并行排（多端），跳转要从单源单汇的那条边上起跳");
+        return false;
+    }
+    return InsertJumpStep(stepById(before ? anchor->fromIds().first()
+                                          : anchor->toIds().first()), why);
+}
+
+//-----------------------------------------------------------------------------
+// 单插一根转换（对侧 [CE]InsertTransCommand / InsertTransAfterCommand）。对侧那条
+// 命令**不挑焦点类型**（[CE]SFCEditor.cs:1793-1800 的启用判据与"插步"同一条），插
+// 进来就是一根还没接线的横杠，端点由用户之后去接。我方模型里转换必须有源步才有
+// 地方摆，所以：
+//   * 在后 ⇒ 源步 = 焦点步，目标先空着；
+//   * 在前 ⇒ 源步 = 焦点步的那唯一一条入边的源步（多条入边=汇合，说不清要插在哪
+//     条前面 ⇒ 回绝）。
+// 空目标在编译期会被"转换缺少源步或目标步"点名，这正是"能插但编不过"的如实形态。
+//-----------------------------------------------------------------------------
+bool SfcScene::InsertBareTransition(SfcStepItem* anchor, bool after, QString* why,
+                                    QString* note)
+{
+    if (m_locked) {
+        if (why) *why = tr("在线/调试态图是只读的");
+        return false;
+    }
+    if (anchor == nullptr) {
+        if (why) *why = tr("要先选中一个步");
+        return false;
+    }
+    SfcStepItem* src = anchor;
+    if (!after) {
+        QList<SfcTransitionItem*> ins;
+        for (SfcTransitionItem* t : m_transitions) {
+            if (t == nullptr || t->isJump()) continue;
+            if (t->toIds().contains(anchor->id())) ins.push_back(t);
+        }
+        if (ins.isEmpty()) {
+            if (why) *why = tr("这一步还没有入边，插不出「在它前面」的转换；"
+                               "改用「在它后面」。");
+            return false;
+        }
+        if (ins.size() != 1) {
+            if (why) *why = tr("这一步有 %1 条入边（汇合），要插在哪一条前面说不清"
+                               "；先选中那一条转换再插。").arg(ins.size());
+            return false;
+        }
+        if (ins.first()->fromIds().size() != 1) {
+            if (why) *why = tr("那条入边接的是并行排（多源），先把它拆成选择分支再插");
+            return false;
+        }
+        src = stepById(ins.first()->fromIds().first());
+        if (src == nullptr) {
+            if (why) *why = tr("那条入边的源步找不到了");
+            return false;
+        }
+    }
+
+    SfcTransition t;
+    const long long tn = NextSeq(m_steps, m_transitions, 't');
+    t.id = "t" + std::to_string(tn);
+    t.from = { src->id().toStdString() };
+    t.to = {};                       // 还没接线：目标由用户去接（编译期会点名）
+    t.condition = "TRUE";
+    auto* ti = new SfcTransitionItem(
+        this, t, src->BottomPoint() + QPointF(0, SfcStepH() + 20));
+    m_transitions.append(ti);
+    addItem(ti);
+    ti->setSelected(true);
+    updateLinks();
+    emit chartChanged();
+    // 这根横杠还没接上目标步 —— 说清下一步做什么，别留一根"看着像画坏了"的杠
+    if (note)
+        *note = tr("已插一根还没接线的转换（源步 = %1）：双击它给它接上目标步")
+                    .arg(src->stepName());
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+// 插一对"转换 + 步"（对侧 [CE]InsertTransStepCommand 的守卫表，SFCEditor.cs:
+// 1803-1910）：焦点是宏步/步/跳转/并行分叉 ⇒ 先转换后步；焦点是普通转换或非并行
+// 分支 ⇒ 先步后转换；其余直接回绝。我方那两条腿就是现成的 AddStepBelow（源步下方
+// 长"转换 + 步"）与 AddStepAbove（把自己这条边拆成"步 + 转换"），守卫与空间腾挪
+// 都归它们管，这里只做分派 —— 不在两处各写一遍摆位。
+//-----------------------------------------------------------------------------
+bool SfcScene::InsertTransStepPair(QGraphicsItem* anchor, bool after, QString* why)
+{
+    if (m_locked) {
+        if (why) *why = tr("在线/调试态图是只读的");
+        return false;
+    }
+    auto* step = dynamic_cast<SfcStepItem*>(anchor);
+    auto* trans = dynamic_cast<SfcTransitionItem*>(anchor);
+    if (step == nullptr && trans == nullptr) {
+        if (why) *why = tr("要先选中一个步或一条转换，才知道这一对往哪儿插");
+        return false;
+    }
+    if (step != nullptr) {
+        // 先转换后步：落在这一步的下方（"在后"），或上方那一步的下方（"在前"）
+        SfcStepItem* src = step;
+        if (after) {
+            if (AddStepBelow(src) == nullptr) {
+                if (why) *why = tr("没能插入「转换 + 步」（这一步摆不下）");
+                return false;
+            }
+            return true;
+        }
+        // "在前"：拆掉这一步唯一的入边 —— 与"在上方插入步"是同一条路
+        if (AddStepAbove(src) == nullptr) {
+            if (why) *why = tr("这一步不是单源单入边的下游（多条入边=汇合，或还没有入边）；"
+                               "改用「在下方插入步」。");
+            return false;
+        }
+        return true;
+    }
+    // 焦点是转换 ⇒ 先步后转换：在这条转换的目标步上方插一步，等于
+    // "源步 → 转换 → 新步 → 新转换 → 原目标步"
+    if (trans->isJump()) {
+        if (why) *why = tr("这是一条跳转，它后面不再接线；要插「步 + 转换」请选中跳转"
+                           "起点那一步。");
+        return false;
+    }
+    if (trans->toIds().size() != 1) {
+        if (why) *why = tr("这条转换分叉到多个步（并行排），没有唯一的下游；"
+                           "要插一对请选中那一个步。");
+        return false;
+    }
+    SfcStepItem* tgt = stepById(trans->toIds().first());
+    if (tgt == nullptr) {
+        if (why) *why = tr("这条转换的目标步找不到了");
+        return false;
+    }
+    if (AddStepAbove(tgt) == nullptr) {
+        if (why) *why = tr("没能插入「步 + 转换」（这一步不是单源单入边的下游）");
+        return false;
+    }
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+// 一键切选择 ↔ 并行（对侧 [CE]ToggleAlternativeCommand / ToggleSimultaneousCommand
+// 翻的是 SFCBranch 的一个 Parallel 标志；我方没有分支元素，两侧图形不同形，见头文件）
+//-----------------------------------------------------------------------------
+bool SfcScene::ToggleBranchParallel(QGraphicsItem* anchor, bool toParallel, QString* why)
+{
+    if (m_locked) {
+        if (why) *why = tr("在线/调试态图是只读的");
+        return false;
+    }
+    auto* trans = dynamic_cast<SfcTransitionItem*>(anchor);
+    if (trans == nullptr) {
+        if (why) *why = tr("要选中分叉或汇合的那条转换来切（选中步没得切）");
+        return false;
+    }
+    if (trans->isJump()) {
+        if (why) *why = tr("跳转只有一条腿，不分叉也不汇合");
+        return false;
+    }
+    const QStringList froms = trans->fromIds();
+    const QStringList tos = trans->toIds();
+
+    // 一组 (源, 汇) 端点对：拆腿时用，并腿时也用
+    QList<QPair<QString, QString>> ends;
+    QList<SfcTransitionItem*> takeOut;   // 拆完要摘掉的横杠
+
+    if (!toParallel) {
+        // ---- 并行 → 选择：多端那一条拆成 N 条单源单汇，条件逐条沿用同一份 ----
+        if (froms.size() == 1 && tos.size() > 1) {
+            for (const QString& t : tos) ends.append(qMakePair(froms.first(), t));
+        } else if (froms.size() > 1 && tos.size() == 1) {
+            for (const QString& f : froms) ends.append(qMakePair(f, tos.first()));
+        } else {
+            if (why) *why = tr("这条转换本来就是单源单汇（选择分支的一条腿），没什么可拆");
+            return false;
+        }
+        takeOut.append(trans);
+    } else {
+        // ---- 选择 → 并行：把同侧那一组腿并成一条多端横杠 ----
+        if (froms.size() != 1 || tos.size() != 1) {
+            if (why) *why = tr("这条转换已经接在多端排上（本来就是并行）；"
+                               "要改成选择分支就点「转为选择分支」。");
+            return false;
+        }
+        QList<SfcTransitionItem*> div;   // 与焦点同源、但不同目标的那些腿
+        QList<SfcTransitionItem*> conv;  // 与焦点同目标、但不同源的那些腿
+        for (SfcTransitionItem* t : m_transitions) {
+            if (t == nullptr || t == trans || t->isJump()) continue;
+            if (t->fromIds().size() != 1 || t->toIds().size() != 1) continue;
+            const QString f = t->fromIds().first();
+            const QString g = t->toIds().first();
+            if (f == froms.first() && g != tos.first()) div.append(t);
+            if (g == tos.first() && f != froms.first()) conv.append(t);
+        }
+        // 分支的腿数 = 焦点自己 + 同侧其它腿，所以"至少两条"是 size()>=1，不是 >=2
+        //（写成 >=2 会把一个正常的双腿分支判成"不成分支"）
+        QList<SfcTransitionItem*> mates;
+        if (!div.isEmpty()) mates = div;
+        else if (!conv.isEmpty()) mates = conv;
+        if (mates.isEmpty()) {
+            if (why) *why = tr("这一步只有这一条出路，不成分支 —— "
+                               "先「插入分支」添一条腿再切");
+            return false;
+        }
+        // 收腿一律按**图形序**（m_transitions 的次序），不按"焦点先、其余后"随手拼：
+        // 并起来的条件串是 A AND B 还是 B AND A，用户看到的就是这个次序，而图形序
+        // 是他画图的次序 —— 与编译器对同源转换的排序口径也一致
+        for (SfcTransitionItem* t : m_transitions)
+            if (t == trans || mates.contains(t)) takeOut.append(t);
+        for (SfcTransitionItem* t : takeOut)
+            ends.append(qMakePair(t->fromIds().first(), t->toIds().first()));
+    }
+    if (ends.isEmpty()) {
+        if (why) *why = tr("凑不出端点对（这条转换的端点已经不在图上了）");
+        return false;
+    }
+
+    // 并起来的横杠只有一条：端点取上面算好的并集，条件按"全部满足才同时走"串
+    QStringList inFroms, inTos;
+    QStringList conds;
+    int prio = 0;
+    QString lang;
+    for (const auto& e : ends) {
+        if (!inFroms.contains(e.first)) inFroms << e.first;
+        if (!inTos.contains(e.second)) inTos << e.second;
+    }
+    if (toParallel) {
+        // 空条件与 TRUE 都是"无条件"，并进 AND 里只会给一行看不懂的 "TRUE AND TRUE"
+        QStringList uniq;
+        const auto note = [&](const QString& c) {
+            const QString t = c.trimmed();
+            if (t.isEmpty() || t.compare(QLatin1String("TRUE"), Qt::CaseInsensitive) == 0)
+                return;
+            if (!uniq.contains(t, Qt::CaseInsensitive)) uniq << t;
+        };
+        for (SfcTransitionItem* t : takeOut) note(t->condition());
+        conds = uniq;
+        prio = trans->priority();
+        lang = trans->conditionLanguage();
+    }
+
+    auto mkTrans = [&](const QString& f, const QString& g, const QString& cond) {
+        SfcTransition nt;
+        nt.id = "t" + std::to_string(NextSeq(m_steps, m_transitions, 't'));
+        nt.from = { f.toStdString() };
+        nt.to = { g.toStdString() };
+        nt.condition = cond.toStdString();
+        nt.language = lang.toStdString();
+        nt.priority = prio;
+        SfcStepItem* src = stepById(f);
+        SfcStepItem* dst = stepById(g);
+        const QPointF at = (src != nullptr && dst != nullptr)
+                               ? (src->BottomPoint() + dst->TopPoint()) / 2
+                               : trans->pos();
+        auto* ti = new SfcTransitionItem(this, nt, at);
+        m_transitions.append(ti);
+        addItem(ti);
+        return ti;
+    };
+
+    QList<SfcTransitionItem*> created;
+    if (toParallel) {
+        const QString cond = conds.isEmpty() ? QStringLiteral("TRUE")
+                                             : conds.join(QStringLiteral(" AND "));
+        // 并行在**我方模型里就是一根多端横杠**（一个 SfcTransition 带多个源/多个汇），
+        // 不是"每条腿一根单端杠" —— 后者正是选择分支的shape，那样并过去等于没并。
+        SfcTransition nt;
+        nt.id = "t" + std::to_string(NextSeq(m_steps, m_transitions, 't'));
+        nt.from.reserve((int)inFroms.size());
+        for (const QString& f : inFroms) nt.from.push_back(f.toStdString());
+        nt.to.reserve((int)inTos.size());
+        for (const QString& g : inTos) nt.to.push_back(g.toStdString());
+        nt.condition = cond.toStdString();
+        nt.language = lang.toStdString();
+        nt.priority = prio;
+        auto* ti = new SfcTransitionItem(this, nt, trans->pos());
+        m_transitions.append(ti);
+        addItem(ti);
+        created.append(ti);
+    } else {
+        const QString cond = trans->condition();
+        lang = trans->conditionLanguage();
+        prio = trans->priority();
+        for (const auto& e : ends) created.append(mkTrans(e.first, e.second, cond));
+    }
+    if (created.isEmpty()) {
+        if (why) *why = tr("没造出新横杠（端点的步都不在图上了）");
+        return false;
+    }
+
+    // 最后摘旧腿：先造后摘，中途失败还能整条撤销
+    for (SfcTransitionItem* t : takeOut) {
+        for (QGraphicsPathItem* p : m_links.value(t->id())) {
+            removeItem(p);
+            delete p;
+        }
+        m_links.remove(t->id());
+        removeItem(t);
+        m_transitions.removeOne(t);
+        delete t;
+    }
+    for (SfcTransitionItem* t : created) t->setSelected(true);
+    updateLinks();
     emit chartChanged();
     return true;
 }
@@ -2126,7 +2533,7 @@ bool SfcScene::AddBranchLeg(SfcTransitionItem* anchor, bool toRight)
     ns.id = "s" + std::to_string(n);
     ns.name = "Step" + std::to_string(n);
     // one column = step width + 60px gap (same scale as choice-branch placement); the new step is level with anchor's target
-    ns.x = tgt->pos().x() + (toRight ? 1.0 : -1.0) * (kStepW + 60.0);
+    ns.x = tgt->pos().x() + (toRight ? 1.0 : -1.0) * (SfcStepW() + 60.0);
     ns.y = tgt->pos().y();
     auto* it = new SfcStepItem(this, ns);
     m_steps.append(it);
@@ -2202,8 +2609,8 @@ bool SfcScene::DropStep(const QPointF& at, bool macro)
     const long long n = NextSeq(m_steps, m_transitions, 's');
     st.id = "s" + std::to_string(n);
     st.name = "Step" + std::to_string(n);
-    st.x = at.x() - kStepW / 2;
-    st.y = at.y() - kStepH / 2;
+    st.x = at.x() - SfcStepW() / 2;
+    st.y = at.y() - SfcStepH() / 2;
     if (m_steps.isEmpty()) st.initial = true;   // same rule as AddStepBelow: the first step is the initial step
     auto* it = new SfcStepItem(this, st);
     m_steps.append(it);
@@ -2386,6 +2793,33 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
             if (!ok) branchRAct->setToolTip(why);
         }
     }
+    // ---- 插入类命令（对侧 InsertTrans(+After) / InsertTransStep / InsertJump(+After)）----
+    // 焦点类型决定给哪一组、灰不灰，灰了必须说清为什么（与上面"在上方插入步"同规矩）。
+    QAction* pairAct = (hitStep != nullptr || hitTrans != nullptr)
+        ? menu.addAction(tr("插入一对（转换 + 步）")) : nullptr;
+    QAction* pairAfterAct = (hitStep != nullptr || hitTrans != nullptr)
+        ? menu.addAction(tr("在后插入一对（步 + 转换）")) : nullptr;
+    QAction* bareAct = hitStep != nullptr
+        ? menu.addAction(tr("插入转换（单根横杠，还没接线）")) : nullptr;
+    QAction* bareAfterAct = hitStep != nullptr
+        ? menu.addAction(tr("在后插入转换")) : nullptr;
+    QAction* jumpAct = hitStep != nullptr
+        ? menu.addAction(tr("插入跳转")) : nullptr;
+    QAction* jumpBeforeAct = hitTrans != nullptr
+        ? menu.addAction(tr("在前插入跳转")) : nullptr;
+    QAction* jumpAfterAct = hitTrans != nullptr
+        ? menu.addAction(tr("在后插入跳转")) : nullptr;
+    // 一键切选择 ↔ 并行（对侧 ToggleAlternative / ToggleSimultaneous 两条命令，
+    // 我方按焦点形态只给"此刻能成立"的那一条）
+    QAction* toParAct = nullptr;
+    QAction* toSelAct = nullptr;
+    if (hitTrans != nullptr && !hitTrans->isJump()) {
+        const bool multi = hitTrans->fromIds().size() > 1 || hitTrans->toIds().size() > 1;
+        toParAct = multi ? nullptr
+                        : menu.addAction(tr("转为并行分支（并起同组分支）"));
+        toSelAct = multi ? menu.addAction(tr("转为选择分支（拆成各条腿）")) : nullptr;
+    }
+    if (bareAfterAct != nullptr || jumpAct != nullptr) menu.addSeparator();
     // ---- 设为初始步（对侧 [SE]SetInitStepCommand）----
     // 没有这条命令时，改初始步只能逐步开步对话框；而且"把初始步让给下一个"要两步才做
     // 得完（先给新的勾上、再旧的取消）。这条一步到位，并且天然带 Contains 护栏的语义
@@ -2437,6 +2871,42 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         AddBranchLeg(hitTrans, false);
     else if (branchRAct != nullptr && chosen == branchRAct)
         AddBranchLeg(hitTrans, true);
+    else if ((pairAct != nullptr && chosen == pairAct) ||
+             (pairAfterAct != nullptr && chosen == pairAfterAct)) {
+        QString why;
+        if (!InsertTransStepPair(hit, chosen == pairAfterAct, &why) && !why.isEmpty())
+            QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
+                                 tr("插入一对"), why);
+    } else if ((bareAct != nullptr && chosen == bareAct) ||
+               (bareAfterAct != nullptr && chosen == bareAfterAct)) {
+        QString why;
+        QString note;
+        if (InsertBareTransition(hitStep, chosen == bareAfterAct, &why, &note)) {
+            // 一根还没接线的横杠看着像画坏了 —— 在鼠标处说一句接下来做什么
+            QToolTip::showText(event->screenPos(), note, &menu);
+        } else if (!why.isEmpty()) {
+            QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
+                                 tr("插入转换"), why);
+        }
+    } else if ((jumpAct != nullptr && chosen == jumpAct) ||
+               (jumpBeforeAct != nullptr && chosen == jumpBeforeAct) ||
+               (jumpAfterAct != nullptr && chosen == jumpAfterAct)) {
+        QString why;
+        const bool done = jumpAct != nullptr && chosen == jumpAct
+            ? InsertJumpStep(hitStep, &why)
+            : InsertJumpFrom(hitTrans, chosen == jumpBeforeAct, &why);
+        if (!done && !why.isEmpty())
+            QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
+                                 tr("插入跳转"), why);
+    } else if ((toParAct != nullptr && chosen == toParAct) ||
+               (toSelAct != nullptr && chosen == toSelAct)) {
+        QString why;
+        if (!ToggleBranchParallel(hitTrans, toParAct != nullptr &&
+                                                  chosen == toParAct, &why)) {
+            QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
+                                 tr("切换分支类型"), why);
+        }
+    }
     else if (chosen == actStepAct || chosen == deactStepAct || chosen == relStepAct) {
         const SfcStepActivate what = chosen == actStepAct   ? SfcStepActivate::Activate
                                      : chosen == deactStepAct ? SfcStepActivate::Deactivate
@@ -2806,9 +3276,21 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
     auto* rowBtns = new QHBoxLayout;
     auto* btnAdd = new QToolButton(&dlg);
     btnAdd->setText(tr("添加动作块"));
+    // 贴着选中行插一行（对侧 InsertActionAssociation / InsertActionAssociationAfter
+    // 的"之前/之后"）。为什么不是"上移/下移"：对侧根本没有重排命令 —— 动作挂接的
+    // 存盘次序就是这个表的次序，要改次序只能删了重插；这里给到"插到选中行前后"
+    // 就已经是它的全部能力，不做对侧没有的那条。
+    auto* btnInsBefore = new QToolButton(&dlg);
+    btnInsBefore->setText(tr("在选中行之前插入"));
+    btnInsBefore->setObjectName(QStringLiteral("sfcActInsBefore"));
+    auto* btnInsAfter = new QToolButton(&dlg);
+    btnInsAfter->setText(tr("在选中行之后插入"));
+    btnInsAfter->setObjectName(QStringLiteral("sfcActInsAfter"));
     auto* btnDel = new QToolButton(&dlg);
     btnDel->setText(tr("删除选中行"));
     rowBtns->addWidget(btnAdd);
+    rowBtns->addWidget(btnInsBefore);
+    rowBtns->addWidget(btnInsAfter);
     rowBtns->addWidget(btnDel);
     rowBtns->addStretch(1);
     lay->addLayout(rowBtns);
@@ -2823,6 +3305,20 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
         makeRow(r, QString(), QStringLiteral("N"), QString(), QString(), QString(),
                 QString(), QStringLiteral("ST"));
     });
+    // 之前/之后：位次那条算术交给 SfcActionInsertIndex（同一条规则要能被自检读）
+    auto insertRel = [&](bool after) {
+        const int r = SfcActionInsertIndex(table->rowCount(), table->currentRow(),
+                                           after);
+        table->insertRow(r);
+        // 新行默认限定符 N —— 与对侧一致（[CE]SFCEditor.cs:2183 写死 "N"）
+        makeRow(r, QString(), QStringLiteral("N"), QString(), QString(), QString(),
+                QString(), QStringLiteral("ST"));
+        table->setCurrentCell(r, 0);
+    };
+    connect(btnInsBefore, &QToolButton::clicked, &dlg,
+            [&insertRel] { insertRel(false); });
+    connect(btnInsAfter, &QToolButton::clicked, &dlg,
+            [&insertRel] { insertRel(true); });
     connect(btnDel, &QToolButton::clicked, &dlg, [table, &dlg] {
         const int r = table->currentRow();
         if (r >= 0)
@@ -3912,6 +4408,9 @@ void SfcEditor::ApplyCanvasSettings()
         m_scene->SetShowStepTimes(ladderapp::EditorSettings::SfcStepTime());
         // 底色/网格/图元配色都变了：离屏缓存全部作废
         m_scene->InvalidateItemCaches();
+        // 几何那六个数也在这一组广播里（步宽/步高/动作行高/转换宽高/限定符留位）：
+        // 缓存作废只重画像素，边界得逐个重报，否则命中区还按老尺寸走
+        m_scene->RefreshGeometry();
         m_scene->update();
     }
     const auto vs = m_scene != nullptr ? m_scene->views() : QList<QGraphicsView*>();

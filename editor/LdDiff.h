@@ -50,6 +50,15 @@ void RungElementKeys(const QJsonValue &rung, bool ignoreComments, bool ignoreWhi
 // comment-only edit still moves the count the way the canvas shows it).
 int RungElementCount(const QJsonValue &rung);
 
+// 回写：按 diffcore::VirtualLeft 给出的格表，把左右两份 "Program" 数组归并成
+// 一份新的（对侧 NWLEmbeddedDiffViewer.Finish 的形状 —— 清空左对象的 network
+// 表，再把虚拟左序列逐条 append 回去，没有按格补丁）。
+// 越界的下标按"该格不产出"处理：调用方的键表若与这里的表不是同一份，宁可少
+// 一条也不要拿坏下标去取 JSON。
+// 形参叫 pick 不叫 slots —— Qt 把 slots 定义成关键字宏，一叫它整个声明就散了。
+QJsonArray MergeProgram(const QJsonArray &left, const QJsonArray &right,
+                        const std::vector<diffcore::VirtualSlot> &pick);
+
 }  // namespace lddiff
 
 #endif // LDDIFF_H

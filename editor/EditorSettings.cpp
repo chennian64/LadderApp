@@ -191,6 +191,16 @@ struct State {
     bool ldCodesysStyle = true;   // LD 编辑风格：CODESYS 式（空段=导线+插入点刻线）
     bool sfcStepTime = true;      // SFC online step-time display (built-in default = on, keeps the current look)
     bool fbdShowBoxIcon = true;   // FBD 盒类型图标（CODESYS Options.ShowBoxIcon，默认开）
+    // SFC 画布几何（对侧 [E]OptionsHelper 的 StepWidth/StepHeight/QualifierWidth…）。
+    // 单位是**我方画布的像素/场景单位**，不是对侧的字符网格单位 —— 对侧那套数字
+    // （步宽 6、限定符宽 3）是网格格数，照抄过来画布就没了。缺省值取改造前
+    // SfcEditor.cpp 里硬编码的那几个常量：未自定义时外观零变化。
+    int sfcStepW = 120;
+    int sfcStepH = 40;
+    int sfcActH = 20;
+    int sfcTransW = 48;
+    int sfcTransH = 6;
+    int sfcQualW = 0;        // 0 = 按限定符文本实测留位（改造前的行为）
     QColor colors[2][kRoleCount];   // [Theme][TokenRole] 源码高亮
     // [Group][role][Theme] 画布组（各组长短不一，按最大组长开）
     QColor canvas[int(Canvas::GroupCount)][32][2];
@@ -225,6 +235,14 @@ void LoadState(State& s)
                                       true).toBool();
     s.sfcStepTime = settings.value(QStringLiteral("editor/sfcStepTime"), true).toBool();
     s.fbdShowBoxIcon = settings.value(QStringLiteral("editor/fbdShowBoxIcon"), true).toBool();
+    // SFC 几何：qBound 收一手，脏值（老版本写坏的、手改配置文件的）不至于把画布
+    // 压成零宽步或负高动作行
+    s.sfcStepW = qBound(60, settings.value(QStringLiteral("editor/sfcStepWidth"), 120).toInt(), 400);
+    s.sfcStepH = qBound(20, settings.value(QStringLiteral("editor/sfcStepHeight"), 40).toInt(), 200);
+    s.sfcActH = qBound(10, settings.value(QStringLiteral("editor/sfcActionHeight"), 20).toInt(), 60);
+    s.sfcTransW = qBound(20, settings.value(QStringLiteral("editor/sfcTransWidth"), 48).toInt(), 200);
+    s.sfcTransH = qBound(2, settings.value(QStringLiteral("editor/sfcTransHeight"), 6).toInt(), 20);
+    s.sfcQualW = qBound(0, settings.value(QStringLiteral("editor/sfcQualifierWidth"), 0).toInt(), 200);
     s.ResetColors();
     for (int t = 0; t < 2; ++t) {
         const QString themeKey = (t == 0) ? QStringLiteral("dark")
@@ -290,6 +308,13 @@ bool LdCodesysStyle() { return S().ldCodesysStyle; }
 bool SfcStepTime() { return S().sfcStepTime; }
 bool FbdShowBoxIcon() { return S().fbdShowBoxIcon; }
 
+int SfcStepWidth() { return S().sfcStepW; }
+int SfcStepHeight() { return S().sfcStepH; }
+int SfcActionHeight() { return S().sfcActH; }
+int SfcTransWidth() { return S().sfcTransW; }
+int SfcTransHeight() { return S().sfcTransH; }
+int SfcQualifierWidth() { return S().sfcQualW; }
+
 QColor TokenColor(TokenRole r)
 {
     return TokenColor(r, CurrentTheme());
@@ -344,6 +369,18 @@ void SetSfcStepTime(bool on)
 void SetFbdShowBoxIcon(bool on)
 {
     S().fbdShowBoxIcon = on;
+}
+
+void SetSfcGeometry(int stepWidth, int stepHeight, int actionHeight,
+                    int transWidth, int transHeight, int qualifierWidth)
+{
+    State& s = S();
+    s.sfcStepW = qBound(60, stepWidth, 400);
+    s.sfcStepH = qBound(20, stepHeight, 200);
+    s.sfcActH = qBound(10, actionHeight, 60);
+    s.sfcTransW = qBound(20, transWidth, 200);
+    s.sfcTransH = qBound(2, transHeight, 20);
+    s.sfcQualW = qBound(0, qualifierWidth, 200);
 }
 
 void SetTokenColor(TokenRole r, Theme t, const QColor& c)
@@ -430,6 +467,12 @@ void Save()
     put(QStringLiteral("editor/ldCodesysStyle"), s.ldCodesysStyle, true);
     put(QStringLiteral("editor/sfcStepTime"), s.sfcStepTime, true);
     put(QStringLiteral("editor/fbdShowBoxIcon"), s.fbdShowBoxIcon, true);
+    put(QStringLiteral("editor/sfcStepWidth"), s.sfcStepW, 120);
+    put(QStringLiteral("editor/sfcStepHeight"), s.sfcStepH, 40);
+    put(QStringLiteral("editor/sfcActionHeight"), s.sfcActH, 20);
+    put(QStringLiteral("editor/sfcTransWidth"), s.sfcTransW, 48);
+    put(QStringLiteral("editor/sfcTransHeight"), s.sfcTransH, 6);
+    put(QStringLiteral("editor/sfcQualifierWidth"), s.sfcQualW, 0);
     for (int t = 0; t < 2; ++t) {
         const QString themeKey = (t == 0) ? QStringLiteral("dark")
                                           : QStringLiteral("light");

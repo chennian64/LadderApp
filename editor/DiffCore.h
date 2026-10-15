@@ -85,6 +85,41 @@ int LastDiff(const Result &r);
 int NextDiff(const Result &r, int from);
 int PrevDiff(const Result &r, int from);
 
+// ---- 回写（CODESYS NWLEmbeddedDiffViewer.Finish(bCommit) 的那一步）----
+//
+// 对侧把回写作成"整份左对象重建"：清空左 POU 的 network 表，再把
+// NWLDiff.GetVirtualLeftNetwork(j) 逐条 append 回去（NWL 与 CFC/SFC 三个
+// 内嵌视图同形）。没有"只补一格"的按格写 —— 一格被接受也照样整表重建，
+// 未处理的那几格因为"取左"而自然落回原样。这里同形：算出每一格最终取
+// 哪一侧，具体怎么落进文档由各语言的适配器负责。
+//
+// 每一格的取舍（对侧 switch 的直译，我方 StateAdded/StateDeleted 的命名
+// 与对侧相反，见文件头）：
+//   StateSame                  -> 左（两侧同内容，取哪边都一样）
+//   StateDeleted（只左有）      -> 接受=该格不产出（采纳对方的删除）
+//                                 未处理/拒绝=保留左
+//   StateAdded  （只右有）      -> 接受=取右（采纳对方的新增）
+//                                 未处理/拒绝=该格不产出（左本来没有）
+//   StateChanged               -> 接受=取右，否则=取左
+//
+// 对侧的接受态只有 0/1 两个值真被写过（值 2 一路 Debug.Fail），"拒绝"在
+// 对侧是显示模式（CanOpposeChanges）而不是状态；我方把 2 当"明确保留本地"，
+// 回写结果与未处理一致，但表格里能看出用户点过。
+struct VirtualSlot {
+    int left = -1;
+    int right = -1;   // 至多一个 >= 0；两个都 -1 = 这一格在结果里不出现
+};
+
+std::vector<VirtualSlot> VirtualLeft(const Result &r);
+
+// 对侧 IsDirty 同口径：有任意一格被接受过才需要回写。
+bool IsDirty(const Result &r);
+int PendingCount(const Result &r);
+int AcceptedCount(const Result &r);
+
+// 对侧 SetAllAcceptStates：只作用在差异行，Same 行保持未处理。
+void SetAllAccepts(Result &r, Accept a);
+
 }  // namespace diffcore
 
 #endif // DIFFCORE_H

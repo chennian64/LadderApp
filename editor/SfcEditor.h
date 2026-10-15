@@ -36,6 +36,16 @@ struct SfcAssistGroup {
     QStringList words;
 };
 
+// 动作挂接的插入位次 —— 对侧 [CE]SFCEditor.cs:2178-2231 的那一条算术，抄成可判据的
+// 纯函数（步对话框是模态的，无人值守驱动不了，规则就得单独留出来）：
+//   * 焦点不在动作行上 ⇒ 「之前」= 表头 0，「之后」= 表尾 rowCount；
+//   * 焦点是第 focusRow 行 ⇒ 「之前」= focusRow，「之后」= focusRow + 1。
+// 对侧**只有**"贴着焦点插"这一种，没有上移/下移、也没有拖拽重排（它的 AcceptDropAt
+// 只认 ActionBlockBefore/After 两个位置、且只接受工具箱里**新**的动作，
+// [E]SFCActionCell.cs:191-206）—— 列表次序就是存盘次序，改次序靠删了重插。
+// 所以这里不做"移动一行"那种对侧没有的命令。
+int SfcActionInsertIndex(int rowCount, int focusRow, bool after);
+
 // ---- 在线"置步 / 复位步"（CODESYS 的 activate step）----
 // SFC 的图元上没有"一个可写变量"（转换条件是一段表达式、步是一个状态），所以它的
 // 对等入口是把该步的**编译产物状态槽** `$SFC_<pou>_X_<步名>` 当强制目标下发
@@ -116,6 +126,10 @@ public:
     void setEdgeActions(const QString& entry, const QString& exit);
     void setComment(const QString& c);   // element comment (tooltip only; see comment())
     void SyncFromChart(const SfcStep& s);
+    // 几何选项变了（步宽/步高/动作行高）：boundingRect 是新算的，但 Qt 只在图元
+    // **自己**调 prepareGeometryChange() 时才更新场景里那份旧边界 —— 外面的场景
+    // 替它调不到（protected）。少这一步就是"改了选项数字在动、画布一动不动"。
+    void RefreshMetrics() { prepareGeometryChange(); update(); }
     // 在线监视：该步当前激活（画布点亮）
     void setLive(bool on) { m_live = on; update(); }
     bool isLive() const { return m_live; }
@@ -225,6 +239,8 @@ public:
     bool breakpointOff() const { return m_breakpointOff; }
 
     void SyncFromChart(const SfcTransition& t);
+    // 同 SfcStepItem::RefreshMetrics：转换宽/高也是选项里的数，边界得由图元自己重报
+    void RefreshMetrics() { prepareGeometryChange(); update(); }
     // 条件文本里引用了未声明变量 -> 文本底下画红色波浪线
     void setUndeclared(bool on) { m_undeclared = on; update(); }
 
@@ -342,6 +358,48 @@ public:
     // 被点成 0 个初始步（步对话框那一侧的 Contains 护栏说的是同一件事）。
     // 返回假 = 没改动（它本来就是初始步）或在线只读态。
     bool MakeInitialStep(SfcStepItem* step);
+    // ---- 插入跳转（对侧 [CE]InsertJumpCommand / InsertJumpAfterCommand）----
+    // 我方模型的跳转不是另一种图元，而是**一条恰好一个目标的转换带 jump 标记**
+    // （画布把到目标的连线换成右向箭头 + 目标步名），编译语义与普通转换相同。
+    // 焦点=步 ⇒ 从这一步起跳；焦点=转换 ⇒ "在前"从它的源步起跳、"在后"从它的目标
+    // 步起跳（对侧那两条命令的守卫就是"焦点/前一个 sibling 是转换"）。目标步从弹出
+    // 的名字清单里选：对侧是跳转名输入格的完成列表，候选只有步与并行分支
+    //（[O]SFCLabelItemCollector.cs:19-46，转换/动作/跳转都不给），我方按这个口径
+    // 只列步。
+    // **"跳转只能在分支末端"这条校验在编译器**（对侧 [CO]SFCErrorCollector.cs:228-237
+    // Error.JumpOnlyAtEndOfBranch 也是报在编译期）：画得出来、编不过，与 CFC 的 REF=
+    // 同一口径 —— 编辑器不偷偷拦，拦了用户就看不见自己画错了什么。
+    // 返回假 = 在线只读 / 没有可当起点的步 / 没有可选目标步（原因写进 why）。
+    bool InsertJumpStep(SfcStepItem* from, QString* why);
+    // 纯建图那半段（起跳点与目标都给死）：清单版弹完步名清单就转给它。
+    // 判据走这条 —— 菜单是模态的，无人值守点不动。
+    bool InsertJumpTo(SfcStepItem* from, SfcStepItem* target, QString* why);
+    // 从一条转换的某一端起跳：before = 源步（"在前插入跳转"），否则 = 目标步
+    //（"在后插入跳转"）。要求该转换恰一源一目标，否则回绝并给原因。
+    bool InsertJumpFrom(SfcTransitionItem* anchor, bool before, QString* why);
+    // ---- 单插一个转换 / 插一对"转换 + 步"（对侧 InsertTrans(+After)、InsertTransStep）----
+    // 对侧的守卫表（[CE]SFCEditor.cs:1760-1970）：插单个转换**不挑焦点类型**（任何
+    // 段内元素前后都能插，插完就是个还没接线的横杠，等用户去接）；只有"转换 + 步"
+    // 那一对才看焦点：焦点是宏步/步/跳转/并行分叉 ⇒ 先转换后步，焦点是普通转换或
+    // 非并行分支 ⇒ 先步后转换，其余直接回绝。我方照这张表办。
+    bool InsertBareTransition(SfcStepItem* anchor, bool after, QString* why,
+                              QString* note = nullptr);
+    // anchor 可以是步也可以是转换（用 QGraphicsItem* 收，内部按 dynamic_cast 分派）
+    bool InsertTransStepPair(QGraphicsItem* anchor, bool after, QString* why);
+    // ---- 一键切「选择分支 ↔ 并行分支」（对侧 ToggleAlternative / ToggleSimultaneous）----
+    // 对侧翻的是 SFCBranch 上的一个 Parallel 布尔（[CE]SFCEditor.cs:2446-2470），
+    // 因为它一个分支元素同时代表分叉与汇合、两边的支路本来就挂在分支里。我方模型
+    // 没有分支元素：选择 = 同一源步的多条单目标转换（互斥，同真取排序最前的一条），
+    // 并行 = 一条多目标的转换（分叉）或一条多源的转换（汇合，IEC 双横线）。所以这里
+    // 是**按图形改写**，不是翻标志位，两条纪律要写明白：
+    //   * 并行→选择：把那一条多端横杠拆成 N 条单源单汇转换，条件文本**逐条沿用**同
+    //     一份（用户之后各改各的）；
+    //   * 选择→并行：把同一源（或同一汇）的 N 条转换并成一条多端横杠，条件不同时
+    //     用 AND 串起来 —— 这正是要"全部条件都满足才同时走"的意思，不是猜的。
+    // 只改被点的那一侧（分叉改了，汇合还是老形状）：对侧一个元素管两侧，我方两侧
+    // 是两个图形，所以改完在提示里说清"另一侧没动"，让人自己决定。
+    // 返回假 = 不该切的形状（跳转、已经单端）或在线只读，原因写进 why。
+    bool ToggleBranchParallel(QGraphicsItem* anchor, bool toParallel, QString* why);
     // Insert another "transition + step" on the transition's source side = a new choice-branch leg
     // (CODESYS' Insert Branch Left/Right). Bus lines need no manual drawing: rebuildBuses groups
     // "multiple single-target transitions out of one source step" and the bar appears by itself.
@@ -371,6 +429,10 @@ public:
     SfcStepItem* SelectedStep() const;              // 当前选中步（工具栏用）
     // 主题/DPI 变化：作废网格瓦片与所有图元的离屏缓存（下次绘制重建）
     void InvalidateItemCaches();
+    // 几何选项变了（选项→顺序功能图那六个数）：boundingRect 变了却不 prepareGeometryChange
+    // 的话，旧矩形会留在场景里 —— 表现为选中框、命中区和连线端点都按老尺寸走。
+    // 所以这里是"逐个报边界 → 重画 → 重算连线 → 扩场景矩形"，不是简单 update()。
+    void RefreshGeometry();
     // 配色/主题变更后重设所有连线的 pen（pen 创建时设置一次，不随 paint 取色）
     void RetuneLinkPens();
     void EditStepDialog(SfcStepItem* item);         // 步编辑对话框（双击 / --shot 截图）

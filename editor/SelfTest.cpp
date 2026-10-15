@@ -22,6 +22,7 @@
 #include "PouDeclPane.h"   // 接口 ST 编辑器自检（case 5t）：Decl()->isHidden()
 #include "PrintPaginate.h"   // print/export pagination (pure maths; case 5l)
 #include "SfcEditor.h"
+#include "EditorSettings.h"   // SFC 画布几何那六个数（case 5a2c 的选项判据）
 #include "StPouEditor.h"   // 接口/普通 POU 的 ST 分栏编辑器往返（case 5t）
 #include "StandardLibrary.h"   // StandardLibraryCatalog (criteria for the FBD insert catalog)
 #include "ldmicro.h"           // full definition of StCallPouInfo
@@ -30,6 +31,7 @@
 #include "DiffCore.h"     // 通用 diff 核心（case 5r）
 #include "LdDiff.h"       // LD 梯级级 diff 适配（case 5r）
 #include "SfcDiff.h"      // SFC 元素级 diff 适配（case 5s）
+#include "CfcDiff.h"      // CFC 元件级 diff 适配与归并（case 5s）
 #include "ProjectDiff.h"  // 项目级比较（case 5s）
 #include "drawwindow.h"   // 拖放/带电视图自检：DrawWidget
 #include "export.h"
@@ -1019,6 +1021,266 @@ int RunSelfTest(const QString& samplePath)
         // 已经是初始步 = 没改动（撤销栈里不该留一步空的）
         if (scene.MakeInitialStep(scene.stepById(QStringLiteral("s1"))))
             fail("SFC 重复设同一枚初始步不该算改动");
+    }
+
+    // 5a2c. SFC 插入类命令 + 「选择↔并行」一键切换 + 画布几何选项。
+    // 对侧命令：[CE]InsertTrans(+After) / InsertTransStep / InsertJump(+After) /
+    // ToggleAlternative / ToggleSimultaneous，几何与显示选项在 [E]OptionsHelper。
+    // 判据看拓扑与 Chart() 回写，不看像素；"跳转只能在分支末端"这条对侧报在编译期
+    // （[CO]SFCErrorCollector.cs:228-237 Error.JumpOnlyAtEndOfBranch），所以连编译器
+    // 一起验 —— 画得出来、编不过，不在编辑器里偷偷拦。
+    {
+        auto mkStep = [](const std::string& id, const std::string& name, double y) {
+            ladderapp::SfcStep s;
+            s.id = id;
+            s.name = name;
+            s.initial = (id == "s0");
+            s.y = y;
+            return s;
+        };
+        ladderapp::SfcChart src;
+        src.steps = {mkStep("s0", "Step0", 0), mkStep("s1", "Step1", 200),
+                     mkStep("s2", "Step2", 400)};
+        src.transitions.push_back({"t0", {"s0"}, {"s1"}, "X", 0, "", false});
+        src.transitions.push_back({"t1", {"s1"}, {"s2"}, "Y", 0, "", false});
+
+        // ---- 单插一根转换：插进来就是一根还没接线的横杠 ----
+        // 对侧那条命令不挑焦点类型、也不补端点（[CE]SFCEditor.cs:1912-1970），
+        // 所以"能插但编不过"是原样，我方同形：编译期必须点名这根没接完的杠。
+        {
+            SfcScene scene;
+            scene.LoadChart(src);
+            QString why;
+            if (!scene.InsertBareTransition(scene.stepById(QStringLiteral("s2")), true,
+                                            &why))
+                fail("SFC 单插转换失败: " + why.toStdString());
+            const ladderapp::SfcChart c = scene.Chart();
+            if (c.transitions.size() != 3)
+                fail("SFC 单插转换后应有 3 条转换，实得 " +
+                     std::to_string(c.transitions.size()));
+            bool dangling = false;
+            for (const auto& t : c.transitions)
+                if (t.from.size() == 1 && t.from[0] == "s2" && t.to.empty())
+                    dangling = true;
+            if (!dangling) fail("SFC 单插的转换应当只有源步、目标空着等接线");
+            ladderapp::SfcCompiler sc;
+            const ladderapp::SfcCompileResult r =
+                sc.Compile("Main", c, {"X", "Y"});
+            bool named = false;
+            for (const auto& e : r.errors)
+                if (e.message.find("源步或目标步") != std::string::npos) named = true;
+            if (r.ok || !named)
+                fail("SFC 没接线的转换必须被编译期点名，不该悄悄放过");
+        }
+
+        // ---- 插一对「转换 + 步」：焦点是步 ⇒ 先转换后步；焦点是转换 ⇒ 先步后转换 ----
+        {
+            SfcScene scene;
+            scene.LoadChart(src);
+            QString why;
+            if (!scene.InsertTransStepPair(scene.stepById(QStringLiteral("s1")), true,
+                                           &why))
+                fail("SFC「插入一对（转换 + 步）」失败: " + why.toStdString());
+            const ladderapp::SfcChart c = scene.Chart();
+            if (c.steps.size() != 4 || c.transitions.size() != 3)
+                fail("SFC 插一对后应 4 步 3 转换，实得 steps=" +
+                     std::to_string(c.steps.size()) + " trans=" +
+                     std::to_string(c.transitions.size()));
+            // 焦点是转换：把 s1→s2 那条边拆成「转换 → 新步 → 转换」
+            SfcScene scene2;
+            scene2.LoadChart(src);
+            if (!scene2.InsertTransStepPair(scene2.transById(QStringLiteral("t0")), true,
+                                            &why))
+                fail("SFC 以转换为焦点插一对失败: " + why.toStdString());
+            const ladderapp::SfcChart c2 = scene2.Chart();
+            if (c2.steps.size() != 4)
+                fail("SFC 以转换为焦点插一对应当多出一个步");
+            // 跳转那条没有唯一下游（它后面不接线）⇒ 回绝并给原因
+            SfcScene scene3;
+            scene3.LoadChart(src);
+            QString w3;
+            scene3.InsertJumpTo(scene3.stepById(QStringLiteral("s2")),
+                                scene3.stepById(QStringLiteral("s0")), &w3);
+            SfcTransitionItem* jt = nullptr;
+            for (const auto& t : scene3.Chart().transitions)
+                if (t.jump) jt = scene3.transById(QString::fromStdString(t.id));
+            if (jt == nullptr) {
+                fail("SFC 跳转没建成（jump 标记找不到）");
+            } else if (scene3.InsertTransStepPair(jt, true, &w3) || w3.isEmpty()) {
+                fail("SFC 以跳转为焦点插一对应当回绝并说清原因");
+            }
+        }
+
+        // ---- 跳转 + 编译期的「只能在分支末端」----
+        {
+            SfcScene scene;
+            scene.LoadChart(src);
+            QString why;
+            // s2 是这一路的末端（它没有别的出路）⇒ 建成、编译过
+            if (!scene.InsertJumpTo(scene.stepById(QStringLiteral("s2")),
+                                    scene.stepById(QStringLiteral("s0")), &why))
+                fail("SFC 建跳转失败: " + why.toStdString());
+            ladderapp::SfcChart c = scene.Chart();
+            int jumps = 0;
+            for (const auto& t : c.transitions) if (t.jump) ++jumps;
+            if (jumps != 1) fail("SFC 跳转应当恰好建成一条、带 jump 标记");
+            ladderapp::SfcCompiler sc;
+            const ladderapp::SfcCompileResult ok = sc.Compile("Main", c, {"X", "Y"});
+            if (!ok.ok) {
+                std::string first;
+                for (const auto& e : ok.errors) first += e.message + "; ";
+                fail("SFC 末端跳转应当编得过，实际: " + first);
+            }
+            // 跳回自己 ⇒ 编辑器就回绝（这不是"编不过"，是根本不该建）
+            QString self;
+            if (scene.InsertJumpTo(scene.stepById(QStringLiteral("s2")),
+                                   scene.stepById(QStringLiteral("s2")), &self) ||
+                self.isEmpty())
+                fail("SFC 跳回自己应当回绝并给原因");
+
+            // s1 除了跳转还有 t1 这条出路 ⇒ 编译期点名（对侧同一条判据）
+            SfcScene scene2;
+            scene2.LoadChart(src);
+            QString why2;
+            scene2.InsertJumpTo(scene2.stepById(QStringLiteral("s1")),
+                                scene2.stepById(QStringLiteral("s0")), &why2);
+            const ladderapp::SfcCompileResult r2 =
+                sc.Compile("Main", scene2.Chart(), {"X", "Y"});
+            bool endNamed = false;
+            for (const auto& e : r2.errors)
+                if (e.message.find("分支末端") != std::string::npos) endNamed = true;
+            if (r2.ok || !endNamed)
+                fail("SFC 非末端的跳转必须被编译期点名「跳转只能放在分支末端」");
+        }
+
+        // ---- 选择 ↔ 并行 一键切 ----
+        {
+            ladderapp::SfcChart two;
+            two.steps = {mkStep("s0", "Step0", 0), mkStep("s1", "Step1", 200),
+                         mkStep("s2", "Step2", 200)};
+            two.transitions.push_back({"t0", {"s0"}, {"s1"}, "A", 0, "", false});
+            two.transitions.push_back({"t1", {"s0"}, {"s2"}, "B", 0, "", false});
+            SfcScene scene;
+            scene.LoadChart(two);
+            QString why;
+            // 选择 → 并行：两条腿并成一条多目标横杠，条件不同 ⇒ AND 串起来
+            if (!scene.ToggleBranchParallel(scene.transById(QStringLiteral("t0")),
+                                            true, &why))
+                fail("SFC「转为并行分支」失败: " + why.toStdString());
+            ladderapp::SfcChart c = scene.Chart();
+            if (c.transitions.size() != 1 || c.transitions[0].to.size() != 2)
+                fail("SFC 转并行后应剩一条两目标的转换，实得 trans=" +
+                     std::to_string(c.transitions.size()));
+            // 顺序按腿的图形序（焦点那条排在前）：这里焦点是 t0(条件 A)
+            if (c.transitions[0].condition != "A AND B")
+                fail("SFC 并腿时两条不同条件应 AND 起来，实得 " +
+                     c.transitions[0].condition);
+            // 并行 → 选择：再点一次拆回两条腿，条件各自沿用
+            if (!scene.ToggleBranchParallel(scene.transById(
+                    QString::fromStdString(c.transitions[0].id)), false, &why))
+                fail("SFC「转为选择分支」失败: " + why.toStdString());
+            c = scene.Chart();
+            if (c.transitions.size() != 2)
+                fail("SFC 拆腿后应回到两条转换，实得 " +
+                     std::to_string(c.transitions.size()));
+            bool allSingle = true;
+            for (const auto& t : c.transitions)
+                if (t.to.size() != 1 || t.from.size() != 1) allSingle = false;
+            if (!allSingle) fail("SFC 拆出来的腿应当都是单源单汇");
+            // 只有一条腿时不叫分支 ⇒ 回绝并说清
+            ladderapp::SfcChart one;
+            one.steps = {mkStep("s0", "Step0", 0), mkStep("s1", "Step1", 200)};
+            one.transitions.push_back({"t0", {"s0"}, {"s1"}, "A", 0, "", false});
+            SfcScene scene2;
+            scene2.LoadChart(one);
+            QString w2;
+            if (scene2.ToggleBranchParallel(scene2.transById(QStringLiteral("t0")),
+                                            true, &w2) || w2.isEmpty())
+                fail("SFC 单腿不该能「转为并行分支」，且要给出原因");
+        }
+
+        // ---- 画布几何选项（对侧 [E]OptionsHelper StepWidth/StepHeight/…）----
+        // 改数字要真的换到图元边界上：boundingRect 是新算的，但场景里的旧边界只有
+        // 图元自己 prepareGeometryChange 才会更新 —— 少那一步就是"改了没反应"。
+        {
+            SfcScene scene;
+            scene.LoadChart(src);
+            SfcStepItem* it = scene.stepById(QStringLiteral("s0"));
+            // 连线端点是"算好后写进图元"的（不像 boundingRect 那样现算），拿它当探针
+            // 才判得出"几何换了、连线没跟着重算"这一步
+            auto linkSum = [&scene]() -> double {
+                double s = 0.0;
+                for (QGraphicsItem* gi : scene.items()) {
+                    auto* lk = dynamic_cast<SfcLinkItem*>(gi);
+                    if (lk == nullptr || lk->path().isEmpty()) continue;
+                    s += lk->path().boundingRect().center().x();
+                }
+                return s;
+            };
+            if (it == nullptr) {
+                fail("SFC 几何选项判据拿不到步图元");
+            } else {
+                const qreal w0 = it->boundingRect().width();
+                const qreal h0 = it->ItemHeight();
+                const double links0 = linkSum();
+                ladderapp::EditorSettings::SetSfcGeometry(200, 60, 30, 80, 10, 40);
+                scene.RefreshGeometry();
+                const qreal w1 = it->boundingRect().width();
+                const qreal h1 = it->ItemHeight();
+                const double links1 = linkSum();
+                if (w1 <= w0 || h1 <= h0)
+                    fail("SFC 几何选项没换到图元边界上（步宽/高应随选项变）");
+                if (qAbs(links1 - links0) < 5.0)
+                    fail("SFC 步变宽了但连线没跟着重算（RefreshGeometry 少了 updateLinks）");
+                // 限定符留位 40px：动作块右侧按它留位（0 = 按文本实测）
+                if (ladderapp::EditorSettings::SfcQualifierWidth() != 40)
+                    fail("SFC 限定符留位没写进内存态");
+                ladderapp::EditorSettings::SetSfcGeometry(120, 40, 20, 48, 6, 0);
+                scene.RefreshGeometry();
+                if (qAbs(it->boundingRect().width() - w0) > 0.5)
+                    fail("SFC 几何选项回默认后步宽没回到原值");
+                if (qAbs(linkSum() - links0) > 0.5)
+                    fail("SFC 几何选项回默认后连线没回到原位");
+            }
+        }
+
+        // ---- 动作挂接的插入位次（对侧只有"贴着焦点插"，没有上移/下移命令）----
+        // 规则本体是 SfcActionInsertIndex 那条算术；步对话框按它插行，模态框本身
+        // 驱动不了，所以规则单独留出来判。存盘次序 = 这个表的次序（列表不重排）。
+        {
+            if (SfcActionInsertIndex(3, 1, false) != 1)
+                fail("动作插入位次：「之前」应当落在焦点行本身");
+            if (SfcActionInsertIndex(3, 1, true) != 2)
+                fail("动作插入位次：「之后」应当落在焦点行之后一行");
+            if (SfcActionInsertIndex(3, -1, false) != 0)
+                fail("动作插入位次：焦点不在动作行上时「之前」= 表头");
+            if (SfcActionInsertIndex(3, -1, true) != 3)
+                fail("动作插入位次：焦点不在动作行上时「之后」= 表尾");
+            if (SfcActionInsertIndex(0, 0, true) != 0 ||
+                SfcActionInsertIndex(0, 0, false) != 0)
+                fail("动作插入位次：空表只能落在 0");
+            if (SfcActionInsertIndex(2, 5, true) != 2)
+                fail("动作插入位次：越界的焦点行要退回表尾，不能插到表外");
+
+            // 列表次序就是存盘次序：三枚挂接按画布上的次序进 Chart()，
+            // 不被"按名字重排"悄悄改掉（对侧重排的是它自己的代码生成段，不是这一层）
+            SfcScene scene;
+            ladderapp::SfcChart src;
+            ladderapp::SfcStep s0;
+            s0.id = "s0";
+            s0.name = "Step0";
+            s0.initial = true;
+            s0.actions = {{"ActB", "N", ""}, {"ActA", "N", ""}, {"ActC", "N", ""}};
+            src.steps = {s0};
+            scene.LoadChart(src);
+            const ladderapp::SfcChart c = scene.Chart();
+            if (c.steps.size() != 1 || c.steps[0].actions.size() != 3)
+                fail("动作挂接往返后行数不对");
+            else if (c.steps[0].actions[0].action != "ActB" ||
+                     c.steps[0].actions[1].action != "ActA" ||
+                     c.steps[0].actions[2].action != "ActC")
+                fail("动作挂接的顺序被改写了（存盘次序应当 = 列表次序）");
+        }
     }
 
     // 5a3. SFC diagnostic attachment (CODESYS MessageIndication equivalent): badges must resolve to
@@ -2563,6 +2825,105 @@ int RunSelfTest(const QString& samplePath)
                 fail("diff：梯级内下钻的计数不对");
         }
 
+        // 回写（对侧 NWLEmbeddedDiffViewer.Finish(bCommit) 的那一步）：钉的是
+        // "每一格最终取哪一侧"，不是按钮外观 —— 对侧的写回就是整表重建，一格
+        // 被接受也照样全表重铺，未处理的格靠"取左"自然落回原样。
+        {
+            const diffcore::Result base =
+                diffcore::Compare({"a", "b", "c"}, {"a", "x", "c", "d"});
+            std::vector<diffcore::VirtualSlot> v = diffcore::VirtualLeft(base);
+            if (v.size() != 3)
+                fail("回写：一格没处理时虚拟左应当就是左表（3 格）");
+            if (diffcore::IsDirty(base) || diffcore::AcceptedCount(base) != 0)
+                fail("回写：刚算出来的结果不该已经是脏的");
+            if (diffcore::PendingCount(base) != base.diffCount())
+                fail("回写：待处理数应当等于差异数");
+
+            diffcore::Result r = base;
+            r.accepts[1] = diffcore::AcceptAccepted;   // 采纳那处"修改"
+            v = diffcore::VirtualLeft(r);
+            if (v.size() != 3) fail("回写：接受一处修改不该改变格数");
+            if (v.empty() || v[0].left != 0) fail("回写：相同的格应当取左");
+            if (v.size() < 2 || v[1].left != -1 || v[1].right != 1)
+                fail("回写：被接受的那格要取右方，其余仍取左");
+            if (!diffcore::IsDirty(r) || diffcore::AcceptedCount(r) != 1)
+                fail("回写：接受一格之后结果就该是脏的");
+
+            // 全部接受 ⇒ 虚拟左就是右表（右独有的进来、左独有的出去）
+            diffcore::Result all = base;
+            diffcore::SetAllAccepts(all, diffcore::AcceptAccepted);
+            if (diffcore::VirtualLeft(all).size() != 4)
+                fail("回写：全部接受后应当等于右表格数（4 格）");
+
+            // 全部拒绝与"没处理"逐格同形：对侧的接受态只真写过 0/1，拒绝就是
+            // 明确保留本地，回写结果与不点一样（但态要留痕，见 DiffView 的 ✓/✗）
+            diffcore::Result rej = base;
+            diffcore::SetAllAccepts(rej, diffcore::AcceptRejected);
+            const std::vector<diffcore::VirtualSlot> vr = diffcore::VirtualLeft(rej);
+            const std::vector<diffcore::VirtualSlot> vp = diffcore::VirtualLeft(base);
+            if (vr.size() != vp.size())
+                fail("回写：全部拒绝的格数应当与未处理一致");
+            for (std::size_t i = 0; i < vr.size() && i < vp.size(); ++i)
+                if (vr[i].left != vp[i].left || vr[i].right != vp[i].right)
+                    fail("回写：全部拒绝应当逐格等于保留本地");
+            if (diffcore::IsDirty(rej)) fail("回写：全是拒绝不该算脏");
+
+            // 采纳"对方的删除"：左独有那一格被接受之后不再产出
+            const diffcore::Result del = diffcore::Compare({"a", "b", "c"}, {"a", "c"});
+            diffcore::Result d1 = del;
+            d1.accepts[1] = diffcore::AcceptAccepted;
+            if (diffcore::VirtualLeft(d1).size() != 2)
+                fail("回写：采纳删除后应当只剩两格");
+            if (diffcore::VirtualLeft(del).size() != 3)
+                fail("回写：不处理时左独有那一格必须还在");
+
+            // SetAllAccepts 只作用差异行：相同的格不该被"全部接受"改动
+            diffcore::Result s = diffcore::Compare({"a", "b"}, {"a", "b"});
+            diffcore::SetAllAccepts(s, diffcore::AcceptAccepted);
+            for (const diffcore::Accept a : s.accepts)
+                if (a != diffcore::AcceptPending) {
+                    fail("回写：相同的格不该被全部接受改掉");
+                    break;
+                }
+        }
+
+        // LD 归并：整表重建出来的 Program 与逐格取舍一致（右方新增要被带进来）
+        {
+            auto rung = [](const QString& name) {
+                QJsonObject r;
+                r[QStringLiteral("RungName")] = name;
+                r[QStringLiteral("Leafs")] = QJsonArray();
+                return QJsonValue(r);
+            };
+            const QJsonArray L{rung(QStringLiteral("A")), rung(QStringLiteral("B")),
+                               rung(QStringLiteral("C"))};
+            const QJsonArray R{rung(QStringLiteral("A")), rung(QStringLiteral("B2")),
+                               rung(QStringLiteral("C")), rung(QStringLiteral("D"))};
+            const auto nameAt = [](const QJsonArray& a, int i) {
+                return i < a.size()
+                           ? a.at(i).toObject().value(QStringLiteral("RungName")).toString()
+                           : QStringLiteral("<无>");
+            };
+            diffcore::Result r = diffcore::Compare(lddiff::RungKeys(L, false, false),
+                                                  lddiff::RungKeys(R, false, false));
+            QJsonArray merged =
+                lddiff::MergeProgram(L, R, diffcore::VirtualLeft(r));
+            if (merged.size() != L.size())
+                fail("回写：LD 未处理时归并结果应当就是左表");
+            for (int i = 0; i < merged.size() && i < L.size(); ++i)
+                if (nameAt(merged, i) != nameAt(L, i))
+                    fail("回写：LD 未处理的归并内容应当与左表逐条相同");
+
+            diffcore::SetAllAccepts(r, diffcore::AcceptAccepted);
+            merged = lddiff::MergeProgram(L, R, diffcore::VirtualLeft(r));
+            if (merged.size() != R.size())
+                fail("回写：LD 全部接受后应当等于右表");
+            if (nameAt(merged, 1) != QStringLiteral("B2"))
+                fail("回写：LD 采纳的修改梯级应当是右方那一份");
+            if (nameAt(merged, 3) != QStringLiteral("D"))
+                fail("回写：LD 采纳的新增梯级没有被带进来");
+        }
+
         if (failures == before)
             std::fprintf(stderr, "selftest: 差异核心与 LD 适配 OK\n");
     }
@@ -2646,6 +3007,139 @@ int RunSelfTest(const QString& samplePath)
                 fail("diff：SFC 元素计数不对");
         }
 
+        // 回写：SFC 的键表是"三张数组串成一条"（步→转换→动作），所以归并结果
+        // 必须分回各自的表 —— 采纳过来的动作不能落进步数组。
+        {
+            QJsonObject a, b;
+            QJsonArray sa, sb, ta, tb, aa, ab;
+            sa.append(step(QStringLiteral("s0"), QStringLiteral("Start"), 0, 0));
+            sa.append(step(QStringLiteral("s1"), QStringLiteral("Wait"), 0, 40));
+            sb.append(step(QStringLiteral("s0"), QStringLiteral("Start"), 0, 0));
+            sb.append(step(QStringLiteral("s1"), QStringLiteral("Hold"), 0, 40));
+            QJsonObject t0;
+            t0[QStringLiteral("id")] = QStringLiteral("t0");
+            t0[QStringLiteral("condition")] = QStringLiteral("TRUE");
+            ta.append(t0);
+            tb.append(t0);
+            QJsonObject act;
+            act[QStringLiteral("name")] = QStringLiteral("Act");
+            act[QStringLiteral("body")] = QStringLiteral("x := 1;");
+            QJsonObject act2 = act;
+            act2[QStringLiteral("body")] = QStringLiteral("x := 2;");
+            aa.append(act);
+            ab.append(act2);
+            a[QStringLiteral("steps")] = sa;
+            a[QStringLiteral("transitions")] = ta;
+            a[QStringLiteral("actions")] = aa;
+            b[QStringLiteral("steps")] = sb;
+            b[QStringLiteral("transitions")] = tb;
+            b[QStringLiteral("actions")] = ab;
+
+            diffcore::Result r = diffcore::Compare(sfcdiff::ChartKeys(a, false, false),
+                                                   sfcdiff::ChartKeys(b, false, false));
+            if (r.changes != 2 || r.additions != 0 || r.deletions != 0)
+                fail("回写：SFC 两份图的改动/计数不对（步改名 + 动作改体）");
+
+            QJsonObject m = sfcdiff::MergeChart(a, b, diffcore::VirtualLeft(r),
+                                                false, false);
+            if (sfcdiff::StepsOf(m).size() != 2 ||
+                sfcdiff::TransitionsOf(m).size() != 1)
+                fail("回写：SFC 未处理时归并结果应当就是左图");
+            if (m.value(QStringLiteral("steps")).toArray().at(1).toObject()
+                    .value(QStringLiteral("name")).toString() !=
+                QStringLiteral("Wait"))
+                fail("回写：SFC 没点接受的步不该被换成右图那份");
+
+            diffcore::SetAllAccepts(r, diffcore::AcceptAccepted);
+            m = sfcdiff::MergeChart(a, b, diffcore::VirtualLeft(r), false, false);
+            if (sfcdiff::StepsOf(m).size() != 2 ||
+                sfcdiff::TransitionsOf(m).size() != 1 ||
+                sfcdiff::ElementCount(m) != 4)
+                fail("回写：SFC 全部接受后三张表的规模应当对得上");
+            if (m.value(QStringLiteral("steps")).toArray().at(1).toObject()
+                    .value(QStringLiteral("name")).toString() !=
+                QStringLiteral("Hold"))
+                fail("回写：SFC 采纳的步应当换成右图那一份");
+            if (m.value(QStringLiteral("actions")).toArray().at(0).toObject()
+                    .value(QStringLiteral("body")).toString() !=
+                QStringLiteral("x := 2;"))
+                fail("回写：SFC 采纳的动作没有落回 actions 表");
+        }
+
+        // CFC 回写：整图重建（对侧 CFCEmbeddedDiffViewer.Finish 是 Items.Clear()
+        // 再把虚拟左逐条加回去）。判据四件事：页不进键表但必须留着、元件/连线按
+        // 格取侧、连线几何跟着连线走（被采纳掉的连线不能留一份没人认领的折线）、
+        // 发号器取两侧水位（采纳过来的元件带着右方的 id）。
+        {
+            auto box = [](long id, const std::string& block) {
+                ladderapp::CfcElement e;
+                e.id = id;
+                e.kind = ladderapp::cfc::Box;
+                e.EnsureTextSlots();
+                e.setName(block);
+                return e;
+            };
+            auto page = [](long id) {
+                ladderapp::CfcElement p;
+                p.id = id;
+                p.kind = ladderapp::cfc::Page;
+                p.EnsureTextSlots();
+                p.setName("PAGE");
+                return p;
+            };
+            ladderapp::CfcGraph l, r;
+            l.items = { page(1), box(2, "ADD"), box(3, "MUL") };
+            l.connections = { {10, 21, 31}, {11, 22, 32} };
+            ladderapp::CfcRoutingPath pa, pb;
+            pa.connectionId = 10; pa.points = { {1, 1, false, true} };
+            pb.connectionId = 11; pb.points = { {2, 2, false, true} };
+            l.paths = { pa, pb };
+            l.nextId = 100;
+            r.items = { page(1), box(2, "ADD"), box(3, "SUB"), box(9, "AND") };
+            r.connections = { {10, 21, 31} };
+            r.nextId = 500;
+
+            const std::vector<cfcdiff::Entry> le = cfcdiff::GraphEntries(l);
+            const std::vector<cfcdiff::Entry> re = cfcdiff::GraphEntries(r);
+            // 页不进键表：左 3 个 item 只出 2 条 E: 键，再加 2 条 C: 键
+            if (le.size() != 4) fail("回写：CFC 键表条数不对（页不该进表）");
+            bool pageIn = false;
+            for (const auto& e : le) if (e.kind == 'E' && e.index == 0) pageIn = true;
+            if (pageIn) fail("回写：CFC 的页被算进了键表");
+            if (re.size() != 4 || le[3].kind != 'C')
+                fail("回写：CFC 连线键表走法不对");
+
+            diffcore::Result cr = diffcore::Compare(
+                std::vector<std::string>{ le[0].key, le[1].key, le[2].key, le[3].key },
+                std::vector<std::string>{ re[0].key, re[1].key, re[2].key, re[3].key });
+            if (cr.changes != 1 || cr.additions != 1 || cr.deletions != 1)
+                fail("回写：CFC 对照的四态计数不对（改一枚、新增一枚、少一条连线）");
+
+            // 未处理 ⇒ 逐格取左：图应当与左图同形（页 + ADD + MUL、两条连线、两条几何）
+            ladderapp::CfcGraph m = cfcdiff::MergeGraph(l, r, diffcore::VirtualLeft(cr));
+            if (m.items.size() != 3 || m.connections.size() != 2 || m.paths.size() != 2)
+                fail("回写：CFC 未处理时归并结果应当就是左图");
+            if (m.items.empty() || m.items[0].kind != ladderapp::cfc::Page)
+                fail("回写：CFC 归并后页没留在表头");
+            if (m.nextId != 500) fail("回写：CFC 发号器没取两侧水位");
+
+            // 全部接受 ⇒ 取右：SUB 顶掉 MUL、AND 进来、11 号连线连同它的折线一起没了
+            diffcore::SetAllAccepts(cr, diffcore::AcceptAccepted);
+            m = cfcdiff::MergeGraph(l, r, diffcore::VirtualLeft(cr));
+            if (m.items.size() != 4 || m.connections.size() != 1 || m.paths.size() != 1)
+                fail("回写：CFC 全部接受后的规模不对（页+3 元件、1 连线、1 几何）");
+            bool hasSub = false, hasAnd = false, stillMul = false;
+            for (const auto& e : m.items) {
+                if (e.name() == "SUB") hasSub = true;
+                if (e.name() == "AND") hasAnd = true;
+                if (e.name() == "MUL") stillMul = true;
+            }
+            if (!hasSub || !hasAnd || stillMul)
+                fail("回写：CFC 采纳的改动没落到图上（SUB/AND 该有、MUL 该没）");
+            if (!m.paths.empty() && m.paths[0].connectionId != 10)
+                fail("回写：CFC 留下的连线几何不是那条还活着的连线");
+        }
+
         // Project compare: added / deleted POU on either side.
         {
             ladderapp::ProjectDoc l, r;
@@ -2686,7 +3180,7 @@ int RunSelfTest(const QString& samplePath)
         }
 
         if (failures == before)
-            std::fprintf(stderr, "selftest: SFC 与工程比较 OK\n");
+            std::fprintf(stderr, "selftest: SFC/CFC 与工程比较 OK\n");
     }
 
     // 5t. OOP M2 INTERFACE in the ST POU editor. An interface has no declaration section:

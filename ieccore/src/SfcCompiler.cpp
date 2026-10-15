@@ -399,6 +399,30 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 if (bad) continue;
                 if (t.condition.find_first_not_of(" \t\r\n") == std::string::npos)
                     err(pfx + "转换 " + t.id, "转换条件不能为空", el);
+                // ---- 跳转的落点（对侧 [CO]SFCErrorCollector.cs:228-237）----
+                // "Jumps may only be used at the end of a branch!"：跳转就是"这一路
+                // 到此为止，改从别处续"，所以源步除了这条跳转不能再有别的出路。对侧
+                // 报在编译期而不是拦在编辑动作上（画得出来、编不过），我方同形 ——
+                // 编辑器里那条命令照样能点，理由在这里点名。
+                if (t.jump) {
+                    if (t.from.size() != 1)
+                        err(pfx + "转换 " + t.id,
+                            "跳转只能有一个源步（跳转是「这一路到此为止」，"
+                            "多源汇合之后再跳要说清从哪一步跳）", el);
+                    if (t.to.size() != 1)
+                        err(pfx + "转换 " + t.id,
+                            "跳转必须恰有 1 个目标步（箭头指向的那一步），现在是 " +
+                                std::to_string(t.to.size()) + " 个", el);
+                    int outs = 0;
+                    for (const auto& o : ch.transitions)
+                        for (const auto& f : o.from)
+                            if (f == t.from[0]) ++outs;
+                    if (t.from.size() == 1 && outs > 1)
+                        err(pfx + "转换 " + t.id,
+                            "跳转只能放在分支末端：步 " + t.from[0] + " 除了这条跳转还有 " +
+                                std::to_string(outs - 1) +
+                                " 条出路（要么把别的出路接到别处，要么这条不该是跳转）", el);
+                }
             }
             for (const auto& s : ch.steps)
                 if (!s.subchart.steps.empty())

@@ -103,6 +103,7 @@
 #include "ProjectExplorer.h"
 #include "SelfTest.h"
 #include "DiffView.h"      // 工具→比较 POU… 的嵌入 diff 视图（闸门 lddiff）
+#include "LdDiff.h"        // 回写闸门要按同一条路算梯级键表与归并结果（GateCaseDiffApply）
 #include "SfcDiff.h"       // SFC 元素级 diff 适配（闸门 sfcdiff）
 #include "ProjectDiff.h"   // 项目级比较（闸门 prjdiff）
 #include "export.h"
@@ -11680,6 +11681,8 @@ static int GateCaseIaSwitches(EditorWindow& window, UiFilm& film)
     int seen = 0, mismatch = 0;
     bool flipped = false, restored = false;
     bool iconFlipped = false, iconRestored = false;
+    int sfcSeen = 0, sfcMismatch = 0;
+    bool sfcFlipped = false, sfcRestored = false;
     const QSettings settings;
     const bool diskValue = settings.value(QStringLiteral("ld/iaKeywordCategory"), true).toBool();
     QTimer closer;
@@ -11716,6 +11719,34 @@ static int GateCaseIaSwitches(EditorWindow& window, UiFilm& film)
                 iconBox->setChecked(mem);
                 iconRestored = ladderapp::EditorSettings::FbdShowBoxIcon() == mem;
             }
+            // ---- SFC 画布几何那六个数（对侧 [E]OptionsHelper 的 StepWidth…）----
+            // 判据只看接线：控件齐、初值 = 内存态、翻一个数内存态跟着翻（改一个就
+            // 整组交回 + 广播）、翻回去不留会话残留。真换装到图元边界那一条在
+            // selftest 5a2c 里判（那不需要模态框）。
+            const char* kSpins[] = {"owSfcStepWidth", "owSfcStepHeight",
+                                    "owSfcActionHeight", "owSfcTransWidth",
+                                    "owSfcTransHeight", "owSfcQualifierWidth"};
+            const int memVals[] = {ladderapp::EditorSettings::SfcStepWidth(),
+                                   ladderapp::EditorSettings::SfcStepHeight(),
+                                   ladderapp::EditorSettings::SfcActionHeight(),
+                                   ladderapp::EditorSettings::SfcTransWidth(),
+                                   ladderapp::EditorSettings::SfcTransHeight(),
+                                   ladderapp::EditorSettings::SfcQualifierWidth()};
+            QSpinBox* stepSpin = nullptr;
+            for (int i = 0; i < 6; ++i) {
+                auto* sp = d->findChild<QSpinBox*>(QString::fromLatin1(kSpins[i]));
+                if (sp == nullptr) continue;
+                ++sfcSeen;
+                if (sp->value() != memVals[i]) ++sfcMismatch;
+                if (qstrcmp(kSpins[i], "owSfcStepWidth") == 0) stepSpin = sp;
+            }
+            if (stepSpin != nullptr) {
+                const int mem = ladderapp::EditorSettings::SfcStepWidth();
+                stepSpin->setValue(mem + 10);
+                sfcFlipped = ladderapp::EditorSettings::SfcStepWidth() == mem + 10;
+                stepSpin->setValue(mem);
+                sfcRestored = ladderapp::EditorSettings::SfcStepWidth() == mem;
+            }
             d->reject();   // 只读：设置必须原样留在盘上
             return;
         }
@@ -11725,9 +11756,12 @@ static int GateCaseIaSwitches(EditorWindow& window, UiFilm& film)
     PumpEvents(900);
     closer.stop();
     std::printf("uitest[iasw]: 选项页开关组 控件=%d/6 初值不符=%d 翻转生效=%s 回读恢复=%s "
-                "图标翻转=%s 图标回读=%s\n",
+                "图标翻转=%s 图标回读=%s SFC几何控件=%d/6 几何初值不符=%d 几何翻转=%s "
+                "几何回读=%s\n",
                 seen, mismatch, flipped ? "是" : "否", restored ? "是" : "否",
-                iconFlipped ? "是" : "否", iconRestored ? "是" : "否");
+                iconFlipped ? "是" : "否", iconRestored ? "是" : "否",
+                sfcSeen, sfcMismatch, sfcFlipped ? "是" : "否",
+                sfcRestored ? "是" : "否");
     std::fflush(stdout);
     if (seen != 6) {
         std::fprintf(stderr, "uitest[iasw]: 选项页开关缺件（实得 %d/6）\n", seen);
@@ -11745,6 +11779,284 @@ static int GateCaseIaSwitches(EditorWindow& window, UiFilm& film)
         std::fprintf(stderr, "uitest[iasw]: 盒图标勾选没接进 EditorSettings 的读写\n");
         ++bad;
     }
+    if (sfcSeen != 6) {
+        std::fprintf(stderr, "uitest[iasw]: 选项页缺 SFC 几何控件（实得 %d/6）\n", sfcSeen);
+        ++bad;
+    }
+    if (sfcMismatch != 0) {
+        std::fprintf(stderr, "uitest[iasw]: SFC 几何控件初值与内存态不一致\n");
+        ++bad;
+    }
+    if (!sfcFlipped || !sfcRestored) {
+        std::fprintf(stderr, "uitest[iasw]: 改一个几何数字没整组交回 EditorSettings\n");
+        ++bad;
+    }
+    film.Grab();
+    return bad;
+}
+
+// SFC 画布几何选项的**整条链**：内存态 → EditorSettings 广播 → SfcEditor::
+// ApplyCanvasSettings → SfcScene::RefreshGeometry（逐个图元重报边界 + 重算连线）。
+// 选项页那半（控件齐、初值、改一个整组交回）由 uitest[iasw] 判，这里判"改了之后
+// 画布真的跟着变"。探针取**连线**：步的 boundingRect 是现算的（图元自己按新数字画，
+// 光看它判不出链断没断），而连线端点是"算好后写进图元"的 —— 少了那次重算，步变宽
+// 了、连线还接在老边界的中线上，正是"改了选项画布不对劲"的那个表现。
+static int GateCaseSfcOptions(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    window.openPou(QStringLiteral("SfcMain"));
+    PumpEvents(300);
+
+    SfcScene* scene = nullptr;
+    for (QGraphicsView* v : window.findChildren<QGraphicsView*>()) {
+        if (v == nullptr || v->scene() == nullptr) continue;
+        scene = qobject_cast<SfcScene*>(v->scene());
+        if (scene != nullptr) break;
+    }
+    if (scene == nullptr) {
+        std::fprintf(stderr, "uitest[sfcopts]: 打不开 SFC 画布（SfcMain 页没建出场景）\n");
+        return 1;
+    }
+    const ladderapp::SfcChart chart = scene->Chart();
+    if (chart.steps.empty() || chart.transitions.empty()) {
+        std::fprintf(stderr, "uitest[sfcopts]: SfcMain 的图里没有步/转换，判不了几何\n");
+        return 1;
+    }
+    SfcStepItem* it = scene->stepById(QString::fromStdString(chart.steps[0].id));
+    if (it == nullptr) {
+        std::fprintf(stderr, "uitest[sfcopts]: 按 id 找不到步图元\n");
+        return 1;
+    }
+    // 取一条与"这一步"相连的连线做探针（端点必须真的会随步宽移动）
+    auto firstLinkX = [&]() -> qreal {
+        for (QGraphicsItem* gi : scene->items()) {
+            auto* lk = dynamic_cast<SfcLinkItem*>(gi);
+            if (lk == nullptr || lk->path().isEmpty()) continue;
+            return lk->path().boundingRect().center().x();
+        }
+        return -1.0;
+    };
+
+    const int w0 = ladderapp::EditorSettings::SfcStepWidth();
+    const int h0 = ladderapp::EditorSettings::SfcStepHeight();
+    const qreal beforeW = it->boundingRect().width();
+    const qreal beforeH = it->ItemHeight();
+    const qreal linkBefore = firstLinkX();
+    auto apply = [](int stepW, int stepH) {
+        ladderapp::EditorSettings::SetSfcGeometry(
+            stepW, stepH, ladderapp::EditorSettings::SfcActionHeight(),
+            ladderapp::EditorSettings::SfcTransWidth(),
+            ladderapp::EditorSettings::SfcTransHeight(),
+            ladderapp::EditorSettings::SfcQualifierWidth());
+        ladderapp::EditorSettings::NotifyEditors();
+    };
+    apply(w0 + 60, h0 + 20);
+    PumpEvents(150);
+    const qreal afterW = it->boundingRect().width();
+    const qreal afterH = it->ItemHeight();
+    const qreal linkAfter = firstLinkX();
+    const bool grew = afterW > beforeW + 20.0 && afterH > beforeH + 5.0;
+    const bool linkMoved = linkBefore >= 0.0 && linkAfter >= 0.0 &&
+                           qAbs(linkAfter - linkBefore) > 5.0;
+
+    // 回默认：边界与连线都要回到改动前那个值（不是"变小一点就行"）
+    apply(w0, h0);
+    PumpEvents(150);
+    const bool restored =
+        qAbs(it->boundingRect().width() - beforeW) < 0.5 &&
+        qAbs(it->ItemHeight() - beforeH) < 0.5 &&
+        qAbs(firstLinkX() - linkBefore) < 1.0;
+
+    std::printf("uitest[sfcopts]: 步宽 %.0f→%.0f 步高 %.0f→%.0f 跟着变=%s "
+                "连线中线 %.1f→%.1f 重算=%s 回默认=%s\n",
+                beforeW, afterW, beforeH, afterH, grew ? "是" : "否",
+                linkBefore, linkAfter, linkMoved ? "是" : "否",
+                restored ? "是" : "否");
+    std::fflush(stdout);
+    if (!grew) {
+        std::fprintf(stderr, "uitest[sfcopts]: 几何选项没换到画布上\n");
+        ++bad;
+    }
+    if (!linkMoved) {
+        std::fprintf(stderr, "uitest[sfcopts]: 步变宽了但连线没跟着重算（缺 RefreshGeometry 就是这个表现）\n");
+        ++bad;
+    }
+    if (!restored) {
+        std::fprintf(stderr, "uitest[sfcopts]: 回默认后画布/连线没回到原值\n");
+        ++bad;
+    }
+    film.Grab();
+    return bad;
+}
+
+// 差异回写的**端到端**判据。比较对话框是模态的、无人值守点不动，所以这里临时换上
+// 一份"两个 LD POU"的合成工程，直接调宿主那条写回路（「应用并关闭」按钮走的就是
+// 同一个 EditorWindow::applyPouDiff），核完再把原工程换回来。
+// 判的是"文档里真变成了什么"：未处理=保本地、采纳对方的删除、接受的新增要进来、
+// 右方一字不动、行号与文档不符时必须拒写。
+static int GateCaseDiffApply(EditorWindow& window, UiFilm& film)
+{
+    int bad = 0;
+    const QString orig = window.projectFilePath();
+
+    auto rung = [](const QString& tag) {
+        QJsonObject contact;
+        contact[QStringLiteral("Name")] = tag;
+        contact[QStringLiteral("Negated")] = 0;
+        QJsonObject leaf;
+        leaf[QStringLiteral("Contacts")] = contact;
+        leaf[QStringLiteral("Type")] = 16;
+        QJsonArray leafs;
+        leafs.append(leaf);
+        QJsonObject r;
+        r[QStringLiteral("Leafs")] = leafs;
+        r[QStringLiteral("Type")] = 2;
+        return r;
+    };
+    auto bodyOf = [&rung](const QStringList& tags) {
+        QJsonArray prog;
+        for (const QString& t : tags) prog.append(rung(t));
+        QJsonObject o;
+        o[QStringLiteral("Program")] = prog;
+        return nlohmann::json::parse(QJsonDocument(o).toJson(QJsonDocument::Compact)
+                                         .toStdString(),
+                                     nullptr, false);
+    };
+    auto pou = [&bodyOf](const QString& name, const QStringList& tags) {
+        ladderapp::PouDoc p;
+        p.name = name.toStdString();
+        p.language = ladderapp::PouLanguage::Ld;
+        p.ladder = bodyOf(tags);
+        return p;
+    };
+    const QStringList leftTags{QStringLiteral("A"), QStringLiteral("B"),
+                               QStringLiteral("C")};
+    const QStringList rightTags{QStringLiteral("A"), QStringLiteral("B2"),
+                                QStringLiteral("C"), QStringLiteral("D")};
+    ladderapp::ProjectDoc doc;
+    doc.pous.push_back(pou(QStringLiteral("DiffLeft"), leftTags));
+    doc.pous.push_back(pou(QStringLiteral("DiffRight"), rightTags));
+    const QString path = QDir::temp().filePath(QStringLiteral("ladder_diff_apply.ldproj"));
+    std::string serr;
+    if (!doc.SaveToFile(path.toStdString(), serr)) {
+        std::fprintf(stderr, "uitest[diffapply]: 合成工程存不出去：%s\n", serr.c_str());
+        return 1;
+    }
+    if (!window.loadProjectFile(path)) {
+        std::fprintf(stderr, "uitest[diffapply]: 合成工程载不进来\n");
+        QFile::remove(path);
+        window.loadProjectFile(orig);
+        return 1;
+    }
+    window.openPou(QStringLiteral("DiffLeft"));   // 页开着，回写要重灌的就是这一页
+    window.openPou(QStringLiteral("DiffRight"));
+    PumpEvents(400);
+    // 两个页都开、并跑一轮事件让"画布→文档"的同步落地。Release 实测：只开左页时
+    // 左边正文被画布重新导出过（多一层默认字段）、右边还是我拼的最小 JSON，
+    // 于是 diff 把 A 与 C 也判成"修改"（行表 0:3 1:3 2:3 3:1），判据就成了
+    // 在比两份不同形的东西。两边同形才是"同一份形状对同一份形状"的比较。
+
+    auto programOf = [&window](const QString& name) {
+        const nlohmann::json body = window.pouBodyOf(name);
+        if (body.is_null()) return QJsonArray();
+        const QJsonObject o =
+            QJsonDocument::fromJson(QByteArray::fromStdString(body.dump())).object();
+        return lddiff::ProgramOf(o);
+    };
+    auto tagsOf = [](const QJsonArray& prog) {
+        QStringList out;
+        for (const QJsonValue& v : prog) {
+            const QJsonArray leafs = v.toObject().value(QStringLiteral("Leafs")).toArray();
+            if (leafs.isEmpty()) continue;
+            out << leafs.at(0).toObject().value(QStringLiteral("Contacts"))
+                       .toObject().value(QStringLiteral("Name")).toString();
+        }
+        return out;
+    };
+    auto freshDiff = [&]() {
+        return diffcore::Compare(
+            lddiff::RungKeys(programOf(QStringLiteral("DiffLeft")), false, false),
+            lddiff::RungKeys(programOf(QStringLiteral("DiffRight")), false, false));
+    };
+
+    // 1) 只接受一处"修改"：格数不变，被接受那一格换成右方那一份，右方新增的
+    //    那一格不能溜进来。
+    //    期望值**从 diff 自己推**（不写死 A,B2,C）：画布装载会把两侧正文各自
+    //    归一化一遍，两侧形状并不完全一样，写死名单会判出一条"永远对不上"的
+    //    假判据。取第一对左右名字真不同的 Changed 行，期望 = 左名单在那一格换成右名单。
+    diffcore::Result r1 = freshDiff();
+    const QStringList leftNow = tagsOf(programOf(QStringLiteral("DiffLeft")));
+    int changed = -1;
+    int chLeft = -1, chRight = -1;
+    for (int i = 0; i < (int)r1.rows.size(); ++i) {
+        const diffcore::Row& row = r1.rows[(size_t)i];
+        if (row.state != diffcore::StateChanged) continue;
+        if (row.left < 0 || row.right < 0) continue;
+        if (row.left >= leftNow.size() || row.right >= rightTags.size()) continue;
+        if (leftNow.at(row.left) == rightTags.at(row.right)) continue;
+        changed = i;
+        chLeft = row.left;
+        chRight = row.right;
+        break;
+    }
+    QStringList want1 = leftNow;
+    if (changed >= 0) {
+        want1[chLeft] = rightTags.at(chRight);
+        r1.accepts[(size_t)changed] = diffcore::AcceptAccepted;
+    }
+    QString why;
+    const bool ok1 = window.applyPouDiff(QStringLiteral("DiffLeft"),
+                                         QStringLiteral("DiffRight"), r1, &why);
+    const QStringList after1 = tagsOf(programOf(QStringLiteral("DiffLeft")));
+    const bool merged1 = ok1 && changed >= 0 && after1 == want1;
+
+    // 2) 再全部接受：整表重建不是"只补一次"，剩下那些格也都要落地 ⇒ 左 == 右
+    diffcore::Result r2 = freshDiff();
+    diffcore::SetAllAccepts(r2, diffcore::AcceptAccepted);
+    const bool ok2 = window.applyPouDiff(QStringLiteral("DiffLeft"),
+                                         QStringLiteral("DiffRight"), r2, &why);
+    const QStringList after2 = tagsOf(programOf(QStringLiteral("DiffLeft")));
+    const bool merged2 = ok2 && after2 == rightTags && after2.last() == QStringLiteral("D");
+
+    // 3) 行号与文档不符（对话框开着的时候文档被别处改过）必须拒写并给原因
+    diffcore::Result stale = diffcore::Compare({"z"}, {"z", "y"});
+    stale.accepts[1] = diffcore::AcceptAccepted;
+    QString why3;
+    const bool refused = !window.applyPouDiff(QStringLiteral("DiffLeft"),
+                                              QStringLiteral("DiffRight"), stale, &why3);
+    const bool refusedWhy = refused && !why3.isEmpty();
+
+    // 4) 右方一字不动（对侧 Finish 也只 GetObjectToModify 左对象）
+    const QStringList rightStill = tagsOf(programOf(QStringLiteral("DiffRight")));
+    const bool rightOk = rightStill == rightTags;
+
+    // 5) 写回要把工程标脏，否则关窗不存，用户以为写回去了
+    const bool dirtyOk = window.windowTitle().contains(QLatin1Char('*'));
+
+    std::printf("uitest[diffapply]: 改一格=%s 全接受=%s 拒旧行号=%s 有原因=%s "
+                "右方不动=%s 标脏=%s 左=%s\n",
+                merged1 ? "是" : "否", merged2 ? "是" : "否", refused ? "是" : "否",
+                refusedWhy ? "是" : "否", rightOk ? "是" : "否", dirtyOk ? "是" : "否",
+                qPrintable(after2.join(QStringLiteral(","))));
+    std::fflush(stdout);
+    if (changed < 0) { std::fprintf(stderr, "uitest[diffapply]: 合成工程没造出\"修改\"行\n"); ++bad; }
+    if (!merged1) {
+        std::fprintf(stderr,
+                     "uitest[diffapply]: 只接受一处修改的结果不对（ok=%s 原因=%s 实得=%s 期望=%s）\n",
+                     ok1 ? "是" : "否", qPrintable(why),
+                     qPrintable(after1.join(QStringLiteral(","))),
+                     qPrintable(want1.join(QStringLiteral(","))));
+        ++bad;
+    }
+    if (!merged2) { std::fprintf(stderr, "uitest[diffapply]: 全部接受后右方新增没进来\n"); ++bad; }
+    if (!refused) { std::fprintf(stderr, "uitest[diffapply]: 行号与文档不符时居然写回去了\n"); ++bad; }
+    if (!refusedWhy) { std::fprintf(stderr, "uitest[diffapply]: 拒写没给原因\n"); ++bad; }
+    if (!rightOk) { std::fprintf(stderr, "uitest[diffapply]: 右方 POU 被动了\n"); ++bad; }
+    if (!dirtyOk) { std::fprintf(stderr, "uitest[diffapply]: 回写后工程没被标脏\n"); ++bad; }
+
+    QFile::remove(path);
+    window.loadProjectFile(orig);   // 复位：后面的用例还要看原工程
+    PumpEvents(300);
     film.Grab();
     return bad;
 }
@@ -11945,6 +12257,57 @@ static int GateCaseLdDiff(EditorWindow& window, UiFilm& film)
     if (!nextOk) { std::fprintf(stderr, "uitest[lddiff]: 下一处差异没跳到新增行\n"); ++bad; }
     if (!prevOk) { std::fprintf(stderr, "uitest[lddiff]: 上一处差异没跳回修改行\n"); ++bad; }
     if (!tintOk) { std::fprintf(stderr, "uitest[lddiff]: 差异行没有着色\n"); ++bad; }
+
+    // 3) 回写（对侧内嵌差异视图的 Finish(bCommit)）：出口没给时"应用"必须点不动；
+    //    接受过一格才可点；被调用时收到的必须是"逐格取舍之后"的那份格表。
+    auto* applyBtn = view->findChild<QPushButton*>(QStringLiteral("diffApply"));
+    auto* allBtn = view->findChild<QPushButton*>(QStringLiteral("diffAcceptAll"));
+    auto* noBtn = view->findChild<QPushButton*>(QStringLiteral("diffRejectAll"));
+    const bool btnsOk = applyBtn != nullptr && allBtn != nullptr && noBtn != nullptr;
+    const bool noHookOff = applyBtn != nullptr && !applyBtn->isEnabled();
+
+    view->selectRow(first);
+    view->acceptRow(first);   // 只有那处"修改"被接受
+    bool markOk = false;
+    if (view->table() != nullptr && view->table()->item(first, 0) != nullptr)
+        markOk = view->acceptOfRow(first) == (int)diffcore::AcceptAccepted &&
+                 view->table()->item(first, 0)->text().contains(QStringLiteral("✓"));
+    const bool dirtyOk = diffcore::IsDirty(view->result());
+
+    QStringList seen;
+    bool called = false;
+    view->setApplyHook([&](const diffcore::Result& r, QString*) -> bool {
+        called = true;
+        for (const diffcore::VirtualSlot& s : diffcore::VirtualLeft(r))
+            seen << (s.left >= 0 ? QStringLiteral("L%1").arg(s.left)
+                                 : QStringLiteral("R%1").arg(s.right));
+        return true;
+    });
+    const bool applyOn = applyBtn != nullptr && applyBtn->isEnabled();
+    const bool applied = view->applyNow();
+    const QStringList want{QStringLiteral("L0"), QStringLiteral("R1"),
+                           QStringLiteral("L2")};
+    const bool hookOk = called && applied && seen == want;
+
+    // 全部拒绝之后不该还有东西可写（对侧：接受态回到"保左"）
+    view->rejectAll();
+    const bool rejectRst = !diffcore::IsDirty(view->result()) &&
+                           applyBtn != nullptr && !applyBtn->isEnabled();
+
+    std::printf("uitest[lddiff]: 回写按钮=%s 无出口禁用=%s 留痕=%s 脏=%s 可应用=%s "
+                "取到的格=[%s] 全拒复位=%s\n",
+                btnsOk ? "有" : "无", noHookOff ? "是" : "否", markOk ? "是" : "否",
+                dirtyOk ? "是" : "否", applyOn ? "是" : "否",
+                qPrintable(seen.join(QStringLiteral(","))), rejectRst ? "是" : "否");
+    std::fflush(stdout);
+
+    if (!btnsOk) { std::fprintf(stderr, "uitest[lddiff]: 找不到 全部接受/全部拒绝/应用 按钮\n"); ++bad; }
+    if (!noHookOff) { std::fprintf(stderr, "uitest[lddiff]: 没有回写出口时应用按钮该禁用\n"); ++bad; }
+    if (!markOk) { std::fprintf(stderr, "uitest[lddiff]: 接受后表格里没留痕\n"); ++bad; }
+    if (!dirtyOk) { std::fprintf(stderr, "uitest[lddiff]: 接受一格后结果该是脏的\n"); ++bad; }
+    if (!applyOn) { std::fprintf(stderr, "uitest[lddiff]: 有出口且已接受时应用该可点\n"); ++bad; }
+    if (!hookOk) { std::fprintf(stderr, "uitest[lddiff]: 回写取到的格不对（未处理的要保左、被拒的新增不进来）\n"); ++bad; }
+    if (!rejectRst) { std::fprintf(stderr, "uitest[lddiff]: 全部拒绝后应用按钮没回到禁用\n"); ++bad; }
 
     delete view;
 
@@ -13319,6 +13682,8 @@ int RunUiTest(QApplication& app, const QString& outDir, const QString& manifestA
         rc += GateCaseF9(window, film);
         rc += GateCaseSfcStepTime(window, film);
         rc += GateCaseIaSwitches(window, film);   // 宿主 -> 选项页的输入助手开关组
+        rc += GateCaseSfcOptions(window, film);   // 宿主 -> SFC 几何选项换到画布上
+        rc += GateCaseDiffApply(window, film);    // 宿主 -> 差异回写真的落到文档里
         rc += GateCaseLdNeighbor(window, film);   // 宿主 -> LD 画布的邻居链导航
         rc += GateCaseLdDiff(window, film);       // 宿主 -> LD 嵌入 diff 视图
         rc += GateCaseDiffExt(window, film);      // 宿主 -> SFC diff + 项目比较
@@ -13533,6 +13898,8 @@ int RunUiTest(QApplication& app, const QString& outDir, const QString& manifestA
         rc += GateCaseF9(window, film);        // F9 抢键三页全链（LD/FBD/SFC 真键）
         rc += GateCaseSfcStepTime(window, film);   // 选项页开关 -> SFC 画布步时间
         rc += GateCaseIaSwitches(window, film);    // 选项页输入助手开关组（控件存在 + 勾选态）
+        rc += GateCaseSfcOptions(window, film);    // SFC 几何选项 → 画布边界真的跟着变
+        rc += GateCaseDiffApply(window, film);    // 差异回写真的落到文档里（端到端）
         rc += GateCaseLdNeighbor(window, film);    // LD 画布邻居链（方向键步进 + Shift 扩展）
         rc += GateCaseLdDiff(window, film);        // LD 嵌入 diff 视图（行态/计数/导航/着色）
         rc += GateCaseDiffExt(window, film);       // SFC diff + 项目比较（元素级 / POU 级）

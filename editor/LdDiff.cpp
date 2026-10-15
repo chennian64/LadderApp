@@ -96,4 +96,19 @@ QString RungLabel(const QJsonValue &rung, int index)
     return label;
 }
 
+// 形参叫 pick 不叫 slots：Qt 把 slots 定义成关键字宏（public），一叫它声明就散。
+QJsonArray MergeProgram(const QJsonArray &left, const QJsonArray &right,
+                        const std::vector<diffcore::VirtualSlot> &pick)
+{
+    QJsonArray out;
+    for(const diffcore::VirtualSlot &s : pick) {
+        if(s.left >= 0 && s.left < left.size()) {
+            out.append(left.at(s.left));
+            continue;
+        }
+        if(s.right >= 0 && s.right < right.size()) out.append(right.at(s.right));
+    }
+    return out;
+}
+
 }  // namespace lddiff

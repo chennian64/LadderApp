@@ -16,44 +16,130 @@ QJsonArray TransitionsOf(const QJsonObject &chart)
     return v.isArray() ? v.toArray() : QJsonArray();
 }
 
+namespace {
+
+QJsonArray ActionsOf(const QJsonObject &chart)
+{
+    const QJsonValue v = chart.value(QStringLiteral("actions"));
+    return v.isArray() ? v.toArray() : QJsonArray();
+}
+
+// 三张表按 kind 取用（回写要把归并序列拆回去，'S'/'T'/'A' 就是键序里用的字母）。
+struct Tables {
+    QJsonArray steps;
+    QJsonArray trans;
+    QJsonArray acts;
+
+    const QJsonArray &of(char kind) const
+    {
+        switch(kind) {
+        case 'T': return trans;
+        case 'A': return acts;
+        default:  return steps;
+        }
+    }
+    QJsonArray &of(char kind)
+    {
+        switch(kind) {
+        case 'T': return trans;
+        case 'A': return acts;
+        default:  return steps;
+        }
+    }
+};
+
+Tables TablesOf(const QJsonObject &chart)
+{
+    Tables t;
+    t.steps = StepsOf(chart);
+    t.trans = TransitionsOf(chart);
+    t.acts = ActionsOf(chart);
+    return t;
+}
+
+}  // namespace
+
+std::vector<Entry> ChartEntries(const QJsonObject &chart,
+                                bool ignoreComments, bool ignoreWhitespace)
+{
+    std::vector<Entry> out;
+    const Tables t = TablesOf(chart);
+    struct Bucket {
+        char kind;
+        QString name;
+    };
+    const Bucket buckets[] = {
+        { 'S', QStringLiteral("步") },
+        { 'T', QStringLiteral("转换") },
+        { 'A', QStringLiteral("动作") },
+    };
+    for(const Bucket &b : buckets) {
+        const QJsonArray &arr = t.of(b.kind);
+        for(int i = 0; i < arr.size(); ++i) {
+            Entry e;
+            e.kind = b.kind;
+            e.index = i;
+            e.key = diffjson::KeyOf(arr.at(i), QString(QChar(b.kind)),
+                                    ignoreComments, ignoreWhitespace);
+            e.label = ElementLabel(arr.at(i), b.name, i);
+            out.push_back(e);
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> ChartKeys(const QJsonObject &chart,
                                    bool ignoreComments, bool ignoreWhitespace)
 {
     std::vector<std::string> keys;
-    ChartKeyLabels(chart, ignoreComments, ignoreWhitespace, &keys, nullptr);
+    for(const Entry &e : ChartEntries(chart, ignoreComments, ignoreWhitespace))
+        keys.push_back(e.key);
     return keys;
 }
 
 void ChartKeyLabels(const QJsonObject &chart, bool ignoreComments, bool ignoreWhitespace,
                     std::vector<std::string> *keys, QStringList *labels)
 {
-    const QJsonArray steps = StepsOf(chart);
-    for(int i = 0; i < steps.size(); ++i) {
-        if(keys != nullptr)
-            keys->push_back(diffjson::KeyOf(steps.at(i), QStringLiteral("S"),
-                                            ignoreComments, ignoreWhitespace));
-        if(labels != nullptr)
-            labels->append(ElementLabel(steps.at(i), QStringLiteral("步"), i));
+    if(keys == nullptr && labels == nullptr) return;
+    for(const Entry &e : ChartEntries(chart, ignoreComments, ignoreWhitespace)) {
+        if(keys != nullptr) keys->push_back(e.key);
+        if(labels != nullptr) labels->append(e.label);
     }
-    const QJsonArray trans = TransitionsOf(chart);
-    for(int i = 0; i < trans.size(); ++i) {
-        if(keys != nullptr)
-            keys->push_back(diffjson::KeyOf(trans.at(i), QStringLiteral("T"),
-                                            ignoreComments, ignoreWhitespace));
-        if(labels != nullptr)
-            labels->append(ElementLabel(trans.at(i), QStringLiteral("转换"), i));
-    }
-    const QJsonValue acts = chart.value(QStringLiteral("actions"));
-    if(acts.isArray()) {
-        const QJsonArray a = acts.toArray();
-        for(int i = 0; i < a.size(); ++i) {
-            if(keys != nullptr)
-                keys->push_back(diffjson::KeyOf(a.at(i), QStringLiteral("A"),
-                                                ignoreComments, ignoreWhitespace));
-            if(labels != nullptr)
-                labels->append(ElementLabel(a.at(i), QStringLiteral("动作"), i));
+}
+
+QJsonObject MergeChart(const QJsonObject &left, const QJsonObject &right,
+                       const std::vector<diffcore::VirtualSlot> &pick,
+                       bool ignoreComments, bool ignoreWhitespace)
+{
+    const std::vector<Entry> le = ChartEntries(left, ignoreComments, ignoreWhitespace);
+    const std::vector<Entry> re = ChartEntries(right, ignoreComments, ignoreWhitespace);
+    const Tables lt = TablesOf(left);
+    const Tables rt = TablesOf(right);
+    Tables merged;
+
+    for(const diffcore::VirtualSlot &s : pick) {
+        const std::vector<Entry> *es;
+        const Tables *ts;
+        int idx;
+        if(s.left >= 0 && s.left < (int)le.size()) {
+            es = &le; ts = &lt; idx = s.left;
+        } else if(s.right >= 0 && s.right < (int)re.size()) {
+            es = &re; ts = &rt; idx = s.right;
+        } else {
+            continue;   // 该格不产出（采纳了对方的删除 / 被拒的新增）
         }
+        const Entry &e = (*es)[(size_t)idx];
+        const QJsonArray &src = ts->of(e.kind);
+        if(e.index < 0 || e.index >= src.size()) continue;
+        merged.of(e.kind).append(src.at(e.index));
     }
+
+    // 图表里除这三张表之外的键（将来的图级字段）保留自左：回写只归并元素。
+    QJsonObject out = left;
+    out.insert(QStringLiteral("steps"), merged.steps);
+    out.insert(QStringLiteral("transitions"), merged.trans);
+    out.insert(QStringLiteral("actions"), merged.acts);
+    return out;
 }
 
 QString ElementLabel(const QJsonValue &element, const QString &kind, int index)

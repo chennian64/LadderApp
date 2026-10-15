@@ -84,6 +84,7 @@
 #include "DiffView.h"      // 工具→比较 POU…（嵌入 diff 视图）
 #include "LdDiff.h"        // LD 梯级级 diff 适配（ladder JSON → 规范化 key）
 #include "SfcDiff.h"       // SFC 元素级 diff 适配（chart JSON → 步/转换/动作 key）
+#include "CfcDiff.h"       // CFC 元件级 diff 适配（图 → 元件/连线 key + 归并）
 #include "ProjectDiff.h"   // 项目级比较（按 POU 名对齐 + 逐 POU 内容 diff）
 #include "Theme.h"
 #include "FbdEditor.h"
@@ -2858,11 +2859,187 @@ void EditorWindow::showCfcGeneratedSt()
     dlg.exec();
 }
 
+namespace {
+
+// 一次 POU 对照的全部载荷：键表 + 标签 + 回写要用的左右两份数据。
+// 比较与回写**共用这一个走法**：键表与归并必须是同一次遍历，否则行号对不上，
+// "接受这一格"会写到别的元件上去（对侧 NWLDiff 也是一份 _diffItems 两头用）。
+struct PouDiffData {
+    diffcore::Result res;
+    QStringList lTexts, rTexts;
+    int mergeKind = 0;                 // 0=LD 梯级 1=SFC 元素 2=CFC 元件/连线
+    QJsonObject lLadderObj, rLadderObj;
+    QJsonObject lChartObj, rChartObj;
+    QJsonArray lProg, rProg;
+    ladderapp::CfcGraph lGraph, rGraph;
+    std::vector<cfcdiff::Entry> lEntries, rEntries;   // CFC：每格落在哪张表第几个
+};
+
+bool BuildPouDiff(const ladderapp::PouDoc& l, const ladderapp::PouDoc& r,
+                  PouDiffData* d, QString* why)
+{
+    const bool cfc = l.language == ladderapp::PouLanguage::Cfc ||
+                     r.language == ladderapp::PouLanguage::Cfc;
+    const bool sfc = l.language == ladderapp::PouLanguage::Sfc ||
+                     r.language == ladderapp::PouLanguage::Sfc;
+    std::vector<std::string> lk, rk;
+    if (cfc) {
+        // CFC：元件级（以元件为身份，文本/修饰进签名，坐标不进）。页是容器不进
+        // 键表；连接按"源引脚 > 目标引脚"当一条键 —— 走法在 cfcdiff 那一处。
+        d->mergeKind = 2;
+        std::string lerr, rerr;
+        if (!ladderapp::CfcFromJson(l.cfc, d->lGraph, lerr) ||
+            !ladderapp::CfcFromJson(r.cfc, d->rGraph, rerr)) {
+            if (why) *why = QObject::tr("CFC 图读不出来，无法比较。");
+            return false;
+        }
+        d->lEntries = cfcdiff::GraphEntries(d->lGraph);
+        d->rEntries = cfcdiff::GraphEntries(d->rGraph);
+        for (const auto& e : d->lEntries) { lk.push_back(e.key); d->lTexts.append(e.label); }
+        for (const auto& e : d->rEntries) { rk.push_back(e.key); d->rTexts.append(e.label); }
+    } else if (sfc) {
+        // SFC：元素级（步/转换/动作），画布坐标不算差异
+        d->mergeKind = 1;
+        d->lChartObj = JsonToQJsonObject(l.sfc);
+        d->rChartObj = JsonToQJsonObject(r.sfc);
+        sfcdiff::ChartKeyLabels(d->lChartObj, false, false, &lk, &d->lTexts);
+        sfcdiff::ChartKeyLabels(d->rChartObj, false, false, &rk, &d->rTexts);
+    } else {
+        // LD：梯级级（对齐 CODESYS NWLDiff：先按 network 对齐，再看元素）
+        d->mergeKind = 0;
+        d->lLadderObj = JsonToQJsonObject(l.ladder);
+        d->rLadderObj = JsonToQJsonObject(r.ladder);
+        d->lProg = lddiff::ProgramOf(d->lLadderObj);
+        d->rProg = lddiff::ProgramOf(d->rLadderObj);
+        lk = lddiff::RungKeys(d->lProg, false, false);
+        rk = lddiff::RungKeys(d->rProg, false, false);
+        for (int i = 0; i < d->lProg.size(); ++i)
+            d->lTexts.append(lddiff::RungLabel(d->lProg.at(i), i));
+        for (int i = 0; i < d->rProg.size(); ++i)
+            d->rTexts.append(lddiff::RungLabel(d->rProg.at(i), i));
+    }
+    d->res = diffcore::Compare(lk, rk);
+    return true;
+}
+
+// 归并出来的新正文（整份，不是补丁）：三种语言各占一个字段，用哪一个由
+// mergeKind 说。
+struct MergedBody {
+    int mergeKind = 0;
+    json ladder = json::object();
+    json sfc = json::object();
+    json cfc = json::object();
+};
+
+json QJsonValueToJson(const QJsonDocument& doc)
+{
+    const json parsed = json::parse(doc.toJson(QJsonDocument::Compact).toStdString(),
+                                    nullptr, false);
+    return parsed.is_discarded() ? json() : parsed;
+}
+
+bool MergePouDiff(const PouDiffData& d, const diffcore::Result& res,
+                  MergedBody* out, QString* why)
+{
+    // 行数对不上 = 对话框开着的时候文档被改过（撤销回放、另一个会话）。这时按
+    // 行号取内容会写错元件，只能拒绝，让人重新比较。
+    if (res.rows.size() != d.res.rows.size()) {
+        if (why) *why = QObject::tr("两侧内容有变，请关闭对照窗口后重新比较。");
+        return false;
+    }
+    // 局部名不叫 slots：Qt 把它定义成关键字宏（public），一叫它这几行就全散。
+    const std::vector<diffcore::VirtualSlot> pick = diffcore::VirtualLeft(res);
+    out->mergeKind = d.mergeKind;
+
+    if (d.mergeKind == 2) {
+        // 整图重建交给适配器（页保留、几何过滤、发号器取水位都在它那一处，
+        // 与键表同一个走法）
+        out->cfc = ladderapp::CfcToJson(
+            cfcdiff::MergeGraph(d.lGraph, d.rGraph, pick));
+        return true;
+    }
+
+    if (d.mergeKind == 1) {
+        const QJsonObject merged =
+            sfcdiff::MergeChart(d.lChartObj, d.rChartObj, pick, false, false);
+        out->sfc = QJsonValueToJson(QJsonDocument(merged));
+        if (out->sfc.is_null()) {
+            if (why) *why = QObject::tr("归并后的 SFC 图转不回文档（JSON 解析失败）。");
+            return false;
+        }
+        return true;
+    }
+
+    QJsonObject merged = d.lLadderObj;
+    merged.insert(QStringLiteral("Program"),
+                  lddiff::MergeProgram(d.lProg, d.rProg, pick));
+    out->ladder = QJsonValueToJson(QJsonDocument(merged));
+    if (out->ladder.is_null()) {
+        if (why) *why = QObject::tr("归并后的梯级表转不回文档（JSON 解析失败）。");
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+// 回写的落地（对侧 *EmbeddedDiffViewer.Finish(bCommit)：整表重建左对象，没有
+// 按格补丁）。右方 POU 一字不动。
+bool EditorWindow::applyPouDiff(const QString& leftName, const QString& rightName,
+                                const diffcore::Result& res, QString* why)
+{
+    const ladderapp::PouDoc* lp = m_doc.FindPou(leftName.toStdString());
+    const ladderapp::PouDoc* rp = m_doc.FindPou(rightName.toStdString());
+    if (lp == nullptr || rp == nullptr) {
+        if (why) *why = tr("工程里已经没有「%1」或「%2」了，写不回去。")
+                            .arg(leftName, rightName);
+        return false;
+    }
+    PouDiffData d;
+    if (!BuildPouDiff(*lp, *rp, &d, why)) return false;
+    MergedBody body;
+    if (!MergePouDiff(d, res, &body, why)) return false;
+
+    ladderapp::PouDoc* dst = m_doc.FindPou(leftName.toStdString());
+    if (dst == nullptr) {
+        if (why) *why = tr("工程里已经没有「%1」了，写不回去。").arg(leftName);
+        return false;
+    }
+    switch (body.mergeKind) {
+    case 2: dst->cfc = body.cfc; break;
+    case 1: dst->sfc = body.sfc; break;
+    default: dst->ladder = body.ladder; break;
+    }
+
+    // 文档变了要落到活页签：画布上的元件是建页时从文档装载出来的，不回灌看见的
+    // 就还是旧图，用户接着编辑一次会把旧内容整份写回 —— 等于这次回写白做。
+    reloadPouPage(leftName);
+    setDirty(true);
+    statusBar()->showMessage(
+        tr("已把 %1 处差异写回「%2」（未处理的保留本地）")
+            .arg(diffcore::AcceptedCount(res)).arg(leftName),
+        8000);
+    return true;
+}
+
+// 只读查询：按语言取某个 POU 的正文 JSON（文本类语言给空 —— 比较器不产它们）。
+nlohmann::json EditorWindow::pouBodyOf(const QString& name) const
+{
+    const ladderapp::PouDoc* p = m_doc.FindPou(name.toStdString());
+    if (p == nullptr) return nlohmann::json();
+    switch (p->language) {
+    case ladderapp::PouLanguage::Ld:  return p->ladder;
+    case ladderapp::PouLanguage::Sfc: return p->sfc;
+    case ladderapp::PouLanguage::Cfc: return p->cfc;
+    case ladderapp::PouLanguage::Fbd: return p->fbd;
+    default:                          return nlohmann::json();
+    }
+}
+
 void EditorWindow::showLdDiff()
 {
     // 先把各页签的编辑器内容刷回文档，否则比较的是上一次保存的快照
     syncEditorsToDoc();
-
     // 可比 POU：LD（梯级 JSON）与 SFC（图 JSON）各有一条适配器；
     // 其它语言没有可逐元素对齐的图。
     QStringList names;
@@ -2896,71 +3073,20 @@ void EditorWindow::showLdDiff()
     const ladderapp::PouDoc* rp = m_doc.FindPou(rightName.toStdString());
     if (lp == nullptr || rp == nullptr) return;
 
-    diffcore::Result res;
-    QStringList lTexts, rTexts;
-    if (lp->language == ladderapp::PouLanguage::Cfc ||
-        rp->language == ladderapp::PouLanguage::Cfc) {
-        // CFC：元件级（对齐 CfcDiff —— 以元件为身份，文本/修饰进签名，坐标不进）。
-        // 页是容器不进键表；连接按"源引脚 > 目标引脚"当一条键。
-        ladderapp::CfcGraph lg, rg;
-        std::string lerr, rerr;
-        if (!ladderapp::CfcFromJson(lp->cfc, lg, lerr) ||
-            !ladderapp::CfcFromJson(rp->cfc, rg, rerr)) {
-            QMessageBox::warning(this, tr("比较 POU"), tr("CFC 图读不出来，无法比较。"));
-            return;
-        }
-        auto keysOf = [](const ladderapp::CfcGraph& g, std::vector<std::string>& keys,
-                         QStringList& labels) {
-            for (const auto& e : g.items) {
-                if (e.kind == ladderapp::cfc::Page) continue;
-                keys.push_back("E:" + ladderapp::CfcElementSignature(e, false, false));
-                QString nm = QString::fromStdString(e.name());
-                if (nm.isEmpty()) nm = QString::fromStdString(e.instance());
-                labels.append(QStringLiteral("%1 %2")
-                                  .arg(QString::fromLatin1(ladderapp::cfc::KindName(e.kind)), nm)
-                                  .trimmed());
-            }
-            for (const auto& c : g.connections) {
-                keys.push_back("C:" + std::to_string(c.sourcePinId) + ">" +
-                               std::to_string(c.destPinId));
-                labels.append(tr("连线 %1→%2").arg(c.sourcePinId).arg(c.destPinId));
-            }
-        };
-        std::vector<std::string> lk, rk;
-        keysOf(lg, lk, lTexts);
-        keysOf(rg, rk, rTexts);
-        res = diffcore::Compare(lk, rk);
-    } else if (lp->language == ladderapp::PouLanguage::Sfc ||
-        rp->language == ladderapp::PouLanguage::Sfc) {
-        // SFC：元素级（步/转换/动作），忽略画布坐标
-        const QJsonObject lc = JsonToQJsonObject(lp->sfc);
-        const QJsonObject rc = JsonToQJsonObject(rp->sfc);
-        std::vector<std::string> lk, rk;
-        sfcdiff::ChartKeyLabels(lc, false, false, &lk, &lTexts);
-        sfcdiff::ChartKeyLabels(rc, false, false, &rk, &rTexts);
-        res = diffcore::Compare(lk, rk);
-    } else {
-        // LD：梯级级（对齐 CODESYS NWLDiff：先按 network 对齐，再看元素）
-        const QJsonArray lProg = lddiff::ProgramOf(JsonToQJsonObject(lp->ladder));
-        const QJsonArray rProg = lddiff::ProgramOf(JsonToQJsonObject(rp->ladder));
-        res = diffcore::Compare(lddiff::RungKeys(lProg, false, false),
-                                lddiff::RungKeys(rProg, false, false));
-        for (int i = 0; i < lProg.size(); ++i)
-            lTexts.append(lddiff::RungLabel(lProg.at(i), i));
-        for (int i = 0; i < rProg.size(); ++i)
-            rTexts.append(lddiff::RungLabel(rProg.at(i), i));
+    // 键表 + 标签 + 回写载荷一次算齐（与 applyPouDiff 共用同一个走法）
+    PouDiffData d;
+    QString why;
+    if (!BuildPouDiff(*lp, *rp, &d, &why)) {
+        QMessageBox::warning(this, tr("比较 POU"), why);
+        return;
     }
 
-    auto* dlg = new DiffView(res, lTexts, rTexts, leftName, rightName, this);
-    if (lp->language != ladderapp::PouLanguage::Sfc &&
-        rp->language != ladderapp::PouLanguage::Sfc &&
-        lp->language != ladderapp::PouLanguage::Cfc &&
-        rp->language != ladderapp::PouLanguage::Cfc) {
+    auto* dlg = new DiffView(d.res, d.lTexts, d.rTexts, leftName, rightName, this);
+    if (d.mergeKind == 0) {
         // 只有 LD 需要"梯级 → 元件"这一层下钻（SFC/CFC 的键表本来就是元素级）。
         // 对侧是 NWLDiff 对齐 network、NetworkDiff 再对齐元素的两段式。
-        const QJsonArray lProg = lddiff::ProgramOf(JsonToQJsonObject(lp->ladder));
-        const QJsonArray rProg = lddiff::ProgramOf(JsonToQJsonObject(rp->ladder));
-        const diffcore::Result snap = res;
+        const QJsonArray lProg = d.lProg, rProg = d.rProg;
+        const diffcore::Result snap = d.res;
         dlg->setObjectName(QStringLiteral("ldRungDiffView"));
         dlg->setDetailProvider(
             [lProg, rProg, snap, leftName, rightName, this](int row) -> QDialog* {
@@ -2982,6 +3108,15 @@ void EditorWindow::showLdDiff()
                 return sub;
             });
     }
+
+    // 回写出口：对侧三个 *EmbeddedDiffViewer 的 Finish(bCommit) 都是"整表重建左
+    // 对象"（NWL 清空 NetworkList 再 append 虚拟左、CFC Items.Clear() 再加、SFC
+    // RemoveSegmentContent(Root) 再加），没有按格补丁这条路。这里同形，并且把
+    // 归并与落地都交给 applyPouDiff —— 模态框驱动不了，这条路必须能被闸门直接调用。
+    dlg->setApplyHook([this, leftName, rightName](const diffcore::Result& r,
+                                                 QString* w) -> bool {
+        return applyPouDiff(leftName, rightName, r, w);
+    });
     MDialog::Exec(dlg);   // 统一模态入口（主题/居中/销毁）
 }
 
@@ -4528,6 +4663,49 @@ void EditorWindow::syncClosedTabToDoc(const QString& name)
     }
     if (it->second.decl != nullptr)
         pou->vars = it->second.decl->Vars();
+}
+
+// 文档 -> 已开的页签（syncClosedTabToDoc 的反方向）。差异视图的回写、以及任何
+// "直接改了 m_doc"的路径都要走这里重灌：画布上的元件是建页时从文档装载出来的，
+// 不回灌用户看到的还是旧图，接着编辑一次就把旧内容整份写回文档 —— 那次回写白做。
+// 装载用的是 createPouPage 建页时那同一套 LoadFrom/LoadJson，不另发明第二份口径。
+// 页没开时直接返回（下次开页自然按文档新建）。
+void EditorWindow::reloadPouPage(const QString& name)
+{
+    const auto it = m_pouTabs.find(name);
+    if (it == m_pouTabs.end()) return;
+    const ladderapp::PouDoc* pou = m_doc.FindPou(name.toStdString());
+    if (pou == nullptr) return;
+    QWidget* w = it->second.editor;
+    switch (it->second.lang) {
+    case ladderapp::PouLanguage::Ld:
+        if (auto* mc = qobject_cast<MainControl*>(w))
+            mc->LoadJson(JsonToQJsonObject(pou->ladder));
+        break;
+    case ladderapp::PouLanguage::Fbd:
+        if (auto* e = qobject_cast<FbdEditor*>(w)) {
+            ladderapp::FbdGraph g;
+            std::string jerr;
+            if (ladderapp::FbdFromJson(pou->fbd, g, jerr)) e->LoadFrom(g);
+        }
+        break;
+    case ladderapp::PouLanguage::Sfc:
+        if (auto* e = qobject_cast<SfcEditor*>(w)) {
+            ladderapp::SfcChart ch;
+            std::string jerr;
+            if (ladderapp::SfcFromJson(pou->sfc, ch, jerr)) e->LoadFrom(ch);
+        }
+        break;
+    case ladderapp::PouLanguage::Cfc:
+        if (auto* e = qobject_cast<CfcEditor*>(w)) {
+            ladderapp::CfcGraph g;
+            std::string jerr;
+            if (ladderapp::CfcFromJson(pou->cfc, g, jerr)) e->LoadFrom(g);
+        }
+        break;
+    default:
+        break;   // ST/IL 是文本页，正文类语言的比较不产图，没有"按元素归并"这回事
+    }
 }
 
 void EditorWindow::closePouTab(const QString& name, bool eraseDoc){

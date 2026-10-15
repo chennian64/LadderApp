@@ -100,6 +100,7 @@ private:
     void RebuildSwatchGrid();
     void updateSwatches();       // 按当前编辑中的主题刷新色块按钮
     void applyEditorDraft();     // 控件 → EditorSettings 内存态 → 广播
+    void applySfcGeometry();     // SFC 画布几何六个数整组交回（改一个也交整组）
     ladderapp::Theme editingTheme() const;
     // 当前"配置对象"组下的第 role 个角色：取值/写值（组 0=源码高亮走
     // TokenRole，组 1..4=画布组走 Canvas API）
@@ -137,6 +138,14 @@ private:
     QRadioButton* m_ldCodesys{ nullptr };  // LD 编辑风格（推给 ladder 库绘制层）
     QRadioButton* m_ldClassic{ nullptr };
     QCheckBox* m_sfcStepTime{ nullptr };   // SFC online step-time display (pushed to the SFC scene)
+    // SFC 画布几何那六个数（对侧 [E]OptionsHelper 的 StepWidth/StepHeight/…；单位
+    // 是我方画布像素）。改一个就整组交回 EditorSettings 并广播，打开中的画布即时换装
+    QSpinBox* m_sfcStepW{ nullptr };
+    QSpinBox* m_sfcStepH{ nullptr };
+    QSpinBox* m_sfcActH{ nullptr };
+    QSpinBox* m_sfcTransW{ nullptr };
+    QSpinBox* m_sfcTransH{ nullptr };
+    QSpinBox* m_sfcQualW{ nullptr };
     QCheckBox* m_fbdShowBoxIcon{ nullptr }; // FBD box-type icon (CODESYS Options.ShowBoxIcon, default on)
     QComboBox* m_cfgGroup{ nullptr };      // 正在配置哪块 UI（源码/各画布）
     QRadioButton* m_palDark{ nullptr };    // 正在编辑哪一套配色

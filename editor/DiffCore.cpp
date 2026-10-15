@@ -123,4 +123,66 @@ int PrevDiff(const Result &r, int from)
     return -1;
 }
 
+std::vector<VirtualSlot> VirtualLeft(const Result &r)
+{
+    const bool hasAccepts = r.accepts.size() == r.rows.size();
+    std::vector<VirtualSlot> out;
+    out.reserve(r.rows.size());
+    for(size_t i = 0; i < r.rows.size(); i++) {
+        const Row &row = r.rows[i];
+        const bool take = hasAccepts && r.accepts[i] == AcceptAccepted;
+        VirtualSlot slot;
+        switch(row.state) {
+        case StateSame:
+            slot.left = row.left;
+            break;
+        case StateAdded:                     // 只右有
+            slot.right = take ? row.right : -1;
+            break;
+        case StateDeleted:                   // 只左有
+            slot.left = take ? -1 : row.left;
+            break;
+        case StateChanged:
+            if(take) slot.right = row.right;
+            else     slot.left = row.left;
+            break;
+        }
+        // 一格里两侧都没有（采纳了对方的删除，或本地新增被拒）⇒ 这一格在
+        // 结果里不出现 —— 对侧 Finish 也是 null 就直接跳过、不补空 network。
+        if(slot.left >= 0 || slot.right >= 0) out.push_back(slot);
+    }
+    return out;
+}
+
+bool IsDirty(const Result &r)
+{
+    return AcceptedCount(r) > 0;
+}
+
+int PendingCount(const Result &r)
+{
+    int n = 0;
+    for(size_t i = 0; i < r.rows.size(); i++)
+        if(r.rows[i].state != StateSame &&
+           r.accepts.size() == r.rows.size() && r.accepts[i] == AcceptPending) n++;
+    return n;
+}
+
+int AcceptedCount(const Result &r)
+{
+    int n = 0;
+    if(r.accepts.size() != r.rows.size()) return 0;
+    for(size_t i = 0; i < r.rows.size(); i++)
+        if(r.rows[i].state != StateSame && r.accepts[i] == AcceptAccepted) n++;
+    return n;
+}
+
+void SetAllAccepts(Result &r, Accept a)
+{
+    if(r.accepts.size() != r.rows.size())
+        r.accepts.assign(r.rows.size(), AcceptPending);
+    for(size_t i = 0; i < r.rows.size(); i++)
+        if(r.rows[i].state != StateSame) r.accepts[i] = a;
+}
+
 }  // namespace diffcore

@@ -99,6 +99,19 @@ bool LdCodesysStyle();         // LD 编辑风格：CODESYS 式（空段=导线�
 bool SfcStepTime();            // SFC online step-time display (CODESYS ShowOnlineStepTime; off = no accumulated time on canvas)
 bool FbdShowBoxIcon();         // FBD box-type icon in the title band (CODESYS Options.ShowBoxIcon; default on)
 
+// ---- SFC 画布几何（对侧 [E]OptionsHelper 的 StepHeight/StepWidth/QualifierWidth…）----
+// 单位是我方画布的像素/场景单位，不是对侧的网格单位（对侧那张图是字符网格上画的，
+// 6 个单位宽的步在那里是"6 格"，我方是 120px）。缺省值 = 改造前 SfcEditor.cpp 里
+// 硬编码的那五个常量，未自定义时外观零变化。
+// qualifierWidth = 0 表示按限定符文本实测留位（改造前的行为）；>0 时动作块右侧
+// 固定留出这么多像素给限定符（对侧 QualifierWidth 那一列就是这个作用）。
+int SfcStepWidth();
+int SfcStepHeight();
+int SfcActionHeight();
+int SfcTransWidth();
+int SfcTransHeight();
+int SfcQualifierWidth();
+
 QColor TokenColor(TokenRole r);               // 当前主题下的颜色
 QColor TokenColor(TokenRole r, Theme t);      // 指定主题下的颜色
 QColor DefaultTokenColor(TokenRole r, Theme t);   // 内置默认（未自定义时的值）
@@ -112,6 +125,10 @@ void SetFont(const QString& family, int pointSize);
 void SetIndent(int tabWidth, bool lineWrap);
 void SetLdCodesysStyle(bool codesys);   // 经 EditorWindow 监听器推给 ladder 库
 void SetSfcStepTime(bool on);           // pushed to the SFC scene through the listener (display only, never data)
+// SFC 画布几何一组的唯一写入口（选项页一次交整组：实时预览要"改一个数就广播一次"，
+// 拆成六个 setter 会让预览连发六遍）。单位=画布像素/场景单位，见读取处的说明。
+void SetSfcGeometry(int stepWidth, int stepHeight, int actionHeight,
+                    int transWidth, int transHeight, int qualifierWidth);
 void SetFbdShowBoxIcon(bool on);        // display only; the FBD canvas repaints through the listener
 void SetTokenColor(TokenRole r, Theme t, const QColor& c);
 void ResetAllColors();   // 源码高亮 + 全部画布组回内置默认（内存态）
