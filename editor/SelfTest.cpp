@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTranslator>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>   // 拖放自检：递归数元件
@@ -39,6 +40,8 @@
 #include "AlarmTextListDialog.h"   // 文本列表：按报警名补行 + 多语言列（批 AT）
 #include "DeviceManager.h"         // AlarmGroupMatches：报警页按组过滤的纯规则（批 AN）
 #include "RecipeDialog.h"          // 配方组：参数表在组上，配方只是组内值集（批 AV）
+#include "SymbolConfigDialog.h"    // 符号配置：名单失效条目的列出与显式移除（批 BA）
+#include "MessagePanel.h"          // 消息文本创建期定稿（对齐 IMessage.Text）
 #include "StandardLibrary.h"   // StandardLibraryCatalog (criteria for the FBD insert catalog)
 #include "ldmicro.h"           // full definition of StCallPouInfo
 #include "circuit.h"      // 拖放自检：Circuit（选中态判定）
@@ -3658,6 +3661,7 @@ int RunSelfTest(const QString& samplePath)
         ladderapp::HmiPage p1;
         p1.name = "Main";
         p1.elements.resize(2);
+        p1.elements[0].x = 500;   // 后面"缩小页面装不下元素"的判据用
         ladderapp::HmiPage p2;
         p2.name = "Detail";
         p2.elements.resize(1);
@@ -3686,6 +3690,48 @@ int RunSelfTest(const QString& samplePath)
             combo->setCurrentIndex(0);
             if (dlg.ElementCount() != 2 || canvas->ElementCount() != 2)
                 fail("可视化多页：切回后画布元素数不对");
+            // 页面属性：尺寸/背景写回；缩到装不下元素或背景色非法时拒绝写入
+            auto* pageW = dlg.findChild<QSpinBox*>(QStringLiteral("visuPageWidth"));
+            auto* pageH = dlg.findChild<QSpinBox*>(QStringLiteral("visuPageHeight"));
+            auto* pageBg =
+                dlg.findChild<QLineEdit*>(QStringLiteral("visuPageBackground"));
+            auto* pageBgPick =
+                dlg.findChild<QPushButton*>(QStringLiteral("visuPageBackgroundPick"));
+            if (pageW == nullptr || pageH == nullptr || pageBg == nullptr ||
+                pageBgPick == nullptr) {
+                fail("可视化页面：找不到尺寸/背景控件");
+            } else {
+                ladderapp::VisualizationConfig last;
+                QObject::connect(&dlg, &VisualizationDialog::visualizationChanged,
+                                 [&last](const ladderapp::VisualizationConfig& cfg) {
+                                     last = cfg;
+                                 });
+                pageW->setValue(900);
+                if (last.pages.empty() || last.pages[0].width != 900)
+                    fail("可视化页面：宽度没写回");
+                if (canvas->size() != QSize(900, 480))
+                    fail("可视化页面：画布没跟着页面尺寸变");
+                pageH->setValue(600);
+                if (last.pages.empty() || last.pages[0].height != 600)
+                    fail("可视化页面：高度没写回");
+                pageBg->setText(QStringLiteral("#204060"));
+                if (last.pages.empty() || last.pages[0].background != "#204060")
+                    fail("可视化页面：背景色没写回");
+                const int beforeShrink = emitted;
+                pageW->setValue(200);   // 元素 x=500 装不下 → 校验拒绝
+                if (emitted != beforeShrink)
+                    fail("可视化页面：缩到装不下元素竟然写入了工程");
+                pageW->setValue(900);
+                const int beforeBadBg = emitted;
+                pageBg->setText(QStringLiteral("red"));
+                if (emitted != beforeBadBg)
+                    fail("可视化页面：非法背景色竟然写入了工程");
+                pageBg->setText(QStringLiteral("#204060"));
+                if (last.pages.empty() || last.pages[0].width != 900 ||
+                    last.pages[0].height != 600 ||
+                    last.pages[0].background != "#204060")
+                    fail("可视化页面：恢复后的尺寸/背景不对");
+            }
         }
         ladderapp::ProjectDoc empty;
         VisualizationDialog blank(empty, nullptr, nullptr, /*embedded=*/true);
@@ -3740,15 +3786,90 @@ int RunSelfTest(const QString& samplePath)
             fail("报警可视化：GetAlarms 回包解析失败");
         if (live.size() != 2 || events.size() != 2)
             fail("报警可视化：解析出的行数不对");
-        if (HmiVisibleAlarms(live, QStringLiteral("__All")).size() != 2)
+        // 过滤：组串 + 类列表 + 优先级窗口（含两端）。默认元素 = __All / 全部类 / 0..255。
+        ladderapp::HmiElement probe;
+        if (HmiVisibleAlarms(live, probe).size() != 2)
             fail("报警可视化：__All 没包含全部活动/待确认");
-        if (HmiVisibleAlarms(live, QStringLiteral("__none")).size() != 1)
+        probe.alarmFilter = "__none";
+        if (HmiVisibleAlarms(live, probe).size() != 1)
             fail("报警可视化：__none 没只留未分组");
-        if (HmiVisibleEvents(events, QStringLiteral("Line1")).size() != 1)
+        probe = ladderapp::HmiElement{};
+        probe.alarmClasses = {"Error"};
+        const auto errOnly = HmiVisibleAlarms(live, probe);
+        if (errOnly.size() != 1 || errOnly[0].name != QStringLiteral("B"))
+            fail("报警可视化：类过滤没只留 Error");
+        probe.alarmPriorityFrom = 20;   // B 是 Error 但优先级 10
+        if (!HmiVisibleAlarms(live, probe).empty())
+            fail("报警可视化：优先级下限没生效");
+        probe = ladderapp::HmiElement{};
+        probe.alarmPriorityTo = 20;     // 只留优先级 <= 20 的 B
+        const auto lowOnly = HmiVisibleAlarms(live, probe);
+        if (lowOnly.size() != 1 || lowOnly[0].name != QStringLiteral("B"))
+            fail("报警可视化：优先级上限没生效");
+        probe = ladderapp::HmiElement{};
+        probe.alarmFilter = "Line1";
+        if (HmiVisibleEvents(events, probe).size() != 1)
             fail("报警可视化：历史按组过滤不对");
-        const auto allEvents = HmiVisibleEvents(events, QStringLiteral("__All"));
+        probe.alarmFilter = "__All";
+        const auto allEvents = HmiVisibleEvents(events, probe);
         if (allEvents.size() != 2 || allEvents[0].name != QStringLiteral("B"))
             fail("报警可视化：历史事件没有按最新在前排");
+        // 排序：整数值选列（我方登记表编号）+ BOOL 方向（TRUE 升序 / FALSE 降序）。
+        {
+            const auto asc = SortAlarmRows(live, ladderapp::HmiAlarmColumnType::Priority,
+                                           true, false);
+            if (asc.size() != 2 || asc[0].name != QStringLiteral("B"))
+                fail("报警可视化：优先级升序排序不对");
+            const auto desc = SortAlarmRows(live, ladderapp::HmiAlarmColumnType::Priority,
+                                            false, false);
+            if (desc.size() != 2 || desc[0].name != QStringLiteral("A"))
+                fail("报警可视化：优先级降序排序不对");
+            const auto byName = SortAlarmRows(live, ladderapp::HmiAlarmColumnType::Name,
+                                              true, false);
+            if (byName.size() != 2 || byName[0].name != QStringLiteral("A"))
+                fail("报警可视化：名称升序排序不对");
+            std::vector<HmiAlarmItem> mixed = live;
+            mixed[0].readable = false;   // A 不可读，两个方向都应排在末尾
+            const auto valAsc = SortAlarmRows(mixed, ladderapp::HmiAlarmColumnType::Value,
+                                              true, false);
+            if (valAsc.size() != 2 || valAsc[0].name != QStringLiteral("B") ||
+                valAsc[1].name != QStringLiteral("A"))
+                fail("报警可视化：值列不可读的行没排在末尾（升序）");
+            const auto valDesc = SortAlarmRows(mixed, ladderapp::HmiAlarmColumnType::Value,
+                                               false, false);
+            if (valDesc.size() != 2 || valDesc[0].name != QStringLiteral("B") ||
+                valDesc[1].name != QStringLiteral("A"))
+                fail("报警可视化：值列不可读的行没排在末尾（降序）");
+            const auto evAsc = SortAlarmRows(events,
+                                             ladderapp::HmiAlarmColumnType::Timestamp, true,
+                                             true);
+            if (evAsc.size() != 2 || evAsc[0].name != QStringLiteral("A"))
+                fail("报警可视化：历史时间戳升序排序不对");
+        }
+        {
+            ladderapp::HmiElement sortEl;
+            sortEl.alarmSortColumnVar = "Hmi.SortCol";
+            sortEl.alarmSortDirVar = "Hmi.SortAsc";
+            QHash<QString, double> vals{
+                {"Hmi.SortCol", double(int(ladderapp::HmiAlarmColumnType::Priority))},
+                {"Hmi.SortAsc", 0.0}};
+            ladderapp::HmiAlarmColumnType col = ladderapp::HmiAlarmColumnType::State;
+            bool ascending = true;
+            if (!ResolveAlarmSort(sortEl, vals, {}, col, ascending) ||
+                col != ladderapp::HmiAlarmColumnType::Priority || ascending)
+                fail("报警可视化：排序变量解析不对（FALSE 应为降序）");
+            vals["Hmi.SortAsc"] = 1.0;
+            if (!ResolveAlarmSort(sortEl, vals, {}, col, ascending) || !ascending)
+                fail("报警可视化：排序变量解析不对（TRUE 应为升序）");
+            vals["Hmi.SortCol"] = 99.0;
+            if (ResolveAlarmSort(sortEl, vals, {}, col, ascending))
+                fail("报警可视化：越界的排序列编号竟然参与排序");
+            if (ResolveAlarmSort(sortEl, {}, {"Hmi.SortCol"}, col, ascending))
+                fail("报警可视化：读不到的排序列变量竟然参与排序");
+            sortEl.alarmSortColumnVar.clear();
+            if (ResolveAlarmSort(sortEl, vals, {}, col, ascending))
+                fail("报警可视化：没配排序列变量竟然参与排序");
+        }
         ladderapp::HmiElement banner;
         banner.type = ladderapp::HmiElementType::AlarmBanner;
         banner.alarmFilter = "__All";
@@ -3814,6 +3935,66 @@ int RunSelfTest(const QString& samplePath)
                 fail("报警可视化：空过滤串竟然写入了工程");
             filter->setText(QStringLiteral("__All"));
 
+            // 报警表属性（对侧元素属性面）：类过滤 / 优先级窗口 / 排序变量 / 列配置
+            auto* classesEdit = dlg.findChild<QLineEdit*>(QStringLiteral("visuAlarmClasses"));
+            auto* prioFrom = dlg.findChild<QSpinBox*>(QStringLiteral("visuAlarmPrioFrom"));
+            auto* prioTo = dlg.findChild<QSpinBox*>(QStringLiteral("visuAlarmPrioTo"));
+            auto* sortCol =
+                dlg.findChild<QLineEdit*>(QStringLiteral("visuAlarmSortColumnVar"));
+            auto* sortDir = dlg.findChild<QLineEdit*>(QStringLiteral("visuAlarmSortDirVar"));
+            auto* cols = dlg.findChild<QTableWidget*>(QStringLiteral("visuAlarmColumns"));
+            auto* colAddBtn =
+                dlg.findChild<QPushButton*>(QStringLiteral("visuAlarmColumnAdd"));
+            auto* colUpBtn = dlg.findChild<QPushButton*>(QStringLiteral("visuAlarmColumnUp"));
+            auto* colResetBtn =
+                dlg.findChild<QPushButton*>(QStringLiteral("visuAlarmColumnReset"));
+            if (classesEdit == nullptr || prioFrom == nullptr || prioTo == nullptr ||
+                sortCol == nullptr || sortDir == nullptr || cols == nullptr ||
+                colAddBtn == nullptr || colUpBtn == nullptr || colResetBtn == nullptr) {
+                fail("报警可视化：找不到类/优先级/排序/列配置控件");
+            } else {
+                if (cols->rowCount() != 5)
+                    fail("报警可视化：默认列应是 5 列（状态/名称/消息/等级/组）");
+                classesEdit->setText(QStringLiteral("Error, Warning"));
+                if (last.pages[0].elements.back().alarmClasses.size() != 2 ||
+                    last.pages[0].elements.back().alarmClasses[0] != "Error")
+                    fail("报警可视化：报警类过滤没写回");
+                prioFrom->setValue(20);
+                if (last.pages[0].elements.back().alarmPriorityFrom != 20)
+                    fail("报警可视化：优先级下限没写回");
+                if (prioTo->minimum() != 20)
+                    fail("报警可视化：优先级范围没保持低 <= 高");
+                sortCol->setText(QStringLiteral("Hmi.SortCol"));
+                sortDir->setText(QStringLiteral("Hmi.SortDir"));
+                if (last.pages[0].elements.back().alarmSortColumnVar != "Hmi.SortCol" ||
+                    last.pages[0].elements.back().alarmSortDirVar != "Hmi.SortDir")
+                    fail("报警可视化：排序变量没写回");
+                auto* firstHeader = qobject_cast<QLineEdit*>(cols->cellWidget(0, 1));
+                if (firstHeader == nullptr) {
+                    fail("报警可视化：列编辑控件缺失");
+                } else {
+                    firstHeader->setText(QStringLiteral("告警状态"));
+                    const auto& e3 = last.pages[0].elements.back();
+                    if (e3.alarmColumns.size() != 5 ||
+                        e3.alarmColumns[0].type != ladderapp::HmiAlarmColumnType::State ||
+                        e3.alarmColumns[0].header != "告警状态")
+                        fail("报警可视化：列标题编辑没写回");
+                    cols->setCurrentCell(1, 0);
+                    colUpBtn->click();
+                    const auto& e4 = last.pages[0].elements.back();
+                    if (e4.alarmColumns.empty() ||
+                        e4.alarmColumns[0].type != ladderapp::HmiAlarmColumnType::Name)
+                        fail("报警可视化：列上移没写回");
+                    colAddBtn->click();
+                    if (last.pages[0].elements.back().alarmColumns.size() != 6)
+                        fail("报警可视化：添加列没写回");
+                    colResetBtn->click();
+                    if (!last.pages[0].elements.back().alarmColumns.empty() ||
+                        cols->rowCount() != 5)
+                        fail("报警可视化：恢复默认没清掉显式列");
+                }
+            }
+
             type->setCurrentIndex(type->findData(int(ladderapp::HmiElementType::AlarmBanner)));
             add->click();
             criterion->setCurrentIndex(
@@ -3835,7 +4016,8 @@ int RunSelfTest(const QString& samplePath)
             HmiCanvas canvas;
             ladderapp::HmiPage vp;
             vp.width = 800;
-            vp.height = 480;
+            vp.height = 620;
+            vp.background = "#1e2430";   // 深色页面：文字/网格要自动反白
             ladderapp::HmiElement t;
             t.type = ladderapp::HmiElementType::AlarmTable;
             t.x = 20; t.y = 20; t.w = 380; t.h = 180;
@@ -3848,8 +4030,23 @@ int RunSelfTest(const QString& samplePath)
             h.x = 20; h.y = 280; h.w = 520; h.h = 150;
             h.text = "报警历史";
             h.alarmHistory = true;
-            vp.elements = {t, b, h};
+            // 自定义列 + 排序变量（消息列升序）：真实渲染一张给人工复核。
+            ladderapp::HmiElement custom;
+            custom.type = ladderapp::HmiElementType::AlarmTable;
+            custom.x = 20; custom.y = 440; custom.w = 520; custom.h = 150;
+            custom.text = "自定义列（时间戳+消息，按消息排）";
+            custom.alarmHistory = true;
+            custom.alarmColumns = {{ladderapp::HmiAlarmColumnType::Timestamp, "", 0},
+                                   {ladderapp::HmiAlarmColumnType::Message, "消息", 0}};
+            custom.alarmSortColumnVar = "Hmi.SortCol";
+            custom.alarmSortDirVar = "Hmi.SortDir";
+            vp.elements = {t, b, h, custom};
             canvas.setPage(vp);
+            canvas.setValues(
+                {{QStringLiteral("Hmi.SortCol"),
+                  double(int(ladderapp::HmiAlarmColumnType::Message))},
+                 {QStringLiteral("Hmi.SortDir"), 1.0}},
+                {});
             canvas.setAlarmData(live, events, true);
             const QString shot =
                 QDir::tempPath() + QStringLiteral("/ladderapp_visu_alarm_selftest.png");
@@ -4423,6 +4620,209 @@ int RunSelfTest(const QString& samplePath)
                 fail("配方组：参数最小值没写回组定义");
         }
         if (failures == before) std::fprintf(stderr, "selftest: 配方组 OK\n");
+    }
+
+    // 5z) Symbol configuration stale entries: renaming/removing a declaration leaves the
+    // old name in exclude/readOnly/readWrite. Those entries must survive a save (the user
+    // may rename back), but the page has to make them discoverable and remove only what
+    // the user explicitly selects. Member/index entries are judged only when the root
+    // symbol actually expanded -- an unknown type means "cannot verify", not "stale".
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc doc;
+        doc.globals = {{"G_A", "DINT"}, {"G_S", "MyStruct"},
+                       {"G_ARR", "ARRAY[0..2] OF DINT"}, {"G_U", "UnknownType"}};
+        doc.symbols.exclude = {"oldGone", "G_A"};
+        doc.symbols.readOnly = {"G_S.missing", "G_S.A", "g_s.a", "G_U.x", "RO_GONE"};
+        doc.symbols.readWrite = {"G_ARR[1]", "G_ARR[9]", "RW_GONE"};
+        ladderapp::StTypeTable types;
+        types.structs["MyStruct"] = {{"A", "DINT", {}, 0}, {"B", "BOOL", {}, 0}};
+        SymbolConfigDialog dlg(doc, &types, nullptr, /*embedded=*/true);
+
+        const QStringList stale = dlg.StaleEntries();
+        if (stale.size() != 5) fail("符号失效条目：条数不对");
+        for (const char* want : {"exclude:oldGone", "readOnly:G_S.missing",
+                                 "readOnly:RO_GONE", "readWrite:G_ARR[9]",
+                                 "readWrite:RW_GONE"})
+            if (!stale.contains(QString::fromLatin1(want)))
+                fail(std::string("符号失效条目：没列出 ") + want);
+        for (const char* keep : {"exclude:G_A", "readOnly:G_S.A", "readOnly:g_s.a",
+                                 "readOnly:G_U.x", "readWrite:G_ARR[1]"})
+            if (stale.contains(QString::fromLatin1(keep)))
+                fail(std::string("符号失效条目：把有效/核不了的项 ") + keep + " 当成失效");
+
+        int emitted = 0;
+        QStringList lastEx, lastRo, lastRw, lastWo;
+        QObject::connect(&dlg, &SymbolConfigDialog::symbolConfigChanged,
+                         [&](const QStringList& ex, const QStringList& ro,
+                             const QStringList& rw, const QStringList& wo) {
+                             ++emitted;
+                             lastEx = ex;
+                             lastRo = ro;
+                             lastRw = rw;
+                             lastWo = wo;
+                         });
+        // 大小写不同的键删不到东西，也不该发信号弄脏工程
+        dlg.RemoveStaleEntries({QStringLiteral("exclude:OLDGONE")});
+        if (emitted != 0) fail("符号失效条目：对不上的键也发了回写");
+        dlg.RemoveStaleEntries({QStringLiteral("exclude:oldGone"),
+                                QStringLiteral("readOnly:RO_GONE")});
+        if (emitted != 1) fail("符号失效条目：移除没有回写工程");
+        if (lastEx != QStringList{QStringLiteral("G_A")})
+            fail("符号失效条目：移除时动了别的导出条目");
+        if (lastRo.size() != 4 || lastRo[0] != QStringLiteral("G_S.missing") ||
+            lastRo[1] != QStringLiteral("G_S.A") ||
+            lastRo[2] != QStringLiteral("g_s.a") ||
+            lastRo[3] != QStringLiteral("G_U.x"))
+            fail("符号失效条目：只读名单被改错（顺序/内容）");
+        if (lastRw.size() != 3) fail("符号失效条目：读写名单被改错");
+        if (dlg.StaleEntries().size() != 3)
+            fail("符号失效条目：移除后失效数不对");
+        if (failures == before) std::fprintf(stderr, "selftest: 符号失效条目 OK\n");
+    }
+
+    // 5z2) 访问列四档与属性上限（CODESYS Access Rights / Maximal）：
+    //      点击循环 按类型 → 读写 → 只写 → 只读 → 按类型；带声明属性的符号点不动。
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc doc;
+        doc.globals = {{"C_NUM", "DINT"}, {"C_STR", "STRING"}, {"C_ATTR", "DINT"},
+                       {"G_SIG", "Sig"}};
+        doc.globals[2].attrs = "symbol' := 'read";
+        doc.symbols.readWrite = {"C_NUM"};
+        // 成员级属性（CODESYS 的 STRUCT 成员 {attribute 'symbol'}）：叶子行按成员属性显示
+        ladderapp::StTypeTable sigTypes;
+        sigTypes.structs["Sig"] = {
+            {"ro", "DINT", {}, 0, "attribute 'symbol' := 'read'", "只读量"},
+            {"hidden", "DINT", {}, 0, "attribute 'symbol' := 'none'"}};
+        SymbolConfigDialog dlg(doc, &sigTypes, nullptr, /*embedded=*/true);
+        auto* table = dlg.findChild<QTableWidget*>();
+        if (table == nullptr) {
+            fail("符号访问列：找不到表");
+        } else {
+            auto rowOf = [table](const QString& name) {
+                for (int r = 0; r < table->rowCount(); ++r) {
+                    QTableWidgetItem* it = table->item(r, 1);
+                    if (it != nullptr && it->text() == name) return r;
+                }
+                return -1;
+            };
+            auto accessOf = [table](int r) {
+                QTableWidgetItem* it = table->item(r, 5);
+                return it != nullptr ? it->text() : QString();
+            };
+            // 访问列的切换接在 cellClicked 上：直接发信号，等价于点中该单元格
+            auto click = [table](int r) { table->cellClicked(r, 5); };
+            const int num = rowOf(QStringLiteral("C_NUM"));
+            const int str = rowOf(QStringLiteral("C_STR"));
+            const int attr = rowOf(QStringLiteral("C_ATTR"));
+            if (num < 0 || str < 0 || attr < 0) {
+                fail("符号访问列：符号行不齐");
+            } else {
+                if (accessOf(num) != QStringLiteral("读写"))
+                    fail("符号访问列：名单读写没显示出来");
+                if (accessOf(str) != QStringLiteral("按类型 · 只读"))
+                    fail("符号访问列：字符串按类型应为只读");
+                if (accessOf(attr) != QStringLiteral("属性 · 只读"))
+                    fail("符号访问列：声明属性没显示");
+                QStringList lastRo, lastRw, lastWo;
+                QObject::connect(&dlg, &SymbolConfigDialog::symbolConfigChanged,
+                                 [&](const QStringList&, const QStringList& ro,
+                                     const QStringList& rw, const QStringList& wo) {
+                                     lastRo = ro;
+                                     lastRw = rw;
+                                     lastWo = wo;
+                                 });
+                click(num);   // 读写 -> 只写
+                if (accessOf(num) != QStringLiteral("只写"))
+                    fail("符号访问列：读写没切到只写");
+                if (!lastWo.contains(QStringLiteral("C_NUM")) ||
+                    lastRw.contains(QStringLiteral("C_NUM")))
+                    fail("符号访问列：只写没写回 writeOnly 名单");
+                click(num);   // 只写 -> 只读
+                if (accessOf(num) != QStringLiteral("只读"))
+                    fail("符号访问列：只写没切到只读");
+                if (!lastRo.contains(QStringLiteral("C_NUM")) ||
+                    lastWo.contains(QStringLiteral("C_NUM")))
+                    fail("符号访问列：只读没写回 readOnly 名单");
+                click(num);   // 只读 -> 按类型
+                if (accessOf(num) != QStringLiteral("按类型 · 读写"))
+                    fail("符号访问列：只读没回到按类型");
+                if (lastRo.contains(QStringLiteral("C_NUM")) ||
+                    lastRw.contains(QStringLiteral("C_NUM")) ||
+                    lastWo.contains(QStringLiteral("C_NUM")))
+                    fail("符号访问列：回按类型后名单还有残留");
+                click(str);   // 字符串按类型 -> 读写
+                if (accessOf(str) != QStringLiteral("读写"))
+                    fail("符号访问列：字符串没被点名成读写");
+                click(attr);  // 属性是上限：点不动
+                if (accessOf(attr) != QStringLiteral("属性 · 只读"))
+                    fail("符号访问列：属性只读被点击改掉了");
+                // 成员级属性：'read' 的成员显示"属性 · 只读"，'none' 的显示"属性 · 无访问"
+                const int leafRo = rowOf(QStringLiteral("└ G_SIG.ro"));
+                if (leafRo < 0) {
+                    fail("符号访问列：结构体成员行没展开");
+                } else {
+                    if (accessOf(leafRo) != QStringLiteral("属性 · 只读"))
+                        fail("符号访问列：成员级 read 属性没显示");
+                    click(leafRo);   // 成员属性也是上限：点不动
+                    if (accessOf(leafRo) != QStringLiteral("属性 · 只读"))
+                        fail("符号访问列：成员属性被点击改掉了");
+                    const int leafHidden = rowOf(QStringLiteral("└ G_SIG.hidden"));
+                    if (leafHidden < 0 ||
+                        accessOf(leafHidden) != QStringLiteral("属性 · 无访问"))
+                        fail("符号访问列：成员级 none 没显示成无访问");
+                    // 成员注释（CODESYS 扩展 OPC UA 信息的成员注释）要出现在成员行
+                    // 的 tooltip 里，且与设备端写进 Description 的是同一段文本。
+                    const QTableWidgetItem* leafName = table->item(leafRo, 1);
+                    if (leafName == nullptr ||
+                        !leafName->toolTip().contains(QStringLiteral("说明：只读量"))) {
+                        fail("符号访问列：成员注释没进 tooltip");
+                    }
+                }
+            }
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 符号访问列 OK\n");
+    }
+
+    // 5z3) 消息文本**创建期定稿**（对齐 CODESYS：IMessage.Text 在创建端给定，
+    //      MessageIndication 逐字显示）。判据：装上 en 翻译器加一条消息，文本在
+    //      加消息时就变成英文；撤掉翻译器后已加的消息文本不变（显示层不再翻译）。
+    {
+        const int before = failures;
+        QTranslator en;
+        if (!en.load(QStringLiteral(":/i18n/app_en.qm"))) {
+            fail("消息定稿：app_en.qm 载不进来");
+        } else {
+            QCoreApplication::installTranslator(&en);
+            // 设备日志/诊断：收件即定稿，其它字段与原始数组都不许动
+            QJsonArray raw;
+            QJsonObject e;
+            e[QStringLiteral("text")] = QStringLiteral("未声明变量 X1");
+            e[QStringLiteral("seq")] = 7;
+            raw.append(e);
+            const QJsonArray fin = FinalizeMessageTexts(raw);
+            if (fin.at(0).toObject().value(QStringLiteral("text")).toString() !=
+                QStringLiteral("undeclared variable X1"))
+                fail("消息定稿：日志条目没在收件时定稿");
+            if (fin.at(0).toObject().value(QStringLiteral("seq")).toInt() != 7)
+                fail("消息定稿：定稿时动了别的字段");
+            if (raw.at(0).toObject().value(QStringLiteral("text")).toString() !=
+                QStringLiteral("未声明变量 X1"))
+                fail("消息定稿：把终稿写回了自己发的消息");
+            if (FinalizeMessageTexts(fin) != fin)
+                fail("消息定稿：再跑一遍还改（说明显示层会重复改写）");
+            MessagePanel panel;
+            panel.AddMessage(MessagePanel::Error, QStringLiteral("未声明变量 X1"));
+            const QString afterAdd = panel.MessageTextAt(0);
+            QCoreApplication::removeTranslator(&en);
+            const QString afterRemove = panel.MessageTextAt(0);
+            if (afterAdd != QStringLiteral("undeclared variable X1"))
+                fail("消息定稿：创建时没翻译");
+            if (afterRemove != afterAdd)
+                fail("消息定稿：撤掉翻译器后文本变了（说明在显示层翻译）");
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 消息定稿 OK\n");
     }
 
     if (failures == 0) {

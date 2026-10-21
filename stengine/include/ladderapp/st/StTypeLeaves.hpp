@@ -24,6 +24,12 @@ namespace ladderapp {
 struct StTypeLeaf {
     std::string path;   // 完整平面名：根名 + ".成员" / "[下标]"
     std::string type;   // 叶子的 IEC 类型名（字符串带容量：STRING[10]）
+    // 路径上成员声明的 symbol 属性（外->内拼接；空 = 没有成员级属性）。
+    // 符号页与 OPC UA 按"最内层（最后出现）覆盖"折算，见 SymbolAccessFromAttrs。
+    std::string attrs;
+    // 路径上成员声明的注释（取**最内层非空**的一条；全都没有时为空，调用方回退
+    // 根符号的注释）。CODESYS 的扩展 OPC UA 信息把成员注释带到节点 Description 上。
+    std::string comment;
 };
 
 // 解析声明类型文本：允许带数组维界（"ARRAY[0..3, 1..2] OF INT"）或只是类型名。

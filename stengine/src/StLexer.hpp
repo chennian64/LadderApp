@@ -50,6 +50,13 @@ struct StToken {
     long long intVal = 0;   // IntLit
     int line = 0, col = 0;
     size_t offset = 0;      // 源码字节偏移（token 首字符；End=src.size()）
+    // 注释保留（只有 STRUCT/UNION 成员注释用得上，其它位置解析器不读）：
+    //   leadComment  = 本 token 之前**单独成行**的注释（多段以空格拼接）；
+    //   trailComment = 与**上一个** token 同行的注释（`a : INT; (* 说明 *)` 归
+    //                  `;` 那条）。空白与换行折成单个空格 —— 注释要进 OPC UA 的
+    //                  Description，多行原文在节点属性里读起来是断的。
+    std::string leadComment;
+    std::string trailComment;
 };
 
 class StLexer {

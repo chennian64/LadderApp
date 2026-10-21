@@ -211,9 +211,8 @@ bool MessagePanel::StepToNext(bool backward)
 void MessagePanel::AddMessage(Severity sev, const QString& text, const QString& pou,
                               int line, const QString& element, Category category)
 {
-    // Display-side English (i18n plan B): concatenated CJK diagnostics without a Qt base are replaced
-    // here; en mode substitutes phrase by phrase, zh mode passes DiagI18n's empty table through
-    // (identity, zero impact).
+    // 消息文本在**创建消息行时**一次定稿（对齐 CODESYS：IMessage.Text 由创建端给定，
+    // 消息视图逐字显示，不在显示层翻译）。这里之后 setText/过滤/跳转都只读最终文本。
     const QString shown = DiagI18n::Translate(text);
     auto* it = new QTreeWidgetItem(m_tree);
     it->setText(0, shown);

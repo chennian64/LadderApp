@@ -3762,7 +3762,14 @@ void EditorWindow::buildDebugPanel()
         m_watchExprInput = new QLineEdit(panel);
         m_watchExprInput->setObjectName(QStringLiteral("watchExprInput"));
         m_watchExprInput->setPlaceholderText(
-            tr("例：Motor1_Speed > 100  或  Axis1.Status = 3  或  N*2 + 1"));
+            tr("例：Motor1_Speed > 100  或  ABS(Axis1.Pos - Axis1.Target) < 0.5  或  MAX(A, B)"));
+        // 函数名单写在这里：名字猜不出来，而监视窗里最常打错的正是名字与实参个数。
+        m_watchExprInput->setToolTip(
+            tr("支持 IEC 标准函数：ABS/SQRT/TRUNC/ROUND/CEIL/FLOOR、"
+               "SIN/COS/TAN/ASIN/ACOS/ATAN/EXP/LN/LOG/EXPT、"
+               "MIN/MAX/LIMIT/SEL/GATE/MUX、SHL/SHR/ROL/ROR、"
+               "LEN/FIND/CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE、"
+               "类型转换（INT_TO_REAL、TO_WORD 等）"));
         m_watchExprInput->setClearButtonEnabled(true);
         watchRow->addWidget(m_watchExprInput, 1);
         auto* addWatch = new QPushButton(tr("添加"), panel);
@@ -9815,15 +9822,18 @@ void EditorWindow::openSymbolsTab()
     // （OPC UA 的 Vars 节点 / GetMap 的 opcua.nodes），不动程序与 Modbus 地址表。
     connect(w, &SymbolConfigDialog::symbolConfigChanged, this,
             [this](const QStringList& exclude, const QStringList& readOnly,
-                   const QStringList& readWrite) {
+                   const QStringList& readWrite, const QStringList& writeOnly) {
                 ladderapp::SymbolExportConfig cfg;
                 for (const QString& s : exclude) cfg.exclude.push_back(s.toStdString());
                 for (const QString& s : readOnly) cfg.readOnly.push_back(s.toStdString());
                 for (const QString& s : readWrite)
                     cfg.readWrite.push_back(s.toStdString());
+                for (const QString& s : writeOnly)
+                    cfg.writeOnly.push_back(s.toStdString());
                 if (cfg.exclude == m_doc.symbols.exclude &&
                     cfg.readOnly == m_doc.symbols.readOnly &&
-                    cfg.readWrite == m_doc.symbols.readWrite)
+                    cfg.readWrite == m_doc.symbols.readWrite &&
+                    cfg.writeOnly == m_doc.symbols.writeOnly)
                     return;   // 无实质变化（重建表时的回声不算改动）
                 m_doc.symbols = std::move(cfg);
                 setDirty(true);   // 随工程保存，下载到设备后重建地址空间生效
@@ -13000,6 +13010,24 @@ void EditorWindow::refreshDebugVars()
         return true;
     };
 
+    // 声明类型查询（给求值器的位宽与类型转换用）：与上面的查找同一条口径 ——
+    // 先精确名，再大小写不敏感兜底（IEC 标识符不分大小写，用户敲 n 与 N 是同一格）。
+    auto typeOf = [&declTypes](const std::string& name) {
+        std::string t = DeclTypeLookup(declTypes, name);
+        if (!t.empty()) return t;
+        auto lowEq = [](const std::string& a, const std::string& b) {
+            if (a.size() != b.size()) return false;
+            for (std::size_t i = 0; i < a.size(); ++i)
+                if (std::tolower(static_cast<unsigned char>(a[i])) !=
+                    std::tolower(static_cast<unsigned char>(b[i])))
+                    return false;
+            return true;
+        };
+        for (const auto& kv : declTypes)
+            if (lowEq(kv.first, name)) return kv.second;
+        return std::string();
+    };
+
     // 变量行：非内部变量（$ 前缀）在前，其余按名排序
     std::vector<std::pair<std::string, std::string>> varRows;
     for (const auto& [k, v] : snap)
@@ -13024,7 +13052,7 @@ void EditorWindow::refreshDebugVars()
     for (const QString& expr : m_watchExprs) {
         ladderapp::expreval::Value v;
         std::string why;
-        const bool ok = ladderapp::expreval::Eval(expr.toStdString(), lookup, v, why);
+        const bool ok = ladderapp::expreval::Eval(expr.toStdString(), lookup, typeOf, v, why);
         rows.emplace_back(expr.toStdString(), ok ? ladderapp::expreval::Format(v) : "—");
         tips.push_back(ok ? std::string() : why);
     }

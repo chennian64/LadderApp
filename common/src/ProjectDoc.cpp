@@ -4,6 +4,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -3429,6 +3430,37 @@ bool HmiAlarmBannerCriterionFromName(const std::string& s, HmiAlarmBannerCriteri
     return false;
 }
 
+const char* HmiAlarmColumnTypeName(HmiAlarmColumnType t)
+{
+    switch (t) {
+        case HmiAlarmColumnType::State:     return "state";
+        case HmiAlarmColumnType::Name:      return "name";
+        case HmiAlarmColumnType::Message:   return "message";
+        case HmiAlarmColumnType::Priority:  return "priority";
+        case HmiAlarmColumnType::Class:     return "class";
+        case HmiAlarmColumnType::Group:     return "group";
+        case HmiAlarmColumnType::Value:     return "value";
+        case HmiAlarmColumnType::Timestamp: return "timestamp";
+        case HmiAlarmColumnType::Event:     return "event";
+    }
+    return "state";
+}
+
+bool HmiAlarmColumnTypeFromName(const std::string& s, HmiAlarmColumnType& out)
+{
+    const std::string low = LowerAscii(TrimAscii(s));
+    if (low == "state")     { out = HmiAlarmColumnType::State;     return true; }
+    if (low == "name")      { out = HmiAlarmColumnType::Name;      return true; }
+    if (low == "message")   { out = HmiAlarmColumnType::Message;   return true; }
+    if (low == "priority")  { out = HmiAlarmColumnType::Priority;  return true; }
+    if (low == "class")     { out = HmiAlarmColumnType::Class;     return true; }
+    if (low == "group")     { out = HmiAlarmColumnType::Group;     return true; }
+    if (low == "value")     { out = HmiAlarmColumnType::Value;     return true; }
+    if (low == "timestamp") { out = HmiAlarmColumnType::Timestamp; return true; }
+    if (low == "event")     { out = HmiAlarmColumnType::Event;     return true; }
+    return false;
+}
+
 bool AlarmGroupFilterMatches(const std::string& rowGroup, const std::string& filter)
 {
     const std::string group = TrimAscii(rowGroup);
@@ -3485,6 +3517,66 @@ bool ValidateAlarmGroupFilter(const std::string& filter, std::string& err)
     return true;
 }
 
+bool AlarmClassFilterMatches(const std::string& rowClass,
+                             const std::vector<std::string>& classes)
+{
+    if (classes.empty()) return true;
+    const std::string row = LowerAscii(TrimAscii(rowClass));
+    for (const std::string& c : classes)
+        if (row == LowerAscii(TrimAscii(c))) return true;
+    return false;
+}
+
+bool ValidateAlarmClassFilter(const std::vector<std::string>& classes, std::string& err)
+{
+    err.clear();
+    for (std::size_t i = 0; i < classes.size(); ++i) {
+        const std::string name = TrimAscii(classes[i]);
+        if (name.empty()) {
+            err = "报警类过滤里有空项";
+            return false;
+        }
+        if (!IsAlarmObjectName(name)) {
+            err = "报警类过滤里的「" + name +
+                  "」不是类名（只能用字母、数字和下划线）";
+            return false;
+        }
+        for (std::size_t k = 0; k < i; ++k) {
+            if (LowerAscii(TrimAscii(classes[k])) == LowerAscii(name)) {
+                err = "报警类过滤里的「" + name + "」重了";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+namespace {
+bool IsHmiHexColor(const std::string& s)
+{
+    if (s.size() != 7 || s[0] != '#') return false;
+    for (std::size_t i = 1; i < s.size(); ++i) {
+        if (!std::isxdigit(static_cast<unsigned char>(s[i]))) return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool HmiBackgroundIsDark(const std::string& background)
+{
+    if (!IsHmiHexColor(background)) return false;
+    const auto nibble = [&](std::size_t i) {
+        const unsigned char c = static_cast<unsigned char>(background[i]);
+        return std::isdigit(c) ? c - '0'
+                               : static_cast<unsigned char>(std::tolower(c) - 'a' + 10);
+    };
+    const int r = nibble(1) * 16 + nibble(2);
+    const int g = nibble(3) * 16 + nibble(4);
+    const int b = nibble(5) * 16 + nibble(6);
+    // Rec. 601 亮度（整数，避免 128 灰被浮点误差判成"深"）；阈值 128 只用来分黑/白。
+    return 299 * r + 587 * g + 114 * b < 128000;
+}
+
 bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
 {
     err.clear();
@@ -3507,6 +3599,10 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
             err = "画面「" + name + "」的尺寸必须在 200..4000 像素";
             return false;
         }
+        if (!page.background.empty() && !IsHmiHexColor(page.background)) {
+            err = "画面「" + name + "」的背景色必须是 #RRGGBB（空 = 默认背景）";
+            return false;
+        }
         for (size_t i = 0; i < page.elements.size(); ++i) {
             const HmiElement& e = page.elements[i];
             const std::string at = "画面「" + name + "」的第 " +
@@ -3525,6 +3621,31 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                 if (!ValidateAlarmGroupFilter(e.alarmFilter, why)) {
                     err = at + "的报警组过滤：" + why;
                     return false;
+                }
+                if (!ValidateAlarmClassFilter(e.alarmClasses, why)) {
+                    err = at + "的" + why;
+                    return false;
+                }
+                if (e.alarmPriorityFrom < 0 || e.alarmPriorityFrom > 255 ||
+                    e.alarmPriorityTo < 0 || e.alarmPriorityTo > 255 ||
+                    e.alarmPriorityFrom > e.alarmPriorityTo) {
+                    err = at + "的优先级范围无效（0..255 且 低值 <= 高值）";
+                    return false;
+                }
+                for (std::size_t c = 0; c < e.alarmColumns.size(); ++c) {
+                    const HmiAlarmColumn& col = e.alarmColumns[c];
+                    if (col.width < 0 || col.width > 2000) {
+                        err = at + "的第 " + std::to_string(c + 1) +
+                              " 列宽度超出 0..2000";
+                        return false;
+                    }
+                    for (std::size_t k = 0; k < c; ++k) {
+                        if (e.alarmColumns[k].type == col.type) {
+                            err = at + "的列「" +
+                                  HmiAlarmColumnTypeName(col.type) + "」重复了";
+                            return false;
+                        }
+                    }
                 }
             } else if (e.type != HmiElementType::Label && TrimAscii(e.var).empty()) {
                 err = at + "没有绑定变量";
@@ -3671,6 +3792,11 @@ nlohmann::json ProjectDoc::ToJson() const {
             nlohmann::json rw = nlohmann::json::array();
             for (const auto& n : symbols.readWrite) rw.push_back(n);
             sy["readWrite"] = std::move(rw);
+        }
+        if (!symbols.writeOnly.empty()) {
+            nlohmann::json wo = nlohmann::json::array();
+            for (const auto& n : symbols.writeOnly) wo.push_back(n);
+            sy["writeOnly"] = std::move(wo);
         }
         j["symbols"] = std::move(sy);
     }
@@ -3863,6 +3989,7 @@ nlohmann::json ProjectDoc::ToJson() const {
             nlohmann::json pj = {{"name", p.name},
                                  {"width", p.width},
                                  {"height", p.height}};
+            if (!p.background.empty()) pj["background"] = p.background;
             nlohmann::json els = nlohmann::json::array();
             for (const auto& e : p.elements) {
                 nlohmann::json ej = {{"type", HmiElementTypeName(e.type)},
@@ -3883,6 +4010,30 @@ nlohmann::json ProjectDoc::ToJson() const {
                     if (e.type == HmiElementType::AlarmBanner &&
                         e.bannerCriterion != HmiAlarmBannerCriterion::Newest)
                         ej["bannerCriterion"] = HmiAlarmBannerCriterionName(e.bannerCriterion);
+                    if (e.type == HmiElementType::AlarmTable) {
+                        // 列/类过滤/优先级窗口/排序变量都只在非默认时落盘；默认档
+                        // （空列 = 按模式默认列、全部类、0..255、不排序）可推导。
+                        if (!e.alarmClasses.empty()) ej["alarmClasses"] = e.alarmClasses;
+                        if (e.alarmPriorityFrom != 0)
+                            ej["alarmPriorityFrom"] = e.alarmPriorityFrom;
+                        if (e.alarmPriorityTo != 255)
+                            ej["alarmPriorityTo"] = e.alarmPriorityTo;
+                        if (!e.alarmSortColumnVar.empty())
+                            ej["alarmSortColumnVar"] = e.alarmSortColumnVar;
+                        if (!e.alarmSortDirVar.empty())
+                            ej["alarmSortDirVar"] = e.alarmSortDirVar;
+                        if (!e.alarmColumns.empty()) {
+                            nlohmann::json cols = nlohmann::json::array();
+                            for (const auto& col : e.alarmColumns) {
+                                nlohmann::json cj{
+                                    {"type", HmiAlarmColumnTypeName(col.type)}};
+                                if (!col.header.empty()) cj["header"] = col.header;
+                                if (col.width != 0) cj["width"] = col.width;
+                                cols.push_back(std::move(cj));
+                            }
+                            ej["alarmColumns"] = std::move(cols);
+                        }
+                    }
                 } else if (e.color != 0) {
                     ej["color"] = e.color;
                 }
@@ -4150,15 +4301,14 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
         if (sy.contains("exclude")) out.symbols.exclude = readNames(sy.at("exclude"));
         if (sy.contains("readOnly")) out.symbols.readOnly = readNames(sy.at("readOnly"));
         if (sy.contains("readWrite")) out.symbols.readWrite = readNames(sy.at("readWrite"));
-        // The same symbol in both permission lists is a self-contradictory file, not a
+        if (sy.contains("writeOnly")) out.symbols.writeOnly = readNames(sy.at("writeOnly"));
+        // The same symbol in two permission lists is a self-contradictory file, not a
         // tie to break silently: reject the whole project and name the symbol.
-        for (const auto& n : out.symbols.readOnly)
-            for (const auto& m : out.symbols.readWrite)
-                if (LowerAscii(n) == LowerAscii(m)) {
-                    err = "ldproj.symbols: 「" + n +
-                          "」同时出现在 readOnly 与 readWrite 里（同一符号不能既只读又读写）";
-                    return false;
-                }
+        std::string symErr;
+        if (!ValidateSymbolConfig(out.symbols, &symErr)) {
+            err = symErr;
+            return false;
+        }
     }
 
     // Devices (optional; absent = an old project with one default controller). A bad
@@ -4740,6 +4890,7 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
             if (!ReadString(pj, "name", "Main", page.name, p, err)) return false;
             if (!ReadInt(pj, "width", 800, page.width, p, err)) return false;
             if (!ReadInt(pj, "height", 480, page.height, p, err)) return false;
+            ReadOptStr(pj, "background", page.background);
             if (pj.contains("elements")) {
                 if (!pj.at("elements").is_array()) {
                     err = p + ".elements: must be array";
@@ -4783,6 +4934,49 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                             return false;
                         }
                     }
+                    const std::string colsPath = p + ".elements.alarmColumns";
+                    if (e.contains("alarmColumns") && !e.at("alarmColumns").is_null()) {
+                        if (!e.at("alarmColumns").is_array()) {
+                            err = colsPath + ": must be array";
+                            return false;
+                        }
+                        for (const auto& c : e.at("alarmColumns")) {
+                            if (!c.is_object()) {
+                                err = colsPath + ": must be objects";
+                                return false;
+                            }
+                            HmiAlarmColumn col;
+                            if (!c.contains("type") || !c.at("type").is_string() ||
+                                !HmiAlarmColumnTypeFromName(
+                                    c.at("type").get<std::string>(), col.type)) {
+                                err = colsPath + ".type: unknown column type";
+                                return false;
+                            }
+                            ReadOptStr(c, "header", col.header);
+                            if (!ReadInt(c, "width", 0, col.width, colsPath, err))
+                                return false;
+                            el.alarmColumns.push_back(std::move(col));
+                        }
+                    }
+                    if (e.contains("alarmClasses") && !e.at("alarmClasses").is_null()) {
+                        if (!e.at("alarmClasses").is_array()) {
+                            err = p + ".elements.alarmClasses: must be array";
+                            return false;
+                        }
+                        for (const auto& c : e.at("alarmClasses")) {
+                            if (!c.is_string()) {
+                                err = p + ".elements.alarmClasses: must be strings";
+                                return false;
+                            }
+                            el.alarmClasses.push_back(TrimAscii(c.get<std::string>()));
+                        }
+                    }
+                    if (!ReadInt(e, "alarmPriorityFrom", 0, el.alarmPriorityFrom, p, err))
+                        return false;
+                    if (!ReadInt(e, "alarmPriorityTo", 255, el.alarmPriorityTo, p, err))
+                        return false;
+                    ReadOptStr(e, "alarmSortColumnVar", el.alarmSortColumnVar);
+                    ReadOptStr(e, "alarmSortDirVar", el.alarmSortDirVar);
                     page.elements.push_back(std::move(el));
                 }
             }
@@ -5086,8 +5280,11 @@ std::vector<std::pair<std::string, std::string>> VisibleVarDecls(const ProjectDo
 }
 
 bool IsVarExported(const ProjectDoc& doc, const std::string& name) {
+    // 声明属性 none = 不发布（CODESYS 的 {attribute 'symbol' := 'none'}：
+    // 即使符号配置里勾着也不导出）。放在 exclude 之前：属性是声明的硬口径。
+    if (SymbolAttributeAccessOf(doc, name) == SymbolAccess::None) return false;
     if (doc.symbols.exclude.empty()) return true;   // 没配过 = 全导出（历史行为）
-    const std::string low = LowerAscii(name);
+    const std::string low = LowerAscii(TrimAscii(name));
     for (const auto& e : doc.symbols.exclude)
         if (LowerAscii(TrimAscii(e)) == low) return false;
     return true;
@@ -5113,39 +5310,223 @@ bool NamesContain(const std::vector<std::string>& v, const std::string& lowName)
         if (LowerAscii(TrimAscii(e)) == lowName) return true;
     return false;
 }
+
+// 根名 = 第一个 '.'（结构体成员）或 '['（数组元素）之前的部分。
+std::string SymbolRootName(const std::string& low) {
+    const size_t cut = low.find_first_of(".[");
+    return (cut != std::string::npos && cut > 0) ? low.substr(0, cut) : low;
+}
+
+// 声明级属性的取值：CODESYS {attribute 'symbol' := 'none'|'read'|'write'|'readwrite'}。
+// attrs 的存储形态有两种（编辑器的声明表存成 "symbol' := 'read"，手写 JSON 可能带
+// 完整花括号），这里按 token 解析，不依赖外层形状；{attribute 'symbol'} 无值按官方
+// 口径缺省 readwrite。
+SymbolAccess ParseSymbolAttribute(const std::string& attrs) {
+    const std::string low = LowerAscii(attrs);
+    auto boundary = [&low](size_t p, size_t n) {
+        const bool before = p == 0 || !(std::isalnum(static_cast<unsigned char>(low[p - 1])) ||
+                                       low[p - 1] == '_');
+        const bool after = p + n >= low.size() ||
+                           !(std::isalnum(static_cast<unsigned char>(low[p + n])) ||
+                             low[p + n] == '_');
+        return before && after;
+    };
+    // 后出现者覆盖：段级 pragma 由 StDecl 拼在变量行 pragma 之前，变量行同名
+    // pragma 必须是最终值（CODESYS：行内设置覆盖声明编辑器首行的整段默认）。
+    SymbolAccess found = SymbolAccess::Auto;
+    size_t pos = 0;
+    while ((pos = low.find("symbol", pos)) != std::string::npos) {
+        if (!boundary(pos, 6)) {
+            pos += 6;
+            continue;
+        }
+        const size_t comma = low.find(',', pos + 6);
+        const std::string seg =
+            low.substr(pos + 6, comma == std::string::npos ? std::string::npos
+                                                           : comma - pos - 6);
+        auto token = [&seg](const char* w) {
+            size_t p = 0;
+            while ((p = seg.find(w, p)) != std::string::npos) {
+                const bool before = p == 0 || !(std::isalnum(static_cast<unsigned char>(seg[p - 1])) ||
+                                                seg[p - 1] == '_');
+                const size_t e = p + std::strlen(w);
+                const bool after = e >= seg.size() ||
+                                   !(std::isalnum(static_cast<unsigned char>(seg[e])) ||
+                                     seg[e] == '_');
+                if (before && after) return true;
+                p = e;
+            }
+            return false;
+        };
+        if (token("readwrite")) found = SymbolAccess::ReadWrite;
+        else if (token("write")) found = SymbolAccess::WriteOnly;
+        else if (token("read")) found = SymbolAccess::ReadOnly;
+        else if (token("none")) found = SymbolAccess::None;
+        else found = SymbolAccess::ReadWrite;   // {attribute 'symbol'}：官方缺省
+        pos += 6;
+    }
+    return found;
+}
+
+int AccessBits(SymbolAccess a) {
+    switch (a) {
+    case SymbolAccess::ReadOnly:  return 1;
+    case SymbolAccess::ReadWrite: return 3;
+    case SymbolAccess::WriteOnly: return 2;
+    case SymbolAccess::None:      return 0;
+    case SymbolAccess::Auto:      return 3;
+    }
+    return 3;
+}
+
+SymbolAccess BitsToAccess(int bits) {
+    switch (bits) {
+    case 0: return SymbolAccess::None;
+    case 1: return SymbolAccess::ReadOnly;
+    case 2: return SymbolAccess::WriteOnly;
+    default: return SymbolAccess::ReadWrite;
+    }
+}
 }  // namespace
 
-SymbolAccess SymbolAccessOf(const ProjectDoc& doc, const std::string& name) {
+SymbolAccess SymbolAccessFromAttrs(const std::string& attrs)
+{
+    return ParseSymbolAttribute(attrs);
+}
+
+const VarDecl* FindSymbolDecl(const ProjectDoc& doc, const std::string& name) {
+    const std::string low = LowerAscii(TrimAscii(name));
+    if (low.empty()) return nullptr;
+    auto hit = [&low](const std::string& n) { return LowerAscii(n) == low; };
+    for (const auto& g : doc.globals)
+        if (hit(g.name)) return &g;
+    for (const auto& p : doc.pous)
+        for (const auto& v : p.vars)
+            if (hit(v.name)) return &v;
+    return nullptr;
+}
+
+SymbolAccess SymbolAttributeAccessOf(const ProjectDoc& doc, const std::string& name) {
     const std::string low = LowerAscii(TrimAscii(name));
     if (low.empty()) return SymbolAccess::Auto;
-    if (NamesContain(doc.symbols.readOnly, low)) return SymbolAccess::ReadOnly;
-    if (NamesContain(doc.symbols.readWrite, low)) return SymbolAccess::ReadWrite;
-    // 子符号查根：给 "G_S" 设一次只读，不该要求用户再把 "G_S.A" 逐个设一遍。
-    // 根名 = 第一个 '.'（结构体成员）或 '['（数组元素）之前的部分。
-    const size_t cut = low.find_first_of(".[");
-    if (cut != std::string::npos && cut > 0) {
-        const std::string root = low.substr(0, cut);
-        if (NamesContain(doc.symbols.readOnly, root)) return SymbolAccess::ReadOnly;
-        if (NamesContain(doc.symbols.readWrite, root)) return SymbolAccess::ReadWrite;
+    if (const VarDecl* v = FindSymbolDecl(doc, low)) {
+        const SymbolAccess a = ParseSymbolAttribute(v->attrs);
+        if (a != SymbolAccess::Auto) return a;
+    }
+    const std::string root = SymbolRootName(low);
+    if (root != low) {
+        if (const VarDecl* v = FindSymbolDecl(doc, root))
+            return ParseSymbolAttribute(v->attrs);
     }
     return SymbolAccess::Auto;
 }
 
+std::string SymbolCommentOf(const ProjectDoc& doc, const std::string& name,
+                            const std::string& typeComment) {
+    // 成员注释比根声明更具体：结构体成员写了自己的说明，就没理由再显示整块的说明。
+    const std::string member = TrimAscii(typeComment);
+    if (!member.empty()) return member;
+    const std::string low = LowerAscii(TrimAscii(name));
+    if (low.empty()) return std::string();
+    if (const VarDecl* v = FindSymbolDecl(doc, low)) return v->comment;
+    const std::string root = SymbolRootName(low);
+    if (root != low) {
+        if (const VarDecl* v = FindSymbolDecl(doc, root)) return v->comment;
+    }
+    return std::string();
+}
+
+namespace {
+// 名单请求：先精确名、再根名；同一层内 readOnly → readWrite → writeOnly
+// （同名跨名单在装载期已被 ValidateSymbolConfig 拒绝）。
+SymbolAccess ListAccessOf(const ProjectDoc& doc, const std::string& low) {
+    auto pick = [&](const std::string& n) -> SymbolAccess {
+        if (NamesContain(doc.symbols.readOnly, n)) return SymbolAccess::ReadOnly;
+        if (NamesContain(doc.symbols.readWrite, n)) return SymbolAccess::ReadWrite;
+        if (NamesContain(doc.symbols.writeOnly, n)) return SymbolAccess::WriteOnly;
+        return SymbolAccess::Auto;
+    };
+    const SymbolAccess exact = pick(low);
+    if (exact != SymbolAccess::Auto) return exact;
+    const std::string root = SymbolRootName(low);
+    return root == low ? SymbolAccess::Auto : pick(root);
+}
+}  // namespace
+
+SymbolAccess SymbolAccessOf(const ProjectDoc& doc, const std::string& name,
+                            const std::string& typeAttrs) {
+    const std::string low = LowerAscii(TrimAscii(name));
+    if (low.empty()) return SymbolAccess::Auto;
+    // 根声明属性先判：none = 整个变量不发布，成员级属性也不能把它救回来。
+    // 其余情况下成员级属性更具体，覆盖根声明；没写成员属性才用根声明。
+    SymbolAccess max = SymbolAttributeAccessOf(doc, low);
+    const SymbolAccess member = SymbolAccessFromAttrs(typeAttrs);
+    if (max != SymbolAccess::None && member != SymbolAccess::Auto) max = member;
+    const SymbolAccess req = ListAccessOf(doc, low);
+    if (max == SymbolAccess::Auto) return req;
+    if (req == SymbolAccess::Auto) return max;
+    // 属性是上限（CODESYS 的 Maximal）：名单只能在上限内收窄；要求越界时
+    // 取上限，而不是把符号变成"两个都不是"的怪状态。
+    const int both = AccessBits(req) & AccessBits(max);
+    if (both == 0) return max;
+    return BitsToAccess(both);
+}
+
+SymbolRights SymbolRightsOf(const ProjectDoc& doc, const std::string& name,
+                            const std::string& type, const std::string& typeAttrs) {
+    SymbolRights r;
+    switch (SymbolAccessOf(doc, name, typeAttrs)) {
+    case SymbolAccess::ReadOnly:  r.readable = true;  r.writable = false; break;
+    case SymbolAccess::ReadWrite: r.readable = true;  r.writable = true;  break;
+    case SymbolAccess::WriteOnly: r.readable = false; r.writable = true;  break;
+    case SymbolAccess::None:      r.readable = false; r.writable = false; break;
+    case SymbolAccess::Auto:
+        // 按类型：字符串族只读（写回调按声明容量截断，能力是有的；默认收紧是历史行为，
+        // 想开放就在符号配置里点名 readWrite 或加 {attribute 'symbol' := 'readwrite'}）。
+        // 读权限与类型无关：Auto 恒可读。
+        r.readable = true;
+        r.writable = !IsStringIecType(type);
+        break;
+    }
+    return r;
+}
+
 bool IsSymbolWritable(const ProjectDoc& doc, const std::string& name,
                       const std::string& type) {
-    switch (SymbolAccessOf(doc, name)) {
-    case SymbolAccess::ReadOnly:  return false;
-    case SymbolAccess::ReadWrite: return true;
-    case SymbolAccess::Auto:      break;
-    }
-    // 按类型：字符串族只读（写回调按声明容量截断，能力是有的；默认收紧是历史行为，
-    // 想开放就在符号配置里点名 readWrite）。
-    return !IsStringIecType(type);
+    return SymbolRightsOf(doc, name, type).writable;
+}
+
+bool IsSymbolReadable(const ProjectDoc& doc, const std::string& name,
+                      const std::string& type) {
+    return SymbolRightsOf(doc, name, type).readable;
+}
+
+bool ValidateSymbolConfig(const SymbolExportConfig& cfg, std::string* err) {
+    struct List {
+        const std::vector<std::string>* v;
+        const char* name;
+    };
+    const List lists[] = {{&cfg.readOnly, "readOnly"},
+                          {&cfg.readWrite, "readWrite"},
+                          {&cfg.writeOnly, "writeOnly"}};
+    for (int i = 0; i < 3; ++i)
+        for (int j = i + 1; j < 3; ++j)
+            for (const auto& a : *lists[i].v)
+                for (const auto& b : *lists[j].v)
+                    if (LowerAscii(TrimAscii(a)) == LowerAscii(TrimAscii(b))) {
+                        if (err != nullptr)
+                            *err = std::string("ldproj.symbols: 「") + a + "」同时出现在 " +
+                                   lists[i].name + " 与 " + lists[j].name +
+                                   " 里（同一符号不能同时设两种访问权）";
+                        return false;
+                    }
+    return true;
 }
 
 std::vector<std::pair<std::string, std::string>> ExportedVarDecls(const ProjectDoc& doc) {
     auto out = VisibleVarDecls(doc);
-    if (doc.symbols.exclude.empty()) return out;    // 快路径：绝大多数工程没配符号表
+    // 没有快路径：属性 none 不写进 exclude，也必须在这里被滤掉；符号量不大，
+    // 每项查一次声明属性可以接受（顺序见下）。
     // 顺序保持 VisibleVarDecls 原序（erase-remove）：上位机与地址表按它逐条对齐，
     // 这里一排序，"第 N 个符号"的含义就变了。
     out.erase(std::remove_if(out.begin(), out.end(),

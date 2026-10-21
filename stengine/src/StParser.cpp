@@ -1170,6 +1170,20 @@ void StParser::ParseVarBlock(StProgram& prog) {
 void StParser::ParseTypeDecls(StTypeTable& out) {
     // 类型名 -> 其类型名 token 位置（用于解析后的成员类型/别名链校验报错定位）
     std::vector<std::pair<std::string, StPos>> structPos, unionPos, aliasPos;
+    // 成员声明前的 pragma：CODESYS 允许给 STRUCT/UNION 成员单独设
+    // {attribute 'symbol'}。只收 symbol，其它 attribute 与成员符号无关。
+    auto takeMemberAttrs = [this]() {
+        std::string attrs;
+        while (Peek().kind == StTokKind::Pragma) {
+            const std::string& raw = Peek().text;
+            if (ToLowerCopy(raw).find("symbol") != std::string::npos) {
+                if (!attrs.empty()) attrs += ",";
+                attrs += raw;
+            }
+            Next();
+        }
+        return attrs;
+    };
     while (IsKw("TYPE")) {
         Next();
         while (!IsKw("END_TYPE")) {
@@ -1186,7 +1200,14 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
                 while (!IsKw("END_STRUCT")) {
                     if (Peek().kind == StTokKind::End)
                         Fail(Peek(), "STRUCT 缺少 END_STRUCT");
+                    const std::string memberLead0 = Peek().leadComment;
+                    const std::string memberAttrs = takeMemberAttrs();
+                    if (IsKw("END_STRUCT")) break;   // 悬空 pragma：没有成员可挂
                     const StToken& m0 = Peek();
+                    // 注释取"离成员名最近"的一段：写在 pragma 前一行也仍属于该成员
+                    //（`(* 说明 *)\n{attribute 'symbol' := 'read'}\na : INT;`）。
+                    const std::string memberLead =
+                        m0.leadComment.empty() ? memberLead0 : m0.leadComment;
                     std::vector<std::pair<std::string, StPos>> names;
                     names.push_back({ExpectIdent("成员名"), StPos{m0.line, m0.col}});
                     while (Peek().kind == StTokKind::Comma) {
@@ -1203,7 +1224,11 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
                         Fail(m0, "结构体/数组成员暂不支持 POINTER TO / REFERENCE TO / "
                                  "REF_TO 类型（本实现的指针只在变量声明层落地）");
                     ParseSubrangeSuffix(mtype, false, !mdims.empty(), /*acceptOnly=*/true);
+                    // 行尾注释归本成员：先取再消费，别让它挂到下一个成员头上。
+                    const std::string semiTrail = Peek().trailComment;
                     Expect(StTokKind::Semi, "';'（成员声明末尾）");
+                    const std::string memberComment =
+                        semiTrail.empty() ? memberLead : semiTrail;
                     for (const auto& n : names) {
                         // 成员名在类型内唯一（标识符大小写不敏感；成员访问与整块
                         // 拷贝都按 IEquals 找成员，重名会"取第一个"与"拷贝后者
@@ -1213,7 +1238,8 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
                                 FailAt(n.second.line, n.second.col,
                                        "结构体 '" + name + "' 的成员 '" + n.first +
                                            "' 重复定义（先见于 '" + m.name + "'）");
-                        members.push_back({n.first, mtype, mdims, mcap});
+                        members.push_back(
+                            {n.first, mtype, mdims, mcap, memberAttrs, memberComment});
                     }
                 }
                 Next();  // END_STRUCT
@@ -1236,7 +1262,12 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
                 while (!IsKw("END_UNION")) {
                     if (Peek().kind == StTokKind::End)
                         Fail(Peek(), "UNION 缺少 END_UNION");
+                    const std::string memberLead0 = Peek().leadComment;
+                    const std::string memberAttrs = takeMemberAttrs();
+                    if (IsKw("END_UNION")) break;
                     const StToken& m0 = Peek();
+                    const std::string memberLead =
+                        m0.leadComment.empty() ? memberLead0 : m0.leadComment;
                     std::vector<std::pair<std::string, StPos>> names;
                     names.push_back({ExpectIdent("成员名"), StPos{m0.line, m0.col}});
                     while (Peek().kind == StTokKind::Comma) {
@@ -1259,14 +1290,18 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
                     if (mcap != 0)
                         Fail(m0, "UNION 成员不能是 STRING/WSTRING（字符串槽的形态与"
                                  "数值槽互斥，无法作为同一段数值存储的视图）");
+                    const std::string semiTrail = Peek().trailComment;
                     Expect(StTokKind::Semi, "';'（成员声明末尾）");
+                    const std::string memberComment =
+                        semiTrail.empty() ? memberLead : semiTrail;
                     for (const auto& n : names) {
                         for (const auto& m : members)
                             if (IEqualsS(m.name, n.first))
                                 FailAt(n.second.line, n.second.col,
                                        "UNION '" + name + "' 的成员 '" + n.first +
                                            "' 重复定义（先见于 '" + m.name + "'）");
-                        members.push_back({n.first, mtype, {}, 0});
+                        members.push_back({n.first, mtype, {}, 0, memberAttrs,
+                                           memberComment});
                     }
                 }
                 Next();  // END_UNION

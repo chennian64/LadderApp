@@ -3450,9 +3450,15 @@ bool RuntimeEngine::EvalAlarmSuppression(const std::string& expr, bool& suppress
                 return true;
         }
     };
+    // 声明类型查询：位串族按声明位宽回绕、转换族按目标位宽收尾都要它。
+    // varTypes_ 的键与 lookup 查到的名字同一口径（解释器槽名）。
+    const auto typeOf = [this](const std::string& name) -> std::string {
+        const auto it = varTypes_.find(name);
+        return it == varTypes_.end() ? std::string() : it->second;
+    };
     expreval::Value v;
     std::string why;
-    if (!expreval::Eval(expr, lookup, v, why)) {
+    if (!expreval::Eval(expr, lookup, typeOf, v, why)) {
         if (deactWarned_.insert(expr).second)
             Log("报警抑制表达式不可求值: " + expr + "（" + why + "），按不抑制处理",
                 kLogWarning, kDiagSystem, "alarm");

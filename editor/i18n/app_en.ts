@@ -141,7 +141,7 @@ It must start with a letter or underscore and contain only letters, digits and u
     <message>
         <location filename="../CrossRef.cpp" line="113" />
         <source>%1:%2</source>
-        <translation type="unfinished" />
+        <translation>%1:%2</translation>
     </message>
     <message>
         <location filename="../CrossRef.cpp" line="114" />
@@ -254,7 +254,7 @@ It must start with a letter or underscore and contain only letters, digits and u
         <location filename="../DeviceManager.cpp" line="210" />
         <location filename="../DeviceManager.cpp" line="211" />
         <source>PLC shell</source>
-        <translation type="unfinished" />
+        <translation>PLC shell</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="212" />
@@ -265,13 +265,13 @@ It must start with a letter or underscore and contain only letters, digits and u
         <location filename="../DeviceManager.cpp" line="214" />
         <location filename="../DeviceManager.cpp" line="2587" />
         <source>OPC UA</source>
-        <translation type="unfinished" />
+        <translation>OPC UA</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="215" />
         <location filename="../DeviceManager.cpp" line="2329" />
         <source>Modbus TCP</source>
-        <translation type="unfinished" />
+        <translation>Modbus TCP</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="216" />
@@ -561,7 +561,7 @@ Reason: %2 (%3)</translation>
         <location filename="../DeviceManager.cpp" line="2309" />
         <location filename="../DeviceManager.cpp" line="2564" />
         <source>—</source>
-        <translation type="unfinished" />
+        <translation>—</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="677" />
@@ -692,7 +692,7 @@ Reason: %2 (%3)</translation>
     <message>
         <location filename="../DeviceManager.cpp" line="843" />
         <source>%1（%2 KB）</source>
-        <translation type="unfinished" />
+        <translation>%1（%2 KB）</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="846" />
@@ -737,7 +737,7 @@ Reason: %2 (%3)</translation>
     <message>
         <location filename="../DeviceManager.cpp" line="894" />
         <source>（⚠ %1）</source>
-        <translation type="unfinished" />
+        <translation>（⚠ %1）</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="976" />
@@ -1129,7 +1129,7 @@ To download to the device, use the "Program" page (choose a file, then full down
     <message>
         <location filename="../DeviceManager.cpp" line="1432" />
         <source>POU</source>
-        <translation type="unfinished" />
+        <translation>POU</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="1435" />
@@ -1179,12 +1179,12 @@ To download to the device, use the "Program" page (choose a file, then full down
     <message>
         <location filename="../DeviceManager.cpp" line="1533" />
         <source>RAM</source>
-        <translation type="unfinished" />
+        <translation>RAM</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="1533" />
         <source>Flash</source>
-        <translation type="unfinished" />
+        <translation>Flash</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="1533" />
@@ -1341,7 +1341,7 @@ To download to the device, use the "Program" page (choose a file, then full down
     <message>
         <location filename="../DeviceManager.cpp" line="1772" />
         <source>DHCP</source>
-        <translation type="unfinished" />
+        <translation>DHCP</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="1773" />
@@ -1693,7 +1693,7 @@ To download to the device, use the "Program" page (choose a file, then full down
     <message>
         <location filename="../DeviceManager.cpp" line="2554" />
         <source>NodeId</source>
-        <translation type="unfinished" />
+        <translation>NodeId</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="2555" />
@@ -1784,7 +1784,7 @@ To download to the device, use the "Program" page (choose a file, then full down
     <message>
         <location filename="../DeviceManager.cpp" line="2753" />
         <source>%1 = %2</source>
-        <translation type="unfinished" />
+        <translation>%1 = %2</translation>
     </message>
     <message>
         <location filename="../DeviceManager.cpp" line="2772" />
@@ -2690,27 +2690,27 @@ To download to the device, use the "Program" page (choose a file, then full down
         <location filename="../../third_party/ladder/draw.cpp" line="3432" />
         <location filename="../../third_party/ladder/draw.cpp" line="10602" />
         <source>Input argument</source>
-        <translation type="unfinished" />
+        <translation>Input argument</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="3433" />
         <source>Argument for IN%1:</source>
-        <translation type="unfinished" />
+        <translation>Argument for IN%1:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10601" />
         <source>Instance</source>
-        <translation type="unfinished" />
+        <translation>Instance</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10603" />
         <source>Output argument</source>
-        <translation type="unfinished" />
+        <translation>Output argument</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10604" />
         <source>Operand</source>
-        <translation type="unfinished" />
+        <translation>Operand</translation>
     </message>
 </context>
 <context>
@@ -3697,7 +3697,7 @@ To download to the device, use the "Program" page (choose a file, then full down
     <message>
         <location filename="../EditorWindow.cpp" line="2806" />
         <source>POU</source>
-        <translation type="unfinished" />
+        <translation>POU</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="2806" />
@@ -3802,7 +3802,7 @@ To download to the device, use the "Program" page (choose a file, then full down
     <message>
         <location filename="../EditorWindow.cpp" line="2973" />
         <source>LadderApp</source>
-        <translation type="unfinished" />
+        <translation>LadderApp</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="2974" />
@@ -3817,12 +3817,12 @@ To download to the device, use the "Program" page (choose a file, then full down
     <message>
         <location filename="../EditorWindow.cpp" line="2983" />
         <source>LadderApp — %1%2</source>
-        <translation type="unfinished" />
+        <translation>LadderApp — %1%2</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="2984" />
         <source> [*]</source>
-        <translation type="unfinished" />
+        <translation> [*]</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="2985" />
@@ -3917,7 +3917,7 @@ cannot step into it). The interface is listed below; project POUs can call it li
     <message>
         <location filename="../EditorWindow.cpp" line="3663" />
         <source>%1 · %2</source>
-        <translation type="unfinished" />
+        <translation>%1 · %2</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="3779" />
@@ -4004,7 +4004,7 @@ SINGLE and INTERVAL are mutually exclusive; an instantiated POU can only be an S
     <message>
         <location filename="../EditorWindow.cpp" line="4078" />
         <source>Device</source>
-        <translation type="unfinished" />
+        <translation>Device</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="4080" />
@@ -4558,7 +4558,7 @@ The pin count and pin names are derived from the POU's interface</translation>
     <message>
         <location filename="../EditorWindow.cpp" line="5295" />
         <source>%1（%2）</source>
-        <translation type="unfinished" />
+        <translation>%1（%2）</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="5301" />
@@ -4776,7 +4776,7 @@ Online Monitoring downloads the project file from disk; unsaved changes will not
         <location filename="../EditorWindow.cpp" line="5909" />
         <location filename="../EditorWindow.cpp" line="5945" />
         <source>PLCopen XML (*.xml)</source>
-        <translation type="unfinished" />
+        <translation>PLCopen XML (*.xml)</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="5916" />
@@ -5179,7 +5179,7 @@ Delete anyway?</translation>
         <location filename="../EditorWindow.cpp" line="8032" />
         <location filename="../EditorWindow.cpp" line="8050" />
         <source>%1(%2): %3</source>
-        <translation type="unfinished" />
+        <translation>%1(%2): %3</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="7977" />
@@ -5209,7 +5209,7 @@ Delete anyway?</translation>
     <message>
         <location filename="../EditorWindow.cpp" line="8180" />
         <source>Project POUs</source>
-        <translation type="unfinished" />
+        <translation>Project POUs</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="8181" />
@@ -5236,22 +5236,22 @@ Delete anyway?</translation>
     <message>
         <location filename="../EditorWindow.cpp" line="8431" />
         <source>Extension</source>
-        <translation type="unfinished" />
+        <translation>Extension</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="8431" />
         <source>Standard</source>
-        <translation type="unfinished" />
+        <translation>Standard</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="8434" />
         <source>Extension, 1.0.0 (LadderApp - built in)</source>
-        <translation type="unfinished" />
+        <translation>Extension, 1.0.0 (LadderApp - built in)</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="8435" />
         <source>Standard, 1.0.0 (LadderApp - built in)</source>
-        <translation type="unfinished" />
+        <translation>Standard, 1.0.0 (LadderApp - built in)</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="8786" />
@@ -5334,7 +5334,8 @@ Add a declaration for it now, or go back and rename it?</translation>
         <location filename="../EditorWindow.cpp" line="9235" />
         <source>%1(%2): %3
 </source>
-        <translation type="unfinished" />
+        <translation>%1(%2): %3
+</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="9128" />
@@ -5366,7 +5367,8 @@ Add a declaration for it now, or go back and rename it?</translation>
         <location filename="../EditorWindow.cpp" line="9266" />
         <source>Op[%1]: %2
 </source>
-        <translation type="unfinished" />
+        <translation>Op[%1]: %2
+</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="9269" />
@@ -5996,8 +5998,12 @@ Its program (POUs, tasks, alarms, recipes, screens) and I/O configuration are de
         <translation>Watch expression results</translation>
     </message>    <message>
         <location filename="../editor/EditorWindow.cpp" line="3763" />
-        <source>例：Motor1_Speed &gt; 100  或  Axis1.Status = 3  或  N*2 + 1</source>
-        <translation>e.g. Motor1_Speed &gt; 100  or  Axis1.Status = 3  or  N*2 + 1</translation>
+        <source>例：Motor1_Speed &gt; 100  或  ABS(Axis1.Pos - Axis1.Target) &lt; 0.5  或  MAX(A, B)</source>
+        <translation>e.g. Motor1_Speed &gt; 100  or  ABS(Axis1.Pos - Axis1.Target) &lt; 0.5  or  MAX(A, B)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3765" />
+        <source>支持 IEC 标准函数：ABS/SQRT/TRUNC/ROUND/CEIL/FLOOR、SIN/COS/TAN/ASIN/ACOS/ATAN/EXP/LN/LOG/EXPT、MIN/MAX/LIMIT/SEL/GATE/MUX、SHL/SHR/ROL/ROR、LEN/FIND/CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE、类型转换（INT_TO_REAL、TO_WORD 等）</source>
+        <translation>IEC standard functions: ABS/SQRT/TRUNC/ROUND/CEIL/FLOOR, SIN/COS/TAN/ASIN/ACOS/ATAN/EXP/LN/LOG/EXPT, MIN/MAX/LIMIT/SEL/GATE/MUX, SHL/SHR/ROL/ROR, LEN/FIND/CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE, type conversions (INT_TO_REAL, TO_WORD, ...)</translation>
     </message>    <message>
         <location filename="../editor/EditorWindow.cpp" line="12186" />
         <source>单步到这一枚（一次性；命中即停，F5 可随时接手）</source>
@@ -6417,7 +6423,7 @@ Its program (POUs, tasks, alarms, recipes, screens) and I/O configuration are de
     <message>
         <location filename="../EtherCatConfigDialog.cpp" line="207" />
         <source>⚠ %1</source>
-        <translation type="unfinished" />
+        <translation>⚠ %1</translation>
     </message>
     <message>
         <location filename="../EtherCatConfigDialog.cpp" line="234" />
@@ -7082,7 +7088,7 @@ Off by default = smooth curves; display only, no change to the graph data</trans
     <message>
         <location filename="../FbdEditor.cpp" line="2644" />
         <source>100%</source>
-        <translation type="unfinished" />
+        <translation>100%</translation>
     </message>
     <message>
         <location filename="../FbdEditor.cpp" line="2645" />
@@ -7293,7 +7299,7 @@ if EN is left unconnected, compilation reports an error (same rule as EN in LD)<
     <message>
         <location filename="../FbdEditor.cpp" line="1669" />
         <source>EN/ENO</source>
-        <translation type="unfinished" />
+        <translation>EN/ENO</translation>
     </message>
     <message>
         <location filename="../FbdEditor.cpp" line="1670" />
@@ -7567,12 +7573,12 @@ if EN is left unconnected, compilation reports an error (same rule as EN in LD)<
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="456" />
         <source>Rename</source>
-        <translation type="unfinished" />
+        <translation>Rename</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="459" />
         <source>Display</source>
-        <translation type="unfinished" />
+        <translation>Display</translation>
     </message>
 </context>
 <context>
@@ -7615,7 +7621,7 @@ if EN is left unconnected, compilation reports an error (same rule as EN in LD)<
         <location filename="../../third_party/ladder/circuit.cpp" line="335" />
         <location filename="../../third_party/ladder/draw.cpp" line="3489" />
         <source>Too many elements in subcircuit!</source>
-        <translation type="unfinished" />
+        <translation>Too many elements in subcircuit!</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="393" />
@@ -7625,7 +7631,7 @@ if EN is left unconnected, compilation reports an error (same rule as EN in LD)<
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="625" />
         <source>This element always has EN/ENO; the "without EN/ENO" insert option does not apply to it.</source>
-        <translation type="unfinished" />
+        <translation>This element always has EN/ENO; the "without EN/ENO" insert option does not apply to it.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="1132" />
@@ -7708,7 +7714,7 @@ if EN is left unconnected, compilation reports an error (same rule as EN in LD)<
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="2153" />
         <source>Cannot delete rung; program must have at least one rung.</source>
-        <translation type="unfinished" />
+        <translation>Cannot delete rung; program must have at least one rung.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="2308" />
@@ -7723,7 +7729,7 @@ if EN is left unconnected, compilation reports an error (same rule as EN in LD)<
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="3881" />
         <source>Name</source>
-        <translation type="unfinished" />
+        <translation>Name</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="4329" />
@@ -7800,17 +7806,19 @@ if EN is left unconnected, compilation reports an error (same rule as EN in LD)<
         <source>This project uses a ladder element (type 0x%1) that LadderApp does not implement: READ_ADC / SET_PWM / UART_SEND / UART_RECV / MASTER_RELAY / FORMATTED_STRING / PERSIST / PIECEWISE_LINEAR.
 
 These are LDmicro's MCU-specific extensions and have been removed. Please delete these elements and save again.</source>
-        <translation type="unfinished" />
+        <translation>This project uses a ladder element (type 0x%1) that LadderApp does not implement: READ_ADC / SET_PWM / UART_SEND / UART_RECV / MASTER_RELAY / FORMATTED_STRING / PERSIST / PIECEWISE_LINEAR.
+
+These are LDmicro's MCU-specific extensions and have been removed. Please delete these elements and save again.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="5950" />
         <source>Unrecognized ladder element type 0x%1.</source>
-        <translation type="unfinished" />
+        <translation>Unrecognized ladder element type 0x%1.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="6824" />
         <source>Cannot paste a comment here: a comment must be the only element in its rung. Click an empty row (---) first, or paste into a new rung.</source>
-        <translation type="unfinished" />
+        <translation>Cannot paste a comment here: a comment must be the only element in its rung. Click an empty row (---) first, or paste into a new rung.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="6876" />
@@ -7820,205 +7828,213 @@ These are LDmicro's MCU-specific extensions and have been removed. Please delete
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7035" />
         <source>File format error; perhaps this program is for a newer version of LDDiagram?</source>
-        <translation type="unfinished" />
+        <translation>File format error; perhaps this program is for a newer version of LDDiagram?</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7116" />
         <source>File format error; perhaps this program is for a newer version of LDmicro?</source>
-        <translation type="unfinished" />
+        <translation>File format error; perhaps this program is for a newer version of LDmicro?</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7482" />
         <source>TON</source>
-        <translation type="unfinished" />
+        <translation>TON</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7484" />
         <source>TOF</source>
-        <translation type="unfinished" />
+        <translation>TOF</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7486" />
         <source>RTO</source>
-        <translation type="unfinished" />
+        <translation>RTO</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7493" />
         <source>CTU</source>
-        <translation type="unfinished" />
+        <translation>CTU</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7495" />
         <source>CTD</source>
-        <translation type="unfinished" />
+        <translation>CTD</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7497" />
         <source>CTC</source>
-        <translation type="unfinished" />
+        <translation>CTC</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7511" />
         <source>ADD</source>
-        <translation type="unfinished" />
+        <translation>ADD</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7512" />
         <source>SUB</source>
-        <translation type="unfinished" />
+        <translation>SUB</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7513" />
         <source>MUL</source>
-        <translation type="unfinished" />
+        <translation>MUL</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7514" />
         <source>DIV</source>
-        <translation type="unfinished" />
+        <translation>DIV</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7515" />
         <source>MOD</source>
-        <translation type="unfinished" />
+        <translation>MOD</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7516" />
         <source>SHL</source>
-        <translation type="unfinished" />
+        <translation>SHL</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7517" />
         <source>SHR</source>
-        <translation type="unfinished" />
+        <translation>SHR</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7518" />
         <source>ROL</source>
-        <translation type="unfinished" />
+        <translation>ROL</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7519" />
         <source>ROR</source>
-        <translation type="unfinished" />
+        <translation>ROR</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7520" />
         <source>AND</source>
-        <translation type="unfinished" />
+        <translation>AND</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7521" />
         <source>OR</source>
-        <translation type="unfinished" />
+        <translation>OR</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7522" />
         <source>XOR</source>
-        <translation type="unfinished" />
+        <translation>XOR</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7523" />
         <source>NOT</source>
-        <translation type="unfinished" />
+        <translation>NOT</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7524" />
         <source>NEG</source>
-        <translation type="unfinished" />
+        <translation>NEG</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7530" />
         <source>EQU</source>
-        <translation type="unfinished" />
+        <translation>EQU</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7531" />
         <source>NEQ</source>
-        <translation type="unfinished" />
+        <translation>NEQ</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7532" />
         <source>GRT</source>
-        <translation type="unfinished" />
+        <translation>GRT</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7533" />
         <source>GEQ</source>
-        <translation type="unfinished" />
+        <translation>GEQ</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7534" />
         <source>LES</source>
-        <translation type="unfinished" />
+        <translation>LES</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="7535" />
         <source>LEQ</source>
-        <translation type="unfinished" />
+        <translation>LEQ</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/confdialog.cpp" line="59" />
         <source>Cycle Time (ms):</source>
-        <translation type="unfinished" />
+        <translation>Cycle Time (ms):</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/confdialog.cpp" line="60" />
         <source>Crystal Frequency (MHz):</source>
-        <translation type="unfinished" />
+        <translation>Crystal Frequency (MHz):</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/confdialog.cpp" line="61" />
         <source>UART Baud Rate (bps):</source>
-        <translation type="unfinished" />
+        <translation>UART Baud Rate (bps):</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/confdialog.cpp" line="95" />
         <source>Serial (UART) will use pins %d and %d.<byte value="xd" />
 <byte value="xd" />
 </source>
-        <translation type="unfinished" />
+        <translation>Serial (UART) will use pins %d and %d.<byte value="xd" />
+<byte value="xd" />
+</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/confdialog.cpp" line="100" />
         <source>Please select a micro with a UART.<byte value="xd" />
 <byte value="xd" />
 </source>
-        <translation type="unfinished" />
+        <translation>Please select a micro with a UART.<byte value="xd" />
+<byte value="xd" />
+</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/confdialog.cpp" line="104" />
         <source>No serial instructions (UART Send/UART Receive) are in use; add one to program before setting baud rate.<byte value="xd" />
 <byte value="xd" />
 </source>
-        <translation type="unfinished" />
+        <translation>No serial instructions (UART Send/UART Receive) are in use; add one to program before setting baud rate.<byte value="xd" />
+<byte value="xd" />
+</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/confdialog.cpp" line="110" />
         <source>The cycle time for the 'PLC' runtime generated by LDmicro is user-configurable. Very short cycle times may not be achievable due to processor speed constraints, and very long cycle times may not be achievable due to hardware overflows. Cycle times between 10 ms and 100 ms will usually be practical.<byte value="xd" />
 <byte value="xd" />
 The compiler must know what speed crystal you are using with the micro to convert between timing in clock cycles and timing in seconds. A 4 MHz to 20 MHz crystal is typical; check the speed grade of the part you are using to determine the maximum allowable clock speed before choosing a crystal.</source>
-        <translation type="unfinished" />
+        <translation>The cycle time for the 'PLC' runtime generated by LDmicro is user-configurable. Very short cycle times may not be achievable due to processor speed constraints, and very long cycle times may not be achievable due to hardware overflows. Cycle times between 10 ms and 100 ms will usually be practical.<byte value="xd" />
+<byte value="xd" />
+The compiler must know what speed crystal you are using with the micro to convert between timing in clock cycles and timing in seconds. A 4 MHz to 20 MHz crystal is typical; check the speed grade of the part you are using to determine the maximum allowable clock speed before choosing a crystal.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/confdialog.cpp" line="146" />
         <source>PLC Configuration</source>
-        <translation type="unfinished" />
+        <translation>PLC Configuration</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/confdialog.cpp" line="168" />
         <source>Zero cycle time not valid; resetting to 10 ms.</source>
-        <translation type="unfinished" />
+        <translation>Zero cycle time not valid; resetting to 10 ms.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="55" />
         <source>!!!too long!!!</source>
-        <translation type="unfinished" />
+        <translation>!!!too long!!!</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="91" />
         <source>Rung is too wide for the %d-column canvas; cell (%d,%d) and everything right of it cannot be selected. Split the rung or delete elements.</source>
-        <translation type="unfinished" />
+        <translation>Rung is too wide for the %d-column canvas; cell (%d,%d) and everything right of it cannot be selected. Split the rung or delete elements.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="5212" />
@@ -8098,17 +8114,17 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="5858" />
         <source>{<byte value="x1" />SHIFT REG<byte value="x2" />   }</source>
-        <translation type="unfinished" />
+        <translation>{<byte value="x1" />SHIFT REG<byte value="x2" />   }</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="5868" />
         <source>LUT</source>
-        <translation type="unfinished" />
+        <translation>LUT</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="8493" />
         <source>[END]</source>
-        <translation type="unfinished" />
+        <translation>[END]</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="260" />
@@ -8118,83 +8134,83 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="46" />
         <source>Name too long (max %d characters): '%.*s...'.</source>
-        <translation type="unfinished" />
+        <translation>Name too long (max %d characters): '%.*s...'.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="71" />
         <source>Derived name '%s' does not fit (%d characters max); the operand name is too long.</source>
-        <translation type="unfinished" />
+        <translation>Derived name '%s' does not fit (%d characters max); the operand name is too long.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="86" />
         <source>Couldn't dump intermediate code to '%s'.</source>
-        <translation type="unfinished" />
+        <translation>Couldn't dump intermediate code to '%s'.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="423" />
         <source>Bit index out of range (0..63) in '%s'.</source>
-        <translation type="unfinished" />
+        <translation>Bit index out of range (0..63) in '%s'.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="442" />
         <source>Out of intermediate code space (max %d ops); the program is too large or an element has an out-of-range count.</source>
-        <translation type="unfinished" />
+        <translation>Out of intermediate code space (max %d ops); the program is too large or an element has an out-of-range count.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="504" />
         <location filename="../../third_party/ladder/intcode.cpp" line="519" />
         <source>Out of intermediate code space (max %d ops) while building the simulation display.</source>
-        <translation type="unfinished" />
+        <translation>Out of intermediate code space (max %d ops) while building the simulation display.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="551" />
         <source>Cycle time must be positive (in microseconds).</source>
-        <translation type="unfinished" />
+        <translation>Cycle time must be positive (in microseconds).</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="558" />
         <source>Timer period too short (needs faster cycle time).</source>
-        <translation type="unfinished" />
+        <translation>Timer period too short (needs faster cycle time).</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="561" />
         <source>Timer period too long (max 32767 times cycle time); use a slower cycle time.</source>
-        <translation type="unfinished" />
+        <translation>Timer period too long (max 32767 times cycle time); use a slower cycle time.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="593" />
         <source>Constant %lld is out of range (int64 storage).</source>
-        <translation type="unfinished" />
+        <translation>Constant %lld is out of range (int64 storage).</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="613" />
         <source>Constant '%s' is out of range (int64 storage).</source>
-        <translation type="unfinished" />
+        <translation>Constant '%s' is out of range (int64 storage).</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="679" />
         <source>Real constant '%s' could not be parsed.</source>
-        <translation type="unfinished" />
+        <translation>Real constant '%s' could not be parsed.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="685" />
         <source>Real constant '%s' over/underflows the double range.</source>
-        <translation type="unfinished" />
+        <translation>Real constant '%s' over/underflows the double range.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="703" />
         <source>%s has no instance name; double-click the element and give it one.</source>
-        <translation type="unfinished" />
+        <translation>%s has no instance name; double-click the element and give it one.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="711" />
         <source>%s of %s '%s' is empty; double-click the element and set it.</source>
-        <translation type="unfinished" />
+        <translation>%s of %s '%s' is empty; double-click the element and set it.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="716" />
         <source>%s of %s '%s' is a real constant ('%s') but the timer/counter path is integer; use an integer value.</source>
-        <translation type="unfinished" />
+        <translation>%s of %s '%s' is a real constant ('%s') but the timer/counter path is integer; use an integer value.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="739" />
@@ -8209,7 +8225,7 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="751" />
         <source>Timer '%s' preset '%s' is out of range (max 2147 s).</source>
-        <translation type="unfinished" />
+        <translation>Timer '%s' preset '%s' is out of range (max 2147 s).</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="817" />
@@ -8219,7 +8235,7 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="833" />
         <source>%s is a real constant ('%s') but this instruction is integer; use an integer value.</source>
-        <translation type="unfinished" />
+        <translation>%s is a real constant ('%s') but this instruction is integer; use an integer value.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1114" />
@@ -8250,32 +8266,32 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1198" />
         <source>start series [</source>
-        <translation type="unfinished" />
+        <translation>start series [</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1203" />
         <source>] finish series</source>
-        <translation type="unfinished" />
+        <translation>] finish series</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1245" />
         <source>start parallel feed [</source>
-        <translation type="unfinished" />
+        <translation>start parallel feed [</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1262" />
         <source>] finish parallel feed</source>
-        <translation type="unfinished" />
+        <translation>] finish parallel feed</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1273" />
         <source>start parallel [</source>
-        <translation type="unfinished" />
+        <translation>start parallel [</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1290" />
         <source>] finish parallel</source>
-        <translation type="unfinished" />
+        <translation>] finish parallel</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1298" />
@@ -8295,7 +8311,7 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1431" />
         <source>Duplicate label '%s'.</source>
-        <translation type="unfinished" />
+        <translation>Duplicate label '%s'.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1448" />
@@ -8346,7 +8362,7 @@ The compiler must know what speed crystal you are using with the micro to conver
         <location filename="../../third_party/ladder/intcode.cpp" line="2550" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2551" />
         <source>$scratch</source>
-        <translation type="unfinished" />
+        <translation>$scratch</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1946" />
@@ -8357,14 +8373,14 @@ The compiler must know what speed crystal you are using with the micro to conver
         <location filename="../../third_party/ladder/intcode.cpp" line="1957" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2414" />
         <source>$fscratch</source>
-        <translation type="unfinished" />
+        <translation>$fscratch</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1959" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2415" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2493" />
         <source>$fscratch2</source>
-        <translation type="unfinished" />
+        <translation>$fscratch2</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="1960" />
@@ -8372,7 +8388,7 @@ The compiler must know what speed crystal you are using with the micro to conver
         <location filename="../../third_party/ladder/intcode.cpp" line="2427" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2497" />
         <source>$scratch2</source>
-        <translation type="unfinished" />
+        <translation>$scratch2</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2013" />
@@ -8382,31 +8398,31 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2023" />
         <source>$scratch1</source>
-        <translation type="unfinished" />
+        <translation>$scratch1</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2025" />
         <source>$scratch3</source>
-        <translation type="unfinished" />
+        <translation>$scratch3</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2027" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2036" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2048" />
         <source>$max</source>
-        <translation type="unfinished" />
+        <translation>$max</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2028" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2040" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2052" />
         <source>$min</source>
-        <translation type="unfinished" />
+        <translation>$min</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2103" />
         <source>Move instruction: '%s' not a valid destination.</source>
-        <translation type="unfinished" />
+        <translation>Move instruction: '%s' not a valid destination.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2108" />
@@ -8426,17 +8442,17 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2133" />
         <source>Move instruction: real operand '%s' into non-REAL destination '%s'; declare the destination as REAL.</source>
-        <translation type="unfinished" />
+        <translation>Move instruction: real operand '%s' into non-REAL destination '%s'; declare the destination as REAL.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2181" />
         <source>Servo instruction: axis '%s' must be a number (0-7).</source>
-        <translation type="unfinished" />
+        <translation>Servo instruction: axis '%s' must be a number (0-7).</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2186" />
         <source>Servo instruction: axis %d out of range (0-7).</source>
-        <translation type="unfinished" />
+        <translation>Servo instruction: axis %d out of range (0-7).</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2198" />
@@ -8446,35 +8462,35 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2222" />
         <source>$sv_p</source>
-        <translation type="unfinished" />
+        <translation>$sv_p</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2224" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2233" />
         <source>$sv_v</source>
-        <translation type="unfinished" />
+        <translation>$sv_v</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2226" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2235" />
         <source>$sv_a</source>
-        <translation type="unfinished" />
+        <translation>$sv_a</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2228" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2237" />
         <source>$sv_d</source>
-        <translation type="unfinished" />
+        <translation>$sv_d</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2230" />
         <source>$sv_b</source>
-        <translation type="unfinished" />
+        <translation>$sv_b</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2240" />
         <source>$sv_e</source>
-        <translation type="unfinished" />
+        <translation>$sv_e</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2294" />
@@ -8484,7 +8500,7 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2352" />
         <source>Math instruction: '%s' not a valid destination.</source>
-        <translation type="unfinished" />
+        <translation>Math instruction: '%s' not a valid destination.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2357" />
@@ -8505,7 +8521,7 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2397" />
         <source>Math instruction: REAL operand with non-REAL destination '%s'; declare the destination as REAL.</source>
-        <translation type="unfinished" />
+        <translation>Math instruction: REAL operand with non-REAL destination '%s'; declare the destination as REAL.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2512" />
@@ -8520,104 +8536,102 @@ The compiler must know what speed crystal you are using with the micro to conver
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2579" />
         <source>Empty row; delete it or add instructions before compiling.</source>
-        <translation type="unfinished" />
+        <translation>Empty row; delete it or add instructions before compiling.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2585" />
         <source>Unsupported element type %d in the project file.</source>
-        <translation type="unfinished" />
+        <translation>Unsupported element type %d in the project file.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2634" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2663" />
         <source>$mcr</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <location filename="../../third_party/ladder/intcode.cpp" line="2661" />
-        <source />
-        <translation type="unfinished" />
+        <translation>$mcr</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2662" />
         <source>start rung %d</source>
-        <translation type="unfinished" />
+        <translation>start rung %d</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2663" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2664" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2665" />
         <source>$rung_top</source>
-        <translation type="unfinished" />
+        <translation>$rung_top</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2693" />
         <source>Jump references undefined label '%s'.</source>
-        <translation type="unfinished" />
+        <translation>Jump references undefined label '%s'.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/intcode.cpp" line="2703" />
         <source>Jump '%s' and its label are on different nesting levels; put the label on its own rung.</source>
-        <translation type="unfinished" />
+        <translation>Jump '%s' and its label are on different nesting levels; put the label on its own rung.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="561" />
         <source>Assign:</source>
-        <translation type="unfinished" />
+        <translation>Assign:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="578" />
         <source>No microcontroller has been selected. You must select a microcontroller before you can assign I/O pins.<byte value="xd" />
 <byte value="xd" />
 Select a microcontroller under the Settings menu and try again.</source>
-        <translation type="unfinished" />
+        <translation>No microcontroller has been selected. You must select a microcontroller before you can assign I/O pins.<byte value="xd" />
+<byte value="xd" />
+Select a microcontroller under the Settings menu and try again.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="581" />
         <source>I/O Pin Assignment</source>
-        <translation type="unfinished" />
+        <translation>I/O Pin Assignment</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="586" />
         <source>Can't specify I/O assignment for ANSI C target; compile and see comments in generated source code.</source>
-        <translation type="unfinished" />
+        <translation>Can't specify I/O assignment for ANSI C target; compile and see comments in generated source code.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="592" />
         <source>Can't specify I/O assignment for interpretable target; see comments in reference implementation of interpreter.</source>
-        <translation type="unfinished" />
+        <translation>Can't specify I/O assignment for interpretable target; see comments in reference implementation of interpreter.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="601" />
         <source>Can only assign pin number to input/output pins (Xname or Yname or Aname).</source>
-        <translation type="unfinished" />
+        <translation>Can only assign pin number to input/output pins (Xname or Yname or Aname).</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="607" />
         <source>No ADC or ADC not supported for this micro.</source>
-        <translation type="unfinished" />
+        <translation>No ADC or ADC not supported for this micro.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="612" />
         <source>Rename I/O from default name ('%s') before assigning MCU pin.</source>
-        <translation type="unfinished" />
+        <translation>Rename I/O from default name ('%s') before assigning MCU pin.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="621" />
         <source>I/O Pin</source>
-        <translation type="unfinished" />
+        <translation>I/O Pin</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="627" />
         <location filename="../../third_party/ladder/iolist.cpp" line="675" />
         <source>(no pin)</source>
-        <translation type="unfinished" />
+        <translation>(no pin)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/ldmicro.h" line="910" />
         <source>Internal error at line %d file '%s'
 </source>
-        <translation type="unfinished" />
+        <translation>Internal error at line %d file '%s'
+</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1913" />
@@ -8627,7 +8641,7 @@ Select a microcontroller under the Settings menu and try again.</source>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1964" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1968" />
         <source>Couldn't write to '%s'.</source>
-        <translation type="unfinished" />
+        <translation>Couldn't write to '%s'.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="2197" />
@@ -8636,7 +8650,7 @@ Select a microcontroller under the Settings menu and try again.</source>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="2270" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="2279" />
         <source>Couldn't open '%s'.</source>
-        <translation type="unfinished" />
+        <translation>Couldn't open '%s'.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="2498" />
@@ -8656,7 +8670,7 @@ Select a microcontroller under the Settings menu and try again.</source>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="2780" />
         <source>--add comment here--</source>
-        <translation type="unfinished" />
+        <translation>--add comment here--</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="3024" />
@@ -8671,7 +8685,7 @@ Select a microcontroller under the Settings menu and try again.</source>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="3118" />
         <source>Operand comment</source>
-        <translation type="unfinished" />
+        <translation>Operand comment</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="3178" />
@@ -8696,143 +8710,144 @@ Select a microcontroller under the Settings menu and try again.</source>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="504" />
         <source>Atmel AVR ATmega128 64-TQFP</source>
-        <translation type="unfinished" />
+        <translation>Atmel AVR ATmega128 64-TQFP</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="523" />
         <source>Atmel AVR ATmega64 64-TQFP</source>
-        <translation type="unfinished" />
+        <translation>Atmel AVR ATmega64 64-TQFP</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="542" />
         <source>Atmel AVR ATmega162 40-PDIP</source>
-        <translation type="unfinished" />
+        <translation>Atmel AVR ATmega162 40-PDIP</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="561" />
         <source>Atmel AVR ATmega32 40-PDIP</source>
-        <translation type="unfinished" />
+        <translation>Atmel AVR ATmega32 40-PDIP</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="580" />
         <source>Atmel AVR ATmega16 40-PDIP</source>
-        <translation type="unfinished" />
+        <translation>Atmel AVR ATmega16 40-PDIP</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="599" />
         <source>Atmel AVR ATmega8 28-PDIP</source>
-        <translation type="unfinished" />
+        <translation>Atmel AVR ATmega8 28-PDIP</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="618" />
         <source>Atmel AVR ATmega328 28-PDIP</source>
-        <translation type="unfinished" />
+        <translation>Atmel AVR ATmega328 28-PDIP</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="637" />
         <source>Microchip PIC16F628 18-PDIP or 18-SOIC</source>
-        <translation type="unfinished" />
+        <translation>Microchip PIC16F628 18-PDIP or 18-SOIC</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="659" />
         <source>Microchip PIC16F88 18-PDIP or 18-SOIC</source>
-        <translation type="unfinished" />
+        <translation>Microchip PIC16F88 18-PDIP or 18-SOIC</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="689" />
         <source>Microchip PIC16F819 18-PDIP or 18-SOIC</source>
-        <translation type="unfinished" />
+        <translation>Microchip PIC16F819 18-PDIP or 18-SOIC</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="718" />
         <source>Microchip PIC16F877 40-PDIP</source>
-        <translation type="unfinished" />
+        <translation>Microchip PIC16F877 40-PDIP</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="740" />
         <source>Microchip PIC16F876 28-PDIP or 28-SOIC</source>
-        <translation type="unfinished" />
+        <translation>Microchip PIC16F876 28-PDIP or 28-SOIC</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="762" />
         <source>Microchip PIC16F887 40-PDIP</source>
-        <translation type="unfinished" />
+        <translation>Microchip PIC16F887 40-PDIP</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="794" />
         <source>Microchip PIC16F886 28-PDIP or 28-SOIC</source>
-        <translation type="unfinished" />
+        <translation>Microchip PIC16F886 28-PDIP or 28-SOIC</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="825" />
         <source>ANSI C Code</source>
-        <translation type="unfinished" />
+        <translation>ANSI C Code</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/mcutable.h" line="844" />
         <source>Interpretable Byte Code</source>
-        <translation type="unfinished" />
+        <translation>Interpretable Byte Code</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="52" />
         <source>
 </source>
-        <translation type="unfinished" />
+        <translation>
+</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="235" />
         <source>Text too long (%d characters max), truncated: &lt;%s&gt;.</source>
-        <translation type="unfinished" />
+        <translation>Text too long (%d characters max), truncated: &lt;%s&gt;.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="397" />
         <source>digital in</source>
-        <translation type="unfinished" />
+        <translation>digital in</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="398" />
         <source>digital out</source>
-        <translation type="unfinished" />
+        <translation>digital out</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="399" />
         <source>int. relay</source>
-        <translation type="unfinished" />
+        <translation>int. relay</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="400" />
         <source>turn-on delay</source>
-        <translation type="unfinished" />
+        <translation>turn-on delay</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="401" />
         <source>turn-off delay</source>
-        <translation type="unfinished" />
+        <translation>turn-off delay</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="402" />
         <source>retentive timer</source>
-        <translation type="unfinished" />
+        <translation>retentive timer</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="403" />
         <source>counter</source>
-        <translation type="unfinished" />
+        <translation>counter</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="404" />
         <source>general var</source>
-        <translation type="unfinished" />
+        <translation>general var</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="405" />
         <source>general var bit</source>
-        <translation type="unfinished" />
+        <translation>general var bit</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="406" />
         <source>&lt;corrupt!&gt;</source>
-        <translation type="unfinished" />
+        <translation>&lt;corrupt!&gt;</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/miscutil.cpp" line="427" />
@@ -8857,12 +8872,12 @@ Select a microcontroller under the Settings menu and try again.</source>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="424" />
         <source>Empty textbox; not permitted.</source>
-        <translation type="unfinished" />
+        <translation>Empty textbox; not permitted.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="431" />
         <source>Bad use of quotes: &lt;%s&gt;</source>
-        <translation type="unfinished" />
+        <translation>Bad use of quotes: &lt;%s&gt;</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="508" />
@@ -8872,7 +8887,7 @@ Select a microcontroller under the Settings menu and try again.</source>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="512" />
         <source>Delay cannot be zero or negative.</source>
-        <translation type="unfinished" />
+        <translation>Delay cannot be zero or negative.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="514" />
@@ -8882,177 +8897,177 @@ Select a microcontroller under the Settings menu and try again.</source>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="575" />
         <source>= :</source>
-        <translation type="unfinished" />
+        <translation>= :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="580" />
         <source>/= :</source>
-        <translation type="unfinished" />
+        <translation>/= :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="585" />
         <source>&gt; :</source>
-        <translation type="unfinished" />
+        <translation>&gt; :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="590" />
         <source>&gt;= :</source>
-        <translation type="unfinished" />
+        <translation>&gt;= :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="595" />
         <source>&lt; :</source>
-        <translation type="unfinished" />
+        <translation>&lt; :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="600" />
         <source>&lt;= :</source>
-        <translation type="unfinished" />
+        <translation>&lt;= :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="674" />
         <source>+ :</source>
-        <translation type="unfinished" />
+        <translation>+ :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="677" />
         <source>- :</source>
-        <translation type="unfinished" />
+        <translation>- :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="680" />
         <source>* :</source>
-        <translation type="unfinished" />
+        <translation>* :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="683" />
         <source>/ :</source>
-        <translation type="unfinished" />
+        <translation>/ :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="686" />
         <source>% :</source>
-        <translation type="unfinished" />
+        <translation>% :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="689" />
         <source>&amp; :</source>
-        <translation type="unfinished" />
+        <translation>&amp; :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="692" />
         <source>| :</source>
-        <translation type="unfinished" />
+        <translation>| :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="695" />
         <source>^ :</source>
-        <translation type="unfinished" />
+        <translation>^ :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="698" />
         <source>! :</source>
-        <translation type="unfinished" />
+        <translation>! :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="701" />
         <source>~ :</source>
-        <translation type="unfinished" />
+        <translation>~ :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="704" />
         <source>&lt;&lt; :</source>
-        <translation type="unfinished" />
+        <translation>&lt;&lt; :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="707" />
         <source>&gt;&gt; :</source>
-        <translation type="unfinished" />
+        <translation>&gt;&gt; :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="710" />
         <source>&lt;&lt;&lt; :</source>
-        <translation type="unfinished" />
+        <translation>&lt;&lt;&lt; :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="713" />
         <source>&gt;&gt;&gt; :</source>
-        <translation type="unfinished" />
+        <translation>&gt;&gt;&gt; :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="768" />
         <source>Not a reasonable size for a shift register.</source>
-        <translation type="unfinished" />
+        <translation>Not a reasonable size for a shift register.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="914" />
         <source>Axis must be a number between 0 and 7.</source>
-        <translation type="unfinished" />
+        <translation>Axis must be a number between 0 and 7.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="45" />
         <source>Simulation: instruction %d is not simulated; skipping the rest of this section.</source>
-        <translation type="unfinished" />
+        <translation>Simulation: instruction %d is not simulated; skipping the rest of this section.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="67" />
         <source>Simulation: unbalanced IF/END_IF in generated code (line %d); aborting this section.</source>
-        <translation type="unfinished" />
+        <translation>Simulation: unbalanced IF/END_IF in generated code (line %d); aborting this section.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="501" />
         <source>used as two timers</source>
-        <translation type="unfinished" />
+        <translation>used as two timers</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="503" />
         <source>used as two counters</source>
-        <translation type="unfinished" />
+        <translation>used as two counters</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="504" />
         <source>used as both a timer/counter and a general variable</source>
-        <translation type="unfinished" />
+        <translation>used as both a timer/counter and a general variable</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="517" />
         <source>Variable for '%s' incorrectly assigned: %s.</source>
-        <translation type="unfinished" />
+        <translation>Variable for '%s' incorrectly assigned: %s.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="557" />
         <source>Timer element type %d not handled.</source>
-        <translation type="unfinished" />
+        <translation>Timer element type %d not handled.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="575" />
         <source>Counter element type %d not handled.</source>
-        <translation type="unfinished" />
+        <translation>Counter element type %d not handled.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="698" />
         <source>Variable name check: element type %d not handled; not validated.</source>
-        <translation type="unfinished" />
+        <translation>Variable name check: element type %d not handled; not validated.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="715" />
         <source>RTO '%s' has no matching RES reset.</source>
-        <translation type="unfinished" />
+        <translation>RTO '%s' has no matching RES reset.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="976" />
         <source>Simulation: REAL division by zero; the result is inf/NaN.</source>
-        <translation type="unfinished" />
+        <translation>Simulation: REAL division by zero; the result is inf/NaN.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="1110" />
         <source>Division by zero; halting simulation</source>
-        <translation type="unfinished" />
+        <translation>Division by zero; halting simulation</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="1233" />
         <source>Simulation: function-block calls are not executed by the built-in simulator; watch them online or with the debugger.</source>
-        <translation type="unfinished" />
+        <translation>Simulation: function-block calls are not executed by the built-in simulator; watch them online or with the debugger.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simulate.cpp" line="1692" />
@@ -9267,12 +9282,12 @@ while the interfaces (variable tables/comments) are kept, so the POUs can be cal
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="591" />
         <source>FUNCTION_BLOCK</source>
-        <translation type="unfinished" />
+        <translation>FUNCTION_BLOCK</translation>
     </message>
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="591" />
         <source>FUNCTION</source>
-        <translation type="unfinished" />
+        <translation>FUNCTION</translation>
     </message>
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="593" />
@@ -9297,7 +9312,7 @@ while the interfaces (variable tables/comments) are kept, so the POUs can be cal
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="653" />
         <source>LIBRARY %1</source>
-        <translation type="unfinished" />
+        <translation>LIBRARY %1</translation>
     </message>
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="655" />
@@ -9357,17 +9372,17 @@ while the interfaces (variable tables/comments) are kept, so the POUs can be cal
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="709" />
         <source>FUNCTION_BLOCK %1</source>
-        <translation type="unfinished" />
+        <translation>FUNCTION_BLOCK %1</translation>
     </message>
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="710" />
         <source>FUNCTION %1</source>
-        <translation type="unfinished" />
+        <translation>FUNCTION %1</translation>
     </message>
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="711" />
         <source>FUNCTION %1 : %2</source>
-        <translation type="unfinished" />
+        <translation>FUNCTION %1 : %2</translation>
     </message>
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="737" />
@@ -9394,12 +9409,12 @@ while the interfaces (variable tables/comments) are kept, so the POUs can be cal
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="788" />
         <source>TYPE %1</source>
-        <translation type="unfinished" />
+        <translation>TYPE %1</translation>
     </message>
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="803" />
         <source>%1 %2</source>
-        <translation type="unfinished" />
+        <translation>%1 %2</translation>
     </message>
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="840" />
@@ -9409,7 +9424,7 @@ while the interfaces (variable tables/comments) are kept, so the POUs can be cal
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="854" />
         <source>VAR_GLOBAL %1</source>
-        <translation type="unfinished" />
+        <translation>VAR_GLOBAL %1</translation>
     </message>
     <message>
         <location filename="../LibraryManagerDialog.cpp" line="879" />
@@ -9631,12 +9646,12 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="118" />
         <source> ms</source>
-        <translation type="unfinished" />
+        <translation> ms</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="122" />
         <source> × 200ns</source>
-        <translation type="unfinished" />
+        <translation> × 200ns</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="123" />
@@ -9666,7 +9681,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="139" />
         <source>Y%1 ON</source>
-        <translation type="unfinished" />
+        <translation>Y%1 ON</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="140" />
@@ -9683,7 +9698,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
         <location filename="../LocalHsioPanel.cpp" line="237" />
         <location filename="../LocalHsioPanel.cpp" line="415" />
         <source>Y%1</source>
-        <translation type="unfinished" />
+        <translation>Y%1</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="166" />
@@ -9693,12 +9708,12 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="173" />
         <source> Hz</source>
-        <translation type="unfinished" />
+        <translation> Hz</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="176" />
         <source> %</source>
-        <translation type="unfinished" />
+        <translation> %</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="177" />
@@ -9735,7 +9750,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
         <location filename="../LocalHsioPanel.cpp" line="330" />
         <location filename="../LocalHsioPanel.cpp" line="407" />
         <source>X%1</source>
-        <translation type="unfinished" />
+        <translation>X%1</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="234" />
@@ -9770,7 +9785,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="278" />
         <source>HSC%1_CVNT</source>
-        <translation type="unfinished" />
+        <translation>HSC%1_CVNT</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="279" />
@@ -9780,7 +9795,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="280" />
         <source>HSC%1_RISE</source>
-        <translation type="unfinished" />
+        <translation>HSC%1_RISE</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="281" />
@@ -9790,7 +9805,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="282" />
         <source>HSC%1_FALL</source>
-        <translation type="unfinished" />
+        <translation>HSC%1_FALL</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="283" />
@@ -9800,7 +9815,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="288" />
         <source>PWM%1_FREQ</source>
-        <translation type="unfinished" />
+        <translation>PWM%1_FREQ</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="289" />
@@ -9810,7 +9825,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="290" />
         <source>PWM%1_DUTY</source>
-        <translation type="unfinished" />
+        <translation>PWM%1_DUTY</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="291" />
@@ -9820,7 +9835,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="292" />
         <source>PWM%1_OUT</source>
-        <translation type="unfinished" />
+        <translation>PWM%1_OUT</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="293" />
@@ -9835,7 +9850,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="317" />
         <source>RUN</source>
-        <translation type="unfinished" />
+        <translation>RUN</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="319" />
@@ -9871,12 +9886,12 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../LocalHsioPanel.cpp" line="366" />
         <source>PWM %1（Y%2）：</source>
-        <translation type="unfinished" />
+        <translation>PWM %1（Y%2）：</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="371" />
         <source>Y%1：</source>
-        <translation type="unfinished" />
+        <translation>Y%1：</translation>
     </message>
     <message>
         <location filename="../LocalHsioPanel.cpp" line="447" />
@@ -9982,7 +9997,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../MemoryPanel.cpp" line="346" />
         <source>POU</source>
-        <translation type="unfinished" />
+        <translation>POU</translation>
     </message>
     <message>
         <location filename="../MemoryPanel.cpp" line="346" />
@@ -10156,7 +10171,7 @@ Runtime simulation of high-speed channels is only active in the editor's debug s
     <message>
         <location filename="../MotionConfigDialog.cpp" line="298" />
         <source>⚠ %1</source>
-        <translation type="unfinished" />
+        <translation>⚠ %1</translation>
     </message>
     <message>
         <location filename="../MotionConfigDialog.cpp" line="314" />
@@ -10530,7 +10545,7 @@ Source: %3</translation>
     <message>
         <location filename="../NetTopologyDialog.cpp" line="499" />
         <source> · %1</source>
-        <translation type="unfinished" />
+        <translation> · %1</translation>
     </message>
     <message>
         <location filename="../NetTopologyDialog.cpp" line="501" />
@@ -10621,12 +10636,12 @@ For exact PDO mapping (including bit offsets), use "Load ESI File…" and import
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="139" />
         <source>COM0 (RS232)</source>
-        <translation type="unfinished" />
+        <translation>COM0 (RS232)</translation>
     </message>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="145" />
         <source>COM1 (RS485)</source>
-        <translation type="unfinished" />
+        <translation>COM1 (RS485)</translation>
     </message>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="148" />
@@ -10662,13 +10677,13 @@ For exact PDO mapping (including bit offsets), use "Load ESI File…" and import
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="210" />
         <source>RS232</source>
-        <translation type="unfinished" />
+        <translation>RS232</translation>
     </message>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="210" />
         <location filename="../NetworkConfigDialog.cpp" line="687" />
         <source>RS485</source>
-        <translation type="unfinished" />
+        <translation>RS485</translation>
     </message>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="212" />
@@ -10721,7 +10736,7 @@ For exact PDO mapping (including bit offsets), use "Load ESI File…" and import
         <location filename="../NetworkConfigDialog.cpp" line="294" />
         <location filename="../NetworkConfigDialog.cpp" line="428" />
         <source> ms</source>
-        <translation type="unfinished" />
+        <translation> ms</translation>
     </message>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="237" />
@@ -10941,7 +10956,7 @@ For exact PDO mapping (including bit offsets), use "Load ESI File…" and import
         <location filename="../NetworkConfigDialog.cpp" line="409" />
         <location filename="../NetworkConfigDialog.cpp" line="420" />
         <source>+</source>
-        <translation type="unfinished" />
+        <translation>+</translation>
     </message>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="411" />
@@ -10977,12 +10992,12 @@ For exact PDO mapping (including bit offsets), use "Load ESI File…" and import
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="542" />
         <source>-</source>
-        <translation type="unfinished" />
+        <translation>-</translation>
     </message>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="549" />
         <source>%1 ms</source>
-        <translation type="unfinished" />
+        <translation>%1 ms</translation>
     </message>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="549" />
@@ -11413,7 +11428,7 @@ Off by default: an undeclared name prompts first (Add Variable… / Keep This Na
     <message>
         <location filename="../OptionsDialog.cpp" line="210" />
         <source> pt</source>
-        <translation type="unfinished" />
+        <translation> pt</translation>
     </message>
     <message>
         <location filename="../OptionsDialog.cpp" line="215" />
@@ -11827,7 +11842,7 @@ Off by default: an undeclared name prompts first (Add Variable… / Keep This Na
     <message>
         <location filename="../ProjectExplorer.cpp" line="419" />
         <source>Device (LadderApp)</source>
-        <translation type="unfinished" />
+        <translation>Device (LadderApp)</translation>
     </message>
     <message>
         <location filename="../ProjectExplorer.cpp" line="432" />
@@ -11869,7 +11884,7 @@ Off by default: an undeclared name prompts first (Add Variable… / Keep This Na
         <location filename="../ProjectExplorer.cpp" line="503" />
         <location filename="../ProjectExplorer.cpp" line="802" />
         <source>  ·  </source>
-        <translation type="unfinished" />
+        <translation>  ·  </translation>
     </message>
     <message>
         <location filename="../ProjectExplorer.cpp" line="477" />
@@ -11927,7 +11942,7 @@ Source: %1</translation>
     <message>
         <location filename="../ProjectExplorer.cpp" line="548" />
         <source>Application</source>
-        <translation type="unfinished" />
+        <translation>Application</translation>
     </message>
     <message>
         <location filename="../ProjectExplorer.cpp" line="555" />
@@ -11982,7 +11997,7 @@ Source: %1</translation>
     <message>
         <location filename="../ProjectExplorer.cpp" line="586" />
         <source>  ·  %1</source>
-        <translation type="unfinished" />
+        <translation>  ·  %1</translation>
     </message>
     <message>
         <location filename="../ProjectExplorer.cpp" line="593" />
@@ -11992,7 +12007,7 @@ Source: %1</translation>
     <message>
         <location filename="../ProjectExplorer.cpp" line="610" />
         <source>  (TYPE)</source>
-        <translation type="unfinished" />
+        <translation>  (TYPE)</translation>
     </message>
     <message>
         <location filename="../ProjectExplorer.cpp" line="615" />
@@ -13408,12 +13423,12 @@ Tested %1, passed %2, failed %3
     <message>
         <location filename="../EditorWindow.cpp" line="556" />
         <source>%1:%2: %3</source>
-        <translation type="unfinished" />
+        <translation>%1:%2: %3</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="557" />
         <source>[%1] %2</source>
-        <translation type="unfinished" />
+        <translation>[%1] %2</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="766" />
@@ -13454,7 +13469,7 @@ Tested %1, passed %2, failed %3
         <location filename="../EditorWindow.cpp" line="1274" />
         <location filename="../EditorWindow.cpp" line="1280" />
         <source>%1：%2</source>
-        <translation type="unfinished" />
+        <translation>%1：%2</translation>
     </message>
     <message>
         <location filename="../EditorWindow.cpp" line="1309" />
@@ -13751,12 +13766,12 @@ Imported content will be copied into this project.</translation>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="67" />
         <source>COM0 (RS232)</source>
-        <translation type="unfinished" />
+        <translation>COM0 (RS232)</translation>
     </message>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="68" />
         <source>COM1 (RS485)</source>
-        <translation type="unfinished" />
+        <translation>COM1 (RS485)</translation>
     </message>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="69" />
@@ -13771,7 +13786,7 @@ Imported content will be copied into this project.</translation>
     <message>
         <location filename="../NetworkConfigDialog.cpp" line="89" />
         <source>-</source>
-        <translation type="unfinished" />
+        <translation>-</translation>
     </message>
     <message>
         <location filename="../OpcUaClient.cpp" line="12" />
@@ -13890,12 +13905,12 @@ Imported content will be copied into this project.</translation>
     <message>
         <location filename="../StandardLibrary.cpp" line="16" />
         <source>built in</source>
-        <translation type="unfinished" />
+        <translation>built in</translation>
     </message>
     <message>
         <location filename="../StandardLibrary.cpp" line="85" />
         <source>Standard</source>
-        <translation type="unfinished" />
+        <translation>Standard</translation>
     </message>
     <message>
         <location filename="../StandardLibrary.cpp" line="94" />
@@ -14175,12 +14190,12 @@ Imported content will be copied into this project.</translation>
     <message>
         <location filename="../TasksDialog.cpp" line="31" />
         <source>%1 ms</source>
-        <translation type="unfinished" />
+        <translation>%1 ms</translation>
     </message>
     <message>
         <location filename="../TasksDialog.cpp" line="32" />
         <source>%1 μs</source>
-        <translation type="unfinished" />
+        <translation>%1 μs</translation>
     </message>
     <message>
         <location filename="../ToolboxWidget.cpp" line="61" />
@@ -15306,12 +15321,12 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../VarTableWidget.cpp" line="283" />
         <source>public</source>
-        <translation type="unfinished" />
+        <translation>public</translation>
     </message>
     <message>
         <location filename="../VarTableWidget.cpp" line="284" />
         <source>private</source>
-        <translation type="unfinished" />
+        <translation>private</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/circuit.cpp" line="2205" />
@@ -15331,7 +15346,7 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
         <location filename="../../third_party/ladder/maincontrols.cpp" line="926" />
         <location filename="../../third_party/ladder/resetdialog.cpp" line="44" />
         <source>Type</source>
-        <translation type="unfinished" />
+        <translation>Type</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="59" />
@@ -15339,43 +15354,43 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
         <location filename="../../third_party/ladder/insertassistant.cpp" line="311" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="924" />
         <source>Name</source>
-        <translation type="unfinished" />
+        <translation>Name</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="62" />
         <location filename="../../third_party/ladder/coildialog.cpp" line="65" />
         <source>Coil</source>
-        <translation type="unfinished" />
+        <translation>Coil</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="68" />
         <source>( ) Normal</source>
-        <translation type="unfinished" />
+        <translation>( ) Normal</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="69" />
         <source>(/) Negated</source>
-        <translation type="unfinished" />
+        <translation>(/) Negated</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="70" />
         <source>(S) Set-Only</source>
-        <translation type="unfinished" />
+        <translation>(S) Set-Only</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="71" />
         <source>(R) Reset-Only</source>
-        <translation type="unfinished" />
+        <translation>(R) Reset-Only</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="74" />
         <source>(P) Rising-Edge</source>
-        <translation type="unfinished" />
+        <translation>(P) Rising-Edge</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="75" />
         <source>(N) Falling-Edge</source>
-        <translation type="unfinished" />
+        <translation>(N) Falling-Edge</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="88" />
@@ -15386,7 +15401,7 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
         <location filename="../../third_party/ladder/simpledialog.cpp" line="555" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="755" />
         <source>Name:</source>
-        <translation type="unfinished" />
+        <translation>Name:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="89" />
@@ -15398,101 +15413,101 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
         <location filename="../../third_party/ladder/simpledialog.cpp" line="717" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="734" />
         <source>Description:</source>
-        <translation type="unfinished" />
+        <translation>Description:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/coildialog.cpp" line="101" />
         <location filename="../../third_party/ladder/contactsdialog.cpp" line="84" />
         <source>Variable or direct address (%IX0.0 input / %QX0.0 output / %MX0.0 internal)</source>
-        <translation type="unfinished" />
+        <translation>Variable or direct address (%IX0.0 input / %QX0.0 output / %MX0.0 internal)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/commentdialog.cpp" line="65" />
         <location filename="../../third_party/ladder/insertassistant.cpp" line="384" />
         <source>Comment</source>
-        <translation type="unfinished" />
+        <translation>Comment</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/contactsdialog.cpp" line="96" />
         <source>|/| Negated</source>
-        <translation type="unfinished" />
+        <translation>|/| Negated</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/contactsdialog.cpp" line="97" />
         <source>|P| Rising</source>
-        <translation type="unfinished" />
+        <translation>|P| Rising</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/contactsdialog.cpp" line="98" />
         <source>|N| Falling</source>
-        <translation type="unfinished" />
+        <translation>|N| Falling</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/contactsdialog.cpp" line="99" />
         <source>| | Normal</source>
-        <translation type="unfinished" />
+        <translation>| | Normal</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/contactsdialog.cpp" line="158" />
         <location filename="../../third_party/ladder/contactsdialog.cpp" line="161" />
         <source>Contacts</source>
-        <translation type="unfinished" />
+        <translation>Contacts</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10130" />
         <location filename="../../third_party/ladder/draw.cpp" line="10297" />
         <source>Program section</source>
-        <translation type="unfinished" />
+        <translation>Program section</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10163" />
         <source>Network comment</source>
-        <translation type="unfinished" />
+        <translation>Network comment</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10214" />
         <source>Network number</source>
-        <translation type="unfinished" />
+        <translation>Network number</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10215" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="850" />
         <source>Go To...</source>
-        <translation type="unfinished" />
+        <translation>Go To...</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10707" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="796" />
         <source>Insert Box Operation</source>
-        <translation type="unfinished" />
+        <translation>Insert Box Operation</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10709" />
         <source>with EN/ENO...</source>
-        <translation type="unfinished" />
+        <translation>with EN/ENO...</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10711" />
         <source>without EN/ENO...</source>
-        <translation type="unfinished" />
+        <translation>without EN/ENO...</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10718" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="430" />
         <source>&amp;Copy Element</source>
-        <translation type="unfinished" />
+        <translation>&amp;Copy Element</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10720" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="432" />
         <source>&amp;Move Element</source>
-        <translation type="unfinished" />
+        <translation>&amp;Move Element</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10722" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="425" />
         <source>&amp;Delete Selected Element</source>
-        <translation type="unfinished" />
+        <translation>&amp;Delete Selected Element</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10731" />
@@ -15504,67 +15519,67 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
         <location filename="../../third_party/ladder/draw.cpp" line="10752" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="827" />
         <source>Negate</source>
-        <translation type="unfinished" />
+        <translation>Negate</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10737" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="829" />
         <source>Edge Detection</source>
-        <translation type="unfinished" />
+        <translation>Edge Detection</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10738" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="831" />
         <source>Rising Edge</source>
-        <translation type="unfinished" />
+        <translation>Rising Edge</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10740" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="832" />
         <source>Falling Edge</source>
-        <translation type="unfinished" />
+        <translation>Falling Edge</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10742" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="833" />
         <source>No Edge Detection</source>
-        <translation type="unfinished" />
+        <translation>No Edge Detection</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10746" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="823" />
         <source>Insert Parallel Contact Above</source>
-        <translation type="unfinished" />
+        <translation>Insert Parallel Contact Above</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10749" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="822" />
         <source>Insert Parallel Contact Below</source>
-        <translation type="unfinished" />
+        <translation>Insert Parallel Contact Below</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10754" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="837" />
         <source>Set Only</source>
-        <translation type="unfinished" />
+        <translation>Set Only</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10756" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="838" />
         <source>Reset Only</source>
-        <translation type="unfinished" />
+        <translation>Reset Only</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10758" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="839" />
         <source>Normal</source>
-        <translation type="unfinished" />
+        <translation>Normal</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10766" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="841" />
         <source>Set Output Connection</source>
-        <translation type="unfinished" />
+        <translation>Set Output Connection</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10776" />
@@ -15629,170 +15644,170 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10941" />
         <source>Copy Network</source>
-        <translation type="unfinished" />
+        <translation>Copy Network</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10943" />
         <source>Paste Network</source>
-        <translation type="unfinished" />
+        <translation>Paste Network</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10945" />
         <source>Cut Network</source>
-        <translation type="unfinished" />
+        <translation>Cut Network</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10947" />
         <source>Delete Network</source>
-        <translation type="unfinished" />
+        <translation>Delete Network</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10950" />
         <source>Fold All Networks</source>
-        <translation type="unfinished" />
+        <translation>Fold All Networks</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10952" />
         <source>Unfold All Networks</source>
-        <translation type="unfinished" />
+        <translation>Unfold All Networks</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10956" />
         <source>Unfold Network</source>
-        <translation type="unfinished" />
+        <translation>Unfold Network</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10957" />
         <source>Fold Network</source>
-        <translation type="unfinished" />
+        <translation>Fold Network</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10960" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="790" />
         <source>Insert Network</source>
-        <translation type="unfinished" />
+        <translation>Insert Network</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10962" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="791" />
         <source>Insert Network Below</source>
-        <translation type="unfinished" />
+        <translation>Insert Network Below</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10966" />
         <source>Move Network Up</source>
-        <translation type="unfinished" />
+        <translation>Move Network Up</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10968" />
         <source>Move Network Down</source>
-        <translation type="unfinished" />
+        <translation>Move Network Down</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10971" />
         <source>Rename Section...</source>
-        <translation type="unfinished" />
+        <translation>Rename Section...</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10973" />
         <source>Edit Network Comment...</source>
-        <translation type="unfinished" />
+        <translation>Edit Network Comment...</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10977" />
         <source>Hide Network Comment</source>
-        <translation type="unfinished" />
+        <translation>Hide Network Comment</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10978" />
         <source>Show Network Comment</source>
-        <translation type="unfinished" />
+        <translation>Show Network Comment</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10979" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="793" />
         <source>Toggle Network Comment</source>
-        <translation type="unfinished" />
+        <translation>Toggle Network Comment</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10984" />
         <source>Enable Network</source>
-        <translation type="unfinished" />
+        <translation>Enable Network</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10985" />
         <source>Disable Network</source>
-        <translation type="unfinished" />
+        <translation>Disable Network</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/draw.cpp" line="10992" />
         <source>&amp;Go To...</source>
-        <translation type="unfinished" />
+        <translation>&amp;Go To...</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="150" />
         <source>LD element</source>
-        <translation type="unfinished" />
+        <translation>LD element</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="266" />
         <source>Insert Assistant</source>
-        <translation type="unfinished" />
+        <translation>Insert Assistant</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="279" />
         <source>Text Search</source>
-        <translation type="unfinished" />
+        <translation>Text Search</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="280" />
         <source>Category</source>
-        <translation type="unfinished" />
+        <translation>Category</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="312" />
         <source>Origin</source>
-        <translation type="unfinished" />
+        <translation>Origin</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="329" />
         <source>Search</source>
-        <translation type="unfinished" />
+        <translation>Search</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="339" />
         <source>&amp;Structured display</source>
-        <translation type="unfinished" />
+        <translation>&amp;Structured display</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="343" />
         <source>&amp;Filter</source>
-        <translation type="unfinished" />
+        <translation>&amp;Filter</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="345" />
         <source>None</source>
-        <translation type="unfinished" />
+        <translation>None</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="346" />
         <source>Function Blocks</source>
-        <translation type="unfinished" />
+        <translation>Function Blocks</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="347" />
         <source>Functions</source>
-        <translation type="unfinished" />
+        <translation>Functions</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="348" />
         <source>Ladder Elements</source>
-        <translation type="unfinished" />
+        <translation>Ladder Elements</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="355" />
         <source>Format &amp;parameters on insert</source>
-        <translation type="unfinished" />
+        <translation>Format &amp;parameters on insert</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="358" />
@@ -15802,7 +15817,7 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="360" />
         <source>Add &amp;namespace on insert</source>
-        <translation type="unfinished" />
+        <translation>Add &amp;namespace on insert</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="362" />
@@ -15812,39 +15827,39 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="368" />
         <source>&amp;Documentation</source>
-        <translation type="unfinished" />
+        <translation>&amp;Documentation</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="378" />
         <source>Interface</source>
-        <translation type="unfinished" />
+        <translation>Interface</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="384" />
         <source>Section</source>
-        <translation type="unfinished" />
+        <translation>Section</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="395" />
         <location filename="../../third_party/ladder/miscutil.cpp" line="301" />
         <source>OK</source>
-        <translation type="unfinished" />
+        <translation>OK</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="396" />
         <location filename="../../third_party/ladder/miscutil.cpp" line="302" />
         <source>Cancel</source>
-        <translation type="unfinished" />
+        <translation>Cancel</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="509" />
         <source>Found %1 item(s).</source>
-        <translation type="unfinished" />
+        <translation>Found %1 item(s).</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="515" />
         <source>All</source>
-        <translation type="unfinished" />
+        <translation>All</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/insertassistant.cpp" line="636" />
@@ -15854,453 +15869,453 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/lutdialog.cpp" line="111" />
         <source>Destination</source>
-        <translation type="unfinished" />
+        <translation>Destination</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/lutdialog.cpp" line="112" />
         <source>Index:</source>
-        <translation type="unfinished" />
+        <translation>Index:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/lutdialog.cpp" line="113" />
         <source>Points:</source>
-        <translation type="unfinished" />
+        <translation>Points:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/lutdialog.cpp" line="113" />
         <source>Count:</source>
-        <translation type="unfinished" />
+        <translation>Count:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/lutdialog.cpp" line="130" />
         <source>Edit table of ASCII values like a string</source>
-        <translation type="unfinished" />
+        <translation>Edit table of ASCII values like a string</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/lutdialog.cpp" line="364" />
         <location filename="../../third_party/ladder/lutdialog.cpp" line="369" />
         <source>Look-Up Table</source>
-        <translation type="unfinished" />
+        <translation>Look-Up Table</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="368" />
         <source>&amp;Timers</source>
-        <translation type="unfinished" />
+        <translation>&amp;Timers</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="369" />
         <source>C&amp;ounters</source>
-        <translation type="unfinished" />
+        <translation>C&amp;ounters</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="370" />
         <source>Com&amp;parison Operators</source>
-        <translation type="unfinished" />
+        <translation>Com&amp;parison Operators</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="372" />
         <source>A&amp;rithmetic Operators</source>
-        <translation type="unfinished" />
+        <translation>A&amp;rithmetic Operators</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="375" />
         <source>&amp;File</source>
-        <translation type="unfinished" />
+        <translation>&amp;File</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="376" />
         <source>&amp;Edit</source>
-        <translation type="unfinished" />
+        <translation>&amp;Edit</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="377" />
         <source>&amp;Instructions</source>
-        <translation type="unfinished" />
+        <translation>&amp;Instructions</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="378" />
         <source>&amp;Simulate</source>
-        <translation type="unfinished" />
+        <translation>&amp;Simulate</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="388" />
         <source>&amp;New</source>
-        <translation type="unfinished" />
+        <translation>&amp;New</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="390" />
         <source>&amp;Open</source>
-        <translation type="unfinished" />
+        <translation>&amp;Open</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="392" />
         <source>&amp;Save</source>
-        <translation type="unfinished" />
+        <translation>&amp;Save</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="394" />
         <source>&amp;Save As</source>
-        <translation type="unfinished" />
+        <translation>&amp;Save As</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="396" />
         <source>&amp;Exit</source>
-        <translation type="unfinished" />
+        <translation>&amp;Exit</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="409" />
         <source>&amp;Undo</source>
-        <translation type="unfinished" />
+        <translation>&amp;Undo</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="411" />
         <source>&amp;Redo</source>
-        <translation type="unfinished" />
+        <translation>&amp;Redo</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="417" />
         <source>&amp;Insert Rung Before</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert Rung Before</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="419" />
         <source>&amp;Insert Rung After</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert Rung After</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="421" />
         <source>&amp;Move Selected Rung Up</source>
-        <translation type="unfinished" />
+        <translation>&amp;Move Selected Rung Up</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="423" />
         <source>&amp;Move Selected Rung Down</source>
-        <translation type="unfinished" />
+        <translation>&amp;Move Selected Rung Down</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="427" />
         <source>&amp;Delete Rung</source>
-        <translation type="unfinished" />
+        <translation>&amp;Delete Rung</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="434" />
         <source>&amp;Paste Element</source>
-        <translation type="unfinished" />
+        <translation>&amp;Paste Element</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="437" />
         <source>&amp;Copy Rung</source>
-        <translation type="unfinished" />
+        <translation>&amp;Copy Rung</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="438" />
         <source>&amp;Move Rung</source>
-        <translation type="unfinished" />
+        <translation>&amp;Move Rung</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="439" />
         <source>&amp;Paste Rung</source>
-        <translation type="unfinished" />
+        <translation>&amp;Paste Rung</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="440" />
         <source>&amp;Add To Parent</source>
-        <translation type="unfinished" />
+        <translation>&amp;Add To Parent</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="460" />
         <source>&amp;Insert Comment</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert Comment</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="462" />
         <source>&amp;Insert Contacts</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert Contacts</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="464" />
         <source>&amp;Insert OSR (One Shot Rising)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert OSR (One Shot Rising)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="466" />
         <source>&amp;Insert OSF (One Shot Falling)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert OSF (One Shot Falling)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="468" />
         <source>&amp;Insert TON (Delayed Turn On)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert TON (Delayed Turn On)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="470" />
         <source>&amp;Insert TOF (Delayed Turn Off)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert TOF (Delayed Turn Off)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="472" />
         <source>&amp;Insert RTO (Retentive Delayed Turn On)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert RTO (Retentive Delayed Turn On)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="475" />
         <source>&amp;Insert CTU (Count Up)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert CTU (Count Up)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="477" />
         <source>&amp;Insert CTD (Count Down)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert CTD (Count Down)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="479" />
         <source>&amp;Insert CTC (Count Circular)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert CTC (Count Circular)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="481" />
         <source>&amp;Insert EQU (Compare for Equals)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert EQU (Compare for Equals)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="483" />
         <source>&amp;Insert NEQ (Compare for Not Equals)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert NEQ (Compare for Not Equals)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="485" />
         <source>&amp;Insert GRT (Compare for Greater Than)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert GRT (Compare for Greater Than)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="489" />
         <source>&amp;Insert GEQ (Compare for Greater Than or Equal)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert GEQ (Compare for Greater Than or Equal)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="492" />
         <source>&amp;Insert LES (Compare for Less Than)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert LES (Compare for Less Than)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="495" />
         <source>&amp;Insert LEQ (Compare for Less Than or Equal)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert LEQ (Compare for Less Than or Equal)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="498" />
         <source>&amp;Insert RANGE(Compare for in range)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert RANGE(Compare for in range)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="500" />
         <source>&amp;Insert Coil</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert Coil</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="502" />
         <source>&amp;Insert RES (Counter/RTO Reset)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert RES (Counter/RTO Reset)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="503" />
         <source>Insert &amp;RS (Set/Reset Flip-flop)</source>
-        <translation type="unfinished" />
+        <translation>Insert &amp;RS (Set/Reset Flip-flop)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="505" />
         <source>&amp;Insert MOV (Move)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert MOV (Move)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="507" />
         <source>&amp;Insert ADD (64-bit Integer Add)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert ADD (64-bit Integer Add)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="510" />
         <source>&amp;Insert SUB (64-bit Integer Subtract)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert SUB (64-bit Integer Subtract)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="513" />
         <source>&amp;Insert MUL (64-bit Integer Multiply)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert MUL (64-bit Integer Multiply)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="516" />
         <source>&amp;Insert DIV (64-bit Integer Division)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert DIV (64-bit Integer Division)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="518" />
         <source>&amp;Insert AND (64-bit Integer And)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert AND (64-bit Integer And)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="521" />
         <source>&amp;Insert OR (64-bit Integer OR)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert OR (64-bit Integer OR)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="524" />
         <source>&amp;Insert XOR (64-bit Integer XOR)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert XOR (64-bit Integer XOR)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="527" />
         <source>&amp;Insert NOT (64-bit Integer NOT)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert NOT (64-bit Integer NOT)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="530" />
         <source>&amp;Insert MOD (64-bit Integer Module)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert MOD (64-bit Integer Module)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="533" />
         <source>&amp;Insert NEG (64-bit Integer Negated)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert NEG (64-bit Integer Negated)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="536" />
         <source>&amp;Insert SHL (64-bit Integer SHL)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert SHL (64-bit Integer SHL)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="538" />
         <source>&amp;Insert SHR (64-bit Integer SHR)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert SHR (64-bit Integer SHR)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="540" />
         <source>&amp;Insert ROL (64-bit Integer ROL)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert ROL (64-bit Integer ROL)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="542" />
         <source>&amp;Insert ROR (64-bit Integer ROR)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert ROR (64-bit Integer ROR)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="543" />
         <source>&amp;Insert Shift Register</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert Shift Register</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="544" />
         <source>&amp;Insert Look-Up Table</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert Look-Up Table</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="545" />
         <source>&amp;Insert SERVO_MOVE (Move Axis)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert SERVO_MOVE (Move Axis)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="546" />
         <source>&amp;Insert SERVO_HOME (Home Axis)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert SERVO_HOME (Home Axis)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="547" />
         <source>&amp;Insert SERVO_ENABLE (Enable Axis)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert SERVO_ENABLE (Enable Axis)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="548" />
         <source>&amp;Insert SERVO_JOG (Jog Axis)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert SERVO_JOG (Jog Axis)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="549" />
         <source>&amp;Insert SERVO_STOP (Stop Axis)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert SERVO_STOP (Stop Axis)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="550" />
         <source>&amp;Insert ST_CALL (Call FB/Function)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Insert ST_CALL (Call FB/Function)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="551" />
         <source>Add &amp;Input Contact to Box (add input branch)</source>
-        <translation type="unfinished" />
+        <translation>Add &amp;Input Contact to Box (add input branch)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="553" />
         <source>&amp;Motion (Servo)</source>
-        <translation type="unfinished" />
+        <translation>&amp;Motion (Servo)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="554" />
         <source>&amp;Make Normal</source>
-        <translation type="unfinished" />
+        <translation>&amp;Make Normal</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="556" />
         <source>&amp;Make Negated</source>
-        <translation type="unfinished" />
+        <translation>&amp;Make Negated</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="558" />
         <source>&amp;Make Rising</source>
-        <translation type="unfinished" />
+        <translation>&amp;Make Rising</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="560" />
         <source>&amp;Make Falling</source>
-        <translation type="unfinished" />
+        <translation>&amp;Make Falling</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="562" />
         <source>&amp;Make Set-Only</source>
-        <translation type="unfinished" />
+        <translation>&amp;Make Set-Only</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="564" />
         <source>&amp;Make Reset-Only</source>
-        <translation type="unfinished" />
+        <translation>&amp;Make Reset-Only</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="636" />
         <source>&amp;Simulation Mode</source>
-        <translation type="unfinished" />
+        <translation>&amp;Simulation Mode</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="638" />
         <source>&amp;Start Real-Time Simulation</source>
-        <translation type="unfinished" />
+        <translation>&amp;Start Real-Time Simulation</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="640" />
         <source>&amp;Halt Simulation</source>
-        <translation type="unfinished" />
+        <translation>&amp;Halt Simulation</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="642" />
         <source>&amp;Single Cycle</source>
-        <translation type="unfinished" />
+        <translation>&amp;Single Cycle</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="754" />
         <source>&amp;LD/FBD</source>
-        <translation type="unfinished" />
+        <translation>&amp;LD/FBD</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="797" />
         <source>Insert Empty Box Operation</source>
-        <translation type="unfinished" />
+        <translation>Insert Empty Box Operation</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="798" />
         <source>Insert Box Operation with EN/ENO</source>
-        <translation type="unfinished" />
+        <translation>Insert Box Operation with EN/ENO</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="799" />
         <source>Insert Empty Box Operation with EN/ENO</source>
-        <translation type="unfinished" />
+        <translation>Insert Empty Box Operation with EN/ENO</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="800" />
@@ -16310,7 +16325,7 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="801" />
         <source>Insert Parallel Box Below</source>
-        <translation type="unfinished" />
+        <translation>Insert Parallel Box Below</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="802" />
@@ -16320,7 +16335,7 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="803" />
         <source>Insert Parallel EnEn Box Below</source>
-        <translation type="unfinished" />
+        <translation>Insert Parallel EnEn Box Below</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="804" />
@@ -16330,7 +16345,7 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="805" />
         <source>Insert Execution Box</source>
-        <translation type="unfinished" />
+        <translation>Insert Execution Box</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="806" />
@@ -16340,92 +16355,92 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="807" />
         <source>Add Input</source>
-        <translation type="unfinished" />
+        <translation>Add Input</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="810" />
         <source>Insert Coil</source>
-        <translation type="unfinished" />
+        <translation>Insert Coil</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="811" />
         <source>Insert Set Coil</source>
-        <translation type="unfinished" />
+        <translation>Insert Set Coil</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="813" />
         <source>Insert Reset Coil</source>
-        <translation type="unfinished" />
+        <translation>Insert Reset Coil</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="814" />
         <source>Insert Jump</source>
-        <translation type="unfinished" />
+        <translation>Insert Jump</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="815" />
         <source>Insert Label</source>
-        <translation type="unfinished" />
+        <translation>Insert Label</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="816" />
         <source>Insert Return</source>
-        <translation type="unfinished" />
+        <translation>Insert Return</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="819" />
         <source>Insert Contact</source>
-        <translation type="unfinished" />
+        <translation>Insert Contact</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="820" />
         <source>Insert Negated Contact</source>
-        <translation type="unfinished" />
+        <translation>Insert Negated Contact</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="836" />
         <source>Set/Reset</source>
-        <translation type="unfinished" />
+        <translation>Set/Reset</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="842" />
         <source>Insert Branch</source>
-        <translation type="unfinished" />
+        <translation>Insert Branch</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="843" />
         <source>Insert Branch Above</source>
-        <translation type="unfinished" />
+        <translation>Insert Branch Above</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="846" />
         <source>Update Parameters</source>
-        <translation type="unfinished" />
+        <translation>Update Parameters</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="847" />
         <source>Delete Unused FB Parameters</source>
-        <translation type="unfinished" />
+        <translation>Delete Unused FB Parameters</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="851" />
         <source>Edit Operand Comment</source>
-        <translation type="unfinished" />
+        <translation>Edit Operand Comment</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="852" />
         <source>Edit Network Title</source>
-        <translation type="unfinished" />
+        <translation>Edit Network Title</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="853" />
         <source>Edit Network Comment</source>
-        <translation type="unfinished" />
+        <translation>Edit Network Comment</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="854" />
         <source>Set Branch Start</source>
-        <translation type="unfinished" />
+        <translation>Set Branch Start</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="855" />
@@ -16435,7 +16450,7 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="856" />
         <source>Toggle Parallel Mode</source>
-        <translation type="unfinished" />
+        <translation>Toggle Parallel Mode</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="857" />
@@ -16445,7 +16460,7 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="871" />
         <source>Local Simulation</source>
-        <translation type="unfinished" />
+        <translation>Local Simulation</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="877" />
@@ -16465,180 +16480,182 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="925" />
         <source>Display</source>
-        <translation type="unfinished" />
+        <translation>Display</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="927" />
         <source>State</source>
-        <translation type="unfinished" />
+        <translation>State</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="928" />
         <source>HEX</source>
-        <translation type="unfinished" />
+        <translation>HEX</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="929" />
         <source>BIN</source>
-        <translation type="unfinished" />
+        <translation>BIN</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="959" />
         <source>LDDiagram Started</source>
-        <translation type="unfinished" />
+        <translation>LDDiagram Started</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="983" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="988" />
         <source>LDDiagram - Simulation (Running)</source>
-        <translation type="unfinished" />
+        <translation>LDDiagram - Simulation (Running)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="985" />
         <source>LDDiagram - Simulation (Stopped)</source>
-        <translation type="unfinished" />
+        <translation>LDDiagram - Simulation (Stopped)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="990" />
         <source>LDDiagram - Program Editor</source>
-        <translation type="unfinished" />
+        <translation>LDDiagram - Program Editor</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="995" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="998" />
         <source> - (not yet saved)</source>
-        <translation type="unfinished" />
+        <translation> - (not yet saved)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1239" />
         <source>SoftPLC</source>
-        <translation type="unfinished" />
+        <translation>SoftPLC</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1244" />
         <source>cycle time %1 ms</source>
-        <translation type="unfinished" />
+        <translation>cycle time %1 ms</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1416" />
         <source>Normal Contact</source>
-        <translation type="unfinished" />
+        <translation>Normal Contact</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1418" />
         <source>Negated Contact</source>
-        <translation type="unfinished" />
+        <translation>Negated Contact</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1420" />
         <source>Rising Contact</source>
-        <translation type="unfinished" />
+        <translation>Rising Contact</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1422" />
         <source>Falling Contact</source>
-        <translation type="unfinished" />
+        <translation>Falling Contact</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1426" />
         <source>Normal Coil</source>
-        <translation type="unfinished" />
+        <translation>Normal Coil</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1428" />
         <source>Negated Coil</source>
-        <translation type="unfinished" />
+        <translation>Negated Coil</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1430" />
         <source>Set Only Coil</source>
-        <translation type="unfinished" />
+        <translation>Set Only Coil</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1432" />
         <source>Reset Only Coil</source>
-        <translation type="unfinished" />
+        <translation>Reset Only Coil</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1434" />
         <source>RS (Set/Reset Flip-flop)</source>
-        <translation type="unfinished" />
+        <translation>RS (Set/Reset Flip-flop)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1437" />
         <source>On Timer</source>
-        <translation type="unfinished" />
+        <translation>On Timer</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1439" />
         <source>Off Timer</source>
-        <translation type="unfinished" />
+        <translation>Off Timer</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1442" />
         <source>Up Counter</source>
-        <translation type="unfinished" />
+        <translation>Up Counter</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1444" />
         <source>Down Counter</source>
-        <translation type="unfinished" />
+        <translation>Down Counter</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1447" />
         <source>EqualTo</source>
-        <translation type="unfinished" />
+        <translation>EqualTo</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1449" />
         <source>NotEqualTo</source>
-        <translation type="unfinished" />
+        <translation>NotEqualTo</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1452" />
         <source>Mov</source>
-        <translation type="unfinished" />
+        <translation>Mov</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1454" />
         <source>Shl</source>
-        <translation type="unfinished" />
+        <translation>Shl</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1456" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="675" />
         <source>Add</source>
-        <translation type="unfinished" />
+        <translation>Add</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1458" />
         <source>Substract</source>
-        <translation type="unfinished" />
+        <translation>Substract</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1460" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="681" />
         <source>Multiply</source>
-        <translation type="unfinished" />
+        <translation>Multiply</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1462" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="684" />
         <source>Divide</source>
-        <translation type="unfinished" />
+        <translation>Divide</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1865" />
         <source>The program has changed since it was last saved.<byte value="xd" />
 <byte value="xd" />
 Do you want to save the changes?</source>
-        <translation type="unfinished" />
+        <translation>The program has changed since it was last saved.<byte value="xd" />
+<byte value="xd" />
+Do you want to save the changes?</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="1866" />
         <location filename="../../third_party/ladder/maincontrols.cpp" line="3352" />
         <source>LDDiagram</source>
-        <translation type="unfinished" />
+        <translation>LDDiagram</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="3031" />
@@ -16648,33 +16665,33 @@ Do you want to save the changes?</source>
     <message>
         <location filename="../../third_party/ladder/resetdialog.cpp" line="55" />
         <source>Timer</source>
-        <translation type="unfinished" />
+        <translation>Timer</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/resetdialog.cpp" line="56" />
         <source>Counter</source>
-        <translation type="unfinished" />
+        <translation>Counter</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/resetdialog.cpp" line="88" />
         <location filename="../../third_party/ladder/resetdialog.cpp" line="91" />
         <source>Reset</source>
-        <translation type="unfinished" />
+        <translation>Reset</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="451" />
         <source>Turn-On Delay</source>
-        <translation type="unfinished" />
+        <translation>Turn-On Delay</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="452" />
         <source>Turn-Off Delay</source>
-        <translation type="unfinished" />
+        <translation>Turn-Off Delay</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="453" />
         <source>Retentive Turn-On Delay</source>
-        <translation type="unfinished" />
+        <translation>Retentive Turn-On Delay</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="464" />
@@ -16684,95 +16701,95 @@ Do you want to save the changes?</source>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="531" />
         <source>Count Up</source>
-        <translation type="unfinished" />
+        <translation>Count Up</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="532" />
         <source>Count Down</source>
-        <translation type="unfinished" />
+        <translation>Count Down</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="533" />
         <source>Circular Counter</source>
-        <translation type="unfinished" />
+        <translation>Circular Counter</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="538" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="556" />
         <source>Max value:</source>
-        <translation type="unfinished" />
+        <translation>Max value:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="539" />
         <source>True if &gt;= :</source>
-        <translation type="unfinished" />
+        <translation>True if &gt;= :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="554" />
         <source>Compare Range</source>
-        <translation type="unfinished" />
+        <translation>Compare Range</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="557" />
         <source>Min value:</source>
-        <translation type="unfinished" />
+        <translation>Min value:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="558" />
         <source>Base value:</source>
-        <translation type="unfinished" />
+        <translation>Base value:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="574" />
         <source>If Equals</source>
-        <translation type="unfinished" />
+        <translation>If Equals</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="579" />
         <source>If Not Equals</source>
-        <translation type="unfinished" />
+        <translation>If Not Equals</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="584" />
         <source>If Greater Than</source>
-        <translation type="unfinished" />
+        <translation>If Greater Than</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="589" />
         <source>If Greater Than or Equal To</source>
-        <translation type="unfinished" />
+        <translation>If Greater Than or Equal To</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="594" />
         <source>If Less Than</source>
-        <translation type="unfinished" />
+        <translation>If Less Than</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="599" />
         <source>If Less Than or Equal To</source>
-        <translation type="unfinished" />
+        <translation>If Less Than or Equal To</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="606" />
         <source>'Closed' if:</source>
-        <translation type="unfinished" />
+        <translation>'Closed' if:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="618" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="717" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="734" />
         <source>Destination:</source>
-        <translation type="unfinished" />
+        <translation>Destination:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="619" />
         <source>Source:</source>
-        <translation type="unfinished" />
+        <translation>Source:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="634" />
         <source>Move</source>
-        <translation type="unfinished" />
+        <translation>Move</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="648" />
@@ -16808,139 +16825,139 @@ Do you want to save the changes?</source>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="678" />
         <source>Subtract</source>
-        <translation type="unfinished" />
+        <translation>Subtract</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="687" />
         <source>Modulus</source>
-        <translation type="unfinished" />
+        <translation>Modulus</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="690" />
         <source>And</source>
-        <translation type="unfinished" />
+        <translation>And</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="693" />
         <source>Or</source>
-        <translation type="unfinished" />
+        <translation>Or</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="696" />
         <source>Xor</source>
-        <translation type="unfinished" />
+        <translation>Xor</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="699" />
         <source>Not</source>
-        <translation type="unfinished" />
+        <translation>Not</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="702" />
         <source>Neg</source>
-        <translation type="unfinished" />
+        <translation>Neg</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="705" />
         <source>SHL</source>
-        <translation type="unfinished" />
+        <translation>SHL</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="708" />
         <source>SHR</source>
-        <translation type="unfinished" />
+        <translation>SHR</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="711" />
         <source>ROL</source>
-        <translation type="unfinished" />
+        <translation>ROL</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="714" />
         <source>ROR</source>
-        <translation type="unfinished" />
+        <translation>ROR</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="718" />
         <source>is set := :</source>
-        <translation type="unfinished" />
+        <translation>is set := :</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="755" />
         <source>Stages:</source>
-        <translation type="unfinished" />
+        <translation>Stages:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="762" />
         <source>Shift Register</source>
-        <translation type="unfinished" />
+        <translation>Shift Register</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="782" />
         <source>Servo Move</source>
-        <translation type="unfinished" />
+        <translation>Servo Move</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="783" />
         <source>Servo Home</source>
-        <translation type="unfinished" />
+        <translation>Servo Home</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="784" />
         <source>Servo Enable</source>
-        <translation type="unfinished" />
+        <translation>Servo Enable</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="785" />
         <source>Servo Jog</source>
-        <translation type="unfinished" />
+        <translation>Servo Jog</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="786" />
         <source>Servo Stop</source>
-        <translation type="unfinished" />
+        <translation>Servo Stop</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="807" />
         <source>Axis (0-7):</source>
-        <translation type="unfinished" />
+        <translation>Axis (0-7):</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="824" />
         <source>Absolute (uncheck = relative)</source>
-        <translation type="unfinished" />
+        <translation>Absolute (uncheck = relative)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="829" />
         <source>Position (var/number):</source>
-        <translation type="unfinished" />
+        <translation>Position (var/number):</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="836" />
         <source>Speed (var/number):</source>
-        <translation type="unfinished" />
+        <translation>Speed (var/number):</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="843" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="864" />
         <source>Acceleration (var/number):</source>
-        <translation type="unfinished" />
+        <translation>Acceleration (var/number):</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="850" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="871" />
         <source>Deceleration (var/number):</source>
-        <translation type="unfinished" />
+        <translation>Deceleration (var/number):</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="857" />
         <source>Speed (+fwd/-rev):</source>
-        <translation type="unfinished" />
+        <translation>Speed (+fwd/-rev):</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="878" />
         <source>Enable (uncheck = disable)</source>
-        <translation type="unfinished" />
+        <translation>Enable (uncheck = disable)</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="961" />
@@ -16953,7 +16970,7 @@ Do you want to save the changes?</source>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="1128" />
         <location filename="../../third_party/ladder/simpledialog.cpp" line="1131" />
         <source>ST_CALL</source>
-        <translation type="unfinished" />
+        <translation>ST_CALL</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="980" />
@@ -16964,17 +16981,17 @@ Do you want to save the changes?</source>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="987" />
         <source>POU:</source>
-        <translation type="unfinished" />
+        <translation>POU:</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="992" />
         <source>[FB] %1</source>
-        <translation type="unfinished" />
+        <translation>[FB] %1</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="993" />
         <source>[FN] %1</source>
-        <translation type="unfinished" />
+        <translation>[FN] %1</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="998" />
@@ -16984,7 +17001,7 @@ Do you want to save the changes?</source>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="1029" />
         <source>%1 (%2):</source>
-        <translation type="unfinished" />
+        <translation>%1 (%2):</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/simpledialog.cpp" line="1039" />
@@ -17278,7 +17295,7 @@ Do you want to save the changes?</source>
     <message>
         <location filename="../SfcEditor.cpp" line="2841" />
         <source>100%</source>
-        <translation type="unfinished" />
+        <translation>100%</translation>
     </message>
     <message>
         <location filename="../SfcEditor.cpp" line="2842" />
@@ -18058,9 +18075,129 @@ Jump: when the condition is true, jump to target step %1.</translation>
         <translation>Struct member / array element: the name is the OPC UA BrowseName and also the runtime slot name</translation>
     </message>
     <message>
+        <location filename="../SymbolConfigDialog.cpp" line="319" />
+        <source>说明：%1</source>
+        <translation>Note: %1</translation>
+    </message>
+    <message>
         <location filename="../SymbolConfigDialog.cpp" line="443" />
         <source>符号 %1 个（导出 %2，子节点 %3，显示 %4）</source>
         <translation>%1 symbol(s) (exported %2, children %3, shown %4)</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>失效条目…</source>
+        <translation>Stale entries...</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>失效条目（%1）…</source>
+        <translation>Stale entries (%1)...</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>名单里已经不对应任何符号的名字（改名/删声明后留下）；没有时置灰</source>
+        <translation>Names in the lists that no longer match any symbol (left behind by a rename or a removed declaration); greyed out when there are none</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>失效条目</source>
+        <translation>Stale entries</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>下列名字还留在导出/读写权限名单里，但当前声明表中已经没有同名符号（改名或删声明后留下的旧名）。勾选“移除选中”只删这些名字，没勾的条目原样保留。</source>
+        <translation>These names are still in the export/access lists, but no symbol with that name exists in the current declaration table (left behind by a rename or a removed declaration). "Remove selected" deletes only the checked names; unchecked entries are kept as they are.</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>名单</source>
+        <translation>List</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>名字</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>取消导出</source>
+        <translation>Excluded</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>强制只读</source>
+        <translation>Forced read-only</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>强制读写</source>
+        <translation>Forced read/write</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>移除选中</source>
+        <translation>Remove selected</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>取消</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source> · 名单失效 %1</source>
+        <translation> · stale entries %1</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>取消勾选 = 该符号不再对外发布（OPC UA 的 Vars 节点、GetMap 的 opcua.nodes）。变量本身仍然存在：程序照常读写、监视表/强制表照常看到、LA1 GetVars 照常读到、Modbus 地址表也不变（地址按名连续编址，抽掉一个会让后面全体前移）。“访问”列点击切换：按类型 → 读写 → 只写 → 只读 → 按类型。按类型 = 字符串族只读、其余可读可写；声明属性 {attribute 'symbol'} 是上限（CODESYS 的 Maximal），带属性的符号不能在这里改。访问权只影响 OPC UA 节点，不改变程序与强制表。结构体/数组符号展开成子节点行（名字即 OPC UA 的 BrowseName，也是运行期槽名），其权限默认跟随根符号，也可以单独点。改动随工程保存，下载到设备后由设备端重建 OPC UA 地址空间生效。</source>
+        <translation>Unchecking = the symbol is no longer published externally (OPC UA Vars node, GetMap opcua.nodes). The variable itself remains: programs read/write it as before, the watch/force tables still show it, LA1 GetVars still reads it, and the Modbus address table is unchanged (addresses are numbered consecutively by name; removing one would shift all following addresses). The "Access" column click cycles: by type -&gt; read/write -&gt; write-only -&gt; read-only -&gt; by type. By type = string family read-only, everything else read/write; the declaration attribute {attribute 'symbol'} is a cap (CODESYS "Maximal"), so symbols with the attribute cannot be changed here. Access rights only affect the OPC UA node, not the program or the force table. Struct/array symbols are expanded into child rows (the name is the OPC UA BrowseName and the runtime slot name); their rights follow the root symbol by default and can be clicked individually. Changes are saved with the project and take effect after download when the device rebuilds the OPC UA address space.</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>属性 · 只读</source>
+        <translation>Attribute · Read-only</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>属性 · 读写</source>
+        <translation>Attribute · Read/write</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>属性 · 只写</source>
+        <translation>Attribute · Write-only</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>属性 · 无访问</source>
+        <translation>Attribute · No access</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>只写</source>
+        <translation>Write-only</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>声明属性 {attribute 'symbol'} 指定（CODESYS 的 Maximal），访问权名单不能改宽/改窄</source>
+        <translation>Set by declaration attribute {attribute 'symbol'} (CODESYS "Maximal"); the access list cannot widen or narrow it</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>按类型：字符串族只读，其余可读可写；点击循环：按类型 → 读写 → 只写 → 只读</source>
+        <translation>By type: string family is read-only, everything else read/write; click to cycle: by type -&gt; read/write -&gt; write-only -&gt; read-only</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>声明属性 {attribute 'symbol' := 'none'}：不对外发布</source>
+        <translation>Declaration attribute {attribute 'symbol' := 'none'}: not published</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>强制只写</source>
+        <translation>Forced write-only</translation>
     </message>
 </context>
 <context>
@@ -18095,7 +18232,7 @@ Jump: when the condition is true, jump to target step %1.</translation>
     <message>
         <location filename="../TasksDialog.cpp" line="70" />
         <source> μs</source>
-        <translation type="unfinished" />
+        <translation> μs</translation>
     </message>
     <message>
         <location filename="../TasksDialog.cpp" line="71" />
@@ -18157,7 +18294,7 @@ The ladder main program always runs first and is not part of task assignment; pr
     <message>
         <location filename="../TasksDialog.cpp" line="217" />
         <source>⚠ %1</source>
-        <translation type="unfinished" />
+        <translation>⚠ %1</translation>
     </message>
     <message>
         <location filename="../TasksDialog.cpp" line="220" />
@@ -19660,8 +19797,8 @@ timers/counters/shift registers/servo/FB calls are unaffected (a hint appears wh
         <translation>Alarm classes (priority / archiving / acknowledgement)</translation>
     </message>
     <message>
-        <source>报警行按名字引用组；留空 = 未分组。组名也是可视化元素（报警表/报警横幅）的过滤项，__All 表示所有组。抑制表达式为 TRUE 时组内报警不再触发，已活动的报警不受影响。文本列表随组保存、随工程下载。</source>
-        <translation>Alarm rows reference a group by name; empty = ungrouped. Group names are also the filter values of visualization elements (alarm table / alarm banner); __All means all groups. While the suppression expression is TRUE the group's alarms do not raise; alarms that are already active are unaffected. The text list is saved with the group and downloaded with the project.</translation>
+        <source>报警行按名字引用组；留空 = 未分组。组名也是可视化元素（报警表/报警横幅）的过滤项，__All 表示所有组。抑制表达式为 TRUE 时组内报警不再触发（可写 IEC 标准函数，如 ABS/LIMIT），已活动的报警不受影响。文本列表随组保存、随工程下载。</source>
+        <translation>Alarm rows reference a group by name; empty = ungrouped. Group names are also the filter values of visualization elements (alarm table / alarm banner); __All means all groups. While the suppression expression is TRUE the group's alarms do not raise (IEC standard functions such as ABS/LIMIT may be used); alarms that are already active are unaffected. The text list is saved with the group and downloaded with the project.</translation>
     </message>
     <message>
         <source>删除选中类</source>
@@ -20535,6 +20672,176 @@ timers/counters/shift registers/servo/FB calls are unaffected (a hint appears wh
         <source>新建画面</source>
         <translation>New Page</translation>
     </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>空 = 全部</source>
+        <translation>empty = all</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对侧「报警类」选择对话框：逗号分隔的类名（大小写不敏感），空 = 全部类。</source>
+        <translation>The opposite side uses an alarm class selection dialog; here: comma-separated class names (case-insensitive), empty = all classes.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对侧「优先来自 / 优先于」：优先级窗口（0..255，含两端）。</source>
+        <translation>The opposite side's "Priority from / Priority to": priority window (0..255, both ends inclusive).</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>至</source>
+        <translation>to</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>空 = 不排序</source>
+        <translation>empty = no sorting</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对侧「当前排序列」：整数变量，值 = 列类型编号（0 状态 / 1 名称 / 2 消息 / 3 等级 / 4 类 / 5 组 / 6 数值 / 7 时间戳 / 8 事件）。读不到就不排序，保持设备给的顺序。</source>
+        <translation>The opposite side's "Current sort column": an integer variable whose value is the column type number (0 state / 1 name / 2 message / 3 priority / 4 class / 5 group / 6 value / 7 timestamp / 8 event). If it cannot be read, rows keep the order the device reports.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>空 = 升序</source>
+        <translation>empty = ascending</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对侧「排序方向变量」：BOOL，TRUE 升序 / FALSE 降序；读不到按升序。</source>
+        <translation>The opposite side's "Variable for the sorting direction": BOOL, TRUE ascending / FALSE descending; unreadable means ascending.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>列（顺序 = 显示顺序）</source>
+        <translation>Columns (order = display order)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>类型</source>
+        <translation>Type</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>标题</source>
+        <translation>Header</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>宽度</source>
+        <translation>Width</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>删除</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>上移</source>
+        <translation>Move Up</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>下移</source>
+        <translation>Move Down</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>恢复默认</source>
+        <translation>Restore Defaults</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>报警类</source>
+        <translation>Alarm class</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>优先级</source>
+        <translation>Priority</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>排序列变量</source>
+        <translation>Sort column variable</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>排序方向变量</source>
+        <translation>Sort direction variable</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>列最多 9 个（每种列类型一个）</source>
+        <translation>At most 9 columns (one per column type)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>每种列类型只能出现一次</source>
+        <translation>Each column type can appear only once</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>先选中要删除的列</source>
+        <translation>Select the column to delete first</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>至少保留一列；整表回到默认用「恢复默认」</source>
+        <translation>Keep at least one column; use "Restore Defaults" to go back to the default table</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>默认</source>
+        <translation>default</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>自动</source>
+        <translation>auto</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>画面尺寸：</source>
+        <translation>Page size:</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source> px</source>
+        <translation> px</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>×</source>
+        <translation>x</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>背景：</source>
+        <translation>Background:</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>页面背景色（#RRGGBB）；空 = 默认背景。深色背景会自动把文字/网格反白。</source>
+        <translation>Page background color (#RRGGBB); empty = default background. A dark background automatically switches text and grid to light.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>选择…</source>
+        <translation>Choose...</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>画面背景色</source>
+        <translation>Page background color</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>画面「%1」· %2×%3，共 %4 个画面。拖动元素调整位置；页面尺寸/背景在上方改，元素属性在右侧改。</source>
+        <translation>Page "%1" - %2x%3, %4 pages in total. Drag elements to move them; edit page size/background above and element properties on the right.</translation>
+    </message>
 </context>
 <context>
     <name>TraceChart</name>
@@ -21102,6 +21409,36 @@ Saved projects that still reference it will no longer open (reinstall the same d
     <message>
         <source>上级自动确认</source>
         <translation>Auto-acknowledged by higher-priority alarm</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>类</source>
+        <translation>Class</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>数值</source>
+        <translation>Value</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>消息（信息）</source>
+        <translation>Message (information)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>等级（类+优先级）</source>
+        <translation>Priority (class + priority)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>数值（价值）</source>
+        <translation>Value</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>时间戳</source>
+        <translation>Timestamp</translation>
     </message>
 </context>
 </TS>

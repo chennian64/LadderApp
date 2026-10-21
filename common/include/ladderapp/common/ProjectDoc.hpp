@@ -604,28 +604,79 @@ struct SymbolExportConfig {
     std::vector<std::string> exclude;    // 明确不导出的符号名（大小写不敏感比较）
     std::vector<std::string> readOnly;   // 强制只读（覆盖按类型的推断）
     std::vector<std::string> readWrite;  // 强制可写（含字符串族）
+    // 强制只写（CODESYS 符号配置访问权的 "write-only" 一档）：节点能写不能读。
+    std::vector<std::string> writeOnly;
     bool IsDefault() const {
-        return exclude.empty() && readOnly.empty() && readWrite.empty();
+        return exclude.empty() && readOnly.empty() && readWrite.empty() &&
+               writeOnly.empty();
     }
 };
 
 // 一个符号在 OPC UA 侧的读写权限。
-//   Auto      = 按声明的 IEC 类型推断（字符串族只读，其余可读可写）
-//   ReadOnly  = readOnly 名单点名
-//   ReadWrite = readWrite 名单点名
-enum class SymbolAccess { Auto = 0, ReadOnly = 1, ReadWrite = 2 };
+//   Auto      = 按声明的 IEC 类型推断（字符串族只读，其余可读可写），
+//               或由声明上的 {attribute 'symbol' := ...}（CODESYS 的 Maximal）决定
+//   ReadOnly  = 只读
+//   ReadWrite = 可读可写
+//   WriteOnly = 只写（能写不能读；访问权列表与属性都支持这一档）
+//   None      = 无访问（{attribute 'symbol' := 'none'}；不建节点，与取消导出同效）
+enum class SymbolAccess {
+    Auto = 0,
+    ReadOnly = 1,
+    ReadWrite = 2,
+    WriteOnly = 3,
+    None = 4
+};
+
+// 声明级 {attribute 'symbol' := 'read'|'write'|'readwrite'|'none'}（CODESYS 的
+// Maximal access rights）。没写属性返回 Auto。
+// 属性对子符号生效：属性挂在根上时叶子跟随（与列表的根名继承同一规则）。
+SymbolAccess SymbolAttributeAccessOf(const ProjectDoc& doc, const std::string& name);
+
+// 属性文本 -> 访问权（供 STRUCT 成员级属性的叶子使用；空文本/Auto = 没写属性）。
+// 同一文本里出现多次 symbol 时**取最后一次**：外->内拼接后内层覆盖外层，
+// 也对应 CODESYS"变量行 pragma 覆盖声明编辑器首行的整段默认"。
+SymbolAccess SymbolAccessFromAttrs(const std::string& attrs);
+
+// 生效的读写位：属性是上限（Maximal），访问权名单只能在上限内收窄；两者都没说
+// → 按类型（字符串族只读）。属性 none → 两位都为假，节点不发布。
+struct SymbolRights {
+    bool readable = true;
+    bool writable = false;
+};
+// typeAttrs = 展开路径上 STRUCT 成员的属性文本（StTypeLeaf::attrs）：非空且含
+// symbol 时，成员级属性**覆盖**根声明属性（更具体者赢）。
+SymbolRights SymbolRightsOf(const ProjectDoc& doc, const std::string& name,
+                            const std::string& type,
+                            const std::string& typeAttrs = std::string());
+
+// 声明注释（OPC UA 的 Description 属性；CODESYS 的扩展 OPC UA 信息包含注释）。
+// typeComment = 展开路径上的**成员注释**（StTypeLeaf::comment，已按"最内层非空"
+// 折好）：有就用它，没有才回退根符号的声明注释。都找不到返回空。
+std::string SymbolCommentOf(const ProjectDoc& doc, const std::string& name,
+                            const std::string& typeComment = std::string());
+
+// 三个权限名单的自相矛盾校验：同一个名字（大小写不敏感）不能同时出现在两个
+// 不同名单里。返回 false 并写 err。
+bool ValidateSymbolConfig(const SymbolExportConfig& cfg, std::string* err);
 
 // 名字是否属于字符串族（STRING/WSTRING/LSTRING/CHAR/WCHAR，大小写不敏感）。
 // 这是"默认只读"的唯一判据：OPC UA 的形态映射与权限推断都从它走，别再各写一份
 // 前缀比较（此前 ShapeOfType 漏了 LSTRING，正是两份清单漂移的后果）。
 bool IsStringIecType(const std::string& type);
 
-// 符号的权限来源：先按完整名精确查两个名单，再按**根名**（第一个 '.' 或 '[' 之前）
+// 符号的权限来源：先按完整名精确查三个名单，再按**根名**（第一个 '.' 或 '[' 之前）
 // 查 —— "G_S" 上的覆盖对 "G_S.A" 生效，否则用户给结构体设一次只读就还要逐个成员再设。
-SymbolAccess SymbolAccessOf(const ProjectDoc& doc, const std::string& name);
+// 声明属性存在时按"属性上限 ∩ 名单"折算（见 SymbolRightsOf）；typeAttrs（成员级）
+// 在根属性不是 none 时覆盖根属性（更具体者赢），根属性 none 仍然整变量不发布。
+SymbolAccess SymbolAccessOf(const ProjectDoc& doc, const std::string& name,
+                            const std::string& typeAttrs = std::string());
 
-// 生效的写权限：Auto 时按类型推（字符串族只读），否则听名单。
+// 生效的写权限：Auto 时按类型推（字符串族只读），否则听名单/属性。
 bool IsSymbolWritable(const ProjectDoc& doc, const std::string& name,
+                      const std::string& type);
+
+// 生效的读权限（只写/无访问为假）。读回调与 AccessLevel 都从这里走。
+bool IsSymbolReadable(const ProjectDoc& doc, const std::string& name,
                       const std::string& type);
 
 // ---- Devices and applications (the object tree) ----
@@ -1104,6 +1155,39 @@ enum class HmiAlarmBannerCriterion : int {
 const char* HmiAlarmBannerCriterionName(HmiAlarmBannerCriterion c);  // "newest"/"mostImportant"
 bool HmiAlarmBannerCriterionFromName(const std::string& s, HmiAlarmBannerCriterion& out);
 
+// 报警表列（对侧可视化元素 `VisuEnumAlarmDataType` 的可支持子集，官方帮助页取证）。
+// 对侧枚举成员逐字：位图/时间戳/时间戳激活/时间戳无效/时间戳确认/价值/信息/优先事项/
+// 班级/状态/远程设备/确认评论/确认用户ID/锁存器变量 <n>。我方行数据没有位图/远程设备/
+// 确认评论/确认用户ID/锁存器，也没有"无效/确认"两个时刻，只登记能如实取数的成员；
+// `name`/`group`/`event` 三项是对侧枚举没有、我方现有视图在用的扩展列（行名/所属组/
+// 历史事件词），保留是为了默认视图不丢信息。
+// **编号是我方登记表**：对侧枚举的数值编号没有取证，而"当前排序列"变量回的就是整数，
+// 所以编号按这张表解释，一经发布即冻结（改表要迁移工程 + 现场变量值）。
+enum class HmiAlarmColumnType : int {
+    State = 0,        // 状态：活动行按状态词；历史行没有状态，留空
+    Name = 1,         // 名称（扩展）
+    Message = 2,      // 信息
+    Priority = 3,     // 优先事项（我方"等级"列口径 = 类(优先级)，AU 批人工复核过）
+    Class = 4,        // 班级
+    Group = 5,        // 组（扩展）
+    Value = 6,        // 价值：读不到时显示 —
+    Timestamp = 7,    // 时间戳：活动行 = 激活时刻，历史行 = 事件时刻
+    Event = 8,        // 事件（扩展）：历史行的事件词；活动行留空
+};
+const char* HmiAlarmColumnTypeName(HmiAlarmColumnType t);  // "state"/"name"/...
+bool HmiAlarmColumnTypeFromName(const std::string& s, HmiAlarmColumnType& out);
+struct HmiAlarmColumn {
+    HmiAlarmColumnType type = HmiAlarmColumnType::State;
+    std::string header;   // empty = the type's built-in header
+    int width = 0;        // 0 = auto (wider columns take more of the element width)
+};
+
+// 报警类过滤（对侧"报警类"选择对话框）：空列表 = 全部类；否则大小写不敏感命中
+// 任一列出的类名。校验：非空列表时每项非空、标识符形状（同组名规则）、不重复。
+bool AlarmClassFilterMatches(const std::string& rowClass,
+                             const std::vector<std::string>& classes);
+bool ValidateAlarmClassFilter(const std::vector<std::string>& classes, std::string& err);
+
 struct HmiElement {
     HmiElementType type = HmiElementType::Label;
     int x = 0, y = 0, w = 120, h = 40;  // canvas coords (page pixels, top-left origin)
@@ -1119,6 +1203,21 @@ struct HmiElement {
     bool alarmHistory = false;
     // 只有 alarmBanner 使用；alarmTable 忽略（但保留在结构里，切换类型不用搬家）。
     HmiAlarmBannerCriterion bannerCriterion = HmiAlarmBannerCriterion::Newest;
+    // 只有 alarmTable 使用（横幅同样忽略但保留）：
+    //   · 列配置：顺序 = 显示顺序；空 = 按模式的默认列（活动表 状态/名称/消息/
+    //     等级/组，历史表 时间/事件/名称/消息 —— AU 批人工复核过）。对侧默认列是
+    //     "时间戳 + 信息"两列；不改成对侧默认是有意差异，理由见盘点 §44。
+    //   · 类过滤（空 = 全部类）；优先级窗口含两端（对侧"优先来自/优先于"，0..255）。
+    //   · 排序：对侧"当前排序列"= 整数变量（值域 VisuEnumAlarmDataType，本工程按
+    //     HmiAlarmColumnType 的编号解释）、"排序方向"= BOOL 变量（TRUE 升序 /
+    //     FALSE 降序）—— 官方帮助页逐字。变量没配/读不到就不排序，保持 GetAlarms
+    //     的优先级序；方向读不到按升序，不猜 FALSE。
+    std::vector<HmiAlarmColumn> alarmColumns;
+    std::vector<std::string> alarmClasses;
+    int alarmPriorityFrom = 0;
+    int alarmPriorityTo = 255;
+    std::string alarmSortColumnVar;
+    std::string alarmSortDirVar;
 };
 // 组过滤串匹配（大小写不敏感）：rowGroup 为空 = 未分组；`__All` 匹配全部，
 // `__none` 只匹配未分组，其余按逗号分隔的组名逐项比较。空串不匹配任何行
@@ -1130,8 +1229,15 @@ struct HmiPage {
     std::string name = "Main";
     int width = 800;
     int height = 480;
+    // 页面背景色（"#RRGGBB"，空 = 用主题底色的默认背景）。对侧可视化编辑器是在
+    // 空白处右键 → 背景改色；不做整页图片/渐变。页面尺寸是本产品自己的页面模型
+    //（对侧编辑器画布随元素自适应，官方帮助页没有数值尺寸可对，不冒充对齐）。
+    std::string background;
     std::vector<HmiElement> elements;
 };
+// 背景色是否深色（深色背景要用浅色文字）。空串/非法格式 → false：走主题文字色，
+// 非法背景由 ValidateVisualization 拒绝，这里只给画布一个防御性答案。
+bool HmiBackgroundIsDark(const std::string& background);
 struct VisualizationConfig {
     std::vector<HmiPage> pages;
     bool IsDefault() const { return pages.empty(); }

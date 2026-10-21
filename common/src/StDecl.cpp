@@ -227,6 +227,17 @@ bool ParseOneDecl(const std::string& code, const std::string& comment,
     return true;
 }
 
+// 段级默认在前、变量行 pragma 在后：ParseSymbolAttribute 按"后出现者覆盖"
+// 取最后一个，正好让行内 pragma 覆盖段级默认。
+std::vector<std::string> WithSectionDefaults(const std::vector<std::string>& defaults,
+                                             const std::vector<std::string>& local)
+{
+    if (defaults.empty()) return local;
+    std::vector<std::string> out = defaults;
+    out.insert(out.end(), local.begin(), local.end());
+    return out;
+}
+
 const char* const kClassOrder[] = {"VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT",
                                    "VAR_TEMP", "VAR_GLOBAL", "VAR_EXTERNAL",
                                    "VAR_STAT", "VAR"};
@@ -309,6 +320,10 @@ StDeclParseResult ParseStDecls(const std::string& text)
         }
     }
 
+    // 段级 {attribute 'symbol'}：CODESYS 把声明编辑器首行的 pragma 作用到整段，
+    // 变量行上的同名 pragma 覆盖它。这里只收集 symbol —— 其它 attribute 没有
+    // "整段默认"的官方口径，按原来的"下一行"语义走。
+    std::vector<std::string> sectionPragmas;
     for (const std::string& raw : lines) {
         const LineScan ls = ScanLine(raw, inBlock);
         std::string code = Trim(ls.code);
@@ -330,6 +345,7 @@ StDeclParseResult ParseStDecls(const std::string& text)
         const std::string u = Upper(code);
         if (u.compare(0, 7, "END_VAR") == 0) {
             cls.clear(); sec = SectionFlags(); pragmas.clear(); pendingComment.clear();
+            sectionPragmas.clear();
             continue;
         }
         const std::string head = HeadWord(code);
@@ -342,6 +358,13 @@ StDeclParseResult ParseStDecls(const std::string& text)
             cls = StClassKeyword(head);
             const std::string tail = u.substr(head.size());
             sec = SectionFlags();
+            // 进入段之前积累的 pragma = 段级默认（声明编辑器首行）；进段后清零，
+            // 行内 pragma 仍只作用于下一条声明。
+            sectionPragmas.clear();
+            for (const std::string& p : pragmas)
+                if (Upper(p).find("SYMBOL") != std::string::npos)
+                    sectionPragmas.push_back(p);
+            pragmas.clear();
             if (tail.find("RETAIN") != std::string::npos &&
                 tail.find("NON_RETAIN") == std::string::npos) sec.retain = true;
             // PERSISTENT 同理（NON_PERSISTENT 不置位）。注意 find("PERSISTENT")
@@ -361,8 +384,10 @@ StDeclParseResult ParseStDecls(const std::string& text)
             if (!inner.empty()) {
                 const size_t before = res.vars.size();
                 bool ok = true;
+                const std::vector<std::string> effective =
+                    WithSectionDefaults(sectionPragmas, pragmas);
                 for (const std::string& st : SplitStmts(inner)) {
-                    if (!ParseOneDecl(st, pendingComment, cls, sec, pragmas, res.vars)) {
+                    if (!ParseOneDecl(st, pendingComment, cls, sec, effective, res.vars)) {
                         ok = false;
                         break;
                     }
@@ -399,8 +424,10 @@ StDeclParseResult ParseStDecls(const std::string& text)
             // 任一条失败整行回退为 unparsed（引号里的分号不是分隔符）
             const size_t before = res.vars.size();
             bool ok = true;
+            const std::vector<std::string> effective =
+                WithSectionDefaults(sectionPragmas, pragmas);
             for (const std::string& one : SplitStmts(stmt)) {
-                if (!ParseOneDecl(one, comment, cls, sec, pragmas, res.vars)) {
+                if (!ParseOneDecl(one, comment, cls, sec, effective, res.vars)) {
                     ok = false;
                     break;
                 }

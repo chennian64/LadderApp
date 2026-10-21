@@ -45,7 +45,9 @@ struct NodeCtx {
     std::string parent;      // 所属聚合符号名（GetMap 用它重建层级；顶层为空）
     UaShape shape = UaShape::Int32;
     bool status = false;     // true = 只读状态节点（值不来自变量表）
+    bool readable = true;    // 只写节点（{attribute 'symbol' := 'write'} / writeOnly）为假
     bool writable = false;
+    std::string description; // 声明注释 -> OPC UA Description（可空）
 };
 
 // 聚合符号的容器节点（结构体/数组）：只在 GetMap/浏览里出现，没有值。
@@ -54,6 +56,7 @@ struct ObjectNode {
     std::string nodeIdStr;
     std::string name;
     std::string type;
+    std::string description;
     int children = 0;
 };
 
@@ -218,6 +221,9 @@ UA_StatusCode ReadCb(UA_Server*, const UA_NodeId*, void*, const UA_NodeId*, void
     const NodeCtx* ctx = static_cast<const NodeCtx*>(nodeContext);
     if (ctx == nullptr || ctx->engine == nullptr || value == nullptr)
         return UA_STATUSCODE_BADINTERNALERROR;
+    // 只写节点（CODESYS 访问权 write-only / {attribute 'symbol' := 'write'}）：
+    // AccessLevel 已去掉读位；读回调也必须拒绝，否则客户端绕过访问位照读。
+    if (!ctx->readable) return UA_STATUSCODE_BADNOTREADABLE;
     try {
         if (ctx->status) return FillStatus(ctx, value);
         auto values = ctx->engine->VarValues();
@@ -399,18 +405,30 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
                                          const_cast<char*>(ctx->label.c_str()));
         a.dataType = UA_NODEID_NUMERIC(0, DataTypeIdOf(ctx->shape));
         a.valueRank = UA_VALUERANK_SCALAR;
-        a.accessLevel = UA_ACCESSLEVELMASK_CURRENTREAD |
+        a.accessLevel = (ctx->readable ? UA_ACCESSLEVELMASK_CURRENTREAD : 0) |
                         (ctx->writable ? UA_ACCESSLEVELMASK_CURRENTWRITE : 0);
         a.userAccessLevel = a.accessLevel;
+        // 声明注释进 Description：CODESYS 的扩展 OPC UA 信息把注释带进符号表，
+        // 客户端浏览节点时能直接看到变量含义（空注释不建空属性）。
+        if (!ctx->description.empty())
+            a.description = UA_LOCALIZEDTEXT(
+                const_cast<char*>("zh-CN"),
+                const_cast<char*>(ctx->description.c_str()));
         UA_CallbackValueSource src;
         src.read = &ReadCb;
         src.write = ctx->writable ? &WriteCb : nullptr;  // 写回调为空 = 节点只读
         const std::string& browse = ctx->browse.empty() ? ctx->name : ctx->browse;
+        // addNode_finish 会用 useVariableTypeAttributes 做一次**内部读**（取当前值做类型
+        // 校验），那不是客户端读：只写节点在这里临时放开读位，建完立刻恢复。AccessLevel
+        // 仍按最终权限写死（只写），客户端读仍会被 ReadCb 拒绝。
+        const bool readable = ctx->readable;
+        ctx->readable = true;
         const UA_StatusCode r = UA_Server_addCallbackValueSourceVariableNode(
             srv, UA_NODEID_STRING(nsIdx_, const_cast<char*>(ctx->ident.c_str())), parent,
             UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
             UA_QUALIFIEDNAME(nsIdx_, const_cast<char*>(browse.c_str())),
             UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE), a, src, ctx, nullptr);
+        ctx->readable = readable;
         if (r != UA_STATUSCODE_GOOD) {
             err = std::string("OPC UA: 添加变量节点失败 ") + ctx->name + ": " +
                   UA_StatusCode_name(r);
@@ -421,11 +439,16 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
     // 聚合符号的容器节点：结构体/数组在地址空间里是一棵子树，不是一个标量节点
     auto addObjectNode = [&](const UA_NodeId& parent, const std::string& ident,
                              const std::string& browseName,
-                             const std::string& label) -> bool {
+                             const std::string& label,
+                             const std::string& description) -> bool {
         UA_ObjectAttributes a = UA_ObjectAttributes_default;
         a.displayName =
             UA_LOCALIZEDTEXT(const_cast<char*>("zh-CN"),
                              const_cast<char*>(label.c_str()));
+        if (!description.empty())
+            a.description = UA_LOCALIZEDTEXT(
+                const_cast<char*>("zh-CN"),
+                const_cast<char*>(description.c_str()));
         const UA_StatusCode r = UA_Server_addObjectNode(
             srv, UA_NODEID_STRING(nsIdx_, const_cast<char*>(ident.c_str())), parent,
             UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
@@ -490,8 +513,20 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
                 engine_.Log("OPC UA: 符号「" + name + "」（" + type +
                             "）按单节点发布，未展开：" + why);
             } else {
-                for (const auto& leaf : leaves)
+                std::size_t attrHidden = 0;
+                for (const auto& leaf : leaves) {
+                    // 成员级 {attribute 'symbol' := 'none'} = 这个子节点不发布
+                    if (SymbolAccessOf(proj, leaf.path, leaf.attrs) ==
+                        SymbolAccess::None) {
+                        ++attrHidden;
+                        continue;
+                    }
                     if (IsVarExported(proj, leaf.path)) visible.push_back(leaf);
+                }
+                if (attrHidden > 0)
+                    engine_.Log("OPC UA: 符号「" + name + "」有 " +
+                                std::to_string(attrHidden) +
+                                " 个子节点声明属性为 none，不发布");
                 if (visible.empty()) {
                     engine_.Log("OPC UA: 符号「" + name + "」的子节点全部被取消导出，不建节点");
                     continue;
@@ -500,11 +535,13 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
         }
         if (!visible.empty()) {
             const std::string ident = "var." + name;
-            if (!addObjectNode(varsParent, ident, name, name)) return false;
+            const std::string rootComment = SymbolCommentOf(proj, name);
+            if (!addObjectNode(varsParent, ident, name, name, rootComment)) return false;
             ObjectNode obj;
             obj.ident = ident;
             obj.name = name;
             obj.type = type;
+            obj.description = rootComment;
             const UA_NodeId objId = UA_NODEID_STRING(nsIdx_, const_cast<char*>(ident.c_str()));
             for (const auto& leaf : visible) {
                 auto ctx = std::make_unique<NodeCtx>();
@@ -521,8 +558,15 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
                 ctx->shape = ShapeOfType(leaf.type);
                 ctx->status = false;
                 // 权限按**完整叶子名**查：符号配置可以点名 "G_S.A" 单独设成只读，
-                // 也可以只点名 "G_S"（SymbolAccessOf 会向上找根）。
-                ctx->writable = IsSymbolWritable(proj, leaf.path, leaf.type);
+                // 也可以只点名 "G_S"（SymbolAccessOf 会向上找根）；声明属性同理，
+                // 且成员级属性（leaf.attrs）比根声明属性更具体、优先。
+                const SymbolRights rights =
+                    SymbolRightsOf(proj, leaf.path, leaf.type, leaf.attrs);
+                ctx->readable = rights.readable;
+                ctx->writable = rights.writable;
+                // 成员注释优先（CODESYS 扩展 OPC UA 信息的"包含属性"）：成员自己
+                // 写了说明就用它，没写才回退根符号的声明注释。
+                ctx->description = SymbolCommentOf(proj, leaf.path, leaf.comment);
                 ctx->ident = "var." + leaf.path;
                 NodeCtx* raw = ctx.get();
                 if (!addVarNode(objId, raw)) return false;
@@ -541,10 +585,14 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
         ctx->type = type;
         ctx->shape = ShapeOfType(type);
         ctx->status = false;
-        // 读写权限来自符号配置：默认按类型（字符串族只读），也可被 readOnly /
-        // readWrite 名单覆盖。字符串节点在强制可写时真的能写（WriteCb 支持
-        // 字符串并按声明容量截断），不是只把 accessLevel 亮出来。
-        ctx->writable = IsSymbolWritable(proj, name, type);
+        // 读写权限来自符号配置与声明属性：默认按类型（字符串族只读），可被
+        // readOnly / readWrite / writeOnly 名单或 {attribute 'symbol'} 收窄。
+        // 字符串节点在强制可写时真的能写（WriteCb 支持字符串并按声明容量截断），
+        // 不是只把 accessLevel 亮出来；只写节点的读回调也会拒绝。
+        const SymbolRights rights = SymbolRightsOf(proj, name, type);
+        ctx->readable = rights.readable;
+        ctx->writable = rights.writable;
+        ctx->description = SymbolCommentOf(proj, name);
         ctx->ident = std::string("var.") + name;
         NodeCtx* raw = ctx.get();
         if (!addVarNode(varsParent, raw)) return false;
@@ -670,13 +718,17 @@ nlohmann::json OpcUaServer::NodesJson() const
     // 对象节点（结构体/数组的容器）排在前：它们是树的中间层。子节点带 parent，
     // 顶层符号没有这个键 —— 上位机建树时不必自己解析名字里的点/方括号。
     for (const auto& o : impl_->objects) {
-        arr.push_back({{"nodeId", o.nodeIdStr},
-                       {"name", o.name},
-                       {"type", o.type},
-                       {"kind", "object"},
-                       {"label", o.name},
-                       {"children", o.children},
-                       {"ro", true}});
+        nlohmann::json n = {{"nodeId", o.nodeIdStr},
+                            {"name", o.name},
+                            {"type", o.type},
+                            {"kind", "object"},
+                            {"label", o.name},
+                            {"children", o.children},
+                            {"ro", true},
+                            {"read", true},
+                            {"write", false}};
+        if (!o.description.empty()) n["description"] = o.description;
+        arr.push_back(std::move(n));
     }
     for (const auto& ctx : impl_->ctxs) {
         nlohmann::json n = {{"nodeId", ctx->nodeIdStr},
@@ -684,8 +736,11 @@ nlohmann::json OpcUaServer::NodesJson() const
                             {"type", ctx->type},
                             {"kind", ctx->status ? "status" : "var"},
                             {"label", ctx->label},
-                            {"ro", !ctx->writable}};
+                            {"ro", !ctx->writable},
+                            {"read", ctx->readable},
+                            {"write", ctx->writable}};
         if (!ctx->parent.empty()) n["parent"] = ctx->parent;
+        if (!ctx->description.empty()) n["description"] = ctx->description;
         arr.push_back(std::move(n));
     }
     return arr;

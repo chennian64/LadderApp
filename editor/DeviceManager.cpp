@@ -53,6 +53,7 @@
 
 #include "ladderapp/common/DeviceProtocol.hpp"
 #include "ladderapp/common/IrModel.hpp"   // DisplayRadix / FormatIntRadix（显示进制切换）
+#include "DiagI18n.h"
 #include "RadixMenu.hpp"
 #include "TraceChart.h"
 
@@ -1092,6 +1093,19 @@ bool AlarmGroupMatches(const QString& rowGroup, const QString& want)
            rowGroup.compare(want, Qt::CaseInsensitive) == 0;
 }
 
+QJsonArray FinalizeMessageTexts(const QJsonArray& entries)
+{
+    // 只改 text：seq/level/source 等字段原样带回（分页与过滤按它们走）
+    QJsonArray out = entries;
+    for (int i = 0; i < out.size(); ++i) {
+        QJsonObject o = out.at(i).toObject();
+        o[QStringLiteral("text")] =
+            DiagI18n::Translate(o.value(QStringLiteral("text")).toString());
+        out[i] = o;
+    }
+    return out;
+}
+
 namespace {
 QString CsvCell(const QString& s)
 {
@@ -2015,7 +2029,8 @@ void DeviceManager::fetchLog(bool older)
             m_logRows.first().value(QStringLiteral("seq")).toDouble();
     req(S(proto::Service::GetLog), body, [this, older](const QJsonObject& r) {
         if (!r.value(QStringLiteral("ok")).toBool()) return;
-        const QJsonArray entries = r.value(QStringLiteral("entries")).toArray();
+        QJsonArray entries = FinalizeMessageTexts(
+            r.value(QStringLiteral("entries")).toArray());
         if (older) {
             // 更旧的一页插到前面：m_logRows 始终按 seq 升序，分页只动 offset
             for (int i = entries.size() - 1; i >= 0; --i)
@@ -2311,7 +2326,8 @@ void DeviceManager::refreshDiag()
         m_diagUnackedOnly != nullptr && m_diagUnackedOnly->isChecked();
     req(S(proto::Service::GetDiag), body, [this](const QJsonObject& r) {
         if (!r.value(QStringLiteral("ok")).toBool()) return;
-        m_diagEntries = r.value(QStringLiteral("entries")).toArray();
+        m_diagEntries = FinalizeMessageTexts(
+            r.value(QStringLiteral("entries")).toArray());
         renderDiag();
         const qint64 unacked = r.value(QStringLiteral("unackedErrors")).toInteger();
         m_diagHint->setText(tr("未确认错误 %1 条 · 缓冲区 %2 条")

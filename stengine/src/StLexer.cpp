@@ -223,6 +223,37 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
     };
     auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
 
+    // 注释保留：解析器只在 STRUCT/UNION 成员声明处读它（成员说明要进 OPC UA
+    // Description / 符号页 tooltip），其余位置照旧视作空白。
+    //   lead  = 已扫到、还没挂到任何 token 上的独立注释；
+    //   emit  = 统一出口：把 lead 挂到新 token 上再入队（所有 token 都从这里进）。
+    std::string lead;
+    auto appendPart = [](std::string& dst, const std::string& part) {
+        if (part.empty()) return;
+        if (!dst.empty()) dst += " ";
+        dst += part;
+    };
+    // 注释正文规整：去掉首尾空白，内部连续空白/换行折成一个空格。
+    auto normalizeComment = [](const std::string& body) {
+        std::string s;
+        bool pendingSpace = false;
+        for (char ch : body) {
+            if (std::isspace(static_cast<unsigned char>(ch)) != 0) {
+                pendingSpace = true;
+                continue;
+            }
+            if (pendingSpace && !s.empty()) s += ' ';
+            pendingSpace = false;
+            s += ch;
+        }
+        return s;
+    };
+    auto emit = [&out, &lead](StToken t) {
+        t.leadComment = lead;
+        lead.clear();
+        out.push_back(std::move(t));
+    };
+
     while (i < n) {
         char c = src_[i];
 
@@ -236,6 +267,7 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
             i += 2; col += 2;
             int depth = 1;
             bool closed = false;
+            std::string body;
             while (i < n) {
                 if (src_[i] == '*' && peek(1) == ')') {
                     i += 2; col += 2;
@@ -246,16 +278,30 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
                     i += 2; col += 2; ++depth;
                     continue;
                 }
-                if (src_[i] == '\n') { ++i; ++line; col = 1; }
-                else { ++i; ++col; }
+                if (src_[i] == '\n') { body += ' '; ++i; ++line; col = 1; }
+                else { body += src_[i]; ++i; ++col; }
             }
             if (!closed)
                 diags.push_back({sl, sc, "块注释未闭合（缺少 *)）"});
+            // 与上一个 token 同行 = 那条声明的行尾注释；否则留给下一个 token。
+            const std::string text = normalizeComment(body);
+            if (!out.empty() && sl == out.back().line && lead.empty())
+                appendPart(out.back().trailComment, text);
+            else
+                appendPart(lead, text);
             continue;
         }
         // 行注释 // ...
         if (c == '/' && peek(1) == '/') {
+            const int sl = line;
+            i += 2; col += 2;
+            const size_t start = i;
             while (i < n && src_[i] != '\n') { ++i; ++col; }
+            const std::string text = normalizeComment(src_.substr(start, i - start));
+            if (!out.empty() && sl == out.back().line && lead.empty())
+                appendPart(out.back().trailComment, text);
+            else
+                appendPart(lead, text);
             continue;
         }
 
@@ -298,14 +344,14 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
                     const int usedCol = static_cast<int>(q - hashAt);
                     i += usedCol;                 // 消费 # 与整个字面量体
                     col += usedCol;
-                    out.push_back({StTokKind::IntLit,
-                                   text + "#" + body, val, tl, tc, toff});
+                    emit({StTokKind::IntLit,
+                          text + "#" + body, val, tl, tc, toff});
                     continue;
                 }
                 // 不像合法字面量（例如枚举 T#OFF）：退回，把 T / # / 名字当普通 token，
                 // 交给语法层按枚举限定去处理与报错
             }
-            out.push_back({StTokKind::Ident, text, 0, tl, tc, toff});
+            emit({StTokKind::Ident, text, 0, tl, tc, toff});
             continue;
         }
 
@@ -381,13 +427,13 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
             if (real) {
                 std::string raw = src_.substr(numStart, i - numStart);
                 raw.erase(std::remove(raw.begin(), raw.end(), '_'), raw.end());
-                out.push_back({StTokKind::RealLit, raw, 0, tl, tc, toff});
+                emit({StTokKind::RealLit, raw, 0, tl, tc, toff});
                 continue;
             }
-            out.push_back({StTokKind::IntLit,
-                           radix == 10 ? std::string()
-                                       : src_.substr(numStart, i - numStart),
-                           static_cast<long long>(uv), tl, tc, toff});
+            emit({StTokKind::IntLit,
+                  radix == 10 ? std::string()
+                              : src_.substr(numStart, i - numStart),
+                  static_cast<long long>(uv), tl, tc, toff});
             continue;
         }
 
@@ -416,8 +462,8 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
                 for (; j + 1 < n; ++j)
                     if (src_[j] == '}' && src_[j + 1] == '}') { closed = true; break; }
                 if (closed) {
-                    out.push_back({StTokKind::Pragma, src_.substr(i + 2, j - (i + 2)),
-                                   0, tl, tc, toff});
+                    emit({StTokKind::Pragma, src_.substr(i + 2, j - (i + 2)),
+                          0, tl, tc, toff});
                     advance(i + 2, j + 2);
                     i = j + 2;
                     continue;
@@ -426,8 +472,8 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
                 for (; j < n; ++j)
                     if (src_[j] == '}') { closed = true; break; }
                 if (closed) {
-                    out.push_back({StTokKind::Pragma, src_.substr(i + 1, j - (i + 1)),
-                                   0, tl, tc, toff});
+                    emit({StTokKind::Pragma, src_.substr(i + 1, j - (i + 1)),
+                          0, tl, tc, toff});
                     advance(i + 1, j + 1);
                     i = j + 1;
                     continue;
@@ -441,44 +487,44 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
         // 多字符运算符
         if (c == '*' && peek(1) == '*') {   // IEC 幂运算 **
             i += 2; col += 2;
-            out.push_back({StTokKind::Pow, "**", 0, tl, tc, toff});
+            emit({StTokKind::Pow, "**", 0, tl, tc, toff});
             continue;
         }
         if (c == ':' && peek(1) == '=') {
             i += 2; col += 2;
-            out.push_back({StTokKind::Assign, ":=", 0, tl, tc, toff});
+            emit({StTokKind::Assign, ":=", 0, tl, tc, toff});
             continue;
         }
         if (c == '<' && peek(1) == '>') {
             i += 2; col += 2;
-            out.push_back({StTokKind::Ne, "<>", 0, tl, tc, toff});
+            emit({StTokKind::Ne, "<>", 0, tl, tc, toff});
             continue;
         }
         if (c == '<' && peek(1) == '=') {
             i += 2; col += 2;
-            out.push_back({StTokKind::Le, "<=", 0, tl, tc, toff});
+            emit({StTokKind::Le, "<=", 0, tl, tc, toff});
             continue;
         }
         // << >> 必须排在 <= / >= 之后（两字符同前缀，先判长后缀）
         if (c == '<' && peek(1) == '<') {
             i += 2; col += 2;
-            out.push_back({StTokKind::Shl, "<<", 0, tl, tc, toff});
+            emit({StTokKind::Shl, "<<", 0, tl, tc, toff});
             continue;
         }
         if (c == '>' && peek(1) == '>') {
             i += 2; col += 2;
-            out.push_back({StTokKind::Shr, ">>", 0, tl, tc, toff});
+            emit({StTokKind::Shr, ">>", 0, tl, tc, toff});
             continue;
         }
         if (c == '>' && peek(1) == '=') {
             i += 2; col += 2;
-            out.push_back({StTokKind::Ge, ">=", 0, tl, tc, toff});
+            emit({StTokKind::Ge, ">=", 0, tl, tc, toff});
             continue;
         }
         // => 调用语句的输出绑定（matiec iec_flex.ll 的 SENDTO）
         if (c == '=' && peek(1) == '>') {
             i += 2; col += 2;
-            out.push_back({StTokKind::SendTo, "=>", 0, tl, tc, toff});
+            emit({StTokKind::SendTo, "=>", 0, tl, tc, toff});
             continue;
         }
 
@@ -516,8 +562,8 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
             // "完成后的地址宽度"提前声明下来，与类型表的宽度校验同源。
             if (area && j < n && src_[j] == '*') {
                 ++j;
-                out.push_back({StTokKind::Direct, src_.substr(i, j - i), 0, tl, tc,
-                               toff});
+                emit({StTokKind::Direct, src_.substr(i, j - i), 0, tl, tc,
+                      toff});
                 col += static_cast<int>(j - i);
                 i = j;
                 continue;
@@ -537,7 +583,7 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
                 continue;
             }
             col += static_cast<int>(j - i);
-            out.push_back({StTokKind::Direct, src_.substr(i, j - i), 0, tl, tc, toff});
+            emit({StTokKind::Direct, src_.substr(i, j - i), 0, tl, tc, toff});
             i = j;
             continue;
         }
@@ -581,8 +627,8 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
                 i += sc.consumed;
                 if (sc.lineDelta) { line += sc.lineDelta; col = sc.colDelta; }
                 else col += sc.colDelta;
-                out.push_back({c == '\'' ? StTokKind::StrLit : StTokKind::WStrLit,
-                               std::move(sc.text), 0, tl, tc, toff});
+                emit({c == '\'' ? StTokKind::StrLit : StTokKind::WStrLit,
+                      std::move(sc.text), 0, tl, tc, toff});
                 continue;
             }
             default:
@@ -591,10 +637,10 @@ void StLexer::Tokenize(std::vector<StToken>& out, std::vector<StDiag>& diags) {
                 continue;
         }
         ++i; ++col;
-        out.push_back({k, std::string(1, c), 0, tl, tc, toff});
+        emit({k, std::string(1, c), 0, tl, tc, toff});
     }
 
-    out.push_back({StTokKind::End, "", 0, line, col, n});
+    emit({StTokKind::End, "", 0, line, col, n});
 }
 
 } // namespace ladderapp::st

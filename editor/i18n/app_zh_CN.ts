@@ -5921,7 +5921,11 @@ SINGLE 与 INTERVAL 互斥；被实例化的 POU 只能是 ST PROGRAM。
         <translation type="unfinished"></translation>
     </message>    <message>
         <location filename="../editor/EditorWindow.cpp" line="3763" />
-        <source>例：Motor1_Speed &gt; 100  或  Axis1.Status = 3  或  N*2 + 1</source>
+        <source>例：Motor1_Speed &gt; 100  或  ABS(Axis1.Pos - Axis1.Target) &lt; 0.5  或  MAX(A, B)</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3765" />
+        <source>支持 IEC 标准函数：ABS/SQRT/TRUNC/ROUND/CEIL/FLOOR、SIN/COS/TAN/ASIN/ACOS/ATAN/EXP/LN/LOG/EXPT、MIN/MAX/LIMIT/SEL/GATE/MUX、SHL/SHR/ROL/ROR、LEN/FIND/CONCAT/LEFT/RIGHT/MID/INSERT/DELETE/REPLACE、类型转换（INT_TO_REAL、TO_WORD 等）</source>
         <translation type="unfinished"></translation>
     </message>    <message>
         <location filename="../editor/EditorWindow.cpp" line="12186" />
@@ -8392,11 +8396,6 @@ The compiler must know what speed crystal you are using with the micro to conver
         <location filename="../../third_party/ladder/intcode.cpp" line="2634" />
         <location filename="../../third_party/ladder/intcode.cpp" line="2663" />
         <source>$mcr</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <location filename="../../third_party/ladder/intcode.cpp" line="2661" />
-        <source />
         <translation type="unfinished" />
     </message>
     <message>
@@ -17828,8 +17827,128 @@ Motor := 1;</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location filename="../SymbolConfigDialog.cpp" line="319" />
+        <source>说明：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
         <location filename="../SymbolConfigDialog.cpp" line="443" />
         <source>符号 %1 个（导出 %2，子节点 %3，显示 %4）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>失效条目…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>失效条目（%1）…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>名单里已经不对应任何符号的名字（改名/删声明后留下）；没有时置灰</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>失效条目</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>下列名字还留在导出/读写权限名单里，但当前声明表中已经没有同名符号（改名或删声明后留下的旧名）。勾选“移除选中”只删这些名字，没勾的条目原样保留。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>名单</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>名字</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>取消导出</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>强制只读</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>强制读写</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>移除选中</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>取消</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source> · 名单失效 %1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>取消勾选 = 该符号不再对外发布（OPC UA 的 Vars 节点、GetMap 的 opcua.nodes）。变量本身仍然存在：程序照常读写、监视表/强制表照常看到、LA1 GetVars 照常读到、Modbus 地址表也不变（地址按名连续编址，抽掉一个会让后面全体前移）。“访问”列点击切换：按类型 → 读写 → 只写 → 只读 → 按类型。按类型 = 字符串族只读、其余可读可写；声明属性 {attribute 'symbol'} 是上限（CODESYS 的 Maximal），带属性的符号不能在这里改。访问权只影响 OPC UA 节点，不改变程序与强制表。结构体/数组符号展开成子节点行（名字即 OPC UA 的 BrowseName，也是运行期槽名），其权限默认跟随根符号，也可以单独点。改动随工程保存，下载到设备后由设备端重建 OPC UA 地址空间生效。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>属性 · 只读</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>属性 · 读写</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>属性 · 只写</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>属性 · 无访问</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>只写</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>声明属性 {attribute 'symbol'} 指定（CODESYS 的 Maximal），访问权名单不能改宽/改窄</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>按类型：字符串族只读，其余可读可写；点击循环：按类型 → 读写 → 只写 → 只读</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>声明属性 {attribute 'symbol' := 'none'}：不对外发布</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" />
+        <source>强制只写</source>
         <translation type="unfinished" />
     </message>
 </context>
@@ -18935,6 +19054,176 @@ Motor := 1;</source>
         <source>在线预览：%1 个变量，%2 个读不到</source>
         <translation type="unfinished" />
     </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>空 = 全部</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对侧「报警类」选择对话框：逗号分隔的类名（大小写不敏感），空 = 全部类。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对侧「优先来自 / 优先于」：优先级窗口（0..255，含两端）。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>至</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>空 = 不排序</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对侧「当前排序列」：整数变量，值 = 列类型编号（0 状态 / 1 名称 / 2 消息 / 3 等级 / 4 类 / 5 组 / 6 数值 / 7 时间戳 / 8 事件）。读不到就不排序，保持设备给的顺序。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>空 = 升序</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对侧「排序方向变量」：BOOL，TRUE 升序 / FALSE 降序；读不到按升序。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>列（顺序 = 显示顺序）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>类型</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>标题</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>宽度</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>删除</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>上移</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>下移</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>恢复默认</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>报警类</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>优先级</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>排序列变量</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>排序方向变量</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>列最多 9 个（每种列类型一个）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>每种列类型只能出现一次</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>先选中要删除的列</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>至少保留一列；整表回到默认用「恢复默认」</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>默认</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>自动</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>画面尺寸：</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source> px</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>×</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>背景：</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>页面背景色（#RRGGBB）；空 = 默认背景。深色背景会自动把文字/网格反白。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>选择…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>画面背景色</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>画面「%1」· %2×%3，共 %4 个画面。拖动元素调整位置；页面尺寸/背景在上方改，元素属性在右侧改。</source>
+        <translation type="unfinished" />
+    </message>
 </context>
 <context>
     <name>TraceChart</name>
@@ -19321,4 +19610,37 @@ Motor := 1;</source>
     </message>
 
 </context>
+  <context>
+    <name>HmiCanvas</name>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>类</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>数值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>消息（信息）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>等级（类+优先级）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>数值（价值）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>时间戳</source>
+        <translation type="unfinished" />
+    </message>
+  </context>
 </TS>

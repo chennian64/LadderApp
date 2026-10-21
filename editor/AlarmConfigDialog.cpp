@@ -243,8 +243,9 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     groupMain->addWidget(m_groupTable);
     auto* groupHint = new QLabel(
         tr("报警行按名字引用组；留空 = 未分组。组名也是可视化元素（报警表/报警横幅）"
-           "的过滤项，__All 表示所有组。抑制表达式为 TRUE 时组内报警不再触发，"
-           "已活动的报警不受影响。文本列表随组保存、随工程下载。"),
+           "的过滤项，__All 表示所有组。抑制表达式为 TRUE 时组内报警不再触发"
+           "（可写 IEC 标准函数，如 ABS/LIMIT），已活动的报警不受影响。文本列表随组"
+           "保存、随工程下载。"),
         grpBox);
     groupHint->setObjectName(QStringLiteral("hintLabel"));
     groupHint->setWordWrap(true);

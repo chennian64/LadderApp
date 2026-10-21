@@ -26,6 +26,7 @@
 #include "ladderapp/common/ProjectDoc.hpp"
 
 class QCheckBox;
+class QColor;
 class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
@@ -35,6 +36,7 @@ class QLineEdit;
 class QPainter;
 class QPushButton;
 class QSpinBox;
+class QTableWidget;
 class QTimer;
 class DeviceManager;
 
@@ -61,18 +63,40 @@ struct HmiAlarmItem {
 // never "silently draw an empty table" (that reads as "no alarms" on the shop floor).
 bool ParseHmiAlarmData(const QJsonObject& reply, std::vector<HmiAlarmItem>& live,
                        std::vector<HmiAlarmItem>& events, QString* why = nullptr);
-// Current alarms (active or still unacknowledged) passing the element's group filter;
-// GetAlarms order (priority then name) is kept.
+// Current alarms (active or still unacknowledged) passing the element's filters
+// (group string + class list + priority window); GetAlarms order (priority then name)
+// is kept.
 std::vector<HmiAlarmItem> HmiVisibleAlarms(const std::vector<HmiAlarmItem>& live,
-                                           const QString& filter);
-// History events passing the group filter, newest first.
+                                           const ladderapp::HmiElement& element);
+// History events passing the element's filters, newest first.
 std::vector<HmiAlarmItem> HmiVisibleEvents(const std::vector<HmiAlarmItem>& events,
-                                           const QString& filter);
+                                           const ladderapp::HmiElement& element);
 // The banner's one alarm: Newest = newest activation / latest event, MostImportant =
 // lowest priority number (ties pick the newer one). nullptr = nothing to show.
 const HmiAlarmItem* HmiPickBanner(const std::vector<HmiAlarmItem>& live,
                                   const std::vector<HmiAlarmItem>& events,
                                   const ladderapp::HmiElement& element);
+
+// Effective column list: the element's own columns, or the built-in default set for the
+// mode when it has none (live: state/name/message/priority/group, history:
+// timestamp/event/name/message - the reviewed AU layout; the opposite side's default is
+// "timestamp + information" only, see inventory doc §44).
+std::vector<ladderapp::HmiAlarmColumn> EffectiveAlarmColumns(
+    const ladderapp::HmiElement& element);
+// Runtime sorting variables (the opposite side's "current sort column" = integer
+// variable, value = VisuEnumAlarmDataType / our published HmiAlarmColumnType numbering;
+// "variable for the sorting direction" = BOOL, TRUE ascending / FALSE descending -
+// official help page verbatim). false = either variable is unset or unreadable, so the
+// rows keep the GetAlarms order; an unreadable direction variable means ascending.
+bool ResolveAlarmSort(const ladderapp::HmiElement& element,
+                      const QHash<QString, double>& values, const QSet<QString>& missing,
+                      ladderapp::HmiAlarmColumnType& column, bool& ascending);
+// Stable sort by one column type. Priority/value/timestamps compare numerically (row
+// values that are not readable stay at the end in both directions), every other type
+// compares as case-insensitive text; ties keep the input order.
+std::vector<HmiAlarmItem> SortAlarmRows(std::vector<HmiAlarmItem> rows,
+                                        ladderapp::HmiAlarmColumnType column, bool ascending,
+                                        bool history);
 
 // Page canvas: draws and handles hit-testing/dragging only; it knows nothing about the
 // project or the device.
@@ -108,6 +132,8 @@ protected:
 private:
     int HitTest(const QPoint& pos) const;
     QRect ElementRect(const ladderapp::HmiElement& e) const;
+    // 页面背景色决定文字/网格的明暗：背景为空时用主题 Text，深色背景反白。
+    QColor InkColor() const;
     void DrawAlarmTable(QPainter& p, const ladderapp::HmiElement& e, const QRect& r) const;
     void DrawAlarmBanner(QPainter& p, const ladderapp::HmiElement& e, const QRect& r) const;
 
@@ -147,6 +173,12 @@ private:
     void removePage();
     void refreshProperties();
     void applyProperties();
+    void applyPageProperties();
+    void refreshColumnTable();
+    void appendColumnRow(const ladderapp::HmiAlarmColumn& column);
+    void setColumnRows(const std::vector<ladderapp::HmiAlarmColumn>& columns);
+    std::vector<ladderapp::HmiAlarmColumn> columnRows() const;
+    void applyColumnTable(ladderapp::HmiElement& element);
     void addElement();
     void removeElement();
     void commit();
@@ -163,6 +195,10 @@ private:
 
     HmiCanvas* m_canvas{nullptr};
     QComboBox* m_pages{nullptr};
+    QSpinBox* m_pageW{nullptr};
+    QSpinBox* m_pageH{nullptr};
+    QLineEdit* m_pageBg{nullptr};
+    QPushButton* m_pageBgPick{nullptr};
     QCheckBox* m_live{nullptr};
     QComboBox* m_type{nullptr};
     QFormLayout* m_form{nullptr};
@@ -178,6 +214,16 @@ private:
     QLineEdit* m_alarmFilter{nullptr};
     QComboBox* m_alarmMode{nullptr};
     QComboBox* m_bannerCriterion{nullptr};
+    QLineEdit* m_alarmClasses{nullptr};
+    QWidget* m_alarmPrioBox{nullptr};
+    QSpinBox* m_alarmPrioFrom{nullptr};
+    QSpinBox* m_alarmPrioTo{nullptr};
+    QLineEdit* m_alarmSortColumnVar{nullptr};
+    QLineEdit* m_alarmSortDirVar{nullptr};
+    QTableWidget* m_alarmColumns{nullptr};
+    QWidget* m_alarmColumnsBox{nullptr};
+    // false = 元素没有显式列（表格里展示的是默认列），写回时保持"空 = 默认"。
+    bool m_columnsExplicit{false};
     QLabel* m_status{nullptr};
     QLabel* m_pageHint{nullptr};
     QTimer* m_poll{nullptr};

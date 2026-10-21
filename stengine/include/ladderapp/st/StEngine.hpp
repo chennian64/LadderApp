@@ -311,6 +311,14 @@ struct StStructMember {
     std::string type;                                     // 元素类型名
     std::vector<std::pair<long long, long long>> dims;    // 数组维度（空=标量）
     long long strLen = 0;   // 成员为 STRING[n] 时的容量（0=默认；ARRAY 时指元素）
+    // 成员声明上的 pragma 原文（"{attribute 'symbol' := 'read'}" 里的
+    // "attribute 'symbol' := 'read'"）。CODESYS 允许在 STRUCT 成员上单独设
+    // 符号访问权；展开成叶子时下传，符号页与 OPC UA 节点按它覆盖根声明。
+    std::string attrs;
+    // 成员声明上的注释（行尾 `a : INT; (* 说明 *)` 优先，其次成员前独立成行的
+    // 注释）。CODESYS 的"扩展 OPC UA 信息 / 包含属性"会把成员注释带到类型节点上，
+    // 叶子因此要能答"这个成员自己的说明"；空 = 没有，展开时回退外层/根注释。
+    std::string comment;
 };
 // TYPE 别名：MyInt : INT; / MyArr : ARRAY[1..3] OF INT; / MyStr : STRING[10];
 // 后两种在使用点展开成声明自带的 dims/strLen（见 StParser::ParseTypeSpec），

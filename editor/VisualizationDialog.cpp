@@ -1,11 +1,14 @@
 #include "VisualizationDialog.h"
 
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -18,12 +21,14 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 #include "DeviceManager.h"
 
@@ -100,9 +105,241 @@ bool MatchesFilter(const HmiAlarmItem& a, const QString& filter)
     return ladderapp::AlarmGroupFilterMatches(a.group.toStdString(), filter.toStdString());
 }
 
+// 报警表元素的整组过滤：组（字符串）+ 类（列表，空 = 全部）+ 优先级窗口（含两端）。
+// 类过滤与优先级窗口是报警表的属性（横幅只有组过滤 + 取一条的准则）。
+bool MatchesElementFilter(const HmiAlarmItem& a, const HmiElement& e)
+{
+    if (!ladderapp::AlarmGroupFilterMatches(a.group.toStdString(), e.alarmFilter))
+        return false;
+    if (!ladderapp::AlarmClassFilterMatches(a.className.toStdString(), e.alarmClasses))
+        return false;
+    return a.priority >= e.alarmPriorityFrom && a.priority <= e.alarmPriorityTo;
+}
+
 QString AlarmBodyText(const HmiAlarmItem& a)
 {
     return a.message.isEmpty() ? a.name : a.message;
+}
+
+// 排序键三向比较：优先事项/价值/时间戳按数值，其余按大小写不敏感的文本。时间戳：
+// 活动行 = 激活毫秒，历史行 = wallClock 文本（运行期格式 "YYYY-MM-DD HH:MM:SS.mmm"，
+// 字典序即时序）；历史行没有激活时刻，活动行没有事件词，按各自的显示内容比。
+int CompareAlarmKey(const HmiAlarmItem& a, const HmiAlarmItem& b,
+                    ladderapp::HmiAlarmColumnType column, bool history)
+{
+    const auto textCmp = [](const QString& x, const QString& y) {
+        const int c = QString::compare(x, y, Qt::CaseInsensitive);
+        return c < 0 ? -1 : (c > 0 ? 1 : 0);
+    };
+    switch (column) {
+        case ladderapp::HmiAlarmColumnType::Priority:
+            return a.priority < b.priority ? -1 : (a.priority > b.priority ? 1 : 0);
+        case ladderapp::HmiAlarmColumnType::Value:
+            return a.value < b.value ? -1 : (a.value > b.value ? 1 : 0);
+        case ladderapp::HmiAlarmColumnType::Timestamp:
+            if (history) return textCmp(a.wallClock, b.wallClock);
+            return a.activeSinceMs < b.activeSinceMs
+                       ? -1
+                       : (a.activeSinceMs > b.activeSinceMs ? 1 : 0);
+        case ladderapp::HmiAlarmColumnType::State:
+            return textCmp(AlarmStateText(a), AlarmStateText(b));
+        case ladderapp::HmiAlarmColumnType::Event:
+            return textCmp(AlarmEventText(a.event), AlarmEventText(b.event));
+        case ladderapp::HmiAlarmColumnType::Name:
+            return textCmp(a.name, b.name);
+        case ladderapp::HmiAlarmColumnType::Message:
+            return textCmp(AlarmBodyText(a), AlarmBodyText(b));
+        case ladderapp::HmiAlarmColumnType::Class:
+            return textCmp(a.className, b.className);
+        case ladderapp::HmiAlarmColumnType::Group:
+            return textCmp(a.group, b.group);
+    }
+    return 0;
+}
+
+// 列标题：显式标题优先，否则按列类型给内置词。
+QString AlarmColumnHeader(const ladderapp::HmiAlarmColumn& c)
+{
+    if (!c.header.empty()) return QString::fromStdString(c.header);
+    using ladderapp::HmiAlarmColumnType;
+    switch (c.type) {
+        case HmiAlarmColumnType::State:     return HmiCanvas::tr("状态");
+        case HmiAlarmColumnType::Name:      return HmiCanvas::tr("名称");
+        case HmiAlarmColumnType::Message:   return HmiCanvas::tr("消息");
+        case HmiAlarmColumnType::Priority:  return HmiCanvas::tr("等级");
+        case HmiAlarmColumnType::Class:     return HmiCanvas::tr("类");
+        case HmiAlarmColumnType::Group:     return HmiCanvas::tr("组");
+        case HmiAlarmColumnType::Value:     return HmiCanvas::tr("数值");
+        case HmiAlarmColumnType::Timestamp: return HmiCanvas::tr("时间");
+        case HmiAlarmColumnType::Event:     return HmiCanvas::tr("事件");
+    }
+    return QString();
+}
+
+// 自动列宽的权重：宽内容（消息）分得多，状态/等级/组这类短列分得少。
+double AlarmColumnWeight(ladderapp::HmiAlarmColumnType t)
+{
+    using ladderapp::HmiAlarmColumnType;
+    switch (t) {
+        case HmiAlarmColumnType::State:     return 1.0;
+        case HmiAlarmColumnType::Name:      return 1.1;
+        case HmiAlarmColumnType::Message:   return 2.4;
+        case HmiAlarmColumnType::Priority:  return 0.9;
+        case HmiAlarmColumnType::Class:     return 0.9;
+        case HmiAlarmColumnType::Group:     return 0.9;
+        case HmiAlarmColumnType::Value:     return 0.8;
+        case HmiAlarmColumnType::Timestamp: return 1.6;
+        case HmiAlarmColumnType::Event:     return 0.8;
+    }
+    return 1.0;
+}
+
+QString AlarmStampText(qint64 ms)
+{
+    if (ms <= 0) return QStringLiteral("—");
+    return QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("MM-dd HH:mm:ss"));
+}
+
+QString AlarmCellText(const HmiAlarmItem& a, ladderapp::HmiAlarmColumnType t, bool history)
+{
+    using ladderapp::HmiAlarmColumnType;
+    switch (t) {
+        case HmiAlarmColumnType::State:
+            return history ? QString() : AlarmStateText(a);
+        case HmiAlarmColumnType::Event:
+            return history ? AlarmEventText(a.event) : QString();
+        case HmiAlarmColumnType::Name:
+            return a.name;
+        case HmiAlarmColumnType::Message:
+            return AlarmBodyText(a);
+        case HmiAlarmColumnType::Priority:
+            return QStringLiteral("%1 (%2)").arg(a.className).arg(a.priority);
+        case HmiAlarmColumnType::Class:
+            return a.className;
+        case HmiAlarmColumnType::Group:
+            return a.group;
+        case HmiAlarmColumnType::Value:
+            return a.readable ? NumberText(a.value) : QStringLiteral("—");
+        case HmiAlarmColumnType::Timestamp:
+            return history ? a.wallClock : AlarmStampText(a.activeSinceMs);
+    }
+    return QString();
+}
+
+// 列类型下拉框里的词（与表头词分开：表头是表里的列名，下拉要能区分"等级/类"）。
+QString AlarmColumnTypeLabel(ladderapp::HmiAlarmColumnType t)
+{
+    using ladderapp::HmiAlarmColumnType;
+    switch (t) {
+        case HmiAlarmColumnType::State:     return HmiCanvas::tr("状态");
+        case HmiAlarmColumnType::Name:      return HmiCanvas::tr("名称");
+        case HmiAlarmColumnType::Message:   return HmiCanvas::tr("消息（信息）");
+        case HmiAlarmColumnType::Priority:  return HmiCanvas::tr("等级（类+优先级）");
+        case HmiAlarmColumnType::Class:     return HmiCanvas::tr("类");
+        case HmiAlarmColumnType::Group:     return HmiCanvas::tr("组");
+        case HmiAlarmColumnType::Value:     return HmiCanvas::tr("数值（价值）");
+        case HmiAlarmColumnType::Timestamp: return HmiCanvas::tr("时间戳");
+        case HmiAlarmColumnType::Event:     return HmiCanvas::tr("事件");
+    }
+    return QString();
+}
+
+// 类过滤文本框 → 列表：逗号分隔，去掉空项与空白（对侧是选择对话框，没有空项这回事）。
+std::vector<std::string> ParseAlarmClassList(const QString& text)
+{
+    std::vector<std::string> out;
+    for (const QString& part : text.split(QLatin1Char(','))) {
+        const QString name = part.trimmed();
+        if (!name.isEmpty()) out.push_back(name.toStdString());
+    }
+    return out;
+}
+
+// 列宽：默认列集沿用 AU 批复核过的布局（宽表按文字带宽给足）；其余按显式宽度 +
+// 自动列按权重分剩余宽度，整体超宽再按比例缩（保底 12px）。
+std::vector<int> AlarmColumnWidths(const std::vector<ladderapp::HmiAlarmColumn>& columns,
+                                   bool history, int contentW)
+{
+    const std::size_t n = columns.size();
+    std::vector<int> w(n, 0);
+    const bool allAuto = std::all_of(
+        columns.begin(), columns.end(),
+        [](const ladderapp::HmiAlarmColumn& c) { return c.width == 0; });
+    ladderapp::HmiElement probe;
+    probe.alarmHistory = history;
+    const auto defaults = EffectiveAlarmColumns(probe);
+    const bool isDefaultSet =
+        columns.size() == defaults.size() &&
+        std::equal(columns.begin(), columns.end(), defaults.begin(),
+                   [](const ladderapp::HmiAlarmColumn& a,
+                      const ladderapp::HmiAlarmColumn& b) { return a.type == b.type; });
+    if (allAuto && isDefaultSet && contentW >= 340) {
+        if (history) {
+            const int timeW = std::min(190, std::max(120, contentW * 32 / 100));
+            const int eventW = std::min(100, std::max(60, contentW * 16 / 100));
+            const int nameW = std::min(120, std::max(70, contentW * 18 / 100));
+            w = {timeW, eventW, nameW,
+                 std::max(20, contentW - timeW - eventW - nameW)};
+        } else {
+            const int stateW = std::min(110, std::max(88, contentW * 19 / 100));
+            const int nameW = std::min(120, std::max(70, contentW * 18 / 100));
+            const int classW = std::min(120, std::max(88, contentW * 21 / 100));
+            const int groupW = std::min(90, std::max(60, contentW * 15 / 100));
+            w = {stateW, nameW,
+                 std::max(20, contentW - stateW - nameW - classW - groupW), classW,
+                 groupW};
+        }
+        return w;
+    }
+    int explicitUsed = 0;
+    int zeroCnt = 0;
+    int lastZero = -1;
+    double weightSum = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (columns[i].width > 0) {
+            w[i] = columns[i].width;
+            explicitUsed += w[i];
+        } else {
+            ++zeroCnt;
+            weightSum += AlarmColumnWeight(columns[i].type);
+            lastZero = static_cast<int>(i);
+        }
+    }
+    if (zeroCnt > 0) {
+        const int need = explicitUsed + 16 * zeroCnt;
+        if (need >= contentW) {
+            for (std::size_t i = 0; i < n; ++i)
+                w[i] = columns[i].width > 0 ? columns[i].width : 16;
+        } else {
+            const int remaining = contentW - explicitUsed;
+            int used = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (columns[i].width > 0) continue;
+                int share = std::max(16, static_cast<int>(remaining *
+                                                          AlarmColumnWeight(columns[i].type) /
+                                                          weightSum));
+                if (static_cast<int>(i) == lastZero)
+                    share = std::max(16, remaining - used);
+                w[i] = share;
+                used += share;
+            }
+        }
+    }
+    long long sum = 0;
+    for (int x : w) sum += x;
+    if (sum > contentW && sum > 0) {
+        int used = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (i + 1 == n) {
+                w[i] = std::max(12, contentW - used);
+                break;
+            }
+            w[i] = std::max(12, static_cast<int>(static_cast<double>(w[i]) * contentW /
+                                                 static_cast<double>(sum)));
+            used += w[i];
+        }
+    }
+    return w;
 }
 
 }  // namespace
@@ -158,20 +395,20 @@ bool ParseHmiAlarmData(const QJsonObject& reply, std::vector<HmiAlarmItem>& live
 }
 
 std::vector<HmiAlarmItem> HmiVisibleAlarms(const std::vector<HmiAlarmItem>& live,
-                                           const QString& filter)
+                                           const ladderapp::HmiElement& element)
 {
     std::vector<HmiAlarmItem> out;
     for (const auto& a : live)
-        if (IsCurrentAlarm(a) && MatchesFilter(a, filter)) out.push_back(a);
+        if (IsCurrentAlarm(a) && MatchesElementFilter(a, element)) out.push_back(a);
     return out;
 }
 
 std::vector<HmiAlarmItem> HmiVisibleEvents(const std::vector<HmiAlarmItem>& events,
-                                           const QString& filter)
+                                           const ladderapp::HmiElement& element)
 {
     std::vector<HmiAlarmItem> out;
     for (auto it = events.rbegin(); it != events.rend(); ++it)
-        if (MatchesFilter(*it, filter)) out.push_back(*it);   // newest first
+        if (MatchesElementFilter(*it, element)) out.push_back(*it);   // newest first
     return out;
 }
 
@@ -199,6 +436,60 @@ const HmiAlarmItem* HmiPickBanner(const std::vector<HmiAlarmItem>& live,
         }
     }
     return best;
+}
+
+std::vector<ladderapp::HmiAlarmColumn> EffectiveAlarmColumns(const HmiElement& element)
+{
+    using ladderapp::HmiAlarmColumnType;
+    const auto col = [](HmiAlarmColumnType t) {
+        ladderapp::HmiAlarmColumn c;
+        c.type = t;
+        return c;
+    };
+    if (!element.alarmColumns.empty()) return element.alarmColumns;
+    // 默认列 = AU 批人工复核过的固定列。对侧默认列是"时间戳 + 信息"两列；不改成
+    // 对侧默认是有意差异（会丢掉状态/等级/组这些现场要看的列），见盘点 §44。
+    if (element.alarmHistory)
+        return {col(HmiAlarmColumnType::Timestamp), col(HmiAlarmColumnType::Event),
+                col(HmiAlarmColumnType::Name), col(HmiAlarmColumnType::Message)};
+    return {col(HmiAlarmColumnType::State), col(HmiAlarmColumnType::Name),
+            col(HmiAlarmColumnType::Message), col(HmiAlarmColumnType::Priority),
+            col(HmiAlarmColumnType::Group)};
+}
+
+bool ResolveAlarmSort(const HmiElement& element, const QHash<QString, double>& values,
+                      const QSet<QString>& missing, ladderapp::HmiAlarmColumnType& column,
+                      bool& ascending)
+{
+    if (element.alarmSortColumnVar.empty()) return false;
+    const QString colVar = QString::fromStdString(element.alarmSortColumnVar);
+    if (missing.contains(colVar) || !values.contains(colVar)) return false;
+    const long long raw = std::llround(values.value(colVar));
+    if (raw < 0 || raw > static_cast<long long>(ladderapp::HmiAlarmColumnType::Event))
+        return false;
+    column = static_cast<ladderapp::HmiAlarmColumnType>(raw);
+    ascending = true;   // 方向变量没配/读不到 = 升序（对侧 TRUE 升序、FALSE 降序）
+    if (!element.alarmSortDirVar.empty()) {
+        const QString dirVar = QString::fromStdString(element.alarmSortDirVar);
+        if (!missing.contains(dirVar) && values.contains(dirVar))
+            ascending = values.value(dirVar) > 0.5;
+    }
+    return true;
+}
+
+std::vector<HmiAlarmItem> SortAlarmRows(std::vector<HmiAlarmItem> rows,
+                                        ladderapp::HmiAlarmColumnType column, bool ascending,
+                                        bool history)
+{
+    std::stable_sort(
+        rows.begin(), rows.end(),
+        [&](const HmiAlarmItem& a, const HmiAlarmItem& b) {
+            if (column == ladderapp::HmiAlarmColumnType::Value && a.readable != b.readable)
+                return a.readable;   // 值列：读不到的行恒在末尾（与方向无关）
+            const int c = CompareAlarmKey(a, b, column, history);
+            return ascending ? c < 0 : c > 0;
+        });
+    return rows;
 }
 
 // ===========================================================================
@@ -264,16 +555,35 @@ int HmiCanvas::HitTest(const QPoint& pos) const
     return -1;
 }
 
+QColor HmiCanvas::InkColor() const
+{
+    if (m_page.background.empty()) return palette().color(QPalette::Text);
+    const QColor bg(QString::fromStdString(m_page.background));
+    if (!bg.isValid()) return palette().color(QPalette::Text);
+    // 深色背景反白、浅色背景用黑：页面背景是用户选的，元素颜色仍是固定值（对侧同）。
+    return ladderapp::HmiBackgroundIsDark(m_page.background) ? QColor(255, 255, 255)
+                                                             : QColor(0, 0, 0);
+}
+
 void HmiCanvas::paintEvent(QPaintEvent*)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const QColor base = palette().color(QPalette::Base);
-    const QColor ink = palette().color(QPalette::Text);
-    p.fillRect(rect(), base);
+    p.fillRect(rect(), palette().color(QPalette::Base));
+    const bool customBg = !m_page.background.empty();
+    if (customBg) {
+        const QColor bg(QString::fromStdString(m_page.background));
+        if (bg.isValid()) p.fillRect(rect(), bg);
+    }
+    const QColor ink = InkColor();
 
     // Grid: a light guide for dragging; not part of the saved page.
-    QPen grid(palette().color(QPalette::Midlight));
+    QColor gridColor = palette().color(QPalette::Midlight);
+    if (customBg) {
+        gridColor = ink;
+        gridColor.setAlpha(50);
+    }
+    QPen grid(gridColor);
     grid.setWidth(1);
     p.setPen(grid);
     for (int x = 0; x < m_page.width; x += 20)
@@ -368,14 +678,30 @@ void HmiCanvas::paintEvent(QPaintEvent*)
 
 void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r) const
 {
-    const QColor ink = palette().color(QPalette::Text);
-    const QColor mid = palette().color(QPalette::Mid);
-    const QColor alt = palette().color(QPalette::AlternateBase);
-    const QColor disabled = palette().color(QPalette::Disabled, QPalette::Text);
+    using ladderapp::HmiAlarmColumnType;
+    const bool customBg = !m_page.background.empty();
+    const QColor ink = InkColor();
+    // 自选背景时表格的分隔/斑马纹用文字色的半透明（主题灰在深底上看不见）。
+    const QColor mid = customBg ? QColor(ink.red(), ink.green(), ink.blue(), 150)
+                                : palette().color(QPalette::Mid);
+    const QColor alt = customBg ? QColor(ink.red(), ink.green(), ink.blue(), 24)
+                                : palette().color(QPalette::AlternateBase);
+    const QColor disabled = customBg
+                                ? QColor(ink.red(), ink.green(), ink.blue(), 130)
+                                : palette().color(QPalette::Disabled, QPalette::Text);
     const bool history = e.alarmHistory;
-    const QString filter = QString::fromStdString(e.alarmFilter);
-    const std::vector<HmiAlarmItem> rows =
-        history ? HmiVisibleEvents(m_events, filter) : HmiVisibleAlarms(m_liveAlarms, filter);
+    std::vector<HmiAlarmItem> rows =
+        history ? HmiVisibleEvents(m_events, e) : HmiVisibleAlarms(m_liveAlarms, e);
+    // 对侧"当前排序列 / 排序方向"是两个运行期变量（整数值 = 列类型编号，BOOL = 方向）：
+    // 变量没配或读不到就不排序，保持 GetAlarms 的优先级序，不猜方向。
+    {
+        HmiAlarmColumnType sortColumn = HmiAlarmColumnType::State;
+        bool ascending = true;
+        if (ResolveAlarmSort(e, m_values, m_missing, sortColumn, ascending))
+            rows = SortAlarmRows(std::move(rows), sortColumn, ascending, history);
+    }
+    const std::vector<ladderapp::HmiAlarmColumn> columns = EffectiveAlarmColumns(e);
+    const int cols = static_cast<int>(columns.size());
 
     constexpr int kTitleH = 24;
     constexpr int kHeaderH = 20;
@@ -390,47 +716,8 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r)
     p.setBrush(Qt::NoBrush);
     p.drawRect(r);
 
-    QStringList headers;
-    std::array<double, 5> weights{};
-    int cols = 0;
-    if (history) {
-        headers << tr("时间") << tr("事件") << tr("名称") << tr("消息");
-        weights = {1.6, 0.8, 1.1, 2.5};
-        cols = 4;
-    } else {
-        headers << tr("状态") << tr("名称") << tr("消息") << tr("等级") << tr("组");
-        weights = {0.9, 1.1, 2.4, 0.9, 0.9};
-        cols = 5;
-    }
     const int contentW = std::max(1, r.width() - 2);
-    std::vector<int> colW(std::size_t(cols), 0);
-    if (contentW >= 340) {
-        // 状态/等级/组都有固定含义，按文字宽带给足；剩下的全给消息列。
-        if (history) {
-            const int timeW = std::min(190, std::max(120, contentW * 32 / 100));
-            const int eventW = std::min(100, std::max(60, contentW * 16 / 100));
-            const int nameW = std::min(120, std::max(70, contentW * 18 / 100));
-            colW = {timeW, eventW, nameW, std::max(20, contentW - timeW - eventW - nameW)};
-        } else {
-            const int stateW = std::min(110, std::max(88, contentW * 19 / 100));
-            const int nameW = std::min(120, std::max(70, contentW * 18 / 100));
-            const int classW = std::min(120, std::max(88, contentW * 21 / 100));
-            const int groupW = std::min(90, std::max(60, contentW * 15 / 100));
-            colW = {stateW, nameW, std::max(20, contentW - stateW - nameW - classW - groupW),
-                    classW, groupW};
-        }
-    } else {
-        double totalWeight = 0.0;
-        for (int c = 0; c < cols; ++c) totalWeight += weights[std::size_t(c)];
-        int used = 0;
-        for (int c = 0; c + 1 < cols; ++c) {
-            colW[std::size_t(c)] =
-                std::max(16, static_cast<int>(contentW * weights[std::size_t(c)] /
-                                              totalWeight));
-            used += colW[std::size_t(c)];
-        }
-        colW[std::size_t(cols - 1)] = std::max(16, contentW - used);
-    }
+    const std::vector<int> colW = AlarmColumnWidths(columns, history, contentW);
     const int headerTop = r.y() + kTitleH;
     p.fillRect(QRect(r.x() + 1, headerTop, contentW, kHeaderH), alt);
     const auto cellRect = [&](int col, int top) {
@@ -443,8 +730,8 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r)
         cell.setHeight(kHeaderH);
         p.setPen(ink);
         p.drawText(cell.adjusted(4, 0, -2, 0), Qt::AlignLeft | Qt::AlignVCenter,
-                   fontMetrics().elidedText(headers[c], Qt::ElideRight,
-                                            std::max(1, cell.width() - 6)));
+                   fontMetrics().elidedText(AlarmColumnHeader(columns[std::size_t(c)]),
+                                            Qt::ElideRight, std::max(1, cell.width() - 6)));
     }
     const int rowsTop = headerTop + kHeaderH;
     p.setPen(QPen(mid, 1));
@@ -472,15 +759,11 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r)
         const HmiAlarmItem& a = rows[std::size_t(i)];
         const int top = rowsTop + i * kRowH;
         if (i % 2 != 0) p.fillRect(QRect(r.x() + 1, top, contentW, kRowH), alt);
-        QStringList cells;
         QColor stateColor = ink;
         if (history) {
-            cells << a.wallClock << AlarmEventText(a.event) << a.name << AlarmBodyText(a);
             if (a.event == QLatin1String("raised") || a.event == QLatin1String("autoack"))
                 stateColor = AlarmPriorityColor(a.priority);
         } else {
-            cells << AlarmStateText(a) << a.name << AlarmBodyText(a)
-                  << QStringLiteral("%1 (%2)").arg(a.className).arg(a.priority) << a.group;
             if (a.unacked) stateColor = AlarmPriorityColor(a.priority);
             if (a.shadowed) stateColor = disabled;
         }
@@ -489,8 +772,8 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r)
             p.setPen(c == 0 ? stateColor : ink);
             p.drawText(cell.adjusted(4, 0, -2, 0), Qt::AlignLeft | Qt::AlignVCenter,
                        fontMetrics().elidedText(
-                           c < cells.size() ? cells[c] : QString(), Qt::ElideRight,
-                           std::max(1, cell.width() - 6)));
+                           AlarmCellText(a, columns[std::size_t(c)].type, history),
+                           Qt::ElideRight, std::max(1, cell.width() - 6)));
         }
     }
 }
@@ -618,6 +901,36 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     pageRow->addStretch(1);
     left->addLayout(pageRow);
 
+    // 页面属性：尺寸 + 背景色（对侧可视化编辑器是在空白处右键 → 背景改色；页面
+    // 尺寸是本产品页面模型的入口，对侧画布随元素自适应、官方页无数值尺寸可对）。
+    auto* pageProps = new QHBoxLayout;
+    pageProps->addWidget(new QLabel(tr("画面尺寸："), this));
+    m_pageW = new QSpinBox(this);
+    m_pageW->setObjectName(QStringLiteral("visuPageWidth"));
+    m_pageW->setRange(200, 4000);
+    m_pageW->setSuffix(tr(" px"));
+    m_pageH = new QSpinBox(this);
+    m_pageH->setObjectName(QStringLiteral("visuPageHeight"));
+    m_pageH->setRange(200, 4000);
+    m_pageH->setSuffix(tr(" px"));
+    pageProps->addWidget(m_pageW);
+    pageProps->addWidget(new QLabel(tr("×"), this));
+    pageProps->addWidget(m_pageH);
+    pageProps->addSpacing(12);
+    pageProps->addWidget(new QLabel(tr("背景："), this));
+    m_pageBg = new QLineEdit(this);
+    m_pageBg->setObjectName(QStringLiteral("visuPageBackground"));
+    m_pageBg->setPlaceholderText(QStringLiteral("#RRGGBB"));
+    m_pageBg->setMaximumWidth(100);
+    m_pageBg->setToolTip(
+        tr("页面背景色（#RRGGBB）；空 = 默认背景。深色背景会自动把文字/网格反白。"));
+    m_pageBgPick = new QPushButton(tr("选择…"), this);
+    m_pageBgPick->setObjectName(QStringLiteral("visuPageBackgroundPick"));
+    pageProps->addWidget(m_pageBg);
+    pageProps->addWidget(m_pageBgPick);
+    pageProps->addStretch(1);
+    left->addLayout(pageProps);
+
     auto* bar = new QHBoxLayout;
     bar->addWidget(new QLabel(tr("添加元素："), this));
     m_type = new QComboBox(this);
@@ -697,12 +1010,83 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
                                int(ladderapp::HmiAlarmBannerCriterion::MostImportant));
     m_bannerCriterion->setToolTip(
         tr("最新 = 最近激活/最近事件；最重要 = 优先级数值最小（同级取更新的）。"));
+    // 报警表专用（对侧元素属性面）：类过滤 / 优先级窗口 / 排序变量 / 列配置。
+    m_alarmClasses = new QLineEdit(box);
+    m_alarmClasses->setObjectName(QStringLiteral("visuAlarmClasses"));
+    m_alarmClasses->setPlaceholderText(tr("空 = 全部"));
+    m_alarmClasses->setToolTip(
+        tr("对侧「报警类」选择对话框：逗号分隔的类名（大小写不敏感），空 = 全部类。"));
+    m_alarmPrioFrom = new QSpinBox(box);
+    m_alarmPrioFrom->setObjectName(QStringLiteral("visuAlarmPrioFrom"));
+    m_alarmPrioFrom->setRange(0, 255);
+    m_alarmPrioTo = new QSpinBox(box);
+    m_alarmPrioTo->setObjectName(QStringLiteral("visuAlarmPrioTo"));
+    m_alarmPrioTo->setRange(0, 255);
+    m_alarmPrioTo->setValue(255);
+    m_alarmPrioTo->setToolTip(tr("对侧「优先来自 / 优先于」：优先级窗口（0..255，含两端）。"));
+    // 包一层容器：QFormLayout::setRowVisible 要的是行上的那个控件，不是嵌套布局。
+    m_alarmPrioBox = new QWidget(box);
+    auto* prioRow = new QHBoxLayout(m_alarmPrioBox);
+    prioRow->setContentsMargins(0, 0, 0, 0);
+    prioRow->addWidget(m_alarmPrioFrom);
+    prioRow->addWidget(new QLabel(tr("至"), m_alarmPrioBox));
+    prioRow->addWidget(m_alarmPrioTo);
+    prioRow->addStretch(1);
+    m_alarmSortColumnVar = new QLineEdit(box);
+    m_alarmSortColumnVar->setObjectName(QStringLiteral("visuAlarmSortColumnVar"));
+    m_alarmSortColumnVar->setPlaceholderText(tr("空 = 不排序"));
+    m_alarmSortColumnVar->setToolTip(
+        tr("对侧「当前排序列」：整数变量，值 = 列类型编号（0 状态 / 1 名称 / 2 消息 / "
+           "3 等级 / 4 类 / 5 组 / 6 数值 / 7 时间戳 / 8 事件）。读不到就不排序，"
+           "保持设备给的顺序。"));
+    m_alarmSortDirVar = new QLineEdit(box);
+    m_alarmSortDirVar->setObjectName(QStringLiteral("visuAlarmSortDirVar"));
+    m_alarmSortDirVar->setPlaceholderText(tr("空 = 升序"));
+    m_alarmSortDirVar->setToolTip(
+        tr("对侧「排序方向变量」：BOOL，TRUE 升序 / FALSE 降序；读不到按升序。"));
+    m_alarmColumnsBox = new QGroupBox(tr("列（顺序 = 显示顺序）"), box);
+    auto* colBox = new QVBoxLayout(m_alarmColumnsBox);
+    m_alarmColumns = new QTableWidget(0, 3, m_alarmColumnsBox);
+    m_alarmColumns->setObjectName(QStringLiteral("visuAlarmColumns"));
+    m_alarmColumns->setHorizontalHeaderLabels({tr("类型"), tr("标题"), tr("宽度")});
+    m_alarmColumns->verticalHeader()->setVisible(false);
+    m_alarmColumns->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    m_alarmColumns->setColumnWidth(0, 98);
+    m_alarmColumns->setColumnWidth(1, 106);
+    m_alarmColumns->setColumnWidth(2, 52);
+    m_alarmColumns->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_alarmColumns->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_alarmColumns->setFixedHeight(118);
+    colBox->addWidget(m_alarmColumns);
+    auto* colBtns = new QHBoxLayout;
+    auto* colAdd = new QPushButton(tr("添加"), m_alarmColumnsBox);
+    colAdd->setObjectName(QStringLiteral("visuAlarmColumnAdd"));
+    auto* colDel = new QPushButton(tr("删除"), m_alarmColumnsBox);
+    colDel->setObjectName(QStringLiteral("visuAlarmColumnRemove"));
+    auto* colUp = new QPushButton(tr("上移"), m_alarmColumnsBox);
+    colUp->setObjectName(QStringLiteral("visuAlarmColumnUp"));
+    auto* colDown = new QPushButton(tr("下移"), m_alarmColumnsBox);
+    colDown->setObjectName(QStringLiteral("visuAlarmColumnDown"));
+    auto* colReset = new QPushButton(tr("恢复默认"), m_alarmColumnsBox);
+    colReset->setObjectName(QStringLiteral("visuAlarmColumnReset"));
+    for (QPushButton* b : {colAdd, colDel, colUp, colDown}) b->setMaximumWidth(52);
+    colBtns->addWidget(colAdd);
+    colBtns->addWidget(colDel);
+    colBtns->addWidget(colUp);
+    colBtns->addWidget(colDown);
+    colBtns->addWidget(colReset);
+    colBox->addLayout(colBtns);
     m_text->setToolTip(tr("报警表/横幅里作为标题或前缀。"));
     form->addRow(tr("文字 / 单位"), m_text);
     form->addRow(tr("绑定变量"), m_var);
     form->addRow(tr("报警组过滤"), m_alarmFilter);
     form->addRow(tr("报警数据"), m_alarmMode);
     form->addRow(tr("横幅筛选"), m_bannerCriterion);
+    form->addRow(tr("报警类"), m_alarmClasses);
+    form->addRow(tr("优先级"), m_alarmPrioBox);
+    form->addRow(tr("排序列变量"), m_alarmSortColumnVar);
+    form->addRow(tr("排序方向变量"), m_alarmSortDirVar);
+    form->addRow(m_alarmColumnsBox);
     form->addRow(tr("X"), m_x);
     form->addRow(tr("Y"), m_y);
     form->addRow(tr("宽"), m_w);
@@ -710,7 +1094,13 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
-    main->addWidget(box);
+    // 属性行变多后给右侧面板加滚动条，窗口变矮时最后几行也能滚到。
+    auto* propScroll = new QScrollArea(this);
+    propScroll->setWidgetResizable(true);
+    propScroll->setFrameShape(QFrame::NoFrame);
+    propScroll->setFixedWidth(316);
+    propScroll->setWidget(box);
+    main->addWidget(propScroll);
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("hintLabel"));
@@ -726,6 +1116,26 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(addPageBtn, &QPushButton::clicked, this, [this] { addPage(); });
     connect(renamePageBtn, &QPushButton::clicked, this, [this] { renamePage(); });
     connect(delPageBtn, &QPushButton::clicked, this, [this] { removePage(); });
+    // 页面属性即时写回；尺寸太小装不下元素时由校验拒绝（状态栏点名）。
+    connect(m_pageW, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) {
+                if (!m_loading) applyPageProperties();
+            });
+    connect(m_pageH, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) {
+                if (!m_loading) applyPageProperties();
+            });
+    connect(m_pageBg, &QLineEdit::textChanged, this,
+            [this](const QString&) {
+                if (!m_loading) applyPageProperties();
+            });
+    connect(m_pageBgPick, &QPushButton::clicked, this, [this] {
+        QColor current(QString::fromStdString(Page().background));
+        if (!current.isValid()) current = palette().color(QPalette::Base);
+        const QColor picked = QColorDialog::getColor(current, this, tr("画面背景色"));
+        if (!picked.isValid()) return;
+        m_pageBg->setText(picked.name());   // textChanged → applyPageProperties
+    });
     connect(m_pages, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int index) {
                 if (m_loading) return;
@@ -805,6 +1215,95 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
             [onChange](int) { onChange(); });
     connect(m_bannerCriterion, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [onChange](int) { onChange(); });
+    connect(m_alarmClasses, &QLineEdit::textChanged, this,
+            [onChange](const QString&) { onChange(); });
+    connect(m_alarmSortColumnVar, &QLineEdit::textChanged, this,
+            [onChange](const QString&) { onChange(); });
+    connect(m_alarmSortDirVar, &QLineEdit::textChanged, this,
+            [onChange](const QString&) { onChange(); });
+    // 优先级窗口永远保持"低 <= 高"（校验只是坏存档的兜底）：改一端就收另一端的界。
+    connect(m_alarmPrioFrom, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this, onChange](int v) {
+                m_alarmPrioTo->setMinimum(v);
+                onChange();
+            });
+    connect(m_alarmPrioTo, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this, onChange](int v) {
+                m_alarmPrioFrom->setMaximum(v);
+                onChange();
+            });
+    // 列配置按钮：读回整张表、改一行/一行位置、再整表重填；写回走 applyProperties。
+    connect(colAdd, &QPushButton::clicked, this, [this] {
+        if (m_alarmColumns == nullptr) return;
+        auto cols = columnRows();
+        if (cols.size() >= 9) {
+            setStatus(tr("列最多 9 个（每种列类型一个）"), true);
+            return;
+        }
+        int pick = -1;
+        for (int t = 0; t <= int(ladderapp::HmiAlarmColumnType::Event) && pick < 0; ++t) {
+            bool used = false;
+            for (const auto& c : cols) used = used || int(c.type) == t;
+            if (!used) pick = t;
+        }
+        if (pick < 0) {
+            setStatus(tr("每种列类型只能出现一次"), true);
+            return;
+        }
+        ladderapp::HmiAlarmColumn col;
+        col.type = static_cast<ladderapp::HmiAlarmColumnType>(pick);
+        cols.push_back(col);
+        m_columnsExplicit = true;
+        setColumnRows(cols);
+        m_alarmColumns->setCurrentCell(m_alarmColumns->rowCount() - 1, 0);
+        applyProperties();
+    });
+    connect(colDel, &QPushButton::clicked, this, [this] {
+        const int row = m_alarmColumns->currentRow();
+        if (row < 0) {
+            setStatus(tr("先选中要删除的列"), true);
+            return;
+        }
+        if (m_alarmColumns->rowCount() <= 1) {
+            setStatus(tr("至少保留一列；整表回到默认用「恢复默认」"), true);
+            return;
+        }
+        auto cols = columnRows();
+        cols.erase(cols.begin() + row);
+        m_columnsExplicit = true;
+        setColumnRows(cols);
+        m_alarmColumns->setCurrentCell(
+            std::min(row, static_cast<int>(cols.size()) - 1), 0);
+        applyProperties();
+    });
+    connect(colUp, &QPushButton::clicked, this, [this] {
+        const int row = m_alarmColumns->currentRow();
+        if (row <= 0) return;
+        auto cols = columnRows();
+        std::swap(cols[std::size_t(row)], cols[std::size_t(row - 1)]);
+        m_columnsExplicit = true;
+        setColumnRows(cols);
+        m_alarmColumns->setCurrentCell(row - 1, 0);
+        applyProperties();
+    });
+    connect(colDown, &QPushButton::clicked, this, [this] {
+        const int row = m_alarmColumns->currentRow();
+        if (row < 0 || row + 1 >= m_alarmColumns->rowCount()) return;
+        auto cols = columnRows();
+        std::swap(cols[std::size_t(row)], cols[std::size_t(row + 1)]);
+        m_columnsExplicit = true;
+        setColumnRows(cols);
+        m_alarmColumns->setCurrentCell(row + 1, 0);
+        applyProperties();
+    });
+    connect(colReset, &QPushButton::clicked, this, [this] {
+        if (m_selected < 0 || m_selected >= static_cast<int>(Page().elements.size()))
+            return;
+        m_columnsExplicit = false;
+        Page().elements[std::size_t(m_selected)].alarmColumns.clear();
+        refreshColumnTable();
+        applyProperties();
+    });
 
     rebuild(doc);
 }
@@ -857,16 +1356,35 @@ void VisualizationDialog::refreshPages(int select)
     m_loading = false;
     m_page = m_pages->currentIndex() >= 0 ? m_pages->currentIndex() : 0;
     m_selected = -1;
+    m_loading = true;
+    m_pageW->setValue(Page().width);
+    m_pageH->setValue(Page().height);
+    m_pageBg->setText(QString::fromStdString(Page().background));
+    m_loading = false;
     m_canvas->setPage(Page());
     m_canvas->setSelected(-1);
     refreshProperties();
     updatePageHint();
 }
 
+void VisualizationDialog::applyPageProperties()
+{
+    if (m_cfg.pages.empty()) return;
+    HmiPage& page = Page();
+    page.width = m_pageW->value();
+    page.height = m_pageH->value();
+    page.background = m_pageBg->text().trimmed().toStdString();
+    m_canvas->setPage(page);
+    m_canvas->setSelected(m_selected);
+    updatePageHint();
+    commit();
+}
+
 void VisualizationDialog::updatePageHint()
 {
     m_pageHint->setText(
-        tr("画面「%1」· %2×%3，共 %4 个画面。拖动元素调整位置；尺寸/变量/文字在右侧改。")
+        tr("画面「%1」· %2×%3，共 %4 个画面。拖动元素调整位置；页面尺寸/背景在上方改，"
+           "元素属性在右侧改。")
             .arg(QString::fromStdString(Page().name))
             .arg(Page().width)
             .arg(Page().height)
@@ -961,6 +1479,7 @@ void VisualizationDialog::refreshProperties()
         has ? Page().elements[std::size_t(m_selected)].type : HmiElementType::Label;
     const bool alarm = has && IsAlarmHmiElement(type);
     const bool bar = has && type == HmiElementType::Bar;
+    const bool table = has && type == HmiElementType::AlarmTable;
     const bool usesVar = has && !alarm && type != HmiElementType::Label;
     const bool usesColor = has && (type == HmiElementType::Lamp ||
                                    type == HmiElementType::Button || bar);
@@ -975,6 +1494,12 @@ void VisualizationDialog::refreshProperties()
     m_alarmFilter->setEnabled(alarm);
     m_alarmMode->setEnabled(alarm);
     m_bannerCriterion->setEnabled(has && type == HmiElementType::AlarmBanner);
+    m_alarmClasses->setEnabled(table);
+    m_alarmPrioFrom->setEnabled(table);
+    m_alarmPrioTo->setEnabled(table);
+    m_alarmSortColumnVar->setEnabled(table);
+    m_alarmSortDirVar->setEnabled(table);
+    m_alarmColumnsBox->setEnabled(table);
     if (m_form != nullptr) {
         // 行级隐藏：不把"这条元素用不上"的字段留成可编辑，免得用户以为填了会生效。
         m_form->setRowVisible(m_var, usesVar);
@@ -984,6 +1509,11 @@ void VisualizationDialog::refreshProperties()
         m_form->setRowVisible(m_alarmFilter, alarm);
         m_form->setRowVisible(m_alarmMode, alarm);
         m_form->setRowVisible(m_bannerCriterion, has && type == HmiElementType::AlarmBanner);
+        m_form->setRowVisible(m_alarmClasses, table);
+        m_form->setRowVisible(m_alarmPrioBox, table);
+        m_form->setRowVisible(m_alarmSortColumnVar, table);
+        m_form->setRowVisible(m_alarmSortDirVar, table);
+        m_form->setRowVisible(m_alarmColumnsBox, table);
     }
     if (has) {
         const HmiElement& e = Page().elements[std::size_t(m_selected)];
@@ -1004,8 +1534,110 @@ void VisualizationDialog::refreshProperties()
                 m_bannerCriterion->findData(int(e.bannerCriterion));
             m_bannerCriterion->setCurrentIndex(criterion < 0 ? 0 : criterion);
         }
+        if (table) {
+            QStringList classes;
+            for (const std::string& c : e.alarmClasses)
+                classes << QString::fromStdString(c);
+            m_alarmClasses->setText(classes.join(QStringLiteral(", ")));
+            // 先放开两端的界再填值：上一张元素留下的界会把这一张的值夹掉。
+            m_alarmPrioFrom->setRange(0, 255);
+            m_alarmPrioTo->setRange(0, 255);
+            m_alarmPrioFrom->setValue(e.alarmPriorityFrom);
+            m_alarmPrioTo->setValue(e.alarmPriorityTo);
+            m_alarmSortColumnVar->setText(QString::fromStdString(e.alarmSortColumnVar));
+            m_alarmSortDirVar->setText(QString::fromStdString(e.alarmSortDirVar));
+        }
+    } else {
+        m_alarmColumns->setRowCount(0);
     }
+    refreshColumnTable();
     m_loading = false;
+}
+
+void VisualizationDialog::refreshColumnTable()
+{
+    if (m_alarmColumns == nullptr) return;
+    const bool has = m_selected >= 0 &&
+                     m_selected < static_cast<int>(Page().elements.size());
+    const HmiElement* e =
+        has ? &Page().elements[std::size_t(m_selected)] : nullptr;
+    if (e == nullptr || e->type != HmiElementType::AlarmTable) {
+        m_alarmColumns->setRowCount(0);
+        m_columnsExplicit = false;
+        return;
+    }
+    m_columnsExplicit = !e->alarmColumns.empty();
+    // 没有显式列时表格里展示默认列（表头留空 = 用内置词），随便改一格就变成显式。
+    setColumnRows(m_columnsExplicit ? e->alarmColumns : EffectiveAlarmColumns(*e));
+}
+
+void VisualizationDialog::appendColumnRow(const ladderapp::HmiAlarmColumn& column)
+{
+    if (m_alarmColumns == nullptr) return;
+    const int row = m_alarmColumns->rowCount();
+    m_alarmColumns->insertRow(row);
+    auto* type = new QComboBox(m_alarmColumns);
+    for (int t = 0; t <= int(ladderapp::HmiAlarmColumnType::Event); ++t) {
+        const auto ct = static_cast<ladderapp::HmiAlarmColumnType>(t);
+        type->addItem(AlarmColumnTypeLabel(ct), t);
+    }
+    type->setCurrentIndex(std::max(0, type->findData(int(column.type))));
+    auto* header = new QLineEdit(m_alarmColumns);
+    header->setPlaceholderText(tr("默认"));
+    header->setText(QString::fromStdString(column.header));
+    auto* width = new QSpinBox(m_alarmColumns);
+    width->setRange(0, 2000);
+    width->setSpecialValueText(tr("自动"));
+    width->setValue(column.width);
+    // 先填值再连信号：填值不该被当成用户编辑（否则建表就触发一次写回）。
+    const auto edited = [this] {
+        if (m_loading) return;
+        m_columnsExplicit = true;
+        applyProperties();
+    };
+    connect(type, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [edited](int) { edited(); });
+    connect(header, &QLineEdit::textChanged, this, [edited](const QString&) { edited(); });
+    connect(width, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [edited](int) { edited(); });
+    m_alarmColumns->setCellWidget(row, 0, type);
+    m_alarmColumns->setCellWidget(row, 1, header);
+    m_alarmColumns->setCellWidget(row, 2, width);
+}
+
+void VisualizationDialog::setColumnRows(
+    const std::vector<ladderapp::HmiAlarmColumn>& columns)
+{
+    if (m_alarmColumns == nullptr) return;
+    m_alarmColumns->setRowCount(0);
+    for (const auto& c : columns) appendColumnRow(c);
+}
+
+std::vector<ladderapp::HmiAlarmColumn> VisualizationDialog::columnRows() const
+{
+    std::vector<ladderapp::HmiAlarmColumn> cols;
+    if (m_alarmColumns == nullptr) return cols;
+    for (int r = 0; r < m_alarmColumns->rowCount(); ++r) {
+        ladderapp::HmiAlarmColumn c;
+        if (auto* type = qobject_cast<QComboBox*>(m_alarmColumns->cellWidget(r, 0)))
+            c.type =
+                static_cast<ladderapp::HmiAlarmColumnType>(type->currentData().toInt());
+        if (auto* header = qobject_cast<QLineEdit*>(m_alarmColumns->cellWidget(r, 1)))
+            c.header = header->text().trimmed().toStdString();
+        if (auto* width = qobject_cast<QSpinBox*>(m_alarmColumns->cellWidget(r, 2)))
+            c.width = width->value();
+        cols.push_back(std::move(c));
+    }
+    return cols;
+}
+
+void VisualizationDialog::applyColumnTable(HmiElement& element)
+{
+    if (!m_columnsExplicit) {
+        element.alarmColumns.clear();   // 空 = 按模式的默认列
+        return;
+    }
+    element.alarmColumns = columnRows();
 }
 
 void VisualizationDialog::applyProperties()
@@ -1022,6 +1654,14 @@ void VisualizationDialog::applyProperties()
         e.alarmHistory = m_alarmMode->currentData().toInt() == 1;
         e.bannerCriterion = static_cast<ladderapp::HmiAlarmBannerCriterion>(
             m_bannerCriterion->currentData().toInt());
+        if (e.type == HmiElementType::AlarmTable) {
+            e.alarmClasses = ParseAlarmClassList(m_alarmClasses->text());
+            e.alarmPriorityFrom = m_alarmPrioFrom->value();
+            e.alarmPriorityTo = m_alarmPrioTo->value();
+            e.alarmSortColumnVar = m_alarmSortColumnVar->text().trimmed().toStdString();
+            e.alarmSortDirVar = m_alarmSortDirVar->text().trimmed().toStdString();
+            applyColumnTable(e);
+        }
     } else {
         e.var = m_var->text().trimmed().toStdString();
         e.min = m_min->value();
@@ -1114,6 +1754,13 @@ void VisualizationDialog::pollValues()
     for (const auto& e : Page().elements) {
         if (IsAlarmHmiElement(e.type)) {
             needAlarms = true;   // 报警元素不绑变量，数据来自 GetAlarms
+            // 报警表的排序变量（对侧"当前排序列 / 排序方向"）是普通变量，跟绑定变量
+            // 同一节拍轮询；读不到就不排序（保持设备给的顺序）。
+            for (const std::string& sv : {e.alarmSortColumnVar, e.alarmSortDirVar}) {
+                if (sv.empty()) continue;
+                const QString n = QString::fromStdString(sv);
+                if (!names.contains(n)) names << n;
+            }
             continue;
         }
         if (e.type == HmiElementType::Label || e.var.empty()) continue;
@@ -1179,10 +1826,10 @@ void VisualizationDialog::pollAlarms()
                 return;
             }
             self->m_canvas->setAlarmData(live, events, true);
+            ladderapp::HmiElement all;
             self->setStatus(
                 tr("在线预览：%1 条活动报警，%2 条历史事件")
-                    .arg(static_cast<int>(
-                        HmiVisibleAlarms(live, QStringLiteral("__All")).size()))
+                    .arg(static_cast<int>(HmiVisibleAlarms(live, all).size()))
                     .arg(static_cast<int>(events.size())),
                 false);
         });

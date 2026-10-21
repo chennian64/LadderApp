@@ -113,11 +113,20 @@ bool ParseDimsText(const std::string& inside,
     return !dims.empty();
 }
 
+// 成员属性外->内拼接；ParseSymbolAttribute 取最后一个，内层覆盖外层（更具体者赢）。
+std::string JoinAttrs(const std::string& outer, const std::string& inner)
+{
+    if (outer.empty()) return inner;
+    if (inner.empty()) return outer;
+    return outer + "," + inner;
+}
+
 // 递归展开。dims 非空表示"当前还要按维界铺开一层"。
 bool AppendLeaves(const StTypeTable& types, const std::string& typeText,
                   const std::vector<std::pair<long long, long long>>& dims,
                   const std::string& path, int depth, std::vector<StTypeLeaf>& out,
-                  std::string& why, std::size_t maxLeaves)
+                  std::string& why, std::size_t maxLeaves, const std::string& attrs,
+                  const std::string& comment)
 {
     if (depth > 16) {
         why = "类型嵌套过深（别名可能成环）";
@@ -130,7 +139,7 @@ bool AppendLeaves(const StTypeTable& types, const std::string& typeText,
             std::string sub;
             for (long long v : idx) sub += "[" + std::to_string(v) + "]";
             if (!AppendLeaves(types, typeText, {}, path + sub, depth + 1, out, why,
-                              maxLeaves))
+                              maxLeaves, attrs, comment))
                 return false;
             // 行主序进位：最右维变化最快，全进位 = 铺完
             bool done = true;
@@ -165,7 +174,7 @@ bool AppendLeaves(const StTypeTable& types, const std::string& typeText,
             why = "展开后的叶子超过 " + std::to_string(maxLeaves) + " 个";
             return false;
         }
-        out.push_back(StTypeLeaf{path, leafType});
+        out.push_back(StTypeLeaf{path, leafType, attrs, comment});
         return true;
     };
 
@@ -175,8 +184,10 @@ bool AppendLeaves(const StTypeTable& types, const std::string& typeText,
         for (const auto& m : *members) {
             std::string mt = m.type;
             if (m.strLen > 0) mt += "[" + std::to_string(m.strLen) + "]";
+            // 注释"最内层非空"：外层写了说明、内层又写了自己的，叶子报内层那条。
+            const std::string& mc = m.comment.empty() ? comment : m.comment;
             if (!AppendLeaves(types, mt, m.dims, path + "." + m.name, depth + 1, out,
-                              why, maxLeaves))
+                              why, maxLeaves, JoinAttrs(attrs, m.attrs), mc))
                 return false;
         }
         return true;
@@ -191,7 +202,8 @@ bool AppendLeaves(const StTypeTable& types, const std::string& typeText,
         if (a->strLen > 0) at += "[" + std::to_string(a->strLen) + "]";
         // 别名本身可以带数组维界（TYPE MyArr : ARRAY[1..3] OF INT）：
         // 那时 at 是元素类型，dims 走别名自己的。
-        return AppendLeaves(types, at, a->dims, path, depth + 1, out, why, maxLeaves);
+        return AppendLeaves(types, at, a->dims, path, depth + 1, out, why, maxLeaves,
+                            attrs, comment);
     }
     why = "类型「" + base + "」不在类型表里（拼错 / 库没导入 / {#include} 没展开）";
     return false;
@@ -290,7 +302,8 @@ bool StExpandTypeLeaves(const StTypeTable& types, const std::string& rootName,
         return false;
     }
     const int depth = 0;
-    return AppendLeaves(types, base, dims, rootName, depth, leaves, why, maxLeaves);
+    return AppendLeaves(types, base, dims, rootName, depth, leaves, why, maxLeaves,
+                        std::string(), std::string());
 }
 
 }  // namespace ladderapp

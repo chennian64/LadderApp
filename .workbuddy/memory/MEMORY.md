@@ -33,8 +33,8 @@
 
 ## 已定稿约定
 - TaskType 数值=落盘契约，不得重排；single 已并入 type，别加并行 bool。
-- 监视表达式 `editor/ExprEval`（零 Qt）；Trace 读不到写 NaN。
-- 符号配置（批 X/§18）：`symbols` 三名单 `exclude`/`readOnly`/`readWrite`，**各自非空才写**（全缺省整段不写）；权限三态 `Auto`（按类型：`IsStringIecType` 只读，其余可写）/`ReadOnly`/`ReadWrite`，`SymbolAccessOf` **先完整名再根名**（第一个 `.`/`[` 之前），子符号可单独覆盖；同名（大小写不敏感）同时在两名单 = 整份拒绝。作用面只 OPC UA Vars/GetMap。
+- 监视表达式 `common/ExprEval`（零 Qt，批 BF/§52 起**支持 IEC 标准函数调用**）：语义必须与 `stengine/StBuiltins` + irvm 的 Op 一致，别另立一套；名字/元数在 `Validate`（语法模式）就查；结果非有限数算失败；MUX 越界照 IN0（与 lowering 一致）；位宽/转换走可选 `TypeOf`，且**只对裸变量名**问类型（实参恰好一个 token），查不到按 64 位。Trace 读不到写 NaN。
+- 符号配置（批 X/§18 + 批 BD/§50 + 批 BE/§51）：`symbols` 名单 = `exclude` + 权限三名单 `readOnly`/`readWrite`/`writeOnly`，**各自非空才写**（全缺省整段不写）；权限五态 `Auto`（按类型：`IsStringIecType` 只读，其余可写）/`ReadOnly`/`ReadWrite`/`WriteOnly`/`None`；声明属性 `{attribute 'symbol'}` 是上限（Maximal），成员级属性覆盖根（根 `none` 例外，整变量不发布），`SymbolAccessOf`/`SymbolRightsOf` **先完整名再根名**（第一个 `.`/`[` 之前），子符号可单独覆盖；三权限名单两两同名（大小写不敏感）= 整份拒绝。注释（Description）：`SymbolCommentOf(doc,name,typeComment)` 成员注释优先、空白按没写；`StTypeLeaf.comment` 最内层非空下传；词法 `StToken.leadComment/trailComment`，行尾注释归 `;`（`emit()` 统一挂 lead），空注释不建空属性。作用面只 OPC UA Vars/GetMap。
 - 结构化符号（批 X）：叶子展开**只认** `stengine/StTypeLeaves`（运行期 `RuntimeEngine::Types()` 与符号页 `LoadProjectTypeTable` 同源）；叶子名=解释器平面槽名，顺序同 `StCodegen::EnumerateAggSlots`；聚合符号=ObjectNode，叶子 NodeId 仍 `var.<完整路径>`、BrowseName 只取片段、`NodesJson` 带 `parent`；叶子会**吃掉**同名顶层条目（轴 `AX0.Id` 双登记），否则重复 NodeId 让整份地址空间静默构建失败。联合体不展开、≤512 叶、深度 16。
 - Trace 触发：沿（rain/fall/change）首拍只记电平；电平（above/below/equal）首拍即判；equal 靠 `triggerTolerance`（0=精确）；触发变量读不到传 NaN 不得当 0（否则 below 每拍误报）。
 - Trace 双游标：锚**时间戳**不锚下标（轮询窗口会滚）；测量在 `editor/TraceCursor`（零 Qt），NaN/缺列 → Δ=NaN 不是 0；A/B/Δ 列头语言中立用 QStringLiteral。

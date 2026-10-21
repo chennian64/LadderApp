@@ -56,6 +56,10 @@ QJsonValue DeviceValueFromText(const QString& text);
 // __none 这一档是本方的：组还是引用而不是容器，报警可以不属于任何组。
 bool AlarmGroupMatches(const QString& rowGroup, const QString& want);
 
+// 日志/故障诊断条目的文本**在收件时一次定稿**（对齐 CODESYS：IMessage.Text 由创建端
+// 给定，消息/日志视图逐字显示，不在显示层二次翻译）。纯函数，判据直接测它。
+QJsonArray FinalizeMessageTexts(const QJsonArray& entries);
+
 // 报警历史导出的可选项，按对侧那份配置模型的字段来（[AE]Export/
 // AlarmStorageExportConfigController.cs：TimestampFrom/TimestampTo/ExportAll/
 // FormattedOutput）。我方没做的：分隔符与日期/时间/实数格式可配（见 §36.4）。
