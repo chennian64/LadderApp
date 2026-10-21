@@ -19334,6 +19334,96 @@ Motor := 1;</source>
         <source>画面「%1」· %2×%3，共 %4 个画面。拖动元素调整位置；页面尺寸/背景在上方改，元素属性在右侧改。</source>
         <translation type="unfinished" />
     </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>渐变到：</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>渐变第二色</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>无渐变</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>水平</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>垂直</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对角</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>显示网格</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>网格参考线的间距（拖动吸附仍是 4 px，保持既有手感）。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对齐到画面：</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>水平中</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>顶</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>垂直中</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>底</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>绘制层级：数值大的画在上面；同值按添加顺序。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>%1°</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>元素绕自身中心旋转（矩形框不变，仍是包围盒）；报警表/横幅不旋转。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>层级</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>旋转</source>
+        <translation type="unfinished" />
+    </message>
 </context>
 <context>
     <name>TraceChart</name>

@@ -15,6 +15,7 @@
 #include <QJsonArray>
 #include <QLineEdit>
 #include <QMimeData>
+#include <QMouseEvent>   // 可视化布局：往画布投递点选事件（与用户点击同一条路径）
 #include <QPainter>
 #include <QSettings>
 #include <QSpinBox>
@@ -4262,6 +4263,103 @@ int RunSelfTest(const QString& samplePath)
             Q_UNUSED(beforeBad);
         }
         if (failures == before) std::fprintf(stderr, "selftest: 报警表显示属性 OK\n");
+    }
+
+    // 5u4) 页面显示面与元素布局面：渐变背景 + 网格开关/间距、层级（z）与旋转、
+    // 对齐到画面。次序/对齐/深色判定在 common_test 里逐条测；这里确认对话框控件
+    // 真的写回工程，并出一张带渐变 + 关网格 + 旋转的图供人工复核。
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc vdoc;
+        ladderapp::HmiPage p;
+        p.name = "Main";
+        ladderapp::HmiElement ea;
+        ea.type = ladderapp::HmiElementType::Label;
+        ea.x = 10; ea.y = 10; ea.w = 100; ea.h = 30;
+        ea.text = "甲";
+        ladderapp::HmiElement eb;
+        eb.type = ladderapp::HmiElementType::Label;
+        eb.x = 200; eb.y = 10; eb.w = 100; eb.h = 30;
+        eb.text = "乙";
+        p.elements = {ea, eb};
+        vdoc.visualizations.pages = {p};
+        VisualizationDialog dlg(vdoc, nullptr, nullptr, /*embedded=*/true);
+        auto* canvas = dlg.findChild<HmiCanvas*>();
+        auto* bg2 = dlg.findChild<QLineEdit*>(QStringLiteral("visuPageBackground2"));
+        auto* grad = dlg.findChild<QComboBox*>(QStringLiteral("visuPageGradient"));
+        auto* gridOn = dlg.findChild<QCheckBox*>(QStringLiteral("visuPageShowGrid"));
+        auto* gridSize = dlg.findChild<QSpinBox*>(QStringLiteral("visuPageGridSize"));
+        auto* zEdit = dlg.findChild<QSpinBox*>(QStringLiteral("visuZ"));
+        auto* rot = dlg.findChild<QComboBox*>(QStringLiteral("visuRotation"));
+        auto* alignRight = dlg.findChild<QPushButton*>(QStringLiteral("visuAlignRight"));
+        auto* bringFront = dlg.findChild<QPushButton*>(QStringLiteral("visuBringFront"));
+        if (canvas == nullptr || bg2 == nullptr || grad == nullptr || gridOn == nullptr ||
+            gridSize == nullptr || zEdit == nullptr || rot == nullptr ||
+            alignRight == nullptr || bringFront == nullptr) {
+            fail("可视化布局：找不到渐变/网格/层级/旋转/对齐控件");
+        } else {
+            ladderapp::VisualizationConfig last;
+            int emitted = 0;
+            QObject::connect(&dlg, &VisualizationDialog::visualizationChanged,
+                             [&last, &emitted](const ladderapp::VisualizationConfig& cfg) {
+                                 last = cfg;
+                                 ++emitted;
+                             });
+            // 页面：渐变第二色 + 方向、网格开关与间距逐个写回
+            bg2->setText(QStringLiteral("#e0f0ff"));
+            if (last.pages.empty() || last.pages[0].background2 != "#e0f0ff")
+                fail("可视化布局：渐变第二色没写回");
+            grad->setCurrentIndex(grad->findData(2));
+            if (last.pages.empty() || last.pages[0].gradient != 2)
+                fail("可视化布局：渐变方向没写回");
+            gridOn->setChecked(false);
+            if (last.pages.empty() || last.pages[0].showGrid)
+                fail("可视化布局：网格开关没写回");
+            gridSize->setValue(32);
+            if (last.pages.empty() || last.pages[0].gridSize != 32)
+                fail("可视化布局：网格间距没写回");
+            // 有方向没第二色 = 自相矛盾：校验拒绝，工程不该被改（状态栏点名）
+            const int beforeBad = emitted;
+            bg2->clear();
+            if (emitted != beforeBad)
+                fail("可视化布局：渐变缺第二色竟然写入了工程");
+            bg2->setText(QStringLiteral("#e0f0ff"));
+            // 选中第一个元素：直接往画布投鼠标按下/抬起（与用户点一下同一条路径）
+            const QPointF at(30, 30);
+            QMouseEvent press(QEvent::MouseButtonPress, at, canvas->mapToGlobal(at.toPoint()),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas, &press);
+            QMouseEvent release(QEvent::MouseButtonRelease, at,
+                                canvas->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                                Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas, &release);
+            if (canvas->Selected() != 0) fail("可视化布局：点击没选中第一个元素");
+            zEdit->setValue(5);
+            if (last.pages.empty() || last.pages[0].elements.size() != 2 ||
+                last.pages[0].elements[0].z != 5)
+                fail("可视化布局：层级没写回");
+            rot->setCurrentIndex(rot->findData(90));
+            if (last.pages.empty() || last.pages[0].elements[0].rotation != 90)
+                fail("可视化布局：旋转没写回");
+            alignRight->click();
+            if (last.pages.empty() || last.pages[0].elements[0].x != 700)
+                fail("可视化布局：右对齐没写回 x");
+            bringFront->click();
+            const std::vector<int> order =
+                ladderapp::HmiDrawOrder(last.pages[0].elements);
+            if (order.size() != 2 || order.back() != 0)
+                fail("可视化布局：置顶没改绘制次序");
+            // 出图：渐变 + 关网格 + 旋转 90 的标签（人工复核文字方向与渐变）
+            if (!last.pages.empty()) canvas->setPage(last.pages[0]);
+            const QString shot =
+                QDir::tempPath() + QStringLiteral("/ladderapp_visu_layout_selftest.png");
+            if (!canvas->grab().save(shot))
+                fail("可视化布局：画布出图失败");
+            else
+                std::fprintf(stderr, "selftest: 可视化布局出图 %s\n",
+                             shot.toLocal8Bit().constData());
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 可视化布局属性 OK\n");
     }
 
     // 5v) Alarm classes are an object table, not a label: the built-in three show up

@@ -20952,6 +20952,96 @@ timers/counters/shift registers/servo/FB calls are unaffected (a hint appears wh
         <source>画面「%1」· %2×%3，共 %4 个画面。拖动元素调整位置；页面尺寸/背景在上方改，元素属性在右侧改。</source>
         <translation>Page "%1" - %2x%3, %4 pages in total. Drag elements to move them; edit page size/background above and element properties on the right.</translation>
     </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>渐变到：</source>
+        <translation>Gradient to:</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>渐变第二色</source>
+        <translation>Gradient second color</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>无渐变</source>
+        <translation>No gradient</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>水平</source>
+        <translation>Horizontal</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>垂直</source>
+        <translation>Vertical</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对角</source>
+        <translation>Diagonal</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>显示网格</source>
+        <translation>Show grid</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>网格参考线的间距（拖动吸附仍是 4 px，保持既有手感）。</source>
+        <translation>Grid line spacing (dragging still snaps to 4 px, keeping the existing feel).</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对齐到画面：</source>
+        <translation>Align to page:</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>水平中</source>
+        <translation>Center H</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>顶</source>
+        <translation>Top</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>垂直中</source>
+        <translation>Center V</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>底</source>
+        <translation>Bottom</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>绘制层级：数值大的画在上面；同值按添加顺序。</source>
+        <translation>Draw layer: larger values are painted on top; ties keep the insertion order.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>%1°</source>
+        <translation>%1°</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>元素绕自身中心旋转（矩形框不变，仍是包围盒）；报警表/横幅不旋转。</source>
+        <translation>Rotates the element around its own center (the rectangle is unchanged, it is still the bounding box); alarm tables/banners do not rotate.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>层级</source>
+        <translation>Layer</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>旋转</source>
+        <translation>Rotation</translation>
+    </message>
 </context>
 <context>
     <name>TraceChart</name>

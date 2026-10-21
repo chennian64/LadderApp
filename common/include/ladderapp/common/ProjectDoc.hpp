@@ -1239,7 +1239,30 @@ struct HmiElement {
     // 写死的那一段，旧工程渲染不变；空串 = 这一段不显示（只写时间/只写日期）。
     std::string dateFormat = "MM-dd";
     std::string timeFormat = "HH:mm:ss";
+    // ---- 元素级布局属性（对侧元素属性面）----
+    // 层级：绘制序 = 按 z 升序、同值按声明序（`HmiDrawOrder`）；命中测试逆着来。
+    // 0 是"没排过"的缺省，所以老工程一个字节不变、叠放次序与声明序一致。
+    int z = 0;              // -1000..1000
+    // 旋转：只支持 90° 的整数倍（0/90/180/270），文字竖排/倒排这类现场需求够用。
+    // 元素矩形始终是**包围盒**（旋转不交换 w/h），所以边界校验、拖动、命中都不变；
+    // 报警表/横幅是逐格排版的，旋转会被画布忽略（属性面板也不给改）。
+    int rotation = 0;
 };
+
+// 绘制次序：按 z 升序，z 相同按声明序（stable_sort 保证）。返回的是元素下标序列，
+// 画布与命中测试共用同一份，避免两处各排一遍导致"看到的和点到的不是同一个"。
+std::vector<int> HmiDrawOrder(const std::vector<HmiElement>& elements);
+// 层级操作：直接在元素表上改 z。为了"同 z 也能换位"，先按当前绘制序把 z 归一成
+// 0..n-1（只改有重复的情况也照做——归一不影响显示次序），再交换目标位置。
+void HmiRaiseElement(std::vector<HmiElement>& elements, int index);   // 上移一层
+void HmiLowerElement(std::vector<HmiElement>& elements, int index);   // 下移一层
+void HmiBringElementToFront(std::vector<HmiElement>& elements, int index);
+void HmiSendElementToBack(std::vector<HmiElement>& elements, int index);
+
+// 对齐到页面（对侧"对齐"里作用于单个元素时的那六种）：只改 x/y，尺寸不动，
+// 结果会被夹在页面内（页面比元素还小时贴左上，不产生负坐标）。
+enum class HmiPageAlign { Left, CenterH, Right, Top, CenterV, Bottom };
+void HmiAlignElement(HmiElement& element, HmiPageAlign how, int pageW, int pageH);
 // 组过滤串匹配（大小写不敏感）：rowGroup 为空 = 未分组；`__All` 匹配全部，
 // `__none` 只匹配未分组，其余按逗号分隔的组名逐项比较。空串不匹配任何行
 //（装载/写回时由 ValidateAlarmGroupFilter 拒绝，这里不把错误藏成"没有报警"）。
@@ -1251,14 +1274,25 @@ struct HmiPage {
     int width = 800;
     int height = 480;
     // 页面背景色（"#RRGGBB"，空 = 用主题底色的默认背景）。对侧可视化编辑器是在
-    // 空白处右键 → 背景改色；不做整页图片/渐变。页面尺寸是本产品自己的页面模型
+    // 空白处右键 → 背景改色；页面尺寸是本产品自己的页面模型
     //（对侧编辑器画布随元素自适应，官方帮助页没有数值尺寸可对，不冒充对齐）。
     std::string background;
+    // 渐变：第二色 + 方向（0 无 / 1 水平 / 2 垂直 / 3 对角）。`background` 是第一色，
+    // 为空时用主题底色当第一色。第二色为空 = 不做渐变（`gradient` 也就无意义，
+    // 校验拒绝"方向非 0 但第二色为空"，不让它静默退化成单色）。
+    std::string background2;
+    int gradient = 0;
+    // 网格：编辑期的参考线，不进渲染结果（对侧"显示网格 / 网格大小"）。20 是改造前
+    // 写死的间距；`showGrid=false` 只是不画线，拖动吸附步长仍是 4 px（既有手感）。
+    bool showGrid = true;
+    int gridSize = 20;   // 2..100
     std::vector<HmiElement> elements;
 };
-// 背景色是否深色（深色背景要用浅色文字）。空串/非法格式 → false：走主题文字色，
+// 背景色是否深色（深色背景要用浅色文字）。给了第二色（渐变）就按两色的平均亮度判，
+// 免得"深→浅"的渐变上文字只在半边看得见。空串/非法格式 → false：走主题文字色，
 // 非法背景由 ValidateVisualization 拒绝，这里只给画布一个防御性答案。
-bool HmiBackgroundIsDark(const std::string& background);
+bool HmiBackgroundIsDark(const std::string& background,
+                         const std::string& background2 = std::string());
 struct VisualizationConfig {
     std::vector<HmiPage> pages;
     bool IsDefault() const { return pages.empty(); }

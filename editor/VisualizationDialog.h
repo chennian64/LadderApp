@@ -206,6 +206,8 @@ private:
     void refreshProperties();
     void applyProperties();
     void applyPageProperties();
+    void alignSelected(ladderapp::HmiPageAlign how);
+    void changeElementZ(int action);   // 0 置顶 / 1 上移 / 2 下移 / 3 置底
     void refreshColumnTable();
     void appendColumnRow(const ladderapp::HmiAlarmColumn& column);
     void setColumnRows(const std::vector<ladderapp::HmiAlarmColumn>& columns);
@@ -231,6 +233,11 @@ private:
     QSpinBox* m_pageH{nullptr};
     QLineEdit* m_pageBg{nullptr};
     QPushButton* m_pageBgPick{nullptr};
+    QLineEdit* m_pageBg2{nullptr};
+    QPushButton* m_pageBg2Pick{nullptr};
+    QComboBox* m_pageGradient{nullptr};
+    QCheckBox* m_pageShowGrid{nullptr};
+    QSpinBox* m_pageGridSize{nullptr};
     QCheckBox* m_live{nullptr};
     QComboBox* m_type{nullptr};
     QFormLayout* m_form{nullptr};
@@ -240,6 +247,9 @@ private:
     QSpinBox* m_y{nullptr};
     QSpinBox* m_w{nullptr};
     QSpinBox* m_h{nullptr};
+    QSpinBox* m_z{nullptr};
+    QWidget* m_zBox{nullptr};
+    QComboBox* m_rotation{nullptr};
     QDoubleSpinBox* m_min{nullptr};
     QDoubleSpinBox* m_max{nullptr};
     QComboBox* m_color{nullptr};

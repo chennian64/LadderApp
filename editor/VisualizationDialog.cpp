@@ -610,20 +610,27 @@ QRect HmiCanvas::ElementRect(const HmiElement& e) const
 
 int HmiCanvas::HitTest(const QPoint& pos) const
 {
-    // Topmost first: elements painted last win, which is what the eye expects.
-    for (int i = static_cast<int>(m_page.elements.size()) - 1; i >= 0; --i)
-        if (ElementRect(m_page.elements[std::size_t(i)]).contains(pos)) return i;
+    // Topmost first: the element painted last wins, which is what the eye expects.
+    // 用与绘制同一份次序（z 升序）逆着找，避免"看到的在上面、点到的却是下面那个"。
+    const std::vector<int> order = ladderapp::HmiDrawOrder(m_page.elements);
+    for (auto it = order.rbegin(); it != order.rend(); ++it)
+        if (ElementRect(m_page.elements[std::size_t(*it)]).contains(pos)) return *it;
     return -1;
 }
 
 QColor HmiCanvas::InkColor() const
 {
-    if (m_page.background.empty()) return palette().color(QPalette::Text);
-    const QColor bg(QString::fromStdString(m_page.background));
-    if (!bg.isValid()) return palette().color(QPalette::Text);
+    const QString bg1 = QString::fromStdString(m_page.background);
+    const QString bg2 = QString::fromStdString(m_page.background2);
+    if (bg1.isEmpty() && bg2.isEmpty()) return palette().color(QPalette::Text);
+    const QColor c1(bg1);
+    const QColor c2(bg2);
+    if (!c1.isValid() && !c2.isValid()) return palette().color(QPalette::Text);
     // 深色背景反白、浅色背景用黑：页面背景是用户选的，元素颜色仍是固定值（对侧同）。
-    return ladderapp::HmiBackgroundIsDark(m_page.background) ? QColor(255, 255, 255)
-                                                             : QColor(0, 0, 0);
+    // 渐变按两色平均亮度判（`HmiBackgroundIsDark` 与画布同一口径）。
+    return ladderapp::HmiBackgroundIsDark(m_page.background, m_page.background2)
+               ? QColor(255, 255, 255)
+               : QColor(0, 0, 0);
 }
 
 void HmiCanvas::paintEvent(QPaintEvent*)
@@ -631,28 +638,51 @@ void HmiCanvas::paintEvent(QPaintEvent*)
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.fillRect(rect(), palette().color(QPalette::Base));
-    const bool customBg = !m_page.background.empty();
-    if (customBg) {
-        const QColor bg(QString::fromStdString(m_page.background));
+    const bool customBg = !m_page.background.empty() || !m_page.background2.empty();
+    const QString bg1 = QString::fromStdString(m_page.background);
+    const QString bg2 = QString::fromStdString(m_page.background2);
+    if (m_page.gradient != 0 && !bg2.isEmpty()) {
+        // 第一色为空时用主题底色，第二色由用户给：渐变两端都得有颜色才画得出。
+        QColor from = bg1.isEmpty() ? palette().color(QPalette::Base) : QColor(bg1);
+        if (!from.isValid()) from = palette().color(QPalette::Base);
+        const QColor to(bg2);
+        if (to.isValid()) {
+            QLinearGradient g;
+            switch (m_page.gradient) {
+                case 2:  g = QLinearGradient(0, 0, 0, height()); break;      // 垂直
+                case 3:  g = QLinearGradient(0, 0, width(), height()); break;  // 对角
+                default: g = QLinearGradient(0, 0, width(), 0); break;      // 水平
+            }
+            g.setColorAt(0.0, from);
+            g.setColorAt(1.0, to);
+            p.fillRect(rect(), g);
+        }
+    } else if (!bg1.isEmpty()) {
+        const QColor bg(bg1);
         if (bg.isValid()) p.fillRect(rect(), bg);
     }
     const QColor ink = InkColor();
 
     // Grid: a light guide for dragging; not part of the saved page.
-    QColor gridColor = palette().color(QPalette::Midlight);
-    if (customBg) {
-        gridColor = ink;
-        gridColor.setAlpha(50);
+    if (m_page.showGrid) {
+        QColor gridColor = palette().color(QPalette::Midlight);
+        if (customBg) {
+            gridColor = ink;
+            gridColor.setAlpha(50);
+        }
+        QPen grid(gridColor);
+        grid.setWidth(1);
+        p.setPen(grid);
+        const int step = std::clamp(m_page.gridSize, 2, 100);
+        for (int x = 0; x < m_page.width; x += step)
+            p.drawLine(x, 0, x, m_page.height);
+        for (int y = 0; y < m_page.height; y += step)
+            p.drawLine(0, y, m_page.width, y);
     }
-    QPen grid(gridColor);
-    grid.setWidth(1);
-    p.setPen(grid);
-    for (int x = 0; x < m_page.width; x += 20)
-        p.drawLine(x, 0, x, m_page.height);
-    for (int y = 0; y < m_page.height; y += 20)
-        p.drawLine(0, y, m_page.width, y);
 
-    for (int i = 0; i < static_cast<int>(m_page.elements.size()); ++i) {
+    const std::vector<int> order = ladderapp::HmiDrawOrder(m_page.elements);
+    for (int drawIndex = 0; drawIndex < static_cast<int>(order.size()); ++drawIndex) {
+        const int i = order[std::size_t(drawIndex)];
         const HmiElement& e = m_page.elements[std::size_t(i)];
         QRect r = ElementRect(e);
         if (i == m_dragIndex && !m_dragRect.isNull()) r = m_dragRect;
@@ -660,6 +690,23 @@ void HmiCanvas::paintEvent(QPaintEvent*)
         const bool known = !var.isEmpty() && !m_missing.contains(var);
         const double value = m_values.value(var, 0.0);
         const bool on = value > 0.5;
+
+        // 旋转只对普通元素生效：报警表/横幅是逐格排版的，转 90° 只会让人看不懂。
+        // 包围盒不交换 w/h（矩形仍是元素框），所以命中与边界校验都不受影响。
+        // 局部坐标系要以"转过去以后的可见区域"为准：90/270 时把局部矩形宽高交换
+        // （文字沿框的竖直方向排、行高方向用框的宽度），否则长边会顶到框外被裁掉。
+        const bool rotated = e.rotation != 0 && !IsAlarmHmiElement(e.type);
+        p.save();
+        if (rotated) {
+            const int rw = r.width();
+            const int rh = r.height();
+            p.translate(r.center());
+            p.rotate(e.rotation);
+            if (e.rotation == 90 || e.rotation == 270)
+                r = QRect(-rh / 2, -rw / 2, rh, rw);
+            else
+                r = QRect(-rw / 2, -rh / 2, rw, rh);
+        }
 
         switch (e.type) {
             case HmiElementType::Label: {
@@ -726,14 +773,20 @@ void HmiCanvas::paintEvent(QPaintEvent*)
                 DrawAlarmBanner(p, e, r);
                 break;
         }
+        p.restore();
+    }
 
-        if (m_editing && i == m_selected) {
-            QPen sel(palette().color(QPalette::Highlight));
-            sel.setStyle(Qt::DashLine);
-            p.setPen(sel);
-            p.setBrush(Qt::NoBrush);
-            p.drawRect(r.adjusted(-2, -2, 2, 2));
-        }
+    // 选中框画在所有元素之上：按 z 排序后，选中的元素可能被上层盖住，框要是也
+    // 跟着被盖住就看不出"选的是哪一个"了。
+    if (m_editing && m_selected >= 0 &&
+        m_selected < static_cast<int>(m_page.elements.size())) {
+        QRect r = ElementRect(m_page.elements[std::size_t(m_selected)]);
+        if (m_selected == m_dragIndex && !m_dragRect.isNull()) r = m_dragRect;
+        QPen sel(palette().color(QPalette::Highlight));
+        sel.setStyle(Qt::DashLine);
+        p.setPen(sel);
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(r.adjusted(-2, -2, 2, 2));
     }
 }
 
@@ -741,7 +794,7 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
                               int index) const
 {
     using ladderapp::HmiAlarmColumnType;
-    const bool customBg = !m_page.background.empty();
+    const bool customBg = !m_page.background.empty() || !m_page.background2.empty();
     const QColor ink = InkColor();
     // 自选背景时表格的分隔/斑马纹用文字色的半透明（主题灰在深底上看不见）。
     const QColor mid = customBg ? QColor(ink.red(), ink.green(), ink.blue(), 150)
@@ -971,9 +1024,11 @@ void HmiCanvas::mouseReleaseEvent(QMouseEvent* event)
 void HmiCanvas::wheelEvent(QWheelEvent* event)
 {
     // 滚轮只作用于"鼠标底下那张配了滚动条的报警表"：页面本身不滚（画布按页面尺寸
-    // 定死），所以别把事件吞掉当成滚动画面。
+    // 定死），所以别把事件吞掉当成滚动画面。重叠时最上层先接（与命中测试同序）。
     const QPoint pos = event->position().toPoint();
-    for (int i = 0; i < static_cast<int>(m_page.elements.size()); ++i) {
+    const std::vector<int> order = ladderapp::HmiDrawOrder(m_page.elements);
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const int i = *it;
         const HmiElement& e = m_page.elements[std::size_t(i)];
         if (e.type != HmiElementType::AlarmTable || e.scrollBarSize <= 0) continue;
         if (!ElementRect(e).contains(pos)) continue;
@@ -1062,9 +1117,42 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     pageProps->addStretch(1);
     left->addLayout(pageProps);
 
+    // 页面外观第二行：渐变（第二色 + 方向）与网格（开关 + 间距）。对侧这两组都在
+    // 可视化编辑器的"页面属性/背景"里；本产品沿用"改了立刻生效"的同一套入口。
+    auto* pageLook = new QHBoxLayout;
+    pageLook->addWidget(new QLabel(tr("渐变到："), this));
+    m_pageBg2 = new QLineEdit(this);
+    m_pageBg2->setObjectName(QStringLiteral("visuPageBackground2"));
+    m_pageBg2->setPlaceholderText(QStringLiteral("#RRGGBB"));
+    m_pageBg2->setMaximumWidth(100);
+    m_pageBg2->setToolTip(tr("渐变第二色；空 = 不做渐变。"));
+    m_pageBg2Pick = new QPushButton(tr("选择…"), this);
+    m_pageBg2Pick->setObjectName(QStringLiteral("visuPageBackground2Pick"));
+    pageLook->addWidget(m_pageBg2);
+    pageLook->addWidget(m_pageBg2Pick);
+    m_pageGradient = new QComboBox(this);
+    m_pageGradient->setObjectName(QStringLiteral("visuPageGradient"));
+    m_pageGradient->addItem(tr("无渐变"), 0);
+    m_pageGradient->addItem(tr("水平"), 1);
+    m_pageGradient->addItem(tr("垂直"), 2);
+    m_pageGradient->addItem(tr("对角"), 3);
+    pageLook->addWidget(m_pageGradient);
+    pageLook->addSpacing(12);
+    m_pageShowGrid = new QCheckBox(tr("显示网格"), this);
+    m_pageShowGrid->setObjectName(QStringLiteral("visuPageShowGrid"));
+    pageLook->addWidget(m_pageShowGrid);
+    m_pageGridSize = new QSpinBox(this);
+    m_pageGridSize->setObjectName(QStringLiteral("visuPageGridSize"));
+    m_pageGridSize->setRange(2, 100);
+    m_pageGridSize->setSuffix(tr(" px"));
+    m_pageGridSize->setToolTip(
+        tr("网格参考线的间距（拖动吸附仍是 4 px，保持既有手感）。"));
+    pageLook->addWidget(m_pageGridSize);
+    pageLook->addStretch(1);
+    left->addLayout(pageLook);
+
     auto* bar = new QHBoxLayout;
-    bar->addWidget(new QLabel(tr("添加元素："), this));
-    m_type = new QComboBox(this);
+    bar->addWidget(new QLabel(tr("添加元素："), this));    m_type = new QComboBox(this);
     m_type->setObjectName(QStringLiteral("visuType"));
     m_type->addItem(tr("标签"), int(HmiElementType::Label));
     m_type->addItem(tr("指示灯"), int(HmiElementType::Lamp));
@@ -1085,6 +1173,27 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_live->setObjectName(QStringLiteral("visuLive"));
     bar->addWidget(m_live);
     left->addLayout(bar);
+
+    // 对齐到画面：只动选中元素的 x/y（尺寸不变），六向与对侧"对齐"作用于单元素时
+    // 的口径一致。多选/元素间对齐要等画布支持多选，见盘点 §30.4。
+    auto* alignRow = new QHBoxLayout;
+    alignRow->addWidget(new QLabel(tr("对齐到画面："), this));
+    const auto addAlignBtn = [this, alignRow](const QString& text, const char* obj,
+                                              ladderapp::HmiPageAlign how) {
+        auto* b = new QPushButton(text, this);
+        b->setObjectName(QString::fromLatin1(obj));
+        b->setMaximumWidth(64);
+        connect(b, &QPushButton::clicked, this, [this, how] { alignSelected(how); });
+        alignRow->addWidget(b);
+    };
+    addAlignBtn(tr("左"), "visuAlignLeft", ladderapp::HmiPageAlign::Left);
+    addAlignBtn(tr("水平中"), "visuAlignCenterH", ladderapp::HmiPageAlign::CenterH);
+    addAlignBtn(tr("右"), "visuAlignRight", ladderapp::HmiPageAlign::Right);
+    addAlignBtn(tr("顶"), "visuAlignTop", ladderapp::HmiPageAlign::Top);
+    addAlignBtn(tr("垂直中"), "visuAlignCenterV", ladderapp::HmiPageAlign::CenterV);
+    addAlignBtn(tr("底"), "visuAlignBottom", ladderapp::HmiPageAlign::Bottom);
+    alignRow->addStretch(1);
+    left->addLayout(alignRow);
 
     m_canvas = new HmiCanvas(this);
     m_canvas->setObjectName(QStringLiteral("visuCanvas"));
@@ -1113,6 +1222,15 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_h = new QSpinBox(box);
     for (QSpinBox* s : {m_x, m_y}) s->setRange(0, 4000);
     for (QSpinBox* s : {m_w, m_h}) s->setRange(8, 4000);
+    m_z = new QSpinBox(box);
+    m_z->setObjectName(QStringLiteral("visuZ"));
+    m_z->setRange(-1000, 1000);
+    m_z->setToolTip(tr("绘制层级：数值大的画在上面；同值按添加顺序。"));
+    m_rotation = new QComboBox(box);
+    m_rotation->setObjectName(QStringLiteral("visuRotation"));
+    for (int deg : {0, 90, 180, 270}) m_rotation->addItem(tr("%1°").arg(deg), deg);
+    m_rotation->setToolTip(
+        tr("元素绕自身中心旋转（矩形框不变，仍是包围盒）；报警表/横幅不旋转。"));
     m_min = new QDoubleSpinBox(box);
     m_max = new QDoubleSpinBox(box);
     for (QDoubleSpinBox* s : {m_min, m_max}) {
@@ -1124,6 +1242,22 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_color->addItem(tr("红色"), 1);
     m_color->addItem(tr("蓝色"), 2);
     m_color->addItem(tr("灰色"), 3);
+    // 层级：数值 + 四个换位按钮（先归一 z 再交换，老工程全 0 也能换位）。
+    m_zBox = new QWidget(box);
+    auto* zRow = new QHBoxLayout(m_zBox);
+    zRow->setContentsMargins(0, 0, 0, 0);
+    zRow->addWidget(m_z, 1);
+    const auto addZBtn = [this, zRow](const QString& text, const char* obj, int action) {
+        auto* b = new QPushButton(text, this);
+        b->setObjectName(QString::fromLatin1(obj));
+        b->setMaximumWidth(32);
+        connect(b, &QPushButton::clicked, this, [this, action] { changeElementZ(action); });
+        zRow->addWidget(b);
+    };
+    addZBtn(tr("顶"), "visuBringFront", 0);
+    addZBtn(tr("上"), "visuRaise", 1);
+    addZBtn(tr("下"), "visuLower", 2);
+    addZBtn(tr("底"), "visuSendBack", 3);
     m_alarmFilter = new QLineEdit(box);
     m_alarmFilter->setObjectName(QStringLiteral("visuAlarmFilter"));
     m_alarmFilter->setPlaceholderText(QStringLiteral("__All / Group1,Group2 / __none"));
@@ -1267,6 +1401,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("Y"), m_y);
     form->addRow(tr("宽"), m_w);
     form->addRow(tr("高"), m_h);
+    form->addRow(tr("层级"), m_zBox);
+    form->addRow(tr("旋转"), m_rotation);
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
@@ -1312,6 +1448,28 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
         if (!picked.isValid()) return;
         m_pageBg->setText(picked.name());   // textChanged → applyPageProperties
     });
+    connect(m_pageBg2, &QLineEdit::textChanged, this,
+            [this](const QString&) {
+                if (!m_loading) applyPageProperties();
+            });
+    connect(m_pageBg2Pick, &QPushButton::clicked, this, [this] {
+        QColor current(QString::fromStdString(Page().background2));
+        if (!current.isValid()) current = palette().color(QPalette::Base);
+        const QColor picked = QColorDialog::getColor(current, this, tr("渐变第二色"));
+        if (!picked.isValid()) return;
+        m_pageBg2->setText(picked.name());   // textChanged → applyPageProperties
+    });
+    connect(m_pageGradient, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!m_loading) applyPageProperties();
+            });
+    connect(m_pageShowGrid, &QCheckBox::toggled, this, [this](bool) {
+        if (!m_loading) applyPageProperties();
+    });
+    connect(m_pageGridSize, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) {
+                if (!m_loading) applyPageProperties();
+            });
     connect(m_pages, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int index) {
                 if (m_loading) return;
@@ -1378,6 +1536,10 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_w, QOverload<int>::of(&QSpinBox::valueChanged), this,
             [onChange](int) { onChange(); });
     connect(m_h, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [onChange](int) { onChange(); });
+    connect(m_z, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [onChange](int) { onChange(); });
+    connect(m_rotation, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [onChange](int) { onChange(); });
     connect(m_min, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [onChange](double) { onChange(); });
@@ -1549,6 +1711,11 @@ void VisualizationDialog::refreshPages(int select)
     m_pageW->setValue(Page().width);
     m_pageH->setValue(Page().height);
     m_pageBg->setText(QString::fromStdString(Page().background));
+    m_pageBg2->setText(QString::fromStdString(Page().background2));
+    const int gradientIndex = m_pageGradient->findData(Page().gradient);
+    m_pageGradient->setCurrentIndex(gradientIndex < 0 ? 0 : gradientIndex);
+    m_pageShowGrid->setChecked(Page().showGrid);
+    m_pageGridSize->setValue(Page().gridSize);
     m_loading = false;
     m_canvas->setPage(Page());
     m_canvas->setSelected(-1);
@@ -1563,6 +1730,10 @@ void VisualizationDialog::applyPageProperties()
     page.width = m_pageW->value();
     page.height = m_pageH->value();
     page.background = m_pageBg->text().trimmed().toStdString();
+    page.background2 = m_pageBg2->text().trimmed().toStdString();
+    page.gradient = m_pageGradient->currentData().toInt();
+    page.showGrid = m_pageShowGrid->isChecked();
+    page.gridSize = m_pageGridSize->value();
     m_canvas->setPage(page);
     m_canvas->setSelected(m_selected);
     updatePageHint();
@@ -1680,6 +1851,10 @@ void VisualizationDialog::refreshProperties()
     m_min->setEnabled(bar);
     m_max->setEnabled(bar);
     m_color->setEnabled(usesColor);
+    m_z->setEnabled(has);
+    m_zBox->setEnabled(has);
+    // 报警表/横幅不旋转（画布会忽略），面板上直接禁掉，免得填了不生效。
+    m_rotation->setEnabled(has && !alarm);
     m_alarmFilter->setEnabled(alarm);
     m_alarmMode->setEnabled(alarm);
     m_bannerCriterion->setEnabled(has && type == HmiElementType::AlarmBanner);
@@ -1728,6 +1903,9 @@ void VisualizationDialog::refreshProperties()
         m_y->setValue(e.y);
         m_w->setValue(e.w);
         m_h->setValue(e.h);
+        m_z->setValue(e.z);
+        const int rotIndex = m_rotation->findData(e.rotation);
+        m_rotation->setCurrentIndex(rotIndex < 0 ? 0 : rotIndex);
         m_min->setValue(e.min);
         m_max->setValue(e.max);
         m_color->setCurrentIndex(std::clamp(e.color, 0, 3));
@@ -1765,6 +1943,43 @@ void VisualizationDialog::refreshProperties()
     }
     refreshColumnTable();
     m_loading = false;
+}
+
+void VisualizationDialog::alignSelected(ladderapp::HmiPageAlign how)
+{
+    if (m_cfg.pages.empty()) return;
+    if (m_selected < 0 || m_selected >= static_cast<int>(Page().elements.size())) {
+        setStatus(tr("先在画布上选中一个元素"), true);
+        return;
+    }
+    HmiPage& page = Page();
+    ladderapp::HmiAlignElement(page.elements[std::size_t(m_selected)], how, page.width,
+                               page.height);
+    m_canvas->setPage(page);
+    m_canvas->setSelected(m_selected);
+    refreshProperties();
+    commit();
+}
+
+void VisualizationDialog::changeElementZ(int action)
+{
+    if (m_cfg.pages.empty()) return;
+    if (m_selected < 0 || m_selected >= static_cast<int>(Page().elements.size())) {
+        setStatus(tr("先在画布上选中一个元素"), true);
+        return;
+    }
+    HmiPage& page = Page();
+    switch (action) {
+        case 0: ladderapp::HmiBringElementToFront(page.elements, m_selected); break;
+        case 1: ladderapp::HmiRaiseElement(page.elements, m_selected); break;
+        case 2: ladderapp::HmiLowerElement(page.elements, m_selected); break;
+        default: ladderapp::HmiSendElementToBack(page.elements, m_selected); break;
+    }
+    // 换的是 z 不是下标：选中项不变，属性面板重读一遍（层级数值会变）。
+    m_canvas->setPage(page);
+    m_canvas->setSelected(m_selected);
+    refreshProperties();
+    commit();
 }
 
 void VisualizationDialog::refreshColumnTable()
@@ -1885,6 +2100,8 @@ void VisualizationDialog::applyProperties()
     e.y = m_y->value();
     e.w = m_w->value();
     e.h = m_h->value();
+    e.z = m_z->value();
+    e.rotation = m_rotation->currentData().toInt();
     if (IsAlarmHmiElement(e.type)) {
         e.alarmFilter = m_alarmFilter->text().trimmed().toStdString();
         e.alarmHistory = m_alarmMode->currentData().toInt() == 1;

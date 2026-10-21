@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <numeric>
 #include <set>
 #include <sstream>
 
@@ -3562,19 +3563,112 @@ bool IsHmiHexColor(const std::string& s)
 }
 }  // namespace
 
-bool HmiBackgroundIsDark(const std::string& background)
+bool HmiBackgroundIsDark(const std::string& background, const std::string& background2)
 {
-    if (!IsHmiHexColor(background)) return false;
-    const auto nibble = [&](std::size_t i) {
-        const unsigned char c = static_cast<unsigned char>(background[i]);
+    const auto nibble = [](char ch) {
+        const unsigned char c = static_cast<unsigned char>(ch);
         return std::isdigit(c) ? c - '0'
                                : static_cast<unsigned char>(std::tolower(c) - 'a' + 10);
     };
-    const int r = nibble(1) * 16 + nibble(2);
-    const int g = nibble(3) * 16 + nibble(4);
-    const int b = nibble(5) * 16 + nibble(6);
     // Rec. 601 亮度（整数，避免 128 灰被浮点误差判成"深"）；阈值 128 只用来分黑/白。
-    return 299 * r + 587 * g + 114 * b < 128000;
+    const auto luma = [&nibble](const std::string& c) {
+        const int r = nibble(c[1]) * 16 + nibble(c[2]);
+        const int g = nibble(c[3]) * 16 + nibble(c[4]);
+        const int b = nibble(c[5]) * 16 + nibble(c[6]);
+        return 299 * r + 587 * g + 114 * b;
+    };
+    // 单色：原逻辑。渐变：按两色的平均亮度 —— 文字只有一种颜色，平均亮度是"两边
+    // 都不至于完全看不清"的选择（深→浅的渐变上任何单色都会有一半对比度偏低）。
+    const bool has1 = IsHmiHexColor(background);
+    const bool has2 = IsHmiHexColor(background2);
+    if (!has1 && !has2) return false;
+    int sum = 0;
+    int count = 0;
+    if (has1) { sum += luma(background); ++count; }
+    if (has2) { sum += luma(background2); ++count; }
+    return sum / count < 128000;
+}
+
+std::vector<int> HmiDrawOrder(const std::vector<HmiElement>& elements)
+{
+    std::vector<int> order(elements.size());
+    std::iota(order.begin(), order.end(), 0);
+    // 稳定：同 z 保持声明序（老工程没有 z，绘制序就是声明序）。
+    std::stable_sort(order.begin(), order.end(), [&elements](int a, int b) {
+        return elements[std::size_t(a)].z < elements[std::size_t(b)].z;
+    });
+    return order;
+}
+
+namespace {
+// 把 z 归一成"按当前绘制序的 0..n-1"。层级操作前调用：老工程全是 z=0（同值时
+// 交换 z 没有任何效果），归一之后才谈得上"上移一层"。归一不改变绘制次序。
+void NormalizeHmiZ(std::vector<HmiElement>& elements)
+{
+    const std::vector<int> order = HmiDrawOrder(elements);
+    for (std::size_t i = 0; i < order.size(); ++i)
+        elements[std::size_t(order[i])].z = static_cast<int>(i);
+}
+}  // namespace
+
+void HmiRaiseElement(std::vector<HmiElement>& elements, int index)
+{
+    if (index < 0 || index >= static_cast<int>(elements.size())) return;
+    NormalizeHmiZ(elements);
+    const std::vector<int> order = HmiDrawOrder(elements);
+    int at = -1;
+    for (int i = 0; i < static_cast<int>(order.size()); ++i)
+        if (order[std::size_t(i)] == index) { at = i; break; }
+    if (at < 0 || at + 1 >= static_cast<int>(order.size())) return;
+    std::swap(elements[std::size_t(index)].z,
+              elements[std::size_t(order[std::size_t(at + 1)])].z);
+}
+
+void HmiLowerElement(std::vector<HmiElement>& elements, int index)
+{
+    if (index < 0 || index >= static_cast<int>(elements.size())) return;
+    NormalizeHmiZ(elements);
+    const std::vector<int> order = HmiDrawOrder(elements);
+    int at = -1;
+    for (int i = 0; i < static_cast<int>(order.size()); ++i)
+        if (order[std::size_t(i)] == index) { at = i; break; }
+    if (at <= 0) return;
+    std::swap(elements[std::size_t(index)].z,
+              elements[std::size_t(order[std::size_t(at - 1)])].z);
+}
+
+void HmiBringElementToFront(std::vector<HmiElement>& elements, int index)
+{
+    if (index < 0 || index >= static_cast<int>(elements.size())) return;
+    NormalizeHmiZ(elements);
+    const int old = elements[std::size_t(index)].z;
+    for (auto& e : elements)
+        if (e.z > old) --e.z;     // 比它高的整体下一格，次序不变
+    elements[std::size_t(index)].z = static_cast<int>(elements.size()) - 1;
+}
+
+void HmiSendElementToBack(std::vector<HmiElement>& elements, int index)
+{
+    if (index < 0 || index >= static_cast<int>(elements.size())) return;
+    NormalizeHmiZ(elements);
+    const int old = elements[std::size_t(index)].z;
+    for (auto& e : elements)
+        if (e.z < old) ++e.z;
+    elements[std::size_t(index)].z = 0;
+}
+
+void HmiAlignElement(HmiElement& element, HmiPageAlign how, int pageW, int pageH)
+{
+    switch (how) {
+        case HmiPageAlign::Left:    element.x = 0; break;
+        case HmiPageAlign::CenterH: element.x = (pageW - element.w) / 2; break;
+        case HmiPageAlign::Right:   element.x = pageW - element.w; break;
+        case HmiPageAlign::Top:     element.y = 0; break;
+        case HmiPageAlign::CenterV: element.y = (pageH - element.h) / 2; break;
+        case HmiPageAlign::Bottom:  element.y = pageH - element.h; break;
+    }
+    element.x = std::clamp(element.x, 0, std::max(0, pageW - element.w));
+    element.y = std::clamp(element.y, 0, std::max(0, pageH - element.h));
 }
 
 bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
@@ -3603,6 +3697,22 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
             err = "画面「" + name + "」的背景色必须是 #RRGGBB（空 = 默认背景）";
             return false;
         }
+        if (!page.background2.empty() && !IsHmiHexColor(page.background2)) {
+            err = "画面「" + name + "」的渐变第二色必须是 #RRGGBB（空 = 不做渐变）";
+            return false;
+        }
+        if (page.gradient < 0 || page.gradient > 3) {
+            err = "画面「" + name + "」的渐变方向无效（0 无 / 1 水平 / 2 垂直 / 3 对角）";
+            return false;
+        }
+        if (page.gradient != 0 && page.background2.empty()) {
+            err = "画面「" + name + "」设了渐变方向却没有第二色";
+            return false;
+        }
+        if (page.gridSize < 2 || page.gridSize > 100) {
+            err = "画面「" + name + "」的网格间距必须在 2..100 像素";
+            return false;
+        }
         for (size_t i = 0; i < page.elements.size(); ++i) {
             const HmiElement& e = page.elements[i];
             const std::string at = "画面「" + name + "」的第 " +
@@ -3614,6 +3724,15 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
             if (e.x < 0 || e.y < 0 || e.x + e.w > page.width ||
                 e.y + e.h > page.height) {
                 err = at + "超出画面边界";
+                return false;
+            }
+            if (e.z < -1000 || e.z > 1000) {
+                err = at + "的层级超出 -1000..1000";
+                return false;
+            }
+            if (e.rotation != 0 && e.rotation != 90 && e.rotation != 180 &&
+                e.rotation != 270) {
+                err = at + "的旋转只能是 0/90/180/270 度";
                 return false;
             }
             if (IsAlarmHmiElement(e.type)) {
@@ -4018,6 +4137,12 @@ nlohmann::json ProjectDoc::ToJson() const {
                                  {"width", p.width},
                                  {"height", p.height}};
             if (!p.background.empty()) pj["background"] = p.background;
+            // 渐变/网格：全默认（无第二色、无方向、显示网格、间距 20）不落盘 ——
+            // 老工程与没动过页面显示面的页面字节不变。
+            if (!p.background2.empty()) pj["background2"] = p.background2;
+            if (p.gradient != 0) pj["gradient"] = p.gradient;
+            if (!p.showGrid) pj["showGrid"] = false;
+            if (p.gridSize != 20) pj["gridSize"] = p.gridSize;
             nlohmann::json els = nlohmann::json::array();
             for (const auto& e : p.elements) {
                 nlohmann::json ej = {{"type", HmiElementTypeName(e.type)},
@@ -4025,6 +4150,8 @@ nlohmann::json ProjectDoc::ToJson() const {
                                      {"w", e.w}, {"h", e.h}};
                 if (!e.text.empty()) ej["text"] = e.text;
                 if (!e.var.empty()) ej["var"] = e.var;
+                if (e.z != 0) ej["z"] = e.z;
+                if (e.rotation != 0) ej["rotation"] = e.rotation;
                 if (e.type == HmiElementType::Bar) {
                     ej["min"] = e.min;
                     ej["max"] = e.max;
@@ -4933,6 +5060,16 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
             if (!ReadInt(pj, "width", 800, page.width, p, err)) return false;
             if (!ReadInt(pj, "height", 480, page.height, p, err)) return false;
             ReadOptStr(pj, "background", page.background);
+            ReadOptStr(pj, "background2", page.background2);
+            if (!ReadInt(pj, "gradient", 0, page.gradient, p, err)) return false;
+            if (pj.contains("showGrid") && !pj.at("showGrid").is_null()) {
+                if (!pj.at("showGrid").is_boolean()) {
+                    err = p + ".showGrid: must be bool";
+                    return false;
+                }
+                page.showGrid = pj.at("showGrid").get<bool>();
+            }
+            if (!ReadInt(pj, "gridSize", 20, page.gridSize, p, err)) return false;
             if (pj.contains("elements")) {
                 if (!pj.at("elements").is_array()) {
                     err = p + ".elements: must be array";
@@ -4955,6 +5092,8 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     if (!ReadDouble(e, "min", 0.0, el.min, p, err)) return false;
                     if (!ReadDouble(e, "max", 100.0, el.max, p, err)) return false;
                     if (!ReadInt(e, "color", 0, el.color, p, err)) return false;
+                    if (!ReadInt(e, "z", 0, el.z, p, err)) return false;
+                    if (!ReadInt(e, "rotation", 0, el.rotation, p, err)) return false;
                     ReadOptStr(e, "text", el.text);
                     ReadOptStr(e, "var", el.var);
                     if (!ReadString(e, "alarmFilter", "__All", el.alarmFilter, p, err))
