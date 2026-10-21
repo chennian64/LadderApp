@@ -6,6 +6,9 @@ add_library(runtimecore STATIC
     FakeMotionBackend.cpp       # --fake：基周期确定性积分后端（Task 11）
     DeferredMotionBackend.cpp   # 总线阻塞动作锁外排空（TR-10.3）
     RuntimeEngine.cpp
+    TraceBuffer.cpp    # Trace 采样环形缓冲（纯数据：抽点/触发沿/CSV；判据 trace_buffer_test）
+    AlarmEngine.cpp    # 报警求值状态机（延时/回差/确认/事件环形缓冲；判据 runtime_alarm_test）
+    AlarmHistoryStore.cpp  # 报警历史 JSONL 落盘（追加/容错加载/压缩重写）
     OnlineChange.cpp   # 在线修改（CODESYS Online Change）：锁外编译 + 周期边界换入
     BootProject.cpp    # 启动工程/保持区落盘介质（原子写，掉电不丢程序）
     Persistence.cpp    # 启动自动装载、RETAIN 持久化、诊断缓冲区、复位与单周期

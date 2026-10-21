@@ -4,6 +4,7 @@
 #include "StHighlighter.h"
 
 #include "EditorSettings.h"
+#include "StCommentScan.h"
 #include "StTokens.h"
 
 #include <QSet>
@@ -82,38 +83,29 @@ void StHighlighter::BuildRules()
                            QRegularExpression::CaseInsensitiveOption),
                        typeFormat});
 
-    // 十进制整数字面量
-    QTextCharFormat numFormat;
-    numFormat.setForeground(EditorSettings::TokenColor(TokenRole::Number));
-    m_rules.push_back({QRegularExpression("\\b\\d+\\b"), numFormat});
-
-    // 运算符 / 分隔符（先于字符串/行注释应用：后写的 setFormat 覆盖先写，
-    // 串里和注释里的运算符不会露出这里的颜色）
+    // 运算符 / 分隔符（排在数字/字面量之前：后写的 setFormat 覆盖先写，
+    // D#2024-01-01 里那两根减号、TOD#10:30:00 里的冒号才不会露出运算符色）
     QTextCharFormat opFormat;
     opFormat.setForeground(EditorSettings::TokenColor(TokenRole::Operator));
     m_rules.push_back({QRegularExpression(":="
                                          "|<>|<=|>=|[-+*/=<>():;,]"),
                        opFormat});
 
-    // 字符串字面量 '...' / "..."（IEC 转义：$x 与双写引号 ''；不支持跨行，
-    // 未闭合的行末尾不高亮——与此前"完全不高亮"相比已是改善）
-    QTextCharFormat strFormat;
-    strFormat.setForeground(EditorSettings::TokenColor(TokenRole::String));
-    m_rules.push_back({QRegularExpression(
-                           R"('(?:[^'$]|\$.|'')*'|"(?:[^"$]|\$.|"")*")"),
-                       strFormat});
+    // 十进制整数/实数（含 1_000 分隔、1.5 小数、1e-3 指数）
+    QTextCharFormat numFormat;
+    numFormat.setForeground(EditorSettings::TokenColor(TokenRole::Number));
+    m_rules.push_back({StNumberRegex(), numFormat});
 
-    // 行注释 // —— 必须放在普通规则**最后**：highlightBlock 按规则顺序
-    // setFormat（后写覆盖先写），行注释若排在运算符/字符串前面，注释里的
-    // :=、+、'x' 会被它们的颜色刷掉
-    QTextCharFormat lineCommentFormat;
-    lineCommentFormat.setForeground(EditorSettings::TokenColor(TokenRole::Comment));
-    m_rules.push_back({QRegularExpression("//[^\n]*"), lineCommentFormat});
+    // IEC 字面量族与直接变量：16#FF00 / 2#1010_1010 / T#1.5s / D#2024-01-01 /
+    // TOD#10:30:00 / %QX0.3 —— 词表见 StTokens.h（时间族前缀与词法共用一张表）。
+    // 排在普通数字之后：整条覆盖 16#FF 里"16"那一小截，颜色才连得上
+    m_rules.push_back({StLiteralRegex(), numFormat});
 
-    // 跨行块注释 (* ... *)
-    m_blockCommentFormat.setForeground(EditorSettings::TokenColor(TokenRole::Comment));
-    m_commentStart = QRegularExpression(R"(\(\*)");
-    m_commentEnd = QRegularExpression(R"(\*\))");
+    // 注释与字符串不进 m_rules：起点要按"字符串外的 //"判（'http://' 不是注释）、
+    // 块注释要按嵌套深度跨行延续，regex 判不了。改由 highlightBlock 用
+    // ScanIecLine 扫出区间后整段刷色。
+    m_commentFormat.setForeground(EditorSettings::TokenColor(TokenRole::Comment));
+    m_stringFormat.setForeground(EditorSettings::TokenColor(TokenRole::String));
 
     // 未声明变量：红色波浪下划线 + 红字（红字是必要的——暗色主题下纯波浪线
     // 在深底上几乎看不见，亮色主题下则靠红字与普通变量名区分）
@@ -125,106 +117,43 @@ void StHighlighter::BuildRules()
 
 void StHighlighter::highlightBlock(const QString& text)
 {
-    // 1) 继承上一块的块注释状态（previousBlockState：-1 无，1 = 注释中）
-    int state = 0;
-    setCurrentBlockState(0);
-    int pos = 0;
-    if (previousBlockState() == 1) {
-        const auto end = m_commentEnd.match(text);
-        if (!end.hasMatch()) {
-            setFormat(0, text.length(), m_blockCommentFormat);
-            setCurrentBlockState(1);
-            return;   // 整行都在注释里，没有可标注的标识符
+    // 1) 行首状态：上一行留下的块注释嵌套深度（blockState；-1 = 没有）
+    const int openDepth = previousBlockState() > 0 ? previousBlockState() : 0;
+    const IecLineScan sc = ScanIecLine(text, openDepth);
+    setCurrentBlockState(sc.depth);
+
+    // 2) 词法着色只在代码区里做：起点落在注释里的匹配一概跳过
+    for (const Rule& r : m_rules) {
+        auto it = r.pattern.globalMatch(text);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            const int s = m.capturedStart();
+            if (sc.InComment(s)) continue;
+            setFormat(s, m.capturedLength(), r.format);
         }
-        const int len = end.capturedEnd();
-        setFormat(0, len, m_blockCommentFormat);
-        pos = len;
-        setCurrentBlockState(0);
     }
-    state = currentBlockState();
 
-    // 2) 其余部分按规则高亮，并处理本块内新开的块注释
-    while (pos < text.length()) {
-        // 先应用普通规则（只在非注释区间内）
-        int commentStart = text.length();
-        const auto cs = m_commentStart.match(text, pos);
-        if (cs.hasMatch())
-            commentStart = cs.capturedStart();
+    // 3) 字符串、注释整段刷色（顺序在后，覆盖规则色）
+    for (const IecSpan& s : sc.strings) setFormat(s.start, s.len, m_stringFormat);
+    for (const IecSpan& c : sc.comments) setFormat(c.start, c.len, m_commentFormat);
 
-        for (const Rule& r : m_rules) {
-            auto it = r.pattern.globalMatch(text, pos);
-            while (it.hasNext()) {
-                const auto m = it.next();
-                const int s = m.capturedStart();
-                if (s >= commentStart)
-                    break;
-                setFormat(s, m.capturedLength(), r.format);
-            }
-        }
-
-        if (!cs.hasMatch())
-            break;
-
-        // 块注释：找闭合，找不到则标记块状态延续到下一行
-        const auto ce = m_commentEnd.match(text, cs.capturedEnd());
-        if (!ce.hasMatch()) {
-            setFormat(cs.capturedStart(), text.length() - cs.capturedStart(),
-                      m_blockCommentFormat);
-            setCurrentBlockState(1);
-            state = 1;
-            break;
-        }
-        const int len = ce.capturedEnd() - cs.capturedStart();
-        setFormat(cs.capturedStart(), len, m_blockCommentFormat);
-        pos = ce.capturedEnd();
-    }
-    Q_UNUSED(state);
-
-    // 3) 语义标注放最后：setFormat 是"后写覆盖先写"，放在规则之后才能保证
+    // 4) 语义标注放最后：setFormat 是"后写覆盖先写"，放在规则之后才能保证
     //    波浪线不会被前面的规则刷掉
-    ApplyUndeclared(text);
+    ApplyUndeclared(text, sc);
 }
 
 // 未声明变量的红色波浪线。独立于上面的规则循环再扫一遍，是为了让扫描逻辑
-// 自成一体（自己判注释/字符串），不与规则循环的区间切分纠缠。
-void StHighlighter::ApplyUndeclared(const QString& text)
+// 不与规则循环的区间切分纠缠；注释/字符串的判定共用 ScanIecLine，
+// 两处对 'http://' 的说法必须一致。
+void StHighlighter::ApplyUndeclared(const QString& text, const IecLineScan& sc)
 {
     if (m_undeclared.isEmpty()) return;
     const int n = text.length();
-    int i = 0;
-    // 本行开头是否还困在上一行延续下来的块注释里
-    if (previousBlockState() == 1) {
-        const int e = text.indexOf(QLatin1String("*)"));
-        if (e < 0) return;   // 整行都是注释
-        i = e + 2;
-    }
-    while (i < n) {
+    for (int i = 0; i < n; ) {
+        const int cend = sc.SkipComment(i);
+        if (cend >= 0) { i = cend; continue; }
         const QChar c = text[i];
-        // 行注释：整行余下都是注释
-        if (c == QChar('/') && i + 1 < n && text[i + 1] == QChar('/')) return;
-        // 块注释
-        if (c == QChar('(') && i + 1 < n && text[i + 1] == QChar('*')) {
-            const int e = text.indexOf(QLatin1String("*)"), i + 2);
-            if (e < 0) return;
-            i = e + 2;
-            continue;
-        }
-        // 字符串字面量：'...' 与 "..."（注释里提到变量名不算未声明引用）
-        if (c == QChar('\'') || c == QChar('"')) {
-            const QChar q = c;
-            ++i;
-            while (i < n) {
-                if (text[i] == QChar('$') && i + 1 < n) { i += 2; continue; }
-                if (text[i] == q) {
-                    if (i + 1 < n && text[i + 1] == q) { i += 2; continue; }
-                    ++i;
-                    break;
-                }
-                ++i;
-            }
-            continue;
-        }
-        // 标识符
+        if (c == QChar('\'') || c == QChar('"')) { i = SkipIecString(text, i); continue; }
         if (c.isLetter() || c == QChar('_')) {
             const int start = i;
             while (i < n && (text[i].isLetterOrNumber() || text[i] == QChar('_')))

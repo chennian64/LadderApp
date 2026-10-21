@@ -3,6 +3,7 @@
 #include "IlHighlighter.h"
 
 #include <QKeyEvent>
+#include <QMenu>
 #include <QPainter>
 #include <QTextBlock>
 
@@ -52,6 +53,25 @@ IlEditor::~IlEditor()
 {
     if (m_envListenerId >= 0)
         ladderapp::EditorSettings::RemoveListener(m_envListenerId);
+}
+
+void IlEditor::contextMenuEvent(QContextMenuEvent* e)
+{
+    // 与 ST 编辑器同一条：标准菜单 + 「运行到光标」，以右键处光标行为准
+    // （一次性断点 + 继续，逻辑在宿主）。
+    QMenu* menu = createStandardContextMenu();
+    menu->addSeparator();
+    QAction* rtc = menu->addAction(tr("运行到光标"));
+    rtc->setStatusTip(tr("从当前位置继续，停在光标行（一次性断点，不进断点表）"));
+    const QTextCursor c = cursorForPosition(e->pos());
+    QAction* chosen = menu->exec(e->globalPos());
+    if (chosen == rtc) {
+        QTextCursor move = textCursor();
+        move.setPosition(c.position());
+        setTextCursor(move);
+        emit runToCursorRequested();
+    }
+    delete menu;
 }
 
 int IlEditor::SidebarWidth() const

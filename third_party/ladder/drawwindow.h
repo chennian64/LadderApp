@@ -15,6 +15,7 @@
 #include <QRegion>
 #include <QSet>
 #include <QString>
+#include <QVector>
 #include <set>
 #include <vector>
 #include <utility>
@@ -491,6 +492,8 @@ public:
     void DrawOnlineDiffRings(PainterPtr Hcr, int rungFilter = -1);
     // ---- 书签/断点：表头侧栏标记（书签编号牌 / 断点圆点）----
     void DrawRungMarks(PainterPtr Hcr, int rung, const QRectF &headerRect);
+    // 该梯级表头右缘有没有标记（打印保留区与绘制共用同一条判据）
+    bool RungHasMarginMarks(int rung) const;
     // ---- B-4/B: element-level breakpoints and the current execution
     // position (CODESYS BreakPointList / ChangeExecutionPosition keyed by
     // the element). Both paint as flat backplates UNDER the elements
@@ -760,6 +763,11 @@ public:
             if(rh.rung == rung) return ToWidget(rh.nameRect);
         return QRect();
     }
+    // 打印分幅的内容保留区（**内容坐标**，与绘制同一份几何）：元件外接框、
+    // 画出来的走线、梯级表头/注释的实际文字框。调用方负责缩放到导出位图像素
+    //（ToWidget × devicePixelRatio）。空表 = 还没绘制过 / 没有内容。
+    // CODESYS PrintAvoidElementsCut 按元素排切线；LD 此前只能退回像素探针。
+    QVector<QRect> ContentKeepOutRects() const;
     // 原地编辑表头文字（forComment=TRUE 编辑网络注释）
     void StartRungTextEdit(int rung, BOOL forComment);
     void CommitRungTextEdit();

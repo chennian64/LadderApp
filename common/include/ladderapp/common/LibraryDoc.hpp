@@ -29,6 +29,7 @@ struct LibraryDoc {
     std::string version;
     std::string vendor;
     std::string description;
+    std::vector<LibraryDep> dependencies;  // 该库依赖的库（导入期校验，见 LibraryVersion.hpp）
     std::vector<PouDoc> pous;  // FB/FUNCTION POU（PROGRAM 不进库）
     std::string stTypes;       // TYPE ... END_TYPE 声明源文本
     std::vector<VarDecl> globals;  // 库自带的全局变量表（VAR_GLOBAL，常量包常见）
@@ -47,13 +48,24 @@ struct LibraryImportResult {
 };
 
 // 把库并入工程：POU 拷入 doc.pous，TYPE 文本并入 doc.stTypes，成功后登记
-// LibraryRef 台账。整笔事务 —— 任何重名（POU/TYPE）都整体拒绝并返回 false，
-// err 列出全部冲突项：不做静默跳过，半进来的库既编不过也撤不干净。
+// LibraryRef 台账。整笔事务 —— 任何重名（POU/TYPE）、版本约束不满足、依赖缺失
+// 都整体拒绝并返回 false，err 列出全部冲突项：不做静默跳过，半进来的库既编不过
+// 也撤不干净。
+// constraint = 工程侧对该库记的版本约束（"" = 任意，老工程与"添加库"默认）；
+// lib.dependencies 必须在 doc 里已存在且满足各自约束（见 MissingLibraryDependencies）。
 bool ImportLibrary(const LibraryDoc& lib, const std::string& file, ProjectDoc& doc,
-                   LibraryImportResult& rep, std::string& err);
+                   LibraryImportResult& rep, std::string& err,
+                   const std::string& constraint = std::string());
 
 // 删除库：移除台账 ref、其 POU 与导入的 TYPE 块（未登记的不动）
 void RemoveLibrary(ProjectDoc& doc, const std::string& name);
+
+// 更新库 = "按台账撤掉旧内容 + 按新文件导入"两笔，但对外必须是一笔：
+// 在副本上做，成功了才写回。失败时 doc 一字不动 —— 否则"新版本不满足约束"这类
+// 拒绝会把工程里的旧库一起带走，用户看到的只是一句"更新被拒绝"，库却没了。
+// 台账上原有的版本约束（constraint）跟着新版本继续生效。
+bool UpdateLibrary(ProjectDoc& doc, const std::string& name, const LibraryDoc& lib,
+                   const std::string& file, LibraryImportResult& rep, std::string& err);
 
 const LibraryRef* FindLibrary(const ProjectDoc& doc, const std::string& name);
 

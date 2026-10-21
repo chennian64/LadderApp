@@ -1,14 +1,23 @@
 #include "SelfTest.h"
 
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
+#include <QComboBox>
+#include <QDialogButtonBox>   // 报警文本列表：不跑 exec，直接点 OK 收口
+#include <QDir>
 #include <QDropEvent>
 #include <QFile>
 #include <QGraphicsView>
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QJsonObject>
+#include <QJsonArray>
+#include <QLineEdit>
 #include <QMimeData>
 #include <QPainter>
+#include <QSettings>
+#include <QSpinBox>
+#include <QPushButton>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <cstdio>
 #include <cstdlib>
@@ -22,8 +31,14 @@
 #include "PouDeclPane.h"   // 接口 ST 编辑器自检（case 5t）：Decl()->isHidden()
 #include "PrintPaginate.h"   // print/export pagination (pure maths; case 5l)
 #include "SfcEditor.h"
+#include "SfcFlagPanel.h"     // Use=false 标志的「未启用」展示/置灰（批 AD 收尾）
 #include "EditorSettings.h"   // SFC 画布几何那六个数（case 5a2c 的选项判据）
 #include "StPouEditor.h"   // 接口/普通 POU 的 ST 分栏编辑器往返（case 5t）
+#include "VisualizationDialog.h"   // 多页编辑：切页判据（批 AJ）
+#include "AlarmConfigDialog.h"     // 报警类表：内建三档/改类写回/删被引用的类拒绝（批 AM）
+#include "AlarmTextListDialog.h"   // 文本列表：按报警名补行 + 多语言列（批 AT）
+#include "DeviceManager.h"         // AlarmGroupMatches：报警页按组过滤的纯规则（批 AN）
+#include "RecipeDialog.h"          // 配方组：参数表在组上，配方只是组内值集（批 AV）
 #include "StandardLibrary.h"   // StandardLibraryCatalog (criteria for the FBD insert catalog)
 #include "ldmicro.h"           // full definition of StCallPouInfo
 #include "circuit.h"      // 拖放自检：Circuit（选中态判定）
@@ -446,6 +461,58 @@ int RunSelfTest(const QString& samplePath)
                 std::fprintf(stderr, "selftest: 经典风格拖放插入 OK\n");
         }
 
+        // (a4) 打印分幅的坐标保留区（CODESYS PrintAvoidElementsCut 的 LD 面）：
+        //      元件框/走线/表头文字框来自同一份绘制几何；表头只收实际文字宽度
+        //      ——整行收进来会把每一列竖切线都挡死。grab() 先跑一趟绘制刷新登记。
+        {
+            dw->grab();
+            const QVector<QRect> keep = dw->ContentKeepOutRects();
+            if (keep.isEmpty()) {
+                fail("打印保留区为空（LD 页仍会退回像素探针）");
+            } else {
+                bool inBounds = true;
+                for (const QRect& r : keep) {
+                    const QRect v = dw->ToWidget(r);
+                    if (v.isEmpty() || v.left() < -8 || v.top() < -8 ||
+                        v.right() > dw->width() + 8 || v.bottom() > dw->height() + 8)
+                        inBounds = false;
+                }
+                if (!inBounds) fail("打印保留区超出画布范围（坐标换算错了）");
+
+                const QRect hdr = dw->RungNameRect(0);
+                int narrow = 0;
+                if (!hdr.isEmpty()) {
+                    for (const QRect& r : keep) {
+                        const QRect v = dw->ToWidget(r);
+                        if (v.center().y() < hdr.top() || v.center().y() > hdr.bottom())
+                            continue;
+                        if (v.width() > 0 && v.width() < hdr.width() / 2) ++narrow;
+                    }
+                }
+                if (narrow == 0)
+                    fail("打印保留区把梯级表头整行收进来了（竖向切线会被挡死）");
+
+                bool elemFound = false;
+                if (Circuit* c2 = mc.GetCircuit()) {
+                    auto& m2 = c2->GetDisplayMatrix();
+                    ElemLeaf* filler2 = c2->GetDisplayMatrixFiller();
+                    for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE && !elemFound; ++gy) {
+                        for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE && !elemFound; ++gx) {
+                            if (m2[gx][gy] == nullptr || m2[gx][gy] == filler2) continue;
+                            const QRect e =
+                                dw->LeafPixelRect(m2[gx][gy]).toAlignedRect();
+                            for (const QRect& r : keep)
+                                if (r.intersects(e)) { elemFound = true; break; }
+                        }
+                    }
+                }
+                if (!elemFound) fail("打印保留区里找不到任何元件框");
+                if (inBounds && narrow > 0 && elemFound)
+                    std::fprintf(stderr, "selftest: LD 打印保留区 OK（%d 框）\n",
+                                 int(keep.size()));
+            }
+        }
+
         // (c) 跨页剪贴板（CODESYS 语义）：剪贴板是 Circuit 的 static 成员，
         //     进程级共享——A 页复制、B 页粘贴应当可行。B 页用同一份工程
         //     JSON 新建独立 MainControl（独立程序，剪贴板共享）。
@@ -650,6 +717,8 @@ int RunSelfTest(const QString& samplePath)
         //     常闭触点被取反画成"导通"、线圈反而暗着；且 ldIn1 这类普通命名的位
         //     在浇灌快照时只落 _variables，重放的位操作读 _singleBitItems 恒 0，
         //     输入为 1 时又会整条反相。两个输入电平都要对，才能盖住这两处。
+        //     第三梯级是**取反线圈**：着色必须跟着流量而不是写出去的值 —— 绑值时
+        //     它恒与能量反相（ldIn1=0 → 值=1 → 画成得电），所以两个电平各判一次。
         {
             MainControl mc3;
             mc3.setWindowFlags(Qt::Widget);
@@ -664,6 +733,10 @@ int RunSelfTest(const QString& samplePath)
                     { "Type": 2, "Leafs": [
                         { "Type": 16, "Contacts": {"Name": "ldIn1", "Rising": 0, "Falling": 0, "Negated": 1} },
                         { "Type": 17, "Coil": {"Name": "ldQ2", "SetOnly": 0, "ResetOnly": 0, "Negated": 0} }
+                    ]},
+                    { "Type": 2, "Leafs": [
+                        { "Type": 16, "Contacts": {"Name": "ldIn1", "Rising": 0, "Falling": 0, "Negated": 0} },
+                        { "Type": 17, "Coil": {"Name": "ldQ3", "SetOnly": 0, "ResetOnly": 0, "Negated": 1} }
                     ]}
                 ]
             })");
@@ -688,7 +761,8 @@ int RunSelfTest(const QString& samplePath)
             };
             ElemLeaf* q1 = findLeaf(plc3, ELEM_COIL, QStringLiteral("ldQ1"));
             ElemLeaf* q2 = findLeaf(plc3, ELEM_COIL, QStringLiteral("ldQ2"));
-            if (sim3 == nullptr || q1 == nullptr || q2 == nullptr) {
+            ElemLeaf* q3 = findLeaf(plc3, ELEM_COIL, QStringLiteral("ldQ3"));
+            if (sim3 == nullptr || q1 == nullptr || q2 == nullptr || q3 == nullptr) {
                 fail("监视着色自检：专用两梯级未搭起来（找不到 Simulate/线圈叶）");
             } else {
                 sim3->PushMonitorValues({{"ldIn1", 0}}, {});
@@ -696,6 +770,9 @@ int RunSelfTest(const QString& samplePath)
                     fail("监视着色自检：ldIn1=0 时常闭触点应导通（ldQ2 通电），poweredAfter=0");
                 else if (q1->poweredAfter)
                     fail("监视着色自检：ldIn1=0 时常开触点应断开（ldQ1 失电），poweredAfter=1");
+                else if (q3->poweredAfter)
+                    fail("监视着色自检：ldIn1=0 时取反线圈不得显示得电（能量为 0，"
+                         "虽然写出去的值是 1），poweredAfter=1");
                 else
                     std::fprintf(stderr, "selftest: 在线监视常闭/常开着色（输入 0）OK\n");
                 sim3->PushMonitorValues({{"ldIn1", 1}}, {});
@@ -703,6 +780,9 @@ int RunSelfTest(const QString& samplePath)
                     fail("监视着色自检：ldIn1=1 时常开触点应导通（ldQ1 通电），poweredAfter=0");
                 else if (q2->poweredAfter)
                     fail("监视着色自检：ldIn1=1 时常闭触点应断开（ldQ2 失电），poweredAfter=1");
+                else if (!q3->poweredAfter)
+                    fail("监视着色自检：ldIn1=1 时取反线圈应显示得电（能量到了，"
+                         "只是写出去的值取反为 0），poweredAfter=0");
                 else
                     std::fprintf(stderr, "selftest: 在线监视常闭/常开着色（输入 1）OK\n");
                 sim3->ClearMonitorValues();
@@ -1242,6 +1322,310 @@ int RunSelfTest(const QString& samplePath)
                 if (qAbs(linkSum() - links0) > 0.5)
                     fail("SFC 几何选项回默认后连线没回到原位");
             }
+        }
+
+        // ---- SFC 文本字体（对侧 [E]TextOptionsHelper：独立于 ST/IL 编辑器字体）----
+        // 判据走完整链：SfcEditor 出生时把 EditorSettings 的字体套到场景；改设置
+        // 经 NotifyEditors 广播后场景字体跟着换。只断字体本身，不碰几何常量。
+        {
+            const QString oldFam = ladderapp::EditorSettings::SfcFontFamily();
+            const int oldSize = ladderapp::EditorSettings::SfcFontPointSize();
+            SfcEditor ed;
+            auto* sc = ed.findChild<SfcScene*>();
+            if (sc == nullptr) {
+                fail("SFC 文本字体判据拿不到场景");
+            } else if (sc->font().family() != oldFam ||
+                       sc->font().pointSize() != oldSize) {
+                fail("SFC 场景出生时没套上独立文本字体");
+            } else {
+                ladderapp::EditorSettings::SetSfcFont(QStringLiteral("Courier New"), 13);
+                ladderapp::EditorSettings::NotifyEditors();
+                if (sc->font().family() != QStringLiteral("Courier New") ||
+                    sc->font().pointSize() != 13)
+                    fail("SFC 文本字体改了没广播到画布");
+                // 脏值收口：字号越界夹到 32，空族回落系统定宽字体
+                ladderapp::EditorSettings::SetSfcFont(QString(), 99);
+                if (ladderapp::EditorSettings::SfcFontPointSize() != 32 ||
+                    ladderapp::EditorSettings::SfcFontFamily().isEmpty())
+                    fail("SFC 文本字体没做越界/空族收口");
+            }
+            ladderapp::EditorSettings::SetSfcFont(oldFam, oldSize);
+            ladderapp::EditorSettings::NotifyEditors();
+        }
+
+        // ---- SFC 选项页剩余两项：ActionRefMethod / BooleanForegroundColor ----
+        // 反编译判据：动作插入方式 0=链接 / 1=内嵌 / 2=询问，缺省 2
+        // （[E]SFCEditor.cs:2884-2907、OptionsHelper.StepActionsDefaultInsertionMethod）；
+        // 布尔前景色只套到"转换名 trim 后恰为 TRUE/FALSE"的文本
+        // （[E]SFCCellLayouter.cs:499-503），缺省 Olive。对侧的 Background/FontStyle
+        // 两个键没有接线，本端不造。
+        {
+            const bool hadMethod =
+                QSettings().contains(QStringLiteral("editor/sfcActionRefMethod"));
+            const bool hadColor =
+                QSettings().contains(QStringLiteral("editor/sfcBooleanColor"));
+            const int oldMethod = ladderapp::EditorSettings::SfcActionRefMethod();
+            const QColor oldColor = ladderapp::EditorSettings::SfcBooleanColor();
+
+            if (!hadMethod && oldMethod != 2)
+                fail("SFC ActionRefMethod 缺省不是 2（每次询问）");
+            ladderapp::EditorSettings::SetSfcActionRefMethod(99);
+            if (ladderapp::EditorSettings::SfcActionRefMethod() != 2)
+                fail("SFC ActionRefMethod 越界没收口到 2");
+            ladderapp::EditorSettings::SetSfcActionRefMethod(-1);
+            if (ladderapp::EditorSettings::SfcActionRefMethod() != 0)
+                fail("SFC ActionRefMethod 越界没收口到 0");
+
+            const QColor olive(0x80, 0x80, 0x00);
+            if (!hadColor && oldColor != olive)
+                fail("SFC 布尔字面量缺省色不是 Olive");
+
+            ladderapp::SfcChart src;
+            ladderapp::SfcStep a;
+            a.id = "s0"; a.name = "Step0"; a.initial = true;
+            ladderapp::SfcStep b;
+            b.id = "s1"; b.name = "Step1"; b.y = 200;
+            ladderapp::SfcStep c;
+            c.id = "s2"; c.name = "Step2"; c.y = 400;
+            src.steps = {a, b, c};
+            src.transitions.push_back({"tTrue", {"s0"}, {"s1"}, "  true ", 0, "", false});
+            src.transitions.push_back({"tExpr", {"s1"}, {"s2"}, "A AND B", 0, "", false});
+            SfcScene scene;
+            scene.LoadChart(src);
+            SfcTransitionItem* tt = scene.transById(QStringLiteral("tTrue"));
+            SfcTransitionItem* te = scene.transById(QStringLiteral("tExpr"));
+            if (tt == nullptr || te == nullptr) {
+                fail("SFC 布尔字面量判据找不到转换图元");
+            } else {
+                ladderapp::EditorSettings::SetSfcBooleanColor(olive);
+                if (tt->conditionColor() != olive)
+                    fail("SFC 转换条件 TRUE 没用布尔字面量颜色");
+                const QColor exprColor = te->conditionColor();
+                if (exprColor == olive)
+                    fail("SFC 普通转换条件误用了布尔字面量颜色");
+                const QColor red(0xC0, 0x10, 0x10);
+                ladderapp::EditorSettings::SetSfcBooleanColor(red);
+                ladderapp::EditorSettings::NotifyEditors();
+                if (tt->conditionColor() != red)
+                    fail("SFC 布尔字面量颜色改了没生效");
+                if (te->conditionColor() != exprColor)
+                    fail("SFC 布尔字面量颜色波及了普通转换条件");
+            }
+            ladderapp::EditorSettings::SetSfcActionRefMethod(oldMethod);
+            ladderapp::EditorSettings::SetSfcBooleanColor(oldColor);
+            ladderapp::EditorSettings::NotifyEditors();
+        }
+
+        // ---- SFC 属性列（PropertyWidth + Show.<类>.<属性>.Name/Value）与
+        //      CalcActiveTransOnly 的在线监视格 ----
+        // 对侧口径：Show.Value 是主开关（[E]SFCCellGenerator.cs:32-68 只在 Value
+        // 为真时创建 property cell，Name 才跟着生效）；PropertyWidth 是该列宽度
+        //（[E]SFCCellLayouter.LayoutPropertyCell）。CalcActiveTransOnly 在线时给
+        // 转换挂 <转换>__ 监视格，取值 = 源步全部激活（[E]SFCCellLayouter.cs:489-492、
+        // [O]SFCImplementationsCollector.cs:257-265），离线时不出现。
+        {
+            namespace ES = ladderapp::EditorSettings;
+            const bool hadW =
+                QSettings().contains(QStringLiteral("editor/sfcPropertyWidth"));
+            const int oldW = ES::SfcPropertyWidth();
+            std::vector<std::pair<QString, QString>> defs;
+            std::vector<std::pair<bool, bool>> oldShows;
+            for (const auto& d : ES::SfcPropertyDefs()) {
+                const QString c = QString::fromLatin1(d.cls);
+                const QString a = QString::fromLatin1(d.attr);
+                defs.push_back({c, a});
+                oldShows.push_back({ES::SfcShowPropertyName(c, a),
+                                    ES::SfcShowPropertyValue(c, a)});
+                ES::SetSfcShowProperty(c, a, false, false);
+            }
+            if (!hadW && oldW != 120)
+                fail("SFC PropertyWidth 缺省不是 120");
+
+            ladderapp::SfcChart src;
+            ladderapp::SfcStep a;
+            a.id = "s0"; a.name = "Step0"; a.initial = true;
+            a.comment = "init step";
+            a.minTime = "T#1s";
+            a.timeout = "T#5s"; a.timeoutFlag = "Tmo";
+            a.entryAction = "EntryE"; a.exitAction = "ExitX";
+            ladderapp::SfcStep b;
+            b.id = "s1"; b.name = "Step1"; b.y = 200;
+            ladderapp::SfcStep c;
+            c.id = "s2"; c.name = "Step2"; c.x = 220; c.y = 400;
+            src.steps = {a, b, c};
+            ladderapp::SfcTransition t1;
+            t1.id = "t1"; t1.from = {"s0"}; t1.to = {"s1"};
+            t1.condition = "TRUE"; t1.comment = "go";
+            ladderapp::SfcTransition t2;
+            t2.id = "t2"; t2.from = {"s0", "s2"}; t2.to = {"s1"};
+            t2.condition = "A";
+            src.transitions = {t1, t2};
+            if (src.calcActiveTransOnly)
+                fail("SFC CalcActiveTransOnly 缺省不是关");
+            src.calcActiveTransOnly = true;   // per-POU 生成码选项（随图）
+            SfcScene scene;
+            scene.LoadChart(src);
+            SfcStepItem* si = scene.stepById(QStringLiteral("s0"));
+            SfcTransitionItem* ti = scene.transById(QStringLiteral("t1"));
+            SfcTransitionItem* tm = scene.transById(QStringLiteral("t2"));
+            if (si == nullptr || ti == nullptr || tm == nullptr) {
+                fail("SFC 属性列判据找不到图元");
+            } else {
+                // Value 全关：即便属性有值也不占列（Name 单独打开无效）
+                if (!si->propertyTexts().empty() || !ti->propertyTexts().empty())
+                    fail("SFC 属性列在 Show.Value 全关时不应产生文本");
+                ES::SetSfcShowProperty(QStringLiteral("Step"),
+                                       QStringLiteral("Comment"), true, false);
+                if (!si->propertyTexts().empty())
+                    fail("SFC 属性列 Name 单独打开就出现了文本（Value 才是主开关）");
+                ES::SetSfcShowProperty(QStringLiteral("Step"),
+                                       QStringLiteral("Comment"), false, true);
+                {
+                    const auto texts = si->propertyTexts();
+                    if (texts.size() != 1 || texts[0] != QStringLiteral("init step"))
+                        fail("SFC 步注释未按 Value 显示（未开 Name 时不应带前缀）");
+                }
+                ES::SetSfcShowProperty(QStringLiteral("Step"),
+                                       QStringLiteral("Comment"), true, true);
+                {
+                    const auto texts = si->propertyTexts();
+                    if (texts.size() != 1 ||
+                        texts[0] != QStringLiteral("Comment: init step"))
+                        fail("SFC 属性列 Show.Name 没加「属性名: 」前缀");
+                }
+                // 其余五个步属性：逐个打开都能取到值
+                ES::SetSfcShowProperty(QStringLiteral("Step"),
+                                       QStringLiteral("MinTime"), false, true);
+                ES::SetSfcShowProperty(QStringLiteral("Step"),
+                                       QStringLiteral("MaxTime"), false, true);
+                ES::SetSfcShowProperty(QStringLiteral("Step"),
+                                       QStringLiteral("EntryAction"), false, true);
+                ES::SetSfcShowProperty(QStringLiteral("Step"),
+                                       QStringLiteral("ExitAction"), false, true);
+                {
+                    QString joined;
+                    for (const QString& t : si->propertyTexts()) joined += t + QLatin1Char('|');
+                    if (!joined.contains(QStringLiteral("T#1s")) ||
+                        !joined.contains(QStringLiteral("T#5s")) ||
+                        !joined.contains(QStringLiteral("EntryE")) ||
+                        !joined.contains(QStringLiteral("ExitX")))
+                        fail("SFC 步属性列缺 MinTime/MaxTime/Entry/Exit 项");
+                }
+                ES::SetSfcPropertyWidth(120);
+                const qreal w120 = si->boundingRect().width();
+                ES::SetSfcPropertyWidth(200);
+                if (si->boundingRect().width() - w120 != 80.0)
+                    fail("SFC PropertyWidth 没按属性列宽生效（步）");
+                // 转换的 Comment 同一主开关口径
+                ES::SetSfcShowProperty(QStringLiteral("Transition"),
+                                       QStringLiteral("Comment"), false, true);
+                ES::SetSfcPropertyWidth(120);
+                const qreal t120 = ti->boundingRect().width();
+                ES::SetSfcPropertyWidth(200);
+                {
+                    const auto texts = ti->propertyTexts();
+                    if (texts.size() != 1 || texts[0] != QStringLiteral("go"))
+                        fail("SFC 转换注释未按 Value 显示");
+                    if (ti->boundingRect().width() - t120 != 80.0)
+                        fail("SFC PropertyWidth 没按属性列宽生效（转换）");
+                }
+                // CalcActiveTransOnly（per-POU）：离线不出现；在线时 = 源步全部激活
+                scene.setOnlineActive(false);
+                {
+                    // ti 的注释格仍在（属性列不是只有监视格）；监视格本身不得出现。
+                    const auto offTexts = ti->propertyTexts();
+                    if (offTexts.size() != 1 || !tm->propertyTexts().empty())
+                        fail("SFC 转换监视格在离线时出现了");
+                }
+                scene.setOnlineActive(true);
+                {
+                    const auto texts = ti->propertyTexts();
+                    if (texts.empty() || texts.back() != QStringLiteral("FALSE"))
+                        fail("SFC 转换监视格在线无激活步时不是 FALSE");
+                }
+                scene.setLiveSteps({QStringLiteral("step0")});
+                {
+                    const auto texts = ti->propertyTexts();
+                    const auto mtexts = tm->propertyTexts();
+                    if (texts.empty() || texts.back() != QStringLiteral("TRUE"))
+                        fail("SFC 单源转换监视格：源步激活应为 TRUE");
+                    if (mtexts.empty() || mtexts.back() != QStringLiteral("FALSE"))
+                        fail("SFC 多源转换监视格：缺一个源步激活不应为 TRUE");
+                }
+                scene.setLiveSteps({QStringLiteral("step0"), QStringLiteral("step2")});
+                {
+                    const auto texts = tm->propertyTexts();
+                    if (texts.empty() || texts.back() != QStringLiteral("TRUE"))
+                        fail("SFC 多源转换监视格：源步全激活应为 TRUE");
+                }
+                scene.SetCalcActiveTransOnly(false);
+                if (!tm->propertyTexts().empty())
+                    fail("SFC CalcActiveTransOnly 关掉后监视格还在");
+            }
+            ES::SetSfcPropertyWidth(oldW);
+            for (size_t i = 0; i < defs.size(); ++i)
+                ES::SetSfcShowProperty(defs[i].first, defs[i].second,
+                                       oldShows[i].first, oldShows[i].second);
+            ES::NotifyEditors();
+        }
+
+        // ---- SFC 运行期标志的 per-POU 配置（Use/Declare 两档）----
+        // 编辑器路线：配置随图装进画布、对话框确定后写回 Chart()（= 存盘与撤销
+        // 快照那一份）、JSON 往返不丢。编译期裁剪与 Declare 兜底由 sfc_test 22i 判。
+        {
+            ladderapp::SfcChart c;
+            ladderapp::SfcStep s;
+            s.id = "s0"; s.name = "Step0"; s.initial = true;
+            c.steps = {s};
+            c.flags["SFCInit"] = {true, false};
+            c.calcActiveTransOnly = true;
+            SfcScene scene;
+            scene.LoadChart(c);
+            if (!scene.calcActiveTransOnly())
+                fail("SFC CalcActiveTransOnly 没随图装进画布");
+            auto opts = scene.FlagOptions();
+            const auto it = opts.find("SFCInit");
+            if (it == opts.end() || !it->second.use || it->second.declare)
+                fail("SFC 标志配置没随图装进画布");
+            if (!scene.DisabledFlagNames().isEmpty())
+                fail("SFC 未启用标志表：缺省全开时不该有名字");
+            opts["SFCInit"] = {false, true};
+            scene.SetFlagOptions(opts);
+            const QSet<QString> off = scene.DisabledFlagNames();
+            if (off.size() != 1 || !off.contains(QStringLiteral("sfcinit")))
+                fail("SFC 未启用标志表没有跟着 Use 走（标志面板的值列/按钮要用它）");
+            const ladderapp::SfcChart back = scene.Chart();
+            const auto bit = back.flags.find("SFCInit");
+            if (bit == back.flags.end() || bit->second.use || !bit->second.declare)
+                fail("SFC 标志配置没写回 Chart()");
+            if (!back.calcActiveTransOnly)
+                fail("SFC CalcActiveTransOnly 没写回 Chart()");
+            std::string jerr;
+            ladderapp::SfcChart parsed;
+            if (!ladderapp::SfcFromJson(ladderapp::SfcToJson(back), parsed, jerr) ||
+                parsed.flags.find("SFCInit") == parsed.flags.end())
+                fail("SFC 标志配置过不了 JSON 往返");
+            if (!parsed.calcActiveTransOnly)
+                fail("SFC CalcActiveTransOnly 过不了 JSON 往返");
+        }
+
+        // ---- 标志面板：Use=false 的行写「未启用」并灰掉输入钮，清掉后复原 ----
+        {
+            SfcFlagPanel panel;
+            panel.SetUnusedFlags({QStringLiteral("SFCPause")});
+            panel.FeedFrame(QStringLiteral("SfcMain"), {}, {});
+            QPushButton* setBtn = panel.SetButtonOf("SFCPause");
+            QPushButton* clrBtn = panel.ClearButtonOf("SFCPause");
+            if (panel.ValueTextOf("SFCPause") != QStringLiteral("未启用") ||
+                setBtn == nullptr || setBtn->isEnabled() ||
+                clrBtn == nullptr || clrBtn->isEnabled() ||
+                panel.ValueTextOf("SFCError") == QStringLiteral("未启用"))
+                fail("SFC 标志面板没按「未启用」展示/置灰");
+            panel.SetUnusedFlags({});
+            panel.FeedFrame(QStringLiteral("SfcMain"), {}, {});
+            if (panel.ValueTextOf("SFCPause") != QStringLiteral("—") ||
+                setBtn == nullptr || !setBtn->isEnabled())
+                fail("SFC 标志面板清掉未启用后没复原");
         }
 
         // ---- 动作挂接的插入位次（对侧只有"贴着焦点插"，没有上移/下移命令）----
@@ -3263,6 +3647,782 @@ int RunSelfTest(const QString& samplePath)
         expectName("2speed", "");                // 数字开头不是标识符
         if (failures == before)
             std::fprintf(stderr, "selftest: 写值格判据 OK\n");
+    }
+
+    // 5u) Visualization pages: switching shows that page's own elements and does not
+    // write the project (only an edit commits); an empty project starts with one
+    // in-memory page instead of an empty selector.
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc vdoc;
+        ladderapp::HmiPage p1;
+        p1.name = "Main";
+        p1.elements.resize(2);
+        ladderapp::HmiPage p2;
+        p2.name = "Detail";
+        p2.elements.resize(1);
+        vdoc.visualizations.pages = {p1, p2};
+        VisualizationDialog dlg(vdoc, nullptr, nullptr, /*embedded=*/true);
+        auto* combo = dlg.findChild<QComboBox*>(QStringLiteral("visuPages"));
+        auto* canvas = dlg.findChild<HmiCanvas*>();
+        if (combo == nullptr || canvas == nullptr) {
+            fail("可视化多页：找不到画面下拉框/画布");
+        } else {
+            if (combo->count() != 2) fail("可视化多页：画面数不是 2");
+            if (combo->itemText(0) != QStringLiteral("Main") ||
+                combo->itemText(1) != QStringLiteral("Detail"))
+                fail("可视化多页：画面名不对");
+            if (dlg.ElementCount() != 2 || canvas->ElementCount() != 2)
+                fail("可视化多页：第一页元素数不对");
+            int emitted = 0;
+            QObject::connect(&dlg, &VisualizationDialog::visualizationChanged,
+                             [&emitted](const ladderapp::VisualizationConfig&) {
+                                 ++emitted;
+                             });
+            combo->setCurrentIndex(1);
+            if (dlg.ElementCount() != 1 || canvas->ElementCount() != 1)
+                fail("可视化多页：切页后画布元素数不对");
+            if (emitted != 0) fail("可视化多页：切页不应写入工程");
+            combo->setCurrentIndex(0);
+            if (dlg.ElementCount() != 2 || canvas->ElementCount() != 2)
+                fail("可视化多页：切回后画布元素数不对");
+        }
+        ladderapp::ProjectDoc empty;
+        VisualizationDialog blank(empty, nullptr, nullptr, /*embedded=*/true);
+        auto* blankCombo = blank.findChild<QComboBox*>(QStringLiteral("visuPages"));
+        if (blankCombo == nullptr || blankCombo->count() != 1)
+            fail("可视化多页：空工程应有 1 个内存画面");
+        if (failures == before) std::fprintf(stderr, "selftest: 可视化多页 OK\n");
+    }
+
+    // 5u2) 报警表/横幅：元素不绑变量、数据来自 GetAlarms；组过滤/活动历史/横幅准则
+    // 逐字段写回。纯函数另测取词与"最新/最重要"选择，不依赖在线设备。
+    {
+        const int before = failures;
+        QJsonObject r1{{QStringLiteral("name"), QStringLiteral("A")},
+                       {QStringLiteral("message"), QStringLiteral("甲")},
+                       {QStringLiteral("class"), QStringLiteral("Warning")},
+                       {QStringLiteral("group"), QStringLiteral("Line1")},
+                       {QStringLiteral("priority"), 30},
+                       {QStringLiteral("active"), true},
+                       {QStringLiteral("acked"), false},
+                       {QStringLiteral("activeSinceMs"), 100.0},
+                       {QStringLiteral("readable"), true},
+                       {QStringLiteral("value"), 1.0}};
+        QJsonObject r2{{QStringLiteral("name"), QStringLiteral("B")},
+                       {QStringLiteral("message"), QStringLiteral("乙")},
+                       {QStringLiteral("class"), QStringLiteral("Error")},
+                       {QStringLiteral("group"), QString()},
+                       {QStringLiteral("priority"), 10},
+                       {QStringLiteral("active"), true},
+                       {QStringLiteral("acked"), true},
+                       {QStringLiteral("activeSinceMs"), 50.0},
+                       {QStringLiteral("readable"), true},
+                       {QStringLiteral("value"), 2.0}};
+        QJsonObject ev1{{QStringLiteral("name"), QStringLiteral("A")},
+                        {QStringLiteral("message"), QStringLiteral("甲")},
+                        {QStringLiteral("group"), QStringLiteral("Line1")},
+                        {QStringLiteral("priority"), 30},
+                        {QStringLiteral("event"), QStringLiteral("raised")},
+                        {QStringLiteral("wallClock"), QStringLiteral("2026-10-21 10:00:00.000")}};
+        QJsonObject ev2{{QStringLiteral("name"), QStringLiteral("B")},
+                        {QStringLiteral("message"), QStringLiteral("乙")},
+                        {QStringLiteral("group"), QString()},
+                        {QStringLiteral("priority"), 50},
+                        {QStringLiteral("event"), QStringLiteral("cleared")},
+                        {QStringLiteral("wallClock"), QStringLiteral("2026-10-21 10:01:00.000")}};
+        QJsonObject reply{{QStringLiteral("alarms"), QJsonArray{r1, r2}},
+                          {QStringLiteral("events"), QJsonArray{ev1, ev2}}};
+        std::vector<HmiAlarmItem> live;
+        std::vector<HmiAlarmItem> events;
+        QString why;
+        if (!ParseHmiAlarmData(reply, live, events, &why))
+            fail("报警可视化：GetAlarms 回包解析失败");
+        if (live.size() != 2 || events.size() != 2)
+            fail("报警可视化：解析出的行数不对");
+        if (HmiVisibleAlarms(live, QStringLiteral("__All")).size() != 2)
+            fail("报警可视化：__All 没包含全部活动/待确认");
+        if (HmiVisibleAlarms(live, QStringLiteral("__none")).size() != 1)
+            fail("报警可视化：__none 没只留未分组");
+        if (HmiVisibleEvents(events, QStringLiteral("Line1")).size() != 1)
+            fail("报警可视化：历史按组过滤不对");
+        const auto allEvents = HmiVisibleEvents(events, QStringLiteral("__All"));
+        if (allEvents.size() != 2 || allEvents[0].name != QStringLiteral("B"))
+            fail("报警可视化：历史事件没有按最新在前排");
+        ladderapp::HmiElement banner;
+        banner.type = ladderapp::HmiElementType::AlarmBanner;
+        banner.alarmFilter = "__All";
+        banner.bannerCriterion = ladderapp::HmiAlarmBannerCriterion::Newest;
+        const HmiAlarmItem* pick = HmiPickBanner(live, events, banner);
+        if (pick == nullptr || pick->name != QStringLiteral("A"))
+            fail("报警可视化：最新横幅没选最近激活的那条");
+        banner.bannerCriterion = ladderapp::HmiAlarmBannerCriterion::MostImportant;
+        pick = HmiPickBanner(live, events, banner);
+        if (pick == nullptr || pick->name != QStringLiteral("B"))
+            fail("报警可视化：最重要横幅没选优先级数值最小的那条");
+        banner.alarmHistory = true;
+        pick = HmiPickBanner(live, events, banner);
+        if (pick == nullptr || pick->name != QStringLiteral("A"))
+            fail("报警可视化：历史最重要没选对");
+        banner.bannerCriterion = ladderapp::HmiAlarmBannerCriterion::Newest;
+        pick = HmiPickBanner(live, events, banner);
+        if (pick == nullptr || pick->name != QStringLiteral("B"))
+            fail("报警可视化：历史最新没选最后一条事件");
+        banner.alarmHistory = false;
+        banner.alarmFilter = "__none";
+        pick = HmiPickBanner(live, events, banner);
+        if (pick == nullptr || pick->name != QStringLiteral("B"))
+            fail("报警可视化：__none 横幅选错");
+
+        // 对话框：无变量也能加报警元素；属性写回；空过滤串拒绝
+        ladderapp::ProjectDoc vdoc;
+        VisualizationDialog dlg(vdoc, nullptr, nullptr, /*embedded=*/true);
+        auto* type = dlg.findChild<QComboBox*>(QStringLiteral("visuType"));
+        auto* add = dlg.findChild<QPushButton*>(QStringLiteral("visuAdd"));
+        auto* filter = dlg.findChild<QLineEdit*>(QStringLiteral("visuAlarmFilter"));
+        auto* mode = dlg.findChild<QComboBox*>(QStringLiteral("visuAlarmMode"));
+        auto* criterion = dlg.findChild<QComboBox*>(QStringLiteral("visuBannerCriterion"));
+        if (type == nullptr || add == nullptr || filter == nullptr || mode == nullptr ||
+            criterion == nullptr) {
+            fail("报警可视化：找不到类型/添加/报警属性控件");
+        } else {
+            int emitted = 0;
+            ladderapp::VisualizationConfig last;
+            QObject::connect(&dlg, &VisualizationDialog::visualizationChanged,
+                             [&](const ladderapp::VisualizationConfig& cfg) {
+                                 ++emitted;
+                                 last = cfg;
+                             });
+            type->setCurrentIndex(type->findData(int(ladderapp::HmiElementType::AlarmTable)));
+            add->click();
+            if (emitted == 0 || last.pages.empty() || last.pages[0].elements.empty())
+                fail("报警可视化：报警表没写回工程");
+            if (!last.pages.empty() && !last.pages[0].elements.empty()) {
+                const auto& e = last.pages[0].elements.back();
+                if (e.type != ladderapp::HmiElementType::AlarmTable || !e.var.empty())
+                    fail("报警可视化：报警表不该要求绑定变量");
+                if (e.alarmFilter != "__All" || e.alarmHistory)
+                    fail("报警可视化：报警表默认过滤/模式不对");
+            }
+            filter->setText(QStringLiteral("Line1"));
+            if (last.pages.empty() || last.pages[0].elements.empty() ||
+                last.pages[0].elements.back().alarmFilter != "Line1")
+                fail("报警可视化：报警组过滤没写回");
+            const int beforeBad = emitted;
+            filter->setText(QString());
+            if (emitted != beforeBad)
+                fail("报警可视化：空过滤串竟然写入了工程");
+            filter->setText(QStringLiteral("__All"));
+
+            type->setCurrentIndex(type->findData(int(ladderapp::HmiElementType::AlarmBanner)));
+            add->click();
+            criterion->setCurrentIndex(
+                criterion->findData(int(ladderapp::HmiAlarmBannerCriterion::MostImportant)));
+            mode->setCurrentIndex(mode->findData(1));   // 历史事件
+            if (last.pages.empty() || last.pages[0].elements.size() < 2)
+                fail("报警可视化：横幅没写回工程");
+            if (!last.pages.empty() && last.pages[0].elements.size() >= 2) {
+                const auto& e = last.pages[0].elements.back();
+                if (e.type != ladderapp::HmiElementType::AlarmBanner ||
+                    e.bannerCriterion != ladderapp::HmiAlarmBannerCriterion::MostImportant ||
+                    !e.alarmHistory)
+                    fail("报警可视化：横幅准则/历史模式没写回");
+            }
+        }
+        // 画布真实渲染一次（离屏 grab）：表格/横幅的排布与配色由人眼复核，
+        // 判据至少钉住"能画出来且不崩"。文件落在临时目录，跑完可直接打开。
+        {
+            HmiCanvas canvas;
+            ladderapp::HmiPage vp;
+            vp.width = 800;
+            vp.height = 480;
+            ladderapp::HmiElement t;
+            t.type = ladderapp::HmiElementType::AlarmTable;
+            t.x = 20; t.y = 20; t.w = 380; t.h = 180;
+            t.text = "报警";
+            ladderapp::HmiElement b;
+            b.type = ladderapp::HmiElementType::AlarmBanner;
+            b.x = 20; b.y = 220; b.w = 380; b.h = 40;
+            ladderapp::HmiElement h;
+            h.type = ladderapp::HmiElementType::AlarmTable;
+            h.x = 20; h.y = 280; h.w = 520; h.h = 150;
+            h.text = "报警历史";
+            h.alarmHistory = true;
+            vp.elements = {t, b, h};
+            canvas.setPage(vp);
+            canvas.setAlarmData(live, events, true);
+            const QString shot =
+                QDir::tempPath() + QStringLiteral("/ladderapp_visu_alarm_selftest.png");
+            if (!canvas.grab().save(shot))
+                fail("报警可视化：画布出图失败");
+            else
+                std::fprintf(stderr, "selftest: 报警可视化出图 %s\n",
+                             shot.toLocal8Bit().constData());
+        }
+        // 解析坏形状要明确失败，不能画成空表
+        QJsonObject bad{{QStringLiteral("alarms"), QStringLiteral("nope")}};
+        if (ParseHmiAlarmData(bad, live, events, &why))
+            fail("报警可视化：坏 alarms 形状被当成空表");
+        if (failures == before) std::fprintf(stderr, "selftest: 报警可视化元素 OK\n");
+    }
+
+    // 5v) Alarm classes are an object table, not a label: the built-in three show up
+    // even when the project has no class table, editing one writes the whole table back,
+    // and deleting a class that alarms still reference is refused (no silent rebind).
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc adoc;
+        ladderapp::AlarmDef a1;
+        a1.name = "A1";
+        a1.var = "G";
+        ladderapp::AlarmDef a2;
+        a2.name = "A2";
+        a2.var = "G";
+        a2.className = "Warning";
+        adoc.alarms.ungrouped = {a1, a2};
+        AlarmConfigDialog dlg(adoc, nullptr, /*embedded=*/true);
+        auto* classes = dlg.findChild<QTableWidget*>(QStringLiteral("alarmClassTable"));
+        auto* addClassBtn = dlg.findChild<QPushButton*>(QStringLiteral("alarmClassAdd"));
+        auto* delClassBtn = dlg.findChild<QPushButton*>(QStringLiteral("alarmClassRemove"));
+        if (classes == nullptr || addClassBtn == nullptr || delClassBtn == nullptr) {
+            fail("报警类表：找不到类表或按钮");
+        } else {
+            if (dlg.ClassCount() != 3) fail("报警类表：内建三档没有显示出来");
+            if (classes->item(0, 0)->text() != QStringLiteral("Error") ||
+                classes->item(0, 1)->text() != QStringLiteral("10"))
+                fail("报警类表：第一档的名字/优先级不是 Error/10");
+            if (classes->cellWidget(0, 3) == nullptr)
+                fail("报警类表：确认方式没给控件");
+            int emitted = 0;
+            ladderapp::AlarmConfig last;
+            QObject::connect(&dlg, &AlarmConfigDialog::alarmsChanged,
+                             [&](const ladderapp::AlarmConfig& cfg) {
+                                 ++emitted;
+                                 last = cfg;
+                             });
+            // 改优先级 = 类表不再是"没动过"，整表写回工程
+            classes->item(0, 1)->setText(QStringLiteral("5"));
+            if (emitted == 0) fail("报警类表：改优先级没写入工程");
+            if (last.classes.size() != 3 || last.classes[0].priority != 5)
+                fail("报警类表：写回的类表内容不对");
+            // 加一档
+            addClassBtn->click();
+            if (dlg.ClassCount() != 4) fail("报警类表：添加类没多一行");
+            // 删掉仍被引用的档：拒绝写入（报警行还在指它）
+            emitted = 0;
+            classes->selectRow(1);   // Warning：A2 正引用着
+            delClassBtn->click();
+            if (emitted != 0) fail("报警类表：删掉被引用的类不该写入");
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 报警类表 OK\n");
+    }
+
+    // 5w) Alarm groups are containers: a row lives inside its group, so the group table
+    // writes back nested, a dangling group name (renamed under the rows' feet) is refused,
+    // and the filter rules stay pure functions. Deleting a group that still holds rows is
+    // gated by a modal confirm — not clickable here, so this covers the empty-group path.
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc gdoc;
+        ladderapp::AlarmDef a1;
+        a1.name = "A1";
+        a1.var = "G";
+        ladderapp::AlarmDef a2;
+        a2.name = "A2";
+        a2.var = "G";
+        gdoc.alarms.groups = {ladderapp::AlarmGroupDef{"Pumps", {a1}}};
+        gdoc.alarms.ungrouped = {a2};
+        AlarmConfigDialog dlg(gdoc, nullptr, /*embedded=*/true);
+        auto* groups = dlg.findChild<QTableWidget*>(QStringLiteral("alarmGroupTable"));
+        auto* addBtn = dlg.findChild<QPushButton*>(QStringLiteral("alarmGroupAdd"));
+        auto* delBtn = dlg.findChild<QPushButton*>(QStringLiteral("alarmGroupRemove"));
+        auto* rows = dlg.findChild<QTableWidget*>(QStringLiteral("alarmConfigTable"));
+        if (groups == nullptr || addBtn == nullptr || delBtn == nullptr || rows == nullptr) {
+            fail("报警组表：找不到组表或按钮");
+        } else {
+            if (dlg.GroupCount() != 1) fail("报警组表：已有组没显示出来");
+            if (groups->item(0, 0)->text() != QStringLiteral("Pumps"))
+                fail("报警组表：组名不对");
+            if (rows->rowCount() != 2) fail("报警组表：报警行数不对（组里的行也要显示）");
+            // 组是容器，但界面上仍是一张表：行的组下拉要带着它所属的组
+            bool shownInGroup = false;
+            for (int r = 0; r < rows->rowCount(); ++r) {
+                auto* name = rows->item(r, 1);
+                auto* box = qobject_cast<QComboBox*>(rows->cellWidget(r, 8));   // ColGroup
+                if (name != nullptr && name->text() == QStringLiteral("A1") && box != nullptr &&
+                    box->currentData().toString() == QStringLiteral("Pumps"))
+                    shownInGroup = true;
+            }
+            if (!shownInGroup) fail("报警组表：组里的行没有落回它的组下拉");
+            int emitted = 0;
+            ladderapp::AlarmConfig last;
+            QObject::connect(&dlg, &AlarmConfigDialog::alarmsChanged,
+                             [&](const ladderapp::AlarmConfig& cfg) {
+                                 ++emitted;
+                                 last = cfg;
+                             });
+            // 组级抑制表达式：写进组对象；非法表达式不写回
+            groups->item(0, 1)->setText(QStringLiteral("Maint"));
+            if (emitted == 0 || last.groups.empty() ||
+                last.groups[0].deactivation != "Maint")
+                fail("报警组表：组级抑制表达式没写回");
+            // 行级抑制表达式（列序见 AlarmConfigDialog 的 enum Col）
+            int a1Row = -1;
+            for (int r = 0; r < rows->rowCount(); ++r)
+                if (rows->item(r, 1) && rows->item(r, 1)->text() == QStringLiteral("A1"))
+                    a1Row = r;
+            if (a1Row < 0 || rows->item(a1Row, 10) == nullptr) {
+                fail("报警组表：找不到行级抑制表达式列");
+            } else {
+                rows->item(a1Row, 10)->setText(QStringLiteral("NOT Maint"));
+                bool wrote = false;
+                for (const auto& g : last.groups)
+                    for (const auto& a : g.alarms)
+                        if (a.name == "A1" && a.deactivation == "NOT Maint") wrote = true;
+                if (!wrote) fail("报警组表：行级抑制表达式没写回");
+                const int beforeBad = emitted;
+                rows->item(a1Row, 10)->setText(QStringLiteral("NOT (Maint"));
+                if (emitted != beforeBad)
+                    fail("报警组表：非法抑制表达式却写入了工程");
+                rows->item(a1Row, 10)->setText(QStringLiteral("NOT Maint"));
+            }
+            addBtn->click();
+            if (dlg.GroupCount() != 2) fail("报警组表：添加组没多一行");
+            if (emitted == 0 || last.groups.size() != 2)
+                fail("报警组表：新组没写回工程");
+            // 写回的是嵌套结构：A1 在组里，不在顶层
+            bool nested = false;
+            for (const auto& g : last.groups)
+                if (g.name == "Pumps")
+                    for (const auto& a : g.alarms)
+                        if (a.name == "A1") nested = true;
+            if (!nested) fail("报警组表：写回的组里没有带上它的报警行");
+            if (last.ungrouped.size() != 1 || (last.ungrouped.size() == 1 &&
+                                               last.ungrouped[0].name != "A2"))
+                fail("报警组表：未分组那一档串了");
+            // 组改名 = 行上的引用悬空（下拉里还是旧名），这种状态不能写进工程
+            emitted = 0;
+            groups->item(0, 0)->setText(QStringLiteral("Motors"));
+            if (emitted != 0) fail("报警组表：组改名后引用悬空却写入了工程");
+            groups->item(0, 0)->setText(QStringLiteral("Pumps"));
+            if (emitted == 0) fail("报警组表：改回组名后没写入工程");
+            addBtn->click();
+            const int newRow = groups->rowCount() - 1;
+            const QString doomedName =
+                groups->item(newRow, 0) ? groups->item(newRow, 0)->text() : QString();
+            emitted = 0;
+            groups->selectRow(newRow);
+            delBtn->click();
+            if (emitted != 1) fail("报警组表：删掉空组应该写入");
+            bool gone = true;
+            bool pumpsKept = false;
+            for (const auto& g : last.groups) {
+                if (!doomedName.isEmpty() &&
+                    QString::fromStdString(g.name).compare(doomedName, Qt::CaseInsensitive) == 0)
+                    gone = false;
+                if (g.name == "Pumps" && !g.alarms.empty() && g.alarms[0].name == "A1")
+                    pumpsKept = true;
+            }
+            if (!gone) fail("报警组表：删掉的空组没从写回的组表里消失");
+            if (!pumpsKept) fail("报警组表：删空组把还带行的组一起弄丢了");
+        }
+        // 过滤规则是纯函数，直接钉（设备管理器那页要连上设备才看得见，判据不该等在线）
+        if (!AlarmGroupMatches(QStringLiteral("Pumps"), QStringLiteral("__all")) ||
+            !AlarmGroupMatches(QString(), QStringLiteral("__all")))
+            fail("报警组过滤：__All 没有包括全部");
+        if (!AlarmGroupMatches(QString(), QStringLiteral("__none")) ||
+            AlarmGroupMatches(QStringLiteral("Pumps"), QStringLiteral("__none")))
+            fail("报警组过滤：未分组这一档不对");
+        if (!AlarmGroupMatches(QStringLiteral("Pumps"), QStringLiteral("pumps")) ||
+            AlarmGroupMatches(QStringLiteral("Pumps"), QStringLiteral("Motor")) ||
+            AlarmGroupMatches(QString(), QStringLiteral("Pumps")))
+            fail("报警组过滤：组名匹配不对");
+        // 报警存储三档的界面往返（改成按大小 → 写回的 cfg 要跟着变，另一档的控件禁用）
+        ladderapp::ProjectDoc sdoc;
+        sdoc.alarms = gdoc.alarms;
+        AlarmConfigDialog sdlg(sdoc, nullptr, /*embedded=*/true);
+        auto* limitBox = sdlg.findChild<QComboBox*>(QStringLiteral("alarmStorageLimit"));
+        auto* countBox = sdlg.findChild<QSpinBox*>(QStringLiteral("alarmStorageCount"));
+        auto* sizeBox = sdlg.findChild<QSpinBox*>(QStringLiteral("alarmStorageSize"));
+        if (limitBox == nullptr || countBox == nullptr || sizeBox == nullptr) {
+            fail("报警存储：找不到容量控件");
+        } else {
+            if (limitBox->currentData().toString() != QStringLiteral("count") ||
+                countBox->value() != 500)
+                fail("报警存储：默认档显示不对");
+            if (!countBox->isEnabled() || sizeBox->isEnabled())
+                fail("报警存储：按条数时控件启用不对");
+            int emitted = 0;
+            ladderapp::AlarmConfig last;
+            QObject::connect(&sdlg, &AlarmConfigDialog::alarmsChanged,
+                             [&](const ladderapp::AlarmConfig& cfg) {
+                                 ++emitted;
+                                 last = cfg;
+                             });
+            limitBox->setCurrentIndex(limitBox->findData(QStringLiteral("size")));
+            if (emitted == 0) fail("报警存储：改限制方式没写入工程");
+            if (last.storage.limit != ladderapp::AlarmStorageLimit::Size)
+                fail("报警存储：写回的限制方式不对");
+            if (countBox->isEnabled() || !sizeBox->isEnabled())
+                fail("报警存储：按大小时控件启用不对");
+            sizeBox->setValue(1024);
+            if (last.storage.sizeKb != 1024) fail("报警存储：大小没写回");
+        }
+        // 报警历史 CSV：两档排版 + BOM + CRLF + RFC4180 引号 + 时间范围筛选
+        {
+            QJsonArray evs;
+            QJsonObject e;
+            e["wallClock"] = QStringLiteral("2026-10-20 10:00:00.000");
+            e["event"] = QStringLiteral("raised");
+            e["name"] = QStringLiteral("DoorOpen");
+            e["class"] = QStringLiteral("Error");
+            e["priority"] = 10;
+            e["value"] = 1.5;
+            e["message"] = QString::fromUtf8("门开了, 请检查\"安全光幕\"\n第二行");
+            evs.append(e);
+            QJsonObject e2;
+            e2["uptimeMs"] = 250;              // 没有时间戳
+            e2["event"] = QStringLiteral("cleared");
+            e2["name"] = QStringLiteral("DoorOpen");
+            evs.append(e2);
+            const QString csv = AlarmHistoryToCsv(evs, /*formatted=*/true);
+            if (!csv.startsWith(QChar(0xFEFF))) fail("报警历史 CSV：缺 BOM");
+            if (!csv.contains(QStringLiteral("时间,事件,名称,等级,优先级,值,消息\r\n")))
+                fail("报警历史 CSV：表头不对");
+            if (!csv.contains(QString::fromUtf8("\"门开了, 请检查\"\"安全光幕\"\"\n第二行\"")))
+                fail("报警历史 CSV：含逗号/引号/换行的字段没有按 RFC4180 包起来");
+            if (!csv.contains(QString::fromUtf8("报警发生")) ||
+                !csv.contains(QStringLiteral("2026-10-20 10:00:00.000")))
+                fail("报警历史 CSV：排版档没把事件词与时间戳写进去");
+            if (!csv.contains(QStringLiteral("250,")))
+                fail("报警历史 CSV：没时间戳的行没退回 uptimeMs");
+            if (csv.count(QChar(0x0A)) != 4) fail("报警历史 CSV：行数不对");
+
+            // 原始档：机器表头 + 协议原文事件值（对侧的 raw writer 同一条理由）
+            const QString raw = AlarmHistoryToCsv(evs, /*formatted=*/false);
+            if (!raw.contains(QStringLiteral(
+                    "Timestamp,Event,Name,Class,Priority,UptimeMs,Value,Message\r\n")))
+                fail("报警历史 CSV：原始档表头不对");
+            if (!raw.contains(QStringLiteral("raised")) ||
+                raw.contains(QString::fromUtf8("报警发生")))
+                fail("报警历史 CSV：原始档混进了中文事件词");
+            if (!raw.contains(QStringLiteral("250,cleared,DoorOpen,,,")) &&
+                !raw.contains(QStringLiteral(",cleared,DoorOpen,,,250,")))
+                fail("报警历史 CSV：原始档没带 UptimeMs 列");
+
+            // 时间范围：只留落在区间内的，没时间戳的一律不计
+            QJsonArray three;
+            QJsonObject old;
+            old["wallClock"] = QStringLiteral("2026-10-19 23:59:59.999");
+            old["event"] = QStringLiteral("raised");
+            old["name"] = QStringLiteral("Old");
+            QJsonObject neu;
+            neu["wallClock"] = QStringLiteral("2026-10-20 00:00:00.001");
+            neu["event"] = QStringLiteral("raised");
+            neu["name"] = QStringLiteral("New");
+            three.append(old);
+            three.append(neu);
+            three.append(e2);
+            const QDateTime from =
+                QDateTime::fromString(QStringLiteral("2026-10-20 00:00:00.000"),
+                                      QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+            const QDateTime to =
+                QDateTime::fromString(QStringLiteral("2026-10-20 12:00:00.000"),
+                                      QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+            const QJsonArray kept = FilterAlarmEventsByTime(three, from, to);
+            if (kept.size() != 1) fail("报警历史筛选：区间内条数不对");
+            if (!kept.isEmpty() &&
+                kept[0].toObject().value(QStringLiteral("name")).toString() !=
+                    QStringLiteral("New"))
+                fail("报警历史筛选：留下的不是区间内那条");
+            if (FilterAlarmEventsByTime(three, QDateTime(), QDateTime()).size() != 2)
+                fail("报警历史筛选：不给区间时应保留全部有时间戳的行");
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 报警组表 OK\n");
+    }
+
+    // 5w2) 文本列表：组自己带的按报警名索引的多语言表。对话框按组里的报警补行、
+    // 加语言，宿主把整份列表写回组对象；非法列表不写。删报警时它的文本行一起走
+    //（对侧 TextListAdapter.RemoveId 的行为）。
+    {
+        const int before = failures;
+        ladderapp::AlarmTextList list;
+        list.defaultLanguage = "zh-CN";
+        list.languages = {"en-US"};
+        list.rows = {
+            ladderapp::AlarmTextListRow{"PumpOverload", "泵过载", {"Pump overload"}},
+            ladderapp::AlarmTextListRow{"OldAlarm", "旧行", {"Old row"}}};
+        AlarmTextListDialog tdlg(QStringLiteral("Pumps"), list,
+                                 {QStringLiteral("PumpOverload"), QStringLiteral("DoorOpen")});
+        auto* table = tdlg.findChild<QTableWidget*>(QStringLiteral("alarmTextTable"));
+        auto* defLang = tdlg.findChild<QLineEdit*>(
+            QStringLiteral("alarmTextDefaultLanguage"));
+        if (table == nullptr || defLang == nullptr) {
+            fail("报警文本列表：找不到表或缺省语言框");
+        } else {
+            if (defLang->text() != QStringLiteral("zh-CN"))
+                fail("报警文本列表：缺省语言没显示");
+            if (table->rowCount() != 3)
+                fail("报警文本列表：没有按报警表补出缺行或丢了旧行");
+            int doorRow = -1;
+            for (int r = 0; r < table->rowCount(); ++r)
+                if (table->item(r, 0) && table->item(r, 0)->text() == QStringLiteral("DoorOpen"))
+                    doorRow = r;
+            if (doorRow < 0) {
+                fail("报警文本列表：补出来的行找不到 DoorOpen");
+            } else {
+                QString why;
+                if (!tdlg.AddLanguage(QStringLiteral("de-DE"), &why))
+                    fail("报警文本列表：加语言失败");
+                if (tdlg.AddLanguage(QStringLiteral("EN-us"), &why))
+                    fail("报警文本列表：重复语言没被拒");
+                if (tdlg.AddLanguage(QStringLiteral("zh-CN"), &why))
+                    fail("报警文本列表：缺省语言又被加成附加语言");
+                if (table->columnCount() != 4)
+                    fail("报警文本列表：语言列数不对");
+                table->item(doorRow, 1)->setText(QStringLiteral("门开了"));
+                table->item(doorRow, 2)->setText(QStringLiteral("Door open"));
+                table->item(doorRow, 3)->setText(QStringLiteral("Tür offen"));
+                if (auto* buttons = tdlg.findChild<QDialogButtonBox*>()) {
+                    if (auto* ok = buttons->button(QDialogButtonBox::Ok)) ok->click();
+                }
+                if (tdlg.result() != QDialog::Accepted)
+                    fail("报警文本列表：确定没被接受");
+                const auto out = tdlg.TextList();
+                if (out.languages.size() != 2 || out.rows.size() != 3)
+                    fail("报警文本列表：写出的语言/行数不对");
+                const auto* door = ladderapp::FindAlarmTextRow(out, "DoorOpen");
+                if (door == nullptr || door->text != "门开了" || door->texts.size() != 2 ||
+                    door->texts[0] != "Door open" || door->texts[1] != "Tür offen")
+                    fail("报警文本列表：DoorOpen 的译文没写对");
+                if (ladderapp::FindAlarmTextRow(out, "OldAlarm") == nullptr)
+                    fail("报警文本列表：旧行被静默删掉了");
+
+                ladderapp::ProjectDoc tdoc;
+                ladderapp::AlarmDef ta;
+                ta.name = "PumpOverload";
+                ta.var = "P";
+                tdoc.alarms.groups = {ladderapp::AlarmGroupDef{"Pumps", {ta}}};
+                AlarmConfigDialog cdlg(tdoc, nullptr, /*embedded=*/true);
+                auto* groups = cdlg.findChild<QTableWidget*>(
+                    QStringLiteral("alarmGroupTable"));
+                if (groups == nullptr || groups->columnCount() != 3 ||
+                    groups->item(0, 2) == nullptr)
+                    fail("报警文本列表：组表没有文本列表摘要列");
+                int emitted = 0;
+                ladderapp::AlarmConfig last;
+                QObject::connect(&cdlg, &AlarmConfigDialog::alarmsChanged,
+                                 [&](const ladderapp::AlarmConfig& cfg) {
+                                     ++emitted;
+                                     last = cfg;
+                                 });
+                if (!cdlg.ApplyGroupTextList(0, out))
+                    fail("报警文本列表：合法列表被拒绝写入");
+                if (emitted == 0 || last.groups.size() != 1 ||
+                    last.groups[0].textList.rows.size() != 3 ||
+                    last.groups[0].textList.defaultLanguage != "zh-CN")
+                    fail("报警文本列表：没写回组对象");
+                if (groups->item(0, 2)->text() == QStringLiteral("—"))
+                    fail("报警文本列表：写回后组表摘要没更新");
+                emitted = 0;
+                auto bad = out;
+                bad.defaultLanguage.clear();
+                if (cdlg.ApplyGroupTextList(0, bad))
+                    fail("报警文本列表：缺省语言为空的列表被接受");
+                if (emitted != 0) fail("报警文本列表：非法列表写进了工程");
+
+                auto* rows = cdlg.findChild<QTableWidget*>(
+                    QStringLiteral("alarmConfigTable"));
+                auto* del = cdlg.findChild<QPushButton*>(QStringLiteral("alarmRemove"));
+                if (rows == nullptr || del == nullptr) {
+                    fail("报警文本列表：找不到报警表/删除按钮");
+                } else {
+                    for (int r = 0; r < rows->rowCount(); ++r) {
+                        if (rows->item(r, 1) &&
+                            rows->item(r, 1)->text() == QStringLiteral("PumpOverload"))
+                            rows->selectRow(r);
+                    }
+                    del->click();
+                    bool still = false;
+                    for (const auto& g : last.groups)
+                        if (ladderapp::FindAlarmTextRow(g.textList, "PumpOverload") != nullptr)
+                            still = true;
+                    if (still) fail("报警文本列表：删报警后它的文本行还留在组里");
+                    if (last.groups.size() == 1 && last.groups[0].textList.rows.size() != 2)
+                        fail("报警文本列表：删报警把别的文本行也带走了");
+                }
+            }
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 报警文本列表 OK\n");
+    }
+
+    // 5x) Ripple suppression is a reference that has to keep resolving: renaming the
+    // parent alarm invalidates the row that names it, and the dialog refuses to write
+    // a dangling reference into the project.
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc pdboc;
+        ladderapp::AlarmDef p;
+        p.name = "Parent";
+        p.var = "G";
+        ladderapp::AlarmDef c;
+        c.name = "Child";
+        c.var = "G";
+        c.higherPrioName = "Parent";
+        pdboc.alarms.ungrouped = {p, c};
+        AlarmConfigDialog dlg(pdboc, nullptr, /*embedded=*/true);
+        auto* table = dlg.findChild<QTableWidget*>(QStringLiteral("alarmConfigTable"));
+        if (table == nullptr) {
+            fail("上级报警：找不到报警表");
+        } else {
+            int emitted = 0;
+            ladderapp::AlarmConfig last;
+            QObject::connect(&dlg, &AlarmConfigDialog::alarmsChanged,
+                             [&](const ladderapp::AlarmConfig& cfg) {
+                                 ++emitted;
+                                 last = cfg;
+                             });
+            if (table->rowCount() != 2) fail("上级报警：报警行数不对");
+            // 第 2 列是"名称"（列序见 AlarmConfigDialog 的 enum Col）
+            table->item(0, 1)->setText(QStringLiteral("Renamed"));
+            if (emitted != 0) fail("上级报警：上级被改名后竟然写入了工程");
+            table->item(0, 1)->setText(QStringLiteral("Parent"));
+            if (emitted == 0) fail("上级报警：改回原名后没写入工程");
+            if (last.ungrouped.size() == 2 && last.ungrouped[1].higherPrioName != "Parent")
+                fail("上级报警：写回的上级引用不对");
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 上级报警引用 OK\n");
+    }
+
+    // 5y) Recipe groups: a group is the definition (shared parameter list), a recipe is
+    // a value set inside it. Switching groups/recipes only changes the view; an edit
+    // writes the selected group's recipe back, and parameter renames/removals keep every
+    // recipe consistent (values re-keyed / pruned).
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc doc;
+        ladderapp::RecipeGroup line1;
+        line1.name = "Line1";
+        line1.params = {{"Speed", "rpm", "0", "2000"}, {"Accel", "", "", ""}};
+        line1.recipes = {
+            ladderapp::RecipeDef{"Fast", "高速", {{"Speed", "1500"}, {"Accel", "100"}}},
+            ladderapp::RecipeDef{"Slow", "", {{"Speed", "300"}}}};
+        ladderapp::RecipeGroup line2;
+        line2.name = "Line2";
+        line2.params = {{"Temp", "°C"}};
+        line2.recipes = {ladderapp::RecipeDef{"Hot", "", {{"Temp", "80"}}}};
+        doc.recipes.groups = {line1, line2};
+        doc.recipes.activeGroup = "Line1";
+        doc.recipes.active = "Fast";
+        RecipeDialog dlg(doc, nullptr, nullptr, /*embedded=*/true);
+        auto* groupCombo = dlg.findChild<QComboBox*>(QStringLiteral("recipeGroupCombo"));
+        auto* recipeCombo = dlg.findChild<QComboBox*>(QStringLiteral("recipeCombo"));
+        auto* policyCombo = dlg.findChild<QComboBox*>(QStringLiteral("recipeRangePolicy"));
+        auto* table = dlg.findChild<QTableWidget*>(QStringLiteral("recipeValues"));
+        if (groupCombo == nullptr || recipeCombo == nullptr || policyCombo == nullptr ||
+            table == nullptr) {
+            fail("配方组：找不到组/配方/范围下拉框或参数表");
+        } else {
+            if (dlg.GroupCount() != 2 || dlg.RecipeCount() != 3)
+                fail("配方组：组数/配方数不对");
+            if (groupCombo->count() != 2 || recipeCombo->count() != 2)
+                fail("配方组：下拉框条目数不对");
+            if (policyCombo->count() != 3)
+                fail("配方组：越界处理档位不是三档");
+            if (policyCombo->currentData().toInt() !=
+                static_cast<int>(ladderapp::RecipeRangePolicy::WriteAsIs))
+                fail("配方组：默认越界处理不是原样写入");
+            if (table->rowCount() != 2)
+                fail("配方组：参数行数没有跟着组定义");
+            if (table->columnCount() != 5)
+                fail("配方组：参数表不是五列");
+            if (table->horizontalHeaderItem(4) == nullptr ||
+                !table->horizontalHeaderItem(4)->text().contains(QStringLiteral("Fast")))
+                fail("配方组：值列表头没写出当前配方");
+            if (table->item(0, 0) == nullptr ||
+                table->item(0, 0)->text() != QStringLiteral("Speed") ||
+                table->item(0, 1) == nullptr ||
+                table->item(0, 1)->text() != QStringLiteral("rpm") ||
+                table->item(0, 2) == nullptr ||
+                table->item(0, 2)->text() != QStringLiteral("0") ||
+                table->item(0, 3) == nullptr ||
+                table->item(0, 3)->text() != QStringLiteral("2000") ||
+                table->item(0, 4) == nullptr ||
+                table->item(0, 4)->text() != QStringLiteral("1500"))
+                fail("配方组：Fast 的参数/范围/值没显示对");
+
+            int emitted = 0;
+            ladderapp::RecipeConfig last;
+            QObject::connect(&dlg, &RecipeDialog::recipesChanged,
+                             [&](const ladderapp::RecipeConfig& cfg) {
+                                 ++emitted;
+                                 last = cfg;
+                             });
+            policyCombo->setCurrentIndex(1);   // ClampToLimit
+            if (emitted == 0 ||
+                last.rangePolicy != ladderapp::RecipeRangePolicy::ClampToLimit)
+                fail("配方组：越界处理没写回工程");
+            emitted = 0;
+            recipeCombo->setCurrentIndex(1);   // Slow
+            if (emitted != 0) fail("配方组：切配方不应写入工程");
+            if (table->item(0, 4)->text() != QStringLiteral("300"))
+                fail("配方组：切到 Slow 后值不对");
+            if (!table->item(1, 4)->text().isEmpty())
+                fail("配方组：Slow 未设置的参数应显示空值");
+            table->item(0, 4)->setText(QStringLiteral("320"));
+            if (emitted == 0 || last.groups.size() != 2)
+                fail("配方组：改值没有写回工程");
+            if (last.groups[0].recipes.size() != 2 ||
+                last.groups[0].recipes[1].values.size() != 1 ||
+                last.groups[0].recipes[1].values[0].var != "Speed" ||
+                last.groups[0].recipes[1].values[0].value != "320")
+                fail("配方组：改值写到了错的位置");
+            if (last.activeGroup != "Line1" || last.active != "Slow")
+                fail("配方组：当前组/配方选择没写回");
+
+            emitted = 0;
+            groupCombo->setCurrentIndex(1);   // Line2
+            if (emitted != 0) fail("配方组：切组不应写入工程");
+            if (recipeCombo->count() != 1 || table->rowCount() != 1)
+                fail("配方组：切组后配方/参数没跟着换");
+            if (table->item(0, 0)->text() != QStringLiteral("Temp") ||
+                table->item(0, 4)->text() != QStringLiteral("80"))
+                fail("配方组：Line2/Hot 的值没显示对");
+            table->item(0, 4)->setText(QStringLiteral("85"));
+            if (emitted == 0 || last.groups[1].recipes.size() != 1 ||
+                last.groups[1].recipes[0].values.size() != 1 ||
+                last.groups[1].recipes[0].values[0].value != "85")
+                fail("配方组：Line2 改值没写回");
+
+            // 参数改名要把组内每条配方的值一起改键，删参数要把值一起删掉。
+            ladderapp::RecipeGroup rg = last.groups[0];
+            std::string why;
+            if (!ladderapp::RenameRecipeParam(rg, "Speed", "SpeedX", why))
+                fail("配方组：参数改名失败");
+            if (rg.recipes.size() != 2 ||
+                rg.recipes[0].values[0].var != "SpeedX" ||
+                rg.recipes[1].values[0].var != "SpeedX")
+                fail("配方组：参数改名没有改到所有配方的值");
+            if (!ladderapp::RemoveRecipeParam(rg, "Accel"))
+                fail("配方组：删参数失败");
+            if (rg.recipes[0].values.size() != 1)
+                fail("配方组：删参数没有清掉配方里的值");
+
+            // 说明/最小/最大值列可改（不牵动键），写回的是当前组的参数表。
+            groupCombo->setCurrentIndex(0);
+            recipeCombo->setCurrentIndex(0);
+            emitted = 0;
+            table->item(0, 1)->setText(QStringLiteral("rpm/unit"));
+            if (emitted == 0 || last.groups.size() != 2 ||
+                last.groups[0].params.size() != 2 ||
+                last.groups[0].params[0].comment != "rpm/unit")
+                fail("配方组：参数说明没写回组定义");
+            emitted = 0;
+            table->item(0, 2)->setText(QStringLiteral("5"));
+            if (emitted == 0 || last.groups[0].params[0].min != "5")
+                fail("配方组：参数最小值没写回组定义");
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 配方组 OK\n");
     }
 
     if (failures == 0) {

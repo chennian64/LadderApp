@@ -169,6 +169,21 @@ QString SfcFlagPanel::SlotNameOf(const QString& flagName) const
     return it == m_slots.end() ? QString() : it->second;
 }
 
+void SfcFlagPanel::SetUnusedFlags(const QSet<QString>& names)
+{
+    m_unused.clear();
+    for (const QString& n : names) m_unused.insert(n.trimmed().toLower());
+    for (size_t i = 0; i < m_flags.size(); ++i) {
+        const bool unused =
+            m_unused.contains(QString::fromLatin1(ladderapp::SfcFlagName(m_flags[i]))
+                                  .toLower());
+        if (m_setBtns[i] != nullptr) m_setBtns[i]->setEnabled(!unused);
+        if (m_clrBtns[i] != nullptr) m_clrBtns[i]->setEnabled(!unused);
+        if (unused && m_cells[i] != nullptr)
+            m_cells[i]->setText(tr("未启用"));
+    }
+}
+
 void SfcFlagPanel::FeedFrame(const QString& pouName,
                              const std::map<std::string, long long>& values,
                              const std::map<std::string, std::string>& text)
@@ -186,6 +201,13 @@ void SfcFlagPanel::FeedFrame(const QString& pouName,
 
     for (size_t i = 0; i < m_flags.size(); ++i) {
         const ladderapp::SfcFlag f = m_flags[i];
+        // Use=false：机制根本不发射，值列写「未启用」而不是一个永远不动的槽
+        //（空 POU 的 "—" 是另一回事：那是没有当前页）。
+        if (m_unused.contains(
+                QString::fromLatin1(ladderapp::SfcFlagName(f)).toLower())) {
+            m_cells[i]->setText(tr("未启用"));
+            continue;
+        }
         QString show = QStringLiteral("—");
         if (!m_pou.isEmpty()) {
             const QString eff = SlotOf(f);

@@ -14,7 +14,12 @@ add_executable(ladderEditor WIN32
     DeviceClient.cpp      # LA1 协议上位机客户端（TCP + 帧编解码）
     ModbusClient.cpp      # Modbus TCP 主站（QTcpSocket + MBAP 事务配对）
     OpcUaClient.cpp       # OPC UA 客户端（open62541 同步 API 跑工作线程）
-    DeviceManager.cpp     # 设备管理器页签（14 分组导航 + 读写页面）
+    DeviceManager.cpp     # 设备管理器页签（15 分组导航 + 读写页面）
+    DeviceRepositoryDialog.cpp  # 设备存储库（安装/卸载 .lddev 设备描述）
+    DeviceScanner.cpp     # 网段扫描（对每个地址发 LA1 Hello，协议零变更）
+    DeviceScanDialog.cpp  # 扫描结果对话框（用作连接地址 / 加为设备）
+    TraceChart.cpp        # Trace 曲线视图（只画已取回的数据，不发起请求）
+    TraceCursor.cpp       # 双游标测量（dt / 每路差值；纯 C++，无 Qt）
     AppIcons.cpp
     StEditor.cpp
     StDebugger.cpp
@@ -49,6 +54,10 @@ add_executable(ladderEditor WIN32
     MotionConfigDialog.cpp   # 运动组态（轴组 / 凸轮表 + 曲线预览）
     RetainVarsDialog.cpp     # 掉电保持变量（RETAIN / PERSISTENT 总览与编辑）
     SymbolConfigDialog.cpp   # 符号配置（对外导出符号清单）
+    AlarmConfigDialog.cpp    # 报警配置（工程侧定义；状态在设备管理器「报警」页）
+    AlarmTextListDialog.cpp  # 报警组文本列表（按报警名索引 + 多语言列）
+    RecipeDialog.cpp         # 配方（读当前值 / 写入设备，走 LA1 GetVars/SetVars）
+    VisualizationDialog.cpp  # 可视化（画面元素 + 在线预览）
     MemoryDialog.cpp      # 记忆区对话框（MDialog 壳）
     MemoryPanel.cpp       # 记忆区主体（六区卡片 + 定位清单，对话框/资源使用表页签共用）
     CrossRef.cpp          # 交叉引用表面板（过滤 + 引用清单 + 跳转请求）

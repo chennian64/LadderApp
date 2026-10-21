@@ -1,6 +1,8 @@
 // ieccore：SFC 数据模型实现 —— JSON 序列化。
 #include "ladderapp/iec/SfcModel.hpp"
 
+#include "ladderapp/iec/SfcFlags.hpp"   // flags 键名校验（15 项 FlagDefinition 名单）
+
 #include <cctype>
 
 namespace ladderapp {
@@ -137,12 +139,52 @@ nlohmann::json SfcToJson(const SfcChart& c) {
         trans.push_back(std::move(tj));
     }
     j["transitions"] = std::move(trans);
+    // 运行期标志配置（CODESYS SFC 对象的 Flags 表）：稀疏写出，旧工程没有该键
+    // = 空表 = 全开（见 SfcChart::flags 的注释）。
+    if (!c.flags.empty()) {
+        nlohmann::json fl = nlohmann::json::object();
+        for (const auto& kv : c.flags)
+            fl[kv.first] = {{"use", kv.second.use}, {"declare", kv.second.declare}};
+        j["flags"] = std::move(fl);
+    }
+    // 生成码选项：只在为真时写出（旧工程/旧版本读不到 = false，行为不变）。
+    if (c.calcActiveTransOnly) j["CalcActiveTransOnly"] = true;
     return j;
 }
 
 bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
     out = SfcChart{};
     if (!j.is_object()) { err = "sfc: must be object"; return false; }
+    // 生成码选项（CODESYS SFCProperty.CalcActiveTransOnly）：旧工程没有该键 = false。
+    if (j.contains("CalcActiveTransOnly") && !j.at("CalcActiveTransOnly").is_boolean()) {
+        err = "sfc.CalcActiveTransOnly: must be bool";
+        return false;
+    }
+    out.calcActiveTransOnly = j.value("CalcActiveTransOnly", false);
+    // 运行期标志配置：键必须是 FlagDefinition 的 15 个名字之一（拼错就是"存了却
+    // 永远不生效"，宁可读盘时报出来）。use/declare 缺省 true —— 与"不写该键 =
+    // 全开"同一口径，稀疏表里只写了一项时另一项不该意外变成关。
+    if (j.contains("flags")) {
+        if (!j.at("flags").is_object()) { err = "sfc.flags: must be object"; return false; }
+        for (auto it = j.at("flags").begin(); it != j.at("flags").end(); ++it) {
+            bool known = false;
+            for (int fi = 0; fi < kSfcFlagCount; ++fi) {
+                if (it.key() == SfcFlagName(static_cast<SfcFlag>(fi))) { known = true; break; }
+            }
+            if (!known) {
+                err = "sfc.flags." + it.key() + ": 不是已知的 SFC 标志名";
+                return false;
+            }
+            if (!it.value().is_object()) {
+                err = "sfc.flags." + it.key() + ": must be object";
+                return false;
+            }
+            SfcChart::FlagOption opt;
+            opt.use = it.value().value("use", true);
+            opt.declare = it.value().value("declare", true);
+            out.flags[it.key()] = opt;
+        }
+    }
     if (j.contains("actions")) {
         if (!j.at("actions").is_array()) { err = "sfc.actions: must be array"; return false; }
         for (const auto& a : j.at("actions")) {

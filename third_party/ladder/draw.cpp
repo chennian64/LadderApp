@@ -58,6 +58,17 @@
 // 否则 "Program" 的头几个字要压在灰条上糊成一片
 constexpr int RUNG_HDR_X = X_PADDING + 4;
 
+// 表头标题（"程序段 N :"，折叠/禁用带前缀）。绘制与打印保留区的文字宽度共用
+// 这一处，别让两边各拼一份 —— 差一个前缀就会量错宽度、切线压字。
+static QString RungHeaderTitle(const ElemSubcktSeries *rg, int rung)
+{
+    QString title = QString::fromLatin1("%1 %2 :")
+        .arg(QObject::tr("Program section")).arg(rung + 1);
+    if(rg != nullptr && rg->collapsed) title.prepend(QStringLiteral("[+] "));
+    if(rg != nullptr && rg->disabled) title.prepend(QStringLiteral("[-] "));
+    return title;
+}
+
 // 喂养并联（CODESYS 多引脚功能块样式）里分支/腿起笔的**逻辑列**：梯级左端（列 0，
 // 与梯级首个元件同列）。支路是母线上的独立信号支路（产码起手就是 INT_SET_BIT
 // parThis），前置元件占了几列都与它无关 —— 同一个梯级里**所有**喂养块的支路都贴这
@@ -7809,10 +7820,12 @@ BOOL DrawWidget::DrawLeafBody(PainterPtr Hcr, int which, ElemLeaf *leaf, int *cx
                                HighlightColours.simOn, HighlightColours.slotFill};
         if(hit)
             DrawContactBars(Hcr, x1, x2, barMidPx, sc, sim, pw);
-        // 标记：得电时落在中间的实心蓝条上，用黑墨（黑墨对 simOn 蓝两套主题
-        // 都可读）；失电落在失电方块（slotFill）上、离线落在画布上，用符号
-        // outline color / wire color.
-        QColor markClr = sim ? (pw ? QColor(0, 0, 0) : QColor(HighlightColours.def))
+        // 标记：得电时落在中间的实心蓝条上，用**按主题的标记墨色**（simMark：
+        // 亮色黑、暗色白 —— 暗色的得电蓝是亮天蓝，黑墨压上去就是"一高亮字就变
+        // 黑"）；失电落在失电方块（slotFill）上、离线落在画布上，用符号 outline
+        // color / wire color.
+        QColor markClr = sim ? (pw ? QColor(HighlightColours.simMark)
+                                   : QColor(HighlightColours.def))
                              : wireClr;
         qreal barCxPx = (x1 + x2)/2.0*FONT_WIDTH + X_PADDING + FONT_WIDTH/2;
         if(c->negated) {
@@ -7936,15 +7949,34 @@ BOOL DrawWidget::DrawLeafBody(PainterPtr Hcr, int which, ElemLeaf *leaf, int *cx
             Hcr->drawPath(arcs);
             Hcr->setBrush(Qt::NoBrush);
         }
-        // 标记：仿真得电的蓝底上反白（反白色取画布底色，两套主题都成立）
-        QColor markClr = (sim && pw) ? QColor(HighlightColours.simBg) : wireClr;
+        // 标记：仿真得电的蓝底上反白。**两档都白**，不并入 simMark —— 亮色主题
+        // 这儿的墨色一直是白（旧值取 simBg=画布底色，亮色恰好也是白），而触点那
+        // 档亮色是黑墨；把线圈塞进 simMark 会顺手动掉没人抱怨过的亮色外观。暗色
+        // 的 bug 出在 simBg=24,24,24，"反白"于是变成近黑、压在亮天蓝上读不出来。
+        QColor markClr = (sim && pw) ? QColor(255, 255, 255) : wireClr;
         if(c->negated) {
-            if(!sim) {
-                DrawLineF(Hcr, cxm - 0.6, mid + 0.8, cxm + 0.6, mid - 0.8);  // 自带裁剪
-            } else if(hit) {
-                Hcr->setPen(QPen(markClr));
-                Hcr->drawLine(QLineF(coilBox.left(), coilBox.bottom(),
-                                     coilBox.right(), coilBox.top()));
+            // 常闭标记走**触点那条路**：StrokeWireLine 就是 DrawLineF 内部那支
+            // 走线笔，同一支笔、同样 1px（在线态 3px）、同样不额外开抗锯齿 ——
+            // 只有"笔"和触点同源，两道斜线才是一套符号。
+            //
+            // 端点必须离开弧带（用户："两边留点白"）：弧带内缘半径 5.5、外缘 8.5，
+            // 端点 (-r,+r) 到左弧中心 (-5,0) 的距离 d=√((5-r)²+r²) 决定它压不压线：
+            //   r=8.5 → d=9.19 越过外缘 0.69px（线头戳出弧外，用户圈的就是这里）
+            //   r=6.0 → d=6.08 仍侵入弧带 0.58px
+            //   r=5.0 → d=5.00 恰好相切，0.5px 留白会被抗锯齿羽化吃掉
+            //   r=4.5 → d=4.53 留白 1.0px（可见）
+            // 45° 穿过圆括号时"线长"与"留白"不可兼得：想留白就只能这么短；要更长
+            // 得降到 30° 以下（能到 16.5px），但那就和 45° 的触点不是一套符号了。
+            //
+            // 旧值 (cxm±0.6, mid±0.8) 是 9.6×25.6 的近 70° 细针：上下都戳出弧带，
+            // 非抗锯齿下呈阶梯锯齿（用户："锯齿 + 太长，参考 Contact"）。
+            if(hit) {
+                Hcr->setPen(QPen(sim ? markClr : wireClr));
+                Hcr->setRenderHint(QPainter::Antialiasing, false);
+                const qreal r = 4.5;   // 留白 1px：再大端点就压到弧带上了
+                StrokeWireLine(Hcr, QLineF(centerPx - r, cyPx + r,
+                                           centerPx + r, cyPx - r));
+                Hcr->setPen(QPen(wireClr));
             }
         } else if(hit && (c->setOnly || c->resetOnly || c->rising || c->falling)) {
             // S/R 与 IEC 的边沿线圈 P/N 共用一个弧内标记位（五种形态互斥）
@@ -9785,13 +9817,14 @@ void DrawWidget::DrawBranchArm(PainterPtr Hcr)
 // 书签/断点的表头侧栏标记（CODESYS：编号书签牌 / 断点圆点）。断点暂停时命中
 // 梯级的表头加一圈高亮。
 //-----------------------------------------------------------------------------
-void DrawWidget::DrawRungMarks(PainterPtr Hcr, int rung, const QRectF &headerRect)
+bool DrawWidget::RungHasMarginMarks(int rung) const
 {
-    if(rung < 0 || rung >= (int)m_rungHeaders.size()) return;
+    if(_control == nullptr || rung < 0 || rung >= (int)m_rungHeaders.size())
+        return false;
     Circuit *cir = _control->GetCircuit();
-    if(cir == nullptr || cir->Plc() == nullptr) return;
+    if(cir == nullptr || cir->Plc() == nullptr) return false;
     if(rung >= cir->Plc()->numRungs || cir->Plc()->rungs[rung] == nullptr)
-        return;
+        return false;
     ElemSubcktSeries *s = cir->Plc()->rungs[rung];
     const bool bpPaused = (_control->GetSimulate() != nullptr &&
                            _control->GetSimulate()->BreakpointPaused() &&
@@ -9799,9 +9832,20 @@ void DrawWidget::DrawRungMarks(PainterPtr Hcr, int rung, const QRectF &headerRec
     // B-4: the margin dot aggregates both levels (CODESYS NWLNetworkCell.cs:
     // 308-332 draws the circle whenever the network's breakpoint list has an
     // entry); a pause hit keeps the dot even when its own flag was cleared.
+    const bool elemBp = cir->RungHasElementBreakpoint(rung) != FALSEQ;
+    return s->breakpoint || elemBp || bpPaused || s->bookmark > 0;
+}
+
+void DrawWidget::DrawRungMarks(PainterPtr Hcr, int rung, const QRectF &headerRect)
+{
+    if(!RungHasMarginMarks(rung)) return;
+    Circuit *cir = _control->GetCircuit();
+    ElemSubcktSeries *s = cir->Plc()->rungs[rung];
+    const bool bpPaused = (_control->GetSimulate() != nullptr &&
+                           _control->GetSimulate()->BreakpointPaused() &&
+                           _control->GetSimulate()->BreakpointHitRung() == rung);
     // 禁用态（Enable/Disable）：标记全禁时画空心圆点 —— "还在，但不停"。
     const bool elemBp = cir->RungHasElementBreakpoint(rung) != FALSEQ;
-    if(!s->breakpoint && !elemBp && !bpPaused && s->bookmark <= 0) return;
     // 标记从表头右缘往左排（左侧被 "程序段 N :" 占用）
     qreal xr = headerRect.right() - 6.0;
     const qreal cyM = headerRect.center().y();
@@ -10183,13 +10227,10 @@ void DrawWidget::DrawRungHeaders(PainterPtr Hcr)
 
         // ---- 标题行 ----
         if(!rh.nameRect.isEmpty()) {
-            QString title = QString::fromLatin1("%1 %2 :")
-                .arg(QObject::tr("Program section")).arg(rh.rung + 1);
-            if(rg->collapsed) title.prepend(QStringLiteral("[+] "));
             // 禁用的网络：表头前缀 + 整条灰化（CODESYS 的 Disable Network 观感）。
             // 图形照旧可编辑，只是不再参与编译 —— 不带标记的话用户会以为程序
             // "少了这一段"是别的原因。
-            if(rg->disabled) title.prepend(QStringLiteral("[-] "));
+            const QString title = RungHeaderTitle(rg, rh.rung);
 
             QRect r = rh.nameRect.adjusted(LEFT, 0, -4, 0);
             Hcr->setPen(rg->disabled ? QColor(HighlightColours.rungNum).lighter(160)
@@ -10227,6 +10268,83 @@ void DrawWidget::DrawRungHeaders(PainterPtr Hcr)
         }
     }
     NormText(Hcr);
+}
+
+// 打印分幅的内容保留区（内容坐标）。三条来源与绘制同源：
+//   ① 元件 = 显示矩阵里每个唯一叶的 LeafPixelRect（插入标记/命中用的同一框）；
+//   ② 走线 = 绘制期登记的每一段水平/竖直线（m_wireSpans / m_wireSpansV）；
+//   ③ 表头/注释 = 实际文字宽度（整行收进来会把每一列竖切线都挡死）。
+// 只读当前登记表：调用方先 grab()（会走一趟绘制刷新登记）再取。
+QVector<QRect> DrawWidget::ContentKeepOutRects() const
+{
+    QVector<QRect> out;
+    if(_control == nullptr) return out;
+    Circuit *cir = _control->GetCircuit();
+    PlcProgram *plc = _control->GetProg();
+    if(cir == nullptr || plc == nullptr) return out;
+
+    auto &dm = cir->GetDisplayMatrix();
+    ElemLeaf *filler = cir->GetDisplayMatrixFiller();
+    std::set<ElemLeaf*> seen;
+    for(int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; gx++) {
+        for(int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; gy++) {
+            ElemLeaf *leaf = dm[gx][gy];
+            if(leaf == nullptr || leaf == filler) continue;
+            if(!seen.insert(leaf).second) continue;
+            const QRectF r = LeafPixelRect(leaf);
+            if(r.isNull()) continue;
+            out.append(r.toAlignedRect().adjusted(-1, -1, 1, 1));
+        }
+    }
+    for(const WireSpan &w : m_wireSpans) {
+        const qreal x0 = qMin(w.x0, w.x1);
+        const qreal x1 = qMax(w.x0, w.x1);
+        out.append(QRectF(x0, w.y - 1.0, x1 - x0, 3.0).toAlignedRect());
+    }
+    for(const WireSpanV &w : m_wireSpansV) {
+        const qreal y0 = qMin(w.y0, w.y1);
+        const qreal y1 = qMax(w.y0, w.y1);
+        out.append(QRectF(w.x - 1.0, y0, 3.0, y1 - y0).toAlignedRect());
+    }
+
+    const QFontMetrics fm(m_rungHdrFont);
+    for(const RungHeader &rh : m_rungHeaders) {
+        if(rh.rung < 0 || rh.rung >= plc->numRungs || plc->rungs[rh.rung] == nullptr)
+            continue;
+        ElemSubcktSeries *rg = plc->rungs[rh.rung];
+        if(!rh.nameRect.isEmpty()) {
+            const QString title = RungHeaderTitle(rg, rh.rung);
+            const int left = rh.nameRect.left() + RUNG_HDR_X;
+            const int avail = qMax(0, rh.nameRect.right() - 4 - left + 1);
+            int w = fm.horizontalAdvance(title);
+            const QString nm = QString::fromUtf8(rg->name);
+            if(!nm.isEmpty()) {
+                w += FONT_WIDTH/2;
+                w += qMin(fm.horizontalAdvance(nm), qMax(0, avail - w));
+            }
+            w = qMin(w, avail);
+            if(w > 0)
+                out.append(QRect(left, rh.nameRect.top(), w, rh.nameRect.height()));
+            // 书签/断点/暂停标记在表头右缘（DrawRungMarks）；只有真画了才收。
+            if(RungHasMarginMarks(rh.rung))
+                out.append(QRect(rh.nameRect.right() - 40, rh.nameRect.top(), 40,
+                                 rh.nameRect.height()));
+        }
+        if(!rh.commentRect.isEmpty() &&
+           !(m_rungEditIdx == rh.rung && m_rungEditIsComment)) {
+            const QString cm = QString::fromUtf8(rg->comment);
+            if(!cm.isEmpty()) {
+                const int left = rh.commentRect.left() + RUNG_HDR_X;
+                const int avail = qMax(0, rh.commentRect.right() - 4 - left + 1);
+                const QString shown = fm.elidedText(cm, Qt::ElideRight, avail);
+                const int w = qMin(fm.horizontalAdvance(shown), avail);
+                if(w > 0)
+                    out.append(QRect(left, rh.commentRect.top(), w,
+                                     rh.commentRect.height()));
+            }
+        }
+    }
+    return out;
 }
 
 int DrawWidget::RungHeaderAt(const QPoint &p, BOOL *onComment) const
@@ -11219,6 +11337,10 @@ void DrawWidget::SetSyntaxHighlightingColours(void)
         // 其它配色表项也都走 RGBQ）。
         HighlightColours.errText = dark ? UiPort::RGBQ(0xff, 0x6b, 0x6b)
                                         : UiPort::RGBQ(0xc0, 0x20, 0x20);
+        // 得电标记墨色：亮色主题压黑墨；暗色主题的得电蓝是亮天蓝，黑墨压在
+        // 上面就是"一高亮字就变黑"，必须白墨（两套各一档，不拿 simBg 反推）。
+        HighlightColours.simMark = dark ? UiPort::RGBQ(255, 255, 255)
+                                        : UiPort::RGBQ(0, 0, 0);
     }
     // 配色变了：离屏缓冲里的旧位图不可用
     MarkContentDirty();

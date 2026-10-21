@@ -9,13 +9,18 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include <cctype>
 #include <cstring>
 #include <map>
+#include <set>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "open62541.h"
 
 #include "RuntimeEngine.h"
+#include "ladderapp/st/StTypeLeaves.hpp"
 
 namespace ladderapp {
 namespace rt {
@@ -30,14 +35,26 @@ enum class UaShape : unsigned char { Bool, Int32, UInt32, Int64, Float, Double, 
 // 数据源回调上下文：随节点常驻（生命周期 = 服务端），回调按 nodeContext 取用
 struct NodeCtx {
     RuntimeEngine* engine = nullptr;
-    std::string name;        // 变量名 / 状态键
+    std::string name;        // 变量名 / 状态键（读写按它查槽）
     std::string ident;       // NodeId 标识符部分："var.<名>" / "st.<键>"
     std::string nodeIdStr;   // 完整 NodeId 文本："ns=<n>;s=<ident>"（GetMap 下发）
     std::string type;        // IEC 类型名；状态节点为 "STATUS"
     std::string label;       // 展示说明（状态节点用；变量节点与 name 相同）
+    std::string browse;      // BrowseName（结构体/数组子节点用叶子片段："A" / "[0]"）；
+                             // 空 = 用 name（顶层符号）
+    std::string parent;      // 所属聚合符号名（GetMap 用它重建层级；顶层为空）
     UaShape shape = UaShape::Int32;
     bool status = false;     // true = 只读状态节点（值不来自变量表）
     bool writable = false;
+};
+
+// 聚合符号的容器节点（结构体/数组）：只在 GetMap/浏览里出现，没有值。
+struct ObjectNode {
+    std::string ident;
+    std::string nodeIdStr;
+    std::string name;
+    std::string type;
+    int children = 0;
 };
 
 UaShape ShapeOfType(const std::string& t)
@@ -46,10 +63,9 @@ UaShape ShapeOfType(const std::string& t)
     if (t == "BOOL") return UaShape::Bool;
     if (t == "REAL") return UaShape::Float;
     if (t == "LREAL") return UaShape::Double;
-    // 宽字符串族与窄串同为 UTF-8 字符串槽（值模型按码点），节点类型一致
-    if (t.compare(0, 6, "STRING") == 0 || t.compare(0, 7, "WSTRING") == 0 ||
-        t == "CHAR" || t == "WCHAR")
-        return UaShape::Str;
+    // 字符串族（含 LSTRING）统一映射成 UTF-8 字符串槽。判据走 common 的
+    // IsStringIecType：权限列与形态映射必须认同一份名单，别再各写一遍前缀表。
+    if (ladderapp::IsStringIecType(t)) return UaShape::Str;
     if (t == "BYTE" || t == "WORD" || t == "DWORD" || t == "USINT" ||
         t == "UINT" || t == "UDINT")
         return UaShape::UInt32;
@@ -151,9 +167,20 @@ UA_StatusCode FillStatus(const NodeCtx* ctx, UA_DataValue* value)
 bool VariantToIr(const UA_Variant& v, UaShape shape, IrValue* out)
 {
     if (v.type == nullptr || v.data == nullptr || !UA_Variant_isScalar(&v)) return false;
-    if (shape == UaShape::Str) return false;
     const void* d = v.data;
     const UA_DataType* t = v.type;
+    // 字符串节点只收 UA String。能不能写由节点权限决定（符号配置可以点名
+    // readWrite），到了这里就只剩形态校验：数值写字符串槽、字符串写数值槽都拒绝。
+    if (shape == UaShape::Str) {
+        if (t != &UA_TYPES[UA_TYPES_STRING]) return false;
+        const UA_String& s = *static_cast<const UA_String*>(d);
+        *out = IrValue::FromStr(
+            std::string(s.length > 0 && s.data != nullptr
+                            ? reinterpret_cast<const char*>(s.data)
+                            : "",
+                        s.length));
+        return true;
+    }
     if (t == &UA_TYPES[UA_TYPES_STRING]) return false;
     if (t == &UA_TYPES[UA_TYPES_BOOLEAN]) {
         *out = IrValue(*(const UA_Boolean*)d ? 1LL : 0LL);
@@ -291,6 +318,7 @@ std::uint16_t PickFreePort(std::string& err)
 
 struct OpcUaServer::Impl {
     std::vector<std::unique_ptr<NodeCtx>> ctxs;  // 节点上下文：生命周期随服务端
+    std::vector<ObjectNode> objects;             // 聚合符号的容器节点（GetMap kind=object）
 };
 
 OpcUaServer::OpcUaServer(RuntimeEngine& engine)
@@ -302,8 +330,28 @@ OpcUaServer::~OpcUaServer() { Stop(); }
 
 std::string OpcUaServer::Endpoint(const std::string& host) const
 {
+    std::lock_guard<std::mutex> lk(mtx_);
     const std::string h = host.empty() ? "127.0.0.1" : host;
     return "opc.tcp://" + h + ":" + std::to_string(port_);
+}
+
+std::uint16_t OpcUaServer::Port() const
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    return port_;
+}
+
+std::uint16_t OpcUaServer::NsIndex() const
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    return nsIdx_;
+}
+
+bool OpcUaServer::AddressSpaceStale() const
+{
+    if (!running_.load(std::memory_order_relaxed)) return false;
+    std::lock_guard<std::mutex> lk(mtx_);   // builtGen_ 在 StartLocked 里写
+    return builtGen_ != engine_.LoadGeneration();
 }
 
 bool OpcUaServer::BuildAddressSpace(std::string& err)
@@ -357,13 +405,34 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
         UA_CallbackValueSource src;
         src.read = &ReadCb;
         src.write = ctx->writable ? &WriteCb : nullptr;  // 写回调为空 = 节点只读
+        const std::string& browse = ctx->browse.empty() ? ctx->name : ctx->browse;
         const UA_StatusCode r = UA_Server_addCallbackValueSourceVariableNode(
             srv, UA_NODEID_STRING(nsIdx_, const_cast<char*>(ctx->ident.c_str())), parent,
             UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
-            UA_QUALIFIEDNAME(nsIdx_, const_cast<char*>(ctx->name.c_str())),
+            UA_QUALIFIEDNAME(nsIdx_, const_cast<char*>(browse.c_str())),
             UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE), a, src, ctx, nullptr);
         if (r != UA_STATUSCODE_GOOD) {
             err = std::string("OPC UA: 添加变量节点失败 ") + ctx->name + ": " +
+                  UA_StatusCode_name(r);
+            return false;
+        }
+        return true;
+    };
+    // 聚合符号的容器节点：结构体/数组在地址空间里是一棵子树，不是一个标量节点
+    auto addObjectNode = [&](const UA_NodeId& parent, const std::string& ident,
+                             const std::string& browseName,
+                             const std::string& label) -> bool {
+        UA_ObjectAttributes a = UA_ObjectAttributes_default;
+        a.displayName =
+            UA_LOCALIZEDTEXT(const_cast<char*>("zh-CN"),
+                             const_cast<char*>(label.c_str()));
+        const UA_StatusCode r = UA_Server_addObjectNode(
+            srv, UA_NODEID_STRING(nsIdx_, const_cast<char*>(ident.c_str())), parent,
+            UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
+            UA_QUALIFIEDNAME(nsIdx_, const_cast<char*>(browseName.c_str())),
+            UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE), a, nullptr, nullptr);
+        if (r != UA_STATUSCODE_GOOD) {
+            err = std::string("OPC UA: 添加对象节点失败 ") + browseName + ": " +
                   UA_StatusCode_name(r);
             return false;
         }
@@ -389,9 +458,82 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
     }
 
     // 工程变量节点（工程装载后才有一张类型表）
+    // 用导出集而非全量表：符号配置里取消勾选的符号**不建节点**。地址空间只在
+    // Start() 建一次，所以改符号配置后要重启 OPC UA 才生效（设备页"应用"即重起）。
     const UA_NodeId varsParent = UA_NODEID_STRING(nsIdx_, const_cast<char*>("Vars"));
-    const auto& types = engine_.VarTypes();
+    const auto& types = engine_.ExportVarTypes();
+    const StTypeTable& typeTable = engine_.Types();
+    const ProjectDoc& proj = engine_.Project();
+    auto lowerAscii = [](const std::string& s) {
+        std::string out = s;
+        for (char& c : out)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return out;
+    };
+    // 结构体/数组展开出来的叶子名：工程里可能同时把它们当顶层变量登记过
+    // （轴结构体就显式登记了 "AX0.Id"/"AX0.bSim"）。同一个 NodeId 建两次会让
+    // 整个地址空间构建失败，所以先记下来，后面同名条目跳过。
+    std::set<std::string> expandedLeaves;
     for (const auto& [name, type] : types) {
+        if (expandedLeaves.count(lowerAscii(name))) continue;
+
+        // 聚合符号（结构体/数组）：建对象节点 + 每个叶子一个变量子节点。
+        // 叶子名就是解释器里的平面槽名（"G_S.A"），上位机按 BrowseName 一路
+        // 点下去读的就是那个槽 —— 中间不做名字变换是刻意的。
+        std::vector<StTypeLeaf> visible;
+        if (StIsAggregateType(typeTable, type)) {
+            std::vector<StTypeLeaf> leaves;
+            std::string why;
+            if (!StExpandTypeLeaves(typeTable, name, type, leaves, why)) {
+                // 展开不了就退回单节点，并在日志里说清楚 —— 少节点比假节点好，
+                // 但静默少节点更坏。
+                engine_.Log("OPC UA: 符号「" + name + "」（" + type +
+                            "）按单节点发布，未展开：" + why);
+            } else {
+                for (const auto& leaf : leaves)
+                    if (IsVarExported(proj, leaf.path)) visible.push_back(leaf);
+                if (visible.empty()) {
+                    engine_.Log("OPC UA: 符号「" + name + "」的子节点全部被取消导出，不建节点");
+                    continue;
+                }
+            }
+        }
+        if (!visible.empty()) {
+            const std::string ident = "var." + name;
+            if (!addObjectNode(varsParent, ident, name, name)) return false;
+            ObjectNode obj;
+            obj.ident = ident;
+            obj.name = name;
+            obj.type = type;
+            const UA_NodeId objId = UA_NODEID_STRING(nsIdx_, const_cast<char*>(ident.c_str()));
+            for (const auto& leaf : visible) {
+                auto ctx = std::make_unique<NodeCtx>();
+                ctx->engine = &engine_;
+                ctx->name = leaf.path;
+                std::string browse = leaf.path.size() > name.size()
+                                         ? leaf.path.substr(name.size())
+                                         : std::string();
+                if (!browse.empty() && browse[0] == '.') browse.erase(0, 1);
+                ctx->browse = browse;
+                ctx->label = browse;
+                ctx->parent = name;
+                ctx->type = leaf.type;
+                ctx->shape = ShapeOfType(leaf.type);
+                ctx->status = false;
+                // 权限按**完整叶子名**查：符号配置可以点名 "G_S.A" 单独设成只读，
+                // 也可以只点名 "G_S"（SymbolAccessOf 会向上找根）。
+                ctx->writable = IsSymbolWritable(proj, leaf.path, leaf.type);
+                ctx->ident = "var." + leaf.path;
+                NodeCtx* raw = ctx.get();
+                if (!addVarNode(objId, raw)) return false;
+                impl_->ctxs.push_back(std::move(ctx));
+                expandedLeaves.insert(lowerAscii(leaf.path));
+                ++obj.children;
+            }
+            impl_->objects.push_back(std::move(obj));
+            continue;
+        }
+
         auto ctx = std::make_unique<NodeCtx>();
         ctx->engine = &engine_;
         ctx->name = name;
@@ -399,7 +541,10 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
         ctx->type = type;
         ctx->shape = ShapeOfType(type);
         ctx->status = false;
-        ctx->writable = ctx->shape != UaShape::Str;  // 字符串槽不接受数值写入
+        // 读写权限来自符号配置：默认按类型（字符串族只读），也可被 readOnly /
+        // readWrite 名单覆盖。字符串节点在强制可写时真的能写（WriteCb 支持
+        // 字符串并按声明容量截断），不是只把 accessLevel 亮出来。
+        ctx->writable = IsSymbolWritable(proj, name, type);
         ctx->ident = std::string("var.") + name;
         NodeCtx* raw = ctx.get();
         if (!addVarNode(varsParent, raw)) return false;
@@ -408,10 +553,32 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
 
     for (auto& ctx : impl_->ctxs)
         ctx->nodeIdStr = "ns=" + std::to_string(nsIdx_) + ";s=" + ctx->ident;
+    for (auto& o : impl_->objects)
+        o.nodeIdStr = "ns=" + std::to_string(nsIdx_) + ";s=" + o.ident;
     return true;
 }
 
 bool OpcUaServer::Start(std::uint16_t port, std::string& err)
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    return StartLocked(port, err);
+}
+
+bool OpcUaServer::Restart(std::string& err)
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    // 沿用当前实际端口：客户端记的是 opc.tcp://host:<port>，换端口等于断联。
+    // 从未起过（port_ == 0）就无从谈起，如实报错而不是悄悄起在随机端口上。
+    const std::uint16_t port = port_;
+    if (port == 0) {
+        err = "OPC UA 尚未启动过，无法原地重建地址空间";
+        return false;
+    }
+    StopLocked();
+    return StartLocked(port, err);
+}
+
+bool OpcUaServer::StartLocked(std::uint16_t port, std::string& err)
 {
     if (running_.load(std::memory_order_relaxed)) return true;
     if (port == 0) {  // 0 = 自选空闲端口（测试）；实际口以 Port() 为准
@@ -455,6 +622,7 @@ bool OpcUaServer::Start(std::uint16_t port, std::string& err)
     }
 
     running_.store(true);
+    builtGen_ = engine_.LoadGeneration();  // 地址空间对应的工程代次（见 AddressSpaceStale）
     thread_ = std::thread(&OpcUaServer::RunThread, this);
     engine_.Log("OPC UA 已启动: 0.0.0.0:" + std::to_string(port_) +
                 "（命名空间 ns=" + std::to_string(nsIdx_) + "，" +
@@ -471,6 +639,12 @@ void OpcUaServer::RunThread()
 }
 
 void OpcUaServer::Stop()
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    StopLocked();
+}
+
+void OpcUaServer::StopLocked()
 {
     if (!running_.exchange(false)) {
         if (thread_.joinable()) thread_.join();  // Start 中途失败的残留线程（防御）
@@ -491,14 +665,28 @@ void OpcUaServer::Stop()
 
 nlohmann::json OpcUaServer::NodesJson() const
 {
+    std::lock_guard<std::mutex> lk(mtx_);
     nlohmann::json arr = nlohmann::json::array();
+    // 对象节点（结构体/数组的容器）排在前：它们是树的中间层。子节点带 parent，
+    // 顶层符号没有这个键 —— 上位机建树时不必自己解析名字里的点/方括号。
+    for (const auto& o : impl_->objects) {
+        arr.push_back({{"nodeId", o.nodeIdStr},
+                       {"name", o.name},
+                       {"type", o.type},
+                       {"kind", "object"},
+                       {"label", o.name},
+                       {"children", o.children},
+                       {"ro", true}});
+    }
     for (const auto& ctx : impl_->ctxs) {
-        arr.push_back({{"nodeId", ctx->nodeIdStr},
-                       {"name", ctx->name},
-                       {"type", ctx->type},
-                       {"kind", ctx->status ? "status" : "var"},
-                       {"label", ctx->label},
-                       {"ro", !ctx->writable}});
+        nlohmann::json n = {{"nodeId", ctx->nodeIdStr},
+                            {"name", ctx->name},
+                            {"type", ctx->type},
+                            {"kind", ctx->status ? "status" : "var"},
+                            {"label", ctx->label},
+                            {"ro", !ctx->writable}};
+        if (!ctx->parent.empty()) n["parent"] = ctx->parent;
+        arr.push_back(std::move(n));
     }
     return arr;
 }

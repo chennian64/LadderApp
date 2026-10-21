@@ -17,6 +17,7 @@
 #include <QColor>
 #include <QFont>
 #include <functional>
+#include <vector>
 
 class QPlainTextEdit;
 
@@ -111,6 +112,51 @@ int SfcActionHeight();
 int SfcTransWidth();
 int SfcTransHeight();
 int SfcQualifierWidth();
+
+// ---- SFC 文本字体（对侧 [E]TextOptionsHelper 的独立一组，存 SFC_SUB_KEY）----
+// 与 ST/IL 编辑器字体分开：对侧缺省是 FontFamily.GenericMonospace / 9pt，
+// 不跟源码编辑器字体走。只作用于 SFC 画布文本（步名/转换条件/动作块/限定符），
+// 画布几何常量（步宽/步高…）不动。
+QString SfcFontFamily();       // 空配置时回落系统定宽字体
+int SfcFontPointSize();        // 缺省 9（对侧 FontSize 默认值）
+QFont SfcTextFont();           // 合成好的 QFont（定宽 style hint）
+void SetSfcFont(const QString& family, int pointSize);
+
+// ---- SFC 选项页剩余两项（对侧 OptionControl 同一页）----
+// 动作插入方式（对侧 OptionsHelper.StepActionsDefaultInsertionMethod，键
+// "ActionRefMethod"）：0 = 链接已有动作，1 = 内嵌动作，2 = 每次询问（对侧默认 2）。
+// 只在"添加动作块/插入动作行"时读一次；不动已有挂接。
+int SfcActionRefMethod();
+void SetSfcActionRefMethod(int method);
+// 布尔字面量前景色（对侧 TextOptionsHelper.BooleanForegroundColor，默认 Olive）。
+// 只作用于转换条件文本恰为 TRUE/FALSE（trim + 大小写不敏感，对侧
+// [E]SFCCellLayouter.cs:499-503 的同一判据）。对侧的 BackgroundColor/FontStyle
+// 两个键在 3.4.2.0 的 SFCGfxAdapter.UpdateProperties 里没有接线（背景取公共
+// BackColor、字体取公共字体），所以本端不造这两个空壳。
+QColor SfcBooleanColor();
+void SetSfcBooleanColor(const QColor& c);
+
+// 属性列（对侧 [E]OptionsHelper.PropertyWidth + Show.<类>.<属性>.Name/Value）。
+// 对侧在元素右侧留一条 property text cell 列（[E]SFCCellGenerator.cs:32-68），
+// 每个可显示属性占一格；Show.Value 是**主开关**（Value 关时 Name 不生效 ——
+// 对侧只有 Value 为真才创建 cell），Show.Name 只决定格里是否带属性标题。
+// 只列我方模型里真实存在的属性：步的 Comment/MinTime/MaxTime(我们的
+// timeout)/EntryAction/ExitAction，转换的 Comment；主名字格（步名/转换条件）
+// 不是 property cell，不在此列。缺省全关、宽度 120px（对侧 6 格 × 我方约
+// 20px 的网格，与步宽 120 同量级）。PropertyWidth 只在有属性显示时占位。
+// 注：CalcActiveTransOnly **不在这里** —— 它改变生成码、必须随 SFC POU 存盘，
+// 见 SfcChart::calcActiveTransOnly 与 SFC 工具栏的「SFC 选项…」。
+struct SfcPropertyDef {
+    const char* cls;    // "Step" / "Transition"
+    const char* attr;   // 对侧属性标识符
+};
+const std::vector<SfcPropertyDef>& SfcPropertyDefs();
+int SfcPropertyWidth();
+void SetSfcPropertyWidth(int px);
+bool SfcShowPropertyValue(const QString& cls, const QString& attr);
+bool SfcShowPropertyName(const QString& cls, const QString& attr);
+void SetSfcShowProperty(const QString& cls, const QString& attr, bool showName,
+                        bool showValue);
 
 QColor TokenColor(TokenRole r);               // 当前主题下的颜色
 QColor TokenColor(TokenRole r, Theme t);      // 指定主题下的颜色

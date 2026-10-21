@@ -732,6 +732,11 @@ struct SyntaxHighlightingColours {
     ColorReferanceQ    chipBg;         // 运行值芯片底色
     ColorReferanceQ    chipText;       // 运行值芯片文字
     ColorReferanceQ    errText;        // 未声明变量波浪线（编辑器设置可覆盖）
+    // 触点档的得电标记墨色（P/N 与常闭斜线，落在两杆之间的通电框上）。不能拿
+    // simBg(画布底色)或写死的黑当反白 —— 暗色主题的得电蓝是亮天蓝，黑墨压在上面
+    // 就是"高亮时字变黑"，那一档要白墨。线圈弧内的标记不并入这一档：亮色原本
+    // 就是白，并进来会顺手动掉没人抱怨过的亮色外观（见 draw.cpp 的 ELEM_COIL）。
+    ColorReferanceQ    simMark;        // 在线得电态触点标记的墨色（亮=黑、暗=白）
 };
 extern SyntaxHighlightingColours HighlightColours;
 

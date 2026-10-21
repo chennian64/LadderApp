@@ -37,7 +37,8 @@
 //     时间与时钟      0x0020 GetTime  0x0021 SetTime
 //     网络与设备标识  0x0030 GetNet   0x0031 SetNet  0x0032 Identify
 //     参数与掉电保存  0x0040 GetSettings 0x0041 SetSettings
-//     应用与资源      0x0050 GetApp
+//     应用与资源      0x0050 GetApp   0x0051 GetTaskStats
+//                     0x0052 GetTrace 0x0053 SetTrace（采样记录）
 //     诊断与日志      0x0060 GetLog
 //     互操作映射      0x0070 GetMap（Modbus 地址表 + OPC UA 节点表，见下）
 // =============================================================================
@@ -64,6 +65,20 @@ enum class Service : std::uint16_t {
     Hello       = 0x0001,
     Ping        = 0x0002,
     Error       = 0x0003,  // 仅应答用：服务端无法解析请求时的统一错误帧
+
+    // ---- 身份（用户与组）----
+    // 设备上配了用户（DeviceSettings::access）之后，除 Hello/Ping/Identify/Login
+    // 外的每个请求都要带会话令牌（请求里的 "token" 字段），服务端按令牌对应的
+    // 用户组校验权限位。没配用户时这两个服务也能调，但 Login 会如实回
+    // {"enabled":false}（不伪造一个"登录成功"）。
+    // Login  请求 {user, password} ->
+    //   {ok:true, enabled:true, token:"<32 hex>", user, group, mask, permissions:["view",...]}
+    //   失败：kForbidden + 人话原因（"用户不存在或口令错误"不区分两者 —— 区分等于
+    //   告诉攻击者哪些用户名存在）。
+    Login       = 0x0004,
+    // Logout 请求 {token}（或直接复用请求里的 token）-> {ok:true, released:bool}
+    //   令牌无效也回 ok（幂等：断开重连时重复登出不该报错）。
+    Logout      = 0x0005,
 
     GetState    = 0x0010,  // 请求 {} -> {state,loaded,fake,cycleUs,...}
     SetState    = 0x0011,  // 请求 {state:"run"|"pause"|"stop"}
@@ -95,8 +110,66 @@ enum class Service : std::uint16_t {
     GetSettings = 0x0040,  // 错误运行模式 / 掉电保存 / 时区 等设备设置
     SetSettings = 0x0041,
 
+    // ---- 用户与组（设备侧用户表）----
+    // 口令只以 PBKDF2 派生值存在于设备上：GetUsers **不返回** salt/hash，
+    // 只给"有没有设口令"；SetUsers 收明文口令（TLS 尚未提供，链路本身是明文，
+    // 这一点在文档里明写，不假装安全）。
+    // GetUsers 请求 {} -> {enabled:bool, users:[{name,group,enabled,hasPassword}],
+    //                      groups:[{id,name,mask,permissions:[...]}]}
+    //   enabled=false（没有用户）= 不做身份校验，任何能连上的人都是管理员。
+    // SetUsers 请求 {users:[{name,group,enabled,password?}]}（**整体替换**：
+    //   不传 password = 保留原口令；传空串 = 该用户口令被清掉 → 整笔拒绝）->
+    //   {ok:true, count:N}
+    //   校验与 AccessConfig::ValidateAndReplace 同一套（重名/未知组/无口令/
+    //   没有启用中的管理员），失败整笔不生效。
+    GetUsers    = 0x0042,
+    SetUsers    = 0x0043,
+
     GetApp      = 0x0050,  // 工程 / POU / 任务 / EtherCAT 组态摘要
-    GetLog      = 0x0060,  // {max:N} -> {entries:[...]}
+    // 任务监视（对齐 CODESYS 在线任务视图的那几列）：每任务的激活次数、耗时上下界、
+    // 实际周期与抖动、超时次数、看门狗参数与当前状态。
+    // 请求 {} -> {scheduled:bool, basePeriodUs:N, tasks:[{name,type,state,intervalUs,
+    //   priority,watchdogUs,watchdogEnable,watchdogSensitivity,lastUs,minUs,maxUs,
+    //   lastIntervalUs,avgIntervalUs,maxJitterUs,activations,overruns,segs}]}
+    // 无任务表时 scheduled=false、tasks 为空 —— 上位机据此显示"每周期全段执行"。
+    GetTaskStats = 0x0051,
+
+    // Trace（采样记录）：对齐 CODESYS Trace 对象的**最小形态** —— 采样变量表 +
+    // 采样周期（按基周期抽点）+ 触发条件（沿 / 电平）+ 环形缓冲 + CSV 导出。
+    // 曲线视图在设备管理器的「Trace」页上画，协议只给数据点。
+    // GetTrace 请求 {max?:N}（0/缺省 = 全部） ->
+    //   {armed, triggered, triggerCycle, count, capacity,
+    //    config:{vars:[], decimation, capacity, triggerVar, triggerEdge,
+    //            triggerLevel, triggerTolerance, postTrigger},
+    //    points:[{cycle, uptimeUs, values:[...]}]}
+    //   values 与 config.vars 同序；某列读不到（名字不在声明表里）时该位置是 null。
+    //   triggerEdge: "none"|"rising"|"falling"|"change"|"above"|"below"|"equal"。
+    //   "above"/"below" compare with triggerLevel; "equal" compares with
+    //   triggerTolerance (0 = exact). Level kinds are conditions and are judged on the
+    //   first sampled cycle too, so arming while the condition holds triggers at once.
+    //   请求 {format:"csv"} -> {csv:"<整份 CSV 文本>", count:N}（导出走这条，
+    //   免得编辑器侧再写一份列序/精度不同的排版）。
+    // SetTrace 请求 {action:"config"|"start"|"stop"|"clear", config?:{...}} ->
+    //   {armed, triggered, count}
+    //   config 的字段与 GetTrace 回读的同名同义；action=config 只改配置并清空已采点
+    //   （改了变量表还留着旧点，列就对不上了）。未知 triggerEdge / 非有限
+    //   triggerLevel / 负 tolerance 都是 BadRequest，不静默退回缺省。
+    GetTrace    = 0x0052,
+    SetTrace    = 0x0053,
+
+    GetLog      = 0x0060,  // {max:N, levelMask?:N, category?:N, source?:string,
+                           //  beforeSeq?:N} ->
+                           //   {count, counts:[5], sources:[string], firstSeq, lastSeq,
+                           //    entries:[{seq,uptimeMs,wallClock,level,category,
+                           //              source,text}]}
+                           // 等级/类别/成分过滤在服务端做（缓冲区不过滤，只在不显示时筛）；
+                           // 不传 levelMask = 全档，不传 source = 所有成分，与"只给 max"的
+                           // 旧调用等价。level 是**日志五档**（LogLevel：调试/信息/警告/
+                           // 错误/例外），不是诊断缓冲区的 DiagSeverity —— 对侧这两条
+                           // 通路本来就是两套严重性词表（见 E2/E8）。
+                           // beforeSeq 非 0 = 只要更旧的一页（日志页"较旧"按钮）；
+                           // firstSeq/lastSeq 是环形缓冲的首尾序号，用来判"还有没有更旧的"；
+                           // counts 是每档条数（下标 = LogLevel），不受 levelMask 影响。
 
     // 互操作映射：runtime 同时开着 Modbus TCP 与 OPC UA 两个标准服务端，
     // 上位机需要一张"标准地址/节点 <-> runtime 变量"的对照表才知道往哪读写。
@@ -111,9 +184,13 @@ enum class Service : std::uint16_t {
     // ---- 诊断缓冲区（IEC 61131-5 的 diagnostic / acknowledge）----
     // GetLog 给的是纯文本日志（人读一行话）；诊断服务给的是**结构化条目**，
     // 上位机据此按码分类、按级别过滤、确认与清除。
-    // GetDiag  请求 {max:N, unackedOnly:bool} ->
+    // GetDiag  请求 {max:N, unackedOnly:bool, severityMask?:N, category?:N} ->
     //   {count, unackedErrors, entries:[{seq,uptimeMs,wallClock,code,severity,
     //    category,text,source,line,col,count,acknowledged}]}
+    //   severityMask 与 GetLog 的 levelMask 同一套位掩码（bit i = DiagSeverity i）；
+    //   过滤在引擎里做，筛完再取最近 maxN 条（被筛掉的不占名额）。
+    //   unackedErrors 是**全缓冲区**的未确认错误数，不随过滤变 —— 它是"该不该停机"
+    //   的运维判据，跟着筛选条件漂就没意义了。
     // AckDiag  请求 {} -> {acked:N}（只做标记，不删除：历史要能追溯）
     // ClearDiag 请求 {} -> {cleared:N}
     // ResetWarn 请求 {} -> {ok:true}（清解释器侧 WarnOnce 去重表，
@@ -127,6 +204,29 @@ enum class Service : std::uint16_t {
     // 显式入口：冷复位/下载都不清它）。请求 {} ->
     //   {cleared:N}（归声明初值的内存槽个数；落盘文件一并删除）
     ClearPersistent = 0x0084,
+
+    // ---- Alarms ----
+    // Definitions live in the project (ProjectDoc::alarms); the state is evaluated by the
+    // runtime every cycle. These two services are "the alarm table on the shop floor": who
+    // is active now, who has not been acknowledged, when it fired.
+    // GetAlarms request {maxEvents?:N, lang?:String} (0/default = 200, max = storage cap) ->
+    //   {configured, active, unacked, languages:[...], defaultLanguage,
+    //    alarms:[{name,message,var,kind,class,group,enabled,active,acked,readable,
+    //             value,activeSinceMs,clearedSinceMs,raises}],
+    //    events:[{seq,uptimeMs,wallClock,name,message,messageId,group,class,event,value}]}
+    //   acked = that alarm has **no unacknowledged record right now** (still false when it
+    //   raised and cleared without an acknowledgement);
+    //   readable=false means the watched variable does not exist; value is meaningless then
+    //   (it is not reported as 0).
+    //   lang selects the group text-list column; empty/absent = the default column, an
+    //   unknown language falls back to the default column (never to another language).
+    //   messageId is the primary message ID (our alarms use the alarm name) and group is
+    //   the owning group; both are omitted on history rows written before text lists.
+    //   events.event = "raised" / "cleared" / "ack", oldest -> newest.
+    // AckAlarms request {names:[...]} or {all:true} -> {acked:N, unknown:[...]}
+    //   Re-acknowledging an acknowledged alarm is idempotent (not counted, not unknown).
+    GetAlarms   = 0x00A0,
+    AckAlarms   = 0x00A1,
 
     // 程序下载：把**整包工程文本**（ProjectDoc::SaveToString 的产物，format 3）
     // 下发给 runtime 装载。对应 CODESYS 的 Download / Online Change 两个入口：
@@ -207,6 +307,9 @@ enum Err : int {
     kTimeout = 7,       // 客户端等待超时（本地生成，不经网络）
     kProtocol = 8,      // 帧格式错误（魔数/长度/版本）
     kTransport = 9,     // 传输层失败：连不上/中途断开（本地生成）
+    // 身份/权限不足（**不是** kPermission —— 那个是"操作系统不让你改系统时间"）。
+    // 两者混用会让上位机把"请先登录"显示成"请以管理员身份运行本程序"。
+    kForbidden = 10,
 };
 const char* ErrName(int code);
 

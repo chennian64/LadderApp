@@ -3,6 +3,7 @@
 #include "IlHighlighter.h"
 
 #include "EditorSettings.h"
+#include "StTokens.h"
 
 #include <QSet>
 
@@ -69,25 +70,23 @@ void IlHighlighter::BuildRules()
     m_rules.push_back({QRegularExpression(QStringLiteral("^\\s*[A-Za-z_][A-Za-z0-9_]*:")),
                        labelFormat});
 
-    // 数字：十进制 / 16#hex / 8#oct / 2#bin
+    // 数字与 IEC 字面量族：十进制/实数、16#·10#·8#·2#（含 _ 分隔）、
+    // T#1.5s / D#2024-01-01 时间族、%QX0.3 直接变量。词表与 ST 高亮、
+    // stengine 词法共用一份（StTokens.h）
     QTextCharFormat numFormat;
     numFormat.setForeground(number);
-    m_rules.push_back({QRegularExpression(QStringLiteral(
-                           "\\b(?:16#[0-9A-Fa-f]+|8#[0-7]+|2#[01]+|\\d+)\\b")),
-                       numFormat});
+    m_rules.push_back({StNumberRegex(), numFormat});
+    m_rules.push_back({StLiteralRegex(), numFormat});
 
     // TRUE / FALSE
     m_rules.push_back({QRegularExpression(QStringLiteral("\\b(?:TRUE|FALSE)\\b"),
                                           QRegularExpression::CaseInsensitiveOption),
                        numFormat});
 
-    // 行注释 //
-    QTextCharFormat commentFormat;
-    commentFormat.setForeground(comment);
-    m_rules.push_back({QRegularExpression(QStringLiteral("//[^\n]*")), commentFormat});
-
-    // 块注释 (* ... *)（单行内；跨行由 IL 编辑器不做延续高亮，可接受）
-    m_rules.push_back({QRegularExpression(QStringLiteral(R"(\(\*.*?\*\))")), commentFormat});
+    // 注释与字符串不进 m_rules：起点要按"字符串外的 //"判、块注释要按嵌套深度
+    // 跨行延续（与 ST 高亮、词法器同口径）。由 highlightBlock 扫出区间刷色。
+    m_commentFormat.setForeground(comment);
+    m_stringFormat.setForeground(EditorSettings::TokenColor(TokenRole::String));
 
     // 未声明变量：红色波浪下划线 + 红字（与 StHighlighter 同一套取值）
     m_undeclaredFormat.setForeground(EditorSettings::TokenColor(TokenRole::Error));
@@ -97,19 +96,30 @@ void IlHighlighter::BuildRules()
 
 void IlHighlighter::highlightBlock(const QString& text)
 {
+    // 行首状态：上一行留下的块注释嵌套深度（blockState；-1 = 没有）
+    const int openDepth = previousBlockState() > 0 ? previousBlockState() : 0;
+    const IecLineScan sc = ScanIecLine(text, openDepth);
+    setCurrentBlockState(sc.depth);
+
     for (const Rule& r : m_rules) {
         auto it = r.pattern.globalMatch(text);
         while (it.hasNext()) {
             const auto m = it.next();
-            setFormat(m.capturedStart(), m.capturedLength(), r.format);
+            const int s = m.capturedStart();
+            if (sc.InComment(s)) continue;
+            setFormat(s, m.capturedLength(), r.format);
         }
     }
+    // 字符串、注释整段刷色（顺序在后，覆盖规则色）
+    for (const IecSpan& s : sc.strings) setFormat(s.start, s.len, m_stringFormat);
+    for (const IecSpan& c : sc.comments) setFormat(c.start, c.len, m_commentFormat);
+
     // 语义标注放最后：setFormat 后写覆盖先写
-    ApplyUndeclared(text);
+    ApplyUndeclared(text, sc);
 }
 
 // 未声明变量的红色波浪线。跳过注释、字符串，以及行首 `name:` 标签。
-void IlHighlighter::ApplyUndeclared(const QString& text)
+void IlHighlighter::ApplyUndeclared(const QString& text, const IecLineScan& sc)
 {
     if (m_undeclared.isEmpty()) return;
     const int n = text.length();
@@ -117,30 +127,11 @@ void IlHighlighter::ApplyUndeclared(const QString& text)
     while (firstNonWs < n && (text[firstNonWs] == QChar(' ') ||
                               text[firstNonWs] == QChar('\t')))
         ++firstNonWs;
-    int i = 0;
-    while (i < n) {
+    for (int i = 0; i < n; ) {
+        const int cend = sc.SkipComment(i);
+        if (cend >= 0) { i = cend; continue; }
         const QChar c = text[i];
-        if (c == QChar('/') && i + 1 < n && text[i + 1] == QChar('/')) return;
-        if (c == QChar('(') && i + 1 < n && text[i + 1] == QChar('*')) {
-            const int e = text.indexOf(QLatin1String("*)"), i + 2);
-            if (e < 0) return;
-            i = e + 2;
-            continue;
-        }
-        if (c == QChar('\'') || c == QChar('"')) {
-            const QChar q = c;
-            ++i;
-            while (i < n) {
-                if (text[i] == QChar('$') && i + 1 < n) { i += 2; continue; }
-                if (text[i] == q) {
-                    if (i + 1 < n && text[i + 1] == q) { i += 2; continue; }
-                    ++i;
-                    break;
-                }
-                ++i;
-            }
-            continue;
-        }
+        if (c == QChar('\'') || c == QChar('"')) { i = SkipIecString(text, i); continue; }
         if (c.isLetter() || c == QChar('_')) {
             const int start = i;
             while (i < n && (text[i].isLetterOrNumber() || text[i] == QChar('_')))

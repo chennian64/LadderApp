@@ -214,6 +214,21 @@ QString StDebugger::PauseElement() const
     return ElementOwnerAt(opElements_, interp_.CurrentSeg(), interp_.CurrentPc());
 }
 
+bool StDebugger::DocLineMapsToOp(int docLine) const
+{
+    if (!active_ || docLine < 0) return false;
+    for (const auto& lines : opDocLines_)
+        for (int line : lines)
+            if (line == docLine) return true;
+    return false;
+}
+
+bool StDebugger::ElementMapsToOp(const QString& pou, const QString& key) const
+{
+    if (!active_ || pou.isEmpty() || key.isEmpty()) return false;
+    return !ElementBreakpointOps(opElements_, segPous_, pou, key).empty();
+}
+
 int StDebugger::PauseDocLine() const
 {
     if (!interp_.Paused()) return -1;

@@ -541,8 +541,29 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     // 机制写工程变量（CODESYS"标志即变量"）；否则接管、机制写内部槽。
     // 类型不符（给得出声明表时核对）直接编译失败 —— STRING 标志落到 INT 变量上
     // 会被解释器按 Str 形态改写槽，那是静默换值，比报错坏得多。
+    //
+    // Use/Declare 两档（CODESYS FlagUse*/FlagDeclare*）：
+    //   use=false    机制完全不发射（对侧 FlagUsed 为假时整段不生成），slot 空；
+    //   declare=false 本图不"声明"内部槽 —— 必须有工程/POU 同名变量兜底，否则
+    //                 编译报错（对侧此时引用到未声明变量，同样编不过，只是报得晚）。
+    // 空表 = 旧工程全开（见 SfcChart::flags 的注释）。
+    auto flagCfg = [&](SfcFlag f) -> SfcChart::FlagOption {
+        const auto it = chart.flags.find(SfcFlagName(f));
+        if (it != chart.flags.end()) return it->second;
+        return SfcChart::FlagOption{};
+    };
+    auto flagOn = [&](SfcFlag f) {
+        return SfcFlagImplemented(f) && flagCfg(f).use;
+    };
     std::map<int, std::string> flagSlot;   // SfcFlag(int) -> 有效写目标
     for (SfcFlag f : SfcImplementedFlags()) {
+        const SfcChart::FlagOption cfg = flagCfg(f);
+        if (!cfg.use) {
+            flagSlot[static_cast<int>(f)] = std::string();
+            r.flagSlots.push_back(
+                {SfcFlagName(f), SfcFlagType(f), std::string(), false, false});
+            continue;
+        }
         std::string tgt, terr;
         bool bound = false;
         if (!SfcFlagTarget(pouName, f, externalVars, externalDecls, &tgt, &bound,
@@ -550,8 +571,15 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             err("POU " + pouName + " 的 SFC 标志", terr);
             return fail();
         }
+        if (!cfg.declare && !bound) {
+            err("POU " + pouName + " 的 SFC 标志",
+                std::string("标志 ") + SfcFlagName(f) +
+                    " 设为不声明（Declare=FALSE），但 POU/工程变量表里没有同名变量"
+                    "（CODESYS 此时要求用户自己声明该变量）");
+            return fail();
+        }
         flagSlot[static_cast<int>(f)] = tgt;
-        r.flagSlots.push_back({SfcFlagName(f), SfcFlagType(f), tgt, bound});
+        r.flagSlots.push_back({SfcFlagName(f), SfcFlagType(f), tgt, bound, true});
     }
     std::deque<Unit> units;   // deque：递归构建时引用稳定（push_back 不作废引用）
     {
@@ -632,6 +660,9 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 // 同一判断只在这里做一次，避免三处走样。
                 std::vector<SfcFlag> unitFlags;
                 for (SfcFlag sf : SfcImplementedFlags()) {
+                    // Use=false：对侧连声明都不发，用户文本里写这个裸名就是未声明
+                    // 变量（编译报错）。这里不接管、不声明，把错误如实留给 ST 引擎。
+                    if (!flagOn(sf)) continue;
                     const std::string nm = SfcFlagName(sf);
                     const std::string low = ToLowerCopy(nm);
                     if (extLower.count(low) != 0 || pouLower.count(low) != 0) continue;
@@ -894,8 +925,11 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
 
     // 转换条件 -> 目标变量（0/1）
     auto CompileCondition = [&](Unit& u, const SfcTransition& t, int idx,
-                                std::string* target) -> bool {
-        *target = "sfc_" + u.namePre + "_t" + std::to_string(idx);
+                                std::string* target, bool rawTemp) -> bool {
+        // rawTemp：CalcActiveTransOnly 开启时条件先落 `<转换>__`（对侧同名临时量），
+        // 再由“源步激活”门控写进真正的转换状态量（见第 2 节）。
+        *target = "sfc_" + u.namePre + "_t" + std::to_string(idx) +
+                  (rawTemp ? "__" : "");
         u.ext.push_back(*target);
         const std::string ctx = u.ctxPfx + "转换 " + t.id + "（" + endpDesc(u, t) + "）条件";
         const std::string segName = "SFC_" + u.namePre + "_W" + std::to_string(idx);
@@ -955,13 +989,14 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     // ---- 0. 运行期标志段（CODESYS 生成式 ST 的周期头；对侧段序见
     // SFCImplementationsCollector.Implementations：tip 沿 → Init/Reset →
     // Pause/QuitError → TransFlag → …）----
-    // 本实现每拍都发全套（对侧按标志开关裁剪；标志槽闲着时各发射恒等空操作，
-    // 少一处"开了开关才生效"的隐藏分支）。now 提前到本节：重初始化/冻结块
-    // 要写 t0（对侧 _t := TIME()）。
+    // 各段按 per-POU 的 Use 开关裁剪（CODESYS FlagUsed 同一结构）；旧的"每拍恒发
+    // 全套"在标志全开时行为逐字不变。now 提前到本节：重初始化/冻结块要写 t0
+    //（对侧 _t := TIME()）。
     const std::string rootPre = "$SFC_" + pouName;
     const std::string tipEdge = SfcTipEdgeVarName(pouName);
     const std::string tipSave = SfcTipSaveVarName(pouName);
-    {
+    // SFCTip 关（Use=false）时对侧根本不生成沿检测两行；COND 也不做 tip 改写。
+    if (flagOn(SfcFlag::Tip)) {
         const std::string nt = rootPre + "_ntip";
         Emit(kNot, nt, tipSave);
         Emit(kAnd, tipEdge, F(SfcFlag::Tip), nt);       // TipEdge := SFCTip AND NOT TipSave
@@ -980,40 +1015,60 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     // 已知单缓冲差异：对侧 Init 跳段尾时 x := _x（可见状态提交）也跳过，Init 的
     // 效果晚一拍可见；本实现直接写 X，当拍即生效（与第 1 节首周期门控同一边界）。
     {
+        const bool useInit = flagOn(SfcFlag::Init);
+        const bool useReset = flagOn(SfcFlag::Reset);
         std::string initStepName;
         for (const auto& s : c.steps)
             if (s.initial) { initStepName = s.name; break; }
-        const std::string ir = rootPre + "_initrst";
-        Emit(kVarToVar, ir, F(SfcFlag::Init));
-        Emit(kOr, ir, ir, F(SfcFlag::Reset));
-        Emit(kIfBitSet, ir);
-        Emit(kVarToLit, F(SfcFlag::Error), "", "", 0);
-        EmitStr(F(SfcFlag::ErrorStep), "");
-        EmitStr(F(SfcFlag::ErrorPOU), "");
-        for (const auto& s : c.steps)
-            Emit(kVarToLit, xVarOf(units.front(), s.name), "", "", s.initial ? 1 : 0);
-        for (size_t ui = 1; ui < units.size(); ++ui)
-            for (const auto& s : units[ui].ch->steps)
-                Emit(kVarToLit, xVarOf(units[ui], s.name), "", "", 0);
-        for (const auto& s : c.steps)
-            Emit(kVarToVar, rootPre + "_t0_" + s.name, now);
-        if (!initStepName.empty()) EmitStr(F(SfcFlag::CurrentStep), initStepName);
-        Emit(kEndIf);
-        Emit(kIfBitSet, F(SfcFlag::Init));             // IF SFCInit THEN RETURN
-        EmitRet();
-        Emit(kEndIf);
+        if (useInit || useReset) {
+            const std::string ir = rootPre + "_initrst";
+            // 单开一项时就用那一项作条件（对侧 IF SFCInit / IF SFCReset，不是恒读两个）
+            Emit(kVarToVar, ir, F(useInit ? SfcFlag::Init : SfcFlag::Reset));
+            if (useInit && useReset) Emit(kOr, ir, ir, F(SfcFlag::Reset));
+            Emit(kIfBitSet, ir);
+            if (flagOn(SfcFlag::Error))
+                Emit(kVarToLit, F(SfcFlag::Error), "", "", 0);
+            if (flagOn(SfcFlag::Error) && flagOn(SfcFlag::ErrorStep))
+                EmitStr(F(SfcFlag::ErrorStep), "");
+            if (flagOn(SfcFlag::Error) && flagOn(SfcFlag::ErrorPOU))
+                EmitStr(F(SfcFlag::ErrorPOU), "");
+            for (const auto& s : c.steps)
+                Emit(kVarToLit, xVarOf(units.front(), s.name), "", "", s.initial ? 1 : 0);
+            for (size_t ui = 1; ui < units.size(); ++ui)
+                for (const auto& s : units[ui].ch->steps)
+                    Emit(kVarToLit, xVarOf(units[ui], s.name), "", "", 0);
+            for (const auto& s : c.steps)
+                Emit(kVarToVar, rootPre + "_t0_" + s.name, now);
+            if (!initStepName.empty() && flagOn(SfcFlag::CurrentStep))
+                EmitStr(F(SfcFlag::CurrentStep), initStepName);
+            Emit(kEndIf);
+            // Init 才跳过本拍（对侧 IF SFCInit THEN RETURN）；Reset 复位后继续演化。
+            if (useInit) {
+                Emit(kIfBitSet, F(SfcFlag::Init));
+                EmitRet();
+                Emit(kEndIf);
+            }
+        }
     }
 
     // ---- 0.2 SFCPause / SFCQuitError（CODESYS _sbPauseFlag）----
     // 两者同构：清错误三元组 + 刷新 t0（对侧每步 _t := TIME()：暂停期间 T 保持
     // 现值不增长，释放后从 ~0 重新起算）+ 跳过本拍其余全部 —— 条件、步方程、
-    // 动作全不跑，整棵树冻结。SFCQuitError 在对侧仅错误标志启用时才生成这段，
-    // 这里恒发（标志闲置 = 恒假）。
+    // 动作全不跑，整棵树冻结。两段各自按 FlagUsed 裁剪；QuitError 在对侧还要求
+    // Error 启用（没有错误标志可清时整段不生成）。
     for (int pi = 0; pi < 2; ++pi) {
-        Emit(kIfBitSet, F(pi == 0 ? SfcFlag::Pause : SfcFlag::QuitError));
-        Emit(kVarToLit, F(SfcFlag::Error), "", "", 0);
-        EmitStr(F(SfcFlag::ErrorStep), "");
-        EmitStr(F(SfcFlag::ErrorPOU), "");
+        const SfcFlag f = pi == 0 ? SfcFlag::Pause : SfcFlag::QuitError;
+        // 对侧：Pause 只看 FlagUsed(Pause)；QuitError 还要求 Error 启用
+        // （没有错误标志可清时整段不生成）。
+        if (!flagOn(f)) continue;
+        if (f == SfcFlag::QuitError && !flagOn(SfcFlag::Error)) continue;
+        Emit(kIfBitSet, F(f));
+        if (flagOn(SfcFlag::Error))
+            Emit(kVarToLit, F(SfcFlag::Error), "", "", 0);
+        if (flagOn(SfcFlag::Error) && flagOn(SfcFlag::ErrorStep))
+            EmitStr(F(SfcFlag::ErrorStep), "");
+        if (flagOn(SfcFlag::Error) && flagOn(SfcFlag::ErrorPOU))
+            EmitStr(F(SfcFlag::ErrorPOU), "");
         for (const auto& s : c.steps)
             Emit(kVarToVar, rootPre + "_t0_" + s.name, now);
         EmitRet();
@@ -1023,7 +1078,8 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     // ---- 0.3 SFCTrans := FALSE（CODESYS _sbTransFlag）----
     // 每拍先清、转换触发段（5.5）再置 1 —— 它是"本拍有转换发生"的单拍脉冲。
     // 刻意放在 pause 块之后：暂停拍不清（对侧段序如此；释放后第一拍由这里收尾）。
-    Emit(kVarToLit, F(SfcFlag::Trans), "", "", 0);
+    if (flagOn(SfcFlag::Trans))
+        Emit(kVarToLit, F(SfcFlag::Trans), "", "", 0);
 
     // ---- 1. 首周期初始化（根图） ----
     // 子图的初始步不在这里：它们的进入由宿主步的激活沿驱动（见各单元的状态方程），
@@ -1190,19 +1246,57 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                     t, u.ctxPfx + "转换 " + t.id + "（" + endpDesc(u, t) + "）条件"))
                 return fail();
             std::string condVar;
-            if (!CompileCondition(u, t, static_cast<int>(i), &condVar)) return fail();
+            const bool calcActive = chart.calcActiveTransOnly;
+            const std::string transVar = "sfc_" + u.namePre + "_t" + std::to_string(i);
+            if (!CompileCondition(u, t, static_cast<int>(i), &condVar, calcActive))
+                return fail();
+            // CalcActiveTransOnly（CODESYS _sbTransitionAssignment + SFCGeneratorTrans）：
+            //   tmp := StepCondition;              // 源步全激活（含 MinTime 门）
+            //   IF tmp THEN trans := cond ELSE trans := 0 END_IF;
+            // 关闭时 trans := cond 每拍无条件写。fire 两者等价（下面 AND 同一条件），
+            // 差别只在源步未激活期间转换槽的值（在线画布蓝条/监视格的可观察面）。
+            std::string sourceCond;
+            if (calcActive) {
+                sourceCond = u.pre + "_sc" + std::to_string(i);
+                bool firstSrc = true;
+                for (const auto& fid : t.from) {
+                    const auto it = u.idName.find(fid);
+                    if (it == u.idName.end()) continue;   // 校验已拦截
+                    if (firstSrc) {
+                        Emit(kVarToVar, sourceCond, xVarOf(u, it->second));
+                        firstSrc = false;
+                    } else {
+                        Emit(kAnd, sourceCond, sourceCond, xVarOf(u, it->second));
+                    }
+                    const auto sit = u.byId.find(fid);
+                    if (sit == u.byId.end() || sit->second->minTime.empty()) continue;
+                    Emit(kAnd, sourceCond, sourceCond,
+                         unitMinTimeGate(u, *sit->second));
+                }
+                if (firstSrc)   // 校验保证至少一个源步；兜底成 0，绝不等于条件
+                    Emit(kVarToLit, sourceCond, "", "", 0);
+                // 子图：宿主步失活时源步条件也不算成立（与下面 fire 的 gate 同口径）
+                if (u.owner != nullptr) Emit(kAnd, sourceCond, sourceCond, u.gate);
+                Emit(kIfBitSet, sourceCond);
+                Emit(kVarToVar, transVar, condVar);
+                Emit(kElse);
+                Emit(kVarToLit, transVar, "", "", 0);
+                Emit(kEndIf);
+            }
             // tip 族改写（CODESYS GenerateTransCondition，SFCTip 启用时）：
-            //   ((cond) AND NOT SFCTipMode OR __SFCTipEdge)
+            //   TipMode 启用：((cond) AND NOT SFCTipMode OR __SFCTipEdge)
+            //   TipMode 关：  ((cond) OR __SFCTipEdge)
             // 语义：TipMode 置真 = 单步模式，普通条件被闸断、只有 SFCTip 按钮的
             // 上升沿能推进（TipEdge）；TipMode 为假时 TipEdge 是叠加在条件上的
-            // 强制触发。标志闲置（全 0）时恒等于 cond —— 对侧按开关裁剪，这里
-            // 恒发，行为等价。
-            {
+            // 强制触发。Tip 未启用（Use=false）时对侧原样用 cond，不做这层改写。
+            if (flagOn(SfcFlag::Tip)) {
                 const std::string tw = u.pre + "_tw" + std::to_string(i);
-                const std::string tn = u.pre + "_tn" + std::to_string(i);
                 Emit(kVarToVar, tw, condVar);
-                Emit(kNot, tn, F(SfcFlag::TipMode));
-                Emit(kAnd, tw, tw, tn);
+                if (flagOn(SfcFlag::TipMode)) {
+                    const std::string tn = u.pre + "_tn" + std::to_string(i);
+                    Emit(kNot, tn, F(SfcFlag::TipMode));
+                    Emit(kAnd, tw, tw, tn);
+                }
                 Emit(kOr, tw, tw, tipEdge);
                 condVar = tw;
             }
@@ -1212,13 +1306,18 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             // activation time). T comes from 1.6, the gate from unitMinTimeGate.
             const std::string f = u.pre + "_f" + std::to_string(i);
             Emit(kVarToVar, f, condVar);
-            for (const auto& fid : t.from) {
-                const auto it = u.idName.find(fid);
-                if (it == u.idName.end()) continue;  // 校验已拦截
-                Emit(kAnd, f, f, xVarOf(u, it->second));
-                const auto sit = u.byId.find(fid);
-                if (sit == u.byId.end() || sit->second->minTime.empty()) continue;
-                Emit(kAnd, f, f, unitMinTimeGate(u, *sit->second));
+            if (calcActive) {
+                // 与对侧 `IF (cond) AND (StepCondition)` 同构：源步条件只算一次
+                Emit(kAnd, f, f, sourceCond);
+            } else {
+                for (const auto& fid : t.from) {
+                    const auto it = u.idName.find(fid);
+                    if (it == u.idName.end()) continue;  // 校验已拦截
+                    Emit(kAnd, f, f, xVarOf(u, it->second));
+                    const auto sit = u.byId.find(fid);
+                    if (sit == u.byId.end() || sit->second->minTime.empty()) continue;
+                    Emit(kAnd, f, f, unitMinTimeGate(u, *sit->second));
+                }
             }
             // 子图：宿主步失活 → 全部 fire 熄灭（步方程还要再乘一道 gate 兜底）
             if (u.owner != nullptr) Emit(kAnd, f, f, u.gate);
@@ -1495,19 +1594,27 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             Emit(kVarToLit, flagName, "", "", 1);
             Emit(kEndIf);
             Emit(kEndIf);
-            // CODESYS MaxTime 错误三元组（与上面共用本拍刚写的 lim 槽）
-            Emit(kIfBitSet, xVarOf(u, s.name));
-            Emit(kIfVarGrtVar, lim, tVarOf(u, s.name));   // lim > T → 还没到
-            Emit(kElse);
-            Emit(kIfBitSet, F(SfcFlag::EnableLimit));
-            Emit(kIfBitClear, F(SfcFlag::TipMode));
-            Emit(kVarToLit, F(SfcFlag::Error), "", "", 1);
-            EmitStr(F(SfcFlag::ErrorStep), s.name);
-            EmitStr(F(SfcFlag::ErrorPOU), pouName);
-            Emit(kEndIf);
-            Emit(kEndIf);
-            Emit(kEndIf);
-            Emit(kEndIf);
+            // CODESYS MaxTime 错误三元组（与上面共用本拍刚写的 lim 槽）。
+            // Error 未启用（Use=false）时整段不生成（对侧 FlagUsed(5) 的外层 if）；
+            // EnableLimit/TipMode/ErrorStep/ErrorPOU 各自按开关裁剪。
+            if (flagOn(SfcFlag::Error)) {
+                Emit(kIfBitSet, xVarOf(u, s.name));
+                Emit(kIfVarGrtVar, lim, tVarOf(u, s.name));   // lim > T → 还没到
+                Emit(kElse);
+                if (flagOn(SfcFlag::EnableLimit))
+                    Emit(kIfBitSet, F(SfcFlag::EnableLimit));
+                if (flagOn(SfcFlag::TipMode))
+                    Emit(kIfBitClear, F(SfcFlag::TipMode));
+                Emit(kVarToLit, F(SfcFlag::Error), "", "", 1);
+                if (flagOn(SfcFlag::ErrorStep))
+                    EmitStr(F(SfcFlag::ErrorStep), s.name);
+                if (flagOn(SfcFlag::ErrorPOU))
+                    EmitStr(F(SfcFlag::ErrorPOU), pouName);
+                if (flagOn(SfcFlag::TipMode)) Emit(kEndIf);
+                if (flagOn(SfcFlag::EnableLimit)) Emit(kEndIf);
+                Emit(kEndIf);
+                Emit(kEndIf);
+            }
         }
     }   // ---- 结束：逐单元发射 ----
 
@@ -1515,7 +1622,24 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     // 守卫 = OR(各挂接条件的贡献)。存储类限定符（S/R/SD/DS/SL）的贡献都是存储
     // 标志本身 —— 与参考"state |= stored"一致；L/D 是纯电平（不存储），P0 是
     // 离开沿，N 是激活电平。
-    for (const auto& a : c.actions) {
+    //
+    // 发射次序按**动作标识符升序**，不是动作表声明序：参考从编译器版本
+    // 3.2.1.20 起把每个挂接的激活/失活段攒到实现末尾，再按
+    // ActionComparer（只比 Common.GetIdentifier(Name)）全局排序发
+    // （[O]SFCImplementationsCollector.cs:103-120）。两个动作同拍写同一变量时，
+    // 相对次序因此可观察：标识符大的后写、最终生效。排序键用小写名：对侧
+    // String.CompareTo 对 ASCII 标识符与大小写不敏感序一致，而动作名已被校验
+    // 为大小写不敏感唯一（见上面的重复检查），所以不会出现并列；stable_sort
+    // 仍保留声明序作兜底，避免将来放宽唯一性时结果随机。
+    std::vector<const SfcAction*> orderedActions;
+    orderedActions.reserve(c.actions.size());
+    for (const auto& a : c.actions) orderedActions.push_back(&a);
+    std::stable_sort(orderedActions.begin(), orderedActions.end(),
+                     [](const SfcAction* x, const SfcAction* y) {
+                         return ToLowerCopy(x->name) < ToLowerCopy(y->name);
+                     });
+    for (const SfcAction* ap : orderedActions) {
+        const SfcAction& a = *ap;
         const std::string guard = rootPre + "_g_" + a.name;
         const std::string flag = rootPre + "_s_" + a.name;
         bool hasGuard = false;
@@ -1648,11 +1772,15 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     // 之后、步提交之前）----
     // 每拍由 5 的动作体先读 SFCCurrentStep —— 读到的是上一拍的值（对侧同序：
     // 动作在 TransitionAssignment 之前），下一拍起才是新的当前步名。
-    for (const auto& tf : transFlags) {
-        Emit(kIfBitSet, tf.cond);
-        Emit(kVarToLit, F(SfcFlag::Trans), "", "", 1);
-        EmitStr(F(SfcFlag::CurrentStep), tf.target);
-        Emit(kEndIf);
+    const bool useTransFlag = flagOn(SfcFlag::Trans);
+    const bool useCurStepFlag = flagOn(SfcFlag::CurrentStep);
+    if (useTransFlag || useCurStepFlag) {
+        for (const auto& tf : transFlags) {
+            Emit(kIfBitSet, tf.cond);
+            if (useTransFlag) Emit(kVarToLit, F(SfcFlag::Trans), "", "", 1);
+            if (useCurStepFlag) EmitStr(F(SfcFlag::CurrentStep), tf.target);
+            Emit(kEndIf);
+        }
     }
 
     // ---- 6. 步上一拍状态 ----

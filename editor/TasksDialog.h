@@ -1,6 +1,6 @@
 #pragma once
-// 任务配置编辑（编辑 ProjectDoc::tasks —— IEC 61131-3 循环任务：
-// 名称 / 周期（0=跟随 EtherCAT 周期）/ 优先级 + 任务内 PROGRAM 执行顺序）。
+// 任务配置编辑（编辑 ProjectDoc::tasks —— IEC 61131-3 任务表：类型 / 周期 / 优先级 /
+// 看门狗 + 任务内 PROGRAM 执行顺序）。
 // 纯 UI：结果直接写回 TaskConfig 向量，编译/调度由 runtime 解释。
 // 两种用法：
 //   1) 弹窗（默认）：确定/取消，确定前校验任务名；
@@ -48,7 +48,10 @@ private:
     void rebuildTaskList(int selectRow);
     QString taskSummary(int idx) const;
     QStringList availablePrograms(const ladderapp::TaskConfig& t) const;
-    bool Validate(QString* why) const;   // 任务名非空且唯一
+    // 类型下拉的当前项 -> 枚举 / 反向；以及"这个类型需要哪些输入框"的联动
+    ladderapp::TaskType CurrentType() const;
+    void ApplyTypeEnabled();
+    bool Validate(QString* why) const;   // 任务名非空且唯一 + 事件任务必须有变量
     void notifyChanged();                // embedded：校验提示 + changed()
 
     std::vector<ladderapp::TaskConfig> m_tasks;
@@ -59,8 +62,14 @@ private:
 
     QListWidget* m_taskList{nullptr};
     QLineEdit* m_name{nullptr};
+    class QComboBox* m_type{nullptr};
     QSpinBox* m_interval{nullptr};
     QSpinBox* m_priority{nullptr};
+    QLineEdit* m_eventVar{nullptr};
+    class QCheckBox* m_wdEnable{nullptr};
+    QSpinBox* m_wdTime{nullptr};
+    QSpinBox* m_wdSens{nullptr};
+    QLabel* m_typeHint{nullptr};    // 类型的语义说明（换类型时跟着变）
     QListWidget* m_pouList{nullptr};
     QPushButton* m_addPouBtn{nullptr};
     QPushButton* m_removePouBtn{nullptr};

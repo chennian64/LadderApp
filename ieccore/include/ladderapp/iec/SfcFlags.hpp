@@ -102,6 +102,9 @@ struct SfcFlagSlot {
     std::string type;
     std::string slot;
     bool bound = false;
+    // 该标志的机制是否发射（CODESYS FlagUse*）。false 时 slot 为空：编译产物
+    // 完全不读写这一项，宿主面板应把它显示成"未启用"而不是一个永远不动的槽。
+    bool used = true;
 };
 
 } // namespace ladderapp

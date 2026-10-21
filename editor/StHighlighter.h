@@ -1,7 +1,8 @@
 #pragma once
 // ST 源码语法高亮：关键字（IEC 61131-3 子集，大小写不敏感）、数据类型、
-// 数字字面量、行/块注释、运算符。基于 QSyntaxHighlighter；跨行块注释
-// (* ... *) 用 blockState 延续（1 = 注释内）。
+// 数字与 IEC 字面量（16#FF00 / T#1.5s / D#2024-01-01 / %QX0.3）、
+// 行/块注释、运算符。基于 QSyntaxHighlighter；跨行块注释 (* ... *) 用
+// blockState 延续，存的是**嵌套深度**（0 = 不在注释里），与词法器的深度计数同口径。
 //
 // 叠加一层语义标注：SetUndeclared() 灌入"当前 POU 作用域内没有声明"的
 // 变量名（VarScope 算出），这些名字在正文里画**红色波浪下划线**。扫描只认
@@ -11,6 +12,7 @@
 #include <QSet>
 #include <QTextCharFormat>
 #include <vector>
+#include "StCommentScan.h"   // IecLineScan：与 IL 高亮共用同一份注释/字符串扫描
 
 class StHighlighter : public QSyntaxHighlighter {
     Q_OBJECT
@@ -29,16 +31,15 @@ protected:
 
 private:
     void BuildRules();   // 构造与 RetuneAll 共用
-    // 在本行未被注释/字符串占用的位置找未声明标识符并画波浪线
-    void ApplyUndeclared(const QString& text);
+    // 在本行的注释/字符串区间之外找未声明标识符并画波浪线
+    void ApplyUndeclared(const QString& text, const IecLineScan& sc);
     struct Rule {
         QRegularExpression pattern;
         QTextCharFormat format;
     };
     std::vector<Rule> m_rules;
-    QTextCharFormat m_blockCommentFormat;
-    QRegularExpression m_commentStart;  // "(*"
-    QRegularExpression m_commentEnd;    // "*)"
+    QTextCharFormat m_commentFormat;   // 行注释与块注释同色
+    QTextCharFormat m_stringFormat;
     QSet<QString> m_undeclared;
     QTextCharFormat m_undeclaredFormat;
 };

@@ -1571,7 +1571,12 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             }
         }
             setLeaf=true;
-            SimLeafState(&(l->poweredAfter), l->d.coil.name);
+            // 着色绑**流量**（进线圈的能量），不绑操作数值 —— 与边沿触点同一条
+            // 先例（见本文件 ELEM_CONTACTS 末尾那段注释）。绑数值会让取反线圈在
+            // 输入失电时显示得电（值 = !能量 = 1），S/R 线圈显示成锁存值而不是
+            // "这一拍有没有喂到它"；普通线圈两者等值，所以这个错一直只在
+            // 取反/S/R 上露头。边沿线圈那一支仍绑操作数：它写的就是单拍脉冲。
+            SimLeafState(&(l->poweredAfter), stateInOut);
             break;
         }
         case ELEM_RTO: {

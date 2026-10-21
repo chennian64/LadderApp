@@ -1778,18 +1778,34 @@ void FbdScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
                 break;
             }
         }
-        if (hitv != nullptr && !hitv->operandName().isEmpty() && m_valueWrite) {
+        if (hitv != nullptr) {
             QMenu menu;
-            QAction* wAct = menu.addAction(tr("写入值…"));
-            wAct->setToolTip(tr("改这一格一次：下一拍被程序或输入覆盖，不带 F 标记"));
-            QAction* fAct = menu.addAction(tr("强制值…"));
-            fAct->setToolTip(tr("冻结这一格：程序与输入都写不进去，直到释放"));
-            // 第三条：就地释放这一格的强制。原来只有监视表右键与调试菜单「释放值」
-            //（全量）两条路，画布上看得到 F 角标却要在别处找那一格。
-            QAction* rAct = menu.addAction(tr("释放强制"));
-            rAct->setToolTip(tr("撤销这一格的冻结，让它回到被程序回写"));
-            rAct->setEnabled(m_valueRelease &&
-                             IsOperandForced(hitv->operandName()));
+            QAction* wAct = nullptr;
+            QAction* fAct = nullptr;
+            QAction* rAct = nullptr;
+            if (!hitv->operandName().isEmpty() && m_valueWrite) {
+                wAct = menu.addAction(tr("写入值…"));
+                wAct->setToolTip(tr("改这一格一次：下一拍被程序或输入覆盖，不带 F 标记"));
+                fAct = menu.addAction(tr("强制值…"));
+                fAct->setToolTip(tr("冻结这一格：程序与输入都写不进去，直到释放"));
+                // 第三条：就地释放这一格的强制。原来只有监视表右键与调试菜单「释放值」
+                //（全量）两条路，画布上看得到 F 角标却要在别处找那一格。
+                rAct = menu.addAction(tr("释放强制"));
+                rAct->setToolTip(tr("撤销这一格的冻结，让它回到被程序回写"));
+                rAct->setEnabled(m_valueRelease &&
+                                 IsOperandForced(hitv->operandName()));
+            }
+            // 单步到此（一次性断点 + 继续，CODESYS 的 Step to this element）：右键落点那枚的
+            // id 交宿主，落点校验（纯数据源/展开后不独占指令）也在宿主那边做，被拒时它给
+            // 状态栏一句原因。宿主没注入钩子 = 调试通路没开，菜单里干脆不出现。
+            QAction* stepAct = nullptr;
+            if (m_elementStep) {
+                if (wAct != nullptr || fAct != nullptr || rAct != nullptr)
+                    menu.addSeparator();
+                stepAct = menu.addAction(tr("单步到此"));
+                stepAct->setStatusTip(tr("继续运行，停在这一枚（一次性；命中即撤，"
+                                         "不进断点表）"));
+            }
             QAction* chosen = menu.exec(event->screenPos());
             if (chosen == wAct || chosen == fAct)
                 AskAndWriteValue(hitv, chosen == fAct);
@@ -1800,6 +1816,8 @@ void FbdScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
                     QMessageBox::warning(parent, tr("释放强制"),
                                          why.isEmpty() ? tr("没能释放（原因未知）") : why);
                 }
+            } else if (stepAct != nullptr && chosen == stepAct) {
+                m_elementStep(hitv->id());
             }
         }
         event->accept();

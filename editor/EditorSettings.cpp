@@ -1,12 +1,15 @@
 // 编辑器环境设置中枢实现。见 EditorSettings.h。
 #include "EditorSettings.h"
 
+#include <QFontDatabase>
 #include <QFontMetrics>
 #include <QMap>
 #include <QObject>
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QVariant>
+
+#include <set>
 
 namespace ladderapp {
 
@@ -201,6 +204,17 @@ struct State {
     int sfcTransW = 48;
     int sfcTransH = 6;
     int sfcQualW = 0;        // 0 = 按限定符文本实测留位（改造前的行为）
+    // SFC 文本字体（对侧 [E]TextOptionsHelper）：空 = 读配置时回落系统定宽字体，
+    // 字号缺省 9 与对侧 FontSize 默认值一致。与 fontFamily/fontSize（ST/IL）分开。
+    QString sfcFontFamily;
+    int sfcFontSize = 9;
+    // 对侧 ActionRefMethod 缺省 = 2（每次询问）；BooleanForegroundColor 缺省 = Olive。
+    int sfcActionRefMethod = 2;
+    QColor sfcBoolColor{0x80, 0x80, 0x00};
+    // SFC 属性列：宽度（px，对侧 PropertyWidth 的像素化）与显示开关集合
+    // （"Class/Attr/value" / "Class/Attr/name"）。缺省全关 = 外观不变。
+    int sfcPropW = 120;
+    std::set<QString> sfcShowProps;
     QColor colors[2][kRoleCount];   // [Theme][TokenRole] 源码高亮
     // [Group][role][Theme] 画布组（各组长短不一，按最大组长开）
     QColor canvas[int(Canvas::GroupCount)][32][2];
@@ -223,6 +237,29 @@ struct State {
     }
 };
 
+// 对侧 FontFamily.GenericMonospace 的等价物：系统定宽字体（Windows 通常是
+// Courier New）。空族名只会来自脏配置，回落 Consolas 保证画布有可用字体。
+QString DefaultSfcFontFamily()
+{
+    const QString f = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+    return f.isEmpty() ? QStringLiteral("Consolas") : f;
+}
+
+// 属性列开关在内存态/配置里的键：Class/Attr/value|name。类名与属性名都与
+// 对侧的属性标识符一致（"Step"/"Comment"…），落盘时展开成每个属性一个键，
+// 以后加属性不需要改键格式。
+QString SfcPropMemoryKey(const QString& cls, const QString& attr, bool name)
+{
+    return cls + QLatin1Char('/') + attr +
+           (name ? QStringLiteral("/name") : QStringLiteral("/value"));
+}
+
+QString SfcPropSettingsKey(const QString& cls, const QString& attr, bool name)
+{
+    return QStringLiteral("editor/sfcProp/%1/%2/%3")
+        .arg(cls, attr, name ? QStringLiteral("name") : QStringLiteral("value"));
+}
+
 void LoadState(State& s)
 {
     const QSettings settings;
@@ -243,6 +280,25 @@ void LoadState(State& s)
     s.sfcTransW = qBound(20, settings.value(QStringLiteral("editor/sfcTransWidth"), 48).toInt(), 200);
     s.sfcTransH = qBound(2, settings.value(QStringLiteral("editor/sfcTransHeight"), 6).toInt(), 20);
     s.sfcQualW = qBound(0, settings.value(QStringLiteral("editor/sfcQualifierWidth"), 0).toInt(), 200);
+    s.sfcFontFamily = settings.value(QStringLiteral("editor/sfcFontFamily"),
+                                     DefaultSfcFontFamily()).toString().trimmed();
+    if (s.sfcFontFamily.isEmpty()) s.sfcFontFamily = DefaultSfcFontFamily();
+    s.sfcFontSize = qBound(6, settings.value(QStringLiteral("editor/sfcFontSize"), 9).toInt(), 32);
+    s.sfcActionRefMethod =
+        qBound(0, settings.value(QStringLiteral("editor/sfcActionRefMethod"), 2).toInt(), 2);
+    const QColor boolColor(settings.value(QStringLiteral("editor/sfcBooleanColor"),
+                                          QStringLiteral("#808000")).toString());
+    if (boolColor.isValid()) s.sfcBoolColor = boolColor;
+    s.sfcPropW = qBound(40, settings.value(QStringLiteral("editor/sfcPropertyWidth"), 120).toInt(), 400);
+    s.sfcShowProps.clear();
+    for (const auto& d : SfcPropertyDefs()) {
+        const QString cls = QLatin1String(d.cls);
+        const QString attr = QLatin1String(d.attr);
+        if (settings.value(SfcPropSettingsKey(cls, attr, false), false).toBool())
+            s.sfcShowProps.insert(SfcPropMemoryKey(cls, attr, false));
+        if (settings.value(SfcPropSettingsKey(cls, attr, true), false).toBool())
+            s.sfcShowProps.insert(SfcPropMemoryKey(cls, attr, true));
+    }
     s.ResetColors();
     for (int t = 0; t < 2; ++t) {
         const QString themeKey = (t == 0) ? QStringLiteral("dark")
@@ -314,6 +370,81 @@ int SfcActionHeight() { return S().sfcActH; }
 int SfcTransWidth() { return S().sfcTransW; }
 int SfcTransHeight() { return S().sfcTransH; }
 int SfcQualifierWidth() { return S().sfcQualW; }
+
+QString SfcFontFamily() { return S().sfcFontFamily; }
+int SfcFontPointSize() { return S().sfcFontSize; }
+
+QFont SfcTextFont()
+{
+    QFont f(S().sfcFontFamily);
+    f.setPointSize(S().sfcFontSize);
+    // 对侧那份是 GenericMonospace：族名找不到时也让 Qt 选一个定宽回退，
+    // 而不是落回比例字体把画布文字挤歪。
+    f.setStyleHint(QFont::Monospace);
+    return f;
+}
+
+void SetSfcFont(const QString& family, int pointSize)
+{
+    const QString f = family.trimmed();
+    S().sfcFontFamily = f.isEmpty() ? DefaultSfcFontFamily() : f;
+    S().sfcFontSize = qBound(6, pointSize, 32);
+}
+
+int SfcActionRefMethod() { return S().sfcActionRefMethod; }
+
+void SetSfcActionRefMethod(int method)
+{
+    S().sfcActionRefMethod = qBound(0, method, 2);
+}
+
+QColor SfcBooleanColor() { return S().sfcBoolColor; }
+
+void SetSfcBooleanColor(const QColor& c)
+{
+    if (c.isValid()) S().sfcBoolColor = c;
+}
+
+const std::vector<SfcPropertyDef>& SfcPropertyDefs()
+{
+    // 只列我方模型里真实存在、且对侧 EditorVisibilityHint=true 的属性
+    // （[O]SFCAttributeFactory.cs 的 Create*Attribute：Comment/MinTime/MaxTime/
+    // MainAction/EntryAction/ExitAction；MainAction 在我方是动作挂接表，没有
+    // 单值字段，故不列）。顺序 = 选项页表格顺序。
+    static const std::vector<SfcPropertyDef> defs = {
+        {"Step", "Comment"},     {"Step", "MinTime"},  {"Step", "MaxTime"},
+        {"Step", "EntryAction"}, {"Step", "ExitAction"}, {"Transition", "Comment"},
+    };
+    return defs;
+}
+
+int SfcPropertyWidth() { return S().sfcPropW; }
+
+void SetSfcPropertyWidth(int px) { S().sfcPropW = qBound(40, px, 400); }
+
+bool SfcShowPropertyValue(const QString& cls, const QString& attr)
+{
+    return S().sfcShowProps.count(SfcPropMemoryKey(cls, attr, false)) > 0;
+}
+
+bool SfcShowPropertyName(const QString& cls, const QString& attr)
+{
+    return S().sfcShowProps.count(SfcPropMemoryKey(cls, attr, true)) > 0;
+}
+
+void SetSfcShowProperty(const QString& cls, const QString& attr, bool showName,
+                        bool showValue)
+{
+    State& s = S();
+    const auto put = [&s, &cls, &attr](bool name, bool on) {
+        const QString k = SfcPropMemoryKey(cls, attr, name);
+        if (on) s.sfcShowProps.insert(k);
+        else s.sfcShowProps.erase(k);
+    };
+    put(false, showValue);
+    put(true, showName);
+}
+
 
 QColor TokenColor(TokenRole r)
 {
@@ -473,6 +604,21 @@ void Save()
     put(QStringLiteral("editor/sfcTransWidth"), s.sfcTransW, 48);
     put(QStringLiteral("editor/sfcTransHeight"), s.sfcTransH, 6);
     put(QStringLiteral("editor/sfcQualifierWidth"), s.sfcQualW, 0);
+    put(QStringLiteral("editor/sfcFontFamily"), s.sfcFontFamily,
+        DefaultSfcFontFamily());
+    put(QStringLiteral("editor/sfcFontSize"), s.sfcFontSize, 9);
+    put(QStringLiteral("editor/sfcActionRefMethod"), s.sfcActionRefMethod, 2);
+    put(QStringLiteral("editor/sfcBooleanColor"), s.sfcBoolColor.name(),
+        QStringLiteral("#808000"));
+    put(QStringLiteral("editor/sfcPropertyWidth"), s.sfcPropW, 120);
+    for (const auto& d : SfcPropertyDefs()) {
+        const QString cls = QLatin1String(d.cls);
+        const QString attr = QLatin1String(d.attr);
+        put(SfcPropSettingsKey(cls, attr, false),
+            s.sfcShowProps.count(SfcPropMemoryKey(cls, attr, false)) > 0, false);
+        put(SfcPropSettingsKey(cls, attr, true),
+            s.sfcShowProps.count(SfcPropMemoryKey(cls, attr, true)) > 0, false);
+    }
     for (int t = 0; t < 2; ++t) {
         const QString themeKey = (t == 0) ? QStringLiteral("dark")
                                           : QStringLiteral("light");

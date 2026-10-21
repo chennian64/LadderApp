@@ -1,6 +1,9 @@
-// 任务配置编辑对话框实现：左任务列表 + 右表单（名称/周期/优先级 + 程序顺序）。
+// 任务配置编辑对话框实现：左任务列表 + 右表单（名称/类型/周期/优先级/触发变量/
+// 看门狗 + 程序顺序）。
 #include "TasksDialog.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -17,6 +20,15 @@
 #include <QVBoxLayout>
 
 namespace {
+
+// 类型下拉的序号 = TaskType 的数值，这是**契约**（读回时按下标取值）。
+// 枚举一旦重排，这里先编译失败，而不是等用户把事件任务读成自由运行。
+static_assert(static_cast<int>(ladderapp::TaskType::Cyclic) == 0 &&
+                  static_cast<int>(ladderapp::TaskType::Freewheeling) == 1 &&
+                  static_cast<int>(ladderapp::TaskType::Event) == 2 &&
+                  static_cast<int>(ladderapp::TaskType::ExternalEvent) == 3 &&
+                  static_cast<int>(ladderapp::TaskType::Status) == 4,
+              "TaskType 的数值是落盘契约 + 下拉序号契约，不得重排");
 
 const QRegularExpressionValidator* IdentValidator()
 {
@@ -65,6 +77,19 @@ TasksDialog::TasksDialog(const std::vector<ladderapp::TaskConfig>& initial,
     m_name = new QLineEdit(this);
     m_name->setValidator(IdentValidator());
     form->addRow(tr("任务名"), m_name);
+    // 类型：下拉序号**必须**与 TaskType 的数值一致（0..4）—— 读回时按下标取值，
+    // 两边一旦错位就会把事件任务读成自由运行（每拍狂跑）。
+    m_type = new QComboBox(this);
+    m_type->addItem(tr("循环（按周期）"));
+    m_type->addItem(tr("自由运行（每个扫描周期）"));
+    m_type->addItem(tr("事件（变量上升沿）"));
+    m_type->addItem(tr("外部事件（t.START()）"));
+    m_type->addItem(tr("状态（进入 RUN 时执行一次）"));
+    form->addRow(tr("类型"), m_type);
+    m_typeHint = new QLabel(this);
+    m_typeHint->setObjectName(QStringLiteral("hintLabel"));
+    m_typeHint->setWordWrap(true);
+    form->addRow(QString(), m_typeHint);
     m_interval = new QSpinBox(this);
     m_interval->setRange(0, 10000000);
     m_interval->setSuffix(tr(" μs"));
@@ -74,6 +99,23 @@ TasksDialog::TasksDialog(const std::vector<ladderapp::TaskConfig>& initial,
     m_priority = new QSpinBox(this);
     m_priority->setRange(0, 31);
     form->addRow(tr("优先级"), m_priority);
+    m_eventVar = new QLineEdit(this);
+    m_eventVar->setValidator(IdentValidator());
+    m_eventVar->setPlaceholderText(tr("BOOL 变量名（上升沿触发）"));
+    form->addRow(tr("触发变量"), m_eventVar);
+    // 看门狗三件：使能 / 时间 / 灵敏度（连续超时次数）
+    m_wdEnable = new QCheckBox(tr("启用看门狗"), this);
+    form->addRow(tr("看门狗"), m_wdEnable);
+    m_wdTime = new QSpinBox(this);
+    m_wdTime->setRange(0, 10000000);
+    m_wdTime->setSuffix(tr(" μs"));
+    m_wdTime->setSpecialValueText(tr("按 2×周期"));
+    m_wdTime->setSingleStep(500);
+    form->addRow(tr("超时时间"), m_wdTime);
+    m_wdSens = new QSpinBox(this);
+    m_wdSens->setRange(1, 100);
+    m_wdSens->setToolTip(tr("连续超时多少次才转入 ERROR（1 = 第一次超时就停）"));
+    form->addRow(tr("灵敏度（连续超时次数）"), m_wdSens);
     detailLay->addLayout(form);
 
     detailLay->addWidget(new QLabel(tr("任务内程序（自上而下执行）"), this));
@@ -98,7 +140,8 @@ TasksDialog::TasksDialog(const std::vector<ladderapp::TaskConfig>& initial,
     auto* hint = new QLabel(this);
     hint->setObjectName(QStringLiteral("hintLabel"));
     hint->setWordWrap(true);
-    hint->setText(tr("周期 0 = 跟随 EtherCAT 周期；优先级仅用于展示排序。\n"
+    hint->setText(tr("循环任务的周期 0 = 跟随 EtherCAT 周期；同一拍内按优先级从大到小执行，"
+                     "自由运行任务恒排在最后。\n"
                      "梯形图主程序固定最先执行，不参与任务分配；未排入任何任务的程序追加在所有任务之后。"));
 
     m_validHint = new QLabel(this);
@@ -157,7 +200,31 @@ TasksDialog::TasksDialog(const std::vector<ladderapp::TaskConfig>& initial,
             commitDetail();
             notifyChanged();
         });
+        connect(m_eventVar, &QLineEdit::textChanged, this, [this] {
+            commitDetail();
+            notifyChanged();
+        });
+        connect(m_wdTime, &QSpinBox::valueChanged, this, [this] {
+            commitDetail();
+            notifyChanged();
+        });
+        connect(m_wdSens, &QSpinBox::valueChanged, this, [this] {
+            commitDetail();
+            notifyChanged();
+        });
+        connect(m_wdEnable, &QCheckBox::toggled, this, [this] {
+            commitDetail();
+            notifyChanged();
+        });
     }
+    // 类型变更：两件事一起做 —— 换输入框可用态 + 回写（弹窗模式下也要回写，
+    // 否则"改了类型但没动别的框"再点确定会被 commitDetail 读回旧值覆盖）
+    connect(m_type, &QComboBox::currentIndexChanged, this, [this] {
+        ApplyTypeEnabled();     // 装载期也要跑：类型说明得跟着换
+        if (m_loading) return;  // 装载中回写会把刚读进来的值又写回去
+        commitDetail();
+        notifyChanged();
+    });
 
     if (m_tasks.empty()) {
         m_tasks.push_back(ladderapp::TaskConfig{});
@@ -204,6 +271,11 @@ bool TasksDialog::Validate(QString* why) const
             return false;
         }
         names << n;
+        // 事件任务没有触发变量 = 永远不激活。这里拦在保存前，比装载期报错早一步。
+        if (t.type == ladderapp::TaskType::Event && t.eventVar.empty()) {
+            if (why) *why = tr("事件任务「%1」缺少触发变量。").arg(n);
+            return false;
+        }
     }
     return true;
 }
@@ -226,8 +298,23 @@ void TasksDialog::notifyChanged()
 QString TasksDialog::taskSummary(int idx) const
 {
     const auto& t = m_tasks[idx];
-    return tr("%1 · %2 · 优先级 %3 · %4 个程序")
-        .arg(QString::fromStdString(t.name), IntervalText(t.intervalUs))
+    QString typeName;
+    switch (t.type) {
+        case ladderapp::TaskType::Cyclic:        typeName = tr("循环"); break;
+        case ladderapp::TaskType::Freewheeling:  typeName = tr("自由运行"); break;
+        case ladderapp::TaskType::Event:         typeName = tr("事件"); break;
+        case ladderapp::TaskType::ExternalEvent: typeName = tr("外部事件"); break;
+        case ladderapp::TaskType::Status:        typeName = tr("状态"); break;
+    }
+    // 触发型任务不显示周期（它们本来就没有周期），显示触发源更能说明问题
+    QString when = IntervalText(t.intervalUs);
+    if (t.type == ladderapp::TaskType::Event)
+        when = t.eventVar.empty() ? tr("未指定变量")
+                                  : QString::fromStdString(t.eventVar) + tr(" 上升沿");
+    else if (t.type != ladderapp::TaskType::Cyclic)
+        when = tr("触发执行");
+    return tr("%1 · %2 · %3 · 优先级 %4 · %5 个程序")
+        .arg(QString::fromStdString(t.name), typeName, when)
         .arg(t.priority)
         .arg(t.pous.size());
 }
@@ -258,13 +345,56 @@ void TasksDialog::commitDetail()
     if (m_loading || m_currentRow < 0 || m_currentRow >= int(m_tasks.size())) return;
     auto& t = m_tasks[m_currentRow];
     t.name = m_name->text().trimmed().toStdString();
+    t.type = CurrentType();
     t.intervalUs = m_interval->value();
     t.priority = m_priority->value();
+    t.eventVar = m_eventVar->text().trimmed().toStdString();
+    t.watchdogEnable = m_wdEnable->isChecked();
+    t.watchdogUs = m_wdTime->value();
+    t.watchdogSensitivity = m_wdSens->value();
     t.pous.clear();
     for (int i = 0; i < m_pouList->count(); ++i)
         t.pous.push_back(m_pouList->item(i)->text().toStdString());
     m_taskList->item(m_currentRow)->setText(taskSummary(m_currentRow));
     notifyChanged();
+}
+
+ladderapp::TaskType TasksDialog::CurrentType() const
+{
+    // 下拉序号 = 枚举数值（见构造处注释）；越界退回 Cyclic
+    const int i = m_type->currentIndex();
+    if (i < 0 || i > int(ladderapp::TaskType::Status)) return ladderapp::TaskType::Cyclic;
+    return static_cast<ladderapp::TaskType>(i);
+}
+
+void TasksDialog::ApplyTypeEnabled()
+{
+    const ladderapp::TaskType ty = CurrentType();
+    const bool cyclic = ty == ladderapp::TaskType::Cyclic;
+    const bool event = ty == ladderapp::TaskType::Event;
+    // 周期只有循环任务有意义；触发变量只有事件任务用得上。灰掉而不是隐藏：
+    // 切回原类型时用户填过的值还在（commitDetail 不因灰掉而清空）。
+    m_interval->setEnabled(cyclic);
+    m_eventVar->setEnabled(event);
+    QString why;
+    switch (ty) {
+        case ladderapp::TaskType::Cyclic:
+            why = tr("按周期到期执行；周期 0 = 跟随 EtherCAT 周期。");
+            break;
+        case ladderapp::TaskType::Freewheeling:
+            why = tr("每个扫描周期都执行一次，恒排在所有到期任务之后（把空闲时间用掉）。");
+            break;
+        case ladderapp::TaskType::Event:
+            why = tr("触发变量由 FALSE 变 TRUE 的那一拍执行一次；变量不存在则任务不会激活。");
+            break;
+        case ladderapp::TaskType::ExternalEvent:
+            why = tr("由任务服务触发（ST 里的 t.START()）；未触发时不执行。");
+            break;
+        case ladderapp::TaskType::Status:
+            why = tr("应用状态切换到 RUN 时执行一次（初始化用）；停在 RUN 不重复触发。");
+            break;
+    }
+    m_typeHint->setText(why);
 }
 
 void TasksDialog::loadDetail()
@@ -274,8 +404,13 @@ void TasksDialog::loadDetail()
     const bool has = row >= 0 && row < int(m_tasks.size());
     m_currentRow = has ? row : -1;
     m_name->setEnabled(has);
+    m_type->setEnabled(has);
     m_interval->setEnabled(has);
     m_priority->setEnabled(has);
+    m_eventVar->setEnabled(has);
+    m_wdEnable->setEnabled(has);
+    m_wdTime->setEnabled(has);
+    m_wdSens->setEnabled(has);
     m_pouList->setEnabled(has);
     m_addPouBtn->setEnabled(has);
     m_removePouBtn->setEnabled(false);
@@ -283,18 +418,26 @@ void TasksDialog::loadDetail()
     m_downBtn->setEnabled(false);
     if (!has) {
         m_name->clear();
+        m_eventVar->clear();
+        m_typeHint->clear();
         m_pouList->clear();
         m_loading = false;
         return;
     }
     const auto& t = m_tasks[row];
     m_name->setText(QString::fromStdString(t.name));
+    m_type->setCurrentIndex(static_cast<int>(t.type));
     m_interval->setValue(t.intervalUs);
     m_priority->setValue(t.priority);
+    m_eventVar->setText(QString::fromStdString(t.eventVar));
+    m_wdEnable->setChecked(t.watchdogEnable);
+    m_wdTime->setValue(t.watchdogUs);
+    m_wdSens->setValue(t.watchdogSensitivity > 0 ? t.watchdogSensitivity : 1);
     m_pouList->clear();
     for (const auto& p : t.pous)
         m_pouList->addItem(QString::fromStdString(p));
     m_loading = false;
+    ApplyTypeEnabled();
 }
 
 QStringList TasksDialog::availablePrograms(const ladderapp::TaskConfig& t) const

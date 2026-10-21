@@ -95,8 +95,13 @@ void DeviceClient::Request(quint16 service, const QJsonObject& body,
                                   tr("尚未连接设备")));
         return;
     }
+    // 会话令牌统一在这里附：调用点不必各自记得带，也不会出现"某页漏带"的假故障。
+    // 显式给了 token 的请求以调用点为准（Login 自己就带 user/password，不带 token）。
+    QJsonObject payloadObj = body;
+    if (!m_sessionToken.isEmpty() && !payloadObj.contains(QStringLiteral("token")))
+        payloadObj.insert(QStringLiteral("token"), m_sessionToken);
     const QByteArray payload =
-        QJsonDocument(body).toJson(QJsonDocument::Compact);
+        QJsonDocument(payloadObj).toJson(QJsonDocument::Compact);
 
     Frame f;
     f.service = service;

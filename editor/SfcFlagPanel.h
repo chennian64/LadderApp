@@ -17,6 +17,7 @@
 // writeOrForceVar 统一走「在线引擎 / 设备 LA1 / 本地调试 / 画布仿真」四条
 // 通路之一（画布置步同口径，面板不复算第二套分发）。
 #include <QWidget>
+#include <QSet>
 
 #include <functional>
 #include <map>
@@ -46,6 +47,11 @@ public:
 
     // 宿主回显（写入被拒的原因 / 写入成功回执）。空串 = 清空。
     void ShowNote(const QString& text);
+
+    // 本 POU 未启用的标志（\ref SfcChart::flags 的 Use=false；大小写不敏感）。
+    // 未启用的行不读写槽：值列显示「未启用」、置/清按钮禁用。空集合 = 全部启用
+    // （旧工程/未配置的同一口径）。宿主在喂帧前按当前 SFC 页下发。
+    void SetUnusedFlags(const QSet<QString>& names);
 
     // 有效槽名解析器（宿主给，读值与写值共用它）。返回空串 = 解析失败（同名但类型
     // 不符），why 带人话原因。没装解析器时退回内部槽拼法（离线自检/单测构造面板
@@ -82,6 +88,7 @@ private:
     QString SlotOf(ladderapp::SfcFlag f) const;
 
     std::vector<ladderapp::SfcFlag> m_flags;    // SfcImplementedFlags() 原序
+    QSet<QString> m_unused;                     // 未启用标志名（小写，见 SetUnusedFlags）
     QString m_pou;                              // 当前喂帧的 SFC POU 名
     std::function<QString(const QString&, ladderapp::SfcFlag, QString*)> m_slotResolver;
     QString m_slotPou;                          // m_slots 属于哪个 POU

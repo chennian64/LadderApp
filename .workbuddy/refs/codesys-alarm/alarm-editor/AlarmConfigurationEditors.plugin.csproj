@@ -1,0 +1,120 @@
+<Project Sdk="Microsoft.NET.Sdk.WindowsDesktop">
+  <PropertyGroup>
+    <AssemblyName>AlarmConfigurationEditors.plugin</AssemblyName>
+    <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
+    <UseWindowsForms>True</UseWindowsForms>
+    <TargetFramework>net40</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>11.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <PropertyGroup>
+    <RootNamespace />
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmClassSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmConfigurationSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmGroupSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageFilesystemSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableMessageSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableVariableSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableExecuteSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableCallSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeUpperLimitSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeDigitalSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeLowerLimitSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeOutOfAreaSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeForbiddenAreaSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeChangeSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeEventSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NoStorage.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Placeholder.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.TextListSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmClassTemplateSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageTemplateSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.StopSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.VarSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.TimeSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.IDSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.HigherPrioAlarmSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.DUTSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageCsvExportSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.RemoveMessageColumnSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AddMessageColumnSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.RemoveLatchVarColumnSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AddLatchVarColumnSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Problem.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ImportAlarmsSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ExportAlarmsSmall.ico" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ACK_tooltip.png" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ACK_REP_ACK_tooltip.png" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ACK_REP_tooltip.png" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.REP_ACK_tooltip.png" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.REP_tooltip.png" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Problem.png" />
+    <None Remove="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Linefeed.png" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmClassSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmClassSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmConfigurationSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmConfigurationSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmGroupSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmGroupSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageFilesystemSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageFilesystemSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableMessageSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableMessageSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableVariableSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableVariableSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableExecuteSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableExecuteSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableCallSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NotifiableCallSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeUpperLimitSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeUpperLimitSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeDigitalSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeDigitalSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeLowerLimitSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeLowerLimitSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeOutOfAreaSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeOutOfAreaSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeForbiddenAreaSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeForbiddenAreaSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeChangeSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeChangeSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeEventSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ObservationTypeEventSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NoStorage.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.NoStorage.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Placeholder.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Placeholder.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.TextListSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.TextListSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmClassTemplateSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmClassTemplateSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageTemplateSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageTemplateSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.StopSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.StopSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.VarSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.VarSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.TimeSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.TimeSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.IDSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.IDSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.HigherPrioAlarmSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.HigherPrioAlarmSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.DUTSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.DUTSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageCsvExportSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AlarmStorageCsvExportSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.RemoveMessageColumnSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.RemoveMessageColumnSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AddMessageColumnSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AddMessageColumnSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.RemoveLatchVarColumnSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.RemoveLatchVarColumnSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AddLatchVarColumnSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.AddLatchVarColumnSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Problem.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Problem.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ImportAlarmsSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ImportAlarmsSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ExportAlarmsSmall.ico" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ExportAlarmsSmall.ico" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ACK_tooltip.png" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ACK_tooltip.png" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ACK_REP_ACK_tooltip.png" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ACK_REP_ACK_tooltip.png" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ACK_REP_tooltip.png" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.ACK_REP_tooltip.png" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.REP_ACK_tooltip.png" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.REP_ACK_tooltip.png" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.REP_tooltip.png" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.REP_tooltip.png" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Problem.png" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Problem.png" />
+    <EmbeddedResource Include="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Linefeed.png" LogicalName="_3S.CoDeSys.AlarmConfigurationEditors.Resources.Linefeed.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="Core" />
+    <Reference Include="Utilities" />
+    <Reference Include="RuntimeStorage" />
+    <Reference Include="ImagePool" />
+    <Reference Include="Controls" />
+    <Reference Include="AlarmConfigurationObjects" />
+    <Reference Include="InputAssistant" />
+    <Reference Include="ObjectManagerUtilities" />
+    <Reference Include="IECTextEditor" />
+    <Reference Include="TextList" />
+    <Reference Include="ProjectCompare" />
+    <Reference Include="UtilitiesContrib" />
+    <Reference Include="ApplicationObject" />
+    <Reference Include="PInvoke" />
+    <Reference Include="WorkspaceObject" />
+  </ItemGroup>
+</Project>

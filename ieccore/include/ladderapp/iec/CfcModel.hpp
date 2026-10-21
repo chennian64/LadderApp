@@ -302,6 +302,27 @@ int CfcReorderPins(CfcElement& e, const std::vector<std::string>& newInputOrder,
 // 删脚：按标签名（大小写不敏感）删输入/输出脚及其文本槽。返回删掉的脚数。
 int CfcRemovePinByLabel(CfcElement& e, const std::string& label, bool input);
 
+// 删"未用"的输入脚（**镂空**，不是只摘尾巴）：逆序扫 [keepMin, size) 这一段，没接线的
+// 脚连脚带文本槽一起摘。连线按**引脚 id** 存（CfcConnection::destPinId），摘脚只让后面
+// 的脚下标前移、RemoveInput 同步搬文本槽 —— 所以"摘中间脚要整批改映射"这个顾虑实际
+// 不存在（对侧也是按引脚对象删，不是按下标）。前提：引脚标签与形参一一对应的盒
+// （POU 调用盒）不走这条 —— 它的脚按标签对位，摘一个就让后面的形参错位；可扩展段
+// （containsExtensibleInputs 的运算符盒，AND/OR/MIN/MAX…）多一个少一个都合法，编译器
+// 本来就是按次序收操作数。keepMin = 至少要留几个输入脚（可变元数运算符至少 2）。
+// 返回删掉的脚数。
+int CfcRemoveUnusedInputPins(CfcGraph& g, long elementId, size_t keepMin);
+
+// EN/ENO 门（[CE]SingleEnEnoAction.cs）：**开 = 在 0 号位插一枚 EN 输入脚 + 一枚 ENO
+// 输出脚，关 = 把这两枚摘掉**。不是只翻 enEno 标志：编译器把 inputs[0] 当 EN、outputs[0]
+// 当 ENO（CfcCompiler 的 firstIn / mainOut 都按这个偏移算），只翻标志会让原来的 0 号脚
+// 被重新解释成 EN —— 标志开着、语义整体错位。插/摘都走 InsertInput/RemoveInput（同步搬
+// texts 的下标约定），新脚/新文本槽的 id 由本函数统一发（g.AllocId）。
+// ENO 插在 0 号位后，FUNCTION 的返回值脚自然落到 1 号位 —— 正是编译器期望的位置
+// （mainOut = enEno ? 1 : 0）。EN/ENO 两枚标签是固定标签（modifiable=false，画布不给改）。
+// 返回 false = 没改：已是目标态、盒上已有 EN/ENO 同名脚（插了就是两枚 EN，另一枚成死脚）、
+// 或 EN 脚还接着线（摘脚会静默丢连线）。原因写进 why（可空）。
+bool CfcSetEnEno(CfcGraph& g, long elementId, bool on, std::string* why);
+
 // 图级"删变量"：删掉名字槽正好是 varName 的输入/输出元件（连同其连线），
 // 再删掉盒上标签等于 varName 的脚（连同其连线）。返回删掉的元件数。
 // 名字槽是含该标识符的复合表达式时不删元件（只留由调用方做整词重写）——
@@ -484,6 +505,31 @@ std::vector<CfcPoint> CfcRouteWavefront(double ax, double ay, double bx, double 
                                         const std::vector<CfcRect>& obstacles,
                                         const CfcRouteOptions& opt = CfcRouteOptions(),
                                         CfcRouteFail* why = nullptr);
+
+// ---- 共享起点整组路由（对侧 [CE]RoutingTable.RouteAllConnections 的 joint 语义）----
+// 对侧把**同一起点**（同一输出引脚/同一点）的多条连线放在一次广播里寻路：回填每条
+// 目的路径时，路上遇到已被别的连线占用的点就 PerformJoint —— 新线在那里并入干路，
+// 并把该点写进对方的路径（FillRoutingPathTable）。效果是扇出时后加的线贴着已有干路
+// 走成 T 形分叉，而不是另起一条平行线。
+//
+// 这里做等价的最小实现：同起点的一组先各自算最短折线（fixed 非空的存盘/锁定路径不
+// 重算），再按折线长度从长到短作为干路候选；每条较短连线尝试在干路的每个可并入点
+// 分叉，**只有"干路前缀 + 分叉段"的总长不大于它自己独立走线时才并入** —— 对侧的
+// joint 只发生在最短路上，长出来的绕路不会被 BFS 选中。分叉段必须与干路在并入点
+// 垂直（否则是叠在干路上而不是 T 形），且不得再压回干路。
+//
+// 输出与 reqs 同序；fixed 路径原样回填、report 清零。纯函数、无 Qt 依赖。
+struct CfcGroupRouteRequest {
+    CfcPoint dest;                    // 目的引脚栅格点
+    std::vector<CfcRect> obstacles;   // 该连接的路由障碍（含两端宿主块，短桩有豁免）
+    std::vector<CfcPoint> fixed;      // 非空 = 存盘/锁定路径：整条不重算
+};
+struct CfcGroupRouteResult {
+    std::vector<CfcPoint> points;
+    CfcRouteReport report;
+};
+std::vector<CfcGroupRouteResult> CfcRouteSharedStart(
+    const CfcPoint& start, const std::vector<CfcGroupRouteRequest>& reqs);
 
 // 干线结点（关节）标注 —— 对侧 [CE]RoutingTable.cs IsJointByConnections 的口径：
 // 一个（栅格）点的四邻域里 **≥3 个方向有连线经过**（任意一条折线的某段覆盖该邻点，

@@ -1,0 +1,1122 @@
+#include "AlarmConfigDialog.h"
+
+#include "AlarmTextListDialog.h"
+
+#include <QComboBox>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLocale>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QSpinBox>
+#include <QTableWidget>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+using ladderapp::AlarmAckMethod;
+using ladderapp::AlarmClassDef;
+using ladderapp::AlarmConfig;
+using ladderapp::AlarmDef;
+using ladderapp::AlarmGroupDef;
+using ladderapp::AlarmKind;
+using ladderapp::AlarmStorageConfig;
+using ladderapp::AlarmStorageLimit;
+using ladderapp::AlarmTextList;
+using ladderapp::AlarmTextListRow;
+
+namespace {
+
+enum Col {
+    ColEnabled = 0,
+    ColName,
+    ColVar,
+    ColKind,
+    ColLimit,
+    ColDeadband,
+    ColDelay,
+    ColClass,
+    ColGroup,
+    ColParent,
+    ColDeactivation,
+    ColMessage,
+    ColCount,
+};
+
+// 类表：名称 / 优先级 / 归档 / 确认方式。对侧的报警类编辑器给的也是这几样
+//（Priority 0..255、Archiving 复选、Acknowledgement method 下拉）。
+enum CCol {
+    CColName = 0,
+    CColPriority,
+    CColArchiving,
+    CColAck,
+    CColCount,
+};
+
+AlarmKind KindOf(int value)
+{
+    switch (value) {
+        case 1: return AlarmKind::Above;
+        case 2: return AlarmKind::Below;
+        default: return AlarmKind::Digital;
+    }
+}
+
+// 确认方式在对侧是枚举名（ACK/REP/REP_ACK/ACK_REP/ACK_REP_ACK），界面上就按原名显示，
+// 释义走 tooltip —— 翻译这些标识符只会让工程文件与界面两个说法对不上。
+const struct {
+    AlarmAckMethod method;
+    const char* text;
+} kAckMethods[] = {
+    {AlarmAckMethod::Ack, "ACK"},
+    {AlarmAckMethod::Rep, "REP"},
+    {AlarmAckMethod::RepAck, "REP_ACK"},
+    {AlarmAckMethod::AckRep, "ACK_REP"},
+    {AlarmAckMethod::AckRepAck, "ACK_REP_ACK"},
+};
+
+AlarmAckMethod AckOf(const QString& text, bool* ok = nullptr)
+{
+    for (const auto& e : kAckMethods) {
+        if (text.compare(QLatin1String(e.text), Qt::CaseInsensitive) == 0) {
+            if (ok) *ok = true;
+            return e.method;
+        }
+    }
+    if (ok) *ok = false;
+    return AlarmAckMethod::Ack;
+}
+
+bool SameClassSet(const std::vector<AlarmClassDef>& a, const std::vector<AlarmClassDef>& b)
+{
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (QString::fromStdString(a[i].name).compare(QString::fromStdString(b[i].name),
+                                                      Qt::CaseInsensitive) != 0)
+            return false;
+        if (a[i].priority != b[i].priority || a[i].archiving != b[i].archiving ||
+            a[i].ack != b[i].ack)
+            return false;
+    }
+    return true;
+}
+
+// 删报警时把它的文本行一并从组列表里摘掉：对侧 TextListAdapter.RemoveId 就是这个
+// 动作。改名不自动搬家（表里每敲一个字都触发写回，按差值猜新旧名会误删文本）。
+void RemoveTextRows(AlarmTextList& list, const QStringList& names)
+{
+    if (names.isEmpty()) return;
+    list.rows.erase(std::remove_if(list.rows.begin(), list.rows.end(),
+                                   [&names](const AlarmTextListRow& r) {
+                                       for (const QString& n : names) {
+                                           if (QString::fromStdString(r.id).compare(
+                                                   n, Qt::CaseInsensitive) == 0)
+                                               return true;
+                                       }
+                                       return false;
+                                   }),
+                    list.rows.end());
+}
+
+}  // namespace
+
+QString AlarmConfigDialog::ackText(AlarmAckMethod m) const
+{
+    switch (m) {
+        case AlarmAckMethod::Rep:       return QStringLiteral("REP");
+        case AlarmAckMethod::RepAck:    return QStringLiteral("REP_ACK");
+        case AlarmAckMethod::AckRep:    return QStringLiteral("ACK_REP");
+        case AlarmAckMethod::AckRepAck: return QStringLiteral("ACK_REP_ACK");
+        case AlarmAckMethod::Ack:       break;
+    }
+    return QStringLiteral("ACK");
+}
+
+// 五种确认方式的释义逐条取自 AlarmManager 库自己的注释（"报警在哪些事件依次发生之后
+// 才算不活动"），不是按字面猜的。
+QString AlarmConfigDialog::ackHint(AlarmAckMethod m) const
+{
+    switch (m) {
+        case AlarmAckMethod::Ack:
+            return tr("确认后才收口；原因先消失不算，报警继续挂着等人确认");
+        case AlarmAckMethod::Rep:
+            return tr("原因消失即收口，不需要人确认");
+        case AlarmAckMethod::RepAck:
+            return tr("原因消失后仍挂在列表里，等人确认");
+        case AlarmAckMethod::AckRep:
+            return tr("先确认（转为已确认、仍活动），等原因消失收口");
+        case AlarmAckMethod::AckRepAck:
+            return tr("确认 → 原因消失 → 再确认，走完才算完");
+    }
+    return QString();
+}
+
+AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* parent,
+                                     bool embedded)
+    : QDialog(parent)
+{
+    if (!embedded) {
+        setWindowTitle(tr("报警配置"));
+        setMinimumSize(980, 620);
+    }
+    auto* main = new QVBoxLayout(this);
+
+    auto* intro = new QLabel(
+        tr("报警定义随工程保存、随下载进入设备；这张表只说\"什么条件算报警\"。"
+           "谁现在报着、谁没确认、历史事件在设备管理器「报警」页看（在线）。"),
+        this);
+    intro->setWordWrap(true);
+    intro->setObjectName(QStringLiteral("hintLabel"));
+    main->addWidget(intro);
+
+    // ---- 报警类 + 报警组（两张对象表并排）----
+    auto* objects = new QHBoxLayout;
+    auto* groupBox = new QGroupBox(tr("报警类（优先级 / 归档 / 确认方式）"), this);
+    auto* gmain = new QVBoxLayout(groupBox);
+    auto* gbar = new QHBoxLayout;
+    auto* addClassBtn = new QPushButton(tr("添加类"), groupBox);
+    auto* delClassBtn = new QPushButton(tr("删除选中类"), groupBox);
+    addClassBtn->setObjectName(QStringLiteral("alarmClassAdd"));
+    delClassBtn->setObjectName(QStringLiteral("alarmClassRemove"));
+    gbar->addWidget(addClassBtn);
+    gbar->addWidget(delClassBtn);
+    auto* gHint = new QLabel(
+        tr("归档=该类的事件写进设备的报警历史（跨重启还在）；确认方式=这条报警要依次"
+           "发生哪些事件才算收口。删掉一个类，引用它的报警会被拒绝写入。"),
+        groupBox);
+    gHint->setObjectName(QStringLiteral("hintLabel"));
+    gHint->setWordWrap(true);
+    gbar->addWidget(gHint, 1);
+    gmain->addLayout(gbar);
+
+    m_classTable = new QTableWidget(0, CColCount, groupBox);
+    m_classTable->setObjectName(QStringLiteral("alarmClassTable"));
+    m_classTable->setHorizontalHeaderLabels(
+        {tr("名称"), tr("优先级 0..255"), tr("归档"), tr("确认方式")});
+    m_classTable->verticalHeader()->setVisible(false);
+    m_classTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_classTable->setAlternatingRowColors(true);
+    m_classTable->horizontalHeader()->setSectionResizeMode(CColName, QHeaderView::Stretch);
+    m_classTable->horizontalHeader()->setSectionResizeMode(CColAck, QHeaderView::Fixed);
+    m_classTable->setColumnWidth(CColAck, 150);
+    m_classTable->horizontalHeader()->setSectionResizeMode(CColPriority, QHeaderView::Fixed);
+    m_classTable->setColumnWidth(CColPriority, 110);
+    m_classTable->horizontalHeader()->setSectionResizeMode(CColArchiving, QHeaderView::Fixed);
+    m_classTable->setColumnWidth(CColArchiving, 60);
+    m_classTable->setMaximumHeight(150);
+    gmain->addWidget(m_classTable);
+    objects->addWidget(groupBox, 2);
+
+    auto* grpBox = new QGroupBox(tr("报警组（按组过滤）"), this);
+    grpBox->setMinimumWidth(360);   // 三列（名称/抑制/文本列表）在窄窗口下不挤成横向滚动
+    auto* groupMain = new QVBoxLayout(grpBox);
+    auto* groupBar = new QHBoxLayout;
+    auto* addGroupBtn = new QPushButton(tr("添加组"), grpBox);
+    auto* delGroupBtn = new QPushButton(tr("删除选中组"), grpBox);
+    auto* textListBtn = new QPushButton(tr("文本列表…"), grpBox);
+    addGroupBtn->setObjectName(QStringLiteral("alarmGroupAdd"));
+    delGroupBtn->setObjectName(QStringLiteral("alarmGroupRemove"));
+    textListBtn->setObjectName(QStringLiteral("alarmGroupTextList"));
+    textListBtn->setToolTip(
+        tr("编辑选中组的文本列表：消息按报警名索引，可加多种语言的译文。"));
+    groupBar->addWidget(addGroupBtn);
+    groupBar->addWidget(delGroupBtn);
+    groupBar->addWidget(textListBtn);
+    groupBar->addStretch(1);
+    groupMain->addLayout(groupBar);
+    m_groupTable = new QTableWidget(0, 3, grpBox);
+    m_groupTable->setObjectName(QStringLiteral("alarmGroupTable"));
+    m_groupTable->setHorizontalHeaderLabels(
+        {tr("名称"), tr("抑制表达式"), tr("文本列表")});
+    m_groupTable->verticalHeader()->setVisible(false);
+    m_groupTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_groupTable->setAlternatingRowColors(true);
+    m_groupTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
+    m_groupTable->setColumnWidth(0, 160);
+    m_groupTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_groupTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
+    m_groupTable->setColumnWidth(2, 120);
+    m_groupTable->setMaximumHeight(150);
+    groupMain->addWidget(m_groupTable);
+    auto* groupHint = new QLabel(
+        tr("报警行按名字引用组；留空 = 未分组。组名也是可视化元素（报警表/报警横幅）"
+           "的过滤项，__All 表示所有组。抑制表达式为 TRUE 时组内报警不再触发，"
+           "已活动的报警不受影响。文本列表随组保存、随工程下载。"),
+        grpBox);
+    groupHint->setObjectName(QStringLiteral("hintLabel"));
+    groupHint->setWordWrap(true);
+    groupMain->addWidget(groupHint);
+    objects->addWidget(grpBox, 1);
+
+    main->addLayout(objects);
+
+    // ---- 报警存储容量（对侧是存储对象上的 FileLimit 三档）----
+    auto* srow = new QHBoxLayout;
+    srow->addWidget(new QLabel(tr("报警存储："), this));
+    m_storageLimit = new QComboBox(this);
+    m_storageLimit->setObjectName(QStringLiteral("alarmStorageLimit"));
+    m_storageLimit->addItem(tr("按条数"), QStringLiteral("count"));
+    m_storageLimit->addItem(tr("按大小"), QStringLiteral("size"));
+    m_storageLimit->addItem(tr("不限制"), QStringLiteral("none"));
+    m_storageLimit->setToolTip(
+        tr("对侧同样是三档：无限制 / 按条数 / 按大小。按大小时条数 = 每 32 KB 一块、"
+           "一块 364 条、扣 192 KB 固定开销，所以 512 KB ≈ 3640 条。"));
+    srow->addWidget(m_storageLimit);
+    m_storageCount = new QSpinBox(this);
+    m_storageCount->setObjectName(QStringLiteral("alarmStorageCount"));
+    m_storageCount->setRange(1, int(ladderapp::kAlarmStorageHardCap));
+    m_storageCount->setSuffix(QStringLiteral(" ") + tr("条"));
+    srow->addWidget(m_storageCount);
+    m_storageSize = new QSpinBox(this);
+    m_storageSize->setObjectName(QStringLiteral("alarmStorageSize"));
+    m_storageSize->setRange(224, 1024 * 1024);
+    m_storageSize->setSuffix(QStringLiteral(" KB"));
+    srow->addWidget(m_storageSize);
+    m_storageHint = new QLabel(this);
+    m_storageHint->setObjectName(QStringLiteral("hintLabel"));
+    srow->addWidget(m_storageHint, 1);
+    main->addLayout(srow);
+
+    connect(addClassBtn, &QPushButton::clicked, this, [this] { addClass(); });
+    connect(delClassBtn, &QPushButton::clicked, this, [this] { removeClasses(); });
+    connect(m_classTable, &QTableWidget::itemChanged, this, [this](QTableWidgetItem*) {
+        if (!m_loading) collectAndEmit();
+    });
+    connect(addGroupBtn, &QPushButton::clicked, this, [this] { addGroup(); });
+    connect(delGroupBtn, &QPushButton::clicked, this, [this] { removeGroups(); });
+    connect(textListBtn, &QPushButton::clicked, this, [this] { editGroupTextList(); });
+    connect(m_groupTable, &QTableWidget::itemChanged, this, [this](QTableWidgetItem*) {
+        if (!m_loading) collectAndEmit();
+    });
+    const auto onStorage = [this] {
+        syncStorageWidgets();
+        if (!m_loading) collectAndEmit();
+    };
+    connect(m_storageLimit, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [onStorage](int) { onStorage(); });
+    connect(m_storageCount, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [onStorage](int) { onStorage(); });
+    connect(m_storageSize, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [onStorage](int) { onStorage(); });
+
+    // ---- 报警 ----
+    auto* bar = new QHBoxLayout;
+    auto* addBtn = new QPushButton(tr("添加报警"), this);
+    auto* delBtn = new QPushButton(tr("删除选中"), this);
+    addBtn->setObjectName(QStringLiteral("alarmAdd"));
+    delBtn->setObjectName(QStringLiteral("alarmRemove"));
+    bar->addWidget(addBtn);
+    bar->addWidget(delBtn);
+    m_hint = new QLabel(this);
+    m_hint->setObjectName(QStringLiteral("hintLabel"));
+    bar->addWidget(m_hint, 1);
+    main->addLayout(bar);
+
+    m_table = new QTableWidget(0, ColCount, this);
+    m_table->setObjectName(QStringLiteral("alarmConfigTable"));
+    m_table->setHorizontalHeaderLabels(
+        {tr("启用"), tr("名称"), tr("监视变量"), tr("条件"), tr("阈值"), tr("回差"),
+         tr("延时(ms)"), tr("报警类"), tr("报警组"), tr("上级报警"), tr("抑制表达式"),
+         tr("消息")});
+    m_table->verticalHeader()->setVisible(false);
+    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setAlternatingRowColors(true);
+    m_table->horizontalHeader()->setSectionResizeMode(ColName, QHeaderView::Stretch);
+    m_table->horizontalHeader()->setSectionResizeMode(ColVar, QHeaderView::Stretch);
+    m_table->horizontalHeader()->setSectionResizeMode(ColDeactivation, QHeaderView::Stretch);
+    m_table->horizontalHeader()->setSectionResizeMode(ColMessage, QHeaderView::Stretch);
+    m_table->horizontalHeader()->setSectionResizeMode(ColKind, QHeaderView::Fixed);
+    m_table->setColumnWidth(ColKind, 150);
+    m_table->horizontalHeader()->setSectionResizeMode(ColClass, QHeaderView::Fixed);
+    m_table->setColumnWidth(ColClass, 110);
+    m_table->horizontalHeader()->setSectionResizeMode(ColEnabled, QHeaderView::Fixed);
+    m_table->setColumnWidth(ColEnabled, 52);
+    for (int c : {ColLimit, ColDeadband, ColDelay, ColGroup, ColParent}) {
+        m_table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::Fixed);
+        m_table->setColumnWidth(c, c == ColGroup ? 130 : (c == ColParent ? 130 : 82));
+    }
+    if (auto* h = m_table->horizontalHeaderItem(ColDeactivation))
+        h->setToolTip(tr("IEC 布尔表达式；为 TRUE 时这条报警不再触发。已经活动的报警"
+                         "不受影响，抑制也不会代替消因或确认。"));
+    if (auto* h = m_table->horizontalHeaderItem(ColMessage))
+        h->setToolTip(tr("组文本列表里没有这条报警的缺省文本时，显示这里的消息；"
+                         "文本列表优先。"));
+    main->addWidget(m_table, 1);
+
+    m_status = new QLabel(this);
+    m_status->setObjectName(QStringLiteral("hintLabel"));
+    m_status->setWordWrap(true);
+    main->addWidget(m_status);
+
+    connect(addBtn, &QPushButton::clicked, this, [this] { addAlarm(); });
+    connect(delBtn, &QPushButton::clicked, this, [this] { removeSelected(); });
+    connect(m_table, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* it) {
+        // 改名后别的行的"上级报警"候选要跟着变（不改也会由校验点名"上级不存在"）
+        if (it != nullptr && it->column() == ColName) refreshParentComboBoxes();
+        if (!m_loading) collectAndEmit();
+    });
+
+    rebuild(doc);
+}
+
+void AlarmConfigDialog::Reload(const ladderapp::ProjectDoc& doc)
+{
+    rebuild(doc);
+}
+
+int AlarmConfigDialog::AlarmCount() const
+{
+    return m_table != nullptr ? m_table->rowCount() : 0;
+}
+
+int AlarmConfigDialog::ClassCount() const
+{
+    return m_classTable != nullptr ? m_classTable->rowCount() : 0;
+}
+
+int AlarmConfigDialog::GroupCount() const
+{
+    return m_groupTable != nullptr ? m_groupTable->rowCount() : 0;
+}
+
+void AlarmConfigDialog::fillGroupComboBox(QComboBox* box, const QString& selected) const
+{
+    if (box == nullptr) return;
+    const QSignalBlocker blocker(box);
+    box->clear();
+    box->addItem(tr("（未分组）"), QString());   // 空 = 不属于任何组
+    for (int r = 0; r < m_groupTable->rowCount(); ++r) {
+        const QString name = m_groupTable->item(r, 0)
+                                 ? m_groupTable->item(r, 0)->text().trimmed()
+                                 : QString();
+        if (name.isEmpty()) continue;
+        box->addItem(name, name);
+    }
+    int idx = box->findData(selected, Qt::MatchFixedString);
+    if (idx < 0 && !selected.isEmpty()) {
+        // 引用不存在的组：照样列出，让这一行看起来是坏的（静默丢掉等于替用户改了组）
+        box->addItem(selected, selected);
+        idx = box->count() - 1;
+    }
+    if (idx >= 0) box->setCurrentIndex(idx);
+}
+
+void AlarmConfigDialog::rebuildGroupTable(const ladderapp::AlarmConfig& cfg)
+{
+    m_groupTextLists.clear();
+    m_groupTextLists.reserve(cfg.groups.size());
+    m_groupTable->setRowCount(static_cast<int>(cfg.groups.size()));
+    for (int r = 0; r < static_cast<int>(cfg.groups.size()); ++r) {
+        const AlarmGroupDef& g = cfg.groups[std::size_t(r)];
+        m_groupTable->setItem(r, 0, new QTableWidgetItem(QString::fromStdString(g.name)));
+        m_groupTable->setItem(r, 1,
+                              new QTableWidgetItem(QString::fromStdString(g.deactivation)));
+        m_groupTextLists.push_back(g.textList);
+        auto* tl = new QTableWidgetItem(
+            g.textList.IsDefault()
+                ? QStringLiteral("—")
+                : tr("%1 行 / %2 种语言")
+                      .arg(g.textList.rows.size())
+                      .arg(g.textList.languages.size() +
+                           (g.textList.defaultLanguage.empty() ? 0 : 1)));
+        tl->setFlags(tl->flags() & ~Qt::ItemIsEditable);
+        tl->setToolTip(tr("点「文本列表…」编辑该组的消息译文"));
+        m_groupTable->setItem(r, 2, tl);
+    }
+}
+
+void AlarmConfigDialog::fillClassComboBox(QComboBox* box, const QString& selected) const
+{
+    if (box == nullptr) return;
+    const QSignalBlocker blocker(box);
+    box->clear();
+    for (int r = 0; r < m_classTable->rowCount(); ++r) {
+        const QString name = m_classTable->item(r, CColName)
+                                 ? m_classTable->item(r, CColName)->text().trimmed()
+                                 : QString();
+        if (name.isEmpty()) continue;
+        box->addItem(name, name);
+    }
+    int idx = box->findData(selected, Qt::MatchFixedString);
+    if (idx < 0 && !selected.isEmpty()) {
+        // 引用已经指向一个不在表里的类：照样列出来，让用户看见这行是坏的（静默丢掉
+        // 会得到"改了个类名，所有报警都跑到第一档去了"）。
+        box->addItem(selected, selected);
+        idx = box->count() - 1;
+    }
+    if (idx >= 0) box->setCurrentIndex(idx);
+}
+
+void AlarmConfigDialog::fillParentComboBox(QComboBox* box, int row,
+                                           const QString& selected) const
+{
+    if (box == nullptr) return;
+    const QSignalBlocker blocker(box);
+    box->clear();
+    box->addItem(tr("（无）"), QString());
+    for (int r = 0; r < m_table->rowCount(); ++r) {
+        if (r == row) continue;      // 不能把自己设为上级（校验也拒这条）
+        const QString n = m_table->item(r, ColName)
+                              ? m_table->item(r, ColName)->text().trimmed()
+                              : QString();
+        if (n.isEmpty()) continue;
+        box->addItem(n, n);
+    }
+    int idx = box->findData(selected, Qt::MatchFixedString);
+    if (idx < 0 && !selected.isEmpty()) {
+        box->addItem(selected, selected);
+        idx = box->count() - 1;
+    }
+    if (idx >= 0) box->setCurrentIndex(idx);
+}
+
+void AlarmConfigDialog::refreshParentComboBoxes()
+{
+    for (int r = 0; r < m_table->rowCount(); ++r) {
+        auto* box = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColParent));
+        if (box != nullptr) fillParentComboBox(box, r, box->currentData().toString());
+    }
+}
+
+void AlarmConfigDialog::rebuildClassTable(const ladderapp::AlarmConfig& cfg)
+{
+    const auto& classes = ladderapp::EffectiveAlarmClasses(cfg);
+    m_classTable->setRowCount(static_cast<int>(classes.size()));
+    for (int r = 0; r < static_cast<int>(classes.size()); ++r) {
+        const AlarmClassDef& c = classes[std::size_t(r)];
+        m_classTable->setItem(r, CColName,
+                              new QTableWidgetItem(QString::fromStdString(c.name)));
+        m_classTable->setItem(r, CColPriority,
+                              new QTableWidgetItem(QString::number(c.priority)));
+        auto* arch = new QTableWidgetItem;
+        arch->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        arch->setCheckState(c.archiving ? Qt::Checked : Qt::Unchecked);
+        arch->setToolTip(tr("勾了：这一类的事件写进设备的报警历史文件"));
+        m_classTable->setItem(r, CColArchiving, arch);
+
+        auto* ack = new QComboBox(m_classTable);
+        for (const auto& e : kAckMethods) {
+            ack->addItem(QString::fromLatin1(e.text), QString::fromLatin1(e.text));
+            ack->setItemData(ack->count() - 1, ackHint(e.method), Qt::ToolTipRole);
+        }
+        ack->setCurrentIndex(ack->findData(ackText(c.ack)));
+        ack->setToolTip(ackHint(c.ack));
+        m_classTable->setCellWidget(r, CColAck, ack);
+        connect(ack, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this, ack](int) {
+                    if (ack != nullptr) ack->setToolTip(ackHint(AckOf(ack->currentText())));
+                    if (!m_loading) collectAndEmit();
+                });
+    }
+}
+
+void AlarmConfigDialog::syncStorageWidgets()
+{
+    const QString mode = m_storageLimit->currentData().toString();
+    m_storageCount->setEnabled(mode == QLatin1String("count"));
+    m_storageSize->setEnabled(mode == QLatin1String("size"));
+    ladderapp::AlarmStorageConfig s;
+    s.limit = mode == QLatin1String("none")   ? ladderapp::AlarmStorageLimit::None
+             : mode == QLatin1String("size")  ? ladderapp::AlarmStorageLimit::Size
+                                              : ladderapp::AlarmStorageLimit::Count;
+    s.count = static_cast<unsigned long long>(m_storageCount->value());
+    s.sizeKb = static_cast<unsigned long long>(m_storageSize->value());
+    const std::size_t records =
+        ladderapp::AlarmStorageRecords(s, ladderapp::kAlarmStorageHardCap);
+    if (s.limit == ladderapp::AlarmStorageLimit::Size) {
+        // 把对侧那条换算显式说出来：用户填 KB，实际生效的是条数
+        m_storageHint->setText(tr("设备侧保留最近 %1 条（由 %2 KB 按每 32 KB≈364 条换算，"
+                                  "扣 192 KB 固定开销）")
+                                   .arg(records)
+                                   .arg(s.sizeKb));
+    } else if (s.limit == ladderapp::AlarmStorageLimit::None) {
+        m_storageHint->setText(tr("不限制：设备侧仍按 %1 条的内存硬顶收")
+                                   .arg(records));
+    } else {
+        m_storageHint->setText(tr("设备侧保留最近 %1 条历史").arg(records));
+    }
+}
+
+void AlarmConfigDialog::rebuild(const ladderapp::ProjectDoc& doc)
+{
+    m_loading = true;
+    m_candidates.clear();
+    for (const auto& [name, type] : ladderapp::VisibleVarDecls(doc)) {
+        Q_UNUSED(type);
+        const QString n = QString::fromStdString(name);
+        if (!m_candidates.contains(n)) m_candidates << n;
+    }
+    m_hint->setText(tr("可绑定的变量 %1 个（全局变量 / POU 声明 / IO 位 / 轴状态）")
+                        .arg(m_candidates.size()));
+
+    rebuildClassTable(doc.alarms);
+    rebuildGroupTable(doc.alarms);
+    {
+        const auto& s = doc.alarms.storage;
+        const int idx = m_storageLimit->findData(
+            QString::fromLatin1(ladderapp::AlarmStorageLimitName(s.limit)));
+        if (idx >= 0) m_storageLimit->setCurrentIndex(idx);
+        m_storageCount->setValue(s.count > 0 ? int(s.count) : 500);
+        m_storageSize->setValue(s.sizeKb > 0 ? int(s.sizeKb) : 512);
+        syncStorageWidgets();
+    }
+
+    // 展平成一张可编辑的表：未分组的行在前，然后按组顺序。归属这一列因此只是"改归属"
+    // 的编辑器，写回时再按它分派回各组（组是容器，见 ProjectDoc.hpp 的 AlarmGroupDef）。
+    std::vector<std::pair<AlarmDef, QString>> rows;
+    for (const auto& a : doc.alarms.ungrouped) rows.push_back({a, QString()});
+    for (const auto& g : doc.alarms.groups)
+        for (const auto& a : g.alarms)
+            rows.push_back({a, QString::fromStdString(g.name)});
+
+    m_table->setRowCount(static_cast<int>(rows.size()));
+    for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
+        const AlarmDef& a = rows[static_cast<size_t>(r)].first;
+        auto* en = new QTableWidgetItem;
+        en->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        en->setCheckState(a.enabled ? Qt::Checked : Qt::Unchecked);
+        m_table->setItem(r, ColEnabled, en);
+        m_table->setItem(r, ColName, new QTableWidgetItem(QString::fromStdString(a.name)));
+        m_table->setItem(r, ColVar, new QTableWidgetItem(QString::fromStdString(a.var)));
+
+        auto* kind = new QComboBox(m_table);
+        kind->addItem(tr("数字量（TRUE）"), int(AlarmKind::Digital));
+        kind->addItem(tr("模拟量上限（≥阈值）"), int(AlarmKind::Above));
+        kind->addItem(tr("模拟量下限（≤阈值）"), int(AlarmKind::Below));
+        kind->setCurrentIndex(int(a.kind));
+        m_table->setCellWidget(r, ColKind, kind);
+        connect(kind, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) {
+                    if (!m_loading) collectAndEmit();
+                });
+
+        m_table->setItem(r, ColLimit, new QTableWidgetItem(QString::number(a.limit)));
+        m_table->setItem(r, ColDeadband,
+                         new QTableWidgetItem(QString::number(a.deadband)));
+        m_table->setItem(r, ColDelay, new QTableWidgetItem(QString::number(a.delayMs)));
+
+        auto* cls = new QComboBox(m_table);
+        fillClassComboBox(cls, QString::fromStdString(a.className));
+        m_table->setCellWidget(r, ColClass, cls);
+        connect(cls, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) {
+                    if (!m_loading) collectAndEmit();
+                });
+
+        auto* grp = new QComboBox(m_table);
+        fillGroupComboBox(grp, rows[static_cast<size_t>(r)].second);
+        m_table->setCellWidget(r, ColGroup, grp);
+        connect(grp, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) {
+                    if (!m_loading) collectAndEmit();
+                });
+        auto* par = new QComboBox(m_table);
+        fillParentComboBox(par, r, QString::fromStdString(a.higherPrioName));
+        m_table->setCellWidget(r, ColParent, par);
+        connect(par, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) {
+                    if (!m_loading) collectAndEmit();
+                });
+        m_table->setItem(
+            r, ColDeactivation,
+            new QTableWidgetItem(QString::fromStdString(a.deactivation)));
+        m_table->setItem(r, ColMessage,
+                         new QTableWidgetItem(QString::fromStdString(a.message)));
+    }
+    refreshParentComboBoxes();   // 全表建完才能按"除自己以外的名字"填下拉
+    m_loading = false;
+
+    if (rows.empty()) {
+        setStatus(tr("还没有报警。点「添加报警」新建一条；填好变量后立即写入工程。"), false);
+    } else {
+        setStatus(tr("%1 条报警 / %2 个类 / %3 个组（修改即写入工程）")
+                      .arg(rows.size())
+                      .arg(ClassCount())
+                      .arg(GroupCount()),
+                  false);
+    }
+}
+
+void AlarmConfigDialog::collectAndEmit()
+{
+    AlarmConfig cfg;
+    for (int r = 0; r < m_classTable->rowCount(); ++r) {
+        AlarmClassDef c;
+        if (auto* it = m_classTable->item(r, CColName))
+            c.name = it->text().trimmed().toStdString();
+        const QString prio = m_classTable->item(r, CColPriority)
+                                 ? m_classTable->item(r, CColPriority)->text().trimmed()
+                                 : QString();
+        bool ok = false;
+        c.priority = prio.isEmpty() ? 100 : prio.toInt(&ok);
+        if (!prio.isEmpty() && !ok) {
+            setStatus(tr("第 %1 个类的优先级不是整数").arg(r + 1), true);
+            return;
+        }
+        if (auto* it = m_classTable->item(r, CColArchiving))
+            c.archiving = it->checkState() == Qt::Checked;
+        if (auto* ack = qobject_cast<QComboBox*>(m_classTable->cellWidget(r, CColAck)))
+            c.ack = AckOf(ack->currentText());
+        cfg.classes.push_back(std::move(c));
+    }
+    // 表内容与内建三档一致时不落类表：那是"没有改过"，写进文件只会让每个工程都带上
+    // 一份可推导的数据（读侧空表 = 用内建档）。
+    if (SameClassSet(cfg.classes, ladderapp::DefaultAlarmClasses())) cfg.classes.clear();
+
+    for (int r = 0; r < m_groupTable->rowCount(); ++r) {
+        AlarmGroupDef g;
+        if (auto* it = m_groupTable->item(r, 0))
+            g.name = it->text().trimmed().toStdString();
+        if (auto* it = m_groupTable->item(r, 1))
+            g.deactivation = it->text().trimmed().toStdString();
+        if (r < static_cast<int>(m_groupTextLists.size()))
+            g.textList = m_groupTextLists[std::size_t(r)];
+        cfg.groups.push_back(std::move(g));
+    }
+
+    {
+        AlarmStorageConfig s;
+        const QString mode = m_storageLimit->currentData().toString();
+        s.limit = mode == QLatin1String("none")  ? AlarmStorageLimit::None
+                  : mode == QLatin1String("size") ? AlarmStorageLimit::Size
+                                                  : AlarmStorageLimit::Count;
+        s.count = static_cast<unsigned long long>(m_storageCount->value());
+        s.sizeKb = static_cast<unsigned long long>(m_storageSize->value());
+        cfg.storage = s;
+    }
+
+    for (int r = 0; r < m_table->rowCount(); ++r) {
+        AlarmDef a;
+        if (auto* it = m_table->item(r, ColEnabled))
+            a.enabled = it->checkState() == Qt::Checked;
+        if (auto* it = m_table->item(r, ColName))
+            a.name = it->text().trimmed().toStdString();
+        if (auto* it = m_table->item(r, ColVar))
+            a.var = it->text().trimmed().toStdString();
+        if (auto* kind = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColKind)))
+            a.kind = KindOf(kind->currentData().toInt());
+        if (auto* cls = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColClass)))
+            a.className = cls->currentData().toString().trimmed().toStdString();
+
+        auto readDouble = [this, r](int col, double* out) {
+            const QString t = m_table->item(r, col) ? m_table->item(r, col)->text().trimmed()
+                                                    : QString();
+            if (t.isEmpty()) { *out = 0.0; return true; }
+            bool ok = false;
+            const double v = QLocale::c().toDouble(t, &ok);
+            if (ok) *out = v;
+            return ok;
+        };
+        if (!readDouble(ColLimit, &a.limit)) {
+            setStatus(tr("第 %1 行的阈值不是数字").arg(r + 1), true);
+            return;
+        }
+        if (!readDouble(ColDeadband, &a.deadband)) {
+            setStatus(tr("第 %1 行的回差不是数字").arg(r + 1), true);
+            return;
+        }
+        bool ok = false;
+        const int delay = m_table->item(r, ColDelay)
+                              ? m_table->item(r, ColDelay)->text().trimmed().toInt(&ok)
+                              : 0;
+        if (m_table->item(r, ColDelay) &&
+            !m_table->item(r, ColDelay)->text().trimmed().isEmpty() && !ok) {
+            setStatus(tr("第 %1 行的延时不是整数").arg(r + 1), true);
+            return;
+        }
+        a.delayMs = delay;
+        QString grpName;
+        if (auto* grp = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColGroup)))
+            grpName = grp->currentData().toString().trimmed();
+        if (auto* par = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColParent)))
+            a.higherPrioName = par->currentData().toString().trimmed().toStdString();
+        if (auto* it = m_table->item(r, ColDeactivation))
+            a.deactivation = it->text().trimmed().toStdString();
+        if (auto* it = m_table->item(r, ColMessage))
+            a.message = it->text().trimmed().toStdString();
+        // 归属在这里落地：容器结构里"行在哪个组"就是它的归属，所以按这一列分派。
+        if (grpName.isEmpty()) {
+            cfg.ungrouped.push_back(std::move(a));
+            continue;
+        }
+        bool placed = false;
+        for (auto& g : cfg.groups) {
+            if (QString::fromStdString(g.name).compare(grpName, Qt::CaseInsensitive) != 0)
+                continue;
+            g.alarms.push_back(std::move(a));
+            placed = true;
+            break;
+        }
+        if (!placed) {
+            // 只可能来自手工改过的工程（下拉里留着那个不存在的组名）：静默塞进
+            // "未分组"等于替用户改了归属，宁可不写。
+            setStatus(tr("未写入：第 %1 行的报警组「%2」不在组表里")
+                          .arg(r + 1)
+                          .arg(grpName),
+                      true);
+            return;
+        }
+    }
+
+    std::string why;
+    if (!ladderapp::ValidateAlarms(cfg, why)) {
+        // Not applied: the last valid table stays in the project. Saving a
+        // half-filled row would make the project unloadable (load validates too).
+        setStatus(tr("未写入：%1").arg(QString::fromStdString(why)), true);
+        return;
+    }
+    setStatus(tr("已写入工程（%1 条报警 / %2 个类 / %3 个组）")
+                  .arg(cfg.AlarmCount())
+                  .arg(ladderapp::EffectiveAlarmClasses(cfg).size())
+                  .arg(cfg.groups.size()),
+              false);
+    emit alarmsChanged(cfg);
+}
+
+void AlarmConfigDialog::addClass()
+{
+    m_loading = true;
+    const int r = m_classTable->rowCount();
+    m_classTable->insertRow(r);
+    QString name;
+    for (int i = 1;; ++i) {
+        name = QStringLiteral("Class%1").arg(i);
+        bool taken = false;
+        for (int k = 0; k < m_classTable->rowCount(); ++k) {
+            if (k == r) continue;
+            if (m_classTable->item(k, CColName) &&
+                m_classTable->item(k, CColName)->text().compare(name, Qt::CaseInsensitive) ==
+                    0) {
+                taken = true;
+                break;
+            }
+        }
+        if (!taken) break;
+    }
+    m_classTable->setItem(r, CColName, new QTableWidgetItem(name));
+    m_classTable->setItem(r, CColPriority, new QTableWidgetItem(QStringLiteral("100")));
+    auto* arch = new QTableWidgetItem;
+    arch->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    arch->setCheckState(Qt::Checked);
+    arch->setToolTip(tr("勾了：这一类的事件写进设备的报警历史文件"));
+    m_classTable->setItem(r, CColArchiving, arch);
+    auto* ack = new QComboBox(m_classTable);
+    for (const auto& e : kAckMethods) {
+        ack->addItem(QString::fromLatin1(e.text), QString::fromLatin1(e.text));
+        ack->setItemData(ack->count() - 1, ackHint(e.method), Qt::ToolTipRole);
+    }
+    ack->setCurrentIndex(0);
+    ack->setToolTip(ackHint(AlarmAckMethod::Ack));
+    m_classTable->setCellWidget(r, CColAck, ack);
+    connect(ack, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this, ack](int) {
+                if (ack != nullptr) ack->setToolTip(ackHint(AckOf(ack->currentText())));
+                if (!m_loading) collectAndEmit();
+            });
+    m_loading = false;
+    m_classTable->selectRow(r);
+    // 新类要出现在已有报警行的下拉里，否则"加完类还得重开对话框"。
+    for (int k = 0; k < m_table->rowCount(); ++k) {
+        auto* box = qobject_cast<QComboBox*>(m_table->cellWidget(k, ColClass));
+        if (box == nullptr) continue;
+        const QString keep = box->currentData().toString();
+        fillClassComboBox(box, keep.isEmpty() ? name : keep);
+    }
+    collectAndEmit();
+}
+
+void AlarmConfigDialog::removeClasses()
+{
+    const auto rows = m_classTable->selectionModel() != nullptr
+                          ? m_classTable->selectionModel()->selectedRows()
+                          : QModelIndexList();
+    if (rows.isEmpty()) {
+        setStatus(tr("先在类表里选中要删除的行"), true);
+        return;
+    }
+    QList<int> idx;
+    for (const QModelIndex& i : rows) idx << i.row();
+    std::sort(idx.begin(), idx.end(), std::greater<int>());
+    m_loading = true;
+    for (int r : idx) m_classTable->removeRow(r);
+    // 行号变了：报警行的类下拉要按新表重建（保留原选择，找不到的原样列出来）。
+    for (int k = 0; k < m_table->rowCount(); ++k) {
+        auto* box = qobject_cast<QComboBox*>(m_table->cellWidget(k, ColClass));
+        if (box != nullptr) fillClassComboBox(box, box->currentData().toString());
+    }
+    m_loading = false;
+    collectAndEmit();
+}
+
+void AlarmConfigDialog::addGroup()
+{
+    m_loading = true;
+    const int r = m_groupTable->rowCount();
+    m_groupTable->insertRow(r);
+    QString name;
+    for (int i = 1;; ++i) {
+        name = QStringLiteral("Group%1").arg(i);
+        bool taken = false;
+        for (int k = 0; k < m_groupTable->rowCount(); ++k) {
+            if (k == r) continue;
+            if (m_groupTable->item(k, 0) &&
+                m_groupTable->item(k, 0)->text().compare(name, Qt::CaseInsensitive) == 0) {
+                taken = true;
+                break;
+            }
+        }
+        if (!taken) break;
+    }
+    m_groupTable->setItem(r, 0, new QTableWidgetItem(name));
+    m_groupTable->setItem(r, 1, new QTableWidgetItem(QString()));
+    auto* tl = new QTableWidgetItem(QStringLiteral("—"));
+    tl->setFlags(tl->flags() & ~Qt::ItemIsEditable);
+    m_groupTable->setItem(r, 2, tl);
+    m_groupTextLists.resize(static_cast<std::size_t>(m_groupTable->rowCount()));
+    m_loading = false;
+    m_groupTable->selectRow(r);
+    for (int k = 0; k < m_table->rowCount(); ++k) {
+        auto* box = qobject_cast<QComboBox*>(m_table->cellWidget(k, ColGroup));
+        if (box != nullptr) fillGroupComboBox(box, box->currentData().toString());
+    }
+    collectAndEmit();
+}
+
+void AlarmConfigDialog::removeGroups()
+{
+    const auto rows = m_groupTable->selectionModel() != nullptr
+                          ? m_groupTable->selectionModel()->selectedRows()
+                          : QModelIndexList();
+    if (rows.isEmpty()) {
+        setStatus(tr("先在组表里选中要删除的行"), true);
+        return;
+    }
+    QList<int> idx;
+    for (const QModelIndex& i : rows) idx << i.row();
+    std::sort(idx.begin(), idx.end(), std::greater<int>());
+    QStringList names;
+    for (int r : idx) {
+        const QString n = m_groupTable->item(r, 0) ? m_groupTable->item(r, 0)->text()
+                                                   : QString();
+        if (!n.isEmpty()) names << n;
+    }
+    // 组是容器：删组就连同组里的报警行一起删（对侧就是这个行为）。删之前把"会一起
+    // 走掉几条"报出来 —— 让人以为只是摘掉一个标签，比多删几条更难查。
+    QList<int> doomedRows;
+    for (int r = m_table->rowCount() - 1; r >= 0; --r) {
+        auto* box = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColGroup));
+        const QString g = box ? box->currentData().toString() : QString();
+        if (!g.isEmpty() && names.contains(g, Qt::CaseInsensitive)) doomedRows << r;
+    }
+    if (!doomedRows.isEmpty() &&
+        QMessageBox::question(this, tr("删除报警组"),
+                              tr("组「%1」里还有 %2 条报警，一并删除？")
+                                  .arg(names.join(QStringLiteral("、")))
+                                  .arg(doomedRows.size())) != QMessageBox::Yes)
+        return;
+    m_loading = true;
+    for (int r : idx) {
+        m_groupTable->removeRow(r);
+        if (r >= 0 && r < static_cast<int>(m_groupTextLists.size()))
+            m_groupTextLists.erase(m_groupTextLists.begin() + r);
+    }
+    for (int r : doomedRows) m_table->removeRow(r);   // 从大往小删，行号不会串
+    refreshParentComboBoxes();
+    for (int k = 0; k < m_table->rowCount(); ++k) {
+        auto* box = qobject_cast<QComboBox*>(m_table->cellWidget(k, ColGroup));
+        if (box != nullptr) fillGroupComboBox(box, box->currentData().toString());
+    }
+    m_loading = false;
+    collectAndEmit();
+}
+
+void AlarmConfigDialog::refreshGroupTextListSummary()
+{
+    const QSignalBlocker blocker(m_groupTable);
+    for (int r = 0; r < m_groupTable->rowCount(); ++r) {
+        QString text = QStringLiteral("—");
+        if (r < static_cast<int>(m_groupTextLists.size())) {
+            const AlarmTextList& tl = m_groupTextLists[std::size_t(r)];
+            if (!tl.IsDefault()) {
+                text = tr("%1 行 / %2 种语言")
+                           .arg(tl.rows.size())
+                           .arg(tl.languages.size() +
+                                (tl.defaultLanguage.empty() ? 0 : 1));
+            }
+        }
+        auto* item = m_groupTable->item(r, 2);
+        if (item == nullptr) {
+            item = new QTableWidgetItem;
+            item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+            m_groupTable->setItem(r, 2, item);
+        }
+        item->setText(text);
+    }
+}
+
+bool AlarmConfigDialog::ApplyGroupTextList(int groupRow, const AlarmTextList& list)
+{
+    if (groupRow < 0 || groupRow >= m_groupTable->rowCount()) {
+        setStatus(tr("先在组表里选中一个组"), true);
+        return false;
+    }
+    std::string why;
+    if (!ladderapp::ValidateAlarmTextList(list, why)) {
+        setStatus(tr("未写入：%1").arg(QString::fromStdString(why)), true);
+        return false;
+    }
+    if (m_groupTextLists.size() < static_cast<std::size_t>(m_groupTable->rowCount()))
+        m_groupTextLists.resize(static_cast<std::size_t>(m_groupTable->rowCount()));
+    m_groupTextLists[std::size_t(groupRow)] = list;
+    refreshGroupTextListSummary();
+    collectAndEmit();
+    return true;
+}
+
+void AlarmConfigDialog::editGroupTextList()
+{
+    int r = m_groupTable->currentRow();
+    if (m_groupTable->selectionModel() != nullptr) {
+        const auto sel = m_groupTable->selectionModel()->selectedRows();
+        if (!sel.isEmpty()) r = sel.first().row();
+    }
+    if (r < 0 || r >= m_groupTable->rowCount()) {
+        setStatus(tr("先在组表里选中一个组"), true);
+        return;
+    }
+    const QString gname = m_groupTable->item(r, 0)
+                              ? m_groupTable->item(r, 0)->text().trimmed()
+                              : QString();
+    // 文本列表是组自己的：能补的行只有**这个组里**的报警。跨组搬行会把译文留在
+    // 旧组里，运行时按组取词就永远取不到 —— 那属于"移动报警"要一起处理的语义。
+    QStringList names;
+    for (int k = 0; k < m_table->rowCount(); ++k) {
+        auto* box = qobject_cast<QComboBox*>(m_table->cellWidget(k, ColGroup));
+        if (box == nullptr ||
+            box->currentData().toString().compare(gname, Qt::CaseInsensitive) != 0)
+            continue;
+        if (auto* it = m_table->item(k, ColName)) {
+            const QString n = it->text().trimmed();
+            if (!n.isEmpty()) names << n;
+        }
+    }
+    const AlarmTextList list =
+        r < static_cast<int>(m_groupTextLists.size()) ? m_groupTextLists[std::size_t(r)]
+                                                      : AlarmTextList();
+    AlarmTextListDialog dlg(gname, list, names, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    ApplyGroupTextList(r, dlg.TextList());
+}
+
+void AlarmConfigDialog::addAlarm()
+{
+    if (m_candidates.isEmpty()) {
+        QMessageBox::information(
+            this, tr("添加报警"),
+            tr("工程里还没有可绑定的变量。先声明一个全局变量或 POU 变量，再来加报警。"));
+        return;
+    }
+    // Unique default name: Alarm1, Alarm2, ...
+    QString name;
+    for (int i = 1;; ++i) {
+        name = QStringLiteral("Alarm%1").arg(i);
+        bool taken = false;
+        for (int r = 0; r < m_table->rowCount(); ++r) {
+            if (m_table->item(r, ColName) &&
+                m_table->item(r, ColName)->text().compare(name, Qt::CaseInsensitive) == 0) {
+                taken = true;
+                break;
+            }
+        }
+        if (!taken) break;
+    }
+
+    m_loading = true;
+    const int r = m_table->rowCount();
+    m_table->insertRow(r);
+    auto* en = new QTableWidgetItem;
+    en->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    en->setCheckState(Qt::Checked);
+    m_table->setItem(r, ColEnabled, en);
+    m_table->setItem(r, ColName, new QTableWidgetItem(name));
+    m_table->setItem(r, ColVar, new QTableWidgetItem(m_candidates.first()));
+    auto* kind = new QComboBox(m_table);
+    kind->addItem(tr("数字量（TRUE）"), int(AlarmKind::Digital));
+    kind->addItem(tr("模拟量上限（≥阈值）"), int(AlarmKind::Above));
+    kind->addItem(tr("模拟量下限（≤阈值）"), int(AlarmKind::Below));
+    m_table->setCellWidget(r, ColKind, kind);
+    connect(kind, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!m_loading) collectAndEmit();
+            });
+    m_table->setItem(r, ColLimit, new QTableWidgetItem(QStringLiteral("0")));
+    m_table->setItem(r, ColDeadband, new QTableWidgetItem(QStringLiteral("0")));
+    m_table->setItem(r, ColDelay, new QTableWidgetItem(QStringLiteral("0")));
+    auto* cls = new QComboBox(m_table);
+    fillClassComboBox(cls, QStringLiteral("Error"));
+    m_table->setCellWidget(r, ColClass, cls);
+    connect(cls, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!m_loading) collectAndEmit();
+            });
+    auto* grp = new QComboBox(m_table);
+    fillGroupComboBox(grp, QString());
+    m_table->setCellWidget(r, ColGroup, grp);
+    connect(grp, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!m_loading) collectAndEmit();
+            });
+    auto* par = new QComboBox(m_table);
+    fillParentComboBox(par, r, QString());
+    m_table->setCellWidget(r, ColParent, par);
+    connect(par, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!m_loading) collectAndEmit();
+            });
+    m_table->setItem(r, ColDeactivation, new QTableWidgetItem(QString()));
+    m_table->setItem(r, ColMessage, new QTableWidgetItem(QString()));
+    m_loading = false;
+    refreshParentComboBoxes();   // 新行也要出现在别的行的"上级报警"候选里
+    m_table->selectRow(r);
+    collectAndEmit();
+}
+
+void AlarmConfigDialog::removeSelected()
+{
+    const auto rows = m_table->selectionModel() != nullptr
+                          ? m_table->selectionModel()->selectedRows()
+                          : QModelIndexList();
+    if (rows.isEmpty()) {
+        setStatus(tr("先选中要删除的行"), true);
+        return;
+    }
+    // Remove from the bottom up so earlier indexes stay valid.
+    QList<int> idx;
+    for (const QModelIndex& i : rows) idx << i.row();
+    std::sort(idx.begin(), idx.end(), std::greater<int>());
+    QStringList doomedNames;
+    for (int r : idx) {
+        if (auto* it = m_table->item(r, ColName)) {
+            const QString n = it->text().trimmed();
+            if (!n.isEmpty()) doomedNames << n;
+        }
+    }
+    m_loading = true;
+    for (int r : idx) m_table->removeRow(r);
+    // 对侧删报警时会 TextListAdapter.RemoveId；这里跟着做，旧译文不留在组里当孤儿。
+    for (auto& tl : m_groupTextLists) RemoveTextRows(tl, doomedNames);
+    refreshGroupTextListSummary();
+    refreshParentComboBoxes();
+    m_loading = false;
+    collectAndEmit();
+}
+
+void AlarmConfigDialog::setStatus(const QString& text, bool error)
+{
+    m_status->setText(text);
+    m_status->setStyleSheet(error ? QStringLiteral("color:#e06c6c;")
+                                  : QStringLiteral("color:#6aa86a;"));
+}

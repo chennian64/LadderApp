@@ -1,0 +1,315 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+<resheader name="resmimetype"><value>text/microsoft-resx</value></resheader><resheader name="version"><value>1.3</value></resheader><resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader><resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader><data name="CompareOperator_Text" xml:space="preserve"><value>Comparison operator</value></data>
+  <data name="ExportAlarmsCommandDescription" xml:space="preserve"><value>Export all the alarms of the currently edited alarm group</value></data>
+  <data name="DatabaseFileAlarmStorageObjectEditor_Description" xml:space="preserve"><value>Editor for database file alarm storage objects</value></data>
+  <data name="ImportAlarmsPrompt_Text" xml:space="preserve"><value>The import file contains warning(s)/error(s).
+Do you really want to import it?</value></data>
+  <data name="SelectExecutable_Title" xml:space="preserve"><value>Select executable file</value></data>
+  <data name="AlarmClassObjectEditor_Description" xml:space="preserve"><value>Editor for alarm class objects</value></data>
+  <data name="CompareVariableNotifiable_Text" xml:space="preserve"><value>Write variable</value></data>
+  <data name="InvalidAdditionalParameterPOUType_Error" xml:space="preserve"><value>{0} is of type {1} and cannot be used as additional parameter structure</value></data>
+  <data name="TextListRowIDNotFound_Error" xml:space="preserve"><value>ID &lt;{0}&gt; not found in textlist</value></data>
+  <data name="AlarmStorageExportProgressRows_Text" xml:space="preserve"><value>row(s)</value></data>
+  <data name="AddLatchVarColumnCommandDescription" xml:space="preserve"><value>Add latch var column</value></data>
+  <data name="RemoveMessageColumnCommandName" xml:space="preserve"><value>Remove message column</value></data>
+  <data name="AlarmStorageExportInvalidTimestampRange_Error" xml:space="preserve"><value>Timestamp range {0} is invalid</value></data>
+  <data name="AlarmStorageExportInvalidSorting_Error" xml:space="preserve"><value>Wrong sorting specified. Only "asc" and "desc" are valid</value></data>
+  <data name="AlarmTableDetails_Title" xml:space="preserve"><value>Details</value></data>
+  <data name="CompareSize_Text" xml:space="preserve"><value>Size</value></data>
+  <data name="ImportAlarmsCommandDescription" xml:space="preserve"><value>Import alarms into the currently edited alarm group</value></data>
+  <data name="AlarmTableID_Title" xml:space="preserve"><value>ID</value></data>
+  <data name="TextListNotFound_Error" xml:space="preserve"><value>Attached textlist object &lt;{0}&gt; cannot be found</value></data>
+  <data name="ChangeFileLimitAction_Description" xml:space="preserve"><value>Change the limit from {0} to {1}</value></data>
+  <data name="CompareDisplayOptionsBitmap_Text" xml:space="preserve"><value>Bitmap</value></data>
+  <data name="CompareDisplayOptionsBitmapTransparentColor_Text" xml:space="preserve"><value>Transparent color</value></data>
+  <data name="ChangeAlarmDeactivationTreeTableNodeAction_Description" xml:space="preserve"><value>Change the deactivation expression of an alarm from &lt;{0}&gt; to &lt;{1}&gt;</value></data>
+  <data name="ChangeAlarmStorageAction_Description" xml:space="preserve"><value>Change the alarm storage object from {0} to {1}</value></data>
+  <data name="ImportNoEditableAlarmgroupObject_Error" xml:space="preserve"><value>Unable to get modifiable alarm group instance</value></data>
+  <data name="ChangeLowerBoundExpression_Description" xml:space="preserve"><value>Change the lower bound expression from {0} to {1}</value></data>
+  <data name="CompareAlarmClassNotificationAction_Text" xml:space="preserve"><value>Notification Action {0}:</value></data>
+  <data name="ChangePriorityAction_Description" xml:space="preserve"><value>Change the priority from {0} to {1}</value></data>
+  <data name="ChangeTransparentTreeTableNodeAction_Description" xml:space="preserve"><value>Change the transparent flag from {0} to {1}</value></data>
+  <data name="AlarmClassObject_Name" xml:space="preserve"><value>Alarm Class</value></data>
+  <data name="ImportDuplicateAlarmID_Error" xml:space="preserve"><value>The ID "{0}" is used by more than one alarm. Message texts for this row will be ignored</value></data>
+  <data name="AlarmStorageExportReadBusy_Error" xml:space="preserve"><value>Reading the alarms of the alarm storage not possible, because the database is currently locked</value></data>
+  <data name="AlarmStateTransitionActivate_Name" xml:space="preserve"><value>activate</value></data>
+  <data name="ExecutableFiles_Filter_Exe" xml:space="preserve"><value>Executable files (*.exe)|*.exe</value></data>
+  <data name="CompareFileLimitMaxStorageSize_Text" xml:space="preserve"><value>Maximum storage size</value></data>
+  <data name="CompareDisplayOptionsFontColor_Text" xml:space="preserve"><value>Color</value></data>
+  <data name="CompareCallNotifiable_Text" xml:space="preserve"><value>Call</value></data>
+  <data name="ChangeTransparentColorTreeTableNodeAction_Description" xml:space="preserve"><value>Change the transparent color from {0} to {1}</value></data>
+  <data name="InvalidID_Error" xml:space="preserve"><value>{0} is no valid ID (no valid IEC identifier)</value></data>
+  <data name="ChangeMessageAction_Description" xml:space="preserve"><value>Change the message from {0} to {1}</value></data>
+  <data name="AlarmImportTitle_Text" xml:space="preserve"><value>Import alarms into alarm group</value></data>
+  <data name="ChangeHigherPrioAlarmAction_Description" xml:space="preserve"><value>Change the higher priority alarm from {0} to {1}</value></data>
+  <data name="ChangeBufferedWritingAction_Description" xml:space="preserve"><value>Change the flag buffered writing file from {0} to {1}</value></data>
+  <data name="CompareNone_Text" xml:space="preserve"><value>(none)</value></data>
+  <data name="AlarmStorageExportNoFilePath_Error" xml:space="preserve"><value>No export file speicified</value></data>
+  <data name="ChangeAlarmNotificationDetailsTreeTableNodeAction_Description" xml:space="preserve"><value>Change the notification action of an alarm class from &lt;{0}&gt; to &lt;{1}&gt;</value></data>
+  <data name="ReferencedAlarmNotFound_Error" xml:space="preserve"><value>Alarm with ID {0} not found</value></data>
+  <data name="CompareDisplayOptionsFontSize_Text" xml:space="preserve"><value>Size</value></data>
+  <data name="AlarmStorageExportInvalidExportFormat_Error" xml:space="preserve"><value>Wrong export format specified. Only "formatted" and "raw" are valid</value></data>
+  <data name="DatabaseFileAlarmStorageObject_Name" xml:space="preserve"><value>Database file alarm Storage</value></data>
+  <data name="DatabaseFileAlarmStorageTemplateObject_Name" xml:space="preserve"><value>Database file alarm storage template</value></data>
+  <data name="AlarmStorageExportNullParam_Error" xml:space="preserve"><value>Parameter {0} not specified</value></data>
+  <data name="AlarmTableMessage_Title" xml:space="preserve"><value>Message {0}</value></data>
+  <data name="AlarmStateNormal_Name" xml:space="preserve"><value>Normal</value></data>
+  <data name="CompareAlarmClassPriority_Text" xml:space="preserve"><value>Priority</value></data>
+  <data name="CompareFileLimitNoLimit_Text" xml:space="preserve"><value>No limit</value></data>
+  <data name="AddMessageColumnCommandName" xml:space="preserve"><value>Add message column</value></data>
+  <data name="ExportCompletedSuccessfully_Text" xml:space="preserve"><value>Export of alarms completed successfully</value></data>
+  <data name="CompareYes_Text" xml:space="preserve"><value>Yes</value></data>
+  <data name="CompareAlarm_Text" xml:space="preserve"><value>Alarm {0}:</value></data>
+  <data name="ChangeUpperBoundComparison_Description" xml:space="preserve"><value>Change the comparison operator of the upper bound from {0} to {1}</value></data>
+  <data name="RemoveMessageAction_Description" xml:space="preserve"><value>Remove message</value></data>
+  <data name="ChangeStorageFormatAction_Description" xml:space="preserve"><value>Change the storage format from {0} to {1}</value></data>
+  <data name="CompareOperatorLowerBound_Text" xml:space="preserve"><value>Comparison operator (lower bound)</value></data>
+  <data name="DisplayModeTableTransparent_Title" xml:space="preserve"><value>Transparent</value></data>
+  <data name="SelectAtLeastOneTransistion_Error" xml:space="preserve"><value>At least one alarm state transition must be selected</value></data>
+  <data name="ImportUnknownColumn_Error" xml:space="preserve"><value>Unknown column data type "{0}"</value></data>
+  <data name="DeleteAlarmTreeTableNodeAction_Description" xml:space="preserve"><value>Delete alarms</value></data>
+  <data name="AlarmStateTransitionDeactivate_Name" xml:space="preserve"><value>deactivate</value></data>
+  <data name="AlarmStorageExportNoApplication_Error" xml:space="preserve"><value>No application specified</value></data>
+  <data name="AlarmStateWaitingForConfirmation_Name" xml:space="preserve"><value>Waiting for confirmation</value></data>
+  <data name="AlarmStorageExportDefaultLanguage_Text" xml:space="preserve"><value>(default)</value></data>
+  <data name="DiffviewDeactivation_Text" xml:space="preserve"><value>Deactivation</value></data>
+  <data name="AlarmStorageExportAborted_Message" xml:space="preserve"><value>Export of alarm storage aborted by the user. {0} row(s) written into csv file.</value></data>
+  <data name="ChangeBackgroundColorTreeTableNodeAction_Description" xml:space="preserve"><value>Change the background color from {0} to {1}</value></data>
+  <data name="AlarmStorageExportFileFilterCsv_Text" xml:space="preserve"><value>Alarmstorage export file (*.csv)|*.csv</value></data>
+  <data name="CompareAlarmClassExecutedDuring_Text" xml:space="preserve"><value>Executed during</value></data>
+  <data name="ImportRequiredColumnMissing_Error" xml:space="preserve"><value>The column "{0}" is missing in the import file</value></data>
+  <data name="ConfigurationIncomplete_Text" xml:space="preserve"><value>Configuration incomplete</value></data>
+  <data name="AlarmStorageExportTriggerValue_Text" xml:space="preserve"><value>Trigger value</value></data>
+  <data name="ImportUnknownObservationType_Error" xml:space="preserve"><value>Unknown observation type "{0}"</value></data>
+  <data name="ExportTextListNotFound_Error" xml:space="preserve"><value>Textlist of alarmgroup not found. No message texts will be exported</value></data>
+  <data name="NoAlarmClasses_Error" xml:space="preserve"><value>No alarm classes available.</value></data>
+  <data name="AlarmExportTitle_Text" xml:space="preserve"><value>Export alarms of alarm group</value></data>
+  <data name="ChangeAlarmDetailsTreeTableNodeAction_Description" xml:space="preserve"><value>Change the observed expression of an alarm from &lt;{0}&gt; to &lt;{1}&gt;</value></data>
+  <data name="TypeNotFound_Error" xml:space="preserve"><value>Type {0} cannot be found</value></data>
+  <data name="AlarmTableLatchVar_Title" xml:space="preserve"><value>Latch var {0}</value></data>
+  <data name="AddAlarmTreeTableNodeAction_Description" xml:space="preserve"><value>Add alarm</value></data>
+  <data name="CompareAlarmClass_Text" xml:space="preserve"><value>Class</value></data>
+  <data name="ImportMessageCategory" xml:space="preserve"><value>Alarm configuration - Import of alarms</value></data>
+  <data name="AdditionalParameterStructureMandatory_Title" xml:space="preserve"><value>Mandatory</value></data>
+  <data name="AlarmStorageNotFound_Error" xml:space="preserve"><value>Alarm storage object &lt;{0}&gt; not found</value></data>
+  <data name="CompareTextlist_Text" xml:space="preserve"><value>Testlist</value></data>
+  <data name="ChangeCompareExpression_Description" xml:space="preserve"><value>Change the expression to compare with from {0} to {1}</value></data>
+  <data name="CompareLowerBound_Text" xml:space="preserve"><value>Lower bound</value></data>
+  <data name="ChangeBitmapTreeTableNodeAction_Description" xml:space="preserve"><value>Change the bitmap from {0} to {1}</value></data>
+  <data name="ImportAlarmsCommandName" xml:space="preserve"><value>Import alarms</value></data>
+  <data name="ChangeAcknowledgeMethodAction_Description" xml:space="preserve"><value>Change the acknowledge method from {0} to {1}</value></data>
+  <data name="AlarmStorageExportInvalidTimeFormat_Error" xml:space="preserve"><value>Invalid time format</value></data>
+  <data name="ChangeAlarmAdditionalMessageTreeTableNodeAction_Description" xml:space="preserve"><value>Change the message {0} of an alarm from {1} to {2}</value></data>
+  <data name="CompareExecuteNotifiableParameters_Text" xml:space="preserve"><value>Parameters</value></data>
+  <data name="RemoveMessageColumnCommandDescription" xml:space="preserve"><value>Remove message column</value></data>
+  <data name="AlarmGroupObjectEditor_Description" xml:space="preserve"><value>Editor for alarm group objects</value></data>
+  <data name="DisplayModeTableBackgroundColor_Title" xml:space="preserve"><value>Background color</value></data>
+  <data name="ChangeAdditionalParameterStructureComponentsAssignmentAction_Description" xml:space="preserve"><value>Change the assignment to an additional structure component from &lt;{0}&gt; to &lt;{1}&gt;</value></data>
+  <data name="CompareDisplayOptions_Text" xml:space="preserve"><value>Display options for alarm table/alarm banner</value></data>
+  <data name="PleaseSelect_Text" xml:space="preserve"><value>Please select</value></data>
+  <data name="PleaseEnterText_Text" xml:space="preserve"><value>Please enter text</value></data>
+  <data name="CompareDisplayOptionsBitmapID_Text" xml:space="preserve"><value>ID</value></data>
+  <data name="AlarmGroupObject_Name" xml:space="preserve"><value>Alarm Group</value></data>
+  <data name="AddMessageAction_Description" xml:space="preserve"><value>Add message</value></data>
+  <data name="ImportWrongColumnOrder_Error" xml:space="preserve"><value>The column "{0}" must be left the column "{1}". Import aborted.</value></data>
+  <data name="AlarmTableAlarmClass_Title" xml:space="preserve"><value>Class</value></data>
+  <data name="RemoveLatchVarColumnCommandDescription" xml:space="preserve"><value>Remove latch var column</value></data>
+  <data name="CompareAlarmClassNotificationActions_Text" xml:space="preserve"><value>Notification Actions</value></data>
+  <data name="ImportCompletedSuccessfully_Warning" xml:space="preserve"><value>Import of alarms completed successfully with warning(s)</value></data>
+  <data name="ChangeCreateBackupAction_Description" xml:space="preserve"><value>Change the flag create backup file from {0} to {1}</value></data>
+  <data name="AlarmExImportFileFilterCsv_Text" xml:space="preserve"><value>Alarmgroup export file (*.csv)|*.csv</value></data>
+  <data name="RemoveLatchVarColumnCommandName" xml:space="preserve"><value>Remove latch var column</value></data>
+  <data name="DisplayModeTableTransparentColor_Title" xml:space="preserve"><value>Transparent color</value></data>
+  <data name="CompareExpressionToCompareWith_Text" xml:space="preserve"><value>Expression to compare with</value></data>
+  <data name="ChangeLValueAction_Description" xml:space="preserve"><value>Change the variable from {0} to {1}</value></data>
+  <data name="CompareAlarmID_Text" xml:space="preserve"><value>ID</value></data>
+  <data name="CompareDeactivation_Text" xml:space="preserve"><value>Deactivation</value></data>
+  <data name="ExportAlarmClassNotFound_Error" xml:space="preserve"><value>Alarmclass of alarm with ID &lt;{0}&gt; not found</value></data>
+  <data name="ChangeFunctionblockAction_Description" xml:space="preserve"><value>Change the functionblock instance from {0} to {1}</value></data>
+  <data name="ChangeFontTreeTableNodeAction_Description" xml:space="preserve"><value>Change the font from {0} to {1}</value></data>
+  <data name="ExportMessageCategory" xml:space="preserve"><value>Alarm configuration - Export of alarms</value></data>
+  <data name="AdditionalParameterStructureEmpty_Text" xml:space="preserve"><value>Additional Parameter Structure</value></data>
+  <data name="AlarmStorageExportInvalidTimestamp_Error" xml:space="preserve"><value>Timestamp {0} is invalid (wrong format)</value></data>
+  <data name="AdditionalParameterStructure_Text" xml:space="preserve"><value>Additional Parameter Structure ({0})</value></data>
+  <data name="AlarmStorageExportInvalidRealFormat_Error" xml:space="preserve"><value>Invalid real format</value></data>
+  <data name="InsertAlarmTreeTableNodeAction_Description" xml:space="preserve"><value>Insert alarms</value></data>
+  <data name="AddLatchVarColumnCommandName" xml:space="preserve"><value>Add latch var column</value></data>
+  <data name="ChangeAlarmNotificationTreeTableNodeAction_Description" xml:space="preserve"><value>Change alarm notification action</value></data>
+  <data name="CompareAlarmClassDetails_Text" xml:space="preserve"><value>Details</value></data>
+  <data name="AddNewNotificationActionHint_Text" xml:space="preserve"><value>Click here to add a new notification action</value></data>
+  <data name="ImportCompletedSuccessfully_Error" xml:space="preserve"><value>Import of alarms completed with error(s)</value></data>
+  <data name="ChangeUpperBoundExpression_Description" xml:space="preserve"><value>Change the upper bound expression from {0} to {1}</value></data>
+  <data name="ChangeStorageSizeAction_Description" xml:space="preserve"><value>Change the storage size from {0} to {1}</value></data>
+  <data name="AlarmStorageExportUnknownApplication_Error" xml:space="preserve"><value>Unknown application "{0}"</value></data>
+  <data name="AlarmStorageExportInvalidTimestampRange2_Error" xml:space="preserve"><value>The "From" timestamp must be less the "To" timestamp</value></data>
+  <data name="TextListNotFound2_Error" xml:space="preserve"><value>Attached textlist object cannot be found</value></data>
+  <data name="ChangeMinPendingTimeAction_Description" xml:space="preserve"><value>Change the minimum pending time from {0} to {1}</value></data>
+  <data name="AlarmStorageCsvExportCommandName" xml:space="preserve"><value>CSV export of Alarm Storage</value></data>
+  <data name="NoFound_Text" xml:space="preserve"><value>Not found</value></data>
+  <data name="AlarmClassNotFound_Error" xml:space="preserve"><value>Alarm class &lt;{0}&gt; not found</value></data>
+  <data name="AlarmStateActive_Name" xml:space="preserve"><value>Active</value></data>
+  <data name="ImportCompletedSuccessfully_Text" xml:space="preserve"><value>Import of alarms completed successfully</value></data>
+  <data name="CompareUpperBound_Text" xml:space="preserve"><value>Upper bound</value></data>
+  <data name="NotificationTableDetails_Label" xml:space="preserve"><value>Details</value></data>
+  <data name="CompareAlarmClassAcknowledgeSeparately_Text" xml:space="preserve"><value>Acknowledge separately</value></data>
+  <data name="ImportNoEditableTextListObject_Error" xml:space="preserve"><value>Unable to get modifiable textlist instance</value></data>
+  <data name="AlarmTableHigherPrioAlarm_Title" xml:space="preserve"><value>Higher prio. alarm</value></data>
+  <data name="CompareExpression_Text" xml:space="preserve"><value>Expression</value></data>
+  <data name="AddMessageColumnCommandDescription" xml:space="preserve"><value>Add message column</value></data>
+  <data name="ExportCompletedWithErrors_Text" xml:space="preserve"><value>Export of alarms completed with error(s)</value></data>
+  <data name="AlarmStorageExportGetMinMaxTimestampsNoResponse_Error" xml:space="preserve"><value>Got no response when reading the min/max timestamps of the alarm storage. Runtime system perhaps too old.</value></data>
+  <data name="AlarmStorageExportInvalidLocalTime_Error" xml:space="preserve"><value>Wrong localtime option specified. Only "{0}" and "{1}" are valid</value></data>
+  <data name="AlarmStorageExportPotentialFormatStringConflict_Error" xml:space="preserve"><value>There is potential conflict of the format string with the separator character</value></data>
+  <data name="ChangeParametersAction_Description" xml:space="preserve"><value>Change the parameters of the executable from {0} to {1}</value></data>
+  <data name="AlarmStorageExportApplicationNotOnline_Error" xml:space="preserve"><value>Application "{0}" is not online</value></data>
+  <data name="CompareAlarmClassArchiving_Text" xml:space="preserve"><value>Archiving</value></data>
+  <data name="AlarmStorageCsvExportCommandDescription" xml:space="preserve"><value>CSV export of Alarm Storage</value></data>
+  <data name="CompareVariableNotifiableRValue_Text" xml:space="preserve"><value>RValue</value></data>
+  <data name="AlarmStorageExportProgressRowsRead_Text" xml:space="preserve"><value>{0} rows read</value></data>
+  <data name="AddLatchVariable_Message" xml:space="preserve"><value>Do you really want to add a latch variable?
+In this case no online change will be possible. If the alarm storage file on the PLC has to be updated an upload and download of the file is neccessary in order to perform the enlargement of the file. This will delay the download noticeably, depending on the file size and the transfer rate.</value></data>
+  <data name="AlarmTableDeactivation_Title" xml:space="preserve"><value>Deactivation</value></data>
+  <data name="NotAvailable_Text" xml:space="preserve"><value>n/a</value></data>
+  <data name="AlarmTableObservationType_Title" xml:space="preserve"><value>Observation type</value></data>
+  <data name="ChangeAlarmMessageTreeTableNodeAction_Description" xml:space="preserve"><value>Change the message of an alarm from {0} to {1}</value></data>
+  <data name="ChangeObservedExpression_Description" xml:space="preserve"><value>Change the expression to observe from {0} to {1}</value></data>
+  <data name="AddAlarmNotificationTreeTableNodeAction_Description" xml:space="preserve"><value>Add alarm notification action</value></data>
+  <data name="AlarmStorageExportLatchVarValue_Text" xml:space="preserve"><value>Latch variable {0}</value></data>
+  <data name="CompareCallNotifiableAdditionalParameterStructure_Text" xml:space="preserve"><value>Additional parameter structure: {0}</value></data>
+  <data name="AlarmStorageExportWrongParamCount_Error" xml:space="preserve"><value>Wrong number of parameters passed: Either 4, 7 or 11 parameters needed</value></data>
+  <data name="ImportRow_Text" xml:space="preserve"><value>row</value></data>
+  <data name="DeleteAlarmNotificationTreeTableNodeAction_Description" xml:space="preserve"><value>Delete alarm notification actions</value></data>
+  <data name="NotificationTableAction_Label" xml:space="preserve"><value>Action</value></data>
+  <data name="DisplayModeTableBitmap_Title" xml:space="preserve"><value>Bitmap</value></data>
+  <data name="ChangeAlarmObservationTypeTreeTableNodeAction_Description" xml:space="preserve"><value>Change the observation type of an alarm from &lt;{0}&gt; to &lt;{1}&gt;</value></data>
+  <data name="ChangeStorageSizeUnitAction_Description" xml:space="preserve"><value>Change the storage size unit from {0} to {1}</value></data>
+  <data name="AlarmIDAlreadyExists_Error" xml:space="preserve"><value>The ID &lt;{0}&gt; is already used within the alarm group</value></data>
+  <data name="CompareExecuteNotifiableExecutable_Text" xml:space="preserve"><value>Executable</value></data>
+  <data name="NotificationTableDeactivate_Label" xml:space="preserve"><value>Deactivation</value></data>
+  <data name="AlarmStateTransitionACK_Name" xml:space="preserve"><value>ACK</value></data>
+  <data name="ChangeAcknowledgeSeparatelyAction_Description" xml:space="preserve"><value>Change the flag 'acknowledge separately' to {0}</value></data>
+  <data name="CompareAlarmMinPendingTime_Text" xml:space="preserve"><value>Min. pending time</value></data>
+  <data name="ImportUnknownAlarmClass_Error" xml:space="preserve"><value>Unknown alarm class "{0}"</value></data>
+  <data name="PleaseEnterExpressionToAssign_Text" xml:space="preserve"><value>Please enter expression to assign</value></data>
+  <data name="AdditionalParameterStructureLValue_Title" xml:space="preserve"><value>Component</value></data>
+  <data name="ChangeRValueAction_Description" xml:space="preserve"><value>Change the expression to assign from {0} to {1}</value></data>
+  <data name="ChangeArchiveFlagAction_Description" xml:space="preserve"><value>Change the archive flag to {0}</value></data>
+  <data name="CompareDisplayOptionsFontStyle_Text" xml:space="preserve"><value>Style</value></data>
+  <data name="ChangeCountRecordsAction_Description" xml:space="preserve"><value>Change the maximum number of records from {0} to {1}</value></data>
+  <data name="AddNewAlarmHint_Text" xml:space="preserve"><value>Click here to add a new alarm</value></data>
+  <data name="ChangeExecutableAction_Description" xml:space="preserve"><value>Change the executable from {0} to {1}</value></data>
+  <data name="ExportAlarmsCommandName" xml:space="preserve"><value>Export alarms</value></data>
+  <data name="AlarmStorageExportNoExportFile_Error" xml:space="preserve"><value>No export file specified</value></data>
+  <data name="CompareLimit_Text" xml:space="preserve"><value>Limit</value></data>
+  <data name="ImportDuplicateLanguage_Error" xml:space="preserve"><value>Import file contains language "{0}" more than once</value></data>
+  <data name="CompareAlarmHigherPrioAlarm_Text" xml:space="preserve"><value>Higher priority alarm</value></data>
+  <data name="AlarmConfigCommandCategoryText" xml:space="preserve"><value>Alarm configuration</value></data>
+  <data name="MessageCategory_Text" xml:space="preserve"><value>Alarm Management</value></data>
+  <data name="AlarmStorageExportEmptyStorage_Error" xml:space="preserve"><value>Alarm storage contains no alarms</value></data>
+  <data name="InvalidAttributeSyntax_Error" xml:space="preserve"><value>The attribute &lt;{0}&gt; has a wrong format, needs exactly one type name after the :=</value></data>
+  <data name="CompareExecuteNotifiable_Text" xml:space="preserve"><value>Execute</value></data>
+  <data name="AlarmStorageExportTitle_Text" xml:space="preserve"><value>Export alarm storage</value></data>
+  <data name="CompareDisplayOptionsBackgroundColor_Text" xml:space="preserve"><value>Background color</value></data>
+  <data name="ChangeAlarmLatchVariableAction_Description" xml:space="preserve"><value>Change the latch variable {0} from {1} to {2}</value></data>
+  <data name="PlaceholderAlarmDocumentation_Text" xml:space="preserve"><value>Predefined placeholder, that assigns to the selected BOOL variable &lt;br&gt;
+&lt;ul&gt;
+&lt;li&gt;TRUE: in case of alarm state "active"&lt;/li&gt;
+&lt;li&gt;FALSE: in case of all other alarm states&lt;/li&gt;
+&lt;/ul&gt;</value></data>
+  <data name="AlarmStateTransitionConfirm_Name" xml:space="preserve"><value>confirm</value></data>
+  <data name="CompareAlarmClassAcknowledgmentMethod_Text" xml:space="preserve"><value>Acknowledgement method</value></data>
+  <data name="ImportNoAlarmClassesAvailable_Error" xml:space="preserve"><value>No alarm classes available</value></data>
+  <data name="ChangeSingleComparison_Description" xml:space="preserve"><value>Change the comparison operator from {0} to {1}</value></data>
+  <data name="ChangeSubdirectoryAction_Description" xml:space="preserve"><value>Change the subdirectory from {0} to {1}</value></data>
+  <data name="ChangeTextListAction_Description" xml:space="preserve"><value>Change the textlist object from {0} to {1}</value></data>
+  <data name="ImportColumn_Text" xml:space="preserve"><value>column</value></data>
+  <data name="DisplayModeTableFont_Title" xml:space="preserve"><value>Font</value></data>
+  <data name="AddLatchVariableAction_Description" xml:space="preserve"><value>Add latch variable</value></data>
+  <data name="CompareDisplayOptionsFontName_Text" xml:space="preserve"><value>Name</value></data>
+  <data name="ChangeHysteresis_Description" xml:space="preserve"><value>Change the hysteresis expression from {0} to {1}</value></data>
+  <data name="CompareSubdirectory_Text" xml:space="preserve"><value>Subdirectory</value></data>
+  <data name="AlarmStorageExportGetMinMaxTimestampsBusy_Error" xml:space="preserve"><value>Reading the min/max timestamps of the alarm storage not possible, because the database is currently locked</value></data>
+  <data name="AlarmStateActiveAcknowledged_Name" xml:space="preserve"><value>Active, Acknowledged</value></data>
+  <data name="ChangeAlarmClassTreeTableNodeAction_Description" xml:space="preserve"><value>Change the class of an alarm from &lt;{0}&gt; to &lt;{1}&gt;</value></data>
+  <data name="AlarmConfigCommandCategoryDescription" xml:space="preserve"><value>Context menu commands of the alarm configuration</value></data>
+  <data name="PlaceholderStateDocumentation_Text" xml:space="preserve"><value>Predefined placeholder, that assigns to the selected numeric variable &lt;br&gt;
+&lt;ul&gt;
+&lt;li&gt;0: in case of alarm state "normal" (i.e. not active)&lt;/li&gt;
+&lt;li&gt;1: in case of alarm state "active"&lt;/li&gt;
+&lt;li&gt;2: in case of alarm state "Waiting for acknowledgement"&lt;/li&gt;
+&lt;li&gt;3: in case of alarm state "active, acknowledged"&lt;/li&gt;
+&lt;/ul&gt;
+</value></data>
+  <data name="UnsupportedType_Error" xml:space="preserve"><value>Unsupported type</value></data>
+  <data name="AlarmStorageExportGetMinMaxTimestamps_Error" xml:space="preserve"><value>Reading the min/max timestamps of the alarm storage failed with error code {0}</value></data>
+  <data name="CompareDisplayOptionsState_Text" xml:space="preserve"><value>State: {0}</value></data>
+  <data name="CompareArchiving_Text" xml:space="preserve"><value>Archiving</value></data>
+  <data name="DisplayModeTableAlarmState_Title" xml:space="preserve"><value>State</value></data>
+  <data name="CompareDisplayOptionsBitmapTransparent_Text" xml:space="preserve"><value>Transparent</value></data>
+  <data name="AlarmClassTemplateObjectEditor_Description" xml:space="preserve"><value>Editor for alarm class template objects</value></data>
+  <data name="InsertAlarmNotificationTreeTableNodeAction_Description" xml:space="preserve"><value>Insert alarm notification actions</value></data>
+  <data name="DatabaseFileAlarmStorageTemplateObjectEditor_Description" xml:space="preserve"><value>Editor for database file alarm storage template objects</value></data>
+  <data name="AlarmStorageExportRead_Error" xml:space="preserve"><value>Reading the alarms of the alarm storage failed with error code {0}</value></data>
+  <data name="CompareAlarmLatchVar_Text" xml:space="preserve"><value>Latch variable {0}</value></data>
+  <data name="CompareDisplayOptionsFont_Text" xml:space="preserve"><value>Font</value></data>
+  <data name="AlarmStorageExportInvalidDateFormat_Error" xml:space="preserve"><value>Invalid date format</value></data>
+  <data name="CompareUnit_Text" xml:space="preserve"><value>Unit</value></data>
+  <data name="AcknowledgeMethod_Tooltip" xml:space="preserve"><value>This acknowledgement method has the following states and transitions:</value></data>
+  <data name="ImportUnusedToken_Error" xml:space="preserve"><value>Unexpected (i.e. unused) value: {0}</value></data>
+  <data name="CompareHysteresis_Text" xml:space="preserve"><value>Hysteresis</value></data>
+  <data name="DeleteUnusedText_Error" xml:space="preserve"><value>Do you want to delete the unused text? 
+If the textlist is not exclusively used by this alarm group (e.g. used by other alarm groups)
+you should answer 'no'.</value></data>
+  <data name="ImportAlarmsAction_Description" xml:space="preserve"><value>Import alarms and texts into alarmgroup and textlist</value></data>
+  <data name="AlarmStorageExportProgressReading_Text" xml:space="preserve"><value>Reading from alarm storage</value></data>
+  <data name="CompareAdditionalMessageID_Text" xml:space="preserve"><value>Text ID of additional Message {0}</value></data>
+  <data name="AlarmTableMinPendingTime_Title" xml:space="preserve"><value>Min. pend. time</value></data>
+  <data name="CompareAlarmObservationType_Text" xml:space="preserve"><value>Observation type:</value></data>
+  <data name="ChangeDeactivationAlarmGroupAction_Description" xml:space="preserve"><value>Change the deactivation expression from {0} to {1}</value></data>
+  <data name="ChangeAlarmIDTreeTableNodeAction_Description" xml:space="preserve"><value>Change the ID of an alarm from {0} to {1}</value></data>
+  <data name="CompareFileLimitCountRecords_Text" xml:space="preserve"><value>Count records</value></data>
+  <data name="InvalidExpression_Error" xml:space="preserve"><value>Invalid expression</value></data>
+  <data name="CompareCallNotifiableFunctionBlockInstance_Text" xml:space="preserve"><value>Functionblock instance</value></data>
+  <data name="PlaceholderCategory_Name" xml:space="preserve"><value>Placeholder</value></data>
+  <data name="CompareAlarms_Text" xml:space="preserve"><value>Alarms</value></data>
+  <data name="AdditionalParameterStructureType_Title" xml:space="preserve"><value>Type</value></data>
+  <data name="AlarmClassTemplateObject_Name" xml:space="preserve"><value>Alarm Class Template</value></data>
+  <data name="ImportWrongColumnOrderAdditionalMessage_Error" xml:space="preserve"><value>The columns with the localized texts of additional message {0} must be left the column of the default language. Import aborted.</value></data>
+  <data name="ChangeLowerBoundComparison_Description" xml:space="preserve"><value>Change the comparison operator of the lower bound from {0} to {1}</value></data>
+  <data name="AlarmStorageExportCompletedSuccessfully_Message" xml:space="preserve"><value>Export of alarm storage completed successfully. {0} row(s) written into csv file.</value></data>
+  <data name="CompareOperatorUpperBound_Text" xml:space="preserve"><value>Comparison operator (upper bound)</value></data>
+  <data name="AlarmStorageExportReadNoResponse_Error" xml:space="preserve"><value>Got no response when reading alarms of the alarm storage. Runtime system perhaps too old.</value></data>
+  <data name="AlarmStorageNone_Text" xml:space="preserve"><value>(none)</value></data>
+  <data name="RemoveLatchVariableAction_Description" xml:space="preserve"><value>Remove latch variable</value></data>
+  <data name="CompareNo_Text" xml:space="preserve"><value>No</value></data>
+  <data name="CompareVariableNotifiableLValue_Text" xml:space="preserve"><value>LValue</value></data>
+  <data name="AdditionalParameterStructureRValue_Title" xml:space="preserve"><value>Value</value></data>
+  </root>

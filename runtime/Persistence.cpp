@@ -22,6 +22,7 @@
 #include <sstream>
 
 #include "BootProject.h"
+#include "AlarmHistoryStore.h"
 #include "ladderapp/common/IrModel.hpp"
 
 namespace ladderapp {
@@ -150,10 +151,11 @@ void RuntimeEngine::PersistRetainIfDue() {
         now - lastRetainSave_ < std::chrono::milliseconds(retainPersistPeriodMs_))
         return;
     std::string e;
-    if (!SaveBootRetain(&e)) Log("警告: RETAIN 保持区落盘失败: " + e);
+    if (!SaveBootRetain(&e)) Log("警告: RETAIN 保持区落盘失败: " + e, kLogWarning, kDiagSystem);
     // PERSISTENT 走同一个节拍（介质不同）。它比 RETAIN 更不能丢 —— 冷复位都
     // 不清的量，掉电丢了就是"承诺过的数据没了"。
-    if (!SaveBootPersistent(&e)) Log("警告: PERSISTENT 保持区落盘失败: " + e);
+    if (!SaveBootPersistent(&e))
+        Log("警告: PERSISTENT 保持区落盘失败: " + e, kLogWarning, kDiagSystem);
 }
 
 void RuntimeEngine::CaptureColdValues() {
@@ -296,23 +298,92 @@ bool RuntimeEngine::LoadBootProject(std::string* err) {
 }
 
 // ===========================================================================
-// 诊断缓冲区
+// 报警历史落盘
 // ===========================================================================
 namespace {
-std::string WallClockText() {
-    const auto now = std::chrono::system_clock::now();
-    const std::time_t t = std::chrono::system_clock::to_time_t(now);
-    std::tm tmv{};
-    localtime_s(&tmv, &t);
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        now.time_since_epoch()).count() % 1000;
-    char buf[40];
-    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d.%03d",
-                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour,
-                  tmv.tm_min, tmv.tm_sec, static_cast<int>(ms));
-    return buf;
+// 压缩触发预算：按大小限制时就用那个字节数；否则用"保留条数 × 512B"与 512 KB 里
+// 较大的一个（512B 是单行 JSONL 的宽估算 —— 宁可让文件比预算大些，也不要每几行就
+// 整写一次，Flash 是有写寿命的）。
+std::uintmax_t AlarmHistoryBudgetBytes(const ladderapp::AlarmStorageConfig& s,
+                                       std::size_t records)
+{
+    constexpr std::uintmax_t kFloor = 512u * 1024u;
+    if (s.limit == ladderapp::AlarmStorageLimit::Size && s.sizeKb > 0)
+        return static_cast<std::uintmax_t>(s.sizeKb) * 1024ull;
+    const std::uintmax_t byRecords = static_cast<std::uintmax_t>(records) * 512ull;
+    return byRecords > kFloor ? byRecords : kFloor;
 }
-}  // namespace
+}
+
+void RuntimeEngine::RestoreAlarmHistory()
+{
+    std::lock_guard<std::mutex> lk(alarmHistMtx_);
+    const std::string path = AlarmHistoryPath(bootDir_);
+    AlarmHistoryLoad load;
+    std::string e;
+    if (!LoadAlarmHistoryFile(path, load, &e, alarms_.Capacity())) {
+        // 历史读不出来不是装载失败（与保持区同口径）：程序照常跑，但必须留诊断，
+        // 否则"重启后报警历史没了"会变成没人知道的静默行为。
+        PushDiag(2104, kDiagWarning, kDiagSystem, "报警历史未恢复: " + e, "alarm");
+        return;
+    }
+    if (!load.events.empty()) alarms_.RestoreHistory(load.events);
+    if (load.badLines > 0) {
+        // 掉电写坏最后一行是预期内的（JSONL 的意义就在这），跳过即可；但要让人
+        // 知道少了几条，而不是把"历史缺一段"当成从未发生。
+        PushDiag(2105, kDiagWarning, kDiagSystem,
+                 "报警历史有 " + std::to_string(load.badLines) + " 行损坏，已跳过（共 " +
+                     std::to_string(load.totalLines) + " 行）",
+                 "alarm");
+    }
+    if (!load.events.empty()) {
+        Log("报警历史: 恢复 " + std::to_string(load.events.size()) + " 条记录" +
+            (load.badLines > 0 ? "（跳过 " + std::to_string(load.badLines) + " 行损坏）"
+                               : std::string()));
+    }
+}
+
+void RuntimeEngine::FlushAlarmHistory()
+{
+    std::lock_guard<std::mutex> lk(alarmHistMtx_);
+    auto pending = alarms_.TakePendingEvents();
+    if (pending.empty()) return;
+    const std::string path = AlarmHistoryPath(bootDir_);
+    std::string e;
+    if (!AppendAlarmHistoryFile(path, pending, &e)) {
+        // 落盘失败不阻断扫描：报警本身仍然有效、仍能在界面上看到。这里每批只记
+        // 一条警告，避免磁盘写保护时每拍刷屏。
+        Log("警告: 报警历史落盘失败: " + e, kLogWarning, kDiagSystem);
+        return;
+    }
+    std::error_code ec;
+    const auto bytes = std::filesystem::file_size(path, ec);
+    if (ec) return;
+    const std::size_t cap = alarms_.Capacity();
+    if (bytes <= AlarmHistoryBudgetBytes(project_.alarms.storage, cap)) return;
+    // 压缩保留内存里现有的最近 cap 条（也是查询接口能看到的范围），
+    // 不能让"文件里有、查询里没有"变成两份不同的历史。
+    const auto snap = alarms_.Snapshot(cap);
+    if (!RewriteAlarmHistoryFile(path, snap.events, &e))
+        Log("警告: 报警历史压缩失败: " + e, kLogWarning, kDiagSystem);
+}
+
+void RuntimeEngine::ClearAlarmHistory()
+{
+    std::lock_guard<std::mutex> lk(alarmHistMtx_);
+    alarms_.ClearHistory();
+    std::string e;
+    if (!ClearAlarmHistoryFile(AlarmHistoryPath(bootDir_), &e)) {
+        Log("警告: 清除报警历史失败: " + e, kLogWarning, kDiagSystem);
+        return;
+    }
+    Log("报警历史: 已清除");
+}
+
+// ===========================================================================
+// 诊断缓冲区
+// ===========================================================================
+// 时间形态取自 RuntimeEngine.cpp 的 WallClockText()（日志条目与诊断条目同一个口径）。
 
 void RuntimeEngine::PushDiag(int code, int severity, int category,
                              const std::string& text, const std::string& source,
@@ -345,8 +416,10 @@ void RuntimeEngine::PushDiag(int code, int severity, int category,
         d.count = 1;
         if (diags_.size() >= kDiagCapacity) diags_.erase(diags_.begin());
         diags_.push_back(std::move(d));
-        // 上游（IrInterpreter 的 WarnOnce 出口）已经限过频，这里不再重复打印，
-        // 只在首次入缓冲时进一次文本日志，保证 GetLog 那个老通道也看得见。
+        // 这里**不**往文本通路镜像（旧注释写的"首次入缓冲时进一次文本日志"没有对应
+        // 代码，是背离）：对侧诊断缓冲区与日志是不是同一个视图，要等实机取证 E1 与
+        // 决策 D1。在此之前只有各自 Log() 的调用点进 GetLog —— 解释器那条就是靠
+        // WarnSink 自己先 Log 再 PushDiag 才两边都看得见。
     }
     // 锁外判定停机：SetState 会打日志，日志锁与诊断锁不嵌套
     if (severity >= kDiagError) {
@@ -355,15 +428,31 @@ void RuntimeEngine::PushDiag(int code, int severity, int category,
     }
     if (stop && State() == RunState::Running) {
         Log("诊断: 触发停机（severity=" + std::to_string(severity) +
-            " code=" + std::to_string(code) + "）");
+                " code=" + std::to_string(code) + "）",
+            kLogError, category, "runtime");
         SetState(RunState::Stopped);
     }
 }
 
-std::vector<DiagEntry> RuntimeEngine::Diagnostics(std::size_t maxN) const {
+std::vector<DiagEntry> RuntimeEngine::Diagnostics(std::size_t maxN, unsigned severityMask,
+                                                  int category, bool unackedOnly) const {
     std::lock_guard<std::mutex> lk(diagMtx_);
-    if (maxN == 0 || maxN >= diags_.size()) return diags_;
-    return std::vector<DiagEntry>(diags_.end() - static_cast<long long>(maxN), diags_.end());
+    // maxN==0 沿用本服务既有约定："不限"（GetLog 那边的 0 是"就要 0 条"，
+    // 两个服务各自的历史不同，这里不顺手统一，免得改到没人要求的语义）
+    if (maxN == 0) maxN = diags_.size();
+    std::vector<DiagEntry> pass;
+    pass.reserve(diags_.size());
+    for (const auto& d : diags_) {
+        if (d.severity < 0 || d.severity >= 32 ||
+            (severityMask & (1u << d.severity)) == 0u)
+            continue;
+        if (category >= 0 && d.category != category) continue;
+        if (unackedOnly && d.acknowledged) continue;
+        pass.push_back(d);
+    }
+    if (maxN >= pass.size()) return pass;
+    return std::vector<DiagEntry>(pass.end() - static_cast<std::ptrdiff_t>(maxN),
+                                  pass.end());
 }
 
 std::size_t RuntimeEngine::AckDiagnostics() {
@@ -506,9 +595,32 @@ bool RuntimeEngine::SingleCycle() {
             interp_.RunUntilPause();
         }
         interp_.FlushOutputs();
+        // 单周期也算一个基周期：点动时同样要能看见时序。放在这里（锁内、执行完）
+        // 与 DoScanCycle 同一口径 —— 否则"停着调程序"这条最常用的路径上 Trace 恒空。
+        SampleTraceLocked(static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - born_)
+                .count()));
+        // Alarms share the same position: a single-cycle jog is one complete scan,
+        // so alarm conditions must be evaluated for it too. Skipping it would make
+        // "stop and jog" show stale alarms while the program actually moved.
+        alarms_.Evaluate(
+            static_cast<long long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - born_)
+                    .count()),
+            [this](const std::string& n, double* out) {
+                return ReadTraceVarLocked(n, out);
+            },
+            [] { return WallClockText(); },
+            [this](const std::string& expr, bool& suppressed) {
+                return EvalAlarmSuppression(expr, suppressed);
+            });
     }
     std::string e;
     (void)SaveBootRetain(&e);   // 锁外：单周期也算一次进度，保持区跟着走
+    // 点动同样可能触发/清除报警：与扫描周期尾同一口径，事件要落盘（锁外）。
+    FlushAlarmHistory();
     Log("单周期: 执行完毕（状态仍为 " + std::string(StateName(s)) + "）");
     return true;
 }

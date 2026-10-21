@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QDropEvent>
+#include <QFont>
 #include <QHash>
 #include <QMenu>
 #include <QMimeData>
@@ -22,6 +23,9 @@ enum ItemRole {
     RoleMemberOwner = Qt::UserRole + 4,  // POU 子对象叶：宿主 POU 名
     RoleMember = Qt::UserRole + 5,       // POU 子对象叶：成员名
     RolePouKind = Qt::UserRole + 6,      // POU 叶：PouKind int（右键菜单判断可否加子对象）
+    RoleDevice = Qt::UserRole + 7,       // 设备节点：devices 段下标（重命名/属性页用）
+    RoleApplication = Qt::UserRole + 8,  // 应用节点：applications 段下标
+    RoleActive = Qt::UserRole + 9,       // 设备/应用节点：是否是活动项（下载目标/已装载）
 };
 
 // 节点标识（对应信号/动作）
@@ -44,6 +48,10 @@ const char* kCatEcatTopo = "ecattopo"; // EtherCAT 机架 / 从站叶 → 网络
 const char* kCatPorts = "netports";    // 端口与协议叶 → 端口矩阵对话框
 const char* kCatRetain = "retain";     // 掉电保持变量（RETAIN / PERSISTENT）
 const char* kCatSymbols = "symbols";   // 符号配置（对外导出符号清单）
+const char* kCatAlarms = "alarms";     // alarm configuration (project-side)
+const char* kCatRecipes = "recipes";   // recipes
+const char* kCatVisu = "visu";         // visualization pages
+const char* kCatTrace = "trace";       // Trace sampling object (application-side)
 const char* kCatFolder = "folder";     // POU 分组文件夹
 const char* kCatHsio = "hsio";         // 本地高速IO（CPU 本体 X/Y 端子与高速通道）
 
@@ -148,6 +156,14 @@ ProjectExplorer::ProjectExplorer(QWidget* parent) : QTreeWidget(parent)
             emit retainRequested();
         else if (cat == QLatin1String(kCatSymbols))
             emit symbolsRequested();
+        else if (cat == QLatin1String(kCatAlarms))
+            emit alarmsRequested();
+        else if (cat == QLatin1String(kCatRecipes))
+            emit recipesRequested();
+        else if (cat == QLatin1String(kCatVisu))
+            emit visualizationRequested();
+        else if (cat == QLatin1String(kCatTrace))
+            emit traceRequested();
         else if (cat == QLatin1String(kCatFolder))
             it->setExpanded(!it->isExpanded());   // 文件夹：双击展开/折叠
         else if (it->childCount() > 0)
@@ -276,7 +292,46 @@ ProjectExplorer::ProjectExplorer(QWidget* parent) : QTreeWidget(parent)
                 act("cam", tr("运动组态（轴组 / 凸轮表）…"),
                     [this] { emit motionRequested(); });
             } else if (cat == QLatin1String(kCatDevice)) {
+                const int dev = it->data(0, RoleDevice).toInt();
+                const bool active = it->data(0, RoleActive).toBool();
                 act("device", tr("设备管理器"), [this] { emit deviceRequested(); });
+                menu.addSeparator();
+                if (!active) {
+                    act("tb_open", tr("设为活动设备（下载目标）"),
+                        [this, dev] { emit setActiveDeviceRequested(dev); });
+                }
+                act("rename", tr("重命名设备…"),
+                    [this, dev] { emit renameDeviceRequested(dev); });
+                act("properties", tr("设备属性…"),
+                    [this, dev] { emit devicePropertiesRequested(dev); });
+                act("device", tr("替换设备…"),
+                    [this, dev] { emit replaceDeviceRequested(dev); });
+                menu.addSeparator();
+                act("pou_new", tr("插入设备…"), [this] { emit addDeviceRequested(); });
+                act("device", tr("扫描设备…"), [this] { emit scanDevicesRequested(); });
+                act("device", tr("设备存储库…"),
+                    [this] { emit deviceRepositoryRequested(); });
+                // The active device cannot be deleted here: switch to another one first.
+                // The model rejects it as well; greying the entry out only keeps the menu
+                // from offering an item that is guaranteed to fail.
+                act("tb_delete", tr("删除设备…"),
+                    [this, dev] { emit removeDeviceRequested(dev); })
+                    ->setEnabled(!active);
+            } else if (cat == QLatin1String(kCatApplication)) {
+                const int appIndex = it->data(0, RoleApplication).toInt();
+                const bool loaded = it->data(0, RoleActive).toBool();
+                if (!loaded) {
+                    act("tb_open", tr("设为活动应用"),
+                        [this, appIndex] { emit setActiveApplicationRequested(appIndex); });
+                }
+                act("rename", tr("重命名应用…"),
+                    [this, appIndex] { emit renameApplicationRequested(appIndex); });
+                act("tb_delete", tr("删除应用…"),
+                    [this, appIndex] { emit removeApplicationRequested(appIndex); })
+                    ->setEnabled(!loaded);
+                menu.addSeparator();
+                act("pou_new", tr("添加应用…"),
+                    [this] { emit addApplicationRequested(); });
             } else if (cat == QLatin1String(kCatDiag)) {
                 act("msg_panel", tr("打开消息面板"),
                     [this] { emit diagnosticsRequested(); });
@@ -302,6 +357,9 @@ ProjectExplorer::ProjectExplorer(QWidget* parent) : QTreeWidget(parent)
                 }
                 act("types", tr("数据类型…"), [this] { emit typesRequested(); });
                 act("taskcfg", tr("任务配置…"), [this] { emit tasksRequested(); });
+                menu.addSeparator();
+                act("pou_new", tr("添加应用…"),
+                    [this] { emit addApplicationRequested(); });
             }
         }
         if (menu.isEmpty()) {
@@ -311,6 +369,11 @@ ProjectExplorer::ProjectExplorer(QWidget* parent) : QTreeWidget(parent)
                 act("pou_new", tr("新建 POU…"), [this] { emit addPouRequested(); });
                 act("folder", tr("新建文件夹…"),
                     [this] { emit addFolderRequested(QString()); });
+                menu.addSeparator();
+                act("device", tr("插入设备…"), [this] { emit addDeviceRequested(); });
+                act("device", tr("扫描设备…"), [this] { emit scanDevicesRequested(); });
+                act("device", tr("设备存储库…"),
+                    [this] { emit deviceRepositoryRequested(); });
             } else {
                 const QString pcat =
                     it->parent()->data(0, RoleCategory).toString();
@@ -426,10 +489,46 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
     root->setIcon(0, AppIcons::Get(QStringLiteral("project")));
     root->setExpanded(true);
 
-    auto* device = new QTreeWidgetItem(root, {tr("Device (LadderApp)")});
-    device->setData(0, RoleCategory, QLatin1String(kCatDevice));
-    device->setIcon(0, AppIcons::Get(QStringLiteral("device")));
-    device->setExpanded(true);
+    // Device nodes come from the project file (devices section): name, type, vendor and
+    // version are read from the project plus the device repository. With several devices
+    // only the **active** one expands its full subtree (applications, configuration,
+    // resources); the others are "another controller the same program can be downloaded
+    // to" and get nothing but their identity and the entry points -- drawing them a second
+    // configuration would be drawing hardware that does not exist (see ProjectDoc.hpp).
+    const auto devices = ladderapp::EffectiveDevices(doc.devices);
+    const int activeDevice = ladderapp::EffectiveActiveDeviceIndex(doc);
+    QTreeWidgetItem* device = nullptr;
+    for (size_t i = 0; i < devices.size(); ++i) {
+        const auto& d = devices[i];
+        const ladderapp::DeviceTypeInfo* type = ladderapp::FindDeviceType(d.typeId);
+        const bool active = static_cast<int>(i) == activeDevice;
+        QString label = QString::fromStdString(d.name);
+        if (type == nullptr)
+            label += tr("（未知类型 %1）").arg(QString::fromStdString(d.typeId));
+        auto* node = new QTreeWidgetItem(root, {label});
+        node->setData(0, RoleCategory, QLatin1String(kCatDevice));
+        node->setData(0, RoleDevice, int(i));
+        node->setData(0, RoleActive, active);
+        node->setIcon(0, AppIcons::Get(QStringLiteral("device")));
+        if (active) {
+            QFont f = node->font(0);
+            f.setBold(true);
+            node->setFont(0, f);
+        }
+        node->setExpanded(active);
+        QString tip = type != nullptr
+            ? tr("%1 · %2 %3\n双击打开设备管理器；右键可重命名、看属性")
+                  .arg(QString::fromStdString(type->label),
+                       QString::fromStdString(type->vendor),
+                       QString::fromStdString(type->version))
+            : tr("设备类型「%1」不在设备存储库里").arg(QString::fromStdString(d.typeId));
+        if (!active)
+            tip += tr("\n未激活：右键「设为活动设备」后它才是下载目标");
+        node->setToolTip(0, tip);
+        if (active) device = node;
+    }
+    // No PLC in the table: fall back to the first node so the tree does not collapse.
+    if (device == nullptr) device = root->child(0);
 
     auto makeNode = [&](QTreeWidgetItem* parent, const QString& title,
                         const char* cat, const char* iconKey) {
@@ -556,12 +655,42 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
     plc->setData(0, RoleCategory, QLatin1String(kCatPlcLogic));
     plc->setIcon(0, AppIcons::Get(QStringLiteral("plclogic")));
     plc->setExpanded(true);
-    auto* app = new QTreeWidgetItem(plc, {tr("Application")});
-    app->setData(0, RoleCategory, QLatin1String(kCatApplication));
-    app->setIcon(0, AppIcons::Get(QStringLiteral("application")));
-    app->setExpanded(true);
-    // 拖到 Application（或它上面的空白）上 = 移回根目录
-    app->setFlags(app->flags() | Qt::ItemIsDropEnabled);
+    // Applications: list them all, but only the active one expands its content (an
+    // unloaded application is a program snapshot inside the project file and is swapped in
+    // when you switch to it -- see ApplicationInstance in ProjectDoc.hpp).
+    const auto apps = ladderapp::EffectiveApplications(doc.applications);
+    const int activeApp = ladderapp::EffectiveActiveApplicationIndex(doc);
+    QTreeWidgetItem* app = nullptr;
+    for (size_t ai = 0; ai < apps.size(); ++ai) {
+        const bool loaded = static_cast<int>(ai) == activeApp;
+        auto* node = new QTreeWidgetItem(
+            plc, {QString::fromStdString(apps[ai].name) +
+                  (loaded ? QString() : tr("  ·  未装载"))});
+        node->setData(0, RoleCategory, QLatin1String(kCatApplication));
+        node->setData(0, RoleApplication, int(ai));
+        node->setData(0, RoleActive, loaded);
+        node->setIcon(0, AppIcons::Get(QStringLiteral("application")));
+        node->setExpanded(loaded);
+        node->setToolTip(
+            0, loaded
+                   ? tr("当前装载的应用：编译、下载、运行都是它")
+                   : tr("未装载：右键「设为活动应用」后换入它的程序（会重新编译）"));
+        // 拖到 Application（或它上面的空白）上 = 移回根目录
+        node->setFlags(node->flags() | Qt::ItemIsDropEnabled);
+        if (loaded) {
+            QFont f = node->font(0);
+            f.setBold(true);
+            node->setFont(0, f);
+            app = node;
+        }
+    }
+    if (app == nullptr) {   // 手改过的文件可能没有应用：树不能塌，给一个占位节点
+        app = new QTreeWidgetItem(plc, {tr("Application")});
+        app->setData(0, RoleCategory, QLatin1String(kCatApplication));
+        app->setIcon(0, AppIcons::Get(QStringLiteral("application")));
+        app->setExpanded(true);
+        app->setFlags(app->flags() | Qt::ItemIsDropEnabled);
+    }
 
     makeNode(app, tr("全局变量 (%1)").arg(doc.globals.size()), kCatGlobals, "globals");
     // 掉电保持变量：RETAIN（掉电保持区）+ PERSISTENT（独立保持文件）的总览/编辑入口。
@@ -585,6 +714,34 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
     // 符号配置：对外导出符号清单（口径 = 运行期 VisibleVarDecls）
     auto* symNode = makeNode(app, tr("符号配置"), kCatSymbols, "symbol");
     symNode->setToolTip(0, tr("对外导出符号清单（OPC UA 的 Vars 节点 / LA1 GetMap 地址表）"));
+    // The product-face trio: definitions in the project, live state on the device
+    // (device manager "Alarms" page)
+    const int alarmN = static_cast<int>(doc.alarms.AlarmCount());
+    auto* alarmNode = makeNode(
+        app, alarmN > 0 ? tr("报警配置 (%1)").arg(alarmN) : tr("报警配置"), kCatAlarms,
+        "alarm");
+    alarmNode->setToolTip(
+        0, tr("报警定义随工程保存、随下载进入设备；谁现在报着、谁没确认去设备管理器「报警」页看"));
+    int recipeN = 0;
+    for (const auto& g : doc.recipes.groups)
+        recipeN += static_cast<int>(g.recipes.size());
+    auto* recipeNode = makeNode(
+        app, recipeN > 0 ? tr("配方 (%1)").arg(recipeN) : tr("配方"), kCatRecipes,
+        "recipe");
+    recipeNode->setToolTip(
+        0, tr("配方组 = 共享参数表 + 组内配方值集；可读取设备当前值、也可把一条配方写入设备"));
+    const int pageN = static_cast<int>(doc.visualizations.pages.size());
+    auto* visuNode = makeNode(
+        app, pageN > 0 ? tr("可视化 (%1)").arg(pageN) : tr("可视化"), kCatVisu, "visu");
+    visuNode->setToolTip(
+        0, tr("画面 + 元素 + 变量绑定；连上设备后按 500ms 轮询做在线预览（不提供 WebVisu）"));
+    // Trace 是 Application 下的对象（与对侧同名）：采样变量/抽点/触发/容量随工程保存，
+    // 采样点、armed 状态留在设备上。
+    const int traceN = static_cast<int>(doc.trace.vars.size());
+    auto* traceNode = makeNode(
+        app, traceN > 0 ? tr("Trace (%1)").arg(traceN) : tr("Trace"), kCatTrace, "trace");
+    traceNode->setToolTip(
+        0, tr("采样变量 / 抽点 / 触发 / 容量随工程保存；开始记录、曲线与 CSV 在设备管理器「Trace」页"));
 
     // ---- 库管理器：每个库一个子节点，POU 叶可双击直接打开（同工程 POU）----
     auto* libs = makeNode(

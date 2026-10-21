@@ -62,6 +62,21 @@ std::map<std::string, std::string> RuntimeEngine::VarTypesSnapshot() const
     return varTypes_;
 }
 
+const std::map<std::string, std::string>& RuntimeEngine::ExportVarTypes() const
+{
+    // 懒算：绝大多数工程没配符号表（exclude 为空），这里就是 varTypes_ 的一份拷贝，
+    // 但调用点只有 OPC UA 建地址空间那一处（起服务时一次），代价可忽略。
+    // 锁内算：OnlineChange 会在锁内换掉 project_ 与 varTypes_，两表要对齐取。
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    if (!exportTypesDirty_) return exportTypes_;
+    exportTypes_.clear();
+    for (const auto& [name, type] : varTypes_) {
+        if (IsVarExported(project_, name)) exportTypes_.emplace(name, type);
+    }
+    exportTypesDirty_ = false;
+    return exportTypes_;
+}
+
 int RuntimeEngine::OnlineChange(const std::string& projectText,
                                 std::vector<std::string>* diags,
                                 double* compileMs,
@@ -205,6 +220,11 @@ int RuntimeEngine::OnlineChange(const std::string& projectText,
         }
         varTypes_ = staging.VarTypes();
         project_ = std::move(newDoc);
+        // Alarm definitions travel with the project: an online change may add,
+        // rename or retune alarms. Reconfiguring resets their runtime state (the
+        // old names no longer exist), which is the same contract as a full load.
+        alarms_.Configure(project_.alarms);
+        exportTypesDirty_ = true;  // 两表都换了，导出集跟着作废
         // 段集合换了，原生产物（IR -> C -> 机器码）作废：先退回解释器。
         // 原生默认关闭（LADDERAPP_IRNATIVE=1 才启用），这里不重新编译，避免把
         // C 编译器的秒级耗时带进临界区。

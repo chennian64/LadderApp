@@ -1,5 +1,7 @@
 #include "ladderapp/common/LibraryDoc.hpp"
 
+#include "ladderapp/common/LibraryVersion.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -112,6 +114,16 @@ std::string Join(const std::vector<std::string>& items, const char* sep)
     return s;
 }
 
+// 只在这里用一次（自依赖判定）：名字两侧的空格在界面上看不出来，不 Trim 的话
+// " LibA" 会被当成另一个库，报出来的错指向一个不存在的名字。
+std::string TrimAscii(const std::string& s)
+{
+    size_t b = 0, e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return s.substr(b, e - b);
+}
+
 } // namespace
 
 std::string LibraryDoc::SaveToString(std::string* err) const
@@ -132,6 +144,16 @@ std::string LibraryDoc::SaveToString(std::string* err) const
     put("version", version);
     put("vendor", vendor);
     put("description", description);
+    if (!dependencies.empty()) {
+        nlohmann::json deps = nlohmann::json::array();
+        for (const auto& d : dependencies) {
+            nlohmann::json dj;
+            dj["name"] = d.name;
+            if (!d.constraint.empty()) dj["constraint"] = d.constraint;
+            deps.push_back(std::move(dj));
+        }
+        meta["dependencies"] = std::move(deps);
+    }
     j["library"] = std::move(meta);
     try {
         return j.dump(2);
@@ -170,6 +192,27 @@ bool LibraryDoc::LoadFromString(const std::string& text, LibraryDoc& out, std::s
         readMeta("version", out.version);
         readMeta("vendor", out.vendor);
         readMeta("description", out.description);
+        if (m.contains("dependencies")) {
+            const nlohmann::json& deps = m.at("dependencies");
+            if (!deps.is_array()) {
+                err = "ldlib.library.dependencies: must be array";
+                return false;
+            }
+            for (const auto& dj : deps) {
+                if (!dj.is_object()) {
+                    err = "ldlib.library.dependencies[]: must be object";
+                    return false;
+                }
+                LibraryDep d;
+                if (dj.contains("name") && dj.at("name").is_string())
+                    d.name = dj.at("name").get<std::string>();
+                if (dj.contains("constraint") && dj.at("constraint").is_string())
+                    d.constraint = dj.at("constraint").get<std::string>();
+                // 没写库名的依赖条目直接丢掉：说不出依赖谁的条目没有校验价值，
+                // 而导入期又不会因为"这条坏了"把整个库拒掉（那是 .ldlib 的小伤残）。
+                if (!d.name.empty()) out.dependencies.push_back(std::move(d));
+            }
+        }
     }
     // pous/stTypes 借工程读取器（同一套字段定义，不复制）
     ProjectDoc carrier;
@@ -218,13 +261,42 @@ const LibraryRef* FindLibrary(const ProjectDoc& doc, const std::string& name)
 }
 
 bool ImportLibrary(const LibraryDoc& lib, const std::string& file, ProjectDoc& doc,
-                   LibraryImportResult& rep, std::string& err)
+                   LibraryImportResult& rep, std::string& err,
+                   const std::string& constraint)
 {
     rep = LibraryImportResult{};
     if (lib.name.empty()) { err = "库文件没有库名（library.name）"; return false; }
     if (FindLibrary(doc, lib.name) != nullptr) {
         err = "库 " + lib.name + " 已经在工程中（更新请先删除该库再导入）";
         return false;
+    }
+    // 版本约束：不满足就整笔拒绝。约束串本身非法也算不满足（笔误当"任意"等于
+    // 把约束静默作废），原因是 IsConstraintSatisfied 给的那句。
+    {
+        std::string why;
+        if (!IsConstraintSatisfied(constraint, lib.version, why)) {
+            err = "库 " + lib.name + " " + why + "（导入被拒绝）";
+            return false;
+        }
+    }
+    // 依赖闭包：库声明的每个依赖都必须在工程里已装载且满足各自约束。缺失项
+    // 全部列出 —— 只报第一条的话用户要反复"添加->看报错->再添加"。
+    {
+        // 自依赖先单独拦：MissingLibraryDependencies 只看"doc 里有没有这个名字"，
+        // 而导入期的 doc 里当然还没有这个库 —— 它只会报"缺少依赖库 X"，把人指向
+        // "去把 X 装上"这条死路（X 就是它自己）。
+        for (const auto& d : lib.dependencies) {
+            if (TrimAscii(d.name) == lib.name) {
+                err = "库 " + lib.name + " 声明依赖自己（ldlib.library.dependencies）";
+                return false;
+            }
+        }
+        const std::vector<std::string> missing =
+            MissingLibraryDependencies(doc, lib.dependencies);
+        if (!missing.empty()) {
+            err = "库 " + lib.name + " 的依赖未满足：" + Join(missing, "；");
+            return false;
+        }
     }
     // 重名预检（整体拒绝）：POU 名对工程全部 POU，TYPE 名对 stTypes 已声明名。
     // 与工程自有代码同名的块静默跳过，调用方会悄悄连到另一个定义上；半进来的库
@@ -253,6 +325,8 @@ bool ImportLibrary(const LibraryDoc& lib, const std::string& file, ProjectDoc& d
     ref.version = lib.version;
     ref.vendor = lib.vendor;
     ref.file = file;
+    ref.constraint = constraint;
+    ref.dependencies = lib.dependencies;
 
     for (const auto& p : lib.pous) {
         // 分组（文件夹）是导出方工程的组织方式，对导入方没有意义：一律落根目录，
@@ -319,6 +393,26 @@ void RemoveLibrary(ProjectDoc& doc, const std::string& name)
                                          }),
                           doc.globals.end());
     }
+}
+
+// 更新库 = 删旧 + 导新，但对外必须是一笔：在副本上做，成功了才写回。
+bool UpdateLibrary(ProjectDoc& doc, const std::string& name, const LibraryDoc& lib,
+                   const std::string& file, LibraryImportResult& rep, std::string& err)
+{
+    const LibraryRef* old = FindLibrary(doc, name);
+    if (old == nullptr) {
+        err = "工程里没有库 " + name + "（更新前请先添加）";
+        return false;
+    }
+    const std::string keepConstraint = old->constraint;
+    ProjectDoc staged = doc;
+    RemoveLibrary(staged, name);
+    if (!ImportLibrary(lib, file, staged, rep, err, keepConstraint)) {
+        // staged 是副本，doc 一字未动 —— 这就是"更新失败不留半个库"的实现方式
+        return false;
+    }
+    doc = std::move(staged);
+    return true;
 }
 
 std::vector<std::string> DeclaredTypeNames(const std::string& stTypes)

@@ -17,6 +17,7 @@
 
 #include "MDialog.h"
 #include "ladderapp/common/LibraryDoc.hpp"
+#include "ladderapp/common/LibraryRepository.hpp"
 
 class QLabel;
 class QLineEdit;
@@ -61,11 +62,18 @@ public:
 
 private:
     void addLibrary();
+    void addFromRepository();
+    void installToRepository();
+    void uninstallFromRepository();
+    static QString RepoEntryLabel(const ladderapp::LibraryRepoEntry& e);
+    bool importLoadedLibrary(const ladderapp::LibraryDoc& lib, const QString& file,
+                             const QString& title);
     void removeLibrary();
     void updateLibrary();
     void createLibrary();
     void reloadTable();
     void rebuildTree();
+    void updateCycleWarning();
     void clearDetail();
     void showDetail(QTreeWidgetItem* cur);
     QString selectedName() const;
@@ -76,6 +84,7 @@ private:
     IrBodyCompiler m_irCompiler;
     QTableWidget* m_table{nullptr};
     QTreeWidget* m_tree{nullptr};
+    QLabel* m_cycleWarn{nullptr};        // 依赖环告警（无环时隐藏）
     QScrollArea* m_detailScroll{nullptr};
     QWidget* m_detailHost{nullptr};      // 详情内容容器（每次重建）
     QVBoxLayout* m_detailLay{nullptr};

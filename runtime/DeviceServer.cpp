@@ -13,12 +13,15 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <sstream>
 
 #include "ladderapp/common/IrModel.hpp"  // FormatIecValueText（强制表的排版文本）
@@ -322,11 +325,20 @@ json DeviceSettings::ToJson() const {
         {"powerFailSave", powerFailSave},
         {"timeZone", timeZone},
         {"allowIps", allowIps},
+        {"logToFile", logToFile},
+        {"logDir", logDir},
+        {"logPrefix", logPrefix},
+        {"logMaxSizeKb", logMaxSizeKb},
+        {"logMaxFiles", logMaxFiles},
+        {"logMaxEntries", logMaxEntries},
     };
     // 令牌不回传明文：上位机要改只能写新值，读回来只看到"配了/没配"。
     // 把它原样回给所有能连上的客户端，等于把门禁卡贴在门上。
     j["authTokenSet"] = !authToken.empty();
     j["writeTokenSet"] = !writeToken.empty();
+    // 用户表不回传（里面有 salt/hash）：只给条数，够上位机判断"要不要登录"。
+    // 明细走 GetUsers，那条路要求 Manage 权限。
+    j["accessUserCount"] = static_cast<int>(access.users.size());
     return j;
 }
 
@@ -339,6 +351,14 @@ DeviceSettings DeviceSettings::FromJson(const nlohmann::json& j) {
     s.stopOnSdError = j.value("stopOnSdError", s.stopOnSdError);
     s.powerFailSave = j.value("powerFailSave", s.powerFailSave);
     s.timeZone = j.value("timeZone", s.timeZone);
+    s.logToFile = j.value("logToFile", s.logToFile);
+    s.logDir = j.value("logDir", s.logDir);
+    s.logPrefix = j.value("logPrefix", s.logPrefix);
+    s.logMaxSizeKb = j.value("logMaxSizeKb", s.logMaxSizeKb);
+    s.logMaxFiles = j.value("logMaxFiles", s.logMaxFiles);
+    s.logMaxEntries = j.value("logMaxEntries", s.logMaxEntries);
+    if (s.logMaxEntries < 50) s.logMaxEntries = 50;        // 太小的环形缓冲没意义
+    if (s.logMaxEntries > 10000) s.logMaxEntries = 10000;  // 内存代价上限（见头注释）
     // 令牌只有显式给了才覆盖（"authTokenSet" 这类只读标记不能反向进设置）
     if (j.contains("authToken") && j["authToken"].is_string())
         s.authToken = j["authToken"].get<std::string>();
@@ -349,7 +369,45 @@ DeviceSettings DeviceSettings::FromJson(const nlohmann::json& j) {
         for (const auto& v : j["allowIps"])
             if (v.is_string()) s.allowIps.push_back(v.get<std::string>());
     }
+    // 用户表（只从**设置文件**读；协议侧改用户走 SetUsers，见 OverlayFromJson）
+    if (j.contains("access")) {
+        std::string aerr;
+        ladderapp::AccessConfig cfg;
+        if (ladderapp::AccessConfig::FromJson(j["access"], cfg, aerr)) s.access = std::move(cfg);
+        // 文件里的用户表坏了：不因此让整份设置读不进来（那样设备会以默认设置启动，
+        // 反而把令牌一起清空）；坏的那份丢掉 = 不做身份校验，日志侧有装载告警。
+    }
     return s;
+}
+
+void DeviceSettings::OverlayFromJson(const nlohmann::json& j) {
+    if (!j.is_object()) return;
+    auto has = [&j](const char* k) { return j.contains(k) && !j[k].is_null(); };
+    if (has("stopOnConfigError")) stopOnConfigError = j.value("stopOnConfigError", stopOnConfigError);
+    if (has("stopOnSystemError")) stopOnSystemError = j.value("stopOnSystemError", stopOnSystemError);
+    if (has("stopOnFlashError")) stopOnFlashError = j.value("stopOnFlashError", stopOnFlashError);
+    if (has("stopOnSdError")) stopOnSdError = j.value("stopOnSdError", stopOnSdError);
+    if (has("powerFailSave")) powerFailSave = j.value("powerFailSave", powerFailSave);
+    if (has("timeZone")) timeZone = j.value("timeZone", timeZone);
+    if (has("logToFile")) logToFile = j.value("logToFile", logToFile);
+    if (has("logDir")) logDir = j.value("logDir", logDir);
+    if (has("logPrefix")) logPrefix = j.value("logPrefix", logPrefix);
+    if (has("logMaxSizeKb")) logMaxSizeKb = j.value("logMaxSizeKb", logMaxSizeKb);
+    if (has("logMaxFiles")) logMaxFiles = j.value("logMaxFiles", logMaxFiles);
+    if (has("logMaxEntries")) logMaxEntries = j.value("logMaxEntries", logMaxEntries);
+    if (logMaxEntries < 50) logMaxEntries = 50;
+    if (logMaxEntries > 10000) logMaxEntries = 10000;
+    if (has("authToken") && j["authToken"].is_string())
+        authToken = j["authToken"].get<std::string>();
+    if (has("writeToken") && j["writeToken"].is_string())
+        writeToken = j["writeToken"].get<std::string>();
+    if (has("allowIps") && j["allowIps"].is_array()) {
+        allowIps.clear();
+        for (const auto& v : j["allowIps"])
+            if (v.is_string()) allowIps.push_back(v.get<std::string>());
+    }
+    // access 刻意不在这里读：用户表只能走 SetUsers。否则"改个时区"的请求里夹一段
+    // access 就能悄悄换掉管理员，或者漏掉 access 就把门禁整个拆了。
 }
 
 // 把设置接成运行时行为。此前这些开关只被 JSON 序列化来序列化去，运行时
@@ -366,6 +424,16 @@ void DeviceServer::ApplySettingsToEngine() {
     // 错误停机：系统错误优先（覆盖面更广），组态错误另算一档
     engine_.SetStopOnError(s.stopOnSystemError || s.stopOnFlashError || s.stopOnSdError,
                            s.stopOnConfigError);
+    // 日志落盘：改了立刻生效，与"出错停机"同一条通道（不用等设备重启）
+    LogFileConfig lf;
+    lf.enabled = s.logToFile;
+    lf.dir = s.logDir;
+    lf.prefix = s.logPrefix.empty() ? "ladderapp" : s.logPrefix;
+    lf.maxSizeKb = s.logMaxSizeKb;
+    lf.maxFiles = s.logMaxFiles;
+    engine_.SetLogFileConfig(lf);
+    // 缓冲条数（对侧 MaxEntries 可配）：与落盘无关，落盘关着也生效
+    engine_.SetLogCapacity(s.logMaxEntries);
 }
 
 namespace {
@@ -420,27 +488,128 @@ bool IpAllowed(const std::string& ip, const std::vector<std::string>& rules) {
     return false;
 }
 
-bool DeviceServer::Authorized(const proto::json& req, const std::string& peer,
-                              bool write, bool admin) {
+bool DeviceServer::LookupSession(const std::string& token, Session& out) const
+{
+    if (token.empty()) return false;
+    std::lock_guard<std::mutex> lk(sessionsMtx_);
+    const auto it = sessions_.find(token);
+    if (it == sessions_.end()) return false;
+    out = it->second;
+    return true;
+}
+
+unsigned DeviceServer::RequiredMask(proto::Service svc, bool admin)
+{
+    if (admin) return ladderapp::kPermManage;
+    switch (svc) {
+        // 只读：看状态/变量/日志/诊断/Trace/地址表/记忆区/程序文本
+        case proto::Service::GetState:
+        case proto::Service::GetVars:
+        case proto::Service::GetForces:
+        case proto::Service::GetTime:
+        case proto::Service::GetNet:
+        case proto::Service::GetSettings:
+        case proto::Service::GetApp:
+        case proto::Service::GetTaskStats:
+        case proto::Service::GetTrace:
+        case proto::Service::GetLog:
+        case proto::Service::GetMap:
+        case proto::Service::GetMemory:
+        case proto::Service::GetDiag:
+        case proto::Service::GetDebugStatus:
+        case proto::Service::GetSrc:
+        case proto::Service::GetProg:
+            return ladderapp::kPermView;
+
+        // 写变量 / 改采样配置 / 诊断确认清除：改的是"数据与记录"，不动程序
+        case proto::Service::SetVars:
+        case proto::Service::SetTrace:
+        case proto::Service::AckDiag:
+        case proto::Service::ClearDiag:
+        case proto::Service::ResetWarn:
+            return ladderapp::kPermWrite;
+
+        // 强制：能覆盖程序输出，单独一档（现场排故最快、也最容易"让程序看起来正常"）
+        case proto::Service::ForceVars:
+        case proto::Service::ReleaseForce:
+            return ladderapp::kPermForce;
+
+        // 启停 / 断点 / 单步：能把现场钉在一条指令上不放
+        case proto::Service::SetState:
+        case proto::Service::SetBreakpoints:
+        case proto::Service::DebugControl:
+            return ladderapp::kPermRunStop;
+
+        case proto::Service::Download:
+            return ladderapp::kPermDownload;
+
+        // 改设备设置/网络/时钟、删保持数据、改用户表
+        case proto::Service::SetSettings:
+        case proto::Service::SetNet:
+        case proto::Service::SetTime:
+        case proto::Service::ClearPersistent:
+        case proto::Service::GetUsers:
+        case proto::Service::SetUsers:
+            return ladderapp::kPermManage;
+
+        // 未知/未实现的服务按 Manage 处理：权限判定宁可多拦，不可少拦
+        default:
+            return ladderapp::kPermManage;
+    }
+}
+
+DeviceServer::AuthDecision DeviceServer::Authorize(const proto::json& req,
+                                                   const std::string& peer,
+                                                   proto::Service svc, bool write,
+                                                   bool admin) {
     const DeviceSettings s = SettingsSnapshot();
     const std::string ip = PeerIpOnly(peer);
-    if (!IpAllowed(ip, s.allowIps)) return false;
+    if (!IpAllowed(ip, s.allowIps))
+        return {false, proto::kPermission, "IP 不在白名单（" + ip + "）"};
+
+    // ---- 配了用户表：身份 + 组权限 ----
+    if (!s.access.IsDefault()) {
+        Session sess;
+        const std::string tok = req.value("token", std::string());
+        if (tok.empty() || !LookupSession(tok, sess))
+            return {false, proto::kForbidden, "需要登录（设备已启用用户管理）"};
+        const unsigned need = RequiredMask(svc, admin);
+        if ((sess.mask & need) != need)
+            return {false, proto::kForbidden,
+                    "权限不足：用户 " + sess.user + " 不能执行 " +
+                        proto::ServiceName(svc) + "（需要 " +
+                        ladderapp::PermissionListText(need) + "）"};
+        return {};
+    }
+
+    // ---- 没配用户：退回共享令牌那套语义（既有部署不变）----
     const std::string givenWrite = req.value("writeToken", std::string());
     const std::string givenRead = req.value("token", std::string());
     if (admin) {
         // 管理级（改设备设置）：任一凭据匹配即通过 —— 见头文件里"别把自己锁死"。
-        if (!s.writeToken.empty() && givenWrite == s.writeToken) return true;
-        if (!s.authToken.empty() && givenRead == s.authToken) return true;
-        return s.writeToken.empty() && s.authToken.empty();
+        if (!s.writeToken.empty() && givenWrite == s.writeToken) return {};
+        if (!s.authToken.empty() && givenRead == s.authToken) return {};
+        if (s.writeToken.empty() && s.authToken.empty()) return {};
+        return {false, proto::kPermission,
+                "访问控制未通过（需要 authToken 或 writeToken）"};
     }
     if (write) {
-        if (!s.writeToken.empty()) return givenWrite == s.writeToken;
+        if (!s.writeToken.empty()) {
+            if (givenWrite == s.writeToken) return {};
+            return {false, proto::kPermission, "访问控制未通过（需要 writeToken）"};
+        }
         // 没配写令牌 = 写权限跟随管理令牌（既有部署只配一个令牌也能用）
-        if (!s.authToken.empty()) return givenRead == s.authToken;
-        return true;
+        if (!s.authToken.empty()) {
+            if (givenRead == s.authToken) return {};
+            return {false, proto::kPermission, "访问控制未通过（需要 token）"};
+        }
+        return {};
     }
-    if (!s.authToken.empty()) return givenRead == s.authToken;
-    return true;
+    if (!s.authToken.empty()) {
+        if (givenRead == s.authToken) return {};
+        return {false, proto::kPermission, "访问控制未通过（需要 token）"};
+    }
+    return {};
 }
 
 std::string DeviceSettings::DefaultPath() { return "device_settings.json"; }
@@ -565,6 +734,11 @@ void DeviceServer::Stop() {
     {
         std::lock_guard<std::mutex> lk(clientsMtx_);
         conns_.clear();
+    }
+    // 会话一并作废：设备服务停了还留着"已登录"的令牌，等于重启后免登录
+    {
+        std::lock_guard<std::mutex> lk(sessionsMtx_);
+        sessions_.clear();
     }
     engine_.Log("设备服务已停止");
 }
@@ -710,20 +884,23 @@ proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
         svc == proto::Service::AckDiag || svc == proto::Service::ClearDiag ||
         svc == proto::Service::ResetWarn ||
         svc == proto::Service::ClearPersistent ||
+        svc == proto::Service::AckAlarms ||
         svc == proto::Service::SetBreakpoints || svc == proto::Service::DebugControl;
     // 改设备设置属管理级：令牌就住在设置里，若这也要写令牌，配好写令牌之后
     // 就再也改不动设置了（自己把自己锁死，见 Authorized 的头注释）。
     const bool admin = svc == proto::Service::SetSettings;
+    // Login/Logout 免检（不然"要令牌才能拿令牌"）：Login 自己在 SvcLogin 里
+    // 校验 IP 白名单与口令，Logout 幂等且只撤销令牌。
     const bool open = svc == proto::Service::Hello || svc == proto::Service::Ping ||
-                      svc == proto::Service::Identify || svc == proto::Service::Error;
-    if (!open && !Authorized(req, peer, write, admin)) {
-        engine_.Log(std::string("设备服务: 拒绝 ") + proto::ServiceName(svc) + "（" +
-                    peer + "，访问控制未通过）");
-        return proto::MakeErr(proto::kPermission,
-                              std::string("访问控制未通过（需要 ") +
-                                  (admin ? "authToken 或 writeToken"
-                                         : (write ? "writeToken" : "token")) +
-                                  " 或来自白名单 IP）");
+                      svc == proto::Service::Identify || svc == proto::Service::Error ||
+                      svc == proto::Service::Login || svc == proto::Service::Logout;
+    if (!open) {
+        const AuthDecision d = Authorize(req, peer, svc, write, admin);
+        if (!d.ok) {
+            engine_.Log(std::string("设备服务: 拒绝 ") + proto::ServiceName(svc) + "（" +
+                        peer + "，" + d.message + "）");
+            return proto::MakeErr(d.code, d.message);
+        }
     }
     try {
         switch (svc) {
@@ -756,7 +933,14 @@ proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
             case proto::Service::Identify:    return SvcIdentify(peer);
             case proto::Service::GetSettings: return SvcGetSettings();
             case proto::Service::SetSettings: return SvcSetSettings(req);
+            case proto::Service::Login:       return SvcLogin(req, peer);
+            case proto::Service::Logout:      return SvcLogout(req);
+            case proto::Service::GetUsers:    return SvcGetUsers();
+            case proto::Service::SetUsers:    return SvcSetUsers(req);
             case proto::Service::GetApp:      return SvcGetApp();
+            case proto::Service::GetTaskStats: return SvcGetTaskStats();
+            case proto::Service::GetTrace:    return SvcGetTrace(req);
+            case proto::Service::SetTrace:    return SvcSetTrace(req);
             case proto::Service::GetLog:      return SvcGetLog(req);
             case proto::Service::GetMap:      return SvcGetMap(peer, localIp);
             case proto::Service::GetMemory:   return SvcGetMemory();
@@ -768,6 +952,8 @@ proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
             case proto::Service::ClearDiag:   return SvcClearDiag();
             case proto::Service::ResetWarn:   return SvcResetWarn();
             case proto::Service::ClearPersistent: return SvcClearPersistent();
+            case proto::Service::GetAlarms:   return SvcGetAlarms(req);
+            case proto::Service::AckAlarms:   return SvcAckAlarms(req);
             default: {
                 char hex[8];
                 std::snprintf(hex, sizeof(hex), "%04X",
@@ -831,6 +1017,9 @@ proto::json DeviceServer::SvcHello(const proto::json& req,
          proto::ServiceName(proto::Service::GetSettings),
          proto::ServiceName(proto::Service::SetSettings),
          proto::ServiceName(proto::Service::GetApp),
+         proto::ServiceName(proto::Service::GetTaskStats),
+         proto::ServiceName(proto::Service::GetTrace),
+         proto::ServiceName(proto::Service::SetTrace),
          proto::ServiceName(proto::Service::GetLog),
           proto::ServiceName(proto::Service::GetMap),
           proto::ServiceName(proto::Service::GetMemory),
@@ -842,6 +1031,8 @@ proto::json DeviceServer::SvcHello(const proto::json& req,
           proto::ServiceName(proto::Service::ClearDiag),
           proto::ServiceName(proto::Service::ResetWarn),
           proto::ServiceName(proto::Service::ClearPersistent),
+          proto::ServiceName(proto::Service::GetAlarms),
+          proto::ServiceName(proto::Service::AckAlarms),
           // 在线调试（0x0090-0x0092）：服务本身就在这里，通告它，上位机才能凭 Hello
           // 判断"要不要为这个设备点亮调试面板" —— 以前漏登记，上位机只能盲发请求。
           // 原生后端下这三个服务只有 GetDebugStatus 答得出来（带 native:true），
@@ -857,7 +1048,10 @@ proto::json DeviceServer::SvcHello(const proto::json& req,
         const DeviceSettings s = SettingsSnapshot();
         body["auth"] = json{{"required", !s.authToken.empty()},
                             {"writeRequired", !s.writeToken.empty()},
-                            {"ipWhitelist", !s.allowIps.empty()}};
+                            {"ipWhitelist", !s.allowIps.empty()},
+                            // users=true 时上位机必须先 Login（令牌那套此时不生效）
+                            {"users", !s.access.IsDefault()},
+                            {"userCount", static_cast<int>(s.access.users.size())}};
     }
     if (req.contains("client")) body["client"] = req["client"];
     engine_.Log("设备服务: 上位机握手 " + peer +
@@ -1000,10 +1194,12 @@ proto::json DeviceServer::SvcGetDiag(const proto::json& req) {
                                  ? static_cast<std::size_t>(req.value("max", 200))
                                  : 200;
     const bool unackedOnly = req.value("unackedOnly", false);
-    auto all = engine_.Diagnostics(maxN);
+    // 按档屏蔽：与 GetLog 同一套位掩码口径（DiagSeverity 只有 4 档，共用一个常量）
+    const unsigned severityMask = req.value("severityMask", kDiagAllLevels);
+    const int category = req.value("category", -1);
+    const auto all = engine_.Diagnostics(maxN, severityMask, category, unackedOnly);
     json entries = json::array();
     for (const auto& d : all) {
-        if (unackedOnly && d.acknowledged) continue;
         entries.push_back(json{
             {"seq", d.seq},
             {"uptimeMs", d.uptimeMs},
@@ -1348,6 +1544,9 @@ proto::json DeviceServer::SvcDownload(const proto::json& req) {
     std::string bootErr;
     if (!engine_.SaveBootProject(&bootErr) && !bootErr.empty())
         diags.push_back("启动工程未落盘: " + bootErr + "（断电重启将回到上一个工程）");
+    // 完整下载 = 换应用：旧工程的报警记录对新程序没有意义（报警名可能复用，
+    // 语义却已经不同）。内存与文件一起清空，不给重启留下上一版的历史。
+    engine_.ClearAlarmHistory();
 
     // 恢复装载前状态：**含 Paused**。以前只恢复 Running，于是"在暂停态下载"
     // 会偷偷变成运行态 —— 现场以为自己按了暂停，机器却动起来了。
@@ -1562,14 +1761,162 @@ proto::json DeviceServer::SvcGetSettings() {
     return body;
 }
 
+// ---------------------------------------------------------------------------
+// 用户与组（身份）
+// ---------------------------------------------------------------------------
+proto::json DeviceServer::SvcLogin(const proto::json& req, const std::string& peer) {
+    const DeviceSettings s = SettingsSnapshot();
+    const std::string ip = PeerIpOnly(peer);
+    // Login 是"免检"服务里唯一还要过 IP 白名单的：白名单是链路层约束，
+    // 与身份无关 —— 不在白名单的机器连登录框都不该看到。
+    if (!IpAllowed(ip, s.allowIps))
+        return proto::MakeErr(proto::kPermission, "IP 不在白名单（" + ip + "）");
+    if (s.access.IsDefault()) {
+        // 没配用户 = 不做身份校验。这里如实回 enabled=false，**不**伪造一个登录成功：
+        // 上位机据此跳过登录框；伪造成功会让"设备其实不设防"这件事看不出来。
+        json body = proto::MakeOk();
+        body["enabled"] = false;
+        return body;
+    }
+    const std::string user = req.value("user", std::string());
+    const std::string pass = req.value("password", std::string());
+    const ladderapp::UserAccount* u = s.access.Find(user);
+    if (u == nullptr || !u->enabled || !ladderapp::VerifyPassword(*u, pass)) {
+        engine_.Log("设备服务: 登录失败（用户「" + user + "」，" + peer + "）");
+        // 不区分"用户不存在"与"口令错误"：区分等于告诉攻击者哪些用户名存在。
+        return proto::MakeErr(proto::kForbidden, "用户不存在或口令错误");
+    }
+    const std::string token = ladderapp::RandomHex(16);
+    {
+        std::lock_guard<std::mutex> lk(sessionsMtx_);
+        sessions_[token] = Session{u->name, u->Mask()};
+    }
+    engine_.Log("设备服务: 登录 " + u->name + "（组 " + u->group + "，" + peer + "）");
+    json body = proto::MakeOk();
+    body["enabled"] = true;
+    body["token"] = token;
+    body["user"] = u->name;
+    body["group"] = u->group;
+    body["mask"] = u->Mask();
+    json perms = json::array();
+    for (const auto& n : ladderapp::PermissionNames())
+        if ((u->Mask() & n.bit) != 0) perms.push_back(n.id);
+    body["permissions"] = std::move(perms);
+    return body;
+}
+
+proto::json DeviceServer::SvcLogout(const proto::json& req) {
+    const std::string token = req.value("token", std::string());
+    bool released = false;
+    {
+        std::lock_guard<std::mutex> lk(sessionsMtx_);
+        released = sessions_.erase(token) != 0;
+    }
+    // 幂等：令牌本来就无效也回 ok（断开重连时重复登出不该报错）
+    json body = proto::MakeOk();
+    body["released"] = released;
+    return body;
+}
+
+proto::json DeviceServer::SvcGetUsers() {
+    const DeviceSettings s = SettingsSnapshot();
+    json body = proto::MakeOk();
+    body["enabled"] = !s.access.IsDefault();
+    json users = json::array();
+    for (const auto& u : s.access.users) {
+        json uj;
+        uj["name"] = u.name;
+        uj["group"] = u.group;
+        uj["enabled"] = u.enabled;
+        uj["hasPassword"] = u.HasPassword();
+        // salt/hash **不出设备**：界面改口令时是"写新口令"，不是"读旧口令"。
+        users.push_back(std::move(uj));
+    }
+    body["users"] = std::move(users);
+    json groups = json::array();
+    for (const auto& g : ladderapp::BuiltinGroups()) {
+        json perms = json::array();
+        for (const auto& n : ladderapp::PermissionNames())
+            if ((g.mask & n.bit) != 0) perms.push_back(n.id);
+        groups.push_back(json{{"id", g.id},
+                              {"zh", g.zh},
+                              {"mask", g.mask},
+                              {"permissions", std::move(perms)}});
+    }
+    body["groups"] = std::move(groups);
+    body["minPasswordLength"] = ladderapp::kMinPasswordLength;
+    return body;
+}
+
+proto::json DeviceServer::SvcSetUsers(const proto::json& req) {
+    if (!req.contains("users") || !req["users"].is_array())
+        return proto::MakeErr(proto::kBadRequest, "缺少 users 数组");
+
+    DeviceSettings cur = SettingsSnapshot();
+    ladderapp::AccessConfig next;
+    for (const auto& uj : req["users"]) {
+        if (!uj.is_object())
+            return proto::MakeErr(proto::kBadRequest, "users[] 必须是对象");
+        ladderapp::UserAccount u;
+        u.name = uj.value("name", std::string());
+        u.group = uj.value("group", std::string("Guest"));
+        u.enabled = uj.value("enabled", true);
+        const std::string pass = uj.value("password", std::string());
+        if (!pass.empty()) {
+            if (pass.size() < ladderapp::kMinPasswordLength) {
+                return proto::MakeErr(
+                    proto::kBadRequest,
+                    "用户 " + u.name + " 的口令太短（至少 " +
+                        std::to_string(ladderapp::kMinPasswordLength) + " 个字符）");
+            }
+            u = ladderapp::MakeUser(u.name, u.group, pass);
+            u.enabled = uj.value("enabled", true);
+        } else {
+            // 不传口令 = 保留原口令（界面改组/停用时不必知道旧口令）
+            const ladderapp::UserAccount* old = cur.access.Find(u.name);
+            if (old != nullptr) {
+                u.salt = old->salt;
+                u.hash = old->hash;
+            }
+        }
+        next.users.push_back(std::move(u));
+    }
+    ladderapp::AccessConfig cleaned;
+    std::string err;
+    if (!ladderapp::AccessConfig::ValidateAndReplace(next, cleaned, err))
+        return proto::MakeErr(proto::kBadRequest, err);
+
+    DeviceSettings updated = cur;
+    updated.access = cleaned;
+    {
+        std::lock_guard<std::mutex> lk(settingsMtx_);
+        settings_ = updated;   // 先落内存态：落盘失败也不至于让新口令"没生效"
+    }
+    std::string serr;
+    if (!updated.Save(settingsPath_, &serr))
+        return proto::MakeErr(proto::kInternal, serr);
+    engine_.Log("设备服务: 用户表已更新（" + std::to_string(cleaned.users.size()) +
+                " 个用户）-> " + settingsPath_);
+    json body = proto::MakeOk();
+    body["count"] = static_cast<int>(cleaned.users.size());
+    body["enabled"] = !cleaned.IsDefault();
+    return body;
+}
+
 proto::json DeviceServer::SvcSetSettings(const proto::json& req) {
     if (!req.contains("settings") || !req["settings"].is_object())
         return proto::MakeErr(proto::kBadRequest,
                               "缺少 settings 对象（可先 GetSettings 取回再改）");
+    // 以当前设置为底**只覆盖给了的字段**：以前是从零解析，于是"只改时区"的请求
+    // 会把 authToken/writeToken 一起清空 —— 发半份设置等于顺手把门禁拆了。
     DeviceSettings next;
     {
         std::lock_guard<std::mutex> lk(settingsMtx_);
-        next = DeviceSettings::FromJson(req["settings"]);  // 未知字段被忽略
+        next = settings_;
+    }
+    next.OverlayFromJson(req["settings"]);   // 用户表不在这条路上改（见其注释）
+    {
+        std::lock_guard<std::mutex> lk(settingsMtx_);
         settings_ = next;
     }
     std::string err;
@@ -1632,13 +1979,374 @@ proto::json DeviceServer::SvcGetApp() {
     return body;
 }
 
+proto::json DeviceServer::SvcGetTaskStats() {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载");
+    const auto stats = engine_.TaskStatsSnapshot();
+    json tasks = json::array();
+    for (const auto& s : stats) {
+        tasks.push_back(json{
+            {"name", s.name},
+            {"type", s.type},
+            {"state", s.state},
+            {"intervalUs", s.intervalUs},
+            {"priority", s.priority},
+            {"watchdogUs", s.watchdogUs},
+            {"watchdogEnable", s.watchdogEnable},
+            {"watchdogSensitivity", s.watchdogSensitivity},
+            {"lastUs", s.lastUs},
+            {"minUs", s.minUs},
+            {"maxUs", s.maxUs},
+            {"lastIntervalUs", s.lastIntervalUs},
+            {"avgIntervalUs", s.avgIntervalUs},
+            {"maxJitterUs", s.maxJitterUs},
+            {"activations", s.activations},
+            {"overruns", s.overruns},
+            {"segs", s.segs},
+        });
+    }
+    json body = proto::MakeOk();
+    // scheduled=false = 工程没有任务表，运行期每周期全段执行（不是"任务全是 0"）
+    body["scheduled"] = engine_.TaskScheduled();
+    body["basePeriodUs"] = engine_.BasePeriodUs();
+    body["tasks"] = std::move(tasks);
+    return body;
+}
+
+// ---- Trace 采样记录（GetTrace 0x0052 / SetTrace 0x0053）----
+
+namespace {
+
+// Trace 配置的 JSON 形态：GetTrace 回读与 SetTrace 下发共用一份，字段名不能分叉。
+json TraceConfigToJson(const TraceConfig& c) {
+    json vars = json::array();
+    for (const auto& v : c.vars) vars.push_back(v);
+    return json{{"vars", std::move(vars)},
+                {"decimation", c.decimation},
+                {"capacity", c.capacity},
+                {"triggerVar", c.triggerVar},
+                {"triggerEdge", TraceEdgeName(c.triggerEdge)},
+                {"triggerLevel", c.triggerLevel},
+                {"triggerTolerance", c.triggerTolerance},
+                {"postTrigger", c.postTrigger}};
+}
+
+// 解析失败（triggerEdge 拼错）返回 false 并给原因：静默退回 rising 会让
+// "触发条件写错了"表现成"怎么也不触发"，比报错难查得多。
+bool TraceConfigFromJson(const json& j, TraceConfig* out, std::string* err) {
+    if (!j.is_object()) {
+        if (err != nullptr) *err = "config 必须是对象";
+        return false;
+    }
+    TraceConfig c;
+    if (j.contains("vars")) {
+        if (!j["vars"].is_array()) {
+            if (err != nullptr) *err = "config.vars 必须是字符串数组";
+            return false;
+        }
+        for (const auto& v : j["vars"])
+            if (v.is_string()) c.vars.push_back(v.get<std::string>());
+    }
+    c.decimation = j.value("decimation", 1);
+    c.capacity = j.value("capacity", static_cast<std::size_t>(1024));
+    c.triggerVar = j.value("triggerVar", std::string());
+    c.postTrigger = j.value("postTrigger", 0);
+    if (j.contains("triggerEdge") && j["triggerEdge"].is_string()) {
+        if (!TraceEdgeFromName(j["triggerEdge"].get<std::string>(), c.triggerEdge)) {
+            if (err != nullptr) *err = "未知的 triggerEdge: " + j["triggerEdge"].get<std::string>();
+            return false;
+        }
+    }
+    // Level triggers need a threshold; a wrong type or a non-finite value is refused
+    // instead of silently becoming 0 (which would look like "never triggers" or, worse,
+    // "triggers on every missing sample").
+    if (j.contains("triggerLevel") && !j["triggerLevel"].is_null()) {
+        if (!j["triggerLevel"].is_number()) {
+            if (err != nullptr) *err = "config.triggerLevel 必须是数值";
+            return false;
+        }
+        c.triggerLevel = j["triggerLevel"].get<double>();
+        if (!std::isfinite(c.triggerLevel)) {
+            if (err != nullptr) *err = "config.triggerLevel 必须是有限数值";
+            return false;
+        }
+    }
+    if (j.contains("triggerTolerance") && !j["triggerTolerance"].is_null()) {
+        if (!j["triggerTolerance"].is_number()) {
+            if (err != nullptr) *err = "config.triggerTolerance 必须是数值";
+            return false;
+        }
+        c.triggerTolerance = j["triggerTolerance"].get<double>();
+        if (!std::isfinite(c.triggerTolerance) || c.triggerTolerance < 0.0) {
+            if (err != nullptr) *err = "config.triggerTolerance 必须 >= 0";
+            return false;
+        }
+    }
+    *out = c;
+    return true;
+}
+
+}  // namespace
+
+proto::json DeviceServer::SvcGetTrace(const proto::json& req) {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载");
+    // format=csv：直接把整个缓冲导出成文本。上位机的"导出 CSV"走这条，不在编辑器
+    // 侧再写一份排版逻辑 —— 两份排版迟早会分叉（列序、精度、空值写法）。
+    if (req.value("format", std::string()) == "csv") {
+        json body = proto::MakeOk();
+        body["csv"] = engine_.TraceCsv();
+        body["count"] = engine_.TraceSize();
+        return body;
+    }
+    // 0/缺省 = 全部。上限与 recorder 的容量上限同口径，别让一次请求把 8MB 帧塞满。
+    std::size_t max = req.value("max", static_cast<std::size_t>(0));
+    if (max > TraceRecorder::kMaxCapacity) max = TraceRecorder::kMaxCapacity;
+
+    const auto snap = engine_.TraceState(max);
+    json pts = json::array();
+    for (const auto& p : snap.points) {
+        json vals = json::array();
+        for (double v : p.values) {
+            // 读不到的列给 null（不是 0）：0 会被上位机当成一次真实读数拿去判趋势。
+            if (std::isnan(v)) vals.push_back(nullptr);
+            else vals.push_back(v);
+        }
+        pts.push_back(json{{"cycle", p.cycle},
+                           {"uptimeUs", p.uptimeUs},
+                           {"values", std::move(vals)}});
+    }
+    json body = proto::MakeOk();
+    body["armed"] = snap.armed;
+    body["triggered"] = snap.triggered;
+    body["triggerCycle"] = snap.triggerCycle;
+    body["count"] = snap.total;
+    body["capacity"] = snap.config.capacity;
+    body["config"] = TraceConfigToJson(snap.config);
+    body["points"] = std::move(pts);
+    return body;
+}
+
+proto::json DeviceServer::SvcSetTrace(const proto::json& req) {
+    const std::string action = req.value("action", std::string("config"));
+    if (action == "config") {
+        TraceConfig cfg;
+        std::string err;
+        if (!TraceConfigFromJson(req.value("config", json::object()), &cfg, &err))
+            return proto::MakeErr(proto::kBadRequest, err);
+        // 配置即清空：改了变量表还留着旧点，列就对不上了（每一列的语义都变了）。
+        engine_.ConfigureTrace(cfg);
+    } else if (action == "start") {
+        engine_.SetTraceArmed(true);
+    } else if (action == "stop") {
+        engine_.SetTraceArmed(false);
+    } else if (action == "clear") {
+        engine_.ClearTrace();
+    } else {
+        return proto::MakeErr(proto::kBadRequest, "未知的 action: " + action);
+    }
+    const auto snap = engine_.TraceState(0);
+    json body = proto::MakeOk();
+    body["armed"] = snap.armed;
+    body["triggered"] = snap.triggered;
+    body["count"] = snap.total;
+    body["config"] = TraceConfigToJson(snap.config);
+    return body;
+}
+
+// ---- Alarms (GetAlarms 0x00A0 / AckAlarms 0x00A1) ----
+//
+// Definitions live in the project (handed to AlarmEngine on load); the state is evaluated
+// by the scan thread every cycle. This layer only snapshots and acknowledges - it does not
+// judge conditions here, because there must be exactly one judge (AlarmEngine::Evaluate).
+proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载");
+    std::size_t maxEvents = req.value("maxEvents", static_cast<std::size_t>(200));
+    // 报警文本列表语言：空 = 缺省列；未知语言由引擎回落缺省列。
+    std::string lang;
+    if (req.contains("lang")) {
+        if (!req.at("lang").is_string())
+            return proto::MakeErr(proto::kBadRequest, "lang 必须是字符串");
+        lang = req.at("lang").get<std::string>();
+    }
+    // 上限跟着工程的报警存储口径走（对侧 GetMaxRecordCount 就是存储对象换算出的条数）：
+    // 配得比 500 大时，上位机要能真取到那么多，而不是被一个编译期常量夹住。
+    const std::size_t cap = engine_.Alarms().Capacity();
+    if (maxEvents == 0 || maxEvents > cap) maxEvents = cap;
+    const auto snap = engine_.Alarms().Snapshot(maxEvents, lang);
+
+    // 报警列表按优先级排（数值小 = 更紧急，与内建三档 Error10/Warning30/Info100 同向），
+    // 同级再按名字（大小写不敏感）—— 现场扫一眼先看到最该处理的。确认仍按名字寻址，
+    // 所以排序不影响语义。
+    json alarms = json::array();
+    {
+        const std::size_t rows =
+            std::min<std::size_t>(snap.defs.size(), snap.states.size());
+        std::vector<std::size_t> order(rows);
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        const auto lower = [](const std::string& s) {
+            std::string out;
+            out.reserve(s.size());
+            for (unsigned char c : s) out += static_cast<char>(std::tolower(c));
+            return out;
+        };
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            const AlarmRuntime& sa = snap.states[a];
+            const AlarmRuntime& sb = snap.states[b];
+            if (sa.cls.priority != sb.cls.priority) return sa.cls.priority < sb.cls.priority;
+            return lower(snap.defs[a].name) < lower(snap.defs[b].name);
+        });
+        for (const std::size_t i : order) {
+            const AlarmDef& d = snap.defs[i];
+            const AlarmRuntime& st = snap.states[i];
+            json aj;
+            aj["name"] = d.name;
+            aj["message"] = d.message.empty() ? d.name : d.message;
+            aj["var"] = d.var;
+            aj["kind"] = AlarmKindName(d.kind);
+            aj["class"] = st.cls.name;            // 类是对象：等级列直接印类名
+            aj["priority"] = st.cls.priority;
+            aj["ack"] = AlarmAckMethodName(st.cls.ack);
+            aj["archiving"] = st.cls.archiving;
+            aj["group"] = st.group;   // 归属由容器给出，引擎按同序带出来
+            aj["enabled"] = d.enabled;
+            aj["limit"] = d.limit;
+            aj["deadband"] = d.deadband;
+            aj["delayMs"] = d.delayMs;
+            aj["active"] = st.active;
+            aj["pending"] = st.pending;
+            aj["acked"] = !st.unacked;
+            aj["shadowed"] = st.shadowed;   // 被活动中的上级报警自动确认掉（纹波抑制）
+            aj["higherPrio"] = d.higherPrioName;
+            aj["readable"] = st.readable;
+            // Unreadable -> null, not 0: a below-limit alarm on a mistyped name would
+            // otherwise look like a real reading and never clear.
+            if (st.readable) aj["value"] = st.value;
+            else aj["value"] = nullptr;
+            aj["activeSinceMs"] = st.activeSinceMs;
+            aj["clearedSinceMs"] = st.clearedSinceMs;
+            aj["raises"] = st.raises;
+            alarms.push_back(std::move(aj));
+        }
+    }
+    json events = json::array();
+    for (const auto& e : snap.events) {
+        json ej{{"seq", e.seq},
+                {"uptimeMs", e.uptimeMs},
+                {"wallClock", e.wallClock},
+                {"name", e.name},
+                {"message", e.message},
+                {"class", e.className},
+                {"priority", e.priority},
+                {"event", e.event},
+                {"value", e.value}};
+        // 主消息 ID / 组：老历史记录没有这两个字段，就不写（不伪造归属）。
+        if (!e.messageId.empty()) ej["messageId"] = e.messageId;
+        if (!e.group.empty()) ej["group"] = e.group;
+        events.push_back(std::move(ej));
+    }
+    json body = proto::MakeOk();
+    body["configured"] = snap.configured;
+    body["active"] = snap.active;
+    body["unacked"] = snap.unacked;
+    // 组名表一起回：上位机的"按组过滤"下拉要能列出**没有报警的组**（对侧的过滤串
+    // 就是组名列表或 __All，只看行里的组名会漏掉空组）。
+    json groups = json::array();
+    for (const auto& g : engine_.Project().alarms.groups) groups.push_back(g.name);
+    body["groups"] = std::move(groups);
+    // 文本列表语言表：上位机的语言下拉按它填；没有文本列表的工程就是空数组。
+    json languages = json::array();
+    std::string defaultLanguage;
+    for (const auto& g : engine_.Project().alarms.groups) {
+        if (g.textList.IsDefault()) continue;
+        if (defaultLanguage.empty()) defaultLanguage = g.textList.defaultLanguage;
+        const auto addLang = [&languages](const std::string& code) {
+            if (code.empty()) return;
+            for (const auto& v : languages)
+                if (v.get<std::string>() == code) return;
+            languages.push_back(code);
+        };
+        addLang(g.textList.defaultLanguage);
+        for (const auto& code : g.textList.languages) addLang(code);
+    }
+    std::sort(languages.begin(), languages.end(),
+              [](const json& a, const json& b) {
+                  return a.get<std::string>() < b.get<std::string>();
+              });
+    body["languages"] = std::move(languages);
+    body["defaultLanguage"] = defaultLanguage;
+    body["alarms"] = std::move(alarms);
+    body["events"] = std::move(events);
+    return body;
+}
+
+proto::json DeviceServer::SvcAckAlarms(const proto::json& req) {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载");
+    const bool all = req.value("all", false);
+    std::vector<std::string> names;
+    if (req.contains("names")) {
+        if (!req.at("names").is_array())
+            return proto::MakeErr(proto::kBadRequest, "names 必须是字符串数组");
+        for (const auto& n : req.at("names"))
+            if (n.is_string()) names.push_back(n.get<std::string>());
+    }
+    // Empty request: refuse instead of silently acknowledging everything.
+    if (!all && names.empty())
+        return proto::MakeErr(proto::kBadRequest, "缺少 names 或 all:true");
+    std::vector<std::string> unknown;
+    const int acked = engine_.Alarms().Acknowledge(
+        names, all, static_cast<long long>(engine_.UptimeMs()),
+        [] { return WallClockText(); }, &unknown);
+    // 确认事件（ack）也属于历史：Acknowledge 只写内存队列，这里补一次落盘。
+    // 没有待落盘记录时 Flush 是空操作，不必先判 acked。
+    engine_.FlushAlarmHistory();
+    json body = proto::MakeOk();
+    body["acked"] = acked;
+    body["unknown"] = unknown;
+    return body;
+}
+
 proto::json DeviceServer::SvcGetLog(const proto::json& req) {
     std::size_t max = req.value("max", static_cast<std::size_t>(200));
     if (max > 1000) max = 1000;
-    const auto entries = engine_.RecentLog(max);
+    // 屏蔽哪几档由上位机决定，服务端只负责按位筛；掩码全开 = 不筛等级。
+    const unsigned levelMask = req.value("levelMask", kLogAllLevels);
+    const int category = req.value("category", -1);
+    // 成分（对侧日志视图第一列）：空串 = 所有组件。
+    const std::string source = req.value("source", std::string());
+    // 分页游标：非 0 = 只要 seq 比它更旧的（"较旧一页"）。0 = 从最新开始。
+    const std::uint64_t beforeSeq = req.value("beforeSeq", static_cast<std::uint64_t>(0));
+    const auto entries =
+        engine_.RecentLogEntries(max, levelMask, category, source, beforeSeq);
     json body = proto::MakeOk();
-    body["entries"] = entries;
+    json arr = json::array();
+    for (const auto& e : entries) {
+        arr.push_back(json{{"seq", e.seq},
+                           {"uptimeMs", e.uptimeMs},
+                           {"wallClock", e.wallClock},
+                           {"level", e.level},
+                           {"category", e.category},
+                           {"source", e.source},
+                           {"text", e.text}});
+    }
+    body["entries"] = arr;
     body["count"] = entries.size();
+    // 每档条数：给日志页的五个严重性按钮印数字用。**不受 levelMask 影响** ——
+    // 被点掉的那一档也要显示"它有多少条"，否则点掉之后就再也看不到该恢复了。
+    json counts = json::array();
+    for (std::size_t n : engine_.LogLevelCounts(category, source)) counts.push_back(n);
+    body["counts"] = counts;
+    // 成分下拉框的候选项：缓冲区里出现过的模块名（去重）。与 entries 分开给，
+    // 否则一加成分过滤，下拉框里就只剩当前选中的那一个。
+    json sources = json::array();
+    for (const auto& s : engine_.LogSources()) sources.push_back(s);
+    body["sources"] = sources;
+    // 环形缓冲的首尾序号：上位机据此判"还有没有更旧的一页"，不用试探性多取一条。
+    const auto range = engine_.LogSeqRange();
+    body["firstSeq"] = range.first;
+    body["lastSeq"] = range.second;
     return body;
 }
 

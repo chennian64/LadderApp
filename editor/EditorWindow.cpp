@@ -4,10 +4,13 @@
 #include "EditorWindow.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>     // LD 的系统剪贴板（跨工程粘贴）
 #include <QCloseEvent>
 #include <QDateTime>     // deadline of the virtual-PLC connect retry
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QSpinBox>
 #include <QMimeData>
 #include <QDockWidget>
 #include <QDir>
@@ -17,6 +20,7 @@
 #include <QDialog>            // 查看生成的 ST（CFC）对话框
 #include <QDialogButtonBox>
 #include <QFont>
+#include <QFormLayout>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QHeaderView>
@@ -76,12 +80,16 @@
 #include "NetTopologyDialog.h"
 #include "RetainVarsDialog.h"
 #include "SymbolConfigDialog.h"
+#include "AlarmConfigDialog.h"
+#include "RecipeDialog.h"
+#include "VisualizationDialog.h"
 #include "CrossRef.h"
 #include "EditorSettings.h"
 #include "AppLanguage.h"   // UI language (Options > General: preference persisted, restart-to-apply hint)
 #include "NetworkConfigDialog.h"
 #include "OptionsDialog.h"
 #include "DiffView.h"      // 工具→比较 POU…（嵌入 diff 视图）
+#include "ladderapp/common/ExprEval.hpp"      // 监视表表达式求值（纯函数，判据在 expr_eval_test）
 #include "LdDiff.h"        // LD 梯级级 diff 适配（ladder JSON → 规范化 key）
 #include "SfcDiff.h"       // SFC 元素级 diff 适配（chart JSON → 步/转换/动作 key）
 #include "CfcDiff.h"       // CFC 元件级 diff 适配（图 → 元件/连线 key + 归并）
@@ -96,6 +104,8 @@
 #include "DiagI18n.h"
 #include "PouDialogs.h"
 #include "ProjectExplorer.h"
+#include "DeviceRepositoryDialog.h"
+#include "DeviceScanDialog.h"
 #include "SfcEditor.h"
 #include "drawwindow.h"      // DrawWidget（视图缩放）
 #include "TasksDialog.h"
@@ -348,6 +358,9 @@ const QString kMotionTabName = QObject::tr("运动组态");
 const QString kNetTopoTabName = QObject::tr("网络组态");
 const QString kRetainTabName = QObject::tr("掉电保持变量");
 const QString kSymbolsTabName = QObject::tr("符号配置");
+const QString kAlarmsTabName = QObject::tr("报警配置");
+const QString kRecipesTabName = QObject::tr("配方");
+const QString kVisuTabName = QObject::tr("可视化");
 const QString kHsioTabName = QObject::tr("本地高速IO");
 
 // ---- POU 编译（与 runtime::LoadAndCompile 同构，供检查/调试共用） ----
@@ -1013,7 +1026,8 @@ FbBatch CompileFbBatch(const std::vector<const ladderapp::PouDoc*>& projectPous,
 int CheckLink(const std::string& pouName,
               const std::vector<ladderapp::IrOp>& ops,
               const std::map<std::string, ladderapp::StLinkedPou>& linked,
-              MessagePanel* panel)
+              MessagePanel* panel,
+              MessagePanel::Category category = MessagePanel::Compile)
 {
     if (panel == nullptr || linked.empty()) return 0;
     const bool anyCall = std::any_of(ops.begin(), ops.end(),
@@ -1030,7 +1044,7 @@ int CheckLink(const std::string& pouName,
                               .arg(QString::fromStdString(pouName))
                               .arg(e.opIndex)
                               .arg(QString::fromStdString(e.message)),
-                          QString::fromStdString(pouName), 0);
+                          QString::fromStdString(pouName), 0, QString(), category);
     return static_cast<int>(errs.size());
 }
 
@@ -1808,6 +1822,15 @@ EditorWindow::EditorWindow()
     m_actStep->setShortcut(QKeySequence(Qt::Key_F10));
     m_actStepLine->setShortcut(QKeySequence(Qt::Key_F11));
     m_actStop->setShortcut(QKeySequence("Shift+F5"));
+    // 运行到光标：一次性断点 + 继续。与"打点再继续"的差别是"一次性"——不进
+    // gutter 与断点表。ST/IL 页以光标行为准；画布上的等价物是各画布右键的
+    // "单步到此"（同一套一次性表，见 stepToCanvasElement）。
+    m_actRunToCursor = dbgMenu->addAction(tr("运行到光标"), this,
+                                          &EditorWindow::runToCursorText);
+    m_actRunToCursor->setShortcut(QKeySequence(QStringLiteral("Ctrl+F10")));
+    m_actRunToCursor->setStatusTip(
+        tr("从当前位置继续，停在当前光标行（一次性断点，不进断点表）"));
+    SetMenuIcon(m_actRunToCursor, "m_bp");
     // Breakpoints: the model lives in the LD page widget; this window only forwards (insertLdElement
     // already carries the non-LD-page fallback tip). No F9 binding here -- on a canvas F9 is claimed
     // by the canvas itself via ShortcutOverride (toggle breakpoint); elsewhere it stays with the
@@ -2012,6 +2035,14 @@ EditorWindow::EditorWindow()
             this, &EditorWindow::openRetainTab);
     connect(m_explorer, &ProjectExplorer::symbolsRequested,
             this, &EditorWindow::openSymbolsTab);
+    connect(m_explorer, &ProjectExplorer::alarmsRequested,
+            this, &EditorWindow::openAlarmsTab);
+    connect(m_explorer, &ProjectExplorer::recipesRequested,
+            this, &EditorWindow::openRecipesTab);
+    connect(m_explorer, &ProjectExplorer::visualizationRequested,
+            this, &EditorWindow::openVisualizationTab);
+    connect(m_explorer, &ProjectExplorer::traceRequested,
+            this, &EditorWindow::showTrace);
     connect(m_explorer, &ProjectExplorer::diagnosticsRequested,
             this, &EditorWindow::showDiagnostics);
     connect(m_explorer, &ProjectExplorer::resourceUsageRequested,
@@ -2020,6 +2051,30 @@ EditorWindow::EditorWindow()
             this, &EditorWindow::openLocalHsioTab);
     connect(m_explorer, &ProjectExplorer::deviceRequested,
             this, &EditorWindow::openDeviceManager);
+    connect(m_explorer, &ProjectExplorer::renameDeviceRequested,
+            this, &EditorWindow::renameDevice);
+    connect(m_explorer, &ProjectExplorer::devicePropertiesRequested,
+            this, &EditorWindow::showDeviceProperties);
+    connect(m_explorer, &ProjectExplorer::replaceDeviceRequested,
+            this, &EditorWindow::replaceDevice);
+    connect(m_explorer, &ProjectExplorer::addDeviceRequested,
+            this, &EditorWindow::addDevice);
+    connect(m_explorer, &ProjectExplorer::removeDeviceRequested,
+            this, &EditorWindow::removeDevice);
+    connect(m_explorer, &ProjectExplorer::setActiveDeviceRequested,
+            this, &EditorWindow::setActiveDevice);
+    connect(m_explorer, &ProjectExplorer::deviceRepositoryRequested,
+            this, &EditorWindow::showDeviceRepository);
+    connect(m_explorer, &ProjectExplorer::scanDevicesRequested,
+            this, &EditorWindow::scanDevices);
+    connect(m_explorer, &ProjectExplorer::addApplicationRequested,
+            this, &EditorWindow::addApplication);
+    connect(m_explorer, &ProjectExplorer::removeApplicationRequested,
+            this, &EditorWindow::removeApplication);
+    connect(m_explorer, &ProjectExplorer::renameApplicationRequested,
+            this, &EditorWindow::renameApplication);
+    connect(m_explorer, &ProjectExplorer::setActiveApplicationRequested,
+            this, &EditorWindow::setActiveApplication);
 
     // 工具箱：双击条目按语言路由插入
     connect(m_toolbox, &ToolboxWidget::insertRequested,
@@ -2058,84 +2113,10 @@ EditorWindow::EditorWindow()
         m_explorer->Rebuild(m_doc);
     });
 
-    // 消息双击定位
-    const auto jumpInEditor = [](StEditor* e, int line) {
-        if (e == nullptr || line <= 0) return;
-        const QTextBlock b = e->document()->findBlockByNumber(line - 1);
-        if (!b.isValid()) return;
-        e->setTextCursor(QTextCursor(b));
-        e->centerCursor();
-        e->setFocus();
-    };
+    // 消息双击 / F4 定位：定位逻辑收在 locateDiagnostic()（设备诊断页双击复用
+    // 同一出口，见 openDeviceManager 里的 connect）
     connect(m_msgs, &MessagePanel::jumpRequested, this,
-            [this, jumpInEditor](const QString& pou, int line,
-                                 const QString& element) {
-                if (pou == kTypesTabName) {
-                    openTypes();
-                    jumpInEditor(m_typesEditor, line);
-                    return;
-                }
-                if (pou == kConfigTabName) {
-                    openConfig();
-                    jumpInEditor(m_configEditor, line);
-                    return;
-                }
-                openPouTab(pou);
-                const auto it = m_pouTabs.find(pou);
-                if (it == m_pouTabs.end()) return;
-                if (auto* se = qobject_cast<SfcEditor*>(it->second.editor)) {
-                    // SFC 没有行号：诊断带的是画布元素 id（步 id/步名、转换 id）
-                    se->HighlightElement(element);
-                    se->setFocus();
-                    return;
-                }
-                if (auto* fe = qobject_cast<FbdEditor*>(it->second.editor)) {
-                    // FBD 同理：诊断带的是节点 id（"输入引脚 1 未连线"要能落到图元上）
-                    fe->HighlightElement(element);
-                    fe->setFocus();
-                    return;
-                }
-                if (auto* ce = qobject_cast<CfcEditor*>(it->second.editor)) {
-                    // CFC 同 FBD/SFC：诊断与 elementSpans 的键都是元件 id
-                    ce->HighlightElement(element);
-                    ce->setFocus();
-                    return;
-                }
-                if (auto* mc = qobject_cast<MainControl*>(it->second.editor)) {
-                    // LD：element 里带的是"第几级"（编译器经 TakeLadderDiagnosticsEx
-                    // 给出来的坐标）。定位到那一级的第一个元件并选中 —— 画布自带
-                    // 滚到可见，于是双击错误真的能看见出错的那一级；element 空
-                    //（老诊断/无坐标）时才退回"只把焦点放进画布"。
-                    bool located = false;
-                    int rung = 0;
-                    QString lane;
-                    if (ParseLdElement(element, &rung, &lane)) {
-                        const QByteArray laneUtf8 = lane.toUtf8();
-                        located = mc->HighlightElement(rung - 1, laneUtf8.constData()) != 0;
-                    }
-                    if (!located && !element.isEmpty()) {
-                        statusBar()->showMessage(
-                            tr("定位失败：诊断带的梯级号 %1 在当前图上找不到"
-                               "（图改过？重新编译一次）").arg(element), 6000);
-                    }
-                    mc->setFocus(Qt::OtherFocusReason);
-                    return;
-                }
-                if (auto* sp = qobject_cast<StPouEditor*>(it->second.editor)) {
-                    sp->GotoLine(line);
-                } else if (auto* se = qobject_cast<StEditor*>(it->second.editor)) {
-                    const QTextBlock b = se->document()->findBlockByNumber(line - 1);
-                    if (b.isValid()) {
-                        QTextCursor c(b);
-                        se->setTextCursor(c);
-                        se->centerCursor();
-                        se->setFocus();
-                    }
-                } else if (auto* ie = qobject_cast<IlEditor*>(it->second.editor)) {
-                    ie->GotoLine(line);
-                    ie->setFocus();
-                }
-            });
+            &EditorWindow::locateDiagnostic);
 
     // 调试会话信号
     connect(m_dbg, &StDebugger::paused, this, &EditorWindow::onDebugPaused);
@@ -2226,6 +2207,9 @@ void EditorWindow::ApplyLdCanvasSettings(ladderapp::Theme t)
     s.chipBg     = ld(LdChipBg);
     s.chipText   = ld(LdChipText);
     s.errText    = ladderapp::EditorSettings::TokenColor(ladderapp::TokenRole::Error, t);
+    // 得电蓝底上的标记墨色（P/N、取反斜线）：暗色主题的得电蓝是亮天蓝，黑墨
+    // 压上去读不出来，那一档要白墨。默认值与 draw.cpp 的内置兜底保持一致。
+    s.simMark    = builtin(dark, QColor(255, 255, 255), QColor(0, 0, 0));
 
     DrawWidget::SetDefaultSyntaxColours(s);   // 之后新建的画布继承这一份
     for (DrawWidget* dw : findChildren<DrawWidget*>())
@@ -2312,6 +2296,18 @@ void EditorWindow::closeTabAt(int index)
     }
     if (m_symbolsPage != nullptr && m_tabs->widget(index) == m_symbolsPage) {
         closeSymbolsTab();
+        return;
+    }
+    if (m_alarmsPage != nullptr && m_tabs->widget(index) == m_alarmsPage) {
+        closeAlarmsTab();
+        return;
+    }
+    if (m_recipesPage != nullptr && m_tabs->widget(index) == m_recipesPage) {
+        closeRecipesTab();
+        return;
+    }
+    if (m_visuPage != nullptr && m_tabs->widget(index) == m_visuPage) {
+        closeVisualizationTab();
         return;
     }
     if (m_hsioPage != nullptr && m_tabs->widget(index) == m_hsioPage) {
@@ -2403,6 +2399,48 @@ void EditorWindow::onlineDownload(bool onlineChange)
         return;
     }
     if (m_dirty && !saveProject()) return;
+    // Which application goes to the device is a real choice, not an implicit one: with
+    // several applications "download" used to mean "whichever one happens to be
+    // loaded". Picking another one loads it first (the same swap the tree performs),
+    // then the ordinary path below downloads it.
+    QString appName;
+    {
+        const std::vector<ladderapp::ApplicationInstance> apps =
+            ladderapp::EffectiveApplications(m_doc.applications);
+        const int active = ladderapp::EffectiveActiveApplicationIndex(m_doc);
+        if (apps.size() > 1) {
+            QStringList items;
+            for (const auto& a : apps) {
+                items << QString::fromStdString(a.name) +
+                             (a.IsLoaded() ? tr("（装载中）") : tr("（未装载）"));
+            }
+            bool ok = false;
+            const QString picked = QInputDialog::getItem(
+                this, tr("下载目标应用"),
+                tr("把哪个应用下载到设备？（未装载的先换入，再下载）"), items, active,
+                false, &ok);
+            if (!ok) return;
+            const int at = items.indexOf(picked);
+            if (at < 0) return;
+            appName = QString::fromStdString(apps[size_t(at)].name);
+            if (at != active) {
+                if (!confirmSwitchLoadedContext()) return;
+                syncEditorsToDoc();
+                std::string why;
+                if (!ladderapp::SetActiveApplication(m_doc, size_t(at), why)) {
+                    QMessageBox::warning(
+                        this, tr("下载目标应用"),
+                        tr("切不过去：%1").arg(QString::fromStdString(why)));
+                    return;
+                }
+                loadFromDoc();
+                setDirty(true);
+                if (!saveProject()) return;
+            }
+        } else if (!apps.empty()) {
+            appName = QString::fromStdString(apps[0].name);
+        }
+    }
     QFile f(m_filePath);
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
         statusBar()->showMessage(tr("读取工程文件失败：%1").arg(m_filePath), 6000);
@@ -2448,10 +2486,12 @@ void EditorWindow::onlineDownload(bool onlineChange)
         return;
     }
     m_msgs->AddMessage(MessagePanel::Info,
-                       onlineChange ? tr("已发起在线修改（不打断运行，结果回显在设备管理器"
+                       (onlineChange ? tr("已发起在线修改（不打断运行，结果回显在设备管理器"
                                          "「程序」页）")
                                     : tr("已发起完整下载（停机重装，结果回显在设备管理器"
-                                         "「程序」页）"));
+                                         "「程序」页）")) +
+                           (appName.isEmpty() ? QString()
+                                              : tr(" · 应用：%1").arg(appName)));
     updateOnlineMenuState();
 }
 
@@ -3296,7 +3336,7 @@ void EditorWindow::showFindReplace(bool replaceMode)
 void EditorWindow::stepMessage(bool backward)
 {
     if (m_msgs == nullptr) return;
-    if (m_msgs->topLevelItemCount() == 0) {
+    if (m_msgs->MessageCount() == 0) {
         statusBar()->showMessage(tr("消息面板是空的：先按 F8 检查程序"), 5000);
         return;
     }
@@ -3307,6 +3347,84 @@ void EditorWindow::stepMessage(bool backward)
     }
     if (!m_msgs->StepToNext(backward))
         statusBar()->showMessage(tr("没有可定位的消息：这些诊断都没带 POU 归属"), 6000);
+}
+
+// ST 编辑器按行定位（没行号 / 行越界时啥也不做）
+static void JumpStEditorToLine(StEditor* e, int line)
+{
+    if (e == nullptr || line <= 0) return;
+    const QTextBlock b = e->document()->findBlockByNumber(line - 1);
+    if (!b.isValid()) return;
+    e->setTextCursor(QTextCursor(b));
+    e->centerCursor();
+    e->setFocus();
+}
+
+// 诊断定位的唯一出口：消息面板双击/F4（MessagePanel::jumpRequested）与设备
+// 管理器「故障诊断」页双击（DeviceManager::jumpToSource）都收到这里。
+// 语言分流：ST/IL 走源码行；SFC/FBD/CFC/LD 没有"行"，走画布元素 id。
+void EditorWindow::locateDiagnostic(const QString& pou, int line,
+                                    const QString& element)
+{
+    if (pou == kTypesTabName) {
+        openTypes();
+        JumpStEditorToLine(m_typesEditor, line);
+        return;
+    }
+    if (pou == kConfigTabName) {
+        openConfig();
+        JumpStEditorToLine(m_configEditor, line);
+        return;
+    }
+    openPouTab(pou);
+    const auto it = m_pouTabs.find(pou);
+    if (it == m_pouTabs.end()) return;
+    if (auto* se = qobject_cast<SfcEditor*>(it->second.editor)) {
+        // SFC 没有行号：诊断带的是画布元素 id（步 id/步名、转换 id）
+        se->HighlightElement(element);
+        se->setFocus();
+        return;
+    }
+    if (auto* fe = qobject_cast<FbdEditor*>(it->second.editor)) {
+        // FBD 同理：诊断带的是节点 id（"输入引脚 1 未连线"要能落到图元上）
+        fe->HighlightElement(element);
+        fe->setFocus();
+        return;
+    }
+    if (auto* ce = qobject_cast<CfcEditor*>(it->second.editor)) {
+        // CFC 同 FBD/SFC：诊断与 elementSpans 的键都是元件 id
+        ce->HighlightElement(element);
+        ce->setFocus();
+        return;
+    }
+    if (auto* mc = qobject_cast<MainControl*>(it->second.editor)) {
+        // LD：element 里带的是"第几级"（编译器经 TakeLadderDiagnosticsEx
+        // 给出来的坐标）。定位到那一级的第一个元件并选中 —— 画布自带
+        // 滚到可见，于是双击错误真的能看见出错的那一级；element 空
+        //（老诊断/无坐标）时才退回"只把焦点放进画布"。
+        bool located = false;
+        int rung = 0;
+        QString lane;
+        if (ParseLdElement(element, &rung, &lane)) {
+            const QByteArray laneUtf8 = lane.toUtf8();
+            located = mc->HighlightElement(rung - 1, laneUtf8.constData()) != 0;
+        }
+        if (!located && !element.isEmpty()) {
+            statusBar()->showMessage(
+                tr("定位失败：诊断带的梯级号 %1 在当前图上找不到"
+                   "（图改过？重新编译一次）").arg(element), 6000);
+        }
+        mc->setFocus(Qt::OtherFocusReason);
+        return;
+    }
+    if (auto* sp = qobject_cast<StPouEditor*>(it->second.editor)) {
+        sp->GotoLine(line);
+    } else if (auto* se = qobject_cast<StEditor*>(it->second.editor)) {
+        JumpStEditorToLine(se, line);
+    } else if (auto* ie = qobject_cast<IlEditor*>(it->second.editor)) {
+        ie->GotoLine(line);
+        ie->setFocus();
+    }
 }
 
 // SFC 标志的**有效名字**（面板读值与写值共用这一个出口）。名字一律由 ieccore 的
@@ -3355,6 +3473,11 @@ void EditorWindow::buildDocks()
     msg->setWidget(m_msgs);
     addDockWidget(Qt::BottomDockWidgetArea, msg);
     m_msgDock = msg;
+    // 对侧视图标题口径：「消息 - N个错误，M警告，K条消息」。面板只出文案，
+    // 标题由宿主（停靠页标题栏）渲染 —— 增删消息时都会推一次
+    connect(m_msgs, &MessagePanel::summaryChanged, msg,
+            [msg](const QString& s) { msg->setWindowTitle(s); });
+    msg->setWindowTitle(m_msgs->SummaryText());
 
     m_dbgDock = new QDockWidget(tr("调试"), this);
     m_dbgDock->setObjectName(QStringLiteral("dbgDock"));
@@ -3631,6 +3754,44 @@ void EditorWindow::buildDebugPanel()
     bpRow->addLayout(bpBtns);
     lay->addLayout(bpRow);
 
+    // 监视表达式输入行（Watch 1..4 的最小形态）：任意只读表达式，回车即加。
+    // 求值规则见 editor/ExprEval（纯函数、有独立单测）；这里只负责输入与展示。
+    {
+        auto* watchRow = new QHBoxLayout;
+        watchRow->addWidget(new QLabel(tr("监视表达式"), panel));
+        m_watchExprInput = new QLineEdit(panel);
+        m_watchExprInput->setObjectName(QStringLiteral("watchExprInput"));
+        m_watchExprInput->setPlaceholderText(
+            tr("例：Motor1_Speed > 100  或  Axis1.Status = 3  或  N*2 + 1"));
+        m_watchExprInput->setClearButtonEnabled(true);
+        watchRow->addWidget(m_watchExprInput, 1);
+        auto* addWatch = new QPushButton(tr("添加"), panel);
+        addWatch->setObjectName(QStringLiteral("watchExprAdd"));
+        addWatch->setToolTip(tr("把表达式加进监视表（只读；右键可删除）"));
+        watchRow->addWidget(addWatch);
+        lay->addLayout(watchRow);
+        auto addExpr = [this] {
+            if (m_watchExprInput == nullptr) return;
+            const QString e = m_watchExprInput->text().trimmed();
+            if (e.isEmpty()) return;
+            if (m_watchExprs.contains(e)) {
+                statusBar()->showMessage(tr("监视表达式已存在：%1").arg(e), 4000);
+                return;
+            }
+            m_watchExprs << e;
+            m_watchExprInput->clear();
+            // 没有会话时表是空的（值来自解释器快照），先记下并说清什么时候能看到
+            if (m_dbg == nullptr || !m_dbg->Active()) {
+                statusBar()->showMessage(
+                    tr("已记录监视表达式 '%1'，启动调试后显示结果").arg(e), 5000);
+                return;
+            }
+            refreshDebugVars();
+        };
+        connect(addWatch, &QPushButton::clicked, this, addExpr);
+        connect(m_watchExprInput, &QLineEdit::returnPressed, this, addExpr);
+    }
+
     // 变量监视表：变量 | 值（双击改值 = 强制）| 强制标记（右键解除）
     // 设备调试时这张表是空的：表里的值来自内嵌解释器的快照，设备变量在设备管理器
     // 「状态」页看 —— 两种来源的值混在一张表里，"这个值是从哪儿来的"就无法回答。
@@ -3674,8 +3835,19 @@ void EditorWindow::buildDebugPanel()
     m_dbgVars->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_dbgVars, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         const bool remote = m_dbgMode == DbgMode::Remote;
-        if (!remote && (m_dbg == nullptr || !m_dbg->Active())) return;
         const int row = m_dbgVars->rowAt(pos.y());
+        // 监视表达式行（排在表头最前）只提供"删除"：它不是变量，谈不上强制/解除
+        if (row >= 0 && row < m_watchExprs.size()) {
+            QMenu exprMenu(m_dbgVars);
+            QAction* del = exprMenu.addAction(tr("删除监视表达式 '%1'")
+                                                  .arg(m_watchExprs.at(row)));
+            if (exprMenu.exec(m_dbgVars->viewport()->mapToGlobal(pos)) == del) {
+                m_watchExprs.removeAt(row);
+                refreshDebugVars();
+            }
+            return;
+        }
+        if (!remote && (m_dbg == nullptr || !m_dbg->Active())) return;
         QTableWidgetItem* nameIt = row < 0 ? nullptr : m_dbgVars->item(row, 0);
         const QJsonObject devForces =
             remote ? m_devicePage->ForceMapJson() : QJsonObject();
@@ -3762,6 +3934,8 @@ void EditorWindow::updateTitleBar()
         m_pathLabel->setText(tr("工程: 未打开（Ctrl+N 新建 / Ctrl+O 打开）"));
         m_stateLabel->setText(QString());
         m_explorer->SetProjectName(QString());
+        // 消息面板「工程」列同一来源（对侧该列显示工程名）
+        if (m_msgs != nullptr) m_msgs->SetProjectName(QString());
         if (m_edgeMon != nullptr) m_edgeMon->SetAppName(QString());
         return;
     }
@@ -3776,6 +3950,11 @@ void EditorWindow::updateTitleBar()
     m_explorer->SetProjectName(m_filePath.isEmpty()
                                    ? QString()
                                    : QFileInfo(m_filePath).completeBaseName());
+    // 消息面板「工程」列同一个来源
+    if (m_msgs != nullptr)
+        m_msgs->SetProjectName(m_filePath.isEmpty()
+                                   ? QString()
+                                   : QFileInfo(m_filePath).completeBaseName());
     // 微分监视器顶栏的"应用名"跟同一来源（GX 顶栏显示的是应用/工程名）
     if (m_edgeMon != nullptr)
         m_edgeMon->SetAppName(m_filePath.isEmpty()
@@ -3783,15 +3962,21 @@ void EditorWindow::updateTitleBar()
                                   : QFileInfo(m_filePath).completeBaseName());
 }
 
-// "故障诊断"名实相符：先跑一遍全工程检查（结果进消息面板），再置前消息页
+// 设备树「故障诊断」= **设备侧**的诊断缓冲区（IEC 61131-5 的 diagnostic），不是本地
+// 编译检查。以前这里跑一遍 checkSyntax 再把消息面板置前 —— 名字与内容对不上：设备
+// 那边带码、同因合并计数、可确认可清除的条目，在 IDE 里一个入口都没有。
+// 现在切到设备管理器的「故障诊断」页（GetDiag/AckDiag/ClearDiag），本地语法检查仍由
+// 编译/检查（F7）那条路负责，两者不混。
 void EditorWindow::showDiagnostics()
 {
-    checkSyntax();
-    QDockWidget* msg = findChild<QDockWidget*>(QStringLiteral("msgDock"));
-    if (msg != nullptr) {
-        msg->show();
-        msg->raise();
-    }
+    openDeviceManager();
+    if (m_devicePage != nullptr) m_devicePage->ShowDiagnostics();
+}
+
+void EditorWindow::showTrace()
+{
+    openDeviceManager();
+    if (m_devicePage != nullptr) m_devicePage->ShowTrace();
 }
 
 // "资源使用表"：独立页签（不再往消息面板塞文本、不再覆盖 F7 检查结果）
@@ -4288,6 +4473,10 @@ QWidget* EditorWindow::createPouPage(const ladderapp::PouDoc& pou, PouTab* out)
                                         "（内建库 POU 没有可编辑源码）。").arg(pouName));
                     }
                 });
+        // 画布右键「单步到此」：交出右键落点那枚的 id，POU 归属与落点校验在宿主一处
+        e->SetElementStepHook([this, fbdPou](const QString& key) {
+            onCanvasStepToElement(fbdPou, key);
+        });
         out->editor = e;
         editorWidget = e;
     } else if (pou.language == ladderapp::PouLanguage::Cfc) {
@@ -4335,6 +4524,10 @@ QWidget* EditorWindow::createPouPage(const ladderapp::PouDoc& pou, PouTab* out)
                     if (m_dbg != nullptr && m_dbg->Active()) refreshDebugVars();
                     return true;
                 });
+        // 画布右键「单步到此」：交出右键落点那枚的 id，POU 归属与落点校验在宿主一处
+        e->SetElementStepHook([this, cfcPou](const QString& key) {
+            onCanvasStepToElement(cfcPou, key);
+        });
         }
         connect(e, &CfcEditor::pouSourceRequested, this,
                 [this](const QString& pouName) {
@@ -4389,6 +4582,10 @@ QWidget* EditorWindow::createPouPage(const ladderapp::PouDoc& pou, PouTab* out)
             pushForceMarks();   // 立刻刷角标；设备侧是异步的，下一帧监视快照会补上
             if (m_dbg != nullptr && m_dbg->Active()) refreshDebugVars();
             return true;
+        });
+        // 画布右键「单步到此」：交出右键落点那枚的 id，POU 归属与落点校验在宿主一处
+        e->SetElementStepHook([this, sfcPou](const QString& key) {
+            onCanvasStepToElement(sfcPou, key);
         });
         out->editor = e;
         editorWidget = e;
@@ -4530,6 +4727,10 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
             collectBreakpoints();    // 本机会话（若在跑）跟着换表
             onBreakpointsEdited();   // 汇总表 + 设备侧立即重新下发
         });
+        // 实现区右键「运行到光标」-> 宿主按当前光标行下一次性断点
+        if (e->Body() != nullptr)
+            connect(e->Body(), &StEditor::runToCursorRequested, this,
+                    &EditorWindow::runToCursorText);
         // 敲完一个标识符 -> 判未声明、弹"添加变量"
         connect(e->Body(), &StEditor::wordCommitted, this,
                 [this, name, e](const QString& w, int, int) {
@@ -4553,6 +4754,9 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
             setDirty(true);
             m_stRefreshTimer.start(300);
         });
+        // IL 页签右键「运行到光标」-> 同 ST 那条路
+        connect(e, &IlEditor::runToCursorRequested, this,
+                &EditorWindow::runToCursorText);
         connect(e, &IlEditor::wordCommitted, this,
                 [this, name, e](const QString& w, int, int) {
                     onWordCommitted(name, e, w);
@@ -5056,9 +5260,689 @@ void EditorWindow::openMemoryConfig()
 }
 
 // ---- 设备管理器（Device 页签，LA1 协议连 runtime）----
+bool EditorWindow::confirmSwitchLoadedContext()
+{
+    if (m_dbg != nullptr || m_dbgMode != DbgMode::None) {
+        QMessageBox::information(
+            this, tr("先停止调试"),
+            tr("正在调试。切换设备或应用会重载编辑器里的程序，先停止调试再切。"));
+        return false;
+    }
+    if (m_devicePage != nullptr && m_devicePage->IsConnected()) {
+        QMessageBox::information(
+            this, tr("先断开设备"),
+            tr("当前已连接设备。切换设备或应用会重载编辑器里的程序，"
+               "先断开连接再切。"));
+        return false;
+    }
+    return true;
+}
+
+void EditorWindow::renameDevice(int index)
+{
+    // The device name goes into the project file (devices section). Old projects have an
+    // empty table, so fill in the one default device first: otherwise the rename edits the
+    // rendered node while the file keeps an empty table.
+    const std::vector<ladderapp::DeviceInstance> devs =
+        ladderapp::EffectiveDevices(m_doc.devices);
+    if (index < 0 || index >= int(devs.size())) return;
+    const QString old = QString::fromStdString(devs[size_t(index)].name);
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("重命名设备"), tr("设备名："),
+                                               QLineEdit::Normal, old, &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty() || name == old) return;
+
+    std::string why;
+    // RenameDevice trims, checks uniqueness against the whole table, and only
+    // commits on success (see ProjectDoc.hpp); the UI keeps no rules of its own.
+    if (!ladderapp::RenameDevice(m_doc, size_t(index), name.toStdString(), why)) {
+        QMessageBox::warning(this, tr("重命名设备"),
+                             tr("这个设备名不能用：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    setDirty(true);
+    m_explorer->Rebuild(m_doc);
+}
+
+void EditorWindow::showDeviceProperties(int index)
+{
+    const std::vector<ladderapp::DeviceInstance> devs =
+        ladderapp::EffectiveDevices(m_doc.devices);
+    if (index < 0 || index >= int(devs.size())) return;
+    const ladderapp::DeviceInstance d = devs[size_t(index)];
+    const ladderapp::DeviceTypeInfo* type = ladderapp::FindDeviceType(d.typeId);
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("设备属性"));
+    auto* form = new QFormLayout;
+    auto* nameEdit = new QLineEdit(QString::fromStdString(d.name), &dlg);
+    nameEdit->setObjectName(QStringLiteral("deviceName"));
+    form->addRow(tr("设备名"), nameEdit);
+
+    // The type is switchable (any installed PLC description). Switching changes the
+    // identity and the parameter table below; this device's program and I/O
+    // configuration stay where they are -- that is what "replace" means here.
+    auto* typeCombo = new QComboBox(&dlg);
+    typeCombo->setObjectName(QStringLiteral("deviceTypeCombo"));
+    for (const auto& t : ladderapp::DeviceTypes()) {
+        if (!t.plc) continue;
+        typeCombo->addItem(
+            QString::fromStdString(t.label + "  ·  " + t.vendor + " " + t.version),
+            QString::fromStdString(t.id));
+    }
+    for (int i = 0; i < typeCombo->count(); ++i) {
+        if (typeCombo->itemData(i).toString() == QString::fromStdString(d.typeId)) {
+            typeCombo->setCurrentIndex(i);
+            break;
+        }
+    }
+    if (type == nullptr) {
+        // Uninstalled type: show it as it is and still let the user pick an installed
+        // one -- never substitute silently.
+        typeCombo->addItem(tr("（未安装：%1）").arg(QString::fromStdString(d.typeId)),
+                           QString::fromStdString(d.typeId));
+        typeCombo->setCurrentIndex(typeCombo->count() - 1);
+    }
+    form->addRow(tr("类型"), typeCombo);
+
+    // With several devices the address is what actually tells them apart: switching the
+    // active device pre-fills these two values into the device manager (fills only, no
+    // connect).
+    auto* hostEdit = new QLineEdit(QString::fromStdString(ladderapp::DeviceHost(d)), &dlg);
+    hostEdit->setObjectName(QStringLiteral("deviceHost"));
+    hostEdit->setPlaceholderText(tr("设备 IP 或主机名（可留空）"));
+    form->addRow(tr("设备地址"), hostEdit);
+    auto* portSpin = new QSpinBox(&dlg);
+    portSpin->setObjectName(QStringLiteral("devicePort"));
+    portSpin->setRange(0, 65535);
+    portSpin->setSpecialValueText(tr("默认"));
+    portSpin->setValue(ladderapp::DevicePort(d));
+    form->addRow(tr("端口"), portSpin);
+
+    // ---- parameter table of the selected description ----
+    // Values are kept per key and carried across a type change in this dialog, so
+    // picking another type does not silently throw away what the user just typed.
+    nlohmann::json values = d.params.is_object() ? d.params : nlohmann::json::object();
+    auto* paramHost = new QWidget(&dlg);
+    auto* paramForm = new QFormLayout(paramHost);
+    paramForm->setContentsMargins(0, 0, 0, 0);
+    form->addRow(QString(), paramHost);
+
+    struct ParamRow {
+        QString key;
+        ladderapp::DeviceParamType type = ladderapp::DeviceParamType::Text;
+        QWidget* widget = nullptr;
+    };
+    std::vector<ParamRow> rows;
+
+    const auto harvest = [&values, &rows]() {
+        for (const ParamRow& r : rows) {
+            const std::string key = r.key.toStdString();
+            switch (r.type) {
+                case ladderapp::DeviceParamType::Int:
+                    values[key] =
+                        static_cast<qint64>(static_cast<QSpinBox*>(r.widget)->value());
+                    break;
+                case ladderapp::DeviceParamType::Float:
+                    values[key] = static_cast<QDoubleSpinBox*>(r.widget)->value();
+                    break;
+                case ladderapp::DeviceParamType::Bool:
+                    values[key] = static_cast<QCheckBox*>(r.widget)->isChecked();
+                    break;
+                case ladderapp::DeviceParamType::Choice:
+                    values[key] =
+                        static_cast<QComboBox*>(r.widget)->currentText().toStdString();
+                    break;
+                case ladderapp::DeviceParamType::Text:
+                    values[key] = static_cast<QLineEdit*>(r.widget)->text().toStdString();
+                    break;
+            }
+        }
+    };
+
+    const auto clearRows = [paramForm]() {
+        while (paramForm->count() > 0) {
+            QLayoutItem* item = paramForm->takeAt(0);
+            delete item->widget();
+            delete item;
+        }
+    };
+
+    // The description parser already proved these parse; a failure here can only mean
+    // "0", never a crash.
+    const auto defaultInt = [](const ladderapp::DeviceParamDef& p) {
+        bool ok = false;
+        const int v = QString::fromStdString(p.defaultValue).toInt(&ok);
+        return ok ? v : 0;
+    };
+    const auto defaultDouble = [](const ladderapp::DeviceParamDef& p) {
+        bool ok = false;
+        const double v = QString::fromStdString(p.defaultValue).toDouble(&ok);
+        return ok ? v : 0.0;
+    };
+
+    const auto rebuild = [&](const ladderapp::DeviceTypeInfo* t) {
+        clearRows();
+        rows.clear();
+        paramHost->setVisible(t != nullptr && !t->params.empty());
+        if (t == nullptr) return;
+        for (const auto& p : t->params) {
+            const auto it = values.find(p.key);
+            QWidget* w = nullptr;
+            switch (p.type) {
+                case ladderapp::DeviceParamType::Int: {
+                    auto* sb = new QSpinBox(paramHost);
+                    sb->setRange(p.hasMin ? int(p.min) : -2147483647,
+                                 p.hasMax ? int(p.max) : 2147483647);
+                    sb->setValue(it != values.end() && it->is_number_integer() ? it->get<int>()
+                                                                             : defaultInt(p));
+                    if (!p.unit.empty())
+                        sb->setSuffix(QStringLiteral(" ") + QString::fromStdString(p.unit));
+                    w = sb;
+                    break;
+                }
+                case ladderapp::DeviceParamType::Float: {
+                    auto* dsb = new QDoubleSpinBox(paramHost);
+                    dsb->setDecimals(3);
+                    dsb->setRange(p.hasMin ? p.min : -1.0e12, p.hasMax ? p.max : 1.0e12);
+                    dsb->setValue(it != values.end() && it->is_number()
+                                      ? it->get<double>()
+                                      : defaultDouble(p));
+                    if (!p.unit.empty())
+                        dsb->setSuffix(QStringLiteral(" ") + QString::fromStdString(p.unit));
+                    w = dsb;
+                    break;
+                }
+                case ladderapp::DeviceParamType::Bool: {
+                    auto* cb = new QCheckBox(paramHost);
+                    cb->setChecked(it != values.end() && it->is_boolean()
+                                       ? it->get<bool>()
+                                       : p.defaultValue == "true");
+                    w = cb;
+                    break;
+                }
+                case ladderapp::DeviceParamType::Choice: {
+                    auto* cb = new QComboBox(paramHost);
+                    for (const auto& o : p.options)
+                        cb->addItem(QString::fromStdString(o));
+                    const QString want =
+                        it != values.end() && it->is_string()
+                            ? QString::fromStdString(it->get<std::string>())
+                            : QString::fromStdString(p.defaultValue);
+                    const int at = cb->findText(want);
+                    cb->setCurrentIndex(at >= 0 ? at : 0);
+                    w = cb;
+                    break;
+                }
+                case ladderapp::DeviceParamType::Text: {
+                    auto* le = new QLineEdit(paramHost);
+                    le->setText(it != values.end() && it->is_string()
+                                    ? QString::fromStdString(it->get<std::string>())
+                                    : QString::fromStdString(p.defaultValue));
+                    w = le;
+                    break;
+                }
+            }
+            if (w == nullptr) continue;
+            if (!p.note.empty()) w->setToolTip(QString::fromStdString(p.note));
+            w->setObjectName(QStringLiteral("deviceParam_") +
+                             QString::fromStdString(p.key));
+            paramForm->addRow(QString::fromStdString(p.label), w);
+            rows.push_back(ParamRow{QString::fromStdString(p.key), p.type, w});
+        }
+    };
+    rebuild(type);
+
+    auto* note = new QLabel(type != nullptr ? QString::fromStdString(type->note)
+                                            : QString(), &dlg);
+    note->setWordWrap(true);
+    note->setObjectName(QStringLiteral("hintLabel"));
+    form->addRow(QString(), note);
+    connect(typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg,
+            [&](int) {
+                harvest();
+                const ladderapp::DeviceTypeInfo* nt = ladderapp::FindDeviceType(
+                    typeCombo->currentData().toString().toStdString());
+                rebuild(nt);
+                note->setText(nt != nullptr ? QString::fromStdString(nt->note) : QString());
+            });
+
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addLayout(form);
+    lay->addWidget(bb);
+    dlg.resize(460, 380);
+    if (dlg.exec() != QDialog::Accepted) return;
+    harvest();
+
+    // Do every edit on a copy and swap it in at once: a successful rename followed by a
+    // failing type change must not leave a half-applied result.
+    ladderapp::ProjectDoc edited = m_doc;
+    std::string why;
+    if (!ladderapp::RenameDevice(edited, size_t(index), nameEdit->text().toStdString(),
+                                 why)) {
+        QMessageBox::warning(this, tr("设备属性"),
+                             tr("设备名不能用：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    const std::string typeId = typeCombo->currentData().toString().toStdString();
+    std::vector<std::string> changes;
+    // Keeping the current type must not run through the repository: an uninstalled
+    // description would otherwise make the name/address fields uneditable.
+    if (typeId != d.typeId &&
+        !ladderapp::ReplaceDevice(edited, size_t(index), typeId, &changes, why)) {
+        QMessageBox::warning(this, tr("设备属性"),
+                             tr("类型换不了：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    std::vector<ladderapp::DeviceInstance> after =
+        ladderapp::EffectiveDevices(edited.devices);
+    if (!ladderapp::SetDeviceAddress(after[size_t(index)], hostEdit->text().toStdString(),
+                                     portSpin->value(), why)) {
+        QMessageBox::warning(this, tr("设备属性"),
+                             tr("地址不能用：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    const ladderapp::DeviceTypeInfo* nt = ladderapp::FindDeviceType(typeId);
+    if (nt != nullptr) {
+        nlohmann::json params = after[size_t(index)].params.is_object()
+                                    ? after[size_t(index)].params
+                                    : nlohmann::json::object();
+        // Only keys the selected description declares: a parameter dropped by the type
+        // change must not come back through a widget of the old table.
+        for (const auto& p : nt->params) {
+            const auto it = values.find(p.key);
+            if (it != values.end()) params[p.key] = *it;
+        }
+        std::string perr;
+        if (!ladderapp::ValidateDeviceParams(*nt, params, perr)) {
+            QMessageBox::warning(
+                this, tr("设备属性"),
+                tr("参数不能用：%1").arg(QString::fromStdString(perr)));
+            return;
+        }
+        after[size_t(index)].params = std::move(params);
+    }
+    edited.devices = std::move(after);
+    m_doc = std::move(edited);
+    setDirty(true);
+    m_explorer->Rebuild(m_doc);
+    if (!changes.empty()) {
+        QStringList lines;
+        for (const auto& c : changes) lines << QString::fromStdString(c);
+        QMessageBox::information(
+            this, tr("设备属性"),
+            tr("设备已换成新描述，以下内容跟着变了：\n%1").arg(lines.join(QStringLiteral("\n"))));
+    }
+}
+
+void EditorWindow::replaceDevice(int index)
+{
+    const std::vector<ladderapp::DeviceInstance> devs =
+        ladderapp::EffectiveDevices(m_doc.devices);
+    if (index < 0 || index >= int(devs.size())) return;
+    const ladderapp::DeviceInstance d = devs[size_t(index)];
+    const ladderapp::DeviceTypeInfo* cur = ladderapp::FindDeviceType(d.typeId);
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("替换设备"));
+    auto* form = new QFormLayout;
+    form->addRow(tr("设备"),
+                 new QLabel(QString::fromStdString(d.name), &dlg));
+    form->addRow(tr("当前类型"),
+                 new QLabel(cur != nullptr
+                                ? QString::fromStdString(cur->label + "  ·  " + cur->vendor +
+                                                         " " + cur->version)
+                                : tr("（未安装：%1）").arg(QString::fromStdString(d.typeId)),
+                            &dlg));
+    auto* typeCombo = new QComboBox(&dlg);
+    typeCombo->setObjectName(QStringLiteral("replaceTypeCombo"));
+    for (const auto& t : ladderapp::DeviceTypes()) {
+        if (!t.plc || t.id == d.typeId) continue;
+        typeCombo->addItem(
+            QString::fromStdString(t.label + "  ·  " + t.vendor + " " + t.version),
+            QString::fromStdString(t.id));
+    }
+    if (typeCombo->count() == 0) {
+        QMessageBox::information(
+            this, tr("替换设备"),
+            tr("设备存储库里没有另一种可换的 PLC 类型（「设备存储库…」里可以安装描述）。"));
+        return;
+    }
+    form->addRow(tr("换成"), typeCombo);
+    auto* note = new QLabel(
+        tr("设备名、地址与本机程序/组态都保留；新描述里没有的参数会被丢弃，"
+           "超出新描述参数的默认范围的值会改回默认值。换完会列出改了什么。"),
+        &dlg);
+    note->setWordWrap(true);
+    note->setObjectName(QStringLiteral("hintLabel"));
+    form->addRow(QString(), note);
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addLayout(form);
+    lay->addWidget(bb);
+    dlg.resize(460, 220);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    std::vector<std::string> changes;
+    std::string why;
+    if (!ladderapp::ReplaceDevice(
+            m_doc, size_t(index), typeCombo->currentData().toString().toStdString(),
+            &changes, why)) {
+        QMessageBox::warning(this, tr("替换设备"),
+                             tr("换不了：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    setDirty(true);
+    m_explorer->Rebuild(m_doc);
+    QString msg = tr("设备「%1」已替换。").arg(QString::fromStdString(d.name));
+    if (!changes.empty()) {
+        QStringList lines;
+        for (const auto& c : changes) lines << QString::fromStdString(c);
+        msg += tr("\n以下内容跟着变了：\n%1").arg(lines.join(QStringLiteral("\n")));
+    }
+    QMessageBox::information(this, tr("替换设备"), msg);
+}
+
+void EditorWindow::addDevice()
+{
+    std::vector<const ladderapp::DeviceTypeInfo*> types;
+    for (const auto& t : ladderapp::DeviceTypes())
+        if (t.plc) types.push_back(&t);
+    if (types.empty()) {
+        QMessageBox::information(this, tr("插入设备"),
+                                 tr("设备存储库里没有可用的 PLC 类型。"));
+        return;
+    }
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("插入设备"));
+    auto* form = new QFormLayout;
+    const int n = int(ladderapp::EffectiveDevices(m_doc.devices).size());
+    // Not translated on purpose: the device name is an identifier written into the
+    // project file (and referenced by activeDevice), so it must not follow the UI
+    // language.
+    auto* nameEdit = new QLineEdit(QStringLiteral("Device %1").arg(n + 1), &dlg);
+    nameEdit->setObjectName(QStringLiteral("deviceName"));
+    form->addRow(tr("设备名"), nameEdit);
+    auto* typeCombo = new QComboBox(&dlg);
+    typeCombo->setObjectName(QStringLiteral("deviceTypeCombo"));
+    for (const auto* t : types) {
+        typeCombo->addItem(
+            QString::fromStdString(t->label + "  ·  " + t->vendor + " " + t->version),
+            QString::fromStdString(t->id));
+    }
+    form->addRow(tr("类型"), typeCombo);
+    auto* note = new QLabel(
+        tr("每台设备有自己的程序与 I/O 组态：新设备从空白程序和默认组态起步，"
+           "不复制当前设备的程序。插完右键它选「设为活动设备」开始编辑。"),
+        &dlg);
+    note->setWordWrap(true);
+    note->setObjectName(QStringLiteral("hintLabel"));
+    form->addRow(QString(), note);
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addLayout(form);
+    lay->addWidget(bb);
+    dlg.resize(440, 240);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    std::string why;
+    if (!ladderapp::AddDevice(m_doc, nameEdit->text().toStdString(),
+                              typeCombo->currentData().toString().toStdString(), why)) {
+        QMessageBox::warning(this, tr("插入设备"),
+                             tr("插不进来：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    setDirty(true);
+    m_explorer->Rebuild(m_doc);
+}
+
+void EditorWindow::removeDevice(int index)
+{
+    const std::vector<ladderapp::DeviceInstance> devs =
+        ladderapp::EffectiveDevices(m_doc.devices);
+    if (index < 0 || index >= int(devs.size())) return;
+    const QString name = QString::fromStdString(devs[size_t(index)].name);
+    if (QMessageBox::question(
+            this, tr("删除设备"),
+            tr("从工程里删除设备「%1」？\n它的程序（POU、任务、报警、配方、画面）与"
+               "I/O 组态会一起删除，其他设备不受影响。此操作不能撤销。")
+                .arg(name)) != QMessageBox::Yes)
+        return;
+    std::string why;
+    if (!ladderapp::RemoveDevice(m_doc, size_t(index), why)) {
+        QMessageBox::warning(this, tr("删除设备"),
+                             tr("删不掉：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    setDirty(true);
+    m_explorer->Rebuild(m_doc);
+}
+
+void EditorWindow::setActiveDevice(int index)
+{
+    if (!confirmSwitchLoadedContext()) return;
+    const std::vector<ladderapp::DeviceInstance> devs =
+        ladderapp::EffectiveDevices(m_doc.devices);
+    if (index < 0 || index >= int(devs.size())) return;
+    const QString name = QString::fromStdString(devs[size_t(index)].name);
+    // The open POU tabs are the truth for the device being left: flush them into the
+    // document first, otherwise the switch captures a stale program and the edits
+    // disappear with the tabs (same rule as switching applications).
+    syncEditorsToDoc();
+    std::string why;
+    if (!ladderapp::SetActiveDevice(m_doc, size_t(index), why)) {
+        QMessageBox::warning(this, tr("设为活动设备"),
+                             tr("切不过去：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    // The whole device context changed underneath every tab (program + I/O
+    // configuration), so reload exactly like opening a project.
+    loadFromDoc();
+    setDirty(true);
+    const std::vector<ladderapp::DeviceInstance> after =
+        ladderapp::EffectiveDevices(m_doc.devices);
+    if (index < int(after.size())) {
+        const ladderapp::DeviceInstance& d = after[size_t(index)];
+        // Fill the address only, do not connect: switching the download target is not the
+        // same as reaching it.
+        if (m_devicePage != nullptr) {
+            const QString host = QString::fromStdString(ladderapp::DeviceHost(d));
+            if (!host.isEmpty())
+                m_devicePage->SetTargetAddress(host, ladderapp::DevicePort(d));
+        }
+        statusBar()->showMessage(tr("活动设备：%1（下载目标）").arg(name), 6000);
+    }
+}
+
+void EditorWindow::showDeviceRepository()
+{
+    DeviceRepositoryDialog dlg(this);
+    dlg.exec();
+    if (dlg.Changed()) {
+        // The repository changed: devices that showed "unknown type" may now be known.
+        // The project itself is untouched.
+        m_explorer->Rebuild(m_doc);
+    }
+}
+
+void EditorWindow::scanDevices()
+{
+    DeviceScanDialog dlg(this);
+    const std::vector<ladderapp::DeviceInstance> devs =
+        ladderapp::EffectiveDevices(m_doc.devices);
+    if (!devs.empty()) {
+        const ladderapp::DeviceInstance& active =
+            devs[size_t(ladderapp::EffectiveActiveDeviceIndex(m_doc))];
+        const int port = ladderapp::DevicePort(active);
+        if (port > 0) dlg.SetDefaultPort(port);
+    }
+    if (dlg.exec() != QDialog::Accepted) return;
+    const DeviceScanner::Result r = dlg.Selected();
+
+    if (dlg.WantsUseAddress()) {
+        if (m_devicePage != nullptr) {
+            m_devicePage->SetTargetAddress(r.host, r.port);
+            openDeviceManager();
+        }
+        statusBar()->showMessage(
+            tr("连接地址已填入设备管理器：%1:%2").arg(r.host).arg(r.port), 6000);
+        return;
+    }
+    if (!dlg.WantsAddDevice()) return;
+
+    // A found controller is added as this product's controller: the scan reports a
+    // product/model, not a description id, so claiming "it is type X" would be a guess.
+    int n = int(devs.size());
+    QString name;
+    for (int i = 1; i <= 1000; ++i) {
+        name = QStringLiteral("Device %1").arg(n + i);
+        bool taken = false;
+        for (const auto& d : devs) {
+            if (QString::fromStdString(d.name).compare(name, Qt::CaseInsensitive) == 0)
+                taken = true;
+        }
+        if (!taken) break;
+    }
+    std::string why;
+    if (!ladderapp::AddDevice(m_doc, name.toStdString(), "ladderapp.plc", why)) {
+        QMessageBox::warning(this, tr("扫描设备"),
+                             tr("加不进来：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    std::vector<ladderapp::DeviceInstance> after =
+        ladderapp::EffectiveDevices(m_doc.devices);
+    if (!ladderapp::SetDeviceAddress(after.back(), r.host.toStdString(), int(r.port),
+                                     why)) {
+        QMessageBox::warning(this, tr("扫描设备"),
+                             tr("地址不能用：%1").arg(QString::fromStdString(why)));
+    } else {
+        m_doc.devices = std::move(after);
+    }
+    setDirty(true);
+    m_explorer->Rebuild(m_doc);
+    statusBar()->showMessage(
+        tr("已添加设备「%1」→ %2:%3（右键它选「设为活动设备」）")
+            .arg(name)
+            .arg(r.host)
+            .arg(r.port),
+        8000);
+}
+
+void EditorWindow::addApplication()
+{
+    const int n = int(ladderapp::EffectiveApplications(m_doc.applications).size());
+    bool ok = false;
+    const QString name =
+        QInputDialog::getText(this, tr("添加应用"), tr("应用名："), QLineEdit::Normal,
+                              QStringLiteral("App%1").arg(n + 1), &ok)
+            .trimmed();
+    if (!ok || name.isEmpty()) return;
+    std::string why;
+    if (!ladderapp::AddApplication(m_doc, name.toStdString(), why)) {
+        QMessageBox::warning(this, tr("添加应用"),
+                             tr("加不进来：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    setDirty(true);
+    m_explorer->Rebuild(m_doc);
+    statusBar()->showMessage(
+        tr("已添加应用「%1」（未装载：右键它选「设为活动应用」切换）").arg(name), 8000);
+}
+
+void EditorWindow::removeApplication(int index)
+{
+    const std::vector<ladderapp::ApplicationInstance> apps =
+        ladderapp::EffectiveApplications(m_doc.applications);
+    if (index < 0 || index >= int(apps.size())) return;
+    const QString name = QString::fromStdString(apps[size_t(index)].name);
+    if (QMessageBox::question(
+            this, tr("删除应用"),
+            tr("删除应用「%1」及其程序（POU、任务、报警、配方、画面）？\n"
+               "此操作不能撤销。")
+                .arg(name)) != QMessageBox::Yes)
+        return;
+    std::string why;
+    if (!ladderapp::RemoveApplication(m_doc, size_t(index), why)) {
+        QMessageBox::warning(this, tr("删除应用"),
+                             tr("删不掉：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    setDirty(true);
+    m_explorer->Rebuild(m_doc);
+}
+
+void EditorWindow::renameApplication(int index)
+{
+    const std::vector<ladderapp::ApplicationInstance> apps =
+        ladderapp::EffectiveApplications(m_doc.applications);
+    if (index < 0 || index >= int(apps.size())) return;
+    const QString old = QString::fromStdString(apps[size_t(index)].name);
+    bool ok = false;
+    const QString name =
+        QInputDialog::getText(this, tr("重命名应用"), tr("应用名："), QLineEdit::Normal,
+                              old, &ok)
+            .trimmed();
+    if (!ok || name.isEmpty() || name == old) return;
+    std::string why;
+    if (!ladderapp::RenameApplication(m_doc, size_t(index), name.toStdString(), why)) {
+        QMessageBox::warning(this, tr("重命名应用"),
+                             tr("这个应用名不能用：%1")
+                                 .arg(QString::fromStdString(why)));
+        return;
+    }
+    setDirty(true);
+    m_explorer->Rebuild(m_doc);
+}
+
+void EditorWindow::setActiveApplication(int index)
+{
+    if (!confirmSwitchLoadedContext()) return;
+    const std::vector<ladderapp::ApplicationInstance> apps =
+        ladderapp::EffectiveApplications(m_doc.applications);
+    if (index < 0 || index >= int(apps.size())) return;
+    const QString name = QString::fromStdString(apps[size_t(index)].name);
+    // The open POU tabs are the truth for the *current* application: flush them into
+    // the document first, otherwise the switch would capture a stale program and the
+    // edits would disappear with the tabs.
+    syncEditorsToDoc();
+    std::string why;
+    if (!ladderapp::SetActiveApplication(m_doc, size_t(index), why)) {
+        QMessageBox::warning(this, tr("切换应用"),
+                             tr("切不过去：%1").arg(QString::fromStdString(why)));
+        return;
+    }
+    // Reload everything (tabs, tree, compile state) exactly like opening a project:
+    // the loaded application changed underneath every tab.
+    loadFromDoc();
+    setDirty(true);
+    statusBar()->showMessage(tr("已装载应用「%1」").arg(name), 6000);
+}
+
 void EditorWindow::openDeviceManager()
 {
-    if (m_devicePage == nullptr) {
+    DeviceManager* dm = ensureDeviceManager();
+    int index = m_tabs->indexOf(dm);
+    if (index < 0) {
+        index = m_tabs->addTab(dm, AppIcons::Get(QStringLiteral("device")), tr("Device"));
+        m_tabs->setTabToolTip(
+            index, tr("设备管理器 · 经 LA1 协议连接 LadderRuntime"
+                      "（通信设置 / 系统设置 / 状态 / 信息 / 日志）"));
+    }
+    m_tabs->setCurrentIndex(index);
+}
+
+DeviceManager* EditorWindow::ensureDeviceManager()
+{
+    if (m_devicePage != nullptr) return m_devicePage;
+    {
         m_devicePage = new DeviceManager(this);
         connect(m_devicePage, &DeviceManager::connectionChanged,
                 this, &EditorWindow::onDeviceConnectionChanged);
@@ -5075,15 +5959,30 @@ void EditorWindow::openDeviceManager()
                     statusBar()->showMessage(text, ok ? 6000 : 10000);
                     m_msgs->AddMessage(ok ? MessagePanel::Info : MessagePanel::Error, text);
                 });
-        const int index = m_tabs->addTab(
-            m_devicePage, AppIcons::Get(QStringLiteral("device")),
-            tr("Device"));
-        m_tabs->setTabToolTip(
-            index, tr("设备管理器 · 经 LA1 协议连接 LadderRuntime"
-                      "（通信设置 / 系统设置 / 状态 / 信息 / 日志）"));
+        // 「故障诊断」页双击带行号的条目 -> 与消息面板同一条定位通路
+        // （locateDiagnostic）。诊断的 source 是 POU 名、line 是源码行；
+        // line<=0 的系统级诊断 DeviceManager 不发这个信号。
+        connect(m_devicePage, &DeviceManager::jumpToSource, this,
+                [this](const QString& source, int line) {
+                    locateDiagnostic(source, line, QString());
+                });
+        // The scan dialog needs the project (to add a found controller as a device), so
+        // the page only asks for it.
+        connect(m_devicePage, &DeviceManager::scanRequested, this,
+                &EditorWindow::scanDevices);
+        // Trace 定义属于应用、随工程保存：页面向宿主取当前配置，并在「应用配置」时
+        // 写回 m_doc。闭包读 m_doc 而不是拷贝，换工程/切应用后不需要重新接线。
+        m_devicePage->SetTraceSettingsProvider(
+            [this] { return m_doc.trace; });
+        m_devicePage->SetTraceSettingsSaver([this](const ladderapp::TraceSettings& s) {
+            m_doc.trace = s;
+            setDirty(true);
+            // The tree label carries the sampled-variable count; keep it in step with
+            // the object the user just applied (even while offline).
+            if (m_explorer != nullptr) m_explorer->Rebuild(m_doc);
+        });
     }
-    const int index = m_tabs->indexOf(m_devicePage);
-    if (index >= 0) m_tabs->setCurrentIndex(index);
+    return m_devicePage;
 }
 
 void EditorWindow::closeDeviceTab()
@@ -5170,6 +6069,10 @@ void EditorWindow::rebuildTabsFromDoc()
     closeNetTopologyTab();
     // 本地高速IO 同理：旧工程的通道占用/滤波/停止输出不跟着页签留到新工程上
     closeHsioTab();
+    // 报警 / 配方 / 可视化同属工程内容：页签里的草稿不能跨工程存活
+    closeAlarmsTab();
+    closeRecipesTab();
+    closeVisualizationTab();
     if (m_globalsW != nullptr)
         m_globalsW->Reload(m_doc.globals);
     if (m_tasksW != nullptr) {
@@ -5945,6 +6848,8 @@ void EditorWindow::onMonitorVars(const std::map<std::string, long long>& values,
                 }
             }
             se->SetLiveSteps(live);
+            // 在线监视态（CalcActiveTransOnly 的 <转换>__ 监视格只在在线时出现）
+            se->SetOnlineActive(!values.empty());
             // accumulated time of active steps (CODESYS "step online time"): the _t_ slots in the same frame snapshot
             se->SetLiveStepTimes(LiveSfcStepTimes(kv.first, live, values));
             // 转换条件真值着色（空快照时正则匹配为空集，顺带取消高亮）
@@ -5971,8 +6876,12 @@ void EditorWindow::onMonitorVars(const std::map<std::string, long long>& values,
     // 前缀是 _F_（见 SfcFlagVarName），与步状态槽 _X_ 不会混。
     if (m_sfcFlags != nullptr) {
         QString sfcPou;
-        if (qobject_cast<SfcEditor*>(activePageEditor()) != nullptr)
+        QSet<QString> unused;
+        if (auto* se = qobject_cast<SfcEditor*>(activePageEditor())) {
             sfcPou = activePou;
+            unused = se->DisabledFlagNames();
+        }
+        m_sfcFlags->SetUnusedFlags(unused);
         m_sfcFlags->FeedFrame(sfcPou, values, text);
     }
 
@@ -6983,8 +7892,21 @@ QPixmap EditorWindow::currentGraphPixmap(QString* why, QVector<QRect>* keepOut) 
         return pm.isNull() ? empty(tr("CFC 图是空的：没有可导出的内容。")) : pm;
     }
     if (MainControl* mc = activeLdControl()) {         // LD page
-        QWidget* canvas = ladderCanvasOf(mc);
+        DrawWidget* canvas = ladderCanvasOf(mc);
         const QPixmap pm = canvas != nullptr ? canvas->grab() : QPixmap();
+        // 打印分幅的坐标避让：元件/走线/表头文字框从画布同一份几何导出
+        //（内容坐标 × 缩放 = 视口逻辑像素 × DPR = 导出位图像素）。grab() 已
+        // 触发过一趟绘制，登记表是这一幅图的。
+        if (keepOut != nullptr && canvas != nullptr && !pm.isNull()) {
+            const qreal dpr = pm.devicePixelRatio();
+            for (const QRect& r : canvas->ContentKeepOutRects()) {
+                const QRect v = canvas->ToWidget(r);
+                keepOut->append(
+                    QRect(qRound(v.left() * dpr), qRound(v.top() * dpr),
+                          qRound(v.width() * dpr), qRound(v.height() * dpr))
+                        .adjusted(-1, -1, 1, 1));
+            }
+        }
         return pm.isNull() ? empty(tr("画布渲染失败（拿不到整幅图）。")) : pm;
     }
     return empty(tr("当前页没有可导出的图形（梯形图/功能块图/SFC/CFC）：先切到图形页再试。"));
@@ -8860,25 +9782,57 @@ void EditorWindow::clearDevicePersistent()
 }
 
 //-----------------------------------------------------------------------------
-// 符号配置页签（对外导出符号清单，只读视图）
+// 符号配置页签（对外导出符号清单 + 导出勾选；清单本身随声明自动生成，不可手填）
 //-----------------------------------------------------------------------------
 void EditorWindow::openSymbolsTab()
 {
+    // 结构体/数组符号能不能展开成子节点，取决于工程 TYPE 表（含 {#include} 展开）。
+    // 类型段有错时页面只是不展开，并在类型列 tooltip 里说明 —— 不假装符号没有成员。
+    auto loadTypes = [this](ladderapp::StTypeTable* out) {
+        QString incErr;
+        std::vector<ladderapp::StError> errs;
+        return LoadProjectTypeTable(m_doc, ProjDirOf(m_filePath), *out, &incErr, &errs);
+    };
     if (m_symbolsPage != nullptr) {
-        m_symbolsW->Reload(m_doc);   // 声明表/组态可能刚改过：重开即重算
+        ladderapp::StTypeTable types;
+        const bool ok = loadTypes(&types);
+        m_symbolsW->Reload(m_doc, ok ? &types : nullptr);   // 声明表/组态可能刚改过
         m_tabs->setCurrentWidget(m_symbolsPage);
         return;
     }
     syncEditorsToDoc();
-    auto* w = new SymbolConfigDialog(m_doc, nullptr, /*embedded=*/true);
-    connect(w, &SymbolConfigDialog::reloadRequested, this, [this, w] {
+    ladderapp::StTypeTable types;
+    const bool typesOk = loadTypes(&types);
+    auto* w = new SymbolConfigDialog(m_doc, typesOk ? &types : nullptr, nullptr,
+                                     /*embedded=*/true);
+    connect(w, &SymbolConfigDialog::reloadRequested, this, [this, w, loadTypes] {
         syncEditorsToDoc();
-        w->Reload(m_doc);
+        ladderapp::StTypeTable fresh;
+        const bool ok = loadTypes(&fresh);
+        w->Reload(m_doc, ok ? &fresh : nullptr);
     });
+    // 导出勾选 + 读写权限一起写回工程：三个名单只影响对外发布通道
+    // （OPC UA 的 Vars 节点 / GetMap 的 opcua.nodes），不动程序与 Modbus 地址表。
+    connect(w, &SymbolConfigDialog::symbolConfigChanged, this,
+            [this](const QStringList& exclude, const QStringList& readOnly,
+                   const QStringList& readWrite) {
+                ladderapp::SymbolExportConfig cfg;
+                for (const QString& s : exclude) cfg.exclude.push_back(s.toStdString());
+                for (const QString& s : readOnly) cfg.readOnly.push_back(s.toStdString());
+                for (const QString& s : readWrite)
+                    cfg.readWrite.push_back(s.toStdString());
+                if (cfg.exclude == m_doc.symbols.exclude &&
+                    cfg.readOnly == m_doc.symbols.readOnly &&
+                    cfg.readWrite == m_doc.symbols.readWrite)
+                    return;   // 无实质变化（重建表时的回声不算改动）
+                m_doc.symbols = std::move(cfg);
+                setDirty(true);   // 随工程保存，下载到设备后重建地址空间生效
+            });
     const int index = m_tabs->addTab(w, AppIcons::Get(QStringLiteral("symbol")),
                                      kSymbolsTabName);
     m_tabs->setTabToolTip(
-        index, tr("对外导出符号（OPC UA Vars 节点 / LA1 GetMap 地址表）· 随声明自动生成"));
+        index, tr("对外导出符号（OPC UA Vars 节点 / LA1 GetMap 节点表）· 勾选发布 + 读写权限；"
+                  "结构体/数组展开成子节点"));
     m_tabs->setCurrentIndex(index);
     m_symbolsPage = w;
     m_symbolsW = w;
@@ -8893,6 +9847,120 @@ void EditorWindow::closeSymbolsTab()
     m_symbolsPage->deleteLater();
     m_symbolsPage = nullptr;
     m_symbolsW = nullptr;
+}
+
+//-----------------------------------------------------------------------------
+// Alarms tab (definitions on the project side; live state lives on the device
+// manager's "Alarms" page)
+//-----------------------------------------------------------------------------
+void EditorWindow::openAlarmsTab()
+{
+    if (m_alarmsPage != nullptr) {
+        // Declaration table may have changed -> refresh the variable candidates.
+        m_alarmsW->Reload(m_doc);
+        m_tabs->setCurrentWidget(m_alarmsPage);
+        return;
+    }
+    syncEditorsToDoc();
+    auto* w = new AlarmConfigDialog(m_doc, nullptr, /*embedded=*/true);
+    connect(w, &AlarmConfigDialog::alarmsChanged, this,
+            [this](const ladderapp::AlarmConfig& cfg) {
+                m_doc.alarms = cfg;
+                setDirty(true);   // saved with the project; evaluated by the device after download
+            });
+    const int index = m_tabs->addTab(w, AppIcons::Get(QStringLiteral("alarm")),
+                                     kAlarmsTabName);
+    m_tabs->setTabToolTip(
+        index, tr("报警定义（随工程保存）：监视变量 / 条件 / 阈值 / 回差 / 延时 / 等级；"
+                  "活动状态与历史在设备管理器「报警」页"));
+    m_tabs->setCurrentIndex(index);
+    m_alarmsPage = w;
+    m_alarmsW = w;
+}
+
+void EditorWindow::closeAlarmsTab()
+{
+    if (m_alarmsPage == nullptr) return;
+    const int index = m_tabs->indexOf(m_alarmsPage);
+    if (index >= 0) m_tabs->removeTab(index);
+    m_alarmsPage->deleteLater();
+    m_alarmsPage = nullptr;
+    m_alarmsW = nullptr;
+}
+
+//-----------------------------------------------------------------------------
+// Recipes tab (read current values / write the whole recipe; LA1 GetVars/SetVars)
+//-----------------------------------------------------------------------------
+void EditorWindow::openRecipesTab()
+{
+    if (m_recipesPage != nullptr) {
+        if (!m_recipesW->HasUnappliedEdits()) m_recipesW->Reload(m_doc);
+        m_tabs->setCurrentWidget(m_recipesPage);
+        return;
+    }
+    syncEditorsToDoc();
+    auto* w = new RecipeDialog(m_doc, ensureDeviceManager(), nullptr, /*embedded=*/true);
+    connect(w, &RecipeDialog::recipesChanged, this,
+            [this](const ladderapp::RecipeConfig& cfg) {
+                m_doc.recipes = cfg;
+                setDirty(true);
+            });
+    const int index = m_tabs->addTab(w, AppIcons::Get(QStringLiteral("recipe")),
+                                     kRecipesTabName);
+    m_tabs->setTabToolTip(
+        index, tr("配方（随工程保存）：配方组共享一张参数表，组内每条配方是一组值；"
+                  "可读取设备当前值，也可把一条配方写入设备"));
+    m_tabs->setCurrentIndex(index);
+    m_recipesPage = w;
+    m_recipesW = w;
+}
+
+void EditorWindow::closeRecipesTab()
+{
+    if (m_recipesPage == nullptr) return;
+    const int index = m_tabs->indexOf(m_recipesPage);
+    if (index >= 0) m_tabs->removeTab(index);
+    m_recipesPage->deleteLater();
+    m_recipesPage = nullptr;
+    m_recipesW = nullptr;
+}
+
+//-----------------------------------------------------------------------------
+// Visualization tab (page editing + online preview; no WebVisu)
+//-----------------------------------------------------------------------------
+void EditorWindow::openVisualizationTab()
+{
+    if (m_visuPage != nullptr) {
+        m_visuW->Reload(m_doc);
+        m_tabs->setCurrentWidget(m_visuPage);
+        return;
+    }
+    syncEditorsToDoc();
+    auto* w = new VisualizationDialog(m_doc, ensureDeviceManager(), nullptr,
+                                      /*embedded=*/true);
+    connect(w, &VisualizationDialog::visualizationChanged, this,
+            [this](const ladderapp::VisualizationConfig& cfg) {
+                m_doc.visualizations = cfg;
+                setDirty(true);
+            });
+    const int index = m_tabs->addTab(w, AppIcons::Get(QStringLiteral("visu")),
+                                     kVisuTabName);
+    m_tabs->setTabToolTip(
+        index, tr("可视化画面（随工程保存）：拖元素布画面、绑变量；勾「在线预览」按 500ms "
+                  "轮询设备值（报警表/横幅轮询 GetAlarms），按钮点击写一次值"));
+    m_tabs->setCurrentIndex(index);
+    m_visuPage = w;
+    m_visuW = w;
+}
+
+void EditorWindow::closeVisualizationTab()
+{
+    if (m_visuPage == nullptr) return;
+    const int index = m_tabs->indexOf(m_visuPage);
+    if (index >= 0) m_tabs->removeTab(index);
+    m_visuPage->deleteLater();
+    m_visuPage = nullptr;
+    m_visuW = nullptr;
 }
 
 //-----------------------------------------------------------------------------
@@ -9142,14 +10210,17 @@ void EditorWindow::checkSyntax()
         if (!LoadProjectTypeTable(m_doc, ProjDirOf(m_filePath), types, &incErr, &terrs)) {
             if (!incErr.isEmpty()) {
                 m_msgs->AddMessage(MessagePanel::Error,
-                                   tr("类型: %1").arg(incErr.trimmed()), kTypesTabName);
+                                   tr("类型: %1").arg(incErr.trimmed()),
+                                   kTypesTabName, 0, QString(),
+                                   MessagePanel::Precompile);
                 ++errCount;
             }
             for (const auto& e : terrs) {
                 m_msgs->AddMessage(MessagePanel::Error,
                                    tr("类型(%1): %2").arg(e.line).arg(
                                        QString::fromStdString(e.message)),
-                                   kTypesTabName, e.line);
+                                   kTypesTabName, e.line, QString(),
+                                   MessagePanel::Precompile);
                 ++errCount;
             }
         }
@@ -9167,7 +10238,8 @@ void EditorWindow::checkSyntax()
             for (const auto& d : cfgInc.diags()) {
                 m_msgs->AddMessage(MessagePanel::Error,
                                    tr("配置: %1").arg(QString::fromStdString(d.message)),
-                                   kConfigTabName);
+                                   kConfigTabName, 0, QString(),
+                                   MessagePanel::Precompile);
                 ++errCount;
             }
         } else {
@@ -9179,7 +10251,8 @@ void EditorWindow::checkSyntax()
                     const auto [line, msg] =
                         StDiagEntry(cfgInc, e.line, e.col,
                                     QString::fromStdString(e.message));
-                    m_msgs->AddMessage(MessagePanel::Error, msg, kConfigTabName, line);
+                    m_msgs->AddMessage(MessagePanel::Error, msg, kConfigTabName,
+                                       line, QString(), MessagePanel::Precompile);
                     ++errCount;
                 }
             }
@@ -9208,7 +10281,8 @@ void EditorWindow::checkSyntax()
                                        p->language)));
                 if (why.isEmpty()) continue;
                 const auto [line, msg] = StDiagEntry(cfgInc, in->line, in->col, why);
-                m_msgs->AddMessage(MessagePanel::Error, msg, kConfigTabName, line);
+                m_msgs->AddMessage(MessagePanel::Error, msg, kConfigTabName,
+                                   line, QString(), MessagePanel::Precompile);
                 ++errCount;
             }
         }
@@ -9249,12 +10323,12 @@ void EditorWindow::checkSyntax()
         const QString elem =
             i < fb.errorElements.size() ? fb.errorElements[i] : QString();
         m_msgs->AddMessage(MessagePanel::Error, tr("%1(%2): %3").arg(pouName).arg(line).arg(msg),
-                           pouName, line, elem);
+                           pouName, line, elem, MessagePanel::Precompile);
         ++errCount;
     }
     for (const auto& [pouName, line, msg] : fb.warnings)
         m_msgs->AddMessage(MessagePanel::Warning, tr("%1(%2): %3").arg(pouName).arg(line).arg(msg),
-                           pouName, line);
+                           pouName, line, QString(), MessagePanel::Precompile);
     const std::map<std::string, PouBuild>& fbBuilds = fb.builds;
     const ladderapp::StPouCatalog& catalog = fb.catalog;
     const std::map<std::string, ladderapp::StLinkedPou>& linked = fb.linked;
@@ -9272,7 +10346,8 @@ void EditorWindow::checkSyntax()
                                    .arg(QString::fromStdString(p.name))
                                    .arg(line)
                                    .arg(msg),
-                               QString::fromStdString(p.name), line);
+                               QString::fromStdString(p.name), line, QString(),
+                               MessagePanel::Precompile);
             ++errCount;
         }
         if (!b.ok) continue;
@@ -9287,7 +10362,8 @@ void EditorWindow::checkSyntax()
                 m_msgs->AddMessage(MessagePanel::Error,
                                    tr("ST_CALL 引用了不存在或未编译的 POU '%1'")
                                        .arg(QString::fromStdString(op.name1)),
-                                   QString::fromStdString(ldName), 0);
+                                   QString::fromStdString(ldName), 0, QString(),
+                                   MessagePanel::Precompile);
                 ++errCount;
                 continue;
             }
@@ -9300,7 +10376,7 @@ void EditorWindow::checkSyntax()
     }
     // LD 段的链接期校验：未定义被调 / 调用环 / 重复形参 / FB 缺实例名
     for (const auto& [ldName, ldOpVec] : ldOps)
-        errCount += CheckLink(ldName, ldOpVec, linked, m_msgs);
+        errCount += CheckLink(ldName, ldOpVec, linked, m_msgs, MessagePanel::Precompile);
 
     // 外部变量带类型：IL 的声明表要靠类型做分流，ST/SFC 只用名字（列表内容与
     // 只有名字时逐字节一致，顺序也保持 extSet 的顺序）
@@ -9346,7 +10422,8 @@ void EditorWindow::checkSyntax()
                                    .arg(QString::fromStdString(pou->name))
                                    .arg(line)
                                    .arg(b.errors[i].second),
-                               QString::fromStdString(pou->name), line, elem);
+                               QString::fromStdString(pou->name), line, elem,
+                               MessagePanel::Precompile);
             ++errCount;
         }
         {
@@ -9367,23 +10444,27 @@ void EditorWindow::checkSyntax()
                                    .arg(QString::fromStdString(pou->name))
                                    .arg(line)
                                    .arg(msg),
-                               QString::fromStdString(pou->name), line);
+                               QString::fromStdString(pou->name), line, QString(),
+                               MessagePanel::Precompile);
         // {disable code generation} 的 PROGRAM 没有执行体：装载期不接受它当执行段
         if (b.ok && b.declarationOnly) {
             m_msgs->AddMessage(MessagePanel::Error,
                                tr("PROGRAM 只有声明没有实现（源码位于 {disable code "
                                   "generation} 段内），不能作为执行段装入"),
-                               QString::fromStdString(pou->name), 0);
+                               QString::fromStdString(pou->name), 0, QString(),
+                               MessagePanel::Precompile);
             ++errCount;
         }
         // 链接期错误（未定义被调 POU / 调用环 / 重复形参 / FB 缺实例名）在这里就要
         // 报出来：语法过但展不开，装载阶段同样会 rc=3 失败，编辑器不能显示"通过"。
-        if (b.ok) errCount += CheckLink(pou->name, b.ops, linked, m_msgs);
+        if (b.ok) errCount += CheckLink(pou->name, b.ops, linked, m_msgs,
+                                        MessagePanel::Precompile);
     }
 
     if (errCount == 0) {
         m_msgs->AddMessage(MessagePanel::Info,
-                           tr("语法检查通过（%1 个 POU）").arg(m_doc.pous.size()));
+                           tr("语法检查通过（%1 个 POU）").arg(m_doc.pous.size()),
+                           QString(), 0, QString(), MessagePanel::Precompile);
         statusBar()->showMessage(tr("语法检查通过"), 5000);
     } else {
         statusBar()->showMessage(tr("语法检查：%1 个错误").arg(errCount), 5000);
@@ -10495,8 +11576,16 @@ bool EditorWindow::openPouSourceFromCanvas(const QString& pouName)
 void EditorWindow::collectBreakpoints()
 {
     if (!m_dbg || !m_dbg->Active()) return;
-    m_dbg->SetBreakpoints(breakpointDocLines());
-    m_dbg->SetElementBreakpoints(elementBreakpoints());
+    // 一次性断点（运行到光标/单步到此）与常驻断点折叠进同一张表：解释器只认
+    // (seg,pc)，两张表分开推会互相覆盖（SetBreakpoints 是整体替换）。
+    m_dbg->SetBreakpoints(breakpointDocLines() + m_oneShotLines);
+    QHash<QString, QStringList> elems = elementBreakpoints();
+    for (auto it = m_oneShotElements.cbegin(); it != m_oneShotElements.cend(); ++it) {
+        QStringList& dst = elems[it.key()];
+        for (const QString& k : it.value())
+            if (!dst.contains(k)) dst.append(k);
+    }
+    m_dbg->SetElementBreakpoints(elems);
 }
 
 // canvas element breakpoints: grouped by POU name (every chart names its nodes "n3"; without the POU
@@ -10911,6 +12000,10 @@ void EditorWindow::startDebug()
 void EditorWindow::stopDebug()
 {
     stopDebugFreeRun();
+    // 会话收尾：一次性断点直接丢表，不重折 —— 本机解释器随后 Reset，设备侧由
+    // stopRemoteDebug 清空整张断点表，两边都没有"留着下一轮生效"的入口。
+    m_oneShotLines.clear();
+    m_oneShotElements.clear();
     // 设备调试的"停止"= 退出调试会话（清设备断点、停轮询），**不**改变设备的运行
     // 状态：机器是停是走是现场的事，退出调试顺手把它启动起来太危险。
     if (m_dbgMode == DbgMode::Remote) {
@@ -10984,6 +12077,178 @@ void EditorWindow::debugStepLine()
     if (!m_dbg || !m_dbg->Active()) return;
     stopDebugFreeRun();  // same: stop the loop, then one line
     m_dbg->StepLine();
+}
+
+//-----------------------------------------------------------------------------
+// 运行到光标 / 画布单步到此（CODESYS 的 Run to cursor 与 FBD 画布"单步到此"）
+//
+// 形态 = 一次性断点 + 继续。与"打一个断点再按继续"的差别全在"一次性"上：
+// gutter 和断点表里不会出现用户没打过的点（落了还得记得撤，而这两个入口从来都是
+// 用完就走的）。命中暂停（onDebugPaused / applyRemoteDebugStatus 的暂停分支）或
+// 停止调试即撤，撤的时候按当前那条路重折一遍断点表。
+//
+// 两条路共用同一套一次性表，各自折叠进自己的下发：本机走 collectBreakpoints，
+// 设备走 sendBreakpointsToDevice（那里已经把一次性表并进 (seg,pc) 折叠）。
+//
+// 下发前必须问"这个落点真有一个可停的 Op"（StDebugger::DocLineMapsToOp /
+// ElementMapsToOp，设备侧直接查 m_devDbgImage）：注释、空行、声明行、纯数据源、
+// 展开后无主的键都没有落点，发了也白等 —— 本机自由运行会一直跑，设备侧永远等不到
+// 暂停，用户看到的是"点了没反应"。
+//-----------------------------------------------------------------------------
+void EditorWindow::runToCursorText()
+{
+    if (m_dbgMode == DbgMode::None) {
+        statusBar()->showMessage(
+            tr("运行到光标要在调试会话里用：先在调试面板「启动调试」"), 5000);
+        return;
+    }
+    const QString pou = currentPouName();
+    const auto it = m_pouTabs.find(pou);
+    if (pou.isEmpty() || it == m_pouTabs.end()) {
+        statusBar()->showMessage(tr("运行到光标只对 ST/IL 页签有效（以光标所在行为准）"),
+                                 5000);
+        return;
+    }
+    int relLine = -1;
+    if (auto* sp = qobject_cast<StPouEditor*>(it->second.editor)) {
+        if (sp->Body() != nullptr)
+            relLine = sp->Body()->textCursor().blockNumber() + 1;
+    } else if (auto* se = qobject_cast<StEditor*>(it->second.editor)) {
+        relLine = se->textCursor().blockNumber() + 1;
+    } else if (auto* ie = qobject_cast<IlEditor*>(it->second.editor)) {
+        relLine = ie->textCursor().blockNumber() + 1;
+    }
+    if (relLine <= 0) {
+        statusBar()->showMessage(tr("运行到光标只对 ST/IL 页签有效（以光标所在行为准）"),
+                                 5000);
+        return;
+    }
+    runToCursorAtLine(pou, relLine);
+}
+
+void EditorWindow::runToCursorAtLine(const QString& pou, int relLine)
+{
+    if (m_dbgMode == DbgMode::None) {
+        statusBar()->showMessage(
+            tr("运行到光标要在调试会话里用：先在调试面板「启动调试」"), 5000);
+        return;
+    }
+    // 相对行 -> 全局文档行：与断点折叠（breakpointDocLines）同一本行基账。远程态
+    // 的镜像编自"磁盘上那一份"（也就是下载那一份），行基仍按当前文档算 —— 工程
+    // 改过之后 invalidateRemoteImage 已经收掉了会话，能走到这里说明行基还有效。
+    std::map<std::string, int> base;
+    computeDocLineBase(m_doc, &base, nullptr);
+    const auto bit = base.find(pou.toStdString());
+    if (bit == base.end()) {
+        statusBar()->showMessage(
+            tr("这一页不在调试镜像里（成员/属性页暂不支持运行到光标）"), 5000);
+        return;
+    }
+    const int docLine = bit->second + relLine - 1;
+    bool maps = false;
+    if (m_dbgMode == DbgMode::Remote) {
+        if (!m_devDbgValid) {
+            statusBar()->showMessage(m_devDbgWhy.isEmpty()
+                                         ? tr("还没有可用的调试映射：先「下载」一次")
+                                         : m_devDbgWhy),
+                                     6000;
+            return;
+        }
+        for (const auto& lines : m_devDbgImage.opDocLines)
+            for (int line : lines)
+                if (line == docLine) { maps = true; break; }
+    } else if (m_dbg != nullptr && m_dbg->Active()) {
+        maps = m_dbg->DocLineMapsToOp(docLine);
+    }
+    if (!maps) {
+        statusBar()->showMessage(
+            tr("第 %1 行没有可停的执行点（注释/空行/声明行，或该语言没有指令映射）")
+                .arg(relLine),
+            6000);
+        return;
+    }
+    m_oneShotLines.insert(docLine);
+    if (m_dbgMode == DbgMode::Remote) {
+        sendBreakpointsToDevice();   // 一次性表已并进 (seg,pc) 折叠
+        devDebugControl(QStringLiteral("continue"));
+    } else {
+        collectBreakpoints();
+        debugContinue();
+    }
+    statusBar()->showMessage(
+        tr("运行到第 %1 行（一次性；命中即停，F5 可随时接手）").arg(relLine), 6000);
+}
+
+bool EditorWindow::stepToCanvasElement(const QString& pou, const QString& key,
+                                       QString* why)
+{
+    if (m_dbgMode == DbgMode::None) {
+        if (why != nullptr)
+            *why = tr("单步到此要在调试会话里用：先在调试面板「启动调试」");
+        return false;
+    }
+    if (pou.isEmpty() || key.isEmpty()) {
+        if (why != nullptr) *why = tr("这一枚没有可停的执行点（拿不到元素标识）");
+        return false;
+    }
+    bool maps = false;
+    if (m_dbgMode == DbgMode::Remote) {
+        if (!m_devDbgValid) {
+            if (why != nullptr)
+                *why = m_devDbgWhy.isEmpty() ? tr("还没有可用的调试映射：先「下载」一次")
+                                             : m_devDbgWhy;
+            return false;
+        }
+        maps = !ElementBreakpointOps(m_devDbgImage.opElements, m_devDbgImage.segPous,
+                                     pou, key)
+                    .empty();
+    } else if (m_dbg != nullptr && m_dbg->Active()) {
+        maps = m_dbg->ElementMapsToOp(pou, key);
+    }
+    if (!maps) {
+        // 纯数据源（var/out/输入元件）、展开后无主的键：画布上点得动，执行上没有
+        // 落点。说清楚比摆一个必然被拒的条目好，也比默默不反应好。
+        if (why != nullptr)
+            *why = tr("这一枚没有可停的执行点（纯数据源，或展开后不独占指令）");
+        return false;
+    }
+    QStringList& dst = m_oneShotElements[pou];
+    if (!dst.contains(key)) dst.append(key);
+    if (m_dbgMode == DbgMode::Remote) {
+        sendBreakpointsToDevice();
+        devDebugControl(QStringLiteral("continue"));
+    } else {
+        collectBreakpoints();
+        debugContinue();
+    }
+    statusBar()->showMessage(
+        tr("单步到这一枚（一次性；命中即停，F5 可随时接手）"), 6000);
+    return true;
+}
+
+// 三张画布（FBD/SFC/CFC）右键「单步到此」的共用落点：画布只交出"落点那枚的本地 id"，
+// POU 归属与落点校验都在 stepToCanvasElement 一处，被拒时把它的原因摆到状态栏
+// （画布自己不复算第二套"哪一枚能停"）。
+void EditorWindow::onCanvasStepToElement(const QString& pou, const QString& key)
+{
+    QString why;
+    if (!stepToCanvasElement(pou, key, &why))
+        statusBar()->showMessage(why, 6000);
+}
+
+void EditorWindow::clearOneShotRun()
+{
+    if (m_oneShotLines.isEmpty() && m_oneShotElements.isEmpty()) return;
+    m_oneShotLines.clear();
+    m_oneShotElements.clear();
+    // 撤了一次性断点要重折：本机把解释器的断点表换回常驻集；设备把 (seg,pc) 集
+    // 重发一遍（不重发的话一次性断点还留在设备上，下一拍它还会停，而界面上那一行
+    // 已经没有断点了 —— 暂停落在"没有断点的地方"比不暂停更难查）。
+    if (m_dbgMode == DbgMode::Remote) {
+        if (m_devDbgValid) sendBreakpointsToDevice();
+    } else if (m_dbg != nullptr && m_dbg->Active()) {
+        collectBreakpoints();
+    }
 }
 
 void EditorWindow::clearPauseHighlights()
@@ -11060,6 +12325,7 @@ bool EditorWindow::highlightPauseElement(const QString& pou, const QString& elem
 void EditorWindow::onDebugPaused(int docLine)
 {
     stopDebugFreeRun();           // a breakpoint stops the free run (CODESYS: hit = pause)
+    clearOneShotRun();            // 一次性断点命中即撤（运行到光标/单步到此用完就走）
     clearPauseHighlights();
     feedEdgeMonitorFromDebug();   // 断点暂停也有一帧：计到暂停那一刻的沿
     refreshDebugVars();
@@ -11366,6 +12632,9 @@ void EditorWindow::applyRemoteDebugStatus(const QJsonObject& reply)
         return;
     }
     // 暂停：先把 (seg,pc) 折算回文档行（只有 ST/IL 段有源行；LD/FBD/SFC 段本体为 -1）
+    // 一次性断点命中即撤：不撤的话下一轮轮询它还在设备上，暂停会落在界面上已经
+    // 没有断点的位置（"没有断点却停了"比"不停"更难查）。
+    clearOneShotRun();
     clearPauseHighlights();
     int docLine = -1;
     if (m_devDbgSeg >= 0 &&
@@ -11438,7 +12707,7 @@ void EditorWindow::sendBreakpointsToDevice()
         bp.insert(QStringLiteral("pc"), pc);
         bps.append(bp);
     };
-    for (int line : breakpointDocLines()) {
+    for (int line : breakpointDocLines() + m_oneShotLines) {
         for (size_t seg = 0; seg < m_devDbgImage.opDocLines.size(); ++seg) {
             const auto& lines = m_devDbgImage.opDocLines[seg];
             for (int pc = 0; pc < static_cast<int>(lines.size()); ++pc) {
@@ -11452,7 +12721,14 @@ void EditorWindow::sendBreakpointsToDevice()
             }
         }
     }
-    const QHash<QString, QStringList> elemBps = elementBreakpoints();
+    // 一次性元素断点（画布单步到此）与常驻元素断点折叠进同一批：(seg,pc) 去重由
+    // addBp 负责，两边同一个落点只会发一次。
+    QHash<QString, QStringList> elemBps = elementBreakpoints();
+    for (auto it = m_oneShotElements.cbegin(); it != m_oneShotElements.cend(); ++it) {
+        QStringList& dst = elemBps[it.key()];
+        for (const QString& k : it.value())
+            if (!dst.contains(k)) dst.append(k);
+    }
     for (auto it = elemBps.cbegin(); it != elemBps.cend(); ++it)
         for (const QString& key : it.value())
             for (const auto& loc : ElementBreakpointOps(m_devDbgImage.opElements,
@@ -11559,8 +12835,12 @@ void EditorWindow::feedEdgeMonitorFromDebug()
     // 其余页喂空 = 值列 "—"）。
     if (m_sfcFlags != nullptr) {
         QString sfcPou;
-        if (qobject_cast<SfcEditor*>(activePageEditor()) != nullptr)
+        QSet<QString> unused;
+        if (auto* se = qobject_cast<SfcEditor*>(activePageEditor())) {
             sfcPou = currentPouName();
+            unused = se->DisabledFlagNames();
+        }
+        m_sfcFlags->SetUnusedFlags(unused);
         m_sfcFlags->FeedFrame(sfcPou, numeric, text);
     }
 }
@@ -11686,23 +12966,73 @@ void EditorWindow::refreshDebugVars()
     if (!m_dbg || !m_dbg->Active()) return;
     m_dbgVarUpdating = true;
     const std::map<std::string, std::string> declTypes = DeclTypeMapOf(m_doc);
-    // 非内部变量（$ 前缀）在前，其余按名排序
-    std::vector<std::pair<std::string, std::string>> rows;
-    for (const auto& [k, v] : m_dbg->Vars())
+    // 一份快照两处用（变量行 + 表达式求值）：两次调 Vars() 会拿到两个时刻的值，
+    // 同一屏里 "N=5" 与 "N*2=12" 这种自相矛盾就是这么来的。
+    const auto snap = m_dbg->Vars();
+    // 表达式求值的变量查找：先精确名，再大小写不敏感兜底（IEC 标识符不分大小写，
+    // 用户敲 n 与工程里的 N 应当指同一格）。类型表用来区分 BOOL 与整数 —— 槽里
+    // 都是 0/1，不给 BOOL 身份的话 TRUE AND ... 会被判成"BOOL 不支持算术"。
+    auto lookup = [&snap, &declTypes](const std::string& name, ladderapp::expreval::Value& out) {
+        auto it = snap.find(name);
+        if (it == snap.end()) {
+            auto lowEq = [](const std::string& a, const std::string& b) {
+                if (a.size() != b.size()) return false;
+                for (std::size_t i = 0; i < a.size(); ++i)
+                    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+                        std::tolower(static_cast<unsigned char>(b[i])))
+                        return false;
+                return true;
+            };
+            for (auto p = snap.begin(); p != snap.end(); ++p)
+                if (lowEq(p->first, name)) { it = p; break; }
+            if (it == snap.end()) return false;
+        }
+        const std::string ty = DeclTypeLookup(declTypes, it->first);
+        if (ty == "BOOL") {
+            out = ladderapp::expreval::Value::Bool(it->second.i != 0);
+        } else if (it->second.kind == ladderapp::IrValue::Kind::Real) {
+            out = ladderapp::expreval::Value::Real(it->second.d);
+        } else if (it->second.kind == ladderapp::IrValue::Kind::Str) {
+            out = ladderapp::expreval::Value::Str(it->second.s);
+        } else {
+            out = ladderapp::expreval::Value::Int(it->second.i);
+        }
+        return true;
+    };
+
+    // 变量行：非内部变量（$ 前缀）在前，其余按名排序
+    std::vector<std::pair<std::string, std::string>> varRows;
+    for (const auto& [k, v] : snap)
         // 按值形态 + 声明类型给文本：只出 AsInt 的话 REAL 丢小数、STRING/WSTRING
         // 直接显示 0（看起来像"变量没值"，实际值就在槽里）
-        rows.emplace_back(k, ladderapp::FormatIecValueText(v, DeclTypeLookup(declTypes, k)));
+        varRows.emplace_back(k, ladderapp::FormatIecValueText(v, DeclTypeLookup(declTypes, k)));
     // 本地高速IO 通道变量（HSC*_CVNT/RISE/FALL、PWM*_OUT）附加在表尾：
     // 它们不在解释器槽表里（仿真器住在会话外），但监视表是"运行值的唯一窗口"
     for (const auto& [k, n] : m_hsioFrame)
-        rows.emplace_back(k, std::to_string(n));
-    std::sort(rows.begin(), rows.end(),
+        varRows.emplace_back(k, std::to_string(n));
+    std::sort(varRows.begin(), varRows.end(),
               [](const auto& a, const auto& b) {
                   const bool ai = !a.first.empty() && a.first[0] == '$';
                   const bool bi = !b.first.empty() && b.first[0] == '$';
                   if (ai != bi) return ai < bi;
                   return a.first < b.first;
               });
+    // 监视表达式排最前（先算再拼，不能先拼后排序 —— 排序会把它们打散到变量堆里）。
+    // 求值失败给 "—" + 原因，不印 0：0 会被读成"这个表达式的值就是 0"。
+    std::vector<std::pair<std::string, std::string>> rows;
+    std::vector<std::string> tips;   // 与 rows 平行；空 = 没有提示
+    for (const QString& expr : m_watchExprs) {
+        ladderapp::expreval::Value v;
+        std::string why;
+        const bool ok = ladderapp::expreval::Eval(expr.toStdString(), lookup, v, why);
+        rows.emplace_back(expr.toStdString(), ok ? ladderapp::expreval::Format(v) : "—");
+        tips.push_back(ok ? std::string() : why);
+    }
+    const int exprCount = static_cast<int>(rows.size());
+    for (const auto& r : varRows) {
+        rows.push_back(r);
+        tips.emplace_back();
+    }
     m_dbgVars->setRowCount(static_cast<int>(rows.size()));
     for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
         auto* nameIt = m_dbgVars->item(i, 0);
@@ -11719,6 +13049,19 @@ void EditorWindow::refreshDebugVars()
         nameIt->setText(QString::fromStdString(rows[i].first));
         nameIt->setFlags(nameIt->flags() & ~Qt::ItemIsEditable);
         valIt->setText(QString::fromStdString(rows[i].second));
+        const bool isExpr = i < exprCount;
+        if (isExpr) {
+            // 表达式行不是变量：值列**不可编辑**。可编辑的话双击会走 itemChanged
+            // 那条路，拿表达式原文当变量名去 ForceVar（必然失败还弹一句莫名其妙的错）。
+            valIt->setFlags(valIt->flags() & ~Qt::ItemIsEditable);
+            nameIt->setToolTip(tr("监视表达式（右键可删除）"));
+            valIt->setToolTip(tips[i].empty() ? tr("监视表达式的求值结果")
+                                              : QString::fromStdString(tips[i]));
+            markIt->setText(QStringLiteral("="));
+            markIt->setToolTip(tr("监视表达式"));
+            markIt->setFlags(markIt->flags() & ~Qt::ItemIsEditable);
+            continue;
+        }
         // 强制态要在表里看得见：被强制的槽会吞掉程序的后续写入，只显示值不显示标记
         // 会让人以为"程序算错了"，其实值是被冻结的。
         const bool forced = m_dbg->IsForced(QString::fromStdString(rows[i].first));
@@ -11801,6 +13144,8 @@ void EditorWindow::refreshDebugVars()
                     live.insert(kk.mid(prefix.size()));
                 }
                 se->SetLiveSteps(live);
+                // 在线监视态（同上：本机仿真也是在线监视，CalcActiveTransOnly 的监视格要出）
+                se->SetOnlineActive(!numeric.empty());
                 // accumulated time of active steps (same rule as the online chain onMonitorVars; the _t_ slots of the same frame)
                 se->SetLiveStepTimes(LiveSfcStepTimes(kv.first, live, numeric));
                 // 转换条件真值着色（与在线链 onMonitorVars 同口径）
@@ -11956,6 +13301,9 @@ void EditorWindow::updateDebugUi()
     enable(m_actContinue, ctl);
     enable(m_actStep, ctl);
     enable(m_actStepLine, ctl);
+    // 运行到光标只在调试会话里可用（一次性断点要挂在会话的断点表上）；原生后端
+    // 与单步同判据 —— 断点无处可挂时"跑到某行"同样无从谈起。
+    enable(m_actRunToCursor, ctl);
     enable(m_actStop, active);
     // 断点：编辑态可打/可禁，运行态交给画布 F9/右键（那里同样拒绝运行态改点）
     enable(m_actBpToggle, !active);

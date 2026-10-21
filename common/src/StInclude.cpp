@@ -165,6 +165,19 @@ bool ExpandInto(const std::string& src, const std::string& selfDir, const std::s
             continue;
         }
 
+        // 行注释 // …：整行余下原样照抄。词法层认 //，这里不跳就等于"注释里的
+        // {#include} 也算"，与本文件头注释第 1 条承诺相反（参考在词法层天然免疫）。
+        // 注意下面"普通文本"分支的终止集必须含 '/'，否则这段注释会被整段照抄过去、
+        // 撞到里面的 { 才停，指令照样被展开。
+        if (c == '/' && i + 1 < n && src[i + 1] == '/') {
+            size_t j = i;
+            while (j < n && src[j] != '\n') ++j;
+            ctx->sink.Append(src.substr(i, j - i), fileDisplay, line);
+            bump(i, j);
+            i = j;
+            continue;
+        }
+
         // 字符串/宽字符串字面量：'…' / "…"（内部的 { 不是指令）
         if (c == '\'' || c == '"') {
             size_t j = i + 1;
@@ -310,9 +323,11 @@ bool ExpandInto(const std::string& src, const std::string& selfDir, const std::s
         // 普通文本：整段照抄到下一个候选字符
         {
             size_t j = i;
-            while (j < n && src[j] != '(' && src[j] != '\'' && src[j] != '"' && src[j] != '{') ++j;
-            // 注意：'(' 只有紧跟 '*' 才是注释；这里多切一刀不影响结果（下一轮再判）。
-            if (j == i) ++j;  // 不可能发生，防御
+            while (j < n && src[j] != '(' && src[j] != '\'' && src[j] != '"' &&
+                   src[j] != '{' && src[j] != '/') ++j;
+            // 注意：'(' 只有紧跟 '*'、'/' 只有紧跟 '/' 才是注释；这里多切一刀
+            // 不影响结果（下一轮再判）。所以单个 '/'（除法）会在这里原样吐出去。
+            if (j == i) ++j;
             ctx->sink.Append(src.substr(i, j - i), fileDisplay, line);
             bump(i, j);
             i = j;

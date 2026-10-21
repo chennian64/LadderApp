@@ -97,6 +97,7 @@
 #include "StEditor.h"      // --devdbg：StEditor::SetBreakpoint（与点 gutter 同一条下游）
 #include "StPouEditor.h"
 #include "TasksDialog.h"
+#include "SymbolConfigDialog.h"   // 符号页取证：导出勾选要真写回工程（symbols.exclude）
 #include "PouDialogs.h"
 #include "EsiImportDialog.h"
 #include "EtherCatConfigDialog.h"
@@ -8408,8 +8409,8 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
         QString hint;
         bool taggedMain = false;
         if (msgPanel != nullptr) {
-            for (int i = 0; i < msgPanel->topLevelItemCount(); ++i) {
-                const QString t = msgPanel->topLevelItem(i)->text(0);
+            for (int i = 0; i < msgPanel->MessageCount(); ++i) {
+                const QString t = msgPanel->MessageTextAt(i);
                 // This message goes through the tr->qm pipeline (en already translates "is not declared in the
                 // variable table"); the criterion checks both languages, not any one language's visible text.
                 if (t.contains(QStringLiteral("未在变量表声明")) ||
@@ -8433,6 +8434,87 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
             hint.toUtf8().constData(),
             sessionRan ? "" : " 调试会话未启动（fb/LD 编译未过，推不出快照帧）");
         std::fflush(stderr);
+    }
+
+    // ---- P6 消息面板对齐（E8 实机口径）：筛选条条数映射 / 类别下拉 / 标题格式 ----
+    // 对侧截图（2026-10-17）定下的三件事，逐条在这钉住：
+    //   ① 视图标题 = 「消息 - N个错误，M警告，K条消息」（宿主停靠页标题，不是面板内部文本）
+    //   ② 三颗带条数的按钮 ↔ 三档严重性是**逐档映射**（错误那颗要含 CriticalError；
+    //      这正是日志页"按钮下标 vs count 下标"栽过的坑，见 docs §9.6）
+    //   ③ 类别下拉真的在筛：切到「预检」后按钮条数只算预检那几份
+    // 先 Clear() 再投递三条已知消息：条数全是从零开始的确定值，不随面板里
+    // 已有的装载告警漂（此后的探针没有读消息面板内容的，清掉不影响后续）。
+    {
+        MessagePanel* panel = window.findChild<MessagePanel*>();
+        QDockWidget* msgDock =
+            window.findChild<QDockWidget*>(QStringLiteral("msgDock"));
+        if (panel != nullptr && msgDock != nullptr) {
+            // 找三颗严重性按钮（按 property("sev") 认，不靠文本顺序）
+            QToolButton* sevBtn[4] = {nullptr, nullptr, nullptr, nullptr};
+            for (QToolButton* b : panel->findChildren<QToolButton*>()) {
+                const QVariant sevProp = b->property("sev");
+                if (!sevProp.isValid()) continue;
+                const int sev = sevProp.toInt();
+                if (sev >= 0 && sev < 4) sevBtn[sev] = b;
+            }
+            QComboBox* catCombo = panel->findChild<QComboBox*>();
+            // 条数解析：「3 个错误」→ 3
+            auto labelCount = [](QToolButton* b) {
+                if (b == nullptr) return -1;
+                const QString head = b->text().split(' ').value(0);
+                bool ok = false;
+                const int n = head.toInt(&ok);
+                return ok ? n : -1;
+            };
+
+            panel->Clear();
+            // 一条编译期错误 + 一条预检期警告 + 一条预检期严重错误（类别刻意岔开）
+            panel->AddMessage(MessagePanel::Error,
+                              QStringLiteral("shot 探针 P6: 编译期错误"),
+                              QString(), 0, QString(), MessagePanel::Compile);
+            panel->AddMessage(MessagePanel::Warning,
+                              QStringLiteral("shot 探针 P6: 预检期警告"),
+                              QString(), 0, QString(), MessagePanel::Precompile);
+            panel->AddMessage(MessagePanel::CriticalError,
+                              QStringLiteral("shot 探针 P6: 预检期严重错误"),
+                              QString(), 0, QString(), MessagePanel::Precompile);
+            PumpEvents(300);
+
+            int ok = 0, total = 0;
+            auto check = [&ok, &total](bool cond) { ++total; if (cond) ++ok; };
+            // ① 标题：全量口径（CriticalError 计入错误）⇒「消息 - 2个错误，1警告，0条消息」
+            const QString title = msgDock->windowTitle();
+            check(title.startsWith(QStringLiteral("消息 - ")));
+            check(title.contains(QStringLiteral("2个错误")));
+            check(title.contains(QStringLiteral("1警告")));
+            check(title.contains(QStringLiteral("0条消息")));
+            // ② 按钮条数逐档映射（错误那颗 = Error + CriticalError = 2）
+            check(sevBtn[MessagePanel::Error] != nullptr &&
+                  labelCount(sevBtn[MessagePanel::Error]) == 2);
+            check(sevBtn[MessagePanel::Warning] != nullptr &&
+                  labelCount(sevBtn[MessagePanel::Warning]) == 1);
+            check(sevBtn[MessagePanel::Info] != nullptr &&
+                  labelCount(sevBtn[MessagePanel::Info]) == 0);
+            // ③ 类别下拉切「预检」：编译期错误被筛掉 ⇒ 错误那颗从 2 掉到 1
+            //    （只剩预检期严重错误），警告那颗不变（投递的那条本来就是预检）
+            if (catCombo != nullptr && catCombo->count() >= 3) {
+                catCombo->setCurrentIndex(2);   // 预检
+                PumpEvents(200);
+                check(labelCount(sevBtn[MessagePanel::Error]) == 1);
+                check(labelCount(sevBtn[MessagePanel::Warning]) == 1);
+                catCombo->setCurrentIndex(0);   // 回全部
+                PumpEvents(200);
+                check(labelCount(sevBtn[MessagePanel::Error]) == 2);
+            }
+            std::fprintf(stderr, "msgPanel_p6: %s (判据=%d/%d 标题=\"%s\")\n",
+                         ok == total ? "PASS" : "FAIL", ok, total,
+                         title.toUtf8().constData());
+            std::fflush(stderr);
+            // 新版面留档：筛选条 + 四列表格 + 圆徽章的真实样子
+            if (msgDock->widget() != nullptr)
+                msgDock->widget()->grab().save(
+                    outDir + QStringLiteral("/msg_panel_p6.png"));
+        }
     }
 
     // ---- Continuous run: "Start" = cyclic scanning (CODESYS start=RUN), not one scan ----
@@ -9270,8 +9352,8 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
             int newPages = 0;
             if (openNode(QStringLiteral("retain"), "tab_retain_vars.png") != nullptr)
                 ++newPages;
-            if (openNode(QStringLiteral("symbols"), "tab_symbols.png") != nullptr)
-                ++newPages;
+            QWidget* symPage = openNode(QStringLiteral("symbols"), "tab_symbols.png");
+            if (symPage != nullptr) ++newPages;
             if (QWidget* motion = openNode(QStringLiteral("motion"), "tab_motion.png")) {
                 ++newPages;
                 const bool added = clickButton(motion, QStringLiteral("mcAddAxis"));
@@ -9296,6 +9378,69 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
             }
             std::fprintf(stderr, "shot[new-tabs]: %d/3 页开出来了\n", newPages);
             if (newPages != 3) return 4;
+
+            // 符号页的导出勾选：必须真写进工程（symbols.exclude），而不是只改界面。
+            // 判据走"存盘快照读回来"——只断言界面上的勾变了，实现里漏掉回写信号
+            // 也照样绿，那就等于没验。
+            if (auto* sym = qobject_cast<SymbolConfigDialog*>(symPage)) {
+                auto* tbl = sym->findChild<QTableWidget*>();
+                const int cols = tbl != nullptr ? tbl->columnCount() : 0;
+                const int before = sym->ExportedCount();
+                const int total = sym->SymbolCount();
+                bool toggled = false;
+                QString name;
+                if (tbl != nullptr && tbl->rowCount() > 0) {
+                    QTableWidgetItem* nameIt = tbl->item(0, 1);
+                    QTableWidgetItem* chk = tbl->item(0, 0);
+                    if (nameIt != nullptr && chk != nullptr) {
+                        name = nameIt->text();
+                        chk->setCheckState(Qt::Unchecked);  // 与用户点选框同一条通路
+                        PumpEvents(200);
+                        toggled = true;
+                    }
+                }
+                const int after = sym->ExportedCount();
+                sym->grab().save(outDir + QStringLiteral("/tab_symbols_export.png"));
+
+                bool persisted = false;
+                bool restored = false;
+                if (toggled) {
+                    const QString snap = outDir + QStringLiteral("/symbols_export.ldproj");
+                    if (window.saveProjectSnapshot(snap)) {
+                        ladderapp::ProjectDoc back;
+                        std::string err;
+                        if (ladderapp::ProjectDoc::LoadFromFile(snap.toUtf8().constData(),
+                                                               back, err))
+                            persisted =
+                                back.symbols.exclude.size() == 1 &&
+                                QString::fromStdString(back.symbols.exclude[0]) == name;
+                    }
+                    // 复原：后面的取证不该带着"某个符号不导出"的状态
+                    if (QTableWidgetItem* chk = tbl->item(0, 0)) {
+                        chk->setCheckState(Qt::Checked);
+                        PumpEvents(150);
+                    }
+                    const QString snap2 =
+                        outDir + QStringLiteral("/symbols_export_reverted.ldproj");
+                    if (window.saveProjectSnapshot(snap2)) {
+                        ladderapp::ProjectDoc back2;
+                        std::string err2;
+                        if (ladderapp::ProjectDoc::LoadFromFile(snap2.toUtf8().constData(),
+                                                               back2, err2))
+                            restored = back2.symbols.IsDefault();
+                    }
+                }
+                std::fprintf(stderr,
+                             "shot[symbols]: 列数=%d 导出=%d/%d->%d 勾掉=%s 落库=%d 复原=%d\n",
+                             cols, before, total, after, name.toUtf8().constData(),
+                             int(persisted), int(restored));
+                if (cols != 7 || before != total || after != before - 1 || !persisted ||
+                    !restored)
+                    return 4;
+            } else {
+                std::fprintf(stderr, "shot[symbols]: 打开的不是符号配置页\n");
+                return 4;
+            }
         }
     }
     // ---- POU 分组（文件夹）取证 ----
@@ -11683,6 +11828,13 @@ static int GateCaseIaSwitches(EditorWindow& window, UiFilm& film)
     bool iconFlipped = false, iconRestored = false;
     int sfcSeen = 0, sfcMismatch = 0;
     bool sfcFlipped = false, sfcRestored = false;
+    int sfcOptSeen = 0, sfcOptMismatch = 0;
+    bool sfcOptFlipped = false, sfcOptRestored = false;
+    // AD：属性列（PropertyWidth + Show 表）的接线判据（CalcActiveTransOnly
+    // 已改为 per-POU 生成码选项，入口在 SFC 页工具栏，不在此门）
+    int propSeen = 0, propMismatch = 0, showSeen = 0, showMismatch = 0;
+    bool propFlipped = false, propRestored = false;
+    bool showFlipped = false, showRestored = false;
     const QSettings settings;
     const bool diskValue = settings.value(QStringLiteral("ld/iaKeywordCategory"), true).toBool();
     QTimer closer;
@@ -11747,6 +11899,78 @@ static int GateCaseIaSwitches(EditorWindow& window, UiFilm& film)
                 stepSpin->setValue(mem);
                 sfcRestored = ladderapp::EditorSettings::SfcStepWidth() == mem;
             }
+            // ---- SFC 选项页剩余两项（ActionRefMethod / BooleanForegroundColor）----
+            // 控件在不在、初值是不是内存态、翻一下内存态跟着翻；色样按钮文字
+            // 必须等于当前颜色名（大小写不敏感）。
+            QComboBox* sfcMethod =
+                d->findChild<QComboBox*>(QStringLiteral("owSfcActionRefMethod"));
+            QPushButton* sfcBool =
+                d->findChild<QPushButton*>(QStringLiteral("owSfcBoolColor"));
+            if (sfcMethod != nullptr) {
+                ++sfcOptSeen;
+                const int mem = ladderapp::EditorSettings::SfcActionRefMethod();
+                if (sfcMethod->currentData().toInt() != mem) ++sfcOptMismatch;
+                const int alt = (mem == 0) ? 1 : 0;
+                const int altIdx = sfcMethod->findData(alt);
+                if (altIdx >= 0) {
+                    sfcMethod->setCurrentIndex(altIdx);
+                    sfcOptFlipped = ladderapp::EditorSettings::SfcActionRefMethod() == alt;
+                    const int oldIdx = sfcMethod->findData(mem);
+                    if (oldIdx >= 0) sfcMethod->setCurrentIndex(oldIdx);
+                    sfcOptRestored = ladderapp::EditorSettings::SfcActionRefMethod() == mem;
+                }
+            }
+            if (sfcBool != nullptr) {
+                ++sfcOptSeen;
+                const QColor c = ladderapp::EditorSettings::SfcBooleanColor();
+                if (sfcBool->text().compare(c.name(), Qt::CaseInsensitive) != 0)
+                    ++sfcOptMismatch;
+            }
+            // ---- SFC 属性列（AD）----
+            // 宽度初值 = 内存态，翻一下内存态跟着翻，翻回去不留残留。
+            auto* propW = d->findChild<QSpinBox*>(QStringLiteral("owSfcPropertyWidth"));
+            if (propW != nullptr) {
+                ++propSeen;
+                const int mem = ladderapp::EditorSettings::SfcPropertyWidth();
+                if (propW->value() != mem) ++propMismatch;
+                propW->setValue(mem + 10);
+                propFlipped =
+                    ladderapp::EditorSettings::SfcPropertyWidth() == mem + 10;
+                propW->setValue(mem);
+                propRestored = ladderapp::EditorSettings::SfcPropertyWidth() == mem;
+            }
+            // Show 表 6 行 ×（Name, Value）：行齐、初值 = 内存、Value 翻转写进内存、
+            // 翻回后两项都回到内存态（Name 单开不越过 Value 主开关这条在 selftest 判）。
+            bool allShowRows = true, showRoundTrip = true;
+            for (const auto& def : ladderapp::EditorSettings::SfcPropertyDefs()) {
+                const QString cls = QString::fromLatin1(def.cls);
+                const QString attr = QString::fromLatin1(def.attr);
+                const QString prefix = QStringLiteral("owSfcShow_") + cls +
+                                       QLatin1Char('_') + attr + QLatin1Char('_');
+                auto* nb = d->findChild<QCheckBox*>(prefix + QStringLiteral("Name"));
+                auto* vb = d->findChild<QCheckBox*>(prefix + QStringLiteral("Value"));
+                if (nb == nullptr || vb == nullptr) {
+                    allShowRows = false;
+                    continue;
+                }
+                ++showSeen;
+                const bool memN =
+                    ladderapp::EditorSettings::SfcShowPropertyName(cls, attr);
+                const bool memV =
+                    ladderapp::EditorSettings::SfcShowPropertyValue(cls, attr);
+                if (nb->isChecked() != memN || vb->isChecked() != memV)
+                    ++showMismatch;
+                vb->setChecked(!memV);
+                if (ladderapp::EditorSettings::SfcShowPropertyValue(cls, attr) == !memV)
+                    showFlipped = true;
+                vb->setChecked(memV);
+                nb->setChecked(memN);
+                if (ladderapp::EditorSettings::SfcShowPropertyValue(cls, attr) != memV ||
+                    ladderapp::EditorSettings::SfcShowPropertyName(cls, attr) != memN)
+                    showRoundTrip = false;
+            }
+            if (!allShowRows) ++showMismatch;
+            showRestored = showRoundTrip;
             d->reject();   // 只读：设置必须原样留在盘上
             return;
         }
@@ -11757,11 +11981,19 @@ static int GateCaseIaSwitches(EditorWindow& window, UiFilm& film)
     closer.stop();
     std::printf("uitest[iasw]: 选项页开关组 控件=%d/6 初值不符=%d 翻转生效=%s 回读恢复=%s "
                 "图标翻转=%s 图标回读=%s SFC几何控件=%d/6 几何初值不符=%d 几何翻转=%s "
-                "几何回读=%s\n",
+                "几何回读=%s SFC其他控件=%d/2 初值不符=%d 动作方式翻转=%s 回读=%s "
+                "属性列控件=%d/1 初值不符=%d 宽度翻转=%s 回读=%s "
+                "Show行=%d 初值不符=%d 翻转写回=%s 回读=%s\n",
                 seen, mismatch, flipped ? "是" : "否", restored ? "是" : "否",
                 iconFlipped ? "是" : "否", iconRestored ? "是" : "否",
                 sfcSeen, sfcMismatch, sfcFlipped ? "是" : "否",
-                sfcRestored ? "是" : "否");
+                sfcRestored ? "是" : "否",
+                sfcOptSeen, sfcOptMismatch,
+                sfcOptFlipped ? "是" : "否", sfcOptRestored ? "是" : "否",
+                propSeen, propMismatch,
+                propFlipped ? "是" : "否", propRestored ? "是" : "否",
+                showSeen, showMismatch, showFlipped ? "是" : "否",
+                showRestored ? "是" : "否");
     std::fflush(stdout);
     if (seen != 6) {
         std::fprintf(stderr, "uitest[iasw]: 选项页开关缺件（实得 %d/6）\n", seen);
@@ -11789,6 +12021,45 @@ static int GateCaseIaSwitches(EditorWindow& window, UiFilm& film)
     }
     if (!sfcFlipped || !sfcRestored) {
         std::fprintf(stderr, "uitest[iasw]: 改一个几何数字没整组交回 EditorSettings\n");
+        ++bad;
+    }
+    if (sfcOptSeen != 2) {
+        std::fprintf(stderr, "uitest[iasw]: SFC 动作方式/布尔色控件缺件（实得 %d/2）\n",
+                     sfcOptSeen);
+        ++bad;
+    }
+    if (sfcOptMismatch != 0) {
+        std::fprintf(stderr, "uitest[iasw]: SFC 动作方式/布尔色控件初值与内存态不一致\n");
+        ++bad;
+    }
+    if (!sfcOptFlipped || !sfcOptRestored) {
+        std::fprintf(stderr, "uitest[iasw]: 动作插入方式下拉没接进 EditorSettings\n");
+        ++bad;
+    }
+    if (propSeen != 1) {
+        std::fprintf(stderr, "uitest[iasw]: 属性列宽控件缺件（实得 %d/1）\n",
+                     propSeen);
+        ++bad;
+    }
+    if (propMismatch != 0) {
+        std::fprintf(stderr, "uitest[iasw]: 属性列控件初值与内存态不一致\n");
+        ++bad;
+    }
+    if (!propFlipped || !propRestored) {
+        std::fprintf(stderr, "uitest[iasw]: 属性列宽没接进 EditorSettings\n");
+        ++bad;
+    }
+    if (showSeen != int(ladderapp::EditorSettings::SfcPropertyDefs().size())) {
+        std::fprintf(stderr, "uitest[iasw]: 属性 Show 表行缺件（实得 %d/%d）\n", showSeen,
+                     int(ladderapp::EditorSettings::SfcPropertyDefs().size()));
+        ++bad;
+    }
+    if (showMismatch != 0) {
+        std::fprintf(stderr, "uitest[iasw]: 属性 Show 表初值与内存态不一致\n");
+        ++bad;
+    }
+    if (!showFlipped || !showRestored) {
+        std::fprintf(stderr, "uitest[iasw]: 属性 Show 勾选没接进 EditorSettings\n");
         ++bad;
     }
     film.Grab();
@@ -12839,21 +13110,40 @@ static int GateCaseSfcFlags(EditorWindow& window, UiFilm& film)
     const bool boundOk = panel->SlotNameOf("SFCInit") == QStringLiteral("MyInitFlag") &&
                          panel->ValueTextOf("SFCInit") == QStringLiteral("TRUE") &&
                          panel->ValueTextOf("SFCTip") == QStringLiteral("FALSE");
+    // ---- Use=false 的标志：值列写「未启用」、输入钮灰掉；恢复后回到 "—" ----
+    // 名字表来自 SfcEditor::DisabledFlagNames()（宿主每帧喂），这里直接钉面板那一跳。
+    panel->SetUnusedFlags({QStringLiteral("SFCPause")});
+    panel->FeedFrame(QStringLiteral("SfcMain"), vals, text);
+    QPushButton* offSet = panel->SetButtonOf("SFCPause");
+    QPushButton* offClr = panel->ClearButtonOf("SFCPause");
+    const bool unusedOk =
+        panel->ValueTextOf("SFCPause") == QStringLiteral("未启用") &&
+        offSet != nullptr && !offSet->isEnabled() &&
+        offClr != nullptr && !offClr->isEnabled() &&
+        panel->ValueTextOf("SFCError") == QStringLiteral("TRUE");   // 未波及其他行
+    panel->SetUnusedFlags({});
+    panel->FeedFrame(QStringLiteral("SfcMain"), vals, text);
+    const bool unusedRestoredOk =
+        panel->ValueTextOf("SFCPause") == QStringLiteral("—") &&
+        offSet != nullptr && offSet->isEnabled();
     std::printf("uitest[sfcflags]: 行结构=%s 输入行=%d 值映射=%s 空POU=%s "
-                "按钮=%s 离线回绝=%s 槽名接线=%s bound读值=%s\n",
+                "按钮=%s 离线回绝=%s 槽名接线=%s bound读值=%s 未启用=%s 复原=%s\n",
                 structOk ? "是" : "否", inputs, mapOk ? "是" : "否",
                 emptyOk ? "是" : "否", btnOk ? "是" : "否",
                 refuseOk ? "是" : "否", slotWired ? "是" : "否",
-                boundOk ? "是" : "否");
+                boundOk ? "是" : "否", unusedOk ? "是" : "否",
+                unusedRestoredOk ? "是" : "否");
     std::fflush(stdout);
-    if (!structOk || !mapOk || !emptyOk || !btnOk || !refuseOk || !slotWired || !boundOk) {
+    if (!structOk || !mapOk || !emptyOk || !btnOk || !refuseOk || !slotWired ||
+        !boundOk || !unusedOk || !unusedRestoredOk) {
         std::fprintf(stderr,
                      "uitest[sfcflags]: 判红（结构=%s 输入行=%d 映射=%s 空=%s "
-                     "钮=%s 回绝=%s 接线=%s bound=%s）\n",
+                     "钮=%s 回绝=%s 接线=%s bound=%s 未启用=%s 复原=%s）\n",
                      structOk ? "是" : "否", inputs, mapOk ? "是" : "否",
                      emptyOk ? "是" : "否", btnOk ? "是" : "否",
                      refuseOk ? "是" : "否", slotWired ? "是" : "否",
-                     boundOk ? "是" : "否");
+                     boundOk ? "是" : "否", unusedOk ? "是" : "否",
+                     unusedRestoredOk ? "是" : "否");
         ++bad;
     }
     film.Grab();

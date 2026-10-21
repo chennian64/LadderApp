@@ -38,6 +38,8 @@ const char* ServiceName(Service s) {
         case Service::Hello:       return "Hello";
         case Service::Ping:        return "Ping";
         case Service::Error:       return "Error";
+        case Service::Login:       return "Login";
+        case Service::Logout:      return "Logout";
         case Service::GetState:    return "GetState";
         case Service::SetState:    return "SetState";
         case Service::Download:    return "Download";
@@ -55,7 +57,12 @@ const char* ServiceName(Service s) {
         case Service::Identify:    return "Identify";
         case Service::GetSettings: return "GetSettings";
         case Service::SetSettings: return "SetSettings";
+        case Service::GetUsers:    return "GetUsers";
+        case Service::SetUsers:    return "SetUsers";
         case Service::GetApp:      return "GetApp";
+        case Service::GetTaskStats: return "GetTaskStats";
+        case Service::GetTrace: return "GetTrace";
+        case Service::SetTrace: return "SetTrace";
         case Service::GetLog:      return "GetLog";
         case Service::GetMap:      return "GetMap";
         case Service::GetMemory:   return "GetMemory";
@@ -64,6 +71,8 @@ const char* ServiceName(Service s) {
         case Service::ClearDiag:   return "ClearDiag";
         case Service::ResetWarn:   return "ResetWarn";
         case Service::ClearPersistent: return "ClearPersistent";
+        case Service::GetAlarms:   return "GetAlarms";
+        case Service::AckAlarms:   return "AckAlarms";
         case Service::SetBreakpoints: return "SetBreakpoints";
         case Service::DebugControl:   return "DebugControl";
         case Service::GetDebugStatus: return "GetDebugStatus";
@@ -87,6 +96,7 @@ const char* ErrName(int code) {
         case kTimeout:     return "Timeout";
         case kProtocol:    return "Protocol";
         case kTransport:   return "Transport";
+        case kForbidden:   return "Forbidden";
     }
     return "Unknown";
 }

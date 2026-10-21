@@ -20,7 +20,6 @@ public:
 
     void GotoLine(int line);  // 1 基跳转（消息面板定位用）
     int SidebarWidth() const;
-
     void SetUndeclaredPromptEnabled(bool on);
     bool UndeclaredPromptEnabled() const { return m_promptUndeclared; }
     void CheckUndeclaredAtCursor();
@@ -39,9 +38,12 @@ public:
 signals:
     // 用户敲完一个标识符（word = 原文，line/col = 0 基文档位置）
     void wordCommitted(const QString& word, int line, int col);
+    // 右键「运行到光标」：以右键处的光标行为准（一次性断点 + 继续，逻辑在宿主）
+    void runToCursorRequested();
 
 protected:
     void resizeEvent(QResizeEvent* e) override;
+    void contextMenuEvent(QContextMenuEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void focusOutEvent(QFocusEvent* e) override;
 

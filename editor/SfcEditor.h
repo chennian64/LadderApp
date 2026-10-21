@@ -15,6 +15,7 @@
 #include <QGuiApplication>
 #include <QPalette>
 #include <functional>
+#include <map>
 #include <nlohmann/json.hpp>
 
 #include "ladderapp/iec/SfcModel.hpp"
@@ -115,6 +116,10 @@ public:
     // 步本体 + 动作块的高度（不含选中态虚线框的外扩）—— 摆位/间距用它，
     // 不能用 boundingRect().height()（那个含外扩边距，会把步间距越摆越开）
     qreal ItemHeight() const;
+    // 属性列（对侧 property text cell）：当前应显示的文本，已按 Show.Value
+    // （主开关）与 Show.Name（是否加 "属性名: " 前缀）组合；空 = 不占列。
+    std::vector<QString> propertyTexts() const;
+    qreal propertyColumnHeight() const;   // 按当前字体/属性宽度换行后的整列高
 
     void setName(const QString& n);
     void setInitial(bool on);
@@ -254,6 +259,15 @@ public:
 
     // 条件标注文本（含 [Pn] 前缀）—— boundingRect 按它量宽，paint 用同一份
     QString label() const;
+    // 条件文本的颜色：整段条件恰为 TRUE/FALSE 时用选项里的布尔字面量前景色
+    // （对侧 [E]SFCCellLayouter.cs:499-503 的同一判据），其余用次要文字色。
+    QColor conditionColor() const;
+    // 属性列（转换的 Comment；CalcActiveTransOnly 开启且在线时追加源步激活态，
+    // 对应对侧的 <转换>__ 监视格）。
+    std::vector<QString> propertyTexts() const;
+    qreal propertyColumnHeight() const;
+    // 在线且所有源步都激活（对侧 CalcActiveTransOnly 的 StepCondition 口径）。
+    bool activeNow() const;
 
     QRectF boundingRect() const override;
     void paint(QPainter* painter, const QStyleOptionGraphicsItem* option,
@@ -320,6 +334,20 @@ public:
 
     void LoadChart(const SfcChart& c);
     SfcChart Chart() const;  // 从图元重建（坐标/名称/条件以图元为准，动作定义取自 m_actions）
+    // ---- 运行期标志的 per-POU 配置（见 SfcChart::flags）----
+    // 空表 = 旧工程全开；对话框按 EffectiveFlagOptions 展示"当前生效值"。
+    std::map<std::string, SfcChart::FlagOption> FlagOptions() const { return m_flags; }
+    void SetFlagOptions(const std::map<std::string, SfcChart::FlagOption>& f);
+    // 生成码选项（CODESYS SFCProperty.CalcActiveTransOnly）：随图走，编译器与
+    // 在线监视格读同一份值（见 SfcChart::calcActiveTransOnly）。
+    bool calcActiveTransOnly() const { return m_calcActiveTransOnly; }
+    void SetCalcActiveTransOnly(bool on);
+    // 标志表 + 生成码选项一次性提交（对话框一次"确定"只压一条撤销快照）
+    void SetPouOptions(const std::map<std::string, SfcChart::FlagOption>& f,
+                       bool calcActive);
+    // 未启用的运行期标志名（小写；Use=false。空表 = 全部启用）。标志面板据此
+    // 显示「未启用」并禁用置/清按钮。
+    QSet<QString> DisabledFlagNames() const;
     // Load-time self-heal (CODESYS SetFirst semantics): when the chart has steps
     // but none of them is initial, promote the first step. The compiler demands
     // exactly one initial step (SfcCompiler validation) and old files or
@@ -502,6 +530,11 @@ public:
     bool ShowStepTimes() const { return m_showStepTimes; }
     // 在线：转换条件当前为真的**转换 id** 集合；传空集合 = 全部取消
     void setLiveTransitions(const QSet<QString>& ids);
+    // 在线监视态（CODESYS 的 online monitoring）：CalcActiveTransOnly 的
+    // <转换>__ 监视格只在在线时出现 —— 离线时属性列不该凭空多一行 "FALSE"。
+    // 宿主按快照空/非空下发（断开 = false）。
+    void setOnlineActive(bool on);
+    bool onlineActive() const { return m_onlineActive; }
 
     // F7 诊断双击定位：按步 id / 步名 / 转换 id 选中并滚到视野中央
     void HighlightElement(const QString& elementId);
@@ -524,6 +557,12 @@ public:
     // 宿主注入出口：画布只交出"步名 + 想要的状态"，落哪条通路由宿主的 writeOrForceVar 判。
     void setStepActivateHook(SfcStepActivateHook hook) { m_stepActivate = std::move(hook); }
     bool HasStepActivateHook() const { return static_cast<bool>(m_stepActivate); }
+    // ---- 画布右键「单步到此」（一次性断点 + 继续，见 EditorWindow::stepToCanvasElement）----
+    // 交出右键落点那枚的图元 id（根图上的步/转换；与 SfcBreakpointKeys 的拼链在根图层
+    // 空前缀时一致）。宏步子图窗口不注入这条钩子，菜单里也就不出现这一项。
+    using ElementStepHook = std::function<void(const QString& elementId)>;
+    void setElementStepHook(ElementStepHook hook) { m_elementStep = std::move(hook); }
+    bool HasElementStepHook() const { return static_cast<bool>(m_elementStep); }
     // 对某一步执行置步/复位/释放。没有出口（离线/宿主没给）时返回 false 并把原因写进 why ——
     // 菜单路径据此弹原因，自检据此断言"画布交给宿主的是步名 + 状态"。
     bool activateStep(const QString& stepName, SfcStepActivate what, QString* why);
@@ -566,6 +605,8 @@ private:
     qreal  m_gridTileDpr{0};
     qreal  GridDpr() const;             // 瓦片的"设备像素/场景单位"（含缩放）
     std::vector<SfcAction> m_actions;   // 动作定义（名称 + 体，体语言见 SfcAction）
+    std::map<std::string, SfcChart::FlagOption> m_flags;   // 运行期标志配置（见 FlagOptions）
+    bool m_calcActiveTransOnly{false};  // 生成码选项（见 calcActiveTransOnly）
     QList<SfcStepItem*> m_steps;
     QList<SfcTransitionItem*> m_transitions;
     QSet<QString> m_undeclared;         // 未声明变量名（小写）
@@ -573,12 +614,14 @@ private:
     QStringList m_localWords;           // 本 POU 自己的声明名（见 setScopedOperandWords）
     QStringList m_globalWords;          // 全项目可见名（同上）
     QSet<QString> m_live;               // 在线激活的步（小写步名）
+    bool m_onlineActive{false};         // 在线监视态（见 setOnlineActive）
     // Online step-time display gate + the last push (kept so a toggle-on can restore instantly).
     bool m_showStepTimes{true};
     QMap<QString, QString> m_lastStepTimes;
     BodyScanner m_bodyScan;             // 动作体未声明扫描器（可空 = 不标）
     NameGate m_nameGate;                // 属性提交的校验闸门（宿主注入；空 = 不校验）
     SfcStepActivateHook m_stepActivate; // 在线置步/复位步出口（宿主注入；空 = 不提供，见 setStepActivateHook）
+    ElementStepHook m_elementStep;       // 画布右键「单步到此」出口（宿主注入；空 = 菜单里不出现）
     bool m_updatingLinks{false};        // updateLinks 重入保护
     bool m_locked{false};               // 在线监视/调试态只读（见 SetLocked）
     // 连线按转换分组（并行分支一个转换多条；data(1)=转换 id）
@@ -630,6 +673,10 @@ public:
     void ConnectSelected();  // 把选中步连接到目标步
     void EditStepActions();  // 选中步的动作定义对话框
     void AutoLayout();       // 转换吸附到步中心线
+    // 运行期标志 + 生成码选项对话框（CODESYS SFC 对象属性里的 Flags 表与
+    // CalcActiveTransOnly）。改的是本图的 SfcChart 配置（随图存盘、进撤销快照），
+    // 不影响其它 POU。
+    void EditPouOptions();
 
     // ---- 视图缩放（25% ~ 400%）----
     // QGraphicsView 自带变换，图元/命中/滚动条都由 Qt 处理，鼠标坐标无需换算
@@ -659,9 +706,17 @@ public:
     void SetStepActivateHook(SfcStepActivateHook hook) {
         m_scene->setStepActivateHook(std::move(hook));
     }
+    // 画布右键「单步到此」出口（宿主注入，转交画布；见 SfcScene::setElementStepHook）
+    void SetElementStepHook(SfcScene::ElementStepHook hook) {
+        m_scene->setElementStepHook(std::move(hook));
+    }
     // 被强制压住的步名（小写）-> 画 "F" 角标（见 SfcScene::setForcedSteps）
     void SetForcedSteps(const QSet<QString>& lowerStepNames) {
         m_scene->setForcedSteps(lowerStepNames);
+    }
+    // 未启用的运行期标志名（小写；见 SfcScene::DisabledFlagNames）
+    QSet<QString> DisabledFlagNames() const {
+        return m_scene != nullptr ? m_scene->DisabledFlagNames() : QSet<QString>();
     }
 
     // ---- 在线监视：当前激活步点亮（主窗口 monitorVars 下发）----
@@ -674,6 +729,9 @@ public:
     bool InsertToolboxElement(const QString& role);
     // 在线：条件为真的转换 id 集合（空集合 = 全部取消）
     void SetLiveTransitions(const QSet<QString>& ids);
+    // 在线监视态开关（CalcActiveTransOnly 的监视格只在在线时显示；见
+    // SfcScene::setOnlineActive）。宿主按快照空/非空下发。
+    void SetOnlineActive(bool on);
 
     // F7 诊断定位：按元素 id（步 id/步名、转换 id）选中并滚到视野中央
     void HighlightElement(const QString& elementId);

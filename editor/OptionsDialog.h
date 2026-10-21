@@ -138,6 +138,18 @@ private:
     QRadioButton* m_ldCodesys{ nullptr };  // LD 编辑风格（推给 ladder 库绘制层）
     QRadioButton* m_ldClassic{ nullptr };
     QCheckBox* m_sfcStepTime{ nullptr };   // SFC online step-time display (pushed to the SFC scene)
+    // SFC 文本字体（对侧 [E]TextOptionsHelper：独立于 ST/IL 编辑器字体）
+    QComboBox* m_sfcFontFamily{ nullptr };
+    QSpinBox* m_sfcFontSize{ nullptr };
+    // 动作插入方式（ActionRefMethod）与布尔字面量前景色（BooleanForegroundColor）
+    QComboBox* m_sfcActionRefMethod{ nullptr };
+    QPushButton* m_sfcBoolColor{ nullptr };
+    void updateSfcBoolColor();
+    // 属性列（对侧 PropertyWidth + Show.<类>.<属性>.Name/Value）：宽度一个数，
+    // 每个可显示属性一行两个勾。行序与 EditorSettings::SfcPropertyDefs() 对齐。
+    QSpinBox* m_sfcPropW{ nullptr };
+    QVector<QCheckBox*> m_sfcShowName;
+    QVector<QCheckBox*> m_sfcShowValue;
     // SFC 画布几何那六个数（对侧 [E]OptionsHelper 的 StepWidth/StepHeight/…；单位
     // 是我方画布像素）。改一个就整组交回 EditorSettings 并广播，打开中的画布即时换装
     QSpinBox* m_sfcStepW{ nullptr };

@@ -1,6 +1,8 @@
 #include "ladderapp/common/ProjectDoc.hpp"
+#include "ladderapp/common/ExprEval.hpp"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <set>
@@ -8,7 +10,51 @@
 
 namespace ladderapp {
 
+const char* TaskTypeName(TaskType t) {
+    switch (t) {
+        case TaskType::Cyclic:        return "cyclic";
+        case TaskType::Freewheeling:  return "freewheeling";
+        case TaskType::Event:         return "event";
+        case TaskType::ExternalEvent: return "external";
+        case TaskType::Status:        return "status";
+    }
+    return "cyclic";
+}
+
+bool TaskTypeFromName(const std::string& s, TaskType& out) {
+    std::string low;
+    low.reserve(s.size());
+    for (unsigned char ch : s) low += static_cast<char>(std::tolower(ch));
+    if (low == "cyclic")       { out = TaskType::Cyclic;        return true; }
+    if (low == "freewheeling") { out = TaskType::Freewheeling;  return true; }
+    if (low == "event")        { out = TaskType::Event;         return true; }
+    if (low == "external")     { out = TaskType::ExternalEvent; return true; }
+    if (low == "status")       { out = TaskType::Status;        return true; }
+    return false;
+}
+
+
 namespace {
+
+// IEC 标识符不区分大小写：符号配置里的 exclude 与声明名比较必须同一条口径，
+// 否则"勾掉 Tank"对 "tank" 不生效，而界面上看起来是同一个名字。
+std::string LowerAscii(const std::string& s) {
+    std::string low;
+    low.reserve(s.size());
+    for (unsigned char ch : s) low += static_cast<char>(std::tolower(ch));
+    return low;
+}
+
+// 首尾空白裁掉：工程文件可能被手工编辑过，" Tank" 与 "Tank" 在界面上是同一个
+// 名字，在字符串比较里却是两个 —— 这种差一个空格的 exclude 条目永远不生效，
+// 而用户看不出为什么"勾了没反应"。
+std::string TrimAscii(const std::string& s) {
+    std::size_t b = 0;
+    std::size_t e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return s.substr(b, e - b);
+}
 
 // 带字段路径的字段读取助手：缺失用默认值，类型错误写 err 返回 false。
 bool ReadInt(const nlohmann::json& obj, const char* key, int def, int& out,
@@ -963,11 +1009,41 @@ bool LoadTasks(const nlohmann::json& arr, std::vector<TaskConfig>& out,
         if (!ReadInt(e, "intervalUs", 0, t.intervalUs, p, err)) return false;
         if (!ReadInt(e, "priority", 0, t.priority, p, err)) return false;
         if (!ReadInt(e, "watchdogUs", 0, t.watchdogUs, p, err)) return false;
-        // single 缺省 false（旧工程没有这项）；真值只能是 true
-        if (e.contains("single") && !e.at("single").is_boolean()) {
-            err = p + ".single: must be bool"; return false;
+        // 任务类型：新字段 type 优先；旧工程只有 single（true = 外部事件任务）。
+        // 未知类型名**点名报错**，不落默认 —— 读成 Cyclic 会让一个事件任务
+        // 每拍狂跑，比装载失败难查得多。
+        if (e.contains("type")) {
+            if (!e.at("type").is_string()) {
+                err = p + ".type: must be string"; return false;
+            }
+            if (!TaskTypeFromName(e.at("type").get<std::string>(), t.type)) {
+                err = p + ".type: 未知任务类型 '" + e.at("type").get<std::string>() +
+                      "'（可用 cyclic/freewheeling/event/external/status）";
+                return false;
+            }
+        } else {
+            // single 缺省 false（旧工程没有这项）；真值只能是 true
+            if (e.contains("single") && !e.at("single").is_boolean()) {
+                err = p + ".single: must be bool"; return false;
+            }
+            if (e.value("single", false)) t.type = TaskType::ExternalEvent;
         }
-        t.single = e.value("single", false);
+        if (!ReadString(e, "eventVar", "", t.eventVar, p, err)) return false;
+        if (e.contains("watchdogEnable")) {
+            if (!e.at("watchdogEnable").is_boolean()) {
+                err = p + ".watchdogEnable: must be bool"; return false;
+            }
+            t.watchdogEnable = e.at("watchdogEnable").get<bool>();
+        }
+        if (!ReadInt(e, "watchdogSensitivity", 1, t.watchdogSensitivity, p, err))
+            return false;
+        if (t.watchdogSensitivity < 1) {
+            err = p + ".watchdogSensitivity: 必须 >= 1"; return false;
+        }
+        // 事件任务没填触发变量：**装载期放行**，由运行期告警一次（"该任务不会激活"）。
+        // 这里不报错是有意的 —— 编辑器的页签模式是即时回写的，用户刚把类型切成"事件"
+        // 还没填变量时工程里就短暂是这个状态；装载期报错会让存过盘的工程**打不开**，
+        // 而用户本来只需要在对话框里补一个变量名。
         if (e.contains("pous")) {
             const nlohmann::json& ps = e.at("pous");
             if (!ps.is_array()) { err = p + ".pous: must be array"; return false; }
@@ -1529,9 +1605,1945 @@ bool PouLangFromName(const std::string& s, PouLanguage& out) {
     return false;
 }
 
+// ---- Devices and applications (the object tree) ----
+std::vector<DeviceInstance> EffectiveDevices(const std::vector<DeviceInstance>& devices)
+{
+    if (!devices.empty()) return devices;
+    return std::vector<DeviceInstance>{DeviceInstance{}};
+}
+
+int EffectiveActiveDeviceIndex(const ProjectDoc& doc)
+{
+    const std::vector<DeviceInstance> devs = EffectiveDevices(doc.devices);
+    const std::string want = TrimAscii(doc.activeDevice);
+    if (!want.empty()) {
+        for (size_t i = 0; i < devs.size(); ++i) {
+            if (TrimAscii(devs[i].name) == want) return static_cast<int>(i);
+        }
+    }
+    return 0;
+}
+
+bool ValidateDevices(const std::vector<DeviceInstance>& devices,
+                     const std::string& activeName, std::string& err)
+{
+    err.clear();
+    if (devices.empty()) {
+        err = "设备表为空：工程至少要有一台控制器";
+        return false;
+    }
+    // The active device is the download target; an empty name means the first device.
+    // Its index is resolved before the loop because the context rules differ for it.
+    size_t active = 0;
+    const std::string want = TrimAscii(activeName);
+    if (!want.empty()) {
+        bool found = false;
+        for (size_t i = 0; i < devices.size(); ++i) {
+            if (TrimAscii(devices[i].name) == want) {
+                active = i;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            err = "活动设备「" + want + "」不在设备表里";
+            return false;
+        }
+    }
+    int plcs = 0;
+    for (size_t i = 0; i < devices.size(); ++i) {
+        const DeviceInstance& d = devices[i];
+        const std::string where = "第 " + std::to_string(i + 1) + " 台设备";
+        const std::string name = TrimAscii(d.name);
+        if (name.empty()) {
+            err = where + "没有名字";
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (TrimAscii(devices[k].name) == name) {
+                err = "设备名「" + name + "」重了（设备名在工程内唯一）";
+                return false;
+            }
+        }
+        const DeviceTypeInfo* t = FindDeviceType(d.typeId);
+        if (t == nullptr) {
+            // Name the id and the fix: a project referring to an uninstalled
+            // description must not be opened as "some other controller".
+            err = where + "的类型「" + d.typeId +
+                  "」不在设备存储库里（先安装设备描述，或改成已安装的类型）";
+            return false;
+        }
+        if (!d.params.is_object()) {
+            err = where + "的参数段必须是对象";
+            return false;
+        }
+        std::string perr;
+        if (!ValidateDeviceParams(*t, d.params, perr)) {
+            err = where + "（" + name + "）：" + perr;
+            return false;
+        }
+        if (t->plc) ++plcs;
+        if (i == active) {
+            // Two writable copies of the same context is the state this model must
+            // never allow: the active device's program and configuration live in
+            // ProjectDoc's root fields, and nowhere else.
+            if (!d.applications.empty() || !d.activeApplication.empty() ||
+                !d.ioConfig.is_null()) {
+                err = where + "是活动设备：程序与组态只能存在一处（工程根字段）";
+                return false;
+            }
+            continue;
+        }
+        // An inactive device carries complete snapshots; none of its applications is
+        // loaded, because "loaded" means "the root fields of ProjectDoc".
+        if (d.applications.empty()) {
+            if (!d.activeApplication.empty()) {
+                err = where + "没有应用表却指定了活动应用「" + d.activeApplication + "」";
+                return false;
+            }
+        } else {
+            for (size_t a = 0; a < d.applications.size(); ++a) {
+                const ApplicationInstance& app = d.applications[a];
+                const std::string an = TrimAscii(app.name);
+                if (an.empty()) {
+                    err = where + "的第 " + std::to_string(a + 1) + " 个应用没有名字";
+                    return false;
+                }
+                if (FindApplicationIndex(d.applications, an) != static_cast<int>(a)) {
+                    err = where + "的应用名「" + an + "」重了";
+                    return false;
+                }
+                if (!app.program.is_object()) {
+                    err = where + "的应用「" + an +
+                          "」没有程序快照（未激活设备不许有装载中的应用）";
+                    return false;
+                }
+            }
+            if (!d.activeApplication.empty() &&
+                FindApplicationIndex(d.applications, d.activeApplication) < 0) {
+                err = where + "的活动应用「" + d.activeApplication + "」不在应用表里";
+                return false;
+            }
+        }
+        if (!d.ioConfig.is_null() && !d.ioConfig.is_object()) {
+            err = where + "的组态快照必须是对象";
+            return false;
+        }
+    }
+    if (plcs == 0) {
+        err = "没有 PLC 设备：应用与任务没有落点";
+        return false;
+    }
+    const DeviceTypeInfo* at = FindDeviceType(devices[active].typeId);
+    if (at != nullptr && !at->plc) {
+        err = "活动设备「" + TrimAscii(devices[active].name) +
+              "」不是 PLC：下载与运行没有落点";
+        return false;
+    }
+    return true;
+}
+
+bool AddDevice(ProjectDoc& doc, const std::string& name, const std::string& typeId,
+               std::string& err)
+{
+    err.clear();
+    const DeviceTypeInfo* t = FindDeviceType(typeId);
+    if (t == nullptr) {
+        err = "设备类型「" + typeId + "」不在设备存储库里";
+        return false;
+    }
+    // Only PLCs can be inserted: any other type would be a node with no editable
+    // configuration and no execution point, i.e. hardware drawn on the tree.
+    if (!t->plc) {
+        err = "只允许插入 PLC 设备：「" + t->label + "」没有可编辑的组态";
+        return false;
+    }
+    std::vector<DeviceInstance> devs = EffectiveDevices(doc.devices);
+    DeviceInstance d;
+    d.name = TrimAscii(name);
+    d.typeId = typeId;
+    // A new device starts empty: its own default application (a snapshot -- it is not
+    // loaded, because "loaded" means "the root fields of ProjectDoc") and a default
+    // I/O configuration. The active device's context is deliberately not copied: a
+    // silent copy of a program is the kind of surprise that ends up downloaded to a
+    // machine (see ProjectDoc.hpp).
+    ApplicationInstance app;
+    app.program = CaptureProgram(ProjectDoc{});
+    d.applications.push_back(std::move(app));
+    d.activeApplication = "Application";
+    devs.push_back(std::move(d));
+    std::string why;
+    if (!ValidateDevices(devs, doc.activeDevice, why)) {
+        err = why;
+        return false;
+    }
+    doc.devices = std::move(devs);
+    if (TrimAscii(doc.activeDevice).empty())
+        doc.activeDevice = doc.devices.front().name;   // first device becomes active
+    return true;
+}
+
+bool RemoveDevice(ProjectDoc& doc, size_t index, std::string& err)
+{
+    err.clear();
+    std::vector<DeviceInstance> devs = EffectiveDevices(doc.devices);
+    if (index >= devs.size()) {
+        err = "设备下标越界";
+        return false;
+    }
+    if (devs.size() <= 1) {
+        err = "工程至少要有一台设备";
+        return false;
+    }
+    if (static_cast<int>(index) == EffectiveActiveDeviceIndex(doc)) {
+        err = "这是活动设备（下载目标）：先把另一台设为活动设备";
+        return false;
+    }
+    devs.erase(devs.begin() + static_cast<std::ptrdiff_t>(index));
+    std::string why;
+    if (!ValidateDevices(devs, doc.activeDevice, why)) {
+        err = why;
+        return false;
+    }
+    doc.devices = std::move(devs);
+    return true;
+}
+
+bool RenameDevice(ProjectDoc& doc, size_t index, const std::string& name, std::string& err)
+{
+    err.clear();
+    std::vector<DeviceInstance> devs = EffectiveDevices(doc.devices);
+    if (index >= devs.size()) {
+        err = "设备下标越界";
+        return false;
+    }
+    const std::string trimmed = TrimAscii(name);
+    if (trimmed.empty()) {
+        err = "设备名不能为空";
+        return false;
+    }
+    const std::string old = devs[index].name;
+    // Validate the whole table rather than the new name alone: renaming can only
+    // break the "names are unique" rule, and a per-name check would miss exactly
+    // that collision (the user is changing the one name that collides).
+    devs[index].name = trimmed;
+    // When the renamed device *is* the active one, the validation must see the new
+    // name -- otherwise it reports "the active device does not exist" for a rename
+    // that is perfectly legal.
+    const std::string activeForCheck = TrimAscii(doc.activeDevice) == TrimAscii(old)
+                                           ? trimmed
+                                           : doc.activeDevice;
+    std::string why;
+    if (!ValidateDevices(devs, activeForCheck, why)) {
+        err = why;
+        return false;
+    }
+    if (TrimAscii(doc.activeDevice) == TrimAscii(old)) doc.activeDevice = trimmed;
+    doc.devices = std::move(devs);
+    return true;
+}
+
+bool SetDeviceType(ProjectDoc& doc, size_t index, const std::string& typeId,
+                   std::string& err)
+{
+    return ReplaceDevice(doc, index, typeId, nullptr, err);
+}
+
+namespace {
+
+bool ParamValueFits(const DeviceParamDef& p, const nlohmann::json& v)
+{
+    switch (p.type) {
+        case DeviceParamType::Int: return v.is_number_integer();
+        case DeviceParamType::Float: return v.is_number();
+        case DeviceParamType::Bool: return v.is_boolean();
+        case DeviceParamType::Choice:
+        case DeviceParamType::Text: return v.is_string();
+    }
+    return false;
+}
+
+// Configured process-image bytes of one device. The active device keeps its I/O
+// configuration in the root fields; an inactive one keeps it in its snapshot.
+void DeviceImageBytes(const ProjectDoc& doc, size_t index, int* in, int* out)
+{
+    const IoConfig def;
+    *in = def.inputBytes;
+    *out = def.outputBytes;
+    const std::vector<DeviceInstance> devs = EffectiveDevices(doc.devices);
+    if (index >= devs.size()) return;
+    if (static_cast<int>(index) == EffectiveActiveDeviceIndex(doc)) {
+        *in = doc.io.inputBytes;
+        *out = doc.io.outputBytes;
+        return;
+    }
+    if (!devs[index].ioConfig.is_object()) return;
+    const auto it = devs[index].ioConfig.find("io");
+    if (it == devs[index].ioConfig.end() || !it->is_object()) return;
+    *in = it->value("inputBytes", def.inputBytes);
+    *out = it->value("outputBytes", def.outputBytes);
+}
+
+}  // namespace
+
+bool ReplaceDevice(ProjectDoc& doc, size_t index, const std::string& typeId,
+                   std::vector<std::string>* changes, std::string& err)
+{
+    err.clear();
+    if (changes != nullptr) changes->clear();
+    std::vector<DeviceInstance> devs = EffectiveDevices(doc.devices);
+    if (index >= devs.size()) {
+        err = "设备下标越界";
+        return false;
+    }
+    const DeviceTypeInfo* t = FindDeviceType(typeId);
+    if (t == nullptr) {
+        err = "设备类型「" + typeId + "」不在设备存储库里";
+        return false;
+    }
+    if (!t->plc) {
+        err = "「" + t->label + "」不是 PLC：设备不能换成这个类型";
+        return false;
+    }
+    // Capacity check first: replacing a controller with one that cannot host the
+    // configured process image would only fail at download time, on the machine.
+    int inBytes = 0;
+    int outBytes = 0;
+    DeviceImageBytes(doc, index, &inBytes, &outBytes);
+    if (t->inputBytes > 0 && inBytes > t->inputBytes) {
+        err = "换不了：「" + t->label + "」的输入映像只有 " +
+              std::to_string(t->inputBytes) + " 字节，这台设备的组态用了 " +
+              std::to_string(inBytes) + " 字节";
+        return false;
+    }
+    if (t->outputBytes > 0 && outBytes > t->outputBytes) {
+        err = "换不了：「" + t->label + "」的输出映像只有 " +
+              std::to_string(t->outputBytes) + " 字节，这台设备的组态用了 " +
+              std::to_string(outBytes) + " 字节";
+        return false;
+    }
+
+    const nlohmann::json oldParams =
+        devs[index].params.is_object() ? devs[index].params : nlohmann::json::object();
+    nlohmann::json params = nlohmann::json::object();
+    // The address is type-independent: every controller is reached the same way.
+    for (const char* k : {"host", "port"}) {
+        const auto it = oldParams.find(k);
+        if (it != oldParams.end()) params[k] = *it;
+    }
+    for (const auto& p : t->params) {
+        const auto it = oldParams.find(p.key);
+        if (it == oldParams.end()) continue;
+        if (!ParamValueFits(p, *it)) {
+            if (changes != nullptr)
+                changes->push_back("参数「" + p.label + "」的值类型与新描述不符，已改回默认");
+            continue;
+        }
+        params[p.key] = *it;
+    }
+    for (auto it = oldParams.begin(); it != oldParams.end(); ++it) {
+        const std::string k = it.key();
+        if (k == "host" || k == "port") continue;
+        bool declared = false;
+        for (const auto& p : t->params)
+            if (p.key == k) declared = true;
+        if (!declared && changes != nullptr)
+            changes->push_back("参数「" + k + "」不存在于新描述里，已丢弃");
+    }
+    std::vector<std::string> clamps;
+    NormalizeDeviceParams(*t, params, &clamps);
+    if (changes != nullptr)
+        for (auto& c : clamps) changes->push_back(c);
+
+    devs[index].typeId = typeId;
+    devs[index].params = std::move(params);
+    std::string why;
+    if (!ValidateDevices(devs, doc.activeDevice, why)) {
+        err = why;
+        return false;
+    }
+    doc.devices = std::move(devs);
+    return true;
+}
+
+bool SetActiveDevice(ProjectDoc& doc, size_t index, std::string& err)
+{
+    err.clear();
+    std::vector<DeviceInstance> devs = EffectiveDevices(doc.devices);
+    if (index >= devs.size()) {
+        err = "设备下标越界";
+        return false;
+    }
+    if (doc.devices.empty()) doc.devices = devs;   // materialize an old project
+    const int cur = EffectiveActiveDeviceIndex(doc);
+    if (static_cast<int>(index) == cur) return true;
+
+    // Work on a copy: the target context must be parsed before anything is mutated,
+    // and a broken snapshot must leave the current device open (the same rule as
+    // SetActiveApplication).
+    ProjectDoc next = doc;
+    next.applications = EffectiveApplications(next.applications);
+    const int curApp = EffectiveActiveApplicationIndex(next);
+
+    // Save the live context into the device being left: the program into its loaded
+    // application, the I/O configuration into the device entry.
+    next.applications[static_cast<size_t>(curApp)].program = CaptureProgram(next);
+    next.devices[cur].activeApplication =
+        next.applications[static_cast<size_t>(curApp)].name;
+    next.devices[cur].applications = next.applications;
+    next.devices[cur].ioConfig = CaptureDeviceConfig(next);
+
+    // Take the target context out of its entry: from here on it is the live one.
+    std::vector<ApplicationInstance> apps = next.devices[index].applications;
+    if (apps.empty()) {
+        // A device whose context was never written has a default program, not "no
+        // program"; an empty table must not turn into a switch failure.
+        ApplicationInstance app;
+        app.program = CaptureProgram(ProjectDoc{});
+        apps.push_back(std::move(app));
+    }
+    int appIndex = 0;
+    if (!next.devices[index].activeApplication.empty()) {
+        const int at = FindApplicationIndex(apps, next.devices[index].activeApplication);
+        if (at >= 0) appIndex = at;
+    }
+    const nlohmann::json cfg = next.devices[index].ioConfig.is_object()
+                                   ? next.devices[index].ioConfig
+                                   : nlohmann::json::object();
+    next.devices[index].applications.clear();
+    next.devices[index].activeApplication.clear();
+    next.devices[index].ioConfig = nullptr;
+
+    if (!apps[static_cast<size_t>(appIndex)].program.is_object()) {
+        err = "设备「" + next.devices[index].name + "」的应用「" +
+              apps[static_cast<size_t>(appIndex)].name + "」没有程序快照";
+        return false;
+    }
+    if (!ApplyProgram(next, apps[static_cast<size_t>(appIndex)].program, err)) {
+        err = "设备「" + next.devices[index].name + "」的程序快照读不出来：" + err;
+        return false;
+    }
+    if (!ApplyDeviceConfig(next, cfg, err)) {
+        err = "设备「" + next.devices[index].name + "」的组态读不出来：" + err;
+        return false;
+    }
+    apps[static_cast<size_t>(appIndex)].program = nullptr;
+    next.applications = std::move(apps);
+    next.activeApplication = next.applications[static_cast<size_t>(appIndex)].name;
+    next.activeDevice = next.devices[index].name;
+
+    std::string why;
+    if (!ValidateDevices(next.devices, next.activeDevice, why)) {
+        err = why;
+        return false;
+    }
+    doc = std::move(next);
+    return true;
+}
+
+std::string DeviceHost(const DeviceInstance& device)
+{
+    if (!device.params.is_object()) return {};
+    const auto it = device.params.find("host");
+    if (it == device.params.end() || !it->is_string()) return {};
+    return TrimAscii(it->get<std::string>());
+}
+
+int DevicePort(const DeviceInstance& device)
+{
+    if (!device.params.is_object()) return 0;
+    const auto it = device.params.find("port");
+    if (it == device.params.end() || !it->is_number_integer()) return 0;
+    return it->get<int>();
+}
+
+bool SetDeviceAddress(DeviceInstance& device, const std::string& host, int port,
+                      std::string& err)
+{
+    err.clear();
+    const std::string h = TrimAscii(host);
+    if (port < 0 || port > 65535) {
+        err = "端口必须在 1..65535（0 = 不填）";
+        return false;
+    }
+    if (h.empty() && port != 0) {
+        err = "填了端口却没有设备地址";
+        return false;
+    }
+    nlohmann::json params = device.params.is_object() ? device.params
+                                                      : nlohmann::json::object();
+    if (h.empty()) {
+        params.erase("host");
+        params.erase("port");
+    } else {
+        params["host"] = h;
+        if (port != 0) params["port"] = port;
+        else params.erase("port");
+    }
+    device.params = std::move(params);
+    return true;
+}
+
+// ---- Applications ----
+std::vector<ApplicationInstance> EffectiveApplications(
+    const std::vector<ApplicationInstance>& apps)
+{
+    if (!apps.empty()) return apps;
+    return std::vector<ApplicationInstance>{ApplicationInstance{}};
+}
+
+int FindApplicationIndex(const std::vector<ApplicationInstance>& apps,
+                         const std::string& name)
+{
+    const std::string want = LowerAscii(TrimAscii(name));
+    if (want.empty()) return -1;
+    for (size_t i = 0; i < apps.size(); ++i) {
+        if (LowerAscii(TrimAscii(apps[i].name)) == want) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int EffectiveActiveApplicationIndex(const ProjectDoc& doc)
+{
+    const std::vector<ApplicationInstance> apps = EffectiveApplications(doc.applications);
+    const std::string want = TrimAscii(doc.activeApplication);
+    if (!want.empty()) {
+        for (size_t i = 0; i < apps.size(); ++i) {
+            if (LowerAscii(TrimAscii(apps[i].name)) == LowerAscii(want))
+                return static_cast<int>(i);
+        }
+    }
+    return 0;
+}
+
+bool AddApplication(ProjectDoc& doc, const std::string& name, std::string& err)
+{
+    err.clear();
+    const std::string trimmed = TrimAscii(name);
+    if (trimmed.empty()) {
+        err = "应用名不能为空";
+        return false;
+    }
+    doc.applications = EffectiveApplications(doc.applications);
+    if (FindApplicationIndex(doc.applications, trimmed) >= 0) {
+        err = "应用名「" + trimmed + "」重了（应用名在工程内唯一）";
+        return false;
+    }
+    ApplicationInstance app;
+    app.name = trimmed;
+    // A new application starts empty rather than as a copy of the current one: a copy
+    // is a different feature (template/snapshot) and silently duplicating a program is
+    // the kind of surprise that ends up downloaded to a machine.
+    app.program = CaptureProgram(ProjectDoc{});
+    doc.applications.push_back(std::move(app));
+    return true;
+}
+
+bool RemoveApplication(ProjectDoc& doc, size_t index, std::string& err)
+{
+    err.clear();
+    doc.applications = EffectiveApplications(doc.applications);
+    if (index >= doc.applications.size()) {
+        err = "应用下标越界";
+        return false;
+    }
+    if (doc.applications.size() <= 1) {
+        err = "工程至少要有一个应用";
+        return false;
+    }
+    if (static_cast<int>(index) == EffectiveActiveApplicationIndex(doc)) {
+        err = "这是活动应用：先切换到别的应用再删除";
+        return false;
+    }
+    doc.applications.erase(doc.applications.begin() + static_cast<std::ptrdiff_t>(index));
+    return true;
+}
+
+bool RenameApplication(ProjectDoc& doc, size_t index, const std::string& name,
+                       std::string& err)
+{
+    err.clear();
+    doc.applications = EffectiveApplications(doc.applications);
+    if (index >= doc.applications.size()) {
+        err = "应用下标越界";
+        return false;
+    }
+    const std::string trimmed = TrimAscii(name);
+    if (trimmed.empty()) {
+        err = "应用名不能为空";
+        return false;
+    }
+    const int clash = FindApplicationIndex(doc.applications, trimmed);
+    if (clash >= 0 && clash != static_cast<int>(index)) {
+        err = "应用名「" + trimmed + "」重了（应用名在工程内唯一）";
+        return false;
+    }
+    if (static_cast<int>(index) == EffectiveActiveApplicationIndex(doc))
+        doc.activeApplication = trimmed;
+    doc.applications[index].name = trimmed;
+    return true;
+}
+
+nlohmann::json CaptureProgram(const ProjectDoc& doc)
+{
+    nlohmann::json j = doc.ToJson();
+    // Device-level keys never belong to an application. A key forgotten here is
+    // merely duplicated into every snapshot (shared, not lost) -- ApplyProgram below
+    // is the list that must be complete.
+    j.erase("devices");
+    j.erase("activeDevice");
+    j.erase("applications");
+    j.erase("activeApplication");
+    j.erase("ethercat");
+    j.erase("io");
+    j.erase("network");
+    j.erase("memory");
+    j.erase("localHsio");
+    return j;
+}
+
+bool ApplyProgram(ProjectDoc& doc, const nlohmann::json& snapshot, std::string& err)
+{
+    err.clear();
+    if (!snapshot.is_object()) {
+        err = "程序快照不是对象";
+        return false;
+    }
+    ProjectDoc tmp;
+    std::string perr;
+    if (!ProjectDoc::FromJson(snapshot, tmp, perr)) {
+        err = perr;
+        return false;
+    }
+    // The complete list of what belongs to an application. A field missing here is
+    // lost when switching applications -- the round-trip judgment in common_test
+    // compares ToJson() before and after a switch, so a new field cannot be forgotten
+    // silently.
+    doc.ladder = std::move(tmp.ladder);
+    doc.ir = std::move(tmp.ir);
+    doc.pous = std::move(tmp.pous);
+    doc.pouFolders = std::move(tmp.pouFolders);
+    doc.globals = std::move(tmp.globals);
+    doc.tasks = std::move(tmp.tasks);
+    doc.stTypes = std::move(tmp.stTypes);
+    doc.configText = std::move(tmp.configText);
+    doc.libraries = std::move(tmp.libraries);
+    doc.edgeMonitor = std::move(tmp.edgeMonitor);
+    doc.symbols = std::move(tmp.symbols);
+    doc.alarms = std::move(tmp.alarms);
+    doc.recipes = std::move(tmp.recipes);
+    doc.visualizations = std::move(tmp.visualizations);
+    doc.trace = std::move(tmp.trace);
+    doc.extraKeys = std::move(tmp.extraKeys);
+    for (const auto& w : tmp.loadWarnings) doc.loadWarnings.push_back(w);
+    return true;
+}
+
+nlohmann::json CaptureDeviceConfig(const ProjectDoc& doc)
+{
+    const nlohmann::json j = doc.ToJson();
+    nlohmann::json out = nlohmann::json::object();
+    // "format" rides along because ApplyDeviceConfig parses the snapshot through
+    // ProjectDoc::FromJson (one parser for both the file and the snapshot -- a second
+    // parser is how "the project opens but the switch does not" happens).
+    const auto fmt = j.find("format");
+    if (fmt != j.end()) out["format"] = *fmt;
+    // The complete list of device-level fields. A missing key is *omitted* on purpose:
+    // ApplyDeviceConfig assigns every field from a document parsed with defaults, so
+    // "missing" means "default", never "keep the previous device's value".
+    for (const char* k : {"io", "ethercat", "network", "memory", "localHsio"}) {
+        const auto it = j.find(k);
+        if (it != j.end()) out[k] = *it;
+    }
+    return out;
+}
+
+bool ApplyDeviceConfig(ProjectDoc& doc, const nlohmann::json& config, std::string& err)
+{
+    err.clear();
+    if (!config.is_object()) {
+        err = "设备组态快照不是对象";
+        return false;
+    }
+    // An empty snapshot means "all defaults" (a device added before it ever had a
+    // configuration). Parsing it would fail on the missing `format` key for no reason.
+    ProjectDoc tmp;
+    if (!config.empty()) {
+        std::string perr;
+        if (!ProjectDoc::FromJson(config, tmp, perr)) {
+            err = perr;
+            return false;
+        }
+    }
+    doc.io = std::move(tmp.io);
+    doc.ethercat = std::move(tmp.ethercat);
+    doc.network = std::move(tmp.network);
+    doc.memory = std::move(tmp.memory);
+    doc.localHsio = std::move(tmp.localHsio);
+    return true;
+}
+
+bool SetActiveApplication(ProjectDoc& doc, size_t index, std::string& err)
+{
+    err.clear();
+    doc.applications = EffectiveApplications(doc.applications);
+    if (index >= doc.applications.size()) {
+        err = "应用下标越界";
+        return false;
+    }
+    const int cur = EffectiveActiveApplicationIndex(doc);
+    if (static_cast<int>(index) == cur) return true;
+    const std::string target = doc.applications[index].name;
+    if (!doc.applications[index].program.is_object()) {
+        err = "应用「" + target + "」没有程序快照";
+        return false;
+    }
+    // Parse the target first: a broken snapshot must leave the project untouched
+    // (the editor shows `err` and keeps the current application open).
+    const nlohmann::json source = CaptureProgram(doc);
+    if (!ApplyProgram(doc, doc.applications[index].program, err)) {
+        err = "应用「" + target + "」的程序快照读不出来：" + err;
+        return false;
+    }
+    doc.applications[static_cast<size_t>(cur)].program = source;
+    doc.applications[index].program = nullptr;
+    doc.activeApplication = target;
+    return true;
+}
+
+// ---- Alarms / recipes / visualization (the product-face trio: configuration in the
+// project, state on the device) ----
+
+const char* AlarmKindName(AlarmKind k)
+{
+    switch (k) {
+        case AlarmKind::Digital: return "digital";
+        case AlarmKind::Above:   return "above";
+        case AlarmKind::Below:   return "below";
+    }
+    return "digital";
+}
+
+bool AlarmKindFromName(const std::string& s, AlarmKind& out)
+{
+    const std::string low = LowerAscii(TrimAscii(s));
+    if (low == "digital") { out = AlarmKind::Digital; return true; }
+    if (low == "above")   { out = AlarmKind::Above;   return true; }
+    if (low == "below")   { out = AlarmKind::Below;   return true; }
+    return false;
+}
+
+const char* AlarmAckMethodName(AlarmAckMethod m)
+{
+    switch (m) {
+        case AlarmAckMethod::Ack:       return "ack";
+        case AlarmAckMethod::Rep:       return "rep";
+        case AlarmAckMethod::RepAck:    return "rep_ack";
+        case AlarmAckMethod::AckRep:    return "ack_rep";
+        case AlarmAckMethod::AckRepAck: return "ack_rep_ack";
+    }
+    return "ack";
+}
+
+bool AlarmAckMethodFromName(const std::string& s, AlarmAckMethod& out)
+{
+    const std::string low = LowerAscii(TrimAscii(s));
+    if (low == "ack")         { out = AlarmAckMethod::Ack;       return true; }
+    if (low == "rep")         { out = AlarmAckMethod::Rep;       return true; }
+    if (low == "rep_ack")     { out = AlarmAckMethod::RepAck;    return true; }
+    if (low == "ack_rep")     { out = AlarmAckMethod::AckRep;    return true; }
+    if (low == "ack_rep_ack") { out = AlarmAckMethod::AckRepAck; return true; }
+    return false;
+}
+
+std::vector<AlarmClassDef> DefaultAlarmClasses()
+{
+    // Priority/AcknowledgeMethod 逐条取自对侧创建报警配置对象时写入的三档
+    //（Error=10/REP_ACK、Warning=30/REP、Info=100/REP）。
+    // 唯一的有意偏离：对侧 Archiving 默认关（它的报警存储是另一层可选对象，要用户自己
+    // 挂）；我方只有一档 boot 里的报警历史，而"历史跨重启还在"是上一条批立下的行为，
+    // 内建档默认关掉它等于让那条功能看起来坏了。要不再归档，用户在类表里关。
+    return {
+        AlarmClassDef{"Error", 10, true, AlarmAckMethod::RepAck},
+        AlarmClassDef{"Warning", 30, true, AlarmAckMethod::Rep},
+        AlarmClassDef{"Info", 100, true, AlarmAckMethod::Rep},
+    };
+}
+
+const std::vector<AlarmClassDef>& EffectiveAlarmClasses(const AlarmConfig& cfg)
+{
+    static const std::vector<AlarmClassDef> kDefaults = DefaultAlarmClasses();
+    return cfg.classes.empty() ? kDefaults : cfg.classes;
+}
+
+const AlarmClassDef* FindAlarmClass(const AlarmConfig& cfg, const std::string& name)
+{
+    const std::string want = LowerAscii(TrimAscii(name));
+    if (want.empty()) return nullptr;
+    for (const auto& c : EffectiveAlarmClasses(cfg))
+        if (LowerAscii(c.name) == want) return &c;
+    return nullptr;
+}
+
+const AlarmGroupDef* FindAlarmGroup(const AlarmConfig& cfg, const std::string& name)
+{
+    const std::string want = LowerAscii(TrimAscii(name));
+    if (want.empty()) return nullptr;
+    for (const auto& g : cfg.groups)
+        if (LowerAscii(g.name) == want) return &g;
+    return nullptr;
+}
+
+const AlarmTextListRow* FindAlarmTextRow(const AlarmTextList& list, const std::string& id)
+{
+    const std::string want = LowerAscii(TrimAscii(id));
+    if (want.empty()) return nullptr;
+    for (const auto& r : list.rows)
+        if (LowerAscii(TrimAscii(r.id)) == want) return &r;
+    return nullptr;
+}
+
+std::string LocalizedAlarmText(const AlarmTextList& list, const std::string& id,
+                               const std::string& fallback, const std::string& language)
+{
+    const auto* row = FindAlarmTextRow(list, id);
+    if (row == nullptr || TrimAscii(row->text).empty())
+        return TrimAscii(fallback).empty() ? TrimAscii(id) : fallback;
+    const std::string lang = TrimAscii(language);
+    if (lang.empty() ||
+        LowerAscii(lang) == LowerAscii(TrimAscii(list.defaultLanguage)))
+        return row->text;
+    for (std::size_t i = 0; i < list.languages.size(); ++i) {
+        if (LowerAscii(TrimAscii(list.languages[i])) != LowerAscii(lang)) continue;
+        if (i < row->texts.size() && !TrimAscii(row->texts[i]).empty())
+            return row->texts[i];
+        return row->text;
+    }
+    // 请求的语言不在这个文本列表里：回落缺省文本，不要拿另一种语言顶替。
+    return row->text;
+}
+
+bool ValidateAlarmTextList(const AlarmTextList& list, std::string& err)
+{
+    err.clear();
+    if (list.IsDefault()) return true;
+    const std::string def = TrimAscii(list.defaultLanguage);
+    if (def.empty()) {
+        err = "文本列表缺少缺省语言";
+        return false;
+    }
+    std::vector<std::string> seen;
+    seen.push_back(LowerAscii(def));
+    for (std::size_t i = 0; i < list.languages.size(); ++i) {
+        const std::string lang = TrimAscii(list.languages[i]);
+        if (lang.empty()) {
+            err = "第 " + std::to_string(i + 1) + " 个附加语言为空";
+            return false;
+        }
+        const std::string low = LowerAscii(lang);
+        for (const auto& s : seen) {
+            if (s == low) {
+                err = "文本列表的语言「" + lang + "」重复了（与缺省语言也算重复）";
+                return false;
+            }
+        }
+        seen.push_back(low);
+    }
+    for (std::size_t i = 0; i < list.rows.size(); ++i) {
+        const AlarmTextListRow& r = list.rows[i];
+        const std::string id = TrimAscii(r.id);
+        if (id.empty()) {
+            err = "第 " + std::to_string(i + 1) + " 个文本行没有 ID";
+            return false;
+        }
+        for (std::size_t k = 0; k < i; ++k) {
+            if (LowerAscii(TrimAscii(list.rows[k].id)) == LowerAscii(id)) {
+                err = "文本行 ID「" + id + "」重复了";
+                return false;
+            }
+        }
+        if (r.texts.size() != list.languages.size()) {
+            err = "文本行「" + id + "」的译文列数与语言数不一致";
+            return false;
+        }
+    }
+    return true;
+}
+
+std::vector<AlarmDef> AlarmConfig::FlatAlarms() const
+{
+    // 未分组在前：老工程的行序（以及"第 N 条报警"这种位置提示）因此保持不变
+    std::vector<AlarmDef> out = ungrouped;
+    for (const auto& g : groups)
+        out.insert(out.end(), g.alarms.begin(), g.alarms.end());
+    return out;
+}
+
+std::vector<std::string> AlarmConfig::FlatGroups() const
+{
+    std::vector<std::string> out(ungrouped.size());
+    for (const auto& g : groups) out.insert(out.end(), g.alarms.size(), g.name);
+    return out;
+}
+
+// 类名/组名都要能当标识符用（对侧 `IsValidObjectName` 用的就是 `^[a-zA-Z0-9_]*$`）：
+// 组名同时是可视化元素过滤串里的一项，类名是报警行上的引用键。
+bool IsAlarmObjectName(const std::string& s)
+{
+    if (s.empty()) return false;
+    for (unsigned char ch : s) {
+        if (!std::isalnum(ch) && ch != '_') return false;
+    }
+    return true;
+}
+
+const char* AlarmStorageLimitName(AlarmStorageLimit l)
+{
+    switch (l) {
+        case AlarmStorageLimit::None:  return "none";
+        case AlarmStorageLimit::Count: return "count";
+        case AlarmStorageLimit::Size:  return "size";
+    }
+    return "count";
+}
+
+bool AlarmStorageLimitFromName(const std::string& s, AlarmStorageLimit& out)
+{
+    const std::string low = LowerAscii(TrimAscii(s));
+    if (low == "none")  { out = AlarmStorageLimit::None;  return true; }
+    if (low == "count") { out = AlarmStorageLimit::Count; return true; }
+    if (low == "size")  { out = AlarmStorageLimit::Size;  return true; }
+    return false;
+}
+
+// 对侧的大小→条数：先扣 192 KB 固定开销，剩下的按 32 KB 一块、一块 364 条
+//（[AO]DatabaseFileAlarmStorageSTCodeGenerator.cs:98-116 的算术照搬，含"不足一块
+// 就当作最小值"那一支）。预算不足 224 KB 时返回 0，由校验层报"最小 224 KB"。
+std::size_t AlarmRecordsFromKilobytes(unsigned long long sizeKb)
+{
+    constexpr unsigned long long kBaseBytes = 196608;    // 192 KB
+    constexpr unsigned long long kBlockBytes = 32768;    // 32 KB
+    constexpr unsigned long long kRecordsPerBlock = 364;
+    constexpr unsigned long long kMinBytes = 229376;     // 224 KB（对侧的报错下限）
+    if (sizeKb > (1ull << 40)) return 0;   // 防溢出：超出 1 TB 的预算不当回事
+    const unsigned long long bytes = sizeKb * 1024ull;
+    if (bytes < kMinBytes) return 0;
+    if (bytes <= kBaseBytes) return kRecordsPerBlock;    // 对侧此支走"最小值"路径
+    const unsigned long long blocks = (bytes - kBaseBytes) / kBlockBytes;
+    if (blocks == 0) return kRecordsPerBlock;
+    return static_cast<std::size_t>(blocks * kRecordsPerBlock);
+}
+
+std::size_t AlarmStorageRecords(const AlarmStorageConfig& c, std::size_t hardCap)
+{
+    switch (c.limit) {
+        case AlarmStorageLimit::None:
+            return hardCap;         // 对侧"无限制"，我方按硬顶收（有意分歧）
+        case AlarmStorageLimit::Size: {
+            const std::size_t n = AlarmRecordsFromKilobytes(c.sizeKb);
+            return n == 0 ? hardCap : (n < hardCap ? n : hardCap);
+        }
+        case AlarmStorageLimit::Count:
+            break;
+    }
+    if (c.count == 0) return 1;     // 对侧 <1 是编译错误，这里不该被静默放大
+    const unsigned long long n = c.count > hardCap ? hardCap : c.count;
+    return static_cast<std::size_t>(n);
+}
+
+bool ValidateAlarmStorage(const AlarmStorageConfig& c, std::string& err)
+{
+    err.clear();
+    switch (c.limit) {
+        case AlarmStorageLimit::None:
+            return true;
+        case AlarmStorageLimit::Size:
+            if (AlarmRecordsFromKilobytes(c.sizeKb) == 0) {
+                err = "报警存储按大小限制时至少要 224 KB（对侧同一条下限）";
+                return false;
+            }
+            return true;
+        case AlarmStorageLimit::Count:
+            break;
+    }
+    if (c.count < 1 || c.count > kAlarmStorageHardCap) {
+        err = "报警存储条数必须在 1.." + std::to_string(kAlarmStorageHardCap) +
+              "（对侧只要求 >=1，更大的值我方运行期内存按硬顶收）";
+        return false;
+    }
+    return true;
+}
+
+bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
+{
+    err.clear();
+    if (!ValidateAlarmStorage(cfg.storage, err)) return false;
+    const auto& classes = EffectiveAlarmClasses(cfg);
+    for (size_t i = 0; i < classes.size(); ++i) {
+        const std::string cname = TrimAscii(classes[i].name);
+        const std::string where = "第 " + std::to_string(i + 1) + " 个报警类";
+        if (cname.empty()) {
+            err = where + "没有名字";
+            return false;
+        }
+        // 类名要能当标识符用（对侧同规则：^[a-zA-Z0-9_]*$）—— 它同时是生成代码里的键。
+        if (!IsAlarmObjectName(cname)) {
+            err = "报警类名「" + cname + "」只能用字母、数字和下划线";
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (LowerAscii(TrimAscii(classes[k].name)) == LowerAscii(cname)) {
+                err = "报警类「" + cname + "」重了（类名在工程内唯一）";
+                return false;
+            }
+        }
+        if (classes[i].priority < 0 || classes[i].priority > 255) {
+            err = "报警类「" + cname + "」的优先级必须在 0..255";
+            return false;
+        }
+    }
+    for (size_t i = 0; i < cfg.groups.size(); ++i) {
+        const std::string gname = TrimAscii(cfg.groups[i].name);
+        const std::string where = "第 " + std::to_string(i + 1) + " 个报警组";
+        if (gname.empty()) {
+            err = where + "没有名字";
+            return false;
+        }
+        // 组名会进可视化元素的过滤串（对侧是逗号分隔的名字列表或 __All），
+        // 所以同样不能带逗号/空格这类字符。
+        if (!IsAlarmObjectName(gname)) {
+            err = "报警组名「" + gname + "」只能用字母、数字和下划线";
+            return false;
+        }
+        if (LowerAscii(gname) == "__all") {
+            err = "报警组名不能叫 __All（对侧用它表示「所有组」这个过滤值）";
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (LowerAscii(TrimAscii(cfg.groups[k].name)) == LowerAscii(gname)) {
+                err = "报警组「" + gname + "」重了（组名在工程内唯一）";
+                return false;
+            }
+        }
+        // 组级抑制表达式：装载期只查语法（变量是否存在要等运行期变量表）。
+        const std::string gexpr = TrimAscii(cfg.groups[i].deactivation);
+        if (!gexpr.empty()) {
+            std::string why;
+            if (!expreval::Validate(gexpr, why)) {
+                err = "报警组「" + gname + "」的抑制表达式: " + why;
+                return false;
+            }
+        }
+        {
+            std::string why;
+            if (!ValidateAlarmTextList(cfg.groups[i].textList, why)) {
+                err = "报警组「" + gname + "」的文本列表: " + why;
+                return false;
+            }
+        }
+    }
+    // 报警行按容器走：组里的行按"组「G」第 n 条"定位，未分组的仍是"第 n 条报警"。
+    // 归属本身不用再校验（容器结构已经保证了），校验的是名字、变量、类与数值。
+    const auto rows = cfg.FlatAlarms();
+    const auto rowGroups = cfg.FlatGroups();
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const AlarmDef& a = rows[i];
+        const std::string name = TrimAscii(a.name);
+        const std::string where =
+            rowGroups[i].empty()
+                ? "第 " + std::to_string(i + 1) + " 条报警"
+                : "组「" + rowGroups[i] + "」的第 " + std::to_string(i + 1) + " 条报警";
+        if (name.empty()) {
+            err = where + "没有名字";
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (LowerAscii(TrimAscii(rows[k].name)) == LowerAscii(name)) {
+                err = "报警名「" + name + "」重了（报警名在工程内唯一）";
+                return false;
+            }
+        }
+        if (TrimAscii(a.var).empty()) {
+            err = "报警「" + name + "」没有监视变量";
+            return false;
+        }
+        // 类必须存在：确认方式与归档都挂在类上，引用悬空的报警没法判定"要不要人确认"，
+        // 静默按默认档处理会得到一条与配置不符的行为（对侧同样是编译期错误）。
+        if (FindAlarmClass(cfg, a.className) == nullptr) {
+            err = "报警「" + name + "」引用了不存在的报警类「" + a.className + "」";
+            return false;
+        }
+        if (!std::isfinite(a.limit)) {
+            err = "报警「" + name + "」的阈值不是有限数值";
+            return false;
+        }
+        if (!std::isfinite(a.deadband) || a.deadband < 0.0) {
+            err = "报警「" + name + "」的复位回差必须 >= 0";
+            return false;
+        }
+        if (a.delayMs < 0 || a.delayMs > 3600000) {
+            err = "报警「" + name + "」的延时必须在 0..3600000 ms";
+            return false;
+        }
+        // 行级抑制表达式：与组级同一份语法校验（求值在运行期，见 AlarmEngine）。
+        const std::string dexpr = TrimAscii(a.deactivation);
+        if (!dexpr.empty()) {
+            std::string why;
+            if (!expreval::Validate(dexpr, why)) {
+                err = "报警「" + name + "」的抑制表达式: " + why;
+                return false;
+            }
+        }
+        // 上级报警：必须存在、不能指自己。对侧存的是同组内的报警 ID（找不到时编辑器
+        // 报 "Alarm with ID {0} not found"），我方报警名全工程唯一，所以按名引用。
+        const std::string parent = TrimAscii(a.higherPrioName);
+        if (!parent.empty()) {
+            if (LowerAscii(parent) == LowerAscii(name)) {
+                err = "报警「" + name + "」把自己设成了上级报警";
+                return false;
+            }
+            bool found = false;
+            for (const auto& o : rows) {
+                if (LowerAscii(TrimAscii(o.name)) == LowerAscii(parent)) { found = true; break; }
+            }
+            if (!found) {
+                err = "报警「" + name + "」的上级报警「" + parent + "」不存在";
+                return false;
+            }
+        }
+    }
+    // 成环的互相自动确认没有定义好的行为（A 活动⇒确认 B，B 活动⇒确认 A），
+    // 而对侧靠"组内 ID + 优先级"表达的是单向关系。这一条是我方加的守卫。
+    {
+        auto parentOf = [&rows](const std::string& nm) {
+            const std::string want = LowerAscii(TrimAscii(nm));
+            for (const auto& a : rows)
+                if (LowerAscii(TrimAscii(a.name)) == want) return TrimAscii(a.higherPrioName);
+            return std::string();
+        };
+        for (const auto& a : rows) {
+            std::vector<std::string> seen;
+            std::string cur = TrimAscii(a.higherPrioName);
+            while (!cur.empty()) {
+                if (LowerAscii(cur) == LowerAscii(TrimAscii(a.name))) {
+                    err = "报警「" + TrimAscii(a.name) + "」的上级报警链成了环";
+                    return false;
+                }
+                bool dup = false;
+                for (const auto& s : seen)
+                    if (LowerAscii(s) == LowerAscii(cur)) dup = true;
+                if (dup) break;
+                seen.push_back(cur);
+                cur = parentOf(cur);
+            }
+        }
+    }
+    return true;
+}
+
+int FindRecipeGroupIndex(const RecipeConfig& cfg, const std::string& name)
+{
+    const std::string want = LowerAscii(TrimAscii(name));
+    for (size_t i = 0; i < cfg.groups.size(); ++i)
+        if (LowerAscii(TrimAscii(cfg.groups[i].name)) == want) return int(i);
+    return -1;
+}
+
+int FindRecipeIndex(const RecipeGroup& group, const std::string& name)
+{
+    const std::string want = LowerAscii(TrimAscii(name));
+    for (size_t i = 0; i < group.recipes.size(); ++i)
+        if (LowerAscii(TrimAscii(group.recipes[i].name)) == want) return int(i);
+    return -1;
+}
+
+int FindRecipeParamIndex(const RecipeGroup& group, const std::string& var)
+{
+    const std::string want = LowerAscii(TrimAscii(var));
+    for (size_t i = 0; i < group.params.size(); ++i)
+        if (LowerAscii(TrimAscii(group.params[i].var)) == want) return int(i);
+    return -1;
+}
+
+namespace {
+
+// Strict decimal/exponent parser for recipe bounds. It intentionally rejects hex,
+// nan/inf and locale-dependent separators: these bounds are metadata used only for
+// numeric range checks, and a typo must be named at load/edit time instead of silently
+// becoming "no bound".
+bool ParseRecipeNumber(const std::string& text, double& out)
+{
+    const std::string t = TrimAscii(text);
+    if (t.empty()) return false;
+    std::size_t i = 0;
+    if (t[i] == '+' || t[i] == '-') ++i;
+    bool digits = false;
+    while (i < t.size() && std::isdigit(static_cast<unsigned char>(t[i]))) {
+        digits = true;
+        ++i;
+    }
+    if (i < t.size() && t[i] == '.') {
+        ++i;
+        while (i < t.size() && std::isdigit(static_cast<unsigned char>(t[i]))) {
+            digits = true;
+            ++i;
+        }
+    }
+    if (!digits) return false;
+    if (i < t.size() && (t[i] == 'e' || t[i] == 'E')) {
+        ++i;
+        if (i < t.size() && (t[i] == '+' || t[i] == '-')) ++i;
+        bool expDigits = false;
+        while (i < t.size() && std::isdigit(static_cast<unsigned char>(t[i]))) {
+            expDigits = true;
+            ++i;
+        }
+        if (!expDigits) return false;
+    }
+    if (i != t.size()) return false;
+    const char* begin = t.data();
+    if (t[0] == '+') ++begin;   // from_chars does not accept a leading '+'
+    double value = 0.0;
+    const auto result = std::from_chars(begin, t.data() + t.size(), value);
+    if (result.ec != std::errc() || result.ptr != t.data() + t.size() ||
+        !std::isfinite(value))
+        return false;
+    out = value;
+    return true;
+}
+
+// Group body = parameters + recipes, without the group name: CSV import has no group
+// name to check yet, but the rest of the rules are identical.
+bool ValidateRecipeGroupBody(const RecipeGroup& group, std::string& err)
+{
+    const std::string label =
+        group.name.empty() ? std::string("这个配方组")
+                           : "配方组「" + TrimAscii(group.name) + "」";
+    for (size_t p = 0; p < group.params.size(); ++p) {
+        const std::string var = TrimAscii(group.params[p].var);
+        if (var.empty()) {
+            err = label + "的第 " + std::to_string(p + 1) + " 个参数没有变量名";
+            return false;
+        }
+        for (size_t k = 0; k < p; ++k) {
+            if (LowerAscii(TrimAscii(group.params[k].var)) == LowerAscii(var)) {
+                err = label + "里的参数「" + var + "」出现了两次";
+                return false;
+            }
+        }
+        const std::string minText = TrimAscii(group.params[p].min);
+        const std::string maxText = TrimAscii(group.params[p].max);
+        double minValue = 0.0;
+        double maxValue = 0.0;
+        const bool hasMin = !minText.empty();
+        const bool hasMax = !maxText.empty();
+        if (hasMin && !ParseRecipeNumber(minText, minValue)) {
+            err = label + "的参数「" + var + "」的最小值「" + minText + "」不是数字";
+            return false;
+        }
+        if (hasMax && !ParseRecipeNumber(maxText, maxValue)) {
+            err = label + "的参数「" + var + "」的最大值「" + maxText + "」不是数字";
+            return false;
+        }
+        if (hasMin && hasMax && minValue > maxValue) {
+            err = label + "的参数「" + var + "」的最小值大于最大值";
+            return false;
+        }
+    }
+    for (size_t i = 0; i < group.recipes.size(); ++i) {
+        const RecipeDef& r = group.recipes[i];
+        const std::string name = TrimAscii(r.name);
+        if (name.empty()) {
+            err = label + "的第 " + std::to_string(i + 1) + " 个配方没有名字";
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (LowerAscii(TrimAscii(group.recipes[k].name)) == LowerAscii(name)) {
+                err = label + "里的配方名「" + name + "」重了（同一组内唯一）";
+                return false;
+            }
+        }
+        for (size_t v = 0; v < r.values.size(); ++v) {
+            const std::string var = TrimAscii(r.values[v].var);
+            if (var.empty()) {
+                err = "配方「" + name + "」的第 " + std::to_string(v + 1) +
+                      " 行没有变量名";
+                return false;
+            }
+            if (FindRecipeParamIndex(group, var) < 0) {
+                err = "配方「" + name + "」的变量「" + var +
+                      "」不在本组参数表里";
+                return false;
+            }
+            for (size_t k = 0; k < v; ++k) {
+                if (LowerAscii(TrimAscii(r.values[k].var)) == LowerAscii(var)) {
+                    err = "配方「" + name + "」里变量「" + var + "」出现了两次";
+                    return false;
+                }
+            }
+            if (TrimAscii(r.values[v].value).empty()) {
+                err = "配方「" + name + "」的变量「" + var + "」没有值";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool ValidateRecipeGroup(const RecipeGroup& group, std::string& err)
+{
+    err.clear();
+    if (TrimAscii(group.name).empty()) {
+        err = "配方组没有名字";
+        return false;
+    }
+    return ValidateRecipeGroupBody(group, err);
+}
+
+bool ValidateRecipes(const RecipeConfig& cfg, std::string& err)
+{
+    err.clear();
+    for (size_t i = 0; i < cfg.groups.size(); ++i) {
+        const RecipeGroup& g = cfg.groups[i];
+        const std::string name = TrimAscii(g.name);
+        if (name.empty()) {
+            err = "第 " + std::to_string(i + 1) + " 个配方组没有名字";
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (LowerAscii(TrimAscii(cfg.groups[k].name)) == LowerAscii(name)) {
+                err = "配方组名「" + name + "」重了（配方组名在工程内唯一）";
+                return false;
+            }
+        }
+        if (!ValidateRecipeGroupBody(g, err)) return false;
+    }
+    if (!cfg.activeGroup.empty()) {
+        const int at = FindRecipeGroupIndex(cfg, cfg.activeGroup);
+        if (at < 0) {
+            // Dangling selections are stale pointers, not a broken table: the
+            // loader clears them with a warning (see LoadFromString).
+            err = "当前配方组「" + cfg.activeGroup + "」不在配方组表里";
+            return false;
+        }
+        if (!cfg.active.empty() &&
+            FindRecipeIndex(cfg.groups[std::size_t(at)], cfg.active) < 0) {
+            err = "当前配方「" + cfg.active + "」不在配方组「" + cfg.activeGroup + "」里";
+            return false;
+        }
+    } else if (!cfg.active.empty()) {
+        err = "有当前配方「" + cfg.active + "」但没有当前配方组";
+        return false;
+    }
+    return true;
+}
+
+bool AddRecipeParam(RecipeGroup& group, RecipeParam param, std::string& err)
+{
+    err.clear();
+    param.var = TrimAscii(param.var);
+    param.comment = TrimAscii(param.comment);
+    param.min = TrimAscii(param.min);
+    param.max = TrimAscii(param.max);
+    if (param.var.empty()) {
+        err = "参数变量名不能为空";
+        return false;
+    }
+    if (FindRecipeParamIndex(group, param.var) >= 0) {
+        err = "参数「" + param.var + "」已经在本组里";
+        return false;
+    }
+    group.params.push_back(std::move(param));
+    return true;
+}
+
+bool RenameRecipeParam(RecipeGroup& group, const std::string& oldVar,
+                       const std::string& newVar, std::string& err)
+{
+    err.clear();
+    const int at = FindRecipeParamIndex(group, oldVar);
+    if (at < 0) {
+        err = "参数「" + TrimAscii(oldVar) + "」不在本组里";
+        return false;
+    }
+    const std::string name = TrimAscii(newVar);
+    if (name.empty()) {
+        err = "参数变量名不能为空";
+        return false;
+    }
+    const int clash = FindRecipeParamIndex(group, name);
+    if (clash >= 0 && clash != at) {
+        err = "参数「" + name + "」已经在本组里";
+        return false;
+    }
+    const std::string oldName = group.params[std::size_t(at)].var;
+    group.params[std::size_t(at)].var = name;
+    for (RecipeDef& r : group.recipes) {
+        for (RecipeValue& v : r.values) {
+            if (LowerAscii(TrimAscii(v.var)) == LowerAscii(TrimAscii(oldName)))
+                v.var = name;
+        }
+    }
+    return true;
+}
+
+bool RemoveRecipeParam(RecipeGroup& group, const std::string& var)
+{
+    const int at = FindRecipeParamIndex(group, var);
+    if (at < 0) return false;
+    const std::string old = TrimAscii(group.params[std::size_t(at)].var);
+    group.params.erase(group.params.begin() + at);
+    for (RecipeDef& r : group.recipes) {
+        r.values.erase(
+            std::remove_if(r.values.begin(), r.values.end(),
+                           [&](const RecipeValue& v) {
+                               return LowerAscii(TrimAscii(v.var)) == LowerAscii(old);
+                           }),
+            r.values.end());
+    }
+    return true;
+}
+
+std::string RecipeRangePolicyName(RecipeRangePolicy policy)
+{
+    switch (policy) {
+    case RecipeRangePolicy::ClampToLimit:
+        return "clampToLimit";
+    case RecipeRangePolicy::BlockWrite:
+        return "blockWrite";
+    case RecipeRangePolicy::WriteAsIs:
+        break;
+    }
+    return "writeAsIs";
+}
+
+bool RecipeRangePolicyFromName(const std::string& name, RecipeRangePolicy& out)
+{
+    const std::string low = LowerAscii(TrimAscii(name));
+    if (low == "writeasis") {
+        out = RecipeRangePolicy::WriteAsIs;
+        return true;
+    }
+    if (low == "clamptolimit") {
+        out = RecipeRangePolicy::ClampToLimit;
+        return true;
+    }
+    if (low == "blockwrite") {
+        out = RecipeRangePolicy::BlockWrite;
+        return true;
+    }
+    return false;
+}
+
+RecipeRangeResult ApplyRecipeRangePolicy(const RecipeGroup& group, const RecipeDef& recipe,
+                                         RecipeRangePolicy policy)
+{
+    RecipeRangeResult result;
+    result.values = recipe.values;
+    if (policy == RecipeRangePolicy::WriteAsIs) return result;
+    for (RecipeValue& value : result.values) {
+        const int at = FindRecipeParamIndex(group, value.var);
+        if (at < 0) continue;
+        const RecipeParam& param = group.params[std::size_t(at)];
+        const std::string minText = TrimAscii(param.min);
+        const std::string maxText = TrimAscii(param.max);
+        if (minText.empty() && maxText.empty()) continue;
+        double current = 0.0;
+        // BOOL/string values have no numeric range to compare; the normal SetVars
+        // parse below still rejects strings, and BOOL is left untouched by a numeric
+        // min/max (the definition has no type field to decide otherwise).
+        if (!ParseRecipeNumber(value.value, current)) continue;
+        double minValue = 0.0;
+        double maxValue = 0.0;
+        const bool hasMin = !minText.empty() && ParseRecipeNumber(minText, minValue);
+        const bool hasMax = !maxText.empty() && ParseRecipeNumber(maxText, maxValue);
+        const bool below = hasMin && current < minValue;
+        const bool above = hasMax && current > maxValue;
+        if (!below && !above) continue;
+        if (policy == RecipeRangePolicy::BlockWrite) {
+            result.ok = false;
+            result.error = "参数「" + TrimAscii(param.var) + "」的值「" +
+                           TrimAscii(value.value) + "」超出范围（";
+            if (hasMin) result.error += "最小 " + minText;
+            if (hasMin && hasMax) result.error += "，";
+            if (hasMax) result.error += "最大 " + maxText;
+            result.error += "）";
+            return result;
+        }
+        if (below) {
+            value.value = minText;
+            ++result.clamped;
+        } else if (above) {
+            value.value = maxText;
+            ++result.clamped;
+        }
+    }
+    return result;
+}
+
+namespace {
+
+// RFC 4180: a field may be quoted; a doubled quote inside quotes is one quote; a row
+// ends at CRLF/LF/CR. A quote in the middle of an unquoted field, or text after the
+// closing quote, is an error instead of being silently repaired - a malformed export
+// should stop the import rather than turn values into something nobody typed.
+bool ParseCsvRows(const std::string& text, std::vector<std::vector<std::string>>& rows,
+                  std::string& err)
+{
+    rows.clear();
+    std::size_t i = 0;
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+        static_cast<unsigned char>(text[1]) == 0xBB &&
+        static_cast<unsigned char>(text[2]) == 0xBF)
+        i = 3;   // UTF-8 BOM (Excel writes it)
+    const std::size_t n = text.size();
+    std::vector<std::string> row;
+    std::string field;
+    int line = 1;
+    int rowLine = 1;
+    bool inQuotes = false;
+    bool started = false;
+    bool any = false;
+    const auto fail = [&](const std::string& why) {
+        err = "配方 CSV 第 " + std::to_string(line) + " 行：" + why;
+        return false;
+    };
+    const auto endField = [&] {
+        row.push_back(field);
+        field.clear();
+        started = false;
+    };
+    while (i < n) {
+        const char c = text[i];
+        if (inQuotes) {
+            if (c == '"') {
+                if (i + 1 < n && text[i + 1] == '"') {
+                    field += '"';
+                    i += 2;
+                    continue;
+                }
+                inQuotes = false;
+                ++i;
+                if (i < n && text[i] != ',' && text[i] != '\r' && text[i] != '\n')
+                    return fail("引号结束后还有多余字符");
+                continue;
+            }
+            if (c == '\r' && i + 1 < n && text[i + 1] == '\n') {   // keep CRLF inside
+                field += "\r\n";
+                i += 2;
+                ++line;
+                continue;
+            }
+            if (c == '\n') ++line;
+            field += c;
+            ++i;
+            continue;
+        }
+        if (c == '"' && !started) {
+            inQuotes = true;
+            started = true;
+            any = true;
+            ++i;
+            continue;
+        }
+        if (c == '"') return fail("引号必须包住整个字段");
+        if (c == ',') {
+            endField();
+            any = true;
+            ++i;
+            continue;
+        }
+        if (c == '\r' || c == '\n') {
+            endField();
+            rows.push_back(row);
+            row.clear();
+            any = false;
+            if (c == '\r' && i + 1 < n && text[i + 1] == '\n') ++i;
+            ++i;
+            ++line;
+            rowLine = line;
+            continue;
+        }
+        field += c;
+        started = true;
+        any = true;
+        ++i;
+    }
+    if (inQuotes) {
+        line = rowLine;
+        return fail("引号没有闭合");
+    }
+    if (any || started || !row.empty()) {
+        endField();
+        rows.push_back(row);
+    }
+    return true;
+}
+
+void AppendCsvField(std::string& out, const std::string& s)
+{
+    if (s.find_first_of(",\"\r\n") == std::string::npos) {
+        out += s;
+        return;
+    }
+    out += '"';
+    for (const char c : s) {
+        if (c == '"') out += '"';
+        out += c;
+    }
+    out += '"';
+}
+
+}  // namespace
+
+std::string RecipesToCsv(const RecipeGroup& group)
+{
+    // A group owns one parameter list, so every recipe uses the same columns in the
+    // declared parameter order; a parameter the recipe does not set is an empty cell.
+    std::vector<std::string> vars;
+    vars.reserve(group.params.size());
+    for (const RecipeParam& p : group.params) {
+        const std::string name = TrimAscii(p.var);
+        if (!name.empty()) vars.push_back(name);
+    }
+    std::string out;
+    AppendCsvField(out, "Recipe");
+    out += ',';
+    AppendCsvField(out, "Comment");
+    for (const std::string& v : vars) {
+        out += ',';
+        AppendCsvField(out, v);
+    }
+    out += "\r\n";
+    for (const RecipeDef& r : group.recipes) {
+        AppendCsvField(out, r.name);
+        out += ',';
+        AppendCsvField(out, r.comment);
+        for (const std::string& v : vars) {
+            out += ',';
+            const std::string low = LowerAscii(v);
+            for (const RecipeValue& rv : r.values) {
+                if (LowerAscii(TrimAscii(rv.var)) == low) {
+                    AppendCsvField(out, rv.value);
+                    break;
+                }
+            }
+        }
+        out += "\r\n";
+    }
+    return out;
+}
+
+bool RecipesFromCsv(const std::string& text, RecipeGroup& out, std::string& err)
+{
+    err.clear();
+    std::vector<std::vector<std::string>> rows;
+    if (!ParseCsvRows(text, rows, err)) return false;
+    if (rows.empty()) {
+        err = "配方 CSV 是空的";
+        return false;
+    }
+    std::vector<std::string> header;
+    header.reserve(rows[0].size());
+    for (const std::string& h : rows[0]) header.push_back(TrimAscii(h));
+    if (header.empty() || LowerAscii(header[0]) != "recipe") {
+        err = "配方 CSV 表头第一列必须是 Recipe";
+        if (!header.empty() && !header[0].empty())
+            err += "（实际是「" + header[0] + "」）";
+        return false;
+    }
+    const bool hasComment = header.size() >= 2 && LowerAscii(header[1]) == "comment";
+    const std::size_t firstVar = hasComment ? 2 : 1;
+    std::vector<std::string> vars;
+    for (std::size_t c = firstVar; c < header.size(); ++c) {
+        const std::string& name = header[c];
+        if (name.empty()) {
+            err = "配方 CSV 表头第 " + std::to_string(c + 1) + " 列没有变量名";
+            return false;
+        }
+        for (const std::string& v : vars) {
+            if (LowerAscii(v) == LowerAscii(name)) {
+                err = "配方 CSV 表头里变量「" + name + "」出现了两次";
+                return false;
+            }
+        }
+        vars.push_back(name);
+    }
+    RecipeGroup parsed;
+    for (const std::string& v : vars) parsed.params.push_back(RecipeParam{v, ""});
+    int dataRow = 0;
+    for (std::size_t r = 1; r < rows.size(); ++r) {
+        const std::vector<std::string>& row = rows[r];
+        bool blank = true;
+        for (const std::string& f : row) {
+            if (!TrimAscii(f).empty()) {
+                blank = false;
+                break;
+            }
+        }
+        if (blank) continue;
+        ++dataRow;
+        RecipeDef def;
+        def.name = TrimAscii(row.empty() ? std::string() : row[0]);
+        if (def.name.empty()) {
+            err = "配方 CSV 数据第 " + std::to_string(dataRow) + " 行没有配方名";
+            return false;
+        }
+        if (hasComment && row.size() > 1) def.comment = TrimAscii(row[1]);
+        for (std::size_t c = 0; c < vars.size(); ++c) {
+            const std::size_t col = firstVar + c;
+            if (col >= row.size()) break;
+            const std::string value = TrimAscii(row[col]);
+            if (value.empty()) continue;   // empty cell = this recipe leaves it alone
+            def.values.push_back({vars[c], value});
+        }
+        parsed.recipes.push_back(std::move(def));
+    }
+    if (parsed.recipes.empty()) {
+        err = "配方 CSV 里没有配方行";
+        return false;
+    }
+    std::string why;
+    if (!ValidateRecipeGroupBody(parsed, why)) {
+        err = "配方 CSV：" + why;
+        return false;
+    }
+    out = std::move(parsed);   // a failed import never touches the caller's table
+    return true;
+}
+
+bool TraceSettings::IsDefault() const
+{
+    return vars.empty() && decimation == 1 && capacity == 1024 && triggerVar.empty() &&
+           triggerEdge == "none" && triggerLevel == 0.0 && triggerTolerance == 0.0 &&
+           postTrigger == 0;
+}
+
+bool ValidateTraceSettings(const TraceSettings& t, std::string& err)
+{
+    err.clear();
+    if (t.decimation < 1 || t.decimation > 100000) {
+        err = "Trace 抽点间隔必须在 1..100000 个基周期";
+        return false;
+    }
+    if (t.capacity < 2 || t.capacity > 100000) {
+        err = "Trace 容量必须在 2..100000 点";
+        return false;
+    }
+    if (t.postTrigger < 0 || t.postTrigger > 100000) {
+        err = "Trace 触发后采样点数必须在 0..100000";
+        return false;
+    }
+    if (t.vars.size() > 32) {
+        err = "Trace 最多 32 个采样变量";
+        return false;
+    }
+    std::vector<std::string> seen;
+    for (std::size_t i = 0; i < t.vars.size(); ++i) {
+        const std::string name = TrimAscii(t.vars[i]);
+        if (name.empty()) {
+            err = "Trace 第 " + std::to_string(i + 1) + " 个采样变量没有名字";
+            return false;
+        }
+        const std::string low = LowerAscii(name);
+        for (const std::string& s : seen) {
+            if (s == low) {
+                err = "Trace 采样变量「" + name + "」重了";
+                return false;
+            }
+        }
+        seen.push_back(low);
+    }
+    static const char* const kEdges[] = {"none",   "rising", "falling", "change",
+                                         "above",  "below",  "equal"};
+    const std::string edge = LowerAscii(TrimAscii(t.triggerEdge));
+    bool known = false;
+    for (const char* e : kEdges) {
+        if (edge == e) {
+            known = true;
+            break;
+        }
+    }
+    if (!known) {
+        err = "Trace 触发条件「" + t.triggerEdge +
+              "」不认识（none/rising/falling/change/above/below/equal）";
+        return false;
+    }
+    if (TrimAscii(t.triggerVar).empty() && edge != "none") {
+        err = "Trace 没有触发变量却指定了触发条件「" + t.triggerEdge + "」";
+        return false;
+    }
+    if (!std::isfinite(t.triggerLevel)) {
+        err = "Trace 触发阈值必须是有限数值";
+        return false;
+    }
+    if (!std::isfinite(t.triggerTolerance) || t.triggerTolerance < 0.0) {
+        err = "Trace 触发容差必须 >= 0";
+        return false;
+    }
+    return true;
+}
+
+const char* HmiElementTypeName(HmiElementType t)
+{
+    switch (t) {
+        case HmiElementType::Label:   return "label";
+        case HmiElementType::Lamp:    return "lamp";
+        case HmiElementType::Button:  return "button";
+        case HmiElementType::Numeric: return "numeric";
+        case HmiElementType::Bar:     return "bar";
+        case HmiElementType::AlarmTable:  return "alarmTable";
+        case HmiElementType::AlarmBanner: return "alarmBanner";
+    }
+    return "label";
+}
+
+bool HmiElementTypeFromName(const std::string& s, HmiElementType& out)
+{
+    const std::string low = LowerAscii(TrimAscii(s));
+    if (low == "label")   { out = HmiElementType::Label;   return true; }
+    if (low == "lamp")    { out = HmiElementType::Lamp;    return true; }
+    if (low == "button")  { out = HmiElementType::Button;  return true; }
+    if (low == "numeric") { out = HmiElementType::Numeric; return true; }
+    if (low == "bar")     { out = HmiElementType::Bar;     return true; }
+    if (low == "alarmtable")  { out = HmiElementType::AlarmTable;  return true; }
+    if (low == "alarmbanner") { out = HmiElementType::AlarmBanner; return true; }
+    return false;
+}
+
+const char* HmiAlarmBannerCriterionName(HmiAlarmBannerCriterion c)
+{
+    return c == HmiAlarmBannerCriterion::MostImportant ? "mostImportant" : "newest";
+}
+
+bool HmiAlarmBannerCriterionFromName(const std::string& s, HmiAlarmBannerCriterion& out)
+{
+    const std::string low = LowerAscii(TrimAscii(s));
+    if (low == "newest") { out = HmiAlarmBannerCriterion::Newest; return true; }
+    if (low == "mostimportant") {
+        out = HmiAlarmBannerCriterion::MostImportant;
+        return true;
+    }
+    return false;
+}
+
+bool AlarmGroupFilterMatches(const std::string& rowGroup, const std::string& filter)
+{
+    const std::string group = TrimAscii(rowGroup);
+    const std::string text = TrimAscii(filter);
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t comma = text.find(',', pos);
+        const std::string token =
+            TrimAscii(text.substr(pos, comma == std::string::npos ? std::string::npos
+                                                                  : comma - pos));
+        const std::string low = LowerAscii(token);
+        if (low == "__all") return true;
+        if (low == "__none") {
+            if (group.empty()) return true;
+        } else if (!group.empty() && low == LowerAscii(group)) {
+            return true;
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    return false;
+}
+
+// 过滤串是"逗号分隔的组名列表或 __All"，不是自由文本：空串对侧会报
+// NoAlarmGroupsSelected，空项（"A,,B"）与非法名字则永远匹配不到任何行 ——
+// 后者在报警页上表现成"这条报警消失了"，比装载失败更难查，所以一起拒绝。
+bool ValidateAlarmGroupFilter(const std::string& filter, std::string& err)
+{
+    err.clear();
+    const std::string text = TrimAscii(filter);
+    if (text.empty()) {
+        err = "报警组过滤不能为空（__All = 全部，__none = 未分组）";
+        return false;
+    }
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t comma = text.find(',', pos);
+        const std::string token =
+            TrimAscii(text.substr(pos, comma == std::string::npos ? std::string::npos
+                                                                  : comma - pos));
+        if (token.empty()) {
+            err = "报警组过滤里有空项（逗号之间不能为空）";
+            return false;
+        }
+        const std::string low = LowerAscii(token);
+        if (low != "__all" && low != "__none" && !IsAlarmObjectName(token)) {
+            err = "报警组过滤里的「" + token + "」不是组名（只能用字母、数字和下划线，"
+                  "或 __All / __none）";
+            return false;
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    return true;
+}
+
+bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
+{
+    err.clear();
+    for (size_t p = 0; p < cfg.pages.size(); ++p) {
+        const HmiPage& page = cfg.pages[p];
+        const std::string where = "第 " + std::to_string(p + 1) + " 个画面";
+        const std::string name = TrimAscii(page.name);
+        if (name.empty()) {
+            err = where + "没有名字";
+            return false;
+        }
+        for (size_t k = 0; k < p; ++k) {
+            if (LowerAscii(TrimAscii(cfg.pages[k].name)) == LowerAscii(name)) {
+                err = "画面名「" + name + "」重了";
+                return false;
+            }
+        }
+        if (page.width < 200 || page.width > 4000 || page.height < 200 ||
+            page.height > 4000) {
+            err = "画面「" + name + "」的尺寸必须在 200..4000 像素";
+            return false;
+        }
+        for (size_t i = 0; i < page.elements.size(); ++i) {
+            const HmiElement& e = page.elements[i];
+            const std::string at = "画面「" + name + "」的第 " +
+                                   std::to_string(i + 1) + " 个元素";
+            if (e.w < 8 || e.h < 8) {
+                err = at + "太小（至少 8×8）";
+                return false;
+            }
+            if (e.x < 0 || e.y < 0 || e.x + e.w > page.width ||
+                e.y + e.h > page.height) {
+                err = at + "超出画面边界";
+                return false;
+            }
+            if (IsAlarmHmiElement(e.type)) {
+                std::string why;
+                if (!ValidateAlarmGroupFilter(e.alarmFilter, why)) {
+                    err = at + "的报警组过滤：" + why;
+                    return false;
+                }
+            } else if (e.type != HmiElementType::Label && TrimAscii(e.var).empty()) {
+                err = at + "没有绑定变量";
+                return false;
+            }
+            if (e.type == HmiElementType::Bar &&
+                (!std::isfinite(e.min) || !std::isfinite(e.max) || !(e.min < e.max))) {
+                err = at + "的棒图量程无效（要求 min < max）";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 nlohmann::json ProjectDoc::ToJson() const {
     nlohmann::json j;
-    j["format"] = 4;  // v4：ethercat 增轴缩放/轴组/凸轮表（旧版缺字段按缺省读）
+    j["format"] = 6;  // v6: every device owns its applications and its I/O configuration
+                      // (an unloaded application keeps its program as a snapshot)
     // 顶层 ladder/ir = 首个 LD POU 的镜像（旧版运行时/工具兼容；新版按 POU 读取）
     const PouDoc* firstLd = nullptr;
     for (const auto& p : pous)
@@ -1550,7 +3562,14 @@ nlohmann::json ProjectDoc::ToJson() const {
     for (const auto& t : tasks) {
         nlohmann::json tj = {{"name", t.name}, {"intervalUs", t.intervalUs},
                              {"priority", t.priority}, {"watchdogUs", t.watchdogUs}};
-        if (t.single) tj["single"] = true;   // 缺省 false 不落盘，旧读侧零改动
+        // type 只在非缺省时落盘：旧工程（全是 Cyclic）逐字节不变，老读侧零改动。
+        if (t.type != TaskType::Cyclic) tj["type"] = TaskTypeName(t.type);
+        // single 是 type 的旧写法，继续写一份给还没升级的读侧；两者不会分叉，
+        // 因为读侧只在没有 type 时才看 single。
+        if (t.type == TaskType::ExternalEvent) tj["single"] = true;
+        if (!t.eventVar.empty()) tj["eventVar"] = t.eventVar;
+        if (!t.watchdogEnable) tj["watchdogEnable"] = false;
+        if (t.watchdogSensitivity != 1) tj["watchdogSensitivity"] = t.watchdogSensitivity;
         tj["pous"] = t.pous;
         tasksArr.push_back(std::move(tj));
     }
@@ -1566,6 +3585,18 @@ nlohmann::json ProjectDoc::ToJson() const {
             if (!l.version.empty())  lj["version"] = l.version;
             if (!l.vendor.empty())   lj["vendor"] = l.vendor;
             if (!l.file.empty())     lj["file"] = l.file;
+            // 版本约束（可选；空 = 任意）。只在非空时写，老工程/夹具字节不变。
+            if (!l.constraint.empty()) lj["constraint"] = l.constraint;
+            if (!l.dependencies.empty()) {
+                nlohmann::json deps = nlohmann::json::array();
+                for (const auto& d : l.dependencies) {
+                    nlohmann::json dj;
+                    dj["name"] = d.name;
+                    if (!d.constraint.empty()) dj["constraint"] = d.constraint;
+                    deps.push_back(std::move(dj));
+                }
+                lj["dependencies"] = std::move(deps);
+            }
             if (!l.pous.empty())     lj["pous"] = l.pous;
             if (!l.types.empty())    lj["types"] = l.types;
             if (!l.globals.empty())  lj["globals"] = l.globals;
@@ -1620,6 +3651,261 @@ nlohmann::json ProjectDoc::ToJson() const {
         lh["yPreset"] = std::move(presetArr);
         j["localHsio"] = std::move(lh);
     }
+    // 符号配置（可选；全缺省不写，老工程/回归夹具的字节保持不变）
+    if (!symbols.IsDefault()) {
+        nlohmann::json sy = nlohmann::json::object();
+        if (!symbols.exclude.empty()) {
+            nlohmann::json ex = nlohmann::json::array();
+            for (const auto& n : symbols.exclude) ex.push_back(n);
+            sy["exclude"] = std::move(ex);
+        }
+        // The two permission lists are written only when used: a project that never
+        // touched the access column must keep its old byte shape (and old builds,
+        // which ignore these keys, must not see a spurious diff).
+        if (!symbols.readOnly.empty()) {
+            nlohmann::json ro = nlohmann::json::array();
+            for (const auto& n : symbols.readOnly) ro.push_back(n);
+            sy["readOnly"] = std::move(ro);
+        }
+        if (!symbols.readWrite.empty()) {
+            nlohmann::json rw = nlohmann::json::array();
+            for (const auto& n : symbols.readWrite) rw.push_back(n);
+            sy["readWrite"] = std::move(rw);
+        }
+        j["symbols"] = std::move(sy);
+    }
+    // Device table: always written (an empty table still writes the one default device).
+    // Writing an empty array would make "never written" and "written empty" look the same,
+    // while both mean one device on the tree -- better to say it on the write side than to
+    // let the read side guess.
+    {
+        nlohmann::json devArr = nlohmann::json::array();
+        const std::vector<DeviceInstance> devs = EffectiveDevices(devices);
+        const int active = EffectiveActiveDeviceIndex(*this);
+        for (size_t i = 0; i < devs.size(); ++i) {
+            const DeviceInstance& d = devs[i];
+            nlohmann::json dj = {{"name", d.name}, {"type", d.typeId}};
+            if (d.params.is_object() && !d.params.empty()) dj["params"] = d.params;
+            // Only an inactive device carries its own context here. The active one's
+            // program and I/O configuration are the root fields of this file, so there
+            // is exactly one writable copy of each.
+            if (static_cast<int>(i) != active) {
+                if (!d.applications.empty()) {
+                    nlohmann::json apps = nlohmann::json::array();
+                    for (const auto& a : d.applications) {
+                        nlohmann::json aj = {{"name", a.name}};
+                        if (a.program.is_object()) aj["program"] = a.program;
+                        apps.push_back(std::move(aj));
+                    }
+                    dj["applications"] = std::move(apps);
+                    if (!d.activeApplication.empty())
+                        dj["activeApplication"] = d.activeApplication;
+                }
+                if (d.ioConfig.is_object() && !d.ioConfig.empty())
+                    dj["ioConfig"] = d.ioConfig;
+            }
+            devArr.push_back(std::move(dj));
+        }
+        j["devices"] = std::move(devArr);
+    }
+    // Active device (the download target): only when it is not the first one, so a
+    // single-device project keeps its old shape.
+    {
+        const std::vector<DeviceInstance> devs = EffectiveDevices(devices);
+        const int active = EffectiveActiveDeviceIndex(*this);
+        if (active > 0 && active < static_cast<int>(devs.size()))
+            j["activeDevice"] = devs[static_cast<size_t>(active)].name;
+    }
+    // Applications: written only when the project has more than the default one (or a
+    // renamed one). The loaded application's program is the root fields above; every
+    // other application carries its snapshot here, never both.
+    {
+        const std::vector<ApplicationInstance> apps = EffectiveApplications(applications);
+        const int active = EffectiveActiveApplicationIndex(*this);
+        const bool nonDefault = apps.size() > 1 || apps[0].name != "Application" ||
+                                active != 0 || !apps[0].program.is_null();
+        if (nonDefault) {
+            nlohmann::json arr = nlohmann::json::array();
+            for (size_t i = 0; i < apps.size(); ++i) {
+                nlohmann::json aj = {{"name", apps[i].name}};
+                if (static_cast<int>(i) != active && apps[i].program.is_object())
+                    aj["program"] = apps[i].program;
+                arr.push_back(std::move(aj));
+            }
+            j["applications"] = std::move(arr);
+            j["activeApplication"] = apps[static_cast<size_t>(active)].name;
+        }
+    }
+    // Alarm configuration (optional; an empty table is not written, so old projects and
+    // regression fixtures keep their exact bytes). Active state / acknowledgement /
+    // history are runtime data and **never enter the project file**.
+    if (!alarms.IsDefault()) {
+        // Class table: only written once it stops being the built-in three (an empty
+        // table means "use the defaults", which is what every old project meant).
+        if (!alarms.classes.empty()) {
+            nlohmann::json carr = nlohmann::json::array();
+            for (const auto& c : alarms.classes) {
+                nlohmann::json cj = {{"name", c.name},
+                                     {"priority", c.priority},
+                                     {"ack", AlarmAckMethodName(c.ack)}};
+                if (c.archiving) cj["archiving"] = true;
+                carr.push_back(std::move(cj));
+            }
+            j["alarmClasses"] = std::move(carr);
+        }
+        // 组是容器：报警行写在组里。未分组的行仍写顶层 `alarms`（对侧没有"未分组"
+        // 这一档，我方留着它才让老工程字节不变、也不用为归属伪造一个组）。
+        auto alarmToJson = [](const AlarmDef& a) {
+            nlohmann::json aj = {{"name", a.name}, {"var", a.var},
+                                 {"kind", AlarmKindName(a.kind)}};
+            if (!a.message.empty()) aj["message"] = a.message;
+            // "error" 是缺省档，不写出来 —— 老工程里的这条目本就没有 class 字段。
+            if (LowerAscii(TrimAscii(a.className)) != "error")
+                aj["class"] = a.className;
+            if (a.kind != AlarmKind::Digital) {
+                aj["limit"] = a.limit;
+                if (a.deadband != 0.0) aj["deadband"] = a.deadband;
+            }
+            if (a.delayMs != 0) aj["delayMs"] = a.delayMs;
+            if (!a.enabled) aj["enabled"] = false;
+            if (!a.higherPrioName.empty()) aj["higherPrio"] = a.higherPrioName;
+            if (!a.deactivation.empty()) aj["deactivation"] = a.deactivation;
+            return aj;
+        };
+        if (!alarms.groups.empty()) {
+            nlohmann::json garr = nlohmann::json::array();
+            for (const auto& g : alarms.groups) {
+                nlohmann::json gj = {{"name", g.name}};
+                if (!g.deactivation.empty()) gj["deactivation"] = g.deactivation;
+                if (!g.textList.IsDefault()) {
+                    nlohmann::json tl = {{"defaultLanguage", g.textList.defaultLanguage}};
+                    if (!g.textList.languages.empty())
+                        tl["languages"] = g.textList.languages;
+                    nlohmann::json rows = nlohmann::json::array();
+                    for (const auto& r : g.textList.rows) {
+                        nlohmann::json rj = {{"id", r.id}};
+                        if (!r.text.empty()) rj["text"] = r.text;
+                        if (!r.texts.empty()) rj["texts"] = r.texts;
+                        rows.push_back(std::move(rj));
+                    }
+                    if (!rows.empty()) tl["rows"] = std::move(rows);
+                    gj["textList"] = std::move(tl);
+                }
+                if (!g.alarms.empty()) {
+                    nlohmann::json inner = nlohmann::json::array();
+                    for (const auto& a : g.alarms) inner.push_back(alarmToJson(a));
+                    gj["alarms"] = std::move(inner);
+                }
+                garr.push_back(std::move(gj));
+            }
+            j["alarmGroups"] = std::move(garr);
+        }
+        if (!alarms.storage.IsDefault()) {
+            nlohmann::json sj = {{"limit", AlarmStorageLimitName(alarms.storage.limit)}};
+            if (alarms.storage.limit == AlarmStorageLimit::Count)
+                sj["count"] = alarms.storage.count;
+            else if (alarms.storage.limit == AlarmStorageLimit::Size)
+                sj["sizeKb"] = alarms.storage.sizeKb;
+            j["alarmStorage"] = std::move(sj);
+        }
+        if (!alarms.ungrouped.empty()) {
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& a : alarms.ungrouped) arr.push_back(alarmToJson(a));
+            j["alarms"] = std::move(arr);
+        }
+    }
+    // Recipes (optional; an empty table is not written). A group owns the shared
+    // parameter list and the recipes (value sets) that use it. Values are always text
+    // and are parsed with the SetVars rules when written to a device.
+    if (!recipes.IsDefault()) {
+        nlohmann::json rj = nlohmann::json::object();
+        if (!recipes.activeGroup.empty()) rj["activeGroup"] = recipes.activeGroup;
+        if (!recipes.active.empty()) rj["active"] = recipes.active;
+        if (recipes.rangePolicy != RecipeRangePolicy::WriteAsIs)
+            rj["rangePolicy"] = RecipeRangePolicyName(recipes.rangePolicy);
+        nlohmann::json groups = nlohmann::json::array();
+        for (const auto& g : recipes.groups) {
+            nlohmann::json gj = {{"name", g.name}};
+            if (!g.params.empty()) {
+                nlohmann::json params = nlohmann::json::array();
+                for (const auto& p : g.params) {
+                    nlohmann::json pj = {{"var", p.var}};
+                    if (!p.comment.empty()) pj["comment"] = p.comment;
+                    if (!p.min.empty()) pj["min"] = p.min;
+                    if (!p.max.empty()) pj["max"] = p.max;
+                    params.push_back(std::move(pj));
+                }
+                gj["params"] = std::move(params);
+            }
+            if (!g.recipes.empty()) {
+                nlohmann::json items = nlohmann::json::array();
+                for (const auto& r : g.recipes) {
+                    nlohmann::json item = {{"name", r.name}};
+                    if (!r.comment.empty()) item["comment"] = r.comment;
+                    nlohmann::json vals = nlohmann::json::array();
+                    for (const auto& v : r.values)
+                        vals.push_back(nlohmann::json{{"var", v.var}, {"value", v.value}});
+                    item["values"] = std::move(vals);
+                    items.push_back(std::move(item));
+                }
+                gj["items"] = std::move(items);
+            }
+            groups.push_back(std::move(gj));
+        }
+        rj["groups"] = std::move(groups);
+        j["recipes"] = std::move(rj);
+    }
+    // Visualization (optional; an empty table is not written). Pages are rendered in the
+    // editor only - there is no device-side service.
+    if (!visualizations.IsDefault()) {
+        nlohmann::json pages = nlohmann::json::array();
+        for (const auto& p : visualizations.pages) {
+            nlohmann::json pj = {{"name", p.name},
+                                 {"width", p.width},
+                                 {"height", p.height}};
+            nlohmann::json els = nlohmann::json::array();
+            for (const auto& e : p.elements) {
+                nlohmann::json ej = {{"type", HmiElementTypeName(e.type)},
+                                     {"x", e.x}, {"y", e.y},
+                                     {"w", e.w}, {"h", e.h}};
+                if (!e.text.empty()) ej["text"] = e.text;
+                if (!e.var.empty()) ej["var"] = e.var;
+                if (e.type == HmiElementType::Bar) {
+                    ej["min"] = e.min;
+                    ej["max"] = e.max;
+                }
+                if (IsAlarmHmiElement(e.type)) {
+                    // 默认 __All / live / Newest 不写；过滤串是报警元素必填，默认值让
+                    // 新加的元素有确定行为，又不给文件加一串可推导的数据。
+                    if (LowerAscii(TrimAscii(e.alarmFilter)) != "__all")
+                        ej["alarmFilter"] = e.alarmFilter;
+                    if (e.alarmHistory) ej["alarmHistory"] = true;
+                    if (e.type == HmiElementType::AlarmBanner &&
+                        e.bannerCriterion != HmiAlarmBannerCriterion::Newest)
+                        ej["bannerCriterion"] = HmiAlarmBannerCriterionName(e.bannerCriterion);
+                } else if (e.color != 0) {
+                    ej["color"] = e.color;
+                }
+                els.push_back(std::move(ej));
+            }
+            pj["elements"] = std::move(els);
+            pages.push_back(std::move(pj));
+        }
+        j["visualizations"] = std::move(pages);
+    }
+    // Trace (optional; the default object is not written). It belongs to the application
+    // (CaptureProgram/ApplyProgram move it with the program); sampled points and armed
+    // state never enter the project file.
+    if (!trace.IsDefault()) {
+        j["trace"] = {{"vars", trace.vars},
+                      {"decimation", trace.decimation},
+                      {"capacity", trace.capacity},
+                      {"triggerVar", trace.triggerVar},
+                      {"triggerEdge", trace.triggerEdge},
+                      {"triggerLevel", trace.triggerLevel},
+                      {"triggerTolerance", trace.triggerTolerance},
+                      {"postTrigger", trace.postTrigger}};
+    }
     // 顶层未知键透传（selftest.inputs 等回归夹具段）原样带回；已知键不会被覆盖
     if (extraKeys.is_object()) {
         for (auto it = extraKeys.begin(); it != extraKeys.end(); ++it)
@@ -1646,8 +3932,9 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
         return false;
     }
     out.format = j.at("format").get<int>();
-    if (out.format != 2 && out.format != 3 && out.format != 4) {
-        err = "ldproj.format: must be 2, 3 or 4";
+    if (out.format != 2 && out.format != 3 && out.format != 4 && out.format != 5 &&
+        out.format != 6) {
+        err = "ldproj.format: must be 2, 3, 4, 5 or 6";
         return false;
     }
     if (j.contains("ladder")) {
@@ -1720,6 +4007,24 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                 ReadOptStr(e, "version", l.version);
                 ReadOptStr(e, "vendor", l.vendor);
                 ReadOptStr(e, "file", l.file);
+                ReadOptStr(e, "constraint", l.constraint);
+                if (e.contains("dependencies") && !e.at("dependencies").is_null()) {
+                    const nlohmann::json& deps = e.at("dependencies");
+                    if (!deps.is_array()) {
+                        err = p + ".dependencies: must be array";
+                        return false;
+                    }
+                    for (const auto& dj : deps) {
+                        if (!dj.is_object()) { err = p + ".dependencies[]: must be object"; return false; }
+                        LibraryDep d;
+                        if (!ReadString(dj, "name", "", d.name,
+                                        p + ".dependencies", err))
+                            return false;
+                        if (d.name.empty()) { err = p + ".dependencies[].name: empty"; return false; }
+                        ReadOptStr(dj, "constraint", d.constraint);
+                        l.dependencies.push_back(std::move(d));
+                    }
+                }
                 auto readStrArr = [&](const char* key, std::vector<std::string>& dst) -> bool {
                     if (!e.contains(key)) return true;
                     const nlohmann::json& a = e.at(key);
@@ -1822,12 +4127,731 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
             L.holdOnStop = lh.at("holdOnStop").get<bool>();
     }
 
+    // 符号配置（可选；缺省 = 全导出）。名字去空、去重（大小写不敏感：IEC 标识符
+    // 本就不区分大小写，同一名字两种拼法进表会让"勾掉一个"变成只勾掉一半）。
+    if (j.contains("symbols") && j.at("symbols").is_object()) {
+        const nlohmann::json& sy = j.at("symbols");
+        // One reader for all three lists: trim, drop empties, case-insensitive dedupe
+        // (first spelling wins -- the same rule the export list has always had).
+        auto readNames = [](const nlohmann::json& arr) {
+            std::vector<std::string> out;
+            if (!arr.is_array()) return out;
+            for (const auto& e : arr) {
+                if (!e.is_string()) continue;
+                const std::string n = TrimAscii(e.get<std::string>());
+                if (n.empty()) continue;
+                bool dup = false;
+                for (const auto& s : out)
+                    if (LowerAscii(s) == LowerAscii(n)) dup = true;
+                if (!dup) out.push_back(n);
+            }
+            return out;
+        };
+        if (sy.contains("exclude")) out.symbols.exclude = readNames(sy.at("exclude"));
+        if (sy.contains("readOnly")) out.symbols.readOnly = readNames(sy.at("readOnly"));
+        if (sy.contains("readWrite")) out.symbols.readWrite = readNames(sy.at("readWrite"));
+        // The same symbol in both permission lists is a self-contradictory file, not a
+        // tie to break silently: reject the whole project and name the symbol.
+        for (const auto& n : out.symbols.readOnly)
+            for (const auto& m : out.symbols.readWrite)
+                if (LowerAscii(n) == LowerAscii(m)) {
+                    err = "ldproj.symbols: 「" + n +
+                          "」同时出现在 readOnly 与 readWrite 里（同一符号不能既只读又读写）";
+                    return false;
+                }
+    }
+
+    // Devices (optional; absent = an old project with one default controller). A bad
+    // entry **rejects the whole file**: the device table says which controller this
+    // project is for, and reading half of it would leave the user believing the project
+    // is still bound to the dropped controller.
+    if (j.contains("activeDevice") && !j.at("activeDevice").is_null()) {
+        if (!j.at("activeDevice").is_string()) {
+            err = "ldproj.activeDevice: must be string";
+            return false;
+        }
+        out.activeDevice = TrimAscii(j.at("activeDevice").get<std::string>());
+    }
+    if (j.contains("devices") && !j.at("devices").is_null()) {
+        const nlohmann::json& devArr = j.at("devices");
+        if (!devArr.is_array()) { err = "ldproj.devices: must be array"; return false; }
+        // An empty array means "no device declared", the same as a missing key (count it
+        // as one default controller). This case cannot be skipped: hand-edited files and
+        // any lazy writer will hit it, and rejecting emptiness makes such a project refuse
+        // to open even though it only means "nothing said".
+        if (!devArr.empty()) {
+            for (size_t i = 0; i < devArr.size(); ++i) {
+                const std::string where = "ldproj.devices[" + std::to_string(i) + "]";
+                if (!devArr[i].is_object()) { err = where + ": must be object"; return false; }
+                const nlohmann::json& dj = devArr[i];
+                for (auto it = dj.begin(); it != dj.end(); ++it) {
+                    const std::string k = it.key();
+                    if (k != "name" && k != "type" && k != "params" && k != "applications" &&
+                        k != "activeApplication" && k != "ioConfig") {
+                        err = where + ": 不认识的键「" + k + "」";
+                        return false;
+                    }
+                }
+                DeviceInstance d;
+                if (dj.contains("name") && dj.at("name").is_string())
+                    d.name = TrimAscii(dj.at("name").get<std::string>());
+                if (dj.contains("type") && dj.at("type").is_string())
+                    d.typeId = dj.at("type").get<std::string>();
+                if (dj.contains("params") && dj.at("params").is_object())
+                    d.params = dj.at("params");
+                // An inactive device's own context. Its applications are complete
+                // snapshots: a null program here would mean the program lives in two
+                // places at once, which is the state this model forbids.
+                if (dj.contains("applications") && !dj.at("applications").is_null()) {
+                    const nlohmann::json& dapps = dj.at("applications");
+                    if (!dapps.is_array()) {
+                        err = where + ".applications: must be array";
+                        return false;
+                    }
+                    for (size_t k = 0; k < dapps.size(); ++k) {
+                        const std::string w2 =
+                            where + ".applications[" + std::to_string(k) + "]";
+                        if (!dapps[k].is_object()) {
+                            err = w2 + ": must be object";
+                            return false;
+                        }
+                        ApplicationInstance app;
+                        if (!ReadString(dapps[k], "name", "", app.name, w2, err))
+                            return false;
+                        app.name = TrimAscii(app.name);
+                        if (app.name.empty()) {
+                            err = w2 + ": 应用名不能为空";
+                            return false;
+                        }
+                        if (dapps[k].contains("program") &&
+                            !dapps[k].at("program").is_null()) {
+                            if (!dapps[k].at("program").is_object()) {
+                                err = w2 + ".program: must be object";
+                                return false;
+                            }
+                            app.program = dapps[k].at("program");
+                        }
+                        if (!app.program.is_object()) {
+                            err = w2 + ": 未激活设备上的应用「" + app.name +
+                                  "」必须带程序快照";
+                            return false;
+                        }
+                        d.applications.push_back(std::move(app));
+                    }
+                }
+                if (dj.contains("activeApplication") &&
+                    !dj.at("activeApplication").is_null()) {
+                    if (!dj.at("activeApplication").is_string()) {
+                        err = where + ".activeApplication: must be string";
+                        return false;
+                    }
+                    d.activeApplication =
+                        TrimAscii(dj.at("activeApplication").get<std::string>());
+                }
+                if (dj.contains("ioConfig") && !dj.at("ioConfig").is_null()) {
+                    if (!dj.at("ioConfig").is_object()) {
+                        err = where + ".ioConfig: must be object";
+                        return false;
+                    }
+                    // Parse it now. A snapshot that only fails when the user switches
+                    // devices would be saved back as-is, and the project would be
+                    // broken at the next switch with no way to tell when it happened.
+                    ProjectDoc probe;
+                    std::string cerr;
+                    if (!ApplyDeviceConfig(probe, dj.at("ioConfig"), cerr)) {
+                        err = where + ".ioConfig: " + cerr;
+                        return false;
+                    }
+                    d.ioConfig = dj.at("ioConfig");
+                }
+                out.devices.push_back(std::move(d));
+            }
+            // Clamp parameter values that the installed description no longer accepts
+            // (a tightened range must not make an old project unopenable -- same rule
+            // as the other load-time degradations, reported through loadWarnings).
+            for (auto& d : out.devices) {
+                const DeviceTypeInfo* t = FindDeviceType(d.typeId);
+                if (t == nullptr || !d.params.is_object()) continue;
+                const size_t before = out.loadWarnings.size();
+                NormalizeDeviceParams(*t, d.params, &out.loadWarnings);
+                for (size_t k = before; k < out.loadWarnings.size(); ++k)
+                    out.loadWarnings[k] =
+                        "设备「" + TrimAscii(d.name) + "」" + out.loadWarnings[k];
+            }
+            std::string why;
+            if (!out.activeDevice.empty()) {
+                bool found = false;
+                for (const auto& d : out.devices) {
+                    if (TrimAscii(d.name) == out.activeDevice) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    err = "ldproj.activeDevice: 「" + out.activeDevice + "」不在设备表里";
+                    return false;
+                }
+            }
+            if (!ValidateDevices(out.devices, out.activeDevice, why)) {
+                err = "ldproj.devices: " + why;
+                return false;
+            }
+        } else if (!out.activeDevice.empty()) {
+            err = "ldproj.activeDevice: 没有设备表却指定了活动设备";
+            return false;
+        }
+    }
+
+    // Applications (optional; absent = one default application whose program is the
+    // root fields of this file). The loaded application carries no snapshot; every other
+    // application must carry one -- a missing snapshot would mean "switching to it
+    // wipes the program", so it is rejected instead of being replaced by an empty one.
+    if (j.contains("activeApplication") && !j.at("activeApplication").is_null()) {
+        if (!j.at("activeApplication").is_string()) {
+            err = "ldproj.activeApplication: must be string";
+            return false;
+        }
+        out.activeApplication = TrimAscii(j.at("activeApplication").get<std::string>());
+    }
+    if (j.contains("applications") && !j.at("applications").is_null()) {
+        const nlohmann::json& arr = j.at("applications");
+        if (!arr.is_array()) { err = "ldproj.applications: must be array"; return false; }
+        for (size_t i = 0; i < arr.size(); ++i) {
+            const std::string where = "ldproj.applications[" + std::to_string(i) + "]";
+            if (!arr[i].is_object()) { err = where + ": must be object"; return false; }
+            const nlohmann::json& aj = arr[i];
+            ApplicationInstance app;
+            if (!ReadString(aj, "name", "", app.name, where, err)) return false;
+            app.name = TrimAscii(app.name);
+            if (app.name.empty()) { err = where + ": 应用名不能为空"; return false; }
+            if (aj.contains("program") && !aj.at("program").is_null()) {
+                if (!aj.at("program").is_object()) {
+                    err = where + ".program: must be object";
+                    return false;
+                }
+                app.program = aj.at("program");
+            }
+            if (FindApplicationIndex(out.applications, app.name) >= 0) {
+                err = where + ": 应用名「" + app.name + "」重了";
+                return false;
+            }
+            out.applications.push_back(std::move(app));
+        }
+        if (!out.applications.empty()) {
+            if (!out.activeApplication.empty() &&
+                FindApplicationIndex(out.applications, out.activeApplication) < 0) {
+                err = "ldproj.activeApplication: 「" + out.activeApplication + "」不在应用表里";
+                return false;
+            }
+            const int active = EffectiveActiveApplicationIndex(out);
+            for (size_t i = 0; i < out.applications.size(); ++i) {
+                const bool loaded = static_cast<int>(i) == active;
+                if (loaded && !out.applications[i].IsLoaded()) {
+                    err = "ldproj.applications: 活动应用「" + out.applications[i].name +
+                          "」不应带程序快照（程序只在根字段里存一份）";
+                    return false;
+                }
+                if (!loaded && !out.applications[i].program.is_object()) {
+                    err = "ldproj.applications: 应用「" + out.applications[i].name +
+                          "」没有程序快照";
+                    return false;
+                }
+            }
+            out.activeApplication = out.applications[static_cast<size_t>(active)].name;
+        }
+    } else if (!out.activeApplication.empty()) {
+        err = "ldproj.activeApplication: 没有应用表却指定了活动应用";
+        return false;
+    }
+
+    // 报警类表（可选；缺省 = 用内建三档）。类是对象而不是枚举，所以老工程里没有这张
+    // 表也能读 —— 报警条目上的 "class" 名字按大小写不敏感指到内建档上。
+    if (j.contains("alarmClasses") && !j.at("alarmClasses").is_null()) {
+        const nlohmann::json& arr = j.at("alarmClasses");
+        if (!arr.is_array()) { err = "ldproj.alarmClasses: must be array"; return false; }
+        out.alarms.classes.clear();
+        for (size_t i = 0; i < arr.size(); ++i) {
+            const std::string p = "ldproj.alarmClasses[" + std::to_string(i) + "]";
+            if (!arr[i].is_object()) { err = p + ": must be object"; return false; }
+            const nlohmann::json& cj = arr[i];
+            AlarmClassDef c;
+            if (!ReadString(cj, "name", "", c.name, p, err)) return false;
+            if (!ReadInt(cj, "priority", 100, c.priority, p, err)) return false;
+            ReadOptBool(cj, "archiving", c.archiving);
+            if (cj.contains("ack")) {
+                if (!cj.at("ack").is_string() ||
+                    !AlarmAckMethodFromName(cj.at("ack").get<std::string>(), c.ack)) {
+                    err = p + ".ack: unknown acknowledge method";
+                    return false;
+                }
+            }
+            out.alarms.classes.push_back(std::move(c));
+        }
+    }
+
+    // 报警存储容量（可选；缺省 = 默认档 500 条）。限制方式的名字是磁盘契约，写错整份拒。
+    if (j.contains("alarmStorage") && !j.at("alarmStorage").is_null()) {
+        const nlohmann::json& sj = j.at("alarmStorage");
+        if (!sj.is_object()) { err = "ldproj.alarmStorage: must be object"; return false; }
+        AlarmStorageConfig s;
+        if (sj.contains("limit")) {
+            if (!sj.at("limit").is_string() ||
+                !AlarmStorageLimitFromName(sj.at("limit").get<std::string>(), s.limit)) {
+                err = "ldproj.alarmStorage.limit: unknown limit type";
+                return false;
+            }
+        }
+        auto readU64 = [&err, &sj](const char* key, unsigned long long& out) -> bool {
+            if (!sj.contains(key) || sj.at(key).is_null()) return true;
+            const auto& v = sj.at(key);
+            if (!v.is_number_integer()) {
+                err = std::string("ldproj.alarmStorage.") + key + ": must be integer";
+                return false;
+            }
+            const long long n = v.get<long long>();
+            if (n < 0) {
+                err = std::string("ldproj.alarmStorage.") + key + ": must not be negative";
+                return false;
+            }
+            out = static_cast<unsigned long long>(n);
+            return true;
+        };
+        if (!readU64("count", s.count)) return false;
+        if (!readU64("sizeKb", s.sizeKb)) return false;
+        std::string why;
+        if (!ValidateAlarmStorage(s, why)) {
+            err = "ldproj.alarmStorage: " + why;
+            return false;
+        }
+        out.alarms.storage = s;
+    }
+
+    auto parseAlarmRow = [&err](const nlohmann::json& aj, const std::string& p,
+                                AlarmDef& a) -> bool {
+        if (!aj.is_object()) { err = p + ": must be object"; return false; }
+        if (!ReadString(aj, "name", "", a.name, p, err)) return false;
+        if (!ReadString(aj, "var", "", a.var, p, err)) return false;
+        ReadOptStr(aj, "message", a.message);
+        ReadOptStr(aj, "higherPrio", a.higherPrioName);
+        ReadOptStr(aj, "deactivation", a.deactivation);
+        ReadOptBool(aj, "enabled", a.enabled);
+        if (aj.contains("kind")) {
+            if (!aj.at("kind").is_string() ||
+                !AlarmKindFromName(aj.at("kind").get<std::string>(), a.kind)) {
+                err = p + ".kind: unknown alarm kind";
+                return false;
+            }
+        }
+        if (aj.contains("class"))
+            ReadOptStr(aj, "class", a.className);
+        if (!ReadDouble(aj, "limit", 0.0, a.limit, p, err)) return false;
+        if (!ReadDouble(aj, "deadband", 0.0, a.deadband, p, err)) return false;
+        if (!ReadInt(aj, "delayMs", 0, a.delayMs, p, err)) return false;
+        return true;
+    };
+
+    // 报警组：容器。行写在组里（`alarmGroups[i].alarms`）。
+    if (j.contains("alarmGroups") && !j.at("alarmGroups").is_null()) {
+        const nlohmann::json& arr = j.at("alarmGroups");
+        if (!arr.is_array()) { err = "ldproj.alarmGroups: must be array"; return false; }
+        out.alarms.groups.clear();
+        for (size_t i = 0; i < arr.size(); ++i) {
+            const std::string p = "ldproj.alarmGroups[" + std::to_string(i) + "]";
+            if (!arr[i].is_object()) { err = p + ": must be object"; return false; }
+            AlarmGroupDef g;
+            if (!ReadString(arr[i], "name", "", g.name, p, err)) return false;
+            ReadOptStr(arr[i], "deactivation", g.deactivation);
+            if (arr[i].contains("textList") && !arr[i].at("textList").is_null()) {
+                const std::string tp = p + ".textList";
+                const auto& tl = arr[i].at("textList");
+                if (!tl.is_object()) { err = tp + ": must be object"; return false; }
+                if (!ReadString(tl, "defaultLanguage", "", g.textList.defaultLanguage,
+                                tp, err))
+                    return false;
+                if (tl.contains("languages")) {
+                    const auto& langs = tl.at("languages");
+                    if (!langs.is_array()) { err = tp + ".languages: must be array"; return false; }
+                    for (std::size_t li = 0; li < langs.size(); ++li) {
+                        if (!langs[li].is_string()) {
+                            err = tp + ".languages[" + std::to_string(li) +
+                                  "]: must be string";
+                            return false;
+                        }
+                        g.textList.languages.push_back(langs[li].get<std::string>());
+                    }
+                }
+                if (tl.contains("rows")) {
+                    const auto& rows = tl.at("rows");
+                    if (!rows.is_array()) { err = tp + ".rows: must be array"; return false; }
+                    for (std::size_t ri = 0; ri < rows.size(); ++ri) {
+                        const std::string rp = tp + ".rows[" + std::to_string(ri) + "]";
+                        if (!rows[ri].is_object()) { err = rp + ": must be object"; return false; }
+                        AlarmTextListRow r;
+                        if (!ReadString(rows[ri], "id", "", r.id, rp, err)) return false;
+                        ReadOptStr(rows[ri], "text", r.text);
+                        if (rows[ri].contains("texts")) {
+                            const auto& texts = rows[ri].at("texts");
+                            if (!texts.is_array()) { err = rp + ".texts: must be array"; return false; }
+                            for (std::size_t ti = 0; ti < texts.size(); ++ti) {
+                                if (!texts[ti].is_string()) {
+                                    err = rp + ".texts[" + std::to_string(ti) +
+                                          "]: must be string";
+                                    return false;
+                                }
+                                r.texts.push_back(texts[ti].get<std::string>());
+                            }
+                        }
+                        g.textList.rows.push_back(std::move(r));
+                    }
+                }
+            }
+            if (arr[i].contains("alarms")) {
+                if (!arr[i].at("alarms").is_array()) {
+                    err = p + ".alarms: must be array";
+                    return false;
+                }
+                const nlohmann::json& rows = arr[i].at("alarms");
+                for (size_t k = 0; k < rows.size(); ++k) {
+                    AlarmDef a;
+                    if (!parseAlarmRow(rows[k], p + ".alarms[" + std::to_string(k) + "]", a))
+                        return false;
+                    g.alarms.push_back(std::move(a));
+                }
+            }
+            out.alarms.groups.push_back(std::move(g));
+        }
+    }
+
+    // 顶层 `alarms` = 未分组的行。两种旧写法也要读得回来：
+    //   · 批 AN 那一代：行上带 `group` 字段 → 归进同名组（组不存在就拒绝，静默丢掉
+    //     等于替用户改了归属）；
+    //   · 更早的工程：没有组表也没有 group → 原样留在未分组里。
+    if (j.contains("alarms") && !j.at("alarms").is_null()) {
+        const nlohmann::json& arr = j.at("alarms");
+        if (!arr.is_array()) { err = "ldproj.alarms: must be array"; return false; }
+        out.alarms.ungrouped.clear();
+        for (size_t i = 0; i < arr.size(); ++i) {
+            const std::string p = "ldproj.alarms[" + std::to_string(i) + "]";
+            AlarmDef a;
+            if (!parseAlarmRow(arr[i], p, a)) return false;
+            std::string legacyGroup;
+            ReadOptStr(arr[i], "group", legacyGroup);
+            if (!TrimAscii(legacyGroup).empty()) {
+                const std::string want = LowerAscii(TrimAscii(legacyGroup));
+                AlarmGroupDef* target = nullptr;
+                for (auto& g : out.alarms.groups)
+                    if (LowerAscii(TrimAscii(g.name)) == want) target = &g;
+                if (target == nullptr) {
+                    err = p + ".group: 报警组「" + TrimAscii(legacyGroup) + "」不存在";
+                    return false;
+                }
+                target->alarms.push_back(std::move(a));
+                continue;
+            }
+            out.alarms.ungrouped.push_back(std::move(a));
+        }
+    }
+    // Validate once after both containers are read. Doing it inside the top-level `alarms`
+    // branch skipped projects that only had `alarmGroups` (their group expressions were
+    // never checked).
+    {
+        std::string why;
+        if (!ValidateAlarms(out.alarms, why)) {
+            err = "ldproj.alarms: " + why;
+            return false;
+        }
+    }
+
+    // Recipes (optional). A group is a recipe definition: a shared parameter list plus
+    // recipes (value sets). Old projects have a flat `items` list and no groups; they
+    // load as one group named "Recipes" whose parameters are the union of their
+    // variables (first-seen order), so no value is lost. A dangling activeGroup/active
+    // is a stale pointer: clear it and record one load warning instead of rejecting the
+    // whole project (the table itself is fine).
+    if (j.contains("recipes") && !j.at("recipes").is_null()) {
+        const nlohmann::json& rj = j.at("recipes");
+        if (!rj.is_object()) { err = "ldproj.recipes: must be object"; return false; }
+        out.recipes = RecipeConfig{};
+        if (!ReadString(rj, "activeGroup", "", out.recipes.activeGroup, "ldproj.recipes",
+                        err))
+            return false;
+        if (!ReadString(rj, "active", "", out.recipes.active, "ldproj.recipes", err))
+            return false;
+        std::string rangePolicy;
+        if (!ReadString(rj, "rangePolicy", "writeAsIs", rangePolicy, "ldproj.recipes",
+                        err))
+            return false;
+        if (!RecipeRangePolicyFromName(rangePolicy, out.recipes.rangePolicy)) {
+            err = "ldproj.recipes.rangePolicy: unknown value \"" + rangePolicy +
+                  "\" (writeAsIs / clampToLimit / blockWrite)";
+            return false;
+        }
+        const bool hasGroups = rj.contains("groups") && !rj.at("groups").is_null();
+        const bool hasLegacyItems = rj.contains("items") && !rj.at("items").is_null();
+        if (hasGroups && hasLegacyItems) {
+            err = "ldproj.recipes: groups and items cannot both be present";
+            return false;
+        }
+        auto readRecipeItems = [&](const nlohmann::json& items, const std::string& base,
+                                   std::vector<RecipeDef>& dest) -> bool {
+            if (!items.is_array()) {
+                err = base + ": must be array";
+                return false;
+            }
+            for (size_t i = 0; i < items.size(); ++i) {
+                const std::string p = base + "[" + std::to_string(i) + "]";
+                if (!items[i].is_object()) { err = p + ": must be object"; return false; }
+                const nlohmann::json& rji = items[i];
+                RecipeDef r;
+                if (!ReadString(rji, "name", "", r.name, p, err)) return false;
+                ReadOptStr(rji, "comment", r.comment);
+                if (rji.contains("values")) {
+                    if (!rji.at("values").is_array()) {
+                        err = p + ".values: must be array";
+                        return false;
+                    }
+                    for (const auto& v : rji.at("values")) {
+                        if (!v.is_object()) {
+                            err = p + ".values: must be objects";
+                            return false;
+                        }
+                        RecipeValue rv;
+                        ReadOptStr(v, "var", rv.var);
+                        ReadOptStr(v, "value", rv.value);
+                        r.values.push_back(std::move(rv));
+                    }
+                }
+                dest.push_back(std::move(r));
+            }
+            return true;
+        };
+        if (hasGroups) {
+            const nlohmann::json& groups = rj.at("groups");
+            if (!groups.is_array()) {
+                err = "ldproj.recipes.groups: must be array";
+                return false;
+            }
+            for (size_t i = 0; i < groups.size(); ++i) {
+                const std::string p =
+                    "ldproj.recipes.groups[" + std::to_string(i) + "]";
+                if (!groups[i].is_object()) { err = p + ": must be object"; return false; }
+                const nlohmann::json& gj = groups[i];
+                RecipeGroup g;
+                if (!ReadString(gj, "name", "", g.name, p, err)) return false;
+                if (gj.contains("params") && !gj.at("params").is_null()) {
+                    if (!gj.at("params").is_array()) {
+                        err = p + ".params: must be array";
+                        return false;
+                    }
+                    for (size_t k = 0; k < gj.at("params").size(); ++k) {
+                        const std::string pp =
+                            p + ".params[" + std::to_string(k) + "]";
+                        const nlohmann::json& pj = gj.at("params")[k];
+                        if (!pj.is_object()) { err = pp + ": must be object"; return false; }
+                        RecipeParam param;
+                        ReadOptStr(pj, "var", param.var);
+                        ReadOptStr(pj, "comment", param.comment);
+                        ReadOptStr(pj, "min", param.min);
+                        ReadOptStr(pj, "max", param.max);
+                        g.params.push_back(std::move(param));
+                    }
+                }
+                if (gj.contains("items") && !gj.at("items").is_null() &&
+                    !readRecipeItems(gj.at("items"), p + ".items", g.recipes))
+                    return false;
+                out.recipes.groups.push_back(std::move(g));
+            }
+        } else if (hasLegacyItems) {
+            RecipeGroup g;
+            g.name = "Recipes";   // the pre-group format had no group name
+            if (!readRecipeItems(rj.at("items"), "ldproj.recipes.items", g.recipes))
+                return false;
+            std::set<std::string> seen;
+            for (const RecipeDef& r : g.recipes) {
+                for (const RecipeValue& v : r.values) {
+                    const std::string name = TrimAscii(v.var);
+                    if (name.empty()) continue;
+                    if (seen.insert(LowerAscii(name)).second)
+                        g.params.push_back(RecipeParam{name, ""});
+                }
+            }
+            out.recipes.groups.push_back(std::move(g));
+            if (!out.recipes.active.empty()) {
+                const RecipeGroup& legacy = out.recipes.groups.front();
+                if (FindRecipeIndex(legacy, out.recipes.active) >= 0) {
+                    out.recipes.activeGroup = legacy.name;
+                } else {
+                    out.loadWarnings.push_back("ldproj.recipes.active: 配方「" +
+                                               out.recipes.active +
+                                               "」已不存在，已清空当前配方");
+                    out.recipes.active.clear();
+                }
+            }
+        }
+        // Validate the table itself first, then treat dangling selections as stale
+        // pointers (clear + warning) instead of rejecting the whole project.
+        RecipeConfig tableOnly = out.recipes;
+        tableOnly.activeGroup.clear();
+        tableOnly.active.clear();
+        std::string why;
+        if (!ValidateRecipes(tableOnly, why)) {
+            err = "ldproj.recipes: " + why;
+            return false;
+        }
+        if (!out.recipes.activeGroup.empty() &&
+            FindRecipeGroupIndex(out.recipes, out.recipes.activeGroup) < 0) {
+            out.loadWarnings.push_back("ldproj.recipes.activeGroup: 配方组「" +
+                                       out.recipes.activeGroup +
+                                       "」已不存在，已清空当前配方组");
+            out.recipes.activeGroup.clear();
+            out.recipes.active.clear();
+        } else if (out.recipes.activeGroup.empty() && !out.recipes.active.empty()) {
+            out.loadWarnings.push_back("ldproj.recipes.active: 当前配方「" +
+                                       out.recipes.active +
+                                       "」没有配方组，已清空当前配方");
+            out.recipes.active.clear();
+        } else if (!out.recipes.activeGroup.empty() && !out.recipes.active.empty()) {
+            const int gi = FindRecipeGroupIndex(out.recipes, out.recipes.activeGroup);
+            const RecipeGroup& g = out.recipes.groups[std::size_t(gi)];
+            if (FindRecipeIndex(g, out.recipes.active) < 0) {
+                out.loadWarnings.push_back("ldproj.recipes.active: 配方「" +
+                                           out.recipes.active +
+                                           "」已不存在，已清空当前配方");
+                out.recipes.active.clear();
+            }
+        }
+    }
+
+    // Visualization (optional; absent = no pages). Elements are checked for bounds/range
+    // only, not for whether the variable is declared - a page may be drawn before the
+    // variable exists, and the compiler names undeclared operands anyway.
+    if (j.contains("visualizations") && !j.at("visualizations").is_null()) {
+        const nlohmann::json& pages = j.at("visualizations");
+        if (!pages.is_array()) {
+            err = "ldproj.visualizations: must be array";
+            return false;
+        }
+        out.visualizations.pages.clear();
+        for (size_t i = 0; i < pages.size(); ++i) {
+            const std::string p = "ldproj.visualizations[" + std::to_string(i) + "]";
+            if (!pages[i].is_object()) { err = p + ": must be object"; return false; }
+            const nlohmann::json& pj = pages[i];
+            HmiPage page;
+            if (!ReadString(pj, "name", "Main", page.name, p, err)) return false;
+            if (!ReadInt(pj, "width", 800, page.width, p, err)) return false;
+            if (!ReadInt(pj, "height", 480, page.height, p, err)) return false;
+            if (pj.contains("elements")) {
+                if (!pj.at("elements").is_array()) {
+                    err = p + ".elements: must be array";
+                    return false;
+                }
+                for (const auto& e : pj.at("elements")) {
+                    if (!e.is_object()) { err = p + ".elements: must be objects"; return false; }
+                    HmiElement el;
+                    if (e.contains("type")) {
+                        if (!e.at("type").is_string() ||
+                            !HmiElementTypeFromName(e.at("type").get<std::string>(), el.type)) {
+                            err = p + ".elements.type: unknown element type";
+                            return false;
+                        }
+                    }
+                    if (!ReadInt(e, "x", 0, el.x, p, err)) return false;
+                    if (!ReadInt(e, "y", 0, el.y, p, err)) return false;
+                    if (!ReadInt(e, "w", 120, el.w, p, err)) return false;
+                    if (!ReadInt(e, "h", 40, el.h, p, err)) return false;
+                    if (!ReadDouble(e, "min", 0.0, el.min, p, err)) return false;
+                    if (!ReadDouble(e, "max", 100.0, el.max, p, err)) return false;
+                    if (!ReadInt(e, "color", 0, el.color, p, err)) return false;
+                    ReadOptStr(e, "text", el.text);
+                    ReadOptStr(e, "var", el.var);
+                    if (!ReadString(e, "alarmFilter", "__All", el.alarmFilter, p, err))
+                        return false;
+                    if (e.contains("alarmHistory") && !e.at("alarmHistory").is_null()) {
+                        if (!e.at("alarmHistory").is_boolean()) {
+                            err = p + ".elements.alarmHistory: must be bool";
+                            return false;
+                        }
+                        el.alarmHistory = e.at("alarmHistory").get<bool>();
+                    }
+                    if (e.contains("bannerCriterion") &&
+                        !e.at("bannerCriterion").is_null()) {
+                        if (!e.at("bannerCriterion").is_string() ||
+                            !HmiAlarmBannerCriterionFromName(
+                                e.at("bannerCriterion").get<std::string>(),
+                                el.bannerCriterion)) {
+                            err = p + ".elements.bannerCriterion: unknown criterion";
+                            return false;
+                        }
+                    }
+                    page.elements.push_back(std::move(el));
+                }
+            }
+            out.visualizations.pages.push_back(std::move(page));
+        }
+        std::string why;
+        if (!ValidateVisualization(out.visualizations, why)) {
+            err = "ldproj.visualizations: " + why;
+            return false;
+        }
+    }
+
+    // Trace (optional; absent = default object). A trigger condition without a trigger
+    // variable is normalized to "none" (the runtime does the same when the config is
+    // pushed); an unknown condition with a variable is refused by name instead of
+    // silently never triggering.
+    if (j.contains("trace") && !j.at("trace").is_null()) {
+        const nlohmann::json& tj = j.at("trace");
+        if (!tj.is_object()) { err = "ldproj.trace: must be object"; return false; }
+        out.trace = TraceSettings{};
+        if (tj.contains("vars")) {
+            if (!tj.at("vars").is_array()) {
+                err = "ldproj.trace.vars: must be array";
+                return false;
+            }
+            for (const auto& v : tj.at("vars")) {
+                if (!v.is_string()) {
+                    err = "ldproj.trace.vars: must be strings";
+                    return false;
+                }
+                out.trace.vars.push_back(TrimAscii(v.get<std::string>()));
+            }
+        }
+        if (!ReadInt(tj, "decimation", 1, out.trace.decimation, "ldproj.trace", err))
+            return false;
+        if (!ReadInt(tj, "capacity", 1024, out.trace.capacity, "ldproj.trace", err))
+            return false;
+        if (!ReadString(tj, "triggerVar", "", out.trace.triggerVar, "ldproj.trace", err))
+            return false;
+        out.trace.triggerVar = TrimAscii(out.trace.triggerVar);
+        if (!ReadString(tj, "triggerEdge", "none", out.trace.triggerEdge, "ldproj.trace",
+                        err))
+            return false;
+        out.trace.triggerEdge = LowerAscii(TrimAscii(out.trace.triggerEdge));
+        if (!ReadDouble(tj, "triggerLevel", 0.0, out.trace.triggerLevel, "ldproj.trace",
+                        err))
+            return false;
+        if (!ReadDouble(tj, "triggerTolerance", 0.0, out.trace.triggerTolerance,
+                        "ldproj.trace", err))
+            return false;
+        if (!ReadInt(tj, "postTrigger", 0, out.trace.postTrigger, "ldproj.trace", err))
+            return false;
+        if (out.trace.triggerVar.empty()) out.trace.triggerEdge = "none";
+        std::string why;
+        if (!ValidateTraceSettings(out.trace, why)) {
+            err = "ldproj.trace: " + why;
+            return false;
+        }
+    }
+
     // 未知顶层键原样保留（回归夹具的 selftest.inputs 等透传段）：以前 FromJson
     // 只认已知键、ToJson 只写已知键，工程经编辑器载入->保存一轮就静默蒸发。
     static const char* const kKnownKeys[] = {
         "format", "ladder", "st", "pous", "pouFolders", "globals", "tasks",
         "stTypes", "config", "libraries", "ir", "ethercat", "io", "network",
-        "memory", "edgeMonitor", "localHsio",
+        "memory", "edgeMonitor", "localHsio", "symbols", "devices",
+        "activeDevice", "applications", "activeApplication",
+        "alarms", "alarmClasses", "alarmGroups", "alarmStorage", "recipes",
+        "visualizations", "trace",
     };
     for (auto it = j.begin(); it != j.end(); ++it) {
         const bool known =
@@ -2058,6 +5082,77 @@ std::vector<std::pair<std::string, std::string>> VisibleVarDecls(const ProjectDo
     }
     for (const auto& g : doc.ethercat.groups)
         add(g.name, "AXIS_GROUP_REF");  // MC_* 轴组引用实例
+    return out;
+}
+
+bool IsVarExported(const ProjectDoc& doc, const std::string& name) {
+    if (doc.symbols.exclude.empty()) return true;   // 没配过 = 全导出（历史行为）
+    const std::string low = LowerAscii(name);
+    for (const auto& e : doc.symbols.exclude)
+        if (LowerAscii(TrimAscii(e)) == low) return false;
+    return true;
+}
+
+bool IsStringIecType(const std::string& type) {
+    std::string up;
+    up.reserve(type.size());
+    for (char c : type)
+        up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (up.empty()) return false;
+    auto starts = [&up](const char* p) { return up.rfind(p, 0) == 0; };
+    // LSTRING is a string family too -- the old ShapeOfType check only knew
+    // STRING/WSTRING, which mapped LSTRING slots to Int32 nodes.
+    return starts("STRING") || starts("WSTRING") || starts("LSTRING") ||
+           starts("CHAR") || starts("WCHAR");
+}
+
+namespace {
+// 名字是否在名单里（大小写不敏感，与 exclude 同一口径）
+bool NamesContain(const std::vector<std::string>& v, const std::string& lowName) {
+    for (const auto& e : v)
+        if (LowerAscii(TrimAscii(e)) == lowName) return true;
+    return false;
+}
+}  // namespace
+
+SymbolAccess SymbolAccessOf(const ProjectDoc& doc, const std::string& name) {
+    const std::string low = LowerAscii(TrimAscii(name));
+    if (low.empty()) return SymbolAccess::Auto;
+    if (NamesContain(doc.symbols.readOnly, low)) return SymbolAccess::ReadOnly;
+    if (NamesContain(doc.symbols.readWrite, low)) return SymbolAccess::ReadWrite;
+    // 子符号查根：给 "G_S" 设一次只读，不该要求用户再把 "G_S.A" 逐个设一遍。
+    // 根名 = 第一个 '.'（结构体成员）或 '['（数组元素）之前的部分。
+    const size_t cut = low.find_first_of(".[");
+    if (cut != std::string::npos && cut > 0) {
+        const std::string root = low.substr(0, cut);
+        if (NamesContain(doc.symbols.readOnly, root)) return SymbolAccess::ReadOnly;
+        if (NamesContain(doc.symbols.readWrite, root)) return SymbolAccess::ReadWrite;
+    }
+    return SymbolAccess::Auto;
+}
+
+bool IsSymbolWritable(const ProjectDoc& doc, const std::string& name,
+                      const std::string& type) {
+    switch (SymbolAccessOf(doc, name)) {
+    case SymbolAccess::ReadOnly:  return false;
+    case SymbolAccess::ReadWrite: return true;
+    case SymbolAccess::Auto:      break;
+    }
+    // 按类型：字符串族只读（写回调按声明容量截断，能力是有的；默认收紧是历史行为，
+    // 想开放就在符号配置里点名 readWrite）。
+    return !IsStringIecType(type);
+}
+
+std::vector<std::pair<std::string, std::string>> ExportedVarDecls(const ProjectDoc& doc) {
+    auto out = VisibleVarDecls(doc);
+    if (doc.symbols.exclude.empty()) return out;    // 快路径：绝大多数工程没配符号表
+    // 顺序保持 VisibleVarDecls 原序（erase-remove）：上位机与地址表按它逐条对齐，
+    // 这里一排序，"第 N 个符号"的含义就变了。
+    out.erase(std::remove_if(out.begin(), out.end(),
+                             [&doc](const std::pair<std::string, std::string>& vd) {
+                                 return !IsVarExported(doc, vd.first);
+                             }),
+              out.end());
     return out;
 }
 

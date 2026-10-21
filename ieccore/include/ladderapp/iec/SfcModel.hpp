@@ -28,6 +28,7 @@
 //   Entry/exit actions (CODESYS E/X cells): a named action executed once on the
 //     step's activation / deactivation edge (SfcStep.entryAction/exitAction);
 //     same edges as the P/P0 qualifiers.
+#include <map>
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -89,6 +90,27 @@ struct SfcChart {
     std::vector<SfcAction> actions;
     std::vector<SfcStep> steps;
     std::vector<SfcTransition> transitions;
+    // ---- SFC 运行期标志的 per-POU 配置（CODESYS SFC 对象属性页里的 Flags 表；
+    // 键 = 标志名 "SFCInit"…，与 SfcFlags.hpp 的 SfcFlagName 同一拼法）----
+    // use = 机制是否发射（CODESYS FlagUse*：关掉就完全不读写该标志）；
+    // declare = 是否由本图"声明"（CODESYS FlagDeclare*）。本实现没有生成式声明段：
+    // 内部槽 $SFC_<pou>_F_<FLAG> 就是"本图声明"的那一份，declare=false 时**不建**
+    // 内部槽，要求 POU/工程变量表里已有同名变量 —— 没有就编译报错（对侧同样会在
+    // 引用未声明变量处报错，只是报得晚）。
+    // **空表 = 旧工程**：按本端改造前的口径全开（use=TRUE、declare=TRUE），旧工程的
+    // SFCInit/SFCError 行为不会因为新增了这个键而消失；编辑器"标志设置"对话框把
+    // 当前生效值（空表也按全开显示）逐项写出来。表是稀疏的：只存显式改过的项。
+    struct FlagOption {
+        bool use = true;
+        bool declare = true;
+    };
+    std::map<std::string, FlagOption> flags;
+    // CODESYS SFCProperty.CalcActiveTransOnly（缺省 false，随 SFC POU 存盘）：
+    // 为真时转换状态量只在**源步全部激活**（对侧 SFCGeneratorTrans.StepCondition）
+    // 的拍更新 —— 源步未激活的拍转换槽写 0，而不是跟着条件表达式走。它同时决定
+    // 在线时是否给转换挂 `<转换>__` 监视格（见 SFCCellLayouter.cs:489-492）。
+    // **必须随工程走而不是用户设置**：它改变生成码，编辑器与运行期必须看到同一个值。
+    bool calcActiveTransOnly = false;
 };
 
 struct SfcStep {

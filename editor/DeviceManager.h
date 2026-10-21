@@ -9,9 +9,14 @@
 //     服务端 0x0014-0x0016 已实现）/ 信息 / OPC UA（直连 runtime 内置服务器，
 //     browse + 读写）/ Modbus TCP（直连 runtime 内置从站，按地址表读写）/
 //     程序（Download 0x0017：full 停机重装 / change 在线修改）/
-//     源代码（GetSrc 0x0018 取回整个工程 / GetProg 0x0019 上载可运行程序）
-// 占位（runtime 未提供该服务）：用户和组 / PLC shell
+//     源代码（GetSrc 0x0018 取回整个工程 / GetProg 0x0019 上载可运行程序）/
+//     Trace（采样记录：GetTrace 0x0052 / SetTrace 0x0053，曲线 + 双游标测量 + 采样点表 + CSV）/
+//     用户和组（GetUsers 0x0042 / SetUsers 0x0043 + Login 0x0004 会话令牌）
+// 占位（runtime 未提供该服务）：PLC shell
+#include <QJsonArray>
 #include <QJsonObject>
+#include <QDateTime>
+#include <QMap>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
@@ -22,10 +27,12 @@
 #include "DeviceClient.h"
 #include "ModbusClient.h"
 #include "OpcUaClient.h"
+#include "ladderapp/common/ProjectDoc.hpp"
 
 class QCheckBox;
 class QComboBox;
 class QDateEdit;
+class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -37,6 +44,38 @@ class QStackedWidget;
 class QTableWidget;
 class QTimeEdit;
 class QTimer;
+
+// Text -> JSON value using the same order as the server-side parser
+// (bool -> integer -> float -> string). Exposed so the recipe and visualization
+// pages do not have to carry a third copy of the rules.
+QJsonValue DeviceValueFromText(const QString& text);
+
+// 报警页"按组过滤"的匹配规则（纯函数，判据直接测它，不需要连设备）。
+// want = "__all" 全部；"__none" 只看未分组；否则按组名（大小写不敏感）。
+// 对侧的过滤串就是"组名列表或 __All"（[AO]AlarmManagerToolkit.cs:14-59），
+// __none 这一档是本方的：组还是引用而不是容器，报警可以不属于任何组。
+bool AlarmGroupMatches(const QString& rowGroup, const QString& want);
+
+// 报警历史导出的可选项，按对侧那份配置模型的字段来（[AE]Export/
+// AlarmStorageExportConfigController.cs：TimestampFrom/TimestampTo/ExportAll/
+// FormattedOutput）。我方没做的：分隔符与日期/时间/实数格式可配（见 §36.4）。
+struct AlarmCsvOptions {
+    bool all = true;             // 不筛时间范围
+    QDateTime from;              // 起始（含）
+    QDateTime to;                // 结束（含）
+    bool formatted = true;       // true=给人看（中文表头与事件词），false=给脚本读（原文与机器列名）
+};
+
+// 时间范围筛选（纯函数）：按记录里的 wallClock（"yyyy-MM-dd HH:mm:ss.zzz"）落在
+// [from, to] 内保留。取不到时间戳的行**不**在筛选时保留 —— 它无法被定位到时间轴上，
+// 蒙算进去会让台账里出现"不知道什么时候发生"的行冒充范围内数据。
+QJsonArray FilterAlarmEventsByTime(const QJsonArray& events, const QDateTime& from,
+                                   const QDateTime& to);
+
+// 报警历史 → CSV（RFC4180 引号 + BOM + CRLF，与配方/Trace 导出同一个口径）。
+// 纯函数：判据直接喂 QJsonArray 看引号与列序，不需要连设备。事件顺序按传入原样
+//（GetAlarms 回的是旧→新，导出保持旧→新，方便按时间追加进台账）。
+QString AlarmHistoryToCsv(const QJsonArray& events, bool formatted = true);
 
 class DeviceManager : public QWidget
 {
@@ -50,6 +89,10 @@ public:
     // Programmatic connect (called after the host launches the virtual PLC): fill the two
     // boxes on the communication settings page, then reuse doConnect - what the user sees is the pair that actually connected.
     void ConnectTo(const QString& host, quint16 port);
+    // Only pre-fills the address boxes (used when the active device changes): does not
+    // connect and does not change an address the user typed when the device declares
+    // none.
+    void SetTargetAddress(const QString& host, int port);
     // Explicit disconnect (host tears down the virtual PLC; no-op when not connected)
     void Disconnect() { m_client.Disconnect(); }
     QString AddressText() const;   // "ip:port"；未连接为空（状态栏用）
@@ -58,6 +101,20 @@ public:
     bool DeviceLoaded() const { return m_deviceLoaded; }
     // 切换显示进制后按缓存重排两页的表（不重新发请求；1s 轮询随后也会按新口径刷新）
     void ApplyDisplayRadix();
+
+    // 设备树「故障诊断」节点走这里：切到诊断页并立刻拉一次设备诊断缓冲区（GetDiag）。
+    // 以前那个节点只跑本地 checkSyntax，看到的是编译检查结果，跟设备诊断毫无关系。
+    void ShowDiagnostics();
+
+    // 设备树「Trace」节点走这里：切到 Trace 页；离线时用工程里的配置回填表单。
+    void ShowTrace();
+
+    // Trace 定义属于应用、随工程保存；本页只负责表单、下发与回读。provider 在连接
+    // 建立时给出工程配置（默认对象 = 不下发，沿用设备会话配置），saver 在用户点
+    // 「应用配置」时写回工程 —— 离线也先存工程，连接后自动下发。
+    void SetTraceSettingsProvider(std::function<ladderapp::TraceSettings()> provider);
+    void SetTraceSettingsSaver(
+        std::function<void(const ladderapp::TraceSettings&)> saver);
 
     // 能力协商：Hello 的 capabilities 里是否通告了这个服务名（ServiceName 的字符串）。
     // 未连接 / 未握手时一律 false —— 能力未知不能当"有"用，否则调试 UI 会亮着却发不出请求。
@@ -102,6 +159,21 @@ public:
     void RequestForce(const QString& name, const QString& valueText, ForceDone done);
     void RequestReleaseForce(const QString& name, ForceDone done);
     void RequestReleaseAllForces(ForceDone done);
+
+    // ---- 一般变量读写（配方 / 可视化页复用；LA1 GetVars / SetVars）----
+    // 与 RequestForce 的分界：这里是**写一次**（SetVars），程序下一拍再赋值就
+    // 盖掉；强制（ForceVars）是"此后任何写都被吞掉"。配方/画面按钮要的是前者。
+    // names 为空 = 全量快照；回调里的 vars 是 {名字: 值} 原样应答（失败时为空）。
+    using VarsReadDone =
+        std::function<void(bool ok, const QJsonObject& vars, const QString& why)>;
+    void RequestVars(const QStringList& names, VarsReadDone done);
+    using VarsWriteDone = std::function<void(bool ok, const QString& note)>;
+    void RequestSetVars(const QJsonObject& vars, VarsWriteDone done);
+    // 报警快照（GetAlarms）：可视化页的报警表/横幅用。回包原样交给调用方（含
+    // alarms/events/languages），语言空 = 各组缺省列；失败时 reply 为空。
+    using AlarmsReadDone =
+        std::function<void(bool ok, const QJsonObject& reply, const QString& why)>;
+    void RequestAlarms(int maxEvents, const QString& language, AlarmsReadDone done);
     // 谁被强制 -> 权威显示文本（GetForces 的最近一次回读，与强制页同一份缓存）
     QJsonObject ForceMapJson() const { return m_forceMap; }
 
@@ -114,6 +186,14 @@ signals:
     void displayRadixChanged(int radix);
     // 清除保持数据的结果（本页没有常驻提示行，由宿主显示到状态栏/消息面板）
     void persistentCleared(bool ok, const QString& text);
+    // 故障诊断页里双击带行号的条目：source = POU 名、line = 源码行。
+    // 宿主据此定位编辑器（与消息面板 jumpRequested 同一条跳转通路）；
+    // line<=0 的系统级诊断不发这个信号（没处可跳）。
+    void jumpToSource(const QString& source, int line);
+    // "Scan subnet...": the scan needs to see the project (to add a found controller as
+    // a device), so the host runs it; this page only emits the intent. Same dialog as
+    // the device-tree entry.
+    void scanRequested();
 
 private:
     using Handler = std::function<void(const QJsonObject&)>;
@@ -141,15 +221,20 @@ private:
     QWidget* buildPlcPage();
     QWidget* buildProgramPage();
     QWidget* buildForcePage();
-    QWidget* buildPlaceholderPage(const QString& title, const QString& why);
+    QWidget* buildPlaceholderPage(const QString& title, const QString& why,
+                                  const QString& note);
     QWidget* buildLogPage();
+    QWidget* buildDiagPage();               // 故障诊断（GetDiag/AckDiag/ClearDiag）
     QWidget* buildSystemPage();
     QWidget* buildUpgradePage();
     QWidget* buildStatusPage();
+    QWidget* buildTracePage();      // Trace 采样记录（GetTrace/SetTrace）
+    QWidget* buildAlarmsPage();     // 报警（GetAlarms/AckAlarms）
     QWidget* buildInfoPage();
     QWidget* buildOpcUaPage();   // OPC UA 直连页（runtime 内置 OPC UA 服务器）
     QWidget* buildModbusPage();  // Modbus TCP 直连页（runtime 内置从站）
     QWidget* buildSourcePage();  // 源代码 / 可运行程序：上载与下载
+    QWidget* buildUsersPage();   // 用户和组（GetUsers/SetUsers + 登录状态）
 
     // ---- 页面数据 ----
     void readSettings(bool warn = true);
@@ -163,11 +248,36 @@ private:
 
     void fillState(const QJsonObject& state);
     void refreshVars();
+    void refreshTaskStats();         // GetTaskStats：任务监视表
+    void fillTaskStatsRows(const QJsonObject& r);
+    // Trace（采样记录）：拉一次快照 / 下发配置 / 开始-停止-清空 / 导出 CSV
+    void refreshTrace(bool syncConfig = false);
+    void fillTrace(const QJsonObject& r, bool syncConfig);
+    void sendTraceAction(const QString& action);
+    void exportTraceCsv();
+    void updateTraceTriggerFields();   // enable level/tolerance only for level triggers
+    void refreshTraceCursorReadout();  // chart measurement -> delta + per-channel table
+    ladderapp::TraceSettings currentTraceSettings() const;   // widgets -> model
+    void applyTraceSettingsToForm(const ladderapp::TraceSettings& s);
+    QJsonObject traceSettingsJson(const ladderapp::TraceSettings& s) const;
+    void pushTraceSettings(const ladderapp::TraceSettings& s, const QString& what);
+    void loadProjectTraceIfNeeded();   // offline: fill the form once from the project
+    bool pushProjectTraceOnConnect();  // non-default project object -> device, once per connect
     void fillVarsRows();             // 缓存 -> 状态页变量表（换进制时重排用）
     std::vector<QStringList> varRows(const QString& filter) const;  // 缓存 -> 行（唯一排版口径）
     void showRadixMenu(QWidget* host, const QPoint& pos);  // 右键"显示模式"
     void refreshApp();                 // GetApp：工程/POU + 任务 + 执行顺序
     void refreshLog();
+
+    // ---- 用户与组（身份）----
+    bool doLogin();                    // 握手发现"配了用户"时弹登录框（失败返回 false）
+    void readUsers(bool warn = true);  // GetUsers：用户表 + 固定组权限
+    void fillUsers(const QJsonObject& r);
+    void sendUsers();                  // 把当前表格 + 本次新口令整体下发（SetUsers）
+    void addUser();
+    void removeUser();
+    void changeUserPassword();
+    void updateLoginLabel();           // 连接状态行的"已登录：user（组）"
 
     // ---- 程序（整包下载 / 在线修改）----
     void downloadProgram(bool onlineChange);  // false=full 停机重装 / true=change 在线
@@ -243,6 +353,45 @@ private:
     QPushButton* m_stopBtn{nullptr};
     QTableWidget* m_vars{nullptr};
     QLineEdit* m_varFilter{nullptr};
+    // 任务监视（状态页）：每任务一行，列见 buildStatusPage 里的表头
+    QTableWidget* m_taskStats{nullptr};
+    QLabel* m_taskSummary{nullptr};
+    int m_statusNavRow{-1};          // "状态"页在导航里的行号（只在该页可见时轮询任务统计）
+
+    // Trace（采样记录）
+    QLineEdit* m_traceVars{nullptr};      // 采样变量表（逗号/空格分隔）
+    QSpinBox* m_traceDecim{nullptr};      // 每 N 个基周期采一点
+    QSpinBox* m_traceCap{nullptr};        // 环形容量（点）
+    QLineEdit* m_traceTrigger{nullptr};   // 触发变量（空 = 无触发）
+    QComboBox* m_traceEdge{nullptr};      // 触发沿
+    QDoubleSpinBox* m_traceLevel{nullptr};  // threshold for above/below/equal triggers
+    QDoubleSpinBox* m_traceTol{nullptr};    // equality tolerance (0 = exact)
+    QSpinBox* m_tracePost{nullptr};       // 触发后再采多少点停
+    QLabel* m_traceHint{nullptr};         // 状态摘要（armed/已触发/点数）
+    QTableWidget* m_traceTable{nullptr};
+    class TraceChart* m_traceChart{nullptr};
+    QCheckBox* m_traceCursors{nullptr};      // dual measurement cursors on/off
+    QLabel* m_traceCursorInfo{nullptr};      // dt readout (A/B times are drawn on the chart)
+    QTableWidget* m_traceCursorTable{nullptr};  // per-channel A / B / delta
+    int m_traceNavRow{-1};                // 只在该页可见时 1s 轮询
+    bool m_traceFormLoaded{false};        // 表单已从工程/设备回填过（离线重进不覆盖未应用编辑）
+    std::function<ladderapp::TraceSettings()> m_traceProvider;
+    std::function<void(const ladderapp::TraceSettings&)> m_traceSaver;
+
+    // 报警（工程里定义、设备上求值）
+    QTableWidget* m_alarmTable{nullptr};   // 配置 + 当前状态
+    QTableWidget* m_alarmEvents{nullptr};  // 历史事件（raised/cleared/ack）
+    QLabel* m_alarmSummary{nullptr};       // 配置/活动/未确认计数
+    QComboBox* m_alarmGroupFilter{nullptr};  // 按组过滤（__All 语义：全部 / 未分组 / 组名）
+    QComboBox* m_alarmLanguage{nullptr};     // 报警文本列表语言（空 = 缺省列）
+    QJsonArray m_alarmEventCache;            // 最近一次 GetAlarms 的历史（导出 CSV 用）
+    QLabel* m_alarmHint{nullptr};          // 没有配置时的引导
+    int m_alarmNavRow{-1};
+    void refreshAlarms();
+    void fillAlarms(const QJsonObject& r);
+    void exportAlarmCsv();
+    void ackSelectedAlarms();
+    void ackAllAlarms();
 
     // 信息
     QTableWidget* m_info{nullptr};
@@ -274,6 +423,17 @@ private:
     QString m_srcName;                    // 设备侧文件名
     bool m_srcIsProgram = false;          // true = 当前文本是可运行程序文件
 
+    // 用户与组（身份）
+    QTableWidget* m_users{nullptr};       // 用户表：名字/组/启用/口令
+    QTableWidget* m_groups{nullptr};      // 固定组 + 权限（只读，说明"每档能做什么"）
+    QLabel* m_userHint{nullptr};          // "未配置用户 = 不设防"这类状态说明
+    QLabel* m_loginState{nullptr};        // 当前登录身份（页内显示）
+    QString m_loginUser;                  // 当前登录用户名（空 = 未登录/免登录）
+    QString m_loginGroup;                 // 当前登录组
+    // 本次会话里改过的口令：只有这些会随 SetUsers 下发；其余用户的条目不带
+    // password（= 保留设备上的原口令，界面不需要、也拿不到旧口令）。
+    QMap<QString, QString> m_pendingPasswords;
+
     // 强制
     QTableWidget* m_forceVars{nullptr};
     QLineEdit* m_forceFilter{nullptr};
@@ -282,8 +442,56 @@ private:
     QJsonObject m_forceVarsJson;       // GetVars 全量快照（名 -> 值）
     QJsonObject m_forceMap;            // GetForces 的 名字 -> 显示文本（刷新周期用）
 
-    // 日志 / 备份 / 升级
-    QPlainTextEdit* m_log{nullptr};
+    // 日志（对侧「日志」选项卡：成分/时间戳/严重性/描述 四列 + 五档严重性开关
+    // + 成分下拉 + 搜索 + 分页 + 自动滚动 + 保存）
+    QTableWidget* m_log{nullptr};
+    // 严重性开关（可勾选，全勾=不屏蔽）。数组下标是**显示顺序**，与 LogLevel 的
+    // 数值顺序不同：对侧按钮排的是 警告/错误/例外/信息/调试（官方帮助页原文顺序）。
+    QPushButton* m_logLevelBtn[5]{nullptr, nullptr, nullptr, nullptr, nullptr};
+    QComboBox* m_logSource{nullptr};        // 成分（<所有组件> = 不过滤）
+    QLineEdit* m_logSearch{nullptr};        // 在消息中搜索（命中高亮）
+    QPushButton* m_logNextHit{nullptr};
+    QPushButton* m_logPrevHit{nullptr};
+    QCheckBox* m_logAutoScroll{nullptr};
+    QCheckBox* m_logAutoRefresh{nullptr};
+    QPushButton* m_logOlder{nullptr};       // 较旧一页
+    QPushButton* m_logNewer{nullptr};       // 较新一页
+    QPushButton* m_logLatest{nullptr};      // 跳到最新
+    QLabel* m_logPageInfo{nullptr};
+    QTimer* m_logTimer{nullptr};            // 自动刷新节拍
+    QVector<QJsonObject> m_logRows;         // 已载入条目（seq 升序）
+    int m_logOffset{0};                     // 从最新一端跳过多少条（分页游标）
+    QVector<int> m_logHits;                 // 当前表格里命中搜索的行
+    int m_logHitCursor{-1};
+    bool m_logSortAsc{true};                // 点列标题的排序方向（下一次点击用）
+    unsigned logLevelMask() const;
+    int logPageSize() const;
+    void fetchLog(bool older);              // 拉一页（较旧 = 用 beforeSeq 游标）
+    void renderLogPage();                   // 把当前页铺进表格 + 搜索高亮
+    void applyLogSearchHighlight();         // 按搜索框内容重刷高亮与命中表
+    void stepLogHit(bool backward);         // 下一个/上一个命中
+    void saveLogToFile();                   // 保存当前显示的日志事件
+    QString logLevelName(int level) const;
+    // 日志落盘（设备设置里的 logToFile 一族，改完写回 SetSettings 立即生效）
+    QCheckBox* m_logToFile{nullptr};
+    QLineEdit* m_logDir{nullptr};
+    QSpinBox* m_logMaxKb{nullptr};
+    QSpinBox* m_logMaxFiles{nullptr};
+    QSpinBox* m_logMaxEntries{nullptr};
+    QLabel* m_logFileHint{nullptr};
+
+    // 故障诊断页（设备诊断缓冲区，与日志是两条通路：这边有诊断码、可确认、可清除）
+    QTableWidget* m_diag{nullptr};
+    // 严重性开关（可勾选，全勾=不屏蔽）。数组下标 = DiagSeverity（信息0/警告1/错误2/
+    // 严重错误3）；与日志页那五个按钮不是同一套词表 —— 对侧本来就是两套（见文档 §9.1）。
+    QPushButton* m_diagSevBtn[4]{nullptr, nullptr, nullptr, nullptr};
+    QCheckBox* m_diagUnackedOnly{nullptr};   // 只看未确认（GetDiag 的 unackedOnly）
+    QLabel* m_diagHint{nullptr};             // 未确认错误数 / 提示
+    QJsonArray m_diagEntries;                // 最近一次 GetDiag 的全量条目
+    int m_diagNavRow{-1};                    // 「故障诊断」在左侧导航里的行号
+    void refreshDiag();
+    void renderDiag();
+    unsigned diagSeverityMask() const;
     QLabel* m_backupPath{nullptr};
     QLabel* m_verLabel{nullptr};
 
@@ -299,6 +507,7 @@ private:
     QLineEdit* m_uaValue{nullptr};
     QTableWidget* m_uaNodes{nullptr};
     QString m_uaRoot;                  // 根对象 NodeId（GetMap rootNodeId）
+    int m_uaBrowseGen{0};              // 浏览代次：后发起的浏览作废先前的结果
 
     // Modbus TCP 直连页（runtime 内置从站）
     QSpinBox* m_mbPort{nullptr};       // 从站端口（GetMap 预填，可改）

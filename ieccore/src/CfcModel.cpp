@@ -608,6 +608,70 @@ int CfcReorderPins(CfcElement& e, const std::vector<std::string>& newInputOrder,
     return moved;
 }
 
+bool CfcSetEnEno(CfcGraph& g, long elementId, bool on, std::string* why) {
+    CfcElement* e = nullptr;
+    for (auto& it : g.items)
+        if (it.id == elementId) { e = &it; break; }
+    if (e == nullptr) {
+        if (why != nullptr) *why = "元件不存在";
+        return false;
+    }
+    const auto say = [why](const char* text) {
+        if (why != nullptr) *why = text;
+        return false;
+    };
+    if (on) {
+        if (e->enEno) return say("已经开着 EN/ENO");
+        // 同名脚已存在：插下去就是两枚 EN，而编译器只认 0 号脚那一枚，另一枚成死脚
+        for (size_t i = 0; i < e->inputs.size(); ++i)
+            if (IEqName(e->inputText(i), "EN")) return say("盒上已有名为 EN 的输入脚");
+        for (size_t j = 0; j < e->outputs.size(); ++j)
+            if (IEqName(e->outputText(j), "ENO")) return say("盒上已有名为 ENO 的输出脚");
+        e->InsertInput(0, "EN");
+        e->inputs[0].id = g.AllocId();
+        e->texts[0].modifiable = false;          // 固定标签：画布不给改
+        e->InsertOutput(0, "ENO");
+        e->outputs[0].id = g.AllocId();
+        e->texts[e->inputs.size()].modifiable = false;   // 输出段第一槽 = ENO
+        for (auto& t : e->texts) if (t.id < 0) t.id = g.AllocId();
+        e->enEno = true;
+        return true;
+    }
+    if (!e->enEno) return say("已经关着 EN/ENO");
+    // 摘之前确认这两枚就是我们插的那两枚（标签对得上）；对不上说明图被手工改过，
+    // 照摘会摘错脚。EN 还接着线就不摘 —— RemoveInput 会静默丢掉那条连线。
+    const bool enFirst = !e->inputs.empty() && IEqName(e->inputText(0), "EN");
+    const bool enoFirst = !e->outputs.empty() && IEqName(e->outputText(0), "ENO");
+    if (enFirst) {
+        const long enPin = e->inputs[0].id;
+        for (const auto& c : g.connections)
+            if (c.destPinId == enPin)
+                return say("EN 脚还接着线：先断开再关 EN/ENO");
+    }
+    if (enFirst) e->RemoveInput(0);
+    if (enoFirst) e->RemoveOutput(0);
+    e->enEno = false;
+    return true;
+}
+
+int CfcRemoveUnusedInputPins(CfcGraph& g, long elementId, size_t keepMin) {
+    CfcElement* e = nullptr;
+    for (auto& it : g.items)
+        if (it.id == elementId) { e = &it; break; }
+    if (e == nullptr || e->inputs.size() <= keepMin) return 0;
+    // 接在哪些输入脚上：一次扫表建集合，后面每个脚 O(1) 判
+    std::set<long> wired;
+    for (const auto& c : g.connections) wired.insert(c.destPinId);
+    int removed = 0;
+    // 逆序摘：删一个只让还没扫到的那些下标前移，先摘后面的不影响前面的判断
+    for (size_t i = e->inputs.size(); i-- > keepMin;) {
+        if (wired.count(e->inputs[i].id) != 0) continue;   // 接着线的脚不动
+        e->RemoveInput(i);
+        ++removed;
+    }
+    return removed;
+}
+
 int CfcRemovePinByLabel(CfcElement& e, const std::string& label, bool input) {
     int removed = 0;
     // 从后往前删，避免删一个下标就整体前移
@@ -1544,6 +1608,273 @@ std::vector<CfcPoint> CfcRouteOrthogonal(double ax, double ay, double bx, double
     if (report != nullptr) *report = rep;
     return wave.size() >= 2 ? wave : cand;                 // 波面没路：至少给条确定的折线
 }
+
+// ---- 共享起点整组路由（对侧 RouteAllConnections / PerformJoint 的最小等价物）----
+namespace {
+
+constexpr double kGroupBranchEntryDx = 12.0;   // 与 CfcRouteOrthogonal 的入口短桩一致
+
+double GroupSegLen(const CfcPoint& a, const CfcPoint& b) {
+    return std::abs(double(a.x) - double(b.x)) + std::abs(double(a.y) - double(b.y));
+}
+
+double GroupPathLen(const std::vector<CfcPoint>& p) {
+    double s = 0.0;
+    for (size_t i = 0; i + 1 < p.size(); ++i) s += GroupSegLen(p[i], p[i + 1]);
+    return s;
+}
+
+bool GroupSamePoint(const CfcPoint& a, const CfcPoint& b) {
+    return a.x == b.x && a.y == b.y;
+}
+
+// m 是否落在折线 path 的某一段上（含端点/段内部）。
+bool GroupPointOnPath(const std::vector<CfcPoint>& path, const CfcPoint& m,
+                      size_t* outSeg = nullptr) {
+    for (size_t i = 0; i + 1 < path.size(); ++i) {
+        const CfcPoint& a = path[i];
+        const CfcPoint& b = path[i + 1];
+        if (a.x == b.x) {
+            if (m.x == a.x && m.y >= std::min(a.y, b.y) && m.y <= std::max(a.y, b.y)) {
+                if (outSeg != nullptr) *outSeg = i;
+                return true;
+            }
+        } else if (a.y == b.y) {
+            if (m.y == a.y && m.x >= std::min(a.x, b.x) && m.x <= std::max(a.x, b.x)) {
+                if (outSeg != nullptr) *outSeg = i;
+                return true;
+            }
+        }
+    }
+    return path.size() == 1 && GroupSamePoint(path.front(), m);
+}
+
+// 从 path 起点走到 m（m 必须在 path 上），返回含 m 的前缀与长度。
+bool GroupPrefixTo(const std::vector<CfcPoint>& path, const CfcPoint& m,
+                   std::vector<CfcPoint>* out, double* len) {
+    size_t seg = 0;
+    if (!GroupPointOnPath(path, m, &seg)) return false;
+    out->clear();
+    out->push_back(path.front());
+    double total = 0.0;
+    if (path.size() >= 2) {
+        for (size_t i = 0; i <= seg; ++i) {
+            const CfcPoint& a = path[i];
+            const CfcPoint& b = path[i + 1];
+            if (i < seg) {
+                total += GroupSegLen(a, b);
+                if (!out->empty() && !GroupSamePoint(out->back(), b)) out->push_back(b);
+                continue;
+            }
+            total += GroupSegLen(a, m);
+            if (!out->empty() && !GroupSamePoint(out->back(), m)) out->push_back(m);
+        }
+    }
+    if (len != nullptr) *len = total;
+    return !out->empty();
+}
+
+// 干路上可作为 T 形分叉点的栅格点。**顺序重要**：先试最像 T 的点（水平干路
+// 取入口 (dest.x - 12, y)，竖直干路取目的行投影），再退到顶点与粗采样点 ——
+// 每个候选都要跑一次分叉路由（可能落到 A*），4px 全扫在大图上会把拖动拖死。
+constexpr int kGroupSampleStep = 24;   // 与画布栅格步同量级，只作兜底
+
+void GroupMergeCandidates(const std::vector<CfcPoint>& path, const CfcPoint& dest,
+                          std::vector<CfcPoint>* out) {
+    std::set<std::pair<int, int>> seen;
+    auto add = [&](int x, int y) {
+        if (!seen.insert({x, y}).second) return;
+        CfcPoint p;
+        p.x = x;
+        p.y = y;
+        out->push_back(p);
+    };
+    for (size_t i = 0; i + 1 < path.size(); ++i) {
+        const CfcPoint& a = path[i];
+        const CfcPoint& b = path[i + 1];
+        if (a.x == b.x) {
+            const int lo = std::min(a.y, b.y), hi = std::max(a.y, b.y);
+            add(a.x, std::max(lo, std::min(hi, dest.y)));   // dest 在该段上的投影
+            add(a.x, a.y);
+            add(a.x, b.y);
+            for (int y = lo; y <= hi; y += kGroupSampleStep) add(a.x, y);
+        } else if (a.y == b.y) {
+            const int lo = std::min(a.x, b.x), hi = std::max(a.x, b.x);
+            // 目的引脚从左入口进来：最优并入点常是入口点 (dest.x - 12, y)，
+            // 不是目的点 x 本身（否则分叉段还要多折一次 12px 横腿）。
+            const int entryX = static_cast<int>(std::lround(dest.x - kGroupBranchEntryDx));
+            if (entryX >= lo && entryX <= hi) add(entryX, a.y);
+            add(std::max(lo, std::min(hi, dest.x)), a.y);
+            add(a.x, a.y);
+            add(b.x, b.y);
+            for (int x = lo; x <= hi; x += kGroupSampleStep) add(x, a.y);
+        } else {
+            // 非正交段（理论上不会出现）：只保留两端
+            add(a.x, a.y);
+            add(b.x, b.y);
+        }
+    }
+    if (!path.empty()) add(path.back().x, path.back().y);
+}
+
+// 分叉线除并入点/终点外是否又碰回干路（叠回干路就不是 T 形了）。
+bool GroupBranchTouchesTrunk(const std::vector<CfcPoint>& trunk,
+                             const std::vector<CfcPoint>& branch,
+                             const CfcPoint& merge) {
+    for (size_t i = 0; i < branch.size(); ++i) {
+        if (GroupSamePoint(branch[i], merge)) continue;
+        if (i + 1 == branch.size()) continue;   // 终点引脚正好落在干路上是允许的
+        if (GroupPointOnPath(trunk, branch[i])) return true;
+    }
+    return false;
+}
+
+// 分叉段离开并入点的第一段是否与干路在该点的某段共线（共线 = 叠在干路上）。
+bool GroupFirstSegCollinear(const std::vector<CfcPoint>& branch,
+                            const CfcPoint& merge,
+                            const std::vector<CfcPoint>& trunk) {
+    size_t k = 0;
+    while (k < branch.size() && GroupSamePoint(branch[k], merge)) ++k;
+    if (k >= branch.size()) return false;
+    const CfcPoint& n = branch[k];   // 离开并入点的第一段的另一端
+    const bool bh = (n.y == merge.y && n.x != merge.x);
+    const bool bv = (n.x == merge.x && n.y != merge.y);
+    if (!bh && !bv) return false;
+    for (size_t i = 0; i + 1 < trunk.size(); ++i) {
+        const CfcPoint& a = trunk[i];
+        const CfcPoint& b = trunk[i + 1];
+        const bool on =
+            (a.x == b.x && merge.x == a.x && merge.y >= std::min(a.y, b.y) &&
+             merge.y <= std::max(a.y, b.y)) ||
+            (a.y == b.y && merge.y == a.y && merge.x >= std::min(a.x, b.x) &&
+             merge.x <= std::max(a.x, b.x));
+        if (!on) continue;
+        const bool th = (a.y == b.y);
+        if ((bh && th) || (bv && !th)) return true;
+    }
+    return false;
+}
+
+struct GroupAttach {
+    std::vector<CfcPoint> points;
+    CfcRouteReport report;
+    double length = 1e18;
+    bool valid = false;
+};
+
+} // namespace
+
+std::vector<CfcGroupRouteResult> CfcRouteSharedStart(
+    const CfcPoint& start, const std::vector<CfcGroupRouteRequest>& reqs) {
+    std::vector<CfcGroupRouteResult> out(reqs.size());
+    if (reqs.empty()) return out;
+
+    // 1) 每条先算独立走线；存盘/锁定路径原样固定。
+    std::vector<std::vector<CfcPoint>> ind(reqs.size());
+    std::vector<CfcRouteReport> indRep(reqs.size());
+    std::vector<bool> isFixed(reqs.size(), false);
+    for (size_t i = 0; i < reqs.size(); ++i) {
+        if (reqs[i].fixed.size() >= 2) {
+            ind[i] = reqs[i].fixed;
+            isFixed[i] = true;
+            continue;
+        }
+        ind[i] = CfcRouteOrthogonal(start.x, start.y, reqs[i].dest.x, reqs[i].dest.y,
+                                    reqs[i].obstacles, 12.0, 12.0, &indRep[i]);
+    }
+
+    // 2) 存盘路径先入干路候选；自动路径按长度从长到短处理（长线先立干路）。
+    std::vector<std::vector<CfcPoint>> accepted;
+    std::vector<size_t> autoOrder;
+    for (size_t i = 0; i < reqs.size(); ++i) {
+        if (!isFixed[i]) {
+            autoOrder.push_back(i);
+            continue;
+        }
+        out[i].points = ind[i];
+        out[i].report = CfcRouteReport{};
+        // 只把"起点确实对得上"的存盘路径当干路候选：源引脚挪过之后旧路径的
+        // 首点不在当前起点，把它当干路会把新线接到一条已经断开的旧线上。
+        if (!ind[i].empty() && GroupSamePoint(ind[i].front(), start))
+            accepted.push_back(ind[i]);
+    }
+    std::stable_sort(autoOrder.begin(), autoOrder.end(),
+                     [&ind](size_t a, size_t b) {
+                         const double la = GroupPathLen(ind[a]);
+                         const double lb = GroupPathLen(ind[b]);
+                         if (la != lb) return la > lb;
+                         return a < b;   // 同长按文档序，结果可复现
+                     });
+
+    // 3) 逐条尝试并入已有干路；并入后总长不得超过独立走线（对侧 joint 只在
+    //    最短路上成立，长出来的绕路不会被 BFS 选中）。
+    for (size_t oi : autoOrder) {
+        const double indLen = GroupPathLen(ind[oi]);
+        GroupAttach best;
+        bool settled = false;   // 已拿到"干净且不增长"的并入：后面的候选不会更好
+        for (const auto& trunk : accepted) {
+            if (trunk.size() < 2) continue;
+            std::vector<CfcPoint> cands;
+            GroupMergeCandidates(trunk, reqs[oi].dest, &cands);
+            for (const auto& merge : cands) {
+                std::vector<CfcPoint> prefix;
+                double prefixLen = 0.0;
+                if (!GroupPrefixTo(trunk, merge, &prefix, &prefixLen)) continue;
+                std::vector<CfcPoint> branch;
+                CfcRouteReport rep;
+                if (!GroupSamePoint(merge, reqs[oi].dest)) {
+                    // 并入点不是引脚：出口短桩设 0（不硬造 12px 拐头）；
+                    // 目的端保留 12px 入口短桩（它确实是引脚）。
+                    branch = CfcRouteOrthogonal(merge.x, merge.y, reqs[oi].dest.x,
+                                                reqs[oi].dest.y, reqs[oi].obstacles,
+                                                0.0, kGroupBranchEntryDx, &rep);
+                    if (branch.size() < 2) continue;
+                    if (GroupFirstSegCollinear(branch, merge, trunk)) continue;
+                    if (GroupBranchTouchesTrunk(trunk, branch, merge)) continue;
+                }
+                const double total = prefixLen + GroupPathLen(branch);
+                if (total > indLen) continue;   // 并入反而更长：保留独立走线
+                std::vector<CfcPoint> pts = prefix;
+                for (const auto& p : branch) {
+                    if (GroupSamePoint(p, merge)) continue;
+                    if (!pts.empty() && GroupSamePoint(pts.back(), p)) continue;
+                    pts.push_back(p);
+                }
+                const bool better =
+                    !best.valid || total < best.length ||
+                    (total == best.length && best.report.fellBack && !rep.fellBack);
+                if (better) {
+                    best.points = std::move(pts);
+                    best.report = rep;
+                    best.length = total;
+                    best.valid = true;
+                }
+                if (best.valid && !best.report.fellBack && best.length >= indLen) {
+                    settled = true;
+                    break;
+                }
+            }
+            if (settled) break;
+        }
+        if (best.valid) {
+            out[oi].points = std::move(best.points);
+            out[oi].report = best.report;
+        } else {
+            out[oi].points = ind[oi];
+            out[oi].report = indRep[oi];
+        }
+        accepted.push_back(out[oi].points);
+    }
+
+    // 兜底：路由失败/空路径原样回独立结果（调用方仍能画一条确定的折线）。
+    for (size_t i = 0; i < reqs.size(); ++i) {
+        if (!out[i].points.empty()) continue;
+        out[i].points = ind[i];
+        out[i].report = indRep[i];
+    }
+    return out;
+}
+
 
 // 干线结点（关节）标注。占用集收"段覆盖的全部格点"（含段两端与内部穿越点）——
 // 对侧 GetConnectionIds 查的就是邻点有没有连线经过，而它的绘制循环是逐栅格点问

@@ -172,6 +172,14 @@ int main(int argc, char* argv[]) {
     // 自动化验证模式：不触碰 EtherCAT
     if (!selftestPath.empty()) return engine.SelfTest(selftestPath);
 
+    // ---- 系统启动条目 ----
+    // 对侧日志视图明列的来源之一就是"系统启动与关闭（加载的组件及版本）"（E1）。
+    // 放在自检返回**之后**：--selftest 的输出被别处逐行判，不往里掺日志行。
+    // 组件清单只写本进程真实带的模块；各服务自己的启动行在后面逐条打。
+    engine.Log("系统启动: LadderRuntime " + std::string(kRuntimeVersion) +
+                   "（组件: 运行时核心、设备服务、Modbus TCP、OPC UA、网络驱动）",
+               kLogInfo, kDiagSystem, "runtime");
+
     int rc = 0;
     if (!project.empty()) {
         rc = engine.LoadAndCompile(project);  // 1=加载失败 2=ST 编译失败
@@ -191,6 +199,9 @@ int main(int argc, char* argv[]) {
         std::printf("已从启动工程装载（目录 %s）\n",
                     (bootDir.empty() ? BootProject::DefaultDir() : bootDir).c_str());
     }
+    // 报警历史跨重启：工程装载后恢复（Configure 在装载期刚清过内存历史）。
+    // 历史只是"发生过什么"的台账，不改变重启后的 active/unacked。
+    engine.RestoreAlarmHistory();
 
     // 工程 network 段（编辑器"网络组态"）是服务端口的第一来源；命令行显式给了
     // 就以命令行为准（运维现场临时改端口不该改工程文件）。
@@ -315,7 +326,26 @@ int main(int argc, char* argv[]) {
     std::fflush(stdout);
 
     std::vector<bool> inState(inBits.size(), false);  // 快捷键维护的输入位状态
+    // 地址空间重建的失败只报一次：端口在"停→起"的空隙里被抢走后，每 20ms 重试
+    // 一次就会把日志刷满，反而盖住了真正要看的那一行。
+    bool uaRebuildGaveUp = false;
     for (;;) {
+        // 工程重装后（完整下载 / 换工程）Vars 节点还是旧的：符号配置的"取消导出"
+        // 与新增变量都只在 Start 时建一次。这里在主循环（也就是最初调 Start 的
+        // 那个线程）里原地重建，设备服务连接线程读节点表时由服务端自身的锁兜住。
+        if (!uaRebuildGaveUp && opcUaServer.AddressSpaceStale()) {
+            std::string rerr;
+            if (opcUaServer.Restart(rerr)) {
+                engine.Log("符号配置/变量表已变更：OPC UA 地址空间已按新工程重建（" +
+                               std::to_string(opcUaServer.NsIndex()) + " 号命名空间，" +
+                               std::to_string(opcUaServer.NodesJson().size()) + " 个节点）",
+                           kLogInfo, kDiagSystem, "runtime");
+            } else {
+                uaRebuildGaveUp = true;
+                engine.Log("OPC UA 地址空间重建失败（导出节点仍是旧工程的那一份）: " + rerr,
+                           kLogWarning, kDiagSystem, "runtime");
+            }
+        }
         if (_kbhit()) {
             int c = _getch();
             switch (c) {
@@ -357,7 +387,10 @@ int main(int argc, char* argv[]) {
                             "未确认的会在 GetDiag 里带 acknowledged=false）\n",
                             diags.size(), engine.UnackedErrorCount());
                 for (const auto& d : diags) {
-                    static const char* kSev[] = {"信息", "警告", "错误", "致命"};
+                    // 诊断缓冲区的第四档：对侧消息侧叫 CriticalError（底账 E8），
+                    // 我方以前显示"致命"。这里只改显示词，档位号与语义不动 ——
+                    // 日志那五档（含"例外"）是另一套词表，别混进来。
+                    static const char* kSev[] = {"信息", "警告", "错误", "严重错误"};
                     static const char* kCat[] = {"系统", "应用", "通信", "运动"};
                     std::printf("  [%s] %s %s/%s code=%d x%d %s%s\n",
                                 d.wallClock.c_str(),
@@ -449,6 +482,11 @@ int main(int argc, char* argv[]) {
             }
             case 'q': case 'Q':
                 std::printf("命令: q → 退出\n");
+                // 系统关闭条目：与启动那条配对，运维在日志里能看出"这一段跑多久"
+                engine.Log("系统关闭: LadderRuntime " + std::string(kRuntimeVersion) +
+                               "，运行时长 " +
+                               std::to_string(engine.UptimeMs() / 1000) + " 秒",
+                           kLogInfo, kDiagSystem, "runtime");
                 engine.Quit();
                 return 0;
             default:

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -21,6 +22,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "ladderapp/common/AccessControl.hpp"
 #include "ladderapp/common/DeviceProtocol.hpp"
 
 namespace ladderapp {
@@ -59,6 +61,20 @@ struct DeviceSettings {
     std::string powerFailSave = "RAM";
     std::string timeZone = "UTC+08:00";   // 时区标识（配置项，非 OS 时区）
 
+    // ---- 日志落盘 ----
+    // 默认关：落盘是"多留一份历史"，不该在没人要求的时候往磁盘上写东西。
+    // 命名与轮转是**中性方案**（<prefix>.log 写满 → .log.1 → …，超出份数丢最旧），
+    // 不是照抄 CODESYS 的 %占位符文件名模式 —— 那套要等实机取证 E3。
+    bool logToFile = false;
+    std::string logDir;                    // 空 = runtime 工作目录
+    std::string logPrefix = "ladderapp";
+    unsigned logMaxSizeKb = 1024;          // 单文件上限；0 = 不按大小轮转
+    unsigned logMaxFiles = 5;              // 保留份数（含正在写的这一份）
+    // 内存环形缓冲条数。对侧 `Logger.N.MaxEntries` 是可配的（E3 的 [CmpLog] 段），
+    // 我方以前是编译期常量 500。上限 10000 是内存代价定的：一条 LogEntry 带 4 个
+    // std::string，1 万条在嵌入式侧已经是能接受的上限。
+    unsigned logMaxEntries = 500;
+
     // ---- 访问控制（此前完全没有：任何能连到端口的人都能换程序/改时钟/改网卡）----
     // 空串/空表 = 不限制（保持既有部署能连上，不搞强制升级）。一旦配了就生效：
     //   authToken  非空 = 除 Hello/Ping/Identify 外的服务都要求请求里带匹配令牌；
@@ -72,8 +88,20 @@ struct DeviceSettings {
     // IP 白名单（"192.168.1.10" 或 "192.168.1.0/24"；空 = 不限制）
     std::vector<std::string> allowIps;
 
+    // ---- 用户与组（身份）----
+    // 空表 = 不做身份校验（既有部署照旧）。一旦有用户，除 Hello/Ping/Identify/
+    // Login 外的服务都要求会话令牌，并按用户所在组的权限位校验。
+    // 与上面两个共享令牌的关系：配了用户，令牌那套就退居二线（仍会校验 IP 白名单）；
+    // 没配用户，就还是令牌那套语义。
+    AccessConfig access;
+
     nlohmann::json ToJson() const;
     static DeviceSettings FromJson(const nlohmann::json& j);
+    // 只覆盖 JSON 里**出现过的**字段（以 this 为底）。SetSettings 用它，
+    // 免得"只改时区"的请求把令牌/用户表一起清空 —— 这是原来 FromJson 从零开始
+    // 造成的真实脚枪（发半份设置 = 顺手把门禁拆了）。
+    // 注意：**不读 access** —— 用户表只能走 SetUsers，不能搭设置的车改。
+    void OverlayFromJson(const nlohmann::json& j);
 
     static std::string DefaultPath();  // "device_settings.json"
     bool Load(const std::string& path, std::string* err = nullptr);
@@ -150,7 +178,17 @@ private:
     proto::json SvcIdentify(const std::string& peer);
     proto::json SvcGetSettings();
     proto::json SvcSetSettings(const proto::json& req);
+    // ---- 身份（用户与组）----
+    proto::json SvcLogin(const proto::json& req, const std::string& peer);
+    proto::json SvcLogout(const proto::json& req);
+    proto::json SvcGetUsers();
+    proto::json SvcSetUsers(const proto::json& req);
     proto::json SvcGetApp();
+    // 任务监视快照（GetTaskStats）：每任务一行，含激活次数/耗时/周期抖动/超时次数
+    proto::json SvcGetTaskStats();
+    // Trace 采样记录：GetTrace 只读快照，SetTrace 配置/开始/停止/清空
+    proto::json SvcGetTrace(const proto::json& req);
+    proto::json SvcSetTrace(const proto::json& req);
     proto::json SvcGetLog(const proto::json& req);
     proto::json SvcGetMap(const std::string& peer, const std::string& localIp);  // Modbus 地址表 + OPC UA 节点表
     proto::json SvcGetMemory();   // 记忆区划分：各区用量 + 逐条分配清单
@@ -162,6 +200,9 @@ private:
     proto::json SvcClearDiag();
     proto::json SvcResetWarn();
     proto::json SvcClearPersistent();
+    // 报警：状态/历史快照 + 确认（定义随工程装载，见 ProjectDoc::alarms）
+    proto::json SvcGetAlarms(const proto::json& req);
+    proto::json SvcAckAlarms(const proto::json& req);
 
     proto::json StateBody();  // GetState/Hello 共用的状态块
     DeviceSettings SettingsSnapshot() const;
@@ -175,8 +216,27 @@ private:
     // 为什么 Admin 要单独一档：令牌本身住在设置里，若改设置也非要 writeToken，
     // 配好 writeToken 之后就再也改不动设置了（改设置要 writeToken、拿 writeToken
     // 要改设置）—— 设备被自己的鉴权锁死。
-    bool Authorized(const proto::json& req, const std::string& peer, bool write,
-                    bool admin = false);
+    //
+    // 配了用户表之后（access.users 非空）这套令牌退居二线：改由会话令牌 + 组权限位
+    // 判定。返回结构带上"为什么没过"，因为"请先登录"与"权限不足"是两种处置
+    // （一个去登录、一个去换账号），只回一个 false 会把它们糊成同一句话。
+    struct AuthDecision {
+        bool ok = true;
+        int code = 0;
+        std::string message;
+    };
+    AuthDecision Authorize(const proto::json& req, const std::string& peer,
+                           proto::Service svc, bool write, bool admin = false);
+    // 服务 -> 需要的权限位（配了用户表时用；未知服务按 Manage 处理，宁可多拦）
+    static unsigned RequiredMask(proto::Service svc, bool admin);
+
+    // 会话表：token -> 身份。只在内存里，设备重启即失效（重启后要重新登录，
+    // 这是"令牌不可持久化"的有意选择：落盘的口令已经够多了）。
+    struct Session {
+        std::string user;
+        unsigned mask = 0;
+    };
+    bool LookupSession(const std::string& token, Session& out) const;
 
     RuntimeEngine& engine_;
     const ModbusServer* modbus_ = nullptr;  // 互操作服务端（未启用为 nullptr）
@@ -194,6 +254,11 @@ private:
     mutable     std::mutex settingsMtx_;
     DeviceSettings settings_;
     std::string settingsPath_ = DeviceSettings::DefaultPath();
+
+    // 会话（登录后拿到的令牌 -> 身份）。与 settingsMtx_ 分开：登录不改设置，
+    // 两者抢一把锁会让"改设置时有人在登录"互相等。
+    mutable std::mutex sessionsMtx_;
+    std::map<std::string, Session> sessions_;
 
     std::chrono::steady_clock::time_point startedAt_{};
 };

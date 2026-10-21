@@ -42,6 +42,12 @@ public:
     void Request(quint16 service, const QJsonObject& body, Reply reply,
                  int timeoutMs = 4000);
 
+    // 会话令牌（登录后拿到）：非空时自动附到每个请求的 "token" 字段。
+    // 放在客户端而不是每个调用点手拼 —— 有二十多个调用点，漏一个就是"某个页
+    // 忽然报需要登录"，而那种漏在界面上表现为"这一页坏了"。
+    void SetSessionToken(const QString& token) { m_sessionToken = token; }
+    QString SessionToken() const { return m_sessionToken; }
+
 signals:
     void connected();                       // TCP 已连上
     void disconnected();                    // 连接已结束（含主动断开）
@@ -71,4 +77,5 @@ private:
     QString m_host;
     quint16 m_port{0};
     bool m_connected{false};
+    QString m_sessionToken;               // 登录后的会话令牌（空 = 未登录/免登录）
 };

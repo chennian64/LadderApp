@@ -1,0 +1,185 @@
+#pragma once
+// Visualization (minimal form): page + elements + variable bindings + online preview.
+//
+// Position (see inventory doc §2.2): this product does not follow WebVisu - there is no
+// "page service on the device", so visualization is an **editor-side monitor panel**.
+// With a runtime connected it polls the bound variables every 500 ms and repaints;
+// a button click writes a value once (SetVars, not a force).
+//
+// Element kinds: label / lamp / button / numeric / bar, plus alarmTable / alarmBanner.
+// The alarm elements do not bind variables: with online preview on they poll LA1
+// GetAlarms and draw the live state or the history, filtered by their group string.
+// Elements can be dragged (4 px grid); size/text/variable/range are edited in the property
+// panel on the right.
+// Several pages are supported: a page combo switches the canvas, and new / rename /
+// delete act on the selected page. New pages start at 800x480; pages loaded from a file
+// keep their own size (there is no size editor yet).
+#include <QDialog>
+#include <QHash>
+#include <QRect>
+#include <QSet>
+#include <QStringList>
+#include <QWidget>
+
+#include <vector>
+
+#include "ladderapp/common/ProjectDoc.hpp"
+
+class QCheckBox;
+class QComboBox;
+class QDoubleSpinBox;
+class QFormLayout;
+class QJsonObject;
+class QLabel;
+class QLineEdit;
+class QPainter;
+class QPushButton;
+class QSpinBox;
+class QTimer;
+class DeviceManager;
+
+// One row of GetAlarms: live state and history events share this shape (history leaves
+// active/acked empty and fills event/wallClock). Parsed once, drawn by HmiCanvas and
+// selected/filtered by the pure helpers below - the dialog itself only polls.
+struct HmiAlarmItem {
+    QString name;
+    QString message;
+    QString className;
+    QString group;
+    QString wallClock;    // history: event time
+    QString event;        // history: raised / cleared / ack / autoack
+    int priority = 100;
+    double value = 0.0;
+    bool readable = false;
+    bool active = false;
+    bool unacked = false;
+    bool shadowed = false;
+    qint64 activeSinceMs = 0;
+};
+
+// GetAlarms reply -> live rows + history events. false = the reply shape is wrong,
+// never "silently draw an empty table" (that reads as "no alarms" on the shop floor).
+bool ParseHmiAlarmData(const QJsonObject& reply, std::vector<HmiAlarmItem>& live,
+                       std::vector<HmiAlarmItem>& events, QString* why = nullptr);
+// Current alarms (active or still unacknowledged) passing the element's group filter;
+// GetAlarms order (priority then name) is kept.
+std::vector<HmiAlarmItem> HmiVisibleAlarms(const std::vector<HmiAlarmItem>& live,
+                                           const QString& filter);
+// History events passing the group filter, newest first.
+std::vector<HmiAlarmItem> HmiVisibleEvents(const std::vector<HmiAlarmItem>& events,
+                                           const QString& filter);
+// The banner's one alarm: Newest = newest activation / latest event, MostImportant =
+// lowest priority number (ties pick the newer one). nullptr = nothing to show.
+const HmiAlarmItem* HmiPickBanner(const std::vector<HmiAlarmItem>& live,
+                                  const std::vector<HmiAlarmItem>& events,
+                                  const ladderapp::HmiElement& element);
+
+// Page canvas: draws and handles hit-testing/dragging only; it knows nothing about the
+// project or the device.
+class HmiCanvas : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit HmiCanvas(QWidget* parent = nullptr);
+
+    void setPage(const ladderapp::HmiPage& page);
+    void setEditing(bool editing);
+    void setValues(const QHash<QString, double>& values, const QSet<QString>& missing);
+    void setAlarmData(const std::vector<HmiAlarmItem>& live,
+                      const std::vector<HmiAlarmItem>& events, bool valid);
+    void setSelected(int index);
+    int Selected() const { return m_selected; }
+    int ElementCount() const { return static_cast<int>(m_page.elements.size()); }
+
+    QSize sizeHint() const override;
+
+signals:
+    void elementSelected(int index);
+    void elementMoved(int index, const QRect& rect);
+    // live mode: a button was pressed; nextValue = inverted current value
+    void buttonClicked(const QString& var, bool nextValue);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+
+private:
+    int HitTest(const QPoint& pos) const;
+    QRect ElementRect(const ladderapp::HmiElement& e) const;
+    void DrawAlarmTable(QPainter& p, const ladderapp::HmiElement& e, const QRect& r) const;
+    void DrawAlarmBanner(QPainter& p, const ladderapp::HmiElement& e, const QRect& r) const;
+
+    ladderapp::HmiPage m_page;
+    bool m_editing{true};
+    int m_selected{-1};
+    int m_dragIndex{-1};
+    QPoint m_dragOffset;
+    QRect m_dragRect;
+    QHash<QString, double> m_values;
+    QSet<QString> m_missing;
+    std::vector<HmiAlarmItem> m_liveAlarms;
+    std::vector<HmiAlarmItem> m_events;
+    bool m_alarmsValid{false};
+};
+
+class VisualizationDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    explicit VisualizationDialog(const ladderapp::ProjectDoc& doc, DeviceManager* device,
+                                 QWidget* parent = nullptr, bool embedded = false);
+
+    void Reload(const ladderapp::ProjectDoc& doc);
+    int ElementCount() const;
+
+signals:
+    void visualizationChanged(const ladderapp::VisualizationConfig& cfg);
+
+private:
+    ladderapp::HmiPage& Page();
+    void rebuild(const ladderapp::ProjectDoc& doc);
+    void refreshPages(int select);
+    void updatePageHint();
+    void addPage();
+    void renamePage();
+    void removePage();
+    void refreshProperties();
+    void applyProperties();
+    void addElement();
+    void removeElement();
+    void commit();
+    void pollValues();
+    void pollAlarms();
+    void setStatus(const QString& text, bool error);
+
+    ladderapp::VisualizationConfig m_cfg;
+    int m_page{0};             // selected page inside m_cfg.pages
+    int m_selected{-1};
+    bool m_loading{false};
+    bool m_invalid{false};
+    QStringList m_candidates;
+
+    HmiCanvas* m_canvas{nullptr};
+    QComboBox* m_pages{nullptr};
+    QCheckBox* m_live{nullptr};
+    QComboBox* m_type{nullptr};
+    QFormLayout* m_form{nullptr};
+    QLineEdit* m_text{nullptr};
+    QLineEdit* m_var{nullptr};
+    QSpinBox* m_x{nullptr};
+    QSpinBox* m_y{nullptr};
+    QSpinBox* m_w{nullptr};
+    QSpinBox* m_h{nullptr};
+    QDoubleSpinBox* m_min{nullptr};
+    QDoubleSpinBox* m_max{nullptr};
+    QComboBox* m_color{nullptr};
+    QLineEdit* m_alarmFilter{nullptr};
+    QComboBox* m_alarmMode{nullptr};
+    QComboBox* m_bannerCriterion{nullptr};
+    QLabel* m_status{nullptr};
+    QLabel* m_pageHint{nullptr};
+    QTimer* m_poll{nullptr};
+    DeviceManager* m_device{nullptr};
+};

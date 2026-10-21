@@ -865,6 +865,90 @@ std::vector<ladderapp::CfcRect> CfcScene::ObstacleRects(long excludeA, long excl
     return out;
 }
 
+std::vector<ladderapp::CfcRect> CfcScene::RouteObstaclesFor(
+    const ladderapp::CfcConnection& c) const
+{
+    const long ownerA = pinOwnerElement(c.sourcePinId);
+    const long ownerB = pinOwnerElement(c.destPinId);
+    std::vector<ladderapp::CfcRect> obs = ObstacleRects(ownerA, ownerB);
+    // 两端宿主也要当障碍：反向连线（目标在源左侧）时最短解会沿着源引脚那一列回折，
+    // 从块体上压过去。路由器对自己的短桩有豁免（模型侧 carveStub），所以加进来不会
+    // 把每条线都判脏 —— 只是不让它抄近路压块。
+    for (long owner : {ownerA, ownerB}) {
+        CfcElementItem* it = owner >= 0 ? itemFor(owner) : nullptr;
+        if (it == nullptr || !it->isVisible()) continue;
+        const QRectF r = it->mapToScene(it->bodyRect()).boundingRect();
+        if (r.width() > 0 && r.height() > 0) obs.push_back({r.x(), r.y(), r.width(), r.height()});
+    }
+    return obs;
+}
+
+std::vector<ladderapp::CfcPoint> CfcScene::RouteSingle(
+    long connectionId, ladderapp::CfcRouteReport* report) const
+{
+    const ladderapp::CfcConnection* c = nullptr;
+    for (const auto& cc : m_graph.connections)
+        if (cc.id == connectionId) { c = &cc; break; }
+    if (c == nullptr) return {};
+    const QPointF a = pinAbsPos(c->sourcePinId);
+    const QPointF b = pinAbsPos(c->destPinId);
+    if (a.isNull() && b.isNull()) return {};
+    const std::vector<ladderapp::CfcRect> obs = RouteObstaclesFor(*c);
+    ladderapp::CfcRouteReport rep;
+    const std::vector<ladderapp::CfcPoint> pts =
+        ladderapp::CfcRouteOrthogonal(a.x(), a.y(), b.x(), b.y(), obs, 12.0, 12.0, &rep);
+    if (report != nullptr) *report = rep;
+    return pts;
+}
+
+void CfcScene::InvalidateRouteCache()
+{
+    m_routeCacheDirty = true;
+    m_routeCache.clear();
+}
+
+// 共享起点的整组路由（对侧 RouteAllConnections / PerformJoint）：同一输出引脚
+// 扇出的多条线放进一次分组路由，短线在不增长总长的前提下并入长线干路，形成 T。
+// 存盘/锁定路径作为固定干路参与（自身不重算）。没有同起点兄弟的线仍走 RouteSingle。
+void CfcScene::EnsureRouteCache() const
+{
+    if (!m_routeCacheDirty) return;
+    m_routeCacheDirty = false;
+    m_routeCache.clear();
+    std::map<long, std::vector<const ladderapp::CfcConnection*>> groups;
+    for (const auto& c : m_graph.connections) groups[c.sourcePinId].push_back(&c);
+    for (const auto& kv : groups) {
+        if (kv.second.size() < 2) continue;
+        const QPointF sp = pinAbsPos(kv.first);
+        if (sp.isNull()) continue;
+        ladderapp::CfcPoint start;
+        start.x = static_cast<int>(std::lround(sp.x()));
+        start.y = static_cast<int>(std::lround(sp.y()));
+        std::vector<ladderapp::CfcGroupRouteRequest> reqs;
+        bool ok = true;
+        for (const ladderapp::CfcConnection* c : kv.second) {
+            const QPointF dp = pinAbsPos(c->destPinId);
+            if (dp.isNull()) { ok = false; break; }
+            ladderapp::CfcGroupRouteRequest r;
+            r.dest.x = static_cast<int>(std::lround(dp.x()));
+            r.dest.y = static_cast<int>(std::lround(dp.y()));
+            r.obstacles = RouteObstaclesFor(*c);
+            for (const auto& p : m_graph.paths)
+                if (p.connectionId == c->id && p.points.size() >= 2) {
+                    r.fixed = p.points;
+                    break;
+                }
+            reqs.push_back(std::move(r));
+        }
+        if (!ok) continue;
+        const auto res = ladderapp::CfcRouteSharedStart(start, reqs);
+        for (size_t i = 0; i < kv.second.size(); ++i) {
+            m_routeCache[kv.second[i]->id] = res[i].points;
+            m_routeReport[kv.second[i]->id] = res[i].report;
+        }
+    }
+}
+
 std::vector<ladderapp::CfcPoint> CfcScene::RouteFor(long connectionId) const
 {
     const ladderapp::CfcConnection* c = nullptr;
@@ -878,24 +962,13 @@ std::vector<ladderapp::CfcPoint> CfcScene::RouteFor(long connectionId) const
             m_routeReport[connectionId] = ladderapp::CfcRouteReport{};
             return p.points;
         }
-    const QPointF a = pinAbsPos(c->sourcePinId);
-    const QPointF b = pinAbsPos(c->destPinId);
-    if (a.isNull() && b.isNull()) return {};
-    const long ownerA = pinOwnerElement(c->sourcePinId);
-    const long ownerB = pinOwnerElement(c->destPinId);
-    std::vector<ladderapp::CfcRect> obs = ObstacleRects(ownerA, ownerB);
-    // 两端宿主也要当障碍：反向连线（目标在源左侧）时最短解会沿着源引脚那一列回折，
-    // 从块体上压过去。路由器对自己的短桩有豁免（模型侧 carveStub），所以加进来不会
-    // 把每条线都判脏 —— 只是不让它抄近路压块。
-    for (long owner : {ownerA, ownerB}) {
-        CfcElementItem* it = owner >= 0 ? itemFor(owner) : nullptr;
-        if (it == nullptr || !it->isVisible()) continue;
-        const QRectF r = it->mapToScene(it->bodyRect()).boundingRect();
-        if (r.width() > 0 && r.height() > 0) obs.push_back({r.x(), r.y(), r.width(), r.height()});
-    }
+    // 共享起点的一组一次算完（干路共享 + T 形并入）；几何/图变化时缓存置脏。
+    EnsureRouteCache();
+    if (auto it = m_routeCache.find(connectionId); it != m_routeCache.end())
+        return it->second;
+    // 没有同起点兄弟：单条路由（与原行为逐点一致）。
     ladderapp::CfcRouteReport rep;
-    const std::vector<ladderapp::CfcPoint> pts =
-        ladderapp::CfcRouteOrthogonal(a.x(), a.y(), b.x(), b.y(), obs, 12.0, 12.0, &rep);
+    const std::vector<ladderapp::CfcPoint> pts = RouteSingle(connectionId, &rep);
     m_routeReport[connectionId] = rep;
     return pts;
 }
@@ -1029,6 +1102,9 @@ long CfcScene::WireAt(const QPointF& scenePt, double tol) const
 // joint 标志位，只用**当前实际折线**（含自动算出来的）重算一遍。
 void CfcScene::RefreshJoints()
 {
+    // 干路/折线可能刚被改过（控制点、线段拖动、元件移动）：分组路由缓存先置脏，
+    // 下面这次全图 RouteFor 会重建一次（之后各线命中缓存）。
+    InvalidateRouteCache();
     std::vector<std::vector<ladderapp::CfcPoint>> all;
     std::vector<long> ids;
     all.reserve(m_wires.size());
@@ -1434,6 +1510,7 @@ CfcGraph CfcScene::Graph() const
 
 void CfcScene::RebuildAll()
 {
+    InvalidateRouteCache();
     clear();
     m_items.clear();
     m_wires.clear();
@@ -1456,6 +1533,7 @@ void CfcScene::RebuildAll()
 
 void CfcScene::SyncWires()
 {
+    InvalidateRouteCache();
     RefreshFeedback();
     for (auto& kv : m_wires) kv.second->Rebuild();
     RefreshJoints();
@@ -1465,6 +1543,7 @@ void CfcScene::SyncWires()
 
 void CfcScene::SyncWiresFor(long elementId)
 {
+    InvalidateRouteCache();
     // 只重算与该元件相连的线：全选重算在元件多起来后会变成拖动卡顿的主因
     const CfcElement* e = element(elementId);
     if (e == nullptr) { SyncWires(); return; }
@@ -1773,25 +1852,45 @@ bool CfcScene::RemoveExtensibleInput(long elementId)
     return true;
 }
 
+// EN/ENO 门（对侧 SingleEnEnoAction）：开 = 0 号位插一枚 EN 输入脚 + 一枚 ENO 输出脚，
+// 关 = 摘掉这两枚。规则在模型（CfcSetEnEno）—— 编译器按 inputs[0]/outputs[0] 认 EN/ENO，
+// 只翻 enEno 标志会让原来的 0 号脚被重新解释成 EN，语义整体错位。
+// 运算符盒没有调用体（编译期点名"EN/ENO 门只对有调用体的盒有意义"），这里就不给开。
+bool CfcScene::SetEnEno(long elementId, bool on, QString* why)
+{
+    CfcElement* e = elementMut(elementId);
+    if (e == nullptr || e->kind != ladderapp::cfc::Box) {
+        if (why != nullptr) *why = tr("只有功能块盒能开 EN/ENO");
+        return false;
+    }
+    std::string convProbe;
+    if (ladderapp::CfcFindOperator(e->name()) != nullptr ||
+        ladderapp::CfcIsConversionName(e->name(), convProbe)) {
+        if (why != nullptr)
+            *why = tr("运算符盒没有调用体，开不了 EN/ENO（对侧同一条报错）");
+        return false;
+    }
+    std::string mwhy;
+    if (!ladderapp::CfcSetEnEno(m_graph, elementId, on, &mwhy)) {
+        if (why != nullptr) *why = QString::fromStdString(mwhy);
+        return false;
+    }
+    RebuildAll();
+    emit graphChanged();
+    return true;
+}
+
 int CfcScene::RemoveUnusedPins(long elementId)
 {
     CfcElement* e = elementMut(elementId);
     if (e == nullptr || !CanExtendInputs(*e)) return 0;
-    int removed = 0;
-    // 逆序摘，摘到"还剩 2 个输入脚"为止（AND/OR 最少两元；可扩展段就是第 3 脚往后）
-    for (;;) {
-        if (e->inputs.size() <= 2) break;
-        const int idx = static_cast<int>(e->inputs.size()) - 1;
-        const long pid = e->inputs[static_cast<size_t>(idx)].id;
-        bool wired = false;
-        for (const auto& c : m_graph.connections)
-            if (c.destPinId == pid) { wired = true; break; }
-        if (wired) break;            // 中间断开的情况：只摘尾巴，不镂空（镂空会挪引脚号）
-        RemovePin(elementId, true, idx);
-        ++removed;
-        e = elementMut(elementId);
-        if (e == nullptr) break;
-    }
+    // 镂空：中间的空脚也摘（连线按引脚 id 存，摘脚不挪任何连线的挂点；规则与判据在
+    // CfcRemoveUnusedInputPins）。逆序摘到"还剩 2 个输入脚"为止（AND/OR 最少两元；
+    // 可扩展段就是第 3 脚往后）。摘到了才重画/广播 —— 一个都没摘不置脏。
+    const int removed = ladderapp::CfcRemoveUnusedInputPins(m_graph, elementId, 2);
+    if (removed <= 0) return 0;
+    RebuildAll();
+    emit graphChanged();
     return removed;
 }
 
@@ -3527,6 +3626,17 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
             rp->setEnabled(!m_editLocked && !m_ifaceOrder.empty());
             connect(rp, &QAction::triggered, this, [this, hitId] { ReorderPinsByInterface(hitId); });
         }
+        // 单步到此（一次性断点 + 继续）：登录态才成立，与写值/强制同一组判据。
+        // 元件 id 交宿主查落点（注释/输入这类纯数据源会被拒，宿主给状态栏一句原因）。
+        if (he != nullptr && m_editLocked && HasElementStepHook()) {
+            menu.addSeparator();
+            QAction* st = menu.addAction(tr("单步到此"));
+            st->setStatusTip(tr("继续运行，停在这一枚（一次性；命中即撤，不进断点表）"));
+            const long hid = hitId;
+            connect(st, &QAction::triggered, this, [this, hid] {
+                m_elementStep(QString::number(hid));
+            });
+        }
         // ---- 引脚修饰 / 调用形态 / 可扩展输入（模型与编译早就认了，缺的是入口）----
         if (he != nullptr && !m_editLocked) {
             auto* hitItem = dynamic_cast<CfcElementItem*>(
@@ -3612,6 +3722,38 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
                         const int n = m_scene->RemoveUnusedPins(hid);
                         if (n == 0) m_undo.pop_back();
                         else emit hintMessage(tr("删掉了 %1 个没连线的输入脚。").arg(n));
+                    });
+                }
+                // EN/ENO 门：开 = 0 号位插一枚 EN 输入脚 + 一枚 ENO 输出脚（固定标签，
+                // 画布不给改）；关 = 摘掉这两枚。引脚表与标志一起动，规则在模型里。
+                // 运算符盒没有调用体（开了编译期也点名），摆出来但说清为什么点不了。
+                if (he->kind == ladderapp::cfc::Box) {
+                    std::string convProbe;
+                    const bool opBox =
+                        ladderapp::CfcFindOperator(he->name()) != nullptr ||
+                        ladderapp::CfcIsConversionName(he->name(), convProbe);
+                    QAction* eneno = menu.addAction(tr("EN/ENO 门"));
+                    eneno->setCheckable(true);
+                    eneno->setChecked(he->enEno);
+                    eneno->setToolTip(tr("在 0 号位插入 EN 输入脚与 ENO 输出脚"
+                                         "（调用被 EN 门控，ENO 透传 EN）"));
+                    if (opBox) {
+                        eneno->setEnabled(false);
+                        eneno->setToolTip(tr("运算符盒没有调用体，开不了 EN/ENO"
+                                             "（对侧同一条报错）"));
+                    }
+                    connect(eneno, &QAction::triggered, this, [this, hid](bool on) {
+                        PushUndoSnapshot();
+                        QString why;
+                        if (!m_scene->SetEnEno(hid, on, &why)) {
+                            m_undo.pop_back();
+                            QMessageBox::warning(this, tr("EN/ENO 门"),
+                                                 why.isEmpty() ? tr("没能切换（原因未知）")
+                                                               : why);
+                            return;
+                        }
+                        emit hintMessage(on ? tr("已开 EN/ENO：0 号位插入 EN/ENO 两枚脚")
+                                            : tr("已关 EN/ENO：摘掉 EN/ENO 两枚脚"));
                     });
                 }
             }

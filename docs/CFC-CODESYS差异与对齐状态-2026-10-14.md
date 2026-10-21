@@ -13,7 +13,8 @@
 > `e.parameters`、对话框填了不改程序行为（现已按对侧两档接线）；② "取反/S/R 已落"当时在 UI 层不成立
 > （`ToggleNegate` 零生产调用、`setReset` 无处读写），现已有画布入口；③ 下面 §0 表"执行次序"那行
 > 与本节"已无 ❌/⚠️ 项"自相矛盾，三命令现已齐；④ §6.1 末尾"稀疏存储/碰撞提示仍未做"是**过期**，
-> 代码里早已落并有判据，真缺的是"joint 回写进别的连线存盘路径"；⑤ CFC 在线写值/强制/释放此前完全没有
+> 代码里早已落并有判据；该残余已在 **2026-10-20 批 AB** 按对侧布线阶段语义补齐（同起点干路并入，
+> joint 仍为派生显示物，见盘点文档 §22）；⑤ CFC 在线写值/强制/释放此前完全没有
 > 入口（只有角标显示），本轮已接。
 
 ---
@@ -171,7 +172,7 @@ CFC 不是"能画多网络的 FBD"。左＝对侧证据，右＝我方落点。
 
 | 优先 | 缺口 | 对侧依据 | 估量 | 备注（截至 10-14 20:00） |
 |---|---|---|---|---|
-| P5 | **绕径路由** + 控制点 + 关节合并 + 碰撞提示 + 线段拖动 + 锁定平移 | `RoutingTable.cs` / `SparsePointArray.cs` / `MoveConnectionLineAction.cs` | 3.5–4k | ✅ **已落（Lee 波面补完）**：两段式 `CfcRouteOrthogonal`（候选净空校验 + `CfcRouteWavefront` 波面）+ 用户控制点（加点/移点/删点/锁定/恢复自动）+ 线段拖动 + 两端宿主块进障碍表；**关节合并仅做"同向点合并"（渲染等价），碰撞提示未做**（见 §6.1） |
+| P5 | **绕径路由** + 控制点 + 关节合并 + 碰撞提示 + 线段拖动 + 锁定平移 | `RoutingTable.cs` / `SparsePointArray.cs` / `MoveConnectionLineAction.cs` | 3.5–4k | ✅ **已落（Lee 波面补完）**：两段式 `CfcRouteOrthogonal`（候选净空校验 + `CfcRouteWavefront` 波面）+ 用户控制点（加点/移点/删点/锁定/恢复自动）+ 线段拖动 + 两端宿主块进障碍表 + 碰撞提示（`RouteConflict`）；**关节合并已按 `RouteAllConnections` 语义补齐（2026-10-20 批 AB：同起点分组、新线不增长总长才并入干路，joint 派生）**，见盘点 §22 |
 | P6 | **在线**：连线按流量着色 + 强制/准备值 + 元素断点在画布落点 + 逐页打印与跨页续接 | `CollectMonitoringConnectionsVisitor.cs`、`GetPenForConnection` | 1.5–2k | ✅ 已落：连线冷热着色、值芯片、强制/准备值角标、F9 断点三态、`HighlightElement`（F7 + 断点暂停）、逐页打印 + "→ 页 N" 续接标记 |
 | P7 | **参数体系**：`CFCParameter` + 对话框 + `PreparedParameters` + 合成 `__InitializeParameters_<POU>` | `CFCParameter.cs`、`CFCParameterInitializationMethodObject.cs`、`CFCParameterPresenter.cs` | 2.5–3k | ✅ 已落：模型 9 字段 + JSON 往返 + 收集（重名实例检测）+ 合成初始化方法体 + 编辑对话框 |
 | P8 | **交叉引用 + 重构四操作**（加/删/改名/重排变量，含 `CanChangeText` 防误伤）+ 分组/叠放/自动连线 + 连线颜色映射 | `Refactoring*Visitor.cs`、`CFCRefactoringSupport.cs:60-193` | 2–3k | ✅ 已落：`CrossRefIndex` 的 CFC 分支、全局改名重写、`CfcReorderPins`/`CfcRemovePinByLabel`/`CfcInsertInput·OutputPin`/`CfcDropVariable`；**10-15 补**：分组（`CfcGroup*` + 画布组框/整组拖动）、叠放序（`CfcSendToFront/Back` + 确认框）、自动连线（`AutoConnectOnDrop`）、连线颜色映射（`CfcTypeColorSlot` + 画布调色板）；删/重排变量的画布右键入口（见 §6.2/§6.3） |
@@ -237,9 +238,10 @@ P5–P9 的模型层与主要接线已全部落地（见 §3）。下面这几�
 **边界与回退**：搜索框 = 引脚 + 障碍包围盒外扩 `slack(24)+clearance`；单元格上限 120 万
 （×4 方向态 ≈ 40MB）超出或 500 步内找不到路 → **回退候选**（至少给一条确定的折线，不画崩）。
 
-**仍未做**：`SparsePointArray` 的稀疏字典存储（我方是密集 vector，靠搜索框上限兜底）；
-关节合并只做"同向点合并"（渲染等价，对侧 `IsJoint` 还承载多连线共享干结点的合并）；
-**碰撞提示**（对侧绕行失败时报 `RoutingTable` 冲突）未做。
+**本节旧"仍未做"均已收口**（2026-10-20 复核）：`SparsePointArray` 稀疏块存储早已落
+（`RouteSparse`）；碰撞提示已落（`CfcRouteFail` + `RouteConflict`）；关节合并已在批 AB
+按对侧**布线阶段**语义补齐 —— 同起点分组路由让新线在不增长总长的前提下并入已有干路，
+T 点由 `CfcMarkJoints` 派生（盘点文档 §22）。
 
 ### 6.2 重构四操作的 UI 触发 —— ✅ 已落（10-15；入口放画布右键）
 

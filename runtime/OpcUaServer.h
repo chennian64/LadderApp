@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -40,32 +41,49 @@ public:
     OpcUaServer& operator=(const OpcUaServer&) = delete;
 
     // port=0 表示自选一个空闲端口（测试用），实际端口以 Port() 为准。
-    // 工程装载后调用：变量节点按 VarTypes() 构建（未装载则只建状态节点）。
+    // 工程装载后调用：变量节点按 ExportVarTypes() 构建（未装载则只建状态节点）。
     // 失败（端口占用/栈初始化失败）返回 false 并写 err。
     bool Start(std::uint16_t port, std::string& err);
     void Stop();  // 幂等：停迭代线程 + 删服务器 + 释放节点上下文
     bool Running() const { return running_.load(std::memory_order_relaxed); }
+    // 同端口重建（先停后起）：地址空间只在 Start 时建一次，工程重装后靠它刷新。
+    // 端口沿用当前实际端口，避免客户端记下的端点 URL 失效。
+    bool Restart(std::string& err);
 
-    std::uint16_t Port() const { return port_; }
-    std::uint16_t NsIndex() const { return nsIdx_; }   // 本服务命名空间序号
+    std::uint16_t Port() const;
+    std::uint16_t NsIndex() const;                     // 本服务命名空间序号
     // 完整端点 URL（host 传上位机视角的地址，如 LA1 对端 IP；空则回环）
     std::string Endpoint(const std::string& host) const;
 
-    // 节点清单（LA1 GetMap 下发给上位机）：与地址空间同一份数据构造，不会对不上
+    // 节点清单（LA1 GetMap 下发给上位机）：与地址空间同一份数据构造，不会对不上。
+    // kind: "var" 变量 / "status" 只读状态 / "object" **聚合符号的容器**
+    //（结构体、数组；字段 children = 子节点数）。子变量带 "parent" 指回容器名，
+    // 顶层符号没有这个键 —— 上位机据此建树，不用自己解析名字里的 '.' / '['。
     nlohmann::json NodesJson() const;
+
+    // 地址空间是否落后于当前工程（装载代次变了）。符号配置的"选择性导出"改了
+    // 导出集、或新增/删除了变量，都要重建才反映到 Vars 节点 —— 调用方（main 的
+    // 主循环）据此调 Restart()。未运行恒为 false。
+    bool AddressSpaceStale() const;
 
 private:
     struct Impl;                       // 节点上下文集合（.cpp 定义）
     void RunThread();
     bool BuildAddressSpace(std::string& err);
+    bool StartLocked(std::uint16_t port, std::string& err);
+    void StopLocked();
 
     RuntimeEngine& engine_;
     std::unique_ptr<Impl> impl_;
     void* server_ = nullptr;            // UA_Server*（头文件不暴露 open62541）
     std::uint16_t port_ = 0;
     std::uint16_t nsIdx_ = 0;
+    std::uint64_t builtGen_ = 0;        // 建地址空间时的工程代次
     std::atomic<bool> running_{false};
     std::thread thread_;
+    // 生命周期与节点清单互斥：GetMap（设备服务连接线程）会在服务重启（主线程）
+    // 期间读端口与节点表，不加锁就是"清 ctxs 的同时在遍历 ctxs"。
+    mutable std::mutex mtx_;
 };
 
 }  // namespace rt

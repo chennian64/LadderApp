@@ -121,6 +121,9 @@ bool StIsIntegerBasic(StBasicType t);
 // 词法器、语法分析与代码生成的比较同型检查共用这一处前缀表，避免各自硬编码漂移。
 StBasicType StTimeLiteralType(const std::string& typePrefix);
 
+// 同一张表的前缀名单（"T"、"TIME"、…）。编辑器高亮按它拼正则，不再抄第二份清单。
+const std::vector<std::string>& StTimeLiteralPrefixes();
+
 // ---- IEC 61131-3 的泛型类型层级（ANY_*，第 3 版 §3.3.1）----
 //
 // 泛型**不是类型**，是形参上的约束：它描述"这一位能收哪些具体类型"。

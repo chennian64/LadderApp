@@ -3,6 +3,13 @@
 // 转换为横向短线（橙色），连线为步底边 → 转换 → 下一顶边。双击步/转换弹出编辑对话框。
 #include "SfcEditor.h"
 #include "HintLabel.h"     // 可缩的提示行（长提示不该顶高本页最小宽度）
+#include "ladderapp/iec/SfcFlags.hpp"   // 标志设置对话框：12 项 FlagDefinition 名单
+
+using ladderapp::SfcFlag;
+using ladderapp::SfcFlagName;
+using ladderapp::SfcFlagType;
+using ladderapp::SfcImplementedFlags;
+
 #include "IlHighlighter.h"
 #include "MDialog.h"
 #include "SceneKeepOut.h"        // 打印分幅的保留区矩形（RenderFullCanvas）
@@ -11,6 +18,7 @@
 #include "ToolboxWidget.h"  // ToolboxWidget::DragMime (the drag payload type; one definition)
 
 #include <QBrush>
+#include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCursor>
@@ -52,6 +60,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtMath>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -105,6 +114,46 @@ QColor NodeTextColor()    { return Canvas::Color(Canvas::Sfc, Canvas::SfcText); 
 QColor NodeSubTextColor() { return Canvas::Color(Canvas::Sfc, Canvas::SfcSubText); }
 QColor NodeSelColor()     { return Canvas::Color(Canvas::Sfc, Canvas::SfcSel); }
 QColor LinkColor()        { return Canvas::Color(Canvas::Sfc, Canvas::SfcLink); }
+
+// ---- 属性列（对侧 property text cell 的像素化）----
+// 元素右缘留 PropertyCellsOffset 的间距后是属性列；列宽 = PropertyWidth（px），
+// 每格文本按列宽换行，格间 2px。只有 Show.Value 为真的属性才产生文本
+// （对侧同样只在 Value 为真时建 cell），Show.Name 只决定是否加 "属性名: "。
+constexpr qreal kSfcPropGap = 8.0;
+constexpr qreal kSfcPropLineGap = 2.0;
+
+qreal SfcPropTextHeight(const QFontMetrics& fm, const QString& text, qreal width)
+{
+    if (text.isEmpty()) return 0.0;
+    const QRect r = fm.boundingRect(QRect(0, 0, qMax(1, int(width)), 100000),
+                                    Qt::TextWordWrap, text);
+    return qMax<qreal>(fm.height(), r.height());
+}
+
+qreal SfcPropColumnHeight(const std::vector<QString>& texts, const QFontMetrics& fm,
+                          qreal width)
+{
+    qreal h = 0.0;
+    for (size_t i = 0; i < texts.size(); ++i) {
+        h += SfcPropTextHeight(fm, texts[i], width);
+        if (i + 1 < texts.size()) h += kSfcPropLineGap;
+    }
+    return h;
+}
+
+void DrawSfcPropertyColumn(QPainter* p, const std::vector<QString>& texts,
+                           const QPointF& topLeft, qreal width)
+{
+    if (texts.empty() || width <= 0.0) return;
+    const QFontMetrics fm(p->font());
+    qreal y = topLeft.y();
+    for (const QString& t : texts) {
+        const qreal h = SfcPropTextHeight(fm, t, width);
+        p->drawText(QRectF(topLeft.x(), y, width, h),
+                    Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop, t);
+        y += h + kSfcPropLineGap;
+    }
+}
 
 // 渲染优化开关（排障：LD_NO_SFCBUF=1 关掉背景/图元离屏缓存，回到逐帧重画）
 bool SfcRenderCacheEnabled()
@@ -296,6 +345,36 @@ qreal SfcStepItem::ItemHeight() const
     return SfcStepH() + qreal(m_actions.size()) * SfcActH();
 }
 
+std::vector<QString> SfcStepItem::propertyTexts() const
+{
+    std::vector<QString> out;
+    const QString cls = QStringLiteral("Step");
+    const auto add = [&out, &cls](const char* attr, const QString& value) {
+        const QString a = QString::fromLatin1(attr);
+        if (value.trimmed().isEmpty()) return;
+        // 对侧 Show.Value 是主开关：Value 关时连 cell 都不建，Name 跟着无效。
+        if (!ladderapp::EditorSettings::SfcShowPropertyValue(cls, a)) return;
+        out.push_back(ladderapp::EditorSettings::SfcShowPropertyName(cls, a)
+                          ? a + QStringLiteral(": ") + value
+                          : value);
+    };
+    add("Comment", m_comment);
+    add("MinTime", m_minTime);
+    add("MaxTime", m_timeout);   // 对侧属性名是 MaxTime；我方的 timeout 就是它
+    add("EntryAction", m_entryAction);
+    add("ExitAction", m_exitAction);
+    return out;
+}
+
+qreal SfcStepItem::propertyColumnHeight() const
+{
+    const std::vector<QString> texts = propertyTexts();
+    if (texts.empty()) return 0.0;
+    const QFont f = scene() != nullptr ? scene()->font() : QFont();
+    return SfcPropColumnHeight(texts, QFontMetrics(f),
+                               ladderapp::EditorSettings::SfcPropertyWidth());
+}
+
 void SfcStepItem::setActions(const std::vector<SfcActionAssoc>& a)
 {
     m_actions = a;
@@ -384,7 +463,14 @@ void SfcStepItem::SyncFromChart(const SfcStep& s)
 // ItemHeight()，别用这里返回的高度 —— 否则每挪一步间距就多 12px。
 QRectF SfcStepItem::boundingRect() const
 {
-    return QRectF(-6, -6, SfcStepW() + 12, ItemHeight() + 12);
+    // 属性列向右扩；列比步+动作高时，包围盒高度也按列算（BottomPoint 仍用
+    // ItemHeight，连线不跟着属性文字跑）。
+    const qreal propW = propertyTexts().empty()
+                            ? 0.0
+                            : qreal(ladderapp::EditorSettings::SfcPropertyWidth());
+    const qreal extraW = propW > 0.0 ? kSfcPropGap + propW : 0.0;
+    const qreal contentH = qMax(ItemHeight(), propertyColumnHeight());
+    return QRectF(-6, -6, SfcStepW() + extraW + 12, contentH + 12);
 }
 
 QPointF SfcStepItem::BottomPoint() const
@@ -577,6 +663,14 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
                     Qt::AlignVCenter | Qt::AlignRight, qual);
         p->setFont(baseFont);
     }
+
+    // 属性列（对侧 property text cell）：步右侧一列，Show.Value 全关时为空、不占位。
+    const std::vector<QString> props = propertyTexts();
+    if (!props.empty()) {
+        p->setPen(NodeSubTextColor());
+        DrawSfcPropertyColumn(p, props, QPointF(SfcStepW() + kSfcPropGap, 0.0),
+                              ladderapp::EditorSettings::SfcPropertyWidth());
+    }
 }
 
 QVariant SfcStepItem::itemChange(GraphicsItemChange change, const QVariant& value)
@@ -756,6 +850,16 @@ QString SfcTransitionItem::label() const
     return QStringLiteral("[P%1] ").arg(m_priority) + m_condition;
 }
 
+// 对侧判据是转换名 trim + 大小写不敏感地恰为 TRUE/FALSE（[E]SFCCellLayouter.cs:
+// 499-503；SFCEditor.cs:3176 的编辑后重判同一条）。优先级前缀 [Pn] 不参与判定。
+QColor SfcTransitionItem::conditionColor() const
+{
+    const QString t = m_condition.trimmed().toUpper();
+    if (t == QStringLiteral("TRUE") || t == QStringLiteral("FALSE"))
+        return ladderapp::EditorSettings::SfcBooleanColor();
+    return NodeSubTextColor();
+}
+
 // 右侧条件区的几何常量（CODESYS：条件文本放在横杠**右侧**而不是压在上方）
 namespace {
 constexpr qreal kTransLabelGap = 6.0;    // 横杠右端到文本的间距
@@ -764,6 +868,43 @@ constexpr qreal kJumpNameMax = 160.0;    // jump 目标名最长 160
 constexpr qreal kJumpDrop = 12.0;        // jump 折线向下折的高度
 constexpr qreal kJumpTipX = 20.0;        // jump 箭头尖的 x
 } // namespace
+
+std::vector<QString> SfcTransitionItem::propertyTexts() const
+{
+    std::vector<QString> out;
+    const QString cls = QStringLiteral("Transition");
+    if (!m_comment.trimmed().isEmpty() &&
+        ladderapp::EditorSettings::SfcShowPropertyValue(cls, QStringLiteral("Comment"))) {
+        out.push_back(
+            ladderapp::EditorSettings::SfcShowPropertyName(cls, QStringLiteral("Comment"))
+                ? QStringLiteral("Comment: ") + m_comment
+                : m_comment);
+    }
+    // CalcActiveTransOnly：对侧在线时挂 <转换>__ 监视格（源步都激活 = TRUE）。
+    if (m_scene != nullptr && m_scene->calcActiveTransOnly() &&
+        m_scene->onlineActive())
+        out.push_back(activeNow() ? QStringLiteral("TRUE") : QStringLiteral("FALSE"));
+    return out;
+}
+
+qreal SfcTransitionItem::propertyColumnHeight() const
+{
+    const std::vector<QString> texts = propertyTexts();
+    if (texts.empty()) return 0.0;
+    const QFont f = m_scene != nullptr ? m_scene->font() : qApp->font();
+    return SfcPropColumnHeight(texts, QFontMetrics(f),
+                               ladderapp::EditorSettings::SfcPropertyWidth());
+}
+
+bool SfcTransitionItem::activeNow() const
+{
+    if (m_scene == nullptr || !m_scene->onlineActive() || m_from.isEmpty()) return false;
+    for (const QString& id : m_from) {
+        const SfcStepItem* s = m_scene->stepById(id);
+        if (s == nullptr || !s->isLive()) return false;
+    }
+    return true;
+}
 
 qreal SfcTransitionItem::labelTextWidth() const
 {
@@ -805,6 +946,16 @@ QRectF SfcTransitionItem::boundingRect() const
     if (m_jump) {
         right = qMax(right, kJumpTipX + 6.0 + jumpNameWidth() + 8.0);
         bottom = qMax(bottom, SfcTransH() / 2 + kJumpDrop + 13.0);
+    }
+    // 属性列接在条件标注右侧；列比标注高时向下扩包围盒。
+    const qreal propW = propertyTexts().empty()
+                            ? 0.0
+                            : qreal(ladderapp::EditorSettings::SfcPropertyWidth());
+    if (propW > 0.0) {
+        const qreal propX = SfcTransW() / 2 + kTransLabelGap + labelTextWidth() +
+                            kSfcPropGap;
+        right = qMax(right, propX + propW + 2.0);
+        bottom = qMax(bottom, -11.0 + propertyColumnHeight() + 2.0);
     }
     return QRectF(left, top, right - left, bottom - top);
 }
@@ -854,7 +1005,7 @@ void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWid
     const qreal labelW = p->fontMetrics().horizontalAdvance(text);
     const QRectF labelRect(SfcTransW() / 2 + kTransLabelGap, -11,
                            qMax(labelW, 1.0), 22);
-    p->setPen(NodeSubTextColor());
+    p->setPen(conditionColor());
     p->drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, text);
     // 未声明变量：条件文本底下红色波浪线（跟随右侧文本）
     if (m_undeclared) {
@@ -871,6 +1022,17 @@ void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWid
         }
         p->drawPath(path);
         p->restore();
+    }
+
+    // 属性列（对侧 property text cell）：条件标注右侧一列；Show.Value 全关时
+    // 为空、不占位。CalcActiveTransOnly 的在线监视格也走这一列。
+    const std::vector<QString> props = propertyTexts();
+    if (!props.empty()) {
+        p->setPen(NodeSubTextColor());
+        const qreal propX = SfcTransW() / 2 + kTransLabelGap + labelTextWidth() +
+                            kSfcPropGap;
+        DrawSfcPropertyColumn(p, props, QPointF(propX, -11.0),
+                              ladderapp::EditorSettings::SfcPropertyWidth());
     }
 
     // jump 跳转图元（CODESYS jump symbol）：横杠下沿 → 竖直下折 12 → 右向箭头，
@@ -1281,6 +1443,62 @@ void SfcScene::setLiveTransitions(const QSet<QString>& ids)
     update();
 }
 
+// 在线监视态开关：CalcActiveTransOnly 的监视格是转换属性列的一行，出现/消失会改
+// boundingRect（列宽是固定的，但高度会多一行），所以先让每个转换重报边界再重画。
+void SfcScene::setOnlineActive(bool on)
+{
+    if (m_onlineActive == on) return;
+    m_onlineActive = on;
+    for (SfcTransitionItem* t : m_transitions)
+        t->RefreshMetrics();
+    update();
+}
+
+namespace {
+// 对话框展示用的"当前生效值"：空表按全开补齐 12 项（与编译器的旧工程口径一致）。
+std::map<std::string, SfcChart::FlagOption> EffectiveFlagOptions(
+    const std::map<std::string, SfcChart::FlagOption>& raw)
+{
+    std::map<std::string, SfcChart::FlagOption> out = raw;
+    for (SfcFlag f : SfcImplementedFlags())
+        if (out.find(SfcFlagName(f)) == out.end())
+            out[SfcFlagName(f)] = SfcChart::FlagOption{};
+    return out;
+}
+} // namespace
+
+void SfcScene::SetFlagOptions(const std::map<std::string, SfcChart::FlagOption>& f)
+{
+    SetPouOptions(f, m_calcActiveTransOnly);
+}
+
+QSet<QString> SfcScene::DisabledFlagNames() const
+{
+    QSet<QString> out;
+    for (SfcFlag f : SfcImplementedFlags()) {
+        const auto it = m_flags.find(SfcFlagName(f));
+        if (it != m_flags.end() && !it->second.use)
+            out.insert(QString::fromLatin1(SfcFlagName(f)).toLower());
+    }
+    return out;
+}
+
+void SfcScene::SetCalcActiveTransOnly(bool on)
+{
+    SetPouOptions(m_flags, on);
+}
+
+void SfcScene::SetPouOptions(const std::map<std::string, SfcChart::FlagOption>& f,
+                             bool calcActive)
+{
+    m_flags = f;
+    m_calcActiveTransOnly = calcActive;
+    // 监视格是否出现取决于 calcActive：属性列高度可能变，让转换重报边界。
+    for (SfcTransitionItem* t : m_transitions)
+        if (t != nullptr) t->RefreshMetrics();
+    emit chartChanged();   // 随图存盘 + 撤销快照（JSON 相同则 Snapshot 不收栈）
+}
+
 // Diagnostic attachment (CODESYS MessageIndication equivalent): project "this element has an
 // error" onto items. Keys follow HighlightElement exactly (step id / step name / transition id,
 // step names case-insensitive) -- the compiler emits exactly these three, and diverging rules
@@ -1457,6 +1675,8 @@ void SfcScene::LoadChart(const SfcChart& c)
     m_links.clear();
     m_buses.clear();   // clear() 已销毁图元，这里只清悬空指针表
     m_actions = c.actions;
+    m_flags = c.flags;
+    m_calcActiveTransOnly = c.calcActiveTransOnly;
 
     for (const auto& s : c.steps) {
         auto* it = new SfcStepItem(this, s);
@@ -1507,6 +1727,8 @@ SfcChart SfcScene::Chart() const
 {
     SfcChart c;
     c.actions = m_actions;
+    c.flags = m_flags;
+    c.calcActiveTransOnly = m_calcActiveTransOnly;
     for (SfcStepItem* s : m_steps) {
         SfcStep st;
         st.id = s->id().toStdString();
@@ -2839,11 +3061,19 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     QAction* actStepAct = nullptr;
     QAction* deactStepAct = nullptr;
     QAction* relStepAct = nullptr;
+    QAction* stepToAct = nullptr;
     if (m_locked && hitStep != nullptr) {
         menu.addSeparator();
         actStepAct = menu.addAction(tr("置步（激活）"));
         deactStepAct = menu.addAction(tr("复位步（失活）"));
         relStepAct = menu.addAction(tr("释放置步"));
+    }
+    // 单步到此（一次性断点 + 继续）：与"置步"同在登录态才成立。步与转换都能停
+    // （转换有求值落点），所以两组都给；宿主按 key 查落点，纯数据源由它回原因。
+    if (m_locked && m_elementStep != nullptr && (hitStep != nullptr || hitTrans != nullptr)) {
+        if (actStepAct == nullptr) menu.addSeparator();
+        stepToAct = menu.addAction(tr("单步到此"));
+        stepToAct->setStatusTip(tr("继续运行，停在这一枚（一次性；命中即撤，不进断点表）"));
     }
     if (aboveAct != nullptr || branchLAct != nullptr) menu.addSeparator();
     QAction* copyAct = menu.addAction(tr("复制"));
@@ -2917,6 +3147,10 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
             QMessageBox::warning(parent, tr("置步"),
                                  why.isEmpty() ? tr("没能下发（原因未知）") : why);
         }
+    }
+    else if (chosen == stepToAct) {
+        // 步/转换的图元 id 就是断点表里的那把钥匙（根图层无前缀，见 SfcBreakpointKeys）
+        m_elementStep(hitStep != nullptr ? hitStep->id() : hitTrans->id());
     }
     else if (chosen == selAllAct) {
         for (SfcStepItem* s : m_steps)
@@ -3299,20 +3533,61 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
     auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                                     &dlg);
     lay->addWidget(bb);
-    connect(btnAdd, &QToolButton::clicked, &dlg, [&] {
-        const int r = table->rowCount();
-        table->insertRow(r);
-        makeRow(r, QString(), QStringLiteral("N"), QString(), QString(), QString(),
-                QString(), QStringLiteral("ST"));
-    });
-    // 之前/之后：位次那条算术交给 SfcActionInsertIndex（同一条规则要能被自检读）
-    auto insertRel = [&](bool after) {
-        const int r = SfcActionInsertIndex(table->rowCount(), table->currentRow(),
-                                           after);
+    // 新行动作的插入方式（对侧 OptionsHelper.StepActionsDefaultInsertionMethod /
+    // "ActionRefMethod"，[E]SFCEditor.cs:2884-2907）：0=链接已有动作、1=内嵌动作、
+    // 2=每次询问（缺省，弹 AddStepActionChoiceControl 的两个单选 + "设为默认"）。
+    auto chooseInsertMethod = [&dlg]() -> int {
+        const int cfg = ladderapp::EditorSettings::SfcActionRefMethod();
+        if (cfg != 2) return cfg;
+        QMessageBox mb(&dlg);
+        mb.setWindowTitle(tr("添加动作"));
+        mb.setText(tr("选择动作的插入方式："));
+        auto* linkBtn = mb.addButton(tr("链接已有动作"), QMessageBox::AcceptRole);
+        auto* embedBtn = mb.addButton(tr("内嵌动作"), QMessageBox::AcceptRole);
+        mb.addButton(QMessageBox::Cancel);
+        auto* remember = new QCheckBox(tr("记住我的选择"), &mb);
+        mb.setCheckBox(remember);
+        mb.exec();
+        int method = -1;
+        if (mb.clickedButton() == linkBtn) method = 0;
+        else if (mb.clickedButton() == embedBtn) method = 1;
+        if (method >= 0 && remember->isChecked())
+            ladderapp::EditorSettings::SetSfcActionRefMethod(method);
+        return method;
+    };
+    auto addNewRow = [&](int r, int method) {
+        if (method < 0) return;
         table->insertRow(r);
         // 新行默认限定符 N —— 与对侧一致（[CE]SFCEditor.cs:2183 写死 "N"）
         makeRow(r, QString(), QStringLiteral("N"), QString(), QString(), QString(),
                 QString(), QStringLiteral("ST"));
+        table->setCurrentCell(r, 0);
+        if (method == 1) {
+            // 内嵌：直接开体编辑器；取消且没写体就把这行撤掉（不留空动作行）
+            if (auto* bodyBtn = qobject_cast<QToolButton*>(table->cellWidget(r, 5))) {
+                bodyBtn->click();
+                if (bodyBtn->property("body").toString().trimmed().isEmpty())
+                    table->removeRow(r);
+            }
+        } else {
+            // 链接：焦点放到动作名下拉并展开已有定义（对侧是对象选择框，这里用
+            // 同一份动作表的下拉代替）
+            if (auto* nameC = qobject_cast<QComboBox*>(table->cellWidget(r, 0))) {
+                nameC->setFocus();
+                nameC->showPopup();
+            }
+        }
+    };
+    connect(btnAdd, &QToolButton::clicked, &dlg, [&] {
+        addNewRow(table->rowCount(), chooseInsertMethod());
+    });
+    // 之前/之后：位次那条算术交给 SfcActionInsertIndex（同一条规则要能被自检读）
+    auto insertRel = [&](bool after) {
+        const int method = chooseInsertMethod();
+        if (method < 0) return;
+        const int r = SfcActionInsertIndex(table->rowCount(), table->currentRow(),
+                                           after);
+        addNewRow(r, method);
         table->setCurrentCell(r, 0);
     };
     connect(btnInsBefore, &QToolButton::clicked, &dlg,
@@ -4134,6 +4409,13 @@ SfcEditor::SfcEditor(QWidget* parent, bool subchartMode) : QWidget(parent)
     // 动作定义按根图一份：子图窗口里隐藏入口（子图内的动作在保存子图时并回根图）
     btnActs->setVisible(!subchartMode);
     bl->addWidget(btnActs);
+    auto* btnFlags = new QToolButton(bar);
+    btnFlags->setObjectName(QStringLiteral("sfcPouOptionsButton"));
+    btnFlags->setText(tr("SFC 选项…"));
+    btnFlags->setToolTip(tr("运行期标志（SFCInit/SFCReset/SFCError…）与"
+                            "CalcActiveTransOnly 生成码选项；配置随本图存盘"));
+    btnFlags->setVisible(!subchartMode);   // 标志/生成码选项属于被编译的 SFC POU，子图没有独立配置
+    bl->addWidget(btnFlags);
     bl->addSpacing(12);
     auto* btnDel = new QToolButton(bar);
     btnDel->setText(tr("删除选中（Del）"));
@@ -4177,8 +4459,12 @@ SfcEditor::SfcEditor(QWidget* parent, bool subchartMode) : QWidget(parent)
     auto* view = new QGraphicsView(new SfcScene(this), this);
     m_scene = qobject_cast<SfcScene*>(view->scene());
     // Apply the step-time display option at birth (the listener below re-applies it on change).
-    if (m_scene != nullptr)
+    if (m_scene != nullptr) {
         m_scene->SetShowStepTimes(ladderapp::EditorSettings::SfcStepTime());
+        // SFC 文本字体独立于源码编辑器（对侧 [E]TextOptionsHelper）：场景字体
+        // 是所有图元绘制时的 p->font() 来源，设一次全体生效。
+        m_scene->setFont(ladderapp::EditorSettings::SfcTextFont());
+    }
     view->setRenderHint(QPainter::Antialiasing);
     view->setDragMode(QGraphicsView::RubberBandDrag);
     view->setFrameShape(QFrame::NoFrame);
@@ -4211,6 +4497,7 @@ SfcEditor::SfcEditor(QWidget* parent, bool subchartMode) : QWidget(parent)
         m_scene->ConnectTo(sel);
     });
     connect(btnActs, &QToolButton::clicked, m_scene, &SfcScene::EditActionsDialog);
+    connect(btnFlags, &QToolButton::clicked, this, &SfcEditor::EditPouOptions);
     connect(btnDel, &QToolButton::clicked, m_scene, &SfcScene::DeleteSelected);
     connect(btnAlign, &QToolButton::clicked, m_scene, &SfcScene::Relayout);
     connect(btnZoomIn, &QToolButton::clicked, this, [this] { ZoomBy(1.25); });
@@ -4263,6 +4550,91 @@ void SfcEditor::AutoLayout()
 {
     if (m_editLocked) return;
     if (m_scene != nullptr) m_scene->Relayout();
+}
+
+// ---- SFC POU 选项（CODESYS SFC 对象属性 → Flags 表 + CalcActiveTransOnly）----
+// 每一行 = FlagDefinition 的一项，两列开关：
+//   使用（FlagUse*）：关 = 编译器完全不发射该机制的读写（slot 也不建）；
+//   声明（FlagDeclare*）：关 = 本图不建内部槽，要求 POU/工程同类名变量兜底。
+// 本端没有生成式声明段，"本图声明"具体就是内部槽 $SFC_<pou>_F_<FLAG>（SfcFlags.hpp）。
+// 另有一项生成码选项 CalcActiveTransOnly（对侧 SFCProperty 的同一字段）：
+// 转换状态量只在源步激活的拍更新，并决定在线是否显示 <转换>__ 监视格。
+// 不改其它 POU：全部配置随本图的 SfcChart 存盘（子图没有独立配置）。
+void SfcEditor::EditPouOptions()
+{
+    if (m_editLocked || m_scene == nullptr) return;   // 在线只读：与改图同一条闸
+    const auto effective = EffectiveFlagOptions(m_scene->FlagOptions());
+    const std::vector<SfcFlag> flags = SfcImplementedFlags();
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("SFC 选项"));
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* calcBox = new QCheckBox(
+        tr("只在源步激活时更新转换状态（CalcActiveTransOnly）"), &dlg);
+    calcBox->setObjectName(QStringLiteral("owSfcPouCalcActiveTransOnly"));
+    calcBox->setChecked(m_scene->calcActiveTransOnly());
+    calcBox->setToolTip(
+        tr("CODESYS SFCProperty.CalcActiveTransOnly：开启后转换状态量只在源步"
+           "全部激活的拍更新（否则为 0），在线时转换属性列显示源步激活态。"
+           "这是生成码选项，随本图存盘。"));
+    lay->addWidget(calcBox);
+    auto* tip = new QLabel(
+        tr("「使用」关掉后，编译产物完全不读写该标志；「声明」关掉后要求本 POU 或"
+           "工程变量表里已有同名变量，否则编译报错。\n"
+           "旧工程（未配置）按全部启用处理。"),
+        &dlg);
+    tip->setWordWrap(true);
+    lay->addWidget(tip);
+
+    auto* table = new QTableWidget(int(flags.size()), 3, &dlg);
+    table->setHorizontalHeaderLabels({tr("标志（类型）"), tr("使用"), tr("声明")});
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    table->setSelectionMode(QAbstractItemView::NoSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    for (size_t i = 0; i < flags.size(); ++i) {
+        const SfcFlag f = flags[i];
+        const char* name = SfcFlagName(f);
+        const char* type = SfcFlagType(f);
+        auto* nameItem = new QTableWidgetItem(
+            QString::fromLatin1(name) + QStringLiteral("  (") +
+            QString::fromLatin1(type) + QLatin1Char(')'));
+        nameItem->setToolTip(tr("CODESYS 标志名：%1").arg(QString::fromLatin1(name)));
+        table->setItem(int(i), 0, nameItem);
+        const auto it = effective.find(name);
+        const bool use = it != effective.end() ? it->second.use : true;
+        const bool declare = it != effective.end() ? it->second.declare : true;
+        for (int col = 1; col <= 2; ++col) {
+            auto* item = new QTableWidgetItem();
+            item->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled |
+                           Qt::ItemIsSelectable);
+            item->setCheckState((col == 1 ? use : declare) ? Qt::Checked
+                                                           : Qt::Unchecked);
+            item->setTextAlignment(Qt::AlignCenter);
+            table->setItem(int(i), col, item);
+        }
+    }
+    lay->addWidget(table, 1);
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                    &dlg);
+    connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(bb);
+    dlg.resize(420, 420);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    std::map<std::string, SfcChart::FlagOption> out;
+    for (size_t i = 0; i < flags.size() && int(i) < table->rowCount(); ++i) {
+        SfcChart::FlagOption opt;
+        opt.use = table->item(int(i), 1) != nullptr &&
+                  table->item(int(i), 1)->checkState() == Qt::Checked;
+        opt.declare = table->item(int(i), 2) != nullptr &&
+                      table->item(int(i), 2)->checkState() == Qt::Checked;
+        out[SfcFlagName(flags[i])] = opt;
+    }
+    m_scene->SetPouOptions(out, calcBox->isChecked());
 }
 
 // A breakpoint is not "editing the chart": online-watch/debug states must still set them (paused
@@ -4406,6 +4778,10 @@ void SfcEditor::ApplyCanvasSettings()
         m_scene->RetuneLinkPens();
         // Step-time display option (OptionsDialog editor page) rides the same broadcast.
         m_scene->SetShowStepTimes(ladderapp::EditorSettings::SfcStepTime());
+        // SFC text font (CODESYS TextOptionsHelper): independent from the ST/IL
+        // editor font. Set before RefreshGeometry - text metrics feed the
+        // qualifier/badge widths, so the per-item bounds must be re-reported.
+        m_scene->setFont(ladderapp::EditorSettings::SfcTextFont());
         // 底色/网格/图元配色都变了：离屏缓存全部作废
         m_scene->InvalidateItemCaches();
         // 几何那六个数也在这一组广播里（步宽/步高/动作行高/转换宽高/限定符留位）：
@@ -4489,6 +4865,11 @@ void SfcEditor::SetLiveStepTimes(const QMap<QString, QString>& lowerNameToText)
 void SfcEditor::SetLiveTransitions(const QSet<QString>& ids)
 {
     if (m_scene != nullptr) m_scene->setLiveTransitions(ids);
+}
+
+void SfcEditor::SetOnlineActive(bool on)
+{
+    if (m_scene != nullptr) m_scene->setOnlineActive(on);
 }
 
 // F7 诊断定位到画布元素（SFC 没有行号，诊断带的是步/转换的元素 id）

@@ -62,7 +62,9 @@ NetworkDriver::NetworkDriver(std::string portId, std::string protocol,
 
 NetworkDriver::~NetworkDriver() = default;
 
-void NetworkDriver::Log(const std::string& msg) { engine_.Log(msg); }
+void NetworkDriver::Log(const std::string& msg) {
+    engine_.Log(msg, kLogInfo, kDiagComm, protocol_);
+}
 
 // ---- PollingMaster ----
 namespace {
@@ -376,9 +378,10 @@ bool NetworkManager::Setup(const ladderapp::NetworkConfig& cfg, std::string& err
     }
 
     for (const auto& d : drivers_)
-        engine_.Log("网络驱动: " + d->Status());
+        engine_.Log("网络驱动: " + d->Status(), kLogInfo, kDiagComm, "network");
     if (drivers_.empty())
-        engine_.Log("网络驱动: 无（工程 network 段没有端口协议或数据链接）");
+        engine_.Log("网络驱动: 无（工程 network 段没有端口协议或数据链接）", kLogInfo,
+                    kDiagComm, "network");
     return true;
 }
 

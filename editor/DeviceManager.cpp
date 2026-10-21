@@ -5,10 +5,18 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QBrush>
+#include <QColor>
 #include <QDateEdit>
 #include <QDateTime>
+#include <QDateTimeEdit>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
+#include <QLocale>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QFormLayout>
@@ -25,9 +33,11 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTableWidget>
+#include <QTextStream>
 #include <QTimeEdit>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -35,6 +45,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 
 #include <QHash>
@@ -43,6 +54,7 @@
 #include "ladderapp/common/DeviceProtocol.hpp"
 #include "ladderapp/common/IrModel.hpp"   // DisplayRadix / FormatIntRadix（显示进制切换）
 #include "RadixMenu.hpp"
+#include "TraceChart.h"
 
 namespace {
 
@@ -71,6 +83,17 @@ void SetRows(QTableWidget* t, const std::vector<QStringList>& rows)
              ++c)
             t->setItem(r, c, new QTableWidgetItem(rows[r][c]));
     }
+}
+
+// One number formatting for both the sample table and the cursor readout: integers stay
+// integers (counters and state values are the majority, "5.000000" only hurts), and NaN
+// (a sample the device could not read) is a dash, never a 0.
+QString TraceValueText(double d)
+{
+    if (std::isnan(d)) return QStringLiteral("—");
+    if (std::abs(d) < 1e15 && d == std::floor(d))
+        return QString::number(static_cast<qlonglong>(d));
+    return QString::number(d, 'g', 8);
 }
 
 // 4 段 IP 输入行（0-255），点号分隔
@@ -201,27 +224,44 @@ DeviceManager::DeviceManager(QWidget* parent) : QWidget(parent)
     addNav(tr("应用"), buildAppPage());
     addNav(tr("备份和恢复"), buildBackupPage());
     addNav(tr("PLC设置"), buildPlcPage());
-    addNav(tr("用户和组"),
-           buildPlaceholderPage(tr("用户和组"),
-                                tr("运行时侧的用户/组与权限管理尚未实现，LA1 协议"
-                                   "没有对应服务码（连接无需登录）。")));
+    addNav(tr("用户和组"), buildUsersPage());
     addNav(tr("程序"), buildProgramPage());
     addNav(tr("源代码"), buildSourcePage());
     addNav(tr("PLC shell"),
-           buildPlaceholderPage(tr("PLC shell"),
-                                tr("运行时命令行通道尚未实现；设备控制请用\"状态\"页的"
-                                   "运行/暂停/停止，日志请用\"日志\"页。")));
+           buildPlaceholderPage(
+               tr("PLC shell"),
+               tr("本产品有意不提供运行时命令行通道 —— 这是定下来的边界，不是待做项："
+                  "设备控制用「状态」页的运行/暂停/停止，变量读写用「强制」页，"
+                  "日志与故障码各用「日志」「故障诊断」页。"),
+               tr("要一个能敲命令的窗口，得先在协议里定一套命令语法与权限模型；"
+                  "现有五个页签已经覆盖现场常用动作，再开一条旁路只会多一份"
+                  "不受权限表约束的入口。")));
     addNav(tr("OPC UA"), buildOpcUaPage());
     addNav(tr("Modbus TCP"), buildModbusPage());
     addNav(tr("日志"), buildLogPage());
+    // 故障诊断紧挨着日志：两条通路在设备上是分开的（日志=文本事件，诊断=带码/可确认），
+    // 但在 IDE 里放一起最顺手。索引留着给设备树「故障诊断」节点跳转用。
+    m_diagNavRow = m_nav->count();
+    addNav(tr("故障诊断"), buildDiagPage());
     addNav(tr("系统设置"), buildSystemPage());
     addNav(tr("升级"), buildUpgradePage());
+    m_statusNavRow = m_nav->count();
     addNav(tr("状态"), buildStatusPage());
+    // Trace 紧跟状态页：两者都是"在线看现场"，一个看当前一拍、一个看一段时间
+    m_traceNavRow = m_nav->count();
+    addNav(tr("Trace"), buildTracePage());
+    // 报警挨着 Trace：两者都是"在线看现场"的长跑视图，定义在工程里、状态在设备上
+    m_alarmNavRow = m_nav->count();
+    addNav(tr("报警"), buildAlarmsPage());
     addNav(tr("强制"), buildForcePage());
     addNav(tr("信息"), buildInfoPage());
 
     connect(m_nav, &QListWidget::currentRowChanged, m_stack,
             &QStackedWidget::setCurrentIndex);
+    connect(m_nav, &QListWidget::currentRowChanged, this, [this](int row) {
+        // Offline, the Trace page shows the project's object (not an empty form).
+        if (row == m_traceNavRow && !m_client.IsConnected()) loadProjectTraceIfNeeded();
+    });
     m_nav->setCurrentRow(0);
 
     // ---- 连接生命周期 ----
@@ -234,6 +274,12 @@ DeviceManager::DeviceManager(QWidget* parent) : QWidget(parent)
     });
     connect(&m_client, &DeviceClient::disconnected, this, [this] {
         m_pollTimer->stop();
+        // 会话令牌随连接作废：设备侧 Stop 也会清会话表，但断线重连时本地还留着
+        // 旧令牌的话，第一个请求会带一个必然失败的 token，报出来的错还是"需要登录"。
+        m_client.SetSessionToken(QString());
+        m_loginUser.clear();
+        m_loginGroup.clear();
+        updateLoginLabel();
         m_connState->setText(tr("未连接"));
         if (m_uiConnected) {
             setConnectedUi(false);
@@ -377,6 +423,12 @@ void DeviceManager::ConnectTo(const QString& host, quint16 port)
     doConnect();
 }
 
+void DeviceManager::SetTargetAddress(const QString& host, int port)
+{
+    m_host->setText(host);
+    if (port > 0 && port <= 65535) m_port->setValue(port);
+}
+
 void DeviceManager::doConnect()
 {
     const QString host = m_host->text().trimmed();
@@ -419,10 +471,22 @@ void DeviceManager::onHello(const QJsonObject& r)
         return;
     }
     m_hello = r;
+    // 设备配了用户表就必须先登录：Hello 里的 auth.users 是唯一可信的信号
+    // （不看本地设置 —— 上位机不该替设备决定它要不要鉴权）。
+    const QJsonObject auth = r.value(QStringLiteral("auth")).toObject();
+    if (auth.value(QStringLiteral("users")).toBool() && !doLogin()) {
+        // 取消或三次失败：当作连接不成立。停在"已连接但没登录"的状态最糟 ——
+        // 界面上每页都会报"需要登录"，用户不知道该去哪登录。
+        m_connState->setText(tr("未登录，已断开"));
+        doDisconnect();
+        setConnectedUi(false);
+        return;
+    }
     setConnectedUi(true);
     m_connState->setText(tr("已连接 %1:%2")
                              .arg(m_host->text().trimmed())
                              .arg(m_port->value()));
+    updateLoginLabel();
     emit connectionChanged(true, m_client.PeerAddress());
 
     // ---- 信息页（设备标识）----
@@ -469,6 +533,12 @@ void DeviceManager::onHello(const QJsonObject& r)
     readNet(false);
     refreshApp();
     refreshLog();
+    refreshDiag();                     // 诊断缓冲区：连上就拉一次（设备树节点也走这里）
+    // Trace 定义属于应用：工程里有（非默认）就下发工程那份，否则沿用设备会话配置。
+    // 下发会清空设备上已采的点 —— 与"下载应用带配置"同一条语义，不叠加旧缓冲。
+    if (!pushProjectTraceOnConnect()) refreshTrace(true);
+    refreshAlarms();                   // 报警：配置 + 当前状态 + 历史
+    readUsers(false);                  // 用户表（没有管理权限时静默留空，不弹框）
     fetchMap();                        // 地址表（Modbus 四区 + OPC UA 节点）
     m_pollTimer->start();
     pollState();
@@ -486,6 +556,20 @@ void DeviceManager::pollState()
     refreshVars();
     // 强制页与状态页共用 1s 轮询：谁被强制、当前值是多少，一眼看是最基本的
     refreshForces();
+    // 任务监视只在这一页可见时拉：它每秒一次，没人看的时候白占一条链路
+    if (m_statusNavRow >= 0 && m_nav != nullptr && m_nav->currentRow() == m_statusNavRow)
+        refreshTaskStats();
+    // 诊断页可见时才轮询诊断缓冲区：故障随时会发生，停在那一页的人应当看到它涨；
+    // 没停在那一页就不该每秒白拉一次（诊断条目可以到 500 条）。
+    if (m_diagNavRow >= 0 && m_nav != nullptr && m_nav->currentRow() == m_diagNavRow)
+        refreshDiag();
+    // Trace 同一条纪律：只在这一页可见时轮询。它一秒要拉整段采样点（可能上千点），
+    // 没人看的时候白占链路还白拼 JSON。
+    if (m_traceNavRow >= 0 && m_nav != nullptr && m_nav->currentRow() == m_traceNavRow)
+        refreshTrace();
+    // 报警同一档：报警状态就在每拍变，停在那一页的人应当看到它涨
+    if (m_alarmNavRow >= 0 && m_nav != nullptr && m_nav->currentRow() == m_alarmNavRow)
+        refreshAlarms();
 }
 
 void DeviceManager::fillState(const QJsonObject& state)
@@ -524,6 +608,60 @@ void DeviceManager::refreshVars()
         // 谁都不该再发一次 GetVars）
         emit varsSnapshotChanged();
     });
+}
+
+void DeviceManager::refreshTaskStats()
+{
+    if (!m_client.IsConnected()) return;
+    QJsonObject body;
+    req(S(proto::Service::GetTaskStats), body, [this](const QJsonObject& r) {
+        if (r.value(QStringLiteral("ok")).toBool()) fillTaskStatsRows(r);
+    });
+}
+
+void DeviceManager::fillTaskStatsRows(const QJsonObject& r)
+{
+    if (m_taskStats == nullptr) return;
+    const bool scheduled = r.value(QStringLiteral("scheduled")).toBool();
+    const qint64 base = static_cast<qint64>(r.value(QStringLiteral("basePeriodUs")).toDouble());
+    const QJsonArray tasks = r.value(QStringLiteral("tasks")).toArray();
+    if (!scheduled) {
+        // 无任务表不是"任务表为空"：运行期每周期全段执行，语义完全不同，
+        // 不能显示成一张空表让人以为任务全没了。
+        m_taskSummary->setText(tr("工程没有任务表：每扫描周期执行全部程序（无任务调度）"));
+        SetRows(m_taskStats, {});
+        return;
+    }
+    m_taskSummary->setText(
+        tr("基周期 %1 μs · %2 个任务").arg(base).arg(tasks.size()));
+    std::vector<QStringList> rows;
+    for (const auto& v : tasks) {
+        const QJsonObject t = v.toObject();
+        const QString type = t.value(QStringLiteral("type")).toString();
+        const qint64 interval = static_cast<qint64>(t.value(QStringLiteral("intervalUs")).toDouble());
+        // 非周期任务的"周期"列显示触发方式，不印 0 —— 0 会被读成"没配周期"
+        QString intervalText;
+        if (type == QLatin1String("cyclic"))
+            intervalText = interval > 0 ? QString::number(interval) : tr("跟随");
+        else if (type == QLatin1String("freewheeling"))
+            intervalText = tr("每周期");
+        else
+            intervalText = tr("触发");
+        rows.push_back({
+            t.value(QStringLiteral("name")).toString(),
+            type,
+            t.value(QStringLiteral("state")).toString(),
+            intervalText,
+            QString::number(t.value(QStringLiteral("priority")).toInt()),
+            QString::number(static_cast<qint64>(t.value(QStringLiteral("activations")).toDouble())),
+            QString::number(static_cast<qint64>(t.value(QStringLiteral("lastUs")).toDouble())),
+            QString::number(static_cast<qint64>(t.value(QStringLiteral("maxUs")).toDouble())),
+            QString::number(static_cast<qint64>(t.value(QStringLiteral("lastIntervalUs")).toDouble())),
+            QString::number(static_cast<qint64>(t.value(QStringLiteral("maxJitterUs")).toDouble())),
+            QString::number(static_cast<qint64>(t.value(QStringLiteral("overruns")).toDouble())),
+        });
+    }
+    SetRows(m_taskStats, rows);
 }
 
 // 缓存 -> 名字|值文本 行；filter 为空即全量。排版口径只有一处（ForceValueText），
@@ -941,6 +1079,158 @@ void DeviceManager::QueryDebugStatus(DebugReply done)
 //-----------------------------------------------------------------------------
 // 写值 / 强制（编辑器侧的"改值"入口用它；强制页是本类的自用界面，两处同一套请求）
 //-----------------------------------------------------------------------------
+QJsonValue DeviceValueFromText(const QString& text)
+{
+    return ParseForceText(text);
+}
+
+bool AlarmGroupMatches(const QString& rowGroup, const QString& want)
+{
+    if (want == QLatin1String("__all")) return true;
+    if (want == QLatin1String("__none")) return rowGroup.isEmpty();
+    return !rowGroup.isEmpty() &&
+           rowGroup.compare(want, Qt::CaseInsensitive) == 0;
+}
+
+namespace {
+QString CsvCell(const QString& s)
+{
+    const bool quoted = s.contains(QLatin1Char(',')) || s.contains(QLatin1Char('"')) ||
+                        s.contains(QLatin1Char('\n')) || s.contains(QLatin1Char('\r'));
+    QString out = s;
+    out.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return quoted ? QLatin1Char('"') + out + QLatin1Char('"') : out;
+}
+}  // namespace
+
+QJsonArray FilterAlarmEventsByTime(const QJsonArray& events, const QDateTime& from,
+                                   const QDateTime& to)
+{
+    QJsonArray kept;
+    for (const QJsonValue& v : events) {
+        const QString stamp = v.toObject().value(QStringLiteral("wallClock")).toString();
+        const QDateTime t = QDateTime::fromString(stamp, QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+        if (!t.isValid()) continue;         // 没时间戳的行不冒充"在范围内"
+        if (from.isValid() && t < from) continue;
+        if (to.isValid() && t > to) continue;
+        kept.append(v);
+    }
+    return kept;
+}
+
+QString AlarmHistoryToCsv(const QJsonArray& events, bool formatted)
+{
+    // BOM + CRLF + RFC4180 引号：与配方矩阵 CSV、Trace 导出同一个口径（Excel 直接开）。
+    // 两档排版按对侧的两个 writer（[AE]CsvFormattedFileWriter / CsvRawFileWriter）：
+    // 给人看的那档翻事件词、用中文表头；给脚本读的那档保留协议原文（raised/cleared/ack、
+    // Event/UptimeMs 这类机器名），跨语言时同一列不会出两套词。
+    QString csv = QChar(0xFEFF);
+    csv += formatted ? QObject::tr("时间,事件,名称,等级,优先级,值,消息\r\n")
+                     : QStringLiteral("Timestamp,Event,Name,Class,Priority,UptimeMs,Value,Message\r\n");
+    for (const QJsonValue& v : events) {
+        const QJsonObject e = v.toObject();
+        const QString stamp = e.value(QStringLiteral("wallClock")).toString();
+        const QString uptime = QString::number(qint64(e.value(QStringLiteral("uptimeMs")).toDouble()));
+        const QString kind = e.value(QStringLiteral("event")).toString();
+        const QString value =
+            e.contains(QStringLiteral("value"))
+                ? QLocale::c().toString(e.value(QStringLiteral("value")).toDouble())
+                : QString();
+        // 缺字段留空而不是补 0：老记录/被截断的行填了 0 会被当成"优先级真是 0 档"
+        const QString prio = e.contains(QStringLiteral("priority"))
+                                 ? QString::number(e.value(QStringLiteral("priority")).toInt())
+                                 : QString();
+        QString timeCell;
+        QString kindCell;
+        if (formatted) {
+            timeCell = !stamp.isEmpty() ? stamp : uptime;
+            kindCell = kind == QLatin1String("raised")   ? QObject::tr("报警发生")
+                       : kind == QLatin1String("cleared") ? QObject::tr("已恢复")
+                       : kind == QLatin1String("ack")     ? QObject::tr("已确认")
+                       : kind == QLatin1String("autoack") ? QObject::tr("上级自动确认")
+                                                           : kind;
+        } else {
+            timeCell = stamp;
+            kindCell = kind;
+        }
+        QStringList cols;
+        cols << timeCell << kindCell << e.value(QStringLiteral("name")).toString()
+             << e.value(QStringLiteral("class")).toString() << prio;
+        if (!formatted) cols << uptime;
+        cols << value << e.value(QStringLiteral("message")).toString();
+        QStringList cells;
+        for (const QString& c : cols) cells << CsvCell(c);
+        csv += cells.join(QLatin1Char(',')) + QStringLiteral("\r\n");
+    }
+    return csv;
+}
+
+void DeviceManager::RequestVars(const QStringList& names, VarsReadDone done)
+{
+    if (!m_client.IsConnected()) {
+        if (done) done(false, QJsonObject(), tr("未连接设备"));
+        return;
+    }
+    QJsonObject body;
+    if (!names.isEmpty()) {
+        QJsonArray arr;
+        for (const QString& n : names) arr.append(n);
+        body.insert(QStringLiteral("names"), arr);
+    }
+    req(S(proto::Service::GetVars), body, [done](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            if (done)
+                done(false, QJsonObject(), r.value(QStringLiteral("message")).toString());
+            return;
+        }
+        if (done) done(true, r.value(QStringLiteral("vars")).toObject(), QString());
+    });
+}
+
+void DeviceManager::RequestAlarms(int maxEvents, const QString& language,
+                                  AlarmsReadDone done)
+{
+    if (!m_client.IsConnected()) {
+        if (done) done(false, QJsonObject(), tr("未连接设备"));
+        return;
+    }
+    QJsonObject body;
+    body.insert(QStringLiteral("maxEvents"), maxEvents);
+    if (!language.isEmpty()) body.insert(QStringLiteral("lang"), language);
+    req(S(proto::Service::GetAlarms), body, [done](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            if (done)
+                done(false, QJsonObject(), r.value(QStringLiteral("message")).toString());
+            return;
+        }
+        if (done) done(true, r, QString());
+    });
+}
+
+void DeviceManager::RequestSetVars(const QJsonObject& vars, VarsWriteDone done)
+{
+    if (!m_client.IsConnected()) {
+        if (done) done(false, tr("未连接设备"));
+        return;
+    }
+    QJsonObject body;
+    body.insert(QStringLiteral("vars"), vars);
+    req(S(proto::Service::SetVars), body, [done](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            if (done) done(false, r.value(QStringLiteral("message")).toString());
+            return;
+        }
+        QJsonArray skipped = r.value(QStringLiteral("skipped")).toArray();
+        QString note = tr("已写入 %1 个变量").arg(r.value(QStringLiteral("applied")).toInt());
+        if (!skipped.isEmpty()) {
+            QStringList names;
+            for (const auto& v : skipped) names << v.toString();
+            note += tr("；设备上没有这些变量：%1").arg(names.join(QStringLiteral(", ")));
+        }
+        if (done) done(true, note);
+    });
+}
+
 void DeviceManager::RequestForce(const QString& name, const QString& valueText,
                                 ForceDone done)
 {
@@ -1222,12 +1512,18 @@ QWidget* DeviceManager::buildCommPage()
 
     auto* row = new QHBoxLayout;
     m_connectBtn = new QPushButton(tr("连接"), g);
+    auto* scanBtn = new QPushButton(tr("扫描网段…"), g);
+    scanBtn->setObjectName(QStringLiteral("scanSubnet"));
+    scanBtn->setToolTip(tr("逐个地址发一次握手（LA1 Hello），把回话的控制器列出来；"
+                           "不用知道 IP 就能找到它"));
     m_connState = new QLabel(tr("未连接"), g);
     m_connState->setObjectName(QStringLiteral("hintLabel"));
     row->addWidget(m_connectBtn);
+    row->addWidget(scanBtn);
     row->addSpacing(12);
     row->addWidget(m_connState, 1);
     form->addRow(row);
+    connect(scanBtn, &QPushButton::clicked, this, [this] { emit scanRequested(); });
     connect(m_connectBtn, &QPushButton::clicked, this, [this] {
         if (m_client.IsConnected()) doDisconnect();
         else doConnect();
@@ -1460,6 +1756,38 @@ QWidget* DeviceManager::buildPlcPage()
 // ===========================================================================
 // 日志
 // ===========================================================================
+// 对侧「日志」选项卡的口径（官方帮助页，见 docs 的 E2）：
+//   列   = 成分 / 时间戳 / 严重性 / 描述（点列标题按该列排序）
+//   控件 = 刷新；成分下拉（含 <所有组件>）；五个严重性按钮，每个同时显示该档条数，
+//          点掉即屏蔽、再点恢复；"在消息中搜索"+ 命中高亮 + 跳到下一个/上一个；
+//          上/下页（更新的/较旧的消息）与跳到最新；自动滚动；保存当前显示的日志事件。
+// editor 不链接 runtime 头（LogLevel 在 RuntimeEngine.h 里），所以档位数值按协议
+// 口径在这里写死一份；device_server_test 有一条判据钉住"按钮顺序 = 服务端档位"。
+namespace {
+struct LogLevelInfo {
+    int level;          // LogLevel 数值：调试0 信息1 警告2 错误3 例外4
+    const char* name;   // QT_TR_NOOP 文本，用时再 tr()
+};
+// 显示顺序照抄对侧按钮顺序：警告 / 错误 / 例外 / 信息 / 调试
+const LogLevelInfo kLogLevels[5] = {
+    {2, QT_TR_NOOP("警告")},
+    {3, QT_TR_NOOP("错误")},
+    {4, QT_TR_NOOP("例外")},
+    {1, QT_TR_NOOP("信息")},
+    {0, QT_TR_NOOP("调试")},
+};
+constexpr int kLogPageSize = 200;   // 一页 200 条（对侧也是分页看，不是全量铺屏）
+}  // namespace
+
+QString DeviceManager::logLevelName(int level) const
+{
+    for (const auto& li : kLogLevels)
+        if (li.level == level) return tr(li.name);
+    return QStringLiteral("?");
+}
+
+int DeviceManager::logPageSize() const { return kLogPageSize; }
+
 QWidget* DeviceManager::buildLogPage()
 {
     auto* page = new QWidget(this);
@@ -1469,43 +1797,591 @@ QWidget* DeviceManager::buildLogPage()
 
     auto* g = new QGroupBox(tr("runtime 运行日志"), page);
     auto* gl = new QVBoxLayout(g);
-    m_log = new QPlainTextEdit(g);
-    m_log->setReadOnly(true);
-    m_log->setMaximumBlockCount(2000);
-    QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    m_log->setFont(mono);
-    gl->addWidget(m_log);
 
+    // ---- 严重性开关：五档，每档带条数 ----
+    // 用逐档勾选而不是"≥ 某级"的阈值：对侧就是点掉一档屏蔽那一档（E2），
+    // 而且阈值表达不了"只看错误+信息、把警告关掉"这种不连续组合。
+    auto* filt = new QHBoxLayout;
+    filt->addWidget(new QLabel(tr("严重性"), g));
+    for (int i = 0; i < 5; ++i) {
+        auto* b = new QPushButton(tr(kLogLevels[i].name), g);
+        b->setCheckable(true);
+        b->setChecked(true);            // 全勾 = 不屏蔽
+        b->setToolTip(tr("点掉即屏蔽这一档，再点恢复"));
+        b->setMinimumWidth(84);
+        m_logLevelBtn[i] = b;
+        filt->addWidget(b);
+        connect(b, &QPushButton::toggled, this, [this] { refreshLog(); });
+    }
+
+    // ---- 成分下拉（<所有组件> = 不过滤）----
+    filt->addSpacing(12);
+    filt->addWidget(new QLabel(tr("成分"), g));
+    m_logSource = new QComboBox(g);
+    m_logSource->setMinimumWidth(140);
+    m_logSource->addItem(tr("<所有组件>"), QString());
+    connect(m_logSource, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { refreshLog(); });
+    filt->addWidget(m_logSource);
+    filt->addStretch();
+    gl->addLayout(filt);
+
+    // ---- 搜索 + 自动滚动 ----
+    auto* searchRow = new QHBoxLayout;
+    m_logSearch = new QLineEdit(g);
+    m_logSearch->setPlaceholderText(tr("在消息中搜索"));
+    m_logSearch->setClearButtonEnabled(true);
+    m_logPrevHit = new QPushButton(tr("上一个"), g);
+    m_logNextHit = new QPushButton(tr("下一个"), g);
+    m_logAutoScroll = new QCheckBox(tr("自动滚动"), g);
+    m_logAutoScroll->setChecked(true);
+    m_logAutoScroll->setToolTip(tr("刷新后自动滚到最新一条"));
+    searchRow->addWidget(m_logSearch, 1);
+    searchRow->addWidget(m_logPrevHit);
+    searchRow->addWidget(m_logNextHit);
+    searchRow->addSpacing(12);
+    searchRow->addWidget(m_logAutoScroll);
+    gl->addLayout(searchRow);
+
+    // ---- 表格：成分 / 时间戳 / 严重性 / 描述 ----
+    m_log = new QTableWidget(0, 4, g);
+    m_log->setHorizontalHeaderLabels(
+        {tr("成分"), tr("时间戳"), tr("严重性"), tr("描述")});
+    m_log->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_log->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_log->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_log->setAlternatingRowColors(true);
+    m_log->verticalHeader()->setVisible(false);
+    m_log->horizontalHeader()->setStretchLastSection(true);
+    m_log->setColumnWidth(0, 130);
+    m_log->setColumnWidth(1, 190);
+    m_log->setColumnWidth(2, 90);
+    m_log->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    gl->addWidget(m_log, 1);
+
+    // 点列标题按该列排序（对侧同一行为）。默认不排序：日志的时间顺序本身有意义。
+    connect(m_log->horizontalHeader(), &QHeaderView::sectionClicked, this,
+            [this](int col) {
+                const bool asc = m_logSortAsc;
+                m_log->sortItems(col, asc ? Qt::AscendingOrder : Qt::DescendingOrder);
+                m_logSortAsc = !asc;
+            });
+
+    connect(m_logSearch, &QLineEdit::textChanged, this,
+            [this](const QString&) { renderLogPage(); });
+    connect(m_logNextHit, &QPushButton::clicked, this, [this] { stepLogHit(false); });
+    connect(m_logPrevHit, &QPushButton::clicked, this, [this] { stepLogHit(true); });
+
+    // ---- 分页 / 自动刷新 / 保存 ----
     auto* btns = new QHBoxLayout;
     auto* refresh = new QPushButton(tr("刷新"), g);
+    m_logOlder = new QPushButton(tr("较旧"), g);
+    m_logNewer = new QPushButton(tr("较新"), g);
+    m_logLatest = new QPushButton(tr("跳到最新"), g);
+    m_logAutoRefresh = new QCheckBox(tr("自动刷新"), g);
+    m_logPageInfo = new QLabel(g);
+    auto* save = new QPushButton(tr("保存..."), g);
     auto* clear = new QPushButton(tr("清空显示"), g);
     registerOp(refresh);
+    registerOp(m_logOlder);
+    registerOp(m_logNewer);
+    registerOp(m_logLatest);
     btns->addWidget(refresh);
+    btns->addWidget(m_logOlder);
+    btns->addWidget(m_logNewer);
+    btns->addWidget(m_logLatest);
+    btns->addWidget(m_logAutoRefresh);
+    btns->addWidget(save);
     btns->addWidget(clear);
-    btns->addStretch();
+    btns->addSpacing(12);
+    btns->addWidget(m_logPageInfo, 1);
     gl->addLayout(btns);
 
-    connect(refresh, &QPushButton::clicked, this,
-            &DeviceManager::refreshLog);
-    connect(clear, &QPushButton::clicked, m_log, &QPlainTextEdit::clear);
+    connect(refresh, &QPushButton::clicked, this, &DeviceManager::refreshLog);
+    connect(m_logOlder, &QPushButton::clicked, this, [this] { fetchLog(true); });
+    connect(m_logNewer, &QPushButton::clicked, this, [this] {
+        m_logOffset = std::max(0, m_logOffset - kLogPageSize);
+        renderLogPage();
+        if (m_logAutoScroll->isChecked()) m_log->scrollToBottom();
+    });
+    connect(m_logLatest, &QPushButton::clicked, this, [this] {
+        m_logOffset = 0;
+        refreshLog();               // 重拉最新一页（缓冲可能已经翻过去了）
+        m_log->scrollToBottom();
+    });
+    connect(save, &QPushButton::clicked, this, &DeviceManager::saveLogToFile);
+    connect(clear, &QPushButton::clicked, this, [this] {
+        m_logRows.clear();
+        m_logOffset = 0;
+        renderLogPage();
+    });
+
+    // 自动刷新节拍：只在"停在最新一页"时重拉，否则会把用户正在看的旧页顶掉
+    m_logTimer = new QTimer(this);
+    m_logTimer->setInterval(2000);
+    connect(m_logTimer, &QTimer::timeout, this, [this] {
+        if (!m_logAutoRefresh->isChecked() || !m_client.IsConnected()) return;
+        if (m_logOffset != 0) return;
+        refreshLog();
+    });
+    m_logTimer->start();
+
+    // ---- 日志落盘 + 缓冲条数 ----
+    // 写下去设备立即生效（ApplySettingsToEngine 同"出错停机"那条通道）。命名与
+    // 轮转是中性方案：<prefix>.log 写满 → .log.1 → …，超出份数丢最旧；CODESYS 的
+    // %占位符文件名模式要等实机取证 E3，这里不猜。默认关 —— 落盘是"多留一份历史"。
+    auto* fileGrp = new QGroupBox(tr("写到文件"), g);
+    auto* fl = new QGridLayout(fileGrp);
+    m_logToFile = new QCheckBox(tr("启用（重启后仍可回看）"), fileGrp);
+    m_logDir = new QLineEdit(fileGrp);
+    m_logDir->setPlaceholderText(tr("空 = runtime 工作目录"));
+    m_logMaxKb = new QSpinBox(fileGrp);
+    m_logMaxKb->setRange(0, 1024 * 1024);
+    m_logMaxKb->setSuffix(QStringLiteral(" KB"));
+    m_logMaxKb->setSpecialValueText(tr("不按大小轮转"));
+    m_logMaxFiles = new QSpinBox(fileGrp);
+    m_logMaxFiles->setRange(1, 100);
+    // 缓冲条数（对侧 Logger.N.MaxEntries 可配；关着落盘也生效）
+    m_logMaxEntries = new QSpinBox(fileGrp);
+    m_logMaxEntries->setRange(50, 10000);
+    m_logMaxEntries->setSingleStep(50);
+    m_logMaxEntries->setSuffix(tr(" 条"));
+    m_logFileHint = new QLabel(fileGrp);
+    fl->addWidget(m_logToFile, 0, 0, 1, 3);
+    fl->addWidget(new QLabel(tr("目录"), fileGrp), 1, 0);
+    fl->addWidget(m_logDir, 1, 1, 1, 2);
+    fl->addWidget(new QLabel(tr("单文件上限"), fileGrp), 2, 0);
+    fl->addWidget(m_logMaxKb, 2, 1);
+    fl->addWidget(new QLabel(tr("保留份数"), fileGrp), 3, 0);
+    fl->addWidget(m_logMaxFiles, 3, 1);
+    fl->addWidget(new QLabel(tr("内存缓冲"), fileGrp), 4, 0);
+    fl->addWidget(m_logMaxEntries, 4, 1);
+    auto* fileBtns = new QHBoxLayout;
+    auto* fileRead = new QPushButton(tr("读取"), fileGrp);
+    auto* fileWrite = new QPushButton(tr("写入设备"), fileGrp);
+    registerOp(fileRead);
+    registerOp(fileWrite);
+    fileBtns->addWidget(fileRead);
+    fileBtns->addWidget(fileWrite);
+    fileBtns->addWidget(m_logFileHint);
+    fileBtns->addStretch();
+    fl->addLayout(fileBtns, 5, 0, 1, 3);
+    gl->addWidget(fileGrp);
+
+    connect(fileRead, &QPushButton::clicked, this, [this] { readSettings(true); });
+    connect(fileWrite, &QPushButton::clicked, this, [this] {
+        QJsonObject s = m_settings;
+        s[QStringLiteral("logToFile")] = m_logToFile->isChecked();
+        s[QStringLiteral("logDir")] = m_logDir->text().trimmed();
+        s[QStringLiteral("logMaxSizeKb")] = m_logMaxKb->value();
+        s[QStringLiteral("logMaxFiles")] = m_logMaxFiles->value();
+        s[QStringLiteral("logMaxEntries")] = m_logMaxEntries->value();
+        QJsonObject body;
+        body[QStringLiteral("settings")] = s;
+        req(S(proto::Service::SetSettings), body, [this](const QJsonObject& r) {
+            if (!requireOk(tr("写入日志落盘设置"), r)) return;
+            m_settings = r.value(QStringLiteral("settings")).toObject();
+            m_logFileHint->setText(tr("已写入设备，立即生效"));
+        });
+    });
 
     lay->addWidget(g);
     return page;
 }
 
-void DeviceManager::refreshLog()
+unsigned DeviceManager::logLevelMask() const
+{
+    unsigned m = 0;
+    for (int i = 0; i < 5; ++i)
+        if (m_logLevelBtn[i] != nullptr && m_logLevelBtn[i]->isChecked())
+            m |= (1u << kLogLevels[i].level);
+    return m;
+}
+
+void DeviceManager::refreshLog() { fetchLog(false); }
+
+void DeviceManager::fetchLog(bool older)
 {
     if (!m_client.IsConnected()) return;
+    if (older && m_logRows.isEmpty()) return;   // 还没有基准页，无从"更旧"
     QJsonObject body;
-    body[QStringLiteral("max")] = 300;
-    req(S(proto::Service::GetLog), body, [this](const QJsonObject& r) {
+    body[QStringLiteral("max")] = kLogPageSize;
+    body[QStringLiteral("levelMask")] = static_cast<int>(logLevelMask());
+    const QString src =
+        (m_logSource != nullptr) ? m_logSource->currentData().toString() : QString();
+    if (!src.isEmpty()) body[QStringLiteral("source")] = src;
+    if (older)
+        body[QStringLiteral("beforeSeq")] =
+            m_logRows.first().value(QStringLiteral("seq")).toDouble();
+    req(S(proto::Service::GetLog), body, [this, older](const QJsonObject& r) {
         if (!r.value(QStringLiteral("ok")).toBool()) return;
-        const QJsonArray entries =
-            r.value(QStringLiteral("entries")).toArray();
-        QStringList lines;
-        for (const auto& v : entries) lines << v.toString();
-        m_log->setPlainText(lines.join(QLatin1Char('\n')));
+        const QJsonArray entries = r.value(QStringLiteral("entries")).toArray();
+        if (older) {
+            // 更旧的一页插到前面：m_logRows 始终按 seq 升序，分页只动 offset
+            for (int i = entries.size() - 1; i >= 0; --i)
+                m_logRows.prepend(entries.at(i).toObject());
+            if (entries.isEmpty()) {
+                m_logPageInfo->setText(tr("已经是最旧的一页"));
+                return;
+            }
+        } else {
+            m_logRows.clear();
+            m_logRows.reserve(entries.size());
+            for (const auto& v : entries) m_logRows.push_back(v.toObject());
+            m_logOffset = 0;
+        }
+        // 严重性按钮上的条数：不受"这一档被点掉"影响（否则点掉就再也看不到该恢复）。
+        // 注意 counts 的下标是 **LogLevel 数值**，按钮顺序是显示顺序，两者不同 ——
+        // 这里必须按 kLogLevels[i].level 取，不能按 i 取（否则"错误"会显示信息档的数）。
+        const QJsonArray counts = r.value(QStringLiteral("counts")).toArray();
+        for (int i = 0; i < 5; ++i) {
+            if (m_logLevelBtn[i] == nullptr) continue;
+            const int lv = kLogLevels[i].level;
+            const qint64 n = (lv < counts.size()) ? counts.at(lv).toInteger() : 0;
+            m_logLevelBtn[i]->setText(
+                QStringLiteral("%1 %2").arg(tr(kLogLevels[i].name)).arg(n));
+        }
+        // 成分下拉：候选项来自缓冲区里出现过的模块名（去重），与当前过滤无关
+        if (m_logSource != nullptr) {
+            const QString keep = m_logSource->currentData().toString();
+            const QJsonArray sources = r.value(QStringLiteral("sources")).toArray();
+            QStringList names;
+            for (const auto& v : sources) names << v.toString();
+            QStringList have;
+            for (int i = 0; i < m_logSource->count(); ++i)
+                have << m_logSource->itemData(i).toString();
+            if (names != have.mid(1)) {   // 第 0 项是 <所有组件>
+                const QSignalBlocker block(m_logSource);
+                m_logSource->clear();
+                m_logSource->addItem(tr("<所有组件>"), QString());
+                for (const auto& n : names)
+                    m_logSource->addItem(n, n);
+                const int idx = m_logSource->findData(keep);
+                m_logSource->setCurrentIndex(idx >= 0 ? idx : 0);
+            }
+        }
+        renderLogPage();
+        if (m_logAutoScroll->isChecked() && m_logOffset == 0) m_log->scrollToBottom();
     });
+}
+
+void DeviceManager::renderLogPage()
+{
+    if (m_log == nullptr) return;
+    m_log->setRowCount(0);
+    const int total = m_logRows.size();
+    int begin = total - m_logOffset - kLogPageSize;
+    if (begin < 0) begin = 0;
+    int end = total - m_logOffset;
+    if (end > total) end = total;
+    if (end < begin) end = begin;
+
+    for (int i = begin; i < end; ++i) {
+        const QJsonObject& e = m_logRows.at(i);
+        const int level = e.value(QStringLiteral("level")).toInt(-1);
+        const int row = m_log->rowCount();
+        m_log->insertRow(row);
+        auto* c0 = new QTableWidgetItem(e.value(QStringLiteral("source")).toString());
+        QString stamp = e.value(QStringLiteral("wallClock")).toString();
+        if (stamp.size() >= 23) stamp = stamp.mid(11, 12);   // HH:MM:SS.mmm
+        auto* c1 = new QTableWidgetItem(stamp);
+        auto* c2 = new QTableWidgetItem(logLevelName(level));
+        auto* c3 = new QTableWidgetItem(e.value(QStringLiteral("text")).toString());
+        // 严重性配色：例外/错误 红、警告 橙、调试 灰（信息用默认前景）
+        QColor fg;
+        if (level == 4 || level == 3) fg = QColor(0xC0, 0x2A, 0x2A);
+        else if (level == 2) fg = QColor(0xB0, 0x6A, 0x00);
+        else if (level == 0) fg = QColor(0x88, 0x88, 0x88);
+        if (fg.isValid()) c2->setForeground(QBrush(fg));
+        m_log->setItem(row, 0, c0);
+        m_log->setItem(row, 1, c1);
+        m_log->setItem(row, 2, c2);
+        m_log->setItem(row, 3, c3);
+    }
+    applyLogSearchHighlight();
+
+    // 页信息：显示的是"哪一段" + 缓冲区首尾（判断还有没有更旧的一页）
+    const int shownFrom = total == 0 ? 0 : begin + 1;
+    const int shownTo = end;
+    m_logPageInfo->setText(tr("第 %1–%2 条 / 已载入 %3 条")
+                               .arg(shownFrom)
+                               .arg(shownTo)
+                               .arg(total));
+}
+
+void DeviceManager::applyLogSearchHighlight()
+{
+    if (m_log == nullptr) return;
+    m_logHits.clear();
+    m_logHitCursor = -1;
+    const QString needle = (m_logSearch != nullptr) ? m_logSearch->text().trimmed()
+                                                    : QString();
+    for (int r = 0; r < m_log->rowCount(); ++r) {
+        bool hit = false;
+        for (int c = 0; c < m_log->columnCount(); ++c) {
+            auto* it = m_log->item(r, c);
+            if (it == nullptr) continue;
+            const bool m = !needle.isEmpty() &&
+                           it->text().contains(needle, Qt::CaseInsensitive);
+            it->setBackground(m ? QBrush(QColor(255, 235, 120)) : QBrush());
+            if (m) hit = true;
+        }
+        if (hit) m_logHits.push_back(r);
+    }
+}
+
+void DeviceManager::stepLogHit(bool backward)
+{
+    if (m_logHits.isEmpty()) return;
+    if (m_logHitCursor < 0) m_logHitCursor = backward ? 0 : -1;
+    m_logHitCursor += backward ? -1 : 1;
+    if (m_logHitCursor < 0) m_logHitCursor = m_logHits.size() - 1;
+    if (m_logHitCursor >= m_logHits.size()) m_logHitCursor = 0;
+    const int row = m_logHits.at(m_logHitCursor);
+    m_log->setCurrentCell(row, 3);
+    m_log->scrollToItem(m_log->item(row, 3), QAbstractItemView::PositionAtCenter);
+}
+
+void DeviceManager::saveLogToFile()
+{
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("保存日志"), QStringLiteral("runtime_log.txt"),
+        tr("文本文件 (*.txt *.log);;所有文件 (*)"));
+    if (path.isEmpty()) return;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, tr("保存日志"), tr("写不了 %1").arg(path));
+        return;
+    }
+    QTextStream out(&f);
+    out.setEncoding(QStringConverter::Utf8);
+    // 存"当前显示的事件"（对侧保存按钮的语义），不是整条缓冲区
+    out << "时间戳\t成分\t严重性\t描述\n";
+    for (int r = 0; r < m_log->rowCount(); ++r) {
+        QStringList cols;
+        for (int c = 0; c < m_log->columnCount(); ++c) {
+            auto* it = m_log->item(r, c);
+            cols << (it != nullptr ? it->text() : QString());
+        }
+        out << cols.join(QLatin1Char('\t')) << "\n";
+    }
+    f.close();
+    m_logFileHint->setText(tr("已保存 %1 条 -> %2").arg(m_log->rowCount()).arg(path));
+}
+
+// ===========================================================================
+// 故障诊断（设备诊断缓冲区：GetDiag / AckDiag / ClearDiag）
+// ===========================================================================
+// 与「日志」页是**两条通路**（对侧也是两个视图）：这边每条带诊断码、同因合并计数、
+// 可确认、可清除；日志那边是文本事件流。以前设备树的「故障诊断」节点只跑本地
+// checkSyntax，设备侧这套结构化诊断在 IDE 里一个入口都没有。
+QWidget* DeviceManager::buildDiagPage()
+{
+    auto* page = new QWidget(this);
+    auto* lay = new QVBoxLayout(page);
+    lay->setContentsMargins(10, 10, 10, 10);
+    lay->setSpacing(8);
+
+    auto* g = new QGroupBox(tr("设备诊断缓冲区"), page);
+    auto* gl = new QVBoxLayout(g);
+
+    // ---- 严重性开关（四档，全勾=不屏蔽）----
+    // 词表是诊断缓冲区那套（DiagSeverity：信息/警告/错误/严重错误），
+    // 不是日志页那五档 —— 对侧两条通路的严重性本来就是两套。
+    static const char* kSevNames[4] = {QT_TR_NOOP("信息"), QT_TR_NOOP("警告"),
+                                       QT_TR_NOOP("错误"), QT_TR_NOOP("严重错误")};
+    auto* filt = new QHBoxLayout;
+    filt->addWidget(new QLabel(tr("严重性"), g));
+    for (int i = 0; i < 4; ++i) {
+        auto* b = new QPushButton(tr(kSevNames[i]), g);
+        b->setCheckable(true);
+        b->setChecked(true);
+        b->setToolTip(tr("点掉即屏蔽这一档，再点恢复"));
+        b->setMinimumWidth(96);
+        m_diagSevBtn[i] = b;
+        filt->addWidget(b);
+        connect(b, &QPushButton::toggled, this, [this] { renderDiag(); });
+    }
+    filt->addSpacing(12);
+    m_diagUnackedOnly = new QCheckBox(tr("只看未确认"), g);
+    connect(m_diagUnackedOnly, &QCheckBox::toggled, this,
+            [this] { refreshDiag(); });
+    filt->addWidget(m_diagUnackedOnly);
+    filt->addStretch();
+    gl->addLayout(filt);
+
+    // ---- 表格：时间 / 码 / 严重性 / 来源 / 文本 / 次数 / 已确认 ----
+    m_diag = new QTableWidget(0, 7, g);
+    m_diag->setHorizontalHeaderLabels({tr("时间"), tr("码"), tr("严重性"), tr("来源"),
+                                       tr("文本"), tr("次数"), tr("已确认")});
+    m_diag->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_diag->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_diag->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_diag->setAlternatingRowColors(true);
+    m_diag->verticalHeader()->setVisible(false);
+    m_diag->horizontalHeader()->setStretchLastSection(false);
+    m_diag->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    m_diag->setColumnWidth(0, 110);
+    m_diag->setColumnWidth(1, 70);
+    m_diag->setColumnWidth(2, 90);
+    m_diag->setColumnWidth(3, 150);
+    m_diag->setColumnWidth(5, 60);
+    m_diag->setColumnWidth(6, 70);
+    m_diag->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    gl->addWidget(m_diag, 1);
+
+    // 双击带行号的诊断条目 -> 宿主把它定位到编辑器里的那行（与消息面板双击同一条
+    // 跳转通路，见 EditorWindow::locateDiagnostic）。source 是 POU 名、line 是
+    // 源码行；line<=0 的系统级诊断没处可去，不跳。
+    connect(m_diag, &QTableWidget::itemDoubleClicked, this,
+            [this](QTableWidgetItem* it) {
+        if (it == nullptr || it->tableWidget() == nullptr) return;
+        QTableWidgetItem* src = it->tableWidget()->item(it->row(), 3);
+        if (src == nullptr) return;
+        const QString source = src->data(Qt::UserRole).toString();
+        const int line = src->data(Qt::UserRole + 1).toInt();
+        if (!source.isEmpty() && line > 0) emit jumpToSource(source, line);
+    });
+
+    // ---- 操作 ----
+    auto* btns = new QHBoxLayout;
+    auto* refresh = new QPushButton(tr("刷新"), g);
+    auto* ack = new QPushButton(tr("确认全部"), g);
+    auto* clear = new QPushButton(tr("清除缓冲区"), g);
+    m_diagHint = new QLabel(g);
+    registerOp(refresh);
+    registerOp(ack);
+    registerOp(clear);
+    btns->addWidget(refresh);
+    btns->addWidget(ack);
+    btns->addWidget(clear);
+    btns->addSpacing(12);
+    btns->addWidget(m_diagHint, 1);
+    gl->addLayout(btns);
+
+    connect(refresh, &QPushButton::clicked, this, &DeviceManager::refreshDiag);
+    connect(ack, &QPushButton::clicked, this, [this] {
+        req(S(proto::Service::AckDiag), QJsonObject(), [this](const QJsonObject& r) {
+            if (!requireOk(tr("确认诊断"), r)) return;
+            refreshDiag();
+        });
+    });
+    connect(clear, &QPushButton::clicked, this, [this] {
+        // 清除是**不可逆**的运维动作（历史没了），先问一句
+        if (QMessageBox::question(this, tr("清除诊断缓冲区"),
+                                  tr("清空设备上的全部诊断条目？此操作不可撤销。")) !=
+            QMessageBox::Yes)
+            return;
+        req(S(proto::Service::ClearDiag), QJsonObject(), [this](const QJsonObject& r) {
+            if (!requireOk(tr("清除诊断"), r)) return;
+            refreshDiag();
+        });
+    });
+
+    lay->addWidget(g);
+    return page;
+}
+
+void DeviceManager::ShowDiagnostics()
+{
+    if (m_diagNavRow >= 0) m_nav->setCurrentRow(m_diagNavRow);
+    refreshDiag();
+}
+
+unsigned DeviceManager::diagSeverityMask() const
+{
+    unsigned m = 0;
+    for (int i = 0; i < 4; ++i)
+        if (m_diagSevBtn[i] != nullptr && m_diagSevBtn[i]->isChecked()) m |= (1u << i);
+    return m;
+}
+
+void DeviceManager::refreshDiag()
+{
+    if (m_diagHint == nullptr) return;
+    if (!m_client.IsConnected()) {
+        m_diagHint->setText(tr("未连接设备：先在「通信设置」页连接 runtime"));
+        return;
+    }
+    QJsonObject body;
+    // max=0 = 不限（诊断缓冲区自身有 500 条上限）。这里**不**让服务端按严重性筛：
+    // 按钮上的条数要能显示"被点掉那一档还有多少条"，筛在渲染时做。
+    body[QStringLiteral("max")] = 0;
+    body[QStringLiteral("unackedOnly")] =
+        m_diagUnackedOnly != nullptr && m_diagUnackedOnly->isChecked();
+    req(S(proto::Service::GetDiag), body, [this](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) return;
+        m_diagEntries = r.value(QStringLiteral("entries")).toArray();
+        renderDiag();
+        const qint64 unacked = r.value(QStringLiteral("unackedErrors")).toInteger();
+        m_diagHint->setText(tr("未确认错误 %1 条 · 缓冲区 %2 条")
+                                .arg(unacked)
+                                .arg(m_diagEntries.size()));
+    });
+}
+
+void DeviceManager::renderDiag()
+{
+    if (m_diag == nullptr) return;
+    static const char* kSevNames[4] = {QT_TR_NOOP("信息"), QT_TR_NOOP("警告"),
+                                       QT_TR_NOOP("错误"), QT_TR_NOOP("严重错误")};
+    // 每档条数：按全量算，**不受按钮勾选影响**（否则点掉就看不到该恢复多少）
+    int counts[4] = {0, 0, 0, 0};
+    for (const auto& v : m_diagEntries) {
+        const int sev = v.toObject().value(QStringLiteral("severity")).toInt(-1);
+        if (sev >= 0 && sev < 4) ++counts[sev];
+    }
+    for (int i = 0; i < 4; ++i)
+        if (m_diagSevBtn[i] != nullptr)
+            m_diagSevBtn[i]->setText(
+                QStringLiteral("%1 %2").arg(tr(kSevNames[i])).arg(counts[i]));
+
+    const unsigned mask = diagSeverityMask();
+    m_diag->setRowCount(0);
+    for (const auto& v : m_diagEntries) {
+        const QJsonObject e = v.toObject();
+        const int sev = e.value(QStringLiteral("severity")).toInt(-1);
+        if (sev < 0 || sev >= 32 || (mask & (1u << sev)) == 0u) continue;
+
+        const int row = m_diag->rowCount();
+        m_diag->insertRow(row);
+        QString stamp = e.value(QStringLiteral("wallClock")).toString();
+        if (stamp.size() >= 23) stamp = stamp.mid(11, 12);   // HH:MM:SS.mmm
+        QString source = e.value(QStringLiteral("source")).toString();
+        const int line = e.value(QStringLiteral("line")).toInt();
+        // 双击定位用：宿主按"POU 名 + 行号"找编辑器里的位置。原始的 source/line
+        // 先藏进单元格数据（显示列随后会拼成 "source:line"，不能拿显示文本反解）
+        const QString rawSource = source;
+        if (line > 0) source += QStringLiteral(":%1").arg(line);
+
+        auto* c0 = new QTableWidgetItem(stamp);
+        auto* c1 = new QTableWidgetItem(
+            QString::number(e.value(QStringLiteral("code")).toInt()));
+        auto* c2 = new QTableWidgetItem(tr(kSevNames[sev]));
+        auto* c3 = new QTableWidgetItem(source);
+        c3->setData(Qt::UserRole, rawSource);
+        c3->setData(Qt::UserRole + 1, line);
+        auto* c4 = new QTableWidgetItem(e.value(QStringLiteral("text")).toString());
+        auto* c5 = new QTableWidgetItem(
+            QString::number(e.value(QStringLiteral("count")).toInt()));
+        auto* c6 = new QTableWidgetItem(
+            e.value(QStringLiteral("acknowledged")).toBool() ? tr("是") : QString());
+        // 严重性配色与日志页同一套（例外/错误红、警告橙、信息默认）
+        if (sev >= 2) c2->setForeground(QBrush(QColor(0xC0, 0x2A, 0x2A)));
+        else if (sev == 1) c2->setForeground(QBrush(QColor(0xB0, 0x6A, 0x00)));
+        // 未确认的错误行加一层浅红底：一眼看出"还没人处理"
+        if (sev >= 2 && !e.value(QStringLiteral("acknowledged")).toBool())
+            for (auto* it : {c0, c1, c2, c3, c4, c5, c6})
+                it->setBackground(QBrush(QColor(0xFF, 0xEE, 0xEE)));
+
+        m_diag->setItem(row, 0, c0);
+        m_diag->setItem(row, 1, c1);
+        m_diag->setItem(row, 2, c2);
+        m_diag->setItem(row, 3, c3);
+        m_diag->setItem(row, 4, c4);
+        m_diag->setItem(row, 5, c5);
+        m_diag->setItem(row, 6, c6);
+    }
 }
 
 // ===========================================================================
@@ -1735,6 +2611,15 @@ void DeviceManager::readSettings(bool warn)
         const QString tz = m_settings.value("timeZone").toString();
         const int tzIdx = m_tz->findData(tz);
         if (tzIdx >= 0) m_tz->setCurrentIndex(tzIdx);
+        // 日志落盘那组（日志页建的控件，这里回填；日志页在系统设置页之前建）
+        m_logToFile->setChecked(m_settings.value("logToFile").toBool());
+        m_logDir->setText(m_settings.value("logDir").toString());
+        m_logMaxKb->setValue(static_cast<int>(
+            m_settings.value("logMaxSizeKb").toDouble(1024)));
+        m_logMaxFiles->setValue(static_cast<int>(
+            qBound(1.0, m_settings.value("logMaxFiles").toDouble(5), 100.0)));
+        m_logMaxEntries->setValue(static_cast<int>(
+            qBound(50.0, m_settings.value("logMaxEntries").toDouble(500), 10000.0)));
         if (warn) m_sysHint->setText(tr("设置已读取"));
     });
 }
@@ -1969,6 +2854,22 @@ QWidget* DeviceManager::buildStatusPage()
     connect(m_stopBtn, &QPushButton::clicked, this,
             [sendState] { sendState("stop"); });
 
+    // ---- 任务监视（GetTaskStats）----
+    // 对齐 CODESYS 在线任务视图的那几列：谁在跑、跑多久、周期有没有抖、超时几次。
+    // 没有这一张表，"任务配了 10ms 却按 1ms 跑"这种事只能靠日志猜。
+    auto* gt = new QGroupBox(tr("任务监视"), page);
+    auto* gtl = new QVBoxLayout(gt);
+    m_taskSummary = new QLabel(tr("—"), gt);
+    m_taskSummary->setObjectName(QStringLiteral("hintLabel"));
+    gtl->addWidget(m_taskSummary);
+    m_taskStats = MakeTable({tr("名称"), tr("类型"), tr("状态"), tr("周期(μs)"),
+                             tr("优先级"), tr("激活次数"), tr("上次(μs)"),
+                             tr("最大(μs)"), tr("实际周期(μs)"), tr("最大抖动(μs)"),
+                             tr("超时次数")},
+                            gt);
+    gtl->addWidget(m_taskStats);
+    lay->addWidget(gt);
+
     auto* gv = new QGroupBox(tr("变量快照"), page);
     auto* glv = new QVBoxLayout(gv);
     auto* filterRow = new QHBoxLayout;
@@ -1990,6 +2891,978 @@ QWidget* DeviceManager::buildStatusPage()
     lay->addWidget(g);
     lay->addWidget(gv, 1);
     return page;
+}
+
+// ===========================================================================
+// Trace（采样记录）
+// ===========================================================================
+QWidget* DeviceManager::buildTracePage()
+{
+    auto* page = new QWidget(this);
+    auto* lay = new QVBoxLayout(page);
+    lay->setContentsMargins(10, 10, 10, 10);
+    lay->setSpacing(8);
+
+    auto* g = new QGroupBox(tr("采样配置"), page);
+    auto* gl = new QVBoxLayout(g);
+
+    auto* row1 = new QHBoxLayout;
+    row1->addWidget(new QLabel(tr("变量:"), g));
+    m_traceVars = new QLineEdit(g);
+    m_traceVars->setObjectName(QStringLiteral("traceVars"));
+    m_traceVars->setPlaceholderText(tr("逗号或空格分隔，例如 Tank.Level, Pump_Run"));
+    row1->addWidget(m_traceVars, 1);
+    gl->addLayout(row1);
+
+    auto* row2 = new QHBoxLayout;
+    row2->addWidget(new QLabel(tr("抽点间隔:"), g));
+    m_traceDecim = new QSpinBox(g);
+    m_traceDecim->setObjectName(QStringLiteral("traceDecim"));
+    m_traceDecim->setRange(1, 100000);
+    m_traceDecim->setSuffix(tr(" 个基周期"));
+    row2->addWidget(m_traceDecim);
+    row2->addSpacing(12);
+    row2->addWidget(new QLabel(tr("容量:"), g));
+    m_traceCap = new QSpinBox(g);
+    m_traceCap->setObjectName(QStringLiteral("traceCap"));
+    m_traceCap->setRange(2, 100000);
+    m_traceCap->setSuffix(tr(" 点"));
+    row2->addWidget(m_traceCap);
+    row2->addSpacing(12);
+    row2->addWidget(new QLabel(tr("触发后再采:"), g));
+    m_tracePost = new QSpinBox(g);
+    m_tracePost->setObjectName(QStringLiteral("tracePost"));
+    m_tracePost->setRange(0, 100000);
+    m_tracePost->setSuffix(tr(" 点"));
+    m_tracePost->setToolTip(tr("0 = 一直记到缓冲满或手动停止"));
+    row2->addWidget(m_tracePost);
+    row2->addStretch();
+    gl->addLayout(row2);
+
+    auto* row3 = new QHBoxLayout;
+    row3->addWidget(new QLabel(tr("触发变量:"), g));
+    m_traceTrigger = new QLineEdit(g);
+    m_traceTrigger->setObjectName(QStringLiteral("traceTrigger"));
+    m_traceTrigger->setPlaceholderText(tr("留空 = 立即开始"));
+    m_traceTrigger->setMaximumWidth(160);
+    row3->addWidget(m_traceTrigger);
+    row3->addSpacing(12);
+    row3->addWidget(new QLabel(tr("触发条件:"), g));
+    m_traceEdge = new QComboBox(g);
+    m_traceEdge->setObjectName(QStringLiteral("traceEdge"));
+    m_traceEdge->addItem(tr("上升沿"), QStringLiteral("rising"));
+    m_traceEdge->addItem(tr("下降沿"), QStringLiteral("falling"));
+    m_traceEdge->addItem(tr("变化"), QStringLiteral("change"));
+    m_traceEdge->addItem(tr("值 ≥ 阈值"), QStringLiteral("above"));
+    m_traceEdge->addItem(tr("值 ≤ 阈值"), QStringLiteral("below"));
+    m_traceEdge->addItem(tr("值 ≈ 阈值"), QStringLiteral("equal"));
+    m_traceEdge->addItem(tr("无"), QStringLiteral("none"));
+    row3->addWidget(m_traceEdge);
+    row3->addSpacing(12);
+    row3->addWidget(new QLabel(tr("阈值:"), g));
+    m_traceLevel = new QDoubleSpinBox(g);
+    m_traceLevel->setObjectName(QStringLiteral("traceLevel"));
+    m_traceLevel->setRange(-1e12, 1e12);
+    m_traceLevel->setDecimals(6);
+    m_traceLevel->setMaximumWidth(120);
+    row3->addWidget(m_traceLevel);
+    row3->addSpacing(12);
+    row3->addWidget(new QLabel(tr("容差:"), g));
+    m_traceTol = new QDoubleSpinBox(g);
+    m_traceTol->setObjectName(QStringLiteral("traceTol"));
+    m_traceTol->setRange(0.0, 1e12);
+    m_traceTol->setDecimals(9);
+    m_traceTol->setMaximumWidth(120);
+    m_traceTol->setToolTip(tr("仅“值 ≈ 阈值”使用；0 = 精确相等（计数器/整数适用）"));
+    row3->addWidget(m_traceTol);
+    row3->addStretch();
+    gl->addLayout(row3);
+
+    // Level triggers are conditions: unlike an edge they are judged on the first sampled
+    // cycle too, so arming while the condition already holds triggers immediately.
+    connect(m_traceEdge, &QComboBox::currentIndexChanged, this,
+            [this] { updateTraceTriggerFields(); });
+    updateTraceTriggerFields();
+
+    auto* row4 = new QHBoxLayout;
+    auto* applyBtn = new QPushButton(tr("应用配置"), g);
+    applyBtn->setObjectName(QStringLiteral("traceApply"));
+    applyBtn->setToolTip(
+        tr("配置属于工程：离线时先保存，连接后自动下发；在线时立即下发（会清空已采点）"));
+    auto* startBtn = new QPushButton(tr("开始记录"), g);
+    startBtn->setObjectName(QStringLiteral("traceStart"));
+    auto* stopBtn = new QPushButton(tr("停止"), g);
+    stopBtn->setObjectName(QStringLiteral("traceStop"));
+    auto* clearBtn = new QPushButton(tr("清空"), g);
+    clearBtn->setObjectName(QStringLiteral("traceClear"));
+    auto* csvBtn = new QPushButton(tr("导出 CSV…"), g);
+    csvBtn->setObjectName(QStringLiteral("traceCsv"));
+    // Apply stays enabled while disconnected: it writes the project object, and the
+    // config is pushed automatically on the next connection.
+    for (auto* b : {startBtn, stopBtn, clearBtn, csvBtn}) registerOp(b);
+    row4->addWidget(applyBtn);
+    row4->addWidget(startBtn);
+    row4->addWidget(stopBtn);
+    row4->addWidget(clearBtn);
+    row4->addWidget(csvBtn);
+    row4->addStretch();
+    gl->addLayout(row4);
+
+    m_traceHint = new QLabel(tr("—"), g);
+    m_traceHint->setObjectName(QStringLiteral("traceHint"));
+    gl->addWidget(m_traceHint);
+    lay->addWidget(g);
+
+    // 配置只在下发/连接时回填：每次轮询都回写会把正在输入的文本吃掉
+    connect(applyBtn, &QPushButton::clicked, this, [this] {
+        const ladderapp::TraceSettings s = currentTraceSettings();
+        if (m_traceSaver != nullptr) m_traceSaver(s);   // project object, saved with the file
+        if (!m_client.IsConnected()) {
+            m_traceFormLoaded = true;
+            m_traceHint->setText(tr("已保存到工程（未连接设备，连接后自动下发）"));
+            return;
+        }
+        pushTraceSettings(s, tr("下发 Trace 配置"));
+    });
+    connect(startBtn, &QPushButton::clicked, this,
+            [this] { sendTraceAction(QStringLiteral("start")); });
+    connect(stopBtn, &QPushButton::clicked, this,
+            [this] { sendTraceAction(QStringLiteral("stop")); });
+    connect(clearBtn, &QPushButton::clicked, this,
+            [this] { sendTraceAction(QStringLiteral("clear")); });
+    connect(csvBtn, &QPushButton::clicked, this, [this] { exportTraceCsv(); });
+
+    auto* gc = new QGroupBox(tr("曲线"), page);
+    auto* gcl = new QVBoxLayout(gc);
+    auto* cursorRow = new QHBoxLayout;
+    m_traceCursors = new QCheckBox(tr("测量游标"), gc);
+    m_traceCursors->setObjectName(QStringLiteral("traceCursors"));
+    m_traceCursors->setToolTip(
+        tr("勾选后在曲线上拖动 A / B 两条游标，下方给出 Δt 与每路差值"));
+    cursorRow->addWidget(m_traceCursors);
+    m_traceCursorInfo = new QLabel(tr("未启用"), gc);
+    m_traceCursorInfo->setObjectName(QStringLiteral("traceCursorInfo"));
+    cursorRow->addWidget(m_traceCursorInfo, 1);
+    // Zoom/pan gestures (Ctrl+wheel / middle-drag / double-click) are invisible, so the
+    // page carries the three commands as well. "+"/"−"/"1:1" stay language-neutral.
+    auto* zoomIn = new QPushButton(QStringLiteral("+"), gc);
+    zoomIn->setObjectName(QStringLiteral("traceZoomIn"));
+    zoomIn->setFixedWidth(30);
+    auto* zoomOut = new QPushButton(QStringLiteral("-"), gc);
+    zoomOut->setObjectName(QStringLiteral("traceZoomOut"));
+    zoomOut->setFixedWidth(30);
+    auto* viewReset = new QPushButton(QStringLiteral("1:1"), gc);
+    viewReset->setObjectName(QStringLiteral("traceViewReset"));
+    viewReset->setFixedWidth(38);
+    cursorRow->addWidget(zoomIn);
+    cursorRow->addWidget(zoomOut);
+    cursorRow->addWidget(viewReset);
+    gcl->addLayout(cursorRow);
+    m_traceChart = new TraceChart(gc);
+    m_traceChart->setObjectName(QStringLiteral("traceChart"));
+    connect(zoomIn, &QPushButton::clicked, this, [this] { m_traceChart->ZoomBy(1.5); });
+    connect(zoomOut, &QPushButton::clicked, this, [this] { m_traceChart->ZoomBy(1.0 / 1.5); });
+    connect(viewReset, &QPushButton::clicked, this, [this] { m_traceChart->ResetView(); });
+    gcl->addWidget(m_traceChart, 1);
+    // The chart draws A/B and their timestamps; the table below carries the per-channel
+    // numbers, because cramming those into the plot would cover the curves.
+    // "A" / "B" / the delta symbol are language-neutral: no tr(), no i18n churn.
+    // 区间统计（最小/最大/平均）与斜率都是"两游标之间"的量；通道名列拉伸，数值列
+    // 按内容收，八列也不会挤成一团。
+    // Min/Max/Avg/Slope stay language-neutral like A/B/Δ (no i18n churn).
+    m_traceCursorTable = MakeTable(
+        {tr("通道"), QStringLiteral("A"), QStringLiteral("B"),
+         QStringLiteral("Δ (B−A)"), QStringLiteral("Min"), QStringLiteral("Max"),
+         QStringLiteral("Avg"), QStringLiteral("Slope/s")},
+        gc);
+    m_traceCursorTable->setObjectName(QStringLiteral("traceCursorTable"));
+    m_traceCursorTable->setMaximumHeight(150);
+    m_traceCursorTable->horizontalHeader()->setSectionResizeMode(
+        0, QHeaderView::Stretch);
+    for (int c = 1; c < m_traceCursorTable->columnCount(); ++c)
+        m_traceCursorTable->horizontalHeader()->setSectionResizeMode(
+            c, QHeaderView::ResizeToContents);
+    gcl->addWidget(m_traceCursorTable);
+    connect(m_traceCursors, &QCheckBox::toggled, this,
+            [this](bool on) { m_traceChart->SetCursorsEnabled(on); });
+    connect(m_traceChart, &TraceChart::cursorsChanged, this,
+            [this](int, int) { refreshTraceCursorReadout(); });
+    lay->addWidget(gc, 2);
+
+    auto* gt = new QGroupBox(tr("采样点"), page);
+    auto* gtl = new QVBoxLayout(gt);
+    m_traceTable = MakeTable({tr("基周期"), tr("时间(ms)")}, gt);
+    gtl->addWidget(m_traceTable);
+    lay->addWidget(gt, 1);
+    return page;
+}
+
+void DeviceManager::SetTraceSettingsProvider(
+    std::function<ladderapp::TraceSettings()> provider)
+{
+    m_traceProvider = provider;
+}
+
+void DeviceManager::SetTraceSettingsSaver(
+    std::function<void(const ladderapp::TraceSettings&)> saver)
+{
+    m_traceSaver = saver;
+}
+
+void DeviceManager::ShowTrace()
+{
+    if (m_traceNavRow >= 0) m_nav->setCurrentRow(m_traceNavRow);
+    if (!m_client.IsConnected()) loadProjectTraceIfNeeded();
+}
+
+void DeviceManager::loadProjectTraceIfNeeded()
+{
+    if (m_traceFormLoaded || m_traceProvider == nullptr) return;
+    const ladderapp::TraceSettings s = m_traceProvider();
+    if (s.IsDefault()) {
+        m_traceHint->setText(tr("未连接设备：配置可先填好再「应用配置」，会存进工程并在连接后自动下发"));
+        return;
+    }
+    applyTraceSettingsToForm(s);
+    m_traceHint->setText(tr("未连接设备：配置来自工程，连接后自动下发"));
+}
+
+bool DeviceManager::pushProjectTraceOnConnect()
+{
+    if (m_traceProvider == nullptr) return false;
+    const ladderapp::TraceSettings s = m_traceProvider();
+    if (s.IsDefault()) return false;
+    applyTraceSettingsToForm(s);
+    // A blind SetTrace on every login would clear points the device kept across a
+    // reconnect. Read the session config first: only a real difference is pushed;
+    // when it matches, the reply also carries the points (one round trip).
+    QJsonObject body;
+    body[QStringLiteral("max")] = 2000;
+    req(S(proto::Service::GetTrace), body, [this, s](const QJsonObject& r) {
+        const QJsonObject want = traceSettingsJson(s);
+        const QJsonObject have = r.value(QStringLiteral("config")).toObject();
+        const bool same =
+            r.value(QStringLiteral("ok")).toBool() &&
+            have.value(QStringLiteral("vars")).toArray() ==
+                want.value(QStringLiteral("vars")).toArray() &&
+            have.value(QStringLiteral("decimation")).toInt() == s.decimation &&
+            have.value(QStringLiteral("capacity")).toInt() == s.capacity &&
+            have.value(QStringLiteral("triggerVar")).toString() ==
+                QString::fromStdString(s.triggerVar) &&
+            have.value(QStringLiteral("triggerEdge")).toString() ==
+                QString::fromStdString(s.triggerEdge) &&
+            have.value(QStringLiteral("triggerLevel")).toDouble() == s.triggerLevel &&
+            have.value(QStringLiteral("triggerTolerance")).toDouble() ==
+                s.triggerTolerance &&
+            have.value(QStringLiteral("postTrigger")).toInt() == s.postTrigger;
+        if (same) {
+            fillTrace(r, true);
+            return;
+        }
+        pushTraceSettings(s, tr("下发工程 Trace 配置"));
+    });
+    return true;
+}
+
+void DeviceManager::applyTraceSettingsToForm(const ladderapp::TraceSettings& s)
+{
+    m_traceFormLoaded = true;
+    QStringList vars;
+    for (const auto& v : s.vars) vars << QString::fromStdString(v);
+    m_traceVars->setText(vars.join(QStringLiteral(", ")));
+    m_traceDecim->setValue(s.decimation);
+    m_traceCap->setValue(s.capacity);
+    m_traceTrigger->setText(QString::fromStdString(s.triggerVar));
+    const QString edge = QString::fromStdString(s.triggerEdge);
+    m_traceEdge->setCurrentIndex(0);
+    for (int i = 0; i < m_traceEdge->count(); ++i) {
+        if (m_traceEdge->itemData(i).toString() == edge) {
+            m_traceEdge->setCurrentIndex(i);
+            break;
+        }
+    }
+    m_traceLevel->setValue(s.triggerLevel);
+    m_traceTol->setValue(s.triggerTolerance);
+    m_tracePost->setValue(s.postTrigger);
+    updateTraceTriggerFields();
+}
+
+ladderapp::TraceSettings DeviceManager::currentTraceSettings() const
+{
+    ladderapp::TraceSettings s;
+    // 逗号/分号/空白都当分隔符：用户从声明表复制过来常常是"名 名 名"
+    QString norm = m_traceVars->text();
+    norm.replace(QLatin1Char(','), QLatin1Char(' '))
+        .replace(QLatin1Char(';'), QLatin1Char(' '))
+        .replace(QLatin1Char('\n'), QLatin1Char(' '))
+        .replace(QLatin1Char('\t'), QLatin1Char(' '));
+    for (const QString& raw : norm.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+        const QString n = raw.trimmed();
+        if (n.isEmpty()) continue;
+        // IEC 名字大小写不敏感：两列同名不同大小写只会让人以为采样错了。
+        bool dup = false;
+        for (const std::string& v : s.vars) {
+            if (QString::fromStdString(v).compare(n, Qt::CaseInsensitive) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) s.vars.push_back(n.toStdString());
+    }
+    s.decimation = m_traceDecim->value();
+    s.capacity = m_traceCap->value();
+    s.triggerVar = m_traceTrigger->text().trimmed().toStdString();
+    s.triggerEdge = s.triggerVar.empty()
+                        ? "none"
+                        : m_traceEdge->currentData().toString().toStdString();
+    s.triggerLevel = m_traceLevel->value();
+    s.triggerTolerance = m_traceTol->value();
+    s.postTrigger = m_tracePost->value();
+    return s;
+}
+
+QJsonObject DeviceManager::traceSettingsJson(const ladderapp::TraceSettings& s) const
+{
+    QJsonArray vars;
+    for (const auto& v : s.vars) vars.append(QString::fromStdString(v));
+    QJsonObject cfg;
+    cfg[QStringLiteral("vars")] = vars;
+    cfg[QStringLiteral("decimation")] = s.decimation;
+    cfg[QStringLiteral("capacity")] = s.capacity;
+    cfg[QStringLiteral("triggerVar")] = QString::fromStdString(s.triggerVar);
+    cfg[QStringLiteral("triggerEdge")] = QString::fromStdString(s.triggerEdge);
+    cfg[QStringLiteral("triggerLevel")] = s.triggerLevel;
+    cfg[QStringLiteral("triggerTolerance")] = s.triggerTolerance;
+    cfg[QStringLiteral("postTrigger")] = s.postTrigger;
+    return cfg;
+}
+
+void DeviceManager::pushTraceSettings(const ladderapp::TraceSettings& s, const QString& what)
+{
+    QJsonObject body;
+    body[QStringLiteral("action")] = QStringLiteral("config");
+    body[QStringLiteral("config")] = traceSettingsJson(s);
+    m_traceFormLoaded = true;
+    req(S(proto::Service::SetTrace), body, [this, what](const QJsonObject& r) {
+        if (!requireOk(what, r)) return;
+        fillTrace(r, true);
+        refreshTrace();
+    });
+}
+
+void DeviceManager::sendTraceAction(const QString& action)
+{
+    QJsonObject body;
+    body[QStringLiteral("action")] = action;
+    req(S(proto::Service::SetTrace), body, [this](const QJsonObject& r) {
+        if (!requireOk(tr("Trace 操作"), r)) return;
+        fillTrace(r, false);
+        refreshTrace();
+    });
+}
+
+void DeviceManager::refreshTrace(bool syncConfig)
+{
+    if (!m_client.IsConnected()) return;
+    QJsonObject body;
+    // 只拉最近 2000 点：曲线区宽不到 1000 像素，再多点也看不出差别；而每秒把一份
+    // 几万点的快照从设备拷过来，那份拷贝是在**扫描锁内**做的，会拖住控制周期。
+    // 要全量数据用"导出 CSV"（服务端排版，不经过这里）。
+    body[QStringLiteral("max")] = 2000;
+    req(S(proto::Service::GetTrace), body, [this, syncConfig](const QJsonObject& r) {
+        if (r.value(QStringLiteral("ok")).toBool()) fillTrace(r, syncConfig);
+    });
+}
+
+void DeviceManager::fillTrace(const QJsonObject& r, bool syncConfig)
+{
+    if (m_traceTable == nullptr || m_traceChart == nullptr) return;
+
+    const QJsonObject cfg = r.value(QStringLiteral("config")).toObject();
+    QStringList vars;
+    for (const auto& v : cfg.value(QStringLiteral("vars")).toArray())
+        vars << v.toString();
+
+    if (syncConfig) {
+        m_traceFormLoaded = true;
+        m_traceVars->setText(vars.join(QStringLiteral(", ")));
+        m_traceDecim->setValue(cfg.value(QStringLiteral("decimation")).toInt(1));
+        m_traceCap->setValue(cfg.value(QStringLiteral("capacity")).toInt(1024));
+        m_traceTrigger->setText(cfg.value(QStringLiteral("triggerVar")).toString());
+        m_traceLevel->setValue(cfg.value(QStringLiteral("triggerLevel")).toDouble());
+        m_traceTol->setValue(cfg.value(QStringLiteral("triggerTolerance")).toDouble());
+        m_tracePost->setValue(cfg.value(QStringLiteral("postTrigger")).toInt());
+        const QString edge = cfg.value(QStringLiteral("triggerEdge")).toString();
+        for (int i = 0; i < m_traceEdge->count(); ++i) {
+            if (m_traceEdge->itemData(i).toString() == edge) {
+                m_traceEdge->setCurrentIndex(i);
+                break;
+            }
+        }
+        updateTraceTriggerFields();
+    }
+
+    const bool armed = r.value(QStringLiteral("armed")).toBool();
+    const bool trig = r.value(QStringLiteral("triggered")).toBool();
+    const int count = r.value(QStringLiteral("count")).toInt();
+    const int cap = r.value(QStringLiteral("capacity")).toInt();
+    QString hint = armed ? tr("正在记录") : (count > 0 ? tr("已停止") : tr("未开始"));
+    if (trig) {
+        hint += tr(" · 已触发（第 %1 拍）")
+                    .arg(static_cast<qlonglong>(
+                        r.value(QStringLiteral("triggerCycle")).toDouble()));
+    }
+    hint += tr(" · 采样点 %1 / %2").arg(count).arg(cap);
+    m_traceHint->setText(hint);
+
+    const QJsonArray pts = r.value(QStringLiteral("points")).toArray();
+
+    // 曲线：全部点，逐列拆成通道（null -> NaN，曲线在那里断开）
+    QVector<QVector<double>> cols(static_cast<int>(vars.size()));
+    QVector<qint64> times;
+    times.reserve(pts.size());
+    for (const auto& pv : pts) {
+        const QJsonObject p = pv.toObject();
+        // Cursors are anchored to these timestamps, so they must come from the device
+        // (uptime), not from the editor's wall clock.
+        times.append(static_cast<qint64>(p.value(QStringLiteral("uptimeUs")).toDouble()));
+        const QJsonArray vals = p.value(QStringLiteral("values")).toArray();
+        for (int c = 0; c < vars.size(); ++c) {
+            const QJsonValue v = c < vals.size() ? vals[c] : QJsonValue();
+            cols[c].append(v.isNull() || v.isUndefined() ? std::nan("") : v.toDouble());
+        }
+    }
+    m_traceChart->SetSeries(vars, cols, times);
+    // 触发点标记：triggerCycle 是基周期号，横轴是 uptime —— 从同一帧的点里找第一个
+    // cycle >= 触发周期的点（抽点可能跳过触发那一拍，不能要求相等）。触发点已经
+    // 滚出窗口时不猜（triggerUs 保持 -1，曲线不画标记）。
+    qint64 triggerUs = -1;
+    if (trig) {
+        const double triggerCycle = r.value(QStringLiteral("triggerCycle")).toDouble();
+        if (triggerCycle >= 0) {
+            for (const auto& pv : pts) {
+                const QJsonObject p = pv.toObject();
+                if (p.value(QStringLiteral("cycle")).toDouble() >= triggerCycle) {
+                    triggerUs =
+                        static_cast<qint64>(p.value(QStringLiteral("uptimeUs")).toDouble());
+                    break;
+                }
+            }
+        }
+    }
+    m_traceChart->SetTriggerTime(triggerUs, triggerUs >= 0);
+    // The window of samples is replaced on every poll; the cursors keep their instant but
+    // their indices (and therefore the readout) may have shifted.
+    refreshTraceCursorReadout();
+
+    // 表格：只铺最近 200 点。一屏看不了一千行，全铺进去只会让每秒一次的重排变卡。
+    constexpr int kMaxRows = 200;
+    QStringList headers{tr("基周期"), tr("时间(ms)")};
+    for (const auto& n : vars) headers << n;
+    m_traceTable->setColumnCount(headers.size());
+    m_traceTable->setHorizontalHeaderLabels(headers);
+
+    const int total = pts.size();
+    const int first = total > kMaxRows ? total - kMaxRows : 0;
+    const int rows = total - first;
+    m_traceTable->setRowCount(rows);
+    auto valText = [](const QJsonValue& v) -> QString {
+        if (v.isNull() || v.isUndefined()) return QStringLiteral("—");
+        return TraceValueText(v.toDouble());
+    };
+    for (int i = 0; i < rows; ++i) {
+        const QJsonObject p = pts[first + i].toObject();
+        const QJsonArray vals = p.value(QStringLiteral("values")).toArray();
+        m_traceTable->setItem(
+            i, 0,
+            new QTableWidgetItem(QString::number(
+                static_cast<qlonglong>(p.value(QStringLiteral("cycle")).toDouble()))));
+        m_traceTable->setItem(
+            i, 1,
+            new QTableWidgetItem(QString::number(
+                p.value(QStringLiteral("uptimeUs")).toDouble() / 1000.0, 'f', 1)));
+        for (int c = 0; c < vars.size(); ++c) {
+            const QJsonValue v = c < vals.size() ? vals[c] : QJsonValue();
+            m_traceTable->setItem(i, 2 + c, new QTableWidgetItem(valText(v)));
+        }
+    }
+        // 记录中跟随最新一行（与日志页同口径）；停止后保持用户自己的滚动位置
+    if (armed && rows > 0) m_traceTable->scrollToBottom();
+}
+
+void DeviceManager::updateTraceTriggerFields()
+{
+    if (m_traceEdge == nullptr || m_traceLevel == nullptr || m_traceTol == nullptr)
+        return;
+    const QString kind = m_traceEdge->currentData().toString();
+    const bool isLevel = kind == QLatin1String("above") ||
+                         kind == QLatin1String("below") ||
+                         kind == QLatin1String("equal");
+    // The threshold only means something for a level trigger; the tolerance only for
+    // "equal". Leaving them enabled invites editing a value that is silently ignored.
+    m_traceLevel->setEnabled(isLevel);
+    m_traceTol->setEnabled(kind == QLatin1String("equal"));
+    if (kind == QLatin1String("above"))
+        m_traceLevel->setToolTip(tr("判定 值 ≥ 阈值"));
+    else if (kind == QLatin1String("below"))
+        m_traceLevel->setToolTip(tr("判定 值 ≤ 阈值"));
+    else if (kind == QLatin1String("equal"))
+        m_traceLevel->setToolTip(tr("判定 |值 − 阈值| ≤ 容差"));
+    else
+        m_traceLevel->setToolTip(tr("仅“值 ≥ / ≤ 阈值”使用"));
+}
+
+void DeviceManager::refreshTraceCursorReadout()
+{
+    if (m_traceChart == nullptr || m_traceCursorTable == nullptr ||
+        m_traceCursorInfo == nullptr)
+        return;
+
+    if (!m_traceChart->CursorsEnabled()) {
+        m_traceCursorTable->setRowCount(0);
+        m_traceCursorInfo->setText(tr("未启用"));
+        return;
+    }
+
+    const ladderapp::editor::TraceMeasure m = m_traceChart->Measure();
+    if (!m.valid) {
+        m_traceCursorTable->setRowCount(0);
+        m_traceCursorInfo->setText(tr("没有采样点"));
+        return;
+    }
+
+    m_traceCursorInfo->setText(tr("Δt = %1 ms（A %2 ms → B %3 ms）")
+                                   .arg(m.deltaUs / 1000.0, 0, 'f', 1)
+                                   .arg(m.aUs / 1000.0, 0, 'f', 1)
+                                   .arg(m.bUs / 1000.0, 0, 'f', 1));
+
+    const QStringList names = m_traceChart->SeriesNames();
+    const int rows = static_cast<int>(m.aValues.size());
+    m_traceCursorTable->setRowCount(rows);
+    for (int i = 0; i < rows; ++i) {
+        const QString name =
+            i < names.size() ? names[i] : tr("通道 %1").arg(i + 1);
+        m_traceCursorTable->setItem(i, 0, new QTableWidgetItem(name));
+        m_traceCursorTable->setItem(
+            i, 1, new QTableWidgetItem(TraceValueText(m.aValues[static_cast<std::size_t>(i)])));
+        m_traceCursorTable->setItem(
+            i, 2, new QTableWidgetItem(TraceValueText(m.bValues[static_cast<std::size_t>(i)])));
+        const auto si = static_cast<std::size_t>(i);
+        m_traceCursorTable->setItem(
+            i, 3, new QTableWidgetItem(TraceValueText(m.deltaValues[si])));
+        const ladderapp::editor::TraceStat st =
+            si < m.stats.size() ? m.stats[si] : ladderapp::editor::TraceStat{};
+        const QString dash = QStringLiteral("—");
+        m_traceCursorTable->setItem(
+            i, 4, new QTableWidgetItem(st.valid ? TraceValueText(st.min) : dash));
+        m_traceCursorTable->setItem(
+            i, 5, new QTableWidgetItem(st.valid ? TraceValueText(st.max) : dash));
+        m_traceCursorTable->setItem(
+            i, 6, new QTableWidgetItem(st.valid ? TraceValueText(st.avg) : dash));
+        m_traceCursorTable->setItem(
+            i, 7, new QTableWidgetItem(
+                       TraceValueText(si < m.slopes.size()
+                                          ? m.slopes[si]
+                                          : std::numeric_limits<double>::quiet_NaN())));
+    }
+}
+
+void DeviceManager::exportTraceCsv()
+{
+    if (!m_client.IsConnected()) return;
+    QJsonObject body;
+    body[QStringLiteral("format")] = QStringLiteral("csv");
+    req(S(proto::Service::GetTrace), body, [this](const QJsonObject& r) {
+        if (!requireOk(tr("导出 Trace 数据"), r)) return;
+        const QString csv = r.value(QStringLiteral("csv")).toString();
+        const QString path = QFileDialog::getSaveFileName(
+            this, tr("导出 Trace 数据"), QStringLiteral("trace.csv"),
+            tr("CSV 文件 (*.csv)"));
+        if (path.isEmpty()) return;
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            QMessageBox::warning(this, tr("导出 Trace 数据"),
+                                 tr("无法写入 %1").arg(path));
+            return;
+        }
+        QTextStream ts(&f);
+        ts << csv;
+    });
+}
+
+// ===========================================================================
+// Alarms (definitions in the project, state on the device)
+// ===========================================================================
+QWidget* DeviceManager::buildAlarmsPage()
+{
+    auto* page = new QWidget(this);
+    auto* lay = new QVBoxLayout(page);
+    lay->setContentsMargins(10, 10, 10, 10);
+    lay->setSpacing(8);
+
+    auto* g = new QGroupBox(tr("报警状态"), page);
+    auto* gl = new QVBoxLayout(g);
+    auto* bar = new QHBoxLayout;
+    bar->addWidget(new QLabel(tr("按组："), g));
+    m_alarmGroupFilter = new QComboBox(g);
+    m_alarmGroupFilter->setObjectName(QStringLiteral("alarmGroupFilter"));
+    m_alarmGroupFilter->setMinimumWidth(140);
+    bar->addWidget(m_alarmGroupFilter);
+    bar->addWidget(new QLabel(tr("语言："), g));
+    m_alarmLanguage = new QComboBox(g);
+    m_alarmLanguage->setObjectName(QStringLiteral("alarmLanguage"));
+    m_alarmLanguage->setMinimumWidth(110);
+    m_alarmLanguage->addItem(tr("缺省"), QString());
+    bar->addWidget(m_alarmLanguage);
+    m_alarmSummary = new QLabel(tr("—"), g);
+    m_alarmSummary->setObjectName(QStringLiteral("hintLabel"));
+    bar->addWidget(m_alarmSummary, 1);
+    auto* refreshBtn = new QPushButton(tr("刷新"), g);
+    auto* ackSelBtn = new QPushButton(tr("确认选中"), g);
+    auto* ackAllBtn = new QPushButton(tr("全部确认"), g);
+    ackSelBtn->setObjectName(QStringLiteral("alarmAckSelected"));
+    ackAllBtn->setObjectName(QStringLiteral("alarmAckAll"));
+    bar->addWidget(refreshBtn);
+    bar->addWidget(ackSelBtn);
+    bar->addWidget(ackAllBtn);
+    gl->addLayout(bar);
+
+    m_alarmHint = new QLabel(
+        tr("工程里还没有报警配置：在 Application → 报警配置 里添加（定义随工程下载到设备）。"),
+        g);
+    m_alarmHint->setObjectName(QStringLiteral("hintLabel"));
+    m_alarmHint->setWordWrap(true);
+    gl->addWidget(m_alarmHint);
+
+    m_alarmTable = MakeTable(
+        {tr("状态"), tr("名称"), tr("等级"), tr("变量"), tr("当前值"), tr("消息")}, g);
+    m_alarmTable->setObjectName(QStringLiteral("alarmTable"));
+    gl->addWidget(m_alarmTable, 1);
+    lay->addWidget(g, 2);
+
+    auto* gh = new QGroupBox(tr("报警历史"), page);
+    auto* ghl = new QVBoxLayout(gh);
+    auto* hbar = new QHBoxLayout;
+    auto* exportBtn = new QPushButton(tr("导出 CSV…"), gh);
+    exportBtn->setObjectName(QStringLiteral("alarmExportCsv"));
+    auto* hhint = new QLabel(tr("导出的是设备侧现存的历史（对侧同样是上位机侧生成 CSV）"),
+                             gh);
+    hhint->setObjectName(QStringLiteral("hintLabel"));
+    hbar->addWidget(exportBtn);
+    hbar->addWidget(hhint, 1);
+    ghl->addLayout(hbar);
+    m_alarmEvents = MakeTable(
+        {tr("时间"), tr("事件"), tr("名称"), tr("等级"), tr("消息")}, gh);
+    m_alarmEvents->setObjectName(QStringLiteral("alarmEvents"));
+    ghl->addWidget(m_alarmEvents);
+    lay->addWidget(gh, 1);
+
+    connect(refreshBtn, &QPushButton::clicked, this, [this] { refreshAlarms(); });
+    connect(ackSelBtn, &QPushButton::clicked, this, [this] { ackSelectedAlarms(); });
+    connect(ackAllBtn, &QPushButton::clicked, this, [this] { ackAllAlarms(); });
+    // 换过滤项就重取一次：设备侧一条真相，本地不做二次缓存（页面上本来就在轮询）。
+    connect(m_alarmGroupFilter, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { refreshAlarms(); });
+    // 语言切换也重取：消息文本由设备侧按文本列表取词，不在本地缓存两份。
+    connect(m_alarmLanguage, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { refreshAlarms(); });
+    connect(exportBtn, &QPushButton::clicked, this, [this] { exportAlarmCsv(); });
+    return page;
+}
+
+void DeviceManager::refreshAlarms()
+{
+    if (!m_client.IsConnected()) return;
+    QJsonObject body;
+    body[QStringLiteral("maxEvents")] = 200;
+    if (m_alarmLanguage != nullptr) {
+        const QString lang = m_alarmLanguage->currentData().toString();
+        if (!lang.isEmpty()) body[QStringLiteral("lang")] = lang;
+    }
+    req(S(proto::Service::GetAlarms), body, [this](const QJsonObject& r) {
+        if (r.value(QStringLiteral("ok")).toBool()) fillAlarms(r);
+    });
+}
+
+void DeviceManager::fillAlarms(const QJsonObject& r)
+{
+    const QJsonArray alarms = r.value(QStringLiteral("alarms")).toArray();
+    const int configured = r.value(QStringLiteral("configured")).toInt();
+    m_alarmSummary->setText(tr("配置 %1 条 · 活动 %2 · 未确认 %3")
+                                .arg(configured)
+                                .arg(r.value(QStringLiteral("active")).toInt())
+                                .arg(r.value(QStringLiteral("unacked")).toInt()));
+    m_alarmHint->setVisible(configured == 0);
+
+    // 按组过滤。对侧的可视化元素拿的就是"组名列表或 __All"这一串
+    //（[AO]AlarmManagerToolkit.cs:14-59），这里照做，另加一项"未分组"—— 本方的组还是
+    // 引用而不是容器，留空是合法状态（见 §34）。
+    if (m_alarmGroupFilter != nullptr) {
+        const QString keep = m_alarmGroupFilter->currentData().toString();
+        const QSignalBlocker blocker(m_alarmGroupFilter);
+        m_alarmGroupFilter->clear();
+        m_alarmGroupFilter->addItem(tr("全部组"), QStringLiteral("__all"));
+        m_alarmGroupFilter->addItem(tr("（未分组）"), QStringLiteral("__none"));
+        for (const QJsonValue& v : r.value(QStringLiteral("groups")).toArray())
+            m_alarmGroupFilter->addItem(v.toString(), v.toString());
+        const int idx = m_alarmGroupFilter->findData(keep);
+        m_alarmGroupFilter->setCurrentIndex(idx < 0 ? 0 : idx);
+    }
+    const QString want = m_alarmGroupFilter != nullptr
+                             ? m_alarmGroupFilter->currentData().toString()
+                             : QStringLiteral("__all");
+    QJsonArray shown;
+    for (const QJsonValue& v : alarms) {
+        if (AlarmGroupMatches(v.toObject().value(QStringLiteral("group")).toString(), want))
+            shown.append(v);
+    }
+    if (m_alarmGroupFilter != nullptr && shown.size() != alarms.size())
+        m_alarmGroupFilter->setStyleSheet(QStringLiteral("color:#e8c04a;"));
+    else if (m_alarmGroupFilter != nullptr)
+        m_alarmGroupFilter->setStyleSheet(QString());
+    // 文本列表语言：首项"缺省"= 不传 lang（各组用自己的缺省列）；其余项来自设备
+    // 汇总的语言表（缺省语言码本身也在表里，选中它结果相同）。
+    if (m_alarmLanguage != nullptr) {
+        const QString keep = m_alarmLanguage->currentData().toString();
+        const QSignalBlocker blocker(m_alarmLanguage);
+        m_alarmLanguage->clear();
+        m_alarmLanguage->addItem(tr("缺省"), QString());
+        for (const QJsonValue& v : r.value(QStringLiteral("languages")).toArray()) {
+            const QString code = v.toString();
+            if (!code.isEmpty()) m_alarmLanguage->addItem(code, code);
+        }
+        const int idx = m_alarmLanguage->findData(keep);
+        m_alarmLanguage->setCurrentIndex(idx < 0 ? 0 : idx);
+    }
+
+    m_alarmTable->setRowCount(shown.size());
+    for (int i = 0; i < shown.size(); ++i) {
+        const QJsonObject a = shown[i].toObject();
+        const bool active = a.value(QStringLiteral("active")).toBool();
+        const bool acked = a.value(QStringLiteral("acked")).toBool();
+        const bool enabled = a.value(QStringLiteral("enabled")).toBool();
+        const bool pending = a.value(QStringLiteral("pending")).toBool();
+        const QString className = a.value(QStringLiteral("class")).toString();
+        const QString ackMethod = a.value(QStringLiteral("ack")).toString();
+        const int priority = a.value(QStringLiteral("priority")).toInt(100);
+        QString state;
+        if (!enabled) state = tr("已停用");
+        else if (a.value(QStringLiteral("shadowed")).toBool())
+            // 纹波抑制：报警照旧活动，只是被活动中的上级自动确认了，不该再算"未确认"
+            state = tr("活动 · 上级已自动确认");
+        else if (active) state = acked ? tr("活动") : tr("活动 · 未确认");
+        else if (pending) state = tr("待决（延时未到）");
+        else state = acked ? tr("正常") : tr("已恢复 · 未确认");
+        // 等级列印的是**类名**（用户数据，不翻译）：确认方式与归档都挂在类上，
+        // 把名字翻成"错误/警告/信息"就把用户自己起的那个档弄丢了。
+        QString level = className;
+        QString tip = tr("优先级 %1 · 确认方式 %2").arg(priority).arg(ackMethod);
+        if (a.value(QStringLiteral("archiving")).toBool())
+            tip += tr(" · 事件写入报警历史");
+        QString value = tr("—");
+        if (a.value(QStringLiteral("readable")).toBool()) {
+            value = QString::number(a.value(QStringLiteral("value")).toDouble());
+        } else {
+            value = tr("读不到");
+        }
+        const QStringList cols = {state,
+                                  a.value(QStringLiteral("name")).toString(),
+                                  level,
+                                  a.value(QStringLiteral("var")).toString(),
+                                  value,
+                                  a.value(QStringLiteral("message")).toString()};
+        for (int c = 0; c < cols.size(); ++c) {
+            auto* item = new QTableWidgetItem(cols[c]);
+            if (c == 0) {
+                // Name is the ack key; keep it on the row instead of re-parsing text.
+                item->setData(Qt::UserRole, a.value(QStringLiteral("name")).toString());
+                if (!acked)
+                    item->setForeground(QColor(QStringLiteral("#e06c6c")));
+                else if (active)
+                    item->setForeground(QColor(QStringLiteral("#e8c04a")));
+                else if (!enabled)
+                    item->setForeground(QColor(QStringLiteral("#8a8a8a")));
+            }
+            if (c == 2) item->setToolTip(tip);
+            m_alarmTable->setItem(i, c, item);
+        }
+    }
+
+    const QJsonArray events = r.value(QStringLiteral("events")).toArray();
+    m_alarmEventCache = events;   // 「导出 CSV」用的就是这一份（与表格同源，不另取一次）
+    m_alarmEvents->setRowCount(events.size());
+    // newest first: the operator wants the latest event at the top
+    for (int i = 0; i < events.size(); ++i) {
+        const QJsonObject e = events[events.size() - 1 - i].toObject();
+        const QString kind = e.value(QStringLiteral("event")).toString();
+        // Distinct from the nav label "Alarms": these are event names in a column.
+        QString kindText = kind == QLatin1String("raised")   ? tr("报警发生")
+                           : kind == QLatin1String("cleared") ? tr("已恢复")
+                           : kind == QLatin1String("autoack") ? tr("上级自动确认")
+                                                              : tr("已确认");
+        QString time = e.value(QStringLiteral("wallClock")).toString();
+        if (time.isEmpty())
+            time = tr("%1 ms").arg(static_cast<qint64>(
+                e.value(QStringLiteral("uptimeMs")).toDouble()));
+        // 历史行里的类名/优先级是**事件发生当时**钉进去的：类后来改名或删掉，
+        // 这条记录仍然说得出当时是哪一档。
+        const QStringList cols = {time, kindText,
+                                  e.value(QStringLiteral("name")).toString(),
+                                  e.value(QStringLiteral("class")).toString(),
+                                  e.value(QStringLiteral("message")).toString()};
+        for (int c = 0; c < cols.size(); ++c)
+            m_alarmEvents->setItem(i, c, new QTableWidgetItem(cols[c]));
+    }
+}
+
+void DeviceManager::exportAlarmCsv()
+{
+    if (m_alarmEventCache.isEmpty()) {
+        QMessageBox::information(this, tr("导出报警历史"),
+                                 tr("还没有历史：先连上设备并刷新「报警」页。"));
+        return;
+    }
+    // 配置项照对侧那份模型（[AE]AlarmStorageExportConfigController.cs）：
+    // 全部 / 起止时间戳 / 排版（formatted 与 raw 两个 writer）。
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("导出报警历史"));
+    auto* lay = new QFormLayout(&dlg);
+    auto* allBox = new QCheckBox(tr("导出全部记录"), &dlg);
+    allBox->setObjectName(QStringLiteral("alarmExportAll"));
+    allBox->setChecked(true);
+    const QDateTime now = QDateTime::currentDateTime();
+    auto* from = new QDateTimeEdit(now.addDays(-7), &dlg);
+    from->setObjectName(QStringLiteral("alarmExportFrom"));
+    from->setCalendarPopup(true);
+    from->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    from->setEnabled(false);
+    auto* to = new QDateTimeEdit(now, &dlg);
+    to->setObjectName(QStringLiteral("alarmExportTo"));
+    to->setCalendarPopup(true);
+    to->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    to->setEnabled(false);
+    auto* fmt = new QComboBox(&dlg);
+    fmt->setObjectName(QStringLiteral("alarmExportFormat"));
+    fmt->addItem(tr("排版（给人看）"), true);
+    fmt->addItem(tr("原始（给脚本读）"), false);
+    auto* hint = new QLabel(&dlg);
+    hint->setObjectName(QStringLiteral("alarmExportHint"));
+    hint->setWordWrap(true);
+    lay->addRow(allBox);
+    lay->addRow(tr("起始："), from);
+    lay->addRow(tr("结束："), to);
+    lay->addRow(tr("排版："), fmt);
+    lay->addRow(hint);
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addRow(btns);
+
+    // 命中条数实时给出来：筛完是 0 条就别让人导出一份只有表头的文件。
+    auto recompute = [this, &dlg, allBox, from, to, hint, btns] {
+        const bool all = allBox->isChecked();
+        const QDateTime f = from->dateTime();
+        const QDateTime t = to->dateTime();
+        if (!all && f >= t) {
+            // 对侧同一条报错：起止反了又没勾全部，不是"想要全部"，是填错了
+            hint->setText(tr("起始时间必须早于结束时间（当前区间取不到任何记录）。"));
+            hint->setStyleSheet(QStringLiteral("color:#e06c6c;"));
+            btns->button(QDialogButtonBox::Ok)->setEnabled(false);
+            return;
+        }
+        btns->button(QDialogButtonBox::Ok)->setEnabled(true);
+        const int total = m_alarmEventCache.size();
+        if (all) {
+            hint->setText(tr("共 %1 条记录").arg(total));
+        } else {
+            const int kept = FilterAlarmEventsByTime(m_alarmEventCache, f, t).size();
+            hint->setText(tr("区间内 %1 条 / 共 %2 条（没有时间的记录不计入）")
+                              .arg(kept)
+                              .arg(total));
+        }
+        hint->setStyleSheet(QString());
+        Q_UNUSED(&dlg);
+    };
+    connect(allBox, &QCheckBox::toggled, &dlg, [allBox, from, to, recompute](bool on) {
+        from->setEnabled(!on);
+        to->setEnabled(!on);
+        recompute();
+        Q_UNUSED(allBox);
+    });
+    connect(from, &QDateTimeEdit::dateTimeChanged, &dlg, [recompute](const QDateTime&) {
+        recompute();
+    });
+    connect(to, &QDateTimeEdit::dateTimeChanged, &dlg, [recompute](const QDateTime&) {
+        recompute();
+    });
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    recompute();
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    QJsonArray picked = m_alarmEventCache;
+    if (!allBox->isChecked())
+        picked = FilterAlarmEventsByTime(picked, from->dateTime(), to->dateTime());
+    if (picked.isEmpty()) {
+        QMessageBox::information(this, tr("导出报警历史"), tr("区间内没有记录。"));
+        return;
+    }
+    const bool formatted = fmt->currentData().toBool();
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("导出报警历史"),
+        formatted ? QStringLiteral("alarm_history.csv")
+                  : QStringLiteral("alarm_history_raw.csv"),
+        tr("CSV 文件 (*.csv)"));
+    if (path.isEmpty()) return;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::warning(this, tr("导出报警历史"), tr("无法写入 %1").arg(path));
+        return;
+    }
+    const QByteArray bytes = AlarmHistoryToCsv(picked, formatted).toUtf8();
+    if (f.write(bytes) != bytes.size())
+        QMessageBox::warning(this, tr("导出报警历史"), tr("写入不完整：%1").arg(path));
+    f.close();
+}
+
+void DeviceManager::ackSelectedAlarms()
+{
+    if (!m_client.IsConnected()) return;
+    QJsonArray names;
+    const auto rows = m_alarmTable->selectionModel() != nullptr
+                          ? m_alarmTable->selectionModel()->selectedRows()
+                          : QModelIndexList();
+    for (const QModelIndex& idx : rows) {
+        if (QTableWidgetItem* it = m_alarmTable->item(idx.row(), 0))
+            names.append(it->data(Qt::UserRole).toString());
+    }
+    if (names.isEmpty()) {
+        m_alarmSummary->setText(tr("先选中要确认的报警行（或点「全部确认」）"));
+        return;
+    }
+    QJsonObject body;
+    body[QStringLiteral("names")] = names;
+    req(S(proto::Service::AckAlarms), body, [this](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            m_alarmSummary->setText(
+                tr("确认失败：%1").arg(r.value(QStringLiteral("message")).toString()));
+            return;
+        }
+        refreshAlarms();
+    });
+}
+
+void DeviceManager::ackAllAlarms()
+{
+    if (!m_client.IsConnected()) return;
+    QJsonObject body;
+    body[QStringLiteral("all")] = true;
+    req(S(proto::Service::AckAlarms), body, [this](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            m_alarmSummary->setText(
+                tr("确认失败：%1").arg(r.value(QStringLiteral("message")).toString()));
+            return;
+        }
+        refreshAlarms();
+    });
 }
 
 // ===========================================================================
@@ -2025,7 +3898,8 @@ QWidget* DeviceManager::buildInfoPage()
 // 占位页
 // ===========================================================================
 QWidget* DeviceManager::buildPlaceholderPage(const QString& title,
-                                             const QString& why)
+                                             const QString& why,
+                                             const QString& note)
 {
     auto* page = new QWidget(this);
     auto* lay = new QVBoxLayout(page);
@@ -2040,16 +3914,19 @@ QWidget* DeviceManager::buildPlaceholderPage(const QString& title,
 
     auto* body = new QLabel(why, page);
     body->setWordWrap(true);
-    auto* note = new QLabel(
-        tr("该分组暂未实现：LA1 协议能力表中没有对应服务码。"
-           "可在\"通信设置\"页查看本 runtime 实际提供的能力。"),
-        page);
-    note->setObjectName(QStringLiteral("hintLabel"));
-    note->setWordWrap(true);
-
     lay->addWidget(head);
     lay->addWidget(body);
-    lay->addWidget(note);
+
+    // 第三行是"为什么这样定"的理由，由调用方给：以前这里写死了一句"该分组
+    // 暂未实现：LA1 能力表里没有对应服务码"，对 PLC shell 是**假账** ——
+    // 那条通道是裁定不做，不是漏做（见 CODESYS 未对齐盘点 §2.6）。
+    if (!note.isEmpty()) {
+        auto* noteLabel = new QLabel(note, page);
+        noteLabel->setObjectName(QStringLiteral("hintLabel"));
+        noteLabel->setWordWrap(true);
+        lay->addWidget(noteLabel);
+    }
+
     lay->addStretch();
     return page;
 }
@@ -2607,6 +4484,16 @@ void DeviceManager::opcUaDisconnect() { m_opcUa.Disconnect(); }
 
 void DeviceManager::refreshOpcUaNodes()
 {
+    // 每次浏览领一个号：连接成功会自动浏览一次，用户点「浏览节点」又是一次，
+    // 两次并发时**后发起的**才是用户想看的，先发起的那次结果直接丢掉
+    // （否则它会先清表再重填，把用户已经选中的行连选中态一起抹掉）。
+    const int gen = ++m_uaBrowseGen;
+    // 重填后按 nodeId 选回原来那一行：后台刷新不该改变"我正看着哪个节点"。
+    QString keep;
+    if (const int r = m_uaNodes->currentRow(); r >= 0) {
+        if (const QTableWidgetItem* it = m_uaNodes->item(r, kUaNodeId))
+            keep = it->text();
+    }
     m_uaNodes->setRowCount(0);
     if (!m_opcUa.IsConnected()) {
         m_uaResult->setText(tr("OPC UA 未连接，请先连接端点。"));
@@ -2620,7 +4507,8 @@ void DeviceManager::refreshOpcUaNodes()
     m_uaResult->setText(tr("浏览中…"));
 
     m_opcUa.Browse(m_uaRoot,
-        [this](bool ok, const QVariant& v, const QString& err) {
+        [this, gen, keep](bool ok, const QVariant& v, const QString& err) {
+            if (gen != m_uaBrowseGen) return;   // 已有更新的一次浏览在跑
             if (!ok) {
                 m_uaResult->setText(tr("浏览失败：%1").arg(err));
                 return;
@@ -2650,8 +4538,9 @@ void DeviceManager::refreshOpcUaNodes()
 
             auto rows = std::make_shared<QList<QStringList>>();
             auto counter = std::make_shared<int>(groups.size());
-            auto finish = [this, rows, counter, meta] {
+            auto finish = [this, rows, counter, meta, gen, keep] {
                 if (--(*counter) != 0) return;
+                if (gen != m_uaBrowseGen) return;   // 已被更新的一次浏览取代
                 std::sort(rows->begin(), rows->end());
                 m_uaNodes->setRowCount(0);
                 for (const QStringList& row : *rows) {
@@ -2659,6 +4548,16 @@ void DeviceManager::refreshOpcUaNodes()
                     m_uaNodes->insertRow(r);
                     for (int c = 0; c < row.size(); ++c)
                         m_uaNodes->setItem(r, c, new QTableWidgetItem(row[c]));
+                }
+                // 选回刷新前那一行（节点不在了就不选，别乱指）
+                if (!keep.isEmpty()) {
+                    for (int r = 0; r < m_uaNodes->rowCount(); ++r) {
+                        const QTableWidgetItem* it = m_uaNodes->item(r, kUaNodeId);
+                        if (it != nullptr && it->text() == keep) {
+                            m_uaNodes->selectRow(r);
+                            break;
+                        }
+                    }
                 }
                 m_uaResult->setText(tr("共 %1 个节点（%2 可写）")
                                         .arg(m_uaNodes->rowCount())
@@ -2816,4 +4715,396 @@ QString DeviceManager::ipRowText(QSpinBox* const row[4])
         .arg(row[1]->value())
         .arg(row[2]->value())
         .arg(row[3]->value());
+}
+
+// ===========================================================================
+// 用户与组（身份）
+// ===========================================================================
+namespace {
+
+// 用户编辑框：新增用户（名字可填）与改口令（名字/组只读）共用一个形态。
+// 组下拉的选项来自设备的 GetUsers（固定四档），不在界面上另写一份 —— 两处各写
+// 一份，迟早出现"界面能选、设备不认"的组名。
+class UserEditDialog : public QDialog {
+public:
+    UserEditDialog(QWidget* parent, const QString& title,
+                   const QVector<QPair<QString, QString>>& groups, const QString& name,
+                   const QString& group, bool nameEditable)
+        : QDialog(parent)
+    {
+        setWindowTitle(title);
+        auto* form = new QFormLayout;
+        // 这个对话框是用户页的一部分，译文统一挂在 DeviceManager 上下文下
+        // （QDialog 子类的 tr() 会落到 UserEditDialog 上下文，英文界面会漏回中文）。
+        m_name = new QLineEdit(name, this);
+        m_name->setReadOnly(!nameEditable);
+        form->addRow(DeviceManager::tr("用户名"), m_name);
+        m_group = new QComboBox(this);
+        for (const auto& g : groups) m_group->addItem(g.second, g.first);
+        if (!group.isEmpty()) {
+            const int idx = m_group->findData(group);
+            if (idx >= 0) m_group->setCurrentIndex(idx);
+        }
+        m_group->setEnabled(nameEditable);   // 改组走表格里的"组"列，不在这里改
+        form->addRow(DeviceManager::tr("组"), m_group);
+        m_pass = new QLineEdit(this);
+        m_pass->setEchoMode(QLineEdit::Password);
+        m_pass->setPlaceholderText(DeviceManager::tr("至少 4 个字符"));
+        form->addRow(DeviceManager::tr("口令"), m_pass);
+
+        auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+        connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        auto* lay = new QVBoxLayout(this);
+        lay->addLayout(form);
+        lay->addWidget(bb);
+        resize(380, 170);
+    }
+    QString Name() const { return m_name->text().trimmed(); }
+    QString Group() const { return m_group->currentData().toString(); }
+    QString Password() const { return m_pass->text(); }
+
+private:
+    QLineEdit* m_name{nullptr};
+    QComboBox* m_group{nullptr};
+    QLineEdit* m_pass{nullptr};
+};
+
+// 用户表"组"列现在是下拉框：取 id 时先看单元格控件，再看普通 item。
+// 两处都读会让"界面显示 A、下发 B"这类错有机会发生，所以只留这一个入口。
+QString UserGroupAt(const QTableWidget* table, int row)
+{
+    if (table == nullptr || row < 0) return QStringLiteral("Guest");
+    if (auto* cb = qobject_cast<QComboBox*>(table->cellWidget(row, 1)))
+        return cb->currentData().toString();
+    return QStringLiteral("Guest");
+}
+
+}  // namespace
+
+QWidget* DeviceManager::buildUsersPage()
+{
+    auto* page = new QWidget;
+    auto* lay = new QVBoxLayout(page);
+
+    m_loginState = new QLabel(page);
+    QFont lf = m_loginState->font();
+    lf.setBold(true);
+    m_loginState->setFont(lf);
+    lay->addWidget(m_loginState);
+
+    m_userHint = new QLabel(page);
+    m_userHint->setWordWrap(true);
+    lay->addWidget(m_userHint);
+
+    auto* btns = new QHBoxLayout;
+    auto* addBtn = new QPushButton(tr("添加用户…"), page);
+    auto* passBtn = new QPushButton(tr("改口令…"), page);
+    auto* delBtn = new QPushButton(tr("删除用户"), page);
+    auto* refreshBtn = new QPushButton(tr("刷新"), page);
+    btns->addWidget(addBtn);
+    btns->addWidget(passBtn);
+    btns->addWidget(delBtn);
+    btns->addStretch(1);
+    btns->addWidget(refreshBtn);
+    lay->addLayout(btns);
+
+    m_users = MakeTable({tr("用户名"), tr("组"), tr("启用"), tr("口令")}, page);
+    m_users->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_users->setSelectionMode(QAbstractItemView::SingleSelection);
+    lay->addWidget(m_users, 2);
+
+    auto* grpCap = new QLabel(tr("组与权限（固定四档）"), page);
+    QFont gf = grpCap->font();
+    gf.setBold(true);
+    grpCap->setFont(gf);
+    lay->addWidget(grpCap);
+    // 表头写「组权限」而不是「权限」：后者已被 OPC UA 节点表当作"访问级别"用掉了
+    // （同一个源串只能有一份译文，否则英文界面里这列表头会变成 Access）。
+    m_groups = MakeTable({tr("组"), tr("组权限")}, page);
+    m_groups->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_groups->horizontalHeader()->setStretchLastSection(true);
+    lay->addWidget(m_groups, 1);
+
+    auto* note = new QLabel(
+        tr("权限由组决定：管理员可改设备设置与用户表；开发者可下载程序、强制变量；"
+           "操作员可启停与写变量；访客只能查看。修改用户表需要管理权限，"
+           "且设备要求至少保留一个启用中的管理员。"), page);
+    note->setWordWrap(true);
+    lay->addWidget(note);
+
+    connect(addBtn, &QPushButton::clicked, this, &DeviceManager::addUser);
+    connect(passBtn, &QPushButton::clicked, this, &DeviceManager::changeUserPassword);
+    connect(delBtn, &QPushButton::clicked, this, &DeviceManager::removeUser);
+    connect(refreshBtn, &QPushButton::clicked, this, [this] { readUsers(); });
+    registerOp(addBtn);
+    registerOp(passBtn);
+    registerOp(delBtn);
+    registerOp(refreshBtn);
+
+    updateLoginLabel();
+    return page;
+}
+
+void DeviceManager::updateLoginLabel()
+{
+    if (m_loginState == nullptr) return;
+    if (!m_client.IsConnected()) {
+        m_loginState->setText(tr("未连接"));
+        return;
+    }
+    m_loginState->setText(
+        m_loginUser.isEmpty() ? tr("未登录")
+                              : tr("已登录：%1（组 %2）").arg(m_loginUser, m_loginGroup));
+}
+
+bool DeviceManager::doLogin()
+{
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        QDialog dlg(this);
+        dlg.setWindowTitle(tr("登录设备"));
+        auto* form = new QFormLayout;
+        auto* user = new QLineEdit(&dlg);
+        auto* pass = new QLineEdit(&dlg);
+        pass->setEchoMode(QLineEdit::Password);
+        form->addRow(tr("用户名"), user);
+        form->addRow(tr("口令"), pass);
+        auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+        connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        auto* lay = new QVBoxLayout(&dlg);
+        lay->addLayout(form);
+        lay->addWidget(bb);
+        dlg.resize(360, 150);
+        if (dlg.exec() != QDialog::Accepted) return false;
+        if (user->text().trimmed().isEmpty()) continue;
+
+        // 这里用嵌套事件循环等应答：登录是模态流程，把它拆成回调链会让 onHello
+        // 变成状态机，而它下面还有一屏"连接后填表"的同步代码。
+        QJsonObject reply;
+        QEventLoop loop;
+        m_client.Request(S(proto::Service::Login),
+                         QJsonObject{{QStringLiteral("user"), user->text().trimmed()},
+                                     {QStringLiteral("password"), pass->text()}},
+                         [&](const QJsonObject& r) {
+                             reply = r;
+                             loop.quit();
+                         },
+                         5000);
+        loop.exec();
+        if (reply.value(QStringLiteral("ok")).toBool()) {
+            m_client.SetSessionToken(reply.value(QStringLiteral("token")).toString());
+            m_loginUser = reply.value(QStringLiteral("user")).toString();
+            m_loginGroup = reply.value(QStringLiteral("group")).toString();
+            return true;
+        }
+        QMessageBox::warning(this, tr("登录设备"),
+                             reply.value(QStringLiteral("message"))
+                                 .toString(tr("登录失败")));
+    }
+    return false;
+}
+
+void DeviceManager::readUsers(bool warn)
+{
+    req(S(proto::Service::GetUsers), QJsonObject{},
+        [this, warn](const QJsonObject& r) {
+            if (!warn && !r.value(QStringLiteral("ok")).toBool()) return;
+            if (!requireOk(tr("读取用户表"), r)) return;
+            fillUsers(r);
+        });
+}
+
+void DeviceManager::fillUsers(const QJsonObject& r)
+{
+    // 组 id -> 显示名（设备给的固定四档）
+    QHash<QString, QString> groupName;
+    QVector<QPair<QString, QString>> groups;
+    const QJsonArray garr = r.value(QStringLiteral("groups")).toArray();
+    for (const auto& v : garr) {
+        const QJsonObject g = v.toObject();
+        const QString id = g.value(QStringLiteral("id")).toString();
+        const QString zh = g.value(QStringLiteral("zh")).toString();
+        groupName.insert(id, zh);
+        groups.append(qMakePair(id, zh));
+    }
+
+    m_groups->setRowCount(0);
+    for (const auto& v : garr) {
+        const QJsonObject g = v.toObject();
+        QStringList perms;
+        for (const auto& p : g.value(QStringLiteral("permissions")).toArray()) {
+            const QString id = p.toString();
+            // 权限 id -> 中文（与协议侧的 PermissionNames 同名同序）
+            static const QHash<QString, QString> kZh = {
+                {QStringLiteral("view"), tr("查看")},
+                {QStringLiteral("write"), tr("写变量")},
+                {QStringLiteral("force"), tr("强制")},
+                {QStringLiteral("runstop"), tr("运行/停止")},
+                {QStringLiteral("download"), tr("下载程序")},
+                {QStringLiteral("manage"), tr("管理设备")},
+            };
+            perms << kZh.value(id, id);
+        }
+        const int row = m_groups->rowCount();
+        m_groups->insertRow(row);
+        m_groups->setItem(row, 0, new QTableWidgetItem(g.value(QStringLiteral("zh")).toString()));
+        m_groups->setItem(row, 1, new QTableWidgetItem(perms.join(QStringLiteral("、"))));
+        m_groups->item(row, 0)->setData(Qt::UserRole, g.value(QStringLiteral("id")).toString());
+    }
+    m_groups->resizeColumnsToContents();
+
+    const bool enabled = r.value(QStringLiteral("enabled")).toBool();
+    m_userHint->setText(
+        enabled
+            ? tr("设备已启用用户管理：连接后必须先登录，各页按登录账号所在组的权限放行。")
+            : tr("设备未配置用户 —— 当前不设防：任何能连到该端口的人都能下载程序、"
+                 "改设备设置。建议至少建一个管理员账号。"));
+    m_userHint->setStyleSheet(enabled ? QString()
+                                      : QStringLiteral("color:#d9534f;"));
+
+    const QSignalBlocker block(m_users);
+    m_users->setRowCount(0);
+    for (const auto& v : r.value(QStringLiteral("users")).toArray()) {
+        const QJsonObject u = v.toObject();
+        const int row = m_users->rowCount();
+        m_users->insertRow(row);
+        const QString name = u.value(QStringLiteral("name")).toString();
+        m_users->setItem(row, 0, new QTableWidgetItem(name));
+        // 组列用下拉框：改一个用户的组是这一页最常做的事，走对话框太重。
+        // 选中即下发（sendUsers），失败由服务端整笔拒绝并回原因。
+        auto* grp = new QComboBox(m_users);
+        for (const auto& g : groups) grp->addItem(g.second, g.first);
+        const int gi = grp->findData(u.value(QStringLiteral("group")).toString());
+        if (gi >= 0) grp->setCurrentIndex(gi);
+        connect(grp, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { sendUsers(); });
+        m_users->setCellWidget(row, 1, grp);
+        auto* en = new QTableWidgetItem;
+        en->setFlags(en->flags() | Qt::ItemIsUserCheckable);
+        en->setCheckState(u.value(QStringLiteral("enabled")).toBool() ? Qt::Checked
+                                                                     : Qt::Unchecked);
+        m_users->setItem(row, 2, en);
+        m_users->setItem(row, 3,
+                         new QTableWidgetItem(u.value(QStringLiteral("hasPassword")).toBool()
+                                                  ? tr("已设置")
+                                                  : tr("未设置")));
+    }
+    m_users->resizeColumnsToContents();
+    updateLoginLabel();
+}
+
+void DeviceManager::sendUsers()
+{
+    QJsonArray arr;
+    for (int row = 0; row < m_users->rowCount(); ++row) {
+        const QTableWidgetItem* nameIt = m_users->item(row, 0);
+        if (nameIt == nullptr) continue;
+        const QString name = nameIt->text().trimmed();
+        if (name.isEmpty()) continue;
+        QJsonObject u{{QStringLiteral("name"), name},
+                      {QStringLiteral("group"), UserGroupAt(m_users, row)},
+                      {QStringLiteral("enabled"),
+                       m_users->item(row, 2) != nullptr &&
+                           m_users->item(row, 2)->checkState() == Qt::Checked}};
+        // 只有本次会话里设过口令的才下发 password；其余不带 = 保留设备上的原口令
+        if (m_pendingPasswords.contains(name))
+            u.insert(QStringLiteral("password"), m_pendingPasswords.value(name));
+        arr.append(u);
+    }
+    req(S(proto::Service::SetUsers), QJsonObject{{QStringLiteral("users"), arr}},
+        [this](const QJsonObject& r) {
+            if (!requireOk(tr("保存用户表"), r)) return;
+            m_pendingPasswords.clear();
+            readUsers(false);
+        });
+}
+
+void DeviceManager::addUser()
+{
+    QVector<QPair<QString, QString>> groups;
+    for (int row = 0; row < m_groups->rowCount(); ++row) {
+        if (m_groups->item(row, 0) == nullptr) continue;
+        groups.append(qMakePair(m_groups->item(row, 0)->data(Qt::UserRole).toString(),
+                                m_groups->item(row, 0)->text()));
+    }
+    if (groups.isEmpty()) {
+        QMessageBox::information(this, tr("添加用户"),
+                                 tr("还没从设备读到组列表，请先点「刷新」。"));
+        return;
+    }
+    UserEditDialog dlg(this, tr("添加用户"), groups, QString(),
+                       QStringLiteral("Guest"), true);
+    if (dlg.exec() != QDialog::Accepted) return;
+    if (dlg.Name().isEmpty()) {
+        QMessageBox::warning(this, tr("添加用户"), tr("用户名不能为空。"));
+        return;
+    }
+    if (dlg.Password().size() < 4) {
+        QMessageBox::warning(this, tr("添加用户"), tr("口令至少 4 个字符。"));
+        return;
+    }
+    const int row = m_users->rowCount();
+    m_users->insertRow(row);
+    m_users->setItem(row, 0, new QTableWidgetItem(dlg.Name()));
+    auto* grp = new QComboBox(m_users);
+    for (int g = 0; g < m_groups->rowCount(); ++g) {
+        if (m_groups->item(g, 0) == nullptr) continue;
+        grp->addItem(m_groups->item(g, 0)->text(),
+                     m_groups->item(g, 0)->data(Qt::UserRole).toString());
+    }
+    const int gi = grp->findData(dlg.Group());
+    if (gi >= 0) grp->setCurrentIndex(gi);
+    connect(grp, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { sendUsers(); });
+    m_users->setCellWidget(row, 1, grp);
+    auto* en = new QTableWidgetItem;
+    en->setFlags(en->flags() | Qt::ItemIsUserCheckable);
+    en->setCheckState(Qt::Checked);
+    m_users->setItem(row, 2, en);
+    m_users->setItem(row, 3, new QTableWidgetItem(tr("已设置")));
+    m_pendingPasswords.insert(dlg.Name(), dlg.Password());
+    sendUsers();
+}
+
+void DeviceManager::removeUser()
+{
+    const int row = m_users->currentRow();
+    if (row < 0) {
+        QMessageBox::information(this, tr("删除用户"), tr("请先选中一个用户。"));
+        return;
+    }
+    const QString name = m_users->item(row, 0) != nullptr ? m_users->item(row, 0)->text()
+                                                         : QString();
+    if (QMessageBox::question(this, tr("删除用户"),
+                              tr("确定删除用户「%1」？").arg(name),
+                              QMessageBox::Ok | QMessageBox::Cancel) != QMessageBox::Ok)
+        return;
+    m_pendingPasswords.remove(name);
+    m_users->removeRow(row);
+    sendUsers();
+}
+
+void DeviceManager::changeUserPassword()
+{
+    const int row = m_users->currentRow();
+    if (row < 0) {
+        QMessageBox::information(this, tr("改口令"), tr("请先选中一个用户。"));
+        return;
+    }
+    const QString name = m_users->item(row, 0) != nullptr ? m_users->item(row, 0)->text()
+                                                         : QString();
+    const QString group = UserGroupAt(m_users, row);
+    QVector<QPair<QString, QString>> groups;
+    if (m_groups->item(0, 0) != nullptr)
+        groups.append(qMakePair(group, m_groups->item(0, 0)->text()));
+    UserEditDialog dlg(this, tr("改口令"), groups, name, group, false);
+    if (dlg.exec() != QDialog::Accepted) return;
+    if (dlg.Password().size() < 4) {
+        QMessageBox::warning(this, tr("改口令"), tr("口令至少 4 个字符。"));
+        return;
+    }
+    m_pendingPasswords.insert(name, dlg.Password());
+    if (m_users->item(row, 3) != nullptr) m_users->item(row, 3)->setText(tr("已设置"));
+    sendUsers();
 }

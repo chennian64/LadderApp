@@ -5,6 +5,7 @@
 #include "StTokens.h"
 
 #include <QKeyEvent>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -163,6 +164,26 @@ void StEditor::focusOutEvent(QFocusEvent* e)
     // 失焦也算"敲完"：用户敲完标识符直接切去别的控件时同样该弹窗
     notifyWordCommitted(QString());
     QPlainTextEdit::focusOutEvent(e);
+}
+
+void StEditor::contextMenuEvent(QContextMenuEvent* e)
+{
+    // 标准菜单（剪切/复制/粘贴/全选/撤销重做）之外挂一条「运行到光标」：
+    // 以右键处的光标行为准。先落光标再开菜单 —— 用户右键的那一行就是他心里
+    // "跑到这儿"的那一行，沿用旧光标会停到别处去。
+    QMenu* menu = createStandardContextMenu();
+    menu->addSeparator();
+    QAction* rtc = menu->addAction(tr("运行到光标"));
+    rtc->setStatusTip(tr("从当前位置继续，停在光标行（一次性断点，不进断点表）"));
+    const QTextCursor c = cursorForPosition(e->pos());
+    QAction* chosen = menu->exec(e->globalPos());
+    if (chosen == rtc) {
+        QTextCursor move = textCursor();
+        move.setPosition(c.position());
+        setTextCursor(move);
+        emit runToCursorRequested();
+    }
+    delete menu;
 }
 
 int StEditor::SidebarWidth() const

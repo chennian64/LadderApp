@@ -75,11 +75,14 @@ public:
 signals:
     void breakpointsChanged();
     void pauseLineChanged(int line);
+    // 右键「运行到光标」：以右键处的光标行为准（一次性断点 + 继续，逻辑在宿主）
+    void runToCursorRequested();
     // 用户敲完一个标识符（word = 原文，line/col = 0 基文档位置）
     void wordCommitted(const QString& word, int line, int col);
 
 protected:
     void keyPressEvent(QKeyEvent* e) override;
+    void contextMenuEvent(QContextMenuEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void paintEvent(QPaintEvent* e) override;
     void focusOutEvent(QFocusEvent* e) override;

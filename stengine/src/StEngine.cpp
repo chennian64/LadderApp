@@ -138,21 +138,35 @@ bool StIsIntegerBasic(StBasicType t) {
 // time_type_name/date_type_name/tod_type_name/dt_type_name 及其缩写形式）。
 // 第 3 版的 LTIME#/LDATE#/LTOD#/LDT# 给出各自的 L* 类型身份（不再归一成短版）：
 // 归一成短版会让 `t : LTIME; t := LTIME#5s;` 在赋值的同型检查处两头对不上。
+namespace {
+struct TimePrefixEnt { const char* text; StBasicType id; };
+const TimePrefixEnt kTimePrefixes[] = {
+    {"T", StBasicType::Time},  {"TIME", StBasicType::Time},
+    {"D", StBasicType::Date},  {"DATE", StBasicType::Date},
+    {"TOD", StBasicType::Tod}, {"TIME_OF_DAY", StBasicType::Tod},
+    {"DT", StBasicType::Dt},   {"DATE_AND_TIME", StBasicType::Dt},
+    {"LTIME", StBasicType::Ltime},
+    {"LDATE", StBasicType::Ldate},
+    {"LTOD", StBasicType::Ltod},
+    {"LDT", StBasicType::Ldt},
+};
+}  // namespace
+
 StBasicType StTimeLiteralType(const std::string& typePrefix) {
-    struct Ent { const char* text; StBasicType id; };
-    static const Ent kEnts[] = {
-        {"T", StBasicType::Time},  {"TIME", StBasicType::Time},
-        {"D", StBasicType::Date},  {"DATE", StBasicType::Date},
-        {"TOD", StBasicType::Tod}, {"TIME_OF_DAY", StBasicType::Tod},
-        {"DT", StBasicType::Dt},   {"DATE_AND_TIME", StBasicType::Dt},
-        {"LTIME", StBasicType::Ltime},
-        {"LDATE", StBasicType::Ldate},
-        {"LTOD", StBasicType::Ltod},
-        {"LDT", StBasicType::Ldt},
-    };
-    for (const Ent& e : kEnts)
+    for (const TimePrefixEnt& e : kTimePrefixes)
         if (IEquals(typePrefix, e.text)) return e.id;
     return StBasicType::Unknown;
+}
+
+const std::vector<std::string>& StTimeLiteralPrefixes() {
+    // 编辑器高亮按这张表拼正则。清单只有这一份：抄第二份的话，词法认 LTIME#
+    // 而高亮不认（或反过来）谁都不会报错，只有用户看得出。
+    static const std::vector<std::string> kNames = [] {
+        std::vector<std::string> v;
+        for (const TimePrefixEnt& e : kTimePrefixes) v.push_back(e.text);
+        return v;
+    }();
+    return kNames;
 }
 
 // ---- 泛型类型层级（ANY_*）：见 StEngine.hpp 的说明 ----

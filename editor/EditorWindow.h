@@ -60,6 +60,9 @@ class MotionConfigDialog;
 class NetTopologyDialog;
 class RetainVarsDialog;
 class SymbolConfigDialog;
+class AlarmConfigDialog;
+class RecipeDialog;
+class VisualizationDialog;
 class StEditor;
 class StDebugger;
 class ProjectExplorer;
@@ -132,8 +135,8 @@ public:
     // FBD scene. Export and print share this one page-type dispatch.
     // Non-graphic pages and empty diagrams return a null pixmap; why explains.
     // keepOut：这次出图的内容保留区（源图像素坐标），打印分幅按坐标避让切线用
-    //（SceneKeepOut.h / PaginateGraph 的 keepOut 参数）。LD 侧没有导出的元素矩形表，
-    // 那一页仍是空表 = 退回像素探针判据。
+    //（SceneKeepOut.h / DrawWidget::ContentKeepOutRects / PaginateGraph 的 keepOut
+    // 参数）。空表 = 退回像素探针判据。
     QPixmap currentGraphPixmap(QString* why = nullptr,
                                QVector<QRect>* keepOut = nullptr) const;
     // 自动化/截图用：工程的 POU 名录（名字 + 语言名 "ld"/"st"/"fbd"/"sfc"/"il"）。
@@ -216,6 +219,9 @@ private:
     void openNetTopologyTab(int slave = -1);   // 网络组态（从站拓扑 + 设备目录）
     void openRetainTab();           // 掉电保持变量（RETAIN / PERSISTENT 总览）
     void openSymbolsTab();          // 符号配置（对外导出符号清单）
+    void openAlarmsTab();           // 报警配置（工程侧定义）
+    void openRecipesTab();          // 配方（读当前值 / 写设备）
+    void openVisualizationTab();    // 可视化（画面 + 在线预览）
     void closeGlobalsTab();
     void closeTasksTab();
     void closeEtherCatTab();
@@ -223,6 +229,9 @@ private:
     void closeNetTopologyTab();
     void closeRetainTab();
     void closeSymbolsTab();
+    void closeAlarmsTab();
+    void closeRecipesTab();
+    void closeVisualizationTab();
     void closeHsioTab();
     void syncConfigTabs();          // 配置页签 -> 文档（保存/检查/调试前统一拉取）
     void applyEtherCatPage();       // EtherCAT 页签 -> 文档（io 段校验 + IO 登记）
@@ -269,11 +278,43 @@ private:
 
     // ---- 设备管理器（Device 页签 + 状态栏设备指示）----
     void openDeviceManager();                        // 打开/选中 Device 页签
+    // Create the device manager (with all its signal wiring) without opening its
+    // tab. The recipe and visualization pages need the LA1 client while staying
+    // on their own tabs; the manager lives until its tab is closed.
+    DeviceManager* ensureDeviceManager();
+    // 设备对象（设备树右键）：名字进工程文件 devices 段，改完立即重建树并标脏
+    void renameDevice(int index);
+    void showDeviceProperties(int index);
+    // Replace a device: keeps its name and address, swaps the description (a shorter
+    // process image or a dropped parameter is named in the dialog, never silent).
+    void replaceDevice(int index);
+    // Device-tree object operations: several devices / applications / device repository
+    // (see the device section in ProjectDoc.hpp).
+    void addDevice();
+    void removeDevice(int index);
+    void setActiveDevice(int index);
+    void showDeviceRepository();
+    // Scan the LAN for runtimes answering the LA1 Hello (protocol unchanged). The result
+    // dialog can fill the address or add the found controller as a device.
+    void scanDevices();
+    void addApplication();
+    void removeApplication(int index);
+    void renameApplication(int index);
+    void setActiveApplication(int index);
+    // Guard before switching the loaded context (active device / active application):
+    // refuse while debugging or while a device is connected -- otherwise the program in the
+    // tabs, the connection in the device manager and the download target drift apart.
+    bool confirmSwitchLoadedContext();
     void openLibraryManager();                       // 库管理器（导入/删除/更新/创建库）
     void openNetworkConfig();                        // 网络组态（串口/网口协议 + 服务端口）
     void openMemoryConfig();                         // 记忆区（各区容量划分 + 定位变量清单）
     void closeDeviceTab();                           // 关闭 Device 页签
     void onDeviceConnectionChanged(bool up, const QString& text);
+
+    // 诊断定位的**唯一**出口：消息面板双击 / F4、设备诊断页双击都走这里。
+    // pou = POU 名（或类型页/配置页的保留名），line = 源码行（SFC/FBD 无行号，
+    // 元素定位看 element）。语言分流：ST/IL 走行号，SFC/FBD/CFC/LD 走图元 id。
+    void locateDiagnostic(const QString& pou, int line, const QString& element);
 
     // ---- 编辑器 -> 文档同步（保存/检查/调试前统一拉取）----
     void syncEditorsToDoc();
@@ -397,7 +438,8 @@ private:
                        const std::map<std::string, std::string>& text);
 
     // ---- 工具箱（右侧停靠）----
-    void showDiagnostics();                          // 设备树"故障诊断" -> 运行检查并置前消息面板
+    void showDiagnostics();                          // 设备树"故障诊断" -> 设备管理器诊断缓冲区页（GetDiag）
+    void showTrace();                                // 设备树"Trace" -> 设备管理器 Trace 页
     void showResourceUsage();                        // 设备树"资源使用表" -> 资源页签
     void openCrossRef(const QString& focusName = QString());  // 工程菜单"交叉引用表…"
 
@@ -604,6 +646,20 @@ private:
     void debugContinue();
     void debugStepCycle();
     void debugStepLine();
+    // 运行到光标（ST/IL 光标行）与画布单步到此（FBD/SFC/CFC 右键落点）：一次性断点
+    // + 继续，命中暂停或停止调试即撤。不进 gutter 与断点表 —— 用户没有"打一个点"
+    // 的动作，落了还得记得撤。本机与设备两条路同一套一次性表，各自折叠进自己的
+    // 断点下发（collectBreakpoints / sendBreakpointsToDevice）。
+    void runToCursorText();
+    void runToCursorAtLine(const QString& pou, int relLine);   // 1 基 POU 内相对行
+    bool stepToCanvasElement(const QString& pou, const QString& key, QString* why);
+    // 三张画布右键「单步到此」的共用落点（画布只交本地 id；被拒时原因进状态栏）
+    void onCanvasStepToElement(const QString& pou, const QString& key);
+    void clearOneShotRun();   // 撤一次性断点并按当前路重折（命中暂停/会话收尾）
+    bool oneShotRunActive() const
+    {
+        return !m_oneShotLines.isEmpty() || !m_oneShotElements.isEmpty();
+    }
     // free run for local simulation (CODESYS "start/continue" semantics): cyclic scan, stops only on a breakpoint hit
     void startDebugFreeRun();
     void stopDebugFreeRun();
@@ -796,6 +852,13 @@ private:
     // 符号配置页签（只读视图：每次打开/刷新按当前文档重算）
     QWidget* m_symbolsPage{nullptr};
     SymbolConfigDialog* m_symbolsW{nullptr};
+    // 产品面三件（配置随工程保存；状态/预览在设备管理器或在线轮询）
+    QWidget* m_alarmsPage{nullptr};
+    AlarmConfigDialog* m_alarmsW{nullptr};
+    QWidget* m_recipesPage{nullptr};
+    RecipeDialog* m_recipesW{nullptr};
+    QWidget* m_visuPage{nullptr};
+    VisualizationDialog* m_visuW{nullptr};
     // 本地高速IO 页签（勾选即时改控件，保存时随 syncEditorsToDoc 汇总落盘）
     QWidget* m_hsioPage{nullptr};
     LocalHsioPanel* m_hsioW{nullptr};
@@ -821,12 +884,19 @@ private:
     class SfcFlagPanel* m_sfcFlags{nullptr};
     QWidget* m_dbgPanelWidget{nullptr};
     QTableWidget* m_dbgVars{nullptr};
+    // 监视表达式（CODESYS 监视窗口 Watch 1..4 的对应物）：任意只读表达式，
+    // 排在监视表最上面。只在本会话内保存，不进工程文件 —— 它是"看一眼"的工具，
+    // 不是程序的一部分（进工程会变成又一份要维护的清单）。
+    class QLineEdit* m_watchExprInput{nullptr};
+    QStringList m_watchExprs;
     QLabel* m_dbgState{nullptr};
     QAction* m_actStart{nullptr};
     QAction* m_actContinue{nullptr};
     QAction* m_actStep{nullptr};
     QAction* m_actStepLine{nullptr};
     QAction* m_actStop{nullptr};
+    // 运行到光标（一次性断点 + 继续；ST/IL 光标行，画布上等价物是各画布右键的"单步到此"）
+    QAction* m_actRunToCursor{nullptr};
     // 断点（转发给 LD 页 ProcessMenu，本窗口不持有断点模型）
     QAction* m_actBpToggle{nullptr};
     QAction* m_actBpDisable{nullptr};
@@ -836,6 +906,11 @@ private:
     QPushButton* m_btnStepLine{nullptr};
     QPushButton* m_btnStop{nullptr};
     StDebugger* m_dbg{nullptr};
+    // 一次性断点（运行到光标 / 画布单步到此）：文档行与画布元素两把钥匙，命中暂停或
+    // 停止调试即撤。故意不做成"真断点"——gutter 与断点表里出现一个用户没打过的点，
+    // 下次会话它还在，而"运行到光标"从来都是一次性的。
+    QSet<int> m_oneShotLines;
+    QHash<QString, QStringList> m_oneShotElements;
     long long m_dbgCycle{0};
     QTimer m_dbgRunTimer;                          // free-run driver (the beat only paces UI refresh)
     QElapsedTimer m_dbgRunClock;                   // wall clock aligned to the interpreter clock (1ms/tick)

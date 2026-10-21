@@ -1,16 +1,24 @@
 #pragma once
 // common 模块：IEC 61131-3 工程文件（.ldproj）读写、POU 对象模型。
-// format 3：POU 化多语言工程 —— POUs（PROGRAM/FUNCTION_BLOCK/FUNCTION ×
-// LD/ST/IL/FBD/SFC）+ 全局变量 + 任务配置 + EtherCAT 配置；LD 为正式 POU
-// 语言（可建多个梯形图 PROGRAM），每个 LD POU 自带 ladder 源与 ir 编译产物。
+// format 6：每台设备一套上下文 —— 未激活设备在文件里带自己的应用表（全部是程序快照）
+// 与 I/O 组态（io/ethercat/network/memory/localHsio）；活动设备仍用根字段，任何时刻
+// 只有一份可写的活文档。
+// format 5：设备树对象化 —— 设备表可多台（一台活动设备 = 下载目标）、应用可多个
+// （一台装载、其余存程序快照）；设备描述来自设备存储库（见 DeviceRepository.hpp）。
+// format 4：ethercat 增轴缩放/轴组/凸轮表；format 3：POU 化多语言工程 —— POUs
+// （PROGRAM/FUNCTION_BLOCK/FUNCTION × LD/ST/IL/FBD/SFC）+ 全局变量 + 任务配置 +
+// EtherCAT 配置；LD 为正式 POU 语言（可建多个梯形图 PROGRAM）。
 // format 2 兼容读取（顶层 ladder + st 文本数组）→ 顶层 ladder 迁移为首个
 // "Main" LD POU + ST 文本映射为 ST POU。
 // 纯 C++17，仅依赖 STL + nlohmann/json（无 Qt —— UI 与实现分离）。
+#include <cstddef>   // std::size_t（报警存储容量换算）
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
+#include "ladderapp/common/DeviceRepository.hpp"  // DeviceTypeInfo / DeviceTypes()
 #include "ladderapp/common/IoBoard.hpp"   // IoMapEntry：映射条目与运行期共用一份定义
 #include "ladderapp/common/IrModel.hpp"
+#include "ladderapp/common/LibraryVersion.hpp"   // LibraryDep：库依赖（见其头注释）
 
 namespace ladderapp {
 
@@ -176,8 +184,22 @@ MemberSynthesis SynthesizeMemberPous(const ProjectDoc& doc);
 void PrependOwnerInitBlock(std::vector<IrOp>& body, const std::string& owner,
                            const std::vector<VarDecl>& ownerVars);
 
-// 循环任务：按 intervalUs 周期（0=跟随 ethercat.cycleUs）依序执行 pous 中的
-// PROGRAM；priority 仅用于排序展示，v1 执行顺序 = 任务列表顺序 + 任务内声明顺序。
+// 任务类型（对齐 CODESYS 任务配置的五种）。**数值落盘**，一旦发布不得重排 ——
+// 旧工程 JSON 存的就是这个数，重排会把"事件任务"静默读成"自由运行"。
+enum class TaskType : int {
+    Cyclic = 0,         // 按 intervalUs 周期到期（0 = 跟随 ethercat.cycleUs）
+    Freewheeling = 1,   // 自由运行：每个基周期都跑一次，排在所有到期任务之后
+    Event = 2,          // 事件：eventVar 的上升沿触发一次
+    ExternalEvent = 3,  // 外部事件：由任务服务触发（ST 的 t.START()），即旧的 single
+    Status = 4,         // 状态：应用状态切到 RUN 时触发一次（初始化用）
+};
+// 落盘名（小写）："cyclic" / "freewheeling" / "event" / "external" / "status"
+const char* TaskTypeName(TaskType t);
+// 解析落盘名（大小写不敏感）。未知名字返回 false —— 由调用方点名报错，不静默落默认。
+bool TaskTypeFromName(const std::string& s, TaskType& out);
+
+// 任务：按 type 决定何时激活，激活时依序执行 pous 中的 PROGRAM；
+// priority 只决定同一拍内谁先跑（单线程协作式，没有真抢占）。
 struct TaskConfig {
     std::string name = "MainTask";
     int intervalUs = 0;
@@ -187,11 +209,19 @@ struct TaskConfig {
     //（与本轮之前那条限频告警同一根线，区别是现在真的会停）。放在 pous 之后是
     // 为了让既有的 {"名字", 周期, 优先级, {"段"}} 位置初始化照旧可用。
     int watchdogUs = 0;
-    // SINGLE 任务（IEC 61131-3 的事件触发任务）：不按周期到期，由 ST 里的
-    // T.START() 触发一次。事件源原文只在 CONFIGURATION 文本里存台账（TaskConfig
-    // 这一层不需要：触发通道是任务服务，不是事件名）。放在最后是同样的位置初始化
-    // 兼容考虑。
-    bool single = false;
+    // 任务类型。旧字段 single（bool）已并入本字段：读盘时 single=true 等价于
+    // ExternalEvent。之所以不留一个并行的 bool，是因为"两个字段说同一件事"
+    // 迟早会分叉（改了一个忘了另一个），这里只认 type 一个事实源。
+    TaskType type = TaskType::Cyclic;
+    // Event 类型的触发变量（BOOL，上升沿触发）。空 = 配置无效，装载期点名。
+    std::string eventVar;
+    // 看门狗使能。false = 只记耗时、不判超时（对侧 Task 配置的 Enable 勾选框）。
+    bool watchdogEnable = true;
+    // 看门狗灵敏度：连续超时多少次才真正转入 ERROR（1 = 第一次就转）。
+    // 对侧的 Sensitivity 语义未反编译取证，这里取"连续超时次数"这个能说清的读法。
+    int watchdogSensitivity = 1;
+
+    bool IsExternalEvent() const { return type == TaskType::ExternalEvent; }
 };
 
 // 工程引用的库（.ldlib，见 LibraryDoc.hpp）。导入采用 CODESYS 的"导入"语义：
@@ -202,6 +232,8 @@ struct LibraryRef {
     std::string version;
     std::string vendor;
     std::string file;                   // 来源 .ldlib 路径
+    std::string constraint;             // 版本约束（"" = 任意；见 LibraryVersion.hpp）
+    std::vector<LibraryDep> dependencies;  // 该库声明依赖的库（导入时校验、展示用）
     std::vector<std::string> pous;      // 从该库导入的 POU 名
     std::vector<std::string> types;     // 从该库导入的 TYPE 名
     std::vector<std::string> globals;   // 从该库导入的全局变量名
@@ -544,6 +576,571 @@ struct LocalHsioConfig {
     bool YClaimedByPwm(int i) const;
 };
 
+// 符号配置：对外导出符号的**选择性导出**（对齐 CODESYS 的 Symbol Configuration）。
+//
+// 立场没变，别在这里读成"第二份清单"：符号清单仍然是 VisibleVarDecls 按声明现算的
+// 那一份，本结构只记"哪几个**不**导出"。三个后果都是刻意的：
+//   · 段不存在（exclude 为空）= 全导出 —— 老工程与回归夹具的字节、行为都不变；
+//   · 新加的声明默认仍然导出（"声明即事实源"这条不破）；
+//   · 派生名（FB 实例前缀、FBD 定时器状态槽）不在 VisibleVarDecls 里，也就不会被
+//     这份 exclude 误伤 —— 换成白名单的话，用户第一次勾选时它们会静默从 OPC UA 消失。
+//
+// 作用面**只有对外发布通道**：OPC UA 的 Vars 节点，以及 LA1 GetMap 的 opcua.nodes
+//（那就是同一份节点表的镜像）。不作用面：
+//   · 程序可见性 / 编译 / 监视表 —— 勾掉一个符号不能让它变得"没声明"；
+//   · LA1 GetVars —— 那是监控通道，不是对外发布面；
+//   · Modbus 地址表 —— 地址按声明序**连续编址**，勾掉一个会让后面全体前移，
+//     等于让现场固化的地址失效（对侧符号配置也不管 Modbus 映射）。
+//
+// 读写权限（readOnly / readWrite）同属这一页，作用面同样只有 OPC UA 节点：
+//   · 两个名单都不含 = **按类型**（字符串族只读，其余可读可写）—— 这是批 P 的行为，
+//     不能因为加了这一列就悄悄变宽或变窄；
+//   · 名单里点名 = 覆盖按类型的推断。想"只给看不给写"就把数值量列进 readOnly，
+//     想"让上位机写字符串"就列进 readWrite（写回调支持字符串，按声明容量截断）；
+//   · 同名同时出现在两个名单里是**文件坏了**（自相矛盾），装载期整份拒绝并点名。
+// 子符号（结构体成员 / 数组元素）按完整路径点名（"G_S.A" / "G_ARR[3]"）；
+// 只点名根（"G_S"）时对它的全部叶子生效 —— 见 SymbolAccessOf 的向上查找。
+struct SymbolExportConfig {
+    std::vector<std::string> exclude;    // 明确不导出的符号名（大小写不敏感比较）
+    std::vector<std::string> readOnly;   // 强制只读（覆盖按类型的推断）
+    std::vector<std::string> readWrite;  // 强制可写（含字符串族）
+    bool IsDefault() const {
+        return exclude.empty() && readOnly.empty() && readWrite.empty();
+    }
+};
+
+// 一个符号在 OPC UA 侧的读写权限。
+//   Auto      = 按声明的 IEC 类型推断（字符串族只读，其余可读可写）
+//   ReadOnly  = readOnly 名单点名
+//   ReadWrite = readWrite 名单点名
+enum class SymbolAccess { Auto = 0, ReadOnly = 1, ReadWrite = 2 };
+
+// 名字是否属于字符串族（STRING/WSTRING/LSTRING/CHAR/WCHAR，大小写不敏感）。
+// 这是"默认只读"的唯一判据：OPC UA 的形态映射与权限推断都从它走，别再各写一份
+// 前缀比较（此前 ShapeOfType 漏了 LSTRING，正是两份清单漂移的后果）。
+bool IsStringIecType(const std::string& type);
+
+// 符号的权限来源：先按完整名精确查两个名单，再按**根名**（第一个 '.' 或 '[' 之前）
+// 查 —— "G_S" 上的覆盖对 "G_S.A" 生效，否则用户给结构体设一次只读就还要逐个成员再设。
+SymbolAccess SymbolAccessOf(const ProjectDoc& doc, const std::string& name);
+
+// 生效的写权限：Auto 时按类型推（字符串族只读），否则听名单。
+bool IsSymbolWritable(const ProjectDoc& doc, const std::string& name,
+                      const std::string& type);
+
+// ---- Devices and applications (the object tree) ----
+//
+// Tree: project -> device* -> application*. A device is a controller that can be
+// downloaded to (identity + address + its own I/O configuration); an application is
+// one program inside it (POUs, tasks, libraries, alarms, recipes, visualization).
+//
+// Each device owns a complete context: the I/O configuration (process image, EtherCAT
+// topology, network nodes, memory areas, local HSIO) and its applications with their
+// programs. A new device therefore starts **empty** -- copying the program of another
+// controller would be a template feature, and a silent copy is exactly the kind of
+// surprise that ends up downloaded to a machine.
+//
+// Boundaries of this version, stated here so they cannot turn into fake features:
+//   * exactly one device is **active**: its context is the root fields of ProjectDoc
+//     and it is the download target. The other devices keep their whole context as
+//     JSON in the project file and are swapped in on activation (docs §17);
+//   * exactly one application **per device** is loaded: its program is the root fields
+//     of ProjectDoc; the others keep a program snapshot (see ApplicationInstance);
+//   * the runtime is a single RuntimeEngine: download and run target the active
+//     application of the active device. Several applications running **concurrently**
+//     on one controller is a runtime feature and is not claimed here.
+//
+// Device descriptions are not hardcoded here: they come from the device repository
+// (DeviceRepository.hpp), which is built-ins plus installed `.lddev` files.
+struct ApplicationInstance {
+    std::string name = "Application";
+    nlohmann::json program;   // null = loaded (content is in ProjectDoc's root fields)
+    bool IsLoaded() const { return program.is_null(); }
+};
+
+struct DeviceInstance {
+    std::string name = "Device";           // tree label (unique in the project)
+    std::string typeId = "ladderapp.plc";  // device description id (device repository)
+    // Parameter values. `host` / `port` are the controller's address (the device
+    // manager points at it when the device becomes active); every other key is
+    // declared by the description's parameter table (see DeviceRepository.hpp) and is
+    // checked against it.
+    nlohmann::json params = nlohmann::json::object();
+    // The device's own context while it is **not** active. The active device keeps the
+    // same data in ProjectDoc's root fields (applications + io / ethercat / network /
+    // memory / localHsio), so there is never a second writable copy. On an inactive
+    // device every application carries a snapshot -- nothing of it is live.
+    std::vector<ApplicationInstance> applications;
+    std::string activeApplication;              // name inside `applications`
+    nlohmann::json ioConfig;                    // null on the active device
+};
+
+// The project's device table: empty = an old project (or a brand-new one), which means
+// one default LadderApp controller. Does **not** modify its argument.
+std::vector<DeviceInstance> EffectiveDevices(const std::vector<DeviceInstance>& devices);
+
+// Index of the active device into EffectiveDevices(devices); 0 when unset.
+int EffectiveActiveDeviceIndex(const ProjectDoc& doc);
+
+// Device table validation (before writing to the project): non-empty, names non-empty
+// and unique (trimmed comparison), types installed in the repository, at least one PLC,
+// parameter values matching the description, and the active device (empty = first)
+// must exist and be a PLC.
+// Only the active device may keep its context in the root fields: an inactive entry
+// carrying a loaded application (or the active one carrying snapshots) is a
+// contradiction (two writable copies), so it is rejected.
+bool ValidateDevices(const std::vector<DeviceInstance>& devices,
+                     const std::string& activeName, std::string& err);
+
+// Device operations -- the single exits used by the tree and the property page. They
+// materialize an empty table first (old projects), validate the whole result, and
+// mutate `doc` **only on success**.
+// A new device starts with an empty program (one default application) and a default
+// I/O configuration; it does not copy the active device's context.
+bool AddDevice(ProjectDoc& doc, const std::string& name, const std::string& typeId,
+               std::string& err);
+bool RemoveDevice(ProjectDoc& doc, size_t index, std::string& err);
+// Renaming the active device also rewrites ProjectDoc::activeDevice.
+bool RenameDevice(ProjectDoc& doc, size_t index, const std::string& name, std::string& err);
+// Replacing a device (the tree's "replace device"): the name and the address stay,
+// every parameter the new description still declares stays, the rest is dropped, and
+// a value the new description no longer accepts is clamped to its default. `changes`
+// (optional) reports both, one line each, so the dialog can list them instead of
+// pretending nothing moved. Refused when the device's configured process image is
+// larger than the new type declares (`io.inputBytes` / `io.outputBytes`; 0 = the
+// description does not declare a limit, so nothing to check).
+bool ReplaceDevice(ProjectDoc& doc, size_t index, const std::string& typeId,
+                   std::vector<std::string>* changes, std::string& err);
+// Kept for callers that only change the type: same as ReplaceDevice without the report.
+bool SetDeviceType(ProjectDoc& doc, size_t index, const std::string& typeId,
+                   std::string& err);
+
+// Switching the active device swaps the whole device context: the current program is
+// saved into its application, the current I/O configuration into the device entry,
+// then the target device's context is parsed and applied. A broken context changes
+// nothing (the caller shows `err`).
+bool SetActiveDevice(ProjectDoc& doc, size_t index, std::string& err);
+
+// Address stored in DeviceInstance::params (`host` string / `port` 1..65535).
+// Empty host / 0 port = unset (the device manager keeps its own default).
+std::string DeviceHost(const DeviceInstance& device);
+int DevicePort(const DeviceInstance& device);
+bool SetDeviceAddress(DeviceInstance& device, const std::string& host, int port,
+                      std::string& err);
+
+// ---- Applications ----
+//
+// Several applications = one device can hold several programs, and only one of them is
+// **loaded** (compiled / downloaded / run). An application that is not loaded is a
+// complete program snapshot in the project file (POUs / tasks / libraries / alarms /
+// recipes / visualization); the loaded one is the root fields of ProjectDoc. That way
+// the hundreds of `doc.pous` sites in the editor stay as they are, and there can never
+// be two writable copies of the same program.
+std::vector<ApplicationInstance> EffectiveApplications(
+    const std::vector<ApplicationInstance>& apps);
+int EffectiveActiveApplicationIndex(const ProjectDoc& doc);
+int FindApplicationIndex(const std::vector<ApplicationInstance>& apps,
+                         const std::string& name);   // -1 when absent
+
+// Application operations. A new application starts empty (a default program snapshot).
+// Removing the active one is refused: there must always be exactly one loaded
+// application. Rename is allowed (the active name is rewritten).
+bool AddApplication(ProjectDoc& doc, const std::string& name, std::string& err);
+bool RemoveApplication(ProjectDoc& doc, size_t index, std::string& err);
+bool RenameApplication(ProjectDoc& doc, size_t index, const std::string& name,
+                       std::string& err);
+// Saves the loaded program into the current application, then loads the target one.
+// Parsing the target happens before anything is mutated; a broken snapshot changes
+// nothing (the caller shows `err`).
+bool SetActiveApplication(ProjectDoc& doc, size_t index, std::string& err);
+
+// Program snapshot helpers (used by the switch above and by the judgments). A snapshot
+// carries everything that belongs to an application and nothing that belongs to the
+// device (I/O configuration, device table).
+nlohmann::json CaptureProgram(const ProjectDoc& doc);
+bool ApplyProgram(ProjectDoc& doc, const nlohmann::json& snapshot, std::string& err);
+
+// Device-level configuration snapshot: process image, EtherCAT topology, network
+// nodes, memory areas and local HSIO. Used when the active device changes; like the
+// program snapshot, a broken snapshot must leave the document untouched.
+nlohmann::json CaptureDeviceConfig(const ProjectDoc& doc);
+bool ApplyDeviceConfig(ProjectDoc& doc, const nlohmann::json& config, std::string& err);
+
+// ---- Alarm management (minimal form) ----
+//
+// Rule: **configuration in the project, state on the device**. The project file only
+// stores "what to watch, what counts as an alarm"; active state / acknowledgement /
+// history events are runtime state and never enter the project file (same rule as the
+// Trace sample points - that is field data, not a document).
+//
+// Three conditions:
+//   digital = the variable is TRUE (BOOL contact);
+//   above   = value >= limit (analog high alarm);
+//   below   = value <= limit (analog low alarm).
+// Analog alarms use a deadband to decide when to reset: after an "above" alarm it only
+// clears once the value falls below limit - deadband, otherwise chatter around the
+// threshold would make the alarm flap and flood the history.
+enum class AlarmKind : int {
+    Digital = 0,   // the numbers are the on-disk contract; never reorder
+    Above = 1,
+    Below = 2,
+};
+const char* AlarmKindName(AlarmKind k);                    // "digital"/"above"/"below"
+bool AlarmKindFromName(const std::string& s, AlarmKind& out);  // case-insensitive
+
+// Alarm class: a **configurable object**, not a fixed severity label (CODESYS persists
+// `Priority:0..255 / Archiving / AcknowledgeMethod` per class and generates
+// SetArchiving/SetAcknowledgeMethod from it). Names are user-editable; the three classes
+// below are what CODESYS creates when an alarm configuration is added
+// (refs/codesys-alarm/alarm-object/.../EventListener.cs:471-477 - Error=10/REP_ACK,
+// Warning=30/REP, Info=100/REP). There is no built-in class lock: they are ordinary
+// classes and may be renamed or deleted. Our three ship with Archiving on (see
+// DefaultAlarmClasses for why that one value deviates).
+//
+// AcknowledgeMethod values are the ones in the opposite enum (1/2/3/6/7). What each one
+// means is documented in the AlarmManager library itself: the alarm only becomes inactive
+// after this sequence of events - Rep=[cause gone], Ack=[acknowledged],
+// RepAck=[cause gone, acknowledged], AckRep=[acknowledged, cause gone],
+// AckRepAck=[acknowledged, cause gone, acknowledged].
+enum class AlarmAckMethod : int {
+    Ack = 1,
+    Rep = 2,
+    RepAck = 3,
+    AckRep = 6,
+    AckRepAck = 7,   // the numbers are the on-disk contract; never reorder
+};
+const char* AlarmAckMethodName(AlarmAckMethod m);                  // "ack"/"rep"/...
+bool AlarmAckMethodFromName(const std::string& s, AlarmAckMethod& out);
+
+struct AlarmClassDef {
+    std::string name;                  // unique in the project (case-insensitive)
+    int priority = 100;                // 0..255, smaller = more urgent
+    bool archiving = false;            // does an event of this class go to the alarm history
+    AlarmAckMethod ack = AlarmAckMethod::Ack;
+};
+
+// 报警存储的限制方式（对侧 FileLimit 枚举，0/1/2 是 on-disk 契约）。
+enum class AlarmStorageLimit : int {
+    None = 0,
+    Count = 1,
+    Size = 2,
+};
+// 运行期内存/文件的硬上限：对侧 NoLimit 是"真不限"，我方是嵌入式进程，必须有顶。
+constexpr std::size_t kAlarmStorageHardCap = 10000;
+
+struct AlarmDef {
+    std::string name;                   // unique in the project (case-insensitive)
+    std::string message;                // display text; empty = use name
+    std::string var;                    // watched variable
+    AlarmKind kind = AlarmKind::Digital;
+    std::string className = "Error";    // references AlarmConfig::classes (case-insensitive)
+    double limit = 0.0;                 // threshold for above/below
+    double deadband = 0.0;              // analog reset deadband (>= 0)
+    int delayMs = 0;                    // how long the condition must hold (debounce)
+    bool enabled = true;
+    // 归属由容器给出：报警行住在哪个 AlarmGroupDef 里就属于哪个组（未分组另列）。
+    // 纹波抑制（对侧 Alarm.HigherPrioAlarm，[AO]Alarm.cs:61-64 + 生成码
+    // SetHigherPrioAlarm）：指向另一条报警，"当那条更高优先级的报警活动时自动确认本报警"
+    // —— 库里原话。注意它是**自动确认**，不是"让本报警不触发"。
+    std::string higherPrioName;
+    // 行级抑制表达式（对侧 Alarm.Deactivation，IEC 表达式）。求值为 TRUE 时这条报警
+    // **不会被激活**；已经活动的报警仍按自己的原因/确认序列走完，抑制不会代替消因。
+    // 依据是生成码只在 Activate 事件前查 IsDeactivated（[AO]DeactivatorGenerator.cs:42-47
+    // + AlarmGroupSTCodeGenerator.cs:527），不是"把状态清成 Normal"。
+    std::string deactivation;
+};
+
+// 报警文本列表（对侧 TextList 对象在报警组里的最小形态）：
+//   · 组拥有一个文本列表，行按报警名索引（主消息 ID = 报警名；对侧另有"附加消息
+//     ID"与独立 ID 字段，见 §40.4 的缺口）；
+//   · 每行有一列**缺省文本** + 与 `languages` 一一对应的附加语言列；
+//   · `defaultLanguage` 只描述缺省列是哪种语言（可为空 = 未标注）。
+// 这里不建独立的 TextList 工程对象/树节点：对侧组会自动生成一个文本列表并可改选
+// 已有对象；我方先把它嵌进组，选已有对象留作 §40.4。
+struct AlarmTextListRow {
+    std::string id;                    // 报警名（主消息 ID）
+    std::string text;                  // 缺省语言文本
+    std::vector<std::string> texts;    // 附加语言文本，与 languages 同序
+};
+
+struct AlarmTextList {
+    std::string defaultLanguage;       // 缺省列的语言代码（空 = 未标注）
+    std::vector<std::string> languages;  // 附加语言代码
+    std::vector<AlarmTextListRow> rows;
+    bool IsDefault() const {
+        return defaultLanguage.empty() && languages.empty() && rows.empty();
+    }
+};
+
+// 行按报警名查找（大小写不敏感；对侧 ID 也是大小写不敏感的服务键）。
+const AlarmTextListRow* FindAlarmTextRow(const AlarmTextList& list, const std::string& id);
+// 按语言取词：空 = 缺省列；匹配 defaultLanguage 走缺省列；其余按 languages 下标；
+// 行不存在或该语言为空时回落到缺省文本，再回落到 fallback（报警名）。
+std::string LocalizedAlarmText(const AlarmTextList& list, const std::string& id,
+                               const std::string& fallback, const std::string& language);
+// 校验：缺省语言非空（文本列表非空时）、语言码非空且不重复、行 ID 非空且不重复、
+// 每行的 texts 与 languages 等长。行数可以与报警数不同（多出来的行暂不消费）。
+bool ValidateAlarmTextList(const AlarmTextList& list, std::string& err);
+
+// 报警组：**容器**（对侧语义，[AO]AlarmGroupObject.cs —— 组拥有自己的报警行）。
+// "这条报警属于哪个组"因此不再存在报警行上，而是看它在哪一列里；删掉一个组 =
+// 连组里的报警行一起删。文本列表（消息按 ID 索引 + 多语言列）在本结构里；
+// 组级存储与通知动作仍留后续批次（§38.4）。
+// 寻址口径维持我方现状：报警名仍是**全工程唯一**（对侧是组内 ID 唯一），所以
+// AckAlarms/GetAlarms 不因容器化改变 —— 有意分歧，理由见 §38.1。
+struct AlarmGroupDef {
+    std::string name;
+    std::vector<AlarmDef> alarms;
+    // 组级抑制表达式（对侧 AlarmGroupObject.Deactivation）。TRUE 时组内所有行的
+    // **激活**都被门控；行自己的表达式与它是"任一为 TRUE 即抑制"（与对侧
+    // 组 FB 的 IsDeactivated + 行 Deactivator 两层查询同形）。
+    // 放在 alarms 之后：既有的 {"组名", {行...}} 聚合初始化不受影响。
+    std::string deactivation;
+    AlarmTextList textList;
+};
+
+// 报警存储的容量口径。对侧是报警存储对象上的 `FileLimit` 三档
+// （[AO]NoLimit.cs / CountRecordsLimit.cs / StorageSizeLimit.cs，Type 分别是 0/1/2，
+// 数值是 on-disk 契约），生成码把它们**统一换算成条数**交给运行时：
+// 按大小 = 每 32 KB 一块、一块 364 条、192 KB 固定开销，不足 224 KB 编译报错
+// （[AO]CodeGeneration/DatabaseFileAlarmStorageSTCodeGenerator.cs:91-127）。
+struct AlarmStorageConfig {
+    AlarmStorageLimit limit = AlarmStorageLimit::Count;
+    unsigned long long count = 500;     // limit = count：保留最近 N 条（>=1）
+    unsigned long long sizeKb = 512;    // limit = size：文件预算（>=224 KB）
+    bool IsDefault() const { return limit == AlarmStorageLimit::Count && count == 500 &&
+                                   sizeKb == 512; }
+};
+const char* AlarmStorageLimitName(AlarmStorageLimit l);           // "none"/"count"/"size"
+bool AlarmStorageLimitFromName(const std::string& s, AlarmStorageLimit& out);
+// 条数上限（运行时的环形/文件保留目标）。0 = 按对侧换算/校验规则给出的无效值。
+// 有意分歧：对侧 NoLimit 是"真不限"，我方运行期内存必须有顶，按 kAlarmStorageHardCap 收。
+std::size_t AlarmStorageRecords(const AlarmStorageConfig& c, std::size_t hardCap);
+// 对侧的大小→条数换算（块数 × 364；不足 192 KB 基础开销 = 0）
+std::size_t AlarmRecordsFromKilobytes(unsigned long long sizeKb);
+bool ValidateAlarmStorage(const AlarmStorageConfig& c, std::string& err);
+
+struct AlarmConfig {
+    std::vector<AlarmClassDef> classes;  // empty = the three defaults below
+    std::vector<AlarmGroupDef> groups;   // 组拥有自己的报警行
+    std::vector<AlarmDef> ungrouped;     // 不属于任何组的行（对侧没有这一档）
+    AlarmStorageConfig storage;          // 默认档不落盘（= 500 条）
+    bool IsDefault() const {
+        return groups.empty() && ungrouped.empty() && classes.empty() &&
+               storage.IsDefault();
+    }
+    std::size_t AlarmCount() const {
+        std::size_t n = ungrouped.size();
+        for (const auto& g : groups) n += g.alarms.size();
+        return n;
+    }
+    // 展平视图：未分组在前（老工程的行序因此不变），再按组顺序、组内顺序。
+    // 引擎与协议只吃这一份 —— 容器化因此不动 LA1。
+    std::vector<AlarmDef> FlatAlarms() const;
+    std::vector<std::string> FlatGroups() const;   // 与上同序；未分组 = 空串
+};
+// The three classes CODESYS creates with a new alarm configuration.
+std::vector<AlarmClassDef> DefaultAlarmClasses();
+// Effective class table: the project's own if any, otherwise the defaults.
+const std::vector<AlarmClassDef>& EffectiveAlarmClasses(const AlarmConfig& cfg);
+// Case-insensitive class lookup (nullptr = no such class).
+const AlarmClassDef* FindAlarmClass(const AlarmConfig& cfg, const std::string& name);
+// Case-insensitive group lookup (nullptr = no such group; empty name never matches).
+const AlarmGroupDef* FindAlarmGroup(const AlarmConfig& cfg, const std::string& name);
+// Validation: name non-empty and unique **across the whole project** (the container does
+// not relax it — that is our deliberate divergence, see §38.1), variable non-empty,
+// limit/deadband finite and deadband >= 0, delay within 0..3600000. A bad entry is named
+// by position (group + index in the project file); the caller decides whether to refuse
+// the load or just warn. Classes: identifier-shaped, unique, priority within 0..255, and
+// every alarm must reference an existing class (an alarm without a class cannot be judged
+// for acknowledgement or archiving, so it is refused rather than silently defaulted).
+// Groups likewise: identifier-shaped, unique, not the __All keyword. Since a group owns
+// its rows, an alarm can no longer name a missing group — the structure says it.
+bool ValidateAlarms(const AlarmConfig& cfg, std::string& err);
+
+// ---- Recipes ----
+//
+// As in CODESYS' Recipe Manager, a **recipe group** is a recipe definition: one
+// variable list (`params`) shared by several recipes (`values` are the value sets).
+// A recipe may leave a parameter unset (no row for it); writing then skips it. Values
+// are stored as **text**: unit/dimension agnostic, parsed on write with the same rules
+// as SetVars (BOOL takes TRUE/FALSE/0/1, numbers take decimal/16#/2#), and stored back
+// as text - the project file does not pretend to know the IEC type of a variable.
+// A group can also be exchanged as a matrix CSV file (Excel opens it directly):
+// header `Recipe,Comment,<parameter>...`, one row per recipe of that group, an empty
+// cell means the recipe does not set that parameter. A device-side recipe library and
+// automatic changeover remain out of scope (see the docs).
+struct RecipeValue {
+    std::string var;
+    std::string value;
+};
+struct RecipeDef {
+    std::string name;                   // unique inside its group (case-insensitive)
+    std::string comment;
+    std::vector<RecipeValue> values;
+};
+struct RecipeParam {
+    std::string var;                    // variable path (unique in the group, case-insensitive)
+    std::string comment;                // optional unit / description
+    std::string min;                    // optional numeric lower bound (empty = none)
+    std::string max;                    // optional numeric upper bound (empty = none)
+};
+// CODESYS Recipe Manager "Write recipe" options: neither selected = write as-is,
+// "limit variable to min/max" = clamp, "do not write variables when out of range" =
+// block the whole write (the controller keeps its current values).
+enum class RecipeRangePolicy : int {
+    WriteAsIs = 0,
+    ClampToLimit = 1,
+    BlockWrite = 2,
+};
+std::string RecipeRangePolicyName(RecipeRangePolicy policy);
+bool RecipeRangePolicyFromName(const std::string& name, RecipeRangePolicy& out);
+struct RecipeGroup {
+    std::string name;                   // unique in the project (case-insensitive)
+    std::vector<RecipeParam> params;    // shared variable list (the definition)
+    std::vector<RecipeDef> recipes;     // value sets; recipe names unique inside the group
+};
+struct RecipeConfig {
+    std::vector<RecipeGroup> groups;
+    std::string activeGroup;            // selected group (display only; empty = none)
+    std::string active;                 // selected recipe inside activeGroup (empty = none)
+    RecipeRangePolicy rangePolicy = RecipeRangePolicy::WriteAsIs;
+    bool IsDefault() const {
+        return groups.empty() && activeGroup.empty() && active.empty() &&
+               rangePolicy == RecipeRangePolicy::WriteAsIs;
+    }
+};
+bool ValidateRecipes(const RecipeConfig& cfg, std::string& err);
+bool ValidateRecipeGroup(const RecipeGroup& group, std::string& err);
+// Find by name (case-insensitive); returns -1 when absent
+int FindRecipeGroupIndex(const RecipeConfig& cfg, const std::string& name);
+int FindRecipeIndex(const RecipeGroup& group, const std::string& name);
+int FindRecipeParamIndex(const RecipeGroup& group, const std::string& var);
+// Group-level parameter edits keep every recipe consistent: rename re-keys values in
+// every recipe, remove prunes them, add appends an unset parameter.
+bool AddRecipeParam(RecipeGroup& group, RecipeParam param, std::string& err);
+bool RenameRecipeParam(RecipeGroup& group, const std::string& oldVar,
+                       const std::string& newVar, std::string& err);
+bool RemoveRecipeParam(RecipeGroup& group, const std::string& var);
+// Apply the project's out-of-range policy to one recipe. The result always carries the
+// values to send (clamped when the policy asks for it); `ok == false` means the whole
+// write must be refused and `error` names the first offending parameter. Bounds are
+// numeric (decimal/exponent text); a value that does not parse as a number (BOOL or a
+// string) has no numeric range to check and is passed through.
+struct RecipeRangeResult {
+    bool ok = true;
+    int clamped = 0;
+    std::vector<RecipeValue> values;
+    std::string error;
+};
+RecipeRangeResult ApplyRecipeRangePolicy(const RecipeGroup& group, const RecipeDef& recipe,
+                                         RecipeRangePolicy policy);
+// Matrix CSV exchange for ONE group (a group owns the parameter list, so it is the
+// natural exchange unit; the CSV carries no group name). Header:
+// `Recipe,Comment,param...` (the Comment column is optional on import; columns are the
+// group's parameter order on export). Fields are RFC 4180 quoted, rows end with CRLF
+// (no BOM - the caller writes one when needed). Import requires at least one recipe
+// row, rejects duplicate/empty parameter columns, then validates the group body;
+// `out` is only written on success and its name is left empty (the caller merges it
+// into the group it imported into).
+std::string RecipesToCsv(const RecipeGroup& group);
+bool RecipesFromCsv(const std::string& text, RecipeGroup& out, std::string& err);
+
+// ---- Trace (sampling object) ----
+//
+// The definition belongs to the **application** (as in CODESYS: Trace is an object under
+// Application) and is saved with the project; sampled points, armed/triggered state and
+// the live buffer stay on the device. A default (empty) object is not serialized, so old
+// projects keep their exact bytes. The runtime clamps the same ranges when a config is
+// pushed; the project rejects out-of-range values at load instead of silently changing
+// what the user asked to record.
+struct TraceSettings {
+    std::vector<std::string> vars;      // sampled variables (column order)
+    int decimation = 1;                 // sample every N base cycles
+    int capacity = 1024;                // ring capacity in points
+    std::string triggerVar;             // empty = record immediately
+    std::string triggerEdge = "none";   // none/rising/falling/change/above/below/equal
+    double triggerLevel = 0.0;          // threshold for above/below/equal
+    double triggerTolerance = 0.0;      // equality tolerance (>= 0)
+    int postTrigger = 0;                // stop after N more points (0 = keep recording)
+    bool IsDefault() const;
+};
+bool ValidateTraceSettings(const TraceSettings& t, std::string& err);
+
+// ---- Visualization (minimal form) ----
+//
+// This product does not follow WebVisu: visualization = **an editor-side page + online
+// preview** (elements bind variables, the page repaints from polled values once a device
+// is connected, a button click writes a value once). There is no runtime counterpart
+// here, hence no "page service on the device" - that is another product face and is
+// explicitly out of scope in the docs.
+//
+// Deliberately a small element set: label / lamp / button / numeric / bar / alarm table /
+// alarm banner. Enough for a shop-floor monitor panel, without turning visualization into
+// a small drawing app. The two alarm elements are fed by LA1 GetAlarms (the same live
+// state the device-manager alarm page shows), not by variables.
+enum class HmiElementType : int {
+    Label = 0,
+    Lamp = 1,
+    Button = 2,
+    Numeric = 3,
+    Bar = 4,
+    AlarmTable = 5,
+    AlarmBanner = 6,
+};
+const char* HmiElementTypeName(HmiElementType t);          // "label"/"lamp"/...
+bool HmiElementTypeFromName(const std::string& s, HmiElementType& out);
+inline bool IsAlarmHmiElement(HmiElementType t)
+{
+    return t == HmiElementType::AlarmTable || t == HmiElementType::AlarmBanner;
+}
+
+// 报警横幅取哪一条：对侧的 `VisuEnumAlarmBannerFilterCriterion` 只有两档
+// （Newest / MostImportant），不是"按组过滤"那一串；组过滤仍然用 `alarmFilter`。
+enum class HmiAlarmBannerCriterion : int {
+    Newest = 0,
+    MostImportant = 1,
+};
+const char* HmiAlarmBannerCriterionName(HmiAlarmBannerCriterion c);  // "newest"/"mostImportant"
+bool HmiAlarmBannerCriterionFromName(const std::string& s, HmiAlarmBannerCriterion& out);
+
+struct HmiElement {
+    HmiElementType type = HmiElementType::Label;
+    int x = 0, y = 0, w = 120, h = 40;  // canvas coords (page pixels, top-left origin)
+    std::string text;                   // label/button text; extra unit for numeric; alarm title/prefix
+    std::string var;                    // bound variable (may be empty for Label / alarm elements)
+    double min = 0.0, max = 100.0;      // bar range
+    int color = 0;                      // palette index (0 green / 1 red / 2 blue / 3 gray)
+    // 报警表/横幅的组过滤串（对侧 AlarmManagerToolkit 的过滤值）：逗号分隔的组名，
+    // `__All` = 所有组（含未分组），`__none` = 只显示未分组。**空串是错误**，
+    // 对侧 toolkit 对空串报 NoAlarmGroupsSelected；默认给 `__All` 而不是空。
+    std::string alarmFilter = "__All";
+    // 对侧元素库区分 live 与 history 两种模式：false = 当前活动报警，true = 历史事件。
+    bool alarmHistory = false;
+    // 只有 alarmBanner 使用；alarmTable 忽略（但保留在结构里，切换类型不用搬家）。
+    HmiAlarmBannerCriterion bannerCriterion = HmiAlarmBannerCriterion::Newest;
+};
+// 组过滤串匹配（大小写不敏感）：rowGroup 为空 = 未分组；`__All` 匹配全部，
+// `__none` 只匹配未分组，其余按逗号分隔的组名逐项比较。空串不匹配任何行
+//（装载/写回时由 ValidateAlarmGroupFilter 拒绝，这里不把错误藏成"没有报警"）。
+bool AlarmGroupFilterMatches(const std::string& rowGroup, const std::string& filter);
+// 校验：非空；逗号之间不能有空项；每项是 `__All` / `__none` 或标识符形状的组名。
+bool ValidateAlarmGroupFilter(const std::string& filter, std::string& err);
+struct HmiPage {
+    std::string name = "Main";
+    int width = 800;
+    int height = 480;
+    std::vector<HmiElement> elements;
+};
+struct VisualizationConfig {
+    std::vector<HmiPage> pages;
+    bool IsDefault() const { return pages.empty(); }
+};
+// Validation: page name non-empty and unique, size 200..4000, every element rectangle
+// fully inside the page and at least 8x8, bar range min < max, and every element except
+// a label must bind a variable.
+bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err);
+
 struct ProjectDoc {
     int format = 3;
     nlohmann::json ladder = nlohmann::json::object();  // 旧版顶层梯形图（读取迁移源；
@@ -568,7 +1165,28 @@ struct ProjectDoc {
     MemoryConfig memory;            // 记忆区划分：各区容量上限（装载期据此校验地址越界）
     std::vector<EdgeMonitorEntry> edgeMonitor;  // 微分监视器登记（可选；空 = 没用过）
     LocalHsioConfig localHsio;      // 本地高速IO 组态（全缺省不落盘，见结构体注释）
+    SymbolExportConfig symbols;     // 符号配置：对外导出符号的选择性导出（同上，全缺省不落盘）
     std::vector<LibraryRef> libraries;  // 引用的库（库管理器台账；内容已拷入 pous/stTypes）
+    // 设备表（设备树上的节点）。空 = 旧工程，按一台默认 LadderApp 控制器算
+    // （见 EffectiveDevices）；保存时为空会显式写出一台，别让"没写过"和
+    // "写过一台空的"在文件里长得一样。
+    std::vector<DeviceInstance> devices;
+    // Active device (download target) by name; empty = the first device. Written only
+    // when it is not the first device, so a single-device project keeps its old shape.
+    std::string activeDevice;
+    // Applications of the project (see ApplicationInstance). Empty = one default
+    // application whose content is the root fields below.
+    std::vector<ApplicationInstance> applications;
+    // Loaded application by name; empty = the first application.
+    std::string activeApplication;
+    // Alarms / recipes / visualization (the product-face trio; all-default is not
+    // serialized, so old projects keep their exact bytes). Configuration goes into the
+    // project, state goes to the device: only definitions live here, active state and
+    // history are runtime data.
+    AlarmConfig alarms;
+    RecipeConfig recipes;
+    VisualizationConfig visualizations;
+    TraceSettings trace;
     // 顶层未知键透传（selftest.inputs 等回归夹具段）：装载时原样收下、保存时
     // 原样写回。以前两侧都只认已知键，工程经编辑器存一轮这些段就静默蒸发。
     nlohmann::json extraKeys = nlohmann::json::object();
@@ -578,7 +1196,7 @@ struct ProjectDoc {
     // 打到消息面板；空 = 没有降级。
     std::vector<std::string> loadWarnings;
 
-    // 序列化/反序列化（LoadFromString 接受 format 2/3；SaveToString 恒写 3）
+    // 序列化/反序列化（LoadFromString 接受 format 2..6；SaveToString 恒写 6）
     std::string SaveToString(std::string* err = nullptr) const;
     static bool LoadFromString(const std::string& text, ProjectDoc& out, std::string& err);
     static bool LoadFromFile(const std::string& path, ProjectDoc& out, std::string& err);
@@ -620,5 +1238,12 @@ std::vector<std::string> AxisStatusVars(const std::string& axisName);
 // 各拼一份已经漂移过一次 —— 同一个名字在两边拿到不同类型，按位/逻辑分流与
 // "未声明变量"结论就会不一致，表现是"编辑器说通过、装载期说编不过"。
 std::vector<std::pair<std::string, std::string>> VisibleVarDecls(const ProjectDoc& doc);
+
+// 对外导出集 = VisibleVarDecls 去掉 symbols.exclude（顺序与 VisibleVarDecls 逐条一致，
+// 上位机/地址表按它对齐）。没有符号配置时与 VisibleVarDecls 完全相同。
+std::vector<std::pair<std::string, std::string>> ExportedVarDecls(const ProjectDoc& doc);
+// 单个名字是否对外导出。派生名（不在 VisibleVarDecls 里）一律算导出 ——
+// exclude 只可能点名声明表里出现过的名字，派生名不该被这份选择连坐。
+bool IsVarExported(const ProjectDoc& doc, const std::string& name);
 
 } // namespace ladderapp

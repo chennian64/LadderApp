@@ -84,7 +84,9 @@ public:
     const std::string& Protocol() const { return protocol_; }
 
 protected:
-    void Log(const std::string& msg);   // 走 RuntimeEngine::Log（环形缓冲 + stderr）
+    // 走 RuntimeEngine::Log（环形缓冲 + stdout）：类别固定为通信，source 填协议名，
+    // 上位机按类别收口时这些链路日志才分得出来是哪条总线在说话。
+    void Log(const std::string& msg);
 
     RuntimeEngine& engine_;
     std::string portId_;

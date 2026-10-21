@@ -1,0 +1,167 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+<resheader name="resmimetype"><value>text/microsoft-resx</value></resheader><resheader name="version"><value>1.3</value></resheader><resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader><resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader><data name="PositionTextExpressionToCompareWith_Text" xml:space="preserve"><value>Expression to compare with (Alarm)</value></data>
+  <data name="PositionTextComparison_Text" xml:space="preserve"><value>Comparison operator (Alarm)</value></data>
+  <data name="AlarmClassInternalEnumInputAssistantEmbeddedItemProviderHtmlDocu_Text" xml:space="preserve"><value>This enum member represents the alarm class &lt;b&gt;{0}&lt;/b&gt; within the alarm configuration using the internal ID of the alarm class.</value></data>
+  <data name="DatabaseFileAlarmStorageTemplateObjectDescription" xml:space="preserve"><value>Creates an alarm storage template</value></data>
+  <data name="PositionTextAlarmClassAcknowledgeMethod_Text" xml:space="preserve"><value>Acknowledge method (Alarm class)</value></data>
+  <data name="EventObservation_Name" xml:space="preserve"><value>Event</value></data>
+  <data name="DownloadTextlistDescription_SyncFileDescription" xml:space="preserve"><value>A Textlist referenced by an alarm group</value></data>
+  <data name="ReadingFileInfo" xml:space="preserve"><value>Reading file information from device...</value></data>
+  <data name="PositionTextRowColumn_Text" xml:space="preserve"><value>{0}, Column {1} ({2})</value></data>
+  <data name="CallNotifiable_Name" xml:space="preserve"><value>Call</value></data>
+  <data name="TextListNotFound_Error" xml:space="preserve"><value>Textlist {0} not found</value></data>
+  <data name="PositionTextLowerBoundExpression_Text" xml:space="preserve"><value>Lower bound expression (Alarm)</value></data>
+  <data name="UploadAlarmStorageInitialize" xml:space="preserve"><value>Initializing upload of alarm storage file {0}...</value></data>
+  <data name="DownloadAlarmStorage_SyncFileDescription" xml:space="preserve"><value>The alarm storage file</value></data>
+  <data name="AlarmClassInternalEnumInputAssistantItemProviderHtmlDocu_Text" xml:space="preserve"><value>This enumeration is provided by the
+alarm configuration and it used to identify the alarm classes within the alarm configuration using the internal IDs of the alarm classes.&lt;br&gt;
+It is used for the programmatic access to the currently active alarms of the alarm handler if a filter criterion using alarm classes has to be used.</value></data>
+  <data name="ImportNotEnoughColumns_Error" xml:space="preserve"><value>Not enough columns for import. Needed {0} columns. Trying to import the available data...</value></data>
+  <data name="NoAlarmClassSelected_Error" xml:space="preserve"><value>No alarm class selected</value></data>
+  <data name="NestedSubdirectory_Error" xml:space="preserve"><value>Optional subdirectory for alarm storage must be a simple directory</value></data>
+  <data name="AlarmGroupInternalEnumInputAssistantItemProviderHtmlDocu_Text" xml:space="preserve"><value>This enumeration is provided by the
+alarm configuration and it used to identify the alarm groups within the alarm configuration using the internal IDs of the alarm groups.&lt;br&gt;
+It is used for the programmatic access to the currently active alarms of the alarm handler if a filter criterion using alarm groups has to be used.</value></data>
+  <data name="AlarmStorageDefault_Name" xml:space="preserve"><value>AlarmStorage</value></data>
+  <data name="DatabaseFileAlarmStorageObjectName" xml:space="preserve"><value>Alarm storage</value></data>
+  <data name="NoTransparentColor_Error" xml:space="preserve"><value>No transparent color defined</value></data>
+  <data name="InvalidSubdirectory_Error" xml:space="preserve"><value>Invalid subdirectory for alarm storage specified. There exists already a file having the same name</value></data>
+  <data name="NoIObjectManagerUtilities2_Error" xml:space="preserve"><value>Plugin ObjectManagerUtilities is missing, resp. doesn't contain IObjectManagerUtilities2 implementation</value></data>
+  <data name="PositionTextMessageNotifiableMessage_Text" xml:space="preserve"><value>Message (Notification action detail)</value></data>
+  <data name="PositionTextTextList_Text" xml:space="preserve"><value>Textlist (Alarm group)</value></data>
+  <data name="AlarmGroupObjectName" xml:space="preserve"><value>Alarm group</value></data>
+  <data name="ImageDownload_SyncProviderName" xml:space="preserve"><value>Image Download Provider</value></data>
+  <data name="AlarmManagement" xml:space="preserve"><value>Alarm Management</value></data>
+  <data name="NoAlarmClassTemplate_Text" xml:space="preserve"><value>&lt;Create Empty&gt;</value></data>
+  <data name="AlarmStorageDownload_SyncProviderName" xml:space="preserve"><value>Alarm Storage Download Provider</value></data>
+  <data name="DatabaseFileAlarmStorageTemplateObjectName" xml:space="preserve"><value>Alarm storage template</value></data>
+  <data name="AlarmGroupEnumInputAssistantEmbeddedItemProviderHtmlDocu_Text" xml:space="preserve"><value>This enum member represents the alarm group &lt;b&gt;{0}&lt;/b&gt; within the alarm configuration</value></data>
+  <data name="AlarmEnumInputAssistantEmbeddedItemProviderHtmlDocu_Text" xml:space="preserve"><value>This enum member represents the alarm with the alarm ID &lt;b&gt;{0}&lt;/b&gt; within the alarm group &lt;b&gt;{1}&lt;/b&gt;</value></data>
+  <data name="MaxRowCountTooSmall_Error" xml:space="preserve"><value>The maximum number of rows must be at least 1</value></data>
+  <data name="AlarmClassErrorDefault_Name" xml:space="preserve"><value>Error</value></data>
+  <data name="LowerLimitObservation_Name" xml:space="preserve"><value>Lower limit</value></data>
+  <data name="AlarmInternalIds_0_ResolutionFailed" xml:space="preserve"><value>Your alarmgroup '{0}' contains alarms with internally stored ID 0. This error could not be fixed because the object is not modifiable at the moment. If you want to try this fix lateron again, please change the compiler to a value before '{1}' and back to the recent one.</value></data>
+  <data name="DownloadImage_SyncFileDescription" xml:space="preserve"><value>An image referenced by the display options of an alarm class</value></data>
+  <data name="CancelledUpdateCompilerVersionDueToStorageProfile" xml:space="preserve"><value>Updating the compiler version is not possible without an upgrade of the storage profile.</value></data>
+  <data name="UpperLimitObservation_Name" xml:space="preserve"><value>Upper limit</value></data>
+  <data name="PositionTextMaxRowCount_Text" xml:space="preserve"><value>Maximum row count</value></data>
+  <data name="MandatoryComponentEmpty_Error" xml:space="preserve"><value>Mandatory structure component needs a value to assign to</value></data>
+  <data name="PositionTextAlarmGroupDeactivation_Text" xml:space="preserve"><value>Deactivation expression (Alarm group)</value></data>
+  <data name="PositionTextSubelementDisplayOptions_Text" xml:space="preserve"><value>Display options</value></data>
+  <data name="InvalidChangeVarType_Error" xml:space="preserve"><value>Configured variable {0} has wrong type. Only numeric types and BOOL are supported</value></data>
+  <data name="NoReplacePriority_Error" xml:space="preserve"><value>Replacement within priority results in an invalid priority value</value></data>
+  <data name="PositionTextExecuteNotifiableParameters_Text" xml:space="preserve"><value>Optional parameters  (Notification action detail)</value></data>
+  <data name="DownloadAlarmStorageInitialize" xml:space="preserve"><value>Initializing download of alarm storage file {0}...</value></data>
+  <data name="AlarmClassObjectDescription" xml:space="preserve"><value>Creates an alarm class</value></data>
+  <data name="PositionTextAlarmClassPriority_Text" xml:space="preserve"><value>Priority (Alarm class)</value></data>
+  <data name="PositionTextSubelementAlarms_Text" xml:space="preserve"><value>Alarm</value></data>
+  <data name="OutOfAreaObservation_Name" xml:space="preserve"><value>Outside range</value></data>
+  <data name="PositionTextMaxFileSize_Text" xml:space="preserve"><value>Maximum file size</value></data>
+  <data name="PositionTextAlarmClassAcknowledgeSeparately_Text" xml:space="preserve"><value>Acknowledge separately (Alarm class)</value></data>
+  <data name="AlarmGroupInternalEnumInputAssistantEmbeddedItemProviderHtmlDocu_Text" xml:space="preserve"><value>This enum member represents the alarm group &lt;b&gt;{0}&lt;/b&gt; within the alarm configuration using the internal ID of the alarm group.</value></data>
+  <data name="PositionTextID_Text" xml:space="preserve"><value>ID &lt;{0}&gt;</value></data>
+  <data name="UnsupportedOperator_Error" xml:space="preserve"><value>Operator {0} is not supported by observation type {1}</value></data>
+  <data name="DownloadAlarmStorageDownload" xml:space="preserve"><value>Downloading alarm storage file {0}...</value></data>
+  <data name="DownloadAlarmConfigurationDescription_SyncFileDescription" xml:space="preserve"><value>The description of the alarm configuration</value></data>
+  <data name="PositionTextVariableNotifiableLValue_Text" xml:space="preserve"><value>LValue  (Notification action detail)</value></data>
+  <data name="NoAlarmClassesSelected_Error" xml:space="preserve"><value>No alarm class(es) selected</value></data>
+  <data name="PositionTextVariableNotifiableRValue_Text" xml:space="preserve"><value>RValue  (Notification action detail)</value></data>
+  <data name="InvalidLatchVarType_Error" xml:space="preserve"><value>Latch variable {0} has wrong type. Only numeric types and BOOL are allowed</value></data>
+  <data name="ChangeObservation_Name" xml:space="preserve"><value>Change</value></data>
+  <data name="NoReplaceAlarmID_Error" xml:space="preserve"><value>The alarm ID cannot be modified by replacing</value></data>
+  <data name="AlarmClassNotFound_Error" xml:space="preserve"><value>Referenced alarm class not found</value></data>
+  <data name="PositionTextRow_Text" xml:space="preserve"><value>Row {0}</value></data>
+  <data name="PositionTextSubelementAlarmNotificationActions_Text" xml:space="preserve"><value>Notification action</value></data>
+  <data name="AlarmGroupInternalError_ResolutionFailed" xml:space="preserve"><value>Your alarmgroup '{0}' contains inconsistent internal data which could not be fixed automatically because the object is not modifiable at the moment. If you want to try this fix lateron again, please change the compiler to a value before '{1}' and back to the recent one.</value></data>
+  <data name="AlarmClassInfoDefault_Name" xml:space="preserve"><value>Info</value></data>
+  <data name="DatabaseFileAlarmStorageObjectDescription" xml:space="preserve"><value>Creates an alarm storage</value></data>
+  <data name="ProblemWhileCreateDirectory_Error" xml:space="preserve"><value>A problem occurred when creating the subdirectory for the alarm storage. 
+Please check the following possible error reasons:
+- The subdirectory must not contain invalid characters like '/', ':', '&gt;' or '\' 
+- The subdirectory must be be too long</value></data>
+  <data name="NoAlarmStorageConfigured_Error" xml:space="preserve"><value>Alarm group &lt;{0}&gt; has no alarm storage configured, whereas alarm with ID &lt;{1}&gt; needs to be archived</value></data>
+  <data name="MinFileSizeTooSmall_Error" xml:space="preserve"><value>The maximum file size must be at least {0} KB</value></data>
+  <data name="AlarmClassTemplateObjectName" xml:space="preserve"><value>Alarm class template</value></data>
+  <data name="AlarmInternalIds_0_Resolved" xml:space="preserve"><value>There were some alarms within the alarmgroup '{0}' with internally stored ID 0. This error was resolved automatically.</value></data>
+  <data name="AlarmInternalIds_Ambiguity_ResolutionFailed" xml:space="preserve"><value>Your alarmgroup '{0}' contains an ambiguity within internally stored IDs. This ambiguity could not be fixed because the object is not modifiable at the moment. If you want to try this fix lateron again, please change the compiler to a value before '{1}' and back to the recent one.</value></data>
+  <data name="AlarmConfigurationObjectDescription" xml:space="preserve"><value>Creates an alarm configuration</value></data>
+  <data name="MessageNotifiable_Name" xml:space="preserve"><value>Message</value></data>
+  <data name="NoAlarmGroupsSelected_Error" xml:space="preserve"><value>No alarm group(s) selected</value></data>
+  <data name="DownloadAlarmStorageFinish" xml:space="preserve"><value>Finishing download of alarm storage file {0}...</value></data>
+  <data name="ImportRow_Text" xml:space="preserve"><value>row</value></data>
+  <data name="AlarmClassTemplateObjectDescription" xml:space="preserve"><value>Creates an alarm class template</value></data>
+  <data name="PositionTextOfNotificationAction_Text" xml:space="preserve"><value>{0} of notification action in row {1}</value></data>
+  <data name="EventNoACK_Error" xml:space="preserve"><value>Alarms of observation type Event must use an alarm class with acknowledge method ACK</value></data>
+  <data name="AlarmInternalIds_Ambiguity_Resolved" xml:space="preserve"><value>There was an ambiguity of internally stored IDs within the alarmgroup '{0}'. This ambiguity was resolved automatically but as a result of this, existing alarmhistories of this alarmgroup might be displayed incorrectly now.</value></data>
+  <data name="OnlyPreview_Warning" xml:space="preserve"><value>Alarms in V3.4 SP4 are only preview!</value></data>
+  <data name="AlarmClassWarningDefault_Name" xml:space="preserve"><value>Warning</value></data>
+  <data name="PositionTextHysteresis_Text" xml:space="preserve"><value>Hysteresis value (Alarm)</value></data>
+  <data name="AlarmClassObjectName" xml:space="preserve"><value>Alarm class</value></data>
+  <data name="PositionTextSubelementAdditionalParameterStructure_Text" xml:space="preserve"><value>Additional parameter structure</value></data>
+  <data name="IncompleteAlarmConfiguration_Error" xml:space="preserve"><value>Incomplete configuration of alarm</value></data>
+  <data name="TextListDownload_SyncProviderName" xml:space="preserve"><value>TextList Download Provider</value></data>
+  <data name="IncompleteConfiguration_Error" xml:space="preserve"><value>Incomplete configuration</value></data>
+  <data name="AlarmGroupEnumInputAssistantItemProviderHtmlDocu_Text" xml:space="preserve"><value>This enumeration is provided by the
+alarm configuration and it used to identify the alarm groups within the alarm configuration.&lt;br&gt;
+It is used to raise events using the following method of the alarm handler (for the 1st parameter)</value></data>
+  <data name="PositionTextState_Text" xml:space="preserve"><value>State &lt;{0}&gt;</value></data>
+  <data name="ExecuteNotSupported_Error" xml:space="preserve"><value>Execute not supported by device</value></data>
+  <data name="ImportColumn_Text" xml:space="preserve"><value>column</value></data>
+  <data name="AlarmStorageObjectNotFound_Error" xml:space="preserve"><value>Configured alarm storage not found</value></data>
+  <data name="AlarmConfigurationObjectName" xml:space="preserve"><value>Alarm configuration</value></data>
+  <data name="ReferencedImageNotFound_Error" xml:space="preserve"><value>Referenced image &lt;{0}&gt; not found</value></data>
+  <data name="NoReplaceBitmapId_Error" xml:space="preserve"><value>The Bitmap ID cannot be modified by replacing</value></data>
+  <data name="AlarmEnumInputAssistantItemProviderHtmlDocu_Text" xml:space="preserve"><value>This enumeration is provided by the
+alarm configuration and it used to identify the alarms within the alarm group &lt;b&gt;{0}&lt;/b&gt;.&lt;br&gt;
+It is used to raise events using the following method of the alarm handler (for the 2nd parameter)</value></data>
+  <data name="UploadAlarmStorageFinish" xml:space="preserve"><value>Finishing upload of alarm storage file {0}...</value></data>
+  <data name="CommonAlarmEnumInputAssistantItemProviderHtmlDocu_Text" xml:space="preserve"><value>For addtional information see method &lt;span style="font-family: monospace;"&gt;RaiseEvent&lt;/span&gt; of interface &lt;span style="font-family: monospace;"&gt;IAlarmHandler&lt;/span&gt; (library &lt;span style="font-family: monospace;"&gt;AlarmManager&lt;/span&gt;).</value></data>
+  <data name="PositionTextAlarmGroupAlarmStorage_Text" xml:space="preserve"><value>Alarm storage (Alarm group)</value></data>
+  <data name="ProblemWhileDownloadingStorageFile_Error" xml:space="preserve"><value>A problem occurred when downloading the alarm storage file. 
+Please ensure that the subdirectory is not too long.</value></data>
+  <data name="ExecuteNotifiable_Name" xml:space="preserve"><value>Execute</value></data>
+  <data name="InvalidColumnIndex_Error" xml:space="preserve"><value>The column index {0} exceeds the maximum possible column index {1}</value></data>
+  <data name="ForbiddenAreaObservation_Name" xml:space="preserve"><value>Inside range</value></data>
+  <data name="AlarmConfigurationDescriptionDownload_SyncProviderName" xml:space="preserve"><value>Alarm Configuration Description Download Provider</value></data>
+  <data name="ImportUnusedToken_Error" xml:space="preserve"><value>Unexpected (i.e. unused) value: {0}</value></data>
+  <data name="PositionTextExpression_Text" xml:space="preserve"><value>Expression to observe (Alarm)</value></data>
+  <data name="PositionTextExecuteNotifiableExecutable_Text" xml:space="preserve"><value>Executable  (Notification action detail)</value></data>
+  <data name="InvalidSubdirectoryName_Error" xml:space="preserve"><value>Optional subdirectory for alarm storage is invalid</value></data>
+  <data name="DigitalObservation_Name" xml:space="preserve"><value>Digital</value></data>
+  <data name="AlarmGroupObjectDescription" xml:space="preserve"><value>Creates an alarm group</value></data>
+  <data name="VariableNotifiable_Name" xml:space="preserve"><value>Variable</value></data>
+  <data name="PositionTextAlarmClassArchiving_Text" xml:space="preserve"><value>Archiving (Alarm class)</value></data>
+  <data name="ImportUnknownComparisonOperator_Error" xml:space="preserve"><value>Unknown comparison operator "{0}" passed. Supported operators: {1}</value></data>
+  <data name="PositionTextCallNotifiableFBInstance_Text" xml:space="preserve"><value>Function block instance  (Notification action detail)</value></data>
+  <data name="UploadAlarmStorageUpload" xml:space="preserve"><value>Uploading alarm storage file {0}...</value></data>
+  <data name="AlarmConfigurationProvider" xml:space="preserve"><value>Alarm configuration</value></data>
+  <data name="PositionTextUpperBoundExpression_Text" xml:space="preserve"><value>Upper bound expression (Alarm)</value></data>
+  </root>

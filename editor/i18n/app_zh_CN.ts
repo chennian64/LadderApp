@@ -1808,6 +1808,865 @@
         <source>写入 %1 = %2 成功</source>
         <translation type="unfinished" />
     </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>未登录</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>已登录：%1（组 %2）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>登录设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>用户名</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>口令</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>添加用户…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>添加用户</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>改口令…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>改口令</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>删除用户</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>组</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>启用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>已设置</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>未设置</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>组与权限（固定四档）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>查看</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>写变量</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>运行/停止</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>下载程序</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>管理设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>至少 4 个字符</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>读取用户表</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>保存用户表</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>口令至少 4 个字符。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>用户名不能为空。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>还没从设备读到组列表，请先点「刷新」。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>请先选中一个用户。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>确定删除用户「%1」？</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>登录失败</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>未登录，已断开</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>权限由组决定：管理员可改设备设置与用户表；开发者可下载程序、强制变量；操作员可启停与写变量；访客只能查看。修改用户表需要管理权限，且设备要求至少保留一个启用中的管理员。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>设备已启用用户管理：连接后必须先登录，各页按登录账号所在组的权限放行。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>设备未配置用户 —— 当前不设防：任何能连到该端口的人都能下载程序、改设备设置。建议至少建一个管理员账号。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>组权限</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="240" />
+        <source>报警</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3159" />
+        <source>报警发生</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3160" />
+        <source>已恢复</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2082" />
+        <location filename="../DeviceManager.cpp" line="3160" />
+        <source>已确认</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3043" />
+        <source>报警状态</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3050" />
+        <source>确认选中</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3051" />
+        <source>全部确认</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3060" />
+        <source>工程里还没有报警配置：在 Application → 报警配置 里添加（定义随工程下载到设备）。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3067" />
+        <location filename="../DeviceManager.cpp" line="3075" />
+        <source>等级</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3067" />
+        <location filename="../DeviceManager.cpp" line="3075" />
+        <source>消息</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3072" />
+        <source>报警历史</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3075" />
+        <source>事件</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3100" />
+        <source>配置 %1 条 · 活动 %2 · 未确认 %3</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3119" />
+        <source>已停用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3120" />
+        <source>活动</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3120" />
+        <source>活动 · 未确认</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3121" />
+        <source>正常</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3121" />
+        <source>已恢复 · 未确认</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3127" />
+        <source>读不到</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2058" />
+        <location filename="../DeviceManager.cpp" line="2193" />
+        <location filename="../DeviceManager.cpp" line="3122" />
+        <location filename="../DeviceManager.cpp" line="3168" />
+        <source>错误</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2057" />
+        <location filename="../DeviceManager.cpp" line="2192" />
+        <location filename="../DeviceManager.cpp" line="3122" />
+        <location filename="../DeviceManager.cpp" line="3168" />
+        <source>警告</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3164" />
+        <source>%1 ms</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3187" />
+        <source>先选中要确认的报警行（或点「全部确认」）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3195" />
+        <location filename="../DeviceManager.cpp" line="3210" />
+        <source>确认失败：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="1063" />
+        <location filename="../DeviceManager.cpp" line="1085" />
+        <source>未连接设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="1096" />
+        <source>已写入 %1 个变量</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="1100" />
+        <source>；设备上没有这些变量：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2834" />
+        <source>值 ≥ 阈值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2835" />
+        <source>值 ≤ 阈值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2836" />
+        <source>值 ≈ 阈值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2840" />
+        <source>阈值:</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2848" />
+        <source>容差:</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2854" />
+        <source>仅“值 ≈ 阈值”使用；0 = 精确相等（计数器/整数适用）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3098" />
+        <source>判定 值 ≥ 阈值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3100" />
+        <source>判定 值 ≤ 阈值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3102" />
+        <source>判定 |值 − 阈值| ≤ 容差</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3104" />
+        <source>仅“值 ≥ / ≤ 阈值”使用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2930" />
+        <source>测量游标</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2933" />
+        <source>勾选后在曲线上拖动 A / B 两条游标，下方给出 Δt 与每路差值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2935" />
+        <location filename="../DeviceManager.cpp" line="3115" />
+        <source>未启用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2946" />
+        <source>通道</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3136" />
+        <source>通道 %1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3122" />
+        <source>没有采样点</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3126" />
+        <source>Δt = %1 ms（A %2 ms → B %3 ms）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="1405" />
+        <source>扫描网段…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="1407" />
+        <source>逐个地址发一次握手（LA1 Hello），把回话的控制器列出来；不用知道 IP 就能找到它</source>
+        <translation type="unfinished" />
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2755" />
+        <source>周期(μs)</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3031" />
+        <source>未开始</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2059" />
+        <source>已保存 %1 条 -&gt; %2</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1769" />
+        <source>较新</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2193" />
+        <source>未连接设备：先在「通信设置」页连接 runtime</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2833" />
+        <source>触发变量:</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2808" />
+        <source>抽点间隔:</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2836" />
+        <source>留空 = 立即开始</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="622" />
+        <source>工程没有任务表：每扫描周期执行全部程序（无任务调度）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2106" />
+        <source>文本</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2038" />
+        <location filename="../editor/DeviceManager.cpp" line="2043" />
+        <source>保存日志</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2968" />
+        <source>采样点</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1872" />
+        <source>写入日志落盘设置</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1843" />
+        <source>单文件上限</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2926" />
+        <source>下发 Trace 配置</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2884" />
+        <source>清空</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1739" />
+        <source>描述</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2815" />
+        <source>容量:</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2827" />
+        <source>0 = 一直记到缓冲满或手动停止</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3031" />
+        <source>正在记录</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1825" />
+        <source>启用（重启后仍可回看）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2105" />
+        <source>码</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1771" />
+        <source>自动刷新</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1838" />
+        <source> 条</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1914" />
+        <source>已经是最旧的一页</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="640" />
+        <source>触发</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2800" />
+        <source>变量:</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2756" />
+        <source>激活次数</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="249" />
+        <source>Trace</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3170" />
+        <source>CSV 文件 (*.csv)</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2155" />
+        <source>确认诊断</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1831" />
+        <source>不按大小轮转</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2161" />
+        <source>清除诊断缓冲区</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2822" />
+        <source>触发后再采:</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2939" />
+        <source>曲线</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2758" />
+        <source>超时次数</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2757" />
+        <source>实际周期(μs)</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2162" />
+        <source>清空设备上的全部诊断条目？此操作不可撤销。</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2757" />
+        <source>最大(μs)</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3175" />
+        <source>无法写入 %1</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2039" />
+        <source>文本文件 (*.txt *.log);;所有文件 (*)</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1874" />
+        <source>已写入设备，立即生效</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2106" />
+        <source>次数</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1996" />
+        <source>第 %1–%2 条 / 已载入 %3 条</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1728" />
+        <source>刷新后自动滚到最新一条</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1770" />
+        <source>跳到最新</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3166" />
+        <location filename="../editor/DeviceManager.cpp" line="3169" />
+        <location filename="../editor/DeviceManager.cpp" line="3174" />
+        <source>导出 Trace 数据</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1712" />
+        <location filename="../editor/DeviceManager.cpp" line="1946" />
+        <source>&lt;所有组件&gt;</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2819" />
+        <location filename="../editor/DeviceManager.cpp" line="2826" />
+        <source> 点</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2043" />
+        <source>写不了 %1</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1726" />
+        <source>自动滚动</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2139" />
+        <source>确认全部</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2166" />
+        <source>清除诊断</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1827" />
+        <source>空 = runtime 工作目录</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2878" />
+        <source>应用配置</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2207" />
+        <source>未确认错误 %1 条 · 缓冲区 %2 条</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3033" />
+        <source> · 已触发（第 %1 拍）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1773" />
+        <source>保存...</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="627" />
+        <source>基周期 %1 μs · %2 个任务</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2140" />
+        <source>清除缓冲区</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2796" />
+        <source>采样配置</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1709" />
+        <location filename="../editor/DeviceManager.cpp" line="1739" />
+        <source>成分</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2880" />
+        <source>开始记录</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1823" />
+        <source>写到文件</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2075" />
+        <source>设备诊断缓冲区</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1739" />
+        <source>时间戳</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2886" />
+        <source>导出 CSV…</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3037" />
+        <source> · 采样点 %1 / %2</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2845" />
+        <source>变化</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="636" />
+        <source>跟随</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1722" />
+        <source>在消息中搜索</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2970" />
+        <location filename="../editor/DeviceManager.cpp" line="3064" />
+        <source>基周期</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1841" />
+        <source>目录</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1700" />
+        <location filename="../editor/DeviceManager.cpp" line="2089" />
+        <source>点掉即屏蔽这一档，再点恢复</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2757" />
+        <source>最大抖动(μs)</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2756" />
+        <source>上次(μs)</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2812" />
+        <source> 个基周期</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2750" />
+        <source>任务监视</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2096" />
+        <source>只看未确认</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2981" />
+        <source>Trace 操作</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2970" />
+        <location filename="../editor/DeviceManager.cpp" line="3064" />
+        <source>时间(ms)</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2803" />
+        <source>逗号或空格分隔，例如 Tank.Level, Pump_Run</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1845" />
+        <source>保留份数</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1847" />
+        <source>内存缓冲</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1768" />
+        <source>较旧</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2840" />
+        <source>触发条件:</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1695" />
+        <location filename="../editor/DeviceManager.cpp" line="1739" />
+        <location filename="../editor/DeviceManager.cpp" line="2084" />
+        <location filename="../editor/DeviceManager.cpp" line="2105" />
+        <source>严重性</source>
+        <translation type="unfinished"></translation>
+    </message>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 </context>
 <context>
     <name>DrawWidget</name>
@@ -4678,6 +5537,447 @@ SINGLE 与 INTERVAL 互斥；被实例化的 POU 只能是 ST PROGRAM。
         <source>工程文件：*.ldproj&lt;br/&gt;版本 0.1.0</source>
         <translation type="unfinished" />
     </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5175" />
+        <source>设备名</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5176" />
+        <source>类型</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5179" />
+        <source>厂商</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5181" />
+        <source>版本</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5143" />
+        <source>设备名：</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5143" />
+        <location filename="../EditorWindow.cpp" line="5152" />
+        <source>重命名设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5153" />
+        <source>这个设备名不能用：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5172" />
+        <location filename="../EditorWindow.cpp" line="5200" />
+        <source>设备属性</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5201" />
+        <source>设备名不能用：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="9122" />
+        <source>报警定义（随工程保存）：监视变量 / 条件 / 阈值 / 回差 / 延时 / 等级；活动状态与历史在设备管理器「报警」页</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="9159" />
+        <source>配方（随工程保存）：一组变量到目标值；可读取设备当前值，也可整车写入设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="9196" />
+        <source>可视化画面（随工程保存）：拖元素布画面、绑变量；勾「在线预览」按 500ms 轮询设备值，按钮点击写一次值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5179" />
+        <source>先停止调试</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5180" />
+        <source>正在调试。切换设备或应用会重载编辑器里的程序，先停止调试再切。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5185" />
+        <source>先断开设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5186" />
+        <source>当前已连接设备。切换设备或应用会重载编辑器里的程序，先断开连接再切。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5251" />
+        <source>（未安装：%1）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5261" />
+        <source>设备 IP 或主机名（可留空）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5262" />
+        <source>设备地址</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5266" />
+        <source>默认</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5268" />
+        <source>端口</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5297" />
+        <source>类型换不了：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5305" />
+        <source>地址不能用：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5340" />
+        <source>一台工程只有一套程序与 I/O 组态：新设备是同一份程序还能下载到的另一台控制器，插入不会复制程序。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5321" />
+        <source>设备存储库里没有可用的 PLC 类型。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5320" />
+        <location filename="../EditorWindow.cpp" line="5325" />
+        <location filename="../EditorWindow.cpp" line="5358" />
+        <source>插入设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5359" />
+        <source>插不进来：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5373" />
+        <location filename="../EditorWindow.cpp" line="5379" />
+        <source>删除设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5374" />
+        <source>从工程里删除设备「%1」？
+程序与 I/O 组态是工程级的，不受影响。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5380" />
+        <location filename="../EditorWindow.cpp" line="5457" />
+        <source>删不掉：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5392" />
+        <source>设为活动设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5393" />
+        <location filename="../EditorWindow.cpp" line="5501" />
+        <source>切不过去：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5408" />
+        <source>活动设备：%1（下载目标）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5426" />
+        <location filename="../EditorWindow.cpp" line="5432" />
+        <source>添加应用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5426" />
+        <location filename="../EditorWindow.cpp" line="5472" />
+        <source>应用名：</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5433" />
+        <source>加不进来：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5439" />
+        <source>已添加应用「%1」（未装载：右键它选「设为活动应用」切换）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5449" />
+        <location filename="../EditorWindow.cpp" line="5456" />
+        <source>删除应用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5450" />
+        <source>删除应用「%1」及其程序（POU、任务、报警、配方、画面）？
+此操作不能撤销。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5472" />
+        <location filename="../EditorWindow.cpp" line="5478" />
+        <source>重命名应用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5479" />
+        <source>这个应用名不能用：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5500" />
+        <source>切换应用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5508" />
+        <source>已装载应用「%1」</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5555" />
+        <location filename="../EditorWindow.cpp" line="5575" />
+        <location filename="../EditorWindow.cpp" line="5601" />
+        <location filename="../EditorWindow.cpp" line="5613" />
+        <source>替换设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5559" />
+        <source>当前类型</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5579" />
+        <source>换成</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5581" />
+        <source>设备名、地址与本机程序/组态都保留；新描述里没有的参数会被丢弃，超出新描述参数的默认范围的值会改回默认值。换完会列出改了什么。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5602" />
+        <source>换不了：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5607" />
+        <source>设备「%1」已替换。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5611" />
+        <source>
+以下内容跟着变了：
+%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5576" />
+        <source>设备存储库里没有另一种可换的 PLC 类型（「设备存储库…」里可以安装描述）。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5542" />
+        <source>设备已换成新描述，以下内容跟着变了：
+%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5528" />
+        <source>参数不能用：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5645" />
+        <source>每台设备有自己的程序与 I/O 组态：新设备从空白程序和默认组态起步，不复制当前设备的程序。插完右键它选「设为活动设备」开始编辑。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5679" />
+        <source>从工程里删除设备「%1」？
+它的程序（POU、任务、报警、配方、画面）与I/O 组态会一起删除，其他设备不受影响。此操作不能撤销。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5780" />
+        <location filename="../EditorWindow.cpp" line="5788" />
+        <source>扫描设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5760" />
+        <source>连接地址已填入设备管理器：%1:%2</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5796" />
+        <source>已添加设备「%1」→ %2:%3（右键它选「设为活动设备」）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="2408" />
+        <location filename="../EditorWindow.cpp" line="2421" />
+        <source>下载目标应用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="2409" />
+        <source>把哪个应用下载到设备？（未装载的先换入，再下载）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="2404" />
+        <source>（装载中）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="2404" />
+        <source>（未装载）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="2483" />
+        <source> · 应用：%1</source>
+        <translation type="unfinished" />
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="1828" />
+        <source>运行到光标</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12063" />
+        <location filename="../editor/EditorWindow.cpp" line="12094" />
+        <source>运行到光标要在调试会话里用：先在调试面板「启动调试」</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3776" />
+        <source>监视表达式已存在：%1</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12126" />
+        <source>第 %1 行没有可停的执行点（注释/空行/声明行，或该语言没有指令映射）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12152" />
+        <source>这一枚没有可停的执行点（拿不到元素标识）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3759" />
+        <location filename="../editor/EditorWindow.cpp" line="13018" />
+        <source>监视表达式</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12173" />
+        <source>这一枚没有可停的执行点（纯数据源，或展开后不独占指令）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12140" />
+        <source>运行到第 %1 行（一次性；命中即停，F5 可随时接手）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3768" />
+        <source>把表达式加进监视表（只读；右键可删除）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3840" />
+        <source>删除监视表达式 '%1'</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="13015" />
+        <source>监视表达式的求值结果</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3763" />
+        <source>例：Motor1_Speed &gt; 100  或  Axis1.Status = 3  或  N*2 + 1</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12186" />
+        <source>单步到这一枚（一次性；命中即停，F5 可随时接手）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="13014" />
+        <source>监视表达式（右键可删除）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3784" />
+        <source>已记录监视表达式 '%1'，启动调试后显示结果</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12105" />
+        <source>这一页不在调试镜像里（成员/属性页暂不支持运行到光标）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12148" />
+        <source>单步到此要在调试会话里用：先在调试面板「启动调试」</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12069" />
+        <location filename="../editor/EditorWindow.cpp" line="12083" />
+        <source>运行到光标只对 ST/IL 页签有效（以光标所在行为准）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="1832" />
+        <source>从当前位置继续，停在当前光标行（一次性断点，不进断点表）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12113" />
+        <location filename="../editor/EditorWindow.cpp" line="12159" />
+        <source>还没有可用的调试映射：先「下载」一次</source>
+        <translation type="unfinished"></translation>
+    </message>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 </context>
 <context>
     <name>EsiImportDialog</name>
@@ -5900,7 +7200,48 @@ EN 未连线时编译报错（与 LD 的 EN 口径一致）</source>
         <location filename="../FbdEditor.cpp" line="1670" />
         <source>EN/ENO 引脚上还挂着连线：先断开这些连线再卸载（拆掉引脚会把线留成悬空目标）。</source>
         <translation type="unfinished" />
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1787" />
+        <source>写入值…</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1806" />
+        <source>继续运行，停在这一枚（一次性；命中即撤，不进断点表）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1789" />
+        <source>强制值…</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1788" />
+        <source>改这一格一次：下一拍被程序或输入覆盖，不带 F 标记</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1794" />
+        <source>撤销这一格的冻结，让它回到被程序回写</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1793" />
+        <location filename="../editor/FbdEditor.cpp" line="1816" />
+        <source>释放强制</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1805" />
+        <source>单步到此</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1790" />
+        <source>冻结这一格：程序与输入都写不进去，直到释放</source>
+        <translation type="unfinished"></translation>
     </message>
+
+
+
+
+
+
+
+
 </context>
 <context>
     <name>FbdVarItem</name>
@@ -8006,6 +9347,75 @@ Select a microcontroller under the Settings menu and try again.</source>
         <location filename="../LibraryManagerDialog.cpp" line="997" />
         <source>库已保存到 %1。
 要在本工程使用，请点「添加库…」选择它。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>版本</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>版本约束</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>工程对该库记的版本约束（* = 任意）。更新库时新版本必须满足它，否则整笔拒绝 —— 约束不参与判定的话，"更新库"可以悄悄换成一个不兼容的版本。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>依赖</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>库文件里声明的依赖（导入时校验：缺失或版本不满足都会整笔拒绝）。这里显示台账当前的状态。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>缺少</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>已装载 %1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>版本不满足（已装载 %1）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>依赖环：%1 —— 环上的库没有加载顺序可言，请拆掉其中一条依赖。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>库「%1」的版本是 %2。
+
+版本约束（* = 任意，也可写 &gt;=1.2.0.0 / &lt;=2.0 / =1.2.0.0）：</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>（未写）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>约束不成立，库未导入：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>更新被拒绝：%1
+
+工程里的旧库没有改动。</source>
         <translation type="unfinished" />
     </message>
 </context>
@@ -10566,6 +11976,157 @@ Select a microcontroller under the Settings menu and try again.</source>
     <message>
         <location filename="../ProjectExplorer.cpp" line="836" />
         <source>直线 1:1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="283" />
+        <source>重命名设备…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="285" />
+        <source>设备属性…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="446" />
+        <source>（未知类型 %1）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="453" />
+        <source>%1 · %2 %3
+双击打开设备管理器；右键可重命名、看属性</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="456" />
+        <source>设备类型「%1」不在本版本的设备表里</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="631" />
+        <source>报警配置 (%1)</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="631" />
+        <source>报警配置</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="634" />
+        <source>报警定义随工程保存、随下载进入设备；谁现在报着、谁没确认去设备管理器「报警」页看</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="637" />
+        <source>配方 (%1)</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="637" />
+        <source>配方</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="640" />
+        <source>一组"变量 -&gt; 目标值"：可读取设备当前值、也可把整条配方写入设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="643" />
+        <source>可视化 (%1)</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="643" />
+        <source>可视化</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="645" />
+        <source>画面 + 元素 + 变量绑定；连上设备后按 500ms 轮询做在线预览（不提供 WebVisu）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="297" />
+        <source>设为活动设备（下载目标）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="305" />
+        <location filename="../ProjectExplorer.cpp" line="366" />
+        <source>插入设备…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="306" />
+        <location filename="../ProjectExplorer.cpp" line="367" />
+        <source>设备存储库…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="310" />
+        <source>删除设备…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="317" />
+        <source>设为活动应用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="320" />
+        <source>重命名应用…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="322" />
+        <source>删除应用…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="326" />
+        <location filename="../ProjectExplorer.cpp" line="354" />
+        <source>添加应用…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="514" />
+        <source>设备类型「%1」不在设备存储库里</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="516" />
+        <source>
+未激活：右键「设为活动设备」后它才是下载目标</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="657" />
+        <source>  ·  未装载</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="665" />
+        <source>当前装载的应用：编译、下载、运行都是它</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="666" />
+        <source>未装载：右键「设为活动应用」后换入它的程序（会重新编译）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="304" />
+        <source>替换设备…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="308" />
+        <location filename="../ProjectExplorer.cpp" line="371" />
+        <source>扫描设备…</source>
         <translation type="unfinished" />
     </message>
 </context>
@@ -15273,6 +16834,66 @@ Do you want to save the changes?</source>
         <source>默认 = 能量原样传给后级（老行为）；选了引脚则本级输出取该引脚的值。</source>
         <translation type="unfinished" />
     </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="53" />
+        <source>指示灯</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="54" />
+        <source>按钮</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="55" />
+        <source>数值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="56" />
+        <source>棒图</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="356" />
+        <source>报警配置</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="357" />
+        <source>配方</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="358" />
+        <source>可视化</source>
+        <translation type="unfinished" />
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="345" />
+        <source>%1 个警告</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="346" />
+        <source>%1 个消息</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="296" />
+        <source>消息 - %1个错误，%2警告，%3条消息</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="344" />
+        <source>%1 个错误</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="257" />
+        <source>预检</source>
+        <translation type="unfinished"></translation>
+    </message>
+
+
+
+
+
 </context>
 <context>
     <name>RetainVarsDialog</name>
@@ -15933,7 +17554,17 @@ Motor := 1;</source>
         <location filename="../SfcEditor.cpp" line="2728" />
         <source>动作名 '%1' 已被使用。</source>
         <translation type="unfinished" />
+    </message>    <message>
+        <location filename="../editor/SfcEditor.cpp" line="2854" />
+        <source>继续运行，停在这一枚（一次性；命中即撤，不进断点表）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/SfcEditor.cpp" line="2853" />
+        <source>单步到此</source>
+        <translation type="unfinished"></translation>
     </message>
+
+
 </context>
 <context>
     <name>SfcStepItem</name>
@@ -16040,108 +17671,165 @@ Motor := 1;</source>
 <context>
     <name>SymbolConfigDialog</name>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="68" />
         <source>符号配置（对外导出符号）</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="74" />
-        <source>下表 = 运行期装载时对外可见的全部符号（全局变量 + 各 POU 声明表 + IO 位 + 轴状态 + LD 符号表），与 OPC UA 的 Vars 节点、LA1 的 GetMap 地址表同一口径。清单随声明自动生成、不需要手工维护：要增删符号就改声明表或 EtherCAT 组态。</source>
+        <source>下表 = 运行期装载时对外可见的全部符号（全局变量 + 各 POU 声明表 + IO 位 + 轴状态 + LD 符号表），与 OPC UA 的 Vars 节点、LA1 的 GetMap 节点表同一口径。清单随声明自动生成、不能手填：要增删符号就改声明表或 EtherCAT 组态；这一页能改的只有“哪些符号对外发布”。</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="83" />
         <source>过滤：</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="85" />
         <source>按符号名 / 类型 / 来源过滤</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="93" />
         <source>符号</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="93" />
         <source>类型</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="93" />
         <source>来源</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="93" />
         <source>地址</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="94" />
         <source>访问</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="94" />
         <source>OPC UA 节点标识</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="111" />
         <source>复制清单</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="112" />
         <source>整表按制表符分隔复制到剪贴板（贴进表格或发给上位机侧核对）</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="115" />
         <source>已复制到剪贴板</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="117" />
         <source>刷新</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="118" />
         <source>按当前工程重算（声明表改动后不必重开页签）</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="126" />
-        <source>访问列：非字符串符号可读可写（OPC UA 写回调）；字符串类只读。Modbus 四区的地址表见 设备管理器 → Modbus TCP（LA1 GetMap 下发）。</source>
+        <source>取消勾选 = 该符号不再对外发布（OPC UA 的 Vars 节点、GetMap 的 opcua.nodes）。变量本身仍然存在：程序照常读写、监视表/强制表照常看到、LA1 GetVars 照常读到、Modbus 地址表也不变（地址按名连续编址，抽掉一个会让后面全体前移）。改动随工程保存，下载到设备后由设备端重建 OPC UA 地址空间生效。访问列：非字符串符号可读可写（OPC UA 写回调）；字符串类只读。</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="135" />
         <source>关闭</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="163" />
         <source>（POU 符号表 / 编译产物）</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="167" />
         <source>只读</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="167" />
         <source>可读可写</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="188" />
-        <source>符号 %1 个（显示 %2）</source>
+        <source>符号 %1 个（导出 %2，显示 %3）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <source>导出</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <source>全部导出</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <source>清空“取消导出”名单，恢复成全部符号对外发布</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <source>勾选：该符号对外发布（OPC UA Vars 节点 / GetMap）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <source>已取消导出：OPC UA 侧不再有该节点，变量本身仍在</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <source>是</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <source>否</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="107" />
+        <source>下表 = 运行期装载时对外可见的全部符号（全局变量 + 各 POU 声明表 + IO 位 + 轴状态 + LD 符号表），与 OPC UA 的 Vars 节点、LA1 的 GetMap 节点表同一口径。清单随声明自动生成、不能手填：要增删符号就改声明表或 EtherCAT 组态。这一页能改的是“哪些符号对外发布”和“每个符号在 OPC UA 侧能不能写”。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="177" />
+        <source>取消勾选 = 该符号不再对外发布（OPC UA 的 Vars 节点、GetMap 的 opcua.nodes）。变量本身仍然存在：程序照常读写、监视表/强制表照常看到、LA1 GetVars 照常读到、Modbus 地址表也不变（地址按名连续编址，抽掉一个会让后面全体前移）。“访问”列点击切换：按类型 → 只读 → 读写。按类型 = 字符串族只读、其余可读可写；强制只读/可写只影响 OPC UA 节点，不改变程序与强制表。结构体/数组符号展开成子节点行（名字即 OPC UA 的 BrowseName，也是运行期槽名），其权限默认跟随根符号，也可以单独点。改动随工程保存，下载到设备后由设备端重建 OPC UA 地址空间生效。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="230" />
+        <source>读写</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="232" />
+        <source>按类型 · 只读</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="232" />
+        <source>按类型 · 读写</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="251" />
+        <source>已强制（覆盖按类型的推断）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="252" />
+        <source>按类型：字符串族只读，其余可读可写</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="303" />
+        <source>未展开：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="313" />
+        <source>结构体成员 / 数组元素：名字就是 OPC UA 的 BrowseName，也是运行期的槽名</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="443" />
+        <source>符号 %1 个（导出 %2，子节点 %3，显示 %4）</source>
         <translation type="unfinished" />
     </message>
 </context>
@@ -16254,7 +17942,137 @@ Motor := 1;</source>
         <location filename="../TasksDialog.cpp" line="341" />
         <source>没有可添加的程序：全部 PROGRAM 已排入该任务。</source>
         <translation type="unfinished" />
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="315" />
+        <source>触发执行</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="306" />
+        <source>外部事件</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="114" />
+        <source>超时时间</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="276" />
+        <source>事件任务「%1」缺少触发变量。</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="118" />
+        <source>灵敏度（连续超时次数）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="303" />
+        <source>循环</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="391" />
+        <source>由任务服务触发（ST 里的 t.START()）；未触发时不执行。</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="117" />
+        <source>连续超时多少次才转入 ERROR（1 = 第一次超时就停）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="85" />
+        <source>事件（变量上升沿）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="86" />
+        <source>外部事件（t.START()）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="394" />
+        <source>应用状态切换到 RUN 时执行一次（初始化用）；停在 RUN 不重复触发。</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="87" />
+        <source>状态（进入 RUN 时执行一次）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="388" />
+        <source>触发变量由 FALSE 变 TRUE 的那一拍执行一次；变量不存在则任务不会激活。</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="312" />
+        <source>未指定变量</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="385" />
+        <source>每个扫描周期都执行一次，恒排在所有到期任务之后（把空闲时间用掉）。</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="316" />
+        <source>%1 · %2 · %3 · 优先级 %4 · %5 个程序</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="107" />
+        <source>启用看门狗</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="105" />
+        <source>触发变量</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="313" />
+        <source> 上升沿</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="304" />
+        <source>自由运行</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="382" />
+        <source>按周期到期执行；周期 0 = 跟随 EtherCAT 周期。</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="84" />
+        <source>自由运行（每个扫描周期）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="112" />
+        <source>按 2×周期</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="104" />
+        <source>BOOL 变量名（上升沿触发）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="83" />
+        <source>循环（按周期）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="108" />
+        <source>看门狗</source>
+        <translation type="unfinished"></translation>
     </message>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 </context>
 <context>
     <name>ToolboxWidget</name>
@@ -16570,5 +18388,937 @@ Motor := 1;</source>
         <source>已下发、尚未在「值」列体现的值</source>
         <translation type="unfinished" />
     </message>
+</context>
+<context>
+    <name>AlarmConfigDialog</name>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="63" />
+        <source>报警配置</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="69" />
+        <source>报警定义随工程保存、随下载进入设备；这张表只说"什么条件算报警"。谁现在报着、谁没确认、历史事件在设备管理器「报警」页看（在线）。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="77" />
+        <location filename="../AlarmConfigDialog.cpp" line="262" />
+        <source>添加报警</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="78" />
+        <source>删除选中</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>启用</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>名称</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>监视变量</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>条件</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>阈值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>回差</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="92" />
+        <source>延时(ms)</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="92" />
+        <source>等级</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="92" />
+        <source>报警组</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="92" />
+        <source>消息</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="144" />
+        <source>可绑定的变量 %1 个（全局变量 / POU 声明 / IO 位 / 轴状态）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="158" />
+        <location filename="../AlarmConfigDialog.cpp" line="291" />
+        <source>数字量（TRUE）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="159" />
+        <location filename="../AlarmConfigDialog.cpp" line="292" />
+        <source>模拟量上限（≥阈值）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="160" />
+        <location filename="../AlarmConfigDialog.cpp" line="293" />
+        <source>模拟量下限（≤阈值）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="174" />
+        <location filename="../AlarmConfigDialog.cpp" line="303" />
+        <source>错误</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="175" />
+        <location filename="../AlarmConfigDialog.cpp" line="304" />
+        <source>警告</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="176" />
+        <location filename="../AlarmConfigDialog.cpp" line="305" />
+        <source>信息</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="191" />
+        <source>还没有报警。点「添加报警」新建一条；填好变量后立即写入工程。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="193" />
+        <source>%1 条报警（修改即写入工程）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="223" />
+        <source>第 %1 行的阈值不是数字</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="227" />
+        <source>第 %1 行的回差不是数字</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="236" />
+        <source>第 %1 行的延时不是整数</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="251" />
+        <source>未写入：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="254" />
+        <source>已写入工程（%1 条）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="263" />
+        <source>工程里还没有可绑定的变量。先声明一个全局变量或 POU 变量，再来加报警。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="324" />
+        <source>先选中要删除的行</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" />
+        <source>抑制表达式</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" />
+        <source>IEC 布尔表达式；为 TRUE 时这条报警不再触发。已经活动的报警不受影响，抑制也不会代替消因或确认。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" />
+        <source>报警行按名字引用组；留空 = 未分组。组名也是可视化元素（报警表/报警横幅）的过滤项，__All 表示所有组。抑制表达式为 TRUE 时组内报警不再触发，已活动的报警不受影响。</source>
+        <translation type="unfinished" />
+    </message>
+</context>
+<context>
+    <name>RecipeDialog</name>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="52" />
+        <source>配方</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="58" />
+        <source>一个配方 = 一组"变量 -&gt; 目标值"。写入设备是**写一次**（SetVars）：程序下一拍若重新赋值会盖掉它 —— 配方给的是初值/设定值，不是强制。字符串值暂不支持（运行期 SetVars 只收数值与 BOOL）。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="67" />
+        <source>配方：</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="72" />
+        <source>新建</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="73" />
+        <source>删除</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="74" />
+        <source>重命名…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="84" />
+        <source>—</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="91" />
+        <source>变量</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="91" />
+        <source>值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="100" />
+        <source>添加行</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="101" />
+        <source>删除行</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="102" />
+        <source>读取当前值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="103" />
+        <source>写入设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="183" />
+        <source>还没有配方。点「新建」输入名字，然后添加变量行。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="185" />
+        <source>还没有配方</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="190" />
+        <source>（无说明）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="200" />
+        <source>配方「%1」· %2 个变量</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="226" />
+        <source>未写入工程：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="230" />
+        <source>已写入工程（配方 %1 个）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="237" />
+        <location filename="../RecipeDialog.cpp" line="243" />
+        <source>新建配方</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="237" />
+        <location filename="../RecipeDialog.cpp" line="278" />
+        <source>配方名：</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="244" />
+        <location filename="../RecipeDialog.cpp" line="286" />
+        <source>配方「%1」已存在</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="260" />
+        <source>删除配方</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="261" />
+        <source>删除配方「%1」？</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="278" />
+        <location filename="../RecipeDialog.cpp" line="285" />
+        <source>重命名配方</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="300" />
+        <location filename="../RecipeDialog.cpp" line="355" />
+        <location filename="../RecipeDialog.cpp" line="404" />
+        <source>先新建或选中一个配方</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="318" />
+        <source>没有可用的变量（或都已在本配方里）。先声明变量，或换一个配方。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="339" />
+        <source>先选中要删除的行</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="359" />
+        <source>未连接设备：读取当前值需要在线的 runtime</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="367" />
+        <source>这个配方还没有变量行</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="374" />
+        <source>读取失败：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="393" />
+        <source>已从设备读取 %1 个值%2</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="395" />
+        <source>（%1 个变量设备上没有）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="408" />
+        <source>未连接设备：写入配方需要在线的 runtime</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="417" />
+        <source>第 %1 行的值「%2」不是数字或 TRUE/FALSE（本版本不接受字符串）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="428" />
+        <source>写入失败：%1</source>
+        <translation type="unfinished" />
+    </message>
+</context>
+<context>
+    <name>VisualizationDialog</name>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="282" />
+        <source>可视化</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="290" />
+        <source>添加元素：</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="293" />
+        <source>标签</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="294" />
+        <source>指示灯</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="295" />
+        <source>按钮</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="296" />
+        <source>数值</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="297" />
+        <source>棒图</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="299" />
+        <source>添加</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="300" />
+        <source>删除选中</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="306" />
+        <source>在线预览</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="325" />
+        <source>元素属性</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="344" />
+        <source>绿色</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="345" />
+        <source>红色</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="346" />
+        <source>蓝色</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="347" />
+        <source>灰色</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="348" />
+        <source>文字 / 单位</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="349" />
+        <source>绑定变量</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="350" />
+        <source>X</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="351" />
+        <source>Y</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="352" />
+        <source>宽</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="353" />
+        <source>高</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="354" />
+        <source>量程下限</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="355" />
+        <source>量程上限</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="356" />
+        <source>颜色</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="377" />
+        <source>已退出在线预览</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="396" />
+        <source>按钮写值需要在线设备（勾了在线预览也不等于连上了设备）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="465" />
+        <source>画面「%1」· %2×%3。拖动元素调整位置；尺寸/变量/文字在右侧改。%4</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="470" />
+        <source>（模型里有 %1 个画面，本页只编辑第一个，其余原样保留）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="474" />
+        <source>%1 个元素（修改即写入工程）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="530" />
+        <source>工程里还没有可绑定的变量：先声明变量，再加指示灯/按钮/数值/棒图</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="562" />
+        <source>先在画布上选中一个元素</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="578" />
+        <source>未写入工程：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="582" />
+        <source>已写入工程（%1 个元素）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="590" />
+        <source>在线预览：未连接设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="607" />
+        <source>在线预览读取失败：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="618" />
+        <source>在线预览：%1 个变量，%2 个读不到</source>
+        <translation type="unfinished" />
+    </message>
+</context>
+<context>
+    <name>TraceChart</name>
+    <message>
+        <location filename="../TraceChart.cpp" line="248" />
+        <source>还没有采样点（配好变量后按“开始记录”）</source>
+        <translation type="unfinished" />
+    </message>
+</context>
+<context>
+    <name>DeviceRepositoryDialog</name>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="19" />
+        <source>设备存储库</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="23" />
+        <source>项目里的设备只保存类型 id；名称、厂商、版本从这里取。内置类型不能卸载；安装是把 .lddev 复制进存储库目录，原文件可以删。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>名称</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>厂商</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>版本</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>类型 id</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>来源</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="52" />
+        <source>安装描述…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="54" />
+        <source>卸载</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="94" />
+        <source>内置</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="94" />
+        <source>已安装</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="100" />
+        <source>存储库目录：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="107" />
+        <source>内置 %1 个 · 已安装 %2 个</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="113" />
+        <source>。有 %1 个文件没能读入：
+%2</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="125" />
+        <location filename="../DeviceRepositoryDialog.cpp" line="130" />
+        <source>安装设备描述</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="126" />
+        <source>设备描述 (*.lddev);;所有文件 (*)</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="131" />
+        <source>没装上：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="147" />
+        <location filename="../DeviceRepositoryDialog.cpp" line="155" />
+        <source>卸载设备描述</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="148" />
+        <source>从存储库删除「%1」？
+已保存的工程如果还引用它，将无法打开（重新安装同一个描述即可）。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="156" />
+        <source>没卸掉：%1</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>参数与映像</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="104" />
+        <source>%1 个参数</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="106" />
+        <source>映像 %1/%2 B</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="107" />
+        <source>—</source>
+        <translation type="unfinished" />
+    </message>
+</context>
+<context>
+    <name>DeviceScanDialog</name>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="22" />
+        <source>扫描设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="35" />
+        <source>起始地址</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="36" />
+        <source>结束地址</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="41" />
+        <source>端口</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="48" />
+        <source>单个地址超时</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="47" />
+        <source> ms</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="53" />
+        <source>地址</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="53" />
+        <source>产品</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="53" />
+        <source>型号</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="53" />
+        <source>固件</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="53" />
+        <source>序列号</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="64" />
+        <source>扫描只做一件事：逐个地址连上去问一句「你是谁」（LA1 Hello），不回话的地址就是没找到。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="70" />
+        <source>开始扫描</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="72" />
+        <source>停止</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="75" />
+        <source>用作连接地址</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="78" />
+        <source>加为设备</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="81" />
+        <source>关闭</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="133" />
+        <source>扫描完成：%1 个地址里找到 %2 台</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="130" />
+        <source>已停止：扫过的 %1 个地址里找到 %2 台</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="173" />
+        <source>正在扫描 %1 个地址…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="187" />
+        <source>正在停止（等在途的探测超时）…</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="178" />
+        <source>扫不了：地址范围或端口不合法</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="164" />
+        <source>一次最多扫 %1 个地址：把范围改小一点</source>
+        <translation type="unfinished" />
+    </message>
+</context>
+<context>
+    <name>CfcEditor</name>
+    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3672" />
+        <source>没能切换（原因未知）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3519" />
+        <source>写入值…</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3555" />
+        <source>继续运行，停在这一枚（一次性；命中即撤，不进断点表）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3663" />
+        <source>运算符盒没有调用体，开不了 EN/ENO（对侧同一条报错）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3521" />
+        <source>强制值…</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3656" />
+        <location filename="../editor/CfcEditor.cpp" line="3671" />
+        <source>EN/ENO 门</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3676" />
+        <source>已开 EN/ENO：0 号位插入 EN/ENO 两枚脚</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3523" />
+        <location filename="../editor/CfcEditor.cpp" line="3537" />
+        <source>释放强制</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3554" />
+        <source>单步到此</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3677" />
+        <source>已关 EN/ENO：摘掉 EN/ENO 两枚脚</source>
+        <translation type="unfinished"></translation>
+    </message>
+
+
+
+
+
+
+
+
+
+</context>
+<context>
+    <name>MessagePanel</name>
+    <message>
+        <location filename="../editor/MessagePanel.cpp" line="73" />
+        <source>工程</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../editor/MessagePanel.cpp" line="123" />
+        <source>显示/隐藏「%1」类消息</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="73" />
+        <source>描述</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="154" />
+        <source>重置筛选：显示全部类别与严重度</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="147" />
+        <source>清空消息列表</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="109" />
+        <source>按消息类别筛选：编译 / 预检（F7 检查）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="73" />
+        <source>对象</source>
+        <translation type="unfinished"></translation>
+    </message>
+
+
+
+
+
+</context>
+<context>
+    <name>IlEditor</name>
+    <message>
+        <location filename="../editor/IlEditor.cpp" line="64" />
+        <source>运行到光标</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/IlEditor.cpp" line="65" />
+        <source>从当前位置继续，停在光标行（一次性断点，不进断点表）</source>
+        <translation type="unfinished"></translation>
+    </message>
+
+</context>
+<context>
+    <name>StEditor</name>
+    <message>
+        <location filename="../editor/StEditor.cpp" line="176" />
+        <source>运行到光标</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/StEditor.cpp" line="177" />
+        <source>从当前位置继续，停在光标行（一次性断点，不进断点表）</source>
+        <translation type="unfinished"></translation>
+    </message>
+
+</context>
+<context>
+    <name>CfcScene</name>
+    <message>
+        <location filename="../editor/CfcEditor.cpp" line="1791" />
+        <source>运算符盒没有调用体，开不了 EN/ENO（对侧同一条报错）</source>
+        <translation type="unfinished"></translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="1784" />
+        <source>只有功能块盒能开 EN/ENO</source>
+        <translation type="unfinished"></translation>
+    </message>
+
 </context>
 </TS>

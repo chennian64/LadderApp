@@ -91,6 +91,12 @@ public:
 
     // 暂停信息
     bool Paused() const { return interp_.Paused(); }
+    // 一次性断点（"运行到光标" / 画布"单步到此"）下发前先问一句：这个落点真有一个
+    // 可停的 Op 吗。没有映射的行/元素（注释、空行、纯数据源、展开后无主的键）发了
+    // 也白等 —— 本机自由运行会一直跑，设备侧会永远等不到暂停，而用户看到的是
+    // "点了没反应"。两条查询与会话内的断点折叠用的是同一批表、同一条规则。
+    bool DocLineMapsToOp(int docLine) const;
+    bool ElementMapsToOp(const QString& pou, const QString& key) const;
     int PauseSeg() const { return interp_.CurrentSeg(); }
     int PausePc() const { return interp_.CurrentPc(); }
     int PauseDocLine() const;  // 无映射 = -1（梯形图本体）

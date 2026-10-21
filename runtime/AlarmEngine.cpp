@@ -1,0 +1,481 @@
+#include "AlarmEngine.h"
+
+#include <algorithm>
+#include <cctype>
+#include <iterator>
+#include <map>
+
+namespace ladderapp {
+namespace rt {
+
+namespace {
+
+std::string LowerAscii(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) out += static_cast<char>(std::tolower(c));
+    return out;
+}
+
+// Name comparison uses the same rule as the project side (IEC identifiers are
+// case-insensitive).
+bool SameName(const std::string& a, const std::string& b)
+{
+    return LowerAscii(a) == LowerAscii(b);
+}
+
+std::string TrimName(const std::string& s)
+{
+    const char* ws = " \t\r\n";
+    const auto b = s.find_first_not_of(ws);
+    if (b == std::string::npos) return std::string();
+    return s.substr(b, s.find_last_not_of(ws) - b + 1);
+}
+
+}  // namespace
+
+const std::vector<AlarmEngine::Event>& AlarmEngine::RequiredEvents(AlarmAckMethod m)
+{
+    using E = Event;
+    static const std::vector<E> kAck{E::Ack};
+    static const std::vector<E> kRep{E::Deactivate};
+    static const std::vector<E> kRepAck{E::Deactivate, E::Ack};
+    static const std::vector<E> kAckRep{E::Ack, E::Deactivate};
+    static const std::vector<E> kAckRepAck{E::Ack, E::Deactivate, E::Ack};
+    switch (m) {
+        case AlarmAckMethod::Rep:       return kRep;
+        case AlarmAckMethod::RepAck:    return kRepAck;
+        case AlarmAckMethod::AckRep:    return kAckRep;
+        case AlarmAckMethod::AckRepAck: return kAckRepAck;
+        case AlarmAckMethod::Ack:       break;
+    }
+    return kAck;
+}
+
+void AlarmEngine::Advance(const std::vector<Event>& seq, std::uint32_t& consumed,
+                          bool holds, bool& closed, bool& unacked, bool& active)
+{
+    // "原因消失"在这里是**状态**而不是边沿：还在等的"消因"步骤，只要此刻条件已不成立
+    // 就一并吃掉，不等下一拍 —— 否则"原因早已消失、人才点确认"这条最常见的路径会
+    // 永远收不了口。
+    for (std::size_t i = 0; i < seq.size(); ++i) {
+        if ((consumed & (1u << i)) == 0 && seq[i] == Event::Deactivate && !holds)
+            consumed |= (1u << i);
+    }
+    closed = true;
+    unacked = false;
+    for (std::size_t i = 0; i < seq.size(); ++i) {
+        if (consumed & (1u << i)) continue;
+        closed = false;
+        if (seq[i] == Event::Ack) unacked = true;
+    }
+    // 锁存不写死在某一档上，而是从序列本身推：**没有"消因"这一步**（ACK 档的状态图里
+    // 只有 Activate/Confirm）= 原因消失不该让它退出活动态，只能由人确认收口。
+    // 有序因步骤的档位，条件一消失就转"等待确认"（对侧 AlarmState.WaitingForConfirmation）。
+    const bool noDeactivate =
+        std::none_of(seq.begin(), seq.end(), [](Event e) { return e == Event::Deactivate; });
+    active = closed ? false : (holds || noDeactivate);
+    if (closed) consumed = 0;
+}
+
+void AlarmEngine::Configure(const AlarmConfig& cfg)
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    // 组是容器，引擎只看展平后的行（未分组在前）：这样容器化不改 LA1，也不让
+    // 实时侧关心归属。组名按同序记下来，GetAlarms 要用它回话。
+    defs_ = cfg.FlatAlarms();
+    groupOf_ = cfg.FlatGroups();
+    states_.assign(defs_.size(), AlarmRuntime{});
+    slots_.assign(defs_.size(), Slot{});
+    // 类按名字解析（工程侧校验已保证引用存在；这里解析不到就走保守档：要确认、不归档）。
+    cls_.clear();
+    cls_.reserve(defs_.size());
+    for (const auto& d : defs_) {
+        AlarmClassState c;
+        c.name = d.className;
+        c.archiving = false;
+        c.ack = AlarmAckMethod::Ack;
+        if (const AlarmClassDef* def = FindAlarmClass(cfg, d.className)) {
+            c.name = def->name;
+            c.priority = def->priority;
+            c.archiving = def->archiving;
+            c.ack = def->ack;
+        }
+        cls_.push_back(std::move(c));
+    }
+    for (std::size_t i = 0; i < states_.size(); ++i) {
+        states_[i].cls = cls_[i];
+        if (i < groupOf_.size()) states_[i].group = groupOf_[i];
+    }
+    // 组级抑制表达式按组名解析（行是展平的；归属容器在 Configure 时已经不在了）。
+    groupDeact_.assign(defs_.size(), std::string());
+    for (std::size_t i = 0; i < defs_.size() && i < groupOf_.size(); ++i) {
+        const std::string want = LowerAscii(TrimName(groupOf_[i]));
+        if (want.empty()) continue;
+        for (const auto& g : cfg.groups) {
+            if (LowerAscii(TrimName(g.name)) == want) {
+                groupDeact_[i] = TrimName(g.deactivation);
+                break;
+            }
+        }
+    }
+    // 文本列表按组名（小写）存一份快照；空列表不存（取词时直接回落报警名/消息）。
+    textListsByGroup_.clear();
+    for (const auto& g : cfg.groups) {
+        if (!g.textList.IsDefault())
+            textListsByGroup_[LowerAscii(TrimName(g.name))] = g.textList;
+    }
+    // 保留上限跟着报警存储口径走（对侧把三档限制统一换算成条数交给运行库）
+    capacity_ = AlarmStorageRecords(cfg.storage, kAlarmStorageHardCap);
+    // 上级报警按下标解析（工程侧已校验存在、非自指、不成环）
+    parentIdx_.assign(defs_.size(), -1);
+    for (std::size_t i = 0; i < defs_.size(); ++i) {
+        const std::string want = LowerAscii(TrimName(defs_[i].higherPrioName));
+        if (want.empty()) continue;
+        for (std::size_t k = 0; k < defs_.size(); ++k) {
+            if (LowerAscii(TrimName(defs_[k].name)) == want) {
+                parentIdx_[i] = static_cast<int>(k);
+                break;
+            }
+        }
+    }
+    events_.clear();
+    pending_.clear();
+    nextEventSeq_ = 1;
+}
+
+std::size_t AlarmEngine::Capacity() const
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    return capacity_;
+}
+
+void AlarmEngine::ClearStates()
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    states_.assign(defs_.size(), AlarmRuntime{});
+    slots_.assign(defs_.size(), Slot{});
+    for (std::size_t i = 0; i < states_.size() && i < cls_.size(); ++i) {
+        states_[i].cls = cls_[i];
+        if (i < groupOf_.size()) states_[i].group = groupOf_[i];
+    }
+}
+
+void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmDef& def,
+                            const AlarmClassState& cls, const std::string& group,
+                            const char* event, double value)
+{
+    AlarmEvent e;
+    e.seq = nextEventSeq_++;
+    e.uptimeMs = uptimeMs;
+    // Only events ask for the wall clock: taking it every scan would be pure
+    // overhead on the hot path (and nothing would consume it).
+    e.wallClock = clock ? clock() : std::string();
+    e.name = def.name;
+    e.messageId = def.name;   // 主消息 ID = 报警名（文本列表行按同一个键）
+    e.group = group;
+    e.message = def.message.empty() ? def.name : def.message;
+    // 历史文件写的也是**缺省语言**的文本（不是报警行上的回落串）；查询时
+    // Snapshot 再按请求语言用 messageId 重新取词。
+    const auto textList = textListsByGroup_.find(LowerAscii(TrimName(group)));
+    if (textList != textListsByGroup_.end()) {
+        e.message = LocalizedAlarmText(textList->second, def.name, e.message, std::string());
+    }
+    // 等级/优先级是**当时**那个类的值：类后来改名或删掉，历史里这条仍是发生时的档。
+    e.className = cls.name;
+    e.priority = cls.priority;
+    e.event = event;
+    e.value = value;
+    events_.push_back(e);
+    while (events_.size() > capacity_) events_.pop_front();
+    // 归档由类决定（对侧 Archiving 就是"这条报警进不进报警存储"）。不归档的仍在
+    // 查询环形里，界面上看得到 —— 只是不进那个要跨重启活下来的文件。
+    // 落盘队列同样封顶：调用方若长时间不取（单测直接驱动引擎、或落盘一直失败），
+    // 队列不能无界增长。
+    if (cls.archiving) {
+        pending_.push_back(events_.back());
+        while (pending_.size() > capacity_) pending_.pop_front();
+    }
+}
+
+void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& clock,
+                           const Suppressor& suppressor)
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    // 同一段表达式（尤其是组级）在一拍里只求一次；first=是否抑制，second=是否可求值。
+    std::map<std::string, std::pair<bool, bool>> suppressCache;
+    const auto isSuppressed = [&](const std::string& expr, bool& readable) -> bool {
+        if (TrimName(expr).empty() || !suppressor) return false;
+        auto it = suppressCache.find(expr);
+        if (it != suppressCache.end()) {
+            readable = it->second.second;
+            return it->second.first;
+        }
+        bool suppressed = false;
+        const bool ok = suppressor(expr, suppressed);
+        if (!ok) suppressed = false;   // 求不出来按"不抑制"，宁可报出来也别静默藏掉
+        suppressCache.emplace(expr, std::make_pair(suppressed, ok));
+        readable = ok;
+        return suppressed;
+    };
+    const std::size_t n = std::min(defs_.size(), std::min(states_.size(), slots_.size()));
+    for (std::size_t i = 0; i < n; ++i) {
+        const AlarmDef& def = defs_[i];
+        AlarmRuntime& st = states_[i];
+        Slot& slot = slots_[i];
+        const AlarmClassState& cls = cls_[i];
+        const auto& seq = RequiredEvents(cls.ack);
+
+        // Deactivation 只在"激活"前门控（对侧生成码：Activate 事件前查
+        // IsDeactivated，[AO]AlarmGroupSTCodeGenerator.cs:527）。已经活动的报警
+        // 不因抑制而改变状态 —— 抑制不是消因，也不是自动确认。
+        bool deactReadable = true;
+        bool deact = isSuppressed(def.deactivation, deactReadable);
+        if (!deact && i < groupDeact_.size()) {
+            bool groupReadable = true;
+            if (isSuppressed(groupDeact_[i], groupReadable)) deact = true;
+            deactReadable = deactReadable && groupReadable;
+        }
+        st.deactivated = deact;
+        st.deactivationReadable = deactReadable;
+
+        double value = 0.0;
+        const bool readable = read ? read(def.var, &value) : false;
+        st.readable = readable;
+        if (readable) st.value = value;
+
+        bool cond = false;
+        if (def.enabled && readable) {
+            switch (def.kind) {
+                case AlarmKind::Digital:
+                    cond = value != 0.0;
+                    break;
+                case AlarmKind::Above:
+                    // Raises at limit, release only below limit - deadband. Using
+                    // the same comparison for both would make the deadband a no-op.
+                    cond = st.active ? (value > def.limit - def.deadband)
+                                     : (value >= def.limit);
+                    break;
+                case AlarmKind::Below:
+                    cond = st.active ? (value < def.limit + def.deadband)
+                                     : (value <= def.limit);
+                    break;
+            }
+        }
+
+        if (!slot.open) {
+            st.pending = false;
+            if (deact) {
+                // 抑制期间不累计待定延时：解除后必须重新连续满足 delayMs 才激活。
+                // 对侧把 Deactivation 查在 Activate 事件处理处，抑制拍不会留下
+                // "待定已攒够"的半截状态。
+                slot.pendingSince = -1;
+                if (!cond) slot.rearmBlocked = false;
+            } else if (!cond) {
+                slot.pendingSince = -1;
+                slot.rearmBlocked = false;   // 原因消失一次 = 允许重新触发
+            } else if (slot.rearmBlocked) {
+                // 上一次收口时原因还在（只有确认能收口的那几档）：等条件消失一次才算
+                // 新报警，否则一次确认之后下一拍就又是一条新的。
+            } else {
+                if (slot.pendingSince < 0) slot.pendingSince = uptimeMs;
+                if (uptimeMs - slot.pendingSince >= def.delayMs) {
+                    slot.open = true;
+                    slot.consumed = 0;
+                    slot.pendingSince = -1;
+                    ++st.raises;
+                    st.activeSinceMs = uptimeMs;
+                    st.clearedSinceMs = 0;
+                    bool openClosed = false;
+                    Advance(seq, slot.consumed, cond, openClosed, st.unacked, st.active);
+                    slot.activeShown = st.active;
+                    slot.holdsLast = cond;
+                    PushEvent(uptimeMs, clock, def, cls, groupOf_[i], "raised", value);
+                } else {
+                    st.pending = true;   // 条件成立、延时未到：对侧的 AlarmState.Pending
+                }
+            }
+        } else {
+            const bool wasActive = slot.activeShown;
+            bool closed = false;
+            Advance(seq, slot.consumed, cond, closed, st.unacked, st.active);
+            st.pending = false;
+            if (closed) {
+                slot.open = false;
+                slot.rearmBlocked = cond;
+            }
+            if (st.active) {
+                st.clearedSinceMs = 0;
+            } else if (wasActive) {
+                st.clearedSinceMs = uptimeMs;
+                PushEvent(uptimeMs, clock, def, cls, groupOf_[i], "cleared", value);
+            }
+            slot.activeShown = st.active;
+            slot.holdsLast = cond;
+        }
+        st.cls = cls;
+    }
+
+    // 纹波抑制：库里的原话是"指向一个更高优先级报警 B 的可选引用，当 B 活动时本报警
+    // 被自动确认（automatically acknowledged by such an alarm）"。所以它**不是**"让下级
+    // 不触发"，而是"下级照旧活动，只是不用人去确认了"。放在整排判定之后统一做，
+    // 这样谁先算不影响结果（上级可能排在下级后面）。
+    for (std::size_t i = 0; i < states_.size() && i < parentIdx_.size(); ++i) {
+        const int p = parentIdx_[i];
+        if (p < 0 || static_cast<std::size_t>(p) >= states_.size()) {
+            states_[i].shadowed = false;
+            continue;
+        }
+        states_[i].shadowed = states_[static_cast<std::size_t>(p)].active;
+        if (!states_[i].shadowed || !states_[i].unacked) continue;
+        Slot& slot = slots_[static_cast<std::size_t>(i)];
+        const auto& seq = RequiredEvents(cls_[i].ack);
+        bool consumed = false;
+        for (std::size_t k = 0; k < seq.size(); ++k) {
+            if ((slot.consumed & (1u << k)) != 0 || seq[k] != Event::Ack) continue;
+            slot.consumed |= (1u << k);
+            consumed = true;
+            break;
+        }
+        AlarmRuntime& st = states_[i];
+        if (consumed) {
+            bool closed = false;
+            Advance(seq, slot.consumed, slot.holdsLast, closed, st.unacked, st.active);
+            if (closed) {
+                slot.open = false;
+                slot.rearmBlocked = slot.holdsLast;
+            }
+            PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "autoack", st.value);
+        } else {
+            st.unacked = false;
+        }
+    }
+}
+
+int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
+                             long long uptimeMs, const Clock& clock,
+                             std::vector<std::string>* unknown)
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    int acked = 0;
+    const auto ackOne = [&](std::size_t i) {
+        if (i >= slots_.size() || i >= states_.size() || i >= defs_.size() ||
+            i >= cls_.size())
+            return;
+        Slot& slot = slots_[i];
+        AlarmRuntime& st = states_[i];
+        const auto& seq = RequiredEvents(cls_[i].ack);
+        if (!slot.open) return;
+        bool closed = false, unacked = false, active = false;
+        Advance(seq, slot.consumed, slot.holdsLast, closed, unacked, active);
+        if (!unacked) return;   // rep 档根本没有确认这一步 / 已经确认完了
+        // **严格按顺序**：只有"下一个待走事件就是确认"才接受这次确认。依据是各档状态图
+        // 的转换集合（[AO]StateGraph*.cs）：ack_rep / ack_rep_ack 里有 ACK（活动期确认），
+        // rep_ack 里只有 Confirm（报警退出活动之后再确认），所以活动期点 rep_ack 的确认
+        // 不该被吃掉 —— 早先版本在这里允许乱序确认，等于替对侧发明了它没有的那条转换。
+        std::size_t head = 0;
+        while (head < seq.size() && (slot.consumed & (1u << head)) != 0) ++head;
+        if (head >= seq.size() || seq[head] != Event::Ack) return;
+        slot.consumed |= (1u << head);
+        ++acked;
+        PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "ack", st.value);
+        const bool wasActive = slot.activeShown;
+        Advance(seq, slot.consumed, slot.holdsLast, closed, st.unacked, st.active);
+        if (closed) {
+            slot.open = false;
+            slot.rearmBlocked = slot.holdsLast;
+        }
+        if (wasActive && !st.active) {
+            st.clearedSinceMs = uptimeMs;
+            PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "cleared", st.value);
+        }
+        slot.activeShown = st.active;
+    };
+
+    if (all) {
+        for (std::size_t i = 0; i < defs_.size(); ++i) ackOne(i);
+        return acked;
+    }
+    for (const std::string& raw : names) {
+        int found = -1;
+        for (std::size_t i = 0; i < defs_.size(); ++i) {
+            if (SameName(defs_[i].name, raw)) { found = int(i); break; }
+        }
+        if (found < 0) {
+            if (unknown != nullptr) unknown->push_back(raw);
+            continue;
+        }
+        ackOne(std::size_t(found));
+    }
+    return acked;
+}
+
+std::vector<AlarmEvent> AlarmEngine::TakePendingEvents()
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    std::vector<AlarmEvent> out(pending_.begin(), pending_.end());
+    pending_.clear();
+    return out;
+}
+
+void AlarmEngine::RestoreHistory(std::vector<AlarmEvent> events)
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    // 文件里的顺序通常就是 seq 顺序；按 seq 排一次是防"合并过文件/手工编辑"，
+    // 稳定排序保证同 seq 时保持原有先后。
+    std::stable_sort(events.begin(), events.end(),
+                     [](const AlarmEvent& a, const AlarmEvent& b) { return a.seq < b.seq; });
+    if (events.size() > capacity_)
+        events.erase(events.begin(), events.end() - static_cast<std::ptrdiff_t>(capacity_));
+    events_.assign(std::make_move_iterator(events.begin()),
+                   std::make_move_iterator(events.end()));
+    pending_.clear();   // 从文件读回来的记录不该被当成"新事件"再写一遍
+    std::uint64_t maxSeq = 0;
+    for (const auto& e : events_) maxSeq = std::max(maxSeq, e.seq);
+    nextEventSeq_ = maxSeq + 1;
+}
+
+void AlarmEngine::ClearHistory()
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    events_.clear();
+    pending_.clear();
+    nextEventSeq_ = 1;
+}
+
+AlarmSnapshot AlarmEngine::Snapshot(std::size_t maxEvents,
+                                    const std::string& language) const
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    AlarmSnapshot s;
+    s.defs = defs_;
+    s.states = states_;
+    s.configured = int(defs_.size());
+    // 文本列表取词：配置里有列表才翻；没有列表的报警保持 AlarmDef::message（老工程
+    // 的字节与显示都不变）。事件也走同一条路，所以历史能跟着当前语言翻。
+    for (std::size_t i = 0; i < s.defs.size(); ++i) {
+        const std::string group = i < groupOf_.size() ? groupOf_[i] : std::string();
+        const auto it = textListsByGroup_.find(LowerAscii(TrimName(group)));
+        if (it == textListsByGroup_.end()) continue;
+        s.defs[i].message =
+            LocalizedAlarmText(it->second, s.defs[i].name, s.defs[i].message, language);
+    }
+    for (const auto& st : states_) {
+        if (st.active) ++s.active;
+        if (st.unacked) ++s.unacked;
+    }
+    const std::size_t take =
+        maxEvents == 0 ? events_.size() : std::min<std::size_t>(maxEvents, events_.size());
+    s.events.assign(events_.end() - static_cast<std::ptrdiff_t>(take), events_.end());
+    for (auto& e : s.events) {
+        if (e.messageId.empty()) continue;
+        const auto it = textListsByGroup_.find(LowerAscii(TrimName(e.group)));
+        if (it == textListsByGroup_.end()) continue;
+        e.message = LocalizedAlarmText(it->second, e.messageId, e.message, language);
+    }
+    return s;
+}
+
+}  // namespace rt
+}  // namespace ladderapp

@@ -333,6 +333,130 @@ void OptionsDialog::buildEditorPage(QWidget* page)
             tr("动作块右侧给限定符（N/P/S/R/SD…）留的宽度（缺省 0 = 按文字实测）。"
                "对侧 QualifierWidth 就是这一列的列宽，填大一点能让各行动作对齐"));
     sfcLay->addLayout(geo);
+
+    // SFC 文本字体：对侧 [E]TextOptionsHelper 独立于源码编辑器字体（默认
+    // FontFamily.GenericMonospace / 9pt）。与上面六个几何数一样实时预览，
+    // 取消时随 EditorSettings::Reload 一起回滚。
+    auto* sfcFontRow = new QHBoxLayout();
+    sfcFontRow->addWidget(new QLabel(tr("字体族"), page));
+    m_sfcFontFamily = new QComboBox(page);
+    m_sfcFontFamily->setObjectName(QStringLiteral("owSfcFontFamily"));
+    // 只列固定宽度字族：对侧缺省就是 GenericMonospace；比例字体会让动作块
+    // 里的动作名与限定符按字符格对齐的观感失真（与上面 ST/IL 字族列表同口径）。
+    const QStringList sfcFamilies = QFontDatabase::families();
+    for (const QString& f : sfcFamilies) {
+        if (QFontDatabase::isFixedPitch(f))
+            m_sfcFontFamily->addItem(f);
+    }
+    m_sfcFontFamily->setCurrentIndex(-1);   // Load() 里再定位
+    sfcFontRow->addWidget(m_sfcFontFamily, 1);
+    sfcFontRow->addWidget(new QLabel(tr("字号"), page));
+    m_sfcFontSize = new QSpinBox(page);
+    m_sfcFontSize->setObjectName(QStringLiteral("owSfcFontSize"));
+    m_sfcFontSize->setRange(6, 32);
+    m_sfcFontSize->setSuffix(tr(" pt"));
+    sfcFontRow->addWidget(m_sfcFontSize);
+    sfcLay->addLayout(sfcFontRow);
+
+    // 动作插入方式（对侧 OptionsHelper.StepActionsDefaultInsertionMethod /
+    // "ActionRefMethod"：0=链接、1=内嵌、2=每次询问，缺省 2）。只影响之后往
+    // 步里加动作时的默认流程；已有的挂接一行都不改。
+    auto* sfcActMethodRow = new QHBoxLayout();
+    sfcActMethodRow->addWidget(new QLabel(tr("添加动作时"), page));
+    m_sfcActionRefMethod = new QComboBox(page);
+    m_sfcActionRefMethod->setObjectName(QStringLiteral("owSfcActionRefMethod"));
+    m_sfcActionRefMethod->addItem(tr("链接已有动作"), 0);
+    m_sfcActionRefMethod->addItem(tr("内嵌动作"), 1);
+    m_sfcActionRefMethod->addItem(tr("每次询问"), 2);
+    m_sfcActionRefMethod->setToolTip(
+        tr("往步里添加动作块时的默认插入方式（CODESYS ActionRefMethod）：\n"
+           "链接 = 引用动作定义；内嵌 = 直接写体；询问 = 每次弹窗选（缺省）。"));
+    sfcActMethodRow->addWidget(m_sfcActionRefMethod, 1);
+    sfcLay->addLayout(sfcActMethodRow);
+
+    // 布尔字面量前景色（对侧 TextOptionsHelper.BooleanForegroundColor，缺省
+    // Olive #808000）。只作用于转换条件恰为 TRUE/FALSE 的文本；对侧的背景色/
+    // 字体样式两个键在 3.4.2.0 的 UpdateProperties 里没有接线，故不开放。
+    auto* sfcBoolRow = new QHBoxLayout();
+    sfcBoolRow->addWidget(new QLabel(tr("布尔字面量颜色"), page));
+    m_sfcBoolColor = new QPushButton(page);
+    m_sfcBoolColor->setObjectName(QStringLiteral("owSfcBoolColor"));
+    m_sfcBoolColor->setFixedWidth(92);
+    m_sfcBoolColor->setToolTip(
+        tr("转换条件恰为 TRUE / FALSE 时的文字颜色（CODESYS BooleanForegroundColor，"
+           "缺省 Olive #808000）。"));
+    connect(m_sfcBoolColor, &QPushButton::clicked, this, [this] {
+        const QColor cur = ladderapp::EditorSettings::SfcBooleanColor();
+        const QColor picked = QColorDialog::getColor(
+            cur, this, tr("选择颜色"), QColorDialog::DontUseNativeDialog);
+        if (!picked.isValid() || picked == cur) return;
+        ladderapp::EditorSettings::SetSfcBooleanColor(picked);
+        updateSfcBoolColor();
+        ladderapp::EditorSettings::NotifyEditors();   // 打开中的 SFC 画布即时重绘
+    });
+    sfcBoolRow->addWidget(m_sfcBoolColor);
+    sfcBoolRow->addStretch(1);
+    sfcLay->addLayout(sfcBoolRow);
+
+    // 属性列（对侧 OptionsHelper.PropertyWidth + Show.<类>.<属性>.Name/Value）。
+    // 口径：Value 是主开关（Value 关 = 不建这一格，Name 也不生效），Name 只决定
+    // 格里是否带"属性名: "前缀。只列我方模型里真实存在的属性。
+    auto* sfcPropRow = new QHBoxLayout();
+    sfcPropRow->addWidget(new QLabel(tr("属性列宽"), page));
+    m_sfcPropW = new QSpinBox(page);
+    m_sfcPropW->setObjectName(QStringLiteral("owSfcPropertyWidth"));
+    m_sfcPropW->setRange(40, 400);
+    m_sfcPropW->setSuffix(QStringLiteral(" px"));
+    m_sfcPropW->setToolTip(
+        tr("元素右侧属性列的宽度（CODESYS PropertyWidth，缺省 120 px）。"
+           "只在该元素确有要显示的属性时占位。"));
+    sfcPropRow->addWidget(m_sfcPropW);
+    sfcPropRow->addStretch(1);
+    sfcLay->addLayout(sfcPropRow);
+
+    auto* propGrid = new QGridLayout();
+    propGrid->addWidget(new QLabel(tr("显示属性（元素右侧属性列）"), page), 0, 0, 1, 3);
+    propGrid->addWidget(new QLabel(tr("名称"), page), 1, 1);
+    propGrid->addWidget(new QLabel(tr("值"), page), 1, 2);
+    int propRow = 2;
+    for (const auto& def : ladderapp::EditorSettings::SfcPropertyDefs()) {
+        const QString cls = QString::fromLatin1(def.cls);
+        const QString attr = QString::fromLatin1(def.attr);
+        // 中文行名 + 对侧属性标识符（对侧 Show 表也是"属性标识符"这一档，
+        // 标出来用户才分得清 Step/Transition 两个同名的 Comment）。
+        QString label;
+        if (cls == QLatin1String("Step") && attr == QLatin1String("Comment"))
+            label = tr("步注释 (Comment)");
+        else if (cls == QLatin1String("Step") && attr == QLatin1String("MinTime"))
+            label = tr("最小激活时间 (MinTime)");
+        else if (cls == QLatin1String("Step") && attr == QLatin1String("MaxTime"))
+            label = tr("步超时 (MaxTime)");
+        else if (cls == QLatin1String("Step") && attr == QLatin1String("EntryAction"))
+            label = tr("入口动作 (EntryAction)");
+        else if (cls == QLatin1String("Step") && attr == QLatin1String("ExitAction"))
+            label = tr("出口动作 (ExitAction)");
+        else if (cls == QLatin1String("Transition") && attr == QLatin1String("Comment"))
+            label = tr("转换注释 (Comment)");
+        else
+            label = cls + QLatin1Char('.') + attr;
+        propGrid->addWidget(new QLabel(label, page), propRow, 0);
+        auto* showName = new QCheckBox(page);
+        showName->setObjectName(QStringLiteral("owSfcShow_") + cls +
+                                 QLatin1Char('_') + attr + QStringLiteral("_Name"));
+        auto* showValue = new QCheckBox(page);
+        showValue->setObjectName(QStringLiteral("owSfcShow_") + cls +
+                                  QLatin1Char('_') + attr + QStringLiteral("_Value"));
+        showName->setToolTip(tr("在属性值前加「属性名: 」前缀（仅在勾选「值」时生效）"));
+        showValue->setToolTip(tr("在元素右侧显示该属性的值（主开关）"));
+        propGrid->addWidget(showName, propRow, 1);
+        propGrid->addWidget(showValue, propRow, 2);
+        m_sfcShowName.push_back(showName);
+        m_sfcShowValue.push_back(showValue);
+        ++propRow;
+    }
+    sfcLay->addLayout(propGrid);
+    // CalcActiveTransOnly 不在这里：它改生成码、随 SFC POU 存盘，入口在
+    // SFC 工具栏的「SFC 选项…」（见 SfcChart::calcActiveTransOnly）。
     lay->addWidget(sfcBox);
 
     // ---- Function Block Diagram ----
@@ -477,6 +601,40 @@ void OptionsDialog::buildEditorPage(QWidget* page)
                          m_sfcTransW, m_sfcTransH, m_sfcQualW})
         connect(sp, qOverload<int>(&QSpinBox::valueChanged), this,
                 [this] { applySfcGeometry(); });
+    // SFC 文本字体：与几何同一条实时预览链（改字号/字族立刻刷画布文本）
+    connect(m_sfcFontFamily, &QComboBox::currentIndexChanged, this,
+            [this](int) { applyEditorDraft(); });
+    connect(m_sfcFontSize, &QSpinBox::valueChanged, this,
+            [this](int) { applyEditorDraft(); });
+    // 动作插入方式只落在内存态，下次开步属性对话框时读；不需要重绘画布，
+    // 所以不走 NotifyEditors（与几何/字体那组区分开）。
+    connect(m_sfcActionRefMethod, &QComboBox::currentIndexChanged, this,
+            [this](int) {
+                ladderapp::EditorSettings::SetSfcActionRefMethod(
+                    m_sfcActionRefMethod->currentData().toInt());
+            });
+    // 属性列：宽度/每个 Show 开关都是实时预览（打开中的 SFC 画布立刻换装）。
+    connect(m_sfcPropW, &QSpinBox::valueChanged, this, [this](int px) {
+        ladderapp::EditorSettings::SetSfcPropertyWidth(px);
+        ladderapp::EditorSettings::NotifyEditors();
+    });
+    {
+        const auto& defs = ladderapp::EditorSettings::SfcPropertyDefs();
+        for (size_t i = 0; i < defs.size() && i < size_t(m_sfcShowValue.size()); ++i) {
+            const QString cls = QString::fromLatin1(defs[i].cls);
+            const QString attr = QString::fromLatin1(defs[i].attr);
+            auto apply = [this, i, cls, attr] {
+                ladderapp::EditorSettings::SetSfcShowProperty(
+                    cls, attr, m_sfcShowName[int(i)]->isChecked(),
+                    m_sfcShowValue[int(i)]->isChecked());
+                ladderapp::EditorSettings::NotifyEditors();
+            };
+            connect(m_sfcShowName[int(i)], &QCheckBox::toggled, this,
+                    [apply](bool) { apply(); });
+            connect(m_sfcShowValue[int(i)], &QCheckBox::toggled, this,
+                    [apply](bool) { apply(); });
+        }
+    }
     // FBD box-type icon: memory state + the same broadcast chain down to the FBD canvas.
     connect(m_fbdShowBoxIcon, &QCheckBox::toggled, this, [this](bool on) {
         ladderapp::EditorSettings::SetFbdShowBoxIcon(on);
@@ -580,6 +738,20 @@ void OptionsDialog::updateSwatches()
     }
 }
 
+// 与上面色块同一套画法：按钮底色即当前布尔字面量颜色，文字用对比色显示色名。
+void OptionsDialog::updateSfcBoolColor()
+{
+    if (m_sfcBoolColor == nullptr) return;
+    const QColor c = ladderapp::EditorSettings::SfcBooleanColor();
+    m_sfcBoolColor->setText(c.name().toUpper());
+    m_sfcBoolColor->setStyleSheet(QStringLiteral(
+        "QPushButton{background:%1;color:%2;border:1px solid rgba(128,128,128,0.5);"
+        "border-radius:3px;padding:1px 6px;}")
+        .arg(c.name(),
+             c.lightness() < 140 ? QStringLiteral("white")
+                                 : QStringLiteral("black")));
+}
+
 // SFC 画布几何：控件六个数整组交回内存态并广播 —— 打开中的 SFC 画布在
 // ApplyCanvasSettings 里重报图元边界，改一个数字就能看到步框真的变宽变高。
 // 整组交（而不是六个各自 setter）是因为一次改动只该广播一次。
@@ -596,6 +768,8 @@ void OptionsDialog::applyEditorDraft()
     if (m_fontFamily == nullptr) return;   // 构造期信号早于控件齐备
     ladderapp::EditorSettings::SetFont(m_fontFamily->currentText(),
                                        m_fontSize->value());
+    ladderapp::EditorSettings::SetSfcFont(m_sfcFontFamily->currentText(),
+                                          m_sfcFontSize->value());
     ladderapp::EditorSettings::SetIndent(m_tabWidth->value(),
                                          m_wrap->isChecked());
     ladderapp::EditorSettings::NotifyEditors();
@@ -626,7 +800,9 @@ void OptionsDialog::Load()
             b3(m_tabWidth), b4(m_wrap), b5(m_ldCodesys), b6(m_ldClassic),
             b7(m_sfcStepTime), b8(m_fbdShowBoxIcon),
             b9(m_sfcStepW), b10(m_sfcStepH), b11(m_sfcActH),
-            b12(m_sfcTransW), b13(m_sfcTransH), b14(m_sfcQualW);
+            b12(m_sfcTransW), b13(m_sfcTransH), b14(m_sfcQualW),
+            b15(m_sfcFontFamily), b16(m_sfcFontSize),
+            b17(m_sfcActionRefMethod), b18(m_sfcPropW);
         int fi = m_fontFamily->findText(family);
         if (fi < 0) {   // 用户手改过注册表/字族不在固定宽度列表里：补进去保真显示
             m_fontFamily->addItem(family);
@@ -646,7 +822,31 @@ void OptionsDialog::Load()
         m_sfcTransW->setValue(ladderapp::EditorSettings::SfcTransWidth());
         m_sfcTransH->setValue(ladderapp::EditorSettings::SfcTransHeight());
         m_sfcQualW->setValue(ladderapp::EditorSettings::SfcQualifierWidth());
+        const QString sfcFamily = ladderapp::EditorSettings::SfcFontFamily();
+        int sfi = m_sfcFontFamily->findText(sfcFamily);
+        if (sfi < 0) {   // 系统定宽族/手改配置里的族不在固定宽度列表：补进去保真
+            m_sfcFontFamily->addItem(sfcFamily);
+            sfi = m_sfcFontFamily->count() - 1;
+        }
+        m_sfcFontFamily->setCurrentIndex(sfi);
+        m_sfcFontSize->setValue(ladderapp::EditorSettings::SfcFontPointSize());
+        const int ami = m_sfcActionRefMethod->findData(
+            ladderapp::EditorSettings::SfcActionRefMethod());
+        m_sfcActionRefMethod->setCurrentIndex(ami >= 0 ? ami : 2);
+        m_sfcPropW->setValue(ladderapp::EditorSettings::SfcPropertyWidth());
+        const auto& propDefs = ladderapp::EditorSettings::SfcPropertyDefs();
+        for (size_t i = 0; i < propDefs.size() && i < size_t(m_sfcShowValue.size()); ++i) {
+            const QString cls = QString::fromLatin1(propDefs[i].cls);
+            const QString attr = QString::fromLatin1(propDefs[i].attr);
+            const QSignalBlocker bn(m_sfcShowName[int(i)]);
+            const QSignalBlocker bv(m_sfcShowValue[int(i)]);
+            m_sfcShowName[int(i)]->setChecked(
+                ladderapp::EditorSettings::SfcShowPropertyName(cls, attr));
+            m_sfcShowValue[int(i)]->setChecked(
+                ladderapp::EditorSettings::SfcShowPropertyValue(cls, attr));
+        }
     }
+    updateSfcBoolColor();
     // 默认编辑当前主题那一套（另一套随时可切过去改）
     (ladderapp::CurrentTheme() == ladderapp::Theme::Dark ? m_palDark : m_palLight)
         ->setChecked(true);
@@ -742,7 +942,9 @@ void OptionsDialog::restoreDefaults()
             b3(m_tabWidth), b4(m_wrap), b5(m_ldCodesys), b6(m_ldClassic),
             b7(m_sfcStepTime), b8(m_fbdShowBoxIcon),
             b9(m_sfcStepW), b10(m_sfcStepH), b11(m_sfcActH),
-            b12(m_sfcTransW), b13(m_sfcTransH), b14(m_sfcQualW);
+            b12(m_sfcTransW), b13(m_sfcTransH), b14(m_sfcQualW),
+            b15(m_sfcFontFamily), b16(m_sfcFontSize),
+            b17(m_sfcActionRefMethod), b18(m_sfcPropW);
         const int fi = m_fontFamily->findText(QStringLiteral("Consolas"));
         m_fontFamily->setCurrentIndex(fi >= 0 ? fi : 0);
         m_fontSize->setValue(10);
@@ -757,12 +959,39 @@ void OptionsDialog::restoreDefaults()
         m_sfcTransW->setValue(48);
         m_sfcTransH->setValue(6);
         m_sfcQualW->setValue(0);      // 0 = 按限定符文本实测留位
+        // SFC 文本字体回对侧缺省：系统定宽族 + 9pt（TextOptionsHelper 默认值）
+        QString sfcDefFamily =
+            QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+        if (sfcDefFamily.isEmpty()) sfcDefFamily = QStringLiteral("Consolas");
+        int sfi = m_sfcFontFamily->findText(sfcDefFamily);
+        if (sfi < 0) {
+            m_sfcFontFamily->addItem(sfcDefFamily);
+            sfi = m_sfcFontFamily->count() - 1;
+        }
+        m_sfcFontFamily->setCurrentIndex(sfi);
+        m_sfcFontSize->setValue(9);
+        const int defAmi = m_sfcActionRefMethod->findData(2);   // 对侧缺省 = 询问
+        m_sfcActionRefMethod->setCurrentIndex(defAmi >= 0 ? defAmi : 2);
+        m_sfcPropW->setValue(120);             // 对侧 PropertyWidth 缺省档
+        for (size_t i = 0; i < size_t(m_sfcShowValue.size()); ++i) {
+            const QSignalBlocker bn(m_sfcShowName[int(i)]);
+            const QSignalBlocker bv(m_sfcShowValue[int(i)]);
+            m_sfcShowName[int(i)]->setChecked(false);
+            m_sfcShowValue[int(i)]->setChecked(false);
+        }
     }
+    ladderapp::EditorSettings::SetSfcPropertyWidth(120);
+    for (const auto& def : ladderapp::EditorSettings::SfcPropertyDefs())
+        ladderapp::EditorSettings::SetSfcShowProperty(
+            QString::fromLatin1(def.cls), QString::fromLatin1(def.attr), false, false);
     ladderapp::EditorSettings::SetLdCodesysStyle(true);
     ladderapp::EditorSettings::SetSfcStepTime(true);
     ladderapp::EditorSettings::SetSfcGeometry(120, 40, 20, 48, 6, 0);
+    ladderapp::EditorSettings::SetSfcActionRefMethod(2);
+    ladderapp::EditorSettings::SetSfcBooleanColor(QColor(0x80, 0x80, 0x00));
     ladderapp::EditorSettings::SetFbdShowBoxIcon(true);
     ladderapp::EditorSettings::ResetAllColors();
+    updateSfcBoolColor();
     updateSwatches();
     applyEditorDraft();
 }

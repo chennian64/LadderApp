@@ -178,6 +178,10 @@ public:
     bool RemoveExtensibleInput(long elementId);
     // 删除未用的输入脚（对侧 RemoveUnusedFBParams）：没连线的可扩展脚整批摘掉，返回条数
     int RemoveUnusedPins(long elementId);
+    // EN/ENO 门（对侧 SingleEnEnoAction）：开 = 0 号位插 EN 输入脚 + ENO 输出脚，
+    // 关 = 摘掉这两枚（规则与引脚表同步在 CfcSetEnEno，别只翻 enEno 标志）。
+    // 运算符盒没有调用体，返回 false 并把原因写进 why。
+    bool SetEnEno(long elementId, bool on, QString* why);
 
     const CfcElement* element(long id) const;
     CfcElement* elementMut(long id);
@@ -358,6 +362,14 @@ private:
     void RebuildAll();
     void SyncWires();
     void RefreshJoints();     // 全图折线 -> CfcMarkJoints -> 按线分发（派生显示属性）
+    // 共享起点的整组路由（对侧 RouteAllConnections 的 joint 语义）：RouteFor 懒建
+    // 缓存；图/几何一变就置脏。分组只按 sourcePinId，存盘路径原样作固定干路。
+    void InvalidateRouteCache();
+    void EnsureRouteCache() const;
+    std::vector<ladderapp::CfcRect> RouteObstaclesFor(
+        const ladderapp::CfcConnection& c) const;
+    std::vector<ladderapp::CfcPoint> RouteSingle(
+        long connectionId, ladderapp::CfcRouteReport* report) const;
     void RefreshFeedback();
     void RefreshPages();          // 当前页可见性 + 越界页集合（模型是唯一真相，这里只算投影）
     void RefreshDerived();        // 执行次序徽标（发射序里"产出语句"的元件编号）
@@ -374,6 +386,10 @@ private:
     // 每条线最后一次路由的报告（RouteFor 是 const：画布/命中测试到处在问几何，
     // 缓存写在这里，mutable 兜住"只读接口顺手记一笔"）
     mutable std::map<long, ladderapp::CfcRouteReport> m_routeReport;
+    // 分组路由缓存：同起点的一组线一次算完（短路共享 + T 形并入）。mutable 理由
+    // 同 m_routeReport；m_routeCacheDirty 在图/元件位置变化时置脏（见各 Sync/Rebuild）。
+    mutable std::map<long, std::vector<ladderapp::CfcPoint>> m_routeCache;
+    mutable bool m_routeCacheDirty = true;
     std::vector<ladderapp::CfcShadow> m_shadows;   // 合并 diff 的影子图元（不落模型）
     std::map<std::string, std::string> m_typeMap;  // 操作数名(小写) -> 类型文本（连线着色用）
     bool m_wireColor = false;                      // 连线按类型着色开关（缺省关＝渲染不变）
@@ -490,6 +506,12 @@ public:
                            QString* why)>;
     using ReleaseHook = std::function<bool(const QString& name, QString* why)>;
     void SetValueHooks(ValueHook w, ReleaseHook r);
+    // 画布右键「单步到此」（一次性断点 + 继续，见 EditorWindow::stepToCanvasElement）：
+    // 交出右键落点元件的 id（十进制串，与 CfcCompiler::CfcElementSpan::element 同一套钥匙），
+    // POU 归属与落点校验在宿主。宿主没注入 = 菜单里不出现这一项。
+    using ElementStepHook = std::function<void(const QString& elementId)>;
+    void SetElementStepHook(ElementStepHook hook) { m_elementStep = std::move(hook); }
+    bool HasElementStepHook() const { return static_cast<bool>(m_elementStep); }
     // 判据锚点：宿主真注入了没（两条都要，缺一条就是"菜单摆出来点了没反应"）
     bool HasValueHooks() const { return static_cast<bool>(m_valueWrite) &&
                                        static_cast<bool>(m_valueRelease); }
@@ -549,6 +571,8 @@ private:
     // 在线/调试态的写值与释放强制出口（宿主注入；两条都在才摆菜单，见 HasValueHooks）
     ValueHook m_valueWrite;
     ReleaseHook m_valueRelease;
+    // 画布右键「单步到此」出口（宿主注入；空 = 菜单里不出现这一项）
+    ElementStepHook m_elementStep;
 };
 
 #endif // CFCEditorH

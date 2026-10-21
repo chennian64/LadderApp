@@ -512,6 +512,12 @@ public:
                            QString* why)>;
     void setValueWriteHook(ValueWriteHook hook) { m_valueWrite = std::move(hook); }
     bool HasValueWriteHook() const { return static_cast<bool>(m_valueWrite); }
+    // 画布右键「单步到此」：交出右键落点那枚图元的本地 id（与断点表同一把钥匙），
+    // POU 归属、落点校验与"一次性断点 + 继续"全在宿主（EditorWindow::stepToCanvasElement）。
+    // 子图/独立窗口不注入这条钩子，菜单里也就不出现这一项 —— 比摆一个必然被拒的条目诚实。
+    using ElementStepHook = std::function<void(const QString& elementId)>;
+    void setElementStepHook(ElementStepHook hook) { m_elementStep = std::move(hook); }
+    bool HasElementStepHook() const { return static_cast<bool>(m_elementStep); }
     // 释放强制（在线/调试态右键的第三条）：撤掉这一格的冻结，让它回到被程序回写。
     // 出口是宿主那一份 releaseOneForce（与监视表右键、调试菜单「释放值」同一个），
     // 画布不复算第二套分流。
@@ -632,6 +638,8 @@ private:
     NameGate m_nameGate;
     // Online/debug write/force exit (host-injected; null = the canvas offers neither)
     ValueWriteHook m_valueWrite;
+    // 画布右键「单步到此」的出口（宿主注入；空 = 菜单里不出现这一项）
+    ElementStepHook m_elementStep;
     // 释放强制的出口（宿主注入；与写值同为"一条出口"，画布不自己分流）
     ValueReleaseHook m_valueRelease;
     // 在线运行值芯片：变量名（小写）-> 显示文本。为空 = 该变量当前没有值
@@ -765,6 +773,10 @@ public:
     // Online/debug write/force exit (host-injected, forwarded to the canvas; see FbdScene::setValueWriteHook)
     void SetValueWriteHook(FbdScene::ValueWriteHook hook) {
         m_scene->setValueWriteHook(std::move(hook));
+    }
+    // 画布右键「单步到此」的出口（转交画布；宿主没注入 = 菜单里没有这一项）
+    void SetElementStepHook(FbdScene::ElementStepHook hook) {
+        m_scene->setElementStepHook(std::move(hook));
     }
     // 释放强制的出口（同上，转交画布；判据用 HasValueHooks 读"宿主真注入了没"）
     void SetValueReleaseHook(FbdScene::ValueReleaseHook hook) {

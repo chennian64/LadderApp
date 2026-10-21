@@ -1,15 +1,25 @@
 #pragma once
-// 设备树（左侧停靠，InoProShop/CODESYS 风格组织）：
-//   <工程名>
-//     └─ Device (LadderApp)       （双击 → 设备管理器页签）
-//        ├─ 故障诊断 / 网络组态
-//        ├─ PLC 逻辑
-//        │   └─ Application（全局变量 / 掉电保持变量 / 数据类型 / 配置 / 符号配置 /
-//        │                   分组文件夹 × N + POU × N / 任务配置 / 库管理器）
-//        ├─ 资源使用表
-//        └─ EtherCAT（轴 + IO 位 + 轴组 + 凸轮表 + 映像 I/O 组态）
-// 双击 POU 打开编辑页，双击配置节点打开对应对话框；右键提供新建/删除/重命名。
-// POU 可以拖到文件夹上归组（拖放只发信号，树永远由工程文档重建）。
+// Device tree (left dock, organised the InoProShop / CODESYS way):
+//   <project>
+//     ├─ <device>                (from the project file's devices section; an empty table
+//     │                           means one default controller. Every device owns its own
+//     │                           program and I/O configuration; only the **active** one
+//     │                           expands the subtree below, the others are switched to
+//     │                           with "Set as Active Device" (the context is swapped, not
+//     │                           duplicated on screen))
+//     │  ├─ Fault diagnosis / Network configuration
+//     │  ├─ PLC logic
+//     │  │   ├─ Application        (the loaded one: globals / retain variables / data types /
+//     │  │   │                       configuration / symbol configuration / alarms /
+//     │  │   │                       recipes / visualisations / group folders x N +
+//     │  │   │                       POUs x N / task configuration / library manager)
+//     │  │   └─ App2 · Not loaded  (switch with "Set as Active Application"; one at a time)
+//     │  ├─ Resource usage
+//     │  └─ EtherCAT (axes + IO bits + axis groups + cam tables + image I/O configuration)
+//     └─ <another device>        (identity and entry points only, see ProjectDoc.hpp)
+// Double-click a POU to open its editor page, double-click a configuration node to open the
+// matching dialog; the context menu offers new / delete / rename. POUs can be dragged onto a
+// folder to group them (drops only emit signals, the tree is always rebuilt from the doc).
 #include <QHash>
 #include <QTreeWidget>
 #include <QStringList>
@@ -64,8 +74,29 @@ signals:
     void motionRequested();          // 轴组 / 凸轮表节点 → 运动组态页签
     void retainRequested();          // 掉电保持变量节点 → 保持变量页签
     void symbolsRequested();         // 符号配置节点 → 对外导出符号页签
+    // 产品面三件（配置进工程，状态在设备）
+    void alarmsRequested();          // 报警配置节点 → 报警定义页签
+    void recipesRequested();         // 配方节点 → 配方页签
+    void visualizationRequested();   // 可视化节点 → 画面页签
+    void traceRequested();           // Trace 节点 → 设备管理器 Trace 页
     void deviceRequested();         // Device 节点 → 设备管理器页签
-    void diagnosticsRequested();    // 故障诊断节点 → 消息面板
+    // 设备对象：下标 = 工程文件 devices 段里的位置（见 ProjectDoc 的设备段注释）
+    void renameDeviceRequested(int index);
+    void devicePropertiesRequested(int index);
+    // Replacing a device: same name and address, another installed PLC description.
+    void replaceDeviceRequested(int index);
+    // Device-tree object operations (several devices / applications / device repository)
+    void addDeviceRequested();
+    void removeDeviceRequested(int index);
+    void setActiveDeviceRequested(int index);
+    void deviceRepositoryRequested();
+    // Network scan for reachable runtimes (LA1 Hello); does not touch the project.
+    void scanDevicesRequested();
+    void addApplicationRequested();
+    void removeApplicationRequested(int index);
+    void renameApplicationRequested(int index);
+    void setActiveApplicationRequested(int index);
+    void diagnosticsRequested();    // 故障诊断节点 → 设备管理器「故障诊断」页（设备诊断缓冲区）
     void resourceUsageRequested();  // 资源使用表节点 → 资源汇总
     void hsioRequested();           // 本地高速IO 节点 → 本地高速IO 配置页签
 

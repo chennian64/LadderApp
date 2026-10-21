@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -17,6 +19,7 @@
 #include <nlohmann/json.hpp>
 
 #include "ladderapp/common/DirectAddr.hpp"
+#include "ladderapp/common/ExprEval.hpp"
 #include "ladderapp/common/IecLib.hpp"
 #include "ladderapp/common/IecExtLib.hpp"
 #include "ladderapp/common/StInclude.hpp"
@@ -846,18 +849,32 @@ void RuntimeEngine::BuildSchedule(const std::vector<std::string>& segmentPous) {
         st.intervalUs = tc.intervalUs > 0 ? tc.intervalUs : 0;
         st.priority = tc.priority;
         st.watchdogUs = tc.watchdogUs > 0 ? tc.watchdogUs : 0;
-        st.single = tc.single;
+        st.type = tc.type;
+        st.eventVar = tc.eventVar;
+        st.watchdogEnable = tc.watchdogEnable;
+        st.watchdogSensitivity = tc.watchdogSensitivity > 0 ? tc.watchdogSensitivity : 1;
+        // 事件任务没有触发变量 = 永远不激活。装载期已经在 LoadTasks 拦过一次，
+        // 但 CONFIGURATION 派生的任务不走那条路，这里补一道（点名，不静默跳过）。
+        if (st.type == ladderapp::TaskType::Event && st.eventVar.empty()) {
+            Log("警告: 任务 " + st.name + " 是事件任务但没有触发变量，不会激活",
+                kLogWarning, kDiagSystem, "task");
+        }
+        // 非周期任务没有"周期"概念：把 intervalUs 归零，免得监视页显示一个不存在的
+        // 周期，也免得 BasePeriodUs 把一个自由运行任务当成"最快周期"。
+        if (st.type != ladderapp::TaskType::Cyclic) st.intervalUs = 0;
         for (const auto& p : tc.pous) {
             auto it = segOf.find(p);
             if (it == segOf.end()) {
                 Log("警告: 任务 " + st.name + " 里的 '" + p +
-                    "' 不是可执行的 PROGRAM 段（不存在 / 不是 PROGRAM），该条分配忽略");
+                        "' 不是可执行的 PROGRAM 段（不存在 / 不是 PROGRAM），该条分配忽略",
+                    kLogWarning, kDiagSystem, "task");
                 continue;
             }
             st.segIds.push_back(it->second);
         }
         if (st.segIds.empty()) {
-            Log("警告: 任务 " + st.name + " 没有任何可执行段，不会激活");
+            Log("警告: 任务 " + st.name + " 没有任何可执行段，不会激活", kLogWarning,
+                kDiagSystem, "task");
             continue;
         }
         schedTasks_.push_back(std::move(st));
@@ -881,7 +898,8 @@ void RuntimeEngine::BuildSchedule(const std::vector<std::string>& segmentPous) {
     if (!orphan.empty()) {
         std::string s;
         for (const auto& n : orphan) s += " " + n;
-        Log("警告: 以下 PROGRAM 未分配给任何任务，不会执行:" + s);
+        Log("警告: 以下 PROGRAM 未分配给任何任务，不会执行:" + s, kLogWarning,
+            kDiagSystem, "task");
     }
     std::string detail;
     for (const auto& t : schedTasks_)
@@ -897,11 +915,23 @@ void RuntimeEngine::BuildSchedule(const std::vector<std::string>& segmentPous) {
 
 bool AccountActivation(ScheduledTask& t, long long usedUs,
                          long long basePeriodUs) {
+    if (t.activations == 0 || usedUs < t.minUs) t.minUs = usedUs;
+    ++t.activations;
     t.lastUs = usedUs;
     if (usedUs > t.maxUs) t.maxUs = usedUs;
+    // 看门狗关掉 = 只记耗时、不判超时（对侧 Task 配置的 Enable 勾选框）。
+    // 耗时统计照旧，否则关掉看门狗就看不到"这一拍跑了多久"了。
+    if (!t.watchdogEnable) return false;
     long long limit = t.WatchdogLimit();
     if (limit <= 0) limit = basePeriodUs > 0 ? 2 * basePeriodUs : 0;
-    if (limit <= 0 || usedUs <= limit) return false;
+    if (limit <= 0 || usedUs <= limit) {
+        t.watchdogHits = 0;   // 灵敏度数的是**连续**超时，没超就清零
+        return false;
+    }
+    ++t.overruns;
+    ++t.watchdogHits;
+    const int need = t.watchdogSensitivity > 0 ? t.watchdogSensitivity : 1;
+    if (t.watchdogHits < need) return false;
     t.inError = true;
     return true;
 }
@@ -954,20 +984,23 @@ void RuntimeEngine::ApplyTaskRequests() {
                 t.stopped = true;
                 Log("任务 " + t.name + " 停止：当前激活跑完后不再激活（t.STOP()）");
             }
-            if ((stop & bit) && t.single) t.pending = false;   // 停止撤掉未消费的触发
+            if ((stop & bit) && t.pending) t.pending = false;   // 停止撤掉未消费的触发
             if ((start & bit) && t.stopped) {
                 t.stopped = false;
                 Log("任务 " + t.name + " 启动（t.START()）");
             }
-            // SINGLE 的 START = 触发一次（不管是否在跑，攒到下一次激活；不加日志——
-            // 周期任务里每拍都 START 的话会刷爆日志，状态行里看 pending 即可）
-            if ((start & bit) && t.single) t.pending = true;
+            // 外部事件任务的 START = 触发一次（不管是否在跑，攒到下一次激活；不加
+            // 日志 —— 周期任务里每拍都 START 的话会刷爆日志，状态行里看 pending 即可）。
+            // Event 任务只认变量上升沿，不响应 START：那是它的触发源，不是服务调用。
+            if ((start & bit) && t.type == ladderapp::TaskType::ExternalEvent)
+                t.pending = true;
             if ((reset & bit) && t.inError) {
                 t.inError = false;
+                t.watchdogHits = 0;
                 Log("任务 " + t.name + " 复位：清除 ERROR 状态（t.RESET()；"
                     "任务变量的初值不动，那要等每实例作用域）");
             }
-            if ((reset & bit) && t.single) t.pending = false;  // 复位连未消费的触发一起撤
+            if ((reset & bit) && t.pending) t.pending = false;  // 复位连未消费的触发一起撤
         }
     }
     // 显示镜像每拍重算：读侧（控制台/状态栏）只看这两个原子量
@@ -980,6 +1013,18 @@ void RuntimeEngine::ApplyTaskRequests() {
     stopBits_.store(s, std::memory_order_relaxed);
 }
 
+// 任务状态词：ERROR/STOPPED 优先，其次触发型任务的 PENDING/IDLE，其余 RUNNING。
+// TaskStatusText 与 TaskStatsSnapshot 共用一份，免得两处各写一遍条件链后分叉
+//（"控制台说 RUNNING、设备页说 IDLE"是最难查的一类不一致）。
+static const char* TaskStateName(const ScheduledTask& t, bool err, bool stop) {
+    if (err) return "ERROR";
+    if (stop) return "STOPPED";
+    const bool trig = t.type != ladderapp::TaskType::Cyclic &&
+                      t.type != ladderapp::TaskType::Freewheeling;
+    if (trig) return t.pending ? "PENDING" : "IDLE";
+    return "RUNNING";
+}
+
 std::string RuntimeEngine::TaskStatusText() const {
     // 在线修改在锁内换 schedTasks_（BuildSchedule 的产物整表替换），控制台这个只读
     // 入口因此也要拿同一把锁 —— 否则换表瞬间这里可能读到半张表。
@@ -990,13 +1035,13 @@ std::string RuntimeEngine::TaskStatusText() const {
     std::string out = "任务（基周期 " + std::to_string(BasePeriodUs()) + " μs）:";
     for (size_t i = 0; i < schedTasks_.size(); ++i) {
         const ScheduledTask& t = schedTasks_[i];
-        const char* st = (e & (1ULL << i))    ? "ERROR"
-                       : (s & (1ULL << i))    ? "STOPPED"
-                       : t.single && t.pending ? "PENDING"
-                       : t.single              ? "IDLE"
-                                               : "RUNNING";
-        out += " " + t.name + "[" + st + "] interval=" +
-               (t.single ? std::string("single-shot") : std::to_string(t.intervalUs) + "us") +
+        const char* st = TaskStateName(t, (e & (1ULL << i)) != 0, (s & (1ULL << i)) != 0);
+        std::string period = "single-shot";
+        if (t.type == ladderapp::TaskType::Cyclic)
+            period = std::to_string(t.intervalUs) + "us";
+        else if (t.type == ladderapp::TaskType::Freewheeling)
+            period = "freewheeling";
+        out += " " + t.name + "[" + st + "] interval=" + period +
                " prio=" + std::to_string(t.priority) +
                " watchdog=" + std::to_string(t.WatchdogLimit()) +
                " last=" + std::to_string(t.lastUs) + "us max=" + std::to_string(t.maxUs) +
@@ -1005,16 +1050,69 @@ std::string RuntimeEngine::TaskStatusText() const {
     return out;
 }
 
+std::vector<TaskStats> RuntimeEngine::TaskStatsSnapshot() const {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    std::vector<TaskStats> out;
+    out.reserve(schedTasks_.size());
+    const uint64_t e = errBits_.load(std::memory_order_relaxed);
+    const uint64_t s = stopBits_.load(std::memory_order_relaxed);
+    for (size_t i = 0; i < schedTasks_.size(); ++i) {
+        const ScheduledTask& t = schedTasks_[i];
+        TaskStats st;
+        st.name = t.name;
+        st.type = ladderapp::TaskTypeName(t.type);
+        st.state = TaskStateName(t, (e & (1ULL << i)) != 0, (s & (1ULL << i)) != 0);
+        st.intervalUs = t.intervalUs;
+        st.priority = t.priority;
+        st.watchdogUs = t.WatchdogLimit();
+        st.watchdogEnable = t.watchdogEnable;
+        st.watchdogSensitivity = t.watchdogSensitivity;
+        st.lastUs = t.lastUs;
+        st.minUs = t.minUs;
+        st.maxUs = t.maxUs;
+        st.lastIntervalUs = t.lastIntervalUs;
+        st.avgIntervalUs = t.sumIntervalCount > 0 ? t.sumIntervalUs / t.sumIntervalCount : 0;
+        st.maxJitterUs = t.maxJitterUs;
+        st.activations = t.activations;
+        st.overruns = t.overruns;
+        st.segs = t.segIds.size();
+        out.push_back(std::move(st));
+    }
+    return out;
+}
+
 std::vector<std::size_t> RuntimeEngine::TakeDueTasks(long long nowUs) {
     // 先落地 STOP/START/RESET 的请求再决定谁跑：放在这里而不是周期开头，是为了
     // "停过的任务下一拍就不在名单上"这个结论对控制台/单测也成立（它们不起扫描线程）。
     ApplyTaskRequests();
+    // 状态任务：应用状态**切到** RUN 的那一拍攒一次触发（每次进入 RUN 只触发一次，
+    // 停在 RUN 里不重复触发）。与 CODESYS 的 Status 任务同形：初始化逻辑靠它跑一次。
+    const RunState rs = state_.load(std::memory_order_relaxed);
+    if (rs == RunState::Running && lastSeenState_ != RunState::Running) {
+        for (auto& t : schedTasks_)
+            if (t.type == ladderapp::TaskType::Status) t.pending = true;
+    }
+    lastSeenState_ = rs;
+    // 事件任务：每个基周期采一次触发变量的上升沿（放在这里而不是激活后，是因为
+    // 触发源可能由别的任务改写 —— 同一基周期内先写后判，边沿不会丢）。
+    PollEventTasks();
+
     std::vector<std::size_t> due;
     for (size_t i = 0; i < schedTasks_.size(); ++i) {
         const ScheduledTask& t = schedTasks_[i];
         if (t.inError || t.stopped) continue;
-        // SINGLE 任务不看时钟，只看 START() 攒下的触发；周期任务照旧按 nextDueUs
-        if (t.single ? !t.pending : t.nextDueUs > nowUs) continue;
+        switch (t.type) {
+            case ladderapp::TaskType::Cyclic:
+                if (t.nextDueUs > nowUs) continue;
+                break;
+            case ladderapp::TaskType::Freewheeling:
+                break;   // 每基周期都跑（排在所有到期任务之后，见下面的排序）
+            case ladderapp::TaskType::Event:
+            case ladderapp::TaskType::ExternalEvent:
+            case ladderapp::TaskType::Status:
+                if (!t.pending) continue;   // 触发型任务不看时钟，只看攒下的触发
+                break;
+        }
         due.push_back(i);
     }
     if (due.empty()) return due;   // 这一拍没有任务到期（基周期比所有任务周期都快）
@@ -1022,15 +1120,21 @@ std::vector<std::size_t> RuntimeEngine::TakeDueTasks(long long nowUs) {
     // 同一拍里多个任务到期：优先级大的先跑，同优先级按声明序。单线程协作式调度，
     // 没有真抢占 —— 优先级只决定"谁先算"；看门狗是事后判（见 AccountActivation），
     // 超时的那个任务从下一拍起不再激活。
+    // 自由运行任务**恒排最后**：它的语义是"把空闲时间用掉"，抢在周期任务前面跑
+    // 就等于给周期任务加了抖动（对侧也是这个次序）。
     std::sort(due.begin(), due.end(), [this](size_t a, size_t b) {
         const ScheduledTask& x = schedTasks_[a];
         const ScheduledTask& y = schedTasks_[b];
+        const bool xf = x.type == ladderapp::TaskType::Freewheeling;
+        const bool yf = y.type == ladderapp::TaskType::Freewheeling;
+        if (xf != yf) return !xf;
         if (x.priority != y.priority) return x.priority > y.priority;
         return a < b;
     });
     for (size_t i : due) {
         ScheduledTask& t = schedTasks_[i];
-        if (t.single) {
+        if (t.type == ladderapp::TaskType::Freewheeling) continue;   // 不推进到期时刻
+        if (t.type != ladderapp::TaskType::Cyclic) {
             t.pending = false;   // 触发随"被选中"消费（同周期任务在这里推进 nextDueUs）
             continue;
         }
@@ -1042,19 +1146,58 @@ std::vector<std::size_t> RuntimeEngine::TakeDueTasks(long long nowUs) {
     return due;
 }
 
+void RuntimeEngine::PollEventTasks() {
+    for (auto& t : schedTasks_) {
+        if (t.type != ladderapp::TaskType::Event) continue;
+        if (t.eventVar.empty()) continue;   // 装载期已告警过
+        if (!interp_.KnownVar(t.eventVar)) {
+            // 变量不存在 = 永远等不到边沿。点名一次（每基周期都报会刷爆日志），
+            // 而不是静默把任务挂死在那儿。
+            if (!t.eventWarned) {
+                t.eventWarned = true;
+                Log("警告: 任务 " + t.name + " 的事件变量 '" + t.eventVar +
+                        "' 不存在，该任务不会激活",
+                    kLogWarning, kDiagSystem, "task");
+            }
+            t.eventArmed = false;
+            continue;
+        }
+        // 整数视图判电平：BOOL 的非零即真（与解释器的位变量语义一致）。
+        const bool level = interp_.GetVar(t.eventVar) != 0;
+        if (level && !t.eventArmed) t.pending = true;   // 上升沿
+        t.eventArmed = level;
+    }
+}
+
 void RuntimeEngine::RunScheduledCycle(long long nowUs) {
     for (size_t idx : TakeDueTasks(nowUs)) {
         ScheduledTask& t = schedTasks_[idx];
+        // 实际周期与抖动：只有周期任务才有"应该多久跑一次"这个基准，触发型任务的
+        // 间隔取决于事件何时来，记了也没有意义。第一次激活没有间隔可比，只记起点。
+        if (t.type == ladderapp::TaskType::Cyclic) {
+            if (t.lastStartUs > 0 && nowUs > t.lastStartUs) {
+                const long long iv = nowUs - t.lastStartUs;
+                t.lastIntervalUs = iv;
+                t.sumIntervalUs += iv;
+                ++t.sumIntervalCount;
+                const long long want = t.intervalUs > 0 ? t.intervalUs : BasePeriodUs();
+                const long long jit = iv > want ? iv - want : want - iv;
+                if (jit > t.maxJitterUs) t.maxJitterUs = jit;
+            }
+            t.lastStartUs = nowUs;
+        }
         const auto t0 = std::chrono::steady_clock::now();
         ActivateTask(t.segIds);
         const long long usedUs = std::chrono::duration_cast<std::chrono::microseconds>(
                                      std::chrono::steady_clock::now() - t0).count();
-        // 看门狗：超过线就转入 ERROR 并点名一次。旧行为只是限频告警、任务照样
-        // 每拍跑，等于把"这一拍已经算不完了"这件事只写在日志里。
+        // 看门狗：超过线就累计一次，连续超时达到灵敏度才转入 ERROR 并点名。
+        // 旧行为只是限频告警、任务照样每拍跑，等于把"这一拍已经算不完了"这件事
+        // 只写在日志里。
         if (AccountActivation(t, usedUs, BasePeriodUs())) {
-            Log("任务 " + t.name + " 激活耗时 " + std::to_string(usedUs) +
-                "μs 超过看门狗 " + std::to_string(t.WatchdogLimit()) +
-                "μs → 转入 ERROR，后续不再激活（重新装载工程才复位）");
+            Log("任务 " + t.name + " 连续 " + std::to_string(t.watchdogHits) +
+                " 次激活耗时超过看门狗 " + std::to_string(t.WatchdogLimit()) +
+                "μs（最近一次 " + std::to_string(usedUs) +
+                "μs）→ 转入 ERROR，后续不再激活（重新装载工程才复位）");
         }
     }
 }
@@ -1153,7 +1296,22 @@ void RuntimeEngine::RunFullCycle() {
     execSegRuns_ += static_cast<long long>(interp_.SegmentCount());
 }
 
-void RuntimeEngine::Log(const std::string& msg) {
+std::string WallClockText() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t t = std::chrono::system_clock::to_time_t(now);
+    std::tm tmv{};
+    localtime_s(&tmv, &t);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now.time_since_epoch()).count() % 1000;
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d.%03d",
+                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour,
+                  tmv.tm_min, tmv.tm_sec, static_cast<int>(ms));
+    return buf;
+}
+
+void RuntimeEngine::Log(const std::string& msg, int level, int category,
+                        const std::string& source) {
     std::lock_guard<std::mutex> lk(logMtx_);
     auto now = std::chrono::system_clock::now();
     std::time_t t = std::chrono::system_clock::to_time_t(now);
@@ -1166,9 +1324,115 @@ void RuntimeEngine::Log(const std::string& msg) {
                   tmv.tm_min, tmv.tm_sec, static_cast<int>(ms));
     std::printf("%s %s\n", stamp, msg.c_str());
     std::fflush(stdout);
-    // 环形缓冲：上位机 GetLog 服务读取（保持最近 kLogCapacity 条）
-    if (logRing_.size() >= kLogCapacity) logRing_.erase(logRing_.begin());
-    logRing_.push_back(std::string(stamp) + " " + msg);
+    // 环形缓冲：上位机 GetLog 服务读取（保持最近 logCapacity_ 条，容量可配）。
+    // 条目里存 stamp 与正文两段，文本视图现拼 —— 与结构化之前的整行存法逐字节相同。
+    if (logRing_.size() >= logCapacity_) logRing_.pop_front();
+    LogEntry e;
+    e.seq = ++logSeq_;
+    e.uptimeMs = static_cast<long long>(UptimeMs());
+    e.stamp = stamp;
+    e.wallClock = WallClockText();
+    e.level = level;
+    e.category = category;
+    // 成分（对侧日志视图的第一列）空着就等于"不知道谁写的"：我方是单进程运行时，
+    // 没显式点名的条目就是 runtime 自己写的。模块名仍由调用点显式给（modbus/scan…）。
+    e.source = source.empty() ? std::string("runtime") : source;
+    e.text = msg;
+    // 落盘的行与 stdout 的行**同一个渲染**（stamp + " " + 正文），不留第三种格式
+    const std::string line = e.Render();
+    logRing_.push_back(std::move(e));
+    if (logFileCfg_.enabled) WriteLogFileLineLocked(line);
+}
+
+bool RuntimeEngine::OpenLogFileLocked() {
+    namespace fs = std::filesystem;
+    const fs::path dir = logFileCfg_.dir.empty() ? fs::path(".") : fs::path(logFileCfg_.dir);
+    std::error_code ec;
+    if (!logFileCfg_.dir.empty()) {
+        fs::create_directories(dir, ec);
+        if (ec) return false;
+        // 必须自己确认目录真的在：盘符不存在时 create_directories 可能不置错，
+        // 而把那种路径喂给 ofstream::open，Debug CRT 按"非法参数"直接 abort ——
+        // 一个写不了的日志目录不该有能力让设备当场退出。
+        if (!fs::is_directory(dir, ec) || ec) return false;
+    }
+    logFilePath_ = (dir / (logFileCfg_.prefix + ".log")).string();
+    logFile_.close();
+    // 追加打开：进程重启不该抹掉上一段历史，"丢旧"是轮转的活
+    logFile_.open(logFilePath_, std::ios::app | std::ios::out);
+    if (!logFile_.is_open()) return false;
+    const long long sz = static_cast<long long>(fs::file_size(logFilePath_, ec));
+    logFileBytes_ = ec ? 0 : sz;
+    return true;
+}
+
+void RuntimeEngine::RotateLogFileLocked() {
+    namespace fs = std::filesystem;
+    logFile_.close();
+    const std::string base = logFilePath_;
+    // maxFiles 含正在写的这一份：keep=3 就是 base / base.1 / base.2
+    const unsigned keep = logFileCfg_.maxFiles == 0u ? 1u : logFileCfg_.maxFiles;
+    std::error_code ec;
+    fs::remove(fs::path(base + "." + std::to_string(keep - 1)), ec);
+    for (unsigned i = keep - 1; i >= 2; --i)
+        fs::rename(base + "." + std::to_string(i - 1),
+                   base + "." + std::to_string(i), ec);
+    if (keep >= 2)
+        fs::rename(base, fs::path(base + ".1"), ec);
+    else
+        fs::remove(fs::path(base), ec);
+    logFile_.open(base, std::ios::trunc | std::ios::out);
+    logFileBytes_ = 0;
+}
+
+void RuntimeEngine::WriteLogFileLineLocked(const std::string& line) {
+    if (!logFile_.is_open() && !OpenLogFileLocked()) {
+        // 打不开就自我关闭，不再每写一条重试一次（扫描线程持着 logMtx_，
+        // 每次都去 stat 一个建不出来的目录是白给的周期抖动）。
+        // 常见的失败原因（目录不可写）已经在 SetLogFileConfig 里点过一次名。
+        logFileCfg_.enabled = false;
+        return;
+    }
+    logFile_ << line << "\n";
+    logFile_.flush();
+    logFileBytes_ += static_cast<long long>(line.size() + 1);
+    if (logFileCfg_.maxSizeKb > 0u &&
+        logFileBytes_ >= static_cast<long long>(logFileCfg_.maxSizeKb) * 1024)
+        RotateLogFileLocked();
+}
+
+void RuntimeEngine::SetLogFileConfig(const LogFileConfig& cfg) {
+    std::string opened;
+    bool failed = false;
+    {
+        std::lock_guard<std::mutex> lk(logMtx_);
+        // 没变就别重开文件、别再点一次名：ApplySettingsToEngine 在每次
+        // SetSettings（哪怕改的是别的项）都会调到这里。
+        if (cfg.enabled == logFileCfg_.enabled && cfg.dir == logFileCfg_.dir &&
+            cfg.prefix == logFileCfg_.prefix && cfg.maxSizeKb == logFileCfg_.maxSizeKb &&
+            cfg.maxFiles == logFileCfg_.maxFiles)
+            return;
+        logFileCfg_ = cfg;
+        logFile_.close();
+        logFileBytes_ = 0;
+        logFilePath_.clear();
+        if (cfg.enabled) {
+            if (OpenLogFileLocked())
+                opened = logFilePath_;
+            else
+                failed = true;
+        }
+    }
+    // 点名必须在锁外：Log() 自己就要拿 logMtx_
+    if (failed)
+        Log("日志落盘打不开（目录：" + (cfg.dir.empty() ? "当前工作目录" : cfg.dir) +
+                "），只走内存环形缓冲",
+            kLogWarning, kDiagSystem, "logfile");
+    else if (!opened.empty())
+        Log("日志落盘已开启：" + opened + "（单文件上限 " +
+                std::to_string(cfg.maxSizeKb) + "KB，保留 " +
+                std::to_string(cfg.maxFiles) + " 份）",
+            kLogInfo, kDiagSystem, "logfile");
 }
 
 void RuntimeEngine::LogScanOverrun(long long elapsedUs, long long periodUs) {
@@ -1176,7 +1440,8 @@ void RuntimeEngine::LogScanOverrun(long long elapsedUs, long long periodUs) {
     if (now - lastOverrunLog_ < std::chrono::seconds(1)) return;  // 限频 1s
     lastOverrunLog_ = now;
     Log("警告: 扫描执行耗时 " + std::to_string(elapsedUs) + "us 超过周期 " +
-        std::to_string(periodUs) + "us 的 2 倍");
+            std::to_string(periodUs) + "us 的 2 倍",
+        kLogWarning, kDiagSystem, "scan");
 }
 
 IlContext RuntimeEngine::BuildIlContext(const PouDoc* pou, const StTypeTable& types,
@@ -1302,6 +1567,8 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
         Log("装载新工程：撤除强制 " + std::to_string(n) + " 处");
     projectPath_ = path;
     varTypes_.clear();  // 变量类型表随工程重建（见 RuntimeEngine::VarTypes）
+    types_ = StTypeTable{};   // 工程 TYPE 表同理（OPC UA 展开结构体符号要用它）
+    exportTypesDirty_ = true;  // 导出集是它的派生视图，跟着作废
     fbVarTypes_.clear();
     // 登记一条变量类型（先登记者为准）：ST/声明表先于 LD 符号引用，IO 位与
     // 轴状态变量在装载末尾以工程配置为准补登。重名已在下方跨 POU 重名检查拦截，
@@ -1406,6 +1673,9 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
             return 2;
         }
     }
+    // Keep the parsed table: the OPC UA address space is built *after* load and needs
+    // the struct/array declarations to expand structured symbols into child nodes.
+    types_ = types;
     StEngine st;
     std::map<std::string, StLinkedPou> linkedPous;
     // 已编译 POU 的签名表：被 PROGRAM（或后编的 FB）调用时用。编译顺序保证
@@ -2213,18 +2483,21 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
                 if (t.name == n) return &t;
             return static_cast<TaskConfig*>(nullptr);
         };
-        for (const auto& tk : cfg.tasks) {
-            TaskConfig d{tk.name, tk.hasInterval ? static_cast<int>(tk.intervalUs) : 0,
-                         tk.priority, {}, 0, tk.hasSingle};
-            derived.push_back(std::move(d));
-        }
+        // 显式赋字段而不是位置初始化：TaskConfig 的字段序会随对齐批次增长，
+        // 位置初始化在加字段时最容易静默错位（少一个 {} 就把类型读成优先级）。
+        auto makeTask = [](const auto& tk) {
+            TaskConfig d;
+            d.name = tk.name;
+            d.intervalUs = tk.hasInterval ? static_cast<int>(tk.intervalUs) : 0;
+            d.priority = tk.priority;
+            // CONFIGURATION 的 SINGLE 写法 = 外部事件任务（由任务服务触发）
+            d.type = tk.hasSingle ? ladderapp::TaskType::ExternalEvent
+                                  : ladderapp::TaskType::Cyclic;
+            return d;
+        };
+        for (const auto& tk : cfg.tasks) derived.push_back(makeTask(tk));
         for (const auto& r : cfg.resources)
-            for (const auto& tk : r.tasks) {
-                TaskConfig d{tk.name,
-                             tk.hasInterval ? static_cast<int>(tk.intervalUs) : 0,
-                             tk.priority, {}, 0, tk.hasSingle};
-                derived.push_back(std::move(d));
-            }
+            for (const auto& tk : r.tasks) derived.push_back(makeTask(tk));
         for (const auto* in : insts) {
             std::string tn = in->task;
             if (tn.empty()) {
@@ -2911,7 +3184,7 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
     // 运行期故障同时进诊断缓冲区：纯文本日志只能"人读一遍"，进缓冲区之后上位机
     // 才能按码/级别过滤、确认、清除。code 用 1000+op 号，同因同码便于合并计数。
     interp_.SetWarnSink([this](const std::string& m) {
-        Log("警告: 解释器 " + m);
+        Log("警告: 解释器 " + m, kLogWarning, kDiagApp, "interpreter");
         int op = 0;
         if (m.compare(0, 3, "op=") == 0) {
             const std::size_t sp = m.find(' ');
@@ -3022,7 +3295,12 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
     //（不阻断装载）。两个文件分别恢复 —— 生命周期不同，读哪个恢复哪个。
     RestoreRetainFromBoot();
     RestorePersistentFromBoot();
+    // Alarm definitions are swapped in with the project: runtime state and history restart
+    // (the old project's alarm names do not correspond to the new one, so keeping them would
+    // mean "something is active, but no configuration explains it").
+    alarms_.Configure(project_.alarms);
     loaded_ = true;
+    ++loadGen_;  // 地址空间类派生产物（OPC UA Vars 节点）据此判断要不要重建
     return 0;
 }
 
@@ -3046,6 +3324,170 @@ std::uint64_t RuntimeEngine::UptimeMs() const {
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - born_)
             .count());
+}
+
+// ---- Trace 采样记录 ----
+//
+// 采样点在 DoScanCycle / SingleCycle 的**锁内末尾**（执行完、输出已推）。不放在
+// ScanLoop 里是因为那里锁已经放了：上位机写值或下一拍已经开始，采到的会是撕裂值。
+
+void RuntimeEngine::ConfigureTrace(const TraceConfig& cfg) {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    trace_.Configure(cfg);
+    const TraceConfig& c = trace_.Config();
+    // 不在声明表里的名字不拒绝整份配置，只点名：改程序时临时换掉一个变量名是常态，
+    // 为此让整份采样配置失效会逼着人每次先看一遍声明表。
+    std::string missing;
+    for (const auto& n : c.vars)
+        if (!interp_.KnownVar(n)) missing += (missing.empty() ? "" : ", ") + n;
+    if (!c.triggerVar.empty() && !interp_.KnownVar(c.triggerVar))
+        missing += (missing.empty() ? "" : ", ") + c.triggerVar;
+
+    // %g keeps the log readable (80 instead of 80.000000); the exact threshold is in the
+    // config echo, not in the log line.
+    auto num = [](double v) {
+        char buf[40];
+        std::snprintf(buf, sizeof(buf), "%g", v);
+        return std::string(buf);
+    };
+    std::string trigDesc = "无";
+    if (!c.triggerVar.empty()) {
+        trigDesc = c.triggerVar + "/" + TraceEdgeName(c.triggerEdge);
+        const TraceEdge e = c.triggerEdge;
+        if (e == TraceEdge::Above || e == TraceEdge::Below) {
+            trigDesc += " " + num(c.triggerLevel);
+        } else if (e == TraceEdge::Equal) {
+            trigDesc += " " + num(c.triggerLevel) + " ±" + num(c.triggerTolerance);
+        }
+    }
+    Log("Trace: 配置 " + std::to_string(c.vars.size()) + " 个变量，每 " +
+        std::to_string(c.decimation) + " 个基周期采一点，容量 " +
+        std::to_string(c.capacity) + " 点，触发 " + trigDesc);
+    if (!missing.empty())
+        Log("Trace: 这些名字当前不在声明表里，对应采样列将为空：" + missing,
+            kLogWarning, kDiagSystem, "runtime");
+}
+
+void RuntimeEngine::SetTraceArmed(bool on) {
+    std::size_t n = 0;
+    bool now = false;
+    {
+        std::lock_guard<std::mutex> lk(varsMtx_);
+        trace_.SetArmed(on);
+        n = trace_.Size();
+        now = trace_.Armed();
+    }
+    Log(std::string("Trace: ") + (now ? "开始记录" : "停止记录") + "（已有 " +
+        std::to_string(n) + " 点）");
+}
+
+void RuntimeEngine::ClearTrace() {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    trace_.Clear();
+}
+
+std::size_t RuntimeEngine::TraceSize() {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    return trace_.Size();
+}
+
+RuntimeEngine::TraceSnapshot RuntimeEngine::TraceState(std::size_t maxN) {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    TraceSnapshot s;
+    s.config = trace_.Config();
+    s.armed = trace_.Armed();
+    s.triggered = trace_.Triggered();
+    s.triggerCycle = trace_.TriggerCycle();
+    s.total = trace_.Size();
+    s.points = maxN == 0 ? std::vector<TracePoint>(trace_.Points().begin(),
+                                                  trace_.Points().end())
+                         : trace_.Tail(maxN);
+    return s;
+}
+
+std::string RuntimeEngine::TraceCsv() {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    return trace_.ToCsv();
+}
+
+bool RuntimeEngine::ReadTraceVarLocked(const std::string& name, double* out) {
+    // KnownVar 先判：GetVar/GetReal 都是"读即建 0"，不判会凭一个拼错的名字造出
+    // 幽灵槽，之后快照/监视表里就多一个永远 0 的变量（PollEventTasks 同一条纪律）。
+    if (out == nullptr || !interp_.KnownVar(name)) return false;
+    const auto vt = varTypes_.find(name);
+    if (vt != varTypes_.end() && (vt->second == "REAL" || vt->second == "LREAL"))
+        *out = interp_.GetReal(name);
+    else
+        *out = static_cast<double>(interp_.GetVar(name));
+    return true;
+}
+
+bool RuntimeEngine::EvalAlarmSuppression(const std::string& expr, bool& suppressed) {
+    suppressed = false;
+    // 变量按声明类型取值：BOOL 必须保持 BOOL，否则 NOT/AND 在表达式层会被当成
+    // 数值运算拒掉；REAL 走 GetReal（GetVar 是截断视图）；字符串族走 GetStr。
+    const auto lookup = [this](const std::string& name, expreval::Value& out) -> bool {
+        if (!interp_.KnownVar(name)) return false;
+        std::string type;
+        if (const auto it = varTypes_.find(name); it != varTypes_.end()) type = it->second;
+        switch (StClassifyBasic(type)) {
+            case StBasicType::Bool:
+                out = expreval::Value::Bool(interp_.GetVar(name) != 0);
+                return true;
+            case StBasicType::Real:
+            case StBasicType::Lreal:
+                out = expreval::Value::Real(interp_.GetReal(name));
+                return true;
+            case StBasicType::String:
+            case StBasicType::Char:
+            case StBasicType::Wstring:
+            case StBasicType::Wchar:
+            case StBasicType::Lstring:
+                out = expreval::Value::Str(interp_.GetStr(name));
+                return true;
+            default:
+                out = expreval::Value::Int(interp_.GetVar(name));
+                return true;
+        }
+    };
+    expreval::Value v;
+    std::string why;
+    if (!expreval::Eval(expr, lookup, v, why)) {
+        if (deactWarned_.insert(expr).second)
+            Log("报警抑制表达式不可求值: " + expr + "（" + why + "），按不抑制处理",
+                kLogWarning, kDiagSystem, "alarm");
+        return false;
+    }
+    if (v.kind != expreval::Kind::Bool) {
+        if (deactWarned_.insert(expr).second)
+            Log("报警抑制表达式的结果不是 BOOL: " + expr + "（按不抑制处理）",
+                kLogWarning, kDiagSystem, "alarm");
+        return false;
+    }
+    suppressed = v.i != 0;
+    return true;
+}
+
+void RuntimeEngine::SampleTraceLocked(long long nowUs) {
+    ++scanCycle_;
+    if (!trace_.Armed() || !trace_.ShouldSample(scanCycle_)) return;
+
+    const TraceConfig& c = trace_.Config();
+    std::vector<double> vals;
+    vals.reserve(c.vars.size());
+    for (const auto& n : c.vars) {
+        double v = 0.0;
+        // 读不到写 NaN：曲线在那里断开，CSV 那里留空 —— 比"记成 0"诚实得多，
+        // 0 会被当成一次真实的读数拿去做判断。
+        vals.push_back(ReadTraceVarLocked(n, &v) ? v : std::nan(""));
+    }
+    double trig = 0.0;
+    // An unreadable trigger variable becomes NaN, not 0: 0 is a real level that "below"
+    // and "equal" would match immediately, and it would also look like a falling edge to
+    // the edge kinds. NaN means "this cycle cannot be judged" for all of them.
+    if (!c.triggerVar.empty() && !ReadTraceVarLocked(c.triggerVar, &trig))
+        trig = std::nan("");
+    trace_.Push(scanCycle_, nowUs, std::move(vals), trig);
 }
 
 std::size_t RuntimeEngine::SetVars(const std::map<std::string, long long>& values,
@@ -3203,12 +3645,80 @@ std::map<std::string, IrValue> RuntimeEngine::ForceTable() {
     return interp_.Forces();
 }
 
-std::vector<std::string> RuntimeEngine::RecentLog(std::size_t maxN) {
+std::vector<std::string> RuntimeEngine::RecentLog(std::size_t maxN) const {
     std::lock_guard<std::mutex> lk(logMtx_);
     if (maxN == 0 || logRing_.empty()) return {};
     const std::size_t take = std::min(maxN, logRing_.size());
-    return std::vector<std::string>(logRing_.end() - static_cast<std::ptrdiff_t>(take),
-                                    logRing_.end());
+    std::vector<std::string> out;
+    out.reserve(take);
+    for (auto it = logRing_.end() - static_cast<std::ptrdiff_t>(take);
+         it != logRing_.end(); ++it)
+        out.push_back(it->Render());
+    return out;
+}
+
+std::vector<LogEntry> RuntimeEngine::RecentLogEntries(std::size_t maxN, unsigned levelMask,
+                                                      int category,
+                                                      const std::string& source,
+                                                      std::uint64_t beforeSeq) const {
+    std::lock_guard<std::mutex> lk(logMtx_);
+    if (maxN == 0) return {};  // 与 RecentLog 同口径：0 条就是要 0 条，不是"全给"
+    std::vector<LogEntry> pass;
+    pass.reserve(logRing_.size());
+    for (const auto& e : logRing_) {
+        if (e.level < 0 || e.level >= 32 || (levelMask & (1u << e.level)) == 0u) continue;
+        if (category >= 0 && e.category != category) continue;
+        if (!source.empty() && e.source != source) continue;
+        // 游标：只要更旧的那一段（"较旧一页"）。0 = 不限。
+        if (beforeSeq != 0 && e.seq >= beforeSeq) continue;
+        pass.push_back(e);
+    }
+    if (maxN >= pass.size()) return pass;
+    return std::vector<LogEntry>(pass.end() - static_cast<std::ptrdiff_t>(maxN),
+                                 pass.end());
+}
+
+std::vector<std::size_t> RuntimeEngine::LogLevelCounts(int category,
+                                                       const std::string& source) const {
+    std::vector<std::size_t> counts(5, 0);
+    std::lock_guard<std::mutex> lk(logMtx_);
+    for (const auto& e : logRing_) {
+        if (category >= 0 && e.category != category) continue;
+        if (!source.empty() && e.source != source) continue;
+        if (e.level < 0 || e.level >= static_cast<int>(counts.size())) continue;
+        ++counts[static_cast<std::size_t>(e.level)];
+    }
+    return counts;
+}
+
+std::vector<std::string> RuntimeEngine::LogSources() const {
+    std::lock_guard<std::mutex> lk(logMtx_);
+    std::vector<std::string> out;
+    for (const auto& e : logRing_) {
+        if (e.source.empty()) continue;
+        if (std::find(out.begin(), out.end(), e.source) == out.end())
+            out.push_back(e.source);
+    }
+    return out;
+}
+
+void RuntimeEngine::SetLogCapacity(std::size_t n) {
+    if (n == 0) n = 1;  // 0 容量的环形缓冲写一条就丢一条，不是"不限"
+    std::lock_guard<std::mutex> lk(logMtx_);
+    logCapacity_ = n;
+    // 缩小时丢最旧的：容量是"最多留多少条"，不是"下次写满了才生效"
+    while (logRing_.size() > logCapacity_) logRing_.pop_front();
+}
+
+std::size_t RuntimeEngine::LogCapacity() const {
+    std::lock_guard<std::mutex> lk(logMtx_);
+    return logCapacity_;
+}
+
+std::pair<std::uint64_t, std::uint64_t> RuntimeEngine::LogSeqRange() const {
+    std::lock_guard<std::mutex> lk(logMtx_);
+    if (logRing_.empty()) return {0, 0};
+    return {logRing_.front().seq, logRing_.back().seq};
 }
 
 void RuntimeEngine::SetFakeActionDelayUs(long long us) {
@@ -3260,7 +3770,8 @@ bool RuntimeEngine::StartEtherCat(const std::string& adapter, std::string& err) 
             detail += " " + a.name + "(slave " + std::to_string(a.slave) + ":OP=" +
                       (bridge_.IsReady(a.slave) ? "1" : "0") + ")";
         }
-        Log("警告: 等待 5s 仍有从站未进入 OPERATIONAL，继续运行。" + detail);
+        Log("警告: 等待 5s 仍有从站未进入 OPERATIONAL，继续运行。" + detail,
+            kLogWarning, kDiagComm, "ethercat");
     }
 
     for (const auto& a : project_.ethercat.axes) bridge_.SetMode(a.slave, a.mode);
@@ -3322,9 +3833,10 @@ void RuntimeEngine::Quit() {
     {
         std::string e;
         if (!SaveBootRetain(&e) && !e.empty())
-            Log("警告: 退出时 RETAIN 落盘失败: " + e);
+            Log("警告: 退出时 RETAIN 落盘失败: " + e, kLogWarning, kDiagSystem, "retain");
         if (!SaveBootPersistent(&e) && !e.empty())
-            Log("警告: 退出时 PERSISTENT 落盘失败: " + e);
+            Log("警告: 退出时 PERSISTENT 落盘失败: " + e, kLogWarning, kDiagSystem,
+                "retain");
     }
     if (scanThread_.joinable()) {
         // 一个卡死的周期不能变成"进程退不掉、也没人说为什么"：阻塞式从站调用
@@ -3337,7 +3849,8 @@ void RuntimeEngine::Quit() {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (!scanDone_.load(std::memory_order_acquire))
             Log("警告: 扫描线程 5s 内未退出（多半卡在阻塞的从站/网络调用里），"
-                "继续等待它收尾；期间请勿强杀进程，轴还没被停止");
+                    "继续等待它收尾；期间请勿强杀进程，轴还没被停止",
+                kLogWarning, kDiagSystem, "scan");
         scanThread_.join();
     }
     state_ = RunState::Stopped;
@@ -3417,6 +3930,25 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
             state_.store(RunState::Paused, std::memory_order_relaxed);
             Log("调试: 命中断点，停在段 " + std::to_string(interp_.CurrentSeg()) +
                 " 的第 " + std::to_string(interp_.CurrentPc()) + " 条指令");
+        } else {
+            // Trace 采样：只在**完整跑完的一拍**上采。上面那条断点分支里程序停在
+            // 半截，采进去就是一条与真值不符的曲线（而且它会顶掉环形缓冲里一个
+            // 好点），所以暂停拍不采。
+            SampleTraceLocked(nowUs);
+            // Alarm evaluation: same position as Trace (a fully executed scan, inside the
+            // lock). A paused (breakpoint) scan is not evaluated - the program stopped
+            // halfway, so the variables are not this scan's real values and an alarm raised
+            // from them would mean nothing. Variables are read through ReadTraceVarLocked
+            // (REAL goes through GetReal).
+            alarms_.Evaluate(
+                nowUs / 1000,
+                [this](const std::string& n, double* out) {
+                    return ReadTraceVarLocked(n, out);
+                },
+                [] { return WallClockText(); },
+                [this](const std::string& expr, bool& suppressed) {
+                    return EvalAlarmSuppression(expr, suppressed);
+                });
         }
     }
     ExecuteActions(actions);
@@ -3425,6 +3957,9 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
     // RETAIN 周期落盘（锁外；默认 5s 一次）。掉电时最多丢一个周期的量，
     // 而不是"从没写过保持区"。
     PersistRetainIfDue();
+    // 报警历史追加（锁外；只有真的有事件时才碰文件）。放在这里而不是 Evaluate
+    // 里面：求值在变量锁内，文件 IO 不能塞进实时路径。
+    FlushAlarmHistory();
 }
 
 void RuntimeEngine::InjectFeedback() {
@@ -3469,7 +4004,8 @@ void RuntimeEngine::ExecuteActions(const std::vector<ServoAction>& actions) {
         if (act.axis < 0 || act.axis >= static_cast<int>(axes.size()) ||
             act.axis >= static_cast<int>(mcAxes_.size())) {
             Log("警告: 伺服动作轴号越界 axis=" + std::to_string(act.axis) +
-                "，忽略（kind=" + ServoKindName(act.kind) + "）");
+                    "，忽略（kind=" + ServoKindName(act.kind) + "）",
+                kLogWarning, kDiagMotion, "motion");
             return;
         }
         const auto ai = static_cast<std::size_t>(act.axis);
@@ -3512,7 +4048,8 @@ void RuntimeEngine::ExecuteActions(const std::vector<ServoAction>& actions) {
                     " ticket=" + std::to_string(ticket));
             } else {
                 Log("警告: " + prefix + " 被 motion 层拒绝 error=" +
-                    std::to_string(static_cast<int>(err)));
+                        std::to_string(static_cast<int>(err)),
+                    kLogWarning, kDiagMotion, "motion");
             }
             break;
         }
@@ -3532,7 +4069,8 @@ void RuntimeEngine::ExecuteActions(const std::vector<ServoAction>& actions) {
             const int ticket = sup.Submit(req, err);
             if (ticket <= 0)
                 Log("警告: " + prefix + " 被 motion 层拒绝 error=" +
-                    std::to_string(static_cast<int>(err)));
+                        std::to_string(static_cast<int>(err)),
+                    kLogWarning, kDiagMotion, "motion");
             else
                 Log(prefix + " ticket=" + std::to_string(ticket));
             break;

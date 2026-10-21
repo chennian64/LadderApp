@@ -1,4 +1,4 @@
-<?xml version='1.0' encoding='utf-8'?>
+﻿<?xml version='1.0' encoding='utf-8'?>
 <TS version="2.1" language="en_US">
 <context>
     <name>AddVarDialog</name>
@@ -1815,6 +1815,873 @@ To download to the device, use the "Program" page (choose a file, then full down
         <location filename="../DeviceManager.cpp" line="2793" />
         <source>写入 %1 = %2 成功</source>
         <translation>Wrote %1 = %2 successfully</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>未登录</source>
+        <translation>Not logged in</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>已登录：%1（组 %2）</source>
+        <translation>Logged in: %1 (group %2)</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>登录设备</source>
+        <translation>Log in to Device</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>用户名</source>
+        <translation>User Name</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>口令</source>
+        <translation>Password</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>添加用户…</source>
+        <translation>Add User…</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>添加用户</source>
+        <translation>Add User</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>改口令…</source>
+        <translation>Change Password…</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>改口令</source>
+        <translation>Change Password</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>删除用户</source>
+        <translation>Remove User</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>组</source>
+        <translation>Group</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>启用</source>
+        <translation>Enabled</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>已设置</source>
+        <translation>Set</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>未设置</source>
+        <translation>Not set</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>组与权限（固定四档）</source>
+        <translation>Groups and Permissions (four fixed levels)</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>查看</source>
+        <translation>View</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>写变量</source>
+        <translation>Write variables</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>运行/停止</source>
+        <translation>Run/Stop</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>下载程序</source>
+        <translation>Download program</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>管理设备</source>
+        <translation>Manage device</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>至少 4 个字符</source>
+        <translation>At least 4 characters</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>读取用户表</source>
+        <translation>Read user table</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>保存用户表</source>
+        <translation>Save user table</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>口令至少 4 个字符。</source>
+        <translation>Password must be at least 4 characters.</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>用户名不能为空。</source>
+        <translation>User name cannot be empty.</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>还没从设备读到组列表，请先点「刷新」。</source>
+        <translation>The group list has not been read from the device yet; click "Refresh" first.</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>请先选中一个用户。</source>
+        <translation>Select a user first.</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>确定删除用户「%1」？</source>
+        <translation>Remove user "%1"?</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>登录失败</source>
+        <translation>Login failed</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>未登录，已断开</source>
+        <translation>Not logged in, disconnected</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>权限由组决定：管理员可改设备设置与用户表；开发者可下载程序、强制变量；操作员可启停与写变量；访客只能查看。修改用户表需要管理权限，且设备要求至少保留一个启用中的管理员。</source>
+        <translation>Permissions come from the group: Administrator can change device settings and the user table; Developer can download programs and force variables; Operator can start/stop and write variables; Guest can only view. Changing the user table requires manage permission, and the device requires at least one enabled Administrator.</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>设备已启用用户管理：连接后必须先登录，各页按登录账号所在组的权限放行。</source>
+        <translation>User management is enabled on the device: you must log in after connecting, and each page is allowed according to the group of the logged-in account.</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>设备未配置用户 —— 当前不设防：任何能连到该端口的人都能下载程序、改设备设置。建议至少建一个管理员账号。</source>
+        <translation>No users are configured on the device — currently unprotected: anyone who can reach the port can download programs and change device settings. At least one Administrator account is recommended.</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" />
+        <source>组权限</source>
+        <translation>Group permissions</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="240" />
+        <source>报警</source>
+        <translation>Alarms</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3159" />
+        <source>报警发生</source>
+        <translation>Alarm raised</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3160" />
+        <source>已恢复</source>
+        <translation>Cleared</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2082" />
+        <location filename="../DeviceManager.cpp" line="3160" />
+        <source>已确认</source>
+        <translation>Acknowledged</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3043" />
+        <source>报警状态</source>
+        <translation>Alarm Status</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3050" />
+        <source>确认选中</source>
+        <translation>Acknowledge Selected</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3051" />
+        <source>全部确认</source>
+        <translation>Acknowledge All</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3060" />
+        <source>工程里还没有报警配置：在 Application → 报警配置 里添加（定义随工程下载到设备）。</source>
+        <translation>No alarm configuration in the project yet: add alarms under Application -&gt; Alarm Configuration (definitions are downloaded to the device with the project).</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3067" />
+        <location filename="../DeviceManager.cpp" line="3075" />
+        <source>等级</source>
+        <translation>Class</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3067" />
+        <location filename="../DeviceManager.cpp" line="3075" />
+        <source>消息</source>
+        <translation>Message</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3072" />
+        <source>报警历史</source>
+        <translation>Alarm History</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3075" />
+        <source>事件</source>
+        <translation>Event</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3100" />
+        <source>配置 %1 条 · 活动 %2 · 未确认 %3</source>
+        <translation>%1 configured - %2 active - %3 unacknowledged</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3119" />
+        <source>已停用</source>
+        <translation>Disabled</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3120" />
+        <source>活动</source>
+        <translation>Active</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3120" />
+        <source>活动 · 未确认</source>
+        <translation>Active - unacknowledged</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3121" />
+        <source>正常</source>
+        <translation>Normal</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3121" />
+        <source>已恢复 · 未确认</source>
+        <translation>Cleared - unacknowledged</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3127" />
+        <source>读不到</source>
+        <translation>Unreadable</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2058" />
+        <location filename="../DeviceManager.cpp" line="2193" />
+        <location filename="../DeviceManager.cpp" line="3122" />
+        <location filename="../DeviceManager.cpp" line="3168" />
+        <source>错误</source>
+        <translation>Error</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2057" />
+        <location filename="../DeviceManager.cpp" line="2192" />
+        <location filename="../DeviceManager.cpp" line="3122" />
+        <location filename="../DeviceManager.cpp" line="3168" />
+        <source>警告</source>
+        <translation>Warning</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3164" />
+        <source>%1 ms</source>
+        <translation>%1 ms</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3187" />
+        <source>先选中要确认的报警行（或点「全部确认」）</source>
+        <translation>Select the alarm rows to acknowledge first (or click "Acknowledge All")</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3195" />
+        <location filename="../DeviceManager.cpp" line="3210" />
+        <source>确认失败：%1</source>
+        <translation>Acknowledge failed: %1</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="1063" />
+        <location filename="../DeviceManager.cpp" line="1085" />
+        <source>未连接设备</source>
+        <translation>Device not connected</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="1096" />
+        <source>已写入 %1 个变量</source>
+        <translation>Wrote %1 variables</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="1100" />
+        <source>；设备上没有这些变量：%1</source>
+        <translation>; variables missing on the device: %1</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2834" />
+        <source>值 ≥ 阈值</source>
+        <translation>Value &gt;= threshold</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2835" />
+        <source>值 ≤ 阈值</source>
+        <translation>Value &lt;= threshold</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2836" />
+        <source>值 ≈ 阈值</source>
+        <translation>Value ~ threshold</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2840" />
+        <source>阈值:</source>
+        <translation>Threshold:</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2848" />
+        <source>容差:</source>
+        <translation>Tolerance:</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2854" />
+        <source>仅“值 ≈ 阈值”使用；0 = 精确相等（计数器/整数适用）</source>
+        <translation>Only for "value ~ threshold"; 0 = exact equality (counters/integers)</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3098" />
+        <source>判定 值 ≥ 阈值</source>
+        <translation>Triggers when value &gt;= threshold</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3100" />
+        <source>判定 值 ≤ 阈值</source>
+        <translation>Triggers when value &lt;= threshold</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3102" />
+        <source>判定 |值 − 阈值| ≤ 容差</source>
+        <translation>Triggers when |value - threshold| &lt;= tolerance</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3104" />
+        <source>仅“值 ≥ / ≤ 阈值”使用</source>
+        <translation>Only used for "value &gt;= / &lt;= threshold"</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2930" />
+        <source>测量游标</source>
+        <translation>Measurement Cursors</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2933" />
+        <source>勾选后在曲线上拖动 A / B 两条游标，下方给出 Δt 与每路差值</source>
+        <translation>Check to drag cursors A / B on the chart; dt and per-channel deltas appear below</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2935" />
+        <location filename="../DeviceManager.cpp" line="3115" />
+        <source>未启用</source>
+        <translation>Not enabled</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="2946" />
+        <source>通道</source>
+        <translation>Channel</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3136" />
+        <source>通道 %1</source>
+        <translation>Channel %1</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3122" />
+        <source>没有采样点</source>
+        <translation>No samples</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="3126" />
+        <source>Δt = %1 ms（A %2 ms → B %3 ms）</source>
+        <translation>Δt = %1 ms (A %2 ms -&gt; B %3 ms)</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="1405" />
+        <source>扫描网段…</source>
+        <translation>Scan Subnet...</translation>
+    </message>
+    <message>
+        <location filename="../DeviceManager.cpp" line="1407" />
+        <source>逐个地址发一次握手（LA1 Hello），把回话的控制器列出来；不用知道 IP 就能找到它</source>
+        <translation>Sends one handshake (LA1 Hello) to each address and lists the controllers that answer, so the IP does not have to be known up front</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2755" />
+        <source>周期(μs)</source>
+        <translation>Cycle (μs)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3031" />
+        <source>未开始</source>
+        <translation>Not started</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2059" />
+        <source>已保存 %1 条 -&gt; %2</source>
+        <translation>Saved %1 entries -&gt; %2</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1769" />
+        <source>较新</source>
+        <translation>Newer</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2193" />
+        <source>未连接设备：先在「通信设置」页连接 runtime</source>
+        <translation>No device connected: connect to a runtime on the Communication Settings page first</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2833" />
+        <source>触发变量:</source>
+        <translation>Trigger variable:</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2808" />
+        <source>抽点间隔:</source>
+        <translation>Sample interval:</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2836" />
+        <source>留空 = 立即开始</source>
+        <translation>Empty = start immediately</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="622" />
+        <source>工程没有任务表：每扫描周期执行全部程序（无任务调度）</source>
+        <translation>The project has no task table: all programs run every scan cycle (no task scheduling)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2106" />
+        <source>文本</source>
+        <translation>Text</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2038" />
+        <location filename="../editor/DeviceManager.cpp" line="2043" />
+        <source>保存日志</source>
+        <translation>Save Log</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2968" />
+        <source>采样点</source>
+        <translation>Samples</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1872" />
+        <source>写入日志落盘设置</source>
+        <translation>Log-to-disk settings</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1843" />
+        <source>单文件上限</source>
+        <translation>Max size per file</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2926" />
+        <source>下发 Trace 配置</source>
+        <translation>Send trace configuration</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2884" />
+        <source>清空</source>
+        <translation>Clear</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1739" />
+        <source>描述</source>
+        <translation>Description</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2815" />
+        <source>容量:</source>
+        <translation>Capacity:</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2827" />
+        <source>0 = 一直记到缓冲满或手动停止</source>
+        <translation>0 = record until the buffer is full or you stop manually</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3031" />
+        <source>正在记录</source>
+        <translation>Recording</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1825" />
+        <source>启用（重启后仍可回看）</source>
+        <translation>Enabled (still reviewable after a restart)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2105" />
+        <source>码</source>
+        <translation>Code</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1771" />
+        <source>自动刷新</source>
+        <translation>Auto-refresh</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1838" />
+        <source> 条</source>
+        <translation> entries</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1914" />
+        <source>已经是最旧的一页</source>
+        <translation>Already at the oldest page</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="640" />
+        <source>触发</source>
+        <translation>Trigger</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2800" />
+        <source>变量:</source>
+        <translation>Variables:</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2756" />
+        <source>激活次数</source>
+        <translation>Activations</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="249" />
+        <source>Trace</source>
+        <translation>Trace</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3170" />
+        <source>CSV 文件 (*.csv)</source>
+        <translation>CSV files (*.csv)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2155" />
+        <source>确认诊断</source>
+        <translation>Acknowledge diagnostic</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1831" />
+        <source>不按大小轮转</source>
+        <translation>Do not rotate by size</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2161" />
+        <source>清除诊断缓冲区</source>
+        <translation>Clear diagnostic buffer</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2822" />
+        <source>触发后再采:</source>
+        <translation>Samples after trigger:</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2939" />
+        <source>曲线</source>
+        <translation>Curve</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2758" />
+        <source>超时次数</source>
+        <translation>Timeouts</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2757" />
+        <source>实际周期(μs)</source>
+        <translation>Actual cycle (μs)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2162" />
+        <source>清空设备上的全部诊断条目？此操作不可撤销。</source>
+        <translation>Clear all diagnostic entries on the device? This cannot be undone.</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2757" />
+        <source>最大(μs)</source>
+        <translation>Max (μs)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3175" />
+        <source>无法写入 %1</source>
+        <translation>Cannot write %1</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2039" />
+        <source>文本文件 (*.txt *.log);;所有文件 (*)</source>
+        <translation>Text files (*.txt *.log);;All files (*)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1874" />
+        <source>已写入设备，立即生效</source>
+        <translation>Written to the device; takes effect immediately</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2106" />
+        <source>次数</source>
+        <translation>Count</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1996" />
+        <source>第 %1–%2 条 / 已载入 %3 条</source>
+        <translation>Entries %1-%2 / %3 loaded</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1728" />
+        <source>刷新后自动滚到最新一条</source>
+        <translation>Auto-scroll to the newest entry after refresh</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1770" />
+        <source>跳到最新</source>
+        <translation>Jump to newest</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3166" />
+        <location filename="../editor/DeviceManager.cpp" line="3169" />
+        <location filename="../editor/DeviceManager.cpp" line="3174" />
+        <source>导出 Trace 数据</source>
+        <translation>Export Trace Data</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1712" />
+        <location filename="../editor/DeviceManager.cpp" line="1946" />
+        <source>&lt;所有组件&gt;</source>
+        <translation>&lt;All components&gt;</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2819" />
+        <location filename="../editor/DeviceManager.cpp" line="2826" />
+        <source> 点</source>
+        <translation> points</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2043" />
+        <source>写不了 %1</source>
+        <translation>Cannot write to %1</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1726" />
+        <source>自动滚动</source>
+        <translation>Auto-scroll</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2139" />
+        <source>确认全部</source>
+        <translation>Acknowledge all</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2166" />
+        <source>清除诊断</source>
+        <translation>Clear diagnostics</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1827" />
+        <source>空 = runtime 工作目录</source>
+        <translation>Empty = the runtime working directory</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2878" />
+        <source>应用配置</source>
+        <translation>Apply configuration</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2207" />
+        <source>未确认错误 %1 条 · 缓冲区 %2 条</source>
+        <translation>%1 unacknowledged error(s) · %2 entries in buffer</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3033" />
+        <source> · 已触发（第 %1 拍）</source>
+        <translation> · triggered (cycle %1)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1773" />
+        <source>保存...</source>
+        <translation>Save...</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="627" />
+        <source>基周期 %1 μs · %2 个任务</source>
+        <translation>Base cycle %1 μs · %2 task(s)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2140" />
+        <source>清除缓冲区</source>
+        <translation>Clear buffer</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2796" />
+        <source>采样配置</source>
+        <translation>Sampling Configuration</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1709" />
+        <location filename="../editor/DeviceManager.cpp" line="1739" />
+        <source>成分</source>
+        <translation>Component</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2880" />
+        <source>开始记录</source>
+        <translation>Start Recording</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1823" />
+        <source>写到文件</source>
+        <translation>Write to file</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2075" />
+        <source>设备诊断缓冲区</source>
+        <translation>Device diagnostic buffer</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1739" />
+        <source>时间戳</source>
+        <translation>Timestamp</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2886" />
+        <source>导出 CSV…</source>
+        <translation>Export CSV...</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="3037" />
+        <source> · 采样点 %1 / %2</source>
+        <translation> · sample %1 / %2</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2845" />
+        <source>变化</source>
+        <translation>Change</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="636" />
+        <source>跟随</source>
+        <translation>Follow</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1722" />
+        <source>在消息中搜索</source>
+        <translation>Search in messages</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2970" />
+        <location filename="../editor/DeviceManager.cpp" line="3064" />
+        <source>基周期</source>
+        <translation>Base cycle</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1841" />
+        <source>目录</source>
+        <translation>Directory</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1700" />
+        <location filename="../editor/DeviceManager.cpp" line="2089" />
+        <source>点掉即屏蔽这一档，再点恢复</source>
+        <translation>Click to mute this level; click again to restore</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2757" />
+        <source>最大抖动(μs)</source>
+        <translation>Max jitter (μs)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2756" />
+        <source>上次(μs)</source>
+        <translation>Last (μs)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2812" />
+        <source> 个基周期</source>
+        <translation> base cycles</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2750" />
+        <source>任务监视</source>
+        <translation>Task monitor</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2096" />
+        <source>只看未确认</source>
+        <translation>Unacknowledged only</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2981" />
+        <source>Trace 操作</source>
+        <translation>Trace Actions</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2970" />
+        <location filename="../editor/DeviceManager.cpp" line="3064" />
+        <source>时间(ms)</source>
+        <translation>Time (ms)</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2803" />
+        <source>逗号或空格分隔，例如 Tank.Level, Pump_Run</source>
+        <translation>Comma- or space-separated, e.g. Tank.Level, Pump_Run</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1845" />
+        <source>保留份数</source>
+        <translation>Copies to keep</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1847" />
+        <source>内存缓冲</source>
+        <translation>Memory buffer</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1768" />
+        <source>较旧</source>
+        <translation>Older</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="2840" />
+        <source>触发条件:</source>
+        <translation>Trigger condition:</translation>
+    </message>    <message>
+        <location filename="../editor/DeviceManager.cpp" line="1695" />
+        <location filename="../editor/DeviceManager.cpp" line="1739" />
+        <location filename="../editor/DeviceManager.cpp" line="2084" />
+        <location filename="../editor/DeviceManager.cpp" line="2105" />
+        <source>严重性</source>
+        <translation>Severity</translation>
+    </message>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <message>
+        <source>语言：</source>
+        <translation>Language:</translation>
+    </message>
+    <message>
+        <source>缺省</source>
+        <translation>Default</translation>
     </message>
 </context>
 <context>
@@ -4739,6 +5606,457 @@ Add a declaration for it now, or go back and rename it?</translation>
         <source>工程文件：*.ldproj&lt;br/&gt;版本 0.1.0</source>
         <translation>Project file: *.ldproj&lt;br/&gt;Version 0.1.0</translation>
     </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5175" />
+        <source>设备名</source>
+        <translation>Device Name</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5176" />
+        <source>类型</source>
+        <translation>Type</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5179" />
+        <source>厂商</source>
+        <translation>Vendor</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5181" />
+        <source>版本</source>
+        <translation>Version</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5143" />
+        <source>设备名：</source>
+        <translation>Device name:</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5143" />
+        <location filename="../EditorWindow.cpp" line="5152" />
+        <source>重命名设备</source>
+        <translation>Rename Device</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5153" />
+        <source>这个设备名不能用：%1</source>
+        <translation>This device name cannot be used: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5172" />
+        <location filename="../EditorWindow.cpp" line="5200" />
+        <source>设备属性</source>
+        <translation>Device Properties</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5201" />
+        <source>设备名不能用：%1</source>
+        <translation>The device name cannot be used: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="9122" />
+        <source>报警定义（随工程保存）：监视变量 / 条件 / 阈值 / 回差 / 延时 / 等级；活动状态与历史在设备管理器「报警」页</source>
+        <translation>Alarm definitions (saved with the project): watch variable / condition / threshold / deadband / delay / class; active states and history are on the device manager's "Alarms" page</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="9159" />
+        <source>配方（随工程保存）：一组变量到目标值；可读取设备当前值，也可整车写入设备</source>
+        <translation>Recipes (saved with the project): a set of variables and target values; read the device's current values or write the whole recipe to the device</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="9196" />
+        <source>可视化画面（随工程保存）：拖元素布画面、绑变量；勾「在线预览」按 500ms 轮询设备值（报警表/横幅轮询 GetAlarms），按钮点击写一次值</source>
+        <translation>Visualization pages (saved with the project): drag elements to lay out a page and bind variables; with "Online Preview" checked it polls device values every 500 ms (alarm tables/banners poll GetAlarms) and button clicks write a value once</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5179" />
+        <source>先停止调试</source>
+        <translation>Stop Debugging First</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5180" />
+        <source>正在调试。切换设备或应用会重载编辑器里的程序，先停止调试再切。</source>
+        <translation>Debugging is running. Switching the device or application reloads the program in the editor; stop debugging first.</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5185" />
+        <source>先断开设备</source>
+        <translation>Disconnect the Device First</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5186" />
+        <source>当前已连接设备。切换设备或应用会重载编辑器里的程序，先断开连接再切。</source>
+        <translation>A device is connected. Switching the device or application reloads the program in the editor; disconnect first.</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5251" />
+        <source>（未安装：%1）</source>
+        <translation>(not installed: %1)</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5261" />
+        <source>设备 IP 或主机名（可留空）</source>
+        <translation>Device IP or host name (optional)</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5262" />
+        <source>设备地址</source>
+        <translation>Device Address</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5266" />
+        <source>默认</source>
+        <translation>Default</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5268" />
+        <source>端口</source>
+        <translation>Port</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5297" />
+        <source>类型换不了：%1</source>
+        <translation>Cannot change the type: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5305" />
+        <source>地址不能用：%1</source>
+        <translation>Invalid address: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5340" />
+        <source>一台工程只有一套程序与 I/O 组态：新设备是同一份程序还能下载到的另一台控制器，插入不会复制程序。</source>
+        <translation>A project has exactly one program and one I/O configuration: a new device is another controller that the same program can be downloaded to, so inserting one does not copy the program.</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5321" />
+        <source>设备存储库里没有可用的 PLC 类型。</source>
+        <translation>The device repository has no usable PLC type.</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5320" />
+        <location filename="../EditorWindow.cpp" line="5325" />
+        <location filename="../EditorWindow.cpp" line="5358" />
+        <source>插入设备</source>
+        <translation>Insert Device</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5359" />
+        <source>插不进来：%1</source>
+        <translation>Cannot insert: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5373" />
+        <location filename="../EditorWindow.cpp" line="5379" />
+        <source>删除设备</source>
+        <translation>Delete Device</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5374" />
+        <source>从工程里删除设备「%1」？
+程序与 I/O 组态是工程级的，不受影响。</source>
+        <translation>Remove device "%1" from the project?
+The program and I/O configuration are project-level and are not affected.</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5380" />
+        <location filename="../EditorWindow.cpp" line="5457" />
+        <source>删不掉：%1</source>
+        <translation>Cannot delete: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5392" />
+        <source>设为活动设备</source>
+        <translation>Set as Active Device</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5393" />
+        <location filename="../EditorWindow.cpp" line="5501" />
+        <source>切不过去：%1</source>
+        <translation>Cannot switch: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5408" />
+        <source>活动设备：%1（下载目标）</source>
+        <translation>Active device: %1 (download target)</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5426" />
+        <location filename="../EditorWindow.cpp" line="5432" />
+        <source>添加应用</source>
+        <translation>Add Application</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5426" />
+        <location filename="../EditorWindow.cpp" line="5472" />
+        <source>应用名：</source>
+        <translation>Application name:</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5433" />
+        <source>加不进来：%1</source>
+        <translation>Cannot add: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5439" />
+        <source>已添加应用「%1」（未装载：右键它选「设为活动应用」切换）</source>
+        <translation>Added application "%1" (not loaded: right-click it and choose "Set as Active Application" to switch)</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5449" />
+        <location filename="../EditorWindow.cpp" line="5456" />
+        <source>删除应用</source>
+        <translation>Delete Application</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5450" />
+        <source>删除应用「%1」及其程序（POU、任务、报警、配方、画面）？
+此操作不能撤销。</source>
+        <translation>Delete application "%1" and its program (POUs, tasks, alarms, recipes, screens)?
+This cannot be undone.</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5472" />
+        <location filename="../EditorWindow.cpp" line="5478" />
+        <source>重命名应用</source>
+        <translation>Rename Application</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5479" />
+        <source>这个应用名不能用：%1</source>
+        <translation>This application name is not allowed: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5500" />
+        <source>切换应用</source>
+        <translation>Switch Application</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5508" />
+        <source>已装载应用「%1」</source>
+        <translation>Loaded application "%1"</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5555" />
+        <location filename="../EditorWindow.cpp" line="5575" />
+        <location filename="../EditorWindow.cpp" line="5601" />
+        <location filename="../EditorWindow.cpp" line="5613" />
+        <source>替换设备</source>
+        <translation>Replace Device</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5559" />
+        <source>当前类型</source>
+        <translation>Current type</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5579" />
+        <source>换成</source>
+        <translation>Replace with</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5581" />
+        <source>设备名、地址与本机程序/组态都保留；新描述里没有的参数会被丢弃，超出新描述参数的默认范围的值会改回默认值。换完会列出改了什么。</source>
+        <translation>The name, address, program and configuration are kept. Parameters the new description does not declare are dropped, and values outside its declared range go back to the default. The changes are listed afterwards.</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5602" />
+        <source>换不了：%1</source>
+        <translation>Cannot replace: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5607" />
+        <source>设备「%1」已替换。</source>
+        <translation>Device "%1" replaced.</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5611" />
+        <source>
+以下内容跟着变了：
+%1</source>
+        <translation>
+The following changed:
+%1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5576" />
+        <source>设备存储库里没有另一种可换的 PLC 类型（「设备存储库…」里可以安装描述）。</source>
+        <translation>The device repository holds no other PLC type to switch to (install a description under "Device Repository...").</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5542" />
+        <source>设备已换成新描述，以下内容跟着变了：
+%1</source>
+        <translation>The device now uses the new description; the following changed:
+%1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5528" />
+        <source>参数不能用：%1</source>
+        <translation>Invalid parameter: %1</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5645" />
+        <source>每台设备有自己的程序与 I/O 组态：新设备从空白程序和默认组态起步，不复制当前设备的程序。插完右键它选「设为活动设备」开始编辑。</source>
+        <translation>Every device has its own program and I/O configuration: a new device starts with a blank program and the default configuration and does not copy the current device. Right-click it and choose "Set as Active Device" to edit it.</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5679" />
+        <source>从工程里删除设备「%1」？
+它的程序（POU、任务、报警、配方、画面）与I/O 组态会一起删除，其他设备不受影响。此操作不能撤销。</source>
+        <translation>Delete device "%1" from the project?
+Its program (POUs, tasks, alarms, recipes, screens) and I/O configuration are deleted with it; other devices are unaffected. This cannot be undone.</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5780" />
+        <location filename="../EditorWindow.cpp" line="5788" />
+        <source>扫描设备</source>
+        <translation>Scan Devices</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5760" />
+        <source>连接地址已填入设备管理器：%1:%2</source>
+        <translation>Connection address filled into the device manager: %1:%2</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="5796" />
+        <source>已添加设备「%1」→ %2:%3（右键它选「设为活动设备」）</source>
+        <translation>Added device "%1" -&gt; %2:%3 (right-click it and choose "Set as Active Device")</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="2408" />
+        <location filename="../EditorWindow.cpp" line="2421" />
+        <source>下载目标应用</source>
+        <translation>Download Target Application</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="2409" />
+        <source>把哪个应用下载到设备？（未装载的先换入，再下载）</source>
+        <translation>Which application should be downloaded to the device? (an unloaded one is swapped in first)</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="2404" />
+        <source>（装载中）</source>
+        <translation> (loaded)</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="2404" />
+        <source>（未装载）</source>
+        <translation> (not loaded)</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="2483" />
+        <source> · 应用：%1</source>
+        <translation> · Application: %1</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="1828" />
+        <source>运行到光标</source>
+        <translation>Run to cursor</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12063" />
+        <location filename="../editor/EditorWindow.cpp" line="12094" />
+        <source>运行到光标要在调试会话里用：先在调试面板「启动调试」</source>
+        <translation>Run to cursor requires a debug session: start debugging in the debug panel first</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3776" />
+        <source>监视表达式已存在：%1</source>
+        <translation>Watch expression already exists: %1</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12126" />
+        <source>第 %1 行没有可停的执行点（注释/空行/声明行，或该语言没有指令映射）</source>
+        <translation>Line %1 has no stoppable execution point (comment/blank/declaration line, or the language has no instruction mapping)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12152" />
+        <source>这一枚没有可停的执行点（拿不到元素标识）</source>
+        <translation>This element has no stoppable execution point (no element id available)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3759" />
+        <location filename="../editor/EditorWindow.cpp" line="13018" />
+        <source>监视表达式</source>
+        <translation>Watch expression</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12173" />
+        <source>这一枚没有可停的执行点（纯数据源，或展开后不独占指令）</source>
+        <translation>This element has no stoppable execution point (pure data source, or it does not own instructions after expansion)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12140" />
+        <source>运行到第 %1 行（一次性；命中即停，F5 可随时接手）</source>
+        <translation>Run to line %1 (one-shot; stops on hit, F5 takes over at any time)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3768" />
+        <source>把表达式加进监视表（只读；右键可删除）</source>
+        <translation>Add the expression to the watch table (read-only; right-click to remove)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3840" />
+        <source>删除监视表达式 '%1'</source>
+        <translation>Delete watch expression '%1'</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="13015" />
+        <source>监视表达式的求值结果</source>
+        <translation>Watch expression results</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3763" />
+        <source>例：Motor1_Speed &gt; 100  或  Axis1.Status = 3  或  N*2 + 1</source>
+        <translation>e.g. Motor1_Speed &gt; 100  or  Axis1.Status = 3  or  N*2 + 1</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12186" />
+        <source>单步到这一枚（一次性；命中即停，F5 可随时接手）</source>
+        <translation>Step to this element (one-shot; stops on hit, F5 takes over at any time)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="13014" />
+        <source>监视表达式（右键可删除）</source>
+        <translation>Watch expressions (right-click to remove)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="3784" />
+        <source>已记录监视表达式 '%1'，启动调试后显示结果</source>
+        <translation>Watch expression '%1' recorded; results appear once debugging starts</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12105" />
+        <source>这一页不在调试镜像里（成员/属性页暂不支持运行到光标）</source>
+        <translation>This page is not in the debug image (run to cursor is not supported on member/property pages yet)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12148" />
+        <source>单步到此要在调试会话里用：先在调试面板「启动调试」</source>
+        <translation>Step to Here requires a debug session: start debugging in the debug panel first</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12069" />
+        <location filename="../editor/EditorWindow.cpp" line="12083" />
+        <source>运行到光标只对 ST/IL 页签有效（以光标所在行为准）</source>
+        <translation>Run to cursor works only on ST/IL tabs (it uses the cursor line)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="1832" />
+        <source>从当前位置继续，停在当前光标行（一次性断点，不进断点表）</source>
+        <translation>Continue from here and stop at the current cursor line (one-shot breakpoint, not added to the breakpoint list)</translation>
+    </message>    <message>
+        <location filename="../editor/EditorWindow.cpp" line="12113" />
+        <location filename="../editor/EditorWindow.cpp" line="12159" />
+        <source>还没有可用的调试映射：先「下载」一次</source>
+        <translation>No debug mapping available yet: download once first</translation>
+    </message>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <message>
+        <source>配方（随工程保存）：配方组共享一张参数表，组内每条配方是一组值；可读取设备当前值，也可把一条配方写入设备</source>
+        <translation>Recipes (saved with the project): a recipe group shares one parameter list; each recipe in it is a value set. Read current values from the device, or write one recipe to it</translation>
+    </message>
 </context>
 <context>
     <name>EsiImportDialog</name>
@@ -5991,7 +7309,48 @@ if EN is left unconnected, compilation reports an error (same rule as EN in LD)<
         <location filename="../FbdEditor.cpp" line="1309" />
         <source>“%1” 不产生指令，断了也不会停 —— 断点只能打在功能块或输出节点上</source>
         <translation>"%1" emits no instruction — a breakpoint there would never stop; breakpoints only sit on function blocks or output nodes</translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1787" />
+        <source>写入值…</source>
+        <translation>Write Value...</translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1806" />
+        <source>继续运行，停在这一枚（一次性；命中即撤，不进断点表）</source>
+        <translation>Continue and stop at this element (one-shot; removed on hit, not added to the breakpoint list)</translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1789" />
+        <source>强制值…</source>
+        <translation>Force Value...</translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1788" />
+        <source>改这一格一次：下一拍被程序或输入覆盖，不带 F 标记</source>
+        <translation>Change this cell once: the next cycle the program or the input overwrites it, without an F marker</translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1794" />
+        <source>撤销这一格的冻结，让它回到被程序回写</source>
+        <translation>Unfreeze this cell so the program can write it again</translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1793" />
+        <location filename="../editor/FbdEditor.cpp" line="1816" />
+        <source>释放强制</source>
+        <translation>Release force</translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1805" />
+        <source>单步到此</source>
+        <translation>Step to Here</translation>
+    </message>    <message>
+        <location filename="../editor/FbdEditor.cpp" line="1790" />
+        <source>冻结这一格：程序与输入都写不进去，直到释放</source>
+        <translation>Freeze this cell: neither the program nor the inputs can write it until released</translation>
     </message>
+
+
+
+
+
+
+
+
 </context>
 <context>
     <name>FbdVarItem</name>
@@ -8136,6 +9495,79 @@ The project's own code is unaffected. Continue?</translation>
 要在本工程使用，请点「添加库…」选择它。</source>
         <translation>Library saved to %1.
 To use it in this project, click "Add Library…" and select it.</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>版本</source>
+        <translation>Version</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>版本约束</source>
+        <translation>Version Constraint</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>工程对该库记的版本约束（* = 任意）。更新库时新版本必须满足它，否则整笔拒绝 —— 约束不参与判定的话，"更新库"可以悄悄换成一个不兼容的版本。</source>
+        <translation>Version constraint recorded for this library in the project (* = any). An update must satisfy it, otherwise the whole update is rejected — without it, "Update library" could silently swap in an incompatible version.</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>依赖</source>
+        <translation>Dependencies</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>库文件里声明的依赖（导入时校验：缺失或版本不满足都会整笔拒绝）。这里显示台账当前的状态。</source>
+        <translation>Dependencies declared by the library file (validated at import: a missing library or an unsatisfied version rejects the whole import). This shows the current state.</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>缺少</source>
+        <translation>Missing</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>已装载 %1</source>
+        <translation>Loaded %1</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>版本不满足（已装载 %1）</source>
+        <translation>Version not satisfied (loaded %1)</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>依赖环：%1 —— 环上的库没有加载顺序可言，请拆掉其中一条依赖。</source>
+        <translation>Dependency cycle: %1 — libraries in a cycle have no load order; remove one of the dependencies.</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>库「%1」的版本是 %2。
+
+版本约束（* = 任意，也可写 &gt;=1.2.0.0 / &lt;=2.0 / =1.2.0.0）：</source>
+        <translation>Library "%1" version is %2.
+
+Version constraint (* = any, or e.g. &gt;=1.2.0.0 / &lt;=2.0 / =1.2.0.0):</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>（未写）</source>
+        <translation>(not specified)</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>约束不成立，库未导入：%1</source>
+        <translation>Constraint not satisfied, library was not imported: %1</translation>
+    </message>
+    <message>
+        <location filename="../LibraryManagerDialog.cpp" />
+        <source>更新被拒绝：%1
+
+工程里的旧库没有改动。</source>
+        <translation>Update rejected: %1
+
+The existing library in the project was left unchanged.</translation>
     </message>
 </context>
 <context>
@@ -10731,6 +12163,163 @@ Source: %1</translation>
         <location filename="../ProjectExplorer.cpp" line="836" />
         <source>直线 1:1</source>
         <translation>Linear 1:1</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="283" />
+        <source>重命名设备…</source>
+        <translation>Rename Device…</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="285" />
+        <source>设备属性…</source>
+        <translation>Device Properties…</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="446" />
+        <source>（未知类型 %1）</source>
+        <translation>(unknown type %1)</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="453" />
+        <source>%1 · %2 %3
+双击打开设备管理器；右键可重命名、看属性</source>
+        <translation>%1 · %2 %3
+Double-click to open Device Manager; right-click to rename or view properties</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="456" />
+        <source>设备类型「%1」不在本版本的设备表里</source>
+        <translation>Device type "%1" is not in this version's device table</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="631" />
+        <source>报警配置 (%1)</source>
+        <translation>Alarm Configuration (%1)</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="631" />
+        <source>报警配置</source>
+        <translation>Alarm Configuration</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="634" />
+        <source>报警定义随工程保存、随下载进入设备；谁现在报着、谁没确认去设备管理器「报警」页看</source>
+        <translation>Alarm definitions are saved with the project and downloaded to the device; see the device manager's "Alarms" page for who is active and who has not been acknowledged</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="637" />
+        <source>配方 (%1)</source>
+        <translation>Recipes (%1)</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="637" />
+        <source>配方</source>
+        <translation>Recipes</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="640" />
+        <source>一组"变量 -&gt; 目标值"：可读取设备当前值、也可把整条配方写入设备</source>
+        <translation>A set of "variable -&gt; target value" pairs: read the device's current values, or write the whole recipe to the device</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="643" />
+        <source>可视化 (%1)</source>
+        <translation>Visualization (%1)</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="643" />
+        <source>可视化</source>
+        <translation>Visualization</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="645" />
+        <source>画面 + 元素 + 变量绑定；连上设备后按 500ms 轮询做在线预览（不提供 WebVisu）</source>
+        <translation>Pages + elements + variable bindings; with a connected device it polls every 500 ms for online preview (no WebVisu)</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="297" />
+        <source>设为活动设备（下载目标）</source>
+        <translation>Set as Active Device (Download Target)</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="305" />
+        <location filename="../ProjectExplorer.cpp" line="366" />
+        <source>插入设备…</source>
+        <translation>Insert Device...</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="306" />
+        <location filename="../ProjectExplorer.cpp" line="367" />
+        <source>设备存储库…</source>
+        <translation>Device Repository...</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="310" />
+        <source>删除设备…</source>
+        <translation>Delete Device...</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="317" />
+        <source>设为活动应用</source>
+        <translation>Set as Active Application</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="320" />
+        <source>重命名应用…</source>
+        <translation>Rename Application...</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="322" />
+        <source>删除应用…</source>
+        <translation>Delete Application...</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="326" />
+        <location filename="../ProjectExplorer.cpp" line="354" />
+        <source>添加应用…</source>
+        <translation>Add Application...</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="514" />
+        <source>设备类型「%1」不在设备存储库里</source>
+        <translation>Device type "%1" is not in the device repository</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="516" />
+        <source>
+未激活：右键「设为活动设备」后它才是下载目标</source>
+        <translation>
+Inactive: right-click "Set as Active Device" to make it the download target</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="657" />
+        <source>  ·  未装载</source>
+        <translation>  ·  Not loaded</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="665" />
+        <source>当前装载的应用：编译、下载、运行都是它</source>
+        <translation>Currently loaded application: build, download and run all use it</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="666" />
+        <source>未装载：右键「设为活动应用」后换入它的程序（会重新编译）</source>
+        <translation>Not loaded: right-click "Set as Active Application" to swap in its program (triggers a rebuild)</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="304" />
+        <source>替换设备…</source>
+        <translation>Replace Device...</translation>
+    </message>
+    <message>
+        <location filename="../ProjectExplorer.cpp" line="308" />
+        <location filename="../ProjectExplorer.cpp" line="371" />
+        <source>扫描设备…</source>
+        <translation>Scan Devices...</translation>
+    </message>
+    <message>
+        <source>配方组 = 共享参数表 + 组内配方值集；可读取设备当前值、也可把一条配方写入设备</source>
+        <translation>Recipe group = shared parameter list + value sets; read the device's current values, or write one recipe to the device</translation>
     </message>
 </context>
 <context>
@@ -15447,6 +17036,74 @@ Do you want to save the changes?</source>
         <source>默认 = 能量原样传给后级（老行为）；选了引脚则本级输出取该引脚的值。</source>
         <translation>Default = power passes through unchanged (old behavior); with a pin selected, this rung's output takes that pin's value.</translation>
     </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="53" />
+        <source>指示灯</source>
+        <translation>Lamp</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="54" />
+        <source>按钮</source>
+        <translation>Button</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="55" />
+        <source>数值</source>
+        <translation>Numeric</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="56" />
+        <source>棒图</source>
+        <translation>Bar</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="356" />
+        <source>报警配置</source>
+        <translation>Alarm Configuration</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="357" />
+        <source>配方</source>
+        <translation>Recipes</translation>
+    </message>
+    <message>
+        <location filename="../EditorWindow.cpp" line="358" />
+        <source>可视化</source>
+        <translation>Visualization</translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="345" />
+        <source>%1 个警告</source>
+        <translation>%1 warning(s)</translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="346" />
+        <source>%1 个消息</source>
+        <translation>%1 message(s)</translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="296" />
+        <source>消息 - %1个错误，%2警告，%3条消息</source>
+        <translation>Messages - %1 error(s), %2 warning(s), %3 message(s)</translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="344" />
+        <source>%1 个错误</source>
+        <translation>%1 error(s)</translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="257" />
+        <source>预检</source>
+        <translation>Pre-check</translation>
+    </message>
+
+
+
+
+
+    <message>
+        <source>报警表</source>
+        <translation>Alarm table</translation>
+    </message>
+    <message>
+        <source>报警横幅</source>
+        <translation>Alarm banner</translation>
+    </message>
 </context>
 <context>
     <name>RetainVarsDialog</name>
@@ -16116,7 +17773,17 @@ Motor := 1;</translation>
         <location filename="../SfcEditor.cpp" line="2728" />
         <source>动作名 '%1' 已被使用。</source>
         <translation>The action name '%1' is already in use.</translation>
+    </message>    <message>
+        <location filename="../editor/SfcEditor.cpp" line="2854" />
+        <source>继续运行，停在这一枚（一次性；命中即撤，不进断点表）</source>
+        <translation>Continue and stop at this element (one-shot; removed on hit, not added to the breakpoint list)</translation>
+    </message>    <message>
+        <location filename="../editor/SfcEditor.cpp" line="2853" />
+        <source>单步到此</source>
+        <translation>Step to Here</translation>
     </message>
+
+
 </context>
 <context>
     <name>SfcStepItem</name>
@@ -16226,109 +17893,174 @@ Jump: when the condition is true, jump to target step %1.</translation>
 <context>
     <name>SymbolConfigDialog</name>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="68" />
         <source>符号配置（对外导出符号）</source>
         <translation>Symbol Configuration (Exported Symbols)</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="74" />
         <source>下表 = 运行期装载时对外可见的全部符号（全局变量 + 各 POU 声明表 + IO 位 + 轴状态 + LD 符号表），与 OPC UA 的 Vars 节点、LA1 的 GetMap 地址表同一口径。清单随声明自动生成、不需要手工维护：要增删符号就改声明表或 EtherCAT 组态。</source>
         <translation>The table below = all symbols visible externally when the runtime loads (global variables + each POU's declaration table + IO bits + axis states + LD symbol table), the same convention as OPC UA's Vars nodes and LA1's GetMap address table. The list is generated automatically from declarations and needs no manual upkeep: to add or remove symbols, change the declaration tables or the EtherCAT configuration.</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="83" />
         <source>过滤：</source>
         <translation>Filter:</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="85" />
         <source>按符号名 / 类型 / 来源过滤</source>
         <translation>Filter by symbol name / type / source</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="93" />
         <source>符号</source>
         <translation>Symbol</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="93" />
         <source>类型</source>
         <translation>Type</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="93" />
         <source>来源</source>
         <translation>Source</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="93" />
         <source>地址</source>
         <translation>Address</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="94" />
         <source>访问</source>
         <translation>Access</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="94" />
         <source>OPC UA 节点标识</source>
         <translation>OPC UA Node ID</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="111" />
         <source>复制清单</source>
         <translation>Copy List</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="112" />
         <source>整表按制表符分隔复制到剪贴板（贴进表格或发给上位机侧核对）</source>
         <translation>Copy the whole table as tab-separated text to the clipboard (paste into a spreadsheet or send to the host side for checking)</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="115" />
         <source>已复制到剪贴板</source>
         <translation>Copied to clipboard</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="117" />
         <source>刷新</source>
         <translation>Refresh</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="118" />
         <source>按当前工程重算（声明表改动后不必重开页签）</source>
         <translation>Recalculate from the current project (no need to reopen the tab after changing declaration tables)</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="126" />
         <source>访问列：非字符串符号可读可写（OPC UA 写回调）；字符串类只读。Modbus 四区的地址表见 设备管理器 → Modbus TCP（LA1 GetMap 下发）。</source>
         <translation>Access column: non-string symbols are readable and writable (OPC UA write callback); string types are read-only. For the Modbus four-area address table see Device Manager → Modbus TCP (delivered by LA1 GetMap).</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="135" />
         <source>关闭</source>
         <translation>Close</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="163" />
         <source>（POU 符号表 / 编译产物）</source>
         <translation>(POU symbol table / build artifact)</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="167" />
         <source>只读</source>
         <translation>Read-only</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="167" />
         <source>可读可写</source>
         <translation>Read/Write</translation>
     </message>
     <message>
-        <location filename="../SymbolConfigDialog.cpp" line="188" />
-        <source>符号 %1 个（显示 %2）</source>
-        <translation>%1 symbol(s) (showing %2)</translation>
+        <location filename="../SymbolConfigDialog.cpp" line="296" />
+        <source>符号 %1 个（导出 %2，显示 %3）</source>
+        <translation>%1 symbol(s) (exported %2, showing %3)</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="114" />
+        <source>导出</source>
+        <translation>Export</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="139" />
+        <source>全部导出</source>
+        <translation>Export All</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="140" />
+        <source>清空“取消导出”名单，恢复成全部符号对外发布</source>
+        <translation>Clear the "not exported" list and publish all symbols again</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="214" />
+        <source>勾选：该符号对外发布（OPC UA Vars 节点 / GetMap）</source>
+        <translation>Checked: this symbol is published (OPC UA Vars nodes / GetMap)</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="215" />
+        <source>已取消导出：OPC UA 侧不再有该节点，变量本身仍在</source>
+        <translation>Not exported: no OPC UA node for it; the variable itself still exists</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="315" />
+        <source>是</source>
+        <translation>Yes</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="315" />
+        <source>否</source>
+        <translation>No</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="107" />
+        <source>下表 = 运行期装载时对外可见的全部符号（全局变量 + 各 POU 声明表 + IO 位 + 轴状态 + LD 符号表），与 OPC UA 的 Vars 节点、LA1 的 GetMap 节点表同一口径。清单随声明自动生成、不能手填：要增删符号就改声明表或 EtherCAT 组态。这一页能改的是“哪些符号对外发布”和“每个符号在 OPC UA 侧能不能写”。</source>
+        <translation>The table lists every symbol visible to the runtime at load time (global variables + each POU declaration table + I/O bits + axis state + LD symbol table), on the same footing as the OPC UA Vars nodes and the LA1 GetMap node table. The list is generated from the declarations and cannot be typed in by hand: to add or remove symbols, change the declaration table or the EtherCAT configuration. This page changes two things: which symbols are published, and whether each one can be written from the OPC UA side.</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="177" />
+        <source>取消勾选 = 该符号不再对外发布（OPC UA 的 Vars 节点、GetMap 的 opcua.nodes）。变量本身仍然存在：程序照常读写、监视表/强制表照常看到、LA1 GetVars 照常读到、Modbus 地址表也不变（地址按名连续编址，抽掉一个会让后面全体前移）。“访问”列点击切换：按类型 → 只读 → 读写。按类型 = 字符串族只读、其余可读可写；强制只读/可写只影响 OPC UA 节点，不改变程序与强制表。结构体/数组符号展开成子节点行（名字即 OPC UA 的 BrowseName，也是运行期槽名），其权限默认跟随根符号，也可以单独点。改动随工程保存，下载到设备后由设备端重建 OPC UA 地址空间生效。</source>
+        <translation>Clearing the check box means the symbol is no longer published (OPC UA Vars node, GetMap opcua.nodes). The variable itself still exists: the program reads and writes it as usual, the watch/force tables still show it, LA1 GetVars still returns it, and the Modbus address table is unchanged (addresses are assigned by name in order, so dropping one would shift all the following ones). Click the "Access" column to cycle: By type -&gt; Read-only -&gt; Read-write. By type means the string family is read-only and everything else is read-write; forcing read-only/read-write affects only the OPC UA node and does not change the program or the force table. Struct/array symbols expand into child rows (the name is the OPC UA BrowseName and also the runtime slot name); their access follows the root symbol by default and can be clicked separately. Changes are saved with the project and take effect once downloaded, when the device rebuilds its OPC UA address space.</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="230" />
+        <source>读写</source>
+        <translation>Read-write</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="232" />
+        <source>按类型 · 只读</source>
+        <translation>By type · Read-only</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="232" />
+        <source>按类型 · 读写</source>
+        <translation>By type · Read-write</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="251" />
+        <source>已强制（覆盖按类型的推断）</source>
+        <translation>Forced (overrides the by-type inference)</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="252" />
+        <source>按类型：字符串族只读，其余可读可写</source>
+        <translation>By type: string family read-only, everything else read-write</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="303" />
+        <source>未展开：%1</source>
+        <translation>Not expanded: %1</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="313" />
+        <source>结构体成员 / 数组元素：名字就是 OPC UA 的 BrowseName，也是运行期的槽名</source>
+        <translation>Struct member / array element: the name is the OPC UA BrowseName and also the runtime slot name</translation>
+    </message>
+    <message>
+        <location filename="../SymbolConfigDialog.cpp" line="443" />
+        <source>符号 %1 个（导出 %2，子节点 %3，显示 %4）</source>
+        <translation>%1 symbol(s) (exported %2, children %3, shown %4)</translation>
     </message>
 </context>
 <context>
@@ -16441,7 +18173,137 @@ The ladder main program always runs first and is not part of task assignment; pr
         <location filename="../TasksDialog.cpp" line="341" />
         <source>没有可添加的程序：全部 PROGRAM 已排入该任务。</source>
         <translation>No programs to add: all PROGRAMs are already in this task.</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="315" />
+        <source>触发执行</source>
+        <translation>Trigger</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="306" />
+        <source>外部事件</source>
+        <translation>External event</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="114" />
+        <source>超时时间</source>
+        <translation>Timeout</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="276" />
+        <source>事件任务「%1」缺少触发变量。</source>
+        <translation>Event task '%1' has no trigger variable.</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="118" />
+        <source>灵敏度（连续超时次数）</source>
+        <translation>Sensitivity (consecutive timeouts)</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="303" />
+        <source>循环</source>
+        <translation>Cyclic</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="391" />
+        <source>由任务服务触发（ST 里的 t.START()）；未触发时不执行。</source>
+        <translation>Triggered by the task service (t.START() in ST); does not run until triggered.</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="117" />
+        <source>连续超时多少次才转入 ERROR（1 = 第一次超时就停）</source>
+        <translation>How many consecutive timeouts before entering ERROR (1 = stop on the first timeout)</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="85" />
+        <source>事件（变量上升沿）</source>
+        <translation>Event (variable rising edge)</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="86" />
+        <source>外部事件（t.START()）</source>
+        <translation>External event (t.START())</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="394" />
+        <source>应用状态切换到 RUN 时执行一次（初始化用）；停在 RUN 不重复触发。</source>
+        <translation>Runs once when the application state switches to RUN (for initialization); staying in RUN does not re-trigger it.</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="87" />
+        <source>状态（进入 RUN 时执行一次）</source>
+        <translation>State (runs once on entering RUN)</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="388" />
+        <source>触发变量由 FALSE 变 TRUE 的那一拍执行一次；变量不存在则任务不会激活。</source>
+        <translation>Runs once on the cycle the trigger variable goes from FALSE to TRUE; if the variable does not exist, the task never activates.</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="312" />
+        <source>未指定变量</source>
+        <translation>No variable specified</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="385" />
+        <source>每个扫描周期都执行一次，恒排在所有到期任务之后（把空闲时间用掉）。</source>
+        <translation>Runs once every scan cycle, always after all due tasks (uses up the idle time).</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="316" />
+        <source>%1 · %2 · %3 · 优先级 %4 · %5 个程序</source>
+        <translation>%1 · %2 · %3 · priority %4 · %5 program(s)</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="107" />
+        <source>启用看门狗</source>
+        <translation>Enable watchdog</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="105" />
+        <source>触发变量</source>
+        <translation>Trigger variable</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="313" />
+        <source> 上升沿</source>
+        <translation> rising edge</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="304" />
+        <source>自由运行</source>
+        <translation>Free-running</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="382" />
+        <source>按周期到期执行；周期 0 = 跟随 EtherCAT 周期。</source>
+        <translation>Runs when its period elapses; period 0 = follow the EtherCAT cycle.</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="84" />
+        <source>自由运行（每个扫描周期）</source>
+        <translation>Free-running (every scan cycle)</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="112" />
+        <source>按 2×周期</source>
+        <translation>At 2x cycle time</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="104" />
+        <source>BOOL 变量名（上升沿触发）</source>
+        <translation>BOOL variable name (rising-edge triggered)</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="83" />
+        <source>循环（按周期）</source>
+        <translation>Cyclic (by period)</translation>
+    </message>    <message>
+        <location filename="../editor/TasksDialog.cpp" line="108" />
+        <source>看门狗</source>
+        <translation>Watchdog</translation>
     </message>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 </context>
 <context>
     <name>ToolboxWidget</name>
@@ -17585,6 +19447,1661 @@ timers/counters/shift registers/servo/FB calls are unaffected (a hint appears wh
     <message>
         <source>写</source>
         <translation>write</translation>
+    </message>
+</context>
+<context>
+    <name>AlarmConfigDialog</name>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="63" />
+        <source>报警配置</source>
+        <translation>Alarm Configuration</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="69" />
+        <source>报警定义随工程保存、随下载进入设备；这张表只说"什么条件算报警"。谁现在报着、谁没确认、历史事件在设备管理器「报警」页看（在线）。</source>
+        <translation>Alarm definitions are saved with the project and downloaded to the device; this table only says "what counts as an alarm". Who is active now, who has not been acknowledged, and the event history are on the device manager's "Alarms" page (online).</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="77" />
+        <location filename="../AlarmConfigDialog.cpp" line="262" />
+        <source>添加报警</source>
+        <translation>Add Alarm</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="78" />
+        <source>删除选中</source>
+        <translation>Delete Selected</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>启用</source>
+        <translation>Enabled</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>名称</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>监视变量</source>
+        <translation>Watch Variable</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>条件</source>
+        <translation>Condition</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>阈值</source>
+        <translation>Threshold</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="91" />
+        <source>回差</source>
+        <translation>Deadband</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="92" />
+        <source>延时(ms)</source>
+        <translation>Delay (ms)</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="92" />
+        <source>等级</source>
+        <translation>Class</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="92" />
+        <source>报警组</source>
+        <translation>Alarm Group</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="92" />
+        <source>消息</source>
+        <translation>Message</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="144" />
+        <source>可绑定的变量 %1 个（全局变量 / POU 声明 / IO 位 / 轴状态）</source>
+        <translation>%1 bindable variables (globals / POU declarations / I/O bits / axis status)</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="158" />
+        <location filename="../AlarmConfigDialog.cpp" line="291" />
+        <source>数字量（TRUE）</source>
+        <translation>Digital (TRUE)</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="159" />
+        <location filename="../AlarmConfigDialog.cpp" line="292" />
+        <source>模拟量上限（≥阈值）</source>
+        <translation>Analog above (&gt;= threshold)</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="160" />
+        <location filename="../AlarmConfigDialog.cpp" line="293" />
+        <source>模拟量下限（≤阈值）</source>
+        <translation>Analog below (&lt;= threshold)</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="174" />
+        <location filename="../AlarmConfigDialog.cpp" line="303" />
+        <source>错误</source>
+        <translation>Error</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="175" />
+        <location filename="../AlarmConfigDialog.cpp" line="304" />
+        <source>警告</source>
+        <translation>Warning</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="176" />
+        <location filename="../AlarmConfigDialog.cpp" line="305" />
+        <source>信息</source>
+        <translation>Info</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="191" />
+        <source>还没有报警。点「添加报警」新建一条；填好变量后立即写入工程。</source>
+        <translation>No alarms yet. Click "Add Alarm" to create one; it is written to the project as soon as a variable is set.</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="193" />
+        <source>%1 条报警（修改即写入工程）</source>
+        <translation>%1 alarms (edits are written to the project immediately)</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="223" />
+        <source>第 %1 行的阈值不是数字</source>
+        <translation>Threshold in row %1 is not a number</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="227" />
+        <source>第 %1 行的回差不是数字</source>
+        <translation>Deadband in row %1 is not a number</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="236" />
+        <source>第 %1 行的延时不是整数</source>
+        <translation>Delay in row %1 is not an integer</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="251" />
+        <source>未写入：%1</source>
+        <translation>Not written: %1</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="254" />
+        <source>已写入工程（%1 条）</source>
+        <translation>Written to project (%1)</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="263" />
+        <source>工程里还没有可绑定的变量。先声明一个全局变量或 POU 变量，再来加报警。</source>
+        <translation>The project has no bindable variables yet. Declare a global or POU variable first, then add an alarm.</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" line="324" />
+        <source>先选中要删除的行</source>
+        <translation>Select the row to delete first</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" />
+        <source>抑制表达式</source>
+        <translation>Suppression Expression</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" />
+        <source>IEC 布尔表达式；为 TRUE 时这条报警不再触发。已经活动的报警不受影响，抑制也不会代替消因或确认。</source>
+        <translation>IEC boolean expression; while TRUE this alarm does not raise. Alarms that are already active are unaffected, and suppression does not replace cause clearing or acknowledgement.</translation>
+    </message>
+    <message>
+        <location filename="../AlarmConfigDialog.cpp" />
+        <source>报警行按名字引用组；留空 = 未分组。组名也是可视化元素（报警表/报警横幅）的过滤项，__All 表示所有组。抑制表达式为 TRUE 时组内报警不再触发，已活动的报警不受影响。</source>
+        <translation>Alarm rows reference a group by name; empty = ungrouped. Group names are also the filter values of visualization elements (alarm table / alarm banner); __All means all groups. While the suppression expression is TRUE the group's alarms do not raise; alarms that are already active are unaffected.</translation>
+    </message>
+    <message>
+        <source>勾了：这一类的事件写进设备的报警历史文件</source>
+        <translation>Checked: events of this class are written to the device's alarm history file</translation>
+    </message>
+    <message>
+        <source>%1 行 / %2 种语言</source>
+        <translation>%1 rows / %2 languages</translation>
+    </message>
+    <message>
+        <source>点「文本列表…」编辑该组的消息译文</source>
+        <translation>Click "Text List..." to edit this group's message translations</translation>
+    </message>
+    <message>
+        <source>设备侧保留最近 %1 条历史</source>
+        <translation>The device keeps the most recent %1 history records</translation>
+    </message>
+    <message>
+        <source>原因消失即收口，不需要人确认</source>
+        <translation>Settles as soon as the cause clears; no acknowledgement needed</translation>
+    </message>
+    <message>
+        <source>归档=该类的事件写进设备的报警历史（跨重启还在）；确认方式=这条报警要依次发生哪些事件才算收口。删掉一个类，引用它的报警会被拒绝写入。</source>
+        <translation>Archiving = this class's events go into the device's alarm history (they survive restarts); acknowledgement method = which events must occur in order before an alarm settles. Deleting a class makes alarms that reference it fail to write.</translation>
+    </message>
+    <message>
+        <source>先在组表里选中一个组</source>
+        <translation>Select a group in the group table first</translation>
+    </message>
+    <message>
+        <source>不限制</source>
+        <translation>Unlimited</translation>
+    </message>
+    <message>
+        <source>报警类（优先级 / 归档 / 确认方式）</source>
+        <translation>Alarm classes (priority / archiving / acknowledgement)</translation>
+    </message>
+    <message>
+        <source>报警行按名字引用组；留空 = 未分组。组名也是可视化元素（报警表/报警横幅）的过滤项，__All 表示所有组。抑制表达式为 TRUE 时组内报警不再触发，已活动的报警不受影响。文本列表随组保存、随工程下载。</source>
+        <translation>Alarm rows reference a group by name; empty = ungrouped. Group names are also the filter values of visualization elements (alarm table / alarm banner); __All means all groups. While the suppression expression is TRUE the group's alarms do not raise; alarms that are already active are unaffected. The text list is saved with the group and downloaded with the project.</translation>
+    </message>
+    <message>
+        <source>删除选中类</source>
+        <translation>Delete Selected Class</translation>
+    </message>
+    <message>
+        <source>文本列表</source>
+        <translation>Text List</translation>
+    </message>
+    <message>
+        <source>%1 条报警 / %2 个类 / %3 个组（修改即写入工程）</source>
+        <translation>%1 alarms / %2 classes / %3 groups (edits are written to the project immediately)</translation>
+    </message>
+    <message>
+        <source>先在类表里选中要删除的行</source>
+        <translation>Select the class rows to delete first</translation>
+    </message>
+    <message>
+        <source>已写入工程（%1 条报警 / %2 个类 / %3 个组）</source>
+        <translation>Written to project (%1 alarms / %2 classes / %3 groups)</translation>
+    </message>
+    <message>
+        <source>删除选中组</source>
+        <translation>Delete Selected Group</translation>
+    </message>
+    <message>
+        <source>不限制：设备侧仍按 %1 条的内存硬顶收</source>
+        <translation>Unlimited: the device still caps in-memory history at %1 records</translation>
+    </message>
+    <message>
+        <source>归档</source>
+        <translation>Archiving</translation>
+    </message>
+    <message>
+        <source>报警存储：</source>
+        <translation>Alarm storage:</translation>
+    </message>
+    <message>
+        <source>报警类</source>
+        <translation>Alarm Class</translation>
+    </message>
+    <message>
+        <source>确认方式</source>
+        <translation>Acknowledgement</translation>
+    </message>
+    <message>
+        <source>第 %1 个类的优先级不是整数</source>
+        <translation>Priority of class %1 is not an integer</translation>
+    </message>
+    <message>
+        <source>（无）</source>
+        <translation>(none)</translation>
+    </message>
+    <message>
+        <source>编辑选中组的文本列表：消息按报警名索引，可加多种语言的译文。</source>
+        <translation>Edit the selected group's text list: messages are indexed by alarm name and can carry translations in several languages.</translation>
+    </message>
+    <message>
+        <source>对侧同样是三档：无限制 / 按条数 / 按大小。按大小时条数 = 每 32 KB 一块、一块 364 条、扣 192 KB 固定开销，所以 512 KB ≈ 3640 条。</source>
+        <translation>The counterpart also has three modes: unlimited / by count / by size. For size mode the record count = one block per 32 KB, 364 records per block, minus 192 KB fixed overhead, so 512 KB is about 3640 records.</translation>
+    </message>
+    <message>
+        <source>未写入：第 %1 行的报警组「%2」不在组表里</source>
+        <translation>Not written: alarm group "%2" in row %1 is not in the group table</translation>
+    </message>
+    <message>
+        <source>添加组</source>
+        <translation>Add Group</translation>
+    </message>
+    <message>
+        <source>优先级 0..255</source>
+        <translation>Priority 0..255</translation>
+    </message>
+    <message>
+        <source>上级报警</source>
+        <translation>Higher-priority alarm</translation>
+    </message>
+    <message>
+        <source>确认 → 原因消失 → 再确认，走完才算完</source>
+        <translation>Acknowledge -&gt; cause clears -&gt; acknowledge again; only then does it settle</translation>
+    </message>
+    <message>
+        <source>设备侧保留最近 %1 条（由 %2 KB 按每 32 KB≈364 条换算，扣 192 KB 固定开销）</source>
+        <translation>The device keeps the most recent %1 records (%2 KB at about 364 records per 32 KB, minus 192 KB fixed overhead)</translation>
+    </message>
+    <message>
+        <source>文本列表…</source>
+        <translation>Text List...</translation>
+    </message>
+    <message>
+        <source>添加类</source>
+        <translation>Add Class</translation>
+    </message>
+    <message>
+        <source>（未分组）</source>
+        <translation>(ungrouped)</translation>
+    </message>
+    <message>
+        <source>删除报警组</source>
+        <translation>Delete Alarm Group</translation>
+    </message>
+    <message>
+        <source>组「%1」里还有 %2 条报警，一并删除？</source>
+        <translation>Group "%1" still contains %2 alarms. Delete them too?</translation>
+    </message>
+    <message>
+        <source>条</source>
+        <translation>records</translation>
+    </message>
+    <message>
+        <source>先确认（转为已确认、仍活动），等原因消失收口</source>
+        <translation>Acknowledge first (moves to acknowledged but still active), then the cause clears to settle it</translation>
+    </message>
+    <message>
+        <source>按条数</source>
+        <translation>By count</translation>
+    </message>
+    <message>
+        <source>按大小</source>
+        <translation>By size</translation>
+    </message>
+    <message>
+        <source>原因消失后仍挂在列表里，等人确认</source>
+        <translation>Remains in the list after the cause clears until it is acknowledged</translation>
+    </message>
+    <message>
+        <source>确认后才收口；原因先消失不算，报警继续挂着等人确认</source>
+        <translation>Settles only after acknowledgement; the cause clearing first does not count, and the alarm stays until acknowledged</translation>
+    </message>
+    <message>
+        <source>先在组表里选中要删除的行</source>
+        <translation>Select the group rows to delete first</translation>
+    </message>
+    <message>
+        <source>报警组（按组过滤）</source>
+        <translation>Alarm groups (filtered by group)</translation>
+    </message>
+    <message>
+        <source>组文本列表里没有这条报警的缺省文本时，显示这里的消息；文本列表优先。</source>
+        <translation>Shown when the group's text list has no default text for this alarm; the text list takes precedence.</translation>
+    </message>
+</context>
+<context>
+    <name>RecipeDialog</name>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="52" />
+        <source>配方</source>
+        <translation>Recipes</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="58" />
+        <source>一个配方 = 一组"变量 -&gt; 目标值"。写入设备是**写一次**（SetVars）：程序下一拍若重新赋值会盖掉它 —— 配方给的是初值/设定值，不是强制。字符串值暂不支持（运行期 SetVars 只收数值与 BOOL）。</source>
+        <translation>A recipe is a set of "variable -&gt; target value" pairs. Writing to the device is write-once (SetVars): if the program assigns the variable again on the next scan it overwrites the value - a recipe gives initial/setpoint values, not forces. String values are not supported yet (runtime SetVars accepts numbers and BOOL only).</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="67" />
+        <source>配方：</source>
+        <translation>Recipe:</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="72" />
+        <source>新建</source>
+        <translation>New</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="73" />
+        <source>删除</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="74" />
+        <source>重命名…</source>
+        <translation>Rename...</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="84" />
+        <source>—</source>
+        <translation>—</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="91" />
+        <source>变量</source>
+        <translation>Variable</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="91" />
+        <source>值</source>
+        <translation>Value</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="100" />
+        <source>添加行</source>
+        <translation>Add Row</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="101" />
+        <source>删除行</source>
+        <translation>Delete Row</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="102" />
+        <source>读取当前值</source>
+        <translation>Read Current Values</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="103" />
+        <source>写入设备</source>
+        <translation>Write to Device</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="183" />
+        <source>还没有配方。点「新建」输入名字，然后添加变量行。</source>
+        <translation>No recipes yet. Click "New", enter a name, then add variable rows.</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="185" />
+        <source>还没有配方</source>
+        <translation>No recipes yet</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="190" />
+        <source>（无说明）</source>
+        <translation>(no description)</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="200" />
+        <source>配方「%1」· %2 个变量</source>
+        <translation>Recipe "%1" - %2 variables</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="226" />
+        <source>未写入工程：%1</source>
+        <translation>Not written to project: %1</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="230" />
+        <source>已写入工程（配方 %1 个）</source>
+        <translation>Written to project (%1 recipes)</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="237" />
+        <location filename="../RecipeDialog.cpp" line="243" />
+        <source>新建配方</source>
+        <translation>New Recipe</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="237" />
+        <location filename="../RecipeDialog.cpp" line="278" />
+        <source>配方名：</source>
+        <translation>Recipe name:</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="244" />
+        <location filename="../RecipeDialog.cpp" line="286" />
+        <source>配方「%1」已存在</source>
+        <translation>Recipe "%1" already exists</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="260" />
+        <source>删除配方</source>
+        <translation>Delete Recipe</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="261" />
+        <source>删除配方「%1」？</source>
+        <translation>Delete recipe "%1"?</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="278" />
+        <location filename="../RecipeDialog.cpp" line="285" />
+        <source>重命名配方</source>
+        <translation>Rename Recipe</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="300" />
+        <location filename="../RecipeDialog.cpp" line="355" />
+        <location filename="../RecipeDialog.cpp" line="404" />
+        <source>先新建或选中一个配方</source>
+        <translation>Create or select a recipe first</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="318" />
+        <source>没有可用的变量（或都已在本配方里）。先声明变量，或换一个配方。</source>
+        <translation>No variables available (or all are already in this recipe). Declare variables first, or pick another recipe.</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="339" />
+        <source>先选中要删除的行</source>
+        <translation>Select the row to delete first</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="359" />
+        <source>未连接设备：读取当前值需要在线的 runtime</source>
+        <translation>Device not connected: reading current values needs an online runtime</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="367" />
+        <source>这个配方还没有变量行</source>
+        <translation>This recipe has no variable rows yet</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="374" />
+        <source>读取失败：%1</source>
+        <translation>Read failed: %1</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="393" />
+        <source>已从设备读取 %1 个值%2</source>
+        <translation>Read %1 values from the device%2</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="395" />
+        <source>（%1 个变量设备上没有）</source>
+        <translation> (%1 variables are not on the device)</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="408" />
+        <source>未连接设备：写入配方需要在线的 runtime</source>
+        <translation>Device not connected: writing a recipe needs an online runtime</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="417" />
+        <source>第 %1 行的值「%2」不是数字或 TRUE/FALSE（本版本不接受字符串）</source>
+        <translation>Value "%2" in row %1 is not a number or TRUE/FALSE (this version does not accept strings)</translation>
+    </message>
+    <message>
+        <location filename="../RecipeDialog.cpp" line="428" />
+        <source>写入失败：%1</source>
+        <translation>Write failed: %1</translation>
+    </message>
+    <message>
+        <source>一个配方组 = 一张共享参数表（变量 + 说明）+ 组内若干配方（值集）。写入设备是写一次（SetVars）：程序下一拍若重新赋值会盖掉它 —— 配方给的是初值/设定值，不是强制。字符串值暂不支持（运行期 SetVars 只收数值与 BOOL）。每个配方组可导出/导入 CSV（Excel 可直接打开；空单元格 = 该配方不设置此参数）。</source>
+        <translation>A recipe group = one shared parameter list (variable + description) plus the recipes (value sets) inside it. Writing to the device is write-once (SetVars): if the program assigns the variable again on the next scan it overwrites the value - a recipe gives initial/setpoint values, not forces. String values are not supported yet (runtime SetVars accepts numbers and BOOL only). Each recipe group can be exported/imported as CSV (Excel opens it directly; an empty cell = the recipe does not set that parameter).</translation>
+    </message>
+    <message>
+        <source>配方组：</source>
+        <translation>Recipe group:</translation>
+    </message>
+    <message>
+        <source>新建组</source>
+        <translation>New Group</translation>
+    </message>
+    <message>
+        <source>删除组</source>
+        <translation>Delete Group</translation>
+    </message>
+    <message>
+        <source>重命名组…</source>
+        <translation>Rename Group...</translation>
+    </message>
+    <message>
+        <source>导入 CSV…</source>
+        <translation>Import CSV...</translation>
+    </message>
+    <message>
+        <source>导出 CSV…</source>
+        <translation>Export CSV...</translation>
+    </message>
+    <message>
+        <source>参数</source>
+        <translation>Parameter</translation>
+    </message>
+    <message>
+        <source>说明</source>
+        <translation>Description</translation>
+    </message>
+    <message>
+        <source>添加参数…</source>
+        <translation>Add Parameter...</translation>
+    </message>
+    <message>
+        <source>删除参数</source>
+        <translation>Delete Parameter</translation>
+    </message>
+    <message>
+        <source>重命名参数…</source>
+        <translation>Rename Parameter...</translation>
+    </message>
+    <message>
+        <source>还没有配方组。点「新建组」输入名字，然后设置参数与配方。</source>
+        <translation>No recipe groups yet. Click "New Group", enter a name, then define parameters and recipes.</translation>
+    </message>
+    <message>
+        <source>还没有配方组</source>
+        <translation>No recipe groups yet</translation>
+    </message>
+    <message>
+        <source>值（%1）</source>
+        <translation>Value (%1)</translation>
+    </message>
+    <message>
+        <source>该配方组还没有配方。点「新建」添加一个值集。</source>
+        <translation>This group has no recipes yet. Click "New" to add a value set.</translation>
+    </message>
+    <message>
+        <source>配方组「%1」· 配方「%2」· %3 个参数</source>
+        <translation>Recipe group "%1" - recipe "%2" - %3 parameters</translation>
+    </message>
+    <message>
+        <source>配方组「%1」· %2 个参数（还没有配方）</source>
+        <translation>Recipe group "%1" - %2 parameters (no recipes yet)</translation>
+    </message>
+    <message>
+        <source>已写入工程（%1 个配方组，%2 个配方）</source>
+        <translation>Written to project (%1 recipe groups, %2 recipes)</translation>
+    </message>
+    <message>
+        <source>新建配方组</source>
+        <translation>New Recipe Group</translation>
+    </message>
+    <message>
+        <source>配方组名：</source>
+        <translation>Group name:</translation>
+    </message>
+    <message>
+        <source>配方组「%1」已存在</source>
+        <translation>Recipe group "%1" already exists</translation>
+    </message>
+    <message>
+        <source>删除配方组</source>
+        <translation>Delete Recipe Group</translation>
+    </message>
+    <message>
+        <source>删除配方组「%1」及其 %2 个配方？</source>
+        <translation>Delete recipe group "%1" and its %2 recipes?</translation>
+    </message>
+    <message>
+        <source>重命名配方组</source>
+        <translation>Rename Recipe Group</translation>
+    </message>
+    <message>
+        <source>先新建或选中一个配方组</source>
+        <translation>Create or select a recipe group first</translation>
+    </message>
+    <message>
+        <source>添加参数</source>
+        <translation>Add Parameter</translation>
+    </message>
+    <message>
+        <source>变量名：</source>
+        <translation>Variable name:</translation>
+    </message>
+    <message>
+        <source>先选中一个参数行</source>
+        <translation>Select a parameter row first</translation>
+    </message>
+    <message>
+        <source>删除参数「%1」？本组 %2 个配方里的该值会一起删除。</source>
+        <translation>Delete parameter "%1"? Its value will also be removed from %2 recipes in this group.</translation>
+    </message>
+    <message>
+        <source>参数「%1」不在本组里</source>
+        <translation>Parameter "%1" is not in this group</translation>
+    </message>
+    <message>
+        <source>重命名参数</source>
+        <translation>Rename Parameter</translation>
+    </message>
+    <message>
+        <source>新变量名：</source>
+        <translation>New variable name:</translation>
+    </message>
+    <message>
+        <source>当前表格有错，先修正再导入：%1</source>
+        <translation>The current table has errors; fix them before importing: %1</translation>
+    </message>
+    <message>
+        <source>导入配方 CSV</source>
+        <translation>Import Recipe CSV</translation>
+    </message>
+    <message>
+        <source>CSV 文件 (*.csv);;所有文件 (*)</source>
+        <translation>CSV files (*.csv);;All files (*)</translation>
+    </message>
+    <message>
+        <source>打不开「%1」：%2</source>
+        <translation>Cannot open "%1": %2</translation>
+    </message>
+    <message>
+        <source>读取「%1」失败：%2</source>
+        <translation>Failed to read "%1": %2</translation>
+    </message>
+    <message>
+        <source>导入失败：%1</source>
+        <translation>Import failed: %1</translation>
+    </message>
+    <message>
+        <source>已导入 %1 个配方（新增 %2、覆盖 %3）到配方组「%4」，新增 %5 个参数</source>
+        <translation>Imported %1 recipes (added %2, replaced %3) into recipe group "%4", added %5 parameters</translation>
+    </message>
+    <message>
+        <source>这个配方组还没有可导出的配方</source>
+        <translation>This recipe group has no recipes to export</translation>
+    </message>
+    <message>
+        <source>当前表格有错，先修正再导出：%1</source>
+        <translation>The current table has errors; fix them before exporting: %1</translation>
+    </message>
+    <message>
+        <source>导出配方 CSV</source>
+        <translation>Export Recipe CSV</translation>
+    </message>
+    <message>
+        <source>写不了「%1」：%2</source>
+        <translation>Cannot write "%1": %2</translation>
+    </message>
+    <message>
+        <source>写入「%1」失败：%2</source>
+        <translation>Failed to write "%1": %2</translation>
+    </message>
+    <message>
+        <source>已导出 %1 个配方到「%2」（配方组「%3」）</source>
+        <translation>Exported %1 recipes to "%2" (recipe group "%3")</translation>
+    </message>
+    <message>
+        <source>这个配方组还没有参数</source>
+        <translation>This recipe group has no parameters yet</translation>
+    </message>
+    <message>
+        <source>（%1 个参数设备上没有）</source>
+        <translation> (%1 parameters not present on the device)</translation>
+    </message>
+    <message>
+        <source>这个配方没有可写入的值</source>
+        <translation>This recipe has no values to write</translation>
+    </message>
+    <message>
+        <source>参数「%1」的值「%2」不是数字或 TRUE/FALSE（本版本不接受字符串）</source>
+        <translation>Parameter "%1" value "%2" is not a number or TRUE/FALSE (strings are not accepted in this version)</translation>
+    </message>
+    <message>
+        <source>读取完成，但期间切换了配方，结果已丢弃</source>
+        <translation>Read completed, but the recipe changed in the meantime; the result was discarded</translation>
+    </message>
+    <message>
+        <source>一个配方组 = 一张共享参数表（变量 + 说明 + 可选最小/最大值）+ 组内若干配方（值集）。写入设备是写一次（SetVars）：程序下一拍若重新赋值会盖掉它 —— 配方给的是初值/设定值，不是强制。字符串值暂不支持（运行期 SetVars 只收数值与 BOOL）。越界处理按对侧配方管理器：原样写入 / 限制到最小最大值 / 整条阻止。每个配方组可导出/导入 CSV（Excel 可直接打开；空单元格 = 该配方不设置此参数）。</source>
+        <translation>A recipe group = one shared parameter list (variable + description + optional minimum/maximum) plus the recipes (value sets) inside it. Writing to the device is write-once (SetVars): if the program assigns the variable again on the next scan it overwrites the value - a recipe gives initial/setpoint values, not forces. String values are not supported yet (runtime SetVars accepts numbers and BOOL only). Out-of-range handling follows the CODESYS recipe manager: write as-is / limit to the min/max / block the whole recipe. Each recipe group can be exported/imported as CSV (Excel opens it directly; an empty cell = the recipe does not set that parameter).</translation>
+    </message>
+    <message>
+        <source>越界处理：</source>
+        <translation>Out-of-range handling:</translation>
+    </message>
+    <message>
+        <source>原样写入</source>
+        <translation>Write as-is</translation>
+    </message>
+    <message>
+        <source>限制到最小/最大值</source>
+        <translation>Limit to min/max</translation>
+    </message>
+    <message>
+        <source>不写入（整条阻止）</source>
+        <translation>Do not write (block the whole recipe)</translation>
+    </message>
+    <message>
+        <source>只在写入设备时生效；只检查能解析为数字的值。</source>
+        <translation>Applies only when writing to the device; only values that parse as numbers are checked.</translation>
+    </message>
+    <message>
+        <source>最小值</source>
+        <translation>Minimum</translation>
+    </message>
+    <message>
+        <source>最大值</source>
+        <translation>Maximum</translation>
+    </message>
+    <message>
+        <source>未写入设备：%1</source>
+        <translation>Not written to the device: %1</translation>
+    </message>
+    <message>
+        <source>（%1 个值按范围限制后写入）</source>
+        <translation> (%1 values clamped to the range before writing)</translation>
+    </message>
+</context>
+<context>
+    <name>VisualizationDialog</name>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="282" />
+        <source>可视化</source>
+        <translation>Visualization</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="290" />
+        <source>添加元素：</source>
+        <translation>Add element:</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="293" />
+        <source>标签</source>
+        <translation>Label</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="294" />
+        <source>指示灯</source>
+        <translation>Lamp</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="295" />
+        <source>按钮</source>
+        <translation>Button</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="296" />
+        <source>数值</source>
+        <translation>Numeric</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="297" />
+        <source>棒图</source>
+        <translation>Bar</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="299" />
+        <source>添加</source>
+        <translation>Add</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="300" />
+        <source>删除选中</source>
+        <translation>Delete Selected</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="306" />
+        <source>在线预览</source>
+        <translation>Online Preview</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="325" />
+        <source>元素属性</source>
+        <translation>Element Properties</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="344" />
+        <source>绿色</source>
+        <translation>Green</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="345" />
+        <source>红色</source>
+        <translation>Red</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="346" />
+        <source>蓝色</source>
+        <translation>Blue</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="347" />
+        <source>灰色</source>
+        <translation>Gray</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="348" />
+        <source>文字 / 单位</source>
+        <translation>Text / Unit</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="349" />
+        <source>绑定变量</source>
+        <translation>Bound Variable</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="350" />
+        <source>X</source>
+        <translation>X</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="351" />
+        <source>Y</source>
+        <translation>Y</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="352" />
+        <source>宽</source>
+        <translation>Width</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="353" />
+        <source>高</source>
+        <translation>Height</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="354" />
+        <source>量程下限</source>
+        <translation>Range Min</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="355" />
+        <source>量程上限</source>
+        <translation>Range Max</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="356" />
+        <source>颜色</source>
+        <translation>Color</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="377" />
+        <source>已退出在线预览</source>
+        <translation>Online preview stopped</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="396" />
+        <source>按钮写值需要在线设备（勾了在线预览也不等于连上了设备）</source>
+        <translation>A button write needs an online device (checking Online Preview does not mean the device is connected)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="465" />
+        <source>画面「%1」· %2×%3。拖动元素调整位置；尺寸/变量/文字在右侧改。%4</source>
+        <translation>Page "%1" - %2x%3. Drag elements to move them; edit size/variable/text on the right.%4</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="470" />
+        <source>（模型里有 %1 个画面，本页只编辑第一个，其余原样保留）</source>
+        <translation> (%1 pages in the model; this page edits the first one only, the rest are kept as-is)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="474" />
+        <source>%1 个元素（修改即写入工程）</source>
+        <translation>%1 elements (edits are written to the project immediately)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="530" />
+        <source>工程里还没有可绑定的变量：先声明变量，再加指示灯/按钮/数值/棒图</source>
+        <translation>The project has no bindable variables yet: declare variables first, then add lamps/buttons/numerics/bars</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="562" />
+        <source>先在画布上选中一个元素</source>
+        <translation>Select an element on the canvas first</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="578" />
+        <source>未写入工程：%1</source>
+        <translation>Not written to project: %1</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="582" />
+        <source>已写入工程（%1 个元素）</source>
+        <translation>Written to project (%1 elements)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="590" />
+        <source>在线预览：未连接设备</source>
+        <translation>Online preview: device not connected</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="607" />
+        <source>在线预览读取失败：%1</source>
+        <translation>Online preview read failed: %1</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" line="618" />
+        <source>在线预览：%1 个变量，%2 个读不到</source>
+        <translation>Online preview: %1 variables, %2 unreadable</translation>
+    </message>
+    <message>
+        <source>画面：</source>
+        <translation>Page:</translation>
+    </message>
+    <message>
+        <source>报警横幅</source>
+        <translation>Alarm Banner</translation>
+    </message>
+    <message>
+        <source>报警表</source>
+        <translation>Alarm Table</translation>
+    </message>
+    <message>
+        <source>活动报警 = 当前活动/待确认；历史事件 = 设备的报警历史。</source>
+        <translation>Live alarms = currently active / waiting for acknowledgement; History events = the device's alarm history.</translation>
+    </message>
+    <message>
+        <source>重命名画面</source>
+        <translation>Rename Page</translation>
+    </message>
+    <message>
+        <source>重命名…</source>
+        <translation>Rename...</translation>
+    </message>
+    <message>
+        <source>最重要一条</source>
+        <translation>Most important</translation>
+    </message>
+    <message>
+        <source>已写入工程（画面「%1」%2 个元素，共 %3 个画面）</source>
+        <translation>Written to project (page "%1", %2 elements, %3 pages in total)</translation>
+    </message>
+    <message>
+        <source>删除画面「%1」及其 %2 个元素？</source>
+        <translation>Delete page "%1" and its %2 elements?</translation>
+    </message>
+    <message>
+        <source>画面「%1」· %2 个元素</source>
+        <translation>Page "%1" · %2 elements</translation>
+    </message>
+    <message>
+        <source>至少保留一个画面（空表 = 没有可视化）</source>
+        <translation>Keep at least one page (an empty table = no visualization)</translation>
+    </message>
+    <message>
+        <source>活动报警</source>
+        <translation>Live alarms</translation>
+    </message>
+    <message>
+        <source>历史事件</source>
+        <translation>History events</translation>
+    </message>
+    <message>
+        <source>报警组过滤</source>
+        <translation>Alarm group filter</translation>
+    </message>
+    <message>
+        <source>横幅筛选</source>
+        <translation>Banner criterion</translation>
+    </message>
+    <message>
+        <source>Page %1</source>
+        <translation>Page %1</translation>
+    </message>
+    <message>
+        <source>画面「%1」已存在</source>
+        <translation>Page "%1" already exists</translation>
+    </message>
+    <message>
+        <source>在线预览报警读取失败：%1</source>
+        <translation>Online preview: reading alarms failed: %1</translation>
+    </message>
+    <message>
+        <source>在线预览报警数据无法解析：%1</source>
+        <translation>Online preview: alarm data could not be parsed: %1</translation>
+    </message>
+    <message>
+        <source>最新 = 最近激活/最近事件；最重要 = 优先级数值最小（同级取更新的）。</source>
+        <translation>Newest = latest activation / latest event; Most important = smallest priority number (the newer one wins ties).</translation>
+    </message>
+    <message>
+        <source>最新一条</source>
+        <translation>Newest</translation>
+    </message>
+    <message>
+        <source>在线预览：%1 条活动报警，%2 条历史事件</source>
+        <translation>Online preview: %1 active alarms, %2 history events</translation>
+    </message>
+    <message>
+        <source>逗号分隔的组名，或 __All（全部）/ __none（未分组）；空串不允许。</source>
+        <translation>Comma-separated group names, or __All (all) / __none (ungrouped); an empty string is not allowed.</translation>
+    </message>
+    <message>
+        <source>报警表/横幅里作为标题或前缀。</source>
+        <translation>Used as the title or prefix in an alarm table / banner.</translation>
+    </message>
+    <message>
+        <source>画面「%1」· %2×%3，共 %4 个画面。拖动元素调整位置；尺寸/变量/文字在右侧改。</source>
+        <translation>Page "%1" · %2×%3, %4 pages in total. Drag elements to move them; edit size/variable/text on the right.</translation>
+    </message>
+    <message>
+        <source>删除画面</source>
+        <translation>Delete Page</translation>
+    </message>
+    <message>
+        <source>报警数据</source>
+        <translation>Alarm data</translation>
+    </message>
+    <message>
+        <source>画面名：</source>
+        <translation>Page name:</translation>
+    </message>
+    <message>
+        <source>新建画面</source>
+        <translation>New Page</translation>
+    </message>
+</context>
+<context>
+    <name>TraceChart</name>
+    <message>
+        <location filename="../TraceChart.cpp" line="248" />
+        <source>还没有采样点（配好变量后按“开始记录”）</source>
+        <translation>No samples yet (set the variables, then click "Start Recording")</translation>
+    </message>
+</context>
+<context>
+    <name>DeviceRepositoryDialog</name>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="19" />
+        <source>设备存储库</source>
+        <translation>Device Repository</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="23" />
+        <source>项目里的设备只保存类型 id；名称、厂商、版本从这里取。内置类型不能卸载；安装是把 .lddev 复制进存储库目录，原文件可以删。</source>
+        <translation>Devices in a project only store a type id; name, vendor and version come from here. Built-in types cannot be uninstalled; installing copies the .lddev into the repository directory, so the original file can be deleted.</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>名称</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>厂商</source>
+        <translation>Vendor</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>版本</source>
+        <translation>Version</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>类型 id</source>
+        <translation>Type ID</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>来源</source>
+        <translation>Source</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="52" />
+        <source>安装描述…</source>
+        <translation>Install Description...</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="54" />
+        <source>卸载</source>
+        <translation>Uninstall</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="94" />
+        <source>内置</source>
+        <translation>Built-in</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="94" />
+        <source>已安装</source>
+        <translation>Installed</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="100" />
+        <source>存储库目录：%1</source>
+        <translation>Repository directory: %1</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="107" />
+        <source>内置 %1 个 · 已安装 %2 个</source>
+        <translation>%1 built-in · %2 installed</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="113" />
+        <source>。有 %1 个文件没能读入：
+%2</source>
+        <translation>. %1 file(s) could not be read:
+%2</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="125" />
+        <location filename="../DeviceRepositoryDialog.cpp" line="130" />
+        <source>安装设备描述</source>
+        <translation>Install Device Description</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="126" />
+        <source>设备描述 (*.lddev);;所有文件 (*)</source>
+        <translation>Device Descriptions (*.lddev);;All Files (*)</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="131" />
+        <source>没装上：%1</source>
+        <translation>Install failed: %1</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="147" />
+        <location filename="../DeviceRepositoryDialog.cpp" line="155" />
+        <source>卸载设备描述</source>
+        <translation>Uninstall Device Description</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="148" />
+        <source>从存储库删除「%1」？
+已保存的工程如果还引用它，将无法打开（重新安装同一个描述即可）。</source>
+        <translation>Remove "%1" from the repository?
+Saved projects that still reference it will no longer open (reinstall the same description to fix).</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="156" />
+        <source>没卸掉：%1</source>
+        <translation>Uninstall failed: %1</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="36" />
+        <source>参数与映像</source>
+        <translation>Parameters &amp; Image</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="104" />
+        <source>%1 个参数</source>
+        <translation>%1 parameter(s)</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="106" />
+        <source>映像 %1/%2 B</source>
+        <translation>Image %1/%2 B</translation>
+    </message>
+    <message>
+        <location filename="../DeviceRepositoryDialog.cpp" line="107" />
+        <source>—</source>
+        <translation>—</translation>
+    </message>
+</context>
+<context>
+    <name>DeviceScanDialog</name>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="22" />
+        <source>扫描设备</source>
+        <translation>Scan Devices</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="35" />
+        <source>起始地址</source>
+        <translation>First address</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="36" />
+        <source>结束地址</source>
+        <translation>Last address</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="41" />
+        <source>端口</source>
+        <translation>Port</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="48" />
+        <source>单个地址超时</source>
+        <translation>Timeout per address</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="47" />
+        <source> ms</source>
+        <translation> ms</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="53" />
+        <source>地址</source>
+        <translation>Address</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="53" />
+        <source>产品</source>
+        <translation>Product</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="53" />
+        <source>型号</source>
+        <translation>Model</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="53" />
+        <source>固件</source>
+        <translation>Firmware</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="53" />
+        <source>序列号</source>
+        <translation>Serial</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="64" />
+        <source>扫描只做一件事：逐个地址连上去问一句「你是谁」（LA1 Hello），不回话的地址就是没找到。</source>
+        <translation>A scan does one thing: connect to each address and ask "who are you" (LA1 Hello). An address that does not answer is simply not found.</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="70" />
+        <source>开始扫描</source>
+        <translation>Start Scan</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="72" />
+        <source>停止</source>
+        <translation>Stop</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="75" />
+        <source>用作连接地址</source>
+        <translation>Use as Connection Address</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="78" />
+        <source>加为设备</source>
+        <translation>Add as Device</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="81" />
+        <source>关闭</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="133" />
+        <source>扫描完成：%1 个地址里找到 %2 台</source>
+        <translation>Scan complete: found %2 controller(s) among %1 addresses</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="130" />
+        <source>已停止：扫过的 %1 个地址里找到 %2 台</source>
+        <translation>Stopped: found %2 controller(s) among the %1 addresses scanned</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="173" />
+        <source>正在扫描 %1 个地址…</source>
+        <translation>Scanning %1 addresses...</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="187" />
+        <source>正在停止（等在途的探测超时）…</source>
+        <translation>Stopping (waiting for probes in flight to time out)...</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="178" />
+        <source>扫不了：地址范围或端口不合法</source>
+        <translation>Cannot scan: the address range or port is invalid</translation>
+    </message>
+    <message>
+        <location filename="../DeviceScanDialog.cpp" line="164" />
+        <source>一次最多扫 %1 个地址：把范围改小一点</source>
+        <translation>At most %1 addresses per scan: narrow the range</translation>
+    </message>
+</context>
+<context>
+    <name>CfcEditor</name>
+    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3672" />
+        <source>没能切换（原因未知）</source>
+        <translation>Could not toggle (reason unknown)</translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3519" />
+        <source>写入值…</source>
+        <translation>Write Value...</translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3555" />
+        <source>继续运行，停在这一枚（一次性；命中即撤，不进断点表）</source>
+        <translation>Continue and stop at this element (one-shot; removed on hit, not added to the breakpoint list)</translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3663" />
+        <source>运算符盒没有调用体，开不了 EN/ENO（对侧同一条报错）</source>
+        <translation>Operator blocks have no call body, so EN/ENO cannot be enabled (the counterpart reports the same error)</translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3521" />
+        <source>强制值…</source>
+        <translation>Force Value...</translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3656" />
+        <location filename="../editor/CfcEditor.cpp" line="3671" />
+        <source>EN/ENO 门</source>
+        <translation>EN/ENO gate</translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3676" />
+        <source>已开 EN/ENO：0 号位插入 EN/ENO 两枚脚</source>
+        <translation>EN/ENO enabled: two EN/ENO pins inserted at position 0</translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3523" />
+        <location filename="../editor/CfcEditor.cpp" line="3537" />
+        <source>释放强制</source>
+        <translation>Release force</translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3554" />
+        <source>单步到此</source>
+        <translation>Step to Here</translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="3677" />
+        <source>已关 EN/ENO：摘掉 EN/ENO 两枚脚</source>
+        <translation>EN/ENO disabled: the two EN/ENO pins were removed</translation>
+    </message>
+
+
+
+
+
+
+
+
+
+</context>
+<context>
+    <name>MessagePanel</name>
+    <message>
+        <location filename="../editor/MessagePanel.cpp" line="123" />
+        <source>显示/隐藏「%1」类消息</source>
+        <translation>Show/hide '%1' messages</translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="73" />
+        <source>描述</source>
+        <translation>Description</translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="154" />
+        <source>重置筛选：显示全部类别与严重度</source>
+        <translation>Reset filters: show all categories and severities</translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="147" />
+        <source>清空消息列表</source>
+        <translation>Clear the message list</translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="109" />
+        <source>按消息类别筛选：编译 / 预检（F7 检查）</source>
+        <translation>Filter by message category: Compile / Pre-check (F7)</translation>
+    </message>    <message>
+        <location filename="../editor/MessagePanel.cpp" line="73" />
+        <source>对象</source>
+        <translation>Object</translation>
+    </message>
+
+
+
+
+
+</context>
+<context>
+    <name>IlEditor</name>
+    <message>
+        <location filename="../editor/IlEditor.cpp" line="64" />
+        <source>运行到光标</source>
+        <translation>Run to cursor</translation>
+    </message>    <message>
+        <location filename="../editor/IlEditor.cpp" line="65" />
+        <source>从当前位置继续，停在光标行（一次性断点，不进断点表）</source>
+        <translation>Continue from here and stop at the cursor line (one-shot breakpoint, not added to the breakpoint list)</translation>
+    </message>
+
+</context>
+<context>
+    <name>StEditor</name>
+    <message>
+        <location filename="../editor/StEditor.cpp" line="176" />
+        <source>运行到光标</source>
+        <translation>Run to cursor</translation>
+    </message>    <message>
+        <location filename="../editor/StEditor.cpp" line="177" />
+        <source>从当前位置继续，停在光标行（一次性断点，不进断点表）</source>
+        <translation>Continue from here and stop at the cursor line (one-shot breakpoint, not added to the breakpoint list)</translation>
+    </message>
+
+</context>
+<context>
+    <name>CfcScene</name>
+    <message>
+        <location filename="../editor/CfcEditor.cpp" line="1791" />
+        <source>运算符盒没有调用体，开不了 EN/ENO（对侧同一条报错）</source>
+        <translation>Operator blocks have no call body, so EN/ENO cannot be enabled (the counterpart reports the same error)</translation>
+    </message>    <message>
+        <location filename="../editor/CfcEditor.cpp" line="1784" />
+        <source>只有功能块盒能开 EN/ENO</source>
+        <translation>Only function block boxes can enable EN/ENO</translation>
+    </message>
+
+</context>
+<context>
+    <name>AlarmTextListDialog</name>
+    <message>
+        <source>删掉了 %1 行未使用的文本（点「确定」才写入工程）。</source>
+        <translation>Removed %1 unused text rows (written to the project only after OK).</translation>
+    </message>
+    <message>
+        <source>例如 zh-CN</source>
+        <translation>e.g. zh-CN</translation>
+    </message>
+    <message>
+        <source>报警改名后旧 ID 的行会留在这里（灰显）；确认不再需要时点「删除未使用的行」。</source>
+        <translation>Rows with old IDs (from renamed alarms) stay here in gray; click "Remove Unused Rows" when you no longer need them.</translation>
+    </message>
+    <message>
+        <source>语言「%1」不在附加语言里</source>
+        <translation>Language "%1" is not one of the additional languages</translation>
+    </message>
+    <message>
+        <source>报警表里没有这个 ID（报警已改名或删除的旧行）</source>
+        <translation>This ID is not in the alarm table (an old row from a renamed or deleted alarm)</translation>
+    </message>
+    <message>
+        <source>缺省语言：</source>
+        <translation>Default language:</translation>
+    </message>
+    <message>
+        <source>缺省文本（%1）</source>
+        <translation>Default text (%1)</translation>
+    </message>
+    <message>
+        <source>语言代码不能为空</source>
+        <translation>Language code cannot be empty</translation>
+    </message>
+    <message>
+        <source>补了 %1 行空文本。</source>
+        <translation>Added %1 empty text rows.</translation>
+    </message>
+    <message>
+        <source>添加语言</source>
+        <translation>Add Language</translation>
+    </message>
+    <message>
+        <source>修改只在点「确定」后写入工程。</source>
+        <translation>Changes are written to the project only after clicking OK.</translation>
+    </message>
+    <message>
+        <source>缺省文本</source>
+        <translation>Default text</translation>
+    </message>
+    <message>
+        <source>附加语言代码，例如 en-US</source>
+        <translation>Additional language code, e.g. en-US</translation>
+    </message>
+    <message>
+        <source>未写入：%1</source>
+        <translation>Not written: %1</translation>
+    </message>
+    <message>
+        <source>「%1」已经是缺省语言</source>
+        <translation>"%1" is already the default language</translation>
+    </message>
+    <message>
+        <source>删掉了语言列「%1」（点「确定」才写入工程）。</source>
+        <translation>Removed language column "%1" (written to the project only after OK).</translation>
+    </message>
+    <message>
+        <source>语言「%1」已经加过了</source>
+        <translation>Language "%1" has already been added</translation>
+    </message>
+    <message>
+        <source>没有缺行。</source>
+        <translation>No missing rows.</translation>
+    </message>
+    <message>
+        <source>组「%1」的文本列表：行按报警名索引（主消息 ID = 报警名），第一列是缺省文本，后面每种附加语言一列。设备按请求的语言取词；没有该语言的译文时回落缺省文本。</source>
+        <translation>Text list of group "%1": rows are indexed by alarm name (the primary message ID is the alarm name); the first column is the default text and each additional language gets its own column. The device looks up text in the requested language and falls back to the default text when no translation exists.</translation>
+    </message>
+    <message>
+        <source>删除语言</source>
+        <translation>Remove Language</translation>
+    </message>
+    <message>
+        <source>报警文本列表 — %1</source>
+        <translation>Alarm Text List — %1</translation>
+    </message>
+    <message>
+        <source>已添加语言列「%1」。</source>
+        <translation>Added language column "%1".</translation>
+    </message>
+    <message>
+        <source>删除未使用的行</source>
+        <translation>Remove Unused Rows</translation>
+    </message>
+    <message>
+        <source>报警 / ID</source>
+        <translation>Alarm / ID</translation>
+    </message>
+    <message>
+        <source>按报警表补齐行</source>
+        <translation>Add Missing Rows</translation>
+    </message>
+</context>
+<context>
+    <name>HmiCanvas</name>
+    <message>
+        <source>无活动报警</source>
+        <translation>No active alarms</translation>
+    </message>
+    <message>
+        <source>等级</source>
+        <translation>Class</translation>
+    </message>
+    <message>
+        <source>状态</source>
+        <translation>State</translation>
+    </message>
+    <message>
+        <source>报警</source>
+        <translation>Alarms</translation>
+    </message>
+    <message>
+        <source>消息</source>
+        <translation>Message</translation>
+    </message>
+    <message>
+        <source>组</source>
+        <translation>Group</translation>
+    </message>
+    <message>
+        <source>无报警数据（在线预览未连接）</source>
+        <translation>No alarm data (online preview not connected)</translation>
+    </message>
+    <message>
+        <source>无报警事件</source>
+        <translation>No alarm events</translation>
+    </message>
+    <message>
+        <source>名称</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <source>事件</source>
+        <translation>Event</translation>
+    </message>
+    <message>
+        <source>时间</source>
+        <translation>Time</translation>
+    </message>
+    <message>
+        <source>活动·已自动确认</source>
+        <translation>Active · auto-acknowledged</translation>
+    </message>
+    <message>
+        <source>活动·未确认</source>
+        <translation>Active · unacknowledged</translation>
+    </message>
+    <message>
+        <source>活动</source>
+        <translation>Active</translation>
+    </message>
+    <message>
+        <source>待确认</source>
+        <translation>Waiting for acknowledgement</translation>
+    </message>
+    <message>
+        <source>正常</source>
+        <translation>Normal</translation>
+    </message>
+    <message>
+        <source>报警发生</source>
+        <translation>Raised</translation>
+    </message>
+    <message>
+        <source>原因消失</source>
+        <translation>Cleared</translation>
+    </message>
+    <message>
+        <source>已确认</source>
+        <translation>Acknowledged</translation>
+    </message>
+    <message>
+        <source>上级自动确认</source>
+        <translation>Auto-acknowledged by higher-priority alarm</translation>
     </message>
 </context>
 </TS>

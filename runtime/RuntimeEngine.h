@@ -15,22 +15,29 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <deque>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "ladderapp/common/IoBoard.hpp"
 #include "ladderapp/iec/IlEngine.hpp"  // IlContext（SFC 的 IL 动作体与 IL POU 共用声明表）
 #include "ladderapp/common/ProjectDoc.hpp"
 #include "ladderapp/motion/AxisSupervisor.hpp"
+#include "ladderapp/st/StEngine.hpp"   // StTypeTable（OPC UA 结构化符号展开用）
 
 #include "EtherCatBridge.h"
 #include "ladderapp/irnative/IrNativeRuntime.h"
 #include "ladderapp/irvm/IrInterpreter.h"
 #include "NetworkDriver.h"
+#include "TraceBuffer.h"
+#include "AlarmEngine.h"
 
 namespace ladderapp {
 namespace rt {
@@ -75,11 +82,69 @@ struct DiagEntry {
 };
 
 enum DiagSeverity { kDiagInfo = 0, kDiagWarning = 1, kDiagError = 2, kDiagFatal = 3 };
+// 等级位掩码：bit i = 1 表示"这一档要"。用掩码而不是"≥ 某档"的阈值，是因为
+// 上位机要能屏蔽单独一档而保留它上下两档（只看错误+信息、把警告关掉）——
+// 阈值表达不了这种不连续的组合。日志通路（GetLog）与诊断缓冲区（GetDiag）共用。
+inline constexpr unsigned kDiagAllLevels = (1u << 4) - 1u;
 enum DiagCategory {
     kDiagSystem = 0,   // 装载/调度/内存/看门狗
     kDiagApp = 1,      // 应用运行期故障（除零、越界…）
     kDiagComm = 2,     // 现场总线/上位机/互操作服务
     kDiagMotion = 3,   // 轴与运动控制
+};
+
+// 本地墙钟 "YYYY-MM-DD HH:MM:SS.mmm"（诊断缓冲区与日志条目共用同一时间形态）
+std::string WallClockText();
+
+// ---- 运行日志等级（对侧"日志"通路口径，与诊断缓冲区不是同一套）----
+// CODESYS 的「日志」选项卡上是五个严重性按钮：警告 / 错误 / 例外 / 信息 / 调试
+//（官方帮助页「选项卡：日志」，见 docs/CODESYS日志系统对齐总计划 §4 E2）。
+// 而消息/诊断那侧是另一套 flags 枚举（Error/CriticalError/Warning/Info，E8 底账）。
+// 我方以前一个 DiagSeverity 三处共用，等于拿一套词表硬套两条对侧本来就分开的通路；
+// 现在拆开：日志用下面这套 5 档，诊断缓冲区与消息面板继续用 DiagSeverity。
+//
+// 数值（位序）是**我方定的**：对侧只给了 `Filter=0xFFFFFFFF` 这样的位掩码，
+// 没给每一位对应哪一档（E3 的 [CmpLog] 段）。所以这里只对齐"名字与档数"，
+// 不声称数值对齐 —— 位序按严重度递增排，纯粹为了我方过滤好读。
+enum LogLevel {
+    kLogDebug = 0,      // 调试
+    kLogInfo = 1,       // 信息
+    kLogWarning = 2,    // 警告
+    kLogError = 3,      // 错误
+    kLogException = 4,  // 例外（对侧独立一档，不等于"致命"）
+};
+// 日志等级位掩码：bit i = 第 i 档要不要。与 kDiagAllLevels 同形，但位宽是 5。
+inline constexpr unsigned kLogAllLevels = (1u << 5) - 1u;
+// 日志环形缓冲的默认容量。对侧 `Logger.N.MaxEntries` 是**可配的**（E3），
+// 所以这里给的是缺省值而不是编译期上限（见 SetLogCapacity / D5）。
+inline constexpr std::size_t kDefaultLogCapacity = 500;
+
+// ---- 运行日志条目 ----
+// 文本通路以前存的是"一行人话"，上位机只能整段读，没法按等级或类别收口。
+// 类别仍复用诊断那套词表（kDiagSystem…），等级是上面独立的 LogLevel。
+// 文本渲染（stamp + " " + text）与结构化之前的行**逐字节相同** —— 有判据吃它。
+struct LogEntry {
+    std::uint64_t seq = 0;           // 单调递增序号
+    long long uptimeMs = 0;          // 相对启动时刻
+    std::string stamp;               // "[HH:MM:SS.mmm]"（老行格式的时间前缀）
+    std::string wallClock;           // WallClockText()
+    int level = kLogInfo;            // LogLevel
+    int category = kDiagSystem;      // DiagCategory
+    std::string source;              // 成分：模块名（空 = runtime）
+    std::string text;                // 正文，不含时间戳
+    std::string Render() const { return stamp + " " + text; }
+};
+
+// ---- 日志落盘配置 ----
+// 命名与轮转口径是**中性方案**（<prefix>.log 写满换 <prefix>.log.1，最旧的丢掉），
+// 不是照抄 CODESYS 的 %占位符文件名模式 —— 那套要等实机取证 E3，取证回来再对齐。
+// enabled 默认关：落盘是"多留一份历史"，不该在没人要求的时候往磁盘上写东西。
+struct LogFileConfig {
+    bool enabled = false;
+    std::string dir;                       // 空 = 引擎工作目录
+    std::string prefix = "ladderapp";      // 文件名前缀
+    unsigned maxSizeKb = 1024;             // 单文件上限；0 = 不按大小轮转
+    unsigned maxFiles = 5;                 // 保留份数（含正在写的这一份）
 };
 
 class EtherCatMotionBackend;
@@ -99,10 +164,32 @@ struct ScheduledTask {
     long long watchdogUs = 0;   // 0 = 按 2×intervalUs 取（见 WatchdogLimit）
     long long lastUs = 0;       // 上一次激活耗时
     long long maxUs = 0;        // 历史最大激活耗时
+    long long minUs = 0;        // 历史最小激活耗时（0 = 还没跑过）
     bool inError = false;       // 看门狗超时后不再被激活
     bool stopped = false;       // 操作员/程序 t.STOP() 过：跑完当前激活后不再激活
-    bool single = false;        // SINGLE 任务（事件触发）：不按时间到期，只看 pending
-    bool pending = false;       // START() 已请求、等待下一次激活（消费后清）
+    // 任务类型（见 TaskConfig::type）。Cyclic 之外的四种都不按 intervalUs 到期：
+    //   Freewheeling = 每基周期都跑（排在所有到期任务之后）
+    //   Event        = eventVar 上升沿
+    //   ExternalEvent= t.START() 触发（旧 single）
+    //   Status       = 应用进入 RUN 时触发一次
+    ladderapp::TaskType type = ladderapp::TaskType::Cyclic;
+    std::string eventVar;       // Event 的触发变量（BOOL）
+    bool eventArmed = false;    // 上一拍的触发变量电平（上升沿检测）
+    bool eventWarned = false;   // "事件变量不存在"只告警一次（每拍都报会刷爆日志）
+    bool pending = false;       // 触发已到、等待下一次激活（消费后清）
+    // 看门狗两参数：使能 + 灵敏度（连续超时次数）。watchdogHits 是当前连续计数，
+    // 一次"没超"就清零 —— 灵敏度说的是**连续**超时，偶发单拍尖峰不该停机。
+    bool watchdogEnable = true;
+    int watchdogSensitivity = 1;
+    int watchdogHits = 0;
+    // ---- 任务监视（对齐 CODESYS 在线任务视图的那几列）----
+    std::uint64_t activations = 0;   // 激活次数
+    std::uint64_t overruns = 0;      // 超看门狗线的次数（累计，含未转 ERROR 的）
+    long long lastIntervalUs = 0;    // 相邻两次激活的实际间隔（0 = 还没第二次）
+    long long maxJitterUs = 0;       // |实际间隔 - 配置周期| 的历史最大
+    long long sumIntervalUs = 0;     // 实际间隔累计（算平均周期用）
+    long long sumIntervalCount = 0;  // 参与累计的间隔个数
+    long long lastStartUs = 0;       // 上一次激活的起点（算实际间隔）
     // 看门狗线：显式配置优先，其次 2×自身周期；两者都没有（每拍都跑且没配
     // watchdogUs）由调用方拿基周期来兜。
     long long WatchdogLimit() const {
@@ -111,9 +198,32 @@ struct ScheduledTask {
     }
 };
 
-// 一次激活的记账：填 lastUs/maxUs，超过看门狗线就把任务转入 ERROR 并返回 true。
-// 单线程协作式调度抢不下来，所以这是**事后判**：拦不住正在跑的这一拍，只保证
-// 下一拍不再激活。独立成函数是为了让单测能确定性地喂耗时，不必靠真实计时器。
+// 任务监视的一行（TaskStatsSnapshot 的产物）。纯数据、不带 Qt/JSON：
+// 设备协议与 UI 各自按需要组装，运行期不依赖上层表现层。
+struct TaskStats {
+    std::string name;
+    std::string type;      // TaskTypeName 的落盘名
+    std::string state;     // RUNNING / STOPPED / ERROR / PENDING / IDLE
+    long long intervalUs = 0;
+    int priority = 0;
+    long long watchdogUs = 0;
+    bool watchdogEnable = true;
+    int watchdogSensitivity = 1;
+    long long lastUs = 0;
+    long long minUs = 0;
+    long long maxUs = 0;
+    long long lastIntervalUs = 0;
+    long long avgIntervalUs = 0;   // 0 = 还没有两次激活
+    long long maxJitterUs = 0;
+    std::uint64_t activations = 0;
+    std::uint64_t overruns = 0;
+    std::size_t segs = 0;
+};
+
+// 一次激活的记账：填 lastUs/maxUs/minUs，超过看门狗线就累计超时次数，连续
+// 超时达到灵敏度才把任务转入 ERROR 并返回 true。单线程协作式调度抢不下来，
+// 所以这是**事后判**：拦不住正在跑的这一拍，只保证下一拍不再激活。独立成函数
+// 是为了让单测能确定性地喂耗时，不必靠真实计时器。
 bool AccountActivation(ScheduledTask& t, long long usedUs, long long basePeriodUs);
 
 class RuntimeEngine {
@@ -171,6 +281,17 @@ public:
     // 回写保持值；只写当前存在的槽，返回实际写入条数
     std::size_t RestoreRetainValues(const std::map<std::string, IrValue>& values,
                                     std::string* err = nullptr);
+
+    // ---- 报警历史落盘（设备现场数据；不进工程文件）----
+    // 文件是 boot 目录下的 alarm_history.jsonl，与启动工程同一介质。定义随工程、
+    // 记录随设备：普通重启恢复历史，完整下载换工程时清空（旧报警名对新程序没有
+    // 意义）。历史只回答"发生过什么"，不参与重启后的 active/unacked 判定。
+    //
+    // 调用时机：Restore 在工程装载完成后（main 启动路径）；Flush 在扫描周期尾与
+    // 确认操作后（锁外）；Clear 在完整下载成功之后。
+    void RestoreAlarmHistory();
+    void FlushAlarmHistory();
+    void ClearAlarmHistory();
 
     // ---- 在线修改（CODESYS Online Change；LA1 0x0017 mode=change）----
     // 整包工程文本 -> 编译（锁外用临时引擎跑完整装载流程拿产物）-> 在 varsMtx_
@@ -307,8 +428,9 @@ public:
     // 调度表归扫描线程所有，所以这三个入口只往原子位图里记请求，由扫描线程在每拍
     // 开头落地并打日志。语义边界写在 .cpp 的 ApplyTaskRequests 上：
     //   STOP  = **当前这次激活跑完后**不再激活（不是丢弃正在跑的，那是 KILL）；
-    //   START = 撤销 STOP；对 SINGLE 任务（事件触发）= 触发一次，被调度选中即消费；
-    //   RESET = 清掉看门狗/故障留下的 ERROR；对 SINGLE 任务连未消费的触发一起撤。
+    //   START = 撤销 STOP；对触发型任务（ExternalEvent / Event）另含"触发一次"，
+    //           被调度选中即消费；对 Status 任务无额外含义；
+    //   RESET = 清掉看门狗/故障留下的 ERROR；对触发型任务连未消费的触发一起撤。
     // RESET 只复位任务状态，**不动它的变量**：本项目是一张按名字共享的平坦槽表，
     // "复位某任务的实例变量"会牵动别的 POU，要等每实例作用域落地才谈得上。
     bool StopTask(const std::string& name);
@@ -316,6 +438,40 @@ public:
     bool ResetTask(const std::string& name);
     // 一行摘要（控制台 t 命令与状态栏共用同一口径）：名字/周期/优先级/段数/状态
     std::string TaskStatusText() const;
+    // 任务监视快照（设备管理器"状态"页 / 上位机 GetTaskStats 用）：每任务一行，
+    // 含激活次数、耗时上下界、实际周期与抖动、超时次数。锁内拷贝，与扫描线程互斥。
+    std::vector<TaskStats> TaskStatsSnapshot() const;
+
+    // ---- Trace 采样记录（对齐 CODESYS Trace 对象的最小形态）----
+    // 采样发生在**周期边界**（DoScanCycle 锁内、执行与推输出之后），所以每个采样点
+    // 都是一致的整拍快照 —— 与 VarsSnapshot 同一口径，不会采到"算了半截"的值。
+    // 单周期（SingleCycle）也算一拍：点动时同样要能看见时序，否则"停着调程序"这条
+    // 最常用的路径上 Trace 恒空。
+    //
+    // 变量名不在声明表里时不报错：采样点该列写 NaN（曲线断开、CSV 留空），
+    // 配置时点名告警一次。这样"改程序时临时改个变量名"不会让整份配置被拒。
+    void ConfigureTrace(const TraceConfig& cfg);
+    void SetTraceArmed(bool on);
+    void ClearTrace();
+    // 一次锁内取齐的只读快照：配置 + 状态 + 数据点（分几次问会拿到互相矛盾的组合，
+    // 比如 count 比 points 多一条）。
+    struct TraceSnapshot {
+        TraceConfig config;
+        bool armed = false;
+        bool triggered = false;
+        long long triggerCycle = -1;
+        std::size_t total = 0;           // 缓冲里实际点数
+        std::vector<TracePoint> points;  // 本次请求的那一批（旧 -> 新）
+    };
+    // maxN=0 = 全部点。返回的点不会超过 maxN。
+    TraceSnapshot TraceState(std::size_t maxN);
+    std::size_t TraceSize();          // 缓冲里现有多少点（不想拷数据时用）
+    std::string TraceCsv();
+    // ---- Alarms (AlarmEngine) ----
+    // Definitions are swapped in with the project load; the state is evaluated by the scan
+    // thread at the end of every cycle. AlarmEngine carries its own mutex, so the service
+    // thread (GetAlarms/AckAlarms) and the scan thread may call it concurrently.
+    AlarmEngine& Alarms() { return alarms_; }
     // 工程只读访问（供控制台交互等获取 ioBits 配置）
     const ProjectDoc& Project() const { return project_; }
     // 工程与类型表的**锁内快照**（DeviceServer / ModbusServer 等服务线程用）：
@@ -374,8 +530,29 @@ public:
     // 强制表回读（名字 -> 强制值），与 VarValues 同锁同口径：监视表/上位机据此
     // 把"这一格是被强制的"显示出来
     std::map<std::string, IrValue> ForceTable();
-    // 运行日志环形缓冲（上位机 GetLog 服务用）：返回最新 maxN 条，旧的在前
-    std::vector<std::string> RecentLog(std::size_t maxN);
+    // 运行日志环形缓冲的上位机视图（GetLog 服务用）：返回最新 maxN 条的**文本行**，
+    // 旧的在前；行格式与结构化之前逐字节相同（"调试: 命中断点"那类判据吃它）。
+    std::vector<std::string> RecentLog(std::size_t maxN) const;
+    // 同一张环形缓冲的结构化视图：levelMask 按位选等级（kLogAllLevels = 全要），
+    // category=-1 表示不限类别，source 空串表示不限成分，beforeSeq 非 0 表示
+    // "只要 seq < beforeSeq"（上位机"较旧一页"的游标）。过滤都在取尾 maxN **之前**做，
+    // 被筛掉的不占名额。环形本身不过滤 —— 屏蔽是显示侧的事，缓冲区不能因为没显示就丢条目。
+    std::vector<LogEntry> RecentLogEntries(
+        std::size_t maxN, unsigned levelMask = kLogAllLevels, int category = -1,
+        const std::string& source = std::string(),
+        std::uint64_t beforeSeq = 0) const;
+    // 每档条数（下标 = LogLevel）。受 category/source 过滤，**不受 levelMask 影响** ——
+    // 日志页按钮上要显示"这一档有多少条"，那本身就不能被这一档的开关影响。
+    std::vector<std::size_t> LogLevelCounts(
+        int category = -1, const std::string& source = std::string()) const;
+    // 环形缓冲里出现过的成分名（去重、按首次出现排序），给"成分"下拉框用。
+    std::vector<std::string> LogSources() const;
+    // 环形容量（对侧 `Logger.N.MaxEntries` 可配，D5）。缩小时丢最旧的那批。
+    // 默认 kDefaultLogCapacity；SetSettings 的 logMaxEntries 走这条。
+    void SetLogCapacity(std::size_t n);
+    std::size_t LogCapacity() const;
+    // 环形缓冲当前最旧/最新序号（0 = 空）。上位机据此判"还有没有更旧的一页"。
+    std::pair<std::uint64_t, std::uint64_t> LogSeqRange() const;
     // 变量值快照（带值形态 Int/Real/Str）：与 VarsSnapshot 同锁同语义，只是
     // 不把浮点/字符串压成整数视图 —— Modbus 读寄存器、OPC UA 读节点需要真实形态
     std::map<std::string, IrValue> VarValues();
@@ -383,10 +560,26 @@ public:
     // IO 位 / 轴状态变量 / 全局与 POU 声明表 / ST 声明表 / LD 符号汇总，
     // 供 Modbus 地址表与 OPC UA 节点判定 BOOL（进线圈区）与数据类型
     const std::map<std::string, std::string>& VarTypes() const { return varTypes_; }
+    // 工程 TYPE 表（含内置 AXIS_REF/AXIS_GROUP_REF；装载期解析，此后只读）。
+    // OPC UA 建地址空间时用它把结构体/数组符号展开成子节点 —— 与符号配置页
+    // 用的是同一条展开规则（stengine/StTypeLeaves），两边不许各写一份。
+    const StTypeTable& Types() const { return types_; }
+    // 对外导出集（符号配置勾选后）：VarTypes() 去掉 project_.symbols.exclude 的项。
+    // **只给对外发布通道用**（OPC UA 的 Vars 节点、LA1 GetMap 的 opcua.nodes），
+    // Modbus 地址表仍走 VarTypes() —— 地址按名排序连续编址，勾掉一个会让后面
+    // 全体前移，现场固化的寄存器地址就全错了；程序可见性/编译/监视表也不受影响
+    // （取消导出不等于删掉变量）。首次调用时算，配置变了由 ReloadSymbols 作废。
+    const std::map<std::string, std::string>& ExportVarTypes() const;
+    // 符号配置改动后作废导出集缓存（DeviceServer 收到 SetSymbols 时调）。
+    void InvalidateExportTypes() const { exportTypesDirty_ = true; }
     // 引擎运行时长（ms，构造起算）：Modbus 输入寄存器 / OPC UA 状态节点共用口径
     std::uint64_t UptimeMs() const;
     // 装载工程路径（LoadAndCompile 记录；未装载为空串）
     const std::string& ProjectPath() const { return projectPath_; }
+    // 工程装载代次（每次 LoadAndCompile 成功后 +1；在线修改不增）。地址空间类
+    // 派生产物（OPC UA 的 Vars 节点）只在装载时建一次，靠它判断"要不要重建"：
+    // 在线修改是"不打断运行"的路径，不该顺带把 OPC UA 服务端重启一遍。
+    std::uint64_t LoadGeneration() const { return loadGen_; }
 
     // ---- 网络组态驱动（Modbus RTU/TCP、Melsec、EtherNet/IP、自由协议）----
     // 装载期按工程 network 段起停；过程数据经 NetDevChannels 进 %I/%Q 映像。
@@ -396,8 +589,16 @@ public:
     bool ListAdapters(std::vector<std::string>& out, std::string& err) {
         return bridge_.ListAdapters(out, err);
     }
-    // 写运行日志（同时打印 stderr 并进入环形缓冲，供 DeviceServer GetLog 读取）
-    void Log(const std::string& msg);
+    // 写运行日志（打印 stdout 并进入环形缓冲，供 DeviceServer GetLog 读取）。
+    // 等级/类别都带默认值：既有 136 处调用一行不改就照旧通，模块只需在自己
+    // 明确知道严重度的那几条上把它填实（"警告: "前缀那批已经填了）。
+    // level 用 LogLevel（5 档，对侧日志口径），**不是** DiagSeverity —— 两条通路
+    // 各一套词表，别把诊断的档位号喂进来。source 空 = 成分记作 "runtime"。
+    void Log(const std::string& msg, int level = kLogInfo,
+             int category = kDiagSystem, const std::string& source = std::string());
+    // 开/关日志落盘（DeviceServer 装载设置或改设置时调）。目录建不出来只点名
+    // 不抛错 —— 日志功能不该有能力把设备弄停。
+    void SetLogFileConfig(const LogFileConfig& cfg);
 
     // ---- 诊断缓冲区（结构化；与纯文本 logRing_ 并存）----
     // 同码同源的条目合并（只推进 count），避免"每拍一条"把缓冲区冲掉 —— 但合并
@@ -405,7 +606,11 @@ public:
     // 设备不会再出现"只报过一次、之后再也不报"的漏报。
     void PushDiag(int code, int severity, int category, const std::string& text,
                   const std::string& source = std::string(), int line = 0, int col = 0);
-    std::vector<DiagEntry> Diagnostics(std::size_t maxN) const;
+    // 过滤后**再**取最近 maxN 条（与 RecentLogEntries 同口径：被筛掉的不占名额）。
+    // severityMask/category/unackedOnly 全默认 = 旧行为（最近 maxN 条，不筛）。
+    std::vector<DiagEntry> Diagnostics(std::size_t maxN,
+                                       unsigned severityMask = kDiagAllLevels,
+                                       int category = -1, bool unackedOnly = false) const;
     // 确认全部（返回被确认条数）。确认只做标记，不删除 —— 历史要能追溯。
     std::size_t AckDiagnostics();
     std::size_t ClearDiagnostics();
@@ -553,13 +758,31 @@ private:
     int ioBitDerivedBytes_ = 0;   // ioBits 顶进映像而新开的字节数（catch-all 不计）
     // 装载期建好，此后扫描线程只改 nextDueUs（线程内私有，无竞争）
     std::vector<ScheduledTask> schedTasks_;
+    // 上一次看到的运行状态：Status 任务靠"切到 RUN 的那个边沿"触发一次
+    RunState lastSeenState_ = RunState::Stopped;
     // 任务控制的请求位图与状态镜像：位 i = 任务下标 i（>64 个任务不支持，装载期已拒）
     std::atomic<uint64_t> reqStop_{0}, reqStart_{0}, reqReset_{0};
     std::atomic<uint64_t> errBits_{0}, stopBits_{0};
     std::atomic<bool> scanDone_{false};
     // 扫描线程每拍开头把请求落到 schedTasks_ 上，并重算两个显示镜像
     void ApplyTaskRequests();
+    // 事件任务的电平采样与上升沿判定（每个基周期一次，调用点唯一：TakeDueTasks）
+    void PollEventTasks();
     int TaskIndexByName(const std::string& name) const;
+    // Trace：基周期序号（每拍 +1，DoScanCycle 与 SingleCycle 共用）与锁内采样。
+    // 采样必须与"这一拍已经算完"在同一个临界区里，否则会采到下一拍已经改了一半的槽。
+    void SampleTraceLocked(long long nowUs);
+    // 按声明类型取一个变量做曲线值：REAL/LREAL 走 GetReal（GetVar 是整数截断视图，
+    // 拿它画浮点曲线会得到一条阶梯线）；读不到返回 false（调用方填 NaN）。
+    bool ReadTraceVarLocked(const std::string& name, double* out);
+    // 报警抑制表达式（Deactivation）求值：变量按 varTypes_ 的声明类型取（BOOL 不能
+    // 走整数视图而丢了类型，否则 NOT 会被当成对数值取非），与监视表共用 common/ExprEval。
+    // 求不出来返回 false 并只记一次诊断；调用方按"不抑制"处理。
+    bool EvalAlarmSuppression(const std::string& expr, bool& suppressed);
+    std::set<std::string> deactWarned_;   // 已报过的坏抑制表达式（按原文去重）
+    long long scanCycle_ = 0;
+    TraceRecorder trace_;
+    AlarmEngine alarms_;
     bool taskScheduled_ = false;   // false = 无任务表，整段全跑（历史行为）
     bool fakeMode_ = false;
     long long fakeActionDelayUs_ = 0;  // StartEtherCat 建后端时挂给 FakeMotionBackend
@@ -578,6 +801,11 @@ private:
 
     // 变量 IEC 类型表（LoadAndCompile 构建，此后只读；Modbus/OPC UA 服务线程读）
     std::map<std::string, std::string> varTypes_;
+    // 工程 TYPE 表（与 varTypes_ 同一次装载构建；OPC UA 展开结构体符号用）
+    StTypeTable types_;
+    // 对外导出集（varTypes_ 按 symbols.exclude 过滤；懒算 + 脏标记）
+    mutable std::map<std::string, std::string> exportTypes_;
+    mutable bool exportTypesDirty_ = true;
     // 记忆区分配清单（装载期建好，此后只读；MemoryReport 读它）
     std::vector<MemAllocation> memAllocs_;
     // 装载期查出的越界条目（"POU: var @ %MW8000 超出 %M 区容量"）
@@ -596,14 +824,30 @@ private:
     bool scanStarted_ = false;
 
     int cycleUsOverride_ = -1;
-    std::mutex logMtx_;
-    std::vector<std::string> logRing_;     // 运行日志环形缓冲（logMtx_ 保护）
-    static constexpr std::size_t kLogCapacity = 500;
+    mutable std::mutex logMtx_;
+    // 环形缓冲用 deque：容量可配（D5，对侧 MaxEntries 可配），vector 在
+    // "满了丢最旧"时是 erase(begin())，1 万条 × 4 个 string 的搬移每写一行都要付一次
+    std::deque<LogEntry> logRing_;   // 运行日志环形缓冲（logMtx_ 保护）
+    std::uint64_t logSeq_ = 0;       // 日志条目序号（logMtx_ 保护）
+    std::size_t logCapacity_ = kDefaultLogCapacity;  // logMtx_ 保护
+    // 落盘（同样只由 logMtx_ 保护）。轮转口径：<prefix>.log 写满 → 依次后移一号，
+    // 超过 maxFiles 的最旧那份删掉。
+    LogFileConfig logFileCfg_;
+    std::ofstream logFile_;
+    std::string logFilePath_;
+    long long logFileBytes_ = 0;
+    bool OpenLogFileLocked();                  // 调用方必须持 logMtx_
+    void RotateLogFileLocked();                // 同上
+    void WriteLogFileLineLocked(const std::string& line);  // 同上
     std::string projectPath_;              // LoadAndCompile 记录的工程路径
+    std::uint64_t loadGen_ = 0;            // 装载代次（见 LoadGeneration）
 
     // ---- 启动工程与保持区 ----
     std::string bootDir_;                  // 空 = 用 BootProject::DefaultDir()
     std::string bootProjectText_;          // 最近一次装载/下载的工程源码
+    // 报警历史落盘的串行化：扫描线程（周期尾）与设备服务线程（确认后）都会
+    // Flush，不能各自同时截走 pending 再各开一次文件；也不参与 varsMtx_ 嵌套。
+    std::mutex alarmHistMtx_;
     bool retainPersist_ = false;           // 掉电保存开关（powerFailSave != RAM）
     long long retainPersistPeriodMs_ = 5000;
     std::chrono::steady_clock::time_point lastRetainSave_{};

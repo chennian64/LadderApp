@@ -10,12 +10,14 @@
 #include "StandardLibrary.h"
 
 #include <QCheckBox>
+#include <QColor>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -25,6 +27,7 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QSplitter>
+#include <QStringList>
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -32,6 +35,8 @@
 #include <QFontDatabase>
 
 #include "ladderapp/common/StDecl.hpp"
+#include "ladderapp/common/LibraryVersion.hpp"
+#include "ladderapp/common/LibraryRepository.hpp"
 #include "ladderapp/st/StEngine.hpp"
 
 #include <algorithm>
@@ -40,8 +45,11 @@
 
 namespace {
 
-// 库清单表列
-enum Col { ColName = 0, ColVersion, ColVendor, ColLevel, ColFile, ColPous, ColTypes, ColCount };
+// 库清单表列。「版本」是台账里实际装载的版本，「版本约束」是工程对它的要求
+// （CODESYS 列表里那列叫"有效的版本"，我方拆成两列：一个是事实，一个是要求，
+// 合成一列就没法回答"装的是 1.2，但要求 >=2.0"这种状态）。
+enum Col { ColName = 0, ColVersion, ColConstraint, ColVendor, ColLevel, ColFile,
+           ColPous, ColTypes, ColCount };
 
 // 内容树节点角色与类别
 const int RoleKind = Qt::UserRole + 11;
@@ -452,7 +460,7 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
     m_table = new QTableWidget(this);
     m_table->setColumnCount(ColCount);
     m_table->setHorizontalHeaderLabels(
-        {tr("名称"), tr("有效的版本"), tr("供应商"), tr("级别"), tr("来源文件"),
+        {tr("名称"), tr("版本"), tr("版本约束"), tr("供应商"), tr("级别"), tr("来源文件"),
          tr("功能块/函数"), tr("类型")});
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -486,15 +494,29 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
 
     auto* btns = new QHBoxLayout;
     auto* addBtn = new QPushButton(tr("添加库…"), this);
+    auto* repoAddBtn = new QPushButton(tr("从存储库添加…"), this);
     auto* delBtn = new QPushButton(tr("删除库"), this);
     auto* updBtn = new QPushButton(tr("更新库…"), this);
     auto* mkBtn = new QPushButton(tr("创建库…"), this);
+    auto* repoInstallBtn = new QPushButton(tr("安装到存储库…"), this);
+    auto* repoDelBtn = new QPushButton(tr("从存储库卸载…"), this);
     btns->addWidget(addBtn);
+    btns->addWidget(repoAddBtn);
     btns->addWidget(delBtn);
     btns->addWidget(updBtn);
     btns->addStretch(1);
+    btns->addWidget(repoInstallBtn);
+    btns->addWidget(repoDelBtn);
     btns->addWidget(mkBtn);
     root->addLayout(btns);
+
+    // 依赖环告警：导入期拦不住（入库那一刻环还没闭合），只能在台账上点名。
+    // 依赖环没有"加载顺序"可言，是工程自身的病，不该等到编译报一串未定义才被发现。
+    m_cycleWarn = new QLabel(this);
+    m_cycleWarn->setWordWrap(true);
+    m_cycleWarn->setStyleSheet(QStringLiteral("color:#d9534f;"));
+    m_cycleWarn->hide();
+    root->addWidget(m_cycleWarn);
 
     auto* hint = new QLabel(
         tr("导入的库内容已拷贝进工程（POU、TYPE 与全局变量同工程自有对象一样参与编译）；"
@@ -505,6 +527,12 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
     root->addWidget(hint);
 
     connect(addBtn, &QPushButton::clicked, this, &LibraryManagerDialog::addLibrary);
+    connect(repoAddBtn, &QPushButton::clicked, this,
+            &LibraryManagerDialog::addFromRepository);
+    connect(repoInstallBtn, &QPushButton::clicked, this,
+            &LibraryManagerDialog::installToRepository);
+    connect(repoDelBtn, &QPushButton::clicked, this,
+            &LibraryManagerDialog::uninstallFromRepository);
     connect(delBtn, &QPushButton::clicked, this, &LibraryManagerDialog::removeLibrary);
     connect(updBtn, &QPushButton::clicked, this, &LibraryManagerDialog::updateLibrary);
     connect(mkBtn, &QPushButton::clicked, this, &LibraryManagerDialog::createLibrary);
@@ -543,6 +571,16 @@ void LibraryManagerDialog::reloadTable()
         };
         set(ColName, QString::fromStdString(l.name))->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         set(ColVersion, QString::fromStdString(l.version));
+        // 约束空 = 任意（老工程没这个字段），显示成 "*" 而不是空白：空白会被读成
+        // "这一列没做"，而"任意"本身是一条明确的约束。
+        {
+            auto* it = set(ColConstraint, l.constraint.empty()
+                                              ? QStringLiteral("*")
+                                              : QString::fromStdString(l.constraint));
+            it->setToolTip(tr("工程对该库记的版本约束（* = 任意）。更新库时新版本必须"
+                              "满足它，否则整笔拒绝 —— 约束不参与判定的话，"
+                              "\"更新库\"可以悄悄换成一个不兼容的版本。"));
+        }
         set(ColVendor, QString::fromStdString(l.vendor));
         // 级别按库里 POU 的实际语言判定（台账不存级别，删除/重导后自然跟随）
         int irCount = 0, known = 0;
@@ -562,7 +600,24 @@ void LibraryManagerDialog::reloadTable()
     }
     if (!m_doc.libraries.empty()) m_table->selectRow(0);
     m_table->resizeColumnsToContents();
+    updateCycleWarning();
     rebuildTree();
+}
+
+// 依赖环只在台账层面看得见：导入那一刻环还没闭合，所以不在 ImportLibrary 里拦。
+void LibraryManagerDialog::updateCycleWarning()
+{
+    if (m_cycleWarn == nullptr) return;
+    const std::vector<std::string> cycle = ladderapp::FindLibraryDependencyCycle(m_doc);
+    if (cycle.empty()) {
+        m_cycleWarn->hide();
+        return;
+    }
+    QStringList path;
+    for (const auto& n : cycle) path << QString::fromStdString(n);
+    m_cycleWarn->setText(tr("依赖环：%1 —— 环上的库没有加载顺序可言，请拆掉其中一条依赖。")
+                             .arg(path.join(QStringLiteral(" → "))));
+    m_cycleWarn->show();
 }
 
 // 按当前选中的库行重建内容树：库根 → POU / 数据类型 / 全局变量表
@@ -611,6 +666,41 @@ void LibraryManagerDialog::rebuildTree()
             g->setIcon(0, AppIcons::Get(QStringLiteral("globals")));
             g->setData(0, RoleKind, QLatin1String(kKindGvl));
             g->setData(0, RoleName, QString::fromStdString(ref->name));
+        }
+        if (!ref->dependencies.empty()) {
+            auto* depRoot = new QTreeWidgetItem(rootIt, {tr("依赖")});
+            depRoot->setIcon(0, AppIcons::Get(QStringLiteral("library")));
+            depRoot->setFlags(depRoot->flags() & ~Qt::ItemIsSelectable);
+            depRoot->setToolTip(0, tr("库文件里声明的依赖（导入时校验：缺失或版本不满足"
+                                      "都会整笔拒绝）。这里显示台账当前的状态。"));
+            for (const auto& d : ref->dependencies) {
+                QString text = QString::fromStdString(d.name);
+                if (!d.constraint.empty())
+                    text += QStringLiteral(" (") + QString::fromStdString(d.constraint) +
+                            QStringLiteral(")");
+                const ladderapp::LibraryRef* got = ladderapp::FindLibrary(m_doc, d.name);
+                QString state;
+                bool ok = false;
+                if (got == nullptr) {
+                    state = tr("缺少");
+                } else {
+                    std::string why;
+                    ok = ladderapp::IsConstraintSatisfied(d.constraint, got->version, why);
+                    state = ok ? tr("已装载 %1").arg(QString::fromStdString(got->version))
+                               : tr("版本不满足（已装载 %1）")
+                                     .arg(QString::fromStdString(got->version));
+                }
+                auto* it = new QTreeWidgetItem(depRoot, {text + QStringLiteral(" — ") + state});
+                it->setIcon(0, AppIcons::Get(QStringLiteral("library")));
+                it->setFlags(it->flags() & ~Qt::ItemIsSelectable);
+                it->setData(0, RoleKind, QLatin1String(kKindLibrary));
+                it->setData(0, RoleName, QString::fromStdString(d.name));
+                if (!ok) {
+                    // 缺失/不满足用告警色：这一行是"现在这个库编不过"的直接原因
+                    it->setForeground(0, QColor(QStringLiteral("#d9534f")));
+                }
+            }
+            depRoot->setExpanded(true);
         }
         rootIt->setExpanded(true);
         select = rootIt;
@@ -885,30 +975,168 @@ void LibraryManagerDialog::addLibrary()
         QMessageBox::warning(this, tr("添加库"), QString::fromStdString(err));
         return;
     }
-    if (lib.pous.empty() && lib.stTypes.empty() && lib.globals.empty()) {
-        QMessageBox::warning(this, tr("添加库"),
-                             tr("库「%1」里没有功能块/函数、类型或全局变量。")
-                                 .arg(QString::fromStdString(lib.name)));
+    importLoadedLibrary(lib, file, tr("添加库"));
+}
+
+void LibraryManagerDialog::addFromRepository()
+{
+    std::vector<std::string> errors;
+    const std::vector<ladderapp::LibraryRepoEntry> entries =
+        ladderapp::ListLibraryRepository(&errors);
+    if (entries.empty()) {
+        QMessageBox::information(
+            this, tr("从存储库添加"),
+            errors.empty()
+                ? tr("库存储库里还没有库。先用「安装到存储库…」把 .ldlib 装进去。\n\n目录：%1")
+                      .arg(QString::fromStdString(ladderapp::LibraryRepositoryDir()))
+                : tr("库存储库里没有可用的库（%1 个文件读不出来）。\n\n目录：%2")
+                      .arg(int(errors.size()))
+                      .arg(QString::fromStdString(ladderapp::LibraryRepositoryDir())));
         return;
     }
-    if (!ConfirmImport(lib, file, this)) return;
+    QStringList labels;
+    for (const auto& e : entries) labels << RepoEntryLabel(e);
+    bool ok = false;
+    const QString picked = QInputDialog::getItem(this, tr("从存储库添加"), tr("选择库："),
+                                                 labels, 0, false, &ok);
+    if (!ok || picked.isEmpty()) return;
+    const int index = labels.indexOf(picked);
+    if (index < 0) return;
+    const ladderapp::LibraryRepoEntry& e = entries[std::size_t(index)];
+
+    ladderapp::LibraryDoc lib;
+    std::string err;
+    if (!ladderapp::LibraryDoc::LoadFromFile(e.path, lib, err)) {
+        QMessageBox::warning(this, tr("从存储库添加"), QString::fromStdString(err));
+        return;
+    }
+    importLoadedLibrary(lib, QString::fromStdString(e.path), tr("从存储库添加"));
+}
+
+QString LibraryManagerDialog::RepoEntryLabel(const ladderapp::LibraryRepoEntry& e)
+{
+    QString label = QString::fromStdString(e.name);
+    label += e.version.empty() ? tr("（未写版本）")
+                               : QStringLiteral("  ") + QString::fromStdString(e.version);
+    if (!e.vendor.empty())
+        label += QStringLiteral("  ·  ") + QString::fromStdString(e.vendor);
+    if (!e.description.empty()) {
+        QString d = QString::fromStdString(e.description);
+        d.replace(QLatin1Char('\n'), QLatin1Char(' '));
+        if (d.size() > 60) d = d.left(57) + QStringLiteral("…");
+        label += QStringLiteral("  —  ") + d;
+    }
+    return label;
+}
+
+void LibraryManagerDialog::uninstallFromRepository()
+{
+    std::vector<std::string> errors;
+    const std::vector<ladderapp::LibraryRepoEntry> entries =
+        ladderapp::ListLibraryRepository(&errors);
+    if (entries.empty()) {
+        QMessageBox::information(
+            this, tr("从存储库卸载"),
+            errors.empty() ? tr("库存储库里还没有库。")
+                           : tr("库存储库里没有可用的库（%1 个文件读不出来）。")
+                                 .arg(int(errors.size())));
+        return;
+    }
+    QStringList labels;
+    for (const auto& e : entries) labels << RepoEntryLabel(e);
+    bool ok = false;
+    const QString picked = QInputDialog::getItem(this, tr("从存储库卸载"),
+                                                 tr("选择要卸载的库："), labels, 0, false,
+                                                 &ok);
+    if (!ok || picked.isEmpty()) return;
+    const int index = labels.indexOf(picked);
+    if (index < 0) return;
+    const ladderapp::LibraryRepoEntry& e = entries[std::size_t(index)];
+    const QString version =
+        e.version.empty() ? tr("（未写版本）") : QString::fromStdString(e.version);
+    if (QMessageBox::question(
+            this, tr("从存储库卸载"),
+            tr("从库存储库删除「%1 %2」？\n\n只影响本机存储库；已经导入工程的库不受影响。")
+                .arg(QString::fromStdString(e.name), version)) != QMessageBox::Yes)
+        return;
+    std::string err;
+    if (!ladderapp::UninstallLibraryFromRepository(e.name, e.version, err)) {
+        QMessageBox::warning(this, tr("从存储库卸载"), QString::fromStdString(err));
+        return;
+    }
+    QMessageBox::information(this, tr("从存储库卸载"),
+                             tr("已卸载「%1 %2」。")
+                                 .arg(QString::fromStdString(e.name), version));
+}
+
+void LibraryManagerDialog::installToRepository()
+{
+    const QString file = QFileDialog::getOpenFileName(
+        this, tr("选择要安装的库文件"), QString(), tr("LadderApp 库 (*.ldlib)"));
+    if (file.isEmpty()) return;
+    std::string err;
+    if (!ladderapp::InstallLibraryToRepository(file.toStdString(), err)) {
+        QMessageBox::warning(this, tr("安装到存储库"), QString::fromStdString(err));
+        return;
+    }
+    QMessageBox::information(
+        this, tr("安装到存储库"),
+        tr("已安装到库存储库。\n\n目录：%1\n\n工程要使用它，点「从存储库添加…」。")
+            .arg(QString::fromStdString(ladderapp::LibraryRepositoryDir())));
+}
+
+bool LibraryManagerDialog::importLoadedLibrary(const ladderapp::LibraryDoc& lib,
+                                               const QString& file, const QString& title)
+{
+    if (lib.pous.empty() && lib.stTypes.empty() && lib.globals.empty()) {
+        QMessageBox::warning(this, title,
+                             tr("库「%1」里没有功能块/函数、类型或全局变量。")
+                                 .arg(QString::fromStdString(lib.name)));
+        return false;
+    }
+    if (!ConfirmImport(lib, file, this)) return false;
+
+    // 版本约束：默认"任意"。填了就必须被当前版本满足 —— 记一条当下就不成立的
+    // 约束，等于台账一落盘就是假账（列表上写着 >=2.0，装的却是 1.2）。
+    bool ok = false;
+    const QString asked = QInputDialog::getText(
+        this, title,
+        tr("库「%1」的版本是 %2。\n\n版本约束（* = 任意，也可写 >=1.2.0.0 / <=2.0 / =1.2.0.0）：")
+            .arg(QString::fromStdString(lib.name),
+                 lib.version.empty() ? tr("（未写）") : QString::fromStdString(lib.version)),
+        QLineEdit::Normal, QStringLiteral("*"), &ok);
+    if (!ok) return false;
+    const QString trimmed = asked.trimmed();
+    const std::string constraint =
+        (trimmed.isEmpty() || trimmed == QLatin1String("*")) ? std::string()
+                                                             : trimmed.toStdString();
+    {
+        std::string why;
+        if (!ladderapp::IsConstraintSatisfied(constraint, lib.version, why)) {
+            QMessageBox::warning(this, title,
+                                 tr("约束不成立，库未导入：%1").arg(QString::fromStdString(why)));
+            return false;
+        }
+    }
 
     ladderapp::LibraryImportResult rep;
-    if (!ladderapp::ImportLibrary(lib, file.toStdString(), m_doc, rep, err)) {
-        QMessageBox::warning(this, tr("添加库"), QString::fromStdString(err));
-        return;
+    std::string err;
+    if (!ladderapp::ImportLibrary(lib, file.toStdString(), m_doc, rep, err, constraint)) {
+        QMessageBox::warning(this, title, QString::fromStdString(err));
+        return false;
     }
     const QString gv = rep.globals.empty()
                            ? QString()
                            : tr("、%1 个全局变量").arg(int(rep.globals.size()));
     QMessageBox::information(
-        this, tr("添加库"),
+        this, title,
         tr("已导入库「%1」：%2 个功能块/函数、%3 个类型%4。")
             .arg(QString::fromStdString(lib.name))
             .arg(int(rep.pous.size()))
             .arg(int(rep.types.size()))
             .arg(gv));
     notifyChanged();
+    return true;
 }
 
 void LibraryManagerDialog::removeLibrary()
@@ -960,11 +1188,14 @@ void LibraryManagerDialog::updateLibrary()
         QMessageBox::warning(this, tr("更新库"), QString::fromStdString(err));
         return;
     }
-    // 更新 = 先按台账撤掉旧内容，再按新文件导入（重名冲突此时已随删除清空）
-    ladderapp::RemoveLibrary(m_doc, name.toStdString());
+    // 更新 = 删旧 + 导新，但对外必须是一笔（实现在 UpdateLibrary：副本上做，
+    // 成功才写回）。否则"新版本不满足约束"这类拒绝会把工程里的旧库一起带走，
+    // 用户看到的只是一句"更新被拒绝"。
     ladderapp::LibraryImportResult rep;
-    if (!ladderapp::ImportLibrary(lib, file.toStdString(), m_doc, rep, err)) {
-        QMessageBox::warning(this, tr("更新库"), QString::fromStdString(err));
+    if (!ladderapp::UpdateLibrary(m_doc, name.toStdString(), lib, file.toStdString(), rep, err)) {
+        QMessageBox::warning(
+            this, tr("更新库"),
+            tr("更新被拒绝：%1\n\n工程里的旧库没有改动。").arg(QString::fromStdString(err)));
         return;
     }
     QMessageBox::information(this, tr("更新库"),
