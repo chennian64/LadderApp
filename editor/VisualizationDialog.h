@@ -16,8 +16,10 @@
 // keep their own size (there is no size editor yet).
 #include <QDialog>
 #include <QHash>
+#include <QPolygonF>
 #include <QRect>
 #include <QSet>
+#include <QSize>
 #include <QStringList>
 #include <QWidget>
 
@@ -126,6 +128,18 @@ int AlarmScrollRow(int current, int wheelSteps, int maxScrollRow);
 // 列对齐 → Qt 对齐标志（0 左 / 1 中 / 2 右，越界按左）。
 Qt::Alignment AlarmColumnAlignment(const ladderapp::HmiAlarmColumn& column);
 
+// 图片在元素框内的目标矩形（纯函数，判据直接测）。四档与 HmiImageMode 对齐：
+//   · Stretch(0) → 就是整个框（允许变形）；
+//   · Center(1)  → 原始像素尺寸居中（超出框的部分由绘制方裁掉）；
+//   · Fit(3)     → 等比缩放到装得下，居中留边；
+//   · Tile(2)    → 返回空矩形：平铺没有单一目标矩形，由绘制方按原始尺寸铺。
+QRect HmiImageTargetRect(const QRect& box, const QSize& imageSize, int mode);
+// 趋势折线在框内的坐标：`samples` 是 (毫秒, 值) 序列，按 `windowSec`（秒）滑动窗口与
+// [min, max] 映射到 `plot` 矩形（y 轴向下，值大在上）。超出量程的点夹在边界上
+// （画出去会被裁掉，夹住至少能看出"满了"）。空/单点返回空多边形。
+QPolygonF HmiTrendPolyline(const QVector<QPointF>& samples, qint64 nowMs, int windowSec,
+                           double min, double max, const QRect& plot);
+
 // Page canvas: draws and handles hit-testing/dragging only; it knows nothing about the
 // project or the device.
 class HmiCanvas : public QWidget
@@ -135,6 +149,9 @@ public:
     explicit HmiCanvas(QWidget* parent = nullptr);
 
     void setPage(const ladderapp::HmiPage& page);
+    // 工程图片表（元素/页面背景按名字查）。名字与数据都没变时不清缓存 —— 每次 commit
+    // 都会调到这里，重复解码 1 MB 图会明显掉帧。
+    void setImages(const std::vector<ladderapp::HmiImage>& images);
     void setEditing(bool editing);
     void setValues(const QHash<QString, double>& values, const QSet<QString>& missing);
     void setAlarmData(const std::vector<HmiAlarmItem>& live,
@@ -148,8 +165,10 @@ public:
 signals:
     void elementSelected(int index);
     void elementMoved(int index, const QRect& rect);
-    // live mode: a button was pressed; nextValue = inverted current value
+    // live mode: a toggle button was clicked; nextValue = inverted current value
     void buttonClicked(const QString& var, bool nextValue);
+    // live mode: a two-state button (buttonToggle = false) went down / up.
+    void buttonHeld(const QString& var, bool down);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -166,11 +185,20 @@ private:
     void DrawAlarmTable(QPainter& p, const ladderapp::HmiElement& e, const QRect& r,
                         int index) const;
     void DrawAlarmBanner(QPainter& p, const ladderapp::HmiElement& e, const QRect& r) const;
+    // 解码并缓存一张工程图片；名字不存在/数据解不出来都返回空 pixmap（画占位框）。
+    QPixmap PixmapFor(const std::string& name) const;
+    void DrawImage(QPainter& p, const ladderapp::HmiElement& e, const QRect& r) const;
+    void DrawTrend(QPainter& p, const ladderapp::HmiElement& e, const QRect& r) const;
+    // 每次 setValues 追加一个采样点（按元素绑定的变量），并按窗口裁掉老点。
+    void SampleTrends();
 
     ladderapp::HmiPage m_page;
+    std::vector<ladderapp::HmiImage> m_imagesSrc;
+    mutable QHash<QString, QPixmap> m_pixmaps;
     bool m_editing{true};
     int m_selected{-1};
     int m_dragIndex{-1};
+    int m_pressed{-1};   // live mode: 按下中的两段按钮（-1 = 没有）
     QPoint m_dragOffset;
     QRect m_dragRect;
     // 报警表的滚动位置（元素下标 → 首行下标）。只是看的状态，不进工程文件。
@@ -180,6 +208,8 @@ private:
     std::vector<HmiAlarmItem> m_liveAlarms;
     std::vector<HmiAlarmItem> m_events;
     bool m_alarmsValid{false};
+    // 趋势采样（变量名 → (毫秒, 值)）。只是看的状态：不进工程、不跨会话保留。
+    QHash<QString, QVector<QPointF>> m_trend;
 };
 
 class VisualizationDialog : public QDialog
@@ -215,6 +245,11 @@ private:
     void applyColumnTable(ladderapp::HmiElement& element);
     void addElement();
     void removeElement();
+    // 图片资源：导入（解码校验 → 统一转 PNG → base64 进工程图片表）、删除（连同
+    // 引用它的元素/页面一起改干净 —— 不允许留下指向不存在图片的引用）。
+    void importImage();
+    void removeImage();
+    void refreshImageCombos();
     void commit();
     void pollValues();
     void pollAlarms();
@@ -238,6 +273,8 @@ private:
     QComboBox* m_pageGradient{nullptr};
     QCheckBox* m_pageShowGrid{nullptr};
     QSpinBox* m_pageGridSize{nullptr};
+    QComboBox* m_pageBgImage{nullptr};
+    QComboBox* m_pageBgImageMode{nullptr};
     QCheckBox* m_live{nullptr};
     QComboBox* m_type{nullptr};
     QFormLayout* m_form{nullptr};
@@ -271,6 +308,14 @@ private:
     QCheckBox* m_wrapMessages{nullptr};
     QLineEdit* m_dateFormat{nullptr};
     QLineEdit* m_timeFormat{nullptr};
+    // 图片元素（类型 = image）与按钮动作、趋势窗口
+    QWidget* m_imageBox{nullptr};
+    QComboBox* m_image{nullptr};
+    QComboBox* m_imageMode{nullptr};
+    QPushButton* m_imageImport{nullptr};
+    QPushButton* m_imageRemove{nullptr};
+    QCheckBox* m_buttonToggle{nullptr};
+    QSpinBox* m_trendWindow{nullptr};
     QTableWidget* m_alarmColumns{nullptr};
     QWidget* m_alarmColumnsBox{nullptr};
     // false = 元素没有显式列（表格里展示的是默认列），写回时保持"空 = 默认"。

@@ -1,6 +1,7 @@
 #include "SelfTest.h"
 
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
+#include <QBuffer>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>   // 报警文本列表：不跑 exec，直接点 OK 收口
@@ -9,6 +10,7 @@
 #include <QDropEvent>
 #include <QFile>
 #include <QGraphicsView>
+#include <QImage>
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QJsonObject>
@@ -23,6 +25,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTranslator>
+#include <QVector>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>   // 拖放自检：递归数元件
@@ -4360,6 +4363,194 @@ int RunSelfTest(const QString& samplePath)
                              shot.toLocal8Bit().constData());
         }
         if (failures == before) std::fprintf(stderr, "selftest: 可视化布局属性 OK\n");
+    }
+
+    // 5u5) 图片资源、按钮两段与趋势：工程图片表里的图能画、页面背景图与元素引用写回、
+    // 两段按钮按下发 TRUE / 释放发 FALSE（切换按钮仍按点击翻转）、趋势窗口写回。
+    // 图片的解码/平铺/等比与趋势折线映射都用现造的图与合成采样点复核，出图人工看。
+    {
+        const int before = failures;
+        // 现造一张 PNG 当"导入结果"（与 importImage 的口径一致：统一 PNG + base64）。
+        QImage px(32, 16, QImage::Format_ARGB32);
+        px.fill(QColor(60, 120, 200));
+        QByteArray png;
+        {
+            QBuffer buf(&png);
+            buf.open(QIODevice::WriteOnly);
+            if (!px.save(&buf, "PNG")) fail("图片/趋势：造 PNG 失败");
+        }
+        // 背景用另一张浅色图：与元素图同色的话，出图上根本分不清哪个是元素。
+        QImage bgpx(24, 24, QImage::Format_ARGB32);
+        bgpx.fill(QColor(238, 243, 248));
+        QByteArray bgpng;
+        {
+            QBuffer buf(&bgpng);
+            buf.open(QIODevice::WriteOnly);
+            if (!bgpx.save(&buf, "PNG")) fail("图片/趋势：造背景图失败");
+        }
+        ladderapp::ProjectDoc vdoc;
+        ladderapp::HmiPage p;
+        p.name = "Main";
+        p.backgroundImage = "bg";
+        p.backgroundImageMode = int(ladderapp::HmiImageMode::Tile);
+        ladderapp::HmiElement img;
+        img.type = ladderapp::HmiElementType::Image;
+        img.x = 20; img.y = 20; img.w = 120; img.h = 80;
+        img.image = "logo";
+        img.imageMode = int(ladderapp::HmiImageMode::Fit);
+        ladderapp::HmiElement btn;
+        btn.type = ladderapp::HmiElementType::Button;
+        btn.x = 20; btn.y = 120; btn.w = 100; btn.h = 40;
+        btn.var = "Start";
+        btn.text = "启动";
+        btn.buttonToggle = false;   // 两段语义
+        ladderapp::HmiElement tr;
+        tr.type = ladderapp::HmiElementType::Trend;
+        tr.x = 20; tr.y = 180; tr.w = 260; tr.h = 140;
+        tr.var = "Level";
+        tr.text = "液位";
+        p.elements = {img, btn, tr};
+        vdoc.visualizations.pages = {p};
+        ladderapp::HmiImage entry;
+        entry.name = "logo";
+        entry.data = png.toBase64().toStdString();
+        entry.w = px.width();
+        entry.h = px.height();
+        ladderapp::HmiImage bgEntry;
+        bgEntry.name = "bg";
+        bgEntry.data = bgpng.toBase64().toStdString();
+        bgEntry.w = bgpx.width();
+        bgEntry.h = bgpx.height();
+        vdoc.visualizations.images = {entry, bgEntry};
+
+        VisualizationDialog dlg(vdoc, nullptr, nullptr, /*embedded=*/true);
+        auto* canvas = dlg.findChild<HmiCanvas*>();
+        auto* pageImg = dlg.findChild<QComboBox*>(QStringLiteral("visuPageBackgroundImage"));
+        auto* pageImgMode =
+            dlg.findChild<QComboBox*>(QStringLiteral("visuPageBackgroundImageMode"));
+        auto* imgCombo = dlg.findChild<QComboBox*>(QStringLiteral("visuImage"));
+        auto* imgMode = dlg.findChild<QComboBox*>(QStringLiteral("visuImageMode"));
+        auto* toggle = dlg.findChild<QCheckBox*>(QStringLiteral("visuButtonToggle"));
+        auto* trendWin = dlg.findChild<QSpinBox*>(QStringLiteral("visuTrendWindow"));
+        if (canvas == nullptr || pageImg == nullptr || pageImgMode == nullptr ||
+            imgCombo == nullptr || imgMode == nullptr || toggle == nullptr ||
+            trendWin == nullptr) {
+            fail("图片/趋势：找不到背景图/图片/按钮动作/趋势窗口控件");
+        } else {
+            ladderapp::VisualizationConfig last;
+            int emitted = 0;
+            QObject::connect(&dlg, &VisualizationDialog::visualizationChanged,
+                             [&last, &emitted](const ladderapp::VisualizationConfig& cfg) {
+                                 last = cfg;
+                                 ++emitted;
+                             });
+            const auto clickAt = [canvas](int x, int y) {
+                const QPointF at(x, y);
+                QMouseEvent press(QEvent::MouseButtonPress, at,
+                                  canvas->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                                  Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(canvas, &press);
+                QMouseEvent release(QEvent::MouseButtonRelease, at,
+                                    canvas->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                                    Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(canvas, &release);
+            };
+            // 页面背景图：下拉里是"（无）+ logo"两条，改显示方式要写回
+            if (pageImg->count() != 3) fail("图片/趋势：页面背景图下拉条目数不对");
+            pageImgMode->setCurrentIndex(pageImgMode->findData(0));
+            if (last.pages.empty() || last.pages[0].backgroundImageMode != 0)
+                fail("图片/趋势：背景图显示方式没写回");
+            // 选中图片元素：下拉应指向元素引用的图；改显示方式写回
+            clickAt(40, 40);
+            if (canvas->Selected() != 0) fail("图片/趋势：点画布没选中图片元素");
+            if (imgCombo->currentData().toString() != QStringLiteral("logo"))
+                fail("图片/趋势：图片下拉没指向元素引用的图");
+            imgMode->setCurrentIndex(imgMode->findData(1));
+            if (last.pages.empty() || last.pages[0].elements[0].imageMode != 1)
+                fail("图片/趋势：图片显示方式没写回");
+            // 两段按钮：live 模式下按下发 TRUE、释放发 FALSE
+            clickAt(40, 140);
+            if (canvas->Selected() != 1) fail("图片/趋势：没选中按钮");
+            if (toggle->isChecked()) fail("图片/趋势：两段按钮的勾选框初始应是未勾");
+            QVector<int> held;
+            QObject::connect(canvas, &HmiCanvas::buttonHeld,
+                             [&held](const QString& var, bool down) {
+                                 if (var == QStringLiteral("Start"))
+                                     held << (down ? 1 : 0);
+                             });
+            canvas->setEditing(false);
+            clickAt(40, 140);
+            canvas->setEditing(true);
+            if (held.size() != 2 || held[0] != 1 || held[1] != 0)
+                fail("图片/趋势：两段按钮没有按下 TRUE / 释放 FALSE");
+            // 趋势窗口
+            clickAt(40, 200);
+            if (canvas->Selected() != 2) fail("图片/趋势：没选中趋势元素");
+            trendWin->setValue(120);
+            if (last.pages.empty() || last.pages[0].elements[2].trendWindow != 120)
+                fail("图片/趋势：趋势窗口没写回");
+            // 图片四档：拉伸=框、居中=原尺寸、平铺=无单一矩形、等比=装得下
+            const QRect box(0, 0, 100, 50);
+            const QSize pic(200, 100);
+            if (HmiImageTargetRect(box, pic, 0) != box)
+                fail("图片/趋势：拉伸没有铺满框");
+            const QRect center = HmiImageTargetRect(box, pic, 1);
+            if (center.width() != 200 || center.height() != 100)
+                fail("图片/趋势：居中不是原尺寸");
+            if (!HmiImageTargetRect(box, pic, 2).isEmpty())
+                fail("图片/趋势：平铺不该返回单一矩形");
+            const QRect fit = HmiImageTargetRect(box, pic, 3);
+            if (fit.width() != 100 || fit.height() != 50)
+                fail("图片/趋势：等比适应算错（2:1 图进 2:1 框应正好铺满）");
+            const QRect tall = HmiImageTargetRect(QRect(0, 0, 40, 100), QSize(20, 10), 3);
+            if (tall.width() != 40 || tall.height() != 20)
+                fail("图片/趋势：竖框里的等比适应算错（2:1 图进 40×100 框应是 40×20）");
+            // 趋势折线：窗口外丢掉、超量程夹紧、右端是"现在"
+            {
+                const qint64 now = 1000000;
+                QVector<QPointF> samples;
+                samples << QPointF(now - 60000, 0.0) << QPointF(now - 30000, 50.0)
+                        << QPointF(now, 100.0) << QPointF(now - 120000, 50.0);
+                const QPolygonF poly = HmiTrendPolyline(samples, now, 60, 0.0, 100.0,
+                                                       QRect(0, 0, 100, 100));
+                if (poly.size() != 3) fail("图片/趋势：窗口外的老采样没被丢掉");
+                if (poly.size() == 3) {
+                    if (poly[0].x() != 0.0 || poly[0].y() != 100.0)
+                        fail("图片/趋势：窗口起点映射错（应左端=值 0=底部）");
+                    if (poly[2].x() != 100.0 || poly[2].y() != 0.0)
+                        fail("图片/趋势：现在映射错（应右端=值 100=顶部）");
+                }
+                QVector<QPointF> over;
+                over << QPointF(now, 250.0);
+                const QPolygonF one =
+                    HmiTrendPolyline(over, now, 60, 0.0, 100.0, QRect(0, 0, 100, 100));
+                if (one.size() != 1 || one[0].y() != 0.0)
+                    fail("图片/趋势：超量程的点没有夹在边界上");
+                if (!HmiTrendPolyline({}, now, 60, 0.0, 100.0, QRect(0, 0, 10, 10))
+                         .isEmpty())
+                    fail("图片/趋势：空采样应返回空折线");
+                if (!HmiTrendPolyline(over, now, 0, 0.0, 100.0, QRect(0, 0, 10, 10))
+                         .isEmpty())
+                    fail("图片/趋势：窗口 0 应返回空折线");
+                if (!HmiTrendPolyline(over, now, 60, 5.0, 5.0, QRect(0, 0, 10, 10))
+                         .isEmpty())
+                    fail("图片/趋势：量程上下限相等应返回空折线");
+            }
+            // 出图：背景平铺 + 图片元素（等比）+ 趋势（无采样，只有参考线与量程）
+            if (!last.pages.empty()) canvas->setPage(last.pages[0]);
+            canvas->setValues(QHash<QString, double>{{QStringLiteral("Level"), 42.0}},
+                              QSet<QString>{});
+            canvas->setValues(QHash<QString, double>{{QStringLiteral("Level"), 58.0}},
+                              QSet<QString>{});
+            const QString shot = QDir::tempPath() +
+                                 QStringLiteral("/ladderapp_visu_image_trend_selftest.png");
+            if (!canvas->grab().save(shot))
+                fail("图片/趋势：画布出图失败");
+            else
+                std::fprintf(stderr, "selftest: 图片/趋势出图 %s\n",
+                             shot.toLocal8Bit().constData());
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 图片资源与趋势 OK\n");
     }
 
     // 5v) Alarm classes are an object table, not a label: the built-in three show up

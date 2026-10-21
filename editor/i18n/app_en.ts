@@ -17121,6 +17121,26 @@ Do you want to save the changes?</translation>
         <source>报警横幅</source>
         <translation>Alarm banner</translation>
     </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>图片</source>
+        <translation>Image</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>趋势</source>
+        <translation>Trend</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>（未选图片）</source>
+        <translation>(no image selected)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>（图片缺失）</source>
+        <translation>(image missing)</translation>
+    </message>
 </context>
 <context>
     <name>RetainVarsDialog</name>
@@ -21041,6 +21061,161 @@ timers/counters/shift registers/servo/FB calls are unaffected (a hint appears wh
         <location filename="../VisualizationDialog.cpp" />
         <source>旋转</source>
         <translation>Rotation</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>显示列标题</source>
+        <translation>Show column headers</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>消息自动换行</source>
+        <translation>Wrap alarm messages</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>对齐</source>
+        <translation>Align</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>上</source>
+        <translation>Up</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>下</source>
+        <translation>Down</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>渐变第二色；空 = 不做渐变。</source>
+        <translation>Second gradient color; empty = no gradient.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>背景图：</source>
+        <translation>Background image:</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>工程图片表里的图；选「（无）」= 不画背景图。</source>
+        <translation>An image from the project image table; pick "(none)" to draw no background.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>拉伸</source>
+        <translation>Stretch</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>居中</source>
+        <translation>Center</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>平铺</source>
+        <translation>Tile</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>等比适应</source>
+        <translation>Fit</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>导入…</source>
+        <translation>Import…</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>把图片内嵌进工程（统一转成 PNG；单张上限 1.4 MB 的 base64）。</source>
+        <translation>Embed the image into the project (converted to PNG; at most 1.4 MB of base64 per image).</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>从工程里删掉选中的图片：引用它的元素/页面会一起清掉，不留悬空引用。</source>
+        <translation>Remove the selected image from the project; referencing elements and pages are cleared too, so no dangling reference is left.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>点击翻转（不勾 = 按下置位 / 释放复位）</source>
+        <translation>Toggle on click (unchecked = set while pressed, reset on release)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>趋势的滑动时间窗口（只保留这段时间内的采样点）。</source>
+        <translation>Sliding window of the trend (only samples inside it are kept).</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>按钮动作</source>
+        <translation>Button action</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>趋势窗口</source>
+        <translation>Trend window</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>工程里还没有可绑定的变量：先声明变量，再加指示灯/按钮/数值/棒图/趋势</source>
+        <translation>No bindable variables yet: declare one before adding a lamp/button/numeric/bar/trend</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>（未选）</source>
+        <translation>(none)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>工程里最多 %1 张图片</source>
+        <translation>A project holds at most %1 images</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>导入图片</source>
+        <translation>Import image</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>图片 (*.png *.jpg *.jpeg *.bmp *.gif);;所有文件 (*)</source>
+        <translation>Images (*.png *.jpg *.jpeg *.bmp *.gif);;All files (*)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>「%1」不是能识别的图片</source>
+        <translation>"%1" is not a recognizable image</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>图片转 PNG 失败</source>
+        <translation>Converting the image to PNG failed</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>图片太大：转 PNG 后 base64 有 %1 KB，上限 %2 KB</source>
+        <translation>Image too large: %1 KB of base64 after PNG conversion, the limit is %2 KB</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>已导入图片「%1」（%2×%3）</source>
+        <translation>Imported image "%1" (%2×%3)</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>先在「图片」行选一张要删的图</source>
+        <translation>Select an image in the "Image" row first</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>删除图片</source>
+        <translation>Delete image</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>已删除图片「%1」</source>
+        <translation>Deleted image "%1"</translation>
     </message>
 </context>
 <context>

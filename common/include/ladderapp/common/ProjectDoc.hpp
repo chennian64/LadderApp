@@ -1138,6 +1138,8 @@ enum class HmiElementType : int {
     Bar = 4,
     AlarmTable = 5,
     AlarmBanner = 6,
+    Image = 7,
+    Trend = 8,
 };
 const char* HmiElementTypeName(HmiElementType t);          // "label"/"lamp"/...
 bool HmiElementTypeFromName(const std::string& s, HmiElementType& out);
@@ -1191,6 +1193,42 @@ struct HmiAlarmColumn {
 bool AlarmClassFilterMatches(const std::string& rowClass,
                              const std::vector<std::string>& classes);
 bool ValidateAlarmClassFilter(const std::vector<std::string>& classes, std::string& err);
+
+// ---- 工程内嵌图片资源（对侧"图片"元素与页面背景图）----
+// 存储口径：**base64 内嵌进工程 JSON**，不放工程旁目录。`.ldproj` 是单文件工程，
+// 另存为 / 邮件传递 / 下载到设备都要求自包含；旁目录一旦丢文件，工程里就只剩一个
+// 指向空气的名字，打开时只能静默画空框 —— 这比体积更坏。代价用硬上限约束：
+// 单张 base64 ≤ 1.4 MB（约 1 MB 原始字节）、整份 ≤ 8 MB、最多 64 张；越界在
+// `ValidateVisualization` 里点名拒绝，不做"静默丢弃"。
+struct HmiImage {
+    std::string name;   // 工程内唯一（大小写不敏感），元素/页面按名字引用
+    std::string data;   // 原始文件字节的 base64（PNG/JPEG/BMP/GIF，由 Qt 解码）
+    // 装载时探测到的像素尺寸，只用于属性面板显示与"按原始尺寸"按钮；绘制永远用
+    // 解码出来的实际尺寸，不信任这两个数（工程可能被手工改过）。
+    int w = 0, h = 0;
+};
+constexpr std::size_t kMaxHmiImageData = 1400u * 1024u;   // 单张 base64 上限
+constexpr std::size_t kMaxHmiImageTotal = 8u * 1024u * 1024u;  // 全工程合计
+constexpr int kMaxHmiImages = 64;
+// 图片名：非空、≤64 字符、只允许字母/数字/下划线/短横/点，且不能是 "." / ".."。
+// 名字会进工程 JSON 与错误信息，所以不接受路径形状（不做"名字像路径就相对工程目录找"
+// 这种隐式规则 —— 那会让工程能否打开取决于外部文件在不在）。
+bool ValidateHmiImageName(const std::string& name, std::string& err);
+// 按名字查图片（大小写不敏感）。找不到返回 nullptr。
+const HmiImage* FindHmiImage(const std::vector<HmiImage>& images, const std::string& name);
+// base64 形状校验：只认标准字母表、长度是 4 的倍数、补位只在末尾；空串合法
+// （= 没有数据，绘制时画占位框）。不校验解码后的内容，那是 editor 拿 Qt 解码的事。
+bool IsHmiImageBase64(const std::string& text);
+// 图片显示方式（元素与页面背景共用四档）。
+enum class HmiImageMode : int {
+    Stretch = 0,   // 拉伸填满（会变形）
+    Center = 1,    // 原尺寸居中（超出裁掉）
+    Tile = 2,      // 平铺
+    Fit = 3,       // 等比缩放到装得下（留边）
+};
+const char* HmiImageModeName(HmiImageMode m);              // "stretch"/"center"/"tile"/"fit"
+bool HmiImageModeFromName(const std::string& s, HmiImageMode& out);
+inline bool IsValidHmiImageMode(int m) { return m >= 0 && m <= 3; }
 
 struct HmiElement {
     HmiElementType type = HmiElementType::Label;
@@ -1247,6 +1285,19 @@ struct HmiElement {
     // 元素矩形始终是**包围盒**（旋转不交换 w/h），所以边界校验、拖动、命中都不变；
     // 报警表/横幅是逐格排版的，旋转会被画布忽略（属性面板也不给改）。
     int rotation = 0;
+    // ---- 图片元素（type = image；其他类型忽略但保留，切换类型不用搬家）----
+    // `image` 是工程图片表里的名字；空 = 占位框（还没选图，属性面板允许先建后选）。
+    std::string image;
+    int imageMode = 0;   // HmiImageMode，0 拉伸 / 1 居中 / 2 平铺 / 3 等比适应
+    // ---- 按钮动作（对侧"按钮"元素的 Toggle 属性）----
+    // true  = 每次点击翻转（改造前唯一的语义，也是老工程与缺省值）；
+    // false = 按下写 TRUE、释放写 FALSE（对侧不勾 Toggle 时的两段语义）。
+    bool buttonToggle = true;
+    // ---- 趋势元素（type = trend；其他类型忽略）----
+    // 时间窗口秒数（对侧趋势元素的"时间范围"）；Y 轴用 min/max。采样点是**看的状态**
+    // （画布内存里的环形缓冲），不进工程、不跨会话保留 —— 这一点与对侧不同：对侧趋势
+    // 由设备侧记录，我方没有记录服务，只能画"连上以后这一段"。
+    int trendWindow = 60;   // 5..3600
 };
 
 // 绘制次序：按 z 升序，z 相同按声明序（stable_sort 保证）。返回的是元素下标序列，
@@ -1286,6 +1337,11 @@ struct HmiPage {
     // 写死的间距；`showGrid=false` 只是不画线，拖动吸附步长仍是 4 px（既有手感）。
     bool showGrid = true;
     int gridSize = 20;   // 2..100
+    // 页面背景图（工程图片表 `VisualizationConfig::images` 里的名字；空 = 不画）。
+    // 顺序是"底色/渐变 → 背景图 → 元素"：背景图盖住底色，元素再压在图上。
+    // 模式四档同元素；缺省拉伸（铺满优先，允许变形），要不变形就选等比适应。
+    std::string backgroundImage;
+    int backgroundImageMode = 0;
     std::vector<HmiElement> elements;
 };
 // 背景色是否深色（深色背景要用浅色文字）。给了第二色（渐变）就按两色的平均亮度判，
@@ -1295,7 +1351,12 @@ bool HmiBackgroundIsDark(const std::string& background,
                          const std::string& background2 = std::string());
 struct VisualizationConfig {
     std::vector<HmiPage> pages;
-    bool IsDefault() const { return pages.empty(); }
+    // 工程级图片表（跨页面共享）：元素用 `HmiElement::image`、页面用
+    // `HmiPage::backgroundImage` 按名字引用。落盘在顶层 `visuImages` 键（与
+    // `visualizations` 平级）—— 不把 `visualizations` 从数组改成对象，是为了让
+    // 老工程的这一段字节保持不变。
+    std::vector<HmiImage> images;
+    bool IsDefault() const { return pages.empty() && images.empty(); }
 };
 // Validation: page name non-empty and unique, size 200..4000, every element rectangle
 // fully inside the page and at least 8x8, bar range min < max, and every element except

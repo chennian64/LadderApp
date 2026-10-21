@@ -3398,6 +3398,8 @@ const char* HmiElementTypeName(HmiElementType t)
         case HmiElementType::Bar:     return "bar";
         case HmiElementType::AlarmTable:  return "alarmTable";
         case HmiElementType::AlarmBanner: return "alarmBanner";
+        case HmiElementType::Image:       return "image";
+        case HmiElementType::Trend:       return "trend";
     }
     return "label";
 }
@@ -3412,7 +3414,87 @@ bool HmiElementTypeFromName(const std::string& s, HmiElementType& out)
     if (low == "bar")     { out = HmiElementType::Bar;     return true; }
     if (low == "alarmtable")  { out = HmiElementType::AlarmTable;  return true; }
     if (low == "alarmbanner") { out = HmiElementType::AlarmBanner; return true; }
+    if (low == "image")   { out = HmiElementType::Image;   return true; }
+    if (low == "trend")   { out = HmiElementType::Trend;   return true; }
     return false;
+}
+
+const char* HmiImageModeName(HmiImageMode m)
+{
+    switch (m) {
+        case HmiImageMode::Stretch: return "stretch";
+        case HmiImageMode::Center:  return "center";
+        case HmiImageMode::Tile:    return "tile";
+        case HmiImageMode::Fit:     return "fit";
+    }
+    return "stretch";
+}
+
+bool HmiImageModeFromName(const std::string& s, HmiImageMode& out)
+{
+    const std::string low = LowerAscii(TrimAscii(s));
+    if (low == "stretch") { out = HmiImageMode::Stretch; return true; }
+    if (low == "center")  { out = HmiImageMode::Center;  return true; }
+    if (low == "tile")    { out = HmiImageMode::Tile;    return true; }
+    if (low == "fit")     { out = HmiImageMode::Fit;     return true; }
+    return false;
+}
+
+bool ValidateHmiImageName(const std::string& name, std::string& err)
+{
+    err.clear();
+    const std::string n = TrimAscii(name);
+    if (n.empty()) {
+        err = "图片名不能为空";
+        return false;
+    }
+    if (n.size() > 64) {
+        err = "图片名「" + n + "」太长（最多 64 个字符）";
+        return false;
+    }
+    if (n == "." || n == "..") {
+        err = "图片名不能是「" + n + "」";
+        return false;
+    }
+    for (const char ch : n) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        const bool ok = std::isalnum(c) != 0 || ch == '_' || ch == '-' || ch == '.';
+        if (!ok) {
+            err = "图片名「" + n + "」只能用字母/数字/下划线/短横/点";
+            return false;
+        }
+    }
+    return true;
+}
+
+const HmiImage* FindHmiImage(const std::vector<HmiImage>& images, const std::string& name)
+{
+    const std::string want = LowerAscii(TrimAscii(name));
+    if (want.empty()) return nullptr;
+    for (const HmiImage& img : images)
+        if (LowerAscii(TrimAscii(img.name)) == want) return &img;
+    return nullptr;
+}
+
+bool IsHmiImageBase64(const std::string& text)
+{
+    if (text.empty()) return true;
+    if (text.size() % 4 != 0) return false;
+    std::size_t pad = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (ch == '=') {
+            // `=` 只允许出现在最后两位，且一旦出现就必须一直到结尾。
+            ++pad;
+            if (pad > 2 || i < text.size() - 2) return false;
+            continue;
+        }
+        const unsigned char c = static_cast<unsigned char>(ch);
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || ch == '+' || ch == '/';
+        if (!ok || pad != 0) return false;
+    }
+    return true;
 }
 
 const char* HmiAlarmBannerCriterionName(HmiAlarmBannerCriterion c)
@@ -3674,6 +3756,43 @@ void HmiAlignElement(HmiElement& element, HmiPageAlign how, int pageW, int pageH
 bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
 {
     err.clear();
+    // 图片表：名字合法且大小写不敏感唯一、数据是 base64、单张与合计都不越界。
+    // 这里不做"超限就截断"—— 静默丢图会让工程看起来正常、画出来是空框。
+    if (static_cast<int>(cfg.images.size()) > kMaxHmiImages) {
+        err = "图片太多（最多 " + std::to_string(kMaxHmiImages) + " 张）";
+        return false;
+    }
+    std::size_t total = 0;
+    for (size_t i = 0; i < cfg.images.size(); ++i) {
+        const HmiImage& img = cfg.images[i];
+        std::string why;
+        if (!ValidateHmiImageName(img.name, why)) {
+            err = "第 " + std::to_string(i + 1) + " 张图片：" + why;
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (LowerAscii(TrimAscii(cfg.images[k].name)) ==
+                LowerAscii(TrimAscii(img.name))) {
+                err = "图片名「" + img.name + "」重了";
+                return false;
+            }
+        }
+        if (!IsHmiImageBase64(img.data)) {
+            err = "图片「" + img.name + "」的数据不是合法的 base64";
+            return false;
+        }
+        if (img.data.size() > kMaxHmiImageData) {
+            err = "图片「" + img.name + "」太大（单张上限 " +
+                  std::to_string(kMaxHmiImageData / 1024) + " KB 的 base64）";
+            return false;
+        }
+        total += img.data.size();
+    }
+    if (total > kMaxHmiImageTotal) {
+        err = "图片合计太大（上限 " + std::to_string(kMaxHmiImageTotal / (1024 * 1024)) +
+              " MB 的 base64）";
+        return false;
+    }
     for (size_t p = 0; p < cfg.pages.size(); ++p) {
         const HmiPage& page = cfg.pages[p];
         const std::string where = "第 " + std::to_string(p + 1) + " 个画面";
@@ -3712,6 +3831,18 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
         if (page.gridSize < 2 || page.gridSize > 100) {
             err = "画面「" + name + "」的网格间距必须在 2..100 像素";
             return false;
+        }
+        if (!page.backgroundImage.empty()) {
+            if (FindHmiImage(cfg.images, page.backgroundImage) == nullptr) {
+                err = "画面「" + name + "」的背景图「" + page.backgroundImage +
+                      "」不在图片表里";
+                return false;
+            }
+            if (!IsValidHmiImageMode(page.backgroundImageMode)) {
+                err = "画面「" + name + "」的背景图显示方式无效（0 拉伸 / 1 居中 / " +
+                      "2 平铺 / 3 等比适应）";
+                return false;
+            }
         }
         for (size_t i = 0; i < page.elements.size(); ++i) {
             const HmiElement& e = page.elements[i];
@@ -3794,13 +3925,32 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                     err = at + "的日期/时间格式太长（各限 32 个字符）";
                     return false;
                 }
-            } else if (e.type != HmiElementType::Label && TrimAscii(e.var).empty()) {
+            } else if (e.type != HmiElementType::Label &&
+                       e.type != HmiElementType::Image && TrimAscii(e.var).empty()) {
                 err = at + "没有绑定变量";
                 return false;
             }
-            if (e.type == HmiElementType::Bar &&
+            if (e.type == HmiElementType::Image && !e.image.empty()) {
+                if (FindHmiImage(cfg.images, e.image) == nullptr) {
+                    err = at + "的图片「" + e.image + "」不在图片表里";
+                    return false;
+                }
+                if (!IsValidHmiImageMode(e.imageMode)) {
+                    err = at + "的图片显示方式无效（0 拉伸 / 1 居中 / 2 平铺 / " +
+                          "3 等比适应）";
+                    return false;
+                }
+            }
+            if (e.type == HmiElementType::Trend) {
+                if (e.trendWindow < 5 || e.trendWindow > 3600) {
+                    err = at + "的趋势时间窗口超出 5..3600 秒";
+                    return false;
+                }
+            }
+            if ((e.type == HmiElementType::Bar || e.type == HmiElementType::Trend) &&
                 (!std::isfinite(e.min) || !std::isfinite(e.max) || !(e.min < e.max))) {
-                err = at + "的棒图量程无效（要求 min < max）";
+                err = at + (e.type == HmiElementType::Bar ? "的棒图量程无效（要求 min < max）"
+                                                          : "的趋势量程无效（要求 min < max）");
                 return false;
             }
         }
@@ -4129,8 +4279,8 @@ nlohmann::json ProjectDoc::ToJson() const {
         j["recipes"] = std::move(rj);
     }
     // Visualization (optional; an empty table is not written). Pages are rendered in the
-    // editor only - there is no device-side service.
-    if (!visualizations.IsDefault()) {
+    // editor only - there is no device-side service. 只有图片没有页面时不写空数组。
+    if (!visualizations.pages.empty()) {
         nlohmann::json pages = nlohmann::json::array();
         for (const auto& p : visualizations.pages) {
             nlohmann::json pj = {{"name", p.name},
@@ -4143,6 +4293,13 @@ nlohmann::json ProjectDoc::ToJson() const {
             if (p.gradient != 0) pj["gradient"] = p.gradient;
             if (!p.showGrid) pj["showGrid"] = false;
             if (p.gridSize != 20) pj["gridSize"] = p.gridSize;
+            if (!p.backgroundImage.empty()) {
+                pj["backgroundImage"] = p.backgroundImage;
+                // 0 拉伸是缺省，只写非缺省档；模式在没有背景图时无意义，不落盘。
+                if (p.backgroundImageMode != 0)
+                    pj["backgroundImageMode"] = HmiImageModeName(
+                        static_cast<HmiImageMode>(p.backgroundImageMode));
+            }
             nlohmann::json els = nlohmann::json::array();
             for (const auto& e : p.elements) {
                 nlohmann::json ej = {{"type", HmiElementTypeName(e.type)},
@@ -4152,7 +4309,18 @@ nlohmann::json ProjectDoc::ToJson() const {
                 if (!e.var.empty()) ej["var"] = e.var;
                 if (e.z != 0) ej["z"] = e.z;
                 if (e.rotation != 0) ej["rotation"] = e.rotation;
-                if (e.type == HmiElementType::Bar) {
+                if (e.type == HmiElementType::Image) {
+                    if (!e.image.empty()) ej["image"] = e.image;
+                    if (e.imageMode != 0)
+                        ej["imageMode"] = HmiImageModeName(
+                            static_cast<HmiImageMode>(e.imageMode));
+                }
+                if (e.type == HmiElementType::Button && !e.buttonToggle)
+                    ej["buttonToggle"] = false;
+                if (e.type == HmiElementType::Trend) {
+                    if (e.trendWindow != 60) ej["trendWindow"] = e.trendWindow;
+                }
+                if (e.type == HmiElementType::Bar || e.type == HmiElementType::Trend) {
                     ej["min"] = e.min;
                     ej["max"] = e.max;
                 }
@@ -4212,6 +4380,20 @@ nlohmann::json ProjectDoc::ToJson() const {
             pages.push_back(std::move(pj));
         }
         j["visualizations"] = std::move(pages);
+    }
+    // 图片表（工程级，可选）。放在顶层 `visuImages` 而不是塞进 `visualizations`：
+    // 后者是页面数组，改成对象会让老工程的这一段结构失效。
+    if (!visualizations.images.empty()) {
+        nlohmann::json imgs = nlohmann::json::array();
+        for (const auto& img : visualizations.images) {
+            nlohmann::json ij{{"name", img.name}, {"data", img.data}};
+            if (img.w > 0 && img.h > 0) {
+                ij["w"] = img.w;
+                ij["h"] = img.h;
+            }
+            imgs.push_back(std::move(ij));
+        }
+        j["visuImages"] = std::move(imgs);
     }
     // Trace (optional; the default object is not written). It belongs to the application
     // (CaptureProgram/ApplyProgram move it with the program); sampled points and armed
@@ -5044,6 +5226,39 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
     // Visualization (optional; absent = no pages). Elements are checked for bounds/range
     // only, not for whether the variable is declared - a page may be drawn before the
     // variable exists, and the compiler names undeclared operands anyway.
+    // 图片表先读：页面的背景图与图片元素都要按名字查表（校验与绘制都依赖它）。
+    // 名字/数据形状在这里只做"能落盘"的检查，能不能解码成图像是 editor 的事 ——
+    // common 层不依赖 Qt。
+    if (j.contains("visuImages") && !j.at("visuImages").is_null()) {
+        const nlohmann::json& imgs = j.at("visuImages");
+        if (!imgs.is_array()) { err = "ldproj.visuImages: must be array"; return false; }
+        out.visualizations.images.clear();
+        for (size_t i = 0; i < imgs.size(); ++i) {
+            const std::string p = "ldproj.visuImages[" + std::to_string(i) + "]";
+            if (!imgs[i].is_object()) { err = p + ": must be object"; return false; }
+            HmiImage img;
+            if (!ReadString(imgs[i], "name", "", img.name, p, err)) return false;
+            img.name = TrimAscii(img.name);
+            std::string whyName;
+            if (!ValidateHmiImageName(img.name, whyName)) {
+                err = p + ".name: " + whyName;
+                return false;
+            }
+            if (!ReadString(imgs[i], "data", "", img.data, p, err)) return false;
+            if (!IsHmiImageBase64(img.data)) {
+                err = p + ".data: 不是合法的 base64";
+                return false;
+            }
+            if (!ReadInt(imgs[i], "w", 0, img.w, p, err)) return false;
+            if (!ReadInt(imgs[i], "h", 0, img.h, p, err)) return false;
+            if (img.w < 0 || img.h < 0 || img.w > 65535 || img.h > 65535) {
+                err = p + ": 宽高无效";
+                return false;
+            }
+            out.visualizations.images.push_back(std::move(img));
+        }
+    }
+
     if (j.contains("visualizations") && !j.at("visualizations").is_null()) {
         const nlohmann::json& pages = j.at("visualizations");
         if (!pages.is_array()) {
@@ -5070,6 +5285,21 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                 page.showGrid = pj.at("showGrid").get<bool>();
             }
             if (!ReadInt(pj, "gridSize", 20, page.gridSize, p, err)) return false;
+            ReadOptStr(pj, "backgroundImage", page.backgroundImage);
+            if (pj.contains("backgroundImageMode") &&
+                !pj.at("backgroundImageMode").is_null()) {
+                if (!pj.at("backgroundImageMode").is_string()) {
+                    err = p + ".backgroundImageMode: must be string";
+                    return false;
+                }
+                HmiImageMode mode = HmiImageMode::Stretch;
+                if (!HmiImageModeFromName(
+                        pj.at("backgroundImageMode").get<std::string>(), mode)) {
+                    err = p + ".backgroundImageMode: unknown mode";
+                    return false;
+                }
+                page.backgroundImageMode = static_cast<int>(mode);
+            }
             if (pj.contains("elements")) {
                 if (!pj.at("elements").is_array()) {
                     err = p + ".elements: must be array";
@@ -5096,6 +5326,28 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     if (!ReadInt(e, "rotation", 0, el.rotation, p, err)) return false;
                     ReadOptStr(e, "text", el.text);
                     ReadOptStr(e, "var", el.var);
+                    ReadOptStr(e, "image", el.image);
+                    if (e.contains("imageMode") && !e.at("imageMode").is_null()) {
+                        if (!e.at("imageMode").is_string()) {
+                            err = p + ".elements.imageMode: must be string";
+                            return false;
+                        }
+                        HmiImageMode mode = HmiImageMode::Stretch;
+                        if (!HmiImageModeFromName(e.at("imageMode").get<std::string>(),
+                                                  mode)) {
+                            err = p + ".elements.imageMode: unknown mode";
+                            return false;
+                        }
+                        el.imageMode = static_cast<int>(mode);
+                    }
+                    if (e.contains("buttonToggle") && !e.at("buttonToggle").is_null()) {
+                        if (!e.at("buttonToggle").is_boolean()) {
+                            err = p + ".elements.buttonToggle: must be bool";
+                            return false;
+                        }
+                        el.buttonToggle = e.at("buttonToggle").get<bool>();
+                    }
+                    if (!ReadInt(e, "trendWindow", 60, el.trendWindow, p, err)) return false;
                     if (!ReadString(e, "alarmFilter", "__All", el.alarmFilter, p, err))
                         return false;
                     if (e.contains("alarmHistory") && !e.at("alarmHistory").is_null()) {
@@ -5188,6 +5440,10 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
             }
             out.visualizations.pages.push_back(std::move(page));
         }
+    }
+    // 页面与图片表的联合校验：页面里的 `image` / `backgroundImage` 是否在表里、
+    // 图片名是否重复、体积是否越界，都要两边都读完之后才能判。
+    {
         std::string why;
         if (!ValidateVisualization(out.visualizations, why)) {
             err = "ldproj.visualizations: " + why;
@@ -5251,7 +5507,7 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
         "memory", "edgeMonitor", "localHsio", "symbols", "devices",
         "activeDevice", "applications", "activeApplication",
         "alarms", "alarmClasses", "alarmGroups", "alarmStorage", "recipes",
-        "visualizations", "trace",
+        "visualizations", "visuImages", "trace",
     };
     for (auto it = j.begin(); it != j.end(); ++it) {
         const bool known =

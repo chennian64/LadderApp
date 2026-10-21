@@ -52,4 +52,5 @@
 - 设备存储库 `common/DeviceRepository`：内置 + 目录 `*.lddev`（`LADDERAPP_DEVICE_REPO` 覆盖）；严格拒未知键；卸载删**所有**声明该 id 的文件；内置不可卸；`builtin` 用 `Qt::UserRole` 判不按译文。
 - 产品面三件（批 T，盘点 §14）：`alarms`/`recipes`/`visualizations` 只存定义（状态在设备），全缺省不落盘；报警判定只许 `AlarmEngine::Evaluate` 一处（扫描周期末尾）；配方写入=SetVars 写一次不是强制；可视化不做 WebVisu。
 - 可视化画布编辑（批 BG/BH，§53/§54）：报警表显示属性与列对齐/字色全缺省不落盘；页面 `background2`+`gradient`(0..3)+`showGrid`+`gridSize`(默认 20) 全缺省不落盘，**有方向没第二色拒绝**；深色判定 `HmiBackgroundIsDark` 按两色平均亮度；元素 `z`/`rotation`(0/90/180/270)，绘制与命中共用 `HmiDrawOrder`，层级操作**先归一再换位**（老工程全 z=0）；旋转矩形即包围盒，绘制局部坐标 90/270 必须交换宽高；拖动吸附固定 4px（`gridSize` 只管参考线）。
+- 可视化图片/趋势/按钮（批 BI，§55）：图片 base64 内嵌在**顶层 `visuImages`**（不把 `visualizations` 从数组改成对象），单张 ≤1.4MB / 合计 ≤8MB / ≤64 张，导入统一转 PNG，引用双向校验（页面背景图与元素图不存在即拒绝）；四档 `HmiImageMode` + `HmiImageTargetRect` 纯函数；绘制序 底色→背景图→网格→元素；`QPixmap` 缓存只在名字/数据变时清，坏图解不出也缓存空值。按钮 `buttonToggle` 缺省 true（= 点击翻转，老工程不变），false = 按下 TRUE / 释放 FALSE 且**任何释放都复位**。趋势 `trendWindow`(5..3600 秒) + min<max，采样是"看的状态"不进工程、missing 不采；`HmiTrendPolyline` 坐标用 `[left,left+width]`，不用 `right()/bottom()`（= width−1）。
 - CFC 五条不变量见 `docs/CFC-CODESYS差异与对齐状态-2026-10-14.md`；盘点见 `docs/CODESYS未对齐子系统盘点-2026-10-18.md`（§8-§17）。

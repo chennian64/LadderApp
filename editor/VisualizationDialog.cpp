@@ -1,14 +1,18 @@
 #include "VisualizationDialog.h"
 
 #include <QCheckBox>
+#include <QBuffer>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QImage>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -28,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <utility>
 
@@ -72,6 +77,8 @@ QString TypeLabel(HmiElementType t)
         case HmiElementType::Bar:     return QObject::tr("棒图");
         case HmiElementType::AlarmTable:  return QObject::tr("报警表");
         case HmiElementType::AlarmBanner: return QObject::tr("报警横幅");
+        case HmiElementType::Image:       return QObject::tr("图片");
+        case HmiElementType::Trend:       return QObject::tr("趋势");
     }
     return QObject::tr("标签");
 }
@@ -515,6 +522,54 @@ Qt::Alignment AlarmColumnAlignment(const ladderapp::HmiAlarmColumn& column)
     }
 }
 
+QRect HmiImageTargetRect(const QRect& box, const QSize& imageSize, int mode)
+{
+    if (box.isEmpty() || imageSize.width() <= 0 || imageSize.height() <= 0) return QRect();
+    switch (mode) {
+        case 0:  // Stretch：整个框
+            return box;
+        case 1:  // Center：原尺寸居中（超出部分由绘制方裁）
+            return QRect(box.center().x() - imageSize.width() / 2,
+                         box.center().y() - imageSize.height() / 2,
+                         imageSize.width(), imageSize.height());
+        case 2:  // Tile：没有单一目标矩形
+            return QRect();
+        case 3: {  // Fit：等比缩放到装得下，居中
+            const double sx = double(box.width()) / double(imageSize.width());
+            const double sy = double(box.height()) / double(imageSize.height());
+            const double s = std::min(sx, sy);
+            // 至少 1 像素：极端长条图缩放后四舍五入到 0 会什么都看不见。
+            const int w = std::max(1, int(std::lround(imageSize.width() * s)));
+            const int h = std::max(1, int(std::lround(imageSize.height() * s)));
+            return QRect(box.center().x() - w / 2, box.center().y() - h / 2, w, h);
+        }
+        default:
+            return box;
+    }
+}
+
+QPolygonF HmiTrendPolyline(const QVector<QPointF>& samples, qint64 nowMs, int windowSec,
+                           double min, double max, const QRect& plot)
+{
+    QPolygonF poly;
+    if (samples.isEmpty() || plot.isEmpty() || windowSec <= 0 || !(max > min)) return poly;
+    const qint64 spanMs = qint64(windowSec) * 1000;
+    const qint64 from = nowMs - spanMs;
+    const double span = max - min;
+    for (const QPointF& s : samples) {
+        const qint64 t = qint64(s.x());
+        if (t < from || t > nowMs) continue;   // 窗口外的老点/未来点不画
+        const double ratio = std::clamp((s.y() - min) / span, 0.0, 1.0);
+        // 左端是窗口起点、右端是"现在"：用 [left, left+width] 的连续映射（不用
+        // right()/bottom()：QRect 的那两个值是 width-1，会把两端各缩进 1 px）。
+        const double x = plot.left() +
+                         (1.0 - double(nowMs - t) / double(spanMs)) * plot.width();
+        const double y = plot.top() + (1.0 - ratio) * plot.height();
+        poly << QPointF(x, y);
+    }
+    return poly;
+}
+
 bool ResolveAlarmSort(const HmiElement& element, const QHash<QString, double>& values,
                       const QSet<QString>& missing, ladderapp::HmiAlarmColumnType& column,
                       bool& ascending)
@@ -568,16 +623,111 @@ void HmiCanvas::setPage(const HmiPage& page)
 {
     // 滚动位置的下标是"本页第几个元素"：换页面时同一个下标指的是另一张表，
     // 必须清掉（同一页内的属性编辑要保留滚动位置，所以按页名判而不是每次清）。
-    if (m_page.name != page.name) m_scroll.clear();
+    if (m_page.name != page.name) {
+        m_scroll.clear();
+        m_pressed = -1;
+        // 趋势采样也按页清：不同页面的同名变量不是同一条曲线（窗口/量程都可能不同）。
+        m_trend.clear();
+    }
     m_page = page;
     if (m_selected >= static_cast<int>(m_page.elements.size())) m_selected = -1;
     setFixedSize(page.width, page.height);
     update();
 }
 
+void HmiCanvas::setImages(const std::vector<ladderapp::HmiImage>& images)
+{
+    if (images.size() == m_imagesSrc.size()) {
+        bool same = true;
+        for (std::size_t i = 0; i < images.size(); ++i) {
+            if (images[i].name != m_imagesSrc[i].name ||
+                images[i].data != m_imagesSrc[i].data) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return;
+    }
+    m_imagesSrc = images;
+    m_pixmaps.clear();   // 图片表变了才重新解码
+    update();
+}
+
+QPixmap HmiCanvas::PixmapFor(const std::string& name) const
+{
+    const QString key = QString::fromStdString(name).trimmed().toLower();
+    if (key.isEmpty()) return QPixmap();
+    auto it = m_pixmaps.find(key);
+    if (it != m_pixmaps.end()) return it.value();
+    QPixmap pm;
+    const ladderapp::HmiImage* img = ladderapp::FindHmiImage(m_imagesSrc, name);
+    if (img != nullptr && !img->data.empty()) {
+        QImage decoded;
+        const QByteArray raw = QByteArray::fromStdString(img->data);
+        if (decoded.loadFromData(QByteArray::fromBase64(raw))) pm = QPixmap::fromImage(decoded);
+        // 解不出来也缓存空 pixmap：每帧重试 1 MB 的坏数据会把界面拖死。
+    }
+    m_pixmaps.insert(key, pm);
+    return pm;
+}
+
+void HmiCanvas::DrawImage(QPainter& p, const HmiElement& e, const QRect& r) const
+{
+    const QPixmap pm = PixmapFor(e.image);
+    const QRect inner = r.adjusted(1, 1, -1, -1);
+    if (pm.isNull()) {
+        // 占位框：没选图/图不在表里/解码失败都画成同一个样子，属性面板会给出原因。
+        p.setPen(QPen(palette().color(QPalette::Mid), 1, Qt::DashLine));
+        p.setBrush(palette().color(QPalette::AlternateBase));
+        p.drawRect(r.adjusted(0, 0, -1, -1));
+        p.setPen(palette().color(QPalette::Text));
+        p.drawText(r, Qt::AlignCenter,
+                   e.image.empty() ? QObject::tr("（未选图片）")
+                                   : QObject::tr("（图片缺失）"));
+        return;
+    }
+    p.save();
+    p.setClipRect(r);
+    if (e.imageMode == int(ladderapp::HmiImageMode::Tile)) {
+        // 平铺：从框左上角开始按原始像素铺，超出部分靠 clip 裁掉。
+        for (int y = inner.top(); y <= inner.bottom(); y += pm.height())
+            for (int x = inner.left(); x <= inner.right(); x += pm.width())
+                p.drawPixmap(x, y, pm);
+    } else {
+        const QRect target = HmiImageTargetRect(
+            inner, pm.size(), e.imageMode);
+        if (!target.isEmpty()) p.drawPixmap(target, pm);
+    }
+    p.restore();
+}
+
+void HmiCanvas::SampleTrends()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    bool any = false;
+    // 只采当前页面上真的画出来的趋势：别为了没显示的元素攒数据。
+    for (const HmiElement& e : m_page.elements) {
+        if (e.type != HmiElementType::Trend) continue;
+        const QString var = QString::fromStdString(e.var).trimmed();
+        if (var.isEmpty() || m_missing.contains(var)) continue;
+        if (!m_values.contains(var)) continue;
+        QVector<QPointF>& samples = m_trend[var];
+        const double v = m_values.value(var);
+        if (samples.isEmpty() || samples.constLast().x() < double(now))
+            samples.append(QPointF(double(now), v));
+        const qint64 from = now - qint64(std::max(5, e.trendWindow)) * 1000;
+        int drop = 0;
+        while (drop < samples.size() && qint64(samples[drop].x()) < from) ++drop;
+        if (drop > 0) samples.remove(0, drop);
+        any = true;
+    }
+    if (any) update();
+}
+
 void HmiCanvas::setEditing(bool editing)
 {
     m_editing = editing;
+    if (editing) m_pressed = -1;
     update();
 }
 
@@ -585,6 +735,7 @@ void HmiCanvas::setValues(const QHash<QString, double>& values, const QSet<QStri
 {
     m_values = values;
     m_missing = missing;
+    SampleTrends();
     update();
 }
 
@@ -661,6 +812,25 @@ void HmiCanvas::paintEvent(QPaintEvent*)
         const QColor bg(bg1);
         if (bg.isValid()) p.fillRect(rect(), bg);
     }
+    // 背景图在底色/渐变之上、网格之下：网格是编辑参考线，被图盖住就白做了。
+    if (!m_page.backgroundImage.empty()) {
+        const QPixmap pm = PixmapFor(m_page.backgroundImage);
+        if (!pm.isNull()) {
+            const QRect box(0, 0, m_page.width, m_page.height);
+            if (m_page.backgroundImageMode == int(ladderapp::HmiImageMode::Tile)) {
+                p.save();
+                p.setClipRect(box);
+                for (int y = box.top(); y <= box.bottom(); y += pm.height())
+                    for (int x = box.left(); x <= box.right(); x += pm.width())
+                        p.drawPixmap(x, y, pm);
+                p.restore();
+            } else {
+                const QRect target = HmiImageTargetRect(box, pm.size(),
+                                                       m_page.backgroundImageMode);
+                if (!target.isEmpty()) p.drawPixmap(target, pm);
+            }
+        }
+    }
     const QColor ink = InkColor();
 
     // Grid: a light guide for dragging; not part of the saved page.
@@ -727,9 +897,12 @@ void HmiCanvas::paintEvent(QPaintEvent*)
             }
             case HmiElementType::Button: {
                 const QColor c = PaletteColor(e.color);
-                p.setPen(QPen(c.darker(160), 2));
-                p.setBrush(c);
-                p.drawRoundedRect(r, 6, 6);
+                // 按下态：两段按钮按下时框内缩 1 px、底色压暗（文字位置不变，避免抖动）。
+                const bool pressed = (i == m_pressed);
+                const QRect br = pressed ? r.adjusted(1, 1, -1, -1) : r;
+                p.setPen(QPen(c.darker(pressed ? 220 : 160), 2));
+                p.setBrush(pressed ? c.darker(130) : c);
+                p.drawRoundedRect(br, 6, 6);
                 p.setPen(Qt::white);
                 const QString caption = QString::fromStdString(e.text).isEmpty()
                                             ? var
@@ -772,6 +945,12 @@ void HmiCanvas::paintEvent(QPaintEvent*)
             case HmiElementType::AlarmBanner:
                 DrawAlarmBanner(p, e, r);
                 break;
+            case HmiElementType::Image:
+                DrawImage(p, e, r);
+                break;
+            case HmiElementType::Trend:
+                DrawTrend(p, e, r);
+                break;
         }
         p.restore();
     }
@@ -787,6 +966,74 @@ void HmiCanvas::paintEvent(QPaintEvent*)
         p.setPen(sel);
         p.setBrush(Qt::NoBrush);
         p.drawRect(r.adjusted(-2, -2, 2, 2));
+    }
+}
+
+void HmiCanvas::DrawTrend(QPainter& p, const HmiElement& e, const QRect& r) const
+{
+    const QColor ink = InkColor();
+    p.setPen(QPen(palette().color(QPalette::Mid), 1));
+    p.setBrush(palette().color(QPalette::Base));
+    p.drawRect(r);
+
+    // 标题行（`text` 当标题；空则不占高度）。
+    const int titleH = e.text.empty() ? 0 : 18;
+    if (titleH > 0) {
+        p.setPen(ink);
+        p.drawText(r.adjusted(6, 0, -6, 0), Qt::AlignLeft | Qt::AlignTop,
+                   fontMetrics().elidedText(QString::fromStdString(e.text), Qt::ElideRight,
+                                            std::max(1, r.width() - 12)));
+    }
+    // 绘图区留出左侧 6 px 与底部 2 px；量程标签直接压在左上/左下角（窄元素也放得下）。
+    const QRect plot = r.adjusted(6, 4 + titleH, -6, -4);
+    if (plot.width() < 8 || plot.height() < 8) return;
+
+    // 三条参考线：上限 / 中值 / 下限（浅色，不抢曲线）。
+    QColor guide = ink;
+    guide.setAlpha(60);
+    p.setPen(QPen(guide, 1, Qt::DotLine));
+    for (int i = 0; i <= 2; ++i) {
+        const int y = plot.top() + plot.height() * i / 2;
+        p.drawLine(plot.left(), y, plot.right(), y);
+    }
+
+    const double now = double(QDateTime::currentMSecsSinceEpoch());
+    const QString var = QString::fromStdString(e.var).trimmed();
+    const QVector<QPointF> samples = m_trend.value(var);
+    const QPolygonF poly = HmiTrendPolyline(samples, qint64(now), e.trendWindow, e.min, e.max,
+                                            plot);
+    if (poly.size() >= 2) {
+        p.setPen(QPen(PaletteColor(e.color), 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawPolyline(poly);
+        // 最新一点画个实心点，"现在"在哪一目了然。
+        p.setPen(Qt::NoPen);
+        p.setBrush(PaletteColor(e.color));
+        p.drawEllipse(poly.constLast(), 2.5, 2.5);
+    }
+
+    // 量程与当前值：文字最后画（压在曲线之上），背景用小底色块保证可读。
+    QFont small = font();
+    small.setPointSizeF(std::max(6.0, font().pointSizeF() - 1.5));
+    p.setFont(small);
+    const QFontMetrics fm(small);
+    const auto tag = [&](const QRect& anchor, const QString& text, Qt::Alignment al) {
+        const QRect need = fm.boundingRect(anchor, al, text);
+        // 底色跟着文字色走（浅字配深底、深字配浅底）：用 AlternateBase 在深色主题下
+        // 会变成"黑底黑字"，量程标签直接看不见。
+        QColor bg = ink.lightnessF() > 0.5 ? QColor(0, 0, 0) : QColor(255, 255, 255);
+        bg.setAlpha(190);
+        p.fillRect(need.adjusted(-2, 0, 2, 0), bg);
+        p.setPen(ink);
+        p.drawText(anchor, al, text);
+    };
+    tag(plot.adjusted(0, 0, 0, 0), NumberText(e.max), Qt::AlignLeft | Qt::AlignTop);
+    tag(plot, NumberText(e.min), Qt::AlignLeft | Qt::AlignBottom);
+    if (!var.isEmpty()) {
+        const double value = m_values.value(var, 0.0);
+        const bool known = m_missing.contains(var) == false && m_values.contains(var);
+        tag(plot, known ? NumberText(value) : QStringLiteral("—"),
+            Qt::AlignRight | Qt::AlignTop);
     }
 }
 
@@ -979,8 +1226,15 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
     const HmiElement& e = m_page.elements[std::size_t(hit)];
     if (!m_editing && e.type == HmiElementType::Button && !e.var.empty()) {
         const QString var = QString::fromStdString(e.var);
-        const bool on = m_values.value(var, 0.0) > 0.5;
-        emit buttonClicked(var, !on);
+        if (e.buttonToggle) {
+            const bool on = m_values.value(var, 0.0) > 0.5;
+            emit buttonClicked(var, !on);
+        } else {
+            // 两段语义：按下写 TRUE、释放写 FALSE（对侧"不勾 Toggle"）。按下态要留到
+            // 释放，所以记在画布上（不进工程）。
+            m_pressed = hit;
+            emit buttonHeld(var, true);
+        }
     }
     m_dragIndex = hit;
     m_dragRect = ElementRect(e);
@@ -1015,6 +1269,18 @@ void HmiCanvas::mouseReleaseEvent(QMouseEvent* event)
         if (index >= 0 && index < static_cast<int>(m_page.elements.size())) {
             const HmiElement& e = m_page.elements[std::size_t(index)];
             if (r.topLeft() != QPoint(e.x, e.y)) emit elementMoved(index, r);
+        }
+        update();
+    }
+    // 两段按钮：任何释放都复位（鼠标拖出元素再松手也算）。宁可多发一次 FALSE，
+    // 也不要把变量停在 TRUE 上 —— 现场那种"松了手设备还在动"最难查。
+    if (m_pressed >= 0) {
+        const int index = m_pressed;
+        m_pressed = -1;
+        if (index >= 0 && index < static_cast<int>(m_page.elements.size())) {
+            const HmiElement& e = m_page.elements[std::size_t(index)];
+            if (e.type == HmiElementType::Button && !e.buttonToggle && !e.var.empty())
+                emit buttonHeld(QString::fromStdString(e.var), false);
         }
         update();
     }
@@ -1151,6 +1417,24 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     pageLook->addStretch(1);
     left->addLayout(pageLook);
 
+    // 页面背景图：从工程图片表里选（图片本身在元素属性的"图片"行导入）。
+    auto* pageImgRow = new QHBoxLayout;
+    pageImgRow->addWidget(new QLabel(tr("背景图："), this));
+    m_pageBgImage = new QComboBox(this);
+    m_pageBgImage->setObjectName(QStringLiteral("visuPageBackgroundImage"));
+    m_pageBgImage->setMinimumWidth(140);
+    m_pageBgImage->setToolTip(tr("工程图片表里的图；选「（无）」= 不画背景图。"));
+    pageImgRow->addWidget(m_pageBgImage);
+    m_pageBgImageMode = new QComboBox(this);
+    m_pageBgImageMode->setObjectName(QStringLiteral("visuPageBackgroundImageMode"));
+    m_pageBgImageMode->addItem(tr("拉伸"), 0);
+    m_pageBgImageMode->addItem(tr("居中"), 1);
+    m_pageBgImageMode->addItem(tr("平铺"), 2);
+    m_pageBgImageMode->addItem(tr("等比适应"), 3);
+    pageImgRow->addWidget(m_pageBgImageMode);
+    pageImgRow->addStretch(1);
+    left->addLayout(pageImgRow);
+
     auto* bar = new QHBoxLayout;
     bar->addWidget(new QLabel(tr("添加元素："), this));    m_type = new QComboBox(this);
     m_type->setObjectName(QStringLiteral("visuType"));
@@ -1161,6 +1445,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_type->addItem(tr("棒图"), int(HmiElementType::Bar));
     m_type->addItem(tr("报警表"), int(HmiElementType::AlarmTable));
     m_type->addItem(tr("报警横幅"), int(HmiElementType::AlarmBanner));
+    m_type->addItem(tr("图片"), int(HmiElementType::Image));
+    m_type->addItem(tr("趋势"), int(HmiElementType::Trend));
     bar->addWidget(m_type);
     auto* addBtn = new QPushButton(tr("添加"), this);
     auto* delBtn = new QPushButton(tr("删除选中"), this);
@@ -1343,6 +1629,46 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_timeFormat->setObjectName(QStringLiteral("visuTimeFormat"));
     m_timeFormat->setPlaceholderText(QStringLiteral("HH:mm:ss"));
     m_timeFormat->setToolTip(tr("时间戳列的时间段（Qt 格式串）；空 = 不显示时间。"));
+    // ---- 图片元素（类型 = image）----
+    m_image = new QComboBox(box);
+    m_image->setObjectName(QStringLiteral("visuImage"));
+    m_image->setMinimumWidth(120);
+    m_imageMode = new QComboBox(box);
+    m_imageMode->setObjectName(QStringLiteral("visuImageMode"));
+    m_imageMode->addItem(tr("拉伸"), 0);
+    m_imageMode->addItem(tr("居中"), 1);
+    m_imageMode->addItem(tr("平铺"), 2);
+    m_imageMode->addItem(tr("等比适应"), 3);
+    m_imageImport = new QPushButton(tr("导入…"), box);
+    m_imageImport->setObjectName(QStringLiteral("visuImageImport"));
+    m_imageImport->setToolTip(
+        tr("把图片内嵌进工程（统一转成 PNG；单张上限 1.4 MB 的 base64）。"));
+    m_imageRemove = new QPushButton(tr("删除"), box);
+    m_imageRemove->setObjectName(QStringLiteral("visuImageRemove"));
+    m_imageRemove->setToolTip(
+        tr("从工程里删掉选中的图片：引用它的元素/页面会一起清掉，不留悬空引用。"));
+    m_imageBox = new QWidget(box);
+    auto* imgRow = new QVBoxLayout(m_imageBox);
+    imgRow->setContentsMargins(0, 0, 0, 0);
+    auto* imgTop = new QHBoxLayout;
+    imgTop->setContentsMargins(0, 0, 0, 0);
+    imgTop->addWidget(m_image, 1);
+    imgTop->addWidget(m_imageMode);
+    imgRow->addLayout(imgTop);
+    auto* imgBtns = new QHBoxLayout;
+    imgBtns->setContentsMargins(0, 0, 0, 0);
+    imgBtns->addWidget(m_imageImport);
+    imgBtns->addWidget(m_imageRemove);
+    imgBtns->addStretch(1);
+    imgRow->addLayout(imgBtns);
+    // ---- 按钮动作与趋势窗口 ----
+    m_buttonToggle = new QCheckBox(tr("点击翻转（不勾 = 按下置位 / 释放复位）"), box);
+    m_buttonToggle->setObjectName(QStringLiteral("visuButtonToggle"));
+    m_trendWindow = new QSpinBox(box);
+    m_trendWindow->setObjectName(QStringLiteral("visuTrendWindow"));
+    m_trendWindow->setRange(5, 3600);
+    m_trendWindow->setSuffix(tr(" s"));
+    m_trendWindow->setToolTip(tr("趋势的滑动时间窗口（只保留这段时间内的采样点）。"));
     m_alarmColumnsBox = new QGroupBox(tr("列（顺序 = 显示顺序）"), box);
     auto* colBox = new QVBoxLayout(m_alarmColumnsBox);
     m_alarmColumns = new QTableWidget(0, 5, m_alarmColumnsBox);
@@ -1396,6 +1722,9 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("消息换行"), m_wrapMessages);
     form->addRow(tr("日期格式"), m_dateFormat);
     form->addRow(tr("时间格式"), m_timeFormat);
+    form->addRow(tr("图片"), m_imageBox);
+    form->addRow(tr("按钮动作"), m_buttonToggle);
+    form->addRow(tr("趋势窗口"), m_trendWindow);
     form->addRow(m_alarmColumnsBox);
     form->addRow(tr("X"), m_x);
     form->addRow(tr("Y"), m_y);
@@ -1470,6 +1799,14 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
             [this](int) {
                 if (!m_loading) applyPageProperties();
             });
+    connect(m_pageBgImage, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!m_loading) applyPageProperties();
+            });
+    connect(m_pageBgImageMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!m_loading) applyPageProperties();
+            });
     connect(m_pages, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int index) {
                 if (m_loading) return;
@@ -1522,6 +1859,20 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
                                              self->setStatus(note, !ok);
                                          });
             });
+    // 两段按钮：按下/释放各写一次（写的是同一个变量）。
+    connect(m_canvas, &HmiCanvas::buttonHeld, this,
+            [this](const QString& var, bool down) {
+                if (m_device == nullptr || !m_device->IsConnected()) {
+                    setStatus(tr("按钮写值需要在线设备（勾了在线预览也不等于连上了设备）"), true);
+                    return;
+                }
+                QPointer<VisualizationDialog> self(this);
+                m_device->RequestSetVars(QJsonObject{{var, down}},
+                                         [self](bool ok, const QString& note) {
+                                             if (self == nullptr) return;
+                                             self->setStatus(note, !ok);
+                                         });
+            });
 
     // Property edits apply immediately; the guard keeps rebuild() from echoing.
     const auto onChange = [this] {
@@ -1547,6 +1898,15 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
             [onChange](double) { onChange(); });
     connect(m_color, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [onChange](int) { onChange(); });
+    connect(m_image, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [onChange](int) { onChange(); });
+    connect(m_imageMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [onChange](int) { onChange(); });
+    connect(m_buttonToggle, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
+    connect(m_trendWindow, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [onChange](int) { onChange(); });
+    connect(m_imageImport, &QPushButton::clicked, this, [this] { importImage(); });
+    connect(m_imageRemove, &QPushButton::clicked, this, [this] { removeImage(); });
     connect(m_alarmFilter, &QLineEdit::textChanged, this,
             [onChange](const QString&) { onChange(); });
     connect(m_alarmMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -1716,7 +2076,14 @@ void VisualizationDialog::refreshPages(int select)
     m_pageGradient->setCurrentIndex(gradientIndex < 0 ? 0 : gradientIndex);
     m_pageShowGrid->setChecked(Page().showGrid);
     m_pageGridSize->setValue(Page().gridSize);
+    refreshImageCombos();
+    const int bgImageIndex = m_pageBgImage->findData(
+        QString::fromStdString(Page().backgroundImage));
+    m_pageBgImage->setCurrentIndex(bgImageIndex < 0 ? 0 : bgImageIndex);
+    const int bgModeIndex = m_pageBgImageMode->findData(Page().backgroundImageMode);
+    m_pageBgImageMode->setCurrentIndex(bgModeIndex < 0 ? 0 : bgModeIndex);
     m_loading = false;
+    m_canvas->setImages(m_cfg.images);
     m_canvas->setPage(Page());
     m_canvas->setSelected(-1);
     refreshProperties();
@@ -1734,6 +2101,8 @@ void VisualizationDialog::applyPageProperties()
     page.gradient = m_pageGradient->currentData().toInt();
     page.showGrid = m_pageShowGrid->isChecked();
     page.gridSize = m_pageGridSize->value();
+    page.backgroundImage = m_pageBgImage->currentData().toString().toStdString();
+    page.backgroundImageMode = m_pageBgImageMode->currentData().toInt();
     m_canvas->setPage(page);
     m_canvas->setSelected(m_selected);
     updatePageHint();
@@ -1840,16 +2209,21 @@ void VisualizationDialog::refreshProperties()
     const bool alarm = has && IsAlarmHmiElement(type);
     const bool bar = has && type == HmiElementType::Bar;
     const bool table = has && type == HmiElementType::AlarmTable;
-    const bool usesVar = has && !alarm && type != HmiElementType::Label;
+    const bool imageEl = has && type == HmiElementType::Image;
+    const bool button = has && type == HmiElementType::Button;
+    const bool trend = has && type == HmiElementType::Trend;
+    const bool usesVar = has && !alarm && type != HmiElementType::Label &&
+                         type != HmiElementType::Image;
     const bool usesColor = has && (type == HmiElementType::Lamp ||
-                                   type == HmiElementType::Button || bar);
+                                   type == HmiElementType::Button || bar || trend);
+    const bool usesRange = bar || trend;
     for (QWidget* w : {static_cast<QWidget*>(m_text), static_cast<QWidget*>(m_x),
                        static_cast<QWidget*>(m_y), static_cast<QWidget*>(m_w),
                        static_cast<QWidget*>(m_h)})
         w->setEnabled(has);
     m_var->setEnabled(usesVar);
-    m_min->setEnabled(bar);
-    m_max->setEnabled(bar);
+    m_min->setEnabled(usesRange);
+    m_max->setEnabled(usesRange);
     m_color->setEnabled(usesColor);
     m_z->setEnabled(has);
     m_zBox->setEnabled(has);
@@ -1872,12 +2246,18 @@ void VisualizationDialog::refreshProperties()
     m_dateFormat->setEnabled(table);
     m_timeFormat->setEnabled(table);
     m_alarmColumnsBox->setEnabled(table);
+    m_imageBox->setEnabled(imageEl);
+    m_buttonToggle->setEnabled(button);
+    m_trendWindow->setEnabled(trend);
     if (m_form != nullptr) {
         // 行级隐藏：不把"这条元素用不上"的字段留成可编辑，免得用户以为填了会生效。
         m_form->setRowVisible(m_var, usesVar);
-        m_form->setRowVisible(m_min, bar);
-        m_form->setRowVisible(m_max, bar);
+        m_form->setRowVisible(m_min, usesRange);
+        m_form->setRowVisible(m_max, usesRange);
         m_form->setRowVisible(m_color, usesColor);
+        m_form->setRowVisible(m_imageBox, imageEl);
+        m_form->setRowVisible(m_buttonToggle, button);
+        m_form->setRowVisible(m_trendWindow, trend);
         m_form->setRowVisible(m_alarmFilter, alarm);
         m_form->setRowVisible(m_alarmMode, alarm);
         m_form->setRowVisible(m_bannerCriterion, has && type == HmiElementType::AlarmBanner);
@@ -1909,6 +2289,14 @@ void VisualizationDialog::refreshProperties()
         m_min->setValue(e.min);
         m_max->setValue(e.max);
         m_color->setCurrentIndex(std::clamp(e.color, 0, 3));
+        if (imageEl) {
+            const int idx = m_image->findData(QString::fromStdString(e.image));
+            m_image->setCurrentIndex(idx < 0 ? 0 : idx);
+            const int mode = m_imageMode->findData(e.imageMode);
+            m_imageMode->setCurrentIndex(mode < 0 ? 0 : mode);
+        }
+        if (button) m_buttonToggle->setChecked(e.buttonToggle);
+        if (trend) m_trendWindow->setValue(std::clamp(e.trendWindow, 5, 3600));
         if (alarm) {
             m_alarmFilter->setText(QString::fromStdString(e.alarmFilter));
             const int mode = m_alarmMode->findData(e.alarmHistory ? 1 : 0);
@@ -2124,10 +2512,18 @@ void VisualizationDialog::applyProperties()
             applyColumnTable(e);
         }
     } else {
-        e.var = m_var->text().trimmed().toStdString();
+        // 图片元素不绑变量（行也是隐藏的），别把上一个元素留在输入框里的名字写进去。
+        if (e.type != HmiElementType::Image)
+            e.var = m_var->text().trimmed().toStdString();
         e.min = m_min->value();
         e.max = m_max->value();
         e.color = m_color->currentData().toInt();
+        if (e.type == HmiElementType::Image) {
+            e.image = m_image->currentData().toString().toStdString();
+            e.imageMode = m_imageMode->currentData().toInt();
+        }
+        if (e.type == HmiElementType::Button) e.buttonToggle = m_buttonToggle->isChecked();
+        if (e.type == HmiElementType::Trend) e.trendWindow = m_trendWindow->value();
     }
     m_canvas->setPage(Page());
     m_canvas->setSelected(m_selected);
@@ -2138,9 +2534,10 @@ void VisualizationDialog::addElement()
 {
     const auto type = static_cast<HmiElementType>(m_type->currentData().toInt());
     const bool alarm = IsAlarmHmiElement(type);
-    const bool needsVar = type != HmiElementType::Label && !alarm;
+    const bool needsVar = type != HmiElementType::Label && type != HmiElementType::Image &&
+                          !alarm;
     if (needsVar && m_candidates.isEmpty()) {
-        setStatus(tr("工程里还没有可绑定的变量：先声明变量，再加指示灯/按钮/数值/棒图"),
+        setStatus(tr("工程里还没有可绑定的变量：先声明变量，再加指示灯/按钮/数值/棒图/趋势"),
                   true);
         return;
     }
@@ -2157,9 +2554,15 @@ void VisualizationDialog::addElement()
         case HmiElementType::Bar:     e.w = 200; e.h = 32; break;
         case HmiElementType::AlarmTable:  e.w = 520; e.h = 150; break;
         case HmiElementType::AlarmBanner: e.w = 520; e.h = 40; break;
+        case HmiElementType::Image:  e.w = 160; e.h = 120; break;
+        case HmiElementType::Trend:  e.w = 260; e.h = 140; break;
     }
-    e.text = TypeLabel(type).toStdString();
+    // 图片元素不显示文字：别把"图片"两个字当成说明写进工程（`text` 对 image 没意义）。
+    if (type != HmiElementType::Image) e.text = TypeLabel(type).toStdString();
     if (needsVar) e.var = m_candidates.first().toStdString();
+    // 图片元素按"导入即用"：工程里已经有图就先选第一张，省得再点一次下拉。
+    if (type == HmiElementType::Image && !m_cfg.images.empty())
+        e.image = m_cfg.images.front().name;
     // Keep it inside the page even if the grid position ran off the edge.
     e.x = std::min(e.x, std::max(0, Page().width - e.w));
     e.y = std::min(e.y, std::max(0, Page().height - e.h));
@@ -2183,6 +2586,144 @@ void VisualizationDialog::removeElement()
     m_canvas->setSelected(-1);
     refreshProperties();
     commit();
+}
+
+void VisualizationDialog::refreshImageCombos()
+{
+    // 元素下拉与页面下拉共用同一份图片表。重建期间必须屏蔽信号：否则清空/重填会
+    // 触发 currentIndexChanged → applyProperties 把"（未选）"写进元素。
+    const QString keepElement = m_image->currentData().toString();
+    const QString keepPage = m_pageBgImage->currentData().toString();
+    const bool b1 = m_image->blockSignals(true);
+    const bool b2 = m_pageBgImage->blockSignals(true);
+    m_image->clear();
+    m_image->addItem(tr("（未选）"), QString());
+    m_pageBgImage->clear();
+    m_pageBgImage->addItem(tr("（无）"), QString());
+    for (const auto& img : m_cfg.images) {
+        const QString name = QString::fromStdString(img.name);
+        QString label = name;
+        if (img.w > 0 && img.h > 0)
+            label += QStringLiteral(" (%1×%2)").arg(img.w).arg(img.h);
+        m_image->addItem(label, name);
+        m_pageBgImage->addItem(label, name);
+    }
+    const int i1 = m_image->findData(keepElement);
+    m_image->setCurrentIndex(i1 < 0 ? 0 : i1);
+    const int i2 = m_pageBgImage->findData(keepPage);
+    m_pageBgImage->setCurrentIndex(i2 < 0 ? 0 : i2);
+    m_image->blockSignals(b1);
+    m_pageBgImage->blockSignals(b2);
+}
+
+void VisualizationDialog::importImage()
+{
+    if (static_cast<int>(m_cfg.images.size()) >= ladderapp::kMaxHmiImages) {
+        setStatus(tr("工程里最多 %1 张图片").arg(ladderapp::kMaxHmiImages), true);
+        return;
+    }
+    const QString file = QFileDialog::getOpenFileName(
+        this, tr("导入图片"), QString(),
+        tr("图片 (*.png *.jpg *.jpeg *.bmp *.gif);;所有文件 (*)"));
+    if (file.isEmpty()) return;
+    QImage img;
+    if (!img.load(file)) {
+        setStatus(tr("「%1」不是能识别的图片").arg(QFileInfo(file).fileName()), true);
+        return;
+    }
+    // 统一转 PNG：jpg 二次压缩会糊掉细线文字、bmp 体积太大；统一一种编码也避免
+    // "存进去能放、换台机器解不开"的编解码差异。
+    QByteArray png;
+    {
+        QBuffer buf(&png);
+        buf.open(QIODevice::WriteOnly);
+        if (!img.save(&buf, "PNG")) {
+            setStatus(tr("图片转 PNG 失败"), true);
+            return;
+        }
+    }
+    const QByteArray b64 = png.toBase64();
+    if (static_cast<std::size_t>(b64.size()) > ladderapp::kMaxHmiImageData) {
+        setStatus(tr("图片太大：转 PNG 后 base64 有 %1 KB，上限 %2 KB")
+                      .arg(b64.size() / 1024)
+                      .arg(ladderapp::kMaxHmiImageData / 1024),
+                  true);
+        return;
+    }
+    // 名字：文件基名 → 非法字符换下划线 → 重名加 _2/_3（名字是工程内唯一键）。
+    std::string name;
+    for (const char ch : QFileInfo(file).completeBaseName().toStdString()) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        name += (std::isalnum(c) != 0 || ch == '_' || ch == '-' || ch == '.') ? ch : '_';
+    }
+    if (name.empty()) name = "image";
+    if (name.size() > 56) name = name.substr(0, 56);   // 留出 "_99" 的位置
+    std::string unique = name;
+    for (int n = 2; ladderapp::FindHmiImage(m_cfg.images, unique) != nullptr; ++n)
+        unique = name + "_" + std::to_string(n);
+
+    ladderapp::HmiImage entry;
+    entry.name = unique;
+    entry.data = b64.toStdString();
+    entry.w = img.width();
+    entry.h = img.height();
+    m_cfg.images.push_back(entry);
+    refreshImageCombos();
+    // 当前选中的图片元素还没选图 → 导入即用。
+    if (m_selected >= 0 && m_selected < static_cast<int>(Page().elements.size())) {
+        HmiElement& e = Page().elements[std::size_t(m_selected)];
+        if (e.type == HmiElementType::Image && e.image.empty()) e.image = unique;
+    }
+    m_canvas->setImages(m_cfg.images);
+    m_canvas->setPage(Page());
+    m_canvas->setSelected(m_selected);
+    refreshProperties();
+    commit();
+    setStatus(tr("已导入图片「%1」（%2×%3）")
+                  .arg(QString::fromStdString(unique))
+                  .arg(img.width())
+                  .arg(img.height()),
+              false);
+}
+
+void VisualizationDialog::removeImage()
+{
+    // 删哪张：图片元素下拉当前选的那张；没选元素时用页面背景图。两者都没有就提示
+    // （这个按钮只在图片元素选中时可见，背景图场景是从页面行进来的）。
+    std::string target = m_image->currentData().toString().toStdString();
+    if (target.empty()) target = Page().backgroundImage;
+    const ladderapp::HmiImage* picked = ladderapp::FindHmiImage(m_cfg.images, target);
+    if (picked == nullptr) {
+        setStatus(tr("先在「图片」行选一张要删的图"), true);
+        return;
+    }
+    const QString name = QString::fromStdString(picked->name);
+    if (QMessageBox::question(
+            this, tr("删除图片"),
+            tr("从工程里删掉图片「%1」？\n引用它的元素与页面背景会一起清掉。").arg(name),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+    // 大小写不敏感比较（与 FindHmiImage 同一口径），删干净、不留悬空引用。
+    const QString key = name.trimmed().toLower();
+    const auto refers = [&key](const std::string& s) {
+        return QString::fromStdString(s).trimmed().toLower() == key;
+    };
+    for (auto& page : m_cfg.pages) {
+        if (refers(page.backgroundImage)) page.backgroundImage.clear();
+        for (auto& el : page.elements)
+            if (el.type == HmiElementType::Image && refers(el.image)) el.image.clear();
+    }
+    m_cfg.images.erase(
+        std::remove_if(m_cfg.images.begin(), m_cfg.images.end(),
+                       [&refers](const ladderapp::HmiImage& i) { return refers(i.name); }),
+        m_cfg.images.end());
+    refreshImageCombos();
+    refreshProperties();
+    m_canvas->setImages(m_cfg.images);
+    m_canvas->setPage(Page());
+    m_canvas->setSelected(m_selected);
+    commit();
+    setStatus(tr("已删除图片「%1」").arg(name), false);
 }
 
 void VisualizationDialog::commit()
