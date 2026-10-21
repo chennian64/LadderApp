@@ -19156,6 +19156,116 @@ Motor := 1;</source>
     </message>
     <message>
         <location filename="../VisualizationDialog.cpp" />
+        <source>显示行表头</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>最左边的行号列；关掉与「行表头宽 = 0」同义。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>行表头</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>行表头宽</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>列标题</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>行高</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>滚动条</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>不显示</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>行数装不下时的竖直滚动条宽度（滚轮在三行一档）；0 = 不显示。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>消息换行</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>消息列在行内折行；行高不随内容变（行高是显式属性），超出的部分裁掉。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>日期格式</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>时间戳列的日期段（Qt 格式串）；空 = 不显示日期。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>时间格式</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>时间戳列的时间段（Qt 格式串）；空 = 不显示时间。</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>左</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>中</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>右</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>绿</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>红</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>蓝</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>灰</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
         <source>列最多 9 个（每种列类型一个）</source>
         <translation type="unfinished" />
     </message>

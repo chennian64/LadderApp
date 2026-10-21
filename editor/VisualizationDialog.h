@@ -98,6 +98,34 @@ std::vector<HmiAlarmItem> SortAlarmRows(std::vector<HmiAlarmItem> rows,
                                         ladderapp::HmiAlarmColumnType column, bool ascending,
                                         bool history);
 
+// 报警表的可视布局（纯函数，判据直接测）。行高、行表头宽、列标题与滚动条都是元素级
+// 显示属性（对侧 VisuFbElemAlarmTable 的"显示"面），这里一次算清：
+//   · titleH = 标题行高（恒 24：对侧没有"隐藏标题"这个属性）；
+//   · headerH = 列标题高（showColumnHeader ? 20 : 0）；
+//   · rowH = rowHeight；rowHeaderW = showRowHeader ? rowHeaderWidth : 0；
+//   · 只有 scrollBarSize > 0 且行数装不下时才留滚动条，宽度 = scrollBarSize；
+//   · bodyW = 列区可用宽（扣掉左右边线、行表头与滚动条，保底 1）。
+struct AlarmTableMetrics {
+    int titleH = 24;
+    int headerH = 20;
+    int rowH = 20;
+    int rowHeaderW = 28;
+    int scrollBarW = 0;
+    int visibleRows = 0;
+    int maxScrollRow = 0;
+    int bodyW = 0;
+};
+AlarmTableMetrics AlarmTableLayoutOf(const ladderapp::HmiElement& element, int width,
+                                     int height, int rowCount);
+// 时间戳列的文字（对侧的"日期格式 / 时间格式"两个属性）：两段各按格式串出，
+// 空串 = 那一段不写。默认 MM-dd + HH:mm:ss 与改造前写死的 "MM-dd HH:mm:ss" 一致。
+QString AlarmStampText(qint64 msSinceEpoch, const QString& dateFormat,
+                       const QString& timeFormat);
+// 滚轮后的首行下标：每格 3 行，夹在 0..maxScrollRow（纯函数）。
+int AlarmScrollRow(int current, int wheelSteps, int maxScrollRow);
+// 列对齐 → Qt 对齐标志（0 左 / 1 中 / 2 右，越界按左）。
+Qt::Alignment AlarmColumnAlignment(const ladderapp::HmiAlarmColumn& column);
+
 // Page canvas: draws and handles hit-testing/dragging only; it knows nothing about the
 // project or the device.
 class HmiCanvas : public QWidget
@@ -128,13 +156,15 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
 
 private:
     int HitTest(const QPoint& pos) const;
     QRect ElementRect(const ladderapp::HmiElement& e) const;
     // 页面背景色决定文字/网格的明暗：背景为空时用主题 Text，深色背景反白。
     QColor InkColor() const;
-    void DrawAlarmTable(QPainter& p, const ladderapp::HmiElement& e, const QRect& r) const;
+    void DrawAlarmTable(QPainter& p, const ladderapp::HmiElement& e, const QRect& r,
+                        int index) const;
     void DrawAlarmBanner(QPainter& p, const ladderapp::HmiElement& e, const QRect& r) const;
 
     ladderapp::HmiPage m_page;
@@ -143,6 +173,8 @@ private:
     int m_dragIndex{-1};
     QPoint m_dragOffset;
     QRect m_dragRect;
+    // 报警表的滚动位置（元素下标 → 首行下标）。只是看的状态，不进工程文件。
+    mutable QHash<int, int> m_scroll;
     QHash<QString, double> m_values;
     QSet<QString> m_missing;
     std::vector<HmiAlarmItem> m_liveAlarms;
@@ -220,6 +252,15 @@ private:
     QSpinBox* m_alarmPrioTo{nullptr};
     QLineEdit* m_alarmSortColumnVar{nullptr};
     QLineEdit* m_alarmSortDirVar{nullptr};
+    // 元素级显示属性（只有报警表用；横幅忽略但行照样隐藏）
+    QCheckBox* m_showRowHeader{nullptr};
+    QSpinBox* m_rowHeaderWidth{nullptr};
+    QCheckBox* m_showColumnHeader{nullptr};
+    QSpinBox* m_rowHeight{nullptr};
+    QSpinBox* m_scrollBarSize{nullptr};
+    QCheckBox* m_wrapMessages{nullptr};
+    QLineEdit* m_dateFormat{nullptr};
+    QLineEdit* m_timeFormat{nullptr};
     QTableWidget* m_alarmColumns{nullptr};
     QWidget* m_alarmColumnsBox{nullptr};
     // false = 元素没有显式列（表格里展示的是默认列），写回时保持"空 = 默认"。

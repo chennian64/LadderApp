@@ -20774,6 +20774,116 @@ timers/counters/shift registers/servo/FB calls are unaffected (a hint appears wh
     </message>
     <message>
         <location filename="../VisualizationDialog.cpp" />
+        <source>显示行表头</source>
+        <translation>Show row header</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>最左边的行号列；关掉与「行表头宽 = 0」同义。</source>
+        <translation>The row-number column on the left; off means the same as row header width = 0.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>行表头</source>
+        <translation>Row header</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>行表头宽</source>
+        <translation>Row header width</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>列标题</source>
+        <translation>Column header</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>行高</source>
+        <translation>Row height</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>滚动条</source>
+        <translation>Scroll bar</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>不显示</source>
+        <translation>Hidden</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>行数装不下时的竖直滚动条宽度（滚轮在三行一档）；0 = 不显示。</source>
+        <translation>Width of the vertical scroll bar when the rows do not fit (the wheel moves three rows at a time); 0 = hidden.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>消息换行</source>
+        <translation>Wrap messages</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>消息列在行内折行；行高不随内容变（行高是显式属性），超出的部分裁掉。</source>
+        <translation>The message column wraps inside the row; the row height does not follow the content (it is an explicit property), the overflow is clipped.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>日期格式</source>
+        <translation>Date format</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>时间戳列的日期段（Qt 格式串）；空 = 不显示日期。</source>
+        <translation>Date part of the timestamp column (Qt format string); empty = no date.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>时间格式</source>
+        <translation>Time format</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>时间戳列的时间段（Qt 格式串）；空 = 不显示时间。</source>
+        <translation>Time part of the timestamp column (Qt format string); empty = no time.</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>左</source>
+        <translation>Left</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>中</source>
+        <translation>Center</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>右</source>
+        <translation>Right</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>绿</source>
+        <translation>Green</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>红</source>
+        <translation>Red</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>蓝</source>
+        <translation>Blue</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
+        <source>灰</source>
+        <translation>Gray</translation>
+    </message>
+    <message>
+        <location filename="../VisualizationDialog.cpp" />
         <source>列最多 9 个（每种列类型一个）</source>
         <translation>At most 9 columns (one per column type)</translation>
     </message>

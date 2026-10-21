@@ -24,6 +24,7 @@
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <array>
@@ -36,6 +37,11 @@ using ladderapp::HmiElement;
 using ladderapp::HmiElementType;
 using ladderapp::HmiPage;
 using ladderapp::VisualizationConfig;
+
+// 报警表的两个固定高度：标题行（对侧没有"隐藏标题"属性）与列标题行。
+// 画布与 AlarmTableLayoutOf 共用同一对常量，判据里的数就是画出来的数。
+constexpr int kAlarmTitleH = 24;
+constexpr int kAlarmHeaderH = 20;
 
 namespace {
 
@@ -194,16 +200,11 @@ double AlarmColumnWeight(ladderapp::HmiAlarmColumnType t)
     return 1.0;
 }
 
-QString AlarmStampText(qint64 ms)
-{
-    if (ms <= 0) return QStringLiteral("—");
-    return QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("MM-dd HH:mm:ss"));
-}
-
-QString AlarmCellText(const HmiAlarmItem& a, ladderapp::HmiAlarmColumnType t, bool history)
+QString AlarmCellText(const HmiAlarmItem& a, const ladderapp::HmiAlarmColumn& col,
+                      bool history, const ladderapp::HmiElement& e)
 {
     using ladderapp::HmiAlarmColumnType;
-    switch (t) {
+    switch (col.type) {
         case HmiAlarmColumnType::State:
             return history ? QString() : AlarmStateText(a);
         case HmiAlarmColumnType::Event:
@@ -221,7 +222,12 @@ QString AlarmCellText(const HmiAlarmItem& a, ladderapp::HmiAlarmColumnType t, bo
         case HmiAlarmColumnType::Value:
             return a.readable ? NumberText(a.value) : QStringLiteral("—");
         case HmiAlarmColumnType::Timestamp:
-            return history ? a.wallClock : AlarmStampText(a.activeSinceMs);
+            // 历史行的时间由设备按自己的格式给（wallClock 是文本），元素上的
+            // 日期/时间格式只作用于活动行的激活时刻。
+            return history ? a.wallClock
+                           : AlarmStampText(a.activeSinceMs,
+                                            QString::fromStdString(e.dateFormat),
+                                            QString::fromStdString(e.timeFormat));
     }
     return QString();
 }
@@ -457,6 +463,58 @@ std::vector<ladderapp::HmiAlarmColumn> EffectiveAlarmColumns(const HmiElement& e
             col(HmiAlarmColumnType::Group)};
 }
 
+QString AlarmStampText(qint64 msSinceEpoch, const QString& dateFormat,
+                       const QString& timeFormat)
+{
+    if (msSinceEpoch <= 0) return QStringLiteral("—");
+    const QDateTime t = QDateTime::fromMSecsSinceEpoch(msSinceEpoch);
+    const QString date = dateFormat.trimmed();
+    const QString time = timeFormat.trimmed();
+    // 两段都可关：只写日期、只写时间、或两段都不写（此时给一个空串而不是"—"，
+    // "没配格式"和"没有戳"是两件事）。
+    if (date.isEmpty() && time.isEmpty()) return QString();
+    if (date.isEmpty()) return t.toString(time);
+    if (time.isEmpty()) return t.toString(date);
+    return t.toString(date) + QLatin1Char(' ') + t.toString(time);
+}
+
+AlarmTableMetrics AlarmTableLayoutOf(const HmiElement& element, int width, int height,
+                                     int rowCount)
+{
+    AlarmTableMetrics m;
+    m.titleH = kAlarmTitleH;
+    m.headerH = element.showColumnHeader ? kAlarmHeaderH : 0;
+    m.rowH = std::clamp(element.rowHeight, 12, 80);
+    // 行表头：开关关掉与"宽 0"同义（两个字段都留，是因为对侧也是开关 + 宽度）。
+    m.rowHeaderW = element.showRowHeader ? std::clamp(element.rowHeaderWidth, 0, 240) : 0;
+    const int rowsTop = m.titleH + m.headerH;
+    const int availH = std::max(0, height - rowsTop - 2);
+    m.visibleRows = m.rowH > 0 ? availH / m.rowH : 0;
+    // 滚动条只在"配了大小 + 真的装不下"时出现：装得下还画一条灰槽只是噪声。
+    const bool needScroll = element.scrollBarSize > 0 && rowCount > m.visibleRows &&
+                            m.visibleRows > 0;
+    m.scrollBarW = needScroll ? std::clamp(element.scrollBarSize, 8, 40) : 0;
+    m.maxScrollRow = std::max(0, rowCount - m.visibleRows);
+    m.bodyW = std::max(1, width - 2 - m.rowHeaderW - m.scrollBarW);
+    return m;
+}
+
+int AlarmScrollRow(int current, int wheelSteps, int maxScrollRow)
+{
+    if (maxScrollRow <= 0) return 0;
+    return std::clamp(current + wheelSteps * 3, 0, maxScrollRow);
+}
+
+Qt::Alignment AlarmColumnAlignment(const ladderapp::HmiAlarmColumn& column)
+{
+    const Qt::Alignment base = Qt::AlignVCenter;
+    switch (column.align) {
+        case 1:  return base | Qt::AlignHCenter;
+        case 2:  return base | Qt::AlignRight;
+        default: return base | Qt::AlignLeft;
+    }
+}
+
 bool ResolveAlarmSort(const HmiElement& element, const QHash<QString, double>& values,
                       const QSet<QString>& missing, ladderapp::HmiAlarmColumnType& column,
                       bool& ascending)
@@ -508,6 +566,9 @@ QSize HmiCanvas::sizeHint() const
 
 void HmiCanvas::setPage(const HmiPage& page)
 {
+    // 滚动位置的下标是"本页第几个元素"：换页面时同一个下标指的是另一张表，
+    // 必须清掉（同一页内的属性编辑要保留滚动位置，所以按页名判而不是每次清）。
+    if (m_page.name != page.name) m_scroll.clear();
     m_page = page;
     if (m_selected >= static_cast<int>(m_page.elements.size())) m_selected = -1;
     setFixedSize(page.width, page.height);
@@ -659,7 +720,7 @@ void HmiCanvas::paintEvent(QPaintEvent*)
                 break;
             }
             case HmiElementType::AlarmTable:
-                DrawAlarmTable(p, e, r);
+                DrawAlarmTable(p, e, r, i);
                 break;
             case HmiElementType::AlarmBanner:
                 DrawAlarmBanner(p, e, r);
@@ -676,7 +737,8 @@ void HmiCanvas::paintEvent(QPaintEvent*)
     }
 }
 
-void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r) const
+void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
+                              int index) const
 {
     using ladderapp::HmiAlarmColumnType;
     const bool customBg = !m_page.background.empty();
@@ -703,45 +765,50 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r)
     const std::vector<ladderapp::HmiAlarmColumn> columns = EffectiveAlarmColumns(e);
     const int cols = static_cast<int>(columns.size());
 
-    constexpr int kTitleH = 24;
-    constexpr int kHeaderH = 20;
-    constexpr int kRowH = 20;
+    const AlarmTableMetrics m =
+        AlarmTableLayoutOf(e, r.width(), r.height(), static_cast<int>(rows.size()));
     QString title = QString::fromStdString(e.text);
     if (title.isEmpty()) title = tr("报警");
     p.setPen(ink);
-    p.drawText(QRect(r.x() + 6, r.y() + 2, std::max(1, r.width() - 12), kTitleH - 2),
+    p.drawText(QRect(r.x() + 6, r.y() + 2, std::max(1, r.width() - 12), m.titleH - 2),
                Qt::AlignLeft | Qt::AlignVCenter,
                fontMetrics().elidedText(title, Qt::ElideRight, std::max(1, r.width() - 12)));
     p.setPen(QPen(mid, 1));
     p.setBrush(Qt::NoBrush);
     p.drawRect(r);
 
-    const int contentW = std::max(1, r.width() - 2);
-    const std::vector<int> colW = AlarmColumnWidths(columns, history, contentW);
-    const int headerTop = r.y() + kTitleH;
-    p.fillRect(QRect(r.x() + 1, headerTop, contentW, kHeaderH), alt);
-    const auto cellRect = [&](int col, int top) {
-        int x = r.x() + 1;
+    // 列区的横向起点：行表头（行号列）在最左，列标题与数据行都从它右边开始；
+    // 滚动条在最右，占 bodyW 之外的宽度。
+    const int bodyX = r.x() + 1 + m.rowHeaderW;
+    const std::vector<int> colW = AlarmColumnWidths(columns, history, m.bodyW);
+    const int headerTop = r.y() + m.titleH;
+    if (m.headerH > 0)
+        p.fillRect(QRect(bodyX, headerTop, m.bodyW, m.headerH), alt);
+    const auto cellRect = [&](int col, int top, int height) {
+        int x = bodyX;
         for (int c = 0; c < col; ++c) x += colW[std::size_t(c)];
-        return QRect(x, top, colW[std::size_t(col)], kRowH);
+        return QRect(x, top, colW[std::size_t(col)], height);
     };
-    for (int c = 0; c < cols; ++c) {
-        QRect cell = cellRect(c, headerTop);
-        cell.setHeight(kHeaderH);
-        p.setPen(ink);
-        p.drawText(cell.adjusted(4, 0, -2, 0), Qt::AlignLeft | Qt::AlignVCenter,
-                   fontMetrics().elidedText(AlarmColumnHeader(columns[std::size_t(c)]),
-                                            Qt::ElideRight, std::max(1, cell.width() - 6)));
+    if (m.headerH > 0) {
+        for (int c = 0; c < cols; ++c) {
+            QRect cell = cellRect(c, headerTop, m.headerH);
+            p.setPen(ink);
+            p.drawText(cell.adjusted(4, 0, -4, 0),
+                       AlarmColumnAlignment(columns[std::size_t(c)]),
+                       fontMetrics().elidedText(AlarmColumnHeader(columns[std::size_t(c)]),
+                                                Qt::ElideRight, std::max(1, cell.width() - 8)));
+        }
+        // 行表头的那一格就是列标题行的空白处（对侧行号从数据行开始数）。
+        p.setPen(QPen(mid, 1));
+        p.drawLine(r.x() + 1, headerTop + m.headerH, r.right() - 1, headerTop + m.headerH);
     }
-    const int rowsTop = headerTop + kHeaderH;
-    p.setPen(QPen(mid, 1));
-    p.drawLine(r.x() + 1, rowsTop, r.right() - 1, rowsTop);
+    const int rowsTop = headerTop + m.headerH;
 
-    const int maxRows = std::max(0, (r.y() + r.height() - rowsTop - 2) / kRowH);
+    const int maxRows = m.visibleRows;
     const int shown = std::min<int>(static_cast<int>(rows.size()), maxRows);
     if (!m_alarmsValid) {
         p.setPen(disabled);
-        p.drawText(QRect(r.x() + 4, rowsTop, contentW - 8,
+        p.drawText(QRect(bodyX + 4, rowsTop, std::max(1, m.bodyW - 8),
                          std::max(1, r.bottom() - rowsTop - 2)),
                    Qt::AlignCenter | Qt::TextWordWrap,
                    tr("无报警数据（在线预览未连接）"));
@@ -749,16 +816,22 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r)
     }
     if (shown == 0) {
         p.setPen(disabled);
-        p.drawText(QRect(r.x() + 4, rowsTop, contentW - 8,
+        p.drawText(QRect(bodyX + 4, rowsTop, std::max(1, m.bodyW - 8),
                          std::max(1, r.bottom() - rowsTop - 2)),
                    Qt::AlignCenter,
                    history ? tr("无报警事件") : tr("无活动报警"));
         return;
     }
+    // 滚动位置：只有真出现滚动条时才夹（装得下时首行恒 0，调小高度后旧位置
+    // 也不该把唯一一页顶出去）。
+    const int firstRow = m.maxScrollRow > 0
+                             ? std::clamp(m_scroll.value(index, 0), 0, m.maxScrollRow)
+                             : 0;
+    m_scroll[index] = firstRow;   // 画完顺手回写，别让下一次又用旧值
     for (int i = 0; i < shown; ++i) {
-        const HmiAlarmItem& a = rows[std::size_t(i)];
-        const int top = rowsTop + i * kRowH;
-        if (i % 2 != 0) p.fillRect(QRect(r.x() + 1, top, contentW, kRowH), alt);
+        const HmiAlarmItem& a = rows[std::size_t(firstRow + i)];
+        const int top = rowsTop + i * m.rowH;
+        if (i % 2 != 0) p.fillRect(QRect(bodyX, top, m.bodyW, m.rowH), alt);
         QColor stateColor = ink;
         if (history) {
             if (a.event == QLatin1String("raised") || a.event == QLatin1String("autoack"))
@@ -767,14 +840,44 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r)
             if (a.unacked) stateColor = AlarmPriorityColor(a.priority);
             if (a.shadowed) stateColor = disabled;
         }
-        for (int c = 0; c < cols; ++c) {
-            const QRect cell = cellRect(c, top);
-            p.setPen(c == 0 ? stateColor : ink);
-            p.drawText(cell.adjusted(4, 0, -2, 0), Qt::AlignLeft | Qt::AlignVCenter,
-                       fontMetrics().elidedText(
-                           AlarmCellText(a, columns[std::size_t(c)].type, history),
-                           Qt::ElideRight, std::max(1, cell.width() - 6)));
+        if (m.rowHeaderW > 0) {
+            // 行号列：1 基、右对齐、淡一档（对侧行表头就是行号，点它才是"选中行"，
+            // 我们还没有选中行/确认交互，所以只画数字）。
+            p.setPen(disabled);
+            p.drawText(QRect(r.x() + 1, top, m.rowHeaderW - 4, m.rowH),
+                       Qt::AlignRight | Qt::AlignVCenter,
+                       QString::number(firstRow + i + 1));
         }
+        for (int c = 0; c < cols; ++c) {
+            const ladderapp::HmiAlarmColumn& col = columns[std::size_t(c)];
+            const QRect cell = cellRect(c, top, m.rowH);
+            // 字色：列上显式配了颜色就用它，否则第一列（状态）用状态色、其余用墨色。
+            p.setPen(col.color >= 0 ? PaletteColor(col.color)
+                                    : (c == 0 ? stateColor : ink));
+            const QString text = AlarmCellText(a, col, history, e);
+            if (e.wrapMessages && col.type == ladderapp::HmiAlarmColumnType::Message) {
+                // 自动换行：在行内折行，行高不变（行高是显式属性，不按内容撑）。
+                p.drawText(cell.adjusted(4, 1, -4, -1),
+                           AlarmColumnAlignment(col) | Qt::TextWordWrap, text);
+            } else {
+                p.drawText(cell.adjusted(4, 0, -4, 0), AlarmColumnAlignment(col),
+                           fontMetrics().elidedText(text, Qt::ElideRight,
+                                                    std::max(1, cell.width() - 8)));
+            }
+        }
+    }
+    // 滚动条：只在有得滚时出现（AlarmTableLayoutOf 已经算好宽度），槽 + 滑块。
+    if (m.scrollBarW > 0) {
+        const QRect track(r.right() - 1 - m.scrollBarW, rowsTop, m.scrollBarW,
+                          std::max(1, r.bottom() - rowsTop - 1));
+        p.fillRect(track, alt);
+        const int total = static_cast<int>(rows.size());
+        const int thumbH = std::max(12, track.height() * shown / std::max(1, total));
+        const int travel = std::max(0, track.height() - thumbH);
+        const int thumbTop =
+            track.y() + (m.maxScrollRow > 0 ? travel * firstRow / m.maxScrollRow : 0);
+        p.fillRect(QRect(track.x() + 2, thumbTop, std::max(2, track.width() - 4), thumbH),
+                   mid);
     }
 }
 
@@ -863,6 +966,34 @@ void HmiCanvas::mouseReleaseEvent(QMouseEvent* event)
         update();
     }
     QWidget::mouseReleaseEvent(event);
+}
+
+void HmiCanvas::wheelEvent(QWheelEvent* event)
+{
+    // 滚轮只作用于"鼠标底下那张配了滚动条的报警表"：页面本身不滚（画布按页面尺寸
+    // 定死），所以别把事件吞掉当成滚动画面。
+    const QPoint pos = event->position().toPoint();
+    for (int i = 0; i < static_cast<int>(m_page.elements.size()); ++i) {
+        const HmiElement& e = m_page.elements[std::size_t(i)];
+        if (e.type != HmiElementType::AlarmTable || e.scrollBarSize <= 0) continue;
+        if (!ElementRect(e).contains(pos)) continue;
+        const std::vector<HmiAlarmItem> rows = e.alarmHistory
+                                                  ? HmiVisibleEvents(m_events, e)
+                                                  : HmiVisibleAlarms(m_liveAlarms, e);
+        const QRect r = ElementRect(e);
+        const AlarmTableMetrics m = AlarmTableLayoutOf(
+            e, r.width(), r.height(), static_cast<int>(rows.size()));
+        if (m.maxScrollRow <= 0) break;
+        const int steps = event->angleDelta().y() > 0 ? -1 : 1;
+        const int next = AlarmScrollRow(m_scroll.value(i, 0), steps, m.maxScrollRow);
+        if (next != m_scroll.value(i, 0)) {
+            m_scroll[i] = next;
+            update();
+        }
+        event->accept();
+        return;
+    }
+    QWidget::wheelEvent(event);
 }
 
 // ===========================================================================
@@ -1044,16 +1175,53 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_alarmSortDirVar->setPlaceholderText(tr("空 = 升序"));
     m_alarmSortDirVar->setToolTip(
         tr("对侧「排序方向变量」：BOOL，TRUE 升序 / FALSE 降序；读不到按升序。"));
+    // 元素级显示属性（对侧 VisuFbElemAlarmTable 的"显示"面）。横幅不用这些字段，
+    // 刷新时整行隐藏；字段留在结构里，切换元素类型不搬家（与 bannerCriterion 同）。
+    m_showRowHeader = new QCheckBox(tr("显示行表头"), box);
+    m_showRowHeader->setObjectName(QStringLiteral("visuShowRowHeader"));
+    m_showRowHeader->setToolTip(tr("最左边的行号列；关掉与「行表头宽 = 0」同义。"));
+    m_rowHeaderWidth = new QSpinBox(box);
+    m_rowHeaderWidth->setObjectName(QStringLiteral("visuRowHeaderWidth"));
+    m_rowHeaderWidth->setRange(0, 240);
+    m_rowHeaderWidth->setSuffix(tr(" px"));
+    m_showColumnHeader = new QCheckBox(tr("显示列标题"), box);
+    m_showColumnHeader->setObjectName(QStringLiteral("visuShowColumnHeader"));
+    m_rowHeight = new QSpinBox(box);
+    m_rowHeight->setObjectName(QStringLiteral("visuRowHeight"));
+    m_rowHeight->setRange(12, 80);
+    m_rowHeight->setSuffix(tr(" px"));
+    m_scrollBarSize = new QSpinBox(box);
+    m_scrollBarSize->setObjectName(QStringLiteral("visuScrollBarSize"));
+    m_scrollBarSize->setRange(0, 40);
+    m_scrollBarSize->setSpecialValueText(tr("不显示"));
+    m_scrollBarSize->setSuffix(tr(" px"));
+    m_scrollBarSize->setToolTip(
+        tr("行数装不下时的竖直滚动条宽度（滚轮在三行一档）；0 = 不显示。"));
+    m_wrapMessages = new QCheckBox(tr("消息自动换行"), box);
+    m_wrapMessages->setObjectName(QStringLiteral("visuWrapMessages"));
+    m_wrapMessages->setToolTip(
+        tr("消息列在行内折行；行高不随内容变（行高是显式属性），超出的部分裁掉。"));
+    m_dateFormat = new QLineEdit(box);
+    m_dateFormat->setObjectName(QStringLiteral("visuDateFormat"));
+    m_dateFormat->setPlaceholderText(QStringLiteral("MM-dd"));
+    m_dateFormat->setToolTip(tr("时间戳列的日期段（Qt 格式串）；空 = 不显示日期。"));
+    m_timeFormat = new QLineEdit(box);
+    m_timeFormat->setObjectName(QStringLiteral("visuTimeFormat"));
+    m_timeFormat->setPlaceholderText(QStringLiteral("HH:mm:ss"));
+    m_timeFormat->setToolTip(tr("时间戳列的时间段（Qt 格式串）；空 = 不显示时间。"));
     m_alarmColumnsBox = new QGroupBox(tr("列（顺序 = 显示顺序）"), box);
     auto* colBox = new QVBoxLayout(m_alarmColumnsBox);
-    m_alarmColumns = new QTableWidget(0, 3, m_alarmColumnsBox);
+    m_alarmColumns = new QTableWidget(0, 5, m_alarmColumnsBox);
     m_alarmColumns->setObjectName(QStringLiteral("visuAlarmColumns"));
-    m_alarmColumns->setHorizontalHeaderLabels({tr("类型"), tr("标题"), tr("宽度")});
+    m_alarmColumns->setHorizontalHeaderLabels({tr("类型"), tr("标题"), tr("宽"), tr("对齐"),
+                                               tr("颜色")});
     m_alarmColumns->verticalHeader()->setVisible(false);
     m_alarmColumns->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    m_alarmColumns->setColumnWidth(0, 98);
-    m_alarmColumns->setColumnWidth(1, 106);
-    m_alarmColumns->setColumnWidth(2, 52);
+    m_alarmColumns->setColumnWidth(0, 90);
+    m_alarmColumns->setColumnWidth(1, 62);
+    m_alarmColumns->setColumnWidth(2, 46);
+    m_alarmColumns->setColumnWidth(3, 58);
+    m_alarmColumns->setColumnWidth(4, 62);
     m_alarmColumns->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_alarmColumns->setSelectionMode(QAbstractItemView::SingleSelection);
     m_alarmColumns->setFixedHeight(118);
@@ -1086,6 +1254,14 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("优先级"), m_alarmPrioBox);
     form->addRow(tr("排序列变量"), m_alarmSortColumnVar);
     form->addRow(tr("排序方向变量"), m_alarmSortDirVar);
+    form->addRow(tr("行表头"), m_showRowHeader);
+    form->addRow(tr("行表头宽"), m_rowHeaderWidth);
+    form->addRow(tr("列标题"), m_showColumnHeader);
+    form->addRow(tr("行高"), m_rowHeight);
+    form->addRow(tr("滚动条"), m_scrollBarSize);
+    form->addRow(tr("消息换行"), m_wrapMessages);
+    form->addRow(tr("日期格式"), m_dateFormat);
+    form->addRow(tr("时间格式"), m_timeFormat);
     form->addRow(m_alarmColumnsBox);
     form->addRow(tr("X"), m_x);
     form->addRow(tr("Y"), m_y);
@@ -1220,6 +1396,19 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_alarmSortColumnVar, &QLineEdit::textChanged, this,
             [onChange](const QString&) { onChange(); });
     connect(m_alarmSortDirVar, &QLineEdit::textChanged, this,
+            [onChange](const QString&) { onChange(); });
+    connect(m_showRowHeader, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
+    connect(m_rowHeaderWidth, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [onChange](int) { onChange(); });
+    connect(m_showColumnHeader, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
+    connect(m_rowHeight, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [onChange](int) { onChange(); });
+    connect(m_scrollBarSize, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [onChange](int) { onChange(); });
+    connect(m_wrapMessages, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
+    connect(m_dateFormat, &QLineEdit::textChanged, this,
+            [onChange](const QString&) { onChange(); });
+    connect(m_timeFormat, &QLineEdit::textChanged, this,
             [onChange](const QString&) { onChange(); });
     // 优先级窗口永远保持"低 <= 高"（校验只是坏存档的兜底）：改一端就收另一端的界。
     connect(m_alarmPrioFrom, QOverload<int>::of(&QSpinBox::valueChanged), this,
@@ -1499,6 +1688,14 @@ void VisualizationDialog::refreshProperties()
     m_alarmPrioTo->setEnabled(table);
     m_alarmSortColumnVar->setEnabled(table);
     m_alarmSortDirVar->setEnabled(table);
+    m_showRowHeader->setEnabled(table);
+    m_rowHeaderWidth->setEnabled(table);
+    m_showColumnHeader->setEnabled(table);
+    m_rowHeight->setEnabled(table);
+    m_scrollBarSize->setEnabled(table);
+    m_wrapMessages->setEnabled(table);
+    m_dateFormat->setEnabled(table);
+    m_timeFormat->setEnabled(table);
     m_alarmColumnsBox->setEnabled(table);
     if (m_form != nullptr) {
         // 行级隐藏：不把"这条元素用不上"的字段留成可编辑，免得用户以为填了会生效。
@@ -1513,6 +1710,14 @@ void VisualizationDialog::refreshProperties()
         m_form->setRowVisible(m_alarmPrioBox, table);
         m_form->setRowVisible(m_alarmSortColumnVar, table);
         m_form->setRowVisible(m_alarmSortDirVar, table);
+        m_form->setRowVisible(m_showRowHeader, table);
+        m_form->setRowVisible(m_rowHeaderWidth, table);
+        m_form->setRowVisible(m_showColumnHeader, table);
+        m_form->setRowVisible(m_rowHeight, table);
+        m_form->setRowVisible(m_scrollBarSize, table);
+        m_form->setRowVisible(m_wrapMessages, table);
+        m_form->setRowVisible(m_dateFormat, table);
+        m_form->setRowVisible(m_timeFormat, table);
         m_form->setRowVisible(m_alarmColumnsBox, table);
     }
     if (has) {
@@ -1546,6 +1751,14 @@ void VisualizationDialog::refreshProperties()
             m_alarmPrioTo->setValue(e.alarmPriorityTo);
             m_alarmSortColumnVar->setText(QString::fromStdString(e.alarmSortColumnVar));
             m_alarmSortDirVar->setText(QString::fromStdString(e.alarmSortDirVar));
+            m_showRowHeader->setChecked(e.showRowHeader);
+            m_rowHeaderWidth->setValue(e.rowHeaderWidth);
+            m_showColumnHeader->setChecked(e.showColumnHeader);
+            m_rowHeight->setValue(e.rowHeight);
+            m_scrollBarSize->setValue(e.scrollBarSize);
+            m_wrapMessages->setChecked(e.wrapMessages);
+            m_dateFormat->setText(QString::fromStdString(e.dateFormat));
+            m_timeFormat->setText(QString::fromStdString(e.timeFormat));
         }
     } else {
         m_alarmColumns->setRowCount(0);
@@ -1589,6 +1802,19 @@ void VisualizationDialog::appendColumnRow(const ladderapp::HmiAlarmColumn& colum
     width->setRange(0, 2000);
     width->setSpecialValueText(tr("自动"));
     width->setValue(column.width);
+    // 每列的对齐与字色（对侧列属性里逐列可设）；默认 = 左对齐 + 跟表格文字色。
+    auto* align = new QComboBox(m_alarmColumns);
+    align->addItem(tr("左"), 0);
+    align->addItem(tr("中"), 1);
+    align->addItem(tr("右"), 2);
+    align->setCurrentIndex(std::max(0, align->findData(column.align)));
+    auto* color = new QComboBox(m_alarmColumns);
+    color->addItem(tr("默认"), -1);
+    color->addItem(tr("绿"), 0);
+    color->addItem(tr("红"), 1);
+    color->addItem(tr("蓝"), 2);
+    color->addItem(tr("灰"), 3);
+    color->setCurrentIndex(std::max(0, color->findData(column.color)));
     // 先填值再连信号：填值不该被当成用户编辑（否则建表就触发一次写回）。
     const auto edited = [this] {
         if (m_loading) return;
@@ -1600,9 +1826,15 @@ void VisualizationDialog::appendColumnRow(const ladderapp::HmiAlarmColumn& colum
     connect(header, &QLineEdit::textChanged, this, [edited](const QString&) { edited(); });
     connect(width, QOverload<int>::of(&QSpinBox::valueChanged), this,
             [edited](int) { edited(); });
+    connect(align, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [edited](int) { edited(); });
+    connect(color, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [edited](int) { edited(); });
     m_alarmColumns->setCellWidget(row, 0, type);
     m_alarmColumns->setCellWidget(row, 1, header);
     m_alarmColumns->setCellWidget(row, 2, width);
+    m_alarmColumns->setCellWidget(row, 3, align);
+    m_alarmColumns->setCellWidget(row, 4, color);
 }
 
 void VisualizationDialog::setColumnRows(
@@ -1626,6 +1858,10 @@ std::vector<ladderapp::HmiAlarmColumn> VisualizationDialog::columnRows() const
             c.header = header->text().trimmed().toStdString();
         if (auto* width = qobject_cast<QSpinBox*>(m_alarmColumns->cellWidget(r, 2)))
             c.width = width->value();
+        if (auto* align = qobject_cast<QComboBox*>(m_alarmColumns->cellWidget(r, 3)))
+            c.align = align->currentData().toInt();
+        if (auto* color = qobject_cast<QComboBox*>(m_alarmColumns->cellWidget(r, 4)))
+            c.color = color->currentData().toInt();
         cols.push_back(std::move(c));
     }
     return cols;
@@ -1660,6 +1896,14 @@ void VisualizationDialog::applyProperties()
             e.alarmPriorityTo = m_alarmPrioTo->value();
             e.alarmSortColumnVar = m_alarmSortColumnVar->text().trimmed().toStdString();
             e.alarmSortDirVar = m_alarmSortDirVar->text().trimmed().toStdString();
+            e.showRowHeader = m_showRowHeader->isChecked();
+            e.rowHeaderWidth = m_rowHeaderWidth->value();
+            e.showColumnHeader = m_showColumnHeader->isChecked();
+            e.rowHeight = m_rowHeight->value();
+            e.scrollBarSize = m_scrollBarSize->value();
+            e.wrapMessages = m_wrapMessages->isChecked();
+            e.dateFormat = m_dateFormat->text().trimmed().toStdString();
+            e.timeFormat = m_timeFormat->text().trimmed().toStdString();
             applyColumnTable(e);
         }
     } else {

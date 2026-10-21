@@ -1180,6 +1180,10 @@ struct HmiAlarmColumn {
     HmiAlarmColumnType type = HmiAlarmColumnType::State;
     std::string header;   // empty = the type's built-in header
     int width = 0;        // 0 = auto (wider columns take more of the element width)
+    // 每列的对齐与字色（对侧列属性里逐列可设）：align 0 左 / 1 中 / 2 右；
+    // color -1 = 跟表格文字色（深色背景自动反白），0..3 = 元素"颜色"那四个调色板位。
+    int align = 0;
+    int color = -1;
 };
 
 // 报警类过滤（对侧"报警类"选择对话框）：空列表 = 全部类；否则大小写不敏感命中
@@ -1218,6 +1222,23 @@ struct HmiElement {
     int alarmPriorityTo = 255;
     std::string alarmSortColumnVar;
     std::string alarmSortDirVar;
+    // ---- 元素级显示属性（对侧 VisuFbElemAlarmTable 的"显示"面）----
+    // 行表头 = 最左边那列行号；`rowHeaderWidth` 0 与 `showRowHeader` false 同义（都
+    // 等于不要这一列，留两个字段是因为对侧也是"开关 + 宽度"两个属性）。
+    bool showRowHeader = true;
+    int rowHeaderWidth = 28;
+    // 列标题 = 表头那一行。关掉后只留数据行，列宽/顺序照旧（列配置仍然有效）。
+    bool showColumnHeader = true;
+    int rowHeight = 20;       // 12..80（对侧"行高"）
+    int scrollBarSize = 0;    // 0 = 不画滚动条；8..40（对侧"滚动条大小"）
+    // 报警消息自动换行：文字在行内折行，行高不变、超出的部分裁掉（对侧的
+    // "Automatically wrap alarm messages"）。行高由 `rowHeight` 显式给定，所以
+    // 不按内容撑高 —— 撑高会让"行高"这个属性失去意义。
+    bool wrapMessages = false;
+    // 时间戳列的两段格式（QDateTime 语法）。默认 `MM-dd` + `HH:mm:ss`，正好是改造前
+    // 写死的那一段，旧工程渲染不变；空串 = 这一段不显示（只写时间/只写日期）。
+    std::string dateFormat = "MM-dd";
+    std::string timeFormat = "HH:mm:ss";
 };
 // 组过滤串匹配（大小写不敏感）：rowGroup 为空 = 未分组；`__All` 匹配全部，
 // `__none` 只匹配未分组，其余按逗号分隔的组名逐项比较。空串不匹配任何行

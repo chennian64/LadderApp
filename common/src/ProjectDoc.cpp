@@ -3639,6 +3639,16 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                               " 列宽度超出 0..2000";
                         return false;
                     }
+                    if (col.align < 0 || col.align > 2) {
+                        err = at + "的第 " + std::to_string(c + 1) +
+                              " 列对齐无效（0 左 / 1 中 / 2 右）";
+                        return false;
+                    }
+                    if (col.color < -1 || col.color > 3) {
+                        err = at + "的第 " + std::to_string(c + 1) +
+                              " 列颜色超出 -1..3（-1 = 跟表格文字色）";
+                        return false;
+                    }
                     for (std::size_t k = 0; k < c; ++k) {
                         if (e.alarmColumns[k].type == col.type) {
                             err = at + "的列「" +
@@ -3646,6 +3656,24 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                             return false;
                         }
                     }
+                }
+                // 元素级显示属性（对侧"显示"面）：行高与滚动条是像素值，越界会让
+                // 表格整个塌掉；日期/时间格式是自由文本，只防"无限长"。
+                if (e.rowHeight < 12 || e.rowHeight > 80) {
+                    err = at + "的行高超出 12..80";
+                    return false;
+                }
+                if (e.rowHeaderWidth < 0 || e.rowHeaderWidth > 240) {
+                    err = at + "的行表头宽超出 0..240";
+                    return false;
+                }
+                if (e.scrollBarSize != 0 && (e.scrollBarSize < 8 || e.scrollBarSize > 40)) {
+                    err = at + "的滚动条大小超出 8..40（0 = 不显示）";
+                    return false;
+                }
+                if (e.dateFormat.size() > 32 || e.timeFormat.size() > 32) {
+                    err = at + "的日期/时间格式太长（各限 32 个字符）";
+                    return false;
                 }
             } else if (e.type != HmiElementType::Label && TrimAscii(e.var).empty()) {
                 err = at + "没有绑定变量";
@@ -4029,10 +4057,24 @@ nlohmann::json ProjectDoc::ToJson() const {
                                     {"type", HmiAlarmColumnTypeName(col.type)}};
                                 if (!col.header.empty()) cj["header"] = col.header;
                                 if (col.width != 0) cj["width"] = col.width;
+                                if (col.align != 0) cj["align"] = col.align;
+                                if (col.color >= 0) cj["color"] = col.color;
                                 cols.push_back(std::move(cj));
                             }
                             ej["alarmColumns"] = std::move(cols);
                         }
+                        // 显示属性：默认档（行表头 28、列标题开、行高 20、无滚动条、
+                        // 不换行、MM-dd + HH:mm:ss）全部可推导，不落盘 —— 旧工程与
+                        // 未改过显示面的元素字节不变。
+                        if (!e.showRowHeader) ej["showRowHeader"] = false;
+                        if (e.rowHeaderWidth != 28) ej["rowHeaderWidth"] = e.rowHeaderWidth;
+                        if (!e.showColumnHeader) ej["showColumnHeader"] = false;
+                        if (e.rowHeight != 20) ej["rowHeight"] = e.rowHeight;
+
+                        if (e.scrollBarSize != 0) ej["scrollBarSize"] = e.scrollBarSize;
+                        if (e.wrapMessages) ej["wrapMessages"] = true;
+                        if (e.dateFormat != "MM-dd") ej["dateFormat"] = e.dateFormat;
+                        if (e.timeFormat != "HH:mm:ss") ej["timeFormat"] = e.timeFormat;
                     }
                 } else if (e.color != 0) {
                     ej["color"] = e.color;
@@ -4955,6 +4997,10 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                             ReadOptStr(c, "header", col.header);
                             if (!ReadInt(c, "width", 0, col.width, colsPath, err))
                                 return false;
+                            if (!ReadInt(c, "align", 0, col.align, colsPath, err))
+                                return false;
+                            if (!ReadInt(c, "color", -1, col.color, colsPath, err))
+                                return false;
                             el.alarmColumns.push_back(std::move(col));
                         }
                     }
@@ -4977,6 +5023,27 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                         return false;
                     ReadOptStr(e, "alarmSortColumnVar", el.alarmSortColumnVar);
                     ReadOptStr(e, "alarmSortDirVar", el.alarmSortDirVar);
+                    // 显示属性（只对报警表有意义，但读侧不按类型拒绝：切换元素类型时
+                    // 这些字段留在结构里，和 bannerCriterion 的处理一致）。
+                    const auto readFlag = [&](const char* key, bool& dst) {
+                        if (!e.contains(key) || e.at(key).is_null()) return true;
+                        if (!e.at(key).is_boolean()) {
+                            err = p + ".elements." + key + ": must be bool";
+                            return false;
+                        }
+                        dst = e.at(key).get<bool>();
+                        return true;
+                    };
+                    if (!readFlag("showRowHeader", el.showRowHeader)) return false;
+                    if (!readFlag("showColumnHeader", el.showColumnHeader)) return false;
+                    if (!readFlag("wrapMessages", el.wrapMessages)) return false;
+                    if (!ReadInt(e, "rowHeaderWidth", 28, el.rowHeaderWidth, p, err))
+                        return false;
+                    if (!ReadInt(e, "rowHeight", 20, el.rowHeight, p, err)) return false;
+                    if (!ReadInt(e, "scrollBarSize", 0, el.scrollBarSize, p, err))
+                        return false;
+                    ReadOptStr(e, "dateFormat", el.dateFormat);
+                    ReadOptStr(e, "timeFormat", el.timeFormat);
                     page.elements.push_back(std::move(el));
                 }
             }

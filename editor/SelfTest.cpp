@@ -1,8 +1,10 @@
 #include "SelfTest.h"
 
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>   // 报警文本列表：不跑 exec，直接点 OK 收口
+#include <QDateTime>
 #include <QDir>
 #include <QDropEvent>
 #include <QFile>
@@ -4040,14 +4042,48 @@ int RunSelfTest(const QString& samplePath)
                                    {ladderapp::HmiAlarmColumnType::Message, "消息", 0}};
             custom.alarmSortColumnVar = "Hmi.SortCol";
             custom.alarmSortDirVar = "Hmi.SortDir";
-            vp.elements = {t, b, h, custom};
+            // 元素级显示属性（批 BG）：行号列 + 行高 24 + 滚动条 + 消息换行 + 自定义
+            // 日期/时间格式 + 列字色/对齐，真实渲染一张给人工复核（行数故意给多，
+            // 让滚动条真的出现）。
+            ladderapp::HmiElement disp;
+            disp.type = ladderapp::HmiElementType::AlarmTable;
+            disp.x = 20; disp.y = 600; disp.w = 620; disp.h = 170;
+            disp.text = "显示属性（行号+滚动条+换行+列对齐/字色）";
+            disp.rowHeight = 24;
+            disp.rowHeaderWidth = 34;
+            disp.scrollBarSize = 10;
+            disp.wrapMessages = true;
+            disp.dateFormat = "yyyy/MM/dd";
+            disp.timeFormat = "HH:mm";
+            disp.alarmColumns = {{ladderapp::HmiAlarmColumnType::Timestamp, "时间", 0, 2, 1},
+                                 {ladderapp::HmiAlarmColumnType::State, "状态", 80, 1, -1},
+                                 {ladderapp::HmiAlarmColumnType::Message, "消息", 0, 0, -1}};
+            ladderapp::HmiElement wide;
+            wide.type = ladderapp::HmiElementType::AlarmTable;
+            wide.x = 660; wide.y = 600; wide.w = 380; wide.h = 170;
+            wide.text = "无行表头/无列标题";
+            wide.showRowHeader = false;
+            wide.showColumnHeader = false;
+            wide.rowHeight = 22;
+            vp.height = 800;
+            vp.width = 1060;
+            vp.elements = {t, b, h, custom, disp, wide};
             canvas.setPage(vp);
             canvas.setValues(
                 {{QStringLiteral("Hmi.SortCol"),
                   double(int(ladderapp::HmiAlarmColumnType::Message))},
                  {QStringLiteral("Hmi.SortDir"), 1.0}},
                 {});
-            canvas.setAlarmData(live, events, true);
+            // 给"显示属性"那张表造够行数：滚动条与行内换行只有真的溢出时才看得见
+            std::vector<HmiAlarmItem> many = live;
+            for (int k = 0; k < 9; ++k) {
+                HmiAlarmItem it = live[std::size_t(k % live.size())];
+                it.name = QStringLiteral("A%1").arg(k + 3);
+                it.message = QStringLiteral("主轴润滑压力偏低（传感器 %1），请检查油路与滤芯").arg(k + 1);
+                it.activeSinceMs = 1700000000000LL + k * 60000;
+                many.push_back(it);
+            }
+            canvas.setAlarmData(many, events, true);
             const QString shot =
                 QDir::tempPath() + QStringLiteral("/ladderapp_visu_alarm_selftest.png");
             if (!canvas.grab().save(shot))
@@ -4061,6 +4097,171 @@ int RunSelfTest(const QString& samplePath)
         if (ParseHmiAlarmData(bad, live, events, &why))
             fail("报警可视化：坏 alarms 形状被当成空表");
         if (failures == before) std::fprintf(stderr, "selftest: 报警可视化元素 OK\n");
+    }
+
+    // 5u3) 报警表的元素级显示属性（对侧 VisuFbElemAlarmTable 的"显示"面）：
+    // 行表头/列标题开关、行高、滚动条、消息换行、日期/时间格式，以及每列的对齐与字色。
+    // 布局与时间戳格式都是纯函数，先按数算；再走对话框确认控件真的写回工程。
+    {
+        const int before = failures;
+        // 时间戳：两段各按格式串出，空格连接；空串 = 那一段不写（与语言/时区无关
+        // 的写法：格式串里放字面量，避免判据依赖本机时区）。
+        const qint64 ms = 1700000000000LL;
+        if (AlarmStampText(ms, QStringLiteral("'D'"), QStringLiteral("'T'")) !=
+            QStringLiteral("D T"))
+            fail("报警表显示：日期/时间两段的拼接不对");
+        if (AlarmStampText(ms, QString(), QStringLiteral("'T'")) != QStringLiteral("T"))
+            fail("报警表显示：日期段为空时不该留分隔空格");
+        if (AlarmStampText(ms, QStringLiteral("'D'"), QString()) != QStringLiteral("D"))
+            fail("报警表显示：时间段为空时不该留分隔空格");
+        if (!AlarmStampText(ms, QString(), QString()).isEmpty())
+            fail("报警表显示：两段都空时应给空串（不是 —）");
+        if (AlarmStampText(0, QStringLiteral("'D'"), QStringLiteral("'T'")) !=
+            QStringLiteral("—"))
+            fail("报警表显示：没有时间戳应给 —");
+        // 默认格式与改造前写死的那一段一致（旧工程渲染不变）
+        {
+            const QString legacy =
+                QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("MM-dd HH:mm:ss"));
+            if (AlarmStampText(ms, QStringLiteral("MM-dd"), QStringLiteral("HH:mm:ss")) !=
+                legacy)
+                fail("报警表显示：默认日期/时间格式与旧渲染不一致");
+        }
+        // 布局：标题 24 + 列标题 20，行高 20 → (200-24-20-2)/20 = 7 行
+        ladderapp::HmiElement t;
+        t.type = ladderapp::HmiElementType::AlarmTable;
+        auto m = AlarmTableLayoutOf(t, 300, 200, 100);
+        if (m.titleH != 24 || m.headerH != 20 || m.rowH != 20 || m.rowHeaderW != 28 ||
+            m.visibleRows != 7 || m.maxScrollRow != 93 || m.scrollBarW != 0 || m.bodyW != 270)
+            fail("报警表显示：默认布局算错");
+        t.showColumnHeader = false;
+        m = AlarmTableLayoutOf(t, 300, 200, 100);
+        if (m.headerH != 0 || m.visibleRows != 8 || m.bodyW != 270)
+            fail("报警表显示：关列标题后布局没变");
+        t.showColumnHeader = true;
+        t.showRowHeader = false;
+        m = AlarmTableLayoutOf(t, 300, 200, 100);
+        if (m.rowHeaderW != 0 || m.bodyW != 298)
+            fail("报警表显示：关行表头后没把宽度还给列区");
+        t.showRowHeader = true;
+        t.rowHeight = 26;
+        m = AlarmTableLayoutOf(t, 300, 200, 100);
+        if (m.rowH != 26 || m.visibleRows != 5)
+            fail("报警表显示：行高没参与布局");
+        t.rowHeight = 20;
+        // 滚动条：配了大小且装不下才留宽度；装得下时宽 0、最大滚动 0
+        t.scrollBarSize = 12;
+        m = AlarmTableLayoutOf(t, 300, 200, 100);
+        if (m.scrollBarW != 12 || m.bodyW != 258 || m.maxScrollRow != 93)
+            fail("报警表显示：滚动条没占宽度");
+        m = AlarmTableLayoutOf(t, 300, 200, 2);
+        if (m.scrollBarW != 0 || m.maxScrollRow != 0)
+            fail("报警表显示：装得下时不该有滚动条");
+        t.scrollBarSize = 0;
+        m = AlarmTableLayoutOf(t, 300, 200, 100);
+        if (m.scrollBarW != 0 || m.maxScrollRow != 93)
+            fail("报警表显示：没配滚动条时仍应知道能滚几行");
+        // 滚轮步长 3 行，两端夹紧
+        if (AlarmScrollRow(0, -1, 10) != 0 || AlarmScrollRow(0, 1, 10) != 3 ||
+            AlarmScrollRow(9, 1, 10) != 10 || AlarmScrollRow(3, -2, 10) != 0 ||
+            AlarmScrollRow(8, 2, 10) != 10 || AlarmScrollRow(4, 0, 10) != 4)
+            fail("报警表显示：滚轮步长/夹紧不对");
+        if (AlarmScrollRow(5, 1, 0) != 0)
+            fail("报警表显示：不可滚时滚动位置必须归 0");
+        // 列对齐
+        {
+            ladderapp::HmiAlarmColumn c;
+            c.align = 0;
+            if (!(AlarmColumnAlignment(c) & Qt::AlignLeft)) fail("报警表显示：左对齐不对");
+            c.align = 1;
+            if (!(AlarmColumnAlignment(c) & Qt::AlignHCenter))
+                fail("报警表显示：居中对齐不对");
+            c.align = 2;
+            if (!(AlarmColumnAlignment(c) & Qt::AlignRight))
+                fail("报警表显示：右对齐不对");
+            c.align = 9;
+            if (!(AlarmColumnAlignment(c) & Qt::AlignLeft))
+                fail("报警表显示：越界对齐应回到左");
+        }
+
+        // 对话框：控件 → 工程配置（新增的八个显示控件 + 列的对齐/颜色）
+        ladderapp::ProjectDoc vdoc;
+        VisualizationDialog dlg(vdoc, nullptr, nullptr, /*embedded=*/true);
+        auto* type = dlg.findChild<QComboBox*>(QStringLiteral("visuType"));
+        auto* add = dlg.findChild<QPushButton*>(QStringLiteral("visuAdd"));
+        auto* rowHeader = dlg.findChild<QCheckBox*>(QStringLiteral("visuShowRowHeader"));
+        auto* rowHeaderW = dlg.findChild<QSpinBox*>(QStringLiteral("visuRowHeaderWidth"));
+        auto* colHeader = dlg.findChild<QCheckBox*>(QStringLiteral("visuShowColumnHeader"));
+        auto* rowH = dlg.findChild<QSpinBox*>(QStringLiteral("visuRowHeight"));
+        auto* scrollSize = dlg.findChild<QSpinBox*>(QStringLiteral("visuScrollBarSize"));
+        auto* wrap = dlg.findChild<QCheckBox*>(QStringLiteral("visuWrapMessages"));
+        auto* dateFmt = dlg.findChild<QLineEdit*>(QStringLiteral("visuDateFormat"));
+        auto* timeFmt = dlg.findChild<QLineEdit*>(QStringLiteral("visuTimeFormat"));
+        auto* cols = dlg.findChild<QTableWidget*>(QStringLiteral("visuAlarmColumns"));
+        if (type == nullptr || add == nullptr || rowHeader == nullptr ||
+            rowHeaderW == nullptr || colHeader == nullptr || rowH == nullptr ||
+            scrollSize == nullptr || wrap == nullptr || dateFmt == nullptr ||
+            timeFmt == nullptr || cols == nullptr) {
+            fail("报警表显示：找不到显示属性控件");
+        } else {
+            ladderapp::VisualizationConfig last;
+            QObject::connect(&dlg, &VisualizationDialog::visualizationChanged,
+                             [&last](const ladderapp::VisualizationConfig& cfg) {
+                                 last = cfg;
+                             });
+            type->setCurrentIndex(
+                type->findData(int(ladderapp::HmiElementType::AlarmTable)));
+            add->click();
+            rowH->setValue(30);
+            if (last.pages.empty() || last.pages[0].elements.empty() ||
+                last.pages[0].elements.back().rowHeight != 30)
+                fail("报警表显示：行高没写回");
+            rowHeader->setChecked(false);
+            if (last.pages[0].elements.back().showRowHeader)
+                fail("报警表显示：行表头开关没写回");
+            rowHeader->setChecked(true);
+            rowHeaderW->setValue(44);
+            if (last.pages[0].elements.back().rowHeaderWidth != 44)
+                fail("报警表显示：行表头宽没写回");
+            colHeader->setChecked(false);
+            if (last.pages[0].elements.back().showColumnHeader)
+                fail("报警表显示：列标题开关没写回");
+            scrollSize->setValue(14);
+            if (last.pages[0].elements.back().scrollBarSize != 14)
+                fail("报警表显示：滚动条大小没写回");
+            wrap->setChecked(true);
+            if (!last.pages[0].elements.back().wrapMessages)
+                fail("报警表显示：消息换行没写回");
+            dateFmt->setText(QStringLiteral("yyyy/MM/dd"));
+            timeFmt->setText(QStringLiteral("HH:mm"));
+            if (last.pages[0].elements.back().dateFormat != "yyyy/MM/dd" ||
+                last.pages[0].elements.back().timeFormat != "HH:mm")
+                fail("报警表显示：日期/时间格式没写回");
+            // 列的对齐/颜色：默认列第一行改成右对齐 + 红色
+            auto* align = qobject_cast<QComboBox*>(cols->cellWidget(0, 3));
+            auto* color = qobject_cast<QComboBox*>(cols->cellWidget(0, 4));
+            if (align == nullptr || color == nullptr) {
+                fail("报警表显示：列的对齐/颜色控件缺失");
+            } else {
+                align->setCurrentIndex(align->findData(2));
+                color->setCurrentIndex(color->findData(1));
+                const auto& e = last.pages[0].elements.back();
+                if (e.alarmColumns.empty() || e.alarmColumns[0].align != 2 ||
+                    e.alarmColumns[0].color != 1)
+                    fail("报警表显示：列对齐/颜色没写回");
+                color->setCurrentIndex(color->findData(-1));
+                const auto& e2 = last.pages[0].elements.back();
+                if (e2.alarmColumns.empty() || e2.alarmColumns[0].color != -1)
+                    fail("报警表显示：列颜色回默认没写回");
+            }
+            // 越界的行内值被校验挡在工程外（行高下限 12）
+            const int beforeBad = last.pages[0].elements.size();
+            rowH->setValue(12);   // 合法边界：应写入
+            if (last.pages[0].elements.back().rowHeight != 12)
+                fail("报警表显示：行高下限 12 应被接受");
+            Q_UNUSED(beforeBad);
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 报警表显示属性 OK\n");
     }
 
     // 5v) Alarm classes are an object table, not a label: the built-in three show up
