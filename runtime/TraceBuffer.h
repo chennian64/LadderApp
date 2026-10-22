@@ -7,8 +7,9 @@
 //
 // 与 CODESYS Trace 对象的对应关系（最小形态，不做曲线编辑器）：
 //   采样变量表   -> TraceConfig::vars
-//   采样周期     -> TraceConfig::decimation（按**基周期**抽点：每 N 个基周期采一点）
-//   触发条件     -> TraceConfig::triggerVar + triggerEdge（沿 / 电平）
+//   采样周期     -> TraceConfig::decimation（按**本 Trace 的节拍**抽点：未绑任务时是基周期，
+//                   绑了任务时是该任务的激活次数 —— 节拍由引擎给，见 RuntimeEngine）
+//   触发条件     -> TraceConfig::triggerVar + triggerEdge（沿 / 电平），或 triggerExpr（BOOL 表达式）
 //   触发位置     -> TraceConfig::postTrigger（触发后再采多少点自动停；0 = 一直记）
 //   记录长度     -> TraceConfig::capacity（环形，超了丢最旧的）
 //
@@ -20,8 +21,17 @@
 //         sample including the first one, so arming while the condition already holds
 //         triggers immediately. "equal" compares with a tolerance (0 = exact) because
 //         floating-point equality without one has no stable meaning.
+//   expression (triggerExpr):          a BOOL expression. Same rule as a level: the first
+//         sample where it is true fires. The caller evaluates it (this module stays free of
+//         the expression engine) and passes 1/0/NaN.
 //
-// 刻意不做：多采样率（对侧 Trace 也只按一个任务/一个采样率记）、离线文件格式（先给 CSV）。
+// Hysteresis (triggerHysteresis) turns the single-shot latch into a scope "Normal" mode:
+// once triggered, the condition must first leave the release band (above: v <= level - h,
+// below: v >= level + h, equal: |v-level| > tol + h, expression: false) before the next
+// hold re-triggers and moves triggerCycle. 0 keeps the pre-BJ behaviour (latched once per
+// arm), which also means old projects behave exactly as before.
+//
+// 刻意不做：离线采样文件格式（先给 CSV）、把采样点写进工程。
 #include <cstddef>
 #include <deque>
 #include <string>
@@ -45,18 +55,24 @@ const char* TraceEdgeName(TraceEdge e);
 bool TraceEdgeFromName(const std::string& s, TraceEdge& out);
 
 struct TraceConfig {
+    std::string task;                // 绑定的任务名（空 = 每个扫描周期采样）
     std::vector<std::string> vars;   // 采样变量名（列序即这个序）
-    int decimation = 1;              // 每 N 个基周期采一点（1 = 每拍都采）
+    int decimation = 1;              // 每 N 个节拍采一点（1 = 每拍都采）
     std::size_t capacity = 1024;     // 环形容量（采样点个数）
     std::string triggerVar;          // 空 = 无触发
     TraceEdge triggerEdge = TraceEdge::Rising;
+    std::string triggerExpr;         // 非空 = 表达式触发（调用方求值后传 1/0/NaN）
     double triggerLevel = 0.0;       // threshold for Above/Below/Equal
     double triggerTolerance = 0.0;   // equality tolerance (>= 0); 0 = exact
+    double triggerHysteresis = 0.0;  // release margin; 0 = one shot per arm
     int postTrigger = 0;             // 触发后再采多少点停（0 = 不停，记到满/手动停）
 };
 
 struct TracePoint {
-    long long cycle = 0;              // 采样时的基周期序号（0 基，单调）
+    // Sampling tick: the base-cycle number when the trace is not bound to a task, or the
+    // activation count of its task when it is. Points from two traces are only comparable
+    // through uptimeUs, not through this field.
+    long long cycle = 0;
     long long uptimeUs = 0;           // 采样时刻（相对启动，μs）
     std::vector<double> values;       // 与 TraceConfig::vars 同序
 };
@@ -80,14 +96,16 @@ public:
     bool Triggered() const { return triggered_; }
     long long TriggerCycle() const { return triggerCycle_; }
 
-    // 这一拍该不该采（抽点判据；唯一出处，引擎与测试同一份）
-    bool ShouldSample(long long cycle) const;
+    // 这一拍该不该采（抽点判据；唯一出处，引擎与测试同一份）。
+    // tick = 本 Trace 自己的节拍序号：未绑任务是基周期号，绑了任务是该任务的激活次数。
+    bool ShouldSample(long long tick) const;
 
     // 推一个采样点。values 不足时按 0 补齐、多余截断（不静默丢整点）。
-    // triggerValue = 触发变量的当前值（无触发变量时忽略）。Pass NaN when the variable
-    // could not be read: NaN is neither 0 nor an edge, and must never satisfy a level.
+    // triggerValue = 触发条件的当前值：变量触发时是变量值；表达式触发时调用方传
+    // 1（真）/ 0（假）。Pass NaN when the variable could not be read (or the expression
+    // could not be evaluated): NaN is neither 0 nor an edge, and must never satisfy a level.
     // 返回 true = 这一点真的进了缓冲（未 arm / 已采满停 都返回 false）。
-    bool Push(long long cycle, long long uptimeUs, std::vector<double> values,
+    bool Push(long long tick, long long uptimeUs, std::vector<double> values,
               double triggerValue);
 
     std::size_t Size() const { return points_.size(); }

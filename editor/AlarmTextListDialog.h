@@ -21,10 +21,19 @@ class AlarmTextListDialog : public QDialog
     Q_OBJECT
 public:
     AlarmTextListDialog(const QString& groupName, const ladderapp::AlarmTextList& list,
-                        const QStringList& alarmNames, QWidget* parent = nullptr);
+                        const QStringList& alarmNames, QWidget* parent = nullptr,
+                        const QString& objectName = QString());
 
     // 点「确定」之后的列表（取消时是构造时的原样）。
     ladderapp::AlarmTextList TextList() const { return m_list; }
+    // 共享对象名（空 = 只属于这个组的内嵌表）。填名字即"编辑/新建一个项目级文本列表
+    // 对象"，由宿主决定是新建还是改已有对象。
+    QString ObjectName() const;
+
+    // 给选中的报警加一条附加消息（对侧 ##<报警ID>##_<n> 的下一列）。公开给自检用。
+    bool AddAdditionalMessage(QString* why = nullptr);
+    // 当前选中的行 ID（没有选中 = 空）。
+    QString SelectedId() const;
 
     // 加一种附加语言；重复（含与缺省语言相同）或为空时返回 false 并给出原因。
     // 公开是为了自检不用经过模态输入框。
@@ -45,6 +54,7 @@ private:
     ladderapp::AlarmTextList m_list;
     QStringList m_alarmNames;
     QLineEdit* m_defaultLang{nullptr};
+    QLineEdit* m_objectName{nullptr};
     QComboBox* m_language{nullptr};
     QTableWidget* m_table{nullptr};
     QLabel* m_status{nullptr};

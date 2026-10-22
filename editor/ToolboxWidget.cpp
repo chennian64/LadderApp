@@ -77,6 +77,11 @@ const LdItem kLdRung[] = {
 const LdItem kLdBit[] = {
     {QT_TRANSLATE_NOOP("QObject", "常开触点"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 常开"), 0x21, "contact_no"},
     {QT_TRANSLATE_NOOP("QObject", "常闭触点"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 常闭"), 0x47, "contact_nc"},
+    // CODESYS 工具箱的 ContactParallel / ContactParallelNegated：以选中触点为锚点
+    // 在**下方**并接一条触点支路。上方变体（0x122）只在 LD/FBD 菜单里 —— 对侧工具
+    // 箱同样只有向下的两个，不在这里重复摆。
+    {QT_TRANSLATE_NOOP("QObject", "并联常开触点"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 在选中触点下方并接一个常开触点"), 0x123, "branch"},
+    {QT_TRANSLATE_NOOP("QObject", "并联常闭触点"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 在选中触点下方并接一个常闭触点"), 0x13C, "branch"},
     {QT_TRANSLATE_NOOP("QObject", "上升沿触点"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 上升沿触点"), 0x92, "contact_edge_up"},
     {QT_TRANSLATE_NOOP("QObject", "下降沿触点"), QT_TRANSLATE_NOOP("QObject", "位逻辑 · 下降沿触点"), 0x93, "contact_edge_dn"},
     {QT_TRANSLATE_NOOP("QObject", "线圈"), QT_TRANSLATE_NOOP("QObject", "输出线圈"), 0x22, "coil"},
@@ -112,6 +117,9 @@ const LdItem kLdCompare[] = {
 };
 const LdItem kLdMath[] = {
     {QT_TRANSLATE_NOOP("QObject", "ADD 加"), QT_TRANSLATE_NOOP("QObject", "加法"), 0x2c, "math_add"},
+    // CODESYS 工具箱的 Add3（与 And3/Or3 同款）：同一个可扩展输入框，插入时就带
+    // 三个输入行。对侧靠图标区分 2/3 输入，文本树里只能把"3 输入"写进名字。
+    {QT_TRANSLATE_NOOP("QObject", "ADD 加（3 输入）"), QT_TRANSLATE_NOOP("QObject", "加法（插入即带三个输入）"), 0x13F, "math_add"},
     {QT_TRANSLATE_NOOP("QObject", "SUB 减"), QT_TRANSLATE_NOOP("QObject", "减法"), 0x2d, "math_sub"},
     {QT_TRANSLATE_NOOP("QObject", "MUL 乘"), QT_TRANSLATE_NOOP("QObject", "乘法"), 0x2e, "math_mul"},
     {QT_TRANSLATE_NOOP("QObject", "DIV 除"), QT_TRANSLATE_NOOP("QObject", "除法"), 0x2f, "math_div"},
@@ -121,7 +129,9 @@ const LdItem kLdMath[] = {
 };
 const LdItem kLdWord[] = {
     {QT_TRANSLATE_NOOP("QObject", "AND 与"), QT_TRANSLATE_NOOP("QObject", "按位与"), 0x98, "gate_and"},
+    {QT_TRANSLATE_NOOP("QObject", "AND 与（3 输入）"), QT_TRANSLATE_NOOP("QObject", "按位与（插入即带三个输入）"), 0x13D, "gate_and"},
     {QT_TRANSLATE_NOOP("QObject", "OR 或"), QT_TRANSLATE_NOOP("QObject", "按位或"), 0x99, "gate_or"},
+    {QT_TRANSLATE_NOOP("QObject", "OR 或（3 输入）"), QT_TRANSLATE_NOOP("QObject", "按位或（插入即带三个输入）"), 0x13E, "gate_or"},
     {QT_TRANSLATE_NOOP("QObject", "XOR 异或"), QT_TRANSLATE_NOOP("QObject", "按位异或"), 0x9a, "gate_xor"},
     {QT_TRANSLATE_NOOP("QObject", "NOT 取反"), QT_TRANSLATE_NOOP("QObject", "逻辑取反（0/1）"), 0x9b, "gate_not"},
 };
@@ -131,6 +141,11 @@ const LdItem kLdWord[] = {
 // 元件，故从工具箱移除。要重新提供需先补 ProcessMenu 分支 + 对话框 + 运行期语义。
 const LdItem kLdData[] = {
     {QT_TRANSLATE_NOOP("QObject", "查表 LUT"), QT_TRANSLATE_NOOP("QObject", "查找表"), 0x3f, "data"},
+};
+// 数据转换：CODESYS 工具箱的 ConversionBox（框体标题由源/目标类型拼成
+// <源>_TO_<目标>）。与 MOVE 同形（EN/IN、ENO/OUT），插入后双击框体选类型。
+const LdItem kLdConv[] = {
+    {QT_TRANSLATE_NOOP("QObject", "类型转换框"), QT_TRANSLATE_NOOP("QObject", "把 IN 按目标类型转换后写入 OUT"), 0x140, "types"},
 };
 const LdItem kLdShift[] = {
     {QT_TRANSLATE_NOOP("QObject", "SHL 左移"), QT_TRANSLATE_NOOP("QObject", "位左移"), 0x94, "shift"},
@@ -602,7 +617,8 @@ void ToolboxWidget::buildTree()
     for (const auto& it : kLdMath) addLd(math, it);
     auto* data = addGroup(basic, tr("数据处理"), "data");
     for (const auto& it : kLdData) addLd(data, it);
-    addGroup(basic, tr("数据转换"), "data");
+    auto* conv = addGroup(basic, tr("数据转换"), "data");
+    for (const auto& it : kLdConv) addLd(conv, it);
     auto* shift = addGroup(basic, tr("数据移位"), "shift");
     for (const auto& it : kLdShift) addLd(shift, it);
     addGroup(basic, tr("日期和时间"), "ext_clock");

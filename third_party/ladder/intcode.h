@@ -120,6 +120,10 @@ constexpr int INT_SET_VARIABLE_TO_REAL = 130;   // name1 := literal(Real)
 constexpr int INT_SET_VARIABLE_FADD = 131, INT_SET_VARIABLE_FSUB = 132,
               INT_SET_VARIABLE_FMUL = 133, INT_SET_VARIABLE_FDIV = 134;
 constexpr int INT_SET_VARIABLE_TO_FVAR = 138;   // name1 := name2（浮点拷贝，保持实型）
+// 类型转换（编号 = ir::OP_ITOR / OP_RTOI，见 common/IrModel.hpp）：ELEM_CONV 用。
+// 梯形图没有"声明宽度收尾"的 Op，所以整→整只做拷贝（见 intcode.cpp 的 ELEM_CONV）。
+constexpr int INT_CONVERT_INT_TO_REAL = 140;    // vars[n1] := (double)vars[n2]
+constexpr int INT_CONVERT_REAL_TO_INT = 141;    // vars[n1] := trunc(vars[n2])
 #if !defined(INTCODE_H_CONSTANTS_ONLY)
     struct IntOp {
         int         op;

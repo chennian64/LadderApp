@@ -76,6 +76,8 @@ signals:
     void symbolsRequested();         // 符号配置节点 → 对外导出符号页签
     // 产品面三件（配置进工程，状态在设备）
     void alarmsRequested();          // 报警配置节点 → 报警定义页签
+    // 共享文本列表对象（对侧 Application 下的 TextList 节点）：按对象名打开编辑
+    void alarmTextListRequested(const QString& name);
     void recipesRequested();         // 配方节点 → 配方页签
     void visualizationRequested();   // 可视化节点 → 画面页签
     void traceRequested();           // Trace 节点 → 设备管理器 Trace 页

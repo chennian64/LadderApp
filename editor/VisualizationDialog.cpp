@@ -4,6 +4,7 @@
 #include <QBuffer>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDateTime>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -18,6 +19,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
@@ -522,6 +524,26 @@ Qt::Alignment AlarmColumnAlignment(const ladderapp::HmiAlarmColumn& column)
     }
 }
 
+int AlarmRowHitTest(const HmiElement& element, const QRect& box, const QPoint& pos,
+                    int rowCount, int firstRow)
+{
+    if (rowCount <= 0 || box.isEmpty()) return -1;
+    const AlarmTableMetrics m =
+        AlarmTableLayoutOf(element, box.width(), box.height(), rowCount);
+    if (m.visibleRows <= 0) return -1;
+    const int rowsTop = box.y() + m.titleH + m.headerH;
+    const int left = box.x() + 1 + m.rowHeaderW;
+    // 行表头（行号格）也算这一行：对侧就是点行号选行。
+    const int right = left + std::max(1, m.bodyW);
+    if (pos.x() < left || pos.x() >= right) return -1;
+    if (pos.y() < rowsTop || pos.y() >= rowsTop + m.visibleRows * m.rowH) return -1;
+    const int row = (pos.y() - rowsTop) / m.rowH;
+    if (row < 0 || row >= m.visibleRows) return -1;
+    const int absolute = firstRow + row;
+    if (absolute < 0 || absolute >= rowCount) return -1;
+    return absolute;
+}
+
 QRect HmiImageTargetRect(const QRect& box, const QSize& imageSize, int mode)
 {
     if (box.isEmpty() || imageSize.width() <= 0 || imageSize.height() <= 0) return QRect();
@@ -625,6 +647,9 @@ void HmiCanvas::setPage(const HmiPage& page)
     // 必须清掉（同一页内的属性编辑要保留滚动位置，所以按页名判而不是每次清）。
     if (m_page.name != page.name) {
         m_scroll.clear();
+        m_alarmSel.clear();
+        m_drawnRows.clear();
+        m_drawnFirstRow.clear();
         m_pressed = -1;
         // 趋势采样也按页清：不同页面的同名变量不是同一条曲线（窗口/量程都可能不同）。
         m_trend.clear();
@@ -769,6 +794,16 @@ int HmiCanvas::HitTest(const QPoint& pos) const
     return -1;
 }
 
+int HmiCanvas::AlarmRowAt(int index, const QPoint& pos) const
+{
+    if (index < 0 || index >= static_cast<int>(m_page.elements.size())) return -1;
+    const auto rows = m_drawnRows.constFind(index);
+    if (rows == m_drawnRows.constEnd()) return -1;   // 还没画过（没数据）
+    const HmiElement& e = m_page.elements[std::size_t(index)];
+    return AlarmRowHitTest(e, ElementRect(e), pos, static_cast<int>(rows->size()),
+                           m_drawnFirstRow.value(index, 0));
+}
+
 QColor HmiCanvas::InkColor() const
 {
     const QString bg1 = QString::fromStdString(m_page.background);
@@ -909,6 +944,17 @@ void HmiCanvas::paintEvent(QPaintEvent*)
                                             : QString::fromStdString(e.text);
                 p.drawText(r, Qt::AlignCenter,
                            fontMetrics().elidedText(caption, Qt::ElideRight, r.width() - 10));
+                // 编辑期给跳转按钮加个角标：不然它和普通按钮长得一模一样，
+                // 想找"谁能回主页"只能一个个点属性面板。
+                if (m_editing && !e.page.empty()) {
+                    QFont f = font();
+                    f.setPointSizeF(std::max(6.0, font().pointSizeF() - 2));
+                    p.setFont(f);
+                    p.setPen(Qt::white);
+                    p.drawText(r.adjusted(0, 2, -4, 0), Qt::AlignRight | Qt::AlignTop,
+                               QStringLiteral("▸"));
+                    p.setFont(font());
+                }
                 break;
             }
             case HmiElementType::Numeric: {
@@ -1107,6 +1153,8 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
     const int maxRows = m.visibleRows;
     const int shown = std::min<int>(static_cast<int>(rows.size()), maxRows);
     if (!m_alarmsValid) {
+        m_drawnRows.remove(index);
+        m_drawnFirstRow.remove(index);
         p.setPen(disabled);
         p.drawText(QRect(bodyX + 4, rowsTop, std::max(1, m.bodyW - 8),
                          std::max(1, r.bottom() - rowsTop - 2)),
@@ -1115,6 +1163,8 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
         return;
     }
     if (shown == 0) {
+        m_drawnRows.remove(index);
+        m_drawnFirstRow.remove(index);
         p.setPen(disabled);
         p.drawText(QRect(bodyX + 4, rowsTop, std::max(1, m.bodyW - 8),
                          std::max(1, r.bottom() - rowsTop - 2)),
@@ -1128,10 +1178,26 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
                              ? std::clamp(m_scroll.value(index, 0), 0, m.maxScrollRow)
                              : 0;
     m_scroll[index] = firstRow;   // 画完顺手回写，别让下一次又用旧值
+    // 命中测试照这份画出来的行走（排序变量在轮询，重算可能得到另一组行）。
+    m_drawnRows[index] = rows;
+    m_drawnFirstRow[index] = firstRow;
+    const QString selName = m_alarmSel.value(index);
+    const int selRow = selName.isEmpty() ? -1 : [&] {
+        for (size_t k = 0; k < rows.size(); ++k)
+            if (rows[k].name == selName) return static_cast<int>(k);
+        return -1;
+    }();
     for (int i = 0; i < shown; ++i) {
         const HmiAlarmItem& a = rows[std::size_t(firstRow + i)];
         const int top = rowsTop + i * m.rowH;
         if (i % 2 != 0) p.fillRect(QRect(bodyX, top, m.bodyW, m.rowH), alt);
+        if (firstRow + i == selRow) {
+            // 选中行：整行淡色铺底（连行号格一起），文字仍按原色画 —— 反白会把
+            // 状态色（等级色）吃掉，而等级色正是操作员最先要看的东西。
+            QColor sel = palette().color(QPalette::Highlight);
+            sel.setAlpha(70);
+            p.fillRect(QRect(r.x() + 1, top, m.rowHeaderW + m.bodyW, m.rowH), sel);
+        }
         QColor stateColor = ink;
         if (history) {
             if (a.event == QLatin1String("raised") || a.event == QLatin1String("autoack"))
@@ -1141,8 +1207,7 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
             if (a.shadowed) stateColor = disabled;
         }
         if (m.rowHeaderW > 0) {
-            // 行号列：1 基、右对齐、淡一档（对侧行表头就是行号，点它才是"选中行"，
-            // 我们还没有选中行/确认交互，所以只画数字）。
+            // 行号列：1 基、右对齐、淡一档（对侧行表头就是行号，点它也是选行）。
             p.setPen(disabled);
             p.drawText(QRect(r.x() + 1, top, m.rowHeaderW - 4, m.rowH),
                        Qt::AlignRight | Qt::AlignVCenter,
@@ -1224,6 +1289,18 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
         return;
     }
     const HmiElement& e = m_page.elements[std::size_t(hit)];
+    if (!m_editing && e.type == HmiElementType::AlarmTable) {
+        // 选中行：只是看的状态（点一下高亮一行，双击确认）。点表格空白处 = 取消选择。
+        const int row = AlarmRowAt(hit, event->pos());
+        const auto rows = m_drawnRows.constFind(hit);
+        if (row < 0 || rows == m_drawnRows.constEnd() ||
+            row >= static_cast<int>(rows->size())) {
+            m_alarmSel.remove(hit);
+        } else {
+            m_alarmSel[hit] = (*rows)[std::size_t(row)].name;
+        }
+        update();
+    }
     if (!m_editing && e.type == HmiElementType::Button && !e.var.empty()) {
         const QString var = QString::fromStdString(e.var);
         if (e.buttonToggle) {
@@ -1236,10 +1313,86 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
             emit buttonHeld(var, true);
         }
     }
+    // 跳转放在写值后面：写值请求已经发出去，切换画面不会把它撤掉（对侧"按钮同时
+    // 置位并切页"是常见用法）。
+    if (!m_editing && e.type == HmiElementType::Button && !e.page.empty())
+        emit pageJumpRequested(QString::fromStdString(e.page));
     m_dragIndex = hit;
     m_dragRect = ElementRect(e);
     m_dragOffset = event->pos() - m_dragRect.topLeft();
     update();
+}
+
+void HmiCanvas::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    if (m_editing || event->button() != Qt::LeftButton) {
+        QWidget::mouseDoubleClickEvent(event);
+        return;
+    }
+    const int hit = HitTest(event->pos());
+    if (hit < 0 || m_page.elements[std::size_t(hit)].type != HmiElementType::AlarmTable) {
+        QWidget::mouseDoubleClickEvent(event);
+        return;
+    }
+    const int row = AlarmRowAt(hit, event->pos());
+    if (row < 0) return;   // 双击空白处不当成"确认全部"
+    const auto rows = m_drawnRows.constFind(hit);
+    if (rows == m_drawnRows.constEnd() || row >= static_cast<int>(rows->size())) return;
+    const QString name = (*rows)[std::size_t(row)].name;
+    if (name.isEmpty()) return;
+    m_alarmSel[hit] = name;
+    update();
+    emit alarmAckRequested(QStringList{name});
+}
+
+void HmiCanvas::contextMenuEvent(QContextMenuEvent* event)
+{
+    if (m_editing) {
+        QWidget::contextMenuEvent(event);
+        return;
+    }
+    const int hit = HitTest(event->pos());
+    if (hit < 0 || m_page.elements[std::size_t(hit)].type != HmiElementType::AlarmTable) {
+        QWidget::contextMenuEvent(event);
+        return;
+    }
+    const int row = AlarmRowAt(hit, event->pos());
+    if (row >= 0) {
+        const auto rows = m_drawnRows.constFind(hit);
+        if (rows != m_drawnRows.constEnd() && row < static_cast<int>(rows->size()))
+            m_alarmSel[hit] = (*rows)[std::size_t(row)].name;
+    }
+    showAlarmMenu(hit, event->globalPos());
+    event->accept();
+}
+
+void HmiCanvas::showAlarmMenu(int index, const QPoint& globalPos)
+{
+    const auto rows = m_drawnRows.constFind(index);
+    const bool hasRows = rows != m_drawnRows.constEnd() && !rows->empty();
+    const QString selected = m_alarmSel.value(index);
+    QMenu menu(this);
+    QAction* one = menu.addAction(tr("确认选中行"));
+    one->setEnabled(hasRows && !selected.isEmpty());
+    QAction* all = menu.addAction(tr("确认本表全部报警"));
+    all->setEnabled(hasRows);
+    menu.addSeparator();
+    QAction* clear = menu.addAction(tr("清除选择"));
+    clear->setEnabled(!selected.isEmpty());
+    QAction* picked = menu.exec(globalPos);
+    if (picked == nullptr) return;
+    if (picked == one) {
+        if (!selected.isEmpty()) emit alarmAckRequested(QStringList{selected});
+        return;
+    }
+    if (picked == all) {
+        emit alarmAckAllRequested();
+        return;
+    }
+    if (picked == clear) {
+        m_alarmSel.remove(index);
+        update();
+    }
 }
 
 void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
@@ -1664,6 +1817,9 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     // ---- 按钮动作与趋势窗口 ----
     m_buttonToggle = new QCheckBox(tr("点击翻转（不勾 = 按下置位 / 释放复位）"), box);
     m_buttonToggle->setObjectName(QStringLiteral("visuButtonToggle"));
+    m_jumpPage = new QComboBox(box);
+    m_jumpPage->setObjectName(QStringLiteral("visuButtonPage"));
+    m_jumpPage->setToolTip(tr("点击按钮后切换到这个画面（「（不跳转）」= 只写变量）。"));
     m_trendWindow = new QSpinBox(box);
     m_trendWindow->setObjectName(QStringLiteral("visuTrendWindow"));
     m_trendWindow->setRange(5, 3600);
@@ -1724,6 +1880,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("时间格式"), m_timeFormat);
     form->addRow(tr("图片"), m_imageBox);
     form->addRow(tr("按钮动作"), m_buttonToggle);
+    form->addRow(tr("跳转画面"), m_jumpPage);
     form->addRow(tr("趋势窗口"), m_trendWindow);
     form->addRow(m_alarmColumnsBox);
     form->addRow(tr("X"), m_x);
@@ -1874,6 +2031,15 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
                                          });
             });
 
+    // 按钮跳转画面：只是切页，不动工程（编辑期的 m_page 由页面下拉同步）。
+    connect(m_canvas, &HmiCanvas::pageJumpRequested, this,
+            [this](const QString& page) { jumpToPage(page); });
+    // 报警确认：双击一行 = 确认这一条；右键菜单"确认本表全部报警" = all。
+    connect(m_canvas, &HmiCanvas::alarmAckRequested, this,
+            [this](const QStringList& names) { ackAlarms(names, false); });
+    connect(m_canvas, &HmiCanvas::alarmAckAllRequested, this,
+            [this] { ackAlarms(QStringList(), true); });
+
     // Property edits apply immediately; the guard keeps rebuild() from echoing.
     const auto onChange = [this] {
         if (!m_loading) applyProperties();
@@ -1912,6 +2078,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_alarmMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [onChange](int) { onChange(); });
     connect(m_bannerCriterion, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [onChange](int) { onChange(); });
+    connect(m_jumpPage, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [onChange](int) { onChange(); });
     connect(m_alarmClasses, &QLineEdit::textChanged, this,
             [onChange](const QString&) { onChange(); });
@@ -2067,6 +2235,7 @@ void VisualizationDialog::refreshPages(int select)
     m_loading = false;
     m_page = m_pages->currentIndex() >= 0 ? m_pages->currentIndex() : 0;
     m_selected = -1;
+    refreshJumpPages();
     m_loading = true;
     m_pageW->setValue(Page().width);
     m_pageH->setValue(Page().height);
@@ -2175,8 +2344,11 @@ void VisualizationDialog::renamePage()
             return;
         }
     }
-    page.name = name.toStdString();
+    // 改名必须同步所有按钮的跳转目标，否则一次改名就让按钮变成悬空引用（下一拍
+    // commit 直接被校验拒绝，现场表现为"改个名就存不进去了"）。
+    ladderapp::RenameHmiPage(m_cfg, m_page, name.toStdString());
     refreshPages(m_page);
+    refreshProperties();
     commit();
 }
 
@@ -2187,6 +2359,23 @@ void VisualizationDialog::removePage()
         return;
     }
     const QString name = QString::fromStdString(Page().name);
+    // 还有按钮跳转过来就不让删：删掉之后那些按钮点了什么都不发生，而"哪个按钮死了"
+    // 只能在别的画面里一个个翻。这里点名位置，让用户先去改目标。
+    std::vector<std::string> where;
+    const int refs = ladderapp::HmiPageIncomingRefs(m_cfg, m_page, &where);
+    if (refs > 0) {
+        QStringList lines;
+        for (size_t i = 0; i < where.size() && i < 8; ++i)
+            lines << QString::fromStdString(where[i]);
+        if (static_cast<int>(where.size()) > 8) lines << tr("…");
+        QMessageBox::warning(
+            this, tr("删除画面"),
+            tr("画面「%1」还有 %2 个按钮跳转过来，先改掉这些按钮的跳转目标：\n%3")
+                .arg(name)
+                .arg(refs)
+                .arg(lines.join(QStringLiteral("\n"))));
+        return;
+    }
     if (QMessageBox::question(this, tr("删除画面"),
                               tr("删除画面「%1」及其 %2 个元素？")
                                   .arg(name)
@@ -2197,6 +2386,21 @@ void VisualizationDialog::removePage()
         m_page = static_cast<int>(m_cfg.pages.size()) - 1;
     refreshPages(m_page);
     commit();
+}
+
+void VisualizationDialog::refreshJumpPages()
+{
+    if (m_jumpPage == nullptr) return;
+    const QSignalBlocker block(m_jumpPage);
+    m_jumpPage->clear();
+    m_jumpPage->addItem(tr("（不跳转）"), QString());
+    const QString self = QString::fromStdString(Page().name);
+    for (const auto& p : m_cfg.pages) {
+        const QString n = QString::fromStdString(p.name);
+        // 自己跳自己不提供（校验也拒绝）：点了什么都不发生，等于坏按钮。
+        if (n.compare(self, Qt::CaseInsensitive) == 0) continue;
+        m_jumpPage->addItem(n, n);
+    }
 }
 
 void VisualizationDialog::refreshProperties()
@@ -2248,6 +2452,7 @@ void VisualizationDialog::refreshProperties()
     m_alarmColumnsBox->setEnabled(table);
     m_imageBox->setEnabled(imageEl);
     m_buttonToggle->setEnabled(button);
+    m_jumpPage->setEnabled(button);
     m_trendWindow->setEnabled(trend);
     if (m_form != nullptr) {
         // 行级隐藏：不把"这条元素用不上"的字段留成可编辑，免得用户以为填了会生效。
@@ -2257,6 +2462,7 @@ void VisualizationDialog::refreshProperties()
         m_form->setRowVisible(m_color, usesColor);
         m_form->setRowVisible(m_imageBox, imageEl);
         m_form->setRowVisible(m_buttonToggle, button);
+        m_form->setRowVisible(m_jumpPage, button);
         m_form->setRowVisible(m_trendWindow, trend);
         m_form->setRowVisible(m_alarmFilter, alarm);
         m_form->setRowVisible(m_alarmMode, alarm);
@@ -2295,7 +2501,18 @@ void VisualizationDialog::refreshProperties()
             const int mode = m_imageMode->findData(e.imageMode);
             m_imageMode->setCurrentIndex(mode < 0 ? 0 : mode);
         }
-        if (button) m_buttonToggle->setChecked(e.buttonToggle);
+        if (button) {
+            m_buttonToggle->setChecked(e.buttonToggle);
+            const QString target = QString::fromStdString(e.page);
+            int idx = m_jumpPage->findData(target);
+            if (idx < 0 && !target.isEmpty()) {
+                // 目标画面已经不在了（坏存档/刚删页）：把它当成一条独立条目显示出来，
+                // 不要静默退化成"（不跳转）"——那样下一次 apply 就把用户配的跳转抹掉了。
+                m_jumpPage->addItem(target, target);
+                idx = m_jumpPage->count() - 1;
+            }
+            m_jumpPage->setCurrentIndex(idx < 0 ? 0 : idx);
+        }
         if (trend) m_trendWindow->setValue(std::clamp(e.trendWindow, 5, 3600));
         if (alarm) {
             m_alarmFilter->setText(QString::fromStdString(e.alarmFilter));
@@ -2522,7 +2739,10 @@ void VisualizationDialog::applyProperties()
             e.image = m_image->currentData().toString().toStdString();
             e.imageMode = m_imageMode->currentData().toInt();
         }
-        if (e.type == HmiElementType::Button) e.buttonToggle = m_buttonToggle->isChecked();
+        if (e.type == HmiElementType::Button) {
+            e.buttonToggle = m_buttonToggle->isChecked();
+            e.page = m_jumpPage->currentData().toString().toStdString();
+        }
         if (e.type == HmiElementType::Trend) e.trendWindow = m_trendWindow->value();
     }
     m_canvas->setPage(Page());
@@ -2536,10 +2756,29 @@ void VisualizationDialog::addElement()
     const bool alarm = IsAlarmHmiElement(type);
     const bool needsVar = type != HmiElementType::Label && type != HmiElementType::Image &&
                           !alarm;
+    // 按钮可以"只跳转不写变量"（纯导航按钮）。一个变量都没有时还能加，但得给它一个
+    // 落点：自动指向另一个画面；连另一个画面都没有，就只能先声明变量了。
+    QString navTarget;
     if (needsVar && m_candidates.isEmpty()) {
-        setStatus(tr("工程里还没有可绑定的变量：先声明变量，再加指示灯/按钮/数值/棒图/趋势"),
-                  true);
-        return;
+        if (type == HmiElementType::Button) {
+            for (const auto& p : m_cfg.pages) {
+                const QString n = QString::fromStdString(p.name);
+                if (n.compare(QString::fromStdString(Page().name), Qt::CaseInsensitive) == 0)
+                    continue;
+                navTarget = n;
+                break;
+            }
+            if (navTarget.isEmpty()) {
+                setStatus(tr("工程里还没有可绑定的变量，也没有别的画面可跳转：先声明变量"
+                             "或新建一个画面"),
+                          true);
+                return;
+            }
+        } else {
+            setStatus(tr("工程里还没有可绑定的变量：先声明变量，再加指示灯/按钮/数值/棒图/趋势"),
+                      true);
+            return;
+        }
     }
     HmiElement e;
     e.type = type;
@@ -2560,6 +2799,7 @@ void VisualizationDialog::addElement()
     // 图片元素不显示文字：别把"图片"两个字当成说明写进工程（`text` 对 image 没意义）。
     if (type != HmiElementType::Image) e.text = TypeLabel(type).toStdString();
     if (needsVar) e.var = m_candidates.first().toStdString();
+    if (!navTarget.isEmpty()) e.page = navTarget.toStdString();
     // 图片元素按"导入即用"：工程里已经有图就先选第一张，省得再点一次下拉。
     if (type == HmiElementType::Image && !m_cfg.images.empty())
         e.image = m_cfg.images.front().name;
@@ -2834,6 +3074,53 @@ void VisualizationDialog::pollAlarms()
                     .arg(static_cast<int>(HmiVisibleAlarms(live, all).size()))
                     .arg(static_cast<int>(events.size())),
                 false);
+        });
+}
+
+void VisualizationDialog::jumpToPage(const QString& page)
+{
+    const int index = ladderapp::FindHmiPage(m_cfg.pages, page.toStdString());
+    if (index < 0) {
+        setStatus(tr("按钮要跳转的画面「%1」已经不存在了").arg(page), true);
+        return;
+    }
+    if (index == m_page) return;
+    // 走页面下拉的既有路径（重建画布、刷新属性、清空选择都在那一处）。
+    m_pages->setCurrentIndex(index);
+    if (m_page != index) {   // 下拉被 m_loading 挡住时（极少）直接切，别让按钮点了没反应
+        m_page = index;
+        m_canvas->setPage(Page());
+        m_canvas->setSelected(-1);
+        refreshProperties();
+    }
+    setStatus(tr("已跳转到画面「%1」").arg(QString::fromStdString(Page().name)), false);
+}
+
+void VisualizationDialog::ackAlarms(const QStringList& names, bool all)
+{
+    if (m_device == nullptr || !m_device->IsConnected()) {
+        setStatus(tr("确认报警需要在线设备"), true);
+        return;
+    }
+    QPointer<VisualizationDialog> self(this);
+    m_device->RequestAckAlarms(
+        names, all,
+        [self, all](bool ok, int acked, const QStringList& unknown, const QString& why) {
+            if (self == nullptr) return;
+            if (!ok) {
+                self->setStatus(tr("确认报警失败：%1").arg(why), true);
+                return;
+            }
+            QString note = all ? tr("已确认全部报警（%1 条）").arg(acked)
+                               : tr("已确认 %1 条报警").arg(acked);
+            if (!unknown.isEmpty()) {
+                note += tr("；设备上没有这些报警：%1")
+                            .arg(unknown.join(QStringLiteral(", ")));
+            }
+            self->setStatus(note, false);
+            // 立刻回读一次：确认后状态色/未确认数要马上变，等下一个轮询周期会让人
+            // 以为没点中（现场会反复双击）。
+            if (self->m_canvas != nullptr) self->pollAlarms();
         });
 }
 

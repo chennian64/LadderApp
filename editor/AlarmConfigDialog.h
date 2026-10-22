@@ -58,8 +58,13 @@ public:
     int GroupCount() const;
 
     // 写回某个组（按组表行号）的文本列表。界面「文本列表…」和自检都走这里：
-    // 非法列表被拒绝，不写进工程。
-    bool ApplyGroupTextList(int groupRow, const ladderapp::AlarmTextList& list);
+    // 非法列表被拒绝，不写进工程。objectName 非空 = 写进那个共享对象并让该组引用它
+    // （对象不存在就新建）；留空 = 组内嵌表，同时清掉引用。
+    bool ApplyGroupTextList(int groupRow, const ladderapp::AlarmTextList& list,
+                            const QString& objectName = QString());
+    // 某组当前引用的共享对象名（空 = 内嵌）。自检用。
+    QString GroupTextListObject(int groupRow) const;
+    QString GroupStorageObject(int groupRow) const;
 
 signals:
     // The table passed validation: hand the whole config to the host, which writes it
@@ -83,6 +88,11 @@ private:
     void removeGroups();
     void editGroupTextList();
     void refreshGroupTextListSummary();
+    void refreshGroupObjectTargets();
+    void loadStorageWidgetsForTarget();
+    void applyStorageWidgets();
+    void createTextListObject();
+    void createStorageObject();
     void collectAndEmit();
     void addAlarm();
     void removeSelected();
@@ -101,5 +111,15 @@ private:
     QStringList m_candidates;   // bindable variable names (for input completion)
     // 与组表逐行对齐：组是容器，文本列表跟着组走（删组=连文本列表一起删）
     std::vector<ladderapp::AlarmTextList> m_groupTextLists;
+    // 组引用的共享对象名（与组表逐行对齐；空 = 内嵌 / 项目缺省存储）
+    std::vector<std::string> m_groupTextListNames;
+    std::vector<std::string> m_groupStorageNames;
+    // 项目级对象与缺省存储（写回时整份带上；对象表在页面里只增不删）
+    std::vector<ladderapp::AlarmTextListObject> m_textLists;
+    std::vector<ladderapp::AlarmStorageObject> m_storages;
+    ladderapp::AlarmStorageConfig m_defaultStorage;
+    // 选中组的文本列表 / 存储选择（存储下拉同时也是"底部容量行编辑谁"）
+    QComboBox* m_textListTarget{nullptr};
+    QComboBox* m_storageTarget{nullptr};
     bool m_loading{false};
 };

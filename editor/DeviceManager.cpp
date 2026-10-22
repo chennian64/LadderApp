@@ -24,6 +24,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
@@ -1221,6 +1222,38 @@ void DeviceManager::RequestAlarms(int maxEvents, const QString& language,
     });
 }
 
+void DeviceManager::RequestAckAlarms(const QStringList& names, bool all,
+                                    AckAlarmsDone done)
+{
+    if (!all && names.isEmpty()) {
+        if (done) done(false, 0, QStringList(), tr("没有指定要确认的报警"));
+        return;
+    }
+    if (!m_client.IsConnected()) {
+        if (done) done(false, 0, QStringList(), tr("未连接设备"));
+        return;
+    }
+    QJsonObject body;
+    if (all) {
+        body.insert(QStringLiteral("all"), true);
+    } else {
+        QJsonArray arr;
+        for (const QString& n : names) arr.append(n);
+        body.insert(QStringLiteral("names"), arr);
+    }
+    req(S(proto::Service::AckAlarms), body, [done](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            if (done)
+                done(false, 0, QStringList(), r.value(QStringLiteral("message")).toString());
+            return;
+        }
+        QStringList unknown;
+        for (const auto& v : r.value(QStringLiteral("unknown")).toArray())
+            unknown << v.toString();
+        if (done) done(true, r.value(QStringLiteral("acked")).toInt(), unknown, QString());
+    });
+}
+
 void DeviceManager::RequestSetVars(const QJsonObject& vars, VarsWriteDone done)
 {
     if (!m_client.IsConnected()) {
@@ -1344,6 +1377,7 @@ void DeviceManager::onDownloadReply(const QJsonObject& r, bool onlineChange)
                 tr("设备回带了 %1 条诊断：\n%2")
                     .arg(diags.size())
                     .arg(diags.join(QStringLiteral("\n"))));
+        emit downloadFinished(false, QString());
         return;
     }
     const QString compile = QString::number(r.value("compileMs").toDouble(), 'f', 0);
@@ -1359,6 +1393,7 @@ void DeviceManager::onDownloadReply(const QJsonObject& r, bool onlineChange)
     // 强制表也被 full 清空）
     refreshApp();
     pollState();
+    emit downloadFinished(true, summary);
 }
 
 // ===========================================================================
@@ -2922,6 +2957,34 @@ QWidget* DeviceManager::buildTracePage()
     auto* g = new QGroupBox(tr("采样配置"), page);
     auto* gl = new QVBoxLayout(g);
 
+    // 对象行：一个应用可以有多个具名 Trace（对侧也是 Application 下的多个节点）。
+    // 名字就是协议里的 `name`；页面上不再有"第二个真源"，切对象只是切表单。
+    auto* rowObj = new QHBoxLayout;
+    rowObj->addWidget(new QLabel(tr("对象:"), g));
+    m_traceObject = new QComboBox(g);
+    m_traceObject->setObjectName(QStringLiteral("traceObject"));
+    m_traceObject->setMinimumWidth(150);
+    m_traceObject->setToolTip(tr("每个对象独立采样、独立触发；名字随工程保存"));
+    rowObj->addWidget(m_traceObject);
+    auto* newObjBtn = new QPushButton(tr("新建"), g);
+    newObjBtn->setObjectName(QStringLiteral("traceNew"));
+    auto* renameObjBtn = new QPushButton(tr("重命名…"), g);
+    renameObjBtn->setObjectName(QStringLiteral("traceRename"));
+    auto* delObjBtn = new QPushButton(tr("删除"), g);
+    delObjBtn->setObjectName(QStringLiteral("traceRemove"));
+    rowObj->addWidget(newObjBtn);
+    rowObj->addWidget(renameObjBtn);
+    rowObj->addWidget(delObjBtn);
+    rowObj->addSpacing(16);
+    rowObj->addWidget(new QLabel(tr("任务:"), g));
+    m_traceTask = new QComboBox(g);
+    m_traceTask->setObjectName(QStringLiteral("traceTask"));
+    m_traceTask->setToolTip(
+        tr("绑定任务后按该任务的激活节拍采样（多任务工程里各对象可有各自的采样率）；"
+           "不绑 = 每个扫描周期采"));
+    rowObj->addWidget(m_traceTask, 1);
+    gl->addLayout(rowObj);
+
     auto* row1 = new QHBoxLayout;
     row1->addWidget(new QLabel(tr("变量:"), g));
     m_traceVars = new QLineEdit(g);
@@ -2954,6 +3017,30 @@ QWidget* DeviceManager::buildTracePage()
     row2->addWidget(m_tracePost);
     row2->addStretch();
     gl->addLayout(row2);
+
+    // 表达式触发行：非空即表达式触发（与变量触发二选一）。回差只对"有阈值的条件"
+    // 有意义（电平/表达式），沿触发上它是空设置，所以按条件禁用。
+    auto* rowExpr = new QHBoxLayout;
+    rowExpr->addWidget(new QLabel(tr("触发表达式:"), g));
+    m_traceExpr = new QLineEdit(g);
+    m_traceExpr->setObjectName(QStringLiteral("traceExpr"));
+    m_traceExpr->setPlaceholderText(tr("留空 = 用下面的变量触发；例如 Level > 80 AND Pump_Run"));
+    m_traceExpr->setToolTip(
+        tr("ST 布尔表达式（可用 IEC 标准函数）。非空时忽略触发变量与触发条件"));
+    rowExpr->addWidget(m_traceExpr, 1);
+    rowExpr->addSpacing(12);
+    rowExpr->addWidget(new QLabel(tr("回差:"), g));
+    m_traceHyst = new QDoubleSpinBox(g);
+    m_traceHyst->setObjectName(QStringLiteral("traceHyst"));
+    m_traceHyst->setRange(0.0, 1e12);
+    m_traceHyst->setDecimals(6);
+    m_traceHyst->setMaximumWidth(120);
+    m_traceHyst->setToolTip(
+        tr("触发后条件要先离开回差带才复位，再次进入才重触发；0 = 触发一次就锁存"));
+    rowExpr->addWidget(m_traceHyst);
+    gl->addLayout(rowExpr);
+    connect(m_traceExpr, &QLineEdit::textChanged, this,
+            [this] { updateTraceTriggerFields(); });
 
     auto* row3 = new QHBoxLayout;
     row3->addWidget(new QLabel(tr("触发变量:"), g));
@@ -3032,13 +3119,119 @@ QWidget* DeviceManager::buildTracePage()
     // 配置只在下发/连接时回填：每次轮询都回写会把正在输入的文本吃掉
     connect(applyBtn, &QPushButton::clicked, this, [this] {
         const ladderapp::TraceSettings s = currentTraceSettings();
-        if (m_traceSaver != nullptr) m_traceSaver(s);   // project object, saved with the file
+        // 先用装载期那套规则校验：那里出错是"整份工程打不开"，在这里拦下来才能
+        // 说清是哪一条（名字重了 / 表达式解析不了 / 回差配在沿触发上）。
+        std::string why;
+        if (!ladderapp::ValidateTraceSettings(s, why)) {
+            m_traceHint->setText(tr("配置无效：%1").arg(QString::fromStdString(why)));
+            return;
+        }
+        if (m_traceIndex >= 0 && m_traceIndex < static_cast<int>(m_traceList.size()))
+            m_traceList[m_traceIndex] = s;
+        else {
+            m_traceList.push_back(s);
+            m_traceIndex = static_cast<int>(m_traceList.size()) - 1;
+            refreshTraceObjects();
+            selectTraceObject(m_traceIndex);
+        }
+        commitTraceList();   // project object, saved with the file
         if (!m_client.IsConnected()) {
             m_traceFormLoaded = true;
             m_traceHint->setText(tr("已保存到工程（未连接设备，连接后自动下发）"));
             return;
         }
         pushTraceSettings(s, tr("下发 Trace 配置"));
+    });
+
+    // ---- Trace 对象：新建 / 重命名 / 删除（定义在工程里，设备上只留运行态）----
+    auto removeOnDevice = [this](const QString& name) {
+        if (!m_client.IsConnected() || name.isEmpty()) return;
+        QJsonObject body;
+        body[QStringLiteral("action")] = QStringLiteral("remove");
+        body[QStringLiteral("name")] = name;
+        req(S(proto::Service::SetTrace), body, [this, name](const QJsonObject& r) {
+            if (!r.value(QStringLiteral("ok")).toBool())
+                m_traceHint->setText(
+                    tr("设备侧没有删除「%1」（可能本来就没有这个对象）").arg(name));
+        });
+    };
+    connect(m_traceObject, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (m_traceFilling || i < 0 || i >= static_cast<int>(m_traceList.size())) return;
+        if (i == m_traceIndex) return;
+        stashTraceForm();       // 换对象只切表单，未应用的编辑留在内存里，不丢
+        selectTraceObject(i);
+    });
+    connect(newObjBtn, &QPushButton::clicked, this, [this] {
+        if (m_traceList.size() >= 32) {
+            m_traceHint->setText(tr("一个应用最多 32 个 Trace 对象"));
+            return;
+        }
+        stashTraceForm();
+        ladderapp::TraceSettings s;
+        // 自动取一个没被占用的名字；重命名随时可改。
+        for (int n = static_cast<int>(m_traceList.size()) + 1; n < 10000; ++n) {
+            const QString cand = QStringLiteral("Trace %1").arg(n);
+            if (traceIndexOf(cand) < 0) {
+                s.name = cand.toStdString();
+                break;
+            }
+        }
+        m_traceList.push_back(s);
+        m_traceIndex = static_cast<int>(m_traceList.size()) - 1;
+        refreshTraceObjects();
+        selectTraceObject(m_traceIndex);
+        commitTraceList();
+        m_traceHint->setText(
+            tr("已新建「%1」：填好参数后点「应用配置」").arg(QString::fromStdString(s.name)));
+    });
+    connect(renameObjBtn, &QPushButton::clicked, this, [this, removeOnDevice] {
+        if (m_traceIndex < 0 || m_traceIndex >= static_cast<int>(m_traceList.size())) return;
+        const QString oldName = QString::fromStdString(m_traceList[m_traceIndex].name);
+        bool ok = false;
+        const QString name =
+            QInputDialog::getText(this, tr("重命名 Trace 对象"), tr("对象名："),
+                                  QLineEdit::Normal, oldName, &ok)
+                .trimmed();
+        if (!ok || name.isEmpty() || name == oldName) return;
+        if (name.size() > 64) {
+            m_traceHint->setText(tr("对象名最长 64 个字符"));
+            return;
+        }
+        if (traceIndexOf(name) >= 0) {
+            m_traceHint->setText(tr("已经有叫「%1」的 Trace 对象").arg(name));
+            return;
+        }
+        m_traceList[m_traceIndex].name = name.toStdString();
+        refreshTraceObjects();
+        selectTraceObject(m_traceIndex);
+        commitTraceList();
+        if (m_client.IsConnected()) {
+            // 设备侧没有"改名"这个动作：按新名字建一份、把旧名字删掉。
+            pushTraceSettings(m_traceList[m_traceIndex], tr("重命名 Trace 对象"));
+            removeOnDevice(oldName);
+        }
+    });
+    connect(delObjBtn, &QPushButton::clicked, this, [this, removeOnDevice] {
+        if (m_traceIndex < 0 || m_traceIndex >= static_cast<int>(m_traceList.size())) return;
+        const QString name = QString::fromStdString(m_traceList[m_traceIndex].name);
+        if (QMessageBox::question(this, tr("删除 Trace 对象"),
+                                  tr("删除「%1」？工程里的配置与设备上已采的点都会丢弃。")
+                                      .arg(name)) != QMessageBox::Yes)
+            return;
+        m_traceList.erase(m_traceList.begin() + m_traceIndex);
+        if (m_traceIndex >= static_cast<int>(m_traceList.size()))
+            m_traceIndex = static_cast<int>(m_traceList.size()) - 1;
+        refreshTraceObjects();
+        if (!m_traceList.empty()) {
+            selectTraceObject(m_traceIndex);
+        } else {
+            m_traceIndex = 0;
+            m_traceFilling = true;
+            applyTraceSettingsToForm(ladderapp::TraceSettings{});
+            m_traceFilling = false;
+        }
+        commitTraceList();
+        removeOnDevice(name);
     });
     connect(startBtn, &QPushButton::clicked, this,
             [this] { sendTraceAction(QStringLiteral("start")); });
@@ -3107,22 +3300,97 @@ QWidget* DeviceManager::buildTracePage()
 
     auto* gt = new QGroupBox(tr("采样点"), page);
     auto* gtl = new QVBoxLayout(gt);
-    m_traceTable = MakeTable({tr("基周期"), tr("时间(ms)")}, gt);
+    // 第一列是"本对象的节拍序号"：未绑任务时就是基周期号，绑了任务时是该任务的
+    // 第几次激活 —— 所以不能再叫"基周期"。
+    m_traceTable = MakeTable({tr("采样序号"), tr("时间(ms)")}, gt);
+    m_traceTable->setObjectName(QStringLiteral("traceTable"));   // 出图/探针按对象名取
     gtl->addWidget(m_traceTable);
     lay->addWidget(gt, 1);
+    // 任务下拉先摆上"每个扫描周期"这一项：没有工程/未连接时也不能是个空框
+    //（真的任务表在连接或打开页面时由 refreshTraceObjects 填）。
+    refreshTraceObjects();
     return page;
 }
 
 void DeviceManager::SetTraceSettingsProvider(
-    std::function<ladderapp::TraceSettings()> provider)
+    std::function<std::vector<ladderapp::TraceSettings>()> provider)
 {
     m_traceProvider = provider;
 }
 
 void DeviceManager::SetTraceSettingsSaver(
-    std::function<void(const ladderapp::TraceSettings&)> saver)
+    std::function<void(const std::vector<ladderapp::TraceSettings>&)> saver)
 {
     m_traceSaver = saver;
+}
+
+void DeviceManager::SetTraceTasksProvider(
+    std::function<std::vector<std::string>()> provider)
+{
+    m_traceTasksProvider = provider;
+}
+
+int DeviceManager::traceIndexOf(const QString& name) const
+{
+    for (std::size_t i = 0; i < m_traceList.size(); ++i) {
+        if (QString::fromStdString(m_traceList[i].name).compare(name, Qt::CaseInsensitive) == 0)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+QStringList DeviceManager::traceTaskNames() const
+{
+    QStringList out;
+    if (m_traceTasksProvider == nullptr) return out;
+    for (const auto& n : m_traceTasksProvider()) out << QString::fromStdString(n);
+    return out;
+}
+
+void DeviceManager::refreshTraceObjects()
+{
+    if (m_traceObject == nullptr || m_traceTask == nullptr) return;
+    const int keep = m_traceIndex >= 0 && m_traceIndex < static_cast<int>(m_traceList.size())
+                         ? m_traceIndex
+                         : -1;
+    m_traceFilling = true;
+    m_traceObject->clear();
+    for (const auto& t : m_traceList)
+        m_traceObject->addItem(QString::fromStdString(t.name));
+    if (keep >= 0) m_traceObject->setCurrentIndex(keep);
+    else if (!m_traceList.empty()) m_traceObject->setCurrentIndex(0);
+    // 任务下拉：首项 = 不绑定（每个扫描周期）。任务表是工程的，页面不另存一份。
+    const QString keepTask = m_traceTask->currentData().toString();
+    m_traceTask->clear();
+    m_traceTask->addItem(tr("（每个扫描周期）"), QString());
+    for (const QString& n : traceTaskNames()) m_traceTask->addItem(n, n);
+    const int ti = keepTask.isEmpty() ? 0 : m_traceTask->findData(keepTask);
+    m_traceTask->setCurrentIndex(ti >= 0 ? ti : 0);
+    m_traceFilling = false;
+}
+
+void DeviceManager::selectTraceObject(int index)
+{
+    if (index < 0 || index >= static_cast<int>(m_traceList.size())) return;
+    m_traceIndex = index;
+    m_traceFilling = true;
+    if (m_traceObject->currentIndex() != index) m_traceObject->setCurrentIndex(index);
+    applyTraceSettingsToForm(m_traceList[index]);
+    m_traceFilling = false;
+}
+
+void DeviceManager::stashTraceForm()
+{
+    if (m_traceIndex < 0 || m_traceIndex >= static_cast<int>(m_traceList.size())) return;
+    // 名字以列表为准（表单里没有名字输入框），其余字段取当前控件值。
+    const QString name = QString::fromStdString(m_traceList[m_traceIndex].name);
+    m_traceList[m_traceIndex] = collectTraceForm(name);
+}
+
+void DeviceManager::commitTraceList()
+{
+    m_traceFormLoaded = true;
+    if (m_traceSaver != nullptr) m_traceSaver(m_traceList);
 }
 
 void DeviceManager::ShowTrace()
@@ -3134,49 +3402,63 @@ void DeviceManager::ShowTrace()
 void DeviceManager::loadProjectTraceIfNeeded()
 {
     if (m_traceFormLoaded || m_traceProvider == nullptr) return;
-    const ladderapp::TraceSettings s = m_traceProvider();
-    if (s.IsDefault()) {
-        m_traceHint->setText(tr("未连接设备：配置可先填好再「应用配置」，会存进工程并在连接后自动下发"));
+    m_traceList = m_traceProvider();
+    refreshTraceObjects();
+    if (m_traceList.empty()) {
+        m_traceIndex = 0;
+        m_traceFilling = true;
+        applyTraceSettingsToForm(ladderapp::TraceSettings{});
+        m_traceFilling = false;
+        m_traceHint->setText(
+            tr("未连接设备：配置可先填好再「应用配置」，会存进工程并在连接后自动下发"));
         return;
     }
-    applyTraceSettingsToForm(s);
+    if (m_traceIndex < 0 || m_traceIndex >= static_cast<int>(m_traceList.size()))
+        m_traceIndex = 0;
+    selectTraceObject(m_traceIndex);
     m_traceHint->setText(tr("未连接设备：配置来自工程，连接后自动下发"));
+}
+
+bool DeviceManager::traceConfigMatches(const QJsonObject& have,
+                                       const ladderapp::TraceSettings& s) const
+{
+    // 逐字段比"下发会用到的同一份 JSON"：新增字段自动纳入比较，不会出现
+    // "界面上改了、重连后没下发"这种只差一个字段的漏判。
+    const QJsonObject want = traceSettingsJson(s);
+    for (auto it = want.begin(); it != want.end(); ++it) {
+        if (have.value(it.key()) != it.value()) return false;
+    }
+    return true;
 }
 
 bool DeviceManager::pushProjectTraceOnConnect()
 {
     if (m_traceProvider == nullptr) return false;
-    const ladderapp::TraceSettings s = m_traceProvider();
-    if (s.IsDefault()) return false;
-    applyTraceSettingsToForm(s);
-    // A blind SetTrace on every login would clear points the device kept across a
-    // reconnect. Read the session config first: only a real difference is pushed;
-    // when it matches, the reply also carries the points (one round trip).
-    QJsonObject body;
-    body[QStringLiteral("max")] = 2000;
-    req(S(proto::Service::GetTrace), body, [this, s](const QJsonObject& r) {
-        const QJsonObject want = traceSettingsJson(s);
-        const QJsonObject have = r.value(QStringLiteral("config")).toObject();
-        const bool same =
-            r.value(QStringLiteral("ok")).toBool() &&
-            have.value(QStringLiteral("vars")).toArray() ==
-                want.value(QStringLiteral("vars")).toArray() &&
-            have.value(QStringLiteral("decimation")).toInt() == s.decimation &&
-            have.value(QStringLiteral("capacity")).toInt() == s.capacity &&
-            have.value(QStringLiteral("triggerVar")).toString() ==
-                QString::fromStdString(s.triggerVar) &&
-            have.value(QStringLiteral("triggerEdge")).toString() ==
-                QString::fromStdString(s.triggerEdge) &&
-            have.value(QStringLiteral("triggerLevel")).toDouble() == s.triggerLevel &&
-            have.value(QStringLiteral("triggerTolerance")).toDouble() ==
-                s.triggerTolerance &&
-            have.value(QStringLiteral("postTrigger")).toInt() == s.postTrigger;
-        if (same) {
-            fillTrace(r, true);
-            return;
-        }
-        pushTraceSettings(s, tr("下发工程 Trace 配置"));
-    });
+    m_traceList = m_traceProvider();
+    refreshTraceObjects();
+    if (m_traceList.empty()) return false;
+    if (m_traceIndex < 0 || m_traceIndex >= static_cast<int>(m_traceList.size()))
+        m_traceIndex = 0;
+    selectTraceObject(m_traceIndex);
+    for (const auto& s : m_traceList) {
+        // A blind SetTrace on every login would clear points the device kept across a
+        // reconnect. Read the session config first: only a real difference is pushed;
+        // when it matches, the reply also carries the points (one round trip).
+        QJsonObject body;
+        body[QStringLiteral("name")] = QString::fromStdString(s.name);
+        body[QStringLiteral("max")] = 2000;
+        req(S(proto::Service::GetTrace), body, [this, s](const QJsonObject& r) {
+            const bool ok = r.value(QStringLiteral("ok")).toBool();
+            if (ok && r.value(QStringLiteral("exists")).toBool() &&
+                traceConfigMatches(r.value(QStringLiteral("config")).toObject(), s)) {
+                // 只回填"当前选中的那个"：别的对象的应答不能覆盖用户正在看的表单。
+                if (QString::fromStdString(s.name) == m_traceObject->currentText())
+                    fillTrace(r, true);
+                return;
+            }
+            pushTraceSettings(s, tr("下发工程 Trace 配置"));
+        });
+    }
     return true;
 }
 
@@ -3188,7 +3470,17 @@ void DeviceManager::applyTraceSettingsToForm(const ladderapp::TraceSettings& s)
     m_traceVars->setText(vars.join(QStringLiteral(", ")));
     m_traceDecim->setValue(s.decimation);
     m_traceCap->setValue(s.capacity);
+    // 任务绑定：工程里的任务可能刚被删掉。这种名字也要显示的（"绑着一个不存在的
+    // 任务"必须看得见，否则保存时会被装载期整份拒绝却不知道为什么）。
+    const QString task = QString::fromStdString(s.task);
+    int ti = task.isEmpty() ? 0 : m_traceTask->findData(task, Qt::UserRole, Qt::MatchFixedString);
+    if (ti < 0) {
+        m_traceTask->addItem(tr("%1（工程里已无此任务）").arg(task), task);
+        ti = m_traceTask->count() - 1;
+    }
+    m_traceTask->setCurrentIndex(ti);
     m_traceTrigger->setText(QString::fromStdString(s.triggerVar));
+    m_traceExpr->setText(QString::fromStdString(s.triggerExpr));
     const QString edge = QString::fromStdString(s.triggerEdge);
     m_traceEdge->setCurrentIndex(0);
     for (int i = 0; i < m_traceEdge->count(); ++i) {
@@ -3199,13 +3491,17 @@ void DeviceManager::applyTraceSettingsToForm(const ladderapp::TraceSettings& s)
     }
     m_traceLevel->setValue(s.triggerLevel);
     m_traceTol->setValue(s.triggerTolerance);
+    m_traceHyst->setValue(s.triggerHysteresis);
     m_tracePost->setValue(s.postTrigger);
     updateTraceTriggerFields();
 }
 
-ladderapp::TraceSettings DeviceManager::currentTraceSettings() const
+ladderapp::TraceSettings DeviceManager::collectTraceForm(const QString& name) const
 {
     ladderapp::TraceSettings s;
+    const QString cleanName = name.trimmed();
+    s.name = cleanName.isEmpty() ? std::string("Trace") : cleanName.toStdString();
+    s.task = m_traceTask->currentData().toString().toStdString();
     // 逗号/分号/空白都当分隔符：用户从声明表复制过来常常是"名 名 名"
     QString norm = m_traceVars->text();
     norm.replace(QLatin1Char(','), QLatin1Char(' '))
@@ -3227,14 +3523,33 @@ ladderapp::TraceSettings DeviceManager::currentTraceSettings() const
     }
     s.decimation = m_traceDecim->value();
     s.capacity = m_traceCap->value();
-    s.triggerVar = m_traceTrigger->text().trimmed().toStdString();
-    s.triggerEdge = s.triggerVar.empty()
-                        ? "none"
-                        : m_traceEdge->currentData().toString().toStdString();
+    // 表达式与变量触发二选一：表达式优先（它是更具体的那个控件，且非空时整排
+    // 变量控件都被禁用，用户看得见"现在按哪个走"）。
+    s.triggerExpr = m_traceExpr->text().trimmed().toStdString();
+    if (!s.triggerExpr.empty()) {
+        s.triggerEdge = "none";
+    } else {
+        s.triggerVar = m_traceTrigger->text().trimmed().toStdString();
+        s.triggerEdge = s.triggerVar.empty()
+                            ? "none"
+                            : m_traceEdge->currentData().toString().toStdString();
+    }
     s.triggerLevel = m_traceLevel->value();
     s.triggerTolerance = m_traceTol->value();
+    s.triggerHysteresis = m_traceHyst->value();
+    // 回差只对"有阈值的条件"有意义：沿触发/立即记录时控件是禁用的，禁用控件的
+    // 残留值不能跟着存下去（否则装载期会以"回差只适用于电平或表达式"拒绝整份工程，
+    // 而用户连改都改不了 —— 输入框是灰的）。
+    const bool levelKind = s.triggerEdge == "above" || s.triggerEdge == "below" ||
+                           s.triggerEdge == "equal";
+    if (s.triggerExpr.empty() && !levelKind) s.triggerHysteresis = 0.0;
     s.postTrigger = m_tracePost->value();
     return s;
+}
+
+ladderapp::TraceSettings DeviceManager::currentTraceSettings() const
+{
+    return collectTraceForm(m_traceObject != nullptr ? m_traceObject->currentText() : QString());
 }
 
 QJsonObject DeviceManager::traceSettingsJson(const ladderapp::TraceSettings& s) const
@@ -3242,13 +3557,18 @@ QJsonObject DeviceManager::traceSettingsJson(const ladderapp::TraceSettings& s) 
     QJsonArray vars;
     for (const auto& v : s.vars) vars.append(QString::fromStdString(v));
     QJsonObject cfg;
+    // 名字与任务都进 config：设备侧按它建通道 / 解析采样节拍，与工程对象同形。
+    cfg[QStringLiteral("name")] = QString::fromStdString(s.name);
+    cfg[QStringLiteral("task")] = QString::fromStdString(s.task);
     cfg[QStringLiteral("vars")] = vars;
     cfg[QStringLiteral("decimation")] = s.decimation;
     cfg[QStringLiteral("capacity")] = s.capacity;
     cfg[QStringLiteral("triggerVar")] = QString::fromStdString(s.triggerVar);
     cfg[QStringLiteral("triggerEdge")] = QString::fromStdString(s.triggerEdge);
+    cfg[QStringLiteral("triggerExpr")] = QString::fromStdString(s.triggerExpr);
     cfg[QStringLiteral("triggerLevel")] = s.triggerLevel;
     cfg[QStringLiteral("triggerTolerance")] = s.triggerTolerance;
+    cfg[QStringLiteral("triggerHysteresis")] = s.triggerHysteresis;
     cfg[QStringLiteral("postTrigger")] = s.postTrigger;
     return cfg;
 }
@@ -3257,11 +3577,15 @@ void DeviceManager::pushTraceSettings(const ladderapp::TraceSettings& s, const Q
 {
     QJsonObject body;
     body[QStringLiteral("action")] = QStringLiteral("config");
+    body[QStringLiteral("name")] = QString::fromStdString(s.name);
     body[QStringLiteral("config")] = traceSettingsJson(s);
     m_traceFormLoaded = true;
-    req(S(proto::Service::SetTrace), body, [this, what](const QJsonObject& r) {
+    const QString name = QString::fromStdString(s.name);
+    req(S(proto::Service::SetTrace), body, [this, what, name](const QJsonObject& r) {
         if (!requireOk(what, r)) return;
-        fillTrace(r, true);
+        // 只有"应答的对象就是当前选中对象"时才回填表单：给别的对象下发配置不该
+        // 把用户正在看的那一份冲掉。
+        if (name == m_traceObject->currentText()) fillTrace(r, true);
         refreshTrace();
     });
 }
@@ -3270,6 +3594,7 @@ void DeviceManager::sendTraceAction(const QString& action)
 {
     QJsonObject body;
     body[QStringLiteral("action")] = action;
+    body[QStringLiteral("name")] = m_traceObject->currentText();
     req(S(proto::Service::SetTrace), body, [this](const QJsonObject& r) {
         if (!requireOk(tr("Trace 操作"), r)) return;
         fillTrace(r, false);
@@ -3285,6 +3610,7 @@ void DeviceManager::refreshTrace(bool syncConfig)
     // 几万点的快照从设备拷过来，那份拷贝是在**扫描锁内**做的，会拖住控制周期。
     // 要全量数据用"导出 CSV"（服务端排版，不经过这里）。
     body[QStringLiteral("max")] = 2000;
+    body[QStringLiteral("name")] = m_traceObject->currentText();
     req(S(proto::Service::GetTrace), body, [this, syncConfig](const QJsonObject& r) {
         if (r.value(QStringLiteral("ok")).toBool()) fillTrace(r, syncConfig);
     });
@@ -3304,9 +3630,21 @@ void DeviceManager::fillTrace(const QJsonObject& r, bool syncConfig)
         m_traceVars->setText(vars.join(QStringLiteral(", ")));
         m_traceDecim->setValue(cfg.value(QStringLiteral("decimation")).toInt(1));
         m_traceCap->setValue(cfg.value(QStringLiteral("capacity")).toInt(1024));
+        // 任务绑定：设备回读的就是工程里那份；没有这个任务时保留在列表里显示。
+        const QString task = cfg.value(QStringLiteral("task")).toString();
+        int ti = task.isEmpty()
+                     ? 0
+                     : m_traceTask->findData(task, Qt::UserRole, Qt::MatchFixedString);
+        if (ti < 0 && !task.isEmpty()) {
+            m_traceTask->addItem(tr("%1（设备上没有此任务）").arg(task), task);
+            ti = m_traceTask->count() - 1;
+        }
+        m_traceTask->setCurrentIndex(ti >= 0 ? ti : 0);
+        m_traceExpr->setText(cfg.value(QStringLiteral("triggerExpr")).toString());
         m_traceTrigger->setText(cfg.value(QStringLiteral("triggerVar")).toString());
         m_traceLevel->setValue(cfg.value(QStringLiteral("triggerLevel")).toDouble());
         m_traceTol->setValue(cfg.value(QStringLiteral("triggerTolerance")).toDouble());
+        m_traceHyst->setValue(cfg.value(QStringLiteral("triggerHysteresis")).toDouble());
         m_tracePost->setValue(cfg.value(QStringLiteral("postTrigger")).toInt());
         const QString edge = cfg.value(QStringLiteral("triggerEdge")).toString();
         for (int i = 0; i < m_traceEdge->count(); ++i) {
@@ -3373,7 +3711,7 @@ void DeviceManager::fillTrace(const QJsonObject& r, bool syncConfig)
 
     // 表格：只铺最近 200 点。一屏看不了一千行，全铺进去只会让每秒一次的重排变卡。
     constexpr int kMaxRows = 200;
-    QStringList headers{tr("基周期"), tr("时间(ms)")};
+    QStringList headers{tr("采样序号"), tr("时间(ms)")};
     for (const auto& n : vars) headers << n;
     m_traceTable->setColumnCount(headers.size());
     m_traceTable->setHorizontalHeaderLabels(headers);
@@ -3410,14 +3748,20 @@ void DeviceManager::updateTraceTriggerFields()
 {
     if (m_traceEdge == nullptr || m_traceLevel == nullptr || m_traceTol == nullptr)
         return;
+    // 表达式触发与变量触发互斥：表达式非空时整排变量控件禁用（看得见"现在按哪个走"），
+    // 回差则相反 —— 只在"有阈值的条件"（电平/表达式）上可用。
+    const bool hasExpr = m_traceExpr != nullptr && !m_traceExpr->text().trimmed().isEmpty();
     const QString kind = m_traceEdge->currentData().toString();
-    const bool isLevel = kind == QLatin1String("above") ||
-                         kind == QLatin1String("below") ||
-                         kind == QLatin1String("equal");
+    const bool isLevel = !hasExpr && (kind == QLatin1String("above") ||
+                                      kind == QLatin1String("below") ||
+                                      kind == QLatin1String("equal"));
     // The threshold only means something for a level trigger; the tolerance only for
     // "equal". Leaving them enabled invites editing a value that is silently ignored.
+    m_traceTrigger->setEnabled(!hasExpr);
+    m_traceEdge->setEnabled(!hasExpr);
     m_traceLevel->setEnabled(isLevel);
-    m_traceTol->setEnabled(kind == QLatin1String("equal"));
+    m_traceTol->setEnabled(!hasExpr && kind == QLatin1String("equal"));
+    if (m_traceHyst != nullptr) m_traceHyst->setEnabled(hasExpr || isLevel);
     if (kind == QLatin1String("above"))
         m_traceLevel->setToolTip(tr("判定 值 ≥ 阈值"));
     else if (kind == QLatin1String("below"))
@@ -3488,6 +3832,7 @@ void DeviceManager::exportTraceCsv()
     if (!m_client.IsConnected()) return;
     QJsonObject body;
     body[QStringLiteral("format")] = QStringLiteral("csv");
+    body[QStringLiteral("name")] = m_traceObject->currentText();
     req(S(proto::Service::GetTrace), body, [this](const QJsonObject& r) {
         if (!requireOk(tr("导出 Trace 数据"), r)) return;
         const QString csv = r.value(QStringLiteral("csv")).toString();

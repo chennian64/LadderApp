@@ -578,6 +578,8 @@ MenuPtr MainControl::MakeMainWindowMenus(void)
     InsertResMenu->setShortcut(QKeySequence(Qt::Key_E));
     InsertMovMenu = new QAction(QObject::tr("&Insert MOV (Move)"), this);
     InsertMovMenu->setShortcut(QKeySequence(Qt::Key_M));
+    InsertConvMenu = new QAction(QObject::tr("Insert &CONV (Type Conversion)"), this);
+    InsertConvMenu->setShortcut(QKeySequence(Qt::Key_Y));
     InsertAddMenu = new QAction(QObject::tr("&Insert ADD (64-bit Integer Add)"), this);
     InsertAddMenu->setShortcut(QKeySequence(Qt::Key_Plus));
     InsertSubMenu = new QAction(
@@ -671,6 +673,7 @@ MenuPtr MainControl::MakeMainWindowMenus(void)
     InstructionMenu->addMenu(ComparisonMenu);
     InstructionMenu->addSeparator();
     InstructionMenu->addAction(InsertMovMenu);
+    InstructionMenu->addAction(InsertConvMenu);
     ArithmeticMenu->addAction(InsertAddMenu);
     ArithmeticMenu->addAction(InsertSubMenu);
     ArithmeticMenu->addAction(InsertMulMenu);
@@ -871,7 +874,7 @@ void MainControl::BuildLdFbdMenu()
     ok(QObject::tr("Insert Empty Box Operation"), MNU_INSERT_EMPTY_BOX, QKeySequence(QStringLiteral("Ctrl+Shift+B")), "m_ins_box_e");
     ok(QObject::tr("Insert Box Operation with EN/ENO"), MNU_INSERT_BOX_ENENO, QKeySequence(QStringLiteral("Ctrl+Shift+E")), "m_ins_box_en");
     no(QObject::tr("Insert Empty Box Operation with EN/ENO"),
-       QObject::tr("运算块的 EN/ENO 只有一维开关，无此独立形态"), N, "m_ins_box_en");
+       QObject::tr("空运算块 + EN/ENO 就是“插入运算块”(Ctrl+B) 本身，不另立条目"), N, "m_ins_box_en");
     no(QObject::tr("Insert Parallel Box Below"),
        QObject::tr("并联支路用“插入分支/并联触点”"), QKeySequence(QStringLiteral("Ctrl+Shift+N")), "m_par_box");
     no(QObject::tr("Insert Parallel EnEn Box Below"),
@@ -1128,6 +1131,7 @@ void MainControl::SetMenusEnabled(BOOL canNegate, BOOL canNormal, BOOL canRising
     UiPort::EnableMenuItemQ(InstructionMenu, InsertResMenu, t);
     UiPort::EnableMenuItemQ(InstructionMenu, InsertRsMenu, t);
     UiPort::EnableMenuItemQ(InstructionMenu, InsertMovMenu, t);
+    UiPort::EnableMenuItemQ(InstructionMenu, InsertConvMenu, t);
     UiPort::EnableMenuItemQ(InstructionMenu, ArithmeticMenu, t);
 
     UiPort::EnableMenuItemQ(InstructionMenu, InsertAddMenu, t);
@@ -1615,6 +1619,7 @@ void MainControl::MenuHandler(void)
     CommandMapper->setMapping(InsertOsrMenu, MNU_INSERT_OSR);
     CommandMapper->setMapping(InsertOsfMenu, MNU_INSERT_OSF);
     CommandMapper->setMapping(InsertMovMenu, MNU_INSERT_MOV);
+    CommandMapper->setMapping(InsertConvMenu, MNU_INSERT_CONV);
     CommandMapper->setMapping(InsertAddMenu, MNU_INSERT_ADD);
     CommandMapper->setMapping(InsertSubMenu, MNU_INSERT_SUB);
     CommandMapper->setMapping(InsertMulMenu, MNU_INSERT_MUL);
@@ -1709,6 +1714,8 @@ void MainControl::MenuHandler(void)
     QObject::connect(InsertOsfMenu, SIGNAL(triggered()),
         CommandMapper, SLOT(map()));
     QObject::connect(InsertMovMenu, SIGNAL(triggered()),
+        CommandMapper, SLOT(map()));
+    QObject::connect(InsertConvMenu, SIGNAL(triggered()),
         CommandMapper, SLOT(map()));
     QObject::connect(InsertAddMenu, SIGNAL(triggered()),
         CommandMapper, SLOT(map()));
@@ -3015,6 +3022,10 @@ void MainControl::ProcessMenu(int code)
             CHANGING_PROGRAM(_circuit->AddMove())
             break;
 
+        case MNU_INSERT_CONV:
+            CHANGING_PROGRAM(_circuit->AddConv())
+            break;
+
         {
             int elem;
             case MNU_INSERT_ADD: elem = ELEM_ADD; goto math;
@@ -3035,6 +3046,17 @@ math:
                 CHANGING_PROGRAM(_circuit->AddMath(elem))
                 break;
         }
+        // 工具箱的"三输入"条目（CODESYS And3/Or3/Add3）：同一个可扩展输入框，
+        // 插入时预置一个额外输入行，落地后与点框边 [+] 等价。
+        case MNU_INSERT_AND3:
+            CHANGING_PROGRAM(_circuit->AddMath(ELEM_AND, 1))
+            break;
+        case MNU_INSERT_OR3:
+            CHANGING_PROGRAM(_circuit->AddMath(ELEM_OR, 1))
+            break;
+        case MNU_INSERT_ADD3:
+            CHANGING_PROGRAM(_circuit->AddMath(ELEM_ADD, 1))
+            break;
 
         {
             int elem;
@@ -3131,6 +3153,11 @@ cmp:
         case MNU_INSERT_PARALLEL_CONTACT_UP:
             if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
             CHANGING_PROGRAM(_circuit->InsertBranchHere(TRUEQ, FALSEQ));
+            break;
+
+        case MNU_INSERT_PARALLEL_CONTACT_DOWN_N:
+            if(IsSimulate() || IsMonitor()) break;   // 仿真/监视态不受理
+            CHANGING_PROGRAM(_circuit->InsertBranchHere(FALSEQ, TRUEQ));
             break;
 
         case MNU_UPDATE_STCALL_PARAMS:

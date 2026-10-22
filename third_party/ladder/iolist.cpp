@@ -188,6 +188,11 @@ void IOList::ExtractNamesFromCircuit(int which, void *any)
             AppendIo(l->d.move.dest, IO_TYPE_GENERAL);
             break;
 
+        case ELEM_CONV:
+            // 只登记输出：IN 侧可能是常量/表达式，且读操作不占 I/O 引脚
+            AppendIo(l->d.conv.out, IO_TYPE_GENERAL);
+            break;
+
         case ELEM_RS:
         {
             // 位输入/位输出按触点/线圈的首字母规则分类登记

@@ -83,7 +83,14 @@ enum class Service : std::uint16_t {
     GetState    = 0x0010,  // 请求 {} -> {state,loaded,fake,cycleUs,...}
     SetState    = 0x0011,  // 请求 {state:"run"|"pause"|"stop"}
     GetVars     = 0x0012,  // 请求 {} 全量 | {names:[...]} 定向 -> {vars:{..}}
-    SetVars     = 0x0013,  // 请求 {vars:{name:value,...}} 写变量
+    // 请求 {vars:{name:value,...}} 写变量；值可以是数字、布尔、字符串或数组
+    // （数组 = 一个 ARRAY/STRUCT 变量的逐元素值，行主序）。
+    //   文本按**声明类型**解释：STRING 原样按容量截断；整型/BOOL 收十进制、0x/16#/2#
+    //   （BOOL 另外收 TRUE/FALSE）；REAL/LREAL 收小数。整数变量给小数、个数与叶子数
+    //   不符、名字不存在，都逐条点名拒绝，不静默截断、不半截写入。
+    //   -> {applied:N, skipped:[名字...], rejected:[{name,why}...]}
+    //   skipped 与 rejected 同一批名字（前者保持老客户端的读法），原因在后者。
+    SetVars     = 0x0013,  // 请求 {vars:{name:value,...}} 写变量（值可为文本/数组）
 
     // 强制（IEC 61131-5 资源管理服务的 force_variable / release_variable）。
     // 与 SetVars 的区别是本质性的：SetVars 只改这一格一次，下一拍程序的赋值或
@@ -135,25 +142,32 @@ enum class Service : std::uint16_t {
     GetTaskStats = 0x0051,
 
     // Trace（采样记录）：对齐 CODESYS Trace 对象的**最小形态** —— 采样变量表 +
-    // 采样周期（按基周期抽点）+ 触发条件（沿 / 电平）+ 环形缓冲 + CSV 导出。
+    // 采样周期（按本对象的节拍抽点）+ 触发条件（沿 / 电平 / BOOL 表达式）+ 环形缓冲
+    // + CSV 导出。一个应用可以有**多个具名对象**（CODESYS: Application 下多个 Trace
+    // 节点），名字在协议里就是 `name`；缺省 = 第一个对象，老上位机的请求照旧能读。
     // 曲线视图在设备管理器的「Trace」页上画，协议只给数据点。
-    // GetTrace 请求 {max?:N}（0/缺省 = 全部） ->
-    //   {armed, triggered, triggerCycle, count, capacity,
-    //    config:{vars:[], decimation, capacity, triggerVar, triggerEdge,
-    //            triggerLevel, triggerTolerance, postTrigger},
+    // GetTrace 请求 {name?:string, max?:N}（max 0/缺省 = 全部） ->
+    //   {name, names:[...], exists, armed, triggered, triggerCycle, count, capacity,
+    //    config:{vars:[], decimation, capacity, triggerVar, triggerEdge, triggerExpr,
+    //            triggerLevel, triggerTolerance, triggerHysteresis, postTrigger},
     //    points:[{cycle, uptimeUs, values:[...]}]}
     //   values 与 config.vars 同序；某列读不到（名字不在声明表里）时该位置是 null。
     //   triggerEdge: "none"|"rising"|"falling"|"change"|"above"|"below"|"equal"。
     //   "above"/"below" compare with triggerLevel; "equal" compares with
     //   triggerTolerance (0 = exact). Level kinds are conditions and are judged on the
     //   first sampled cycle too, so arming while the condition holds triggers at once.
-    //   请求 {format:"csv"} -> {csv:"<整份 CSV 文本>", count:N}（导出走这条，
+    //   triggerExpr（非空）= BOOL 表达式触发，与 triggerVar/triggerEdge 互斥；求值不
+    //   出来（未定义名字/除零）按"这一拍无法判断"，不会伪造电平。
+    //   triggerHysteresis > 0 = 回差：触发后条件离开回差带才复位、再次进入才重触发
+    //   （触发点标记跟着走）；0 = 一次性锁存（改造前的行为）。
+    //   请求 {format:"csv"} -> {name, csv:"<整份 CSV 文本>", count:N}（导出走这条，
     //   免得编辑器侧再写一份列序/精度不同的排版）。
-    // SetTrace 请求 {action:"config"|"start"|"stop"|"clear", config?:{...}} ->
-    //   {armed, triggered, count}
+    // SetTrace 请求 {action:"config"|"start"|"stop"|"clear"|"remove", name?:string,
+    //   config?:{name?,...}} -> {name, names, exists, armed, triggered, count, config}
     //   config 的字段与 GetTrace 回读的同名同义；action=config 只改配置并清空已采点
     //   （改了变量表还留着旧点，列就对不上了）。未知 triggerEdge / 非有限
-    //   triggerLevel / 负 tolerance 都是 BadRequest，不静默退回缺省。
+    //   triggerLevel / 负 tolerance / 负 hysteresis 都是 BadRequest，不静默退回缺省。
+    //   action=remove 必须带 name（空名字的含义是"第一个对象"，不能拿来删）。
     GetTrace    = 0x0052,
     SetTrace    = 0x0053,
 
@@ -222,6 +236,9 @@ enum class Service : std::uint16_t {
     //   unknown language falls back to the default column (never to another language).
     //   messageId is the primary message ID (our alarms use the alarm name) and group is
     //   the owning group; both are omitted on history rows written before text lists.
+    //   messages:[...] carries the primary + additional messages (CODESYS stores the 2nd
+    //   and later texts under the derived ID ##<alarmID>##_<n>); it is sent only when the
+    //   alarm has more than one, so older clients see the same shape as before.
     //   events.event = "raised" / "cleared" / "ack", oldest -> newest.
     // AckAlarms request {names:[...]} or {all:true} -> {acked:N, unknown:[...]}
     //   Re-acknowledging an acknowledged alarm is idempotent (not counted, not unknown).

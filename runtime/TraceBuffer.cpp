@@ -57,6 +57,32 @@ bool LevelHolds(const TraceConfig& c, double v) {
     }
 }
 
+// Release band for a latched trigger (only consulted when triggerHysteresis > 0).
+// "Released" means the condition has left the band with a margin, so the next hold is a
+// new event instead of noise around the threshold. NaN releases nothing: an unreadable
+// sample cannot prove the value left the band either.
+bool ReleaseHolds(const TraceConfig& c, double v) {
+    if (std::isnan(v)) return false;
+    if (!c.triggerExpr.empty()) return v == 0.0;
+    switch (c.triggerEdge) {
+        case TraceEdge::Above: return v <= c.triggerLevel - c.triggerHysteresis;
+        case TraceEdge::Below: return v >= c.triggerLevel + c.triggerHysteresis;
+        case TraceEdge::Equal:
+            return std::fabs(v - c.triggerLevel) > c.triggerTolerance + c.triggerHysteresis;
+        // Edge kinds have no threshold to put a margin next to; validation refuses a
+        // non-zero hysteresis for them, so these are only reachable from direct C++ use.
+        case TraceEdge::Rising: return v == 0.0;
+        case TraceEdge::Falling: return v != 0.0;
+        case TraceEdge::Change: return true;
+        case TraceEdge::None: return false;   // nothing to release: stays latched
+    }
+    return false;
+}
+
+// An expression trigger is a BOOL level: 1 = holds, 0 = does not, NaN = could not be
+// evaluated (neither).
+bool ExprHolds(double v) { return v == 1.0; }
+
 }  // namespace
 
 void TraceRecorder::Configure(const TraceConfig& cfg) {
@@ -84,6 +110,8 @@ void TraceRecorder::Configure(const TraceConfig& cfg) {
     if (!std::isfinite(cfg_.triggerLevel)) cfg_.triggerLevel = 0.0;
     if (!std::isfinite(cfg_.triggerTolerance) || cfg_.triggerTolerance < 0.0)
         cfg_.triggerTolerance = 0.0;
+    if (!std::isfinite(cfg_.triggerHysteresis) || cfg_.triggerHysteresis < 0.0)
+        cfg_.triggerHysteresis = 0.0;
     if (cfg_.triggerVar.empty()) cfg_.triggerEdge = TraceEdge::None;
 
     points_.clear();
@@ -121,26 +149,48 @@ bool TraceRecorder::ShouldSample(long long cycle) const {
     return (cycle % static_cast<long long>(cfg_.decimation)) == 0;
 }
 
-bool TraceRecorder::Push(long long cycle, long long uptimeUs, std::vector<double> values,
+bool TraceRecorder::Push(long long tick, long long uptimeUs, std::vector<double> values,
                          double triggerValue) {
     if (!armed_) return false;
 
     values.resize(cfg_.vars.size(), 0.0);
 
+    const bool hasExpr = !cfg_.triggerExpr.empty();
+
+    // Hysteresis = scope "Normal" mode: the latch is released when the condition leaves
+    // the dead band, and the next hold re-triggers. The release sample itself never fires
+    // (leaving the band proves the event is over, it is not the start of the next one).
+    bool releasedNow = false;
+    if (triggered_ && cfg_.triggerHysteresis > 0.0 &&
+        ReleaseHolds(cfg_, triggerValue)) {
+        triggered_ = false;
+        triggerCycle_ = -1;
+        afterTrigger_ = 0;
+        havePrev_ = false;
+        releasedNow = true;
+    }
+
     // 触发判定：命中那一拍**本身也进缓冲**（它才是曲线上的起点）。
     // An unreadable trigger value (NaN) is neither 0 nor an edge: it leaves the previous
     // level untouched, so a gap in the data cannot fake a rising edge or satisfy a level.
-    if (!triggered_) {
+    if (!triggered_ && !releasedNow) {
         const bool unreadable = std::isnan(triggerValue);
-        if (cfg_.triggerVar.empty()) {
+        if (hasExpr) {
+            // A BOOL expression is a level, not an edge: judging it on the first sample is
+            // the same rule as above/below, and arming while it already holds must fire.
+            if (ExprHolds(triggerValue)) {
+                triggered_ = true;
+                triggerCycle_ = tick;
+            }
+        } else if (cfg_.triggerVar.empty()) {
             triggered_ = true;
-            triggerCycle_ = cycle;
+            triggerCycle_ = tick;
         } else if (IsLevelTrigger(cfg_.triggerEdge)) {
             // Level = condition, not edge: judged on every sampled cycle, including the
             // first one, so arming while it already holds triggers right away.
             if (LevelHolds(cfg_, triggerValue)) {
                 triggered_ = true;
-                triggerCycle_ = cycle;
+                triggerCycle_ = tick;
             }
         } else if (unreadable) {
             // No level to compare against; keep prev_ for the next readable sample.
@@ -161,15 +211,17 @@ bool TraceRecorder::Push(long long cycle, long long uptimeUs, std::vector<double
             prev_ = triggerValue;
             if (hit) {
                 triggered_ = true;
-                triggerCycle_ = cycle;
+                triggerCycle_ = tick;
             }
         }
-    } else if (cfg_.postTrigger > 0) {
+    } else if (triggered_ && cfg_.postTrigger > 0) {
+        // 只有"仍在触发态"的拍才计后触发点数：复位那一拍已经不在触发态，不能拿它
+        // 抵掉一个后触发点（否则停得比配置早一拍）。
         ++afterTrigger_;
     }
 
     TracePoint p;
-    p.cycle = cycle;
+    p.cycle = tick;
     p.uptimeUs = uptimeUs;
     p.values = std::move(values);
     points_.push_back(std::move(p));

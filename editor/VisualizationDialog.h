@@ -127,6 +127,12 @@ QString AlarmStampText(qint64 msSinceEpoch, const QString& dateFormat,
 int AlarmScrollRow(int current, int wheelSteps, int maxScrollRow);
 // 列对齐 → Qt 对齐标志（0 左 / 1 中 / 2 右，越界按左）。
 Qt::Alignment AlarmColumnAlignment(const ladderapp::HmiAlarmColumn& column);
+// 报警表里点在哪个数据行上（纯函数，判据直接测）：返回**绝对行号**（进 rows 的
+// 下标），-1 = 不在数据行上（标题/列标题/滚动条/表格外/超出可见行）。
+// `firstRow` 是当前滚动出来的首行，`rowCount` 是过滤后总行数 —— 用"画的时候那组
+// 行"来判命中，才不会出现"看到第 3 行、点到的却是第 1 行"。
+int AlarmRowHitTest(const ladderapp::HmiElement& element, const QRect& box,
+                    const QPoint& pos, int rowCount, int firstRow);
 
 // 图片在元素框内的目标矩形（纯函数，判据直接测）。四档与 HmiImageMode 对齐：
 //   · Stretch(0) → 就是整个框（允许变形）；
@@ -169,16 +175,27 @@ signals:
     void buttonClicked(const QString& var, bool nextValue);
     // live mode: a two-state button (buttonToggle = false) went down / up.
     void buttonHeld(const QString& var, bool down);
+    // live mode: a button with a page target was clicked ("切换画面"动作).
+    void pageJumpRequested(const QString& page);
+    // live mode: 双击报警表的一行 → 确认这条报警；右键菜单"确认全部"走另一条。
+    void alarmAckRequested(const QStringList& names);
+    void alarmAckAllRequested();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
 
 private:
     int HitTest(const QPoint& pos) const;
+    // 画布里当前显示的报警行（元素下标 → 那次绘制实际用的行）。命中测试直接用这份
+    // 缓存：排序变量在轮询，重算一遍可能得到另一组行，就成了"看到的和点到的不是同一条"。
+    int AlarmRowAt(int index, const QPoint& pos) const;
+    void showAlarmMenu(int index, const QPoint& globalPos);
     QRect ElementRect(const ladderapp::HmiElement& e) const;
     // 页面背景色决定文字/网格的明暗：背景为空时用主题 Text，深色背景反白。
     QColor InkColor() const;
@@ -203,6 +220,12 @@ private:
     QRect m_dragRect;
     // 报警表的滚动位置（元素下标 → 首行下标）。只是看的状态，不进工程文件。
     mutable QHash<int, int> m_scroll;
+    // 报警表的选中行（元素下标 → **报警名**，不是行号）。存名字不存行号：报警随时
+    // 增删排序，行号下一拍就可能指向另一条报警，而"我选的是哪条"不能跟着漂。
+    mutable QHash<int, QString> m_alarmSel;
+    // 上一次绘制实际用到的行与首行（命中测试照这份走，见 AlarmRowAt）。
+    mutable QHash<int, std::vector<HmiAlarmItem>> m_drawnRows;
+    mutable QHash<int, int> m_drawnFirstRow;
     QHash<QString, double> m_values;
     QSet<QString> m_missing;
     std::vector<HmiAlarmItem> m_liveAlarms;
@@ -234,6 +257,7 @@ private:
     void renamePage();
     void removePage();
     void refreshProperties();
+    void refreshJumpPages();   // 按钮"跳转画面"下拉：本页以外的画面（自己跳自己是坏按钮）
     void applyProperties();
     void applyPageProperties();
     void alignSelected(ladderapp::HmiPageAlign how);
@@ -253,6 +277,10 @@ private:
     void commit();
     void pollValues();
     void pollAlarms();
+    // 按钮跳转到目标画面（按名字找，大小写不敏感）；找不到就报错不切页。
+    void jumpToPage(const QString& page);
+    // 确认报警：names 非空 = 这几条，all = 全部。
+    void ackAlarms(const QStringList& names, bool all);
     void setStatus(const QString& text, bool error);
 
     ladderapp::VisualizationConfig m_cfg;
@@ -315,6 +343,7 @@ private:
     QPushButton* m_imageImport{nullptr};
     QPushButton* m_imageRemove{nullptr};
     QCheckBox* m_buttonToggle{nullptr};
+    QComboBox* m_jumpPage{nullptr};
     QSpinBox* m_trendWindow{nullptr};
     QTableWidget* m_alarmColumns{nullptr};
     QWidget* m_alarmColumnsBox{nullptr};

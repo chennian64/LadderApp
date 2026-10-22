@@ -858,7 +858,23 @@ void Circuit::AddMove(void)
         UiPort::CheckFree(t);
     }
 }
-void Circuit::AddMath(int which)
+void Circuit::AddConv(void)
+{
+    if(!CanInsertOther) return;   // 同 AddMove：框按落点闸门判
+
+    ElemLeaf *t = AllocLeaf();
+    // 默认 BOOL_TO_INT（CODESYS 的 ConversionBox 插入参数就是这一对，见
+    // Tools.cs 的 InsertBox 调用点）。in/out 留空：用户填，编译期空名报错。
+    t->d.conv.in[0] = '\0';
+    t->d.conv.out[0] = '\0';
+    strcpy(t->d.conv.src, "BOOL");
+    strcpy(t->d.conv.dst, "INT");
+    t->d.conv.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
+    if(!AddLeaf(ELEM_CONV, t)){
+        UiPort::CheckFree(t);
+    }
+}
+void Circuit::AddMath(int which, int extraInputs)
 {
     if(!CanInsertOther) return;   // 同 AddRs：框按落点闸门判，不是终结符闸门
 
@@ -872,8 +888,13 @@ void Circuit::AddMath(int which)
     t->d.math.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
     // F2: AllocLeaf does not zero (malloc) -- extensible-input state must be
     // initialized here or the box would read heap garbage as extra operands.
-    t->d.math.extraCount = 0;
+    // extraInputs > 0 只来自工具箱的"三输入"条目（AND/OR/ADD），与落地后点
+    // 框边 [+] 加到同一处状态；其余情况仍是 0 个额外行。
+    const int cap = BoxExtraInputCap(which);
+    t->d.math.extraCount = (cap > 0) ? qBound(0, extraInputs, cap) : 0;
     t->d.math.extraFold = 0;
+    for(int i = 0; i < MAX_BOX_EXTRA_INS; i++)
+        t->d.math.extraIn[i][0] = '\0';
     if(!AddLeaf(which, t)){
         UiPort::CheckFree(t);
     }
@@ -986,6 +1007,7 @@ void Circuit::AddStCall(void)
 BOOL Circuit::AddStCallFromInfo(const StCallPouInfo &info)
 {
     if(!CanInsertOther) return FALSEQ;
+    NoteNoEnNotApplicable();
 
     ElemLeaf *t = AllocLeaf();
     // AllocLeaf 是 malloc，类内初始化器不会跑：新字段必须显式清零
@@ -2967,7 +2989,8 @@ void Circuit::WhatCanWeDoFromCursorAndTopology(void)
          SelectedWhich == ELEM_CTC ||
          SelectedWhich == ELEM_SHIFT_REGISTER ||
          SelectedWhich == ELEM_LOOK_UP_TABLE ||
-         SelectedWhich == ELEM_MOVE))
+         SelectedWhich == ELEM_MOVE ||
+         SelectedWhich == ELEM_CONV))
     {
         if(SelectedWhich == ELEM_COIL) {
             canNegate = TRUEQ;
@@ -3009,7 +3032,7 @@ void Circuit::WhatCanWeDoFromCursorAndTopology(void)
                 SelectedWhich == ELEM_SHL || SelectedWhich == ELEM_ROL ||
                 SelectedWhich == ELEM_ROR || SelectedWhich == ELEM_SHR ||
                 SelectedWhich == ELEM_MOD || SelectedWhich == ELEM_NEG ||
-                SelectedWhich == ELEM_MOVE;
+                SelectedWhich == ELEM_MOVE || SelectedWhich == ELEM_CONV;
             // 但"没有 ENO 引脚"不等于"框后接不上"：RS 无 EN/ENO 时 Q 坐在梯级行 0
             // 上，产码把后级能量接到 Q（intcode.cpp 的 ELEM_RS：stateInOut :=
             // rs.q；CODESYS 里 RS 的 Q 也是直接串后继元件的），所以它在下面单独
@@ -3503,6 +3526,8 @@ static void LdCollectLeafOperands(int which, ElemLeaf *l,
                             out.push_back(l->d.counter.max); break;
         case ELEM_MOVE:     out.push_back(l->d.move.src);
                             out.push_back(l->d.move.dest); break;
+        case ELEM_CONV:     out.push_back(l->d.conv.in);
+                            out.push_back(l->d.conv.out); break;
         case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
         case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
         case ELEM_ROR: case ELEM_AND: case ELEM_OR: case ELEM_XOR:
@@ -4013,6 +4038,11 @@ void Circuit::EditSelectedElement(void)
 
         case ELEM_MOVE:
             Dialogs::ShowMoveDialog(Selected->d.move.dest, Selected->d.move.src);
+            break;
+
+        case ELEM_CONV:
+            Dialogs::ShowConvDialog(Selected->d.conv.src, Selected->d.conv.dst,
+                                    Selected->d.conv.in, Selected->d.conv.out);
             break;
 
 
@@ -5414,50 +5444,21 @@ void Circuit::MakeResetOnlySelected(void)
 // 的修饰符：任何画 EN/ENO 行的方块都能加/去它。定时器/计数器/移位寄存器/伺服/
 // FB 调用不在这个集合里 —— 它们的能量引脚本身就是输入信号（IN/CLK/启动沿），
 // 去掉引脚等于断掉输入，所以不适用（插入时会由 NoteNoEnNotApplicable 点名）。
+// 适用名单只有一份：ldmicro.h 的 BoxNoEnField（画图侧的 BoxNoEn/BoxEnPinIsGate
+// 也读它），这里不再另抄一遍 case 表。
 //-----------------------------------------------------------------------------
-static int *NoEnFieldOf(int which, ElemLeaf *leaf)
-{
-    if(leaf == nullptr) return nullptr;
-    switch(which) {
-    case ELEM_MOVE:          return &leaf->d.move.noEN;
-    case ELEM_RANGE:         return &leaf->d.range.noEN;
-    case ELEM_RES:           return &leaf->d.reset.noEN;
-    case ELEM_RS:            return &leaf->d.rs.noEN;
-    case ELEM_LOOK_UP_TABLE: return &leaf->d.lookUpTable.noEN;
-    case ELEM_EQU:
-    case ELEM_NEQ:
-    case ELEM_GRT:
-    case ELEM_GEQ:
-    case ELEM_LES:
-    case ELEM_LEQ:           return &leaf->d.cmp.noEN;
-    case ELEM_ADD:
-    case ELEM_SUB:
-    case ELEM_MUL:
-    case ELEM_DIV:
-    case ELEM_MOD:
-    case ELEM_SHL:
-    case ELEM_SHR:
-    case ELEM_ROL:
-    case ELEM_ROR:
-    case ELEM_AND:
-    case ELEM_OR:
-    case ELEM_XOR:
-    case ELEM_NOT:
-    case ELEM_NEG:           return &leaf->d.math.noEN;
-    default:                 return nullptr;
-    }
-}
 
 int Circuit::NoEnStateOf(int which, ElemLeaf *leaf)
 {
-    const int *p = NoEnFieldOf(which, leaf);
+    const int *p = BoxNoEnField(which, leaf);
     return (p != nullptr) ? *p : -1;
 }
 
 int Circuit::ToggleSelectedNoEn(void)
 {
-    int *p = NoEnFieldOf(SelectedWhich, Selected);
-    if(p == nullptr) return -1;
+    const int *cp = BoxNoEnField(SelectedWhich, Selected);
+    if(cp == nullptr) return -1;
+    int *p = const_cast<int *>(cp);
     *p = (*p) ? 0 : 1;
     return *p;
 }
@@ -5572,6 +5573,10 @@ BOOL Circuit::LoadLeafFromFile(char *line, void **any, int *which)
         *which = ELEM_RES;
     } else if(sscanf(line, "MOVE %s %s", l->d.move.dest, l->d.move.src)==2) {
         *which = ELEM_MOVE;
+    } else if(sscanf(line, "CONV %127s %127s %127s %127s", l->d.conv.src,
+                     l->d.conv.dst, l->d.conv.out, l->d.conv.in)==4) {
+        // 宽度写成字面量：MAX_NAME_LEN 是 128，%s 无界会写穿定长缓冲
+        *which = ELEM_CONV;
     } else if(sscanf(line, "ADD %s %s %s", l->d.math.dest,
         l->d.math.op1, l->d.math.op2)==3)
     {
@@ -5875,6 +5880,15 @@ BOOL Circuit::LoadLeafFromBuffer(const QJsonObject& obj, void **any)
         l->d.move.noEN = move["NoEN"].toInt() != 0;
         break;
       }
+    case ELEM_CONV:{
+        auto conv=obj["Conv"].toObject();
+        CopyMetaText(l->d.conv.in, sizeof(l->d.conv.in), conv["In"].toString());
+        CopyMetaText(l->d.conv.out, sizeof(l->d.conv.out), conv["Out"].toString());
+        CopyMetaText(l->d.conv.src, sizeof(l->d.conv.src), conv["Src"].toString());
+        CopyMetaText(l->d.conv.dst, sizeof(l->d.conv.dst), conv["Dst"].toString());
+        l->d.conv.noEN = conv["NoEN"].toInt() != 0;
+        break;
+      }
     case ELEM_ADD:
     case ELEM_SUB:
     case ELEM_MUL:
@@ -6104,10 +6118,18 @@ void Circuit::PadPastedToColumn(ElemLeaf *anchor, int anchorState,
 BOOL Circuit::DragMoveSelectedElement(int gx, int gy, BOOL copy)
 {
     if(Selected == nullptr) return FALSEQ;
-    // 喂养并联的直接成员（支路触点 / 方块本体）不走这条"就近锚定"兜底：锚点是删掉
-    // 源之后才按格反查的，反查落到喂养并联上就插不回去（闸门拒收），源元件白丢。
-    // 宁可不动 —— 落点有元件时走的是显式方位的 DragMoveSelectedElementAt。
-    if(AnchorInFeedParallel(Selected)) return FALSEQ;
+    // 喂养并联的直接成员不走这条"就近锚定"兜底：锚点是删掉源之后才按格反查的，
+    // 反查落到喂养并联上就插不回去（闸门拒收），源元件白丢。
+    // 例外＝喂养**腿上的**元件（支路触点）：用户明确要求"这里 CodeSys 是可以拖动
+    // 的"。删源本身就是 Ctrl+K 的逆（引脚还原实参、腿塌回串联），之后模型里没有
+    // 这条腿了，按格锚定与普通串联成员完全一样。方块本体（并联尾成员）仍拒绝：
+    // 删它连整块并联一起没了，贴回来的只是一枚光盒子。
+    if(AnchorInFeedParallel(Selected)) {
+        ElemLeaf *fedBox = nullptr;
+        int fedRow = -1, fedWhich = 0;
+        if(!FeedLegPinOf(Selected, &fedBox, &fedRow, &fedWhich))
+            return FALSEQ;
+    }
 
     // 源的登记格（自愈回退用）：扫矩阵找到它自己
     int srcGx = -1, srcGy = -1;
@@ -6588,6 +6610,11 @@ void VisitLdLeafFields(int which, ElemLeaf *l, const LdNameSink &name,
         case ELEM_MOVE:
             name(l->d.move.src, sizeof(l->d.move.src));
             name(l->d.move.dest, sizeof(l->d.move.dest));
+            break;
+        case ELEM_CONV:
+            // src/dst 是类型名（不在变量命名空间里），只有两个引脚实参是变量
+            name(l->d.conv.in, sizeof(l->d.conv.in));
+            name(l->d.conv.out, sizeof(l->d.conv.out));
             break;
         case ELEM_ADD:
         case ELEM_SUB:
@@ -7312,6 +7339,17 @@ void Circuit::SaveElemToBuffer(QJsonObject& obj,int which, void *any,int depth)
                 break;
             }
 
+        case ELEM_CONV:{
+                QJsonObject conv;
+                conv["In"]=l->d.conv.in;
+                conv["Out"]=l->d.conv.out;
+                conv["Src"]=l->d.conv.src;
+                conv["Dst"]=l->d.conv.dst;
+                if(l->d.conv.noEN) conv["NoEN"]=1;
+                obj["Conv"]=conv;
+                break;
+            }
+
         case ELEM_ADD:
         case ELEM_SUB:
         case ELEM_MUL:
@@ -7600,6 +7638,11 @@ counter:
 
         case ELEM_MOVE:
             fprintf(f, "MOVE %s %s\n", l->d.move.dest, l->d.move.src);
+            break;
+
+        case ELEM_CONV:
+            fprintf(f, "CONV %s %s %s %s\n", l->d.conv.src, l->d.conv.dst,
+                    l->d.conv.out, l->d.conv.in);
             break;
 
         case ELEM_ADD: s = Lang::Tr("ADD"); goto math;

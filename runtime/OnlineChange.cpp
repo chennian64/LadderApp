@@ -218,6 +218,9 @@ int RuntimeEngine::OnlineChange(const std::string& projectText,
             t.inError = false;
             t.stopped = false;
         }
+        // 任务下标可能变了（换序/增删）：Trace 的"名字 -> 下标"必须重算，否则绑定会
+        // 悄悄指向别的任务，采出来的频率对不上还不报错。
+        ResolveTraceTasks();
         varTypes_ = staging.VarTypes();
         project_ = std::move(newDoc);
         // Alarm definitions travel with the project: an online change may add,

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -30,6 +31,7 @@
 #include "ladderapp/iec/IlEngine.hpp"
 #include "ladderapp/iec/SfcCompiler.hpp"
 #include "ladderapp/st/StEngine.hpp"
+#include "ladderapp/st/StTypeLeaves.hpp"
 
 #include "DeferredMotionBackend.h"
 #include "EtherCatMotionBackend.h"
@@ -80,7 +82,20 @@ std::string NormIecType(const std::string& t) {
     const StBasicType bt = StClassifyBasic(t);
     if (bt != StBasicType::Unknown) {
         const StBasicTypeInfo* info = StFindBasic(bt);
-        return info != nullptr ? info->name : t;
+        std::string norm = info != nullptr ? info->name : t;
+        // A string's capacity is part of the declaration ("STRING[8]"). Collapsing it to
+        // the basic name would make every external write use the IEC default 80 instead
+        // of the declared capacity (StrAuxForType reads the bracket), and the truncation
+        // would silently be wrong. Keep the bracket text.
+        const std::size_t lb = t.find('[');
+        const std::size_t rb = lb == std::string::npos ? lb : t.find(']', lb + 1);
+        if (rb != std::string::npos &&
+            (norm == "STRING" || norm == "WSTRING" || norm == "CHAR" ||
+             norm == "WCHAR")) {
+            for (std::size_t i = lb; i <= rb; ++i)
+                if (t[i] != ' ' && t[i] != '\t') norm += t[i];
+        }
+        return norm;
     }
     std::string up = t;
     for (char& c : up)
@@ -1188,6 +1203,14 @@ void RuntimeEngine::RunScheduledCycle(long long nowUs) {
         }
         const auto t0 = std::chrono::steady_clock::now();
         ActivateTask(t.segIds);
+        // Task-bound Trace sampling: right after this task finished, while the values are
+        // still the ones it produced (later tasks in the same cycle have not run yet).
+        // The tick is this task's activation count, so a slow task is sampled at its own
+        // rate instead of being recorded as N identical points of one base cycle.
+        if (!traces_.empty()) {
+            ++t.taskCycle;
+            SampleTracesForTaskLocked(static_cast<int>(idx), t.taskCycle, nowUs);
+        }
         const long long usedUs = std::chrono::duration_cast<std::chrono::microseconds>(
                                      std::chrono::steady_clock::now() - t0).count();
         // 看门狗：超过线就累计一次，连续超时达到灵敏度才转入 ERROR 并点名。
@@ -3261,6 +3284,9 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
     nativeReady_ = TryBuildNative(segments);
     interp_.SetSegments(std::move(segments));
     BuildSchedule(segmentPous);
+    // 任务表换了之后重新解析 Trace 的任务绑定（名字 -> 下标）。配置可能先于装载到达
+    //（上位机先下发 SetTrace），所以两处都要解析，不能只在 ConfigureTrace 里做。
+    ResolveTraceTasks();
     // 标准库定时器的时间源：逻辑时钟按**基周期**推进（有任务表时是最快任务的周期）
     interp_.SetCycleTimeUs(BasePeriodUs());
     // ST 里 `T1.STOP()/START()/RESET()` 的执行通道：解释器不懂调度，服务由这里转发。
@@ -3330,18 +3356,100 @@ std::uint64_t RuntimeEngine::UptimeMs() const {
 //
 // 采样点在 DoScanCycle / SingleCycle 的**锁内末尾**（执行完、输出已推）。不放在
 // ScanLoop 里是因为那里锁已经放了：上位机写值或下一拍已经开始，采到的会是撕裂值。
+//
+// 一个应用可以有多个具名对象。绑定了任务的通道改在**该任务激活完**时采（见
+// RunScheduledCycle），抽点按该任务的激活次数算 —— 多任务工程里慢任务不会再被
+// 采成一串"同一个值重复 N 次"的点。
+
+namespace {
+
+std::string TraceTrim(const std::string& s)
+{
+    std::size_t b = 0;
+    std::size_t e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return s.substr(b, e - b);
+}
+
+bool TraceSameName(const std::string& a, const std::string& b)
+{
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i])))
+            return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+RuntimeEngine::TraceChannel* RuntimeEngine::FindTraceChannel(const std::string& name)
+{
+    const std::string clean = TraceTrim(name);
+    if (clean.empty()) return traces_.empty() ? nullptr : &traces_.front();
+    for (auto& ch : traces_)
+        if (TraceSameName(ch.name, clean)) return &ch;
+    return nullptr;
+}
+
+void RuntimeEngine::ResolveTraceTasks()
+{
+    for (auto& ch : traces_) {
+        ch.taskIdx = -1;
+        const std::string want = TraceTrim(ch.rec.Config().task);
+        if (want.empty()) continue;
+        for (std::size_t i = 0; i < schedTasks_.size(); ++i) {
+            if (TraceSameName(schedTasks_[i].name, want)) {
+                ch.taskIdx = static_cast<int>(i);
+                break;
+            }
+        }
+        // A typo here would silently sample at the base cycle, which looks like "the rate
+        // setting does nothing" - name it once instead.
+        if (ch.taskIdx < 0 && !ch.taskWarned) {
+            ch.taskWarned = true;
+            Log("Trace[" + ch.name + "]: 绑定的任务「" + want +
+                    "」不存在，改按基周期采样",
+                kLogWarning, kDiagSystem, "runtime");
+        }
+    }
+}
 
 void RuntimeEngine::ConfigureTrace(const TraceConfig& cfg) {
+    ConfigureTrace("Trace", cfg);
+}
+
+void RuntimeEngine::ConfigureTrace(const std::string& name, const TraceConfig& cfg) {
     std::lock_guard<std::mutex> lk(varsMtx_);
-    trace_.Configure(cfg);
-    const TraceConfig& c = trace_.Config();
+    const std::string clean = TraceTrim(name).empty() ? std::string("Trace") : TraceTrim(name);
+    TraceChannel* ch = FindTraceChannel(clean);
+    if (ch == nullptr) {
+        traces_.push_back(TraceChannel{});
+        ch = &traces_.back();
+    }
+    ch->name = clean;
+    ch->rec.Configure(cfg);
+    ch->exprWarned = false;
+    ResolveTraceTasks();
+
+    const TraceConfig& c = ch->rec.Config();
     // 不在声明表里的名字不拒绝整份配置，只点名：改程序时临时换掉一个变量名是常态，
     // 为此让整份采样配置失效会逼着人每次先看一遍声明表。
     std::string missing;
     for (const auto& n : c.vars)
         if (!interp_.KnownVar(n)) missing += (missing.empty() ? "" : ", ") + n;
-    if (!c.triggerVar.empty() && !interp_.KnownVar(c.triggerVar))
-        missing += (missing.empty() ? "" : ", ") + c.triggerVar;
+    if (!c.triggerVar.empty() && !interp_.KnownVar(c.triggerVar)) {
+        // 触发变量常常也是采样列：已经列过就别再报一遍（否则日志里是 "N, N"）。
+        bool listed = false;
+        for (const auto& n : c.vars)
+            if (n == c.triggerVar) {
+                listed = true;
+                break;
+            }
+        if (!listed) missing += (missing.empty() ? "" : ", ") + c.triggerVar;
+    }
 
     // %g keeps the log readable (80 instead of 80.000000); the exact threshold is in the
     // config echo, not in the log line.
@@ -3351,7 +3459,10 @@ void RuntimeEngine::ConfigureTrace(const TraceConfig& cfg) {
         return std::string(buf);
     };
     std::string trigDesc = "无";
-    if (!c.triggerVar.empty()) {
+    if (!c.triggerExpr.empty()) {
+        trigDesc = "表达式 " + c.triggerExpr;
+        if (c.triggerHysteresis > 0.0) trigDesc += "（回差 " + num(c.triggerHysteresis) + "）";
+    } else if (!c.triggerVar.empty()) {
         trigDesc = c.triggerVar + "/" + TraceEdgeName(c.triggerEdge);
         const TraceEdge e = c.triggerEdge;
         if (e == TraceEdge::Above || e == TraceEdge::Below) {
@@ -3359,55 +3470,113 @@ void RuntimeEngine::ConfigureTrace(const TraceConfig& cfg) {
         } else if (e == TraceEdge::Equal) {
             trigDesc += " " + num(c.triggerLevel) + " ±" + num(c.triggerTolerance);
         }
+        if (c.triggerHysteresis > 0.0) trigDesc += " 回差 " + num(c.triggerHysteresis);
     }
-    Log("Trace: 配置 " + std::to_string(c.vars.size()) + " 个变量，每 " +
-        std::to_string(c.decimation) + " 个基周期采一点，容量 " +
-        std::to_string(c.capacity) + " 点，触发 " + trigDesc);
+    const std::string rate =
+        c.task.empty()
+            ? ("每 " + std::to_string(c.decimation) + " 个基周期采一点")
+            : ("任务「" + c.task + "」每 " + std::to_string(c.decimation) + " 次激活采一点");
+    Log("Trace[" + ch->name + "]: 配置 " + std::to_string(c.vars.size()) + " 个变量，" +
+        rate + "，容量 " + std::to_string(c.capacity) + " 点，触发 " + trigDesc);
     if (!missing.empty())
-        Log("Trace: 这些名字当前不在声明表里，对应采样列将为空：" + missing,
+        Log("Trace[" + ch->name + "]: 这些名字当前不在声明表里，对应采样列将为空：" +
+                missing,
             kLogWarning, kDiagSystem, "runtime");
 }
 
-void RuntimeEngine::SetTraceArmed(bool on) {
+bool RuntimeEngine::RemoveTrace(const std::string& name) {
+    const std::string clean = TraceTrim(name);
+    if (clean.empty()) return false;   // 不拿"空名字"当"删第一个"
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    for (auto it = traces_.begin(); it != traces_.end(); ++it) {
+        if (TraceSameName(it->name, clean)) {
+            traces_.erase(it);
+            Log("Trace[" + clean + "]: 已删除该对象（设备侧采样数据一并丢弃）");
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> RuntimeEngine::TraceNames() {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    std::vector<std::string> out;
+    out.reserve(traces_.size());
+    for (const auto& ch : traces_) out.push_back(ch.name);
+    return out;
+}
+
+void RuntimeEngine::SetTraceArmed(bool on) { SetTraceArmed(std::string(), on); }
+
+void RuntimeEngine::SetTraceArmed(const std::string& name, bool on) {
     std::size_t n = 0;
     bool now = false;
+    std::string who;
     {
         std::lock_guard<std::mutex> lk(varsMtx_);
-        trace_.SetArmed(on);
-        n = trace_.Size();
-        now = trace_.Armed();
+        TraceChannel* ch = FindTraceChannel(name);
+        if (ch != nullptr) {
+            ch->rec.SetArmed(on);
+            n = ch->rec.Size();
+            now = ch->rec.Armed();
+            who = ch->name;
+        }
     }
-    Log(std::string("Trace: ") + (now ? "开始记录" : "停止记录") + "（已有 " +
+    if (who.empty()) {
+        Log("Trace: 没有可操作的采样对象（" + TraceTrim(name) + "）", kLogWarning,
+            kDiagSystem, "runtime");
+        return;
+    }
+    Log("Trace[" + who + "]: " + (now ? "开始记录" : "停止记录") + "（已有 " +
         std::to_string(n) + " 点）");
 }
 
-void RuntimeEngine::ClearTrace() {
+void RuntimeEngine::ClearTrace() { ClearTrace(std::string()); }
+
+void RuntimeEngine::ClearTrace(const std::string& name) {
     std::lock_guard<std::mutex> lk(varsMtx_);
-    trace_.Clear();
+    if (TraceChannel* ch = FindTraceChannel(name)) ch->rec.Clear();
 }
 
-std::size_t RuntimeEngine::TraceSize() {
+std::size_t RuntimeEngine::TraceSize() { return TraceSize(std::string()); }
+
+std::size_t RuntimeEngine::TraceSize(const std::string& name) {
     std::lock_guard<std::mutex> lk(varsMtx_);
-    return trace_.Size();
+    TraceChannel* ch = FindTraceChannel(name);
+    return ch == nullptr ? 0 : ch->rec.Size();
 }
 
 RuntimeEngine::TraceSnapshot RuntimeEngine::TraceState(std::size_t maxN) {
+    return TraceState(std::string(), maxN);
+}
+
+RuntimeEngine::TraceSnapshot RuntimeEngine::TraceState(const std::string& name,
+                                                       std::size_t maxN) {
     std::lock_guard<std::mutex> lk(varsMtx_);
     TraceSnapshot s;
-    s.config = trace_.Config();
-    s.armed = trace_.Armed();
-    s.triggered = trace_.Triggered();
-    s.triggerCycle = trace_.TriggerCycle();
-    s.total = trace_.Size();
-    s.points = maxN == 0 ? std::vector<TracePoint>(trace_.Points().begin(),
-                                                  trace_.Points().end())
-                         : trace_.Tail(maxN);
+    s.name = TraceTrim(name);
+    TraceChannel* ch = FindTraceChannel(name);
+    if (ch == nullptr) return s;   // exists=false：设备上没有这个对象
+    s.exists = true;
+    s.name = ch->name;
+    s.config = ch->rec.Config();
+    s.armed = ch->rec.Armed();
+    s.triggered = ch->rec.Triggered();
+    s.triggerCycle = ch->rec.TriggerCycle();
+    s.total = ch->rec.Size();
+    s.points = maxN == 0
+                   ? std::vector<TracePoint>(ch->rec.Points().begin(),
+                                             ch->rec.Points().end())
+                   : ch->rec.Tail(maxN);
     return s;
 }
 
-std::string RuntimeEngine::TraceCsv() {
+std::string RuntimeEngine::TraceCsv() { return TraceCsv(std::string()); }
+
+std::string RuntimeEngine::TraceCsv(const std::string& name) {
     std::lock_guard<std::mutex> lk(varsMtx_);
-    return trace_.ToCsv();
+    TraceChannel* ch = FindTraceChannel(name);
+    return ch == nullptr ? std::string() : ch->rec.ToCsv();
 }
 
 bool RuntimeEngine::ReadTraceVarLocked(const std::string& name, double* out) {
@@ -3422,31 +3591,33 @@ bool RuntimeEngine::ReadTraceVarLocked(const std::string& name, double* out) {
     return true;
 }
 
-bool RuntimeEngine::EvalAlarmSuppression(const std::string& expr, bool& suppressed) {
-    suppressed = false;
+bool RuntimeEngine::EvalBoolExprLocked(const std::string& expr, bool& out,
+                                       std::string& why) {
+    out = false;
+    why.clear();
     // 变量按声明类型取值：BOOL 必须保持 BOOL，否则 NOT/AND 在表达式层会被当成
     // 数值运算拒掉；REAL 走 GetReal（GetVar 是截断视图）；字符串族走 GetStr。
-    const auto lookup = [this](const std::string& name, expreval::Value& out) -> bool {
+    const auto lookup = [this](const std::string& name, expreval::Value& v) -> bool {
         if (!interp_.KnownVar(name)) return false;
         std::string type;
         if (const auto it = varTypes_.find(name); it != varTypes_.end()) type = it->second;
         switch (StClassifyBasic(type)) {
             case StBasicType::Bool:
-                out = expreval::Value::Bool(interp_.GetVar(name) != 0);
+                v = expreval::Value::Bool(interp_.GetVar(name) != 0);
                 return true;
             case StBasicType::Real:
             case StBasicType::Lreal:
-                out = expreval::Value::Real(interp_.GetReal(name));
+                v = expreval::Value::Real(interp_.GetReal(name));
                 return true;
             case StBasicType::String:
             case StBasicType::Char:
             case StBasicType::Wstring:
             case StBasicType::Wchar:
             case StBasicType::Lstring:
-                out = expreval::Value::Str(interp_.GetStr(name));
+                v = expreval::Value::Str(interp_.GetStr(name));
                 return true;
             default:
-                out = expreval::Value::Int(interp_.GetVar(name));
+                v = expreval::Value::Int(interp_.GetVar(name));
                 return true;
         }
     };
@@ -3457,28 +3628,47 @@ bool RuntimeEngine::EvalAlarmSuppression(const std::string& expr, bool& suppress
         return it == varTypes_.end() ? std::string() : it->second;
     };
     expreval::Value v;
+    if (!expreval::Eval(expr, lookup, typeOf, v, why)) return false;
+    // 结果必须是 BOOL：数值结果拿来当条件会引出"多少算真"的第二种口径
+    //（监视表里 0/非 0，表达式里又一套），这里直接拒绝。
+    if (v.kind != expreval::Kind::Bool) {
+        why = "结果不是 BOOL";
+        return false;
+    }
+    out = v.i != 0;
+    return true;
+}
+
+bool RuntimeEngine::EvalAlarmSuppression(const std::string& expr, bool& suppressed) {
     std::string why;
-    if (!expreval::Eval(expr, lookup, typeOf, v, why)) {
+    if (!EvalBoolExprLocked(expr, suppressed, why)) {
+        suppressed = false;
         if (deactWarned_.insert(expr).second)
             Log("报警抑制表达式不可求值: " + expr + "（" + why + "），按不抑制处理",
                 kLogWarning, kDiagSystem, "alarm");
         return false;
     }
-    if (v.kind != expreval::Kind::Bool) {
-        if (deactWarned_.insert(expr).second)
-            Log("报警抑制表达式的结果不是 BOOL: " + expr + "（按不抑制处理）",
-                kLogWarning, kDiagSystem, "alarm");
-        return false;
-    }
-    suppressed = v.i != 0;
     return true;
 }
 
 void RuntimeEngine::SampleTraceLocked(long long nowUs) {
     ++scanCycle_;
-    if (!trace_.Armed() || !trace_.ShouldSample(scanCycle_)) return;
+    // 绑定了任务的通道不在这里采：它们跟着自己任务的激活走（SampleTracesForTaskLocked）。
+    for (auto& ch : traces_)
+        if (ch.taskIdx < 0) SampleTraceChannelLocked(ch, scanCycle_, nowUs);
+}
 
-    const TraceConfig& c = trace_.Config();
+void RuntimeEngine::SampleTracesForTaskLocked(int taskIdx, long long tick,
+                                              long long nowUs) {
+    for (auto& ch : traces_)
+        if (ch.taskIdx == taskIdx) SampleTraceChannelLocked(ch, tick, nowUs);
+}
+
+void RuntimeEngine::SampleTraceChannelLocked(TraceChannel& ch, long long tick,
+                                             long long nowUs) {
+    if (!ch.rec.Armed() || !ch.rec.ShouldSample(tick)) return;
+
+    const TraceConfig& c = ch.rec.Config();
     std::vector<double> vals;
     vals.reserve(c.vars.size());
     for (const auto& n : c.vars) {
@@ -3488,12 +3678,30 @@ void RuntimeEngine::SampleTraceLocked(long long nowUs) {
         vals.push_back(ReadTraceVarLocked(n, &v) ? v : std::nan(""));
     }
     double trig = 0.0;
-    // An unreadable trigger variable becomes NaN, not 0: 0 is a real level that "below"
-    // and "equal" would match immediately, and it would also look like a falling edge to
-    // the edge kinds. NaN means "this cycle cannot be judged" for all of them.
-    if (!c.triggerVar.empty() && !ReadTraceVarLocked(c.triggerVar, &trig))
+    if (!c.triggerExpr.empty()) {
+        // The expression is evaluated here (the recorder stays free of the expression
+        // engine). 1/0 are the BOOL states; NaN means "this sample cannot be judged"
+        // (undefined name, division by zero, ...) and must not fake either state.
+        bool holds = false;
+        std::string why;
+        if (EvalBoolExprLocked(c.triggerExpr, holds, why)) {
+            trig = holds ? 1.0 : 0.0;
+        } else {
+            trig = std::nan("");
+            if (!ch.exprWarned) {
+                ch.exprWarned = true;
+                Log("Trace[" + ch.name + "]: 触发表达式不可求值: " + c.triggerExpr + "（" +
+                        why + "），这一拍按无法判断处理",
+                    kLogWarning, kDiagSystem, "runtime");
+            }
+        }
+    } else if (!c.triggerVar.empty() && !ReadTraceVarLocked(c.triggerVar, &trig)) {
+        // An unreadable trigger variable becomes NaN, not 0: 0 is a real level that "below"
+        // and "equal" would match immediately, and it would also look like a falling edge to
+        // the edge kinds. NaN means "this cycle cannot be judged" for all of them.
         trig = std::nan("");
-    trace_.Push(scanCycle_, nowUs, std::move(vals), trig);
+    }
+    ch.rec.Push(tick, nowUs, std::move(vals), trig);
 }
 
 std::size_t RuntimeEngine::SetVars(const std::map<std::string, long long>& values,
@@ -3588,6 +3796,236 @@ std::size_t RuntimeEngine::SetValues(const std::map<std::string, IrValue>& value
     }
     return applied;
 }
+
+// ---- 文本形式的写入（配方 / 只带文本的上位机）----
+namespace {
+
+std::string TextTrim(const std::string& s) {
+    std::size_t b = 0;
+    std::size_t e = s.size();
+    while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' ||
+                     s[e - 1] == '\n'))
+        --e;
+    return s.substr(b, e - b);
+}
+
+std::string TextUpper(const std::string& s) {
+    std::string up = s;
+    for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return up;
+}
+
+bool TextIsStringType(const std::string& up) {
+    return up.compare(0, 6, "STRING") == 0 || up.compare(0, 7, "WSTRING") == 0 ||
+           up == "CHAR" || up == "WCHAR";
+}
+
+// Radix forms first (IEC literals): 16#FF, 2#1010, 8#17, 0xFF, with an optional sign.
+bool ParseRadixText(const std::string& text, long long& out) {
+    std::size_t i = 0;
+    bool neg = false;
+    if (i < text.size() && (text[i] == '+' || text[i] == '-')) {
+        neg = text[i] == '-';
+        ++i;
+    }
+    int radix = 0;
+    if (text.compare(i, 3, "16#") == 0) { radix = 16; i += 3; }
+    else if (text.compare(i, 2, "2#") == 0) { radix = 2; i += 2; }
+    else if (text.compare(i, 2, "8#") == 0) { radix = 8; i += 2; }
+    else if (text.compare(i, 2, "0x") == 0 || text.compare(i, 2, "0X") == 0) {
+        radix = 16;
+        i += 2;
+    }
+    if (radix == 0 || i >= text.size()) return false;
+    unsigned long long acc = 0;
+    for (; i < text.size(); ++i) {
+        const char c = text[i];
+        int digit = -1;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+        if (digit < 0 || digit >= radix) return false;
+        acc = acc * static_cast<unsigned long long>(radix) +
+              static_cast<unsigned long long>(digit);
+    }
+    out = neg ? -static_cast<long long>(acc) : static_cast<long long>(acc);
+    return true;
+}
+
+bool ParsePlainInt(const std::string& text, long long& out) {
+    if (text.empty()) return false;
+    std::size_t i = 0;
+    if (text[i] == '+' || text[i] == '-') ++i;
+    if (i >= text.size()) return false;
+    for (std::size_t k = i; k < text.size(); ++k)
+        if (text[k] < '0' || text[k] > '9') return false;
+    errno = 0;
+    char* end = nullptr;
+    const long long v = std::strtoll(text.c_str(), &end, 10);
+    if (end == nullptr || *end != '\0' || errno == ERANGE) return false;
+    out = v;
+    return true;
+}
+
+bool ParseRealText(const std::string& text, double& out) {
+    if (text.empty()) return false;
+    errno = 0;
+    char* end = nullptr;
+    const double v = std::strtod(text.c_str(), &end);
+    if (end == nullptr || *end != '\0' || errno == ERANGE) return false;
+    // strtod accepts "inf"/"nan"; a NaN setpoint is never what a recipe meant.
+    if (!std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
+// One value text -> the form the target slot takes. `type` is the declared type text
+// (empty for a directly addressed unit or an element whose declaration is unknown, in
+// which case the text itself decides int vs real).
+bool ParseTextScalar(const std::string& raw, const std::string& type, IrValue& out,
+                     std::string& why) {
+    const std::string up = TextUpper(type);
+    if (TextIsStringType(up)) {
+        out = IrValue::FromStr(raw);   // verbatim: the slot truncates by capacity
+        return true;
+    }
+    const std::string text = TextTrim(raw);
+    if (text.empty()) {
+        why = "空的数值";
+        return false;
+    }
+    if (up == "BOOL") {
+        const std::string t = TextUpper(text);
+        if (t == "TRUE" || t == "1") { out = IrValue(1); return true; }
+        if (t == "FALSE" || t == "0") { out = IrValue(0); return true; }
+        why = "BOOL 只收 TRUE/FALSE/0/1";
+        return false;
+    }
+    const bool wantsReal = up == "REAL" || up == "LREAL";
+    long long iv = 0;
+    if (ParseRadixText(text, iv)) {
+        out = wantsReal ? IrValue::FromReal(static_cast<double>(iv)) : IrValue(iv);
+        return true;
+    }
+    if (ParsePlainInt(text, iv)) {
+        out = wantsReal ? IrValue::FromReal(static_cast<double>(iv)) : IrValue(iv);
+        return true;
+    }
+    double dv = 0.0;
+    if (ParseRealText(text, dv)) {
+        if (!wantsReal && !up.empty()) {
+            why = "整数变量不收小数（要写实数请用 REAL/LREAL 变量）";
+            return false;
+        }
+        out = IrValue::FromReal(dv);
+        return true;
+    }
+    why = "不是数字或布尔值";
+    return false;
+}
+
+}  // namespace
+
+std::size_t RuntimeEngine::SetTextValues(
+    const std::map<std::string, std::vector<std::string>>& values,
+    std::vector<std::pair<std::string, std::string>>* rejected) {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    const auto snap = interp_.ValueSnapshot();
+    auto reject = [rejected](const std::string& name, const std::string& why) {
+        if (rejected != nullptr) rejected->push_back({name, why});
+    };
+    auto writeOne = [this](const std::string& path, const std::string& type,
+                           const IrValue& v) {
+        if (TextIsStringType(TextUpper(type))) {
+            interp_.SetStr(path, v.AsStr(), StrAuxForType(type));
+            return;
+        }
+        if (type == "REAL" || type == "LREAL" || v.IsReal())
+            interp_.SetReal(path, v.AsReal());
+        else
+            interp_.SetVar(path, v.AsInt());
+    };
+    std::size_t applied = 0;
+    std::string logged;
+    for (const auto& kv : values) {
+        const std::string& name = kv.first;
+        const std::vector<std::string>& texts = kv.second;
+        if (texts.empty()) {
+            reject(name, "没有给值");
+            continue;
+        }
+        const auto vt = varTypes_.find(name);
+        const std::string decl = vt != varTypes_.end() ? vt->second : std::string();
+        // Aggregate first: an ARRAY/STRUCT root has no slot of its own, so the value
+        // count is the whole story (one text per leaf, row-major).
+        if (!decl.empty() && StIsAggregateType(types_, decl)) {
+            std::vector<StTypeLeaf> leaves;
+            std::string why;
+            if (!StExpandTypeLeaves(types_, name, decl, leaves, why)) {
+                reject(name, "展开不了：" + why);
+                continue;
+            }
+            if (leaves.size() != texts.size()) {
+                reject(name, "是聚合变量，需要 " + std::to_string(leaves.size()) +
+                                 " 个值（按行主序），收到 " + std::to_string(texts.size()) +
+                                 " 个");
+                continue;
+            }
+            // Parse everything before writing anything: a bad element must not leave
+            // the array half-updated (the caller cannot tell which half).
+            std::vector<IrValue> parsed;
+            parsed.reserve(leaves.size());
+            std::string badLeaf;
+            std::string badWhy;
+            for (std::size_t i = 0; i < leaves.size(); ++i) {
+                IrValue v;
+                std::string w;
+                if (!ParseTextScalar(texts[i], leaves[i].type, v, w)) {
+                    badLeaf = leaves[i].path;
+                    badWhy = w;
+                    break;
+                }
+                parsed.push_back(std::move(v));
+            }
+            if (!badWhy.empty()) {
+                reject(name, "元素「" + badLeaf + "」：" + badWhy);
+                continue;
+            }
+            for (std::size_t i = 0; i < leaves.size(); ++i) {
+                // No existence check here on purpose: an aggregate is stored as one slot
+                // per element, created on first touch (the interpreter's OP_ELEM_* path
+                // does exactly the same). The names come from the declared type, so this
+                // cannot invent a variable - unlike a client-typed name.
+                writeOne(leaves[i].path, leaves[i].type, parsed[i]);
+            }
+            ++applied;
+            logged += name + "=" + std::to_string(leaves.size()) + "元素 ";
+            continue;
+        }
+        if (texts.size() != 1) {
+            reject(name, "是标量变量，只收一个值（收到 " + std::to_string(texts.size()) +
+                             " 个）");
+            continue;
+        }
+        if (snap.find(name) == snap.end()) {
+            reject(name, "变量不存在（写值不创建槽位）");
+            continue;
+        }
+        IrValue v;
+        std::string why;
+        if (!ParseTextScalar(texts[0], decl, v, why)) {
+            reject(name, why);
+            continue;
+        }
+        writeOne(name, decl, v);
+        ++applied;
+        logged += name + "=" + texts[0] + " ";
+    }
+    if (!logged.empty()) Log("上位机写变量(文本): " + logged);
+    return applied;
+}
+
 
 // 声明类型文本 -> SetForce 的 slotForm（'r'/'s'/0）。判据与 SetValues 的分流同源：
 // 按**声明类型**而不是槽位现状，否则没被程序写过浮点的 REAL 变量会被判成整数槽。

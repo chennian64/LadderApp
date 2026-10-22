@@ -28,6 +28,7 @@
 #include<iostream>
 #include <stdlib.h>
 #include <limits.h>
+#include <cmath>
 #include <set>
 #include "ldmicro.h"
 #include "intcode.h"
@@ -957,6 +958,30 @@ void Simulate::SimulateIntCode()
                 }
                 SetSimulationReal(a->name1, GetSimulationReal(a->name2));
                 break;
+
+            // ELEM_CONV 的两条转换 Op（140/141，编号与 irvm 的 OP_ITOR/OP_RTOI 一致）
+            case INT_CONVERT_INT_TO_REAL:
+                if(GetSimulationReal(a->name1) !=
+                   static_cast<double>(GetSimulationVariable(a->name2)))
+                {
+                    _needRedraw = TRUEQ;
+                    _varDirty = true;
+                }
+                SetSimulationReal(a->name1,
+                    static_cast<double>(GetSimulationVariable(a->name2)));
+                break;
+
+            case INT_CONVERT_REAL_TO_INT: {
+                const long long iv =
+                    static_cast<long long>(std::trunc(GetSimulationReal(a->name2)));
+                if(GetSimulationVariable(a->name1) != iv)
+                {
+                    _needRedraw = TRUEQ;
+                    _varDirty = true;
+                }
+                SetSimulationVariable(a->name1, iv);
+                break;
+            }
 
             case INT_SET_VARIABLE_FADD:
             case INT_SET_VARIABLE_FSUB:

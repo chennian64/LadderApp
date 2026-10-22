@@ -1282,27 +1282,77 @@ proto::json DeviceServer::SvcSetVars(const proto::json& req) {
     if (!req.contains("vars") || !req["vars"].is_object())
         return proto::MakeErr(proto::kBadRequest,
                               "缺少 vars 对象 {名字: 值}");
-    std::map<std::string, long long> values;
+    // Every value travels as **text**: the runtime interprets it by the declared type
+    // (CODESYS stores all recipe data as STRING and interprets it on write). A scalar is
+    // one text; an array is one text per element (an ARRAY/STRUCT target, row-major).
+    // Keeping the conversion here - and the interpretation in RuntimeEngine - means the
+    // editor never has to know the IEC type of a variable.
+    std::map<std::string, std::vector<std::string>> texts;
     for (auto it = req["vars"].begin(); it != req["vars"].end(); ++it) {
         const json& v = it.value();
-        if (v.is_number_integer() || v.is_number_unsigned())
-            values[it.key()] = v.get<long long>();
-        else if (v.is_boolean())
-            values[it.key()] = v.get<bool>() ? 1 : 0;
-        else if (v.is_number_float())
-            values[it.key()] = static_cast<long long>(v.get<double>());
-        else
-            return proto::MakeErr(proto::kBadRequest,
-                                  "变量 " + it.key() + " 的值必须是数字");
+        std::vector<std::string>& out = texts[it.key()];
+        auto scalarToText = [](const json& e, std::string& out) {
+            if (e.is_boolean()) { out = e.get<bool>() ? "TRUE" : "FALSE"; return true; }
+            if (e.is_number_integer()) { out = std::to_string(e.get<long long>()); return true; }
+            if (e.is_number_unsigned()) {
+                out = std::to_string(e.get<unsigned long long>());
+                return true;
+            }
+            if (e.is_number_float()) {
+                char buf[40];
+                std::snprintf(buf, sizeof buf, "%.17g", e.get<double>());
+                out = buf;
+                return true;
+            }
+            if (e.is_string()) { out = e.get<std::string>(); return true; }
+            return false;
+        };
+        if (v.is_array()) {
+            for (const json& e : v) {
+                std::string one;
+                if (!scalarToText(e, one))
+                    return proto::MakeErr(proto::kBadRequest,
+                                          "变量 " + it.key() +
+                                              " 的数组里只能是数字、布尔或字符串");
+                out.push_back(std::move(one));
+            }
+            if (out.empty())
+                return proto::MakeErr(proto::kBadRequest,
+                                      "变量 " + it.key() + " 的数组是空的");
+            continue;
+        }
+        std::string one;
+        if (scalarToText(v, one)) {
+            out.push_back(std::move(one));
+            continue;
+        }
+        return proto::MakeErr(
+            proto::kBadRequest,
+            "变量 " + it.key() + " 的值必须是数字、布尔、字符串或数组");
     }
-    std::vector<std::string> skipped;
-    const std::size_t applied = engine_.SetVars(values, &skipped);
+    std::vector<std::pair<std::string, std::string>> rejected;
+    const std::size_t applied = engine_.SetTextValues(texts, &rejected);
     json body = proto::MakeOk();
     body["applied"] = applied;
-    body["skipped"] = skipped;
-    if (applied == 0 && !skipped.empty())
-        return proto::MakeErr(proto::kBadRequest,
-                              "变量不存在: " + skipped.front());
+    json skipped = json::array();
+    json reasons = json::array();
+    for (const auto& r : rejected) {
+        skipped.push_back(r.first);
+        reasons.push_back({{"name", r.first}, {"why", r.second}});
+    }
+    body["skipped"] = std::move(skipped);
+    body["rejected"] = std::move(reasons);
+    if (applied == 0 && !rejected.empty()) {
+        // 一条都没写进去：错误码之外仍把逐条原因带回（只留第一条文本的话，上位机面对
+        // "Ghost 不存在 / arr 个数不符"这种两处问题就只能猜）。
+        json errBody = proto::MakeErr(proto::kBadRequest,
+                                      "变量 " + rejected.front().first +
+                                          " 没有写入：" + rejected.front().second);
+        errBody["applied"] = applied;
+        errBody["skipped"] = body["skipped"];
+        errBody["rejected"] = body["rejected"];
+        return errBody;
+    }
     return body;
 }
 
@@ -2018,16 +2068,21 @@ proto::json DeviceServer::SvcGetTaskStats() {
 namespace {
 
 // Trace 配置的 JSON 形态：GetTrace 回读与 SetTrace 下发共用一份，字段名不能分叉。
+// `name`/`task` 只在非缺省时出现；`trace` 这个名字标识对象，不属于 TraceConfig
+//（运行时把它存在通道上），所以由调用方单独带走。
 json TraceConfigToJson(const TraceConfig& c) {
     json vars = json::array();
     for (const auto& v : c.vars) vars.push_back(v);
-    return json{{"vars", std::move(vars)},
+    return json{{"task", c.task},
+                {"vars", std::move(vars)},
                 {"decimation", c.decimation},
                 {"capacity", c.capacity},
                 {"triggerVar", c.triggerVar},
                 {"triggerEdge", TraceEdgeName(c.triggerEdge)},
+                {"triggerExpr", c.triggerExpr},
                 {"triggerLevel", c.triggerLevel},
                 {"triggerTolerance", c.triggerTolerance},
+                {"triggerHysteresis", c.triggerHysteresis},
                 {"postTrigger", c.postTrigger}};
 }
 
@@ -2039,6 +2094,7 @@ bool TraceConfigFromJson(const json& j, TraceConfig* out, std::string* err) {
         return false;
     }
     TraceConfig c;
+    c.task = j.value("task", std::string());
     if (j.contains("vars")) {
         if (!j["vars"].is_array()) {
             if (err != nullptr) *err = "config.vars 必须是字符串数组";
@@ -2050,6 +2106,7 @@ bool TraceConfigFromJson(const json& j, TraceConfig* out, std::string* err) {
     c.decimation = j.value("decimation", 1);
     c.capacity = j.value("capacity", static_cast<std::size_t>(1024));
     c.triggerVar = j.value("triggerVar", std::string());
+    c.triggerExpr = j.value("triggerExpr", std::string());
     c.postTrigger = j.value("postTrigger", 0);
     if (j.contains("triggerEdge") && j["triggerEdge"].is_string()) {
         if (!TraceEdgeFromName(j["triggerEdge"].get<std::string>(), c.triggerEdge)) {
@@ -2082,6 +2139,17 @@ bool TraceConfigFromJson(const json& j, TraceConfig* out, std::string* err) {
             return false;
         }
     }
+    if (j.contains("triggerHysteresis") && !j["triggerHysteresis"].is_null()) {
+        if (!j["triggerHysteresis"].is_number()) {
+            if (err != nullptr) *err = "config.triggerHysteresis 必须是数值";
+            return false;
+        }
+        c.triggerHysteresis = j["triggerHysteresis"].get<double>();
+        if (!std::isfinite(c.triggerHysteresis) || c.triggerHysteresis < 0.0) {
+            if (err != nullptr) *err = "config.triggerHysteresis 必须 >= 0";
+            return false;
+        }
+    }
     *out = c;
     return true;
 }
@@ -2091,19 +2159,24 @@ bool TraceConfigFromJson(const json& j, TraceConfig* out, std::string* err) {
 proto::json DeviceServer::SvcGetTrace(const proto::json& req) {
     if (!engine_.Loaded())
         return proto::MakeErr(proto::kNotLoaded, "工程未装载");
+    // 名字缺省 = 第一个对象（改造前只有一个对象，老上位机的请求照旧能读）。
+    const std::string name = req.value("name", std::string());
+    if (!name.empty() && !engine_.TraceState(name, 1).exists)
+        return proto::MakeErr(proto::kBadRequest, "没有这个 Trace: " + name);
     // format=csv：直接把整个缓冲导出成文本。上位机的"导出 CSV"走这条，不在编辑器
     // 侧再写一份排版逻辑 —— 两份排版迟早会分叉（列序、精度、空值写法）。
     if (req.value("format", std::string()) == "csv") {
         json body = proto::MakeOk();
-        body["csv"] = engine_.TraceCsv();
-        body["count"] = engine_.TraceSize();
+        body["name"] = name;
+        body["csv"] = engine_.TraceCsv(name);
+        body["count"] = engine_.TraceSize(name);
         return body;
     }
     // 0/缺省 = 全部。上限与 recorder 的容量上限同口径，别让一次请求把 8MB 帧塞满。
     std::size_t max = req.value("max", static_cast<std::size_t>(0));
     if (max > TraceRecorder::kMaxCapacity) max = TraceRecorder::kMaxCapacity;
 
-    const auto snap = engine_.TraceState(max);
+    const auto snap = engine_.TraceState(name, max);
     json pts = json::array();
     for (const auto& p : snap.points) {
         json vals = json::array();
@@ -2116,7 +2189,12 @@ proto::json DeviceServer::SvcGetTrace(const proto::json& req) {
                            {"uptimeUs", p.uptimeUs},
                            {"values", std::move(vals)}});
     }
+    json names = json::array();
+    for (const auto& n : engine_.TraceNames()) names.push_back(n);
     json body = proto::MakeOk();
+    body["name"] = snap.name;
+    body["names"] = std::move(names);
+    body["exists"] = snap.exists;
     body["armed"] = snap.armed;
     body["triggered"] = snap.triggered;
     body["triggerCycle"] = snap.triggerCycle;
@@ -2129,24 +2207,49 @@ proto::json DeviceServer::SvcGetTrace(const proto::json& req) {
 
 proto::json DeviceServer::SvcSetTrace(const proto::json& req) {
     const std::string action = req.value("action", std::string("config"));
+    std::string name = req.value("name", std::string());
     if (action == "config") {
+        const json cj = req.value("config", json::object());
+        // 名字既可以放顶层（与 start/stop/remove 一致），也可以放 config 里
+        //（工程对象是 `{name, ...}` 一整份，编辑器直接把它发过来最省事）。
+        if (name.empty() && cj.is_object() && cj.contains("name") &&
+            cj["name"].is_string())
+            name = cj["name"].get<std::string>();
         TraceConfig cfg;
         std::string err;
-        if (!TraceConfigFromJson(req.value("config", json::object()), &cfg, &err))
+        if (!TraceConfigFromJson(cj, &cfg, &err))
             return proto::MakeErr(proto::kBadRequest, err);
+        if (name.empty()) name = "Trace";
+        if (name.size() > 64)
+            return proto::MakeErr(proto::kBadRequest, "Trace 名字最长 64 个字符");
         // 配置即清空：改了变量表还留着旧点，列就对不上了（每一列的语义都变了）。
-        engine_.ConfigureTrace(cfg);
-    } else if (action == "start") {
-        engine_.SetTraceArmed(true);
-    } else if (action == "stop") {
-        engine_.SetTraceArmed(false);
+        engine_.ConfigureTrace(name, cfg);
+    } else if (action == "start" || action == "stop") {
+        if (!name.empty() && !engine_.TraceState(name, 1).exists)
+            return proto::MakeErr(proto::kBadRequest, "没有这个 Trace: " + name);
+        engine_.SetTraceArmed(name, action == "start");
     } else if (action == "clear") {
-        engine_.ClearTrace();
+        if (!name.empty() && !engine_.TraceState(name, 1).exists)
+            return proto::MakeErr(proto::kBadRequest, "没有这个 Trace: " + name);
+        engine_.ClearTrace(name);
+    } else if (action == "remove") {
+        // 删除要明确指名：空名字的含义是"第一个对象"，拿它来删会误删。
+        if (name.empty())
+            return proto::MakeErr(proto::kBadRequest, "删除 Trace 需要 name");
+        if (!engine_.RemoveTrace(name))
+            return proto::MakeErr(proto::kBadRequest, "没有这个 Trace: " + name);
     } else {
         return proto::MakeErr(proto::kBadRequest, "未知的 action: " + action);
     }
-    const auto snap = engine_.TraceState(0);
+    // 只取一条点：这一响应用的只有状态与计数，把整段采样点拷一遍（可能是几万点）
+    // 是在扫描锁内白花钱。
+    const auto snap = engine_.TraceState(name, 1);
+    json names = json::array();
+    for (const auto& n : engine_.TraceNames()) names.push_back(n);
     json body = proto::MakeOk();
+    body["name"] = snap.name.empty() ? name : snap.name;
+    body["names"] = std::move(names);
+    body["exists"] = snap.exists;
     body["armed"] = snap.armed;
     body["triggered"] = snap.triggered;
     body["count"] = snap.total;
@@ -2203,6 +2306,10 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
             json aj;
             aj["name"] = d.name;
             aj["message"] = d.message.empty() ? d.name : d.message;
+            // 主消息 + 附加消息（对侧 ##<报警ID>##_<n> 的那几列）。只有一条时不发，
+            // 老上位机看到的回包形状不变。
+            if (i < snap.defMessages.size() && snap.defMessages[i].size() > 1)
+                aj["messages"] = snap.defMessages[i];
             aj["var"] = d.var;
             aj["kind"] = AlarmKindName(d.kind);
             aj["class"] = st.cls.name;            // 类是对象：等级列直接印类名
@@ -2244,6 +2351,8 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
         // 主消息 ID / 组：老历史记录没有这两个字段，就不写（不伪造归属）。
         if (!e.messageId.empty()) ej["messageId"] = e.messageId;
         if (!e.group.empty()) ej["group"] = e.group;
+        // 附加消息按请求语言取词；只有主消息时不发，回包形状与改造前一致。
+        if (e.messages.size() > 1) ej["messages"] = e.messages;
         events.push_back(std::move(ej));
     }
     json body = proto::MakeOk();

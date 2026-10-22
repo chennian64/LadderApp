@@ -933,6 +933,27 @@ std::string LocalizedAlarmText(const AlarmTextList& list, const std::string& id,
 // 每行的 texts 与 languages 等长。行数可以与报警数不同（多出来的行暂不消费）。
 bool ValidateAlarmTextList(const AlarmTextList& list, std::string& err);
 
+// 项目级的具名文本列表对象（对侧 `ITextListObject`：组编辑器可新建一个，也可以改选
+// 已有的对象 —— 多个组共享同一张表）。组要么内嵌一张表，要么用 `textListName` 引用
+// 这里的对象，两者不能同时给（"哪张是真的"无法自证，与 trace/traces 同一条口径）。
+struct AlarmTextListObject {
+    std::string name;                  // unique in the project (case-insensitive)
+    AlarmTextList list;
+};
+
+// 附加消息（对侧把一条报警的第 2..n 条消息也放进同一个文本列表，ID 是
+// `##<报警ID>##_<n>`，n 从 1 开始）。主消息 ID 仍是报警名。
+std::string AdditionalAlarmMessageId(const std::string& alarmName, int n);
+// 列表里实际存在的附加消息 ID，按 n 升序；遇到第一个空档就停（少了 _2 时不能把 _3
+// 当成第二条 —— 顺序是界面上"第几条消息"的唯一依据）。
+std::vector<std::string> AdditionalAlarmMessageIds(const AlarmTextList& list,
+                                                   const std::string& alarmName);
+// 一条报警的全部消息文本（主消息在前，附加消息按 n 升序），按语言取词。
+std::vector<std::string> LocalizedAlarmMessages(const AlarmTextList& list,
+                                                const std::string& alarmName,
+                                                const std::string& fallback,
+                                                const std::string& language);
+
 // 报警组：**容器**（对侧语义，[AO]AlarmGroupObject.cs —— 组拥有自己的报警行）。
 // "这条报警属于哪个组"因此不再存在报警行上，而是看它在哪一列里；删掉一个组 =
 // 连组里的报警行一起删。文本列表（消息按 ID 索引 + 多语言列）在本结构里；
@@ -948,6 +969,11 @@ struct AlarmGroupDef {
     // 放在 alarms 之后：既有的 {"组名", {行...}} 聚合初始化不受影响。
     std::string deactivation;
     AlarmTextList textList;
+    // 引用项目级的具名对象（对侧 `TextListReference` / `AlarmStorageReference`）。
+    // 非空时 group.textList 必须为空、cfg.storages 里必须有这个存储；空 = 用内嵌表 /
+    // 项目缺省存储。放在最后同样是为了不动既有聚合初始化。
+    std::string textListName;
+    std::string storageName;           // empty = AlarmConfig::storage
 };
 
 // 报警存储的容量口径。对侧是报警存储对象上的 `FileLimit` 三档
@@ -971,14 +997,26 @@ std::size_t AlarmStorageRecords(const AlarmStorageConfig& c, std::size_t hardCap
 std::size_t AlarmRecordsFromKilobytes(unsigned long long sizeKb);
 bool ValidateAlarmStorage(const AlarmStorageConfig& c, std::string& err);
 
+// 项目级的具名报警存储对象（对侧在报警配置下预建一个名为 `AlarmStorage` 的
+// DatabaseFileAlarmStorage，每个组用 `AlarmStorageReference` 选一个）。我方把它做成
+// "容量档位的具名集合"：每个对象一个保留条数，组引用哪个对象就按哪个对象的档位留历史。
+struct AlarmStorageObject {
+    std::string name;                  // unique in the project (case-insensitive)
+    AlarmStorageConfig config;
+};
+
 struct AlarmConfig {
     std::vector<AlarmClassDef> classes;  // empty = the three defaults below
     std::vector<AlarmGroupDef> groups;   // 组拥有自己的报警行
     std::vector<AlarmDef> ungrouped;     // 不属于任何组的行（对侧没有这一档）
     AlarmStorageConfig storage;          // 默认档不落盘（= 500 条）
+    // 共享文本列表与具名存储对象（对侧 Application 下的对象；组按名字引用）。两者都
+    // 非空才落盘 —— 老工程与回归夹具的字节因此不变。
+    std::vector<AlarmTextListObject> textLists;
+    std::vector<AlarmStorageObject> storages;
     bool IsDefault() const {
         return groups.empty() && ungrouped.empty() && classes.empty() &&
-               storage.IsDefault();
+               storage.IsDefault() && textLists.empty() && storages.empty();
     }
     std::size_t AlarmCount() const {
         std::size_t n = ungrouped.size();
@@ -998,6 +1036,20 @@ const std::vector<AlarmClassDef>& EffectiveAlarmClasses(const AlarmConfig& cfg);
 const AlarmClassDef* FindAlarmClass(const AlarmConfig& cfg, const std::string& name);
 // Case-insensitive group lookup (nullptr = no such group; empty name never matches).
 const AlarmGroupDef* FindAlarmGroup(const AlarmConfig& cfg, const std::string& name);
+// Case-insensitive lookups for the shared objects (nullptr = absent; empty never matches).
+const AlarmTextListObject* FindAlarmTextList(const AlarmConfig& cfg, const std::string& name);
+const AlarmStorageObject* FindAlarmStorage(const AlarmConfig& cfg, const std::string& name);
+// The list a group actually uses: its referenced object, else its embedded list. A
+// reference that cannot be resolved returns nullptr (ValidateAlarms refuses that at load
+// time, so this only guards callers against hand-built configs).
+const AlarmTextList* EffectiveGroupTextList(const AlarmConfig& cfg, const AlarmGroupDef& g);
+// Same for the storage: the referenced object's capacity, else the project default.
+// objectName (optional) receives the object name (empty = the project default).
+const AlarmStorageConfig& EffectiveGroupStorage(const AlarmConfig& cfg, const AlarmGroupDef& g,
+                                                std::string* objectName = nullptr);
+// Storage object names that the project actually uses, in first-use order (duplicates
+// removed); the project default is not listed. Runtime history files are one per name.
+std::vector<std::string> AlarmStorageNames(const AlarmConfig& cfg);
 // Validation: name non-empty and unique **across the whole project** (the container does
 // not relax it — that is our deliberate divergence, see §38.1), variable non-empty,
 // limit/deadband finite and deadband >= 0, delay within 0..3600000. A bad entry is named
@@ -1056,9 +1108,18 @@ struct RecipeConfig {
     std::string activeGroup;            // selected group (display only; empty = none)
     std::string active;                 // selected recipe inside activeGroup (empty = none)
     RecipeRangePolicy rangePolicy = RecipeRangePolicy::WriteAsIs;
+    // Write the active recipe once after a successful download. CODESYS has no such
+    // option: its download pushes the recipe *files* to the controller ("Overwrite
+    // existing recipes on download") and loading values into variables stays a runtime
+    // action (RecipeManCommands / Write Recipe command). This project has no device-side
+    // recipe library, so the meaningful equivalent of "the changeover recipe is in place
+    // after a download" is to write the selected recipe once - an opt-in convenience,
+    // off by default so old projects behave exactly as before. It is still a write, not
+    // a force: the program may overwrite the values on the next scan.
+    bool autoActivateOnDownload = false;
     bool IsDefault() const {
         return groups.empty() && activeGroup.empty() && active.empty() &&
-               rangePolicy == RecipeRangePolicy::WriteAsIs;
+               rangePolicy == RecipeRangePolicy::WriteAsIs && !autoActivateOnDownload;
     }
 };
 bool ValidateRecipes(const RecipeConfig& cfg, std::string& err);
@@ -1086,6 +1147,14 @@ struct RecipeRangeResult {
 };
 RecipeRangeResult ApplyRecipeRangePolicy(const RecipeGroup& group, const RecipeDef& recipe,
                                          RecipeRangePolicy policy);
+// Keep only the values whose parameter is listed (an empty list keeps everything).
+// Names match a variable path case-insensitively; names that the recipe does not set are
+// ignored. This is the "which rows to write" filter: in CODESYS every entry that carries
+// a value is written, and its help suggests deleting the other values when only a few
+// should go to the controller - filtering gives the same effect without losing the
+// recipe's values. The order of the recipe's values is preserved.
+std::vector<RecipeValue> FilterRecipeValues(const std::vector<RecipeValue>& values,
+                                            const std::vector<std::string>& only);
 // Matrix CSV exchange for ONE group (a group owns the parameter list, so it is the
 // natural exchange unit; the CSV carries no group name). Header:
 // `Recipe,Comment,param...` (the Comment column is optional on import; columns are the
@@ -1097,26 +1166,49 @@ RecipeRangeResult ApplyRecipeRangePolicy(const RecipeGroup& group, const RecipeD
 std::string RecipesToCsv(const RecipeGroup& group);
 bool RecipesFromCsv(const std::string& text, RecipeGroup& out, std::string& err);
 
-// ---- Trace (sampling object) ----
+// ---- Trace (sampling objects) ----
 //
 // The definition belongs to the **application** (as in CODESYS: Trace is an object under
 // Application) and is saved with the project; sampled points, armed/triggered state and
-// the live buffer stay on the device. A default (empty) object is not serialized, so old
-// projects keep their exact bytes. The runtime clamps the same ranges when a config is
-// pushed; the project rejects out-of-range values at load instead of silently changing
-// what the user asked to record.
+// the live buffer stay on the device. An application may hold several named objects
+// (CODESYS: several Trace nodes under Application), each with its own variables, rate and
+// trigger; the runtime keeps one recorder per name.
+//
+// An empty list is not serialized, so old (single-object) projects keep working: the
+// legacy top-level `trace` object is read as one object named "Trace" and is written back
+// as `traces: [...]` on the next save.
+//
+// Sampling rate: `task` binds the object to a task (CODESYS: a Trace is attached to one
+// task). Empty = every scan cycle. A bound object samples once per activation of that
+// task and `decimation` then counts task activations, not base cycles - that is what makes
+// "slow task traced at its own rate" possible in a multi-task project.
+//
+// Trigger: either a variable + edge/level (`triggerVar` / `triggerEdge`) or an ST boolean
+// expression (`triggerExpr`). `triggerHysteresis` is the release margin that re-arms a
+// latched trigger (0 = single shot, the pre-BJ behaviour).
 struct TraceSettings {
+    std::string name = "Trace";         // object name (unique, case-insensitive)
+    std::string task;                   // bound task name; empty = every scan cycle
     std::vector<std::string> vars;      // sampled variables (column order)
-    int decimation = 1;                 // sample every N base cycles
+    int decimation = 1;                 // every N base cycles / task activations
     int capacity = 1024;                // ring capacity in points
     std::string triggerVar;             // empty = record immediately
     std::string triggerEdge = "none";   // none/rising/falling/change/above/below/equal
+    std::string triggerExpr;            // ST BOOL expression; when set, replaces var+edge
     double triggerLevel = 0.0;          // threshold for above/below/equal
     double triggerTolerance = 0.0;      // equality tolerance (>= 0)
+    double triggerHysteresis = 0.0;     // release margin; 0 = trigger stays latched
     int postTrigger = 0;                // stop after N more points (0 = keep recording)
     bool IsDefault() const;
 };
 bool ValidateTraceSettings(const TraceSettings& t, std::string& err);
+// Whole-list validation: per-object rules plus unique names and "bound task exists".
+// Kept separate because the two cross-object rules need the task table.
+bool ValidateTraces(const std::vector<TraceSettings>& traces,
+                    const std::vector<TaskConfig>& tasks, std::string& err);
+// Case-insensitive lookup; nullptr when absent.
+const TraceSettings* FindTrace(const std::vector<TraceSettings>& traces,
+                               const std::string& name);
 
 // ---- Visualization (minimal form) ----
 //
@@ -1293,6 +1385,12 @@ struct HmiElement {
     // true  = 每次点击翻转（改造前唯一的语义，也是老工程与缺省值）；
     // false = 按下写 TRUE、释放写 FALSE（对侧不勾 Toggle 时的两段语义）。
     bool buttonToggle = true;
+    // 按钮的跳转目标画面名（空 = 只写变量、不跳转；对侧"切换画面"动作）。只有
+    // Button 使用，其他类型保留但不落盘。**纯导航按钮可以不绑变量** —— 现场大量
+    // "返回 / 下一页"按钮本来就没有要写的变量，逼着绑一个假变量更糟。
+    // 目标必须在画面表里（大小写不敏感匹配、不能指向自己），校验与画面重命名/删除
+    // 一起维护，不留悬空目标（否则按钮点了没反应，只能靠翻工程猜）。
+    std::string page;
     // ---- 趋势元素（type = trend；其他类型忽略）----
     // 时间窗口秒数（对侧趋势元素的"时间范围"）；Y 轴用 min/max。采样点是**看的状态**
     // （画布内存里的环形缓冲），不进工程、不跨会话保留 —— 这一点与对侧不同：对侧趋势
@@ -1363,6 +1461,19 @@ struct VisualizationConfig {
 // a label must bind a variable.
 bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err);
 
+// 按名字找画面下标（大小写不敏感，与"画面名唯一"同一口径）；-1 = 没有这个画面。
+// 按钮的跳转目标、对话框的跳转动作都走这一处，别各写一套比较。
+int FindHmiPage(const std::vector<HmiPage>& pages, const std::string& name);
+// 重命名第 index 个画面，**并同步改掉所有指向它的按钮跳转目标**。不同步的话一次
+// 改名就把按钮变成悬空引用，下一次 commit 直接被校验拒绝（现场表现为"改个名就存
+// 不进去了"）。
+void RenameHmiPage(VisualizationConfig& cfg, int index, const std::string& newName);
+// 有多少个按钮跳转到第 index 个画面。`where` 非空时收集「画面A」的按钮「B」这样的
+// 定位串，直接拿来告诉用户该先改哪儿；删除画面前用它拦一下（不静默把按钮变成
+// 点了没反应的死按钮）。
+int HmiPageIncomingRefs(const VisualizationConfig& cfg, int index,
+                        std::vector<std::string>* where = nullptr);
+
 struct ProjectDoc {
     int format = 3;
     nlohmann::json ladder = nlohmann::json::object();  // 旧版顶层梯形图（读取迁移源；
@@ -1408,7 +1519,7 @@ struct ProjectDoc {
     AlarmConfig alarms;
     RecipeConfig recipes;
     VisualizationConfig visualizations;
-    TraceSettings trace;
+    std::vector<TraceSettings> traces;   // named sampling objects (see TraceSettings)
     // 顶层未知键透传（selftest.inputs 等回归夹具段）：装载时原样收下、保存时
     // 原样写回。以前两侧都只认已知键，工程经编辑器存一轮这些段就静默蒸发。
     nlohmann::json extraKeys = nlohmann::json::object();

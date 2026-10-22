@@ -6,6 +6,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLocale>
 #include <QMessageBox>
@@ -227,10 +228,10 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     groupBar->addWidget(textListBtn);
     groupBar->addStretch(1);
     groupMain->addLayout(groupBar);
-    m_groupTable = new QTableWidget(0, 3, grpBox);
+    m_groupTable = new QTableWidget(0, 4, grpBox);
     m_groupTable->setObjectName(QStringLiteral("alarmGroupTable"));
     m_groupTable->setHorizontalHeaderLabels(
-        {tr("名称"), tr("抑制表达式"), tr("文本列表")});
+        {tr("名称"), tr("抑制表达式"), tr("文本列表"), tr("存储")});
     m_groupTable->verticalHeader()->setVisible(false);
     m_groupTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_groupTable->setAlternatingRowColors(true);
@@ -238,9 +239,34 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     m_groupTable->setColumnWidth(0, 160);
     m_groupTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_groupTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
-    m_groupTable->setColumnWidth(2, 120);
+    m_groupTable->setColumnWidth(2, 130);
+    m_groupTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
+    m_groupTable->setColumnWidth(3, 110);
     m_groupTable->setMaximumHeight(150);
     groupMain->addWidget(m_groupTable);
+
+    // 共享对象选择：文本列表（内嵌 / 项目级对象）与存储（项目缺省 / 具名对象）。
+    // 存储下拉同时也是"底部容量行在编辑谁"：选对象 = 编辑那个对象的档位。
+    auto* refRow = new QHBoxLayout;
+    refRow->addWidget(new QLabel(tr("文本列表："), grpBox));
+    m_textListTarget = new QComboBox(grpBox);
+    m_textListTarget->setObjectName(QStringLiteral("alarmGroupTextListTarget"));
+    m_textListTarget->setMinimumWidth(150);
+    refRow->addWidget(m_textListTarget);
+    auto* newTextListBtn = new QPushButton(tr("新建共享…"), grpBox);
+    newTextListBtn->setObjectName(QStringLiteral("alarmTextListNew"));
+    refRow->addWidget(newTextListBtn);
+    refRow->addSpacing(12);
+    refRow->addWidget(new QLabel(tr("存储："), grpBox));
+    m_storageTarget = new QComboBox(grpBox);
+    m_storageTarget->setObjectName(QStringLiteral("alarmGroupStorageTarget"));
+    m_storageTarget->setMinimumWidth(130);
+    refRow->addWidget(m_storageTarget);
+    auto* newStorageBtn = new QPushButton(tr("新建…"), grpBox);
+    newStorageBtn->setObjectName(QStringLiteral("alarmStorageNew"));
+    refRow->addWidget(newStorageBtn);
+    refRow->addStretch(1);
+    groupMain->addLayout(refRow);
     auto* groupHint = new QLabel(
         tr("报警行按名字引用组；留空 = 未分组。组名也是可视化元素（报警表/报警横幅）"
            "的过滤项，__All 表示所有组。抑制表达式为 TRUE 时组内报警不再触发"
@@ -292,9 +318,35 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     connect(m_groupTable, &QTableWidget::itemChanged, this, [this](QTableWidgetItem*) {
         if (!m_loading) collectAndEmit();
     });
+    connect(m_groupTable, &QTableWidget::itemSelectionChanged, this, [this] {
+        if (!m_loading) refreshGroupObjectTargets();
+    });
+    connect(m_textListTarget, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (m_loading) return;
+                const int r = m_groupTable->currentRow();
+                if (r < 0 || r >= static_cast<int>(m_groupTextListNames.size())) return;
+                m_groupTextListNames[std::size_t(r)] =
+                    m_textListTarget->currentData().toString().trimmed().toStdString();
+                refreshGroupTextListSummary();
+                collectAndEmit();
+            });
+    connect(m_storageTarget, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (m_loading) return;
+                const int r = m_groupTable->currentRow();
+                if (r >= 0 && r < static_cast<int>(m_groupStorageNames.size()))
+                    m_groupStorageNames[std::size_t(r)] =
+                        m_storageTarget->currentData().toString().trimmed().toStdString();
+                // 底部容量行跟着切到"这个组用的档位"上
+                loadStorageWidgetsForTarget();
+                collectAndEmit();
+            });
+    connect(newTextListBtn, &QPushButton::clicked, this, [this] { createTextListObject(); });
+    connect(newStorageBtn, &QPushButton::clicked, this, [this] { createStorageObject(); });
     const auto onStorage = [this] {
         syncStorageWidgets();
-        if (!m_loading) collectAndEmit();
+        if (!m_loading) applyStorageWidgets();
     };
     connect(m_storageLimit, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [onStorage](int) { onStorage(); });
@@ -409,6 +461,8 @@ void AlarmConfigDialog::rebuildGroupTable(const ladderapp::AlarmConfig& cfg)
 {
     m_groupTextLists.clear();
     m_groupTextLists.reserve(cfg.groups.size());
+    m_groupTextListNames.clear();
+    m_groupStorageNames.clear();
     m_groupTable->setRowCount(static_cast<int>(cfg.groups.size()));
     for (int r = 0; r < static_cast<int>(cfg.groups.size()); ++r) {
         const AlarmGroupDef& g = cfg.groups[std::size_t(r)];
@@ -416,16 +470,32 @@ void AlarmConfigDialog::rebuildGroupTable(const ladderapp::AlarmConfig& cfg)
         m_groupTable->setItem(r, 1,
                               new QTableWidgetItem(QString::fromStdString(g.deactivation)));
         m_groupTextLists.push_back(g.textList);
-        auto* tl = new QTableWidgetItem(
-            g.textList.IsDefault()
-                ? QStringLiteral("—")
-                : tr("%1 行 / %2 种语言")
-                      .arg(g.textList.rows.size())
-                      .arg(g.textList.languages.size() +
-                           (g.textList.defaultLanguage.empty() ? 0 : 1)));
+        m_groupTextListNames.push_back(g.textListName);
+        m_groupStorageNames.push_back(g.storageName);
+        // 摘要按"这个组实际用的表"来算：引用了共享对象就显示对象名，内嵌就看行数。
+        const AlarmTextList* effective = ladderapp::EffectiveGroupTextList(cfg, g);
+        QString summary = QStringLiteral("—");
+        if (!g.textListName.empty()) {
+            summary = tr("→ %1").arg(QString::fromStdString(g.textListName));
+        } else if (effective != nullptr && !effective->IsDefault()) {
+            summary = tr("%1 行 / %2 种语言")
+                          .arg(effective->rows.size())
+                          .arg(effective->languages.size() +
+                               (effective->defaultLanguage.empty() ? 0 : 1));
+        }
+        auto* tl = new QTableWidgetItem(summary);
         tl->setFlags(tl->flags() & ~Qt::ItemIsEditable);
-        tl->setToolTip(tr("点「文本列表…」编辑该组的消息译文"));
+        tl->setToolTip(g.textListName.empty()
+                           ? tr("点「文本列表…」编辑该组的消息译文")
+                           : tr("引用共享对象「%1」：改一次，引用它的组都跟着变")
+                                 .arg(QString::fromStdString(g.textListName)));
         m_groupTable->setItem(r, 2, tl);
+        auto* st = new QTableWidgetItem(g.storageName.empty()
+                                            ? tr("缺省")
+                                            : QString::fromStdString(g.storageName));
+        st->setFlags(st->flags() & ~Qt::ItemIsEditable);
+        st->setToolTip(tr("组的历史落在哪个存储对象上；缺省 = 项目的报警存储档位"));
+        m_groupTable->setItem(r, 3, st);
     }
 }
 
@@ -514,6 +584,156 @@ void AlarmConfigDialog::rebuildClassTable(const ladderapp::AlarmConfig& cfg)
     }
 }
 
+void AlarmConfigDialog::refreshGroupObjectTargets()
+{
+    const int r = m_groupTable->currentRow();
+    const std::string tlRef =
+        (r >= 0 && r < static_cast<int>(m_groupTextListNames.size()))
+            ? m_groupTextListNames[std::size_t(r)]
+            : std::string();
+    const std::string stRef =
+        (r >= 0 && r < static_cast<int>(m_groupStorageNames.size()))
+            ? m_groupStorageNames[std::size_t(r)]
+            : std::string();
+    {
+        const QSignalBlocker blocker(m_textListTarget);
+        m_textListTarget->clear();
+        m_textListTarget->addItem(tr("（内嵌）"), QString());
+        for (const auto& o : m_textLists)
+            m_textListTarget->addItem(QString::fromStdString(o.name),
+                                      QString::fromStdString(o.name));
+        int idx = m_textListTarget->findData(QString::fromStdString(tlRef));
+        if (idx < 0 && !tlRef.empty()) {
+            // 引用悬空也照样列出来：让这一行看起来是坏的，而不是悄悄改回内嵌
+            m_textListTarget->addItem(QString::fromStdString(tlRef),
+                                      QString::fromStdString(tlRef));
+            idx = m_textListTarget->count() - 1;
+        }
+        m_textListTarget->setCurrentIndex(idx >= 0 ? idx : 0);
+        m_textListTarget->setEnabled(r >= 0);
+    }
+    {
+        const QSignalBlocker blocker(m_storageTarget);
+        m_storageTarget->clear();
+        m_storageTarget->addItem(tr("缺省（项目存储）"), QString());
+        for (const auto& o : m_storages)
+            m_storageTarget->addItem(QString::fromStdString(o.name),
+                                     QString::fromStdString(o.name));
+        int idx = m_storageTarget->findData(QString::fromStdString(stRef));
+        if (idx < 0 && !stRef.empty()) {
+            m_storageTarget->addItem(QString::fromStdString(stRef),
+                                     QString::fromStdString(stRef));
+            idx = m_storageTarget->count() - 1;
+        }
+        m_storageTarget->setCurrentIndex(idx >= 0 ? idx : 0);
+        m_storageTarget->setEnabled(r >= 0);
+    }
+    loadStorageWidgetsForTarget();
+}
+
+void AlarmConfigDialog::loadStorageWidgetsForTarget()
+{
+    const QString name = m_storageTarget->currentData().toString();
+    ladderapp::AlarmStorageConfig cfg = m_defaultStorage;
+    for (const auto& o : m_storages) {
+        if (QString::fromStdString(o.name).compare(name, Qt::CaseInsensitive) == 0) {
+            cfg = o.config;
+            break;
+        }
+    }
+    const bool wasLoading = m_loading;
+    m_loading = true;   // 装载控件不该被当成"用户改了档位"
+    const int idx = m_storageLimit->findData(
+        QString::fromLatin1(ladderapp::AlarmStorageLimitName(cfg.limit)));
+    if (idx >= 0) m_storageLimit->setCurrentIndex(idx);
+    m_storageCount->setValue(cfg.count > 0 ? int(cfg.count) : 500);
+    m_storageSize->setValue(cfg.sizeKb > 0 ? int(cfg.sizeKb) : 512);
+    m_loading = wasLoading;
+    syncStorageWidgets();
+}
+
+void AlarmConfigDialog::applyStorageWidgets()
+{
+    const QString mode = m_storageLimit->currentData().toString();
+    ladderapp::AlarmStorageConfig s;
+    s.limit = mode == QLatin1String("none")   ? ladderapp::AlarmStorageLimit::None
+              : mode == QLatin1String("size") ? ladderapp::AlarmStorageLimit::Size
+                                              : ladderapp::AlarmStorageLimit::Count;
+    s.count = static_cast<unsigned long long>(m_storageCount->value());
+    s.sizeKb = static_cast<unsigned long long>(m_storageSize->value());
+    const QString name = m_storageTarget->currentData().toString();
+    if (name.isEmpty()) {
+        m_defaultStorage = s;
+    } else {
+        for (auto& o : m_storages) {
+            if (QString::fromStdString(o.name).compare(name, Qt::CaseInsensitive) == 0) {
+                o.config = s;
+                break;
+            }
+        }
+    }
+    collectAndEmit();
+}
+
+void AlarmConfigDialog::createTextListObject()
+{
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+                             this, tr("新建文本列表对象"),
+                             tr("对象名（字母 / 数字 / 下划线）："), QLineEdit::Normal,
+                             QString(), &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty()) return;
+    for (const auto& o : m_textLists) {
+        if (QString::fromStdString(o.name).compare(name, Qt::CaseInsensitive) == 0) {
+            setStatus(tr("文本列表「%1」已经存在").arg(name), true);
+            return;
+        }
+    }
+    ladderapp::AlarmTextListObject obj;
+    obj.name = name.toStdString();
+    m_textLists.push_back(std::move(obj));
+    const int r = m_groupTable->currentRow();
+    if (r >= 0 && r < static_cast<int>(m_groupTextListNames.size())) {
+        m_groupTextListNames[std::size_t(r)] = name.toStdString();
+        m_groupTextLists[std::size_t(r)] = ladderapp::AlarmTextList();
+    }
+    refreshGroupObjectTargets();
+    refreshGroupTextListSummary();
+    collectAndEmit();
+}
+
+void AlarmConfigDialog::createStorageObject()
+{
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+                             this, tr("新建报警存储对象"),
+                             tr("对象名（字母 / 数字 / 下划线）："), QLineEdit::Normal,
+                             QString(), &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty()) return;
+    for (const auto& o : m_storages) {
+        if (QString::fromStdString(o.name).compare(name, Qt::CaseInsensitive) == 0) {
+            setStatus(tr("报警存储「%1」已经存在").arg(name), true);
+            return;
+        }
+    }
+    ladderapp::AlarmStorageObject obj;
+    obj.name = name.toStdString();
+    obj.config = m_defaultStorage;    // 从项目缺省档起步，再在底部行里改
+    m_storages.push_back(std::move(obj));
+    const int r = m_groupTable->currentRow();
+    if (r >= 0 && r < static_cast<int>(m_groupStorageNames.size())) {
+        m_groupStorageNames[std::size_t(r)] = name.toStdString();
+        if (auto* item = m_groupTable->item(r, 3)) {
+            const QSignalBlocker blocker(m_groupTable);
+            item->setText(name);
+        }
+    }
+    refreshGroupObjectTargets();
+    collectAndEmit();
+}
+
 void AlarmConfigDialog::syncStorageWidgets()
 {
     const QString mode = m_storageLimit->currentData().toString();
@@ -553,10 +773,13 @@ void AlarmConfigDialog::rebuild(const ladderapp::ProjectDoc& doc)
     m_hint->setText(tr("可绑定的变量 %1 个（全局变量 / POU 声明 / IO 位 / 轴状态）")
                         .arg(m_candidates.size()));
 
+    m_textLists = doc.alarms.textLists;
+    m_storages = doc.alarms.storages;
+    m_defaultStorage = doc.alarms.storage;
     rebuildClassTable(doc.alarms);
     rebuildGroupTable(doc.alarms);
     {
-        const auto& s = doc.alarms.storage;
+        const auto& s = m_defaultStorage;
         const int idx = m_storageLimit->findData(
             QString::fromLatin1(ladderapp::AlarmStorageLimitName(s.limit)));
         if (idx >= 0) m_storageLimit->setCurrentIndex(idx);
@@ -564,6 +787,7 @@ void AlarmConfigDialog::rebuild(const ladderapp::ProjectDoc& doc)
         m_storageSize->setValue(s.sizeKb > 0 ? int(s.sizeKb) : 512);
         syncStorageWidgets();
     }
+    refreshGroupObjectTargets();
 
     // 展平成一张可编辑的表：未分组的行在前，然后按组顺序。归属这一列因此只是"改归属"
     // 的编辑器，写回时再按它分派回各组（组是容器，见 ProjectDoc.hpp 的 AlarmGroupDef）。
@@ -673,21 +897,22 @@ void AlarmConfigDialog::collectAndEmit()
             g.name = it->text().trimmed().toStdString();
         if (auto* it = m_groupTable->item(r, 1))
             g.deactivation = it->text().trimmed().toStdString();
-        if (r < static_cast<int>(m_groupTextLists.size()))
+        const std::string ref =
+            r < static_cast<int>(m_groupTextListNames.size())
+                ? m_groupTextListNames[std::size_t(r)]
+                : std::string();
+        g.textListName = ref;
+        // 引用共享对象时组内嵌表必须为空（装载期会拒绝两者并存）
+        if (ref.empty() && r < static_cast<int>(m_groupTextLists.size()))
             g.textList = m_groupTextLists[std::size_t(r)];
+        if (r < static_cast<int>(m_groupStorageNames.size()))
+            g.storageName = m_groupStorageNames[std::size_t(r)];
         cfg.groups.push_back(std::move(g));
     }
 
-    {
-        AlarmStorageConfig s;
-        const QString mode = m_storageLimit->currentData().toString();
-        s.limit = mode == QLatin1String("none")  ? AlarmStorageLimit::None
-                  : mode == QLatin1String("size") ? AlarmStorageLimit::Size
-                                                  : AlarmStorageLimit::Count;
-        s.count = static_cast<unsigned long long>(m_storageCount->value());
-        s.sizeKb = static_cast<unsigned long long>(m_storageSize->value());
-        cfg.storage = s;
-    }
+    cfg.storage = m_defaultStorage;
+    cfg.textLists = m_textLists;
+    cfg.storages = m_storages;
 
     for (int r = 0; r < m_table->rowCount(); ++r) {
         AlarmDef a;
@@ -876,7 +1101,14 @@ void AlarmConfigDialog::addGroup()
     auto* tl = new QTableWidgetItem(QStringLiteral("—"));
     tl->setFlags(tl->flags() & ~Qt::ItemIsEditable);
     m_groupTable->setItem(r, 2, tl);
-    m_groupTextLists.resize(static_cast<std::size_t>(m_groupTable->rowCount()));
+    auto* st = new QTableWidgetItem(tr("缺省"));
+    st->setFlags(st->flags() & ~Qt::ItemIsEditable);
+    m_groupTable->setItem(r, 3, st);
+    // 三份并行台账（内嵌表 / 文本列表引用 / 存储引用）必须与行号对齐
+    const auto n = static_cast<std::size_t>(m_groupTable->rowCount());
+    m_groupTextLists.resize(n);
+    m_groupTextListNames.resize(n);
+    m_groupStorageNames.resize(n);
     m_loading = false;
     m_groupTable->selectRow(r);
     for (int k = 0; k < m_table->rowCount(); ++k) {
@@ -923,6 +1155,10 @@ void AlarmConfigDialog::removeGroups()
         m_groupTable->removeRow(r);
         if (r >= 0 && r < static_cast<int>(m_groupTextLists.size()))
             m_groupTextLists.erase(m_groupTextLists.begin() + r);
+        if (r >= 0 && r < static_cast<int>(m_groupTextListNames.size()))
+            m_groupTextListNames.erase(m_groupTextListNames.begin() + r);
+        if (r >= 0 && r < static_cast<int>(m_groupStorageNames.size()))
+            m_groupStorageNames.erase(m_groupStorageNames.begin() + r);
     }
     for (int r : doomedRows) m_table->removeRow(r);   // 从大往小删，行号不会串
     refreshParentComboBoxes();
@@ -931,6 +1167,9 @@ void AlarmConfigDialog::removeGroups()
         if (box != nullptr) fillGroupComboBox(box, box->currentData().toString());
     }
     m_loading = false;
+    // 选中的行可能刚被删掉：底部"存储/文本列表"选择器要回到"未选组"的空态，
+    // 否则会继续编辑一个已经不存在的组的引用。
+    refreshGroupObjectTargets();
     collectAndEmit();
 }
 
@@ -939,7 +1178,11 @@ void AlarmConfigDialog::refreshGroupTextListSummary()
     const QSignalBlocker blocker(m_groupTable);
     for (int r = 0; r < m_groupTable->rowCount(); ++r) {
         QString text = QStringLiteral("—");
-        if (r < static_cast<int>(m_groupTextLists.size())) {
+        if (r < static_cast<int>(m_groupTextListNames.size()) &&
+            !m_groupTextListNames[std::size_t(r)].empty()) {
+            text = tr("→ %1")
+                       .arg(QString::fromStdString(m_groupTextListNames[std::size_t(r)]));
+        } else if (r < static_cast<int>(m_groupTextLists.size())) {
             const AlarmTextList& tl = m_groupTextLists[std::size_t(r)];
             if (!tl.IsDefault()) {
                 text = tr("%1 行 / %2 种语言")
@@ -958,7 +1201,8 @@ void AlarmConfigDialog::refreshGroupTextListSummary()
     }
 }
 
-bool AlarmConfigDialog::ApplyGroupTextList(int groupRow, const AlarmTextList& list)
+bool AlarmConfigDialog::ApplyGroupTextList(int groupRow, const AlarmTextList& list,
+                                          const QString& objectName)
 {
     if (groupRow < 0 || groupRow >= m_groupTable->rowCount()) {
         setStatus(tr("先在组表里选中一个组"), true);
@@ -969,12 +1213,52 @@ bool AlarmConfigDialog::ApplyGroupTextList(int groupRow, const AlarmTextList& li
         setStatus(tr("未写入：%1").arg(QString::fromStdString(why)), true);
         return false;
     }
+    const std::size_t row = std::size_t(groupRow);
     if (m_groupTextLists.size() < static_cast<std::size_t>(m_groupTable->rowCount()))
         m_groupTextLists.resize(static_cast<std::size_t>(m_groupTable->rowCount()));
-    m_groupTextLists[std::size_t(groupRow)] = list;
+    if (m_groupTextListNames.size() < static_cast<std::size_t>(m_groupTable->rowCount()))
+        m_groupTextListNames.resize(static_cast<std::size_t>(m_groupTable->rowCount()));
+    const QString name = objectName.trimmed();
+    if (name.isEmpty()) {
+        m_groupTextLists[row] = list;
+        m_groupTextListNames[row].clear();
+    } else {
+        // 共享对象：同名（大小写不敏感）就改那一份，否则新建。组内嵌表让位给引用。
+        bool found = false;
+        for (auto& o : m_textLists) {
+            if (QString::fromStdString(o.name).compare(name, Qt::CaseInsensitive) != 0)
+                continue;
+            o.list = list;
+            found = true;
+            break;
+        }
+        if (!found) {
+            ladderapp::AlarmTextListObject obj;
+            obj.name = name.toStdString();
+            obj.list = list;
+            m_textLists.push_back(std::move(obj));
+        }
+        m_groupTextListNames[row] = name.toStdString();
+        m_groupTextLists[row] = ladderapp::AlarmTextList();
+    }
+    refreshGroupObjectTargets();
     refreshGroupTextListSummary();
     collectAndEmit();
     return true;
+}
+
+QString AlarmConfigDialog::GroupTextListObject(int groupRow) const
+{
+    if (groupRow < 0 || groupRow >= static_cast<int>(m_groupTextListNames.size()))
+        return QString();
+    return QString::fromStdString(m_groupTextListNames[std::size_t(groupRow)]);
+}
+
+QString AlarmConfigDialog::GroupStorageObject(int groupRow) const
+{
+    if (groupRow < 0 || groupRow >= static_cast<int>(m_groupStorageNames.size()))
+        return QString();
+    return QString::fromStdString(m_groupStorageNames[std::size_t(groupRow)]);
 }
 
 void AlarmConfigDialog::editGroupTextList()
@@ -1004,12 +1288,21 @@ void AlarmConfigDialog::editGroupTextList()
             if (!n.isEmpty()) names << n;
         }
     }
-    const AlarmTextList list =
-        r < static_cast<int>(m_groupTextLists.size()) ? m_groupTextLists[std::size_t(r)]
-                                                      : AlarmTextList();
-    AlarmTextListDialog dlg(gname, list, names, this);
+    // 引用共享对象时编辑的就是那一份（改一次，引用它的组都跟着变）。
+    const QString ref = GroupTextListObject(r);
+    AlarmTextList list;
+    if (!ref.isEmpty()) {
+        for (const auto& o : m_textLists)
+            if (QString::fromStdString(o.name).compare(ref, Qt::CaseInsensitive) == 0) {
+                list = o.list;
+                break;
+            }
+    } else if (r < static_cast<int>(m_groupTextLists.size())) {
+        list = m_groupTextLists[std::size_t(r)];
+    }
+    AlarmTextListDialog dlg(gname, list, names, this, ref);
     if (dlg.exec() != QDialog::Accepted) return;
-    ApplyGroupTextList(r, dlg.TextList());
+    ApplyGroupTextList(r, dlg.TextList(), dlg.ObjectName());
 }
 
 void AlarmConfigDialog::addAlarm()

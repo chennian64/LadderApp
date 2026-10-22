@@ -245,6 +245,7 @@ private:
     QAction* InsertRolMenu{nullptr};
     QAction* InsertRorMenu{nullptr};
     QAction* InsertMovMenu{nullptr};
+    QAction* InsertConvMenu{nullptr};
     QAction* InsertEquMenu{nullptr};
     QAction* InsertNeqMenu{nullptr};
     QAction* InsertGrtMenu{nullptr};

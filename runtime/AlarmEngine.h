@@ -111,6 +111,11 @@ struct AlarmEvent {
     int priority = 100;           // 记录时的优先级（同上，钉死在事件里）
     std::string event;            // "raised" / "cleared" / "ack"
     double value = 0.0;
+    // Runtime-only views (never written to the history file): the storage object the
+    // record belongs to ("" = project default) and every message text of the alarm in the
+    // language that was asked for (main first, then the additional messages).
+    std::string storage;
+    std::vector<std::string> messages;
 };
 
 struct AlarmSnapshot {
@@ -118,6 +123,7 @@ struct AlarmSnapshot {
     int active = 0;
     int unacked = 0;
     std::vector<AlarmDef> defs;             // same order as states (copied: used cross-thread)
+    std::vector<std::vector<std::string>> defMessages;  // parallel to defs (main + additional)
     std::vector<AlarmRuntime> states;
     std::vector<AlarmEvent> events;         // oldest -> newest (at most maxEvents)
 };
@@ -134,6 +140,12 @@ public:
 
     // 当前保留条数上限（查询/落盘共用一个数：不能"文件里有、界面上没有"）
     std::size_t Capacity() const;
+    // Storage objects the project actually uses ("" = the project default), first-use
+    // order; the history layer keeps one file per name, so it must not invent a file for
+    // an object that no group references.
+    std::vector<std::string> StorageNames() const;
+    std::size_t StorageCapacity(const std::string& name) const;
+    AlarmStorageConfig StorageConfigOf(const std::string& name) const;
 
     // Evaluate one scan. read returns false = the variable does not exist (that alarm is
     // treated as "condition does not hold"). clock is called only when an event is really
@@ -187,6 +199,8 @@ private:
     void PushEvent(long long uptimeMs, const Clock& clock, const AlarmDef& def,
                    const AlarmClassState& cls, const std::string& group,
                    const char* event, double value);
+    // Lock-free cap lookup for callers that already hold mtx_ (PushEvent/RestoreHistory).
+    std::size_t CapOfLocked(const std::string& storage) const;
 
     // 一条报警的会话状态（序列走到哪、延时计时、确认后条件仍成立时的再触发闸门）。
     struct Slot {
@@ -211,7 +225,14 @@ private:
     // 表达式在 defs_[i].deactivation 里 —— 两者任一为 TRUE 即挡住这一拍的激活。
     std::vector<std::string> groupDeact_;
     // 组名（小写）-> 文本列表。Snapshot 取词用；Configure 时拷贝，配置换掉即整体替换。
+    // 组引用的共享列表在 Configure 时按引用解析后拷进来（运行期不再回看工程）。
     std::map<std::string, AlarmTextList> textListsByGroup_;
+    // 组名（小写）-> 存储对象名（空 = 项目缺省存储）。事件的 storage 标记与保留上限
+    // 都按它走；历史文件也按存储对象分开。
+    std::map<std::string, std::string> storageByGroup_;
+    // 存储对象名 -> 生效条数上限（含 "" = 缺省档）与配置（落盘预算要用）
+    std::map<std::string, std::size_t> storageCaps_;
+    std::map<std::string, AlarmStorageConfig> storageCfgs_;
     std::vector<Slot> slots_;
     std::deque<AlarmEvent> events_;
     std::deque<AlarmEvent> pending_;        // 尚未落盘的记录（TakePendingEvents 取走）

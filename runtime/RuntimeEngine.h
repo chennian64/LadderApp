@@ -184,6 +184,9 @@ struct ScheduledTask {
     int watchdogHits = 0;
     // ---- 任务监视（对齐 CODESYS 在线任务视图的那几列）----
     std::uint64_t activations = 0;   // 激活次数
+    // Trace 绑定本任务时的节拍：每激活一次 +1。抽点相位与"第几次激活"都看它；
+    // 与 activations（展示用统计量）分开，采样相位不能被统计口径影响。
+    long long taskCycle = 0;
     std::uint64_t overruns = 0;      // 超看门狗线的次数（累计，含未转 ERROR 的）
     long long lastIntervalUs = 0;    // 相邻两次激活的实际间隔（0 = 还没第二次）
     long long maxJitterUs = 0;       // |实际间隔 - 配置周期| 的历史最大
@@ -348,6 +351,10 @@ public:
     // 返回 false = 当前状态不允许（SingleCycle 要求 Stopped 或 Paused）。
     bool Reset(bool cold);
     bool SingleCycle();
+    // 一个基周期：到期的任务按优先级依次激活。扫描线程与自检/判据共用这一条
+    // 路径，nowUs = 相对扫描起点的时刻（μs）—— 时间轴由调用者给，所以"绑任务的
+    // Trace 按各自节拍采"能用点数比来盯，而不是只断言"有点采到"。
+    void RunScheduledCycle(long long nowUs);
 
     // ---- 在线调试：远程断点 / 单步（服务码 0x0090-0x0092，见 DeviceProtocol.hpp）----
     // 断点与单步都落在解释器自带的闸门上（RunActivation/RunUntilPause 命中即置
@@ -442,20 +449,31 @@ public:
     // 含激活次数、耗时上下界、实际周期与抖动、超时次数。锁内拷贝，与扫描线程互斥。
     std::vector<TaskStats> TaskStatsSnapshot() const;
 
-    // ---- Trace 采样记录（对齐 CODESYS Trace 对象的最小形态）----
+    // ---- Trace 采样记录（对齐 CODESYS Trace 对象的最小形态，可多对象）----
     // 采样发生在**周期边界**（DoScanCycle 锁内、执行与推输出之后），所以每个采样点
     // 都是一致的整拍快照 —— 与 VarsSnapshot 同一口径，不会采到"算了半截"的值。
     // 单周期（SingleCycle）也算一拍：点动时同样要能看见时序，否则"停着调程序"这条
     // 最常用的路径上 Trace 恒空。
     //
+    // 一个应用可以有多个**具名** Trace 对象，每个一份记录器（CODESYS 也是 Application
+    // 下的多个 Trace 节点）。绑定了任务的记录器在**该任务激活完**时采，抽点按该任务
+    // 的激活次数算 —— 这就是"多采样率"：慢任务不会被采成同一值的重复点。
+    //
     // 变量名不在声明表里时不报错：采样点该列写 NaN（曲线断开、CSV 留空），
     // 配置时点名告警一次。这样"改程序时临时改个变量名"不会让整份配置被拒。
-    void ConfigureTrace(const TraceConfig& cfg);
-    void SetTraceArmed(bool on);
+    void ConfigureTrace(const TraceConfig& cfg);   // 兼容入口：对象名 "Trace"
+    void ConfigureTrace(const std::string& name, const TraceConfig& cfg);
+    bool RemoveTrace(const std::string& name);
+    std::vector<std::string> TraceNames();
+    void SetTraceArmed(bool on);                   // 兼容入口：第一个对象
+    void SetTraceArmed(const std::string& name, bool on);
     void ClearTrace();
+    void ClearTrace(const std::string& name);
     // 一次锁内取齐的只读快照：配置 + 状态 + 数据点（分几次问会拿到互相矛盾的组合，
     // 比如 count 比 points 多一条）。
     struct TraceSnapshot {
+        std::string name;
+        bool exists = false;             // false = 设备上没有这个名字的对象
         TraceConfig config;
         bool armed = false;
         bool triggered = false;
@@ -463,10 +481,13 @@ public:
         std::size_t total = 0;           // 缓冲里实际点数
         std::vector<TracePoint> points;  // 本次请求的那一批（旧 -> 新）
     };
-    // maxN=0 = 全部点。返回的点不会超过 maxN。
+    // maxN=0 = 全部点。返回的点不会超过 maxN。空名字 = 第一个对象。
     TraceSnapshot TraceState(std::size_t maxN);
+    TraceSnapshot TraceState(const std::string& name, std::size_t maxN);
     std::size_t TraceSize();          // 缓冲里现有多少点（不想拷数据时用）
+    std::size_t TraceSize(const std::string& name);
     std::string TraceCsv();
+    std::string TraceCsv(const std::string& name);
     // ---- Alarms (AlarmEngine) ----
     // Definitions are swapped in with the project load; the state is evaluated by the scan
     // thread at the end of every cycle. AlarmEngine carries its own mutex, so the service
@@ -513,6 +534,24 @@ public:
     // 整数视图的 SetVars 表达不了浮点与文本。
     std::size_t SetValues(const std::map<std::string, IrValue>& values,
                           std::vector<std::string>* skipped = nullptr);
+    // Write values as **text** (recipe download / a client that only has the value text,
+    // as in CODESYS where every recipe value is a STRING interpreted on write). One entry
+    // per name holds one text for a scalar and, for an aggregate (ARRAY/STRUCT), one text
+    // per leaf in row-major order:
+    //   - STRING/WSTRING/CHAR: the text verbatim, truncated to the declared capacity;
+    //   - REAL/LREAL: decimal with '.'/'e', or a radix form (0x/16#/2#);
+    //   - integer/BOOL: TRUE/FALSE (BOOL only), decimal, 0x/16#/2#; a fractional text is
+    //     refused for an integer slot instead of being silently truncated;
+    //   - aggregate: expanded with StExpandTypeLeaves; the count must equal the leaf
+    //     count - a half-written array is worse than a refused one.
+    // The aggregate path needs the declared type text to carry the dims. Project globals
+    // do ("ARRAY[1..3] OF INT"); a POU-local inline array loses them in the compile
+    // result, so such a name is treated as a scalar - write its elements by name
+    // ("arr[1]") instead of silently writing only the first value.
+    // Every refusal names the variable and the reason (unknown name / not a number /
+    // wrong count / wrong shape). Only existing slots are written, as in SetVars.
+    std::size_t SetTextValues(const std::map<std::string, std::vector<std::string>>& values,
+                              std::vector<std::pair<std::string, std::string>>* rejected);
 
     // ---- 强制 / 撤强制（IEC 61131-5 的 force_variable / release_variable）----
     // 与"写值"是两件事：写值只改这一格一次，下一拍程序或输入注入就把它覆盖了；
@@ -690,7 +729,6 @@ private:
     //（优先级降序、声明序升序）依次激活。这里没有真抢占也没有看门狗：优先级只
     // 决定"谁先算"，不保证高优先级能打断低优先级正在跑的那一段。
     void BuildSchedule(const std::vector<std::string>& segmentPous);
-    void RunScheduledCycle(long long nowUs);
 
     // ---- IR 原生执行（IR -> C -> 本机机器码）----
     // 装载期尝试编译一次：成功就把执行入口切到机器码，失败（测试机上没有
@@ -772,16 +810,35 @@ private:
     // Trace：基周期序号（每拍 +1，DoScanCycle 与 SingleCycle 共用）与锁内采样。
     // 采样必须与"这一拍已经算完"在同一个临界区里，否则会采到下一拍已经改了一半的槽。
     void SampleTraceLocked(long long nowUs);
+    // 一个具名 Trace 对象的运行时状态。name 是**配置里的名字**（工程侧唯一），
+    // taskIdx 是装载期解析出来的任务下标（-1 = 按基周期采）。
+    struct TraceChannel {
+        std::string name;
+        int taskIdx = -1;        // schedTasks_ 下标；-1 = 未绑定/找不到（退回基周期）
+        bool taskWarned = false; // "绑定的任务不存在"只报一次
+        bool exprWarned = false; // "触发表达式求不出来"只报一次
+        TraceRecorder rec;       // 配置（含绑定的任务名）以 rec.Config() 为准
+    };
+    TraceChannel* FindTraceChannel(const std::string& name);
+    // 装载/在线修改换过任务表之后重新解析绑定（任务名 -> 下标）。找不到就退回基周期。
+    void ResolveTraceTasks();
+    // 绑定到某个任务的通道采样（tick = 该任务的激活次数）。
+    void SampleTracesForTaskLocked(int taskIdx, long long tick, long long nowUs);
+    // 单个通道：判抽点、读变量、求触发、推点。base tick 由调用方给。
+    void SampleTraceChannelLocked(TraceChannel& ch, long long tick, long long nowUs);
     // 按声明类型取一个变量做曲线值：REAL/LREAL 走 GetReal（GetVar 是整数截断视图，
     // 拿它画浮点曲线会得到一条阶梯线）；读不到返回 false（调用方填 NaN）。
     bool ReadTraceVarLocked(const std::string& name, double* out);
+    // BOOL 表达式求值（报警抑制与 Trace 触发共用同一套解释器与类型口径）。
+    // 求不出来返回 false 并写 why；调用方决定记什么日志、按什么处理。
+    bool EvalBoolExprLocked(const std::string& expr, bool& out, std::string& why);
     // 报警抑制表达式（Deactivation）求值：变量按 varTypes_ 的声明类型取（BOOL 不能
     // 走整数视图而丢了类型，否则 NOT 会被当成对数值取非），与监视表共用 common/ExprEval。
     // 求不出来返回 false 并只记一次诊断；调用方按"不抑制"处理。
     bool EvalAlarmSuppression(const std::string& expr, bool& suppressed);
     std::set<std::string> deactWarned_;   // 已报过的坏抑制表达式（按原文去重）
     long long scanCycle_ = 0;
-    TraceRecorder trace_;
+    std::vector<TraceChannel> traces_;   // 具名 Trace 对象（空 = 一个都没配）
     AlarmEngine alarms_;
     bool taskScheduled_ = false;   // false = 无任务表，整段全跑（历史行为）
     bool fakeMode_ = false;

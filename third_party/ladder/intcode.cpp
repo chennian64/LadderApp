@@ -2173,6 +2173,98 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             break;
         }
 
+        case ELEM_CONV: {
+            // CODESYS 式类型转换框：OUT := <dst>(IN)，<src>/<dst> 是 LdConvTypes 的
+            // 静态类型名。IR 里只有两条真正的转换 Op（140 整→实、141 实→整向零截断），
+            // 其余组合都落成"按目标形态写一遍"：
+            //   · 目标实型 → 实型源走浮点拷贝、整型源走 140；
+            //   · 目标整型/位串/时间 → 实型源走 141、整型源走普通拷贝。
+            // 整→整没有"按声明位宽回绕/符号扩展"的 Op（解释器 SetVar 原样存 int64），
+            // 所以窄化组合只发一条诊断、不假装截断 —— 静默给出没被截断的值更糟。
+            const LdConvType *ts = LdConvTypeOf(l->d.conv.src);
+            const LdConvType *td = LdConvTypeOf(l->d.conv.dst);
+            if(ts == nullptr || td == nullptr) {
+                LdUtil::Fatal(Lang::Tr("类型转换框的类型名 '%s_TO_%s' 无法识别：双击指令盒"
+                                       "重新选择源/目标类型。"),
+                              l->d.conv.src, l->d.conv.dst);
+                break;
+            }
+            if(ts->kind == 4 || td->kind == 4) {
+                // 字符串转换要 IR 的 aux（容量 + 宽窄标记），梯形图的 IntOp 没有这个
+                // 字段 —— 不支持就明说，不静默按整数槽读写
+                LdUtil::Fatal(Lang::Tr("类型转换框不支持 STRING/WSTRING：请在 ST 里用 "
+                                       "STRING_TO_* / *_TO_STRING 函数。"));
+                break;
+            }
+            if(l->d.conv.in[0] == '\0' || l->d.conv.out[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("类型转换框的 IN/OUT 尚未填写：双击指令盒填写 "
+                                       "操作数后才能编译。"));
+                break;
+            }
+            if(IntUtil::IsNumber(l->d.conv.out)) {
+                LdUtil::Error(Lang::Tr("类型转换框：'%s' 不是合法的输出目的地。"),
+                              l->d.conv.out);
+                break;
+            }
+            if(!CheckWriteTargetText(l->d.conv.out, Lang::Tr("转换输出"))) break;
+            const bool srcReal = (ts->kind == 2);
+            const bool dstReal = (td->kind == 2);
+            // 与 common/ExprEval.cpp 的 ConvertValue 同口径：实型不能直接转 BOOL
+            if(td->kind == 3 && srcReal) {
+                LdUtil::Error(Lang::Tr("类型转换：实型不能直接转 BOOL（先用 TRUNC/ROUND "
+                                       "取整，或用比较元件判断）。"));
+                break;
+            }
+            // BOOL 是 1 位：整型→BOOL 在 IEC 里是"非零即真"，IR 没有对应的归一化 Op，
+            // 直接拷贝会把 5 这样的值留在 BOOL 槽里。让用户用比较元件（CODESYS 的
+            // 转换函数表里本来也没有 INT_TO_BOOL）。
+            if(td->kind == 3 && ts->kind != 3) {
+                LdUtil::Error(Lang::Tr("类型转换：整型/时间不能直接转 BOOL，请用比较元件"
+                                       "（例如 = 0 / <> 0）判断。"));
+                break;
+            }
+            if(!srcReal && !dstReal && td->kind != 3 && ts->bits > td->bits) {
+                LdUtil::Error(Lang::Tr("类型转换 %s_TO_%s 会窄化，但梯形图的转换框不做按"
+                    "目标位宽的回绕/符号扩展（值原样写入 '%s'）；需要 IEC 的截断语义请"
+                    "在 ST 里写 %s_TO_%s(...)。"),
+                    ts->name, td->name, l->d.conv.out, ts->name, td->name);
+            }
+
+            // CODESYS 式"无 EN/ENO 版本"：与 MOVE 同一口径（noEN=1 无条件执行）
+            const bool gated = !l->d.conv.noEN;
+            if(gated) Op(INT_IF_BIT_SET, stateInOut);
+            const bool inIsRealLit = IntUtil::IsRealNumber(l->d.conv.in) != FALSEQ;
+            if(inIsRealLit) {
+                const double d = IntUtil::CheckMakeReal(l->d.conv.in);
+                if(dstReal) {
+                    OpReal(INT_SET_VARIABLE_TO_REAL, l->d.conv.out, d);
+                } else if(d > 9.2e18 || d < -9.2e18) {
+                    LdUtil::Error(Lang::Tr("类型转换：常量 '%s' 超出整数范围。"),
+                                  l->d.conv.in);
+                } else {
+                    SWORD iv = static_cast<SWORD>(d);   // C++ 的浮点→整是向零截断
+                    IntUtil::CheckConstantInRange(iv);
+                    Op(INT_SET_VARIABLE_TO_LITERAL, l->d.conv.out, iv);
+                }
+            } else if(IntUtil::IsNumber(l->d.conv.in)) {
+                SWORD iv = IntUtil::CheckMakeNumber(l->d.conv.in);
+                if(dstReal) {
+                    OpReal(INT_SET_VARIABLE_TO_REAL, l->d.conv.out,
+                           static_cast<double>(iv));
+                } else {
+                    Op(INT_SET_VARIABLE_TO_LITERAL, l->d.conv.out, iv);
+                }
+            } else if(dstReal) {
+                Op(srcReal ? INT_SET_VARIABLE_TO_FVAR : INT_CONVERT_INT_TO_REAL,
+                   l->d.conv.out, l->d.conv.in, 0);
+            } else {
+                Op(srcReal ? INT_CONVERT_REAL_TO_INT : INT_SET_VARIABLE_TO_VARIABLE,
+                   l->d.conv.out, l->d.conv.in, 0);
+            }
+            if(gated) Op(INT_END_IF);
+            break;
+        }
+
         // Servo (motion) instructions: triggered once on a rising edge of the
         // rung-in power flow (built-in one-shot, cf. ELEM_CTU). The body
         // stages every used parameter into a variable (INT_SERVO_PARAM, so

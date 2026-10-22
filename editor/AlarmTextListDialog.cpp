@@ -48,7 +48,8 @@ bool RowHasText(const AlarmTextListRow& r)
 
 AlarmTextListDialog::AlarmTextListDialog(const QString& groupName,
                                          const ladderapp::AlarmTextList& list,
-                                         const QStringList& alarmNames, QWidget* parent)
+                                         const QStringList& alarmNames, QWidget* parent,
+                                         const QString& objectName)
     : QDialog(parent), m_list(list), m_alarmNames(alarmNames)
 {
     setWindowTitle(tr("报警文本列表 — %1").arg(groupName));
@@ -89,13 +90,34 @@ AlarmTextListDialog::AlarmTextListDialog(const QString& groupName,
     langRow->addStretch(1);
     main->addLayout(langRow);
 
+    // 共享对象：填名字就是项目级的文本列表（组用 textListRef 引用它），留空则只属于
+    // 这个组。对侧的组编辑器同样是"新建一个文本列表 / 改选已有对象"。
+    auto* objRow = new QHBoxLayout;
+    objRow->addWidget(new QLabel(tr("对象名："), this));
+    m_objectName = new QLineEdit(this);
+    m_objectName->setObjectName(QStringLiteral("alarmTextObjectName"));
+    m_objectName->setText(objectName);
+    m_objectName->setPlaceholderText(tr("留空 = 只属于这个组；填名字 = 共享对象"));
+    m_objectName->setMaximumWidth(280);
+    objRow->addWidget(m_objectName);
+    auto* objHint = new QLabel(
+        tr("多个组可以引用同一个对象：改一次，引用它的组都跟着变。"), this);
+    objHint->setObjectName(QStringLiteral("hintLabel"));
+    objRow->addWidget(objHint, 1);
+    main->addLayout(objRow);
+
     auto* bar = new QHBoxLayout;
     auto* addMissingBtn = new QPushButton(tr("按报警表补齐行"), this);
     addMissingBtn->setObjectName(QStringLiteral("alarmTextAddMissing"));
     auto* pruneBtn = new QPushButton(tr("删除未使用的行"), this);
     pruneBtn->setObjectName(QStringLiteral("alarmTextPrune"));
+    auto* addMsgBtn = new QPushButton(tr("附加消息…"), this);
+    addMsgBtn->setObjectName(QStringLiteral("alarmTextAddMessage"));
+    addMsgBtn->setToolTip(
+        tr("给选中的报警加下一条消息（ID 形如 ##报警名##_1，与对侧的派生 ID 一致）。"));
     bar->addWidget(addMissingBtn);
     bar->addWidget(pruneBtn);
+    bar->addWidget(addMsgBtn);
     auto* hint = new QLabel(
         tr("报警改名后旧 ID 的行会留在这里（灰显）；确认不再需要时点「删除未使用的行」。"),
         this);
@@ -130,6 +152,10 @@ AlarmTextListDialog::AlarmTextListDialog(const QString& groupName,
     connect(pruneBtn, &QPushButton::clicked, this, [this] {
         readTable();
         RemoveUnusedRows();
+    });
+    connect(addMsgBtn, &QPushButton::clicked, this, [this] {
+        QString why;
+        if (!AddAdditionalMessage(&why)) setStatus(why, true);
     });
     connect(buttons, &QDialogButtonBox::accepted, this, [this] { collectAndAccept(); });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -197,12 +223,22 @@ void AlarmTextListDialog::AddMissingRows()
 void AlarmTextListDialog::RemoveUnusedRows()
 {
     const std::size_t before = m_list.rows.size();
-    m_list.rows.erase(
-        std::remove_if(m_list.rows.begin(), m_list.rows.end(),
-                       [this](const AlarmTextListRow& r) {
-                           return !IsKnown(m_alarmNames, QString::fromStdString(r.id));
-                       }),
-        m_list.rows.end());
+    // 附加消息（##报警名##_n）属于那条报警：报警还在，它的附加消息就不算"未使用"。
+    const auto keep = [this](const AlarmTextListRow& r) {
+        const std::string id = r.id;
+        if (IsKnown(m_alarmNames, QString::fromStdString(id))) return true;
+        if (id.rfind("##", 0) != 0) return false;
+        const std::size_t sep = id.find("##_", 2);
+        if (sep == std::string::npos || sep <= 2) return false;
+        const std::string n = id.substr(sep + 3);
+        if (n.empty()) return false;
+        for (char c : n)
+            if (c < '0' || c > '9') return false;
+        return IsKnown(m_alarmNames, QString::fromStdString(id.substr(2, sep - 2)));
+    };
+    m_list.rows.erase(std::remove_if(m_list.rows.begin(), m_list.rows.end(),
+                                     [&keep](const AlarmTextListRow& r) { return !keep(r); }),
+                      m_list.rows.end());
     rebuildTable();
     setStatus(tr("删掉了 %1 行未使用的文本（点「确定」才写入工程）。")
                   .arg(before - m_list.rows.size()),
@@ -318,6 +354,51 @@ void AlarmTextListDialog::collectAndAccept()
         return;
     }
     accept();
+}
+
+QString AlarmTextListDialog::ObjectName() const
+{
+    return m_objectName != nullptr ? m_objectName->text().trimmed() : QString();
+}
+
+QString AlarmTextListDialog::SelectedId() const
+{
+    if (m_table == nullptr) return QString();
+    const int r = m_table->currentRow();
+    if (r < 0 || r >= m_table->rowCount()) return QString();
+    auto* it = m_table->item(r, kColId);
+    return it != nullptr ? it->text().trimmed() : QString();
+}
+
+bool AlarmTextListDialog::AddAdditionalMessage(QString* why)
+{
+    readTable();
+    QString id = SelectedId();
+    if (id.isEmpty()) {
+        if (why != nullptr) *why = tr("先选中一条报警行，再添加附加消息");
+        return false;
+    }
+    // 选中附加消息行时按它的报警继续加下一条，省得每次回去点主消息。
+    std::string base = id.toStdString();
+    if (base.rfind("##", 0) == 0) {
+        const std::size_t sep = base.find("##_", 2);
+        if (sep != std::string::npos && sep > 2) base = base.substr(2, sep - 2);
+    }
+    int n = 1;
+    while (ladderapp::FindAlarmTextRow(
+               m_list, ladderapp::AdditionalAlarmMessageId(base, n)) != nullptr)
+        ++n;
+    AlarmTextListRow row;
+    row.id = ladderapp::AdditionalAlarmMessageId(base, n);
+    row.texts.assign(m_list.languages.size(), std::string());
+    m_list.rows.push_back(std::move(row));
+    rebuildTable();
+    m_table->selectRow(m_table->rowCount() - 1);
+    setStatus(tr("已加第 %1 条附加消息（ID %2）：填好文本后点「确定」。")
+                  .arg(n)
+                  .arg(QString::fromStdString(ladderapp::AdditionalAlarmMessageId(base, n))),
+              false);
+    return true;
 }
 
 void AlarmTextListDialog::setStatus(const QString& text, bool error)

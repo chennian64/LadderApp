@@ -67,6 +67,9 @@
 #include "MDialog.h"
 #include "PouDialogs.h"    // --shot：四类"添加对象"对话框出图
 #include "ProjectExplorer.h"  // --shot：设备树展开成员节点
+#include "AlarmConfigDialog.h"  // --shot-alarm: alarm config page render check
+#include "AlarmTextListDialog.h"  // --shot-alarm: shared text list editor render
+#include "RecipeDialog.h"   // --shot：配方页出图（写入勾选列/自动写开关）
 #include "SfcEditor.h"      // 步编辑对话框直开（--shot 截图的兜底路径）
 #include "SfcFlagPanel.h"   // --uitest：SFC 运行期标志面板（行结构/喂帧映射/输入按钮回绝）
 #include "FbdEditor.h"      // FBD 画布缩放自检
@@ -1124,6 +1127,90 @@ int CheckStCallCatalog()
 // ---- POU 子对象（CODESYS"添加对象"：动作/方法/属性/转移）视觉验收出图 ----
 // 1) 设备树全展开（成员节点挂在宿主下）；2) 四类新建对话框各一张；
 // 3) 成员页签（属性含 Get/Set 两个子页）。
+// 配方页单独出图：它不在设备管理器的页序里，全量 --shot 要跑十几分钟才轮到，
+// 单独一条 --shot-recipe 让"加了列/加了开关之后排版还是不是对的"能几秒核一次。
+int ShotRecipePage(const QString& outDir, QWidget* parent)
+{
+    ladderapp::ProjectDoc rdoc;
+    ladderapp::RecipeGroup g;
+    g.name = "Line1";
+    g.params = {{"Speed", "rpm", "0", "2000"}, {"Accel", "", "", ""}};
+    g.recipes = {ladderapp::RecipeDef{"Fast", "高速档",
+                                      {{"Speed", "1500"}, {"Accel", "100"}}}};
+    rdoc.recipes.groups = {g};
+    rdoc.recipes.activeGroup = "Line1";
+    rdoc.recipes.active = "Fast";
+    RecipeDialog rdlg(rdoc, nullptr, parent, /*embedded=*/false);
+    rdlg.show();
+    PumpEvents(150);
+    const bool saved = rdlg.grab().save(outDir + QStringLiteral("/recipe_page.png"));
+    rdlg.close();
+    PumpEvents(60);
+    return saved ? 0 : 1;
+}
+
+// Alarm config page (batch BL): shared text list objects + group storage references.
+// Same rationale as ShotRecipePage: the alarm dialog is not in the device manager's
+// page order, so a dedicated entry renders it in seconds instead of a full --shot run.
+int ShotAlarmConfigPage(const QString& outDir, QWidget* parent)
+{
+    using namespace ladderapp;
+
+    ProjectDoc rdoc;
+    rdoc.alarms.classes = DefaultAlarmClasses();
+    AlarmTextList shared;
+    shared.defaultLanguage = "zh-CN";
+    shared.languages = {"en-US"};
+    shared.rows = {AlarmTextListRow{"PumpOverload", "泵过载", {"Pump overload"}},
+                   AlarmTextListRow{"##PumpOverload##_1", "检查油位与冷却",
+                                    {"Check oil level and cooling"}},
+                   AlarmTextListRow{"DoorOpen", "防护门开着", {"Safety door open"}}};
+    AlarmStorageObject keep;
+    keep.name = "Keep60";
+    keep.config.limit = AlarmStorageLimit::Count;
+    keep.config.count = 60;
+    AlarmGroupDef g1;
+    g1.name = "Pumps";
+    g1.alarms = {AlarmDef{"PumpOverload", "", "Motor1.Overload", AlarmKind::Digital,
+                          "Error"},
+                 AlarmDef{"DoorOpen", "", "Door.IsOpen", AlarmKind::Digital, "Warning"}};
+    g1.textListName = "Shared1";
+    g1.storageName = "Keep60";
+    AlarmGroupDef g2;
+    g2.name = "Doors";
+    g2.alarms = {AlarmDef{"EStop", "", "EStop.Pressed", AlarmKind::Digital, "Error"}};
+    AlarmTextList embedded;
+    embedded.defaultLanguage = "zh-CN";
+    embedded.rows = {AlarmTextListRow{"EStop", "急停拍下", {}}};
+    g2.textList = embedded;
+    rdoc.alarms.groups = {g1, g2};
+    rdoc.alarms.textLists = {AlarmTextListObject{"Shared1", shared}};
+    rdoc.alarms.storages = {keep};
+
+    AlarmConfigDialog dlg(rdoc, parent);
+    dlg.show();
+    PumpEvents(150);
+    if (auto* groupTable = dlg.findChild<QTableWidget*>(QStringLiteral("alarmGroupTable"))) {
+        groupTable->selectRow(0);   // the group referencing Shared1 / Keep60
+        PumpEvents(150);
+    }
+    dlg.grab().save(outDir + QStringLiteral("/alarm_config_bl.png"));
+    dlg.close();
+    PumpEvents(60);
+
+    // The shared list editor itself: object-name field filled + the derived
+    // additional-message row between the two alarm rows.
+    AlarmTextListDialog tdlg(QStringLiteral("Pumps"), shared,
+                             {QStringLiteral("PumpOverload"), QStringLiteral("DoorOpen")},
+                             parent, QStringLiteral("Shared1"));
+    tdlg.show();
+    PumpEvents(150);
+    tdlg.grab().save(outDir + QStringLiteral("/alarm_textlist_shared_bl.png"));
+    tdlg.close();
+    PumpEvents(60);
+    return 0;
+}
+
 void ShotPouMembers(EditorWindow& window, const QString& outDir, const QString& proj)
 {
     using namespace ladderapp;
@@ -1164,6 +1251,10 @@ void ShotPouMembers(EditorWindow& window, const QString& outDir, const QString& 
     shotDlg(PouMemberKind::Property, "NewProperty", "member_dlg_property.png");
     shotDlg(PouMemberKind::Transition, "NewTransition",
             "member_dlg_transition.png");
+
+    // 配方页：值表新增的「写入」勾选列 + 越界处理 + 「下载成功后自动写一次活动配方」
+    // 三样都在同一屏，出图核字号/列宽够不够（判据在 --selftest 的 5y 段）。
+    ShotRecipePage(outDir, &window);
 
     // 3) 成员页签
     const auto shotTab = [&](const QString& owner, const QString& member,
@@ -3310,18 +3401,52 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                 // 取法：这条腿自己的引线走线段 —— y = 导线行，
                                 // x = [引线起笔, 左杆左缘]，左杆就在 leadR 上。
                                 qreal drawY = 0, leadL = 0, leadR = 0;
-                                bool haveDrawn = false;
+                                qreal outL = 0, outR = 0;
+                                bool haveDrawn = false, haveOut = false;
                                 {
                                     ElemLeaf* leg0 =
                                         cir->GetDisplayMatrix()[pgx][pgy];
-                                    for (const auto& sp : dwg->m_wireSpans)
-                                        if (sp.owner == leg0 && sp.pinRow < 0) {
+                                    // 本腿同一排上有三段走线：母线→腿的补线（喂养
+                                    // 支路必须接母线）、元件引线、收线（触点右杆→
+                                    // 框缘）。补线与引线**首尾相接**，按"第一条"
+                                    // 认引线会认成补线 —— 符号落点跑到线头上，按住
+                                    // 就变成拉线（feed_pin_ux_drag_out 的 move=0）。
+                                    // 引线＝收线左边、末端最靠右的那段。
+                                    qreal outX0 = 0;
+                                    BOOL haveOutSpan = FALSEQ;
+                                    for (const auto& sp : dwg->m_wireSpans) {
+                                        if (sp.owner != leg0 || sp.pinRow >= 0)
+                                            continue;
+                                        if (!haveDrawn) {
                                             drawY = sp.y;
-                                            leadL = sp.x0;
-                                            leadR = sp.x1;
                                             haveDrawn = true;
-                                            break;
                                         }
+                                        // 收线 = 最靠右的一段
+                                        if (!haveOutSpan || sp.x0 > outX0) {
+                                            outX0 = sp.x0;
+                                            outL = sp.x0;
+                                            outR = sp.x1;
+                                            haveOutSpan = TRUEQ;
+                                        }
+                                    }
+                                    haveOut = haveOutSpan == TRUEQ;
+                                    if (haveOut) {
+                                        qreal bestR = -1;
+                                        for (const auto& sp : dwg->m_wireSpans) {
+                                            if (sp.owner != leg0
+                                                || sp.pinRow >= 0)
+                                                continue;
+                                            if (qAbs(sp.y - drawY) > 0.6)
+                                                continue;
+                                            if (sp.x1 > outX0 - 2.0)
+                                                continue;   // 收线自己
+                                            if (sp.x1 > bestR) {
+                                                bestR = sp.x1;
+                                                leadL = sp.x0;
+                                                leadR = sp.x1;
+                                            }
+                                        }
+                                    }
                                 }
                                 // 诊断：新腿叶的所有矩阵格 + 所有走线段 + cell 几何
                                 {
@@ -3357,6 +3482,10 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                         spansD.isEmpty()
                                             ? "(none)"
                                             : spansD.toUtf8().constData());
+                                    // 出图留证：母线 → 腿的进线补上之后，支路左端
+                                    // 必须与左母线相接（用户 2026-10-22 指图）
+                                    dw->grab().save(outDir
+                                        + QStringLiteral("/feed_pin_ux_leg.png"));
                                 }
                                 const QPoint body = haveDrawn
                                     ? QPoint(qRound(leadR) + 2, qRound(drawY))
@@ -3387,6 +3516,26 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                         tgx >= 0 ? midPx : body.y() + 60);
                                     const QPoint bodyVp = viewPt(body);
                                     const QPoint tgtVp = viewPt(tgt);
+                                    // 拖动前：同名触点的登记格快照。落地后"多出来的
+                                    // 那一格"才是被拖走的这枚（同名的原位触点在别的
+                                    // 行上，按名字找会把它当成"没丢"——旧判据的漏洞）。
+                                    QSet<QString> beforeMove;
+                                    {
+                                        auto& dmB = cir->GetDisplayMatrix();
+                                        auto& mwB = cir->GetDisplayMatrixWhich();
+                                        for (int gy = 0;
+                                             gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                                            for (int gx = 0;
+                                                 gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                                                if (mwB[gx][gy] == ELEM_CONTACTS
+                                                    && dmB[gx][gy] != nullptr
+                                                    && opU == QString::fromUtf8(
+                                                       dmB[gx][gy]
+                                                         ->d.contacts.name))
+                                                    beforeMove.insert(
+                                                        QStringLiteral("%1:%2")
+                                                            .arg(gx).arg(gy));
+                                    }
                                     QMouseEvent pr(QEvent::MouseButtonPress,
                                         QPointF(bodyVp), Qt::LeftButton,
                                         Qt::LeftButton, Qt::NoModifier);
@@ -3402,6 +3551,16 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                     const bool moveStarted = dwg->m_moveDrag
                                         && !dwg->m_wireDragging
                                         && !dwg->m_rubberActive;
+                                    std::fprintf(stderr,
+                                        "feed_pin_ux_drag_out: spot tgt=%p "
+                                        "state=%d valid=%d cur=(%d,%d) "
+                                        "src=(%d,%d) leaf=%p\n",
+                                        (void*)dwg->m_spotTarget,
+                                        dwg->m_spotState,
+                                        dwg->m_spotValid ? 1 : 0,
+                                        dwg->m_wireCurGx, dwg->m_wireCurGy,
+                                        dwg->m_moveSrcGx, dwg->m_moveSrcGy,
+                                        (void*)dwg->m_moveLeaf);
                                     QMouseEvent rl(QEvent::MouseButtonRelease,
                                         QPointF(tgtVp), Qt::LeftButton,
                                         Qt::NoButton, Qt::NoModifier);
@@ -3428,14 +3587,19 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                                     && dmK[gx][gy] != nullptr
                                                     && opU == QString::fromUtf8(
                                                        dmK[gx][gy]
-                                                         ->d.contacts.name)) {
+                                                         ->d.contacts.name)
+                                                    && !beforeMove.contains(
+                                                        QStringLiteral("%1:%2")
+                                                            .arg(gx).arg(gy))) {
                                                     kGx = gx;
                                                     kGy = gy;
                                                     break;
                                                 }
                                     }
                                     const bool kept = kGx >= 0;
-                                    const bool outOfLeg = tgx >= 0
+                                    // 本行左边没有普通元件可插时落点取"腿下方"的兜底
+                                    // 点（tgx<0）—— 那也是腿外，同样算拖出。
+                                    const bool outOfLeg = kept
                                         && !(kGx == pgx && kGy == pgy);
                                     std::fprintf(stderr,
                                         "feed_pin_ux_drag_out: %s (move=%d "
@@ -3463,7 +3627,7 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                     struct ClickPt {
                                         const char* tag;
                                         QPoint at;
-                                        // 0=触点本人 1=线且锚在这条腿上 2=线且锚在本行别处
+                                        // 0=触点本人 1=线且锚在这条腿上
                                         int want;
                                     };
                                     const ClickPt cps[] = {
@@ -3473,8 +3637,16 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                                  qRound(drawY)), 1 },
                                         { "leftOf",
                                           QPoint(cellL - 12, qRound(drawY)), 1 },
-                                        { "rungWire",
-                                          QPoint(cellL + cellW/2, midPx), 2 },
+                                        // 收线（触点右杆 → 方块框缘）：这一点也在本腿
+                                        // 走线上，必须选线并把锚点拉回这条腿。
+                                        { "outWire",
+                                          haveOut
+                                            ? QPoint(qRound((outL + outR)/2.0),
+                                                     qRound(drawY))
+                                            : QPoint(qRound(leadR)
+                                                     + 2*FONT_WIDTH,
+                                                     qRound(drawY)),
+                                          1 },
                                     };
                                     const int cpN =
                                         int(sizeof(cps)/sizeof(cps[0]));
@@ -3492,13 +3664,9 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                             && hasSel && ccx == pgx && ccy == pgy;
                                         const bool wireSel =
                                             dwg->HasWireSelection();
-                                        const bool onRow = hasSel && ccy == pgy;
                                         const bool ok = (cp.want == 0)
                                             ? isBranch
-                                            : (cp.want == 1
-                                               ? (wireSel && isBranch)
-                                               : (wireSel && onRow
-                                                  && !isBranch));
+                                            : (wireSel && isBranch);
                                         if (ok) ++clickPass;
                                         std::fprintf(stderr,
                                             "feed_pin_ux_click[%s]: %s "
@@ -3543,7 +3711,8 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                         // A/B（先清空绘制期登记表＝复现旧行为）：
                                         // 符号本体＝左杆（引线止于杆的左缘，
                                         // +2 落在杆上）；引线取左引线中点；
-                                        // leftOf 取腿左边那根入线（左汇流竖线处）
+                                        // leftOf 取腿左边那根入线（母线拉过来的
+                                        // 那一段，见喂养支路的补线）
                                         const QPoint glyphPt = body;
                                         const QPoint leadPt(
                                             qRound((leadL + leadR)/2.0),
@@ -14786,6 +14955,33 @@ int main(int argc, char* argv[])
     if (qEnvironmentVariableIsSet("LD_UICHECK")) {
         RunZoomCheck(app);
         return 0;
+    }
+
+    // --shot-recipe <目录>：只出配方页一张图（几秒完成，见 ShotRecipePage）
+    if (args.contains("--shot-recipe")) {
+#ifdef Q_OS_WIN
+        AttachParentConsole();
+#endif
+        const int idx = args.indexOf("--shot-recipe");
+        QString outDir = QStringLiteral("artifacts/shots");
+        if (idx + 1 < args.size() && !args[idx + 1].startsWith(QLatin1Char('-')))
+            outDir = args[idx + 1];
+        QDir().mkpath(outDir);
+        return ShotRecipePage(outDir, nullptr);
+    }
+
+    // --shot-alarm <目录>：报警配置页 + 共享文本列表编辑器两张图（批 BL，见
+    // ShotAlarmConfigPage；同样的理由：不在设备管理器页序里，全量 --shot 太慢）
+    if (args.contains("--shot-alarm")) {
+#ifdef Q_OS_WIN
+        AttachParentConsole();
+#endif
+        const int idx = args.indexOf("--shot-alarm");
+        QString outDir = QStringLiteral("artifacts/shots");
+        if (idx + 1 < args.size() && !args[idx + 1].startsWith(QLatin1Char('-')))
+            outDir = args[idx + 1];
+        QDir().mkpath(outDir);
+        return ShotAlarmConfigPage(outDir, nullptr);
     }
 
     // --shot <目录> [工程.ldproj]：逐页截图（视觉验收用）。不给工程就用内置

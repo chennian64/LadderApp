@@ -2235,7 +2235,7 @@ bool ApplyProgram(ProjectDoc& doc, const nlohmann::json& snapshot, std::string& 
     doc.alarms = std::move(tmp.alarms);
     doc.recipes = std::move(tmp.recipes);
     doc.visualizations = std::move(tmp.visualizations);
-    doc.trace = std::move(tmp.trace);
+    doc.traces = std::move(tmp.traces);
     doc.extraKeys = std::move(tmp.extraKeys);
     for (const auto& w : tmp.loadWarnings) doc.loadWarnings.push_back(w);
     return true;
@@ -2394,6 +2394,93 @@ const AlarmGroupDef* FindAlarmGroup(const AlarmConfig& cfg, const std::string& n
     for (const auto& g : cfg.groups)
         if (LowerAscii(g.name) == want) return &g;
     return nullptr;
+}
+
+// Forward: the bulk-message helper below needs the single-text resolver, which is
+// defined a little further down (kept next to FindAlarmTextRow for readability).
+std::string LocalizedAlarmText(const AlarmTextList& list, const std::string& id,
+                               const std::string& fallback, const std::string& language);
+
+const AlarmTextListObject* FindAlarmTextList(const AlarmConfig& cfg, const std::string& name)
+{
+    const std::string want = LowerAscii(TrimAscii(name));
+    if (want.empty()) return nullptr;
+    for (const auto& t : cfg.textLists)
+        if (LowerAscii(TrimAscii(t.name)) == want) return &t;
+    return nullptr;
+}
+
+const AlarmStorageObject* FindAlarmStorage(const AlarmConfig& cfg, const std::string& name)
+{
+    const std::string want = LowerAscii(TrimAscii(name));
+    if (want.empty()) return nullptr;
+    for (const auto& s : cfg.storages)
+        if (LowerAscii(TrimAscii(s.name)) == want) return &s;
+    return nullptr;
+}
+
+const AlarmTextList* EffectiveGroupTextList(const AlarmConfig& cfg, const AlarmGroupDef& g)
+{
+    const std::string ref = TrimAscii(g.textListName);
+    if (ref.empty()) return &g.textList;
+    const AlarmTextListObject* obj = FindAlarmTextList(cfg, ref);
+    // ValidateAlarms refuses a dangling reference at load time; a hand-built config that
+    // still has one gets no list rather than somebody else's (silently borrowing another
+    // group's messages is worse than showing the fallback text).
+    return obj == nullptr ? nullptr : &obj->list;
+}
+
+const AlarmStorageConfig& EffectiveGroupStorage(const AlarmConfig& cfg, const AlarmGroupDef& g,
+                                                std::string* objectName)
+{
+    const std::string ref = TrimAscii(g.storageName);
+    if (objectName != nullptr) *objectName = ref.empty() ? std::string() : ref;
+    if (ref.empty()) return cfg.storage;
+    const AlarmStorageObject* obj = FindAlarmStorage(cfg, ref);
+    return obj == nullptr ? cfg.storage : obj->config;
+}
+
+std::vector<std::string> AlarmStorageNames(const AlarmConfig& cfg)
+{
+    std::vector<std::string> out;
+    for (const auto& g : cfg.groups) {
+        const std::string ref = TrimAscii(g.storageName);
+        if (ref.empty()) continue;
+        bool seen = false;
+        for (const auto& n : out)
+            if (LowerAscii(n) == LowerAscii(ref)) { seen = true; break; }
+        if (!seen) out.push_back(ref);
+    }
+    return out;
+}
+
+std::string AdditionalAlarmMessageId(const std::string& alarmName, int n)
+{
+    return "##" + TrimAscii(alarmName) + "##_" + std::to_string(n);
+}
+
+std::vector<std::string> AdditionalAlarmMessageIds(const AlarmTextList& list,
+                                                   const std::string& alarmName)
+{
+    std::vector<std::string> ids;
+    for (int n = 1;; ++n) {
+        const std::string id = AdditionalAlarmMessageId(alarmName, n);
+        if (FindAlarmTextRow(list, id) == nullptr) break;   // first gap ends the run
+        ids.push_back(id);
+    }
+    return ids;
+}
+
+std::vector<std::string> LocalizedAlarmMessages(const AlarmTextList& list,
+                                                const std::string& alarmName,
+                                                const std::string& fallback,
+                                                const std::string& language)
+{
+    std::vector<std::string> out;
+    out.push_back(LocalizedAlarmText(list, alarmName, fallback, language));
+    for (const std::string& id : AdditionalAlarmMessageIds(list, alarmName))
+        out.push_back(LocalizedAlarmText(list, id, std::string(), language));
+    return out;
 }
 
 const AlarmTextListRow* FindAlarmTextRow(const AlarmTextList& list, const std::string& id)
@@ -2604,6 +2691,53 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
             return false;
         }
     }
+    // Shared objects are validated before the groups that reference them: a group's
+    // reference must resolve, and an object that no group uses is still a project object
+    // (it is saved and editable), so its own shape has to be right too.
+    for (size_t i = 0; i < cfg.textLists.size(); ++i) {
+        const std::string name = TrimAscii(cfg.textLists[i].name);
+        if (name.empty()) {
+            err = "第 " + std::to_string(i + 1) + " 个文本列表没有名字";
+            return false;
+        }
+        if (!IsAlarmObjectName(name)) {
+            err = "文本列表名「" + name + "」只能用字母、数字和下划线";
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (LowerAscii(TrimAscii(cfg.textLists[k].name)) == LowerAscii(name)) {
+                err = "文本列表「" + name + "」重了（名字在工程内唯一）";
+                return false;
+            }
+        }
+        std::string why;
+        if (!ValidateAlarmTextList(cfg.textLists[i].list, why)) {
+            err = "文本列表「" + name + "」: " + why;
+            return false;
+        }
+    }
+    for (size_t i = 0; i < cfg.storages.size(); ++i) {
+        const std::string name = TrimAscii(cfg.storages[i].name);
+        if (name.empty()) {
+            err = "第 " + std::to_string(i + 1) + " 个报警存储没有名字";
+            return false;
+        }
+        if (!IsAlarmObjectName(name)) {
+            err = "报警存储名「" + name + "」只能用字母、数字和下划线";
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (LowerAscii(TrimAscii(cfg.storages[k].name)) == LowerAscii(name)) {
+                err = "报警存储「" + name + "」重了（名字在工程内唯一）";
+                return false;
+            }
+        }
+        std::string why;
+        if (!ValidateAlarmStorage(cfg.storages[i].config, why)) {
+            err = "报警存储「" + name + "」: " + why;
+            return false;
+        }
+    }
     for (size_t i = 0; i < cfg.groups.size(); ++i) {
         const std::string gname = TrimAscii(cfg.groups[i].name);
         const std::string where = "第 " + std::to_string(i + 1) + " 个报警组";
@@ -2642,6 +2776,25 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
                 err = "报警组「" + gname + "」的文本列表: " + why;
                 return false;
             }
+        }
+        // A group either embeds a list or references a shared one. Keeping both would
+        // leave "which one is real" unanswered, so the load refuses instead of picking.
+        const std::string tref = TrimAscii(cfg.groups[i].textListName);
+        if (!tref.empty()) {
+            if (!cfg.groups[i].textList.IsDefault()) {
+                err = "报警组「" + gname + "」同时内嵌文本列表并引用「" + tref +
+                      "」（只能选一种）";
+                return false;
+            }
+            if (FindAlarmTextList(cfg, tref) == nullptr) {
+                err = "报警组「" + gname + "」引用了不存在的文本列表「" + tref + "」";
+                return false;
+            }
+        }
+        const std::string sref = TrimAscii(cfg.groups[i].storageName);
+        if (!sref.empty() && FindAlarmStorage(cfg, sref) == nullptr) {
+            err = "报警组「" + gname + "」引用了不存在的报警存储「" + sref + "」";
+            return false;
         }
     }
     // 报警行按容器走：组里的行按"组「G」第 n 条"定位，未分组的仍是"第 n 条报警"。
@@ -3085,6 +3238,29 @@ RecipeRangeResult ApplyRecipeRangePolicy(const RecipeGroup& group, const RecipeD
     return result;
 }
 
+std::vector<RecipeValue> FilterRecipeValues(const std::vector<RecipeValue>& values,
+                                            const std::vector<std::string>& only)
+{
+    if (only.empty()) return values;
+    std::vector<std::string> wanted;
+    wanted.reserve(only.size());
+    for (const std::string& n : only) wanted.push_back(LowerAscii(TrimAscii(n)));
+    std::vector<RecipeValue> out;
+    out.reserve(values.size());
+    for (const RecipeValue& value : values) {
+        const std::string low = LowerAscii(TrimAscii(value.var));
+        bool keep = false;
+        for (const std::string& n : wanted) {
+            if (n == low) {
+                keep = true;
+                break;
+            }
+        }
+        if (keep) out.push_back(value);
+    }
+    return out;
+}
+
 namespace {
 
 // RFC 4180: a field may be quoted; a doubled quote inside quotes is one quote; a row
@@ -3318,16 +3494,32 @@ bool RecipesFromCsv(const std::string& text, RecipeGroup& out, std::string& err)
 
 bool TraceSettings::IsDefault() const
 {
-    return vars.empty() && decimation == 1 && capacity == 1024 && triggerVar.empty() &&
-           triggerEdge == "none" && triggerLevel == 0.0 && triggerTolerance == 0.0 &&
-           postTrigger == 0;
+    return name == "Trace" && task.empty() && vars.empty() && decimation == 1 &&
+           capacity == 1024 && triggerVar.empty() && triggerEdge == "none" &&
+           triggerExpr.empty() && triggerLevel == 0.0 && triggerTolerance == 0.0 &&
+           triggerHysteresis == 0.0 && postTrigger == 0;
 }
 
 bool ValidateTraceSettings(const TraceSettings& t, std::string& err)
 {
     err.clear();
+    const std::string name = TrimAscii(t.name);
+    if (name.empty()) {
+        err = "Trace 对象名不能为空";
+        return false;
+    }
+    if (name.size() > 64) {
+        err = "Trace 对象名最长 64 个字符";
+        return false;
+    }
+    for (unsigned char c : name) {
+        if (c < 0x20 || c == 0x7f) {
+            err = "Trace 对象名不能含控制字符";
+            return false;
+        }
+    }
     if (t.decimation < 1 || t.decimation > 100000) {
-        err = "Trace 抽点间隔必须在 1..100000 个基周期";
+        err = "Trace 抽点间隔必须在 1..100000";
         return false;
     }
     if (t.capacity < 2 || t.capacity > 100000) {
@@ -3344,15 +3536,15 @@ bool ValidateTraceSettings(const TraceSettings& t, std::string& err)
     }
     std::vector<std::string> seen;
     for (std::size_t i = 0; i < t.vars.size(); ++i) {
-        const std::string name = TrimAscii(t.vars[i]);
-        if (name.empty()) {
+        const std::string vname = TrimAscii(t.vars[i]);
+        if (vname.empty()) {
             err = "Trace 第 " + std::to_string(i + 1) + " 个采样变量没有名字";
             return false;
         }
-        const std::string low = LowerAscii(name);
+        const std::string low = LowerAscii(vname);
         for (const std::string& s : seen) {
             if (s == low) {
-                err = "Trace 采样变量「" + name + "」重了";
+                err = "Trace 采样变量「" + vname + "」重了";
                 return false;
             }
         }
@@ -3377,6 +3569,21 @@ bool ValidateTraceSettings(const TraceSettings& t, std::string& err)
         err = "Trace 没有触发变量却指定了触发条件「" + t.triggerEdge + "」";
         return false;
     }
+    // Expression and variable trigger are two ways to say the same thing. Keeping both
+    // would leave "which one wins" unanswered, so a project that sets both is refused
+    // instead of silently preferring one.
+    const std::string expr = TrimAscii(t.triggerExpr);
+    if (!expr.empty()) {
+        if (!TrimAscii(t.triggerVar).empty() || edge != "none") {
+            err = "Trace 同时给了触发变量与触发表达式（只能选一种）";
+            return false;
+        }
+        std::string why;
+        if (!expreval::Validate(expr, why)) {
+            err = "Trace 触发表达式「" + expr + "」无法解析：" + why;
+            return false;
+        }
+    }
     if (!std::isfinite(t.triggerLevel)) {
         err = "Trace 触发阈值必须是有限数值";
         return false;
@@ -3385,7 +3592,73 @@ bool ValidateTraceSettings(const TraceSettings& t, std::string& err)
         err = "Trace 触发容差必须 >= 0";
         return false;
     }
+    if (!std::isfinite(t.triggerHysteresis) || t.triggerHysteresis < 0.0) {
+        err = "Trace 触发回差必须是 >= 0 的有限数值";
+        return false;
+    }
+    // Hysteresis is a margin next to a threshold. An edge trigger has no threshold and an
+    // immediate recording has no condition at all, so a non-zero value there would be a
+    // setting that never does anything - refuse it by name instead.
+    if (t.triggerHysteresis > 0.0 && expr.empty() && (edge == "none" || edge == "rising" ||
+                                                      edge == "falling" || edge == "change")) {
+        err = "Trace 触发回差只适用于电平或表达式触发（当前触发条件「" + edge + "」）";
+        return false;
+    }
     return true;
+}
+
+bool ValidateTraces(const std::vector<TraceSettings>& traces,
+                    const std::vector<TaskConfig>& tasks, std::string& err)
+{
+    err.clear();
+    if (traces.size() > 32) {
+        err = "一个应用最多 32 个 Trace 对象";
+        return false;
+    }
+    std::vector<std::string> names;
+    for (std::size_t i = 0; i < traces.size(); ++i) {
+        const TraceSettings& t = traces[i];
+        std::string why;
+        if (!ValidateTraceSettings(t, why)) {
+            err = "第 " + std::to_string(i + 1) + " 个 Trace：" + why;
+            return false;
+        }
+        const std::string low = LowerAscii(TrimAscii(t.name));
+        for (const std::string& n : names) {
+            if (n == low) {
+                err = "Trace 对象名「" + TrimAscii(t.name) + "」重了";
+                return false;
+            }
+        }
+        names.push_back(low);
+        const std::string task = TrimAscii(t.task);
+        if (!task.empty()) {
+            bool found = false;
+            for (const auto& tc : tasks) {
+                if (LowerAscii(TrimAscii(tc.name)) == LowerAscii(task)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                // A typo here would silently fall back to the base cycle, which looks
+                // like "the trace records at the wrong rate" - name it at load time.
+                err = "Trace「" + TrimAscii(t.name) + "」绑定的任务「" + task +
+                      "」不存在";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+const TraceSettings* FindTrace(const std::vector<TraceSettings>& traces,
+                               const std::string& name)
+{
+    const std::string low = LowerAscii(TrimAscii(name));
+    for (const auto& t : traces)
+        if (LowerAscii(TrimAscii(t.name)) == low) return &t;
+    return nullptr;
 }
 
 const char* HmiElementTypeName(HmiElementType t)
@@ -3753,6 +4026,66 @@ void HmiAlignElement(HmiElement& element, HmiPageAlign how, int pageW, int pageH
     element.y = std::clamp(element.y, 0, std::max(0, pageH - element.h));
 }
 
+int FindHmiPage(const std::vector<HmiPage>& pages, const std::string& name)
+{
+    const std::string want = LowerAscii(TrimAscii(name));
+    if (want.empty()) return -1;
+    for (size_t i = 0; i < pages.size(); ++i) {
+        if (LowerAscii(TrimAscii(pages[i].name)) == want) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void RenameHmiPage(VisualizationConfig& cfg, int index, const std::string& newName)
+{
+    if (index < 0 || index >= static_cast<int>(cfg.pages.size())) return;
+    HmiPage& page = cfg.pages[static_cast<size_t>(index)];
+    const std::string oldName = page.name;
+    if (LowerAscii(TrimAscii(oldName)) == LowerAscii(TrimAscii(newName))) {
+        // 只差大小写也算改名（写回原名的大小写），目标要跟着改。
+        page.name = newName;
+        for (auto& p : cfg.pages) {
+            for (auto& e : p.elements) {
+                if (e.type == HmiElementType::Button &&
+                    LowerAscii(TrimAscii(e.page)) == LowerAscii(TrimAscii(oldName))) {
+                    e.page = newName;
+                }
+            }
+        }
+        return;
+    }
+    page.name = newName;
+    for (auto& p : cfg.pages) {
+        for (auto& e : p.elements) {
+            if (e.type != HmiElementType::Button) continue;
+            if (LowerAscii(TrimAscii(e.page)) == LowerAscii(TrimAscii(oldName)))
+                e.page = newName;
+        }
+    }
+}
+
+int HmiPageIncomingRefs(const VisualizationConfig& cfg, int index,
+                        std::vector<std::string>* where)
+{
+    if (index < 0 || index >= static_cast<int>(cfg.pages.size())) return 0;
+    const std::string& target = cfg.pages[static_cast<size_t>(index)].name;
+    int count = 0;
+    for (const auto& p : cfg.pages) {
+        for (const auto& e : p.elements) {
+            if (e.type != HmiElementType::Button) continue;
+            if (LowerAscii(TrimAscii(e.page)) != LowerAscii(TrimAscii(target))) continue;
+            ++count;
+            if (where != nullptr) {
+                std::string label = TrimAscii(e.text);
+                if (label.empty()) label = TrimAscii(e.var);
+                if (label.empty()) label = "无标题";
+                where->push_back("画面「" + TrimAscii(p.name) + "」的按钮「" + label + "」");
+            }
+        }
+    }
+    return count;
+}
+
 bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
 {
     err.clear();
@@ -3926,9 +4259,24 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                     return false;
                 }
             } else if (e.type != HmiElementType::Label &&
-                       e.type != HmiElementType::Image && TrimAscii(e.var).empty()) {
+                       e.type != HmiElementType::Image && TrimAscii(e.var).empty() &&
+                       // 纯导航按钮（跳转画面、不写变量）是正常用法，不逼着绑假变量。
+                       !(e.type == HmiElementType::Button && !TrimAscii(e.page).empty())) {
                 err = at + "没有绑定变量";
                 return false;
+            }
+            // 跳转目标：必须在画面表里（名字唯一性是大小写不敏感判的，这里同口径），
+            // 且不能指向自己所在的画面 —— 那种按钮点下去什么都不发生，等于坏按钮。
+            if (e.type == HmiElementType::Button && !TrimAscii(e.page).empty()) {
+                const int found = FindHmiPage(cfg.pages, e.page);
+                if (found < 0) {
+                    err = at + "跳转的画面「" + e.page + "」不存在";
+                    return false;
+                }
+                if (found == static_cast<int>(p)) {
+                    err = at + "跳转的画面就是它自己所在的画面";
+                    return false;
+                }
             }
             if (e.type == HmiElementType::Image && !e.image.empty()) {
                 if (FindHmiImage(cfg.images, e.image) == nullptr) {
@@ -4195,25 +4543,32 @@ nlohmann::json ProjectDoc::ToJson() const {
             if (!a.deactivation.empty()) aj["deactivation"] = a.deactivation;
             return aj;
         };
+        // One shape for "a text list" whether it is embedded in a group or saved as a
+        // shared object - two writers would eventually disagree about the rows.
+        auto textListToJson = [](const AlarmTextList& list) {
+            nlohmann::json tl = {{"defaultLanguage", list.defaultLanguage}};
+            if (!list.languages.empty()) tl["languages"] = list.languages;
+            nlohmann::json rows = nlohmann::json::array();
+            for (const auto& r : list.rows) {
+                nlohmann::json rj = {{"id", r.id}};
+                if (!r.text.empty()) rj["text"] = r.text;
+                if (!r.texts.empty()) rj["texts"] = r.texts;
+                rows.push_back(std::move(rj));
+            }
+            if (!rows.empty()) tl["rows"] = std::move(rows);
+            return tl;
+        };
         if (!alarms.groups.empty()) {
             nlohmann::json garr = nlohmann::json::array();
             for (const auto& g : alarms.groups) {
                 nlohmann::json gj = {{"name", g.name}};
                 if (!g.deactivation.empty()) gj["deactivation"] = g.deactivation;
-                if (!g.textList.IsDefault()) {
-                    nlohmann::json tl = {{"defaultLanguage", g.textList.defaultLanguage}};
-                    if (!g.textList.languages.empty())
-                        tl["languages"] = g.textList.languages;
-                    nlohmann::json rows = nlohmann::json::array();
-                    for (const auto& r : g.textList.rows) {
-                        nlohmann::json rj = {{"id", r.id}};
-                        if (!r.text.empty()) rj["text"] = r.text;
-                        if (!r.texts.empty()) rj["texts"] = r.texts;
-                        rows.push_back(std::move(rj));
-                    }
-                    if (!rows.empty()) tl["rows"] = std::move(rows);
-                    gj["textList"] = std::move(tl);
-                }
+                // Embedded list or reference, never both (validation refuses that).
+                if (!g.textListName.empty())
+                    gj["textListRef"] = g.textListName;
+                else if (!g.textList.IsDefault())
+                    gj["textList"] = textListToJson(g.textList);
+                if (!g.storageName.empty()) gj["storageRef"] = g.storageName;
                 if (!g.alarms.empty()) {
                     nlohmann::json inner = nlohmann::json::array();
                     for (const auto& a : g.alarms) inner.push_back(alarmToJson(a));
@@ -4236,6 +4591,30 @@ nlohmann::json ProjectDoc::ToJson() const {
             for (const auto& a : alarms.ungrouped) arr.push_back(alarmToJson(a));
             j["alarms"] = std::move(arr);
         }
+        // Shared lists and named storages (CODESYS objects under the alarm configuration).
+        // Empty vectors are not written, so projects that do not use them keep their bytes.
+        if (!alarms.textLists.empty()) {
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& t : alarms.textLists) {
+                nlohmann::json tj = textListToJson(t.list);
+                tj["name"] = t.name;
+                arr.push_back(std::move(tj));
+            }
+            j["alarmTextLists"] = std::move(arr);
+        }
+        if (!alarms.storages.empty()) {
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& s : alarms.storages) {
+                nlohmann::json sj = {{"name", s.name},
+                                     {"limit", AlarmStorageLimitName(s.config.limit)}};
+                if (s.config.limit == AlarmStorageLimit::Count)
+                    sj["count"] = s.config.count;
+                else if (s.config.limit == AlarmStorageLimit::Size)
+                    sj["sizeKb"] = s.config.sizeKb;
+                arr.push_back(std::move(sj));
+            }
+            j["alarmStorages"] = std::move(arr);
+        }
     }
     // Recipes (optional; an empty table is not written). A group owns the shared
     // parameter list and the recipes (value sets) that use it. Values are always text
@@ -4246,6 +4625,7 @@ nlohmann::json ProjectDoc::ToJson() const {
         if (!recipes.active.empty()) rj["active"] = recipes.active;
         if (recipes.rangePolicy != RecipeRangePolicy::WriteAsIs)
             rj["rangePolicy"] = RecipeRangePolicyName(recipes.rangePolicy);
+        if (recipes.autoActivateOnDownload) rj["autoActivateOnDownload"] = true;
         nlohmann::json groups = nlohmann::json::array();
         for (const auto& g : recipes.groups) {
             nlohmann::json gj = {{"name", g.name}};
@@ -4317,6 +4697,8 @@ nlohmann::json ProjectDoc::ToJson() const {
                 }
                 if (e.type == HmiElementType::Button && !e.buttonToggle)
                     ej["buttonToggle"] = false;
+                if (e.type == HmiElementType::Button && !e.page.empty())
+                    ej["page"] = e.page;
                 if (e.type == HmiElementType::Trend) {
                     if (e.trendWindow != 60) ej["trendWindow"] = e.trendWindow;
                 }
@@ -4395,18 +4777,29 @@ nlohmann::json ProjectDoc::ToJson() const {
         }
         j["visuImages"] = std::move(imgs);
     }
-    // Trace (optional; the default object is not written). It belongs to the application
-    // (CaptureProgram/ApplyProgram move it with the program); sampled points and armed
-    // state never enter the project file.
-    if (!trace.IsDefault()) {
-        j["trace"] = {{"vars", trace.vars},
-                      {"decimation", trace.decimation},
-                      {"capacity", trace.capacity},
-                      {"triggerVar", trace.triggerVar},
-                      {"triggerEdge", trace.triggerEdge},
-                      {"triggerLevel", trace.triggerLevel},
-                      {"triggerTolerance", trace.triggerTolerance},
-                      {"postTrigger", trace.postTrigger}};
+    // Trace objects (optional; the empty list is not written). They belong to the
+    // application (CaptureProgram/ApplyProgram move them with the program); sampled
+    // points and armed state never enter the project file.
+    if (!traces.empty()) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& t : traces) {
+            nlohmann::json tj{{"vars", t.vars},
+                              {"decimation", t.decimation},
+                              {"capacity", t.capacity},
+                              {"triggerVar", t.triggerVar},
+                              {"triggerEdge", t.triggerEdge},
+                              {"triggerLevel", t.triggerLevel},
+                              {"triggerTolerance", t.triggerTolerance},
+                              {"postTrigger", t.postTrigger}};
+            // Default-valued keys are omitted so a plain single object keeps the shape
+            // it had before multi-object support as closely as possible.
+            if (t.name != "Trace") tj["name"] = t.name;
+            if (!t.task.empty()) tj["task"] = t.task;
+            if (!t.triggerExpr.empty()) tj["triggerExpr"] = t.triggerExpr;
+            if (t.triggerHysteresis != 0.0) tj["triggerHysteresis"] = t.triggerHysteresis;
+            arr.push_back(std::move(tj));
+        }
+        j["traces"] = std::move(arr);
     }
     // 顶层未知键透传（selftest.inputs 等回归夹具段）原样带回；已知键不会被覆盖
     if (extraKeys.is_object()) {
@@ -4891,27 +5284,27 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
     }
 
     // 报警存储容量（可选；缺省 = 默认档 500 条）。限制方式的名字是磁盘契约，写错整份拒。
-    if (j.contains("alarmStorage") && !j.at("alarmStorage").is_null()) {
-        const nlohmann::json& sj = j.at("alarmStorage");
-        if (!sj.is_object()) { err = "ldproj.alarmStorage: must be object"; return false; }
-        AlarmStorageConfig s;
+    // 一份解析同时服务项目缺省档与具名存储对象 —— 两处各写一遍必然分叉。
+    auto readStorage = [&err](const nlohmann::json& sj, const std::string& p,
+                              AlarmStorageConfig& s) -> bool {
+        if (!sj.is_object()) { err = p + ": must be object"; return false; }
         if (sj.contains("limit")) {
             if (!sj.at("limit").is_string() ||
                 !AlarmStorageLimitFromName(sj.at("limit").get<std::string>(), s.limit)) {
-                err = "ldproj.alarmStorage.limit: unknown limit type";
+                err = p + ".limit: unknown limit type";
                 return false;
             }
         }
-        auto readU64 = [&err, &sj](const char* key, unsigned long long& out) -> bool {
+        auto readU64 = [&err, &sj, &p](const char* key, unsigned long long& out) -> bool {
             if (!sj.contains(key) || sj.at(key).is_null()) return true;
             const auto& v = sj.at(key);
             if (!v.is_number_integer()) {
-                err = std::string("ldproj.alarmStorage.") + key + ": must be integer";
+                err = p + "." + key + ": must be integer";
                 return false;
             }
             const long long n = v.get<long long>();
             if (n < 0) {
-                err = std::string("ldproj.alarmStorage.") + key + ": must not be negative";
+                err = p + "." + key + ": must not be negative";
                 return false;
             }
             out = static_cast<unsigned long long>(n);
@@ -4921,10 +5314,86 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
         if (!readU64("sizeKb", s.sizeKb)) return false;
         std::string why;
         if (!ValidateAlarmStorage(s, why)) {
-            err = "ldproj.alarmStorage: " + why;
+            err = p + ": " + why;
             return false;
         }
+        return true;
+    };
+    if (j.contains("alarmStorage") && !j.at("alarmStorage").is_null()) {
+        AlarmStorageConfig s;
+        if (!readStorage(j.at("alarmStorage"), "ldproj.alarmStorage", s)) return false;
         out.alarms.storage = s;
+    }
+    // One reader for "a text list", shared by a group's embedded list and a named object.
+    auto readTextList = [&err](const nlohmann::json& tl, const std::string& tp,
+                               AlarmTextList& out) -> bool {
+        if (!tl.is_object()) { err = tp + ": must be object"; return false; }
+        if (!ReadString(tl, "defaultLanguage", "", out.defaultLanguage, tp, err))
+            return false;
+        if (tl.contains("languages")) {
+            const auto& langs = tl.at("languages");
+            if (!langs.is_array()) { err = tp + ".languages: must be array"; return false; }
+            for (std::size_t li = 0; li < langs.size(); ++li) {
+                if (!langs[li].is_string()) {
+                    err = tp + ".languages[" + std::to_string(li) + "]: must be string";
+                    return false;
+                }
+                out.languages.push_back(langs[li].get<std::string>());
+            }
+        }
+        if (tl.contains("rows")) {
+            const auto& rows = tl.at("rows");
+            if (!rows.is_array()) { err = tp + ".rows: must be array"; return false; }
+            for (std::size_t ri = 0; ri < rows.size(); ++ri) {
+                const std::string rp = tp + ".rows[" + std::to_string(ri) + "]";
+                if (!rows[ri].is_object()) { err = rp + ": must be object"; return false; }
+                AlarmTextListRow r;
+                if (!ReadString(rows[ri], "id", "", r.id, rp, err)) return false;
+                ReadOptStr(rows[ri], "text", r.text);
+                if (rows[ri].contains("texts")) {
+                    const auto& texts = rows[ri].at("texts");
+                    if (!texts.is_array()) { err = rp + ".texts: must be array"; return false; }
+                    for (std::size_t ti = 0; ti < texts.size(); ++ti) {
+                        if (!texts[ti].is_string()) {
+                            err = rp + ".texts[" + std::to_string(ti) + "]: must be string";
+                            return false;
+                        }
+                        r.texts.push_back(texts[ti].get<std::string>());
+                    }
+                }
+                out.rows.push_back(std::move(r));
+            }
+        }
+        return true;
+    };
+
+    // 具名存储对象（对侧每个组引一个 AlarmStorage；本工程把它做成容量档位的具名集合）
+    if (j.contains("alarmStorages") && !j.at("alarmStorages").is_null()) {
+        const nlohmann::json& arr = j.at("alarmStorages");
+        if (!arr.is_array()) { err = "ldproj.alarmStorages: must be array"; return false; }
+        out.alarms.storages.clear();
+        for (size_t i = 0; i < arr.size(); ++i) {
+            const std::string p = "ldproj.alarmStorages[" + std::to_string(i) + "]";
+            if (!arr[i].is_object()) { err = p + ": must be object"; return false; }
+            AlarmStorageObject obj;
+            if (!ReadString(arr[i], "name", "", obj.name, p, err)) return false;
+            if (!readStorage(arr[i], p, obj.config)) return false;
+            out.alarms.storages.push_back(std::move(obj));
+        }
+    }
+    // 共享文本列表对象（组用 textListRef 引用；内嵌与引用并存由 ValidateAlarms 拒绝）
+    if (j.contains("alarmTextLists") && !j.at("alarmTextLists").is_null()) {
+        const nlohmann::json& arr = j.at("alarmTextLists");
+        if (!arr.is_array()) { err = "ldproj.alarmTextLists: must be array"; return false; }
+        out.alarms.textLists.clear();
+        for (size_t i = 0; i < arr.size(); ++i) {
+            const std::string p = "ldproj.alarmTextLists[" + std::to_string(i) + "]";
+            if (!arr[i].is_object()) { err = p + ": must be object"; return false; }
+            AlarmTextListObject obj;
+            if (!ReadString(arr[i], "name", "", obj.name, p, err)) return false;
+            if (!readTextList(arr[i], p, obj.list)) return false;
+            out.alarms.textLists.push_back(std::move(obj));
+        }
     }
 
     auto parseAlarmRow = [&err](const nlohmann::json& aj, const std::string& p,
@@ -4963,49 +5432,11 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
             if (!ReadString(arr[i], "name", "", g.name, p, err)) return false;
             ReadOptStr(arr[i], "deactivation", g.deactivation);
             if (arr[i].contains("textList") && !arr[i].at("textList").is_null()) {
-                const std::string tp = p + ".textList";
-                const auto& tl = arr[i].at("textList");
-                if (!tl.is_object()) { err = tp + ": must be object"; return false; }
-                if (!ReadString(tl, "defaultLanguage", "", g.textList.defaultLanguage,
-                                tp, err))
+                if (!readTextList(arr[i].at("textList"), p + ".textList", g.textList))
                     return false;
-                if (tl.contains("languages")) {
-                    const auto& langs = tl.at("languages");
-                    if (!langs.is_array()) { err = tp + ".languages: must be array"; return false; }
-                    for (std::size_t li = 0; li < langs.size(); ++li) {
-                        if (!langs[li].is_string()) {
-                            err = tp + ".languages[" + std::to_string(li) +
-                                  "]: must be string";
-                            return false;
-                        }
-                        g.textList.languages.push_back(langs[li].get<std::string>());
-                    }
-                }
-                if (tl.contains("rows")) {
-                    const auto& rows = tl.at("rows");
-                    if (!rows.is_array()) { err = tp + ".rows: must be array"; return false; }
-                    for (std::size_t ri = 0; ri < rows.size(); ++ri) {
-                        const std::string rp = tp + ".rows[" + std::to_string(ri) + "]";
-                        if (!rows[ri].is_object()) { err = rp + ": must be object"; return false; }
-                        AlarmTextListRow r;
-                        if (!ReadString(rows[ri], "id", "", r.id, rp, err)) return false;
-                        ReadOptStr(rows[ri], "text", r.text);
-                        if (rows[ri].contains("texts")) {
-                            const auto& texts = rows[ri].at("texts");
-                            if (!texts.is_array()) { err = rp + ".texts: must be array"; return false; }
-                            for (std::size_t ti = 0; ti < texts.size(); ++ti) {
-                                if (!texts[ti].is_string()) {
-                                    err = rp + ".texts[" + std::to_string(ti) +
-                                          "]: must be string";
-                                    return false;
-                                }
-                                r.texts.push_back(texts[ti].get<std::string>());
-                            }
-                        }
-                        g.textList.rows.push_back(std::move(r));
-                    }
-                }
             }
+            ReadOptStr(arr[i], "textListRef", g.textListName);
+            ReadOptStr(arr[i], "storageRef", g.storageName);
             if (arr[i].contains("alarms")) {
                 if (!arr[i].at("alarms").is_array()) {
                     err = p + ".alarms: must be array";
@@ -5086,6 +5517,13 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
             err = "ldproj.recipes.rangePolicy: unknown value \"" + rangePolicy +
                   "\" (writeAsIs / clampToLimit / blockWrite)";
             return false;
+        }
+        if (rj.contains("autoActivateOnDownload")) {
+            if (!rj.at("autoActivateOnDownload").is_boolean()) {
+                err = "ldproj.recipes.autoActivateOnDownload: must be bool";
+                return false;
+            }
+            out.recipes.autoActivateOnDownload = rj.at("autoActivateOnDownload").get<bool>();
         }
         const bool hasGroups = rj.contains("groups") && !rj.at("groups").is_null();
         const bool hasLegacyItems = rj.contains("items") && !rj.at("items").is_null();
@@ -5326,6 +5764,7 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     if (!ReadInt(e, "rotation", 0, el.rotation, p, err)) return false;
                     ReadOptStr(e, "text", el.text);
                     ReadOptStr(e, "var", el.var);
+                    ReadOptStr(e, "page", el.page);
                     ReadOptStr(e, "image", el.image);
                     if (e.contains("imageMode") && !e.at("imageMode").is_null()) {
                         if (!e.at("imageMode").is_string()) {
@@ -5451,50 +5890,89 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
         }
     }
 
-    // Trace (optional; absent = default object). A trigger condition without a trigger
-    // variable is normalized to "none" (the runtime does the same when the config is
-    // pushed); an unknown condition with a variable is refused by name instead of
-    // silently never triggering.
-    if (j.contains("trace") && !j.at("trace").is_null()) {
-        const nlohmann::json& tj = j.at("trace");
-        if (!tj.is_object()) { err = "ldproj.trace: must be object"; return false; }
-        out.trace = TraceSettings{};
-        if (tj.contains("vars")) {
-            if (!tj.at("vars").is_array()) {
-                err = "ldproj.trace.vars: must be array";
+    // Trace objects (optional). Two shapes are accepted on read:
+    //   legacy  "trace":  { ... }                -> one object named "Trace"
+    //   current "traces": [ {name, ...}, ... ]   -> the named list
+    // Both at once is ambiguous (which one wins?), so it is refused instead of guessed.
+    // A trigger condition without a trigger variable is normalized to "none" (the runtime
+    // does the same when the config is pushed); everything else out of range is refused by
+    // name at load instead of being silently changed.
+    {
+        const bool hasLegacy = j.contains("trace") && !j.at("trace").is_null();
+        const bool hasList = j.contains("traces") && !j.at("traces").is_null();
+        if (hasLegacy && hasList) {
+            err = "ldproj: 不能同时出现 trace 与 traces";
+            return false;
+        }
+        auto readTraceObject = [&](const nlohmann::json& tj, const std::string& p,
+                                   TraceSettings& out) -> bool {
+            if (!tj.is_object()) {
+                err = p + ": must be object";
                 return false;
             }
-            for (const auto& v : tj.at("vars")) {
-                if (!v.is_string()) {
-                    err = "ldproj.trace.vars: must be strings";
+            if (!ReadString(tj, "name", "Trace", out.name, p, err)) return false;
+            out.name = TrimAscii(out.name);
+            if (out.name.empty()) out.name = "Trace";
+            if (!ReadString(tj, "task", "", out.task, p, err)) return false;
+            out.task = TrimAscii(out.task);
+            if (tj.contains("vars")) {
+                if (!tj.at("vars").is_array()) {
+                    err = p + ".vars: must be array";
                     return false;
                 }
-                out.trace.vars.push_back(TrimAscii(v.get<std::string>()));
+                for (const auto& v : tj.at("vars")) {
+                    if (!v.is_string()) {
+                        err = p + ".vars: must be strings";
+                        return false;
+                    }
+                    out.vars.push_back(TrimAscii(v.get<std::string>()));
+                }
+            }
+            if (!ReadInt(tj, "decimation", 1, out.decimation, p, err)) return false;
+            if (!ReadInt(tj, "capacity", 1024, out.capacity, p, err)) return false;
+            if (!ReadString(tj, "triggerVar", "", out.triggerVar, p, err)) return false;
+            out.triggerVar = TrimAscii(out.triggerVar);
+            if (!ReadString(tj, "triggerEdge", "none", out.triggerEdge, p, err))
+                return false;
+            out.triggerEdge = LowerAscii(TrimAscii(out.triggerEdge));
+            if (!ReadString(tj, "triggerExpr", "", out.triggerExpr, p, err)) return false;
+            out.triggerExpr = TrimAscii(out.triggerExpr);
+            if (!ReadDouble(tj, "triggerLevel", 0.0, out.triggerLevel, p, err))
+                return false;
+            if (!ReadDouble(tj, "triggerTolerance", 0.0, out.triggerTolerance, p, err))
+                return false;
+            if (!ReadDouble(tj, "triggerHysteresis", 0.0, out.triggerHysteresis, p, err))
+                return false;
+            if (!ReadInt(tj, "postTrigger", 0, out.postTrigger, p, err)) return false;
+            // 没有触发条件 = 没有触发参数：条件归一成 none 的同时，回差也归零
+            //（否则"回差只适用于电平或表达式"会把一份本来只是缺了变量的旧文件拒掉）。
+            if (out.triggerVar.empty() && out.triggerExpr.empty()) {
+                out.triggerEdge = "none";
+                out.triggerHysteresis = 0.0;
+            }
+            return true;
+        };
+
+        if (hasLegacy) {
+            TraceSettings t;
+            if (!readTraceObject(j.at("trace"), "ldproj.trace", t)) return false;
+            out.traces.push_back(std::move(t));
+        } else if (hasList) {
+            if (!j.at("traces").is_array()) {
+                err = "ldproj.traces: must be array";
+                return false;
+            }
+            const auto& arr = j.at("traces");
+            for (std::size_t i = 0; i < arr.size(); ++i) {
+                TraceSettings t;
+                if (!readTraceObject(arr[i], "ldproj.traces[" + std::to_string(i) + "]", t))
+                    return false;
+                out.traces.push_back(std::move(t));
             }
         }
-        if (!ReadInt(tj, "decimation", 1, out.trace.decimation, "ldproj.trace", err))
-            return false;
-        if (!ReadInt(tj, "capacity", 1024, out.trace.capacity, "ldproj.trace", err))
-            return false;
-        if (!ReadString(tj, "triggerVar", "", out.trace.triggerVar, "ldproj.trace", err))
-            return false;
-        out.trace.triggerVar = TrimAscii(out.trace.triggerVar);
-        if (!ReadString(tj, "triggerEdge", "none", out.trace.triggerEdge, "ldproj.trace",
-                        err))
-            return false;
-        out.trace.triggerEdge = LowerAscii(TrimAscii(out.trace.triggerEdge));
-        if (!ReadDouble(tj, "triggerLevel", 0.0, out.trace.triggerLevel, "ldproj.trace",
-                        err))
-            return false;
-        if (!ReadDouble(tj, "triggerTolerance", 0.0, out.trace.triggerTolerance,
-                        "ldproj.trace", err))
-            return false;
-        if (!ReadInt(tj, "postTrigger", 0, out.trace.postTrigger, "ldproj.trace", err))
-            return false;
-        if (out.trace.triggerVar.empty()) out.trace.triggerEdge = "none";
         std::string why;
-        if (!ValidateTraceSettings(out.trace, why)) {
-            err = "ldproj.trace: " + why;
+        if (!ValidateTraces(out.traces, out.tasks, why)) {
+            err = "ldproj.traces: " + why;
             return false;
         }
     }
@@ -5506,8 +5984,9 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
         "stTypes", "config", "libraries", "ir", "ethercat", "io", "network",
         "memory", "edgeMonitor", "localHsio", "symbols", "devices",
         "activeDevice", "applications", "activeApplication",
-        "alarms", "alarmClasses", "alarmGroups", "alarmStorage", "recipes",
-        "visualizations", "visuImages", "trace",
+        "alarms", "alarmClasses", "alarmGroups", "alarmStorage",
+        "alarmTextLists", "alarmStorages", "recipes",
+        "visualizations", "visuImages", "trace", "traces",
     };
     for (auto it = j.begin(); it != j.end(); ++it) {
         const bool known =

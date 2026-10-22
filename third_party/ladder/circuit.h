@@ -123,7 +123,8 @@ public:
     void AddShiftRegister(void);
     void AddLookUpTable(void);
     void AddMove(void);
-    void AddMath(int which);
+    void AddConv(void);
+    void AddMath(int which, int extraInputs = 0);
     void AddCmp(int which);
     void AddRange();
     void AddCounter(int which);

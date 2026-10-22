@@ -1,11 +1,14 @@
 #include "RecipeDialog.h"
 
 #include <QComboBox>
+#include <QCheckBox>
+#include <QCoreApplication>
 #include <QFile>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -57,6 +60,44 @@ QString ValueOf(const RecipeDef& recipe, const std::string& var)
     return QString();
 }
 
+// Value text -> the JSON value the device service takes. `[1, 2, 3]` is an element list
+// for an ARRAY/STRUCT variable; anything else is one value (number / bool / text, the
+// same order as the rest of the IDE). A list that is not closed is refused here instead
+// of being sent as text: the runtime would only be able to say "not a number", far away
+// from the cell that caused it. Elements are split on commas and cannot contain commas
+// themselves - an element list is a list of scalars, not a CSV field.
+bool RecipeTextToJson(const QString& raw, QJsonValue* out, QString* error)
+{
+    const QString t = raw.trimmed();
+    if (t.startsWith(QLatin1Char('['))) {
+        if (!t.endsWith(QLatin1Char(']'))) {
+            *error = QCoreApplication::translate("RecipeDialog",
+                                                 "数组值要以 ] 结尾：%1")
+                         .arg(t);
+            return false;
+        }
+        const QString inner = t.mid(1, t.size() - 2).trimmed();
+        QJsonArray arr;
+        if (!inner.isEmpty()) {
+            const QStringList parts = inner.split(QLatin1Char(','));
+            for (const QString& part : parts) {
+                const QString one = part.trimmed();
+                if (one.isEmpty()) {
+                    *error = QCoreApplication::translate(
+                                 "RecipeDialog", "数组值里有空元素：%1")
+                                 .arg(t);
+                    return false;
+                }
+                arr.append(DeviceValueFromText(one));
+            }
+        }
+        *out = arr;
+        return true;
+    }
+    *out = DeviceValueFromText(t);
+    return true;
+}
+
 }  // namespace
 
 RecipeDialog::RecipeDialog(const ladderapp::ProjectDoc& doc, DeviceManager* device,
@@ -76,10 +117,11 @@ RecipeDialog::RecipeDialog(const ladderapp::ProjectDoc& doc, DeviceManager* devi
     auto* intro = new QLabel(
         tr("一个配方组 = 一张共享参数表（变量 + 说明 + 可选最小/最大值）+ 组内若干配方"
            "（值集）。写入设备是写一次（SetVars）：程序下一拍若重新赋值会盖掉它 —— "
-           "配方给的是初值/设定值，不是强制。字符串值暂不支持（运行期 SetVars "
-           "只收数值与 BOOL）。越界处理按对侧配方管理器：原样写入 / 限制到最小最大值 / "
-           "整条阻止。每个配方组可导出/导入 CSV（Excel 可直接打开；"
-           "空单元格 = 该配方不设置此参数）。"),
+           "配方给的是初值/设定值，不是强制。值按设备的声明类型解释：字符串变量原样收"
+           "（按容量截断），数值变量收十进制或 16#/2#，数组变量按 [1, 2, 3] 逐元素写。"
+           "「写入」列没勾的行不参与本次写入（值仍留在配方里）。越界处理按对侧配方管理器："
+           "原样写入 / 限制到最小最大值 / 整条阻止。每个配方组可导出/导入 CSV"
+           "（Excel 可直接打开；空单元格 = 该配方不设置此参数）。"),
         this);
     intro->setWordWrap(true);
     intro->setObjectName(QStringLiteral("hintLabel"));
@@ -121,6 +163,20 @@ RecipeDialog::RecipeDialog(const ladderapp::ProjectDoc& doc, DeviceManager* devi
     policyRow->addStretch(1);
     main->addLayout(policyRow);
 
+    // The auto-write switch gets its own row: sharing the policy row squeezed the hint
+    // into an ellipsis at 1080px, and the hint is the only place that explains what the
+    // range policy does.
+    m_autoActivate = new QCheckBox(tr("下载成功后自动写一次活动配方"), this);
+    m_autoActivate->setObjectName(QStringLiteral("recipeAutoActivate"));
+    // CODESYS has no such switch (its download only pushes the recipe files), so this is
+    // an explicit product choice - say what it does and what it is not.
+    m_autoActivate->setToolTip(
+        tr("下载（或在线修改）成功后，把当前配方组里选中的配方写一次到设备变量。\n"
+           "对侧的「下载时覆盖配方文件」管的是控制器上的配方文件，本工程没有设备侧"
+           "配方库，所以这里是本产品的工作流选项：默认关；写一次不等于强制，"
+           "程序下一拍仍可覆盖。"));
+    main->addWidget(m_autoActivate);
+
     auto* top = new QHBoxLayout;
     top->addWidget(new QLabel(tr("配方："), this));
     m_recipes = new QComboBox(this);
@@ -151,18 +207,20 @@ RecipeDialog::RecipeDialog(const ladderapp::ProjectDoc& doc, DeviceManager* devi
     m_comment->setWordWrap(true);
     main->addWidget(m_comment);
 
-    m_values = new QTableWidget(0, 5, this);
+    m_values = new QTableWidget(0, 6, this);
     m_values->setObjectName(QStringLiteral("recipeValues"));
     m_values->setHorizontalHeaderLabels(
-        {tr("参数"), tr("说明"), tr("最小值"), tr("最大值"), tr("值")});
+        {tr("参数"), tr("说明"), tr("最小值"), tr("最大值"), tr("值"), tr("写入")});
     m_values->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
     m_values->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_values->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
     m_values->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Interactive);
     m_values->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-    m_values->setColumnWidth(0, 240);
+    m_values->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
+    m_values->setColumnWidth(0, 260);
     m_values->setColumnWidth(2, 90);
     m_values->setColumnWidth(3, 90);
+    m_values->setColumnWidth(5, 52);
     m_values->verticalHeader()->setVisible(false);
     m_values->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_values->setAlternatingRowColors(true);
@@ -172,17 +230,23 @@ RecipeDialog::RecipeDialog(const ladderapp::ProjectDoc& doc, DeviceManager* devi
     auto* addParamBtn = new QPushButton(tr("添加参数…"), this);
     auto* delParamBtn = new QPushButton(tr("删除参数"), this);
     auto* renameParamBtn = new QPushButton(tr("重命名参数…"), this);
+    auto* allRowsBtn = new QPushButton(tr("全选"), this);
+    auto* noRowsBtn = new QPushButton(tr("全不选"), this);
     auto* readBtn = new QPushButton(tr("读取当前值"), this);
     auto* writeBtn = new QPushButton(tr("写入设备"), this);
     addParamBtn->setObjectName(QStringLiteral("recipeAddParam"));
     delParamBtn->setObjectName(QStringLiteral("recipeRemoveParam"));
     renameParamBtn->setObjectName(QStringLiteral("recipeRenameParam"));
+    allRowsBtn->setObjectName(QStringLiteral("recipeRowsAll"));
+    noRowsBtn->setObjectName(QStringLiteral("recipeRowsNone"));
     readBtn->setObjectName(QStringLiteral("recipeRead"));
     writeBtn->setObjectName(QStringLiteral("recipeWrite"));
     ops->addWidget(addParamBtn);
     ops->addWidget(delParamBtn);
     ops->addWidget(renameParamBtn);
     ops->addStretch(1);
+    ops->addWidget(allRowsBtn);
+    ops->addWidget(noRowsBtn);
     ops->addWidget(readBtn);
     ops->addWidget(writeBtn);
     main->addLayout(ops);
@@ -224,8 +288,27 @@ RecipeDialog::RecipeDialog(const ladderapp::ProjectDoc& doc, DeviceManager* devi
     connect(renameParamBtn, &QPushButton::clicked, this, [this] { renameParam(); });
     connect(readBtn, &QPushButton::clicked, this, [this] { readCurrentValues(); });
     connect(writeBtn, &QPushButton::clicked, this, [this] { writeToDevice(); });
-    connect(m_values, &QTableWidget::itemChanged, this, [this](QTableWidgetItem*) {
+    auto setAllRows = [this](bool on) {
+        m_loading = true;
+        for (int i = 0; i < m_values->rowCount(); ++i)
+            if (auto* it = m_values->item(i, 5))
+                it->setCheckState(on ? Qt::Checked : Qt::Unchecked);
+        m_loading = false;
+    };
+    connect(allRowsBtn, &QPushButton::clicked, this, [setAllRows] { setAllRows(true); });
+    connect(noRowsBtn, &QPushButton::clicked, this, [setAllRows] { setAllRows(false); });
+    connect(m_autoActivate, &QCheckBox::toggled, this, [this](bool on) {
         if (m_loading) return;
+        if (m_cfg.autoActivateOnDownload == on) return;
+        m_cfg.autoActivateOnDownload = on;
+        commit();
+    });
+    connect(m_values, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* item) {
+        if (m_loading) return;
+        // The "write" column is a per-write filter, not project data: toggling it must
+        // not flush the table or emit a change (otherwise every click would mark the
+        // project dirty and re-save an unchanged recipe).
+        if (item != nullptr && item->column() == 5) return;
         flushTable();
         commit();
     });
@@ -277,6 +360,8 @@ void RecipeDialog::rebuild(const ladderapp::ProjectDoc& doc)
     const int policyAt =
         m_rangePolicy->findData(static_cast<int>(m_cfg.rangePolicy));
     m_rangePolicy->setCurrentIndex(policyAt >= 0 ? policyAt : 0);
+    if (m_autoActivate != nullptr)
+        m_autoActivate->setChecked(m_cfg.autoActivateOnDownload);
     m_loading = false;
     int select = ladderapp::FindRecipeGroupIndex(m_cfg, m_cfg.activeGroup);
     if (select < 0 && !m_cfg.groups.empty()) select = 0;
@@ -345,7 +430,7 @@ void RecipeDialog::loadRecipe(int index)
     if (g == nullptr) {
         m_cfg.active.clear();
         m_values->setHorizontalHeaderLabels(
-            {tr("参数"), tr("说明"), tr("最小值"), tr("最大值"), tr("值")});
+            {tr("参数"), tr("说明"), tr("最小值"), tr("最大值"), tr("值"), tr("写入")});
         m_comment->setText(tr("还没有配方组。点「新建组」输入名字，然后设置参数与配方。"));
         m_loading = false;
         setStatus(tr("还没有配方组"), false);
@@ -364,7 +449,8 @@ void RecipeDialog::loadRecipe(int index)
     m_values->setHorizontalHeaderLabels(
         {tr("参数"), tr("说明"), tr("最小值"), tr("最大值"),
          recipe != nullptr ? tr("值（%1）").arg(QString::fromStdString(recipe->name))
-                           : tr("值")});
+                           : tr("值"),
+         tr("写入")});
     for (int i = 0; i < static_cast<int>(g->params.size()); ++i) {
         const RecipeParam& p = g->params[std::size_t(i)];
         auto* varItem = new QTableWidgetItem(QString::fromStdString(p.var));
@@ -378,6 +464,14 @@ void RecipeDialog::loadRecipe(int index)
         if (recipe == nullptr)
             valueItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
         m_values->setItem(i, 4, valueItem);
+        // Every row starts checked: the default write is the whole recipe, and the
+        // selection is a UI filter (not part of the project) so switching recipes must
+        // not carry a stale subset over.
+        auto* writeItem = new QTableWidgetItem;
+        writeItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled |
+                            Qt::ItemIsUserCheckable);
+        writeItem->setCheckState(Qt::Checked);
+        m_values->setItem(i, 5, writeItem);
     }
     if (recipe != nullptr) {
         m_comment->setText(recipe->comment.empty()
@@ -882,6 +976,46 @@ void RecipeDialog::readCurrentValues()
         });
 }
 
+bool RecipeDialog::BuildWritePayload(const ladderapp::RecipeGroup& group,
+                                     const ladderapp::RecipeDef& recipe,
+                                     ladderapp::RecipeRangePolicy policy,
+                                     const std::vector<std::string>& only,
+                                     QJsonObject* vars, QString* error, int* clamped)
+{
+    if (error != nullptr) error->clear();
+    if (clamped != nullptr) *clamped = 0;
+    if (vars != nullptr) *vars = QJsonObject();
+    const ladderapp::RecipeRangeResult range =
+        ladderapp::ApplyRecipeRangePolicy(group, recipe, policy);
+    if (!range.ok) {
+        if (error != nullptr) *error = QString::fromStdString(range.error);
+        return false;
+    }
+    const std::vector<RecipeValue> picked =
+        ladderapp::FilterRecipeValues(range.values, only);
+    if (picked.empty()) {
+        if (error != nullptr)
+            *error = QCoreApplication::translate(
+                "RecipeDialog", "没有要写入的值（行都未勾选，或这个配方都没设置）");
+        return false;
+    }
+    QJsonObject out;
+    for (const RecipeValue& value : picked) {
+        QJsonValue jv;
+        QString why;
+        if (!RecipeTextToJson(QString::fromStdString(value.value), &jv, &why)) {
+            if (error != nullptr)
+                *error = QCoreApplication::translate("RecipeDialog", "参数「%1」：%2")
+                             .arg(QString::fromStdString(value.var), why);
+            return false;
+        }
+        out.insert(QString::fromStdString(value.var), jv);
+    }
+    if (vars != nullptr) *vars = out;
+    if (clamped != nullptr) *clamped = range.clamped;
+    return true;
+}
+
 void RecipeDialog::writeToDevice()
 {
     RecipeGroup* g = CurrentGroup();
@@ -895,39 +1029,45 @@ void RecipeDialog::writeToDevice()
         return;
     }
     flushTable();
-    const RecipeDef& recipe = g->recipes[std::size_t(m_current)];
-    const ladderapp::RecipeRangeResult range =
-        ladderapp::ApplyRecipeRangePolicy(*g, recipe, m_cfg.rangePolicy);
-    if (!range.ok) {
-        setStatus(tr("未写入设备：%1").arg(QString::fromStdString(range.error)), true);
-        return;
+    // Which rows go: checked ones that carry a value. Unchecked rows keep their values
+    // in the recipe (the filter is about this write, not about the data).
+    std::vector<std::string> only;
+    int unchecked = 0;
+    for (int i = 0; i < m_values->rowCount() &&
+                    i < static_cast<int>(g->params.size());
+         ++i) {
+        auto* box = m_values->item(i, 5);
+        if (box != nullptr && box->checkState() != Qt::Checked) {
+            ++unchecked;
+            continue;
+        }
+        if (auto* cell = m_values->item(i, 4)) {
+            if (!cell->text().trimmed().isEmpty())
+                only.push_back(g->params[std::size_t(i)].var);
+        }
     }
-    if (range.values.empty()) {
-        setStatus(tr("这个配方没有可写入的值"), true);
+    if (only.empty()) {
+        setStatus(tr("没有勾选要写入的行（「写入」列全没勾，或勾的行都没有值）"), true);
         return;
     }
     QJsonObject vars;
-    for (const RecipeValue& value : range.values) {
-        const QJsonValue v = DeviceValueFromText(QString::fromStdString(value.value));
-        if (v.isString()) {
-            setStatus(tr("参数「%1」的值「%2」不是数字或 TRUE/FALSE（本版本不接受字符串）")
-                          .arg(QString::fromStdString(value.var))
-                          .arg(QString::fromStdString(value.value)),
-                      true);
-            return;
-        }
-        vars.insert(QString::fromStdString(value.var), v);
+    QString error;
+    int clamped = 0;
+    if (!BuildWritePayload(*g, g->recipes[std::size_t(m_current)], m_cfg.rangePolicy,
+                           only, &vars, &error, &clamped)) {
+        setStatus(tr("未写入设备：%1").arg(error), true);
+        return;
     }
-    const int clamped = range.clamped;
     QPointer<RecipeDialog> self(this);
-    m_device->RequestSetVars(vars, [self, clamped](bool ok, const QString& note) {
+    m_device->RequestSetVars(vars, [self, clamped, unchecked](bool ok, const QString& note) {
         if (self == nullptr) return;
         if (!ok) {
             self->setStatus(tr("写入失败：%1").arg(note), true);
             return;
         }
-        const QString suffix =
-            clamped > 0 ? tr("（%1 个值按范围限制后写入）").arg(clamped) : QString();
+        QString suffix;
+        if (clamped > 0) suffix += tr("（%1 个值按范围限制后写入）").arg(clamped);
+        if (unchecked > 0) suffix += tr("（%1 行未勾选，未写）").arg(unchecked);
         self->setStatus(note + suffix, false);
     });
 }

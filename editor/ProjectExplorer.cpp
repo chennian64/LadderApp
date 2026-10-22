@@ -158,6 +158,8 @@ ProjectExplorer::ProjectExplorer(QWidget* parent) : QTreeWidget(parent)
             emit symbolsRequested();
         else if (cat == QLatin1String(kCatAlarms))
             emit alarmsRequested();
+        else if (cat.startsWith(QLatin1String("alarmtext:")))
+            emit alarmTextListRequested(cat.mid(10));
         else if (cat == QLatin1String(kCatRecipes))
             emit recipesRequested();
         else if (cat == QLatin1String(kCatVisu))
@@ -722,6 +724,15 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
         "alarm");
     alarmNode->setToolTip(
         0, tr("报警定义随工程保存、随下载进入设备；谁现在报着、谁没确认去设备管理器「报警」页看"));
+    // 共享文本列表对象（对侧 Application 下的 TextList 节点）：多个组引用同一份时，
+    // 在这里打开改一次，引用它的组都跟着变。内嵌表仍从报警配置页的「文本列表…」进。
+    for (const auto& tl : doc.alarms.textLists) {
+        const QString title =
+            tr("%1 (%2 行)").arg(QString::fromStdString(tl.name)).arg(tl.list.rows.size());
+        const QByteArray cat = QByteArray("alarmtext:") + QByteArray::fromStdString(tl.name);
+        auto* node = makeNode(alarmNode, title, cat.constData(), "alarm");
+        node->setToolTip(0, tr("共享文本列表：组按名字引用它（改一次，引用它的组都跟着变）"));
+    }
     int recipeN = 0;
     for (const auto& g : doc.recipes.groups)
         recipeN += static_cast<int>(g.recipes.size());
@@ -735,13 +746,29 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
         app, pageN > 0 ? tr("可视化 (%1)").arg(pageN) : tr("可视化"), kCatVisu, "visu");
     visuNode->setToolTip(
         0, tr("画面 + 元素 + 变量绑定；连上设备后按 500ms 轮询做在线预览（不提供 WebVisu）"));
-    // Trace 是 Application 下的对象（与对侧同名）：采样变量/抽点/触发/容量随工程保存，
+    // Trace 是 Application 下的对象（与对侧同名）：一个应用可以有多个**具名**对象，
+    // 每个对象一个子节点。采样变量/采样率（可绑任务）/触发/容量随工程保存，
     // 采样点、armed 状态留在设备上。
-    const int traceN = static_cast<int>(doc.trace.vars.size());
+    const int traceN = static_cast<int>(doc.traces.size());
     auto* traceNode = makeNode(
         app, traceN > 0 ? tr("Trace (%1)").arg(traceN) : tr("Trace"), kCatTrace, "trace");
     traceNode->setToolTip(
-        0, tr("采样变量 / 抽点 / 触发 / 容量随工程保存；开始记录、曲线与 CSV 在设备管理器「Trace」页"));
+        0, tr("采样对象：变量 / 采样率（可绑定任务）/ 触发 / 容量随工程保存；开始记录、"
+              "曲线与 CSV 在设备管理器「Trace」页"));
+    for (const auto& t : doc.traces) {
+        const QString name = QString::fromStdString(t.name);
+        const int varN = static_cast<int>(t.vars.size());
+        auto* tn = makeNode(traceNode,
+                            varN > 0 ? QStringLiteral("%1 (%2)").arg(name).arg(varN) : name,
+                            kCatTrace, "trace");
+        QString tip = tr("采样变量 %1 个").arg(varN);
+        if (!t.task.empty()) tip += tr(" · 任务 %1").arg(QString::fromStdString(t.task));
+        if (!t.triggerExpr.empty())
+            tip += tr(" · 表达式触发");
+        else if (t.triggerEdge != "none")
+            tip += tr(" · %1 触发").arg(QString::fromStdString(t.triggerEdge));
+        tn->setToolTip(0, tip);
+    }
 
     // ---- 库管理器：每个库一个子节点，POU 叶可双击直接打开（同工程 POU）----
     auto* libs = makeNode(

@@ -114,11 +114,14 @@ public:
     void ShowTrace();
 
     // Trace 定义属于应用、随工程保存；本页只负责表单、下发与回读。provider 在连接
-    // 建立时给出工程配置（默认对象 = 不下发，沿用设备会话配置），saver 在用户点
-    // 「应用配置」时写回工程 —— 离线也先存工程，连接后自动下发。
-    void SetTraceSettingsProvider(std::function<ladderapp::TraceSettings()> provider);
+    // 建立时给出工程里的**全部**对象（一个应用可以有多个具名 Trace），saver 在用户点
+    // 「应用配置」时把整份表写回工程 —— 离线也先存工程，连接后自动下发。
+    // 任务名列表由 tasksProvider 给（绑定任务的下拉），页面上不维护第二份任务表。
+    void SetTraceSettingsProvider(
+        std::function<std::vector<ladderapp::TraceSettings>()> provider);
     void SetTraceSettingsSaver(
-        std::function<void(const ladderapp::TraceSettings&)> saver);
+        std::function<void(const std::vector<ladderapp::TraceSettings>&)> saver);
+    void SetTraceTasksProvider(std::function<std::vector<std::string>()> provider);
 
     // 能力协商：Hello 的 capabilities 里是否通告了这个服务名（ServiceName 的字符串）。
     // 未连接 / 未握手时一律 false —— 能力未知不能当"有"用，否则调试 UI 会亮着却发不出请求。
@@ -178,6 +181,12 @@ public:
     using AlarmsReadDone =
         std::function<void(bool ok, const QJsonObject& reply, const QString& why)>;
     void RequestAlarms(int maxEvents, const QString& language, AlarmsReadDone done);
+    // 确认报警（AckAlarms）：names 非空 = 确认这几条；all = true = 全部确认。
+    // 两者都空时**本地就拒**（服务端也拒，但为一个必然失败的结果跑一次往返是噪声）。
+    // 回调给"实际确认了几条"与"设备上不认识的报警名"，现场据此判断是不是选错了行。
+    using AckAlarmsDone = std::function<void(bool ok, int acked, const QStringList& unknown,
+                                             const QString& why)>;
+    void RequestAckAlarms(const QStringList& names, bool all, AckAlarmsDone done);
     // 谁被强制 -> 权威显示文本（GetForces 的最近一次回读，与强制页同一份缓存）
     QJsonObject ForceMapJson() const { return m_forceMap; }
 
@@ -190,6 +199,9 @@ signals:
     void displayRadixChanged(int radix);
     // 清除保持数据的结果（本页没有常驻提示行，由宿主显示到状态栏/消息面板）
     void persistentCleared(bool ok, const QString& text);
+    // 完整下载 / 在线修改的回执（程序页自己也会显示）。宿主的"下载后自动写配方"
+    // 这类动作挂在这里：ok=false 时 text 为空，成功时是程序页那行摘要。
+    void downloadFinished(bool ok, const QString& text);
     // 故障诊断页里双击带行号的条目：source = POU 名、line = 源码行。
     // 宿主据此定位编辑器（与消息面板 jumpRequested 同一条跳转通路）；
     // line<=0 的系统级诊断不发这个信号（没处可跳）。
@@ -262,11 +274,21 @@ private:
     void updateTraceTriggerFields();   // enable level/tolerance only for level triggers
     void refreshTraceCursorReadout();  // chart measurement -> delta + per-channel table
     ladderapp::TraceSettings currentTraceSettings() const;   // widgets -> model
+    ladderapp::TraceSettings collectTraceForm(const QString& name) const;  // 可选名字
     void applyTraceSettingsToForm(const ladderapp::TraceSettings& s);
     QJsonObject traceSettingsJson(const ladderapp::TraceSettings& s) const;
+    bool traceConfigMatches(const QJsonObject& have,
+                            const ladderapp::TraceSettings& s) const;
     void pushTraceSettings(const ladderapp::TraceSettings& s, const QString& what);
     void loadProjectTraceIfNeeded();   // offline: fill the form once from the project
     bool pushProjectTraceOnConnect();  // non-default project object -> device, once per connect
+    // ---- Trace 多对象（页面本地副本；工程侧仍是权威）----
+    void refreshTraceObjects();        // 对象下拉 + 任务下拉（按当前工程）
+    void selectTraceObject(int index); // 选中并回填表单
+    void stashTraceForm();             // 表单 -> m_traceList（不写工程）
+    void commitTraceList();            // m_traceList -> 工程（置脏 + 重建树）
+    int traceIndexOf(const QString& name) const;
+    QStringList traceTaskNames() const;
     void fillVarsRows();             // 缓存 -> 状态页变量表（换进制时重排用）
     std::vector<QStringList> varRows(const QString& filter) const;  // 缓存 -> 行（唯一排版口径）
     void showRadixMenu(QWidget* host, const QPoint& pos);  // 右键"显示模式"
@@ -363,13 +385,17 @@ private:
     int m_statusNavRow{-1};          // "状态"页在导航里的行号（只在该页可见时轮询任务统计）
 
     // Trace（采样记录）
+    QComboBox* m_traceObject{nullptr};    // 对象选择（名字就是协议里的 name）
+    QComboBox* m_traceTask{nullptr};      // 绑定的任务（首项 = 每个扫描周期）
     QLineEdit* m_traceVars{nullptr};      // 采样变量表（逗号/空格分隔）
-    QSpinBox* m_traceDecim{nullptr};      // 每 N 个基周期采一点
+    QSpinBox* m_traceDecim{nullptr};      // 每 N 个节拍采一点
     QSpinBox* m_traceCap{nullptr};        // 环形容量（点）
     QLineEdit* m_traceTrigger{nullptr};   // 触发变量（空 = 无触发）
     QComboBox* m_traceEdge{nullptr};      // 触发沿
+    QLineEdit* m_traceExpr{nullptr};      // 触发表达式（非空 = 表达式触发）
     QDoubleSpinBox* m_traceLevel{nullptr};  // threshold for above/below/equal triggers
     QDoubleSpinBox* m_traceTol{nullptr};    // equality tolerance (0 = exact)
+    QDoubleSpinBox* m_traceHyst{nullptr};   // 回差（0 = 触发后锁存）
     QSpinBox* m_tracePost{nullptr};       // 触发后再采多少点停
     QLabel* m_traceHint{nullptr};         // 状态摘要（armed/已触发/点数）
     QTableWidget* m_traceTable{nullptr};
@@ -379,8 +405,12 @@ private:
     QTableWidget* m_traceCursorTable{nullptr};  // per-channel A / B / delta
     int m_traceNavRow{-1};                // 只在该页可见时 1s 轮询
     bool m_traceFormLoaded{false};        // 表单已从工程/设备回填过（离线重进不覆盖未应用编辑）
-    std::function<ladderapp::TraceSettings()> m_traceProvider;
-    std::function<void(const ladderapp::TraceSettings&)> m_traceSaver;
+    bool m_traceFilling{false};           // 正在回填：控件信号不当作"用户改了对象名"
+    std::vector<ladderapp::TraceSettings> m_traceList;   // 页面本地副本
+    int m_traceIndex = 0;
+    std::function<std::vector<ladderapp::TraceSettings>()> m_traceProvider;
+    std::function<void(const std::vector<ladderapp::TraceSettings>&)> m_traceSaver;
+    std::function<std::vector<std::string>()> m_traceTasksProvider;
 
     // 报警（工程里定义、设备上求值）
     QTableWidget* m_alarmTable{nullptr};   // 配置 + 当前状态

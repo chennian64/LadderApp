@@ -503,14 +503,16 @@ void DrawWidget::MeasureElementCols(PainterPtr Hcr, int which, void *elem, int c
         const LdBounds b = LdBuildBounds(which, elem, col);
         m_feedLaneBase = base0;   // 宽度递归不改车道基线（既有契约）
         if(b.boxCol >= 0) {
-            // 喂养尾方块：支路起笔列恒为 FEED_LEG_COL（CODESYS 形：每条车道都从
-            // 母线起笔，各喂养块自然对齐；遮挡由车道行的垂直分配解决，见规划器
-            // 的一条腿/一条带）。方块落在支路最大宽度**之后**（方块给支路让开），
-            // 不早于本块起始列 —— 分支末端到方块左缘的收线只依赖物理坐标，不依赖
-            // 整格排布。分支里的元件照常量；方块作为普通方块参与收窄。
+            // 喂养尾方块：支路起笔列 = 本并联块自己的起列（顶层并联在 col=0，
+            // 与旧口径一致）。**不能**恒用 FEED_LEG_COL：嵌套喂养（一条腿里再
+            // 喂一个方块）若也从 0 起笔，内层腿会压在外层腿上、内层方块落进
+            // 外层方块里 —— 用户看到的"两个指令叠在一起"。
+            // 方块落在支路最大宽度**之后**（方块给支路让开），不早于本块起始列 ——
+            // 分支末端到方块左缘的收线只依赖物理坐标，不依赖整格排布。
+            const int legCol = qMax(col, FEED_LEG_COL);
             for(int i = 0; i < p->count - 1; i++)
                 MeasureElementCols(Hcr, p->contents[i].which, p->contents[i].d.any,
-                                   FEED_LEG_COL, boxes, fixed);
+                                   legCol, boxes, fixed);
             ElemLeaf *feedBox = nullptr;
             int feedWhich = 0;
             IsParallelFeedMode(p, &feedBox, &feedWhich);
@@ -601,7 +603,7 @@ static bool LdIsBoxLeafKind(int which)
     case ELEM_LES: case ELEM_LEQ: case ELEM_ADD: case ELEM_SUB: case ELEM_MUL:
     case ELEM_DIV: case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
     case ELEM_ROR: case ELEM_AND: case ELEM_OR: case ELEM_XOR: case ELEM_NOT:
-    case ELEM_NEG: case ELEM_MOVE: case ELEM_RS: case ELEM_RES:
+    case ELEM_NEG: case ELEM_MOVE: case ELEM_CONV: case ELEM_RS: case ELEM_RES:
     case ELEM_SHIFT_REGISTER: case ELEM_LOOK_UP_TABLE: case ELEM_RANGE:
     case ELEM_SERVO_MOVE: case ELEM_SERVO_HOME: case ELEM_SERVO_ENABLE:
     case ELEM_SERVO_JOG: case ELEM_SERVO_STOP: case ELEM_ST_CALL:
@@ -1065,7 +1067,9 @@ void DrawWidget::PaintCell(PainterPtr Hcr, const LdCell &cell, BOOL poweredBefor
                 LdReportAdvanceMismatch(cell.which, cell.advC, cx - cell.cx,
                                         cell.gx, cell.gy);
             if(after != LdPowAfterCell(cell, _control->IsSimulate()))
-                LdReportPowMismatch(cell.which);
+                LdReportPowMismatch(cell.which,
+                                    LdPowAfterCell(cell, _control->IsSimulate()),
+                                    after);
         }
         m_paintingFromLayout = paintSaved;
         return;
@@ -1096,7 +1100,9 @@ void DrawWidget::PaintCell(PainterPtr Hcr, const LdCell &cell, BOOL poweredBefor
             LdReportAdvanceMismatch(cell.which, cell.advC, cx - cell.cx,
                                     cell.gx, cell.gy);
         if(after != LdPowAfterCell(cell, _control->IsSimulate()))
-            LdReportPowMismatch(cell.which);
+            LdReportPowMismatch(cell.which,
+                                LdPowAfterCell(cell, _control->IsSimulate()),
+                                after);
     }
 }
 
@@ -1115,13 +1121,14 @@ void DrawWidget::LdReportAdvanceMismatch(int which, int expect, int actual,
     }
 }
 
-void DrawWidget::LdReportPowMismatch(int which)
+void DrawWidget::LdReportPowMismatch(int which, BOOL expect, BOOL actual)
 {
     ++LdDiagPowMismatch;
     static bool seen[128] = {false};
     if(which > 0 && which < 128 && !seen[which]) {
         seen[which] = true;
-        fprintf(stderr, "ld_layout powered mismatch: which=0x%02x\n", which);
+        fprintf(stderr, "ld_layout powered mismatch: which=0x%02x expect=%d "
+                "actual=%d\n", which, (int)expect, (int)actual);
     }
 }
 
@@ -1309,7 +1316,10 @@ LdBounds DrawWidget::LdBuildBounds(int which, void *elem, int soFar)
         int feedWhich = 0;
         if(IsParallelFeedMode(p, &feedBox, &feedWhich)) {
             // ---- 喂养：宽 = 方块右缘 - soFar；高 = 车道带（含方块行）----
-            const int legCol = FEED_LEG_COL;
+            // 支路起笔列 = 本并联块自己的起列（顶层 = FEED_LEG_COL）。嵌套喂养
+            // 必须跟着本块的起列走，否则内层腿/内层方块会叠到外层上（见
+            // MeasureElementCols 同处注释）。
+            const int legCol = qMax(soFar, FEED_LEG_COL);
             int maxBranchW = 0;
             b.branchN = qMin(p->count - 1, LD_FEED_MAX_LEGS);
             for(int i = 0; i < p->count - 1; i++) {
@@ -2555,21 +2565,22 @@ ElemLeaf *DrawWidget::WireSpanOwnerAt(const QPointF &p) const
 void DrawWidget::SelectWireAt(const QPointF &p)
 {
     QRectF r;
-    if(WireSpanAt(p, &r)) {
-        m_wireSelPos = p;
-        m_wireSelActive = true;
-        // 这条线是"指令盒位输入的引脚引线"吗？是就记住归属盒/引脚行，供
-        // "插入触点"把该 BOOL 形参变成喂养支路（见 event() 的 Ctrl+K 拦截）
-        ClearPinSelection();
-        PinWireAt(p, &m_pinSelBox, &m_pinSelRow);
-        // 插入锚点（光标）跟到选中线上：选线＝"我要在这段线上做插入"，
-        // 光标三角还停在旧位置会误导（用户："选择线的时候，插入点还是
-        // 原来的位置，这个是不对的"）
-        CursorFollowSample(p);
-    } else {
+    QPointF sp = p;
+    if(!WireSpanAt(p, &r) && !FeedLegWireSample(p, &sp)) {
         m_wireSelActive = false;
         ClearPinSelection();
+        return;
     }
+    m_wireSelPos = sp;
+    m_wireSelActive = true;
+    // 这条线是"指令盒位输入的引脚引线"吗？是就记住归属盒/引脚行，供
+    // "插入触点"把该 BOOL 形参变成喂养支路（见 event() 的 Ctrl+K 拦截）
+    ClearPinSelection();
+    PinWireAt(sp, &m_pinSelBox, &m_pinSelRow);
+    // 插入锚点（光标）跟到选中线上：选线＝"我要在这段线上做插入"，
+    // 光标三角还停在旧位置会误导（用户："选择线的时候，插入点还是
+    // 原来的位置，这个是不对的"）
+    CursorFollowSample(sp);
 }
 
 // 把光标（＝插入锚点，元件选中态）挪到取样点所在格附近。取样点落在**元件
@@ -3567,6 +3578,7 @@ int DrawWidget::CountWidthOfElement(int which, void *elem, int soFar)
     case ELEM_NOT:
     case ELEM_NEG:
     case ELEM_MOVE:
+    case ELEM_CONV:
     case ELEM_RS:
     case ELEM_SHIFT_REGISTER:
     case ELEM_LOOK_UP_TABLE:
@@ -3938,8 +3950,10 @@ void DrawWidget::NoteFeedLeg(ElemLeaf *leaf, int which, int gx, int gy,
     e.rowY = (rowC + POS_HEIGHT/2)*FONT_HEIGHT + Y_PADDING - FONT_HEIGHT/4;
     // 整格 = 画出来的列范围 × 本腿导线行上下 kFeedLegBandDy。左缘再放 1 字符：
     // 入线（左汇流竖线那一列）也在本腿上，点它同样该锚到这条腿，而 y 带已经把
-    // 相邻腿滤掉了。左缘不小于画布起点，免得把梯级左边的空白也算成腿。
-    e.cell = QRectF(qMax(qreal(X_PADDING),
+    // 相邻腿滤掉了。左缘只夹到画布起点 —— 夹到 X_PADDING 会把母线与引线端头
+    // （都画在 X_PADDING 左边半字符内）推出腿外：用户点那条线就落空
+    //（feed_pin_ux_click[leftOf] 的回归点）。
+    e.cell = QRectF(qMax(qreal(0),
                          (xStartC - 2.0)*FONT_WIDTH + X_PADDING),
                     e.rowY - kFeedLegBandDy,
                     (xEndC - xStartC + 2.0)*FONT_WIDTH, 2.0*kFeedLegBandDy);
@@ -3997,6 +4011,37 @@ BOOL DrawWidget::FeedLegAt(const QPointF &p, ElemLeaf **leaf, int *gx, int *gy,
     if(gy != nullptr) *gy = hit->gy;
     if(onGlyph != nullptr) *onGlyph = hit->glyph.contains(p) ? TRUEQ : FALSEQ;
     if(glyph != nullptr) *glyph = hit->glyph;
+    return TRUEQ;
+}
+
+//-----------------------------------------------------------------------------
+// 腿带（符号本体以外）上的一点 → 这条腿的走线上的取样点。
+// 腿的行带比走线像素宽（±kFeedLegBandDy）：点在引线端头外侧、腿带上下沿时
+// WireSpanAt 够不着（端点只有 2px 相接余量），但用户点的就是这条腿的线。
+// 取样点沿本腿导线行吸附到最近的一枚登记段上 —— 高亮、锚定与点中引线时一致。
+//-----------------------------------------------------------------------------
+BOOL DrawWidget::FeedLegWireSample(const QPointF &p, QPointF *out) const
+{
+    ElemLeaf *leg = nullptr;
+    int gx = -1, gy = -1;
+    BOOL onGlyph = FALSEQ;
+    if(!FeedLegAt(p, &leg, &gx, &gy, &onGlyph) || onGlyph) return FALSEQ;
+    const FeedLeg *fl = FeedLegOf(leg);
+    if(fl == nullptr) return FALSEQ;
+    BOOL have = FALSEQ;
+    qreal bestX = 0, bestD = 0;
+    for(const auto &s : m_wireSpans) {
+        if(qAbs(s.y - fl->rowY) > 0.6) continue;
+        const qreal x = qBound(s.x0 + 1.0, p.x(), s.x1 - 1.0);
+        const qreal d = qAbs(x - p.x());
+        if(!have || d < bestD) {
+            bestX = x;
+            bestD = d;
+            have = TRUEQ;
+        }
+    }
+    if(!have) return FALSEQ;
+    if(out != nullptr) *out = QPointF(bestX, fl->rowY);
     return TRUEQ;
 }
 
@@ -4261,7 +4306,12 @@ void DrawWidget::DrawInputDragMarkers(PainterPtr Hcr)
 //-----------------------------------------------------------------------------
 BOOL DrawWidget::WirePressHitAt(int gx, int gy, const QPointF &p) const
 {
-    if(!WireSpanAt(p, nullptr)) return FALSEQ;
+    if(!WireSpanAt(p, nullptr)) {
+        // 腿带（符号本体以外）＝这条腿的线：引线端头外侧/腿带上下沿没有走线像素，
+        // 但用户点的就是它（见 FeedLegWireSample）。手势与按在线上一致。
+        QPointF snap;
+        return FeedLegWireSample(p, &snap) ? TRUEQ : FALSEQ;
+    }
     return OnLeafGlyphAt(gx, gy, p) ? FALSEQ : TRUEQ;
 }
 
@@ -4575,6 +4625,11 @@ static int GhostFillLeaf(int mnu, ElemLeaf *g)
     case MNU_INSERT_MOV:
         // Dest/source empty in AddMove too (user-filled).
         g->d.move.noEN = noEN; return ELEM_MOVE;
+    case MNU_INSERT_CONV:
+        // 与 AddConv 同款默认（BOOL_TO_INT），操作数留空由用户填
+        strcpy(g->d.conv.src, "BOOL");
+        strcpy(g->d.conv.dst, "INT");
+        g->d.conv.noEN = noEN; return ELEM_CONV;
     case MNU_INSERT_RANGE:
         // All four operands empty in AddRange too (user-filled).
         g->d.range.noEN = noEN; return ELEM_RANGE;
@@ -4601,6 +4656,7 @@ static int GhostFillLeaf(int mnu, ElemLeaf *g)
         // 数学/字逻辑/移位一族（AddMath）与比较一族（AddCmp）：
         // ProcessMenu 里就是"MNU → ELEM 常量 + 统一默认值"两段
         int elem = 0;
+        int extra = 0;   // 三输入条目：幽灵与落地同款预置一个额外输入行
         switch(mnu) {
         case MNU_INSERT_ADD: elem = ELEM_ADD; break;
         case MNU_INSERT_SUB: elem = ELEM_SUB; break;
@@ -4616,6 +4672,9 @@ static int GhostFillLeaf(int mnu, ElemLeaf *g)
         case MNU_INSERT_SHR: elem = ELEM_SHR; break;
         case MNU_INSERT_ROL: elem = ELEM_ROL; break;
         case MNU_INSERT_ROR: elem = ELEM_ROR; break;
+        case MNU_INSERT_AND3: elem = ELEM_AND; extra = 1; break;
+        case MNU_INSERT_OR3:  elem = ELEM_OR;  extra = 1; break;
+        case MNU_INSERT_ADD3: elem = ELEM_ADD; extra = 1; break;
         default:
             switch(mnu) {
             case MNU_INSERT_EQU: elem = ELEM_EQU; break;
@@ -4635,7 +4694,8 @@ static int GhostFillLeaf(int mnu, ElemLeaf *g)
         g->d.math.noEN = noEN;
         // memset already cleared these; explicit for safety if that memset
         // ever moves (extraCount drives layout, garbage = crash)
-        g->d.math.extraCount = 0; g->d.math.extraFold = 0;
+        g->d.math.extraCount = (BoxExtraInputCap(elem) > 0) ? extra : 0;
+        g->d.math.extraFold = 0;
         return elem;
     }
     }
@@ -6302,6 +6362,17 @@ bool DrawWidget::InsnBoxSpec(int which, ElemLeaf *leaf, QString *type, QString *
         ins.append({ "IN", QString::fromUtf8(leaf->d.move.src) });
         outs.append({ leaf->d.move.noEN ? "" : "ENO", QString() });
         outs.append({ "OUT", QString::fromUtf8(leaf->d.move.dest) });
+        return true;
+
+    case ELEM_CONV:
+        // 框体标题 = CODESYS 的转换名 "<源>_TO_<目标>"。类型名本身不是可编单元
+        // （双击开对话框选），引脚是 EN/IN 与 ENO/OUT，与 MOVE 同形。
+        *type = QString::fromUtf8(leaf->d.conv.src) + QStringLiteral("_TO_")
+              + QString::fromUtf8(leaf->d.conv.dst);
+        ins.append({ leaf->d.conv.noEN ? "" : "EN", QString() });
+        ins.append({ "IN", QString::fromUtf8(leaf->d.conv.in) });
+        outs.append({ leaf->d.conv.noEN ? "" : "ENO", QString() });
+        outs.append({ "OUT", QString::fromUtf8(leaf->d.conv.out) });
         return true;
 
     case ELEM_RES:
@@ -8033,6 +8104,7 @@ BOOL DrawWidget::DrawLeafBody(PainterPtr Hcr, int which, ElemLeaf *leaf, int *cx
     case ELEM_NOT:
     case ELEM_NEG:
     case ELEM_MOVE:
+    case ELEM_CONV:
     case ELEM_RS:
     case ELEM_ONE_SHOT_RISING:
     case ELEM_ONE_SHOT_FALLING:
@@ -8215,7 +8287,7 @@ BOOL DrawWidget::DrawElement(PainterPtr Hcr, int which, void *elem,
         const int boxCol  = fed ? b.boxCol : 0;
         const int boxCols = fed ? b.boxCols : 0;
         const int boxCx   = ColStart(boxCol);
-        const int legX0   = ColStart(FEED_LEG_COL);
+        const int legX0   = ColStart(qMax(gStart, FEED_LEG_COL));
         auto& DisplayMatrix=_control->GetCircuit()->GetDisplayMatrix();
         auto& DisplayMatrixWhich=_control->GetCircuit()->GetDisplayMatrixWhich();
 
@@ -8285,6 +8357,28 @@ BOOL DrawWidget::DrawElement(PainterPtr Hcr, int which, void *elem,
                 *cx = cx0;
             }
             *cy = cy0 + rowC;
+
+            // 母线 → 本腿起笔列：喂养支路是**独立子网络、从左母线取电**（产码起手
+            // INT_SET_BIT parThis，见 intcode.cpp），CODESYS 对这种支路的落笔就是
+            // 从电源轨一路拉到支路首元件（引脚引线止于元件左缘，见 BoxTreePainter
+            // 的 atom.Input/Output）。反编译里那枚 3px「本地电源轨接头」
+            //（NWLConnectionCell Tag="P0"，BoxTreePainter.cs:2036-2045）只给**不落在
+            // 电源轨上**的子网络补：判据带 !inputPin3.ConnectedToBranch &&
+            // !_bInParallelBranch（:4792）—— 挂在引脚上的并联支路不走那条路。所以
+            // 这里不能只画短接头，必须拉到母线实心条右缘（字符列 -1），否则支路
+            // 断在半空（用户 2026-10-22 指图："这个喂养分支是必须要连接母线的"）。
+            // 行 0 的腿走能量行，能量线本身就是前面元件拉过来的，不用再补。嵌套在
+            // 腿里的喂养并联（feedRowSaved >= 0）也不补：它取电自外层腿那条线，拉
+            // 到画布母线会横穿整个支路。这一段也算本腿的走线（登记进 m_wireSpans）：
+            // 点它选线、删线定位到这条腿。
+            if(fed && rowC > 0 && feedRowSaved < 0) {
+                const qreal laneY = cy0 + rowC + 1;
+                PoweredText(Hcr, TRUEQ);
+                ElemLeaf *ownerSaved = m_spanOwner;
+                m_spanOwner = static_cast<ElemLeaf *>(p->contents[i].d.any);
+                DrawLineF(Hcr, -1.0, laneY, legX0 - 1.0, laneY);
+                m_spanOwner = ownerSaved;
+            }
 
             const BOOL poweredThis = DrawElement(Hcr, p->contents[i].which,
                                                  p->contents[i].d.any, cx, cy,
@@ -9170,6 +9264,13 @@ static void MixHashLeaf(quint64 &h, int which, ElemLeaf *leaf)
         h = MixHashStr(h, leaf->d.move.dest, MAX_NAME_LEN);
         h = MixHash(h, (unsigned)leaf->d.move.noEN);
         break;
+    case ELEM_CONV:
+        h = MixHashStr(h, leaf->d.conv.in, MAX_NAME_LEN);
+        h = MixHashStr(h, leaf->d.conv.out, MAX_NAME_LEN);
+        h = MixHashStr(h, leaf->d.conv.src, MAX_NAME_LEN);
+        h = MixHashStr(h, leaf->d.conv.dst, MAX_NAME_LEN);
+        h = MixHash(h, (unsigned)leaf->d.conv.noEN);
+        break;
     case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
     case ELEM_SHL: case ELEM_SHR: case ELEM_ROL: case ELEM_ROR:
     case ELEM_AND: case ELEM_OR: case ELEM_XOR: case ELEM_NOT:
@@ -9423,7 +9524,11 @@ void DrawWidget::RenderLadder(PainterPtr Hcr, const QRect &cull, bool fullWalk)
     m_cullActive = m_cullEnabled;
 
     /// now figure out how we should draw the ladder logic
-    ColsAvailable = ProgCountWidestRow();
+    // 最宽梯级单独留一份：cx 只是**最后一级**的终点，末尾 resize 用它定宽会把
+    // 更宽的前几级和右母线裁在窗口外（画面右侧"没渲染"）。ColsAvailable 会被
+    // 屏幕列数撑大，不能拿来当内容宽度。
+    const int widestRowCols = ProgCountWidestRow();
+    ColsAvailable = widestRowCols;
     if(ColsAvailable < ScreenColsAvailable()) {
         ColsAvailable = ScreenColsAvailable();
     }
@@ -9595,7 +9700,10 @@ void DrawWidget::RenderLadder(PainterPtr Hcr, const QRect &cull, bool fullWalk)
                        ? this->size()
                        : QSize(qRound(width() / m_zoom), qRound(height() / m_zoom));
     int newHeight = ((cy + (POS_HEIGHT/2)) * FONT_HEIGHT + Y_PADDING + 50);
-    int newWidth = ((cx + (POS_WIDTH/2)) * FONT_WIDTH + X_PADDING);
+    // 宽度按**最宽梯级**算（cx 只是最后一级的终点）：否则末尾一级较短时，
+    // 前面更宽的梯级和右母线会落在窗口外，右侧看起来就是"没渲染"。
+    int newWidth = ((qMax(cx, widestRowCols*POS_WIDTH) + (POS_WIDTH/2))
+                    * FONT_WIDTH + X_PADDING);
     if(m_forceResize) {
         DWSize = QSize(newWidth, newHeight);
         m_forceResize = false;
@@ -9609,7 +9717,16 @@ void DrawWidget::RenderLadder(PainterPtr Hcr, const QRect &cull, bool fullWalk)
             DWSize.setWidth(newWidth);
         }
     }
-    resize(ZoomedSize(DWSize));
+    // 画布不得小于视口：缩放后内容尺寸×zoom 往往比视口窄，窗口外的区域就露出
+    // 滚动区的底色（用户看到的"右边没渲染"）。视口尺寸取父控件（滚动区 viewport），
+    // 只有尺寸变了才 resize，避免每帧触发布局。
+    if(QWidget *vp = parentWidget()) {
+        const QSize need(qCeil(vp->width() / m_zoom), qCeil(vp->height() / m_zoom));
+        if(DWSize.width() < need.width()) DWSize.setWidth(need.width());
+        if(DWSize.height() < need.height()) DWSize.setHeight(need.height());
+    }
+    const QSize newSize = ZoomedSize(DWSize);
+    if(newSize != size()) resize(newSize);
 
     cy -= 2;
     DrawEndRung(Hcr, 0, cy);
@@ -9755,10 +9872,14 @@ void DrawWidget::DrawOnlineDiffRings(PainterPtr Hcr, int rungFilter)
     if(!_control->IsMonitor() || m_onlineDiff.empty()) return;
     for(const OnlineDiffItem &it : m_onlineDiff) {
         if(rungFilter >= 0 && it.rung != rungFilter) continue;
+        // CODESYS 的 NWLOptions 三色（Inserted/Deleted/Changed）。对侧把红色留给
+        // 报警，所以"删除"是蓝不是红。三色亮度都在中高段：浅色画布（白底）与暗色
+        // 画布（#181818 底）上对比度都够，不需要按主题各备一套 —— 这一点与
+        // IsDarkCanvas() 的其它配色不同，是刻意不分支。
         QColor col;
-        if(it.state == 1) col = QColor(80, 200, 90);        // Added: green
-        else if(it.state == 2) col = QColor(230, 80, 80);   // Deleted: red
-        else col = QColor(240, 170, 40);                    // Changed: orange
+        if(it.state == 1) col = QColor(124, 252, 0);        // Inserted: LawnGreen
+        else if(it.state == 2) col = QColor(100, 149, 237); // Deleted: CornflowerBlue
+        else col = QColor(255, 99, 71);                     // Changed: Tomato
         QRectF r;
         if(it.leaf != nullptr)
             r = LeafPixelRect(it.leaf);

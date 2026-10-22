@@ -19,6 +19,11 @@ namespace rt {
 
 // bootDir 为空时用 BootProject::DefaultDir()
 std::string AlarmHistoryPath(const std::string& bootDir);
+// One file per alarm storage object (CODESYS: each DatabaseFileAlarmStorage owns its
+// file). An empty `storage` is the project default and keeps the legacy file name, so
+// existing histories are read as-is. Storage object names are identifier-shaped
+// (ValidateAlarms enforces it), so they can go into a file name without escaping.
+std::string AlarmHistoryPathFor(const std::string& bootDir, const std::string& storage);
 
 struct AlarmHistoryLoad {
     std::vector<AlarmEvent> events;  // 有效记录，旧 -> 新，最多 kMaxEvents 条

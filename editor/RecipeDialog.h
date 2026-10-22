@@ -9,17 +9,23 @@
 //     matrix CSV file (Excel opens it directly; empty cell = this recipe does not set
 //     the variable). There is still no device-side recipe library and no automatic
 //     changeover (that needs the real production-line workflow first).
-//   - Values are stored as text and parsed with the SetVars rules on write: BOOL takes
-//     TRUE/FALSE/0/1, numbers take decimal/16#/2#; **strings are not supported** (runtime
-//     SetVars takes numbers only, and this page does not pretend otherwise).
+//   - Values are stored as text and interpreted by the device on write: BOOL takes
+//     TRUE/FALSE/0/1, numbers take decimal/16#/2#, a STRING variable takes the text
+//     as-is (truncated to its declared capacity), and an ARRAY/STRUCT variable takes one
+//     value per element (`[1, 2, 3]`, row-major).
+//   - "Write only these rows": every row carries a check box; unchecked rows keep their
+//     values in the recipe but are left out of this write (CODESYS' help suggests
+//     deleting the other values to write a subset - filtering does not lose them).
 //   - Writing is write-once (SetVars), not a force: if the program assigns the variable
 //     again on the next scan it overwrites the value - a recipe hands out initial/setpoint
 //     values, it does not pin the cell.
 #include <QDialog>
+#include <QJsonObject>
 #include <QStringList>
 
 #include "ladderapp/common/ProjectDoc.hpp"
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -43,6 +49,17 @@ public:
     // still has the last valid version). Used by the host to avoid reloading
     // the page and silently discarding them.
     bool HasUnappliedEdits() const { return m_invalid; }
+
+    // The payload for one recipe, built without any UI so the host can reuse it after a
+    // download: the project's range policy is applied, `only` (empty = all) keeps just
+    // those parameters, and each value text becomes the JSON value the device service
+    // takes (number / bool / string / `[..]` array). `error` names the first value that
+    // cannot be sent; `clamped` counts the values the policy limited.
+    static bool BuildWritePayload(const ladderapp::RecipeGroup& group,
+                                  const ladderapp::RecipeDef& recipe,
+                                  ladderapp::RecipeRangePolicy policy,
+                                  const std::vector<std::string>& only,
+                                  QJsonObject* vars, QString* error, int* clamped);
 
 signals:
     void recipesChanged(const ladderapp::RecipeConfig& cfg);
@@ -84,6 +101,7 @@ private:
     QPushButton* m_delGroup{nullptr};
     QPushButton* m_renameGroup{nullptr};
     QComboBox* m_rangePolicy{nullptr};
+    QCheckBox* m_autoActivate{nullptr};
     QComboBox* m_recipes{nullptr};
     QPushButton* m_addRecipe{nullptr};
     QPushButton* m_delRecipe{nullptr};

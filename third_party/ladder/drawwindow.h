@@ -155,7 +155,8 @@ private:
     void    ClearRegistries(int numRungs);
     void    LdReportAdvanceMismatch(int which, int expect, int actual,
                                     int gx = -1, int gy = -1);
-    void    LdReportPowMismatch(int which);
+    void    LdReportPowMismatch(int which, BOOL expect = FALSEQ,
+                                BOOL actual = FALSEQ);
     // ---- P5 包围盒（2026-10-08）：容器几何由子树推出（CODESYS Formation 同原理）----
     // LdBuildBounds：一趟递归同时产出宽（列）/高（POS_HEIGHT 行）与喂养车道结论；
     // 对拍（CountWidth/CountHeight 的并联入口）+ 并联 cell 的落笔口径都读它。
@@ -582,6 +583,10 @@ public:
     // 给出本体框（左右插入侧按它的中线判，与 BoxClickSide 同口径）。
     BOOL FeedLegAt(const QPointF &p, ElemLeaf **leaf, int *gx, int *gy,
                    BOOL *onGlyph, QRectF *glyph = nullptr) const;
+    // 腿带（符号本体以外）上的一点 → 这条腿走线上的取样点（沿本腿导线行吸附到
+    // 最近一枚登记段）。腿带比走线像素宽：点在引线端头外侧/腿带上下沿时
+    // WireSpanAt 够不着，但用户点的就是这条线（选线/起手拉线都按它判）。
+    BOOL FeedLegWireSample(const QPointF &p, QPointF *out) const;
     // 叶是不是喂养腿画出来的（是则给出它的命中几何；登记格只是把手，不等于画在
     // 的位置 —— 见 FeedLeg）。标记/预览/本体框要按画出来的几何走的地方都用它。
     const FeedLeg *FeedLegOf(const ElemLeaf *leaf) const;

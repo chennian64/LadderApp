@@ -318,28 +318,47 @@ std::uintmax_t AlarmHistoryBudgetBytes(const ladderapp::AlarmStorageConfig& s,
 void RuntimeEngine::RestoreAlarmHistory()
 {
     std::lock_guard<std::mutex> lk(alarmHistMtx_);
-    const std::string path = AlarmHistoryPath(bootDir_);
-    AlarmHistoryLoad load;
-    std::string e;
-    if (!LoadAlarmHistoryFile(path, load, &e, alarms_.Capacity())) {
-        // 历史读不出来不是装载失败（与保持区同口径）：程序照常跑，但必须留诊断，
-        // 否则"重启后报警历史没了"会变成没人知道的静默行为。
-        PushDiag(2104, kDiagWarning, kDiagSystem, "报警历史未恢复: " + e, "alarm");
-        return;
+    // 每个存储对象一个文件（对侧 DatabaseFileAlarmStorage 同形）。缺省档沿用老文件名，
+    // 所以老历史不用迁移；某个文件坏了只影响它自己那一档，别的档照常恢复。
+    std::vector<AlarmEvent> all;
+    std::size_t badLines = 0;
+    std::size_t totalLines = 0;
+    bool anyBadFile = false;
+    for (const std::string& name : alarms_.StorageNames()) {
+        AlarmHistoryLoad load;
+        std::string e;
+        const std::string path = AlarmHistoryPathFor(bootDir_, name);
+        if (!LoadAlarmHistoryFile(path, load, &e, alarms_.StorageCapacity(name))) {
+            // 历史读不出来不是装载失败（与保持区同口径）：程序照常跑，但必须留诊断，
+            // 否则"重启后报警历史没了"会变成没人知道的静默行为。
+            anyBadFile = true;
+            PushDiag(2104, kDiagWarning, kDiagSystem,
+                     "报警历史未恢复" +
+                         (name.empty() ? std::string() : "（存储「" + name + "」）") +
+                         ": " + e,
+                     "alarm");
+            continue;
+        }
+        // 文件的归属由文件名给出：记录本身不存 storage（老记录也没有这个字段）。
+        for (auto& ev : load.events) ev.storage = name;
+        all.insert(all.end(), std::make_move_iterator(load.events.begin()),
+                   std::make_move_iterator(load.events.end()));
+        badLines += load.badLines;
+        totalLines += load.totalLines;
     }
-    if (!load.events.empty()) alarms_.RestoreHistory(load.events);
-    if (load.badLines > 0) {
+    if (!all.empty()) alarms_.RestoreHistory(std::move(all));
+    if (badLines > 0) {
         // 掉电写坏最后一行是预期内的（JSONL 的意义就在这），跳过即可；但要让人
         // 知道少了几条，而不是把"历史缺一段"当成从未发生。
         PushDiag(2105, kDiagWarning, kDiagSystem,
-                 "报警历史有 " + std::to_string(load.badLines) + " 行损坏，已跳过（共 " +
-                     std::to_string(load.totalLines) + " 行）",
+                 "报警历史有 " + std::to_string(badLines) + " 行损坏，已跳过（共 " +
+                     std::to_string(totalLines) + " 行）",
                  "alarm");
     }
-    if (!load.events.empty()) {
-        Log("报警历史: 恢复 " + std::to_string(load.events.size()) + " 条记录" +
-            (load.badLines > 0 ? "（跳过 " + std::to_string(load.badLines) + " 行损坏）"
-                               : std::string()));
+    if (!anyBadFile && !all.empty()) {
+        Log("报警历史: 恢复 " + std::to_string(all.size()) + " 条记录" +
+            (badLines > 0 ? "（跳过 " + std::to_string(badLines) + " 行损坏）"
+                          : std::string()));
     }
 }
 
@@ -348,33 +367,59 @@ void RuntimeEngine::FlushAlarmHistory()
     std::lock_guard<std::mutex> lk(alarmHistMtx_);
     auto pending = alarms_.TakePendingEvents();
     if (pending.empty()) return;
-    const std::string path = AlarmHistoryPath(bootDir_);
-    std::string e;
-    if (!AppendAlarmHistoryFile(path, pending, &e)) {
-        // 落盘失败不阻断扫描：报警本身仍然有效、仍能在界面上看到。这里每批只记
-        // 一条警告，避免磁盘写保护时每拍刷屏。
-        Log("警告: 报警历史落盘失败: " + e, kLogWarning, kDiagSystem);
-        return;
+    // 按存储对象分组：一条记录只进它那一档的文件，容量与预算也各算各的。
+    std::map<std::string, std::vector<AlarmEvent>> byStorage;
+    for (auto& e : pending) {
+        const std::string storage = e.storage;
+        byStorage[storage].push_back(std::move(e));
     }
-    std::error_code ec;
-    const auto bytes = std::filesystem::file_size(path, ec);
-    if (ec) return;
-    const std::size_t cap = alarms_.Capacity();
-    if (bytes <= AlarmHistoryBudgetBytes(project_.alarms.storage, cap)) return;
-    // 压缩保留内存里现有的最近 cap 条（也是查询接口能看到的范围），
-    // 不能让"文件里有、查询里没有"变成两份不同的历史。
-    const auto snap = alarms_.Snapshot(cap);
-    if (!RewriteAlarmHistoryFile(path, snap.events, &e))
-        Log("警告: 报警历史压缩失败: " + e, kLogWarning, kDiagSystem);
+    for (auto& kv : byStorage) {
+        const std::string& storage = kv.first;
+        const std::string path = AlarmHistoryPathFor(bootDir_, storage);
+        std::string e;
+        if (!AppendAlarmHistoryFile(path, kv.second, &e)) {
+            // 落盘失败不阻断扫描：报警本身仍然有效、仍能在界面上看到。这里每批只记
+            // 一条警告，避免磁盘写保护时每拍刷屏。
+            Log("警告: 报警历史落盘失败" +
+                    (storage.empty() ? std::string() : "（存储「" + storage + "」）") +
+                    ": " + e,
+                kLogWarning, kDiagSystem);
+            continue;
+        }
+        std::error_code ec;
+        const auto bytes = std::filesystem::file_size(path, ec);
+        if (ec) continue;
+        const std::size_t cap = alarms_.StorageCapacity(storage);
+        if (bytes <= AlarmHistoryBudgetBytes(alarms_.StorageConfigOf(storage), cap)) continue;
+        // 压缩保留内存里现有的最近 cap 条（也是查询接口能看到的范围），
+        // 不能让"文件里有、查询里没有"变成两份不同的历史。只重写本档。
+        const auto snap = alarms_.Snapshot(0);
+        std::vector<AlarmEvent> mine;
+        mine.reserve(snap.events.size());
+        for (const auto& ev : snap.events)
+            if (ev.storage == storage) mine.push_back(ev);
+        if (!RewriteAlarmHistoryFile(path, mine, &e))
+            Log("警告: 报警历史压缩失败: " + e, kLogWarning, kDiagSystem);
+    }
 }
 
 void RuntimeEngine::ClearAlarmHistory()
 {
     std::lock_guard<std::mutex> lk(alarmHistMtx_);
     alarms_.ClearHistory();
-    std::string e;
-    if (!ClearAlarmHistoryFile(AlarmHistoryPath(bootDir_), &e)) {
-        Log("警告: 清除报警历史失败: " + e, kLogWarning, kDiagSystem);
+    bool failed = false;
+    std::string firstError;
+    for (const std::string& name : alarms_.StorageNames()) {
+        std::string e;
+        if (!ClearAlarmHistoryFile(AlarmHistoryPathFor(bootDir_, name), &e)) {
+            if (!failed) {
+                failed = true;
+                firstError = e;
+            }
+        }
+    }
+    if (failed) {
+        Log("警告: 清除报警历史失败: " + firstError, kLogWarning, kDiagSystem);
         return;
     }
     Log("报警历史: 已清除");
@@ -595,12 +640,22 @@ bool RuntimeEngine::SingleCycle() {
             interp_.RunUntilPause();
         }
         interp_.FlushOutputs();
+        const long long traceNowUs =
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                       std::chrono::steady_clock::now() - born_)
+                                       .count());
         // 单周期也算一个基周期：点动时同样要能看见时序。放在这里（锁内、执行完）
         // 与 DoScanCycle 同一口径 —— 否则"停着调程序"这条最常用的路径上 Trace 恒空。
-        SampleTraceLocked(static_cast<long long>(
-            std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - born_)
-                .count()));
+        SampleTraceLocked(traceNowUs);
+        // 绑定任务的通道同样要能点动时看见：一次单周期跑完了全部任务段，所以每个
+        // 任务都算激活了一次（与上面"全部任务都到期"的跑法同一条口径）。
+        if (!traces_.empty()) {
+            for (std::size_t i = 0; i < schedTasks_.size(); ++i) {
+                ++schedTasks_[i].taskCycle;
+                SampleTracesForTaskLocked(static_cast<int>(i), schedTasks_[i].taskCycle,
+                                          traceNowUs);
+            }
+        }
         // Alarms share the same position: a single-cycle jog is one complete scan,
         // so alarm conditions must be evaluated for it too. Skipping it would make
         // "stop and jog" show stale alarms while the program actually moved.

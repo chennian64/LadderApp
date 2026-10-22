@@ -121,13 +121,34 @@ void AlarmEngine::Configure(const AlarmConfig& cfg)
         }
     }
     // 文本列表按组名（小写）存一份快照；空列表不存（取词时直接回落报警名/消息）。
+    // 组引用共享对象时先解析成对象里的那张表 —— 运行期不再回看工程。
     textListsByGroup_.clear();
     for (const auto& g : cfg.groups) {
-        if (!g.textList.IsDefault())
-            textListsByGroup_[LowerAscii(TrimName(g.name))] = g.textList;
+        const AlarmTextList* list = EffectiveGroupTextList(cfg, g);
+        if (list != nullptr && !list->IsDefault())
+            textListsByGroup_[LowerAscii(TrimName(g.name))] = *list;
     }
-    // 保留上限跟着报警存储口径走（对侧把三档限制统一换算成条数交给运行库）
-    capacity_ = AlarmStorageRecords(cfg.storage, kAlarmStorageHardCap);
+    // 存储对象：每个组按引用解析成（对象名, 条数上限）。缺省档也用 "" 登记一份 ——
+    // 未分组报警与"没引用对象"的组都落在它上面。
+    storageByGroup_.clear();
+    storageCaps_.clear();
+    storageCfgs_.clear();
+    storageCaps_[""] = AlarmStorageRecords(cfg.storage, kAlarmStorageHardCap);
+    storageCfgs_[""] = cfg.storage;
+    for (const auto& g : cfg.groups) {
+        std::string name;
+        const AlarmStorageConfig sc = EffectiveGroupStorage(cfg, g, &name);
+        const std::size_t cap = AlarmStorageRecords(sc, kAlarmStorageHardCap);
+        storageByGroup_[LowerAscii(TrimName(g.name))] = name;
+        storageCaps_[name] = cap;
+        storageCfgs_[name] = sc;
+    }
+    std::size_t totalCap = 0;
+    for (const auto& kv : storageCaps_) totalCap += kv.second;
+    // 内存总量仍有顶：对侧每个存储对象一个文件，条数各算各的；我方是嵌入进程，
+    // 多对象相加不能把内存撑爆（每对象各自的上限仍按各自档位生效）。
+    capacity_ = totalCap == 0 ? kMaxEvents
+                              : std::min<std::size_t>(totalCap, kAlarmStorageHardCap);
     // 上级报警按下标解析（工程侧已校验存在、非自指、不成环）
     parentIdx_.assign(defs_.size(), -1);
     for (std::size_t i = 0; i < defs_.size(); ++i) {
@@ -149,6 +170,38 @@ std::size_t AlarmEngine::Capacity() const
 {
     std::lock_guard<std::mutex> lk(mtx_);
     return capacity_;
+}
+
+std::size_t AlarmEngine::CapOfLocked(const std::string& storage) const
+{
+    const auto it = storageCaps_.find(storage);
+    return it == storageCaps_.end() ? kMaxEvents : it->second;
+}
+
+std::size_t AlarmEngine::StorageCapacity(const std::string& name) const
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    return CapOfLocked(name);
+}
+
+AlarmStorageConfig AlarmEngine::StorageConfigOf(const std::string& name) const
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    const auto it = storageCfgs_.find(name);
+    if (it != storageCfgs_.end()) return it->second;
+    const auto def = storageCfgs_.find(std::string());
+    return def == storageCfgs_.end() ? AlarmStorageConfig{} : def->second;
+}
+
+std::vector<std::string> AlarmEngine::StorageNames() const
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    std::vector<std::string> out;
+    // 缺省档排最前：它的文件就是老文件名，老历史因此照读，不用迁移。
+    if (storageCaps_.count(std::string()) != 0) out.push_back(std::string());
+    for (const auto& kv : storageCaps_)
+        if (!kv.first.empty()) out.push_back(kv.first);
+    return out;
 }
 
 void AlarmEngine::ClearStates()
@@ -175,6 +228,11 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
     e.name = def.name;
     e.messageId = def.name;   // 主消息 ID = 报警名（文本列表行按同一个键）
     e.group = group;
+    // 归档到哪个存储对象：组引用给的名字（空 = 项目缺省档）。历史文件按它分开。
+    {
+        const auto it = storageByGroup_.find(LowerAscii(TrimName(group)));
+        e.storage = it == storageByGroup_.end() ? std::string() : it->second;
+    }
     e.message = def.message.empty() ? def.name : def.message;
     // 历史文件写的也是**缺省语言**的文本（不是报警行上的回落串）；查询时
     // Snapshot 再按请求语言用 messageId 重新取词。
@@ -188,7 +246,24 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
     e.event = event;
     e.value = value;
     events_.push_back(e);
-    while (events_.size() > capacity_) events_.pop_front();
+    // 每个存储对象各自保留：只丢这一档最旧的记录。若按全局 FIFO 丢，引用小容量
+    // 存储的组会把别的组的记录挤掉 —— 那等于容量配置没落地。
+    {
+        const std::size_t cap = CapOfLocked(e.storage);
+        std::size_t same = 0;
+        for (const auto& ev : events_)
+            if (ev.storage == e.storage) ++same;
+        for (auto it = events_.begin(); it != events_.end() && same > cap;) {
+            if (it->storage == e.storage) {
+                it = events_.erase(it);
+                --same;
+            } else {
+                ++it;
+            }
+        }
+    }
+    // 内存总量的硬顶（多个存储对象相加不能无界；每对象的档位仍各自生效）
+    while (events_.size() > kAlarmStorageHardCap) events_.pop_front();
     // 归档由类决定（对侧 Archiving 就是"这条报警进不进报警存储"）。不归档的仍在
     // 查询环形里，界面上看得到 —— 只是不进那个要跨重启活下来的文件。
     // 落盘队列同样封顶：调用方若长时间不取（单测直接驱动引擎、或落盘一直失败），
@@ -426,10 +501,23 @@ void AlarmEngine::RestoreHistory(std::vector<AlarmEvent> events)
     // 稳定排序保证同 seq 时保持原有先后。
     std::stable_sort(events.begin(), events.end(),
                      [](const AlarmEvent& a, const AlarmEvent& b) { return a.seq < b.seq; });
-    if (events.size() > capacity_)
-        events.erase(events.begin(), events.end() - static_cast<std::ptrdiff_t>(capacity_));
-    events_.assign(std::make_move_iterator(events.begin()),
-                   std::make_move_iterator(events.end()));
+    // 每个存储对象各自保留最近 cap 条（文件可能被手工合并过，不能只信条数），
+    // 再套一层内存硬顶。倒着扫、每档数够就停 —— 与运行期 Push 的丢法方向一致。
+    std::map<std::string, std::size_t> keptPerStorage;
+    std::vector<AlarmEvent> kept;
+    kept.reserve(events.size());
+    for (auto it = events.rbegin(); it != events.rend(); ++it) {
+        const std::size_t cap = CapOfLocked(it->storage);
+        std::size_t& n = keptPerStorage[it->storage];
+        if (n >= cap) continue;
+        ++n;
+        kept.push_back(std::move(*it));
+    }
+    std::reverse(kept.begin(), kept.end());
+    if (kept.size() > kAlarmStorageHardCap)
+        kept.erase(kept.begin(), kept.end() - static_cast<std::ptrdiff_t>(kAlarmStorageHardCap));
+    events_.assign(std::make_move_iterator(kept.begin()),
+                   std::make_move_iterator(kept.end()));
     pending_.clear();   // 从文件读回来的记录不该被当成"新事件"再写一遍
     std::uint64_t maxSeq = 0;
     for (const auto& e : events_) maxSeq = std::max(maxSeq, e.seq);
@@ -454,12 +542,21 @@ AlarmSnapshot AlarmEngine::Snapshot(std::size_t maxEvents,
     s.configured = int(defs_.size());
     // 文本列表取词：配置里有列表才翻；没有列表的报警保持 AlarmDef::message（老工程
     // 的字节与显示都不变）。事件也走同一条路，所以历史能跟着当前语言翻。
+    // defMessages / e.messages 是"主消息 + 附加消息"的完整一列，界面要显示多消息时用；
+    // message 仍是主消息（老上位机只认这个字段）。
+    s.defMessages.assign(s.defs.size(), std::vector<std::string>());
     for (std::size_t i = 0; i < s.defs.size(); ++i) {
         const std::string group = i < groupOf_.size() ? groupOf_[i] : std::string();
         const auto it = textListsByGroup_.find(LowerAscii(TrimName(group)));
-        if (it == textListsByGroup_.end()) continue;
+        if (it == textListsByGroup_.end()) {
+            s.defMessages[i] = {s.defs[i].message.empty() ? s.defs[i].name
+                                                          : s.defs[i].message};
+            continue;
+        }
         s.defs[i].message =
             LocalizedAlarmText(it->second, s.defs[i].name, s.defs[i].message, language);
+        s.defMessages[i] = LocalizedAlarmMessages(it->second, s.defs[i].name,
+                                                  s.defs[i].message, language);
     }
     for (const auto& st : states_) {
         if (st.active) ++s.active;
@@ -469,10 +566,17 @@ AlarmSnapshot AlarmEngine::Snapshot(std::size_t maxEvents,
         maxEvents == 0 ? events_.size() : std::min<std::size_t>(maxEvents, events_.size());
     s.events.assign(events_.end() - static_cast<std::ptrdiff_t>(take), events_.end());
     for (auto& e : s.events) {
-        if (e.messageId.empty()) continue;
+        if (e.messageId.empty()) {
+            e.messages = {e.message};
+            continue;
+        }
         const auto it = textListsByGroup_.find(LowerAscii(TrimName(e.group)));
-        if (it == textListsByGroup_.end()) continue;
+        if (it == textListsByGroup_.end()) {
+            e.messages = {e.message};
+            continue;
+        }
         e.message = LocalizedAlarmText(it->second, e.messageId, e.message, language);
+        e.messages = LocalizedAlarmMessages(it->second, e.messageId, e.message, language);
     }
     return s;
 }
