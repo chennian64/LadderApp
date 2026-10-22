@@ -156,6 +156,19 @@ constexpr int MNU_BRANCH_MOVE_DOWN = 0x139;       // 支路下移
 constexpr int MNU_BOX_TOGGLE_EN_ENO = 0x13A;      // 增删选中方块的 EN/ENO 修饰符
 // CODESYS 的 Ladder > Set Output Connection（Ctrl+W）：选"哪个输出引脚是输出线"
 constexpr int MNU_SET_OUTPUT_CONN = 0x13B;        // 选输出连接引脚（仅 ST_CALL 调用盒）
+// CODESYS 工具箱的 ContactParallelNegated（并联常闭触点）：与 0x123 同一条
+// InsertBranchHere，只把 negated 标志置真。菜单里没有这条 —— CODESYS 的 LD/FBD
+// 菜单同样只有不取反的上下两个，入口只在工具箱（取反仍可用 Negate 二次操作）。
+constexpr int MNU_INSERT_PARALLEL_CONTACT_DOWN_N = 0x13C; // 插入并联下触点（常闭）
+// CODESYS 工具箱里 AND/OR/ADD 各有"三输入"的独立条目（NWLToolBoxItem.cs 的
+// And3/Or3/Add3）。元件本身是同一个可扩展输入框（ElemMath::extraCount），
+// 这三条只是"插入时就带一个额外输入行"的入口 —— 落地后与点框边的 [+] 完全等价。
+constexpr int MNU_INSERT_AND3 = 0x13D;
+constexpr int MNU_INSERT_OR3 = 0x13E;
+constexpr int MNU_INSERT_ADD3 = 0x13F;
+// 类型转换框（CODESYS 工具箱 ConversionBox；LD/FBD 菜单里没有这一条，入口只在
+// 工具箱与右键"插入指令"目录 —— 对侧同样只从工具箱进）
+constexpr int MNU_INSERT_CONV = 0x140;
 
 constexpr int MNU_MCU_SETTINGS = 0x50;
 constexpr int MNU_PROCESSOR_0 = 0xa0;
@@ -261,6 +274,14 @@ constexpr int ELEM_RS = 0x43;
 constexpr int ELEM_JMP = 0x44;
 constexpr int ELEM_LBL = 0x45;
 constexpr int ELEM_RET = 0x46;
+// 类型转换框（CODESYS 工具箱的 ConversionBox）。对侧不是独立元件：它把框的
+// 类型名写成 "<源>_TO_<目标>"（NWLEditor.ProcessConversionBox），走普通 InsertBox。
+// 我方元件只存源/目标两个类型名，框体标题由它们拼出，产码直接发共享 IR 的转换
+// Op（INT_ITOR / INT_RTOI / INT_ZEXT / INT_SEXT / 字符串与时间族那几个）。
+// 之所以不照抄"名字即代码"：LD 编译器（ladder.dll）不链 stengine，认不出
+// ParseIecConvName 的拼法；把类型拆成两个字段，判据只有一张静态表（IEC 基本
+// 类型是固定事实，不随工程漂移）。
+constexpr int ELEM_CONV = 0x47;
 #define CASE_LEAF \
         case ELEM_PLACEHOLDER: \
         case ELEM_COMMENT: \
@@ -308,6 +329,7 @@ constexpr int ELEM_RET = 0x46;
         case ELEM_SERVO_STOP: \
         case ELEM_ST_CALL: \
         case ELEM_RS: \
+        case ELEM_CONV: \
         case ELEM_JMP: \
         case ELEM_LBL: \
         case ELEM_RET:
@@ -488,6 +510,59 @@ struct ElemRS {
     int     noEN;           // 1 = without EN/ENO variant (CODESYS box modifier)
 };
 
+// ELEM_CONV：类型转换框。in/out 是引脚实参（IN / OUT），src/dst 是 IEC 基本
+// 类型名（"BOOL"/"INT"/"REAL"/"STRING"…，大写、取自 LdConvType 那张静态表）。
+// 框体标题由两者拼成 "<SRC>_TO_<DST>"，与 CODESYS 画出来的名字一致。
+// 空 in 且没有喂养支路 = 没填，编译期报错（同 MOVE 的空操作数口径）。
+struct ElemConv {
+    char    in[MAX_NAME_LEN];
+    char    out[MAX_NAME_LEN];
+    char    src[MAX_NAME_LEN];
+    char    dst[MAX_NAME_LEN];
+    int     noEN;           // 1 = without EN/ENO variant (CODESYS box modifier)
+};
+
+// ELEM_CONV 的类型表：IEC 61131-3 基本类型。转换框对话框只列这一张，产码只认它。
+// 名字与 stengine 的 StBasicTypes 是同一组，但 ladder.dll 不链 stengine —— 这张表
+// 是**静态语言事实**（位宽/符号性不随工程变），不是会漂移的第二张工程表。
+// kind: 0 = 有符号整数 / 1 = 无符号整数·位串 / 2 = 实型 / 3 = BOOL /
+//       4 = 字符串（bits 无意义）/ 5 = 日期时间族（int64 存毫秒）
+struct LdConvType { const char *name; int bits; int kind; };
+
+static inline const LdConvType *LdConvTypes(int *count)
+{
+    static const LdConvType kTypes[] = {
+        { "BOOL",   1, 3 }, { "SINT",   8, 0 }, { "INT",   16, 0 }, { "DINT",  32, 0 },
+        { "LINT",  64, 0 }, { "USINT",  8, 1 }, { "UINT",  16, 1 }, { "UDINT", 32, 1 },
+        { "ULINT", 64, 1 }, { "BYTE",   8, 1 }, { "WORD",  16, 1 }, { "DWORD", 32, 1 },
+        { "LWORD", 64, 1 }, { "REAL",  32, 2 }, { "LREAL", 64, 2 },
+        { "STRING", 0, 4 }, { "WSTRING", 0, 4 },
+        { "TIME",  64, 5 }, { "DATE",  64, 5 }, { "TOD",  64, 5 }, { "DT",    64, 5 },
+    };
+    if(count) *count = int(sizeof(kTypes) / sizeof(kTypes[0]));
+    return kTypes;
+}
+
+static inline const LdConvType *LdConvTypeOf(const char *name)
+{
+    if(name == nullptr || name[0] == '\0') return nullptr;
+    int n = 0;
+    const LdConvType *t = LdConvTypes(&n);
+    for(int i = 0; i < n; i++) {
+        const char *a = t[i].name;
+        const char *b = name;
+        // IEC 标识符大小写不敏感（与 IntUtil::FindDeclaredType 同口径），
+        // 但落盘/显示一律用表里的大写拼法
+        for(;; a++, b++) {
+            const char ca = (*a >= 'a' && *a <= 'z') ? char(*a - 'a' + 'A') : *a;
+            const char cb = (*b >= 'a' && *b <= 'z') ? char(*b - 'a' + 'A') : *b;
+            if(ca != cb) break;
+            if(ca == '\0') return &t[i];
+        }
+    }
+    return nullptr;
+}
+
 // ELEM_JMP / ELEM_LBL：跳转线圈与标签共用一个名字字段（标签名，如 "L1"）；
 // ELEM_RET 无操作数（name 留空）。
 struct ElemJmp {
@@ -559,6 +634,7 @@ struct ElemLeaf {
         ElemStCall          stCall;
         ElemRS              rs;
         ElemOneShot         oneShot;
+        ElemConv            conv;
         ElemJmp             jmp;
     }       d;
     // B-4: element-level breakpoint (CODESYS BreakPointList hangs breakpoints
@@ -834,6 +910,11 @@ struct StCallPouInfo {
     QString doc;                                   // 文档面板正文
     QString version;                               // "初始"列：库, 版本 (厂商)
     int     insertCmd = 0;   // 非 0：内置元件，落地走 ProcessMenu；0：ST 调用盒
+    // 该名字在运行时/链接期真的能解析成 POU（工程 POU、内置库 POU、stengine
+    // 内建函数）。insertCmd != 0 且这里为 false = 只有专属梯形图元件（ADD/
+    // MOVE/CONV/RE/FE…），名字查不到 —— ST_CALL 的 POU 下拉必须滤掉，否则
+    // 用户选中后只会得到一条链接期"查无此 POU"。
+    bool    callable = false;
     // Project-owned POU (not an imported library): the "POU" category and its
     // filtering key off this data anchor, NOT the library text (that is
     // tr("Project POUs"), which follows the UI language - matching on it in
@@ -859,6 +940,9 @@ public:
     // 对话框不再收/回 eno 实参：ENO 在 LD 里就是能量出线（$rung_top），
     // 没有可落地的独立存储位。理由见上面 ElemMove 上方的说明。
     static void ShowMoveDialog(char *dest, char *src);
+    // 类型转换框：只挑源/目标类型与两个操作数；EN/ENO 的有无在插入时就定了
+    // （与 MOVE 同口径，见 AddConv 里的 IsInsertWithoutEn）
+    static void ShowConvDialog(char *src, char *dst, char *in, char *out);
     static void ShowRsDialog(char *set, char *reset, char *q, char *name,
                              BOOL noEn = FALSEQ);
     static void ShowCmpDialog(int which, char *op1, char *op2);
@@ -992,6 +1076,33 @@ static inline BOOL BoxFirstPinOnRung(int which, const ElemLeaf *leaf)
     return FALSEQ;
 }
 
+// Pointer to the per-family noEN flag, or nullptr when the element has no such
+// modifier. Single source of truth: BoxNoEn / BoxEnPinIsGate here and
+// Circuit::NoEnStateOf / ToggleSelectedNoEn all read through this switch, so the
+// applicability list cannot drift between drawing and the menu command.
+static inline const int *BoxNoEnField(int which, const ElemLeaf *leaf)
+{
+    if(leaf == nullptr) return nullptr;
+    switch(which) {
+        case ELEM_RS:            return &leaf->d.rs.noEN;
+        case ELEM_RES:           return &leaf->d.reset.noEN;
+        case ELEM_MOVE:          return &leaf->d.move.noEN;
+        case ELEM_CONV:          return &leaf->d.conv.noEN;
+        case ELEM_RANGE:         return &leaf->d.range.noEN;
+        case ELEM_LOOK_UP_TABLE: return &leaf->d.lookUpTable.noEN;
+        case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
+        case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ:
+            return &leaf->d.cmp.noEN;
+        case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
+        case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
+        case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
+        case ELEM_NOT: case ELEM_NEG:
+            return &leaf->d.math.noEN;
+        default:
+            return nullptr;
+    }
+}
+
 // Block inserted "without EN/ENO": the whole EN/ENO row disappears. The noEN flag
 // is spread across the per-family element structs (ElemRs/ElemReset/ElemMove/
 // ElemRange/ElemLookUpTable/ElemCompare/ElemMath); this collapses it into a single
@@ -999,26 +1110,10 @@ static inline BOOL BoxFirstPinOnRung(int which, const ElemLeaf *leaf)
 static inline BOOL BoxNoEn(int which, const ElemLeaf *leaf)
 {
     if(leaf == nullptr) return FALSEQ;
-    switch(which) {
-        case ELEM_RS:            return leaf->d.rs.noEN        ? TRUEQ : FALSEQ;
-        // R_TRIG / F_TRIG 固定无 EN/ENO（CODESYS 默认形态，CLK 顶梯级行）
-        case ELEM_ONE_SHOT_RISING:
-        case ELEM_ONE_SHOT_FALLING: return TRUEQ;
-        case ELEM_RES:           return leaf->d.reset.noEN     ? TRUEQ : FALSEQ;
-        case ELEM_MOVE:          return leaf->d.move.noEN      ? TRUEQ : FALSEQ;
-        case ELEM_RANGE:         return leaf->d.range.noEN     ? TRUEQ : FALSEQ;
-        case ELEM_LOOK_UP_TABLE: return leaf->d.lookUpTable.noEN ? TRUEQ : FALSEQ;
-        case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
-        case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ:
-            return leaf->d.cmp.noEN ? TRUEQ : FALSEQ;
-        case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
-        case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
-        case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
-        case ELEM_NOT: case ELEM_NEG:
-            return leaf->d.math.noEN ? TRUEQ : FALSEQ;
-        default:
-            return FALSEQ;
-    }
+    // R_TRIG / F_TRIG 固定无 EN/ENO（CODESYS 默认形态，CLK 顶梯级行）
+    if(which == ELEM_ONE_SHOT_RISING || which == ELEM_ONE_SHOT_FALLING) return TRUEQ;
+    const int *p = BoxNoEnField(which, leaf);
+    return (p != nullptr && *p) ? TRUEQ : FALSEQ;
 }
 
 // Does this box have any BOOL output pin -- i.e. **should a rung power wire be
@@ -1057,6 +1152,7 @@ static inline BOOL BoxHasBoolOutput(int which, const ElemLeaf *leaf)
         // Only ENO is a BOOL output; removing EN/ENO leaves none
         case ELEM_RES:
         case ELEM_MOVE:
+        case ELEM_CONV:
         case ELEM_RANGE:
         case ELEM_LOOK_UP_TABLE:
         case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
@@ -1087,21 +1183,12 @@ static inline BOOL BoxHasBoolOutput(int which, const ElemLeaf *leaf)
 static inline BOOL BoxEnPinIsGate(int which, const ElemLeaf *leaf)
 {
     if(leaf == nullptr) return FALSEQ;
-    switch(which) {
-        case ELEM_RS: case ELEM_RES: case ELEM_MOVE: case ELEM_RANGE:
-        case ELEM_LOOK_UP_TABLE:
-        case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
-        case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ:
-        case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
-        case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
-        case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
-        case ELEM_NOT: case ELEM_NEG:
-            return BoxNoEn(which, leaf) ? FALSEQ : TRUEQ;
-        case ELEM_ST_CALL:
-            return TRUEQ;
-        default:
-            return FALSEQ;
-    }
+    // Pin table comes from the catalog with no type info: always gated
+    if(which == ELEM_ST_CALL) return TRUEQ;
+    // R_TRIG / F_TRIG row 0 is CLK, a functional input, not a gate
+    if(which == ELEM_ONE_SHOT_RISING || which == ELEM_ONE_SHOT_FALLING) return FALSEQ;
+    const int *p = BoxNoEnField(which, leaf);
+    return (p != nullptr && !*p) ? TRUEQ : FALSEQ;
 }
 
 // 该指令盒的位输入引脚表（行 0 之后）。返回条数（可 > maxOut，此时只计数）
@@ -1193,6 +1280,8 @@ static inline char *BoxTextField(int which, ElemLeaf *leaf, int kind, int idx)
                 return (idx == 1) ? leaf->d.reset.name : nullptr;    // VAR
             case ELEM_MOVE:
                 return (idx == 1) ? leaf->d.move.src : nullptr;      // IN
+            case ELEM_CONV:
+                return (idx == 1) ? leaf->d.conv.in : nullptr;       // IN
             case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
             case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ:
                 return (idx == 1) ? leaf->d.cmp.op1
@@ -1241,6 +1330,8 @@ static inline char *BoxTextField(int which, ElemLeaf *leaf, int kind, int idx)
                 return (idx == 1) ? leaf->d.rs.q : nullptr;          // Q
             case ELEM_MOVE:
                 return (idx == 1) ? leaf->d.move.dest : nullptr;     // OUT
+            case ELEM_CONV:
+                return (idx == 1) ? leaf->d.conv.out : nullptr;      // OUT
             case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV:
             case ELEM_MOD: case ELEM_SHL: case ELEM_SHR: case ELEM_ROL:
             case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
@@ -1302,6 +1393,10 @@ static inline int BoxOperandHint(int which, int kind, int idx)
             return idx == 1 ? LD_OPER_HINT_NUM : -1;               // PT / PV
         case ELEM_MOVE:
             return LD_OPER_HINT_NUM;                               // IN / OUT
+        case ELEM_CONV:
+            // IN/OUT 的类型由转换的源/目标决定，本函数拿不到叶（只有 which/kind/idx）。
+            // 取 NUM 而不是 ANY：绝大多数转换是数值族，ANY 会按 BOOL 兜底声明。
+            return LD_OPER_HINT_NUM;
         case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
         case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ:
             return LD_OPER_HINT_NUM;                               // the two compared sides

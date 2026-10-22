@@ -3,6 +3,8 @@
 #include <initializer_list>
 
 #include "maincontrols.h"   // StCallPouInfo / StCallParamInfo + MNU_* 命令码
+#include "ladderapp/common/IecLib.hpp"     // FindLibraryPou：这条名字真能链接吗
+#include "ladderapp/common/IecExtLib.hpp"  // 扩展库同一问题（与 FbdPouCallables 同口径）
 
 namespace {
 
@@ -16,6 +18,19 @@ QString Origin(const char* lib)
              QString::fromLatin1(kVendor), QObject::tr("built in"));
 }
 
+// 静态目录里的条目有两种：有专属梯形图元件的（insertCmd != 0）和以 ST 调用盒
+// 落地的（insertCmd == 0）。前者未必能作为 POU 调用 —— ADD/MOVE/CONV/RE/FE 只在
+// 画布/产码里有实现，运行时没有同名 POU。只有内置库（标准/扩展/运动）里的同名
+// 条目才是真能链接的（RS/SR/TON/TP…）。这个判据同时被 FBD 插入目录与 ST_CALL
+// 对话框使用，写在目录源头一次，避免两处各判一套。
+bool NameIsCompilablePou(const char* name)
+{
+    if(ladderapp::FindLibraryPou(name) != nullptr) return true;
+    for(const auto& p : ladderapp::IecExtensionLibrary())
+        if(p.name == name) return true;
+    return false;
+}
+
 StCallPouInfo entry(const char* lib, const char* group, const char* name,
                     bool fb, int cmd, const QString& doc,
                     std::initializer_list<StCallParamInfo> params)
@@ -26,6 +41,7 @@ StCallPouInfo entry(const char* lib, const char* group, const char* name,
     e.name = QString::fromLatin1(name);
     e.isFunctionBlock = fb;
     e.insertCmd = cmd;
+    e.callable = (cmd == 0) || NameIsCompilablePou(name);
     e.doc = doc;
     e.version = Origin(lib);
     for(const StCallParamInfo& p : params) {
@@ -191,6 +207,12 @@ QList<StCallPouInfo> StandardLibraryCatalog()
     c << entry("Standard", "Miscellaneous", "MOVE", false, MNU_INSERT_MOV,
                QObject::tr("把 IN 拷到 OUT（并返回 OUT）。"),
                {In("IN", "INT"), Out("OUT", "INT")});
+    // CODESYS 的 ConversionBox：源/目标类型在插入后双击框体选，所以目录里只给
+    // "类型转换"这一条，引脚名与落地后的框体一致（EN/IN、ENO/OUT）。
+    c << entry("Standard", "Conversion", "CONV", false, MNU_INSERT_CONV,
+               QObject::tr("类型转换框：把 IN 按目标类型转换后写入 OUT"
+                           "（插入后双击框体选择源/目标类型）。"),
+               {In("IN", "ANY"), Out("OUT", "ANY")});
 
     // ---- stengine 认识、但没有专属梯形图元件的内建函数：落地为 ST_CALL 盒 ----
     struct FnRow { const char* n; const char* group; const char* doc; };

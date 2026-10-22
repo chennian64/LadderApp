@@ -81,6 +81,7 @@
 #include "RetainVarsDialog.h"
 #include "SymbolConfigDialog.h"
 #include "AlarmConfigDialog.h"
+#include "AlarmTextListDialog.h"   // 共享文本列表对象（工程树节点直接打开）
 #include "RecipeDialog.h"
 #include "VisualizationDialog.h"
 #include "CrossRef.h"
@@ -2037,6 +2038,42 @@ EditorWindow::EditorWindow()
             this, &EditorWindow::openSymbolsTab);
     connect(m_explorer, &ProjectExplorer::alarmsRequested,
             this, &EditorWindow::openAlarmsTab);
+    // 共享文本列表对象：直接从树上打开那一份（组按引用共享，不需要先进报警配置页）。
+    connect(m_explorer, &ProjectExplorer::alarmTextListRequested, this,
+            [this](const QString& name) {
+                int at = -1;
+                for (std::size_t i = 0; i < m_doc.alarms.textLists.size(); ++i) {
+                    if (QString::fromStdString(m_doc.alarms.textLists[i].name)
+                            .compare(name, Qt::CaseInsensitive) == 0) {
+                        at = static_cast<int>(i);
+                        break;
+                    }
+                }
+                if (at < 0) return;
+                QStringList alarms;
+                for (const auto& a : m_doc.alarms.FlatAlarms())
+                    alarms << QString::fromStdString(a.name);
+                AlarmTextListDialog dlg(tr("共享对象"), m_doc.alarms.textLists[at].list,
+                                        alarms, this, name);
+                if (dlg.exec() != QDialog::Accepted) return;
+                if (dlg.ObjectName().isEmpty()) {
+                    // 共享对象不能"改成内嵌"：那会把引用它的组都断掉，语义太隐晦。
+                    QMessageBox::warning(
+                        this, tr("共享文本列表"),
+                        tr("共享对象的对象名不能清空。要改回组内嵌，请在报警配置页"
+                           "把该组的文本列表选回「（内嵌）」。"));
+                    return;
+                }
+                std::string why;
+                if (!ladderapp::ValidateAlarmTextList(dlg.TextList(), why)) {
+                    QMessageBox::warning(this, tr("共享文本列表"),
+                                         tr("未写入：%1").arg(QString::fromStdString(why)));
+                    return;
+                }
+                m_doc.alarms.textLists[std::size_t(at)].list = dlg.TextList();
+                setDirty(true);
+                if (m_explorer != nullptr) m_explorer->Rebuild(m_doc);
+            });
     connect(m_explorer, &ProjectExplorer::recipesRequested,
             this, &EditorWindow::openRecipesTab);
     connect(m_explorer, &ProjectExplorer::visualizationRequested,
@@ -5977,16 +6014,89 @@ DeviceManager* EditorWindow::ensureDeviceManager()
         // the page only asks for it.
         connect(m_devicePage, &DeviceManager::scanRequested, this,
                 &EditorWindow::scanDevices);
-        // Trace 定义属于应用、随工程保存：页面向宿主取当前配置，并在「应用配置」时
-        // 写回 m_doc。闭包读 m_doc 而不是拷贝，换工程/切应用后不需要重新接线。
+        // Write the active recipe once after a successful download. CODESYS has no such
+        // switch - its download only pushes the recipe *files*, and loading values into
+        // variables stays a runtime command - so this is an explicit product option,
+        // off by default (see RecipeConfig::autoActivateOnDownload). It is a write, not
+        // a force: the program may overwrite the values on the next scan.
+        connect(m_devicePage, &DeviceManager::downloadFinished, this,
+                [this](bool ok, const QString&) {
+                    if (!ok) return;
+                    const ladderapp::RecipeConfig& cfg = m_doc.recipes;
+                    if (!cfg.autoActivateOnDownload) return;
+                    const int gi =
+                        ladderapp::FindRecipeGroupIndex(cfg, cfg.activeGroup);
+                    if (gi < 0) {
+                        m_msgs->AddMessage(
+                            MessagePanel::Warning,
+                            tr("下载后自动写配方：没有选中的配方组，未写入"));
+                        return;
+                    }
+                    const ladderapp::RecipeGroup& g = cfg.groups[std::size_t(gi)];
+                    const int ri = ladderapp::FindRecipeIndex(g, cfg.active);
+                    if (ri < 0) {
+                        m_msgs->AddMessage(
+                            MessagePanel::Warning,
+                            tr("下载后自动写配方：配方组「%1」里没有选中的配方，未写入")
+                                .arg(QString::fromStdString(g.name)));
+                        return;
+                    }
+                    QJsonObject vars;
+                    QString why;
+                    int clamped = 0;
+                    const ladderapp::RecipeDef& recipe =
+                        g.recipes[std::size_t(ri)];
+                    if (!RecipeDialog::BuildWritePayload(g, recipe, cfg.rangePolicy, {},
+                                                         &vars, &why, &clamped)) {
+                        m_msgs->AddMessage(
+                            MessagePanel::Error,
+                            tr("下载后自动写配方「%1」失败：%2")
+                                .arg(QString::fromStdString(recipe.name), why));
+                        return;
+                    }
+                    const QString recipeName =
+                        QString::fromStdString(recipe.name);
+                    const int count = vars.size();
+                    m_devicePage->RequestSetVars(
+                        vars, [this, recipeName, clamped, count](
+                                  bool wrote, const QString& note) {
+                            if (!wrote) {
+                                m_msgs->AddMessage(
+                                    MessagePanel::Error,
+                                    tr("下载后自动写配方「%1」失败：%2")
+                                        .arg(recipeName, note));
+                                return;
+                            }
+                            m_msgs->AddMessage(
+                                MessagePanel::Info,
+                                tr("下载后已写入配方「%1」（%2 个参数%3）")
+                                    .arg(recipeName)
+                                    .arg(count)
+                                    .arg(clamped > 0
+                                             ? tr("，%1 个值按范围限制")
+                                                   .arg(clamped)
+                                             : QString()));
+                        });
+                });
+        // Trace 定义属于应用、随工程保存：页面向宿主取当前对象表，并在「应用配置」
+        // 时写回 m_doc。闭包读 m_doc 而不是拷贝，换工程/切应用后不需要重新接线。
+        // 一个应用可以有多个具名对象（对侧也是 Application 下多个 Trace 节点）。
         m_devicePage->SetTraceSettingsProvider(
-            [this] { return m_doc.trace; });
-        m_devicePage->SetTraceSettingsSaver([this](const ladderapp::TraceSettings& s) {
-            m_doc.trace = s;
-            setDirty(true);
-            // The tree label carries the sampled-variable count; keep it in step with
-            // the object the user just applied (even while offline).
-            if (m_explorer != nullptr) m_explorer->Rebuild(m_doc);
+            [this] { return m_doc.traces; });
+        m_devicePage->SetTraceSettingsSaver(
+            [this](const std::vector<ladderapp::TraceSettings>& list) {
+                m_doc.traces = list;
+                setDirty(true);
+                // The tree carries one node per object (and a variable count); keep it in
+                // step with what the user just applied (even while offline).
+                if (m_explorer != nullptr) m_explorer->Rebuild(m_doc);
+            });
+        // 绑定任务的下拉：任务表是工程的，页面不再维护第二份。
+        m_devicePage->SetTraceTasksProvider([this] {
+            std::vector<std::string> names;
+            names.reserve(m_doc.tasks.size());
+            for (const auto& t : m_doc.tasks) names.push_back(t.name);
+            return names;
         });
     }
     return m_devicePage;
@@ -10546,6 +10656,7 @@ void EditorWindow::refreshStSupport()
                 StCallPouInfo info;
                 info.name = QString::fromStdString(p.name);
                 info.isFunctionBlock = (p.kind == ladderapp::PouKind::FunctionBlock);
+                info.callable = true;   // 工程自己的 POU：装载期内联，能链接
                 if (info.isFunctionBlock) {
                     for (const auto& v : b.inputs)
                         info.inputs << QString::fromStdString(v);
@@ -10631,6 +10742,7 @@ void EditorWindow::refreshStSupport()
             StCallPouInfo info;
             info.name = flat;
             info.isFunctionBlock = false;
+            info.callable = true;       // 工程 POU 展平后的成员方法/函数
             const auto toParam = [](const ladderapp::StParamInfo& p) {
                 StCallParamInfo q;
                 q.name = QString::fromStdString(p.name);
@@ -10835,6 +10947,7 @@ void EditorWindow::refreshStSupport()
                 StCallPouInfo info;
                 info.name = n;
                 info.isFunctionBlock = (p.kind == ladderapp::PouKind::FunctionBlock);
+                info.callable = true;   // 内置库 POU：装载期先编库，能链接
                 for (const auto& v : ladderapp::ParseStDecls(p.text).vars) {
                     StCallParamInfo q;
                     q.name = QString::fromStdString(v.name);

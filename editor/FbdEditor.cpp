@@ -33,8 +33,6 @@
 #include <cmath>
 
 #include "ladderapp/iec/FbdModel.hpp"
-#include "ladderapp/common/IecLib.hpp"   // IecStandardLibrary (checks whether a name is a real POU in the library)
-#include "ladderapp/common/IecExtLib.hpp" // IecExtensionLibrary (same question, for the extension-instruction set)
 #include "SceneKeepOut.h"   // 打印分幅的保留区矩形（RenderFullCanvas）
 #include "ladderapp/common/IrModel.hpp"  // ShortestRealText（实型常量的显示文本）
 #include "ladderapp/common/TimeText.hpp"  // ParseTimeText（常量节点里的时长字面量）
@@ -3828,25 +3826,14 @@ void FbdEditor::SetNameGate(FbdScene::NameGate gate)
 
 // Catalog entries insertable as POU blocks; the criterion lives in this one function (canvas and
 // --selftest share it):
-//   - insertCmd==0 -- inherently an ST call box
-//   - insertCmd!=0 but the name is a real FB in the built-in library and FBD has no built-in block
-//     of that type -- the classic case is RS: the static catalog attaches the LD-only insert
-//     command (MNU_INSERT_RS) to it, and EditorWindow de-dupes library POUs by name (seen), so
-//     the linkable RS from the library is shadowed by that LD entry -- SR inserts in FBD while RS
-//     does not, although CODESYS' FBD palette treats the two bistable blocks as equal.
-// Still excluded: TON/TOF/CTU/CTD/R_TRIG/F_TRIG (FBD already has built-in forms; a second entry
-// would only confuse which one is inserted) and RE/FE/LIMIT -- LD-element-only with no such POU
-// in the library -- which would fail to link at compile time if inserted.
+//   - callable -- insertCmd==0 (inherently an ST call box) or a name that really exists in a
+//     built-in library. The static catalog computes this at its source (StandardLibrary.cpp),
+//     so RS (LD insert command, but a real library FB) is in while MOVE/CONV/RE/FE are out --
+//     those would fail to link at compile time if inserted.
+// Still excluded: TON/TOF/CTU/CTD/R_TRIG/F_TRIG -- FBD already has built-in forms, and a second
+// entry would only confuse which one is inserted.
 QList<StCallPouInfo> FbdPouCallables(const QList<StCallPouInfo>& cat)
 {
-    const auto& stdLib = ladderapp::IecStandardLibrary();
-    const auto& extLib = ladderapp::IecExtensionLibrary();
-    auto isLibraryPou = [&stdLib, &extLib](const QString& n) {
-        for (const auto* lib : { &stdLib, &extLib })
-            for (const auto& p : *lib)
-                if (QString::fromStdString(p.name) == n) return true;
-        return false;
-    };
     QList<StCallPouInfo> out;
     for (const auto& e : cat) {
         // 有内建块形态的名字一律不进这张表：工具栏下拉已经能插它们，再列一遍＝
@@ -3855,8 +3842,7 @@ QList<StCallPouInfo> FbdPouCallables(const QList<StCallPouInfo>& cat)
         // 判断排除了，但标准库把 MIN/MAX 登记成 insertCmd==0 的函数（"无专属梯形图
         // 元件 → 以 ST 调用盒落地"），它们现在也是内建块 —— 判据提上来一起盖住。
         if (ladderapp::FbdFindBlock(e.name.toStdString()) != nullptr) continue;
-        if (e.insertCmd == 0) { out.push_back(e); continue; }
-        if (isLibraryPou(e.name)) out.push_back(e);
+        if (e.callable) out.push_back(e);
     }
     return out;
 }

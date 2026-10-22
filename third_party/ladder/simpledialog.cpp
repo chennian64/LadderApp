@@ -1003,7 +1003,13 @@ BOOL Dialogs::ShowServoDialog(int *which, ElemLeaf *l)
 //-----------------------------------------------------------------------------
 BOOL Dialogs::ShowStCallDialog(ElemLeaf *l)
 {
-    QList<StCallPouInfo> catalog = EditorServices::GetStCallCatalog();
+    // 只列**能作为 POU 调用**的条目：目录里还有"有专属梯形图元件、运行时没有
+    // 同名 POU"的条目（ADD/MOVE/CONV/RE/FE…，callable == false）。它们进这个
+    // 下拉只会让用户选到一个链接期"查无此 POU"的名字 —— 插入入口在工具箱，
+    // 不该在这里再出现一次。
+    QList<StCallPouInfo> catalog;
+    for(const StCallPouInfo& e : EditorServices::GetStCallCatalog())
+        if(e.callable) catalog << e;
     if(catalog.isEmpty()) {
         UiPort::MessageBoxQ(QObject::tr("无可调用的 POU：请先在 ST 编辑器中定义并保存 "
             "FUNCTION_BLOCK / FUNCTION，再配置 ST_CALL。"),
@@ -1242,4 +1248,83 @@ BOOL Dialogs::ShowStCallOutPinDialog(const QStringList &pins, int cur, int *out)
     delete grid;
     delete dlg;
     return RetVal;
+}
+
+//-----------------------------------------------------------------------------
+// 类型转换框（CODESYS 的 ConversionBox）：框体标题 <SRC>_TO_<DST> 由两个下拉定，
+// 引脚 EN/IN 与 ENO/OUT 的操作数由下面两个输入框填。
+// EN/ENO 的有无不在这里选 —— 插入时按 IsInsertWithoutEn 定死（与 MOVE 同口径）。
+// 类型名写回一律用 LdConvTypes() 里的大写拼法；传进来的名字可能大小写不同，
+// 先查表归一再选下拉项。组合是否真的能转（宽度/符号/字符串）不在这里判，
+// 由编译期（intcode.cpp 的 ELEM_CONV）报错 —— 对话框只管把选择存下来。
+//-----------------------------------------------------------------------------
+void Dialogs::ShowConvDialog(char *src, char *dst, char *in, char *out)
+{
+    if(src == nullptr || dst == nullptr || in == nullptr || out == nullptr) return;
+
+    BOOL RetVal = FALSEQ;
+    QDialog *dlg = UiPort::CreateWindowClient(
+        QObject::tr("类型转换"), 100, 100, 460, 170, nullptr);
+    QGridLayout *grid = new QGridLayout(dlg);
+    QDialogButtonBox *ButtonBox = UiPort::MakeDialogButtons(dlg);
+    UiPort::NiceFont(dlg);
+
+    int typeCount = 0;
+    const LdConvType *types = LdConvTypes(&typeCount);
+
+    QComboBox *srcCombo = new QComboBox(dlg);
+    QComboBox *dstCombo = new QComboBox(dlg);
+    UiPort::NiceFont(srcCombo);
+    UiPort::NiceFont(dstCombo);
+    for(int i = 0; i < typeCount; i++) {
+        srcCombo->addItem(types[i].name);
+        dstCombo->addItem(types[i].name);
+    }
+    // 表内下标：查不到（空/手改坏的旧工程）时落回插入默认 BOOL_TO_INT
+    auto typeIndex = [&](const char *name, int fallback) {
+        const LdConvType *t = LdConvTypeOf(name);
+        return t == nullptr ? fallback : int(t - types);
+    };
+    srcCombo->setCurrentIndex(typeIndex(src, 0));
+    dstCombo->setCurrentIndex(typeIndex(dst, 2));
+
+    QLineEdit *inTextbox = new QLineEdit(QString::fromUtf8(in), dlg);
+    QLineEdit *outTextbox = new QLineEdit(QString::fromUtf8(out), dlg);
+    UiPort::NiceFont(inTextbox);
+    UiPort::NiceFont(outTextbox);
+    EditorServices::AttachOperandCompleter(inTextbox);
+    EditorServices::AttachOperandCompleter(outTextbox);
+
+    grid->addWidget(new QLabel(QObject::tr("源类型:"), dlg), 0, 0);
+    grid->addWidget(srcCombo, 0, 1);
+    grid->addWidget(new QLabel(QObject::tr("目标类型:"), dlg), 1, 0);
+    grid->addWidget(dstCombo, 1, 1);
+    grid->addWidget(new QLabel(QObject::tr("输入 IN:"), dlg), 2, 0);
+    grid->addWidget(inTextbox, 2, 1);
+    grid->addWidget(new QLabel(QObject::tr("输出 OUT:"), dlg), 3, 0);
+    grid->addWidget(outTextbox, 3, 1);
+    QLabel *hint = new QLabel(
+        QObject::tr("操作数可留空，编译时未填会报错。标题随类型自动变为 <源>_TO_<目标>。"),
+        dlg);
+    UiPort::NiceFont(hint);
+    hint->setWordWrap(true);
+    grid->addWidget(hint, 4, 0, 1, 2);
+    grid->addWidget(ButtonBox, 5, 0, 1, 2);
+
+    QObject::connect(ButtonBox, &QDialogButtonBox::accepted, dlg, &QDialog::accept);
+    QObject::connect(ButtonBox, &QDialogButtonBox::rejected, dlg, &QDialog::reject);
+
+    UiPort::FitDialog(dlg, 460);
+    if(Dialogs::Exec(dlg) == QDialog::Accepted) {
+        // 只写回类型与操作数；noEN 不归这里管
+        CopyBack(src, MAX_NAME_LEN, types[srcCombo->currentIndex()].name);
+        CopyBack(dst, MAX_NAME_LEN, types[dstCombo->currentIndex()].name);
+        CopyBack(in, MAX_NAME_LEN, inTextbox->text().trimmed().toUtf8().constData());
+        CopyBack(out, MAX_NAME_LEN, outTextbox->text().trimmed().toUtf8().constData());
+        RetVal = TRUEQ;
+    }
+
+    delete grid;
+    delete dlg;
+    return;
 }

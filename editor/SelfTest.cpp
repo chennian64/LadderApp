@@ -1906,6 +1906,29 @@ int RunSelfTest(const QString& samplePath)
             if (has(n)) fail(std::string("FBD 插入目录不该出现 ") + n);
     }
 
+    // 5b3. ST_CALL 的 POU 下拉按 callable 过滤：有专属梯形图元件、但任何内置库里
+    // 都没有同名 POU 的条目（ADD/MOVE/CONV/RE/FE…）选进去只会在链接期报"查无此
+    // POU"。判据在 StandardLibrary.cpp 的 entry() 算一次，FBD 目录与 ST_CALL 对话框
+    // 共用同一个字段，不允许两处各判一套。
+    {
+        const QList<StCallPouInfo> cat = StandardLibraryCatalog();
+        auto find = [&cat](const char* n) -> const StCallPouInfo* {
+            for (const auto& e : cat)
+                if (e.name == QLatin1String(n)) return &e;
+            return nullptr;
+        };
+        for (const char* n : { "ADD", "MOVE", "CONV", "EQ", "RE", "FE" }) {
+            const StCallPouInfo* e = find(n);
+            if (e == nullptr) { fail(std::string("标准库目录缺少 ") + n); continue; }
+            if (e->callable) fail(std::string(n) + " 不该标记为可调用（运行时没有同名 POU）");
+        }
+        for (const char* n : { "RS", "SR", "TON", "TOF", "CTU" }) {
+            const StCallPouInfo* e = find(n);
+            if (e == nullptr) { fail(std::string("标准库目录缺少 ") + n); continue; }
+            if (!e->callable) fail(std::string(n) + " 是内置库 POU，应可调用");
+        }
+    }
+
     // 5c. FBD pin layout (B-5/B-6): extra input pins + EN/ENO must survive the
     //     item/JSON round trip, and shrinking the pin set must shift the EN edge
     //     by one row (EN sits after the extra pins; the scene does the remap).
@@ -4553,6 +4576,156 @@ int RunSelfTest(const QString& samplePath)
         if (failures == before) std::fprintf(stderr, "selftest: 图片资源与趋势 OK\n");
     }
 
+    // 5u6) 多页跳转按钮 + 报警表的选中行/双击确认：
+    //   · "跳转画面"下拉只列别的画面（自己跳自己不给机会），选中的目标写回 page；
+    //   · live 模式点跳转按钮 → 页面下拉切到目标页，目标页的返回按钮再切回来；
+    //   · AlarmRowHitTest 的行命中（标题/表头/表外都不算行），双击一行发出该行报警名。
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc jdoc;
+        ladderapp::HmiPage home;
+        home.name = "Main";
+        ladderapp::HmiElement nav;
+        nav.type = ladderapp::HmiElementType::Button;
+        nav.x = 20; nav.y = 20; nav.w = 120; nav.h = 40;
+        nav.text = "详情";
+        nav.page = "Detail";
+        nav.var.clear();   // 纯导航按钮
+        ladderapp::HmiElement table;
+        table.type = ladderapp::HmiElementType::AlarmTable;
+        table.x = 20; table.y = 80; table.w = 400; table.h = 160;
+        table.text = "报警";
+        home.elements = {nav, table};
+        ladderapp::HmiPage detail;
+        detail.name = "Detail";
+        ladderapp::HmiElement back;
+        back.type = ladderapp::HmiElementType::Button;
+        back.x = 20; back.y = 20; back.w = 120; back.h = 40;
+        back.text = "返回";
+        back.page = "Main";
+        back.var.clear();
+        detail.elements = {back};
+        ladderapp::HmiPage third;
+        third.name = "Third";
+        jdoc.visualizations.pages = {home, detail, third};
+
+        VisualizationDialog dlg(jdoc, nullptr, nullptr, /*embedded=*/true);
+        auto* canvas = dlg.findChild<HmiCanvas*>();
+        auto* pagesCombo = dlg.findChild<QComboBox*>(QStringLiteral("visuPages"));
+        auto* jumpCombo = dlg.findChild<QComboBox*>(QStringLiteral("visuButtonPage"));
+        if (canvas == nullptr || pagesCombo == nullptr || jumpCombo == nullptr) {
+            fail("多页跳转：找不到页面/跳转画面下拉");
+        } else {
+            ladderapp::VisualizationConfig last;
+            int emitted = 0;
+            QObject::connect(&dlg, &VisualizationDialog::visualizationChanged,
+                             [&last, &emitted](const ladderapp::VisualizationConfig& cfg) {
+                                 last = cfg;
+                                 ++emitted;
+                             });
+            const auto clickAt = [canvas](int x, int y) {
+                const QPointF at(x, y);
+                QMouseEvent press(QEvent::MouseButtonPress, at,
+                                  canvas->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                                  Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(canvas, &press);
+                QMouseEvent release(QEvent::MouseButtonRelease, at,
+                                    canvas->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                                    Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(canvas, &release);
+            };
+            const auto dblAt = [canvas](int x, int y) {
+                const QPointF at(x, y);
+                QMouseEvent dbl(QEvent::MouseButtonDblClick, at,
+                                canvas->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                                Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(canvas, &dbl);
+            };
+            // 选中跳转按钮：下拉里是"（不跳转）+ Detail + Third"（自己所在的 Main 不列）
+            clickAt(40, 40);
+            if (canvas->Selected() != 0) fail("多页跳转：没选中导航按钮");
+            if (jumpCombo->count() != 3)
+                fail("多页跳转：跳转下拉条目数不对（应只有另外两个画面）");
+            if (jumpCombo->currentData().toString() != QStringLiteral("Detail"))
+                fail("多页跳转：下拉没指向按钮已配的目标");
+            // 改目标 / 改回来：两次都要写回工程
+            jumpCombo->setCurrentIndex(jumpCombo->findData(QStringLiteral("Third")));
+            if (last.pages.empty() || last.pages[0].elements[0].page != "Third")
+                fail("多页跳转：改跳转目标没写回");
+            jumpCombo->setCurrentIndex(jumpCombo->findData(QStringLiteral("Detail")));
+            if (last.pages.empty() || last.pages[0].elements[0].page != "Detail")
+                fail("多页跳转：跳转目标没写回");
+            // 取消跳转：这个按钮没绑变量，取消后就成"点了什么都不发生"的死按钮 ——
+            // 校验拒绝，工程保持原样（不许把坏状态写进工程）。
+            {
+                const int beforeClear = emitted;
+                jumpCombo->setCurrentIndex(jumpCombo->findData(QString()));
+                if (emitted != beforeClear ||
+                    last.pages[0].elements[0].page != "Detail")
+                    fail("多页跳转：没有变量的按钮取消跳转后不该写入工程");
+                jumpCombo->setCurrentIndex(jumpCombo->findData(QStringLiteral("Detail")));
+            }
+            // 行命中：标题行/列标题行/表外都不是数据行；滚动首行要算进去
+            {
+                ladderapp::HmiElement te;
+                const QRect box(0, 0, 400, 160);   // 24 标题 + 20 列标题 + 5 行 × 20
+                if (AlarmRowHitTest(te, box, QPoint(60, 54), 8, 0) != 0)
+                    fail("多页跳转：第一行没命中");
+                if (AlarmRowHitTest(te, box, QPoint(60, 74), 8, 0) != 1)
+                    fail("多页跳转：第二行没命中");
+                if (AlarmRowHitTest(te, box, QPoint(60, 54), 8, 2) != 2)
+                    fail("多页跳转：滚动后的首行没算进去");
+                if (AlarmRowHitTest(te, box, QPoint(60, 10), 8, 0) != -1)
+                    fail("多页跳转：标题行不该算数据行");
+                if (AlarmRowHitTest(te, box, QPoint(60, 30), 8, 0) != -1)
+                    fail("多页跳转：列标题行不该算数据行");
+                if (AlarmRowHitTest(te, box, QPoint(500, 54), 8, 0) != -1)
+                    fail("多页跳转：表格右侧外的点击不该算数据行");
+                if (AlarmRowHitTest(te, box, QPoint(60, 150), 8, 0) != -1)
+                    fail("多页跳转：装不下的第 6 行不该算数据行");
+                if (AlarmRowHitTest(te, box, QPoint(60, 54), 1, 2) != -1)
+                    fail("多页跳转：超出总行数不该算数据行");
+            }
+            // 报警行：选中 + 双击确认（报警名从"画出来的那行"取）
+            std::vector<HmiAlarmItem> live;
+            HmiAlarmItem a1;
+            a1.name = QStringLiteral("A1");
+            a1.message = QStringLiteral("一号");
+            a1.active = true;
+            a1.unacked = true;
+            a1.priority = 5;
+            HmiAlarmItem a2;
+            a2.name = QStringLiteral("A2");
+            a2.message = QStringLiteral("二号");
+            a2.active = true;
+            a2.unacked = true;
+            a2.priority = 20;
+            live = {a1, a2};
+            QStringList acked;
+            QObject::connect(canvas, &HmiCanvas::alarmAckRequested,
+                             [&acked](const QStringList& names) { acked = names; });
+            canvas->setAlarmData(live, {}, true);
+            canvas->grab();   // 强制一次绘制：命中测试照"画出来的行"走
+            canvas->setEditing(false);
+            dblAt(100, 154);   // 第二条数据行
+            if (acked != QStringList{QStringLiteral("A2")})
+                fail("多页跳转：双击第二行没有确认那条报警");
+            dblAt(100, 10);    // 标题行
+            if (acked != QStringList{QStringLiteral("A2")})
+                fail("多页跳转：双击标题行不该发出确认");
+            // 跳转：点 Main 上的导航按钮 → 页面切到 Detail，再点返回 → 回 Main
+            acked.clear();
+            clickAt(40, 40);
+            if (pagesCombo->currentIndex() != 1)
+                fail("多页跳转：点导航按钮没有切到目标画面");
+            clickAt(40, 40);   // Detail 的返回按钮
+            if (pagesCombo->currentIndex() != 0)
+                fail("多页跳转：返回按钮没有切回原画面");
+            canvas->setEditing(true);
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: 多页跳转与报警确认 OK\n");
+    }
+
     // 5v) Alarm classes are an object table, not a label: the built-in three show up
     // even when the project has no class table, editing one writes the whole table back,
     // and deleting a class that alarms still reference is refused (no silent rebind).
@@ -4893,7 +5066,7 @@ int RunSelfTest(const QString& samplePath)
                 AlarmConfigDialog cdlg(tdoc, nullptr, /*embedded=*/true);
                 auto* groups = cdlg.findChild<QTableWidget*>(
                     QStringLiteral("alarmGroupTable"));
-                if (groups == nullptr || groups->columnCount() != 3 ||
+                if (groups == nullptr || groups->columnCount() != 4 ||
                     groups->item(0, 2) == nullptr)
                     fail("报警文本列表：组表没有文本列表摘要列");
                 int emitted = 0;
@@ -4941,6 +5114,88 @@ int RunSelfTest(const QString& samplePath)
             }
         }
         if (failures == before) std::fprintf(stderr, "selftest: 报警文本列表 OK\n");
+    }
+
+    // 5w3) 共享文本列表对象 + 附加消息（批 BL）：文本列表对话框填了对象名就是项目级
+    // 对象；「附加消息」按 ##报警名##_n 追加下一列；宿主的 ApplyGroupTextList 在
+    // "内嵌"与"引用对象"之间切换，引用时组内嵌表必须清空。
+    {
+        const int before = failures;
+        ladderapp::AlarmTextList list;
+        list.defaultLanguage = "zh-CN";
+        list.languages = {"en-US"};
+        list.rows = {ladderapp::AlarmTextListRow{"PumpOverload", "泵过载", {"Pump overload"}}};
+        AlarmTextListDialog tdlg(QStringLiteral("Pumps"), list,
+                                 {QStringLiteral("PumpOverload")}, nullptr,
+                                 QStringLiteral("Shared1"));
+        auto* objName = tdlg.findChild<QLineEdit*>(QStringLiteral("alarmTextObjectName"));
+        auto* table = tdlg.findChild<QTableWidget*>(QStringLiteral("alarmTextTable"));
+        if (objName == nullptr || table == nullptr) {
+            fail("共享文本列表：找不到对象名框或表");
+        } else if (tdlg.ObjectName() != QStringLiteral("Shared1")) {
+            fail("共享文本列表：对象名没回填");
+        } else {
+            table->selectRow(0);
+            QString why;
+            if (!tdlg.AddAdditionalMessage(&why))
+                fail("附加消息：给选中的报警加行失败");
+            if (table->rowCount() != 2)
+                fail("附加消息：行数没有加一");
+            if (table->rowCount() == 2 &&
+                table->item(1, 0)->text() != QStringLiteral("##PumpOverload##_1"))
+                fail("附加消息：派生 ID 不是 ##报警##_1");
+            if (!tdlg.AddAdditionalMessage(&why))
+                fail("附加消息：第二条加行失败");
+            if (table->rowCount() == 3 &&
+                table->item(2, 0)->text() != QStringLiteral("##PumpOverload##_2"))
+                fail("附加消息：第二条的 ID 不是 _2");
+            // 填文本后确定：两行附加消息都要留在列表里
+            table->item(1, 1)->setText(QStringLiteral("检查油位"));
+            table->item(2, 1)->setText(QStringLiteral("清滤网"));
+            if (auto* buttons = tdlg.findChild<QDialogButtonBox*>())
+                if (auto* ok = buttons->button(QDialogButtonBox::Ok)) ok->click();
+            if (tdlg.result() != QDialog::Accepted)
+                fail("共享文本列表：确定没被接受");
+            const auto out = tdlg.TextList();
+            if (ladderapp::AdditionalAlarmMessageIds(out, "PumpOverload").size() != 2)
+                fail("附加消息：写出的列表里不是两条附加消息");
+        }
+
+        ladderapp::ProjectDoc doc;
+        ladderapp::AlarmDef a;
+        a.name = "PumpOverload";
+        a.var = "P";
+        doc.alarms.groups = {ladderapp::AlarmGroupDef{"Pumps", {a}}};
+        AlarmConfigDialog cdlg(doc, nullptr, /*embedded=*/true);
+        ladderapp::AlarmConfig last;
+        int emitted = 0;
+        QObject::connect(&cdlg, &AlarmConfigDialog::alarmsChanged,
+                         [&](const ladderapp::AlarmConfig& cfg) {
+                             ++emitted;
+                             last = cfg;
+                         });
+        ladderapp::AlarmTextList shared;
+        shared.defaultLanguage = "zh-CN";
+        shared.rows = {ladderapp::AlarmTextListRow{"PumpOverload", "泵过载", {}}};
+        if (!cdlg.ApplyGroupTextList(0, shared, QStringLiteral("Shared1")))
+            fail("共享文本列表：引用对象被拒绝");
+        if (emitted == 0 || last.textLists.size() != 1 ||
+            last.textLists[0].name != "Shared1")
+            fail("共享文本列表：对象没写进工程");
+        if (last.groups.size() != 1 || last.groups[0].textListName != "Shared1" ||
+            !last.groups[0].textList.IsDefault())
+            fail("共享文本列表：引用没写回组 / 内嵌表没清空");
+        if (cdlg.GroupTextListObject(0) != QStringLiteral("Shared1"))
+            fail("共享文本列表：宿主没记住引用");
+        // 切回内嵌：引用清掉，列表回到组里，对象本身仍留在工程中（别的组可能还在用）
+        if (!cdlg.ApplyGroupTextList(0, shared, QString()))
+            fail("共享文本列表：切回内嵌被拒绝");
+        if (last.groups.size() != 1 || !last.groups[0].textListName.empty() ||
+            last.groups[0].textList.rows.size() != 1)
+            fail("共享文本列表：切回内嵌没写对");
+        if (last.textLists.size() != 1)
+            fail("共享文本列表：切回内嵌时把对象删了");
+        if (failures == before) std::fprintf(stderr, "selftest: 共享文本列表与附加消息 OK\n");
     }
 
     // 5x) Ripple suppression is a reference that has to keep resolving: renaming the
@@ -5021,11 +5276,17 @@ int RunSelfTest(const QString& samplePath)
                 fail("配方组：默认越界处理不是原样写入");
             if (table->rowCount() != 2)
                 fail("配方组：参数行数没有跟着组定义");
-            if (table->columnCount() != 5)
-                fail("配方组：参数表不是五列");
+            if (table->columnCount() != 6)
+                fail("配方组：参数表不是六列（含「写入」勾选列）");
             if (table->horizontalHeaderItem(4) == nullptr ||
                 !table->horizontalHeaderItem(4)->text().contains(QStringLiteral("Fast")))
                 fail("配方组：值列表头没写出当前配方");
+            if (table->horizontalHeaderItem(5) == nullptr ||
+                !table->horizontalHeaderItem(5)->text().contains(QStringLiteral("写入")))
+                fail("配方组：最后一列不是「写入」");
+            if (table->item(0, 5) == nullptr ||
+                table->item(0, 5)->checkState() != Qt::Checked)
+                fail("配方组：写入勾选列默认应全勾上");
             if (table->item(0, 0) == nullptr ||
                 table->item(0, 0)->text() != QStringLiteral("Speed") ||
                 table->item(0, 1) == nullptr ||
@@ -5080,6 +5341,74 @@ int RunSelfTest(const QString& samplePath)
                 last.groups[1].recipes[0].values.size() != 1 ||
                 last.groups[1].recipes[0].values[0].value != "85")
                 fail("配方组：Line2 改值没写回");
+
+            // 勾选"哪些行要写"只是界面筛选：不写回工程，也不能带动 recipesChanged。
+            emitted = 0;
+            table->item(0, 5)->setCheckState(Qt::Unchecked);
+            if (emitted != 0) fail("配方组：写入勾选不该写回工程");
+            if (table->item(0, 5)->checkState() != Qt::Unchecked)
+                fail("配方组：写入勾选没能取消");
+
+            // "下载后自动写一次活动配方"是工程级开关：勾上要写回 cfg 并落盘。
+            auto* autoBox = dlg.findChild<QCheckBox*>(QStringLiteral("recipeAutoActivate"));
+            if (autoBox == nullptr) {
+                fail("配方组：找不到「下载后自动写」勾选框");
+            } else {
+                if (autoBox->isChecked())
+                    fail("配方组：自动写开关默认应该是关的");
+                emitted = 0;
+                autoBox->setChecked(true);
+                if (emitted == 0 || !last.autoActivateOnDownload)
+                    fail("配方组：自动写开关没写回工程");
+                ladderapp::ProjectDoc saved;
+                saved.recipes = last;
+                std::string saveErr;
+                const std::string savedText = saved.SaveToString(&saveErr);
+                if (savedText.find("autoActivateOnDownload") == std::string::npos)
+                    fail("配方组：自动写开关没落盘");
+            }
+
+            // 写入载荷：数字/字符串/数组三种值形态 + 行筛选 + 数组写一半要拒。
+            {
+                ladderapp::RecipeGroup pg;
+                pg.name = "Payload";
+                pg.params = {{"Speed", "", "", ""}, {"Tag", "", "", ""},
+                             {"Arr", "", "", ""}};
+                ladderapp::RecipeDef pr;
+                pr.name = "P1";
+                pr.values = {{"Speed", "1500"}, {"Tag", "ABC"},
+                             {"Arr", "[1, 2, 3]"}};
+                QJsonObject vars;
+                QString perr;
+                int clamped = 0;
+                if (!RecipeDialog::BuildWritePayload(
+                        pg, pr, ladderapp::RecipeRangePolicy::WriteAsIs, {}, &vars,
+                        &perr, &clamped))
+                    fail("配方写入：数字/字符串/数组载荷构建失败");
+                if (vars.value(QStringLiteral("Speed")).toInt() != 1500)
+                    fail("配方写入：数字值没按数字发");
+                if (vars.value(QStringLiteral("Tag")).toString() != QStringLiteral("ABC"))
+                    fail("配方写入：字符串值没按字符串发");
+                if (!vars.value(QStringLiteral("Arr")).isArray())
+                    fail("配方写入：数组值没按数组发");
+                const QJsonArray arr = vars.value(QStringLiteral("Arr")).toArray();
+                if (arr.size() != 3 || arr.at(2).toInt() != 3)
+                    fail("配方写入：数组值没拆成逐元素");
+                vars = QJsonObject();
+                if (!RecipeDialog::BuildWritePayload(
+                        pg, pr, ladderapp::RecipeRangePolicy::WriteAsIs, {"tag"}, &vars,
+                        &perr, &clamped) ||
+                    vars.size() != 1 || !vars.contains(QStringLiteral("Tag")))
+                    fail("配方写入：只写勾选行时没按参数名过滤");
+                ladderapp::RecipeDef broken = pr;
+                broken.values[2].value = "[1, 2";
+                vars = QJsonObject();
+                if (RecipeDialog::BuildWritePayload(
+                        pg, broken, ladderapp::RecipeRangePolicy::WriteAsIs, {}, &vars,
+                        &perr, &clamped))
+                    fail("配方写入：没闭合的数组值竟然通过了");
+                if (perr.isEmpty()) fail("配方写入：数组值错误没有给原因");
+            }
 
             // 参数改名要把组内每条配方的值一起改键，删参数要把值一起删掉。
             ladderapp::RecipeGroup rg = last.groups[0];
@@ -5313,6 +5642,89 @@ int RunSelfTest(const QString& samplePath)
                 fail("消息定稿：撤掉翻译器后文本变了（说明在显示层翻译）");
         }
         if (failures == before) std::fprintf(stderr, "selftest: 消息定稿 OK\n");
+    }
+
+    // 5u7) Trace 多对象（批 BJ）：
+    //   · 对象下拉列出工程里的全部具名对象，切对象时表单跟着换（名字/任务/表达式/回差）；
+    //   · 新建 → saver 收到多一个对象；应用配置 → 选中对象被整份写回（含 task/expr/hyst）；
+    //   · 表达式非空时变量/条件/阈值/容差禁用（"现在按哪个走"看得见），清空后恢复；
+    //   · 回差只对电平/表达式可用，条件为"无"或沿触发时禁用（禁用控件的残留值不落盘）。
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc tdoc;
+        ladderapp::TaskConfig fastTask;
+        fastTask.name = "MainTask";
+        ladderapp::TaskConfig slowTask;
+        slowTask.name = "SlowTask";
+        slowTask.intervalUs = 100000;
+        tdoc.tasks = {fastTask, slowTask};
+        ladderapp::TraceSettings a;
+        a.name = "Fast";
+        a.task = "MainTask";
+        a.vars = {"X"};
+        ladderapp::TraceSettings b;
+        b.name = "Slow";
+        b.vars = {"Y"};
+        b.triggerExpr = "Y > 1";
+        b.triggerHysteresis = 0.5;
+        tdoc.traces = {a, b};
+
+        DeviceManager dm;
+        dm.SetTraceSettingsProvider([&tdoc] { return tdoc.traces; });
+        dm.SetTraceSettingsSaver(
+            [&tdoc](const std::vector<ladderapp::TraceSettings>& list) {
+                tdoc.traces = list;
+            });
+        dm.SetTraceTasksProvider([&tdoc] {
+            std::vector<std::string> names;
+            for (const auto& t : tdoc.tasks) names.push_back(t.name);
+            return names;
+        });
+        dm.ShowTrace();   // 离线：用工程里的对象回填表单
+
+        auto* obj = dm.findChild<QComboBox*>(QStringLiteral("traceObject"));
+        auto* task = dm.findChild<QComboBox*>(QStringLiteral("traceTask"));
+        auto* expr = dm.findChild<QLineEdit*>(QStringLiteral("traceExpr"));
+        auto* hyst = dm.findChild<QDoubleSpinBox*>(QStringLiteral("traceHyst"));
+        auto* trig = dm.findChild<QLineEdit*>(QStringLiteral("traceTrigger"));
+        auto* edge = dm.findChild<QComboBox*>(QStringLiteral("traceEdge"));
+        auto* apply = dm.findChild<QPushButton*>(QStringLiteral("traceApply"));
+        auto* addObj = dm.findChild<QPushButton*>(QStringLiteral("traceNew"));
+        if (obj == nullptr || task == nullptr || expr == nullptr || hyst == nullptr ||
+            trig == nullptr || edge == nullptr || apply == nullptr || addObj == nullptr) {
+            fail("Trace 多对象：找不到页面控件");
+        } else {
+            if (obj->count() != 2 || obj->currentText() != QStringLiteral("Fast"))
+                fail("Trace 多对象：对象下拉没列出工程里的两个对象");
+            if (task->currentData().toString() != QStringLiteral("MainTask"))
+                fail("Trace 多对象：任务绑定没回填");
+            // 切到第二个对象：表达式/回差跟着换，变量触发控件被禁用
+            obj->setCurrentIndex(1);
+            if (expr->text() != QStringLiteral("Y > 1") || hyst->value() != 0.5)
+                fail("Trace 多对象：切对象后表达式/回差没回填");
+            if (trig->isEnabled() || edge->isEnabled())
+                fail("Trace 多对象：有表达式时变量触发控件应禁用");
+            if (!hyst->isEnabled()) fail("Trace 多对象：表达式触发应允许回差");
+            // 清空表达式：变量控件恢复；当前条件是"无"，回差应禁用
+            expr->clear();
+            if (!trig->isEnabled() || !edge->isEnabled())
+                fail("Trace 多对象：清空表达式后变量触发控件没恢复");
+            if (hyst->isEnabled()) fail("Trace 多对象：条件为“无”时回差应禁用");
+            // 应用配置：写回工程的那个对象要带上表达式与回差
+            expr->setText(QStringLiteral("Y > 2"));
+            hyst->setValue(1.25);
+            apply->click();
+            const ladderapp::TraceSettings* saved = ladderapp::FindTrace(tdoc.traces, "Slow");
+            if (saved == nullptr || saved->triggerExpr != "Y > 2" ||
+                saved->triggerHysteresis != 1.25)
+                fail("Trace 多对象：应用配置没把表达式/回差写回工程");
+            // 新建：多一个对象，且立刻写回工程
+            const int n = static_cast<int>(tdoc.traces.size());
+            addObj->click();
+            if (static_cast<int>(tdoc.traces.size()) != n + 1)
+                fail("Trace 多对象：新建没有写回工程");
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: Trace 多对象 OK\n");
     }
 
     if (failures == 0) {
