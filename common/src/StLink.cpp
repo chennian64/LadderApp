@@ -312,7 +312,8 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                    const std::vector<int>* inLines,
                    const std::vector<std::string>* inLinePous,
                    std::vector<std::string>* outElem,
-                   const std::vector<std::string>* inElem) {
+                   const std::vector<std::string>* inElem,
+                   const std::set<std::string>* expandOnly) {
     std::vector<StLinkError> localErrs;
     auto fail = [&](int idx, const std::string& msg) {
         localErrs.push_back({idx, msg});
@@ -337,6 +338,7 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
         fnOrdinals != nullptr ? *fnOrdinals : localOrdinals;
 
     // 一遍展开：把 in 里的全部 ST_CALL 铺开成 out。归属性数组同步随行。
+    bool expandedAny = false;   // 批BP：每遍的重置在循环里；铺开后置 true
     auto runPass = [&](const std::vector<IrOp>& in, const std::vector<int>& inL,
                        const std::vector<std::string>& inLP,
                        const std::vector<std::string>& inE, std::vector<IrOp>& out,
@@ -382,15 +384,35 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
 
         // ST_CALL 分组：literal=0 描述行 + 其后 literal=1 续行（映射分块，
         // 见 intcode.cpp ELEM_ST_CALL），合并为一个调用后再展开。
+        auto inExpandOnly = [&](const std::string& nm) -> bool {
+            if (expandOnly == nullptr) return true;
+            if (expandOnly->find(nm) != expandOnly->end()) return true;
+            for (const auto& k : *expandOnly)
+                if (IEquals(k, nm.c_str())) return true;
+            return false;
+        };
         const int n = static_cast<int>(in.size());
         for (int idx = 0; idx < n;) {
             const IrOp& call = in[idx];
-            if (call.op != kStCall) {
+            // 批BP：expandOnly 名单外的调用**整组原样留下**（含 literal=1 续行），
+            // 交给下游那一次真展开（设备侧运行期自己展工程具名 POU）。这里若不
+            // 连续行一起放过，续行会被下面判成"孤立的 ST_CALL 续行"而误报链接错。
+            if (call.op != kStCall || !inExpandOnly(call.name1)) {
                 pushThrough(call, idx < (int)inL.size() ? inL[idx] : -1,
                             idx < (int)inLP.size() ? inLP[idx] : std::string(),
                             idx < (int)inE.size() ? inE[idx] : std::string(),
                             static_cast<size_t>(idx));
                 ++idx;
+                if (call.op == kStCall) {
+                    while (idx < n && in[idx].op == kStCall &&
+                           in[idx].literal.AsInt() == 1) {
+                        pushThrough(in[idx], idx < (int)inL.size() ? inL[idx] : -1,
+                                    idx < (int)inLP.size() ? inLP[idx] : std::string(),
+                                    idx < (int)inE.size() ? inE[idx] : std::string(),
+                                    static_cast<size_t>(idx));
+                        ++idx;
+                    }
+                }
                 continue;
             }
             if (call.literal.AsInt() == 1) {
@@ -422,9 +444,14 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
             auto exact = pous.find(pouName);
             if (exact != pous.end()) {
                 pouPtr = &exact->second;
+                expandedAny = true;   // 批BP：这一遍确实铺开了一段体（收工判据）
             } else {
                 for (const auto& [k, v] : pous) {
-                    if (IEquals(k, pouName.c_str())) { pouPtr = &v; break; }
+                    if (IEquals(k, pouName.c_str())) {
+                        pouPtr = &v;
+                        expandedAny = true;
+                        break;
+                    }
                 }
             }
             if (pouPtr == nullptr) {
@@ -432,6 +459,10 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 idx = nextIdx;
                 continue;
             }
+            // 批BP：调用点那枚元件的归属（体内每条 Op 继承它；没传归属表时为空串 =
+            // 与改动前逐字节一致）
+            const std::string callOwner =
+                idx < (int)inE.size() ? inE[idx] : std::string();
             if (pouPtr->declarationOnly) {
                 fail(idx, "POU '" + pouName +
                               "' 只有声明没有实现（源码位于 {disable code generation} "
@@ -786,7 +817,11 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 // name3 同理有一类**模式字** Op：大小写/裁剪/千分位的 "U"/"L"/"R"
                 // 与文件打开的 "r"/"w"/"a" 是常量标记，不是变量名 —— 走 rebaseName
                 // 会被前缀成 "fb_L"（大小写翻转、裁剪方向错、文件模式失效）。
-                if (!c.name1.empty() && c.op != ir::OP_ELEM_APPEND_STR)
+                // OP_ELEM_APPEND_STR 的 name1 是常量片段（".成员"/"[下标]"），
+                // OP_TASK_CTL 的 name1 是工程任务名，OP_TRAP_ENUM 的 name1 是故障文案，
+                // 都不是 POU 局部标识符，必须豁免重定址。
+                if (!c.name1.empty() && c.op != ir::OP_ELEM_APPEND_STR &&
+                    c.op != ir::OP_TASK_CTL && c.op != ir::OP_TRAP_ENUM)
                     c.name1 = rebaseName(c.name1);
                 if (!c.name2.empty()) c.name2 = rebaseName(c.name2);
                 if (!c.name3.empty() && !IsModeName3Op(c.op)) c.name3 = rebaseName(c.name3);
@@ -810,7 +845,13 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                 out.push_back(std::move(c));
                 outL.push_back(bi < pou.opLines.size() ? pou.opLines[bi] : -1);
                 outLP.push_back(pouName);
-                outE.emplace_back();
+                // 批BP：铺进来的体内每条 Op **继承调用点那枚元件的归属**（原来一律留空）。
+                // 留空对"节点自己发普通 Op、只有内联调用才走这里"的 FBD 影响不大，但对
+                // LD 的执行块是致命的：那枚盒子的指令**全是**体内 Op，归属一空，
+                // ElementBreakpointOps 就折不出 (seg,pc) —— 断点"打了不停"，等于把批 BO
+                // 那条链在 EXEC 上断掉。暂停回显那条"从当前 pc 往下找最近的非空归属"
+                // 不受影响：报的还是把它调进来的那枚。
+                outE.push_back(callOwner);
             }
             if (bodyBad) {
                 idx = nextIdx;
@@ -892,19 +933,28 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
     std::vector<std::string> nxtE;
     const size_t maxPasses = pous.size() + 2;
     size_t passes = 0;
+    // 批BP：名单（expandOnly）之外的调用是**故意留下**给下游的，既不能算"还没收敛"，
+    // 也不能触发下面那条"失败不落盘"的回滚 —— 否则段里只要有一个没进名单的调用，
+    // 要么空转到上限报"展开未收敛"，要么把已经铺好的执行块整段回滚掉（两个症状都是
+    // "存盘前铺平"白做）。收工条件改成"这一遍真的铺开了一段体"；入口仍用 HasStCall，
+    // 所以"孤立的 ST_CALL 续行"（没有描述行的 literal=1）照旧进得来、被点名报错。
     while (HasStCall(cur)) {
         if (++passes > maxPasses) {
             fail(-1, "ST_CALL 展开未在 " + std::to_string(maxPasses) +
                         " 遍内收敛（调用链过深或存在未被检出的环）");
             break;
         }
+        expandedAny = false;
         if (!runPass(cur, curL, curLP, curE, nxt, nxtL, nxtLP, nxtE)) break;
         cur.swap(nxt);
         curL.swap(nxtL);
         curLP.swap(nxtLP);
         curE.swap(nxtE);
+        if (!expandedAny) break;   // 剩下的都是名单外的：本轮任务已完成
     }
-    if (HasStCall(cur)) cur = ops;   // 出错路径：保持"失败不落盘"的契约
+    // 失败判据从"还剩调用"改成"记过错"：名单外故意留下的调用不该被误判成失败。
+    // 其余路径（runPass 报错、超过 maxPasses）都必然先写过 localErrs，契约不变。
+    if (!localErrs.empty()) cur = ops;   // 出错路径：保持"失败不落盘"的契约
 
     if (!localErrs.empty()) {
         if (errs) *errs = std::move(localErrs);

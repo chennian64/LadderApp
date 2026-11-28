@@ -136,14 +136,33 @@ bool TcpClient::ReadN(std::size_t n, std::string& out, int timeoutMs) {
     out.clear();
     if (sock_ == kInvalid || n == 0) return false;
     out.reserve(n);
+    const bool hasDeadline = timeoutMs > 0;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(hasDeadline ? timeoutMs : 0);
     std::string chunkBuf;
     while (out.size() < n) {
+        int remainMs = timeoutMs;
+        if (hasDeadline) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  deadline - std::chrono::steady_clock::now())
+                                  .count();
+            if (left <= 0) {
+                err_ = "接收超时";
+                return false;
+            }
+            remainMs = static_cast<int>(left);
+        }
         chunkBuf.clear();
-        if (!ReadSome(chunkBuf, timeoutMs, n - out.size())) {
+        if (!ReadSome(chunkBuf, remainMs, n - out.size())) {
             out += chunkBuf;
             return false;
         }
-        if (!chunkBuf.empty()) out += chunkBuf;
+        if (!chunkBuf.empty()) {
+            out += chunkBuf;
+        } else if (hasDeadline && std::chrono::steady_clock::now() >= deadline) {
+            err_ = "接收超时";
+            return false;
+        }
     }
     return true;
 }
@@ -265,12 +284,15 @@ void TcpListener::AcceptLoop() {
             continue;
         }
         conn->thread = std::thread([this, conn] {
-            const SOCKET s = static_cast<SOCKET>(conn->sock);
-            auto done = [this, conn, s]() {
-                if (conn->sock != kInvalid) {
-                    ::shutdown(s, SD_BOTH);
-                    ::closesocket(s);
-                    conn->sock = kInvalid;
+            auto done = [this, conn]() {
+                {
+                    std::lock_guard<std::mutex> lk(connsMtx_);
+                    if (conn->sock != kInvalid) {
+                        const SOCKET s = static_cast<SOCKET>(conn->sock);
+                        conn->sock = kInvalid;
+                        ::shutdown(s, SD_BOTH);
+                        ::closesocket(s);
+                    }
                 }
                 conn->finished.store(true);
             };

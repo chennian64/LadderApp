@@ -1944,15 +1944,19 @@ void StParser::ParseArrayInitElem(std::vector<IrValue>* out,
         ParseArrayInitElem(out, enumTexts, limit);    // 括号内恰好一个元素（可为列表）
         Expect(StTokKind::RParen, "')'（重复形式末尾）");
         const size_t one = out->size() - first;
+        if (n.intVal < 0)
+            Fail(n, "数组初始化重复次数不能为负数");
         if (n.intVal == 0) {                          // 0 次：语法合法，空贡献
             out->resize(first);
             enumTexts->resize(first);
             return;
         }
         if (one == 0) return;                         // n(空列表)：无需展开
-        if (static_cast<unsigned long long>(first) +
-                static_cast<unsigned long long>(n.intVal) * one >
-            static_cast<unsigned long long>(limit))
+        // 除法判溢，避免 n.intVal * one 在 uint64_t 乘法回绕绕过 limit 导致 OOM
+        if (first > limit ||
+            static_cast<unsigned long long>(n.intVal) >
+                static_cast<unsigned long long>(limit - first) /
+                    static_cast<unsigned long long>(one))
             Fail(n, "数组初始化元素个数超过数组长度（重复 " + n.text + " 次超过声明维度）");
         out->reserve(first + static_cast<size_t>(n.intVal) * one);
         for (long long k = 1; k < n.intVal; ++k)

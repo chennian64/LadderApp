@@ -894,6 +894,7 @@ private:
             if (!Advance(why)) return false;
             Value rhs;
             if (!ParseCmp(rhs, why)) return false;
+            if (syntaxOnly_) { out = Value::Bool(false); continue; }
             if (isAnd) {
                 if (out.kind != Kind::Bool || rhs.kind != Kind::Bool) {
                     why = "第 " + std::to_string(col) + " 列：AND 两侧必须是 BOOL";
@@ -1004,17 +1005,16 @@ private:
     }
 
     bool ParseMul(Value& out, std::string& why) {
-        if (!ParseUnary(out, why)) return false;
+        if (!ParsePow(out, why)) return false;
         for (;;) {
             const bool mul = IsOp("*");
             const bool div = IsOp("/");
             const bool mod = IsKw("MOD");
-            const bool pow = IsOp("**");
-            if (!mul && !div && !mod && !pow) break;
+            if (!mul && !div && !mod) break;
             const std::size_t col = cur_.col;
             if (!Advance(why)) return false;
             Value rhs;
-            if (!ParseUnary(rhs, why)) return false;
+            if (!ParsePow(rhs, why)) return false;
             if (syntaxOnly_) { out = Value::Bool(false); continue; }
             if (out.kind == Kind::Str || rhs.kind == Kind::Str) {
                 why = "第 " + std::to_string(col) + " 列：字符串不支持算术运算";
@@ -1030,16 +1030,16 @@ private:
                     return false;
                 }
                 if (rhs.i == 0) return Fail(why, "MOD 的除数为 0");
-                out = Value::Int(out.i % rhs.i);
+                if (out.i == std::numeric_limits<long long>::min() && rhs.i == -1) {
+                    out = Value::Int(0);
+                } else {
+                    out = Value::Int(out.i % rhs.i);
+                }
                 continue;
             }
             const bool real = out.kind == Kind::Real || rhs.kind == Kind::Real;
             const double a = out.kind == Kind::Real ? out.d : double(out.i);
             const double b = rhs.kind == Kind::Real ? rhs.d : double(rhs.i);
-            if (pow) {
-                out = Value::Real(std::pow(a, b));
-                continue;
-            }
             if (mul) {
                 out = real ? Value::Real(a * b) : Value::Int(out.i * rhs.i);
                 continue;
@@ -1047,11 +1047,39 @@ private:
             // 除法：两边都是整数时按 IEC 的整数除法（向零截断），不偷偷升级成浮点
             if (!real) {
                 if (rhs.i == 0) return Fail(why, "除数为 0");
-                out = Value::Int(out.i / rhs.i);
+                if (out.i == std::numeric_limits<long long>::min() && rhs.i == -1) {
+                    out = Value::Int(out.i);
+                } else {
+                    out = Value::Int(out.i / rhs.i);
+                }
             } else {
                 if (b == 0.0) return Fail(why, "除数为 0");
                 out = Value::Real(a / b);
             }
+        }
+        return true;
+    }
+
+    // 幂运算优先级高于乘除（IEC 61131-3：2 * 3 ** 2 = 18）
+    bool ParsePow(Value& out, std::string& why) {
+        if (!ParseUnary(out, why)) return false;
+        while (IsOp("**")) {
+            const std::size_t col = cur_.col;
+            if (!Advance(why)) return false;
+            Value rhs;
+            if (!ParseUnary(rhs, why)) return false;
+            if (syntaxOnly_) { out = Value::Bool(false); continue; }
+            if (out.kind == Kind::Str || rhs.kind == Kind::Str) {
+                why = "第 " + std::to_string(col) + " 列：字符串不支持算术运算";
+                return false;
+            }
+            if (out.kind == Kind::Bool || rhs.kind == Kind::Bool) {
+                why = "第 " + std::to_string(col) + " 列：BOOL 不支持算术运算";
+                return false;
+            }
+            const double a = out.kind == Kind::Real ? out.d : double(out.i);
+            const double b = rhs.kind == Kind::Real ? rhs.d : double(rhs.i);
+            out = Value::Real(std::pow(a, b));
         }
         return true;
     }

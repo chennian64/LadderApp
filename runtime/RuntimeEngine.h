@@ -842,7 +842,9 @@ private:
     AlarmEngine alarms_;
     bool taskScheduled_ = false;   // false = 无任务表，整段全跑（历史行为）
     bool fakeMode_ = false;
+    bool ecatStarted_ = false;     // StartEtherCat 已运行：远程完整下载重建轴后自动重挂后端
     long long fakeActionDelayUs_ = 0;  // StartEtherCat 建后端时挂给 FakeMotionBackend
+    void AttachMotionBackend();
     bool loaded_ = false;                             // LoadAndCompile 成功后置位
     std::vector<std::vector<std::string>> axisVars_;  // 每轴 6 个状态变量名
     // MC motion 层（Task 10）：每轴一个 supervisor；后端在 StartEtherCat 后挂载
@@ -855,6 +857,9 @@ private:
     // mutable：TaskStatusText()/ProjectSnapshot()/VarTypesSnapshot() 这些 const 只读
     // 入口也要与扫描线程互斥（在线修改在锁内换 schedTasks_/varTypes_）
     mutable std::mutex varsMtx_;  // 在线监控快照 <-> 扫描线程整周期互斥
+    // 扫描外层串行锁：LoadAndCompile 与扫描线程 DoScanCycle/StopAllAxes 互斥，
+    // 避免完整下载期间与正在收尾的扫描周期并发重建 project_/interp_/mcAxes_ 触发 UAF。
+    mutable std::mutex scanExecMtx_;
 
     // 变量 IEC 类型表（LoadAndCompile 构建，此后只读；Modbus/OPC UA 服务线程读）
     std::map<std::string, std::string> varTypes_;

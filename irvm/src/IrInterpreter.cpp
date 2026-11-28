@@ -624,7 +624,7 @@ void IrInterpreter::ReapplyForcedInputs() {
         if (pd == nullptr || pd->area != DirectArea::Input) continue;
         const DirectAddr& d = *pd;
         if (d.isBit()) {
-            const int bit = d.bit < 0 ? 0 : d.bit;
+            const int bit = d.bit < 0 ? 0 : (d.bit % 8);
             const long long by = d.bitByte();
             if (by < 0 || static_cast<size_t>(by) >= img.size()) continue;
             const unsigned char mask = static_cast<unsigned char>(1u << bit);
@@ -800,6 +800,11 @@ std::vector<std::string> IrInterpreter::IndirectVarNames() {
         if (DirectView(kv.first) != nullptr && seen.insert(kv.first).second)
             out.push_back(kv.first);
     }
+    // AT 定位名与 ioBits 绑定名不会进入 slotIds_，必须显式从 dirAliases_ 导出，
+    // 否则 irnative 会误把它们编成直连幽灵槽而与过程映像断链。
+    for (const auto& kv : dirAliases_) {
+        if (seen.insert(kv.first).second) out.push_back(kv.first);
+    }
     // VAR_ACCESS 访问名：它们是别名，值落在目标槽上，自己不占存储
     for (const std::string& a : aliasOrder_)
         if (seen.insert(a).second) out.push_back(a);
@@ -866,9 +871,9 @@ bool IrInterpreter::ReadDirect(const std::string& name, long long* v) {
     std::vector<unsigned char>& img = Image(d.area);
     if (d.isBit()) {
         // 裸 X 形态（%QX0，无 .N 后缀）bit = -1：按该字节的位 0 整格读写
-        // （BOOL 定位变量的语义）。不能把负位号直接喂给移位——那是 UB，
-        // x86 上读恒 0、写恒空操作。
-        const int bit = d.bit < 0 ? 0 : d.bit;
+        // （BOOL 定位变量的语义）。高位访问（%MW0.8..15/%MD0.8..31/%ML0.8..63）
+        // 字节已由 d.bitByte() 前移，字节内位号必须取模 8，否则读恒 0/写无效/UB。
+        const int bit = d.bit < 0 ? 0 : (d.bit % 8);
         const long long by = d.bitByte();
         if (by < 0) { *v = 0; return true; }
         if (WouldOverflow(d.area, static_cast<size_t>(by), 1)) {
@@ -906,8 +911,8 @@ bool IrInterpreter::WriteDirect(const std::string& name, long long v) {
     const DirectAddr& d = *pd;
     std::vector<unsigned char>& img = Image(d.area);
     if (d.isBit()) {
-        // 与 ReadDirect 同口径：裸 X 形态（bit = -1）按位 0 写入
-        const int bit = d.bit < 0 ? 0 : d.bit;
+        // 与 ReadDirect 同口径：裸 X 形态（bit = -1）按位 0 写入，高位访问取模 8
+        const int bit = d.bit < 0 ? 0 : (d.bit % 8);
         const long long by = d.bitByte();
         if (by < 0) return true;
         const size_t first = static_cast<size_t>(by);
@@ -1239,8 +1244,15 @@ bool IrInterpreter::EvalIfCondition(int seg, int pc) {
 void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
     const std::vector<IrOp>& ops = segments_[segIdx];
     const int n = static_cast<int>(ops.size());
-    for (; pc < n && pc < pcLimit; pc++) {
+    constexpr std::uint64_t kMaxSegmentSteps = 5000000ULL;
+    std::uint64_t steps = 0;
+    for (; pc >= 0 && pc < n && pc < pcLimit; pc++) {
         const IrOp& a = ops[pc];
+        if (++steps > kMaxSegmentSteps) {
+            Fault(a.op, "单周期指令执行步数超过上限（疑似死循环），本段停止执行");
+            pc = n;
+            return;
+        }
 
         // 断点检查：命中 = 停在该 Op 执行前；恢复豁免 = 跨过上次暂停的 Op
         if (segIdx == resumeSkip_.first && pc == resumeSkip_.second) {
@@ -1823,6 +1835,12 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             break;
         }
         case ladderapp::ir::OP_FILE_OPEN: {
+            constexpr std::size_t kMaxOpenFiles = 64;
+            if (fileTable_.size() >= kMaxOpenFiles) {
+                WarnOnce(a.op, "FILE_OPEN: 已达最大并发打开句柄数上限（64）");
+                SetVar(a.name1, 0);
+                break;
+            }
             const std::string mode = GetStr(a.name3);
             if (mode != "r" && mode != "w" && mode != "a") {
                 WarnOnce(a.op, "FILE_OPEN: 模式必须是 'r'/'w'/'a'");
@@ -1938,25 +1956,36 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
         }
         case ladderapp::ir::OP_FILE_FIND: {
             // 模式 = 目录 + 通配文件名（如 "C:/data/*.txt"）；匹配项换行连接，非递归。
+            // Use linear-time wildcard matching instead of std::regex to avoid ReDoS and regex exceptions.
             namespace fs = std::filesystem;
             const std::string pat = GetStr(a.name2);
             const fs::path p(pat);
             const fs::path dir = p.has_parent_path() ? p.parent_path() : fs::path(".");
-            // 通配符转正则：先整体转义，再还原 * -> .*、? -> .
-            std::string rx = p.filename().string();
-            for (size_t i = 0; i < rx.size(); ++i) {
-                const char c = rx[i];
-                if (c == '*') { rx.replace(i, 1, ".*"); ++i; }
-                else if (c == '?') { rx.replace(i, 1, "."); ++i; }
-                else if (std::strchr(R"(\.^$|()[]{}+)", c) != nullptr) { rx.insert(i, "\\"); ++i; }
-            }
+            const std::string mask = p.filename().string();
+            auto wildcardMatch = [](const std::string& m, const std::string& s) -> bool {
+                size_t mi = 0, si = 0, star = std::string::npos, match = 0;
+                while (si < s.size()) {
+                    if (mi < m.size() && (m[mi] == '?' || m[mi] == s[si])) {
+                        ++mi; ++si;
+                    } else if (mi < m.size() && m[mi] == '*') {
+                        star = mi++;
+                        match = si;
+                    } else if (star != std::string::npos) {
+                        mi = star + 1;
+                        si = ++match;
+                    } else {
+                        return false;
+                    }
+                }
+                while (mi < m.size() && m[mi] == '*') ++mi;
+                return mi == m.size();
+            };
             std::string list;
             std::error_code ec;
             if (fs::exists(dir, ec)) {
-                const std::regex re(rx);
                 for (const auto& ent : fs::directory_iterator(dir, ec)) {
                     const std::string fn = ent.path().filename().string();
-                    if (std::regex_match(fn, re)) {
+                    if (wildcardMatch(mask, fn)) {
                         if (!list.empty()) list += '\n';
                         list += fn;
                     }
@@ -2011,14 +2040,25 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             break;
         }
 
-        case ladderapp::ir::OP_JMP:
-            pc = static_cast<int>(a.literal.AsInt()) - 1;
+        case ladderapp::ir::OP_JMP: {
+            const int tgt = static_cast<int>(a.literal.AsInt());
+            if (tgt < 0 || tgt >= n) { pc = n; return; }
+            pc = tgt - 1;
             break;
+        }
         case ladderapp::ir::OP_JMP_IF_BIT_CLEAR:
-            if (!Bit(a.name1)) pc = static_cast<int>(a.literal.AsInt()) - 1;
+            if (!Bit(a.name1)) {
+                const int tgt = static_cast<int>(a.literal.AsInt());
+                if (tgt < 0 || tgt >= n) { pc = n; return; }
+                pc = tgt - 1;
+            }
             break;
         case ladderapp::ir::OP_JMP_IF_BIT_SET:
-            if (Bit(a.name1)) pc = static_cast<int>(a.literal.AsInt()) - 1;
+            if (Bit(a.name1)) {
+                const int tgt = static_cast<int>(a.literal.AsInt());
+                if (tgt < 0 || tgt >= n) { pc = n; return; }
+                pc = tgt - 1;
+            }
             break;
 
         // ---- ST 结构体/数组元素访问（名字缓冲拼接，见 IrModel.hpp 注释）----
@@ -2229,8 +2269,15 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
                 case ladderapp::ir::OP_ARY_ADD: r = x + y; break;
                 case ladderapp::ir::OP_ARY_SUB: r = x - y; break;
                 case ladderapp::ir::OP_ARY_MUL: r = x * y; break;
-                case ladderapp::ir::OP_ARY_DIV: r = y == 0 ? 0 : x / y; break;
-                case ladderapp::ir::OP_ARY_MOD: r = y == 0 ? 0 : x % y; break;
+                case ladderapp::ir::OP_ARY_DIV:
+                    if (y == 0) r = 0;
+                    else if (x == std::numeric_limits<long long>::min() && y == -1) r = x;
+                    else r = x / y;
+                    break;
+                case ladderapp::ir::OP_ARY_MOD:
+                    if (y == 0 || (x == std::numeric_limits<long long>::min() && y == -1)) r = 0;
+                    else r = x % y;
+                    break;
                 case ladderapp::ir::OP_ARY_AND: r = x & y; break;
                 case ladderapp::ir::OP_ARY_OR: r = x | y; break;
                 default: r = x ^ y; break;
@@ -2345,6 +2392,16 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
 
         case OP_END_OF_PROGRAM:
             pc = n;
+            return;
+
+        case ladderapp::ir::OP_EXEC_ST:
+            // 执行块（LD 的 EXEC）的描述 Op：只该活在上位机，宿主在**写入 pou.ir 之前**
+            // 就得把它铺平（EditorWindow 的 ExpandLdExecSnippets，BuildPou 与
+            // recompileLdIr 两条路共用）。走到这里说明那条展开没落到位 —— 必须单独点名，
+            // 不能落进下面那句"未知 Op"：那样用户看到的是一条与真实原因无关的通用错，
+            // 排查方向会被带到"元件没实现"上，而实际是"存盘 IR 里没铺平"。
+            Fault(a.op, "执行块（EXEC）的描述 Op 没有展开就进了运行期：宿主存盘前的"
+                        "展开没落到位，本段停止执行");
             return;
 
         default:  // simulate: oops()；运行时告警并停止本段（不崩溃）

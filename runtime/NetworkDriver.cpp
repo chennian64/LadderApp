@@ -212,15 +212,19 @@ ladderapp::IoChannelSource* NetworkManager::Channel(int index) const {
 }
 
 bool NetworkManager::Setup(const ladderapp::NetworkConfig& cfg, std::string& err) {
-    // 先摘干净再锁：StopAll 内部要锁同一把锁，且驱动 Stop 会 join 自己的线程
+    // 先摘干净再锁：StopAll 内部要锁同一把锁，且驱动 Stop 会 join 自己的线程；
+    // oldChans 必须晚于 old->Stop() 释放，否则后台线程会解引用已释放通道（UAF）。
     std::vector<std::unique_ptr<NetworkDriver>> old;
+    std::vector<std::unique_ptr<NetDevChannels>> oldChans;
     {
         std::lock_guard<std::mutex> lk(mtx_);
         old.swap(drivers_);
-        chans_.clear();
+        oldChans.swap(chans_);
         bindings_.clear();
     }
     for (auto& d : old) d->Stop();
+    old.clear();
+    oldChans.clear();
 
     // ---- 1) 先把每个数据链接解析成"最终口径"，组不了的直接报装载期错误 ----
     struct Entry {
@@ -386,15 +390,19 @@ bool NetworkManager::Setup(const ladderapp::NetworkConfig& cfg, std::string& err
 }
 
 void NetworkManager::StopAll() {
-    // 不持锁逐个 Stop：驱动 Stop 可能 join 自己的线程，线程里可能反过来查状态
+    // 不持锁逐个 Stop：驱动 Stop 可能 join 自己的线程，线程里可能反过来查状态；
+    // oldChans 必须等全部驱动线程退出后再析构，防止后台线程 UAF。
     std::vector<std::unique_ptr<NetworkDriver>> stopped;
+    std::vector<std::unique_ptr<NetDevChannels>> oldChans;
     {
         std::lock_guard<std::mutex> lk(mtx_);
         stopped.swap(drivers_);
-        chans_.clear();
+        oldChans.swap(chans_);
         bindings_.clear();
     }
     for (auto& d : stopped) d->Stop();
+    stopped.clear();
+    oldChans.clear();
 }
 
 std::string NetworkManager::StatusLine() const {

@@ -5,6 +5,7 @@
 // 除零置 0、INT64_MIN/-1 溢出钳位、移位掩码 &63、按声明位宽取反这些边界口径。
 // 任何一处对不上，都会在 test/irnative_test.cpp 的逐 Op 对照里被抓住。
 #include "ladderapp/irnative/IrCWriter.h"
+#include "ladderapp/common/DirectAddr.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -66,6 +67,32 @@ int DeclaredWidth(const IrOp& a) {
     }
 }
 unsigned long long WidthMask(int w) { return w >= 64 ? ~0ULL : ((1ULL << w) - 1ULL); }
+
+// Sanitize arbitrary IR symbol text before embedding inside C /* ... */ comments
+// so malicious names containing "*/" or newlines cannot break out and inject C code.
+std::string SanitizeCComment(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x20u || c > 0x7Eu) {
+            out.push_back(' ');
+            continue;
+        }
+        if (c == '*' && i + 1 < s.size() && s[i + 1] == '/') {
+            out += "* /";
+            ++i;
+            continue;
+        }
+        if (c == '/' && i + 1 < s.size() && s[i + 1] == '*') {
+            out += "/ *";
+            ++i;
+            continue;
+        }
+        out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
 
 // 该 Op 是否能直译成原生 C。不在此列的走桥区间（语义由解释器执行）。
 bool IsNativeOp(int op) {
@@ -470,55 +497,44 @@ bool EmitSegment(Emitter& e, std::string& err) {
             if (!e.Slot(nm, &id)) return std::string("/*ERR*/0");
             return std::to_string(id);
         };
+        auto cm = [](const std::string& nm) -> std::string {
+            return SanitizeCComment(nm);
+        };
 
 
         switch (op) {
         // ---- 位与整数 ----
         case OP_SET_BIT:
-            code << "WR_I(h, " << sl(a.name1) << ", 1); /* " << a.name1 << " */";
+            code << "WR_I(h, " << sl(a.name1) << ", 1); /* " << cm(a.name1) << " */";
             break;
         case OP_CLEAR_BIT:
-            code << "WR_I(h, " << sl(a.name1) << ", 0); /* " << a.name1 << " */";
+            code << "WR_I(h, " << sl(a.name1) << ", 0); /* " << cm(a.name1) << " */";
             break;
         case OP_COPY_BIT_TO_BIT:
             code << "WR_I(h, " << sl(a.name1) << ", RD_I(h, " << sl(a.name2)
-                 << ") != 0 ? 1 : 0); /* " << a.name1 << " := " << a.name2 << " */";
+                 << ") != 0 ? 1 : 0); /* " << cm(a.name1) << " := " << cm(a.name2) << " */";
             break;
         case OP_SET_VAR_TO_LITERAL:
             code << "WR_I(h, " << sl(a.name1) << ", " << FormatInt(a.literal.AsInt())
-                 << "); /* " << a.name1 << " := " << a.literal.AsInt() << " */";
+                 << "); /* " << cm(a.name1) << " := " << a.literal.AsInt() << " */";
             break;
         case OP_EEPROM_BUSY_CHECK:
             code << "WR_I(h, " << sl(a.name1) << ", 1); /* EEPROM busy 恒真 */";
             break;
         case OP_SET_VAR_TO_VARIABLE:
-            // dst := src。解释器按**源槽形态**分三条路（字符串整串拷并按容量
-            // 截断 / 浮点整槽拷 / 整数读+整数写），三条路都留在宿主那一份实现里。
-            //
-            // 整条 Op 只发射**一条无条件调用**，不在这里内联整数快路径：那样
-            // 每个赋值都要带一个 if/else，而条件分支的条数是生成代码编译耗时
-            // 的主导项（实测 16000 个 if/else 6.29s，16000 条普通语句 0.59s）。
-            // 全指令集样例里近 7000 条赋值，内联版会把装载期编译从 2.3s 推到
-            // 9.8s，只换回 11ms 的执行。详见 LadderAbi.h 的 assign_var 说明。
-            //
-            // 两侧名字仍要登记进槽表（CollectNames 里有对应的 case）：机器码
-            // 不直接寻址它们，但装载期预先把槽建出来，运行期的槽号分配才是
-            // 确定的 —— 否则指针值（= 槽号+1）会随访问顺序漂移。
-            code << "LADDER_ASSIGN_VAR(h, " << e.segIdx << ", " << pc << "); /* " << a.name1
-                 << " := " << a.name2 << " */";
+            code << "LADDER_ASSIGN_VAR(h, " << e.segIdx << ", " << pc << "); /* " << cm(a.name1)
+                 << " := " << cm(a.name2) << " */";
             break;
         case OP_INCREMENT:
-            // 无符号域回绕：解释器是 long long 加法，而有符号溢出在标准里是 UB。
-            // 显式走无符号，让"回绕"成为定义良好的约定，而不是依赖 UB 的巧合。
             code << "WR_I(h, " << sl(a.name1) << ", (int64_t)((uint64_t)RD_I(h, "
-                 << sl(a.name1) << ") + 1ULL)); /* " << a.name1 << "++ */";
+                 << sl(a.name1) << ") + 1ULL)); /* " << cm(a.name1) << "++ */";
             break;
         case OP_ADD: case OP_SUB: case OP_MUL: {
             const char* sym = (op == OP_ADD) ? "+" : (op == OP_SUB ? "-" : "*");
             code << "WR_I(h, " << sl(a.name1) << ", (int64_t)((uint64_t)RD_I(h, "
                  << sl(a.name2) << ") " << sym << " (uint64_t)RD_I(h, " << sl(a.name3)
-                 << "))); /* " << a.name1 << " := " << a.name2 << " " << sym << " " << a.name3
-                 << " */";
+                 << "))); /* " << cm(a.name1) << " := " << cm(a.name2) << " " << sym << " "
+                 << cm(a.name3) << " */";
             break;
         }
         case OP_DIV:
@@ -526,46 +542,42 @@ bool EmitSegment(Emitter& e, std::string& err) {
                  << sl(a.name3)
                  << "), q_ = 0; if (d_ != 0) { if (n_ == (-9223372036854775807LL - 1) && d_ == -1) "
                     "q_ = (-9223372036854775807LL - 1); else q_ = n_ / d_; } WR_I(h, "
-                 << sl(a.name1) << ", q_); } /* " << a.name1 << " := " << a.name2 << " / "
-                 << a.name3 << " */";
+                 << sl(a.name1) << ", q_); } /* " << cm(a.name1) << " := " << cm(a.name2)
+                 << " / " << cm(a.name3) << " */";
             break;
         case OP_MOD:
             code << "{ int64_t n_ = RD_I(h, " << sl(a.name2) << "), d_ = RD_I(h, "
                  << sl(a.name3)
                  << "), r_ = 0; if (d_ != 0 && !(n_ == (-9223372036854775807LL - 1) && d_ == -1)) "
                     "r_ = n_ % d_; WR_I(h, "
-                 << sl(a.name1) << ", r_); } /* " << a.name1 << " := " << a.name2 << " MOD "
-                 << a.name3 << " */";
+                 << sl(a.name1) << ", r_); } /* " << cm(a.name1) << " := " << cm(a.name2)
+                 << " MOD " << cm(a.name3) << " */";
             break;
         case OP_NEG:
             code << "WR_I(h, " << sl(a.name1) << ", (int64_t)(0ULL - (uint64_t)RD_I(h, "
-                 << sl(a.name2) << "))); /* " << a.name1 << " := -" << a.name2 << " */";
+                 << sl(a.name2) << "))); /* " << cm(a.name1) << " := -" << cm(a.name2) << " */";
             break;
         case OP_AND: case OP_OR: case OP_XOR: {
             const char* sym = (op == OP_AND) ? "&" : (op == OP_OR ? "|" : "^");
             code << "WR_I(h, " << sl(a.name1) << ", RD_I(h, " << sl(a.name2) << ") "
-                 << sym << " RD_I(h, " << sl(a.name3) << ")); /* " << a.name1 << " := "
-                 << a.name2 << " " << sym << " " << a.name3 << " */";
+                 << sym << " RD_I(h, " << sl(a.name3) << ")); /* " << cm(a.name1) << " := "
+                 << cm(a.name2) << " " << sym << " " << cm(a.name3) << " */";
             break;
         }
         case OP_NOT:
             code << "WR_I(h, " << sl(a.name1) << ", RD_I(h, " << sl(a.name2)
-                 << ") == 0 ? 1 : 0); /* " << a.name1 << " := NOT " << a.name2 << " */";
+                 << ") == 0 ? 1 : 0); /* " << cm(a.name1) << " := NOT " << cm(a.name2) << " */";
             break;
         case OP_SHL: case OP_SHR: {
             const int w = DeclaredWidth(a);
             const bool left = (op == OP_SHL);
-            // 左移与右移**不对称**：SHL 移前移后各收一次位宽掩码（高位溢出要在
-            // 声明位宽内丢掉 —— 这是 IEC "结果类型 = 操作数类型"的回绕点），
-            // 而 SHR 只收移前那一次（右移本身不会把位顶出宽度之外）。
-            // w>=64 时掩码是全 1（恒等），省掉以保持生成代码可读。
             code << "{ uint64_t v_ = (uint64_t)RD_I(h, " << sl(a.name2) << ") & "
                  << FormatU64(WidthMask(w)) << "; int64_t n_ = RD_I(h, " << sl(a.name3)
                  << ") & 63LL; WR_I(h, " << sl(a.name1) << ", (int64_t)((v_ "
                  << (left ? "<<" : ">>") << " n_)";
             if (left && w < 64) code << " & " << FormatU64(WidthMask(w));
-            code << ")); } /* " << a.name1 << " := " << a.name2 << (left ? " SHL " : " SHR ")
-                 << a.name3 << " (w=" << w << ") */";
+            code << ")); } /* " << cm(a.name1) << " := " << cm(a.name2)
+                 << (left ? " SHL " : " SHR ") << cm(a.name3) << " (w=" << w << ") */";
             break;
         }
         case OP_ROL: case OP_ROR: {
@@ -576,8 +588,8 @@ bool EmitSegment(Emitter& e, std::string& err) {
                      << "); int64_t n_ = RD_I(h, " << sl(a.name3)
                      << ") & 63LL; WR_I(h, " << sl(a.name1) << ", (int64_t)((x_ "
                      << (left ? "<<" : ">>") << " n_) | (x_ " << (left ? ">>" : "<<")
-                     << " ((64 - n_) & 63)))); } /* " << a.name1 << " := " << a.name2
-                     << (left ? " ROL " : " ROR ") << a.name3 << " (w=64) */";
+                     << " ((64 - n_) & 63)))); } /* " << cm(a.name1) << " := " << cm(a.name2)
+                     << (left ? " ROL " : " ROR ") << cm(a.name3) << " (w=64) */";
             } else {
                 code << "{ uint64_t x_ = (uint64_t)RD_I(h, " << sl(a.name2) << ") & "
                      << FormatU64(WidthMask(w)) << "; uint64_t n_ = (uint64_t)RD_I(h, "
@@ -585,49 +597,49 @@ bool EmitSegment(Emitter& e, std::string& err) {
                      << "; WR_I(h, " << sl(a.name1) << ", (int64_t)(((x_ "
                      << (left ? "<<" : ">>") << " n_) | (x_ " << (left ? ">>" : "<<") << " ("
                      << FormatU64(static_cast<unsigned long long>(w)) << " - n_))) & "
-                     << FormatU64(WidthMask(w)) << ")); } /* " << a.name1 << " := " << a.name2
-                     << (left ? " ROL " : " ROR ") << a.name3 << " (w=" << w << ") */";
+                     << FormatU64(WidthMask(w)) << ")); } /* " << cm(a.name1) << " := "
+                     << cm(a.name2) << (left ? " ROL " : " ROR ") << cm(a.name3) << " (w=" << w
+                     << ") */";
             }
             break;
         }
         case OP_BIT_NOT:
             code << "WR_I(h, " << sl(a.name1) << ", (int64_t)(~RD_I(h, " << sl(a.name2)
                  << ") & " << FormatInt(static_cast<long long>(WidthMask(DeclaredWidth(a))))
-                 << ")); /* " << a.name1 << " := NOT " << a.name2 << " (bitnot) */";
+                 << ")); /* " << cm(a.name1) << " := NOT " << cm(a.name2) << " (bitnot) */";
             break;
         case OP_SET_VARIABLE_BIT:
             code << "WR_BIT(h, " << sl(a.name1) << ", " << FormatInt(a.literal.AsInt() & 63)
-                 << ", 1); /* " << a.name1 << "." << (a.literal.AsInt() & 63) << " := 1 */";
+                 << ", 1); /* " << cm(a.name1) << "." << (a.literal.AsInt() & 63) << " := 1 */";
             break;
         case OP_CLEAR_VARIABLE_BIT:
             code << "WR_BIT(h, " << sl(a.name1) << ", " << FormatInt(a.literal.AsInt() & 63)
-                 << ", 0); /* " << a.name1 << "." << (a.literal.AsInt() & 63) << " := 0 */";
+                 << ", 0); /* " << cm(a.name1) << "." << (a.literal.AsInt() & 63) << " := 0 */";
             break;
         case OP_COPY_BIT_TO_VAR_BIT:
             code << "WR_BIT(h, " << sl(a.name1) << ", " << FormatInt(a.literal.AsInt() & 63)
-                 << ", RD_I(h, " << sl(a.name2) << ") != 0 ? 1 : 0); /* " << a.name1 << "."
-                 << (a.literal.AsInt() & 63) << " := " << a.name2 << " */";
+                 << ", RD_I(h, " << sl(a.name2) << ") != 0 ? 1 : 0); /* " << cm(a.name1) << "."
+                 << (a.literal.AsInt() & 63) << " := " << cm(a.name2) << " */";
             break;
         case OP_COPY_VAR_BIT_TO_BIT:
             code << "WR_I(h, " << sl(a.name1) << ", RD_BIT(h, " << sl(a.name2) << ", "
-                 << FormatInt(a.literal.AsInt() & 63) << ") != 0 ? 1 : 0); /* " << a.name1
-                 << " := " << a.name2 << "." << (a.literal.AsInt() & 63) << " */";
+                 << FormatInt(a.literal.AsInt() & 63) << ") != 0 ? 1 : 0); /* " << cm(a.name1)
+                 << " := " << cm(a.name2) << "." << (a.literal.AsInt() & 63) << " */";
             break;
 
         // ---- 浮点 ----
         case OP_SET_VAR_TO_REAL:
             code << "WR_R(h, " << sl(a.name1) << ", " << FormatDouble(a.literal.AsReal())
-                 << "); /* " << a.name1 << " := " << a.literal.AsReal() << " */";
+                 << "); /* " << cm(a.name1) << " := " << a.literal.AsReal() << " */";
             break;
         case OP_FADD: case OP_FSUB: case OP_FMUL: {
             const char* sym = (op == OP_FADD) ? "+" : (op == OP_FSUB ? "-" : "*");
             code << "WR_R(h, " << sl(a.name1) << ", RD_R(h, " << sl(a.name2) << ") " << sym
-                 << " RD_R(h, " << sl(a.name3) << ")); /* " << a.name1 << " := " << a.name2
-                 << " " << sym << " " << a.name3 << " */";
+                 << " RD_R(h, " << sl(a.name3) << ")); /* " << cm(a.name1) << " := "
+                 << cm(a.name2) << " " << sym << " " << cm(a.name3) << " */";
             break;
         }
         case OP_FDIV:
-            // 除零得 inf/NaN（IEEE 语义），但必须报出来 —— 文本与解释器 WarnOnce 一致
             code << "{ double d_ = RD_R(h, " << sl(a.name3)
                  << "); if (d_ == 0.0) h->warn(c, " << OP_FDIV << ", "
                  << EscapeCString("REAL 除法除零，结果为 inf/NaN") << "); WR_R(h, "
@@ -641,15 +653,15 @@ bool EmitSegment(Emitter& e, std::string& err) {
             break;
         case OP_FNEG:
             code << "WR_R(h, " << sl(a.name1) << ", 0.0 - RD_R(h, " << sl(a.name2)
-                 << ")); /* " << a.name1 << " := -" << a.name2 << " */";
+                 << ")); /* " << cm(a.name1) << " := -" << cm(a.name2) << " */";
             break;
         case OP_FVAR_TO_VAR:
             code << "WR_R(h, " << sl(a.name1) << ", RD_R(h, " << sl(a.name2)
-                 << ")); /* " << a.name1 << " := " << a.name2 << " */";
+                 << ")); /* " << cm(a.name1) << " := " << cm(a.name2) << " */";
             break;
         case OP_FABS:
             code << "WR_R(h, " << sl(a.name1) << ", fabs(RD_R(h, " << sl(a.name2)
-                 << "))); /* " << a.name1 << " := ABS(" << a.name2 << ") */";
+                 << "))); /* " << cm(a.name1) << " := ABS(" << cm(a.name2) << ") */";
             break;
         case OP_FSQRT:
             code << "{ double v_ = RD_R(h, " << sl(a.name2) << "); if (v_ < 0.0) h->warn(c, "
@@ -658,26 +670,25 @@ bool EmitSegment(Emitter& e, std::string& err) {
             break;
         case OP_ITOR:
             code << "WR_R(h, " << sl(a.name1) << ", (double)RD_I(h, " << sl(a.name2)
-                 << ")); /* " << a.name1 << " := REAL(" << a.name2 << ") */";
+                 << ")); /* " << cm(a.name1) << " := REAL(" << cm(a.name2) << ") */";
             break;
         case OP_RTOI:
             code << "WR_I(h, " << sl(a.name1) << ", (int64_t)trunc(RD_R(h, " << sl(a.name2)
-                 << "))); /* " << a.name1 << " := TRUNC(" << a.name2 << ") */";
+                 << "))); /* " << cm(a.name1) << " := TRUNC(" << cm(a.name2) << ") */";
             break;
         case OP_ROUNDF:
-            // IEC ROUND：.5 远离零（round() 是银行家舍入，语义不符，故手写）
             code << "{ double v_ = RD_R(h, " << sl(a.name2) << "); WR_I(h, "
                  << sl(a.name1)
-                 << ", (int64_t)(v_ >= 0.0 ? floor(v_ + 0.5) : ceil(v_ - 0.5))); } /* " << a.name1
-                 << " := ROUND(" << a.name2 << ") */";
+                 << ", (int64_t)(v_ >= 0.0 ? floor(v_ + 0.5) : ceil(v_ - 0.5))); } /* "
+                 << cm(a.name1) << " := ROUND(" << cm(a.name2) << ") */";
             break;
         case OP_CEIL:
             code << "WR_I(h, " << sl(a.name1) << ", (int64_t)ceil(RD_R(h, " << sl(a.name2)
-                 << "))); /* " << a.name1 << " := CEIL(" << a.name2 << ") */";
+                 << "))); /* " << cm(a.name1) << " := CEIL(" << cm(a.name2) << ") */";
             break;
         case OP_FLOOR:
             code << "WR_I(h, " << sl(a.name1) << ", (int64_t)floor(RD_R(h, " << sl(a.name2)
-                 << "))); /* " << a.name1 << " := FLOOR(" << a.name2 << ") */";
+                 << "))); /* " << cm(a.name1) << " := FLOOR(" << cm(a.name2) << ") */";
             break;
         case OP_FSIN: case OP_FCOS: case OP_FTAN:
         case OP_FASIN: case OP_FACOS: case OP_FATAN:
@@ -686,7 +697,7 @@ bool EmitSegment(Emitter& e, std::string& err) {
                              : (op == OP_FTAN) ? "tan" : (op == OP_FASIN) ? "asin"
                              : (op == OP_FACOS) ? "acos" : (op == OP_FATAN) ? "atan" : "exp";
             code << "WR_R(h, " << sl(a.name1) << ", " << fn << "(RD_R(h, " << sl(a.name2)
-                 << "))); /* " << a.name1 << " := " << fn << "(" << a.name2 << ") */";
+                 << "))); /* " << cm(a.name1) << " := " << fn << "(" << cm(a.name2) << ") */";
             break;
         }
         case OP_FLN:
@@ -710,58 +721,52 @@ bool EmitSegment(Emitter& e, std::string& err) {
 
         // ---- IF 组 ----
         case OP_IF_BIT_SET:
-            code << "if (RD_I(h, " << sl(a.name1) << ") != 0) /* IF " << a.name1 << " */";
+            code << "if (RD_I(h, " << sl(a.name1) << ") != 0) /* IF " << cm(a.name1) << " */";
             break;
         case OP_IF_BIT_CLEAR:
-            code << "if (RD_I(h, " << sl(a.name1) << ") == 0) /* IF NOT " << a.name1 << " */";
+            code << "if (RD_I(h, " << sl(a.name1) << ") == 0) /* IF NOT " << cm(a.name1) << " */";
             break;
         case OP_IF_VAR_LES_LITERAL:
             code << "if (RD_I(h, " << sl(a.name1) << ") < " << FormatInt(a.literal.AsInt())
-                 << ") /* IF " << a.name1 << " < " << a.literal.AsInt() << " */";
+                 << ") /* IF " << cm(a.name1) << " < " << a.literal.AsInt() << " */";
             break;
         case OP_IF_VAR_EQUALS_VARIABLE:
             code << "if (RD_I(h, " << sl(a.name1) << ") == RD_I(h, " << sl(a.name2)
-                 << ")) /* IF " << a.name1 << " == " << a.name2 << " */";
+                 << ")) /* IF " << cm(a.name1) << " == " << cm(a.name2) << " */";
             break;
         case OP_IF_VAR_GRT_VARIABLE:
             code << "if (RD_I(h, " << sl(a.name1) << ") > RD_I(h, " << sl(a.name2)
-                 << ")) /* IF " << a.name1 << " > " << a.name2 << " */";
+                 << ")) /* IF " << cm(a.name1) << " > " << cm(a.name2) << " */";
             break;
         case OP_IF_BIT_SET_IN_VAR:
             code << "if (RD_BIT(h, " << sl(a.name1) << ", "
-                 << FormatInt(a.literal.AsInt() & 63) << ") != 0) /* IF " << a.name1 << "."
+                 << FormatInt(a.literal.AsInt() & 63) << ") != 0) /* IF " << cm(a.name1) << "."
                  << (a.literal.AsInt() & 63) << " */";
             break;
         case OP_IF_BIT_CLEAR_IN_VAR:
             code << "if (RD_BIT(h, " << sl(a.name1) << ", "
-                 << FormatInt(a.literal.AsInt() & 63) << ") == 0) /* IF NOT " << a.name1 << "."
-                 << (a.literal.AsInt() & 63) << " */";
+                 << FormatInt(a.literal.AsInt() & 63) << ") == 0) /* IF NOT " << cm(a.name1)
+                 << "." << (a.literal.AsInt() & 63) << " */";
             break;
         case OP_IF_FVAR_LES_LITERAL:
             code << "if (RD_R(h, " << sl(a.name1) << ") < " << FormatDouble(a.literal.AsReal())
-                 << ") /* IF " << a.name1 << " < " << a.literal.AsReal() << " */";
+                 << ") /* IF " << cm(a.name1) << " < " << a.literal.AsReal() << " */";
             break;
         case OP_IF_FVAR_EQUALS_VARIABLE:
             code << "if (RD_R(h, " << sl(a.name1) << ") == RD_R(h, " << sl(a.name2)
-                 << ")) /* IF " << a.name1 << " == " << a.name2 << " */";
+                 << ")) /* IF " << cm(a.name1) << " == " << cm(a.name2) << " */";
             break;
         case OP_IF_FVAR_GRT_VARIABLE:
             code << "if (RD_R(h, " << sl(a.name1) << ") > RD_R(h, " << sl(a.name2)
-                 << ")) /* IF " << a.name1 << " > " << a.name2 << " */";
+                 << ")) /* IF " << cm(a.name1) << " > " << cm(a.name2) << " */";
             break;
         case OP_IF_STR_EQUALS:
         case OP_IF_STR_LESS:
-            // 条件是字符串比较，内联不了；但控制流必须留在原生路径里
-            // （它们是 IF 组，参与 ifDepth_ 与 ELSE/END_IF 配对），
-            // 于是条件求值走 eval_if 回调，跳转仍由这里发射。
             code << "if (h->eval_if(c, " << e.segIdx << ", " << pc << ") != 0) /* "
                  << OpShortName(op) << " */";
             break;
 
         case OP_ELSE: {
-            // 到达 ELSE = 真体执行完：回扫到配对 END_IF 之后。
-            // tgt >= n 表示配对 END_IF 就在段尾，越过它就是段结束 ——
-            // 这里必须与 tgt < 0 同样处理，否则会生成 goto L<n>（不存在的标签）。
             const int tgt = e.plan.elseTarget[static_cast<size_t>(pc)];
             e.Label(pc);
             e.EmitDepthGuard();
@@ -779,13 +784,12 @@ bool EmitSegment(Emitter& e, std::string& err) {
         case OP_SIMULATE_NODE_STATE:
         case OP_SIMULATE_LEAF_STATE:
         case OP_COMMENT:
-            e.Label(pc);  // 无副作用的占位 Op：保留标签以便跳转目标对齐
+            e.Label(pc);
             ++pc;
             continue;
 
         // ---- 跳转 ----
         case OP_JMP: {
-            // 解释器：pc = literal - 1，随后循环 pc++ 落到 literal
             const int tgt = static_cast<int>(a.literal.AsInt());
             e.Label(pc);
             if (tgt < 0 || tgt >= n) e.out << "  return LADDER_SEG_OK; /* JMP 越界 -> 段结束 */\n";
@@ -797,10 +801,9 @@ bool EmitSegment(Emitter& e, std::string& err) {
         case OP_JMP_IF_BIT_CLEAR: {
             const int tgt = static_cast<int>(a.literal.AsInt());
             const bool jumpOnSet = (op == OP_JMP_IF_BIT_SET);
-            // 解释器：位满足条件时 pc = literal - 1（跳），否则 pc++（顺序往下）
             e.out << "L" << pc << ": if (RD_I(h, " << sl(a.name1) << ") "
                  << (jumpOnSet ? "!=" : "==") << " 0) { /* " << OpShortName(op) << " "
-                 << a.name1 << " -> " << tgt << " */\n";
+                 << cm(a.name1) << " -> " << tgt << " */\n";
             if (tgt < 0 || tgt >= n) e.out << "  return LADDER_SEG_OK;\n";
             else e.out << "  goto L" << tgt << ";\n";
             e.out << "}\n";
@@ -904,7 +907,8 @@ bool IrCWriter::Write(const std::vector<std::vector<IrOp>>& segments, const Opti
     plan.slotIds.resize(slots.size());
     plan.slotIndirect.resize(slots.size());
     for (size_t i = 0; i < slots.size(); ++i) {
-        const bool ind = indirectSet.count(slots[i]) != 0;
+        const bool ind = indirectSet.count(slots[i]) != 0 ||
+                         ladderapp::IsDirectAddrText(slots[i]);
         int hostId = static_cast<int>(i);
         if (opt.slotId) hostId = opt.slotId(slots[i]);
         plan.slotIndirect[i] = ind;

@@ -1,7 +1,9 @@
 #include "ladderapp/common/StInclude.hpp"
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 
 namespace ladderapp {
 namespace {
@@ -262,7 +264,22 @@ bool ExpandInto(const std::string& src, const std::string& selfDir, const std::s
                 return false;
             }
 
-            // 搜索：绝对路径原样；否则 包含者目录 → 工程目录 → 当前工作目录
+            // Security: reject UNC network paths (prevents SMB/NTLM leakage) and path traversal outside baseDir
+            const bool isUnc = name.size() >= 2 &&
+                               ((name[0] == '\\' && name[1] == '\\') ||
+                                (name[0] == '/' && name[1] == '/'));
+            if (isUnc) {
+                Fail(ctx, fileDisplay, dirLine, dirCol,
+                     "{#include} 禁止包含 UNC 网络路径：'" + name + "'");
+                return false;
+            }
+            if (!ctx->baseDir.empty() && IsAbsPath(name)) {
+                Fail(ctx, fileDisplay, dirLine, dirCol,
+                     "{#include} 禁止使用绝对路径：'" + name + "'");
+                return false;
+            }
+
+            // 搜索：绝对路径原样（仅当无 baseDir 约束时）；否则 包含者目录 → 工程目录 → 当前工作目录
             std::vector<std::string> tried;
             std::string resolved;
             if (IsAbsPath(name)) {
@@ -279,7 +296,7 @@ bool ExpandInto(const std::string& src, const std::string& selfDir, const std::s
                     tried.push_back(p);
                     if (FileExists(p)) resolved = p;
                 }
-                if (resolved.empty()) {
+                if (resolved.empty() && ctx->baseDir.empty()) {
                     tried.push_back(name + "（当前工作目录）");
                     if (FileExists(name)) resolved = name;
                 }
@@ -291,12 +308,35 @@ bool ExpandInto(const std::string& src, const std::string& selfDir, const std::s
             }
 
             const std::string canon = CanonPath(resolved);
+            if (!ctx->baseDir.empty()) {
+                const std::string baseCanon = CanonPath(ctx->baseDir);
+                const bool within =
+                    canon == baseCanon ||
+                    (canon.size() > baseCanon.size() &&
+                     canon.compare(0, baseCanon.size(), baseCanon) == 0 &&
+                     (baseCanon.back() == '/' || baseCanon.back() == '\\' ||
+                      canon[baseCanon.size()] == '/' || canon[baseCanon.size()] == '\\'));
+                if (!within) {
+                    Fail(ctx, fileDisplay, dirLine, dirCol,
+                         "{#include} 越出工程目录范围：'" + name + "'");
+                    return false;
+                }
+            }
             for (size_t s = 0; s < ctx->canonStack.size(); ++s) {
                 if (ctx->canonStack[s] != canon) continue;
                 std::string ring;
                 for (size_t q = s; q < ctx->canonStack.size(); ++q) ring += ctx->canonStack[q] + " → ";
                 ring += canon;
                 Fail(ctx, fileDisplay, dirLine, dirCol, "循环包含：" + ring);
+                return false;
+            }
+
+            std::error_code szEc;
+            const auto fsz = std::filesystem::file_size(std::filesystem::u8path(resolved), szEc);
+            constexpr std::uintmax_t kMaxIncludeBytes = 4u * 1024u * 1024u;
+            if (!szEc && fsz > kMaxIncludeBytes) {
+                Fail(ctx, fileDisplay, dirLine, dirCol,
+                     "被包含的文件 '" + resolved + "' 超过 4 MB 大小上限");
                 return false;
             }
 

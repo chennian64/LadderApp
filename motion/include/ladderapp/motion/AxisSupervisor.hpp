@@ -238,7 +238,7 @@ private:
         double targetAbs = 0.0;   // 入队时已解析的绝对目标
     };
 
-    int NewTicket() { return ++nextTicket_; }
+    int NewTicket();
     CmdRec& Rec(int ticket);
     CmdRec* FindRec(int ticket);
     void PruneLedger();

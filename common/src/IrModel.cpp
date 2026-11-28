@@ -39,6 +39,12 @@ nlohmann::json IrToJson(const IrProgram& p) {
         ops.push_back(std::move(e));
     }
     j["ops"] = std::move(ops);
+    // 归属表只在真有的时候写：整数产物与旧工程的 ir 块照旧字节不变
+    if (!p.opOwners.empty()) {
+        nlohmann::json owners = nlohmann::json::array();
+        for (const auto& o : p.opOwners) owners.push_back(o);
+        j["opOwners"] = std::move(owners);
+    }
     return j;
 }
 
@@ -97,6 +103,18 @@ bool IrFromJson(const nlohmann::json& j, IrProgram& out, std::string& err) {
             if (e.contains("type") && e.at("type").is_string())
                 s.type = e.at("type").get<std::string>();
             out.symbols.push_back(std::move(s));
+        }
+    }
+    // 元件归属表（可选，见 IrProgram::opOwners）：条数与 ops 不符就当没有这张表，
+    // 绝不拿半张表去折断点坐标 —— 消费方（调试映射）会因此明说"这道画布没有归属表"，
+    // 而不是安静地把断点落到别的指令上。
+    if (j.contains("opOwners")) {
+        if (!j.at("opOwners").is_array()) { err = "ir.opOwners: not an array"; return false; }
+        const nlohmann::json& own = j.at("opOwners");
+        if (own.size() == out.ops.size()) {
+            for (size_t i = 0; i < own.size(); ++i)
+                out.opOwners.push_back(own[i].is_string() ? own[i].get<std::string>()
+                                                          : std::string());
         }
     }
     err.clear();

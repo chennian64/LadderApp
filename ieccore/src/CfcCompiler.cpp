@@ -109,11 +109,10 @@ bool CfcIsConversionName(const std::string& name, std::string& targetType) {
     // 对侧的判据就是名字里含 "_TO_"（[CO]CFCBoxElement.cs:782-806），
     // 以 TO_ 开头的是"重载转换"（目标类型由上下文定），这里按同一形态分。
     const std::string u = LowerStr(name);
-    const size_t pos = name.find("_TO_");
+    const size_t pos = u.find("_to_");
     if (pos == std::string::npos) return false;
     targetType = name.substr(pos + 4);
     return !targetType.empty();
-    (void)u;
 }
 
 namespace {
@@ -269,12 +268,29 @@ CfcCompileResult CfcCompiler::Compile(
         // 运算符/函数/副作用调用：输出脚的值要落到隐式变量上
         return e.kind == cfc::Box && !isInstanceBox(e);
     };
+    std::set<std::pair<int, size_t>> srcTypeVis;
     std::function<std::string(int, size_t)> sourceType = [&](int ei, size_t outIdx) -> std::string {
         if (ei < 0 || static_cast<size_t>(ei) >= g.items.size()) return {};
+        const std::pair<int, size_t> vkey{ei, outIdx};
+        if (!srcTypeVis.insert(vkey).second) return {};
+        struct PopGuard {
+            std::set<std::pair<int, size_t>>& s;
+            std::pair<int, size_t> k;
+            ~PopGuard() { s.erase(k); }
+        } popGuard{srcTypeVis, vkey};
         const CfcElement& e = g.items[ei];
         switch (e.kind) {
         case cfc::Input:
             return typeOfName(e.name());
+        case cfc::SourceMark: {
+            if (e.inputs.empty()) return {};
+            auto cit = byDest.find(e.inputs[0].id);
+            if (cit == byDest.end()) return typeOfName(e.inputText(0));
+            auto sit = pins.find(cit->second->sourcePinId);
+            if (sit == pins.end()) return {};
+            return sourceType(sit->second.elementIndex,
+                              static_cast<size_t>(sit->second.pinIndex));
+        }
         case cfc::SinkMark: {
             const CfcMarkResolve mr = CfcResolveMark(g, e);
             if (mr.source == nullptr) return {};
@@ -356,8 +372,15 @@ CfcCompileResult CfcCompiler::Compile(
     // （LINT 赋给 INT 会被拦）。多个目的地互相矛盾时返回空串，退回按源推断。
     // 穿过网标：源标号(1 入 0 出)是消费端、汇标号(0 入 1 出)是产出端，
     // 所以从产出脚往下看时，遇到的是源标号，要顺着同名汇标号继续往下找。
+    std::set<long> destTypeVis;
     std::function<std::string(long)> destType;
     destType = [&](long pinId) -> std::string {
+        if (!destTypeVis.insert(pinId).second) return std::string();
+        struct PopPinGuard {
+            std::set<long>& s;
+            long k;
+            ~PopPinGuard() { s.erase(k); }
+        } popPinGuard{destTypeVis, pinId};
         std::string got;
         auto take = [&](const std::string& t) -> bool {
             if (t.empty()) return true;
@@ -441,8 +464,19 @@ CfcCompileResult CfcCompiler::Compile(
     // ---- 表达式生成 ----
     // 输出脚表达式的 negated 在**使用点**包 NOT()。值产出型的隐式变量因此保持
     // "未取反的原值"，多个读者各包一次，语义与对侧在源头取反等价。
+    std::set<std::pair<int, size_t>> srcExprVis;
     std::function<std::string(int, size_t)> sourceExpr = [&](int ei, size_t outIdx) -> std::string {
         if (ei < 0 || static_cast<size_t>(ei) >= g.items.size()) return {};
+        const std::pair<int, size_t> vkey{ei, outIdx};
+        if (!srcExprVis.insert(vkey).second) {
+            err(g.items[ei].id, "检测到循环组合/网标引用环，无法展开表达式");
+            return {};
+        }
+        struct PopExprGuard {
+            std::set<std::pair<int, size_t>>& s;
+            std::pair<int, size_t> k;
+            ~PopExprGuard() { s.erase(k); }
+        } popExprGuard{srcExprVis, vkey};
         CfcElement& e = const_cast<CfcElement&>(g.items[ei]);
         switch (e.kind) {
         case cfc::Input: {
@@ -480,9 +514,10 @@ CfcCompileResult CfcCompiler::Compile(
             const auto& pr = sit->second;
             const std::string s = sourceExpr(pr.elementIndex, static_cast<size_t>(pr.pinIndex));
             if (s.empty()) return {};
-            const bool neg = pr.elementIndex >= 0 &&
-                             g.items[pr.elementIndex].outputs[pr.pinIndex].negated;
-            return neg ? "NOT(" + s + ")" : s;
+            // 源输出脚的取反已由上面的 sourceExpr 自身包过一次 NOT(...)，
+            // 这里只检查汇标号自己的输出脚取反，避免双重取反。
+            const bool sinkNeg = !e.outputs.empty() && e.outputs[0].negated;
+            return sinkNeg ? "NOT(" + s + ")" : s;
         }
         case cfc::Selector: {
             // 选择器 = **取成员**（[CO]CFCSelectorElement.cs:283-300）：不发语句，

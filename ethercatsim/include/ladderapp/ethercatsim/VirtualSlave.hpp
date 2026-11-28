@@ -244,6 +244,7 @@ private:
     std::map<ObjKey, std::vector<std::uint8_t>> od_;
 
     std::uint64_t lastFrameTag_ = 0;
+    CoeServer coe_{*this};  // 持久 CoE 服务实例，保持跨帧分段 SDO 传输状态
 };
 
 }  // namespace ecsim

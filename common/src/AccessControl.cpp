@@ -4,6 +4,13 @@
 #include <cctype>
 #include <random>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include "ladderapp/common/Sha256.hpp"
 
 namespace ladderapp {
@@ -95,14 +102,30 @@ unsigned UserAccount::Mask() const
 
 std::string RandomHex(std::size_t bytes)
 {
-    std::random_device rd;
     std::vector<std::uint8_t> buf(bytes);
-    // random_device 在个别实现上返回 32 位，逐块取；不足时用已取到的字节搅一次，
-    // 保证不会退化成"全 0 盐"（全 0 盐 = 所有用户同一张彩虹表）。
-    std::uint32_t acc = rd();
-    for (std::size_t i = 0; i < bytes; ++i) {
-        if ((i % 4) == 0) acc = rd() ^ (acc * 1664525u + 1013904223u);
-        buf[i] = static_cast<std::uint8_t>((acc >> ((i % 4) * 8)) & 0xFFu);
+    bool filled = false;
+#ifdef _WIN32
+    if (bytes > 0) {
+        using BCryptGenRandomFn = long(WINAPI*)(void*, unsigned char*, unsigned long, unsigned long);
+        static HMODULE hBcrypt = ::LoadLibraryW(L"bcrypt.dll");
+        static BCryptGenRandomFn pGen =
+            hBcrypt != nullptr
+                ? reinterpret_cast<BCryptGenRandomFn>(::GetProcAddress(hBcrypt, "BCryptGenRandom"))
+                : nullptr;
+        // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 0x00000002
+        if (pGen != nullptr &&
+            pGen(nullptr, buf.data(), static_cast<unsigned long>(buf.size()), 0x00000002UL) == 0) {
+            filled = true;
+        }
+    }
+#endif
+    if (!filled) {
+        std::random_device rd;
+        std::uint32_t acc = rd();
+        for (std::size_t i = 0; i < bytes; ++i) {
+            if ((i % 4) == 0) acc = rd() ^ (acc * 1664525u + 1013904223u);
+            buf[i] = static_cast<std::uint8_t>((acc >> ((i % 4) * 8)) & 0xFFu);
+        }
     }
     return ToHex(buf);
 }

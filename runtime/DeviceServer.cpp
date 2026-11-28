@@ -25,6 +25,7 @@
 #include <sstream>
 
 #include "ladderapp/common/IrModel.hpp"  // FormatIecValueText（强制表的排版文本）
+#include "ladderapp/common/Sha256.hpp"   // ConstantTimeEqual
 #include "ModbusMap.h"
 #include "ModbusServer.h"
 #include "OpcUaServer.h"
@@ -342,6 +343,88 @@ json DeviceSettings::ToJson() const {
     return j;
 }
 
+json DeviceSettings::ToPersistJson() const {
+    json j = ToJson();
+    // 持久化专用：保留凭据与用户表，供重启恢复（绝不可用于 GetSettings 响应）
+    if (!authToken.empty()) j["authToken"] = authToken;
+    if (!writeToken.empty()) j["writeToken"] = writeToken;
+    if (!access.users.empty()) j["access"] = access.ToJson();
+    return j;
+}
+
+namespace {
+bool IsSafeLogPrefix(const std::string& p) {
+    if (p.empty() || p.size() > 64) return false;
+    if (p.find("..") != std::string::npos) return false;
+    for (unsigned char c : p) {
+        if (!(std::isalnum(c) || c == '_' || c == '-' || c == '.')) return false;
+    }
+    return true;
+}
+
+bool IsSafeLogDir(const std::string& d) {
+    if (d.empty()) return true;
+    if (d.size() > 260) return false;
+    // Reject UNC network paths and control characters
+    if (d.size() >= 2 && ((d[0] == '\\' && d[1] == '\\') || (d[0] == '/' && d[1] == '/')))
+        return false;
+    for (unsigned char c : d) {
+        if (c < 0x20u || c == 0x7Fu) return false;
+    }
+    std::filesystem::path p(d);
+    for (const auto& part : p) {
+        if (part == "..") return false;
+    }
+    return true;
+}
+
+bool IsStrictIpv4(const std::string& s) {
+    if (s.empty() || s.size() > 15) return false;
+    for (unsigned char c : s) {
+        if (!std::isdigit(c) && c != '.') return false;
+    }
+    in_addr addr{};
+    return ::inet_pton(AF_INET, s.c_str(), &addr) == 1;
+}
+
+bool JsonNestingWithinLimit(const std::string& s, int maxDepth) {
+    int depth = 0;
+    bool inStr = false;
+    bool esc = false;
+    for (unsigned char c : s) {
+        if (inStr) {
+            if (esc) {
+                esc = false;
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') {
+                inStr = false;
+            }
+            continue;
+        }
+        if (c == '"') {
+            inStr = true;
+        } else if (c == '{' || c == '[') {
+            if (++depth > maxDepth) return false;
+        } else if (c == '}' || c == ']') {
+            if (depth > 0) --depth;
+        }
+    }
+    return true;
+}
+
+std::wstring SystemNetshPath() {
+    wchar_t sysDir[MAX_PATH] = {};
+    const UINT n = ::GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        std::wstring p(sysDir, n);
+        if (!p.empty() && p.back() != L'\\' && p.back() != L'/') p.push_back(L'\\');
+        return p + L"netsh.exe";
+    }
+    return L"C:\\Windows\\System32\\netsh.exe";
+}
+}  // namespace
+
 DeviceSettings DeviceSettings::FromJson(const nlohmann::json& j) {
     DeviceSettings s;
     if (!j.is_object()) return s;
@@ -352,10 +435,18 @@ DeviceSettings DeviceSettings::FromJson(const nlohmann::json& j) {
     s.powerFailSave = j.value("powerFailSave", s.powerFailSave);
     s.timeZone = j.value("timeZone", s.timeZone);
     s.logToFile = j.value("logToFile", s.logToFile);
-    s.logDir = j.value("logDir", s.logDir);
-    s.logPrefix = j.value("logPrefix", s.logPrefix);
+    {
+        const std::string ld = j.value("logDir", s.logDir);
+        if (IsSafeLogDir(ld)) s.logDir = ld;
+    }
+    {
+        const std::string lp = j.value("logPrefix", s.logPrefix);
+        if (IsSafeLogPrefix(lp)) s.logPrefix = lp;
+    }
     s.logMaxSizeKb = j.value("logMaxSizeKb", s.logMaxSizeKb);
     s.logMaxFiles = j.value("logMaxFiles", s.logMaxFiles);
+    if (s.logMaxFiles < 1) s.logMaxFiles = 1;
+    if (s.logMaxFiles > 100) s.logMaxFiles = 100;
     s.logMaxEntries = j.value("logMaxEntries", s.logMaxEntries);
     if (s.logMaxEntries < 50) s.logMaxEntries = 50;        // 太小的环形缓冲没意义
     if (s.logMaxEntries > 10000) s.logMaxEntries = 10000;  // 内存代价上限（见头注释）
@@ -390,10 +481,20 @@ void DeviceSettings::OverlayFromJson(const nlohmann::json& j) {
     if (has("powerFailSave")) powerFailSave = j.value("powerFailSave", powerFailSave);
     if (has("timeZone")) timeZone = j.value("timeZone", timeZone);
     if (has("logToFile")) logToFile = j.value("logToFile", logToFile);
-    if (has("logDir")) logDir = j.value("logDir", logDir);
-    if (has("logPrefix")) logPrefix = j.value("logPrefix", logPrefix);
+    if (has("logDir")) {
+        const std::string ld = j.value("logDir", logDir);
+        if (IsSafeLogDir(ld)) logDir = ld;
+    }
+    if (has("logPrefix")) {
+        const std::string lp = j.value("logPrefix", logPrefix);
+        if (IsSafeLogPrefix(lp)) logPrefix = lp;
+    }
     if (has("logMaxSizeKb")) logMaxSizeKb = j.value("logMaxSizeKb", logMaxSizeKb);
-    if (has("logMaxFiles")) logMaxFiles = j.value("logMaxFiles", logMaxFiles);
+    if (has("logMaxFiles")) {
+        logMaxFiles = j.value("logMaxFiles", logMaxFiles);
+        if (logMaxFiles < 1) logMaxFiles = 1;
+        if (logMaxFiles > 100) logMaxFiles = 100;
+    }
     if (has("logMaxEntries")) logMaxEntries = j.value("logMaxEntries", logMaxEntries);
     if (logMaxEntries < 50) logMaxEntries = 50;
     if (logMaxEntries > 10000) logMaxEntries = 10000;
@@ -448,27 +549,32 @@ std::string PeerIpOnly(const std::string& peer) {
     return c == std::string::npos ? peer : peer.substr(0, c);
 }
 
-std::uint32_t IpToU32(const std::string& ip) {
-    unsigned a = 0, b = 0, c = 0, d = 0;
-    if (std::sscanf(ip.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return 0xFFFFFFFFu;
-    if (a > 255 || b > 255 || c > 255 || d > 255) return 0xFFFFFFFFu;
-    return (a << 24) | (b << 16) | (c << 8) | d;
+bool ParseIpv4U32(const std::string& ip, std::uint32_t& out) {
+    if (!IsStrictIpv4(ip)) return false;
+    in_addr addr{};
+    if (::inet_pton(AF_INET, ip.c_str(), &addr) != 1) return false;
+    out = ::ntohl(addr.s_addr);
+    return true;
 }
 
 }  // namespace
 
 // "192.168.1.10" 或 "192.168.1.0/24"（也容忍 "192.168.1.*"）
 bool IpMatchesOne(const std::string& ip, const std::string& rule) {
-    if (rule.empty()) return true;
+    if (rule.empty()) return false;  // 空规则不放行
     if (rule.find(':') != std::string::npos) return ip == rule;   // IPv6 只做全等
-    const std::uint32_t addr = IpToU32(ip);
-    if (addr == 0xFFFFFFFFu) return false;
+    std::uint32_t addr = 0;
+    if (!ParseIpv4U32(ip, addr)) return false;
     const std::size_t slash = rule.find('/');
     if (slash != std::string::npos) {
-        const std::uint32_t net = IpToU32(rule.substr(0, slash));
-        const int bits = std::atoi(rule.substr(slash + 1).c_str());
+        std::uint32_t net = 0;
+        const std::string bitsStr = rule.substr(slash + 1);
+        if (bitsStr.empty()) return false;
+        for (unsigned char c : bitsStr)
+            if (!std::isdigit(c)) return false;
+        const int bits = std::atoi(bitsStr.c_str());
         // 位数非法一律当"不匹配"：把 0/33 当成"全放行"是最危险的失败方向
-        if (net == 0xFFFFFFFFu || bits <= 0 || bits > 32) return false;
+        if (!ParseIpv4U32(rule.substr(0, slash), net) || bits <= 0 || bits > 32) return false;
         const std::uint32_t mask =
             bits == 32 ? 0xFFFFFFFFu : ~((1u << (32 - bits)) - 1u);
         return (addr & mask) == (net & mask);
@@ -494,6 +600,14 @@ bool DeviceServer::LookupSession(const std::string& token, Session& out) const
     std::lock_guard<std::mutex> lk(sessionsMtx_);
     const auto it = sessions_.find(token);
     if (it == sessions_.end()) return false;
+    const auto now = std::chrono::steady_clock::now();
+    constexpr auto kSessionIdleTtl = std::chrono::hours(24);
+    if (it->second.lastActive.time_since_epoch().count() != 0 &&
+        now - it->second.lastActive > kSessionIdleTtl) {
+        const_cast<std::map<std::string, Session>&>(sessions_).erase(it);
+        return false;
+    }
+    const_cast<Session&>(it->second).lastActive = now;
     out = it->second;
     return true;
 }
@@ -502,7 +616,7 @@ unsigned DeviceServer::RequiredMask(proto::Service svc, bool admin)
 {
     if (admin) return ladderapp::kPermManage;
     switch (svc) {
-        // 只读：看状态/变量/日志/诊断/Trace/地址表/记忆区/程序文本
+        // 只读：看状态/变量/日志/诊断/Trace/地址表/记忆区/程序文本/报警
         case proto::Service::GetState:
         case proto::Service::GetVars:
         case proto::Service::GetForces:
@@ -519,14 +633,16 @@ unsigned DeviceServer::RequiredMask(proto::Service svc, bool admin)
         case proto::Service::GetDebugStatus:
         case proto::Service::GetSrc:
         case proto::Service::GetProg:
+        case proto::Service::GetAlarms:
             return ladderapp::kPermView;
 
-        // 写变量 / 改采样配置 / 诊断确认清除：改的是"数据与记录"，不动程序
+        // 写变量 / 改采样配置 / 诊断与报警确认清除：改的是"数据与记录"，不动程序
         case proto::Service::SetVars:
         case proto::Service::SetTrace:
         case proto::Service::AckDiag:
         case proto::Service::ClearDiag:
         case proto::Service::ResetWarn:
+        case proto::Service::AckAlarms:
             return ladderapp::kPermWrite;
 
         // 强制：能覆盖程序输出，单独一档（现场排故最快、也最容易"让程序看起来正常"）
@@ -573,40 +689,45 @@ DeviceServer::AuthDecision DeviceServer::Authorize(const proto::json& req,
         const std::string tok = req.value("token", std::string());
         if (tok.empty() || !LookupSession(tok, sess))
             return {false, proto::kForbidden, "需要登录（设备已启用用户管理）"};
+        // 实时回查当前用户表：用户被删除、停用或降权后旧令牌必须立即失效/受限
+        const ladderapp::UserAccount* curUser = s.access.Find(sess.user);
+        if (curUser == nullptr || !curUser->enabled)
+            return {false, proto::kForbidden, "会话已失效（用户已停用或删除），请重新登录"};
+        const unsigned curMask = curUser->Mask();
         const unsigned need = RequiredMask(svc, admin);
-        if ((sess.mask & need) != need)
+        if ((curMask & need) != need)
             return {false, proto::kForbidden,
-                    "权限不足：用户 " + sess.user + " 不能执行 " +
+                    "权限不足：用户 " + curUser->name + " 不能执行 " +
                         proto::ServiceName(svc) + "（需要 " +
                         ladderapp::PermissionListText(need) + "）"};
         return {};
     }
 
-    // ---- 没配用户：退回共享令牌那套语义（既有部署不变）----
+    // ---- 没配用户：退回共享令牌那套语义（既有部署不变，常量时间比较）----
     const std::string givenWrite = req.value("writeToken", std::string());
     const std::string givenRead = req.value("token", std::string());
     if (admin) {
         // 管理级（改设备设置）：任一凭据匹配即通过 —— 见头文件里"别把自己锁死"。
-        if (!s.writeToken.empty() && givenWrite == s.writeToken) return {};
-        if (!s.authToken.empty() && givenRead == s.authToken) return {};
+        if (!s.writeToken.empty() && ladderapp::ConstantTimeEqual(givenWrite, s.writeToken)) return {};
+        if (!s.authToken.empty() && ladderapp::ConstantTimeEqual(givenRead, s.authToken)) return {};
         if (s.writeToken.empty() && s.authToken.empty()) return {};
         return {false, proto::kPermission,
                 "访问控制未通过（需要 authToken 或 writeToken）"};
     }
     if (write) {
         if (!s.writeToken.empty()) {
-            if (givenWrite == s.writeToken) return {};
+            if (ladderapp::ConstantTimeEqual(givenWrite, s.writeToken)) return {};
             return {false, proto::kPermission, "访问控制未通过（需要 writeToken）"};
         }
         // 没配写令牌 = 写权限跟随管理令牌（既有部署只配一个令牌也能用）
         if (!s.authToken.empty()) {
-            if (givenRead == s.authToken) return {};
+            if (ladderapp::ConstantTimeEqual(givenRead, s.authToken)) return {};
             return {false, proto::kPermission, "访问控制未通过（需要 token）"};
         }
         return {};
     }
     if (!s.authToken.empty()) {
-        if (givenRead == s.authToken) return {};
+        if (ladderapp::ConstantTimeEqual(givenRead, s.authToken)) return {};
         return {false, proto::kPermission, "访问控制未通过（需要 token）"};
     }
     return {};
@@ -629,12 +750,36 @@ bool DeviceSettings::Load(const std::string& path, std::string* err) {
 }
 
 bool DeviceSettings::Save(const std::string& path, std::string* err) const {
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) {
-        if (err != nullptr) *err = "无法写入设备设置文件: " + path;
-        return false;
+    // 必须持久化完整配置（含凭据与用户表），并经临时文件原子替换避免掉电写坏
+    const std::string payload = ToPersistJson().dump(2) + "\n";
+    const std::string tmpPath = path + ".tmp";
+    {
+        std::ofstream f(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!f) {
+            if (err != nullptr) *err = "无法写入设备设置文件: " + tmpPath;
+            return false;
+        }
+        f.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        f.flush();
+        if (!f.good()) {
+            if (err != nullptr) *err = "写入设备设置文件失败（可能磁盘空间不足）: " + tmpPath;
+            std::error_code ec;
+            std::filesystem::remove(tmpPath, ec);
+            return false;
+        }
     }
-    f << ToJson().dump(2) << "\n";
+    const std::wstring wTmp = Utf8ToWide(tmpPath);
+    const std::wstring wDst = Utf8ToWide(path);
+    if (!::MoveFileExW(wTmp.c_str(), wDst.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::error_code ec;
+        std::filesystem::rename(tmpPath, path, ec);
+        if (ec) {
+            std::filesystem::remove(tmpPath, ec);
+            if (err != nullptr) *err = "替换设备设置文件失败: " + path;
+            return false;
+        }
+    }
     return true;
 }
 
@@ -781,6 +926,10 @@ void DeviceServer::AcceptLoop() {
         conn->sock = static_cast<std::uintptr_t>(cs);
         conn->peer = peer;
         conn->localIp = localIp;
+        // 限制发送超时，防止慢速客户端挂起发送
+        const DWORD sndTimeoutMs = 15000;
+        ::setsockopt(cs, SOL_SOCKET, SO_SNDTIMEO,
+                     reinterpret_cast<const char*>(&sndTimeoutMs), sizeof(sndTimeoutMs));
         {
             std::lock_guard<std::mutex> lk(clientsMtx_);
             // 回收上一轮已结束的连接（std::thread 完成后仍 joinable，须 join 才能析构）
@@ -791,6 +940,13 @@ void DeviceServer::AcceptLoop() {
                 } else {
                     ++it;
                 }
+            }
+            constexpr std::size_t kMaxClients = 32;
+            if (conns_.size() >= kMaxClients) {
+                engine_.Log("设备服务: 连接数已达上限（32），拒绝 " + peer);
+                ::shutdown(cs, SD_BOTH);
+                ::closesocket(cs);
+                continue;
             }
             conns_.push_back(conn);
         }
@@ -806,6 +962,10 @@ void DeviceServer::ClientLoop(std::shared_ptr<ClientConn> conn) {
 
     // 负载解析 + 服务分发（JSON 解析失败必须兜底成错误应答，不能把异常抛出线程）
     auto handle = [this, &conn](const proto::Frame& f) -> json {
+        if (!f.payload.empty() && !JsonNestingWithinLimit(f.payload, 64)) {
+            engine_.Log("设备服务: 拒绝深层嵌套 JSON（" + conn->peer + "）");
+            return proto::MakeErr(proto::kBadRequest, "JSON 嵌套层级过深");
+        }
         json req = json::object();
         try {
             req = f.payload.empty() ? json::object()
@@ -881,6 +1041,7 @@ proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
         svc == proto::Service::SetVars || svc == proto::Service::ForceVars ||
         svc == proto::Service::ReleaseForce || svc == proto::Service::SetTime ||
         svc == proto::Service::SetNet || svc == proto::Service::SetSettings ||
+        svc == proto::Service::SetUsers || svc == proto::Service::SetTrace ||
         svc == proto::Service::AckDiag || svc == proto::Service::ClearDiag ||
         svc == proto::Service::ResetWarn ||
         svc == proto::Service::ClearPersistent ||
@@ -1190,9 +1351,9 @@ proto::json DeviceServer::SvcSetState(const proto::json& req) {
 }
 
 proto::json DeviceServer::SvcGetDiag(const proto::json& req) {
-    const std::size_t maxN = req.contains("max")
-                                 ? static_cast<std::size_t>(req.value("max", 200))
-                                 : 200;
+    const int rawMax = req.value("max", 200);
+    const std::size_t maxN =
+        rawMax <= 0 ? 0 : static_cast<std::size_t>((std::min)(rawMax, 10000));
     const bool unackedOnly = req.value("unackedOnly", false);
     // 按档屏蔽：与 GetLog 同一套位掩码口径（DiagSeverity 只有 4 档，共用一个常量）
     const unsigned severityMask = req.value("severityMask", kDiagAllLevels);
@@ -1535,9 +1696,11 @@ proto::json DeviceServer::SvcDownload(const proto::json& req) {
         const size_t sep = p.find_last_of("/\\");
         return sep == std::string::npos ? std::string() : p.substr(0, sep);
     }();
+    static std::atomic<std::uint64_t> s_dlTmpSeq{0};
     const std::string tmpPath =
         (std::filesystem::temp_directory_path() /
-         ("ladderapp_download_" + std::to_string(::GetCurrentProcessId()) + ".ldproj"))
+         ("ladderapp_download_" + std::to_string(::GetCurrentProcessId()) + "_" +
+          std::to_string(++s_dlTmpSeq) + ".ldproj"))
             .string();
     {
         std::ofstream f(tmpPath, std::ios::binary | std::ios::trunc);
@@ -1748,8 +1911,8 @@ proto::json DeviceServer::SvcSetNet(const proto::json& req) {
     const bool dhcp = req.value("dhcp", target->dhcp);
     const std::wstring wName = Utf8ToWide(QuoteNetshName(target->name));
 
-    std::wstring cmd = L"netsh interface ipv4 set address name=\"" + wName +
-                       L"\" ";
+    std::wstring cmd = L"\"" + SystemNetshPath() + L"\" interface ipv4 set address name=\"" +
+                       wName + L"\" ";
     std::string staticDesc;
     if (dhcp) {
         cmd += L"source=dhcp";
@@ -1759,7 +1922,11 @@ proto::json DeviceServer::SvcSetNet(const proto::json& req) {
         const std::string gw =
             req.contains("gateway") ? req.value("gateway", std::string())
                                     : target->gateway;
-        // IP/掩码/网关是纯 ASCII，可直接按码点拉宽
+        if (!IsStrictIpv4(ip) || !IsStrictIpv4(mask) || (!gw.empty() && !IsStrictIpv4(gw))) {
+            return proto::MakeErr(proto::kBadRequest,
+                                  "非法的 IPv4 地址、子网掩码或网关格式");
+        }
+        // IP/掩码/网关已通过严格 IPv4 校验，无注入风险
         staticDesc = "source=static address=" + ip + " mask=" + mask +
                      " gateway=" + (gw.empty() ? std::string("none") : gw);
         cmd += Utf8ToWide(staticDesc);
@@ -1828,18 +1995,64 @@ proto::json DeviceServer::SvcLogin(const proto::json& req, const std::string& pe
         body["enabled"] = false;
         return body;
     }
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lk(loginMtx_);
+        const auto it = loginFails_.find(ip);
+        if (it != loginFails_.end() && now < it->second.lockedUntil) {
+            return proto::MakeErr(proto::kForbidden, "登录失败次数过多，请稍后再试");
+        }
+    }
     const std::string user = req.value("user", std::string());
     const std::string pass = req.value("password", std::string());
     const ladderapp::UserAccount* u = s.access.Find(user);
-    if (u == nullptr || !u->enabled || !ladderapp::VerifyPassword(*u, pass)) {
+    bool authed = false;
+    if (u != nullptr && u->enabled) {
+        authed = ladderapp::VerifyPassword(*u, pass);
+    } else {
+        // 消除用户名枚举计时侧信道：用户不存在或已禁用时仍做一次等价 PBKDF2 计算
+        static const std::string kDummySalt = "00112233445566778899aabbccddeeff";
+        (void)ladderapp::DerivePasswordHash(pass, kDummySalt);
+    }
+    if (!authed) {
+        {
+            std::lock_guard<std::mutex> lk(loginMtx_);
+            auto& st = loginFails_[ip];
+            if (++st.fails >= 8) {
+                st.lockedUntil = now + std::chrono::seconds(10);
+                st.fails = 0;
+            }
+            if (loginFails_.size() > 256) loginFails_.clear();
+        }
         engine_.Log("设备服务: 登录失败（用户「" + user + "」，" + peer + "）");
         // 不区分"用户不存在"与"口令错误"：区分等于告诉攻击者哪些用户名存在。
         return proto::MakeErr(proto::kForbidden, "用户不存在或口令错误");
     }
+    {
+        std::lock_guard<std::mutex> lk(loginMtx_);
+        loginFails_.erase(ip);
+    }
     const std::string token = ladderapp::RandomHex(16);
     {
         std::lock_guard<std::mutex> lk(sessionsMtx_);
-        sessions_[token] = Session{u->name, u->Mask()};
+        constexpr auto kSessionIdleTtl = std::chrono::hours(24);
+        for (auto it = sessions_.begin(); it != sessions_.end();) {
+            if (it->second.lastActive.time_since_epoch().count() != 0 &&
+                now - it->second.lastActive > kSessionIdleTtl) {
+                it = sessions_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        constexpr std::size_t kMaxSessions = 64;
+        while (sessions_.size() >= kMaxSessions) {
+            auto oldest = sessions_.begin();
+            for (auto it = sessions_.begin(); it != sessions_.end(); ++it) {
+                if (it->second.lastActive < oldest->second.lastActive) oldest = it;
+            }
+            sessions_.erase(oldest);
+        }
+        sessions_[token] = Session{u->name, u->Mask(), now};
     }
     engine_.Log("设备服务: 登录 " + u->name + "（组 " + u->group + "，" + peer + "）");
     json body = proto::MakeOk();
@@ -1936,11 +2149,29 @@ proto::json DeviceServer::SvcSetUsers(const proto::json& req) {
     if (!ladderapp::AccessConfig::ValidateAndReplace(next, cleaned, err))
         return proto::MakeErr(proto::kBadRequest, err);
 
-    DeviceSettings updated = cur;
-    updated.access = cleaned;
+    DeviceSettings updated;
+    ladderapp::AccessConfig prevAccess;
     {
         std::lock_guard<std::mutex> lk(settingsMtx_);
-        settings_ = updated;   // 先落内存态：落盘失败也不至于让新口令"没生效"
+        prevAccess = settings_.access;
+        settings_.access = cleaned;   // 只覆盖 access，避免并发覆盖 SetSettings 的其他字段
+        updated = settings_;
+    }
+    // 精准吊销受影响用户的旧会话（被删、停用、改组、改口令）；未变更用户的会话继续有效
+    {
+        std::lock_guard<std::mutex> lk(sessionsMtx_);
+        for (auto it = sessions_.begin(); it != sessions_.end();) {
+            const ladderapp::UserAccount* oldU = prevAccess.Find(it->second.user);
+            const ladderapp::UserAccount* newU = cleaned.Find(it->second.user);
+            const bool unchanged =
+                oldU != nullptr && newU != nullptr && newU->enabled &&
+                newU->Mask() == oldU->Mask() && newU->hash == oldU->hash;
+            if (!unchanged) {
+                it = sessions_.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
     std::string serr;
     if (!updated.Save(settingsPath_, &serr))
@@ -1957,22 +2188,15 @@ proto::json DeviceServer::SvcSetSettings(const proto::json& req) {
     if (!req.contains("settings") || !req["settings"].is_object())
         return proto::MakeErr(proto::kBadRequest,
                               "缺少 settings 对象（可先 GetSettings 取回再改）");
-    // 以当前设置为底**只覆盖给了的字段**：以前是从零解析，于是"只改时区"的请求
-    // 会把 authToken/writeToken 一起清空 —— 发半份设置等于顺手把门禁拆了。
+    // 在单次锁内叠加覆盖，防止与 SetUsers 并发时发生 Lost Update
     DeviceSettings next;
     {
         std::lock_guard<std::mutex> lk(settingsMtx_);
+        settings_.OverlayFromJson(req["settings"]);   // 用户表不在这条路上改（见其注释）
         next = settings_;
-    }
-    next.OverlayFromJson(req["settings"]);   // 用户表不在这条路上改（见其注释）
-    {
-        std::lock_guard<std::mutex> lk(settingsMtx_);
-        settings_ = next;
     }
     std::string err;
     if (!next.Save(settingsPath_, &err)) {
-        std::lock_guard<std::mutex> lk(settingsMtx_);
-        settings_ = next;  // 回写失败保留内存态，不谎称已持久化
         return proto::MakeErr(proto::kInternal, err);
     }
     ApplySettingsToEngine();   // 改了就立刻生效，不用等设备重启

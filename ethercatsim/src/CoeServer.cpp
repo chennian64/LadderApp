@@ -88,6 +88,7 @@ std::vector<std::uint8_t> CoeServer::HandleMailbox(const std::uint8_t* mbx, std:
             value.assign(coe + 6, coe + 6 + (n < avail ? n : avail));
             remainingTotal = 0;
         } else {
+            if (coeLen < 10) return Abort(idx, sub, kAbortGeneral, counter);
             remainingTotal = RdU32(coe + 6);
             const std::size_t avail = coeLen > 10 ? coeLen - 10 : 0;
             const std::size_t take = std::min<std::size_t>(avail, remainingTotal);

@@ -200,8 +200,7 @@ void VirtualSlave::PhysicalWrite(std::uint16_t ado, const std::uint8_t* src, std
 
 void VirtualSlave::HandleMailboxWrite(std::uint16_t /*ado*/, const std::uint8_t* src,
                                       std::size_t len) {
-    CoeServer coe(*this);
-    const std::vector<std::uint8_t> resp = coe.HandleMailbox(src, len);
+    const std::vector<std::uint8_t> resp = coe_.HandleMailbox(src, len);
     if (resp.empty()) return;
     const SmSlot out = Sm(1);
     if (out.startAddr == 0 || out.length == 0) return;
@@ -245,24 +244,26 @@ int VirtualSlave::LogicalAccess(std::uint8_t cmd, std::uint32_t logAddr, std::ui
     const bool wantWrite = (cmd == kCmdLwr || cmd == kCmdLrw);
     bool hitRead = false, hitWrite = false;
     if (len == 0) return 0;
-    const std::uint32_t dgEnd = logAddr + static_cast<std::uint32_t>(len) - 1;
+    const std::uint64_t dgStart = logAddr;
+    const std::uint64_t dgEnd = dgStart + static_cast<std::uint64_t>(len) - 1;
     for (int n = 0; n < cfg_.fmmuCount; ++n) {
         const FmmuSlot f = Fmmu(n);
         if (!f.active || f.logLength == 0) continue;
-        const std::uint32_t fEnd = f.logStart + f.logLength - 1;
-        if (dgEnd < f.logStart || logAddr > fEnd) continue;
-        const std::uint32_t from = std::max<std::uint32_t>(logAddr, f.logStart);
-        const std::uint32_t to = std::min<std::uint32_t>(dgEnd, fEnd);
-        for (std::uint32_t la = from; la <= to; ++la) {
-            const std::uint32_t phys =
-                f.physStart + (la - f.logStart);
+        const std::uint64_t fStart = f.logStart;
+        const std::uint64_t fEnd = fStart + static_cast<std::uint64_t>(f.logLength) - 1;
+        if (dgEnd < fStart || dgStart > fEnd) continue;
+        const std::uint64_t from = std::max<std::uint64_t>(dgStart, fStart);
+        const std::uint64_t to = std::min<std::uint64_t>(dgEnd, fEnd);
+        for (std::uint64_t la = from; la <= to; ++la) {
+            const std::uint64_t phys =
+                static_cast<std::uint64_t>(f.physStart) + (la - fStart);
             if (phys >= dpram_.size()) continue;
-            const std::size_t off = static_cast<std::size_t>(la - logAddr);
+            const std::size_t off = static_cast<std::size_t>(la - dgStart);
             if (f.type == 1 && wantRead) {  // FMMU 读：从站把 RAM 交给主站
-                data[off] = dpram_[phys];
+                data[off] = dpram_[static_cast<std::size_t>(phys)];
                 hitRead = true;
             } else if (f.type == 2 && wantWrite) {  // FMMU 写：主站写进 RAM
-                dpram_[phys] = data[off];
+                dpram_[static_cast<std::size_t>(phys)] = data[off];
                 hitWrite = true;
             }
         }

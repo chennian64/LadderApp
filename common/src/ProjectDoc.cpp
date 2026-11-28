@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <numeric>
 #include <set>
@@ -6002,15 +6003,20 @@ bool ProjectDoc::LoadFromString(const std::string& text, ProjectDoc& out, std::s
     nlohmann::json j;
     try {
         j = nlohmann::json::parse(text);
-    } catch (const nlohmann::json::parse_error& e) {
+    } catch (const std::exception& e) {
         err = std::string("ldproj: json parse error: ") + e.what();
         return false;
     }
-    return FromJson(j, out, err);
+    try {
+        return FromJson(j, out, err);
+    } catch (const std::exception& e) {
+        err = std::string("ldproj: json structure error: ") + e.what();
+        return false;
+    }
 }
 
 bool ProjectDoc::LoadFromFile(const std::string& path, ProjectDoc& out, std::string& err) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) { err = "cannot open file: " + path; return false; }
     std::ostringstream ss;
     ss << f.rdbuf();
@@ -6020,10 +6026,33 @@ bool ProjectDoc::LoadFromFile(const std::string& path, ProjectDoc& out, std::str
 bool ProjectDoc::SaveToFile(const std::string& path, std::string& err) const {
     std::string text = SaveToString(&err);
     if (!err.empty()) return false;
-    std::ofstream f(path, std::ios::binary);
-    if (!f) { err = "cannot open file for writing: " + path; return false; }
-    f << text;
-    if (!f.good()) { err = "write failed: " + path; return false; }
+    namespace fs = std::filesystem;
+    const fs::path dst = fs::u8path(path);
+    const fs::path tmp = fs::u8path(path + ".tmp");
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) { err = "cannot open file for writing: " + path; return false; }
+        f.write(text.data(), static_cast<std::streamsize>(text.size()));
+        f.flush();
+        if (!f.good()) {
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            err = "write failed: " + path;
+            return false;
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmp, dst, ec);
+    if (ec) {
+        // Windows rename fails if dst already exists: fallback to copy_file + remove
+        std::error_code ec2;
+        fs::copy_file(tmp, dst, fs::copy_options::overwrite_existing, ec2);
+        fs::remove(tmp, ec);
+        if (ec2) {
+            err = "atomic replace failed: " + path + " (" + ec2.message() + ")";
+            return false;
+        }
+    }
     err.clear();
     return true;
 }

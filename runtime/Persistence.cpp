@@ -602,7 +602,10 @@ bool RuntimeEngine::Reset(bool cold) {
     interp_.ClearWarnHistory();
     // 复位本身就是"重新开始"，还没确认的诊断跟着清 —— 留着会让下一次故障
     // 被合并进旧条目里，看时间戳才发现是两条。
-    for (auto& d : diags_) d.acknowledged = false;
+    {
+        std::lock_guard<std::mutex> dlk(diagMtx_);
+        for (auto& d : diags_) d.acknowledged = false;
+    }
     Log("复位: " + std::string(cold ? "冷复位" : "热复位") + " —— " +
         std::to_string(n) + " 个变量回到声明初值" +
         (cold ? "（含 RETAIN）" : "（RETAIN 保留现值）"));

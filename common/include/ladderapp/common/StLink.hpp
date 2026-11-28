@@ -24,6 +24,7 @@
 // FB 实例状态即前缀变量，跨扫描周期保持；同一实例多处调用共享同一组前缀变量。
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 #include "ladderapp/common/IrModel.hpp"
@@ -147,6 +148,12 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                    const std::vector<int>* inLines = nullptr,
                    const std::vector<std::string>* inLinePous = nullptr,
                    std::vector<std::string>* outElem = nullptr,
-                   const std::vector<std::string>* inElem = nullptr);
+                   const std::vector<std::string>* inElem = nullptr,
+                   // 批BP：只展开这批 callee 名，其余 OP_ST_CALL **原样留下**（连同它们的
+                   // literal=1 续行）交给下游 —— 存盘前的那次展开只处理执行块的 $exec_ 合成体：
+                   // 设备侧运行期自己会展开工程里的具名 POU（RuntimeEngine 装载期
+                   // ExpandStCalls），但它的链接目录里没有 $exec_，查无此名就是链接失败。
+                   // nullptr = 全展开（既有行为，逐字节不变）。
+                   const std::set<std::string>* expandOnly = nullptr);
 
 } // namespace ladderapp

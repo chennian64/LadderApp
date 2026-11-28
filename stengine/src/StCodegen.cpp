@@ -513,7 +513,12 @@ bool StCodegen::ConstLiteral(const StExpr& e, long long* v) {
             constexpr long long kMax = 0x7FFFFFFFFFFFFFFFLL;
             if (l == 0 || r == 0) { *v = 0; return true; }
             if (r == -1) { if (l == kMin) return false; *v = -l; return true; }
-            if (l > kMax / r || l < kMin / r) return false;
+            if (r > 0) {
+                if (l > kMax / r || l < kMin / r) return false;
+            } else {
+                // r < -1 时 kMax / r 为负、kMin / r 为正，不等号方向相反
+                if (l < kMax / r || l > kMin / r) return false;
+            }
             *v = l * r;
         }
         return true;
@@ -7279,6 +7284,16 @@ void StCodegen::EmitFor(const StStmt& s) {
         return;
     }
 
+    // 动态步长：先拦截运行期 stp == 0（避免进入死循环锁死 PLC 扫描线程）
+    std::string zeroTmp = NewTemp();
+    Emit(kVarToLit, zeroTmp, "", "", 0);
+    std::string zbit = NewTemp();
+    Emit(kSetBit, zbit);
+    Emit(kIfEqVar, stp, zeroTmp);
+    Emit(kClearBit, zbit);
+    Emit(kEndIf);
+    const size_t jEndZero = static_cast<size_t>(Emit(kJmpIfBitClear, zbit));
+
     // 动态步长：sbit := (stp >= 0) = !(stp < 0)
     std::string sbit = NewTemp();
     Emit(kSetBit, sbit);
@@ -7306,6 +7321,7 @@ void StCodegen::EmitFor(const StStmt& s) {
     Emit(kAdd, loopCanon, loopCanon, stp);
     const size_t jTop = static_cast<size_t>(Emit(kJmp));
     const long long end = Here();
+    Fixup(jEndZero, end);
     Fixup(jEndPos, end);
     Fixup(jEndNeg, end);
     Fixup(jTop, top);

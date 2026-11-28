@@ -21,9 +21,12 @@ void TrapezoidProfile::Build(double x0, double v0, double distance,
     vCruise_ = 0.0;
     finite_ = finite;
 
-    // 参数非法：退化为零时长静止段（supervisor 层应已拦截，这里只防除零）。
-    if (accel <= 0.0 || decel <= 0.0 || vMax <= 0.0) {
-        end_ = x0;
+    // 参数非法（含 NaN/Inf）：退化为零时长静止段（supervisor 层应已拦截，这里防除零与 NaN 污染）。
+    if (!std::isfinite(x0) || !std::isfinite(v0) || !std::isfinite(distance) ||
+        !std::isfinite(vMax) || !std::isfinite(accel) || !std::isfinite(decel) ||
+        !(accel > 0.0) || !(decel > 0.0) || !(vMax > 0.0)) {
+        end_ = std::isfinite(x0) ? x0 : 0.0;
+        x0_ = end_;
         return;
     }
 
@@ -47,6 +50,12 @@ void TrapezoidProfile::Build(double x0, double v0, double distance,
             const double dur = (V - u) / accel;
             segs_.push_back({t, t + dur, cdir * accel, v, x});
             x += cdir * u * dur + 0.5 * cdir * accel * dur * dur;
+            v = cdir * V;
+            t += dur;
+        } else if (u > V + kEps) {  // 同向高于目标巡航速：按 decel 减速到巡航
+            const double dur = (u - V) / decel;
+            segs_.push_back({t, t + dur, -cdir * decel, v, x});
+            x += cdir * u * dur - 0.5 * cdir * decel * dur * dur;
             v = cdir * V;
             t += dur;
         }

@@ -218,8 +218,12 @@ bool ModbusTcpMaster::Exchange(const ladderapp::ResolvedDevice& link,
                       "）";
                 return false;
             }
+            if (pdu.size() < 2) {
+                msg = "FC04 应答过短";
+                return false;
+            }
             const int bc = static_cast<unsigned char>(pdu[1]);
-            if (bc != words * 2) {
+            if (bc != words * 2 || pdu.size() < 2u + static_cast<std::size_t>(bc)) {
                 msg = "FC04 应答字节数 " + std::to_string(bc) + " != 组态 " +
                       std::to_string(words * 2);
                 return false;

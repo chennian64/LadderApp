@@ -217,6 +217,10 @@ bool MelsecMcMaster::Exchange(const ladderapp::ResolvedDevice& link,
                 msg = "组写请求帧失败：D" + std::to_string(link.addr) + " 地址/点数非法";
                 return false;
             }
+            if (!sock.Send(req)) {
+                msg = "写 D" + std::to_string(link.addr) + ": 发送失败：" + sock.Err();
+                return false;
+            }
             std::string reply;
             // 写应答无数据区：整帧 11 字节（成功/失败都回这个长度）
             if (!ReadExact(sock, kMcReplyFixed, link.timeoutMs, reply, msg)) {
@@ -244,6 +248,10 @@ bool MelsecMcMaster::Exchange(const ladderapp::ResolvedDevice& link,
                 Mc3eBuildRead(kMcModuleIo, kMcMonitorTimer, link.addr, words);
             if (req.empty()) {
                 msg = "组读请求帧失败：D" + std::to_string(link.addr) + " 地址/点数非法";
+                return false;
+            }
+            if (!sock.Send(req)) {
+                msg = "读 D" + std::to_string(link.addr) + ": 发送失败：" + sock.Err();
                 return false;
             }
             std::string reply;

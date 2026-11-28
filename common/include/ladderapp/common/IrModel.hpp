@@ -119,13 +119,24 @@ struct IrProgram {
     int cycleUs = 1000;
     std::vector<IrSymbol> symbols;
     std::vector<IrOp> ops;
+    // 元件归属表（与 ops 同下标，空串 = 这条 Op 不归属任何画布元件）：调试器把
+    // 画布断点的元件 id 折成 (seg,pc) 用的就是它。
+    //
+    // 为什么它跟着产物存盘而不是只活在上位机：设备装载期直接取这份 ops、不重编梯形图，
+    // 而上位机过去是**另编一份**来折坐标的 —— 两份产物一旦不一致（例如工程文件里的
+    // ir 是空的/过期的），断点就"发得出去、永远不停"或停错指令，是静默错误。
+    // CODESYS 的口径是"位置由装载的那份产物回答"（图形编辑器只交出元件 id），
+    // 所以这张表必须与它描述的 ops 同在一份产物里。
+    // 设备侧不认识这个键（IrFromJson 容忍多余键），协议与设备代码零变更。
+    std::vector<std::string> opOwners;
 };
 
 // IR JSON 互转，schema（literal 为浮点时追加 literalKind:"real"；缺省=整数，
 // 旧工程与旧导出产物无需迁移即可加载）：
 // { "version":1, "cycleUs":1000,
 //   "symbols":[ {"name":"X0_0","type":"bool"} ],
-//   "ops":[ {"op":1,"name1":"Y1","name2":"","name3":"","literal":0} ] }
+//   "ops":[ {"op":1,"name1":"Y1","name2":"","name3":"","literal":0} ],
+//   "opOwners":["", "R1/0", ...]（仅在非空时写出；条数与 ops 不符时按"没有表"丢弃）}
 nlohmann::json IrToJson(const IrProgram& p);
 bool IrFromJson(const nlohmann::json& j, IrProgram& out, std::string& err);
 
@@ -388,6 +399,16 @@ constexpr int OP_MC_GET_I = 263;         // vars[n1] := host.getI(vars[n2] 轴�
                                          // name3 非空时 selector 改为 vars[name3]（运行期值）
 constexpr int OP_MC_GET_R = 264;         // real[n1] := host.getR(vars[n2] 轴号, literal selector)
                                          // name3 规则同 263
+
+// 执行块（LD 的 ELEM_EXEC）描述 Op：literal = 片段序号，代码文本随 IR 的
+// ir["execSnippets"] 旁路带出（与 opOwners 同一通道：不进工程文件、不下发设备）。
+// 它是**上位机展开用的占位**，由宿主在 BuildPou 里就地换成真实 Op 序列（用与 LD 同一张
+// 工程声明表编，作用域 = 所在页的变量，照 CODESYS 的 Execute Box：文本内联在本网络元素上、
+// 按所在 POU 解析，见 [B]InsertExecuteBoxCommand / STSnippetMetaObject）。
+// 解释器**永远不该看到它** —— 展开失败必须致命，落到"未知 Op"就是"调用点之后整段静默
+// 不执行"那种最难查的错（同 OP_END_OF_PROGRAM 的那条教训）。编号与 intcode.h 的
+// INT_EXEC_ST 同号（描述 Op 一律两侧同号，见 OP_ST_CALL = 114）。
+constexpr int OP_EXEC_ST = 265;
 
 // MC 命令子码（stengine 产码与 irvm/宿主分派的共同契约；FR-6）。
 enum class McCmdKind : long long {

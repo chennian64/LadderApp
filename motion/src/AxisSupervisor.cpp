@@ -162,6 +162,14 @@ void AxisSupervisor::SetJog(bool forward, bool backward, double velocity,
         jogWanted_ = false;
         return;
     }
+    if (forward || backward) {
+        if (BadFinite(velocity) || BadFinite(accel) || BadFinite(decel) ||
+            velocity <= 0.0 || accel <= 0.0 || decel <= 0.0) {
+            EnterError(ErrorId::InvalidParameter);
+            jogWanted_ = false;
+            return;
+        }
+    }
     jogWanted_ = forward || backward;
     jogFwd_ = forward;
     jogVel_ = velocity;
@@ -673,7 +681,7 @@ void AxisSupervisor::FinalizeProbe(double posUnits) {
 // ---- 周期推进 --------------------------------------------------------------
 
 void AxisSupervisor::Update(double dt) {
-    if (dt < 0.0) dt = 0.0;
+    if (BadFinite(dt) || dt < 0.0) dt = 0.0;
 
     // 无后端回零：登记后首个周期立即完成。
     if (state_ == AxisState::Homing && homeTicket_ >= 0 && !homingWaitBackend_) {
@@ -878,6 +886,19 @@ CommandStatus AxisSupervisor::PollCommand(int ticket) {
     r->donePulse = false;   // 事件脉冲读后即清
     r->abortedPulse = false;
     return out;
+}
+
+int AxisSupervisor::NewTicket() {
+    // 票据编码在 TicketSelector 中占 11 位（1..2047，保留 0 为无效），必须环形分配并避开在用票据
+    for (int attempt = 0; attempt < 2047; ++attempt) {
+        nextTicket_ = (nextTicket_ % 2047) + 1;
+        CmdRec* old = FindRec(nextTicket_);
+        if (old == nullptr || (!old->busy && !old->active)) {
+            return nextTicket_;
+        }
+    }
+    nextTicket_ = (nextTicket_ % 2047) + 1;
+    return nextTicket_;
 }
 
 int AxisSupervisor::TicketSelector(int ticket, TicketField field) {

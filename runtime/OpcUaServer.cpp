@@ -190,11 +190,15 @@ bool VariantToIr(const UA_Variant& v, UaShape shape, IrValue* out)
         return true;
     }
     if (t == &UA_TYPES[UA_TYPES_FLOAT]) {
-        *out = IrValue::FromReal(*(const UA_Float*)d);
+        const double fv = static_cast<double>(*(const UA_Float*)d);
+        if (!std::isfinite(fv)) return false;
+        *out = IrValue::FromReal(fv);
         return true;
     }
     if (t == &UA_TYPES[UA_TYPES_DOUBLE]) {
-        *out = IrValue::FromReal(*(const UA_Double*)d);
+        const double dv = *(const UA_Double*)d;
+        if (!std::isfinite(dv)) return false;
+        *out = IrValue::FromReal(dv);
         return true;
     }
     long long i = 0;
@@ -708,6 +712,7 @@ void OpcUaServer::StopLocked()
         server_ = nullptr;
     }
     impl_->ctxs.clear();
+    impl_->objects.clear();
     engine_.Log("OPC UA 已停止");
 }
 

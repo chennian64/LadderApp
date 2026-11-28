@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -226,7 +227,7 @@ bool LibraryDoc::LoadFromString(const std::string& text, LibraryDoc& out, std::s
 
 bool LibraryDoc::LoadFromFile(const std::string& path, LibraryDoc& out, std::string& err)
 {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) { err = "cannot open file: " + path; return false; }
     std::ostringstream ss;
     ss << f.rdbuf();
@@ -245,10 +246,32 @@ bool LibraryDoc::SaveToFile(const std::string& path, std::string& err) const
 {
     const std::string text = SaveToString(&err);
     if (!err.empty()) return false;
-    std::ofstream f(path, std::ios::binary);
-    if (!f) { err = "cannot open file for writing: " + path; return false; }
-    f << text;
-    if (!f.good()) { err = "write failed: " + path; return false; }
+    namespace fs = std::filesystem;
+    const fs::path dst = fs::u8path(path);
+    const fs::path tmp = fs::u8path(path + ".tmp");
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) { err = "cannot open file for writing: " + path; return false; }
+        f.write(text.data(), static_cast<std::streamsize>(text.size()));
+        f.flush();
+        if (!f.good()) {
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            err = "write failed: " + path;
+            return false;
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmp, dst, ec);
+    if (ec) {
+        std::error_code ec2;
+        fs::copy_file(tmp, dst, fs::copy_options::overwrite_existing, ec2);
+        fs::remove(tmp, ec);
+        if (ec2) {
+            err = "atomic replace failed: " + path + " (" + ec2.message() + ")";
+            return false;
+        }
+    }
     err.clear();
     return true;
 }

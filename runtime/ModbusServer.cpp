@@ -12,6 +12,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -218,8 +219,19 @@ void ModbusServer::AcceptLoop() {
                     ++it;
                 }
             }
+            // 限制并发 Modbus TCP 主站数，防止连接耗尽 DoS
+            if (conns_.size() >= 32) {
+                ::closesocket(cs);
+                engine_.Log("Modbus TCP: 连接数已达上限 32，拒绝 " + conn->peer);
+                continue;
+            }
             conns_.push_back(conn);
         }
+        const DWORD ioTimeoutMs = 30000;
+        ::setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO,
+                     reinterpret_cast<const char*>(&ioTimeoutMs), sizeof(ioTimeoutMs));
+        ::setsockopt(cs, SOL_SOCKET, SO_SNDTIMEO,
+                     reinterpret_cast<const char*>(&ioTimeoutMs), sizeof(ioTimeoutMs));
         engine_.Log("Modbus TCP: 主站接入 " + conn->peer);
         conn->thread = std::thread(&ModbusServer::ClientLoop, this, conn);
     }
@@ -455,10 +467,15 @@ int ModbusServer::WriteBits(int addr, int qty, const std::string& packed,
                             int& echoedQty) {
     if (addr < 0 || addr + qty > static_cast<int>(map_.coils.size()))
         return kExIllegalAddr;
+    const ProjectDoc proj = engine_.ProjectSnapshot();
     std::map<std::string, long long> updates;
     for (int i = 0; i < qty; ++i) {
         const ModbusMapEntry& e = map_.coils[addr + i];
         if (e.readOnly) return kExIllegalAddr;  // 防御：线圈区不应出现只读项
+        // 遵守符号配置权限（禁导或只读符号不允许经 Modbus 写入）
+        const SymbolRights rights = SymbolRightsOf(proj, e.name, e.type);
+        if (!rights.writable || !IsVarExported(proj, e.name))
+            return kExIllegalAddr;
         const bool bit = (static_cast<unsigned char>(
                               packed[static_cast<std::size_t>(i) / 8]) >>
                           (i % 8)) &
@@ -474,6 +491,7 @@ int ModbusServer::WriteRegs(int addr, int qty, const std::string& words,
                             int& echoedQty) {
     if (addr < 0 || addr + qty > RegionSize(map_.holding)) return kExIllegalAddr;
 
+    const ProjectDoc proj = engine_.ProjectSnapshot();
     // 按条目分组：先读出当前 2 个寄存器，再覆盖被写的那个字，最后整条写回
     //（写单寄存器 0x06 因此不会破坏另一个字）
     std::map<int, std::array<std::uint16_t, kHoldingRegsPerVar>> staged;
@@ -482,6 +500,9 @@ int ModbusServer::WriteRegs(int addr, int qty, const std::string& words,
     for (int r = addr; r < addr + qty; ++r) {
         const ModbusMapEntry* e = EntryAt(map_.holding, r);
         if (e == nullptr || e->readOnly || e->count != kHoldingRegsPerVar)
+            return kExIllegalAddr;
+        const SymbolRights rights = SymbolRightsOf(proj, e->name, e->type);
+        if (!rights.writable || !IsVarExported(proj, e->name))
             return kExIllegalAddr;
         auto it = staged.find(e->addr);
         if (it == staged.end()) {
@@ -506,7 +527,9 @@ int ModbusServer::WriteRegs(int addr, int qty, const std::string& words,
         const ModbusMapEntry* e = EntryAt(map_.holding, entryAddr);
         if (e == nullptr) continue;
         const bool real = (e->type == "REAL" || e->type == "LREAL");
-        updates[e->name] = RegsToValue(staged[entryAddr].data(), real);
+        const IrValue val = RegsToValue(staged[entryAddr].data(), real);
+        if (real && !std::isfinite(val.d)) return kExIllegalValue;
+        updates[e->name] = val;
     }
     if (!updates.empty()) engine_.SetValues(updates);
     echoedQty = qty;

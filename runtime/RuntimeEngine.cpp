@@ -215,6 +215,175 @@ bool IsInstancePath(const std::string& s) {
     return !ladderapp::IsDirectAddrText(s) && HasDot(s);
 }
 
+std::string ToLowerAscii(const std::string& s) {
+    std::string r;
+    r.reserve(s.size());
+    for (char c : s) r += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return r;
+}
+
+// 把单条 ST FB/FUNCTION/INTERFACE 编译结果吸收到链接目录与辅助元数据中。
+// 进程级内置库缓存与工程 FB 编译共用这一个函数，避免快慢路径在任意字段上漂移。
+void IngestStFbResult(const std::string& pouName, const StCompileResult& r,
+                      std::map<std::string, StLinkedPou>& linkedPous,
+                      std::map<std::string, std::map<std::string, std::string>>& fbVarTypes,
+                      std::vector<std::string>& retainNames,
+                      std::vector<std::string>& persistentNames,
+                      std::vector<std::pair<std::string, std::string>>& addrBindings,
+                      std::vector<std::string>& incompleteLocs,
+                      const std::function<void(const std::string&)>& logFn) {
+    // INTERFACE 只提供契约：它的方法签名已在 CompileInDependencyOrder 里随
+    // catalog 登记（IMPLEMENTS 的核对就靠那份签名）。它没有体、不能被调用，
+    // 所以不进 linkedPous —— 留一个空体条目会让"接口被调用"在装载期静默变成
+    // "什么都不做"，编译期那条点名报错就形同虚设。
+    if (r.kind == StPouKind::Interface) {
+        if (logFn)
+            logFn("POU '" + pouName + "' 是 INTERFACE（只有方法签名、没有实现），"
+                  "不产生代码、不参与装载；IMPLEMENTS 它的 FUNCTION_BLOCK 按契约核对签名");
+        return;
+    }
+    if (r.declarationOnly && logFn) {
+        // {disable code generation} 段里的 POU：签名进目录供调用侧校验，但没有
+        // 实现。必须说出来 —— 调用点会明确报错（StLink），这里给一条装载线索。
+        logFn("POU '" + pouName + "' 只有声明（源码位于 {disable code generation} 段内），不产生代码");
+    }
+    // 能编过但不该静默放过的提醒（目前只有 OOP 的"方法局部名遮住同名成员"）：
+    // 装载日志里留一行，免得用户对着"明明写了成员名却读到局部量"猜半天。
+    if (logFn) {
+        for (const auto& w : r.warnings)
+            logFn("POU '" + pouName + "' 第 " + std::to_string(w.line) + " 行：" +
+                  w.message);
+    }
+    for (const auto& n : r.retains) retainNames.push_back(n);
+    for (const auto& n : r.persistents) persistentNames.push_back(n);
+    for (const auto& [nm, addr] : r.addrOf) addrBindings.emplace_back(nm, addr);
+    for (const auto& [nm, loc] : r.incompleteLocs)
+        incompleteLocs.push_back(nm + " AT " + loc);
+    // FB/FUNCTION 的声明类型按基名暂存：实例前缀名（实例_基名）要到
+    // ST_CALL 调用点才确定，届时按此表派生（Modbus/OPC UA 判 BOOL 用）
+    for (const auto& d : r.varDecls)
+        fbVarTypes[pouName][d.name] = NormIecType(d.type);
+    StLinkedPou lp;
+    lp.ops = r.ops;
+    lp.declarationOnly = r.declarationOnly;
+    // 形参域从带类型的 varDecls 派生（编译器已把 TEMP/GLOBAL/EXTERNAL 排除在外），
+    // 不能让 StLink 拿 declaredVars 当形参域——那会把 VAR_TEMP 也当成可绑定的形参
+    for (const auto& p : r.varDecls) lp.formals.push_back(p.name);
+    lp.declaredVars = r.declaredVars;
+    lp.inputs = r.inputs;
+    lp.outputs = r.outputs;
+    lp.inOuts = r.inOuts;
+    // 聚合形参元数据：StLink 据此做按引用改址（IN_OUT 结构体/数组）与
+    // 逐槽拷入（INPUT 结构体/数组）
+    for (const auto& p : r.inOutDecls)
+        if (p.agg != 0) lp.inOutAgg.push_back(p.name);
+    for (const auto& pl : r.inputAggPlans) {
+        StLinkedAggPlan cp;
+        cp.formal = pl.formal;
+        for (const auto& s : pl.leaves)
+            cp.leaves.push_back({s.suffix, s.kind, s.cap});
+        lp.inputAgg.push_back(std::move(cp));
+    }
+    // 聚合 VAR_OUTPUT 的逐槽拷回计划（IEC 61131-3 允许聚合输出）
+    for (const auto& pl : r.outputAggPlans) {
+        StLinkedAggPlan cp;
+        cp.formal = pl.formal;
+        for (const auto& s : pl.leaves)
+            cp.leaves.push_back({s.suffix, s.kind, s.cap});
+        lp.outputAgg.push_back(std::move(cp));
+    }
+    lp.retVar = r.retVar;
+    lp.isFunction = r.kind == StPouKind::Function;
+    lp.sharedVars = r.sharedVars;
+    // OOP：实例自我前缀 —— 装载期 StLink 按它把 __self_<成员> 折回 <实例>_<成员>、
+    // 把 THIS.M()/SUPER.M() 的 name2="__self" 折成实例前缀本身。
+    lp.selfVar = r.selfVar;
+    linkedPous[pouName] = std::move(lp);
+
+    // OOP：方法按普通 FUNCTION 登记进链接目录（展平名 <类型>_<方法>）。方法是
+    // 独立的 POU 体，装载期与 FB/FUNCTION 走同一个 StLink 展开器 —— 不登记就是
+    // "编译期说能调、装载期报未定义的 POU"。
+    for (const StMethodResult& m : r.methods) {
+        if (!m.ok) continue;
+        StLinkedPou mlp;
+        mlp.ops = m.ops;
+        mlp.opLines = m.opLines;
+        mlp.declaredVars = m.declaredVars;
+        for (const auto& p : m.sig.varDecls) mlp.formals.push_back(p.name);
+        for (const auto& p : m.sig.inputs) mlp.inputs.push_back(p.name);
+        for (const auto& p : m.sig.outputs) mlp.outputs.push_back(p.name);
+        for (const auto& p : m.sig.inOuts) mlp.inOuts.push_back(p.name);
+        mlp.retVar = m.sig.retVar;
+        mlp.isFunction = true;
+        mlp.sharedVars = m.sharedVars;
+        mlp.declarationOnly = m.declarationOnly;
+        mlp.selfVar = m.selfVar;
+        linkedPous[m.sig.name] = std::move(mlp);
+    }
+}
+
+// 内置 IEC 三库（IecStandardLibrary / McMotionLibrary / IecExtensionLibrary）的
+// 进程级只读编译缓存。三库均为编译期恒定的纯 ST 源码，且只依赖基本类型与
+// IecBuiltinTypeSource()；正常工程（未同名覆盖库 POU、未定义与库 POU/基本类型重名的
+// TYPE）直接复用缓存，省去每次 LoadAndCompile / OnlineChange 重编约 255 个内置 POU。
+struct BuiltinLibCache {
+    bool ok = false;
+    StPouCatalog catalog;
+    std::map<std::string, StLinkedPou> linkedPous;
+    std::map<std::string, std::map<std::string, std::string>> fbVarTypes;
+    std::vector<std::string> retainNames;
+    std::vector<std::string> persistentNames;
+    std::vector<std::pair<std::string, std::string>> addrBindings;
+    std::vector<std::string> incompleteLocs;
+    std::vector<std::string> logs;
+    std::set<std::string> lowerNames;  // 三库全部 POU 及签名的小写名集合
+};
+
+const BuiltinLibCache& GetBuiltinLibCache() {
+    static const BuiltinLibCache kCache = [] {
+        BuiltinLibCache c;
+        std::vector<const PouDoc*> libPous;
+        for (const auto& p : IecStandardLibrary()) libPous.push_back(&p);
+        for (const auto& p : McMotionLibrary()) libPous.push_back(&p);
+        for (const auto& p : IecExtensionLibrary()) libPous.push_back(&p);
+        for (const PouDoc* pp : libPous)
+            c.lowerNames.insert(ToLowerAscii(pp->name));
+
+        StTypeTable builtinTypes;
+        std::vector<StError> terrs;
+        if (!StEngine::ParseTypes(IecBuiltinTypeSource(), builtinTypes, &terrs))
+            return c;
+
+        std::vector<StPouSource> libSrcs;
+        std::vector<const PouDoc*> stLibPous;
+        libSrcs.reserve(libPous.size());
+        stLibPous.reserve(libPous.size());
+        for (const PouDoc* pp : libPous) {
+            if (pp->language != PouLanguage::St) return c;  // 意外出现非 ST 内置库时回退
+            libSrcs.push_back(StPouSource{pp->name, pp->text, {}});
+            stLibPous.push_back(pp);
+        }
+
+        std::vector<StCompileResult> libResults;
+        std::vector<StError> libErrs;
+        if (!StEngine::CompileInDependencyOrder(libSrcs, &builtinTypes, &libResults,
+                                                &c.catalog, &libErrs))
+            return c;
+
+        auto pushLog = [&c](const std::string& msg) { c.logs.push_back(msg); };
+        for (size_t i = 0; i < stLibPous.size() && i < libResults.size(); ++i) {
+            IngestStFbResult(stLibPous[i]->name, libResults[i], c.linkedPous,
+                             c.fbVarTypes, c.retainNames, c.persistentNames,
+                             c.addrBindings, c.incompleteLocs, pushLog);
+        }
+        for (const auto& sig : c.catalog)
+            c.lowerNames.insert(ToLowerAscii(sig.name));
+        c.ok = true;
+        return c;
+    }();
+    return kCache;
+}
+
 }  // namespace
 
 const char* StateName(RunState s) {
@@ -840,11 +1009,13 @@ void RuntimeEngine::CheckIoMapBounds()
 
 long long RuntimeEngine::BasePeriodUs() const {
     const long long scan = EffectiveCycleUs();
-    if (!taskScheduled_) return scan;
     long long best = scan;
-    for (const auto& t : schedTasks_)
-        if (t.intervalUs > 0 && t.intervalUs < best) best = t.intervalUs;
-    return best > 0 ? best : scan;
+    if (taskScheduled_) {
+        for (const auto& t : schedTasks_)
+            if (t.intervalUs > 0 && t.intervalUs < best) best = t.intervalUs;
+    }
+    const long long res = best > 0 ? best : scan;
+    return res < 100 ? 100 : res;  // 下限 100us，防止 cycleUs <= 0 退化为 100% CPU 忙等
 }
 
 void RuntimeEngine::BuildSchedule(const std::vector<std::string>& segmentPous) {
@@ -1393,8 +1564,9 @@ void RuntimeEngine::RotateLogFileLocked() {
     namespace fs = std::filesystem;
     logFile_.close();
     const std::string base = logFilePath_;
-    // maxFiles 含正在写的这一份：keep=3 就是 base / base.1 / base.2
-    const unsigned keep = logFileCfg_.maxFiles == 0u ? 1u : logFileCfg_.maxFiles;
+    // maxFiles 含正在写的这一份：keep=3 就是 base / base.1 / base.2；上限 100 防循环锁死
+    unsigned keep = logFileCfg_.maxFiles == 0u ? 1u : logFileCfg_.maxFiles;
+    if (keep > 100u) keep = 100u;
     std::error_code ec;
     fs::remove(fs::path(base + "." + std::to_string(keep - 1)), ec);
     for (unsigned i = keep - 1; i >= 2; --i)
@@ -1583,6 +1755,8 @@ void PreparePouBodyForInline(std::vector<IrOp>* ops) {
 int RuntimeEngine::LoadAndCompile(const std::string& path,
                                   const std::string& includeDir,
                                   bool skipNetwork) {
+    // 串行化完整装载与扫描线程的周期执行（DoScanCycle/StopAllAxes），防止热下载期间 UAF
+    std::lock_guard<std::mutex> scanLk(scanExecMtx_);
     loaded_ = false;
     // 装载新工程先清空强制表：旧工程的槽名与新工程没有对应关系，留着就是
     // "某个名字永远写不进去"却又说不出为什么。CODESYS 同口径（下载清强制）。
@@ -1712,18 +1886,76 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
     std::vector<std::pair<std::string, std::string>> addrBindings;
     // 未完成定位（x AT %I*）：只用于装载日志提示"偏移待组态补"，不参与绑定
     std::vector<std::string> incompleteLocs;
-    // 可调用 POU（FB/FUNCTION）的编译输入：先标准库、后工程定义 —— 同名时用户的
-    // 覆盖库（后写进 catalog/linkedPous 的赢），并且必须说出来：改了 TON 的源码却
-    // 静默跑内置版本，是"看着没生效"那一类最难查的问题。
+    // 可调用 POU（FB/FUNCTION）的编译输入：先内置三库、后工程定义 —— 同名时用户的
+    // 覆盖库（排除被覆盖的库条目，确保 catalog 首命中与 linkedPous 都落到工程定义），
+    // 并且必须说出来：改了 TON 的源码却静默跑内置版本，是"看着没生效"那一类最难查的问题。
+    const BuiltinLibCache& libCache = GetBuiltinLibCache();
+    const MemberSynthesis earlySyn = SynthesizeMemberPous(project_);
+
+    std::set<std::string> overriddenLower;
+    for (const auto& p : project_.pous) {
+        if (p.kind == PouKind::Program) continue;
+        overriddenLower.insert(ToLowerAscii(p.name));
+        if (IsLibraryPou(p.name) || libCache.lowerNames.count(ToLowerAscii(p.name)))
+            Log("POU '" + p.name + "' 与内置标准库同名，按工程里的定义编译（库版本被覆盖）");
+    }
+    for (const auto& sp : earlySyn.items)
+        overriddenLower.insert(ToLowerAscii(sp.pou.name));
+
+    bool hasLibOverride = false;
+    for (const auto& nm : overriddenLower) {
+        if (libCache.lowerNames.count(nm)) {
+            hasLibOverride = true;
+            break;
+        }
+    }
+    // 工程自定义 TYPE 若与内置库 POU 名或基本类型名重名，可能改变内置库内声明的类型
+    // 绑定（StCodegen 先查 types_ 再查 catalog_），此时回退为带完整 types 重编三库；
+    // 常规自定义结构体/枚举/联合/别名与三库无名冲突，可直接走进程级缓存。
+    bool typeConflictsLib = false;
+    auto checkTypeConflict = [&](const std::string& typeName) {
+        if (typeConflictsLib) return;
+        const std::string low = ToLowerAscii(typeName);
+        if (libCache.lowerNames.count(low) || StIsBasicType(typeName))
+            typeConflictsLib = true;
+    };
+    for (const auto& kv : types.structs) checkTypeConflict(kv.first);
+    for (const auto& kv : types.unions)  checkTypeConflict(kv.first);
+    for (const auto& kv : types.enums)   checkTypeConflict(kv.first);
+    for (const auto& kv : types.aliases) checkTypeConflict(kv.first);
+
+    const bool useBuiltinCache = libCache.ok && !hasLibOverride && !typeConflictsLib;
+
     std::vector<const PouDoc*> fbSources;
-    for (const auto& libPou : IecStandardLibrary()) fbSources.push_back(&libPou);
-    for (const auto& libPou : McMotionLibrary()) fbSources.push_back(&libPou);
-    for (const auto& libPou : IecExtensionLibrary()) fbSources.push_back(&libPou);
+    if (useBuiltinCache) {
+        catalog = libCache.catalog;
+        linkedPous = libCache.linkedPous;
+        fbVarTypes_ = libCache.fbVarTypes;
+        retainNames.insert(retainNames.end(),
+                           libCache.retainNames.begin(), libCache.retainNames.end());
+        persistentNames.insert(persistentNames.end(),
+                               libCache.persistentNames.begin(),
+                               libCache.persistentNames.end());
+        addrBindings.insert(addrBindings.end(),
+                            libCache.addrBindings.begin(), libCache.addrBindings.end());
+        incompleteLocs.insert(incompleteLocs.end(),
+                              libCache.incompleteLocs.begin(),
+                              libCache.incompleteLocs.end());
+        for (const auto& msg : libCache.logs) Log(msg);
+    } else {
+        auto addBuiltinIfNotOverridden = [&](const std::vector<PouDoc>& lib) {
+            for (const auto& libPou : lib) {
+                if (overriddenLower.count(ToLowerAscii(libPou.name))) continue;
+                fbSources.push_back(&libPou);
+            }
+        };
+        addBuiltinIfNotOverridden(IecStandardLibrary());
+        addBuiltinIfNotOverridden(McMotionLibrary());
+        addBuiltinIfNotOverridden(IecExtensionLibrary());
+    }
     for (const auto& p : project_.pous) {
         if (p.kind == PouKind::Program) continue;
         fbSources.push_back(&p);
-        if (IsLibraryPou(p.name))
-            Log("POU '" + p.name + "' 与内置标准库同名，按工程里的定义编译（库版本被覆盖）");
     }
 
     // {#include "file"} 展开（宿主负责文件 I/O，stengine 不碰文件系统）：包含路径
@@ -1768,16 +2000,11 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
 
     // POU 子对象接口桩（成员体编译前登记）：宿主自己的体与其它 POU 对成员的调用
     // 在编译期即可解析；真实签名在成员编译段按名覆盖（upsertSig）。
-    const MemberSynthesis earlySyn = SynthesizeMemberPous(project_);
     for (const auto& sp : earlySyn.items)
         catalog.push_back(StEngine::MemberStubSignature(sp));
 
     // 宿主 -> SFC 解析表：动作/转移成员名 → 展平条目（与 editor CompileFbBatch 同构）
-    const auto lcName = [](const std::string& s) {
-        std::string r;
-        for (char c : s) r += static_cast<char>(std::tolower((unsigned char)c));
-        return r;
-    };
+    const auto lcName = [](const std::string& s) { return ToLowerAscii(s); };
     std::map<std::string, SfcOwnerMembers> sfcOwners;
     for (const auto& sp : earlySyn.items) {
         if (sp.memberKind != PouMemberKind::Action &&
@@ -1795,7 +2022,8 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
     // 循环依赖（本运行时按内联展开、没有调用栈）会带着环上各条错误一起被拒绝。
     std::vector<StCompileResult> fbResults;
     std::vector<StError> fbErrs;
-    if (!StEngine::CompileInDependencyOrder(fbSrcs, &types, &fbResults, &catalog, &fbErrs)) {
+    if (!fbSrcs.empty() &&
+        !StEngine::CompileInDependencyOrder(fbSrcs, &types, &fbResults, &catalog, &fbErrs)) {
         // 统一从 fbErrs 打：失败条目的 StCompileResult.errors 可能已被搬进这里，
         // 逐条目打印会一声不响地放走整批错误。每条错误自带 POU 名（= 条目名），
         // 按它映射回展开文本里的行号。
@@ -1810,95 +2038,11 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
         return 2;
     }
 
+    auto logFn = [this](const std::string& msg) { Log(msg); };
     for (size_t i = 0; i < stFbSources.size() && i < fbResults.size(); ++i) {
-        const PouDoc& pou = *stFbSources[i];
-        const StCompileResult& r = fbResults[i];
-        // INTERFACE 只提供契约：它的方法签名已在 CompileInDependencyOrder 里随
-        // catalog 登记（IMPLEMENTS 的核对就靠那份签名）。它没有体、不能被调用，
-        // 所以不进 linkedPous —— 留一个空体条目会让"接口被调用"在装载期静默变成
-        // "什么都不做"，编译期那条点名报错就形同虚设。
-        // 与上面的 declarationOnly 同一条口径：能装载但不是可执行 POU，就说一句。
-        if (r.kind == StPouKind::Interface) {
-            Log("POU '" + pou.name + "' 是 INTERFACE（只有方法签名、没有实现），"
-                "不产生代码、不参与装载；IMPLEMENTS 它的 FUNCTION_BLOCK 按契约核对签名");
-            continue;
-        }
-        if (r.declarationOnly) {
-            // {disable code generation} 段里的 POU：签名进目录供调用侧校验，但没有
-            // 实现。必须说出来 —— 调用点会明确报错（StLink），这里给一条装载线索。
-            Log("POU '" + pou.name + "' 只有声明（源码位于 {disable code generation} 段内），不产生代码");
-        }
-        // 能编过但不该静默放过的提醒（目前只有 OOP 的"方法局部名遮住同名成员"）：
-        // 装载日志里留一行，免得用户对着"明明写了成员名却读到局部量"猜半天。
-        for (const auto& w : r.warnings)
-            Log("POU '" + pou.name + "' 第 " + std::to_string(w.line) + " 行：" +
-                w.message);
-        for (const auto& n : r.retains) retainNames.push_back(n);
-        for (const auto& n : r.persistents) persistentNames.push_back(n);
-        for (const auto& [nm, addr] : r.addrOf) addrBindings.emplace_back(nm, addr);
-        for (const auto& [nm, loc] : r.incompleteLocs)
-            incompleteLocs.push_back(nm + " AT " + loc);
-        // FB/FUNCTION 的声明类型按基名暂存：实例前缀名（实例_基名）要到
-        // ST_CALL 调用点才确定，届时按此表派生（Modbus/OPC UA 判 BOOL 用）
-        for (const auto& d : r.varDecls)
-            fbVarTypes_[pou.name][d.name] = NormIecType(d.type);
-        StLinkedPou lp;
-        lp.ops = r.ops;
-        lp.declarationOnly = r.declarationOnly;
-        // 形参域从带类型的 varDecls 派生（编译器已把 TEMP/GLOBAL/EXTERNAL 排除在外），
-        // 不能让 StLink 拿 declaredVars 当形参域——那会把 VAR_TEMP 也当成可绑定的形参
-        for (const auto& p : r.varDecls) lp.formals.push_back(p.name);
-        lp.declaredVars = r.declaredVars;
-        lp.inputs = r.inputs;
-        lp.outputs = r.outputs;
-        lp.inOuts = r.inOuts;
-        // 聚合形参元数据：StLink 据此做按引用改址（IN_OUT 结构体/数组）与
-        // 逐槽拷入（INPUT 结构体/数组）
-        for (const auto& p : r.inOutDecls)
-            if (p.agg != 0) lp.inOutAgg.push_back(p.name);
-        for (const auto& pl : r.inputAggPlans) {
-            StLinkedAggPlan cp;
-            cp.formal = pl.formal;
-            for (const auto& s : pl.leaves)
-                cp.leaves.push_back({s.suffix, s.kind, s.cap});
-            lp.inputAgg.push_back(std::move(cp));
-        }
-        // 聚合 VAR_OUTPUT 的逐槽拷回计划（IEC 61131-3 允许聚合输出）
-        for (const auto& pl : r.outputAggPlans) {
-            StLinkedAggPlan cp;
-            cp.formal = pl.formal;
-            for (const auto& s : pl.leaves)
-                cp.leaves.push_back({s.suffix, s.kind, s.cap});
-            lp.outputAgg.push_back(std::move(cp));
-        }
-        lp.retVar = r.retVar;
-        lp.isFunction = r.kind == StPouKind::Function;
-        lp.sharedVars = r.sharedVars;
-        // OOP：实例自我前缀 —— 装载期 StLink 按它把 __self_<成员> 折回 <实例>_<成员>、
-        // 把 THIS.M()/SUPER.M() 的 name2="__self" 折成实例前缀本身。
-        lp.selfVar = r.selfVar;
-        linkedPous[pou.name] = std::move(lp);
-
-        // OOP：方法按普通 FUNCTION 登记进链接目录（展平名 <类型>_<方法>）。方法是
-        // 独立的 POU 体，装载期与 FB/FUNCTION 走同一个 StLink 展开器 —— 不登记就是
-        // "编译期说能调、装载期报未定义的 POU"。
-        for (const StMethodResult& m : r.methods) {
-            if (!m.ok) continue;
-            StLinkedPou mlp;
-            mlp.ops = m.ops;
-            mlp.opLines = m.opLines;
-            mlp.declaredVars = m.declaredVars;
-            for (const auto& p : m.sig.varDecls) mlp.formals.push_back(p.name);
-            for (const auto& p : m.sig.inputs) mlp.inputs.push_back(p.name);
-            for (const auto& p : m.sig.outputs) mlp.outputs.push_back(p.name);
-            for (const auto& p : m.sig.inOuts) mlp.inOuts.push_back(p.name);
-            mlp.retVar = m.sig.retVar;
-            mlp.isFunction = true;
-            mlp.sharedVars = m.sharedVars;
-            mlp.declarationOnly = m.declarationOnly;
-            mlp.selfVar = m.selfVar;
-            linkedPous[m.sig.name] = std::move(mlp);
-        }
+        IngestStFbResult(stFbSources[i]->name, fbResults[i], linkedPous, fbVarTypes_,
+                         retainNames, persistentNames, addrBindings, incompleteLocs,
+                         logFn);
     }
 
     // 编译产物中的 ST_CALL 描述行：FB 实例前缀变量补入 PROGRAM 外部变量集
@@ -2674,6 +2818,21 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
             // LD：保存期编译产物；Ir：随库导入的编译产物（库不装 PROGRAM，这个
             // 分支只防御手写工程文件 —— 语义与 LD 相同：产物直接用、内联展开）。
             ops = pou->ir.ops;
+            // 梯形图源里有梯级、文件里的产物却是空的（手写工程、旧版本产物，或保存
+            // 被跳过）：设备不重编梯形图，这段就变成"这个程序什么都不做"，而上位机
+            // 那边照着自己编的那份把断点折在第 21 条指令上 —— 断点发得出去、永远不停，
+            // 是静默错误（批BO #12 实测：上位机 DebugLd#21 / 设备 DebugLd#0）。拒绝装载。
+            if (pou->language == PouLanguage::Ld && ops.empty() &&
+                pou->ladder.is_object() && pou->ladder.contains("Program") &&
+                pou->ladder["Program"].is_array() &&
+                !pou->ladder["Program"].empty()) {
+                std::fprintf(stderr,
+                             "%s: 梯形图有 %zu 个梯级，但工程文件里没有编译产物"
+                             "（ir.ops 为空）：请用编辑器保存一次工程后再下载\n",
+                             pou->name.c_str(), pou->ladder["Program"].size());
+                rc = 2;
+                break;
+            }
             if (!ops.empty() && !linkedPous.empty()) {
                 std::vector<StLinkError> linkErrs;
                 if (!ExpandStCalls(ops, linkedPous, &linkErrs, nullptr, nullptr,
@@ -3282,6 +3441,17 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
     // 失败即 nativeReady_ = false，后面三个执行入口原样走解释器 —— 装载流程
     // 不会因为"这台机器没有 C 编译器"而失败。
     nativeReady_ = TryBuildNative(segments);
+    // 段表打印每条段的 Op 数：上位机的断点坐标是 (seg,pc)，而它折这个坐标用的是
+    // 自己那份编译产物。两边段长不一致时，断点会"发得出去、永远不停"或停错指令，
+    // 症状与断点本身坏掉一模一样 —— 没有这一行，这类错位只能靠猜（见盘点 §61 批BO #12）。
+    {
+        std::string segTable;
+        for (std::size_t si = 0; si < segments.size(); ++si) {
+            if (si != 0) segTable += ", ";
+            segTable += segmentPous[si] + "#" + std::to_string(segments[si].size());
+        }
+        Log("段表: " + segTable);
+    }
     interp_.SetSegments(std::move(segments));
     BuildSchedule(segmentPous);
     // 任务表换了之后重新解析 Trace 的任务绑定（名字 -> 下标）。配置可能先于装载到达
@@ -3426,6 +3596,12 @@ void RuntimeEngine::ConfigureTrace(const std::string& name, const TraceConfig& c
     const std::string clean = TraceTrim(name).empty() ? std::string("Trace") : TraceTrim(name);
     TraceChannel* ch = FindTraceChannel(clean);
     if (ch == nullptr) {
+        constexpr std::size_t kMaxTraceChannels = 32;
+        if (traces_.size() >= kMaxTraceChannels) {
+            Log("Trace: 已达最大对象数上限（32），忽略新增「" + clean + "」",
+                kLogWarning, kDiagSystem, "runtime");
+            return;
+        }
         traces_.push_back(TraceChannel{});
         ch = &traces_.back();
     }
@@ -4218,6 +4394,17 @@ bool RuntimeEngine::StartEtherCat(const std::string& adapter, std::string& err) 
             kLogWarning, kDiagComm, "ethercat");
     }
 
+    ecatStarted_ = true;
+    AttachMotionBackend();
+    // 主站跑起来了才问得到各从站的位数：通道表越界在这里如实报，装载期不猜
+    CheckIoMapBounds();
+    return true;
+}
+
+void RuntimeEngine::AttachMotionBackend() {
+    mcBackend_.reset();
+    mcFake_.reset();
+    mcDeferred_.reset();
     for (const auto& a : project_.ethercat.axes) bridge_.SetMode(a.slave, a.mode);
     // motion 层挂后端：supervisor 的总线动作经 DeferredMotionBackend 在扫描拍锁外
     // 排空。fake 模式用 FakeMotionBackend（按基周期确定性积分，不再走 bridge 的
@@ -4236,9 +4423,6 @@ bool RuntimeEngine::StartEtherCat(const std::string& adapter, std::string& err) 
         }
         for (auto& sup : mcAxes_) sup->AttachBackend(mcDeferred_.get());
     }
-    // 主站跑起来了才问得到各从站的位数：通道表越界在这里如实报，装载期不猜
-    CheckIoMapBounds();
-    return true;
 }
 
 void RuntimeEngine::StartScanThread() {
@@ -4310,26 +4494,31 @@ void RuntimeEngine::Quit() {
 
 void RuntimeEngine::ScanLoop() {
     using clock = std::chrono::steady_clock;
-    // 基周期：有任务表时可能是"最快任务周期"，否则就是工程扫描周期
-    const auto period = std::chrono::microseconds(BasePeriodUs());
     const auto start = clock::now();
     auto next = start;
     while (!quit_.load(std::memory_order_relaxed)) {
-        RunState st = state_.load(std::memory_order_relaxed);
-        if (st == RunState::Running) {
-            const long long nowUs = static_cast<long long>(
-                std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - start)
-                    .count());
-            auto t0 = clock::now();
-            DoScanCycle(nowUs);
-            auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                                 clock::now() - t0).count();
-            if (elapsedUs > 2 * period.count())  // 周期超 2 倍：限频告警
-                LogScanOverrun(elapsedUs, period.count());
-        } else if (st == RunState::Stopped && stopAxesPending_.exchange(false)) {
-            StopAllAxes();  // 在扫描线程内执行，避免与管理器跨线程竞争
+        long long periodUs = 1000;
+        {
+            // 与 LoadAndCompile 互斥：避免完整下载重建状态时同时进入周期执行或读取调度表
+            std::lock_guard<std::mutex> scanLk(scanExecMtx_);
+            periodUs = BasePeriodUs();
+            RunState st = state_.load(std::memory_order_relaxed);
+            if (st == RunState::Running) {
+                const long long nowUs = static_cast<long long>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - start)
+                        .count());
+                auto t0 = clock::now();
+                DoScanCycle(nowUs);
+                auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                     clock::now() - t0).count();
+                if (elapsedUs > 2 * periodUs)  // 周期超 2 倍：限频告警
+                    LogScanOverrun(elapsedUs, periodUs);
+            } else if (st == RunState::Stopped && stopAxesPending_.exchange(false)) {
+                StopAllAxes();  // 在扫描线程内执行，避免与管理器跨线程竞争
+            }
         }
         // Paused/Stopped：不注入不执行不输出，保持调度节拍与 EtherCAT 循环
+        const auto period = std::chrono::microseconds(periodUs);
         next += period;
         auto now = clock::now();
         if (now - next > period) next = now;  // 落后过多则重置基准，避免补跑爆发
@@ -4554,6 +4743,9 @@ void RuntimeEngine::BuildMotionLayer() {
         mcAxes_.push_back(std::make_unique<motion::AxisSupervisor>(
             static_cast<motion::McAxisId>(i), cfg));
     }
+    // 远程完整下载重建轴对象时，若 EtherCAT/模拟后端已启动则自动重挂，避免下载后轴永久失联
+    if (ecatStarted_)
+        AttachMotionBackend();
 
     MotionHost host;
     host.command = [this](const McCommand& c) -> McResult {

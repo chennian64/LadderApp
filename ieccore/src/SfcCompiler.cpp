@@ -1334,21 +1334,22 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         // 转换会同拍都触发；本项目对同源组一律互斥（图形顺序兜底），这条差异是刻意的
         //（test/sfc_test.cpp 第 10、12 组的断言就是这条语义）。
         std::vector<size_t> rank(ch.transitions.size());
-        {
-            std::vector<size_t> order(ch.transitions.size());
-            for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-                if (ch.transitions[a].priority != ch.transitions[b].priority)
-                    return ch.transitions[a].priority < ch.transitions[b].priority;
-                return a < b;  // 同优先级：图形（声明）顺序
-            });
-            for (size_t r0 = 0; r0 < order.size(); ++r0) rank[order[r0]] = r0;
-        }
+        std::vector<size_t> order(ch.transitions.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            if (ch.transitions[a].priority != ch.transitions[b].priority)
+                return ch.transitions[a].priority < ch.transitions[b].priority;
+            return a < b;  // 同优先级：图形（声明）顺序
+        });
+        for (size_t r0 = 0; r0 < order.size(); ++r0) rank[order[r0]] = r0;
         std::vector<std::string> effVars(ch.transitions.size());
-        for (size_t i = 0; i < ch.transitions.size(); ++i) {
+        // 按优先级次序依次算 effVars：低优先级转换只被高优先级中"真正生效的 effVars[j]"抑制，
+        // 避免 A>B>C 且 A 与 B 共享步、B 与 C 共享另一独立步时，已被 A 抑制的 B 误拦 C。
+        for (size_t ord = 0; ord < order.size(); ++ord) {
+            const size_t i = order[ord];
             std::vector<size_t> blockers;  // 与 i 共享源步且排序更前的转换
-            for (size_t j = 0; j < ch.transitions.size(); ++j) {
-                if (j == i || rank[j] > rank[i]) continue;
+            for (size_t prev = 0; prev < ord; ++prev) {
+                const size_t j = order[prev];
                 bool shared = false;
                 for (const auto& fid : ch.transitions[i].from) {
                     for (const auto& fjd : ch.transitions[j].from) {
@@ -1367,7 +1368,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             for (size_t j : blockers) {
                 const std::string nb = u.pre + "_nb" + std::to_string(i) + "_" +
                                        std::to_string(j);
-                Emit(kNot, nb, fireVars[j]);
+                Emit(kNot, nb, effVars[j]);
                 Emit(kAnd, ef, ef, nb);
             }
             effVars[i] = ef;
@@ -1525,6 +1526,18 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 if (q == "R") {
                     Emit(kIfBitSet, xVarOf(u, s.name));
                     Emit(kClearBit, flag);
+                    // IEC 61131-3：R 复位不仅清存储位，也取消同动作挂起的 SD/DS/SL 定时器
+                    for (const auto& rs : ch.steps) {
+                        for (const auto& ras : rs.actions) {
+                            const auto rit = actionCanon.find(ToLowerCopy(ras.action));
+                            if (rit == actionCanon.end() || rit->second != it->second) continue;
+                            if (ras.qualifier == "SD" || ras.qualifier == "DS") {
+                                Emit(kVarToLit, unitSlot(u, "srton", it->second, rs.name), "", "", 0);
+                            } else if (ras.qualifier == "SL") {
+                                Emit(kVarToLit, unitSlot(u, "rrton", it->second, rs.name), "", "", 0);
+                            }
+                        }
+                    }
                     Emit(kEndIf);
                 } else if (q == "SL") {
                     const std::string on = unitSlot(u, "rrton", it->second, s.name);

@@ -101,10 +101,11 @@ int RuntimeEngine::OnlineChange(const std::string& projectText,
     // 文本先落一个临时文件：LoadAndCompile 走的是文件入口（含 {#include} 的解析
     // 基准）；includeDir 显式给成"当前装载工程所在目录"，上行文本没有真实落盘位置，
     // 按临时目录解析会让所有 include 找不到文件。
+    static std::atomic<std::uint64_t> s_ocTmpSeq{0};
     const std::filesystem::path tmpDir = std::filesystem::temp_directory_path();
     const std::filesystem::path tmpPath =
-        tmpDir / ("ladderapp_online_change_" + std::to_string(::GetCurrentProcessId()) +
-                  ".ldproj");
+        tmpDir / ("ladderapp_online_change_" + std::to_string(::GetCurrentProcessId()) + "_" +
+                  std::to_string(++s_ocTmpSeq) + ".ldproj");
     {
         std::ofstream f(tmpPath, std::ios::binary | std::ios::trunc);
         if (!f) {

@@ -96,6 +96,8 @@ struct DeviceSettings {
     AccessConfig access;
 
     nlohmann::json ToJson() const;
+    // 持久化落盘版本：包含 authToken / writeToken / access（仅写本机设置文件，不出设备）
+    nlohmann::json ToPersistJson() const;
     static DeviceSettings FromJson(const nlohmann::json& j);
     // 只覆盖 JSON 里**出现过的**字段（以 this 为底）。SetSettings 用它，
     // 免得"只改时区"的请求把令牌/用户表一起清空 —— 这是原来 FromJson 从零开始
@@ -235,8 +237,13 @@ private:
     struct Session {
         std::string user;
         unsigned mask = 0;
+        std::chrono::steady_clock::time_point lastActive{};
     };
     bool LookupSession(const std::string& token, Session& out) const;
+    struct LoginThrottle {
+        int fails = 0;
+        std::chrono::steady_clock::time_point lockedUntil{};
+    };
 
     RuntimeEngine& engine_;
     const ModbusServer* modbus_ = nullptr;  // 互操作服务端（未启用为 nullptr）
@@ -259,6 +266,8 @@ private:
     // 两者抢一把锁会让"改设置时有人在登录"互相等。
     mutable std::mutex sessionsMtx_;
     std::map<std::string, Session> sessions_;
+    mutable std::mutex loginMtx_;
+    std::map<std::string, LoginThrottle> loginFails_;
 
     std::chrono::steady_clock::time_point startedAt_{};
 };

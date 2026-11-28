@@ -6,6 +6,12 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace ladderapp {
 namespace rt {
@@ -48,46 +54,63 @@ bool BootProject::SaveText(const std::string& path, const std::string& text,
         return false;
     }
     std::error_code ec;
-    const std::filesystem::path p(path);
+    const std::filesystem::path p = std::filesystem::u8path(path);
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
     if (ec) {
         if (err != nullptr) *err = "无法创建目录: " + ec.message();
         return false;
     }
-    // 同卷内的临时文件：rename 才能是原子的（跨卷 rename 会退化成 copy+delete）
-    const std::string tmp = path + ".tmp";
+    // 同卷内的临时文件：确保替换过程原子，不会在断电或并发读时留下半截文件
+    const std::filesystem::path tmp = std::filesystem::u8path(path + ".tmp");
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) {
-            if (err != nullptr) *err = "无法写临时文件: " + tmp;
+            if (err != nullptr) *err = "无法写临时文件: " + path + ".tmp";
             return false;
         }
-        f << text;
+        f.write(text.data(), static_cast<std::streamsize>(text.size()));
         f.flush();
         if (!f) {
-            if (err != nullptr) *err = "写临时文件失败: " + tmp;
+            if (err != nullptr) *err = "写临时文件失败: " + path + ".tmp";
             std::filesystem::remove(tmp, ec);
             return false;
         }
     }
-    // 先删目标再 rename：Windows 的 rename 覆盖不了只读/已被打开的目标文件
-    std::filesystem::remove(p, ec);
+#ifdef _WIN32
+    // 先把临时文件缓冲区刷进物理磁盘，再原位原子替换目标文件（不先删目标，防止断电丢文件）
+    HANDLE hf = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf != INVALID_HANDLE_VALUE) {
+        ::FlushFileBuffers(hf);
+        ::CloseHandle(hf);
+    }
+    if (!::MoveFileExW(tmp.c_str(), p.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD winErr = ::GetLastError();
+        std::filesystem::remove(tmp, ec);
+        if (err != nullptr)
+            *err = "启动工程原子落盘失败 (WinError " + std::to_string(winErr) + ")";
+        return false;
+    }
+#else
     std::filesystem::rename(tmp, p, ec);
     if (ec) {
         std::filesystem::remove(tmp, ec);
         if (err != nullptr) *err = "启动工程落盘失败: " + ec.message();
         return false;
     }
+#endif
     return true;
 }
 
 bool BootProject::LoadText(const std::string& path, std::string& text, std::string* err) {
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec) || ec) {
+    const std::filesystem::path p = std::filesystem::u8path(path);
+    if (!std::filesystem::exists(p, ec) || ec) {
         if (err != nullptr) *err = "启动工程不存在: " + path;
         return false;
     }
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(p, std::ios::binary);
     if (!f) {
         if (err != nullptr) *err = "无法读启动工程: " + path;
         return false;
