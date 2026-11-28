@@ -386,6 +386,7 @@ BOOL Circuit::AddLeaf(int newWhich, ElemLeaf *newElem)
                        Selected->selectedState == SELECTED_ABOVE ? TRUEQ : FALSEQ))
                 {
                     _lastAddedLeaf = newElem;
+                    BumpEditGen();
                     return TRUEQ;
                 }
                 return FALSEQ;
@@ -395,9 +396,12 @@ BOOL Circuit::AddLeaf(int newWhich, ElemLeaf *newElem)
                 "在它的左边或右边插入（支路的上/下方不行）。"));
             return FALSEQ;
         }
-        if(!IsBareFeedLegElem(Selected))
-            return InsertBesideFeedBlock(Selected, Selected->selectedState,
-                                         newWhich, newElem);
+        if(!IsBareFeedLegElem(Selected)) {
+            const BOOL ok = InsertBesideFeedBlock(Selected, Selected->selectedState,
+                                                  newWhich, newElem);
+            if(ok) BumpEditGen();
+            return ok;
+        }
     }
 
 
@@ -410,6 +414,7 @@ BOOL Circuit::AddLeaf(int newWhich, ElemLeaf *newElem)
             // AddLeafWorker 里记好（那段 newElem 当场释放，这里不能再兜底记它）
             if(_lastAddedLeaf == nullptr) _lastAddedLeaf = newElem;
             WhatCanWeDoFromCursorAndTopology();
+            BumpEditGen();
             return TRUEQ;
         }
     }
@@ -871,6 +876,19 @@ void Circuit::AddConv(void)
     strcpy(t->d.conv.dst, "INT");
     t->d.conv.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
     if(!AddLeaf(ELEM_CONV, t)){
+        UiPort::CheckFree(t);
+    }
+}
+void Circuit::AddExecBox(void)
+{
+    if(!CanInsertOther) return;   // 同 AddMove：框按落点闸门判
+
+    ElemLeaf *t = AllocLeaf();
+    // CODESYS 的 InsertSTBox 参数里文本是空串、EN/ENO 默认有（"eneno"）：
+    // 插入后是一个空代码框，双击写代码；空代码在编译期报错（同 MOVE 空操作数）。
+    t->d.exec.code[0] = '\0';
+    t->d.exec.noEN = EditorServices::IsInsertWithoutEn() ? 1 : 0;
+    if(!AddLeaf(ELEM_EXEC, t)){
         UiPort::CheckFree(t);
     }
 }
@@ -2030,6 +2048,8 @@ void Circuit::DeleteOneSelected(void)
     if(_plc->rungs[i]->count == 1 &&
         _plc->rungs[i]->contents[0].which != ELEM_PARALLEL_SUBCKT)
     {
+        ++_structGen;
+        BumpEditGen();
         _plc->rungs[i]->contents[0].which = ELEM_PLACEHOLDER;
         SelectedWhich = ELEM_PLACEHOLDER;
         Selected->selectedState = SELECTED_LEFT;
@@ -2098,6 +2118,7 @@ void Circuit::FreeEntireProgram(void)
     // 只靠"rung 指针 + 内容指纹"判定的布局缓存会误命中，落笔期解引用悬垂的
     // cell.leaf / cell.parallel（见 circuit.h 成员区注释）。
     ++_structGen;
+    BumpEditGen();
 
     int i;
     for(int i = 0; i < _plc->numRungs; i++) {
@@ -2270,6 +2291,7 @@ void Circuit::SetRungName(int i, const char *text)
     if(i < 0 || i >= _plc->numRungs || !_plc->rungs[i]) return;
     strncpy(_plc->rungs[i]->name, text ? text : "", MAX_NAME_LEN - 1);
     _plc->rungs[i]->name[MAX_NAME_LEN - 1] = '\0';
+    BumpEditGen();
 }
 
 void Circuit::SetRungComment(int i, const char *text)
@@ -2280,12 +2302,14 @@ void Circuit::SetRungComment(int i, const char *text)
     s->comment[MAX_COMMENT_LEN - 1] = '\0';
     // 一旦写了内容就自动露出注释行；清空则收回
     s->commentShown = s->comment[0] != '\0';
+    BumpEditGen();
 }
 
 void Circuit::ToggleRungCollapsed(int i)
 {
     if(i < 0 || i >= _plc->numRungs || !_plc->rungs[i]) return;
     _plc->rungs[i]->collapsed = !_plc->rungs[i]->collapsed;
+    BumpEditGen();
 }
 
 void Circuit::SetAllRungsCollapsed(bool yes)
@@ -2293,6 +2317,7 @@ void Circuit::SetAllRungsCollapsed(bool yes)
     for(int i = 0; i < _plc->numRungs; i++) {
         if(_plc->rungs[i]) _plc->rungs[i]->collapsed = yes;
     }
+    BumpEditGen();
 }
 
 void Circuit::ToggleRungCommentShown(int i)
@@ -2302,9 +2327,11 @@ void Circuit::ToggleRungCommentShown(int i)
     if(!s->commentShown && !s->comment[0]) {
         // 还没有注释：这一击相当于"开始写注释"，先占住显示位让绘制层起编辑框
         s->commentShown = true;
+        BumpEditGen();
         return;
     }
     s->commentShown = !s->commentShown;
+    BumpEditGen();
 }
 
 bool Circuit::IsRungDisabled(int i) const
@@ -2317,6 +2344,7 @@ void Circuit::ToggleRungDisabled(int i)
 {
     if(i < 0 || i >= _plc->numRungs || !_plc->rungs[i]) return;
     _plc->rungs[i]->disabled = !_plc->rungs[i]->disabled;
+    BumpEditGen();
 }
 
 //-----------------------------------------------------------------------------
@@ -2401,6 +2429,7 @@ void Circuit::PushRungDown(void)
 
     WhatCanWeDoFromCursorAndTopology();
     ScrollSelectedIntoViewAfterNext();
+    BumpEditGen();
 }
 
 //-----------------------------------------------------------------------------
@@ -2420,6 +2449,7 @@ void Circuit::PushRungUp(void)
 
     WhatCanWeDoFromCursorAndTopology();
     ScrollSelectedIntoViewAfterNext();
+    BumpEditGen();
 }
 
 //-----------------------------------------------------------------------------
@@ -2678,6 +2708,7 @@ void Circuit::PopProgramStack(ProgramStack *ps)
     // 撤销/重做换入的是撤销栈里另一批 rungs：指针与内容都可能"看起来没变"
     //（同地址复用），布局缓存同 FreeEntireProgram 口径一并作废。
     ++_structGen;
+    BumpEditGen();
 
     SelectedGxAfterNext(ps->cursor[ps->write].gx,ps->cursor[ps->write].gy);
 }
@@ -2691,6 +2722,7 @@ void Circuit::UndoRemember(void)
     EmptyProgramStack(&(_undo.redo));
     PushProgramStack(&(_undo.undo), TRUEQ);
     UndoEnabled(TRUEQ, FALSEQ,FALSEQ);
+    BumpEditGen();
 }
 
 //-----------------------------------------------------------------------------
@@ -2989,8 +3021,9 @@ void Circuit::WhatCanWeDoFromCursorAndTopology(void)
          SelectedWhich == ELEM_CTC ||
          SelectedWhich == ELEM_SHIFT_REGISTER ||
          SelectedWhich == ELEM_LOOK_UP_TABLE ||
-         SelectedWhich == ELEM_MOVE ||
-         SelectedWhich == ELEM_CONV))
+          SelectedWhich == ELEM_MOVE ||
+          SelectedWhich == ELEM_EXEC ||
+          SelectedWhich == ELEM_CONV))
     {
         if(SelectedWhich == ELEM_COIL) {
             canNegate = TRUEQ;
@@ -3032,7 +3065,8 @@ void Circuit::WhatCanWeDoFromCursorAndTopology(void)
                 SelectedWhich == ELEM_SHL || SelectedWhich == ELEM_ROL ||
                 SelectedWhich == ELEM_ROR || SelectedWhich == ELEM_SHR ||
                 SelectedWhich == ELEM_MOD || SelectedWhich == ELEM_NEG ||
-                SelectedWhich == ELEM_MOVE || SelectedWhich == ELEM_CONV;
+                SelectedWhich == ELEM_MOVE || SelectedWhich == ELEM_CONV ||
+                SelectedWhich == ELEM_EXEC;
             // 但"没有 ENO 引脚"不等于"框后接不上"：RS 无 EN/ENO 时 Q 坐在梯级行 0
             // 上，产码把后级能量接到 Q（intcode.cpp 的 ELEM_RS：stateInOut :=
             // rs.q；CODESYS 里 RS 的 Q 也是直接串后继元件的），所以它在下面单独
@@ -3113,6 +3147,10 @@ void Circuit::WhatCanWeDoFromCursorAndTopology(void)
 //-----------------------------------------------------------------------------
 void Circuit::ForgetFromGrid(void *p)
 {
+    // 任意叶子节点即将被摘除/释放：递增结构世代，确保画布侧按裸指针持有的
+    // 扩展行选中（m_extraSelBox）及布局缓存及时作废，杜绝释放后解引用。
+    ++_structGen;
+    BumpEditGen();
     int i, j;
     for(int i = 0; i < DISPLAY_MATRIX_X_SIZE; i++) {
         for(int j = 0; j < DISPLAY_MATRIX_Y_SIZE; j++) {
@@ -3281,12 +3319,14 @@ int Circuit::ToggleRungBookmark(int atRung)
         for(int i = 0; i < _plc->numRungs; i++)
             if(_plc->rungs[i] && _plc->rungs[i]->bookmark)
                 _plc->rungs[i]->bookmark = next++;
+        BumpEditGen();
         return 0;
     }
     int mx = 0;
     for(int i = 0; i < _plc->numRungs; i++)
         if(_plc->rungs[i]) mx = qMax(mx, _plc->rungs[i]->bookmark);
     s->bookmark = mx + 1;
+    BumpEditGen();
     return s->bookmark;
 }
 
@@ -3583,6 +3623,25 @@ static void LdWalkLeaves(int which, void *any, int rung,
     } else {
         fn(which, static_cast<ElemLeaf *>(any), rung);
     }
+}
+
+int Circuit::WhichOfLeaf(const ElemLeaf *target) const
+{
+    if(target == nullptr || _plc == nullptr) return 0;
+    int foundWhich = 0;
+    for(int r = 0; r < _plc->numRungs && foundWhich == 0; ++r) {
+        if(_plc->rungs[r] == nullptr) continue;
+        LdWalkLeaves(ELEM_SERIES_SUBCKT, _plc->rungs[r], r,
+                     [&](int which, ElemLeaf *l, int) {
+                         if(l == target) foundWhich = which;
+                     });
+    }
+    return foundWhich;
+}
+
+BOOL Circuit::ContainsLeaf(const ElemLeaf *target) const
+{
+    return WhichOfLeaf(target) != 0 ? TRUEQ : FALSEQ;
 }
 
 bool Circuit::FindOperandFrom(const QString &term, bool cs, bool regex,
@@ -4045,6 +4104,10 @@ void Circuit::EditSelectedElement(void)
                                     Selected->d.conv.in, Selected->d.conv.out);
             break;
 
+        case ELEM_EXEC:
+            Dialogs::ShowExecBoxDialog(Selected);
+            break;
+
 
         case ELEM_SHIFT_REGISTER:
             Dialogs::ShowShiftRegisterDialog(Selected->d.shiftRegister.name,
@@ -4433,6 +4496,85 @@ static ElemLeaf *LeafByPathIn(int which, void *any, const int *steps, int n)
     }
     if(n == 1) return FirstRealLeafIn(childWhich, child);
     return LeafByPathIn(childWhich, child, steps + 1, n - 1);
+}
+
+//-----------------------------------------------------------------------------
+// 批BO：断点 key 的唯一拼法（**产**侧），与上面的读侧 LeafByPathIn /
+// SelectElementByPath 同一套下标：每一层记 contents[] 的槽号，槽号把占位/注释
+// 这些不产码的空位也数进去（读侧本来就是按槽号跳的），所以两边不必各自维护
+// 一份"第几个元件"的约定。真实元件才发 key。
+// 每级另发一条梯级级 key（"R<级>"），命中本级产码的第一条 Op —— 与
+// IntCodeBuilder::rungFirstOpPc 用的是同一个作用域，仿真与设备因此停在同一条。
+// **禁用的网络整级跳过**：它不产码（GenerateIntermediateCode 直接 continue），
+// 没有任何 pc 可以归属；本地仿真那边也因 rungFirstOpPc=-1 而不停，两边同形。
+//-----------------------------------------------------------------------------
+static void CollectBpKeysIn(int which, void *any, const char *rungKey,
+                            const std::string &chain, int rung,
+                            std::vector<LdBpKey> *out)
+{
+    if(any == nullptr) return;
+    if(which == ELEM_SERIES_SUBCKT) {
+        ElemSubcktSeries *s = static_cast<ElemSubcktSeries *>(any);
+        for(int i = 0; i < s->count; i++) {
+            std::string next = chain.empty() ? std::to_string(i)
+                                             : chain + "." + std::to_string(i);
+            CollectBpKeysIn(s->contents[i].which, s->contents[i].d.any,
+                            rungKey, next, rung, out);
+        }
+        return;
+    }
+    if(which == ELEM_PARALLEL_SUBCKT) {
+        ElemSubcktParallel *p = static_cast<ElemSubcktParallel *>(any);
+        for(int i = 0; i < p->count; i++) {
+            std::string next = chain.empty() ? std::to_string(i)
+                                             : chain + "." + std::to_string(i);
+            CollectBpKeysIn(p->contents[i].which, p->contents[i].d.any,
+                            rungKey, next, rung, out);
+        }
+        return;
+    }
+    if(!IsRealLeafKind(which)) return;
+    out->push_back(LdBpKey{std::string(rungKey) + "/" + chain, rung,
+                           static_cast<ElemLeaf *>(any)});
+}
+
+BOOL Circuit::MoveCursorToNetworkEdge(BOOL first)
+{
+    int rung = -1, parentWhich = 0, index = 0, which = 0;
+    void *parent = nullptr;
+    if(Selected == nullptr || Selected->selectedState == SELECTED_NONE) return FALSEQ;
+    if(!LocateLeaf(Selected, &rung, &parentWhich, &parent, &index, &which)) return FALSEQ;
+
+    std::vector<LdBpKey> keys;
+    LdCollectBreakpointKeys(_plc, &keys);
+    ElemLeaf *pick = nullptr;
+    for(const LdBpKey &k : keys) {
+        if(k.rung != rung || k.leaf == nullptr) continue;
+        if(first) { pick = k.leaf; break; }   // DFS 序第一个
+        pick = k.leaf;                        // DFS 序最后一个：一路覆盖到最后一条
+    }
+    if(pick == nullptr) return FALSEQ;
+    int gx = 0, gy = 0;
+    if(!FindLeafAnchor(pick, &gx, &gy)) return FALSEQ;
+    // 精确入口（与 SelectElementByPath 同一处）：MoveCursorNear 是"按格就近解析"，
+    // 落点不一定是这一枚，首尾定位靠它就会停到邻居身上。
+    SelectElement(gx, gy, SELECTED_LEFT);
+    ScrollSelectedIntoViewAfterNext();   // 网络可能整段在视口外（对侧 Home/End 会滚过去）
+    return TRUEQ;
+}
+
+void LdCollectBreakpointKeys(PlcProgram *plc, std::vector<LdBpKey> *out)
+{
+    if(plc == nullptr || out == nullptr) return;
+    out->clear();
+    for(int i = 0; i < plc->numRungs && i < MAX_RUNGS; i++) {
+        if(plc->rungs[i] == nullptr || plc->rungs[i]->disabled) continue;
+        char rungKey[16];
+        snprintf(rungKey, sizeof(rungKey), "R%d", i + 1);
+        out->push_back(LdBpKey{std::string(rungKey), i, nullptr});
+        CollectBpKeysIn(ELEM_SERIES_SUBCKT, plc->rungs[i], rungKey,
+                        std::string(), i, out);
+    }
 }
 
 // 元件名写入：截断到容器长度-1，与 CopyMetaText 同口径（空名不写，保留默认）
@@ -4890,17 +5032,19 @@ BOOL Circuit::ProbeInsertSpot(int gx, int gy, int cursorX, ElemLeaf **pTarget, i
 //-----------------------------------------------------------------------------
 static BOOL NeedsInsertEndGate(int which)
 {
+    // 与各 AddXxx 入口的 CanInsertEnd / CanInsertOther 守卫保持同源：
+    // 只有真正的梯级终结符（线圈/RES/JMP/LBL/RET/CTC）要求 CanInsertEnd；
+    // 运算/传送/RS/执行块等均已改为 CanInsertOther，允许插在串联中间。
     switch(which) {
-    case ELEM_COIL: case ELEM_RES: case ELEM_RS:
-    case ELEM_JMP: case ELEM_LBL: case ELEM_RET:
-    case ELEM_SHIFT_REGISTER: case ELEM_LOOK_UP_TABLE: case ELEM_MOVE:
+    case ELEM_COIL:
+    case ELEM_RES:
+    case ELEM_JMP:
+    case ELEM_LBL:
+    case ELEM_RET:
     case ELEM_CTC:
-    case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV: case ELEM_MOD:
-    case ELEM_NEG: case ELEM_AND: case ELEM_OR: case ELEM_XOR: case ELEM_NOT:
-    case ELEM_SHL: case ELEM_SHR: case ELEM_ROL: case ELEM_ROR:
         return TRUEQ;
     default:
-        // 其余（触点/定时器/比较/计数器 CTU·CTD/伺服/ST_CALL…）走 CanInsertOther
+        // 其余（触点/定时器/比较/运算/传送/RS/执行块/转换/伺服/ST_CALL…）走 CanInsertOther
         return FALSEQ;
     }
 }
@@ -5468,6 +5612,34 @@ int Circuit::ToggleSelectedNoEn(void)
 // contains a leaf element (coil, contacts, etc.). If so, create an element
 // for and save that in *any and *which, and return TRUE, else return FALSEQ.
 //-----------------------------------------------------------------------------
+// 执行块文本行里的转义：代码可能多行，而 .ld 的元件行是单行。
+// 只处理三个字符（\\、\n、\r），其余原样 —— 不引入引号/分号之类的语义。
+static void ExecCodeEscape(const char *code, std::string &out)
+{
+    for(const char *p = code; p != nullptr && *p != '\0'; ++p) {
+        switch(*p) {
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n";  break;
+            case '\r': out += "\\r";  break;
+            default:   out += *p;     break;
+        }
+    }
+}
+
+static void ExecCodeUnescape(const char *text, char *out, size_t cap)
+{
+    size_t n = 0;
+    for(const char *p = text; p != nullptr && *p != '\0' && n + 1 < cap; ++p) {
+        if(*p == '\\' && p[1] != '\0') {
+            ++p;
+            out[n++] = (*p == 'n') ? '\n' : (*p == 'r') ? '\r' : *p;
+        } else {
+            out[n++] = *p;
+        }
+    }
+    out[n] = '\0';
+}
+
 BOOL Circuit::LoadLeafFromFile(char *line, void **any, int *which)
 {
     ElemLeaf *l = AllocLeaf();
@@ -5571,6 +5743,9 @@ BOOL Circuit::LoadLeafFromFile(char *line, void **any, int *which)
         *which = ELEM_CTC;
     } else if(sscanf(line, "RES %s", l->d.reset.name)==1) {
         *which = ELEM_RES;
+    } else if(strncmp(line, "EXEC ", 5) == 0) {
+        ExecCodeUnescape(line + 5, l->d.exec.code, sizeof(l->d.exec.code));
+        *which = ELEM_EXEC;
     } else if(sscanf(line, "MOVE %s %s", l->d.move.dest, l->d.move.src)==2) {
         *which = ELEM_MOVE;
     } else if(sscanf(line, "CONV %127s %127s %127s %127s", l->d.conv.src,
@@ -5887,6 +6062,12 @@ BOOL Circuit::LoadLeafFromBuffer(const QJsonObject& obj, void **any)
         CopyMetaText(l->d.conv.src, sizeof(l->d.conv.src), conv["Src"].toString());
         CopyMetaText(l->d.conv.dst, sizeof(l->d.conv.dst), conv["Dst"].toString());
         l->d.conv.noEN = conv["NoEN"].toInt() != 0;
+        break;
+      }
+    case ELEM_EXEC:{
+        auto exec=obj["Exec"].toObject();
+        CopyMetaText(l->d.exec.code, sizeof(l->d.exec.code), exec["Code"].toString());
+        l->d.exec.noEN = exec["NoEN"].toInt() != 0;
         break;
       }
     case ELEM_ADD:
@@ -7157,7 +7338,7 @@ failed:
             "of LDDiagram?"));
     return FALSEQ;
 }
-BOOL Circuit::SaveProjectToBuffer(QJsonObject& proj)
+BOOL Circuit::SaveProjectToBuffer(QJsonObject& proj, BOOL withBreakpoints)
 {
     proj["Crystal"]=_plc->mcuClock;
     proj["Cycle"]=_plc->cycleTime;
@@ -7167,7 +7348,7 @@ BOOL Circuit::SaveProjectToBuffer(QJsonObject& proj)
     QJsonArray rungs;
     for(int i = 0; i < _plc->numRungs; i++) {
         QJsonObject leaf;
-        SaveElemToBuffer(leaf, ELEM_SERIES_SUBCKT, _plc->rungs[i], 0);
+        SaveElemToBuffer(leaf, ELEM_SERIES_SUBCKT, _plc->rungs[i], 0, withBreakpoints);
         rungs.append(leaf);
     }
     proj["Program"]=rungs;
@@ -7259,7 +7440,8 @@ static void Indent(FILE *f, int depth)
 // output the SERIES/END delimiters. This is because the root is delimited
 // by RUNG/END markers output elsewhere.
 //-----------------------------------------------------------------------------
-void Circuit::SaveElemToBuffer(QJsonObject& obj,int which, void *any,int depth)
+void Circuit::SaveElemToBuffer(QJsonObject& obj,int which, void *any,int depth,
+                               BOOL withBreakpoints)
 {
     ElemLeaf *l = static_cast<ElemLeaf *>(any);
     obj["Type"]=which;
@@ -7347,6 +7529,14 @@ void Circuit::SaveElemToBuffer(QJsonObject& obj,int which, void *any,int depth)
                 conv["Dst"]=l->d.conv.dst;
                 if(l->d.conv.noEN) conv["NoEN"]=1;
                 obj["Conv"]=conv;
+                break;
+            }
+
+        case ELEM_EXEC:{
+                QJsonObject exec;
+                exec["Code"]=QString::fromUtf8(l->d.exec.code);
+                if(l->d.exec.noEN) exec["NoEN"]=1;
+                obj["Exec"]=exec;
                 break;
             }
 
@@ -7479,7 +7669,7 @@ void Circuit::SaveElemToBuffer(QJsonObject& obj,int which, void *any,int depth)
             for(int i = 0; i < s->count; i++) {
                 QJsonObject leaf;
                 SaveElemToBuffer(leaf, s->contents[i].which, s->contents[i].d.any,
-                    depth+1);
+                    depth+1, withBreakpoints);
                 leafs.append(leaf);
             }
             obj["Leafs"]=leafs;
@@ -7491,7 +7681,7 @@ void Circuit::SaveElemToBuffer(QJsonObject& obj,int which, void *any,int depth)
             if(s->disabled) obj["RungDisabled"]=1;
             // 书签/断点（稀疏写；无书签/无断点的梯级不写键）
             if(s->bookmark) obj["RungBookmark"]=s->bookmark;
-            if(s->breakpoint) {
+            if(withBreakpoints && s->breakpoint) {
                 obj["RungBreakpoint"]=1;
                 if(s->breakpointOff) obj["RungBreakpointOff"]=1;
             }
@@ -7504,7 +7694,7 @@ void Circuit::SaveElemToBuffer(QJsonObject& obj,int which, void *any,int depth)
             for(int i = 0; i < s->count; i++) {
                 QJsonObject leaf;
                 SaveElemToBuffer(leaf, s->contents[i].which, s->contents[i].d.any,
-                    depth+1);
+                    depth+1, withBreakpoints);
                 leafs.append(leaf);
             }
             obj["Leafs"]=leafs;
@@ -7545,7 +7735,7 @@ void Circuit::SaveElemToBuffer(QJsonObject& obj,int which, void *any,int depth)
     // are not elements - the rung-level flag has its own "RungBreakpoint" key.
     // breakpointOff rides along only while the breakpoint itself is set.
     if(which != ELEM_SERIES_SUBCKT && which != ELEM_PARALLEL_SUBCKT &&
-       l->breakpoint) {
+       withBreakpoints && l->breakpoint) {
         obj["Breakpoint"]=1;
         if(l->breakpointOff) obj["BreakpointOff"]=1;
     }
@@ -7644,6 +7834,13 @@ counter:
             fprintf(f, "CONV %s %s %s %s\n", l->d.conv.src, l->d.conv.dst,
                     l->d.conv.out, l->d.conv.in);
             break;
+
+        case ELEM_EXEC: {
+            std::string escaped;
+            ExecCodeEscape(l->d.exec.code, escaped);
+            fprintf(f, "EXEC %s\n", escaped.c_str());
+            break;
+        }
 
         case ELEM_ADD: s = Lang::Tr("ADD"); goto math;
         case ELEM_SUB: s = Lang::Tr("SUB"); goto math;

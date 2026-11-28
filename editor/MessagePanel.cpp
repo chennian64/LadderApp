@@ -76,11 +76,11 @@ MessagePanel::MessagePanel(QWidget* parent) : QWidget(parent)
     m_tree->setUniformRowHeights(true);
     m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
     m_tree->setFrameShape(QFrame::NoFrame);
-    // 消息列自适应；工程/对象/位置固定（否则长消息会把定位信息挤出可视区）
+    // 消息列自适应；工程/对象/位置默认合理宽度且允许用户拖拽调宽（适配高 DPI 与长名称）
     m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     for (int c = 1; c < 4; ++c) {
-        m_tree->header()->setSectionResizeMode(c, QHeaderView::Fixed);
-        m_tree->setColumnWidth(c, c == 3 ? 64 : 96);
+        m_tree->header()->setSectionResizeMode(c, QHeaderView::Interactive);
+        m_tree->setColumnWidth(c, c == 3 ? 76 : (c == 2 ? 120 : 110));
     }
     m_tree->setIndentation(0);   // 图标紧贴单元格左缘，与对侧截图一致
     connect(m_tree, &QTreeWidget::itemDoubleClicked, this,

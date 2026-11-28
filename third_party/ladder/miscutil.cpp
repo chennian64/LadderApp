@@ -47,7 +47,8 @@ void LdUtil::dbp(char *str, ...)
     va_list f;
     char buf[1024];
     va_start(f, str);
-    vsprintf(buf, str, f);
+    vsnprintf(buf, sizeof(buf), str, f);
+    va_end(f);
     UiPort::OutputDebugStringQ(buf);
     UiPort::OutputDebugStringQ(Lang::Tr("\n"));
 }
@@ -380,10 +381,12 @@ void UiPort::ReleaseFont(void)
     if(UiPort::MyNiceFont!=nullptr){
         delete [] UiPort::MyNiceFont->lpszFace;
         delete UiPort::MyNiceFont;
+        UiPort::MyNiceFont = nullptr;
     }
     if(UiPort::MyFixedFont!=nullptr){
         delete [] UiPort::MyFixedFont->lpszFace;
         delete UiPort::MyFixedFont;
+        UiPort::MyFixedFont = nullptr;
     }
 }
 

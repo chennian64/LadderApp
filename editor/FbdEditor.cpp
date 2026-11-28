@@ -7,10 +7,12 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDropEvent>
 #include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QMenu>
+#include <QMimeData>
 #include <QPainterPathStroker>
 #include <QGuiApplication>
 #include <QHash>
@@ -26,6 +28,7 @@
 #include <QPalette>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSizePolicy>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -44,6 +47,8 @@
 #include "ldmicro.h"       // StCallPouInfo
 #include "maincontrols.h"  // EditorServices：可调用目录 + 输入助手跨 DLL 出口
 #include "SfcEditor.h"     // SfcEditor type for activeSfcEditor() shortcut routing
+#include "CfcEditor.h"     // CfcEditor type for activeCfcEditor() shortcut routing
+#include "ToolboxWidget.h" // ToolboxWidget::DragMime（工具箱拖放进 FBD 画布）
 
 namespace {
 
@@ -235,7 +240,10 @@ QVariant FbdBaseItem::itemChange(GraphicsItemChange change, const QVariant& valu
     }
     if (change == ItemPositionHasChanged && m_scene != nullptr) {
         m_scene->RebuildEdges();
-        emit m_scene->graphChanged();
+        if (m_scene->isDraggingNodes())
+            m_scene->markDragNodeMoved();
+        else
+            emit m_scene->graphChanged();
     }
     return QGraphicsObject::itemChange(change, value);
 }
@@ -587,17 +595,18 @@ void FbdBlockItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
     p->setRenderHint(QPainter::Antialiasing);
     // 描边三态：诊断红 > 选中色 > 类目色（见 FbdBaseItem::ErrorColor 的说明）
     p->setPen(QPen(hasError() ? ErrorColor() : (isSelected() ? NodeSelColor() : accent),
-                   hasError() ? 3 : (isSelected() ? 2 : 1)));
+                   hasError() ? 2.5 : (isSelected() ? 2.0 : 1.2)));
     p->setBrush(NodeBodyColor());
-    p->drawRoundedRect(r, 6, 6);
+    p->drawRoundedRect(r, 7, 7);
 
     // 标题带
+    p->save();
     p->setPen(Qt::NoPen);
-    p->setBrush(accent.darker(160));
-    p->drawRoundedRect(QRectF(r.left(), r.top(), r.width(), kHeaderH), 6, 6);
-    p->setClipRect(QRectF(r.left(), r.top(), r.width(), kHeaderH));
-    p->drawRect(QRectF(r.left(), r.top() + kHeaderH - 6, r.width(), 6));
-    p->setClipping(false);
+    p->setBrush(accent.darker(145));
+    p->drawRoundedRect(QRectF(r.left(), r.top(), r.width(), kHeaderH), 7, 7);
+    p->setClipRect(QRectF(r.left(), r.top(), r.width(), kHeaderH), Qt::IntersectClip);
+    p->drawRect(QRectF(r.left(), r.top() + kHeaderH - 7, r.width(), 7));
+    p->restore();
 
     // Reserve the button slots at top right so the centered title never covers them
     QRectF titleR = TitleTextRect();
@@ -607,30 +616,31 @@ void FbdBlockItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
     const QRectF iconR = BoxIconRect();
     if (!iconR.isNull())
         CachedBoxIcon(FbdBoxIconKey(m_type)).paint(p, iconR.toRect(), Qt::AlignCenter, QIcon::Normal);
-    p->setPen(QColor(0xec, 0xec, 0xec));
+    p->setPen(QColor(0xf4, 0xf7, 0xfb));
     p->drawText(titleR, Qt::AlignCenter, m_type);
     // Extend buttons: "−" left, "+" right; minus only with extra pins, dimmed when blocked
     DrawExtendButton(p, MinusButtonRect(), false, CanRemoveExtraInput());
     DrawExtendButton(p, PlusButtonRect(), true, true);
 
-    // Pins and pin names, all via PinName: POU blocks use the signature, built-ins
-    // the block library, extra pins continue IN3/IN4..., EN/ENO have their own names
-    // (anything else falls back to the plain index). In hide-unused mode only wired
-    // pins are drawn (VisiblePins holds pin indexes, VisibleRow maps them to rows).
+    // Pins and pin names: dynamic column width based on block width so left/right labels
+    // never collide on narrow blocks or get needlessly clipped on wide blocks.
+    const QFontMetricsF pinFm(p->font());
+    const qreal pinColW = qMax<qreal>(22.0, r.width() * 0.5 - 12.0);
     const auto drawPins = [&](bool output) {
         const std::vector<int> vis = VisiblePins(output);
         for (int idx : vis) {
             const QPointF c = PinPos(output, idx);
             p->setBrush(output ? Canvas::Color(Canvas::Fbd, Canvas::FbdAccentArith)
                                : Canvas::Color(Canvas::Fbd, Canvas::FbdAccentBool));
-            p->setPen(Qt::NoPen);
+            p->setPen(QPen(NodeBodyColor(), 1.2));
             p->drawEllipse(c, kPinR, kPinR);
             p->setPen(NodePinNameColor());
-            p->drawText(QRectF(output ? c.x() - 68 : c.x() + 8,
+            const QString label = pinFm.elidedText(PinName(output, idx), Qt::ElideRight, pinColW);
+            p->drawText(QRectF(output ? c.x() - 8.0 - pinColW : c.x() + 8.0,
                                r.top() + kHeaderH + VisibleRow(output, idx) * kRowH,
-                               60, kRowH),
+                               pinColW, kRowH),
                         Qt::AlignVCenter | (output ? Qt::AlignRight : Qt::AlignLeft),
-                        PinName(output, idx));
+                        label);
         }
     };
     drawPins(false);
@@ -1361,7 +1371,8 @@ void FbdScene::drawBackground(QPainter* p, const QRectF& rect)
     const int step = static_cast<int>(FbdEditor::SnapStep());
     const qreal dpr = GridDpr();
     if (m_gridTile.isNull() || !qFuzzyCompare(m_gridTileDpr, dpr)) {
-        m_gridTile = QImage(QSize(step, step) * dpr, QImage::Format_ARGB32_Premultiplied);
+        const QSize tilePx(qMax(1, qRound(step * dpr)), qMax(1, qRound(step * dpr)));
+        m_gridTile = QImage(tilePx, QImage::Format_ARGB32_Premultiplied);
         m_gridTile.setDevicePixelRatio(dpr);
         m_gridTile.fill(Qt::transparent);
         QPainter tp(&m_gridTile);
@@ -1748,12 +1759,15 @@ void FbdScene::SetLocked(bool on)
         if (it == nullptr) continue;
         it->setFlag(QGraphicsItem::ItemIsMovable, !on);
     }
-    // 锁定时把可能正在进行的连线拖拽收掉（临时橡皮筋留在图上会一直误导人）
+    // 锁定时把可能正在进行的连线拖拽收掉（临时橡皮筋留在图上会一直误导人）；
+    // 若正在改接既有连线，先恢复其可见性，避免该连线永久隐身。
     if (m_dragLine != nullptr) {
         removeItem(m_dragLine);
         delete m_dragLine;
         m_dragLine = nullptr;
     }
+    if (m_dragEdge != nullptr)
+        m_dragEdge->setVisible(true);
     m_dragItem = nullptr;
     m_dragPin = -1;
     m_dragOut = false;
@@ -2206,6 +2220,7 @@ void FbdScene::LoadGraph(const FbdGraph& g)
         else if (n.kind == "const") it = new FbdConstItem(this, n);
         else if (n.kind == "out") it = new FbdOutItem(this, n);
         if (it == nullptr) continue;
+        it->setFlag(QGraphicsItem::ItemIsMovable, !m_locked);
         it->setBreakpoint(n.breakpoint, n.breakpointOff);
         m_items.append(it);
         addItem(it);
@@ -2573,6 +2588,19 @@ void FbdScene::DeleteSelected()
             m_edges.removeAt(k);
             delete ei;
         }
+        if (it == m_dragItem) {
+            if (m_dragLine != nullptr) {
+                removeItem(m_dragLine);
+                delete m_dragLine;
+                m_dragLine = nullptr;
+            }
+            if (m_dragEdge != nullptr)
+                m_dragEdge->setVisible(true);
+            m_dragItem = nullptr;
+            m_dragPin = -1;
+            m_dragOut = false;
+            m_dragEdge = nullptr;
+        }
         removeItem(it);
         m_items.removeAt(i);
         delete it;
@@ -2667,6 +2695,8 @@ void FbdScene::mousePressEvent(QGraphicsSceneMouseEvent* event)
         if (hitItem == nullptr) {
             clearSelection();
         }
+        m_draggingNodes = true;
+        m_dragNodesMoved = false;
     }
     QGraphicsScene::mousePressEvent(event);
 }
@@ -2754,6 +2784,13 @@ void FbdScene::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
         return;
     }
     QGraphicsScene::mouseReleaseEvent(event);
+    if (m_draggingNodes) {
+        const bool moved = m_dragNodesMoved;
+        m_draggingNodes = false;
+        m_dragNodesMoved = false;
+        if (moved)
+            emitChanged();
+    }
 }
 
 // 编辑一个图元的属性（双击 / 右键"属性…"共用）。var/out 节点提交后**立刻**查
@@ -3052,44 +3089,50 @@ bool EditorWindow::eventFilter(QObject* watched, QEvent* event)
     FbdEditor* fbd = activeFbdEditor();
     MainControl* ld = activeLdControl();
     SfcEditor* sfc = activeSfcEditor();
-    if (fbd == nullptr && ld == nullptr && sfc == nullptr)
+    CfcEditor* cfc = activeCfcEditor();
+    if (fbd == nullptr && ld == nullptr && sfc == nullptr && cfc == nullptr)
         return QObject::eventFilter(watched, event);
     if (IsTextEditingWidget(QApplication::focusWidget()))
         return QObject::eventFilter(watched, event);
 
+    const bool editable = !runtimeActive();
     // 当前菜单里对应项是禁用的就别吞（与用户看到的菜单状态一致）
     const bool canUndo = fbd != nullptr ? fbd->CanUndo()
-                       : ld != nullptr ? ld->CanUndo()
-                                       : sfc->CanUndo();
+                       : ld != nullptr  ? ld->CanUndo()
+                       : sfc != nullptr ? sfc->CanUndo()
+                                        : cfc->CanUndo();
     const bool canRedo = fbd != nullptr ? fbd->CanRedo()
-                       : ld != nullptr ? ld->CanRedo()
-                                       : sfc->CanRedo();
+                       : ld != nullptr  ? ld->CanRedo()
+                       : sfc != nullptr ? sfc->CanRedo()
+                                        : cfc->CanRedo();
 
     if (ctrl && !shift && key == Qt::Key_Z) {
-        if (!canUndo) return QObject::eventFilter(watched, event);
+        if (!editable || !canUndo) return QObject::eventFilter(watched, event);
         editUndo();
         return true;
     }
     if (ctrl && (key == Qt::Key_Y || (shift && key == Qt::Key_Z))) {
-        if (!canRedo) return QObject::eventFilter(watched, event);
+        if (!editable || !canRedo) return QObject::eventFilter(watched, event);
         editRedo();
         return true;
     }
     if (ctrl && key == Qt::Key_X) {
-        if (fbd == nullptr && sfc == nullptr)
+        if (!editable || (fbd == nullptr && sfc == nullptr && cfc == nullptr))
             return QObject::eventFilter(watched, event);
         editCut();
         return true;
     }
     if (ctrl && key == Qt::Key_C) {
-        if (fbd == nullptr && sfc == nullptr)
+        if (fbd == nullptr && sfc == nullptr && cfc == nullptr)
             return QObject::eventFilter(watched, event);
         editCopy();
         return true;
     }
     if (ctrl && key == Qt::Key_V) {
-        if ((fbd == nullptr || !fbd->HasClipboard()) &&
-            (sfc == nullptr || !sfc->HasClipboard()))
+        if (!editable ||
+            ((fbd == nullptr || !fbd->HasClipboard()) &&
+             (sfc == nullptr || !sfc->HasClipboard()) &&
+             (cfc == nullptr || !cfc->HasClipboard())))
             return QObject::eventFilter(watched, event);
         editPaste();
         return true;
@@ -3142,13 +3185,13 @@ void FbdEditor::BeginInlineEdit(FbdBaseItem* item, const QPointF& scenePos)
     m_inlineTypeHint = (kind == FbdInlineCell::Instance) ? FbdInlineTypeHint(item) : QString();
 
     if (m_inline == nullptr) {
-        m_inline = new QLineEdit(m_view);
+        m_inline = new QLineEdit(m_view->viewport());
         m_inline->setObjectName(QStringLiteral("fbdInlineEdit"));
         m_inline->installEventFilter(this);
         m_inline->setFrame(true);
     }
     if (m_inlineBtn == nullptr) {
-        m_inlineBtn = new QToolButton(m_view);
+        m_inlineBtn = new QToolButton(m_view->viewport());
         m_inlineBtn->setObjectName(QStringLiteral("fbdInlineBtn"));
         m_inlineBtn->setText(QStringLiteral("..."));   // CODESYS ST_BUTTONTEXT
         m_inlineBtn->setAutoRaise(false);
@@ -3156,16 +3199,25 @@ void FbdEditor::BeginInlineEdit(FbdBaseItem* item, const QPointF& scenePos)
         m_inlineBtn->setFocusProxy(m_inline);          // don't get the direction wrong: reversed, and typing is dead
         QObject::connect(m_inlineBtn, &QToolButton::clicked, this, [this] {
             if (m_inline == nullptr) return;
+            // 模态助手会抢走编辑框焦点：期间抑制 FocusOut 提前关闭面板（同 LD 的 m_textAsstBusy）
+            struct BusyGuard {
+                bool* flag;
+                explicit BusyGuard(bool* f) : flag(f) { *flag = true; }
+                ~BusyGuard() { *flag = false; }
+            } busy(&m_inlineAsstBusy);
             // 按"是哪一格"选助手（与 LD 画布的 InvokeTextCellAssistant 同一分派）：类型格要
             // 的是**可插入的 POU/块目录**，操作数格要的才是符号表词表。常量格没有助手可言
             //（值是字面量、不是符号），那一格在下面不摆按钮。
             if (m_inlineCell == FbdInlineCell::BlockType) {
                 StCallPouInfo pickedPou;
                 if (!EditorServices::ShowInsertAssistant(EditorServices::GetStCallCatalog(),
-                                                         &pickedPou, m_view))
+                                                         &pickedPou, m_view)) {
+                    if (InlineEditing()) m_inline->setFocus();
                     return;
+                }
                 m_inline->setText(pickedPou.name);
                 m_inline->setFocus();
+                m_inline->selectAll();
                 return;
             }
             QString picked;
@@ -3175,11 +3227,17 @@ void FbdEditor::BeginInlineEdit(FbdBaseItem* item, const QPointF& scenePos)
             filter.type = m_inlineTypeHint;
             if (!EditorServices::ShowOperandAssistant(
                     EditorServices::OperandEntries(), tr("输入助手"),
-                    m_inline->text(), &picked, m_view, filter))
+                    m_inline->text(), &picked, m_view, filter)) {
+                if (InlineEditing()) m_inline->setFocus();
                 return;
-            if (picked.isEmpty()) return;
+            }
+            if (picked.isEmpty()) {
+                if (InlineEditing()) m_inline->setFocus();
+                return;
+            }
             m_inline->setText(picked);
             m_inline->setFocus();
+            m_inline->selectAll();
         });
     }
 
@@ -3257,6 +3315,7 @@ void FbdEditor::CommitInlineEdit()
 void FbdEditor::SetEditLocked(bool on)
 {
     m_editLocked = on;
+    if (on) AbortInlineEdit();
     if (m_scene != nullptr) m_scene->SetLocked(on);
 }
 
@@ -3495,9 +3554,19 @@ FbdEditor::FbdEditor(QWidget* parent) : QWidget(parent)
     //    视口之外的图元由 QGraphicsView 的 BSP 索引直接剔除，不进入 paint。
     view->setCacheMode(QGraphicsView::CacheBackground);
     view->setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
+    view->setAcceptDrops(true);
+    view->viewport()->setAcceptDrops(true);
     view->installEventFilter(this);               // Del 键删除选中（不要装两遍）
-    view->viewport()->installEventFilter(this);   // Ctrl+滚轮缩放
+    view->viewport()->installEventFilter(this);   // Ctrl+滚轮缩放 + 工具箱拖放
     m_view = view;
+    if (view->horizontalScrollBar() != nullptr)
+        connect(view->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+            if (InlineEditing() && !m_inlineAsstBusy) CommitInlineEdit();
+        });
+    if (view->verticalScrollBar() != nullptr)
+        connect(view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+            if (InlineEditing() && !m_inlineAsstBusy) CommitInlineEdit();
+        });
     // When a double-click lands on an inline-editable cell the scene only sends a request (it is a
     // QGraphicsScene and cannot create input widgets); the editor mounts the overlay on the viewport.
     connect(m_scene, &FbdScene::inlineEditRequested, this,
@@ -3637,6 +3706,7 @@ void FbdEditor::SetZoom(double z)
     z = qBound(kZoomMin, z, kZoomMax);
     if (qFuzzyCompare(z, m_zoom))
         return;
+    if (InlineEditing()) CommitInlineEdit();
     m_zoom = z;
     if (m_view != nullptr) {
         const QPointF center = m_view->mapToScene(m_view->viewport()->rect().center());
@@ -3656,6 +3726,45 @@ void FbdEditor::ZoomBy(double factor)
 
 bool FbdEditor::eventFilter(QObject* watched, QEvent* event)
 {
+    // 工具箱拖放 fbd:<TYPE> / pou:<NAME> 到 FBD 画布（与 SFC/CFC 同一 MIME 协议）
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove ||
+        event->type() == QEvent::Drop) {
+        auto* de = static_cast<QDropEvent*>(event);
+        const QString role = [&] {
+            if (de->mimeData() == nullptr ||
+                !de->mimeData()->hasFormat(QLatin1String(ToolboxWidget::DragMime())))
+                return QString();
+            return QString::fromUtf8(
+                de->mimeData()->data(QLatin1String(ToolboxWidget::DragMime())));
+        }();
+        const bool okPrefix = role.startsWith(QStringLiteral("fbd:")) ||
+                              role.startsWith(QStringLiteral("pou:"));
+        if (m_editLocked || !okPrefix)
+            return QWidget::eventFilter(watched, event);
+        if (event->type() != QEvent::Drop) {
+            de->acceptProposedAction();
+            return true;
+        }
+        de->acceptProposedAction();
+        QPoint vpPos = de->position().toPoint();
+        if (m_view != nullptr && watched == m_view && m_view->viewport() != nullptr)
+            vpPos = m_view->viewport()->mapFrom(m_view, vpPos);
+        const QPointF at = m_view != nullptr
+            ? m_view->mapToScene(vpPos)
+            : QPointF();
+        if (role.startsWith(QStringLiteral("fbd:"))) {
+            m_scene->InsertAt(at, role.mid(4));
+        } else {
+            const QString nm = role.mid(4);
+            if (ladderapp::FbdFindBlock(nm.toStdString()) != nullptr) {
+                m_scene->InsertAt(at, nm);
+            } else if (m_scene->InsertPouBlock(at, nm) == nullptr) {
+                emit hintMessage(
+                    tr("“%1” 不在可调用目录里，无法作为 FBD 块插入。").arg(nm));
+            }
+        }
+        return true;
+    }
     // The inline-edit overlay: Enter/focus-out commits, Esc abandons. Commit-on-focus-out is CODESYS
     // NWLTextCell behavior (clicking elsewhere means "this cell is done") -- same rule as the LD canvas.
     if (m_inline != nullptr && watched == m_inline) {
@@ -3671,6 +3780,7 @@ bool FbdEditor::eventFilter(QObject* watched, QEvent* event)
             }
         }
         if (event->type() == QEvent::FocusOut) {
+            if (m_inlineAsstBusy) return false;
             CommitInlineEdit();
             return false;   // don't swallow the event: let Qt finish its focus handling
         }

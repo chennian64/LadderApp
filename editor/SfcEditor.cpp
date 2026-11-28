@@ -689,7 +689,7 @@ void SfcStepItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
 {
     // 在线监视/调试态：双击是步属性的唯一入口（--shot 那条直开对话框的截图路径
     // 走 SfcScene::EditStepDialog，不经过这里，所以不锁函数本身、只锁这个手势）
-    if (m_scene == nullptr || !m_scene->Locked())
+    if (m_scene != nullptr && !m_scene->Locked())
         m_scene->EditStepDialog(this);
     QGraphicsObject::mouseDoubleClickEvent(event);
 }
@@ -1077,7 +1077,7 @@ QVariant SfcTransitionItem::itemChange(GraphicsItemChange change, const QVariant
 void SfcTransitionItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
 {
     // 同 SfcStepItem：只锁双击这个手势，不锁对话框函数（截图路径要能直开）
-    if (m_scene == nullptr || !m_scene->Locked())
+    if (m_scene != nullptr && !m_scene->Locked())
         m_scene->EditTransitionDialog(this);
     QGraphicsObject::mouseDoubleClickEvent(event);
 }
@@ -1190,7 +1190,8 @@ void SfcScene::drawBackground(QPainter* p, const QRectF& rect)
     constexpr int grid = 24;
     const qreal dpr = GridDpr();
     if (m_gridTile.isNull() || !qFuzzyCompare(m_gridTileDpr, dpr)) {
-        m_gridTile = QImage(QSize(grid, grid) * dpr, QImage::Format_ARGB32_Premultiplied);
+        const QSize tilePx(qMax(1, qRound(grid * dpr)), qMax(1, qRound(grid * dpr)));
+        m_gridTile = QImage(tilePx, QImage::Format_ARGB32_Premultiplied);
         m_gridTile.setDevicePixelRatio(dpr);
         m_gridTile.fill(Qt::transparent);
         QPainter tp(&m_gridTile);
@@ -1680,11 +1681,13 @@ void SfcScene::LoadChart(const SfcChart& c)
 
     for (const auto& s : c.steps) {
         auto* it = new SfcStepItem(this, s);
+        it->setFlag(QGraphicsItem::ItemIsMovable, !m_locked);
         m_steps.append(it);
         addItem(it);
     }
     for (const auto& t : c.transitions) {
         auto* it = new SfcTransitionItem(this, t, MidpointOf(t));
+        it->setFlag(QGraphicsItem::ItemIsMovable, !m_locked);
         m_transitions.append(it);
         addItem(it);
     }
@@ -2874,7 +2877,7 @@ bool SfcScene::DropBranch(const QPointF& at)
 
 void SfcScene::ConnectTo(SfcStepItem* from)
 {
-    if (from == nullptr) return;
+    if (m_locked || from == nullptr) return;
     QMenu menu;
     for (SfcStepItem* s : m_steps) {
         if (s == from) continue;
@@ -3041,6 +3044,10 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
                         : menu.addAction(tr("转为并行分支（并起同组分支）"));
         toSelAct = multi ? menu.addAction(tr("转为选择分支（拆成各条腿）")) : nullptr;
     }
+    for (QAction* a : {pairAct, pairAfterAct, bareAct, bareAfterAct, jumpAct,
+                       jumpBeforeAct, jumpAfterAct, toParAct, toSelAct}) {
+        if (a != nullptr) a->setEnabled(!m_locked);
+    }
     if (bareAfterAct != nullptr || jumpAct != nullptr) menu.addSeparator();
     // ---- 设为初始步（对侧 [SE]SetInitStepCommand）----
     // 没有这条命令时，改初始步只能逐步开步对话框；而且"把初始步让给下一个"要两步才做
@@ -3112,8 +3119,10 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         QString why;
         QString note;
         if (InsertBareTransition(hitStep, chosen == bareAfterAct, &why, &note)) {
-            // 一根还没接线的横杠看着像画坏了 —— 在鼠标处说一句接下来做什么
-            QToolTip::showText(event->screenPos(), note, &menu);
+            // 一根还没接线的横杠看着像画坏了 —— 在鼠标处说一句接下来做什么；
+            // 宿主控件必须取活着的视口，不能绑在即将析构的局部 QMenu 上
+            QToolTip::showText(event->screenPos(), note,
+                               views().isEmpty() ? nullptr : views().first()->viewport());
         } else if (!why.isEmpty()) {
             QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
                                  tr("插入转换"), why);
@@ -4075,6 +4084,7 @@ void SfcScene::EditTransitionDialog(SfcTransitionItem* item)
 // ---- 动作定义表 ----
 void SfcScene::EditActionsDialog()
 {
+    if (m_locked) return;
     QDialog dlg(DialogParent(this));
     dlg.setWindowTitle(tr("动作定义"));
     dlg.resize(560, 420);
@@ -4486,17 +4496,9 @@ SfcEditor::SfcEditor(QWidget* parent, bool subchartMode) : QWidget(parent)
     m_view = view;
     lay->addWidget(view, 1);
 
-    connect(btnAdd, &QToolButton::clicked, this,
-            [this] { m_scene->AddStepBelow(m_scene->SelectedStep()); });
-    connect(btnConn, &QToolButton::clicked, this, [this] {
-        SfcStepItem* sel = m_scene->SelectedStep();
-        if (sel == nullptr) {
-            QMessageBox::information(this, tr("连接"), tr("请先选中一个源步。"));
-            return;
-        }
-        m_scene->ConnectTo(sel);
-    });
-    connect(btnActs, &QToolButton::clicked, m_scene, &SfcScene::EditActionsDialog);
+    connect(btnAdd, &QToolButton::clicked, this, &SfcEditor::AddStep);
+    connect(btnConn, &QToolButton::clicked, this, &SfcEditor::ConnectSelected);
+    connect(btnActs, &QToolButton::clicked, this, &SfcEditor::EditStepActions);
     connect(btnFlags, &QToolButton::clicked, this, &SfcEditor::EditPouOptions);
     connect(btnDel, &QToolButton::clicked, m_scene, &SfcScene::DeleteSelected);
     connect(btnAlign, &QToolButton::clicked, m_scene, &SfcScene::Relayout);
@@ -4695,7 +4697,7 @@ bool SfcEditor::eventFilter(QObject* watched, QEvent* event)
             return QString::fromUtf8(de->mimeData()->data(
                 QLatin1String(ToolboxWidget::DragMime())));
         }();
-        if (!role.startsWith(QStringLiteral("sfc:")))
+        if (m_editLocked || !role.startsWith(QStringLiteral("sfc:")))
             return QWidget::eventFilter(watched, event);
         if (event->type() != QEvent::Drop) {
             de->acceptProposedAction();

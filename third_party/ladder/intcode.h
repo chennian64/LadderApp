@@ -111,6 +111,12 @@ constexpr int INT_JMP_IF_BIT_SET = 113;// ST 功能块/函数调用描述 Op（E
 // （映射超过 name3 容量时按完整对分块，连续多个 ST_CALL 合并为一次调用，
 // 由 common/StLink::ExpandStCalls 在加载期内联展开）。编辑器仿真按 no-op 处理。
 constexpr int INT_ST_CALL = 114;// Only used for the interpretable code.
+// 执行块（ELEM_EXEC）描述 Op：literal = 片段序号（本 POU 内按产码顺序发号），盒内自由 ST
+// 的文本不塞进 name 字段（4 KB 装不下 MAX_NAME_LEN），而是随 IR 的 ir["execSnippets"] 旁路
+// 带出，由宿主 BuildPou 用与 LD 同一张工程声明表就地展开成真实 Op。编号 = common/IrModel.hpp
+// 的 ir::OP_EXEC_ST，两侧必须同号（描述 Op 的规矩，见 INT_ST_CALL / OP_ST_CALL = 114）。
+// 本库不链 stengine，所以产码侧只能发占位（与 ELEM_CONV 不在此编 ST 表达式同因）。
+constexpr int INT_EXEC_ST = 265;
 constexpr int INT_END_OF_PROGRAM = 255;
 // ---- REAL 赋值/运算族（编号 = common/IrModel.hpp 的 ir::OP_*，逐号对齐）----
 // 语义与整数版一一对应，只是读写的是**浮点形态**的槽：解释器按 IrValue::kind
@@ -193,6 +199,25 @@ constexpr int INT_CONVERT_REAL_TO_INT = 141;    // vars[n1] := trunc(vars[n2])
         PlcProgram* _plc{nullptr};
         IntOp* _intCode{nullptr};
         int _intCodeLen{0};
+        // ---- 批BO：每条 Op 的"归属元件"（与 _intCode 同下标，pc -> key）----
+        // key 的拼法唯一来源是 circuit.cpp 的 LdCollectBreakpointKeys（读侧 =
+        // Circuit::SelectElementByPath），这里只是把它按产码位置发下去。宿主拿它
+        // 折成 (seg,pc) 下发设备；本地仿真用的仍是下面的 elemBreakpointPcs，两条
+        // 路共用同一个 key 空间，所以设备会话与本机会话停在同一条 Op 上。
+        std::vector<std::string> _opOwner;
+        // 当前产码位置的归属 key（IntCodeFromCircuit 的守卫进出，见 BpKeyScope）。
+        std::string _curBpKey;
+        std::map<ElemLeaf*, std::string> _bpKeyOf;     // 元件级："R<级>/<下标链>"
+        std::map<int, std::string> _bpRungKeyOf;       // 梯级级："R<级>"
+        // _curBpKey 的进出守卫。IntCodeFromCircuit 是个几百行的大 switch，还有
+        // 多条 return/递归调用 —— 手写还原必漏，漏一次就把上一枚元件的归属留给
+        // 后面的接线 Op（并联每根腿之后都要补三条 Op，正是最容易错的地方）。
+        struct BpKeyScope {
+            IntCodeBuilder *_b;
+            std::string _saved;
+            explicit BpKeyScope(IntCodeBuilder *b) : _b(b), _saved(b->_curBpKey) {}
+            ~BpKeyScope() { _b->_curBpKey = _saved; }
+        };
         // 产出这份中间码时的节点代际号；与 UiPort::NodeEpoch() 不一致即失效
         unsigned long long _codeEpoch{0};
         unsigned int _genSymCountParThis{0};
@@ -270,6 +295,13 @@ constexpr int INT_CONVERT_REAL_TO_INT = 141;    // vars[n1] := trunc(vars[n2])
         void resetGenRun(){_isGenRun=false;}
         int GetIntCodeLen()const{return _intCodeLen;}
         IntOp* GetIntCode()const{return _intCode;}
+        // 批BO：第 pc 条 Op 的断点归属 key（无归属/越界 = 空串，例如 $mcr 前后
+        // 那几条程序级 Op、以及编译失败当被容量护栏挡掉的位置）。
+        const char* OpOwner(int pc) const {
+            static const std::string kEmpty;
+            if(pc < 0 || pc >= (int)_opOwner.size()) return kEmpty.c_str();
+            return _opOwner[pc].c_str();
+        }
         // 断点挂点：每级梯级首条 Op 的下标（GenerateIntermediateCode 填写；
         // 注释级/禁用级 = -1）。Simulate 的"运行到断点"按它命中 -- 每级产码
         // 的第一条就是 $rung_top 拷贝，顶层顺序位置，不可能与 IF 体内的
@@ -282,6 +314,16 @@ constexpr int INT_CONVERT_REAL_TO_INT = 141;    // vars[n1] := trunc(vars[n2])
         // emit no op of their own and are never registered.
         struct ElemBpEntry { int pc; int rung; ElemLeaf *leaf; };
         std::vector<ElemBpEntry> elemBreakpointPcs;
+        // 批BP：执行块（ELEM_EXEC）的片段表。序号 = 本 POU 内的产码顺序，描述 Op
+        // （INT_EXEC_ST）用 literal 指它；export.cpp 把整表随 IR 的 ir["execSnippets"]
+        // 旁路带出（与 opOwners 同一通道：不进工程文件、不下发设备），宿主 BuildPou
+        // 就地展开后即丢弃。放在 public 是因为 export.cpp 要读它，也顺带让这个类的
+        // "编译期派生数据"集中在同一段里。每次编译整表重建（本类会被复用多次编译）。
+        struct ExecSnippet {
+            std::string code;
+            BOOL gated;    // 1 = 受本级能量门控（EN/ENO 那行还在；noEN 盒为 0）
+        };
+        std::vector<ExecSnippet> execSnippets;
         // 本份中间码产出于哪个节点代际（见 miscutil.cpp 的 NodeEpoch 说明）。
         unsigned long long GetCodeEpoch()const{return _codeEpoch;}
         // 中间码是否已因节点释放/重建而失效。失效后里面的 poweredAfter 裸指针

@@ -21,7 +21,9 @@
 #include <utility>
 #include "ldcell.h"
 #include "ldlayout.h"
+class QCompleter;
 class QLineEdit;
+class QStringListModel;
 class QToolButton;
 // LD_EXPORT：编辑器（ladderEditor）在 --shot 里 qobject_cast 到 DrawWidget 驱动
 // 网络表头的原地编辑，需要它的 metaObject/成员符号可见
@@ -114,7 +116,7 @@ private:
     void    BuildRungLayout(PainterPtr Hcr, int rungIndex, ElemSubcktSeries *rung,
                             int topRow);
     bool    RungLayoutUsable(const LdRungLayout &L, const ElemSubcktSeries *rung,
-                             int rungIndex) const;
+                             int rungIndex, int topRow) const;
     void    EnsureRungFingerprints();       // 内容变过才重算逐梯级深度指纹
     quint64 RungFingerprint(const ElemSubcktSeries *rg) const;
     void    PaintRungLayout(PainterPtr Hcr, int rungIndex);
@@ -364,6 +366,12 @@ public:
     // "并联方位判定带"：光标横向落在带内时按线上/线下来给 ABOVE/BELOW 方位。
     // 有符号本体框就用它，否则退回格子中心 ±14px 的窄带（详见 draw.cpp）。
     QRectF ParallelZoneRect(ElemLeaf *leaf) const;
+    // 扩展实参行（F2）的观察面：行几何只在内容落笔时算（m_extraUi），调用前先
+    // grab() 一次。--selftest 靠它投递"点选扩展行"（需要命中区中心），
+    // ExtraRowSelected 用来钉住"内容一作废就清掉行选中"这条不变量 —— 成员
+    // 是模型裸指针，作废后还留着，下一次 Del 就是 UAF。
+    QRectF ExtraRowPixelRect(ElemLeaf *box, int idx) const;
+    bool   ExtraRowSelected() const { return m_extraSelBox != nullptr; }
     // 覆盖层：插入点标记（◇▢△▽ + 命中实心绿）与无效落点的 ⛔
     void DrawInsertMarkers(PainterPtr Hcr);
     // 元件拖动时的源元件粉底/虚线框（它还在原地，松手才搬走；拖动不再牵引导线
@@ -448,6 +456,7 @@ public:
     std::vector<ExtraUiHit> m_extraUi;
     ElemLeaf *m_extraSelBox{nullptr};   // 点选的扩展实参行（Del = 删该实参）
     int        m_extraSelIdx{-1};
+    unsigned   m_extraSelStructGen{0};  // 登记该选中时的结构世代（变了即摘）
     // ---- F2 drag-to-insert: the "+" button can be dragged onto a pin's top
     // edge to insert a new empty input BEFORE that pin (CODESYS
     // NWLBoxConnectorCell.PaintDropPositions Up triangle); the plain click
@@ -526,10 +535,12 @@ public:
     bool m_wireSelActive{false};
     // 选中的那条线如果是"指令盒位输入引线"，这里记住它归属哪个盒的哪个引脚：
     // 按"插入触点"（Ctrl+K）就把它变成喂养支路（BOOL 参数变连线）。
-    // 由任何一次内容作废清掉（MarkContentDirty）。
+    // 裸指针安全由结构世代（paintEvent）+ ContainsLeaf 校验共同兜底，
+    // 不在 MarkContentDirty 里误清（避免普通重绘吞掉选中态）。
     ElemLeaf *m_pinSelBox{nullptr};
     int       m_pinSelRow{-1};
-    BOOL HasPinSelection() const { return m_pinSelRow >= 0; }
+    unsigned  m_pinSelStructGen{0};
+    BOOL HasPinSelection() const { return m_pinSelRow >= 0 && m_pinSelBox != nullptr; }
     void ClearPinSelection() { m_pinSelBox = nullptr; m_pinSelRow = -1; }
     // 当前引脚引线选中的归属（HasPinSelection() 为真时才有意义）。画布只能
     // 拦住按键（Ctrl+K 的 ShortcutOverride），菜单/工具条/工具箱的"插入触点"
@@ -537,6 +548,7 @@ public:
     // 喂养支路"上 —— 与 Ctrl+K 同一个手势、同一条模型路径。
     void GetPinSelection(ElemLeaf **box, int *row) const
         { *box = m_pinSelBox; *row = m_pinSelRow; }
+    unsigned PinSelectionStructGen() const { return m_pinSelStructGen; }
     // 走线段归属：DrawLeaf 画某叶时其入线段归该叶（导线删除据此定位所在支路）。
     // 并联结构自身画的线（竖直复接/喂养线）不归任何叶，owner 为空、不可删。
     ElemLeaf *m_spanOwner{nullptr};
@@ -635,7 +647,7 @@ public:
     // 选线/选引脚引线成功后，把插入锚点（光标）跟到取样点附近 —— 选线＝
     // "我要在这段线上做插入"，光标三角停在旧位置会误导（用户实测反馈）
     void CursorFollowSample(const QPointF &p);
-    void ClearWireSelection(){m_wireSelActive = false;}
+    void ClearWireSelection(){ m_wireSelActive = false; ClearPinSelection(); }
     BOOL HasWireSelection()const{return m_wireSelActive;}
     // ---- 运行值芯片（仿真/在线监控，CODESYS 式黑底白字）----
     // 方块绘制时收集（引脚位置 + 值文本），paintEvent 末尾统一绘制，
@@ -707,9 +719,11 @@ public:
     // "选元件/选线"那条路上（否则点一格实参会顺手选中那条引脚线、点实例名
     // 会选中整个盒）。与 m_inputDragPress 同一个套路：按下置位、松手自收。
     bool     m_textCellPress{false};
-    // 就地编辑面板：编辑框 + "..." 按钮（都是本 widget 的子控件，浮在画布上）
-    QLineEdit   *m_textEdit{nullptr};
-    QToolButton *m_textEditBtn{nullptr};
+    // 就地编辑面板：编辑框 + 自动补全 + "..." 按钮（都是本 widget 的子控件，浮在画布上）
+    QLineEdit        *m_textEdit{nullptr};
+    QToolButton      *m_textEditBtn{nullptr};
+    QCompleter       *m_textCompleter{nullptr};
+    QStringListModel *m_textCompleterModel{nullptr};
     ElemLeaf *m_textEditBox{nullptr};
     int      m_textEditKind{-1};
     int      m_textEditIdx{-1};

@@ -42,8 +42,15 @@ StEditor::StEditor(QWidget* parent)
             this, &StEditor::onSidebarClicked);
     connect(this, &QPlainTextEdit::blockCountChanged,
             this, &StEditor::updateSidebarViewport);
-    connect(this, &QPlainTextEdit::updateRequest,
-            this, &StEditor::updateSidebarViewport);
+    connect(this, &QPlainTextEdit::updateRequest, this,
+            [this](const QRect& r, int dy) {
+        if (dy != 0)
+            m_sidebar->scroll(0, dy);
+        else
+            m_sidebar->update(0, r.y(), m_sidebar->width(), r.height());
+        if (r.contains(viewport()->rect()))
+            updateSidebarViewport();
+    });
     connect(this, &QPlainTextEdit::cursorPositionChanged,
             this, &StEditor::updatePauseHighlight);
 
@@ -126,7 +133,7 @@ void StEditor::CheckUndeclaredAtCursor()
 // ——分隔符本身就已经把词断开了）；为空表示"失焦"这类被动检查。
 void StEditor::notifyWordCommitted(const QString& separator)
 {
-    if (!m_promptUndeclared) return;
+    if (!m_promptUndeclared || isReadOnly()) return;
     const int pos = textCursor().position();
     if (pos <= 0) return;
     const QString text = toPlainText();
@@ -168,22 +175,150 @@ void StEditor::focusOutEvent(QFocusEvent* e)
 
 void StEditor::contextMenuEvent(QContextMenuEvent* e)
 {
-    // 标准菜单（剪切/复制/粘贴/全选/撤销重做）之外挂一条「运行到光标」：
-    // 以右键处的光标行为准。先落光标再开菜单 —— 用户右键的那一行就是他心里
-    // "跑到这儿"的那一行，沿用旧光标会停到别处去。
+    // 标准菜单（剪切/复制/粘贴/全选/撤销重做）之外挂常用导航、注释与「运行到光标」：
+    // 以右键处的光标位置为准。
     QMenu* menu = createStandardContextMenu();
+    const QTextCursor c = cursorForPosition(e->pos());
+    const QString ident = identAtCursor(c);
+
+    menu->addSeparator();
+    QAction* gotoDef = menu->addAction(tr("转到定义\tF12"));
+    gotoDef->setEnabled(!ident.isEmpty());
+    QAction* findRefs = menu->addAction(tr("查找交叉引用"));
+    findRefs->setEnabled(!ident.isEmpty());
+    QAction* toggleCmt = menu->addAction(tr("切换行注释\tCtrl+/"));
+    toggleCmt->setEnabled(!isReadOnly());
+
     menu->addSeparator();
     QAction* rtc = menu->addAction(tr("运行到光标"));
     rtc->setStatusTip(tr("从当前位置继续，停在光标行（一次性断点，不进断点表）"));
-    const QTextCursor c = cursorForPosition(e->pos());
+
     QAction* chosen = menu->exec(e->globalPos());
-    if (chosen == rtc) {
+    if (chosen == gotoDef && !ident.isEmpty()) {
+        emit goToDefinitionRequested(ident);
+    } else if (chosen == findRefs && !ident.isEmpty()) {
+        emit findReferencesRequested(ident);
+    } else if (chosen == toggleCmt) {
+        if (!textCursor().hasSelection()) {
+            QTextCursor move = textCursor();
+            move.setPosition(c.position());
+            setTextCursor(move);
+        }
+        toggleLineComment();
+    } else if (chosen == rtc) {
         QTextCursor move = textCursor();
         move.setPosition(c.position());
         setTextCursor(move);
         emit runToCursorRequested();
     }
     delete menu;
+}
+
+QString StEditor::identAtCursor(const QTextCursor& cursor) const
+{
+    const QString text = toPlainText();
+    const int n = text.size();
+    int pos = qBound(0, cursor.position(), n);
+    if (pos == n && pos > 0 && IsWordChar(text[pos - 1])) --pos;
+    if (pos < n && !IsWordChar(text[pos]) && pos > 0 && IsWordChar(text[pos - 1])) --pos;
+    if (pos < 0 || pos >= n || !IsWordChar(text[pos])) return QString();
+    int start = pos;
+    while (start > 0 && IsWordChar(text[start - 1])) --start;
+    int end = pos;
+    while (end < n && IsWordChar(text[end])) ++end;
+    const QString id = text.mid(start, end - start);
+    if (id.isEmpty() || id.at(0).isDigit()) return QString();
+    return id;
+}
+
+bool StEditor::isInsideCommentOrString(int pos) const
+{
+    const QTextBlock block = document()->findBlock(pos);
+    if (!block.isValid()) return false;
+    const QString line = block.text();
+    const int col = qBound(0, pos - block.position(), line.size());
+    bool inSingle = false;
+    bool inDouble = false;
+    int blockDepth = (block.previous().isValid() && block.previous().userState() > 0)
+                         ? block.previous().userState()
+                         : 0;
+    for (int i = 0; i < col; ++i) {
+        const QChar ch = line[i];
+        const QChar next = (i + 1 < col) ? line[i + 1] : QChar();
+        if (blockDepth > 0) {
+            if (ch == '(' && next == '*') { ++blockDepth; ++i; }
+            else if (ch == '*' && next == ')') { --blockDepth; ++i; }
+            continue;
+        }
+        if (inSingle) {
+            if (ch == '$' && next != QChar()) { ++i; continue; }
+            if (ch == '\'') inSingle = false;
+            continue;
+        }
+        if (inDouble) {
+            if (ch == '$' && next != QChar()) { ++i; continue; }
+            if (ch == '"') inDouble = false;
+            continue;
+        }
+        if (ch == '/' && next == '/') return true;
+        if (ch == '(' && next == '*') { ++blockDepth; ++i; continue; }
+        if (ch == '\'') { inSingle = true; continue; }
+        if (ch == '"') { inDouble = true; continue; }
+    }
+    return inSingle || inDouble || blockDepth > 0;
+}
+
+void StEditor::toggleLineComment()
+{
+    if (isReadOnly()) return;
+    QTextCursor tc = textCursor();
+    const int startPos = tc.selectionStart();
+    int endPos = tc.selectionEnd();
+    QTextBlock first = document()->findBlock(startPos);
+    QTextBlock last = document()->findBlock(endPos);
+    if (tc.hasSelection() && endPos > startPos && last.position() == endPos &&
+        last.previous().isValid()) {
+        last = last.previous();
+    }
+    if (!first.isValid() || !last.isValid()) return;
+
+    // 全部非空行均已 // 开头 -> 取消注释；否则统一加 //
+    bool allCommented = true;
+    bool anyNonEmpty = false;
+    for (QTextBlock b = first; b.isValid(); b = b.next()) {
+        const QString t = b.text().trimmed();
+        if (!t.isEmpty()) {
+            anyNonEmpty = true;
+            if (!t.startsWith(QLatin1String("//"))) {
+                allCommented = false;
+                break;
+            }
+        }
+        if (b == last) break;
+    }
+    if (!anyNonEmpty) allCommented = false;
+
+    tc.beginEditBlock();
+    for (QTextBlock b = first; b.isValid(); b = b.next()) {
+        const QString line = b.text();
+        int indent = 0;
+        while (indent < line.size() && line[indent].isSpace()) ++indent;
+        QTextCursor lc(b);
+        if (allCommented) {
+            if (line.mid(indent, 2) == QLatin1String("//")) {
+                const int rm = (indent + 2 < line.size() && line[indent + 2] == QLatin1Char(' ')) ? 3 : 2;
+                lc.setPosition(b.position() + indent);
+                lc.setPosition(b.position() + indent + rm, QTextCursor::KeepAnchor);
+                lc.removeSelectedText();
+            }
+        } else {
+            const int ins = line.trimmed().isEmpty() ? 0 : indent;
+            lc.setPosition(b.position() + ins);
+            lc.insertText(QStringLiteral("// "));
+        }
+        if (b == last) break;
+    }
+    tc.endEditBlock();
 }
 
 int StEditor::SidebarWidth() const
@@ -206,100 +341,27 @@ void StEditor::resizeEvent(QResizeEvent* e)
     setViewportMargins(SidebarWidth(), 0, 0, 0);
 }
 
-// 运行值芯片（CODESYS 在线式）：把值以"占真实宽度的正文"形式插到对应标识符
-// 后面，后面的源码字符整体右移 —— 值有自己的位置，绝不覆盖任何源码字符。
-// 帧内更新从基线源码整文重建（行数不变，断点/暂停行的文档行号保持有效）。
-
+// 运行值芯片（非破坏式纯视觉覆盖层）：绝不改写 QTextDocument，100% 保留撤销栈、
+// 光标位置与断点映射；只扫描视口可见行，在代码行末绘制现代圆角药丸芯片 `name = val`。
 void StEditor::SetLiveValues(const QMap<QString, QString>& values)
 {
-    // 监控结束（空帧）：把正文还原成"没插过芯片"的原始源码
-    if (values.isEmpty()) {
-        if (m_monitoring) {
-            // 芯片还原是视图层改写：block 掉 textChanged —— StPouEditor 把它转成
-            // contentsChanged → setDirty(true)，于是每次退出监视都把工程莫名标脏
-            // （远程调试还会因此作废下载镜像）。文档对象自身的信号不拦，高亮照常。
-            const QSignalBlocker blockText(this);
-            const QSignalBlocker blockScroll(verticalScrollBar());
-            const int scroll = verticalScrollBar()->value();
-            setPlainText(m_sourceText);
-            verticalScrollBar()->setValue(scroll);
-            m_monitoring = false;
-            m_chipSpans.clear();
-        }
-        m_liveValues.clear();
+    QMap<QString, QString> lowered;
+    for (auto it = values.cbegin(); it != values.cend(); ++it)
+        lowered.insert(it.key().toLower(), it.value());
+    if (lowered == m_liveValues)
         return;
-    }
-
-    // 首次进入监控：把当前正文存成基线（之后每帧都从基线重建）
-    if (!m_monitoring) {
-        m_sourceText = toPlainText();
-        m_monitoring = true;
-    }
-    m_liveValues = values;
-
-    // 从基线源码重建：在每个"有实时值"的标识符后面插入一段芯片正文
-    QString rebuilt;
-    QVector<QPair<int, int>> spans;
-    BuildLiveText(m_sourceText, values, &rebuilt, &spans);
-    if (rebuilt == toPlainText()) return;   // 值没变，不重写（省一次高亮重排）
-
-    const QSignalBlocker blockText(this);   // 芯片插入不是源码改动，别发 textChanged
-    const QSignalBlocker blockScroll(verticalScrollBar());
-    const int scroll = verticalScrollBar()->value();
-
-    QTextCursor cur(document());
-    cur.beginEditBlock();
-    cur.select(QTextCursor::Document);
-    cur.insertText(rebuilt);                // 基线行数不变（芯片是行内的）
-    cur.endEditBlock();
-
-    m_chipSpans = spans;
-    verticalScrollBar()->setValue(scroll);
-    viewport()->update();                   // 芯片外观由 paintEvent 叠加绘制
+    m_liveValues = std::move(lowered);
+    viewport()->update();
 }
 
-// 从基线源码生成"插好芯片"的正文，并回填每段芯片在结果串里的 [start,end) 区间。
-// 芯片文字只是普通正文（两侧各留一个空格做内边距），所以后面的源码字符被整体
-// 右移，不存在"覆盖"——这正是"值单独占空间"的落点。芯片的外观（圆角底 + 字色）
-// 由 paintEvent 叠画在这段正文之上，避开语法高亮器对字符格式的重写。
-void StEditor::BuildLiveText(const QString& source,
-                             const QMap<QString, QString>& values,
-                             QString* out, QVector<QPair<int, int>>* spans)
-{
-    static const QRegularExpression idre(
-        QStringLiteral("[A-Za-z_][A-Za-z0-9_]*"));
-    out->clear();
-    spans->clear();
-    out->reserve(source.size() + values.size() * 8);
-
-    int last = 0;
-    auto it = idre.globalMatch(source);
-    while (it.hasNext()) {
-        const auto m = it.next();
-        const QString id = m.captured(0);
-        const auto vit = values.constFind(id);
-        if (vit == values.constEnd()) continue;   // 没有值：原样保留
-
-        out->append(source.mid(last, m.capturedEnd() - last));
-        out->append(QLatin1Char(' '));
-        const int start = out->size();
-        out->append(*vit);
-        const int end = out->size();
-        out->append(QLatin1Char(' '));
-        spans->append(qMakePair(start, end));
-        last = m.capturedEnd();
-    }
-    out->append(source.mid(last));
-}
-
-// 芯片叠加绘制：把每段芯片正文的像素矩形找出来，画圆角底 + 值文字。
-// 之所以用叠画而不是给字符套底色：正文里的语法高亮器（QSyntaxHighlighter）
-// 每次变更都会整块重设字符格式，会把套上去的底色冲掉、并把值当数字着色
-// —— 那是"颜色不对"的根因。叠画不受高亮器影响，配色只认 EditorSettings。
 void StEditor::paintEvent(QPaintEvent* e)
 {
     QPlainTextEdit::paintEvent(e);
-    if (m_chipSpans.isEmpty()) return;
+    if (m_liveValues.isEmpty())
+        return;
+
+    static const QRegularExpression idre(
+        QStringLiteral("[A-Za-z_][A-Za-z0-9_]*"));
 
     const QColor bg = ladderapp::EditorSettings::Canvas::Color(
         ladderapp::EditorSettings::Canvas::Sidebar,
@@ -307,37 +369,69 @@ void StEditor::paintEvent(QPaintEvent* e)
     const QColor fg = ladderapp::EditorSettings::Canvas::Color(
         ladderapp::EditorSettings::Canvas::Sidebar,
         ladderapp::EditorSettings::Canvas::SbChipText);
+    QColor border = fg;
+    border.setAlpha(70);
 
     QPainter p(viewport());
     p.setRenderHint(QPainter::Antialiasing, true);
     QFont chipFont = font();
-    chipFont.setPointSizeF(qMax(7.0, chipFont.pointSizeF() - 1.0));
-    const QString text = toPlainText();   // 取一次，别在循环里反复整篇取词
+    chipFont.setPointSizeF(qMax(7.5, chipFont.pointSizeF() - 1.0));
+    p.setFont(chipFont);
+    const QFontMetricsF chipFm(chipFont);
+    const QFontMetricsF codeFm(font());
 
-    for (const auto& sp : m_chipSpans) {
-        const int start = sp.first;
-        const int end = sp.second;
-        if (start >= end) continue;
-        // 只画视口内可见的那几段：两端光标矩形都算出来（同段内即同行）
-        QTextCursor cs(document());
-        cs.setPosition(start);
-        QTextCursor ce(document());
-        ce.setPosition(end);
-        const QRect rs = cursorRect(cs);
-        const QRect re = cursorRect(ce);
-        if (rs.top() != re.top()) continue;         // 跨行（理论不会）：跳过
-        if (rs.top() > viewport()->height() || re.bottom() < 0) continue;  // 视口外
+    QTextBlock block = firstVisibleBlock();
+    const qreal vpW = viewport()->width();
+    const qreal vpH = viewport()->height();
+    while (block.isValid()) {
+        const QRectF geom = blockBoundingGeometry(block).translated(contentOffset());
+        if (geom.top() > vpH)
+            break;
+        if (block.isVisible() && geom.bottom() >= 0) {
+            const QString lineText = block.text();
+            // 去掉单行注释尾段，避免把注释里的词当成变量画芯片
+            const int slComment = lineText.indexOf(QLatin1String("//"));
+            const QString codePart = (slComment >= 0) ? lineText.left(slComment) : lineText;
 
-        QRectF chip(rs.left(), rs.top(),
-                    qMax(0, re.left() - rs.left()), rs.height());
-        chip.adjust(-3.0, -1.0, 3.0, 1.0);
-        p.setPen(Qt::NoPen);
-        p.setBrush(bg);
-        p.drawRoundedRect(chip, 3, 3);
-
-        p.setFont(chipFont);
-        p.setPen(QPen(fg));
-        p.drawText(chip, Qt::AlignCenter, text.mid(start, end - start));
+            QSet<QString> seen;
+            QStringList chips;
+            auto it = idre.globalMatch(codePart);
+            while (it.hasNext()) {
+                const QString id = it.next().captured(0);
+                const QString low = id.toLower();
+                if (seen.contains(low))
+                    continue;
+                const auto vit = m_liveValues.constFind(low);
+                if (vit == m_liveValues.constEnd())
+                    continue;
+                seen.insert(low);
+                chips.append(id + QStringLiteral(" = ") + *vit);
+                if (chips.size() >= 6)
+                    break;
+            }
+            if (!chips.isEmpty()) {
+                QTextCursor endCur(block);
+                endCur.movePosition(QTextCursor::EndOfBlock);
+                const QRect endRect = cursorRect(endCur);
+                qreal x = qMax<qreal>(endRect.right() + 14.0,
+                                      contentOffset().x() + codeFm.horizontalAdvance(lineText) + 18.0);
+                const qreal h = qMin<qreal>(endRect.height() - 2.0, chipFm.height() + 4.0);
+                const qreal y = endRect.top() + (endRect.height() - h) * 0.5;
+                for (const QString& label : chips) {
+                    const qreal w = chipFm.horizontalAdvance(label) + 12.0;
+                    if (x + w > vpW - 6.0)
+                        break;
+                    const QRectF chip(x, y, w, h);
+                    p.setPen(QPen(border, 1.0));
+                    p.setBrush(bg);
+                    p.drawRoundedRect(chip, h * 0.42, h * 0.42);
+                    p.setPen(fg);
+                    p.drawText(chip, Qt::AlignCenter, label);
+                    x += w + 6.0;
+                }
+            }
+        }
+        block = block.next();
     }
 }
 
@@ -350,6 +444,17 @@ void StEditor::onSidebarClicked(int line, bool onBreakpointColumn)
 void StEditor::updatePauseHighlight()
 {
     QList<QTextEdit::ExtraSelection> sels;
+    // 现代 IDE 当前行微高亮（不抢断点/暂停行视觉）
+    if (!isReadOnly()) {
+        QTextEdit::ExtraSelection curSel;
+        const bool dark = palette().color(QPalette::Base).lightness() < 128;
+        curSel.format.setBackground(dark ? QColor(255, 255, 255, 11)
+                                         : QColor(9, 105, 218, 12));
+        curSel.format.setProperty(QTextFormat::FullWidthSelection, true);
+        curSel.cursor = textCursor();
+        curSel.cursor.clearSelection();
+        sels.append(curSel);
+    }
     if (m_pauseLine > 0) {
         QTextBlock b = document()->findBlockByNumber(m_pauseLine - 1);
         if (b.isValid()) {
@@ -368,12 +473,13 @@ void StEditor::updatePauseHighlight()
 
 void StEditor::insertCompletion(const QString& completion)
 {
-    if (m_completer->widget() != this) return;
+    if (isReadOnly() || m_completer->widget() != this) return;
     const QString prefix = m_completer->completionPrefix();
-    const int extra = completion.length() - prefix.length();
-    if (extra <= 0) return;
-    // 光标停在词尾/点后：仅插入未键入的剩余部分
-    textCursor().insertText(completion.right(extra));
+    QTextCursor tc = textCursor();
+    if (!prefix.isEmpty())
+        tc.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, prefix.length());
+    tc.insertText(completion);
+    setTextCursor(tc);
 }
 
 void StEditor::lineBeforeCursor(QString* word, int* dotPos) const
@@ -393,11 +499,24 @@ void StEditor::lineBeforeCursor(QString* word, int* dotPos) const
     }
 }
 
-void StEditor::updateCompleter(bool dotTriggered)
+void StEditor::updateCompleter(bool dotTriggered, bool autoTriggered)
 {
+    if (isReadOnly()) {
+        if (m_completer != nullptr) m_completer->popup()->hide();
+        return;
+    }
     QString word;
     int instStart = -1;
     lineBeforeCursor(&word, &instStart);
+
+    auto findMembers = [this](const QString& inst) -> const QStringList* {
+        const auto exact = m_instanceMembers.constFind(inst);
+        if (exact != m_instanceMembers.constEnd()) return &exact.value();
+        for (auto it = m_instanceMembers.constBegin(); it != m_instanceMembers.constEnd(); ++it) {
+            if (it.key().compare(inst, Qt::CaseInsensitive) == 0) return &it.value();
+        }
+        return nullptr;
+    };
 
     if (dotTriggered) {
         // 刚输入 '.'：取点前实例名，弹出其成员表（空前缀）
@@ -408,12 +527,12 @@ void StEditor::updateCompleter(bool dotTriggered)
         int j = d;
         while (j > 0 && IsWordChar(text[j - 1])) --j;
         const QString inst = text.mid(j, d - j);
-        const auto it = m_instanceMembers.constFind(inst);
-        if (it == m_instanceMembers.constEnd() || it->isEmpty()) {
+        const QStringList* members = findMembers(inst);
+        if (members == nullptr || members->isEmpty()) {
             m_completer->popup()->hide();
             return;
         }
-        m_model->setStringList(*it);
+        m_model->setStringList(*members);
         m_completer->setCompletionPrefix(QString());
         m_completer->complete();
         return;
@@ -428,9 +547,9 @@ void StEditor::updateCompleter(bool dotTriggered)
         int j = d;
         while (j > 0 && IsWordChar(text[j - 1])) --j;
         const QString inst = text.mid(j, d - j);
-        const auto it = m_instanceMembers.constFind(inst);
-        if (it != m_instanceMembers.constEnd()) {
-            m_model->setStringList(*it);
+        const QStringList* members = findMembers(inst);
+        if (members != nullptr) {
+            m_model->setStringList(*members);
             m_completer->setCompletionPrefix(word);
             if (m_completer->completionCount() > 0) m_completer->complete();
             else m_completer->popup()->hide();
@@ -440,14 +559,21 @@ void StEditor::updateCompleter(bool dotTriggered)
     // 普通词补全：内置关键字/类型 + 工程词，前缀过滤
     QStringList pool = StKeywords() + StTypes() + m_words;
     QStringList hits;
+    bool exactMatch = false;
     for (const QString& w : pool) {
-        if (w.compare(word, Qt::CaseInsensitive) == 0 ||
-            w.startsWith(word, Qt::CaseInsensitive)) {
-            if (w.compare(word, Qt::CaseInsensitive) != 0) hits << w;
+        if (w.compare(word, Qt::CaseInsensitive) == 0) {
+            exactMatch = true;
+        } else if (w.startsWith(word, Qt::CaseInsensitive)) {
+            hits << w;
         }
     }
     hits.removeDuplicates();
-    if (hits.isEmpty()) { m_completer->popup()->hide(); return; }
+    // 自动触发时若已完整敲出某个关键字/类型/已声明词，则收起弹窗，避免回车被补全劫持
+    // （如敲完 INT / END_IF 直接回车）；手动 Ctrl+Space 仍可展开全部前缀项。
+    if (hits.isEmpty() || (autoTriggered && exactMatch)) {
+        m_completer->popup()->hide();
+        return;
+    }
     m_model->setStringList(hits);
     m_completer->setCompletionPrefix(word);
     m_completer->complete();
@@ -476,14 +602,40 @@ void StEditor::keyPressEvent(QKeyEvent* e)
         }
     }
 
+    // Ctrl+/ 切换行注释
+    if ((e->modifiers() & Qt::ControlModifier) && e->key() == Qt::Key_Slash) {
+        toggleLineComment();
+        e->accept();
+        return;
+    }
+    // F12 转到定义
+    if (e->key() == Qt::Key_F12 && e->modifiers() == Qt::NoModifier) {
+        const QString id = identAtCursor(textCursor());
+        if (!id.isEmpty()) {
+            emit goToDefinitionRequested(id);
+            e->accept();
+            return;
+        }
+    }
+
     const bool isDot = (e->text() == ".");
     QPlainTextEdit::keyPressEvent(e);
+
+    if (isReadOnly()) {
+        if (m_completer != nullptr && m_completer->popup()->isVisible())
+            m_completer->popup()->hide();
+        return;
+    }
 
     // Ctrl+Space 强制补全
     if (e->modifiers() & Qt::ControlModifier && e->key() == Qt::Key_Space) {
         QString word;
-        int instStart;
+        int instStart = -1;
         lineBeforeCursor(&word, &instStart);
+        if (instStart >= 0) {
+            updateCompleter(word.isEmpty(), false);
+            return;
+        }
         QStringList pool = StKeywords() + StTypes() + m_words;
         if (!word.isEmpty()) {
             QStringList hits;
@@ -497,17 +649,28 @@ void StEditor::keyPressEvent(QKeyEvent* e)
                 return;
             }
         }
-        updateCompleter(false);
+        updateCompleter(false, false);
         return;
     }
 
-    // 补全触发：'.' 或词字符/退格（词内删除后重估）
+    // 补全触发：'.'、已弹窗时的词内编辑、或普通输入满 2 字符（不在注释/字符串内）自动弹出
     if (isDot) {
-        updateCompleter(true);
+        if (!isInsideCommentOrString(textCursor().position()))
+            updateCompleter(true, true);
     } else if (!e->text().isEmpty() &&
                (e->key() == Qt::Key_Backspace || IsWordChar(e->text().right(1).at(0)))) {
-        // 补全弹着才跟随更新（普通输入不主动打扰）
-        if (m_completer->popup()->isVisible()) updateCompleter(false);
+        if (m_completer->popup()->isVisible()) {
+            updateCompleter(false, true);
+        } else if (e->key() != Qt::Key_Backspace &&
+                   !isInsideCommentOrString(textCursor().position())) {
+            QString word;
+            int instStart = -1;
+            lineBeforeCursor(&word, &instStart);
+            if ((instStart >= 0 && !word.isEmpty()) ||
+                (word.size() >= 2 && !word.at(0).isDigit())) {
+                updateCompleter(false, true);
+            }
+        }
     } else if (m_completer->popup()->isVisible()) {
         m_completer->popup()->hide();
     }
@@ -538,10 +701,15 @@ void StEditorSidebar::paintEvent(QPaintEvent*)
 {
     using namespace ladderapp::EditorSettings;
     QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
     const int bpColW = 18;
-    // 行号栏底色（EditorSettings"行号栏与调试"组；断点列与行号列同底色，
-    // 原来断点列略浅一档的区分取消了——少一个配置项，视觉差异本就极小）
+    // 行号栏底色（EditorSettings"行号栏与调试"组）
     p.fillRect(rect(), Canvas::Color(Canvas::Sidebar, Canvas::SbLineBg));
+    // 右侧微细分割线，增强编辑区层次感
+    QColor sep = Canvas::Color(Canvas::Sidebar, Canvas::SbLineText);
+    sep.setAlpha(45);
+    p.setPen(QPen(sep, 1.0));
+    p.drawLine(width() - 1, 0, width() - 1, height());
 
     QFont f = editor_->font();
     p.setFont(f);
@@ -573,8 +741,8 @@ void StEditorSidebar::paintEvent(QPaintEvent*)
             p.drawText(bpColW + 2, y, width() - bpColW - 6, fm.height(),
                        Qt::AlignRight, QString::number(line));
         }
-        block = block.next();
         y += static_cast<int>(editor_->BlockBoundingRect(block).height());
+        block = block.next();
     }
 }
 

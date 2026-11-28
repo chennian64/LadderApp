@@ -126,6 +126,12 @@ extern "C"{
     // 画布行为对不上时先看这份结构，省得按图猜元件下标。返回的字符串在下次调用
     // 时被复用，不要长期持有。
     LD_EXPORT const char* DumpLeafKinds(LD_HANDLE handle,int rung);
+    // 批BO（设备侧断点闭环）：断点身份不另建一套 id，复用梯形图既有的"元件地址"
+    // 约定（容器下标链，读侧 = Circuit::SelectElementByPath，交叉引用跳转与编译
+    // 诊断共用）。拼法的唯一来源是 circuit.cpp 的 LdCollectBreakpointKeys，产码侧
+    // 用它给每条 Op 标归属（CompileLadderToIR 多返回一个与 ops 同下标的
+    // ir["opOwners"]），画布侧用它列已启用断点清单（MainControl::BreakpointKeys，
+    // 宿主直接调方法，不走这条 C ABI）。
     // 把梯形图源程序 JSON 编译为 IR JSON（ops + 符号表），供 Runtime（无 Qt）解释执行。
     // cycleUs 为扫描周期（微秒），<=0 时使用 JSON 内的 Cycle 值，仍无效则取 1000。
     // varTypes：见文件头的 LdVarTypeTable（REAL 操作数的类型来源），nullptr = 老行为。

@@ -180,5 +180,7 @@ void DeviceRepositoryDialog::uninstall()
 void DeviceRepositoryDialog::setStatus(const QString& text, bool error)
 {
     m_status->setText(text);
-    m_status->setStyleSheet(error ? QStringLiteral("color:#b00020;") : QString());
+    const bool dark = palette().color(QPalette::Window).lightness() < 128;
+    m_status->setStyleSheet(error ? QString::fromLatin1(dark ? "color:#f28b82;" : "color:#b00020;")
+                                  : QString());
 }

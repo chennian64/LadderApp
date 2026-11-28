@@ -23,7 +23,7 @@
 
 namespace {
 
-enum Role { RoleId = Qt::UserRole, RoleDefaultExpand = Qt::UserRole + 1 };
+enum Role { RoleId = Qt::UserRole, RoleDefaultExpand = Qt::UserRole + 1, RoleLangTag = Qt::UserRole + 2 };
 
 //-----------------------------------------------------------------------------
 // 工具箱树：支持把 LD 指令拖到梯形图画布（CODESYS 式）。
@@ -43,11 +43,13 @@ protected:
         QTreeWidgetItem* it = currentItem();
         if (it == nullptr) return;
         const QString id = it->data(0, RoleId).toString();
-        // LD / SFC / CFC elements are all draggable (same payload mime; the landing canvas claims its own
-        // prefix). pou:/fbd:/st: entries with double-click routing only still don't drag.
+        // LD / FBD / SFC / CFC / POU elements are draggable (same payload mime; the landing canvas claims
+        // its own prefix). st: text snippets stay double-click only.
         if (!id.startsWith(QStringLiteral("ld:")) &&
+            !id.startsWith(QStringLiteral("fbd:")) &&
             !id.startsWith(QStringLiteral("sfc:")) &&
-            !id.startsWith(QStringLiteral("cfc:"))) return;
+            !id.startsWith(QStringLiteral("cfc:")) &&
+            !id.startsWith(QStringLiteral("pou:"))) return;
         auto* mime = new QMimeData;
         mime->setData(QLatin1String(LdMime()), id.toUtf8());
         auto* drag = new QDrag(this);
@@ -581,6 +583,7 @@ void ToolboxWidget::buildTree()
     basic->setIcon(0, AppIcons::Get(QStringLiteral("basic")));
     basic->setFirstColumnSpanned(true);
     basic->setData(0, RoleDefaultExpand, true);
+    basic->setData(0, RoleLangTag, QStringLiteral("basic"));
 
     auto addGroup = [this](QTreeWidgetItem* parent, const QString& title,
                            const char* iconKey, bool defaultExpand = false) {
@@ -601,6 +604,7 @@ void ToolboxWidget::buildTree()
 
     // ---- 基本指令：分组名与顺序对齐汇川 AutoShop 工具箱 ----
     auto* rung = addGroup(basic, tr("梯形图元素"), "ld_rung", true);
+    rung->setData(0, RoleLangTag, QStringLiteral("ld"));
     for (const auto& it : kLdRung) addLd(rung, it);
     auto* bit = addGroup(basic, tr("位逻辑运算"), "bit");
     for (const auto& it : kLdBit) addLd(bit, it);
@@ -643,6 +647,7 @@ void ToolboxWidget::buildTree()
     // cannot compile; an entry that never lands is worse than no entry (tick "jump" in the transition
     // dialog instead).
     auto* sfc = addGroup(basic, tr("SFC 元素"), "basic");
+    sfc->setData(0, RoleLangTag, QStringLiteral("sfc"));
     const auto addSfc = [this](QTreeWidgetItem* parent, const QString& name,
                                const QString& role, const QString& tip) {
         auto* leaf = new QTreeWidgetItem(parent, {name});
@@ -764,6 +769,7 @@ void ToolboxWidget::buildTree()
     fbd->setIcon(0, AppIcons::Get(QStringLiteral("fbd")));
     fbd->setFirstColumnSpanned(true);
     fbd->setData(0, RoleDefaultExpand, false);
+    fbd->setData(0, RoleLangTag, QStringLiteral("fbd"));
     for (const auto& b : kFbdBlocks) {
         auto* leaf = new QTreeWidgetItem(fbd, {QObject::tr(b.name), QStringLiteral("FBD")});
         leaf->setIcon(0, AppIcons::Get(QLatin1String(b.icon)));
@@ -784,6 +790,7 @@ void ToolboxWidget::buildTree()
     cfc->setIcon(0, AppIcons::Get(QStringLiteral("cfc")));
     cfc->setFirstColumnSpanned(true);
     cfc->setData(0, RoleDefaultExpand, false);
+    cfc->setData(0, RoleLangTag, QStringLiteral("cfc"));
     // 鼠标工具三项置顶（对侧实机工具箱头三项也是它们）：指针 / 输入引脚 / 输出引脚。
     // 它们不落元件，只切换画布的"下一次点击"语义（见 CfcEditor::SetTool）。
     for (const auto& t : kCfcTools) {
@@ -804,6 +811,7 @@ void ToolboxWidget::buildTree()
     st->setIcon(0, AppIcons::Get(QStringLiteral("st")));
     st->setFirstColumnSpanned(true);
     st->setData(0, RoleDefaultExpand, false);
+    st->setData(0, RoleLangTag, QStringLiteral("st"));
     for (const auto& s : kStSnippets) {
         auto* leaf = new QTreeWidgetItem(st, {QObject::tr(s.name), QStringLiteral("ST")});
         leaf->setIcon(0, AppIcons::Get(QStringLiteral("st")));
@@ -899,4 +907,66 @@ void ToolboxWidget::applyFilter(const QString& text)
     };
     for (int i = 0; i < m_tree->topLevelItemCount(); ++i)
         filter(m_tree->topLevelItem(i));
+    if (!searching && !m_activeLang.isEmpty())
+        applyActiveLanguage();
+}
+
+void ToolboxWidget::SetActiveLanguage(const QString& lang)
+{
+    const QString norm = lang.trimmed().toLower();
+    if (norm == m_activeLang) return;
+    m_activeLang = norm;
+    if (m_search != nullptr && !m_search->text().trimmed().isEmpty()) return;
+    applyActiveLanguage();
+}
+
+void ToolboxWidget::applyActiveLanguage()
+{
+    if (m_tree == nullptr || m_activeLang.isEmpty()) return;
+    const QString target = (m_activeLang == QLatin1String("il"))
+                               ? QStringLiteral("st")
+                               : m_activeLang;
+    QTreeWidgetItem* focusItem = nullptr;
+    for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem* top = m_tree->topLevelItem(i);
+        const QString tag = top->data(0, RoleLangTag).toString();
+        if (tag == QLatin1String("basic")) {
+            const bool wantBasic = (target == QLatin1String("ld") ||
+                                    target == QLatin1String("sfc"));
+            top->setExpanded(wantBasic);
+            for (int c = 0; c < top->childCount(); ++c) {
+                QTreeWidgetItem* sub = top->child(c);
+                const QString stag = sub->data(0, RoleLangTag).toString();
+                if (target == QLatin1String("sfc")) {
+                    const bool isSfc = (stag == QLatin1String("sfc"));
+                    sub->setExpanded(isSfc);
+                    if (isSfc) focusItem = sub;
+                } else if (target == QLatin1String("ld")) {
+                    const bool isLd = (stag == QLatin1String("ld"));
+                    sub->setExpanded(isLd);
+                    if (isLd) focusItem = sub;
+                } else {
+                    sub->setExpanded(false);
+                }
+            }
+        } else if (!tag.isEmpty()) {
+            const bool match = (tag == target);
+            top->setExpanded(match);
+            if (match) focusItem = top;
+        } else {
+            top->setExpanded(false);
+        }
+    }
+    if (focusItem != nullptr)
+        m_tree->scrollToItem(focusItem, QAbstractItemView::PositionAtTop);
+}
+
+void ToolboxWidget::RetuneIcons()
+{
+    if (m_tree == nullptr) return;
+    const QString curFilter = m_search != nullptr ? m_search->text() : QString();
+    m_tree->clear();
+    buildTree();
+    if (!curFilter.isEmpty()) applyFilter(curFilter);
+    else if (!m_activeLang.isEmpty()) applyActiveLanguage();
 }

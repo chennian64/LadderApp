@@ -11,6 +11,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -181,6 +182,7 @@ void EtherCatMonitor::buildControlBar(QWidget* host)
     m_fake->setToolTip(tr("无硬件时用虚拟从站跑（连接前可改）"));
     m_fake->setChecked(true);
     m_connectBtn = new QPushButton(tr("连接"), host);
+    m_connectBtn->setObjectName(QStringLiteral("accentButton"));
 
     m_runBtn = new QPushButton(tr("运行"), host);
     m_pauseBtn = new QPushButton(tr("暂停"), host);
@@ -197,17 +199,18 @@ void EtherCatMonitor::buildControlBar(QWidget* host)
     m_applyBtn->setEnabled(false);
 
     m_state = new QLabel(tr("未连接"), host);
-    m_state->setObjectName(QStringLiteral("hintLabel"));
+    m_state->setObjectName(QStringLiteral("runStateBadge"));
+    m_state->setProperty("state", QStringLiteral("disconnected"));
 
     auto* ctrl = new QHBoxLayout(host);
-    ctrl->setContentsMargins(4, 0, 4, 0);
-    ctrl->setSpacing(4);
+    ctrl->setContentsMargins(6, 2, 6, 2);
+    ctrl->setSpacing(6);
     ctrl->addWidget(new QLabel(tr("网卡"), host));
     ctrl->addWidget(m_adapter, 2);
     ctrl->addWidget(m_refreshBtn);
     ctrl->addWidget(m_fake);
     ctrl->addWidget(m_connectBtn);
-    ctrl->addSpacing(8);
+    ctrl->addSpacing(10);
     ctrl->addWidget(m_runBtn);
     ctrl->addWidget(m_pauseBtn);
     ctrl->addWidget(m_stopBtn);
@@ -471,6 +474,11 @@ void EtherCatMonitor::doDisconnect()
     m_hasPending = false;
     updateControls();
     m_state->setText(tr("未连接"));
+    if (m_state->property("state").toString() != QLatin1String("disconnected")) {
+        m_state->setProperty("state", QStringLiteral("disconnected"));
+        m_state->style()->unpolish(m_state);
+        m_state->style()->polish(m_state);
+    }
     emit connectionChanged(false);
     emit varsUpdated({}, {});  // 清空 LD/ST 编辑器的运行值芯片
 }
@@ -617,11 +625,21 @@ void EtherCatMonitor::poll()
                                                    radix));
     }
 
-    // 状态行
+    // 状态行 + 现代状态徽章联动
+    const auto st = m_engine->State();
     m_state->setText(tr("%1 · 周期 %2 μs · %3")
-                         .arg(StateText(m_engine->State()))
+                         .arg(StateText(st))
                          .arg(m_engine->EffectiveCycleUs())
                          .arg(m_engine->FakeMode() ? tr("模拟模式") : tr("真实网卡")));
+    const QString stateProp =
+        (st == ladderapp::rt::RunState::Running) ? QStringLiteral("running")
+        : (st == ladderapp::rt::RunState::Paused) ? QStringLiteral("paused")
+                                                  : QStringLiteral("stopped");
+    if (m_state->property("state").toString() != stateProp) {
+        m_state->setProperty("state", stateProp);
+        m_state->style()->unpolish(m_state);
+        m_state->style()->polish(m_state);
+    }
 
     // 广播给 LD/ST 编辑器（运行值芯片）与各 POU 声明表（监控态「值」列）；
     // 同帧快照保证各视图显示一致

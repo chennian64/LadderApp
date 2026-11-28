@@ -18395,8 +18395,8 @@ Double-click: insert an operation box on the LD page, insert call text on the ST
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="806" />
-        <source>执行块与运算块在本梯级模型里是同一种元素</source>
-        <translation>An execution box and an operation box are the same kind of element in this rung model</translation>
+        <source>执行块的 ST 编译尚未接入，暂不可插入</source>
+        <translation>EXEC block insertion is disabled until its ST code is wired into the compiler</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/maincontrols.cpp" line="807" />
@@ -24810,6 +24810,11 @@ Elements that reference it and page backgrounds are cleared as well.</translatio
         <location filename="../../third_party/ladder/intcode.cpp" line="2703" />
         <source>Jump '%s' and its label are on different nesting levels; put the label on its own rung.</source>
         <translation>Jump '%s' and its label are on different nesting levels; put the label on its own rung.</translation>
+    </message>
+    <message>
+        <location filename="../../third_party/ladder/intcode.cpp" line="2680" />
+        <source>执行块（EXEC）的 ST 代码还没接入编译：请先改用 ST_CALL 盒调用一个 ST 程序，或删除该元件。</source>
+        <translation>The EXEC block's ST code is not wired into the compiler yet: use an ST_CALL box to call an ST program, or delete this element.</translation>
     </message>
     <message>
         <location filename="../../third_party/ladder/iolist.cpp" line="561" />

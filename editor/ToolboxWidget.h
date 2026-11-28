@@ -31,13 +31,21 @@ public:
     // ST 片段文本查询（st:<片段名> -> 源码文本；未知名返回空）
     static QString StSnippet(const QString& name);
 
+    // 切换深浅主题后按新墨线色重建树图标
+    void RetuneIcons();
+
+    // 随当前编辑页签语言自动展开对应分组、折叠无关语言分组（搜索中不干扰）
+    void SetActiveLanguage(const QString& lang);
+
 signals:
     void insertRequested(const QString& id);
 
 private:
     void buildTree();
     void applyFilter(const QString& text);
+    void applyActiveLanguage();
 
     QTreeWidget* m_tree{nullptr};
     QLineEdit* m_search{nullptr};
+    QString m_activeLang;
 };

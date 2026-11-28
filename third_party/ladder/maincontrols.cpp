@@ -290,8 +290,38 @@ void MainControl::changeEvent(QEvent* event)
 // 对话框与菜单插入逻辑只读。
 //-----------------------------------------------------------------------------
 static QList<StCallPouInfo> _stCallCatalog;
-void EditorServices::SetStCallCatalog(const QList<StCallPouInfo>& cat) { _stCallCatalog = cat; }
+static unsigned long long _stCallCatalogGen = 0;
+static unsigned long long _stCallCatalogPins = 0;
+
+// 只看布局/绘制会读的那几列（InsnBoxSpec → StCallPins）：POU 名 + 三组引脚名。
+// params/doc/callable 只喂对话框，变了不必让布局作废。
+static unsigned long long StCallPinsFingerprint(const QList<StCallPouInfo>& cat)
+{
+    unsigned long long h = 1469598103934665603ULL;
+    auto mix = [&h](unsigned v) { h ^= v; h *= 1099511628211ULL; };
+    auto mixStr = [&mix](const QString& s) {
+        for(QChar c : s) mix((unsigned)c.unicode());
+        mix(0xFFFFu);   // 分隔符：{"ab","c"} 与 {"a","bc"} 不能同值
+    };
+    for(const StCallPouInfo& i : cat) {
+        mixStr(i.name);
+        for(const QString& p : i.inputs)  mixStr(p);
+        mix(0x1111u);
+        for(const QString& p : i.outputs) mixStr(p);
+        mix(0x2222u);
+        for(const QString& p : i.inOuts)  mixStr(p);
+        mix(0x3333u);
+    }
+    return h;
+}
+
+void EditorServices::SetStCallCatalog(const QList<StCallPouInfo>& cat) {
+    _stCallCatalog = cat;
+    const unsigned long long pins = StCallPinsFingerprint(cat);
+    if(pins != _stCallCatalogPins) { _stCallCatalogPins = pins; ++_stCallCatalogGen; }
+}
 QList<StCallPouInfo> EditorServices::GetStCallCatalog() { return _stCallCatalog; }
+unsigned long long EditorServices::StCallCatalogGen() { return _stCallCatalogGen; }
 // 输入助手的跨 DLL 出口（见 maincontrols.h 同名声明的注释）
 bool EditorServices::ShowInsertAssistant(const QList<StCallPouInfo>& cat,
                                          StCallPouInfo* out, QWidget* parent) {
@@ -430,6 +460,37 @@ void EditorServices::MonitorValueDoubleClicked(const QString& name)
 {
     if(_monitorValueFn != nullptr && !name.isEmpty())
         _monitorValueFn(name.toUtf8().constData(), _monitorValueCtx);
+}
+// 批BO：在线画布「单步到此」的宿主钩子。进程级一份（与上面两条钩子同形）：
+// 落点属于"当前那一页"，宿主按活动页签去认 POU，不需要每页各注一个钩子。
+static EditorServices::ElementStepToFn _elementStepToFn = nullptr;
+static void* _elementStepToCtx = nullptr;
+void EditorServices::SetElementStepToHook(ElementStepToFn fn, void* ctx)
+{
+    _elementStepToFn = fn;
+    _elementStepToCtx = ctx;
+}
+bool EditorServices::HasElementStepToHook()
+{
+    return _elementStepToFn != nullptr;
+}
+void EditorServices::RequestElementStepTo(const QString& key)
+{
+    if(_elementStepToFn != nullptr && !key.isEmpty())
+        _elementStepToFn(key.toUtf8().constData(), _elementStepToCtx);
+}
+// 批BR：断点集变更通知（宿主据此重算汇总表/重新下发设备断点）。进程级一份，与上面
+// 三条钩子同形 —— 断点属于"当前那一页"，宿主按活动页签认 POU。
+static EditorServices::BpChangedFn _bpChangedFn = nullptr;
+static void* _bpChangedCtx = nullptr;
+void EditorServices::SetBreakpointChangedHook(BpChangedFn fn, void* ctx)
+{
+    _bpChangedFn = fn;
+    _bpChangedCtx = ctx;
+}
+void EditorServices::NotifyBreakpointsChanged()
+{
+    if(_bpChangedFn != nullptr) _bpChangedFn(_bpChangedCtx);
 }
 //-----------------------------------------------------------------------------
 // Create the top-level menu bar for the main window. Mostly static, but we
@@ -879,8 +940,11 @@ void MainControl::BuildLdFbdMenu()
        QObject::tr("并联支路用“插入分支/并联触点”"), QKeySequence(QStringLiteral("Ctrl+Shift+N")), "m_par_box");
     no(QObject::tr("Insert Parallel EnEn Box Below"),
        QObject::tr("同上"), N, "m_par_box");
-    no(QObject::tr("Insert Execution Box"),
-       QObject::tr("执行块与运算块在本梯级模型里是同一种元素"), QKeySequence(QStringLiteral("Ctrl+Shift+X")), "m_exec_box");
+    // 批BP：执行块的盒内 ST 已接上编译 —— 产码发描述 Op，宿主在**存盘前**就把它铺开
+    // （BuildPou 与 recompileLdIr 共用同一个展开入口；设备侧只吃存盘的 pou.ir.ops，
+    // 装载期不重编，所以展开必须落在存盘那一份上）。放回可用，快捷键沿用预留的 Ctrl+Shift+X。
+    ok(QObject::tr("Insert Execution Box"), MNU_INSERT_EXEC_BOX,
+       QKeySequence(QStringLiteral("Ctrl+Shift+X")), "m_exec_box");
     ok(QObject::tr("Add Input"), MNU_ST_CALL_ADD_INPUT, QKeySequence(QStringLiteral("Ctrl+Q")), "m_box_in");
     LdFbdMenu->addSeparator();
 
@@ -2208,7 +2272,10 @@ void MainControl::GotoBookmark(BOOL backward)
 void MainControl::ToggleBreakpointAtRung(int atRung)
 {
     _thisControl = this;
-    if(IsSimulate() || IsMonitor()) return;
+    // 批BR：在线（监视）态受理。断点是"那台在线应用"的属性，不是源码编辑：
+    // CODESYS 的断点表挂在 onlineApplication 上（BPMgr.GetBreakpoints(online…)），
+    // 我方 FBD/SFC/CFC 三张画布也一直允许，工具条提示语写的就是"画布上按 F9 是切换断点"。
+    if(IsSimulate()) return;
     // B-4: element level first. With a non-comment element under the cursor
     // F9 toggles its own breakpoint (CODESYS BreakPointList is keyed by the
     // element); with nothing selectable it falls back to the rung-level flag.
@@ -2219,12 +2286,15 @@ void MainControl::ToggleBreakpointAtRung(int atRung)
         _circuit->ToggleRungBreakpoint(atRung);
     // 断点集变了：若仿真在跑，命中表下一轮重编/重载时刷新；编辑态下只重画
     _drawWindow->repaint();
+    // 批BR：宿主那一份必须跟着走 —— LD 断点不落工程文件，宿主没有第二条路知道它变了
+    // （汇总表重算 + 本机会话换命中表 + 设备会话重新折 (seg,pc) 下发）
+    EditorServices::NotifyBreakpointsChanged();
 }
 
 void MainControl::ToggleBreakpointOff(int atRung)
 {
     _thisControl = this;
-    if(IsSimulate() || IsMonitor()) return;
+    if(IsSimulate()) return;
     // 与 F9 同一条优先链：元素禁个元素的，没有选中的可断元素就禁梯级的。
     // Circuit 侧对"没打上断点"的情形一律不动（不制造中间态）。
     ElemLeaf *sel = _circuit->GetSelected();
@@ -2233,6 +2303,19 @@ void MainControl::ToggleBreakpointOff(int atRung)
     else
         _circuit->ToggleRungBreakpointOff(atRung);
     _drawWindow->repaint();
+    EditorServices::NotifyBreakpointsChanged();
+}
+
+void MainControl::ToggleBreakpointForElement(ElemLeaf *leaf)
+{
+    _thisControl = this;
+    // 在线只读态的右键「切换断点」：落点就是命中的那一枚，不借用"当前选中"
+    // （只读态下选中态随时会被在线刷新冲掉，借它就等于按到别处）。
+    if(leaf == nullptr || IsSimulate()) return;
+    if(_circuit->LeafWhichOf(leaf) == ELEM_COMMENT) return;   // 注释元件不断
+    _circuit->ToggleElementBreakpoint(leaf);
+    _drawWindow->repaint();
+    EditorServices::NotifyBreakpointsChanged();
 }
 
 void MainControl::ClearBookmarks()
@@ -2433,6 +2516,7 @@ void MainControl::OpenDialog(void)
 void MainControl::ProgramChanged(void)
 {
     ProgramChangedNotSaved = TRUEQ;
+    if(_circuit != nullptr) _circuit->BumpEditGen();
     UpdateMainWindowTitleBar();
     GenerateIoListDontLoseSelection();
     // Canvas refresh belongs here too: menu/toolbar paths repaint at their own
@@ -2824,10 +2908,13 @@ bool MainControl::ContactOnPinSelection(BOOL negated, BOOL rising, BOOL falling)
     ElemLeaf *box = nullptr;
     int row = -1;
     _drawWindow->GetPinSelection(&box, &row);
+    const unsigned pinGen = _drawWindow->PinSelectionStructGen();
     // 与画布 Ctrl+K 同序：先摘线/引脚选中（模型一重建它们就是悬垂指针），
-    // 再做转换
+    // 并做结构世代 + ContainsLeaf 双重校验，再做转换
     _drawWindow->ClearPinSelection();
     _drawWindow->ClearWireSelection();
+    if(_circuit == nullptr || _circuit->StructGen() != pinGen ||
+       !_circuit->ContainsLeaf(box)) return false;
     // 引脚选中成立就认定"对这条引脚操作"：转换失败（Circuit 层已弹过错误）
     // 也算已处理，不再回落到光标插入 —— 那是用户没有要求的另一个动作。
     AddBoxInputBranch(box, row, negated, rising, falling);
@@ -2875,6 +2962,53 @@ BOOL MainControl::HighlightElement(int rung, const char *path)
     _circuit->RequestSelectByPath(rung, path);
     if(_drawWindow != nullptr) _drawWindow->update();
     return TRUEQ;
+}
+//-----------------------------------------------------------------------------
+// 批BO：画布上已启用的断点 -> key 清单。key 不在这儿拼：唯一的拼法是
+// circuit.cpp 的 LdCollectBreakpointKeys，产码侧（intcode 的 opOwners）与这里读的是
+// 同一棵树上的同一批字符串，所以"画布打了点"与"设备停在一条 Op 上"必然指向同一枚
+// 元件。禁用的（breakpointOff）留画布、不进清单。
+//-----------------------------------------------------------------------------
+QStringList MainControl::BreakpointKeys() const
+{
+    QStringList out;
+    if(_plc == nullptr) return out;
+    std::vector<LdBpKey> keys;
+    LdCollectBreakpointKeys(_plc, &keys);
+    for(const LdBpKey& k : keys) {
+        if(k.leaf != nullptr) {
+            if(!k.leaf->breakpoint || k.leaf->breakpointOff) continue;
+        } else {
+            ElemSubcktSeries *s = (k.rung >= 0 && k.rung < _plc->numRungs)
+                                    ? _plc->rungs[k.rung] : nullptr;
+            if(s == nullptr || !s->breakpoint || s->breakpointOff) continue;
+        }
+        out << QString::fromUtf8(k.key.c_str());
+    }
+    return out;
+}
+BOOL MainControl::HighlightBreakpointKey(const QString &key)
+{
+    // "R<1起级号>[/<容器下标链>]"。没有链（梯级级）就落在本级第一个真实元件上，
+    // 与 HighlightElement(r, "") 同口径。
+    const QString t = key.trimmed();
+    if(t.size() < 2 || t[0] != QLatin1Char('R')) return FALSEQ;
+    const int slash = t.indexOf(QLatin1Char('/'));
+    const QString rungText = (slash < 0) ? t.mid(1) : t.mid(1, slash - 1);
+    const QString pathText = (slash < 0) ? QString() : t.mid(slash + 1);
+    bool ok = false;
+    const int rung = rungText.toInt(&ok) - 1;
+    if(!ok || rung < 0) return FALSEQ;
+    return HighlightElement(rung, pathText.toUtf8().constData());
+}
+QString MainControl::BreakpointKeyOf(const ElemLeaf *leaf) const
+{
+    if(_plc == nullptr || leaf == nullptr) return QString();
+    std::vector<LdBpKey> keys;
+    LdCollectBreakpointKeys(_plc, &keys);
+    for(const LdBpKey& k : keys)
+        if(k.leaf == leaf) return QString::fromUtf8(k.key.c_str());
+    return QString();   // 这枚元件没有身份（注释/占位/填充，或不在任何梯级里）
 }
 void MainControl::ProcessMenu(int code)
 {
@@ -3024,6 +3158,10 @@ void MainControl::ProcessMenu(int code)
 
         case MNU_INSERT_CONV:
             CHANGING_PROGRAM(_circuit->AddConv())
+            break;
+
+        case MNU_INSERT_EXEC_BOX:
+            CHANGING_PROGRAM(_circuit->AddExecBox())
             break;
 
         {
@@ -3205,13 +3343,18 @@ cmp:
 
         // 断点（CODESYS Debug 菜单）：切换 = F9 同款链路；禁用 = Enable/Disable
         // Breakpoint。两条都不走撤销栈（断点标记在 undo 之外，与书签同契约）。
+        // 批BR：在线（监视）态**照旧受理**。断点属于"那台在线的应用"而不是源码：
+        // CODESYS 的断点表就挂在 onlineApplication 上（BPMgr.GetBreakpoints(online…)，
+        // CFC 的 ForceValueAction 也是在已登录的应用上 CreateBreakpoint），在线设断点
+        // 是常规动作；我方 FBD/SFC/CFC 三张画布一直允许，工具条提示语也写着
+        // "画布上按 F9 是切换断点"。只有本机仿真态另说（它自己那套命中表）。
         case MNU_BREAKPOINT_TOGGLE:
-            if(IsSimulate() || IsMonitor()) break;
+            if(IsSimulate()) break;
             ToggleBreakpointAtRung();
             break;
 
         case MNU_BREAKPOINT_DISABLE:
-            if(IsSimulate() || IsMonitor()) break;
+            if(IsSimulate()) break;
             ToggleBreakpointOff();
             break;
 

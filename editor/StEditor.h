@@ -77,6 +77,10 @@ signals:
     void pauseLineChanged(int line);
     // 右键「运行到光标」：以右键处的光标行为准（一次性断点 + 继续，逻辑在宿主）
     void runToCursorRequested();
+    // 转到定义（F12 / 右键）：以光标下标识符为准，交由宿主定位声明/POU/TYPE
+    void goToDefinitionRequested(const QString& ident);
+    // 查找交叉引用（右键）：以光标下标识符为准，交给宿主打开交叉引用表
+    void findReferencesRequested(const QString& ident);
     // 用户敲完一个标识符（word = 原文，line/col = 0 基文档位置）
     void wordCommitted(const QString& word, int line, int col);
 
@@ -95,13 +99,11 @@ private slots:
 private:
     void ApplyEnvironment();   // 套用 EditorSettings 的字体/缩进/换行（含行号栏刷新）
     void updatePauseHighlight();
-    void updateCompleter(bool dotTriggered);
+    void updateCompleter(bool dotTriggered, bool autoTriggered = false);
     void lineBeforeCursor(QString* word, int* dotPos) const;  // 光标前词与点位置
-    // 运行值芯片：以"占真实宽度的正文"形式插进源码（CODESYS 在线式），
-    // 后面的源码字符被整体右移，绝不覆盖任何字符。
-    static void BuildLiveText(const QString& source,               // 从基线生成插芯片正文
-                              const QMap<QString, QString>& values,
-                              QString* out, QVector<QPair<int, int>>* spans);
+    QString identAtCursor(const QTextCursor& cursor) const;
+    bool isInsideCommentOrString(int pos) const;
+    void toggleLineComment();
     // 光标左侧的词是否"已敲完"（刚敲了分隔符/回车，或焦点将失），是则抛出
     void notifyWordCommitted(const QString& separator);
 
@@ -109,10 +111,7 @@ private:
     QSet<int> m_breakpoints;      // 1 基文档行
     bool m_breakpointsEnabled{true};
     int m_pauseLine{0};           // 0=无
-    QMap<QString, QString> m_liveValues;    // 在线监控快照（名称→已格式化文本；空=不显示）
-    bool m_monitoring{false};     // 是否处于在线监控（正文里插着芯片）
-    QString m_sourceText;         // 监控开始前的原始源码（每帧重建的基线）
-    QVector<QPair<int, int>> m_chipSpans;   // 芯片段在正文里的 [start,end) 区间
+    QMap<QString, QString> m_liveValues;    // 在线监控快照（小写名→已格式化文本；空=不显示）
 
     QCompleter* m_completer{nullptr};
     QStringListModel* m_model{nullptr};

@@ -1,4 +1,5 @@
 #include "FindReplaceDialog.h"
+#include "Theme.h"
 
 #include "maincontrols.h"   // LD 图形页目标：LdFind / LdReplace*
 
@@ -142,11 +143,17 @@ void FindReplaceDialog::SetLdTarget(MainControl* ld)
 bool FindReplaceDialog::Open(bool replaceMode)
 {
     if (m_edit == nullptr && m_ld == nullptr) return false;
-    m_replaceMode = replaceMode;
-    m_repl->setEnabled(replaceMode);
-    m_replBtn->setEnabled(replaceMode);
-    m_replAllBtn->setEnabled(replaceMode);
+    const bool readOnly =
+        (m_edit != nullptr && m_edit->isReadOnly()) ||
+        (m_ld != nullptr && (m_ld->IsMonitor() || m_ld->IsSimulate()));
+    const bool allowReplace = replaceMode && !readOnly;
+    m_replaceMode = allowReplace;
+    m_repl->setEnabled(allowReplace);
+    m_replBtn->setEnabled(allowReplace);
+    m_replAllBtn->setEnabled(allowReplace);
     m_result->clear();
+    if (replaceMode && readOnly)
+        say(tr("当前页面处于只读/运行态，仅支持查找，不可替换"), true);
     // 选中了文本就拿它当查找词：在代码里选中一个变量名再按 Ctrl+F，
     // 期望是"找这个名字"，而不是弹出一个空框让人重打一遍。
     // LD 目标没有文本选区可读，跳过预填。
@@ -206,7 +213,10 @@ QTextCursor FindReplaceDialog::FindOne(QTextDocument* doc, const QString& term,
 void FindReplaceDialog::say(const QString& text, bool warn)
 {
     m_result->setText(text);
-    m_result->setStyleSheet(warn ? QStringLiteral("color:#e5c07b;") : QString());
+    m_result->setStyleSheet(
+        warn ? QStringLiteral("color:%1; font-weight:600;")
+                   .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Warning))
+             : QString());
 }
 
 void FindReplaceDialog::findNext() { doFind(false); }
@@ -266,6 +276,10 @@ void FindReplaceDialog::replaceOne()
     if (term.isEmpty()) { say(tr("查找内容为空")); return; }
 
     if (MainControl* ld = m_ld.data()) {
+        if (ld->IsMonitor() || ld->IsSimulate()) {
+            say(tr("运行/监视态下不可替换梯形图操作数"), true);
+            return;
+        }
         // LD："替换" = 推进游标到下一处命中并当场改写（图形页没有文本选区，
         // "看到才换"的口径落不了地）；-1 = 没有命中，0 = 命中但不可写
         const int r = ld->LdReplaceOne(term, m_repl->text(),
@@ -281,15 +295,25 @@ void FindReplaceDialog::replaceOne()
 
     QPlainTextEdit* ed = m_edit.data();
     if (ed == nullptr) { say(tr("当前页没有可替换的文本"), true); return; }
+    if (ed->isReadOnly()) { say(tr("当前文档处于只读状态，不可替换"), true); return; }
 
     const QTextCursor cur = ed->textCursor();
-    // 当前选区就是命中项 -> 就地替换；否则只定位不替换（免得把用户没看到的
-    // 一处悄悄改掉）
-    if (cur.hasSelection() && cur.selectedText() == term) {
-        QTextCursor c = cur;
-        c.insertText(m_repl->text());
-        ed->setTextCursor(c);
-        say(tr("已替换 1 处"));
+    // 当前选区按当前匹配选项（大小写/全字/正则）恰好是命中项 -> 就地替换；
+    // 否则只定位不替换（免得把用户没看到的一处悄悄改掉）
+    if (cur.hasSelection()) {
+        QTextCursor probe(ed->document());
+        probe.setPosition(cur.selectionStart());
+        bool badRegex = false;
+        const QTextCursor hit = FindOne(ed->document(), term, probe, false, &badRegex);
+        if (badRegex) { say(tr("查找内容不是合法正则表达式"), true); return; }
+        if (!hit.isNull() &&
+            hit.selectionStart() == cur.selectionStart() &&
+            hit.selectionEnd() == cur.selectionEnd()) {
+            QTextCursor c = cur;
+            c.insertText(m_repl->text());
+            ed->setTextCursor(c);
+            say(tr("已替换 1 处"));
+        }
     }
     doFind(false);
 }
@@ -300,6 +324,10 @@ void FindReplaceDialog::replaceAll()
     if (term.isEmpty()) { say(tr("查找内容为空")); return; }
 
     if (MainControl* ld = m_ld.data()) {
+        if (ld->IsMonitor() || ld->IsSimulate()) {
+            say(tr("运行/监视态下不可替换梯形图操作数"), true);
+            return;
+        }
         // LD 的全替换走实参表遍历（不支持正则——字段文本改写是字面替换）；
         // 勾着正则时明说，别让人以为正则生效了
         if (m_regex->isChecked()) {
@@ -317,6 +345,7 @@ void FindReplaceDialog::replaceAll()
 
     QPlainTextEdit* ed = m_edit.data();
     if (ed == nullptr) { say(tr("当前页没有可替换的文本"), true); return; }
+    if (ed->isReadOnly()) { say(tr("当前文档处于只读状态，不可替换"), true); return; }
 
     QTextDocument* doc = ed->document();
     const QString repl = m_repl->text();

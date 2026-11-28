@@ -393,15 +393,20 @@ void MemoryPanel::refreshCards() {
         m_cards[a].used->setText(tr("已用 %1").arg(B(u.usedBytes)));
         m_cards[a].free->setText(tr("可用 %1").arg(B(u.freeBytes)));
         m_cards[a].bar->setValue(u.percent);
-        // 使用率越高越显眼：不弹窗打断，只把进度条点亮（快满了要看得出来）
+        // 使用率越高越显眼：保留柔和底轨，仅高亮进度块，深浅主题下均保证文字与进度边界清晰
+        const bool dark = palette().color(QPalette::Window).lightness() < 128;
         if (u.percent >= 90) {
-            m_cards[a].bar->setStyleSheet(QStringLiteral(
-                "QProgressBar{background:#c0392b;}QProgressBar::chunk{background:#e74c3c;}"));
-            m_cards[a].percent->setStyleSheet(QStringLiteral("color:#e74c3c;font-weight:600;"));
+            m_cards[a].bar->setStyleSheet(QString::fromLatin1(
+                dark ? "QProgressBar{background:#3a2222;border-radius:3px;}QProgressBar::chunk{background:#e74c3c;border-radius:3px;}"
+                     : "QProgressBar{background:#f5d5d2;border-radius:3px;}QProgressBar::chunk{background:#d93025;border-radius:3px;}"));
+            m_cards[a].percent->setStyleSheet(QString::fromLatin1(
+                dark ? "color:#f28b82;font-weight:600;" : "color:#c5221f;font-weight:600;"));
         } else if (u.percent >= 70) {
-            m_cards[a].bar->setStyleSheet(QStringLiteral(
-                "QProgressBar{background:#e67e22;}QProgressBar::chunk{background:#f39c12;}"));
-            m_cards[a].percent->setStyleSheet(QStringLiteral("color:#f39c12;font-weight:600;"));
+            m_cards[a].bar->setStyleSheet(QString::fromLatin1(
+                dark ? "QProgressBar{background:#3a2e1d;border-radius:3px;}QProgressBar::chunk{background:#f39c12;border-radius:3px;}"
+                     : "QProgressBar{background:#f7e4c4;border-radius:3px;}QProgressBar::chunk{background:#d97706;border-radius:3px;}"));
+            m_cards[a].percent->setStyleSheet(QString::fromLatin1(
+                dark ? "color:#f7c04a;font-weight:600;" : "color:#b45309;font-weight:600;"));
         } else {
             m_cards[a].bar->setStyleSheet(QString());
             m_cards[a].percent->setStyleSheet(QString());

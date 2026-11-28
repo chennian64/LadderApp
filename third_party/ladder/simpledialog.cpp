@@ -31,6 +31,8 @@
 #include <QComboBox>
 #include <QCompleter>   // 操作数自动补全
 #include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QCheckBox>
 #include <vector>
 #include "maincontrols.h"
 
@@ -685,6 +687,78 @@ void Dialogs::ShowMoveDialog(char *dest, char *src)
         if(!IntUtil::IsNumber(src))
             EditorServices::AddDescription(src,descSBuf);
     }
+}
+
+// 执行块（CODESYS Execute Box）：一段自由 ST 文本。对侧把 snippet 存在盒子自己的
+// 实现对象里、用内嵌的 IEC 文本编辑器改（STSnippetEditor），没有形参表也没有
+// 实例名；我方用同一个形态，只是编辑器换成 QPlainTextEdit。
+BOOL Dialogs::ShowExecBoxDialog(ElemLeaf *l)
+{
+    if(l == nullptr) return FALSEQ;
+
+    BOOL RetVal = FALSEQ;
+    QDialog *dlg = UiPort::CreateWindowClient(QObject::tr("执行块（盒内 ST）"),
+                                              100, 100, 560, 420, nullptr);
+    dlg->setWindowTitle(QObject::tr("执行块（盒内 ST）"));
+    QGridLayout *grid = new QGridLayout(dlg);
+    QDialogButtonBox *ButtonBox = UiPort::MakeDialogButtons(dlg);
+    UiPort::NiceFont(dlg);
+
+    QLabel *hint = new QLabel(
+        QObject::tr("盒内 ST 在所在梯级供电时执行。可直接使用工程里的变量名，"
+                    "无需声明；需要局部变量时可在开头写 VAR … END_VAR。"),
+        dlg);
+    hint->setWordWrap(true);
+    UiPort::NiceFont(hint);
+
+    QPlainTextEdit *code = new QPlainTextEdit(dlg);
+    {
+        QFont mono = code->font();
+        mono.setFamily(QStringLiteral("Consolas"));
+        mono.setStyleHint(QFont::Monospace);
+        code->setFont(mono);
+    }
+    code->setLineWrapMode(QPlainTextEdit::NoWrap);
+    code->setPlainText(QString::fromUtf8(l->d.exec.code));
+    code->setMinimumHeight(240);
+
+    QCheckBox *en = new QCheckBox(
+        QObject::tr("带 EN/ENO 引脚（取消勾选 = CODESYS 的“无 EN/ENO”版本）"), dlg);
+    en->setChecked(l->d.exec.noEN == 0);
+
+    grid->addWidget(hint, 0, 0, 1, 2);
+    grid->addWidget(code, 1, 0, 1, 2);
+    grid->addWidget(en, 2, 0, 1, 2);
+    grid->addWidget(ButtonBox, 3, 0, 1, 2);
+    grid->setSpacing(4);
+
+    QObject::connect(ButtonBox, &QDialogButtonBox::accepted, dlg, [&] {
+        // 定长字段：超长一律拦住，不做静默截断（截断的 ST 可能语法仍合法，
+        // 只是少执行了后半段 —— 比报错危险得多）
+        if(code->toPlainText().toUtf8().size() >= EXEC_CODE_LEN) {
+            UiPort::MessageBoxQ(
+                QObject::tr("代码过长（上限 %1 字节）。请拆成多个执行块。")
+                    .arg(EXEC_CODE_LEN - 1),
+                QObject::tr("执行块"), MB_OKQ, MB_ICONWARNINGQ);
+            code->setFocus();
+            return;
+        }
+        dlg->accept();
+    });
+    QObject::connect(ButtonBox, SIGNAL(rejected()), dlg, SLOT(reject()));
+
+    UiPort::FitDialog(dlg, 560);
+    if(Dialogs::Exec(dlg) == QDialog::Accepted) {
+        const QByteArray utf8 = code->toPlainText().toUtf8();
+        CopyBack(l->d.exec.code, sizeof(l->d.exec.code), utf8.constData());
+        l->d.exec.noEN = en->isChecked() ? 0 : 1;
+        RetVal = TRUEQ;
+    }
+
+    delete dlg;
+    EditorServices::ProgramChanged();
+    EditorServices::NotifyOperandsCommitted();
+    return RetVal;
 }
 
 // RS 复位优先触发器：实例名 + SET/RESET 位输入实参 + Q 位输出变量

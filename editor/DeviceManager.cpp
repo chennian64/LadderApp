@@ -2,6 +2,7 @@
 // 交互约定：用户点击类操作失败弹框（requireOk）；连接后自动拉一遍只读数据；
 // 状态页 1s 轮询（GetState + GetVars），断开即停轮询并停用全部操作按钮。
 #include "DeviceManager.h"
+#include "Theme.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -117,25 +118,27 @@ QWidget* MakeIpRow(QWidget* parent, QSpinBox* out[4])
     return w;
 }
 
-// 运行状态 -> 中文 + 颜色
+// 运行状态 -> 中文 + 主题感知高对比度语义色
 void StyleState(QLabel* label, const QString& code)
 {
+    using ladderapp::SemanticRole;
     QString text;
-    QString color = QStringLiteral("#c8c8c8");
+    SemanticRole role = SemanticRole::Muted;
     if (code == QLatin1String("run")) {
         text = QObject::tr("运行中");
-        color = QStringLiteral("#4ec94e");
+        role = SemanticRole::Success;
     } else if (code == QLatin1String("pause")) {
         text = QObject::tr("已暂停");
-        color = QStringLiteral("#e8c04a");
+        role = SemanticRole::Warning;
     } else if (code == QLatin1String("stop")) {
         text = QObject::tr("已停止");
-        color = QStringLiteral("#e06c6c");
+        role = SemanticRole::Error;
     } else {
         text = QObject::tr("未知");
     }
     label->setText(text);
-    label->setStyleSheet(QStringLiteral("color:%1;font-weight:bold;").arg(color));
+    label->setStyleSheet(QStringLiteral("color:%1;font-weight:bold;")
+                             .arg(ladderapp::SemanticHex(role)));
 }
 
 QString UptimeText(qint64 ms)
@@ -229,15 +232,6 @@ DeviceManager::DeviceManager(QWidget* parent) : QWidget(parent)
     addNav(tr("用户和组"), buildUsersPage());
     addNav(tr("程序"), buildProgramPage());
     addNav(tr("源代码"), buildSourcePage());
-    addNav(tr("PLC shell"),
-           buildPlaceholderPage(
-               tr("PLC shell"),
-               tr("本产品有意不提供运行时命令行通道 —— 这是定下来的边界，不是待做项："
-                  "设备控制用「状态」页的运行/暂停/停止，变量读写用「强制」页，"
-                  "日志与故障码各用「日志」「故障诊断」页。"),
-               tr("要一个能敲命令的窗口，得先在协议里定一套命令语法与权限模型；"
-                  "现有五个页签已经覆盖现场常用动作，再开一条旁路只会多一份"
-                  "不受权限表约束的入口。")));
     addNav(tr("OPC UA"), buildOpcUaPage());
     addNav(tr("Modbus TCP"), buildModbusPage());
     addNav(tr("日志"), buildLogPage());
@@ -308,7 +302,8 @@ DeviceManager::DeviceManager(QWidget* parent) : QWidget(parent)
                                .arg(m_modbus.Port())
                                .arg(m_modbus.UnitId()));
         m_mbState->setStyleSheet(
-            QStringLiteral("color:#4ec94e;font-weight:bold;"));
+            QStringLiteral("color:%1;font-weight:bold;")
+                .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Success)));
         m_mbConnectBtn->setText(tr("断开"));
         m_mbReadBtn->setEnabled(true);    // 读写按钮跟 Modbus 直连状态（非 LA1）
         m_mbWriteBtn->setEnabled(true);
@@ -325,7 +320,8 @@ DeviceManager::DeviceManager(QWidget* parent) : QWidget(parent)
             [this](const QString& msg) {
                 m_mbState->setText(tr("失败：%1").arg(msg));
                 m_mbState->setStyleSheet(
-                    QStringLiteral("color:#e06c6c;font-weight:bold;"));
+                    QStringLiteral("color:%1;font-weight:bold;")
+                        .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Error)));
             });
 
     // ---- OPC UA 客户端生命周期（状态在 OPC UA 页）----
@@ -334,14 +330,16 @@ DeviceManager::DeviceManager(QWidget* parent) : QWidget(parent)
                 if (ok) {
                     m_uaState->setText(tr("已连接 %1").arg(m_opcUa.Endpoint()));
                     m_uaState->setStyleSheet(
-                        QStringLiteral("color:#4ec94e;font-weight:bold;"));
+                        QStringLiteral("color:%1;font-weight:bold;")
+                            .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Success)));
                     m_uaConnectBtn->setText(tr("断开"));
                     setUaOpsEnabled(true);
                     refreshOpcUaNodes();
                 } else {
                     m_uaState->setText(tr("未连接：%1").arg(err));
                     m_uaState->setStyleSheet(
-                        QStringLiteral("color:#e06c6c;font-weight:bold;"));
+                        QStringLiteral("color:%1;font-weight:bold;")
+                            .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Error)));
                     m_uaConnectBtn->setText(tr("连接"));
                     m_uaNodes->setRowCount(0);
                     setUaOpsEnabled(false);
@@ -1969,6 +1967,7 @@ QWidget* DeviceManager::buildLogPage()
     m_logTimer = new QTimer(this);
     m_logTimer->setInterval(2000);
     connect(m_logTimer, &QTimer::timeout, this, [this] {
+        if (!isVisible() || !m_logAutoRefresh->isVisible()) return;
         if (!m_logAutoRefresh->isChecked() || !m_client.IsConnected()) return;
         if (m_logOffset != 0) return;
         refreshLog();
@@ -2137,11 +2136,14 @@ void DeviceManager::renderLogPage()
         auto* c1 = new QTableWidgetItem(stamp);
         auto* c2 = new QTableWidgetItem(logLevelName(level));
         auto* c3 = new QTableWidgetItem(e.value(QStringLiteral("text")).toString());
-        // 严重性配色：例外/错误 红、警告 橙、调试 灰（信息用默认前景）
+        // 严重性配色：高对比度主题语义色
         QColor fg;
-        if (level == 4 || level == 3) fg = QColor(0xC0, 0x2A, 0x2A);
-        else if (level == 2) fg = QColor(0xB0, 0x6A, 0x00);
-        else if (level == 0) fg = QColor(0x88, 0x88, 0x88);
+        if (level == 4 || level == 3)
+            fg = ladderapp::SemanticColor(ladderapp::SemanticRole::Error);
+        else if (level == 2)
+            fg = ladderapp::SemanticColor(ladderapp::SemanticRole::Warning);
+        else if (level == 0)
+            fg = ladderapp::SemanticColor(ladderapp::SemanticRole::Muted);
         if (fg.isValid()) c2->setForeground(QBrush(fg));
         m_log->setItem(row, 0, c0);
         m_log->setItem(row, 1, c1);
@@ -2166,6 +2168,7 @@ void DeviceManager::applyLogSearchHighlight()
     m_logHitCursor = -1;
     const QString needle = (m_logSearch != nullptr) ? m_logSearch->text().trimmed()
                                                     : QString();
+    const QBrush hitBg(ladderapp::SemanticColor(ladderapp::SemanticRole::SearchHitBg));
     for (int r = 0; r < m_log->rowCount(); ++r) {
         bool hit = false;
         for (int c = 0; c < m_log->columnCount(); ++c) {
@@ -2173,7 +2176,7 @@ void DeviceManager::applyLogSearchHighlight()
             if (it == nullptr) continue;
             const bool m = !needle.isEmpty() &&
                            it->text().contains(needle, Qt::CaseInsensitive);
-            it->setBackground(m ? QBrush(QColor(255, 235, 120)) : QBrush());
+            it->setBackground(m ? hitBg : QBrush());
             if (m) hit = true;
         }
         if (hit) m_logHits.push_back(r);
@@ -2417,13 +2420,13 @@ void DeviceManager::renderDiag()
             QString::number(e.value(QStringLiteral("count")).toInt()));
         auto* c6 = new QTableWidgetItem(
             e.value(QStringLiteral("acknowledged")).toBool() ? tr("是") : QString());
-        // 严重性配色与日志页同一套（例外/错误红、警告橙、信息默认）
-        if (sev >= 2) c2->setForeground(QBrush(QColor(0xC0, 0x2A, 0x2A)));
-        else if (sev == 1) c2->setForeground(QBrush(QColor(0xB0, 0x6A, 0x00)));
-        // 未确认的错误行加一层浅红底：一眼看出"还没人处理"
+        // 严重性配色与日志页同一套（高对比度主题语义色）
+        if (sev >= 2) c2->setForeground(QBrush(ladderapp::SemanticColor(ladderapp::SemanticRole::Error)));
+        else if (sev == 1) c2->setForeground(QBrush(ladderapp::SemanticColor(ladderapp::SemanticRole::Warning)));
+        // 未确认的错误行加一层柔和语义底色：深浅主题下皆保持高可读性
         if (sev >= 2 && !e.value(QStringLiteral("acknowledged")).toBool())
             for (auto* it : {c0, c1, c2, c3, c4, c5, c6})
-                it->setBackground(QBrush(QColor(0xFF, 0xEE, 0xEE)));
+                it->setBackground(QBrush(ladderapp::SemanticColor(ladderapp::SemanticRole::ErrorRowBg)));
 
         m_diag->setItem(row, 0, c0);
         m_diag->setItem(row, 1, c1);
@@ -3399,6 +3402,16 @@ void DeviceManager::ShowTrace()
     if (!m_client.IsConnected()) loadProjectTraceIfNeeded();
 }
 
+void DeviceManager::ResetProjectTrace()
+{
+    m_traceFormLoaded = false;
+    m_traceList.clear();
+    m_traceIndex = 0;
+    if (m_traceHint != nullptr && !m_client.IsConnected()) {
+        loadProjectTraceIfNeeded();
+    }
+}
+
 void DeviceManager::loadProjectTraceIfNeeded()
 {
     if (m_traceFormLoaded || m_traceProvider == nullptr) return;
@@ -3978,7 +3991,9 @@ void DeviceManager::fillAlarms(const QJsonObject& r)
             shown.append(v);
     }
     if (m_alarmGroupFilter != nullptr && shown.size() != alarms.size())
-        m_alarmGroupFilter->setStyleSheet(QStringLiteral("color:#e8c04a;"));
+        m_alarmGroupFilter->setStyleSheet(
+            QStringLiteral("color:%1; font-weight:600;")
+                .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Warning)));
     else if (m_alarmGroupFilter != nullptr)
         m_alarmGroupFilter->setStyleSheet(QString());
     // 文本列表语言：首项"缺省"= 不传 lang（各组用自己的缺省列）；其余项来自设备
@@ -4038,11 +4053,11 @@ void DeviceManager::fillAlarms(const QJsonObject& r)
                 // Name is the ack key; keep it on the row instead of re-parsing text.
                 item->setData(Qt::UserRole, a.value(QStringLiteral("name")).toString());
                 if (!acked)
-                    item->setForeground(QColor(QStringLiteral("#e06c6c")));
+                    item->setForeground(ladderapp::SemanticColor(ladderapp::SemanticRole::Error));
                 else if (active)
-                    item->setForeground(QColor(QStringLiteral("#e8c04a")));
+                    item->setForeground(ladderapp::SemanticColor(ladderapp::SemanticRole::Warning));
                 else if (!enabled)
-                    item->setForeground(QColor(QStringLiteral("#8a8a8a")));
+                    item->setForeground(ladderapp::SemanticColor(ladderapp::SemanticRole::Muted));
             }
             if (c == 2) item->setToolTip(tip);
             m_alarmTable->setItem(i, c, item);
@@ -4252,43 +4267,6 @@ QWidget* DeviceManager::buildInfoPage()
 
     lay->addWidget(g, 1);
     lay->addWidget(refresh, 0, Qt::AlignLeft);
-    return page;
-}
-
-// ===========================================================================
-// 占位页
-// ===========================================================================
-QWidget* DeviceManager::buildPlaceholderPage(const QString& title,
-                                             const QString& why,
-                                             const QString& note)
-{
-    auto* page = new QWidget(this);
-    auto* lay = new QVBoxLayout(page);
-    lay->setContentsMargins(12, 12, 12, 12);
-    lay->setSpacing(8);
-
-    auto* head = new QLabel(title, page);
-    QFont f = head->font();
-    f.setPointSize(f.pointSize() + 4);
-    f.setBold(true);
-    head->setFont(f);
-
-    auto* body = new QLabel(why, page);
-    body->setWordWrap(true);
-    lay->addWidget(head);
-    lay->addWidget(body);
-
-    // 第三行是"为什么这样定"的理由，由调用方给：以前这里写死了一句"该分组
-    // 暂未实现：LA1 能力表里没有对应服务码"，对 PLC shell 是**假账** ——
-    // 那条通道是裁定不做，不是漏做（见 CODESYS 未对齐盘点 §2.6）。
-    if (!note.isEmpty()) {
-        auto* noteLabel = new QLabel(note, page);
-        noteLabel->setObjectName(QStringLiteral("hintLabel"));
-        noteLabel->setWordWrap(true);
-        lay->addWidget(noteLabel);
-    }
-
-    lay->addStretch();
     return page;
 }
 
@@ -5198,6 +5176,10 @@ QWidget* DeviceManager::buildUsersPage()
     connect(passBtn, &QPushButton::clicked, this, &DeviceManager::changeUserPassword);
     connect(delBtn, &QPushButton::clicked, this, &DeviceManager::removeUser);
     connect(refreshBtn, &QPushButton::clicked, this, [this] { readUsers(); });
+    // 第 2 列“启用”复选框改动同步下发设备（readUsers 内已有 QSignalBlocker 防递归）
+    connect(m_users, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* it) {
+        if (it != nullptr && it->column() == 2) sendUsers();
+    });
     registerOp(addBtn);
     registerOp(passBtn);
     registerOp(delBtn);
@@ -5240,19 +5222,27 @@ bool DeviceManager::doLogin()
         if (dlg.exec() != QDialog::Accepted) return false;
         if (user->text().trimmed().isEmpty()) continue;
 
-        // 这里用嵌套事件循环等应答：登录是模态流程，把它拆成回调链会让 onHello
-        // 变成状态机，而它下面还有一屏"连接后填表"的同步代码。
-        QJsonObject reply;
+        // 堆上共享状态 + QPointer 守卫：即使等待期间窗口/页签被销毁也不产生悬空栈引用 UAF
+        struct LoginWait {
+            QJsonObject reply;
+            QPointer<QEventLoop> loop;
+        };
+        auto waitState = std::make_shared<LoginWait>();
         QEventLoop loop;
+        waitState->loop = &loop;
+        QPointer<DeviceManager> self(this);
+        connect(this, &QObject::destroyed, &loop, &QEventLoop::quit);
         m_client.Request(S(proto::Service::Login),
                          QJsonObject{{QStringLiteral("user"), user->text().trimmed()},
                                      {QStringLiteral("password"), pass->text()}},
-                         [&](const QJsonObject& r) {
-                             reply = r;
-                             loop.quit();
+                         [waitState](const QJsonObject& r) {
+                             waitState->reply = r;
+                             if (waitState->loop != nullptr) waitState->loop->quit();
                          },
                          5000);
         loop.exec();
+        if (self == nullptr) return false;
+        const QJsonObject& reply = waitState->reply;
         if (reply.value(QStringLiteral("ok")).toBool()) {
             m_client.SetSessionToken(reply.value(QStringLiteral("token")).toString());
             m_loginUser = reply.value(QStringLiteral("user")).toString();
@@ -5375,7 +5365,11 @@ void DeviceManager::sendUsers()
     }
     req(S(proto::Service::SetUsers), QJsonObject{{QStringLiteral("users"), arr}},
         [this](const QJsonObject& r) {
-            if (!requireOk(tr("保存用户表"), r)) return;
+            if (!requireOk(tr("保存用户表"), r)) {
+                m_pendingPasswords.clear();
+                readUsers(false);   // 写失败回滚表格至设备权威状态，防止 UI 与设备脱节
+                return;
+            }
             m_pendingPasswords.clear();
             readUsers(false);
         });
@@ -5457,8 +5451,15 @@ void DeviceManager::changeUserPassword()
                                                          : QString();
     const QString group = UserGroupAt(m_users, row);
     QVector<QPair<QString, QString>> groups;
-    if (m_groups->item(0, 0) != nullptr)
-        groups.append(qMakePair(group, m_groups->item(0, 0)->text()));
+    for (int g = 0; g < m_groups->rowCount(); ++g) {
+        if (m_groups->item(g, 0) == nullptr) continue;
+        const QString gid = m_groups->item(g, 0)->data(Qt::UserRole).toString();
+        if (gid.compare(group, Qt::CaseInsensitive) == 0) {
+            groups.append(qMakePair(gid, m_groups->item(g, 0)->text()));
+            break;
+        }
+    }
+    if (groups.isEmpty()) groups.append(qMakePair(group, group));
     UserEditDialog dlg(this, tr("改口令"), groups, name, group, false);
     if (dlg.exec() != QDialog::Accepted) return;
     if (dlg.Password().size() < 4) {

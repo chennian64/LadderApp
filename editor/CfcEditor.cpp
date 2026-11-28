@@ -21,6 +21,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSet>
 #include <QStyleOptionGraphicsItem>
 #include <QTableWidget>
@@ -209,7 +210,7 @@ CfcElementItem::CfcElementItem(CfcScene* scene, long elementId)
     : m_scene(scene), m_id(elementId)
 {
     setFlag(ItemIsSelectable, true);
-    setFlag(ItemIsMovable, true);
+    setFlag(ItemIsMovable, scene == nullptr || !scene->Locked());
     setFlag(ItemSendsGeometryChanges, true);
     if (scene) {
         if (const CfcElement* e = scene->element(elementId)) {
@@ -237,21 +238,24 @@ void CfcElementItem::RefreshGeometry()
 void CfcElementItem::setLive(const QString& text)
 {
     if (m_live == text) return;
+    prepareGeometryChange();
     m_live = text;
-    RefreshGeometry();
+    update();
 }
 
 void CfcElementItem::setForceMark(bool forced, const QString& prepared)
 {
     if (m_forced == forced && m_prepared == prepared) return;
+    prepareGeometryChange();
     m_forced = forced;
     m_prepared = prepared;
-    RefreshGeometry();
+    update();
 }
 
 void CfcElementItem::setBreakpointState(int state)
 {
     if (m_bp == state) return;
+    prepareGeometryChange();
     m_bp = state;
     update();
 }
@@ -426,7 +430,8 @@ void CfcElementItem::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWi
         return;
     }
     case Kind::Comment: {
-        p->setBrush(QColor(40, 40, 46));
+        const bool dark = DarkCanvas();
+        p->setBrush(dark ? QColor(40, 40, 46) : QColor(248, 246, 224));
         p->drawRect(QRectF(QPointF(0, 0), s));
         p->drawText(QRectF(QPointF(0, 0), s).adjusted(4, 2, -4, -2),
                     Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop,
@@ -441,8 +446,9 @@ void CfcElementItem::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWi
         poly << QPointF(0, h / 2) << QPointF(w * 0.18, 0) << QPointF(w * 0.82, 0)
              << QPointF(w, h / 2) << QPointF(w * 0.82, h) << QPointF(w * 0.18, h)
              << QPointF(0, h / 2);
+        const bool dark = DarkCanvas();
         p->setPen(QPen(pen, 1.0, Qt::DashLine));
-        p->setBrush(QColor(36, 44, 56));
+        p->setBrush(dark ? QColor(36, 44, 56) : QColor(232, 240, 252));
         p->drawPolygon(poly);
         p->setPen(pen);
         p->drawText(QRectF(QPointF(0, 0), s), Qt::AlignCenter,
@@ -620,7 +626,7 @@ QVariant CfcElementItem::itemChange(GraphicsItemChange change, const QVariant& v
 
 void CfcElementItem::mousePressEvent(QGraphicsSceneMouseEvent* ev)
 {
-    if (ev->button() == Qt::LeftButton && m_scene) {
+    if (ev->button() == Qt::LeftButton && m_scene && !m_scene->Locked()) {
         const QPointF lp = ev->pos();
         const int out = outputPinAt(lp);
         if (out >= 0) {
@@ -751,11 +757,23 @@ void CfcWireItem::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWidge
     }
     p->setBrush(Qt::NoBrush);
     p->drawPath(m_path);
-    // 箭头落在目的引脚上
+    // 箭头落在目的引脚上，沿末段实际方向对齐（避免绕线从上/下/右接入时箭头倒插）
     if (m_path.elementCount() >= 2) {
         const QPointF tip = m_path.currentPosition();
+        QPointF prev = tip + QPointF(-1.0, 0.0);
+        for (int i = m_path.elementCount() - 2; i >= 0; --i) {
+            const auto el = m_path.elementAt(i);
+            const QPointF pt(el.x, el.y);
+            if (QLineF(pt, tip).length() > 0.5) { prev = pt; break; }
+        }
+        const QPointF d = tip - prev;
+        const double len = std::hypot(d.x(), d.y());
+        const QPointF u = len > 1e-6 ? QPointF(d.x() / len, d.y() / len) : QPointF(1.0, 0.0);
+        const QPointF n(-u.y(), u.x());
         QPolygonF head;
-        head << tip << (tip + QPointF(-7, -3.5)) << (tip + QPointF(-7, 3.5));
+        head << tip
+             << (tip - u * 7.0 + n * 3.5)
+             << (tip - u * 7.0 - n * 3.5);
         p->setBrush(col);
         p->drawPolygon(head);
         p->setBrush(Qt::NoBrush);
@@ -771,12 +789,11 @@ void CfcWireItem::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWidge
         }
         p->setBrush(Qt::NoBrush);
     }
-    // 干线结点（关节）：4×4 黑点，与对侧 [CE]GfxEdAdapter.DrawConnection 的
-    // FillEllipse(Brushes.Black, x-2, y-2, 4, 4) 一致。黑点而非线色是刻意的 ——
-    // 结点是"多条线在这里分叉"的几何事实，与这条线当前通电与否无关。
+    // 干线结点（关节）：深色主题下用浅色点，浅色主题下用黑点，保证清晰可见
     if (!m_joints.empty()) {
+        const bool dark = DarkCanvas();
         p->setPen(Qt::NoPen);
-        p->setBrush(QColor(0x00, 0x00, 0x00));
+        p->setBrush(dark ? QColor(0xE0, 0xE0, 0xE0) : QColor(0x00, 0x00, 0x00));
         for (const auto& j : m_joints)
             p->drawEllipse(QRectF(j.x - 2.0, j.y - 2.0, 4.0, 4.0));
         p->setBrush(Qt::NoBrush);
@@ -1508,8 +1525,25 @@ CfcGraph CfcScene::Graph() const
     return g;
 }
 
+void CfcScene::SetLocked(bool on)
+{
+    if (m_locked == on) return;
+    m_locked = on;
+    for (auto& kv : m_items)
+        if (kv.second != nullptr)
+            kv.second->setFlag(QGraphicsItem::ItemIsMovable, !on);
+    if (on) {
+        EndPinDrag();
+        m_trackMoves = false;
+        m_moved.clear();
+    }
+    update();
+}
+
 void CfcScene::RebuildAll()
 {
+    emit aboutToRebuild();
+    m_dragPin = -1;
     InvalidateRouteCache();
     clear();
     m_items.clear();
@@ -2238,6 +2272,7 @@ public:
         : QGraphicsView(parent), m_scene(scene), m_editor(ed)
     {
         setScene(scene);
+        setFrameShape(QFrame::NoFrame);
         setRenderHint(QPainter::Antialiasing, true);
         setDragMode(QGraphicsView::RubberBandDrag);
         setTransformationAnchor(AnchorUnderMouse);
@@ -2246,18 +2281,38 @@ public:
     }
 
 protected:
+    void changeEvent(QEvent* ev) override
+    {
+        QGraphicsView::changeEvent(ev);
+        if (ev->type() == QEvent::PaletteChange ||
+            ev->type() == QEvent::ApplicationPaletteChange) {
+            setBackgroundBrush(Canvas::Color(Canvas::Fbd, Canvas::FbdBg));
+            if (scene() != nullptr) scene()->update();
+            viewport()->update();
+        }
+    }
     void wheelEvent(QWheelEvent* ev) override
     {
-        const double f = ev->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
-        scale(f, f);
+        // 与 FBD/SFC 统一：Ctrl+滚轮缩放并限制在 [0.25, 4.0]，普通滚轮正常滚动画布
+        if ((ev->modifiers() & Qt::ControlModifier) != 0) {
+            if (m_editor != nullptr && m_editor->InlineEditing())
+                m_editor->CommitInlineEdit();
+            const double cur = transform().m11();
+            const double f = ev->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
+            const double next = cur * f;
+            if (next >= 0.25 && next <= 4.0) scale(f, f);
+            ev->accept();
+            return;
+        }
+        QGraphicsView::wheelEvent(ev);
     }
     void mousePressEvent(QMouseEvent* ev) override
     {
-        // 拖动记账起点：从这次按下到松手之间动过的元件，松手时用于"贴合引脚自动连"。
-        if (ev->button() == Qt::LeftButton && m_scene != nullptr) m_scene->BeginMoveTracking();
+        const bool locked = (m_editor != nullptr && m_editor->EditLocked()) ||
+                            (m_scene != nullptr && m_scene->Locked());
         // 控制点拖动：左键落在某条连线的控制点上就抓住它（先压一次撤销快照，
         // 拖动过程只改几何、不再压栈 —— 一次拖动 = 一步撤销）。
-        if (ev->button() == Qt::LeftButton && m_scene != nullptr) {
+        if (!locked && ev->button() == Qt::LeftButton && m_scene != nullptr) {
             const QPointF sp = mapToScene(ev->pos());
             const long w = m_scene->WireAt(sp, 8.0);
             if (w >= 0) {
@@ -2285,7 +2340,7 @@ protected:
         }
         // 鼠标工具（输入/输出引脚）：左键落在可加脚的元件上就加一脚。
         // 命中才消费事件 —— 落空时照旧走基类（框选/点选），不让工具"吞掉"画布操作。
-        if (ev->button() == Qt::LeftButton && m_editor != nullptr &&
+        if (!locked && ev->button() == Qt::LeftButton && m_editor != nullptr &&
             m_scene != nullptr && m_scene->Tool() != CfcTool::Select) {
             const bool input = (m_scene->Tool() == CfcTool::AddInputPin);
             if (m_editor->AddPinAt(mapToScene(ev->pos()), input)) {
@@ -2293,6 +2348,9 @@ protected:
                 return;
             }
         }
+        // 拖动记账起点：只在真正交由基类拖动图元时开启，避免早退分支泄漏跟踪状态
+        if (!locked && ev->button() == Qt::LeftButton && m_scene != nullptr)
+            m_scene->BeginMoveTracking();
         QGraphicsView::mousePressEvent(ev);
     }
     void mouseMoveEvent(QMouseEvent* ev) override
@@ -2351,11 +2409,16 @@ protected:
         }
         if (ev->button() == Qt::LeftButton && m_scene && m_scene->dragSourcePin() >= 0) {
             const QPointF sp = mapToScene(ev->pos());
-            if (auto* it = dynamic_cast<CfcElementItem*>(m_scene->itemAt(sp, QTransform()))) {
+            // 遍历叠放的全部图元：防止既有连线/注释压在目标输入引脚上方导致 itemAt 失败
+            for (QGraphicsItem* gi : m_scene->items(sp)) {
+                auto* it = dynamic_cast<CfcElementItem*>(gi);
+                if (it == nullptr) continue;
                 const int in = it->inputPinAt(it->mapFromScene(sp));
                 const CfcElement* e = m_scene->element(it->elementId());
-                if (in >= 0 && e != nullptr) m_scene->Connect(m_scene->dragSourcePin(),
-                                                              e->inputs[in].id);
+                if (in >= 0 && e != nullptr && static_cast<size_t>(in) < e->inputs.size()) {
+                    m_scene->Connect(m_scene->dragSourcePin(), e->inputs[in].id);
+                    break;
+                }
             }
             m_scene->EndPinDrag();
         }
@@ -2370,7 +2433,9 @@ protected:
     // 落在元件上时不抢 —— 元件的双击有自己的语义（打开源码/就地编辑）。
     void mouseDoubleClickEvent(QMouseEvent* ev) override
     {
-        if (ev->button() == Qt::LeftButton && m_scene != nullptr &&
+        const bool locked = (m_editor != nullptr && m_editor->EditLocked()) ||
+                            (m_scene != nullptr && m_scene->Locked());
+        if (!locked && ev->button() == Qt::LeftButton && m_scene != nullptr &&
             dynamic_cast<CfcElementItem*>(itemAt(ev->pos())) == nullptr) {
             const QPointF sp = mapToScene(ev->pos());
             const long w = m_scene->WireAt(sp, 6.0);
@@ -2436,6 +2501,7 @@ protected:
 private:
     void ClaimDrag(QDropEvent* ev, bool drop)
     {
+        if (m_editor != nullptr && m_editor->EditLocked()) return;
         const QString role = [&] {
             if (!ev->mimeData()->hasFormat(QLatin1String(ToolboxWidget::DragMime())))
                 return QString();
@@ -2472,12 +2538,23 @@ CfcEditor::CfcEditor(QWidget* parent) : QWidget(parent)
 {
     m_scene = new CfcScene(this);
     m_view = new CfcView(m_scene, this);
-    m_inline = new QLineEdit(this);
+    m_inline = new QLineEdit(m_view->viewport());
+    m_inline->setObjectName(QStringLiteral("cfcInlineEdit"));
+    m_inline->installEventFilter(this);
     m_inline->hide();
     connect(m_inline, &QLineEdit::returnPressed, this, &CfcEditor::onInlineCommitted);
     connect(m_inline, &QLineEdit::editingFinished, this, [this] {
         if (m_inlineItem != nullptr) CommitInlineEdit();
     });
+    connect(m_scene, &CfcScene::aboutToRebuild, this, &CfcEditor::AbortInlineEdit);
+    if (m_view->horizontalScrollBar() != nullptr)
+        connect(m_view->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+            if (InlineEditing()) CommitInlineEdit();
+        });
+    if (m_view->verticalScrollBar() != nullptr)
+        connect(m_view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+            if (InlineEditing()) CommitInlineEdit();
+        });
     connect(m_scene, &CfcScene::inlineEditRequested, this, &CfcEditor::BeginInlineEdit);
     connect(m_scene, &CfcScene::pouSourceRequested, this, &CfcEditor::pouSourceRequested);
     // 跳页是**视图选择**而不是改图：不进撤销栈、不动存档字节
@@ -2508,6 +2585,7 @@ CfcEditor::~CfcEditor() = default;
 
 void CfcEditor::LoadFrom(const CfcGraph& g)
 {
+    AbortInlineEdit();
     m_scene->LoadGraph(g);
     m_undo.clear();
     m_redo.clear();
@@ -2604,7 +2682,12 @@ QPixmap CfcEditor::RenderPage(long pageId)
     return pm;
 }
 
-void CfcEditor::SetEditLocked(bool on) { m_editLocked = on; }
+void CfcEditor::SetEditLocked(bool on)
+{
+    m_editLocked = on;
+    if (on) AbortInlineEdit();
+    if (m_scene != nullptr) m_scene->SetLocked(on);
+}
 
 void CfcEditor::SetWireTypeMap(std::map<std::string, std::string> lowerNameToType)
 {
@@ -3171,7 +3254,8 @@ static CfcGraph SnapshotToGraph(const QByteArray& ba)
 
 void CfcEditor::Undo()
 {
-    if (m_undo.empty()) return;
+    if (m_editLocked || m_undo.empty()) return;
+    AbortInlineEdit();
     QByteArray cur;
     const std::string s = ladderapp::CfcToJson(m_scene->Graph()).dump();
     cur.assign(s.begin(), s.end());
@@ -3182,7 +3266,8 @@ void CfcEditor::Undo()
 
 void CfcEditor::Redo()
 {
-    if (m_redo.empty()) return;
+    if (m_editLocked || m_redo.empty()) return;
+    AbortInlineEdit();
     QByteArray cur;
     const std::string s = ladderapp::CfcToJson(m_scene->Graph()).dump();
     cur.assign(s.begin(), s.end());
@@ -3194,6 +3279,7 @@ void CfcEditor::Redo()
 void CfcEditor::DeleteSelected()
 {
     if (m_editLocked) return;
+    AbortInlineEdit();
     QVector<long> els, wires;
     for (auto* it : m_scene->selectedItems()) {
         if (auto* e = dynamic_cast<CfcElementItem*>(it)) els.push_back(e->elementId());
@@ -3384,21 +3470,38 @@ bool CfcEditor::ClearBreakpoints()
 void CfcEditor::BeginInlineEdit(CfcElementItem* item, int slot)
 {
     if (m_editLocked || item == nullptr || slot < 0) return;
+    if (InlineEditing()) CommitInlineEdit();   // 换格前先提交上一格（CODESYS BeginEdit 顺序）
+    if (m_scene == nullptr || !m_scene->items().contains(item)) return;
+    const CfcElement* e = m_scene->element(item->elementId());
+    if (e == nullptr || static_cast<size_t>(slot) >= e->texts.size()) return;
+    if (!e->texts[slot].modifiable) return;
     m_inlineItem = item;
     m_inlineSlot = slot;
-    const CfcElement* e = m_scene->element(item->elementId());
-    if (e == nullptr || static_cast<size_t>(slot) >= e->texts.size()) { m_inlineItem = nullptr; return; }
-    if (!e->texts[slot].modifiable) { m_inlineItem = nullptr; return; }
     const QRectF r = item->textSlotRect(slot);
-    // 覆盖层的定位：槽在图元内坐标 -> scene -> viewport（QPoint 没有 rect()，
-    // 直接由左上角 + 尺寸拼）
-    const QPoint tl = m_view->mapFromScene(item->mapToScene(r.topLeft()));
-    m_inline->setGeometry(QRect(tl - QPoint(2, 2),
-                                QSize(std::max(120, static_cast<int>(r.width())) + 6, 24)));
+    // 槽矩形完整映射至视口坐标（含视图缩放），避免缩放后编辑框尺寸失配
+    const QRectF vr = m_view->mapFromScene(item->mapToScene(r)).boundingRect();
+    const int w = std::max(120, static_cast<int>(std::lround(vr.width())) + 6);
+    const int h = std::max(22, static_cast<int>(std::lround(vr.height())) + 4);
+    m_inline->setGeometry(static_cast<int>(std::lround(vr.left())) - 2,
+                          static_cast<int>(std::lround(vr.top())) - 2, w, h);
     m_inline->setText(QString::fromStdString(e->texts[slot].text));
+    m_inline->raise();
     m_inline->show();
     m_inline->setFocus();
     m_inline->selectAll();
+}
+
+bool CfcEditor::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == m_inline && m_inlineItem != nullptr &&
+        event->type() == QEvent::KeyPress) {
+        auto* ke = static_cast<QKeyEvent*>(event);
+        if (ke->key() == Qt::Key_Escape) {
+            AbortInlineEdit();
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void CfcEditor::CommitInlineEdit()
@@ -3424,6 +3527,11 @@ void CfcEditor::AbortInlineEdit()
     m_inlineItem = nullptr;
     m_inlineSlot = -1;
     m_inline->hide();
+}
+
+bool CfcEditor::InlineEditing() const
+{
+    return m_inlineItem != nullptr && m_inline != nullptr && m_inline->isVisible();
 }
 
 void CfcEditor::onInlineCommitted()

@@ -318,7 +318,7 @@ private:
 
     // ---- 编辑器 -> 文档同步（保存/检查/调试前统一拉取）----
     void syncEditorsToDoc();
-    QString ldCircuitJson(MainControl* mc) const;    // LD 控件电路 -> 紧凑 JSON 文本
+    QString ldCircuitJson(MainControl* mc, bool withBreakpoints = true) const;
 
     // ---- EtherCAT 配置 + IO 登记 ----
     void etherCatConfig();
@@ -386,6 +386,13 @@ private:
     std::map<std::string, std::string> currentForceTexts();
     // 画布双击回调的 C 入口（EditorServices::SetMonitorValueHook）
     static void ldMonitorValueHook(const char* name, void* ctx);
+    // 批BO：LD 画布右键「单步到此」（画布只交出断点 key，落点校验走共用的
+    // onCanvasStepToElement，与 FBD/CFC/SFC 同一个出口）。
+    static void ldElementStepTo(const char* key, void* ctx);
+    // 批BR：LD 画布断点集变更（EditorServices::SetBreakpointChangedHook）。LD 的断点
+    // 不落工程文件（身份就是"元件地址"那条下标链），宿主只能靠这一次通知——与
+    // FBD/SFC/CFC 的 breakpointsChanged 信号同一职责。
+    static void ldBreakpointsChanged(void* ctx);
     // 最近一帧快照里该变量的显示文本（"当前值"列用）；查不到返回空串
     QString lastValueText(const QString& name) const;
     // 该变量在工程声明表里的 IEC 类型（"值/类型"列与 BOOL 判定用）；未知返回空串
@@ -617,13 +624,19 @@ private:
     struct DebugImage {
         std::vector<std::vector<ladderapp::IrOp>> segments;
         std::vector<std::vector<int>> opDocLines;   // [seg][pc] = 全局文档行（1 基；-1=无源行）
-        // [seg][pc] = canvas element id of this segment (FBD = node id, SFC = step/transition id; empty = no owner).
+        // [seg][pc] = canvas element id of this segment (FBD node id / SFC step or transition id /
+        // LD 元件地址 key; empty = no owner).
         // the third side table next to opDocLines: graphic languages have no source lines, so breakpoints and pause echo
         // must key on elements. **Runtime** indices splatted during expansion (compile-time spans are scattered by ExpandStCalls);
         // ops of inlined FB bodies and synthetic copies stay empty - a pause inside a body walks down to the nearest non-empty owner
-        // and reports the element that called it in. LD/ST/IL segments leave the table empty.
+        // and reports the element that called it in. ST/IL segments leave the table empty;
+        // LD 段不再另编一份：段与表都直接取工程里那份 pou.ir（设备装载的就是它），
+        // 见 buildDebugImage 的 LD 分支。
         std::vector<std::vector<std::string>> opElements;
         std::vector<std::string> segPous;           // 段序 -> POU 名（暂停回显用）
+        // LD POU 里有指令却没有归属表（产物来自没有这张表的旧版本）：断点折不出 pc，
+        // 断点面板要能点名是哪一个 POU，而不是让人对着"发了却不停"猜。
+        std::vector<std::string> ldNoOwners;
         std::vector<std::pair<std::string, std::string>> addrBindings;
         std::map<std::string, int> base;            // POU 名 -> 文档行基（1 基）
         std::vector<DbgRange> ranges;               // POU 行区间（暂停行反查）
@@ -734,6 +747,7 @@ private:
     QMenuBar* m_menuBar{nullptr};                    // 独立菜单栏（无边框壳内嵌）
     QMenu* m_toolMenu{nullptr};                      // 工具菜单（在线监控开关挂此处）
     QMenu* m_viewMenu{nullptr};                      // 视图菜单（各停靠面板开关）
+    QMenu* m_recentMenu{nullptr};                    // 文件→最近打开的工程（MRU）
     QMenu* m_compileMenu{nullptr};                   // 编译菜单（检查/编译/清除）
     QMenu* m_onlineMenu{nullptr};                    // 在线菜单（登录/下载/复位/仿真）
     QMenu* m_windowMenu{nullptr};                    // 窗口菜单（编辑器列表在此重建）
@@ -828,6 +842,10 @@ private:
     CrossRefPane* m_crossRef{nullptr};
     void openCrossRefTab();
     void closeCrossRefTab();
+    void gotoDefinition(const QString& pouContext, const QString& ident);
+    void showTabContextMenu(const QPoint& pos);
+    void addRecentProject(const QString& path);
+    void rebuildRecentMenu();
 
     // 工程配置页签（全局变量 / 任务配置 / EtherCAT 组态）
     QWidget* m_globalsPage{nullptr};
@@ -938,6 +956,9 @@ private:
     // size of the last push (lines + element keys after the (seg,pc) fold): the summary label
     // shows it next to the device-side count, so a mismatch (an unmappable breakpoint) is visible
     int m_devDbgSentCount{0};
+    // 批BR：折不出 (seg,pc) 的元素断点枚数（LD 产物没有归属表、元件在段里查无此 key）。
+    // 这一处以前只是"少了几个落点"没人知道 —— 现象正是"设了断点、发了、却永远不停"。
+    int m_devDbgUnfolded{0};
     // 断点汇总（跨 POU）+ 下发状态
     QTableWidget* m_dbgBpTable{nullptr};
     QLabel* m_dbgBpState{nullptr};
@@ -948,7 +969,11 @@ private:
     QString m_filePath;
     bool m_dirty{false};
     bool m_ladderReleased{false};
-    std::map<QString, QString> m_ldSnapshots;        // LD POU 名 -> 电路 JSON（置 dirty 轮询）
+    struct LdPollSnapshot {
+        uint64_t editGen{0};
+        QString json;
+    };
+    std::map<QString, LdPollSnapshot> m_ldSnapshots; // LD POU 名 -> 修改版本号 + 电路 JSON（空闲 O(1) 短路）
     QTimer m_pollTimer;
     QTimer m_stRefreshTimer;                         // ST 支持刷新 debounce（300ms 单发）
 

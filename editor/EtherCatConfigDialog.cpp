@@ -221,6 +221,7 @@ EtherCatConfigDialog::EtherCatConfigDialog(const ladderapp::EtherCatConfig& cfg,
         auto* timer = new QTimer(this);
         timer->setInterval(400);
         connect(timer, &QTimer::timeout, this, [this] {
+            if (!isVisible()) return;
             const QString fp = Fingerprint();
             if (fp != m_lastFp) {
                 m_lastFp = fp;

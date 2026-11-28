@@ -30,6 +30,7 @@
 
 #include "ldmicro.h"
 #include "intcode.h"
+#include "circuit.h"   // 批BO：LdCollectBreakpointKeys（断点 key 的唯一拼法）
 //-----------------------------------------------------------------------------
 // 名字字段拷贝。这些缓冲全是 MAX_NAME_LEN 定长，而源可以是工程文件里任意长度的
 // 串（用户写的变量名、POU 名、描述），原版一律裸 strcpy —— 截断在这类字段上等于
@@ -455,6 +456,8 @@ void IntCodeBuilder::Op(int op, char *name1, char *name2, char *name3, SWORD lit
     if(name2) CopyName(_intCode[_intCodeLen].name2, name2);
     if(name3) CopyName(_intCode[_intCodeLen].name3, name3);
     _intCode[_intCodeLen].literal = lit;
+    // 批BO：归属表与 _intCode 同下标增长（pc -> key），一条 Op 一个格子。
+    _opOwner.push_back(_curBpKey);
     _intCodeLen++;
 }
 //-----------------------------------------------------------------------------
@@ -509,6 +512,7 @@ void IntCodeBuilder::SimState(BOOL *b, char *name)
     _intCode[_intCodeLen].op = INT_SIMULATE_NODE_STATE;
     CopyName(_intCode[_intCodeLen].name1, name);
     _intCode[_intCodeLen].poweredAfter = b;
+    _opOwner.push_back(_curBpKey);   // 批BO：与 _intCode 同下标（这两族 export 侧会跳过）
     _intCodeLen++;
 }
 void IntCodeBuilder::SimLeafState(BOOL *b, char *name)
@@ -524,6 +528,7 @@ void IntCodeBuilder::SimLeafState(BOOL *b, char *name)
     _intCode[_intCodeLen].op = INT_SIMULATE_LEAF_STATE;
     CopyName(_intCode[_intCodeLen].name1, name);
     _intCode[_intCodeLen].poweredAfter = b;
+    _opOwner.push_back(_curBpKey);   // 批BO：与 _intCode 同下标（这两族 export 侧会跳过）
     _intCodeLen++;
 }
 //-----------------------------------------------------------------------------
@@ -1189,6 +1194,23 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
        which != ELEM_PLACEHOLDER && l != nullptr && l->breakpoint) {
         elemBreakpointPcs.push_back(ElemBpEntry{_intCodeLen, _bpCurRung, l});
     }
+    // 批BO：本段产码的归属 key。容器（串联/并联）自己的接线 Op 记**梯级级** key，
+    // 真实元件记它自己的 key；_bpKeyOf 查不到的叶（注释/占位/填充——它们没有身份）
+    // 同样落回梯级级。用守卫还原：并联每根腿之后还要补三条 Op，还原不干净就会把
+    // 那些 Op 记到上一枚元件头上（判据见 element_bp_test 的"腿后 Op 仍属本级"）。
+    BpKeyScope bpScope(this);
+    if(_bpCurRung >= 0) {
+        auto kit = (which == ELEM_SERIES_SUBCKT || which == ELEM_PARALLEL_SUBCKT)
+                     ? _bpKeyOf.end() : _bpKeyOf.find(l);
+        if(kit != _bpKeyOf.end()) {
+            _curBpKey = kit->second;
+        } else {
+            // 容器与"没有身份的叶"落回梯级级（守卫的还原是主保证，这里是补一道：
+            // 万一某条路径没经过守卫，也不至于把归属留给上一枚元件）
+            auto rit = _bpRungKeyOf.find(_bpCurRung);
+            _curBpKey = (rit != _bpRungKeyOf.end()) ? rit->second : std::string();
+        }
+    }
     BOOL setLeaf=false;
     switch(which) {
         case ELEM_SERIES_SUBCKT: {
@@ -1319,11 +1341,11 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                     Op(INT_CLEAR_BIT, stateInOut);
                     Op(INT_END_IF);
                 }else{
+                    // 串联边沿触点只做逻辑与：满足跳变条件时保持上游 stateInOut 原值，
+                    // 绝不能用 INT_SET_BIT 把已被上游拉低的 stateInOut 强行置 1。
                     if(l->d.contacts.rising) {
                        Op(INT_IF_BIT_SET_IN_VAR, varName,bit);
-                            Op(INT_IF_BIT_CLEAR, storeName);
-                                Op(INT_SET_BIT, stateInOut);
-                            Op(INT_ELSE);
+                            Op(INT_IF_BIT_SET, storeName);
                                 Op(INT_CLEAR_BIT, stateInOut);
                             Op(INT_END_IF);
                        Op(INT_ELSE);
@@ -1331,9 +1353,7 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                        Op(INT_END_IF);
                     }else if(l->d.contacts.falling) {
                         Op(INT_IF_BIT_CLEAR_IN_VAR, varName,bit);
-                             Op(INT_IF_BIT_SET, storeName);
-                                 Op(INT_SET_BIT, stateInOut);
-                             Op(INT_ELSE);
+                             Op(INT_IF_BIT_CLEAR, storeName);
                                  Op(INT_CLEAR_BIT, stateInOut);
                              Op(INT_END_IF);
                         Op(INT_ELSE);
@@ -1376,11 +1396,10 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                     Op(INT_CLEAR_BIT, stateInOut);
                     Op(INT_END_IF);
                 }else{
+                    // 同上：串联边沿触点必须与上游 stateInOut 相与，不可无条件置位。
                     if(l->d.contacts.rising) {
                        Op(INT_IF_BIT_SET, name);
-                            Op(INT_IF_BIT_CLEAR, storeName);
-                                Op(INT_SET_BIT, stateInOut);
-                            Op(INT_ELSE);
+                            Op(INT_IF_BIT_SET, storeName);
                                 Op(INT_CLEAR_BIT, stateInOut);
                             Op(INT_END_IF);
                        Op(INT_ELSE);
@@ -1388,9 +1407,7 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                        Op(INT_END_IF);
                     }else if(l->d.contacts.falling) {
                         Op(INT_IF_BIT_CLEAR, name);
-                             Op(INT_IF_BIT_SET, storeName);
-                                 Op(INT_SET_BIT, stateInOut);
-                             Op(INT_ELSE);
+                             Op(INT_IF_BIT_CLEAR, storeName);
                                  Op(INT_CLEAR_BIT, stateInOut);
                              Op(INT_END_IF);
                         Op(INT_ELSE);
@@ -1716,7 +1733,9 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                 Op(INT_END_IF);
             }
             setLeaf=true;
-            SimLeafState(&(l->poweredAfter), stateName);
+            // 无 EN 模式下 stateInOut 已拷贝为 stateName(Q)；有 EN 模式下 stateInOut 为 ENO，
+            // 统一绑定 stateInOut 保证画布出线能流与后级真实执行条件一致。
+            SimLeafState(&(l->poweredAfter), stateInOut);
             break;
         }
 
@@ -2672,6 +2691,29 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             // 加载手改工程文件同样能造出这种梯级，故这里必须容错而不是崩。
             break;
 
+        case ELEM_EXEC:
+            // 执行块（CODESYS 的 Execute Box）：盒内是一段自由 ST，按本级供电执行。
+            // 本库不链 stengine，编不动（与 ELEM_CONV 的注释同因），所以这里只发一条
+            // **描述 Op**：literal = 片段在本 POU 里的序号，代码文本随 IR 的
+            // ir["execSnippets"] 旁路带出，由宿主 BuildPou 用与 LD 同一张工程声明表
+            // 就地换成真实 Op —— 作用域因此就是这一页的变量（对侧同形：文本住在盒子
+            // 自己的 STSnippetMetaObject 里、名字为空无法被调用，见批 BP 的取证）。
+            // 空代码是"还没编辑"，不是"什么都不做"：报致命，别编出一个静默空盒。
+            if(l->d.exec.code[0] == '\0') {
+                LdUtil::Fatal(Lang::Tr("执行块（EXEC）里还没有代码：双击它填写 ST 语句"));
+                break;
+            }
+            {
+                const BOOL gated = !l->d.exec.noEN;
+                if(gated) Op(INT_IF_BIT_SET, stateInOut);
+                const int ordinal = (int)execSnippets.size();
+                execSnippets.push_back(
+                    ExecSnippet{std::string(l->d.exec.code), gated});
+                Op(INT_EXEC_ST, nullptr, nullptr, nullptr, (SWORD)ordinal);
+                if(gated) Op(INT_END_IF);
+            }
+            break;
+
         case ELEM_PLACEHOLDER:
             LdUtil::Error(
               Lang::Tr("Empty row; delete it or add instructions before compiling."));
@@ -2720,6 +2762,23 @@ BOOL IntCodeBuilder::GenerateIntermediateCode()
     CollectTimerCounterNames();
 
     _intCodeLen = 0;
+    // 批BO：归属表每次编译重建（本类会被复用多次编译，旧树里的元件指针不能留）。
+    // key 的拼法不在这里长出来 —— 它是 circuit.cpp 的 LdCollectBreakpointKeys
+    // 按同一棵树算出来的，画布侧列"已打点清单"走的是同一个函数，两边天然对得上。
+    _opOwner.clear();
+    _opOwner.shrink_to_fit();
+    execSnippets.clear();   // 批BP：片段表整表重建（序号从 0 重发，与描述 Op 的 literal 对齐）
+    _curBpKey.clear();
+    _bpKeyOf.clear();
+    _bpRungKeyOf.clear();
+    {
+        std::vector<LdBpKey> keys;
+        LdCollectBreakpointKeys(_plc, &keys);
+        for(const LdBpKey &k : keys) {
+            if(k.leaf != nullptr) _bpKeyOf[k.leaf] = k.key;
+            else _bpRungKeyOf[k.rung] = k.key;
+        }
+    }
     // 原版写的是 memset(_intCode, 0, sizeof(_intCode)) —— _intCode 是指针，
     // sizeof 只有 8 字节，等于几乎没清；复用本类第二次编译时，Op() 不写的字段
     // （nullptr 形参对应的 name1/2/3、literal、poweredAfter）会带着上一次的残值
@@ -2756,6 +2815,12 @@ BOOL IntCodeBuilder::GenerateIntermediateCode()
         }
         rungFirstOpPc[i] = _intCodeLen;
         _bpCurRung = i;   // B-4: element-level hooks record this rung
+        // 批BO：本级自己的接线 Op（$rung_top 拷贝、SimState）归属到梯级级 key，
+        // 命中它就等于"停在进入这一级之前" —— 与仿真按 rungFirstOpPc 停在同一条。
+        {
+            auto rit = _bpRungKeyOf.find(i);
+            _curBpKey = (rit != _bpRungKeyOf.end()) ? rit->second : std::string();
+        }
         Comment(Lang::Tr(""));
         Comment(Lang::Tr("start rung %d"), i+1);
         Op(INT_COPY_BIT_TO_BIT, Lang::Tr("$rung_top"), Lang::Tr("$mcr"));
@@ -2763,6 +2828,7 @@ BOOL IntCodeBuilder::GenerateIntermediateCode()
         IntCodeFromCircuit(ELEM_SERIES_SUBCKT, _plc->rungs[i], Lang::Tr("$rung_top"));
     }
     _bpCurRung = -1;   // B-4: out of rung scope
+    _curBpKey.clear(); // 批BO：级外的收尾 Op（$mcr 那条）不归属任何元件
 
     ResolveJumps();
     // 坐标登记归零：出了产码循环之后（例如装载/IO 表的检查）再报的错不该顶着

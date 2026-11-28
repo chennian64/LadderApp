@@ -77,6 +77,17 @@ add_executable(ladderEditor WIN32
     editor.qrc   # dark.qss + 标题栏/应用 SVG 图标
 )
 
+# 资源管理器里 exe 的文件图标只认 PE 里的 RT_GROUP_ICON：把 res/app.ico 编进 exe。
+# 路径写成绝对路径交给 rc.exe（它按构建目录解析相对路径）。
+if(WIN32)
+    enable_language(RC)
+    set(LADDER_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/res/app.ico")
+    # 换图标只需改 res/app.ico 再编译：让配置阶段也盯着它，.rc 才会被重写、重编
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LADDER_APP_ICON}")
+    configure_file(ladderEditor.rc.in "${CMAKE_CURRENT_BINARY_DIR}/ladderEditor.rc" @ONLY)
+    target_sources(ladderEditor PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ladderEditor.rc")
+endif()
+
 target_link_libraries(ladderEditor PRIVATE
     ladder
     common
@@ -96,6 +107,10 @@ target_link_libraries(ladderEditor PRIVATE
 # 1MB 默认栈保留的边缘，加几十字节就会在调用最深的探针里 0xC00000FD：
 # 事件日志 P7=c00000fd、EXIT=127）。保留提到 32MB，一劳永逸。
 target_link_options(ladderEditor PRIVATE "/STACK:33554432")
+if(MSVC)
+    # EditorWindow.cpp / main.cpp 模板与调试节数在 Debug 下易触及 65535 COFF 上限（C1128）
+    target_compile_options(ladderEditor PRIVATE /bigobj)
+endif()
 
 # ladder.dll / ethercatlib.dll 随 exe 输出（运行时同目录解析）
 add_custom_command(TARGET ladderEditor POST_BUILD

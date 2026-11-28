@@ -237,8 +237,10 @@ void PouDeclPane::SetReadOnly(bool on)
 void PouDeclPane::applyEditState()
 {
     m_declText->setReadOnly(m_readOnly || m_monitorMode);
-    // 表格本体不禁用 —— 监控态下「值」列还得能编辑（强制值）；调试期才整体关掉。
-    m_table->setEnabled(!m_readOnly);
+    // 监控态下声明列已由 VarTableWidget::SetMonitorMode(true) 逐列只读，
+    // 表格本体必须保持启用以便在「值」列输入强制值（ST 页签同时走 SetReadOnly(true)
+    // 与 SetMonitorMode(true)，原实现 !m_readOnly 会把整个 ST 声明表禁掉）。
+    m_table->setEnabled(!m_readOnly || m_monitorMode);
 }
 
 void PouDeclPane::SetMonitorMode(bool on)

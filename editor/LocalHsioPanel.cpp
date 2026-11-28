@@ -1,4 +1,5 @@
 #include "LocalHsioPanel.h"
+#include "Theme.h"
 
 #include "ladderapp/common/LocalHsioSim.hpp"
 
@@ -30,10 +31,21 @@ QString RailText(bool claimed, const QString& general, const QString& claimedTex
         .arg(claimed ? claimedText : general, name);
 }
 
-const char* kRailAccent = "color:#e0a030; font-weight:bold;";  // 被高速通道占用
-// 实时电平的两种配色：ON 亮、OFF 灰（拨钮/输出灯共用）
-const char* kOnStyle = "color:#40c060; font-weight:bold;";
-const char* kOffStyle = "color:#808080;";
+QString RailAccentStyle()
+{
+    return QStringLiteral("color:%1; font-weight:bold;")
+        .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Warning));
+}
+QString OnStyle()
+{
+    return QStringLiteral("color:%1; font-weight:bold;")
+        .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Success));
+}
+QString OffStyle()
+{
+    return QStringLiteral("color:%1;")
+        .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Muted));
+}
 
 // 状态值 -> TRUE/FALSE 文本（GX 的位监视口径）
 QString BitText(bool on) { return on ? QStringLiteral("TRUE") : QStringLiteral("FALSE"); }
@@ -405,7 +417,7 @@ void LocalHsioPanel::refreshTerminals()
         const bool hs = i < LocalHsioConfig::kHscCount && m_hsc[i]->isChecked();
         m_xRail[i]->setText(RailText(hs, QObject::tr("一般输入"), QObject::tr("高速输入"),
                                      tr("X%1").arg(i)));
-        m_xRail[i]->setStyleSheet(hs ? QLatin1String(kRailAccent) : QString());
+        m_xRail[i]->setStyleSheet(hs ? RailAccentStyle() : QString());
     }
     for (int i = 0; i < LocalHsioConfig::kYCount; ++i) {
         const bool pwm =
@@ -413,7 +425,7 @@ void LocalHsioPanel::refreshTerminals()
             (i == LocalHsioConfig::kPwmOutput[1] && m_pwm[1]->isChecked());
         m_yRail[i]->setText(RailText(pwm, QObject::tr("一般输出"), QObject::tr("PWM输出"),
                                      tr("Y%1").arg(i)));
-        m_yRail[i]->setStyleSheet(pwm ? QLatin1String(kRailAccent) : QString());
+        m_yRail[i]->setStyleSheet(pwm ? RailAccentStyle() : QString());
     }
 }
 
@@ -450,7 +462,7 @@ void LocalHsioPanel::RefreshStatus()
     for (int i = 0; i < LocalHsioConfig::kXCount; ++i) {
         const bool on = m_sim->X(i);
         m_xState[i]->setText(BitText(on));
-        m_xState[i]->setStyleSheet(QLatin1String(on ? kOnStyle : kOffStyle));
+        m_xState[i]->setStyleSheet(on ? OnStyle() : OffStyle());
     }
     // 高速计数器
     for (int ch = 0; ch < LocalHsioConfig::kHscCount; ++ch) {
@@ -473,7 +485,7 @@ void LocalHsioPanel::RefreshStatus()
     // 输出端子电平（含停机态）
     for (int i = 0; i < LocalHsioConfig::kYCount; ++i) {
         m_yState[i]->setText(BitText(m_sim->Y(i)));
-        m_yState[i]->setStyleSheet(QLatin1String(m_sim->Y(i) ? kOnStyle : kOffStyle));
+        m_yState[i]->setStyleSheet(m_sim->Y(i) ? OnStyle() : OffStyle());
     }
     rebuildStatusRows();
 }

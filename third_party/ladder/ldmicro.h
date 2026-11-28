@@ -282,6 +282,16 @@ constexpr int ELEM_RET = 0x46;
 // ParseIecConvName 的拼法；把类型拆成两个字段，判据只有一张静态表（IEC 基本
 // 类型是固定事实，不随工程漂移）。
 constexpr int ELEM_CONV = 0x47;
+// 执行块（CODESYS 的 Execute Box / InsertSTBox）：盒内一段自由 ST，按所在梯级的
+// 供电执行。对侧是一个 BoxType=EXECUTE 的盒子（Common.EXECUTEBOX_TYPE），文本住在
+// 盒子自己的实现对象里（STSnippetEditor），EN/ENO 由 "eneno" 参数带出。
+// 我方只存代码文本 + noEN；产码期发 INT_EXEC_ST 描述 Op（代码按块带出），
+// 由编辑器保存前用 stengine 编成真实 Op 就地替换 —— 装载期与运行时零改动。
+// 之所以不在 ladder.dll 里直接编：该模块不链 stengine（与 ELEM_CONV 的注释同因）。
+constexpr int ELEM_EXEC = 0x48;
+// 盒内 ST 代码上限。CODESYS 的 snippet 没有硬上限，但我们的存档/文本行是定长字段；
+// 4 KB 足够写一段中等长度的语句序列，超出在对话框里拒绝并提示拆分。
+constexpr int EXEC_CODE_LEN = 4096;
 #define CASE_LEAF \
         case ELEM_PLACEHOLDER: \
         case ELEM_COMMENT: \
@@ -330,6 +340,7 @@ constexpr int ELEM_CONV = 0x47;
         case ELEM_ST_CALL: \
         case ELEM_RS: \
         case ELEM_CONV: \
+        case ELEM_EXEC: \
         case ELEM_JMP: \
         case ELEM_LBL: \
         case ELEM_RET:
@@ -522,6 +533,16 @@ struct ElemConv {
     int     noEN;           // 1 = without EN/ENO variant (CODESYS box modifier)
 };
 
+// ELEM_EXEC：执行块。code 是盒内自由 ST（语句序列，不含 VAR 段也允许写 ——
+// 编辑器把它整段包进合成 PROGRAM 交给 stengine，声明段自然生效）。
+// noEN 与其它盒同义：1 = 去掉 EN/ENO 那一行，代码在梯级到达时照样执行。
+// 与 ELEM_ST_CALL 的区别：后者是"调用一个已存在的 POU"，本元素是"就地写一段代码"，
+// 不产生 POU、不占实例名，也不需要 POU 目录。
+struct ElemExec {
+    char    code[EXEC_CODE_LEN];
+    int     noEN;           // 1 = without EN/ENO variant (CODESYS box modifier)
+};
+
 // ELEM_CONV 的类型表：IEC 61131-3 基本类型。转换框对话框只列这一张，产码只认它。
 // 名字与 stengine 的 StBasicTypes 是同一组，但 ladder.dll 不链 stengine —— 这张表
 // 是**静态语言事实**（位宽/符号性不随工程变），不是会漂移的第二张工程表。
@@ -635,6 +656,7 @@ struct ElemLeaf {
         ElemRS              rs;
         ElemOneShot         oneShot;
         ElemConv            conv;
+        ElemExec            exec;
         ElemJmp             jmp;
     }       d;
     // B-4: element-level breakpoint (CODESYS BreakPointList hangs breakpoints
@@ -940,6 +962,9 @@ public:
     // 对话框不再收/回 eno 实参：ENO 在 LD 里就是能量出线（$rung_top），
     // 没有可落地的独立存储位。理由见上面 ElemMove 上方的说明。
     static void ShowMoveDialog(char *dest, char *src);
+    // 执行块：盒内自由 ST。与 CODESYS 的 STSnippetControl 同口径 —— 代码就是
+    // 这段文本本身，没有形参表；EN/ENO 修饰符一并在这里给（菜单也能改）。
+    static BOOL ShowExecBoxDialog(ElemLeaf *l);
     // 类型转换框：只挑源/目标类型与两个操作数；EN/ENO 的有无在插入时就定了
     // （与 MOVE 同口径，见 AddConv 里的 IsInsertWithoutEn）
     static void ShowConvDialog(char *src, char *dst, char *in, char *out);
@@ -1088,6 +1113,7 @@ static inline const int *BoxNoEnField(int which, const ElemLeaf *leaf)
         case ELEM_RES:           return &leaf->d.reset.noEN;
         case ELEM_MOVE:          return &leaf->d.move.noEN;
         case ELEM_CONV:          return &leaf->d.conv.noEN;
+        case ELEM_EXEC:          return &leaf->d.exec.noEN;
         case ELEM_RANGE:         return &leaf->d.range.noEN;
         case ELEM_LOOK_UP_TABLE: return &leaf->d.lookUpTable.noEN;
         case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
@@ -1153,6 +1179,7 @@ static inline BOOL BoxHasBoolOutput(int which, const ElemLeaf *leaf)
         case ELEM_RES:
         case ELEM_MOVE:
         case ELEM_CONV:
+        case ELEM_EXEC:
         case ELEM_RANGE:
         case ELEM_LOOK_UP_TABLE:
         case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT:
@@ -1273,9 +1300,12 @@ static inline char *BoxTextField(int which, ElemLeaf *leaf, int kind, int idx)
                 return (idx == 1) ? leaf->d.timer.delay : nullptr;   // PT
             case ELEM_CTU: case ELEM_CTD: case ELEM_CTC:
                 return (idx == 1) ? leaf->d.counter.max : nullptr;   // PV
-            case ELEM_RS:
-                return (idx == 1) ? leaf->d.rs.set
-                     : (idx == 2) ? leaf->d.rs.reset : nullptr;
+            case ELEM_RS: {
+                // 无 EN/ENO（梯级行摆法）时行 0 是 SET、行 1 是 RESET，还原行偏移（同 BoxBitInputField）
+                const int r = idx + (BoxFirstPinOnRung(which, leaf) ? 1 : 0);
+                return (r == 1) ? leaf->d.rs.set
+                     : (r == 2) ? leaf->d.rs.reset : nullptr;
+            }
             case ELEM_RES:
                 return (idx == 1) ? leaf->d.reset.name : nullptr;    // VAR
             case ELEM_MOVE:
@@ -1291,6 +1321,7 @@ static inline char *BoxTextField(int which, ElemLeaf *leaf, int kind, int idx)
             case ELEM_ROR: case ELEM_AND: case ELEM_OR:  case ELEM_XOR:
             case ELEM_NOT: case ELEM_NEG:
                 if(idx == 1) return leaf->d.math.op1;
+                if(which == ELEM_NOT || which == ELEM_NEG) return nullptr;   // 单目运算无 IN2
                 if(idx == 2) return leaf->d.math.op2;
                 // IN3..：扩展实参（行号 = 2 + 扩展下标，见 InsnBoxSpec）
                 if(idx >= 3 && idx - 3 < MAX_BOX_EXTRA_INS &&

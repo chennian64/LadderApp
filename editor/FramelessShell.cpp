@@ -107,8 +107,9 @@ FramelessTitleBar::FramelessTitleBar(QWidget* window, bool windowButtons)
     m_title->setText(window->windowTitle());
     m_iconBtn->setIcon(window->windowIcon());
 
-    // 窗口状态变化同步最大化/还原图标（show 前后都生效）
+    // 窗口状态变化同步最大化/还原图标（show 前后都生效）；关闭按钮悬停红底时切白叉
     window->installEventFilter(this);
+    m_closeBtn->installEventFilter(this);
     refreshIcons();
 }
 
@@ -125,6 +126,14 @@ bool FramelessTitleBar::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == m_win && event->type() == QEvent::WindowStateChange)
         refreshMaxIcon();
+    if (watched == m_closeBtn &&
+        ladderapp::CurrentTheme() != ladderapp::Theme::Dark) {
+        if (event->type() == QEvent::Enter) {
+            m_closeBtn->setIcon(QIcon(QStringLiteral(":/res/svg/title_close.svg")));
+        } else if (event->type() == QEvent::Leave) {
+            m_closeBtn->setIcon(QIcon(QStringLiteral(":/res/svg/title_close_d.svg")));
+        }
+    }
     return QWidget::eventFilter(watched, event);
 }
 

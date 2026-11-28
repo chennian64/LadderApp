@@ -577,6 +577,10 @@ public:
     void ToggleBlockEn(FbdBlockItem* item);
     // Is anything wired to EN/ENO? Unloading is blocked while yes (dropping pins strands wires).
     bool BlockEnWired(const FbdBlockItem* item) const;
+    // 拖拽图元合并撤销：拖动期间每像素不刷 graphChanged，松手统一记一次快照
+    bool isDraggingNodes() const { return m_draggingNodes; }
+    void markDragNodeMoved() { m_dragNodesMoved = true; }
+
     // ---- Ortho routing (H-V-H polyline) ----
     // View-only switch: every wire re-routes immediately (the drag preview shares
     // the same shape, see BuildFbdEdgePath)
@@ -666,6 +670,9 @@ private:
     // 正在被"拖着端点走"的既有连线（CODESYS 式：抓输入引脚上的端点拖开）。
     // 拖到别的输入引脚＝改接，拖到空白松手＝断开；只是点一下没拖动就原样放回。
     FbdEdgeItem* m_dragEdge{nullptr};
+    // 节点拖拽合并撤销状态（见 isDraggingNodes / markDragNodeMoved）
+    bool m_draggingNodes{false};
+    bool m_dragNodesMoved{false};
 };
 
 // ---- 编辑器部件 ----
@@ -865,6 +872,7 @@ private:
     QString m_inlineTypeHint;
     FbdInlineCell m_inlineCell{FbdInlineCell::None};
     QPointF m_inlinePos;   // 重开面板（闸门拦下改名）要回到同一格
+    bool m_inlineAsstBusy{false};   // 模态输入助手开启期间抑制 FocusOut 提前提交
     QList<nlohmann::json> m_undo;
     QList<nlohmann::json> m_redo;
     nlohmann::json m_currentSnap;   // 最近一次已入栈的状态

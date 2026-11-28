@@ -23,6 +23,7 @@
 #include <QStringList>
 #include <QWidget>
 
+#include <optional>
 #include <vector>
 
 #include "ladderapp/common/ProjectDoc.hpp"
@@ -180,6 +181,11 @@ signals:
     // live mode: 双击报警表的一行 → 确认这条报警；右键菜单"确认全部"走另一条。
     void alarmAckRequested(const QStringList& names);
     void alarmAckAllRequested();
+    // edit mode: 键盘快捷操作（Ctrl+C / Ctrl+V / Del / 方向键微调）
+    void copyRequested();
+    void pasteRequested();
+    void deleteRequested();
+    void nudgeRequested(int dx, int dy);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -187,10 +193,14 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
 
 private:
+    enum class ResizeHandle { None, NW, N, NE, E, SE, S, SW, W };
+    ResizeHandle HitHandle(const QPoint& pos) const;
+    static Qt::CursorShape CursorForHandle(ResizeHandle h);
     int HitTest(const QPoint& pos) const;
     // 画布里当前显示的报警行（元素下标 → 那次绘制实际用的行）。命中测试直接用这份
     // 缓存：排序变量在轮询，重算一遍可能得到另一组行，就成了"看到的和点到的不是同一条"。
@@ -215,9 +225,14 @@ private:
     bool m_editing{true};
     int m_selected{-1};
     int m_dragIndex{-1};
+    ResizeHandle m_resizeHandle{ResizeHandle::None};
     int m_pressed{-1};   // live mode: 按下中的两段按钮（-1 = 没有）
     QPoint m_dragOffset;
+    QPoint m_resizeOriginPos;
+    QRect m_resizeOrigRect;
     QRect m_dragRect;
+    int m_guideX{-1};    // 拖拽智能对齐竖直参考线（-1 = 无）
+    int m_guideY{-1};    // 拖拽智能对齐水平参考线（-1 = 无）
     // 报警表的滚动位置（元素下标 → 首行下标）。只是看的状态，不进工程文件。
     mutable QHash<int, int> m_scroll;
     // 报警表的选中行（元素下标 → **报警名**，不是行号）。存名字不存行号：报警随时
@@ -244,6 +259,11 @@ public:
 
     void Reload(const ladderapp::ProjectDoc& doc);
     int ElementCount() const;
+    bool HasUnappliedEdits() const { return m_invalid; }
+    void Undo();
+    void Redo();
+    bool CanUndo() const { return !m_undoStack.empty(); }
+    bool CanRedo() const { return !m_redoStack.empty(); }
 
 signals:
     void visualizationChanged(const ladderapp::VisualizationConfig& cfg);
@@ -269,6 +289,9 @@ private:
     void applyColumnTable(ladderapp::HmiElement& element);
     void addElement();
     void removeElement();
+    void copyElement();
+    void pasteElement();
+    void nudgeSelected(int dx, int dy);
     // 图片资源：导入（解码校验 → 统一转 PNG → base64 进工程图片表）、删除（连同
     // 引用它的元素/页面一起改干净 —— 不允许留下指向不存在图片的引用）。
     void importImage();
@@ -282,8 +305,17 @@ private:
     // 确认报警：names 非空 = 这几条，all = 全部。
     void ackAlarms(const QStringList& names, bool all);
     void setStatus(const QString& text, bool error);
+    void updateUndoButtons();
+    void applySnapshot(const ladderapp::VisualizationConfig& snap);
 
     ladderapp::VisualizationConfig m_cfg;
+    ladderapp::VisualizationConfig m_committedSnap;
+    std::vector<ladderapp::VisualizationConfig> m_undoStack;
+    std::vector<ladderapp::VisualizationConfig> m_redoStack;
+    std::optional<ladderapp::HmiElement> m_clipboard;
+    bool m_applyingUndo{false};
+    QPushButton* m_undoBtn{nullptr};
+    QPushButton* m_redoBtn{nullptr};
     int m_page{0};             // selected page inside m_cfg.pages
     int m_selected{-1};
     bool m_loading{false};

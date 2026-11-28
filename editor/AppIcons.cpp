@@ -2,6 +2,7 @@
 
 #include "Theme.h"   // 墨线色随主题走
 
+#include <QCoreApplication>
 #include <QHash>
 #include <QPainter>
 #include <QPixmap>
@@ -282,6 +283,12 @@ void RetuneAll()
 
 QIcon Get(const QString& key)
 {
+    static bool s_quitHooked = false;
+    if (!s_quitHooked && QCoreApplication::instance() != nullptr) {
+        s_quitHooked = true;
+        QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
+                         [] { g_cache.clear(); });
+    }
     const QString cacheKey = key + (IsDark() ? QStringLiteral("\x01d") : QString());
     auto it = g_cache.find(cacheKey);
     if (it != g_cache.end()) return *it;

@@ -289,6 +289,9 @@ void IOList::ExtractNamesFromCircuit(int which, void *any)
         case ELEM_JMP:
         case ELEM_LBL:
         case ELEM_RET:
+        // 执行块：盒内是自由 ST 文本，操作数由 stengine 在宿主侧按声明表解析，
+        // 元件本身不产生 IO 表项（与 ST_CALL 同口径）。
+        case ELEM_EXEC:
             break;
 
         default:

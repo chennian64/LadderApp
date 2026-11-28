@@ -10762,6 +10762,40 @@ static int GateCaseInlineCell(EditorWindow& window, UiFilm& film)
         return (ed != nullptr && ed->isVisible()) ? ed : nullptr;
     };
 
+    // ---- step 0: 双击直接开编，且双击尾巴那一下松手不许把面板收掉 ----
+    // 真机序列是「按 → 松 → 双击 → 松」（松手同样落在画布上：按下那次已经把 grab 给了
+    // DrawWidget，第二次 press 时面板还没出现）。最后那一下松手若落进通用松手分支，末尾
+    // 的 repaint() 会经 MarkContentDirty -> EndTextCellEdit(false)：面板刚开就消失、画面
+    // 只剩 "???"（用户 11-27 报的"双击不能编辑又恢复窗口"）。
+    // 注意不能用 QTest::mouseDClick 一把打完：公开头文件里 QTEST_QPA_MOUSE_HANDLING 是
+    // 内部开关，默认未定义，它只 post 一个 MouseButtonDblClick 本体、前后不带按/松
+    //（qtestmouse.h:159/192）——那样这条用例在修复前也是绿的，等于白验。这里手工发全四枪。
+    auto dblSequence = [&]() {
+        QTest::mousePress(dw, Qt::LeftButton, Qt::NoModifier, at);
+        PumpEvents(40);
+        QTest::mouseRelease(dw, Qt::LeftButton, Qt::NoModifier, at);
+        PumpEvents(40);
+        QTest::mouseDClick(dw, Qt::LeftButton, Qt::NoModifier, at);
+        PumpEvents(40);
+        QTest::mouseRelease(dw, Qt::LeftButton, Qt::NoModifier, at);   // 尾巴那一下
+        PumpEvents(250);
+    };
+    // 两遍：①未选中态（第一枪只选中、双击才开编）②已选中态（第一枪就开编，双击落在
+    // 已开的面板上）。两条分别走 mouseDoubleClickEvent 里的 TextCellAt 与 textCellEditing 分支。
+    for (int pass = 0; pass < 2; ++pass) {
+        dblSequence();
+        QLineEdit* dblEd = editor();
+        const bool dblOpen = (dblEd != nullptr && dblEd->isVisible());
+        std::printf("uitest[inlcell]: 步骤0.%d 双击名字单元(%s) -> 面板%s\n",
+                    pass + 1, pass == 0 ? "未选中" : "已选中", dblOpen ? "开" : "没收住");
+        std::fflush(stdout);
+        if (!dblOpen) { std::fprintf(stderr, "uitest[inlcell]: 双击没开编或开了又被收掉\n"); ++bad; }
+        if (dblEd != nullptr && dblEd->isVisible()) {
+            QTest::keyClick(dblEd, Qt::Key_Escape, Qt::NoModifier);   // 取消，回到干净状态
+            PumpEvents(150);
+        }
+    }
+
     // ---- step 1: type an undeclared name + Enter; the prompt chooses "go back and rename" ----
     QLineEdit* ed = beginEdit();
     if (ed == nullptr) {
@@ -13421,20 +13455,11 @@ int RunDeviceDebugMode(QApplication& app, const QString& outDir, const QString& 
     // ERROR_INVALID_HANDLE 失败，且错误码被 Qt 吞掉，表现为"启动运行时失败：
     // pipe: 操作成功完成"。
     RuntimeLauncher plc;
-    // 与指令测试面板起虚拟 PLC 的参数同一口径（--fake --io virtual：无硬件、
-    // Modbus/OPC UA 端口关掉，免得和别的门抢固定端口）
-    plc.start(exe, {QStringLiteral("--project"), proj, QStringLiteral("--fake"),
-                    QStringLiteral("--io"), QStringLiteral("virtual"),
-                    QStringLiteral("--cycleUs"), QStringLiteral("1000"),
-                    QStringLiteral("--devport"), QString::number(port),
-                    QStringLiteral("--modbusport"), QStringLiteral("0"),
-                    QStringLiteral("--uaport"), QStringLiteral("0")},
-              plcLog);
-    if (!plc.waitForStarted(5000)) {
-        std::fprintf(stderr, "devdbg: 启动运行时失败：%s\n",
-                     plc.errorString().toLocal8Bit().constData());
-        return 2;
-    }
+    // 批BR：**先存盘、后起运行时**（启动点在下面的存盘判据之后）。顺序不是风格问题：
+    // 夹具自己产不出 pou.ir，运行时一开机就把这份文件当 boot 工程装 —— 而现在设备对
+    // "梯形图有梯级却没有编译产物"的工程是**拒绝装载**（见 RuntimeEngine 的 LD 分支：
+    // 那种段等于"这个程序什么都不做"，静默跑它就是把上位机与设备各想一份字节的错位
+    // 放过去）。存过一次盘再起，运行时装的就是与上位机折坐标同一份的产物。
 
     // ---- 编辑器：开窗、载工程、等设备端口就绪 ----
     SetMessageboxCallback(nullptr);
@@ -13454,6 +13479,76 @@ int RunDeviceDebugMode(QApplication& app, const QString& outDir, const QString& 
     window.openPou(QStringLiteral("DebugMain"));
     PumpEvents(400);
     note(QStringLiteral("打开 ST 页后工程状态：%1").arg(dirtyTag(window)));
+
+    // ---- 批BP #11 / 批BR #12：存盘 → 重读的**穿透**判据 ----
+    // 设备执行的就是文件里那份 pou.ir（RuntimeEngine 装载期直接取它、不重编），而它是
+    // 编辑器保存期由 recompileLdIr 填的 —— 夹具自己产不出来（只链 common/ieccore/stengine），
+    // 所以必须在这里真跑一次保存（saveProjectSnapshot 内部就是 recompileLdIr + SaveToFile），
+    // 再把落盘文件读回来判三件：不能再有描述 Op、不能有指向 __exec_ 的合成调用、
+    // 盒内那条对 Lamp2 的赋值必须真的在里面。只在宿主内存里展开过一遍，判不到这一层。
+    //
+    // 批BR：这一存**必须存到窗口自己那份文件上**（= 用户按「保存」）。原因不是便利：
+    // 「下载」下发的是磁盘上那份文本，而调试映射现在也照着那份文本里的 pou.ir 折坐标
+    // （设备执行哪份字节就折哪份 —— CODESYS 的形状）。夹具自带的 ir 是空的，不真存一次
+    // 就等于把"上位机折在第 21 条、设备那段一条都没有"那种错位喂进门里 ——
+    // 这正是 #12 当初"断点发得出去、永远不停"的根因，门要把它挡在前面而不是复现它。
+    {
+        const QString snap = proj;
+        check(window.saveProjectSnapshot(snap), QStringLiteral("含执行块的工程保存成功"));
+        ladderapp::ProjectDoc re;
+        std::string rerr;
+        if (!ladderapp::ProjectDoc::LoadFromFile(snap.toUtf8().constData(), re, rerr)) {
+            check(false, QStringLiteral("重读快照失败：%1")
+                             .arg(QString::fromStdString(rerr)));
+        } else {
+            const ladderapp::PouDoc* ld = re.FindPou("DebugLd");
+            check(ld != nullptr, QStringLiteral("快照里有 DebugLd"));
+            if (ld != nullptr) {
+                bool anyDesc = false, anyExecCall = false, wroteLamp2 = false;
+                for (const auto& o : ld->ir.ops) {
+                    if (o.op == ladderapp::ir::OP_EXEC_ST) anyDesc = true;
+                    if (o.op == ladderapp::ir::OP_ST_CALL &&
+                        o.name1.rfind("__exec_", 0) == 0) anyExecCall = true;
+                    if (o.name1 == "Saved" || o.name2 == "Saved") wroteLamp2 = true;
+                }
+                std::fprintf(stderr, "devdbg: DebugLd 落盘 ir ops=%zu\n",
+                             ld->ir.ops.size());
+                check(!anyDesc, QStringLiteral("落盘 IR 里没有残留的描述 Op（OP_EXEC_ST）"));
+                check(!anyExecCall,
+                      QStringLiteral("落盘 IR 里没有指向 __exec_ 的合成调用"));
+                check(wroteLamp2,
+                      QStringLiteral("盒内那条对 Saved 的赋值真铺进了落盘那份"));
+                // 批BR：归属表必须与它描述的那份 ops 同在**这一份文件**里 —— 调试折坐标
+                // 现在读的就是它。表没落盘（或长度对不上被 IrFromJson 丢了），LD 断点就
+                // 折不出落点，而现象与"断点坏了"一模一样。
+                check(ld->ir.opOwners.size() == ld->ir.ops.size(),
+                      QStringLiteral("落盘 IR 带归属表且与 ops 同长（表 %1 / ops %2）")
+                          .arg(ld->ir.opOwners.size())
+                          .arg(ld->ir.ops.size()));
+                bool anyOwner = false;
+                for (const auto& s : ld->ir.opOwners)
+                    if (!s.empty()) { anyOwner = true; break; }
+                check(anyOwner, QStringLiteral("归属表里确有元件 key（不是一张空表）"));
+            }
+        }
+    }
+
+    // ---- 起真运行时（虚拟 PLC）：现在才起，装的是刚存过的那份文件 ----
+    // 参数与指令测试面板同一口径（--fake --io virtual：无硬件、Modbus/OPC UA 端口
+    // 关掉，免得和别的门抢固定端口）
+    plc.start(exe, {QStringLiteral("--project"), proj, QStringLiteral("--fake"),
+                    QStringLiteral("--io"), QStringLiteral("virtual"),
+                    QStringLiteral("--cycleUs"), QStringLiteral("1000"),
+                    QStringLiteral("--devport"), QString::number(port),
+                    QStringLiteral("--modbusport"), QStringLiteral("0"),
+                    QStringLiteral("--uaport"), QStringLiteral("0")},
+              plcLog);
+    if (!plc.waitForStarted(5000)) {
+        std::fprintf(stderr, "devdbg: 启动运行时失败：%s\n",
+                     plc.errorString().toLocal8Bit().constData());
+        window.close();
+        return 2;
+    }
 
     bool portUp = false;
     for (int i = 0; i < 150 && !portUp; ++i) {
@@ -13978,6 +14073,110 @@ int RunDeviceDebugMode(QApplication& app, const QString& outDir, const QString& 
         check(b2Cleared, QStringLiteral("画布上的断点标记也撤掉了"));
     }
 
+    // ---- 批BR #12：LD 元素断点的活体判据（这一枚必须真停住）----
+    // 位置很要紧：必须排在「清除全部」**之后**、设备里只剩这一枚断点。原因是设备侧
+    // 只有"跑到下一个断点"这一种停法，同一拍里前面的段先命中，后面的段就到不了 —— 
+    // 与"LD 那枚折错了 pc"看起来一模一样（本会话第一轮就是这么判红的）。清完再打，
+    // 停不停就只剩一个解释。
+    // 历史（批BO 那次撤回的尝试）留两条：① 断点打在会话建立之前会把既有期望（汇总表
+    // 首行身份、"设备侧收到 N 个"）全挪位；② 那时「清除全部」漏了 LD 分支，清完仍剩
+    // 1 行 —— 那条已单独修掉，正是上面这块能排在它后面的前提。
+    // 选哪枚元件也不能随便：取梯级 1 的触点 Run3（该段第一条要执行的元件 Op），
+    // 落点没有"这一拍被跳过"的余地。key 不写死，从汇总表现读（R1 与 R1/<链> 都由
+    // 产码侧决定，门只跟着它说的那一个走）。
+    // 页/画布/元件按"重试到有"来：会话收尾时 LD 页要重画、显示矩阵要重算，一次
+    // PumpEvents 不够就会把整段判成"页找不到"（那是门的飘红，不是被测行为的红）。
+    QWidget* dbgLdPage = nullptr;
+    MainControl* dbgMc = nullptr;
+    DrawWidget* dbgDw = nullptr;
+    Circuit* dbgCir = nullptr;
+    int ldGx = -1, ldGy = -1;
+    bool ldFound = false;
+    for (int attempt = 0; attempt < 12 && !ldFound; ++attempt) {
+        window.openPou(QStringLiteral("DebugLd"));
+        PumpEvents(200);
+        dbgLdPage = nullptr;
+        if (tabs != nullptr) {
+            for (int i = 0; i < tabs->count(); ++i) {
+                if (tabs->widget(i)->findChild<MainControl*>() != nullptr) {
+                    dbgLdPage = tabs->widget(i);
+                    tabs->setCurrentIndex(i);
+                    break;
+                }
+            }
+        }
+        dbgMc = dbgLdPage != nullptr ? dbgLdPage->findChild<MainControl*>() : nullptr;
+        dbgDw = nullptr;
+        for (QScrollArea* a : dbgLdPage != nullptr ? dbgLdPage->findChildren<QScrollArea*>()
+                                                   : QList<QScrollArea*>()) {
+            if (a->widget() != nullptr &&
+                QByteArray(a->widget()->metaObject()->className()).contains("DrawWidget")) {
+                dbgDw = qobject_cast<DrawWidget*>(a->widget());
+                a->horizontalScrollBar()->setValue(0);
+                a->verticalScrollBar()->setValue(0);
+                break;
+            }
+        }
+        dbgCir = dbgMc != nullptr ? dbgMc->GetCircuit() : nullptr;
+        ldGx = ldGy = -1;
+        ldFound =
+            dbgCir != nullptr && FindContactNamed(dbgCir, QStringLiteral("Run3"), &ldGx, &ldGy);
+    }
+    check(dbgMc != nullptr && dbgDw != nullptr && ldFound,
+          QStringLiteral("LD 页就位（DebugLd 画布 + 触点 Run3）"));
+    QString ldKey;
+    if (dbgMc != nullptr && dbgDw != nullptr && ldFound) {
+        dbgDw->repaint();
+        PumpEvents(200);
+        QTest::mouseClick(dbgDw, Qt::LeftButton, Qt::NoModifier,
+                          ContactClickPt(dbgDw, ldGx, ldGy));
+        PumpEvents(150);
+        dbgDw->setFocus();
+        PumpEvents(100);
+        const bool ldSel = dbgCir->GetSelected() != nullptr;
+        check(ldSel, QStringLiteral("LD 画布上点中了 Run3（会话中可选）"));
+        QTest::keyClick(dbgDw, Qt::Key_F9);
+        PumpEvents(300);
+        ElemLeaf* selLeaf = dbgCir->GetSelected();
+        check(selLeaf != nullptr && selLeaf->breakpoint != 0,
+              QStringLiteral("F9 给 LD 元件挂上断点"));
+        for (int r = 0; r < bpTable->rowCount(); ++r) {
+            if (bpTable->item(r, 0) != nullptr &&
+                bpTable->item(r, 0)->text() == QStringLiteral("DebugLd")) {
+                ldKey = bpTable->item(r, 1) != nullptr ? bpTable->item(r, 1)->text()
+                                                       : QString();
+                break;
+            }
+        }
+        check(!ldKey.isEmpty(), QStringLiteral("LD 元素断点进了汇总表（key=%1）").arg(ldKey));
+        // 设断点**不是语义改动**：标脏会把映射作废、会话被收掉（"按了个 F9，设备调试
+        // 结束了"），而 CODESYS 与本页 FBD/SFC/CFC 的既有规则都是不标脏。LD 的断点
+        // 确实随工程存盘，所以这条只能靠"脏判定不参与断点键"来成立 —— 正好是判据。
+        check(dirtyTag(window) == QStringLiteral("CLEAN"),
+              QStringLiteral("设 LD 断点不标脏工程（实得 %1）").arg(dirtyTag(window)));
+        QString bpText4;
+        for (int i = 0; i < 40; ++i) {   // 重下发同样是异步的
+            PumpEvents(100);
+            bpText4 = bpState->text();
+            if (bpText4.contains(QStringLiteral("已下发 1 个"))) break;
+        }
+        check(bpText4.contains(QStringLiteral("已下发 1 个")),
+              QStringLiteral("只有 LD 那一枚折进下发批次（%1）").arg(bpText4));
+    }
+    // 「继续」：这一拍跑到头，下一拍段序 DebugMain → DebugFbd → DebugLd，设备里又只有
+    // 这一枚断点 —— 停在 DebugLd 就是折对了，停不下来就是 pc 还是不同源。
+    btnContinue->click();
+    const QString ldEcho = waitLabel(QStringLiteral("DebugLd 的 "), 10000);
+    check(ldEcho.contains(QStringLiteral("DebugLd 的 ") + ldKey),
+          QStringLiteral("LD 元素断点命中并回显到 %1（实得：%2）").arg(ldKey, ldEcho));
+    if (dbgCir != nullptr) {
+        ElemLeaf* lit = dbgCir->GetSelected();
+        check(lit != nullptr &&
+                  QString::fromUtf8(lit->d.contacts.name) == QStringLiteral("Run3"),
+              QStringLiteral("回显把画布上的 Run3 点亮了"));
+    }
+    window.grab().save(outDir + QStringLiteral("/devdbg_8_ld_elem_bp.png"));
+
     // ---- 停止 → 会话收口（设备断点被清、启动按钮重新可用）----
     btnStop->click();
     PumpEvents(600);
@@ -14011,9 +14210,9 @@ int RunDeviceDebugMode(QApplication& app, const QString& outDir, const QString& 
         if (f.open(QIODevice::ReadOnly | QIODevice::Text))
             logText = QString::fromUtf8(f.readAll());
     }
-    check(logText.contains(QStringLiteral("调试: 断点已更新（2 个）")),
-          QStringLiteral("设备侧收到 2 个断点（%1）").arg(plcLog));
     check(logText.contains(QStringLiteral("调试: 断点已更新（3 个）")),
+          QStringLiteral("设备侧收到 2 个断点（%1）").arg(plcLog));
+    check(logText.contains(QStringLiteral("调试: 断点已更新（2 个）")),
           QStringLiteral("设备侧收到 3 个断点（行断点 + 画布元素断点）"));
     check(logText.contains(QStringLiteral("调试: 断点已更新（0 个）")),
           QStringLiteral("「清除全部」把设备侧断点清到 0 个"));

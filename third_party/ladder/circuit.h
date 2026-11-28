@@ -5,6 +5,7 @@
 #include "ldneighbor.h"
 #include <QJsonObject>
 #include <map>
+#include <string>
 #include <vector>
 // 撤销深度：每级是**整程序深拷贝快照**（PlcProgram 内嵌定长体，实测 ~70KB/级），
 // undo/redo 各一条栈，所以每个 LD 页常驻 ≈ 2 × N × 70KB。32 级（老值）≈4.5MB/页、
@@ -27,6 +28,20 @@ struct UndoStack {
     ProgramStack redo{};
 };
 class IOList;
+// 批BO：断点身份。key = "R<1起的梯级号>"（梯级级）或 "R<级>/<容器下标链>"（元件级），
+// 下标链的约定与 Circuit::SelectElementByPath 的读侧逐字一致（每一层记 contents[]
+// 里的槽号，槽号含占位/注释这些不产码的空位，所以两边不用各自数"第几个元件"）。
+// 只数**真实元件**（IsRealLeafKind 同口径：占位/填充/注释没有自己的 Op，不配身份）。
+struct LdBpKey {
+    std::string key;
+    int rung;            // 0 起的梯级下标（key 里写的是 1 起）
+    ElemLeaf *leaf;      // 梯级级条目 = nullptr
+};
+// 全程序的 key 表（梯级级每级一条 + 每枚真实元件一条），顺序 = 深度优先。
+// 产码侧用它给每条 Op 标归属、画布侧用它列"已打点"清单，宿主只搬运字符串。
+// LD_EXPORT：判据（ld_canvas_test）与宿主都直连 ladder.dll 用它，自由函数不像
+// Circuit 那样整类导出，不标就是 LNK2019。
+LD_EXPORT void LdCollectBreakpointKeys(PlcProgram *plc, std::vector<LdBpKey> *out);
 // LD_EXPORT：编辑器（ladderEditor）经 DLL 直接使用 Circuit（新建/序列化）
 class LD_EXPORT Circuit:public QObject
 {
@@ -54,6 +69,9 @@ private:
     // 悬垂指针（读到堆上他人数据里"看起来合理"的 count/载荷，版面据此算错）。
     // DrawWidget::LayoutEpoch 把它混进哈希：一代只作废一次布局缓存。
     unsigned _structGen{0};
+    // 内容修改版本号（供宿主 pollLadder 空闲短路：无编辑时 O(1) 跳过全量 JSON 序列化；
+    // 断点切换不递增，维持"设断点不标脏"口径）。
+    uint64_t _editGen{1};
     UndoStack _undo;
     ElemLeaf* DisplayMatrix[DISPLAY_MATRIX_X_SIZE][DISPLAY_MATRIX_Y_SIZE];
     int DisplayMatrixWhich[DISPLAY_MATRIX_X_SIZE][DISPLAY_MATRIX_Y_SIZE];
@@ -82,7 +100,7 @@ public:
     const decltype(DisplayMatrixWhich)& GetDisplayMatrixWhich() const
         {return DisplayMatrixWhich; }
     QJsonObject GetComments()const{return _comments;}
-    void SetComments(const QJsonObject& comments){_comments=comments;}
+    void SetComments(const QJsonObject& comments){ _comments = comments; BumpEditGen(); }
     ElemLeaf* GetDisplayMatrixFiller(){return &DisplayMatrixFiller;}
     // ---- 可变列宽的格↔像素换算（内容坐标；字符 = FONT_WIDTH 像素）----
     void ResetColPhys();                                   // 全表恢复恒等
@@ -124,6 +142,7 @@ public:
     void AddLookUpTable(void);
     void AddMove(void);
     void AddConv(void);
+    void AddExecBox(void);
     void AddMath(int which, int extraInputs = 0);
     void AddCmp(int which);
     void AddRange();
@@ -206,6 +225,15 @@ public:
     void FreeEntireProgram(void);
     // 结构世代（见成员区注释）：整程序重建一次 +1，绘制侧布局纪元读它
     unsigned StructGen(void)const{ return _structGen; }
+    // 内容修改版本号（任意语义/元数据编辑、撤销/重做、重载时递增；断点切换不递增）
+    uint64_t EditGen(void)const{ return _editGen; }
+    void BumpEditGen(void){ ++_editGen; if(_editGen == 0) ++_editGen; }
+    // 校验裸叶指针是否仍存活于当前电路树（局部删除不 bump StructGen 时的兜底护栏）
+    BOOL ContainsLeaf(const ElemLeaf *target) const;
+    // 返回裸叶指针在当前电路树中的元素类型码（ELEM_*），不在树中返回 0
+    int WhichOfLeaf(const ElemLeaf *target) const;
+    // 叶元素在显示矩阵中的锚点（最上、最左的登记格）
+    BOOL FindLeafAnchor(ElemLeaf *seek, int *gx, int *gy);
     int RungContainingSelected(void);
     // 梯级级命令：atRung>=0 时直接对该下标操作（网络右键菜单点谁作用谁，
     // 不依赖光标选中——折叠起来的梯级在显示矩阵里没有登记格）；
@@ -268,7 +296,11 @@ public:
     BOOL LoadProjectFromFile(char *filename,IOList* ioList);
     BOOL SaveProjectToFile(char *filename,IOList* ioList);
     BOOL LoadProjectFromBuffer(const QJsonObject& arr);
-    BOOL SaveProjectToBuffer(QJsonObject& arr);
+    // withBreakpoints = FALSEQ：断点标记不落进这份缓冲。宿主用"两份缓冲的差别"判定
+    // 工程是否被改过，而断点不是语义改动（CODESYS 里设断点也不会把工程标成未保存；
+    // 我方 FBD/SFC/CFC 同一条规则），算上它就会"按一下 F9 → 工程已修改 → 设备调试
+    // 映射作废"。真正保存工程时仍走默认（断点随工程存盘）。
+    BOOL SaveProjectToBuffer(QJsonObject& arr, BOOL withBreakpoints = TRUEQ);
     void CopyElement();
     void MoveElement();
     // 落地并返回"实际落进去的那个叶"（闸门挡下时返回 nullptr）——拖放路径要用
@@ -337,9 +369,25 @@ public:
     void ToggleElementBreakpointOff(ElemLeaf *leaf);
     void ToggleRungBreakpointOff(int atRung = -1);
     BOOL RungHasEnabledElementBreakpoint(int rung) const;
+    // ---- 批BO：断点身份 -> 设备侧 (seg,pc) 的"上半段" ----
+    // CODESYS 的 BreakPointList 把断点存在**元素 Id** 上（[O]BreakPointList.cs:22），
+    // 所以我方能拿 Id 当跨会话的把手。我方断点标志本来就挂在元件身上
+    // （ElemLeaf::breakpoint / ElemSubcktSeries::breakpoint，增删搬移都跟着指针走），
+    // 于是身份**不需要再建一套 id**：复用梯形图既有的"元件地址"约定 —— 容器下标链，
+    // 读侧就是 SelectElementByPath（交叉引用跳转与编译诊断共用那一套下标）。
+    // 产/收各只有一处：拼 = LdCollectBreakpointKeys，反查 = SelectElementByPath，
+    // 两者必须对得上（round-trip 判据见 test/unit/element_bp_test.cpp）。
+    // 为什么不存进工程：断点标志已经存了，key 只是它在这棵树里的地址；树一改，
+    // 宿主本来就把设备调试映像判作废（EditorWindow 的 m_devDbgValid），重编重下
+    // 即重新导出，存一份 key 反而多一处会分叉的真相。
     // ---- Ctrl+A / Ctrl+End（CODESYS ISupportsMultiSelection / EndOfDocument）----
     void SelectAllElements(void);
     BOOL MoveCursorBottomRight(void);
+    // 批BQ：裸 Home/End = 本网络（梯级）的第一个/最后一个可导航元件，与对侧
+    // NWLEditor.cs:2350-2382 同口径（Ctrl+Home/End 才是文档首尾）。元件顺序复用
+    // LdCollectBreakpointKeys 的 DFS，不另数一份"第几个元件"。光标不在元件上、
+    // 或本级没有可导航元件（禁用的网络不产 key）时返回 FALSE，调用方回退文档级行为。
+    BOOL MoveCursorToNetworkEdge(BOOL first);
     // ---- LD 查找/替换（图形页目标；CODESYS IEditorBasedFindReplace）----
     // 从 startRung 起（forward=false 反向）找下一个实参含 term 的元件，返回
     // true 时 outRung/outGx/outGy 给出梯级与显示矩阵锚格（调用方滚动+选中）。
@@ -569,14 +617,13 @@ private:
         void **pParent, int *pIndex, int *pWhich);
     BOOL LocateLeafIn(int which, void *any, ElemLeaf *seek, int *pParentWhich,
         void **pParent, int *pIndex, int *pWhich);
-    // 叶元素在显示矩阵中的锚点（最上、最左的登记格）
-    BOOL FindLeafAnchor(ElemLeaf *seek, int *gx, int *gy);
     // 把 newLeaf 插为 dst 的并联支路并选中它（ConnectLeavesInParallel 与
     // AddContactBranchAt 共用的收尾步骤；必要时先收拢 dst 父链）
     BOOL InsertAsParallelTo(ElemLeaf *newLeaf, int newWhich, ElemLeaf *dst,
         BOOL above);
     void SaveElemToFile(FILE *f, int which, void *any, int depth);
-    void SaveElemToBuffer(QJsonObject& arr,int which, void *any,int depth);
+    void SaveElemToBuffer(QJsonObject& arr,int which, void *any,int depth,
+                          BOOL withBreakpoints = TRUEQ);
     // 邻居链缓存（见 NeighborOf）：按当前显示矩阵重建。mutable —— 查询是 const，
     // 而链是绘制期布局的派生物，不能反过来要求布局先来登记。
     void RebuildNeighborChain(void) const;

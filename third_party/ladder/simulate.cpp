@@ -676,6 +676,9 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
             break;
         }
 
+        // 执行块：盒内是 ST 代码文本，不是操作数名 —— 名字校验不适用（代码里的
+        // 符号由 stengine 在宿主侧编译时校验，见 intcode.cpp 的 ELEM_EXEC）。
+        case ELEM_EXEC:
         case ELEM_PLACEHOLDER:
         case ELEM_COMMENT:
         case ELEM_OPEN:
@@ -1257,6 +1260,17 @@ math:
                 if(!s_stCallReported) {
                     s_stCallReported = true;
                     LdUtil::Error(Lang::Tr("Simulation: function-block calls are not executed "
+                        "by the built-in simulator; watch them online or with the debugger."));
+                }
+            }
+                break;
+
+            case INT_EXEC_ST:
+            {
+                static bool s_execStReported = false;
+                if(!s_execStReported) {
+                    s_execStReported = true;
+                    LdUtil::Error(Lang::Tr("Simulation: EXEC ST blocks are not executed "
                         "by the built-in simulator; watch them online or with the debugger."));
                 }
             }

@@ -31,7 +31,8 @@
 //     加宽读写也按声明登记（那是"整型实参喂给浮点运算"的正常形态，不是实型变量）。
 //     表里查不到的名（编译器自己的暂存槽 $fscratch 等）按 Op 蕴含的视图登记。
 static void AppendIrOp(QJsonArray& ops,QJsonObject& syms,const IntOp& o,
-                       const LdVarTypeTable* types)
+                       const LdVarTypeTable* types,
+                       QJsonArray& owners,const char* owner)
 {
     if(o.op==INT_SIMULATE_NODE_STATE||o.op==INT_SIMULATE_LEAF_STATE)
         return;
@@ -160,6 +161,11 @@ static void AppendIrOp(QJsonArray& ops,QJsonObject& syms,const IntOp& o,
         jo["literal"]=static_cast<qint64>(o.literal);
     }
     ops.append(jo);
+    // 批BO：opOwners 与 ops **同下标**（上面那条"仿真显示专用 Op 不进 IR"的早退
+    // 之外，每追加一条 Op 就同步追加一个归属）。空串 = 这条 Op 不归属任何元件/梯级。
+    // 它是**上位机专用**的一张表：IrModel 的 IrFromJson 不认这个键，IrToJson 也不
+    // 写它，所以它既不会进工程文件、也不会随下载发给设备 —— 设备只吃 (seg,pc)。
+    owners.append(QString::fromUtf8(owner != nullptr ? owner : ""));
 }
 extern "C"{
 static MainControl* _main=nullptr;
@@ -495,6 +501,7 @@ LD_EXPORT char* CompileLadderToIR(const char* ladderJson,int cycleUs,
         ir["cycleUs"]=cycleUs>0?cycleUs:1000;
         ir["symbols"]=QJsonArray();
         ir["ops"]=QJsonArray();
+        ir["opOwners"]=QJsonArray();   // 批BO：空程序的归属表同样给空数组，保持有键
         auto json=QJsonDocument(ir).toJson();
         const auto size=json.size();
         if(size==0)
@@ -531,11 +538,13 @@ LD_EXPORT char* CompileLadderToIR(const char* ladderJson,int cycleUs,
             ir["version"]=1;
             ir["cycleUs"]=plc->cycleTime;
             QJsonArray ops;
+            QJsonArray opOwners;   // 批BO：与 ops 同下标的断点归属（上位机专用，见 AppendIrOp）
             QJsonObject syms;
             int i;
             for(int i = 0;i<builder->GetIntCodeLen();i++)
                 // 符号登记与产码分流共用宿主那张声明表：不让 Op 视图把 INT 变量抬成 real
-                AppendIrOp(ops,syms,builder->GetIntCode()[i],varTypes);
+                AppendIrOp(ops,syms,builder->GetIntCode()[i],varTypes,
+                           opOwners,builder->OpOwner(i));
             QJsonArray symArr;
             for(auto it=syms.begin();it!=syms.end();++it){
                 QJsonObject s;
@@ -545,6 +554,21 @@ LD_EXPORT char* CompileLadderToIR(const char* ladderJson,int cycleUs,
             }
             ir["symbols"]=symArr;
             ir["ops"]=ops;
+            ir["opOwners"]=opOwners;
+            // 批BP：执行块的盒内 ST 文本走旁路表（4 KB 塞不进 IntOp 的 name 字段，
+            // 而描述 Op 的 literal 只是它的序号）。与 opOwners 同一条**上位机专用**
+            // 通道：IrFromJson 不认这个键、IrToJson 也不写它，所以它既不进工程文件、
+            // 也不随下载发给设备 —— 设备看到的永远是宿主展开后的真实 Op。
+            {
+                QJsonArray snips;
+                for(const auto& s : builder->execSnippets) {
+                    QJsonObject one;
+                    one["code"]=QString::fromUtf8(s.code.c_str());
+                    if(s.gated) one["gated"]=1;
+                    snips.append(one);
+                }
+                ir["execSnippets"]=snips;
+            }
             auto json=QJsonDocument(ir).toJson();
             auto size=json.size();
             if(size!=0){

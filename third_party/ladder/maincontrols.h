@@ -42,6 +42,12 @@ public:
     static const char* GetDescription(char *name);
     static void SetStCallCatalog(const QList<StCallPouInfo>& cat);
     static QList<StCallPouInfo> GetStCallCatalog();
+    // 目录的**引脚规格**版本号：引脚表变一次 +1（同样的表重复注入不 ++）。
+    // InsnBoxRows/Cols 把它当输入（ST_CALL 方块的列数 = outs.size()>1 ? 3 : 2，
+    // 行数 = max(ins,outs)），而目录是宿主异步注入的 —— 它必须进 LayoutEpoch，
+    // 否则目录到达前算好的布局缓存会一直按"没有引脚"的旧规格复命，落笔按新
+    // 规格画，advance/行高就对不上（ld_layout advance mismatch which=0x42）。
+    static unsigned long long StCallCatalogGen();
     // CODESYS 式"输入助手"跨 DLL 出口。Dialogs::ShowInsertAssistant 本身不在
     // LD_EXPORT 里（那是梯形图库内部对话框），编辑器要复用它（FBD 插 POU 块、
     // LD 插入助手）就得从这里过一道 —— EditorServices 正是为此存在的服务面。
@@ -154,6 +160,23 @@ public:
     using MonitorValueFn = void (*)(const char* name, void* ctx);
     static void SetMonitorValueHook(MonitorValueFn fn, void* ctx);
     static void MonitorValueDoubleClicked(const QString& name);
+    // ---- 批BO：在线画布右键「单步到此」-> 宿主（CODESYS 的 Step to this element）----
+    // 画布只交出落点那枚元件的断点 key（"R<级>/<下标链>"）。POU 归属与"这一枚能不
+    // 能停"的落点校验都在宿主那一处（它才知道当前跑的是本机引擎还是设备会话），
+    // 被拒时由宿主把原因摆到状态栏。宿主没注册钩子 = 调试通路没开，菜单里干脆
+    // 不出现这一条 —— 与 FBD/CFC/SFC 三张画布同一口径，不留一条点了没反应的项。
+    using ElementStepToFn = void (*)(const char* key, void* ctx);
+    static void SetElementStepToHook(ElementStepToFn fn, void* ctx);
+    static bool HasElementStepToHook();
+    static void RequestElementStepTo(const QString& key);
+    // ---- 批BR：断点集变了 -> 通知宿主 ----
+    // LD 的断点**不落工程文件**（身份就是"元件地址"那条下标链，没有可存的 id），
+    // 所以宿主只能靠这一次通知：断点汇总表要重算、本机会话要换命中表、设备会话要
+    // 重新折 (seg,pc) 下发。少这一条，在线画布上按了 F9 而设备侧还是旧表 ——
+    // "看着设上了、其实没发出去"。与 FBD/SFC/CFC 的 breakpointsChanged 信号同一职责。
+    using BpChangedFn = void (*)(void* ctx);
+    static void SetBreakpointChangedHook(BpChangedFn fn, void* ctx);
+    static void NotifyBreakpointsChanged();
 };
 // 库内共用的菜单图标（MainControl::SetMenuIcon 同一条渲染管线）：
 // key 以 ':' 开头按 qrc 资源路径渲染（工具条那套单色 SVG），否则按内联
@@ -414,6 +437,22 @@ public:
     // "3"、"3.1" 是容器下标链）。返回 false = 梯级越界或路径不合法，
     // 调用方据此给"找不到"的提示，而不是静默什么都不做。
     BOOL HighlightElement(int rung, const char *path);
+    // ---- 批BO：断点身份进设备调试通路（LD 走上 FBD/SFC/CFC 那条已通的链）----
+    // 画布上**已启用**的断点清单，元素是 key："R<1起的梯级号>" 或
+    // "R<级>/<容器下标链>"。这些字符串与产码侧 CompileLadderToIR 里那条
+    // ir["opOwners"] 出自同一个 LdCollectBreakpointKeys，所以逐字节相等；两边一旦
+    // 分叉，宿主的 ElementBreakpointOps 就折算出空 (seg,pc) 集，表现成"打了点却
+    // 不停"（判据：test/unit/element_bp_test 拿两张表对拍，并要求每个 key 都能反查
+    // 回它自己那枚元件）。禁用态不进清单 —— CODESYS 的 Enable/Disable Breakpoint：
+    // 标记留着、画布画空心，但不命中。
+    QStringList BreakpointKeys() const;
+    // 把一个 key 反查回画布元件并滚到可见（设备命中后的高亮 / "单步到此"落点）。
+    // 解析刻意留在库里：拼法只有一份，宿主只搬运字符串、不参与拆分规则。
+    BOOL HighlightBreakpointKey(const QString &key);
+    // 某一枚元件在这棵树里的当前 key（在线右键「单步到此」交出去的那个字符串）。
+    // 空串 = 这枚元件没有身份（不属于任何梯级、或是不产码的注释/占位/填充）。
+    // 与 BreakpointKeys/产码 opOwners 同源：都问 LdCollectBreakpointKeys 要。
+    QString BreakpointKeyOf(const ElemLeaf *leaf) const;
     // 拖变量入图（POU 变量表 / 交叉引用表 / ST 页选中的声明文本 -> 画布）：把操作数
     // 元件落到当前光标处。与工具箱那条拖放（传菜单码）分开：这条传的是**变量名**，
     // 落点插什么由 Circuit::AddOperandAtCursor 按落点闸门决定（触点优先、末端落
@@ -491,6 +530,10 @@ public:
     // 只对已打上的断点生效；禁用的断点画空心、仿真不停（见 simulate.cpp 的
     // ReloadBreakpoints 过滤）。
     void ToggleBreakpointOff(int atRung = -1);
+    // 批BR：在线只读右键菜单上的「切换断点」——直接对命中的那一枚生效。
+    // 只读态不依赖"当前选中"（与同一菜单里的「单步到此」用同一个落点），
+    // 注释元件照旧不接受断点（与 F9 那条优先链同一判据）。
+    void ToggleBreakpointForElement(ElemLeaf *leaf);
     void ClearBookmarks();
     void ClearBreakpoints();
     // ---- LD 查找/替换（图形页目标；FindReplaceDialog 的 LD 适配用）----

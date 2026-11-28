@@ -15,6 +15,7 @@ struct LdRungLayout {
     const void *key{nullptr};    // 梯级指针（ElemSubcktSeries*；模型重建后失配）
     quint64     epoch{0};        // 布局时的全局纪元（DrawWidget::LayoutEpoch()）
     int         rungIndex{-1};
+    int         topRow{-1};      // 梯级体起始绝对字符行（rh.bodyTopRow；上方梯级高度变了必须重建）
     int         heightRows{0};   // 梯级体高（行，CountHeightOfElement 口径）
     int         endCx{0};        // 走查终了游标（宽度口径，与 CountWidthOfElement 对拍）
     bool        valid{false};
@@ -30,7 +31,7 @@ struct LdRungLayout {
 
     void reset()
     {
-        key = nullptr; epoch = 0; rungIndex = -1; heightRows = 0; endCx = 0;
+        key = nullptr; epoch = 0; rungIndex = -1; topRow = -1; heightRows = 0; endCx = 0;
         valid = false; bailed = false;
         box = QRectF(); inPt = outPt = QPointF(); boundsNodes = 0;
         cells.clear();   // 保留容量：布局按级重建是热路径

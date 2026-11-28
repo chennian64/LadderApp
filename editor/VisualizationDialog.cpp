@@ -17,6 +17,7 @@
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -25,8 +26,11 @@
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
+#include <QRadialGradient>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -39,6 +43,7 @@
 #include <utility>
 
 #include "DeviceManager.h"
+#include "Theme.h"
 
 using ladderapp::HmiElement;
 using ladderapp::HmiElementType;
@@ -532,9 +537,9 @@ int AlarmRowHitTest(const HmiElement& element, const QRect& box, const QPoint& p
         AlarmTableLayoutOf(element, box.width(), box.height(), rowCount);
     if (m.visibleRows <= 0) return -1;
     const int rowsTop = box.y() + m.titleH + m.headerH;
-    const int left = box.x() + 1 + m.rowHeaderW;
     // 行表头（行号格）也算这一行：对侧就是点行号选行。
-    const int right = left + std::max(1, m.bodyW);
+    const int left = box.x() + 1;
+    const int right = left + m.rowHeaderW + std::max(1, m.bodyW);
     if (pos.x() < left || pos.x() >= right) return -1;
     if (pos.y() < rowsTop || pos.y() >= rowsTop + m.visibleRows * m.rowH) return -1;
     const int row = (pos.y() - rowsTop) / m.rowH;
@@ -634,6 +639,7 @@ HmiCanvas::HmiCanvas(QWidget* parent) : QWidget(parent)
 {
     setMouseTracking(true);
     setAutoFillBackground(false);
+    setFocusPolicy(Qt::ClickFocus);
 }
 
 QSize HmiCanvas::sizeHint() const
@@ -784,6 +790,49 @@ QRect HmiCanvas::ElementRect(const HmiElement& e) const
     return QRect(e.x, e.y, e.w, e.h);
 }
 
+HmiCanvas::ResizeHandle HmiCanvas::HitHandle(const QPoint& pos) const
+{
+    if (!m_editing || m_selected < 0 ||
+        m_selected >= static_cast<int>(m_page.elements.size()))
+        return ResizeHandle::None;
+    QRect r = ElementRect(m_page.elements[std::size_t(m_selected)]);
+    if (m_selected == m_dragIndex && !m_dragRect.isNull()) r = m_dragRect;
+    const QRect outer = r.adjusted(-2, -2, 2, 2);
+    const int cx = outer.center().x();
+    const int cy = outer.center().y();
+    struct HandlePt { ResizeHandle id; QPoint pt; };
+    const HandlePt pts[] = {
+        {ResizeHandle::NW, outer.topLeft()},
+        {ResizeHandle::N,  QPoint(cx, outer.top())},
+        {ResizeHandle::NE, outer.topRight()},
+        {ResizeHandle::E,  QPoint(outer.right(), cy)},
+        {ResizeHandle::SE, outer.bottomRight()},
+        {ResizeHandle::S,  QPoint(cx, outer.bottom())},
+        {ResizeHandle::SW, outer.bottomLeft()},
+        {ResizeHandle::W,  QPoint(outer.left(), cy)},
+    };
+    for (const auto& h : pts) {
+        if (QRect(h.pt.x() - 5, h.pt.y() - 5, 11, 11).contains(pos))
+            return h.id;
+    }
+    return ResizeHandle::None;
+}
+
+Qt::CursorShape HmiCanvas::CursorForHandle(ResizeHandle h)
+{
+    switch (h) {
+        case ResizeHandle::NW:
+        case ResizeHandle::SE: return Qt::SizeFDiagCursor;
+        case ResizeHandle::NE:
+        case ResizeHandle::SW: return Qt::SizeBDiagCursor;
+        case ResizeHandle::N:
+        case ResizeHandle::S:  return Qt::SizeVerCursor;
+        case ResizeHandle::E:
+        case ResizeHandle::W:  return Qt::SizeHorCursor;
+        default:               return Qt::ArrowCursor;
+    }
+}
+
 int HmiCanvas::HitTest(const QPoint& pos) const
 {
     // Topmost first: the element painted last wins, which is what the eye expects.
@@ -923,11 +972,23 @@ void HmiCanvas::paintEvent(QPaintEvent*)
             }
             case HmiElementType::Lamp: {
                 const QColor onColor = PaletteColor(e.color);
-                const QColor fill = (known && on) ? onColor : QColor(70, 70, 70);
-                p.setPen(QPen((known && on) ? onColor.darker(170) : QColor(110, 110, 110), 2));
-                p.setBrush(fill);
                 const int d = std::min(r.width(), r.height());
-                p.drawEllipse(QRect(r.center().x() - d / 2, r.center().y() - d / 2, d, d));
+                const QRect circle(r.center().x() - d / 2, r.center().y() - d / 2, d, d);
+                // 外圈金属感微描边 + 径向光泽渐变（亮态通透、灭态沉稳）
+                QRadialGradient grad(circle.center() - QPointF(d * 0.18, d * 0.18), d * 0.65);
+                if (known && on) {
+                    grad.setColorAt(0.0, onColor.lighter(155));
+                    grad.setColorAt(0.65, onColor);
+                    grad.setColorAt(1.0, onColor.darker(145));
+                    p.setPen(QPen(onColor.darker(175), 1.8));
+                } else {
+                    grad.setColorAt(0.0, QColor(0x58, 0x60, 0x6E));
+                    grad.setColorAt(0.7, QColor(0x38, 0x3E, 0x48));
+                    grad.setColorAt(1.0, QColor(0x28, 0x2C, 0x34));
+                    p.setPen(QPen(QColor(0x6E, 0x76, 0x81), 1.5));
+                }
+                p.setBrush(grad);
+                p.drawEllipse(circle);
                 break;
             }
             case HmiElementType::Button: {
@@ -935,8 +996,16 @@ void HmiCanvas::paintEvent(QPaintEvent*)
                 // 按下态：两段按钮按下时框内缩 1 px、底色压暗（文字位置不变，避免抖动）。
                 const bool pressed = (i == m_pressed);
                 const QRect br = pressed ? r.adjusted(1, 1, -1, -1) : r;
-                p.setPen(QPen(c.darker(pressed ? 220 : 160), 2));
-                p.setBrush(pressed ? c.darker(130) : c);
+                QLinearGradient bg(br.topLeft(), br.bottomLeft());
+                if (pressed) {
+                    bg.setColorAt(0.0, c.darker(135));
+                    bg.setColorAt(1.0, c.darker(115));
+                } else {
+                    bg.setColorAt(0.0, c.lighter(115));
+                    bg.setColorAt(1.0, c.darker(110));
+                }
+                p.setPen(QPen(c.darker(pressed ? 200 : 155), 1.5));
+                p.setBrush(bg);
                 p.drawRoundedRect(br, 6, 6);
                 p.setPen(Qt::white);
                 const QString caption = QString::fromStdString(e.text).isEmpty()
@@ -958,19 +1027,19 @@ void HmiCanvas::paintEvent(QPaintEvent*)
                 break;
             }
             case HmiElementType::Numeric: {
-                p.setPen(QPen(palette().color(QPalette::Mid), 1));
+                p.setPen(QPen(palette().color(QPalette::Mid), 1.2));
                 p.setBrush(palette().color(QPalette::AlternateBase));
-                p.drawRoundedRect(r, 4, 4);
+                p.drawRoundedRect(r, 5, 5);
                 p.setPen(ink);
                 QString text = known ? NumberText(value) : QStringLiteral("—");
                 if (!e.text.empty()) text += QString::fromStdString(e.text);
-                p.drawText(r.adjusted(6, 0, -6, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
+                p.drawText(r.adjusted(8, 0, -8, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
                 break;
             }
             case HmiElementType::Bar: {
-                p.setPen(QPen(palette().color(QPalette::Mid), 1));
+                p.setPen(QPen(palette().color(QPalette::Mid), 1.2));
                 p.setBrush(palette().color(QPalette::AlternateBase));
-                p.drawRect(r);
+                p.drawRoundedRect(r, 4, 4);
                 double ratio = 0.0;
                 if (known && e.max > e.min)
                     ratio = (value - e.min) / (e.max - e.min);
@@ -979,9 +1048,9 @@ void HmiCanvas::paintEvent(QPaintEvent*)
                 fill.setWidth(static_cast<int>(fill.width() * ratio));
                 p.setPen(Qt::NoPen);
                 p.setBrush(PaletteColor(e.color));
-                p.drawRect(fill);
+                if (fill.width() > 0) p.drawRoundedRect(fill, 3, 3);
                 p.setPen(ink);
-                p.drawText(r.adjusted(4, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                p.drawText(r.adjusted(6, 0, -6, 0), Qt::AlignLeft | Qt::AlignVCenter,
                            known ? NumberText(value) : QStringLiteral("—"));
                 break;
             }
@@ -1001,17 +1070,37 @@ void HmiCanvas::paintEvent(QPaintEvent*)
         p.restore();
     }
 
-    // 选中框画在所有元素之上：按 z 排序后，选中的元素可能被上层盖住，框要是也
-    // 跟着被盖住就看不出"选的是哪一个"了。
+    // 拖拽智能对齐参考线（青蓝色虚线贯穿画面，松手自动清除）
+    if (m_editing && m_dragIndex >= 0 && (m_guideX >= 0 || m_guideY >= 0)) {
+        QPen guidePen(QColor(0x06, 0xB6, 0xD4), 1.0, Qt::DashLine);
+        p.setPen(guidePen);
+        if (m_guideX >= 0) p.drawLine(m_guideX, 0, m_guideX, m_page.height);
+        if (m_guideY >= 0) p.drawLine(0, m_guideY, m_page.width, m_guideY);
+    }
+
+    // 选中框 + 八向缩放手柄画在所有元素之上
     if (m_editing && m_selected >= 0 &&
         m_selected < static_cast<int>(m_page.elements.size())) {
         QRect r = ElementRect(m_page.elements[std::size_t(m_selected)]);
         if (m_selected == m_dragIndex && !m_dragRect.isNull()) r = m_dragRect;
-        QPen sel(palette().color(QPalette::Highlight));
-        sel.setStyle(Qt::DashLine);
+        const QRect outer = r.adjusted(-2, -2, 2, 2);
+        const QColor accent = palette().color(QPalette::Highlight);
+        QPen sel(accent, 1.5, Qt::DashLine);
         p.setPen(sel);
         p.setBrush(Qt::NoBrush);
-        p.drawRect(r.adjusted(-2, -2, 2, 2));
+        p.drawRect(outer);
+
+        const int cx = outer.center().x();
+        const int cy = outer.center().y();
+        const QPoint handles[8] = {
+            outer.topLeft(),     QPoint(cx, outer.top()),    outer.topRight(),
+            QPoint(outer.right(), cy),                       outer.bottomRight(),
+            QPoint(cx, outer.bottom()), outer.bottomLeft(),  QPoint(outer.left(), cy),
+        };
+        p.setPen(QPen(accent, 1.4));
+        p.setBrush(Qt::white);
+        for (const QPoint& pt : handles)
+            p.drawRect(QRect(pt.x() - 3, pt.y() - 3, 7, 7));
     }
 }
 
@@ -1281,6 +1370,25 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
         QWidget::mousePressEvent(event);
         return;
     }
+    setFocus(Qt::MouseFocusReason);
+    m_guideX = -1;
+    m_guideY = -1;
+    // 编辑态优先命中选中元素的八向缩放手柄
+    if (m_editing && m_selected >= 0 &&
+        m_selected < static_cast<int>(m_page.elements.size())) {
+        const ResizeHandle h = HitHandle(event->pos());
+        if (h != ResizeHandle::None) {
+            m_resizeHandle = h;
+            m_dragIndex = m_selected;
+            m_resizeOriginPos = event->pos();
+            m_resizeOrigRect = ElementRect(m_page.elements[std::size_t(m_selected)]);
+            m_dragRect = m_resizeOrigRect;
+            setCursor(CursorForHandle(h));
+            update();
+            return;
+        }
+    }
+    m_resizeHandle = ResizeHandle::None;
     const int hit = HitTest(event->pos());
     m_selected = hit;
     emit elementSelected(hit);
@@ -1397,15 +1505,114 @@ void HmiCanvas::showAlarmMenu(int index, const QPoint& globalPos)
 
 void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
 {
-    if (m_dragIndex < 0 || !m_editing) {
+    if (!m_editing) {
         QWidget::mouseMoveEvent(event);
         return;
     }
+    if (m_dragIndex < 0) {
+        // 悬停光标提示：命中八向缩放手柄给对应缩放箭头，命中元素给手型
+        const ResizeHandle h = HitHandle(event->pos());
+        if (h != ResizeHandle::None)
+            setCursor(CursorForHandle(h));
+        else if (HitTest(event->pos()) >= 0)
+            setCursor(Qt::OpenHandCursor);
+        else
+            setCursor(Qt::ArrowCursor);
+        QWidget::mouseMoveEvent(event);
+        return;
+    }
+    if (m_dragIndex >= static_cast<int>(m_page.elements.size())) return;
+
+    if (m_resizeHandle != ResizeHandle::None) {
+        const QPoint delta = event->pos() - m_resizeOriginPos;
+        int left = m_resizeOrigRect.left();
+        int top = m_resizeOrigRect.top();
+        int right = m_resizeOrigRect.right() + 1;
+        int bottom = m_resizeOrigRect.bottom() + 1;
+        auto snap4 = [](int v) { return ((v + 2) / 4) * 4; };
+        constexpr int kMinSize = 16;
+
+        switch (m_resizeHandle) {
+            case ResizeHandle::NW:
+                left = std::clamp(snap4(left + delta.x()), 0, right - kMinSize);
+                top = std::clamp(snap4(top + delta.y()), 0, bottom - kMinSize);
+                break;
+            case ResizeHandle::N:
+                top = std::clamp(snap4(top + delta.y()), 0, bottom - kMinSize);
+                break;
+            case ResizeHandle::NE:
+                right = std::clamp(snap4(right + delta.x()), left + kMinSize, m_page.width);
+                top = std::clamp(snap4(top + delta.y()), 0, bottom - kMinSize);
+                break;
+            case ResizeHandle::E:
+                right = std::clamp(snap4(right + delta.x()), left + kMinSize, m_page.width);
+                break;
+            case ResizeHandle::SE:
+                right = std::clamp(snap4(right + delta.x()), left + kMinSize, m_page.width);
+                bottom = std::clamp(snap4(bottom + delta.y()), top + kMinSize, m_page.height);
+                break;
+            case ResizeHandle::S:
+                bottom = std::clamp(snap4(bottom + delta.y()), top + kMinSize, m_page.height);
+                break;
+            case ResizeHandle::SW:
+                left = std::clamp(snap4(left + delta.x()), 0, right - kMinSize);
+                bottom = std::clamp(snap4(bottom + delta.y()), top + kMinSize, m_page.height);
+                break;
+            case ResizeHandle::W:
+                left = std::clamp(snap4(left + delta.x()), 0, right - kMinSize);
+                break;
+            default:
+                break;
+        }
+        m_dragRect = QRect(left, top, right - left, bottom - top);
+        m_guideX = -1;
+        m_guideY = -1;
+        update();
+        return;
+    }
+
     const HmiElement& e = m_page.elements[std::size_t(m_dragIndex)];
     QPoint topLeft = event->pos() - m_dragOffset;
-    // Snap to a 4px grid: hand-placed panels look aligned without a snap toggle.
+    // 默认 4px 网格吸附（保持既有手感）
     topLeft.setX((topLeft.x() / 4) * 4);
     topLeft.setY((topLeft.y() / 4) * 4);
+
+    // 智能对齐参考线：与同页其他元素或画面中线距离 <= 3px 时自动对齐并画虚线
+    m_guideX = -1;
+    m_guideY = -1;
+    int bestDx = 4;
+    int bestDy = 4;
+    auto trySnapX = [&](int targetX, int edgeOffset) {
+        const int cand = targetX - edgeOffset;
+        const int d = std::abs(topLeft.x() - cand);
+        if (d < bestDx) {
+            bestDx = d;
+            topLeft.setX(cand);
+            m_guideX = targetX;
+        }
+    };
+    auto trySnapY = [&](int targetY, int edgeOffset) {
+        const int cand = targetY - edgeOffset;
+        const int d = std::abs(topLeft.y() - cand);
+        if (d < bestDy) {
+            bestDy = d;
+            topLeft.setY(cand);
+            m_guideY = targetY;
+        }
+    };
+    trySnapX(m_page.width / 2, e.w / 2);
+    trySnapY(m_page.height / 2, e.h / 2);
+    for (int i = 0; i < static_cast<int>(m_page.elements.size()); ++i) {
+        if (i == m_dragIndex) continue;
+        const HmiElement& o = m_page.elements[std::size_t(i)];
+        trySnapX(o.x, 0);
+        trySnapX(o.x + o.w / 2, e.w / 2);
+        trySnapX(o.x + o.w, e.w);
+        trySnapY(o.y, 0);
+        trySnapY(o.y + o.h / 2, e.h / 2);
+        trySnapY(o.y + o.h, e.h);
+    }
+
     topLeft.setX(std::clamp(topLeft.x(), 0, std::max(0, m_page.width - e.w)));
     topLeft.setY(std::clamp(topLeft.y(), 0, std::max(0, m_page.height - e.h)));
     m_dragRect = QRect(topLeft, QSize(e.w, e.h));
@@ -1418,10 +1625,14 @@ void HmiCanvas::mouseReleaseEvent(QMouseEvent* event)
         const int index = m_dragIndex;
         const QRect r = m_dragRect;
         m_dragIndex = -1;
+        m_resizeHandle = ResizeHandle::None;
         m_dragRect = QRect();
+        m_guideX = -1;
+        m_guideY = -1;
+        setCursor(Qt::ArrowCursor);
         if (index >= 0 && index < static_cast<int>(m_page.elements.size())) {
             const HmiElement& e = m_page.elements[std::size_t(index)];
-            if (r.topLeft() != QPoint(e.x, e.y)) emit elementMoved(index, r);
+            if (r != QRect(e.x, e.y, e.w, e.h)) emit elementMoved(index, r);
         }
         update();
     }
@@ -1470,6 +1681,41 @@ void HmiCanvas::wheelEvent(QWheelEvent* event)
     QWidget::wheelEvent(event);
 }
 
+void HmiCanvas::keyPressEvent(QKeyEvent* event)
+{
+    if (!m_editing) {
+        QWidget::keyPressEvent(event);
+        return;
+    }
+    const bool ctrl = event->modifiers().testFlag(Qt::ControlModifier);
+    if (ctrl && event->key() == Qt::Key_C) {
+        emit copyRequested();
+        event->accept();
+        return;
+    }
+    if (ctrl && event->key() == Qt::Key_V) {
+        emit pasteRequested();
+        event->accept();
+        return;
+    }
+    if (m_selected >= 0 && m_selected < static_cast<int>(m_page.elements.size())) {
+        if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
+            emit deleteRequested();
+            event->accept();
+            return;
+        }
+        const int step = event->modifiers().testFlag(Qt::ShiftModifier) ? 1 : 4;
+        switch (event->key()) {
+            case Qt::Key_Left:  emit nudgeRequested(-step, 0); event->accept(); return;
+            case Qt::Key_Right: emit nudgeRequested(step, 0);  event->accept(); return;
+            case Qt::Key_Up:    emit nudgeRequested(0, -step); event->accept(); return;
+            case Qt::Key_Down:  emit nudgeRequested(0, step);  event->accept(); return;
+            default: break;
+        }
+    }
+    QWidget::keyPressEvent(event);
+}
+
 // ===========================================================================
 // VisualizationDialog
 // ===========================================================================
@@ -1485,9 +1731,14 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
         setMinimumSize(1100, 620);
     }
     auto* main = new QHBoxLayout(this);
+    auto* splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->setChildrenCollapsible(false);
+    main->addWidget(splitter);
 
     // ---- left: page selector + canvas ----
-    auto* left = new QVBoxLayout;
+    auto* leftPane = new QWidget(splitter);
+    auto* left = new QVBoxLayout(leftPane);
+    left->setContentsMargins(0, 0, 4, 0);
     auto* pageRow = new QHBoxLayout;
     pageRow->addWidget(new QLabel(tr("画面："), this));
     m_pages = new QComboBox(this);
@@ -1605,13 +1856,33 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     auto* delBtn = new QPushButton(tr("删除选中"), this);
     addBtn->setObjectName(QStringLiteral("visuAdd"));
     delBtn->setObjectName(QStringLiteral("visuRemove"));
+    m_undoBtn = new QPushButton(tr("撤销"), this);
+    m_redoBtn = new QPushButton(tr("重做"), this);
+    m_undoBtn->setObjectName(QStringLiteral("visuUndo"));
+    m_redoBtn->setObjectName(QStringLiteral("visuRedo"));
+    m_undoBtn->setToolTip(tr("撤销上一步画布或属性修改（Ctrl+Z）"));
+    m_redoBtn->setToolTip(tr("重做（Ctrl+Y）"));
+    m_undoBtn->setEnabled(false);
+    m_redoBtn->setEnabled(false);
     bar->addWidget(addBtn);
     bar->addWidget(delBtn);
+    bar->addSpacing(8);
+    bar->addWidget(m_undoBtn);
+    bar->addWidget(m_redoBtn);
     bar->addStretch(1);
     m_live = new QCheckBox(tr("在线预览"), this);
     m_live->setObjectName(QStringLiteral("visuLive"));
     bar->addWidget(m_live);
     left->addLayout(bar);
+
+    connect(m_undoBtn, &QPushButton::clicked, this, [this] { Undo(); });
+    connect(m_redoBtn, &QPushButton::clicked, this, [this] { Redo(); });
+    auto* scUndo = new QShortcut(QKeySequence::Undo, this);
+    scUndo->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(scUndo, &QShortcut::activated, this, [this] { Undo(); });
+    auto* scRedo = new QShortcut(QKeySequence::Redo, this);
+    scRedo->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(scRedo, &QShortcut::activated, this, [this] { Redo(); });
 
     // 对齐到画面：只动选中元素的 x/y（尺寸不变），六向与对侧"对齐"作用于单元素时
     // 的口径一致。多选/元素间对齐要等画布支持多选，见盘点 §30.4。
@@ -1645,11 +1916,10 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_pageHint->setObjectName(QStringLiteral("hintLabel"));
     m_pageHint->setWordWrap(true);
     left->addWidget(m_pageHint);
-    main->addLayout(left, 1);
 
     // ---- right: properties ----
     auto* box = new QGroupBox(tr("元素属性"), this);
-    box->setFixedWidth(300);
+    box->setMinimumWidth(290);
     auto* form = new QFormLayout(box);
     m_form = form;
     m_text = new QLineEdit(box);
@@ -1838,6 +2108,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_alarmColumns->setColumnWidth(2, 46);
     m_alarmColumns->setColumnWidth(3, 58);
     m_alarmColumns->setColumnWidth(4, 62);
+    m_alarmColumns->horizontalHeader()->setStretchLastSection(true);
     m_alarmColumns->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_alarmColumns->setSelectionMode(QAbstractItemView::SingleSelection);
     m_alarmColumns->setFixedHeight(118);
@@ -1892,13 +2163,17 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
-    // 属性行变多后给右侧面板加滚动条，窗口变矮时最后几行也能滚到。
-    auto* propScroll = new QScrollArea(this);
+    // 属性行变多后给右侧面板加滚动条，放进可拖动分栏避免固定 300px 挤压列配置表。
+    auto* propScroll = new QScrollArea(splitter);
     propScroll->setWidgetResizable(true);
     propScroll->setFrameShape(QFrame::NoFrame);
-    propScroll->setFixedWidth(316);
+    propScroll->setMinimumWidth(300);
     propScroll->setWidget(box);
-    main->addWidget(propScroll);
+    splitter->addWidget(leftPane);
+    splitter->addWidget(propScroll);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 0);
+    splitter->setSizes({760, 360});
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("hintLabel"));
@@ -1907,7 +2182,10 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
 
     m_poll = new QTimer(this);
     m_poll->setInterval(500);
-    connect(m_poll, &QTimer::timeout, this, [this] { pollValues(); });
+    connect(m_poll, &QTimer::timeout, this, [this] {
+        if (!isVisible()) return;
+        pollValues();
+    });
 
     connect(addBtn, &QPushButton::clicked, this, [this] { addElement(); });
     connect(delBtn, &QPushButton::clicked, this, [this] { removeElement(); });
@@ -1980,6 +2258,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
                           false);
             });
     connect(m_live, &QCheckBox::toggled, this, [this](bool on) {
+        m_canvas->setEditing(!on);
         if (on) {
             m_poll->start();
             pollValues();
@@ -1999,10 +2278,17 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
         HmiElement& e = Page().elements[std::size_t(index)];
         e.x = r.x();
         e.y = r.y();
+        e.w = std::max(8, r.width());
+        e.h = std::max(8, r.height());
         m_canvas->setPage(Page());
         refreshProperties();
         commit();
     });
+    connect(m_canvas, &HmiCanvas::copyRequested, this, [this] { copyElement(); });
+    connect(m_canvas, &HmiCanvas::pasteRequested, this, [this] { pasteElement(); });
+    connect(m_canvas, &HmiCanvas::deleteRequested, this, [this] { removeElement(); });
+    connect(m_canvas, &HmiCanvas::nudgeRequested, this,
+            [this](int dx, int dy) { nudgeSelected(dx, dy); });
     connect(m_canvas, &HmiCanvas::buttonClicked, this,
             [this](const QString& var, bool nextValue) {
                 if (m_device == nullptr || !m_device->IsConnected()) {
@@ -2219,10 +2505,60 @@ void VisualizationDialog::rebuild(const ladderapp::ProjectDoc& doc)
     m_cfg = doc.visualizations;
     if (m_cfg.pages.empty()) m_cfg.pages.push_back(HmiPage{});  // blank page in memory only
     if (m_page < 0 || m_page >= static_cast<int>(m_cfg.pages.size())) m_page = 0;
+    m_committedSnap = m_cfg;
+    m_undoStack.clear();
+    m_redoStack.clear();
+    updateUndoButtons();
     refreshPages(m_page);
-    m_canvas->setEditing(true);
+    m_canvas->setEditing(m_live == nullptr || !m_live->isChecked());
     m_canvas->setAlarmData({}, {}, false);
     setStatus(tr("%1 个元素（修改即写入工程）").arg(Page().elements.size()), false);
+}
+
+void VisualizationDialog::updateUndoButtons()
+{
+    if (m_undoBtn != nullptr) m_undoBtn->setEnabled(!m_undoStack.empty());
+    if (m_redoBtn != nullptr) m_redoBtn->setEnabled(!m_redoStack.empty());
+}
+
+void VisualizationDialog::applySnapshot(const ladderapp::VisualizationConfig& snap)
+{
+    m_applyingUndo = true;
+    m_cfg = snap;
+    if (m_cfg.pages.empty()) m_cfg.pages.push_back(HmiPage{});
+    if (m_page < 0 || m_page >= static_cast<int>(m_cfg.pages.size())) m_page = 0;
+    m_committedSnap = m_cfg;
+    refreshPages(m_page);
+    m_canvas->setImages(m_cfg.images);
+    m_canvas->setPage(Page());
+    m_canvas->setSelected(-1);
+    refreshProperties();
+    updateUndoButtons();
+    m_invalid = false;
+    emit visualizationChanged(m_cfg);
+    m_applyingUndo = false;
+}
+
+void VisualizationDialog::Undo()
+{
+    if (m_undoStack.empty()) return;
+    m_redoStack.push_back(m_committedSnap);
+    if (m_redoStack.size() > 50) m_redoStack.erase(m_redoStack.begin());
+    ladderapp::VisualizationConfig prev = std::move(m_undoStack.back());
+    m_undoStack.pop_back();
+    applySnapshot(prev);
+    setStatus(tr("已撤销上一步修改（剩余可撤销 %1 步）").arg(m_undoStack.size()), false);
+}
+
+void VisualizationDialog::Redo()
+{
+    if (m_redoStack.empty()) return;
+    m_undoStack.push_back(m_committedSnap);
+    if (m_undoStack.size() > 50) m_undoStack.erase(m_undoStack.begin());
+    ladderapp::VisualizationConfig next = std::move(m_redoStack.back());
+    m_redoStack.pop_back();
+    applySnapshot(next);
+    setStatus(tr("已重做修改（剩余可重做 %1 步）").arg(m_redoStack.size()), false);
 }
 
 void VisualizationDialog::refreshPages(int select)
@@ -2828,6 +3164,47 @@ void VisualizationDialog::removeElement()
     commit();
 }
 
+void VisualizationDialog::copyElement()
+{
+    if (m_selected < 0 || m_selected >= static_cast<int>(Page().elements.size())) {
+        setStatus(tr("先在画布上选中一个元素"), true);
+        return;
+    }
+    m_clipboard = Page().elements[std::size_t(m_selected)];
+    setStatus(tr("已复制元素（按 Ctrl+V 粘贴）"), false);
+}
+
+void VisualizationDialog::pasteElement()
+{
+    if (!m_clipboard.has_value()) return;
+    HmiElement e = *m_clipboard;
+    e.x = std::clamp(e.x + 16, 0, std::max(0, Page().width - e.w));
+    e.y = std::clamp(e.y + 16, 0, std::max(0, Page().height - e.h));
+    Page().elements.push_back(e);
+    m_clipboard->x = e.x;
+    m_clipboard->y = e.y;
+    m_selected = static_cast<int>(Page().elements.size()) - 1;
+    m_canvas->setPage(Page());
+    m_canvas->setSelected(m_selected);
+    refreshProperties();
+    commit();
+    setStatus(tr("已粘贴元素"), false);
+}
+
+void VisualizationDialog::nudgeSelected(int dx, int dy)
+{
+    if (m_selected < 0 || m_selected >= static_cast<int>(Page().elements.size())) return;
+    HmiElement& e = Page().elements[std::size_t(m_selected)];
+    const int nx = std::clamp(e.x + dx, 0, std::max(0, Page().width - e.w));
+    const int ny = std::clamp(e.y + dy, 0, std::max(0, Page().height - e.h));
+    if (nx == e.x && ny == e.y) return;
+    e.x = nx;
+    e.y = ny;
+    m_canvas->setPage(Page());
+    refreshProperties();
+    commit();
+}
+
 void VisualizationDialog::refreshImageCombos()
 {
     // 元素下拉与页面下拉共用同一份图片表。重建期间必须屏蔽信号：否则清空/重填会
@@ -2973,6 +3350,13 @@ void VisualizationDialog::commit()
         m_invalid = true;
         setStatus(tr("未写入工程：%1").arg(QString::fromStdString(why)), true);
         return;
+    }
+    if (!m_applyingUndo) {
+        m_undoStack.push_back(m_committedSnap);
+        if (m_undoStack.size() > 50) m_undoStack.erase(m_undoStack.begin());
+        m_redoStack.clear();
+        m_committedSnap = m_cfg;
+        updateUndoButtons();
     }
     m_invalid = false;
     setStatus(tr("已写入工程（画面「%1」%2 个元素，共 %3 个画面）")
@@ -3127,6 +3511,8 @@ void VisualizationDialog::ackAlarms(const QStringList& names, bool all)
 void VisualizationDialog::setStatus(const QString& text, bool error)
 {
     m_status->setText(text);
-    m_status->setStyleSheet(error ? QStringLiteral("color:#e06c6c;")
-                                  : QStringLiteral("color:#6aa86a;"));
+    m_status->setStyleSheet(
+        QStringLiteral("color:%1; font-weight:500;")
+            .arg(ladderapp::SemanticHex(error ? ladderapp::SemanticRole::Error
+                                              : ladderapp::SemanticRole::Success)));
 }

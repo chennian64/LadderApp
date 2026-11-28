@@ -12,7 +12,7 @@
 //     源代码（GetSrc 0x0018 取回整个工程 / GetProg 0x0019 上载可运行程序）/
 //     Trace（采样记录：GetTrace 0x0052 / SetTrace 0x0053，曲线 + 双游标测量 + 采样点表 + CSV）/
 //     用户和组（GetUsers 0x0042 / SetUsers 0x0043 + Login 0x0004 会话令牌）
-// 占位（runtime 未提供该服务）：PLC shell
+// 有意不提供：PLC shell（状态/强制/日志/故障诊断页已覆盖现场常用操作）
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QDateTime>
@@ -122,6 +122,8 @@ public:
     void SetTraceSettingsSaver(
         std::function<void(const std::vector<ladderapp::TraceSettings>&)> saver);
     void SetTraceTasksProvider(std::function<std::vector<std::string>()> provider);
+    // 切换工程/设备/应用时重置离线 Trace 表单缓存，防止旧工程配置串台覆盖新工程
+    void ResetProjectTrace();
 
     // 能力协商：Hello 的 capabilities 里是否通告了这个服务名（ServiceName 的字符串）。
     // 未连接 / 未握手时一律 false —— 能力未知不能当"有"用，否则调试 UI 会亮着却发不出请求。
@@ -237,8 +239,6 @@ private:
     QWidget* buildPlcPage();
     QWidget* buildProgramPage();
     QWidget* buildForcePage();
-    QWidget* buildPlaceholderPage(const QString& title, const QString& why,
-                                  const QString& note);
     QWidget* buildLogPage();
     QWidget* buildDiagPage();               // 故障诊断（GetDiag/AckDiag/ClearDiag）
     QWidget* buildSystemPage();

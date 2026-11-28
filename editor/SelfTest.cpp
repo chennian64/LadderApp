@@ -1,12 +1,15 @@
 #include "SelfTest.h"
 
+#include <QAbstractItemView>
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
 #include <QBuffer>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCompleter>
 #include <QDialogButtonBox>   // 报警文本列表：不跑 exec，直接点 OK 收口
 #include <QDateTime>
 #include <QDir>
+#include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFile>
 #include <QGraphicsView>
@@ -16,22 +19,31 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
+#include <QMenuBar>
 #include <QMimeData>
 #include <QMouseEvent>   // 可视化布局：往画布投递点选事件（与用户点击同一条路径）
 #include <QPainter>
 #include <QSettings>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QPushButton>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTranslator>
+#include <QTreeWidget>
 #include <QVector>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>   // 拖放自检：递归数元件
 #include <string>
 #include <nlohmann/json.hpp>
 
+#include "EditorWindow.h"
 #include "EsiImportDialog.h"
 #include "FbdEditor.h"
 #include "CfcEditor.h"   // 写值格判据（CfcEditor::WritableOperandName 是静态纯函数）
@@ -40,7 +52,10 @@
 #include "SfcEditor.h"
 #include "SfcFlagPanel.h"     // Use=false 标志的「未启用」展示/置灰（批 AD 收尾）
 #include "EditorSettings.h"   // SFC 画布几何那六个数（case 5a2c 的选项判据）
+#include "StEditor.h"
+#include "StHighlighter.h"
 #include "StPouEditor.h"   // 接口/普通 POU 的 ST 分栏编辑器往返（case 5t）
+#include "ToolboxWidget.h"
 #include "VisualizationDialog.h"   // 多页编辑：切页判据（批 AJ）
 #include "AlarmConfigDialog.h"     // 报警类表：内建三档/改类写回/删被引用的类拒绝（批 AM）
 #include "AlarmTextListDialog.h"   // 文本列表：按报警名补行 + 多语言列（批 AT）
@@ -63,14 +78,30 @@
 #include "simulate.h"     // 监视快照自检：Simulate
 #include "ladderapp/common/ProjectDoc.hpp"
 #include "ladderapp/common/IrModel.hpp"
+#include "ladderapp/st/StEngine.hpp"   // 批BP：StTypeTable/StPouCatalog（执行块展开入口的形参）
 #include "ladderapp/iec/SfcModel.hpp"
 #include "ladderapp/iec/SfcCompiler.hpp"   // SfcStepActivationVarName (置步槽名契约)
+#include "ladderapp/iec/CfcModel.hpp"
 #include "ladderapp/iec/FbdModel.hpp"
 #include "ladderapp/iec/FbdCompiler.hpp"
 
-namespace {
+// 批BP：LD 执行块展开的唯一入口（定义在 EditorWindow.cpp，匿名命名空间**之外**，
+// 正是为了让自检能按存盘口径直接判它）。签名必须与那边的声明逐字一致，否则这里
+// 会静默另找一个重载。
+bool ExpandLdExecSnippets(const nlohmann::json& irJson,
+                          std::vector<ladderapp::IrOp>& ops,
+                          std::vector<std::string>& owners,
+                          const std::vector<std::pair<std::string, std::string>>& extDecls,
+                          const std::vector<ladderapp::VarDecl>& pouVars,
+                          const ladderapp::StTypeTable* types,
+                          const ladderapp::StPouCatalog* catalog,
+                          const std::vector<std::string>* tasks,
+                          std::vector<std::string>* errs);
 
+namespace {
 using nlohmann::json;
+
+
 
 QJsonObject JsonToQJsonObject(const json& j)
 {
@@ -468,6 +499,325 @@ int RunSelfTest(const QString& samplePath)
                      std::to_string(totalLeaves()) + "）");
             else
                 std::fprintf(stderr, "selftest: 经典风格拖放插入 OK\n");
+        }
+
+        // (a5) 执行块（EXEC）：盒内 ST 预览的**行数/框高/框宽必须同源**。
+        //      画布上看到的三件事都来自 InsnBoxRows / InsnBoxContentC：盒里画几行、
+        //      显示矩阵登记几行（插入标记与光标按它走）、框宽多宽（后继元件位置按
+        //      它让位）。这里从"登记出来的像素外接框"反推，等价于量画出来的盒：
+        //        · 空代码 = "???" 占位一行（不是空盒子，双击写代码）；
+        //        · 行数随代码行增长，超过 6 行补一行省略号（全文在双击对话框里）；
+        //        · 框宽随最长行增长，但登记 3 列封顶 —— 旧上限 2 列装不下 ST 文本，
+        //          上限放大后仍必须 ≤ 登记宽，否则框会压到后继元件上。
+        {
+            const int beforeExec = totalLeaves();
+            int exGx = -1, exGy = -1;
+            for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE && exGx < 0; ++gy) {
+                for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx) {
+                    if (matrix[gx][gy] != nullptr && matrixWhich[gx][gy] == ELEM_CONTACTS) {
+                        exGx = gx;
+                        exGy = gy;
+                        break;
+                    }
+                }
+            }
+            ElemLeaf* execOld = nullptr;   // 工程里原本就有执行块时别认错
+            for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                    if (matrixWhich[gx][gy] == ELEM_EXEC && matrix[gx][gy] != nullptr)
+                        execOld = matrix[gx][gy];
+
+            if (exGx < 0) {
+                fail("执行块自检：画布上找不到触点格（显示矩阵未建立？）");
+            } else {
+                QMimeData mimeExec;
+                mimeExec.setData(QStringLiteral("application/x-LadderApp-ld-insn"),
+                                 QByteArrayLiteral("ld:12A"));   // MNU_INSERT_EXEC_BOX
+                const int exPx = exGx * POS_WIDTH * FONT_WIDTH + X_PADDING +
+                                 POS_WIDTH * FONT_WIDTH / 2;
+                const int exPy = exGy * POS_HEIGHT * FONT_HEIGHT + Y_PADDING +
+                                 POS_HEIGHT * FONT_HEIGHT / 2;
+                QDropEvent evExec(QPointF(exPx, exPy), Qt::CopyAction, &mimeExec,
+                                  Qt::LeftButton, Qt::NoModifier);
+                dw->dropEvent(&evExec);
+
+                dw->grab();
+                ElemLeaf* ex = nullptr;
+                int exCellGx = -1, exCellGy = -1;
+                auto& mex = circ->GetDisplayMatrix();
+                auto& wex = circ->GetDisplayMatrixWhich();
+                for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE && ex == nullptr; ++gy)
+                    for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                        if (wex[gx][gy] == ELEM_EXEC && mex[gx][gy] != nullptr &&
+                            mex[gx][gy] != execOld) {
+                            ex = mex[gx][gy];
+                            exCellGx = gx;
+                            exCellGy = gy;
+                            break;
+                        }
+
+                if (totalLeaves() != beforeExec + 1)
+                    fail("执行块拖放插入未生效（元件总数 " + std::to_string(beforeExec) +
+                         " -> " + std::to_string(totalLeaves()) + "）");
+                else if (ex == nullptr)
+                    fail("执行块插入后没有登记进显示矩阵");
+                else {
+                    const qreal rowH = POS_HEIGHT * FONT_HEIGHT;
+                    auto setCode = [&](const QString& code) {
+                        const QByteArray utf8 = code.toUtf8();
+                        const int n = qMin(int(sizeof(ex->d.exec.code)) - 1,
+                                           int(utf8.size()));
+                        std::memcpy(ex->d.exec.code, utf8.constData(), size_t(n));
+                        ex->d.exec.code[n] = '\0';
+                        // 与真实编辑通路同一步：对话框提交后走 ProgramChanged ->
+                        // DrawWidget::update()，它做的就是 MarkContentDirty。不置脏
+                        // 只 grab()，布局缓存（梯级深度指纹）还认旧高度。
+                        dw->MarkContentDirty();
+                        dw->grab();
+                    };
+                    auto rowsNow = [&]() {
+                        return int(qRound(dw->LeafPixelRect(ex).height() / rowH));
+                    };
+                    auto widthNow = [&]() { return dw->LeafPixelRect(ex).width(); };
+
+                    setCode(QString());
+                    const int rowsEmpty = rowsNow();
+                    const qreal widthEmpty = widthNow();
+
+                    setCode(QStringLiteral("a := 1;\nb := 2;\nc := 3;"));
+                    const int rows3 = rowsNow();
+
+                    QString nine;
+                    for (int i = 1; i <= 9; ++i)
+                        nine += QStringLiteral("v%1 := %1;\n").arg(i);
+                    setCode(nine);
+                    const int rows9 = rowsNow();
+
+                    // 单行 40 字符：2 列登记（2*POS_WIDTH=34 字符）装不下，必须借到
+                    // 第 3 列；但再长也不能超过 3 列登记宽（否则压到后继元件）。
+                    const QString forty(40, QLatin1Char('x'));
+                    setCode(QStringLiteral("y := ") + forty + QLatin1Char(';'));
+                    const qreal widthLong = widthNow();
+                    const QString twoHundred(200, QLatin1Char('x'));
+                    setCode(QStringLiteral("y := ") + twoHundred + QLatin1Char(';'));
+                    const qreal widthCap = widthNow();
+                    const QString fourHundred(400, QLatin1Char('x'));
+                    setCode(QStringLiteral("y := ") + fourHundred + QLatin1Char(';'));
+                    const qreal widthHuge = widthNow();
+
+                    const qreal colPx = POS_WIDTH * FONT_WIDTH;
+                    const int failBeforeExec = failures;
+                    // 行数口径 = 显示矩阵行（1 行 = POS_HEIGHT 字符行）；盒内 ST 预览
+                    // 每行只占 1 个**字符行**（见 InsnBoxRows），所以要折算成布局行：
+                    // 3 行代码 = 1 引脚 + ceil(3/3) = 2；9 行截到 6 + 省略号 = 1 + ceil(7/3) = 4。
+                    if (rowsEmpty != 2)
+                        fail("执行块空代码应占 2 行（1 引脚 + 1 占位），实为 " +
+                             std::to_string(rowsEmpty));
+                    else if (rows3 != 2)
+                        fail("执行块 3 行代码应占 2 个布局行（1 引脚 + 3 字符行折算 1 行），实为 " + std::to_string(rows3));
+                    else if (rows9 != 4)
+                        fail("执行块 9 行代码应截到 6 行 + 省略号（7 字符行折算 3 布局行 + 1 引脚 = 4），实为 " +
+                             std::to_string(rows9));
+                    else if (widthEmpty >= 2 * colPx)
+                        fail("执行块空代码的框宽不该到 2 列（" +
+                             std::to_string(int(widthEmpty)) + "px）");
+                    else if (widthLong <= 2 * colPx)
+                        fail("执行块 40 字符行没有借到第 3 列（框宽 " +
+                             std::to_string(int(widthLong)) + "px）");
+                    else if (widthCap > 3 * colPx + 1)
+                        fail("执行块框宽超过 3 列登记宽（" +
+                             std::to_string(int(widthCap)) + "px > " +
+                             std::to_string(int(3 * colPx)) + "px，会压到后继元件）");
+                    else if (qAbs(widthHuge - widthCap) > 1)
+                        fail("执行块框宽没有按内容宽封顶（200 字符 " +
+                             std::to_string(int(widthCap)) + "px vs 400 字符 " +
+                             std::to_string(int(widthHuge)) + "px）");
+
+                    // 收尾：删掉这个执行块 —— 后面的用例（监视重编译等）看到的
+                    // 还是原工程，不会多出"EXEC 未接入编译"的诊断。
+                    if (exCellGx >= 0) {
+                        circ->SelectElement(exCellGx, exCellGy, SELECTED_LEFT);
+                        mc.ProcessMenu(MNU_DELETE_ELEMENT);
+                    }
+                    if (totalLeaves() != beforeExec)
+                        fail("执行块自检收尾：没能删掉（元件总数 " +
+                             std::to_string(totalLeaves()) + "，应为 " +
+                             std::to_string(beforeExec) + "）");
+                    if (failures == failBeforeExec)
+                        std::fprintf(stderr, "selftest: 执行块盒内 ST 预览 OK\n");
+                }
+            }
+        }
+
+        // (a6) 扩展实参行（F2）的选中/Del：选中态是 ElemLeaf* 裸指针，模型一
+        //      重建（删盒/撤销/装载都走 MarkContentDirty）就必须一起清掉 —— 否则
+        //      下一次 Del 会拿它进 BoxRemoveExtraInputAt 读已释放的内存。
+        //      点选走真实入口（m_extraUi 命中区中心投鼠标按下），不是事后摆状态。
+        {
+            // 工程里不一定有可扩展的运算盒（ADD/MUL/AND/OR/XOR）：先拖一个 ADD
+            // 进来（与工具箱 MNU_INSERT_ADD 同一条通路），测完连盒删掉。
+            const int beforeAdd = totalLeaves();
+            int cellGx = -1, cellGy = -1;
+            for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE && cellGx < 0; ++gy)
+                for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                    if (matrix[gx][gy] != nullptr && matrixWhich[gx][gy] == ELEM_CONTACTS) {
+                        cellGx = gx;
+                        cellGy = gy;
+                        break;
+                    }
+            if (cellGx < 0) {
+                fail("扩展实参行自检：画布上找不到触点格（拖 ADD 的落点）");
+            } else {
+                QMimeData mimeAdd;
+                mimeAdd.setData(QStringLiteral("application/x-LadderApp-ld-insn"),
+                                QByteArrayLiteral("ld:2C"));   // MNU_INSERT_ADD
+                const int addPx = cellGx * POS_WIDTH * FONT_WIDTH + X_PADDING +
+                                  POS_WIDTH * FONT_WIDTH / 2;
+                const int addPy = cellGy * POS_HEIGHT * FONT_HEIGHT + Y_PADDING +
+                                  POS_HEIGHT * FONT_HEIGHT / 2;
+                QDropEvent evAdd(QPointF(addPx, addPy), Qt::CopyAction, &mimeAdd,
+                                 Qt::LeftButton, Qt::NoModifier);
+                dw->dropEvent(&evAdd);
+                dw->grab();
+
+                ElemLeaf* exBox = nullptr;
+                int exGx = -1, exGy = -1;
+                for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE && exBox == nullptr; ++gy)
+                    for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                        if (matrixWhich[gx][gy] == ELEM_ADD && matrix[gx][gy] != nullptr) {
+                            exBox = matrix[gx][gy];
+                            exGx = gx;
+                            exGy = gy;
+                            break;
+                        }
+                auto clickExtraRow = [&](int idx) {
+                    // 命中表是内容落笔的副产物：先把它滚进视口再抓一帧。
+                    circ->SelectElement(exGx, exGy, SELECTED_LEFT);
+                    dw->ScrollSelectedIntoView();
+                    dw->grab();
+                    const QRectF r = dw->ExtraRowPixelRect(exBox, idx);
+                    if (r.isNull()) return false;
+                    const QPoint at = dw->ToWidget(r.toRect()).center();
+                    QMouseEvent press(QEvent::MouseButtonPress, at, dw->mapToGlobal(at),
+                                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(dw, &press);
+                    QMouseEvent release(QEvent::MouseButtonRelease, at, dw->mapToGlobal(at),
+                                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(dw, &release);
+                    return true;
+                };
+                auto sendDel = [&]() {
+                    QKeyEvent kp(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+                    QApplication::sendEvent(dw, &kp);
+                };
+
+                if (exBox == nullptr)
+                    fail("扩展实参行自检：拖进的 ADD 没有登记进显示矩阵");
+                else if (!circ->BoxAddExtraInput(exBox))
+                    fail("扩展实参行自检：ADD 的扩展表加不进新行");
+                else {
+                    const int idx = exBox->d.math.extraCount - 1;
+                    dw->MarkContentDirty();
+                    if (!clickExtraRow(idx))
+                        fail("扩展实参行没有登记命中区（内容落笔没跑到 F2 分支？）");
+                    else if (!dw->ExtraRowSelected())
+                        fail("点选扩展实参行没进选中态");
+                    else {
+                        sendDel();
+                        if (exBox->d.math.extraCount != idx)
+                            fail("选中的扩展实参行没被 Del 删掉（extraCount " +
+                                 std::to_string(exBox->d.math.extraCount) + "，应为 " +
+                                 std::to_string(idx) + "）");
+                        else if (dw->ExtraRowSelected())
+                            fail("Del 删行后选中态没清（同一次 Del 会打向已删除的行号）");
+                        else {
+                            // 第二遍：点选后撤销（整棵重建、旧叶释放），选中必须
+                            // 自动摘掉 —— 摘不掉，下一次 Del 就是拿悬垂指针去改模型。
+                            circ->BoxAddExtraInput(exBox);
+                            dw->MarkContentDirty();
+                            const int countBefore = exBox->d.math.extraCount;
+                            if (!clickExtraRow(countBefore - 1))
+                                fail("扩展实参行第二次点选：命中区没登记");
+                            else if (!dw->ExtraRowSelected())
+                                fail("扩展实参行第二次点选没进选中态");
+                            else {
+                                // MarkContentDirty 只是"重画"，不许清选中（清了点
+                                // 选那一枪刚设上就没了）；整棵重建才该摘。
+                                dw->MarkContentDirty();
+                                if (!dw->ExtraRowSelected())
+                                    fail("MarkContentDirty（普通重画）把扩展行选中清掉了");
+                                // 真·整棵重建：先记一步再撤回来 —— 换栈时模型照抄
+                                // 一份新的，旧叶全部释放（地址未必变，指针必悬垂）。
+                                const int leavesBefore = totalLeaves();
+                                circ->UndoRemember();
+                                mc.Undo();
+                                dw->grab();
+                                if (dw->ExtraRowSelected())
+                                    fail("撤销（整棵重建）后扩展行选中没摘：下一个 Del 是 UAF");
+                                sendDel();   // 没有可删的目标，不许动模型
+                                if (totalLeaves() != leavesBefore)
+                                    fail("整棵重建后残留的扩展行选中被 Del 当真了（元件总数 " +
+                                         std::to_string(totalLeaves()) + "，应为 " +
+                                         std::to_string(leavesBefore) + "）");
+                                else
+                                    std::fprintf(stderr, "selftest: 扩展实参行选中/Del OK\n");
+                            }
+                        }
+                    }
+                }
+                // 收尾：把拖进来的 ADD 连扩展行一起删掉，后面的用例看到的还是原工程
+                if (exGx >= 0) {
+                    circ->SelectElement(exGx, exGy, SELECTED_LEFT);
+                    mc.ProcessMenu(MNU_DELETE_ELEMENT);
+                }
+                if (totalLeaves() != beforeAdd)
+                    fail("扩展实参行自检收尾：ADD 没删掉（元件总数 " +
+                         std::to_string(totalLeaves()) + "，应为 " +
+                         std::to_string(beforeAdd) + "）");
+            }
+        }
+
+        // (a7) 文字单元双击 = 开编，且双击尾巴那一下松手不许把面板收掉。
+        //      真机事件序列「按 → 松 → 双击 → 松」；末了那一下松手若落进通用松手分支，
+        //      末尾的 repaint() 会经 MarkContentDirty -> EndTextCellEdit(false)，面板
+        //      刚开就消失、画面只剩 "???"（用户 11-27："双击不能编辑又恢复窗口"，
+        //      单击+单击却可以）。两遍：未选中（双击本体走 TextCellAt）与已选中
+        //      （第一枪就开编、双击落在已开的面板上）。
+        {
+            dw->grab();   // 命中表（m_textCells）是内容落笔的副产物
+            const DrawWidget::TextCellHit* cell = nullptr;
+            for (const auto& c : dw->m_textCells)
+                if (c.kind == 4 && c.box != nullptr) { cell = &c; break; }   // 触点操作数名
+            if (cell == nullptr) {
+                fail("文字单元自检：画布上没登记触点操作数名单元（kind=4）");
+            } else {
+                const QPoint at = dw->ToWidget(cell->r.toAlignedRect()).center();
+                auto sendMouse = [&](QEvent::Type t) {
+                    const Qt::MouseButtons held =
+                        (t == QEvent::MouseButtonRelease) ? Qt::NoButton : Qt::LeftButton;
+                    QMouseEvent ev(t, at, dw->mapToGlobal(at), Qt::LeftButton,
+                                   held, Qt::NoModifier);
+                    QApplication::sendEvent(dw, &ev);
+                };
+                auto dblOnce = [&]() {
+                    sendMouse(QEvent::MouseButtonPress);
+                    sendMouse(QEvent::MouseButtonRelease);
+                    sendMouse(QEvent::MouseButtonDblClick);
+                    const bool opened = dw->textCellEditing();
+                    sendMouse(QEvent::MouseButtonRelease);   // 尾巴那一下：判据本身
+                    const bool kept = dw->textCellEditing();
+                    if (kept) dw->AbortTextCellEdit();
+                    return opened && kept;
+                };
+                if (cell->r.isEmpty())
+                    fail("文字单元自检：触点名字单元没有登记矩形");
+                else if (!dblOnce())
+                    fail("双击文字单元没开编，或开了被随后那一下松手收掉");
+                else if (!dblOnce())
+                    fail("已选中状态下双击文字单元把面板收掉了");
+                else
+                    std::fprintf(stderr, "selftest: 文字单元双击开编 OK\n");
+            }
         }
 
         // (a4) 打印分幅的坐标保留区（CODESYS PrintAvoidElementsCut 的 LD 面）：
@@ -2273,6 +2623,85 @@ int RunSelfTest(const QString& samplePath)
         }
     }
 
+    // (a5c) 批BP：执行块的展开必须落到**将进工程的那份 IR**。LD 的 IR 有两个生产者
+    //       （BuildPou 出调试映像/下载段；recompileLdIr 写 pou.ir），而设备装载期直接取
+    //       pou.ir.ops 执行、不重编，它自己的链接目录只由工程具名 POU 构成 —— 描述 Op 或
+    //       指向 __exec_ 的调用留在存盘 IR 里，症状就是"编辑器能跑、下到设备后这一盒静默
+    //       不执行"。所以判据是三件可观察的事：展开前确有描述 Op（否则这条判据是空跑）、
+    //       展开后既无描述 Op 也无 __exec_ 调用、且盒内那条赋值真的在序列里。
+    {
+        json execContact = json{{"Type", ELEM_CONTACTS},
+                                {"Contacts", {{"Name", "X0"}, {"Rising", 0},
+                                              {"Falling", 0}, {"Negated", 0}}}};
+        json execBox = json{{"Type", ELEM_EXEC},
+                            {"Exec", {{"Code", "Cnt := Cnt + 1;"}}}};
+        json execRung = json{{"Type", ELEM_SERIES_SUBCKT},
+                             {"Leafs", json::array({execContact, execBox})}};
+        json execLadder = json{{"Cycle", 1000},
+                               {"Program", json::array({execRung})}};
+        std::vector<std::pair<std::string, std::string>> execDecls = {
+            {"Cnt", "DINT"}, {"X0", "BOOL"}};
+        std::vector<ladderapp::VarDecl> noVars;
+
+        char* txt = CompileLadderToIR(execLadder.dump().c_str(), 1000, "ExecPou", nullptr);
+        if (txt == nullptr) {
+            fail("执行块展开自检：产码失败（EXEC 现在应能发出描述 Op）");
+        } else {
+            json irJson = json::parse(txt, nullptr, false);
+            FreeString(txt);
+            ladderapp::IrProgram prog;
+            std::string perr;
+            if (irJson.is_discarded() || !ladderapp::IrFromJson(irJson, prog, perr)) {
+                fail("执行块展开自检：IR 解析失败");
+            } else {
+                bool hadDesc = false;
+                for (const auto& o : prog.ops)
+                    if (o.op == ladderapp::ir::OP_EXEC_ST) hadDesc = true;
+                if (!hadDesc)
+                    fail("执行块展开自检：产码没发描述 Op（下面那条判据就成了空跑）");
+
+                std::vector<std::string> owners, errs;
+                if (!ExpandLdExecSnippets(irJson, prog.ops, owners, execDecls, noVars,
+                                          nullptr, nullptr, nullptr, &errs)) {
+                    fail("执行块展开失败：" +
+                         (errs.empty() ? std::string("(没给诊断)") : errs.front()));
+                } else {
+                    bool stillDesc = false, stillCall = false, sawAssign = false;
+                    for (const auto& o : prog.ops) {
+                        if (o.op == ladderapp::ir::OP_EXEC_ST) stillDesc = true;
+                        if (o.op == ladderapp::ir::OP_ST_CALL &&
+                            o.name1.rfind("__exec_", 0) == 0) stillCall = true;
+                        if (o.name1 == "Cnt" || o.name2 == "Cnt") sawAssign = true;
+                    }
+                    if (stillDesc) fail("展开后仍残留 OP_EXEC_ST 描述 Op");
+                    if (stillCall) fail("展开后仍残留指向 __exec_ 的调用（设备侧查无此名）");
+                    if (!sawAssign) fail("展开后看不到盒内那条对 Cnt 的赋值");
+                }
+            }
+
+            // 盒内 ST 写坏了必须**出声**：编成半截程序照样下载，是本仓最忌的假成功
+            json badLadder = execLadder;
+            badLadder["Program"][0]["Leafs"][1]["Exec"]["Code"] = "Cnt := ;";
+            char* badTxt = CompileLadderToIR(badLadder.dump().c_str(), 1000, "ExecPou",
+                                             nullptr);
+            if (badTxt != nullptr) {
+                json badJson = json::parse(badTxt, nullptr, false);
+                FreeString(badTxt);
+                ladderapp::IrProgram badProg;
+                std::string be;
+                if (!badJson.is_discarded() &&
+                    ladderapp::IrFromJson(badJson, badProg, be)) {
+                    std::vector<std::string> bo, ber;
+                    if (ExpandLdExecSnippets(badJson, badProg.ops, bo, execDecls, noVars,
+                                             nullptr, nullptr, nullptr, &ber))
+                        fail("盒内 ST 语法错却展开成功（该报错，不能编成半截程序）");
+                    else if (ber.empty())
+                        fail("盒内 ST 语法错但一条诊断都没给");
+                }
+            }
+        }
+    }
+
     // 5e. Canvas element breakpoints (downstream of the F9 entry): tri-state toggle, refusal on
     // pure-source nodes, sparse-key persistence, item <-> model round-trip. Criteria go through the
     // scene's toggle interface, not real key presses -- F9 must wrest the shortcut from the toolbar's
@@ -2395,6 +2824,78 @@ int RunSelfTest(const QString& samplePath)
         if (!SfcFromJson(sj, back, serr) || back.steps[0].breakpoint ||
             back.steps[0].breakpointOff)
             fail("SFC 悬空的 BreakpointOff 该读回即丢弃");
+    }
+
+    // (LD) 批BO：梯形图的断点身份进同一条设备调试链。这里判的不是 key 怎么拼
+    //（那是 LdCollectBreakpointKeys 一处的私事，逐字节对拍在 ld_canvas_test），而是
+    // 三件只有把真工程跑一遍才知道的事：画布打的点报得出 key、该 POU 下载用的那份
+    // 产码里真的把这枚元件的 Op 标了归属（折不出 pc 就是"打了点却停不下来"，正是
+    // 本批要修的原始故障）、key 反查得回落在这个 POU 里的某一级（越界/坏路径要出声）。
+    {
+        // 不复用上面那个共享 mc：它的电路在拖拽/重载那几步里被重建过，此刻指针
+        // 已经不成立（判据跑在它上面会崩在 Circuit::Plc）。这里自己起一个控件、
+        // 装同一份 saved —— 画布侧与产码侧读的必须是同一棵树，否则 key 对不上
+        // 就成了假绿。
+        MainControl ldMc;
+        ldMc.setWindowFlags(Qt::Widget);
+        ldMc.Init();
+        const QJsonObject ldObj = QJsonDocument::fromJson(saved).object();
+        ldMc.LoadJson(ldObj);
+        Circuit* ldc = ldMc.GetCircuit();
+        if (ldc == nullptr) {
+            fail("LD 断点判据：电路没建起来");
+        }
+        std::vector<LdBpKey> ldKeys;
+        if (ldc != nullptr) LdCollectBreakpointKeys(ldc->Plc(), &ldKeys);
+        ElemLeaf* mark = nullptr;
+        std::string markKey;
+        for (const auto& k : ldKeys) {
+            if (k.leaf == nullptr) continue;
+            mark = k.leaf;
+            markKey = k.key;
+            break;
+        }
+        if (mark == nullptr) {
+            fail("LD 自检工程里一枚断点身份都没收集到");
+        } else {
+            if (!ldMc.BreakpointKeys().isEmpty())
+                fail("LD 还没打点，清单该是空的");
+            ldc->ToggleElementBreakpoint(mark);
+            const QStringList list = ldMc.BreakpointKeys();
+            if (list.size() != 1 || list.first().toStdString() != markKey)
+                fail("LD 画布断点清单与 key 表不同源");
+            // 禁用态不进清单（CODESYS Enable/Disable Breakpoint）
+            ldc->ToggleElementBreakpointOff(mark);
+            if (!ldMc.BreakpointKeys().isEmpty())
+                fail("LD 禁用态的断点不该再进设备清单");
+            ldc->ToggleElementBreakpointOff(mark);
+            if (ldMc.BreakpointKeys().size() != 1)
+                fail("LD 重新启用后清单该恢复");
+
+            const QByteArray ldSaved =
+                QJsonDocument(ldMc.SaveJson()).toJson(QJsonDocument::Compact);
+            char* irText = CompileLadderToIR(ldSaved.constData(),
+                                             doc.ethercat.cycleUs, "SelfTestLd", nullptr);
+            if (irText == nullptr) {
+                fail("LD 断点判据：CompileLadderToIR 失败");
+            } else {
+                json ir = json::parse(irText, nullptr, false);
+                FreeString(irText);
+                if (ir.is_discarded() || !ir.contains("opOwners") ||
+                    !ir["opOwners"].is_array()) {
+                    fail("LD 断点判据：IR 里没有 opOwners 数组");
+                } else {
+                    bool owned = false;
+                    for (const auto& o : ir["opOwners"])
+                        if (o.is_string() && o.get<std::string>() == markKey)
+                            owned = true;
+                    if (!owned)
+                        fail("LD 断点 key 在产码归属表里折不出 pc");
+                }
+            }
+            if (!ldMc.HighlightBreakpointKey(QString::fromStdString(markKey)))
+                fail("LD 断点 key 反查失败（落不到任何一级）");
+        }
     }
 
     // 5f. F9 at the KEY level: synthesize one ShortcutOverride and one KeyPress into the canvas viewport.
@@ -4673,6 +5174,16 @@ int RunSelfTest(const QString& samplePath)
                     fail("多页跳转：第一行没命中");
                 if (AlarmRowHitTest(te, box, QPoint(60, 74), 8, 0) != 1)
                     fail("多页跳转：第二行没命中");
+                // 行号格（默认 28 宽，从 x=1 起）也是这一行：对侧点行号即选行
+                if (AlarmRowHitTest(te, box, QPoint(10, 54), 8, 0) != 0)
+                    fail("多页跳转：点行号格没有命中第一行");
+                // 滚动条（x=388..399）不是数据行
+                {
+                    ladderapp::HmiElement ts = te;
+                    ts.scrollBarSize = 12;
+                    if (AlarmRowHitTest(ts, box, QPoint(392, 54), 8, 0) != -1)
+                        fail("多页跳转：滚动条上的点击不该算数据行");
+                }
                 if (AlarmRowHitTest(te, box, QPoint(60, 54), 8, 2) != 2)
                     fail("多页跳转：滚动后的首行没算进去");
                 if (AlarmRowHitTest(te, box, QPoint(60, 10), 8, 0) != -1)
@@ -5725,6 +6236,586 @@ int RunSelfTest(const QString& samplePath)
                 fail("Trace 多对象：新建没有写回工程");
         }
         if (failures == before) std::fprintf(stderr, "selftest: Trace 多对象 OK\n");
+    }
+
+    // P0-3) 设备管理器已移除 PLC shell 占位页
+    {
+        const int before = failures;
+        DeviceManager dm;
+        auto* nav = dm.findChild<QListWidget*>(QStringLiteral("deviceNav"));
+        if (nav == nullptr || nav->count() == 0) {
+            fail("P0-3: DeviceManager 导航栏缺失");
+        } else {
+            bool hasShell = false;
+            bool hasStatus = false;
+            for (int i = 0; i < nav->count(); ++i) {
+                const QString t = nav->item(i)->text();
+                if (t.contains(QStringLiteral("PLC shell"), Qt::CaseInsensitive)) hasShell = true;
+                if (t == DeviceManager::tr("状态")) hasStatus = true;
+            }
+            if (hasShell) fail("P0-3: 设备管理器导航栏仍包含已移除的 PLC shell 占位页");
+            if (!hasStatus) fail("P0-3: 设备管理器导航栏缺少状态页");
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: P0-3 设备管理器无占位页 OK\n");
+    }
+
+    // P0-4a) ST 编辑器自动补全、注释/嵌套块注释抑制、大小写不敏感点补全、Ctrl+Space 成员补全、Ctrl+/ 行注释与 F12 信号
+    {
+        const int before = failures;
+        StEditor se;
+        new StHighlighter(se.document());
+        se.setAttribute(Qt::WA_DontShowOnScreen, true);
+        se.resize(600, 300);
+        se.show();
+        QApplication::processEvents();
+
+        se.SetCompletionWords({QStringLiteral("Motor"), QStringLiteral("MotorSpeed"),
+                               QStringLiteral("MotorState")});
+        se.SetInstanceMembers({{QStringLiteral("MyFb"),
+                                {QStringLiteral("Enable"), QStringLiteral("ErrorId"),
+                                 QStringLiteral("Done")}}});
+        auto* comp = se.findChild<QCompleter*>();
+        if (comp == nullptr || comp->popup() == nullptr) {
+            fail("P0-4: StEditor 缺少 QCompleter");
+        } else {
+            auto sendKey = [&](int key, Qt::KeyboardModifiers mod = Qt::NoModifier,
+                               const QString& txt = QString()) {
+                QKeyEvent ev(QEvent::KeyPress, key, mod, txt);
+                QApplication::sendEvent(&se, &ev);
+                QApplication::processEvents();
+            };
+            auto typeChars = [&](const QString& s) {
+                for (const QChar ch : s) {
+                    const int k = ch.toUpper().unicode();
+                    sendKey(k, Qt::NoModifier, QString(ch));
+                }
+            };
+
+            // 1) 满 2 字符自动弹出补全
+            se.clear();
+            typeChars(QStringLiteral("Mo"));
+            if (!comp->popup()->isVisible())
+                fail("P0-4: 输入 2 字符后未自动弹出补全");
+
+            // 2) 精确命中词后自动收起；Ctrl+Space 强制展开
+            typeChars(QStringLiteral("tor"));   // 形成 "Motor"
+            if (comp->popup()->isVisible())
+                fail("P0-4: 精确命中词后自动补全未收起");
+            sendKey(Qt::Key_Space, Qt::ControlModifier);
+            if (!comp->popup()->isVisible())
+                fail("P0-4: Ctrl+Space 未强制展开补全");
+            comp->popup()->hide();
+
+            // 3) 行注释、字符串、嵌套块注释内抑制自动补全；块注释彻底闭合后恢复
+            se.setPlainText(QStringLiteral("// "));
+            se.moveCursor(QTextCursor::End);
+            typeChars(QStringLiteral("Mo"));
+            if (comp->popup()->isVisible())
+                fail("P0-4: 行注释内不应自动弹出补全");
+
+            se.setPlainText(QStringLiteral("' "));
+            se.moveCursor(QTextCursor::End);
+            typeChars(QStringLiteral("Mo"));
+            if (comp->popup()->isVisible())
+                fail("P0-4: 字符串内不应自动弹出补全");
+
+            se.setPlainText(QStringLiteral("(* (* inner *) "));
+            se.moveCursor(QTextCursor::End);
+            typeChars(QStringLiteral("Mo"));
+            if (comp->popup()->isVisible())
+                fail("P0-4: 未闭合的嵌套块注释内不应自动弹出补全");
+
+            se.setPlainText(QStringLiteral("(* (* inner *) *) "));
+            se.moveCursor(QTextCursor::End);
+            typeChars(QStringLiteral("Mo"));
+            if (!comp->popup()->isVisible())
+                fail("P0-4: 嵌套块注释闭合后应恢复自动补全");
+            comp->popup()->hide();
+
+            // 4) 大小写不敏感点补全 + Ctrl+Space 成员补全
+            se.setPlainText(QStringLiteral("myfb"));
+            se.moveCursor(QTextCursor::End);
+            sendKey(Qt::Key_Period, Qt::NoModifier, QStringLiteral("."));
+            if (!comp->popup()->isVisible())
+                fail("P0-4: 大小写不敏感 'myfb.' 未弹出成员补全");
+            comp->popup()->hide();
+            sendKey(Qt::Key_Space, Qt::ControlModifier);
+            if (!comp->popup()->isVisible())
+                fail("P0-4: 'myfb.' 后 Ctrl+Space 未弹出成员补全");
+            comp->popup()->hide();
+
+            sendKey(Qt::Key_E, Qt::NoModifier, QStringLiteral("e"));   // myfb.e
+            comp->popup()->hide();
+            sendKey(Qt::Key_Space, Qt::ControlModifier);
+            auto* model = qobject_cast<QStringListModel*>(comp->model());
+            if (!comp->popup()->isVisible() || model == nullptr ||
+                !model->stringList().contains(QStringLiteral("Enable")) ||
+                model->stringList().contains(QStringLiteral("END_IF"))) {
+                fail("P0-4: 'myfb.e' 后 Ctrl+Space 未保持在成员补全上下文");
+            }
+            comp->popup()->hide();
+
+            // 5) Ctrl+/ 批量切换行注释与单步 Undo
+            se.setPlainText(QStringLiteral("a := 1;\n  b := 2;"));
+            se.selectAll();
+            sendKey(Qt::Key_Slash, Qt::ControlModifier);
+            if (se.toPlainText() != QStringLiteral("// a := 1;\n  // b := 2;"))
+                fail("P0-4: Ctrl+/ 批量加注释结果不对: " + se.toPlainText().toStdString());
+            se.selectAll();
+            sendKey(Qt::Key_Slash, Qt::ControlModifier);
+            if (se.toPlainText() != QStringLiteral("a := 1;\n  b := 2;"))
+                fail("P0-4: Ctrl+/ 批量取消注释结果不对");
+            se.undo();
+            if (se.toPlainText() != QStringLiteral("// a := 1;\n  // b := 2;"))
+                fail("P0-4: Ctrl+/ 未包裹在单次 Undo 块内");
+
+            // 6) F12 发出 goToDefinitionRequested
+            QString gotIdent;
+            QObject::connect(&se, &StEditor::goToDefinitionRequested,
+                             [&gotIdent](const QString& id) { gotIdent = id; });
+            se.setPlainText(QStringLiteral("MotorSpeed := 10;"));
+            QTextCursor tc = se.textCursor();
+            tc.setPosition(3);
+            se.setTextCursor(tc);
+            sendKey(Qt::Key_F12, Qt::NoModifier);
+            if (gotIdent != QStringLiteral("MotorSpeed"))
+                fail("P0-4: F12 未正确发出光标下标识符");
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: P0-4 ST 编辑器补全/注释/F12 OK\n");
+    }
+
+    // P0-5) 工具箱语言联动展开 + FBD 拖放（viewport/view 落点 + 只读锁拒绝）
+    {
+        const int before = failures;
+        ToolboxWidget tb;
+        auto* tree = tb.findChild<QTreeWidget*>();
+        auto* search = tb.findChild<QLineEdit*>();
+        if (tree == nullptr || search == nullptr) {
+            fail("P0-5: ToolboxWidget 缺少树或搜索框");
+        } else {
+            auto findTopByTag = [&](const QString& tag) -> QTreeWidgetItem* {
+                for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+                    QTreeWidgetItem* top = tree->topLevelItem(i);
+                    if (top->data(0, Qt::UserRole + 2).toString() == tag) return top;
+                }
+                return nullptr;
+            };
+            QTreeWidgetItem* topBasic = findTopByTag(QStringLiteral("basic"));
+            QTreeWidgetItem* topFbd = findTopByTag(QStringLiteral("fbd"));
+            QTreeWidgetItem* topCfc = findTopByTag(QStringLiteral("cfc"));
+            QTreeWidgetItem* topSt = findTopByTag(QStringLiteral("st"));
+            if (topBasic == nullptr || topFbd == nullptr || topCfc == nullptr || topSt == nullptr) {
+                fail("P0-5: 工具箱缺少语言分组标签");
+            } else {
+                tb.SetActiveLanguage(QStringLiteral("fbd"));
+                if (!topFbd->isExpanded() || topCfc->isExpanded() || topSt->isExpanded() ||
+                    topBasic->isExpanded())
+                    fail("P0-5: SetActiveLanguage(fbd) 未正确展开 FBD 并折叠其他分组");
+
+                tb.SetActiveLanguage(QStringLiteral("cfc"));
+                if (!topCfc->isExpanded() || topFbd->isExpanded())
+                    fail("P0-5: SetActiveLanguage(cfc) 未切换展开态");
+
+                tb.SetActiveLanguage(QStringLiteral("il"));
+                if (!topSt->isExpanded() || topCfc->isExpanded())
+                    fail("P0-5: SetActiveLanguage(il) 未映射到 ST 分组");
+
+                // 搜索态下切换语言不得打断搜索展开；清空搜索后恢复最新活动语言
+                search->setText(QStringLiteral("TON"));
+                tb.SetActiveLanguage(QStringLiteral("fbd"));
+                search->clear();
+                if (!topFbd->isExpanded() || topSt->isExpanded())
+                    fail("P0-5: 搜索清空后未按最新活动语言(fbd)恢复展开态");
+            }
+        }
+
+        FbdEditor fe;
+        fe.resize(600, 400);
+        auto* view = fe.findChild<QGraphicsView*>();
+        if (view == nullptr || !view->acceptDrops() || !view->viewport()->acceptDrops()) {
+            fail("P0-5: FbdEditor 视图未开启 acceptDrops");
+        } else {
+            auto dropPayload = [&](QWidget* target, const QPointF& pos, const QString& payload) {
+                QMimeData mime;
+                mime.setData(QLatin1String(ToolboxWidget::DragMime()), payload.toUtf8());
+                QDragEnterEvent enter(pos.toPoint(), Qt::CopyAction, &mime,
+                                      Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(target, &enter);
+                QDropEvent drop(pos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(target, &drop);
+            };
+            dropPayload(view->viewport(), QPointF(140, 120), QStringLiteral("fbd:AND"));
+            const auto g1 = fe.Graph();
+            if (g1.nodes.size() != 1 || g1.nodes[0].blockType != "AND")
+                fail("P0-5: FBD 画布 viewport 拖放 fbd:AND 未落块");
+
+            // 直接投到 view 本体，验证 watched == m_view 坐标换算与 pou: 内建块回退
+            dropPayload(view, QPointF(260, 160), QStringLiteral("pou:TON"));
+            const auto g2 = fe.Graph();
+            if (g2.nodes.size() != 2 || g2.nodes[1].blockType != "TON")
+                fail("P0-5: FBD 画布 view 拖放 pou:TON 未落块");
+
+            // 只读锁下拖放必须被拒绝
+            fe.SetEditLocked(true);
+            dropPayload(view->viewport(), QPointF(300, 200), QStringLiteral("fbd:OR"));
+            if (fe.Graph().nodes.size() != 2)
+                fail("P0-5: FBD 画布只读锁定下不应接受拖放");
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: P0-5 工具箱联动与 FBD 拖放 OK\n");
+    }
+
+    // P0-7) HMI 可视化画布快捷键（4px/Shift 1px 微调、Ctrl+C/V、Del、预览态屏蔽）与 QSplitter
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc vdoc;
+        ladderapp::HmiPage pg;
+        pg.name = "Main";
+        pg.width = 800;
+        pg.height = 480;
+        ladderapp::HmiElement el;
+        el.type = ladderapp::HmiElementType::Label;
+        el.text = "Hello";
+        el.x = 40;
+        el.y = 60;
+        el.w = 100;
+        el.h = 32;
+        pg.elements.push_back(el);
+        vdoc.visualizations.pages.push_back(pg);
+
+        VisualizationDialog dlg(vdoc, nullptr, nullptr, /*embedded=*/true);
+        ladderapp::VisualizationConfig lastCfg = vdoc.visualizations;
+        QObject::connect(&dlg, &VisualizationDialog::visualizationChanged,
+                         [&lastCfg](const ladderapp::VisualizationConfig& c) { lastCfg = c; });
+
+        auto* splitter = dlg.findChild<QSplitter*>();
+        auto* canvas = dlg.findChild<HmiCanvas*>(QStringLiteral("visuCanvas"));
+        auto* live = dlg.findChild<QCheckBox*>(QStringLiteral("visuLive"));
+        if (splitter == nullptr || splitter->orientation() != Qt::Horizontal ||
+            splitter->childrenCollapsible()) {
+            fail("P0-7: VisualizationDialog 缺少水平不可折叠 QSplitter");
+        }
+        if (canvas == nullptr || live == nullptr) {
+            fail("P0-7: VisualizationDialog 缺少画布或在线预览复选框");
+        } else {
+            if (canvas->focusPolicy() != Qt::ClickFocus)
+                fail("P0-7: HmiCanvas 未启用 Qt::ClickFocus");
+            // 点选第 0 个元素
+            const QPoint hit(60, 76);
+            QMouseEvent mp(QEvent::MouseButtonPress, hit, canvas->mapToGlobal(hit),
+                           Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas, &mp);
+            QMouseEvent mr(QEvent::MouseButtonRelease, hit, canvas->mapToGlobal(hit),
+                           Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas, &mr);
+            if (canvas->Selected() != 0)
+                fail("P0-7: 点击未能选中 HMI 元素");
+
+            auto sendCanvasKey = [&](int key, Qt::KeyboardModifiers mod = Qt::NoModifier) {
+                QKeyEvent ke(QEvent::KeyPress, key, mod);
+                QApplication::sendEvent(canvas, &ke);
+            };
+            // 方向键 4px 微调 & Shift+方向键 1px 精调
+            sendCanvasKey(Qt::Key_Right);
+            sendCanvasKey(Qt::Key_Down, Qt::ShiftModifier);
+            if (lastCfg.pages.empty() || lastCfg.pages[0].elements.size() != 1 ||
+                lastCfg.pages[0].elements[0].x != 44 ||
+                lastCfg.pages[0].elements[0].y != 61) {
+                fail("P0-7: HMI 方向键 4px / Shift 1px 微调坐标不对");
+            }
+            // Ctrl+C / Ctrl+V 复制粘贴（+16, +16）
+            sendCanvasKey(Qt::Key_C, Qt::ControlModifier);
+            sendCanvasKey(Qt::Key_V, Qt::ControlModifier);
+            if (lastCfg.pages[0].elements.size() != 2 ||
+                lastCfg.pages[0].elements[1].x != 60 ||
+                lastCfg.pages[0].elements[1].y != 77) {
+                fail("P0-7: HMI Ctrl+C/Ctrl+V 粘贴元素或偏移量不对");
+            }
+            // Delete 删除刚粘贴的选中元素
+            sendCanvasKey(Qt::Key_Delete);
+            if (lastCfg.pages[0].elements.size() != 1)
+                fail("P0-7: HMI Delete 未删除选中元素");
+
+            // 切到在线预览态：编辑快捷键必须屏蔽
+            QMouseEvent mp2(QEvent::MouseButtonPress, QPoint(64, 77),
+                            canvas->mapToGlobal(QPoint(64, 77)),
+                            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas, &mp2);
+            QMouseEvent mr2(QEvent::MouseButtonRelease, QPoint(64, 77),
+                            canvas->mapToGlobal(QPoint(64, 77)),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(canvas, &mr2);
+            live->setChecked(true);
+            sendCanvasKey(Qt::Key_Right);
+            sendCanvasKey(Qt::Key_V, Qt::ControlModifier);
+            sendCanvasKey(Qt::Key_Delete);
+            if (lastCfg.pages[0].elements.size() != 1 ||
+                lastCfg.pages[0].elements[0].x != 44) {
+                fail("P0-7: 在线预览态下 HMI 编辑快捷键未被屏蔽");
+            }
+            live->setChecked(false);
+        }
+        if (failures == before) std::fprintf(stderr, "selftest: P0-7 HMI 画布快捷键与分栏 OK\n");
+    }
+
+    // P0-1 + P0-4b(宿主转到定义) + P0-6(页签增强与 MRU)
+    {
+        const int before = failures;
+        const bool origQuiet = EditorWindow::QuietMode();
+        const QString origOrg = QCoreApplication::organizationName();
+        const QString origApp = QCoreApplication::applicationName();
+        // --selftest 入口早于 main.cpp 注册 org/app，此处使用独立测试命名空间，退出时清理还原
+        QCoreApplication::setOrganizationName(QStringLiteral("LadderAppSelfTest"));
+        QCoreApplication::setApplicationName(QStringLiteral("LadderEditorSelfTest"));
+        struct Guard {
+            bool q;
+            QString org;
+            QString app;
+            ~Guard() {
+                QSettings().remove(QStringLiteral("ui/recentProjects"));
+                QCoreApplication::setOrganizationName(org);
+                QCoreApplication::setApplicationName(app);
+                EditorWindow::SetQuietMode(q);
+            }
+        } guard{origQuiet, origOrg, origApp};
+
+        EditorWindow::SetQuietMode(true);
+        QTemporaryDir tmpDir;
+        if (!tmpDir.isValid()) {
+            fail("P0-1/4/6: 无法创建临时目录");
+        } else {
+            ladderapp::ProjectDoc pdoc;
+            ladderapp::VarDecl gv;
+            gv.name = "gShared";
+            gv.cls = "GLOBAL";
+            gv.type = "INT";
+            pdoc.globals.push_back(gv);
+            pdoc.stTypes = "TYPE\n  MyRec : STRUCT\n    v : INT;\n  END_STRUCT;\nEND_TYPE\n";
+
+            ladderapp::PouDoc fb;
+            fb.name = "MyFb";
+            fb.kind = ladderapp::PouKind::FunctionBlock;
+            fb.language = ladderapp::PouLanguage::St;
+            ladderapp::VarDecl lv;
+            lv.name = "oldVal";
+            lv.cls = "VAR";
+            lv.type = "INT";
+            fb.vars.push_back(lv);
+            fb.text = "FUNCTION_BLOCK MyFb\nVAR\n  oldVal : INT;\nEND_VAR\n"
+                      "oldVal := gShared;\nEND_FUNCTION_BLOCK\n";
+
+            // 成员 1：CFC 动作引用 oldVal
+            ladderapp::PouMemberDoc actCfc;
+            actCfc.name = "ActCfc";
+            actCfc.kind = ladderapp::PouMemberKind::Action;
+            actCfc.language = ladderapp::PouLanguage::Cfc;
+            ladderapp::CfcGraph cg;
+            ladderapp::CfcElement inp;
+            inp.id = cg.AllocId();
+            inp.kind = ladderapp::cfc::Input;
+            inp.AppendOutput();
+            inp.outputs[0].id = cg.AllocId();
+            inp.EnsureTextSlots();
+            inp.setName("oldVal");
+            cg.items.push_back(inp);
+            actCfc.cfc = ladderapp::CfcToJson(cg);
+            fb.members.push_back(actCfc);
+
+            // 成员 2：Property Get/Set 引用 oldVal
+            ladderapp::PouMemberDoc prop;
+            prop.name = "PropVal";
+            prop.kind = ladderapp::PouMemberKind::Property;
+            prop.language = ladderapp::PouLanguage::St;
+            prop.propType = "INT";
+            prop.getter.present = true;
+            prop.getter.language = ladderapp::PouLanguage::St;
+            prop.getter.text = "PropVal := oldVal;\n";
+            prop.setter.present = true;
+            prop.setter.language = ladderapp::PouLanguage::St;
+            prop.setter.text = "oldVal := Value;\n";
+            fb.members.push_back(prop);
+
+            // 成员 3：ST Method 在声明块中声明同名局部变量 oldVal（遮蔽宿主变量，重命名不应误改）
+            ladderapp::PouMemberDoc shadowM;
+            shadowM.name = "ShadowM";
+            shadowM.kind = ladderapp::PouMemberKind::Method;
+            shadowM.language = ladderapp::PouLanguage::St;
+            shadowM.text = "VAR\n  oldVal : INT;\nEND_VAR\noldVal := 99;\n";
+            fb.members.push_back(shadowM);
+            pdoc.pous.push_back(fb);
+
+            ladderapp::PouDoc mainSt;
+            mainSt.name = "MainSt";
+            mainSt.kind = ladderapp::PouKind::Program;
+            mainSt.language = ladderapp::PouLanguage::St;
+            mainSt.text = "PROGRAM MainSt\nVAR\n  r : MyRec;\n  f : MyFb;\nEND_VAR\n"
+                          "r.v := gShared;\nEND_PROGRAM\n";
+            pdoc.pous.push_back(mainSt);
+
+            const QString projPath = tmpDir.filePath(QStringLiteral("p0_reg.ldproj"));
+            std::string saveErr;
+            if (!pdoc.SaveToFile(projPath.toUtf8().constData(), saveErr)) {
+                fail("P0-1/4/6: 保存临时测试工程失败: " + saveErr);
+            } else {
+                EditorWindow ew;
+                if (!ew.loadProjectFile(projPath)) {
+                    fail("P0-1/4/6: EditorWindow 加载临时测试工程失败");
+                } else {
+                    auto* tabs = qobject_cast<QTabWidget*>(ew.centralWidget());
+                    if (tabs == nullptr) {
+                        fail("P0-6: 未找到中央 QTabWidget");
+                    } else {
+                        if (!tabs->isMovable())
+                            fail("P0-6: 页签栏未开启可拖拽排序 setMovable(true)");
+                        if (tabs->tabBar()->contextMenuPolicy() != Qt::CustomContextMenu)
+                            fail("P0-6: 页签栏未挂载 CustomContextMenu");
+
+                        // P0-1: 打开成员页签后执行变量重命名
+                        ew.openMemberTabByName(QStringLiteral("MyFb"), QStringLiteral("ActCfc"));
+                        ew.openMemberTabByName(QStringLiteral("MyFb"), QStringLiteral("PropVal"));
+                        QString why;
+                        if (!ew.renameVariable(QStringLiteral("oldVal"), QStringLiteral("newVal"),
+                                               QStringLiteral("MyFb"), &why)) {
+                            fail("P0-1: renameVariable 失败: " + why.toStdString());
+                        } else {
+                            // 1) 已重开的 ActCfc 页签中 CFC 画布必须同步为 newVal
+                            bool foundActTab = false;
+                            bool foundPropTab = false;
+                            for (int i = 0; i < tabs->count(); ++i) {
+                                if (tabs->tabText(i) == QStringLiteral("ActCfc")) {
+                                    foundActTab = true;
+                                    if (auto* ce = tabs->widget(i)->findChild<CfcEditor*>()) {
+                                        const auto g = ce->Graph();
+                                        if (g.items.empty() || g.items[0].name() != "newVal")
+                                            fail("P0-1: 重开后的 ActCfc 页签未同步为 newVal");
+                                    }
+                                }
+                                if (tabs->tabText(i) == QStringLiteral("PropVal"))
+                                    foundPropTab = true;
+                            }
+                            if (!foundActTab || !foundPropTab)
+                                fail("P0-1: 变量重命名后成员页签未正常重开");
+
+                            // 2) 保存快照并回读验证成员 CFC / Property Get+Set / 遮蔽方法
+                            const QString snapPath = tmpDir.filePath(QStringLiteral("p0_after.ldproj"));
+                            ladderapp::ProjectDoc afterDoc;
+                            std::string loadErr;
+                            if (!ew.saveProjectSnapshot(snapPath) ||
+                                !ladderapp::ProjectDoc::LoadFromFile(
+                                    snapPath.toUtf8().constData(), afterDoc, loadErr)) {
+                                fail("P0-1: 快照回读失败: " + loadErr);
+                            } else if (const auto* fbAfter = afterDoc.FindPou("MyFb")) {
+                                const auto* mCfc = ladderapp::FindMember(*fbAfter, "ActCfc");
+                                ladderapp::CfcGraph gAfter;
+                                std::string cerr;
+                                if (mCfc == nullptr || !ladderapp::CfcFromJson(mCfc->cfc, gAfter, cerr) ||
+                                    gAfter.items.empty() || gAfter.items[0].name() != "newVal")
+                                    fail("P0-1: 成员 CFC JSON 未重写为 newVal");
+
+                                const auto* mProp = ladderapp::FindMember(*fbAfter, "PropVal");
+                                if (mProp == nullptr ||
+                                    mProp->getter.text.find("newVal") == std::string::npos ||
+                                    mProp->setter.text.find("newVal") == std::string::npos)
+                                    fail("P0-1: 属性 Get/Set 正文未重写为 newVal");
+
+                                const auto* mShad = ladderapp::FindMember(*fbAfter, "ShadowM");
+                                if (mShad == nullptr ||
+                                    mShad->text.find("oldVal") == std::string::npos ||
+                                    mShad->text.find("newVal") != std::string::npos)
+                                    fail("P0-1: 声明同名局部变量的成员被误重写");
+                            } else {
+                                fail("P0-1: 回读工程缺少 MyFb");
+                            }
+                        }
+
+                        // P0-4b: 宿主 gotoDefinition（全局变量 → 工程 POU → TYPE → 未打开的宿主 POU 局部声明）
+                        ew.openPou(QStringLiteral("MainSt"));
+                        StEditor* mainBody = nullptr;
+                        if (QWidget* cur = tabs->currentWidget()) {
+                            if (auto* spe = qobject_cast<StPouEditor*>(cur)) mainBody = spe->Body();
+                        }
+                        if (mainBody == nullptr) {
+                            fail("P0-4b: 找不到 MainSt 的 StEditor");
+                        } else {
+                            emit mainBody->goToDefinitionRequested(QStringLiteral("gShared"));
+                            if (tabs->tabText(tabs->currentIndex()) != EditorWindow::tr("全局变量"))
+                                fail("P0-4b: 转到定义未跳到全局变量页签");
+
+                            emit mainBody->goToDefinitionRequested(QStringLiteral("MyFb"));
+                            if (tabs->tabText(tabs->currentIndex()) != QStringLiteral("MyFb"))
+                                fail("P0-4b: 转到定义未跳到工程 POU MyFb");
+
+                            emit mainBody->goToDefinitionRequested(QStringLiteral("MyRec"));
+                            if (tabs->tabText(tabs->currentIndex()) != EditorWindow::tr("数据类型"))
+                                fail("P0-4b: 转到定义未跳到数据类型页签");
+
+                            // 关掉 MyFb 页签后，在成员属性 Get 页按 F12 跳宿主局部变量 newVal，应自动重开 MyFb
+                            for (int i = 0; i < tabs->count(); ++i) {
+                                if (tabs->tabText(i) == QStringLiteral("MyFb")) {
+                                    emit tabs->tabCloseRequested(i);
+                                    break;
+                                }
+                            }
+                            StEditor* propGetBody = nullptr;
+                            for (int i = 0; i < tabs->count(); ++i) {
+                                if (tabs->tabText(i) == QStringLiteral("PropVal")) {
+                                    if (auto* spe = tabs->widget(i)->findChild<StPouEditor*>())
+                                        propGetBody = spe->Body();
+                                    break;
+                                }
+                            }
+                            if (propGetBody == nullptr) {
+                                fail("P0-4b: 找不到 PropVal 的 StEditor");
+                            } else {
+                                emit propGetBody->goToDefinitionRequested(QStringLiteral("newVal"));
+                                if (tabs->tabText(tabs->currentIndex()) != QStringLiteral("MyFb"))
+                                    fail("P0-4b: 成员页转到未打开宿主的局部声明失败");
+                            }
+                        }
+
+                        // P0-6: 最近工程列表（MRU）写入 QSettings 并同步文件子菜单
+                        QSettings().remove(QStringLiteral("ui/recentProjects"));
+                        EditorWindow::SetQuietMode(false);
+                        const bool mruLoaded = ew.loadProjectFile(projPath);
+                        EditorWindow::SetQuietMode(true);
+                        const QString normProj =
+                            QDir::toNativeSeparators(QFileInfo(projPath).absoluteFilePath());
+                        const QStringList rec =
+                            QSettings().value(QStringLiteral("ui/recentProjects")).toStringList();
+                        if (!mruLoaded || rec.isEmpty() ||
+                            rec.first().compare(normProj, Qt::CaseInsensitive) != 0) {
+                            fail("P0-6: 最近工程列表未写入 QSettings");
+                        }
+                        QMenu* recentMenu = nullptr;
+                        if (QMenuBar* mb = ew.menuBarWidget()) {
+                            for (QAction* topAct : mb->actions()) {
+                                if (QMenu* m = topAct->menu()) {
+                                    for (QAction* sub : m->actions()) {
+                                        if (sub->menu() != nullptr &&
+                                            sub->text() == EditorWindow::tr("最近打开的工程")) {
+                                            recentMenu = sub->menu();
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        bool menuHasProj = false;
+                        if (recentMenu != nullptr) {
+                            for (QAction* a : recentMenu->actions()) {
+                                if (a->toolTip().compare(normProj, Qt::CaseInsensitive) == 0) {
+                                    menuHasProj = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (recentMenu == nullptr || !menuHasProj)
+                            fail("P0-6: 「最近打开的工程」子菜单未同步刷新条目");
+                    }
+                }
+            }
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: P0-1/P0-4b/P0-6 成员重命名/转到定义/页签MRU OK\n");
     }
 
     if (failures == 0) {

@@ -18,6 +18,7 @@ IlEditor::IlEditor(QWidget* parent) : QPlainTextEdit(parent)
         [this] {
             ladderapp::EditorSettings::ApplyTo(this);
             setLineWrapMode(QPlainTextEdit::NoWrap);
+            updateSidebarViewport();
         });
     ladderapp::EditorSettings::ApplyTo(this);
     setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -29,10 +30,12 @@ IlEditor::IlEditor(QWidget* parent) : QPlainTextEdit(parent)
     connect(this, &QPlainTextEdit::blockCountChanged, this,
             [this](int) { updateSidebarViewport(); });
     connect(this, &QPlainTextEdit::updateRequest, this,
-            [this](const QRect&, int dy) {
+            [this](const QRect& r, int dy) {
         if (dy != 0)
             m_sidebar->scroll(0, dy);
         else
+            m_sidebar->update(0, r.y(), m_sidebar->width(), r.height());
+        if (r.contains(viewport()->rect()))
             updateSidebarViewport();
     });
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
@@ -118,7 +121,7 @@ void IlEditor::CheckUndeclaredAtCursor()
 
 void IlEditor::notifyWordCommitted(const QString& separator)
 {
-    if (!m_promptUndeclared) return;
+    if (!m_promptUndeclared || isReadOnly()) return;
     const int pos = textCursor().position();
     if (pos <= 0) return;
     const QString text = toPlainText();
@@ -187,6 +190,7 @@ void IlEditorSidebar::paintEvent(QPaintEvent*)
     QTextBlock block = editor_->FirstVisibleBlock();
     int blockNumber = block.blockNumber();
     const QFont f = editor_->font();
+    const int lineH = QFontMetrics(f).height();
     p.setFont(f);
     int top = static_cast<int>(
         editor_->BlockBoundingGeometry(block).translated(editor_->ContentOffset()).top());
@@ -198,7 +202,7 @@ void IlEditorSidebar::paintEvent(QPaintEvent*)
             p.setPen(Canvas::Color(Canvas::Sidebar, line == curLine
                                                       ? Canvas::SbCurText
                                                       : Canvas::SbLineText));
-            p.drawText(0, top, width() - 2 * kMargin, fontMetrics().height(),
+            p.drawText(0, top, width() - 2 * kMargin, lineH,
                        Qt::AlignRight, QString::number(line));
         }
         block = block.next();

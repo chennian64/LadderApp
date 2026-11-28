@@ -338,11 +338,15 @@ public:
 
     // 拖线状态（起点引脚 id，-1 = 没在拖）
     long dragSourcePin() const { return m_dragPin; }
-    void BeginPinDrag(long pinId) { m_dragPin = pinId; update(); }
+    void BeginPinDrag(long pinId) { m_dragPin = pinId; m_dragTo = pinAbsPos(pinId); update(); }
     void EndPinDrag() { m_dragPin = -1; update(); }
     QPointF dragCursor() const { return m_dragTo; }
     void SetDragCursor(const QPointF& p) { m_dragTo = p; update(); }
     void drawForeground(QPainter* p, const QRectF& rect) override;
+
+    // 在线/调试态只读锁：禁用图元拖动与拖线，保留点击选中
+    void SetLocked(bool on);
+    bool Locked() const { return m_locked; }
 
     // 鼠标工具（见 CfcTool 的说明）。粘性：由宿主（工具箱）切换，点完不复位。
     void SetTool(CfcTool t) { m_tool = t; }
@@ -353,6 +357,7 @@ public:
     static constexpr double Step() { return 24.0; }   // 与 FBD 同一吸附粒度
 
 signals:
+    void aboutToRebuild();                             // RebuildAll 销毁旧图元前通知关闭浮层
     void graphChanged();
     void pouSourceRequested(const QString& pouName);   // 双击 POU 块名 -> 打开源码
     void inlineEditRequested(CfcElementItem* item, int slot);
@@ -399,6 +404,7 @@ private:
     bool m_groupDragGuard = false;                 // 整组平移的重入闸（防递归）
     long m_dragPin = -1;
     QPointF m_dragTo;
+    bool m_locked = false;
     CfcTool m_tool = CfcTool::Select;
     std::function<bool(const QString&, QWidget*)> m_nameGate;
     // ---- 在线监视态（纯显示；LoadGraph 后由 ApplyOnlineMarks 重放）----
@@ -531,8 +537,12 @@ public:
     void BeginInlineEdit(CfcElementItem* item, int slot);
     void CommitInlineEdit();
     void AbortInlineEdit();
+    bool InlineEditing() const;
 
     void SetNameGate(std::function<bool(const QString& text, QWidget* parent)> gate);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
     void pouSourceRequested(const QString& pouName);
