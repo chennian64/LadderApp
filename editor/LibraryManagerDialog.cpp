@@ -497,6 +497,8 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
     auto* repoAddBtn = new QPushButton(tr("从存储库添加…"), this);
     auto* delBtn = new QPushButton(tr("删除库"), this);
     auto* updBtn = new QPushButton(tr("更新库…"), this);
+    auto* paramsBtn = new QPushButton(tr("库参数…"), this);
+    paramsBtn->setObjectName(QStringLiteral("libParamsBtn"));
     auto* mkBtn = new QPushButton(tr("创建库…"), this);
     auto* repoInstallBtn = new QPushButton(tr("安装到存储库…"), this);
     auto* repoDelBtn = new QPushButton(tr("从存储库卸载…"), this);
@@ -504,6 +506,7 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
     btns->addWidget(repoAddBtn);
     btns->addWidget(delBtn);
     btns->addWidget(updBtn);
+    btns->addWidget(paramsBtn);
     btns->addStretch(1);
     btns->addWidget(repoInstallBtn);
     btns->addWidget(repoDelBtn);
@@ -535,6 +538,7 @@ LibraryManagerDialog::LibraryManagerDialog(ladderapp::ProjectDoc& doc, QWidget* 
             &LibraryManagerDialog::uninstallFromRepository);
     connect(delBtn, &QPushButton::clicked, this, &LibraryManagerDialog::removeLibrary);
     connect(updBtn, &QPushButton::clicked, this, &LibraryManagerDialog::updateLibrary);
+    connect(paramsBtn, &QPushButton::clicked, this, &LibraryManagerDialog::editLibraryParams);
     connect(mkBtn, &QPushButton::clicked, this, &LibraryManagerDialog::createLibrary);
     connect(m_table, &QTableWidget::itemSelectionChanged, this,
             &LibraryManagerDialog::rebuildTree);
@@ -1202,6 +1206,104 @@ void LibraryManagerDialog::updateLibrary()
                              tr("库「%1」已更新到版本 %2。")
                                  .arg(QString::fromStdString(lib.name))
                                  .arg(QString::fromStdString(lib.version)));
+    notifyChanged();
+}
+
+void LibraryManagerDialog::editLibraryParams()
+{
+    const QString name = selectedName();
+    if (name.isEmpty()) {
+        QMessageBox::information(this, tr("库参数"), tr("请先在表中选择一个库。"));
+        return;
+    }
+    const ladderapp::LibraryRef* ref = ladderapp::FindLibrary(m_doc, name.toStdString());
+    if (ref == nullptr) return;
+    if (ref->params.empty()) {
+        QMessageBox::information(
+            this, tr("库参数"),
+            tr("库「%1」未声明可配置参数（Parameter List）。").arg(name));
+        return;
+    }
+
+    MDialog dlg(this);
+    dlg.setWindowTitle(tr("库参数 — %1").arg(name));
+    dlg.setModal(true);
+    dlg.resize(640, 360);
+
+    auto* root = new QVBoxLayout(&dlg);
+    auto* hint = new QLabel(
+        tr("修改当前值后点击确定，工程内对应库全局参数的初始值将同步更新；"
+           "后续更新库时已修改的参数覆写会自动保留。"), &dlg);
+    hint->setWordWrap(true);
+    root->addWidget(hint);
+
+    auto* table = new QTableWidget(int(ref->params.size()), 5, &dlg);
+    table->setHorizontalHeaderLabels({
+        tr("参数名"), tr("类型"), tr("默认值"), tr("当前值"), tr("说明")
+    });
+    table->verticalHeader()->setVisible(false);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setAlternatingRowColors(true);
+    table->horizontalHeader()->setStretchLastSection(true);
+
+    for (int r = 0; r < int(ref->params.size()); ++r) {
+        const ladderapp::LibraryParam& p = ref->params[size_t(r)];
+        auto mkRo = [&](int col, const QString& text) {
+            auto* it = new QTableWidgetItem(text);
+            it->setFlags(it->flags() & ~Qt::ItemIsEditable);
+            table->setItem(r, col, it);
+        };
+        mkRo(0, QString::fromStdString(p.name));
+        mkRo(1, QString::fromStdString(p.type));
+        mkRo(2, QString::number(p.defaultValue));
+        auto* valIt = new QTableWidgetItem(QString::number(p.value));
+        table->setItem(r, 3, valIt);
+        mkRo(4, QString::fromStdString(p.description));
+    }
+    table->resizeColumnsToContents();
+    root->addWidget(table, 1);
+
+    auto* foot = new QHBoxLayout;
+    auto* resetBtn = new QPushButton(tr("恢复默认"), &dlg);
+    foot->addWidget(resetBtn);
+    foot->addStretch(1);
+    auto* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    foot->addWidget(box);
+    root->addLayout(foot);
+
+    connect(resetBtn, &QPushButton::clicked, &dlg, [table, ref]() {
+        for (int r = 0; r < int(ref->params.size()); ++r) {
+            if (auto* it = table->item(r, 3))
+                it->setText(QString::number(ref->params[size_t(r)].defaultValue));
+        }
+    });
+
+    std::vector<ladderapp::LibraryParam> edited = ref->params;
+    connect(box, &QDialogButtonBox::accepted, &dlg, [&]() {
+        for (int r = 0; r < int(edited.size()); ++r) {
+            const QString txt = table->item(r, 3) ? table->item(r, 3)->text().trimmed() : QString();
+            bool ok = false;
+            const long long v = txt.toLongLong(&ok);
+            if (!ok) {
+                QMessageBox::warning(
+                    &dlg, tr("库参数"),
+                    tr("参数「%1」的当前值「%2」不是有效整数。")
+                        .arg(QString::fromStdString(edited[size_t(r)].name), txt));
+                return;
+            }
+            edited[size_t(r)].value = v;
+        }
+        dlg.accept();
+    });
+    connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    if (MDialog::Exec(&dlg) != QDialog::Accepted) return;
+
+    std::string err;
+    if (!ladderapp::ApplyLibraryParams(m_doc, ref->name, edited, err)) {
+        QMessageBox::warning(this, tr("库参数"), QString::fromStdString(err));
+        return;
+    }
     notifyChanged();
 }
 

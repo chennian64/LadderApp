@@ -87,6 +87,8 @@ QString TypeLabel(HmiElementType t)
         case HmiElementType::AlarmBanner: return QObject::tr("报警横幅");
         case HmiElementType::Image:       return QObject::tr("图片");
         case HmiElementType::Trend:       return QObject::tr("趋势");
+        case HmiElementType::Input:       return QObject::tr("数值输入");
+        case HmiElementType::Slider:      return QObject::tr("滑块");
     }
     return QObject::tr("标签");
 }
@@ -1115,6 +1117,52 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
             case HmiElementType::Trend:
                 DrawTrend(p, e, r);
                 break;
+            case HmiElementType::Input: {
+                const QColor border = m_editing ? palette().color(QPalette::Mid)
+                                                : palette().color(QPalette::Highlight);
+                p.setPen(QPen(border, 1.4));
+                p.setBrush(palette().color(QPalette::Base));
+                p.drawRoundedRect(r, 5, 5);
+                p.setPen(palette().color(QPalette::Text));
+                QString text = known ? NumberText(value) : QStringLiteral("—");
+                if (!e.text.empty()) text += QStringLiteral(" ") + QString::fromStdString(e.text);
+                p.drawText(r.adjusted(8, 0, -24, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
+                p.setPen(palette().color(QPalette::PlaceholderText));
+                p.drawText(r.adjusted(0, 0, -6, 0), Qt::AlignRight | Qt::AlignVCenter,
+                           QStringLiteral("✎"));
+                break;
+            }
+            case HmiElementType::Slider: {
+                const bool dragging = (!m_editing && m_sliderDrag == i);
+                const bool hasVal = dragging || known;
+                const double curVal = dragging ? m_sliderDragVal : value;
+                double ratio = 0.0;
+                if (hasVal && e.max > e.min)
+                    ratio = std::clamp((curVal - e.min) / (e.max - e.min), 0.0, 1.0);
+                const QColor accent = PaletteColor(e.color);
+                const int padX = 10;
+                const int trackW = std::max(8, r.width() - padX * 2);
+                const int trackY = r.top() + std::max(18, r.height() * 2 / 3);
+                const QRect track(r.left() + padX, trackY - 3, trackW, 6);
+                p.setPen(Qt::NoPen);
+                p.setBrush(palette().color(QPalette::Mid));
+                p.drawRoundedRect(track, 3, 3);
+                const int fillW = static_cast<int>(trackW * ratio);
+                if (fillW > 0) {
+                    p.setBrush(accent);
+                    p.drawRoundedRect(QRect(track.left(), track.top(), fillW, track.height()), 3, 3);
+                }
+                const int thumbX = track.left() + fillW;
+                p.setPen(QPen(accent, 2.0));
+                p.setBrush(palette().color(QPalette::Base));
+                p.drawEllipse(QPoint(thumbX, trackY), 7, 7);
+                p.setPen(ink);
+                QString label = e.text.empty() ? QString() : QString::fromStdString(e.text) + QStringLiteral(": ");
+                label += hasVal ? NumberText(curVal) : QStringLiteral("—");
+                p.drawText(QRect(r.left() + 6, r.top() + 2, r.width() - 12, std::max(14, trackY - r.top() - 6)),
+                           Qt::AlignLeft | Qt::AlignVCenter, label);
+                break;
+            }
         }
         p.restore();
     }
@@ -1537,6 +1585,27 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
     // 置位并切页"是常见用法）。
     if (!m_editing && e.type == HmiElementType::Button && !e.page.empty())
         emit pageJumpRequested(QString::fromStdString(e.page));
+    if (!m_editing && e.type == HmiElementType::Input && !e.var.empty()) {
+        const QString var = QString::fromStdString(e.var);
+        const double cur = m_values.value(var, e.min);
+        bool ok = false;
+        const double next = QInputDialog::getDouble(
+            this, tr("写入数值"),
+            tr("变量「%1」（范围 %2 .. %3）：")
+                .arg(var, NumberText(e.min), NumberText(e.max)),
+            std::clamp(cur, e.min, e.max), e.min, e.max, 3, &ok);
+        if (ok) emit valueWriteRequested(var, next);
+    }
+    if (!m_editing && e.type == HmiElementType::Slider && !e.var.empty() && e.max > e.min) {
+        const QRect r = ElementRect(e);
+        const int padX = 10;
+        const int trackW = std::max(1, r.width() - padX * 2);
+        const double ratio = std::clamp(double(event->pos().x() - (r.left() + padX)) / double(trackW), 0.0, 1.0);
+        m_sliderDrag = hit;
+        m_sliderDragVal = e.min + ratio * (e.max - e.min);
+        update();
+        return;
+    }
     m_dragIndex = hit;
     m_dragRect = ElementRect(e);
     m_dragOffset = event->pos() - m_dragRect.topLeft();
@@ -1618,6 +1687,19 @@ void HmiCanvas::showAlarmMenu(int index, const QPoint& globalPos)
 void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
 {
     if (!m_editing) {
+        if (m_sliderDrag >= 0 && m_sliderDrag < static_cast<int>(m_page.elements.size())) {
+            const HmiElement& e = m_page.elements[std::size_t(m_sliderDrag)];
+            if (e.max > e.min) {
+                const QRect r = ElementRect(e);
+                const int padX = 10;
+                const int trackW = std::max(1, r.width() - padX * 2);
+                const double ratio = std::clamp(
+                    double(event->pos().x() - (r.left() + padX)) / double(trackW), 0.0, 1.0);
+                m_sliderDragVal = e.min + ratio * (e.max - e.min);
+                update();
+            }
+            return;
+        }
         QWidget::mouseMoveEvent(event);
         return;
     }
@@ -1757,6 +1839,17 @@ void HmiCanvas::mouseReleaseEvent(QMouseEvent* event)
             const HmiElement& e = m_page.elements[std::size_t(index)];
             if (e.type == HmiElementType::Button && !e.buttonToggle && !e.var.empty())
                 emit buttonHeld(QString::fromStdString(e.var), false);
+        }
+        update();
+    }
+    if (m_sliderDrag >= 0) {
+        const int index = m_sliderDrag;
+        const double val = m_sliderDragVal;
+        m_sliderDrag = -1;
+        if (index >= 0 && index < static_cast<int>(m_page.elements.size())) {
+            const HmiElement& e = m_page.elements[std::size_t(index)];
+            if (e.type == HmiElementType::Slider && !e.var.empty())
+                emit valueWriteRequested(QString::fromStdString(e.var), val);
         }
         update();
     }
@@ -1962,6 +2055,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_type->addItem(tr("报警横幅"), int(HmiElementType::AlarmBanner));
     m_type->addItem(tr("图片"), int(HmiElementType::Image));
     m_type->addItem(tr("趋势"), int(HmiElementType::Trend));
+    m_type->addItem(tr("数值输入"), int(HmiElementType::Input));
+    m_type->addItem(tr("滑块"), int(HmiElementType::Slider));
     bar->addWidget(m_type);
     auto* addBtn = new QPushButton(tr("添加"), this);
     auto* delBtn = new QPushButton(tr("删除选中"), this);
@@ -2427,6 +2522,19 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
                                              self->setStatus(note, !ok);
                                          });
             });
+    connect(m_canvas, &HmiCanvas::valueWriteRequested, this,
+            [this](const QString& var, double val) {
+                if (m_device == nullptr || !m_device->IsConnected()) {
+                    setStatus(tr("控件写值需要在线设备（勾了在线预览也不等于连上了设备）"), true);
+                    return;
+                }
+                QPointer<VisualizationDialog> self(this);
+                m_device->RequestSetVars(QJsonObject{{var, val}},
+                                         [self](bool ok, const QString& note) {
+                                             if (self == nullptr) return;
+                                             self->setStatus(note, !ok);
+                                         });
+            });
 
     // 按钮跳转画面：只是切页，不动工程（编辑期的 m_page 由页面下拉同步）。
     connect(m_canvas, &HmiCanvas::pageJumpRequested, this,
@@ -2863,11 +2971,13 @@ void VisualizationDialog::refreshProperties()
     const bool imageEl = has && type == HmiElementType::Image;
     const bool button = has && type == HmiElementType::Button;
     const bool trend = has && type == HmiElementType::Trend;
+    const bool inputEl = has && type == HmiElementType::Input;
+    const bool slider = has && type == HmiElementType::Slider;
     const bool usesVar = has && !alarm && type != HmiElementType::Label &&
                          type != HmiElementType::Image;
     const bool usesColor = has && (type == HmiElementType::Lamp ||
-                                   type == HmiElementType::Button || bar || trend);
-    const bool usesRange = bar || trend;
+                                   type == HmiElementType::Button || bar || trend || slider);
+    const bool usesRange = bar || trend || slider || inputEl;
     for (QWidget* w : {static_cast<QWidget*>(m_text), static_cast<QWidget*>(m_x),
                        static_cast<QWidget*>(m_y), static_cast<QWidget*>(m_w),
                        static_cast<QWidget*>(m_h)})
@@ -3275,6 +3385,8 @@ void VisualizationDialog::addElement()
         case HmiElementType::AlarmBanner: e.w = 520; e.h = 40; break;
         case HmiElementType::Image:  e.w = 160; e.h = 120; break;
         case HmiElementType::Trend:  e.w = 260; e.h = 140; break;
+        case HmiElementType::Input:  e.w = 140; e.h = 36; break;
+        case HmiElementType::Slider: e.w = 200; e.h = 44; break;
     }
     // 图片元素不显示文字：别把"图片"两个字当成说明写进工程（`text` 对 image 没意义）。
     if (type != HmiElementType::Image) e.text = TypeLabel(type).toStdString();

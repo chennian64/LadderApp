@@ -70,6 +70,7 @@ private:
                              const QString& title);
     void removeLibrary();
     void updateLibrary();
+    void editLibraryParams();
     void createLibrary();
     void reloadTable();
     void rebuildTree();

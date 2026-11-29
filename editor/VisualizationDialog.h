@@ -182,6 +182,8 @@ signals:
     void buttonClicked(const QString& var, bool nextValue);
     // live mode: a two-state button (buttonToggle = false) went down / up.
     void buttonHeld(const QString& var, bool down);
+    // live mode: a numeric input box or slider committed a new numeric value.
+    void valueWriteRequested(const QString& var, double value);
     // live mode: a button with a page target was clicked ("切换画面"动作).
     void pageJumpRequested(const QString& page);
     // live mode: 双击报警表的一行 → 确认这条报警；右键菜单"确认全部"走另一条。
@@ -235,6 +237,8 @@ private:
     int m_dragIndex{-1};
     ResizeHandle m_resizeHandle{ResizeHandle::None};
     int m_pressed{-1};   // live mode: 按下中的两段按钮（-1 = 没有）
+    int m_sliderDrag{-1}; // live mode: 拖拽中的滑块元素下标（-1 = 没有）
+    double m_sliderDragVal{0.0};
     QPoint m_dragOffset;
     QPoint m_resizeOriginPos;
     QRect m_resizeOrigRect;
