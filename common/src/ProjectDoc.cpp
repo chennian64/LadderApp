@@ -2587,6 +2587,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                 if (e.rotation != 0) ej["rotation"] = e.rotation;
                 if (e.locked) ej["locked"] = true;
                 if (!e.groupId.empty()) ej["groupId"] = e.groupId;
+                if (!e.invisibleVar.empty()) ej["invisibleVar"] = e.invisibleVar;
+                if (!e.colorVar.empty()) ej["colorVar"] = e.colorVar;
                 if (e.type == HmiElementType::Image) {
                     if (!e.image.empty()) ej["image"] = e.image;
                     if (e.imageMode != 0)
@@ -6006,6 +6008,8 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                         el.locked = e.at("locked").get<bool>();
                     }
                     ReadOptStr(e, "groupId", el.groupId);
+                    ReadOptStr(e, "invisibleVar", el.invisibleVar);
+                    ReadOptStr(e, "colorVar", el.colorVar);
                     ReadOptStr(e, "text", el.text);
                     ReadOptStr(e, "var", el.var);
                     ReadOptStr(e, "page", el.page);
