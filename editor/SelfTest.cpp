@@ -6910,6 +6910,49 @@ int RunSelfTest(const QString& samplePath)
                     sendKey(Qt::Key_Escape);
                     if (!mcanvas->SelectedIndices().isEmpty())
                         fail("批 CG: Escape 未清空选择");
+
+                    // 批 CH：成组联动选中 + 锁定拦截删除/微调 + 解锁/解组
+                    auto* groupBtn = mdlg.findChild<QPushButton*>(QStringLiteral("visuGroup"));
+                    auto* ungroupBtn = mdlg.findChild<QPushButton*>(QStringLiteral("visuUngroup"));
+                    auto* lockBtn = mdlg.findChild<QPushButton*>(QStringLiteral("visuToggleLock"));
+                    if (groupBtn == nullptr || ungroupBtn == nullptr || lockBtn == nullptr) {
+                        fail("批 CH: 找不到成组/解组/锁定按钮");
+                    } else {
+                        mcanvas->setSelectedIndices(QSet<int>{0, 1}, 0);
+                        groupBtn->click();
+                        if (mlast.pages[0].elements[0].groupId.empty() ||
+                            mlast.pages[0].elements[0].groupId != mlast.pages[0].elements[1].groupId) {
+                            fail("批 CH: 成组未写入相同 groupId");
+                        }
+                        // 先取消选中，再单击元素 0，应自动联动选中整组 {0, 1}
+                        sendKey(Qt::Key_Escape);
+                        sendMouse(QEvent::MouseButtonPress, QPoint(70, 65), Qt::LeftButton);
+                        sendMouse(QEvent::MouseButtonRelease, QPoint(70, 65), Qt::NoButton);
+                        if (mcanvas->SelectedIndices().size() != 2)
+                            fail("批 CH: 单击组内元素未联动全选整组");
+
+                        // 锁定整组：Delete 和方向键微调必须被拦截
+                        lockBtn->click();
+                        if (!mlast.pages[0].elements[0].locked || !mlast.pages[0].elements[1].locked)
+                            fail("批 CH: 锁定按钮未锁定选中元素");
+                        const int xBefore = mlast.pages[0].elements[0].x;
+                        const size_t cntBefore = mlast.pages[0].elements.size();
+                        sendKey(Qt::Key_Right);
+                        sendKey(Qt::Key_Delete);
+                        if (mlast.pages[0].elements.size() != cntBefore ||
+                            mlast.pages[0].elements[0].x != xBefore) {
+                            fail("批 CH: 锁定元素未被保护（发生移动或删除）");
+                        }
+
+                        // 解锁并解组
+                        lockBtn->click();
+                        ungroupBtn->click();
+                        if (mlast.pages[0].elements[0].locked ||
+                            !mlast.pages[0].elements[0].groupId.empty() ||
+                            !mlast.pages[0].elements[1].groupId.empty()) {
+                            fail("批 CH: 解锁或解组未生效");
+                        }
+                    }
                 }
             }
         }

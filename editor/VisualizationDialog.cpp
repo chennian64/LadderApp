@@ -885,6 +885,7 @@ HmiCanvas::ResizeHandle HmiCanvas::HitHandle(const QPoint& pos) const
     if (!m_editing || m_selected < 0 ||
         m_selected >= static_cast<int>(m_page.elements.size()))
         return ResizeHandle::None;
+    if (m_page.elements[std::size_t(m_selected)].locked) return ResizeHandle::None;
     QRect r = ElementRect(m_page.elements[std::size_t(m_selected)]);
     if (m_selected == m_dragIndex && !m_dragRect.isNull()) r = m_dragRect;
     const QRect outer = r.adjusted(-2, -2, 2, 2);
@@ -1360,6 +1361,14 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
             }
         }
         p.restore();
+        if (m_editing && e.locked) {
+            const QRect lockBase(r.right() - 12, r.top() + 5, 9, 7);
+            p.setPen(QPen(QColor(0x6E, 0x76, 0x81), 1.3));
+            p.setBrush(Qt::NoBrush);
+            p.drawArc(QRect(lockBase.left() + 2, lockBase.top() - 4, 5, 6), 0, 180 * 16);
+            p.setBrush(QColor(0x6E, 0x76, 0x81));
+            p.drawRoundedRect(lockBase, 1.5, 1.5);
+        }
     }
 
     // 拖拽智能对齐参考线（青蓝色虚线贯穿画面，松手自动清除）
@@ -1388,29 +1397,33 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
     // 选中框 + 八向缩放手柄画在所有元素之上
     if (m_editing && m_selected >= 0 &&
         m_selected < static_cast<int>(m_page.elements.size())) {
+        const bool isLocked = m_page.elements[std::size_t(m_selected)].locked;
         QRect r = ElementRect(m_page.elements[std::size_t(m_selected)]);
         if (m_multiDrag && m_multiSelected.contains(m_selected))
             r.translate(m_multiDragDelta);
         else if (m_selected == m_dragIndex && !m_dragRect.isNull())
             r = m_dragRect;
         const QRect outer = r.adjusted(-2, -2, 2, 2);
-        const QColor accent = palette().color(QPalette::Highlight);
+        const QColor accent = isLocked ? QColor(0x9E, 0x9E, 0x9E)
+                                       : palette().color(QPalette::Highlight);
         QPen sel(accent, 1.5, Qt::DashLine);
         p.setPen(sel);
         p.setBrush(Qt::NoBrush);
         p.drawRect(outer);
 
-        const int cx = outer.center().x();
-        const int cy = outer.center().y();
-        const QPoint handles[8] = {
-            outer.topLeft(),     QPoint(cx, outer.top()),    outer.topRight(),
-            QPoint(outer.right(), cy),                       outer.bottomRight(),
-            QPoint(cx, outer.bottom()), outer.bottomLeft(),  QPoint(outer.left(), cy),
-        };
-        p.setPen(QPen(accent, 1.4));
-        p.setBrush(Qt::white);
-        for (const QPoint& pt : handles)
-            p.drawRect(QRect(pt.x() - 3, pt.y() - 3, 7, 7));
+        if (!isLocked) {
+            const int cx = outer.center().x();
+            const int cy = outer.center().y();
+            const QPoint handles[8] = {
+                outer.topLeft(),     QPoint(cx, outer.top()),    outer.topRight(),
+                QPoint(outer.right(), cy),                       outer.bottomRight(),
+                QPoint(cx, outer.bottom()), outer.bottomLeft(),  QPoint(outer.left(), cy),
+            };
+            p.setPen(QPen(accent, 1.4));
+            p.setBrush(Qt::white);
+            for (const QPoint& pt : handles)
+                p.drawRect(QRect(pt.x() - 3, pt.y() - 3, 7, 7));
+        }
     }
 
     // 空白区域拖拽框选（橡皮筋选框）
@@ -1750,12 +1763,33 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
     m_multiDragMoved = false;
     m_multiDragDelta = QPoint();
     const int hit = HitTest(event->pos());
+    auto expandGroup = [&](int idx) {
+        QSet<int> out;
+        if (idx < 0 || idx >= static_cast<int>(m_page.elements.size())) return out;
+        out.insert(idx);
+        const std::string& gid = m_page.elements[std::size_t(idx)].groupId;
+        if (!gid.empty()) {
+            for (int k = 0; k < static_cast<int>(m_page.elements.size()); ++k) {
+                if (m_page.elements[std::size_t(k)].groupId == gid) out.insert(k);
+            }
+        }
+        return out;
+    };
+    auto anyLocked = [&](const QSet<int>& set) {
+        for (int idx : set) {
+            if (idx >= 0 && idx < static_cast<int>(m_page.elements.size()) &&
+                m_page.elements[std::size_t(idx)].locked)
+                return true;
+        }
+        return false;
+    };
     if (m_editing && (event->modifiers() & Qt::ControlModifier) && hit >= 0) {
+        const QSet<int> grp = expandGroup(hit);
         if (m_multiSelected.contains(hit)) {
-            m_multiSelected.remove(hit);
+            for (int idx : grp) m_multiSelected.remove(idx);
             m_selected = m_multiSelected.isEmpty() ? -1 : *m_multiSelected.constBegin();
         } else {
-            m_multiSelected.insert(hit);
+            for (int idx : grp) m_multiSelected.insert(idx);
             m_selected = hit;
         }
         emit elementSelected(m_selected);
@@ -1778,16 +1812,37 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
     if (m_editing && hit >= 0 && m_multiSelected.size() > 1 && m_multiSelected.contains(hit)) {
         m_selected = hit;
         emit elementSelected(hit);
-        const HmiElement& e = m_page.elements[std::size_t(hit)];
-        m_multiDrag = true;
-        m_multiDragMoved = false;
-        m_multiDragDelta = QPoint();
-        m_dragIndex = hit;
-        m_dragRect = ElementRect(e);
-        m_dragOffset = event->pos() - m_dragRect.topLeft();
-        setCursor(Qt::ClosedHandCursor);
+        if (!anyLocked(m_multiSelected)) {
+            const HmiElement& e = m_page.elements[std::size_t(hit)];
+            m_multiDrag = true;
+            m_multiDragMoved = false;
+            m_multiDragDelta = QPoint();
+            m_dragIndex = hit;
+            m_dragRect = ElementRect(e);
+            m_dragOffset = event->pos() - m_dragRect.topLeft();
+            setCursor(Qt::ClosedHandCursor);
+        }
         update();
         return;
+    }
+    if (m_editing && hit >= 0) {
+        const QSet<int> grp = expandGroup(hit);
+        if (grp.size() > 1) {
+            setSelectedIndices(grp, hit);
+            emit elementSelected(hit);
+            if (!anyLocked(grp)) {
+                const HmiElement& e = m_page.elements[std::size_t(hit)];
+                m_multiDrag = true;
+                m_multiDragMoved = false;
+                m_multiDragDelta = QPoint();
+                m_dragIndex = hit;
+                m_dragRect = ElementRect(e);
+                m_dragOffset = event->pos() - m_dragRect.topLeft();
+                setCursor(Qt::ClosedHandCursor);
+            }
+            update();
+            return;
+        }
     }
     m_selected = hit;
     m_multiSelected.clear();
@@ -1798,6 +1853,10 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
         return;
     }
     const HmiElement& e = m_page.elements[std::size_t(hit)];
+    if (m_editing && e.locked) {
+        update();
+        return;
+    }
     if (!m_editing && e.type == HmiElementType::AlarmTable) {
         // 选中行：只是看的状态（点一下高亮一行，双击确认）。点表格空白处 = 取消选择。
         const int row = AlarmRowAt(hit, event->pos());
@@ -2157,7 +2216,16 @@ void HmiCanvas::mouseReleaseEvent(QMouseEvent* event)
             }
             if (!movedPos.isEmpty()) emit elementsMoved(movedPos);
         } else if (hit >= 0 && hit < static_cast<int>(m_page.elements.size())) {
-            setSelected(hit);
+            const std::string& gid = m_page.elements[std::size_t(hit)].groupId;
+            if (!gid.empty()) {
+                QSet<int> grp;
+                for (int k = 0; k < static_cast<int>(m_page.elements.size()); ++k) {
+                    if (m_page.elements[std::size_t(k)].groupId == gid) grp.insert(k);
+                }
+                setSelectedIndices(grp, hit);
+            } else {
+                setSelected(hit);
+            }
             emit elementSelected(hit);
         }
         update();
@@ -2497,6 +2565,22 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     alignRow->addWidget(distVBtn);
     alignRow->addWidget(sameWBtn);
     alignRow->addWidget(sameHBtn);
+    auto* groupBtn = new QPushButton(tr("成组"), this);
+    groupBtn->setObjectName(QStringLiteral("visuGroup"));
+    groupBtn->setToolTip(tr("将选中的 2 个及以上元素编为一组，点击任一成员联动全选"));
+    connect(groupBtn, &QPushButton::clicked, this, [this] { groupSelected(); });
+    auto* ungroupBtn = new QPushButton(tr("解组"), this);
+    ungroupBtn->setObjectName(QStringLiteral("visuUngroup"));
+    ungroupBtn->setToolTip(tr("取消选中元素的分组关联"));
+    connect(ungroupBtn, &QPushButton::clicked, this, [this] { ungroupSelected(); });
+    auto* lockBtn = new QPushButton(tr("锁定/解锁"), this);
+    lockBtn->setObjectName(QStringLiteral("visuToggleLock"));
+    lockBtn->setToolTip(tr("锁定或解锁选中元素（锁定后禁止移动、缩放与删除）"));
+    connect(lockBtn, &QPushButton::clicked, this, [this] { toggleLockSelected(); });
+    alignRow->addSpacing(8);
+    alignRow->addWidget(groupBtn);
+    alignRow->addWidget(ungroupBtn);
+    alignRow->addWidget(lockBtn);
     alignRow->addStretch(1);
     left->addLayout(alignRow);
 
@@ -2535,6 +2619,9 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     for (int deg : {0, 90, 180, 270}) m_rotation->addItem(tr("%1°").arg(deg), deg);
     m_rotation->setToolTip(
         tr("元素绕自身中心旋转（矩形框不变，仍是包围盒）；报警表/横幅不旋转。"));
+    m_locked = new QCheckBox(tr("锁定位置与尺寸"), box);
+    m_locked->setObjectName(QStringLiteral("visuLocked"));
+    m_locked->setToolTip(tr("锁定后禁止在画布上拖拽、缩放、方向键微调、对齐或删除。"));
     m_min = new QDoubleSpinBox(box);
     m_max = new QDoubleSpinBox(box);
     for (QDoubleSpinBox* s : {m_min, m_max}) {
@@ -2755,6 +2842,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("高"), m_h);
     form->addRow(tr("层级"), m_zBox);
     form->addRow(tr("旋转"), m_rotation);
+    form->addRow(tr("锁定"), m_locked);
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
@@ -2976,6 +3064,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
             [onChange](int) { onChange(); });
     connect(m_rotation, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [onChange](int) { onChange(); });
+    connect(m_locked, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
     connect(m_min, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [onChange](double) { onChange(); });
     connect(m_max, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
@@ -3406,6 +3495,7 @@ void VisualizationDialog::refreshProperties()
     m_zBox->setEnabled(has);
     // 报警表/横幅不旋转（画布会忽略），面板上直接禁掉，免得填了不生效。
     m_rotation->setEnabled(has && !alarm);
+    m_locked->setEnabled(has);
     m_alarmFilter->setEnabled(alarm);
     m_alarmMode->setEnabled(alarm);
     m_bannerCriterion->setEnabled(has && type == HmiElementType::AlarmBanner);
@@ -3465,6 +3555,7 @@ void VisualizationDialog::refreshProperties()
         m_z->setValue(e.z);
         const int rotIndex = m_rotation->findData(e.rotation);
         m_rotation->setCurrentIndex(rotIndex < 0 ? 0 : rotIndex);
+        m_locked->setChecked(e.locked);
         m_min->setValue(e.min);
         m_max->setValue(e.max);
         m_color->setCurrentIndex(std::clamp(e.color, 0, 3));
@@ -3530,18 +3621,25 @@ void VisualizationDialog::alignSelected(ladderapp::HmiPageAlign how)
     const QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
     if (sel.size() >= 2) {
         int minX = INT_MAX, minY = INT_MAX, maxR = INT_MIN, maxB = INT_MIN;
+        bool anyUnlocked = false;
         for (int idx : sel) {
             if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
             const HmiElement& e = page.elements[std::size_t(idx)];
+            if (!e.locked) anyUnlocked = true;
             minX = std::min(minX, e.x);
             minY = std::min(minY, e.y);
             maxR = std::max(maxR, e.x + e.w);
             maxB = std::max(maxB, e.y + e.h);
         }
+        if (!anyUnlocked) {
+            setStatus(tr("选中的元素已锁定，请先解锁"), true);
+            return;
+        }
         if (minX <= maxR && minY <= maxB) {
             for (int idx : sel) {
                 if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
                 HmiElement& e = page.elements[std::size_t(idx)];
+                if (e.locked) continue;
                 switch (how) {
                     case ladderapp::HmiPageAlign::Left:    e.x = minX; break;
                     case ladderapp::HmiPageAlign::Right:   e.x = maxR - e.w; break;
@@ -3562,6 +3660,10 @@ void VisualizationDialog::alignSelected(ladderapp::HmiPageAlign how)
     }
     if (m_selected < 0 || m_selected >= static_cast<int>(page.elements.size())) {
         setStatus(tr("先在画布上选中一个或多个元素（Ctrl+点击可多选）"), true);
+        return;
+    }
+    if (page.elements[std::size_t(m_selected)].locked) {
+        setStatus(tr("选中的元素已锁定，请先解锁"), true);
         return;
     }
     ladderapp::HmiAlignElement(page.elements[std::size_t(m_selected)], how, page.width,
@@ -3638,6 +3740,7 @@ void VisualizationDialog::matchSelectedSize(bool width)
         if (idx < 0 || idx >= static_cast<int>(page.elements.size()) || idx == m_selected)
             continue;
         HmiElement& e = page.elements[std::size_t(idx)];
+        if (e.locked) continue;
         if (width) {
             e.w = std::clamp(target, 16, std::max(16, page.width));
             e.x = std::clamp(e.x, 0, std::max(0, page.width - e.w));
@@ -3650,6 +3753,102 @@ void VisualizationDialog::matchSelectedSize(bool width)
     m_canvas->setSelectedIndices(sel, m_selected);
     refreshProperties();
     commit();
+}
+
+void VisualizationDialog::groupSelected()
+{
+    if (m_cfg.pages.empty()) return;
+    HmiPage& page = Page();
+    const QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
+    std::vector<int> indices;
+    for (int idx : sel) {
+        if (idx >= 0 && idx < static_cast<int>(page.elements.size())) indices.push_back(idx);
+    }
+    if (indices.size() < 2) {
+        setStatus(tr("成组需要至少选中 2 个元素（框选或 Ctrl+点击）"), true);
+        return;
+    }
+    QSet<QString> used;
+    for (const auto& e : page.elements) {
+        if (!e.groupId.empty()) used.insert(QString::fromStdString(e.groupId));
+    }
+    int seq = 1;
+    std::string gid;
+    for (;; ++seq) {
+        const QString cand = QStringLiteral("grp_%1").arg(seq);
+        if (!used.contains(cand)) {
+            gid = cand.toStdString();
+            break;
+        }
+    }
+    for (int idx : indices) page.elements[std::size_t(idx)].groupId = gid;
+    m_canvas->setPage(page);
+    m_canvas->setSelectedIndices(sel, m_selected);
+    refreshProperties();
+    commit();
+    setStatus(tr("已将 %1 个元素编组（%2）")
+                  .arg(indices.size())
+                  .arg(QString::fromStdString(gid)),
+              false);
+}
+
+void VisualizationDialog::ungroupSelected()
+{
+    if (m_cfg.pages.empty()) return;
+    HmiPage& page = Page();
+    QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
+    if (sel.isEmpty() && m_selected >= 0 &&
+        m_selected < static_cast<int>(page.elements.size())) {
+        sel.insert(m_selected);
+    }
+    int cleared = 0;
+    for (int idx : sel) {
+        if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
+        if (!page.elements[std::size_t(idx)].groupId.empty()) {
+            page.elements[std::size_t(idx)].groupId.clear();
+            ++cleared;
+        }
+    }
+    if (cleared == 0) {
+        setStatus(tr("选中的元素未编组"), true);
+        return;
+    }
+    m_canvas->setPage(page);
+    m_canvas->setSelectedIndices(sel, m_selected);
+    refreshProperties();
+    commit();
+    setStatus(tr("已解除 %1 个元素的分组").arg(cleared), false);
+}
+
+void VisualizationDialog::toggleLockSelected()
+{
+    if (m_cfg.pages.empty()) return;
+    HmiPage& page = Page();
+    QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
+    if (sel.isEmpty() && m_selected >= 0 &&
+        m_selected < static_cast<int>(page.elements.size())) {
+        sel.insert(m_selected);
+    }
+    std::vector<int> indices;
+    bool anyUnlocked = false;
+    for (int idx : sel) {
+        if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
+        indices.push_back(idx);
+        if (!page.elements[std::size_t(idx)].locked) anyUnlocked = true;
+    }
+    if (indices.empty()) {
+        setStatus(tr("先在画布上选中一个或多个元素"), true);
+        return;
+    }
+    const bool nextLock = anyUnlocked;
+    for (int idx : indices) page.elements[std::size_t(idx)].locked = nextLock;
+    m_canvas->setPage(page);
+    m_canvas->setSelectedIndices(sel, m_selected);
+    refreshProperties();
+    commit();
+    setStatus(nextLock ? tr("已锁定 %1 个元素").arg(indices.size())
+                       : tr("已解锁 %1 个元素").arg(indices.size()),
+              false);
 }
 
 void VisualizationDialog::changeElementZ(int action)
@@ -3793,6 +3992,7 @@ void VisualizationDialog::applyProperties()
     e.h = m_h->value();
     e.z = m_z->value();
     e.rotation = m_rotation->currentData().toInt();
+    e.locked = m_locked->isChecked();
     if (IsAlarmHmiElement(e.type)) {
         e.alarmFilter = m_alarmFilter->text().trimmed().toStdString();
         e.alarmHistory = m_alarmMode->currentData().toInt() == 1;
@@ -3918,11 +4118,19 @@ void VisualizationDialog::removeElement()
         sel.insert(m_selected);
     }
     std::vector<int> indices;
+    int skippedLocked = 0;
     for (int idx : sel) {
-        if (idx >= 0 && idx < static_cast<int>(page.elements.size())) indices.push_back(idx);
+        if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
+        if (page.elements[std::size_t(idx)].locked) {
+            ++skippedLocked;
+            continue;
+        }
+        indices.push_back(idx);
     }
     if (indices.empty()) {
-        setStatus(tr("先在画布上选中一个元素"), true);
+        setStatus(skippedLocked > 0 ? tr("选中的元素已锁定，请先解锁")
+                                    : tr("先在画布上选中一个元素"),
+                  true);
         return;
     }
     std::sort(indices.begin(), indices.end(), std::greater<int>());
@@ -3966,12 +4174,33 @@ void VisualizationDialog::pasteElement()
 {
     if (m_clipboard.empty()) return;
     HmiPage& page = Page();
+    QSet<QString> usedGroups;
+    for (const auto& existing : page.elements) {
+        if (!existing.groupId.empty())
+            usedGroups.insert(QString::fromStdString(existing.groupId));
+    }
+    QHash<QString, QString> groupRemap;
+    auto freshGroup = [&](const std::string& oldGid) -> std::string {
+        if (oldGid.empty()) return {};
+        const QString key = QString::fromStdString(oldGid);
+        if (groupRemap.contains(key)) return groupRemap.value(key).toStdString();
+        for (int seq = 1;; ++seq) {
+            const QString cand = QStringLiteral("grp_%1").arg(seq);
+            if (!usedGroups.contains(cand)) {
+                usedGroups.insert(cand);
+                groupRemap.insert(key, cand);
+                return cand.toStdString();
+            }
+        }
+    };
     QSet<int> pasted;
     int lastIdx = -1;
     for (HmiElement& src : m_clipboard) {
         HmiElement e = src;
         e.x = std::clamp(e.x + 16, 0, std::max(0, page.width - e.w));
         e.y = std::clamp(e.y + 16, 0, std::max(0, page.height - e.h));
+        e.locked = false;
+        e.groupId = freshGroup(e.groupId);
         page.elements.push_back(e);
         src.x = e.x;
         src.y = e.y;
@@ -4000,6 +4229,7 @@ void VisualizationDialog::nudgeSelected(int dx, int dy)
     for (int idx : sel) {
         if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
         HmiElement& e = page.elements[std::size_t(idx)];
+        if (e.locked) continue;
         const int nx = std::clamp(e.x + dx, 0, std::max(0, page.width - e.w));
         const int ny = std::clamp(e.y + dy, 0, std::max(0, page.height - e.h));
         if (nx != e.x || ny != e.y) {

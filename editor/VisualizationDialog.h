@@ -303,6 +303,9 @@ private:
     void alignSelected(ladderapp::HmiPageAlign how);
     void distributeSelected(bool horizontal);
     void matchSelectedSize(bool width);
+    void groupSelected();
+    void ungroupSelected();
+    void toggleLockSelected();
     void changeElementZ(int action);   // 0 置顶 / 1 上移 / 2 下移 / 3 置底
     void refreshColumnTable();
     void appendColumnRow(const ladderapp::HmiAlarmColumn& column);
@@ -369,6 +372,7 @@ private:
     QSpinBox* m_z{nullptr};
     QWidget* m_zBox{nullptr};
     QComboBox* m_rotation{nullptr};
+    QCheckBox* m_locked{nullptr};
     QDoubleSpinBox* m_min{nullptr};
     QDoubleSpinBox* m_max{nullptr};
     QComboBox* m_color{nullptr};
