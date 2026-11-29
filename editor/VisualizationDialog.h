@@ -179,6 +179,7 @@ public:
     bool SnapToGrid() const { return m_snapToGrid; }
     bool IsElementHidden(int index) const;
     bool IsElementDisabled(int index) const;
+    QRect EffectiveElementRect(int index) const;
 
     QSize sizeHint() const override;
 
@@ -229,6 +230,7 @@ private:
     QPoint ToCanvasPos(const QPoint& widgetPos) const;
     bool IsElementHiddenLive(const ladderapp::HmiElement& e) const;
     bool IsElementDisabledLive(const ladderapp::HmiElement& e) const;
+    QPoint LiveOffset(const ladderapp::HmiElement& e) const;
     int EffectiveColorIndex(const ladderapp::HmiElement& e) const;
     void showAlarmMenu(int index, const QPoint& globalPos);
     void showEditMenu(const QPoint& globalPos);
@@ -398,6 +400,8 @@ private:
     QLineEdit* m_invisibleVar{nullptr};
     QLineEdit* m_colorVar{nullptr};
     QLineEdit* m_disableVar{nullptr};
+    QLineEdit* m_xOffsetVar{nullptr};
+    QLineEdit* m_yOffsetVar{nullptr};
     QSpinBox* m_fontSize{nullptr};
     QDoubleSpinBox* m_min{nullptr};
     QDoubleSpinBox* m_max{nullptr};

@@ -748,6 +748,30 @@ bool HmiCanvas::IsElementDisabled(int index) const
     return IsElementDisabledLive(m_page.elements[std::size_t(index)]);
 }
 
+QPoint HmiCanvas::LiveOffset(const HmiElement& e) const
+{
+    if (m_editing) return QPoint(0, 0);
+    int dx = 0;
+    int dy = 0;
+    if (!e.xOffsetVar.empty()) {
+        const QString vx = QString::fromStdString(e.xOffsetVar);
+        if (!m_missing.contains(vx) && m_values.contains(vx))
+            dx = static_cast<int>(std::lround(m_values.value(vx, 0.0)));
+    }
+    if (!e.yOffsetVar.empty()) {
+        const QString vy = QString::fromStdString(e.yOffsetVar);
+        if (!m_missing.contains(vy) && m_values.contains(vy))
+            dy = static_cast<int>(std::lround(m_values.value(vy, 0.0)));
+    }
+    return QPoint(dx, dy);
+}
+
+QRect HmiCanvas::EffectiveElementRect(int index) const
+{
+    if (index < 0 || index >= static_cast<int>(m_page.elements.size())) return QRect();
+    return ElementRect(m_page.elements[std::size_t(index)]);
+}
+
 int HmiCanvas::EffectiveColorIndex(const HmiElement& e) const
 {
     if (m_editing || e.colorVar.empty()) return e.color;
@@ -940,7 +964,8 @@ QSet<int> HmiCanvas::SelectedIndices() const
 
 QRect HmiCanvas::ElementRect(const HmiElement& e) const
 {
-    return QRect(e.x, e.y, e.w, e.h);
+    const QPoint off = LiveOffset(e);
+    return QRect(e.x + off.x(), e.y + off.y(), e.w, e.h);
 }
 
 HmiCanvas::ResizeHandle HmiCanvas::HitHandle(const QPoint& pos) const
@@ -2023,6 +2048,10 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
                 emit valueWriteRequested(var, double(opts[std::size_t(idx)].value));
         }
     }
+    if (!m_editing) {
+        update();
+        return;
+    }
     m_dragIndex = hit;
     m_dragRect = ElementRect(e);
     m_dragOffset = cpos - m_dragRect.topLeft();
@@ -2808,6 +2837,14 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_disableVar->setObjectName(QStringLiteral("visuDisableVar"));
     m_disableVar->setPlaceholderText(tr("空 = 始终可操作"));
     m_disableVar->setToolTip(tr("BOOL 变量：在线预览为 TRUE 时禁用该元素交互并灰化显示。"));
+    m_xOffsetVar = new QLineEdit(box);
+    m_xOffsetVar->setObjectName(QStringLiteral("visuXOffsetVar"));
+    m_xOffsetVar->setPlaceholderText(tr("空 = 固定 X"));
+    m_xOffsetVar->setToolTip(tr("数值变量：在线预览时按像素动态偏移元素水平位置（Absolute movement X）。"));
+    m_yOffsetVar = new QLineEdit(box);
+    m_yOffsetVar->setObjectName(QStringLiteral("visuYOffsetVar"));
+    m_yOffsetVar->setPlaceholderText(tr("空 = 固定 Y"));
+    m_yOffsetVar->setToolTip(tr("数值变量：在线预览时按像素动态偏移元素垂直位置（Absolute movement Y）。"));
     m_fontSize = new QSpinBox(box);
     m_fontSize->setObjectName(QStringLiteral("visuFontSize"));
     m_fontSize->setRange(0, 48);
@@ -3038,6 +3075,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("隐藏变量"), m_invisibleVar);
     form->addRow(tr("变色变量"), m_colorVar);
     form->addRow(tr("禁用变量"), m_disableVar);
+    form->addRow(tr("X偏移变量"), m_xOffsetVar);
+    form->addRow(tr("Y偏移变量"), m_yOffsetVar);
     form->addRow(tr("字号"), m_fontSize);
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
@@ -3345,6 +3384,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_invisibleVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_colorVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_disableVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
+    connect(m_xOffsetVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
+    connect(m_yOffsetVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_fontSize, QOverload<int>::of(&QSpinBox::valueChanged), this, [onChange](int) { onChange(); });
     connect(m_min, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [onChange](double) { onChange(); });
@@ -3839,6 +3880,8 @@ void VisualizationDialog::refreshProperties()
     m_invisibleVar->setEnabled(has);
     m_colorVar->setEnabled(has);
     m_disableVar->setEnabled(has);
+    m_xOffsetVar->setEnabled(has);
+    m_yOffsetVar->setEnabled(has);
     m_fontSize->setEnabled(has);
     m_alarmFilter->setEnabled(alarm);
     m_alarmMode->setEnabled(alarm);
@@ -3903,6 +3946,8 @@ void VisualizationDialog::refreshProperties()
         m_invisibleVar->setText(QString::fromStdString(e.invisibleVar));
         m_colorVar->setText(QString::fromStdString(e.colorVar));
         m_disableVar->setText(QString::fromStdString(e.disableVar));
+        m_xOffsetVar->setText(QString::fromStdString(e.xOffsetVar));
+        m_yOffsetVar->setText(QString::fromStdString(e.yOffsetVar));
         m_fontSize->setValue(e.fontSize);
         m_min->setValue(e.min);
         m_max->setValue(e.max);
@@ -4344,6 +4389,8 @@ void VisualizationDialog::applyProperties()
     e.invisibleVar = m_invisibleVar->text().trimmed().toStdString();
     e.colorVar = m_colorVar->text().trimmed().toStdString();
     e.disableVar = m_disableVar->text().trimmed().toStdString();
+    e.xOffsetVar = m_xOffsetVar->text().trimmed().toStdString();
+    e.yOffsetVar = m_yOffsetVar->text().trimmed().toStdString();
     const int fs = m_fontSize->value();
     e.fontSize = (fs > 0) ? std::clamp(fs, 8, 48) : 0;
     if (IsAlarmHmiElement(e.type)) {
@@ -4772,7 +4819,7 @@ void VisualizationDialog::pollValues()
     QStringList names;
     bool needAlarms = false;
     for (const auto& e : Page().elements) {
-        for (const std::string& dv : {e.invisibleVar, e.colorVar, e.disableVar}) {
+        for (const std::string& dv : {e.invisibleVar, e.colorVar, e.disableVar, e.xOffsetVar, e.yOffsetVar}) {
             if (dv.empty()) continue;
             const QString n = QString::fromStdString(dv);
             if (!names.contains(n)) names << n;

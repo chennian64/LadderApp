@@ -7070,6 +7070,32 @@ int RunSelfTest(const QString& samplePath)
                             fail("批 CL: 在线预览 disableVar=FALSE 时元素仍处于禁用态");
                         mcanvas->setEditing(true);
                     }
+
+                    // 批 CM：动态位置偏移变量（xOffsetVar / yOffsetVar）
+                    auto* xOffEdit = mdlg.findChild<QLineEdit*>(QStringLiteral("visuXOffsetVar"));
+                    auto* yOffEdit = mdlg.findChild<QLineEdit*>(QStringLiteral("visuYOffsetVar"));
+                    if (xOffEdit == nullptr || yOffEdit == nullptr) {
+                        fail("批 CM: 找不到 X/Y 偏移变量输入框");
+                    } else {
+                        mcanvas->setSelected(0);
+                        QMetaObject::invokeMethod(mcanvas, "elementSelected", Q_ARG(int, 0));
+                        xOffEdit->setText(QStringLiteral("iOffX0"));
+                        yOffEdit->setText(QStringLiteral("iOffY0"));
+                        if (mlast.pages[0].elements[0].xOffsetVar != "iOffX0" ||
+                            mlast.pages[0].elements[0].yOffsetVar != "iOffY0") {
+                            fail("批 CM: X/Y 偏移变量未写入模型");
+                        }
+                        const QRect baseRect = mcanvas->EffectiveElementRect(0);
+                        mcanvas->setEditing(false);
+                        mcanvas->setValues(QHash<QString, double>{{QStringLiteral("iOffX0"), 25.0},
+                                                                  {QStringLiteral("iOffY0"), -10.0}},
+                                           QSet<QString>{});
+                        if (mcanvas->EffectiveElementRect(0) != baseRect.translated(25, -10))
+                            fail("批 CM: 在线预览动态位置偏移未生效");
+                        mcanvas->setEditing(true);
+                        if (mcanvas->EffectiveElementRect(0) != baseRect)
+                            fail("批 CM: 退回编辑态后元素未恢复原始坐标");
+                    }
                 }
             }
         }
