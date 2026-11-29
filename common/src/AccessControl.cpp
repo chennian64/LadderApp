@@ -158,6 +158,68 @@ bool VerifyPassword(const UserAccount& user, const std::string& password)
     return ConstantTimeEqual(user.hash, DerivePasswordHash(password, user.salt));
 }
 
+nlohmann::json PasswordPolicy::ToJson() const
+{
+    return nlohmann::json{
+        {"minLength", std::clamp(minLength, static_cast<int>(kMinPasswordLength), 64)},
+        {"requireUpper", requireUpper},
+        {"requireLower", requireLower},
+        {"requireDigit", requireDigit},
+        {"requireSpecial", requireSpecial},
+    };
+}
+
+bool PasswordPolicy::FromJson(const nlohmann::json& j, PasswordPolicy& out, std::string& err)
+{
+    out = PasswordPolicy{};
+    if (j.is_null()) return true;
+    if (!j.is_object()) { err = "access.policy: 必须是对象"; return false; }
+    if (j.contains("minLength")) {
+        if (!j["minLength"].is_number_integer()) {
+            err = "access.policy.minLength: 必须是整数";
+            return false;
+        }
+        out.minLength = std::clamp(j["minLength"].get<int>(),
+                                   static_cast<int>(kMinPasswordLength), 64);
+    }
+    auto readBool = [&](const char* key, bool& dst) -> bool {
+        if (!j.contains(key)) return true;
+        if (!j[key].is_boolean()) {
+            err = std::string("access.policy.") + key + ": 必须是布尔值";
+            return false;
+        }
+        dst = j[key].get<bool>();
+        return true;
+    };
+    return readBool("requireUpper", out.requireUpper) &&
+           readBool("requireLower", out.requireLower) &&
+           readBool("requireDigit", out.requireDigit) &&
+           readBool("requireSpecial", out.requireSpecial);
+}
+
+bool ValidatePasswordPolicy(const std::string& password, const PasswordPolicy& policy,
+                            std::string& err)
+{
+    err.clear();
+    const int minLen = std::clamp(policy.minLength, static_cast<int>(kMinPasswordLength), 64);
+    if (static_cast<int>(password.size()) < minLen) {
+        err = "口令太短（至少 " + std::to_string(minLen) + " 个字符）";
+        return false;
+    }
+    bool hasUpper = false, hasLower = false, hasDigit = false, hasSpecial = false;
+    for (unsigned char c : password) {
+        if (std::isupper(c)) hasUpper = true;
+        else if (std::islower(c)) hasLower = true;
+        else if (std::isdigit(c)) hasDigit = true;
+        else if (std::ispunct(c)) hasSpecial = true;
+    }
+    if (policy.requireUpper && !hasUpper) { err = "口令必须包含至少一个大写字母"; return false; }
+    if (policy.requireLower && !hasLower) { err = "口令必须包含至少一个小写字母"; return false; }
+    if (policy.requireDigit && !hasDigit) { err = "口令必须包含至少一个数字"; return false; }
+    if (policy.requireSpecial && !hasSpecial) { err = "口令必须包含至少一个特殊符号"; return false; }
+    return true;
+}
+
 const UserAccount* AccessConfig::Find(const std::string& name) const
 {
     const std::string key = Upper(Trim(name));
@@ -188,6 +250,7 @@ nlohmann::json AccessConfig::ToJson() const
     }
     nlohmann::json j;
     j["users"] = std::move(arr);
+    if (!policy.IsDefault()) j["policy"] = policy.ToJson();
     return j;
 }
 
@@ -196,6 +259,9 @@ bool AccessConfig::FromJson(const nlohmann::json& j, AccessConfig& out, std::str
     out = AccessConfig{};
     if (j.is_null()) return true;
     if (!j.is_object()) { err = "access: 必须是对象"; return false; }
+    if (j.contains("policy") && !j["policy"].is_null()) {
+        if (!PasswordPolicy::FromJson(j["policy"], out.policy, err)) return false;
+    }
     if (!j.contains("users") || j["users"].is_null()) return true;
     if (!j["users"].is_array()) { err = "access.users: 必须是数组"; return false; }
     for (const auto& uj : j["users"]) {
@@ -250,6 +316,9 @@ bool AccessConfig::ValidateAndReplace(const AccessConfig& next, AccessConfig& ou
         cleaned.push_back(std::move(c));
     }
     AccessConfig tmp;
+    tmp.policy = next.policy;
+    tmp.policy.minLength = std::clamp(tmp.policy.minLength,
+                                      static_cast<int>(kMinPasswordLength), 64);
     tmp.users = std::move(cleaned);
     if (tmp.EnabledAdminCount() == 0 && !tmp.users.empty()) {
         // 空表是合法的（= 关闭身份校验），但"有用户却没有一个启用中的管理员"

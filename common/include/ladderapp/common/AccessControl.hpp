@@ -70,6 +70,25 @@ struct UserAccount {
 inline constexpr unsigned kPasswordIterations = 12000;
 inline constexpr std::size_t kMinPasswordLength = 4;
 
+// 口令复杂度策略（对齐 §2.5）：缺省保持 minLength=4 且不强制字符类，
+// 兼容既有工程与测试；管理员可按需收紧最小长度与大小写/数字/特殊字符要求。
+struct PasswordPolicy {
+    int minLength = static_cast<int>(kMinPasswordLength);   // 4..64
+    bool requireUpper = false;
+    bool requireLower = false;
+    bool requireDigit = false;
+    bool requireSpecial = false;
+
+    bool IsDefault() const {
+        return minLength == static_cast<int>(kMinPasswordLength) &&
+               !requireUpper && !requireLower && !requireDigit && !requireSpecial;
+    }
+    nlohmann::json ToJson() const;
+    static bool FromJson(const nlohmann::json& j, PasswordPolicy& out, std::string& err);
+};
+bool ValidatePasswordPolicy(const std::string& password, const PasswordPolicy& policy,
+                            std::string& err);
+
 // 随机十六进制串（std::random_device；用于盐与会话令牌）
 std::string RandomHex(std::size_t bytes);
 
@@ -83,6 +102,7 @@ std::string DerivePasswordHash(const std::string& password, const std::string& s
 
 struct AccessConfig {
     std::vector<UserAccount> users;
+    PasswordPolicy policy;
 
     // 空表 = 不做身份校验（既有部署）；界面上要明确提示这是"不设防"状态
     bool IsDefault() const { return users.empty(); }
