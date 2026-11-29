@@ -115,8 +115,8 @@ unsigned long long WidthMask(int w) {
 long long ISqrt(long long v) {
     if (v <= 0) return 0;
     long long r = static_cast<long long>(std::sqrt(static_cast<double>(v)));
-    while (r > 0 && r * r > v) --r;
-    while ((r + 1) * (r + 1) <= v) ++r;
+    while (r > 0 && r > v / r) --r;
+    while (r + 1 <= v / (r + 1)) ++r;
     return r;
 }
 
@@ -183,10 +183,19 @@ bool ParseIecNum(const std::string& s, bool allowReal, IrValue* out) {
     if (ndot + nexp == 0 || !allowReal) {
         errno = 0;
         char* end = nullptr;
-        const long long v = std::strtoll(body.c_str(), &end, radix);
+        const unsigned long long uv = std::strtoull(body.c_str(), &end, radix);
         if (end != body.c_str() + body.size()) return false;
         if (errno == ERANGE) return false;
-        *out = IrValue(neg ? -v : v);
+        const unsigned long long maxPos =
+            static_cast<unsigned long long>(std::numeric_limits<long long>::max());
+        if (neg) {
+            if (uv > maxPos + 1ULL) return false;
+            if (uv == maxPos + 1ULL) *out = IrValue(std::numeric_limits<long long>::min());
+            else *out = IrValue(-static_cast<long long>(uv));
+        } else {
+            if (uv > maxPos) return false;
+            *out = IrValue(static_cast<long long>(uv));
+        }
         return true;
     }
     errno = 0;
@@ -434,12 +443,75 @@ std::string Utf8ToLatin1(const std::string& s, bool* lossy) {
     }
     return out;
 }
+// 安全的 double -> int64 转换（与 Native 侧 LADDER_SAFE_D2I64 语义一致）：
+// NaN 归 0，Inf 或超 int64 范围钳位，消除未定义行为。
+long long SafeDoubleToI64(double v) {
+    if (std::isnan(v)) return 0;
+    if (v >= 9223372036854775808.0) return std::numeric_limits<long long>::max();
+    if (v <= -9223372036854775808.0) return std::numeric_limits<long long>::min();
+    return static_cast<long long>(v);
+}
+
 }  // namespace
 
 void IrInterpreter::SetWarnSink(WarnSink sink) { warn_ = std::move(sink); }
 
+void IrInterpreter::CloseAllFiles() {
+    for (const auto& [h, f] : fileTable_) {
+        (void)h;
+        if (f != nullptr) std::fclose(f);
+    }
+    fileTable_.clear();
+    fileNextHandle_ = 1;
+}
+
+bool IrInterpreter::ResolveSafeFilePath(const std::string& raw, std::string& outPath,
+                                        std::string& reason) const {
+    if (raw.empty() || raw.find('\0') != std::string::npos) {
+        reason = "文件路径为空或含非法 NUL 字符";
+        return false;
+    }
+    namespace fs = std::filesystem;
+    const fs::path p(raw);
+    for (const auto& part : p) {
+        if (part == "..") {
+            reason = "文件路径禁止包含 '..' 路径穿越";
+            return false;
+        }
+    }
+    if (!fileRoot_.empty()) {
+        const fs::path root = fs::path(fileRoot_).lexically_normal();
+        const fs::path resolved =
+            (p.is_absolute() ? p : (root / p)).lexically_normal();
+        const fs::path rel = resolved.lexically_relative(root);
+        if (rel.empty() || *rel.begin() == ".." || rel.is_absolute()) {
+            reason = "文件路径超出允许的工作根目录";
+            return false;
+        }
+        outPath = resolved.string();
+        return true;
+    }
+    outPath = raw;
+    return true;
+}
+
+void IrInterpreter::ResetOpSlotCache() {
+    opSlots_.clear();
+    opSlots_.resize(segments_.size());
+    for (size_t s = 0; s < segments_.size(); ++s) {
+        opSlots_[s].assign(segments_[s].size(), OpSlotCache{});
+    }
+    opSlotsDirty_ = false;
+}
+
 void IrInterpreter::SetSegments(std::vector<std::vector<IrOp>> segments) {
+    CloseAllFiles();
     segments_ = std::move(segments);
+    ResetOpSlotCache();
+    // 段集合换了：(段, pc) 这套位置全失效 —— 暂停位置与恢复豁免都作废，
+    // 断点由调用侧（下载/在线修改）按同一口径清掉。
+    paused_ = false;
+    resumeSkip_ = {-1, -1};
 }
 
 void IrInterpreter::SetBreakpoints(std::vector<BpLoc> bps) {
@@ -448,9 +520,7 @@ void IrInterpreter::SetBreakpoints(std::vector<BpLoc> bps) {
 
 void IrInterpreter::ClearBreakpoints() { breakpoints_.clear(); }
 
-IrInterpreter::~IrInterpreter() {
-    for (const auto& [h, f] : fileTable_) (void)h, std::fclose(f);
-}
+IrInterpreter::~IrInterpreter() { CloseAllFiles(); }
 
 void IrInterpreter::SetRetainVars(std::vector<std::string> names) {
     retains_.assign(std::make_move_iterator(names.begin()),
@@ -561,6 +631,7 @@ void IrInterpreter::BindDirectAddress(const std::string& varName,
     if (!d.ok) return;
     dirAliases_[varName] = d;
     dirCache_.erase(varName);   // 名字的意义变了，作废上一次的判定
+    opSlotsDirty_ = true;
 }
 
 // VAR_ACCESS 的访问名：与目标同一存储单元的另一个句柄。
@@ -575,6 +646,7 @@ void IrInterpreter::BindAlias(const std::string& alias, const std::string& targe
     }
     if (!aliases_.count(alias)) aliasOrder_.push_back(alias);
     aliases_[alias] = AliasInfo{target, readOnly};
+    opSlotsDirty_ = true;
 }
 
 std::string IrInterpreter::AliasTarget(const std::string& name) const {
@@ -939,13 +1011,97 @@ bool IrInterpreter::WriteDirect(const std::string& name, long long v) {
     return true;
 }
 
+long long IrInterpreter::FastGetVar(int& cachedSlot, const std::string& name) {
+    if (cachedSlot >= 0 && static_cast<size_t>(cachedSlot) < slotVals_.size()) {
+        const IrValue& v = slotVals_[static_cast<size_t>(cachedSlot)];
+        return v.IsReal() ? SafeDoubleToI64(v.AsReal()) : v.AsInt();
+    }
+    if (cachedSlot == -2) {
+        if (aliases_.find(name) == aliases_.end() && DirectView(name) == nullptr) {
+            cachedSlot = SlotOf(name);
+            const IrValue& v = slotVals_[static_cast<size_t>(cachedSlot)];
+            return v.IsReal() ? SafeDoubleToI64(v.AsReal()) : v.AsInt();
+        }
+        cachedSlot = -1;
+    }
+    return GetVar(name);
+}
+
+void IrInterpreter::FastSetVar(int& cachedSlot, const std::string& name, long long v) {
+    if (cachedSlot >= 0 && static_cast<size_t>(cachedSlot) < slotVals_.size()) {
+        IrValue& slot = slotVals_[static_cast<size_t>(cachedSlot)];
+        if (slot.Forced()) {
+            (void)ForcedBlocks(name);
+            return;
+        }
+        slot = IrValue(v);
+        return;
+    }
+    if (cachedSlot == -2) {
+        if (aliases_.find(name) == aliases_.end() && DirectView(name) == nullptr) {
+            cachedSlot = SlotOf(name);
+            IrValue& slot = slotVals_[static_cast<size_t>(cachedSlot)];
+            if (slot.Forced()) {
+                (void)ForcedBlocks(name);
+                return;
+            }
+            slot = IrValue(v);
+            return;
+        }
+        cachedSlot = -1;
+    }
+    SetVar(name, v);
+}
+
+double IrInterpreter::FastGetReal(int& cachedSlot, const std::string& name) {
+    if (cachedSlot >= 0 && static_cast<size_t>(cachedSlot) < slotVals_.size()) {
+        return slotVals_[static_cast<size_t>(cachedSlot)].AsReal();
+    }
+    if (cachedSlot == -2) {
+        if (aliases_.find(name) == aliases_.end() && DirectView(name) == nullptr) {
+            VarRef(name, IrValue::FromReal(0.0));
+            cachedSlot = slotIds_.find(name)->second;
+            return slotVals_[static_cast<size_t>(cachedSlot)].AsReal();
+        }
+        cachedSlot = -1;
+    }
+    return GetReal(name);
+}
+
+void IrInterpreter::FastSetReal(int& cachedSlot, const std::string& name, double v) {
+    if (cachedSlot >= 0 && static_cast<size_t>(cachedSlot) < slotVals_.size()) {
+        IrValue& slot = slotVals_[static_cast<size_t>(cachedSlot)];
+        if (slot.Forced()) {
+            (void)ForcedBlocks(name);
+            return;
+        }
+        slot = IrValue::FromReal(v);
+        return;
+    }
+    if (cachedSlot == -2) {
+        if (aliases_.find(name) == aliases_.end() && DirectView(name) == nullptr) {
+            cachedSlot = SlotOf(name);
+            IrValue& slot = slotVals_[static_cast<size_t>(cachedSlot)];
+            if (slot.Forced()) {
+                (void)ForcedBlocks(name);
+                return;
+            }
+            slot = IrValue::FromReal(v);
+            return;
+        }
+        cachedSlot = -1;
+    }
+    SetReal(name, v);
+}
+
 long long IrInterpreter::GetVar(const std::string& name) {
     // 访问名先跳到目标槽：别名不另存一份值，否则两边会各自漂移
     if (auto a = aliases_.find(name); a != aliases_.end()) return GetVar(a->second.target);
     long long v = 0;
     if (ReadDirect(name, &v)) return v;
     // 读即建 0：保持历史行为（监视表按快照出行）
-    return VarRef(name, IrValue(0)).AsInt();
+    const IrValue& slot = VarRef(name, IrValue(0));
+    return slot.IsReal() ? SafeDoubleToI64(slot.AsReal()) : slot.AsInt();
 }
 
 void IrInterpreter::SetVar(const std::string& name, long long v) {
@@ -1044,6 +1200,7 @@ bool IrInterpreter::Bit(const std::string& name) { return GetVar(name) != 0; }
 void IrInterpreter::SetBit(const std::string& name, bool on) { SetVar(name, on ? 1 : 0); }
 
 bool IrInterpreter::ReadVarBit(const std::string& name, long long bit) {
+    if (auto a = aliases_.find(name); a != aliases_.end()) return ReadVarBit(a->second.target, bit);
     const DirectAddr* d = DirectView(name);
     if (d != nullptr) {
         // 映像内的绝对位号 = 字节*8 + 位号（与 ST 侧 %MW0.9 → 字节 1 位 1 同一算法）
@@ -1063,9 +1220,19 @@ bool IrInterpreter::ReadVarBit(const std::string& name, long long bit) {
 }
 
 void IrInterpreter::WriteVarBit(const std::string& name, long long bit, bool on) {
-    if (DirectView(name) != nullptr) {
+    if (auto a = aliases_.find(name); a != aliases_.end()) {
+        if (a->second.readOnly) {
+            if (warn_) warn_("VAR_ACCESS '" + name + "' 声明为 READ_ONLY，写入被忽略");
+            return;
+        }
+        WriteVarBit(a->second.target, bit, on);
+        return;
+    }
+    if (ForcedBlocks(name)) return;
+    const DirectAddr* dPtr = DirectView(name);
+    if (dPtr != nullptr) {
         // 与 WriteDirect 同一口径：按位写一格，不动兄弟位；定容后越界拒绝并计数
-        const DirectAddr& d = *DirectView(name);
+        const DirectAddr& d = *dPtr;
         const long long absByte = d.byte + bit / 8;
         const int absBit = static_cast<int>(bit % 8);
         if (absByte < 0) return;
@@ -1120,6 +1287,10 @@ void IrInterpreter::CycleStart() {
     curSeg_ = 0;
     curPc_ = 0;
     paused_ = false;
+    // 恢复豁免在这里清：Continue 之后扫描线程开新拍走的就是本函数，断点属于
+    // **程序**而不是"上一次停下的位置" —— 新一拍从段头重跑，同一条断点还会再停
+    // （CODESYS 也是这个手感；想越过它用单步，那条路不重开周期）。清在这里而
+    // 不是 DebugContinue 里，是因为开新拍的入口只有这一处。
     resumeSkip_ = {-1, -1};
     // 新周期不带上一段的控制流残值：IF 体内故障（子界陷阱/越界下标/空指针）每拍
     // 进 +1 而 END_IF 走不到，ifDepth_ 就会无界增长（终至有符号溢出 UB），并永久
@@ -1132,7 +1303,7 @@ void IrInterpreter::CycleStart() {
 }
 
 bool IrInterpreter::RunUntilPause() {
-    if (paused_) resumeSkip_ = {curSeg_, curPc_};  // 跨过上次命中的断点 Op
+    // 恢复豁免已经由命中点自己记下（见 RunSegmentFrom），这里只负责往下跑
     paused_ = false;
     while (curSeg_ < static_cast<int>(segments_.size())) {
         RunSegmentFrom(curSeg_, curPc_);
@@ -1157,14 +1328,17 @@ bool IrInterpreter::RunActivation(const std::vector<int>& segIds) {
     mcStR_.clear();
     elemName_.clear();
     paused_ = false;
-    resumeSkip_ = {-1, -1};
+    // 这里**不能**清 resumeSkip_：单步（DebugStep）不重开周期，靠的就是这份
+    // "从暂停的那条续跑、豁免一次"的豁免；Continue 开新拍时由 CycleStart 清掉。
     ResetSegmentControlState();
     for (int seg : segIds) {
         if (seg < 0 || seg >= static_cast<int>(segments_.size())) continue;
-        int pc = 0;
         curSeg_ = seg;
-        curPc_ = 0;
-        RunSegmentFrom(seg, pc);
+        // 上次暂停就停在这个段：从暂停的那一条续跑，而不是把段头重放一遍
+        // （重放会把断点前的计数器/边沿再算一次）。curPc_ 直接交给 RunSegmentFrom，
+        // 暂停位置才会被调用侧读回正确值（以前传的是局部 pc，CurrentPc() 恒为 0）。
+        curPc_ = (seg == resumeSkip_.first) ? resumeSkip_.second : 0;
+        RunSegmentFrom(seg, curPc_);
         if (paused_) return true;   // 停在断点前，位置留给调用侧读
     }
     return false;
@@ -1244,10 +1418,16 @@ bool IrInterpreter::EvalIfCondition(int seg, int pc) {
 void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
     const std::vector<IrOp>& ops = segments_[segIdx];
     const int n = static_cast<int>(ops.size());
+    if (opSlotsDirty_ || opSlots_.size() != segments_.size() ||
+        opSlots_[static_cast<size_t>(segIdx)].size() != ops.size()) {
+        ResetOpSlotCache();
+    }
+    std::vector<OpSlotCache>& segCache = opSlots_[static_cast<size_t>(segIdx)];
     constexpr std::uint64_t kMaxSegmentSteps = 5000000ULL;
     std::uint64_t steps = 0;
     for (; pc >= 0 && pc < n && pc < pcLimit; pc++) {
         const IrOp& a = ops[pc];
+        OpSlotCache& oc = segCache[static_cast<size_t>(pc)];
         if (++steps > kMaxSegmentSteps) {
             Fault(a.op, "单周期指令执行步数超过上限（疑似死循环），本段停止执行");
             pc = n;
@@ -1259,41 +1439,70 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             resumeSkip_ = {-1, -1};
         } else if (!breakpoints_.empty() && HasBreakpoint(segIdx, pc)) {
             paused_ = true;
+            // 记下"从哪里续跑"：Continue/单步之后由下一拍消费掉，豁免这一条 Op 一次。
+            // 记在命中点而不是各条入口路径上，是因为任务调度（RunActivation）与
+            // 整段（RunUntilPause）两条入口都会经过这里，位置只有一处是真的。
+            resumeSkip_ = {segIdx, pc};
             return;  // pc 停在断点 Op 上（curPc_ 为引用）
         }
 
         switch (a.op) {
-        case OP_SET_BIT:      SetBit(a.name1, true); break;              // INT_SET_BIT
-        case OP_CLEAR_BIT:    SetBit(a.name1, false); break;             // INT_CLEAR_BIT
-        case OP_COPY_BIT_TO_BIT: SetBit(a.name1, Bit(a.name2)); break;   // INT_COPY_BIT_TO_BIT
-        case OP_SET_VAR_TO_LITERAL:    SetVar(a.name1, a.literal.AsInt()); break;
+        case OP_SET_BIT:      FastSetVar(oc.s1, a.name1, 1); break;              // INT_SET_BIT
+        case OP_CLEAR_BIT:    FastSetVar(oc.s1, a.name1, 0); break;              // INT_CLEAR_BIT
+        case OP_COPY_BIT_TO_BIT:
+            FastSetVar(oc.s1, a.name1, FastGetVar(oc.s2, a.name2) != 0 ? 1 : 0);
+            break;  // INT_COPY_BIT_TO_BIT
+        case OP_SET_VAR_TO_LITERAL:    FastSetVar(oc.s1, a.name1, a.literal.AsInt()); break;
         case OP_SET_VAR_TO_VARIABLE: {
-            // 整槽拷贝。生成期按声明类型选 Op（字符串走 OP_STR_*、浮点走浮点变体），
-            // 但 StLink 的形参注入/拷出、实例成员搬运只有这一条 Op 且拿不到类型 ——
-            // 若一律 AsInt() 写回，字符串/浮点槽会被静默改成整数形态（形态互斥，
-            // 见 IrValue 说明）。因此这里按**源槽形态**拷贝：字符串整串拷、浮点
-            // 按浮点拷，其余保持历史上的整数拷贝（含"读即建 0"行为）。
-            const auto src = slotIds_.find(a.name2);
+            // 整槽拷贝。先解析源别名，再按源槽形态拷贝：字符串整串拷、浮点整槽拷（含目标别名/只读/强制检查），
+            // 其余保持历史上的整数拷贝（含"读即建 0"行为）。
+            const std::string srcName = ForceSlot(a.name2, nullptr);
+            const auto src = slotIds_.find(srcName);
             const IrValue* srcVal =
                 (src != slotIds_.end()) ? &slotVals_[static_cast<std::size_t>(src->second)]
                                         : nullptr;
             if (srcVal != nullptr && srcVal->IsStr()) {
                 SetStr(a.name1, srcVal->AsStr(), a.aux);
             } else if (srcVal != nullptr && srcVal->IsReal()) {
-                if (ForcedBlocks(a.name1)) break;
-                // 必须先把源值**拷贝出来**再写目标：VarRef 首次见到 name1 会新增槽，
+                bool ro = false;
+                const std::string dstName = ForceSlot(a.name1, &ro);
+                if (ro) {
+                    if (warn_) warn_("VAR_ACCESS '" + a.name1 + "' 声明为 READ_ONLY，写入被忽略");
+                    break;
+                }
+                if (ForcedBlocks(dstName)) break;
+                // 必须先把源值**拷贝出来**再写目标：VarRef 首次见到 dstName 会新增槽，
                 // 而 slotVals_ 是连续 vector，扩容会让 srcVal 立刻悬垂。
                 const IrValue v = *srcVal;
-                VarRef(a.name1, IrValue(0)) = v;
+                VarRef(dstName, IrValue(0)) = v;
             } else {
-                SetVar(a.name1, GetVar(a.name2));
+                FastSetVar(oc.s1, a.name1, FastGetVar(oc.s2, a.name2));
             }
         } break;
-        // INT_INCREMENT: simulate 要求变量已存在（否则 oops），这里自动创建 0 后 +1
-        case OP_INCREMENT: SetVar(a.name1, GetVar(a.name1) + 1); break;
-        case OP_ADD: SetVar(a.name1, GetVar(a.name2) + GetVar(a.name3)); break;
-        case OP_SUB: SetVar(a.name1, GetVar(a.name2) - GetVar(a.name3)); break;
-        case OP_MUL: SetVar(a.name1, GetVar(a.name2) * GetVar(a.name3)); break;
+        // INT_INCREMENT / ADD / SUB / MUL: 统一经 uint64_t 无符号二补码回绕，消除有符号溢出 UB 并对齐 Native
+        case OP_INCREMENT:
+            FastSetVar(oc.s1, a.name1,
+                       static_cast<long long>(
+                           static_cast<std::uint64_t>(FastGetVar(oc.s1, a.name1)) + 1ULL));
+            break;
+        case OP_ADD:
+            FastSetVar(oc.s1, a.name1,
+                       static_cast<long long>(
+                           static_cast<std::uint64_t>(FastGetVar(oc.s2, a.name2)) +
+                           static_cast<std::uint64_t>(FastGetVar(oc.s3, a.name3))));
+            break;
+        case OP_SUB:
+            FastSetVar(oc.s1, a.name1,
+                       static_cast<long long>(
+                           static_cast<std::uint64_t>(FastGetVar(oc.s2, a.name2)) -
+                           static_cast<std::uint64_t>(FastGetVar(oc.s3, a.name3))));
+            break;
+        case OP_MUL:
+            FastSetVar(oc.s1, a.name1,
+                       static_cast<long long>(
+                           static_cast<std::uint64_t>(FastGetVar(oc.s2, a.name2)) *
+                           static_cast<std::uint64_t>(FastGetVar(oc.s3, a.name3))));
+            break;
         case OP_DIV: {  // IEC DIV/MOD 与 C 一致：商向零截断、MOD 余数符号跟随被除数
                         // （matiec generate_c_st.cc:699 直接生成 C 的 '/' 与 '%'）。
                         // 讲清缘故：这是「基准」语义，换实现前先看 test/irvm_test.cpp
@@ -1388,47 +1597,59 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
                 r = n % d;
             SetVar(a.name1, r);
         } break;
-        case OP_NEG: SetVar(a.name1, 0 - GetVar(a.name2)); break;  // IEC NEG：算术取负
-                                                                   //（原 simulate 为 ~x & 0xffff
-                                                                   // 的 16 位按位取反，与
-                                                                   // IEC NEG 语义不符，已改）
+        case OP_NEG:
+            FastSetVar(oc.s1, a.name1,
+                       static_cast<long long>(
+                           0ULL - static_cast<std::uint64_t>(FastGetVar(oc.s2, a.name2))));
+            break;  // IEC NEG：算术取负（无符号二补码回绕对齐 Native）
 
         // ---- 浮点变体：只读写浮点槽；类型分派在 codegen 期按声明类型完成 ----
-        case OP_SET_VAR_TO_REAL: SetReal(a.name1, a.literal.AsReal()); break;
-        case OP_FADD: SetReal(a.name1, GetReal(a.name2) + GetReal(a.name3)); break;
-        case OP_FSUB: SetReal(a.name1, GetReal(a.name2) - GetReal(a.name3)); break;
-        case OP_FMUL: SetReal(a.name1, GetReal(a.name2) * GetReal(a.name3)); break;
+        case OP_SET_VAR_TO_REAL: FastSetReal(oc.s1, a.name1, a.literal.AsReal()); break;
+        case OP_FADD:
+            FastSetReal(oc.s1, a.name1,
+                        FastGetReal(oc.s2, a.name2) + FastGetReal(oc.s3, a.name3));
+            break;
+        case OP_FSUB:
+            FastSetReal(oc.s1, a.name1,
+                        FastGetReal(oc.s2, a.name2) - FastGetReal(oc.s3, a.name3));
+            break;
+        case OP_FMUL:
+            FastSetReal(oc.s1, a.name1,
+                        FastGetReal(oc.s2, a.name2) * FastGetReal(oc.s3, a.name3));
+            break;
         case OP_FDIV: {  // 除零按 IEEE 得 inf/NaN（整数版是置 0 的既定规格），但必须报出来
-            double d = GetReal(a.name3);
+            double d = FastGetReal(oc.s3, a.name3);
             if (d == 0.0) WarnOnce(a.op, "REAL 除法除零，结果为 inf/NaN");
-            SetReal(a.name1, GetReal(a.name2) / d);
+            FastSetReal(oc.s1, a.name1, FastGetReal(oc.s2, a.name2) / d);
         } break;
         case OP_FMOD: {
-            double d = GetReal(a.name3);
+            double d = FastGetReal(oc.s3, a.name3);
             if (d == 0.0) WarnOnce(a.op, "REAL 取模除零，结果为 NaN");
             // std::fmod 商向零截断、余数符号跟随被除数 —— 与整数 OP_MOD 同规格
-            SetReal(a.name1, std::fmod(GetReal(a.name2), d));
+            FastSetReal(oc.s1, a.name1, std::fmod(FastGetReal(oc.s2, a.name2), d));
         } break;
-        case OP_FNEG: SetReal(a.name1, 0.0 - GetReal(a.name2)); break;
-        case OP_FVAR_TO_VAR: SetReal(a.name1, GetReal(a.name2)); break;
-        case OP_FABS: SetReal(a.name1, std::fabs(GetReal(a.name2))); break;
+        case OP_FNEG: FastSetReal(oc.s1, a.name1, 0.0 - FastGetReal(oc.s2, a.name2)); break;
+        case OP_FVAR_TO_VAR: FastSetReal(oc.s1, a.name1, FastGetReal(oc.s2, a.name2)); break;
+        case OP_FABS: FastSetReal(oc.s1, a.name1, std::fabs(FastGetReal(oc.s2, a.name2))); break;
         case OP_FSQRT: {
-            double v = GetReal(a.name2);
+            double v = FastGetReal(oc.s2, a.name2);
             if (v < 0.0) WarnOnce(a.op, "对负 REAL 开方，结果为 NaN");
-            SetReal(a.name1, std::sqrt(v));
+            FastSetReal(oc.s1, a.name1, std::sqrt(v));
         } break;
-        case OP_ITOR: SetReal(a.name1, static_cast<double>(GetVar(a.name2))); break;
-        case OP_RTOI: SetVar(a.name1, static_cast<long long>(std::trunc(GetReal(a.name2)))); break;
+        case OP_ITOR: FastSetReal(oc.s1, a.name1, static_cast<double>(FastGetVar(oc.s2, a.name2))); break;
+        case OP_RTOI:
+            FastSetVar(oc.s1, a.name1, SafeDoubleToI64(std::trunc(FastGetReal(oc.s2, a.name2))));
+            break;
         case OP_ROUNDF: {  // IEC ROUND：.5 远离零（std::nearbyint 是银行家舍入，不能用）
-            double v = GetReal(a.name2);
-            SetVar(a.name1, static_cast<long long>(
-                v >= 0 ? std::floor(v + 0.5) : std::ceil(v - 0.5)));
+            double v = FastGetReal(oc.s2, a.name2);
+            FastSetVar(oc.s1, a.name1,
+                       SafeDoubleToI64(v >= 0 ? std::floor(v + 0.5) : std::ceil(v - 0.5)));
         } break;
         case OP_CEIL:
-            SetVar(a.name1, static_cast<long long>(std::ceil(GetReal(a.name2))));
+            FastSetVar(oc.s1, a.name1, SafeDoubleToI64(std::ceil(FastGetReal(oc.s2, a.name2))));
             break;
         case OP_FLOOR:
-            SetVar(a.name1, static_cast<long long>(std::floor(GetReal(a.name2))));
+            FastSetVar(oc.s1, a.name1, SafeDoubleToI64(std::floor(FastGetReal(oc.s2, a.name2))));
             break;
         // IEC 算术函数（实型）。定义域外（LN 负数、ASIN/ACOS 越界等）按 IEEE
         // 得 NaN 并各报一次，不静默给个像样但错的数。
@@ -1488,12 +1709,18 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
                 Fault(a.op, "解引用空指针或悬垂指针（值为 0/越界），本段停止执行");
                 return;
             }
-            if (ForcedBlocks(a.name1)) break;
+            bool ro = false;
+            const std::string dstName = ForceSlot(a.name1, &ro);
+            if (ro) {
+                if (warn_) warn_("VAR_ACCESS '" + a.name1 + "' 声明为 READ_ONLY，写入被忽略");
+                break;
+            }
+            if (ForcedBlocks(dstName)) break;
             {
                 // 先取值再写目标：两侧都可能首次建槽，分两步求值避免依赖
                 // 赋值运算符的操作数求值顺序。
                 const IrValue v = VarRef(slotNames_[static_cast<size_t>(slot)], IrValue(0));
-                VarRef(a.name1, IrValue(0)) = v;
+                VarRef(dstName, IrValue(0)) = v;
             }
         } break;
         case OP_DEREF_STORE: {  // p^ := v（整槽拷贝，保持 kind）
@@ -1505,7 +1732,8 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             // p^ := v 写穿到被指变量：那边若被强制，这次写同样要吞掉
             if (ForcedBlocks(slotNames_[static_cast<size_t>(slot)])) break;
             {
-                const IrValue v = VarRef(a.name2, IrValue(0));
+                const std::string srcName = ForceSlot(a.name2, nullptr);
+                const IrValue v = VarRef(srcName, IrValue(0));
                 VarRef(slotNames_[static_cast<size_t>(slot)], IrValue(0)) = v;
             }
         } break;
@@ -1847,10 +2075,25 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
                 SetVar(a.name1, 0);
                 break;
             }
-            FILE* f = std::fopen(GetStr(a.name2).c_str(),
+            std::string safePath, reason;
+            if (!ResolveSafeFilePath(GetStr(a.name2), safePath, reason)) {
+                WarnOnce(a.op, "FILE_OPEN: 路径被安全策略拒绝（" + reason + "）：" + GetStr(a.name2));
+                SetVar(a.name1, 0);
+                break;
+            }
+            bool dstReadOnly = false;
+            const std::string dstSlot = ForceSlot(a.name1, &dstReadOnly);
+            if (dstReadOnly) {
+                WarnOnce(a.op, "FILE_OPEN: 目标句柄变量 '" + a.name1 + "' 为只读，拒绝打开文件");
+                break;
+            }
+            if (ForcedBlocks(dstSlot)) {
+                break;
+            }
+            FILE* f = std::fopen(safePath.c_str(),
                                  mode == "r" ? "rb" : (mode == "w" ? "wb" : "ab"));
             if (f == nullptr) {
-                WarnOnce(a.op, "FILE_OPEN: 打开失败：" + GetStr(a.name2));
+                WarnOnce(a.op, "FILE_OPEN: 打开失败：" + safePath);
                 SetVar(a.name1, 0);
                 break;
             }
@@ -1918,39 +2161,71 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             break;
         }
         case ladderapp::ir::OP_FILE_COPY: {
+            std::string srcPath, dstPath, reason;
+            if (!ResolveSafeFilePath(GetStr(a.name2), srcPath, reason) ||
+                !ResolveSafeFilePath(GetStr(a.name3), dstPath, reason)) {
+                WarnOnce(a.op, "FILE_COPY: 路径被安全策略拒绝（" + reason + "）");
+                SetVar(a.name1, 0);
+                break;
+            }
             std::error_code ec;
             const bool ok = std::filesystem::copy_file(
-                GetStr(a.name2), GetStr(a.name3),
+                srcPath, dstPath,
                 std::filesystem::copy_options::overwrite_existing, ec);
-            if (!ok) WarnOnce(a.op, "FILE_COPY: 复制失败：" + GetStr(a.name2));
+            if (!ok) WarnOnce(a.op, "FILE_COPY: 复制失败：" + srcPath);
             SetVar(a.name1, ok ? 1 : 0);
             break;
         }
         case ladderapp::ir::OP_FILE_REMOVE: {
+            std::string targetPath, reason;
+            if (!ResolveSafeFilePath(GetStr(a.name2), targetPath, reason)) {
+                WarnOnce(a.op, "FILE_REMOVE: 路径被安全策略拒绝（" + reason + "）");
+                SetVar(a.name1, 0);
+                break;
+            }
             std::error_code ec;
-            const bool ok = std::filesystem::remove(GetStr(a.name2), ec);
-            if (!ok) WarnOnce(a.op, "FILE_REMOVE: 删除失败：" + GetStr(a.name2));
+            const bool ok = std::filesystem::remove(targetPath, ec);
+            if (!ok) WarnOnce(a.op, "FILE_REMOVE: 删除失败：" + targetPath);
             SetVar(a.name1, ok ? 1 : 0);
             break;
         }
         case ladderapp::ir::OP_FILE_RENAME: {
+            std::string srcPath, dstPath, reason;
+            if (!ResolveSafeFilePath(GetStr(a.name2), srcPath, reason) ||
+                !ResolveSafeFilePath(GetStr(a.name3), dstPath, reason)) {
+                WarnOnce(a.op, "FILE_RENAME: 路径被安全策略拒绝（" + reason + "）");
+                SetVar(a.name1, 0);
+                break;
+            }
             std::error_code ec;
-            std::filesystem::rename(GetStr(a.name2), GetStr(a.name3), ec);
-            if (ec) WarnOnce(a.op, "FILE_RENAME: 改名失败：" + GetStr(a.name2));
+            std::filesystem::rename(srcPath, dstPath, ec);
+            if (ec) WarnOnce(a.op, "FILE_RENAME: 改名失败：" + srcPath);
             SetVar(a.name1, ec ? 0 : 1);
             break;
         }
         case ladderapp::ir::OP_DIR_CREATE: {
+            std::string dirPath, reason;
+            if (!ResolveSafeFilePath(GetStr(a.name2), dirPath, reason)) {
+                WarnOnce(a.op, "DIR_CREATE: 路径被安全策略拒绝（" + reason + "）");
+                SetVar(a.name1, 0);
+                break;
+            }
             std::error_code ec;
-            const bool ok = std::filesystem::create_directory(GetStr(a.name2), ec);
-            if (!ok) WarnOnce(a.op, "DIR_CREATE: 创建失败：" + GetStr(a.name2));
+            const bool ok = std::filesystem::create_directory(dirPath, ec);
+            if (!ok) WarnOnce(a.op, "DIR_CREATE: 创建失败：" + dirPath);
             SetVar(a.name1, ok ? 1 : 0);
             break;
         }
         case ladderapp::ir::OP_DIR_REMOVE: {
+            std::string dirPath, reason;
+            if (!ResolveSafeFilePath(GetStr(a.name2), dirPath, reason)) {
+                WarnOnce(a.op, "DIR_REMOVE: 路径被安全策略拒绝（" + reason + "）");
+                SetVar(a.name1, 0);
+                break;
+            }
             std::error_code ec;
-            const bool ok = std::filesystem::remove(GetStr(a.name2), ec);
-            if (!ok) WarnOnce(a.op, "DIR_REMOVE: 删除失败（非空目录不会被删除）：" + GetStr(a.name2));
+            const bool ok = std::filesystem::remove(dirPath, ec);
+            if (!ok) WarnOnce(a.op, "DIR_REMOVE: 删除失败（非空目录不会被删除）：" + dirPath);
             SetVar(a.name1, ok ? 1 : 0);
             break;
         }
@@ -1959,7 +2234,13 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             // Use linear-time wildcard matching instead of std::regex to avoid ReDoS and regex exceptions.
             namespace fs = std::filesystem;
             const std::string pat = GetStr(a.name2);
-            const fs::path p(pat);
+            std::string safePat, reason;
+            if (!ResolveSafeFilePath(pat, safePat, reason)) {
+                WarnOnce(a.op, "FILE_FIND: 路径被安全策略拒绝（" + reason + "）");
+                SetStr(a.name1, std::string(), a.aux);
+                break;
+            }
+            const fs::path p(safePat);
             const fs::path dir = p.has_parent_path() ? p.parent_path() : fs::path(".");
             const std::string mask = p.filename().string();
             auto wildcardMatch = [](const std::string& m, const std::string& s) -> bool {
@@ -2019,6 +2300,7 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             if (f == nullptr) {
                 WarnOnce(a.op, "FILE_READ_VAL: 无效句柄");
                 if (kind == 1) SetReal(a.name1, 0.0);
+                else if (kind == 2) SetStr(a.name1, "", a.aux);
                 else SetVar(a.name1, 0);
                 break;
             }
@@ -2100,23 +2382,34 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             elemName_ = slotNames_[static_cast<size_t>(slot)];
             break;
         }
-        case ladderapp::ir::OP_ELEM_LOAD:
-            // 元素访问 = 按名解析出的整槽拷贝：必须保持 kind，否则 REAL 数组
-            // 元素会被整数视图截断（类型匹配由生成期保证）
-            if (ForcedBlocks(a.name1)) break;
-            {
-                const IrValue v = VarRef(elemName_, IrValue(0));
-                VarRef(a.name1, IrValue(0)) = v;
+        case ladderapp::ir::OP_ELEM_LOAD: {
+            // 元素访问 = 按名解析出的整槽拷贝：必须保持 kind，并解析别名与只读/强制检查
+            bool ro = false;
+            const std::string dstName = ForceSlot(a.name1, &ro);
+            if (ro) {
+                if (warn_) warn_("VAR_ACCESS '" + a.name1 + "' 声明为 READ_ONLY，写入被忽略");
+                break;
             }
+            if (ForcedBlocks(dstName)) break;
+            const std::string srcName = ForceSlot(elemName_, nullptr);
+            const IrValue v = VarRef(srcName, IrValue(0));
+            VarRef(dstName, IrValue(0)) = v;
             break;
-        case ladderapp::ir::OP_ELEM_STORE:
-            // 目标元素名是 arr[i] 一类的展开名，与整槽同名同判据
-            if (ForcedBlocks(elemName_)) break;
-            {
-                const IrValue v = VarRef(a.name1, IrValue(0));
-                VarRef(elemName_, IrValue(0)) = v;
+        }
+        case ladderapp::ir::OP_ELEM_STORE: {
+            // 目标元素名是 arr[i] 一类的展开名，解析别名与只读/强制检查
+            bool ro = false;
+            const std::string dstName = ForceSlot(elemName_, &ro);
+            if (ro) {
+                if (warn_) warn_("VAR_ACCESS '" + elemName_ + "' 声明为 READ_ONLY，写入被忽略");
+                break;
             }
+            if (ForcedBlocks(dstName)) break;
+            const std::string srcName = ForceSlot(a.name1, nullptr);
+            const IrValue v = VarRef(srcName, IrValue(0));
+            VarRef(dstName, IrValue(0)) = v;
             break;
+        }
 
         case ladderapp::ir::OP_ISQRT:
             SetVar(a.name1, ISqrt(GetVar(a.name2)));
@@ -2152,7 +2445,12 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             const long long v = GetVar(a.name2), bits = a.literal.AsInt();
             if (bits <= 0) SetVar(a.name1, 0);
             else if (bits >= 64) SetVar(a.name1, v);
-            else SetVar(a.name1, (v << (64 - bits)) >> (64 - bits));
+            else {
+                const uint64_t mask = (1ULL << bits) - 1ULL;
+                uint64_t u = static_cast<uint64_t>(v) & mask;
+                if (u & (1ULL << (bits - 1))) u |= ~mask;
+                SetVar(a.name1, static_cast<long long>(u));
+            }
         } break;
         case ladderapp::ir::OP_ZEXT: {  // 低 literal 位之外的高位清零
             const long long v = GetVar(a.name2), bits = a.literal.AsInt();
@@ -2266,9 +2564,15 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
                 const long long y = GetVar(AryKey(a.name3, sLo, k));
                 long long r = 0;
                 switch (a.op) {  // 除 0/模 0 与单值运算同口径：结果 0，不停段
-                case ladderapp::ir::OP_ARY_ADD: r = x + y; break;
-                case ladderapp::ir::OP_ARY_SUB: r = x - y; break;
-                case ladderapp::ir::OP_ARY_MUL: r = x * y; break;
+                case ladderapp::ir::OP_ARY_ADD:
+                    r = static_cast<long long>(static_cast<uint64_t>(x) + static_cast<uint64_t>(y));
+                    break;
+                case ladderapp::ir::OP_ARY_SUB:
+                    r = static_cast<long long>(static_cast<uint64_t>(x) - static_cast<uint64_t>(y));
+                    break;
+                case ladderapp::ir::OP_ARY_MUL:
+                    r = static_cast<long long>(static_cast<uint64_t>(x) * static_cast<uint64_t>(y));
+                    break;
                 case ladderapp::ir::OP_ARY_DIV:
                     if (y == 0) r = 0;
                     else if (x == std::numeric_limits<long long>::min() && y == -1) r = x;
@@ -2300,7 +2604,7 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
                 const long long v = GetVar(AryKey(a.name2, sLo, k));
                 if (a.op == ladderapp::ir::OP_ARY_MAX) acc = v > acc ? v : acc;
                 else if (a.op == ladderapp::ir::OP_ARY_MIN) acc = v < acc ? v : acc;
-                else acc += v;
+                else acc = static_cast<long long>(static_cast<uint64_t>(acc) + static_cast<uint64_t>(v));
             }
             SetVar(a.name1, acc);
         } break;
@@ -2332,9 +2636,14 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             ladderapp::ir::UnpackElemBounds(a.aux, &dLo, &sLo);
             const long long n = a.literal.AsInt();
             const long long want = GetVar(a.name3);
+            bool found = false;
             long long at = 0;
-            for (long long k = 0; k < n && at == 0; ++k)
-                if (GetVar(AryKey(a.name2, sLo, k)) == want) at = sLo + k;
+            for (long long k = 0; k < n && !found; ++k) {
+                if (GetVar(AryKey(a.name2, sLo, k)) == want) {
+                    at = sLo + k;
+                    found = true;
+                }
+            }
             SetVar(a.name1, at);
         } break;
         case ladderapp::ir::OP_ARY_COPY: {  // 信捷 BMOV：整槽拷贝保持形态（REAL 数组不失真）
@@ -2594,6 +2903,46 @@ void IrInterpreter::Fault(int op, const std::string& msg) {
     // 本段停了，push 过的条目不会再有对应的 pop：不清就会把脏上下文留给
     // 下一段/下一拍，那时某个正常跑完的调用会被上一次遗留的故障写坏。
     enoStack_.clear();
+}
+
+void IrInterpreter::RaiseFault(int opcode, const std::string& msg) {
+    Fault(opcode, msg);
+}
+
+void IrInterpreter::ResetForNewProject() {
+    CloseAllFiles();
+    dirAliases_.clear();
+    dirCache_.clear();
+    aliases_.clear();
+    aliasOrder_.clear();
+    forced_.clear();
+    forceWarned_.clear();
+    staging_.clear();
+    actions_.clear();
+    mcActions_.clear();
+    mcStI_.clear();
+    mcStR_.clear();
+    ResetSegmentControlState();
+
+    // 仅保留 PERSISTENT 变量值，其余旧工程槽位一律清理，避免残留污染新工程。
+    std::vector<std::pair<std::string, IrValue>> kept;
+    for (std::size_t i = 0; i < slotNames_.size() && i < slotVals_.size(); ++i) {
+        if (IsPersistent(slotNames_[i])) {
+            IrValue v = slotVals_[i];
+            v.flags = 0;
+            kept.emplace_back(slotNames_[i], std::move(v));
+        }
+    }
+    slotVals_.clear();
+    slotNames_.clear();
+    slotIds_.clear();
+    for (auto& kv : kept) {
+        const int idx = static_cast<int>(slotVals_.size());
+        slotIds_[kv.first] = idx;
+        slotNames_.push_back(kv.first);
+        slotVals_.push_back(std::move(kv.second));
+    }
+    opSlotsDirty_ = true;
 }
 
 void IrInterpreter::ResetSegmentControlState() {

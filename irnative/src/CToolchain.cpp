@@ -338,8 +338,45 @@ std::string CToolchain::Describe() const {
     }
 }
 
-// 给路径加引号（命令行里出现空格时必须）
-static std::string Quote(const std::string& s) { return "\"" + s + "\""; }
+// 给路径加引号并正确转义特殊字符（命令行里出现空格、引号或 shell 元字符时必须）
+#if defined(_WIN32)
+static std::string Quote(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 2);
+    out.push_back('"');
+    size_t backslashes = 0;
+    for (char ch : s) {
+        if (ch == '\\') {
+            ++backslashes;
+        } else if (ch == '"') {
+            out.append(backslashes * 2 + 1, '\\');
+            out.push_back('"');
+            backslashes = 0;
+        } else {
+            if (backslashes > 0) {
+                out.append(backslashes, '\\');
+                backslashes = 0;
+            }
+            out.push_back(ch);
+        }
+    }
+    if (backslashes > 0) out.append(backslashes * 2, '\\');
+    out.push_back('"');
+    return out;
+}
+#else
+static std::string Quote(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 2);
+    out.push_back('\'');
+    for (char ch : s) {
+        if (ch == '\'') out.append("'\\''");
+        else out.push_back(ch);
+    }
+    out.push_back('\'');
+    return out;
+}
+#endif
 
 CcResult CToolchain::Compile(const CcRequest& req) const {
     CcResult r;
@@ -361,7 +398,7 @@ CcResult CToolchain::Compile(const CcRequest& req) const {
                             " /nologo /LD " + optFlag + inc + " /Fe:" + Quote(req.outputPath) + " " +
                             Quote(req.sourcePath) +
                             " /link /INCREMENTAL:NO /NOLOGO";
-        parts.push_back("cmd.exe /c " + Quote(inner));
+        parts.push_back("cmd.exe /c \"" + inner + "\"");
     } else {
         parts.push_back(Quote(compiler_));
 #if !defined(_WIN32)

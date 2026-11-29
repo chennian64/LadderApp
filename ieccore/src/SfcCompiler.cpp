@@ -1004,6 +1004,23 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     }
     const std::string now = rootPre + "_now";
     Emit(ir::OP_TIME_NOW, now);
+    const std::string prevNow = rootPre + "_prev_now";
+    const std::string prevNowInit = rootPre + "_prev_now_init";
+    const std::string dt = rootPre + "_dt";
+    Emit(kVarToLit, dt, "", "", 0);
+    Emit(kIfBitSet, prevNowInit);
+    Emit(kSub, dt, now, prevNow);
+    Emit(kEndIf);
+    Emit(kVarToVar, prevNow, now);
+    Emit(kSetBit, prevNowInit);
+
+    // 定时量与存储来源槽名 _<kind>_<动作>_<步>_<挂接序号>：同一步同一动作挂多条
+    // 限定符时按 assocIdx 隔离，避免多定时器互相覆盖。
+    auto unitSlot = [&](Unit& u, const char* kind, const std::string& act,
+                        const std::string& stepName, size_t assocIdx) {
+        return u.pre + "_" + kind + "_" + act + "_" + stepName + "_" +
+               std::to_string(assocIdx);
+    };
 
     // ---- 0.1 SFCInit / SFCReset 重初始化（CODESYS _sbInitResetFlag + initFlagCode）----
     // 语义：清错误三元组 → 所有步按 initial 复位（根图按 initial 赋值、子图步
@@ -1037,8 +1054,33 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             for (size_t ui = 1; ui < units.size(); ++ui)
                 for (const auto& s : units[ui].ch->steps)
                     Emit(kVarToLit, xVarOf(units[ui], s.name), "", "", 0);
-            for (const auto& s : c.steps)
-                Emit(kVarToVar, rootPre + "_t0_" + s.name, now);
+            for (const auto& a : c.actions)
+                Emit(kClearBit, rootPre + "_s_" + a.name);
+            for (Unit& u : units) {
+                for (const auto& s : u.ch->steps) {
+                    Emit(kVarToLit, pVarOf(u, s.name), "", "", 0);
+                    Emit(kVarToVar, u.pre + "_t0_" + s.name, now);
+                    for (size_t ai = 0; ai < s.actions.size(); ++ai) {
+                        const auto& as = s.actions[ai];
+                        const auto ait = actionCanon.find(ToLowerCopy(as.action));
+                        if (ait == actionCanon.end()) continue;
+                        if (as.qualifier == "SD" || as.qualifier == "DS") {
+                            Emit(kVarToLit, unitSlot(u, "srton", ait->second, s.name, ai),
+                                 "", "", 0);
+                            Emit(kVarToLit, unitSlot(u, "ssrc", ait->second, s.name, ai),
+                                 "", "", 0);
+                        } else if (as.qualifier == "SL") {
+                            Emit(kVarToLit, unitSlot(u, "rrton", ait->second, s.name, ai),
+                                 "", "", 0);
+                            Emit(kVarToLit, unitSlot(u, "ssrc", ait->second, s.name, ai),
+                                 "", "", 0);
+                        } else if (as.qualifier == "S") {
+                            Emit(kVarToLit, unitSlot(u, "ssrc", ait->second, s.name, ai),
+                                 "", "", 0);
+                        }
+                    }
+                }
+            }
             if (!initStepName.empty() && flagOn(SfcFlag::CurrentStep))
                 EmitStr(F(SfcFlag::CurrentStep), initStepName);
             Emit(kEndIf);
@@ -1069,8 +1111,33 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             EmitStr(F(SfcFlag::ErrorStep), "");
         if (flagOn(SfcFlag::Error) && flagOn(SfcFlag::ErrorPOU))
             EmitStr(F(SfcFlag::ErrorPOU), "");
-        for (const auto& s : c.steps)
-            Emit(kVarToVar, rootPre + "_t0_" + s.name, now);
+        for (Unit& u : units)
+            for (const auto& s : u.ch->steps)
+                Emit(kVarToVar, u.pre + "_t0_" + s.name, now);
+        if (f == SfcFlag::Pause) {
+            for (Unit& u : units) {
+                for (const auto& s : u.ch->steps) {
+                    for (size_t ai = 0; ai < s.actions.size(); ++ai) {
+                        const auto& as = s.actions[ai];
+                        const auto ait = actionCanon.find(ToLowerCopy(as.action));
+                        if (ait == actionCanon.end()) continue;
+                        if (as.qualifier == "SD" || as.qualifier == "DS") {
+                            const std::string on = unitSlot(u, "srton", ait->second, s.name, ai);
+                            const std::string srt = unitSlot(u, "srt", ait->second, s.name, ai);
+                            Emit(kIfBitSet, on);
+                            Emit(kAdd, srt, srt, dt);
+                            Emit(kEndIf);
+                        } else if (as.qualifier == "SL") {
+                            const std::string on = unitSlot(u, "rrton", ait->second, s.name, ai);
+                            const std::string rrt = unitSlot(u, "rrt", ait->second, s.name, ai);
+                            Emit(kIfBitSet, on);
+                            Emit(kAdd, rrt, rrt, dt);
+                            Emit(kEndIf);
+                        }
+                    }
+                }
+            }
+        }
         EmitRet();
         Emit(kEndIf);
     }
@@ -1086,8 +1153,16 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     // 于是"首次进入 / 失活后再进入"共用同一条路径。
     const std::string init = rootPre + "_INIT";
     Emit(kIfBitClear, init);
-    for (const auto& s : c.steps)
+    std::string initStepName;
+    for (const auto& s : c.steps) {
         Emit(kVarToLit, xVarOf(units.front(), s.name), "", "", s.initial ? 1 : 0);
+        if (s.initial && initStepName.empty()) initStepName = s.name;
+    }
+    for (Unit& u : units)
+        for (const auto& s : u.ch->steps)
+            Emit(kVarToVar, u.pre + "_t0_" + s.name, now);
+    if (!initStepName.empty() && flagOn(SfcFlag::CurrentStep))
+        EmitStr(F(SfcFlag::CurrentStep), initStepName);
     Emit(kSetBit, init);
     Emit(kEndIf);
 
@@ -1122,14 +1197,15 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
     //（与守卫贡献临时量同一个道理）。每个单元各自装订（槽名带单元前缀）。
     auto emitActionTimesOf = [&](Unit& u) -> bool {
         for (const auto& s : u.ch->steps) {
-            for (const auto& as : s.actions) {
+            for (size_t ai = 0; ai < s.actions.size(); ++ai) {
+                const auto& as = s.actions[ai];
                 if (!SfcIsTimedQualifier(as.qualifier)) continue;
                 const auto it = actionCanon.find(ToLowerCopy(as.action));
                 if (it == actionCanon.end()) continue;  // 校验已拦截
                 const std::string eid = u.hostElem.empty() ? s.id : u.hostElem;
                 const std::string ctx =
                     u.ctxPfx + "步 " + s.name + " 动作 '" + it->second + "'";
-                const std::string atVar = u.pre + "_at_" + it->second + "_" + s.name;
+                const std::string atVar = unitSlot(u, "at", it->second, s.name, ai);
                 const std::string t = TrimCopy(as.time);
                 long long ms = 0;
                 std::string perr;
@@ -1214,14 +1290,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         u.minGateVar.emplace(s.name, gv);
         return gv;
     };
-    // 定时量槽名 _<kind>_<动作>_<步>（与 1.5 的动作时间槽 _at_ 同构；同一
-    //（动作, 步）挂多次同一限定符时槽同名 —— 各处先写后读，顺序发射不互相污染）
-    auto unitSlot = [&](Unit& u, const char* kind, const std::string& act,
-                        const std::string& stepName) {
-        return u.pre + "_" + kind + "_" + act + "_" + stepName;
-    };
-
-    // ---- 2~4. 逐单元发射（条件/fire、优先级互斥、步方程、装订、定时量）----
+    // ---- 2~3. 逐单元发射（条件/fire、优先级互斥、步方程）----
     // 顺序 = units 的 DFS 序（父图先于子图）：子图方程读宿主步的 X 时读到的是
     // 本拍刚更新过的值 —— 宿主刚激活的那一拍子图的初始步就能进来。
     // transFlags：转换触发处的标志置位清单（CODESYS _sbTransitionAssignment 的
@@ -1248,13 +1317,10 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             std::string condVar;
             const bool calcActive = chart.calcActiveTransOnly;
             const std::string transVar = "sfc_" + u.namePre + "_t" + std::to_string(i);
-            if (!CompileCondition(u, t, static_cast<int>(i), &condVar, calcActive))
-                return fail();
             // CalcActiveTransOnly（CODESYS _sbTransitionAssignment + SFCGeneratorTrans）：
             //   tmp := StepCondition;              // 源步全激活（含 MinTime 门）
             //   IF tmp THEN trans := cond ELSE trans := 0 END_IF;
-            // 关闭时 trans := cond 每拍无条件写。fire 两者等价（下面 AND 同一条件），
-            // 差别只在源步未激活期间转换槽的值（在线画布蓝条/监视格的可观察面）。
+            // 开启时先算 sourceCond，将 CompileCondition 包在 IF sourceCond 内短路求值。
             std::string sourceCond;
             if (calcActive) {
                 sourceCond = u.pre + "_sc" + std::to_string(i);
@@ -1278,18 +1344,21 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 // 子图：宿主步失活时源步条件也不算成立（与下面 fire 的 gate 同口径）
                 if (u.owner != nullptr) Emit(kAnd, sourceCond, sourceCond, u.gate);
                 Emit(kIfBitSet, sourceCond);
+                if (!CompileCondition(u, t, static_cast<int>(i), &condVar, true))
+                    return fail();
                 Emit(kVarToVar, transVar, condVar);
                 Emit(kElse);
                 Emit(kVarToLit, transVar, "", "", 0);
+                Emit(kVarToLit, condVar, "", "", 0);
                 Emit(kEndIf);
+            } else {
+                if (!CompileCondition(u, t, static_cast<int>(i), &condVar, false))
+                    return fail();
             }
-            // tip 族改写（CODESYS GenerateTransCondition，SFCTip 启用时）：
-            //   TipMode 启用：((cond) AND NOT SFCTipMode OR __SFCTipEdge)
-            //   TipMode 关：  ((cond) OR __SFCTipEdge)
-            // 语义：TipMode 置真 = 单步模式，普通条件被闸断、只有 SFCTip 按钮的
-            // 上升沿能推进（TipEdge）；TipMode 为假时 TipEdge 是叠加在条件上的
-            // 强制触发。Tip 未启用（Use=false）时对侧原样用 cond，不做这层改写。
-            if (flagOn(SfcFlag::Tip)) {
+            // tip 族改写（SFCTip 与 SFCTipMode 独立门控，各自按开关裁剪）：
+            //   TipMode 启用：cond := cond AND NOT SFCTipMode
+            //   Tip 启用：    cond := cond OR __SFCTipEdge
+            if (flagOn(SfcFlag::Tip) || flagOn(SfcFlag::TipMode)) {
                 const std::string tw = u.pre + "_tw" + std::to_string(i);
                 Emit(kVarToVar, tw, condVar);
                 if (flagOn(SfcFlag::TipMode)) {
@@ -1297,7 +1366,9 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                     Emit(kNot, tn, F(SfcFlag::TipMode));
                     Emit(kAnd, tw, tw, tn);
                 }
-                Emit(kOr, tw, tw, tipEdge);
+                if (flagOn(SfcFlag::Tip)) {
+                    Emit(kOr, tw, tw, tipEdge);
+                }
                 condVar = tw;
             }
             // fire = 条件 AND 所有源步激活（多源 = 并行汇合，IEC 双横线语义）
@@ -1444,81 +1515,95 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             Emit(kVarToVar, xVarOf(u, s.name), u2);
             r.elementSpans.push_back({u.elemPfx + s.id, int(stepSpanFirst), int(ops.size())});
         }
+    }   // ---- 结束：逐单元状态方程 ----
 
-        // ---- 3.5 进入沿/离开沿与定时量装订 ----
-        // activated = X AND NOT P（本拍刚进入该步）；deactivated = NOT X AND P（刚离开）。
-        // P 是上一拍结束时的 X（第 6 节保存），所以这两沿就是参考关联段里的
-        // activated/desactivated。按需发射（unitEdgeOf 备忘），同一步的两沿各共用
-        // 一份临时量。
-
-        // 装订（4a）：
-        //   L/D   —— 记进入时刻 _t0_<步>（参考在 set_step 里把步的 T.value 清零，等价）。
-        //            守卫处每周期重算 elapsed = now - t0，所以"动作时间写变量"与参考
-        //            一致：每周期取变量的当前值。
-        //   SD/DS —— 进入沿起表：_srt_ = now + 动作时间，armed 位 _srton_ 置 1。参考用
-        //            "剩余时间倒数、0 = 无待定"的哨兵（SD, T#0ms 会被静默吞掉），这里
-        //            换成显式 armed 位 + 绝对截止时刻：T#0ms 就是"立即"。
-        //   DS    —— 再在离开沿撤表（SD 不撤，这是两个限定符的定义差别），见 4d。
-        //   SL    —— 置位与复位表在 4b/4c，因为同拍 S/R 冲突要 R 优先。
-        //   t0 also feeds T (every step's cumulative active time needs it; see 1.6) and step timeouts -- so it is bound per step.
-        {
-            for (const auto& s : ch.steps) {
-                Emit(kIfBitSet, unitEdgeOf(u, s.name, true));
-                Emit(kVarToVar, u.pre + "_t0_" + s.name, now);
-                Emit(kEndIf);
-            }
+    // ---- 4a. 全树进入沿与定时量装订 ----
+    for (Unit& u : units) {
+        const SfcChart& ch = *u.ch;
+        for (const auto& s : ch.steps) {
+            Emit(kIfBitSet, unitEdgeOf(u, s.name, true));
+            Emit(kVarToVar, u.pre + "_t0_" + s.name, now);
+            Emit(kEndIf);
         }
         for (const auto& s : ch.steps) {
-            for (const auto& as : s.actions) {
+            for (size_t ai = 0; ai < s.actions.size(); ++ai) {
+                const auto& as = s.actions[ai];
                 const std::string q = as.qualifier;
                 if (q != "SD" && q != "DS") continue;
                 const auto it = actionCanon.find(ToLowerCopy(as.action));
                 if (it == actionCanon.end()) continue;  // 校验已拦截
-                const std::string srt = unitSlot(u, "srt", it->second, s.name);
+                const std::string srt = unitSlot(u, "srt", it->second, s.name, ai);
                 Emit(kIfBitSet, unitEdgeOf(u, s.name, true));
                 Emit(kVarToVar, srt, now);
-                Emit(kAdd, srt, srt, unitSlot(u, "at", it->second, s.name));
-                Emit(kVarToLit, unitSlot(u, "srton", it->second, s.name), "", "", 1);
+                Emit(kAdd, srt, srt, unitSlot(u, "at", it->second, s.name, ai));
+                Emit(kVarToLit, unitSlot(u, "srton", it->second, s.name, ai), "", "", 1);
                 Emit(kEndIf);
             }
         }
+    }
 
-        // ---- 4b. 置位遍（S / SL 置位与复位表 / SD / DS 到点）----
+    // ---- 4b. 全树置位遍（S / SL 置位与复位表 / SD / DS 到点）----
+    for (Unit& u : units) {
+        const SfcChart& ch = *u.ch;
         for (const auto& s : ch.steps) {
-            for (const auto& as : s.actions) {
+            for (size_t ai = 0; ai < s.actions.size(); ++ai) {
+                const auto& as = s.actions[ai];
                 const auto it = actionCanon.find(ToLowerCopy(as.action));
                 if (it == actionCanon.end()) continue;  // 校验已拦截
                 const std::string flag = rootPre + "_s_" + it->second;
+                const std::string ssrc = unitSlot(u, "ssrc", it->second, s.name, ai);
                 const std::string q = as.qualifier;
                 if (q == "S") {
                     Emit(kIfBitSet, xVarOf(u, s.name));
                     Emit(kSetBit, flag);
+                    Emit(kSetBit, ssrc);
                     Emit(kEndIf);
                 } else if (q == "SL") {
                     // 激活沿置位存储 + 起复位表：t 后自动复位
-                    const std::string rrt = unitSlot(u, "rrt", it->second, s.name);
+                    const std::string rrt = unitSlot(u, "rrt", it->second, s.name, ai);
                     Emit(kIfBitSet, unitEdgeOf(u, s.name, true));
                     Emit(kSetBit, flag);
+                    Emit(kSetBit, ssrc);
                     Emit(kVarToVar, rrt, now);
-                    Emit(kAdd, rrt, rrt, unitSlot(u, "at", it->second, s.name));
-                    Emit(kVarToLit, unitSlot(u, "rrton", it->second, s.name), "", "", 1);
+                    Emit(kAdd, rrt, rrt, unitSlot(u, "at", it->second, s.name, ai));
+                    Emit(kVarToLit, unitSlot(u, "rrton", it->second, s.name, ai), "", "", 1);
                     Emit(kEndIf);
                 } else if (q == "SD" || q == "DS") {
-                    const std::string on = unitSlot(u, "srton", it->second, s.name);
+                    const std::string on = unitSlot(u, "srton", it->second, s.name, ai);
                     Emit(kIfBitSet, on);
-                    Emit(kIfVarGrtVar, unitSlot(u, "srt", it->second, s.name), now);
+                    Emit(kIfVarGrtVar, unitSlot(u, "srt", it->second, s.name, ai), now);
                     Emit(kElse);  // 到点：置位存储 + 收表（只置位一次）
                     Emit(kSetBit, flag);
+                    Emit(kSetBit, ssrc);
                     Emit(kVarToLit, on, "", "", 0);
                     Emit(kEndIf);
                     Emit(kEndIf);
                 }
             }
         }
+    }
 
-        // ---- 4c. 复位遍（R / SL 到点复位）—— 置于置位遍之后：同拍冲突 R 优先 ----
+    // ---- 4c. 全树复位遍（R / SL 到点复位）—— 置于全树置位遍之后：跨宏步边界同样 R 优先 ----
+    auto emitClearActionStoredSources = [&](const std::string& canonAct) {
+        for (Unit& ru : units) {
+            for (const auto& rs : ru.ch->steps) {
+                for (size_t rai = 0; rai < rs.actions.size(); ++rai) {
+                    const auto& ras = rs.actions[rai];
+                    const auto rit = actionCanon.find(ToLowerCopy(ras.action));
+                    if (rit == actionCanon.end() || rit->second != canonAct) continue;
+                    if (ras.qualifier == "S" || ras.qualifier == "SD" ||
+                        ras.qualifier == "DS" || ras.qualifier == "SL") {
+                        Emit(kVarToLit, unitSlot(ru, "ssrc", canonAct, rs.name, rai), "", "", 0);
+                    }
+                }
+            }
+        }
+    };
+    for (Unit& u : units) {
+        const SfcChart& ch = *u.ch;
         for (const auto& s : ch.steps) {
-            for (const auto& as : s.actions) {
+            for (size_t ai = 0; ai < s.actions.size(); ++ai) {
+                const auto& as = s.actions[ai];
                 const auto it = actionCanon.find(ToLowerCopy(as.action));
                 if (it == actionCanon.end()) continue;  // 校验已拦截
                 const std::string flag = rootPre + "_s_" + it->second;
@@ -1526,47 +1611,61 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 if (q == "R") {
                     Emit(kIfBitSet, xVarOf(u, s.name));
                     Emit(kClearBit, flag);
-                    // IEC 61131-3：R 复位不仅清存储位，也取消同动作挂起的 SD/DS/SL 定时器
-                    for (const auto& rs : ch.steps) {
-                        for (const auto& ras : rs.actions) {
-                            const auto rit = actionCanon.find(ToLowerCopy(ras.action));
-                            if (rit == actionCanon.end() || rit->second != it->second) continue;
-                            if (ras.qualifier == "SD" || ras.qualifier == "DS") {
-                                Emit(kVarToLit, unitSlot(u, "srton", it->second, rs.name), "", "", 0);
-                            } else if (ras.qualifier == "SL") {
-                                Emit(kVarToLit, unitSlot(u, "rrton", it->second, rs.name), "", "", 0);
+                    emitClearActionStoredSources(it->second);
+                    // IEC 61131-3：R 复位不仅清存储位，也取消同动作挂起的 SD/DS/SL 定时器（跨全部单元）
+                    for (Unit& ru : units) {
+                        for (const auto& rs : ru.ch->steps) {
+                            for (size_t rai = 0; rai < rs.actions.size(); ++rai) {
+                                const auto& ras = rs.actions[rai];
+                                const auto rit = actionCanon.find(ToLowerCopy(ras.action));
+                                if (rit == actionCanon.end() || rit->second != it->second) continue;
+                                if (ras.qualifier == "SD" || ras.qualifier == "DS") {
+                                    Emit(kVarToLit, unitSlot(ru, "srton", it->second, rs.name, rai),
+                                         "", "", 0);
+                                } else if (ras.qualifier == "SL") {
+                                    Emit(kVarToLit, unitSlot(ru, "rrton", it->second, rs.name, rai),
+                                         "", "", 0);
+                                }
                             }
                         }
                     }
                     Emit(kEndIf);
                 } else if (q == "SL") {
-                    const std::string on = unitSlot(u, "rrton", it->second, s.name);
+                    const std::string on = unitSlot(u, "rrton", it->second, s.name, ai);
                     Emit(kIfBitSet, on);
-                    Emit(kIfVarGrtVar, unitSlot(u, "rrt", it->second, s.name), now);
+                    Emit(kIfVarGrtVar, unitSlot(u, "rrt", it->second, s.name, ai), now);
                     Emit(kElse);  // t 到：自动复位（之后可再被 S/SL 置位）
                     Emit(kClearBit, flag);
+                    emitClearActionStoredSources(it->second);
                     Emit(kVarToLit, on, "", "", 0);
                     Emit(kEndIf);
                     Emit(kEndIf);
                 }
             }
         }
+    }
 
-        // ---- 4d. DS 离开沿撤表 ----
-        // 放在到点判定之后：同一拍既到点又离开时，参考的实现次序（周期头先减定时器、
-        // 关联段再撤）是到点为先。撤表只停掉未到点的计时，已置位的存储不受影响。
+    // ---- 4d. 全树 DS 离开沿撤表 ----
+    // 放在到点判定之后：同一拍既到点又离开时，参考的实现次序（周期头先减定时器、
+    // 关联段再撤）是到点为先。撤表只停掉未到点的计时，已置位的存储不受影响。
+    for (Unit& u : units) {
+        const SfcChart& ch = *u.ch;
         for (const auto& s : ch.steps) {
-            for (const auto& as : s.actions) {
+            for (size_t ai = 0; ai < s.actions.size(); ++ai) {
+                const auto& as = s.actions[ai];
                 if (as.qualifier != "DS") continue;
                 const auto it = actionCanon.find(ToLowerCopy(as.action));
                 if (it == actionCanon.end()) continue;  // 校验已拦截
                 Emit(kIfBitSet, unitEdgeOf(u, s.name, false));
-                Emit(kVarToLit, unitSlot(u, "srton", it->second, s.name), "", "", 0);
+                Emit(kVarToLit, unitSlot(u, "srton", it->second, s.name, ai), "", "", 0);
                 Emit(kEndIf);
             }
         }
+    }
 
-        // ---- 4e. 步超时监视 ----
+    // ---- 4e. 步超时监视 ----
+    for (Unit& u : units) {
+        const SfcChart& ch = *u.ch;
         // 限值每拍取一次（字面量写进槽；变量按声明名读，与动作时间同口径）；
         // 监视位 = X AND T >= lim：到点写 1，未到/失活写 0。timeoutFlag 是工程
         // 变量（不是内部量），每拍都写 —— 步离开、重启都会回到 0。
@@ -1668,16 +1767,31 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         // 存储标志按根前缀发射（跨层共享一份），因而命名不随单元走。
         for (Unit& u : units) {
             for (const auto& s : u.ch->steps) {
-                for (const auto& as : s.actions) {
+                for (size_t ai = 0; ai < s.actions.size(); ++ai) {
+                    const auto& as = s.actions[ai];
                     if (!IEquals(as.action, a.name.c_str())) continue;
                     if (bodyUnit == nullptr) {
                         bodyUnit = &u;
                         firstElem = u.hostElem.empty() ? s.id : u.hostElem;
                     }
                     const std::string q = as.qualifier;
+                    // R 仅负责复位存储与取消定时器，不作为动作执行贡献源，也不用 flag 驱动自身指示器
+                    if (q == "R") {
+                        for (const auto& ind : as.indicators) {
+                            std::string indName = ind;
+                            for (const auto& n : externalVars)
+                                if (IEquals(n, ind.c_str())) { indName = n; break; }
+                            Emit(kVarToLit, indName, "", "", 0);
+                        }
+                        continue;
+                    }
                     std::string cv;   // 本条挂接的贡献（含互锁）
-                    if (q == "S" || q == "R" || q == "SD" || q == "DS" || q == "SL") {
-                        cv = flag;
+                    if (q == "S" || q == "SD" || q == "DS" || q == "SL") {
+                        // 仅当本条挂接曾触发存储（ssrc=1）且存储标志仍为真时才贡献，
+                        // 避免从未触发的非激活步 S 挂接绕过其他步的互锁保护。
+                        const std::string scv = unitSlot(u, "scv", a.name, s.name, ai);
+                        Emit(kAnd, scv, flag, unitSlot(u, "ssrc", a.name, s.name, ai));
+                        cv = scv;
                     } else if (q == "P" || q == "P1") {
                         cv = unitEdgeOf(u, s.name, true);   // 激活沿一次
                     } else if (q == "P0") {
@@ -1686,9 +1800,9 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                         // L：X AND elapsed < 时间；D：X AND elapsed >= 时间
                         //（参考的 __time_cmp(T.value, t) 同序：比较的两个操作数
                         // 一个来自步、一个每周期现取）
-                        const std::string atv = unitSlot(u, "at", a.name, s.name);
-                        const std::string el = unitSlot(u, "el", a.name, s.name);
-                        const std::string qv = unitSlot(u, "q", a.name, s.name);
+                        const std::string atv = unitSlot(u, "at", a.name, s.name, ai);
+                        const std::string el = unitSlot(u, "el", a.name, s.name, ai);
+                        const std::string qv = unitSlot(u, "q", a.name, s.name, ai);
                         Emit(kVarToVar, el, now);
                         Emit(kSub, el, el, u.pre + "_t0_" + s.name);
                         Emit(kVarToLit, qv, "", "", 0);
@@ -1709,7 +1823,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                     // 槽，贡献改为 cv AND 互锁 —— 只闸体的执行与指示器，不碰 4b/4c
                     // 已按限定符发射的存储置位/复位（存储语义与互锁正交）。
                     if (!TrimCopy(as.interlock).empty()) {
-                        const std::string ilv = u.pre + "_il_" + a.name + "_" + s.name;
+                        const std::string ilv = unitSlot(u, "il", a.name, s.name, ai);
                         const std::string plain =
                             "sfc_" + u.namePre + "_il_" + a.name + "_" + std::to_string(ilSeq);
                         u.ext.push_back(plain);
@@ -1728,7 +1842,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                             return fail();
                         RebaseFragment(ilbody, static_cast<long long>(ops.size()));
                         ops.insert(ops.end(), ilbody.begin(), ilbody.end());
-                        const std::string icv = u.pre + "_icv_" + a.name + "_" + s.name;
+                        const std::string icv = unitSlot(u, "icv", a.name, s.name, ai);
                         Emit(kVarToVar, icv, cv);
                         Emit(kAnd, icv, icv, ilv);
                         cv = icv;

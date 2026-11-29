@@ -1813,13 +1813,14 @@ private:
             return;
         }
         if (l.IsReal() || r.IsReal()) {
+            if (op == kMod)
+                FailAt(line_, o.col, "MOD 不支持实型（REAL/LREAL）操作数（IEC 61131-3 仅允许整数）");
             const std::string a = RealizeAcc();
             const std::string b = RealName(o);
             const int fop = op == kAdd ? kFAdd
                            : op == kSub ? kFSub
                            : op == kMul ? kFMul
-                           : op == kDiv ? kFDiv
-                                        : kFMod;
+                                        : kFDiv;
             Emit(fop, Acc(), a, b);
             accType_[depth_] = RealType();
             return;

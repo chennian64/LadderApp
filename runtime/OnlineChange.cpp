@@ -62,11 +62,23 @@ std::map<std::string, std::string> RuntimeEngine::VarTypesSnapshot() const
     return varTypes_;
 }
 
-const std::map<std::string, std::string>& RuntimeEngine::ExportVarTypes() const
+std::vector<ScheduledTask> RuntimeEngine::ScheduleSnapshot() const
+{
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    return schedTasks_;
+}
+
+std::string RuntimeEngine::ProjectPathSnapshot() const
+{
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    return projectPath_;
+}
+
+std::map<std::string, std::string> RuntimeEngine::ExportVarTypes() const
 {
     // 懒算：绝大多数工程没配符号表（exclude 为空），这里就是 varTypes_ 的一份拷贝，
     // 但调用点只有 OPC UA 建地址空间那一处（起服务时一次），代价可忽略。
-    // 锁内算：OnlineChange 会在锁内换掉 project_ 与 varTypes_，两表要对齐取。
+    // 锁内算并按值返回，消除释放 varsMtx_ 后悬垂引用与并发重建竞态。
     std::lock_guard<std::mutex> lk(varsMtx_);
     if (!exportTypesDirty_) return exportTypes_;
     exportTypes_.clear();
@@ -124,7 +136,7 @@ int RuntimeEngine::OnlineChange(const std::string& projectText,
     }
 
     RuntimeEngine staging;  // 只编译：不接 IO/EtherCAT/网络驱动，不起扫描线程
-    const std::string includeDir = DirOf(projectPath_);
+    const std::string includeDir = DirOf(ProjectPathSnapshot());
     const int rc = staging.LoadAndCompile(tmpPath.string(), includeDir, /*skipNetwork*/ true);
     std::error_code ec;
     std::filesystem::remove(tmpPath, ec);
@@ -146,8 +158,9 @@ int RuntimeEngine::OnlineChange(const std::string& projectText,
     const auto tCompiled = std::chrono::steady_clock::now();
 
     // 组态一致性：逐段比较 JSON。不一致 => 只能完整下载（停机重装）。
+    // 使用 ProjectSnapshot() 避免在锁外直接读运行中的 project_。
     const auto newCfg = ConfigSections(staging.Project());
-    const auto curCfg = ConfigSections(Project());
+    const auto curCfg = ConfigSections(ProjectSnapshot());
     if (newCfg != curCfg) {
         std::string changed;
         for (const char* k : kConfigKeys)
@@ -166,80 +179,151 @@ int RuntimeEngine::OnlineChange(const std::string& projectText,
     for (int i = 0; i < static_cast<int>(staging.interp_.SegmentCount()); ++i)
         segments.push_back(staging.interp_.SegmentOps(i));
 
-    // 新变量按新工程的初值落地（同名变量保留现值：不进这个循环）。
-    // RETAIN 只是在装载期"不覆盖已有值"，这里本来就是只在缺槽时才建，同一效果。
-    struct NewVar {
+    // 先在锁外从临时 staging 引擎收集全部候选槽、RETAIN 名单与 PERSISTENT 名单，
+    // 真正对比运行中 interp_.KnownVar(n) 必须移入 varsMtx_ 临界区内执行，避免数据竞争。
+    struct StagedVar {
         std::string name;
         IrValue value;
     };
-    std::vector<NewVar> newVars;
-    for (size_t i = 0; i < staging.interp_.VarSlotCount(); ++i) {
-        const std::string& n = staging.interp_.VarSlotName(i);
-        if (n.empty() || interp_.KnownVar(n)) continue;
-        newVars.push_back({n, staging.interp_.VarSlotValue(i)});
-    }
-
+    std::vector<StagedVar> stagedVars;
+    stagedVars.reserve(staging.interp_.VarSlotCount());
     std::vector<std::string> retains;
+    std::vector<std::string> persistents;
     for (size_t i = 0; i < staging.interp_.VarSlotCount(); ++i) {
         const std::string& n = staging.interp_.VarSlotName(i);
-        if (!n.empty() && staging.interp_.IsRetain(n)) retains.push_back(n);
+        if (n.empty()) continue;
+        stagedVars.push_back({n, staging.interp_.VarSlotValue(i)});
+        if (staging.interp_.IsRetain(n)) retains.push_back(n);
+        if (staging.interp_.IsPersistent(n)) persistents.push_back(n);
     }
 
-    // 组态段按拒绝规则已判定一致，代码段（pous/全局/TYPE/库台账）随新工程换掉：
-    // 扫描路径不读这些段（它只读 ethercat/io/memory/tasks），服务线程改走
-    // ProjectSnapshot()/VarTypesSnapshot() 拿锁内拷贝，所以这里可以安全赋值。
     ProjectDoc newDoc = staging.Project();
-    newDoc.ethercat = project_.ethercat;  // 组态段保留当前对象（读路径不换对象）
-    newDoc.io = project_.io;
-    newDoc.network = project_.network;
-    newDoc.memory = project_.memory;
-    newDoc.tasks = project_.tasks;
-    newDoc.configText = project_.configText;
+    const std::vector<ScheduledTask> stagedSched = staging.Schedule();
+    const auto stagedVarTypes = staging.VarTypes();
+    const auto stagedTypes = staging.Types();
+    const auto stagedColdValues = staging.ColdStartValues();
 
+    const bool wasDebugPaused = debugPaused_.load(std::memory_order_relaxed);
+    std::size_t addedVars = 0;
     {
+        // 与扫描线程的整拍执行互斥：只拿 varsMtx_ 挡不住 DoScanCycle 在临界区外
+        // 的那几段（ExecuteActions / PumpMotion / PersistRetainIfDue 直接读 project_），
+        // 换入瞬间的 std::string/vector 重写就会与它们撞上。锁序与 LoadAndCompile /
+        // ScanLoop 一致（先 scanExecMtx_ 再 varsMtx_），不会形成环。
+        std::lock_guard<std::mutex> scanLk(scanExecMtx_);
         std::lock_guard<std::mutex> lk(varsMtx_);
-        Log("在线修改: 换入 " + std::to_string(segments.size()) + " 个执行段、" +
-            std::to_string(newVars.size()) + " 个新变量（同名变量保留现值，强制表保留）");
+        // 组态段在锁内保留当前运行对象，避免无锁读 project_
+        newDoc.ethercat = project_.ethercat;
+        newDoc.io = project_.io;
+        newDoc.network = project_.network;
+        newDoc.memory = project_.memory;
+        newDoc.tasks = project_.tasks;
+        newDoc.configText = project_.configText;
+
         interp_.SetSegments(std::move(segments));
-        for (const auto& v : newVars) {
-            if (v.value.IsStr()) interp_.SetStr(v.name, v.value.AsStr(), 0);
-            else if (v.value.IsReal()) interp_.SetReal(v.name, v.value.AsReal());
-            else interp_.SetVar(v.name, v.value.AsInt());
+        // 段集合换了：断点按 (段, pc) 下标存，段序或指令位置一变就落到别的指令上。
+        // 与 DebugDisable 同口径整批清掉；暂停位置同样作废（否则 Continue 会从一段
+        // 已经不存在的 pc 续跑）。
+        interp_.ClearBreakpoints();
+        debugBps_.clear();
+        debugPaused_.store(false, std::memory_order_relaxed);
+        for (const auto& v : stagedVars) {
+            const auto newTypeIt = stagedVarTypes.find(v.name);
+            const std::string newType =
+                newTypeIt != stagedVarTypes.end() ? newTypeIt->second : std::string();
+            const long long strAux = StrAuxForType(newType);
+            if (!interp_.KnownVar(v.name)) {
+                if (v.value.IsStr()) interp_.SetStr(v.name, v.value.AsStr(), strAux);
+                else if (v.value.IsReal()) interp_.SetReal(v.name, v.value.AsReal());
+                else interp_.SetVar(v.name, v.value.AsInt());
+                ++addedVars;
+            } else {
+                const auto oldTypeIt = varTypes_.find(v.name);
+                if (oldTypeIt != varTypes_.end() && newTypeIt != stagedVarTypes.end() &&
+                    oldTypeIt->second != newTypeIt->second) {
+                    interp_.ReleaseForce(v.name);
+                    if (v.value.IsStr()) interp_.SetStr(v.name, v.value.AsStr(), strAux);
+                    else if (v.value.IsReal()) interp_.SetReal(v.name, v.value.AsReal());
+                    else interp_.SetVar(v.name, v.value.AsInt());
+                    note("变量 '" + v.name + "' 类型由 " + oldTypeIt->second + " 变更为 " +
+                         newTypeIt->second + "，已按新类型重置槽位并撤除旧强制");
+                }
+            }
+        }
+        // 清理已不存在于新 varTypes_ 的强制项（保留裸直接地址）
+        for (const auto& fk : interp_.Forces()) {
+            if (stagedVarTypes.find(fk.first) == stagedVarTypes.end() &&
+                !interp_.IsDirectName(fk.first)) {
+                interp_.ReleaseForce(fk.first);
+            }
         }
         interp_.SetRetainVars(retains);
+        interp_.SetPersistentVars(persistents);
         // 调度表整表替换（BuildSchedule 的产物：同样的任务段分配）。运行期字段
         // （nextDueUs/lastWarnUs/inError/stopped）不该继承 —— 换入即按新程序重来，
         // watchdog/ERROR 判定从下一拍开始重新累计。
-        const std::vector<ScheduledTask> staged = staging.Schedule();
-        schedTasks_ = staged;
-        taskScheduled_ = !staged.empty();
+        schedTasks_ = stagedSched;
+        // 判据是"工程里有没有任务表"，不是"排出来几条"：任务表存在却一条都没排成
+        // 时为空表示"什么都不执行"（与 BuildSchedule 同口径），而不是回退成整段全跑。
+        taskScheduled_ = !newDoc.tasks.empty();
         for (auto& t : schedTasks_) {
             t.nextDueUs = 0;
             t.lastWarnUs = 0;
             t.inError = false;
             t.stopped = false;
         }
+        errBits_.store(0, std::memory_order_relaxed);
+        stopBits_.store(0, std::memory_order_relaxed);
+        reqStop_.store(0, std::memory_order_relaxed);
+        reqStart_.store(0, std::memory_order_relaxed);
+        reqReset_.store(0, std::memory_order_relaxed);
         // 任务下标可能变了（换序/增删）：Trace 的"名字 -> 下标"必须重算，否则绑定会
         // 悄悄指向别的任务，采出来的频率对不上还不报错。
         ResolveTraceTasks();
-        varTypes_ = staging.VarTypes();
+        varTypes_ = stagedVarTypes;
+        types_ = stagedTypes;
         project_ = std::move(newDoc);
+        bootProjectText_ = projectText;
+        coldValues_ = stagedColdValues;
+        auto makeDeclInit = [](const VarDecl& v) -> IrValue {
+            std::string up;
+            for (char c : v.type)
+                up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            if (up == "REAL" || up == "LREAL")
+                return IrValue::FromReal(static_cast<double>(v.init));
+            if (up.rfind("STRING", 0) == 0 || up.rfind("WSTRING", 0) == 0 ||
+                up.rfind("CHAR", 0) == 0 || up.rfind("WCHAR", 0) == 0)
+                return IrValue::FromStr(std::string());
+            return IrValue(v.init);
+        };
+        declInit_.clear();
+        for (const auto& v : project_.globals) declInit_[v.name] = makeDeclInit(v);
+        for (const auto& p : project_.pous)
+            for (const auto& v : p.vars) declInit_[v.name] = makeDeclInit(v);
         // Alarm definitions travel with the project: an online change may add,
         // rename or retune alarms. Reconfiguring resets their runtime state (the
         // old names no longer exist), which is the same contract as a full load.
         alarms_.Configure(project_.alarms);
         exportTypesDirty_ = true;  // 两表都换了，导出集跟着作废
+        loadGen_.fetch_add(1, std::memory_order_release);  // 通知协议层（Modbus/OPC UA）刷新映射
         // 段集合换了，原生产物（IR -> C -> 机器码）作废：先退回解释器。
         // 原生默认关闭（LADDERAPP_IRNATIVE=1 才启用），这里不重新编译，避免把
         // C 编译器的秒级耗时带进临界区。
-        nativeReady_ = false;
+        nativeReady_.store(false, std::memory_order_release);
         native_.Unload();
         if (switchMs != nullptr)
             *switchMs = std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - tCompiled)
                             .count();
     }
-    Log("在线修改: 换入完成（编译在锁外完成，程序未停机）");
+    Log("在线修改: 换入 " + std::to_string(interp_.SegmentCount()) + " 个执行段、" +
+        std::to_string(addedVars) + " 个新变量（同名变量保留现值，强制表保留，程序未停机）");
+    if (wasDebugPaused) {
+        // 断点已经全清，再停在"调试暂停"里就没人来叫醒它了（扫描线程在 Paused 态
+        // 根本不进周期）。继续跑，与本函数"停机重装才需要停机"的承诺一致。
+        SetState(RunState::Running);
+        Log("在线修改: 断点已清、调试暂停解除，程序继续运行");
+    }
     return 0;
 }
 

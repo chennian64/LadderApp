@@ -31,6 +31,7 @@ enum {
     E_RANGE = 0x3c, E_SERVO_MOVE = 0x3d, E_SERVO_HOME = 0x3e, E_SERVO_ENABLE = 0x3f,
     E_SERVO_JOG = 0x40, E_SERVO_STOP = 0x41, E_ST_CALL = 0x42, E_RS = 0x43,
     E_JMP = 0x44, E_LBL = 0x45, E_RET = 0x46,
+    E_CONV = 0x47, E_EXEC = 0x48,
     E_PLACEHOLDER = 0x01,
 };
 
@@ -88,6 +89,8 @@ const char* BoxKeyOf(int t) {
     case E_RS: return "Rs";
     case E_OSR: case E_OSF: return "OneShot";
     case E_MOVE: return "Move";
+    case E_CONV: return "Conv";
+    case E_EXEC: return "Exec";
     case E_ADD: case E_SUB: case E_MUL: case E_DIV: case E_MOD:
     case E_SHL: case E_SHR: case E_ROL: case E_ROR:
     case E_AND: case E_OR: case E_XOR: case E_NOT: case E_NEG:
@@ -154,6 +157,14 @@ std::vector<Pin> BoxPins(int t, const json& leaf) {
     case E_MOVE:
         ins = {{"EN", false, true}, {"IN", false, false}};
         outs = {{"ENO", true, true}, {"OUT", true, false}};
+        break;
+    case E_CONV:
+        ins = {{"EN", false, true}, {"IN", false, false}};
+        outs = {{"ENO", true, true}, {"OUT", true, false}};
+        break;
+    case E_EXEC:
+        ins = {{"EN", false, true}};
+        outs = {{"ENO", true, true}};
         break;
     case E_RES:
         ins = {{"EN", false, true}, {"VAR", false, false}};
@@ -270,7 +281,8 @@ const char* BoxTypeName(int t) {
     case E_SERVO_ENABLE: return "SERVO_ENABLE";
     case E_SERVO_JOG: return "SERVO_JOG";
     case E_SERVO_STOP: return "SERVO_STOP";
-    default: return "";     // ST_CALL：typeName 用被调 POU 名（见 EmitBlock）
+    case E_EXEC: return "EXECUTE";
+    default: return "";     // ST_CALL/CONV：typeName 由 EmitBlock 动态拼接
     }
 }
 int BoxTypeFromName(const std::string& n) {
@@ -313,6 +325,8 @@ int BoxTypeFromName(const std::string& n) {
     if (n == "SERVO_ENABLE") return E_SERVO_ENABLE;
     if (n == "SERVO_JOG") return E_SERVO_JOG;
     if (n == "SERVO_STOP") return E_SERVO_STOP;
+    if (n == "EXECUTE" || n == "EXEC") return E_EXEC;
+    if (n == "CONV") return E_CONV;
     return -1;
 }
 bool IsBox(int t) {
@@ -336,10 +350,12 @@ bool IsSink(int t) { return t == E_JMP || t == E_RET; }
 std::string OutPinText(int t, const json& leaf, const char* pin) {
     if (pin == nullptr) return {};
     const std::string p(pin);
-    if (p != "OUT") return {};
     const json& body = Obj(leaf, BoxKeyOf(t));
+    if (t == E_RS && p == "Q") return S(body, "Q");
+    if (p != "OUT") return {};
     switch (t) {
     case E_MOVE: return S(body, "Dest");
+    case E_CONV: return S(body, "Out");
     case E_ADD: case E_SUB: case E_MUL: case E_DIV: case E_MOD:
     case E_SHL: case E_SHR: case E_ROL: case E_ROR:
     case E_AND: case E_OR: case E_XOR: case E_NOT: case E_NEG:
@@ -348,10 +364,12 @@ std::string OutPinText(int t, const json& leaf, const char* pin) {
     default: return {};
     }
 }
-// 反过来：哪些盒的 OUT 脚吃 <outVariable> 的表达式写回 Dest。
+// 反过来：哪些盒的 OUT/Q 脚吃 <outVariable> 的表达式写回目标字段。
 bool BoxTakesDest(int t) {
     switch (t) {
     case E_MOVE:
+    case E_CONV:
+    case E_RS:
     case E_ADD: case E_SUB: case E_MUL: case E_DIV: case E_MOD:
     case E_SHL: case E_SHR: case E_ROL: case E_ROR:
     case E_AND: case E_OR: case E_XOR: case E_NOT: case E_NEG:
@@ -390,11 +408,13 @@ std::string PinText(int t, const json& leaf, int i) {
     }
     case E_RS: {
         const bool noEN = B(body, "NoEN");
-        if (i == (noEN ? 1 : 1)) return S(body, "Set");
-        if (i == (noEN ? 2 : 2)) return S(body, "Reset");
+        if (noEN) return (i == 1) ? S(body, "Reset") : std::string();
+        if (i == 1) return S(body, "Set");
+        if (i == 2) return S(body, "Reset");
         return {};
     }
     case E_MOVE: return i == 1 ? S(body, "Src") : std::string();
+    case E_CONV: return i == 1 ? S(body, "In") : std::string();
     case E_RES:  return i == 1 ? S(body, "Name") : std::string();
     case E_SHIFT: {
         if (i != 1) return {};
@@ -461,10 +481,20 @@ json BoxExt(int t, const json& leaf, const std::vector<std::string>& fedPins) {
             e["Mapping"] = S(body, "Mapping");
     } else if (t == E_SHIFT) {
         if (body.contains("Stages")) e["Stages"] = I(body, "Stages", 0);
+    } else if (t == E_CONV) {
+        if (!S(body, "Src").empty()) e["ConvSrc"] = S(body, "Src");
+        if (!S(body, "Dst").empty()) e["ConvDst"] = S(body, "Dst");
+    } else if (t == E_EXEC) {
+        if (body.contains("Code")) e["Code"] = S(body, "Code");
     }
-    // RS 无 EN 摆法：SET 既是能量脚又可能留有实参文本，实参没处放，记进扩展
-    if (t == E_RS && B(body, "NoEN") && !S(body, "Set").empty())
-        e["SetText"] = S(body, "Set");
+    // RS 无 EN 摆法：SET 既是能量脚又可能留有实参文本，实参没处放，记进扩展；
+    // Q 在 noEN=1 时也是能量出脚（不发 outVariable），同时在扩展中保留以便无损往返。
+    if (t == E_RS) {
+        if (B(body, "NoEN") && !S(body, "Set").empty())
+            e["SetText"] = S(body, "Set");
+        if (!S(body, "Q").empty())
+            e["Q"] = S(body, "Q");
+    }
     // 被支路喂着的引脚：实参字段是空的，记下"这个引脚是连线喂的"
     if (!fedPins.empty()) e["FedPins"] = fedPins;
     (void)t;
@@ -695,6 +725,9 @@ EmitOut EmitBlock(Ctx& c, const json& leaf, const std::vector<Src>& src, int col
             c.res.warnings.push_back("ST 调用盒没有指定被调 POU（StCall.Pou），未导出");
             return out;
         }
+    } else if (t == E_CONV) {
+        const std::string cs = S(body, "Src"), cd = S(body, "Dst");
+        typeName = (!cs.empty() && !cd.empty()) ? (cs + "_TO_" + cd) : "CONV";
     } else {
         instName = S(body, "Name");
     }
@@ -739,8 +772,18 @@ EmitOut EmitBlock(Ctx& c, const json& leaf, const std::vector<Src>& src, int col
             }
         } else {
             const std::string txt = PinText(t, leaf, inIdx);
-            if (!txt.empty()) c.w.Leaf("expression", txt);
-            else if (feeds != nullptr && feeds->count(p.name)) fedPins.push_back(p.name);
+            bool emittedFeed = false;
+            if (feeds != nullptr) {
+                const auto it = feeds->find(p.name);
+                if (it != feeds->end()) {
+                    fedPins.push_back(p.name);
+                    if (!it->second.empty()) {
+                        emitCons(it->second);
+                        emittedFeed = true;
+                    }
+                }
+            }
+            if (!emittedFeed && !txt.empty()) c.w.Leaf("expression", txt);
         }
         c.w.Close();   // connectionPointIn
         c.w.Close();   // variable
@@ -862,28 +905,22 @@ EmitOut EmitNode(Ctx& c, const json& node, const std::vector<Src>& src, int col,
                 power.insert(power.end(), br.outs.begin(), br.outs.end());
             rrow += std::max(1, br.rows);
         }
-        if (boxIdx < 0) {
-            // 没有盒：纯并联，各路输出一起汇给后继
+        if (!fed) {
+            // 非喂养并联（无盒或有盒但不喂养）：循环内已导出全部支路，合并输出给后继
             out.outs = power;
         } else {
             // 喂养并联：盒的功率入线取自并联入线（支路只喂引脚）
-            EmitOut bo = EmitBlock(c, leafs[boxIdx], src, col + maxCols, row,
-                                   fed ? &feeds : nullptr);
+            EmitOut bo = EmitBlock(c, leafs[boxIdx], src, col + maxCols, row, &feeds);
             childSkels[boxIdx] = bo.skel;
             maxCols += bo.cols;
-            if (fed) {
-                out.outs = bo.outs;
-                // 未登记的支路输出没人接：它们本应喂某个引脚，说明 Feed 记录不全
-                for (std::size_t k = 0; k < leafs.size(); ++k) {
-                    if (static_cast<int>(k) == boxIdx) continue;
-                    if (k >= feed.size() || S(feed[k], "Pin").empty())
-                        c.res.warnings.push_back(
-                            "并联支路没有对应的引脚喂送记录（Feed 缺项），"
-                            "该支路与下游的连接已丢失");
-                }
-            } else {
-                power.push_back(bo.outs.front());
-                out.outs = power;
+            out.outs = bo.outs;
+            // 未登记的支路输出没人接：它们本应喂某个引脚，说明 Feed 记录不全
+            for (std::size_t k = 0; k < leafs.size(); ++k) {
+                if (static_cast<int>(k) == boxIdx) continue;
+                if (k >= feed.size() || S(feed[k], "Pin").empty())
+                    c.res.warnings.push_back(
+                        "并联支路没有对应的引脚喂送记录（Feed 缺项），"
+                        "该支路与下游的连接已丢失");
             }
         }
         out.cols = maxCols;
@@ -982,7 +1019,7 @@ bool ParseLL(const std::string& s, long long& out) {
         std::size_t p = 0;
         out = std::stoll(s, &p);
         return p == s.size();
-    } catch (...) {
+    } catch (const std::exception&) {
         return false;
     }
 }
@@ -1036,7 +1073,7 @@ bool ReadElemExt(const Node& el, json& out) {
             try {
                 out = json::parse(d->text);
                 return out.is_object();
-            } catch (...) { return false; }
+            } catch (const json::exception&) { return false; }
         }
     return false;
 }
@@ -1080,6 +1117,9 @@ bool SetBoxPin(int t, json& body, std::string pin, const std::string& text) {
     case E_MOVE:
         if (pin == "IN") { body["Src"] = text; return true; }
         return false;
+    case E_CONV:
+        if (pin == "IN") { body["In"] = text; return true; }
+        return false;
     case E_RES:
         if (pin == "VAR") { body["Name"] = text; return true; }
         return false;
@@ -1096,7 +1136,7 @@ bool SetBoxPin(int t, json& body, std::string pin, const std::string& text) {
             const long long lo = std::stoll(rng.substr(0, dd));
             const long long hi = std::stoll(rng.substr(dd + 2));
             if (hi >= lo && lo == 0) body["Stages"] = static_cast<int>(hi + 1);
-        } catch (...) {}
+        } catch (const std::exception&) {}
         return true;
     }
     case E_LUT:
@@ -1151,7 +1191,24 @@ json BoxLeafFromBlock(const Node& b, PlcOpenResult& res) {
         res.warnings.push_back("<block> 缺 typeName 属性，已跳过");
         return json();
     }
+    json ext;
+    const bool haveExt = ReadElemExt(b, ext);
     int t = BoxTypeFromName(typeName);
+    if (t < 0 && haveExt && (ext.contains("ConvSrc") || ext.contains("ConvDst"))) {
+        t = E_CONV;
+    } else if (t < 0) {
+        const std::size_t toPos = typeName.find("_TO_");
+        if (toPos != std::string::npos && toPos > 0 && toPos + 4 < typeName.size()) {
+            static const std::set<std::string> kIecTypes = {
+                "BOOL", "BYTE", "WORD", "DWORD", "LWORD",
+                "SINT", "USINT", "INT", "UINT", "DINT", "UDINT", "LINT", "ULINT",
+                "REAL", "LREAL", "TIME", "STRING", "WSTRING"
+            };
+            const std::string s1 = typeName.substr(0, toPos);
+            const std::string s2 = typeName.substr(toPos + 4);
+            if (kIecTypes.count(s1) && kIecTypes.count(s2)) t = E_CONV;
+        }
+    }
     const bool stCall = (t < 0);
     if (stCall) t = E_ST_CALL;
     const char* key = BoxKeyOf(t);
@@ -1161,7 +1218,13 @@ json BoxLeafFromBlock(const Node& b, PlcOpenResult& res) {
         body["Pou"] = typeName;
         const std::string inst = b.Attr("instanceName");
         if (!inst.empty()) body["Instance"] = inst;
-    } else {
+    } else if (t == E_CONV) {
+        const std::size_t toPos = typeName.find("_TO_");
+        if (toPos != std::string::npos && toPos > 0 && toPos + 4 < typeName.size()) {
+            body["Src"] = typeName.substr(0, toPos);
+            body["Dst"] = typeName.substr(toPos + 4);
+        }
+    } else if (t != E_EXEC) {
         const std::string inst = b.Attr("instanceName");
         if (!inst.empty()) body["Name"] = inst;
     }
@@ -1183,8 +1246,7 @@ json BoxLeafFromBlock(const Node& b, PlcOpenResult& res) {
             ++order;
         }
     }
-    json ext;
-    if (ReadElemExt(b, ext)) {
+    if (haveExt) {
         if (ext.contains("NoEN")) body["NoEN"] = 1;
         if (ext.contains("FoldExtra")) body["FoldExtra"] = 1;
         if (ext.contains("EditAsString")) body["EditAsString"] = true;
@@ -1196,15 +1258,21 @@ json BoxLeafFromBlock(const Node& b, PlcOpenResult& res) {
         if (ext.contains("Mapping")) body["Mapping"] = ext["Mapping"].get<std::string>();
         if (ext.contains("Stages")) body["Stages"] = ext["Stages"].get<int>();
         if (ext.contains("SetText")) body["Set"] = ext["SetText"].get<std::string>();
+        if (ext.contains("Q")) body["Q"] = ext["Q"].get<std::string>();
+        if (ext.contains("ConvSrc")) body["Src"] = ext["ConvSrc"].get<std::string>();
+        if (ext.contains("ConvDst")) body["Dst"] = ext["ConvDst"].get<std::string>();
+        if (ext.contains("Code")) body["Code"] = ext["Code"].get<std::string>();
         if (ext.contains("FedPins") && ext["FedPins"].is_array())
             fedPins = ext["FedPins"].get<std::vector<std::string>>();
-        if (ext.contains("Breakpoint")) body["Breakpoint"] = 1;
-        if (ext.contains("BreakpointOff")) body["BreakpointOff"] = 1;
     }
     (void)fedPins;
     json leaf = json::object();
     leaf["Type"] = t;
     leaf[key] = body;
+    if (haveExt) {
+        if (ext.value("Breakpoint", false)) leaf["Breakpoint"] = 1;
+        if (ext.value("BreakpointOff", false)) leaf["BreakpointOff"] = 1;
+    }
     return leaf;
 }
 
@@ -1474,7 +1542,7 @@ bool ReadBodyExt(const Node& body, json& out) {
             try {
                 out = json::parse(d->text);
                 return out.is_object();
-            } catch (...) { return false; }
+            } catch (const json::exception&) { return false; }
         }
     return false;
 }
@@ -1544,8 +1612,8 @@ bool ReadLdBody(const Node& body, nlohmann::json& ladder, PlcOpenResult& res) {
                                        "输出脚赋值，目标表达式 \"" + dest + "\" 已丢失");
             continue;
         }
-        if (e.inFormal.front() != "OUT") {
-            res.warnings.push_back("<outVariable> 接的不是盒的 OUT 脚（formalParameter=\""
+        if (e.inFormal.front() != "OUT" && e.inFormal.front() != "Q") {
+            res.warnings.push_back("<outVariable> 接的不是盒的 OUT/Q 脚（formalParameter=\""
                                    + e.inFormal.front() +
                                    "\"），本 LD 模型不表达这种旁路，已跳过");
             continue;
@@ -1562,11 +1630,13 @@ bool ReadLdBody(const Node& body, nlohmann::json& ladder, PlcOpenResult& res) {
         if (!BoxTakesDest(t) || key == nullptr || *key == '\0') {
             if (!dest.empty())
                 res.warnings.push_back("<outVariable> 的源不是吃目标表达式的盒"
-                                       "（Math/Move/LookUpTable），表达式 \"" + dest +
+                                       "（Math/Move/Conv/RS/LookUpTable），表达式 \"" + dest +
                                        "\" 已丢失");
             continue;
         }
-        it->second[key]["Dest"] = dest;
+        if (t == E_CONV) it->second[key]["Out"] = dest;
+        else if (t == E_RS) it->second[key]["Q"] = dest;
+        else it->second[key]["Dest"] = dest;
     }
 
     // ---- 建 <梯级数组> ----

@@ -174,12 +174,25 @@ public:
     int SubmitSdoRead(std::uint32_t parameterNumber, bool asBool, ErrorId& err);
     int SubmitSdoWrite(std::uint32_t parameterNumber, double value,
                        bool asBool, ErrorId& err);
+    // 异步 SDO 票据接口（供 DeferredMotionBackend 锁外/后台线程执行 SDO 读写，避免阻塞扫描周期）：
+    // SubmitSdo*Async 仅登记票据（busy=true, donePulse=false），完成后由 CompleteSdoTicket 收口。
+    int SubmitSdoReadAsync(std::uint32_t parameterNumber, bool asBool, ErrorId& err);
+    int SubmitSdoWriteAsync(std::uint32_t parameterNumber, double value,
+                            bool asBool, ErrorId& err, std::int64_t* outRawValue = nullptr);
+    void CompleteSdoTicket(int ticket, bool ok, ErrorId err, std::int64_t value = 0);
 
     // ---- 回零异步完成（真实后端）；无后端时 Update 内立即完成 ----
     void NotifyHomingComplete(bool success, ErrorId e = ErrorId::None);
 
     // 真实驱动器反馈注入（每拍由 runtime 调；不调用则用理想指令轨迹作反馈）。
     void SetExternalFeedback(double posUnits, double velUnits);
+    // 可选跟随误差监控阈值（工程单位；<=0 表示关闭，默认 0）。
+    void SetMaxFollowingError(double maxErrUnits) {
+        config_.maxFollowingError = maxErrUnits > 0.0 ? maxErrUnits : 0.0;
+    }
+    double MaxFollowingError() const { return config_.maxFollowingError; }
+    // 轴故障进入入口（后端异步排水失败或驱动器报错时可直接触发安全停机与 ErrorDisabled）。
+    void EnterError(ErrorId e);
 
     // ---- 周期推进 ----
     void Update(double dt);
@@ -249,7 +262,7 @@ private:
     void StartQueued(const QueuedCmd& q);
     void AbortActive();                     // 中止在动+清空排队（脉冲）
     void AbortTicket(int ticket, ErrorId e);
-    void EnterError(ErrorId e);
+    bool DirectionAllowed(double dir) const;
     void FinalizeProbe(double posUnits);    // 探针触发收口（锁存+Done+可选制动）
     void ShiftCoordinates(double delta);
     void StartBraking(int ticket, bool isStop, double decel);

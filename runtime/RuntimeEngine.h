@@ -14,9 +14,11 @@
 #endif
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -278,7 +280,7 @@ public:
     // 掉电保存开关（DeviceSettings::powerFailSave 的真行为）：false = RAM（不落盘）。
     // periodMs = RETAIN 的自动落盘周期（0 = 只在显式保存与退出时写）。
     void SetRetainPersist(bool enable, long long periodMs = 5000);
-    bool RetainPersist() const { return retainPersist_; }
+    bool RetainPersist() const { return retainPersist_.load(std::memory_order_acquire); }
     // RETAIN 现值快照（只含登记进 RETAIN 名单的变量）
     std::map<std::string, IrValue> RetainSnapshot() const;
     // 回写保持值；只写当前存在的槽，返回实际写入条数
@@ -295,6 +297,8 @@ public:
     void RestoreAlarmHistory();
     void FlushAlarmHistory();
     void ClearAlarmHistory();
+    // 扫描周期尾专用：将待落盘报警事件拷贝投递至后台低优先级落盘线程，不阻塞扫描周期
+    void EnqueueAlarmHistoryFlush();
 
     // ---- 在线修改（CODESYS Online Change；LA1 0x0017 mode=change）----
     // 整包工程文本 -> 编译（锁外用临时引擎跑完整装载流程拿产物）-> 在 varsMtx_
@@ -500,6 +504,9 @@ public:
     // "换到一半"的状态；拷贝一份给外部读，扫描路径不读代码段所以零影响。
     ProjectDoc ProjectSnapshot() const;
     std::map<std::string, std::string> VarTypesSnapshot() const;
+    std::vector<ScheduledTask> ScheduleSnapshot() const;
+    std::string ProjectPathSnapshot() const;
+    static long long StrAuxForType(const std::string& typeName);
 
     // ---- 记忆区划分（对齐 CODESYS 的"编译 → 记忆区"）----
     // 装载期按 ProjectDoc::memory 给 %M/%I/%Q 定容，并扫描全部声明算出每区已用；
@@ -521,7 +528,7 @@ public:
     int SelfTest(const std::string& path);
 
     // ---- 在线监控（供编辑器等 UI 线程调用；与扫描线程互斥）----
-    bool Loaded() const { return loaded_; }
+    bool Loaded() const { return loaded_.load(std::memory_order_acquire); }
     // 变量快照（按名排序；扫描线程运行中调用安全——整周期持锁换取一致性）
     std::map<std::string, long long> VarsSnapshot();
     // 写变量（上位机 SetVars 服务用）：与扫描线程互斥；只写变量表中已存在的
@@ -595,6 +602,20 @@ public:
     // 变量值快照（带值形态 Int/Real/Str）：与 VarsSnapshot 同锁同语义，只是
     // 不把浮点/字符串压成整数视图 —— Modbus 读寄存器、OPC UA 读节点需要真实形态
     std::map<std::string, IrValue> VarValues();
+    // 只取 names 里这些变量的值（同一次加锁、按名点查）。Modbus 一帧最多
+    // 125 个寄存器/2000 个位，旧实现每帧复制整张变量表 —— 变量多时会把
+    // 扫描线程卡在 varsMtx_ 上，抖动随变量数线性放大。
+    std::map<std::string, IrValue> VarValues(const std::vector<std::string>& names);
+    // 单变量只读查询（在 varsMtx_ 内按槽直取，免全表深拷贝；OPC UA / Modbus 热点读用）
+    bool TryGetValue(const std::string& name, IrValue& out);
+    // 线程安全的已装载 PROGRAM 数量查询（在 varsMtx_ 内读取 project_.ProgramOrder().size()）
+    std::size_t ProgramCount() const;
+    // 在 varsMtx_ 锁内原子读-改-写：先读取 names 当前值，调用 fn 变换出 updates 并一次性写回
+    // （用于 Modbus 32 位寄存器半字写入等需要防撕裂的读-改-写场景）。
+    bool AtomicUpdateValues(
+        const std::vector<std::string>& names,
+        const std::function<bool(const std::map<std::string, IrValue>& current,
+                                 std::map<std::string, IrValue>& updates)>& fn);
     // 变量 IEC 类型表（名 -> 规范大写类型名；未登记的名字不在表里）。加载期由
     // IO 位 / 轴状态变量 / 全局与 POU 声明表 / ST 声明表 / LD 符号汇总，
     // 供 Modbus 地址表与 OPC UA 节点判定 BOOL（进线圈区）与数据类型
@@ -608,17 +629,16 @@ public:
     // Modbus 地址表仍走 VarTypes() —— 地址按名排序连续编址，勾掉一个会让后面
     // 全体前移，现场固化的寄存器地址就全错了；程序可见性/编译/监视表也不受影响
     // （取消导出不等于删掉变量）。首次调用时算，配置变了由 ReloadSymbols 作废。
-    const std::map<std::string, std::string>& ExportVarTypes() const;
+    std::map<std::string, std::string> ExportVarTypes() const;
     // 符号配置改动后作废导出集缓存（DeviceServer 收到 SetSymbols 时调）。
     void InvalidateExportTypes() const { exportTypesDirty_ = true; }
     // 引擎运行时长（ms，构造起算）：Modbus 输入寄存器 / OPC UA 状态节点共用口径
     std::uint64_t UptimeMs() const;
     // 装载工程路径（LoadAndCompile 记录；未装载为空串）
     const std::string& ProjectPath() const { return projectPath_; }
-    // 工程装载代次（每次 LoadAndCompile 成功后 +1；在线修改不增）。地址空间类
-    // 派生产物（OPC UA 的 Vars 节点）只在装载时建一次，靠它判断"要不要重建"：
-    // 在线修改是"不打断运行"的路径，不该顺带把 OPC UA 服务端重启一遍。
-    std::uint64_t LoadGeneration() const { return loadGen_; }
+    // 工程装载代次（每次 LoadAndCompile 或 OnlineChange 成功后 +1）。协议层（Modbus/OPC UA）
+    // 靠它判断映射表/地址空间是否需要自动刷新。
+    std::uint64_t LoadGeneration() const { return loadGen_.load(std::memory_order_acquire); }
 
     // ---- 网络组态驱动（Modbus RTU/TCP、Melsec、EtherNet/IP、自由协议）----
     // 装载期按工程 network 段起停；过程数据经 NetDevChannels 进 %I/%Q 映像。
@@ -660,7 +680,7 @@ public:
     // 系统错误是否触发停机（DeviceSettings::stopOnSystemError 的真行为）。
     // 只有把它接进 PushDiag，"出错停机"这个安全承诺才成立。
     void SetStopOnError(bool stopOnSystem, bool stopOnConfig = false);
-    bool StopOnSystemError() const { return stopOnSystemError_; }
+    bool StopOnSystemError() const { return stopOnSystemError_.load(std::memory_order_acquire); }
 
 private:
     // 调试暂停：扫描循环执行完一拍后若 interp_.Paused() 为真就置位，并让
@@ -682,6 +702,11 @@ private:
                              const std::vector<StPouSignature>& catalog,
                              const std::vector<std::string>& extraNames) const;
 
+    // 需持有 varsMtx_ 的单变量读取与批量值写入（供 TryGetValue/SetValues/AtomicUpdateValues 共用）
+    bool TryGetValueLocked(const std::string& name, IrValue& out);
+    std::size_t SetValuesLocked(const std::map<std::string, IrValue>& values,
+                                std::vector<std::string>* skipped);
+
     void ScanLoop();
     // nowUs = 相对扫描起点的时刻（μs），任务到期判定用它
     void DoScanCycle(long long nowUs);
@@ -690,11 +715,15 @@ private:
     void PersistRetainIfDue();
     // 装载期尾拍下"全部槽初值"作为冷/热复位基准（锁内调用）
     void CaptureColdValues();
-    // 装载期尾尝试从 boot 保持区恢复（锁内调用；失败只记诊断，不阻断装载）
+    // 装载期尾尝试从 boot 保持区恢复（失败只记诊断，不阻断装载）
     void RestoreRetainFromBoot();
+    void RestoreRetainFromBootLocked();
     // 同上，介质是 boot_persistent.json。与 RETAIN 分开恢复：两个文件的生命周期
     // 不同，读哪个恢复哪个，"删除 RETAIN 数据"才不会误伤 PERSISTENT。
     void RestorePersistentFromBoot();
+    void RestorePersistentFromBootLocked();
+    std::size_t RestoreRetainValuesLocked(const std::map<std::string, IrValue>& values);
+    std::string BootDirCopy() const;
     void InjectFeedback();
     // 动作派发：在**变量锁之外**调用（DoScanCycle 锁内只取出队列）。
     // bridge 的 Move/JogS/Home 是同步往返、单次数十 ms 起，留在临界区里会把
@@ -756,7 +785,7 @@ private:
     long long execSegRuns_ = 0;  // 段执行次数（与 irnative 的 [irnative 统计] 同义）
     // 原生后端。构造顺序在 interp_ 之后不影响使用（它不持有 interp_ 引用）。
     ladderapp::native::IrNativeRuntime native_;
-    bool nativeReady_ = false;
+    std::atomic<bool> nativeReady_{false};
     EtherCatBridge bridge_;
     NetworkManager net_{*this};   // 构造顺序：在 bridge_/interp_ 之后，先用引用
     // %I/%Q 过程映像的对面：装载期按工程 io 段构造，扫描线程只读。
@@ -841,11 +870,12 @@ private:
     std::vector<TraceChannel> traces_;   // 具名 Trace 对象（空 = 一个都没配）
     AlarmEngine alarms_;
     bool taskScheduled_ = false;   // false = 无任务表，整段全跑（历史行为）
+    bool watchdogTrippedInCycle_ = false;  // 本拍看门狗触发 ERROR：阻止推输出与下发伺服动作
     bool fakeMode_ = false;
     bool ecatStarted_ = false;     // StartEtherCat 已运行：远程完整下载重建轴后自动重挂后端
     long long fakeActionDelayUs_ = 0;  // StartEtherCat 建后端时挂给 FakeMotionBackend
     void AttachMotionBackend();
-    bool loaded_ = false;                             // LoadAndCompile 成功后置位
+    std::atomic<bool> loaded_{false};                 // LoadAndCompile 成功后置位
     std::vector<std::vector<std::string>> axisVars_;  // 每轴 6 个状态变量名
     // MC motion 层（Task 10）：每轴一个 supervisor；后端在 StartEtherCat 后挂载
     // （selftest 不挂后端，supervisor 用内部理想剖面自行积分，位置同样推进）。
@@ -883,7 +913,7 @@ private:
     std::atomic<bool> quit_{false};
     std::atomic<bool> stopAxesPending_{false};  // 进入 Stopped 后由扫描线程执行全轴停止
     std::thread scanThread_;
-    bool scanStarted_ = false;
+    std::atomic<bool> scanStarted_{false};
 
     int cycleUsOverride_ = -1;
     mutable std::mutex logMtx_;
@@ -901,34 +931,68 @@ private:
     bool OpenLogFileLocked();                  // 调用方必须持 logMtx_
     void RotateLogFileLocked();                // 同上
     void WriteLogFileLineLocked(const std::string& line);  // 同上
+    // 日志后台刷盘线程（避免扫描热路径同步 fflush / 磁盘 I/O）
+    struct LogIoItem {
+        std::string line;
+        bool writeFile = false;
+    };
+    std::mutex logIoMtx_;
+    std::condition_variable logIoCv_;
+    std::deque<LogIoItem> logIoQueue_;
+    std::thread logIoThread_;
+    bool logIoStarted_ = false;
+    bool logIoStop_ = false;
+    void EnsureLogThreadLocked();
+    void StopLogThread();
+    void LogWorkerLoop();
+
     std::string projectPath_;              // LoadAndCompile 记录的工程路径
-    std::uint64_t loadGen_ = 0;            // 装载代次（见 LoadGeneration）
+    std::atomic<std::uint64_t> loadGen_{0}; // 装载/在线修改代次（见 LoadGeneration）
 
     // ---- 启动工程与保持区 ----
+    mutable std::mutex bootMtx_;           // 保护 bootDir_ 与 lastRetainSave_
     std::string bootDir_;                  // 空 = 用 BootProject::DefaultDir()
     std::string bootProjectText_;          // 最近一次装载/下载的工程源码
     // 报警历史落盘的串行化：扫描线程（周期尾）与设备服务线程（确认后）都会
     // Flush，不能各自同时截走 pending 再各开一次文件；也不参与 varsMtx_ 嵌套。
     std::mutex alarmHistMtx_;
-    bool retainPersist_ = false;           // 掉电保存开关（powerFailSave != RAM）
-    long long retainPersistPeriodMs_ = 5000;
+    // 后台低优先级持久化线程（承载周期 RETAIN/PERSISTENT 落盘与扫描尾报警历史写盘）
+    struct PersistJob {
+        bool saveRetain = false;
+        std::map<std::string, IrValue> retainSnap;
+        bool savePersistent = false;
+        std::map<std::string, IrValue> persistentSnap;
+        std::vector<AlarmEvent> alarmEvents;
+    };
+    std::mutex persistMtx_;
+    std::condition_variable persistCv_;
+    std::deque<PersistJob> persistQueue_;
+    std::thread persistThread_;
+    bool persistStarted_ = false;
+    bool persistStop_ = false;
+    void EnsurePersistThreadLocked();
+    void StopPersistThread();
+    void PersistWorkerLoop();
+    void FlushAlarmHistoryEvents(std::vector<AlarmEvent> pending);
+    std::atomic<bool> retainPersist_{false};       // 掉电保存开关（powerFailSave != RAM）
+    std::atomic<long long> retainPersistPeriodMs_{5000};
     std::chrono::steady_clock::time_point lastRetainSave_{};
     // 热启动基准：装载期（初值落地之后、扫描开始之前）拍下的全部槽值。
     // 热复位恢复其中的非 RETAIN 项（RETAIN 保留现值）。
     std::map<std::string, IrValue> coldValues_;
-    // 冷启动基准：工程声明表里的**声明初值**。
+    // 冷启动基准：工程声明表里的**声明初值**（带值形态：INT/REAL/STRING）。
     // 为什么不能拿 coldValues_ 当冷启动基准：RETAIN 变量在装载期是"保留现值"
     // （InitVar 对已有槽直接跳过），于是那份快照里的 RETAIN 项是上一版的旧值。
     // 冷复位要的是"刚下载完"的状态，基准只能是声明初值本身。
-    std::map<std::string, long long> declInit_;
+    std::map<std::string, IrValue> declInit_;
 
     // ---- 诊断缓冲区 ----
     mutable std::mutex diagMtx_;
     std::vector<DiagEntry> diags_;         // 环形（kDiagCapacity），旧的在前
     std::uint64_t diagSeq_ = 0;
     static constexpr std::size_t kDiagCapacity = 500;
-    bool stopOnSystemError_ = false;
-    bool stopOnConfigError_ = false;
+    std::atomic<bool> stopOnSystemError_{false};
+    std::atomic<bool> stopOnConfigError_{false};
     std::chrono::steady_clock::time_point lastOverrunLog_{};
 };
 

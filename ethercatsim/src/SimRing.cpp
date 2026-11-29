@@ -31,12 +31,12 @@ void SimRing::Dispatch(Datagram& dg, VirtualSlave& slave) {
             dg.AddWkc(2);
             break;
         case kCmdArmw: case kCmdFrmw: case kCmdBrw:
-            // 读改写：先把寄存器值读进数据区（后继从站能看见），再原样写回
+            // 读改写（RW）：先读旧值暂存，再将报文中的新值写入寄存器，最后把旧值回填至报文数据区
             if (dg.data != nullptr) {
-                std::vector<std::uint8_t> tmp(dg.len);
-                slave.PhysicalRead(dg.ado, tmp.data(), tmp.size());
-                slave.PhysicalWrite(dg.ado, tmp.data(), tmp.size());
-                std::copy(tmp.begin(), tmp.end(), dg.data);
+                std::vector<std::uint8_t> oldVal(dg.len);
+                slave.PhysicalRead(dg.ado, oldVal.data(), oldVal.size());
+                slave.PhysicalWrite(dg.ado, dg.data, dg.len);
+                std::copy(oldVal.begin(), oldVal.end(), dg.data);
             }
             dg.AddWkc(3);
             break;

@@ -2,6 +2,9 @@
 // 并发约定：变量表/动作队列仅扫描线程访问（selftest 为单线程直调）；
 // 控制状态用原子量；EtherCAT 管理器调用集中在扫描线程（Quit 先 join 再收尾）。
 #include "RuntimeEngine.h"
+#ifdef LoadImage
+#undef LoadImage
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -107,7 +110,7 @@ std::string NormIecType(const std::string& t) {
 // 字符串时按**声明容量**截断：CHAR/WCHAR 是单码点，未写 [n] 用 IEC 默认 80，
 // 宽窄跟着类型名（"WSTRING"/"WCHAR" 打头）。文本认不出来就返回 0 = 不截断，
 // 与中间临时量的同一条规则。
-long long StrAuxForType(const std::string& t) {
+long long StrAuxForTypeImpl(const std::string& t) {
     std::string up;
     for (char c : t)
         up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -397,7 +400,11 @@ const char* StateName(RunState s) {
 
 RuntimeEngine::RuntimeEngine() { virtCh_[0] = ladderapp::VirtualChannels(); }
 
-RuntimeEngine::~RuntimeEngine() { Quit(); }
+RuntimeEngine::~RuntimeEngine() {
+    Quit();
+    StopPersistThread();
+    StopLogThread();
+}
 
 // ---- I/O 绑定：工程 io 段 → 映射板 ----
 
@@ -568,8 +575,14 @@ bool RuntimeEngine::ApplyMemoryConfig()
     return true;
 }
 
+long long RuntimeEngine::StrAuxForType(const std::string& typeName)
+{
+    return StrAuxForTypeImpl(typeName);
+}
+
 MemUsageReport RuntimeEngine::MemoryReport() const
 {
+    std::lock_guard<std::mutex> lk(varsMtx_);
     MemUsageReport r;
     for (int a = 0; a < MemoryConfig::kAreaCount; ++a) {
         MemAreaUsage u;
@@ -1065,7 +1078,16 @@ void RuntimeEngine::BuildSchedule(const std::vector<std::string>& segmentPous) {
         }
         schedTasks_.push_back(std::move(st));
     }
-    if (schedTasks_.empty()) return;
+    if (schedTasks_.empty()) {
+        // 任务表写了、却一条都排不出来（段名打错 / 任务里没有可执行的 PROGRAM）：
+        // 不能回退成"整段全跑"—— 那等于用旧行为盖住一份看起来生效、实际有错的
+        // 配置，机器照样动，但没人说得清它是按哪张表在动。如实"什么都不执行"，
+        // 错误在装载期就摆到诊断里。
+        taskScheduled_ = true;
+        Log("错误: 任务表里没有任何可执行的任务，程序不会执行（检查任务里的 PROGRAM 名与分配）",
+            kLogError, kDiagSystem, "task");
+        return;
+    }
     taskScheduled_ = true;
 
     // 没排进任何任务的 PROGRAM 不再执行 —— 这是配置的语义（谁跑由任务表说了算），
@@ -1356,6 +1378,7 @@ void RuntimeEngine::PollEventTasks() {
 }
 
 void RuntimeEngine::RunScheduledCycle(long long nowUs) {
+    watchdogTrippedInCycle_ = false;
     for (size_t idx : TakeDueTasks(nowUs)) {
         ScheduledTask& t = schedTasks_[idx];
         // 实际周期与抖动：只有周期任务才有"应该多久跑一次"这个基准，触发型任务的
@@ -1374,6 +1397,8 @@ void RuntimeEngine::RunScheduledCycle(long long nowUs) {
         }
         const auto t0 = std::chrono::steady_clock::now();
         ActivateTask(t.segIds);
+        // 断点闸门：本任务命中断点后跳过未完成任务的 Trace 采样与看门狗记账，立即退出交由 DoScanCycle 处理
+        if (interp_.Paused()) break;
         // Task-bound Trace sampling: right after this task finished, while the values are
         // still the ones it produced (later tasks in the same cycle have not run yet).
         // The tick is this task's activation count, so a slow task is sampled at its own
@@ -1391,7 +1416,21 @@ void RuntimeEngine::RunScheduledCycle(long long nowUs) {
             Log("任务 " + t.name + " 连续 " + std::to_string(t.watchdogHits) +
                 " 次激活耗时超过看门狗 " + std::to_string(t.WatchdogLimit()) +
                 "μs（最近一次 " + std::to_string(usedUs) +
-                "μs）→ 转入 ERROR，后续不再激活（重新装载工程才复位）");
+                "μs）→ 转入 ERROR，后续不再激活（重新装载工程才复位）",
+                kLogError, kDiagSystem, "watchdog");
+            // 安全联动：丢弃本拍已累积的伺服动作、清零 %Q 安全输出映像并阻止本拍后续任务与输出推送
+            (void)interp_.TakeActions();
+            watchdogTrippedInCycle_ = true;
+            const std::size_t qSize = interp_.ImageSize(DirectArea::Output);
+            if (qSize > 0) {
+                std::vector<unsigned char> zeros(qSize, 0);
+                interp_.LoadImage(DirectArea::Output, zeros.data(), zeros.size());
+                interp_.FlushOutputs();
+            }
+            if (scanStarted_.load(std::memory_order_acquire)) {
+                stopAxesPending_.store(true, std::memory_order_release);
+            }
+            break;
         }
     }
 }
@@ -1504,9 +1543,58 @@ std::string WallClockText() {
     return buf;
 }
 
+void RuntimeEngine::EnsureLogThreadLocked() {
+    if (logIoStarted_) return;
+    logIoStarted_ = true;
+    logIoStop_ = false;
+    logIoThread_ = std::thread(&RuntimeEngine::LogWorkerLoop, this);
+}
+
+void RuntimeEngine::StopLogThread() {
+    {
+        std::lock_guard<std::mutex> lk(logIoMtx_);
+        logIoStop_ = true;
+        if (!logIoStarted_) return;
+    }
+    logIoCv_.notify_all();
+    if (logIoThread_.joinable()) logIoThread_.join();
+    {
+        std::lock_guard<std::mutex> lk(logIoMtx_);
+        logIoStarted_ = false;
+    }
+}
+
+void RuntimeEngine::LogWorkerLoop() {
+#ifdef _WIN32
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+    for (;;) {
+        std::deque<LogIoItem> batch;
+        {
+            std::unique_lock<std::mutex> lk(logIoMtx_);
+            logIoCv_.wait(lk, [this] { return logIoStop_ || !logIoQueue_.empty(); });
+            if (logIoStop_ && logIoQueue_.empty()) return;
+            batch.swap(logIoQueue_);
+        }
+        bool anyFile = false;
+        for (const auto& item : batch) {
+            std::printf("%s\n", item.line.c_str());
+            if (item.writeFile) anyFile = true;
+        }
+        std::fflush(stdout);
+        if (anyFile) {
+            std::lock_guard<std::mutex> lk(logMtx_);
+            if (logFileCfg_.enabled) {
+                for (const auto& item : batch) {
+                    if (item.writeFile) WriteLogFileLineLocked(item.line);
+                }
+            }
+        }
+    }
+}
+
 void RuntimeEngine::Log(const std::string& msg, int level, int category,
                         const std::string& source) {
-    std::lock_guard<std::mutex> lk(logMtx_);
     auto now = std::chrono::system_clock::now();
     std::time_t t = std::chrono::system_clock::to_time_t(now);
     std::tm tmv{};
@@ -1516,26 +1604,43 @@ void RuntimeEngine::Log(const std::string& msg, int level, int category,
     char stamp[32];
     std::snprintf(stamp, sizeof(stamp), "[%02d:%02d:%02d.%03d]", tmv.tm_hour,
                   tmv.tm_min, tmv.tm_sec, static_cast<int>(ms));
-    std::printf("%s %s\n", stamp, msg.c_str());
+    std::string line;
+    bool writeFile = false;
+    {
+        std::lock_guard<std::mutex> lk(logMtx_);
+        // 环形缓冲：上位机 GetLog 服务读取（保持最近 logCapacity_ 条，容量可配）。
+        if (logRing_.size() >= logCapacity_) logRing_.pop_front();
+        LogEntry e;
+        e.seq = ++logSeq_;
+        e.uptimeMs = static_cast<long long>(UptimeMs());
+        e.stamp = stamp;
+        e.wallClock = WallClockText();
+        e.level = level;
+        e.category = category;
+        e.source = source.empty() ? std::string("runtime") : source;
+        e.text = msg;
+        line = e.Render();
+        logRing_.push_back(std::move(e));
+        writeFile = logFileCfg_.enabled;
+    }
+    // 扫描线程运行期间轻锁入队，由后台线程异步输出 stdout 与落盘，避免扫描热路径同步 fflush；
+    // 非实时扫描态（启动前、单测或退机后）直接同步写出，确保日志立即落盘可观测。
+    if (scanStarted_ && !quit_.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lk(logIoMtx_);
+        if (!logIoStop_) {
+            logIoQueue_.push_back(LogIoItem{std::move(line), writeFile});
+            EnsureLogThreadLocked();
+            logIoCv_.notify_one();
+            return;
+        }
+    }
+    // 退机后兜底直出
+    std::printf("%s\n", line.c_str());
     std::fflush(stdout);
-    // 环形缓冲：上位机 GetLog 服务读取（保持最近 logCapacity_ 条，容量可配）。
-    // 条目里存 stamp 与正文两段，文本视图现拼 —— 与结构化之前的整行存法逐字节相同。
-    if (logRing_.size() >= logCapacity_) logRing_.pop_front();
-    LogEntry e;
-    e.seq = ++logSeq_;
-    e.uptimeMs = static_cast<long long>(UptimeMs());
-    e.stamp = stamp;
-    e.wallClock = WallClockText();
-    e.level = level;
-    e.category = category;
-    // 成分（对侧日志视图的第一列）空着就等于"不知道谁写的"：我方是单进程运行时，
-    // 没显式点名的条目就是 runtime 自己写的。模块名仍由调用点显式给（modbus/scan…）。
-    e.source = source.empty() ? std::string("runtime") : source;
-    e.text = msg;
-    // 落盘的行与 stdout 的行**同一个渲染**（stamp + " " + 正文），不留第三种格式
-    const std::string line = e.Render();
-    logRing_.push_back(std::move(e));
-    if (logFileCfg_.enabled) WriteLogFileLineLocked(line);
+    if (writeFile) {
+        std::lock_guard<std::mutex> lk(logMtx_);
+        if (logFileCfg_.enabled) WriteLogFileLineLocked(line);
+    }
 }
 
 bool RuntimeEngine::OpenLogFileLocked() {
@@ -1755,13 +1860,17 @@ void PreparePouBodyForInline(std::vector<IrOp>* ops) {
 int RuntimeEngine::LoadAndCompile(const std::string& path,
                                   const std::string& includeDir,
                                   bool skipNetwork) {
-    // 串行化完整装载与扫描线程的周期执行（DoScanCycle/StopAllAxes），防止热下载期间 UAF
+    // 按固定锁序 scanExecMtx_ -> varsMtx_ 串行化完整装载与扫描周期/外部快照读，防止热下载期间数据竞争与 UAF
     std::lock_guard<std::mutex> scanLk(scanExecMtx_);
-    loaded_ = false;
-    // 装载新工程先清空强制表：旧工程的槽名与新工程没有对应关系，留着就是
-    // "某个名字永远写不进去"却又说不出为什么。CODESYS 同口径（下载清强制）。
+    std::lock_guard<std::mutex> varsLk(varsMtx_);
+    loaded_.store(false, std::memory_order_release);
+    // 装载新工程先清空断点、强制表与旧工程非持久槽位/别名残留（保留 PERSISTENT 变量值）。
+    interp_.ClearBreakpoints();
+    debugBps_.clear();
+    debugPaused_.store(false, std::memory_order_relaxed);
     if (const std::size_t n = interp_.ReleaseAllForces())
         Log("装载新工程：撤除强制 " + std::to_string(n) + " 处");
+    interp_.ResetForNewProject();
     projectPath_ = path;
     varTypes_.clear();  // 变量类型表随工程重建（见 RuntimeEngine::VarTypes）
     types_ = StTypeTable{};   // 工程 TYPE 表同理（OPC UA 展开结构体符号要用它）
@@ -3440,7 +3549,7 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
     // 原生编译要在 move 之前做：编译器需要读全部段的 Op（它对 segments 只读）。
     // 失败即 nativeReady_ = false，后面三个执行入口原样走解释器 —— 装载流程
     // 不会因为"这台机器没有 C 编译器"而失败。
-    nativeReady_ = TryBuildNative(segments);
+    nativeReady_.store(TryBuildNative(segments), std::memory_order_release);
     // 段表打印每条段的 Op 数：上位机的断点坐标是 (seg,pc)，而它折这个坐标用的是
     // 自己那份编译产物。两边段长不一致时，断点会"发得出去、永远不停"或停错指令，
     // 症状与断点本身坏掉一模一样 —— 没有这一行，这类错位只能靠猜（见盘点 §61 批BO #12）。
@@ -3488,15 +3597,15 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
     // 冷/热复位基准（初值已落地、扫描还没开始，此刻拍下的就是"刚下载完"的状态）
     CaptureColdValues();
     // 保持区：有 boot 保持区就恢复 RETAIN / PERSISTENT 现值，没有就从初值起步
-    //（不阻断装载）。两个文件分别恢复 —— 生命周期不同，读哪个恢复哪个。
-    RestoreRetainFromBoot();
-    RestorePersistentFromBoot();
+    //（不阻断装载）。已持 varsMtx_，调用不重入锁的 *Locked 内部版本避免自死锁。
+    RestoreRetainFromBootLocked();
+    RestorePersistentFromBootLocked();
     // Alarm definitions are swapped in with the project: runtime state and history restart
     // (the old project's alarm names do not correspond to the new one, so keeping them would
     // mean "something is active, but no configuration explains it").
     alarms_.Configure(project_.alarms);
-    loaded_ = true;
-    ++loadGen_;  // 地址空间类派生产物（OPC UA Vars 节点）据此判断要不要重建
+    loaded_.store(true, std::memory_order_release);
+    loadGen_.fetch_add(1, std::memory_order_release);  // 地址空间/映射表派生产物据此判断要不要刷新
     return 0;
 }
 
@@ -3513,6 +3622,57 @@ std::map<std::string, IrValue> RuntimeEngine::VarValues() {
     // 与 VarsSnapshot 同一把锁、同一份数据，只是保留值形态（Int/Real/Str）——
     // Modbus 读保持寄存器、OPC UA 读节点需要知道是整数还是浮点/字符串
     return interp_.ValueSnapshot();
+}
+
+std::map<std::string, IrValue> RuntimeEngine::VarValues(
+    const std::vector<std::string>& names) {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    std::map<std::string, IrValue> out;
+    for (const auto& n : names) {
+        IrValue v;
+        if (TryGetValueLocked(n, v)) out.emplace(n, std::move(v));
+    }
+    return out;
+}
+
+bool RuntimeEngine::TryGetValueLocked(const std::string& name, IrValue& out) {
+    if (!interp_.KnownVar(name)) return false;
+    const std::string aliasTarget = interp_.AliasTarget(name);
+    const std::string& target = aliasTarget.empty() ? name : aliasTarget;
+    if (interp_.IsDirectName(target)) {
+        out = IrValue(interp_.GetVar(name));
+        return true;
+    }
+    const int slot = interp_.SlotIndexOf(target);
+    if (slot < 0 || static_cast<std::size_t>(slot) >= interp_.VarSlotCount()) return false;
+    out = interp_.VarSlotValue(static_cast<std::size_t>(slot));
+    return true;
+}
+
+bool RuntimeEngine::TryGetValue(const std::string& name, IrValue& out) {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    return TryGetValueLocked(name, out);
+}
+
+std::size_t RuntimeEngine::ProgramCount() const {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    return project_.ProgramOrder().size();
+}
+
+bool RuntimeEngine::AtomicUpdateValues(
+    const std::vector<std::string>& names,
+    const std::function<bool(const std::map<std::string, IrValue>& current,
+                             std::map<std::string, IrValue>& updates)>& fn) {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    std::map<std::string, IrValue> current;
+    for (const auto& n : names) {
+        IrValue v;
+        if (TryGetValueLocked(n, v)) current.emplace(n, std::move(v));
+    }
+    std::map<std::string, IrValue> updates;
+    if (!fn(current, updates)) return false;
+    if (!updates.empty()) SetValuesLocked(updates, nullptr);
+    return true;
 }
 
 std::uint64_t RuntimeEngine::UptimeMs() const {
@@ -3913,24 +4073,22 @@ std::size_t RuntimeEngine::SetVars(const std::map<std::string, long long>& value
 std::size_t RuntimeEngine::SetValues(const std::map<std::string, IrValue>& values,
                                      std::vector<std::string>* skipped) {
     std::lock_guard<std::mutex> lk(varsMtx_);
+    return SetValuesLocked(values, skipped);
+}
+
+std::size_t RuntimeEngine::SetValuesLocked(const std::map<std::string, IrValue>& values,
+                                           std::vector<std::string>* skipped) {
     // 槽位形态说了算：REAL 槽收浮点（整数写入按 IEC 加宽），整型槽收整数，
     // 字符串槽收字符串并按**声明容量**截断（与程序内赋值同一条规则）。形态不符
     // 是双向的：数值写不进字符串槽、字符串也写不进数值槽，都点名进 skipped，
     // 不悄悄存个 0。同 SetVars 只写已存在槽位，上位机写错名字不凭空造变量。
     std::size_t applied = 0;
-    // 快照在循环外取一次（循环内取是 O(N²) 全表拷贝且全程持锁）。
-    const auto snap = interp_.ValueSnapshot();
     for (const auto& kv : values) {
-        // 直接寻址单元住在映像里、不在 vars_ 表内，所以存在性要问快照：
-        // 它们按整数形态呈现（位/字节/字/双字/长字都是整数值）
-        const auto it = snap.find(kv.first);
-        if (it == snap.end()) {
+        IrValue curVal;
+        if (!TryGetValueLocked(kv.first, curVal)) {
             if (skipped != nullptr) skipped->push_back(kv.first);
             continue;
         }
-        // 分流按**声明类型**而不是槽位形态：REAL/LREAL 变量在程序首次浮点写
-        // 之前槽位是整数形态（装载期 SetVar(v,0) 建槽），按形态判定会把上位机
-        // 写的 12.5 截成 12。声明表查不到的直接寻址单元退回按快照形态判定。
         const auto vt = varTypes_.find(kv.first);
         const std::string t = vt != varTypes_.end() ? vt->second : std::string();
         const bool declReal = (t == "REAL" || t == "LREAL");
@@ -3938,10 +4096,8 @@ std::size_t RuntimeEngine::SetValues(const std::map<std::string, IrValue>& value
                              (t.compare(0, 6, "STRING") == 0 ||
                               t.compare(0, 7, "WSTRING") == 0 ||
                               t == "CHAR" || t == "WCHAR");
-        const bool strSlot = declStr || (!declReal && it->second.IsStr());
+        const bool strSlot = declStr || (!declReal && curVal.IsStr());
         if (strSlot) {
-            // 字符串槽收字符串值，按声明容量截断（与程序内赋值同一条规则）。
-            // 数值写不进字符串槽：那是形态不符，点名跳过而不是悄悄存个 0。
             if (!kv.second.IsStr()) {
                 if (skipped != nullptr) skipped->push_back(kv.first);
                 continue;
@@ -3954,7 +4110,7 @@ std::size_t RuntimeEngine::SetValues(const std::map<std::string, IrValue>& value
             if (skipped != nullptr) skipped->push_back(kv.first);
             continue;
         }
-        if (declReal || it->second.IsReal()) {
+        if (declReal || curVal.IsReal()) {
             interp_.SetReal(kv.first, kv.second.AsReal());
         } else {
             interp_.SetVar(kv.first, kv.second.AsInt());
@@ -4421,6 +4577,14 @@ void RuntimeEngine::AttachMotionBackend() {
             mcBackend_ = std::make_unique<EtherCatMotionBackend>(bridge_, std::move(slaves));
             mcDeferred_ = std::make_unique<DeferredMotionBackend>(mcBackend_.get());
         }
+        mcDeferred_->SetErrorCallback([this](motion::McAxisId axis, motion::ErrorId err) {
+            if (axis >= 0 && static_cast<std::size_t>(axis) < mcAxes_.size()) {
+                auto& sup = *mcAxes_[static_cast<std::size_t>(axis)];
+                if (sup.State() != motion::AxisState::ErrorDisabled) {
+                    sup.EnterError(err);
+                }
+            }
+        });
         for (auto& sup : mcAxes_) sup->AttachBackend(mcDeferred_.get());
     }
 }
@@ -4456,16 +4620,6 @@ void RuntimeEngine::StopAllAxes() {
 
 void RuntimeEngine::Quit() {
     if (quit_.exchange(true)) return;
-    // 退出前写一次保持区：正常停机（不是掉电）时这是最后一次机会，别让
-    // "重启后计数器归零"变成固定现象。RETAIN 与 PERSISTENT 各写各的介质。
-    {
-        std::string e;
-        if (!SaveBootRetain(&e) && !e.empty())
-            Log("警告: 退出时 RETAIN 落盘失败: " + e, kLogWarning, kDiagSystem, "retain");
-        if (!SaveBootPersistent(&e) && !e.empty())
-            Log("警告: 退出时 PERSISTENT 落盘失败: " + e, kLogWarning, kDiagSystem,
-                "retain");
-    }
     if (scanThread_.joinable()) {
         // 一个卡死的周期不能变成"进程退不掉、也没人说为什么"：阻塞式从站调用
         //（Move/JogS/Home 设计上就是几百毫秒）与网络驱动都可能长阻塞。所以先有界
@@ -4489,10 +4643,28 @@ void RuntimeEngine::Quit() {
     StopAllAxes();
     net_.StopAll();   // 网络驱动先于 EtherCAT 停：它们只碰映像与 socket，不碰轴
     bridge_.Exit();
+    // 优雅刷空并 join 后台持久化与日志线程（确保退出前队列里的 RETAIN/报警历史/日志全部落盘）
+    FlushAlarmHistory();
+    StopPersistThread();
+    // 退出前的最后一次保持区落盘：必须放在扫描线程 join、持久化线程收尾之后。
+    // 旧实现写在 join 之前，值可能被随后几拍继续改写，且与后台线程抢同一个
+    // 固定名临时文件（见 BootProject::SaveText 的串行化）。
+    {
+        std::string e;
+        if (!SaveBootRetain(&e) && !e.empty())
+            Log("警告: 退出时 RETAIN 落盘失败: " + e, kLogWarning, kDiagSystem, "retain");
+        if (!SaveBootPersistent(&e) && !e.empty())
+            Log("警告: 退出时 PERSISTENT 落盘失败: " + e, kLogWarning, kDiagSystem,
+                "retain");
+    }
     Log("运行时已退出（EtherCAT Exit）");
+    StopLogThread();
 }
 
 void RuntimeEngine::ScanLoop() {
+#ifdef _WIN32
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#endif
     using clock = std::chrono::steady_clock;
     const auto start = clock::now();
     auto next = start;
@@ -4513,7 +4685,11 @@ void RuntimeEngine::ScanLoop() {
                                      clock::now() - t0).count();
                 if (elapsedUs > 2 * periodUs)  // 周期超 2 倍：限频告警
                     LogScanOverrun(elapsedUs, periodUs);
-            } else if (st == RunState::Stopped && stopAxesPending_.exchange(false)) {
+                if (stopAxesPending_.exchange(false, std::memory_order_acq_rel)) {
+                    StopAllAxes();  // 看门狗等安全联动触发的全轴停机
+                }
+            } else if (st == RunState::Stopped &&
+                       stopAxesPending_.exchange(false, std::memory_order_acq_rel)) {
                 StopAllAxes();  // 在扫描线程内执行，避免与管理器跨线程竞争
             }
         }
@@ -4522,7 +4698,14 @@ void RuntimeEngine::ScanLoop() {
         next += period;
         auto now = clock::now();
         if (now - next > period) next = now;  // 落后过多则重置基准，避免补跑爆发
-        std::this_thread::sleep_until(next);
+        // 剩余时间 < 200µs 时改用短自旋尾降低调度抖动
+        constexpr auto kSpinWindow = std::chrono::microseconds(200);
+        if (next > now + kSpinWindow) {
+            std::this_thread::sleep_until(next - kSpinWindow);
+        }
+        while (!quit_.load(std::memory_order_relaxed) && clock::now() < next) {
+            std::this_thread::yield();
+        }
     }
     // Quit() 的有界等待看这个标记：只在循环真退出后才置位
     scanDone_.store(true, std::memory_order_release);
@@ -4537,15 +4720,14 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
     {
         std::lock_guard<std::mutex> lk(varsMtx_);
         InjectFeedback();
+        watchdogTrippedInCycle_ = false;
         if (taskScheduled_) {
             // 过程映像按**基周期**交换：一次输入采样、一次输出推送，中间按到期任务激活。
             // 不按任务各自灌/推 —— 那样同一拍里两个任务会看到两份不同的输入。
             interp_.CycleStart();
             RunScheduledCycle(nowUs);
-            // 调试闸门：命中断点时解释器停在断点 Op 前。**这一拍不推输出** ——
-            // 半截计算的结果送出去就是现场误动作（与 irvm 里"周期跑完才推输出"
-            // 的约定同一条口径）。
-            if (!interp_.Paused()) interp_.FlushOutputs();
+            // 调试闸门 & 看门狗安全闸门：命中断点或看门狗超时触发 ERROR 时不推输出
+            if (!interp_.Paused() && !watchdogTrippedInCycle_) interp_.FlushOutputs();
         } else {
             RunFullCycle();   // 无任务表：段序全跑（与历史行为一致；闸门在 irvm 内）
         }
@@ -4554,7 +4736,9 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
         // 与映像各推各的 —— 现在合并了，"输出没出去"只看映像→板这一处。
         actions = interp_.TakeActions();
         (void)interp_.TakeMcActions();  // MC 命令已由 MotionHost 直派 supervisor
-        if (interp_.Paused()) {
+        if (watchdogTrippedInCycle_) {
+            actions.clear();
+        } else if (interp_.Paused()) {
             // 命中断点：这一拍只算到一半，运动动作同样不该派发（输出已被上面的
             // 闸门挡住），并让 RunState 落回 Paused —— 扫描循环下一轮就不再执行，
             // 等 DebugContinue / DebugStep。
@@ -4587,12 +4771,10 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
     ExecuteActions(actions);
     // motion 层泵送锁外执行：延迟总线动作排空 + 反馈 + supervisor.Update(dt)
     PumpMotion(static_cast<double>(BasePeriodUs()) / 1'000'000.0);
-    // RETAIN 周期落盘（锁外；默认 5s 一次）。掉电时最多丢一个周期的量，
-    // 而不是"从没写过保持区"。
+    // RETAIN/PERSISTENT 周期落盘（扫描线程仅拍快照投递后台低优先级线程）
     PersistRetainIfDue();
-    // 报警历史追加（锁外；只有真的有事件时才碰文件）。放在这里而不是 Evaluate
-    // 里面：求值在变量锁内，文件 IO 不能塞进实时路径。
-    FlushAlarmHistory();
+    // 报警历史追加（扫描线程仅取待落盘事件投递后台线程，避免阻塞扫描周期）
+    EnqueueAlarmHistoryFlush();
 }
 
 void RuntimeEngine::InjectFeedback() {
@@ -4798,9 +4980,20 @@ void RuntimeEngine::BuildMotionLayer() {
         if (k == static_cast<int>(ir::McCmdKind::SdoRead) ||
             k == static_cast<int>(ir::McCmdKind::SdoReadBool)) {
             const bool asBool = k == static_cast<int>(ir::McCmdKind::SdoReadBool);
+            const auto param = static_cast<std::uint32_t>(i(ir::kMcArgI1));
             motion::ErrorId serr = motion::ErrorId::None;
-            int pt = sup.SubmitSdoRead(
-                static_cast<std::uint32_t>(i(ir::kMcArgI1)), asBool, serr);
+            int pt = 0;
+            if (mcDeferred_) {
+                pt = sup.SubmitSdoReadAsync(param, asBool, serr);
+                if (pt > 0) {
+                    motion::SdoPacking pk;
+                    motion::DecodeSdoParameter(param, pk);
+                    mcDeferred_->EnqueueSdoRead(
+                        static_cast<motion::McAxisId>(axis), pt, param, pk.sizeBytes);
+                }
+            } else {
+                pt = sup.SubmitSdoRead(param, asBool, serr);
+            }
             res.iv = pt;
             if (pt <= 0) res.errorCode = static_cast<unsigned>(serr);
             return res;
@@ -4808,11 +5001,23 @@ void RuntimeEngine::BuildMotionLayer() {
         if (k == static_cast<int>(ir::McCmdKind::SdoWrite) ||
             k == static_cast<int>(ir::McCmdKind::SdoWriteBool)) {
             const bool asBool = k == static_cast<int>(ir::McCmdKind::SdoWriteBool);
+            const auto param = static_cast<std::uint32_t>(i(ir::kMcArgI1));
             const double val = asBool ? (i(ir::kMcArgI2) != 0 ? 1.0 : 0.0)
                                       : r(ir::kMcRArgPos);
             motion::ErrorId serr = motion::ErrorId::None;
-            int pt = sup.SubmitSdoWrite(
-                static_cast<std::uint32_t>(i(ir::kMcArgI1)), val, asBool, serr);
+            int pt = 0;
+            if (mcDeferred_) {
+                std::int64_t rawVal = 0;
+                pt = sup.SubmitSdoWriteAsync(param, val, asBool, serr, &rawVal);
+                if (pt > 0) {
+                    motion::SdoPacking pk;
+                    motion::DecodeSdoParameter(param, pk);
+                    mcDeferred_->EnqueueSdoWrite(
+                        static_cast<motion::McAxisId>(axis), pt, param, pk.sizeBytes, rawVal);
+                }
+            } else {
+                pt = sup.SubmitSdoWrite(param, val, asBool, serr);
+            }
             res.iv = pt;
             if (pt <= 0) res.errorCode = static_cast<unsigned>(serr);
             return res;
@@ -4888,7 +5093,16 @@ void RuntimeEngine::PumpMotion(double dt) {
     // 无后端（selftest/未 StartEtherCat）时跳过 1/2，supervisor 用内部理想剖面
     // 自行积分，位置同样推进、Done 脉冲照常产生。
     if (mcAxes_.empty()) return;
-    if (mcDeferred_) mcDeferred_->Drain();
+    if (mcDeferred_) {
+        mcDeferred_->Drain();
+        // 回收后台线程完成的异步 SDO 读写票据
+        for (const auto& c : mcDeferred_->TakeSdoCompletions()) {
+            if (c.axis >= 0 && static_cast<std::size_t>(c.axis) < mcAxes_.size()) {
+                mcAxes_[static_cast<std::size_t>(c.axis)]->CompleteSdoTicket(
+                    c.ticket, c.ok, c.error, c.value);
+            }
+        }
+    }
     if (mcFake_) mcFake_->Step(dt);  // fake：动作本拍生效后确定性积分
     const auto& axes = project_.ethercat.axes;
     for (std::size_t i = 0; i < mcAxes_.size(); ++i) {

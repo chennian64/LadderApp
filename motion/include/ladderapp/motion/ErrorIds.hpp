@@ -50,6 +50,7 @@ enum class ErrorId : std::uint16_t {
     ProbeUnsupported = 53,   // 驱动器不支持触摸探针（0x60B9/0x60BA 缺失）
     ProbeNotArmed = 54,      // 探针未布防时查询/撤防
     CspModeFailed = 55,      // CSP(mode 8) 切换/使能序列失败
+    FollowingError = 56,     // 实际反馈与指令位置偏差超过允许跟随误差阈值
 };
 
 // 错误码原始 WORD 值（FB ErrorID 与日志统一走这里，避免散落 static_cast）。

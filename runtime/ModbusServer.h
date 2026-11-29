@@ -22,6 +22,9 @@
 #include "ModbusMap.h"
 
 namespace ladderapp {
+
+struct ProjectDoc;   // ProjectDoc.hpp；这里只持有 shared_ptr
+
 namespace rt {
 
 class RuntimeEngine;
@@ -46,8 +49,11 @@ public:
     bool Running() const { return running_.load(std::memory_order_relaxed); }
     std::uint16_t Port() const { return port_; }
 
-    // 当前地址表（LA1 GetMap 复用同一份，保证上位机拿到的地址与服务端一致）
+    // 当前地址表（LA1 GetMap 复用同一份，保证上位机拿到的地址与服务端一致）。
+    // map_ 会随工程换代在客户端线程里整份替换，引用外泄等于把 vector 交给
+    // 另一个线程遍历 —— GetMap 走 MapSnapshot()，锁内拷贝一份。
     const ModbusMap& Map() const { return map_; }
+    ModbusMap MapSnapshot() const;
 
 private:
     struct Conn {
@@ -72,11 +78,19 @@ private:
     int WriteBits(int addr, int qty, const std::string& packed, int& echoedQty);
     int WriteRegs(int addr, int qty, const std::string& words, int& echoedQty);
 
+    // 随 OnlineChange / LoadAndCompile 递增 loadGen_ 自动刷新地址映射表
+    void RefreshMapIfStale();
+
     // 输入寄存器区状态块读数（state/loaded/cycleUs/programCount/uptimeSec）
     void FillStatusRegs(std::uint16_t out[kInputRegsStatusCount]);
 
     RuntimeEngine& engine_;
+    mutable std::mutex mapMtx_;
     ModbusMap map_;
+    // 与 map_ 同一次换代刷新的工程快照：写帧的符号权限（禁导/只读）从这里读，
+    // 不再每帧 ProjectSnapshot()（那是整份 ProjectDoc 深拷贝，包含全部源码文本）。
+    std::shared_ptr<const ProjectDoc> projectSnap_;
+    std::uint64_t builtGen_ = 0;
 
     std::uintptr_t listenSock_ = static_cast<std::uintptr_t>(~0);
     std::uint16_t port_ = 0;

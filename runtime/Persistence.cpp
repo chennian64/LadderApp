@@ -51,7 +51,15 @@ bool IsActionState(const std::string& text) {
 // ===========================================================================
 // 启动工程与保持区
 // ===========================================================================
-void RuntimeEngine::SetBootDir(const std::string& dir) { bootDir_ = dir; }
+void RuntimeEngine::SetBootDir(const std::string& dir) {
+    std::lock_guard<std::mutex> lk(bootMtx_);
+    bootDir_ = dir;
+}
+
+std::string RuntimeEngine::BootDirCopy() const {
+    std::lock_guard<std::mutex> lk(bootMtx_);
+    return bootDir_;
+}
 
 void RuntimeEngine::SetBootProjectText(std::string text) {
     std::lock_guard<std::mutex> lk(varsMtx_);
@@ -60,12 +68,12 @@ void RuntimeEngine::SetBootProjectText(std::string text) {
 
 bool RuntimeEngine::BootProjectExists() const {
     std::error_code ec;
-    return std::filesystem::exists(BootProject::ProjectPath(bootDir_), ec);
+    return std::filesystem::exists(BootProject::ProjectPath(BootDirCopy()), ec);
 }
 
 void RuntimeEngine::SetRetainPersist(bool enable, long long periodMs) {
-    retainPersist_ = enable;
-    retainPersistPeriodMs_ = periodMs > 0 ? periodMs : 0;
+    retainPersist_.store(enable, std::memory_order_release);
+    retainPersistPeriodMs_.store(periodMs > 0 ? periodMs : 0, std::memory_order_release);
 }
 
 std::map<std::string, IrValue> RuntimeEngine::RetainSnapshot() const {
@@ -79,32 +87,40 @@ std::map<std::string, IrValue> RuntimeEngine::RetainSnapshot() const {
     return out;
 }
 
-std::size_t RuntimeEngine::RestoreRetainValues(const std::map<std::string, IrValue>& values,
-                                               std::string* err) {
-    std::lock_guard<std::mutex> lk(varsMtx_);
+std::size_t RuntimeEngine::RestoreRetainValuesLocked(
+    const std::map<std::string, IrValue>& values) {
     std::size_t n = 0;
     for (const auto& kv : values) {
-        // 只写已存在的槽：凭空建槽等于把"保持区里有、现在程序里没有"的旧变量
-        // 复活成幽灵变量，监视表会多出一堆没人声明的名字。
-        if (!interp_.KnownVar(kv.first)) continue;
-        if (kv.second.IsStr()) interp_.SetStr(kv.first, kv.second.s, 0);
+        // 只写已存在且确实属于 RETAIN 名单的槽：既不复活幽灵变量，也不覆盖非 RETAIN 变量。
+        if (!interp_.IsRetain(kv.first) || !interp_.KnownVar(kv.first)) continue;
+        const auto vt = varTypes_.find(kv.first);
+        const std::string t = vt != varTypes_.end() ? vt->second : std::string();
+        if (kv.second.IsStr()) interp_.SetStr(kv.first, kv.second.s, StrAuxForType(t));
         else if (kv.second.IsReal()) interp_.SetReal(kv.first, kv.second.AsReal());
         else interp_.SetVar(kv.first, kv.second.AsInt());
         ++n;
     }
+    return n;
+}
+
+std::size_t RuntimeEngine::RestoreRetainValues(const std::map<std::string, IrValue>& values,
+                                               std::string* err) {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    const std::size_t n = RestoreRetainValuesLocked(values);
     if (err != nullptr) err->clear();
     return n;
 }
 
 bool RuntimeEngine::SaveBootProject(std::string* err) {
-    if (!retainPersist_) {
+    if (!retainPersist_.load(std::memory_order_acquire)) {
         // RAM 档：明确告诉调用方"没写"，而不是假装成功 —— 现场以为有掉电保持
         // 才是最坏的结果。
         if (err != nullptr) *err = "掉电保存位置为 RAM，未落盘";
         return false;
     }
+    const std::string dir = BootDirCopy();
     std::string e;
-    if (!BootProject::EnsureDir(bootDir_, &e)) {
+    if (!BootProject::EnsureDir(dir, &e)) {
         if (err != nullptr) *err = e;
         return false;
     }
@@ -117,7 +133,7 @@ bool RuntimeEngine::SaveBootProject(std::string* err) {
         if (err != nullptr) *err = "没有可保存的工程源码（装载期未记录工程文本）";
         return false;
     }
-    if (!BootProject::SaveText(BootProject::ProjectPath(bootDir_), text, &e)) {
+    if (!BootProject::SaveText(BootProject::ProjectPath(dir), text, &e)) {
         if (err != nullptr) *err = e;
         return false;
     }
@@ -129,33 +145,124 @@ bool RuntimeEngine::SaveBootProject(std::string* err) {
 }
 
 bool RuntimeEngine::SaveBootRetain(std::string* err) {
-    if (!retainPersist_) return true;   // 未启用 = 无需写，不算错误
+    if (!retainPersist_.load(std::memory_order_acquire)) return true;   // 未启用 = 无需写，不算错误
+    const std::string dir = BootDirCopy();
     std::string e;
-    if (!BootProject::EnsureDir(bootDir_, &e)) {
+    if (!BootProject::EnsureDir(dir, &e)) {
         if (err != nullptr) *err = e;
         return false;
     }
     const auto snap = RetainSnapshot();
-    if (!BootProject::SaveRetain(BootProject::RetainPath(bootDir_), snap, &e)) {
+    if (!BootProject::SaveRetain(BootProject::RetainPath(dir), snap, &e)) {
         if (err != nullptr) *err = e;
         return false;
     }
-    lastRetainSave_ = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> blk(bootMtx_);
+        lastRetainSave_ = std::chrono::steady_clock::now();
+    }
     return true;
 }
 
+void RuntimeEngine::EnsurePersistThreadLocked() {
+    if (persistStarted_) return;
+    persistStarted_ = true;
+    persistStop_ = false;
+    persistThread_ = std::thread(&RuntimeEngine::PersistWorkerLoop, this);
+}
+
+void RuntimeEngine::StopPersistThread() {
+    {
+        std::lock_guard<std::mutex> lk(persistMtx_);
+        persistStop_ = true;
+        if (!persistStarted_) return;
+    }
+    persistCv_.notify_all();
+    if (persistThread_.joinable()) persistThread_.join();
+    {
+        std::lock_guard<std::mutex> lk(persistMtx_);
+        persistStarted_ = false;
+    }
+}
+
+void RuntimeEngine::PersistWorkerLoop() {
+#ifdef _WIN32
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+    for (;;) {
+        PersistJob job;
+        {
+            std::unique_lock<std::mutex> lk(persistMtx_);
+            persistCv_.wait(lk, [this] { return persistStop_ || !persistQueue_.empty(); });
+            if (persistStop_ && persistQueue_.empty()) return;
+            job = std::move(persistQueue_.front());
+            persistQueue_.pop_front();
+        }
+        const std::string dir = BootDirCopy();
+        if (job.saveRetain) {
+            std::string e;
+            if (!BootProject::EnsureDir(dir, &e) ||
+                !BootProject::SaveRetain(BootProject::RetainPath(dir), job.retainSnap, &e)) {
+                Log("警告: RETAIN 保持区落盘失败: " + e, kLogWarning, kDiagSystem);
+            }
+        }
+        if (job.savePersistent) {
+            std::string e;
+            if (!BootProject::EnsureDir(dir, &e) ||
+                !BootProject::SaveRetain(BootProject::PersistentPath(dir), job.persistentSnap, &e)) {
+                Log("警告: PERSISTENT 保持区落盘失败: " + e, kLogWarning, kDiagSystem);
+            }
+        }
+        if (!job.alarmEvents.empty()) {
+            FlushAlarmHistoryEvents(std::move(job.alarmEvents));
+        }
+    }
+}
+
 void RuntimeEngine::PersistRetainIfDue() {
-    if (!retainPersist_ || retainPersistPeriodMs_ <= 0) return;
+    const long long periodMs = retainPersistPeriodMs_.load(std::memory_order_acquire);
+    if (!retainPersist_.load(std::memory_order_acquire) || periodMs <= 0) return;
     const auto now = std::chrono::steady_clock::now();
-    if (lastRetainSave_.time_since_epoch().count() != 0 &&
-        now - lastRetainSave_ < std::chrono::milliseconds(retainPersistPeriodMs_))
-        return;
-    std::string e;
-    if (!SaveBootRetain(&e)) Log("警告: RETAIN 保持区落盘失败: " + e, kLogWarning, kDiagSystem);
-    // PERSISTENT 走同一个节拍（介质不同）。它比 RETAIN 更不能丢 —— 冷复位都
-    // 不清的量，掉电丢了就是"承诺过的数据没了"。
-    if (!SaveBootPersistent(&e))
-        Log("警告: PERSISTENT 保持区落盘失败: " + e, kLogWarning, kDiagSystem);
+    {
+        std::lock_guard<std::mutex> blk(bootMtx_);
+        if (lastRetainSave_.time_since_epoch().count() != 0 &&
+            now - lastRetainSave_ < std::chrono::milliseconds(periodMs))
+            return;
+        lastRetainSave_ = now;
+    }
+    // 扫描线程内仅拷贝 RETAIN/PERSISTENT 快照，JSON 序列化与磁盘刷盘全部移交后台低优先级线程
+    std::map<std::string, IrValue> retainSnap;
+    std::map<std::string, IrValue> persistentSnap;
+    {
+        std::lock_guard<std::mutex> lk(varsMtx_);
+        for (std::size_t i = 0; i < interp_.VarSlotCount(); ++i) {
+            const std::string& n = interp_.VarSlotName(i);
+            if (n.empty()) continue;
+            if (interp_.IsRetain(n)) retainSnap.emplace(n, interp_.VarSlotValue(i));
+            if (interp_.IsPersistent(n)) persistentSnap.emplace(n, interp_.VarSlotValue(i));
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(persistMtx_);
+        if (persistStop_) return;
+        // 若队列尾部已有一个未消费的快照任务，直接覆盖为最新快照防止积压
+        if (!persistQueue_.empty() &&
+            (persistQueue_.back().saveRetain || persistQueue_.back().savePersistent)) {
+            persistQueue_.back().saveRetain = true;
+            persistQueue_.back().retainSnap = std::move(retainSnap);
+            persistQueue_.back().savePersistent = true;
+            persistQueue_.back().persistentSnap = std::move(persistentSnap);
+        } else {
+            PersistJob job;
+            job.saveRetain = true;
+            job.retainSnap = std::move(retainSnap);
+            job.savePersistent = true;
+            job.persistentSnap = std::move(persistentSnap);
+            persistQueue_.push_back(std::move(job));
+        }
+        EnsurePersistThreadLocked();
+    }
+    persistCv_.notify_one();
 }
 
 void RuntimeEngine::CaptureColdValues() {
@@ -167,60 +274,75 @@ void RuntimeEngine::CaptureColdValues() {
         if (n.empty()) continue;
         coldValues_.emplace(n, interp_.VarSlotValue(i));
     }
-    // 声明初值表（冷启动基准）。来源是工程模型而不是槽：槽里的 RETAIN 项是
+    // 声明初值表（冷启动基准，带值形态）。来源是工程模型而不是槽：槽里的 RETAIN 项是
     // "装载期保留"的上一版现值，拿它当冷启动基准等于冷复位没复位。
+    auto makeDeclInit = [](const VarDecl& v) -> IrValue {
+        std::string up;
+        for (char c : v.type)
+            up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (up == "REAL" || up == "LREAL")
+            return IrValue::FromReal(static_cast<double>(v.init));
+        if (up.rfind("STRING", 0) == 0 || up.rfind("WSTRING", 0) == 0 ||
+            up.rfind("CHAR", 0) == 0 || up.rfind("WCHAR", 0) == 0)
+            return IrValue::FromStr(std::string());
+        return IrValue(v.init);
+    };
     declInit_.clear();
-    for (const auto& v : project_.globals) declInit_[v.name] = v.init;
+    for (const auto& v : project_.globals) declInit_[v.name] = makeDeclInit(v);
     for (const auto& p : project_.pous)
-        for (const auto& v : p.vars) declInit_[v.name] = v.init;
+        for (const auto& v : p.vars) declInit_[v.name] = makeDeclInit(v);
 }
 
-void RuntimeEngine::RestoreRetainFromBoot() {
-    if (!retainPersist_) return;
+void RuntimeEngine::RestoreRetainFromBootLocked() {
+    if (!retainPersist_.load(std::memory_order_acquire)) return;
     std::map<std::string, IrValue> saved;
     std::string e;
-    if (!BootProject::LoadRetain(BootProject::RetainPath(bootDir_), saved, &e)) {
-        // 保持区读不出来（首次启动 / 文件损坏）不是装载失败：程序照常从初值跑，
-        // 但要留一条诊断，别让"RETAIN 没恢复"变成没人知道的静默行为。
+    if (!BootProject::LoadRetain(BootProject::RetainPath(BootDirCopy()), saved, &e)) {
         PushDiag(2101, kDiagWarning, kDiagSystem,
                  "保持区未恢复: " + e + "（程序从声明初值起步）", "boot");
         return;
     }
-    const std::size_t n = RestoreRetainValues(saved, &e);
+    const std::size_t n = RestoreRetainValuesLocked(saved);
     if (n > 0) Log("保持区: 恢复 " + std::to_string(n) + " 个 RETAIN 变量现值");
 }
 
-void RuntimeEngine::RestorePersistentFromBoot() {
-    if (!retainPersist_) return;
+void RuntimeEngine::RestoreRetainFromBoot() {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    RestoreRetainFromBootLocked();
+}
+
+void RuntimeEngine::RestorePersistentFromBootLocked() {
+    if (!retainPersist_.load(std::memory_order_acquire)) return;
     std::map<std::string, IrValue> saved;
     std::string e;
-    if (!BootProject::LoadRetain(BootProject::PersistentPath(bootDir_), saved, &e)) {
-        // 与 RETAIN 同口径：读不出来不是装载失败，但必须留诊断 —— "PERSISTENT
-        // 没恢复"比"RETAIN 没恢复"更隐蔽，因为用户对它的预期恰恰是"永远在"。
+    if (!BootProject::LoadRetain(BootProject::PersistentPath(BootDirCopy()), saved, &e)) {
         PushDiag(2102, kDiagWarning, kDiagSystem,
                  "PERSISTENT 保持区未恢复: " + e + "（程序从声明初值起步）", "boot");
         return;
     }
     std::size_t n = 0;
-    {
-        std::lock_guard<std::mutex> lk(varsMtx_);
-        for (const auto& kv : saved) {
-            // 只写已存在的槽（与 RestoreRetainValues 同一条判据：不复活幽灵变量）
-            if (!interp_.KnownVar(kv.first)) continue;
-            if (kv.second.IsStr()) interp_.SetStr(kv.first, kv.second.s, 0);
-            else if (kv.second.IsReal())
-                interp_.SetReal(kv.first, kv.second.AsReal());
-            else interp_.SetVar(kv.first, kv.second.AsInt());
-            ++n;
-        }
+    for (const auto& kv : saved) {
+        if (!interp_.IsPersistent(kv.first) || !interp_.KnownVar(kv.first)) continue;
+        const auto vt = varTypes_.find(kv.first);
+        const std::string t = vt != varTypes_.end() ? vt->second : std::string();
+        if (kv.second.IsStr()) interp_.SetStr(kv.first, kv.second.s, StrAuxForType(t));
+        else if (kv.second.IsReal()) interp_.SetReal(kv.first, kv.second.AsReal());
+        else interp_.SetVar(kv.first, kv.second.AsInt());
+        ++n;
     }
     if (n > 0) Log("PERSISTENT 保持区: 恢复 " + std::to_string(n) + " 个变量现值");
 }
 
+void RuntimeEngine::RestorePersistentFromBoot() {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    RestorePersistentFromBootLocked();
+}
+
 bool RuntimeEngine::SaveBootPersistent(std::string* err) {
-    if (!retainPersist_) return true;   // 未启用 = 无需写，不算错误（与 RETAIN 同口径）
+    if (!retainPersist_.load(std::memory_order_acquire)) return true;   // 未启用 = 无需写，不算错误（与 RETAIN 同口径）
+    const std::string dir = BootDirCopy();
     std::string e;
-    if (!BootProject::EnsureDir(bootDir_, &e)) {
+    if (!BootProject::EnsureDir(dir, &e)) {
         if (err != nullptr) *err = e;
         return false;
     }
@@ -233,7 +355,7 @@ bool RuntimeEngine::SaveBootPersistent(std::string* err) {
             snap.emplace(n, interp_.VarSlotValue(i));
         }
     }
-    if (!BootProject::SaveRetain(BootProject::PersistentPath(bootDir_), snap, &e)) {
+    if (!BootProject::SaveRetain(BootProject::PersistentPath(dir), snap, &e)) {
         if (err != nullptr) *err = e;
         return false;
     }
@@ -245,22 +367,36 @@ std::size_t RuntimeEngine::ClearPersistent(std::string* err) {
     {
         std::lock_guard<std::mutex> lk(varsMtx_);
         // 归**声明初值**而不是 0：IEC 的"删除保持数据"之后变量应该回到与"刚下载"
-        // 一致的状态。declInit_ 在装载期拍下（CaptureColdValues）。
+        // 一致的状态。declInit_ 在装载期拍下（CaptureColdValues），未登记时按 varTypes_ 归类型零值。
         for (std::size_t i = 0; i < interp_.VarSlotCount(); ++i) {
             const std::string nm = interp_.VarSlotName(i);
             if (nm.empty() || !interp_.IsPersistent(nm)) continue;
-            IrValue v;
+            const auto vt = varTypes_.find(nm);
+            const std::string t = vt != varTypes_.end() ? vt->second : std::string();
             const auto it = declInit_.find(nm);
-            if (it != declInit_.end()) v = IrValue(it->second);
-            if (v.IsStr()) interp_.SetStr(nm, v.s, 0);
-            else if (v.IsReal()) interp_.SetReal(nm, v.AsReal());
-            else interp_.SetVar(nm, v.AsInt());
+            if (it != declInit_.end()) {
+                const IrValue& v = it->second;
+                if (v.IsStr()) interp_.SetStr(nm, v.s, StrAuxForType(t));
+                else if (v.IsReal()) interp_.SetReal(nm, v.AsReal());
+                else interp_.SetVar(nm, v.AsInt());
+            } else {
+                std::string up;
+                for (char c : t)
+                    up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                if (up == "REAL" || up == "LREAL")
+                    interp_.SetReal(nm, 0.0);
+                else if (up.rfind("STRING", 0) == 0 || up.rfind("WSTRING", 0) == 0 ||
+                         up.rfind("CHAR", 0) == 0 || up.rfind("WCHAR", 0) == 0)
+                    interp_.SetStr(nm, std::string(), StrAuxForType(t));
+                else
+                    interp_.SetVar(nm, 0);
+            }
             ++n;
         }
     }
     // 落盘文件也要删：留着它，下次重启又会把旧值恢复回来，"删除"就白删了。
     std::error_code ec;
-    std::filesystem::remove(BootProject::PersistentPath(bootDir_), ec);
+    std::filesystem::remove(BootProject::PersistentPath(BootDirCopy()), ec);
     if (ec && err != nullptr) *err = ec.message();
     Log("PERSISTENT: 已删除保持数据（" + std::to_string(n) + " 个变量归声明初值）");
     PushDiag(2103, kDiagInfo, kDiagSystem,
@@ -269,24 +405,25 @@ std::size_t RuntimeEngine::ClearPersistent(std::string* err) {
 }
 
 bool RuntimeEngine::LoadBootProject(std::string* err) {
+    const std::string dir = BootDirCopy();
     std::string text, e;
-    if (!BootProject::LoadText(BootProject::ProjectPath(bootDir_), text, &e)) {
+    if (!BootProject::LoadText(BootProject::ProjectPath(dir), text, &e)) {
         if (err != nullptr) *err = e;
         return false;
     }
     // 装载流程是文件入口（{#include} 按文件所在目录解析），boot 文本也得落一次盘。
     // 落盘位置就放在 boot 目录里：include 的相对路径与工程当初保存时一致。
-    if (!BootProject::EnsureDir(bootDir_, &e)) {
+    if (!BootProject::EnsureDir(dir, &e)) {
         if (err != nullptr) *err = e;
         return false;
     }
-    const std::string staged = BootProject::ProjectPath(bootDir_) + ".staged";
+    const std::string staged = BootProject::ProjectPath(dir) + ".staged";
     if (!BootProject::SaveText(staged, text, &e)) {
         if (err != nullptr) *err = e;
         return false;
     }
-    bootProjectText_ = text;
-    const int rc = LoadAndCompile(staged, BootProject::DefaultDir().empty() ? "" : bootDir_);
+    SetBootProjectText(text);
+    const int rc = LoadAndCompile(staged, BootProject::DefaultDir().empty() ? "" : dir);
     std::error_code ec;
     std::filesystem::remove(staged, ec);
     if (rc != 0) {
@@ -324,10 +461,11 @@ void RuntimeEngine::RestoreAlarmHistory()
     std::size_t badLines = 0;
     std::size_t totalLines = 0;
     bool anyBadFile = false;
+    const std::string dir = BootDirCopy();
     for (const std::string& name : alarms_.StorageNames()) {
         AlarmHistoryLoad load;
         std::string e;
-        const std::string path = AlarmHistoryPathFor(bootDir_, name);
+        const std::string path = AlarmHistoryPathFor(dir, name);
         if (!LoadAlarmHistoryFile(path, load, &e, alarms_.StorageCapacity(name))) {
             // 历史读不出来不是装载失败（与保持区同口径）：程序照常跑，但必须留诊断，
             // 否则"重启后报警历史没了"会变成没人知道的静默行为。
@@ -362,20 +500,45 @@ void RuntimeEngine::RestoreAlarmHistory()
     }
 }
 
-void RuntimeEngine::FlushAlarmHistory()
+void RuntimeEngine::EnqueueAlarmHistoryFlush()
 {
-    std::lock_guard<std::mutex> lk(alarmHistMtx_);
     auto pending = alarms_.TakePendingEvents();
     if (pending.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(persistMtx_);
+        if (persistStop_) {
+            // 已进入停机收尾阶段，直接同步写盘避免丢失
+        } else {
+            PersistJob job;
+            job.alarmEvents = std::move(pending);
+            persistQueue_.push_back(std::move(job));
+            EnsurePersistThreadLocked();
+            persistCv_.notify_one();
+            return;
+        }
+    }
+    FlushAlarmHistoryEvents(std::move(pending));
+}
+
+void RuntimeEngine::FlushAlarmHistory()
+{
+    FlushAlarmHistoryEvents(alarms_.TakePendingEvents());
+}
+
+void RuntimeEngine::FlushAlarmHistoryEvents(std::vector<AlarmEvent> pending)
+{
+    if (pending.empty()) return;
+    std::lock_guard<std::mutex> lk(alarmHistMtx_);
     // 按存储对象分组：一条记录只进它那一档的文件，容量与预算也各算各的。
     std::map<std::string, std::vector<AlarmEvent>> byStorage;
     for (auto& e : pending) {
         const std::string storage = e.storage;
         byStorage[storage].push_back(std::move(e));
     }
+    const std::string dir = BootDirCopy();
     for (auto& kv : byStorage) {
         const std::string& storage = kv.first;
-        const std::string path = AlarmHistoryPathFor(bootDir_, storage);
+        const std::string path = AlarmHistoryPathFor(dir, storage);
         std::string e;
         if (!AppendAlarmHistoryFile(path, kv.second, &e)) {
             // 落盘失败不阻断扫描：报警本身仍然有效、仍能在界面上看到。这里每批只记
@@ -409,9 +572,10 @@ void RuntimeEngine::ClearAlarmHistory()
     alarms_.ClearHistory();
     bool failed = false;
     std::string firstError;
+    const std::string dir = BootDirCopy();
     for (const std::string& name : alarms_.StorageNames()) {
         std::string e;
-        if (!ClearAlarmHistoryFile(AlarmHistoryPathFor(bootDir_, name), &e)) {
+        if (!ClearAlarmHistoryFile(AlarmHistoryPathFor(dir, name), &e)) {
             if (!failed) {
                 failed = true;
                 firstError = e;
@@ -468,8 +632,8 @@ void RuntimeEngine::PushDiag(int code, int severity, int category,
     }
     // 锁外判定停机：SetState 会打日志，日志锁与诊断锁不嵌套
     if (severity >= kDiagError) {
-        if (category == kDiagSystem && stopOnConfigError_) stop = true;
-        else if (stopOnSystemError_) stop = true;
+        if (category == kDiagSystem && stopOnConfigError_.load(std::memory_order_acquire)) stop = true;
+        else if (stopOnSystemError_.load(std::memory_order_acquire)) stop = true;
     }
     if (stop && State() == RunState::Running) {
         Log("诊断: 触发停机（severity=" + std::to_string(severity) +
@@ -532,19 +696,20 @@ void RuntimeEngine::ResetWarnHistory() {
 }
 
 void RuntimeEngine::SetStopOnError(bool stopOnSystem, bool stopOnConfig) {
-    stopOnSystemError_ = stopOnSystem;
-    stopOnConfigError_ = stopOnConfig;
+    stopOnSystemError_.store(stopOnSystem, std::memory_order_release);
+    stopOnConfigError_.store(stopOnConfig, std::memory_order_release);
 }
 
 // ===========================================================================
 // 复位与单周期
 // ===========================================================================
 bool RuntimeEngine::Reset(bool cold) {
-    if (!loaded_) {
+    std::lock_guard<std::mutex> scanLk(scanExecMtx_);
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    if (!loaded_.load(std::memory_order_acquire)) {
         PushDiag(2201, kDiagWarning, kDiagSystem, "复位被忽略：尚未装载工程", "runtime");
         return false;
     }
-    std::lock_guard<std::mutex> lk(varsMtx_);
     std::size_t n = 0;
     for (const auto& kv : coldValues_) {
         // PERSISTENT（IEC 61131-3 第 3 版）**连冷复位都不清**：它与 RETAIN 的全部
@@ -565,9 +730,11 @@ bool RuntimeEngine::Reset(bool cold) {
             // 用快照值（装载期落地的那份）反而是对的。
             const auto it = declInit_.find(kv.first);
             if (it != declInit_.end() && !kv.second.IsStr() && !kv.second.IsReal())
-                v = IrValue(it->second);
+                v = it->second;
         }
-        if (v.IsStr()) interp_.SetStr(kv.first, v.s, 0);
+        const auto vt = varTypes_.find(kv.first);
+        const std::string t = vt != varTypes_.end() ? vt->second : std::string();
+        if (v.IsStr()) interp_.SetStr(kv.first, v.s, StrAuxForType(t));
         else if (v.IsReal()) interp_.SetReal(kv.first, v.AsReal());
         else interp_.SetVar(kv.first, v.AsInt());
         ++n;
@@ -613,23 +780,24 @@ bool RuntimeEngine::Reset(bool cold) {
 }
 
 bool RuntimeEngine::SingleCycle() {
-    if (!loaded_) {
-        PushDiag(2202, kDiagWarning, kDiagSystem, "单周期被忽略：尚未装载工程", "runtime");
-        return false;
-    }
-    const RunState s = State();
-    if (s == RunState::Running) {
-        // 运行中"再跑一拍"没有定义：扫描线程已经在跑了，第二次进入会与它抢锁。
-        PushDiag(2203, kDiagWarning, kDiagSystem,
-                 "单周期被忽略：当前是运行态（先停止或暂停）", "runtime");
-        return false;
-    }
+    RunState s = RunState::Stopped;
     {
         // 一整个扫描周期：周期头采输入 -> 执行 -> 周期尾推输出。只跑半截（比如只
         // RunUntilPause 不 FlushOutputs）会得到"看着动了、输出没出去"的假象。
-        // 锁范围只盖执行段：下面的 SaveBootRetain 内部会拿同一把 varsMtx_
-        //（RetainSnapshot），锁内调它就是 std::mutex 重入 —— 未定义行为。
+        // 按固定锁序 scanExecMtx_ -> varsMtx_ 加锁并在锁内校验非运行态；锁外再写盘。
+        std::lock_guard<std::mutex> scanLk(scanExecMtx_);
         std::lock_guard<std::mutex> lk(varsMtx_);
+        if (!loaded_.load(std::memory_order_acquire)) {
+            PushDiag(2202, kDiagWarning, kDiagSystem, "单周期被忽略：尚未装载工程", "runtime");
+            return false;
+        }
+        s = State();
+        if (s == RunState::Running) {
+            // 运行中"再跑一拍"没有定义：扫描线程已经在跑了，第二次进入会与它抢锁。
+            PushDiag(2203, kDiagWarning, kDiagSystem,
+                     "单周期被忽略：当前是运行态（先停止或暂停）", "runtime");
+            return false;
+        }
         InjectFeedback();
         interp_.CycleStart();
         if (taskScheduled_) {
@@ -642,38 +810,45 @@ bool RuntimeEngine::SingleCycle() {
         } else {
             interp_.RunUntilPause();
         }
-        interp_.FlushOutputs();
-        const long long traceNowUs =
-            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                       std::chrono::steady_clock::now() - born_)
-                                       .count());
-        // 单周期也算一个基周期：点动时同样要能看见时序。放在这里（锁内、执行完）
-        // 与 DoScanCycle 同一口径 —— 否则"停着调程序"这条最常用的路径上 Trace 恒空。
-        SampleTraceLocked(traceNowUs);
-        // 绑定任务的通道同样要能点动时看见：一次单周期跑完了全部任务段，所以每个
-        // 任务都算激活了一次（与上面"全部任务都到期"的跑法同一条口径）。
-        if (!traces_.empty()) {
-            for (std::size_t i = 0; i < schedTasks_.size(); ++i) {
-                ++schedTasks_[i].taskCycle;
-                SampleTracesForTaskLocked(static_cast<int>(i), schedTasks_[i].taskCycle,
-                                          traceNowUs);
+        if (interp_.Paused()) {
+            // 命中断点：这一拍只算到一半。半截计算的输出推到现场就是误动作，Trace /
+            // 报警按半截变量采样也没有意义 —— 与 DoScanCycle 的闸门同一条口径。
+            Log("单周期: 命中断点，停在段 " + std::to_string(interp_.CurrentSeg()) +
+                " 的第 " + std::to_string(interp_.CurrentPc()) + " 条指令（本拍未推输出）");
+        } else {
+            interp_.FlushOutputs();
+            const long long traceNowUs =
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                           std::chrono::steady_clock::now() - born_)
+                                           .count());
+            // 单周期也算一个基周期：点动时同样要能看见时序。放在这里（锁内、执行完）
+            // 与 DoScanCycle 同一口径 —— 否则"停着调程序"这条最常用的路径上 Trace 恒空。
+            SampleTraceLocked(traceNowUs);
+            // 绑定任务的通道同样要能点动时看见：一次单周期跑完了全部任务段，所以每个
+            // 任务都算激活了一次（与上面"全部任务都到期"的跑法同一条口径）。
+            if (!traces_.empty()) {
+                for (std::size_t i = 0; i < schedTasks_.size(); ++i) {
+                    ++schedTasks_[i].taskCycle;
+                    SampleTracesForTaskLocked(static_cast<int>(i), schedTasks_[i].taskCycle,
+                                              traceNowUs);
+                }
             }
+            // Alarms share the same position: a single-cycle jog is one complete scan,
+            // so alarm conditions must be evaluated for it too. Skipping it would make
+            // "stop and jog" show stale alarms while the program actually moved.
+            alarms_.Evaluate(
+                static_cast<long long>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - born_)
+                        .count()),
+                [this](const std::string& n, double* out) {
+                    return ReadTraceVarLocked(n, out);
+                },
+                [] { return WallClockText(); },
+                [this](const std::string& expr, bool& suppressed) {
+                    return EvalAlarmSuppression(expr, suppressed);
+                });
         }
-        // Alarms share the same position: a single-cycle jog is one complete scan,
-        // so alarm conditions must be evaluated for it too. Skipping it would make
-        // "stop and jog" show stale alarms while the program actually moved.
-        alarms_.Evaluate(
-            static_cast<long long>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - born_)
-                    .count()),
-            [this](const std::string& n, double* out) {
-                return ReadTraceVarLocked(n, out);
-            },
-            [] { return WallClockText(); },
-            [this](const std::string& expr, bool& suppressed) {
-                return EvalAlarmSuppression(expr, suppressed);
-            });
     }
     std::string e;
     (void)SaveBootRetain(&e);   // 锁外：单周期也算一次进度，保持区跟着走
@@ -744,19 +919,25 @@ DebugStatus RuntimeEngine::DebugQuery() {
 }
 
 bool RuntimeEngine::DebugStep() {
-    if (nativeReady_) {
+    if (nativeReady_.load(std::memory_order_acquire)) {
         PushDiag(2212, kDiagWarning, kDiagSystem,
                  "单步被忽略：当前是原生代码后端（不经过解释器）", "runtime");
-        return false;
-    }
-    if (!loaded_) {
-        PushDiag(2213, kDiagWarning, kDiagSystem, "单步被忽略：尚未装载工程", "runtime");
         return false;
     }
     int seg = -1;
     int pc = -1;
     {
+        std::lock_guard<std::mutex> scanLk(scanExecMtx_);
         std::lock_guard<std::mutex> lk(varsMtx_);
+        if (!loaded_.load(std::memory_order_acquire)) {
+            PushDiag(2213, kDiagWarning, kDiagSystem, "单步被忽略：尚未装载工程", "runtime");
+            return false;
+        }
+        if (State() == RunState::Running) {
+            PushDiag(2216, kDiagWarning, kDiagSystem,
+                     "单步被忽略：当前是运行态（先停止或暂停）", "runtime");
+            return false;
+        }
         if (!interp_.Paused()) {
             // 还没停在任何位置（首次单步）：从新周期起点开始，而不是从上一轮
             // 遗留的残位置接着跑
@@ -776,6 +957,7 @@ bool RuntimeEngine::DebugStep() {
         // 跑完整个周期才推输出；命中断点则停在半截，不推（半截结果送出去就是
         // 现场误动作）
         if (!interp_.Paused()) interp_.FlushOutputs();
+        (void)interp_.TakeActions();
         (void)interp_.TakeMcActions();
         seg = interp_.CurrentSeg();
         pc = interp_.CurrentPc();
@@ -802,8 +984,9 @@ bool RuntimeEngine::DebugContinue() {
     }
     {
         std::lock_guard<std::mutex> lk(varsMtx_);
-        // 断点**保留**（CODESYS 的 Continue 就是"跑到下一个断点"）。解释器的
-        // resumeSkip 会豁免上次命中的那一条，不会原地立刻再停一次。
+        // 断点**保留**（CODESYS 的 Continue 就是"跑到下一个断点"）。下一拍由
+        // 扫描线程 CycleStart 开新周期 —— 断点属于程序，新一拍从段头重跑，同一条
+        // 断点还会再停；要越过它用单步（DebugStep 不重开周期，豁免生效）。
         debugPaused_.store(false, std::memory_order_relaxed);
         // 暂停标志也要一起清：继续之后 GetDebugStatus 不能再回那个已经作废的位置
         // （state 是 run、paused 却是 true 且带着旧 seg/pc，上位机会把它画成当前暂停点）

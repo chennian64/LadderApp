@@ -1,7 +1,9 @@
 // ieccore：FBD 数据模型实现 —— 块库定义与 JSON 序列化。
 #include "ladderapp/iec/FbdModel.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <set>
 
 namespace ladderapp {
 
@@ -103,7 +105,11 @@ FbdRealness FbdComputeRealness(
     std::map<std::string, const FbdNode*> byId;
     for (const auto& n : g.nodes) byId[n.id] = &n;
     std::map<std::pair<std::string, int>, const FbdEdge*> inEdge;
-    for (const auto& e : g.edges) inEdge[{e.to, e.toPin}] = &e;
+    std::map<std::string, std::set<int>> outPinsByNode;
+    for (const auto& e : g.edges) {
+        inEdge[{e.to, e.toPin}] = &e;
+        if (e.fromPin > 0) outPinsByNode[e.from].insert(e.fromPin);
+    }
     auto inputReal = [&](const FbdNode& n, int pin) -> bool {
         const auto it = inEdge.find({n.id, pin});
         if (it == inEdge.end()) return false;
@@ -133,18 +139,30 @@ FbdRealness FbdComputeRealness(
         s = 2;
         if (n->kind != "block") return;   // out nodes never feed; nothing to record
         const FbdBlockInfo* b = FbdFindBlock(n->blockType);
-        bool real = false;
         if (b == nullptr) {
-            real = pouOutIsReal(n->blockType, 0);   // POU block (or unknown type)
+            rn.outReal[n->id] = pouOutIsReal(n->blockType, 0);   // POU block (or unknown type)
+            const auto oit = outPinsByNode.find(n->id);
+            if (oit != outPinsByNode.end()) {
+                for (int op : oit->second) {
+                    rn.outReal[n->id + "#" + std::to_string(op)] =
+                        pouOutIsReal(n->blockType, op);
+                }
+            }
         } else {
+            bool real = false;
             const std::string bt = b->type;
-            if (bt == "ADD" || bt == "SUB" || bt == "MUL" || bt == "DIV")
-                real = inputReal(*n, 0) || inputReal(*n, 1);
-            else if (bt == "MOVE")
+            if (bt == "ADD" || bt == "SUB" || bt == "MUL" || bt == "DIV" ||
+                bt == "MIN" || bt == "MAX") {
+                const int nIn = b->inputs + std::max(0, n->extraInputs);
+                for (int i = 0; i < nIn; ++i) {
+                    if (inputReal(*n, i)) { real = true; break; }
+                }
+            } else if (bt == "MOVE") {
                 real = inputReal(*n, 0);
+            }
             // everything else (logic/comparison/timer/counter/edge) is int/bit
+            rn.outReal[n->id] = real;
         }
-        rn.outReal[n->id] = real;
     };
     for (const auto& n : g.nodes)
         if (n.kind == "block" || n.kind == "out") visit(&n);
@@ -158,8 +176,9 @@ bool FbdSourceIsReal(const FbdNode& src, int outPin, const FbdRealness& rn,
     if (src.kind == "var") return declIsReal(src.label);
     if (src.kind == "const") return src.isReal;
     if (src.kind == "block") {
-        if (outPin != 0) return false;   // side outputs (ET/CV...) are integral
-        const auto it = rn.outReal.find(src.id);
+        const std::string key =
+            outPin == 0 ? src.id : src.id + "#" + std::to_string(outPin);
+        const auto it = rn.outReal.find(key);
         return it != rn.outReal.end() && it->second;
     }
     return false;

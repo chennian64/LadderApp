@@ -456,7 +456,9 @@ bool EmitSegment(Emitter& e, std::string& err) {
     int pc = 0;
 
     e.out << "  void* const c = h->ctx;\n"
-          << "  (void)c;\n";
+          << "  uint64_t steps_ = 0;\n"
+          << "  (void)c;\n"
+          << "  (void)steps_;\n";
 
     while (pc < n) {
         const IrOp& a = e.ops[pc];
@@ -673,22 +675,22 @@ bool EmitSegment(Emitter& e, std::string& err) {
                  << ")); /* " << cm(a.name1) << " := REAL(" << cm(a.name2) << ") */";
             break;
         case OP_RTOI:
-            code << "WR_I(h, " << sl(a.name1) << ", (int64_t)trunc(RD_R(h, " << sl(a.name2)
-                 << "))); /* " << cm(a.name1) << " := TRUNC(" << cm(a.name2) << ") */";
+            code << "WR_I(h, " << sl(a.name1) << ", LADDER_SAFE_D2I64(trunc(RD_R(h, " << sl(a.name2)
+                 << ")))); /* " << cm(a.name1) << " := TRUNC(" << cm(a.name2) << ") */";
             break;
         case OP_ROUNDF:
             code << "{ double v_ = RD_R(h, " << sl(a.name2) << "); WR_I(h, "
                  << sl(a.name1)
-                 << ", (int64_t)(v_ >= 0.0 ? floor(v_ + 0.5) : ceil(v_ - 0.5))); } /* "
+                 << ", LADDER_SAFE_D2I64(v_ >= 0.0 ? floor(v_ + 0.5) : ceil(v_ - 0.5))); } /* "
                  << cm(a.name1) << " := ROUND(" << cm(a.name2) << ") */";
             break;
         case OP_CEIL:
-            code << "WR_I(h, " << sl(a.name1) << ", (int64_t)ceil(RD_R(h, " << sl(a.name2)
-                 << "))); /* " << cm(a.name1) << " := CEIL(" << cm(a.name2) << ") */";
+            code << "WR_I(h, " << sl(a.name1) << ", LADDER_SAFE_D2I64(ceil(RD_R(h, " << sl(a.name2)
+                 << ")))); /* " << cm(a.name1) << " := CEIL(" << cm(a.name2) << ") */";
             break;
         case OP_FLOOR:
-            code << "WR_I(h, " << sl(a.name1) << ", (int64_t)floor(RD_R(h, " << sl(a.name2)
-                 << "))); /* " << cm(a.name1) << " := FLOOR(" << cm(a.name2) << ") */";
+            code << "WR_I(h, " << sl(a.name1) << ", LADDER_SAFE_D2I64(floor(RD_R(h, " << sl(a.name2)
+                 << ")))); /* " << cm(a.name1) << " := FLOOR(" << cm(a.name2) << ") */";
             break;
         case OP_FSIN: case OP_FCOS: case OP_FTAN:
         case OP_FASIN: case OP_FACOS: case OP_FATAN:
@@ -793,7 +795,16 @@ bool EmitSegment(Emitter& e, std::string& err) {
             const int tgt = static_cast<int>(a.literal.AsInt());
             e.Label(pc);
             if (tgt < 0 || tgt >= n) e.out << "  return LADDER_SEG_OK; /* JMP 越界 -> 段结束 */\n";
-            else e.out << "  goto L" << tgt << "; /* JMP " << tgt << " */\n";
+            else {
+                if (tgt <= pc) {
+                    const uint64_t iterSteps = static_cast<uint64_t>(pc - tgt + 1);
+                    e.out << "  steps_ += " << iterSteps << "ULL;\n"
+                          << "  if (steps_ > LADDER_MAX_STEPS) { h->fault(c, " << op << ", "
+                          << EscapeCString("单周期指令执行步数超过上限（疑似死循环），本段停止执行")
+                          << "); return LADDER_SEG_FAULT; }\n";
+                }
+                e.out << "  goto L" << tgt << "; /* JMP " << tgt << " */\n";
+            }
             ++pc;
             continue;
         }
@@ -805,7 +816,16 @@ bool EmitSegment(Emitter& e, std::string& err) {
                  << (jumpOnSet ? "!=" : "==") << " 0) { /* " << OpShortName(op) << " "
                  << cm(a.name1) << " -> " << tgt << " */\n";
             if (tgt < 0 || tgt >= n) e.out << "  return LADDER_SEG_OK;\n";
-            else e.out << "  goto L" << tgt << ";\n";
+            else {
+                if (tgt <= pc) {
+                    const uint64_t iterSteps = static_cast<uint64_t>(pc - tgt + 1);
+                    e.out << "  steps_ += " << iterSteps << "ULL;\n"
+                          << "  if (steps_ > LADDER_MAX_STEPS) { h->fault(c, " << op << ", "
+                          << EscapeCString("单周期指令执行步数超过上限（疑似死循环），本段停止执行")
+                          << "); return LADDER_SEG_FAULT; }\n";
+                }
+                e.out << "  goto L" << tgt << ";\n";
+            }
             e.out << "}\n";
             ++pc;
             continue;
@@ -969,12 +989,11 @@ bool IrCWriter::Write(const std::vector<std::vector<IrOp>>& segments, const Opti
             out << "  " << EscapeCString(slots[i]) << (i + 1 == slots.size() ? "\n" : ",\n");
         }
     }
-    out << "};\n";
-    for (size_t i = 0; i < slots.size(); ++i) {
-        out << "LADDER_EXPORT const char* ladder_slot_" << i << "(void) { return kSlotNames[" << i
-            << "]; }\n";
-    }
-    out << "\n";
+    out << "};\n"
+        << "LADDER_EXPORT const char* ladder_slot_name(int32_t idx) {\n"
+        << "  if (idx < 0 || idx >= " << slots.size() << ") return \"\";\n"
+        << "  return kSlotNames[idx];\n"
+        << "}\n\n";
 
     for (size_t s = 0; s < segCount; ++s) {
         const std::vector<IrOp>& ops = segments[s];

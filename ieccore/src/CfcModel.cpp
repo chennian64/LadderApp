@@ -648,6 +648,12 @@ bool CfcSetEnEno(CfcGraph& g, long elementId, bool on, std::string* why) {
             if (c.destPinId == enPin)
                 return say("EN 脚还接着线：先断开再关 EN/ENO");
     }
+    if (enoFirst) {
+        const long enoPin = e->outputs[0].id;
+        for (const auto& c : g.connections)
+            if (c.sourcePinId == enoPin)
+                return say("ENO 脚还接着线：先断开再关 EN/ENO");
+    }
     if (enFirst) e->RemoveInput(0);
     if (enoFirst) e->RemoveOutput(0);
     e->enEno = false;
@@ -705,6 +711,17 @@ int CfcPruneConnections(CfcGraph& g) {
         kept.push_back(c);
     }
     g.connections.swap(kept);
+    if (!g.paths.empty()) {
+        std::set<long> aliveConns;
+        for (const auto& c : g.connections) aliveConns.insert(c.id);
+        std::vector<CfcRoutingPath> keptPaths;
+        keptPaths.reserve(g.paths.size());
+        for (auto& p : g.paths) {
+            if (aliveConns.count(p.connectionId) != 0)
+                keptPaths.push_back(std::move(p));
+        }
+        g.paths.swap(keptPaths);
+    }
     return static_cast<int>(before - g.connections.size());
 }
 
@@ -1849,7 +1866,7 @@ std::vector<CfcGroupRouteResult> CfcRouteSharedStart(
                     best.length = total;
                     best.valid = true;
                 }
-                if (best.valid && !best.report.fellBack && best.length >= indLen) {
+                if (best.valid && !best.report.fellBack && best.length <= indLen) {
                     settled = true;
                     break;
                 }
@@ -2343,14 +2360,6 @@ bool CfcFromJson(const nlohmann::json& j, CfcGraph& out, std::string& err) {
         for (const auto& je : j["items"]) {
             CfcElement e;
             if (!ElemFromJson(je, e, err)) return false;
-            EnsureTextSlotsWithIds(e, out.nextId);
-            // 引脚与文本项都要有 id：连接按引脚 id 存、引用按文本 id 定位，
-            // 缺 id 的图（手搓工程文件）在这里补，补完不再变（发号器已让位）。
-            for (auto& p : e.inputs) if (p.id < 0) p.id = out.AllocId();
-            for (auto& p : e.outputs) if (p.id < 0) p.id = out.AllocId();
-            for (auto& t : e.texts) if (t.id < 0) t.id = out.AllocId();
-            for (auto& pp : e.parameters) if (pp.id < 0) pp.id = out.AllocId();
-            for (auto& pp : e.preparedParameters) if (pp.id < 0) pp.id = out.AllocId();
             out.items.push_back(std::move(e));
         }
     }
@@ -2385,12 +2394,42 @@ bool CfcFromJson(const nlohmann::json& j, CfcGraph& out, std::string& err) {
             out.paths.push_back(std::move(p));
         }
     }
-    // 发号器不能被存档里的旧值倒退（MSVC 的 long 是 32 位，这里按同宽比较，
-    // 不用 std::max 以免 long/long long 推导歧义）。
+    // 先扫描全图最大已用 ID 与存档 nextId，再给缺失 ID 的引脚/文本/参数/连线补号，
+    // 防止补号器从 1 起步与已有 ID 冲突。
+    long maxUsed = 0;
+    auto bump = [&](long id) { if (id > maxUsed) maxUsed = id; };
+    for (const auto& e : out.items) {
+        bump(e.id);
+        for (const auto& p : e.inputs) bump(p.id);
+        for (const auto& p : e.outputs) bump(p.id);
+        for (const auto& t : e.texts) bump(t.id);
+        for (const auto& pp : e.parameters) bump(pp.id);
+        for (const auto& pp : e.preparedParameters) bump(pp.id);
+    }
+    for (const auto& c : out.connections) {
+        bump(c.id);
+        bump(c.sourcePinId);
+        bump(c.destPinId);
+    }
+    for (const auto& p : out.paths) bump(p.connectionId);
+    out.nextId = maxUsed + 1;
     if (j.contains("nextId")) {
         const long seeded = j["nextId"].is_number_integer()
                                 ? static_cast<long>(j["nextId"].get<long long>()) : 1L;
         if (seeded > out.nextId) out.nextId = seeded;
+    }
+    if (out.nextId < 1L) out.nextId = 1L;
+    for (auto& e : out.items) {
+        if (e.id < 0) e.id = out.AllocId();
+        EnsureTextSlotsWithIds(e, out.nextId);
+        for (auto& p : e.inputs) if (p.id < 0) p.id = out.AllocId();
+        for (auto& p : e.outputs) if (p.id < 0) p.id = out.AllocId();
+        for (auto& t : e.texts) if (t.id < 0) t.id = out.AllocId();
+        for (auto& pp : e.parameters) if (pp.id < 0) pp.id = out.AllocId();
+        for (auto& pp : e.preparedParameters) if (pp.id < 0) pp.id = out.AllocId();
+    }
+    for (auto& c : out.connections) {
+        if (c.id < 0) c.id = out.AllocId();
     }
     return true;
 }

@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 
 #include "ladderapp/common/IrModel.hpp"
 #include "ladderapp/common/TimeText.hpp"
@@ -155,10 +156,12 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
     auto err = [&](const std::string& nodeId, const std::string& msg) {
         r.errors.push_back({nodeId, msg});
     };
+    std::unordered_map<std::string, const FbdNode*> nodeIndex;
+    nodeIndex.reserve(g.nodes.size());
+    for (const auto& n : g.nodes) nodeIndex.emplace(n.id, &n);
     auto nodeById = [&](const std::string& id) -> const FbdNode* {
-        for (const auto& n : g.nodes)
-            if (n.id == id) return &n;
-        return nullptr;
+        auto it = nodeIndex.find(id);
+        return it == nodeIndex.end() ? nullptr : it->second;
     };
     auto outTemp = [&](const std::string& id, int pin) -> std::string {
         return "$f_" + pouName + "_" + id +
@@ -190,24 +193,23 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
     const bool strict = !externalVars.empty() || !ownerSlot.empty();
     auto nameVisible = [&](const std::string& name) {
         if (!name.empty() && name[0] == '%') return true;   // 直接寻址：住在字节映像里
-        // 成员/下标链（s.x、a[1]）：FBD 编译器手上没有类型表，判不了成员名，放行
-        if (name.find('.') != std::string::npos ||
-            name.find('[') != std::string::npos) return true;
+        // 成员/下标链（s.x、a[1]）：提取首段基名校验可见性，拦截拼错基名的变量
+        const size_t sep = name.find_first_of(".[");
+        const std::string base = sep == std::string::npos ? name : name.substr(0, sep);
         std::string low;
-        for (unsigned char ch : name) low += static_cast<char>(std::tolower(ch));
+        for (unsigned char ch : base) low += static_cast<char>(std::tolower(ch));
         return known.count(low) > 0;
     };
     // 槽名改写：裸宿主名 / 以宿主名为首段的链 → selfPrefix 前缀（StLink 折回实例槽）。
     auto slotOf = [&](const std::string& label) -> std::string {
         if (label.empty() || label[0] == '%' || ownerSlot.empty()) return label;
-        const size_t dot = label.find('.');
+        const size_t sep = label.find_first_of(".[");
         const std::string first =
-            dot == std::string::npos ? label : label.substr(0, dot);
+            sep == std::string::npos ? label : label.substr(0, sep);
         std::string low;
         for (unsigned char ch : first) low += static_cast<char>(std::tolower(ch));
         if (!ownerSlot.count(low)) return label;
-        return selfPrefix + "_" + first +
-               (dot == std::string::npos ? std::string() : label.substr(dot));
+        return selfPrefix + "_" + label;
     };
 
     // 操作数实型判定（取数侧）：带类型的声明表是唯一依据，查不到 = Unknown。
@@ -298,11 +300,15 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
             err(n.id, n.blockType + " 实例名不能为空");
             continue;
         }
-        auto it = instOwner.find(n.label);
+        std::string lowLabel;
+        lowLabel.reserve(n.label.size());
+        for (unsigned char ch : n.label)
+            lowLabel += static_cast<char>(std::tolower(ch));
+        auto it = instOwner.find(lowLabel);
         if (it != instOwner.end()) {
             err(n.id, "重复实例名 '" + n.label + "'（已由节点 " + it->second + " 使用）");
         } else {
-            instOwner[n.label] = n.id;
+            instOwner[lowLabel] = n.id;
         }
     }
 
@@ -363,7 +369,15 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
     }
 
     // ---- 拓扑排序（仅 block/out 依赖其它节点）----
-    std::map<std::string, int> state;  // 0 未访问 1 访问中 2 完成
+    std::unordered_map<std::string, std::vector<const FbdNode*>> deps;
+    deps.reserve(g.nodes.size());
+    for (const auto& e : g.edges) {
+        const FbdNode* src = nodeById(e.from);
+        if (src && (src->kind == "block" || src->kind == "out"))
+            deps[e.to].push_back(src);
+    }
+    std::unordered_map<std::string, int> state;  // 0 未访问 1 访问中 2 完成
+    state.reserve(g.nodes.size());
     std::vector<const FbdNode*> order;
     bool cycle = false;
     std::string cycleNode;
@@ -373,12 +387,12 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         if (s == 2) return;
         if (s == 1) { cycle = true; cycleNode = n->id; return; }
         s = 1;
-        for (const auto& e : g.edges) {
-            if (e.to != n->id) continue;
-            const FbdNode* src = nodeById(e.from);
-            if (src && (src->kind == "block" || src->kind == "out"))
+        auto dit = deps.find(n->id);
+        if (dit != deps.end()) {
+            for (const FbdNode* src : dit->second) {
                 visit(src);
-            if (cycle) return;
+                if (cycle) return;
+            }
         }
         s = 2;
         order.push_back(n);
@@ -409,8 +423,9 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         if (src.kind == "var") return declKind(src.label);
         if (src.kind == "const") return src.isReal ? OpndKind::Real : OpndKind::Int;
         if (src.kind == "block") {
-            if (outPin != 0) return OpndKind::Int;   // ET/CV 等副输出都是整型
-            auto it = realness.outReal.find(src.id);
+            const std::string key =
+                outPin == 0 ? src.id : src.id + "#" + std::to_string(outPin);
+            auto it = realness.outReal.find(key);
             return (it != realness.outReal.end() && it->second) ? OpndKind::Real
                                                                : OpndKind::Int;
         }
@@ -471,6 +486,25 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
     Emit(kVarToVar, dPrev, dNow);
 
     std::set<std::string> emittedConsts;
+    // 预扫描所有常量节点并在无条件顶层物化：若常量同时喂给带 EN 门控的块和其它块，
+    // 按需物化会把初始化指令放进 IF EN 内，导致 EN 为假时下游读到未初始化的 0。
+    for (const auto& cn : g.nodes) {
+        if (cn.kind != "const") continue;
+        std::string t = "$f_" + pouName + "_" + cn.id + "_c";
+        if (!emittedConsts.insert(t).second) continue;
+        if (cn.isReal) {
+            Emit(kVarToReal, t);
+            ops.back().literal = IrValue::FromReal(cn.realValue);
+        } else {
+            long long v = cn.value;
+            if (!cn.litText.empty()) {
+                std::string why;
+                if (!ConstLitMs(cn, &v, &why))
+                    err(cn.id, "常量 '" + cn.litText + "' 不是合法时长：" + why);
+            }
+            Emit(kVarToLit, t, "", "", v);
+        }
+    }
 
     // 跨周期状态槽登记：解释器"读即建 0"，但**没人能从外面看到它们**（编辑器
     // 调试面板列的是运行期槽，能看到；OPC UA / Modbus 侧按 VisibleVarDecls 枚举，
@@ -691,7 +725,8 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         // 临时，让下游按普通输出引脚读得到 —— 画布上它就画在输出侧）。
         for (size_t i = 0; i < pins.out.size(); ++i)
             if (!outSlots[i].empty())
-                Emit(kVarToVar, outTemp(n.id, static_cast<int>(i)), outSlots[i]);
+                Emit(pouOutIsReal(s, static_cast<int>(i)) ? kFVarToVar : kVarToVar,
+                     outTemp(n.id, static_cast<int>(i)), outSlots[i]);
     };
 
     // 块类型大小写归一：FbdFindBlock 是大小写不敏感的（见 FbdModel.hpp，刻意兼容
@@ -884,7 +919,7 @@ FbdCompileResult FbdCompiler::Compile(const std::string& pouName, const FbdGraph
         } else if (bt == "MOVE") {
             std::string a = InputRef(n, 0);
             if (a.empty()) continue;
-            Emit(kVarToVar, q, a);
+            Emit(inputKind(n, 0) == OpndKind::Real ? kFVarToVar : kVarToVar, q, a);
         } else if (bt == "EQ" || bt == "NE" || bt == "GT" || bt == "LT" ||
                    bt == "GE" || bt == "LE") {
             std::string a = InputRef(n, 0), c = InputRef(n, 1);

@@ -55,6 +55,12 @@ void AxisSupervisor::AbortTicket(int ticket, ErrorId /*e*/) {
     r->abortedPulse = true;   // 中止不是错误：无 ErrorID
 }
 
+bool AxisSupervisor::DirectionAllowed(double dir) const {
+    if (dir > kEps) return powerEnPos_;
+    if (dir < -kEps) return powerEnNeg_;
+    return true;
+}
+
 void AxisSupervisor::EnterError(ErrorId e) {
     state_ = AxisState::ErrorDisabled;
     axisError_ = e;
@@ -70,6 +76,7 @@ void AxisSupervisor::EnterError(ErrorId e) {
     probeTicket_ = -1;
     queue_.clear();
     age_ = 0.0;
+    vel_ = 0.0;
     for (auto& kv : ledger_) {
         CmdRec& r = kv.second;
         if (r.busy || r.active || r.inVelocity) {
@@ -77,6 +84,12 @@ void AxisSupervisor::EnterError(ErrorId e) {
             r.error = true;
             r.errorId = e;
         }
+    }
+    if (backend_) {
+        const double decel = profD_ > 0.0 ? profD_ : 1.0;
+        auto d = AccelToCounts(decel, config_.scale);
+        backend_->Stop(id_, d.ok ? d.value : 0);
+        backend_->Disable(id_);
     }
 }
 
@@ -125,7 +138,8 @@ void AxisSupervisor::SetPower(bool enable, bool enablePositive,
         powerOn_ = true;
         if (state_ == AxisState::Disabled) {
             state_ = AxisState::Standby;
-            pos_ = vel_ = 0.0;   // 使能即建立坐标基准（回零/SetPosition 再改）
+            pos_ = extFeedback_ ? extPos_ : 0.0;  // 有外部反馈时以当前实际位置初始化，避免跳变
+            vel_ = 0.0;
         }
     } else {
         if (!powerOn_ && state_ == AxisState::Disabled) return;
@@ -163,6 +177,11 @@ void AxisSupervisor::SetJog(bool forward, bool backward, double velocity,
         return;
     }
     if (forward || backward) {
+        if ((forward && !powerEnPos_) || (backward && !powerEnNeg_)) {
+            EnterError(ErrorId::DirectionConflict);
+            jogWanted_ = false;
+            return;
+        }
         if (BadFinite(velocity) || BadFinite(accel) || BadFinite(decel) ||
             velocity <= 0.0 || accel <= 0.0 || decel <= 0.0) {
             EnterError(ErrorId::InvalidParameter);
@@ -351,9 +370,10 @@ int AxisSupervisor::Submit(const MoveRequest& req, ErrorId& err) {
     // ---- MC_MoveVelocity：无限巡航（Buffered 不支持）----
     if (req.kind == MoveKind::Velocity) {
         if (req.bufferMode == 1) { err = ErrorId::BufferConflict; return -1; }
+        const double sign = (req.direction == 2) ? -1.0 : 1.0;
+        if (!DirectionAllowed(sign)) { err = ErrorId::DirectionConflict; return -1; }
         int ticket = AllocTicketFor(req);
         AbortActive();
-        const double sign = (req.direction == 2) ? -1.0 : 1.0;
         const double vc = sign * req.velocity;
         prof_.StartCruise(pos_, vel_, vc, req.accel);
         age_ = 0.0;
@@ -385,6 +405,7 @@ int AxisSupervisor::Submit(const MoveRequest& req, ErrorId& err) {
     if (req.kind == MoveKind::SuperImposed) {
         if (req.bufferMode == 1) { err = ErrorId::BufferConflict; return -1; }
         if (std::fabs(req.position) <= kEps) { err = ErrorId::InvalidParameter; return -1; }
+        if (!DirectionAllowed(req.position)) { err = ErrorId::DirectionConflict; return -1; }
         // 无在动主命令：叠加退化为普通相对定位（票据即主命令）。
         if (activeTicket_ < 0 || !activeFinite_) {
             MoveRequest rel = req;
@@ -423,6 +444,9 @@ int AxisSupervisor::Submit(const MoveRequest& req, ErrorId& err) {
     } else if (req.kind == MoveKind::Additive) {
         target = ChainEnd() + req.position;  // Abort/Buffered 都在链尾目标上叠加
     }
+    const double startPos =
+        (req.bufferMode == 1 && (activeTicket_ >= 0 || !queue_.empty())) ? ChainEnd() : pos_;
+    if (!DirectionAllowed(target - startPos)) { err = ErrorId::DirectionConflict; return -1; }
 
     if (req.bufferMode == 1 && (activeTicket_ >= 0 || !queue_.empty())) {
         int ticket = AllocTicketFor(req);   // busy=TRUE, active=FALSE，排队等待
@@ -511,6 +535,10 @@ int AxisSupervisor::SubmitReset(ErrorId& err) {
 
 void AxisSupervisor::ReleaseStop() {
     stopLocked_ = false;
+    const bool stillBraking =
+        (state_ == AxisState::Stopping) &&
+        ((stopTicket_ >= 0 && !prof_.Done(age_)) || std::fabs(vel_) > kEps);
+    if (stillBraking) return;  // 尚未刹停：保持 Stopping，由 Update 刹停到位后转 Standby
     stopTicket_ = -1;
     if (state_ == AxisState::Stopping) state_ = AxisState::Standby;
 }
@@ -653,6 +681,59 @@ int AxisSupervisor::SubmitSdoWrite(std::uint32_t parameter, double value,
     return ticket;
 }
 
+int AxisSupervisor::SubmitSdoReadAsync(std::uint32_t parameter, bool asBool,
+                                       ErrorId& err) {
+    if (state_ == AxisState::ErrorDisabled) { err = ErrorId::AxisErrorActive; return -1; }
+    if (state_ == AxisState::Disabled) { err = ErrorId::AxisDisabled; return -1; }
+    SdoPacking pk;
+    if (!DecodeSdoParameter(parameter, pk) || (asBool && pk.sizeBytes != 1)) {
+        err = ErrorId::InvalidParameter;
+        return -1;
+    }
+    const int ticket = NewTicket();
+    CmdRec& r = Rec(ticket);
+    r.busy = true;
+    r.donePulse = false;
+    return ticket;
+}
+
+int AxisSupervisor::SubmitSdoWriteAsync(std::uint32_t parameter, double value,
+                                        bool asBool, ErrorId& err,
+                                        std::int64_t* outRawValue) {
+    if (state_ == AxisState::ErrorDisabled) { err = ErrorId::AxisErrorActive; return -1; }
+    if (state_ == AxisState::Disabled) { err = ErrorId::AxisDisabled; return -1; }
+    SdoPacking pk;
+    if (!DecodeSdoParameter(parameter, pk) ||
+        (asBool && pk.sizeBytes != 1) || !std::isfinite(value)) {
+        err = ErrorId::InvalidParameter;
+        return -1;
+    }
+    if (outRawValue != nullptr) {
+        *outRawValue = asBool ? (value != 0.0 ? 1 : 0)
+                              : static_cast<std::int64_t>(value);
+    }
+    const int ticket = NewTicket();
+    CmdRec& r = Rec(ticket);
+    r.busy = true;
+    r.donePulse = false;
+    return ticket;
+}
+
+void AxisSupervisor::CompleteSdoTicket(int ticket, bool ok, ErrorId err,
+                                       std::int64_t value) {
+    CmdRec* r = FindRec(ticket);
+    if (!r) return;
+    r->busy = false;
+    if (!ok) {
+        r->error = true;
+        r->errorId = err != ErrorId::None ? err : ErrorId::SdoFailed;
+    } else {
+        r->sdoInt = value;
+        r->sdoReal = static_cast<double>(value);
+    }
+    r->donePulse = true;
+}
+
 void AxisSupervisor::FinalizeProbe(double posUnits) {
     if (!probeArmed_) return;
     probePos_ = posUnits;
@@ -713,8 +794,11 @@ void AxisSupervisor::Update(double dt) {
     if (powerOn_ && state_ != AxisState::ErrorDisabled &&
         state_ != AxisState::Homing) {
         if (jogWanted_ && !stopLocked_) {
-            if (!jogActive_ || state_ == AxisState::Standby ||
-                (activeTicket_ >= 0 && activeFinite_)) {
+            if ((jogFwd_ && !powerEnPos_) || (!jogFwd_ && !powerEnNeg_)) {
+                EnterError(ErrorId::DirectionConflict);
+                jogWanted_ = false;
+            } else if (!jogActive_ || state_ == AxisState::Standby ||
+                       (activeTicket_ >= 0 && activeFinite_)) {
                 if (activeTicket_ >= 0) AbortActive();
                 jogActive_ = true;
                 const double vc = (jogFwd_ ? 1.0 : -1.0) * jogVel_;
@@ -763,6 +847,15 @@ void AxisSupervisor::Update(double dt) {
         age_ += dt;
         pos_ = prof_.Pos(age_);
         vel_ = prof_.Vel(age_);
+
+        // 运动中若运行方向许可被撤销（MC_Power EnablePositive/EnableNegative 置 FALSE），立即报错停机
+        if ((state_ == AxisState::DiscreteMotion || state_ == AxisState::ContinuousMotion) &&
+            !DirectionAllowed(vel_)) {
+            EnterError(ErrorId::DirectionConflict);
+            profileLive = false;
+        }
+    }
+    if (profileLive) {
 
         // 叠加层独立计时。
         if (superRunning_) {
@@ -833,6 +926,14 @@ void AxisSupervisor::Update(double dt) {
             // 巡航到达：MoveVelocity 的 InVelocity 电平。
             if (CmdRec* s = FindRec(activeTicket_))
                 s->inVelocity = !prof_.IsAccelerating(age_);
+        }
+    }
+
+    // 可选跟随误差监控：仅在配置了阈值（>0）且存在外部反馈、处于使能非回零态时检查
+    if (extFeedback_ && config_.maxFollowingError > 0.0 && Enabled() &&
+        state_ != AxisState::Homing) {
+        if (std::fabs(pos_ - extPos_) > config_.maxFollowingError) {
+            EnterError(ErrorId::FollowingError);
         }
     }
 

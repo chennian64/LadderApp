@@ -30,6 +30,7 @@ struct AxisMotionConfig {
     int slave = 1;                  // EtherCAT 从站号（1 基）
     AxisScale scale;                // 工程单位 ↔ counts
     std::string unit = "pulse";     // 工程单位名（mm/度…，展示用）
+    double maxFollowingError = 0.0; // 允许最大跟随误差（工程单位；<=0 表示关闭监控）
 };
 
 // 轴组：成员为 0 基轴号，合法组 1..8 个且不重复（装载期校验）。

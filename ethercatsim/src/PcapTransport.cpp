@@ -63,7 +63,11 @@ bool PcapTransport::ListAdapters(std::vector<PcapAdapter>& out, std::string& err
 
 bool PcapTransport::Open(const std::string& adapterName, std::string& err) {
     char pcapErr[PCAP_ERRBUF_SIZE] = {0};
-    pcap_t* h = pcap_open(adapterName.c_str(), 65536, PCAP_OPENFLAG_PROMISCUOUS, 1, nullptr,
+    int openFlags = PCAP_OPENFLAG_PROMISCUOUS;
+#ifdef PCAP_OPENFLAG_NOCAPTURE_LOCAL
+    openFlags |= PCAP_OPENFLAG_NOCAPTURE_LOCAL;
+#endif
+    pcap_t* h = pcap_open(adapterName.c_str(), 65536, openFlags, 1, nullptr,
                           pcapErr);
     if (h == nullptr) {
         err = "打开网卡失败: ";
@@ -91,7 +95,9 @@ int PcapTransport::PumpOnce(SimRing& ring, std::uint64_t frameTag) {
     // dt 取真实到达间隔：主站 8ms 一拍，位置积分就按 8ms 推进，
     // 这样"用 0.5 秒走到某个位置"在模拟器里和真机上时间一致。
     const auto now = std::chrono::steady_clock::now();
-    const double dt = std::chrono::duration<double>(now - lastFrameAt_).count();
+    double dt = std::chrono::duration<double>(now - lastFrameAt_).count();
+    if (dt < 0.0) dt = 0.0;
+    if (dt > 0.1) dt = 0.1;  // 防止长时间无帧后的单拍位置跳变
     lastFrameAt_ = now;
 
     work_.assign(pkt, pkt + hdr->caplen);

@@ -1419,9 +1419,9 @@ void CopyAccessorBody(PouDoc& dst, const PropertyAccessor& a) {
 
 MemberSynthesis SynthesizeMemberPous(const ProjectDoc& doc) {
     MemberSynthesis out;
-    // 展平名占用表：先放全部顶层 POU 名，成员展平名撞它们就是冲突
+    // 展平名占用表：按小写折叠判重，先放全部顶层 POU 名，成员展平名撞它们就是冲突
     std::set<std::string> usedFlats;
-    for (const auto& p : doc.pous) usedFlats.insert(p.name);
+    for (const auto& p : doc.pous) usedFlats.insert(LowerAscii(p.name));
 
     for (const auto& ownerPou : doc.pous) {
         // FUNCTION 不可携带子对象（UI 也不给入口）；INTERFACE 只有方法签名，
@@ -1432,7 +1432,7 @@ MemberSynthesis SynthesizeMemberPous(const ProjectDoc& doc) {
 
         std::set<std::string> memberSeen;
         for (const auto& m : ownerPou.members) {
-            if (!memberSeen.insert(m.name).second)
+            if (!memberSeen.insert(LowerAscii(m.name)).second)
                 out.errors.push_back("POU '" + ownerPou.name + "' 的成员名 '" +
                                      m.name + "' 重复");
 
@@ -1443,7 +1443,7 @@ MemberSynthesis SynthesizeMemberPous(const ProjectDoc& doc) {
                                   PouLanguage lang,
                                   const std::string& retType,
                                   bool declOnly) {
-                if (!usedFlats.insert(flat).second)
+                if (!usedFlats.insert(LowerAscii(flat)).second)
                     out.errors.push_back(
                         "成员展平名 '" + flat + "' 与现有 POU 或其它成员冲突");
                 SyntheticPou sp;
@@ -1546,12 +1546,28 @@ MemberSynthesis SynthesizeMemberPous(const ProjectDoc& doc) {
 
 void PrependOwnerInitBlock(std::vector<IrOp>& body, const std::string& owner,
                            const std::vector<VarDecl>& ownerVars) {
-    // 只处理整数初值（图形宿主的变量表初值）：实型/字符串声明初值在 ST 文本里
-    // 才有，那种宿主不会走本路径
+    auto upperTrim = [](const std::string& s) {
+        std::string out;
+        for (unsigned char ch : s) {
+            if (!std::isspace(ch))
+                out.push_back(static_cast<char>(std::toupper(ch)));
+        }
+        return out;
+    };
+    auto isSkippedDecl = [&](const VarDecl& v) {
+        if (v.name.empty() || v.retain || v.persistent) return true;
+        const std::string cls = upperTrim(v.cls);
+        return cls == "VAR_INPUT" || cls == "INPUT" ||
+               cls == "VAR_IN_OUT" || cls == "IN_OUT" ||
+               cls == "VAR_EXTERNAL" || cls == "EXTERNAL";
+    };
+
     std::vector<const VarDecl*> inits;
-    for (const auto& v : ownerVars)
-        if ((v.init != 0 || !v.initText.empty()) && !v.name.empty())
+    for (const auto& v : ownerVars) {
+        if (isSkippedDecl(v)) continue;
+        if (v.init != 0 || !v.initText.empty())
             inits.push_back(&v);
+    }
     if (inits.empty()) return;
 
     const std::string flag = "__self_st_init_" + owner;
@@ -1564,11 +1580,46 @@ void PrependOwnerInitBlock(std::vector<IrOp>& body, const std::string& owner,
     j.name1 = flag;
     block.push_back(j);
     for (const VarDecl* v : inits) {
+        const std::string ty = upperTrim(v->type);
         IrOp s;
-        s.op = ir::OP_SET_VAR_TO_LITERAL;
         s.name1 = "__self_" + v->name;
-        s.literal = IrValue(v->init);
-        block.push_back(s);
+        if (ty == "REAL" || ty == "LREAL") {
+            double dv = static_cast<double>(v->init);
+            if (!v->initText.empty()) {
+                char* endp = nullptr;
+                const double parsed = std::strtod(v->initText.c_str(), &endp);
+                if (endp != v->initText.c_str()) dv = parsed;
+            }
+            s.op = ir::OP_SET_VAR_TO_REAL;
+            s.literal = IrValue::FromReal(dv);
+        } else if (ty.rfind("STRING", 0) == 0 || ty.rfind("WSTRING", 0) == 0 ||
+                   ty == "CHAR" || ty == "WCHAR") {
+            const bool wide = !ty.empty() && ty[0] == 'W';
+            long long cap = (ty == "CHAR" || ty == "WCHAR") ? 1 : 0;
+            const size_t lb = ty.find_first_of("[(");
+            if (lb != std::string::npos) {
+                const size_t rb = ty.find_first_of("])", lb + 1);
+                if (rb != std::string::npos && rb > lb + 1) {
+                    char* endp = nullptr;
+                    const long long parsedCap =
+                        std::strtoll(ty.substr(lb + 1, rb - lb - 1).c_str(), &endp, 10);
+                    if (endp != nullptr && parsedCap > 0) cap = parsedCap;
+                }
+            }
+            std::string sv = v->initText;
+            if (sv.size() >= 2 &&
+                ((sv.front() == '\'' && sv.back() == '\'') ||
+                 (sv.front() == '"' && sv.back() == '"'))) {
+                sv = sv.substr(1, sv.size() - 2);
+            }
+            s.op = ir::OP_SET_VAR_TO_STR;
+            s.literal = IrValue::FromStr(std::move(sv));
+            s.aux = ir::PackStrAux(cap, wide);
+        } else {
+            s.op = ir::OP_SET_VAR_TO_LITERAL;
+            s.literal = IrValue(v->init);
+        }
+        block.push_back(std::move(s));
     }
     IrOp done;
     done.op = 1;   // SET_BIT
@@ -1578,7 +1629,13 @@ void PrependOwnerInitBlock(std::vector<IrOp>& body, const std::string& owner,
     end.op = 61;   // END_IF（与守卫 51 配对）
     block.push_back(end);
 
+    const size_t prefixLen = block.size();
     body.insert(body.begin(), block.begin(), block.end());
+    for (size_t i = prefixLen; i < body.size(); ++i) {
+        if (body[i].op >= ir::OP_JMP && body[i].op <= ir::OP_JMP_IF_BIT_SET)
+            body[i].literal = IrValue(body[i].literal.AsInt() +
+                                      static_cast<long long>(prefixLen));
+    }
 }
 
 const char* PouLangName(PouLanguage l) {
@@ -2187,22 +2244,410 @@ bool RenameApplication(ProjectDoc& doc, size_t index, const std::string& name,
     return true;
 }
 
+namespace {
+
+nlohmann::json LocalHsioToJson(const LocalHsioConfig& localHsio) {
+    nlohmann::json lh;
+    nlohmann::json hscArr = nlohmann::json::array();
+    for (int i = 0; i < LocalHsioConfig::kHscCount; ++i)
+        hscArr.push_back(localHsio.hsc[i]);
+    lh["hsc"] = std::move(hscArr);
+    nlohmann::json pwmArr = nlohmann::json::array();
+    for (int i = 0; i < LocalHsioConfig::kPwmCount; ++i)
+        pwmArr.push_back(localHsio.pwm[i]);
+    lh["pwm"] = std::move(pwmArr);
+    lh["generalFilterMs"] = localHsio.generalFilterMs;
+    lh["highSpeedFilterNs200"] = localHsio.highSpeedFilterNs200;
+    lh["holdOnStop"] = localHsio.holdOnStop;
+    nlohmann::json freqArr = nlohmann::json::array();
+    for (int i = 0; i < LocalHsioConfig::kPwmCount; ++i)
+        freqArr.push_back(localHsio.pwmFreq[i]);
+    lh["pwmFreq"] = std::move(freqArr);
+    nlohmann::json dutyArr = nlohmann::json::array();
+    for (int i = 0; i < LocalHsioConfig::kPwmCount; ++i)
+        dutyArr.push_back(localHsio.pwmDuty[i]);
+    lh["pwmDuty"] = std::move(dutyArr);
+    nlohmann::json presetArr = nlohmann::json::array();
+    for (int i = 0; i < LocalHsioConfig::kYCount; ++i)
+        presetArr.push_back(localHsio.yPreset[i]);
+    lh["yPreset"] = std::move(presetArr);
+    return lh;
+}
+
+nlohmann::json DeviceConfigToJson(const ProjectDoc& doc) {
+    nlohmann::json out = nlohmann::json::object();
+    out["format"] = 6;
+    out["ethercat"] = EtherCatToJson(doc.ethercat);
+    out["io"] = IoToJson(doc.io);
+    out["network"] = NetworkToJson(doc.network);
+    out["memory"] = MemoryToJson(doc.memory);
+    if (!doc.localHsio.IsDefault())
+        out["localHsio"] = LocalHsioToJson(doc.localHsio);
+    return out;
+}
+
+nlohmann::json ProgramToJson(const ProjectDoc& doc) {
+    nlohmann::json j;
+    j["format"] = 6;
+    // 顶层 ladder/ir = 首个 LD POU 的镜像（旧版运行时/工具兼容；新版按 POU 读取）
+    const PouDoc* firstLd = nullptr;
+    for (const auto& p : doc.pous)
+        if (p.language == PouLanguage::Ld) { firstLd = &p; break; }
+    j["ladder"] = firstLd != nullptr ? firstLd->ladder : nlohmann::json::object();
+    nlohmann::json pousArr = nlohmann::json::array();
+    for (const auto& p : doc.pous) pousArr.push_back(PouToJson(p));
+    j["pous"] = std::move(pousArr);
+    if (!doc.pouFolders.empty()) j["pouFolders"] = doc.pouFolders;
+    nlohmann::json globalsArr = nlohmann::json::array();
+    for (const auto& v : doc.globals) globalsArr.push_back(VarDeclToJson(v));
+    j["globals"] = std::move(globalsArr);
+    nlohmann::json tasksArr = nlohmann::json::array();
+    for (const auto& t : doc.tasks) {
+        nlohmann::json tj = {{"name", t.name}, {"intervalUs", t.intervalUs},
+                             {"priority", t.priority}, {"watchdogUs", t.watchdogUs}};
+        if (t.type != TaskType::Cyclic) tj["type"] = TaskTypeName(t.type);
+        if (t.type == TaskType::ExternalEvent) tj["single"] = true;
+        if (!t.eventVar.empty()) tj["eventVar"] = t.eventVar;
+        if (!t.watchdogEnable) tj["watchdogEnable"] = false;
+        if (t.watchdogSensitivity != 1) tj["watchdogSensitivity"] = t.watchdogSensitivity;
+        tj["pous"] = t.pous;
+        tasksArr.push_back(std::move(tj));
+    }
+    j["tasks"] = std::move(tasksArr);
+    if (!doc.stTypes.empty()) j["stTypes"] = doc.stTypes;
+    if (!doc.configText.empty()) j["config"] = doc.configText;
+    if (!doc.libraries.empty()) {
+        nlohmann::json libArr = nlohmann::json::array();
+        for (const auto& l : doc.libraries) {
+            nlohmann::json lj;
+            lj["name"] = l.name;
+            if (!l.version.empty())  lj["version"] = l.version;
+            if (!l.vendor.empty())   lj["vendor"] = l.vendor;
+            if (!l.file.empty())     lj["file"] = l.file;
+            if (!l.constraint.empty()) lj["constraint"] = l.constraint;
+            if (!l.dependencies.empty()) {
+                nlohmann::json deps = nlohmann::json::array();
+                for (const auto& d : l.dependencies) {
+                    nlohmann::json dj;
+                    dj["name"] = d.name;
+                    if (!d.constraint.empty()) dj["constraint"] = d.constraint;
+                    deps.push_back(std::move(dj));
+                }
+                lj["dependencies"] = std::move(deps);
+            }
+            if (!l.pous.empty())     lj["pous"] = l.pous;
+            if (!l.types.empty())    lj["types"] = l.types;
+            if (!l.globals.empty())  lj["globals"] = l.globals;
+            libArr.push_back(std::move(lj));
+        }
+        j["libraries"] = std::move(libArr);
+    }
+    j["ir"] = IrToJson(firstLd != nullptr ? firstLd->ir : IrProgram{});
+    if (!doc.edgeMonitor.empty()) {
+        nlohmann::json emArr = nlohmann::json::array();
+        for (const auto& e : doc.edgeMonitor) {
+            nlohmann::json ej;
+            ej["name"] = e.name;
+            if (!e.condition.empty()) ej["condition"] = e.condition;
+            if (!e.comment.empty())   ej["comment"] = e.comment;
+            emArr.push_back(std::move(ej));
+        }
+        j["edgeMonitor"] = std::move(emArr);
+    }
+    if (!doc.symbols.IsDefault()) {
+        nlohmann::json sy = nlohmann::json::object();
+        if (!doc.symbols.exclude.empty()) {
+            nlohmann::json ex = nlohmann::json::array();
+            for (const auto& n : doc.symbols.exclude) ex.push_back(n);
+            sy["exclude"] = std::move(ex);
+        }
+        if (!doc.symbols.readOnly.empty()) {
+            nlohmann::json ro = nlohmann::json::array();
+            for (const auto& n : doc.symbols.readOnly) ro.push_back(n);
+            sy["readOnly"] = std::move(ro);
+        }
+        if (!doc.symbols.readWrite.empty()) {
+            nlohmann::json rw = nlohmann::json::array();
+            for (const auto& n : doc.symbols.readWrite) rw.push_back(n);
+            sy["readWrite"] = std::move(rw);
+        }
+        if (!doc.symbols.writeOnly.empty()) {
+            nlohmann::json wo = nlohmann::json::array();
+            for (const auto& n : doc.symbols.writeOnly) wo.push_back(n);
+            sy["writeOnly"] = std::move(wo);
+        }
+        j["symbols"] = std::move(sy);
+    }
+    if (!doc.alarms.IsDefault()) {
+        if (!doc.alarms.classes.empty()) {
+            nlohmann::json carr = nlohmann::json::array();
+            for (const auto& c : doc.alarms.classes) {
+                nlohmann::json cj = {{"name", c.name},
+                                     {"priority", c.priority},
+                                     {"ack", AlarmAckMethodName(c.ack)}};
+                if (c.archiving) cj["archiving"] = true;
+                carr.push_back(std::move(cj));
+            }
+            j["alarmClasses"] = std::move(carr);
+        }
+        auto alarmToJson = [](const AlarmDef& a) {
+            nlohmann::json aj = {{"name", a.name}, {"var", a.var},
+                                 {"kind", AlarmKindName(a.kind)}};
+            if (!a.message.empty()) aj["message"] = a.message;
+            if (LowerAscii(TrimAscii(a.className)) != "error")
+                aj["class"] = a.className;
+            if (a.kind != AlarmKind::Digital) {
+                aj["limit"] = a.limit;
+                if (a.deadband != 0.0) aj["deadband"] = a.deadband;
+            }
+            if (a.delayMs != 0) aj["delayMs"] = a.delayMs;
+            if (!a.enabled) aj["enabled"] = false;
+            if (!a.higherPrioName.empty()) aj["higherPrio"] = a.higherPrioName;
+            if (!a.deactivation.empty()) aj["deactivation"] = a.deactivation;
+            return aj;
+        };
+        auto textListToJson = [](const AlarmTextList& list) {
+            nlohmann::json tl = {{"defaultLanguage", list.defaultLanguage}};
+            if (!list.languages.empty()) tl["languages"] = list.languages;
+            nlohmann::json rows = nlohmann::json::array();
+            for (const auto& r : list.rows) {
+                nlohmann::json rj = {{"id", r.id}};
+                if (!r.text.empty()) rj["text"] = r.text;
+                if (!r.texts.empty()) rj["texts"] = r.texts;
+                rows.push_back(std::move(rj));
+            }
+            if (!rows.empty()) tl["rows"] = std::move(rows);
+            return tl;
+        };
+        if (!doc.alarms.groups.empty()) {
+            nlohmann::json garr = nlohmann::json::array();
+            for (const auto& g : doc.alarms.groups) {
+                nlohmann::json gj = {{"name", g.name}};
+                if (!g.deactivation.empty()) gj["deactivation"] = g.deactivation;
+                if (!g.textListName.empty())
+                    gj["textListRef"] = g.textListName;
+                else if (!g.textList.IsDefault())
+                    gj["textList"] = textListToJson(g.textList);
+                if (!g.storageName.empty()) gj["storageRef"] = g.storageName;
+                if (!g.alarms.empty()) {
+                    nlohmann::json inner = nlohmann::json::array();
+                    for (const auto& a : g.alarms) inner.push_back(alarmToJson(a));
+                    gj["alarms"] = std::move(inner);
+                }
+                garr.push_back(std::move(gj));
+            }
+            j["alarmGroups"] = std::move(garr);
+        }
+        if (!doc.alarms.storage.IsDefault()) {
+            nlohmann::json sj = {{"limit", AlarmStorageLimitName(doc.alarms.storage.limit)}};
+            if (doc.alarms.storage.limit == AlarmStorageLimit::Count)
+                sj["count"] = doc.alarms.storage.count;
+            else if (doc.alarms.storage.limit == AlarmStorageLimit::Size)
+                sj["sizeKb"] = doc.alarms.storage.sizeKb;
+            j["alarmStorage"] = std::move(sj);
+        }
+        if (!doc.alarms.ungrouped.empty()) {
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& a : doc.alarms.ungrouped) arr.push_back(alarmToJson(a));
+            j["alarms"] = std::move(arr);
+        }
+        if (!doc.alarms.textLists.empty()) {
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& t : doc.alarms.textLists) {
+                nlohmann::json tj = textListToJson(t.list);
+                tj["name"] = t.name;
+                arr.push_back(std::move(tj));
+            }
+            j["alarmTextLists"] = std::move(arr);
+        }
+        if (!doc.alarms.storages.empty()) {
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& s : doc.alarms.storages) {
+                nlohmann::json sj = {{"name", s.name},
+                                     {"limit", AlarmStorageLimitName(s.config.limit)}};
+                if (s.config.limit == AlarmStorageLimit::Count)
+                    sj["count"] = s.config.count;
+                else if (s.config.limit == AlarmStorageLimit::Size)
+                    sj["sizeKb"] = s.config.sizeKb;
+                arr.push_back(std::move(sj));
+            }
+            j["alarmStorages"] = std::move(arr);
+        }
+    }
+    if (!doc.recipes.IsDefault()) {
+        nlohmann::json rj = nlohmann::json::object();
+        if (!doc.recipes.activeGroup.empty()) rj["activeGroup"] = doc.recipes.activeGroup;
+        if (!doc.recipes.active.empty()) rj["active"] = doc.recipes.active;
+        if (doc.recipes.rangePolicy != RecipeRangePolicy::WriteAsIs)
+            rj["rangePolicy"] = RecipeRangePolicyName(doc.recipes.rangePolicy);
+        if (doc.recipes.autoActivateOnDownload) rj["autoActivateOnDownload"] = true;
+        nlohmann::json groups = nlohmann::json::array();
+        for (const auto& g : doc.recipes.groups) {
+            nlohmann::json gj = {{"name", g.name}};
+            if (!g.params.empty()) {
+                nlohmann::json params = nlohmann::json::array();
+                for (const auto& p : g.params) {
+                    nlohmann::json pj = {{"var", p.var}};
+                    if (!p.comment.empty()) pj["comment"] = p.comment;
+                    if (!p.min.empty()) pj["min"] = p.min;
+                    if (!p.max.empty()) pj["max"] = p.max;
+                    params.push_back(std::move(pj));
+                }
+                gj["params"] = std::move(params);
+            }
+            if (!g.recipes.empty()) {
+                nlohmann::json items = nlohmann::json::array();
+                for (const auto& r : g.recipes) {
+                    nlohmann::json item = {{"name", r.name}};
+                    if (!r.comment.empty()) item["comment"] = r.comment;
+                    nlohmann::json vals = nlohmann::json::array();
+                    for (const auto& v : r.values)
+                        vals.push_back(nlohmann::json{{"var", v.var}, {"value", v.value}});
+                    item["values"] = std::move(vals);
+                    items.push_back(std::move(item));
+                }
+                gj["items"] = std::move(items);
+            }
+            groups.push_back(std::move(gj));
+        }
+        rj["groups"] = std::move(groups);
+        j["recipes"] = std::move(rj);
+    }
+    if (!doc.visualizations.pages.empty()) {
+        nlohmann::json pages = nlohmann::json::array();
+        for (const auto& p : doc.visualizations.pages) {
+            nlohmann::json pj = {{"name", p.name},
+                                 {"width", p.width},
+                                 {"height", p.height}};
+            if (!p.background.empty()) pj["background"] = p.background;
+            if (!p.background2.empty()) pj["background2"] = p.background2;
+            if (p.gradient != 0) pj["gradient"] = p.gradient;
+            if (!p.showGrid) pj["showGrid"] = false;
+            if (p.gridSize != 20) pj["gridSize"] = p.gridSize;
+            if (!p.backgroundImage.empty()) {
+                pj["backgroundImage"] = p.backgroundImage;
+                if (p.backgroundImageMode != 0)
+                    pj["backgroundImageMode"] = HmiImageModeName(
+                        static_cast<HmiImageMode>(p.backgroundImageMode));
+            }
+            nlohmann::json els = nlohmann::json::array();
+            for (const auto& e : p.elements) {
+                nlohmann::json ej = {{"type", HmiElementTypeName(e.type)},
+                                     {"x", e.x}, {"y", e.y},
+                                     {"w", e.w}, {"h", e.h}};
+                if (!e.text.empty()) ej["text"] = e.text;
+                if (!e.var.empty()) ej["var"] = e.var;
+                if (e.z != 0) ej["z"] = e.z;
+                if (e.rotation != 0) ej["rotation"] = e.rotation;
+                if (e.type == HmiElementType::Image) {
+                    if (!e.image.empty()) ej["image"] = e.image;
+                    if (e.imageMode != 0)
+                        ej["imageMode"] = HmiImageModeName(
+                            static_cast<HmiImageMode>(e.imageMode));
+                }
+                if (e.type == HmiElementType::Button && !e.buttonToggle)
+                    ej["buttonToggle"] = false;
+                if (e.type == HmiElementType::Button && !e.page.empty())
+                    ej["page"] = e.page;
+                if (e.type == HmiElementType::Trend) {
+                    if (e.trendWindow != 60) ej["trendWindow"] = e.trendWindow;
+                }
+                if (e.type == HmiElementType::Bar || e.type == HmiElementType::Trend) {
+                    ej["min"] = e.min;
+                    ej["max"] = e.max;
+                }
+                if (IsAlarmHmiElement(e.type)) {
+                    if (LowerAscii(TrimAscii(e.alarmFilter)) != "__all")
+                        ej["alarmFilter"] = e.alarmFilter;
+                    if (e.alarmHistory) ej["alarmHistory"] = true;
+                    if (e.type == HmiElementType::AlarmBanner &&
+                        e.bannerCriterion != HmiAlarmBannerCriterion::Newest)
+                        ej["bannerCriterion"] = HmiAlarmBannerCriterionName(e.bannerCriterion);
+                    if (e.type == HmiElementType::AlarmTable) {
+                        if (!e.alarmClasses.empty()) ej["alarmClasses"] = e.alarmClasses;
+                        if (e.alarmPriorityFrom != 0)
+                            ej["alarmPriorityFrom"] = e.alarmPriorityFrom;
+                        if (e.alarmPriorityTo != 255)
+                            ej["alarmPriorityTo"] = e.alarmPriorityTo;
+                        if (!e.alarmSortColumnVar.empty())
+                            ej["alarmSortColumnVar"] = e.alarmSortColumnVar;
+                        if (!e.alarmSortDirVar.empty())
+                            ej["alarmSortDirVar"] = e.alarmSortDirVar;
+                        if (!e.alarmColumns.empty()) {
+                            nlohmann::json cols = nlohmann::json::array();
+                            for (const auto& col : e.alarmColumns) {
+                                nlohmann::json cj{
+                                    {"type", HmiAlarmColumnTypeName(col.type)}};
+                                if (!col.header.empty()) cj["header"] = col.header;
+                                if (col.width != 0) cj["width"] = col.width;
+                                if (col.align != 0) cj["align"] = col.align;
+                                if (col.color >= 0) cj["color"] = col.color;
+                                cols.push_back(std::move(cj));
+                            }
+                            ej["alarmColumns"] = std::move(cols);
+                        }
+                        if (!e.showRowHeader) ej["showRowHeader"] = false;
+                        if (e.rowHeaderWidth != 28) ej["rowHeaderWidth"] = e.rowHeaderWidth;
+                        if (!e.showColumnHeader) ej["showColumnHeader"] = false;
+                        if (e.rowHeight != 20) ej["rowHeight"] = e.rowHeight;
+                        if (e.scrollBarSize != 0) ej["scrollBarSize"] = e.scrollBarSize;
+                        if (e.wrapMessages) ej["wrapMessages"] = true;
+                        if (e.dateFormat != "MM-dd") ej["dateFormat"] = e.dateFormat;
+                        if (e.timeFormat != "HH:mm:ss") ej["timeFormat"] = e.timeFormat;
+                    }
+                } else if (e.color != 0) {
+                    ej["color"] = e.color;
+                }
+                els.push_back(std::move(ej));
+            }
+            pj["elements"] = std::move(els);
+            pages.push_back(std::move(pj));
+        }
+        j["visualizations"] = std::move(pages);
+    }
+    if (!doc.visualizations.images.empty()) {
+        nlohmann::json imgs = nlohmann::json::array();
+        for (const auto& img : doc.visualizations.images) {
+            nlohmann::json ij{{"name", img.name}, {"data", img.data}};
+            if (img.w > 0 && img.h > 0) {
+                ij["w"] = img.w;
+                ij["h"] = img.h;
+            }
+            imgs.push_back(std::move(ij));
+        }
+        j["visuImages"] = std::move(imgs);
+    }
+    if (!doc.traces.empty()) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& t : doc.traces) {
+            nlohmann::json tj{{"vars", t.vars},
+                              {"decimation", t.decimation},
+                              {"capacity", t.capacity},
+                              {"triggerVar", t.triggerVar},
+                              {"triggerEdge", t.triggerEdge},
+                              {"triggerLevel", t.triggerLevel},
+                              {"triggerTolerance", t.triggerTolerance},
+                              {"postTrigger", t.postTrigger}};
+            if (t.name != "Trace") tj["name"] = t.name;
+            if (!t.task.empty()) tj["task"] = t.task;
+            if (!t.triggerExpr.empty()) tj["triggerExpr"] = t.triggerExpr;
+            if (t.triggerHysteresis != 0.0) tj["triggerHysteresis"] = t.triggerHysteresis;
+            arr.push_back(std::move(tj));
+        }
+        j["traces"] = std::move(arr);
+    }
+    if (doc.extraKeys.is_object()) {
+        for (auto it = doc.extraKeys.begin(); it != doc.extraKeys.end(); ++it)
+            if (!j.contains(it.key())) j[it.key()] = it.value();
+    }
+    return j;
+}
+
+} // namespace
+
 nlohmann::json CaptureProgram(const ProjectDoc& doc)
 {
-    nlohmann::json j = doc.ToJson();
-    // Device-level keys never belong to an application. A key forgotten here is
-    // merely duplicated into every snapshot (shared, not lost) -- ApplyProgram below
-    // is the list that must be complete.
-    j.erase("devices");
-    j.erase("activeDevice");
-    j.erase("applications");
-    j.erase("activeApplication");
-    j.erase("ethercat");
-    j.erase("io");
-    j.erase("network");
-    j.erase("memory");
-    j.erase("localHsio");
-    return j;
+    return ProgramToJson(doc);
 }
 
 bool ApplyProgram(ProjectDoc& doc, const nlohmann::json& snapshot, std::string& err)
@@ -2244,21 +2689,7 @@ bool ApplyProgram(ProjectDoc& doc, const nlohmann::json& snapshot, std::string& 
 
 nlohmann::json CaptureDeviceConfig(const ProjectDoc& doc)
 {
-    const nlohmann::json j = doc.ToJson();
-    nlohmann::json out = nlohmann::json::object();
-    // "format" rides along because ApplyDeviceConfig parses the snapshot through
-    // ProjectDoc::FromJson (one parser for both the file and the snapshot -- a second
-    // parser is how "the project opens but the switch does not" happens).
-    const auto fmt = j.find("format");
-    if (fmt != j.end()) out["format"] = *fmt;
-    // The complete list of device-level fields. A missing key is *omitted* on purpose:
-    // ApplyDeviceConfig assigns every field from a document parsed with defaults, so
-    // "missing" means "default", never "keep the previous device's value".
-    for (const char* k : {"io", "ethercat", "network", "memory", "localHsio"}) {
-        const auto it = j.find(k);
-        if (it != j.end()) out[k] = *it;
-    }
-    return out;
+    return DeviceConfigToJson(doc);
 }
 
 bool ApplyDeviceConfig(ProjectDoc& doc, const nlohmann::json& config, std::string& err)
@@ -4308,144 +4739,13 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
 }
 
 nlohmann::json ProjectDoc::ToJson() const {
-    nlohmann::json j;
-    j["format"] = 6;  // v6: every device owns its applications and its I/O configuration
-                      // (an unloaded application keeps its program as a snapshot)
-    // 顶层 ladder/ir = 首个 LD POU 的镜像（旧版运行时/工具兼容；新版按 POU 读取）
-    const PouDoc* firstLd = nullptr;
-    for (const auto& p : pous)
-        if (p.language == PouLanguage::Ld) { firstLd = &p; break; }
-    j["ladder"] = firstLd != nullptr ? firstLd->ladder : nlohmann::json::object();
-    nlohmann::json pousArr = nlohmann::json::array();
-    for (const auto& p : pous) pousArr.push_back(PouToJson(p));
-    j["pous"] = std::move(pousArr);
-    // POU 分组台账（可选；空 = 没有文件加，老工具读到没有这个键照常工作）。
-    // 只写台账里有的路径，不把"每个 POU 的 group 前缀"再展开一遍 —— 读侧会补。
-    if (!pouFolders.empty()) j["pouFolders"] = pouFolders;
-    nlohmann::json globalsArr = nlohmann::json::array();
-    for (const auto& v : globals) globalsArr.push_back(VarDeclToJson(v));
-    j["globals"] = std::move(globalsArr);
-    nlohmann::json tasksArr = nlohmann::json::array();
-    for (const auto& t : tasks) {
-        nlohmann::json tj = {{"name", t.name}, {"intervalUs", t.intervalUs},
-                             {"priority", t.priority}, {"watchdogUs", t.watchdogUs}};
-        // type 只在非缺省时落盘：旧工程（全是 Cyclic）逐字节不变，老读侧零改动。
-        if (t.type != TaskType::Cyclic) tj["type"] = TaskTypeName(t.type);
-        // single 是 type 的旧写法，继续写一份给还没升级的读侧；两者不会分叉，
-        // 因为读侧只在没有 type 时才看 single。
-        if (t.type == TaskType::ExternalEvent) tj["single"] = true;
-        if (!t.eventVar.empty()) tj["eventVar"] = t.eventVar;
-        if (!t.watchdogEnable) tj["watchdogEnable"] = false;
-        if (t.watchdogSensitivity != 1) tj["watchdogSensitivity"] = t.watchdogSensitivity;
-        tj["pous"] = t.pous;
-        tasksArr.push_back(std::move(tj));
-    }
-    j["tasks"] = std::move(tasksArr);
-    if (!stTypes.empty()) j["stTypes"] = stTypes;
-    if (!configText.empty()) j["config"] = configText;
-    // 库台账（可选；空 = 工程没引用库，老工具读不到这个键照常工作）
-    if (!libraries.empty()) {
-        nlohmann::json libArr = nlohmann::json::array();
-        for (const auto& l : libraries) {
-            nlohmann::json lj;
-            lj["name"] = l.name;
-            if (!l.version.empty())  lj["version"] = l.version;
-            if (!l.vendor.empty())   lj["vendor"] = l.vendor;
-            if (!l.file.empty())     lj["file"] = l.file;
-            // 版本约束（可选；空 = 任意）。只在非空时写，老工程/夹具字节不变。
-            if (!l.constraint.empty()) lj["constraint"] = l.constraint;
-            if (!l.dependencies.empty()) {
-                nlohmann::json deps = nlohmann::json::array();
-                for (const auto& d : l.dependencies) {
-                    nlohmann::json dj;
-                    dj["name"] = d.name;
-                    if (!d.constraint.empty()) dj["constraint"] = d.constraint;
-                    deps.push_back(std::move(dj));
-                }
-                lj["dependencies"] = std::move(deps);
-            }
-            if (!l.pous.empty())     lj["pous"] = l.pous;
-            if (!l.types.empty())    lj["types"] = l.types;
-            if (!l.globals.empty())  lj["globals"] = l.globals;
-            libArr.push_back(std::move(lj));
-        }
-        j["libraries"] = std::move(libArr);
-    }
-    j["ir"] = IrToJson(firstLd != nullptr ? firstLd->ir : IrProgram{});
+    nlohmann::json j = ProgramToJson(*this);
     j["ethercat"] = EtherCatToJson(ethercat);
     j["io"] = IoToJson(io);
     j["network"] = NetworkToJson(network);   // 网络组态（端口矩阵 + 服务端口）
     j["memory"] = MemoryToJson(memory);       // 记忆区划分（各区容量上限）
-    // 微分监视器登记（可选；空数组不写，老工程/回归夹具的字节保持不变）
-    if (!edgeMonitor.empty()) {
-        nlohmann::json emArr = nlohmann::json::array();
-        for (const auto& e : edgeMonitor) {
-            nlohmann::json ej;
-            ej["name"] = e.name;
-            if (!e.condition.empty()) ej["condition"] = e.condition;
-            if (!e.comment.empty())   ej["comment"] = e.comment;
-            emArr.push_back(std::move(ej));
-        }
-        j["edgeMonitor"] = std::move(emArr);
-    }
-    // 本地高速IO（可选；全缺省不写，老工程/回归夹具的字节保持不变）
-    if (!localHsio.IsDefault()) {
-        nlohmann::json lh;
-        nlohmann::json hscArr = nlohmann::json::array();
-        for (int i = 0; i < LocalHsioConfig::kHscCount; ++i)
-            hscArr.push_back(localHsio.hsc[i]);
-        lh["hsc"] = std::move(hscArr);
-        nlohmann::json pwmArr = nlohmann::json::array();
-        for (int i = 0; i < LocalHsioConfig::kPwmCount; ++i)
-            pwmArr.push_back(localHsio.pwm[i]);
-        lh["pwm"] = std::move(pwmArr);
-        lh["generalFilterMs"] = localHsio.generalFilterMs;
-        lh["highSpeedFilterNs200"] = localHsio.highSpeedFilterNs200;
-        lh["holdOnStop"] = localHsio.holdOnStop;
-        // 频率/占空比整段数组恒写：组态段一次写全，读侧 short-array 补缺省的
-        // 规则已经存在，没必要在这里做"逐元素才写非缺省"的精打细算
-        nlohmann::json freqArr = nlohmann::json::array();
-        for (int i = 0; i < LocalHsioConfig::kPwmCount; ++i)
-            freqArr.push_back(localHsio.pwmFreq[i]);
-        lh["pwmFreq"] = std::move(freqArr);
-        nlohmann::json dutyArr = nlohmann::json::array();
-        for (int i = 0; i < LocalHsioConfig::kPwmCount; ++i)
-            dutyArr.push_back(localHsio.pwmDuty[i]);
-        lh["pwmDuty"] = std::move(dutyArr);
-        nlohmann::json presetArr = nlohmann::json::array();
-        for (int i = 0; i < LocalHsioConfig::kYCount; ++i)
-            presetArr.push_back(localHsio.yPreset[i]);
-        lh["yPreset"] = std::move(presetArr);
-        j["localHsio"] = std::move(lh);
-    }
-    // 符号配置（可选；全缺省不写，老工程/回归夹具的字节保持不变）
-    if (!symbols.IsDefault()) {
-        nlohmann::json sy = nlohmann::json::object();
-        if (!symbols.exclude.empty()) {
-            nlohmann::json ex = nlohmann::json::array();
-            for (const auto& n : symbols.exclude) ex.push_back(n);
-            sy["exclude"] = std::move(ex);
-        }
-        // The two permission lists are written only when used: a project that never
-        // touched the access column must keep its old byte shape (and old builds,
-        // which ignore these keys, must not see a spurious diff).
-        if (!symbols.readOnly.empty()) {
-            nlohmann::json ro = nlohmann::json::array();
-            for (const auto& n : symbols.readOnly) ro.push_back(n);
-            sy["readOnly"] = std::move(ro);
-        }
-        if (!symbols.readWrite.empty()) {
-            nlohmann::json rw = nlohmann::json::array();
-            for (const auto& n : symbols.readWrite) rw.push_back(n);
-            sy["readWrite"] = std::move(rw);
-        }
-        if (!symbols.writeOnly.empty()) {
-            nlohmann::json wo = nlohmann::json::array();
-            for (const auto& n : symbols.writeOnly) wo.push_back(n);
-            sy["writeOnly"] = std::move(wo);
-        }
-        j["symbols"] = std::move(sy);
-    }
+    if (!localHsio.IsDefault())
+        j["localHsio"] = LocalHsioToJson(localHsio);
     // Device table: always written (an empty table still writes the one default device).
     // Writing an empty array would make "never written" and "written empty" look the same,
     // while both mean one device on the tree -- better to say it on the write side than to
@@ -4507,305 +4807,6 @@ nlohmann::json ProjectDoc::ToJson() const {
             j["applications"] = std::move(arr);
             j["activeApplication"] = apps[static_cast<size_t>(active)].name;
         }
-    }
-    // Alarm configuration (optional; an empty table is not written, so old projects and
-    // regression fixtures keep their exact bytes). Active state / acknowledgement /
-    // history are runtime data and **never enter the project file**.
-    if (!alarms.IsDefault()) {
-        // Class table: only written once it stops being the built-in three (an empty
-        // table means "use the defaults", which is what every old project meant).
-        if (!alarms.classes.empty()) {
-            nlohmann::json carr = nlohmann::json::array();
-            for (const auto& c : alarms.classes) {
-                nlohmann::json cj = {{"name", c.name},
-                                     {"priority", c.priority},
-                                     {"ack", AlarmAckMethodName(c.ack)}};
-                if (c.archiving) cj["archiving"] = true;
-                carr.push_back(std::move(cj));
-            }
-            j["alarmClasses"] = std::move(carr);
-        }
-        // 组是容器：报警行写在组里。未分组的行仍写顶层 `alarms`（对侧没有"未分组"
-        // 这一档，我方留着它才让老工程字节不变、也不用为归属伪造一个组）。
-        auto alarmToJson = [](const AlarmDef& a) {
-            nlohmann::json aj = {{"name", a.name}, {"var", a.var},
-                                 {"kind", AlarmKindName(a.kind)}};
-            if (!a.message.empty()) aj["message"] = a.message;
-            // "error" 是缺省档，不写出来 —— 老工程里的这条目本就没有 class 字段。
-            if (LowerAscii(TrimAscii(a.className)) != "error")
-                aj["class"] = a.className;
-            if (a.kind != AlarmKind::Digital) {
-                aj["limit"] = a.limit;
-                if (a.deadband != 0.0) aj["deadband"] = a.deadband;
-            }
-            if (a.delayMs != 0) aj["delayMs"] = a.delayMs;
-            if (!a.enabled) aj["enabled"] = false;
-            if (!a.higherPrioName.empty()) aj["higherPrio"] = a.higherPrioName;
-            if (!a.deactivation.empty()) aj["deactivation"] = a.deactivation;
-            return aj;
-        };
-        // One shape for "a text list" whether it is embedded in a group or saved as a
-        // shared object - two writers would eventually disagree about the rows.
-        auto textListToJson = [](const AlarmTextList& list) {
-            nlohmann::json tl = {{"defaultLanguage", list.defaultLanguage}};
-            if (!list.languages.empty()) tl["languages"] = list.languages;
-            nlohmann::json rows = nlohmann::json::array();
-            for (const auto& r : list.rows) {
-                nlohmann::json rj = {{"id", r.id}};
-                if (!r.text.empty()) rj["text"] = r.text;
-                if (!r.texts.empty()) rj["texts"] = r.texts;
-                rows.push_back(std::move(rj));
-            }
-            if (!rows.empty()) tl["rows"] = std::move(rows);
-            return tl;
-        };
-        if (!alarms.groups.empty()) {
-            nlohmann::json garr = nlohmann::json::array();
-            for (const auto& g : alarms.groups) {
-                nlohmann::json gj = {{"name", g.name}};
-                if (!g.deactivation.empty()) gj["deactivation"] = g.deactivation;
-                // Embedded list or reference, never both (validation refuses that).
-                if (!g.textListName.empty())
-                    gj["textListRef"] = g.textListName;
-                else if (!g.textList.IsDefault())
-                    gj["textList"] = textListToJson(g.textList);
-                if (!g.storageName.empty()) gj["storageRef"] = g.storageName;
-                if (!g.alarms.empty()) {
-                    nlohmann::json inner = nlohmann::json::array();
-                    for (const auto& a : g.alarms) inner.push_back(alarmToJson(a));
-                    gj["alarms"] = std::move(inner);
-                }
-                garr.push_back(std::move(gj));
-            }
-            j["alarmGroups"] = std::move(garr);
-        }
-        if (!alarms.storage.IsDefault()) {
-            nlohmann::json sj = {{"limit", AlarmStorageLimitName(alarms.storage.limit)}};
-            if (alarms.storage.limit == AlarmStorageLimit::Count)
-                sj["count"] = alarms.storage.count;
-            else if (alarms.storage.limit == AlarmStorageLimit::Size)
-                sj["sizeKb"] = alarms.storage.sizeKb;
-            j["alarmStorage"] = std::move(sj);
-        }
-        if (!alarms.ungrouped.empty()) {
-            nlohmann::json arr = nlohmann::json::array();
-            for (const auto& a : alarms.ungrouped) arr.push_back(alarmToJson(a));
-            j["alarms"] = std::move(arr);
-        }
-        // Shared lists and named storages (CODESYS objects under the alarm configuration).
-        // Empty vectors are not written, so projects that do not use them keep their bytes.
-        if (!alarms.textLists.empty()) {
-            nlohmann::json arr = nlohmann::json::array();
-            for (const auto& t : alarms.textLists) {
-                nlohmann::json tj = textListToJson(t.list);
-                tj["name"] = t.name;
-                arr.push_back(std::move(tj));
-            }
-            j["alarmTextLists"] = std::move(arr);
-        }
-        if (!alarms.storages.empty()) {
-            nlohmann::json arr = nlohmann::json::array();
-            for (const auto& s : alarms.storages) {
-                nlohmann::json sj = {{"name", s.name},
-                                     {"limit", AlarmStorageLimitName(s.config.limit)}};
-                if (s.config.limit == AlarmStorageLimit::Count)
-                    sj["count"] = s.config.count;
-                else if (s.config.limit == AlarmStorageLimit::Size)
-                    sj["sizeKb"] = s.config.sizeKb;
-                arr.push_back(std::move(sj));
-            }
-            j["alarmStorages"] = std::move(arr);
-        }
-    }
-    // Recipes (optional; an empty table is not written). A group owns the shared
-    // parameter list and the recipes (value sets) that use it. Values are always text
-    // and are parsed with the SetVars rules when written to a device.
-    if (!recipes.IsDefault()) {
-        nlohmann::json rj = nlohmann::json::object();
-        if (!recipes.activeGroup.empty()) rj["activeGroup"] = recipes.activeGroup;
-        if (!recipes.active.empty()) rj["active"] = recipes.active;
-        if (recipes.rangePolicy != RecipeRangePolicy::WriteAsIs)
-            rj["rangePolicy"] = RecipeRangePolicyName(recipes.rangePolicy);
-        if (recipes.autoActivateOnDownload) rj["autoActivateOnDownload"] = true;
-        nlohmann::json groups = nlohmann::json::array();
-        for (const auto& g : recipes.groups) {
-            nlohmann::json gj = {{"name", g.name}};
-            if (!g.params.empty()) {
-                nlohmann::json params = nlohmann::json::array();
-                for (const auto& p : g.params) {
-                    nlohmann::json pj = {{"var", p.var}};
-                    if (!p.comment.empty()) pj["comment"] = p.comment;
-                    if (!p.min.empty()) pj["min"] = p.min;
-                    if (!p.max.empty()) pj["max"] = p.max;
-                    params.push_back(std::move(pj));
-                }
-                gj["params"] = std::move(params);
-            }
-            if (!g.recipes.empty()) {
-                nlohmann::json items = nlohmann::json::array();
-                for (const auto& r : g.recipes) {
-                    nlohmann::json item = {{"name", r.name}};
-                    if (!r.comment.empty()) item["comment"] = r.comment;
-                    nlohmann::json vals = nlohmann::json::array();
-                    for (const auto& v : r.values)
-                        vals.push_back(nlohmann::json{{"var", v.var}, {"value", v.value}});
-                    item["values"] = std::move(vals);
-                    items.push_back(std::move(item));
-                }
-                gj["items"] = std::move(items);
-            }
-            groups.push_back(std::move(gj));
-        }
-        rj["groups"] = std::move(groups);
-        j["recipes"] = std::move(rj);
-    }
-    // Visualization (optional; an empty table is not written). Pages are rendered in the
-    // editor only - there is no device-side service. 只有图片没有页面时不写空数组。
-    if (!visualizations.pages.empty()) {
-        nlohmann::json pages = nlohmann::json::array();
-        for (const auto& p : visualizations.pages) {
-            nlohmann::json pj = {{"name", p.name},
-                                 {"width", p.width},
-                                 {"height", p.height}};
-            if (!p.background.empty()) pj["background"] = p.background;
-            // 渐变/网格：全默认（无第二色、无方向、显示网格、间距 20）不落盘 ——
-            // 老工程与没动过页面显示面的页面字节不变。
-            if (!p.background2.empty()) pj["background2"] = p.background2;
-            if (p.gradient != 0) pj["gradient"] = p.gradient;
-            if (!p.showGrid) pj["showGrid"] = false;
-            if (p.gridSize != 20) pj["gridSize"] = p.gridSize;
-            if (!p.backgroundImage.empty()) {
-                pj["backgroundImage"] = p.backgroundImage;
-                // 0 拉伸是缺省，只写非缺省档；模式在没有背景图时无意义，不落盘。
-                if (p.backgroundImageMode != 0)
-                    pj["backgroundImageMode"] = HmiImageModeName(
-                        static_cast<HmiImageMode>(p.backgroundImageMode));
-            }
-            nlohmann::json els = nlohmann::json::array();
-            for (const auto& e : p.elements) {
-                nlohmann::json ej = {{"type", HmiElementTypeName(e.type)},
-                                     {"x", e.x}, {"y", e.y},
-                                     {"w", e.w}, {"h", e.h}};
-                if (!e.text.empty()) ej["text"] = e.text;
-                if (!e.var.empty()) ej["var"] = e.var;
-                if (e.z != 0) ej["z"] = e.z;
-                if (e.rotation != 0) ej["rotation"] = e.rotation;
-                if (e.type == HmiElementType::Image) {
-                    if (!e.image.empty()) ej["image"] = e.image;
-                    if (e.imageMode != 0)
-                        ej["imageMode"] = HmiImageModeName(
-                            static_cast<HmiImageMode>(e.imageMode));
-                }
-                if (e.type == HmiElementType::Button && !e.buttonToggle)
-                    ej["buttonToggle"] = false;
-                if (e.type == HmiElementType::Button && !e.page.empty())
-                    ej["page"] = e.page;
-                if (e.type == HmiElementType::Trend) {
-                    if (e.trendWindow != 60) ej["trendWindow"] = e.trendWindow;
-                }
-                if (e.type == HmiElementType::Bar || e.type == HmiElementType::Trend) {
-                    ej["min"] = e.min;
-                    ej["max"] = e.max;
-                }
-                if (IsAlarmHmiElement(e.type)) {
-                    // 默认 __All / live / Newest 不写；过滤串是报警元素必填，默认值让
-                    // 新加的元素有确定行为，又不给文件加一串可推导的数据。
-                    if (LowerAscii(TrimAscii(e.alarmFilter)) != "__all")
-                        ej["alarmFilter"] = e.alarmFilter;
-                    if (e.alarmHistory) ej["alarmHistory"] = true;
-                    if (e.type == HmiElementType::AlarmBanner &&
-                        e.bannerCriterion != HmiAlarmBannerCriterion::Newest)
-                        ej["bannerCriterion"] = HmiAlarmBannerCriterionName(e.bannerCriterion);
-                    if (e.type == HmiElementType::AlarmTable) {
-                        // 列/类过滤/优先级窗口/排序变量都只在非默认时落盘；默认档
-                        // （空列 = 按模式默认列、全部类、0..255、不排序）可推导。
-                        if (!e.alarmClasses.empty()) ej["alarmClasses"] = e.alarmClasses;
-                        if (e.alarmPriorityFrom != 0)
-                            ej["alarmPriorityFrom"] = e.alarmPriorityFrom;
-                        if (e.alarmPriorityTo != 255)
-                            ej["alarmPriorityTo"] = e.alarmPriorityTo;
-                        if (!e.alarmSortColumnVar.empty())
-                            ej["alarmSortColumnVar"] = e.alarmSortColumnVar;
-                        if (!e.alarmSortDirVar.empty())
-                            ej["alarmSortDirVar"] = e.alarmSortDirVar;
-                        if (!e.alarmColumns.empty()) {
-                            nlohmann::json cols = nlohmann::json::array();
-                            for (const auto& col : e.alarmColumns) {
-                                nlohmann::json cj{
-                                    {"type", HmiAlarmColumnTypeName(col.type)}};
-                                if (!col.header.empty()) cj["header"] = col.header;
-                                if (col.width != 0) cj["width"] = col.width;
-                                if (col.align != 0) cj["align"] = col.align;
-                                if (col.color >= 0) cj["color"] = col.color;
-                                cols.push_back(std::move(cj));
-                            }
-                            ej["alarmColumns"] = std::move(cols);
-                        }
-                        // 显示属性：默认档（行表头 28、列标题开、行高 20、无滚动条、
-                        // 不换行、MM-dd + HH:mm:ss）全部可推导，不落盘 —— 旧工程与
-                        // 未改过显示面的元素字节不变。
-                        if (!e.showRowHeader) ej["showRowHeader"] = false;
-                        if (e.rowHeaderWidth != 28) ej["rowHeaderWidth"] = e.rowHeaderWidth;
-                        if (!e.showColumnHeader) ej["showColumnHeader"] = false;
-                        if (e.rowHeight != 20) ej["rowHeight"] = e.rowHeight;
-
-                        if (e.scrollBarSize != 0) ej["scrollBarSize"] = e.scrollBarSize;
-                        if (e.wrapMessages) ej["wrapMessages"] = true;
-                        if (e.dateFormat != "MM-dd") ej["dateFormat"] = e.dateFormat;
-                        if (e.timeFormat != "HH:mm:ss") ej["timeFormat"] = e.timeFormat;
-                    }
-                } else if (e.color != 0) {
-                    ej["color"] = e.color;
-                }
-                els.push_back(std::move(ej));
-            }
-            pj["elements"] = std::move(els);
-            pages.push_back(std::move(pj));
-        }
-        j["visualizations"] = std::move(pages);
-    }
-    // 图片表（工程级，可选）。放在顶层 `visuImages` 而不是塞进 `visualizations`：
-    // 后者是页面数组，改成对象会让老工程的这一段结构失效。
-    if (!visualizations.images.empty()) {
-        nlohmann::json imgs = nlohmann::json::array();
-        for (const auto& img : visualizations.images) {
-            nlohmann::json ij{{"name", img.name}, {"data", img.data}};
-            if (img.w > 0 && img.h > 0) {
-                ij["w"] = img.w;
-                ij["h"] = img.h;
-            }
-            imgs.push_back(std::move(ij));
-        }
-        j["visuImages"] = std::move(imgs);
-    }
-    // Trace objects (optional; the empty list is not written). They belong to the
-    // application (CaptureProgram/ApplyProgram move them with the program); sampled
-    // points and armed state never enter the project file.
-    if (!traces.empty()) {
-        nlohmann::json arr = nlohmann::json::array();
-        for (const auto& t : traces) {
-            nlohmann::json tj{{"vars", t.vars},
-                              {"decimation", t.decimation},
-                              {"capacity", t.capacity},
-                              {"triggerVar", t.triggerVar},
-                              {"triggerEdge", t.triggerEdge},
-                              {"triggerLevel", t.triggerLevel},
-                              {"triggerTolerance", t.triggerTolerance},
-                              {"postTrigger", t.postTrigger}};
-            // Default-valued keys are omitted so a plain single object keeps the shape
-            // it had before multi-object support as closely as possible.
-            if (t.name != "Trace") tj["name"] = t.name;
-            if (!t.task.empty()) tj["task"] = t.task;
-            if (!t.triggerExpr.empty()) tj["triggerExpr"] = t.triggerExpr;
-            if (t.triggerHysteresis != 0.0) tj["triggerHysteresis"] = t.triggerHysteresis;
-            arr.push_back(std::move(tj));
-        }
-        j["traces"] = std::move(arr);
-    }
-    // 顶层未知键透传（selftest.inputs 等回归夹具段）原样带回；已知键不会被覆盖
-    if (extraKeys.is_object()) {
-        for (auto it = extraKeys.begin(); it != extraKeys.end(); ++it)
-            if (!j.contains(it.key())) j[it.key()] = it.value();
     }
     return j;
 }

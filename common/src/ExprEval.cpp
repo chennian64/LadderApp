@@ -2,8 +2,10 @@
 
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 namespace ladderapp {
@@ -164,13 +166,14 @@ public:
                 if (pos_ < src_.size() && src_[pos_] == '[') {
                     const std::size_t bracket = pos_;
                     ++pos_;
+                    if (pos_ < src_.size() && src_[pos_] == '-') ++pos_;
                     const std::size_t dstart = pos_;
                     while (pos_ < src_.size() &&
                            std::isdigit(static_cast<unsigned char>(src_[pos_])))
                         ++pos_;
                     if (pos_ == dstart || pos_ >= src_.size() || src_[pos_] != ']') {
                         why = "第 " + std::to_string(bracket + 1) +
-                              " 列：数组下标只接受十进制数字（如 arr[3]）";
+                              " 列：数组下标只接受十进制整数（如 arr[3] 或 arr[-1]）";
                         return false;
                     }
                     ++pos_;   // ']'
@@ -372,12 +375,29 @@ bool CommonKind(const std::vector<Arg>& args, std::size_t from, Kind& k, bool& m
     return true;
 }
 
-// 把值搬到公共形态（只做 IEC 允许的那两个方向：INT→REAL、BOOL→INT）。
+// 浮点转整型：先判有限性并对 int64 范围钳位，避免超界转换触发 UB。
+long long SafeRealToInt(double d) {
+    if (!std::isfinite(d)) {
+        if (std::isnan(d)) return 0;
+        return d > 0.0 ? std::numeric_limits<long long>::max()
+                       : std::numeric_limits<long long>::min();
+    }
+    constexpr double kMax = 9223372036854775808.0;   // 2^63
+    constexpr double kMin = -9223372036854775808.0;  // -2^63
+    if (d >= kMax) return std::numeric_limits<long long>::max();
+    if (d <= kMin) return std::numeric_limits<long long>::min();
+    return static_cast<long long>(d);
+}
+
+// 把值搬到公共形态（INT→REAL、BOOL→REAL、BOOL→INT、REAL→INT）。
 Value Coerce(const Value& v, Kind k) {
-    if (k == Kind::Real && v.kind == Kind::Int) return Value::Real(static_cast<double>(v.i));
+    if (k == Kind::Real) {
+        if (v.kind == Kind::Int) return Value::Real(static_cast<double>(v.i));
+        if (v.kind == Kind::Bool) return Value::Real(v.i != 0 ? 1.0 : 0.0);
+    }
     if (k == Kind::Int) {
         if (v.kind == Kind::Bool) return Value::Int(v.i != 0 ? 1 : 0);
-        if (v.kind == Kind::Real) return Value::Int(static_cast<long long>(std::trunc(v.d)));
+        if (v.kind == Kind::Real) return Value::Int(SafeRealToInt(std::trunc(v.d)));
     }
     return v;
 }
@@ -439,7 +459,7 @@ bool ConvertValue(const std::string& fn, const IecType* src, const IecType* dst,
     }
     // 目标为整型 / 位串
     long long iv = 0;
-    if (v.kind == Kind::Real) iv = static_cast<long long>(std::trunc(v.d));
+    if (v.kind == Kind::Real) iv = SafeRealToInt(std::trunc(v.d));
     else if (v.kind == Kind::Int || v.kind == Kind::Bool) iv = v.i;
     else if (!ParseIntText(v.s, &iv)) {
         why = At(a.col, fn + "：'" + v.s + "' 不是整数文本");
@@ -531,7 +551,10 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
         const bool real = args[0].v.kind == Kind::Real;
         if (up == "ABS") {
             if (real) out = Value::Real(std::fabs(args[0].v.d));
-            else out = Value::Int(args[0].v.i < 0 ? -args[0].v.i : args[0].v.i);
+            else {
+                const uint64_t u = static_cast<uint64_t>(args[0].v.i);
+                out = Value::Int(args[0].v.i < 0 ? static_cast<long long>(0ULL - u) : args[0].v.i);
+            }
             return true;
         }
         if (num(args[0].v) < 0.0)
@@ -555,11 +578,11 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
             return failArg(0, up + " 的实参必须是 REAL/LREAL（工程侧同一条）");
         const double d = args[0].v.d;
         long long r = 0;
-        if (up == "TRUNC") r = static_cast<long long>(std::trunc(d));
-        else if (up == "CEIL") r = static_cast<long long>(std::ceil(d));
-        else if (up == "FLOOR") r = static_cast<long long>(std::floor(d));
+        if (up == "TRUNC") r = SafeRealToInt(std::trunc(d));
+        else if (up == "CEIL") r = SafeRealToInt(std::ceil(d));
+        else if (up == "FLOOR") r = SafeRealToInt(std::floor(d));
         else  // ROUND：.5 远离零（银行家舍入不是 IEC 的 ROUND）
-            r = static_cast<long long>(d >= 0.0 ? std::floor(d + 0.5) : std::ceil(d - 0.5));
+            r = SafeRealToInt(d >= 0.0 ? std::floor(d + 0.5) : std::ceil(d - 0.5));
         out = Value::Int(r);
         return true;
     }
@@ -784,16 +807,26 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
         }
         return true;
     }
-    if (up == "INSERT" || up == "REPLACE") {
-        if (!needStr(0, up == "INSERT" ? "INSERT 的 IN1" : "REPLACE 的 IN1")) return false;
-        if (!needStr(1, up == "INSERT" ? "INSERT 的 IN2" : "REPLACE 的 IN2")) return false;
-        const std::size_t posIdx = up == "INSERT" ? 2 : 3;
-        const long long len = up == "INSERT" ? 0 : args[2].v.i;
-        if (up == "REPLACE" && !needInt(2, "REPLACE 的 L")) return false;
-        if (!needInt(posIdx, up == "INSERT" ? "INSERT 的 P" : "REPLACE 的 P")) return false;
+    if (up == "INSERT") {
+        if (!needStr(0, "INSERT 的 IN1")) return false;
+        if (!needStr(1, "INSERT 的 IN2")) return false;
+        if (!needInt(2, "INSERT 的 P")) return false;
         const std::string& a = args[0].v.s;
         const std::string& b = args[1].v.s;
-        const long long pos = args[posIdx].v.i;
+        const long long pos = args[2].v.i;
+        const long long p = pos < 0 ? 0 : pos;
+        out = Value::Str(head(a, p) + b + tail(a, p + 1));
+        return true;
+    }
+    if (up == "REPLACE") {
+        if (!needStr(0, "REPLACE 的 IN1")) return false;
+        if (!needStr(1, "REPLACE 的 IN2")) return false;
+        if (!needInt(2, "REPLACE 的 L")) return false;
+        if (!needInt(3, "REPLACE 的 P")) return false;
+        const std::string& a = args[0].v.s;
+        const std::string& b = args[1].v.s;
+        const long long len = args[2].v.i;
+        const long long pos = args[3].v.i;
         out = Value::Str(head(a, pos - 1) + b + tail(a, pos + len));
         return true;
     }
@@ -836,7 +869,11 @@ private:
         return "<末尾>";
     }
 
-    bool Advance(std::string& why) { return lex_.Next(cur_, why); }
+    bool Advance(std::string& why) {
+        if (!lex_.Next(cur_, why)) return false;
+        ++tokCount_;
+        return true;
+    }
 
     bool IsKw(const char* kw) const {
         return cur_.kind == Tok::Ident && Upper(cur_.text) == kw;
@@ -849,8 +886,17 @@ private:
         return false;
     }
 
+    static constexpr int kMaxDepth = 64;
+    struct DepthGuard {
+        int& d;
+        explicit DepthGuard(int& depth) : d(depth) { ++d; }
+        ~DepthGuard() { --d; }
+    };
+
     // OR
     bool ParseOr(Value& out, std::string& why) {
+        DepthGuard dg(depth_);
+        if (depth_ > kMaxDepth) return Fail(why, "表达式嵌套深度超过上限（64 层）");
         if (!ParseXor(out, why)) return false;
         while (IsKw("OR")) {
             const std::size_t col = cur_.col;
@@ -998,7 +1044,9 @@ private:
                 const double b = rhs.kind == Kind::Real ? rhs.d : double(rhs.i);
                 out = Value::Real(plus ? a + b : a - b);
             } else {
-                out = Value::Int(plus ? out.i + rhs.i : out.i - rhs.i);
+                const uint64_t ua = static_cast<uint64_t>(out.i);
+                const uint64_t ub = static_cast<uint64_t>(rhs.i);
+                out = Value::Int(static_cast<long long>(plus ? ua + ub : ua - ub));
             }
         }
         return true;
@@ -1041,7 +1089,9 @@ private:
             const double a = out.kind == Kind::Real ? out.d : double(out.i);
             const double b = rhs.kind == Kind::Real ? rhs.d : double(rhs.i);
             if (mul) {
-                out = real ? Value::Real(a * b) : Value::Int(out.i * rhs.i);
+                out = real ? Value::Real(a * b)
+                           : Value::Int(static_cast<long long>(
+                                 static_cast<uint64_t>(out.i) * static_cast<uint64_t>(rhs.i)));
                 continue;
             }
             // 除法：两边都是整数时按 IEC 的整数除法（向零截断），不偷偷升级成浮点
@@ -1085,16 +1135,24 @@ private:
     }
 
     bool ParseUnary(Value& out, std::string& why) {
+        DepthGuard dg(depth_);
+        if (depth_ > kMaxDepth) return Fail(why, "表达式嵌套深度超过上限（64 层）");
         if (IsOp("-") || IsOp("+")) {
             const bool neg = IsOp("-");
             const std::size_t col = cur_.col;
             if (!Advance(why)) return false;
             if (!ParseUnary(out, why)) return false;
             if (syntaxOnly_) { out = Value::Bool(false); return true; }
-            if (!neg) return true;
-            if (out.kind == Kind::Int) { out = Value::Int(-out.i); return true; }
-            if (out.kind == Kind::Real) { out = Value::Real(-out.d); return true; }
-            why = "第 " + std::to_string(col) + " 列：只能对数值取负";
+            if (out.kind == Kind::Int) {
+                if (neg) out = Value::Int(static_cast<long long>(0ULL - static_cast<uint64_t>(out.i)));
+                return true;
+            }
+            if (out.kind == Kind::Real) {
+                if (neg) out = Value::Real(-out.d);
+                return true;
+            }
+            why = "第 " + std::to_string(col) +
+                  (neg ? " 列：只能对数值取负" : " 列：一元 '+' 只支持数值");
             return false;
         }
         if (IsKw("NOT")) {
@@ -1159,13 +1217,12 @@ private:
             for (;;) {
                 Arg a;
                 a.col = cur_.col;
-                // 裸变量名 = 实参恰好是那**一个** token。判法不用再猜：解析完游标
-                // 正好落在名字末尾（列号 = 起点 + 长度）才算，`G_W * 2`、`(G_W)`、
-                // `ABS(G_W)` 都会越过这个位置，于是不带类型（宽度按 64 位）。
+                // 裸变量名 = 实参恰好消耗那**一个** token（不受尾随空格影响）。
                 const bool bare = cur_.kind == Tok::Ident && !IsKw("TRUE") && !IsKw("FALSE");
                 const std::string bareName = bare ? cur_.text : std::string();
+                const std::size_t startTok = tokCount_;
                 if (!ParseOr(a.v, why)) return false;
-                if (bare && typeOf_ && cur_.col == a.col + bareName.size())
+                if (bare && typeOf_ && tokCount_ == startTok + 1)
                     a.type = typeOf_(bareName);
                 args.push_back(std::move(a));
                 if (!IsOp(",")) break;
@@ -1181,6 +1238,8 @@ private:
     const Lookup& lookup_;
     const TypeOf& typeOf_;
     Token cur_;
+    std::size_t tokCount_ = 0;
+    int depth_ = 0;
     bool syntaxOnly_ = false;
 };
 
@@ -1221,6 +1280,11 @@ std::string Format(const Value& v) {
             // 是为了别让别处直接构造的值打出小写字母混进数字列。
             if (std::isnan(v.d)) return "NaN";
             if (std::isinf(v.d)) return v.d > 0 ? "Inf" : "-Inf";
+            // 大实数或极小非零实数改用科学计数法，避免 %.6f 在 64 字节缓冲中截断
+            if (std::fabs(v.d) >= 1e15 || (v.d != 0.0 && std::fabs(v.d) < 1e-6)) {
+                std::snprintf(buf, sizeof(buf), "%.12g", v.d);
+                return buf;
+            }
             // 去掉多余的尾零：12.500000 打 12.5，12.000000 打 12
             std::snprintf(buf, sizeof(buf), "%.6f", v.d);
             std::string s(buf);

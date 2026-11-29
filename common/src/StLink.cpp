@@ -394,9 +394,14 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
         const int n = static_cast<int>(in.size());
         for (int idx = 0; idx < n;) {
             const IrOp& call = in[idx];
+            if (call.op == kStCall && call.literal.AsInt() == 1) {
+                fail(idx, "孤立的 ST_CALL 续行（缺少描述行）");
+                ++idx;
+                continue;
+            }
             // 批BP：expandOnly 名单外的调用**整组原样留下**（含 literal=1 续行），
             // 交给下游那一次真展开（设备侧运行期自己展工程具名 POU）。这里若不
-            // 连续行一起放过，续行会被下面判成"孤立的 ST_CALL 续行"而误报链接错。
+            // 连续行一起放过，续行会被上面判成"孤立的 ST_CALL 续行"而误报链接错。
             if (call.op != kStCall || !inExpandOnly(call.name1)) {
                 pushThrough(call, idx < (int)inL.size() ? inL[idx] : -1,
                             idx < (int)inLP.size() ? inLP[idx] : std::string(),
@@ -413,11 +418,6 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                         ++idx;
                     }
                 }
-                continue;
-            }
-            if (call.literal.AsInt() == 1) {
-                fail(idx, "孤立的 ST_CALL 续行（缺少描述行）");
-                ++idx;
                 continue;
             }
 
@@ -805,11 +805,11 @@ bool ExpandStCalls(std::vector<IrOp>& ops,
                     // 实参若是被调方的全局/外部名或聚合 IN_OUT 形参，按 rebase
                     // 规则豁免/整串改址。
                     c.name3 = RebaseMappingActuals(b.name3, rebaseName);
-                    if (!b.name2.empty()) c.name2 = renamed(b.name2);
+                    if (!b.name2.empty()) c.name2 = rebaseName(b.name2);
                     out.push_back(std::move(c));
                     outL.push_back(bi < pou.opLines.size() ? pou.opLines[bi] : -1);
                     outLP.push_back(pouName);
-                    outE.emplace_back();   // body op belongs to no element on this segment's canvas
+                    outE.push_back(callOwner);
                     continue;   // 上面已 push，跳过公共尾部处理（循环的 ++bi 照常）
                 }
                 // OP_ELEM_APPEND_STR 的 name1 是常量片段（".成员"/"[下标]"）而非

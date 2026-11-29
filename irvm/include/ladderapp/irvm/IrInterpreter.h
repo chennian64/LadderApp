@@ -132,6 +132,11 @@ public:
     // 运行期告警（供原生代码复刻 WarnOnce 的去重语义）：与解释器自身的告警
     // 共用同一张去重表 —— 同一处告警不会因为执行形态不同而重复或消失。
     void RaiseWarn(int opcode, const std::string& msg);
+    // 运行期故障（供原生代码复刻 Fault 语义：告警并清空 enoStack_）。
+    void RaiseFault(int opcode, const std::string& msg);
+    // 完整下载新工程时清理旧工程残留：清直接地址别名/缓存、VAR_ACCESS 别名、强制表、
+    // 打开文件、段控制态及非 PERSISTENT 旧槽位（保留 PERSISTENT 变量值）。
+    void ResetForNewProject();
     // 原生代码已经吞掉了一次对被强制槽的写入，这里补上"按名字限频告警"。
     // 转调 ForcedBlocks —— 它对被强制的名字做的正是判定 + 限频告警，
     // 生成代码与解释器于是共享同一份告警去重表，不会各报一次或都不报。
@@ -165,6 +170,8 @@ public:
     // 撤掉"停在断点上"这个状态，但**不**动恢复豁免（resumeSkip_）与执行位置。
     // Continue 用它：继续之后状态查询不能回一个已经作废的暂停位置 —— state 已经是
     // run 却答 paused=true/seg/pc，上位机会把旧位置画成"当前暂停点"。
+    // 继续之后的下一拍由扫描线程 CycleStart 开新周期：清了豁免，所以同一条断点
+    // 还会再停（断点属于程序）；想越过它用单步 —— 单步不重开周期，豁免生效。
     void ClearPause() { paused_ = false; }
 
     // 开始新调试周期：清参数暂存、执行位置复位 (0,0)、清暂停态。
@@ -337,6 +344,11 @@ public:
     bool IsPersistent(const std::string& name) const;
     // 装载期初始化：RETAIN 变量已有值则跳过（运行期写入请用 SetVar）
     void InitVar(const std::string& name, long long v);
+    // 扩展文件操作的安全根目录（空 = 允许当前进程工作目录及合法绝对/相对路径，但一律禁止 '..' 路径穿越；
+    // 非空 = 所有 OP_FILE_* / OP_DIR_* 路径必须落在该根目录内）。
+    void SetFileRoot(std::string rootDir) { fileRoot_ = std::move(rootDir); }
+    const std::string& FileRoot() const { return fileRoot_; }
+
     // 变量是否已存在（RETAIN 判定用；不建槽）
     bool HasVar(const std::string& name) const { return slotIds_.count(name) > 0; }
 
@@ -476,8 +488,26 @@ private:
     // 句柄 1 基（0 = 打开失败），装载/复位时清空、未关闭的流随析构回收。
     std::map<long long, FILE*> fileTable_;
     long long fileNextHandle_ = 1;
+    std::string fileRoot_;  // 可选文件操作工作根目录（空=仅禁 '..' 穿越）
     // 按句柄变量名取 FILE*（0/未知句柄给 nullptr）
     FILE* FileByHandle(const std::string& handleVar);
+    void CloseAllFiles();
+    bool ResolveSafeFilePath(const std::string& raw, std::string& outPath,
+                             std::string& reason) const;
+
+    // 指令级槽位预解析缓存（-2 = 未解析，-1 = 间接/别名/直接地址，>= 0 = slotVals_ 直连下标）
+    struct OpSlotCache {
+        int s1 = -2;
+        int s2 = -2;
+        int s3 = -2;
+    };
+    std::vector<std::vector<OpSlotCache>> opSlots_;
+    bool opSlotsDirty_ = true;
+    void ResetOpSlotCache();
+    long long FastGetVar(int& cachedSlot, const std::string& name);
+    void FastSetVar(int& cachedSlot, const std::string& name, long long v);
+    double FastGetReal(int& cachedSlot, const std::string& name);
+    void FastSetReal(int& cachedSlot, const std::string& name, double v);
     // RAND 的伪随机状态（xorshift64*，固定种子 → 确定性序列，自测/仿真可复现）
     unsigned long long rng_ = 0x243F6A8885A308D3ULL;
 

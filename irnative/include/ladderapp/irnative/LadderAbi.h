@@ -33,8 +33,9 @@ extern "C" {
  * 任何结构体字段增删/顺序调整都要 +1 —— 版本相等是"两边对同一份契约的
  * 理解一致"的唯一凭据，缺了它，错配的字段顺序会变成难以定位的静默错值。
  * v2：变量访问从"全回调"改为"槽数组直连 + 间接变量回调"。
- * v3：新增 assign_var（变量赋值 Op 的整条路径），见其注释。 */
-#define LADDER_ABI_VERSION 3U
+ * v3：新增 assign_var（变量赋值 Op 的整条路径），见其注释。
+ * v4：新增 fault（运行期故障回调，确保清空 enoStack_）。 */
+#define LADDER_ABI_VERSION 4U
 
 /* 段执行结果（段函数返回值）。 */
 enum LadderSegStatus {
@@ -86,6 +87,9 @@ typedef struct LadderSlot {
 #define LADDER_KIND_INT  0u
 #define LADDER_KIND_REAL 1u
 #define LADDER_KIND_STR  2u
+
+/* 单段最大向后跳转步数上限（与 IrInterpreter::kMaxSegmentSteps 一致），防止死循环挂死扫描线程。 */
+#define LADDER_MAX_STEPS 5000000ULL
 
 /* 槽访问函数（LADDER_GET_I / LADDER_SET_I / ...）定义在 LadderHost 之后 ——
  * 它们要读写 host 的槽数组字段，必须先有 LadderHost 的完整定义。 */
@@ -146,6 +150,11 @@ typedef struct LadderHost {
      * msg 的生存期仅限本次调用，宿主需要留存时必须自己拷贝。 */
     void (*warn)(void* ctx, int32_t opcode, const char* msg);
 
+    /* ---- 运行期故障 ----
+     * 与 IrInterpreter::Fault 同口径（告警一次并把调用链上的 ENO 全部置 0、清空 enoStack_）。
+     * msg 的生存期仅限本次调用，宿主需要留存时必须自己拷贝。 */
+    void (*fault)(void* ctx, int32_t opcode, const char* msg);
+
     /* ---- 条件求值（无法内联表达的条件 Op）----
      * 服务 OP_IF_STR_EQUALS(172) / OP_IF_STR_LESS(173)：它们属于 IF 组，
      * 参与 ifDepth_ 计数与 ELSE/END_IF 配对，因此**必须**留在原生控制流里
@@ -199,9 +208,17 @@ static LadderSlot* LADDER_SLOT_AT(LadderHost* h, int32_t k) {
     return (LadderSlot*)((char*)h->slotBase + (size_t)k * (size_t)h->slotStride);
 }
 
+/* 安全的 double -> int64 转换：NaN 归 0，Inf 或超 int64 范围钳位，消除未定义行为。 */
+static int64_t LADDER_SAFE_D2I64(double v) {
+    if (v != v) return 0;
+    if (v >= 9223372036854775808.0) return INT64_MAX;
+    if (v <= -9223372036854775808.0) return INT64_MIN;
+    return (int64_t)v;
+}
+
 static int64_t LADDER_GET_I(const LadderHost* h, int32_t k) {
     const LadderSlot* s = LADDER_SLOT_AT_C(h, k);
-    if (s->kind == LADDER_KIND_REAL) return (int64_t)s->d;
+    if (s->kind == LADDER_KIND_REAL) return LADDER_SAFE_D2I64(s->d);
     if (s->kind == LADDER_KIND_INT) return s->i;
     return 0; /* Str：字符串没有数值语义 */
 }
@@ -258,6 +275,7 @@ typedef int32_t (*LadderSegFn)(LadderHost* host);
 #define LADDER_SYM_SLOT_COUNT  "ladder_slot_count"
 #define LADDER_SYM_SEG_PREFIX  "ladder_seg_"
 #define LADDER_SYM_SLOT_PREFIX "ladder_slot_"
+#define LADDER_SYM_SLOT_NAME   "ladder_slot_name"
 
 #ifdef __cplusplus
 } /* extern "C" */

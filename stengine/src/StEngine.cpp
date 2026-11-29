@@ -709,16 +709,7 @@ StCompileResult StEngine::Compile(const std::string& pouName,
         // 不能出现"报了一堆错还 ok=true"）。
         result.ok = methodsOk;
     } catch (const st::StDiag& d) {
-        result.ops.clear();          // 编译失败不产生 IR
-        result.declaredVars.clear();
-        result.inputs.clear();
-        result.outputs.clear();
-        result.inOuts.clear();
-        result.temps.clear();
-        result.retains.clear();
-        result.constants.clear();
-        result.addrOf.clear();
-        result.retVar.clear();
+        result = StCompileResult{};
         result.errors.push_back(wrap(d));
     }
     return result;

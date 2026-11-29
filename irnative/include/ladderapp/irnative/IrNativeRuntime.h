@@ -42,6 +42,8 @@ struct NativeBuildOptions {
     std::vector<std::string> includeDirs;
     // 显式指定编译器可执行文件（空 = 自动探测）
     std::string compilerOverride;
+    // 是否启用热路径耗时与桥 Op 分布诊断统计（默认关闭，避免 steady_clock::now() 开销）
+    bool enableProfiling = false;
 };
 
 // 编译结果报告。失败时 stage / error 足以定位问题，不抛异常 ——
@@ -105,6 +107,9 @@ public:
     int NativeSegmentCount() const;
     bool IsSegmentNative(int seg) const;
     const NativeBuildReport& Report() const;
+    // 热路径诊断计时开关（可在运行期动态切换，默认关闭）
+    void SetProfiling(bool enable);
+    bool Profiling() const;
 
     // 让一个解释器实例的槽号表与本模块对齐。
     //

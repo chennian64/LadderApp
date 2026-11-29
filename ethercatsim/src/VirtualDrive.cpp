@@ -244,6 +244,10 @@ void VirtualDrive::UpdateStateMachine() {
 
 void VirtualDrive::UpdateMotion(double dt) {
     const bool powered = run_ == kEnabled && !fault_ && (controlWord_ & 0x0100) == 0;
+    if (!powered) {
+        moving_ = false;
+        homing_ = false;
+    }
     double targetVel = 0.0;
     if (powered) {
         switch (mode_) {
@@ -281,12 +285,15 @@ void VirtualDrive::UpdateMotion(double dt) {
     const double dv = targetVel - vel_;
     if (std::fabs(dv) <= step || step <= 0.0) vel_ = targetVel;
     else vel_ += dv > 0 ? step : -step;
+    const double prevRemain = target_ - pos_;
     pos_ += vel_ * dt;
 
-    // 到点 / 回零到位收尾（到点直接停，与真题 profile 末尾一致）
+    // 到点 / 回零到位收尾（检测接近或跨越目标点，避免起步 vel_==0 时误判瞬移）
     if (moving_) {
         const double remain = target_ - pos_;
-        if (std::fabs(remain) < 0.5 || (vel_ >= 0 && remain <= 0.0) || (vel_ <= 0 && remain >= 0.0)) {
+        const bool crossed =
+            (prevRemain > 0.0 && remain <= 0.0) || (prevRemain < 0.0 && remain >= 0.0);
+        if (std::fabs(remain) < 0.5 || crossed) {
             pos_ = target_;
             vel_ = 0.0;
             moving_ = false;

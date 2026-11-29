@@ -135,9 +135,12 @@ void PollingMaster::PollLoop() {
     std::vector<netsock::TcpClient> cli(links_.size());
     std::vector<std::chrono::steady_clock::time_point> next(
         links_.size(), std::chrono::steady_clock::time_point{});
-    okCnt_.assign(links_.size(), 0);
-    failCnt_.assign(links_.size(), 0);
-    lastErr_.assign(links_.size(), {});
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        okCnt_.assign(links_.size(), 0);
+        failCnt_.assign(links_.size(), 0);
+        lastErr_.assign(links_.size(), {});
+    }
 
     while (running_.load(std::memory_order_relaxed)) {
         const auto now = std::chrono::steady_clock::now();
@@ -155,40 +158,52 @@ void PollingMaster::PollLoop() {
             if (!cli[i].Connected()) {
                 if (!cli[i].Connect(link.host, static_cast<std::uint16_t>(link.tcpPort),
                                     link.timeoutMs)) {
-                    ++failCnt_[i];
-                    lastErr_[i] = cli[i].Err();
+                    const std::string errStr = cli[i].Err();
+                    {
+                        std::lock_guard<std::mutex> lk(mtx_);
+                        ++failCnt_[i];
+                        lastErr_[i] = errStr;
+                    }
                     // 限频：同一原因不重复打日志（重连风暴期日志会淹掉别的信息）
                     if (i >= lastLogged_.size()) lastLogged_.resize(i + 1);
-                    const bool firstTime = lastLogged_[i] != lastErr_[i];
-                    lastLogged_[i] = lastErr_[i];
+                    const bool firstTime = lastLogged_[i] != errStr;
+                    lastLogged_[i] = errStr;
                     if (firstTime)
                         Log(protocol_ + "@" + portId_ + " " +
                             (link.name.empty() ? link.host : link.name) + ": " +
-                            lastErr_[i]);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+                            errStr);
+                    // 每链路独立退避 1000ms，避免单从站断线连坐阻塞其他从站
+                    next[i] = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
                     continue;
                 }
-                lastErr_[i].clear();
+                {
+                    std::lock_guard<std::mutex> lk(mtx_);
+                    lastErr_[i].clear();
+                }
                 Log(protocol_ + "@" + portId_ + " 已连接 " +
                     (link.name.empty() ? link.host : link.name) + " " +
                     cli[i].Peer());
             }
             std::string msg;
             if (Exchange(link, chans_[i], cli[i], msg)) {
+                std::lock_guard<std::mutex> lk(mtx_);
                 ++okCnt_[i];
             } else {
-                ++failCnt_[i];
-                lastErr_[i] = msg;
+                {
+                    std::lock_guard<std::mutex> lk(mtx_);
+                    ++failCnt_[i];
+                    lastErr_[i] = msg;
+                }
                 cli[i].Close();
                 // 交换失败也限频报出来：超时/异常码/帧错都会让链路断开重连，
                 // 静默的话现场只剩"驱动起着却不干活"，比多打一行日志难查得多
                 if (i >= lastLogged_.size()) lastLogged_.resize(i + 1);
-                const bool firstTime = lastLogged_[i] != lastErr_[i];
-                lastLogged_[i] = lastErr_[i];
+                const bool firstTime = lastLogged_[i] != msg;
+                lastLogged_[i] = msg;
                 if (firstTime)
                     Log(protocol_ + "@" + portId_ + " " +
                         (link.name.empty() ? link.host : link.name) + ": " +
-                        lastErr_[i]);
+                        msg);
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

@@ -18,6 +18,13 @@ const std::vector<std::string> kTimedQualifiers = {"L", "D", "SD", "DS", "SL"};
 // 动作体语言名单（与限定符表同一处定义的理由：以前限定符在四处各自硬编码，
 // 加一个就把某处漏掉而静默丢数据。语言现在只两个值，但同一个坑不分大小）
 const std::vector<std::string> kActionLangs = {"ST", "IL"};
+
+bool IsDefaultStLang(const std::string& lang) {
+    return lang.empty() ||
+           (lang.size() == 2 &&
+            std::toupper(static_cast<unsigned char>(lang[0])) == 'S' &&
+            std::toupper(static_cast<unsigned char>(lang[1])) == 'T');
+}
 } // namespace
 
 const std::vector<std::string>& SfcSupportedQualifiers() { return kQualifiers; }
@@ -73,9 +80,11 @@ nlohmann::json SfcToJson(const SfcChart& c) {
     nlohmann::json j;
     j["version"] = 2;
     nlohmann::json acts = nlohmann::json::array();
-    for (const auto& a : c.actions)
-        acts.push_back({{"name", a.name}, {"body", a.body},
-                        {"lang", a.language.empty() ? std::string("ST") : a.language}});
+    for (const auto& a : c.actions) {
+        nlohmann::json aj = {{"name", a.name}, {"body", a.body}};
+        if (!IsDefaultStLang(a.language)) aj["lang"] = a.language;
+        acts.push_back(std::move(aj));
+    }
     j["actions"] = std::move(acts);
     nlohmann::json steps = nlohmann::json::array();
     for (const auto& s : c.steps) {
@@ -109,7 +118,7 @@ nlohmann::json SfcToJson(const SfcChart& c) {
             // action 可以是空串 —— 内联动作本来就没有名字
             if (!a.body.empty()) {
                 aj["body"] = a.body;
-                aj["lang"] = a.language.empty() ? std::string("ST") : a.language;
+                if (!IsDefaultStLang(a.language)) aj["lang"] = a.language;
             }
             sa.push_back(std::move(aj));
         }
@@ -128,8 +137,8 @@ nlohmann::json SfcToJson(const SfcChart& c) {
                              {"to", std::move(tos)}, {"condition", t.condition}};
         // 优先级只在非 0 时写出：0 = 未指定，旧版本读不到该键时也是 0，互不干扰
         if (t.priority != 0) tj["priority"] = t.priority;
-        // 条件语言：空 = ST（不写键，旧工程/旧版本互不干扰）；非空才写
-        if (!t.language.empty()) tj["lang"] = t.language;
+        // 条件语言：空或 ST 为默认（不写键，旧工程/旧版本互不干扰）；非默认才写
+        if (!IsDefaultStLang(t.language)) tj["lang"] = t.language;
         // jump token: sparse key (old projects read nothing = false)
         if (t.jump) tj["jump"] = true;
         if (t.breakpoint) tj["Breakpoint"] = true;
@@ -169,7 +178,9 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
         for (auto it = j.at("flags").begin(); it != j.at("flags").end(); ++it) {
             bool known = false;
             for (int fi = 0; fi < kSfcFlagCount; ++fi) {
-                if (it.key() == SfcFlagName(static_cast<SfcFlag>(fi))) { known = true; break; }
+                const char* fn = SfcFlagName(static_cast<SfcFlag>(fi));
+                if (std::string(fn) == "MAX") continue;
+                if (it.key() == fn) { known = true; break; }
             }
             if (!known) {
                 err = "sfc.flags." + it.key() + ": 不是已知的 SFC 标志名";
@@ -310,8 +321,7 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
                                  const char* what, std::string* err) -> bool {
             if (v.is_string()) {
                 std::string s = v.get<std::string>();
-                if (s.empty()) { *err = std::string("sfc.transitions[].") + what + ": empty"; return false; }
-                out->push_back(std::move(s));
+                if (!s.empty()) out->push_back(std::move(s));
                 return true;
             }
             if (!v.is_array()) {
@@ -330,8 +340,8 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
                 }
                 out->push_back(std::move(s));
             }
-            return out->empty() ? (*err = std::string("sfc.transitions[].") + what + ": empty", false)
-                                : true;
+            // 允许空 from/to（如未连线的裸转换），端点完整性由 SfcCompiler 统一校验
+            return true;
         };
         for (const auto& t : j.at("transitions")) {
             if (!t.is_object()) { err = "sfc.transitions[]: must be object"; return false; }

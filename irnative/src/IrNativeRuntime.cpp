@@ -54,6 +54,8 @@ struct HostState {
     // 时间花在进出解释器上，不说明是哪几个 Op 造成的。用定长数组而不是 map
     // —— 每次回调要累加的是区间内的每个 Op，热路径上不能有节点分配。
     long long bridgeHist[256] = {};
+    // 诊断计时开关（默认关闭，避免热路径 steady_clock::now() 开销）
+    bool profiling = false;
 };
 
 inline HostState* St(void* ctx) { return static_cast<HostState*>(ctx); }
@@ -118,21 +120,26 @@ int32_t CbBridge(void* ctx, int32_t seg, int32_t from, int32_t to) {
     // 裸边界会被误判成有配对（反之亦然）。
     // 计数只做加法（几条指令），不在这里取时间戳 —— 桥回调本身是热路径，
     // 每次两次 steady_clock::now() 的代价会实打实地记进被测数字里。
-    ++s->bridgeCalls;
-    s->bridgeOps += (to - from);
-    // 按 opcode 分类计数（只读段内 Op 头，不执行）：给出"该原生化谁"的排序依据
-    {
+    if (s->profiling) {
+        ++s->bridgeCalls;
+        s->bridgeOps += (to - from);
+        // 按 opcode 分类计数（只读段内 Op 头，不执行）：给出"该原生化谁"的排序依据
         const auto& ops = s->interp->SegmentOps(seg);
         const int n = static_cast<int>(ops.size());
         for (int i = from; i < to && i < n; ++i)
             ++s->bridgeHist[static_cast<unsigned char>(ops[static_cast<std::size_t>(i)].op)];
     }
     s->interp->SetIfDepth(s->host.ifDepth);
-    const auto tb = std::chrono::steady_clock::now();
-    const int npc = s->interp->RunOpRange(seg, from, to);
-    s->bridgeMs += std::chrono::duration<double, std::milli>(
-                       std::chrono::steady_clock::now() - tb)
-                       .count();
+    int npc = 0;
+    if (s->profiling) {
+        const auto tb = std::chrono::steady_clock::now();
+        npc = s->interp->RunOpRange(seg, from, to);
+        s->bridgeMs += std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - tb)
+                           .count();
+    } else {
+        npc = s->interp->RunOpRange(seg, from, to);
+    }
     s->host.ifDepth = s->interp->IfDepth();
     RefreshSlots(s);  // 桥里的 OP_ELEM_* / OP_ARY_* 也会建槽
     return npc;
@@ -158,6 +165,11 @@ void CbWarn(void* ctx, int32_t opcode, const char* msg) {
     HostState* s = St(ctx);
     s->interp->RaiseWarn(opcode, msg != nullptr ? std::string(msg) : std::string());
     // 告警不碰变量表，无需刷新基址
+}
+void CbFault(void* ctx, int32_t opcode, const char* msg) {
+    HostState* s = St(ctx);
+    s->interp->RaiseFault(opcode, msg != nullptr ? std::string(msg) : std::string());
+    RefreshSlots(s);  // Fault 会对 enoStack_ 中的槽位写 0，可能建槽
 }
 int32_t CbEvalIf(void* ctx, int32_t seg, int32_t pc) {
     HostState* s = St(ctx);
@@ -265,7 +277,8 @@ struct IrNativeRuntime::Impl {
         // 一个动态库（实测反复跑一次样例能积上百个文件、近 100MB）。
         lib.Close();
         DeleteArtifacts();
-        if (host != nullptr && (host->bridgeCalls > 0 || host->segmentRuns > 0)) {
+        if (host != nullptr && host->profiling &&
+            (host->bridgeCalls > 0 || host->segmentRuns > 0)) {
             std::fprintf(stderr,
                          "[irnative 统计] 段执行 %lld 次（原生代码 %.1f ms）；桥回调 %lld 次、"
                          "桥内 Op %lld 个（%.1f ms）\n",
@@ -333,6 +346,14 @@ bool IrNativeRuntime::IsSegmentNative(int seg) const {
 const NativeBuildReport& IrNativeRuntime::Report() const {
     static const NativeBuildReport kEmpty;
     return impl_ ? impl_->report : kEmpty;
+}
+
+void IrNativeRuntime::SetProfiling(bool enable) {
+    if (impl_ && impl_->host) impl_->host->profiling = enable;
+}
+
+bool IrNativeRuntime::Profiling() const {
+    return impl_ && impl_->host && impl_->host->profiling;
 }
 
 bool IrNativeRuntime::PrepareInterpreter(IrInterpreter& interp, std::string& err) const {
@@ -517,13 +538,21 @@ NativeBuildReport IrNativeRuntime::Build(IrInterpreter& interp,
     }
     // 槽名逐个核对：长度一致但内容错位（例如槽表收集顺序变了）也会导致
     // 每个变量都读到别人的值，那种错值从现象上极难定位，必须在装载期拦下。
+    auto slotNameFn =
+        reinterpret_cast<const char* (*)(int32_t)>(impl_->lib.Symbol(LADDER_SYM_SLOT_NAME));
+    if (slotNameFn == nullptr) {
+        rep.stage = "verify";
+        rep.error = "动态库缺少导出符号 ladder_slot_name，产物不完整";
+        impl_->lib.Close();
+        impl_->report = rep;
+        return rep;
+    }
     for (size_t i = 0; i < plan.slotNames.size(); ++i) {
-        const std::string sym = std::string(LADDER_SYM_SLOT_PREFIX) + std::to_string(i);
-        auto nameFn = reinterpret_cast<const char* (*)()>(impl_->lib.Symbol(sym));
-        if (nameFn == nullptr || plan.slotNames[i] != nameFn()) {
+        const char* got = slotNameFn(static_cast<int32_t>(i));
+        if (got == nullptr || plan.slotNames[i] != got) {
             rep.stage = "verify";
             rep.error = "槽 " + std::to_string(i) + " 名字不匹配：生成代码 '" +
-                        (nameFn != nullptr ? nameFn() : "<缺符号>") + "'，生成期 '" + plan.slotNames[i] +
+                        (got != nullptr ? got : "<空>") + "'，生成期 '" + plan.slotNames[i] +
                         "'";
             impl_->lib.Close();
             impl_->report = rep;
@@ -543,6 +572,7 @@ NativeBuildReport IrNativeRuntime::Build(IrInterpreter& interp,
     impl_->host = std::make_unique<HostState>();
     impl_->plan = std::move(plan);
     impl_->host->interp = &interp;
+    impl_->host->profiling = options.enableProfiling;
     LadderHost& h = impl_->host->host;
     h.ctx = impl_->host.get();
     h.get_i = &CbGetI;
@@ -555,6 +585,7 @@ NativeBuildReport IrNativeRuntime::Build(IrInterpreter& interp,
     h.bridge = &CbBridge;
     h.assign_var = &CbAssignVar;
     h.warn = &CbWarn;
+    h.fault = &CbFault;
     h.eval_if = &CbEvalIf;
     h.ifDepth = 0;  // 真实值在每次段执行前从解释器同步进来
     h.slotStride = static_cast<int32_t>(IrInterpreter::SlotStride());
@@ -587,18 +618,25 @@ bool IrNativeRuntime::RunActivation(IrInterpreter& interp, const std::vector<int
             // 该段没有原生函数：交给解释器。解释段与原生段共用同一个
             // IrInterpreter，所以变量表/强制表/映像天然一致。
             interp.RunSegmentOnce(seg);
+            // 解释段可能扩容 slotVals_，必须立即刷新基址，防止后续原生段 UAF。
+            RefreshSlots(&st);
             if (interp.Paused()) return true;
             continue;
         }
         // 进出原生段时把 IF 深度在两套载体之间搬运：它只有一份真相，
         // 只是原生侧放在 host->ifDepth、解释器侧放在 ifDepth_。
         st.host.ifDepth = interp.IfDepth();
-        ++st.segmentRuns;
-        const auto ts = std::chrono::steady_clock::now();
-        const int status = fn(&st.host);
-        st.segMs += std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - ts)
-                        .count();
+        int status = LADDER_SEG_OK;
+        if (st.profiling) {
+            ++st.segmentRuns;
+            const auto ts = std::chrono::steady_clock::now();
+            status = fn(&st.host);
+            st.segMs += std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - ts)
+                            .count();
+        } else {
+            status = fn(&st.host);
+        }
         interp.SetIfDepth(st.host.ifDepth);
         if (status == LADDER_SEG_PAUSED) return true;
     }

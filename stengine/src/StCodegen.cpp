@@ -3736,23 +3736,27 @@ bool EmitSharedBuiltin(const std::string& callee, std::size_t argc, StBuiltinOps
             return true;
         }
         if (is("INSERT") || is("REPLACE")) {
-            // INSERT(IN1, IN2, P)   ：把 IN2 插到 IN1 的第 P 个字符之前
+            // INSERT(IN1, IN2, P)   ：IEC 61131-3 把 IN2 插到 IN1 第 P 个字符之后（P=0 插串首）
             // REPLACE(IN1, IN2, L, P)：把 IN1 从 P 起的 L 个字符换成 IN2
-            // L==0 时 REPLACE 退化为 INSERT，因此共用同一展开式；INSERT 补一个 0。
             if (is("INSERT")) {
                 if (n != 3) Bail("INSERT 需要 3 个实参（IN1, IN2, P）");
-            } else if (n != 4) {
-                Bail("REPLACE 需要 4 个实参（IN1, IN2, L, P）");
+                const long long aux = StrAux("INSERT");
+                const std::string a = StrOp(0);
+                const std::string b = StrOp(1);
+                const std::string p = IntOp(2);
+                const std::string one = NewTemp();
+                Emit(kVarToLit, one, "", "", 1);
+                const std::string p1 = NewTemp();
+                Emit(kAdd, p1, p, one);
+                result = Cat(Cat(Head(a, p, aux), b), Tail(a, p1, aux));
+                return true;
             }
-            const long long aux = StrAux(is("INSERT") ? "INSERT" : "REPLACE");
+            if (n != 4) Bail("REPLACE 需要 4 个实参（IN1, IN2, L, P）");
+            const long long aux = StrAux("REPLACE");
             const std::string a = StrOp(0);
             const std::string b = StrOp(1);
-            const std::string l = is("INSERT") ? [&] {
-                const std::string z = NewTemp();
-                Emit(kVarToLit, z, "", "", 0);
-                return z;
-            }() : IntOp(2);
-            const std::string p = IntOp(is("INSERT") ? 2 : 3);
+            const std::string l = IntOp(2);
+            const std::string p = IntOp(3);
             const std::string one = NewTemp();
             Emit(kVarToLit, one, "", "", 1);
             const std::string pm = NewTemp();

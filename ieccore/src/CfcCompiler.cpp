@@ -7,8 +7,11 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#include "ladderapp/common/DirectAddr.hpp"
 
 namespace ladderapp {
 
@@ -38,6 +41,18 @@ bool IsNumericLiteral(const std::string& t) {
     return std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '+' || c == '.';
 }
 
+std::string DirectAddrType(const std::string& s) {
+    const DirectAddr da = ParseDirectAddr(s);
+    if (!da.ok) return {};
+    switch (da.bits) {
+    case 8:  return "BYTE";
+    case 16: return "WORD";
+    case 32: return "DWORD";
+    case 64: return "LWORD";
+    default: return "BOOL";
+    }
+}
+
 // 字面量的类型归类（只用于隐式变量的声明类型；实参形态由 ST 编译器自己判）。
 std::string LiteralType(const std::string& t) {
     const std::string s = Trim(t);
@@ -46,8 +61,10 @@ std::string LiteralType(const std::string& t) {
     if (low == "true" || low == "false") return "BOOL";
     if (low.size() > 1 && low[0] == 't' && low[1] == '#') return "TIME";
     if (low.size() > 1 && low[0] == 'd' && low[1] == '#') return "DWORD";
-    if (!s.empty() && s[0] == '%' && low.size() > 1 && (low[1] == 'i' || low[1] == 'q' || low[1] == 'm'))
-        return "BOOL";
+    if (!s.empty() && s[0] == '%') {
+        const std::string dt = DirectAddrType(s);
+        if (!dt.empty()) return dt;
+    }
     if (!s.empty() && s[0] == '\'') return "STRING";
     if (!IsNumericLiteral(s)) return {};
     // 带小数点/指数的一律 LREAL；纯整数给最宽的 LINT，免得中间量在 INT 上溢出
@@ -150,10 +167,13 @@ CfcCompileResult CfcCompiler::Compile(
             if (!g.items[i].texts.empty())
                 marks[LowerStr(g.items[i].texts[0].text)].push_back(static_cast<int>(i));
 
+    std::unordered_map<long, int> elemIndex;
+    elemIndex.reserve(g.items.size());
+    for (size_t i = 0; i < g.items.size(); ++i)
+        elemIndex[g.items[i].id] = static_cast<int>(i);
     auto elemById = [&](long id) -> int {
-        for (size_t i = 0; i < g.items.size(); ++i)
-            if (g.items[i].id == id) return static_cast<int>(i);
-        return -1;
+        auto it = elemIndex.find(id);
+        return it == elemIndex.end() ? -1 : it->second;
     };
     auto err = [&](long elementId, const std::string& msg) {
         CfcError e;
@@ -180,7 +200,10 @@ CfcCompileResult CfcCompiler::Compile(
     auto typeOfName = [&](const std::string& raw) -> std::string {
         const std::string s = Trim(raw);
         if (s.empty()) return {};
-        if (s[0] == '%') return "BOOL";
+        if (s[0] == '%') {
+            const std::string dt = DirectAddrType(s);
+            return dt.empty() ? std::string("BOOL") : dt;
+        }
         const size_t cut = s.find_first_of(".[");
         const std::string base = cut == std::string::npos ? s : s.substr(0, cut);
         auto it = declTypes.find(LowerStr(base));
@@ -269,51 +292,58 @@ CfcCompileResult CfcCompiler::Compile(
         return e.kind == cfc::Box && !isInstanceBox(e);
     };
     std::set<std::pair<int, size_t>> srcTypeVis;
+    std::map<std::pair<int, size_t>, std::string> srcTypeCache;
     std::function<std::string(int, size_t)> sourceType = [&](int ei, size_t outIdx) -> std::string {
         if (ei < 0 || static_cast<size_t>(ei) >= g.items.size()) return {};
         const std::pair<int, size_t> vkey{ei, outIdx};
+        auto citCache = srcTypeCache.find(vkey);
+        if (citCache != srcTypeCache.end()) return citCache->second;
         if (!srcTypeVis.insert(vkey).second) return {};
         struct PopGuard {
             std::set<std::pair<int, size_t>>& s;
             std::pair<int, size_t> k;
             ~PopGuard() { s.erase(k); }
         } popGuard{srcTypeVis, vkey};
+        auto finish = [&](std::string res) -> std::string {
+            srcTypeCache[vkey] = res;
+            return res;
+        };
         const CfcElement& e = g.items[ei];
         switch (e.kind) {
         case cfc::Input:
-            return typeOfName(e.name());
+            return finish(typeOfName(e.name()));
         case cfc::SourceMark: {
-            if (e.inputs.empty()) return {};
+            if (e.inputs.empty()) return finish({});
             auto cit = byDest.find(e.inputs[0].id);
-            if (cit == byDest.end()) return typeOfName(e.inputText(0));
+            if (cit == byDest.end()) return finish(typeOfName(e.inputText(0)));
             auto sit = pins.find(cit->second->sourcePinId);
-            if (sit == pins.end()) return {};
-            return sourceType(sit->second.elementIndex,
-                              static_cast<size_t>(sit->second.pinIndex));
+            if (sit == pins.end()) return finish({});
+            return finish(sourceType(sit->second.elementIndex,
+                                     static_cast<size_t>(sit->second.pinIndex)));
         }
         case cfc::SinkMark: {
             const CfcMarkResolve mr = CfcResolveMark(g, e);
-            if (mr.source == nullptr) return {};
+            if (mr.source == nullptr) return finish({});
             const int si = elemById(mr.source->id);
-            if (si < 0 || g.items[si].inputs.empty()) return {};
-            return sourceType(si, 0);   // 源标号的输入侧类型
+            if (si < 0 || g.items[si].inputs.empty()) return finish({});
+            return finish(sourceType(si, 0));   // 源标号的输入侧类型
         }
         case cfc::Box: {
             if (isInstanceBox(e)) {
                 const StPouSignature* s = pouSig(e.name());
-                if (s == nullptr) return {};
+                if (s == nullptr) return finish({});
                 for (const auto& d : s->outputs)
-                    if (IEq(d.name, e.outputText(outIdx))) return d.type;
+                    if (IEq(d.name, e.outputText(outIdx))) return finish(d.type);
                 for (const auto& d : s->inOuts)
-                    if (IEq(d.name, e.outputText(outIdx))) return d.type;
-                return {};
+                    if (IEq(d.name, e.outputText(outIdx))) return finish(d.type);
+                return finish({});
             }
-            if (outIdx >= e.outputs.size()) return {};
-            if (e.enEno && outIdx == 0) return "BOOL";   // ENO
+            if (outIdx >= e.outputs.size()) return finish({});
+            if (e.enEno && outIdx == 0) return finish("BOOL");   // ENO
             std::string tgt;
-            if (CfcIsConversionName(e.name(), tgt)) return tgt;
+            if (CfcIsConversionName(e.name(), tgt)) return finish(tgt);
             if (const CfcOperatorInfo* op = CfcFindOperator(e.name())) {
-                if (std::string(op->resultType) == "BOOL") return "BOOL";
+                if (std::string(op->resultType) == "BOOL") return finish("BOOL");
                 // NUM：任一实参实型则 LREAL，否则 LINT（与 FBD 的实型传播同源规则，
                 // 见 FbdModel.hpp:139-164 那份单一事实源）
                 bool real = false;
@@ -325,45 +355,41 @@ CfcCompileResult CfcCompiler::Compile(
                     const auto& pr = sit->second;
                     const std::string t = sourceType(pr.elementIndex,
                                                      static_cast<size_t>(pr.pinIndex));
-                    if (t == "REAL" || t == "LREAL") { real = true; break; }
+                    if (IEq(Trim(t), "REAL") || IEq(Trim(t), "LREAL")) { real = true; break; }
                 }
-                return real ? "LREAL" : "LINT";
+                return finish(real ? "LREAL" : "LINT");
             }
             const StPouSignature* s = pouSig(e.name());
             if (s != nullptr) {
-                if (s->kind == StPouKind::Function) return s->retType;
+                if (s->kind == StPouKind::Function) return finish(s->retType);
                 for (const auto& d : s->outputs)
-                    if (IEq(d.name, e.outputText(outIdx))) return d.type;
+                    if (IEq(d.name, e.outputText(outIdx))) return finish(d.type);
             }
-            return {};
+            return finish({});
         }
         case cfc::Composer: {
             const std::string ty = CompositeTypeName(e);
-            if (ty.empty() || outIdx >= e.outputs.size()) return {};
-            return ty;
+            if (ty.empty() || outIdx >= e.outputs.size()) return finish({});
+            return finish(ty);
         }
         case cfc::Selector: {
-            // 成员类型由"源表达式是什么类型"决定：源是变量/隐式变量时查声明表或
-            // 类型表的结构体成员；查不到就交给目的地类型或 ST 自己判（我方没有
-            // 对侧那条 isenumtype assert 通道，枚举会退化成"成员访问报错"，
-            // 拦截点不同但同样拦得住）
-            if (e.inputs.size() != 1 || outIdx >= e.outputs.size()) return {};
+            if (e.inputs.size() != 1 || outIdx >= e.outputs.size()) return finish({});
             auto cit = byDest.find(e.inputs[0].id);
-            if (cit == byDest.end()) return {};
+            if (cit == byDest.end()) return finish({});
             auto sit = pins.find(cit->second->sourcePinId);
-            if (sit == pins.end()) return {};
+            if (sit == pins.end()) return finish({});
             const std::string srcTy = sourceType(sit->second.elementIndex,
                                                  static_cast<size_t>(sit->second.pinIndex));
-            if (srcTy.empty() || types == nullptr) return {};
+            if (srcTy.empty() || types == nullptr) return finish({});
             const std::string member = Trim(e.outputText(outIdx));
             auto it = types->structs.find(srcTy);
-            if (it == types->structs.end()) return {};
+            if (it == types->structs.end()) return finish({});
             for (const auto& m : it->second)
-                if (IEq(m.name, member)) return m.type;
-            return {};
+                if (IEq(m.name, member)) return finish(m.type);
+            return finish({});
         }
         default:
-            return {};
+            return finish({});
         }
     };
     // 目的地优先定类型：对侧写 __LAZY 让编译器按上下文推（[CO]CFCLanguageModelBuilder.cs:229-237），
@@ -372,9 +398,20 @@ CfcCompileResult CfcCompiler::Compile(
     // （LINT 赋给 INT 会被拦）。多个目的地互相矛盾时返回空串，退回按源推断。
     // 穿过网标：源标号(1 入 0 出)是消费端、汇标号(0 入 1 出)是产出端，
     // 所以从产出脚往下看时，遇到的是源标号，要顺着同名汇标号继续往下找。
+    std::unordered_map<long, std::vector<const CfcConnection*>> outConns;
+    outConns.reserve(g.connections.size());
+    for (const auto& c : g.connections) outConns[c.sourcePinId].push_back(&c);
+    std::unordered_map<std::string, std::vector<const CfcElement*>> sinkMarksByName;
+    for (const auto& e : g.items) {
+        if (e.kind == cfc::SinkMark && !e.texts.empty() && !e.outputs.empty())
+            sinkMarksByName[LowerStr(e.texts[0].text)].push_back(&e);
+    }
     std::set<long> destTypeVis;
+    std::unordered_map<long, std::string> destTypeCache;
     std::function<std::string(long)> destType;
     destType = [&](long pinId) -> std::string {
+        auto cacheIt = destTypeCache.find(pinId);
+        if (cacheIt != destTypeCache.end()) return cacheIt->second;
         if (!destTypeVis.insert(pinId).second) return std::string();
         struct PopPinGuard {
             std::set<long>& s;
@@ -387,38 +424,51 @@ CfcCompileResult CfcCompiler::Compile(
             if (got.empty()) { got = t; return true; }
             return IEq(got, t);      // 矛盾由调用方看到 false 后放弃
         };
-        for (const auto& c : g.connections) {
-            if (c.sourcePinId != pinId) continue;
-            auto pit = pins.find(c.destPinId);
-            if (pit == pins.end()) continue;
-            const CfcElement& d = g.items[pit->second.elementIndex];
-            if (d.kind == cfc::Output) {
-                auto it = declTypes.find(LowerStr(Trim(d.name())));
-                if (!take(it == declTypes.end() ? std::string() : it->second)) return std::string();
-                continue;
-            }
-            if (d.kind == cfc::SourceMark) {
-                const std::string nm = d.texts.empty() ? std::string() : LowerStr(d.texts[0].text);
-                for (const auto& e : g.items) {
-                    if (e.kind != cfc::SinkMark || e.texts.empty()) continue;
-                    if (LowerStr(e.texts[0].text) != nm) continue;
-                    if (e.outputs.empty()) continue;
-                    if (!take(destType(e.outputs[0].id))) return std::string();
+        auto oit = outConns.find(pinId);
+        if (oit != outConns.end()) {
+            for (const CfcConnection* cp : oit->second) {
+                const CfcConnection& c = *cp;
+                auto pit = pins.find(c.destPinId);
+                if (pit == pins.end()) continue;
+                const CfcElement& d = g.items[pit->second.elementIndex];
+                if (d.kind == cfc::Output) {
+                    auto it = declTypes.find(LowerStr(Trim(d.name())));
+                    if (!take(it == declTypes.end() ? std::string() : it->second)) {
+                        destTypeCache[pinId] = std::string();
+                        return std::string();
+                    }
+                    continue;
                 }
-                continue;
-            }
-            if (d.kind != cfc::Box) continue;
-            const StPouSignature* s = pouSig(d.name());
-            if (s == nullptr) continue;
-            const std::string want = d.inputText(static_cast<size_t>(pit->second.pinIndex));
-            std::string t;
-            for (const auto& p : s->inputs)
-                if (IEq(p.name, want)) { t = p.type; break; }
-            if (t.empty())
-                for (const auto& p : s->inOuts)
+                if (d.kind == cfc::SourceMark) {
+                    const std::string nm = d.texts.empty() ? std::string() : LowerStr(d.texts[0].text);
+                    auto smit = sinkMarksByName.find(nm);
+                    if (smit != sinkMarksByName.end()) {
+                        for (const CfcElement* ep : smit->second) {
+                            if (!take(destType(ep->outputs[0].id))) {
+                                destTypeCache[pinId] = std::string();
+                                return std::string();
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (d.kind != cfc::Box) continue;
+                const StPouSignature* s = pouSig(d.name());
+                if (s == nullptr) continue;
+                const std::string want = d.inputText(static_cast<size_t>(pit->second.pinIndex));
+                std::string t;
+                for (const auto& p : s->inputs)
                     if (IEq(p.name, want)) { t = p.type; break; }
-            if (!take(t)) return std::string();
+                if (t.empty())
+                    for (const auto& p : s->inOuts)
+                        if (IEq(p.name, want)) { t = p.type; break; }
+                if (!take(t)) {
+                    destTypeCache[pinId] = std::string();
+                    return std::string();
+                }
+            }
         }
+        destTypeCache[pinId] = got;
         return got;
     };
     auto ensureImpVar = [&](long pinId, const std::string& hint) -> std::string {
@@ -505,17 +555,22 @@ CfcCompileResult CfcCompiler::Compile(
             auto cit = byDest.find(g.items[si].inputs[0].id);
             if (cit == byDest.end()) {
                 const std::string t = Trim(g.items[si].inputText(0));
-                if (!t.empty()) return t;
+                if (!t.empty()) {
+                    std::string res = g.items[si].inputs[0].negated ? "NOT(" + t + ")" : t;
+                    const bool sinkNeg = !e.outputs.empty() && e.outputs[0].negated;
+                    return sinkNeg ? "NOT(" + res + ")" : res;
+                }
                 err(e.id, "源连接标号 \"" + mr.source->texts[0].text + "\" 的输入脚未连线");
                 return {};
             }
             auto sit = pins.find(cit->second->sourcePinId);
             if (sit == pins.end()) return {};
             const auto& pr = sit->second;
-            const std::string s = sourceExpr(pr.elementIndex, static_cast<size_t>(pr.pinIndex));
+            std::string s = sourceExpr(pr.elementIndex, static_cast<size_t>(pr.pinIndex));
             if (s.empty()) return {};
             // 源输出脚的取反已由上面的 sourceExpr 自身包过一次 NOT(...)，
-            // 这里只检查汇标号自己的输出脚取反，避免双重取反。
+            // 这里再补查源标号输入脚的取反泡以及汇标号自己的输出脚取反泡。
+            if (g.items[si].inputs[0].negated) s = "NOT(" + s + ")";
             const bool sinkNeg = !e.outputs.empty() && e.outputs[0].negated;
             return sinkNeg ? "NOT(" + s + ")" : s;
         }
@@ -597,6 +652,41 @@ CfcCompileResult CfcCompiler::Compile(
         default:
             return {};
         }
+    };
+
+    // 赋值左值：与 sourceExpr 同一套隐式变量登记逻辑，但始终返回裸变量名（不套输出脚取反泡），
+    // 取反泡统一只在读取端（sourceExpr）生效，避免生成 "NOT(__cfc_...) := ..." 非法左值。
+    auto outputLhs = [&](size_t ei, size_t outIdx) -> std::string {
+        const CfcElement& e = g.items[ei];
+        if (outIdx >= e.outputs.size()) return {};
+        if (e.kind == cfc::Composer) {
+            const std::string ty = CompositeTypeName(e);
+            if (ty.empty()) { err(e.id, "构造器缺少结构体/联合体类型名"); return {}; }
+            return ensureImpVar(e.outputs[outIdx].id, ty);
+        }
+        if (e.kind == cfc::Box) {
+            if (isInstanceBox(e)) {
+                const std::string inst = Trim(e.instance());
+                const std::string out = Trim(e.outputText(outIdx));
+                if (inst.empty() || out.empty()) {
+                    err(e.id, "功能块实例调用需要先有实例名与被调块名");
+                    return {};
+                }
+                return inst + "." + out;
+            }
+            const long pinId = e.outputs[outIdx].id;
+            std::string hint;
+            if (e.enEno && outIdx == 0) hint = "BOOL";
+            else hint = sourceType(ei, outIdx);
+            std::string base = ensureImpVar(pinId, hint);
+            if (impVarTypes[pinId].empty() && !base.empty()) {
+                err(e.id, "无法确定该连线的数据类型：隐式变量 " + base +
+                          " 既不能由源推断，也没有目标形参类型可依（对侧写 __LAZY 由"
+                          "编译器延迟推导，本运行时没有该通道，宁可报错也不猜类型）");
+            }
+            return base;
+        }
+        return {};
     };
 
     // 某输入脚的实参表达式：连线取源；未连线时 POU 盒=走缺省（返回空串，调用点
@@ -726,7 +816,7 @@ CfcCompileResult CfcCompiler::Compile(
                     if (sit != pins.end() && !sit->second.input && sit->second.pinIndex > 0) {
                         const CfcElement& src = g.items[sit->second.elementIndex];
                         if (src.kind == cfc::Box && src.enEno)
-                            gate = sourceExpr(sit->second.elementIndex, 0);
+                            gate = outputLhs(static_cast<size_t>(sit->second.elementIndex), 0);
                     }
                 }
                 stmt = lhs + " := " + rhs + ";";
@@ -797,15 +887,19 @@ CfcCompileResult CfcCompiler::Compile(
                 call += ");";
             } else if (builtinOp) {
                 if (const CfcOperatorInfo* op = CfcFindOperator(name)) {
-                    if (args.empty()) {
-                        err(e.id, "运算符盒 \"" + name + "\" 没有有效输入");
+                    const size_t minInputs =
+                        op->arity < 0 ? 2u : static_cast<size_t>(op->arity);
+                    if (args.size() < minInputs) {
+                        err(e.id, "运算符盒 \"" + name + "\" 至少需要 " +
+                                      std::to_string(minInputs) + " 个有效输入（当前 " +
+                                      std::to_string(args.size()) + " 个）");
                         break;
                     }
                     std::string val;
                     if (op->infix) {
-                        val = args[0];
-                        for (size_t k = 1; k < args.size(); ++k)
-                            val = val + " " + op->stText + " " + args[k];
+                        val = "(" + args[0] + ") " + op->stText + " (" + args[1] + ")";
+                        for (size_t k = 2; k < args.size(); ++k)
+                            val = "(" + val + ") " + op->stText + " (" + args[k] + ")";
                     } else if (IEq(op->name, "MOVE") || std::string(op->name) == ":=") {
                         val = args[0];
                     } else {
@@ -816,9 +910,9 @@ CfcCompileResult CfcCompiler::Compile(
                         }
                         val += ")";
                     }
-                    // 值产出：每个输出脚各发一行赋值（隐式变量在 sourceExpr 里已登记）
+                    // 值产出：每个输出脚各发一行赋值（左值取裸隐式变量名，取反泡只在读取端生效）
                     for (size_t o = 0; o < e.outputs.size(); ++o) {
-                        const std::string lhs = sourceExpr(ei, o);
+                        const std::string lhs = outputLhs(ei, o);
                         if (lhs.empty()) break;
                         addLine(lhs + " := " + val + ";", e.id);
                     }
@@ -832,7 +926,7 @@ CfcCompileResult CfcCompiler::Compile(
                     // 见 StChecker 的"不支持的函数"清单尾句。目标类型只用来定隐式变量。
                     const std::string val = name + "(" + args[0] + ")";
                     for (size_t o = 0; o < e.outputs.size(); ++o) {
-                        const std::string lhs = sourceExpr(ei, o);
+                        const std::string lhs = outputLhs(ei, o);
                         if (lhs.empty()) break;
                         addLine(lhs + " := " + val + ";", e.id);
                     }
@@ -851,7 +945,7 @@ CfcCompileResult CfcCompiler::Compile(
                               "要多路输出请改调功能块实例，按 <实例>.<输出> 读回");
                 std::string lhs;
                 if (sig->kind == StPouKind::Function && mainOut < e.outputs.size())
-                    lhs = sourceExpr(ei, mainOut);
+                    lhs = outputLhs(ei, mainOut);
                 std::string c = name + "(";
                 for (size_t k = 0; k < args.size(); ++k) { if (k) c += ", "; c += args[k]; }
                 c += ")";
@@ -876,19 +970,14 @@ CfcCompileResult CfcCompiler::Compile(
                 if (e.enEno) {
                     const std::string en = argExpr(e, 0, false);
                     if (en.empty()) { err(e.id, "盒 \"" + name + "\" 开了 EN/ENO 但 EN 没有来源"); break; }
-                    const std::string eno = sourceExpr(ei, 0);
+                    const std::string eno = outputLhs(ei, 0);
                     // 对侧形状：IF <EN> THEN <call> END_IF <ENO> := <EN>;
-                    // （[CO]CFCBoxElement.cs:348-362；它额外插的 {cfc_conditional_statement}/
-                    // {nobp}/{bp} 是 CODESYS 编译器的断点抑制 pragma，我方没有，见头注释偏离 2）
-                    std::string s = "IF ";
-                    s += e.inputs[0].negated ? "NOT(" + en + ")" : en;
-                    s += " THEN ";
+                    // argExpr 已按 inputs[0].negated 包过取反，eno 左值取裸名、输出取反只在读取端生效
+                    std::string s = "IF " + en + " THEN ";
                     for (const std::string& pl : paramPre) s += pl + " ";
                     s += call + " END_IF";
                     if (!eno.empty())
-                        s += " " + eno + " := " +
-                             ((e.outputs.empty() ? false : e.outputs[0].negated) !=
-                              e.inputs[0].negated ? "NOT(" + en + ")" : en) + ";";
+                        s += " " + eno + " := " + en + ";";
                     addLine(s, e.id);
                 } else {
                     for (const std::string& pl : paramPre) addLine(pl, e.id);
@@ -907,21 +996,18 @@ CfcCompileResult CfcCompiler::Compile(
             break;
         }
         case cfc::Jump: {
-            // 对侧形状：IF <条件> THEN JMP <标签>; END_IF（取反泡换成 NOT()）
-            // —— [CO]CFCJumpElement.cs:62-89 逐字如此，只少了它插的那对断点抑制 pragma
+            // 对侧形状：IF <条件> THEN JMP <标签>; END_IF（argExpr 已处理 inputs[0].negated）
             const std::string lbl = Trim(e.name());
             if (lbl.empty()) { err(e.id, "跳转元件缺少目标标签名"); break; }
             const std::string c = argExpr(e, 0, false);
             if (c.empty()) { err(e.id, "跳转元件的输入脚没有条件表达式"); break; }
-            addLine("IF " + (e.inputs[0].negated ? "NOT(" + c + ")" : c) +
-                        " THEN JMP " + lbl + "; END_IF", e.id);
+            addLine("IF " + c + " THEN JMP " + lbl + "; END_IF", e.id);
             break;
         }
         case cfc::Return: {
             const std::string c = argExpr(e, 0, false);
             if (c.empty()) { err(e.id, "返回元件的输入脚没有条件表达式"); break; }
-            addLine("IF " + (e.inputs[0].negated ? "NOT(" + c + ")" : c) +
-                        " THEN RETURN; END_IF", e.id);
+            addLine("IF " + c + " THEN RETURN; END_IF", e.id);
             break;
         }
         case cfc::Selector: {
@@ -963,7 +1049,7 @@ CfcCompileResult CfcCompiler::Compile(
             }
             if (!e.outputs.empty() && e.outputs[0].negated)
                 err(e.id, "构造器的输出脚不能取反（对侧 CannotNegateTheOutputOfAComposer）");
-            const std::string imp = sourceExpr(ei, 0);
+            const std::string imp = outputLhs(ei, 0);
             if (imp.empty()) break;
             for (size_t i = 0; i < e.inputs.size(); ++i) {
                 const std::string member = Trim(e.inputText(i));

@@ -29,6 +29,9 @@ FUNCTION_BLOCK TON
       NOW : LINT := 0;  START : LINT := 0;  PTL : LINT := 0;  END_VAR
   NOW := __TIME_MS();
   PTL := TIME_TO_LINT(PT);
+  IF PTL < 0 THEN
+    PTL := 0;
+  END_IF;
   IF (STATE = 0) AND NOT(PREV_IN) AND IN THEN
     STATE := 1;
     Q := FALSE;
@@ -37,11 +40,12 @@ FUNCTION_BLOCK TON
     ET := T#0s;
     Q := FALSE;
     STATE := 0;
-  ELSIF STATE = 1 THEN
-    IF NOW - START >= PTL THEN
+  END_IF;
+  IF STATE = 1 THEN
+    IF (PTL <= 0) OR (NOW - START >= PTL) THEN
       STATE := 2;
       Q := TRUE;
-      ET := PT;
+      ET := LINT_TO_TIME(PTL);
     ELSE
       ET := LINT_TO_TIME(NOW - START);
     END_IF;
@@ -58,16 +62,20 @@ FUNCTION_BLOCK TOF
       NOW : LINT := 0;  START : LINT := 0;  PTL : LINT := 0;  END_VAR
   NOW := __TIME_MS();
   PTL := TIME_TO_LINT(PT);
+  IF PTL < 0 THEN
+    PTL := 0;
+  END_IF;
   IF (STATE = 0) AND PREV_IN AND NOT(IN) THEN
     STATE := 1;
     START := NOW;
   ELSIF IN THEN
     ET := T#0s;
     STATE := 0;
-  ELSIF STATE = 1 THEN
-    IF NOW - START >= PTL THEN
+  END_IF;
+  IF STATE = 1 THEN
+    IF (PTL <= 0) OR (NOW - START >= PTL) THEN
       STATE := 2;
-      ET := PT;
+      ET := LINT_TO_TIME(PTL);
     ELSE
       ET := LINT_TO_TIME(NOW - START);
     END_IF;
@@ -87,16 +95,20 @@ FUNCTION_BLOCK TP
       NOW : LINT := 0;  START : LINT := 0;  PTL : LINT := 0;  END_VAR
   NOW := __TIME_MS();
   PTL := TIME_TO_LINT(PT);
+  IF PTL < 0 THEN
+    PTL := 0;
+  END_IF;
   IF (STATE = 0) AND NOT(PREV_IN) AND IN THEN
     STATE := 1;
     Q := TRUE;
     START := NOW;
     ET := T#0s;
-  ELSIF STATE = 1 THEN
-    IF NOW - START >= PTL THEN
+  END_IF;
+  IF STATE = 1 THEN
+    IF (PTL <= 0) OR (NOW - START >= PTL) THEN
       STATE := 2;
       Q := FALSE;
-      ET := PT;
+      ET := LINT_TO_TIME(PTL);
     ELSE
       ET := LINT_TO_TIME(NOW - START);
     END_IF;
@@ -118,20 +130,27 @@ END_FUNCTION_BLOCK
 // CTUD：RESET/LOAD 优先，否则 CU/CD 分别加减；QU = (CV >= PV)，QD = (CV <= 0)。
 // 变体名按标准：CTU / CTU_DINT / CTU_LINT / CTU_UDINT / CTU_ULINT。
 std::string CounterBody(const std::string& kind, const std::string& T) {
+    auto maxLitFor = [](const std::string& ty) -> std::string {
+        if (ty == "INT")   return "32767";
+        if (ty == "DINT")  return "2147483647";
+        if (ty == "UDINT") return "4294967295";
+        if (ty == "LINT" || ty == "ULINT") return "9223372036854775807";
+        return "32767";
+    };
     if (kind == "CTU") {
+        const std::string pvMax = maxLitFor(T);
         return "FUNCTION_BLOCK CTU" + (T == "INT" ? std::string() : "_" + T) + "\n"
                "  VAR_INPUT  CU : BOOL;  RESET : BOOL;  PV : " + T + ";  END_VAR\n"
                "  VAR_OUTPUT Q : BOOL := FALSE;  CV : " + T + " := 0;  END_VAR\n"
                "  VAR PREV_CU : BOOL := FALSE;  END_VAR\n"
                "  IF RESET THEN\n"
                "    CV := 0;\n"
-               "    Q := FALSE;\n"
                "  ELSIF CU AND NOT(PREV_CU) THEN\n"
-               "    IF CV < PV THEN\n"
+               "    IF CV < " + pvMax + " THEN\n"
                "      CV := CV + 1;\n"
                "    END_IF;\n"
-               "    Q := CV >= PV;\n"
                "  END_IF;\n"
+               "  Q := CV >= PV;\n"
                "  PREV_CU := CU;\n"
                "END_FUNCTION_BLOCK\n";
     }
@@ -142,13 +161,12 @@ std::string CounterBody(const std::string& kind, const std::string& T) {
                "  VAR PREV_CD : BOOL := FALSE;  END_VAR\n"
                "  IF LOAD THEN\n"
                "    CV := PV;\n"
-               "    Q := CV <= 0;\n"
                "  ELSIF CD AND NOT(PREV_CD) THEN\n"
                "    IF CV > 0 THEN\n"
                "      CV := CV - 1;\n"
                "    END_IF;\n"
-               "    Q := CV <= 0;\n"
                "  END_IF;\n"
+               "  Q := CV <= 0;\n"
                "  PREV_CD := CD;\n"
                "END_FUNCTION_BLOCK\n";
     }
@@ -234,7 +252,11 @@ FUNCTION_BLOCK DERIVATIVE
   VAR_OUTPUT XOUT : REAL := 0.0;  END_VAR
   VAR X1, X2, X3 : REAL;  END_VAR
   IF RUN THEN
-    XOUT := (3.0 * (XIN - X3) + X1 - X2) / (10.0 * TIME_TO_REAL(CYCLE) / 1000.0);
+    IF CYCLE > T#0s THEN
+      XOUT := (3.0 * (XIN - X3) + X1 - X2) / (10.0 * TIME_TO_REAL(CYCLE) / 1000.0);
+    ELSE
+      XOUT := 0.0;
+    END_IF;
     X3 := X2;
     X2 := X1;
     X1 := XIN;
@@ -268,10 +290,15 @@ FUNCTION_BLOCK PID
   VAR_OUTPUT XOUT : REAL := 0.0;  END_VAR
   VAR ERROR : REAL;  ITERM : INTEGRAL;  DTERM : DERIVATIVE;  END_VAR
   ERROR := PV - SP;
-  ITERM(RUN := AUTO, R1 := NOT AUTO, XIN := ERROR,
-        X0 := TR * (X0 - ERROR), CYCLE := CYCLE);
   DTERM(RUN := AUTO, XIN := ERROR, CYCLE := CYCLE);
-  XOUT := KP * (ERROR + ITERM.XOUT / TR + DTERM.XOUT * TD);
+  IF TR <> 0.0 THEN
+    ITERM(RUN := AUTO, R1 := NOT AUTO, XIN := ERROR,
+          X0 := TR * (X0 - ERROR), CYCLE := CYCLE);
+    XOUT := KP * (ERROR + ITERM.XOUT / TR + DTERM.XOUT * TD);
+  ELSE
+    ITERM(RUN := FALSE, R1 := TRUE, XIN := 0.0, X0 := 0.0, CYCLE := CYCLE);
+    XOUT := KP * (ERROR + DTERM.XOUT * TD);
+  END_IF;
 END_FUNCTION_BLOCK
 )ST";
 

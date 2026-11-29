@@ -2,15 +2,20 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 namespace ladderapp {
@@ -53,6 +58,12 @@ bool BootProject::SaveText(const std::string& path, const std::string& text,
         if (err != nullptr) *err = "启动工程路径为空";
         return false;
     }
+    // 同一个路径的临时文件是固定名（path + ".tmp"）。写者有三个：后台持久化
+    // 线程、设备服务客户端线程、退出时的最终落盘。并发 ofstream(trunc) 会互相
+    // 截断，随后 rename 把残缺内容原子替换成正式文件 —— 原子替换只保证"不是
+    // 半个文件"，不保证"内容是最后一次写的"。整个写-刷-换过程串行化。
+    static std::mutex s_writeMtx;
+    std::lock_guard<std::mutex> writeLk(s_writeMtx);
     std::error_code ec;
     const std::filesystem::path p = std::filesystem::u8path(path);
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
@@ -80,9 +91,21 @@ bool BootProject::SaveText(const std::string& path, const std::string& text,
     // 先把临时文件缓冲区刷进物理磁盘，再原位原子替换目标文件（不先删目标，防止断电丢文件）
     HANDLE hf = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (hf != INVALID_HANDLE_VALUE) {
-        ::FlushFileBuffers(hf);
-        ::CloseHandle(hf);
+    if (hf == INVALID_HANDLE_VALUE) {
+        const DWORD winErr = ::GetLastError();
+        std::filesystem::remove(tmp, ec);
+        if (err != nullptr)
+            *err = "启动工程落盘打开临时文件失败 (WinError " + std::to_string(winErr) + ")";
+        return false;
+    }
+    const BOOL flushed = ::FlushFileBuffers(hf);
+    const DWORD flushErr = flushed ? 0 : ::GetLastError();
+    ::CloseHandle(hf);
+    if (!flushed) {
+        std::filesystem::remove(tmp, ec);
+        if (err != nullptr)
+            *err = "启动工程落盘刷盘失败 (WinError " + std::to_string(flushErr) + ")";
+        return false;
     }
     if (!::MoveFileExW(tmp.c_str(), p.c_str(),
                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
@@ -93,11 +116,34 @@ bool BootProject::SaveText(const std::string& path, const std::string& text,
         return false;
     }
 #else
+    {
+        const int fd = ::open(tmp.c_str(), O_RDONLY);
+        if (fd < 0) {
+            std::filesystem::remove(tmp, ec);
+            if (err != nullptr) *err = "启动工程落盘打开临时文件失败";
+            return false;
+        }
+        const int syncRc = ::fsync(fd);
+        ::close(fd);
+        if (syncRc != 0) {
+            std::filesystem::remove(tmp, ec);
+            if (err != nullptr) *err = "启动工程落盘 fsync 失败";
+            return false;
+        }
+    }
     std::filesystem::rename(tmp, p, ec);
     if (ec) {
         std::filesystem::remove(tmp, ec);
         if (err != nullptr) *err = "启动工程落盘失败: " + ec.message();
         return false;
+    }
+    {
+        const std::filesystem::path dir = p.has_parent_path() ? p.parent_path() : std::filesystem::path(".");
+        const int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+        if (dfd >= 0) {
+            (void)::fsync(dfd);
+            ::close(dfd);
+        }
     }
 #endif
     return true;
@@ -138,7 +184,7 @@ nlohmann::json ValueToJson(const IrValue& v) {
         j["v"] = v.s;
     } else if (v.IsReal()) {
         j["k"] = "real";
-        j["v"] = v.d;
+        j["v"] = std::isfinite(v.d) ? v.d : 0.0;
     } else {
         j["k"] = "int";
         j["v"] = v.i;
@@ -147,18 +193,24 @@ nlohmann::json ValueToJson(const IrValue& v) {
 }
 
 bool JsonToValue(const nlohmann::json& j, IrValue& out) {
-    if (!j.is_object()) return false;
-    const std::string k = j.value("k", std::string());
+    if (!j.is_object() || !j.contains("k") || !j.at("k").is_string() || !j.contains("v"))
+        return false;
+    const std::string k = j.at("k").get<std::string>();
+    const auto& vj = j.at("v");
     if (k == "int") {
-        out = IrValue(j.value("v", static_cast<long long>(0)));
+        if (!vj.is_number_integer()) return false;
+        out = IrValue(vj.get<long long>());
         return true;
     }
     if (k == "real") {
-        out = IrValue::FromReal(j.value("v", 0.0));
+        if (!vj.is_number()) return false;
+        const double d = vj.get<double>();
+        out = IrValue::FromReal(std::isfinite(d) ? d : 0.0);
         return true;
     }
     if (k == "str") {
-        out = IrValue::FromStr(j.value("v", std::string()));
+        if (!vj.is_string()) return false;
+        out = IrValue::FromStr(vj.get<std::string>());
         return true;
     }
     return false;
@@ -179,30 +231,36 @@ bool BootProject::SaveRetain(const std::string& path,
 bool BootProject::LoadRetain(const std::string& path,
                              std::map<std::string, IrValue>& values,
                              std::string* err) {
-    std::string text;
-    if (!LoadText(path, text, err)) return false;
-    const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-    if (j.is_discarded() || !j.is_object()) {
-        if (err != nullptr) *err = "保持区文件损坏（不是合法 JSON）: " + path;
-        return false;
-    }
-    const auto vars = j.find("vars");
-    if (vars == j.end() || !vars->is_object()) {
-        if (err != nullptr) *err = "保持区文件缺少 vars 对象: " + path;
-        return false;
-    }
-    std::map<std::string, IrValue> out;
-    for (auto it = vars->begin(); it != vars->end(); ++it) {
-        IrValue v;
-        if (!JsonToValue(it.value(), v)) {
-            if (err != nullptr)
-                *err = "保持区变量形态无法识别: " + it.key() + "（文件: " + path + "）";
-            return false;  // 整体放弃，不恢复一半
+    try {
+        std::string text;
+        if (!LoadText(path, text, err)) return false;
+        const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+        if (j.is_discarded() || !j.is_object()) {
+            if (err != nullptr) *err = "保持区文件损坏（不是合法 JSON）: " + path;
+            return false;
         }
-        out.emplace(it.key(), std::move(v));
+        const auto vars = j.find("vars");
+        if (vars == j.end() || !vars->is_object()) {
+            if (err != nullptr) *err = "保持区文件缺少 vars 对象: " + path;
+            return false;
+        }
+        std::map<std::string, IrValue> out;
+        for (auto it = vars->begin(); it != vars->end(); ++it) {
+            IrValue v;
+            if (!JsonToValue(it.value(), v)) {
+                if (err != nullptr)
+                    *err = "保持区变量形态无法识别: " + it.key() + "（文件: " + path + "）";
+                return false;  // 整体放弃，不恢复一半
+            }
+            out.emplace(it.key(), std::move(v));
+        }
+        values = std::move(out);
+        return true;
+    } catch (const std::exception& ex) {
+        if (err != nullptr)
+            *err = std::string("读取保持区文件异常: ") + ex.what() + "（文件: " + path + "）";
+        return false;
     }
-    values = std::move(out);
-    return true;
 }
 
 }  // namespace rt

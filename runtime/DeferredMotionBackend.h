@@ -19,7 +19,11 @@
 // 无需加锁；UI/上位机线程不得接触本对象。
 #pragma once
 
+#include <condition_variable>
+#include <deque>
 #include <functional>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #include "ladderapp/motion/IMotionBackend.hpp"
@@ -35,8 +39,22 @@ using motion::VelocityMoveReq;
 
 class DeferredMotionBackend : public motion::IMotionBackend {
 public:
+    using ErrorCallback = std::function<void(McAxisId, motion::ErrorId)>;
+
+    struct SdoCompletion {
+        McAxisId axis = -1;
+        int ticket = -1;
+        bool ok = true;
+        motion::ErrorId error = motion::ErrorId::None;
+        std::int64_t value = 0;
+    };
+
     // real 为 nullptr 时动作只入队丢弃（selftest 不挂后端时不应走到，防御兜底）。
     explicit DeferredMotionBackend(motion::IMotionBackend* real) : real_(real) {}
+    ~DeferredMotionBackend() override;
+
+    // 绑定后端执行失败回调（Drain 排空真实后端返回非 ok 时回传给对应轴的 AxisSupervisor::EnterError）。
+    void SetErrorCallback(ErrorCallback cb) { errorCb_ = std::move(cb); }
 
     bool IsUp() const override { return real_ != nullptr && real_->IsUp(); }
 
@@ -52,7 +70,7 @@ public:
     BackendResult CspEnable(McAxisId axis, bool enabled) override;
     BackendResult CspSetTarget(McAxisId axis, std::int32_t target) override;
 
-    // SDO 与探针轮询：直通（类注释说明原因）。
+    // SDO 同步接口（保留接口兼容）；生产扫描路径优先走下面的异步队列接口。
     BackendResult SdoRead(McAxisId axis, std::uint32_t parameterNumber,
                           int sizeBytes, std::int64_t& value) override;
     BackendResult SdoWrite(McAxisId axis, std::uint32_t parameterNumber,
@@ -63,14 +81,42 @@ public:
     BackendResult ProbePoll(McAxisId axis, bool& triggered,
                             std::int64_t& latchCounts) override;
 
+    // 异步 SDO 请求入队与完成结果轮询（在后台线程执行真实 SDO 往返，不阻塞扫描周期）。
+    void EnqueueSdoRead(McAxisId axis, int ticket, std::uint32_t parameterNumber,
+                        int sizeBytes);
+    void EnqueueSdoWrite(McAxisId axis, int ticket, std::uint32_t parameterNumber,
+                         int sizeBytes, std::int64_t value);
+    std::vector<SdoCompletion> TakeSdoCompletions();
+
     // 锁外排空：FIFO 执行本拍入队的全部总线动作后清空。仅扫描线程调用。
     void Drain();
 
 private:
+    struct SdoTask {
+        bool isWrite = false;
+        McAxisId axis = -1;
+        int ticket = -1;
+        std::uint32_t parameterNumber = 0;
+        int sizeBytes = 0;
+        std::int64_t value = 0;
+    };
+
     void Enqueue(std::function<void()> job);
+    void ReportIfFailed(McAxisId axis, const BackendResult& r);
+    void EnsureSdoThreadLocked();
+    void SdoWorkerLoop();
 
     motion::IMotionBackend* real_;
+    ErrorCallback errorCb_;
     std::vector<std::function<void()>> pending_;
+
+    std::mutex sdoMtx_;
+    std::condition_variable sdoCv_;
+    std::deque<SdoTask> sdoQueue_;
+    std::vector<SdoCompletion> sdoDone_;
+    std::thread sdoThread_;
+    bool sdoStarted_ = false;
+    bool sdoStop_ = false;
 };
 
 }  // namespace rt

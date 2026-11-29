@@ -2,8 +2,10 @@
 // 结构与命名空间严格按 docs/refs/tc6_xml_v201.xsd（schemas 里的 sfcObjects /
 // actionBlock / transition / *Divergence / *Convergence / jumpStep / macroStep）。
 #include "ladderapp/iec/PlcOpenSfc.hpp"
+#include "ladderapp/iec/SfcFlags.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <map>
 #include <set>
@@ -25,6 +27,13 @@ std::string Num(double v) {
     return b;
 }
 std::string LNum(long long v) { return std::to_string(v); }
+
+std::string ToLowerAscii(const std::string& s) {
+    std::string r = s;
+    for (char& ch : r)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return r;
+}
 
 void WritePos(Writer& w, double x, double y, const char* tag) {
     w.Leaf(tag, {{"x", Num(x)}, {"y", Num(y)}});
@@ -64,7 +73,7 @@ bool ReadExt(const Node& el, json& out) {
             try {
                 out = json::parse(d->text);
                 return true;
-            } catch (...) {
+            } catch (const json::exception&) {
                 return false;
             }
         }
@@ -174,7 +183,7 @@ void WriteSfcBodyImpl(Writer& w, const SfcChart& c, PlcOpenResult& res) {
     // 入线不能再被它占一份，否则导入侧会把同一目标解出两次。
     std::map<std::string, std::vector<const SfcTransition*>> simpleOut, simpleIn;
     std::map<std::string, std::vector<const SfcTransition*>> convOut;  // step -> 参与并行汇合的转换
-    std::map<std::string, long long> divIn;   // 并行分叉的目标步 -> simultaneousDivergence
+    std::map<std::string, std::vector<long long>> divIn;   // 并行分叉的目标步 -> simultaneousDivergence(s)
     for (const auto& t : c.transitions) {
         if (t.from.size() == 1) simpleOut[t.from[0]].push_back(&t);
         else for (const auto& s : t.from) convOut[s].push_back(&t);
@@ -202,7 +211,7 @@ void WriteSfcBodyImpl(Writer& w, const SfcChart& c, PlcOpenResult& res) {
     // 这些目标步写的 connectionPointIn 必须指到 simultaneousDivergence，否则入点为空。
     for (const auto& t : c.transitions)
         if (t.to.size() > 1 && sdivId.count(t.id))
-            for (const auto& s : t.to) divIn[s] = sdivId[t.id];
+            for (const auto& s : t.to) divIn[s].push_back(sdivId[t.id]);
     long long abNext = next;
     for (const auto& s : c.steps)
         if (!s.actions.empty()) abId[s.id] = abNext++;
@@ -258,23 +267,27 @@ void WriteSfcBodyImpl(Writer& w, const SfcChart& c, PlcOpenResult& res) {
     auto upstreamOf = [&](const std::string& step,
                           std::vector<long long>& out) -> void {
         out.clear();
-        // 并行分叉的目标步：入边是 simultaneousDivergence（多目标转换不产 simpleIn）
+        auto pushUnique = [&](long long id) {
+            if (std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
+        };
+        // 并行分叉的目标步：合入全部 simultaneousDivergence（不早退，避免丢弃同一步的其他选择/常规入边）
         const auto dv = divIn.find(step);
-        if (dv != divIn.end()) { out.push_back(dv->second); return; }
+        if (dv != divIn.end()) {
+            for (long long did : dv->second) pushUnique(did);
+        }
         const auto si = simpleIn.find(step);
-        // 没有入边、或入边表是空 vector（不该发生，但见上面的注释）：无上游
         if (si == simpleIn.end() || si->second.empty()) return;
         if (si->second.size() > 1) {
             // 选择汇合：多条转换汇入。导出侧恒建 selectionConvergence，上游是它。
             const auto sc = scId.find(step);
-            if (sc != scId.end()) { out.push_back(sc->second); return; }
-            for (const SfcTransition* t : si->second) out.push_back(tid[t->id]);
+            if (sc != scId.end()) { pushUnique(sc->second); return; }
+            for (const SfcTransition* t : si->second) pushUnique(tid[t->id]);
             return;
         }
         // 单入边。并行汇合（这条转换本身多源）的上游是 simultaneousConvergence，
         // 但**本步的入线仍指向那条转换**（链是 源步 -> simConv -> 转换 -> 本步），
         // 指到 simConv 会让导入侧反推出的转换没有下游。
-        out.push_back(tid[si->second.front()->id]);
+        pushUnique(tid[si->second.front()->id]);
     };
 
     // ---- 步 / 宏步 ----
@@ -407,13 +420,11 @@ void WriteSfcBodyImpl(Writer& w, const SfcChart& c, PlcOpenResult& res) {
             w.Close();
         }
         if (dstId > 0) w.Leaf("connectionPointOut");
-        if (!t.jump) {
-            w.Open("condition");
-            w.Open("inline");
-            WriteFormatted(w, LangTag(t.language), t.condition);
-            w.Close();
-            w.Close();
-        }
+        w.Open("condition");
+        w.Open("inline");
+        WriteFormatted(w, LangTag(t.language), t.condition);
+        w.Close();
+        w.Close();
         WriteTransExt(w, t);
         w.Close();
 
@@ -448,6 +459,19 @@ void WriteSfcBodyImpl(Writer& w, const SfcChart& c, PlcOpenResult& res) {
             relY += 20;
         }
         w.Close();
+    }
+
+    // ---- 图级扩展（flags / calcActiveTransOnly）----
+    {
+        json ce = json::object();
+        if (!c.flags.empty()) {
+            json fl = json::object();
+            for (const auto& kv : c.flags)
+                fl[kv.first] = {{"use", kv.second.use}, {"declare", kv.second.declare}};
+            ce["flags"] = std::move(fl);
+        }
+        if (c.calcActiveTransOnly) ce["calcActiveTransOnly"] = true;
+        WriteExt(w, ce);
     }
 
     w.Close();   // SFC
@@ -512,12 +536,12 @@ bool IsSfcTag(const std::string& tag) {
 double PosX(const Node& el, double dflt) {
     const Node* p = el.Child("position");
     if (p == nullptr) return dflt;
-    try { return std::stod(p->Attr("x")); } catch (...) { return dflt; }
+    try { return std::stod(p->Attr("x")); } catch (const std::exception&) { return dflt; }
 }
 double PosY(const Node& el, double dflt) {
     const Node* p = el.Child("position");
     if (p == nullptr) return dflt;
-    try { return std::stod(p->Attr("y")); } catch (...) { return dflt; }
+    try { return std::stod(p->Attr("y")); } catch (const std::exception&) { return dflt; }
 }
 void CollectInRefs(const Node& el, Elem& e) {
     for (const Node* cp : el.Children("connectionPointIn"))
@@ -584,8 +608,16 @@ void ReadActionsInto(const Node& el, std::vector<SfcActionAssoc>& out, PlcOpenRe
         json ext;
         if (ReadExt(*a, ext)) {
             assoc.interlock = JStr(ext, "interlock");
-            if (ext.is_object() && ext.contains("indicators") && ext["indicators"].is_array())
-                assoc.indicators = ext["indicators"].get<std::vector<std::string>>();
+            if (ext.is_object() && ext.contains("indicators") && ext["indicators"].is_array()) {
+                std::vector<std::string> inds;
+                for (const auto& item : ext["indicators"]) {
+                    if (item.is_string()) {
+                        std::string s = item.get<std::string>();
+                        if (!s.empty()) inds.push_back(std::move(s));
+                    }
+                }
+                assoc.indicators = std::move(inds);
+            }
         }
         out.push_back(std::move(assoc));
     }
@@ -613,6 +645,31 @@ void CollectElems(const Node& sfc, std::vector<Elem>& out, PlcOpenResult& res) {
 }  // namespace
 
 bool ReadSfcBody(const Node& sfc, SfcChart& c, PlcOpenResult& res) {
+    // ---- 图级扩展（flags / calcActiveTransOnly）----
+    {
+        json ce;
+        if (ReadExt(sfc, ce) && ce.is_object()) {
+            c.calcActiveTransOnly = JBool(ce, "calcActiveTransOnly");
+            if (ce.contains("flags") && ce["flags"].is_object()) {
+                for (auto it = ce["flags"].begin(); it != ce["flags"].end(); ++it) {
+                    bool known = false;
+                    for (int fi = 0; fi < kSfcFlagCount; ++fi) {
+                        const char* fn = SfcFlagName(static_cast<SfcFlag>(fi));
+                        if (std::string(fn) == "MAX") continue;
+                        if (it.key() == fn) { known = true; break; }
+                    }
+                    if (!known || !it.value().is_object()) continue;
+                    SfcChart::FlagOption opt;
+                    if (it.value().contains("use") && it.value()["use"].is_boolean())
+                        opt.use = it.value()["use"].get<bool>();
+                    if (it.value().contains("declare") && it.value()["declare"].is_boolean())
+                        opt.declare = it.value()["declare"].get<bool>();
+                    c.flags[it.key()] = opt;
+                }
+            }
+        }
+    }
+
     std::vector<Elem> elems;
     CollectElems(sfc, elems, res);
 
@@ -658,9 +715,9 @@ bool ReadSfcBody(const Node& sfc, SfcChart& c, PlcOpenResult& res) {
         stepIdByLocal[e.localId] = s.id;
         c.steps.push_back(std::move(s));
     }
-    // 步名 -> 新 id（jumpStep@targetName 按名引用）
+    // 步名 -> 新 id（jumpStep@targetName 按名引用，大小写不敏感）
     std::map<std::string, std::string> stepIdByName;
-    for (const auto& s : c.steps) stepIdByName[s.name] = s.id;
+    for (const auto& s : c.steps) stepIdByName[ToLowerAscii(s.name)] = s.id;
 
     // ---- 解出"上游步集合"（给一条转换的输入）----
     auto stepsUpstreamOf = [&](const std::string& srcLocalId,
@@ -722,7 +779,7 @@ bool ReadSfcBody(const Node& sfc, SfcChart& c, PlcOpenResult& res) {
             }
             case Kind::Jump: {
                 jump = true;
-                const auto s = stepIdByName.find(cons->targetName);
+                const auto s = stepIdByName.find(ToLowerAscii(cons->targetName));
                 if (s != stepIdByName.end()) to.push_back(s->second);
                 else r.warnings.push_back("SFC 跳转目标步 '" + cons->targetName +
                                           "' 不存在，跳转目标按空处理");
@@ -750,15 +807,25 @@ bool ReadSfcBody(const Node& sfc, SfcChart& c, PlcOpenResult& res) {
         if (e.kind != Kind::Transition) continue;
         SfcTransition t;
         t.id = "t" + std::to_string(transN++);
-        if (!e.inRefs.empty()) stepsUpstreamOf(e.inRefs[0], t.from, res);
+        for (const auto& ref : e.inRefs) {
+            std::vector<std::string> oneFrom;
+            stepsUpstreamOf(ref, oneFrom, res);
+            for (auto& sidRef : oneFrom) {
+                if (std::find(t.from.begin(), t.from.end(), sidRef) == t.from.end())
+                    t.from.push_back(std::move(sidRef));
+            }
+        }
         bool jump = false;
         stepsDownstreamOf(e, t.to, jump, res);
         t.jump = jump;
         ReadCondition(*e.node, t.condition, t.language, res);
-        if (t.jump) t.condition.clear();
+        if (t.jump && t.condition.empty()) t.condition = "TRUE";
         try {
             t.priority = std::stoi(e.node->Attr("priority", "0"));
-        } catch (...) {}
+        } catch (const std::exception&) {
+            res.warnings.push_back("SFC 转换的 priority '" + e.node->Attr("priority") +
+                                   "' 解析不了，按 0");
+        }
         json ext;
         if (ReadExt(*e.node, ext)) {
             t.comment = JStr(ext, "comment");

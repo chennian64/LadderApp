@@ -136,8 +136,13 @@ bool ModbusServer::Start(std::uint16_t port, std::string& err) {
     if (::getsockname(ls, reinterpret_cast<sockaddr*>(&bound), &blen) == 0)
         port_ = ::ntohs(bound.sin_port);
 
-    // 地址表按当前工程构建一次：地址只随工程变化，运行中读写不再重建
-    map_ = BuildModbusMap(engine_);
+    // 地址表按当前工程构建一次；后续随 LoadAndCompile / OnlineChange 递增 loadGen_ 自动刷新
+    {
+        std::lock_guard<std::mutex> lk(mapMtx_);
+        map_ = BuildModbusMap(engine_);
+        projectSnap_ = std::make_shared<const ProjectDoc>(engine_.ProjectSnapshot());
+        builtGen_ = engine_.LoadGeneration();
+    }
 
     listenSock_ = static_cast<std::uintptr_t>(ls);
     running_.store(true);
@@ -297,11 +302,33 @@ void ModbusServer::ClientLoop(std::shared_ptr<Conn> conn) {
     conn->finished.store(true);
 }
 
+ModbusMap ModbusServer::MapSnapshot() const {
+    std::lock_guard<std::mutex> lk(mapMtx_);
+    return map_;
+}
+
+void ModbusServer::RefreshMapIfStale() {
+    const std::uint64_t gen = engine_.LoadGeneration();
+    if (gen == builtGen_) return;
+    map_ = BuildModbusMap(engine_);
+    // 符号权限（禁导/只读）与地址表同源，随同一代刷新；写帧不再逐帧深拷贝工程。
+    projectSnap_ = std::make_shared<const ProjectDoc>(engine_.ProjectSnapshot());
+    builtGen_ = gen;
+    engine_.Log("Modbus TCP 地址映射表已随工程更新（gen=" + std::to_string(gen) +
+                "，线圈 " + std::to_string(map_.coils.size()) +
+                "，离散输入 " + std::to_string(map_.inputs.size()) +
+                "，保持寄存器 " + std::to_string(RegionSize(map_.holding)) +
+                "，输入寄存器 " + std::to_string(RegionSize(map_.inputRegs)) + "）");
+}
+
 std::string ModbusServer::HandlePdu(const std::string& pdu) {
     if (pdu.empty()) return std::string(1, static_cast<char>(0x80 | 0x01));
     const std::uint8_t func = static_cast<std::uint8_t>(pdu[0]);
     std::string resp;
     int ex = 0;
+
+    std::lock_guard<std::mutex> mapLk(mapMtx_);
+    RefreshMapIfStale();
 
     try {
         switch (func) {
@@ -413,7 +440,12 @@ int ModbusServer::ReadBits(const std::vector<ModbusMapEntry>& region, int addr,
                            int qty, std::string& out) {
     if (addr < 0 || addr + qty > static_cast<int>(region.size()))
         return kExIllegalAddr;
-    const auto values = engine_.VarValues();  // 整周期一致快照
+    // 只取这一帧真正要读的名字：旧实现每帧复制整张变量表（SCADA 10 Hz 轮询
+    // 就是每秒 10 次全表拷贝，且与扫描线程共用 varsMtx_）。
+    std::vector<std::string> names;
+    names.reserve(static_cast<std::size_t>(qty));
+    for (int i = 0; i < qty; ++i) names.push_back(region[addr + i].name);
+    const auto values = engine_.VarValues(names);
     std::string packed(static_cast<std::size_t>((qty + 7) / 8), '\0');
     for (int i = 0; i < qty; ++i) {
         const ModbusMapEntry& e = region[addr + i];
@@ -438,7 +470,16 @@ int ModbusServer::ReadRegs(const std::vector<ModbusMapEntry>& region, int addr,
 
     std::uint16_t status[kInputRegsStatusCount] = {0};
     if (statusRegion) FillStatusRegs(status);
-    const auto values = engine_.VarValues();
+    // 同上：只取本帧要读的变量（状态块那几格不在变量表里）。
+    std::vector<std::string> names;
+    names.reserve(static_cast<std::size_t>(qty));
+    for (int r = addr; r < addr + qty; ++r) {
+        if (statusRegion && r < kInputRegsStatusCount) continue;
+        const ModbusMapEntry* e = EntryAt(region, r);
+        if (e == nullptr) return kExIllegalAddr;
+        names.push_back(e->name);
+    }
+    const auto values = engine_.VarValues(names);
 
     out.clear();
     out.push_back(static_cast<char>(qty * 2));
@@ -467,7 +508,11 @@ int ModbusServer::WriteBits(int addr, int qty, const std::string& packed,
                             int& echoedQty) {
     if (addr < 0 || addr + qty > static_cast<int>(map_.coils.size()))
         return kExIllegalAddr;
-    const ProjectDoc proj = engine_.ProjectSnapshot();
+    // 符号权限取自随地址表同代刷新的工程快照（调用方持有 mapMtx_）：
+    // 旧实现每帧 ProjectSnapshot()，把整份工程（含全部 POU 源码）深拷贝一次。
+    if (!projectSnap_)
+        projectSnap_ = std::make_shared<const ProjectDoc>(engine_.ProjectSnapshot());
+    const ProjectDoc& proj = *projectSnap_;
     std::map<std::string, long long> updates;
     for (int i = 0; i < qty; ++i) {
         const ModbusMapEntry& e = map_.coils[addr + i];
@@ -491,12 +536,17 @@ int ModbusServer::WriteRegs(int addr, int qty, const std::string& words,
                             int& echoedQty) {
     if (addr < 0 || addr + qty > RegionSize(map_.holding)) return kExIllegalAddr;
 
-    const ProjectDoc proj = engine_.ProjectSnapshot();
-    // 按条目分组：先读出当前 2 个寄存器，再覆盖被写的那个字，最后整条写回
-    //（写单寄存器 0x06 因此不会破坏另一个字）
-    std::map<int, std::array<std::uint16_t, kHoldingRegsPerVar>> staged;
+    if (!projectSnap_)
+        projectSnap_ = std::make_shared<const ProjectDoc>(engine_.ProjectSnapshot());
+    const ProjectDoc& proj = *projectSnap_;
+    // 先校验地址与符号权限，按条目收集要覆盖的半字（offset -> value）
+    struct PendingEntry {
+        const ModbusMapEntry* entry = nullptr;
+        std::vector<std::pair<int, std::uint16_t>> halfWords;
+    };
+    std::map<int, PendingEntry> pending;
     std::vector<int> order;
-    const auto values = engine_.VarValues();
+    std::vector<std::string> names;
     for (int r = addr; r < addr + qty; ++r) {
         const ModbusMapEntry* e = EntryAt(map_.holding, r);
         if (e == nullptr || e->readOnly || e->count != kHoldingRegsPerVar)
@@ -504,34 +554,56 @@ int ModbusServer::WriteRegs(int addr, int qty, const std::string& words,
         const SymbolRights rights = SymbolRightsOf(proj, e->name, e->type);
         if (!rights.writable || !IsVarExported(proj, e->name))
             return kExIllegalAddr;
-        auto it = staged.find(e->addr);
-        if (it == staged.end()) {
-            const bool real = (e->type == "REAL" || e->type == "LREAL");
-            const auto vit = values.find(e->name);
-            const IrValue v = vit != values.end() ? vit->second
-                                                  : IrValue(static_cast<long long>(0));
-            ValueToRegs(v, real, staged[e->addr].data());
+        auto it = pending.find(e->addr);
+        if (it == pending.end()) {
+            PendingEntry pe;
+            pe.entry = e;
+            it = pending.emplace(e->addr, std::move(pe)).first;
             order.push_back(e->addr);
-            it = staged.find(e->addr);
+            names.push_back(e->name);
         }
         const int off = r - e->addr;
         const std::size_t byteOff =
             static_cast<std::size_t>(r - addr) * 2;
-        it->second[off] = static_cast<std::uint16_t>(
+        const std::uint16_t w = static_cast<std::uint16_t>(
             (static_cast<unsigned char>(words[byteOff]) << 8) |
             static_cast<unsigned char>(words[byteOff + 1]));
+        it->second.halfWords.emplace_back(off, w);
     }
 
-    std::map<std::string, IrValue> updates;
-    for (const int entryAddr : order) {
-        const ModbusMapEntry* e = EntryAt(map_.holding, entryAddr);
-        if (e == nullptr) continue;
-        const bool real = (e->type == "REAL" || e->type == "LREAL");
-        const IrValue val = RegsToValue(staged[entryAddr].data(), real);
-        if (real && !std::isfinite(val.d)) return kExIllegalValue;
-        updates[e->name] = val;
+    // 在 varsMtx_ 内原子完成“读旧 2 寄存器 -> 覆写目标半字 -> 整条写回”，避免扫描线程并发写导致半字撕裂
+    bool invalidReal = false;
+    if (!order.empty()) {
+        engine_.AtomicUpdateValues(
+            names,
+            [&](const std::map<std::string, IrValue>& current,
+                std::map<std::string, IrValue>& updates) -> bool {
+                for (const int entryAddr : order) {
+                    const auto pit = pending.find(entryAddr);
+                    if (pit == pending.end() || pit->second.entry == nullptr) continue;
+                    const ModbusMapEntry* e = pit->second.entry;
+                    const bool real = (e->type == "REAL" || e->type == "LREAL");
+                    const auto vit = current.find(e->name);
+                    const IrValue cur = vit != current.end()
+                                            ? vit->second
+                                            : IrValue(static_cast<long long>(0));
+                    std::array<std::uint16_t, kHoldingRegsPerVar> regs{};
+                    ValueToRegs(cur, real, regs.data());
+                    for (const auto& hw : pit->second.halfWords) {
+                        if (hw.first >= 0 && hw.first < kHoldingRegsPerVar)
+                            regs[static_cast<std::size_t>(hw.first)] = hw.second;
+                    }
+                    const IrValue val = RegsToValue(regs.data(), real);
+                    if (real && !std::isfinite(val.d)) {
+                        invalidReal = true;
+                        return false;
+                    }
+                    updates[e->name] = val;
+                }
+                return true;
+            });
     }
-    if (!updates.empty()) engine_.SetValues(updates);
+    if (invalidReal) return kExIllegalValue;
     echoedQty = qty;
     return 0;
 }
@@ -549,7 +621,7 @@ void ModbusServer::FillStatusRegs(std::uint16_t out[kInputRegsStatusCount]) {
         engine_.EffectiveCycleUs());
     out[2] = static_cast<std::uint16_t>(cyc & 0xFFFFu);        // cycleUs 低字
     out[3] = static_cast<std::uint16_t>(cyc >> 16);            // cycleUs 高字
-    const auto programs = engine_.Project().ProgramOrder().size();
+    const auto programs = engine_.ProgramCount();
     out[4] = static_cast<std::uint16_t>(
         programs > 0xFFFF ? 0xFFFF : programs);                // programCount
     const std::uint32_t up = static_cast<std::uint32_t>(

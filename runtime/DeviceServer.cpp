@@ -9,6 +9,7 @@
 // winsock2 必须先于 windows.h（否则报 SECURITY_ATTRIBUTES 未定义）
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
 #include <iphlpapi.h>
 #include <windows.h>
 
@@ -926,10 +927,24 @@ void DeviceServer::AcceptLoop() {
         conn->sock = static_cast<std::uintptr_t>(cs);
         conn->peer = peer;
         conn->localIp = localIp;
-        // 限制发送超时，防止慢速客户端挂起发送
+        // 限制发送超时并启用 TCP Keep-Alive，防止慢速客户端或半开连接长期占满 32 槽位
         const DWORD sndTimeoutMs = 15000;
         ::setsockopt(cs, SOL_SOCKET, SO_SNDTIMEO,
                      reinterpret_cast<const char*>(&sndTimeoutMs), sizeof(sndTimeoutMs));
+        const BOOL keepAlive = TRUE;
+        ::setsockopt(cs, SOL_SOCKET, SO_KEEPALIVE,
+                     reinterpret_cast<const char*>(&keepAlive), sizeof(keepAlive));
+#ifdef SIO_KEEPALIVE_VALS
+        {
+            struct tcp_keepalive ka{};
+            ka.onoff = 1;
+            ka.keepalivetime = 30000;     // 30s 空闲后开始探测
+            ka.keepaliveinterval = 5000;  // 5s 探测重试间隔
+            DWORD bytesReturned = 0;
+            ::WSAIoctl(cs, SIO_KEEPALIVE_VALS, &ka, sizeof(ka), nullptr, 0,
+                       &bytesReturned, nullptr, nullptr);
+        }
+#endif
         {
             std::lock_guard<std::mutex> lk(clientsMtx_);
             // 回收上一轮已结束的连接（std::thread 完成后仍 joinable，须 join 才能析构）
@@ -956,7 +971,16 @@ void DeviceServer::AcceptLoop() {
 }
 
 void DeviceServer::ClientLoop(std::shared_ptr<ClientConn> conn) {
-    const SOCKET s = static_cast<SOCKET>(conn->sock);
+    SOCKET s = INVALID_SOCKET;
+    {
+        std::lock_guard<std::mutex> lk(clientsMtx_);
+        if (conn->sock != static_cast<std::uintptr_t>(~0))
+            s = static_cast<SOCKET>(conn->sock);
+    }
+    if (s == INVALID_SOCKET) {
+        conn->finished.store(true);
+        return;
+    }
     proto::FrameReader reader;
     char buf[8192];
 
@@ -1139,8 +1163,8 @@ proto::json DeviceServer::StateBody() {
     s["loaded"] = engine_.Loaded();
     s["fake"] = engine_.FakeMode();
     s["cycleUs"] = engine_.EffectiveCycleUs();
-    s["project"] = engine_.ProjectPath();
-    s["pouCount"] = engine_.Loaded() ? engine_.Project().pous.size() : 0;
+    s["project"] = engine_.ProjectPathSnapshot();
+    s["pouCount"] = engine_.Loaded() ? engine_.ProjectSnapshot().pous.size() : 0;
     s["uptimeMs"] = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - startedAt_)
                         .count();
@@ -1596,7 +1620,7 @@ proto::json DeviceServer::SvcGetForces() {
     if (!engine_.Loaded())
         return proto::MakeErr(proto::kNotLoaded, "工程未装载，无强制表");
     const auto forces = engine_.ForceTable();
-    const auto types = engine_.VarTypes();
+    const auto types = engine_.VarTypesSnapshot();
     json arr = json::array();
     for (const auto& kv : forces) {
         const auto vt = types.find(kv.first);
@@ -1790,9 +1814,10 @@ proto::json DeviceServer::SvcGetSrc() {
         return proto::MakeErr(proto::kInternal,
                               "序列化工程源代码失败: " +
                                   (err.empty() ? std::string("未知原因") : err));
+    const std::string path = engine_.ProjectPathSnapshot();
     json body = proto::MakeOk();
-    body["name"] = ProjectStem(engine_.ProjectPath());
-    body["path"] = engine_.ProjectPath();
+    body["name"] = ProjectStem(path);
+    body["path"] = path;
     body["format"] = doc.format;
     body["bytes"] = text.size();
     body["pouCount"] = doc.pous.size();
@@ -1811,11 +1836,12 @@ proto::json DeviceServer::SvcGetProg() {
         return proto::MakeErr(proto::kInternal,
                               "上载可运行程序被拒绝: " +
                                   (err.empty() ? std::string("未知原因") : err));
+    const std::string path = engine_.ProjectPathSnapshot();
     json body = proto::MakeOk();
-    body["name"] = ProjectStem(engine_.ProjectPath());
-    body["path"] = engine_.ProjectPath();
+    body["name"] = ProjectStem(path);
+    body["path"] = path;
     body["bytes"] = text.size();
-    body["taskCount"] = engine_.Schedule().size();
+    body["taskCount"] = engine_.ScheduleSnapshot().size();
     body["text"] = text;
     engine_.Log("设备服务: 上载可运行程序（" + std::to_string(text.size()) +
                 " 字节，无源码；下载回设备走 Download）");
@@ -2210,7 +2236,7 @@ proto::json DeviceServer::SvcSetSettings(const proto::json& req) {
 proto::json DeviceServer::SvcGetApp() {
     if (!engine_.Loaded())
         return proto::MakeErr(proto::kNotLoaded, "工程未装载");
-    const ProjectDoc& p = engine_.Project();
+    const ProjectDoc p = engine_.ProjectSnapshot();
 
     json pous = json::array();
     for (const auto& pou : p.pous) {
@@ -2232,7 +2258,7 @@ proto::json DeviceServer::SvcGetApp() {
     int nIn = 0, nOut = 0;
     for (const auto& b : p.ethercat.ioBits) (b.input ? nIn++ : nOut++);
 
-    const std::string& path = engine_.ProjectPath();
+    const std::string path = engine_.ProjectPathSnapshot();
     const std::size_t slash = path.find_last_of("/\\");
     const std::string stem =
         slash == std::string::npos ? path : path.substr(slash + 1);
@@ -2585,13 +2611,14 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
     body["unacked"] = snap.unacked;
     // 组名表一起回：上位机的"按组过滤"下拉要能列出**没有报警的组**（对侧的过滤串
     // 就是组名列表或 __All，只看行里的组名会漏掉空组）。
+    const ProjectDoc snapDoc = engine_.ProjectSnapshot();
     json groups = json::array();
-    for (const auto& g : engine_.Project().alarms.groups) groups.push_back(g.name);
+    for (const auto& g : snapDoc.alarms.groups) groups.push_back(g.name);
     body["groups"] = std::move(groups);
     // 文本列表语言表：上位机的语言下拉按它填；没有文本列表的工程就是空数组。
     json languages = json::array();
     std::string defaultLanguage;
-    for (const auto& g : engine_.Project().alarms.groups) {
+    for (const auto& g : snapDoc.alarms.groups) {
         if (g.textList.IsDefault()) continue;
         if (defaultLanguage.empty()) defaultLanguage = g.textList.defaultLanguage;
         const auto addLang = [&languages](const std::string& code) {
@@ -2700,7 +2727,7 @@ proto::json DeviceServer::SvcGetMap(const std::string& peer,
         modbus["enabled"] = true;
         modbus["port"] = modbus_->Port();
         modbus["unitId"] = ModbusServer::kUnitId;
-        modbus["map"] = modbus_->Map().ToJson();
+        modbus["map"] = modbus_->MapSnapshot().ToJson();
     } else {
         modbus["enabled"] = false;
         modbus["port"] = 0;

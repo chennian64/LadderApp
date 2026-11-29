@@ -47,7 +47,7 @@ bool ParseFbdLiteral(const std::string& text, FbdNode* n) {
             n->isReal = false;
             return true;
         }
-    } catch (...) {}
+    } catch (const std::exception&) {}
     pos = 0;
     try {
         const double d = std::stod(s, &pos);
@@ -56,7 +56,7 @@ bool ParseFbdLiteral(const std::string& text, FbdNode* n) {
             n->isReal = true;
             return true;
         }
-    } catch (...) {}
+    } catch (const std::exception&) {}
     return false;
 }
 
@@ -89,7 +89,7 @@ bool ParseDims(const std::string& t, std::vector<std::pair<long long, long long>
         try {
             dims.emplace_back(std::stoll(seg.substr(0, dots)),
                               std::stoll(seg.substr(dots + 2)));
-        } catch (...) {
+        } catch (const std::exception&) {
             return false;
         }
         if (segEnd == body.size()) break;
@@ -293,7 +293,7 @@ void ReadVarGroup(const Node& group, std::vector<VarDecl>& out,
                     std::size_t used = 0;
                     const long long n = std::stoll(val, &used);
                     if (used == val.size()) v.init = n; else v.initText = val;
-                } catch (...) {
+                } catch (const std::exception&) {
                     v.initText = val;   // 非纯数字（枚举限定/字符串/布尔）存原文
                 }
             }
@@ -548,7 +548,7 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
             try {
                 n.x = std::stod(p->Attr("x"));
                 n.y = std::stod(p->Attr("y"));
-            } catch (...) {}
+            } catch (const std::exception&) {}
         }
         // Input edges: connection refLocalId -> from; formalParameter -> toPin.
         // Name match first (built-in pin names); when it fails, fall back to the
@@ -614,7 +614,7 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
             try {
                 n.x = std::stod(p->Attr("x"));
                 n.y = std::stod(p->Attr("y"));
-            } catch (...) {}
+            } catch (const std::exception&) {}
         }
         g.nodes.push_back(std::move(n));
     }
@@ -639,7 +639,7 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
             try {
                 n.x = std::stod(p->Attr("x"));
                 n.y = std::stod(p->Attr("y"));
-            } catch (...) {}
+            } catch (const std::exception&) {}
         }
         g.nodes.push_back(std::move(n));
     }
@@ -970,7 +970,10 @@ bool ImportPlcOpenXml(const std::string& xmlText, ProjectDoc& doc,
             }
             try {
                 t.priority = std::stoi(tn->Attr("priority", "0"));
-            } catch (...) {}
+            } catch (const std::exception&) {
+                result.warnings.push_back("任务 '" + t.name + "' 的 priority '" +
+                                          tn->Attr("priority") + "' 解析不了，按 0");
+            }
             for (const Node* pi : tn->Children("pouInstance")) {
                 const std::string pou = pi->Attr("typeName", pi->Attr("name"));
                 if (!pou.empty()) t.pous.push_back(pou);

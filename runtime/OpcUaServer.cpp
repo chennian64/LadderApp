@@ -160,7 +160,7 @@ UA_StatusCode FillStatus(const NodeCtx* ctx, UA_DataValue* value)
     if (k == "cycleUs") return SetScalarI32(value, static_cast<UA_Int32>(e->EffectiveCycleUs()));
     if (k == "programCount")
         return SetScalarI32(value,
-                            static_cast<UA_Int32>(e->Project().ProgramOrder().size()));
+                            static_cast<UA_Int32>(e->ProgramCount()));
     if (k == "uptimeMs") return SetScalarI64(value, static_cast<UA_Int64>(e->UptimeMs()));
     if (k == "projectPath") return SetScalarString(value, e->ProjectPath());
     return UA_STATUSCODE_BADNOTFOUND;
@@ -230,9 +230,8 @@ UA_StatusCode ReadCb(UA_Server*, const UA_NodeId*, void*, const UA_NodeId*, void
     if (!ctx->readable) return UA_STATUSCODE_BADNOTREADABLE;
     try {
         if (ctx->status) return FillStatus(ctx, value);
-        auto values = ctx->engine->VarValues();
-        const auto it = values.find(ctx->name);
-        const IrValue v = it != values.end() ? it->second : IrValue(static_cast<long long>(0));
+        IrValue v(static_cast<long long>(0));
+        ctx->engine->TryGetValue(ctx->name, v);
         switch (ctx->shape) {
         case UaShape::Bool:   return SetScalarBool(value, v.AsInt() != 0);
         case UaShape::Int32:  return SetScalarI32(value, static_cast<UA_Int32>(v.AsInt()));
@@ -674,7 +673,7 @@ bool OpcUaServer::StartLocked(std::uint16_t port, std::string& err)
     }
 
     running_.store(true);
-    builtGen_ = engine_.LoadGeneration();  // 地址空间对应的工程代次（见 AddressSpaceStale）
+    builtGen_ = engine_.LoadGeneration();  // 地址空间对应的工程代次（LoadAndCompile 与 OnlineChange 均递增，见 AddressSpaceStale）
     thread_ = std::thread(&OpcUaServer::RunThread, this);
     engine_.Log("OPC UA 已启动: 0.0.0.0:" + std::to_string(port_) +
                 "（命名空间 ns=" + std::to_string(nsIdx_) + "，" +
