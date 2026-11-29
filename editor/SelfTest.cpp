@@ -6991,6 +6991,31 @@ int RunSelfTest(const QString& samplePath)
                         }
                         snapBox->setChecked(true);
                     }
+
+                    // 批 CJ：元素大纲列表展示、点击联动画布选中及搜索过滤
+                    auto* elemList = mdlg.findChild<QListWidget*>(QStringLiteral("visuElementList"));
+                    auto* elemFilter = mdlg.findChild<QLineEdit*>(QStringLiteral("visuElementFilter"));
+                    if (elemList == nullptr || elemFilter == nullptr) {
+                        fail("批 CJ: 找不到元素大纲列表或搜索框");
+                    } else {
+                        const int totalElems = static_cast<int>(mlast.pages[0].elements.size());
+                        if (elemList->count() != totalElems || totalElems < 2) {
+                            fail("批 CJ: 元素大纲列表条目数与页面元素数不一致");
+                        } else {
+                            elemList->clearSelection();
+                            elemList->setCurrentRow(0);
+                            elemList->item(0)->setSelected(true);
+                            const int expectedIdx = elemList->item(0)->data(Qt::UserRole).toInt();
+                            if (mcanvas->Selected() != expectedIdx)
+                                fail("批 CJ: 点击元素列表未联动选中画布元素");
+                            elemFilter->setText(QStringLiteral("不存在的关键词_XYZ"));
+                            if (elemList->count() != 0)
+                                fail("批 CJ: 元素列表搜索过滤未生效");
+                            elemFilter->clear();
+                            if (elemList->count() != totalElems)
+                                fail("批 CJ: 清空搜索后元素列表未恢复全部条目");
+                        }
+                    }
                 }
             }
         }

@@ -36,6 +36,7 @@ class QFormLayout;
 class QJsonObject;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QPainter;
 class QPushButton;
 class QSpinBox;
@@ -310,6 +311,7 @@ private:
     void renamePage();
     void removePage();
     void refreshProperties();
+    void refreshElementList();
     void refreshJumpPages();   // 按钮"跳转画面"下拉：本页以外的画面（自己跳自己是坏按钮）
     void applyProperties();
     void applyPageProperties();
@@ -424,6 +426,9 @@ private:
     bool m_columnsExplicit{false};
     QLabel* m_status{nullptr};
     QLabel* m_pageHint{nullptr};
+    QLineEdit* m_elementFilter{nullptr};
+    QListWidget* m_elementList{nullptr};
+    bool m_syncingElementList{false};
     QTimer* m_poll{nullptr};
     DeviceManager* m_device{nullptr};
 };

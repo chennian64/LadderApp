@@ -20,6 +20,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -2964,16 +2965,74 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
     // 属性行变多后给右侧面板加滚动条，放进可拖动分栏避免固定 300px 挤压列配置表。
-    auto* propScroll = new QScrollArea(splitter);
+    auto* rightSplitter = new QSplitter(Qt::Vertical, splitter);
+    rightSplitter->setChildrenCollapsible(false);
+
+    auto* outlineBox = new QGroupBox(tr("元素列表（从上到下）"), rightSplitter);
+    auto* outlineLay = new QVBoxLayout(outlineBox);
+    outlineLay->setContentsMargins(6, 6, 6, 6);
+    outlineLay->setSpacing(4);
+    m_elementFilter = new QLineEdit(outlineBox);
+    m_elementFilter->setObjectName(QStringLiteral("visuElementFilter"));
+    m_elementFilter->setPlaceholderText(tr("搜索类型 / 文字 / 变量 / 组…"));
+    m_elementFilter->setClearButtonEnabled(true);
+    m_elementList = new QListWidget(outlineBox);
+    m_elementList->setObjectName(QStringLiteral("visuElementList"));
+    m_elementList->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_elementList->setMinimumHeight(110);
+    outlineLay->addWidget(m_elementFilter);
+    outlineLay->addWidget(m_elementList, 1);
+
+    auto* propScroll = new QScrollArea(rightSplitter);
     propScroll->setWidgetResizable(true);
     propScroll->setFrameShape(QFrame::NoFrame);
     propScroll->setMinimumWidth(300);
     propScroll->setWidget(box);
+    rightSplitter->addWidget(outlineBox);
+    rightSplitter->addWidget(propScroll);
+    rightSplitter->setStretchFactor(0, 0);
+    rightSplitter->setStretchFactor(1, 1);
+    rightSplitter->setSizes({180, 440});
+
     splitter->addWidget(leftPane);
-    splitter->addWidget(propScroll);
+    splitter->addWidget(rightSplitter);
     splitter->setStretchFactor(0, 1);
     splitter->setStretchFactor(1, 0);
     splitter->setSizes({760, 360});
+
+    connect(m_elementFilter, &QLineEdit::textChanged, this,
+            [this](const QString&) { refreshElementList(); });
+    connect(m_elementList, &QListWidget::itemSelectionChanged, this, [this] {
+        if (m_syncingElementList || m_cfg.pages.empty()) return;
+        const auto items = m_elementList->selectedItems();
+        QSet<int> sel;
+        int primary = -1;
+        const int n = static_cast<int>(Page().elements.size());
+        for (QListWidgetItem* item : items) {
+            const int idx = item->data(Qt::UserRole).toInt();
+            if (idx >= 0 && idx < n) {
+                sel.insert(idx);
+                primary = idx;
+            }
+        }
+        if (QListWidgetItem* cur = m_elementList->currentItem(); cur != nullptr) {
+            const int cidx = cur->data(Qt::UserRole).toInt();
+            if (sel.contains(cidx)) primary = cidx;
+        }
+        m_selected = primary;
+        m_canvas->setSelectedIndices(sel, primary);
+        refreshProperties();
+    });
+    connect(m_elementList, &QListWidget::itemDoubleClicked, this,
+            [this](QListWidgetItem*) {
+                if (m_text != nullptr && m_text->isEnabled()) {
+                    m_text->setFocus();
+                    m_text->selectAll();
+                } else if (m_var != nullptr && m_var->isEnabled()) {
+                    m_var->setFocus();
+                    m_var->selectAll();
+                }
+            });
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("hintLabel"));
@@ -3600,9 +3659,68 @@ void VisualizationDialog::refreshJumpPages()
     }
 }
 
+void VisualizationDialog::refreshElementList()
+{
+    if (m_elementList == nullptr || m_cfg.pages.empty()) return;
+    static const auto typeLabel = [](HmiElementType t) -> QString {
+        switch (t) {
+            case HmiElementType::Label:       return QObject::tr("标签");
+            case HmiElementType::Lamp:        return QObject::tr("指示灯");
+            case HmiElementType::Button:      return QObject::tr("按钮");
+            case HmiElementType::Numeric:     return QObject::tr("数值");
+            case HmiElementType::Bar:         return QObject::tr("棒图");
+            case HmiElementType::AlarmTable:  return QObject::tr("报警表");
+            case HmiElementType::AlarmBanner: return QObject::tr("报警横幅");
+            case HmiElementType::Image:       return QObject::tr("图片");
+            case HmiElementType::Trend:       return QObject::tr("趋势");
+            case HmiElementType::Input:       return QObject::tr("数值输入");
+            case HmiElementType::Slider:      return QObject::tr("滑块");
+            case HmiElementType::Switch:      return QObject::tr("开关");
+            case HmiElementType::Combo:       return QObject::tr("下拉选择");
+            case HmiElementType::GroupBox:    return QObject::tr("分组框");
+            case HmiElementType::Gauge:       return QObject::tr("仪表盘");
+        }
+        return QObject::tr("元素");
+    };
+    const bool prevSync = m_syncingElementList;
+    m_syncingElementList = true;
+    QSignalBlocker blocker(m_elementList);
+    m_elementList->clear();
+    const HmiPage& page = Page();
+    const QString filter = m_elementFilter != nullptr
+                               ? m_elementFilter->text().trimmed().toLower()
+                               : QString();
+    const QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
+    const std::vector<int> order = ladderapp::HmiDrawOrder(page.elements);
+    // 逆绘制序展示：最顶层元素排在列表最上面（与 CODESYS Element List 口径一致）
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const int idx = *it;
+        if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
+        const HmiElement& e = page.elements[std::size_t(idx)];
+        const QString tName = typeLabel(e.type);
+        const QString text = QString::fromStdString(e.text);
+        const QString var = QString::fromStdString(e.var);
+        const QString grp = QString::fromStdString(e.groupId);
+        QString label = QStringLiteral("[%1] ").arg(tName);
+        if (!text.isEmpty()) label += text;
+        else if (!var.isEmpty()) label += var;
+        else label += QStringLiteral("#%1").arg(idx + 1);
+        if (!var.isEmpty() && !text.isEmpty()) label += QStringLiteral(" (%1)").arg(var);
+        if (!grp.isEmpty()) label += QStringLiteral(" [%1]").arg(grp);
+        if (e.locked) label += QStringLiteral(" [锁]");
+        if (e.z != 0) label += QStringLiteral(" Z:%1").arg(e.z);
+        if (!filter.isEmpty() && !label.toLower().contains(filter)) continue;
+        auto* item = new QListWidgetItem(label, m_elementList);
+        item->setData(Qt::UserRole, idx);
+        if (sel.contains(idx)) item->setSelected(true);
+    }
+    m_syncingElementList = prevSync;
+}
+
 void VisualizationDialog::refreshProperties()
 {
     m_loading = true;
+    refreshElementList();
     const bool has = m_selected >= 0 &&
                      m_selected < static_cast<int>(Page().elements.size());
     const HmiElementType type =
@@ -4539,6 +4657,7 @@ void VisualizationDialog::commit()
         updateUndoButtons();
     }
     m_invalid = false;
+    refreshElementList();
     setStatus(tr("已写入工程（画面「%1」%2 个元素，共 %3 个画面）")
                   .arg(QString::fromStdString(Page().name))
                   .arg(Page().elements.size())
