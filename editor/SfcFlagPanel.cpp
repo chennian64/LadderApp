@@ -100,8 +100,10 @@ void SfcFlagPanel::buildUi()
         hl->setSpacing(4);
         auto* setBtn = new QPushButton(tr("置 1"), box);
         setBtn->setObjectName(QStringLiteral("sfcFlagSet_") + name);
+        setBtn->setEnabled(false);
         auto* clrBtn = new QPushButton(tr("清 0"), box);
         clrBtn->setObjectName(QStringLiteral("sfcFlagClr_") + name);
+        clrBtn->setEnabled(false);
         hl->addWidget(setBtn);
         hl->addWidget(clrBtn);
         m_table->setCellWidget(row, kColAct, box);
@@ -132,6 +134,27 @@ void SfcFlagPanel::setSlotResolver(
     m_slotNote.clear();
 }
 
+void SfcFlagPanel::InvalidateSlots()
+{
+    m_slotPou.clear();
+    m_slots.clear();
+    m_slotNote.clear();
+    RefillSlots();
+}
+
+void SfcFlagPanel::UpdateButtonStates()
+{
+    const bool hasPou = !m_pou.isEmpty();
+    for (size_t i = 0; i < m_flags.size(); ++i) {
+        const bool unused =
+            m_unused.contains(QString::fromLatin1(ladderapp::SfcFlagName(m_flags[i]))
+                                  .toLower());
+        const bool enabled = hasPou && !unused;
+        if (m_setBtns[i] != nullptr) m_setBtns[i]->setEnabled(enabled);
+        if (m_clrBtns[i] != nullptr) m_clrBtns[i]->setEnabled(enabled);
+    }
+}
+
 // 有效槽名表：POU 变了才重算（每帧扫全工程声明表太贵）。没装解析器时退回内部槽拼法，
 // 那条路只给离线/自检用。
 void SfcFlagPanel::RefillSlots()
@@ -140,7 +163,10 @@ void SfcFlagPanel::RefillSlots()
     m_slotPou = m_pou;
     m_slots.clear();
     m_slotNote.clear();
-    if (m_pou.isEmpty()) return;
+    if (m_pou.isEmpty()) {
+        if (m_pouLabel != nullptr) m_pouLabel->setToolTip(QString());
+        return;
+    }
     for (const ladderapp::SfcFlag f : m_flags) {
         const QString name = QString::fromLatin1(ladderapp::SfcFlagName(f));
         QString why;
@@ -154,7 +180,7 @@ void SfcFlagPanel::RefillSlots()
         }
         m_slots.insert({name.toLower(), slot});
     }
-    if (!m_slotNote.isEmpty()) m_pouLabel->setToolTip(m_slotNote);   // 类型不符要说出来
+    if (m_pouLabel != nullptr) m_pouLabel->setToolTip(m_slotNote);
 }
 
 QString SfcFlagPanel::SlotOf(ladderapp::SfcFlag f) const
@@ -173,13 +199,12 @@ void SfcFlagPanel::SetUnusedFlags(const QSet<QString>& names)
 {
     m_unused.clear();
     for (const QString& n : names) m_unused.insert(n.trimmed().toLower());
+    UpdateButtonStates();
     for (size_t i = 0; i < m_flags.size(); ++i) {
         const bool unused =
             m_unused.contains(QString::fromLatin1(ladderapp::SfcFlagName(m_flags[i]))
                                   .toLower());
-        if (m_setBtns[i] != nullptr) m_setBtns[i]->setEnabled(!unused);
-        if (m_clrBtns[i] != nullptr) m_clrBtns[i]->setEnabled(!unused);
-        if (unused && m_cells[i] != nullptr)
+        if (unused && m_cells[i] != nullptr && m_cells[i]->text() != tr("未启用"))
             m_cells[i]->setText(tr("未启用"));
     }
 }
@@ -188,49 +213,85 @@ void SfcFlagPanel::FeedFrame(const QString& pouName,
                              const std::map<std::string, long long>& values,
                              const std::map<std::string, std::string>& text)
 {
-    m_pou = pouName.trimmed();
+    const QString nextPou = pouName.trimmed();
+    const bool pouChanged = (m_pou != nextPou);
+    m_pou = nextPou;
     RefillSlots();          // POU 变了才真算；算完这一帧就能按有效槽名读
-    // 键归一（快照键的写法与发射时一致，但显示通路一律小写比对 —— 与
-    // onMonitorVars 里 _x_ 点灯的 prefix 口径相同）。
-    std::map<std::string, long long> low;
-    for (const auto& kv : values)
-        low.emplace(LowerAscii(kv.first), kv.second);
-    std::map<std::string, std::string> lowText;
-    for (const auto& kv : text)
-        lowText.emplace(LowerAscii(kv.first), kv.second);
+    if (pouChanged) UpdateButtonStates();
 
+    // 按需查 12 个目标槽：先尝试精确键 O(log N) 命中；仅对未精确命中的少数槽做一次
+    // 大小写不敏感扫描，消除每帧整表拷贝。
+    std::vector<QString> shows(m_flags.size(), QStringLiteral("—"));
+    std::vector<std::pair<size_t, std::string>> missedBool;
+    std::vector<std::pair<size_t, std::string>> missedText;
     for (size_t i = 0; i < m_flags.size(); ++i) {
         const ladderapp::SfcFlag f = m_flags[i];
-        // Use=false：机制根本不发射，值列写「未启用」而不是一个永远不动的槽
-        //（空 POU 的 "—" 是另一回事：那是没有当前页）。
         if (m_unused.contains(
                 QString::fromLatin1(ladderapp::SfcFlagName(f)).toLower())) {
-            m_cells[i]->setText(tr("未启用"));
+            shows[i] = tr("未启用");
             continue;
         }
-        QString show = QStringLiteral("—");
-        if (!m_pou.isEmpty()) {
-            const QString eff = SlotOf(f);
-            if (eff.isEmpty()) { m_cells[i]->setText(show); continue; }   // 没解析出来 = 不猜
-            const std::string slot = LowerAscii(eff.toStdString());
-            if (IsBool(f)) {
-                const auto it = low.find(slot);
-                if (it != low.end())
-                    show = it->second != 0 ? QStringLiteral("TRUE")
+        if (m_pou.isEmpty()) continue;
+        const QString eff = SlotOf(f);
+        if (eff.isEmpty()) continue;
+        const std::string raw = eff.toStdString();
+        if (IsBool(f)) {
+            const auto it = values.find(raw);
+            if (it != values.end()) {
+                shows[i] = it->second != 0 ? QStringLiteral("TRUE")
                                            : QStringLiteral("FALSE");
-            } else {
-                const auto it = lowText.find(slot);
-                if (it != lowText.end())
-                    show = it->second.empty()
+            } else if (!values.empty()) {
+                missedBool.emplace_back(i, LowerAscii(raw));
+            }
+        } else {
+            const auto it = text.find(raw);
+            if (it != text.end()) {
+                shows[i] = it->second.empty()
                                ? QStringLiteral("—")
                                : QString::fromStdString(it->second);
+            } else if (!text.empty()) {
+                missedText.emplace_back(i, LowerAscii(raw));
             }
         }
-        m_cells[i]->setText(show);
     }
-    m_pouLabel->setText(m_pou.isEmpty()
-                            ? tr("SFC POU：—（当前页不是 SFC）")
-                            : tr("SFC POU：%1").arg(m_pou));
+    if (!missedBool.empty()) {
+        size_t remaining = missedBool.size();
+        for (const auto& kv : values) {
+            const std::string lk = LowerAscii(kv.first);
+            for (auto& m : missedBool) {
+                if (m.second.empty() || m.second != lk) continue;
+                shows[m.first] = kv.second != 0 ? QStringLiteral("TRUE")
+                                                : QStringLiteral("FALSE");
+                m.second.clear();
+                if (--remaining == 0) break;
+            }
+            if (remaining == 0) break;
+        }
+    }
+    if (!missedText.empty()) {
+        size_t remaining = missedText.size();
+        for (const auto& kv : text) {
+            const std::string lk = LowerAscii(kv.first);
+            for (auto& m : missedText) {
+                if (m.second.empty() || m.second != lk) continue;
+                shows[m.first] = kv.second.empty()
+                                     ? QStringLiteral("—")
+                                     : QString::fromStdString(kv.second);
+                m.second.clear();
+                if (--remaining == 0) break;
+            }
+            if (remaining == 0) break;
+        }
+    }
+    for (size_t i = 0; i < m_flags.size(); ++i) {
+        if (m_cells[i] != nullptr && m_cells[i]->text() != shows[i])
+            m_cells[i]->setText(shows[i]);
+    }
+    const QString pouText = m_pou.isEmpty()
+                                ? tr("SFC POU：—（当前页不是 SFC）")
+                                : tr("SFC POU：%1").arg(m_pou);
+    if (m_pouLabel != nullptr && m_pouLabel->text() != pouText)
+        m_pouLabel->setText(pouText);
 }
 
 void SfcFlagPanel::ShowNote(const QString& text)

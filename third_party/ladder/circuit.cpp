@@ -413,6 +413,12 @@ BOOL Circuit::AddLeaf(int newWhich, ElemLeaf *newElem)
             // memmove 那几条分支落进去的就是 newElem 本身；占位符替换分支已在
             // AddLeafWorker 里记好（那段 newElem 当场释放，这里不能再兜底记它）
             if(_lastAddedLeaf == nullptr) _lastAddedLeaf = newElem;
+            // 插入后光标跟随新元件（CODESYS 同手感）。不跟的话"插入 → Delete /
+            // 方向键"打在**上一次**选中的元件上：插完线圈按 Del 删掉的是前一个触点。
+            // 离屏探针也踩过这条（dlg_layout：插入成功但选中仍是旧元件）。
+            Selected = _lastAddedLeaf;
+            SelectedWhich = newWhich;
+            _lastAddedLeaf->selectedState = SELECTED_LEFT;
             WhatCanWeDoFromCursorAndTopology();
             BumpEditGen();
             return TRUEQ;
@@ -1743,7 +1749,7 @@ void Circuit::DeleteSelectedFromProgram(void)
     FindSelected(&gx0, &gy0);
 
     for(const auto &v : victims) {
-        if(!v.first) continue;
+        if(!v.first || !ContainsLeaf(v.first)) continue;
         Selected = v.first;
         SelectedWhich = v.second;
         Selected->selectedState = SELECTED_LEFT;
@@ -2369,6 +2375,16 @@ void Circuit::InsertRung(BOOL afterCursor, int atRung)
     _plc->rungs[i] = AllocEmptyRung();
     (_plc->numRungs)++;
 
+    // 光标落到新网络的占位符上（CODESYS 同手感）。不跟的话紧接着按"插入线圈/
+    // 触点"会把元件插进**上一次选中的那条**梯级 —— 用户以为新梯级没用上
+    //（探针 dlg_layout 的 dlg_coil 长期红就是这条：新梯级已建，线圈却落到旧级）。
+    if(_plc->rungs[i] != nullptr && _plc->rungs[i]->count > 0 &&
+       _plc->rungs[i]->contents[0].d.leaf != nullptr)
+    {
+        Selected = _plc->rungs[i]->contents[0].d.leaf;
+        SelectedWhich = _plc->rungs[i]->contents[0].which;   // ELEM_PLACEHOLDER
+        Selected->selectedState = SELECTED_LEFT;
+    }
     WhatCanWeDoFromCursorAndTopology();
 }
 
@@ -2723,6 +2739,32 @@ void Circuit::UndoRemember(void)
     PushProgramStack(&(_undo.undo), TRUEQ);
     UndoEnabled(TRUEQ, FALSEQ,FALSEQ);
     BumpEditGen();
+}
+
+void Circuit::UndoStage(void)
+{
+    // 先压入操作前快照但不清空 redo 栈；若后续操作失败，调用 UndoDiscard 弹出，
+    // 保留原有 redo 栈且不产生空撤销步。
+    PushProgramStack(&(_undo.undo), TRUEQ);
+}
+
+void Circuit::UndoCommit(void)
+{
+    EmptyProgramStack(&(_undo.redo));
+    UndoEnabled(TRUEQ, FALSEQ, FALSEQ);
+    BumpEditGen();
+}
+
+void Circuit::UndoDiscard(void)
+{
+    if(_undo.undo.count <= 0) return;
+    int a = (_undo.undo.write - 1);
+    if(a < 0) a += MAX_LEVELS_UNDO;
+    _undo.undo.write = a;
+    (_undo.undo.count)--;
+    for(int i = 0; i < _undo.undo.prog[_undo.undo.write].numRungs; i++) {
+        FreeCircuit(ELEM_SERIES_SUBCKT, _undo.undo.prog[_undo.undo.write].rungs[i]);
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -3661,58 +3703,61 @@ bool Circuit::FindOperandFrom(const QString &term, bool cs, bool regex,
        && (m_findRung < 0 || m_findRung >= _plc->numRungs)) {
         m_findLeaf = nullptr; m_findRung = -1; m_findField = -1;
     }
-    if(m_findLeaf != nullptr) {
-        bool still = false;
-        ElemSubcktSeries *s = _plc->rungs[m_findRung];
-        LdWalkLeaves(ELEM_SERIES_SUBCKT, s, m_findRung,
-            [&](int, ElemLeaf *l, int) { if(l == m_findLeaf) still = true; });
-        if(!still) { m_findLeaf = nullptr; m_findRung = -1; m_findField = -1; }
-    }
-
-    bool passedCursor = (m_findLeaf == nullptr);
-    for(int step = 0; step < _plc->numRungs; step++) {
-        int r = forward ? startRung + step : startRung - step;
-        r = ((r % _plc->numRungs) + _plc->numRungs) % _plc->numRungs;
+    // 命中表：按文档顺序（梯级升序 -> 梯级内走查顺序）一次收全。正向取游标的
+    // 后继、反向取前驱，到端点回绕。逐梯级单遍扫描做不到这件事 —— 每个梯级只被
+    // 走一次，游标所在梯级回到起点后再也回不去，"游标之前的命中"（正向回绕、
+    // 反向同梯级都在这一类）就永远找不到。
+    struct Hit { int rung; ElemLeaf *leaf; int field; };
+    std::vector<Hit> hits;
+    for(int r = 0; r < _plc->numRungs; r++) {
         ElemSubcktSeries *s = _plc->rungs[r];
         if(s == nullptr) continue;
-        bool rungHit = false;
-        ElemLeaf *hitLeaf = nullptr;
-        int hitField = -1;
         LdWalkLeaves(ELEM_SERIES_SUBCKT, s, r,
             [&](int which, ElemLeaf *l, int) {
-                if(rungHit) return;
-                if(m_findLeaf != nullptr && r == m_findRung) {
-                    if(!passedCursor) {
-                        // 还没越过上次的命中元件：一律跳过（正反向同序走查，
-                        // 反向只是梯级顺序反过来，梯级内的越过判据不变）
-                        if(l == m_findLeaf) passedCursor = true;
-                        return;
-                    }
-                    if(!forward && l == m_findLeaf) return;
-                }
                 std::vector<char *> ops;
                 LdCollectLeafOperands(which, l, ops);
                 for(size_t oi = 0; oi < ops.size(); oi++) {
                     if(ops[oi] != nullptr && LdOperandMatches(
-                           QString::fromUtf8(ops[oi]), term, cs, regex, whole)) {
-                        rungHit = true; hitLeaf = l; hitField = (int)oi;
-                        break;
-                    }
+                           QString::fromUtf8(ops[oi]), term, cs, regex, whole))
+                        hits.push_back(Hit{r, l, (int)oi});
                 }
             });
-        if(rungHit && hitLeaf != nullptr && passedCursor) {
-            int gx = -1, gy = -1;
-            if(!LdLeafGridAnchor(this, hitLeaf, &gx, &gy)) {
-                // 折叠/滚出显示矩阵：登记不进来也算命中，锚格给 -1
-            }
-            m_findLeaf = hitLeaf; m_findRung = r; m_findField = hitField;
-            if(outRung) *outRung = r;
-            if(outGx) *outGx = gx;
-            if(outGy) *outGy = gy;
-            return true;
-        }
     }
-    return false;
+    const int n = (int)hits.size();
+    if(n == 0) return false;
+
+    // 游标：上一次停下的那个字段。元件被撤销/字段被改写后它就查不到了 ——
+    // 直接当"没有游标"处理（从 startRung 那一端重新起头）。
+    int cursor = -1;
+    for(int i = 0; i < n; i++) {
+        if(hits[i].leaf == m_findLeaf && hits[i].rung == m_findRung
+           && hits[i].field == m_findField) { cursor = i; break; }
+    }
+
+    int pick = -1;
+    if(cursor >= 0) {
+        if(n < 2) return false;  // 唯一命中：再按一次"找不到其它"
+        pick = forward ? (cursor + 1) % n : (cursor - 1 + n) % n;
+    } else if(forward) {
+        for(int i = 0; i < n; i++)
+            if(hits[i].rung >= startRung) { pick = i; break; }
+        if(pick < 0) pick = 0;   // startRung 之后没有命中：回绕到文档头
+    } else {
+        for(int i = n - 1; i >= 0; i--)
+            if(hits[i].rung <= startRung) { pick = i; break; }
+        if(pick < 0) pick = n - 1;   // startRung 之前没有命中：回绕到文档尾
+    }
+
+    const Hit &h = hits[(size_t)pick];
+    int gx = -1, gy = -1;
+    if(!LdLeafGridAnchor(this, h.leaf, &gx, &gy)) {
+        // 折叠/滚出显示矩阵：登记不进来也算命中，锚格给 -1
+    }
+    m_findLeaf = h.leaf; m_findRung = h.rung; m_findField = h.field;
+    if(outRung) *outRung = h.rung;
+    if(outGx) *outGx = gx;
+    if(outGy) *outGy = gy;
+    return true;
 }
 
 static int LdReplaceInField(char *field, size_t cap, const QString &from,
@@ -3765,7 +3810,11 @@ int Circuit::ReplaceCurrentHit(const QString &to)
     if(m_findLeaf == nullptr || m_findField < 0
        || m_findRung < 0 || m_findRung >= _plc->numRungs)
         return 0;
-    const int which = LeafWhichOf(m_findLeaf);
+    // which 必须从**模型**取（WhichOfLeaf 走 rungs 树）。以前用 LeafWhichOf，
+    // 那是查显示矩阵的 —— 矩阵是绘制期产物：画布还没画过、或元件折叠/滚出矩阵
+    // 时查不到，替换就静默返回 0（"找得到、替换键没反应"）。
+    const int which = WhichOfLeaf(m_findLeaf);
+    if(which == 0) return 0;
     std::vector<char *> ops;
     LdCollectLeafOperands(which, m_findLeaf, ops);
     if(m_findField >= (int)ops.size() || ops[m_findField] == nullptr)
@@ -5367,7 +5416,10 @@ int Circuit::SetStCallOutputConn(void)
     }
 
     int pick = curIdx;
+    const unsigned gen = _structGen;
     if(!Dialogs::ShowStCallOutPinDialog(choices, curIdx, &pick)) return 0;
+    if(_structGen != gen || !ContainsLeaf(box) || WhichOfLeaf(box) != ELEM_ST_CALL)
+        return 0;
     const QString next = (pick <= 0) ? QString() : pins[pick - 1];
     if(next == cur) return 0;
 
@@ -5396,8 +5448,8 @@ BOOL Circuit::EditBoxText(ElemLeaf *box, int kind, int idx, const QString& forma
                           const QString& text)
 {
     if(box == nullptr) return FALSEQ;
-    const int which = LeafWhichOf(box);
-    if(which < 0) return FALSEQ;
+    const int which = WhichOfLeaf(box);
+    if(which == 0) return FALSEQ;
     const QString val = text.trimmed();
 
     // ---- ST_CALL：类型 / 实例 / 引脚实参（mapping 串）----

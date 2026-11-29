@@ -17,6 +17,7 @@
 #include <QJsonObject>
 #include <QDateTime>
 #include <QMap>
+#include <QPointer>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
@@ -32,6 +33,7 @@
 class QCheckBox;
 class QComboBox;
 class QDateEdit;
+class QDialog;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
@@ -296,7 +298,9 @@ private:
     void refreshLog();
 
     // ---- 用户与组（身份）----
-    bool doLogin();                    // 握手发现"配了用户"时弹登录框（失败返回 false）
+    void startAsyncLogin(int attempt = 0);  // 握手发现"配了用户"时异步登录状态机（无 QEventLoop 嵌套）
+    void finishConnected(const QJsonObject& r);
+    void resetPollBusyFlags();
     void readUsers(bool warn = true);  // GetUsers：用户表 + 固定组权限
     void fillUsers(const QJsonObject& r);
     void sendUsers();                  // 把当前表格 + 本次新口令整体下发（SetUsers）
@@ -567,4 +571,15 @@ private:
     std::vector<QPushButton*> m_opButtons;
     bool m_uiConnected{false};
     bool m_deviceLoaded{false};        // 最近一次 GetState 的 loaded（断线即失效）
+    // pollState 各请求在途守卫：防止慢链路/高负载下 1s 轮询堆积并发请求
+    bool m_stateBusy{false};
+    bool m_varsBusy{false};
+    bool m_forcesBusy{false};
+    bool m_taskStatsBusy{false};
+    bool m_diagBusy{false};
+    bool m_traceBusy{false};
+    bool m_alarmsBusy{false};
+    bool m_errorDialogOpen{false};     // 防止异步回调连续失败导致模态警告框堆叠重入
+    QPointer<QDialog> m_loginDialog;   // 异步登录对话框（断开连接时自动关闭）
+    QStringList m_traceTableHeaders;   // 缓存 Trace 表格表头，避免每秒重复重设
 };

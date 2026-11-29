@@ -174,6 +174,8 @@ public:
     // 内容变化统一入口：编辑/仿真刷新都经 update()/repaint()，这里递增版本，
     // 版本一变离屏缓冲整体作废（渲染结果不再可信）
     void MarkContentDirty();
+    // 纯外观（配色）脏化：只作废离屏缓冲，不动显示矩阵/指纹/选中态
+    void MarkAppearanceDirty();
     // G11 真·局部失效：监视态帧的轻量重绘入口。模型没动（内容版本/布局纪元/
     // 显示矩阵/选中态全部原地不动），变的只是带电着色（可按显示矩阵定位到元
     // 件）或值/芯片文本（定位不了）。挖掉受影响区域的缓冲有效区，paintEvent
@@ -281,6 +283,10 @@ public:
     void mouseReleaseEvent(QMouseEvent* event)override;
     // 光标离开画布：连接点菱形与悬浮提示一起收工
     void leaveEvent(QEvent* event)override;
+    // 焦点/可见性丢失时停掉边缘自动滚动：鼠标抓取被系统收回后收不到
+    // MouseRelease，25ms 定时器会一直滚下去。
+    void focusOutEvent(QFocusEvent* event)override;
+    void hideEvent(QHideEvent* event)override;
     void mouseDoubleClickEvent(QMouseEvent* event)override;
     // 工具箱 → 画布的拖放插入（CODESYS 式）：载荷见 dropEvent 的说明。落点换算成
     // 内容坐标后定位光标，再走 MainControl::ProcessMenu —— 与双击插入同一条通路。
@@ -489,6 +495,11 @@ public:
     bool m_onlineBaseValid{false};
     struct OnlineDiffItem { int rung; int idx; int state; ElemLeaf *leaf; };
     std::vector<OnlineDiffItem> m_onlineDiff;
+    // 不可能等于 LayoutEpoch() 的哨兵：内容脏了就把纪元写成它，逼下一帧重算 diff。
+    static constexpr unsigned long long kOnlineDiffEpochStale = ~0ull;
+    // LayoutEpoch 里**故意**不含内容版本（那会让逐梯级布局缓存整片失配），可 diff
+    // 必须跟着内容走：MarkContentDirty 把它写成 kOnlineDiffEpochStale，
+    // 下一帧就能重算，不必新增成员（成员一动，同一次构建里的 exe/dll 就错位）。
     unsigned long long m_onlineDiffEpoch{0};
     void RefreshOnlineDiff();
     void AcceptOnlineChanges();
@@ -795,6 +806,9 @@ public:
     QLineEdit *m_rungEdit{nullptr};
     int m_rungEditIdx{-1};      // 正在编辑的梯级；-1 表示没有
     BOOL m_rungEditIsComment{false};
+    // 开编时的结构世代：MarkContentDirty 只在"模型整棵换过"时才收起编辑框
+    //（普通内容脏化 / 外观更新不许把正在输入的段名吞掉）
+    int m_rungEditStructGen{-1};
     QFont m_rungHdrFont;        // 每次绘制时从画表头的 painter 抄下，原地编辑框同字体
     QFont m_textCellFont;       // 同上：指令盒文字单元的就地编辑框用这一份字体
     QSet<QString> m_undeclared; // 未声明的操作数名（小写）
@@ -834,7 +848,7 @@ public:
     void ScrollSelectedIntoView();
     // 选中态统一画法（走线选中与元件选中共用）：selected 色 1px 描边 + 同色
     // alpha 55 半透明底
-    void DrawSelectedBand(QPainter *Hcr, const QRectF &r);
+    void DrawSelectedBand(QPainter *Hcr, const QRectF &r, qreal radius = 0.0);
     int GetColsAvailable()const{return ColsAvailable;}
     void SelectedAfterNextPaint(int x,int y);
     void ScrollSelectedIntoViewAfterNextPaintOn(){ScrollSelectedIntoViewAfterNextPaint=true;}
@@ -842,7 +856,6 @@ public:
     BOOL KillTimer(QWidget* hWid, UINT uIDEvent);
     int GetSimulateTimer()const{return SimulateTimer;}
 private:
-    BOOL CheckBoundsUndoIfFails(int gx, int gy);
     // 喂养支路绘制态：当前画的是哪条腿的引脚行（0 = 能量行），-1 = 不在喂养腿里。
     // DrawLeafBody 据此把"画出来的"几何登记进 m_feedLegs（行距与登记格不同拍，
     // 见上面 FeedLeg 的说明）。

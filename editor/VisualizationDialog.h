@@ -220,6 +220,7 @@ private:
     void SampleTrends();
 
     ladderapp::HmiPage m_page;
+    std::vector<int> m_drawOrder;
     std::vector<ladderapp::HmiImage> m_imagesSrc;
     mutable QHash<QString, QPixmap> m_pixmaps;
     bool m_editing{true};

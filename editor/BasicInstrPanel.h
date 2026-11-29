@@ -50,6 +50,7 @@ public:
     Q_INVOKABLE bool loadManifest(const QString& path);
     Q_INVOKABLE bool startSimulation();
     Q_INVOKABLE void stopSimulation();
+    void stopSimulationImpl(bool waitSync);
     Q_INVOKABLE bool selectItem(const QString& group, const QString& name);
     Q_INVOKABLE void runSelected();
     Q_INVOKABLE void runAll();
@@ -76,6 +77,7 @@ private slots:
     void onSimClicked();
     void onTick();
     void onConnectRetry();             // 虚拟 PLC 起来前要重试：装载工程约 1s 才监听
+    void onStopPlcPoll();              // 非阻塞回收虚拟 PLC 子进程（3s 超时强杀）
 
 private:
     struct Item {

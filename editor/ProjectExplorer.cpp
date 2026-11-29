@@ -7,6 +7,8 @@
 #include <QHash>
 #include <QMenu>
 #include <QMimeData>
+#include <QScrollBar>
+#include <QSet>
 #include <QStringList>
 
 #include <functional>
@@ -467,10 +469,13 @@ void ProjectExplorer::restoreState(const QStringList& expanded, const QString& s
 {
     NodeMap idx;
     for (int i = 0; i < topLevelItemCount(); ++i) IndexTree(topLevelItem(i), &idx);
+    const QSet<QString> expandedSet(expanded.begin(), expanded.end());
     // 展开态：Rebuild 里对 root/device/net/plc/app 做了强制 setExpanded(true)，
     // 用户手动折起来的要在这之后按保存的状态折回去。
-    for (const QString& p : expanded) {
-        if (QTreeWidgetItem* it = idx.value(p, nullptr)) it->setExpanded(true);
+    for (auto it = idx.cbegin(); it != idx.cend(); ++it) {
+        if (it.value()->childCount() > 0) {
+            it.value()->setExpanded(expandedSet.contains(it.key()));
+        }
     }
     if (!selected.isEmpty()) {
         if (QTreeWidgetItem* it = idx.value(selected, nullptr)) setCurrentItem(it);
@@ -482,9 +487,11 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
     // 重建会丢掉选中项和展开态：配置页签每 400ms 就重建一次，不保留的话用户
     // 敲全局变量时，正在展开的"库管理器/任务配置/资源使用表"会自己折起来、
     // 选中的节点也会丢掉。先存后还原。
+    const bool hadItems = topLevelItemCount() > 0;
+    const int savedScroll = verticalScrollBar() != nullptr ? verticalScrollBar()->value() : 0;
     QStringList expanded;
     QString selected;
-    captureState(&expanded, &selected);
+    if (hadItems) captureState(&expanded, &selected);
     clear();
     auto* root = new QTreeWidgetItem(
         this, {m_projectName.isEmpty() ? tr("未命名工程") : m_projectName});
@@ -1036,8 +1043,13 @@ void ProjectExplorer::Rebuild(const ladderapp::ProjectDoc& doc)
     imgIo->setIcon(0, AppIcons::Get(QStringLiteral("io")));
     imgIo->setData(0, RoleCategory, QLatin1String(kCatEthercat));
 
-    // 树重建完毕，把重建前的展开态与选中项放回去（见 Rebuild 开头的说明）
-    restoreState(expanded, selected);
+    // 树重建完毕，把重建前的展开态、选中项与滚动位置放回去（见 Rebuild 开头的说明）
+    if (hadItems) {
+        restoreState(expanded, selected);
+        if (QScrollBar* sb = verticalScrollBar()) {
+            sb->setValue(qBound(sb->minimum(), savedScroll, sb->maximum()));
+        }
+    }
 }
 
 QString ProjectExplorer::SelectedPou() const

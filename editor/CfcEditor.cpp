@@ -358,6 +358,14 @@ int CfcElementItem::textSlotAt(const QPointF& local) const
         return 0;                                   // 只有一个可编辑文本
     if (e->kind == Kind::Input || e->kind == Kind::Output)
         return r.contains(local) ? static_cast<int>(NameSlotOf(*e)) : -1;
+    // Box 顶部框外的实例名格（y < 0）：在 r.contains 检查之前判，否则点不到实例名
+    if (e->kind == Kind::Box &&
+        (!e->instance().empty() || e->kindOfCall == ladderapp::cfc::KocInstance ||
+         e->kindOfCall == ladderapp::cfc::KocQualifiedInstance)) {
+        const QRectF instR(-16, -kInstH - 1, r.width() + 32, kInstH);
+        if (instR.contains(local))
+            return static_cast<int>(NameSlotOf(*e) + 1);
+    }
     if (!r.contains(local)) return -1;
     for (size_t i = 0; i < e->inputs.size(); ++i) {
         const QPointF p = inputPinPos(static_cast<int>(i));
@@ -369,7 +377,10 @@ int CfcElementItem::textSlotAt(const QPointF& local) const
         if (std::abs(local.y() - p.y()) <= kLineH / 2 && local.x() >= contentSize().width() / 2.0)
             return static_cast<int>(e->inputs.size() + j);
     }
-    // 剩下的都算块名（实例名与块名同区，P3 先给块名；实例名走右键）
+    if (e->kind == Kind::Box) {
+        const QRectF titleR(2, kPad, r.width() - 4, kTitleH);
+        return titleR.contains(local) ? static_cast<int>(NameSlotOf(*e)) : -1;
+    }
     return static_cast<int>(NameSlotOf(*e));
 }
 
@@ -395,6 +406,11 @@ QRectF CfcElementItem::textSlotRect(int slot) const
     if (e->kind == Kind::Comment ||
         e->kind == Kind::SourceMark || e->kind == Kind::SinkMark)
         return QRectF(QPointF(0, 0), s);
+    if (e->kind == Kind::Box) {
+        if (slot == static_cast<int>(NameSlotOf(*e) + 1))
+            return QRectF(-16, -kInstH - 1, s.width() + 32, kInstH);
+        return QRectF(2, kPad, s.width() - 4, kTitleH);
+    }
     return QRectF(4, s.height() / 2.0 - kLineH / 2, s.width() - 8, kLineH);
 }
 
@@ -457,7 +473,9 @@ void CfcElementItem::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWi
         // 源标号画箭头朝内、汇标号朝外，一眼分得清（对侧靠形状，这里靠记号）
         p->drawText(QRectF(w - 14, 0, 14, h), Qt::AlignCenter,
                     e->kind == Kind::SourceMark ? QStringLiteral(">") : QStringLiteral("<"));
-        return;
+        p->setPen(QPen(pen, 1.0));
+        p->setBrush(Qt::NoBrush);
+        break;
     }
     case Kind::Input: {
         p->setBrush(IoBodyColor());
@@ -520,10 +538,33 @@ void CfcElementItem::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWi
             p->drawEllipse(c + QPointF(-kPinLen - 5, 0), 3.5, 3.5);
             p->setBrush(Qt::NoBrush);
         }
-        const QString lbl = QString::fromStdString(e->inputText(i));
-        if (!lbl.isEmpty())
-            p->drawText(QRectF(c.x() + 3, c.y() - kLineH / 2, s.width() / 2.0, kLineH),
-                        Qt::AlignLeft | Qt::AlignVCenter, lbl);
+        // Output 赋值修饰方标：S / R / REF
+        if (e->kind == Kind::Output && e->inputs[i].setReset != ladderapp::cfc::SrrAssign) {
+            const QString tag =
+                e->inputs[i].setReset == ladderapp::cfc::SrrSet     ? QStringLiteral("S")
+                : e->inputs[i].setReset == ladderapp::cfc::SrrReset ? QStringLiteral("R")
+                                                                    : QStringLiteral("REF");
+            const double bw = tag.size() > 1 ? 24.0 : 13.0;
+            const double bh = 13.0;
+            const double bx = c.x() - kPinLen - (e->inputs[i].negated ? 10.0 : 1.0) - bw;
+            const QRectF box(bx, c.y() - bh / 2.0, bw, bh);
+            p->save();
+            p->setBrush(Canvas::Color(Canvas::Fbd, Canvas::FbdBg));
+            p->setPen(QPen(pen, 1.1));
+            p->drawRect(box);
+            QFont bf = p->font();
+            bf.setPointSizeF(std::max(6.0, bf.pointSizeF() - 2.0));
+            bf.setBold(true);
+            p->setFont(bf);
+            p->drawText(box, Qt::AlignCenter, tag);
+            p->restore();
+        }
+        if (e->kind != Kind::SourceMark && e->kind != Kind::SinkMark) {
+            const QString lbl = QString::fromStdString(e->inputText(i));
+            if (!lbl.isEmpty())
+                p->drawText(QRectF(c.x() + 3, c.y() - kLineH / 2, s.width() / 2.0, kLineH),
+                            Qt::AlignLeft | Qt::AlignVCenter, lbl);
+        }
     }
     for (size_t j = 0; j < e->outputs.size(); ++j) {
         const QPointF c = outputPinPos(static_cast<int>(j));
@@ -533,11 +574,13 @@ void CfcElementItem::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWi
             p->drawEllipse(c + QPointF(kPinLen + 5, 0), 3.5, 3.5);
             p->setBrush(Qt::NoBrush);
         }
-        const QString lbl = QString::fromStdString(e->outputText(j));
-        if (!lbl.isEmpty())
-            p->drawText(QRectF(c.x() - s.width() / 2.0 - 3, c.y() - kLineH / 2,
-                               s.width() / 2.0, kLineH),
-                        Qt::AlignRight | Qt::AlignVCenter, lbl);
+        if (e->kind != Kind::SourceMark && e->kind != Kind::SinkMark) {
+            const QString lbl = QString::fromStdString(e->outputText(j));
+            if (!lbl.isEmpty())
+                p->drawText(QRectF(c.x() - s.width() / 2.0 - 3, c.y() - kLineH / 2,
+                                   s.width() / 2.0, kLineH),
+                            Qt::AlignRight | Qt::AlignVCenter, lbl);
+        }
     }
     // 反馈输入脚画个小延迟记号：CFC 必须让用户看得见"这条线读的是上一拍"
     if (e->kind != Kind::Input && m_scene) {
@@ -659,13 +702,20 @@ void CfcElementItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* ev)
             ev->accept();
             return;
         }
+        // 优先让文字格（实例名 / 块名 / 引脚标签 / 输入输出名等）走就地编辑；
+        // 双击 POU 盒的非文字空白区时再请求打开源码，避免抢占就地编辑入口。
+        const int slot = textSlotAt(ev->pos());
+        if (slot >= 0) {
+            emit m_scene->inlineEditRequested(this, slot);
+            ev->accept();
+            return;
+        }
         const CfcElement* e = m_scene->element(m_id);
         if (e && e->kind == Kind::Box) {
             const int out = outputPinAt(ev->pos());
             const int in = inputPinAt(ev->pos());
             if (out < 0 && in < 0 && !e->name().empty()) {
-                // 双击盒身：被调 POU 不是运算符时请求打开它的源码（内建块名不是 POU 名，
-                // 交给宿主判：宿主查不到会提示，与 FBD 同一处理）
+                // 双击盒身空白处：被调 POU 不是运算符时请求打开它的源码
                 const bool operatorBox =
                     ladderapp::CfcFindOperator(e->name()) != nullptr ||
                     [&] { std::string t; return ladderapp::CfcIsConversionName(e->name(), t); }();
@@ -676,23 +726,17 @@ void CfcElementItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* ev)
                 }
             }
         }
-        const int slot = textSlotAt(ev->pos());
-        if (slot >= 0) {
-            emit m_scene->inlineEditRequested(this, slot);
-            ev->accept();
-            return;
-        }
     }
     QGraphicsObject::mouseDoubleClickEvent(ev);
 }
 
 // ============================ CfcWireItem ============================
 
-CfcWireItem::CfcWireItem(CfcScene* scene, long connectionId)
+CfcWireItem::CfcWireItem(CfcScene* scene, long connectionId, bool rebuildNow)
     : m_scene(scene), m_id(connectionId)
 {
     setFlag(ItemIsSelectable, true);
-    Rebuild();
+    if (rebuildNow) Rebuild();
 }
 
 void CfcWireItem::Rebuild()
@@ -700,10 +744,7 @@ void CfcWireItem::Rebuild()
     prepareGeometryChange();
     m_path = QPainterPath();
     if (!m_scene) return;
-    const CfcGraph g = m_scene->Graph();
-    const ladderapp::CfcConnection* c = nullptr;
-    for (const auto& cc : g.connections)
-        if (cc.id == m_id) { c = &cc; break; }
+    const ladderapp::CfcConnection* c = m_scene->connection(m_id);
     if (c == nullptr) return;
 
     const QPointF a = m_scene->pinAbsPos(c->sourcePinId);
@@ -807,18 +848,54 @@ CfcScene::CfcScene(QObject* parent) : QGraphicsScene(parent)
     setSceneRect(-40, -40, 1200, 800);
 }
 
+void CfcScene::InvalidateGraphIndex()
+{
+    m_graphIndexDirty = true;
+}
+
+void CfcScene::EnsureGraphIndex() const
+{
+    if (!m_graphIndexDirty) return;
+    m_graphIndexDirty = false;
+    m_elemIndex.clear();
+    m_pinIndex.clear();
+    m_connIndex.clear();
+    m_elemIndex.reserve(static_cast<int>(m_graph.items.size()));
+    for (size_t i = 0; i < m_graph.items.size(); ++i) {
+        const auto& e = m_graph.items[i];
+        m_elemIndex.insert(e.id, i);
+        for (int p = 0; p < static_cast<int>(e.inputs.size()); ++p)
+            m_pinIndex.insert(e.inputs[static_cast<size_t>(p)].id, PinIndexEntry{e.id, p, true});
+        for (int p = 0; p < static_cast<int>(e.outputs.size()); ++p)
+            m_pinIndex.insert(e.outputs[static_cast<size_t>(p)].id, PinIndexEntry{e.id, p, false});
+    }
+    m_connIndex.reserve(static_cast<int>(m_graph.connections.size()));
+    for (size_t i = 0; i < m_graph.connections.size(); ++i)
+        m_connIndex.insert(m_graph.connections[i].id, i);
+}
+
+const ladderapp::CfcConnection* CfcScene::connection(long id) const
+{
+    EnsureGraphIndex();
+    const auto it = m_connIndex.constFind(id);
+    if (it == m_connIndex.constEnd() || it.value() >= m_graph.connections.size()) return nullptr;
+    return &m_graph.connections[it.value()];
+}
+
 const CfcElement* CfcScene::element(long id) const
 {
-    for (const auto& e : m_graph.items)
-        if (e.id == id) return &e;
-    return nullptr;
+    EnsureGraphIndex();
+    const auto it = m_elemIndex.constFind(id);
+    if (it == m_elemIndex.constEnd() || it.value() >= m_graph.items.size()) return nullptr;
+    return &m_graph.items[it.value()];
 }
 
 CfcElement* CfcScene::elementMut(long id)
 {
-    for (auto& e : m_graph.items)
-        if (e.id == id) return &e;
-    return nullptr;
+    EnsureGraphIndex();
+    const auto it = m_elemIndex.constFind(id);
+    if (it == m_elemIndex.constEnd() || it.value() >= m_graph.items.size()) return nullptr;
+    return &m_graph.items[it.value()];
 }
 
 CfcElementItem* CfcScene::itemFor(long elementId) const
@@ -829,27 +906,20 @@ CfcElementItem* CfcScene::itemFor(long elementId) const
 
 long CfcScene::pinOwnerElement(long pinId) const
 {
-    std::map<long, CfcGraph::PinRef> pins;
-    std::map<long, const CfcConnection*> a, b;
-    m_graph.BuildIndex(pins, a, b);
-    auto it = pins.find(pinId);
-    if (it == pins.end()) return -1;
-    if (it->second.elementIndex < 0 ||
-        static_cast<size_t>(it->second.elementIndex) >= m_graph.items.size()) return -1;
-    return m_graph.items[it->second.elementIndex].id;
+    EnsureGraphIndex();
+    const auto it = m_pinIndex.constFind(pinId);
+    return it == m_pinIndex.constEnd() ? -1 : it.value().elementId;
 }
 
 QPointF CfcScene::pinAbsPos(long pinId) const
 {
-    std::map<long, CfcGraph::PinRef> pins;
-    std::map<long, const CfcConnection*> a, b;
-    m_graph.BuildIndex(pins, a, b);
-    auto it = pins.find(pinId);
-    if (it == pins.end()) return QPointF();
-    CfcElementItem* item = itemFor(m_graph.items[it->second.elementIndex].id);
+    EnsureGraphIndex();
+    const auto it = m_pinIndex.constFind(pinId);
+    if (it == m_pinIndex.constEnd()) return QPointF();
+    CfcElementItem* item = itemFor(it.value().elementId);
     if (item == nullptr) return QPointF();
-    const QPointF local = it->second.input ? item->inputPinPos(it->second.pinIndex)
-                                           : item->outputPinPos(it->second.pinIndex);
+    const QPointF local = it.value().input ? item->inputPinPos(it.value().pinIndex)
+                                           : item->outputPinPos(it.value().pinIndex);
     return item->mapToScene(local);
 }
 
@@ -903,9 +973,7 @@ std::vector<ladderapp::CfcRect> CfcScene::RouteObstaclesFor(
 std::vector<ladderapp::CfcPoint> CfcScene::RouteSingle(
     long connectionId, ladderapp::CfcRouteReport* report) const
 {
-    const ladderapp::CfcConnection* c = nullptr;
-    for (const auto& cc : m_graph.connections)
-        if (cc.id == connectionId) { c = &cc; break; }
+    const ladderapp::CfcConnection* c = connection(connectionId);
     if (c == nullptr) return {};
     const QPointF a = pinAbsPos(c->sourcePinId);
     const QPointF b = pinAbsPos(c->destPinId);
@@ -968,9 +1036,7 @@ void CfcScene::EnsureRouteCache() const
 
 std::vector<ladderapp::CfcPoint> CfcScene::RouteFor(long connectionId) const
 {
-    const ladderapp::CfcConnection* c = nullptr;
-    for (const auto& cc : m_graph.connections)
-        if (cc.id == connectionId) { c = &cc; break; }
+    const ladderapp::CfcConnection* c = connection(connectionId);
     if (c == nullptr) return {};
     // 存过路径（含控制点或锁定）就用存盘几何：用户摆好的样子不该被自动重算冲掉。
     // 存盘路径没有"绕行失败"一说（那是自动路由的事）—— 报告清零。
@@ -983,10 +1049,11 @@ std::vector<ladderapp::CfcPoint> CfcScene::RouteFor(long connectionId) const
     EnsureRouteCache();
     if (auto it = m_routeCache.find(connectionId); it != m_routeCache.end())
         return it->second;
-    // 没有同起点兄弟：单条路由（与原行为逐点一致）。
+    // 没有同起点兄弟：单条路由同样写入 m_routeCache，避免 paint()/WireAt() 每次重跑 A*。
     ladderapp::CfcRouteReport rep;
     const std::vector<ladderapp::CfcPoint> pts = RouteSingle(connectionId, &rep);
     m_routeReport[connectionId] = rep;
+    m_routeCache[connectionId] = pts;
     return pts;
 }
 
@@ -1114,38 +1181,51 @@ long CfcScene::WireAt(const QPointF& scenePt, double tol) const
     return best;
 }
 
-// ---- 干线结点（关节）：全图重算 + 按线分发 ----
-// joint 是派生显示属性（和自动路由一样每次重算），所以这里不读模型 paths 里的
-// joint 标志位，只用**当前实际折线**（含自动算出来的）重算一遍。
-void CfcScene::RefreshJoints()
+// ---- 干线结点（关节）：按 sourcePinId 分网重算 + 按线分发 ----
+// 不同网（不同 sourcePinId）的线在画布上正交交叉不是电气连接，不应画黑焊点。
+void CfcScene::RefreshJoints(bool invalidateCache)
 {
-    // 干路/折线可能刚被改过（控制点、线段拖动、元件移动）：分组路由缓存先置脏，
-    // 下面这次全图 RouteFor 会重建一次（之后各线命中缓存）。
-    InvalidateRouteCache();
+    if (invalidateCache) InvalidateRouteCache();
     std::vector<std::vector<ladderapp::CfcPoint>> all;
     std::vector<long> ids;
     all.reserve(m_wires.size());
     ids.reserve(m_wires.size());
+    std::map<long, std::vector<size_t>> byNet;
     for (const auto& kv : m_wires) {
+        const size_t idx = ids.size();
         ids.push_back(kv.first);
         all.push_back(RouteFor(kv.first));
+        const ladderapp::CfcConnection* c = connection(kv.first);
+        if (c != nullptr) byNet[c->sourcePinId].push_back(idx);
     }
-    m_jointPoints = ladderapp::CfcMarkJoints(all);
-    // 按线分发：只把落在自己折线上的 joint 点给该线（渲染与门都按线查）
-    for (size_t k = 0; k < ids.size(); ++k) {
-        std::vector<ladderapp::CfcPoint> onPath;
-        for (const auto& j : m_jointPoints) {
-            for (size_t i = 0; i + 1 < all[k].size(); ++i) {
-                const ladderapp::CfcPoint& a = all[k][i];
-                const ladderapp::CfcPoint& b = all[k][i + 1];
-                const bool on = (a.y == b.y && j.y == a.y &&
-                                 j.x >= std::min(a.x, b.x) && j.x <= std::max(a.x, b.x)) ||
-                                (a.x == b.x && j.x == a.x &&
-                                 j.y >= std::min(a.y, b.y) && j.y <= std::max(a.y, b.y));
-                if (on) { onPath.push_back(j); break; }
-            }
+    m_jointPoints.clear();
+    std::set<std::pair<int, int>> seenGlobal;
+    for (const auto& net : byNet) {
+        std::vector<std::vector<ladderapp::CfcPoint>> netPaths;
+        netPaths.reserve(net.second.size());
+        for (size_t k : net.second) netPaths.push_back(all[k]);
+        const std::vector<ladderapp::CfcPoint> netJoints =
+            ladderapp::CfcMarkJoints(netPaths);
+        for (const auto& j : netJoints) {
+            if (seenGlobal.insert({j.x, j.y}).second) m_jointPoints.push_back(j);
         }
-        if (auto it = m_wires.find(ids[k]); it != m_wires.end()) it->second->SetJoints(onPath);
+        // 按线分发：只把本网内落在自己折线上的 joint 点给该线
+        for (size_t k : net.second) {
+            std::vector<ladderapp::CfcPoint> onPath;
+            for (const auto& j : netJoints) {
+                for (size_t i = 0; i + 1 < all[k].size(); ++i) {
+                    const ladderapp::CfcPoint& a = all[k][i];
+                    const ladderapp::CfcPoint& b = all[k][i + 1];
+                    const bool on = (a.y == b.y && j.y == a.y &&
+                                     j.x >= std::min(a.x, b.x) && j.x <= std::max(a.x, b.x)) ||
+                                    (a.x == b.x && j.x == a.x &&
+                                     j.y >= std::min(a.y, b.y) && j.y <= std::max(a.y, b.y));
+                    if (on) { onPath.push_back(j); break; }
+                }
+            }
+            if (auto it = m_wires.find(ids[k]); it != m_wires.end())
+                it->second->SetJoints(onPath);
+        }
     }
 }
 
@@ -1490,13 +1570,14 @@ void CfcScene::RefreshFeedback()
     m_feedbackInputs.clear();
     m_feedbackWires.clear();
     const ladderapp::CfcOrderInfo info = ladderapp::CfcAnalyzeOrder(m_graph);
+    if (info.feedback.empty()) return;
+    std::map<long, CfcGraph::PinRef> pins;
+    std::map<long, const CfcConnection*> a, b;
+    m_graph.BuildIndex(pins, a, b);
     for (const auto& kv : info.feedback) {
         m_feedbackInputs.insert(kv.first);
         const CfcElement* e = element(kv.first.first);
         if (e == nullptr || static_cast<size_t>(kv.first.second) >= e->inputs.size()) continue;
-        std::map<long, CfcGraph::PinRef> pins;
-        std::map<long, const CfcConnection*> a, b;
-        m_graph.BuildIndex(pins, a, b);
         auto cit = b.find(e->inputs[kv.first.second].id);
         if (cit != b.end()) m_feedbackWires.insert(cit->second->id);
     }
@@ -1544,33 +1625,37 @@ void CfcScene::RebuildAll()
 {
     emit aboutToRebuild();
     m_dragPin = -1;
+    m_dragDeferredFlush = false;
+    InvalidateGraphIndex();
     InvalidateRouteCache();
     clear();
     m_items.clear();
     m_wires.clear();
+    m_wireLiveState.clear();
     for (const auto& e : m_graph.items) {
         auto* it = new CfcElementItem(this, e.id);
         addItem(it);
         m_items[e.id] = it;
     }
     for (const auto& c : m_graph.connections) {
-        auto* w = new CfcWireItem(this, c.id);
+        auto* w = new CfcWireItem(this, c.id, /*rebuildNow=*/false);
         addItem(w);
         m_wires[c.id] = w;
     }
     RefreshFeedback();
     for (auto& kv : m_wires) kv.second->Rebuild();
-    RefreshJoints();      // 干线结点跟着全图折线重算（派生显示属性）
+    RefreshJoints(/*invalidateCache=*/false);   // 复用刚填充好的路由缓存，避免重复全图路由
     RefreshPages();       // 可见性与越界标记随图重建
     ApplyOnlineMarks();   // 在线角标随图重建（同 m_undeclared 的重放理由）
 }
 
 void CfcScene::SyncWires()
 {
+    InvalidateGraphIndex();
     InvalidateRouteCache();
     RefreshFeedback();
     for (auto& kv : m_wires) kv.second->Rebuild();
-    RefreshJoints();
+    RefreshJoints(/*invalidateCache=*/false);
     update();
     emit graphChanged();
 }
@@ -1584,15 +1669,26 @@ void CfcScene::SyncWiresFor(long elementId)
     std::set<long> pins;
     for (const auto& p : e->inputs) pins.insert(p.id);
     for (const auto& p : e->outputs) pins.insert(p.id);
-    std::map<long, CfcGraph::PinRef> refs;
-    std::map<long, const CfcConnection*> a, b;
-    m_graph.BuildIndex(refs, a, b);
     for (const auto& c : m_graph.connections) {
         if (!pins.count(c.sourcePinId) && !pins.count(c.destPinId)) continue;
         auto it = m_wires.find(c.id);
         if (it != m_wires.end()) it->second->Rebuild();
     }
+    if (m_trackMoves) {
+        // 拖动期间延迟 RefreshJoints 与 graphChanged，松手时一次性合并执行
+        m_dragDeferredFlush = true;
+        return;
+    }
     RefreshJoints();      // 动的线可能正好压在别人的干路上，joint 集跟着变
+    emit graphChanged();
+}
+
+void CfcScene::FinishMoveDrag()
+{
+    if (!m_dragDeferredFlush) return;
+    m_dragDeferredFlush = false;
+    RefreshJoints();
+    update();
     emit graphChanged();
 }
 
@@ -1675,13 +1771,37 @@ bool CfcScene::Connect(long sourcePinId, long destPinId)
     const long de = pinOwnerElement(destPinId);
     if (se < 0 || de < 0) return false;
     if (se == de) return false;                 // 自环没有语义（对侧同样不接受）
+    // 方向：源必须是输出脚、目标必须是输入脚。画布拖线只从输出起手，但粘贴/脚本/
+    // 直连场景接口的路径不保证；反接的线既不会画出颜色也编不出语义，静默丢比
+    // "存了一条永远不算的线"好查。
+    {
+        const auto si = m_pinIndex.constFind(sourcePinId);
+        const auto di = m_pinIndex.constFind(destPinId);
+        if (si == m_pinIndex.constEnd() || di == m_pinIndex.constEnd()) return false;
+        if (si.value().input || !di.value().input) return false;
+    }
     // 一个输入脚只允许一条线：fan-in 在 CFC 里由构造不成（[CO]AbstractCFCElement.cs:202-294
-    // 的 GetInputConnection 取第一条），这里直接改成"重接"而不是留两条让编译挑
+    // 的 GetInputConnection 取第一条），这里直接改成"重接"而不是留两条让编译挑。
+    // 重接不是"再加一条"：旧连接要连同它的派生状态一起退场 —— 线图元、存盘折线、
+    // 在线流量标记。只 erase connections 会留下查不到模型的空线图元（Rebuild 把
+    // path 清空 ⇒ 不可见但永久留在 m_wires 里），每重接一次多一个。
     for (auto it = m_graph.connections.begin(); it != m_graph.connections.end(); ++it) {
-        if (it->destPinId == destPinId) {
-            m_graph.connections.erase(it);
-            break;
+        if (it->destPinId != destPinId) continue;
+        const long oldId = it->id;
+        m_graph.connections.erase(it);
+        if (auto wit = m_wires.find(oldId); wit != m_wires.end()) {
+            removeItem(wit->second);
+            delete wit->second;
+            m_wires.erase(wit);
         }
+        m_graph.paths.erase(
+            std::remove_if(m_graph.paths.begin(), m_graph.paths.end(),
+                           [oldId](const ladderapp::CfcRoutingPath& p) {
+                               return p.connectionId == oldId;
+                           }),
+            m_graph.paths.end());
+        m_wireLiveState.remove(oldId);
+        break;
     }
     ladderapp::CfcConnection c;
     c.id = m_graph.AllocId();
@@ -1719,9 +1839,24 @@ QVector<long> CfcScene::PasteSubGraph(const CfcGraph& sub, const QPointF& offset
 {
     QVector<long> newIds;
     if (sub.items.empty()) return newIds;
-    std::map<long, long> idMap, pinMap, textMap;
+    std::map<long, long> idMap, pinMap, textMap, groupMap;
+    long maxGid = 0;
+    std::set<std::string> takenInst;
+    auto lowerStr = [](const std::string& s) {
+        std::string r = s;
+        for (char& ch : r)
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return r;
+    };
+    for (const auto& ex : m_graph.items) {
+        if (ex.groupId > maxGid) maxGid = ex.groupId;
+        if (ex.kind == cfc::Box && !ex.instance().empty())
+            takenInst.insert(lowerStr(ex.instance()));
+    }
     for (const auto& e : sub.items) {
         idMap[e.id] = m_graph.AllocId();
+        if (e.groupId > 0 && groupMap.find(e.groupId) == groupMap.end())
+            groupMap[e.groupId] = ++maxGid;
         for (const auto& p : e.inputs) pinMap[p.id] = m_graph.AllocId();
         for (const auto& p : e.outputs) pinMap[p.id] = m_graph.AllocId();
         for (const auto& t : e.texts) textMap[t.id] = m_graph.AllocId();
@@ -1731,11 +1866,29 @@ QVector<long> CfcScene::PasteSubGraph(const CfcGraph& sub, const QPointF& offset
         e.id = idMap[src.id];
         e.x += offset.x();
         e.y += offset.y();
+        if (e.groupId > 0) {
+            auto gi = groupMap.find(e.groupId);
+            if (gi != groupMap.end()) e.groupId = gi->second;
+        }
         // 粘出来的元件落在当前页（页元件自身例外：它自己就是页）
         if (e.kind != cfc::Page && m_currentPage > 0) e.pageId = m_currentPage;
         for (auto& p : e.inputs) { auto i = pinMap.find(p.id); if (i != pinMap.end()) p.id = i->second; }
         for (auto& p : e.outputs) { auto i = pinMap.find(p.id); if (i != pinMap.end()) p.id = i->second; }
         for (auto& t : e.texts) { auto i = textMap.find(t.id); if (i != textMap.end()) t.id = i->second; }
+        // 参数与准备参数重分配唯一 ID，避免与源盒碰撞
+        for (auto& pp : e.parameters) pp.id = m_graph.AllocId();
+        for (auto& pp : e.preparedParameters) pp.id = m_graph.AllocId();
+        // 实例盒唯一化实例名（大小写不敏感去重）
+        if (e.kind == cfc::Box && !e.instance().empty()) {
+            const std::string base = e.instance();
+            std::string cand = base;
+            int suffix = 1;
+            while (takenInst.count(lowerStr(cand)) != 0 && suffix < 10000) {
+                cand = base + std::to_string(suffix++);
+            }
+            if (cand != base) e.setInstance(cand);
+            takenInst.insert(lowerStr(cand));
+        }
         m_graph.items.push_back(e);
         newIds.push_back(e.id);
     }
@@ -1760,14 +1913,19 @@ QVector<long> CfcScene::PasteSubGraph(const CfcGraph& sub, const QPointF& offset
 void CfcScene::SetText(long elementId, int slot, const QString& text)
 {
     CfcElement* e = elementMut(elementId);
-    if (e == nullptr || slot < 0 || static_cast<size_t>(slot) >= e->texts.size()) return;
+    if (e == nullptr || slot < 0) return;
+    e->EnsureTextSlots();
+    for (auto& t : e->texts) if (t.id < 0) t.id = m_graph.AllocId();
+    if (static_cast<size_t>(slot) >= e->texts.size()) return;
     e->texts[slot].text = text.toStdString();
     // 提交后按新内容重算尺寸与连线（块名变长会把框撑宽，端点跟着走）
     if (auto* it = itemFor(elementId)) it->RefreshGeometry();
     // 名字闸门问在 CfcEditor::CommitInlineEdit 里、落图之前那一次；这里不重复把关，
     // 否则宿主的"就地声明"对话框会弹两遍（与 FBD 的分工一致）
+    InvalidateRouteCache();
     RefreshFeedback();
     for (auto& kv : m_wires) kv.second->Rebuild();
+    RefreshJoints(/*invalidateCache=*/false);
     for (auto& kv : m_items) kv.second->update();
     emit graphChanged();
 }
@@ -1798,13 +1956,10 @@ void CfcScene::RemovePin(long elementId, bool input, int index)
     if (e == nullptr || index < 0) return;
     const std::vector<ladderapp::CfcPin>& v = input ? e->inputs : e->outputs;
     if (static_cast<size_t>(index) >= v.size()) return;
-    const long pid = v[index].id;
     if (input) e->RemoveInput(static_cast<size_t>(index));
     else e->RemoveOutput(static_cast<size_t>(index));
-    std::vector<ladderapp::CfcConnection> keep;
-    for (const auto& c : m_graph.connections)
-        if (c.sourcePinId != pid && c.destPinId != pid) keep.push_back(c);
-    m_graph.connections = keep;
+    // 同步剪除悬空连线与对应 routing paths
+    ladderapp::CfcPruneConnections(m_graph);
     RebuildAll();
     emit graphChanged();
 }
@@ -2000,9 +2155,29 @@ void CfcScene::ApplyOnlineMarks()
 
 void CfcScene::SetLiveValues(const std::map<std::string, std::string>& lowerText)
 {
-    m_liveText = LoweredKeys(lowerText);
-    ApplyOnlineMarks();
-    for (auto& kv : m_wires) kv.second->update();   // 连线按流量着色也跟着刷
+    const std::map<std::string, std::string> nextLive = LoweredKeys(lowerText);
+    if (nextLive == m_liveText) return;
+    m_liveText = nextLive;
+    for (auto& kv : m_items) {
+        CfcElementItem* it = kv.second;
+        const CfcElement* e = element(kv.first);
+        if (it == nullptr || e == nullptr) continue;
+        const std::string k = OperandNameOf(*e).toLower().toStdString();
+        const auto li = m_liveText.find(k);
+        // CfcElementItem::setLive 内部已判等，仅值变化的元件才触发 update()
+        it->setLive(k.empty() || li == m_liveText.end()
+                        ? QString()
+                        : QString::fromStdString(li->second));
+    }
+    for (auto& kv : m_wires) {
+        bool hot = false;
+        const int state = WireLiveHot(kv.first, hot) ? (hot ? 1 : 0) : -1;
+        const auto prev = m_wireLiveState.constFind(kv.first);
+        if (prev == m_wireLiveState.constEnd() || prev.value() != state) {
+            m_wireLiveState.insert(kv.first, state);
+            kv.second->update();   // 仅流量状态发生变化的导线才重绘
+        }
+    }
 }
 
 void CfcScene::SetForceMarks(const std::map<std::string, std::string>& forced,
@@ -2042,6 +2217,16 @@ bool CfcScene::ToggleBreakpointOnSelected(QString* why)
         if (why != nullptr) *why = QObject::tr("先在画布上选中元件");
         return false;
     }
+    for (long id : sel) {
+        const CfcElement* e = element(id);
+        if (e == nullptr) continue;
+        // 注释 / 页 / 连接标号纯属非执行装饰或别名，不产生指令，不允许下断点
+        if (e->kind == cfc::Page || e->kind == cfc::Comment ||
+            e->kind == cfc::SourceMark || e->kind == cfc::SinkMark) {
+            if (why != nullptr) *why = QObject::tr("注释、页或连接标号不产生指令，无法设置断点");
+            return false;
+        }
+    }
     const auto it0 = m_breakpoints.find(sel.front());
     const int cur = it0 == m_breakpoints.end() ? 0 : it0->second;
     const int next = cur == 0 ? 1 : (cur == 1 ? 2 : 0);
@@ -2065,9 +2250,7 @@ void CfcScene::ClearBreakpoints()
 // 让画布落回中性色，不猜。
 bool CfcScene::WireLiveHot(long connectionId, bool& hot) const
 {
-    const CfcConnection* c = nullptr;
-    for (const auto& cc : m_graph.connections)
-        if (cc.id == connectionId) { c = &cc; break; }
+    const CfcConnection* c = connection(connectionId);
     if (c == nullptr) return false;
     const CfcElement* src = element(pinOwnerElement(c->sourcePinId));
     if (src == nullptr) return false;
@@ -2226,27 +2409,32 @@ void CfcScene::SetCurrentPage(long pageId) {
     ApplyPageVisibility();
 }
 
-void CfcScene::MovePage(long pageId, int delta) {
+bool CfcScene::MovePage(long pageId, int delta) {
     CfcGraph g = m_graph;
-    if (!ladderapp::CfcMovePage(g, pageId, delta)) return;
+    if (!ladderapp::CfcMovePage(g, pageId, delta)) return false;
     m_graph = g;
     RebuildAll();
     emit graphChanged();
+    return true;
 }
 
-void CfcScene::SetElementPage(long elementId, long pageId) {
+bool CfcScene::SetElementPage(long elementId, long pageId) {
     CfcElement* e = elementMut(elementId);
-    if (e == nullptr || e->kind == cfc::Page) return;
+    if (e == nullptr || e->kind == cfc::Page || e->pageId == pageId) return false;
     e->pageId = pageId;
     RefreshPages();
     emit graphChanged();
+    return true;
 }
 
-void CfcScene::MoveSelectedToPage(long pageId) {
+bool CfcScene::MoveSelectedToPage(long pageId) {
     QVector<long> ids;
     for (auto* it : selectedItems())
         if (auto* e = dynamic_cast<CfcElementItem*>(it)) ids.push_back(e->elementId());
-    for (long id : ids) SetElementPage(id, pageId);
+    bool changed = false;
+    for (long id : ids)
+        if (SetElementPage(id, pageId)) changed = true;
+    return changed;
 }
 
 bool CfcScene::JumpToMarkNeighbor(long elementId, std::string& why) {
@@ -2277,6 +2465,8 @@ public:
         setDragMode(QGraphicsView::RubberBandDrag);
         setTransformationAnchor(AnchorUnderMouse);
         setBackgroundBrush(Canvas::Color(Canvas::Fbd, Canvas::FbdBg));
+        setCacheMode(QGraphicsView::CacheBackground);
+        setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
         setAcceptDrops(true);   // 工具箱拖放落点（cfc: 载荷）
     }
 
@@ -2318,9 +2508,10 @@ protected:
             if (w >= 0) {
                 const int cp = m_scene->ControlPointAt(w, sp, 8.0);
                 if (cp >= 0) {
-                    if (m_editor != nullptr) m_editor->PushUndoSnapshot();
+                    // 等鼠标真正移动后再压撤销快照，避免单击控制点留下空撤销步
                     m_cpConn = w;
                     m_cpIndex = cp;
+                    m_cpMoved = false;
                     ev->accept();
                     return;
                 }
@@ -2349,13 +2540,19 @@ protected:
             }
         }
         // 拖动记账起点：只在真正交由基类拖动图元时开启，避免早退分支泄漏跟踪状态
-        if (!locked && ev->button() == Qt::LeftButton && m_scene != nullptr)
+        if (!locked && ev->button() == Qt::LeftButton && m_scene != nullptr) {
             m_scene->BeginMoveTracking();
+            if (m_editor != nullptr) m_editor->CacheMoveSnapshot();
+        }
         QGraphicsView::mousePressEvent(ev);
     }
     void mouseMoveEvent(QMouseEvent* ev) override
     {
         if (m_cpConn >= 0 && m_scene != nullptr) {
+            if (!m_cpMoved) {
+                if (m_editor != nullptr) m_editor->PushUndoSnapshot();
+                m_cpMoved = true;
+            }
             m_scene->MoveControlPointOn(m_cpConn, m_cpIndex, mapToScene(ev->pos()));
             ev->accept();
             return;
@@ -2393,6 +2590,7 @@ protected:
         if (m_cpConn >= 0) {
             m_cpConn = -1;
             m_cpIndex = -1;
+            m_cpMoved = false;
             ev->accept();
             return;
         }
@@ -2416,17 +2614,28 @@ protected:
                 const int in = it->inputPinAt(it->mapFromScene(sp));
                 const CfcElement* e = m_scene->element(it->elementId());
                 if (in >= 0 && e != nullptr && static_cast<size_t>(in) < e->inputs.size()) {
-                    m_scene->Connect(m_scene->dragSourcePin(), e->inputs[in].id);
+                    // 走编辑器入口（不是 scene->Connect）：连线要进撤销栈。挂到
+                    // 已占用输入脚 = 重接，同样算一步改图。
+                    if (m_editor != nullptr)
+                        m_editor->ConnectPins(m_scene->dragSourcePin(), e->inputs[in].id);
+                    else
+                        m_scene->Connect(m_scene->dragSourcePin(), e->inputs[in].id);
                     break;
                 }
             }
             m_scene->EndPinDrag();
         }
         QGraphicsView::mouseReleaseEvent(ev);
-        // 松手收尾：拖动跟踪期间动过的元件，按"贴合引脚自动连"补线（开关关则无操作）。
+        // 松手收尾：合并拖动期间延迟的 RefreshJoints/graphChanged，确实移动时压撤销栈并按"贴合引脚自动连"补线。
         if (ev->button() == Qt::LeftButton && m_scene != nullptr && m_editor != nullptr) {
             const QVector<long> moved = m_scene->TakeMovedIds();
-            if (!moved.isEmpty()) m_editor->AutoConnectAfterDrag(moved);
+            m_scene->FinishMoveDrag();
+            if (!moved.isEmpty()) {
+                m_editor->CommitMoveUndoSnapshot();
+                m_editor->AutoConnectAfterDrag(moved);
+            } else {
+                m_editor->ClearMoveSnapshot();
+            }
         }
     }
     // 双击连线 = 在那一点插一个控制点（CODESYS 的路由控制点就是双击连线加的）。
@@ -2523,6 +2732,7 @@ private:
     CfcEditor* m_editor;
     long m_cpConn = -1;    // 正在拖的控制点所属连线（-1 = 没在拖）
     int m_cpIndex = -1;
+    bool m_cpMoved = false;
     // 线段拖动（对侧 MoveConnectionLineAction）：按下落在可拖段上即抓住该段，
     // 位移超阈值才算"拖过"（否则松手时按点击处理 = 选中这条线）。
     long m_segConn = -1;
@@ -3057,6 +3267,7 @@ bool CfcEditor::EditParameters()
     e->parameters = dlg.Parameters();
     e->preparedParameters = dlg.Prepared();
     if (CfcElementItem* it = m_scene->itemFor(e->id)) it->RefreshGeometry();
+    emit contentChanged();
     return true;
 }
 
@@ -3252,6 +3463,27 @@ static CfcGraph SnapshotToGraph(const QByteArray& ba)
     return g;
 }
 
+void CfcEditor::CacheMoveSnapshot()
+{
+    if (m_scene == nullptr) return;
+    const std::string s = ladderapp::CfcToJson(m_scene->Graph()).dump();
+    m_preMoveSnap.assign(s.begin(), s.end());
+}
+
+void CfcEditor::CommitMoveUndoSnapshot()
+{
+    if (m_preMoveSnap.isEmpty()) return;
+    m_undo.push_back(m_preMoveSnap);
+    if (m_undo.size() > 50) m_undo.erase(m_undo.begin());
+    m_redo.clear();
+    m_preMoveSnap.clear();
+}
+
+void CfcEditor::ClearMoveSnapshot()
+{
+    m_preMoveSnap.clear();
+}
+
 void CfcEditor::Undo()
 {
     if (m_editLocked || m_undo.empty()) return;
@@ -3262,6 +3494,7 @@ void CfcEditor::Undo()
     m_redo.push_back(cur);
     m_scene->LoadGraph(SnapshotToGraph(m_undo.back()));
     m_undo.pop_back();
+    emit contentChanged();
 }
 
 void CfcEditor::Redo()
@@ -3274,6 +3507,7 @@ void CfcEditor::Redo()
     m_undo.push_back(cur);
     m_scene->LoadGraph(SnapshotToGraph(m_redo.back()));
     m_redo.pop_back();
+    emit contentChanged();
 }
 
 void CfcEditor::DeleteSelected()
@@ -3312,6 +3546,22 @@ int CfcEditor::AutoConnectAfterDrag(const QVector<long>& movedIds)
     if (m_undo.size() > 50) m_undo.erase(m_undo.begin());
     m_redo.clear();
     return n;
+}
+
+// 画布拖线松手：与 AutoConnectAfterDrag 同一顺序（先试后落，失败不留空撤销步）。
+// 这条路径原来绕过 CfcEditor 直接调 CfcScene::Connect，于是拖出来的线一次都撤不掉。
+bool CfcEditor::ConnectPins(long sourcePinId, long destPinId)
+{
+    if (m_editLocked) return false;
+    const CfcGraph before = m_scene->Graph();
+    if (!m_scene->Connect(sourcePinId, destPinId)) return false;
+    QByteArray ba;
+    const std::string s = ladderapp::CfcToJson(before).dump();
+    ba.assign(s.begin(), s.end());
+    m_undo.push_back(ba);
+    if (m_undo.size() > 50) m_undo.erase(m_undo.begin());
+    m_redo.clear();
+    return true;
 }
 
 void CfcEditor::CopySelection()
@@ -3517,7 +3767,16 @@ void CfcEditor::CommitInlineEdit()
     if (e != nullptr && slot >= 0 && static_cast<size_t>(slot) < e->texts.size() &&
         QString::fromStdString(e->texts[slot].text) == text)
         return;
-    if (!m_scene->ApproveName(text, this)) return;   // 宿主闸门不收就不落图
+    // 符号闸门只对 Input/Output 的名称槽且输入为简单标识符（非字面量/复合表达式）时触发
+    const QString trimmed = text.trimmed();
+    const bool needGate =
+        e != nullptr &&
+        (e->kind == ladderapp::cfc::Input || e->kind == ladderapp::cfc::Output) &&
+        slot == static_cast<int>(NameSlotOf(*e)) &&
+        !WritableOperandName(trimmed).isEmpty() &&
+        trimmed.compare(QLatin1String("TRUE"), Qt::CaseInsensitive) != 0 &&
+        trimmed.compare(QLatin1String("FALSE"), Qt::CaseInsensitive) != 0;
+    if (needGate && !m_scene->ApproveName(trimmed, this)) return;   // 宿主闸门不收就不落图
     PushUndoSnapshot();
     m_scene->SetText(id, slot, text);
 }
@@ -3612,19 +3871,25 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
             QAction* a = pageMenu->addAction(tr("切到页 %1").arg(nm));
             connect(a, &QAction::triggered, this, [this, pid] { m_scene->SetCurrentPage(pid); });
             QAction* up = pageMenu->addAction(tr("页 %1 前移").arg(nm));
+            up->setEnabled(!m_editLocked);
             connect(up, &QAction::triggered, this, [this, pid] {
+                if (m_editLocked) return;
                 PushUndoSnapshot();
-                m_scene->MovePage(pid, -1);
+                if (!m_scene->MovePage(pid, -1)) m_undo.pop_back();
             });
             QAction* dn = pageMenu->addAction(tr("页 %1 后移").arg(nm));
+            dn->setEnabled(!m_editLocked);
             connect(dn, &QAction::triggered, this, [this, pid] {
+                if (m_editLocked) return;
                 PushUndoSnapshot();
-                m_scene->MovePage(pid, 1);
+                if (!m_scene->MovePage(pid, 1)) m_undo.pop_back();
             });
             QAction* mv = pageMenu->addAction(tr("选中的元件归入页 %1").arg(nm));
+            mv->setEnabled(!m_editLocked);
             connect(mv, &QAction::triggered, this, [this, pid] {
+                if (m_editLocked) return;
                 PushUndoSnapshot();
-                m_scene->MoveSelectedToPage(pid);
+                if (!m_scene->MoveSelectedToPage(pid)) m_undo.pop_back();
             });
         }
     }
@@ -3636,6 +3901,7 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
         CfcGraph g = m_scene->Graph();
         ladderapp::CfcOrderByTopology(g);
         m_scene->LoadGraph(g);
+        emit contentChanged();
     });
     // 执行次序三命令的另两条（对侧 OrderByTopologyCommand 是选中域整理、
     // SetExecutionOrderCommand 是手动钉第 N 位；上面那条整图重排顶的是 OrderByDataFlow
@@ -3796,6 +4062,21 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
             }
             // 调用种类（对侧 SetKindOfCallCommand）：画不出 FB 实例调用/函数调用就是这条没入口
             if (he->kind == ladderapp::cfc::Box) {
+                QAction* renInst = menu.addAction(tr("重命名实例…"));
+                connect(renInst, &QAction::triggered, this, [this, hid] {
+                    if (m_editLocked) return;
+                    const CfcElement* curE = m_scene->element(hid);
+                    if (curE == nullptr) return;
+                    bool ok = false;
+                    const QString curInst = QString::fromStdString(curE->instance());
+                    const QString nextInst = QInputDialog::getText(
+                        this, tr("重命名实例"), tr("实例名："), QLineEdit::Normal, curInst, &ok);
+                    if (!ok) return;
+                    const QString trimmedInst = nextInst.trimmed();
+                    if (trimmedInst == curInst) return;
+                    PushUndoSnapshot();
+                    m_scene->SetText(hid, static_cast<int>(NameSlotOf(*curE) + 1), trimmedInst);
+                });
                 QMenu* call = menu.addMenu(tr("调用种类"));
                 struct { const char* label; int v; } kCalls[] = {
                     {"运算符/函数式", ladderapp::cfc::KocOperator},

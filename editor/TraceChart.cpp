@@ -6,6 +6,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QResizeEvent>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -72,6 +73,46 @@ TraceChart::TraceChart(QWidget* parent) : QWidget(parent) {
     setAutoFillBackground(false);
 }
 
+void TraceChart::SetSeriesWithTrigger(const QStringList& names,
+                                      const QVector<QVector<double>>& cols,
+                                      const QVector<qint64>& timesUs,
+                                      qint64 triggerUs, bool hasTrigger) {
+    long long anchor[2] = {0, 0};
+    bool had[2] = {false, false};
+    for (int i = 0; i < 2; ++i) {
+        if (m_cursors && m_idx[i] >= 0 && m_idx[i] < static_cast<int>(m_times.size())) {
+            anchor[i] = m_times[m_idx[i]];
+            had[i] = true;
+        }
+    }
+
+    m_names = names;
+    m_cols.clear();
+    m_cols.reserve(static_cast<std::size_t>(cols.size()));
+    for (const QVector<double>& c : cols) m_cols.emplace_back(c.begin(), c.end());
+    m_times.assign(timesUs.begin(), timesUs.end());
+
+    if (m_cursors) {
+        if (had[0] && had[1]) {
+            m_idx[0] = ladderapp::editor::NearestTraceSample(m_times, anchor[0]);
+            m_idx[1] = ladderapp::editor::NearestTraceSample(m_times, anchor[1]);
+        } else {
+            PlaceCursorsByDefault();
+        }
+    } else {
+        m_idx[0] = m_idx[1] = -1;
+    }
+
+    const bool has = hasTrigger && triggerUs >= 0 && !m_times.empty();
+    m_hasTrigger = has;
+    m_triggerUs = has ? triggerUs : -1;
+    m_triggerIdx = has ? ladderapp::editor::NearestTraceSample(m_times, m_triggerUs) : -1;
+
+    if (m_viewValid) ClampViewToData();
+    InvalidateStats();
+    update();
+}
+
 void TraceChart::SetSeries(const QStringList& names,
                            const QVector<QVector<double>>& cols,
                            const QVector<qint64>& timesUs) {
@@ -109,6 +150,7 @@ void TraceChart::SetSeries(const QStringList& names,
     // A zoomed window is also anchored in absolute time; keep it inside the new data
     // (or fall back to the full window when the data no longer covers it).
     if (m_viewValid) ClampViewToData();
+    InvalidateStats();
     update();
 }
 
@@ -124,6 +166,7 @@ void TraceChart::Clear() {
     m_viewStartUs = m_viewEndUs = 0;
     m_viewValid = false;
     m_panning = false;
+    InvalidateStats();
     update();
 }
 
@@ -183,21 +226,70 @@ ladderapp::editor::TraceMeasure TraceChart::Measure() const {
 
 QSize TraceChart::sizeHint() const { return QSize(560, 220); }
 
+void TraceChart::InvalidateStats() {
+    m_statsDirty = true;
+    m_plotRectDirty = true;
+}
+
+void TraceChart::InvalidateLayout() {
+    m_plotRectDirty = true;
+}
+
+void TraceChart::EnsureChannelStats() const {
+    if (!m_statsDirty) return;
+    m_statsDirty = false;
+    m_plotRectDirty = true;
+    VisibleIndices(&m_cachedVisLo, &m_cachedVisHi);
+    const int count = std::max(static_cast<int>(m_names.size()),
+                               static_cast<int>(m_cols.size()));
+    m_channelStats.assign(static_cast<std::size_t>(count), ChannelStats{});
+    for (int i = 0; i < count; ++i) {
+        ChannelStats& st = m_channelStats[static_cast<std::size_t>(i)];
+        if (i >= static_cast<int>(m_cols.size())) continue;
+        const std::vector<double>& v = m_cols[static_cast<std::size_t>(i)];
+        if (v.empty() || m_cachedVisHi < m_cachedVisLo) continue;
+        const int first = std::clamp(m_cachedVisLo, 0, static_cast<int>(v.size()) - 1);
+        const int last = std::clamp(m_cachedVisHi, 0, static_cast<int>(v.size()) - 1);
+        double lo = 0.0, hi = 0.0;
+        bool any = false;
+        for (int k = first; k <= last; ++k) {
+            const double x = v[static_cast<std::size_t>(k)];
+            if (std::isnan(x)) continue;
+            if (!any) {
+                lo = hi = x;
+                any = true;
+            } else {
+                if (x < lo) lo = x;
+                if (x > hi) hi = x;
+            }
+        }
+        if (any) {
+            st.valid = true;
+            st.lo = lo;
+            st.hi = hi;
+            st.text = QStringLiteral("%1 ~ %2").arg(lo, 0, 'g', 6).arg(hi, 0, 'g', 6);
+        }
+    }
+}
+
+void TraceChart::resizeEvent(QResizeEvent* e) {
+    InvalidateLayout();
+    QWidget::resizeEvent(e);
+}
+
 QRectF TraceChart::PlotRect() const {
+    EnsureChannelStats();
+    if (!m_plotRectDirty && m_cachedPlotSize == size()) return m_cachedPlotRect;
     const QRectF full = rect().adjusted(0.5, 0.5, -0.5, -0.5);
     const QFontMetrics fm(font());
-    int visLo = 0;
-    int visHi = -1;
-    VisibleIndices(&visLo, &visHi);
 
     qreal legendY = full.top() + 4;
     qreal legendX = full.left() + 8;
     for (int i = 0; i < m_names.size(); ++i) {
-        const std::vector<double>& v =
-            i < static_cast<int>(m_cols.size()) ? m_cols[static_cast<std::size_t>(i)]
-                                                : kEmptyColumn;
-        const QString item =
-            QStringLiteral("%1  %2").arg(m_names[i], MinMaxText(v, visLo, visHi));
+        const QString& mm = i < static_cast<int>(m_channelStats.size())
+                                ? m_channelStats[static_cast<std::size_t>(i)].text
+                                : QStringLiteral("—");
+        const QString item = QStringLiteral("%1  %2").arg(m_names[i], mm);
         const int w = fm.horizontalAdvance(item) + 28;
         if (legendX + w > full.right() - 8) {
             legendX = full.left() + 8;
@@ -206,8 +298,11 @@ QRectF TraceChart::PlotRect() const {
         legendX += w;
     }
     const qreal plotTop = legendY + fm.height() + 6;
-    return QRectF(full.left() + 8, plotTop, full.width() - 16,
-                  full.bottom() - plotTop - 6);
+    m_cachedPlotRect = QRectF(full.left() + 8, plotTop, full.width() - 16,
+                              full.bottom() - plotTop - 6);
+    m_cachedPlotSize = size();
+    m_plotRectDirty = false;
+    return m_cachedPlotRect;
 }
 
 bool TraceChart::ViewRange(qint64* t0, qint64* t1) const {
@@ -283,6 +378,7 @@ void TraceChart::SetViewRange(qint64 startUs, qint64 endUs) {
     m_viewStartUs = startUs;
     m_viewEndUs = endUs;
     m_viewValid = true;
+    InvalidateStats();
     emit viewChanged();
     update();
 }
@@ -292,6 +388,7 @@ void TraceChart::ResetView() {
     m_viewStartUs = m_viewEndUs = 0;
     m_viewValid = false;
     m_panning = false;
+    InvalidateStats();
     if (was) emit viewChanged();
     update();
 }
@@ -323,6 +420,7 @@ void TraceChart::ZoomAt(double factor, qreal x) {
     m_viewStartUs = start;
     m_viewEndUs = start + newSpan;
     m_viewValid = true;
+    InvalidateStats();
     emit viewChanged();
     update();
 }
@@ -342,6 +440,7 @@ void TraceChart::ShiftView(qint64 deltaUs) {
     if (start == m_viewStartUs) return;
     m_viewStartUs = start;
     m_viewEndUs = start + span;
+    InvalidateStats();
     emit viewChanged();
     update();
 }
@@ -411,19 +510,18 @@ void TraceChart::paintEvent(QPaintEvent*) {
 
     const QFontMetrics fm(font());
     const int sampleCount = static_cast<int>(m_times.size());
-    int visLo = 0;
-    int visHi = -1;
-    VisibleIndices(&visLo, &visHi);
+    EnsureChannelStats();
+    const int visLo = m_cachedVisLo;
+    const int visHi = m_cachedVisHi;
 
-    // ---- Legend (top row, wraps as needed; min/max follow the visible window) ----
+    // ---- Legend (top row, wraps as needed; min/max follow cached visible-window stats) ----
     qreal legendY = full.top() + 4;
     qreal legendX = full.left() + 8;
     for (int i = 0; i < m_names.size(); ++i) {
-        const std::vector<double>& v =
-            i < static_cast<int>(m_cols.size()) ? m_cols[static_cast<std::size_t>(i)]
-                                                : kEmptyColumn;
-        const QString item =
-            QStringLiteral("%1  %2").arg(m_names[i], MinMaxText(v, visLo, visHi));
+        const QString& mm = i < static_cast<int>(m_channelStats.size())
+                                ? m_channelStats[static_cast<std::size_t>(i)].text
+                                : QStringLiteral("—");
+        const QString item = QStringLiteral("%1  %2").arg(m_names[i], mm);
         const int w = fm.horizontalAdvance(item) + 28;
         if (legendX + w > full.right() - 8) {
             legendX = full.left() + 8;
@@ -467,44 +565,97 @@ void TraceChart::paintEvent(QPaintEvent*) {
         return plot.left() + std::clamp(f, 0.0, 1.0) * plot.width();
     };
 
+    const int plotPxW = std::max(1, static_cast<int>(std::ceil(plot.width())));
+    const int visCount = visHi >= visLo ? (visHi - visLo + 1) : 0;
+    const bool downsample = visCount > 2 * plotPxW;
+
     for (int ch = 0; ch < static_cast<int>(m_cols.size()); ++ch) {
+        if (ch >= static_cast<int>(m_channelStats.size())) continue;
+        const ChannelStats& st = m_channelStats[static_cast<std::size_t>(ch)];
+        if (!st.valid) continue;
         const std::vector<double>& v = m_cols[static_cast<std::size_t>(ch)];
-        // Per-channel scaling follows the *visible* samples: a zoomed view should use
-        // the range you are looking at, not the range of the whole rolling buffer.
-        double lo = 0.0, hi = 0.0;
-        bool any = false;
-        for (int i = visLo; i <= visHi && i < static_cast<int>(v.size()); ++i) {
-            const double x = v[static_cast<std::size_t>(i)];
-            if (std::isnan(x)) continue;
-            if (!any) {
-                lo = hi = x;
-                any = true;
-            } else {
-                lo = x < lo ? x : lo;
-                hi = x > hi ? x : hi;
-            }
-        }
-        if (!any) continue;
-        const double span = hi - lo;
+        const double lo = st.lo;
+        const double span = st.hi - st.lo;
+        auto yFor = [&](double val) -> qreal {
+            const qreal norm = span == 0.0 ? 0.5 : (val - lo) / span;
+            return plot.bottom() - norm * plot.height();
+        };
 
         QPainterPath path;
         bool penDown = false;
-        for (int i = visLo; i <= visHi && i < static_cast<int>(v.size()); ++i) {
-            if (std::isnan(v[static_cast<std::size_t>(i)])) {
-                penDown = false;   // gap: break the curve instead of drawing a fake line
-                continue;
+        const int endIdx = std::min(visHi, static_cast<int>(v.size()) - 1);
+        if (!downsample) {
+            for (int i = visLo; i <= endIdx; ++i) {
+                const double val = v[static_cast<std::size_t>(i)];
+                if (std::isnan(val)) {
+                    penDown = false;   // gap: break the curve instead of drawing a fake line
+                    continue;
+                }
+                const QPointF pt(xFor(i), yFor(val));
+                if (!penDown) {
+                    path.moveTo(pt);
+                    penDown = true;
+                } else {
+                    path.lineTo(pt);
+                }
             }
-            // span == 0 (a constant signal) is drawn on the mid line: a constant really is
-            // a flat line, and pinning it to top or bottom would look like it is moving.
-            const double val = v[static_cast<std::size_t>(i)];
-            const qreal norm = span == 0.0 ? 0.5 : (val - lo) / span;
-            const QPointF pt(xFor(i), plot.bottom() - norm * plot.height());
-            if (!penDown) {
-                path.moveTo(pt);
-                penDown = true;
-            } else {
-                path.lineTo(pt);
+        } else {
+            // 可见样本数 > 2 * plot.width()：按像素列做 Min-Max 包络降采样，保留峰谷与 NaN 断点
+            int curCol = -1;
+            double bFirst = 0.0, bMin = 0.0, bMax = 0.0, bLast = 0.0;
+            int bMinIdx = -1, bMaxIdx = -1, bCount = 0;
+            auto emitPt = [&](qreal px, double val) {
+                const QPointF pt(px, yFor(val));
+                if (!penDown) {
+                    path.moveTo(pt);
+                    penDown = true;
+                } else {
+                    path.lineTo(pt);
+                }
+            };
+            auto flushBucket = [&]() {
+                if (bCount <= 0) return;
+                const qreal px = std::clamp(plot.left() + curCol + 0.5, plot.left(), plot.right());
+                if (bCount == 1) {
+                    emitPt(px, bFirst);
+                } else {
+                    emitPt(px, bFirst);
+                    if (bMinIdx <= bMaxIdx) {
+                        if (bMin != bFirst) emitPt(px, bMin);
+                        if (bMax != bMin) emitPt(px, bMax);
+                    } else {
+                        if (bMax != bFirst) emitPt(px, bMax);
+                        if (bMin != bMax) emitPt(px, bMin);
+                    }
+                    if (bLast != (bMinIdx <= bMaxIdx ? bMax : bMin))
+                        emitPt(px, bLast);
+                }
+                bCount = 0;
+                curCol = -1;
+            };
+            for (int i = visLo; i <= endIdx; ++i) {
+                const double val = v[static_cast<std::size_t>(i)];
+                if (std::isnan(val)) {
+                    flushBucket();
+                    penDown = false;
+                    continue;
+                }
+                const int col = std::clamp(
+                    static_cast<int>(std::floor(xFor(i) - plot.left())), 0, plotPxW - 1);
+                if (col != curCol) {
+                    flushBucket();
+                    curCol = col;
+                    bFirst = bMin = bMax = bLast = val;
+                    bMinIdx = bMaxIdx = i;
+                    bCount = 1;
+                } else {
+                    if (val < bMin) { bMin = val; bMinIdx = i; }
+                    if (val > bMax) { bMax = val; bMaxIdx = i; }
+                    bLast = val;
+                    ++bCount;
+                }
             }
+            flushBucket();
         }
         p.setPen(QPen(kChannelColors[ch % kChannelColorCount], 1.6));
         p.setBrush(Qt::NoBrush);

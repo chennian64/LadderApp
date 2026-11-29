@@ -54,6 +54,8 @@ struct BasicInstrPanel::Ui {
     QPlainTextEdit* logView = nullptr;
     QTimer* tick = nullptr;
     QTimer* conn = nullptr;
+    QTimer* stopTimer = nullptr;
+    qint64 stopDeadline = 0;
 };
 
 BasicInstrPanel::BasicInstrPanel(QWidget* parent) : QWidget(parent), u(std::make_shared<Ui>())
@@ -87,10 +89,13 @@ BasicInstrPanel::BasicInstrPanel(QWidget* parent) : QWidget(parent), u(std::make
     u->conn = new QTimer(this);
     u->conn->setInterval(300);
     connect(u->conn, &QTimer::timeout, this, &BasicInstrPanel::onConnectRetry);
+    u->stopTimer = new QTimer(this);
+    u->stopTimer->setInterval(50);
+    connect(u->stopTimer, &QTimer::timeout, this, &BasicInstrPanel::onStopPlcPoll);
     if (QFileInfo::exists(defaultManifestPath())) loadManifest(defaultManifestPath());
 }
 
-BasicInstrPanel::~BasicInstrPanel() { stopSimulation(); }
+BasicInstrPanel::~BasicInstrPanel() { stopSimulationImpl(/*waitSync=*/true); }
 
 QString BasicInstrPanel::defaultManifestPath() const
 {
@@ -633,6 +638,11 @@ bool BasicInstrPanel::startSimulation()
 
 void BasicInstrPanel::stopSimulation()
 {
+    stopSimulationImpl(/*waitSync=*/false);
+}
+
+void BasicInstrPanel::stopSimulationImpl(bool waitSync)
+{
     u->conn->stop();
     m_connDeadline = 0;
     u->tick->stop();
@@ -640,17 +650,44 @@ void BasicInstrPanel::stopSimulation()
     m_curStep = -1;         // 进程一停，PLC 状态就没了：时间线从头算
     if (m_client) m_client->Disconnect();
     if (m_plc && m_plc->state() != RuntimeLauncher::NotRunning) {
-        // 必须真等到退出：早先崩溃路径没收尾，留下过孤儿进程各占一核，
-        // 把时序敏感的实时判据整个拖坏
         m_plc->terminate();
-        if (!m_plc->waitForFinished(3000)) m_plc->kill();
-        m_plc->waitForFinished(2000);
-        log(QObject::tr("虚拟 PLC 已停止，日志：%1").arg(m_plcLog));
+        if (waitSync) {
+            // 仅析构阶段保留短超时同步兜底，防止孤儿进程残留
+            if (u && u->stopTimer) u->stopTimer->stop();
+            if (!m_plc->waitForFinished(500)) {
+                m_plc->kill();
+                m_plc->waitForFinished(300);
+            }
+            log(QObject::tr("虚拟 PLC 已停止，日志：%1").arg(m_plcLog));
+        } else {
+            // 正常交互停止改为异步非阻塞轮询 + 3s 超时强杀，避免阻塞 UI 线程
+            if (m_plc->waitForFinished(0)) {
+                log(QObject::tr("虚拟 PLC 已停止，日志：%1").arg(m_plcLog));
+            } else if (u && u->stopTimer) {
+                u->stopDeadline = QDateTime::currentMSecsSinceEpoch() + 3000;
+                u->stopTimer->start();
+            }
+        }
     }
     if (u) u->simBtn->setText(QObject::tr("启动虚拟 PLC"));
     // 停机后芯片上留的是最后一拍的数，会误导：清掉
     m_lastVals.clear();
     emit varsUpdated({}, {});
+}
+
+void BasicInstrPanel::onStopPlcPoll()
+{
+    if (!m_plc || m_plc->state() == RuntimeLauncher::NotRunning || m_plc->waitForFinished(0)) {
+        if (u && u->stopTimer) u->stopTimer->stop();
+        log(QObject::tr("虚拟 PLC 已停止，日志：%1").arg(m_plcLog));
+        return;
+    }
+    if (u && QDateTime::currentMSecsSinceEpoch() >= u->stopDeadline) {
+        m_plc->kill();
+        m_plc->waitForFinished(0);
+        u->stopTimer->stop();
+        log(QObject::tr("虚拟 PLC 超时强杀完成，日志：%1").arg(m_plcLog));
+    }
 }
 
 // ---------------------------------------------------------------------------

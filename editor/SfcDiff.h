@@ -52,8 +52,8 @@ void ChartKeyLabels(const QJsonObject &chart, bool ignoreComments, bool ignoreWh
 // 光有下标不够：还得知道这一格落在哪张表、在该表第几个。ChartEntries 就是那条
 // 键序 + 每格的归属；ChartKeyLabels/ChartKeys 都从它派生，避免出现两份走法。
 struct Entry {
-    char kind = 'S';   // 'S' 步 / 'T' 转换 / 'A' 动作
-    int index = -1;    // 在该数组里的下标
+    char kind = 'S';   // 'S' 步 / 'T' 转换 / 'A' 动作 / 'F' 运行期标志 / 'C' CalcActiveTransOnly
+    int index = -1;    // 在该数组里的下标（图级选项项为 0）
     std::string key;
     QString label;
 };

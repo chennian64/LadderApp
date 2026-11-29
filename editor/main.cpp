@@ -7446,39 +7446,44 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 // exported CompileLadderToIR (IntCodeBuilder symbols are not
                 // exported from ladder.dll); the first-op-pc hook that feeds
                 // the breakpoint table is covered end-to-end by bp_sim_pause.
-                int f2Len0 = -1, f2Len1 = -1;
+                int f2Len0 = -1, f2Len1 = -1, f2Len2 = -1;
                 {
                     ElemLeaf* rl = f2Plc.rungs[0]->contents[0].d.leaf;
+                    // 一次把三档都量出来：无扩展 / 三个字面量扩展 / 三个变量扩展。
+                    // 扩展操作的产码契约见 intcode.cpp 的 "F2 extensible inputs"：
+                    // 每个非空扩展一条 dest = dest OP extra；**字面量**还要先用
+                    // VarFromExpr 物化进暂存槽（多一条 SET_VAR_TO_LITERAL）。
+                    const auto countOps = [&](int* outLen) {
+                        QJsonObject jj;
+                        f2Cir.SaveProjectToBuffer(jj);
+                        const std::string txt = QJsonDocument(jj)
+                            .toJson(QJsonDocument::Compact).toStdString();
+                        char* ir = CompileLadderToIR(txt.c_str(), 1000);
+                        if (ir == nullptr) return;
+                        const nlohmann::json p =
+                            nlohmann::json::parse(ir, nullptr, false);
+                        if (!p.is_discarded() && p.contains("ops"))
+                            *outLen = int(p["ops"].size());
+                        FreeString(ir);
+                    };
                     if (rl != nullptr) {
                         rl->d.math.extraCount = 0;   // baseline: no extras
-                        QJsonObject jBase;
-                        f2Cir.SaveProjectToBuffer(jBase);
-                        const std::string txt0 = QJsonDocument(jBase)
-                            .toJson(QJsonDocument::Compact).toStdString();
-                        char* ir0 = CompileLadderToIR(txt0.c_str(), 1000);
-                        if (ir0 != nullptr) {
-                            const nlohmann::json p0 =
-                                nlohmann::json::parse(ir0, nullptr, false);
-                            if (!p0.is_discarded() && p0.contains("ops"))
-                                f2Len0 = int(p0["ops"].size());
-                            FreeString(ir0);
-                        }
-                        rl->d.math.extraCount = 3;   // "4","5","6" again
-                        QJsonObject jExt;
-                        f2Cir.SaveProjectToBuffer(jExt);
-                        const std::string txt1 = QJsonDocument(jExt)
-                            .toJson(QJsonDocument::Compact).toStdString();
-                        char* ir1 = CompileLadderToIR(txt1.c_str(), 1000);
-                        if (ir1 != nullptr) {
-                            const nlohmann::json p1 =
-                                nlohmann::json::parse(ir1, nullptr, false);
-                            if (!p1.is_discarded() && p1.contains("ops"))
-                                f2Len1 = int(p1["ops"].size());
-                            FreeString(ir1);
-                        }
+                        countOps(&f2Len0);
+                        rl->d.math.extraCount = 3;   // "4","5","6"
+                        countOps(&f2Len1);
+                        std::strcpy(rl->d.math.extraIn[0], "v4");
+                        std::strcpy(rl->d.math.extraIn[1], "v5");
+                        std::strcpy(rl->d.math.extraIn[2], "v6");
+                        countOps(&f2Len2);
+                        std::strcpy(rl->d.math.extraIn[0], "4");   // 判据 8 要用
+                        std::strcpy(rl->d.math.extraIn[1], "5");
+                        std::strcpy(rl->d.math.extraIn[2], "6");
                     }
                 }
-                f2 += (f2Len0 > 0 && f2Len1 == f2Len0 + 3) ? 1 : 0;     // 7
+                // 3 个字面量扩展 = +6（3 次物化 + 3 次运算）；3 个变量扩展 = +3。
+                // 这里以前只写 +3（拿"字面量档"当变量档），实测恒为 +6 ⇒ 长期红。
+                f2 += (f2Len0 > 0 && f2Len1 == f2Len0 + 6 &&
+                       f2Len2 == f2Len0 + 3) ? 1 : 0;                   // 7
                 // F2 drag-insert (CODESYS Up triangle, NWLBoxConnectorCell): a
                 // new empty input is born BEFORE idx (not only at the tail).
                 // State here: extras = {"4","5","6"}, count 3.
@@ -7509,9 +7514,9 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 }
                 f2Cir.FreeEntireProgram();
                 std::fprintf(stderr,
-                    "f2_extra_inputs: %s (判据表=%d/9 产码基础=%d 产码扩展=%d)\n",
-                    (f2 == 9) ? "PASS" : "FAIL", f2, f2Len0, f2Len1);
-                std::fflush(stderr);
+                    "f2_extra_inputs: %s (判据表=%d/9 产码基础=%d 产码字面=%d "
+                    "产码变量=%d)\n",
+                    (f2 == 9) ? "PASS" : "FAIL", f2, f2Len0, f2Len1, f2Len2);
             }
 
             // ---- 书签/断点（CODESYS BookmarkMgr / IHasModifiableBreakpoints,
@@ -7589,6 +7594,11 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                 frPlc.numRungs = 0;
                 for (int i = 0; i < 2; i++) frPlc.rungs[i] = nullptr;
                 int fr = 0;
+                std::string frBad;   // 缺哪条一眼看出来（编号与行尾注释一致）
+                auto mark = [&](bool ok, int idx) {
+                    if (ok) ++fr;
+                    else frBad += (frBad.empty() ? "" : ",") + std::to_string(idx);
+                };
                 bool frLoaded = frCir.LoadProjectFromBuffer(frJson) == TRUEQ;
                 int fRung = -1, fGx = -1, fGy = -1;
                 if (frLoaded) {
@@ -7598,15 +7608,15 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                     const bool h1 = frCir.FindOperandFrom(
                         QStringLiteral("X1"), false, false, false, 0, true,
                         &fRung, &fGx, &fGy);
-                    fr += (h1 && fRung == 0) ? 1 : 0;                    // 1
+                    mark(h1 && fRung == 0, 1);                            // 1
                     const bool h2 = frCir.FindOperandFrom(
                         QStringLiteral("X1"), false, false, false, 0, true,
                         &fRung, &fGx, &fGy);
-                    fr += (h2 && fRung == 1) ? 1 : 0;                    // 2
+                    mark(h2 && fRung == 1, 2);                            // 2
                     const bool h3 = frCir.FindOperandFrom(
                         QStringLiteral("X1"), false, false, false, 0, true,
                         &fRung, &fGx, &fGy);
-                    fr += (h3 && fRung == 0) ? 1 : 0;                    // 3
+                    mark(h3 && fRung == 0, 3);                            // 3
                     // whole word: only rung0; the cursor sits on it, second
                     // call finds nothing else
                     const bool hw = frCir.FindOperandFrom(
@@ -7615,21 +7625,33 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                     const bool hw2 = frCir.FindOperandFrom(
                         QStringLiteral("X1"), false, false, true, 0, true,
                         &fRung, &fGx, &fGy);
-                    fr += (hw && fRung == 0 && !hw2) ? 1 : 0;            // 4
+                    mark(hw && fRung == 0 && !hw2, 4);                    // 4
                     // replace the current hit in place
                     const int rep = frCir.ReplaceCurrentHit(
                         QStringLiteral("X9"));
-                    fr += (rep == 1 && std::strcmp(n0, "X9") == 0) ? 1 : 0; // 5
+                    mark(rep == 1 && std::strcmp(n0, "X9") == 0, 5);      // 5
                     // everywhere: one occurrence left
                     const int rall = frCir.ReplaceOperandEverywhere(
                         QStringLiteral("X9"), QStringLiteral("X1"),
                         false, false);
-                    fr += (rall == 1 && std::strcmp(n0, "X1") == 0) ? 1 : 0; // 6
+                    mark(rall == 1 && std::strcmp(n0, "X1") == 0, 6);     // 6
+                    // 反向：游标落在 rung0，再按一次"上一个"要回绕到 rung1。
+                    // 旧实现每个梯级只走一遍，游标梯级回绕后落在"游标之前"的命中
+                    // 永远找不到（正向回绕同样漏），这两条钉的就是它。
+                    const bool b1 = frCir.FindOperandFrom(
+                        QStringLiteral("X1"), false, false, false, 0, false,
+                        &fRung, &fGx, &fGy);
+                    mark(b1 && fRung == 0, 7);                            // 7
+                    const bool b2 = frCir.FindOperandFrom(
+                        QStringLiteral("X1"), false, false, false, 0, false,
+                        &fRung, &fGx, &fGy);
+                    mark(b2 && fRung == 1, 8);                            // 8
                 }
                 frCir.FreeEntireProgram();
                 std::fprintf(stderr,
-                    "ld_find_replace: %s (判据表=%d/6 装载=%d)\n",
-                    (fr == 6) ? "PASS" : "FAIL", fr, frLoaded ? 1 : 0);
+                    "ld_find_replace: %s (判据表=%d/8 装载=%d 缺=%s)\n",
+                    (fr == 8) ? "PASS" : "FAIL", fr, frLoaded ? 1 : 0,
+                    frBad.empty() ? "-" : frBad.c_str());
                 std::fflush(stderr);
             }
 
@@ -7743,6 +7765,13 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                         mc->AcceptOnlineChanges();   // re-baseline, clear
                         t7 += (ldCanvas->m_onlineDiff.empty() &&
                                ldCanvas->m_onlineBaseValid) ? 1 : 0;     // 3
+                        // 诊断：接受后 diff 没清/基线没立，可能是画布被重建成了另一个
+                        // 实例（探针手里的 ldCanvas 与 mc->_drawWindow 不再是同一个）。
+                        std::fprintf(stderr,
+                            "f7 接受后: canvasDiff=%d mcDiff=%d hasBase=%d canvasBase=%d\n",
+                            int(ldCanvas->m_onlineDiff.size()), mc->OnlineDiffCount(),
+                            mc->HasOnlineBaseline() ? 1 : 0,
+                            ldCanvas->m_onlineBaseValid ? 1 : 0);
                         // 在线对照的**两条收口**都得有入口（此前只有 --shot 探针调过
                         // AcceptOnlineChanges，用户看完外圈没有任何菜单可点）。
                         // 这里先重放同一处改动，再走"回退到基线"，画布必须回到原名。
@@ -7757,11 +7786,20 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                         const bool rejected = mc->RejectOnlineChanges();
                         PumpEvents(150);
                         ldCanvas->grab();          // 让回退后的画布重画一次
-                        char afterReject[MAX_NAME_LEN];
-                        std::strcpy(afterReject, firstC->d.contacts.name);
-                        t7 += (rejected && std::strcmp(afterReject, oldName) == 0 &&
+                        // 回退走 LoadJson，整棵模型重建成新的一份：firstC 及其后的
+                        // 名字都成了旧内存，读它就是 UAF。按 DFS 序重新定位，再比
+                        // 名字 —— 接受时基线已拍成 "Z"，回退就该回到 "Z"。
+                        firstC = nullptr;
+                        PlcProgram* plcBack = mc->GetProg();
+                        for (int i = 0; i < plcBack->numRungs && !firstC; i++)
+                            if (plcBack->rungs[i])
+                                walk7(ELEM_SERIES_SUBCKT, plcBack->rungs[i]);
+                        const bool restored = (firstC != nullptr &&
+                            std::strcmp(firstC->d.contacts.name, "Z") == 0);
+                        t7 += (rejected && restored &&
                                mc->OnlineDiffCount() == 0) ? 1 : 0;       // 5
-                        std::strcpy(firstC->d.contacts.name, oldName);
+                        if (firstC != nullptr)
+                            std::strcpy(firstC->d.contacts.name, oldName);
                         // F6: parallel eval chips ride the online grab
                         ldCanvas->MarkContentDirty();
                         PumpEvents(120);
@@ -8380,20 +8418,49 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                             auto& mx = cir->GetDisplayMatrix();
                             auto& mw = cir->GetDisplayMatrixWhich();
                             ElemLeaf* sel = cir->GetSelected();
-                            for (int y2 = 0; y2 < DISPLAY_MATRIX_Y_SIZE; ++y2) {
-                                for (int x2 = 0; x2 < DISPLAY_MATRIX_X_SIZE; ++x2) {
-                                    ElemLeaf* l = mx[x2][y2];
-                                    if (l == nullptr || leavesBefore.contains(l)) continue;
-                                    if (mw[x2][y2] != c.elemWhich) continue;
-                                    egx = x2; egy = y2;
-                                    if (l == sel) goto found_elem;  // 选中态优先
+                            // 选中优先且必须类型对（插入后光标跟随新元件，见
+                            // Circuit::AddLeaf）：旧选中停在同类型元件上时不能认。
+                            if (sel != nullptr && cir->WhichOfLeaf(sel) == c.elemWhich) {
+                                for (int y2 = 0; y2 < DISPLAY_MATRIX_Y_SIZE && egx < 0; ++y2)
+                                    for (int x2 = 0; x2 < DISPLAY_MATRIX_X_SIZE; ++x2)
+                                        if (mx[x2][y2] == sel) { egx = x2; egy = y2; break; }
+                            }
+                            // 选中的叶没在矩阵里（未重绘/被裁剪）才退回"新增叶差集"
+                            if (egx < 0) {
+                                for (int y2 = 0; y2 < DISPLAY_MATRIX_Y_SIZE; ++y2) {
+                                    for (int x2 = 0; x2 < DISPLAY_MATRIX_X_SIZE; ++x2) {
+                                        ElemLeaf* l = mx[x2][y2];
+                                        if (l == nullptr || leavesBefore.contains(l)) continue;
+                                        if (mw[x2][y2] != c.elemWhich) continue;
+                                        egx = x2; egy = y2;
+                                    }
                                 }
                             }
                         }
-                        found_elem:
                         if (egx < 0) {
-                            std::fprintf(stderr, "dlg_layout %s: FAIL 找不到刚插入的元件\n",
-                                         c.tag);
+                            // 诊断：光说"没找到"分不清是插入没进模型、登记没进矩阵，
+                            // 还是 which 对不上。把三样都打出来，下一轮直接看数。
+                            QSet<ElemLeaf*> after;
+                            QMap<int, int> byWhich;
+                            auto& mxa = cir->GetDisplayMatrix();
+                            auto& mwa = cir->GetDisplayMatrixWhich();
+                            for (int y2 = 0; y2 < DISPLAY_MATRIX_Y_SIZE; ++y2) {
+                                for (int x2 = 0; x2 < DISPLAY_MATRIX_X_SIZE; ++x2) {
+                                    if (mxa[x2][y2] == nullptr) continue;
+                                    after.insert(mxa[x2][y2]);
+                                    byWhich[mwa[x2][y2]] += 1;
+                                }
+                            }
+                            ElemLeaf* selNow = cir->GetSelected();
+                            std::fprintf(stderr,
+                                "dlg_layout %s: FAIL 找不到刚插入的元件 "
+                                "(before=%d after=%d new=%d want=%d selWhich=%d)\n",
+                                c.tag, int(leavesBefore.size()), int(after.size()),
+                                int((after - leavesBefore).size()), c.elemWhich,
+                                selNow != nullptr ? cir->WhichOfLeaf(selNow) : -1);
+                            // want 的 which 在表里出现过几次（0 = 元件没登记/插入失败）
+                            std::fprintf(stderr, "dlg_layout %s: wantWhich=%d 出现 %d 次\n",
+                                         c.tag, c.elemWhich, byWhich.value(c.elemWhich, 0));
                             continue;
                         }
                         mc->SelectElement(egx, egy, SELECTED_LEFT);
@@ -8413,6 +8480,12 @@ int RunShotMode(QApplication& app, const QString& outDir, const QString& project
                                         titles += w->windowTitle() + QStringLiteral("|");
                                 std::fprintf(stderr, "[dlg] %s 超时，可见顶层窗口=%s\n",
                                              c.tag, titles.toUtf8().constData());
+                                // 必须强制收尾：EditElementMouseDoubleclick 内部是
+                                // 模态 exec，不关对话框探针就永远卡在这里（曾卡 50 分钟）。
+                                for (QWidget* w : QApplication::topLevelWidgets()) {
+                                    auto* d = qobject_cast<QDialog*>(w);
+                                    if (d != nullptr && d->isVisible()) d->reject();
+                                }
                                 return;
                             }
                             for (QWidget* w : QApplication::topLevelWidgets()) {

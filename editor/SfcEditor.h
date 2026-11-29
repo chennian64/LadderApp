@@ -9,7 +9,9 @@
 #include <QGraphicsScene>
 #include <QGraphicsObject>
 #include <QPixmap>
+#include <QHash>
 #include <QMap>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include <QGuiApplication>
@@ -136,15 +138,23 @@ public:
     // 替它调不到（protected）。少这一步就是"改了选项数字在动、画布一动不动"。
     void RefreshMetrics() { prepareGeometryChange(); update(); }
     // 在线监视：该步当前激活（画布点亮）
-    void setLive(bool on) { m_live = on; update(); }
+    // 判等再 update：在线刷新 30ms 一拍，值不变时不该把整个图元重画一遍。
+    // 返回 true = 真的变了（判据直接用返回值盯这个约定）。
+    bool setLive(bool on) { if (m_live == on) return false; m_live = on; update(); return true; }
     bool isLive() const { return m_live; }
     // Online cumulative active time (IEC literal text like "T#1234ms"; empty = hidden). The duration
     // only means something while the step is alive, so the host pushes text only for active steps.
-    void setLiveTime(const QString& text) { m_liveTime = text; update(); }
+    bool setLiveTime(const QString& text)
+    {
+        if (m_liveTime == text) return false;
+        m_liveTime = text;
+        update();
+        return true;
+    }
     QString liveTime() const { return m_liveTime; }
     // Diagnostic attachment (CODESYS MessageIndication): this step has a compile/link error -> red dot
     // at the lower-right (macro and E/X badges own the upper-right; message badges are not mixed in).
-    void setMarked(bool on) { m_marked = on; RefreshToolTip(); update(); }
+    void setMarked(bool on) { if (m_marked == on) return; prepareGeometryChange(); m_marked = on; RefreshToolTip(); update(); }
     bool isMarked() const { return m_marked; }
     // Canvas breakpoint (F9 tri-state; state in the model as SfcStep::breakpoint): a full base plate
     // below the step box, taking no badge slot (macro/E/X top-right, diagnostic dot bottom-right are
@@ -235,7 +245,7 @@ public:
     // Diagnostic attachment (CODESYS MessageIndication): this element has an error -> red dot at the
     // bar's left end. Unlike the "undeclared" wavy line on conditions, this is the compile/link error
     // anchor, replayed on every compile.
-    void setMarked(bool on) { m_marked = on; UpdateToolTip(); update(); }
+    void setMarked(bool on) { if (m_marked == on) return; prepareGeometryChange(); m_marked = on; UpdateToolTip(); update(); }
     bool isMarked() const { return m_marked; }
     // Canvas breakpoint (same tri-state as steps; state in the model as SfcTransition::breakpoint):
     // the base plate sits below the bar and its condition annotation (disabled = outline only).
@@ -446,6 +456,11 @@ public:
     // point (two steps in this model always already have a transition between them, so "insert
     // another" really means adding a choice leg; left/right depends on the drop side).
     bool DropBranch(const QPointF& at);
+    // 拖放预览与落点共用同一判据（§69.5）：DragMove 期就问"这一放会不会落地"，
+    // 不能等松手才说不行（光标说能放、结果什么都不发生，比直接拒绝更糟）。
+    // 实现与 DropStep/DropBranch 共用下面的命中函数，不另写一份几何规则。
+    bool CanDropStep(const QPointF& at) const;
+    bool CanDropBranch(const QPointF& at) const;
     void ConnectTo(SfcStepItem* from);              // 弹出目标选择
     void DeleteSelected();
     // 在线监视/调试态只读（与 FbdScene::SetLocked、LD 的 SetMonitorMode 同一口径）：
@@ -573,6 +588,13 @@ public:
     SfcStepItem* stepById(const QString& id) const;
     // same, by transition id (the context menu's "insert branch" and the self-test use it as the anchor)
     SfcTransitionItem* transById(const QString& id) const;
+    // 拖放命中：取离 at 最近的那一枚（在半径内），没有返回 nullptr。DropStep / DropBranch /
+    // CanDrop* 共用这一份几何规则 —— 预览与落点各写一份迟早会"说的和做的不一样"。
+    SfcTransitionItem* HitTransitionAt(const QPointF& at) const;
+    SfcStepItem* HitStepAt(const QPointF& at) const;
+    // 转换能否作为"插入步"的锚：分叉转换（多目标）不猜往哪条腿插；汇合转换
+    // （多源、单目标）可以 —— 插在汇合后的目标步之前对所有源没有歧义。
+    bool CanSpliceAtTransition(const SfcTransitionItem* t) const;
     // All step names of the diagram (in appearance order): the transition-condition input assistant
     // uses them as the "jump label" category (CODESYS' SFCJumpLabelsInputAssistantCategory -- a jump
     // target IS a step name, not found in the symbol table, so without listing them users could only
@@ -608,6 +630,7 @@ private:
     std::map<std::string, SfcChart::FlagOption> m_flags;   // 运行期标志配置（见 FlagOptions）
     bool m_calcActiveTransOnly{false};  // 生成码选项（见 calcActiveTransOnly）
     QList<SfcStepItem*> m_steps;
+    QHash<QString, SfcStepItem*> m_stepById;
     QList<SfcTransitionItem*> m_transitions;
     QSet<QString> m_undeclared;         // 未声明变量名（小写）
     QStringList m_ancestorSteps;        // 祖先步名（子图窗口灌入；见 setAncestorStepNames）
@@ -775,5 +798,6 @@ private:
     nlohmann::json m_currentSnap;   // 最近一次已入栈的状态
     bool m_loadingSnap{false};      // 装载/撤销回放期间抑制快照记录
     bool m_editLocked{false};       // 在线监视/调试态只读（见 SetEditLocked）
+    bool m_subchartMode{false};     // 宏步子图独立窗口模式
     int m_envListenerId{-1};        // EditorSettings 监听器（析构时注销）
 };

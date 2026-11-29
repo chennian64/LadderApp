@@ -4,6 +4,7 @@
 #include "EditorSettings.h"
 #include "StTokens.h"
 
+#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
@@ -12,8 +13,11 @@
 #include <QRegularExpression>
 #include <QTextBlock>
 #include <QTextLine>
+#include <QToolTip>
+#include <QTransform>
 #include <QAbstractItemView>
 #include <QScrollBar>
+#include <QVector>
 
 #include <cctype>
 
@@ -52,6 +56,10 @@ StEditor::StEditor(QWidget* parent)
             updateSidebarViewport();
     });
     connect(this, &QPlainTextEdit::cursorPositionChanged,
+            this, &StEditor::updatePauseHighlight);
+    connect(this, &QPlainTextEdit::selectionChanged,
+            this, &StEditor::updatePauseHighlight);
+    connect(this, &QPlainTextEdit::textChanged,
             this, &StEditor::updatePauseHighlight);
 
     // 补全器：词表动态更新；成员点补全用空前缀
@@ -231,8 +239,102 @@ QString StEditor::identAtCursor(const QTextCursor& cursor) const
     return id;
 }
 
+QString StEditor::qualifiedIdentAtCursor(const QTextCursor& cursor) const
+{
+    const QString text = toPlainText();
+    const int n = text.size();
+    int pos = qBound(0, cursor.position(), n);
+    if (pos == n && pos > 0 && IsWordChar(text[pos - 1])) --pos;
+    if (pos < n && !IsWordChar(text[pos]) && pos > 0 && IsWordChar(text[pos - 1])) --pos;
+    if (pos < 0 || pos >= n || !IsWordChar(text[pos])) return QString();
+    int start = pos;
+    while (start > 0 && IsWordChar(text[start - 1])) --start;
+    int end = pos;
+    while (end < n && IsWordChar(text[end])) ++end;
+    // 若紧邻左侧为 "inst."，返回 "inst.member" 供成员级悬停查询
+    if (start >= 2 && text[start - 1] == QLatin1Char('.')) {
+        int qStart = start - 1;
+        while (qStart > 0 && IsWordChar(text[qStart - 1])) --qStart;
+        if (qStart < start - 1 && !text[qStart].isDigit()) {
+            const QString qid = text.mid(qStart, end - qStart);
+            if (!qid.isEmpty()) return qid;
+        }
+    }
+    const QString id = text.mid(start, end - start);
+    if (id.isEmpty() || id.at(0).isDigit()) return QString();
+    return id;
+}
+
+void StEditor::SetSymbolHoverProvider(SymbolHoverProvider provider)
+{
+    m_hoverProvider = std::move(provider);
+}
+
+QString StEditor::SymbolTooltipFor(const QString& ident) const
+{
+    const QString id = ident.trimmed();
+    if (id.isEmpty()) return QString();
+    QString tip;
+    if (m_hoverProvider)
+        tip = m_hoverProvider(id);
+    if (tip.isEmpty() && id.contains(QLatin1Char('.'))) {
+        const QString tail = id.section(QLatin1Char('.'), -1);
+        if (m_hoverProvider && !tail.isEmpty())
+            tip = m_hoverProvider(tail);
+    }
+    // 叠加在线实时值（同时匹配原名与 FB 展平名 inst_member）
+    QString live;
+    if (!m_liveValues.isEmpty()) {
+        const QString low = id.toLower();
+        auto it = m_liveValues.constFind(low);
+        if (it == m_liveValues.constEnd() && low.contains(QLatin1Char('.'))) {
+            QString flat = low;
+            flat.replace(QLatin1Char('.'), QLatin1Char('_'));
+            it = m_liveValues.constFind(flat);
+        }
+        if (it != m_liveValues.constEnd())
+            live = it.value();
+    }
+    if (!live.isEmpty()) {
+        if (tip.isEmpty())
+            tip = QStringLiteral("%1 = %2").arg(id, live);
+        else
+            tip += QStringLiteral("\n") + tr("当前值: %1").arg(live);
+    }
+    return tip;
+}
+
+bool StEditor::viewportEvent(QEvent* e)
+{
+    if (e->type() == QEvent::ToolTip) {
+        auto* he = static_cast<QHelpEvent*>(e);
+        const QTextCursor tc = cursorForPosition(he->pos());
+        const QRect cr = cursorRect(tc);
+        const int maxGap = fontMetrics().horizontalAdvance(QLatin1Char('M')) * 2;
+        if (he->pos().x() <= cr.right() + maxGap &&
+            he->pos().y() >= cr.top() - 2 && he->pos().y() <= cr.bottom() + 2 &&
+            !isInsideCommentOrString(tc.position())) {
+            const QString qid = qualifiedIdentAtCursor(tc);
+            QString tip = SymbolTooltipFor(qid);
+            if (tip.isEmpty()) {
+                const QString simple = identAtCursor(tc);
+                if (simple != qid) tip = SymbolTooltipFor(simple);
+            }
+            if (!tip.isEmpty()) {
+                QToolTip::showText(he->globalPos(), tip, viewport());
+                return true;
+            }
+        }
+        QToolTip::hideText();
+        e->ignore();
+        return true;
+    }
+    return QPlainTextEdit::viewportEvent(e);
+}
+
 bool StEditor::isInsideCommentOrString(int pos) const
 {
+    if (pos < 0) return false;
     const QTextBlock block = document()->findBlock(pos);
     if (!block.isValid()) return false;
     const QString line = block.text();
@@ -441,13 +543,188 @@ void StEditor::onSidebarClicked(int line, bool onBreakpointColumn)
     SetBreakpoint(line, !m_breakpoints.contains(line));
 }
 
+void StEditor::appendBracketHighlights(QList<QTextEdit::ExtraSelection>& sels,
+                                       bool dark) const
+{
+    const QTextCursor tc = textCursor();
+    if (tc.isNull() || tc.hasSelection()) return;
+    const QString text = toPlainText();
+    const int n = text.size();
+    if (n == 0 || n > 65536) return;
+
+    auto isBracket = [](QChar c) {
+        return c == '(' || c == ')' || c == '[' || c == ']';
+    };
+    const int cur = tc.position();
+    if (cur < 0 || cur > n) return;
+    int target = -1;
+    if (cur < n && isBracket(text[cur])) target = cur;
+    else if (cur > 0 && isBracket(text[cur - 1])) target = cur - 1;
+    if (target < 0) return;
+
+    // 单遍前向词法扫描：严格跳过 //、嵌套 (* ... *) 与单/双引号字符串
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inLineCmt = false;
+    int blockDepth = 0;
+    bool targetInCode = false;
+    int matchPos = -1;
+    QVector<QPair<QChar, int>> stack;
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = text[i];
+        const QChar next = (i + 1 < n) ? text[i + 1] : QChar();
+        if (inLineCmt) {
+            if (ch == '\n') inLineCmt = false;
+            continue;
+        }
+        if (blockDepth > 0) {
+            if (ch == '(' && next == '*') { ++blockDepth; ++i; }
+            else if (ch == '*' && next == ')') { --blockDepth; ++i; }
+            continue;
+        }
+        if (inSingle) {
+            if (ch == '$' && next != QChar()) { ++i; continue; }
+            if (ch == '\'') inSingle = false;
+            continue;
+        }
+        if (inDouble) {
+            if (ch == '$' && next != QChar()) { ++i; continue; }
+            if (ch == '"') inDouble = false;
+            continue;
+        }
+        if (ch == '/' && next == '/') { inLineCmt = true; ++i; continue; }
+        if (ch == '(' && next == '*') { ++blockDepth; ++i; continue; }
+        if (ch == '\'') { inSingle = true; continue; }
+        if (ch == '"') { inDouble = true; continue; }
+
+        if (i == target) targetInCode = true;
+        if (ch == '(' || ch == '[') {
+            stack.push_back({ch, i});
+        } else if (ch == ')' || ch == ']') {
+            const QChar want = (ch == ')') ? QLatin1Char('(') : QLatin1Char('[');
+            if (!stack.isEmpty() && stack.last().first == want) {
+                const int openPos = stack.last().second;
+                stack.pop_back();
+                if (openPos == target) matchPos = i;
+                else if (i == target) matchPos = openPos;
+            }
+        }
+    }
+    if (!targetInCode) return;
+
+    auto addCharSel = [&](int pos, const QColor& bg) {
+        QTextEdit::ExtraSelection es;
+        es.format.setBackground(bg);
+        es.format.setFontWeight(QFont::Bold);
+        QTextCursor c(document());
+        c.setPosition(pos);
+        c.setPosition(pos + 1, QTextCursor::KeepAnchor);
+        es.cursor = c;
+        sels.append(es);
+    };
+    if (matchPos >= 0) {
+        const QColor bg = dark ? QColor(86, 156, 214, 80) : QColor(9, 105, 218, 58);
+        addCharSel(target, bg);
+        addCharSel(matchPos, bg);
+    } else {
+        const QColor errBg = dark ? QColor(244, 71, 71, 85) : QColor(207, 34, 46, 58);
+        addCharSel(target, errBg);
+    }
+}
+
+void StEditor::appendSameWordHighlights(QList<QTextEdit::ExtraSelection>& sels,
+                                        bool dark) const
+{
+    const QTextCursor tc = textCursor();
+    if (tc.isNull()) return;
+    QString word;
+    if (tc.hasSelection()) {
+        const QString sel = tc.selectedText();
+        if (sel.size() < 2 || sel.size() > 80 || sel.at(0).isDigit()) return;
+        for (QChar c : sel)
+            if (!IsWordChar(c)) return;
+        word = sel;
+    } else {
+        if (isInsideCommentOrString(tc.position())) return;
+        word = identAtCursor(tc);
+        if (word.size() < 2) return;
+        static const QSet<QString> kSkipKw = [] {
+            QSet<QString> s;
+            for (const QString& kw : StKeywords()) s.insert(kw.toUpper());
+            return s;
+        }();
+        if (kSkipKw.contains(word.toUpper())) return;
+    }
+
+    const QString text = toPlainText();
+    const int n = text.size();
+    if (n == 0 || n > 65536) return;
+
+    bool inSingle = false;
+    bool inDouble = false;
+    bool inLineCmt = false;
+    int blockDepth = 0;
+    QVector<QPair<int, int>> hits;
+    hits.reserve(16);
+    for (int i = 0; i < n; ++i) {
+        const QChar ch = text[i];
+        const QChar next = (i + 1 < n) ? text[i + 1] : QChar();
+        if (inLineCmt) {
+            if (ch == '\n') inLineCmt = false;
+            continue;
+        }
+        if (blockDepth > 0) {
+            if (ch == '(' && next == '*') { ++blockDepth; ++i; }
+            else if (ch == '*' && next == ')') { --blockDepth; ++i; }
+            continue;
+        }
+        if (inSingle) {
+            if (ch == '$' && next != QChar()) { ++i; continue; }
+            if (ch == '\'') inSingle = false;
+            continue;
+        }
+        if (inDouble) {
+            if (ch == '$' && next != QChar()) { ++i; continue; }
+            if (ch == '"') inDouble = false;
+            continue;
+        }
+        if (ch == '/' && next == '/') { inLineCmt = true; ++i; continue; }
+        if (ch == '(' && next == '*') { ++blockDepth; ++i; continue; }
+        if (ch == '\'') { inSingle = true; continue; }
+        if (ch == '"') { inDouble = true; continue; }
+
+        if (IsWordChar(ch)) {
+            int j = i + 1;
+            while (j < n && IsWordChar(text[j])) ++j;
+            if (j - i == word.size() &&
+                QStringView(text).mid(i, j - i).compare(word, Qt::CaseInsensitive) == 0) {
+                hits.push_back({i, j});
+                if (hits.size() >= 200) break;
+            }
+            i = j - 1;
+        }
+    }
+    if (hits.size() < 2) return;
+
+    const QColor bg = dark ? QColor(90, 180, 250, 38) : QColor(9, 105, 218, 28);
+    for (const auto& h : hits) {
+        QTextEdit::ExtraSelection es;
+        es.format.setBackground(bg);
+        QTextCursor c(document());
+        c.setPosition(h.first);
+        c.setPosition(h.second, QTextCursor::KeepAnchor);
+        es.cursor = c;
+        sels.append(es);
+    }
+}
+
 void StEditor::updatePauseHighlight()
 {
     QList<QTextEdit::ExtraSelection> sels;
+    const bool dark = palette().color(QPalette::Base).lightness() < 128;
     // 现代 IDE 当前行微高亮（不抢断点/暂停行视觉）
-    if (!isReadOnly()) {
+    if (!isReadOnly() && !textCursor().isNull()) {
         QTextEdit::ExtraSelection curSel;
-        const bool dark = palette().color(QPalette::Base).lightness() < 128;
         curSel.format.setBackground(dark ? QColor(255, 255, 255, 11)
                                          : QColor(9, 105, 218, 12));
         curSel.format.setProperty(QTextFormat::FullWidthSelection, true);
@@ -455,6 +732,9 @@ void StEditor::updatePauseHighlight()
         curSel.cursor.clearSelection();
         sels.append(curSel);
     }
+    // 同词出现高亮 + 配对括号高亮
+    appendSameWordHighlights(sels, dark);
+    appendBracketHighlights(sels, dark);
     if (m_pauseLine > 0) {
         QTextBlock b = document()->findBlockByNumber(m_pauseLine - 1);
         if (b.isValid()) {
@@ -486,8 +766,8 @@ void StEditor::lineBeforeCursor(QString* word, int* dotPos) const
 {
     *word = QString();
     *dotPos = -1;
-    const int pos = textCursor().position();
     const QString text = toPlainText();
+    const int pos = qBound(0, textCursor().position(), int(text.size()));
     int i = pos;
     while (i > 0 && IsWordChar(text[i - 1])) --i;
     *word = text.mid(i, pos - i);
@@ -697,6 +977,47 @@ StEditorSidebar::StEditorSidebar(StEditor* editor)
     setMouseTracking(true);
 }
 
+// 暂停行箭头：形制照 VS Code 调试器的"当前栈帧"标记（codicon debug-stackframe）
+// —— 平背、右指的描边箭头。设计稿 0..16 单位，外轮廓是"标签"形，内轮廓
+// 内缩 1 单位，靠奇偶填充规则挖空成描边。整份路径与绘图无关，静态建一次。
+static const QPainterPath& VsCodeStackFrameArrow()
+{
+    static const QPainterPath path = [] {
+        QPainterPath p;
+        p.setFillRule(Qt::OddEvenFill);
+        // 外轮廓
+        p.moveTo(8.879, 14.0);
+        p.lineTo(5.0, 14.0);
+        p.cubicTo(3.897, 14.0, 3.0, 13.103, 3.0, 12.0);
+        p.lineTo(3.0, 4.0);
+        p.cubicTo(3.0, 2.897, 3.897, 2.0, 5.0, 2.0);
+        p.lineTo(8.879, 2.0);
+        p.cubicTo(9.405, 2.0, 9.921, 2.213, 10.293, 2.586);
+        p.lineTo(14.505, 6.798);
+        p.cubicTo(14.826, 7.119, 15.003, 7.546, 15.003, 8.0);
+        p.cubicTo(15.003, 8.454, 14.826, 8.881, 14.505, 9.202);
+        p.lineTo(10.293, 13.414);
+        p.cubicTo(9.921, 13.787, 9.405, 14.0, 8.879, 14.0);
+        p.closeSubpath();
+        // 内轮廓（挖空 -> 描边）
+        p.moveTo(5.0, 3.0);
+        p.cubicTo(4.449, 3.0, 4.0, 3.449, 4.0, 4.0);
+        p.lineTo(4.0, 12.0);
+        p.cubicTo(4.0, 12.551, 4.449, 13.0, 5.0, 13.0);
+        p.lineTo(8.879, 13.0);
+        p.cubicTo(9.142, 13.0, 9.4, 12.893, 9.586, 12.707);
+        p.lineTo(13.798, 8.495);
+        p.cubicTo(13.93, 8.363, 14.003, 8.187, 14.003, 8.0);
+        p.cubicTo(14.003, 7.813, 13.93, 7.637, 13.798, 7.505);
+        p.lineTo(9.586, 3.293);
+        p.cubicTo(9.4, 3.107, 9.142, 3.0, 8.879, 3.0);
+        p.lineTo(5.0, 3.0);
+        p.closeSubpath();
+        return p;
+    }();
+    return path;
+}
+
 void StEditorSidebar::paintEvent(QPaintEvent*)
 {
     using namespace ladderapp::EditorSettings;
@@ -721,20 +1042,25 @@ void StEditorSidebar::paintEvent(QPaintEvent*)
     while (block.isValid() && y <= height()) {
         if (block.isVisible()) {
             const int line = block.blockNumber() + 1;  // 1 基
-            // 断点：红色实心圆
-            if (editor_->HasBreakpoint(line)) {
+            // 断点：红色实心圆。暂停行不画 —— 箭头与圆点共用这 18px 标记列，
+            // 描边箭头的空心处套着实心圆会糊成一团；暂停行的黄底已足以说明
+            // "停在这里"，圆点等继续执行后自然回来。
+            if (line == pauseLine) {
+                // 暂停行：VS Code 调试器的"当前栈帧"箭头（平背 + 右指的描边
+                // 标签形）。16 单位设计稿按行高等比缩放、水平居中于标记列；
+                // 视觉盒 3..15 / 2..14，描边靠路径奇偶填充挖空。
+                const qreal scale = fm.height() / 16.0;
+                const qreal cy = y + fm.height() / 2.0;
+                QTransform tr;
+                tr.translate(0.0, cy - 8.0 * scale);
+                tr.scale(scale, scale);
+                p.setPen(Qt::NoPen);
+                p.setBrush(Canvas::Color(Canvas::Sidebar, Canvas::SbPause));
+                p.drawPath(tr.map(VsCodeStackFrameArrow()));
+            } else if (editor_->HasBreakpoint(line)) {
                 p.setBrush(Canvas::Color(Canvas::Sidebar, Canvas::SbBreakpoint));
                 p.setPen(Qt::NoPen);
                 p.drawEllipse(4, y + (fm.height() - 10) / 2, 10, 10);
-            }
-            // 暂停行：右向箭头（与正文暂停行高亮同一角色色）
-            if (line == pauseLine) {
-                const int cy = y + fm.height() / 2;
-                QPainterPath path;
-                path.moveTo(2, cy - 6); path.lineTo(12, cy); path.lineTo(2, cy + 6);
-                p.setBrush(Canvas::Color(Canvas::Sidebar, Canvas::SbPause));
-                p.setPen(Qt::NoPen);
-                p.drawPath(path);
             }
             // 行号（暂停行/断点行之外的行）
             p.setPen(Canvas::Color(Canvas::Sidebar, Canvas::SbLineText));

@@ -28,6 +28,7 @@
 
 #include "TraceCursor.h"
 
+class QResizeEvent;
 class QWheelEvent;
 
 class TraceChart : public QWidget
@@ -41,6 +42,9 @@ public:
     // (the curve is broken there, the readout shows a dash).
     void SetSeries(const QStringList& names, const QVector<QVector<double>>& cols,
                    const QVector<qint64>& timesUs = {});
+    // 一次更新序列与触发时刻，合并为单次重绘（避免连续 SetSeries + SetTriggerTime 触发两次 paintEvent）
+    void SetSeriesWithTrigger(const QStringList& names, const QVector<QVector<double>>& cols,
+                              const QVector<qint64>& timesUs, qint64 triggerUs, bool hasTrigger);
     void Clear();
 
     // Enabling places A/B at a quarter and three quarters of the data, which is where a
@@ -84,6 +88,7 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent* e) override;
+    void resizeEvent(QResizeEvent* e) override;
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
@@ -106,6 +111,23 @@ private:
     void ShiftView(qint64 deltaUs);
     // First/last sample index inside the visible window (whole data when not zoomed).
     void VisibleIndices(int* lo, int* hi) const;
+    void InvalidateStats();
+    void InvalidateLayout();
+    void EnsureChannelStats() const;
+
+    struct ChannelStats {
+        bool valid{false};
+        double lo{0.0};
+        double hi{0.0};
+        QString text{QStringLiteral("—")};
+    };
+    mutable QRectF m_cachedPlotRect;
+    mutable QSize m_cachedPlotSize;
+    mutable bool m_plotRectDirty{true};
+    mutable int m_cachedVisLo{0};
+    mutable int m_cachedVisHi{-1};
+    mutable std::vector<ChannelStats> m_channelStats;
+    mutable bool m_statsDirty{true};
 
     QStringList m_names;
     std::vector<std::vector<double>> m_cols;

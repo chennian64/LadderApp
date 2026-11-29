@@ -1,14 +1,19 @@
 #include "VarTableWidget.h"
 
 #include <QComboBox>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QTableWidget>
 #include <QToolTip>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <limits>
 
 #include "VarDragTable.h"   // 拖变量入图（载荷约定与画布侧同源）
 
@@ -87,6 +92,46 @@ QTableWidgetItem* CheckItem(bool on)
     return it;
 }
 
+// 复制行生成不冲突的新变量名：Sensor1 -> Sensor2、Motor01 -> Motor02、Enable -> Enable2
+QString NextUniqueVarName(const QString& orig, const QStringList& existing)
+{
+    auto existsCi = [&existing](const QString& cand) {
+        for (const QString& n : existing)
+            if (n.compare(cand, Qt::CaseInsensitive) == 0) return true;
+        return false;
+    };
+    const QString trimmed = orig.trimmed();
+    if (trimmed.isEmpty()) {
+        int n = 1;
+        QString cand = QStringLiteral("Var");
+        while (existsCi(cand)) cand = QStringLiteral("Var") + QString::number(++n);
+        return cand;
+    }
+    static const QRegularExpression reTrail(QStringLiteral("^(.*?)(\\d+)$"));
+    const auto m = reTrail.match(trimmed);
+    QString prefix = trimmed;
+    qint64 num = 2;
+    int padWidth = 0;
+    if (m.hasMatch()) {
+        bool numOk = false;
+        const qint64 parsed = m.captured(2).toLongLong(&numOk);
+        if (numOk && parsed < (std::numeric_limits<qint64>::max)()) {
+            prefix = m.captured(1);
+            const QString digits = m.captured(2);
+            padWidth = digits.startsWith(QLatin1Char('0')) ? digits.size() : 0;
+            num = parsed + 1;
+        }
+    }
+    for (;;) {
+        const QString numStr = padWidth > 0
+                                   ? QStringLiteral("%1").arg(num, padWidth, 10, QLatin1Char('0'))
+                                   : QString::number(num);
+        const QString cand = prefix + numStr;
+        if (!existsCi(cand)) return cand;
+        ++num;
+    }
+}
+
 } // namespace
 
 VarTableWidget::VarTableWidget(bool global, QWidget* parent, bool stMode)
@@ -105,6 +150,25 @@ VarTableWidget::VarTableWidget(bool global, QWidget* parent, bool stMode)
         m_colName = 0; m_colCls = 1; m_colType = 2; m_colInit = 3;
     }
 
+    // 顶部过滤栏（离线编辑与在线监控态均可用，按名称/类型/地址/注释即时过滤）
+    auto* filterRow = new QHBoxLayout;
+    filterRow->setContentsMargins(0, 0, 0, 4);
+    filterRow->setSpacing(6);
+    m_filterEdit = new QLineEdit(this);
+    m_filterEdit->setObjectName(QStringLiteral("varFilterEdit"));
+    m_filterEdit->setClearButtonEnabled(true);
+    m_filterEdit->setPlaceholderText(tr("过滤变量（名称 / 类型 / 地址 / 注释，Esc 清空）"));
+    m_filterEdit->installEventFilter(this);
+    m_filterCount = new QLabel(this);
+    m_filterCount->setObjectName(QStringLiteral("varFilterCount"));
+    m_filterCount->setVisible(false);
+    filterRow->addWidget(m_filterEdit, 1);
+    filterRow->addWidget(m_filterCount);
+    lay->addLayout(filterRow);
+    connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString&) {
+        applyFilter();
+    });
+
     const int cols = m_stMode ? 12 : 4;
     // VarDragTable：把这一行的变量名拖到梯形图画布上（落成触点/线圈）。
     // 列数必须在这里就设好：下面的 setHorizontalHeaderItem(i, ...) 是按列号进去的，
@@ -116,6 +180,7 @@ VarTableWidget::VarTableWidget(bool global, QWidget* parent, bool stMode)
         return it != nullptr ? it->text() : QString();
     };
     m_table = dragTable;
+    m_table->installEventFilter(this);
     QStringList headers{tr("名称"), tr("类别"), tr("类型"), tr("初始值")};
     if (m_stMode)
         headers = {tr("类别"), tr("名称"), tr("地址"), tr("数据类型"), tr("初值"),
@@ -123,17 +188,22 @@ VarTableWidget::VarTableWidget(bool global, QWidget* parent, bool stMode)
                    tr("注释"), tr("特性")};
     for (int i = 0; i < headers.size(); ++i)
         m_table->setHorizontalHeaderItem(i, new QTableWidgetItem(headers[i]));
+    m_table->horizontalHeader()->setMinimumSectionSize(44);
     m_table->horizontalHeader()->setSectionResizeMode(m_colName, QHeaderView::Stretch);
     for (int c : {m_colCls, m_colType, m_colInit, m_colAddr, m_colAccess,
                   m_colValue, m_colPrep, m_colRetain, m_colConst, m_colComment,
                   m_colAttrs}) {
         if (c < 0) continue;
-        m_table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::Fixed);
+        // 勾选列保持紧凑固定，其余列均允许拖拽调宽（长注释/数组类型不再被截断）
+        const bool isCheckCol = (c == m_colRetain || c == m_colConst);
+        m_table->horizontalHeader()->setSectionResizeMode(
+            c, isCheckCol ? QHeaderView::Fixed : QHeaderView::Interactive);
         // 类别/网络公开两列是下拉框，80px 会把 "VAR_INPUT" 截成 "VAR_INP"
         const int w = c == m_colComment ? 160
                     : c == m_colType     ? 130
                     : c == m_colCls      ? 112
                     : c == m_colAccess   ? 96
+                    : isCheckCol         ? 52
                     // 值/准备值列要给足宽度：BOOL 只画 FALSE，UINT 要画满
                     // "2#0000000000000000" 才不被截成 "2#0000…"，而截断会让人
                     // 以为值不对（这两列是运行期唯一的读数处）
@@ -159,9 +229,13 @@ VarTableWidget::VarTableWidget(bool global, QWidget* parent, bool stMode)
     auto* btnRow = new QHBoxLayout(btnRowHost);
     btnRow->setContentsMargins(0, 4, 0, 0);
     auto* btnAdd = new QPushButton(tr("添加变量"), btnRowHost);
+    auto* btnDup = new QPushButton(tr("复制行"), btnRowHost);
+    btnDup->setToolTip(tr("复制当前选中变量行并自动递增尾号 (Ctrl+D)"));
     auto* btnDel = new QPushButton(tr("删除选中"), btnRowHost);
     btnRow->addWidget(btnAdd);
+    btnRow->addWidget(btnDup);
     btnRow->addWidget(btnDel);
+    connect(btnDup, &QPushButton::clicked, this, [this] { DuplicateSelectedRow(); });
     if (m_stMode) {
         // 行序就是生成源码的声明顺序，CODESYS 也给了上下移按钮
         auto* btnUp = new QPushButton(tr("上移"), btnRowHost);
@@ -186,6 +260,9 @@ VarTableWidget::VarTableWidget(bool global, QWidget* parent, bool stMode)
                 m_global ? "GLOBAL" : (m_stMode ? "VAR_INPUT" : "VAR"), 0});
         m_table->item(row, m_colName)->setText(name);
         m_updating = false;
+        snapshotNames();
+        applyEditability();
+        m_table->setRowHidden(row, false);
         emit changed();
         m_table->setCurrentCell(row, m_colName);
     });
@@ -207,6 +284,7 @@ VarTableWidget::VarTableWidget(bool global, QWidget* parent, bool stMode)
             m_table->removeRow(rows[i].row());
         m_updating = false;
         snapshotNames();   // 行号变了：旧名快照跟着重排
+        applyFilter();
         emit changed();
         // 专门的"这些变量没了"信号（对齐文档 §6.2）：宿主据此做删变量重构。
         // 只在真有删除时发；changed() 先发但语义只是"表变了"。
@@ -241,11 +319,120 @@ void VarTableWidget::SetVars(const std::vector<ladderapp::VarDecl>& vars)
     // 行是重建的，各格 flags 又回到默认可编辑 —— 监控态下必须重挂只读，
     // 否则重新灌一次声明（切视图/工程重载）就把监控态的只读放开了。
     applyEditability();
+    applyFilter();
 }
 
-void VarTableWidget::addRow(const ladderapp::VarDecl& v)
+void VarTableWidget::SetFilterText(const QString& text)
 {
-    const int row = m_table->rowCount();
+    if (m_filterEdit != nullptr)
+        m_filterEdit->setText(text);
+}
+
+QString VarTableWidget::FilterText() const
+{
+    return m_filterEdit != nullptr ? m_filterEdit->text() : QString();
+}
+
+int VarTableWidget::VisibleRowCount() const
+{
+    int shown = 0;
+    for (int r = 0; r < m_table->rowCount(); ++r)
+        if (!m_table->isRowHidden(r)) ++shown;
+    return shown;
+}
+
+void VarTableWidget::applyFilter()
+{
+    const QString needle = m_filterEdit != nullptr ? m_filterEdit->text().trimmed() : QString();
+    const int total = m_table->rowCount();
+    if (needle.isEmpty()) {
+        for (int r = 0; r < total; ++r)
+            m_table->setRowHidden(r, false);
+        if (m_filterCount != nullptr) {
+            m_filterCount->clear();
+            m_filterCount->setVisible(false);
+        }
+        return;
+    }
+    int shown = 0;
+    for (int r = 0; r < total; ++r) {
+        auto cellText = [&](int col) -> QString {
+            if (col < 0) return QString();
+            if (auto* cb = qobject_cast<QComboBox*>(m_table->cellWidget(r, col)))
+                return cb->currentText();
+            if (auto* it = m_table->item(r, col))
+                return it->text();
+            return QString();
+        };
+        const bool match =
+            cellText(m_colName).contains(needle, Qt::CaseInsensitive) ||
+            cellText(m_colType).contains(needle, Qt::CaseInsensitive) ||
+            cellText(m_colCls).contains(needle, Qt::CaseInsensitive) ||
+            cellText(m_colAddr).contains(needle, Qt::CaseInsensitive) ||
+            cellText(m_colInit).contains(needle, Qt::CaseInsensitive) ||
+            cellText(m_colComment).contains(needle, Qt::CaseInsensitive) ||
+            cellText(m_colAttrs).contains(needle, Qt::CaseInsensitive) ||
+            (m_monitorMode && cellText(m_colValue).contains(needle, Qt::CaseInsensitive));
+        m_table->setRowHidden(r, !match);
+        if (match) ++shown;
+    }
+    if (m_filterCount != nullptr) {
+        m_filterCount->setText(tr("显示 %1 / %2").arg(shown).arg(total));
+        m_filterCount->setVisible(true);
+    }
+}
+
+bool VarTableWidget::DuplicateSelectedRow()
+{
+    if (m_monitorMode || !isEnabled()) return false;
+    const int row = m_table->currentRow();
+    if (row < 0 || row >= m_table->rowCount() || m_table->isRowHidden(row)) return false;
+    ladderapp::VarDecl copy = rowToVar(row);
+    const QString newName = NextUniqueVarName(QString::fromStdString(copy.name), Names());
+    copy.name = newName.toStdString();
+    const int insertAt = row + 1;
+    m_updating = true;
+    addRow(copy, insertAt);
+    m_updating = false;
+    snapshotNames();
+    applyEditability();
+    applyFilter();
+    m_table->setRowHidden(insertAt, false);
+    m_table->setCurrentCell(insertAt, m_colName);
+    emit changed();
+    return true;
+}
+
+bool VarTableWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == m_filterEdit && event->type() == QEvent::KeyPress) {
+        auto* ke = static_cast<QKeyEvent*>(event);
+        if (ke->key() == Qt::Key_Escape && !m_filterEdit->text().isEmpty()) {
+            m_filterEdit->clear();
+            return true;
+        }
+    }
+    if (watched == m_table &&
+        (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
+        auto* ke = static_cast<QKeyEvent*>(event);
+        if (ke->key() == Qt::Key_D && ke->modifiers() == Qt::ControlModifier) {
+            if (!m_monitorMode && isEnabled()) {
+                if (event->type() == QEvent::ShortcutOverride) {
+                    event->accept();
+                    return true;
+                }
+                if (DuplicateSelectedRow()) return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void VarTableWidget::addRow(const ladderapp::VarDecl& v, int insertAt)
+{
+    const int row = (insertAt >= 0 && insertAt <= m_table->rowCount())
+                        ? insertAt
+                        : m_table->rowCount();
     m_table->insertRow(row);
     m_table->setItem(row, m_colName, new QTableWidgetItem(QString::fromStdString(v.name)));
 
@@ -276,8 +463,12 @@ void VarTableWidget::addRow(const ladderapp::VarDecl& v)
 
     if (!m_stMode) {
         // 四列模式没有 CODESYS 的扩展列，只连基本信号
-        connect(clsBox, &QComboBox::currentIndexChanged, this, [this](int) { emit changed(); });
-        connect(typeBox, &QComboBox::currentIndexChanged, this, [this](int) { emit changed(); });
+        connect(clsBox, &QComboBox::currentIndexChanged, this, [this](int) {
+            if (!m_updating) emit changed();
+        });
+        connect(typeBox, &QComboBox::currentIndexChanged, this, [this](int) {
+            if (!m_updating) emit changed();
+        });
         return;
     }
 
@@ -305,48 +496,60 @@ void VarTableWidget::addRow(const ladderapp::VarDecl& v)
     m_table->setItem(row, m_colAttrs,
                      new QTableWidgetItem(QString::fromStdString(v.attrs)));
 
-    connect(clsBox, &QComboBox::currentIndexChanged, this, [this](int) { emit changed(); });
-    connect(typeBox, &QComboBox::currentIndexChanged, this, [this](int) { emit changed(); });
+    connect(clsBox, &QComboBox::currentIndexChanged, this, [this](int) {
+        if (!m_updating) emit changed();
+    });
+    connect(typeBox, &QComboBox::currentIndexChanged, this, [this](int) {
+        if (!m_updating) emit changed();
+    });
     connect(typeBox, &QComboBox::editTextChanged, this, [this](const QString&) {
         if (!m_updating) emit changed();
     });
-    connect(accBox, &QComboBox::currentIndexChanged, this, [this](int) { emit changed(); });
+    connect(accBox, &QComboBox::currentIndexChanged, this, [this](int) {
+        if (!m_updating) emit changed();
+    });
+}
+
+ladderapp::VarDecl VarTableWidget::rowToVar(int r) const
+{
+    ladderapp::VarDecl v;
+    v.name = m_table->item(r, m_colName)->text().toStdString();
+    auto* clsBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, m_colCls));
+    auto* typeBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, m_colType));
+    v.cls = m_global ? "GLOBAL"
+                     : ClassName(clsBox ? clsBox->currentIndex() : 0).toStdString();
+    v.type = typeBox ? typeBox->currentText().trimmed().toStdString() : "INT";
+    const QString initText = m_table->item(r, m_colInit)->text().trimmed();
+    if (m_stMode) {
+        v.initText = initText.toStdString();
+        v.init = initText.toLongLong(nullptr, 0);
+    } else {
+        v.init = initText.toLongLong();
+    }
+    if (m_colAddr >= 0)
+        v.address = m_table->item(r, m_colAddr)->text().trimmed().toStdString();
+    if (m_colRetain >= 0)
+        v.retain = m_table->item(r, m_colRetain)->checkState() == Qt::Checked;
+    if (m_colConst >= 0)
+        v.constant = m_table->item(r, m_colConst)->checkState() == Qt::Checked;
+    if (m_colAccess >= 0) {
+        auto* accBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, m_colAccess));
+        const int idx = accBox ? accBox->currentIndex() : 0;
+        if (idx > 0 && idx < int(sizeof(kAccess) / sizeof(kAccess[0])))
+            v.access = kAccess[idx];
+    }
+    if (m_colComment >= 0)
+        v.comment = m_table->item(r, m_colComment)->text().toStdString();
+    if (m_colAttrs >= 0)
+        v.attrs = m_table->item(r, m_colAttrs)->text().trimmed().toStdString();
+    return v;
 }
 
 std::vector<ladderapp::VarDecl> VarTableWidget::Vars() const
 {
     std::vector<ladderapp::VarDecl> out;
     for (int r = 0; r < m_table->rowCount(); ++r) {
-        ladderapp::VarDecl v;
-        v.name = m_table->item(r, m_colName)->text().toStdString();
-        auto* clsBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, m_colCls));
-        auto* typeBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, m_colType));
-        v.cls = m_global ? "GLOBAL"
-                         : ClassName(clsBox ? clsBox->currentIndex() : 0).toStdString();
-        v.type = typeBox ? typeBox->currentText().trimmed().toStdString() : "INT";
-        const QString initText = m_table->item(r, m_colInit)->text().trimmed();
-        if (m_stMode) {
-            v.initText = initText.toStdString();
-            v.init = initText.toLongLong(nullptr, 0);
-        } else {
-            v.init = initText.toLongLong();
-        }
-        if (m_colAddr >= 0)
-            v.address = m_table->item(r, m_colAddr)->text().trimmed().toStdString();
-        if (m_colRetain >= 0)
-            v.retain = m_table->item(r, m_colRetain)->checkState() == Qt::Checked;
-        if (m_colConst >= 0)
-            v.constant = m_table->item(r, m_colConst)->checkState() == Qt::Checked;
-        if (m_colAccess >= 0) {
-            auto* accBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, m_colAccess));
-            const int idx = accBox ? accBox->currentIndex() : 0;
-            if (idx > 0 && idx < int(sizeof(kAccess) / sizeof(kAccess[0])))
-                v.access = kAccess[idx];
-        }
-        if (m_colComment >= 0)
-            v.comment = m_table->item(r, m_colComment)->text().toStdString();
-        if (m_colAttrs >= 0)
-            v.attrs = m_table->item(r, m_colAttrs)->text().trimmed().toStdString();
+        ladderapp::VarDecl v = rowToVar(r);
         if (!v.name.empty())
             out.push_back(std::move(v));
     }
@@ -398,11 +601,11 @@ void VarTableWidget::moveSelected(int delta)
 
 void VarTableWidget::onCellChanged(int row, int col)
 {
-    if (m_updating) return;
+    if (m_updating || m_valueUpdating) return;
     // 「值」列的改动不是声明改动：它是"把这一格下装/强制成这个值"的动作。
     // 声明文本一个字都没动，所以既不 emit changed()（否则 PouDeclPane 会按
     // Vars() 重排声明、把工程标脏），也不回写声明 —— 只发请求给宿主。
-    if (col == m_colValue && m_monitorMode && !m_valueUpdating) {
+    if (col == m_colValue && m_monitorMode) {
         auto* cell = m_table->item(row, m_colValue);
         if (cell == nullptr) return;
         const QString key = RowKey(row);
@@ -511,9 +714,16 @@ void VarTableWidget::applyEditability()
             auto* it = m_table->item(r, c);
             if (it == nullptr) continue;
             Qt::ItemFlags f = it->flags();
-            // 保持/常量两列是勾选格，可勾选性也要收掉，否则运行中照样能翻声明
-            if (ro) f &= ~(Qt::ItemIsEditable | Qt::ItemIsUserCheckable);
-            else f |= Qt::ItemIsEditable;
+            // 保持/常量两列是勾选格：监控态收掉可勾选与可编辑，离线态恢复可勾选并保持不可直接编辑文本
+            const bool isCheckCol = (c == m_colRetain || c == m_colConst);
+            if (ro) {
+                f &= ~(Qt::ItemIsEditable | Qt::ItemIsUserCheckable);
+            } else if (isCheckCol) {
+                f |= Qt::ItemIsUserCheckable;
+                f &= ~Qt::ItemIsEditable;
+            } else {
+                f |= Qt::ItemIsEditable;
+            }
             it->setFlags(f);
         }
         // 类别/数据类型/网络公开是下拉控件：setEnabled 才真的锁得住
@@ -566,7 +776,7 @@ void VarTableWidget::SetLiveValues(const std::map<std::string, long long>& numer
             const auto prev = m_liveText.find(r);
             const bool ours = prev == m_liveText.end() || prev->second == cell->text();
             if (ours) {
-                cell->setText(shown);
+                if (cell->text() != shown) cell->setText(shown);
                 m_liveText[r] = shown;
             }
         }
@@ -616,7 +826,8 @@ void VarTableWidget::repaintPrepared()
         if (cell == nullptr) continue;
         const QString key = RowKey(r);
         auto it = m_prepared.find(key);
-        cell->setText(it == m_prepared.end() ? QString() : it->second);
+        const QString shown = (it == m_prepared.end()) ? QString() : it->second;
+        if (cell->text() != shown) cell->setText(shown);
     }
     m_valueUpdating = false;
 }

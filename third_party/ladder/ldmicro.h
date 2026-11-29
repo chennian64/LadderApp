@@ -774,7 +774,7 @@ struct PlcProgram {
         int                 count;
     }           io;
     McuIoInfo  *mcu;
-    int         cycleTime;
+    int         cycleTime;      // 扫描周期，单位**微秒**（QTimer 的间隔是毫秒，须 /1000）
     int         mcuClock;
     int         baudRate;
     ElemSubcktSeries *rungs[MAX_RUNGS];
@@ -1046,7 +1046,8 @@ public:
 };
 
 /// 多语言翻译入口（原全局 _ 函数；语言表见 lang.cpp）
-class Lang {
+/// 编辑器（exe）侧的 --selftest 也要直接喂译文验格式符护栏，所以必须导出。
+class LD_EXPORT Lang {
 public:
     Lang() = delete;
     static char *Tr(const char *in);

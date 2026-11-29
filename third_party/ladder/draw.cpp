@@ -93,9 +93,14 @@ static QString RungHeaderTitle(const ElemSubcktSeries *rg, int rung)
 // 的那段说明跟着定义走，消费点（指令盒绘制段 / 车道行分配）不变。
 
 // 显示矩阵（命中表/光标表）的越界判据。以前越界走 oops() = exit(1)：一条宽度超过
-// DISPLAY_MATRIX_X_SIZE 的梯级就能把整个 IDE 带走，而且装载后撤销栈是空的
-// （Circuit 装载会 UndoFlush），CheckBoundsUndoIfFails 那条"回退一步"的兜底根本不成立。
-// 现在报一条诊断并跳过这一格：显示矩阵本就只描述前 32 格，超出的单元不进表而已。
+// DISPLAY_MATRIX_X_SIZE 的梯级就能把整个 IDE 带走。现在报一条诊断并跳过这一格：
+// 显示矩阵本就只描述前 32 格，超出的单元不进表而已。
+//
+// 批 BV：原先这里还有一条 CheckBoundsUndoIfFails（越界就 _control->Undo() 再报错）。
+// 那条路**必须删掉** —— 它是在落笔/登记循环里改模型：一趟 paint 可能连撤多步，
+// 撤销又不经 MarkContentDirty，矩阵里就会留下只归 redo 栈所有的叶指针（下一次编辑
+// 释放它们后点选即踩悬垂）。何况装载后撤销栈是空的（Circuit 装载会 UndoFlush），
+// 真正兜底的从来就是下面这条"跳过这一格 + 点名一次"。
 #define DM_OUT_OF_BOUNDS(gx, gy) \
     ((gx) >= DISPLAY_MATRIX_X_SIZE || (gx) < 0 || \
      (gy) >= DISPLAY_MATRIX_Y_SIZE || (gy) < 0)
@@ -796,7 +801,6 @@ quint64 DrawWidget::LayoutEpoch() const
     mix((quint64)EditorServices::StCallCatalogGen());
     mix((quint64)(unsigned)LdmPosWidth());
     mix((quint64)(unsigned)LdmPosHeight());
-    mix((quint64)(quintptr)_control->GetCircuit()->GetSelected());
     return h ? h : 1;
 }
 
@@ -1520,6 +1524,10 @@ void DrawWidget::NormalizeBoxClickSide(const QPoint &at)
     int gx = -1, gy = -1;
     PosToGrid(at, &gx, &gy);
     if(gx < 0 || gy < 0) return;
+    // 落点可能落在矩阵外：GxAtPx 对表尾做线性外推（可 >= 32），PosToGrid 的 gy
+    // 也没有上限。直接拿去查显示矩阵就是越界读 —— 点宽梯级右侧、或缩小视图后
+    // 在 32 列右方按左键都会走到这里。
+    if(gx >= DISPLAY_MATRIX_X_SIZE || gy >= DISPLAY_MATRIX_Y_SIZE) return;
     ElemLeaf *sel = cir->GetSelected();
     if(sel == nullptr) return;
     const int side = BoxClickSide(sel, cir->GetDisplayMatrixWhich()[gx][gy], at.x());
@@ -1849,6 +1857,7 @@ void DrawWidget::AutoscrollTick()
 
 void DrawWidget::mousePressEvent(QMouseEvent* event)
 {
+    m_gestureEaten = false;
     // ---- 中键：平移画布（CODESYS 中键拖动滚动）----
     if(event->button() == Qt::MiddleButton) {
         m_panning = true;
@@ -2925,7 +2934,7 @@ const std::pair<QRectF, ElemLeaf *> *DrawWidget::FedBoxBodyAt(const QPointF &p) 
 // 都是同一层 selected 色 1px 描边 + 同色 alpha 55 半透明底。
 // 单独成函数就是为了两处不会各自漂移。
 //-----------------------------------------------------------------------------
-void DrawWidget::DrawSelectedBand(QPainter *Hcr, const QRectF &r)
+void DrawWidget::DrawSelectedBand(QPainter *Hcr, const QRectF &r, qreal radius)
 {
     if(r.isEmpty()) return;
     if(m_cullActive && !m_cullRect.intersects(r.toAlignedRect()))
@@ -2934,10 +2943,13 @@ void DrawWidget::DrawSelectedBand(QPainter *Hcr, const QRectF &r)
     QColor fill = col;
     fill.setAlpha(55);
     Hcr->save();
-    Hcr->setRenderHint(QPainter::Antialiasing, false);
+    Hcr->setRenderHint(QPainter::Antialiasing, radius > 0.0);
     Hcr->setPen(QPen(col, 1));
     Hcr->setBrush(fill);
-    Hcr->drawRect(r);
+    if(radius > 0.0)
+        Hcr->drawRoundedRect(r, radius, radius);
+    else
+        Hcr->drawRect(r);
     Hcr->restore();
 }
 
@@ -2957,7 +2969,7 @@ void DrawWidget::DrawValueChips(PainterPtr Hcr)
             continue;   // 视口裁剪：区外芯片不落笔
         Hcr->setPen(Qt::NoPen);
         Hcr->setBrush(QColor(HighlightColours.chipBg));
-        Hcr->drawRoundedRect(chip.rect, 3, 3);
+        Hcr->drawRoundedRect(chip.rect, 4.0, 4.0);
         // 芯片文字用实线笔直接设色（SetTextColorQ 会沿用 NoPen 样式导致不绘制）
         Hcr->setPen(QPen(QColor(HighlightColours.chipText)));
         Hcr->drawText(chip.rect, Qt::AlignCenter, chip.text);
@@ -2966,7 +2978,7 @@ void DrawWidget::DrawValueChips(PainterPtr Hcr)
         // 名字为空（芯片无归属变量）时不画，别给"字面量 TRUE"也挂个标记。
         if(simo != nullptr && !chip.name.isEmpty()) {
             qreal bx = chip.rect.right() + 2;
-            if(simo->IsForcedName(chip.name)) {
+            if(simo->IsForcedName(chip.name) || simo->IsLocalForced(chip.name)) {
                 DrawForceBadge(Hcr, bx, chip.rect.top() + 2, QStringLiteral("F"));
                 bx += 15;   // F 徽标 13px + 2px 间距
             }
@@ -3053,12 +3065,12 @@ void DrawWidget::NoteMonitorValue(int cx, int cy, const char *name)
 // 算出名字右端，标记贴在它右侧。
 void DrawWidget::DrawMonitorMark(PainterPtr Hcr, int cx, int cy, const char *name)
 {
-    if(!_control->IsMonitor() || name == nullptr || name[0] == '\0') return;
+    if(!LiveView() || name == nullptr || name[0] == '\0') return;
     Simulate* simo = _control->GetSimulate();
     if(simo == nullptr) return;
     QString n = QString::fromUtf8(name);
     n.remove(QChar(0x01)).remove(QChar(0x02)).remove(QChar(0x03));
-    const bool forced = simo->IsForcedName(n);
+    const bool forced = simo->IsForcedName(n) || simo->IsLocalForced(n);
     const QString prep = simo->PreparedText(n);
     if(!forced && prep.isEmpty()) return;
 
@@ -3134,7 +3146,12 @@ void DrawWidget:: mouseReleaseEvent(QMouseEvent* event)
             std::fprintf(stderr, "click_dbg release consumed inputDragPress\n");
         ElemLeaf *box = m_inputDragBox;
         const int toIdx = m_inputDragToIdx;
-        const bool land = m_inputDrag && m_inputDragValid && box != nullptr;
+        // box 是按下时抓的裸指针：拖动期间菜单/快捷键仍可撤销，撤销后它就只归
+        // redo 栈所有（下一次编辑即释放）。落模型前必须验它还在程序里。
+        Circuit *cirDrag = _control->GetCircuit();
+        const bool stillThere = box != nullptr && cirDrag != nullptr &&
+                                cirDrag->ContainsLeaf(box);
+        const bool land = m_inputDrag && m_inputDragValid && stillThere;
         const bool click = !m_inputDrag;
         m_inputDragPress = m_inputDrag = false;
         m_inputDragBox = nullptr;
@@ -3164,6 +3181,8 @@ void DrawWidget:: mouseReleaseEvent(QMouseEvent* event)
         const bool land = m_feedPinValid && !m_feedPinSelfHit &&
                           m_feedPinBox != nullptr && m_feedPinFromRow >= 0 &&
                           m_feedPinToRow >= 0 && cir != nullptr &&
+                          // 同扩展实参那条：裸指针先验"还在程序里"（拖动期间可撤销）
+                          cir->ContainsLeaf(m_feedPinBox) &&
                           !_control->IsSimulate() && !_control->IsMonitor();
         ElemLeaf *box = m_feedPinBox;
         const int fromRow = m_feedPinFromRow, toRow = m_feedPinToRow;
@@ -3550,13 +3569,20 @@ void DrawWidget:: mouseDoubleClickEvent(QMouseEvent* event)
             for(const ExtraUiHit &h : m_extraUi) {
                 if(h.kind != 0 || h.idx < 0 || !h.r.contains(wd)) continue;
                 const QString cur = QString::fromUtf8(h.box->d.math.extraIn[h.idx]);
+                // 模态框期间模型可能被改（宿主定时器/在线更改/另一个窗口的撤销）：
+                // h.box 是命中表里的裸指针，回来必须先验它还在程序里，再动它。
+                Circuit *cirModal = _control->GetCircuit();
+                const int genAtOpen = cirModal != nullptr ? cirModal->StructGen() : -1;
                 bool ok = false;
                 const QString txt = QInputDialog::getText(
                     this, tr("Input argument"),
                     tr("Argument for IN%1:").arg(h.idx + 3),
                     QLineEdit::Normal, cur, &ok);
-                if(ok)
+                if(ok && cirModal != nullptr && cirModal->StructGen() == genAtOpen &&
+                   cirModal->ContainsLeaf(h.box))
                     _control->BoxEditExtraInputAt(h.box, h.idx, txt);
+                else if(ok)
+                    LdUtil::Error(Lang::Tr("这块指令盒在编辑期间已被改动，本次输入未写入。"));
                 repaint();
                 return;
             }
@@ -3594,26 +3620,6 @@ void DrawWidget:: mouseDoubleClickEvent(QMouseEvent* event)
     }
 
     }
-}
-
-//-----------------------------------------------------------------------------
-// The display code is the only part of the program that knows how wide a
-// rung will be when it's displayed; so this is the only convenient place to
-// warn the user and undo their changes if they created something too wide.
-// This is not very clean.
-//-----------------------------------------------------------------------------
-BOOL DrawWidget::CheckBoundsUndoIfFails(int gx, int gy)
-{
-    if(gx >= DISPLAY_MATRIX_X_SIZE || gx < 0 ||
-            gy >= DISPLAY_MATRIX_Y_SIZE || gy < 0)
-    {
-        if(_control->CanUndo()) {
-            _control->Undo();
-            LdUtil::Error(Lang::Tr("Too many elements in subcircuit!"));
-            return TRUEQ;
-        }
-    }
-    return FALSEQ;
 }
 
 //-----------------------------------------------------------------------------
@@ -3819,8 +3825,14 @@ int DrawWidget::ProgCountWidestRow(void)
     int max = 0;
     int colsTemp = ColsAvailable;
     auto plc=_control->GetProg();
+    if(plc == nullptr) return 0;
+    // 批 BW 试过按"内容版本⊕结构世代⊕梯级数"缓存这个宽度，随后撤掉：宽度是
+    // 一个**必须**跟着模型走的量，而直接改模型的路径（探测脚本/宿主批量装填）
+    // 不一定 bump 内容版本 —— 缓存一旦命中就是上一版的列数，落格与插入点几何
+    // 整体错位（当时 --shot 的 spot_green / wire_pin_insert_before 就是这种
+    // 偏差）。能安全复用的键本身得 O(整模型) 才算得出来，不划算：老实每次量。
     ColsAvailable = 0;
-    for(int i = 0; i < plc->numRungs; i++) {
+    for(i = 0; i < plc->numRungs; i++) {
         int w = CountWidthOfElement(ELEM_SERIES_SUBCKT, plc->rungs[i], 0);
         if(w > max) {
             max = w;
@@ -3829,7 +3841,6 @@ int DrawWidget::ProgCountWidestRow(void)
     ColsAvailable = colsTemp;
     return max;
 }
-
 //-----------------------------------------------------------------------------
 // Draw a vertical wire one leaf element unit high up from (cx, cy), where cx
 // and cy are in charcter units.
@@ -4463,9 +4474,12 @@ static void DrawContactBars(QPainter *Hcr, qreal x1c, qreal x2c, qreal barMidPx,
                            bx2 - (bx1 + CONTACT_BAR_W), CONTACT_BAR_H);
         const QRectF flow = inner.adjusted(3.0, 0.0, -3.0, 0.0);
         if(flow.width() >= 3.0) {
+            Hcr->save();
+            Hcr->setRenderHint(QPainter::Antialiasing, true);
             Hcr->setPen(QPen(sc.outline));
             Hcr->setBrush(pw ? sc.flowFill : sc.offFill);
-            Hcr->drawRect(flow);
+            Hcr->drawRoundedRect(flow, 3.0, 3.0);
+            Hcr->restore();
         }
         Hcr->setBrush(Qt::NoBrush);
     }
@@ -4640,30 +4654,41 @@ void DrawWidget::dragMoveEvent(QDragMoveEvent* event)
     const bool onCanvas = (p.x() >= 0 && p.y() >= 0 &&
                            RungHeaderAt(p, nullptr) < 0);
     m_wireCurPx = p;
-    if(onCanvas) {
-        // 幽灵先备好：插入点探测要拿它的类型（m_ghostWhich）问闸门
-        if(payload.insn) PrepareGhost(payload.code);
-        else PrepareGhostOperand(payload.operand);
-        ProbeSpot(p);
-    } else {
+    if(!onCanvas) {
+        // 表头/画布外：dropEvent 会 ignore，这里也必须 ignore —— 否则光标显示
+        // "可放下"，松手却什么也没发生（Qt 的默认光标只看 accept/ignore）。
         ClearSpot();
+        ClearGhost();
+        if(!m_dropCell.isEmpty()) m_dropCell = QRect();
+        QWidget::repaint();
+        event->ignore();
+        return;
+    }
+    // 幽灵先备好：插入点探测要拿它的类型（m_ghostWhich）问闸门
+    if(payload.insn) PrepareGhost(payload.code);
+    else PrepareGhostOperand(payload.operand);
+    ProbeSpot(p);
+    if(m_spotTarget != nullptr && !m_spotValid) {
+        // ⛔ 落点：dropEvent 同样不落地。预览已经画了"不能"，光标别再答应。
+        if(!m_dropCell.isEmpty()) m_dropCell = QRect();
+        QWidget::repaint();
+        event->ignore();
+        return;
     }
     QRect cell;
-    if(onCanvas) {
-        if(m_spotTarget != nullptr) {
-            cell = SpotCellRect();   // 新元件会落进的那一格
-        } else {
-            int gx = 0, gy = 0;
-            PosToGrid(p, &gx, &gy);
-            if(gx >= 0 && gy >= 0) {
-                cell = CellRectPx(gx, gy);
-            }
+    if(m_spotTarget != nullptr) {
+        cell = SpotCellRect();   // 新元件会落进的那一格
+    } else {
+        int gx = 0, gy = 0;
+        PosToGrid(p, &gx, &gy);
+        if(gx >= 0 && gy >= 0) {
+            cell = CellRectPx(gx, gy);
         }
     }
     if(cell != m_dropCell) {
         m_dropCell = cell;
         QWidget::repaint();   // 覆盖层：内容没变，不必作废离屏缓冲
-    } else if(onCanvas) {
+    } else {
         QWidget::repaint();   // 标记的命中方位/有效性随光标变，同格也要刷新
     }
     // 拖到滚动区边缘就自动滚屏（拖放期间指针不动也会被定时器推进）
@@ -5051,7 +5076,7 @@ void DrawWidget::DrawDragLeader(PainterPtr Hcr)
     fill.setAlpha(40);
     Hcr->setPen(QPen(col, 1.5, Qt::DashLine));
     Hcr->setBrush(fill);
-    Hcr->drawRect(r);
+    Hcr->drawRoundedRect(r, 5.0, 5.0);
     Hcr->restore();
 }
 
@@ -5328,6 +5353,38 @@ void DrawWidget::leaveEvent(QEvent* event)
     m_gestureCursor = 0;
     ApplyGestureCursor();
     QWidget::leaveEvent(event);
+}
+
+void DrawWidget::focusOutEvent(QFocusEvent* event)
+{
+    // 手势的自动滚动是 25ms 定时器，只靠 MouseRelease 停。焦点被抢走
+    // （Alt+Tab、模态框、点别的控件）时收不到那一下，会一直滚屏。
+    EnsureAutoScroll(false);
+    // 同理：中键平移只在中键 release 时清，焦点一走就再也不会来 —— 光标会永远
+    // 卡在 ClosedHand；拉线/拖元件/拖行/喂引脚的旗标也会带进下一次交互。
+    if(m_panning) {
+        m_panning = false;
+        m_gestureCursor = 0;
+        m_gestureCursorApplied = -1;
+        ApplyGestureCursor();
+    }
+    CancelActiveGesture();
+    m_gestureEaten = false;   // 焦点丢失不会收到配对 release，避免吞掉下次点击
+    QWidget::focusOutEvent(event);
+}
+
+void DrawWidget::hideEvent(QHideEvent* event)
+{
+    EnsureAutoScroll(false);
+    if(m_panning) {
+        m_panning = false;
+        m_gestureCursor = 0;
+        m_gestureCursorApplied = -1;
+        ApplyGestureCursor();
+    }
+    CancelActiveGesture();   // 切页签/收起面板：手势与旗标一并作废
+    m_gestureEaten = false;  // 切页签不会收到配对 release，避免吞掉下次点击
+    QWidget::hideEvent(event);
 }
 
 //-----------------------------------------------------------------------------
@@ -5960,9 +6017,6 @@ BOOL DrawWidget::DrawEndOfLine(PainterPtr Hcr, int which, ElemLeaf *leaf,
     const int gTarget = ColsAvailable - thisWidth;
     for(int gx = LogicalColAt(*cx); gx < gTarget; gx++) {
         int gy = *cy/POS_HEIGHT;
-
-        if(CheckBoundsUndoIfFails(gx, gy))
-            return FALSEQ;
 
         if(DM_OUT_OF_BOUNDS(gx, gy)) {
             ReportRungTooWideOnce(gx, gy);
@@ -7186,33 +7240,43 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
     const bool enInactive = (LiveView() && !poweredBefore
                              && BoxEnPinIsGate(which, leaf) != FALSEQ);
 
-    Hcr->fillRect(box, fill);
-    // 指令盒标题底带与 1px 分隔线：区分类型名标题区与下方引脚区（与 FBD/CFC 现代工业层次一致）
+    constexpr qreal kBoxRadius = 6.0;
+    constexpr qreal kArgRadius = 4.0;
     {
+        QPainterPath boxPath;
+        boxPath.addRoundedRect(box, kBoxRadius, kBoxRadius);
+        Hcr->save();
+        Hcr->setRenderHint(QPainter::Antialiasing, true);
+        // 指令盒标题底带与 1px 分隔线：区分类型名标题区与下方引脚区（裁剪到圆角路径内，顶角贴合外框）
         const qreal hdrH = (rungRow && instRows) ? 19.0 : (!rungRow ? 23.0 : 0.0);
         if(hdrH > 0.0 && box.height() >= hdrH + 10.0) {
             const bool darkBox = fill.lightness() < 128;
             const QColor hdrBg = darkBox ? fill.lighter(122) : fill.darker(108);
-            const QRectF hdrRect(box.left() + 0.6, box.top() + 0.6,
-                                 qMax<qreal>(0.0, box.width() - 1.2), hdrH);
-            Hcr->fillRect(hdrRect, hdrBg);
+            const qreal sepY = box.top() + hdrH + 0.6;
+            Hcr->save();
+            Hcr->setClipPath(boxPath);
+            Hcr->fillRect(QRectF(box.left(), box.top(), box.width(), sepY - box.top()), hdrBg);
+            Hcr->fillRect(QRectF(box.left(), sepY, box.width(), box.bottom() - sepY), fill);
             QColor sepCol(border);
             sepCol.setAlpha(120);
             Hcr->setPen(QPen(sepCol, 1.0));
-            const qreal sepY = box.top() + hdrH + 0.6;
             Hcr->drawLine(QPointF(box.left() + 0.6, sepY),
                           QPointF(box.right() - 0.6, sepY));
+            Hcr->restore();
+        } else {
+            Hcr->fillPath(boxPath, fill);
         }
+        QPen pen(border);
+        pen.setWidthF(1.2);
+        Hcr->setPen(pen);
+        Hcr->setBrush(Qt::NoBrush);
+        Hcr->drawPath(boxPath);
+        Hcr->restore();
     }
-    QPen pen(border);
-    pen.setWidthF(1.2);
-    Hcr->setPen(pen);
-    Hcr->setBrush(Qt::NoBrush);
-    Hcr->drawRect(box);
     // 选中：叠一层和走线选中完全相同的半透明底 + selected 色 1px 描边，
     // 不再单独换底色/描边色，免得方块和触点两套选中长相
     if(selected)
-        DrawSelectedBand(Hcr, box);
+        DrawSelectedBand(Hcr, box, kBoxRadius);
 
     auto textOut = [&](int charRow, const QString &s, const ColorReferanceQ &col, bool bold,
                        Qt::AlignmentFlag align, qreal maxW, int dy = 0,
@@ -7342,6 +7406,7 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
 
         QString inText, outText;
         QRectF inArgBox;          // 输入操作数方块（与输出侧预留方块对称）
+        QRectF outArgBox;         // 本行输出操作数方块（供 NWLTextCell 精确对齐）
         qreal inNameXOff = 0;     // 框内方块占位后，引脚名让到方块右侧的偏移
         qreal outSqRight = box.right() - 2;   // 本行输出方块右缘（无方块 = 框右缘）
         if(i < ins.size()) {
@@ -7445,13 +7510,16 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
             // 输入操作数方块：先涂一层底色把身后的导线/汇流竖线遮住（否则前
             // 一元件的出线和支路汇流竖线会从方块中间穿过，看着就是重叠），
             // 再描边 + 值右对齐；过长在方块内省略并挂悬浮提示
+            Hcr->save();
+            Hcr->setRenderHint(QPainter::Antialiasing, true);
             QPen sqPen(border);
             sqPen.setWidthF(selected ? 1.6 : 1.0);
             Hcr->setPen(sqPen);
             Hcr->setBrush(box.contains(inArgBox.center()) ? QBrush(fill)
                                  : QBrush(LiveView() ? HighlightColours.simBg
                                                      : HighlightColours.bg));
-            Hcr->drawRect(inArgBox);
+            Hcr->drawRoundedRect(inArgBox, kArgRadius, kArgRadius);
+            Hcr->restore();
             Hcr->setBrush(Qt::NoBrush);
             UiPort::SelectObjectQ(Hcr, FixedWidthFont);
             QFontMetrics fm(Hcr->font());
@@ -7648,12 +7716,15 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
                     sqW = qBound(26.0, fm.horizontalAdvance(disp) + 10.0,
                                  qMin(120.0, qMax(26.0, room)));
                 }
+                Hcr->save();
+                Hcr->setRenderHint(QPainter::Antialiasing, true);
                 QPen sqPen(border);
                 sqPen.setWidthF(selected ? 1.6 : 1.0);
                 Hcr->setPen(sqPen);
                 Hcr->setBrush(LiveView() ? HighlightColours.simBg
                                          : HighlightColours.bg);
-                Hcr->drawRect(QRectF(sqL, sqTop, sqW, 26));
+                Hcr->drawRoundedRect(QRectF(sqL, sqTop, sqW, 26), kArgRadius, kArgRadius);
+                Hcr->restore();
                 Hcr->setBrush(Qt::NoBrush);
                 if(!disp.isEmpty()) {
                     UiPort::SelectObjectQ(Hcr, FixedWidthFont);
@@ -7670,15 +7741,16 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
             }
             if(outRightMax < sqL + sqW) outRightMax = sqL + sqW;
             outSqRight = qMax(outSqRight, sqL + sqW);
+            outArgBox = QRectF(sqL, sqTop, sqW, 26);
             // 登记双击命中表：输出方块同样在显示矩阵登记格之外
-            m_argBoxes.push_back(std::make_pair(QRectF(sqL, sqTop, sqW, 26), leaf));
+            m_argBoxes.push_back(std::make_pair(outArgBox, leaf));
         }
         // ---- CODESYS NWLTextCell：本引脚行的可编单元 ----
         // 行 0 不登记（梯级连接行：EN/ENO、IN/CU 那些是引脚**名**，CODESYS 里
         // 也是只读的 NWLUnselectableTextCell）；被喂养（$wf_ 支路/并联腿）的
         // 引脚不登记 —— 那条实参由结构说了算，就地改它会把支路和 mapping 拆散。
-        // 行范围 = 该行行走线上下各 13px（与实参方块同高），左右分界在框心：
-        // 左半 = 输入实参单元（含框外方块），右半 = 输出目标单元（含框外方块）。
+        // 输入/输出实参单元严格对齐各自的实参小框（inArgBox / outArgBox），
+        // 不覆盖方块内部的形参名（IN / OUT 等），保证选中框与双击编辑框定位准确。
         {
             const qreal wireY = wireRow*FONT_HEIGHT + Y_PADDING - FONT_HEIGHT/4;
             const qreal halfX = box.center().x();
@@ -7686,27 +7758,22 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
                 const bool fed = _control->GetCircuit()->BoxPinIsFed(
                                      leaf, i, ins[i].first) != FALSEQ;
                 if(!fed) {
-                    qreal x0 = inArgBox.width() > 0 ? inArgBox.left()
-                                                    : qMin(box.left() + 2,
-                                                           box.left() + 4 + inNameXOff);
-                    qreal x1 = inArgBox.width() > 0
-                                   ? qMax(inArgBox.right(), box.left() + 4 + inNameXOff
-                                                              + ins[i].first.size()*FONT_WIDTH)
-                                   : qMin(halfX - 2, box.left() + 4
-                                                         + ins[i].first.size()*FONT_WIDTH
-                                                         + ins[i].second.size()*FONT_WIDTH);
-                    if(x1 > x0)
-                        noteTextCell(QRectF(x0, wireY - 13, x1 - x0, 26),
-                                     2, i, ins[i].first, ins[i].second);
+                    if(inArgBox.width() > 0) {
+                        noteTextCell(inArgBox, 2, i, ins[i].first, ins[i].second);
+                    } else {
+                        const qreal x0 = box.left() + 4 + ins[i].first.size()*FONT_WIDTH;
+                        const qreal x1 = qMin(halfX - 2,
+                                              x0 + (4 + ins[i].second.size())*FONT_WIDTH);
+                        if(x1 > x0)
+                            noteTextCell(QRectF(x0, wireY - 13, x1 - x0, 26),
+                                         2, i, ins[i].first, ins[i].second);
+                    }
                 }
             }
             const bool outDrawn = (i < outs.size()) &&
                                   !(i == 0 && !hasRungOut) && i != outConnRow;
-            if(i > 0 && outDrawn && !outs[i].first.isEmpty()) {
-                const qreal x1 = outSqRight;
-                if(x1 > halfX)
-                    noteTextCell(QRectF(halfX - 2, wireY - 13, x1 - (halfX - 2), 26),
-                                 3, i, outs[i].first, outs[i].second);
+            if(i > 0 && outDrawn && !outs[i].first.isEmpty() && !outArgBox.isEmpty()) {
+                noteTextCell(outArgBox, 3, i, outs[i].first, outs[i].second);
             }
         }
     }
@@ -7764,18 +7831,25 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
                     // 选中行描边（Del = 删该实参）：只描边不填底，不压行上的文字
                     if(hit.idx >= 0 && hit.box == m_extraSelBox &&
                        hit.idx == m_extraSelIdx) {
+                        Hcr->save();
+                        Hcr->setRenderHint(QPainter::Antialiasing, true);
                         Hcr->setPen(QPen(HighlightColours.selected, 1.0,
                                          Qt::DashLine));
                         Hcr->setBrush(Qt::NoBrush);
-                        Hcr->drawRect(hit.r.adjusted(0.5, 0.5, -0.5, -0.5));
+                        Hcr->drawRoundedRect(hit.r.adjusted(0.5, 0.5, -0.5, -0.5), 3.0, 3.0);
+                        Hcr->restore();
                     }
                     m_extraUi.push_back(hit);
                 }
                 // fold toggle at the right margin of the FIRST extra row
                 const qreal fy = rowMid(cy + firstExIdx*INSN_PIN_PITCH);
                 QRectF fb(box.right() - 30.0, fy - 7.0, 14.0, 14.0);
+                Hcr->save();
+                Hcr->setRenderHint(QPainter::Antialiasing, true);
                 Hcr->setPen(QPen(HighlightColours.def, 1.0));
-                Hcr->drawRect(fb);
+                Hcr->drawRoundedRect(fb, 3.0, 3.0);
+                Hcr->restore();
+                Hcr->setPen(QPen(HighlightColours.def, 1.0));
                 Hcr->drawText(fb, Qt::AlignCenter,
                               leaf->d.math.extraFold ? QStringLiteral("+")
                                                      : QStringLiteral("-"));
@@ -7785,8 +7859,12 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
                 // "+" add hot zone at the right margin of the LAST extra row
                 const qreal py = rowMid(lastRow);
                 QRectF pb(box.right() - 16.0, py - 7.0, 14.0, 14.0);
+                Hcr->save();
+                Hcr->setRenderHint(QPainter::Antialiasing, true);
                 Hcr->setPen(QPen(HighlightColours.rungNum, 1.2));
-                Hcr->drawRect(pb);
+                Hcr->drawRoundedRect(pb, 3.0, 3.0);
+                Hcr->restore();
+                Hcr->setPen(QPen(HighlightColours.rungNum, 1.2));
                 Hcr->drawText(pb, Qt::AlignCenter, QStringLiteral("+"));
                 ExtraUiHit hitP;
                 hitP.r = pb; hitP.box = leaf; hitP.kind = 1; hitP.idx = -1;
@@ -7798,9 +7876,13 @@ void DrawWidget::DrawInsnBox(PainterPtr Hcr, int cx, int cy, int which, ElemLeaf
             const int in2Row = cy + (ins.size() - 1)*INSN_PIN_PITCH;
             const qreal py2 = rowMid(in2Row);
             QRectF pb2(box.right() - 16.0, py2 - 7.0, 14.0, 14.0);
+            Hcr->save();
+            Hcr->setRenderHint(QPainter::Antialiasing, true);
             Hcr->setPen(QPen(HighlightColours.rungNum, 1.2));
             Hcr->setBrush(Qt::NoBrush);
-            Hcr->drawRect(pb2);
+            Hcr->drawRoundedRect(pb2, 3.0, 3.0);
+            Hcr->restore();
+            Hcr->setPen(QPen(HighlightColours.rungNum, 1.2));
             Hcr->drawText(pb2, Qt::AlignCenter, QStringLiteral("+"));
             ExtraUiHit hitP2;
             hitP2.r = pb2; hitP2.box = leaf; hitP2.kind = 1; hitP2.idx = -1;
@@ -7840,7 +7922,6 @@ BOOL DrawWidget::RegisterLeafMatrix(int which, ElemLeaf *leaf, int gx, int gy, i
                                     bool *legCellTakenOut)
 {
     if(legCellTakenOut) *legCellTakenOut = false;
-    if(CheckBoundsUndoIfFails(gx, gy)) return FALSEQ;
     if(DM_OUT_OF_BOUNDS(gx, gy)) {
         ReportRungTooWideOnce(gx, gy);
         return FALSEQ;
@@ -7923,10 +8004,6 @@ bool DrawWidget::CommitRungMatrix(int rungIndex)
             auto& DisplayMatrixWhich = _control->GetCircuit()->GetDisplayMatrixWhich();
             const int gyPad = c.cy/POS_HEIGHT;
             for(int gx = c.padGx0; gx < c.padGx1; gx++) {
-                if(CheckBoundsUndoIfFails(gx, gyPad)) {
-                    L.bailed = true;
-                    return false;
-                }
                 if(DM_OUT_OF_BOUNDS(gx, gyPad)) {
                     ReportRungTooWideOnce(gx, gyPad);
                     L.bailed = true;
@@ -8265,9 +8342,12 @@ BOOL DrawWidget::DrawLeafBody(PainterPtr Hcr, int which, ElemLeaf *leaf, int *cx
         Hcr->setPen(QPen(HighlightColours.def));
         Hcr->setRenderHint(QPainter::Antialiasing, false);
         if(sim && hit) {
+            Hcr->save();
+            Hcr->setRenderHint(QPainter::Antialiasing, true);
             Hcr->setBrush(pw ? QColor(HighlightColours.simOn)
                              : QColor(HighlightColours.slotFill));
-            Hcr->drawRect(coilBox);
+            Hcr->drawRoundedRect(coilBox, 3.0, 3.0);
+            Hcr->restore();
         }
         if(hit) {
             QPainterPath arcs;
@@ -8690,8 +8770,6 @@ BOOL DrawWidget::DrawElement(PainterPtr Hcr, int which, void *elem,
                 int gx = LogicalColAt(*cx);
                 int gy = *cy/POS_HEIGHT;
 
-                if(CheckBoundsUndoIfFails(gx, gy)) return FALSEQ;
-
                 if(DM_OUT_OF_BOUNDS(gx, gy)) {
                     ReportRungTooWideOnce(gx, gy);
                     return FALSEQ;
@@ -8849,8 +8927,12 @@ BOOL DrawWidget::DrawElement(PainterPtr Hcr, int which, void *elem,
         if(LogicalColAt(*cx) != ColsAvailable) {
             PoweredText(Hcr, poweredAfter);   // 右竖轨整根 = 并联输出值（P_OUT）
             needWire = FALSEQ;
+            const int rCol = LogicalColAt(*cx) - 1;
             for(j = braceEndRow; j >= 1; j--) {
-                if(DisplayMatrix[LogicalColAt(*cx) - 1][*cy/POS_HEIGHT + j]) {
+                const int rRow = *cy/POS_HEIGHT + j;
+                if(rCol >= 0 && rCol < DISPLAY_MATRIX_X_SIZE &&
+                   rRow >= 0 && rRow < DISPLAY_MATRIX_Y_SIZE &&
+                   DisplayMatrix[rCol][rRow]) {
                     needWire = TRUEQ;
                 }
                 if(needWire) {
@@ -8883,7 +8965,10 @@ BOOL DrawWidget::DrawElement(PainterPtr Hcr, int which, void *elem,
         PoweredText(Hcr, poweredBefore);   // 左竖轨整根 = 并联输入值（P_IN）
         needWire = FALSEQ;
         for(j = braceEndRow; j >= 1; j--) {
-            if(DisplayMatrix[gStart][*cy/POS_HEIGHT + j]) {
+            const int lRow = *cy/POS_HEIGHT + j;
+            if(gStart >= 0 && gStart < DISPLAY_MATRIX_X_SIZE &&
+               lRow >= 0 && lRow < DISPLAY_MATRIX_Y_SIZE &&
+               DisplayMatrix[gStart][lRow]) {
                 needWire = TRUEQ;
             }
             // 并联块贴左母线时（cx0 == 0）这条复接竖线落在母线那一列（字符列
@@ -9210,6 +9295,8 @@ void DrawWidget::MarkContentDirty(void)
     // 一直把元件选中态压着不画，看起来像"元件选不中了"。
     // 注意：点选走线的入口要先 MarkContentDirty 再 SelectWireAt，不能反。
     m_wireSelActive = false;
+    // F7 在线更改外圈的 diff 要跟着内容重算（它不能用 LayoutEpoch 判，见成员注释）
+    m_onlineDiffEpoch = kOnlineDiffEpochStale;
     // 引脚引线的选中（m_pinSelBox）与扩展实参行（m_extraSelBox）同口径：**不在这里清**，
     // 否则 update()/repaint() 包装会把刚点中的引脚态当场抹掉；裸指针风险由 paintEvent 的
     // 结构世代守卫与使用前 ContainsLeaf 校验共同兜底，点击空白/元素时走 ClearWireSelection。
@@ -9223,6 +9310,35 @@ void DrawWidget::MarkContentDirty(void)
     // 间歇段错误：日志总是停在 spot_yellow 一连串 mc->Undo() 之后）。清掉是安全
     // 的一侧：拖动中每次 mouseMoveEvent 都会重跑 ProbeSpot 把标记补回来。
     ClearSpot();
+    // 结构世代已变时，活动拖拽手势里持有的裸叶指针可能悬垂，立即作废手势状态。
+    if(Circuit *cirDirty = _control ? _control->GetCircuit() : nullptr) {
+        if(cirDirty->StructGen() != m_extraSelStructGen) {
+            m_feedPinPress = m_feedPinDrag = false;
+            m_feedPinBox = nullptr;
+            m_feedPinFromRow = m_feedPinToRow = -1;
+            m_feedPinValid = false;
+            m_feedPinSelfHit = false;
+            m_inputDragPress = m_inputDrag = false;
+            m_inputDragBox = nullptr;
+            m_inputDragToIdx = -1;
+            m_inputDragValid = false;
+            m_inputDragMarkN = 0;
+            m_inputDragMarkHit = -1;
+            m_rungPressRung = -1;
+            m_rungPressPos = QPoint(-1, -1);
+            m_rungDrag = false;
+            m_netDropActive = false;
+            m_netBeforeRung = -1;
+            m_moveDrag = false;
+            m_moveLeaf = nullptr;
+            m_dropCell = QRect();
+            m_pressOnElem = false;
+            m_wirePressPos = QPoint(-1, -1);
+            ResetWireDrag();
+            ClearGhost();
+            EnsureAutoScroll(false);
+        }
+    }
     // CODESYS NWLTextCell：文字单元的选中态（m_textSelBox）与就地编辑面板
     // （m_textEditBox）同样是 ElemLeaf*，走上面同一条理由。分两种收法：
     //   · 选中态：直接清 —— 只影响一层高亮；
@@ -9231,12 +9347,34 @@ void DrawWidget::MarkContentDirty(void)
     //     用户看到的等价于"Esc"，比写坏数据或崩掉温和。
     if(textCellEditing()) EndTextCellEdit(false);
     ClearTextCellSel();
-    // 外部撤销/重载触及 MarkContentDirty 时同步收起已显示的表头编辑框，避免停留在旧坐标；
+    // 表头编辑框：只有"它编辑的那一级不在了 / 模型整棵换过"才收（避免停留在旧坐标）。
+    // 普通内容脏化与外观更新**不许**收 —— 本函数被 update()/repaint() 包装每次都调，
+    // 原来无条件 hide() 的后果是：主题热更新、光标风格/操作数尺寸变更都会把用户正在
+    // 输入的程序段名/注释静默丢掉（不提交也不提示）。
     // StartRungTextEdit 自身首次 repaint() 时 m_rungEdit 尚未 show()，不受影响。
     if(m_rungEditIdx >= 0 && m_rungEdit != nullptr && m_rungEdit->isVisible()) {
-        m_rungEditIdx = -1;
-        m_rungEdit->hide();
+        Circuit *cirNow = _control ? _control->GetCircuit() : nullptr;
+        const bool gone = cirNow == nullptr
+                          || m_rungEditIdx >= cirNow->Plc()->numRungs
+                          || cirNow->StructGen() != m_rungEditStructGen;
+        if(gone) {
+            m_rungEditIdx = -1;
+            m_rungEdit->hide();
+        }
     }
+}
+
+//-----------------------------------------------------------------------------
+// 纯外观脏化（批 BV）：配色/画刷换了，但几何、显示矩阵、逐梯级指纹都没变。
+// 走 MarkContentDirty 会整幅作废矩阵（32×512）+ 12 张登记表并按程序规模重跑一遍
+// 提交 —— 改一次主题的代价不该与程序大小成正比，更不该顺手把正在进行的就地编辑
+// 收掉。这里只作废离屏缓冲。
+//-----------------------------------------------------------------------------
+void DrawWidget::MarkAppearanceDirty(void)
+{
+    m_bufValid = QRegion();
+    m_bufVersion = 0;
+    QWidget::update();
 }
 
 // G11 真·局部失效（声明处有完整注释）。脏槽位指针来自 Simulate 的差分台账
@@ -9247,7 +9385,10 @@ void DrawWidget::MonitorRepaint(const std::set<BOOL *> &powDirty, bool varDirty)
         m_bufValid = QRegion();   // 定位不了：可见区整体重画（缓冲内）
     } else {
         Circuit *cir = _control ? _control->GetCircuit() : nullptr;
-        QRectF dirty;
+        // 逐格收区域，**不要**先 union 成一个大矩形：两个翻转叶隔着半屏时，union
+        // 会把中间那一大片一起作废，一次翻转就挖掉大半个离屏缓冲（仿真跑起来后
+        // 每 25ms 一次，代价直接体现为掉帧）。
+        QRegion dirty;
         if(cir != nullptr) {
             auto &dm = cir->GetDisplayMatrix();
             for(int i = 0; i < DISPLAY_MATRIX_X_SIZE; i++) {
@@ -9255,19 +9396,18 @@ void DrawWidget::MonitorRepaint(const std::set<BOOL *> &powDirty, bool varDirty)
                     ElemLeaf *m = dm[i][j];
                     if(m == nullptr || powDirty.count(&m->poweredAfter) == 0)
                         continue;
-                    const QRect r = CellRectPx(i, j);
-                    dirty = dirty.isNull() ? QRectF(r) : dirty.united(QRectF(r));
+                    // 跨格线段、母线引入段、框外实参/值方块：横竖各让出一段
+                    dirty += QRegion(CellRectPx(i, j).adjusted(
+                        -qRound(1.5*POS_WIDTH*FONT_WIDTH), -FONT_HEIGHT,
+                        qRound(1.5*POS_WIDTH*FONT_WIDTH), FONT_HEIGHT));
                 }
             }
         }
-        if(dirty.isNull()) {
+        if(dirty.isEmpty()) {
             // 槽位对不上任何登记叶（空梯级门控翻转、折叠网络等）：保守整幅
             m_bufValid = QRegion();
         } else {
-            // 跨格线段、母线引入段、框外实参/值方块：横竖各让出一段
-            dirty.adjust(-1.5*POS_WIDTH*FONT_WIDTH, -(qreal)FONT_HEIGHT,
-                         1.5*POS_WIDTH*FONT_WIDTH, (qreal)FONT_HEIGHT);
-            m_bufValid -= QRegion(dirty.toAlignedRect());
+            m_bufValid -= dirty;
         }
     }
     QWidget::repaint();   // 同步直绘：绕开 UpdateRequest 兜底（那条路 bump 内容版本）
@@ -10134,7 +10274,16 @@ void DrawWidget::RenderLadder(PainterPtr Hcr, const QRect &cull, bool fullWalk)
 //-----------------------------------------------------------------------------
 void DrawWidget::RefreshOnlineDiff()
 {
-    const unsigned long long ep = LayoutEpoch();
+    Circuit *cir = _control->GetCircuit();
+    unsigned long long ep = 1469598103934665603ULL;
+    auto mix = [&ep](unsigned long long v) {
+        ep ^= v + 0x9E3779B97F4A7C15ULL + (ep << 6) + (ep >> 2);
+    };
+    mix(m_contentVersion);
+    mix(m_frameFingerprint);
+    mix(cir ? static_cast<unsigned long long>(cir->StructGen()) : 0ULL);
+    mix(_control->IsMonitor() ? 0x91ULL : 0ULL);
+    if(ep == kOnlineDiffEpochStale) ep = 1;
     if(m_onlineDiffEpoch == ep && m_onlineBaseValid) return;
     m_onlineDiffEpoch = ep;
     if(!_control->IsMonitor()) {
@@ -10153,7 +10302,6 @@ void DrawWidget::RefreshOnlineDiff()
     const QJsonArray nowProg =
         _control->SaveJson()["Program"].toArray();
     const int nR = qMax(baseProg.size(), nowProg.size());
-    Circuit *cir = _control->GetCircuit();
     for(int i = 0; i < nR && i < MAX_RUNGS; i++) {
         const QJsonArray baseL = (i < baseProg.size())
             ? baseProg.at(i).toObject()["Leafs"].toArray() : QJsonArray();
@@ -10217,7 +10365,7 @@ bool DrawWidget::RejectOnlineChanges()
     m_onlineBase = baseline;
     m_onlineBaseValid = true;
     m_onlineDiff.clear();
-    m_onlineDiffEpoch = LayoutEpoch();
+    m_onlineDiffEpoch = LayoutEpoch();   // 基线已按回退后的内容重拍
     MarkContentDirty();
     repaint();
     return true;
@@ -10243,9 +10391,12 @@ void DrawWidget::DrawOnlineDiffRings(PainterPtr Hcr, int rungFilter)
             r = QRectF(m_rungHeaders[it.rung].nameRect);   // deleted: header
         if(!r.isNull()) {
             r.adjust(-1.5, -1.5, 1.5, 1.5);
+            Hcr->save();
+            Hcr->setRenderHint(QPainter::Antialiasing, true);
             Hcr->setPen(QPen(col, 2.0));
             Hcr->setBrush(Qt::NoBrush);
-            Hcr->drawRect(r);
+            Hcr->drawRoundedRect(r, 6.0, 6.0);
+            Hcr->restore();
         }
     }
 }
@@ -10449,23 +10600,26 @@ void DrawWidget::DrawElemBpWalk(PainterPtr Hcr, const LdRungLayout *L,
     if(m_cullActive && !m_cullRect.intersects(r.toAlignedRect())) return;
     const QRectF plate = r.adjusted(-1.0, -1.0, 1.0, 1.0);
     const bool darkBg = HighlightColours.bg.lightness() < 128;
+    Hcr->save();
+    Hcr->setRenderHint(QPainter::Antialiasing, true);
     Hcr->setPen(Qt::NoPen);
     if(isBp && !isBpOff) {
         Hcr->setBrush(darkBg ? QColor(0xC8, 0x3E, 0x3E, 145)
                              : QColor(0xF0, 0x80, 0x80));   // 深色改半透明深珊瑚，保证浅字清晰
-        Hcr->drawRect(plate);
+        Hcr->drawRoundedRect(plate, 6.0, 6.0);
     }
     if(isBpOff) {
         // 空心：只描珊瑚色轮廓，无填充 —— "标记还在，但不停"
         Hcr->setPen(QPen(QColor(0xF0, 0x80, 0x80), 1.2));
-        Hcr->drawRect(plate);
+        Hcr->drawRoundedRect(plate, 6.0, 6.0);
         Hcr->setPen(Qt::NoPen);
     }
     if(isHit) {
         // 深色背景用半透明琥珀高亮，浅色背景沿用经典亮黄，保证浅/深字色都清晰可读
         Hcr->setBrush(darkBg ? QColor(0xFF, 0xC8, 0x00, 120) : QColor(0xFF, 0xFF, 0x00));
-        Hcr->drawRect(plate);
+        Hcr->drawRoundedRect(plate, 6.0, 6.0);
     }
+    Hcr->restore();
     Hcr->setBrush(Qt::NoBrush);
 }
 
@@ -10590,6 +10744,31 @@ void DrawWidget::paintEvent(QPaintEvent *event)
         m_extraSelStructGen = cirNow->StructGen();
         m_extraSelBox = nullptr;
         m_extraSelIdx = -1;
+        // 同步作废活动拖拽手势里持有的裸叶指针，防止撤销/重做/重载后悬垂解引用
+        m_feedPinPress = m_feedPinDrag = false;
+        m_feedPinBox = nullptr;
+        m_feedPinFromRow = m_feedPinToRow = -1;
+        m_feedPinValid = false;
+        m_feedPinSelfHit = false;
+        m_inputDragPress = m_inputDrag = false;
+        m_inputDragBox = nullptr;
+        m_inputDragToIdx = -1;
+        m_inputDragValid = false;
+        m_inputDragMarkN = 0;
+        m_inputDragMarkHit = -1;
+        m_rungPressRung = -1;
+        m_rungPressPos = QPoint(-1, -1);
+        m_rungDrag = false;
+        m_netDropActive = false;
+        m_netBeforeRung = -1;
+        m_moveDrag = false;
+        m_moveLeaf = nullptr;
+        m_dropCell = QRect();
+        m_pressOnElem = false;
+        m_wirePressPos = QPoint(-1, -1);
+        ResetWireDrag();
+        ClearGhost();
+        EnsureAutoScroll(false);
     }
     if(cirNow != nullptr && cirNow->StructGen() != m_pinSelStructGen) {
         m_pinSelStructGen = cirNow->StructGen();
@@ -10699,7 +10878,7 @@ void DrawWidget::paintEvent(QPaintEvent *event)
     // "下一帧滚到可见"，所以紧接着还会再绘一帧把它带进视口。
     _control->GetCircuit()->ApplyPendingSelection();
 
-    // 绘制期间内容又变了（例如 CheckBoundsUndoIfFails 触发撤销）：整幅作废，
+    // 绘制期间内容又变了（例如宿主在绘制回调里改了模型）：整幅作废，
     // 下一帧按新内容重来
     if(m_contentVersion != verAtStart) {
         m_bufValid = QRegion();
@@ -10967,6 +11146,7 @@ void DrawWidget::StartRungTextEdit(int rung, BOOL forComment)
 
     m_rungEditIdx = rung;
     m_rungEditIsComment = forComment;
+    m_rungEditStructGen = _control->GetCircuit() ? _control->GetCircuit()->StructGen() : -1;
     repaint();
 
     const RungHeader *hit = nullptr;
@@ -11170,7 +11350,12 @@ void DrawWidget::BeginTextCellEdit(const TextCellHit &h)
        m_textEditKind == wantKind && m_textEditIdx == wantIdx)
         return;
     // CODESYS BeginEdit 开头就 EndEdit(bCancel:false)：换格编辑先把上一格提交
+    Circuit *cir = _control->GetCircuit();
+    const unsigned genBeforeCommit = cir ? cir->StructGen() : 0;
     if(textCellEditing()) CommitTextCellEdit();
+    if(_control->IsSimulate() || _control->IsMonitor()) return;
+    if(cir == nullptr || cir->StructGen() != genBeforeCommit || !cir->ContainsLeaf(wantBox))
+        return;
     if(view.width() <= 0) return;
 
     SelectTextCell(cell);
@@ -11281,8 +11466,16 @@ void DrawWidget::CommitTextCellEdit()
     // just-typed string for further edits -- the CODESYS edit box stays open awaiting the rename anyway;
     // the user should not have to click the cell again.
     bool blockedBySymbol = false;
+    Circuit *cir = _control->GetCircuit();
+    const unsigned genBeforeCommit = cir ? cir->StructGen() : 0;
     if(!_control->BoxEditTextAt(box, kind, idx, formal, txt, &blockedBySymbol)) {
         if(blockedBySymbol) {
+            if(_control->IsSimulate() || _control->IsMonitor() ||
+               cir == nullptr || cir->StructGen() != genBeforeCommit ||
+               !cir->ContainsLeaf(box)) {
+                ClearTextCellSel();
+                return;
+            }
             TextCellHit back = cell;
             back.box = box;
             BeginTextCellEdit(back);
@@ -11346,6 +11539,10 @@ void DrawWidget::InvokeTextCellAssistant()
         ~BusyGuard() { *flag = false; }
     } busy(&m_textAsstBusy);
     const int kind = m_textEditKind;
+    ElemLeaf *const editBox = m_textEditBox;
+    Circuit *cir = _control->GetCircuit();
+    const unsigned genBeforeAsst = cir ? cir->StructGen() : 0;
+    QString pickedText;
     if(kind == 0) {
         // 与"插入 ST 调用盒"同一个助手（同一份目录：EditorServices::GetStCallCatalog）
         StCallPouInfo picked;
@@ -11353,7 +11550,7 @@ void DrawWidget::InvokeTextCellAssistant()
                                                &picked, this))
             return;
         if(picked.name.isEmpty()) return;
-        m_textEdit->setText(picked.name);
+        pickedText = picked.name;
     } else {
         // 操作数助手：候选词表由宿主注入（与 ST 补全、LD 属性框补全同一份）
         QString out;
@@ -11364,8 +11561,17 @@ void DrawWidget::InvokeTextCellAssistant()
         if(!Dialogs::ShowOperandAssistant(EditorServices::OperandEntries(), title,
                                          m_textEdit->text(), &out, this))
             return;
-        m_textEdit->setText(out);
+        pickedText = out;
     }
+    if(!textCellEditing() || m_textEditBox != editBox ||
+       _control->IsSimulate() || _control->IsMonitor() ||
+       cir == nullptr || cir->StructGen() != genBeforeAsst ||
+       !cir->ContainsLeaf(editBox)) {
+        EndTextCellEdit(false);
+        ClearTextCellSel();
+        return;
+    }
+    m_textEdit->setText(pickedText);
     // 助手选定即定稿（等价于用户填完按回车）
     CommitTextCellEdit();
 }
@@ -11379,7 +11585,7 @@ void DrawWidget::DrawTextCellSelection(PainterPtr Hcr)
 {    if(m_textCells.empty()) return;
     if(_control->IsSimulate() || _control->IsMonitor()) return;
     Hcr->save();
-    Hcr->setRenderHint(QPainter::Antialiasing, false);
+    Hcr->setRenderHint(QPainter::Antialiasing, true);
     Hcr->setBrush(Qt::NoBrush);
     for(const TextCellHit &h : m_textCells) {
         const bool selected = (h.box == m_textSelBox && h.kind == m_textSelKind &&
@@ -11394,20 +11600,20 @@ void DrawWidget::DrawTextCellSelection(PainterPtr Hcr)
         Hcr->setPen(Qt::NoPen);
         const bool darkBg = HighlightColours.bg.lightness() < 128;
         if(selected) {
-            QColor band = darkBg ? QColor(HighlightColours.selected)
-                                 : QColor(247, 226, 234);   // 浅色沿用 CODESYS 选中底，深色改主题高亮半透
-            band.setAlpha(darkBg ? 72 : 170);               // 半透明：底在文字之上，别把字盖没
+            // 与 DrawSelectedBand 统一主题选中色（selected 半透明底 + 1px 描边）
+            QColor band(HighlightColours.selected);
+            band.setAlpha(darkBg ? 72 : 55);
             Hcr->setBrush(band);
-            Hcr->drawRect(h.r);
+            Hcr->drawRoundedRect(h.r, 4.0, 4.0);
             Hcr->setBrush(Qt::NoBrush);
             QColor edge(HighlightColours.selected);
             Hcr->setPen(QPen(edge, 1));
-            Hcr->drawRect(h.r.adjusted(0.5, 0.5, -0.5, -0.5));
+            Hcr->drawRoundedRect(h.r.adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0);
         } else {
             QColor band = darkBg ? QColor(255, 255, 255, 36)
                                  : QColor(211, 211, 211, 110);
             Hcr->setBrush(band);
-            Hcr->drawRect(h.r);
+            Hcr->drawRoundedRect(h.r, 4.0, 4.0);
         }
     }
     Hcr->restore();
@@ -11705,14 +11911,27 @@ void DrawWidget::contextMenuEvent(QContextMenuEvent *event)
             wireMenu.addSeparator();
             AddInsertBoxSubmenu(wireMenu);
             UiPort::SetMenuBackgroundBlur(&wireMenu);
+            const unsigned wireGen = circuit->StructGen();
             QAction *gotW = wireMenu.exec(event->globalPos());
             if(gotW != nullptr) {
-                if(gotW == pinNoA)      _control->ContactOnPinSelection(FALSEQ, FALSEQ, FALSEQ);
-                else if(gotW == pinNcA) _control->ContactOnPinSelection(TRUEQ, FALSEQ, FALSEQ);
-                else if(gotW == pinRA)  _control->ContactOnPinSelection(FALSEQ, TRUEQ, FALSEQ);
-                else if(gotW == pinFA)  _control->ContactOnPinSelection(FALSEQ, FALSEQ, TRUEQ);
-                else if(gotW == delBrA) {
-                    if(circuit->ContainsLeaf(wireOwner)) {
+                if(_control->IsSimulate() || _control->IsMonitor()) {
+                    event->accept();
+                    return;
+                }
+                if(gotW == pinNoA) {
+                    if(circuit->StructGen() == wireGen)
+                        _control->ContactOnPinSelection(FALSEQ, FALSEQ, FALSEQ);
+                } else if(gotW == pinNcA) {
+                    if(circuit->StructGen() == wireGen)
+                        _control->ContactOnPinSelection(TRUEQ, FALSEQ, FALSEQ);
+                } else if(gotW == pinRA) {
+                    if(circuit->StructGen() == wireGen)
+                        _control->ContactOnPinSelection(FALSEQ, TRUEQ, FALSEQ);
+                } else if(gotW == pinFA) {
+                    if(circuit->StructGen() == wireGen)
+                        _control->ContactOnPinSelection(FALSEQ, FALSEQ, TRUEQ);
+                } else if(gotW == delBrA) {
+                    if(circuit->StructGen() == wireGen && circuit->ContainsLeaf(wireOwner)) {
                         ClearWireSelection();
                         _control->DeleteBranchOfLeaf(wireOwner);
                     }
@@ -11727,7 +11946,8 @@ void DrawWidget::contextMenuEvent(QContextMenuEvent *event)
                         }
                     }
                 } else if(gotW->data().toInt() != 0) {
-                    _control->ProcessMenu(gotW->data().toInt());
+                    if(circuit->StructGen() == wireGen)
+                        _control->ProcessMenu(gotW->data().toInt());
                 }
                 repaint();
             }
@@ -11756,8 +11976,14 @@ void DrawWidget::contextMenuEvent(QContextMenuEvent *event)
         QMenu menu(this);
         BuildElementContextMenu(hitLeaf, hitWhich, menu);
         UiPort::SetMenuBackgroundBlur(&menu);
+        const unsigned elemGen = circuit->StructGen();
         QAction *got = menu.exec(event->globalPos());
         if(got != nullptr) {
+            if(_control->IsSimulate() || _control->IsMonitor() ||
+               circuit->StructGen() != elemGen || !circuit->ContainsLeaf(hitLeaf)) {
+                event->accept();
+                return;
+            }
             const int code = got->data().toInt();
             if(code == kCtxMenuEditElement)
                 _control->EditSelectedElement();
@@ -11785,10 +12011,12 @@ void DrawWidget::contextMenuEvent(QContextMenuEvent *event)
             bpA->setChecked(hitLeaf->breakpoint != FALSEQ);
             bpA->setStatusTip(QObject::tr("停在这一枚（进断点表，随下发到设备）"));
             UiPort::SetMenuBackgroundBlur(&stepMenu);
+            const unsigned stepGen = circuit->StructGen();
             QAction *gotBp = stepMenu.exec(event->globalPos());
-            if(gotBp == stepA) EditorServices::RequestElementStepTo(key);
-            else if(gotBp == bpA && circuit->ContainsLeaf(hitLeaf))
-                _control->ToggleBreakpointForElement(hitLeaf);
+            if(circuit->StructGen() == stepGen && circuit->ContainsLeaf(hitLeaf)) {
+                if(gotBp == stepA) EditorServices::RequestElementStepTo(key);
+                else if(gotBp == bpA) _control->ToggleBreakpointForElement(hitLeaf);
+            }
             event->accept();
             return;
         }
@@ -11864,10 +12092,13 @@ void DrawWidget::contextMenuEvent(QContextMenuEvent *event)
     insBoxMenu->setEnabled(editable);
 
     UiPort::SetMenuBackgroundBlur(&menu);
+    const unsigned rungGen = circuit->StructGen();
     QAction *got = menu.exec(event->globalPos());
     if(!got) return;
     const bool viewAction = (got == gotoA || got == foldAllA || got == unfoldAllA || got == togA);
-    if(!editable && !viewAction) return;
+    const bool editableNow = !_control->IsSimulate() && !_control->IsMonitor();
+    if(!editableNow && !viewAction) return;
+    if(circuit->StructGen() != rungGen || rung < 0 || rung >= plc->numRungs) return;
 
     if(got == nameA) {
         StartRungTextEdit(rung, FALSEQ);
@@ -12019,6 +12250,13 @@ void DrawWidget::InitForDrawing(void)
 {
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);   // 截断文本的悬浮提示需要无按键的 MouseMove
+    // 无障碍：画布是自绘控件，没有子控件可念 —— 屏幕阅读器至少要知道这是
+    // 梯形图编辑器、以及格子怎么走（Tab/方向键）。角色交给 Qt 默认的
+    // QWidget 即可，名称与说明是这里唯一能补的信息。
+    setAccessibleName(QStringLiteral("Ladder diagram editor"));
+    setAccessibleDescription(QStringLiteral(
+        "Ladder logic canvas. Tab / Shift+Tab move the cell cursor right / left, "
+        "arrow keys move it, Enter edits the selected element."));
     SetSyntaxHighlightingColours();
 
     FixedWidthFont = UiPort::CreateFontQ(
@@ -12086,8 +12324,7 @@ void DrawWidget::ApplyHighlightColours(const SyntaxHighlightingColours &c)
 {
     memcpy(&HighlightColours, &c, sizeof(HighlightColours));
     RebuildHighlightBrushes();
-    MarkContentDirty();
-    QWidget::update();
+    MarkAppearanceDirty();   // 只换颜色：矩阵与指纹一个都不用动
 }
 DrawWidget::~DrawWidget()
 {

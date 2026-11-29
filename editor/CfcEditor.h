@@ -24,6 +24,7 @@
 
 #include <QGraphicsObject>
 #include <QGraphicsScene>
+#include <QHash>
 #include <QPixmap>
 #include <QString>
 #include <QWidget>
@@ -119,7 +120,7 @@ private:
 class CfcWireItem : public QGraphicsItem
 {
 public:
-    CfcWireItem(CfcScene* scene, long connectionId);
+    CfcWireItem(CfcScene* scene, long connectionId, bool rebuildNow = true);
     QRectF boundingRect() const override;
     void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override;
     long connectionId() const { return m_id; }
@@ -185,6 +186,7 @@ public:
 
     const CfcElement* element(long id) const;
     CfcElement* elementMut(long id);
+    const ladderapp::CfcConnection* connection(long id) const;
     long pinOwnerElement(long pinId) const;      // -1 = 未知
     CfcElementItem* itemFor(long elementId) const;
 
@@ -206,9 +208,9 @@ public:
     // currentPage() == -1 表示"显示全部页"：没有页的旧图就是这个状态，行为与从前逐字一致。
     long currentPage() const { return m_currentPage; }
     void SetCurrentPage(long pageId);                 // -1 = 全部页
-    void MovePage(long pageId, int delta);            // 页序（不改发射序）
-    void SetElementPage(long elementId, long pageId); // 把元件归入某页
-    void MoveSelectedToPage(long pageId);
+    bool MovePage(long pageId, int delta);            // 页序（不改发射序）；无变化返回 false
+    bool SetElementPage(long elementId, long pageId); // 把元件归入某页；无变化返回 false
+    bool MoveSelectedToPage(long pageId);
     // 越界判据：这些页上有不属于其幅面的元件（对侧拦在"编辑工作表"对话框，
     // [CE]EditWorkingSheetDialog.cs:91-194；我方先画出来，让画布和对话框共用一份判定）
     bool pageHasOutOfBounds(long pageId) const { return m_outsidePages.count(pageId) > 0; }
@@ -320,6 +322,7 @@ public:
     void BeginMoveTracking();
     void NoteElementMoved(long elementId);
     QVector<long> TakeMovedIds();
+    void FinishMoveDrag();                         // 松手后补齐合并的 RefreshJoints + graphChanged
     // 拖一个动整组：组内其它成员跟着平移（itemChange 里调；闸门防递归）。
     bool GroupDragGuard() const;
     void ShiftGroupSiblings(long movedId, const QPointF& delta);
@@ -366,7 +369,9 @@ signals:
 private:
     void RebuildAll();
     void SyncWires();
-    void RefreshJoints();     // 全图折线 -> CfcMarkJoints -> 按线分发（派生显示属性）
+    void InvalidateGraphIndex();                   // 拓扑变更时标脏，延迟重建常驻哈希索引
+    void EnsureGraphIndex() const;
+    void RefreshJoints(bool invalidateCache = true);     // 全图折线 -> CfcMarkJoints -> 按线分发（派生显示属性）
     // 共享起点的整组路由（对侧 RouteAllConnections 的 joint 语义）：RouteFor 懒建
     // 缓存；图/几何一变就置脏。分组只按 sourcePinId，存盘路径原样作固定干路。
     void InvalidateRouteCache();
@@ -387,6 +392,15 @@ private:
     std::set<std::pair<long, int>> m_feedbackInputs;
     std::map<long, CfcElementItem*> m_items;
     std::map<long, CfcWireItem*> m_wires;
+    struct PinIndexEntry {
+        long elementId = -1;
+        int pinIndex = -1;
+        bool input = false;
+    };
+    mutable QHash<long, PinIndexEntry> m_pinIndex;     // pinId -> 宿主元件与引脚位
+    mutable QHash<long, size_t> m_elemIndex;           // elementId -> m_graph.items 下标
+    mutable QHash<long, size_t> m_connIndex;           // connectionId -> m_graph.connections 下标
+    mutable bool m_graphIndexDirty = true;
     std::vector<ladderapp::CfcPoint> m_jointPoints;   // 全图干线结点（重算而来，不进模型）
     // 每条线最后一次路由的报告（RouteFor 是 const：画布/命中测试到处在问几何，
     // 缓存写在这里，mutable 兜住"只读接口顺手记一笔"）
@@ -400,6 +414,7 @@ private:
     bool m_wireColor = false;                      // 连线按类型着色开关（缺省关＝渲染不变）
     std::set<long> m_moved;                        // 拖动期间动过的元件（自动连线用）
     bool m_trackMoves = false;                     // 只在鼠标按下到松手之间记账
+    bool m_dragDeferredFlush = false;              // 拖动期间延迟 RefreshJoints / graphChanged
     bool m_autoConnect = true;                     // 拖动贴合自动连线（右键菜单可关）
     bool m_groupDragGuard = false;                 // 整组平移的重入闸（防递归）
     long m_dragPin = -1;
@@ -409,6 +424,7 @@ private:
     std::function<bool(const QString&, QWidget*)> m_nameGate;
     // ---- 在线监视态（纯显示；LoadGraph 后由 ApplyOnlineMarks 重放）----
     std::map<std::string, std::string> m_liveText;      // 小写名 -> 值文本
+    QHash<long, int> m_wireLiveState;                   // connectionId -> -1未知/0冷/1热（用于增量刷线）
     std::map<std::string, std::string> m_forced;        // 小写名 -> 强制值文本
     std::map<std::string, std::string> m_prepared;      // 小写名 -> 准备值文本
     std::map<long, int> m_breakpoints;                  // 元件 id -> 断点态（0/1/2）
@@ -463,6 +479,11 @@ public:
     // 拖动松手后的收尾（CfcView 调）：若拖动跟踪开着且动过元件，就按"贴合引脚自动连"
     // 补线。返回新建连线数（>0 才落一步撤销）。开关关 / 没动过 -> 0，不做任何事。
     int AutoConnectAfterDrag(const QVector<long>& movedIds);
+
+    // 画布拖线松手（CfcView 调）。连线是改图，必须能 Ctrl+Z —— 以前这里直接调
+    // CfcScene::Connect，撤销栈一步都不留。顺序与 AutoConnectAfterDrag 相同：
+    // 先算能不能连上（连不上不留空步），连上了才把改动前的图压进撤销栈。
+    bool ConnectPins(long sourcePinId, long destPinId);
 
     // F7 诊断 / 断点暂停定位（P6）：选中该元件并滚到视野中央。
     // elementId 是诊断里的元件 id 文本（CFC 的键就是元件 id，与 FBD 的 [n3] 同一套）。
@@ -562,6 +583,9 @@ private:
     // 视图要能在右键位置回调菜单（菜单内容只有编辑器知道）
     friend class CfcView;
     void PushUndoSnapshot();
+    void CacheMoveSnapshot();
+    void CommitMoveUndoSnapshot();
+    void ClearMoveSnapshot();
     void showContextMenu(const QPoint& viewportPos);
     // 收值 -> 交宿主下发 -> 失败时点名。收值放在画布侧：只有它知道这一格现在显示什么
     //（REAL 小数、T# 时长、带引号的 STRING 都是从现值上改一两个字符，从零敲最容易错）
@@ -575,6 +599,7 @@ private:
     bool m_editLocked = false;
     std::vector<QByteArray> m_undo;   // 快照式（CfcToJson 序列化），最多 50 步
     std::vector<QByteArray> m_redo;
+    QByteArray m_preMoveSnap;         // 拖动节点开始前缓存的快照，松手确实移动时才压栈
     int m_lastRouteConflicts = 0;     // 上次广播过的绕行失败条数（只在变化时提示）
     CfcGraph m_clipboard;             // 进程内剪贴板（子图，坐标已归一化到最小角）
     std::vector<std::string> m_ifaceOrder;   // 宿主下发的接口变量次序（重排引脚用）

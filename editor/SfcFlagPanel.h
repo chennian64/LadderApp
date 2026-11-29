@@ -59,6 +59,9 @@ public:
     void setSlotResolver(
         std::function<QString(const QString& pouName, ladderapp::SfcFlag, QString* why)> r);
 
+    // 变量表变更或重新编译后由宿主调用：作废槽名缓存并立即重刷当前 POU 映射。
+    void InvalidateSlots();
+
     // ---- 只读访问器（判据/测试用，替代按可见文本找控件）----
     int FlagCount() const;
     QString FlagNameAt(int row) const;    // CODESYS 拼写（"SFCInit"）
@@ -85,6 +88,7 @@ private:
     int RowOf(const QString& flagName) const;   // -1 = 没有这一行
     // 当前 POU 的有效槽名表（POU 变了才重算一次；每帧重算要扫全工程声明表）
     void RefillSlots();
+    void UpdateButtonStates();
     QString SlotOf(ladderapp::SfcFlag f) const;
 
     std::vector<ladderapp::SfcFlag> m_flags;    // SfcImplementedFlags() 原序

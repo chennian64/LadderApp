@@ -16,6 +16,8 @@
 #include <vector>
 #include "ladderapp/common/ProjectDoc.hpp"
 
+class QLabel;
+class QLineEdit;
 class QTableWidget;
 
 class VarTableWidget : public QWidget
@@ -31,6 +33,12 @@ public:
 
     // 变量名列表（按行序），供补全/引用
     QStringList Names() const;
+
+    // ---- 过滤与快捷行复制（P1-2）----
+    void SetFilterText(const QString& text);
+    QString FilterText() const;
+    int VisibleRowCount() const;
+    bool DuplicateSelectedRow();
 
     // ---- 监控态（运行模式）----
     // true：展开「值/准备值」两列、声明结构转只读、收起行操作按钮；
@@ -60,8 +68,13 @@ signals:
     // 用户改了「值」列：请求把 name 置成 value（宿主转发给运行时写值/强制）
     void forceRequested(const QString& name, const QString& value);
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
-    void addRow(const ladderapp::VarDecl& v);
+    void addRow(const ladderapp::VarDecl& v, int insertAt = -1);
+    ladderapp::VarDecl rowToVar(int row) const;
+    void applyFilter();
     void onCellChanged(int row, int col);
     void moveSelected(int delta);
     // 表行号 -> Vars() 下标。Vars() 跳过空名行，两者不是同一套下标。
@@ -78,6 +91,8 @@ private:
     // 刷新全部「准备值」格（准备值表变了才调）
     void repaintPrepared();
 
+    QLineEdit* m_filterEdit{nullptr};
+    QLabel* m_filterCount{nullptr};
     QTableWidget* m_table{nullptr};
     QWidget* m_btnRow{nullptr};       // 行操作按钮行（监控态整行收起）
     bool m_global{false};

@@ -21,6 +21,8 @@
 #include <QDialogButtonBox>
 #include <QFont>
 #include <QFormLayout>
+#include <QGraphicsScene>
+#include <QGraphicsView>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QHeaderView>
@@ -48,6 +50,7 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <functional>
 #include <QHBoxLayout>
@@ -70,6 +73,8 @@
 #include "FindReplaceDialog.h"
 #include "FramelessShell.h"
 #include "MDialog.h"
+#include "MVAIChatEmbed.h"
+#include "ai/EditorPlcToolEngine.h"
 #include "LibraryManagerDialog.h"
 #include "MemoryDialog.h"
 #include "MemoryPanel.h"
@@ -1836,6 +1841,13 @@ EditorWindow::EditorWindow()
         syncLdFbdMenu();   // LD 页挂上它自带的 LD/FBD 菜单，切走摘掉
         if (m_toolbox != nullptr)
             m_toolbox->SetActiveLanguage(currentPouLanguage());
+        updateStatusIndicators();
+        // 调试态切页签时立刻向新可见页签补推一帧实时值（避免隐藏页签在 30ms 高频下白刷）
+        if (m_dbgMode == DbgMode::Sim && m_dbg != nullptr && m_dbg->Active()) {
+            const QString curPou = currentPouName();
+            if (!curPou.isEmpty())
+                pushDebugLiveValuesToTab(curPou, m_lastDbgNumeric, m_lastDbgText);
+        }
     });
     connect(m_tabs, &QTabWidget::tabCloseRequested, this,
             [this](int index) { closeTabAt(index); });
@@ -2269,13 +2281,36 @@ EditorWindow::EditorWindow()
 
     // 状态栏
     m_pathLabel = new QLabel(this);
+    m_posLabel = new QLabel(this);
+    m_posLabel->setObjectName(QStringLiteral("statusPosLabel"));
+    m_posLabel->setVisible(false);
+    m_zoomBtn = new QToolButton(this);
+    m_zoomBtn->setObjectName(QStringLiteral("statusZoomBtn"));
+    m_zoomBtn->setAutoRaise(true);
+    m_zoomBtn->setPopupMode(QToolButton::MenuButtonPopup);
+    m_zoomBtn->setText(QStringLiteral("100%"));
+    m_zoomBtn->setToolTip(tr("点击恢复 100%，下拉选择缩放比例 (Ctrl+0)"));
+    {
+        auto* zm = new QMenu(m_zoomBtn);
+        for (int pct : {50, 75, 100, 125, 150, 200}) {
+            zm->addAction(QStringLiteral("%1%").arg(pct), this, [this, pct] {
+                SetCurrentViewZoom(pct / 100.0);
+            });
+        }
+        m_zoomBtn->setMenu(zm);
+    }
+    connect(m_zoomBtn, &QToolButton::clicked, this, [this] { ZoomCurrentView(0.0); });
+    m_zoomBtn->setVisible(false);
     m_stateLabel = new QLabel(this);
     m_devLabel = new QLabel(this);
     m_devLabel->setObjectName(QStringLiteral("hintLabel"));
     statusBar()->addWidget(m_pathLabel);
+    statusBar()->addPermanentWidget(m_posLabel);
+    statusBar()->addPermanentWidget(m_zoomBtn);
     statusBar()->addPermanentWidget(m_devLabel);
     statusBar()->addPermanentWidget(m_stateLabel);
     onDeviceConnectionChanged(false, QString());
+    updateStatusIndicators();
 
     // 工程管理器
     connect(m_explorer, &ProjectExplorer::pouActivated,
@@ -2508,6 +2543,19 @@ EditorWindow::EditorWindow()
 // qobject_cast 落空就 continue，撞上的时机没暴露出来。
 EditorWindow::~EditorWindow()
 {
+    // 先摘掉"以本窗口为接收者"的全部连接，再让子对象开始析构。
+    // 子对象的析构发生在 ~QWidget 的 deleteChildren 阶段：晚于本函数体，早于
+    // ~QObject 的自动断连。QGraphicsScene::~QGraphicsScene 会走 clear() →
+    // removeItemHelper → **emit selectionChanged()**，而这条信号正挂在本窗口的
+    // updateStatusIndicators 上（connectEditorSignals / FBD/SFC/CFC 分支）。此时
+    // 派生类析构已经跑完：Debug 版报 qt_assert_x "Called object is not of the
+    // correct type"，Release 版在槽里读已释放的 m_tabs，崩在
+    // QStackedLayout::currentWidget。实测栈：
+    //   ~EditorWindow → ~QTabWidget → ~FbdEditor → ~FbdScene → clear() → 槽。
+    // 注意 Qt 的 disconnect 不接受 sender=nullptr 的通配（直接 warning + false），
+    // 所以按"每个子对象 → 本窗口"逐个断；收尾阶段没有槽该再跑，全断最省事。
+    for (QObject* child : findChildren<QObject*>())
+        disconnect(child, nullptr, this, nullptr);
     if (m_ldListenerId >= 0)
         ladderapp::EditorSettings::RemoveListener(m_ldListenerId);
     if (m_biPanel != nullptr) disconnect(m_biPanel, nullptr, this, nullptr);
@@ -2518,6 +2566,10 @@ EditorWindow::~EditorWindow()
     // QAction 与 QMenu 可能已经随着菜单/页面一起销毁 —— 判据是 m_ldFbdMenuAct == act，
     // 所以这里先摘干净并置空，那条 lambda 就自然落空（等价于把摘除做成幂等动作）。
     // 触发场景实测：--devdbg 收尾停在 LD 页时退出即崩在 MainControl::~MainControl。
+    if (m_aiHost != nullptr) {
+        m_aiHost->setHostToolEngine(nullptr);
+        m_aiHost->shutdown();
+    }
     if (m_menuBar != nullptr && m_ldFbdMenuAct != nullptr) {
         m_menuBar->removeAction(m_ldFbdMenuAct);
         m_ldFbdMenuAct = nullptr;
@@ -2700,16 +2752,41 @@ void EditorWindow::compileProject(bool rebuild)
     updateOnlineMenuState();   // 产物新了，"下载/应用工程改动"的可用性跟着变
 }
 
+void EditorWindow::clearAllBreakpoints()
+{
+    for (const auto& [name, tab] : m_pouTabs) {
+        (void)name;
+        if (auto* sp = qobject_cast<StPouEditor*>(tab.editor)) {
+            if (sp->Body() != nullptr) sp->Body()->ClearBreakpoints();
+        } else if (auto* se = qobject_cast<StEditor*>(tab.editor)) {
+            se->ClearBreakpoints();
+        } else if (auto* fe = qobject_cast<FbdEditor*>(tab.editor)) {
+            // canvas marks: now that element breakpoints are sent to the device too, "clear all"
+            // must take them or the device keeps stopping at marks the table no longer shows
+            fe->ClearBreakpoints();
+        } else if (auto* sfe = qobject_cast<SfcEditor*>(tab.editor)) {
+            sfe->ClearBreakpoints();
+        } else if (auto* ce = qobject_cast<CfcEditor*>(tab.editor)) {
+            ce->ClearBreakpoints();
+        } else if (auto* mc = qobject_cast<MainControl*>(tab.editor)) {
+            // 批BO 补漏（--devdbg 实测出来的）：LD 的断点两级都要清（元件级 + 梯级级）
+            if (Circuit* c = mc->GetCircuit()) {
+                c->ClearAllElementBreakpoints();
+                c->ClearAllRungBreakpoints();
+            }
+            for (DrawWidget* dw : mc->findChildren<DrawWidget*>()) dw->update();
+        }
+        // IlEditor 当前无独立持久断点状态（仅轻量文本编辑与运行到光标）
+    }
+    collectBreakpoints();   // 本机会话（若在跑）同步换表
+    if (m_dbgMode == DbgMode::Remote) sendBreakpointsToDevice();
+    else refreshBreakpointList();
+}
+
 void EditorWindow::clearMessages(bool all)
 {
     if (m_msgs != nullptr) m_msgs->Clear();
-    if (all) {
-        for (const auto& [name, tab] : m_pouTabs) {
-            (void)name;
-            if (auto* st = qobject_cast<StEditor*>(tab.editor)) st->ClearBreakpoints();
-        }
-        collectBreakpoints();
-    }
+    if (all) clearAllBreakpoints();
     statusBar()->showMessage(all ? tr("已清空消息与断点") : tr("已清空消息"), 4000);
 }
 
@@ -2988,18 +3065,49 @@ void EditorWindow::vplcConnectTick()
         m_devicePage->ConnectTo(QStringLiteral("127.0.0.1"), m_vplcPort);
 }
 
-void EditorWindow::stopVirtualPlc()
+void EditorWindow::stopVirtualPlc(bool waitSync)
 {
     m_vplcAutoDl = false;
     if (m_vplcRetry != nullptr) m_vplcRetry->stop();
     if (m_devicePage != nullptr) m_devicePage->Disconnect();
     if (m_vplc && m_vplc->state() != RuntimeLauncher::NotRunning) {
-        // must really wait for exit: an orphan would hold the port and burn CPU (the BasicInstrPanel lesson)
         m_vplc->terminate();
-        if (!m_vplc->waitForFinished(3000)) m_vplc->kill();
-        m_vplc->waitForFinished(2000);
+        if (waitSync) {
+            // 仅析构/关闭窗口阶段保留短超时兜底，避免残留孤儿进程
+            if (m_vplcStopTimer != nullptr) m_vplcStopTimer->stop();
+            if (!m_vplc->waitForFinished(500)) {
+                m_vplc->kill();
+                m_vplc->waitForFinished(300);
+            }
+        } else {
+            // UI 停止操作改为非阻塞异步轮询 + 3s 超时强杀，避免卡住主线程
+            if (!m_vplc->waitForFinished(0)) {
+                m_vplcStopDeadline = QDateTime::currentMSecsSinceEpoch() + 3000;
+                if (m_vplcStopTimer == nullptr) {
+                    m_vplcStopTimer = new QTimer(this);
+                    m_vplcStopTimer->setInterval(50);
+                    connect(m_vplcStopTimer, &QTimer::timeout, this, &EditorWindow::pollVplcStop);
+                }
+                m_vplcStopTimer->start();
+            }
+        }
     }
     if (m_actVplc != nullptr) m_actVplc->setChecked(false);
+}
+
+void EditorWindow::pollVplcStop()
+{
+    if (!m_vplc || m_vplc->state() == RuntimeLauncher::NotRunning || m_vplc->waitForFinished(0)) {
+        if (m_vplcStopTimer != nullptr) m_vplcStopTimer->stop();
+        if (m_actVplc != nullptr) m_actVplc->setChecked(false);
+        return;
+    }
+    if (QDateTime::currentMSecsSinceEpoch() >= m_vplcStopDeadline) {
+        m_vplc->kill();
+        m_vplc->waitForFinished(0);
+        if (m_vplcStopTimer != nullptr) m_vplcStopTimer->stop();
+        if (m_actVplc != nullptr) m_actVplc->setChecked(false);
+    }
 }
 
 void EditorWindow::updateOnlineMenuState()
@@ -3159,6 +3267,7 @@ void EditorWindow::applyTheme(ladderapp::Theme t)
     refreshToolBarIcons();
     if (m_explorer != nullptr) m_explorer->Rebuild(m_doc);
     if (m_toolbox != nullptr) m_toolbox->RetuneIcons();
+    if (m_aiHost != nullptr) m_aiHost->setDarkTheme(t == ladderapp::Theme::Dark);
     // LD 画布不在调色板广播的换装路径里（方案在构造时抓走），主题切换后
     // 把默认方案换成新主题的一份再热推；FBD/SFC/CFC/侧边栏走各自 PaletteChange
     ApplyLdCanvasSettings(t);
@@ -3979,6 +4088,21 @@ void EditorWindow::buildDocks()
     addDockWidget(Qt::RightDockWidgetArea, m_biDock);
     tabifyDockWidget(m_toolDock, m_biDock);
     m_biDock->hide();
+
+    // AI 助手嵌入式停靠页（右区，默认隐藏；首次展开时按需懒加载 MVAIChat + WebEngine）
+    m_aiDock = new QDockWidget(tr("AI 助手"), this);
+    m_aiDock->setObjectName(QStringLiteral("aiChatDock"));
+    {
+        auto* placeholder = new QLabel(tr("正在初始化 AI 助手…"), m_aiDock);
+        placeholder->setAlignment(Qt::AlignCenter);
+        m_aiDock->setWidget(placeholder);
+    }
+    addDockWidget(Qt::RightDockWidgetArea, m_aiDock);
+    tabifyDockWidget(m_toolDock, m_aiDock);
+    m_aiDock->hide();
+    connect(m_aiDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible) ensureAiAssistantInitialized();
+    });
     // 面板跑测时读到的变量快照 -> LD 方块芯片 / ST 内联芯片 / 声明表「值」列。
     // 走的是与在线运行同一条显示通路，所以面板一按，梯形图上就看到带电。
     connect(m_biPanel, &BasicInstrPanel::varsUpdated,
@@ -4005,6 +4129,7 @@ void EditorWindow::buildDocks()
         addDockToggle(left, tr("设备树"), "device");
         addDockToggle(m_toolDock, tr("工具箱"), "toolbox_panel");
         addDockToggle(m_biDock, tr("指令测试"), "basic");
+        addDockToggle(m_aiDock, tr("AI 助手"), "ai_assistant");
         addDockToggle(msg, tr("消息面板"), "msg_panel");
         addDockToggle(m_dbgDock, tr("调试面板"), "debug_panel");
         addDockToggle(m_edgeDock, tr("微分监视器"), "tb_monitor");
@@ -4103,36 +4228,7 @@ void EditorWindow::buildDebugPanel()
             tr("断点在启动设备调试时下发；本机仿真的断点走调试会话自己的换算"), 8000);
     });
     connect(m_btnBpClear, &QPushButton::clicked, this, [this] {
-        for (const auto& [name, tab] : m_pouTabs) {
-            if (auto* sp = qobject_cast<StPouEditor*>(tab.editor)) {
-                if (sp->Body() != nullptr) sp->Body()->ClearBreakpoints();
-            } else if (auto* se = qobject_cast<StEditor*>(tab.editor)) {
-                se->ClearBreakpoints();
-            } else if (auto* fe = qobject_cast<FbdEditor*>(tab.editor)) {
-                // canvas marks: now that element breakpoints are sent to the device too, "clear all"
-                // must take them or the device keeps stopping at marks the table no longer shows
-                fe->ClearBreakpoints();
-            } else if (auto* sfe = qobject_cast<SfcEditor*>(tab.editor)) {
-                sfe->ClearBreakpoints();
-            } else if (auto* ce = qobject_cast<CfcEditor*>(tab.editor)) {
-                ce->ClearBreakpoints();
-            } else if (auto* mc = qobject_cast<MainControl*>(tab.editor)) {
-                // 批BO 补漏（--devdbg 实测出来的）：LD 的断点此前**不在「清除全部」范围内**，
-                // FBD/SFC/CFC 都在。后果不是"清不掉标记"这么简单：断点已随批 BO 下发到设备，
-                // 汇总表与画布却各自留着对不上的状态（实测清完全表仍剩 1 行、设备侧仍
-                // "已下发 1 个"，程序继续停在画布上没人认为还存在的点上）。
-                // **两级都要清**：BreakpointKeys() 报的是元件级 + 梯级级的并集，只清一级
-                // 设备侧仍会停。
-                if (Circuit* c = mc->GetCircuit()) {
-                    c->ClearAllElementBreakpoints();
-                    c->ClearAllRungBreakpoints();
-                }
-                for (DrawWidget* dw : mc->findChildren<DrawWidget*>()) dw->update();
-            }
-        }
-        collectBreakpoints();   // 本机会话（若在跑）同步换表
-        if (m_dbgMode == DbgMode::Remote) sendBreakpointsToDevice();
-        else refreshBreakpointList();
+        clearAllBreakpoints();
     });
     bpBtns->addWidget(m_btnBpSend);
     bpBtns->addWidget(m_btnBpClear);
@@ -4309,6 +4405,9 @@ void EditorWindow::buildDebugPanel()
 //-----------------------------------------------------------------------------
 void EditorWindow::setDirty(bool dirty)
 {
+    ++m_docVersion;
+    if (m_sfcFlags != nullptr) m_sfcFlags->InvalidateSlots();
+    if (!dirty) m_stSupportSyncedAll = false;
     if (m_dirty == dirty)
         return;
     m_dirty = dirty;
@@ -4961,8 +5060,9 @@ void EditorWindow::pollLadder()
 //-----------------------------------------------------------------------------
 // 编辑器 -> 文档同步
 //-----------------------------------------------------------------------------
-void EditorWindow::syncEditorsToDoc()
+void EditorWindow::syncEditorsToDoc(bool activeTabOnly)
 {
+    ++m_docVersion;
     // 配置页签（全局变量 / 任务配置 / EtherCAT）
     syncConfigTabs();
 
@@ -4977,7 +5077,9 @@ void EditorWindow::syncEditorsToDoc()
     if (m_configEditor != nullptr)
         m_doc.configText = m_configEditor->toPlainText().toStdString();
 
+    const QString activePou = activeTabOnly ? currentPouName() : QString();
     for (const auto& [name, tab] : m_pouTabs) {
+        if (activeTabOnly && !activePou.isEmpty() && name != activePou) continue;
         // POU 子对象：FindPou 找不到，走成员专用回写
         if (tab.isMember) {
             syncMemberTab(name, tab);
@@ -4988,6 +5090,12 @@ void EditorWindow::syncEditorsToDoc()
         if (tab.lang == ladderapp::PouLanguage::Ld) {
             // LD POU：内嵌梯形图控件电路 -> pou.ladder
             if (auto* mc = qobject_cast<MainControl*>(tab.editor)) {
+                // 工程周期可能被改过：把画布口径拉齐后再序列化，ladder.Cycle
+                // 才会与 ethercat.cycleUs 同值（断点/定时器显示都读这个口径）。
+                if (PlcProgram* plc = mc->GetProg(); plc != nullptr)
+                    plc->cycleTime = m_doc.ethercat.cycleUs > 0
+                                         ? m_doc.ethercat.cycleUs
+                                         : 1000;
                 const json ladder = json::parse(
                     ldCircuitJson(mc).toUtf8().constData(), nullptr, false);
                 if (!ladder.is_discarded())
@@ -5225,6 +5333,11 @@ QWidget* EditorWindow::createPouPage(const ladderapp::PouDoc& pou, PouTab* out)
         connect(mc, &QDialog::rejected, mc, [mc] { mc->show(); });
         if (pou.ladder.is_object() && !pou.ladder.empty())
             mc->LoadJson(JsonToQJsonObject(pou.ladder));
+        // 画布扫描周期 ≡ 工程 EtherCAT 周期（µs）。画布自带的仿真/在线监视重放
+        // 与落到 ladder.Cycle 的值必须是同一个数，否则定时器按 ladder 里那个数
+        // 计拍、仿真又按另一种单位跳拍（见 simulate.cpp 的 StartSimulationTimer）。
+        if (PlcProgram* plc = mc->GetProg(); plc != nullptr)
+            plc->cycleTime = m_doc.ethercat.cycleUs > 0 ? m_doc.ethercat.cycleUs : 1000;
         out->editor = mc;
         editorWidget = mc;
 
@@ -5352,7 +5465,7 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
             collectBreakpoints();    // 本机会话（若在跑）跟着换表
             onBreakpointsEdited();   // 汇总表 + 设备侧立即重新下发
         });
-        // 实现区右键「运行到光标」/「转到定义」/「查找交叉引用」
+        // 实现区右键「运行到光标」/「转到定义」/「查找交叉引用」+ 状态栏坐标 + 悬停符号提示
         if (e->Body() != nullptr) {
             connect(e->Body(), &StEditor::runToCursorRequested, this,
                     &EditorWindow::runToCursorText);
@@ -5360,6 +5473,13 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
                     [this, name](const QString& ident) { gotoDefinition(name, ident); });
             connect(e->Body(), &StEditor::findReferencesRequested, this,
                     [this](const QString& ident) { openCrossRef(ident); });
+            connect(e->Body(), &QPlainTextEdit::cursorPositionChanged, this,
+                    &EditorWindow::updateStatusIndicators);
+            connect(e->Body(), &QPlainTextEdit::selectionChanged, this,
+                    &EditorWindow::updateStatusIndicators);
+            e->SetSymbolHoverProvider([this, name](const QString& ident) {
+                return formatSymbolHoverTip(name, ident);
+            });
         }
         // 敲完一个标识符 -> 判未声明、弹"添加变量"
         connect(e->Body(), &StEditor::wordCommitted, this,
@@ -5381,6 +5501,13 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
                 [this, name](const QString& ident) { gotoDefinition(name, ident); });
         connect(e, &StEditor::findReferencesRequested, this,
                 [this](const QString& ident) { openCrossRef(ident); });
+        connect(e, &QPlainTextEdit::cursorPositionChanged, this,
+                &EditorWindow::updateStatusIndicators);
+        connect(e, &QPlainTextEdit::selectionChanged, this,
+                &EditorWindow::updateStatusIndicators);
+        e->SetSymbolHoverProvider([this, name](const QString& ident) {
+            return formatSymbolHoverTip(name, ident);
+        });
         connect(e, &StEditor::wordCommitted, this,
                 [this, name, e](const QString& w, int, int) {
                     onWordCommitted(name, e, w);
@@ -5390,6 +5517,10 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
             setDirty(true);
             m_stRefreshTimer.start(300);
         });
+        connect(e, &QPlainTextEdit::cursorPositionChanged, this,
+                &EditorWindow::updateStatusIndicators);
+        connect(e, &QPlainTextEdit::selectionChanged, this,
+                &EditorWindow::updateStatusIndicators);
         // IL 页签右键「运行到光标」-> 同 ST 那条路
         connect(e, &IlEditor::runToCursorRequested, this,
                 &EditorWindow::runToCursorText);
@@ -5416,6 +5547,13 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
         connect(e, &FbdEditor::hintMessage, this, [this](const QString& text) {
             statusBar()->showMessage(text, 4000);
         });
+        connect(e, &FbdEditor::zoomChanged, this,
+                [this](double) { updateStatusIndicators(); });
+        if (auto* gv = e->findChild<QGraphicsView*>()) {
+            if (gv->scene() != nullptr)
+                connect(gv->scene(), &QGraphicsScene::selectionChanged, this,
+                        &EditorWindow::updateStatusIndicators);
+        }
     } else if (auto* e = qobject_cast<SfcEditor*>(editor)) {
         // same rule as FBD: any chart edit clears the diagnostic badges - they describe the **old** chart,
         // and leaving red dots after an edit reports an error that no longer exists
@@ -5430,6 +5568,28 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
         connect(e, &SfcEditor::hintMessage, this, [this](const QString& text) {
             statusBar()->showMessage(text, 4000);
         });
+        connect(e, &SfcEditor::zoomChanged, this,
+                [this](double) { updateStatusIndicators(); });
+        if (auto* gv = e->findChild<QGraphicsView*>()) {
+            if (gv->scene() != nullptr)
+                connect(gv->scene(), &QGraphicsScene::selectionChanged, this,
+                        &EditorWindow::updateStatusIndicators);
+        }
+    } else if (auto* e = qobject_cast<CfcEditor*>(editor)) {
+        if (auto* gv = e->findChild<QGraphicsView*>()) {
+            if (gv->scene() != nullptr)
+                connect(gv->scene(), &QGraphicsScene::selectionChanged, this,
+                        &EditorWindow::updateStatusIndicators);
+        }
+    } else if (auto* mc = qobject_cast<MainControl*>(editor)) {
+        if (DrawWidget* dw = ladderCanvasOf(mc)) {
+            connect(dw, &DrawWidget::zoomChanged, this,
+                    [this](double) { updateStatusIndicators(); });
+        }
+        if (Circuit* cir = mc->GetCircuit()) {
+            connect(cir, &Circuit::EnabledMenu, this,
+                    [this] { updateStatusIndicators(); });
+        }
     }
     Q_UNUSED(name);
 }
@@ -5519,8 +5679,12 @@ void EditorWindow::reloadPouPage(const QString& name)
     QWidget* w = it->second.editor;
     switch (it->second.lang) {
     case ladderapp::PouLanguage::Ld:
-        if (auto* mc = qobject_cast<MainControl*>(w))
+        if (auto* mc = qobject_cast<MainControl*>(w)) {
             mc->LoadJson(JsonToQJsonObject(pou->ladder));
+            // 重灌会把 Cycle 从 ladder JSON 读回来；以工程周期为准再压一次。
+            if (PlcProgram* plc = mc->GetProg(); plc != nullptr)
+                plc->cycleTime = m_doc.ethercat.cycleUs > 0 ? m_doc.ethercat.cycleUs : 1000;
+        }
         break;
     case ladderapp::PouLanguage::Fbd:
         if (auto* e = qobject_cast<FbdEditor*>(w)) {
@@ -5566,6 +5730,15 @@ void EditorWindow::closePouTab(const QString& name, bool eraseDoc){
             // 关页前把电路内容同步回文档（LD 无 300ms 文本刷新路径）
             ladderapp::PouDoc* pou = m_doc.FindPou(name.toStdString());
             if (pou != nullptr) {
+                // 声明表也要回写：它只在 syncEditorsToDoc()/syncClosedTabToDoc()
+                // 里进 m_doc，而 LD 分支既不走后者、这里又直接 Release 了页签，
+                // 少这一句就是"改完变量表关页签 → 新变量静默消失"。
+                if (it->second.decl != nullptr)
+                    pou->vars = it->second.decl->Vars();
+                if (PlcProgram* plc = mc->GetProg(); plc != nullptr)
+                    plc->cycleTime = m_doc.ethercat.cycleUs > 0
+                                         ? m_doc.ethercat.cycleUs
+                                         : 1000;
                 const json ladder = json::parse(
                     ldCircuitJson(mc).toUtf8().constData(), nullptr, false);
                 if (!ladder.is_discarded())
@@ -5614,6 +5787,13 @@ void EditorWindow::openTypes()
     connect(e, &QPlainTextEdit::textChanged, this, [this] {
         setDirty(true);
         m_stRefreshTimer.start(300);
+    });
+    connect(e, &QPlainTextEdit::cursorPositionChanged, this,
+            &EditorWindow::updateStatusIndicators);
+    connect(e, &QPlainTextEdit::selectionChanged, this,
+            &EditorWindow::updateStatusIndicators);
+    e->SetSymbolHoverProvider([this](const QString& ident) {
+        return formatSymbolHoverTip(QString(), ident);
     });
     const int index = m_tabs->addTab(
         e, ProjectExplorer::PouIcon(ladderapp::PouLanguage::St,
@@ -5672,6 +5852,13 @@ void EditorWindow::openConfig()
     connect(e, &QPlainTextEdit::textChanged, this, [this] {
         setDirty(true);
         m_stRefreshTimer.start(300);
+    });
+    connect(e, &QPlainTextEdit::cursorPositionChanged, this,
+            &EditorWindow::updateStatusIndicators);
+    connect(e, &QPlainTextEdit::selectionChanged, this,
+            &EditorWindow::updateStatusIndicators);
+    e->SetSymbolHoverProvider([this](const QString& ident) {
+        return formatSymbolHoverTip(QString(), ident);
     });
     const int index = m_tabs->addTab(
         e, ProjectExplorer::PouIcon(ladderapp::PouLanguage::St,
@@ -6899,6 +7086,9 @@ bool EditorWindow::loadProjectFile(const QString& path)
     m_filePath = path;
     addRecentProject(path);
     loadFromDoc();
+    if (m_aiHost != nullptr) {
+        m_aiHost->setProjectDir(QFileInfo(path).absolutePath());
+    }
     if (m_msgs != nullptr) {
         for (const auto& w : loadWarnings)
             m_msgs->AddMessage(MessagePanel::Warning,
@@ -7416,6 +7606,8 @@ DrawWidget* EditorWindow::ladderCanvasOf(QWidget* page) const
 void EditorWindow::ZoomCurrentView(double factor)
 {
     QWidget* page = (m_tabs != nullptr) ? m_tabs->currentWidget() : nullptr;
+    if (auto* sub = qobject_cast<QTabWidget*>(page))
+        page = sub->currentWidget();
     if (page == nullptr)
         return;
     if (auto* sfc = page->findChild<SfcEditor*>()) {         // SFC 页
@@ -7423,6 +7615,7 @@ void EditorWindow::ZoomCurrentView(double factor)
             sfc->SetZoom(1.0);
         else
             sfc->ZoomBy(factor);
+        updateStatusIndicators();
         return;
     }
     if (auto* fbd = page->findChild<FbdEditor*>()) {         // FBD 页
@@ -7430,6 +7623,7 @@ void EditorWindow::ZoomCurrentView(double factor)
             fbd->SetZoom(1.0);
         else
             fbd->ZoomBy(factor);
+        updateStatusIndicators();
         return;
     }
     if (DrawWidget* dw = ladderCanvasOf(page)) {             // 梯形图页（含 FBD）
@@ -7437,12 +7631,33 @@ void EditorWindow::ZoomCurrentView(double factor)
             dw->SetZoom(1.0);
         else
             dw->SetZoom(dw->Zoom() * factor);
+        updateStatusIndicators();
     }
+}
+
+void EditorWindow::SetCurrentViewZoom(double zoom)
+{
+    QWidget* page = (m_tabs != nullptr) ? m_tabs->currentWidget() : nullptr;
+    if (auto* sub = qobject_cast<QTabWidget*>(page))
+        page = sub->currentWidget();
+    if (page == nullptr)
+        return;
+    const double z = qBound(0.25, zoom, 4.0);
+    if (auto* sfc = page->findChild<SfcEditor*>()) {
+        sfc->SetZoom(z);
+    } else if (auto* fbd = page->findChild<FbdEditor*>()) {
+        fbd->SetZoom(z);
+    } else if (DrawWidget* dw = ladderCanvasOf(page)) {
+        dw->SetZoom(z);
+    }
+    updateStatusIndicators();
 }
 
 double EditorWindow::CurrentViewZoom() const
 {
     QWidget* page = (m_tabs != nullptr) ? m_tabs->currentWidget() : nullptr;
+    if (auto* sub = qobject_cast<QTabWidget*>(page))
+        page = sub->currentWidget();
     if (page == nullptr)
         return 1.0;
     if (auto* sfc = page->findChild<SfcEditor*>())
@@ -7452,6 +7667,223 @@ double EditorWindow::CurrentViewZoom() const
     if (DrawWidget* dw = ladderCanvasOf(page))
         return dw->Zoom();
     return 1.0;
+}
+
+void EditorWindow::updateStatusIndicators()
+{
+    if (m_posLabel == nullptr || m_zoomBtn == nullptr)
+        return;
+    QWidget* page = (m_tabs != nullptr) ? m_tabs->currentWidget() : nullptr;
+    if (auto* sub = qobject_cast<QTabWidget*>(page))
+        page = sub->currentWidget();
+    if (page == nullptr) {
+        m_posLabel->clear();
+        m_posLabel->setVisible(false);
+        m_zoomBtn->setVisible(false);
+        return;
+    }
+
+    // 1) 缩放控件：仅对可缩放图形画布（LD / FBD / SFC）显示
+    const bool zoomable = (page->findChild<SfcEditor*>() != nullptr ||
+                           page->findChild<FbdEditor*>() != nullptr ||
+                           ladderCanvasOf(page) != nullptr);
+    if (zoomable) {
+        m_zoomBtn->setText(QStringLiteral("%1%").arg(qRound(CurrentViewZoom() * 100.0)));
+        m_zoomBtn->setVisible(true);
+    } else {
+        m_zoomBtn->setVisible(false);
+    }
+
+    // 2) 位置 / 选区状态标签
+    QString posText;
+    auto fmtTextCursor = [this](const QPlainTextEdit* te) -> QString {
+        if (te == nullptr) return QString();
+        const QTextCursor tc = te->textCursor();
+        const int line = tc.blockNumber() + 1;
+        const int col = tc.positionInBlock() + 1;
+        const int sel = tc.hasSelection() ? qAbs(tc.selectionEnd() - tc.selectionStart()) : 0;
+        if (sel > 0)
+            return tr("行 %1, 列 %2（已选 %3 字符）").arg(line).arg(col).arg(sel);
+        return tr("行 %1, 列 %2").arg(line).arg(col);
+    };
+
+    if (auto* spe = qobject_cast<StPouEditor*>(page)) {
+        posText = fmtTextCursor(spe->Body());
+    } else if (auto* se = qobject_cast<StEditor*>(page)) {
+        posText = fmtTextCursor(se);
+    } else if (auto* stSub = page->findChild<StPouEditor*>()) {
+        posText = fmtTextCursor(stSub->Body());
+    } else if (auto* il = page->findChild<IlEditor*>()) {
+        posText = fmtTextCursor(il);
+    } else if (auto* mc = page->findChild<MainControl*>()) {
+        if (Circuit* cir = mc->GetCircuit()) {
+            const int total = cir->RungCount();
+            const int rung = cir->RungContainingSelected();
+            if (rung >= 0)
+                posText = tr("网络 %1 / %2").arg(rung + 1).arg(total);
+            else if (total > 0)
+                posText = tr("共 %1 个网络").arg(total);
+            if (cir->HasMultiSelection()) {
+                const int nSel = 1 + cir->MultiSelectionCount();
+                posText += tr(" · 已选 %1 项").arg(nSel);
+            }
+        }
+    } else if (auto* fbd = page->findChild<FbdEditor*>()) {
+        int selN = 0;
+        if (auto* gv = fbd->findChild<QGraphicsView*>())
+            if (gv->scene() != nullptr) selN = gv->scene()->selectedItems().size();
+        posText = selN > 0 ? tr("FBD · 已选 %1 项").arg(selN) : tr("FBD");
+    } else if (auto* cfc = page->findChild<CfcEditor*>()) {
+        int selN = 0;
+        if (auto* gv = cfc->findChild<QGraphicsView*>())
+            if (gv->scene() != nullptr) selN = gv->scene()->selectedItems().size();
+        posText = selN > 0 ? tr("CFC · 已选 %1 项").arg(selN) : tr("CFC");
+    } else if (auto* sfc = page->findChild<SfcEditor*>()) {
+        int selN = 0;
+        if (auto* gv = sfc->findChild<QGraphicsView*>())
+            if (gv->scene() != nullptr) selN = gv->scene()->selectedItems().size();
+        posText = selN > 0 ? tr("SFC · 已选 %1 项").arg(selN) : tr("SFC");
+    } else if (auto* stDirect = page->findChild<StEditor*>()) {
+        posText = fmtTextCursor(stDirect);
+    }
+
+    m_posLabel->setText(posText);
+    m_posLabel->setVisible(!posText.isEmpty());
+}
+
+QString EditorWindow::formatSymbolHoverTip(const QString& pouContext, const QString& ident) const
+{
+    const QString id = ident.trimmed();
+    if (id.isEmpty()) return QString();
+
+    auto formatVar = [this](const QString& scopeLabel, const ladderapp::VarDecl& v) -> QString {
+        QString head = QStringLiteral("%1 %2 : %3")
+                           .arg(QString::fromStdString(v.cls.empty() ? std::string("VAR") : v.cls),
+                                QString::fromStdString(v.name),
+                                QString::fromStdString(v.type));
+        if (!v.address.empty())
+            head += QStringLiteral(" AT %1").arg(QString::fromStdString(v.address));
+        const QString initStr = !v.initText.empty()
+                                    ? QString::fromStdString(v.initText)
+                                    : (v.init != 0 ? QString::number(v.init) : QString());
+        if (!initStr.isEmpty())
+            head += QStringLiteral(" := %1").arg(initStr);
+        if (v.retain) head += QStringLiteral(" [RETAIN]");
+        if (v.constant) head += QStringLiteral(" [CONSTANT]");
+        QStringList lines{head};
+        if (!scopeLabel.isEmpty())
+            lines << tr("作用域: %1").arg(scopeLabel);
+        if (!v.comment.empty())
+            lines << tr("说明: %1").arg(QString::fromStdString(v.comment));
+        return lines.join(QLatin1Char('\n'));
+    };
+
+    auto varsOfPou = [&](const QString& pName) -> std::vector<ladderapp::VarDecl> {
+        const auto it = m_pouTabs.find(pName);
+        if (it != m_pouTabs.end()) {
+            if (auto* spe = qobject_cast<StPouEditor*>(it->second.editor))
+                return spe->Vars();
+            if (it->second.decl != nullptr)
+                return it->second.decl->Vars();
+        }
+        if (const auto* p = m_doc.FindPou(pName.toStdString()))
+            return p->vars;
+        return {};
+    };
+
+    const QString ownerCtx = pouContext.contains(QStringLiteral("::"))
+                                 ? pouContext.section(QStringLiteral("::"), 0, 0)
+                                 : pouContext;
+
+    auto findVarInList = [](const std::vector<ladderapp::VarDecl>& list,
+                            const QString& nm, ladderapp::VarDecl* out) -> bool {
+        for (const auto& v : list) {
+            if (QString::fromStdString(v.name).compare(nm, Qt::CaseInsensitive) == 0) {
+                *out = v;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // 1) "inst.member" 限定形式：先查实例类型，再查成员定义（工程 FB 或标准库目录）
+    if (id.contains(QLatin1Char('.'))) {
+        const QString inst = id.section(QLatin1Char('.'), 0, 0);
+        const QString mem = id.section(QLatin1Char('.'), 1, 1);
+        if (!inst.isEmpty() && !mem.isEmpty()) {
+            ladderapp::VarDecl instDecl;
+            bool foundInst = false;
+            if (!pouContext.isEmpty())
+                foundInst = findVarInList(varsOfPou(pouContext), inst, &instDecl);
+            if (!foundInst && ownerCtx != pouContext && !ownerCtx.isEmpty())
+                foundInst = findVarInList(varsOfPou(ownerCtx), inst, &instDecl);
+            if (!foundInst)
+                foundInst = findVarInList(m_doc.globals, inst, &instDecl);
+            if (foundInst) {
+                const QString typeName = QString::fromStdString(instDecl.type);
+                ladderapp::VarDecl memDecl;
+                if (findVarInList(varsOfPou(typeName), mem, &memDecl))
+                    return formatVar(QStringLiteral("%1 (%2)").arg(inst, typeName), memDecl);
+                for (const StCallPouInfo& ci : EditorServices::GetStCallCatalog()) {
+                    if (ci.name.compare(typeName, Qt::CaseInsensitive) != 0) continue;
+                    for (const StCallParamInfo& p : ci.params) {
+                        if (p.name.compare(mem, Qt::CaseInsensitive) == 0) {
+                            QStringList lines{
+                                QStringLiteral("%1 %2.%3 : %4")
+                                    .arg(p.dir, inst, p.name, p.type),
+                                tr("来自功能块类型: %1").arg(ci.name)};
+                            if (!p.comment.isEmpty())
+                                lines << tr("说明: %1").arg(p.comment);
+                            return lines.join(QLatin1Char('\n'));
+                        }
+                    }
+                }
+            }
+        }
+        return QString();
+    }
+
+    // 2) 当前 POU / 成员局部变量
+    ladderapp::VarDecl v;
+    if (!pouContext.isEmpty() && findVarInList(varsOfPou(pouContext), id, &v))
+        return formatVar(pouContext, v);
+    if (ownerCtx != pouContext && !ownerCtx.isEmpty() &&
+        findVarInList(varsOfPou(ownerCtx), id, &v))
+        return formatVar(ownerCtx, v);
+
+    // 3) 全局变量
+    if (findVarInList(m_doc.globals, id, &v))
+        return formatVar(tr("全局变量"), v);
+
+    // 4) 工程 POU
+    for (const auto& p : m_doc.pous) {
+        if (QString::fromStdString(p.name).compare(id, Qt::CaseInsensitive) == 0) {
+            return QStringLiteral("%1 %2 (%3)")
+                .arg(QLatin1String(ladderapp::PouKindName(p.kind)),
+                     QString::fromStdString(p.name),
+                     QString::fromLatin1(ladderapp::PouLangName(p.language)).toUpper());
+        }
+    }
+
+    // 5) 内置/标准库可调用 POU
+    for (const StCallPouInfo& ci : EditorServices::GetStCallCatalog()) {
+        if (ci.name.compare(id, Qt::CaseInsensitive) == 0) {
+            QStringList ins, outs;
+            for (const StCallParamInfo& p : ci.params) {
+                const QString item = QStringLiteral("%1:%2").arg(p.name, p.type);
+                if (p.dir == QLatin1String("VAR_OUTPUT")) outs << item;
+                else ins << item;
+            }
+            QString sig = QStringLiteral("%1 %2(%3)")
+                              .arg(ci.isFunctionBlock ? QStringLiteral("FUNCTION_BLOCK")
+                                                      : QStringLiteral("FUNCTION"),
+                                   ci.name, ins.join(QStringLiteral(", ")));
+            if (!outs.isEmpty())
+                sig += QStringLiteral(" -> ") + outs.join(QStringLiteral(", "));
+            return sig;
+        }
+    }
+    return QString();
 }
 
 void EditorWindow::syncMonitor()
@@ -8592,6 +9024,9 @@ bool EditorWindow::doSave(const QString& path)
     updateTitleBar();
     m_explorer->Rebuild(m_doc);
     syncMonitor();
+    if (m_aiHost != nullptr) {
+        m_aiHost->setProjectDir(QFileInfo(path).absolutePath());
+    }
     statusBar()->showMessage(tr("已保存 %1").arg(QDir::toNativeSeparators(path)), 5000);
     return true;
 }
@@ -9037,8 +9472,12 @@ void EditorWindow::closeEvent(QCloseEvent* event)
         event->ignore();
         return;
     }
+    if (m_aiHost != nullptr) {
+        m_aiHost->setHostToolEngine(nullptr);
+        m_aiHost->shutdown();
+    }
     saveWindowLayout();   // 停靠/工具条排布：不存的话每次启动都回到默认（CODESYS 会记住）
-    stopVirtualPlc();     // the virtual PLC is our child: not reaping it leaves an orphan holding the port and CPU
+    stopVirtualPlc(/*waitSync=*/true);  // 窗口关闭时短超时同步回收子进程，避免残留孤儿进程
     if (!m_ladderReleased) {
         m_ladderReleased = true;
         m_pollTimer.stop();
@@ -10144,6 +10583,8 @@ void EditorWindow::openMemberTab(const QString& owner, const QString& member)
                "accessor_get");
         addAcc(m->setter.present, QStringLiteral("Set"), &m->setter,
                "accessor_set");
+        connect(outer, &QTabWidget::currentChanged, this,
+                [this](int) { updateStatusIndicators(); });
         m_pouTabs[key] = ot;
         const int idx = m_tabs->addTab(
             outer, AppIcons::Get(QStringLiteral("member_property")), member);
@@ -11510,7 +11951,8 @@ void EditorWindow::checkSyntax()
 //-----------------------------------------------------------------------------
 void EditorWindow::refreshStSupport()
 {
-    syncEditorsToDoc();
+    syncEditorsToDoc(/*activeTabOnly=*/m_stSupportSyncedAll);
+    m_stSupportSyncedAll = true;
 
     QList<StCallPouInfo> cat;
     QStringList words;
@@ -11545,9 +11987,51 @@ void EditorWindow::refreshStSupport()
         if (p.kind != ladderapp::PouKind::Program) fbPous.push_back(&p);
     std::vector<std::pair<std::string, std::string>> extDeclsList;
     for (const auto& [n, t] : ladderapp::VisibleVarDecls(m_doc)) extDeclsList.push_back({n, t});
-    const FbBatch fb = CompileFbBatch(fbPous, ProjDirOf(m_filePath), &types,
+    // 按 FB/FUNCTION 内容与类型/外部声明指纹缓存 CompileFbBatch 结果：编辑 PROGRAM 时
+    // 指纹不变，直接复用上次编译结果，避免每次 300ms 防抖重复全量重编。
+    const std::string projDir = ProjDirOf(m_filePath);
+    std::string fbKey;
+    fbKey.reserve(1024);
+    fbKey.append(projDir).push_back('\x1e');
+    fbKey.append(std::to_string(m_doc.ethercat.cycleUs)).push_back('\x1e');
+    fbKey.append(m_doc.stTypes).push_back('\x1e');
+    for (const auto& [n, t] : extDeclsList) {
+        fbKey.append(n).push_back(':');
+        fbKey.append(t).push_back(';');
+    }
+    fbKey.push_back('\x1e');
+    for (const auto& l : m_doc.libraries) {
+        fbKey.append(l.name).push_back('@');
+        fbKey.append(l.version).push_back(':');
+        fbKey.append(l.file).push_back(';');
+    }
+    fbKey.push_back('\x1e');
+    for (const ladderapp::PouDoc* p : fbPous) {
+        fbKey.append(p->name).push_back('|');
+        fbKey.append(std::to_string(static_cast<int>(p->kind))).push_back('|');
+        fbKey.append(std::to_string(static_cast<int>(p->language))).push_back('|');
+        fbKey.append(p->text).push_back('|');
+        for (const auto& v : p->vars) {
+            fbKey.append(v.cls).push_back(',');
+            fbKey.append(v.name).push_back(',');
+            fbKey.append(v.type).push_back(',');
+            fbKey.append(v.initText).push_back(';');
+        }
+        if (p->language == ladderapp::PouLanguage::Ld) fbKey.append(p->ladder.dump());
+        else if (p->language == ladderapp::PouLanguage::Fbd) fbKey.append(p->fbd.dump());
+        else if (p->language == ladderapp::PouLanguage::Sfc) fbKey.append(p->sfc.dump());
+        else if (p->language == ladderapp::PouLanguage::Cfc) fbKey.append(p->cfc.dump());
+        fbKey.push_back('\x1f');
+    }
+    static std::string s_fbCacheKey;
+    static FbBatch s_fbCacheVal;
+    if (s_fbCacheKey != fbKey) {
+        s_fbCacheVal = CompileFbBatch(fbPous, projDir, &types,
                                       m_doc.ethercat.cycleUs, &extDeclsList,
                                       &m_doc);
+        s_fbCacheKey = fbKey;
+    }
+    const FbBatch& fb = s_fbCacheVal;
     // 导入的 POU 归属哪个库：输入助手按库名分组（与 CODESYS 一样，库条目归在
     // 库名下而不是 "Project POUs"），版本号取库的版本
     std::map<std::string, const ladderapp::LibraryRef*> libOfPou;
@@ -11690,42 +12174,76 @@ void EditorWindow::refreshStSupport()
         ldDecls.push_back({n, t});
     std::vector<LdVarTypeEntry> ldTypeScratch;
     const LdVarTypeTable ldTypes = MakeLdVarTypes(ldDecls, ldTypeScratch);
+    // 逐 POU 的 LD IR 符号缓存。这段循环原先每 300 ms 防抖就把**全部** LD POU
+    // 重新序列化→CompileLadderToIR→解析 JSON→IrFromJson 一遍，只为拿操作数名；
+    // 大工程下逐键打字会被它拖出可感知的延迟。键 = 梯级图 + 周期 + 声明表 +
+    // FB 接口表（fbKey），四项任一变化才重编；每个 POU 只留最新一份，内存有界。
+    struct LdIrSymCache {
+        std::string sig;
+        std::vector<std::string> symbols;
+        std::vector<std::pair<std::string, QStringList>> instMembers;
+    };
+    static std::map<std::string, LdIrSymCache> s_ldIrCache;
+    std::string ldTypeKey;
+    for (const auto& [n, t] : ldDecls) {
+        ldTypeKey += n;
+        ldTypeKey += '\x1e';
+        ldTypeKey += t;
+        ldTypeKey += '\x1f';
+    }
     for (const auto& p : m_doc.pous) {
         if (p.language != ladderapp::PouLanguage::Ld) continue;
-        const QByteArray ladderBytes =
-            QJsonDocument(JsonToQJsonObject(p.ladder)).toJson(QJsonDocument::Compact);
-        const QByteArray pouName = QByteArray::fromStdString(p.name);
-        char* irText = CompileLadderToIR(ladderBytes.constData(),
-                                         m_doc.ethercat.cycleUs, pouName.constData(),
-                                         &ldTypes);
-        if (irText == nullptr) continue;
-        json irJson = json::parse(irText, nullptr, false);
-        FreeString(irText);
-        if (irJson.is_discarded()) continue;
-        ladderapp::IrProgram ir;
-        std::string err;
-        if (!ladderapp::IrFromJson(irJson, ir, err)) continue;
-        for (const auto& s : ir.symbols) {
-            words << QString::fromStdString(s.name);
+        const std::string sig = p.name + '\x1e' + p.ladder.dump() + '\x1e' +
+                                std::to_string(m_doc.ethercat.cycleUs) + '\x1e' +
+                                ldTypeKey + '\x1e' + fbKey;
+        LdIrSymCache& entry = s_ldIrCache[p.name];
+        if (entry.sig != sig) {
+            entry.sig.clear();
+            entry.symbols.clear();
+            entry.instMembers.clear();
+            const QByteArray ladderBytes =
+                QJsonDocument(JsonToQJsonObject(p.ladder)).toJson(QJsonDocument::Compact);
+            const QByteArray pouName = QByteArray::fromStdString(p.name);
+            char* irText = CompileLadderToIR(ladderBytes.constData(),
+                                             m_doc.ethercat.cycleUs, pouName.constData(),
+                                             &ldTypes);
+            if (irText != nullptr) {
+                json irJson = json::parse(irText, nullptr, false);
+                FreeString(irText);
+                ladderapp::IrProgram ir;
+                std::string err;
+                if (!irJson.is_discarded() && ladderapp::IrFromJson(irJson, ir, err)) {
+                    for (const auto& s : ir.symbols)
+                        entry.symbols.push_back(s.name);
+                    // FB 实例成员：ST_CALL 配置 (实例, POU) -> "实例." 点补全
+                    for (const auto& op : ir.ops) {
+                        if (op.op != ladderapp::ir::OP_ST_CALL || op.literal != 0) continue;
+                        const auto it = ifaces.find(op.name1);
+                        if (it == ifaces.end()) continue;
+                        QStringList members;
+                        for (const auto& v : it->second.first)
+                            members << QString::fromStdString(v);
+                        for (const auto& v : it->second.second)
+                            members << QString::fromStdString(v);
+                        entry.instMembers.emplace_back(op.name2, std::move(members));
+                    }
+                    entry.sig = sig;
+                }
+            }
+        }
+        for (const auto& s : entry.symbols) {
+            words << QString::fromStdString(s);
             // 梯形图的操作数名 = 这个 POU 自己编译出的 IR 符号。先记下来，
             // 等符号表定型后再判哪些没声明（这些**不能**进 declaredNames：
             // 留着的话梯形图里每个触点/线圈都"已声明"，检测彻底失效）
-            ldOperands[QString::fromStdString(p.name)]
-                << QString::fromStdString(s.name);
+            ldOperands[QString::fromStdString(p.name)] << QString::fromStdString(s);
         }
-        // FB 实例成员：ST_CALL 配置 (实例, POU) -> "实例." 点补全
-        for (const auto& op : ir.ops) {
-            if (op.op != ladderapp::ir::OP_ST_CALL || op.literal != 0) continue;
-            const auto it = ifaces.find(op.name1);
-            if (it == ifaces.end()) continue;
-            QStringList members;
-            for (const auto& v : it->second.first)
-                members << QString::fromStdString(v);
-            for (const auto& v : it->second.second)
-                members << QString::fromStdString(v);
-            instMembers[QString::fromStdString(op.name2)] = members;
-        }
+        for (const auto& [inst, members] : entry.instMembers)
+            instMembers[QString::fromStdString(inst)] = members;
     }
+    // 上面这轮的 LD 编译诊断不属于任何一次用户触发的检查/编译：不在这里取走，
+    // 下一次 F7/调试的 TakeLadderDiagnosticRows() 会把它们当成那次编译的结果。
+    (void)TakeLadderDiagnosticRows();
     for (const auto& b : m_doc.ethercat.ioBits) {
         words << QString::fromStdString(b.name);
         declaredNames << QString::fromStdString(b.name);
@@ -14076,11 +14594,72 @@ std::string EditorWindow::DeclTypeLookup(const std::map<std::string, std::string
     return {};
 }
 
+const std::map<std::string, std::string>& EditorWindow::cachedDeclTypeMap() const
+{
+    if (m_declTypeCacheVersion != m_docVersion) {
+        m_declTypeCache = DeclTypeMapOf(m_doc);
+        m_declTypeCacheVersion = m_docVersion;
+    }
+    return m_declTypeCache;
+}
+
+void EditorWindow::pushDebugLiveValuesToTab(
+    const QString& pouName,
+    const std::map<std::string, long long>& numeric,
+    const std::map<std::string, std::string>& text)
+{
+    auto it = m_pouTabs.find(pouName);
+    if (it == m_pouTabs.end()) return;
+    PouTab& tab = it->second;
+    if (auto* e = qobject_cast<StPouEditor*>(tab.editor)) {
+        if (e->Decl() != nullptr) e->Decl()->SetLiveValues(numeric, text);
+    } else if (tab.decl != nullptr) {
+        tab.decl->SetLiveValues(numeric, text);
+    }
+    if (tab.lang == ladderapp::PouLanguage::Ld) {
+        auto* mc = qobject_cast<MainControl*>(tab.editor);
+        if (mc != nullptr && mc->GetSimulate() != nullptr) {
+            mc->GetSimulate()->PushMonitorValues(numeric, text);
+            reportUndeclaredLive(pouName, numeric);
+        }
+    } else if (tab.lang == ladderapp::PouLanguage::St) {
+        auto* e = qobject_cast<StPouEditor*>(tab.editor);
+        if (e != nullptr && e->Body() != nullptr) {
+            QMap<QString, QString> vals;
+            for (const auto& [k, v] : text)
+                vals.insert(QString::fromStdString(k), QString::fromStdString(v));
+            e->Body()->SetLiveValues(vals);
+        }
+    } else if (tab.lang == ladderapp::PouLanguage::Sfc) {
+        auto* se = qobject_cast<SfcEditor*>(tab.editor);
+        if (se == nullptr) return;
+        QSet<QString> live;
+        const QString prefix = QStringLiteral("$sfc_") + pouName.toLower() +
+                               QStringLiteral("_x_");
+        for (const auto& [k, v] : numeric) {
+            if (v == 0) continue;
+            const QString kk = QString::fromStdString(k).toLower();
+            if (!kk.startsWith(prefix)) continue;
+            live.insert(kk.mid(prefix.size()));
+        }
+        se->SetLiveSteps(live);
+        se->SetOnlineActive(!numeric.empty());
+        se->SetLiveStepTimes(LiveSfcStepTimes(pouName, live, numeric));
+        se->SetLiveTransitions(LiveSfcTransitions(pouName, numeric, se));
+    } else if (tab.lang == ladderapp::PouLanguage::Fbd) {
+        auto* fe = qobject_cast<FbdEditor*>(tab.editor);
+        if (fe != nullptr) fe->SetLiveValues(numeric, text);
+    } else if (tab.lang == ladderapp::PouLanguage::Cfc) {
+        auto* ce = qobject_cast<CfcEditor*>(tab.editor);
+        if (ce != nullptr) ce->SetLiveValues(text);
+    }
+}
+
 void EditorWindow::refreshDebugVars()
 {
     if (!m_dbg || !m_dbg->Active()) return;
     m_dbgVarUpdating = true;
-    const std::map<std::string, std::string> declTypes = DeclTypeMapOf(m_doc);
+    const std::map<std::string, std::string>& declTypes = cachedDeclTypeMap();
     // 一份快照两处用（变量行 + 表达式求值）：两次调 Vars() 会拿到两个时刻的值，
     // 同一屏里 "N=5" 与 "N*2=12" 这种自相矛盾就是这么来的。
     const auto snap = m_dbg->Vars();
@@ -14213,10 +14792,15 @@ void EditorWindow::refreshDebugVars()
     // VarTableWidget::SetLiveValues 自己的闸门是 `if (!m_monitorMode) return`
     // （值列只在监控态可见），那个闸门在这里已经满足（值列可见即 monitorMode）。
     // 所以这里直接下发，不复用 applyLiveValues 的 m_monitorState 判断。
+    //
+    // 用上面那份 snap，不再取第二次：本机仿真的解释器只在 UI 线程里推进
+    // （debugRunTick / onDebugPaused 调 Continue），两次 Vars() 之间没有执行，
+    // 两份快照逐字相同 —— 再取一次只是把整表深拷贝（含 STRING 槽）白做一遍，
+    // 还会给"两处显示差一拍"留下把柄。真要按不同帧显示就是 bug，不是优化。
     {
         std::map<std::string, long long> numeric;
         std::map<std::string, std::string> text;
-        for (const auto& [k, v] : m_dbg->Vars()) {
+        for (const auto& [k, v] : snap) {
             // Vars() 的元素是 IrValue（不是 long long）：数值取 v.i，文本走
             // FormatIecValueText 的三参重载 —— 与上面填调试表用的是同一个函数，
             // 保证两个面板的显示文本逐字一致（REAL 小数位、BOOL 的 TRUE/FALSE）。
@@ -14228,69 +14812,12 @@ void EditorWindow::refreshDebugVars()
             text[k] = std::to_string(n);
         }
         if (!text.empty()) m_lastValueText = text;   // "准备值"对话框的"当前值"来源
-        for (auto& kv : m_pouTabs) {
-            PouTab& tab = kv.second;
-            if (auto* e = qobject_cast<StPouEditor*>(tab.editor)) {
-                if (e->Decl() != nullptr) e->Decl()->SetLiveValues(numeric, text);
-            } else if (tab.decl != nullptr) {
-                tab.decl->SetLiveValues(numeric, text);
-            }
-        }
-        // LD/ST/FBD/SFC 的**本体**也要吃这一帧，否则同一屏出现三种值：
-        // 调试面板实时、声明表实时、梯形图方块芯片却停在初始态（线圈不亮）。
-        // 在线监控走 onMonitorVars 那条链（m_monitorState 把关），本机仿真
-        // 不经过那里 —— 芯片因此一直是死的，此处补齐。
-        // G12（可见区过滤）：与 onMonitorVars 同口径 —— 快照只灌当前可见的 LD 页，
-        // 隐藏页的全模型中间码重放是纯浪费；切回来时下一拍自然补上。
+        m_lastDbgNumeric = numeric;
+        m_lastDbgText = text;
+        // 仅向当前可见页签推送本帧实时值（隐藏页签在切回时由 currentChanged 补推一帧）
         const QString activePou = currentPouName();
-        for (auto& kv : m_pouTabs) {
-            PouTab& tab = kv.second;
-            if (tab.lang == ladderapp::PouLanguage::Ld) {
-                auto* mc = qobject_cast<MainControl*>(tab.editor);
-                if (mc != nullptr && mc->GetSimulate() != nullptr
-                    && kv.first == activePou) {
-                    mc->GetSimulate()->PushMonitorValues(numeric, text);
-                    reportUndeclaredLive(kv.first, numeric);
-                }
-            } else if (tab.lang == ladderapp::PouLanguage::St) {
-                auto* e = qobject_cast<StPouEditor*>(tab.editor);
-                if (e != nullptr && e->Body() != nullptr) {
-                    // Body 的口径是 QMap<QString,QString>（见 StEditor.h），
-                    // 与在线链 onMonitorVars 里构造 vals 的做法一致。
-                    QMap<QString, QString> vals;
-                    for (const auto& [k, v] : text)
-                        vals.insert(QString::fromStdString(k), QString::fromStdString(v));
-                    e->Body()->SetLiveValues(vals);
-                }
-            } else if (tab.lang == ladderapp::PouLanguage::Sfc) {
-                // SFC 激活步：按步名匹配（编译期内部变量形如 $sfc_<pou>_x_<步名>，
-                // 见 SfcCompiler::Compile），与在线链 onMonitorVars 同口径。
-                auto* se = qobject_cast<SfcEditor*>(tab.editor);
-                if (se == nullptr) continue;
-                QSet<QString> live;
-                const QString prefix = QStringLiteral("$sfc_") + kv.first.toLower() +
-                                       QStringLiteral("_x_");
-                for (const auto& [k, v] : numeric) {
-                    if (v == 0) continue;
-                    const QString kk = QString::fromStdString(k).toLower();
-                    if (!kk.startsWith(prefix)) continue;
-                    live.insert(kk.mid(prefix.size()));
-                }
-                se->SetLiveSteps(live);
-                // 在线监视态（同上：本机仿真也是在线监视，CalcActiveTransOnly 的监视格要出）
-                se->SetOnlineActive(!numeric.empty());
-                // accumulated time of active steps (same rule as the online chain onMonitorVars; the _t_ slots of the same frame)
-                se->SetLiveStepTimes(LiveSfcStepTimes(kv.first, live, numeric));
-                // 转换条件真值着色（与在线链 onMonitorVars 同口径）
-                se->SetLiveTransitions(LiveSfcTransitions(kv.first, numeric, se));
-            } else if (tab.lang == ladderapp::PouLanguage::Fbd) {
-                auto* fe = qobject_cast<FbdEditor*>(tab.editor);
-                if (fe != nullptr) fe->SetLiveValues(numeric, text);
-            } else if (tab.lang == ladderapp::PouLanguage::Cfc) {
-                auto* ce = qobject_cast<CfcEditor*>(tab.editor);
-                if (ce != nullptr) ce->SetLiveValues(text);
-            }
-        }
+        if (!activePou.isEmpty())
+            pushDebugLiveValuesToTab(activePou, numeric, text);
     }
     // 本机仿真同样把强制/准备标记推给 LD 画布（调试会话的强制来自监视表双击/
     // 声明表，本函数是每拍收口，正好当同步点）。
@@ -14320,7 +14847,7 @@ void EditorWindow::buildDeviceVarsViews(const QJsonObject& snapshot,
                                         std::map<std::string, std::string>* text) const
 {
     if (numeric == nullptr || text == nullptr) return;
-    const std::map<std::string, std::string> declTypes = DeclTypeMapOf(m_doc);
+    const std::map<std::string, std::string>& declTypes = cachedDeclTypeMap();
     for (auto it = snapshot.constBegin(); it != snapshot.constEnd(); ++it) {
         const std::string name = it.key().toStdString();
         const std::string type = DeclTypeLookup(declTypes, name);
@@ -14375,7 +14902,7 @@ void EditorWindow::fillDeviceVarsTable(const std::map<std::string, std::string>&
     std::vector<std::string> tips;
     if (!m_watchExprs.isEmpty() && m_devicePage != nullptr) {
         const QJsonObject snap = m_devicePage->VarSnapshotJson();
-        const std::map<std::string, std::string> declTypes = DeclTypeMapOf(m_doc);
+        const std::map<std::string, std::string>& declTypes = cachedDeclTypeMap();
         auto lookup = [&](const std::string& nm, ladderapp::expreval::Value& out) -> bool {
             const QString qn = QString::fromStdString(nm);
             QJsonValue v = snap.value(qn);
@@ -14796,4 +15323,152 @@ void EditorWindow::showAbout()
     box.setDefaultButton(QMessageBox::Ok);
     MDialog::ApplyChrome(&box);
     box.exec();
+}
+
+//-----------------------------------------------------------------------------
+// AI 助手嵌入式停靠面板（MVAIChat 进程内深度集成）
+//-----------------------------------------------------------------------------
+void EditorWindow::ensureAiAssistantInitialized()
+{
+    if (m_aiHost != nullptr || m_aiDock == nullptr) return;
+
+    ladderapp::plctools::PlcHostCallbacks cb;
+    cb.getLiveDoc = [this]() -> ladderapp::ProjectDoc* {
+        syncEditorsToDoc();
+        return &m_doc;
+    };
+    cb.getProjectPath = [this]() -> std::string {
+        return m_filePath.toUtf8().toStdString();
+    };
+    cb.getActivePou = [this]() -> std::string {
+        return currentPouName().toUtf8().toStdString();
+    };
+    cb.onDocMutated = [this](const std::string& pouName, const std::string& /*action*/) {
+        refreshPouFromDoc(QString::fromUtf8(pouName.c_str()));
+    };
+    cb.onRenameVar = [this](const std::string& from, const std::string& to,
+                            const std::string& scopePou, std::string& why) -> bool {
+        QString qWhy;
+        const bool ok = renameVariable(
+            QString::fromUtf8(from.c_str()),
+            QString::fromUtf8(to.c_str()),
+            QString::fromUtf8(scopePou.c_str()),
+            &qWhy);
+        if (!ok) why = qWhy.toUtf8().toStdString();
+        return ok;
+    };
+    cb.onGetHostDiagnostics = [this]() -> nlohmann::json {
+        if (m_dirty || m_msgs == nullptr || m_msgs->MessageCount() == 0) {
+            return nullptr;  // 文档有未编译改动或面板为空，回退到实时编译检查
+        }
+        nlohmann::json diags = nlohmann::json::array();
+        const int n = m_msgs->MessageCount();
+        for (int i = 0; i < n; ++i) {
+            diags.push_back(m_msgs->MessageTextAt(i).toUtf8().toStdString());
+        }
+        const int errCount = m_msgs->CountBySeverity(MessagePanel::Error)
+                           + m_msgs->CountBySeverity(MessagePanel::CriticalError);
+        return {
+            {"ok", errCount == 0},
+            {"source", "editor_message_panel"},
+            {"error_count", errCount},
+            {"warning_count", m_msgs->CountBySeverity(MessagePanel::Warning)},
+            {"summary", m_msgs->SummaryText().toUtf8().toStdString()},
+            {"diagnostics", diags}
+        };
+    };
+
+    m_aiPlcEngine = std::make_unique<EditorPlcToolEngine>(std::move(cb));
+    m_aiHost = new MVAIChatPanelHost(this);
+    m_aiHost->setHostToolEngine(m_aiPlcEngine.get());
+
+    QWidget* panel = m_aiHost->createEmbeddedWidget(m_aiDock, QStringLiteral("IEC 61131-3 ST"));
+    if (panel != nullptr) {
+        m_aiDock->setWidget(panel);
+    }
+
+    if (!m_filePath.isEmpty()) {
+        m_aiHost->setProjectDir(QFileInfo(m_filePath).absolutePath());
+    }
+    m_aiHost->setDarkTheme(palette().color(QPalette::Window).lightness() < 128);
+
+    connect(m_aiHost, &MVAIChatPanelHost::insertCodeRequested, this, [this](const QString& code) {
+        if (code.isEmpty() || m_tabs == nullptr) return;
+        QWidget* cur = m_tabs->currentWidget();
+        if (cur == nullptr) return;
+        QPlainTextEdit* te = cur->findChild<StEditor*>();
+        if (te == nullptr) te = cur->findChild<IlEditor*>();
+        if (te != nullptr && !te->isReadOnly()) {
+            te->insertPlainText(code);
+            setDirty(true);
+        }
+    });
+}
+
+void EditorWindow::refreshPouFromDoc(const QString& pouName)
+{
+    setDirty(true);
+    if (m_explorer != nullptr) m_explorer->Rebuild(m_doc);
+
+    if (pouName == QStringLiteral("__types__")) {
+        if (m_typesEditor != nullptr) {
+            m_typesEditor->setPlainText(QString::fromStdString(m_doc.stTypes));
+        }
+        return;
+    }
+    if (pouName == QStringLiteral("__config__")) {
+        if (m_configEditor != nullptr) {
+            m_configEditor->setPlainText(QString::fromStdString(m_doc.configText));
+        }
+        return;
+    }
+
+    if (pouName.isEmpty() || pouName == QStringLiteral("__globals__")) {
+        // 全工程级变更（如 PLCopen 导入 / 全局变量改动）：同步所有已开页签
+        if (m_typesEditor != nullptr) {
+            m_typesEditor->setPlainText(QString::fromStdString(m_doc.stTypes));
+        }
+        if (m_configEditor != nullptr) {
+            m_configEditor->setPlainText(QString::fromStdString(m_doc.configText));
+        }
+        for (const auto& kv : m_pouTabs) {
+            const ladderapp::PouDoc* p = m_doc.FindPou(kv.first.toStdString());
+            if (p == nullptr) continue;
+            if (kv.second.lang == ladderapp::PouLanguage::St) {
+                if (auto* sp = qobject_cast<StPouEditor*>(kv.second.editor)) sp->Load(*p);
+            } else if (kv.second.lang == ladderapp::PouLanguage::Il) {
+                if (auto* ie = qobject_cast<IlEditor*>(kv.second.editor))
+                    ie->setPlainText(QString::fromStdString(p->text));
+                if (kv.second.decl != nullptr)
+                    kv.second.decl->LoadDecl(QString::fromStdString(ladderapp::GenerateStDeclText(p->vars)));
+            } else {
+                reloadPouPage(kv.first);
+                if (kv.second.decl != nullptr)
+                    kv.second.decl->LoadDecl(QString::fromStdString(ladderapp::GenerateStDeclText(p->vars)));
+            }
+        }
+        return;
+    }
+
+    const ladderapp::PouDoc* pou = m_doc.FindPou(pouName.toStdString());
+    if (pou == nullptr) return;
+
+    auto it = m_pouTabs.find(pouName);
+    if (it == m_pouTabs.end()) {
+        openPouTab(pouName);
+        return;
+    }
+
+    if (it->second.lang == ladderapp::PouLanguage::St) {
+        if (auto* sp = qobject_cast<StPouEditor*>(it->second.editor)) sp->Load(*pou);
+    } else if (it->second.lang == ladderapp::PouLanguage::Il) {
+        if (auto* ie = qobject_cast<IlEditor*>(it->second.editor))
+            ie->setPlainText(QString::fromStdString(pou->text));
+        if (it->second.decl != nullptr)
+            it->second.decl->LoadDecl(QString::fromStdString(ladderapp::GenerateStDeclText(pou->vars)));
+    } else {
+        reloadPouPage(pouName);
+        if (it->second.decl != nullptr)
+            it->second.decl->LoadDecl(QString::fromStdString(ladderapp::GenerateStDeclText(pou->vars)));
+    }
 }

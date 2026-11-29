@@ -228,6 +228,11 @@ void StPouEditor::SetInstanceMembers(const QMap<QString, QStringList>& members)
     m_body->SetInstanceMembers(members);
 }
 
+void StPouEditor::SetSymbolHoverProvider(std::function<QString(const QString&)> provider)
+{
+    m_body->SetSymbolHoverProvider(std::move(provider));
+}
+
 StHighlighter* StPouEditor::DeclHighlighter() const
 {
     return m_decl->Highlighter();

@@ -46,6 +46,11 @@ private:
     std::set<BOOL*> _powDirty;
     bool _varDirty{false};
     BOOL _simulateRedrawAfterNextCycle{false};
+    // 一个定时器 tick 内跑多拍时的重绘合并：PlcCycleTimer 期间只置位，
+    // tick 结束统一 emit 一次 Update()。否则 25 拍/tick × 40 Hz 会变成
+    // 每秒上千次同步重绘，把 GUI 线程压死。
+    bool _batchUpdate{false};
+    bool _batchRedraw{false};
     int _simulateUartTxCountdown{0};
     int _queuedUartCharacter{0};
     int _cyclesPerTimerTick{0};
@@ -213,8 +218,19 @@ private:
     void CheckVariableNames(void);
     void IfConditionTrue(void);
     void IfConditionFalse(void);
+    void ReportSkippedOp(int op);
+    void ReportNestingError(int line);
     void SetLeafState(IntOp* a);
     void SimulateIntCode();
+    int  _cycleSteps{0};
+    std::set<int> _reportedSkippedOps;
+    bool _nestingErrorReported{false};
+    bool _modZeroReported{false};
+    bool _divZeroReported{false};
+    bool _servoReported{false};
+    bool _stCallReported{false};
+    bool _execStReported{false};
+    bool _loopLimitReported{false};
     // Hit table (filled by ReloadBreakpoints): rung-level entries carry
     // pc = rungFirstOpPc[rung] and leaf = nullptr; element-level entries come
     // from IntCodeBuilder::elemBreakpointPcs (pc/leaf of the element).

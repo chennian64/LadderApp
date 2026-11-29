@@ -36,16 +36,15 @@
 #include <QJsonObject>
 
 namespace {
-// 仿真器遇到"本就不该出现在解释序列里"的 Op 或失配的 IF 结构时，原版 oops()
-// = 报错并 exit(1)，等于一个旧工程就能让编辑器进程消失。这里改为按 opcode
-// 只报一次并结束当前段（与运行期 IrInterpreter 的降级行为一致）。
-void ReportSkippedOp(int op)
+// double → int64 的安全转换：超范围在 C++ 里是 UB（x86 上通常得到 INT64_MIN），
+// 且必须与运行期 IrInterpreter 的 SafeDoubleToI64 同值 —— 否则同一个表达式在
+// 画布仿真与下机运行会给出相反的边界值。
+SWORD ClampDoubleToInt(double v)
 {
-    static std::set<int> reported;
-    if(reported.insert(op).second) {
-        LdUtil::Error(Lang::Tr("Simulation: instruction %d is not simulated; "
-            "skipping the rest of this section."), op);
-    }
+    if(std::isnan(v)) return 0;
+    if(v >= 9223372036854775808.0) return LLONG_MAX;
+    if(v <= -9223372036854775808.0) return LLONG_MIN;
+    return static_cast<SWORD>(std::trunc(v));
 }
 //-----------------------------------------------------------------------------
 // REAL 槽的十进制显示文本：6 位小数去掉尾随零（3.140000 → 3.14、3.000000 → 3）。
@@ -59,15 +58,6 @@ QString RealDisplayText(double d)
         if(s.endsWith('.')) s.chop(1);
     }
     return s;
-}
-void ReportNestingError(int line)
-{
-    static bool reported = false;
-    if(!reported) {
-        reported = true;
-        LdUtil::Error(Lang::Tr("Simulation: unbalanced IF/END_IF in generated "
-            "code (line %d); aborting this section."), line);
-    }
 }
 // 位掩码：原版到处是字面量左移未取模，bit 来自未校验的 name.N（可达 99）即 UB；
 // 这里统一按 64 位存储宽度取模，与运行期 kShiftMask 一致。
@@ -150,12 +140,24 @@ BOOL Simulate::SingleBitOn(char *name)
     return FALSEQ;
 }
 
+namespace {
+thread_local bool sApplyingLocalForce = false;
+struct ForceWriteScope {
+    bool prev;
+    ForceWriteScope() : prev(sApplyingLocalForce) { sApplyingLocalForce = true; }
+    ~ForceWriteScope() { sApplyingLocalForce = prev; }
+};
+} // namespace
+
 //-----------------------------------------------------------------------------
 // Set the state of a single-bit item. Adds it to the list if it is not there
 // already.
 //-----------------------------------------------------------------------------
 void Simulate::SetSingleBit(char *name, BOOL state)
 {
+    if(_simulating && !sApplyingLocalForce && !_localForced.empty() &&
+       name != nullptr && _localForced.find(name) != _localForced.end())
+        return;
     auto f=_singleBitItems.find(name);
     if(f!=_singleBitItems.end()){
         f->second.powered=state;
@@ -174,6 +176,9 @@ void Simulate::IncrementVariable(char *name)
     // empty names have no slot (see MarkUsedVariable's guard) and are given up directly -- otherwise
     // the SetSimulationVariable recursion below cannot create a slot either.
     if(name == nullptr || name[0] == '\0') return;
+    if(_simulating && !sApplyingLocalForce && !_localForced.empty() &&
+       _localForced.find(name) != _localForced.end())
+        return;
     auto f=_variables.find(name);
     if(f!=_variables.end()){
         f->second.val++;
@@ -192,6 +197,9 @@ void Simulate::SetSimulationVariable(char *name, SWORD val)
     // empty names aren't written and can't create a slot (MarkUsedVariable skips them): the guard must
     // be here, or find misses -> register (no-op) -> recurse into itself -> stack overflow.
     if(name == nullptr || name[0] == '\0') return;
+    if(_simulating && !sApplyingLocalForce && !_localForced.empty() &&
+       _localForced.find(name) != _localForced.end())
+        return;
     auto f=_variables.find(name);
     if(f!=_variables.end()){
         f->second.val=val;
@@ -228,6 +236,9 @@ void Simulate::SetSimulationReal(char *name, double val)
     // empty names have no slot (see MarkUsedVariable's guard): with registration skipped the find below
     // lands on end() and dereferencing is UB -- bail out here.
     if(name == nullptr || name[0] == '\0') return;
+    if(_simulating && !sApplyingLocalForce && !_localForced.empty() &&
+       _localForced.find(name) != _localForced.end())
+        return;
     auto f=_variables.find(name);
     if(f==_variables.end()){
         MarkUsedVariable(name, VAR_FLAG_OTHERWISE_FORGOTTEN);
@@ -311,6 +322,7 @@ void Simulate::PushMonitorValues(const std::map<std::string,long long>& numeric,
             _varDirty = true;      // 重建后槽位指针全换：脏台账对不上号，保守全画
         }
         _intPc = 0;
+        _cycleSteps = 0;
         SimulateIntCode();
         ApplyMonitorNumeric(numeric);
         changed = changed || _needRedraw;
@@ -441,7 +453,7 @@ SWORD Simulate::GetSimulationVariable(char *name)
     if(f!=_variables.end()){
         // Real 形态的槽按整数视图读 = 截断（与运行期 IrValue::AsInt 同口径）。
         if(f->second.isReal)
-            return static_cast<SWORD>(f->second.fval);
+            return ClampDoubleToInt(f->second.fval);
         return f->second.val;
     }
     MarkUsedVariable(name, VAR_FLAG_OTHERWISE_FORGOTTEN);
@@ -593,6 +605,11 @@ void Simulate::CheckVariableNamesCircuit(int which, void *elem)
             MarkWithCheck(l->d.move.dest, VAR_FLAG_ANY);
             break;
 
+        case ELEM_CONV:
+            if(l->d.conv.out[0] != '\0')
+                MarkWithCheck(l->d.conv.out, VAR_FLAG_ANY);
+            break;
+
         case ELEM_RS:
             // 无 EN/ENO 时 SET 就是入线能量（梯级线驱动），set 字段不参与产码，
             // 别把它登记成变量，免得 I/O 列表里多出一个用不到的位
@@ -723,6 +740,23 @@ void Simulate::CheckVariableNames(void)
     }
 }
 
+void Simulate::ReportSkippedOp(int op)
+{
+    if(_reportedSkippedOps.insert(op).second) {
+        LdUtil::Error(Lang::Tr("Simulation: instruction %d is not simulated; "
+            "skipping the rest of this section."), op);
+    }
+}
+
+void Simulate::ReportNestingError(int line)
+{
+    if(!_nestingErrorReported) {
+        _nestingErrorReported = true;
+        LdUtil::Error(Lang::Tr("Simulation: unbalanced IF/END_IF in generated "
+            "code (line %d); aborting this section."), line);
+    }
+}
+
 //-----------------------------------------------------------------------------
 // The IF condition is true. Execute the body, up until the ELSE or the
 // END IF, and then skip the ELSE if it is present. Called with PC on the
@@ -733,8 +767,10 @@ void  Simulate::IfConditionTrue(void)
     _intPc++;
     auto ic=_intCodeBuilder->GetIntCode();
     auto icl=_intCodeBuilder->GetIntCodeLen();
+    if(_intPc >= icl) return;
     // now PC is on the first statement of the IF body
     SimulateIntCode();
+    if(_intPc >= icl) return;
     // now PC is on the ELSE or the END IF
     if(ic[_intPc].op == INT_ELSE) {
         int nesting = 1;
@@ -766,6 +802,7 @@ void  Simulate::IfConditionFalse(void)
     int nesting = 0;
     auto ic=_intCodeBuilder->GetIntCode();
     auto icl=_intCodeBuilder->GetIntCodeLen();
+    if(_intPc >= icl) return;
     for(; ; _intPc++) {
         if(_intPc >= icl) { ReportNestingError(__LINE__); return; }
 
@@ -779,9 +816,11 @@ void  Simulate::IfConditionFalse(void)
         if(nesting == 0) break;
     }
 
+    if(_intPc >= icl) return;
     // now PC is on the ELSE or the END IF
     if(ic[_intPc].op == INT_ELSE) {
         _intPc++;
+        if(_intPc >= icl) return;
         SimulateIntCode();
     } else if(ic[_intPc].op == INT_END_IF) {
         return;
@@ -818,9 +857,19 @@ void Simulate::SetLeafState(IntOp* a)
 //-----------------------------------------------------------------------------
 void Simulate::SimulateIntCode()
 {
+    constexpr int kMaxCycleSteps = 1000000;
     auto ic=_intCodeBuilder->GetIntCode();
     auto icl=_intCodeBuilder->GetIntCodeLen();
     for(; _intPc < icl; _intPc++) {
+        if(++_cycleSteps > kMaxCycleSteps) {
+            if(!_loopLimitReported) {
+                _loopLimitReported = true;
+                LdUtil::Error(Lang::Tr("Simulation: cycle step limit exceeded "
+                    "(possible infinite JMP loop); aborting this cycle."));
+            }
+            _intPc = icl;
+            return;
+        }
         // LD breakpoints (CODESYS IHasModifiableBreakpoints / BreakPointList):
         // rung-level and element-level entries share this table and fire on
         // the first op of the rung / element. The pcs are top-level sequential
@@ -975,8 +1024,7 @@ void Simulate::SimulateIntCode()
                 break;
 
             case INT_CONVERT_REAL_TO_INT: {
-                const long long iv =
-                    static_cast<long long>(std::trunc(GetSimulationReal(a->name2)));
+                const long long iv = ClampDoubleToInt(GetSimulationReal(a->name2));
                 if(GetSimulationVariable(a->name1) != iv)
                 {
                     _needRedraw = TRUEQ;
@@ -1059,11 +1107,16 @@ void Simulate::SimulateIntCode()
                 }
                 case INT_SET_VARIABLE_MOD: {
                     // IEC MOD：余数符号跟随被除数（与运行期 IrInterpreter OP_MOD 一致）
-                    // 除零置 0
+                    // 除零置 0（与除法同口径，且必须报一声：静默给 0 会被当成"算对了"）
                     const SWORD n = GetSimulationVariable(a->name2);
                     const SWORD d = GetSimulationVariable(a->name3);
                     if (d == 0) {
                         v = 0;
+                        if(!_modZeroReported) {
+                            _modZeroReported = true;
+                            LdUtil::Error(Lang::Tr("Modulo by zero; result set to 0 "
+                                                   "(simulation continues)."));
+                        }
                     } else if (n == LLONG_MIN && d == -1) {
                         v = 0;
                     } else {
@@ -1136,16 +1189,20 @@ void Simulate::SimulateIntCode()
                         }
                     } else {
                         v = 0;
-                        LdUtil::Error(Lang::Tr("Division by zero; halting simulation"));
+                        if(!_divZeroReported) {
+                            _divZeroReported = true;
+                            LdUtil::Error(Lang::Tr("Division by zero; result set to 0 "
+                                                   "(simulation continues)."));
+                        }
                     }
                     goto math;
                 }
 math:
-                    if(GetSimulationVariable(a->name1) != v) {
+                    if(GetSimulationVariable(a->name1) != v || IsRealVariable(a->name1)) {
                         _needRedraw = TRUEQ;
                         _varDirty = true;
-                        SetSimulationVariable(a->name1, v);
                     }
+                    SetSimulationVariable(a->name1, v);
                     break;
             }
 
@@ -1223,6 +1280,16 @@ math:
             case INT_SERVO_JOG:
             case INT_SERVO_STOP:
             case INT_SERVO_PARAM:
+            {
+                // 不能静默：否则用户看到"仿真全绿、轴不动"。与 INT_EXEC_ST 同口径，
+                // 按整个家族只报一次（每个扫描周期都弹一条会把诊断表灌满）。
+                if(!_servoReported) {
+                    _servoReported = true;
+                    LdUtil::Error(Lang::Tr("Simulation: servo/motion instructions are not "
+                        "executed by the built-in simulator; watch them online or with "
+                        "the debugger."));
+                }
+            }
                 break;
 
             // Jumps (only generated by the ST compiler; the ladder compiler
@@ -1230,17 +1297,22 @@ math:
             // nesting). The for-loop's _intPc++ makes literal-1 land on the
             // target op.
             case INT_JMP:
+                if(a->literal < 0 || a->literal > icl) { _intPc = icl; return; }
                 _intPc = static_cast<int>(a->literal) - 1;
                 break;
 
             case INT_JMP_IF_BIT_CLEAR:
-                if(!SingleBitOn(a->name1))
+                if(!SingleBitOn(a->name1)) {
+                    if(a->literal < 0 || a->literal > icl) { _intPc = icl; return; }
                     _intPc = static_cast<int>(a->literal) - 1;
+                }
                 break;
 
             case INT_JMP_IF_BIT_SET:
-                if(SingleBitOn(a->name1))
+                if(SingleBitOn(a->name1)) {
+                    if(a->literal < 0 || a->literal > icl) { _intPc = icl; return; }
                     _intPc = static_cast<int>(a->literal) - 1;
+                }
                 break;
 
             case INT_END_IF:
@@ -1256,9 +1328,8 @@ math:
             // 按 opcode 报一次（口径同 ReportSkippedOp），但不结束本段。
             case INT_ST_CALL:
             {
-                static bool s_stCallReported = false;
-                if(!s_stCallReported) {
-                    s_stCallReported = true;
+                if(!_stCallReported) {
+                    _stCallReported = true;
                     LdUtil::Error(Lang::Tr("Simulation: function-block calls are not executed "
                         "by the built-in simulator; watch them online or with the debugger."));
                 }
@@ -1267,9 +1338,8 @@ math:
 
             case INT_EXEC_ST:
             {
-                static bool s_execStReported = false;
-                if(!s_execStReported) {
-                    s_execStReported = true;
+                if(!_execStReported) {
+                    _execStReported = true;
                     LdUtil::Error(Lang::Tr("Simulation: EXEC ST blocks are not executed "
                         "by the built-in simulator; watch them online or with the debugger."));
                 }
@@ -1291,8 +1361,17 @@ math:
 //-----------------------------------------------------------------------------
 BOOL Simulate::PlcCycleTimer(BOOL kill)
 {
+    // 一个 tick 里的多拍合并成一次重绘（脏标记在 SimulateOneCycle 里累积）。
+    const bool prevBatch = _batchUpdate;
+    _batchUpdate = true;
+    _batchRedraw = false;
     for(int i = 0; i < _cyclesPerTimerTick; i++) {
         SimulateOneCycle(FALSEQ);
+    }
+    _batchUpdate = prevBatch;
+    if(!prevBatch) {
+        if(_batchRedraw) Update();
+        _batchRedraw = false;
     }
 
     return !kill;
@@ -1327,6 +1406,7 @@ void Simulate::SimulateOneCycle(BOOL forceRefresh)
     }
 
     _intPc = 0;
+    _cycleSteps = 0;
     SimulateIntCode();
     // B-1：本地强制值盖回。放在周期尾 —— 程序本拍写进去的值在这里被盖掉，
     // 下一拍照常读到强制值（"谁都改不动"的本地口径）；显示取的是盖回后的
@@ -1337,11 +1417,15 @@ void Simulate::SimulateOneCycle(BOOL forceRefresh)
     if((_bpCycleHit || _stepAtCycleEnd) && !_bpPaused) {
         _bpPaused = true;
         _stepAtCycleEnd = false;
-        _drawWindow->KillTimer(_drawWindow, TIMER_SIMULATEQ);
+        if(_drawWindow != nullptr)
+            _drawWindow->KillTimer(_drawWindow, TIMER_SIMULATEQ);
     }
     if(_drawWindow!=nullptr){
         if(_needRedraw || _simulateRedrawAfterNextCycle || forceRefresh) {
-            Update();
+            // 批量 tick 中先攒着：调用方（PlcCycleTimer）跑完本 tick 的所有拍
+            // 再发一次 Update，避免"每拍一次同步全绘"。
+            if(_batchUpdate) _batchRedraw = true;
+            else Update();
         }
         _simulateRedrawAfterNextCycle = FALSEQ;
         if(_needRedraw) _simulateRedrawAfterNextCycle = TRUEQ;
@@ -1474,17 +1558,17 @@ void Simulate::SetAttached(bool attached)
 //-----------------------------------------------------------------------------
 void Simulate::StartSimulationTimer(void)
 {
-    int p = _plc->cycleTime;
-    if(p <= 0)
-        p = 1;   // 工程文件缺 Cycle 键时 toInt() 返回 0，原版在 10/_plc->cycleTime
-                 // 处整数除零当场崩进程
-    if(p < 5) {
-        _drawWindow->SetTimer(_drawWindow, TIMER_SIMULATEQ, 10);
-        _cyclesPerTimerTick = 10 / p;
-    } else {
-        _drawWindow->SetTimer(_drawWindow, TIMER_SIMULATEQ, p);
-        _cyclesPerTimerTick = 1;
-    }
+    // cycleTime 的存储口径是**微秒**（见 intcode.cpp 的 TimerPeriod 与 export.cpp
+    // 的 cycleUs），而 QTimer 的间隔是**毫秒**。旧实现把 µs 值直接当 ms 用：
+    // Cycle=1000（1 ms）变成 1 秒一跳，扫描与定时器相对墙钟慢 1000 倍。
+    // 显示帧率按 ≤40 Hz 合并：一次 tick 里跑整数拍，保证平均扫描率仍是
+    // 1/cycleTime；周期本身 ≥25 ms 时就按真实周期一跳。
+    const int cycleUs = (_plc->cycleTime > 0) ? _plc->cycleTime : 1000;
+    constexpr int kDisplayTickMs = 25;
+    const int cycles = qMax(1, (kDisplayTickMs * 1000 + cycleUs - 1) / cycleUs);
+    const int intervalMs = qMax(1, qRound(cycles * static_cast<double>(cycleUs) / 1000.0));
+    _drawWindow->SetTimer(_drawWindow, TIMER_SIMULATEQ, intervalMs);
+    _cyclesPerTimerTick = cycles;
 }
 bool Simulate::InitSimulation(void)
 {
@@ -1509,6 +1593,16 @@ bool Simulate::ClearSimulationData(void)
     _singleBitItems.clear();
     _queuedUartCharacter = -1;
     _simulateUartTxCountdown = 0;
+
+    _cycleSteps = 0;
+    _reportedSkippedOps.clear();
+    _nestingErrorReported = false;
+    _modZeroReported = false;
+    _divZeroReported = false;
+    _servoReported = false;
+    _stCallReported = false;
+    _execStReported = false;
+    _loopLimitReported = false;
 
     // 在线快照的显示文本同属"上一次监视的残留"：它和 _variables/_singleBitItems
     // 是两套监视通路共用的落点，不清会让进入本地仿真后仍显示上一轮在线的值。
@@ -1686,6 +1780,7 @@ static bool LocalParseBitText(const QString& text, BOOL* out)
 
 bool Simulate::ApplyLocalSlot(char* name, const LocalForceSlot& slot)
 {
+    ForceWriteScope guard;
     switch(slot.kind) {
     case 0:
         if(SingleBitOn(name) != slot.bit) { SetSingleBit(name, slot.bit); return true; }

@@ -391,17 +391,21 @@ void SfcStepItem::setSubchart(const SfcChart& c)
 
 void SfcStepItem::setTimeout(const QString& t, const QString& f)
 {
+    prepareGeometryChange();
     m_timeout = t;
     m_timeoutFlag = f;
     RefreshToolTip();
+    update();
 }
 
 // MinTime and the entry/exit action cells: plain stored text, the step dialog
 // validates them before the item is touched (same as setTimeout above).
 void SfcStepItem::setMinTime(const QString& t)
 {
+    prepareGeometryChange();
     m_minTime = t;
     RefreshToolTip();
+    update();
 }
 
 void SfcStepItem::setEdgeActions(const QString& entry, const QString& exit)
@@ -416,8 +420,10 @@ void SfcStepItem::setEdgeActions(const QString& entry, const QString& exit)
 // the item's geometry, so no prepareGeometryChange - only the tooltip changes.
 void SfcStepItem::setComment(const QString& c)
 {
+    prepareGeometryChange();
     m_comment = c;
     RefreshToolTip();
+    update();
 }
 
 // breakpoint marks skip chartChanged: they are not "the chart changed" (that is the exit that
@@ -805,8 +811,10 @@ void SfcTransitionItem::setCondition(const QString& c)
 // geometry does not depend on it, so no prepareGeometryChange - only the tooltip changes.
 void SfcTransitionItem::setComment(const QString& c)
 {
+    prepareGeometryChange();
     m_comment = c;
     UpdateToolTip();
+    update();
 }
 
 void SfcTransitionItem::SyncFromChart(const SfcTransition& t)
@@ -964,7 +972,7 @@ void SfcTransitionItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWid
 {
     // breakpoint base plate (same drawing as SfcStepItem::paint): bar + condition annotation sit on the plate
     if (m_breakpoint) {
-        const QRectF plate = boundingRect().adjusted(-2.0, -2.0, 2.0, 2.0);
+        const QRectF plate = boundingRect().adjusted(1.0, 1.0, -1.0, -1.0);
         p->save();
         p->setRenderHint(QPainter::Antialiasing, false);
         if (m_breakpointOff) {
@@ -1249,9 +1257,7 @@ void SfcScene::RefreshGeometry()
 
 SfcStepItem* SfcScene::stepById(const QString& id) const
 {
-    for (SfcStepItem* s : m_steps)
-        if (s->id() == id) return s;
-    return nullptr;
+    return m_stepById.value(id, nullptr);
 }
 
 SfcTransitionItem* SfcScene::transById(const QString& id) const
@@ -1407,9 +1413,12 @@ QSet<QString> SfcScene::scanBody(const QString& text, bool isIl) const
 void SfcScene::setLiveSteps(const QSet<QString>& lowerStepNames)
 {
     m_live = lowerStepNames;
+    bool changed = false;
     for (SfcStepItem* s : m_steps)
-        s->setLive(lowerStepNames.contains(s->stepName().toLower()));
-    if (!lowerStepNames.isEmpty()) update();
+        changed = s->setLive(lowerStepNames.contains(s->stepName().toLower())) || changed;
+    // 转换的监视格（CalcActiveTransOnly）按**源步**的激活态画，转换自己不监听
+    // 步的状态 —— 步有变化时必须整幅刷一次；没变化（30ms 一拍的同值重推）不刷。
+    if (changed && m_calcActiveTransOnly && m_onlineActive) update();
 }
 
 void SfcScene::setLiveStepTimes(const QMap<QString, QString>& lowerNameToText)
@@ -1420,7 +1429,6 @@ void SfcScene::setLiveStepTimes(const QMap<QString, QString>& lowerNameToText)
         // Option off (ShowOnlineStepTime disabled): the host keeps pushing, the canvas stays clean.
         s->setLiveTime(m_showStepTimes ? t : QString());
     }
-    update();
 }
 
 void SfcScene::SetShowStepTimes(bool on)
@@ -1441,7 +1449,6 @@ void SfcScene::setLiveTransitions(const QSet<QString>& ids)
 {
     for (SfcTransitionItem* t : m_transitions)
         t->setLive(ids.contains(t->id()));
-    update();
 }
 
 // 在线监视态开关：CalcActiveTransOnly 的监视格是转换属性列的一行，出现/消失会改
@@ -1672,6 +1679,7 @@ void SfcScene::LoadChart(const SfcChart& c)
 {
     clear();
     m_steps.clear();
+    m_stepById.clear();
     m_transitions.clear();
     m_links.clear();
     m_buses.clear();   // clear() 已销毁图元，这里只清悬空指针表
@@ -1683,6 +1691,7 @@ void SfcScene::LoadChart(const SfcChart& c)
         auto* it = new SfcStepItem(this, s);
         it->setFlag(QGraphicsItem::ItemIsMovable, !m_locked);
         m_steps.append(it);
+        m_stepById.insert(it->id(), it);
         addItem(it);
     }
     for (const auto& t : c.transitions) {
@@ -1908,6 +1917,7 @@ void SfcScene::PasteSubGraph(const SfcChart& sub, const QPointF& dropAt)
 
         auto* it = new SfcStepItem(this, c);
         m_steps.append(it);
+        m_stepById.insert(it->id(), it);
         addItem(it);
         it->setSelected(true);
     }
@@ -2268,6 +2278,7 @@ SfcStepItem* SfcScene::AddStepBelow(SfcStepItem* above)
 
     auto* it = new SfcStepItem(this, s);
     m_steps.append(it);
+    m_stepById.insert(it->id(), it);
     addItem(it);
     it->setSelected(true);
 
@@ -2358,11 +2369,12 @@ bool SfcScene::InsertJumpStep(SfcStepItem* from, QString* why)
         if (why) *why = tr("要先选中一个步，跳转才有起点");
         return false;
     }
+    QPointer<SfcStepItem> fromGuard(from);
     QMenu menu;
-    QMap<QAction*, SfcStepItem*> byAction;
+    QMap<QAction*, QPointer<SfcStepItem>> byAction;
     for (SfcStepItem* s : m_steps) {
         if (s == nullptr || s == from) continue;
-        byAction.insert(menu.addAction(s->stepName()), s);
+        byAction.insert(menu.addAction(s->stepName()), QPointer<SfcStepItem>(s));
     }
     if (byAction.isEmpty()) {
         if (why) *why = tr("图里没有可以当跳转目标的第二个步（跳转不能跳回自己）");
@@ -2370,7 +2382,9 @@ bool SfcScene::InsertJumpStep(SfcStepItem* from, QString* why)
     }
     QAction* picked = menu.exec(QCursor::pos());
     if (picked == nullptr) return false;   // 用户取消：不给原因，也别报"失败"
-    return InsertJumpTo(from, byAction.value(picked, nullptr), why);
+    QPointer<SfcStepItem> targetGuard = byAction.value(picked);
+    if (!fromGuard || !targetGuard) return false;
+    return InsertJumpTo(fromGuard.data(), targetGuard.data(), why);
 }
 
 bool SfcScene::InsertJumpFrom(SfcTransitionItem* anchor, bool before, QString* why)
@@ -2714,6 +2728,7 @@ SfcStepItem* SfcScene::AddStepAbove(SfcStepItem* below)
     ns.y = below->pos().y() - dy;               // lands in the row just freed
     auto* it = new SfcStepItem(this, ns);
     m_steps.append(it);
+    m_stepById.insert(it->id(), it);
     addItem(it);
     it->setSelected(true);
 
@@ -2762,6 +2777,7 @@ bool SfcScene::AddBranchLeg(SfcTransitionItem* anchor, bool toRight)
     ns.y = tgt->pos().y();
     auto* it = new SfcStepItem(this, ns);
     m_steps.append(it);
+    m_stepById.insert(it->id(), it);
     addItem(it);
     it->setSelected(true);
 
@@ -2793,39 +2809,86 @@ bool SfcScene::AddBranchLeg(SfcTransitionItem* anchor, bool toRight)
 // macro=true opens the step's property dialog right after insertion: a macro step without a
 // sub-diagram is half done; let the user draw it on the spot instead of leaving a block that
 // "looks like a macro step but won't compile".
-bool SfcScene::DropStep(const QPointF& at, bool macro)
+// ---- 拖放命中：CanDrop* 与 Drop* 的唯一几何来源（§69.5）----
+// 命中永远取"最近的一枚"，不取第一个迭代到的：转换的 boundingRect 把右侧条件注解也
+// 算进去（几百像素宽），密集页上会盖到邻居的横杠；先命中者会把步插错分支。
+SfcTransitionItem* SfcScene::HitTransitionAt(const QPointF& at) const
 {
-    if (m_locked) return false;
-    // Hits always resolve to "the nearest one", never "the first one iterated": a transition's
-    // boundingRect includes its condition annotation on the right (hundreds of pixels); on a dense
-    // page one transition's rect covers a neighbour's bar. First-match semantics would splice the
-    // step into B while the user pressed A's bar -- harder to diagnose than a miss.
-    SfcTransitionItem* hitT = nullptr;
-    qreal bestT = 1e18;
+    SfcTransitionItem* hit = nullptr;
+    qreal best = 1e18;
     for (SfcTransitionItem* t : m_transitions) {
         if (t == nullptr) continue;
         if (!t->sceneBoundingRect().adjusted(-24, -24, 24, 24).contains(at)) continue;
         const qreal d = QLineF(at, t->pos()).length();
-        if (d < bestT) { bestT = d; hitT = t; }
+        if (d < best) { best = d; hit = t; }
     }
-    if (hitT != nullptr) {
-        if (hitT->toIds().size() != 1) return false;   // merge: don't guess, and don't fall back to a blank-space landing
-        SfcStepItem* to = stepById(hitT->toIds().first());
-        if (to == nullptr) return false;
+    return hit;
+}
+
+SfcStepItem* SfcScene::HitStepAt(const QPointF& at) const
+{
+    SfcStepItem* hit = nullptr;
+    qreal best = 1e18;
+    for (SfcStepItem* s : m_steps) {
+        if (s == nullptr) continue;
+        if (!s->sceneBoundingRect().adjusted(-16, -16, 16, 16).contains(at)) continue;
+        const qreal d = QLineF(at, s->pos()).length();
+        if (d < best) { best = d; hit = s; }
+    }
+    return hit;
+}
+
+bool SfcScene::CanSpliceAtTransition(const SfcTransitionItem* t) const
+{
+    // 对齐 AddStepAbove 前置条件：非跳转、单源单目标、且目标步恰有 1 条单目标非跳转入边
+    // （既拦截选择汇合多入边，又兼容 SelfTest 5c1d 中分叉与单边共用目标步的测试夹具）。
+    if (t == nullptr || t->isJump() ||
+        t->fromIds().size() != 1 || t->toIds().size() != 1)
+        return false;
+    const QString targetId = t->toIds().first();
+    if (stepById(targetId) == nullptr) return false;
+    int inCount = 0;
+    for (const SfcTransitionItem* cand : m_transitions) {
+        if (cand == nullptr || cand->isJump() || cand->toIds().size() != 1) continue;
+        if (cand->toIds().first() == targetId) ++inCount;
+    }
+    return inCount == 1;
+}
+
+bool SfcScene::CanDropStep(const QPointF& at) const
+{
+    if (m_locked) return false;
+    if (SfcTransitionItem* t = HitTransitionAt(at))
+        return CanSpliceAtTransition(t);
+    return true;   // 命中步 = 插到它下面；空白 = 放一枚孤立步：两者都能落
+}
+
+bool SfcScene::CanDropBranch(const QPointF& at) const
+{
+    if (m_locked) return false;
+    SfcStepItem* hit = HitStepAt(at);
+    if (hit == nullptr) return false;
+    for (SfcTransitionItem* t : m_transitions) {
+        if (t == nullptr || t->isJump()) continue;
+        if (t->fromIds().size() == 1 && t->fromIds().first() == hit->id() &&
+            t->toIds().size() == 1)
+            return true;
+    }
+    return false;
+}
+
+bool SfcScene::DropStep(const QPointF& at, bool macro)
+{
+    // 判据与 DragMove 预览共用（CanDropStep）；命中规则在 HitTransitionAt / HitStepAt。
+    if (!CanDropStep(at)) return false;
+    if (SfcTransitionItem* hitT = HitTransitionAt(at)) {
+        SfcStepItem* to = stepById(hitT->toIds().first());   // CanDropStep 已保证存在
         SfcStepItem* ns = AddStepAbove(to);
         if (ns == nullptr) return false;
         if (macro) EditStepDialog(ns);
         return true;
     }
-    SfcStepItem* hitS = nullptr;
-    qreal bestS = 1e18;
-    for (SfcStepItem* s : m_steps) {
-        if (s == nullptr) continue;
-        if (!s->sceneBoundingRect().adjusted(-16, -16, 16, 16).contains(at)) continue;
-        const qreal d = QLineF(at, s->pos()).length();
-        if (d < bestS) { bestS = d; hitS = s; }
-    }
-    if (hitS != nullptr) {
+    if (SfcStepItem* hitS = HitStepAt(at)) {
         SfcStepItem* ns = AddStepBelow(hitS);
         if (ns != nullptr && macro) EditStepDialog(ns);
         return ns != nullptr;
@@ -2839,6 +2902,7 @@ bool SfcScene::DropStep(const QPointF& at, bool macro)
     if (m_steps.isEmpty()) st.initial = true;   // same rule as AddStepBelow: the first step is the initial step
     auto* it = new SfcStepItem(this, st);
     m_steps.append(it);
+    m_stepById.insert(it->id(), it);
     addItem(it);
     it->setSelected(true);
     updateLinks();
@@ -2854,15 +2918,9 @@ bool SfcScene::DropStep(const QPointF& at, bool macro)
 // the drop point lies.
 bool SfcScene::DropBranch(const QPointF& at)
 {
-    if (m_locked) return false;
-    SfcStepItem* hit = nullptr;
-    qreal best = 1e18;
-    for (SfcStepItem* s : m_steps) {
-        if (s == nullptr) continue;
-        if (!s->sceneBoundingRect().adjusted(-16, -16, 16, 16).contains(at)) continue;
-        const qreal d = QLineF(at, s->pos()).length();
-        if (d < best) { best = d; hit = s; }
-    }
+    // 判据与 DragMove 预览共用（CanDropBranch）：有一个单入单出、非跳转的出边才能加腿。
+    if (!CanDropBranch(at)) return false;
+    SfcStepItem* hit = HitStepAt(at);
     if (hit == nullptr) return false;
     QList<SfcTransitionItem*> outs;
     for (SfcTransitionItem* t : m_transitions) {
@@ -2878,19 +2936,22 @@ bool SfcScene::DropBranch(const QPointF& at)
 void SfcScene::ConnectTo(SfcStepItem* from)
 {
     if (m_locked || from == nullptr) return;
+    QPointer<SfcStepItem> fromGuard(from);
     QMenu menu;
     for (SfcStepItem* s : m_steps) {
         if (s == from) continue;
+        QPointer<SfcStepItem> targetGuard(s);
         connect(menu.addAction(s->stepName()), &QAction::triggered, this,
-                [this, from, s] {
+                [this, fromGuard, targetGuard] {
+                    if (!fromGuard || !targetGuard) return;
                     SfcTransition t;
                     const long long tn = NextSeq(m_steps, m_transitions, 't');
                     t.id = "t" + std::to_string(tn);
-                    t.from = {from->id().toStdString()};
-                    t.to = {s->id().toStdString()};
+                    t.from = {fromGuard->id().toStdString()};
+                    t.to = {targetGuard->id().toStdString()};
                     t.condition = "FALSE";
                     auto* ti = new SfcTransitionItem(
-                        this, t, (from->BottomPoint() + s->TopPoint()) / 2);
+                        this, t, (fromGuard->BottomPoint() + targetGuard->TopPoint()) / 2);
                     m_transitions.append(ti);
                     addItem(ti);
                     updateLinks();
@@ -2944,10 +3005,12 @@ void SfcScene::DeleteSelected()
         }
         removeItem(hit);
         m_steps.removeOne(hit);
+        m_stepById.remove(id);
         delete hit;
         changed = true;
     }
     if (changed) {
+        if (!m_steps.isEmpty()) EnsureInitialStep();
         updateLinks();
         emit chartChanged();
     }
@@ -2975,8 +3038,8 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     // greyed out it must say why -- a user right-clicking a merge bar and not knowing why the buttons
     // are grey is worse than not having the feature.
     QGraphicsItem* hit = itemAt(event->scenePos(), QTransform());
-    auto* hitStep = dynamic_cast<SfcStepItem*>(hit);
-    auto* hitTrans = dynamic_cast<SfcTransitionItem*>(hit);
+    QPointer<SfcStepItem> hitStep(dynamic_cast<SfcStepItem*>(hit));
+    QPointer<SfcTransitionItem> hitTrans(dynamic_cast<SfcTransitionItem*>(hit));
     QAction* aboveAct = hitStep != nullptr
         ? menu.addAction(tr("在上方插入步")) : nullptr;
     QAction* branchLAct = hitTrans != nullptr
@@ -3102,64 +3165,81 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     else if (chosen == cutAct) emit cutRequested();
     else if (chosen == pasteAct) emit pasteRequested(event->scenePos());
     else if (chosen == delAct) DeleteSelected();
-    else if (aboveAct != nullptr && chosen == aboveAct) AddStepAbove(hitStep);
-    else if (initAct != nullptr && chosen == initAct) MakeInitialStep(hitStep);
-    else if (branchLAct != nullptr && chosen == branchLAct)
-        AddBranchLeg(hitTrans, false);
-    else if (branchRAct != nullptr && chosen == branchRAct)
-        AddBranchLeg(hitTrans, true);
+    else if (aboveAct != nullptr && chosen == aboveAct) {
+        if (hitStep) AddStepAbove(hitStep.data());
+    }
+    else if (initAct != nullptr && chosen == initAct) {
+        if (hitStep) MakeInitialStep(hitStep.data());
+    }
+    else if (branchLAct != nullptr && chosen == branchLAct) {
+        if (hitTrans) AddBranchLeg(hitTrans.data(), false);
+    }
+    else if (branchRAct != nullptr && chosen == branchRAct) {
+        if (hitTrans) AddBranchLeg(hitTrans.data(), true);
+    }
     else if ((pairAct != nullptr && chosen == pairAct) ||
              (pairAfterAct != nullptr && chosen == pairAfterAct)) {
-        QString why;
-        if (!InsertTransStepPair(hit, chosen == pairAfterAct, &why) && !why.isEmpty())
-            QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
-                                 tr("插入一对"), why);
+        QGraphicsItem* safeHit = hitStep ? static_cast<QGraphicsItem*>(hitStep.data())
+                                         : static_cast<QGraphicsItem*>(hitTrans.data());
+        if (safeHit != nullptr) {
+            QString why;
+            if (!InsertTransStepPair(safeHit, chosen == pairAfterAct, &why) && !why.isEmpty())
+                QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
+                                     tr("插入一对"), why);
+        }
     } else if ((bareAct != nullptr && chosen == bareAct) ||
                (bareAfterAct != nullptr && chosen == bareAfterAct)) {
-        QString why;
-        QString note;
-        if (InsertBareTransition(hitStep, chosen == bareAfterAct, &why, &note)) {
-            // 一根还没接线的横杠看着像画坏了 —— 在鼠标处说一句接下来做什么；
-            // 宿主控件必须取活着的视口，不能绑在即将析构的局部 QMenu 上
-            QToolTip::showText(event->screenPos(), note,
-                               views().isEmpty() ? nullptr : views().first()->viewport());
-        } else if (!why.isEmpty()) {
-            QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
-                                 tr("插入转换"), why);
+        if (hitStep) {
+            QString why;
+            QString note;
+            if (InsertBareTransition(hitStep.data(), chosen == bareAfterAct, &why, &note)) {
+                QToolTip::showText(event->screenPos(), note,
+                                   views().isEmpty() ? nullptr : views().first()->viewport());
+            } else if (!why.isEmpty()) {
+                QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
+                                     tr("插入转换"), why);
+            }
         }
     } else if ((jumpAct != nullptr && chosen == jumpAct) ||
                (jumpBeforeAct != nullptr && chosen == jumpBeforeAct) ||
                (jumpAfterAct != nullptr && chosen == jumpAfterAct)) {
         QString why;
-        const bool done = jumpAct != nullptr && chosen == jumpAct
-            ? InsertJumpStep(hitStep, &why)
-            : InsertJumpFrom(hitTrans, chosen == jumpBeforeAct, &why);
+        bool done = false;
+        if (jumpAct != nullptr && chosen == jumpAct) {
+            if (hitStep) done = InsertJumpStep(hitStep.data(), &why);
+        } else {
+            if (hitTrans) done = InsertJumpFrom(hitTrans.data(), chosen == jumpBeforeAct, &why);
+        }
         if (!done && !why.isEmpty())
             QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
                                  tr("插入跳转"), why);
     } else if ((toParAct != nullptr && chosen == toParAct) ||
                (toSelAct != nullptr && chosen == toSelAct)) {
-        QString why;
-        if (!ToggleBranchParallel(hitTrans, toParAct != nullptr &&
-                                                  chosen == toParAct, &why)) {
-            QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
-                                 tr("切换分支类型"), why);
+        if (hitTrans) {
+            QString why;
+            if (!ToggleBranchParallel(hitTrans.data(), toParAct != nullptr &&
+                                                      chosen == toParAct, &why)) {
+                QMessageBox::warning(views().isEmpty() ? nullptr : views().first(),
+                                     tr("切换分支类型"), why);
+            }
         }
     }
     else if (chosen == actStepAct || chosen == deactStepAct || chosen == relStepAct) {
-        const SfcStepActivate what = chosen == actStepAct   ? SfcStepActivate::Activate
-                                     : chosen == deactStepAct ? SfcStepActivate::Deactivate
-                                                              : SfcStepActivate::Release;
-        QString why;
-        if (!activateStep(hitStep->stepName(), what, &why)) {
-            QWidget* parent = views().isEmpty() ? nullptr : views().first();
-            QMessageBox::warning(parent, tr("置步"),
-                                 why.isEmpty() ? tr("没能下发（原因未知）") : why);
+        if (hitStep) {
+            const SfcStepActivate what = chosen == actStepAct   ? SfcStepActivate::Activate
+                                         : chosen == deactStepAct ? SfcStepActivate::Deactivate
+                                                                  : SfcStepActivate::Release;
+            QString why;
+            if (!activateStep(hitStep->stepName(), what, &why)) {
+                QWidget* parent = views().isEmpty() ? nullptr : views().first();
+                QMessageBox::warning(parent, tr("置步"),
+                                     why.isEmpty() ? tr("没能下发（原因未知）") : why);
+            }
         }
     }
     else if (chosen == stepToAct) {
-        // 步/转换的图元 id 就是断点表里的那把钥匙（根图层无前缀，见 SfcBreakpointKeys）
-        m_elementStep(hitStep != nullptr ? hitStep->id() : hitTrans->id());
+        if (hitStep) m_elementStep(hitStep->id());
+        else if (hitTrans) m_elementStep(hitTrans->id());
     }
     else if (chosen == selAllAct) {
         for (SfcStepItem* s : m_steps)
@@ -3186,6 +3266,7 @@ void SfcScene::Relayout()
         }
     }
     updateLinks();
+    emit chartChanged();
 }
 
 // ---- 动作体文本编辑框：ST/IL 高亮 + 未声明实时波浪线 ----
@@ -3258,7 +3339,7 @@ bool SfcScene::EditBodyText(const QString& title, QString* body, QString* lang)
     // 现在拦住不放行，用户在框里改完名或就地补声明再点确定。
     // 这里是两处 accepted 连接之一（另一处在动作定义对话框），都走 gateNames。
     connect(bb, &QDialogButtonBox::accepted, &dlg, [&, edit] {
-        if (!gateNames(edit->toPlainText(), &dlg)) return;
+        if (!gateNames(edit->toPlainText(), &dlg, isIlOf())) return;
         dlg.accept();
     });
     connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
@@ -3354,8 +3435,8 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
     macroRow->addStretch(1);
     form->addRow(QString(), macroRow);
 
-    // 子图本体（图表值嵌入宏步）：pendingSub 是本对话框里的编辑结果，确定时才
-    // 落回图元；子图里新建的动作定义并回根图 m_actions（重名不覆盖 —— 根图优先）。
+    // 子图本体与新增动作定义（缓冲在局部副本，仅 Accepted 后提交给 m_actions，避免取消泄漏脏动作）
+    std::vector<SfcAction> pendingActions = m_actions;
     ladderapp::SfcChart pendingSub = item->subchart();
     bool subEdited = false;
     connect(subBtn, &QToolButton::clicked, &dlg, [&, this] {
@@ -3381,7 +3462,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
         connect(sbb, &QDialogButtonBox::accepted, &subDlg, &QDialog::accept);
         connect(sbb, &QDialogButtonBox::rejected, &subDlg, &QDialog::reject);
         ladderapp::SfcChart seed = subEdited ? pendingSub : item->subchart();
-        seed.actions = m_actions;   // 可引用的动作定义从根图来
+        seed.actions = pendingActions;   // 可引用的动作定义从缓冲副本取
         subEd->LoadFrom(seed);
         // 校验/标注与根图画布同一口径（同一张符号表、同一个闸门）
         subEd->SetBodyScanner(m_bodyScan);
@@ -3395,7 +3476,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
         ladderapp::SfcChart got = subEd->Chart();
         for (const auto& a : got.actions) {
             bool defined = false;
-            for (const auto& r : m_actions) {
+            for (const auto& r : pendingActions) {
                 if (QString::fromStdString(r.name)
                         .compare(QString::fromStdString(a.name),
                                  Qt::CaseInsensitive) == 0) {
@@ -3403,7 +3484,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
                     break;
                 }
             }
-            if (!defined) m_actions.push_back(a);
+            if (!defined) pendingActions.push_back(a);
         }
         got.actions.clear();   // 动作定义只住在根图
         pendingSub = std::move(got);
@@ -3611,8 +3692,8 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
             QMessageBox::information(&dlg, tr("删除"), tr("请先选中一行。"));
     });
     // 判断动作名是否已有定义（大小写不敏感，与 IEC 标识符一致）
-    auto actionDefined = [this](const QString& nm) {
-        for (const auto& a : m_actions)
+    auto actionDefined = [&pendingActions](const QString& nm) {
+        for (const auto& a : pendingActions)
             if (QString::fromStdString(a.name).compare(nm, Qt::CaseInsensitive) == 0)
                 return true;
         return false;
@@ -3625,7 +3706,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
             why = tr("步名不能为空。");
         } else {
             for (SfcStepItem* s : m_steps) {
-                if (s != item && s->stepName() == newName) {
+                if (s != item && s->stepName().compare(newName, Qt::CaseInsensitive) == 0) {
                     why = tr("步名 '%1' 已被使用。").arg(newName);
                     break;
                 }
@@ -3651,7 +3732,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
                 }
                 bool dup = false;
                 for (const auto& s : seen) {
-                    if (s == an.toStdString()) {
+                    if (QString::fromStdString(s).compare(an, Qt::CaseInsensitive) == 0) {
                         dup = true;
                         break;
                     }
@@ -3671,7 +3752,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
                             .arg(an),
                         QMessageBox::Yes | QMessageBox::No);
                     if (ret == QMessageBox::Yes) {
-                        m_actions.push_back({an.toStdString(), std::string()});
+                        pendingActions.push_back({an.toStdString(), std::string()});
                     } else {
                         why = tr("引用了未定义动作 '%1'。请先在\"动作定义\"里创建它，"
                                  "或改用内联体。")
@@ -3724,7 +3805,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
                     tr("动作 '%1' 还没有定义。创建一个空定义吗？").arg(nm),
                     QMessageBox::Yes | QMessageBox::No);
                 if (ret == QMessageBox::Yes) {
-                    m_actions.push_back({nm.toStdString(), std::string()});
+                    pendingActions.push_back({nm.toStdString(), std::string()});
                 } else {
                     why = tr("进入/离开动作引用了未定义动作 '%1'。"
                              "请先在\"动作定义\"里创建它。")
@@ -3791,6 +3872,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
 
     if (MDialog::Exec(&dlg) != QDialog::Accepted) return;
 
+    m_actions = std::move(pendingActions);
     const QString newName = nameEdit->text().trimmed();
     // 收集动作挂接（校验已在对话框内完成）
     std::vector<SfcActionAssoc> acts;
@@ -4139,12 +4221,18 @@ void SfcScene::EditActionsDialog()
                                     &dlg);
     lay->addWidget(bb);
 
-    // 在局部副本上编辑，确定后一次性提交（登记改名/删除以同步各步挂接）
+    // 在局部副本上编辑，确定后一次性提交（按小写 key 登记改名/删除并支持链式折叠）
     std::vector<SfcAction> tmp = m_actions;
-    std::map<std::string, std::string> renames;  // 旧名 → 新名
-    std::set<std::string> removed;
+    std::vector<bool> dirty(tmp.size(), false);
+    std::map<std::string, std::string> renames;  // 小写旧名 → 当前新名
+    std::set<std::string> removed;               // 小写已删名
+    bool syncing = false;
+    auto toLowerKey = [](const std::string& s) {
+        return QString::fromStdString(s).toLower().toStdString();
+    };
 
-    auto Reload = [list, edit, &tmp] {
+    auto Reload = [list, edit, &tmp, &syncing] {
+        syncing = true;
         list->clear();
         for (const auto& a : tmp)
             list->addItem(QString::fromStdString(a.name));
@@ -4152,10 +4240,11 @@ void SfcScene::EditActionsDialog()
             list->setCurrentRow(0);
         else
             edit->clear();
+        syncing = false;
     };
     // 改名后各步的旧引用要在显示时映射到新名（提交时才真正改写挂接）
-    auto currentNameOf = [&renames](const std::string& n) -> std::string {
-        const auto it = renames.find(n);
+    auto currentNameOf = [&renames, &toLowerKey](const std::string& n) -> std::string {
+        const auto it = renames.find(toLowerKey(n));
         return it != renames.end() ? it->second : n;
     };
     auto UpdateUsage = [this, list, usage, &tmp, &currentNameOf] {
@@ -4189,11 +4278,11 @@ void SfcScene::EditActionsDialog()
                             continue;
                         refs << refOf(prefix + QString::fromStdString(s.name), as);
                     }
-                    if (QString::fromStdString(s.entryAction)
+                    if (QString::fromStdString(currentNameOf(s.entryAction))
                             .compare(name, Qt::CaseInsensitive) == 0)
                         refs << refCell(prefix + QString::fromStdString(s.name),
                                         QLatin1Char('E'));
-                    if (QString::fromStdString(s.exitAction)
+                    if (QString::fromStdString(currentNameOf(s.exitAction))
                             .compare(name, Qt::CaseInsensitive) == 0)
                         refs << refCell(prefix + QString::fromStdString(s.name),
                                         QLatin1Char('X'));
@@ -4209,9 +4298,11 @@ void SfcScene::EditActionsDialog()
                     continue;
                 refs << refOf(s->stepName(), as);
             }
-            if (s->entryAction().compare(name, Qt::CaseInsensitive) == 0)
+            if (QString::fromStdString(currentNameOf(s->entryAction().toStdString()))
+                    .compare(name, Qt::CaseInsensitive) == 0)
                 refs << refCell(s->stepName(), QLatin1Char('E'));
-            if (s->exitAction().compare(name, Qt::CaseInsensitive) == 0)
+            if (QString::fromStdString(currentNameOf(s->exitAction().toStdString()))
+                    .compare(name, Qt::CaseInsensitive) == 0)
                 refs << refCell(s->stepName(), QLatin1Char('X'));
             if (s->isMacro())
                 scanSub(s->subchart(), s->stepName() + QStringLiteral("/"));
@@ -4228,17 +4319,14 @@ void SfcScene::EditActionsDialog()
     };
 
     Reload();
-    connect(list, &QListWidget::currentRowChanged, edit, [list, edit, &tmp] {
-        const int r = list->currentRow();
-        if (r < 0 || r >= int(tmp.size())) return;
-        edit->setPlainText(QString::fromStdString(tmp[size_t(r)].body));
-    });
     connect(list, &QListWidget::currentRowChanged, usage, [UpdateUsage] { UpdateUsage(); });
     UpdateUsage();
-    connect(edit, &QPlainTextEdit::textChanged, list, [list, edit, &tmp] {
+    connect(edit, &QPlainTextEdit::textChanged, list, [list, edit, &tmp, &dirty, &syncing] {
+        if (syncing) return;
         const int r = list->currentRow();
         if (r < 0 || r >= int(tmp.size())) return;
         tmp[size_t(r)].body = edit->toPlainText().toStdString();
+        if (size_t(r) < dirty.size()) dirty[size_t(r)] = true;
     });
     // ---- 未声明标注 + 体语言联动 ----
     // 扫描器由主窗口灌进场景（VarScope 的口径，与 ST 页同一份符号表），这里只负责
@@ -4263,7 +4351,8 @@ void SfcScene::EditActionsDialog()
                  : static_cast<QSyntaxHighlighter*>(new StHighlighter(edit->document()));
         refreshUndeclared();
     };
-    auto SyncRow = [list, edit, langC, &tmp, &applyLang](int r) {
+    auto SyncRow = [list, edit, langC, &tmp, &applyLang, &syncing](int r) {
+        syncing = true;
         const bool okRow = r >= 0 && r < int(tmp.size());
         if (okRow) edit->setPlainText(QString::fromStdString(tmp[size_t(r)].body));
         else edit->clear();
@@ -4272,6 +4361,7 @@ void SfcScene::EditActionsDialog()
         langC->blockSignals(true);
         langC->setCurrentText(l);
         langC->blockSignals(false);
+        syncing = false;
         applyLang();
     };
     QTimer scanTimer;
@@ -4281,27 +4371,31 @@ void SfcScene::EditActionsDialog()
     connect(edit, &QPlainTextEdit::textChanged, &dlg, [&scanTimer] { scanTimer.start(); });
     connect(list, &QListWidget::currentRowChanged, &dlg, SyncRow);
     connect(langC, &QComboBox::currentTextChanged, &dlg,
-            [list, langC, &tmp, &applyLang] {
+            [list, langC, &tmp, &dirty, &applyLang] {
                 const int r = list->currentRow();
                 if (r < 0 || r >= int(tmp.size())) return;
                 tmp[size_t(r)].language = langC->currentText().toStdString();
+                if (size_t(r) < dirty.size()) dirty[size_t(r)] = true;
                 applyLang();
             });
     // Reload() 跑在这些 connect 之前，行 0 的正文/语言不会自己套上 —— 补一次
     SyncRow(list->currentRow());
-    connect(btnAdd, &QToolButton::clicked, this, [&tmp, Reload] {
+    connect(btnAdd, &QToolButton::clicked, this, [&tmp, &dirty, Reload] {
         auto exists = [&tmp](const std::string& nm) {
+            const QString qnm = QString::fromStdString(nm);
             for (const auto& a : tmp)
-                if (a.name == nm) return true;
+                if (QString::fromStdString(a.name).compare(qnm, Qt::CaseInsensitive) == 0)
+                    return true;
             return false;
         };
         long long n = static_cast<long long>(tmp.size()) + 1;
         while (exists("Action" + std::to_string(n))) ++n;
         tmp.push_back({"Action" + std::to_string(n), ""});
+        dirty.push_back(false);
         Reload();
     });
     connect(btnRen, &QToolButton::clicked, this,
-            [this, list, &tmp, &renames, UpdateUsage] {
+            [this, list, &tmp, &renames, &removed, &toLowerKey, UpdateUsage] {
         const int r = list->currentRow();
         if (r < 0 || r >= int(tmp.size())) return;
         const std::string oldName = tmp[size_t(r)].name;
@@ -4310,39 +4404,68 @@ void SfcScene::EditActionsDialog()
             DialogParent(this), tr("重命名动作"), tr("新动作名："), QLineEdit::Normal,
             QString::fromStdString(oldName), &ok);
         if (!ok) return;
-        const std::string newName = s.trimmed().toStdString();
+        const QString trimmed = s.trimmed();
+        const std::string newName = trimmed.toStdString();
         if (!QRegularExpression(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"))
-                 .match(s.trimmed()).hasMatch()) {
+                 .match(trimmed).hasMatch()) {
             QMessageBox::warning(DialogParent(this), tr("重命名动作"),
                                  tr("动作名必须是合法标识符。"));
             return;
         }
-        for (const auto& a : tmp) {
-            if (a.name == newName && a.name != oldName) {
+        for (size_t i = 0; i < tmp.size(); ++i) {
+            if (int(i) == r) continue;
+            if (QString::fromStdString(tmp[i].name).compare(trimmed, Qt::CaseInsensitive) == 0) {
                 QMessageBox::warning(DialogParent(this), tr("重命名动作"),
-                                     tr("动作名 '%1' 已被使用。").arg(s.trimmed()));
+                                     tr("动作名 '%1' 已被使用。").arg(trimmed));
                 return;
             }
         }
         tmp[size_t(r)].name = newName;
-        renames[oldName] = newName;
+        const std::string oldLow = toLowerKey(oldName);
+        const std::string newLow = toLowerKey(newName);
+        bool folded = false;
+        for (auto& kv : renames) {
+            if (toLowerKey(kv.second) == oldLow) {
+                kv.second = newName;
+                folded = true;
+            }
+        }
+        if (!folded) renames[oldLow] = newName;
+        removed.erase(newLow);
         list->item(r)->setText(QString::fromStdString(newName));
         UpdateUsage();   // 挂接清单按新名重新解析
     });
-    connect(btnDel, &QToolButton::clicked, this, [list, &tmp, &removed, Reload] {
+    connect(btnDel, &QToolButton::clicked, this,
+            [list, &tmp, &dirty, &renames, &removed, &toLowerKey, Reload] {
         const int r = list->currentRow();
         if (r < 0 || r >= int(tmp.size())) return;
-        removed.insert(tmp[size_t(r)].name);
+        const std::string delLow = toLowerKey(tmp[size_t(r)].name);
+        for (auto it = renames.begin(); it != renames.end(); ) {
+            if (toLowerKey(it->second) == delLow) {
+                removed.insert(it->first);
+                it = renames.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        removed.insert(delLow);
         tmp.erase(tmp.begin() + r);
+        if (size_t(r) < dirty.size()) dirty.erase(dirty.begin() + r);
         Reload();
     });
-    // 动作体的提交闸门（与 EditBodyText 里那一处同一道闸、同一张表）：这里的体是
-    // 直接写在列表旁的编辑框里、随 textChanged 落进 tmp 的，过去点确定不判，
-    // 拼错的名字要等主窗口防抖才出红线。只判**当前选中那一行**：其余行要么本轮
-    // 没动过，要么在它自己被编辑时已经判过。
-    connect(bb, &QDialogButtonBox::accepted, &dlg, [&, edit, list] {
-        const int r = list->currentRow();
-        if (r >= 0 && !gateNames(edit->toPlainText(), &dlg)) return;
+    // 动作体的提交闸门：确定时遍历校验所有改动过的动作行（及当前行），按各自语言传 isIl
+    connect(bb, &QDialogButtonBox::accepted, &dlg, [&, list] {
+        const int cur = list->currentRow();
+        for (size_t i = 0; i < tmp.size(); ++i) {
+            const bool isDirty = (i < dirty.size() && dirty[i]) || int(i) == cur;
+            if (!isDirty) continue;
+            const bool rowIsIl = QString::fromStdString(tmp[i].language)
+                                     .compare(QLatin1String("IL"), Qt::CaseInsensitive) == 0;
+            if (!gateNames(QString::fromStdString(tmp[i].body), &dlg, rowIsIl)) {
+                list->setCurrentRow(int(i));
+                return;
+            }
+        }
         dlg.accept();
     });
     connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
@@ -4350,13 +4473,12 @@ void SfcScene::EditActionsDialog()
     if (MDialog::Exec(&dlg) != QDialog::Accepted) return;
 
     m_actions = tmp;
-    // 同步各步挂接的引用（改名/删除后）。宏步子图里的挂接也要跟着改 ——
-    // 子图在编译期与根图同一张动作表，漏一处就留悬空旧名（"引用未定义动作"）。
-    auto fixAssocs = [&renames, &removed](std::vector<SfcActionAssoc>& acts) {
+    // 同步各步挂接及进入/离开动作引用（改名/删除后），根步与递归子图步一并更新。
+    auto fixAssocs = [&renames, &removed, &toLowerKey](std::vector<SfcActionAssoc>& acts) {
         bool touched = false;
         for (auto& a : acts) {
-            const auto rn = renames.find(a.action);
-            if (rn != renames.end()) {
+            const auto rn = renames.find(toLowerKey(a.action));
+            if (rn != renames.end() && a.action != rn->second) {
                 a.action = rn->second;
                 touched = true;
             }
@@ -4364,22 +4486,44 @@ void SfcScene::EditActionsDialog()
         if (!removed.empty()) {
             std::vector<SfcActionAssoc> kept;
             for (const auto& a : acts) {
-                if (removed.count(a.action) == 0) kept.push_back(a);
+                if (removed.count(toLowerKey(a.action)) == 0) kept.push_back(a);
                 else touched = true;
             }
             acts.swap(kept);
         }
         return touched;
     };
+    auto fixEdgeName = [&renames, &removed, &toLowerKey](std::string& nm) {
+        if (nm.empty()) return false;
+        const std::string lk = toLowerKey(nm);
+        if (removed.count(lk) != 0) {
+            nm.clear();
+            return true;
+        }
+        const auto rn = renames.find(lk);
+        if (rn != renames.end() && nm != rn->second) {
+            nm = rn->second;
+            return true;
+        }
+        return false;
+    };
     std::function<void(SfcChart&)> fixChart = [&](SfcChart& ch) {
         for (auto& st : ch.steps) {
             fixAssocs(st.actions);
+            fixEdgeName(st.entryAction);
+            fixEdgeName(st.exitAction);
             fixChart(st.subchart);   // 无子图 = 空表，直接空转返回
         }
     };
     for (SfcStepItem* s : m_steps) {
         auto acts = s->actions();
         if (fixAssocs(acts)) s->setActions(acts);
+        std::string en = s->entryAction().toStdString();
+        std::string ex = s->exitAction().toStdString();
+        const bool enChanged = fixEdgeName(en);
+        const bool exChanged = fixEdgeName(ex);
+        if (enChanged || exChanged)
+            s->setEdgeActions(QString::fromStdString(en), QString::fromStdString(ex));
         if (s->isMacro()) {
             SfcChart sub = s->subchart();
             fixChart(sub);
@@ -4391,7 +4535,8 @@ void SfcScene::EditActionsDialog()
 
 // ============================ 编辑器控件 ============================
 
-SfcEditor::SfcEditor(QWidget* parent, bool subchartMode) : QWidget(parent)
+SfcEditor::SfcEditor(QWidget* parent, bool subchartMode)
+    : QWidget(parent), m_subchartMode(subchartMode)
 {
     // 配色设置变更 → ApplyCanvasSettings 热换装（主题切换走 changeEvent 同一路）
     m_envListenerId = ladderapp::EditorSettings::AddListener(
@@ -4700,7 +4845,15 @@ bool SfcEditor::eventFilter(QObject* watched, QEvent* event)
         if (m_editLocked || !role.startsWith(QStringLiteral("sfc:")))
             return QWidget::eventFilter(watched, event);
         if (event->type() != QEvent::Drop) {
-            de->acceptProposedAction();
+            // 预览就要与落点同一判据（§69.5）：光标说"能放"、松手却什么都不发生，
+            // 比直接显示禁止光标更难查。判据在 CanDrop*，与 Drop* 共用命中规则。
+            const QPointF at = m_view != nullptr
+                ? m_view->mapToScene(de->position().toPoint()) : QPointF();
+            const bool can = m_scene != nullptr &&
+                (role == QLatin1String("sfc:trans") ? m_scene->CanDropBranch(at)
+                                                    : m_scene->CanDropStep(at));
+            if (can) de->acceptProposedAction();
+            else de->ignore();
             return true;
         }
         de->acceptProposedAction();
@@ -4712,10 +4865,10 @@ bool SfcEditor::eventFilter(QObject* watched, QEvent* event)
         if (!ok) {
             // The drop did not land (canvas read-only, on a non-spliceable transition, or the step has no
             // branchable outgoing edge): say why nothing happened; don't let users think dragging broke.
-            QMessageBox::information(
-                m_view, tr("插入 SFC 元素"),
-                tr("落点上没有能接住它的元素（画布只读、转换是汇合/跳转、"
-                   "或那枚步没有单条出边可分支）。\n可以改拖到空白处放一枚孤立步起手。"));
+            // 走状态栏提示而不是模态框：拖放是高频手势，弹窗要再点一次"确定"才回到图上；
+            // 与同文件的 F9/无选中提示（emit hintMessage）保持同一个出口。
+            emit hintMessage(tr("落点上没有能接住它的元素（画布只读、转换是汇合/跳转、"
+                                "或那枚步没有单条出边可分支）。可以改拖到空白处放一枚孤立步。"));
         }
         return true;
     }
@@ -4724,6 +4877,23 @@ bool SfcEditor::eventFilter(QObject* watched, QEvent* event)
         if (ke->key() == Qt::Key_Delete) {
             m_scene->DeleteSelected();
             return true;
+        }
+        // subchartMode 独立子图窗口没有主窗口菜单栏：在 eventFilter 里接住常用快捷键
+        if (m_subchartMode && (ke->modifiers() & Qt::ControlModifier)) {
+            if (ke->key() == Qt::Key_Z) {
+                if (ke->modifiers() & Qt::ShiftModifier) Redo();
+                else Undo();
+                return true;
+            }
+            if (ke->key() == Qt::Key_Y) { Redo(); return true; }
+            if (ke->key() == Qt::Key_C) { CopySelection(); return true; }
+            if (ke->key() == Qt::Key_X) { CutSelection(); return true; }
+            if (ke->key() == Qt::Key_V) { PasteSelection(); return true; }
+            if (ke->key() == Qt::Key_A && m_scene != nullptr) {
+                for (QGraphicsItem* it : m_scene->items())
+                    if (it->flags() & QGraphicsItem::ItemIsSelectable) it->setSelected(true);
+                return true;
+            }
         }
         // F9 = breakpoint tri-state. The toolbar's "connect & run" holds the same key as a window-level
         // shortcut; the ShortcutOverride branch below claims it first so this one gets its turn (same

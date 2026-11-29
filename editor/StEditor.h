@@ -15,6 +15,7 @@
 #include <QTextBlock>
 #include <QVector>
 #include <QPair>
+#include <functional>
 
 class StEditorSidebar;
 
@@ -58,6 +59,12 @@ public:
     // 声明类型）：芯片若只拿整数视图，REAL 会丢小数、STRING/WSTRING 会显示成 0。
     void SetLiveValues(const QMap<QString, QString>& values);
 
+    // 悬停符号提示提供者（宿主按当前 POU 作用域返回变量/POU/成员声明摘要；
+    // 在线监控态叠加当前实时值）
+    using SymbolHoverProvider = std::function<QString(const QString& ident)>;
+    void SetSymbolHoverProvider(SymbolHoverProvider provider);
+    QString SymbolTooltipFor(const QString& ident) const;
+
     int SidebarWidth() const;
 
     // 供边栏绘制访问（QPlainTextEdit protected 成员的公有包装）
@@ -90,6 +97,7 @@ protected:
     void resizeEvent(QResizeEvent* e) override;
     void paintEvent(QPaintEvent* e) override;
     void focusOutEvent(QFocusEvent* e) override;
+    bool viewportEvent(QEvent* e) override;
 
 private slots:
     void updateSidebarViewport();
@@ -102,7 +110,10 @@ private:
     void updateCompleter(bool dotTriggered, bool autoTriggered = false);
     void lineBeforeCursor(QString* word, int* dotPos) const;  // 光标前词与点位置
     QString identAtCursor(const QTextCursor& cursor) const;
+    QString qualifiedIdentAtCursor(const QTextCursor& cursor) const;
     bool isInsideCommentOrString(int pos) const;
+    void appendBracketHighlights(QList<QTextEdit::ExtraSelection>& sels, bool dark) const;
+    void appendSameWordHighlights(QList<QTextEdit::ExtraSelection>& sels, bool dark) const;
     void toggleLineComment();
     // 光标左侧的词是否"已敲完"（刚敲了分隔符/回车，或焦点将失），是则抛出
     void notifyWordCommitted(const QString& separator);
@@ -112,6 +123,7 @@ private:
     bool m_breakpointsEnabled{true};
     int m_pauseLine{0};           // 0=无
     QMap<QString, QString> m_liveValues;    // 在线监控快照（小写名→已格式化文本；空=不显示）
+    SymbolHoverProvider m_hoverProvider;
 
     QCompleter* m_completer{nullptr};
     QStringListModel* m_model{nullptr};

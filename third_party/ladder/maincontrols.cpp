@@ -2165,8 +2165,10 @@ bool MainControl::BoxInsertExtraInputAt(ElemLeaf *box, int idx)
 bool MainControl::BoxRemoveExtraInputAt(ElemLeaf *box, int idx)
 {
     _thisControl = this;
-    if(IsSimulate() || IsMonitor() || box == nullptr) return false;
-    if(box->d.math.extraCount <= 0) return false;
+    if(IsSimulate() || IsMonitor() || box == nullptr || _circuit == nullptr) return false;
+    const int which = _circuit->WhichOfLeaf(box);
+    if(which == 0 || BoxExtraInputCap(which) <= 0) return false;
+    if(idx < 0 || idx >= box->d.math.extraCount) return false;
     CHANGING_PROGRAM(_circuit->BoxRemoveExtraInput(box, idx););
     return true;
 }
@@ -2181,19 +2183,26 @@ void MainControl::ToggleBoxExtraFoldAt(ElemLeaf *box)
 bool MainControl::BoxEditExtraInputAt(ElemLeaf *box, int idx, const QString &text)
 {
     _thisControl = this;
-    if(IsSimulate() || IsMonitor() || box == nullptr) return false;
+    if(IsSimulate() || IsMonitor() || box == nullptr || _circuit == nullptr) return false;
+    const int which = _circuit->WhichOfLeaf(box);
+    if(which == 0 || BoxExtraInputCap(which) <= 0) return false;
     if(idx < 0 || idx >= MAX_BOX_EXTRA_INS || idx >= box->d.math.extraCount)
         return false;
+    const unsigned gen = _circuit->StructGen();
     // Same symbol gate as inline editing (BoxEditTextAt): this path is the QInputDialog fallback for
     // when the extended row is not registered as a text cell (the group folded into [+n]); it used to
     // write the text straight into extraIn, so an undeclared new variable neither prompted nor got
     // declared. Math-family extended arguments are value slots -- the hint follows ShowMathDialog: NUM.
     const QString val = text.trimmed();
     if(!val.isEmpty()) {
-        const int hint = BoxOperandHint(_circuit->LeafWhichOf(box), 2, 3 + idx);
+        const int hint = BoxOperandHint(which, 2, 3 + idx);
         if(hint >= 0 &&
            !EditorServices::CheckOperandNames(QStringList(val), hint))
             return false;   // blocked by the gate: don't write back
+        if(IsSimulate() || IsMonitor() ||
+           _circuit->StructGen() != gen || !_circuit->ContainsLeaf(box) ||
+           idx >= box->d.math.extraCount)
+            return false;
     }
     const QByteArray utf8 = text.left(MAX_NAME_LEN - 1).toUtf8();
     CHANGING_PROGRAM(
@@ -2227,10 +2236,13 @@ bool MainControl::BoxEditTextAt(ElemLeaf *box, int kind, int idx,
 {
     _thisControl = this;
     if(blockedBySymbol != nullptr) *blockedBySymbol = false;
-    if(IsSimulate() || IsMonitor() || box == nullptr) return false;
+    if(IsSimulate() || IsMonitor() || box == nullptr || _circuit == nullptr) return false;
+    const unsigned gen = _circuit->StructGen();
     const QString val = text.trimmed();
-    if(!val.isEmpty() && _circuit != nullptr) {
-        const int hint = BoxOperandHint(_circuit->LeafWhichOf(box), kind, idx);
+    if(!val.isEmpty()) {
+        const int which = _circuit->WhichOfLeaf(box);
+        if(which == 0) return false;
+        const int hint = BoxOperandHint(which, kind, idx);
         // As in ContactsDialog, allow this POU's timer/counter instance names: that is LDmicro's own
         // instance namespace (codegen reads its $name_bit); the project symbol table never has them.
         const QByteArray utf8 = val.toUtf8();
@@ -2241,6 +2253,10 @@ bool MainControl::BoxEditTextAt(ElemLeaf *box, int kind, int idx,
             if(blockedBySymbol != nullptr) *blockedBySymbol = true;
             return false;   // blocked by the gate: don't write back; wait for the user to rename
         }
+        // CheckOperandNames 可能弹出模态对话框，返回后重验状态与指针有效性
+        if(IsSimulate() || IsMonitor() ||
+           _circuit->StructGen() != gen || !_circuit->ContainsLeaf(box))
+            return false;
     }
     if(_circuit->EditBoxText(box, kind, idx, formal, text) != TRUEQ) return false;
     EditorServices::ProgramChanged();
@@ -2329,7 +2345,9 @@ void MainControl::ClearBreakpoints()
 {
     _thisControl = this;
     _circuit->ClearAllRungBreakpoints();
+    _circuit->ClearAllElementBreakpoints();
     _drawWindow->repaint();
+    EditorServices::NotifyBreakpointsChanged();
 }
 
 //-----------------------------------------------------------------------------
@@ -2359,8 +2377,14 @@ int MainControl::LdReplaceAll(const QString &from, const QString &to,
 {
     _thisControl = this;
     if(IsSimulate() || IsMonitor()) return 0;
-    int n = 0;
-    CHANGING_PROGRAM(n = _circuit->ReplaceOperandEverywhere(from, to, cs, whole););
+    _circuit->UndoStage();
+    const int n = _circuit->ReplaceOperandEverywhere(from, to, cs, whole);
+    if(n > 0) {
+        _circuit->UndoCommit();
+        EditorServices::ProgramChanged();
+    } else {
+        _circuit->UndoDiscard();
+    }
     return n;
 }
 
@@ -2379,8 +2403,14 @@ int MainControl::LdReplaceOne(const QString &from, const QString &to,
     if(!_circuit->FindOperandFrom(from, cs, false, whole, start, true,
                                   &rung, &gx, &gy))
         return -1;
-    int n = 0;
-    CHANGING_PROGRAM(n = _circuit->ReplaceCurrentHit(to););
+    _circuit->UndoStage();
+    const int n = _circuit->ReplaceCurrentHit(to);
+    if(n > 0) {
+        _circuit->UndoCommit();
+        EditorServices::ProgramChanged();
+    } else {
+        _circuit->UndoDiscard();
+    }
     if(gx >= 0 && gy >= 0)
         SelectElement(gx, gy, SELECTED_LEFT);
     else
@@ -2678,14 +2708,16 @@ bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
     if(srcIsWire && dstIsWire && gyDst != gySrc) {
         ElemLeaf *anchor = dst ? dst : _circuit->NearestLeafInRow(gxDst, gyDst);
         if(!anchor) return false;
-        // 拖线/支路插入都要能在撤销栈上退回去：以前这三处只调 ProgramChanged()，
-        // Ctrl+Z 会把拖线当成"不可撤销的编辑"（反而回退到更早的无关快照）
-        UndoRemember();
+        // 拖线/支路插入都要能在撤销栈上退回去：使用 UndoStage/Commit/Discard，
+        // 失败时弹出暂存快照且不破坏已有 Redo 栈。
+        _circuit->UndoStage();
         if(_circuit->AddShortBranchAt(anchor,
                gySrc < gyDst ? TRUEQ : FALSEQ) == Circuit::WIRE_OK) {
+            _circuit->UndoCommit();
             ProgramChanged();
             return true;
         }
+        _circuit->UndoDiscard();
         return false;
     }
     if(dst) {
@@ -2696,7 +2728,7 @@ bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
         int rc = _circuit->WireConnectProbe(rungLeaf, dst, FALSEQ, FALSEQ,
                                             srcIsWire ? TRUEQ : FALSEQ);
         if(rc == Circuit::WIRE_OK) {
-            UndoRemember();   // 与上面同源：拖线产生的并联支路必须可撤销
+            _circuit->UndoStage();   // 与上面同源：拖线产生的并联支路必须可撤销
             if(src) {
                 // 元件拖到元件：移动为并联支路
                 rc = _circuit->ConnectLeavesInParallel(src, dst,
@@ -2709,9 +2741,11 @@ bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
                     gyDst < gySrc ? TRUEQ : FALSEQ);
             }
             if(rc == Circuit::WIRE_OK) {
+                _circuit->UndoCommit();
                 ProgramChanged();
                 return true;
             }
+            _circuit->UndoDiscard();
             return false;
         }
         if(rc == Circuit::WIRE_CROSS_RUNG) {
@@ -2733,11 +2767,13 @@ bool MainControl::WireConnect(int gxSrc, int gySrc, int gxDst, int gyDst,
     // 那个元件（rungLeaf，行锁定——旧代码按落点同列上下扫会跨行捞到上一行的
     // 元件，触点就"跑到上面去了"）；新腿插在锚点的上一位，占住按点所在的这一
     // 行（原元件顺次下移），这正是参考图里 ??? 落在被拉那条线那行的形态。
-    UndoRemember();   // 拖线产生的支路必须可撤销
+    _circuit->UndoStage();   // 拖线产生的支路必须可撤销
     if(_circuit->AddContactBranchAt(rungLeaf, TRUEQ) == Circuit::WIRE_OK) {
+        _circuit->UndoCommit();
         ProgramChanged();
         return true;
     }
+    _circuit->UndoDiscard();
     return false;   // 失败原因（喂养并联拒收等）由 AddContactBranchAt 内部给出
 }
 BOOL MainControl::MoveCursorTopLeft(void)
@@ -2761,11 +2797,14 @@ void MainControl::DropElementAtSpot(int gx, int gy, ElemLeaf *target, int spot, 
         if(src == nullptr || target == nullptr) return;
         // 与 WireConnect 同口径：并联落地也要能撤销（失败不报错——拖放已用
         // ⛔ 提示过有效性，这里静默即可，避免拖动中反复弹窗）
-        UndoRemember();
+        _circuit->UndoStage();
         if(_circuit->DragMoveToParallel(src, target,
                spot == SELECTED_ABOVE ? TRUEQ : FALSEQ,
                copy ? TRUEQ : FALSEQ) == TRUEQ) {
+            _circuit->UndoCommit();
             ProgramChanged();
+        } else {
+            _circuit->UndoDiscard();
         }
         return;
     }
@@ -2775,9 +2814,12 @@ void MainControl::DropElementAtSpot(int gx, int gy, ElemLeaf *target, int spot, 
         // lives in Circuit). Same transaction shape as the other branches.
         ElemLeaf *src = _circuit->GetSelected();
         if(src == nullptr || src == target) return;   // dropped onto itself
-        UndoRemember();
+        _circuit->UndoStage();
         if(_circuit->ReplaceSelectedElementAt(target, copy ? TRUEQ : FALSEQ) == TRUEQ) {
+            _circuit->UndoCommit();
             ProgramChanged();
+        } else {
+            _circuit->UndoDiscard();
         }
         return;
     }
@@ -2788,15 +2830,24 @@ void MainControl::DropElementAtSpot(int gx, int gy, ElemLeaf *target, int spot, 
         // 松手却贴着元件另一侧"的错位。
         ElemLeaf *src = _circuit->GetSelected();
         if(src == nullptr || src == target) return;   // 拖回自身：不动
-        UndoRemember();
+        _circuit->UndoStage();
         if(_circuit->DragMoveSelectedElementAt(target, spot,
                copy ? TRUEQ : FALSEQ) == TRUEQ) {
+            _circuit->UndoCommit();
             ProgramChanged();
+        } else {
+            _circuit->UndoDiscard();
         }
         return;
     }
-    CHANGING_PROGRAM(_circuit->DragMoveSelectedElement(gx, gy,
-        copy ? TRUEQ : FALSEQ));
+    _circuit->UndoStage();
+    if(_circuit->DragMoveSelectedElement(gx, gy,
+           copy ? TRUEQ : FALSEQ) == TRUEQ) {
+        _circuit->UndoCommit();
+        EditorServices::ProgramChanged();
+    } else {
+        _circuit->UndoDiscard();
+    }
 }
 //-----------------------------------------------------------------------------
 // 左侧栏"新网络"落点（CODESYS 参考图）：在 beforeRung 分界处新建一个网络，把
@@ -2807,8 +2858,14 @@ void MainControl::DropElementAsNewRung(int beforeRung, bool copy)
 {
     _thisControl = this;
     if(IsSimulate() || IsMonitor()) return;
-    CHANGING_PROGRAM(_circuit->MoveSelectedLeafToNewRung(beforeRung,
-        copy ? TRUEQ : FALSEQ));
+    _circuit->UndoStage();
+    if(_circuit->MoveSelectedLeafToNewRung(beforeRung,
+           copy ? TRUEQ : FALSEQ) == TRUEQ) {
+        _circuit->UndoCommit();
+        EditorServices::ProgramChanged();
+    } else {
+        _circuit->UndoDiscard();
+    }
 }
 //-----------------------------------------------------------------------------
 // Drag-rung reorder landing (G3): the canvas grabbed a rung header and let go
@@ -2821,8 +2878,13 @@ void MainControl::DropRungAt(int from, int before)
     _thisControl = this;
     if(IsSimulate() || IsMonitor()) return;
     if(before == from || before == from + 1) return;
-    UndoRemember();
-    if(_circuit->MoveRungTo(from, before) == TRUEQ) ProgramChanged();
+    _circuit->UndoStage();
+    if(_circuit->MoveRungTo(from, before) == TRUEQ) {
+        _circuit->UndoCommit();
+        ProgramChanged();
+    } else {
+        _circuit->UndoDiscard();
+    }
 }
 //-----------------------------------------------------------------------------
 // 工具箱/变量表拖放落地（并联方位）：把幽灵阶段造好的新建叶挂成 target 的
@@ -2840,9 +2902,12 @@ void MainControl::DropLeafAsParallel(ElemLeaf *target, bool above, int which, El
         UiPort::CheckFree(leaf);
         return;
     }
-    UndoRemember();
+    _circuit->UndoStage();
     if(_circuit->InsertLeafAsParallelTo(target, above ? TRUEQ : FALSEQ, which, leaf) == TRUEQ) {
+        _circuit->UndoCommit();
         ProgramChanged();
+    } else {
+        _circuit->UndoDiscard();
     }
 }
 
@@ -2857,11 +2922,13 @@ bool MainControl::DropFeedOnPin(ElemLeaf *box, int fromRow, int toRow)
     _thisControl = this;
     if(_circuit == nullptr || box == nullptr) return false;
     if(IsSimulate() || IsMonitor()) return false;
-    UndoRemember();
+    _circuit->UndoStage();
     if(_circuit->MoveBoxInputFeed(box, fromRow, toRow) == TRUEQ) {
+        _circuit->UndoCommit();
         ProgramChanged();
         return true;
     }
+    _circuit->UndoDiscard();
     return false;
 }
 
@@ -2873,9 +2940,16 @@ bool MainControl::DropFeedOnPin(ElemLeaf *box, int fromRow, int toRow)
 bool MainControl::DeleteBranchOfLeaf(ElemLeaf *leaf)
 {
     if(leaf == nullptr) return false;
-    BOOL ok = FALSEQ;
-    CHANGING_PROGRAM(ok = _circuit->DeleteBranchContaining(leaf));
-    return ok == TRUEQ;
+    if(IsSimulate() || IsMonitor()) return false;
+    _circuit->UndoStage();
+    const BOOL ok = _circuit->DeleteBranchContaining(leaf);
+    if(ok == TRUEQ) {
+        _circuit->UndoCommit();
+        EditorServices::ProgramChanged();
+        return true;
+    }
+    _circuit->UndoDiscard();
+    return false;
 }
 
 //-----------------------------------------------------------------------------

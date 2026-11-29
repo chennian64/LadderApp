@@ -23,6 +23,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
@@ -661,6 +662,7 @@ void HmiCanvas::setPage(const HmiPage& page)
         m_trend.clear();
     }
     m_page = page;
+    m_drawOrder = ladderapp::HmiDrawOrder(m_page.elements);
     if (m_selected >= static_cast<int>(m_page.elements.size())) m_selected = -1;
     setFixedSize(page.width, page.height);
     update();
@@ -837,8 +839,7 @@ int HmiCanvas::HitTest(const QPoint& pos) const
 {
     // Topmost first: the element painted last wins, which is what the eye expects.
     // 用与绘制同一份次序（z 升序）逆着找，避免"看到的在上面、点到的却是下面那个"。
-    const std::vector<int> order = ladderapp::HmiDrawOrder(m_page.elements);
-    for (auto it = order.rbegin(); it != order.rend(); ++it)
+    for (auto it = m_drawOrder.rbegin(); it != m_drawOrder.rend(); ++it)
         if (ElementRect(m_page.elements[std::size_t(*it)]).contains(pos)) return *it;
     return -1;
 }
@@ -868,8 +869,9 @@ QColor HmiCanvas::InkColor() const
                : QColor(0, 0, 0);
 }
 
-void HmiCanvas::paintEvent(QPaintEvent*)
+void HmiCanvas::paintEvent(QPaintEvent* event)
 {
+    const QRect dirty = event != nullptr ? event->rect() : rect();
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.fillRect(rect(), palette().color(QPalette::Base));
@@ -919,27 +921,35 @@ void HmiCanvas::paintEvent(QPaintEvent*)
 
     // Grid: a light guide for dragging; not part of the saved page.
     if (m_page.showGrid) {
-        QColor gridColor = palette().color(QPalette::Midlight);
-        if (customBg) {
-            gridColor = ink;
-            gridColor.setAlpha(50);
+        const QRect gridBounds = dirty.intersected(QRect(0, 0, m_page.width, m_page.height));
+        if (!gridBounds.isEmpty()) {
+            QColor gridColor = palette().color(QPalette::Midlight);
+            if (customBg) {
+                gridColor = ink;
+                gridColor.setAlpha(50);
+            }
+            QPen grid(gridColor);
+            grid.setWidth(1);
+            p.setPen(grid);
+            const int step = std::clamp(m_page.gridSize, 2, 100);
+            const int x0 = (gridBounds.left() / step) * step;
+            const int x1 = std::min(m_page.width - 1, gridBounds.right());
+            const int y0 = (gridBounds.top() / step) * step;
+            const int y1 = std::min(m_page.height - 1, gridBounds.bottom());
+            for (int x = x0; x <= x1; x += step)
+                p.drawLine(x, gridBounds.top(), x, gridBounds.bottom());
+            for (int y = y0; y <= y1; y += step)
+                p.drawLine(gridBounds.left(), y, gridBounds.right(), y);
         }
-        QPen grid(gridColor);
-        grid.setWidth(1);
-        p.setPen(grid);
-        const int step = std::clamp(m_page.gridSize, 2, 100);
-        for (int x = 0; x < m_page.width; x += step)
-            p.drawLine(x, 0, x, m_page.height);
-        for (int y = 0; y < m_page.height; y += step)
-            p.drawLine(0, y, m_page.width, y);
     }
 
-    const std::vector<int> order = ladderapp::HmiDrawOrder(m_page.elements);
-    for (int drawIndex = 0; drawIndex < static_cast<int>(order.size()); ++drawIndex) {
-        const int i = order[std::size_t(drawIndex)];
+    for (int drawIndex = 0; drawIndex < static_cast<int>(m_drawOrder.size()); ++drawIndex) {
+        const int i = m_drawOrder[std::size_t(drawIndex)];
         const HmiElement& e = m_page.elements[std::size_t(i)];
         QRect r = ElementRect(e);
         if (i == m_dragIndex && !m_dragRect.isNull()) r = m_dragRect;
+        // 与本次脏区不相交的元素直接跳过（留 8px 边距覆盖选中手柄与描边）
+        if (!r.adjusted(-8, -8, 8, 8).intersects(dirty)) continue;
         const QString var = QString::fromStdString(e.var);
         const bool known = !var.isEmpty() && !m_missing.contains(var);
         const double value = m_values.value(var, 0.0);
@@ -1656,8 +1666,7 @@ void HmiCanvas::wheelEvent(QWheelEvent* event)
     // 滚轮只作用于"鼠标底下那张配了滚动条的报警表"：页面本身不滚（画布按页面尺寸
     // 定死），所以别把事件吞掉当成滚动画面。重叠时最上层先接（与命中测试同序）。
     const QPoint pos = event->position().toPoint();
-    const std::vector<int> order = ladderapp::HmiDrawOrder(m_page.elements);
-    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+    for (auto it = m_drawOrder.rbegin(); it != m_drawOrder.rend(); ++it) {
         const int i = *it;
         const HmiElement& e = m_page.elements[std::size_t(i)];
         if (e.type != HmiElementType::AlarmTable || e.scrollBarSize <= 0) continue;

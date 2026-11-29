@@ -46,6 +46,7 @@ class QMenuBar;
 class QMenu;
 class QTabWidget;
 class QToolBar;
+class QToolButton;
 class QTableWidget;
 class QDockWidget;
 class QPushButton;
@@ -81,6 +82,8 @@ class BasicInstrPanel;
 class ToolboxWidget;
 class MemoryPanel;
 class CrossRefPane;
+class MVAIChatPanelHost;
+class EditorPlcToolEngine;
 
 class EditorWindow : public QMainWindow
 {
@@ -317,7 +320,7 @@ private:
     void locateDiagnostic(const QString& pou, int line, const QString& element);
 
     // ---- 编辑器 -> 文档同步（保存/检查/调试前统一拉取）----
-    void syncEditorsToDoc();
+    void syncEditorsToDoc(bool activeTabOnly = false);
     QString ldCircuitJson(MainControl* mc, bool withBreakpoints = true) const;
 
     // ---- EtherCAT 配置 + IO 登记 ----
@@ -419,8 +422,9 @@ private:
     std::map<std::string, long long> m_hsioFrame;  // 最近一拍的通道变量（监视表附加行）
 
 public:
-    // ---- 视图缩放（对当前页签的梯形图/SFC 画布生效）----
+    // ---- 视图缩放（对当前页签的梯形图/FBD/SFC 画布生效）----
     void ZoomCurrentView(double factor);   // factor<=0 → 回到 100%
+    void SetCurrentViewZoom(double zoom);  // 直接设定绝对缩放比例（如 0.5 / 1.0 / 1.5）
     double CurrentViewZoom() const;
 
 private:
@@ -492,7 +496,8 @@ private:
     void onlineReset(int kind);                      // 0 热 / 1 冷 / 2 初始值
     void toggleSimulation();                         // 仿真（勾选态 = 模拟模式）
     void toggleVirtualPlc();                         // virtual PLC (current project, LA1)
-    void stopVirtualPlc();                           // stop the virtual-PLC child (idempotent reap)
+    void stopVirtualPlc(bool waitSync = false);      // stop the virtual-PLC child (async by default, sync short fallback on close)
+    void pollVplcStop();
     void vplcConnectTick();                          // LA1 connect retry after the process starts
     void updateOnlineMenuState();                    // 菜单展开前刷新可用性
 
@@ -684,6 +689,10 @@ private:
     // "实例名_形参名"，所以查名时除精确匹配还要按后缀回退一次。本机仿真与设备
     // 两条路查的是同一张表、同一套回退规则 —— 两处各写一份迟早会显示成两种样子。
     static std::map<std::string, std::string> DeclTypeMapOf(const ladderapp::ProjectDoc& doc);
+    const std::map<std::string, std::string>& cachedDeclTypeMap() const;
+    void pushDebugLiveValuesToTab(const QString& pouName,
+                                  const std::map<std::string, long long>& numeric,
+                                  const std::map<std::string, std::string>& text);
     static std::string DeclTypeLookup(const std::map<std::string, std::string>& types,
                                       const std::string& name);
     void updateDebugUi();
@@ -718,6 +727,7 @@ private:
     // fold shares its rule with the local session, see ElementBreakpointOps). LD rung breakpoints
     // have no element table to fold through, so they are not sent.
     void sendBreakpointsToDevice();
+    void clearAllBreakpoints();                // 统一清空全部语言页签的断点并同步调试会话/设备
     QSet<int> breakpointDocLines() const;      // 各 ST/IL 页断点 -> 全局文档行
     // enabled breakpoints of the graphic pages (FBD nodes / SFC steps and transitions) -> POU name : element key table.
     // reads the **live items on the tabs**, not m_doc: breakpoints are set via F9 right now, and at that instant syncEditorsToDoc
@@ -767,6 +777,8 @@ private:
     bool m_vplcAutoDl{false};      // auto re-download after the LA1 handshake (aligns the breakpoint map)
     QTimer* m_vplcRetry{nullptr};
     qint64 m_vplcDeadline{0};
+    QTimer* m_vplcStopTimer{nullptr};
+    qint64 m_vplcStopDeadline{0};
     QAction* m_actDownload{nullptr};
     QAction* m_actOnlineChange{nullptr};
     QList<QAction*> m_actResets;                     // 热/冷/初始值复位三条（未登录时置灰）
@@ -788,7 +800,11 @@ private:
     ProjectExplorer* m_explorer{nullptr};
     MessagePanel* m_msgs{nullptr};
     QLabel* m_pathLabel{nullptr};
+    QLabel* m_posLabel{nullptr};
+    QToolButton* m_zoomBtn{nullptr};
     QLabel* m_stateLabel{nullptr};
+    void updateStatusIndicators();
+    QString formatSymbolHoverTip(const QString& pouContext, const QString& ident) const;
 
     // 在线运行控制（控制行已并入状态栏；m_monitor 本身不在界面里）
     EtherCatMonitor* m_monitor{nullptr};
@@ -816,6 +832,13 @@ private:
     // 基础指令测试面板停靠页（右区，默认隐藏；--uitest 靠 objectName 找它）
     QDockWidget* m_biDock{nullptr};
     BasicInstrPanel* m_biPanel{nullptr};
+
+    // AI 助手嵌入式停靠页（右区，默认隐藏；首次展开时按需懒加载 WebEngine/MVAIChat）
+    QDockWidget* m_aiDock{nullptr};
+    MVAIChatPanelHost* m_aiHost{nullptr};
+    std::unique_ptr<EditorPlcToolEngine> m_aiPlcEngine;
+    void ensureAiAssistantInitialized();
+    void refreshPouFromDoc(const QString& pouName);
 
     // POU 页签表（键 = POU 名）
     std::map<QString, PouTab> m_pouTabs;
@@ -976,6 +999,12 @@ private:
     std::map<QString, LdPollSnapshot> m_ldSnapshots; // LD POU 名 -> 修改版本号 + 电路 JSON（空闲 O(1) 短路）
     QTimer m_pollTimer;
     QTimer m_stRefreshTimer;                         // ST 支持刷新 debounce（300ms 单发）
+    quint64 m_docVersion{1};                         // 文档变更版本号（驱动声明类型表缓存失效）
+    mutable quint64 m_declTypeCacheVersion{0};
+    mutable std::map<std::string, std::string> m_declTypeCache;
+    bool m_stSupportSyncedAll{false};
+    std::map<std::string, long long> m_lastDbgNumeric;
+    std::map<std::string, std::string> m_lastDbgText;
 
     // 已登记的 IO（名字 + ladder IO 类型），EtherCAT 确认后注入梯形图 IO 列表
     std::vector<std::pair<std::string, int>> m_registeredIo;

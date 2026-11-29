@@ -864,10 +864,17 @@ BOOL Dialogs::ShowOperandAssistant(const QVector<LdOperandCandidate>& entries,
     const auto syncOk = [&]() {
         QTreeWidgetItem* it = list->currentItem();
         const bool has = it != nullptr && it->data(0, kRoleIndex).isValid();
-        box->button(QDialogButtonBox::Ok)->setEnabled(has);
+        const bool typed = !search->text().trimmed().isEmpty();
+        box->button(QDialogButtonBox::Ok)->setEnabled(has || typed);
     };
     QObject::connect(list, &QTreeWidget::currentItemChanged, &dlg,
                      [&](QTreeWidgetItem*, QTreeWidgetItem*) { syncOk(); });
+    QObject::connect(search, &QLineEdit::textChanged, &dlg,
+                     [&](const QString&) { syncOk(); });
+    if(typeCombo != nullptr)
+        QObject::connect(typeCombo,
+                         QOverload<int>::of(&QComboBox::currentIndexChanged),
+                         &dlg, [&](int) { syncOk(); });
     refill(QString());
     syncOk();
 

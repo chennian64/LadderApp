@@ -377,10 +377,17 @@ bool DeviceManager::requireOk(const QString& what, const QJsonObject& reply)
     if (reply.value(QStringLiteral("ok")).toBool()) return true;
     const QString code = QString::fromLatin1(
         proto::ErrName(reply.value(QStringLiteral("code")).toInt()));
-    QMessageBox::warning(
-        this, tr("设备请求失败"),
-        tr("%1 失败\n原因：%2（%3）")
-            .arg(what, reply.value(QStringLiteral("message")).toString(), code));
+    const QString msg = tr("%1 失败\n原因：%2（%3）")
+                            .arg(what, reply.value(QStringLiteral("message")).toString(), code);
+    // 防重入：若已有模态警告框打开（如连续超时/断线回调），不叠弹第二个模态框
+    if (m_errorDialogOpen) {
+        if (m_connState != nullptr)
+            m_connState->setText(tr("%1 失败：%2").arg(what, code));
+        return false;
+    }
+    m_errorDialogOpen = true;
+    QMessageBox::warning(this, tr("设备请求失败"), msg);
+    m_errorDialogOpen = false;
     return false;
 }
 
@@ -442,10 +449,30 @@ void DeviceManager::doConnect()
     m_client.ConnectTo(host, static_cast<quint16>(m_port->value()));
 }
 
-void DeviceManager::doDisconnect() { m_client.Disconnect(); }
+void DeviceManager::resetPollBusyFlags()
+{
+    m_stateBusy = false;
+    m_varsBusy = false;
+    m_forcesBusy = false;
+    m_taskStatsBusy = false;
+    m_diagBusy = false;
+    m_traceBusy = false;
+    m_alarmsBusy = false;
+}
+
+void DeviceManager::doDisconnect()
+{
+    if (m_loginDialog != nullptr) {
+        m_loginDialog->close();
+        m_loginDialog = nullptr;
+    }
+    resetPollBusyFlags();
+    m_client.Disconnect();
+}
 
 void DeviceManager::onTransportError(const QString& msg)
 {
+    resetPollBusyFlags();
     m_connState->setText(tr("连接失败：%1").arg(msg));
     if (m_uiConnected) {
         m_pollTimer->stop();
@@ -472,16 +499,17 @@ void DeviceManager::onHello(const QJsonObject& r)
     }
     m_hello = r;
     // 设备配了用户表就必须先登录：Hello 里的 auth.users 是唯一可信的信号
-    // （不看本地设置 —— 上位机不该替设备决定它要不要鉴权）。
+    // 改为异步登录状态机，消除 QEventLoop::exec() 嵌套事件循环重入风险。
     const QJsonObject auth = r.value(QStringLiteral("auth")).toObject();
-    if (auth.value(QStringLiteral("users")).toBool() && !doLogin()) {
-        // 取消或三次失败：当作连接不成立。停在"已连接但没登录"的状态最糟 ——
-        // 界面上每页都会报"需要登录"，用户不知道该去哪登录。
-        m_connState->setText(tr("未登录，已断开"));
-        doDisconnect();
-        setConnectedUi(false);
+    if (auth.value(QStringLiteral("users")).toBool()) {
+        startAsyncLogin(0);
         return;
     }
+    finishConnected(r);
+}
+
+void DeviceManager::finishConnected(const QJsonObject& r)
+{
     setConnectedUi(true);
     m_connState->setText(tr("已连接 %1:%2")
                              .arg(m_host->text().trimmed())
@@ -548,11 +576,15 @@ void DeviceManager::onHello(const QJsonObject& r)
 void DeviceManager::pollState()
 {
     if (!m_client.IsConnected()) return;
-    QJsonObject body;
-    req(S(proto::Service::GetState), body, [this](const QJsonObject& r) {
-        if (r.value(QStringLiteral("ok")).toBool())
-            fillState(r);
-    });
+    if (!m_stateBusy) {
+        m_stateBusy = true;
+        QJsonObject body;
+        req(S(proto::Service::GetState), body, [this](const QJsonObject& r) {
+            m_stateBusy = false;
+            if (r.value(QStringLiteral("ok")).toBool())
+                fillState(r);
+        });
+    }
     refreshVars();
     // 强制页与状态页共用 1s 轮询：谁被强制、当前值是多少，一眼看是最基本的
     refreshForces();
@@ -597,9 +629,11 @@ void DeviceManager::fillState(const QJsonObject& state)
 
 void DeviceManager::refreshVars()
 {
-    if (!m_client.IsConnected()) return;
+    if (!m_client.IsConnected() || m_varsBusy) return;
+    m_varsBusy = true;
     QJsonObject body;
     req(S(proto::Service::GetVars), body, [this](const QJsonObject& r) {
+        m_varsBusy = false;
         if (!r.value(QStringLiteral("ok")).toBool()) return;
         // 状态页与强制页共用这一份快照：切进制时要从缓存重排表格，不能重新请求
         m_forceVarsJson = r.value(QStringLiteral("vars")).toObject();
@@ -612,9 +646,11 @@ void DeviceManager::refreshVars()
 
 void DeviceManager::refreshTaskStats()
 {
-    if (!m_client.IsConnected()) return;
+    if (!m_client.IsConnected() || m_taskStatsBusy) return;
+    m_taskStatsBusy = true;
     QJsonObject body;
     req(S(proto::Service::GetTaskStats), body, [this](const QJsonObject& r) {
+        m_taskStatsBusy = false;
         if (r.value(QStringLiteral("ok")).toBool()) fillTaskStatsRows(r);
     });
 }
@@ -782,7 +818,8 @@ QWidget* DeviceManager::buildForcePage()
 
 void DeviceManager::refreshForces()
 {
-    if (!m_client.IsConnected()) return;
+    if (!m_client.IsConnected() || m_forcesBusy) return;
+    m_forcesBusy = true;
     // 两个请求：GetForces（谁被强制 + 权威显示文本）+ GetVars（全部变量的当前值）。
     // 嵌套发而不是串两轮 DeviceManager::refresh()：这页的数据只在"打开/操作时"
     // 才要，1s 轮询也走这条，两次请求的间隔对操作者无感。
@@ -797,6 +834,7 @@ void DeviceManager::refreshForces()
         }
         m_forceMap = map;
         req(S(proto::Service::GetVars), {}, [this](const QJsonObject& r2) {
+            m_forcesBusy = false;
             m_forceVarsJson = r2.value(QStringLiteral("ok")).toBool()
                                   ? r2.value(QStringLiteral("vars")).toObject()
                                   : QJsonObject();
@@ -2356,6 +2394,8 @@ void DeviceManager::refreshDiag()
         m_diagHint->setText(tr("未连接设备：先在「通信设置」页连接 runtime"));
         return;
     }
+    if (m_diagBusy) return;
+    m_diagBusy = true;
     QJsonObject body;
     // max=0 = 不限（诊断缓冲区自身有 500 条上限）。这里**不**让服务端按严重性筛：
     // 按钮上的条数要能显示"被点掉那一档还有多少条"，筛在渲染时做。
@@ -2363,6 +2403,7 @@ void DeviceManager::refreshDiag()
     body[QStringLiteral("unackedOnly")] =
         m_diagUnackedOnly != nullptr && m_diagUnackedOnly->isChecked();
     req(S(proto::Service::GetDiag), body, [this](const QJsonObject& r) {
+        m_diagBusy = false;
         if (!r.value(QStringLiteral("ok")).toBool()) return;
         m_diagEntries = FinalizeMessageTexts(
             r.value(QStringLiteral("entries")).toArray());
@@ -3618,6 +3659,8 @@ void DeviceManager::sendTraceAction(const QString& action)
 void DeviceManager::refreshTrace(bool syncConfig)
 {
     if (!m_client.IsConnected()) return;
+    if (m_traceBusy && !syncConfig) return;
+    m_traceBusy = true;
     QJsonObject body;
     // 只拉最近 2000 点：曲线区宽不到 1000 像素，再多点也看不出差别；而每秒把一份
     // 几万点的快照从设备拷过来，那份拷贝是在**扫描锁内**做的，会拖住控制周期。
@@ -3625,6 +3668,7 @@ void DeviceManager::refreshTrace(bool syncConfig)
     body[QStringLiteral("max")] = 2000;
     body[QStringLiteral("name")] = m_traceObject->currentText();
     req(S(proto::Service::GetTrace), body, [this, syncConfig](const QJsonObject& r) {
+        m_traceBusy = false;
         if (r.value(QStringLiteral("ok")).toBool()) fillTrace(r, syncConfig);
     });
 }
@@ -3699,10 +3743,7 @@ void DeviceManager::fillTrace(const QJsonObject& r, bool syncConfig)
             cols[c].append(v.isNull() || v.isUndefined() ? std::nan("") : v.toDouble());
         }
     }
-    m_traceChart->SetSeries(vars, cols, times);
-    // 触发点标记：triggerCycle 是基周期号，横轴是 uptime —— 从同一帧的点里找第一个
-    // cycle >= 触发周期的点（抽点可能跳过触发那一拍，不能要求相等）。触发点已经
-    // 滚出窗口时不猜（triggerUs 保持 -1，曲线不画标记）。
+    // 触发点标记：先算出 triggerUs，再与序列合并为一次 SetSeriesWithTrigger（单次重绘）
     qint64 triggerUs = -1;
     if (trig) {
         const double triggerCycle = r.value(QStringLiteral("triggerCycle")).toDouble();
@@ -3717,43 +3758,52 @@ void DeviceManager::fillTrace(const QJsonObject& r, bool syncConfig)
             }
         }
     }
-    m_traceChart->SetTriggerTime(triggerUs, triggerUs >= 0);
+    m_traceChart->SetSeriesWithTrigger(vars, cols, times, triggerUs, triggerUs >= 0);
     // The window of samples is replaced on every poll; the cursors keep their instant but
     // their indices (and therefore the readout) may have shifted.
     refreshTraceCursorReadout();
 
-    // 表格：只铺最近 200 点。一屏看不了一千行，全铺进去只会让每秒一次的重排变卡。
+    // 表格：只铺最近 200 点。复用已有 QTableWidgetItem 并包裹 setUpdatesEnabled(false/true)
     constexpr int kMaxRows = 200;
     QStringList headers{tr("采样序号"), tr("时间(ms)")};
     for (const auto& n : vars) headers << n;
-    m_traceTable->setColumnCount(headers.size());
-    m_traceTable->setHorizontalHeaderLabels(headers);
+    m_traceTable->setUpdatesEnabled(false);
+    if (m_traceTableHeaders != headers || m_traceTable->columnCount() != headers.size()) {
+        m_traceTable->setColumnCount(headers.size());
+        m_traceTable->setHorizontalHeaderLabels(headers);
+        m_traceTableHeaders = headers;
+    }
 
     const int total = pts.size();
     const int first = total > kMaxRows ? total - kMaxRows : 0;
     const int rows = total - first;
-    m_traceTable->setRowCount(rows);
+    if (m_traceTable->rowCount() != rows)
+        m_traceTable->setRowCount(rows);
     auto valText = [](const QJsonValue& v) -> QString {
         if (v.isNull() || v.isUndefined()) return QStringLiteral("—");
         return TraceValueText(v.toDouble());
     };
+    auto setCell = [this](int rIdx, int cIdx, const QString& text) {
+        if (QTableWidgetItem* it = m_traceTable->item(rIdx, cIdx)) {
+            if (it->text() != text) it->setText(text);
+        } else {
+            m_traceTable->setItem(rIdx, cIdx, new QTableWidgetItem(text));
+        }
+    };
     for (int i = 0; i < rows; ++i) {
         const QJsonObject p = pts[first + i].toObject();
         const QJsonArray vals = p.value(QStringLiteral("values")).toArray();
-        m_traceTable->setItem(
-            i, 0,
-            new QTableWidgetItem(QString::number(
-                static_cast<qlonglong>(p.value(QStringLiteral("cycle")).toDouble()))));
-        m_traceTable->setItem(
-            i, 1,
-            new QTableWidgetItem(QString::number(
-                p.value(QStringLiteral("uptimeUs")).toDouble() / 1000.0, 'f', 1)));
+        setCell(i, 0, QString::number(
+            static_cast<qlonglong>(p.value(QStringLiteral("cycle")).toDouble())));
+        setCell(i, 1, QString::number(
+            p.value(QStringLiteral("uptimeUs")).toDouble() / 1000.0, 'f', 1));
         for (int c = 0; c < vars.size(); ++c) {
             const QJsonValue v = c < vals.size() ? vals[c] : QJsonValue();
-            m_traceTable->setItem(i, 2 + c, new QTableWidgetItem(valText(v)));
+            setCell(i, 2 + c, valText(v));
         }
     }
-        // 记录中跟随最新一行（与日志页同口径）；停止后保持用户自己的滚动位置
+    m_traceTable->setUpdatesEnabled(true);
+    // 记录中跟随最新一行（与日志页同口径）；停止后保持用户自己的滚动位置
     if (armed && rows > 0) m_traceTable->scrollToBottom();
 }
 
@@ -3946,7 +3996,8 @@ QWidget* DeviceManager::buildAlarmsPage()
 
 void DeviceManager::refreshAlarms()
 {
-    if (!m_client.IsConnected()) return;
+    if (!m_client.IsConnected() || m_alarmsBusy) return;
+    m_alarmsBusy = true;
     QJsonObject body;
     body[QStringLiteral("maxEvents")] = 200;
     if (m_alarmLanguage != nullptr) {
@@ -3954,6 +4005,7 @@ void DeviceManager::refreshAlarms()
         if (!lang.isEmpty()) body[QStringLiteral("lang")] = lang;
     }
     req(S(proto::Service::GetAlarms), body, [this](const QJsonObject& r) {
+        m_alarmsBusy = false;
         if (r.value(QStringLiteral("ok")).toBool()) fillAlarms(r);
     });
 }
@@ -5201,59 +5253,129 @@ void DeviceManager::updateLoginLabel()
                               : tr("已登录：%1（组 %2）").arg(m_loginUser, m_loginGroup));
 }
 
-bool DeviceManager::doLogin()
+void DeviceManager::startAsyncLogin(int attempt)
 {
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        QDialog dlg(this);
-        dlg.setWindowTitle(tr("登录设备"));
-        auto* form = new QFormLayout;
-        auto* user = new QLineEdit(&dlg);
-        auto* pass = new QLineEdit(&dlg);
-        pass->setEchoMode(QLineEdit::Password);
-        form->addRow(tr("用户名"), user);
-        form->addRow(tr("口令"), pass);
-        auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-        connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-        connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-        auto* lay = new QVBoxLayout(&dlg);
-        lay->addLayout(form);
-        lay->addWidget(bb);
-        dlg.resize(360, 150);
-        if (dlg.exec() != QDialog::Accepted) return false;
-        if (user->text().trimmed().isEmpty()) continue;
-
-        // 堆上共享状态 + QPointer 守卫：即使等待期间窗口/页签被销毁也不产生悬空栈引用 UAF
-        struct LoginWait {
-            QJsonObject reply;
-            QPointer<QEventLoop> loop;
-        };
-        auto waitState = std::make_shared<LoginWait>();
-        QEventLoop loop;
-        waitState->loop = &loop;
-        QPointer<DeviceManager> self(this);
-        connect(this, &QObject::destroyed, &loop, &QEventLoop::quit);
-        m_client.Request(S(proto::Service::Login),
-                         QJsonObject{{QStringLiteral("user"), user->text().trimmed()},
-                                     {QStringLiteral("password"), pass->text()}},
-                         [waitState](const QJsonObject& r) {
-                             waitState->reply = r;
-                             if (waitState->loop != nullptr) waitState->loop->quit();
-                         },
-                         5000);
-        loop.exec();
-        if (self == nullptr) return false;
-        const QJsonObject& reply = waitState->reply;
-        if (reply.value(QStringLiteral("ok")).toBool()) {
-            m_client.SetSessionToken(reply.value(QStringLiteral("token")).toString());
-            m_loginUser = reply.value(QStringLiteral("user")).toString();
-            m_loginGroup = reply.value(QStringLiteral("group")).toString();
-            return true;
-        }
-        QMessageBox::warning(this, tr("登录设备"),
-                             reply.value(QStringLiteral("message"))
-                                 .toString(tr("登录失败")));
+    if (attempt >= 3) {
+        m_connState->setText(tr("未登录，已断开"));
+        doDisconnect();
+        setConnectedUi(false);
+        return;
     }
-    return false;
+    if (m_loginDialog != nullptr) {
+        m_loginDialog->close();
+        m_loginDialog = nullptr;
+    }
+
+    auto* dlg = new QDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowModality(Qt::WindowModal);
+    dlg->setWindowTitle(tr("登录设备"));
+    m_loginDialog = dlg;
+
+    auto* form = new QFormLayout;
+    auto* user = new QLineEdit(dlg);
+    auto* pass = new QLineEdit(dlg);
+    pass->setEchoMode(QLineEdit::Password);
+    form->addRow(tr("用户名"), user);
+    form->addRow(tr("口令"), pass);
+
+    auto* statusLbl = new QLabel(dlg);
+    statusLbl->setWordWrap(true);
+    statusLbl->setStyleSheet(QStringLiteral("color:#d9534f;"));
+    statusLbl->hide();
+
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dlg);
+    QPushButton* okBtn = bb->button(QDialogButtonBox::Ok);
+    auto* lay = new QVBoxLayout(dlg);
+    lay->addLayout(form);
+    lay->addWidget(statusLbl);
+    lay->addWidget(bb);
+    dlg->resize(360, 170);
+
+    struct LoginState {
+        int attempts = 0;
+        bool inFlight = false;
+        bool succeeded = false;
+    };
+    auto st = std::make_shared<LoginState>();
+    st->attempts = attempt;
+
+    auto* timeoutTimer = new QTimer(dlg);
+    timeoutTimer->setSingleShot(true);
+    timeoutTimer->setInterval(5000);
+
+    QPointer<DeviceManager> self(this);
+    QPointer<QDialog> dlgPtr(dlg);
+
+    auto handleFailure = [self, dlgPtr, okBtn, statusLbl, st](const QString& reason) {
+        if (self == nullptr || dlgPtr == nullptr) return;
+        st->inFlight = false;
+        st->attempts += 1;
+        if (st->attempts >= 3) {
+            dlgPtr->reject();
+            return;
+        }
+        if (okBtn != nullptr) okBtn->setEnabled(true);
+        statusLbl->setText(tr("%1（剩余 %2 次尝试）").arg(reason).arg(3 - st->attempts));
+        statusLbl->show();
+    };
+
+    connect(timeoutTimer, &QTimer::timeout, dlg, [st, handleFailure]() {
+        if (!st->inFlight) return;
+        handleFailure(tr("登录请求超时"));
+    });
+
+    connect(bb, &QDialogButtonBox::accepted, dlg,
+            [self, dlgPtr, user, pass, okBtn, statusLbl, timeoutTimer, st, handleFailure]() {
+                if (self == nullptr || dlgPtr == nullptr || st->inFlight) return;
+                const QString u = user->text().trimmed();
+                if (u.isEmpty()) {
+                    statusLbl->setText(tr("请输入用户名"));
+                    statusLbl->show();
+                    return;
+                }
+                st->inFlight = true;
+                if (okBtn != nullptr) okBtn->setEnabled(false);
+                statusLbl->setText(tr("正在登录…"));
+                statusLbl->show();
+                timeoutTimer->start();
+
+                self->m_client.Request(
+                    S(proto::Service::Login),
+                    QJsonObject{{QStringLiteral("user"), u},
+                                {QStringLiteral("password"), pass->text()}},
+                    [self, dlgPtr, timeoutTimer, st, handleFailure](const QJsonObject& reply) {
+                        if (self == nullptr || dlgPtr == nullptr || !st->inFlight) return;
+                        timeoutTimer->stop();
+                        if (reply.value(QStringLiteral("ok")).toBool()) {
+                            st->inFlight = false;
+                            st->succeeded = true;
+                            self->m_client.SetSessionToken(
+                                reply.value(QStringLiteral("token")).toString());
+                            self->m_loginUser = reply.value(QStringLiteral("user")).toString();
+                            self->m_loginGroup = reply.value(QStringLiteral("group")).toString();
+                            dlgPtr->accept();
+                            self->finishConnected(self->m_hello);
+                            return;
+                        }
+                        handleFailure(reply.value(QStringLiteral("message"))
+                                          .toString(tr("登录失败")));
+                    },
+                    5000);
+            });
+
+    connect(bb, &QDialogButtonBox::rejected, dlg, &QDialog::reject);
+    connect(dlg, &QDialog::finished, this, [self, st](int) {
+        if (self == nullptr) return;
+        self->m_loginDialog = nullptr;
+        if (!st->succeeded) {
+            self->m_connState->setText(tr("未登录，已断开"));
+            self->doDisconnect();
+            self->setConnectedUi(false);
+        }
+    });
+
+    dlg->open();
 }
 
 void DeviceManager::readUsers(bool warn)

@@ -148,7 +148,11 @@ void Dialogs::ShowConfDialog(void)
     ConfGrid = new QGridLayout(ConfDialog);
     MakeControls();
     char buf[16];
-    sprintf(buf, "%.1f", (Prog.cycleTime));
+    // cycleTime 的内部口径是**微秒**（见 intcode.cpp 的 TimerPeriod 与 export.cpp
+    // 的 cycleUs），这个对话框的标签写的是毫秒：显示 ÷1000、写回 ×1000。
+    // 旧实现两边都按毫秒裸存，确认一次 10 ms 就把字段改成 10 µs，定时器拍数
+    // 与仿真节拍各错 1000 倍。
+    sprintf(buf, "%.3f", Prog.cycleTime / 1000.0);
     CycleTextbox->setText(buf);
 
     sprintf(buf, "%.6f", Prog.mcuClock / 1e6);
@@ -162,11 +166,14 @@ void Dialogs::ShowConfDialog(void)
         case QDialog::Accepted:
         {
             char buf[16];
-            strncpy(buf, CycleTextbox->text().toStdString().c_str(),16);
-            Prog.cycleTime = static_cast<int>(atof(buf) + 0.5);
-            if(Prog.cycleTime == 0) {
+            bool cycleOk = false;
+            const double cycleMs = CycleTextbox->text().toDouble(&cycleOk);
+            if(!cycleOk || cycleMs <= 0.0) {
                 LdUtil::Error(Lang::Tr("Zero cycle time not valid; resetting to 10 ms."));
-                Prog.cycleTime = 10;
+                Prog.cycleTime = 10000;   // 10 ms，单位 µs
+            } else {
+                Prog.cycleTime = static_cast<int>(cycleMs * 1000.0 + 0.5);
+                if(Prog.cycleTime <= 0) Prog.cycleTime = 10000;
             }
 
             strncpy(buf, CrystalTextbox->text().toStdString().c_str(),16);

@@ -10,14 +10,19 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDragEnterEvent>
+#include <QDragLeaveEvent>   // 拖放受理判据：投递后收尾（停自动滚屏定时器）
+#include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QFile>
 #include <QGraphicsView>
+#include <QGraphicsSceneMouseEvent>   // FBD 连线手势自检：press/release 直接投递
+#include <QHeaderView>
 #include <QImage>
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
@@ -33,6 +38,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QTranslator>
 #include <QTreeWidget>
 #include <QVector>
@@ -56,6 +62,7 @@
 #include "StHighlighter.h"
 #include "StPouEditor.h"   // 接口/普通 POU 的 ST 分栏编辑器往返（case 5t）
 #include "ToolboxWidget.h"
+#include "VarTableWidget.h"
 #include "VisualizationDialog.h"   // 多页编辑：切页判据（批 AJ）
 #include "AlarmConfigDialog.h"     // 报警类表：内建三档/改类写回/删被引用的类拒绝（批 AM）
 #include "AlarmTextListDialog.h"   // 文本列表：按报警名补行 + 多语言列（批 AT）
@@ -407,6 +414,45 @@ int RunSelfTest(const QString& samplePath)
     //     两者此前只能靠人眼在界面上看；这里在同一个 MainControl 上做无界面校验
     //     —— 事件直接投递，不需要 show()，因此能进 --selftest 快跑。
     if (DrawWidget* dw = mc.findChild<DrawWidget*>()) {
+        // 拖放受理判据一致（批 BW）：dragMove 与 dropEvent 说同一句话。以前
+        // dragMove 对画布外/表头/⛔落点仍 acceptProposedAction —— 光标显示"能放"，
+        // 松手什么都不发生。
+        {
+            dw->grab();   // 命中表是落笔的副产物：先画一趟，矩阵才有内容
+            auto& dmMove = mc.GetCircuit()->GetDisplayMatrix();
+            // 正例取"所有元件格下方那一行"：离任何元件都远，插入点探测不命中，
+            // 于是走落格预览（dropEvent 也会受理）。元件旁边的空格不算 —— 探测
+            // 半径会把邻近格判成 ⛔，那条路两边都会拒，不能当正例。
+            int maxGy = -1;
+            for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy)
+                for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx)
+                    if (dmMove[gx][gy] != nullptr && gy > maxGy) maxGy = gy;
+            const int cellH = POS_HEIGHT * FONT_HEIGHT;
+            const int vpx = X_PADDING + POS_WIDTH * FONT_WIDTH / 2;
+            int vpy = Y_PADDING + (maxGy + 2) * cellH + cellH / 2;
+            if (vpy > dw->height() - 3) vpy = dw->height() - 3;
+            if (maxGy < 0 || vpy <= Y_PADDING) {
+                fail("拖放受理自检：显示矩阵为空或画布高度不够（无法取正例落点）");
+            } else {
+                QMimeData mime;
+                mime.setData(QStringLiteral("application/x-LadderApp-ld-insn"),
+                             QByteArrayLiteral("ld:21"));   // 常开触点
+                QDragMoveEvent inCanvas(QPoint(vpx, vpy), Qt::CopyAction, &mime,
+                                        Qt::LeftButton, Qt::NoModifier);
+                dw->dragMoveEvent(&inCanvas);
+                QDragMoveEvent outCanvas(QPoint(-5, -5), Qt::CopyAction, &mime,
+                                         Qt::LeftButton, Qt::NoModifier);
+                dw->dragMoveEvent(&outCanvas);
+                QDragLeaveEvent leave;
+                dw->dragLeaveEvent(&leave);   // 停掉拖放期间的自动滚屏定时器
+                if (!inCanvas.isAccepted())
+                    fail("拖放受理自检：画布空白处的 dragMove 被拒（dropEvent 会受理）");
+                else if (outCanvas.isAccepted())
+                    fail("拖放受理自检：画布外的 dragMove 被受理（dropEvent 会拒 —— 光标误导）");
+                else
+                    std::fprintf(stderr, "selftest: 拖放受理判据一致（画布外拒 / 画布中受理）OK\n");
+            }
+        }
         PlcProgram* plc = mc.GetProg();
         // 断言用"全程序元件总数"，且**必须递归**：拖到元件的上/下方会把该元件
         // 包进一个新的并联组（AddLeafWorker 的 ABOVE/BELOW 分支），只数梯级顶层
@@ -499,6 +545,63 @@ int RunSelfTest(const QString& samplePath)
                      std::to_string(totalLeaves()) + "）");
             else
                 std::fprintf(stderr, "selftest: 经典风格拖放插入 OK\n");
+        }
+
+        // (a3) F7 在线更改外圈：diff 的失效判据必须跟着**内容**走。
+        //      LayoutEpoch 刻意不含内容版本（逐梯级布局缓存要它稳定），所以只拿
+        //      纪元判的话，改完元件名再画也不重算 —— 四色外圈永远停在进监视那一帧。
+        //      这里直接调计算入口（不上屏也能跑）：内容一变，diff 必须重新打分。
+        {
+            PlcProgram* p7 = mc.GetProg();
+            // 递归 lambda 不能 auto 自引用（C7746）：先声明 std::function 再赋值
+            std::function<void(int, void*, ElemLeaf*&)> walkLeaf7;
+            walkLeaf7 = [&](int which, void* any, ElemLeaf*& out) {
+                if (out != nullptr) return;
+                if (which == ELEM_SERIES_SUBCKT) {
+                    auto* s = static_cast<ElemSubcktSeries*>(any);
+                    for (int k = 0; k < s->count && out == nullptr; ++k)
+                        walkLeaf7(s->contents[k].which, s->contents[k].d.any, out);
+                } else if (which == ELEM_PARALLEL_SUBCKT) {
+                    auto* p = static_cast<ElemSubcktParallel*>(any);
+                    for (int k = 0; k < p->count && out == nullptr; ++k)
+                        walkLeaf7(p->contents[k].which, p->contents[k].d.any, out);
+                } else if (which == ELEM_CONTACTS) {
+                    out = static_cast<ElemLeaf*>(any);
+                }
+            };
+            ElemLeaf* c7 = nullptr;
+            for (int i = 0; i < p7->numRungs && c7 == nullptr; ++i)
+                if (p7->rungs[i] != nullptr)
+                    walkLeaf7(ELEM_SERIES_SUBCKT, p7->rungs[i], c7);
+            if (c7 == nullptr) {
+                fail("F7 自检：模型里找不到触点（样例工程为空？）");
+            } else {
+                mc.SetMonitorMode(true);
+                dw->MarkContentDirty();
+                dw->RefreshOnlineDiff();               // 第一次：拍基线
+                const bool baseReady = dw->m_onlineBaseValid && dw->m_onlineDiff.empty();
+                char oldName7[MAX_NAME_LEN];
+                std::strcpy(oldName7, c7->d.contacts.name);
+                std::strcpy(c7->d.contacts.name, "Z");
+                dw->MarkContentDirty();               // ← 判据就在这一行之后
+                dw->RefreshOnlineDiff();
+                bool sawChanged = false;
+                for (const auto& it : dw->m_onlineDiff)
+                    if (it.state == 3) sawChanged = true;
+                std::strcpy(c7->d.contacts.name, oldName7);
+                mc.SetMonitorMode(false);
+                dw->MarkContentDirty();
+                dw->RefreshOnlineDiff();               // 离开监视：基线必须收起
+                const bool cleaned = !dw->m_onlineBaseValid && dw->m_onlineDiff.empty();
+                if (!baseReady)
+                    fail("F7 自检：进监视第一帧没有拍下基线");
+                else if (!sawChanged)
+                    fail("F7 自检：改完元件名后 diff 没重算（内容变、纪元没变就早退了）");
+                else if (!cleaned)
+                    fail("F7 自检：退出监视后基线/外圈没收起");
+                else
+                    std::fprintf(stderr, "selftest: F7 在线更改外圈随内容重算 OK\n");
+            }
         }
 
         // (a5) 执行块（EXEC）：盒内 ST 预览的**行数/框高/框宽必须同源**。
@@ -818,6 +921,51 @@ int RunSelfTest(const QString& samplePath)
                 else
                     std::fprintf(stderr, "selftest: 文字单元双击开编 OK\n");
             }
+        }
+
+        // (a8) LD 查找的推进游标：正向回绕与反向回绕都必须落到"另一侧"的命中上。
+        //      旧实现每个梯级只走一遍 —— 游标所在梯级回绕回来就再也进不去，正向
+        //      漏掉"游标之前"的命中，反向反而先看游标之后（看起来像"上一个"没动）。
+        {
+            static ElemLeaf fc[2];
+            static ElemSubcktSeries fs[2];
+            static PlcProgram fplc;
+            static Circuit fcir(&fplc);
+            std::memset(fc, 0, sizeof fc);
+            std::memset(fs, 0, sizeof fs);
+            std::strcpy(fc[0].d.contacts.name, "X1");
+            std::strcpy(fc[1].d.contacts.name, "X12");
+            for (int i = 0; i < 2; i++) {
+                fs[i].count = 1;
+                fs[i].contents[0].which = ELEM_CONTACTS;
+                fs[i].contents[0].d.leaf = &fc[i];
+                fplc.rungs[i] = &fs[i];
+            }
+            fplc.numRungs = 2;
+            QJsonObject fjson;
+            fcir.SaveProjectToBuffer(fjson);
+            fplc.numRungs = 0;
+            for (int i = 0; i < 2; i++) fplc.rungs[i] = nullptr;
+            int r = -1, gx = -1, gy = -1;
+            const bool loaded = fcir.LoadProjectFromBuffer(fjson) == TRUEQ;
+            auto findAt = [&](bool fwd) {
+                return fcir.FindOperandFrom(QStringLiteral("X1"), false, false, false,
+                                            0, fwd, &r, &gx, &gy);
+            };
+            const bool f1 = loaded && findAt(true) && r == 0;
+            const bool f2 = findAt(true) && r == 1;
+            const bool f3 = findAt(true) && r == 0;      // 正向回绕
+            const bool b1 = findAt(false) && r == 0;     // 换方向：先回到本端
+            const bool b2 = findAt(false) && r == 1;     // 反向回绕
+            fcir.FreeEntireProgram();
+            if (!loaded)
+                fail("查找游标自检：两级夹具梯级装载失败");
+            else if (!(f1 && f2 && f3))
+                fail("查找游标自检：正向没有走完 0 -> 1 -> 回绕 0");
+            else if (!(b1 && b2))
+                fail("查找游标自检：反向回绕没落到 rung1（游标梯级回绕后丢命中）");
+            else
+                std::fprintf(stderr, "selftest: 查找游标正向/反向回绕 OK\n");
         }
 
         // (a4) 打印分幅的坐标保留区（CODESYS PrintAvoidElementsCut 的 LD 面）：
@@ -2361,6 +2509,143 @@ int RunSelfTest(const QString& samplePath)
             if (!sawOrtho)
                 fail("FBD ortho routing did not reshape the edge path");
             scene.SetOrthoRouting(false);
+        }
+
+        // 5c1b. 在线刷新判等：调试态 30ms 一拍推值，值没变时画布不该重绘、连线不该重算。
+        // FBD 的 setLive 返回"真的变了"，setLiveValues 只在它返回 true 时才重置图元缓存。
+        {
+            ladderapp::FbdGraph lg;
+            ladderapp::FbdNode lv;
+            lv.id = "lv"; lv.kind = "var"; lv.label = "LV";
+            lg.nodes.push_back(lv);
+            FbdScene liveScene;
+            liveScene.LoadGraph(lg);
+            auto* vi = dynamic_cast<FbdVarItem*>(liveScene.itemById(QStringLiteral("lv")));
+            if (vi == nullptr) {
+                fail("FBD 在线判等: var 图元没建出来");
+            } else {
+                if (!vi->setLive(QStringLiteral("TRUE")))
+                    fail("FBD 在线判等: 首次写入应算变化");
+                if (vi->setLive(QStringLiteral("TRUE")))
+                    fail("FBD 在线判等: 同值重推不该算变化");
+                // 同值整轮推送不能把缓存打掉（打掉 = 每个图元都重画一遍）
+                vi->setCacheMode(QGraphicsItem::NoCache);
+                liveScene.setLiveValues({{"lv", "TRUE"}});
+                if (vi->cacheMode() != QGraphicsItem::NoCache)
+                    fail("FBD 在线判等: 同值推送重置了图元缓存");
+                liveScene.setLiveValues({{"lv", "FALSE"}});
+                if (vi->cacheMode() == QGraphicsItem::NoCache)
+                    fail("FBD 在线判等: 值变了却没重置缓存");
+            }
+        }
+        // SFC 同一约定：setLive / setLiveTime 返回"真的变了"，场景不再整幅 update()。
+        {
+            ladderapp::SfcChart lc;
+            ladderapp::SfcStep ls;
+            ls.id = "s0"; ls.name = "Step0"; ls.initial = true;
+            lc.steps.push_back(ls);
+            SfcScene liveScene;
+            liveScene.LoadChart(lc);
+            auto* si = liveScene.stepById(QStringLiteral("s0"));
+            if (si == nullptr) {
+                fail("SFC 在线判等: 步图元没建出来");
+            } else {
+                if (!si->setLive(true))
+                    fail("SFC 在线判等: 首次点亮应算变化");
+                if (si->setLive(true))
+                    fail("SFC 在线判等: 同步重推不该算变化");
+                if (!si->setLive(false))
+                    fail("SFC 在线判等: 熄灭应算变化");
+                if (!si->setLiveTime(QStringLiteral("1.5s")))
+                    fail("SFC 在线判等: 首次时间应算变化");
+                if (si->setLiveTime(QStringLiteral("1.5s")))
+                    fail("SFC 在线判等: 同值时间重推不该算变化");
+            }
+        }
+
+        // 5c1c. 连线落到已占用输入脚要说话（§69.5）：一个输入脚只允许一条线是语义，
+        // 但"线消失且无提示"会被当成拖拽坏了。这里直接投递 press/release 走真实手势路径。
+        {
+            ladderapp::FbdGraph cg;
+            ladderapp::FbdNode ca; ca.id = "ca"; ca.kind = "var"; ca.label = "A"; ca.x = 0; ca.y = 0;
+            ladderapp::FbdNode cb; cb.id = "cb"; cb.kind = "var"; cb.label = "B"; cb.x = 0; cb.y = 160;
+            ladderapp::FbdNode ck; ck.id = "ck"; ck.kind = "block"; ck.blockType = "AND";
+            ck.x = 300; ck.y = 0;
+            cg.nodes = {ca, cb, ck};
+            ladderapp::FbdEdge ce; ce.from = "ca"; ce.fromPin = 0; ce.to = "ck"; ce.toPin = 0;
+            cg.edges = {ce};
+            FbdScene cs;
+            cs.LoadGraph(cg);
+            auto* src = cs.itemById(QStringLiteral("cb"));
+            auto* dst = cs.itemById(QStringLiteral("ck"));
+            if (src == nullptr || dst == nullptr) {
+                fail("FBD 连线提示: 图元没建全");
+            } else {
+                int notes = 0;
+                QObject::connect(&cs, &FbdScene::noteMessage,
+                                 [&notes](const QString&) { ++notes; });
+                // 引脚点内缩 3px：boundingRect 边界是半开区间，精确踩在 right()/left()
+                // 上时 items() 可能不命中；HitPin 的容差是 9px，内缩不影响判定。
+                const QPointF from = src->pos() + src->PinPos(true, 0) + QPointF(-3, 0);
+                const QPointF to = dst->pos() + dst->PinPos(false, 0) + QPointF(3, 0);
+                QGraphicsSceneMouseEvent press(QEvent::GraphicsSceneMousePress);
+                press.setScenePos(from);
+                press.setPos(from);
+                press.setButton(Qt::LeftButton);
+                press.setButtons(Qt::LeftButton);
+                press.setButtonDownScenePos(Qt::LeftButton, from);
+                QCoreApplication::sendEvent(&cs, &press);
+                QGraphicsSceneMouseEvent rel(QEvent::GraphicsSceneMouseRelease);
+                rel.setScenePos(to);
+                rel.setPos(to);
+                rel.setButton(Qt::LeftButton);
+                rel.setButtons(Qt::NoButton);
+                rel.setButtonDownScenePos(Qt::LeftButton, from);
+                QCoreApplication::sendEvent(&cs, &rel);
+                if (notes != 1)
+                    fail("FBD 连线落到已占用输入脚没有提示");
+            }
+        }
+
+        // 5c1d. SFC 拖放预览与落点同一判据（§69.5）：汇合转换旁不插步、空步旁不加腿。
+        {
+            ladderapp::SfcChart dc;
+            ladderapp::SfcStep d0; d0.id = "s0"; d0.name = "D0"; d0.initial = true;
+            d0.x = 0; d0.y = 0;
+            ladderapp::SfcStep d1; d1.id = "s1"; d1.name = "D1"; d1.x = 200; d1.y = 0;
+            ladderapp::SfcStep d2; d2.id = "s2"; d2.name = "D2"; d2.x = 200; d2.y = 300;
+            ladderapp::SfcTransition dt; dt.id = "t0"; dt.from = {"s0"}; dt.to = {"s1"};
+            // 分叉转换（一个源、两条腿）：插步时没法猜往哪条腿插 —— 预览必须拒绝。
+            // 汇合转换（多源、单目标）相反是成立的（插在目标步之前），别一起拒了。
+            ladderapp::SfcTransition dm; dm.id = "tm"; dm.from = {"s0"}; dm.to = {"s1", "s2"};
+            dc.steps = {d0, d1, d2};
+            dc.transitions = {dt, dm};
+            SfcScene ds;
+            ds.LoadChart(dc);
+            auto* st = ds.transById(QStringLiteral("t0"));
+            auto* mt = ds.transById(QStringLiteral("tm"));
+            auto* s0 = ds.stepById(QStringLiteral("s0"));
+            auto* s1 = ds.stepById(QStringLiteral("s1"));
+            if (st == nullptr || mt == nullptr || s0 == nullptr || s1 == nullptr) {
+                fail("SFC 拖放判据: 图元没建全");
+            } else {
+                if (!ds.CanDropStep(st->pos()))
+                    fail("SFC 拖放判据: 单目标转换旁应当能插步");
+                if (ds.CanDropStep(mt->pos()))
+                    fail("SFC 拖放判据: 分叉转换旁不该接受插步");
+                if (!ds.CanDropStep(QPointF(1200, 1200)))
+                    fail("SFC 拖放判据: 空白处应当能放孤立步");
+                if (!ds.CanDropBranch(s0->pos()))
+                    fail("SFC 拖放判据: 有单入单出出边的步应当能加腿");
+                if (ds.CanDropBranch(s1->pos()))
+                    fail("SFC 拖放判据: 没有出边的步不该接受加腿");
+                if (ds.CanDropBranch(QPointF(1200, 1200)))
+                    fail("SFC 拖放判据: 空白处不该接受加腿");
+                ds.SetLocked(true);
+                if (ds.CanDropStep(QPointF(1200, 1200)) || ds.CanDropBranch(s0->pos()))
+                    fail("SFC 拖放判据: 在线只读时不该接受任何落点");
+                ds.SetLocked(false);
+            }
         }
 
         // 5c2. Extensible-input family parity: the FBD block family and the LD box rule must name the
@@ -6816,6 +7101,326 @@ int RunSelfTest(const QString& samplePath)
         }
         if (failures == before)
             std::fprintf(stderr, "selftest: P0-1/P0-4b/P0-6 成员重命名/转到定义/页签MRU OK\n");
+    }
+
+    // ---- P1-A 速赢批回归自检（P1-1 状态栏坐标缩放 / P1-2 变量表过滤与复制 / P1-3 ST 括号同词悬停）----
+    // P1-2) VarTableWidget：列宽可拖拽 + 顶部搜索过滤/Esc清空 + Ctrl+D 复制行自动递增尾号 + 监控态锁复制
+    {
+        const int before = failures;
+        VarTableWidget vt(false, nullptr, /*stMode=*/true);
+        auto* tbl = vt.findChild<QTableWidget*>();
+        auto* filt = vt.findChild<QLineEdit*>(QStringLiteral("varFilterEdit"));
+        if (tbl == nullptr || filt == nullptr) {
+            fail("P1-2: VarTableWidget 缺少表格或过滤输入框");
+        } else {
+            QHeaderView* hdr = tbl->horizontalHeader();
+            if (hdr->sectionResizeMode(1) != QHeaderView::Stretch)
+                fail("P1-2: 名称列未保持 Stretch");
+            if (hdr->sectionResizeMode(3) != QHeaderView::Interactive ||
+                hdr->sectionResizeMode(10) != QHeaderView::Interactive)
+                fail("P1-2: 类型/注释列未开启 Interactive 拖拽调宽");
+            if (hdr->sectionResizeMode(7) != QHeaderView::Fixed ||
+                hdr->sectionResizeMode(8) != QHeaderView::Fixed)
+                fail("P1-2: 保持/常量勾选列应保持 Fixed");
+
+            ladderapp::VarDecl v1; v1.name = "Sensor1"; v1.cls = "VAR"; v1.type = "BOOL"; v1.comment = "入口检测";
+            ladderapp::VarDecl v2; v2.name = "Motor01"; v2.cls = "VAR"; v2.type = "INT"; v2.initText = "100"; v2.comment = "主轴速度";
+            ladderapp::VarDecl v3; v3.name = "Flag";    v3.cls = "VAR"; v3.type = "BOOL"; v3.comment = "标志位";
+            vt.SetVars({v1, v2, v3});
+            if (vt.VisibleRowCount() != 3)
+                fail("P1-2: 初始可见行数应为 3");
+
+            vt.SetFilterText(QStringLiteral("入口"));
+            if (vt.VisibleRowCount() != 1)
+                fail("P1-2: 按注释关键字过滤可见行数不对");
+            vt.SetFilterText(QStringLiteral("INT"));
+            if (vt.VisibleRowCount() != 1)
+                fail("P1-2: 按数据类型过滤可见行数不对");
+            QKeyEvent escEv(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QApplication::sendEvent(filt, &escEv);
+            if (!vt.FilterText().isEmpty() || vt.VisibleRowCount() != 3)
+                fail("P1-2: 过滤框按 Esc 未清空过滤并恢复全部行");
+
+            // Ctrl+D 复制当前行：Sensor1 -> Sensor2，保留类型与注释
+            tbl->setCurrentCell(0, 1);
+            QKeyEvent dupEv(QEvent::KeyPress, Qt::Key_D, Qt::ControlModifier);
+            QApplication::sendEvent(tbl, &dupEv);
+            auto vars = vt.Vars();
+            if (vars.size() != 4 || vars[1].name != "Sensor2" || vars[1].comment != "入口检测")
+                fail("P1-2: Ctrl+D 复制 Sensor1 未生成 Sensor2 或未拷贝属性");
+
+            // 补零尾号递增：Motor01 -> Motor02
+            tbl->setCurrentCell(2, 1);
+            if (!vt.DuplicateSelectedRow())
+                fail("P1-2: DuplicateSelectedRow(Motor01) 返回 false");
+            vars = vt.Vars();
+            if (vars.size() != 5 || vars[3].name != "Motor02" || vars[3].initText != "100")
+                fail("P1-2: Motor01 复制未生成补零名称 Motor02 或丢失初值");
+
+            // 无尾号追加 2：Flag -> Flag2
+            tbl->setCurrentCell(4, 1);
+            if (!vt.DuplicateSelectedRow())
+                fail("P1-2: DuplicateSelectedRow(Flag) 返回 false");
+            vars = vt.Vars();
+            if (vars.size() != 6 || vars[5].name != "Flag2")
+                fail("P1-2: Flag 复制未生成 Flag2");
+
+            // 在线监控态下禁止复制行
+            vt.SetMonitorMode(true);
+            tbl->setCurrentCell(0, 1);
+            if (vt.DuplicateSelectedRow() || vt.Vars().size() != 6)
+                fail("P1-2: 监控态下不应允许复制声明行");
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: P1-2 变量声明表过滤/列宽/Ctrl+D复制 OK\n");
+    }
+
+    // P1-3a) StEditor：括号配对高亮（含注释/嵌套块注释屏蔽与失配提示）+ 同词出现高亮 + 悬停符号/实时值提示
+    {
+        const int before = failures;
+        StEditor se;
+        const QString code = QStringLiteral(
+            "IF (speed > arr[0]) THEN // (cmt) speed\n"
+            "  (* nested (* (blk) *) *) speed := speed + 1;\n"
+            "  x := (1 + 2;\n"
+            "END_IF;\n");
+        se.setPlainText(code);
+
+        auto countLenSels = [&](int len) {
+            int cnt = 0;
+            for (const auto& es : se.extraSelections()) {
+                if (es.cursor.hasSelection() &&
+                    qAbs(es.cursor.selectionEnd() - es.cursor.selectionStart()) == len)
+                    ++cnt;
+            }
+            return cnt;
+        };
+        auto moveTo = [&](int pos) {
+            QTextCursor tc = se.textCursor();
+            tc.setPosition(pos);
+            se.setTextCursor(tc);
+        };
+
+        // 配对圆括号 '(' 与 ')'
+        const int pOpen = code.indexOf(QLatin1Char('('));
+        moveTo(pOpen);
+        if (countLenSels(1) != 2)
+            fail("P1-3: 配对圆括号 '(' 未产生 2 处单字符高亮");
+
+        // 配对方括号 '[' 与 ']'
+        const int bOpen = code.indexOf(QLatin1Char('['));
+        moveTo(bOpen);
+        if (countLenSels(1) != 2)
+            fail("P1-3: 配对方括号 '[' 未产生 2 处单字符高亮");
+
+        // 未闭合圆括号 '(1 + 2;' -> 仅 1 处失配高亮
+        const int unmOpen = code.indexOf(QStringLiteral("(1 + 2;"));
+        moveTo(unmOpen);
+        if (countLenSels(1) != 1)
+            fail("P1-3: 未闭合圆括号应产生 1 处失配高亮");
+
+        // 行注释与嵌套块注释内的括号不得触发括号高亮
+        moveTo(code.indexOf(QStringLiteral("(cmt)")));
+        if (countLenSels(1) != 0)
+            fail("P1-3: 行注释内括号不应触发括号高亮");
+        moveTo(code.indexOf(QStringLiteral("(blk)")));
+        if (countLenSels(1) != 0)
+            fail("P1-3: 嵌套块注释内括号不应触发括号高亮");
+
+        // 同词高亮：speed 在代码中出现 3 次（注释中的第 4 次须跳过）
+        moveTo(code.indexOf(QStringLiteral("speed")) + 2);
+        if (countLenSels(5) != 3)
+            fail("P1-3: 同词高亮 speed 命中数应为 3（跳过行注释）");
+
+        // 关键字与单次出现词不触发同词高亮
+        moveTo(1); // "IF"
+        if (countLenSels(2) != 0)
+            fail("P1-3: ST 关键字 IF 不应触发同词高亮");
+        moveTo(code.indexOf(QStringLiteral("arr")) + 1);
+        if (countLenSels(3) != 0)
+            fail("P1-3: 仅出现一次的标识符 arr 不应触发同词高亮");
+
+        // 悬停符号提示 + 在线值叠加（含 FB 展平名 inst.Q -> inst_q）
+        se.SetSymbolHoverProvider([](const QString& id) {
+            if (id.compare(QStringLiteral("speed"), Qt::CaseInsensitive) == 0)
+                return QStringLiteral("VAR speed : INT := 10");
+            if (id.compare(QStringLiteral("t1.Q"), Qt::CaseInsensitive) == 0)
+                return QStringLiteral("VAR_OUTPUT t1.Q : BOOL");
+            return QString();
+        });
+        se.SetLiveValues({{QStringLiteral("speed"), QStringLiteral("42")},
+                          {QStringLiteral("t1_q"), QStringLiteral("TRUE")}});
+        const QString tip1 = se.SymbolTooltipFor(QStringLiteral("speed"));
+        const QString tip2 = se.SymbolTooltipFor(QStringLiteral("t1.Q"));
+        if (!tip1.contains(QStringLiteral("INT := 10")) || !tip1.contains(QStringLiteral("42")))
+            fail("P1-3: speed 悬停提示未包含声明摘要与在线值");
+        if (!tip2.contains(QStringLiteral("BOOL")) || !tip2.contains(QStringLiteral("TRUE")))
+            fail("P1-3: t1.Q 悬停提示未叠加展平在线值 t1_q");
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: P1-3a ST 括号匹配/同词高亮/悬停提示 OK\n");
+    }
+
+    // P1-1 + P1-3b) 宿主 EditorWindow 状态栏位置/缩放控件 + 宿主 formatSymbolHoverTip（局部/全局/FB成员/POU）
+    {
+        const int before = failures;
+        QTemporaryDir tmpDir;
+        if (!tmpDir.isValid()) {
+            fail("P1-1/3b: 无法创建临时目录");
+        } else {
+            ladderapp::ProjectDoc doc;
+            {
+                ladderapp::VarDecl g;
+                g.name = "gMode"; g.cls = "GLOBAL"; g.type = "DINT"; g.initText = "5"; g.comment = "全局运行模式";
+                doc.globals.push_back(g);
+            }
+            {
+                ladderapp::PouDoc ld;
+                ld.name = "MainLd";
+                ld.kind = ladderapp::PouKind::Program;
+                ld.language = ladderapp::PouLanguage::Ld;
+                ld.ladder = nlohmann::json{
+                    {"Cycle", 1000}, {"Crystal", 4000000}, {"Baud", 2400},
+                    {"Program", nlohmann::json::array({
+                        nlohmann::json{{"Type", ELEM_SERIES_SUBCKT},
+                                       {"Leafs", nlohmann::json::array({
+                                           nlohmann::json{{"Type", ELEM_CONTACTS},
+                                                          {"Contacts", {{"Name", "X0"}, {"Negated", 0}, {"Rising", 0}, {"Falling", 0}}}},
+                                           nlohmann::json{{"Type", ELEM_COIL},
+                                                          {"Coil", {{"Name", "Y0"}, {"Negated", 0}, {"SetOnly", 0}, {"ResetOnly", 0}}}}
+                                       })}}
+                    })}};
+                doc.pous.push_back(ld);
+            }
+            {
+                ladderapp::PouDoc fb;
+                fb.name = "MyFb";
+                fb.kind = ladderapp::PouKind::FunctionBlock;
+                fb.language = ladderapp::PouLanguage::St;
+                ladderapp::VarDecl en;
+                en.name = "en"; en.cls = "VAR_INPUT"; en.type = "BOOL"; en.initText = "TRUE"; en.comment = "使能输入";
+                fb.vars.push_back(en);
+                fb.text = "FUNCTION_BLOCK MyFb\nVAR_INPUT\n  en : BOOL := TRUE;\nEND_VAR\nEND_FUNCTION_BLOCK\n";
+                doc.pous.push_back(fb);
+            }
+            {
+                ladderapp::PouDoc st;
+                st.name = "MainSt";
+                st.kind = ladderapp::PouKind::Program;
+                st.language = ladderapp::PouLanguage::St;
+                ladderapp::VarDecl sp;
+                sp.name = "speed"; sp.cls = "VAR"; sp.type = "INT"; sp.initText = "10"; sp.comment = "目标转速";
+                ladderapp::VarDecl ins;
+                ins.name = "fb1"; ins.cls = "VAR"; ins.type = "MyFb";
+                st.vars = {sp, ins};
+                st.text =
+                    "PROGRAM MainSt\n"
+                    "VAR\n"
+                    "  speed : INT := 10; (* 目标转速 *)\n"
+                    "  fb1 : MyFb;\n"
+                    "END_VAR\n"
+                    "speed := speed + 1;\n"
+                    "fb1(en := TRUE);\n";
+                doc.pous.push_back(st);
+            }
+            {
+                ladderapp::PouDoc fbd;
+                fbd.name = "MainFbd";
+                fbd.kind = ladderapp::PouKind::Program;
+                fbd.language = ladderapp::PouLanguage::Fbd;
+                doc.pous.push_back(fbd);
+            }
+            const QString projPath = tmpDir.filePath(QStringLiteral("p1a_selftest.ldproj"));
+            std::string saveErr;
+            if (!doc.SaveToFile(projPath.toUtf8().constData(), saveErr)) {
+                fail("P1-1/3b: 保存临时测试工程失败: " + saveErr);
+            } else {
+                EditorWindow::SetQuietMode(true);
+                EditorWindow ew;
+                if (!ew.loadProjectFile(projPath)) {
+                    fail("P1-1/3b: EditorWindow 加载临时测试工程失败");
+                } else {
+                    auto* posLbl = ew.findChild<QLabel*>(QStringLiteral("statusPosLabel"));
+                    auto* zoomBtn = ew.findChild<QToolButton*>(QStringLiteral("statusZoomBtn"));
+                    if (posLbl == nullptr || zoomBtn == nullptr) {
+                        fail("P1-1: 状态栏缺少 statusPosLabel 或 statusZoomBtn");
+                    } else {
+                        // 1) LD 页：显示缩放按钮（100% -> 150% -> 点击复位 100%）与网络位置
+                        ew.openPou(QStringLiteral("MainLd"));
+                        if (zoomBtn->isHidden() || zoomBtn->text() != QStringLiteral("100%"))
+                            fail("P1-1: LD 页状态栏缩放按钮未显示或初始非 100%");
+                        if (posLbl->isHidden() ||
+                            (!posLbl->text().contains(QStringLiteral("网络")) &&
+                             !posLbl->text().contains(QStringLiteral("1"))))
+                            fail("P1-1: LD 页状态栏未显示网络位置信息");
+                        ew.SetCurrentViewZoom(1.5);
+                        if (qAbs(ew.CurrentViewZoom() - 1.5) > 1e-3 ||
+                            zoomBtn->text() != QStringLiteral("150%"))
+                            fail("P1-1: SetCurrentViewZoom(1.5) 未同步状态栏缩放按钮到 150%");
+                        zoomBtn->click();
+                        if (qAbs(ew.CurrentViewZoom() - 1.0) > 1e-3 ||
+                            zoomBtn->text() != QStringLiteral("100%"))
+                            fail("P1-1: 点击缩放按钮未复位至 100%");
+
+                        // 2) ST 页：隐藏缩放按钮，显示行/列与选中字符数，且宿主悬停提示生效
+                        ew.openPou(QStringLiteral("MainSt"));
+                        if (!zoomBtn->isHidden())
+                            fail("P1-1: ST 文本页应隐藏状态栏缩放按钮");
+                        auto* tabs = qobject_cast<QTabWidget*>(ew.centralWidget());
+                        StEditor* stBody = nullptr;
+                        if (tabs != nullptr) {
+                            if (auto* spe = qobject_cast<StPouEditor*>(tabs->currentWidget()))
+                                stBody = spe->Body();
+                        }
+                        if (stBody == nullptr) {
+                            fail("P1-1/3b: 未找到 MainSt 的 StEditor");
+                        } else {
+                            QTextCursor tc = stBody->textCursor();
+                            tc.movePosition(QTextCursor::Start);
+                            tc.movePosition(QTextCursor::Down);
+                            tc.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 2);
+                            stBody->setTextCursor(tc);
+                            if (!posLbl->text().contains(QStringLiteral("行 2, 列 3")))
+                                fail("P1-1: ST 光标移动后状态栏未显示 '行 2, 列 3': " +
+                                     posLbl->text().toStdString());
+                            tc.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 4);
+                            stBody->setTextCursor(tc);
+                            if (!posLbl->text().contains(QStringLiteral("已选 4 字符")))
+                                fail("P1-1: ST 选中文字后状态栏未显示选中字符数");
+
+                            // P1-3b: 宿主 formatSymbolHoverTip 覆盖局部/FB成员/全局/POU
+                            const QString tLocal = stBody->SymbolTooltipFor(QStringLiteral("speed"));
+                            const QString tMem = stBody->SymbolTooltipFor(QStringLiteral("fb1.en"));
+                            const QString tGlob = stBody->SymbolTooltipFor(QStringLiteral("gMode"));
+                            const QString tPou = stBody->SymbolTooltipFor(QStringLiteral("MyFb"));
+                            if (!tLocal.contains(QStringLiteral("INT")) ||
+                                !tLocal.contains(QStringLiteral("10")) ||
+                                !tLocal.contains(QStringLiteral("MainSt")))
+                                fail("P1-3b: 局部变量 speed 悬停摘要缺失类型/初值/作用域");
+                            if (!tMem.contains(QStringLiteral("BOOL")) ||
+                                !tMem.contains(QStringLiteral("fb1 (MyFb)")))
+                                fail("P1-3b: FB 成员 fb1.en 悬停摘要未解析宿主实例类型");
+                            if (!tGlob.contains(QStringLiteral("DINT")) ||
+                                !tGlob.contains(QStringLiteral("全局变量")))
+                                fail("P1-3b: 全局变量 gMode 悬停摘要不正确");
+                            if (!tPou.contains(QStringLiteral("FUNCTION_BLOCK MyFb")))
+                                fail("P1-3b: 工程 POU MyFb 悬停摘要不正确");
+                        }
+
+                        // 3) FBD 页：显示缩放按钮与 FBD 状态标签，支持绝对缩放
+                        ew.openPou(QStringLiteral("MainFbd"));
+                        if (zoomBtn->isHidden() || !posLbl->text().contains(QStringLiteral("FBD")))
+                            fail("P1-1: FBD 页状态栏未显示缩放按钮或 FBD 标签");
+                        ew.SetCurrentViewZoom(1.25);
+                        if (qAbs(ew.CurrentViewZoom() - 1.25) > 1e-3 ||
+                            zoomBtn->text() != QStringLiteral("125%"))
+                            fail("P1-1: FBD 页 SetCurrentViewZoom(1.25) 未同步至 125%");
+                    }
+                }
+            }
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: P1-1/P1-3b 状态栏坐标缩放与宿主悬停提示 OK\n");
     }
 
     if (failures == 0) {

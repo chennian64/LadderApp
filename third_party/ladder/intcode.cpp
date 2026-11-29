@@ -85,6 +85,7 @@ void IntCodeBuilder::IntDumpListing(char *outFile)
     FILE *f = fopen(outFile, "w");
     if(!f) {
         LdUtil::Error(Lang::Tr("Couldn't dump intermediate code to '%s'."), outFile);
+        return;
     }
 
     int i;
@@ -252,8 +253,88 @@ void IntCodeBuilder::IntDumpListing(char *outFile)
                     _intCode[i].name2); indent++;
                 break;
 
+            case INT_SET_VARIABLE_AND:
+            case INT_SET_VARIABLE_OR:
+            case INT_SET_VARIABLE_XOR:
+            case INT_SET_VARIABLE_SHL:
+            case INT_SET_VARIABLE_SHR:
+            case INT_SET_VARIABLE_ROL:
+            case INT_SET_VARIABLE_ROR:
+            case INT_SET_VARIABLE_MOD: {
+                const char *sym =
+                    _intCode[i].op == INT_SET_VARIABLE_AND ? "&" :
+                    _intCode[i].op == INT_SET_VARIABLE_OR  ? "|" :
+                    _intCode[i].op == INT_SET_VARIABLE_XOR ? "^" :
+                    _intCode[i].op == INT_SET_VARIABLE_SHL ? "<<" :
+                    _intCode[i].op == INT_SET_VARIABLE_SHR ? ">>" :
+                    _intCode[i].op == INT_SET_VARIABLE_ROL ? "rol" :
+                    _intCode[i].op == INT_SET_VARIABLE_ROR ? "ror" : "%";
+                fprintf(f, "let var '%s' := '%s' %s '%s'", _intCode[i].name1,
+                    _intCode[i].name2, sym, _intCode[i].name3);
+                break;
+            }
+            case INT_SET_VARIABLE_NOT:
+                fprintf(f, "let var '%s' := !'%s'", _intCode[i].name1, _intCode[i].name2);
+                break;
+
+            case INT_SET_VARIABLE_BIT_NOT:
+                fprintf(f, "let var '%s' := ~'%s'", _intCode[i].name1, _intCode[i].name2);
+                break;
+
+            case INT_SET_VARIABLE_NEG:
+                fprintf(f, "let var '%s' := -'%s'", _intCode[i].name1, _intCode[i].name2);
+                break;
+
+            case INT_SET_VARIABLE_BIT:
+                fprintf(f, "set var bit '%s'.%lld", _intCode[i].name1,
+                    static_cast<long long>(_intCode[i].literal));
+                break;
+
+            case INT_CLEAR_VARIABLE_BIT:
+                fprintf(f, "clear var bit '%s'.%lld", _intCode[i].name1,
+                    static_cast<long long>(_intCode[i].literal));
+                break;
+
+            case INT_COPY_BIT_TO_VAR_BIT:
+                fprintf(f, "let var bit '%s'.%lld := '%s'", _intCode[i].name1,
+                    static_cast<long long>(_intCode[i].literal), _intCode[i].name2);
+                break;
+
+            case INT_COPY_VAR_BIT_TO_BIT:
+                fprintf(f, "let bit '%s' := '%s'.%lld", _intCode[i].name1,
+                    _intCode[i].name2, static_cast<long long>(_intCode[i].literal));
+                break;
+
+            case INT_IF_BIT_SET_IN_VAR:
+                fprintf(f, "if '%s'.%lld {", _intCode[i].name1,
+                    static_cast<long long>(_intCode[i].literal)); indent++;
+                break;
+
+            case INT_IF_BIT_CLEAR_IN_VAR:
+                fprintf(f, "if not '%s'.%lld {", _intCode[i].name1,
+                    static_cast<long long>(_intCode[i].literal)); indent++;
+                break;
+
+            case INT_CONVERT_INT_TO_REAL:
+                fprintf(f, "let var '%s' := real('%s')", _intCode[i].name1, _intCode[i].name2);
+                break;
+
+            case INT_CONVERT_REAL_TO_INT:
+                fprintf(f, "let var '%s' := int('%s')", _intCode[i].name1, _intCode[i].name2);
+                break;
+
+            case INT_ST_CALL:
+                fprintf(f, "st_call '%s' inst '%s' map '%s'",
+                    _intCode[i].name1, _intCode[i].name2, _intCode[i].name3);
+                break;
+
+            case INT_EXEC_ST:
+                fprintf(f, "exec_st #%lld", static_cast<long long>(_intCode[i].literal));
+                break;
+
             default:
-                oops();
+                fprintf(f, "op %d", _intCode[i].op);
+                break;
         }
         fprintf(f, "\n");
         fflush(f);
@@ -575,7 +656,7 @@ int IntCodeBuilder::TimerPeriod(int pr)
 //-----------------------------------------------------------------------------
 BOOL IntUtil::IsNumber(char *str)
 {
-    if(*str == '-' || isdigit(*str)) {
+    if(*str == '-' || isdigit(static_cast<unsigned char>(*str))) {
         return TRUEQ;
     } else if(*str == '\'') {
         // special case--literal single character
@@ -611,12 +692,24 @@ SWORD IntUtil::CheckMakeNumber(char *str)
         val = str[1];
     } else {
         errno = 0;
-        val = std::atoll(str);
+        char *endp = nullptr;
+        val = std::strtoll(str, &endp, 10);
         if(errno == ERANGE) {
-            // 溢出时 atoll 返回边界值：按原文报错，避免把用户输入的数值改写后
+            // 溢出时 strtoll 返回边界值：按原文报错，避免把用户输入的数值改写后
             // 再打印，看不出是哪一个字面量出的问题。
             LdUtil::Error(Lang::Tr("Constant '%s' is out of range (int64 storage)."), str);
             val = 0;
+        } else if(strchr(str, '#') == nullptr && !IntUtil::IsRealNumber(str)) {
+            // 只解析了前缀也必须报：'12abc' / '-X' 以前分别静默变成 12 / 0，
+            // 现场表现是"填的值和跑出来的值不是一回事"。
+            // 两处**不动**：带 '#' 的 16#FF / 2#1010 按十进制前缀解释是既有口径；
+            // 成形 REAL 字面量（2.5 / 1e9）在整数路径上按旧行为截断 —— 那是
+            // REAL→INT 窄化的既定语义，由调用点自己的"类型不符"诊断负责说明。
+            while(endp != nullptr && *endp == ' ') endp++;
+            if(endp == str || *endp != '\0') {
+                LdUtil::Error(Lang::Tr("'%s' is not a clean integer constant."), str);
+                val = 0;
+            }
         }
     }
 
@@ -768,6 +861,11 @@ IntCodeBuilder::TimerInfo IntCodeBuilder::TimerPreset(ElemTimer *t)
 //-----------------------------------------------------------------------------
 void IntCodeBuilder::EmitVarPtPeriod(char *timerName, char *ptVar, char *store)
 {
+    if(_plc->cycleTime <= 0) {
+        LdUtil::Fatal(Lang::Tr("Invalid PLC cycle time (%lld us); must be > 0."),
+                      static_cast<long long>(_plc->cycleTime));
+        return;
+    }
     char ct[MAX_NAME_LEN];
     char scale[MAX_NAME_LEN];
     char ptUs[MAX_NAME_LEN];
@@ -777,7 +875,12 @@ void IntCodeBuilder::EmitVarPtPeriod(char *timerName, char *ptVar, char *store)
     Op(INT_SET_VARIABLE_TO_LITERAL, ct, SWORD(_plc->cycleTime));
     Op(INT_SET_VARIABLE_TO_LITERAL, scale, SWORD(1000));
     Op(INT_SET_VARIABLE_MULTIPLY, ptUs, ptVar, scale, 0);
+    // 与常数 PT 的 TimerPeriod() 同口径（pr/cycleTime - 1）：TON 的判定是
+    // "T < period 时 T++"，少这个 -1 会让变量 PT 比常数 PT 晚一拍翻转。
+    // 先除再减 1，避免 ptUs < ct 时向零截断得到 0 而非 -1。
     Op(INT_SET_VARIABLE_DIVIDE, store, ptUs, ct, 0);
+    Op(INT_SET_VARIABLE_TO_LITERAL, scale, SWORD(1));
+    Op(INT_SET_VARIABLE_SUBTRACT, store, store, scale, 0);
 }
 //-----------------------------------------------------------------------------
 // ST_CALL 的映射串体检：实参可以直写时长字面量（"PT=T#2s"，即 CODESYS 画布上的
@@ -1812,6 +1915,8 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             }
                 Op(INT_INCREMENT_VARIABLE, l->d.timer.name);
                 Op(INT_SET_BIT, stateInOut);
+                Op(INT_SET_BIT, bitName);
+                Op(INT_ELSE);
                 Op(INT_CLEAR_BIT, bitName);
                 Op(INT_END_IF);
             Op(INT_ELSE);
@@ -2021,8 +2126,8 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             // 没有独立的可落地存储位，理由见 ldmicro.h 的 ElemMove 上方说明。
             if(!l->d.cmp.noEN) {
                 Op(INT_CLEAR_BIT, stateInOut);
-                Op(INT_CLEAR_BIT, bitName);
             }
+            Op(INT_CLEAR_BIT, bitName);
             Op(INT_END_IF);
             setLeaf=true;
             // 监控芯片显示判定结果（bitName），不是能量输出 —— 见 P2-1：
@@ -2069,13 +2174,16 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                 Op(INT_END_IF);
             } else {
                 // 只有 GRT（>）这一个变量比较码，没有 LT —— 用 ELSE 反向表达
-                // "op <= $max"，保持与上面 noEN=0 分支完全一致的判定方向。
-                Op(INT_IF_VARIABLE_GRT_VARIABLE,Lang::Tr("$max"),op);
+                // "op <= $max"。下限同理写成 "NOT($min > op)"：原先只判了上限，
+                // 低于下限的 op 会让判定位保持 1，下限等于没配。
+                Op(INT_IF_VARIABLE_GRT_VARIABLE,op,Lang::Tr("$max"));
                     // op > $max：超出上限，清判定位但**保持**能量线
                     Op(INT_CLEAR_BIT, bitName);
                 Op(INT_ELSE);
-                    Op(INT_IF_VARIABLE_GRT_VARIABLE,op,Lang::Tr("$min"));
-                        // op > $min：仍未低于下限，判定位保持为 1
+                    Op(INT_IF_VARIABLE_GRT_VARIABLE,Lang::Tr("$min"),op);
+                        // op < $min：低于下限
+                        Op(INT_CLEAR_BIT, bitName);
+                    Op(INT_ELSE);
                         Op(INT_SET_BIT, bitName);
                     Op(INT_END_IF);
                 Op(INT_END_IF);
@@ -2440,7 +2548,7 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                     char outName[MAX_NAME_LEN];
                     snprintf(outName, sizeof(outName), "%s",
                              outConn.toUtf8().constData());
-                    Op(INT_COPY_BIT_TO_BIT, outName, stateInOut);
+                    Op(INT_COPY_BIT_TO_BIT, stateInOut, outName);
                     setLeaf = true;
                     SimLeafState(&(l->poweredAfter), outName);
                 }
@@ -2503,13 +2611,29 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             OperandKind r1 = ClassifyOperand(l->d.math.op1);
             OperandKind r2 = ClassifyOperand(l->d.math.op2);
             OperandKind rd = ClassifyOperand(l->d.math.dest);
+            bool extraHasReal = false;
+            bool aliasDest = false;
+            if(BoxExtraInputCap(which) > 0) {
+                const int nEx = qMin(l->d.math.extraCount, MAX_BOX_EXTRA_INS);
+                const QString destQ = QString::fromUtf8(l->d.math.dest);
+                for(int ei = 0; ei < nEx; ei++) {
+                    if(l->d.math.extraIn[ei][0] == '\0') continue;
+                    if(isArith && ClassifyOperand(l->d.math.extraIn[ei]) == OPND_REAL) {
+                        extraHasReal = true;
+                    }
+                    if(QString::compare(QString::fromUtf8(l->d.math.extraIn[ei]),
+                                        destQ, Qt::CaseInsensitive) == 0) {
+                        aliasDest = true;
+                    }
+                }
+            }
             // 结果类型跟着实参走（两个 REAL 相加得 REAL），所以目标查不到声明也升级；
             // 目标**声明为整型**而实参有实数时不升级，报一条诊断后保持整数路径 ——
             // 不静默把浮点视图写进整型槽，也不静默截断了事。
             // 目标声明为 REAL 而实参全是整数/未知时也要升级：那是"REAL 槽绝不能被
             // 整数 Op 写"这条硬约束（整型实参由 GetReal 加宽读，值不会错）。
             bool realPath = isArith && (r1 == OPND_REAL || r2 == OPND_REAL ||
-                                        rd == OPND_REAL);
+                                        rd == OPND_REAL || extraHasReal);
             if(realPath && rd == OPND_INT) {
                 LdUtil::Error(Lang::Tr("Math instruction: REAL operand with non-REAL "
                     "destination '%s'; declare the destination as REAL."),
@@ -2592,7 +2716,11 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
             if(opBits != 1 && opBits != 2 && opBits != 4 && opBits != 8 &&
                opBits != 16 && opBits != 32 && opBits != 64) opBits = 0;
 
-            Op(intOp, l->d.math.dest, op1, op2, opBits);
+            char *accDest = aliasDest
+                ? (realPath ? Lang::Tr("$fscratch_acc") : Lang::Tr("$scratch_acc"))
+                : l->d.math.dest;
+
+            Op(intOp, accDest, op1, op2, opBits);
 
             // F2 (CODESYS extensible inputs): chain the extra operands onto
             // dest for the associative families -- dest = dest OP extra[i].
@@ -2608,13 +2736,17 @@ void IntCodeBuilder::IntCodeFromCircuit(int which, void *any, char *stateInOut)
                             ? INT_SET_VARIABLE_FADD : INT_SET_VARIABLE_FMUL;
                         char *ex = VarFromExprReal(l->d.math.extraIn[ei],
                                                    Lang::Tr("$fscratch2"));
-                        Op(fop, l->d.math.dest, l->d.math.dest, ex, 0);
+                        Op(fop, accDest, accDest, ex, 0);
                     } else {
                         char *ex = VarFromExpr(l->d.math.extraIn[ei],
                                                Lang::Tr("$scratch2"));
-                        Op(intOp, l->d.math.dest, l->d.math.dest, ex, 0);
+                        Op(intOp, accDest, accDest, ex, 0);
                     }
                 }
+            }
+            if(aliasDest) {
+                Op(realPath ? INT_SET_VARIABLE_TO_FVAR : INT_SET_VARIABLE_TO_VARIABLE,
+                   l->d.math.dest, accDest);
             }
 
             if(gated) Op(INT_END_IF);
@@ -2743,8 +2875,10 @@ BOOL IntCodeBuilder::GenerateIntermediateCode()
     _genSymCountParOut = 0;
     _genSymCountFeedPin = 0;
     _genSymCountOneShot = 0;
+    _genSymCountRsState = 0;
     _genSymCountContacts = 0;
     _genSymCountFormattedString = 0;
+    _stCallLitSeq = 0;
 
     // The EEPROM addresses for the `Make Persistent' op are assigned at
     // int code generation time.
@@ -2836,7 +2970,9 @@ BOOL IntCodeBuilder::GenerateIntermediateCode()
     LdUtil::SetDiagRung(0);
     // 记下产码时的节点代际。上面这一路产码本身不分配节点（只有读），所以取
     // 末尾的当前值即可；Simulate 靠它判断这份码里的 poweredAfter 裸指针还有效没。
+    // 扫描周期同理：定时器拍数在产码期定死，周期变了必须重编。
     _codeEpoch = UiPort::NodeEpoch();
+    _codeCycleUs = (_plc != nullptr) ? _plc->cycleTime : 0;
     return _labelError ? FALSEQ : TRUEQ;
 }
 //-----------------------------------------------------------------------------
@@ -2872,6 +3008,9 @@ void IntCodeBuilder::ResolveJumps()
             }
             target = static_cast<SWORD>(it->second);
         }
+        // Op() 在中间码空间耗尽时只报 Fatal、不追加（_intCodeLen 不前进），
+        // 这条 fixup 的目标下标可能已经 == MAX_INT_OPS：再写就是数组外 8 字节。
+        if(f.opIndex >= _intCodeLen) continue;
         _intCode[f.opIndex].literal = target;
     }
     _jmpFixups.clear();

@@ -1,6 +1,7 @@
 #include "CfcDiff.h"
 
 #include <QObject>
+#include <set>
 
 namespace cfcdiff {
 
@@ -41,8 +42,15 @@ ladderapp::CfcGraph MergeGraph(const ladderapp::CfcGraph &left,
     const std::vector<Entry> re = GraphEntries(right);
     ladderapp::CfcGraph out;
 
-    for(const ladderapp::CfcElement &e : left.items)
-        if(e.kind == ladderapp::cfc::Page) out.items.push_back(e);
+    std::set<long> seenPageIds;
+    for(const ladderapp::CfcElement &e : left.items) {
+        if(e.kind == ladderapp::cfc::Page && seenPageIds.insert(e.id).second)
+            out.items.push_back(e);
+    }
+    for(const ladderapp::CfcElement &e : right.items) {
+        if(e.kind == ladderapp::cfc::Page && seenPageIds.insert(e.id).second)
+            out.items.push_back(e);
+    }
 
     for(const diffcore::VirtualSlot &s : pick) {
         const bool fromLeft = s.left >= 0 && s.left < (int)le.size();
@@ -63,14 +71,49 @@ ladderapp::CfcGraph MergeGraph(const ladderapp::CfcGraph &left,
         }
     }
 
-    for(const ladderapp::CfcRoutingPath &path : left.paths) {
-        bool alive = false;
-        for(const ladderapp::CfcConnection &c : out.connections)
-            if(c.id == path.connectionId) { alive = true; break; }
-        if(alive) out.paths.push_back(path);
-    }
+    std::set<long> seenPathConns;
+    auto addAlivePaths = [&](const std::vector<ladderapp::CfcRoutingPath> &paths) {
+        for(const ladderapp::CfcRoutingPath &path : paths) {
+            if(seenPathConns.count(path.connectionId) != 0) continue;
+            bool alive = false;
+            for(const ladderapp::CfcConnection &c : out.connections)
+                if(c.id == path.connectionId) { alive = true; break; }
+            if(alive) {
+                seenPathConns.insert(path.connectionId);
+                out.paths.push_back(path);
+            }
+        }
+    };
+    addAlivePaths(left.paths);
+    addAlivePaths(right.paths);
 
-    out.nextId = left.nextId > right.nextId ? left.nextId : right.nextId;
+    bool hasAnyPins = false;
+    for(const auto &e : out.items) {
+        if(!e.inputs.empty() || !e.outputs.empty()) { hasAnyPins = true; break; }
+    }
+    if(hasAnyPins)
+        ladderapp::CfcPruneConnections(out);
+
+    long maxUsed = 0;
+    auto bump = [&](long id) { if(id > maxUsed) maxUsed = id; };
+    for(const auto &e : out.items) {
+        bump(e.id);
+        for(const auto &p : e.inputs) bump(p.id);
+        for(const auto &p : e.outputs) bump(p.id);
+        for(const auto &t : e.texts) bump(t.id);
+        for(const auto &pp : e.parameters) bump(pp.id);
+        for(const auto &pp : e.preparedParameters) bump(pp.id);
+    }
+    for(const auto &c : out.connections) {
+        bump(c.id);
+        bump(c.sourcePinId);
+        bump(c.destPinId);
+    }
+    for(const auto &p : out.paths) bump(p.connectionId);
+    long nextId = left.nextId > right.nextId ? left.nextId : right.nextId;
+    if(maxUsed + 1 > nextId) nextId = maxUsed + 1;
+    if(nextId < 1L) nextId = 1L;
+    out.nextId = nextId;
     return out;
 }
 

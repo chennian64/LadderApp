@@ -293,7 +293,8 @@ public:
     bool isUndeclared() const { return m_undeclared; }
     // 运行值芯片（空 = 不画）。芯片画在名字下方，节点高度随之变 —— 所以
     // boundingRect 依赖 m_live，摆放连线时要重新算（bumpGeometry 由 setLive 做）。
-    void setLive(const QString& text);
+    // 返回 true = 文本真的变了：调用方据此决定要不要动缓存/重算连线。
+    bool setLive(const QString& text);
     bool hasLive() const { return !m_live.isEmpty(); }
     // ---- CODESYS force / prepared-value badges (LD parity; see FbdScene::setForceMarks) ----
     // Display-only state (never feeds evaluation): forced draws the red "F" square, a non-empty
@@ -378,7 +379,7 @@ public:
     void setName(const QString& n) { m_name = n; update(); }
     void setUndeclared(bool on) { m_undeclared = on; update(); }
     // 运行值芯片（空 = 不画），见 FbdVarItem::setLive
-    void setLive(const QString& text);
+    bool setLive(const QString& text);
     bool hasLive() const { return !m_live.isEmpty(); }
     // 强制/准备值标记，见 FbdVarItem::setForceMark
     void setForceMark(bool forced, const QString& prepared);
@@ -438,13 +439,14 @@ public:
     // 从图元重建模型（坐标/名称/结构均以图元为准）
     FbdGraph Graph() const;
 
-    // 视图中心插入
-    void InsertAt(const QPointF& scenePos, const QString& what);  // 块类型 / var / const / out
+    // 视图中心插入（stagger=true 时按已有节点数错开，拖放插入传 false 保持精确落点）
+    void InsertAt(const QPointF& scenePos, const QString& what, bool stagger = false);  // 块类型 / var / const / out
     // 插入一个 POU 块（blockType = 可调用目录里的 FB/FUNCTION 名）。
     // 返回插入的图元（取消或目录为空时 nullptr）。instanceName 为空表示让
     // 状态块用自动生成的实例名。
     FbdBlockItem* InsertPouBlock(const QPointF& scenePos, const QString& pouName,
-                                 const QString& instanceName = QString());
+                                 const QString& instanceName = QString(),
+                                 bool stagger = false);
     void DeleteSelected();
     // 在线监视/调试态的编辑锁（CODESYS 口径：一旦登录，画布只读，值照样刷新）。
     // 锁的是**改图**：右键菜单、双击改属性、拖引脚连线、拖动图元全部停摆，
@@ -478,7 +480,8 @@ public:
     // 把一个子图落到画布：节点 id 全部重新分配（避开现有 id），坐标按 minPos
     // 对齐到给定的落点，并新建选中项。
     void PasteSubGraph(const FbdGraph& sub, const QPointF& dropAt);
-    void RebuildEdges() { updateEdgePaths(); }
+    void RebuildEdges(bool pinsChanged = true);
+    void ScheduleRebuildEdges(bool pinsChanged = true);
     // 主题/DPI 变化：作废网格瓦片与所有图元的离屏缓存（下次绘制重建）
     void InvalidateItemCaches();
     // 配色/主题变更后重设所有连线的 pen（连线 pen 是创建时设置一次的，
@@ -589,6 +592,9 @@ public:
 
 signals:
     void graphChanged();
+    // 连线手势"没落地"的原因（落在已连接的输入脚等）。场景不弹框：宿主接到后走
+    // 状态栏（与 SFC 的 hintMessage 同一出口），别让用户以为拖拽坏了。
+    void noteMessage(const QString& text);
     // Double-click landed on an inline-editable cell: the scene cannot create widgets (QGraphicsScene),
     // so the editor opens an overlay on the cell's scene rect. Non-editable items still use the dialog.
     void inlineEditRequested(FbdBaseItem* item, const QPointF& scenePos);
@@ -617,8 +623,9 @@ private:
     // there; typing from scratch invites format errors).
     void AskAndWriteValue(FbdBaseItem* hit, bool force);
     // 清掉一个块的越界连线（引脚号超出当前签名范围）；有删减则发 graphChanged
-    void PruneStaleBlockEdges(FbdBlockItem* item);
-    void updateEdgePaths();
+    void PruneStaleBlockEdges(FbdBlockItem* item, bool emitChange = true);
+    void updateEdgePaths(bool updatePins = true);
+    void flushEdgeRebuild();
     void emitChanged() { emit graphChanged(); }
     // 编辑一个图元的属性（双击 / 右键"属性…"共用，含 var/out 的就地校验闸门）
     bool EditItemProperties(FbdBaseItem* hit);
@@ -635,6 +642,9 @@ private:
 
     QList<FbdBaseItem*> m_items;
     QList<FbdEdgeItem*> m_edges;
+    bool m_edgesDirty{false};
+    bool m_pinsDirty{false};
+    bool m_edgesFlushScheduled{false};
     QSet<QString> m_undeclared;   // 未声明变量名（小写）
     // This POU's declaration table (lowercase name -> type text), see setDeclTypes
     std::map<std::string, std::string> m_declTypes;

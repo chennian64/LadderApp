@@ -250,6 +250,9 @@ public:
     void NewProgram(void);
     BOOL ItemIsLastInCircuit(ElemLeaf *item);
     void UndoRemember(void);
+    void UndoStage(void);
+    void UndoCommit(void);
+    void UndoDiscard(void);
     void UndoUndo(void);
     void UndoRedo(void);
     void UndoFlush(void);

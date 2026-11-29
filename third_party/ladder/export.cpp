@@ -142,6 +142,17 @@ static void AppendIrOp(QJsonArray& ops,QJsonObject& syms,const IntOp& o,
             addSym(o.name1,"real");
             addSym(o.name2,"real");
             break;
+        // 转换 Op（140/141）：漏登记的话"只被转换框写过"的变量不在 ir.symbols
+        // 里 —— 运行期槽位靠首写自动创建、没有声明类型，监视/Modbus/OPC UA
+        // 也都看不到它，且全程不报错。两条都按目标/源的固有形态登记。
+        case INT_CONVERT_INT_TO_REAL:
+            addSym(o.name1,"real");
+            addSym(o.name2,"int");
+            break;
+        case INT_CONVERT_REAL_TO_INT:
+            addSym(o.name1,"int");
+            addSym(o.name2,"real");
+            break;
         // INT_ELSE/INT_END_IF/INT_COMMENT/INT_JMP/INT_SERVO_* 动作等无符号
         default:
             break;

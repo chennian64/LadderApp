@@ -220,6 +220,10 @@ constexpr int INT_CONVERT_REAL_TO_INT = 141;    // vars[n1] := trunc(vars[n2])
         };
         // 产出这份中间码时的节点代际号；与 UiPort::NodeEpoch() 不一致即失效
         unsigned long long _codeEpoch{0};
+        // 产码时的扫描周期（µs）。定时器拍数是在产码期定死的；周期被改过
+        // （编辑器把工程 EtherCAT 周期灌进画布、或用户在配置对话框改周期）
+        // 而码不重编，定时器就会按旧周期计拍 —— 与节点代际一样算失效。
+        int _codeCycleUs{0};
         unsigned int _genSymCountParThis{0};
         unsigned int _genSymCountParOut{0};
         unsigned int _genSymCountFeedPin{0};
@@ -329,7 +333,10 @@ constexpr int INT_CONVERT_REAL_TO_INT = 141;    // vars[n1] := trunc(vars[n2])
         // 中间码是否已因节点释放/重建而失效。失效后里面的 poweredAfter 裸指针
         // 指向已释放内存，必须重编再用 —— 这正是"常闭触点亮着、下游线圈却暗着"
         // 那条链的根因（判据见 PushMonitorValues）。
-        BOOL IsCodeStale()const{return _codeEpoch != UiPort::NodeEpoch();}
+        BOOL IsCodeStale()const{
+            return _codeEpoch != UiPort::NodeEpoch() ||
+                   _codeCycleUs != (_plc != nullptr ? _plc->cycleTime : 0);
+        }
         void Release();
     private:
         // B-4: rung currently being generated (-1 = outside the rung loop).

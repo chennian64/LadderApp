@@ -30,6 +30,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSizePolicy>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -136,7 +137,7 @@ FbdBlockPins FbdResolveBlockPins(const std::string& blockType)
     r.isPou = true;
     const QList<StCallPouInfo> cat = EditorServices::GetStCallCatalog();
     for (const auto& e : cat) {
-        if (!e.name.compare(QString::fromStdString(blockType), Qt::CaseInsensitive))
+        if (e.name.compare(QString::fromStdString(blockType), Qt::CaseInsensitive) != 0)
             continue;
         if (e.isFunctionBlock) {
             // FB：输入侧 = VAR_INPUT + VAR_IN_OUT，输出侧 = VAR_OUTPUT + VAR_IN_OUT。
@@ -146,11 +147,15 @@ FbdBlockPins FbdResolveBlockPins(const std::string& blockType)
             for (const auto& n : e.inputs) in.push_back(n.toStdString());
             for (const auto& n : e.outputs) out.push_back(n.toStdString());
             for (const auto& n : e.inOuts) io.push_back(n.toStdString());
-            if (e.params.isEmpty() && (e.inputs.isEmpty() || e.outputs.isEmpty())) {
+            if (!e.params.isEmpty() && (e.inputs.isEmpty() || e.outputs.isEmpty())) {
                 for (const auto& q : e.params) {
-                    if (q.dir == QLatin1String("VAR_INPUT")) in.push_back(q.name.toStdString());
-                    else if (q.dir == QLatin1String("VAR_OUTPUT")) out.push_back(q.name.toStdString());
-                    else io.push_back(q.name.toStdString());
+                    if (q.dir == QLatin1String("VAR_INPUT")) {
+                        if (e.inputs.isEmpty()) in.push_back(q.name.toStdString());
+                    } else if (q.dir == QLatin1String("VAR_OUTPUT")) {
+                        if (e.outputs.isEmpty()) out.push_back(q.name.toStdString());
+                    } else {
+                        if (e.inOuts.isEmpty()) io.push_back(q.name.toStdString());
+                    }
                 }
             }
             const auto pins = FbdPinsFromIface(in, out, io, {}, false);
@@ -184,17 +189,18 @@ FbdBlockPins FbdResolveBlockPins(const std::string& blockType)
 // error anyway, and the menu must not disable entries for no reason.
 static bool CatalogPouOutIsReal(const std::string& blockType, int pin)
 {
-    if (pin != 0) return false;   // side outputs (ET/CV...) are integral
+    if (pin < 0) return false;
     const QList<StCallPouInfo> cat = EditorServices::GetStCallCatalog();
     for (const auto& e : cat) {
-        if (e.name.compare(QString::fromStdString(blockType), Qt::CaseInsensitive))
+        if (e.name.compare(QString::fromStdString(blockType), Qt::CaseInsensitive) != 0)
             continue;
         if (!e.retType.isEmpty())
-            return ladderapp::FbdIsRealTypeText(e.retType.toStdString());
-        if (e.outputs.isEmpty()) return false;
-        const QString& outName = e.outputs.first();
+            return pin == 0 && ladderapp::FbdIsRealTypeText(e.retType.toStdString());
+        const FbdBlockPins pins = FbdResolveBlockPins(blockType);
+        if (static_cast<size_t>(pin) >= pins.out.size()) return false;
+        const QString outName = QString::fromStdString(pins.out[static_cast<size_t>(pin)]);
         for (const auto& p : e.params)
-            if (!p.name.compare(outName, Qt::CaseInsensitive))
+            if (p.name.compare(outName, Qt::CaseInsensitive) == 0)
                 return ladderapp::FbdIsRealTypeText(p.type.toStdString());
         return false;
     }
@@ -239,7 +245,7 @@ QVariant FbdBaseItem::itemChange(GraphicsItemChange change, const QVariant& valu
         if (snapped != value.toPointF()) return snapped;
     }
     if (change == ItemPositionHasChanged && m_scene != nullptr) {
-        m_scene->RebuildEdges();
+        m_scene->ScheduleRebuildEdges(/*pinsChanged=*/false);
         if (m_scene->isDraggingNodes())
             m_scene->markDragNodeMoved();
         else
@@ -940,8 +946,16 @@ void FbdScene::PasteSubGraph(const FbdGraph& sub, const QPointF& dropAt)
         c.y = n.y - y0 + dropAt.y();
 
         FbdBaseItem* it = nullptr;
-        if (c.kind == "block") it = new FbdBlockItem(this, c);
-        else if (c.kind == "var") it = new FbdVarItem(this, c);
+        if (c.kind == "block") {
+            auto* blk = new FbdBlockItem(this, c);
+            if (blk->HasState()) {
+                QString desired = blk->label();
+                if (desired.isEmpty()) desired = blk->blockType();
+                const QString uniq = MakeUniqueInstanceName(desired);
+                if (uniq != blk->label()) blk->setLabel(uniq);
+            }
+            it = blk;
+        } else if (c.kind == "var") it = new FbdVarItem(this, c);
         else if (c.kind == "const") it = new FbdConstItem(this, c);
         else if (c.kind == "out") it = new FbdOutItem(this, c);
         if (it == nullptr) continue;
@@ -1042,13 +1056,13 @@ void FbdVarItem::setForceMark(bool forced, const QString& prepared)
 // 高度变了必须 prepareGeometryChange：自定义 boundingRect 的图元在改尺寸前
 // 不通知，场景索引里的旧包围盒就留着，连线端点与命中检测都会偏。
 // QGraphicsItem 没有 updateGeometry（那是 QWidget 的），别照抄 QWidget 的写法。
-void FbdVarItem::setLive(const QString& text)
+bool FbdVarItem::setLive(const QString& text)
 {
-    if (m_live == text) return;
+    if (m_live == text) return false;
     prepareGeometryChange();
     m_live = text;
     update();
-    if (m_scene != nullptr) m_scene->RebuildEdges();
+    return true;
 }
 
 // 节点宽度：芯片文本太长时不撑破边界盒 —— 宁可画窄、让 drawText 截断，
@@ -1190,6 +1204,12 @@ bool FbdConstItem::ApplyConstText(const QString& raw, QWidget* parent)
         QMessageBox::warning(parent, tr("常量"), tr("“%1” 不是合法数值。").arg(t));
         return false;
     }
+    const bool oldWasLit = !m_litText.isEmpty();
+    QString newLit;
+    long long newValue = 0;
+    double newRealValue = 0.0;
+    bool newIsReal = false;
+
     // 时长字面量（T#2s / TIME#200ms）：存原文、按原文显示，编译期换算成毫秒
     //（本运行时的 TIME 口径就是毫秒）。TIME 引脚（内部 TON/TOF 的 PT、库里 FB 的
     // TIME 形参）写标准格式即可 —— 与 CODESYS 的画布写法一致。
@@ -1204,47 +1224,48 @@ bool FbdConstItem::ApplyConstText(const QString& raw, QWidget* parent)
                                      .arg(t, QString::fromStdString(why)));
             return false;
         }
-        if (m_litText == plain) return false;
-        m_litText = plain;
-        m_value = ms;         // 毫秒等值（若被当数值读，值与字面量同义）
-        m_realValue = 0.0;
-        m_isReal = false;
-        update();
-        return true;
+        newLit = plain;
+        newValue = ms;
+    } else {
+        bool numOk = false;
+        const qlonglong v = plain.toLongLong(&numOk, 0);   // base 0：认 0x / 0b / 0 前缀
+        if (numOk) {
+            newValue = v;
+        } else {
+            bool dOk = false;
+            const double d = plain.toDouble(&dOk);
+            if (!dOk) {
+                QMessageBox::warning(parent, tr("常量"),
+                                     tr("“%1” 不是合法数值（整数或 REAL 字面量）。").arg(t));
+                return false;
+            }
+            newRealValue = d;
+            newIsReal = true;
+        }
     }
-    m_litText.clear();        // 改成普通数值：时长字面量让位
-    bool numOk = false;
-    const qlonglong v = plain.toLongLong(&numOk, 0);   // base 0：认 0x / 0b / 0 前缀
-    if (numOk) {
-        if (!m_isReal && v == m_value && m_litText.isEmpty()) return false;
-        m_value = v;
-        m_realValue = 0.0;
-        m_isReal = false;
-        update();
-        return true;
-    }
-    bool dOk = false;
-    const double d = plain.toDouble(&dOk);
-    if (!dOk) {
-        QMessageBox::warning(parent, tr("常量"),
-                             tr("“%1” 不是合法数值（整数或 REAL 字面量）。").arg(t));
+
+    if (m_litText == newLit && m_isReal == newIsReal &&
+        (newIsReal ? (m_realValue == newRealValue) : (m_value == newValue))) {
         return false;
     }
-    if (m_isReal && d == m_realValue) return false;
-    m_realValue = d;
-    m_value = 0;
-    m_isReal = true;
+    const bool widthChanged = (oldWasLit != !newLit.isEmpty());
+    if (widthChanged) prepareGeometryChange();
+    m_litText = newLit;
+    m_value = newValue;
+    m_realValue = newRealValue;
+    m_isReal = newIsReal;
     update();
+    if (widthChanged && m_scene != nullptr) m_scene->RebuildEdges();
     return true;
 }
 
-void FbdOutItem::setLive(const QString& text)
+bool FbdOutItem::setLive(const QString& text)
 {
-    if (m_live == text) return;
+    if (m_live == text) return false;
     prepareGeometryChange();   // 见 FbdVarItem::setLive 的说明
     m_live = text;
     update();
-    if (m_scene != nullptr) m_scene->RebuildEdges();
+    return true;
 }
 
 // 见 FbdVarItem::setForceMark：标记只落在名字行内，尺寸不变，无需几何通知
@@ -1330,6 +1351,21 @@ static QPainterPath BuildFbdEdgePath(const QPointF& p1, const QPointF& p2, bool 
     if (!ortho) {
         const qreal dx = qMax<qreal>(40, qAbs(p2.x() - p1.x()) / 2);
         path.cubicTo(p1 + QPointF(dx, 0), p2 - QPointF(dx, 0), p2);
+        return path;
+    }
+    constexpr qreal kStub = 20.0;
+    if (p2.x() < p1.x() + kStub) {
+        // 反向边：5 段绕行（右出桩 -> 绕到中间/上方通道 -> 水平回拉 -> 对齐目标行 -> 入桩）
+        const qreal outX = p1.x() + kStub;
+        const qreal inX = p2.x() - kStub;
+        const qreal midY = qAbs(p2.y() - p1.y()) >= 48.0
+                               ? (p1.y() + p2.y()) / 2.0
+                               : qMin(p1.y(), p2.y()) - 48.0;
+        path.lineTo(outX, p1.y());
+        path.lineTo(outX, midY);
+        path.lineTo(inX, midY);
+        path.lineTo(inX, p2.y());
+        path.lineTo(p2);
         return path;
     }
     // H-V-H: run to mid x, change row vertically, run into the pin (CODESYS-style routing)
@@ -1688,14 +1724,24 @@ void FbdScene::AutoLayout()
 void FbdScene::setLiveValues(const std::map<std::string, std::string>& lowerText)
 {
     m_live = lowerText;
+    // 在线监视 30ms 一拍：真值多半不变。以前每个 var/out 都无条件丢一次缓存
+    // （NoCache↔DeviceCoordinateCache），块图元也跟着掉，再加一趟全图重算连线 ——
+    // 值不变时这一整轮在像素上什么都不会改。现在只让"文本真变了"的图元掏钱。
+    bool geomChanged = false;
     for (FbdBaseItem* it : m_items) {
-        // 表的键是 std::string（小写名），QString 查表要显式转一下
+        // 表的键是 std::string（小写名），图元上的名字保留用户原样 —— 查表必须
+        // 先小写（与 applyForceMarks 同口径）。不转的话 "LV" 查不到 "lv"，
+        // 取回空文本 ⇒ 每一拍都算"变了"，缓存白丢一轮（判据：同值推送不重置缓存）。
         const auto apply = [&](const QString& name, FbdBaseItem* item) {
-            const auto i2 = m_live.find(name.toStdString());
+            const auto i2 = m_live.find(name.toLower().toStdString());
             const QString text =
                 i2 != m_live.end() ? QString::fromStdString(i2->second) : QString();
-            if (auto* v = dynamic_cast<FbdVarItem*>(item)) v->setLive(text);
-            else if (auto* o = dynamic_cast<FbdOutItem*>(item)) o->setLive(text);
+            const QSizeF oldSize = item->boundingRect().size();
+            bool changed = false;
+            if (auto* v = dynamic_cast<FbdVarItem*>(item)) changed = v->setLive(text);
+            else if (auto* o = dynamic_cast<FbdOutItem*>(item)) changed = o->setLive(text);
+            if (!changed) return;
+            if (item->boundingRect().size() != oldSize) geomChanged = true;
             // NoCache -> DeviceCoordinateCache 的来回切换强制丢弃旧位图
             // （芯片每拍都在变，缓存住就是"值不更新"）
             item->setCacheMode(QGraphicsItem::NoCache);
@@ -1704,7 +1750,8 @@ void FbdScene::setLiveValues(const std::map<std::string, std::string>& lowerText
         if (auto* v = dynamic_cast<FbdVarItem*>(it)) apply(v->name(), it);
         else if (auto* o = dynamic_cast<FbdOutItem*>(it)) apply(o->name(), it);
     }
-    updateEdgePaths();   // 节点高度变了（多一行芯片），连线端点要跟着动
+    if (geomChanged)
+        updateEdgePaths(/*updatePins=*/false);   // 节点尺寸变了（芯片增删或宽度变化），连线端点跟着动
 }
 
 // 把强制/准备表摊到 var/out 图元。表按小写建键（与 m_live 同口径），名字取自图元。
@@ -1921,6 +1968,7 @@ void FbdScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
             removeItem(ei);
             m_edges.removeOne(ei);
             delete ei;
+            updateEdgePaths(/*updatePins=*/true);
             emitChanged();
         } else if (modAct.contains(chosen)) {
             ei->SetMod(modAct.value(chosen));
@@ -1956,12 +2004,16 @@ void FbdScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         QAction* delInAct = nullptr;
         QAction* enAct = nullptr;
         if (pouBlock != nullptr) {
-            srcAct = menu.addAction(AppIcons::Get(QStringLiteral("tb_window")),
-                                    tr("编辑源码（到下一层）"));
+            if (pouBlock->IsPouBlock()) {
+                srcAct = menu.addAction(AppIcons::Get(QStringLiteral("tb_window")),
+                                        tr("编辑源码（到下一层）"));
+            }
             propAct = menu.addAction(tr("属性…"));
             menu.addSeparator();
-            refreshAct = menu.addAction(tr("更新参数"));
-            refreshAct->setStatusTip(tr("被调 POU 的接口改过之后，按可调用目录重画引脚"));
+            if (pouBlock->IsPouBlock()) {
+                refreshAct = menu.addAction(tr("更新参数"));
+                refreshAct->setStatusTip(tr("被调 POU 的接口改过之后，按可调用目录重画引脚"));
+            }
             hideAct = menu.addAction(tr("隐藏未使用参数"));
             hideAct->setCheckable(true);
             hideAct->setChecked(pouBlock->IsHideUnused());
@@ -2067,7 +2119,7 @@ void FbdScene::RefreshPouBlockPins(FbdBlockItem* item)
 }
 
 // 清掉一个块的越界连线（引脚号超出当前签名范围）。更新参数/接口变更后的收尾。
-void FbdScene::PruneStaleBlockEdges(FbdBlockItem* item)
+void FbdScene::PruneStaleBlockEdges(FbdBlockItem* item, bool emitChange)
 {
     const QString id = item->id();
     const int inCount = item->PinCount(false);
@@ -2085,7 +2137,7 @@ void FbdScene::PruneStaleBlockEdges(FbdBlockItem* item)
         delete ei;
         pruned = true;
     }
-    if (pruned) emitChanged();
+    if (pruned && emitChange) emitChanged();
 }
 
 // 目录注入/变更后的全量重解析：页签装载时目录往往还没编出来（refreshStSupport
@@ -2394,20 +2446,47 @@ void FbdEdgeItem::SetTarget(const QString& to, int toPin)
     m_edge.toPin = toPin;
 }
 
-void FbdScene::updateEdgePaths()
+void FbdScene::RebuildEdges(bool pinsChanged)
 {
-    // "隐藏未使用参数"需要每个 POU 块的连线掩码：边表就是事实源，这里顺带重算
-    // 下发（装载/连线/断线/拖动都过这里，块上的可见行数随之增减）。
-    QHash<QString, QPair<QSet<int>, QSet<int>>> conn;   // id -> (入脚, 出脚)
-    for (const FbdEdgeItem* ei : m_edges) {
-        conn[QString::fromStdString(ei->edge().to)].first.insert(ei->edge().toPin);
-        conn[QString::fromStdString(ei->edge().from)].second.insert(ei->edge().fromPin);
-    }
-    for (FbdBaseItem* it : m_items)
-        if (auto* b = qobject_cast<FbdBlockItem*>(it)) {
-            const auto c = conn.value(b->id());
-            b->SetConnectedPins(c.first, c.second);
+    ScheduleRebuildEdges(pinsChanged);
+}
+
+void FbdScene::ScheduleRebuildEdges(bool pinsChanged)
+{
+    m_edgesDirty = true;
+    if (pinsChanged) m_pinsDirty = true;
+    if (m_edgesFlushScheduled) return;
+    m_edgesFlushScheduled = true;
+    QTimer::singleShot(0, this, [this]() { flushEdgeRebuild(); });
+}
+
+void FbdScene::flushEdgeRebuild()
+{
+    m_edgesFlushScheduled = false;
+    if (!m_edgesDirty) return;
+    const bool updatePins = m_pinsDirty;
+    m_edgesDirty = false;
+    m_pinsDirty = false;
+    updateEdgePaths(updatePins);
+}
+
+void FbdScene::updateEdgePaths(bool updatePins)
+{
+    m_edgesDirty = false;
+    if (updatePins) {
+        m_pinsDirty = false;
+        // "隐藏未使用参数"需要每个 POU 块的连线掩码：仅拓扑变化时重算，纯位移跳过
+        QHash<QString, QPair<QSet<int>, QSet<int>>> conn;   // id -> (入脚, 出脚)
+        for (const FbdEdgeItem* ei : m_edges) {
+            conn[QString::fromStdString(ei->edge().to)].first.insert(ei->edge().toPin);
+            conn[QString::fromStdString(ei->edge().from)].second.insert(ei->edge().fromPin);
         }
+        for (FbdBaseItem* it : m_items)
+            if (auto* b = qobject_cast<FbdBlockItem*>(it)) {
+                const auto c = conn.value(b->id());
+                b->SetConnectedPins(c.first, c.second);
+            }
+    }
     for (FbdEdgeItem* ei : m_edges)
         ei->UpdatePath(this);
 }
@@ -2419,7 +2498,7 @@ bool FbdScene::RenameInstance(FbdBlockItem* item, const QString& label)
     for (FbdBaseItem* it : m_items) {
         if (it == item) continue;
         if (auto* b = qobject_cast<FbdBlockItem*>(it))
-            if (b->label() == label) return false;
+            if (b->label().compare(label, Qt::CaseInsensitive) == 0) return false;
     }
     item->setLabel(label);
     emitChanged();
@@ -2428,32 +2507,44 @@ bool FbdScene::RenameInstance(FbdBlockItem* item, const QString& label)
 
 QString FbdScene::MakeUniqueInstanceName(const QString& base) const
 {
+    bool baseTaken = false;
     for (const FbdBaseItem* it : m_items) {
-        if (const auto* b = qobject_cast<const FbdBlockItem*>(it))
-            if (b->label() == base) return base;
+        if (const auto* b = qobject_cast<const FbdBlockItem*>(it)) {
+            if (b->label().compare(base, Qt::CaseInsensitive) == 0) {
+                baseTaken = true;
+                break;
+            }
+        }
     }
+    if (!baseTaken) return base;
     for (int k = 1; k < 10000; ++k) {
         const QString cand = base + QString::number(k);
         bool taken = false;
         for (const FbdBaseItem* it : m_items) {
             if (const auto* b = qobject_cast<const FbdBlockItem*>(it))
-                if (b->label() == cand) { taken = true; break; }
+                if (b->label().compare(cand, Qt::CaseInsensitive) == 0) { taken = true; break; }
         }
         if (!taken) return cand;
     }
     return base;
 }
 
-void FbdScene::InsertAt(const QPointF& scenePos, const QString& what)
+void FbdScene::InsertAt(const QPointF& scenePos, const QString& what, bool stagger)
 {
+    if (m_locked) return;
     // "pou:<名>" = 插一个 POU 块（工具箱扩展指令的落地形式，与框内"插入功能块/
     // 函数"按钮走同一条路径）。其余按 24 个内建块 / var / const / out 处理。
     if (what.startsWith(QLatin1String("pou:"))) {
-        InsertPouBlock(scenePos, what.mid(4));
+        InsertPouBlock(scenePos, what.mid(4), QString(), stagger);
         return;
     }
     FbdNode n;
-    const QPointF at = SnapPos(scenePos);   // 吸附关时原样返回
+    QPointF targetPos = scenePos;
+    if (stagger && !m_items.isEmpty()) {
+        const int k = m_items.count();
+        targetPos += QPointF((k % 4) * 28, (k / 4) * 28);
+    }
+    const QPointF at = SnapPos(targetPos);   // 吸附关时原样返回
     n.x = at.x();
     n.y = at.y();
     // 生成唯一 id：n<k>
@@ -2485,7 +2576,7 @@ void FbdScene::InsertAt(const QPointF& scenePos, const QString& what)
             // 两条路都不通才提示 —— 原来是**静默返回**，用户点了"放置"什么
             // 都没发生也拿不到任何原因。
             if (FbdResolveBlockPins(what.toStdString()).isPou) {
-                InsertPouBlock(scenePos, what);
+                InsertPouBlock(scenePos, what, QString(), stagger);
                 return;
             }
             return;
@@ -2505,13 +2596,6 @@ void FbdScene::InsertAt(const QPointF& scenePos, const QString& what)
     else if (n.kind == "const") it = new FbdConstItem(this, n);
     else if (n.kind == "out") it = new FbdOutItem(this, n);
     if (it == nullptr) return;
-    // 连着放几个节点时不要全叠在视图正中：按已有节点数往下错开一格。
-    if (m_items.count() > 0) {
-        const int k = m_items.count();
-        n.x = scenePos.x() + (k % 4) * 28;
-        n.y = scenePos.y() + (k / 4) * 28;
-        it->setPos(n.x, n.y);
-    }
     m_items.append(it);
     addItem(it);
     it->setSelected(true);
@@ -2522,21 +2606,28 @@ void FbdScene::InsertAt(const QPointF& scenePos, const QString& what)
 // <实例>_<成员> 持有），这里自动补一个唯一名；FUNCTION 无状态，留空即可
 // （编译器会给它自动名）。
 FbdBlockItem* FbdScene::InsertPouBlock(const QPointF& scenePos, const QString& pouName,
-                                       const QString& instanceName)
+                                       const QString& instanceName, bool stagger)
 {
+    if (m_locked) return nullptr;
     const FbdBlockPins pins = FbdResolveBlockPins(pouName.toStdString());
     if (!pins.isPou) return nullptr;
     FbdNode n;
     n.kind = "block";
     n.blockType = pouName.toStdString();
-    n.id = "n" + std::to_string(m_items.count() + 1);
+    long long maxN = 0;
     for (const FbdBaseItem* it : m_items) {
         const QString idn = it->id().mid(1);
         bool ok = false;
         const long long v = idn.toLongLong(&ok);
-        if (ok) n.id = "n" + std::to_string(v + 1);
+        if (ok) maxN = qMax(maxN, v);
     }
-    const QPointF at = SnapPos(scenePos);   // 吸附关时原样返回
+    n.id = "n" + std::to_string(maxN + 1);
+    QPointF targetPos = scenePos;
+    if (stagger && !m_items.isEmpty()) {
+        const int k = m_items.count();
+        targetPos += QPointF((k % 4) * 28, (k / 4) * 28);
+    }
+    const QPointF at = SnapPos(targetPos);   // 吸附关时原样返回
     n.x = at.x();
     n.y = at.y();
     if (!instanceName.isEmpty()) {
@@ -2606,8 +2697,10 @@ void FbdScene::DeleteSelected()
         delete it;
         changed = true;
     }
-    if (changed)
+    if (changed) {
+        updateEdgePaths(/*updatePins=*/true);
         emitChanged();
+    }
 }
 
 void FbdScene::mousePressEvent(QGraphicsSceneMouseEvent* event)
@@ -2692,9 +2785,6 @@ void FbdScene::mousePressEvent(QGraphicsSceneMouseEvent* event)
                 }
             }
         }
-        if (hitItem == nullptr) {
-            clearSelection();
-        }
         m_draggingNodes = true;
         m_dragNodesMoved = false;
     }
@@ -2752,6 +2842,11 @@ void FbdScene::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
                 if (dragging != nullptr) {
                     if (moved) {   // 抓住端点拖到别的输入引脚：改接
                         dragging->SetTarget(target->id(), pin);
+                        if (target->kind() != QLatin1String("out")) {
+                            const std::string cm = ladderapp::FbdCanonMod(dragging->edge().mod);
+                            if (cm == "S" || cm == "R")
+                                dragging->SetMod(QString());
+                        }
                         dragging->UpdatePath(this);
                         changed = true;
                     }
@@ -2764,6 +2859,11 @@ void FbdScene::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
                     addEdgeItem(e);
                     changed = true;
                 }
+            } else if (moved) {
+                // 一个输入脚只允许一条线：拒绝是语义决定的，但不能静默 —— 线消失而
+                // 没有任何提示，看起来就像拖拽坏了（CFC 那边选的是"重接"，两种语言
+                // 各自的口径见 §69.5，要改语义先改判据再改这里）。
+                emit noteMessage(tr("该输入引脚已经有一条连线：先删掉它，或把线拖到别的引脚。"));
             }
         } else if (dragging != nullptr && moved) {
             // 拖到空白/非法位置松手＝断开这条连线
@@ -2775,8 +2875,10 @@ void FbdScene::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
         }
         if (dragging != nullptr)
             dragging->setVisible(true);   // 没断开（点一下/落点非法）：原样放回
-        if (changed)
+        if (changed) {
+            updateEdgePaths(/*updatePins=*/true);
             emitChanged();
+        }
         m_dragItem = nullptr;
         m_dragPin = -1;
         m_dragEdge = nullptr;
@@ -2886,14 +2988,23 @@ bool FbdScene::ChangeBlockType(FbdBlockItem* item, const QString& type)
     if (!t.compare(item->blockType(), Qt::CaseInsensitive)) return false;
     // ApplyType 只读这几个字段：把当前画布状态连同新类型拼成一个节点再重导，
     // 免得"改类型"与"新建块"两条路对引脚的理解不一致。
+    const FbdBlockInfo* newBi = FbdFindBlock(t.toStdString());
     ladderapp::FbdNode n;
     n.id = item->id().toStdString();
-    n.blockType = t.toStdString();
+    n.blockType = newBi != nullptr ? newBi->type : t.toStdString();
     n.label = item->label().toStdString();
     n.hideUnused = item->IsHideUnused();
+    if (newBi != nullptr) {
+        n.hasEn = item->HasEn();
+        n.extraInputs = ladderapp::FbdBlockExtensible(newBi->type) ? item->ExtraInputs() : 0;
+    }
     item->ApplyType(n);
-    PruneStaleBlockEdges(item);
+    if (item->HasState() && item->label().isEmpty()) {
+        item->setLabel(MakeUniqueInstanceName(item->blockType()));
+    }
+    PruneStaleBlockEdges(item, /*emitChange=*/false);
     item->update();
+    updateEdgePaths(/*updatePins=*/true);
     emitChanged();
     return true;
 }
@@ -3584,7 +3695,7 @@ FbdEditor::FbdEditor(QWidget* parent) : QWidget(parent)
     connect(btnAdd, &QToolButton::clicked, this, [this] {
         const QPointF center = m_scene->views().first()->mapToScene(
             m_scene->views().first()->viewport()->rect().center());
-        m_scene->InsertAt(center, m_insert->currentData().toString());
+        m_scene->InsertAt(center, m_insert->currentData().toString(), /*stagger=*/true);
     });
     connect(btnPou, &QToolButton::clicked, this, &FbdEditor::InsertPouBlockInteractive);
     connect(btnDel, &QToolButton::clicked, m_scene, &FbdScene::DeleteSelected);
@@ -3615,6 +3726,8 @@ FbdEditor::FbdEditor(QWidget* parent) : QWidget(parent)
     connect(m_scene, &FbdScene::copyRequested, this, &FbdEditor::CopySelection);
     connect(m_scene, &FbdScene::cutRequested, this, &FbdEditor::CutSelection);
     connect(m_scene, &FbdScene::pasteRequested, this, &FbdEditor::PasteSelectionAt);
+    // 连线手势没落地的原因 -> 宿主状态栏（与 SFC 的 hintMessage 同一出口）
+    connect(m_scene, &FbdScene::noteMessage, this, &FbdEditor::hintMessage);
     // 双击/右键 POU 块 -> 宿主（EditorWindow 经 createPouPage 接线）开源码页
     connect(m_scene, &FbdScene::pouSourceRequested, this, &FbdEditor::pouSourceRequested);
     m_currentSnap = Snapshot();
@@ -3877,7 +3990,7 @@ void FbdEditor::InsertAtViewCenter(const QString& what)
     auto* v = m_scene->views().first();
     const QPointF center =
         v->mapToScene(v->viewport()->rect().center());
-    m_scene->InsertAt(center, what);
+    m_scene->InsertAt(center, what, /*stagger=*/true);
 }
 
 FbdEditor::~FbdEditor()
@@ -3983,5 +4096,5 @@ FbdBlockItem* FbdEditor::InsertPouBlockAtViewCenter(const QString& pouName)
     if (m_scene == nullptr || m_scene->views().isEmpty()) return nullptr;
     auto* v = m_scene->views().first();
     const QPointF center = v->mapToScene(v->viewport()->rect().center());
-    return m_scene->InsertPouBlock(center, pouName);
+    return m_scene->InsertPouBlock(center, pouName, QString(), /*stagger=*/true);
 }

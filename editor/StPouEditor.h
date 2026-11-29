@@ -12,6 +12,7 @@
 #include <QMap>
 #include <QSet>
 #include <QStringList>
+#include <functional>
 #include <vector>
 #include "ladderapp/common/ProjectDoc.hpp"
 
@@ -37,6 +38,7 @@ public:
 
     void SetCompletionWords(const QStringList& words);
     void SetInstanceMembers(const QMap<QString, QStringList>& members);
+    void SetSymbolHoverProvider(std::function<QString(const QString&)> provider);
 
     // 断点（实现编辑器行号已折算为全文相对行，含头行与定义部分偏移）
     QSet<int> Breakpoints() const;
