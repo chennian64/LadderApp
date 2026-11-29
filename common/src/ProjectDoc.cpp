@@ -2589,6 +2589,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                 if (!e.groupId.empty()) ej["groupId"] = e.groupId;
                 if (!e.invisibleVar.empty()) ej["invisibleVar"] = e.invisibleVar;
                 if (!e.colorVar.empty()) ej["colorVar"] = e.colorVar;
+                if (!e.disableVar.empty()) ej["disableVar"] = e.disableVar;
+                if (e.fontSize != 0) ej["fontSize"] = e.fontSize;
                 if (e.type == HmiElementType::Image) {
                     if (!e.image.empty()) ej["image"] = e.image;
                     if (e.imageMode != 0)
@@ -6010,6 +6012,10 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     ReadOptStr(e, "groupId", el.groupId);
                     ReadOptStr(e, "invisibleVar", el.invisibleVar);
                     ReadOptStr(e, "colorVar", el.colorVar);
+                    ReadOptStr(e, "disableVar", el.disableVar);
+                    if (e.contains("fontSize") && e.at("fontSize").is_number_integer()) {
+                        el.fontSize = e.at("fontSize").get<int>();
+                    }
                     ReadOptStr(e, "text", el.text);
                     ReadOptStr(e, "var", el.var);
                     ReadOptStr(e, "page", el.page);

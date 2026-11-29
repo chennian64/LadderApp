@@ -1431,11 +1431,15 @@ struct HmiElement {
     bool locked = false;
     // 分组标识：同页相同非空 groupId 的元素点击时联动全选，支持整体移动/复制/对齐。
     std::string groupId;
-    // 动态状态变量（对侧 State variables / Color variables）：
+    // 动态状态变量（对侧 State variables / Color variables / Input deactivation）：
     //   · invisibleVar：BOOL 变量，在线预览时为 TRUE(>0.5) 则隐藏元素并跳过命中测试；
-    //   · colorVar：BOOL/INT 变量，在线预览时非 0 动态切换元素调色板颜色。
+    //   · colorVar：BOOL/INT 变量，在线预览时非 0 动态切换元素调色板颜色；
+    //   · disableVar：BOOL 变量，在线预览时为 TRUE(>0.5) 则禁用交互并半透明灰化显示。
     std::string invisibleVar;
     std::string colorVar;
+    std::string disableVar;
+    // 自定义字号（磅值）：0 = 默认主题字号，8..48 = 显式字号。
+    int fontSize = 0;
     // ---- 图片元素（type = image；其他类型忽略但保留，切换类型不用搬家）----
     // `image` 是工程图片表里的名字；空 = 占位框（还没选图，属性面板允许先建后选）。
     std::string image;
