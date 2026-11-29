@@ -881,7 +881,7 @@ struct AlarmDisplayOption {
 
 // Class-level notification action triggered on selected state transitions (CODESYS NotificationActions).
 struct AlarmNotificationAction {
-    std::string type;                    // "variable" / "message" / "execute"
+    std::string type;                    // "variable" / "message"（"execute" 尚未实现，装载期拒绝）
     std::string target;                  // variable name / message text / command
     std::string value;                   // RHS value for "variable" action (e.g. "1")
     std::vector<std::string> transitions; // subset of {"raised", "cleared", "ack", "autoack"}

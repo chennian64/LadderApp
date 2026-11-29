@@ -180,7 +180,8 @@ public:
                     const Clock& clock, std::vector<std::string>* unknown,
                     const AckFilter& allowAck = AckFilter(),
                     std::vector<std::string>* denied = nullptr,
-                    const Notifier& notifier = Notifier());
+                    const Notifier& notifier = Notifier(),
+                    const Suppressor& suppressor = Suppressor());
 
     // language 空 = 用各文本列表的缺省列；否则按语言代码取词（找不到回落缺省列）。
     // 事件也一并按 messageId + group 重新取词，所以切换语言能翻历史。

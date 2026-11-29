@@ -1335,16 +1335,26 @@ proto::json DeviceServer::SvcGetDebugStatus() {
 }
 
 proto::json DeviceServer::SvcSetState(const proto::json& req) {
-    if (!engine_.Loaded())
-        return proto::MakeErr(proto::kNotLoaded,
-                              "工程未装载，无法切换运行状态");
     const std::string want =
         req.value("state", std::string());  // run/pause/stop（容忍全称）
-    // IEC 61131-3 的运行模式不止三态：复位（冷/热）与单周期是一次性动作，
-    // 执行完仍回到原状态，所以不进 RunState 枚举，在这里单独分派。
+    // IEC 61131-3 的运行模式不止三态：复位（冷/热/出厂）与单周期是一次性动作，
+    // 执行完仍回到原状态（origin 会停机），所以不进 RunState 枚举，在这里单独分派。
     std::string low;
     low.reserve(want.size());
     for (char c : want) low += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (low == "origin" || low == "resetorigin") {
+        std::string err;
+        if (!engine_.ResetOrigin(&err))
+            return proto::MakeErr(proto::kInternal,
+                                  "出厂复位失败: " + err);
+        json body = proto::MakeOk();
+        body["action"] = "originReset";
+        body["state"] = StateCode(engine_.State());
+        return body;
+    }
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded,
+                              "工程未装载，无法切换运行状态");
     if (low == "reset" || low == "warm" || low == "cold") {
         const bool cold = (low == "cold");
         if (!engine_.Reset(cold))
@@ -2594,6 +2604,30 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
             aj["activeSinceMs"] = st.activeSinceMs;
             aj["clearedSinceMs"] = st.clearedSinceMs;
             aj["raises"] = st.raises;
+            // Resolve CODESYS class-level DisplayOptions for the alarm's current state
+            // ("active" / "acknowledged" / "waiting" / "normal").
+            if (!st.cls.displayOptions.empty()) {
+                const char* curState = "normal";
+                if (st.active && st.unacked) curState = "active";
+                else if (st.active && !st.unacked) curState = "acknowledged";
+                else if (!st.active && st.unacked) curState = "waiting";
+                for (const auto& opt : st.cls.displayOptions) {
+                    std::string low = opt.state;
+                    for (auto& ch : low)
+                        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    if (low == curState) {
+                        json dj = json::object();
+                        if (!opt.fgColor.empty()) dj["fgColor"] = opt.fgColor;
+                        if (!opt.bgColor.empty()) dj["bgColor"] = opt.bgColor;
+                        if (!opt.fontName.empty()) dj["fontName"] = opt.fontName;
+                        if (opt.fontSize > 0) dj["fontSize"] = opt.fontSize;
+                        if (opt.bold) dj["bold"] = true;
+                        if (opt.italic) dj["italic"] = true;
+                        if (!dj.empty()) aj["display"] = std::move(dj);
+                        break;
+                    }
+                }
+            }
             alarms.push_back(std::move(aj));
         }
     }
@@ -2700,9 +2734,7 @@ proto::json DeviceServer::SvcAckAlarms(const proto::json& req) {
     }
     std::vector<std::string> unknown;
     std::vector<std::string> denied;
-    const int acked = engine_.Alarms().Acknowledge(
-        names, all, static_cast<long long>(engine_.UptimeMs()),
-        [] { return WallClockText(); }, &unknown, allowAck, &denied);
+    const int acked = engine_.AcknowledgeAlarms(names, all, &unknown, allowAck, &denied);
     // 确认事件（ack）也属于历史：Acknowledge 只写内存队列，这里补一次落盘。
     // 没有待落盘记录时 Flush 是空操作，不必先判 acked。
     engine_.FlushAlarmHistory();

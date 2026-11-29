@@ -45,7 +45,8 @@ bool IsActionState(const std::string& text) {
     std::string t;
     t.reserve(text.size());
     for (char c : text) t += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return t == "reset" || t == "warm" || t == "cold" || t == "single" || t == "cycle";
+    return t == "reset" || t == "warm" || t == "cold" || t == "origin" ||
+           t == "resetorigin" || t == "single" || t == "cycle";
 }
 
 // ===========================================================================
@@ -776,6 +777,101 @@ bool RuntimeEngine::Reset(bool cold) {
     Log("复位: " + std::string(cold ? "冷复位" : "热复位") + " —— " +
         std::to_string(n) + " 个变量回到声明初值" +
         (cold ? "（含 RETAIN）" : "（RETAIN 保留现值）"));
+    return true;
+}
+
+bool RuntimeEngine::ResetOrigin(std::string* err) {
+    // 1. 先停机，确保扫描循环不再推进
+    SetState(RunState::Stopped);
+    std::size_t varResetCount = 0;
+    {
+        std::lock_guard<std::mutex> scanLk(scanExecMtx_);
+        std::lock_guard<std::mutex> lk(varsMtx_);
+        // 撤除全部强制与断点
+        const auto forces = interp_.Forces();
+        for (const auto& fk : forces) interp_.ReleaseForce(fk.first);
+        interp_.ClearBreakpoints();
+        debugBps_.clear();
+        debugPaused_.store(false, std::memory_order_relaxed);
+        // 全部变量（含 RETAIN 与 PERSISTENT）回到声明初值
+        for (const auto& kv : coldValues_) {
+            IrValue v = kv.second;
+            const auto it = declInit_.find(kv.first);
+            if (it != declInit_.end() && !kv.second.IsStr() && !kv.second.IsReal())
+                v = it->second;
+            const auto vt = varTypes_.find(kv.first);
+            const std::string t = vt != varTypes_.end() ? vt->second : std::string();
+            if (v.IsStr()) interp_.SetStr(kv.first, v.s, StrAuxForType(t));
+            else if (v.IsReal()) interp_.SetReal(kv.first, v.AsReal());
+            else interp_.SetVar(kv.first, v.AsInt());
+            ++varResetCount;
+        }
+        // 清除 ST 初值守卫，确保下次运行时块内初值重新生效
+        for (std::size_t i = 0; i < interp_.VarSlotCount(); ++i) {
+            const std::string nm = interp_.VarSlotName(i);
+            if (nm.rfind("$st_init_", 0) == 0) interp_.SetVar(nm, 0);
+        }
+        for (auto& t : schedTasks_) {
+            t.inError = false;
+            t.stopped = false;
+            t.pending = false;
+            t.nextDueUs = 0;
+            t.lastWarnUs = 0;
+        }
+        reqStop_.store(0);
+        reqStart_.store(0);
+        reqReset_.store(0);
+        errBits_.store(0);
+        stopBits_.store(0);
+        interp_.ClearWarnHistory();
+        alarms_.ClearStates();
+        alarms_.ClearHistory();
+        bootProjectText_.clear();
+    }
+    // 2. 删除磁盘上的启动工程、RETAIN/PERSISTENT 保持文件与报警历史文件
+    const std::string dir = BootDirCopy();
+    std::vector<std::string> removeErrs;
+    auto tryRemove = [&removeErrs](const std::string& path) {
+        if (path.empty()) return;
+        std::error_code ec;
+        if (std::filesystem::exists(path, ec)) {
+            std::filesystem::remove(path, ec);
+            if (ec) removeErrs.push_back(path + ": " + ec.message());
+        }
+    };
+    if (!dir.empty()) {
+        tryRemove(BootProject::ProjectPath(dir));
+        tryRemove(BootProject::RetainPath(dir));
+        tryRemove(BootProject::PersistentPath(dir));
+        std::error_code ec;
+        if (std::filesystem::exists(dir, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+                if (!entry.is_regular_file()) continue;
+                const std::string fname = entry.path().filename().string();
+                if (fname.rfind("alarm_history", 0) == 0 &&
+                    fname.size() >= 6 && fname.substr(fname.size() - 6) == ".jsonl") {
+                    tryRemove(entry.path().string());
+                }
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> dlk(diagMtx_);
+        diags_.clear();
+    }
+    if (!removeErrs.empty()) {
+        std::string joined;
+        for (const auto& s : removeErrs) {
+            if (!joined.empty()) joined += "; ";
+            joined += s;
+        }
+        if (err != nullptr) *err = joined;
+        Log("出厂复位 (Reset Origin) 部分文件删除失败: " + joined, kLogWarning, kDiagSystem);
+        return false;
+    }
+    if (err != nullptr) err->clear();
+    Log("出厂复位 (Reset Origin): 已停机、清空启动工程/RETAIN/PERSISTENT/报警历史并复位 " +
+        std::to_string(varResetCount) + " 个变量");
     return true;
 }
 

@@ -503,7 +503,8 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
                              std::vector<std::string>* unknown,
                              const AckFilter& allowAck,
                              std::vector<std::string>* denied,
-                             const Notifier& notifier)
+                             const Notifier& notifier,
+                             const Suppressor& suppressor)
 {
     std::lock_guard<std::mutex> lk(mtx_);
     int acked = 0;
@@ -535,7 +536,7 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
         ++acked;
         const auto eventLatches = st.latchValues;
         PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "ack", st.value,
-                  eventLatches, notifier);
+                  eventLatches, notifier, suppressor);
         const bool wasActive = slot.activeShown;
         Advance(seq, slot.consumed, slot.holdsLast, closed, st.unacked, st.active);
         if (closed) {
@@ -546,7 +547,7 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
         if (wasActive && !st.active) {
             st.clearedSinceMs = uptimeMs;
             PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "cleared", st.value,
-                      eventLatches, notifier);
+                      eventLatches, notifier, suppressor);
         }
         slot.activeShown = st.active;
     };

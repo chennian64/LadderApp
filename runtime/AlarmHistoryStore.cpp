@@ -28,9 +28,16 @@ nlohmann::json EventToJson(const AlarmEvent& e)
                                       {"priority", e.priority},
                                       {"event", e.event},
                                       {"value", e.value}};
-    // 老文件没有这两个键：只有非空才写，历史行的字节对老工程保持不变。
+    // 老文件没有这些键：只有非空才写，历史行的字节对老工程保持不变。
     if (!e.messageId.empty()) j["messageId"] = e.messageId;
     if (!e.group.empty()) j["group"] = e.group;
+    // 锁存变量是激活那一刻的快照，重启/压缩重写后必须还在：
+    // GetAlarms 的在线事件带它，历史不带就会出现"同一条报警两种形状"。
+    if (!e.latchValues.empty()) {
+        nlohmann::json lv = nlohmann::json::object();
+        for (const auto& kv : e.latchValues) lv[kv.first] = kv.second;
+        j["latchValues"] = std::move(lv);
+    }
     return j;
 }
 
@@ -102,6 +109,15 @@ bool EventFromJson(const nlohmann::json& j, AlarmEvent& e)
         e.priority = prioIt->get<int>();
     }
     if (!str("event", e.event) || e.event.empty()) return false;
+    // 锁存值：老行没有这个键（保持空）；形状不对只丢这一行，不整份作废。
+    const auto latchIt = j.find("latchValues");
+    if (latchIt != j.end() && !latchIt->is_null()) {
+        if (!latchIt->is_object()) return false;
+        for (auto it = latchIt->begin(); it != latchIt->end(); ++it) {
+            if (!it.value().is_number()) return false;
+            e.latchValues.emplace_back(it.key(), it.value().get<double>());
+        }
+    }
     return num("value", e.value);
 }
 

@@ -3190,6 +3190,13 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
                       " 条通知动作的类型「" + na.type + "」无效";
                 return false;
             }
+            // 对侧的 execute 是"执行外部程序"（ExecuteNotifiable），我方运行时不跑进程：
+            // 放进来只会在现场变成一条不会执行的配置。宁可装载期点名拒绝。
+            if (tp == "execute") {
+                err = "报警类「" + cname + "」第 " + std::to_string(ni + 1) +
+                      " 条通知动作的类型「execute」尚未实现（当前只支持 variable/message）";
+                return false;
+            }
             if (TrimAscii(na.target).empty()) {
                 err = "报警类「" + cname + "」第 " + std::to_string(ni + 1) +
                       " 条通知动作缺少目标";

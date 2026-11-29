@@ -354,6 +354,9 @@ public:
     // 两处都在 varsMtx_ 内完成，与扫描线程互斥（运行中调用会等到本拍结束）。
     // 返回 false = 当前状态不允许（SingleCycle 要求 Stopped 或 Paused）。
     bool Reset(bool cold);
+    // 出厂复位（CODESYS Reset Origin）：停机、清空全部变量（含 RETAIN 与 PERSISTENT）、
+    // 撤除强制与断点、删除启动工程/保持区/报警历史文件。
+    bool ResetOrigin(std::string* err = nullptr);
     bool SingleCycle();
     // 一个基周期：到期的任务按优先级依次激活。扫描线程与自检/判据共用这一条
     // 路径，nowUs = 相对扫描起点的时刻（μs）—— 时间轴由调用者给，所以"绑任务的
@@ -497,6 +500,12 @@ public:
     // thread at the end of every cycle. AlarmEngine carries its own mutex, so the service
     // thread (GetAlarms/AckAlarms) and the scan thread may call it concurrently.
     AlarmEngine& Alarms() { return alarms_; }
+    // Acknowledge alarms under varsMtx_ so class notification actions (ack / cleared)
+    // and action-level deactivation expressions can safely access interpreter variables.
+    int AcknowledgeAlarms(const std::vector<std::string>& names, bool all,
+                          std::vector<std::string>* unknown,
+                          const AlarmEngine::AckFilter& allowAck = AlarmEngine::AckFilter(),
+                          std::vector<std::string>* denied = nullptr);
     // 工程只读访问（供控制台交互等获取 ioBits 配置）
     const ProjectDoc& Project() const { return project_; }
     // 工程与类型表的**锁内快照**（DeviceServer / ModbusServer 等服务线程用）：
@@ -865,6 +874,8 @@ private:
     // 走整数视图而丢了类型，否则 NOT 会被当成对数值取非），与监视表共用 common/ExprEval。
     // 求不出来返回 false 并只记一次诊断；调用方按"不抑制"处理。
     bool EvalAlarmSuppression(const std::string& expr, bool& suppressed);
+    void DispatchAlarmNotificationLocked(const AlarmNotificationAction& na,
+                                         const AlarmDef& def, const char* tr);
     std::set<std::string> deactWarned_;   // 已报过的坏抑制表达式（按原文去重）
     long long scanCycle_ = 0;
     std::vector<TraceChannel> traces_;   // 具名 Trace 对象（空 = 一个都没配）
