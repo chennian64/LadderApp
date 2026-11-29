@@ -246,6 +246,48 @@ int RunEsiSelfTest()
         }
     }
 
+    // 批 CT：设备管理器「用户和组」页口令复杂度策略 UI 与客户端校验自检
+    {
+        const int before = failures;
+        DeviceManager dm;
+        auto* minLen = dm.findChild<QSpinBox*>(QStringLiteral("userPolicyMinLen"));
+        auto* reqUpper = dm.findChild<QCheckBox*>(QStringLiteral("userPolicyUpper"));
+        auto* reqLower = dm.findChild<QCheckBox*>(QStringLiteral("userPolicyLower"));
+        auto* reqDigit = dm.findChild<QCheckBox*>(QStringLiteral("userPolicyDigit"));
+        auto* reqSpecial = dm.findChild<QCheckBox*>(QStringLiteral("userPolicySpecial"));
+        auto* applyBtn = dm.findChild<QPushButton*>(QStringLiteral("userPolicyApply"));
+        if (minLen == nullptr || reqUpper == nullptr || reqLower == nullptr ||
+            reqDigit == nullptr || reqSpecial == nullptr || applyBtn == nullptr) {
+            fail("批CT: 设备管理器缺少口令复杂度策略控件");
+        } else {
+            const ladderapp::PasswordPolicy defPol = dm.CurrentPasswordPolicy();
+            if (!defPol.IsDefault() || defPol.minLength != 4)
+                fail("批CT: 缺省口令策略应为 minLength=4 且不强制字符类");
+
+            dm.ApplyPasswordPolicyJson(QJsonObject{
+                {QStringLiteral("minLength"), 10},
+                {QStringLiteral("requireUpper"), true},
+                {QStringLiteral("requireLower"), true},
+                {QStringLiteral("requireDigit"), true},
+                {QStringLiteral("requireSpecial"), true},
+            });
+            const ladderapp::PasswordPolicy strictPol = dm.CurrentPasswordPolicy();
+            if (minLen->value() != 10 || !reqUpper->isChecked() ||
+                !reqLower->isChecked() || !reqDigit->isChecked() ||
+                !reqSpecial->isChecked() || strictPol.minLength != 10 ||
+                !strictPol.requireSpecial) {
+                fail("批CT: ApplyPasswordPolicyJson 未正确回填策略控件");
+            }
+            std::string perr;
+            if (ladderapp::ValidatePasswordPolicy("abc1234567", strictPol, perr))
+                fail("批CT: 严格策略应拒绝缺大写/特殊符号的口令");
+            if (!ladderapp::ValidatePasswordPolicy("Abc123456!", strictPol, perr))
+                fail("批CT: 严格策略应放行合规口令: " + perr);
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批CT 设备管理器口令策略 UI 与校验 OK\n");
+    }
+
     if (failures == 0) {
         std::fprintf(stderr, "selftest: ESI 解析/清洗/导入 全部通过\n");
         return 0;

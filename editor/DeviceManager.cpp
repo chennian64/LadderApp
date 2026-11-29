@@ -5298,6 +5298,33 @@ QWidget* DeviceManager::buildUsersPage()
     m_users->setSelectionMode(QAbstractItemView::SingleSelection);
     lay->addWidget(m_users, 2);
 
+    auto* policyBox = new QGroupBox(tr("口令复杂度策略"), page);
+    auto* policyRow = new QHBoxLayout(policyBox);
+    policyRow->addWidget(new QLabel(tr("最小长度:"), policyBox));
+    m_policyMinLen = new QSpinBox(policyBox);
+    m_policyMinLen->setObjectName(QStringLiteral("userPolicyMinLen"));
+    m_policyMinLen->setRange(static_cast<int>(ladderapp::kMinPasswordLength), 64);
+    m_policyMinLen->setValue(static_cast<int>(ladderapp::kMinPasswordLength));
+    m_policyMinLen->setSuffix(tr(" 位"));
+    policyRow->addWidget(m_policyMinLen);
+    m_policyUpper = new QCheckBox(tr("含大写字母"), policyBox);
+    m_policyUpper->setObjectName(QStringLiteral("userPolicyUpper"));
+    policyRow->addWidget(m_policyUpper);
+    m_policyLower = new QCheckBox(tr("含小写字母"), policyBox);
+    m_policyLower->setObjectName(QStringLiteral("userPolicyLower"));
+    policyRow->addWidget(m_policyLower);
+    m_policyDigit = new QCheckBox(tr("含数字"), policyBox);
+    m_policyDigit->setObjectName(QStringLiteral("userPolicyDigit"));
+    policyRow->addWidget(m_policyDigit);
+    m_policySpecial = new QCheckBox(tr("含特殊符号"), policyBox);
+    m_policySpecial->setObjectName(QStringLiteral("userPolicySpecial"));
+    policyRow->addWidget(m_policySpecial);
+    policyRow->addStretch();
+    auto* applyPolicyBtn = new QPushButton(tr("应用策略"), policyBox);
+    applyPolicyBtn->setObjectName(QStringLiteral("userPolicyApply"));
+    policyRow->addWidget(applyPolicyBtn);
+    lay->addWidget(policyBox);
+
     auto* grpCap = new QLabel(tr("组与权限（固定四档）"), page);
     QFont gf = grpCap->font();
     gf.setBold(true);
@@ -5321,6 +5348,7 @@ QWidget* DeviceManager::buildUsersPage()
     connect(passBtn, &QPushButton::clicked, this, &DeviceManager::changeUserPassword);
     connect(delBtn, &QPushButton::clicked, this, &DeviceManager::removeUser);
     connect(refreshBtn, &QPushButton::clicked, this, [this] { readUsers(); });
+    connect(applyPolicyBtn, &QPushButton::clicked, this, [this] { sendUsers(); });
     // 第 2 列“启用”复选框改动同步下发设备（readUsers 内已有 QSignalBlocker 防递归）
     connect(m_users, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* it) {
         if (it != nullptr && it->column() == 2) sendUsers();
@@ -5329,9 +5357,53 @@ QWidget* DeviceManager::buildUsersPage()
     registerOp(passBtn);
     registerOp(delBtn);
     registerOp(refreshBtn);
+    registerOp(applyPolicyBtn);
 
     updateLoginLabel();
     return page;
+}
+
+ladderapp::PasswordPolicy DeviceManager::CurrentPasswordPolicy() const
+{
+    ladderapp::PasswordPolicy p;
+    if (m_policyMinLen != nullptr) p.minLength = m_policyMinLen->value();
+    if (m_policyUpper != nullptr) p.requireUpper = m_policyUpper->isChecked();
+    if (m_policyLower != nullptr) p.requireLower = m_policyLower->isChecked();
+    if (m_policyDigit != nullptr) p.requireDigit = m_policyDigit->isChecked();
+    if (m_policySpecial != nullptr) p.requireSpecial = m_policySpecial->isChecked();
+    return p;
+}
+
+void DeviceManager::ApplyPasswordPolicyJson(const QJsonObject& policyObj)
+{
+    const int minLen = std::clamp(
+        policyObj.value(QStringLiteral("minLength"))
+            .toInt(static_cast<int>(ladderapp::kMinPasswordLength)),
+        static_cast<int>(ladderapp::kMinPasswordLength), 64);
+    if (m_policyMinLen != nullptr) {
+        const QSignalBlocker b(m_policyMinLen);
+        m_policyMinLen->setValue(minLen);
+    }
+    if (m_policyUpper != nullptr) {
+        const QSignalBlocker b(m_policyUpper);
+        m_policyUpper->setChecked(
+            policyObj.value(QStringLiteral("requireUpper")).toBool(false));
+    }
+    if (m_policyLower != nullptr) {
+        const QSignalBlocker b(m_policyLower);
+        m_policyLower->setChecked(
+            policyObj.value(QStringLiteral("requireLower")).toBool(false));
+    }
+    if (m_policyDigit != nullptr) {
+        const QSignalBlocker b(m_policyDigit);
+        m_policyDigit->setChecked(
+            policyObj.value(QStringLiteral("requireDigit")).toBool(false));
+    }
+    if (m_policySpecial != nullptr) {
+        const QSignalBlocker b(m_policySpecial);
+        m_policySpecial->setChecked(
+            policyObj.value(QStringLiteral("requireSpecial")).toBool(false));
+    }
 }
 
 void DeviceManager::updateLoginLabel()
@@ -5529,6 +5601,8 @@ void DeviceManager::fillUsers(const QJsonObject& r)
     m_userHint->setStyleSheet(enabled ? QString()
                                       : QStringLiteral("color:#d9534f;"));
 
+    ApplyPasswordPolicyJson(r.value(QStringLiteral("policy")).toObject());
+
     const QSignalBlocker block(m_users);
     m_users->setRowCount(0);
     for (const auto& v : r.value(QStringLiteral("users")).toArray()) {
@@ -5578,7 +5652,17 @@ void DeviceManager::sendUsers()
             u.insert(QStringLiteral("password"), m_pendingPasswords.value(name));
         arr.append(u);
     }
-    req(S(proto::Service::SetUsers), QJsonObject{{QStringLiteral("users"), arr}},
+    const ladderapp::PasswordPolicy pol = CurrentPasswordPolicy();
+    QJsonObject policyObj{
+        {QStringLiteral("minLength"), pol.minLength},
+        {QStringLiteral("requireUpper"), pol.requireUpper},
+        {QStringLiteral("requireLower"), pol.requireLower},
+        {QStringLiteral("requireDigit"), pol.requireDigit},
+        {QStringLiteral("requireSpecial"), pol.requireSpecial},
+    };
+    req(S(proto::Service::SetUsers),
+        QJsonObject{{QStringLiteral("users"), arr},
+                    {QStringLiteral("policy"), policyObj}},
         [this](const QJsonObject& r) {
             if (!requireOk(tr("保存用户表"), r)) {
                 m_pendingPasswords.clear();
@@ -5610,8 +5694,10 @@ void DeviceManager::addUser()
         QMessageBox::warning(this, tr("添加用户"), tr("用户名不能为空。"));
         return;
     }
-    if (dlg.Password().size() < 4) {
-        QMessageBox::warning(this, tr("添加用户"), tr("口令至少 4 个字符。"));
+    std::string perr;
+    if (!ladderapp::ValidatePasswordPolicy(dlg.Password().toStdString(),
+                                           CurrentPasswordPolicy(), perr)) {
+        QMessageBox::warning(this, tr("添加用户"), QString::fromStdString(perr));
         return;
     }
     const int row = m_users->rowCount();
@@ -5677,8 +5763,10 @@ void DeviceManager::changeUserPassword()
     if (groups.isEmpty()) groups.append(qMakePair(group, group));
     UserEditDialog dlg(this, tr("改口令"), groups, name, group, false);
     if (dlg.exec() != QDialog::Accepted) return;
-    if (dlg.Password().size() < 4) {
-        QMessageBox::warning(this, tr("改口令"), tr("口令至少 4 个字符。"));
+    std::string perr;
+    if (!ladderapp::ValidatePasswordPolicy(dlg.Password().toStdString(),
+                                           CurrentPasswordPolicy(), perr)) {
+        QMessageBox::warning(this, tr("改口令"), QString::fromStdString(perr));
         return;
     }
     m_pendingPasswords.insert(name, dlg.Password());

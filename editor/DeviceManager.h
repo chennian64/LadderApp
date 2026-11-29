@@ -29,6 +29,7 @@
 #include "ModbusClient.h"
 #include "OpcUaClient.h"
 #include "ladderapp/common/ProjectDoc.hpp"
+#include "ladderapp/common/AccessControl.hpp"
 
 class QCheckBox;
 class QComboBox;
@@ -111,6 +112,10 @@ public:
     // 设备树「故障诊断」节点走这里：切到诊断页并立刻拉一次设备诊断缓冲区（GetDiag）。
     // 以前那个节点只跑本地 checkSyntax，看到的是编译检查结果，跟设备诊断毫无关系。
     void ShowDiagnostics();
+
+    // 口令复杂度策略 UI 读写（对齐 §2.5，与 GetUsers/SetUsers 的 policy 字段同步）
+    ladderapp::PasswordPolicy CurrentPasswordPolicy() const;
+    void ApplyPasswordPolicyJson(const QJsonObject& policyObj);
 
     // 设备树「Trace」节点走这里：切到 Trace 页；离线时用工程里的配置回填表单。
     void ShowTrace();
@@ -475,6 +480,12 @@ private:
     // 本次会话里改过的口令：只有这些会随 SetUsers 下发；其余用户的条目不带
     // password（= 保留设备上的原口令，界面不需要、也拿不到旧口令）。
     QMap<QString, QString> m_pendingPasswords;
+    // 口令复杂度策略（对齐 §2.5，与 GetUsers/SetUsers 的 policy 字段同步）
+    QSpinBox* m_policyMinLen{nullptr};
+    QCheckBox* m_policyUpper{nullptr};
+    QCheckBox* m_policyLower{nullptr};
+    QCheckBox* m_policyDigit{nullptr};
+    QCheckBox* m_policySpecial{nullptr};
 
     // 强制
     QTableWidget* m_forceVars{nullptr};
