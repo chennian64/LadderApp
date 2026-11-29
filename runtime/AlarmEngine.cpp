@@ -101,6 +101,10 @@ void AlarmEngine::Configure(const AlarmConfig& cfg)
             c.priority = def->priority;
             c.archiving = def->archiving;
             c.ack = def->ack;
+            c.acknowledgeSeparately = def->acknowledgeSeparately;
+            c.minAckGroup = def->minAckGroup;
+            c.displayOptions = def->displayOptions;
+            c.notificationActions = def->notificationActions;
         }
         cls_.push_back(std::move(c));
     }
@@ -217,7 +221,9 @@ void AlarmEngine::ClearStates()
 
 void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmDef& def,
                             const AlarmClassState& cls, const std::string& group,
-                            const char* event, double value)
+                            const char* event, double value,
+                            const std::vector<std::pair<std::string, double>>& latchValues,
+                            const Notifier& notifier, const Suppressor& suppressor)
 {
     AlarmEvent e;
     e.seq = nextEventSeq_++;
@@ -245,6 +251,7 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
     e.priority = cls.priority;
     e.event = event;
     e.value = value;
+    e.latchValues = latchValues;
     events_.push_back(e);
     // 每个存储对象各自保留：只丢这一档最旧的记录。若按全局 FIFO 丢，引用小容量
     // 存储的组会把别的组的记录挤掉 —— 那等于容量配置没落地。
@@ -272,10 +279,29 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
         pending_.push_back(events_.back());
         while (pending_.size() > capacity_) pending_.pop_front();
     }
+    // Fire class-level notification actions matching this transition (unless deactivated).
+    if (notifier && !cls.notificationActions.empty()) {
+        const std::string evLow = LowerAscii(event != nullptr ? event : "");
+        for (const auto& na : cls.notificationActions) {
+            bool match = na.transitions.empty();
+            for (const auto& tr : na.transitions) {
+                if (LowerAscii(TrimName(tr)) == evLow) {
+                    match = true;
+                    break;
+                }
+            }
+            if (!match) continue;
+            if (!TrimName(na.deactivation).empty() && suppressor) {
+                bool sup = false;
+                if (suppressor(na.deactivation, sup) && sup) continue;
+            }
+            notifier(na, def, event);
+        }
+    }
 }
 
 void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& clock,
-                           const Suppressor& suppressor)
+                           const Suppressor& suppressor, const Notifier& notifier)
 {
     std::lock_guard<std::mutex> lk(mtx_);
     // 同一段表达式（尤其是组级）在一拍里只求一次；first=是否抑制，second=是否可求值。
@@ -336,7 +362,30 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
                     cond = st.active ? (value < def.limit + def.deadband)
                                      : (value <= def.limit);
                     break;
+                case AlarmKind::Change:
+                    // First readable scan establishes baseline without spuriously firing.
+                    cond = slot.hasPrev && (value != slot.prevValue);
+                    break;
+                case AlarmKind::InArea:
+                    cond = st.active
+                               ? (value > def.limit - def.deadband &&
+                                  value < def.limitHigh + def.deadband)
+                               : (value >= def.limit && value <= def.limitHigh);
+                    break;
+                case AlarmKind::OutOfArea:
+                    cond = st.active
+                               ? (value < def.limit + def.deadband ||
+                                  value > def.limitHigh - def.deadband)
+                               : (value < def.limit || value > def.limitHigh);
+                    break;
+                case AlarmKind::Event:
+                    // Rising edge (0 -> non-zero); next scan with constant non-zero clears cond.
+                    cond = slot.hasPrev ? (slot.prevValue == 0.0 && value != 0.0)
+                                        : (value != 0.0);
+                    break;
             }
+            slot.prevValue = value;
+            slot.hasPrev = true;
         }
 
         if (!slot.open) {
@@ -362,32 +411,50 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
                     ++st.raises;
                     st.activeSinceMs = uptimeMs;
                     st.clearedSinceMs = 0;
+                    // Sample latch variables at activation time.
+                    st.latchValues.clear();
+                    if (read && !def.latchVars.empty()) {
+                        st.latchValues.reserve(def.latchVars.size());
+                        for (const auto& lv : def.latchVars) {
+                            double v = 0.0;
+                            if (read(lv, &v)) st.latchValues.emplace_back(lv, v);
+                        }
+                    }
                     bool openClosed = false;
                     Advance(seq, slot.consumed, cond, openClosed, st.unacked, st.active);
                     slot.activeShown = st.active;
                     slot.holdsLast = cond;
-                    PushEvent(uptimeMs, clock, def, cls, groupOf_[i], "raised", value);
+                    PushEvent(uptimeMs, clock, def, cls, groupOf_[i], "raised", value,
+                              st.latchValues, notifier, suppressor);
                 } else {
                     st.pending = true;   // 条件成立、延时未到：对侧的 AlarmState.Pending
                 }
             }
         } else {
             const bool wasActive = slot.activeShown;
+            // CODESYS MinPendingTime: keep alarm active for at least minPendingTimeMs.
+            const bool holdMinPending =
+                wasActive && def.minPendingTimeMs > 0 &&
+                (uptimeMs - st.activeSinceMs) < def.minPendingTimeMs;
+            const bool effCond = cond || holdMinPending;
             bool closed = false;
-            Advance(seq, slot.consumed, cond, closed, st.unacked, st.active);
+            Advance(seq, slot.consumed, effCond, closed, st.unacked, st.active);
             st.pending = false;
+            const auto eventLatches = st.latchValues;
             if (closed) {
                 slot.open = false;
                 slot.rearmBlocked = cond;
+                st.latchValues.clear();
             }
             if (st.active) {
                 st.clearedSinceMs = 0;
             } else if (wasActive) {
                 st.clearedSinceMs = uptimeMs;
-                PushEvent(uptimeMs, clock, def, cls, groupOf_[i], "cleared", value);
+                PushEvent(uptimeMs, clock, def, cls, groupOf_[i], "cleared", value,
+                          eventLatches, notifier, suppressor);
             }
             slot.activeShown = st.active;
-            slot.holdsLast = cond;
+            slot.holdsLast = effCond;
         }
         st.cls = cls;
     }
@@ -415,13 +482,16 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
         }
         AlarmRuntime& st = states_[i];
         if (consumed) {
+            const auto eventLatches = st.latchValues;
             bool closed = false;
             Advance(seq, slot.consumed, slot.holdsLast, closed, st.unacked, st.active);
             if (closed) {
                 slot.open = false;
                 slot.rearmBlocked = slot.holdsLast;
+                st.latchValues.clear();
             }
-            PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "autoack", st.value);
+            PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "autoack", st.value,
+                      eventLatches, notifier, suppressor);
         } else {
             st.unacked = false;
         }
@@ -430,14 +500,19 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
 
 int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
                              long long uptimeMs, const Clock& clock,
-                             std::vector<std::string>* unknown)
+                             std::vector<std::string>* unknown,
+                             const AckFilter& allowAck,
+                             std::vector<std::string>* denied,
+                             const Notifier& notifier)
 {
     std::lock_guard<std::mutex> lk(mtx_);
     int acked = 0;
-    const auto ackOne = [&](std::size_t i) {
+    const auto ackOne = [&](std::size_t i, bool bulk) {
         if (i >= slots_.size() || i >= states_.size() || i >= defs_.size() ||
             i >= cls_.size())
             return;
+        // CODESYS AcknowledgeSeparately: skipped by "Ack All"; must be acknowledged by name.
+        if (bulk && cls_[i].acknowledgeSeparately) return;
         Slot& slot = slots_[i];
         AlarmRuntime& st = states_[i];
         const auto& seq = RequiredEvents(cls_[i].ack);
@@ -452,24 +527,32 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
         std::size_t head = 0;
         while (head < seq.size() && (slot.consumed & (1u << head)) != 0) ++head;
         if (head >= seq.size() || seq[head] != Event::Ack) return;
+        if (allowAck && !allowAck(cls_[i])) {
+            if (denied != nullptr) denied->push_back(defs_[i].name);
+            return;
+        }
         slot.consumed |= (1u << head);
         ++acked;
-        PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "ack", st.value);
+        const auto eventLatches = st.latchValues;
+        PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "ack", st.value,
+                  eventLatches, notifier);
         const bool wasActive = slot.activeShown;
         Advance(seq, slot.consumed, slot.holdsLast, closed, st.unacked, st.active);
         if (closed) {
             slot.open = false;
             slot.rearmBlocked = slot.holdsLast;
+            st.latchValues.clear();
         }
         if (wasActive && !st.active) {
             st.clearedSinceMs = uptimeMs;
-            PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "cleared", st.value);
+            PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "cleared", st.value,
+                      eventLatches, notifier);
         }
         slot.activeShown = st.active;
     };
 
     if (all) {
-        for (std::size_t i = 0; i < defs_.size(); ++i) ackOne(i);
+        for (std::size_t i = 0; i < defs_.size(); ++i) ackOne(i, true);
         return acked;
     }
     for (const std::string& raw : names) {
@@ -481,7 +564,7 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
             if (unknown != nullptr) unknown->push_back(raw);
             continue;
         }
-        ackOne(std::size_t(found));
+        ackOne(std::size_t(found), false);
     }
     return acked;
 }

@@ -1049,6 +1049,8 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 EmitStr(F(SfcFlag::ErrorStep), "");
             if (flagOn(SfcFlag::Error) && flagOn(SfcFlag::ErrorPOU))
                 EmitStr(F(SfcFlag::ErrorPOU), "");
+            if (flagOn(SfcFlag::Error) && flagOn(SfcFlag::ErrorAnalyzation))
+                EmitStr(F(SfcFlag::ErrorAnalyzation), "");
             for (const auto& s : c.steps)
                 Emit(kVarToLit, xVarOf(units.front(), s.name), "", "", s.initial ? 1 : 0);
             for (size_t ui = 1; ui < units.size(); ++ui)
@@ -1111,6 +1113,8 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             EmitStr(F(SfcFlag::ErrorStep), "");
         if (flagOn(SfcFlag::Error) && flagOn(SfcFlag::ErrorPOU))
             EmitStr(F(SfcFlag::ErrorPOU), "");
+        if (flagOn(SfcFlag::Error) && flagOn(SfcFlag::ErrorAnalyzation))
+            EmitStr(F(SfcFlag::ErrorAnalyzation), "");
         for (Unit& u : units)
             for (const auto& s : u.ch->steps)
                 Emit(kVarToVar, u.pre + "_t0_" + s.name, now);
@@ -1722,6 +1726,19 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                     EmitStr(F(SfcFlag::ErrorStep), s.name);
                 if (flagOn(SfcFlag::ErrorPOU))
                     EmitStr(F(SfcFlag::ErrorPOU), pouName);
+                if (flagOn(SfcFlag::ErrorAnalyzation)) {
+                    std::string analysis;
+                    for (const auto& tr : ch.transitions) {
+                        bool fromThis = false;
+                        for (const auto& fid : tr.from)
+                            if (fid == s.id) { fromThis = true; break; }
+                        if (!fromThis) continue;
+                        if (!analysis.empty()) analysis += "; ";
+                        const std::string ctext = TrimCopy(tr.condition);
+                        analysis += ctext.empty() ? tr.id : ctext;
+                    }
+                    EmitStr(F(SfcFlag::ErrorAnalyzation), analysis);
+                }
                 if (flagOn(SfcFlag::TipMode)) Emit(kEndIf);
                 if (flagOn(SfcFlag::EnableLimit)) Emit(kEndIf);
                 Emit(kEndIf);

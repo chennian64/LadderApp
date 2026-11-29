@@ -71,6 +71,10 @@ struct AlarmClassState {
     int priority = 100;             // 0..255, smaller = more urgent
     bool archiving = false;         // events of this class go to the alarm history
     AlarmAckMethod ack = AlarmAckMethod::Ack;
+    bool acknowledgeSeparately = false;
+    std::string minAckGroup;
+    std::vector<AlarmDisplayOption> displayOptions;
+    std::vector<AlarmNotificationAction> notificationActions;
 };
 
 // Current state of one alarm (each item of alarms[] in GetAlarms)
@@ -93,6 +97,8 @@ struct AlarmRuntime {
     // and must not silently occupy the archive.
     AlarmClassState cls;
     std::string group;              // 归属组（容器给出的那个名字；未分组 = 空串）
+    // Snapshot of latchVars captured at activation (cleared when alarm settles).
+    std::vector<std::pair<std::string, double>> latchValues;
 };
 
 // One alarm history event (each item of events[] in GetAlarms)
@@ -116,6 +122,7 @@ struct AlarmEvent {
     // language that was asked for (main first, then the additional messages).
     std::string storage;
     std::vector<std::string> messages;
+    std::vector<std::pair<std::string, double>> latchValues;
 };
 
 struct AlarmSnapshot {
@@ -156,14 +163,24 @@ public:
     // = 表达式/变量求不出来，调用方按"不抑制"处理并自己记诊断。引擎不认识表达式语法，
     // 只认"这一拍要不要挡住激活"，于是监视表与报警共用 common/ExprEval 那一份实现。
     using Suppressor = std::function<bool(const std::string&, bool& suppressed)>;
+    // Optional callback invoked when a class-level notification action fires on a
+    // matching state transition (and is not deactivated).
+    using Notifier = std::function<void(const AlarmNotificationAction&, const AlarmDef&,
+                                        const char* transition)>;
     void Evaluate(long long uptimeMs, const Reader& read, const Clock& clock,
-                  const Suppressor& suppressor = Suppressor());
+                  const Suppressor& suppressor = Suppressor(),
+                  const Notifier& notifier = Notifier());
 
-    // Acknowledge: names empty and all=true acknowledges every unacknowledged alarm.
-    // Returns how many were acknowledged; unknown names go into unknown (never silently
-    // acknowledge fewer than asked).
+    // Acknowledge: names empty and all=true acknowledges every unacknowledged alarm
+    // (skipping classes with acknowledgeSeparately=true when all=true).
+    // Optional allowAck filters by class permission; disallowed alarms are appended to
+    // denied (if non-null) rather than silently acknowledged.
+    using AckFilter = std::function<bool(const AlarmClassState&)>;
     int Acknowledge(const std::vector<std::string>& names, bool all, long long uptimeMs,
-                    const Clock& clock, std::vector<std::string>* unknown);
+                    const Clock& clock, std::vector<std::string>* unknown,
+                    const AckFilter& allowAck = AckFilter(),
+                    std::vector<std::string>* denied = nullptr,
+                    const Notifier& notifier = Notifier());
 
     // language 空 = 用各文本列表的缺省列；否则按语言代码取词（找不到回落缺省列）。
     // 事件也一并按 messageId + group 重新取词，所以切换语言能翻历史。
@@ -198,7 +215,10 @@ private:
 
     void PushEvent(long long uptimeMs, const Clock& clock, const AlarmDef& def,
                    const AlarmClassState& cls, const std::string& group,
-                   const char* event, double value);
+                   const char* event, double value,
+                   const std::vector<std::pair<std::string, double>>& latchValues,
+                   const Notifier& notifier = Notifier(),
+                   const Suppressor& suppressor = Suppressor());
     // Lock-free cap lookup for callers that already hold mtx_ (PushEvent/RestoreHistory).
     std::size_t CapOfLocked(const std::string& storage) const;
 
@@ -210,6 +230,8 @@ private:
         bool holdsLast = false;       // 上一次求值时条件是否成立
         bool activeShown = false;     // 上一次对外是否显示为"活动"（决定 cleared 边沿）
         bool rearmBlocked = false;    // 确认时条件仍成立：等原因消失一次才允许再触发
+        bool hasPrev = false;         // previous readable sample exists (Change / Event)
+        double prevValue = 0.0;       // previous readable sample value
     };
 
     mutable std::mutex mtx_;

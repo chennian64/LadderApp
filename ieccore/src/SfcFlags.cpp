@@ -34,7 +34,7 @@ const SfcFlagInfo kFlags[kSfcFlagCount] = {
     {"SFCTip", "BOOL", true},
     {"SFCTipMode", "BOOL", true},
     {"MAX", "FFFFFF", false},   // 哨兵：对侧 FLAGS_VARIABLE_TYPE 里就是这个占位
-    {"SFCErrorAnalyzation", "STRING", false},
+    {"SFCErrorAnalyzation", "STRING", true},
     {"SFCErrorAnalyzationTable",
      "ARRAY [0..TABLE_UPPER_BOUND] OF ExpressionResult", false},
 };
@@ -52,7 +52,7 @@ std::vector<SfcFlag> SfcImplementedFlags() {
         const SfcFlag f = static_cast<SfcFlag>(i);
         if (SfcFlagImplemented(f)) v.push_back(f);
     }
-    return v;   // 12 项：两个分析表项与 MAX 哨兵不在内
+    return v;   // 13 项：SFCErrorAnalyzationTable（依赖对侧 Analyzation 库）与 MAX 哨兵不在内
 }
 
 bool SfcFlagTarget(const std::string& pouName, SfcFlag f,

@@ -824,19 +824,24 @@ bool ApplyDeviceConfig(ProjectDoc& doc, const nlohmann::json& config, std::strin
 // history events are runtime state and never enter the project file (same rule as the
 // Trace sample points - that is field data, not a document).
 //
-// Three conditions:
-//   digital = the variable is TRUE (BOOL contact);
-//   above   = value >= limit (analog high alarm);
-//   below   = value <= limit (analog low alarm).
-// Analog alarms use a deadband to decide when to reset: after an "above" alarm it only
-// clears once the value falls below limit - deadband, otherwise chatter around the
-// threshold would make the alarm flap and flood the history.
+// Observation types (on-disk contract; never reorder):
+//   digital     = the variable is TRUE (BOOL contact);
+//   above       = value >= limit (analog high alarm, clears below limit - deadband);
+//   below       = value <= limit (analog low alarm, clears above limit + deadband);
+//   change      = value changed from previous scan's reading;
+//   in_area     = limit <= value <= limitHigh (clears outside [limit-deadband, limitHigh+deadband]);
+//   out_of_area = value < limit || value > limitHigh (clears inside [limit+deadband, limitHigh-deadband]);
+//   event       = rising edge of variable (0 -> non-zero), auto-clears condition next scan.
 enum class AlarmKind : int {
     Digital = 0,   // the numbers are the on-disk contract; never reorder
     Above = 1,
     Below = 2,
+    Change = 3,
+    InArea = 4,
+    OutOfArea = 5,
+    Event = 6,
 };
-const char* AlarmKindName(AlarmKind k);                    // "digital"/"above"/"below"
+const char* AlarmKindName(AlarmKind k);                    // "digital"/"above"/"below"/"change"/"in_area"/"out_of_area"/"event"
 bool AlarmKindFromName(const std::string& s, AlarmKind& out);  // case-insensitive
 
 // Alarm class: a **configurable object**, not a fixed severity label (CODESYS persists
@@ -863,11 +868,35 @@ enum class AlarmAckMethod : int {
 const char* AlarmAckMethodName(AlarmAckMethod m);                  // "ack"/"rep"/...
 bool AlarmAckMethodFromName(const std::string& s, AlarmAckMethod& out);
 
+// Per-state display styling on an alarm class (CODESYS DisplayOptions).
+struct AlarmDisplayOption {
+    std::string state;       // "normal" / "active" / "waiting" / "acknowledged"
+    std::string fgColor;     // "#RRGGBB" or empty
+    std::string bgColor;     // "#RRGGBB" or empty
+    std::string fontName;    // optional font family
+    int fontSize = 0;        // 0 = inherit
+    bool bold = false;
+    bool italic = false;
+};
+
+// Class-level notification action triggered on selected state transitions (CODESYS NotificationActions).
+struct AlarmNotificationAction {
+    std::string type;                    // "variable" / "message" / "execute"
+    std::string target;                  // variable name / message text / command
+    std::string value;                   // RHS value for "variable" action (e.g. "1")
+    std::vector<std::string> transitions; // subset of {"raised", "cleared", "ack", "autoack"}
+    std::string deactivation;            // optional IEC boolean expression gating this action
+};
+
 struct AlarmClassDef {
     std::string name;                  // unique in the project (case-insensitive)
     int priority = 100;                // 0..255, smaller = more urgent
     bool archiving = false;            // does an event of this class go to the alarm history
     AlarmAckMethod ack = AlarmAckMethod::Ack;
+    bool acknowledgeSeparately = false; // CODESYS AcknowledgeSeparately: skipped by "Ack All"
+    std::string minAckGroup;           // optional minimum AccessControl group required to ack ("Guest".."Administrator")
+    std::vector<AlarmDisplayOption> displayOptions;
+    std::vector<AlarmNotificationAction> notificationActions;
 };
 
 // 报警存储的限制方式（对侧 FileLimit 枚举，0/1/2 是 on-disk 契约）。
@@ -885,9 +914,11 @@ struct AlarmDef {
     std::string var;                    // watched variable
     AlarmKind kind = AlarmKind::Digital;
     std::string className = "Error";    // references AlarmConfig::classes (case-insensitive)
-    double limit = 0.0;                 // threshold for above/below
+    double limit = 0.0;                 // threshold for above/below, or lower bound for in_area/out_of_area
+    double limitHigh = 0.0;             // upper bound for in_area/out_of_area
     double deadband = 0.0;              // analog reset deadband (>= 0)
-    int delayMs = 0;                    // how long the condition must hold (debounce)
+    int delayMs = 0;                    // how long the condition must hold (activation debounce)
+    int minPendingTimeMs = 0;           // CODESYS MinPendingTime: minimum active hold duration (ms) before clearing
     bool enabled = true;
     // 归属由容器给出：报警行住在哪个 AlarmGroupDef 里就属于哪个组（未分组另列）。
     // 纹波抑制（对侧 Alarm.HigherPrioAlarm，[AO]Alarm.cs:61-64 + 生成码
@@ -899,6 +930,9 @@ struct AlarmDef {
     // 依据是生成码只在 Activate 事件前查 IsDeactivated（[AO]DeactivatorGenerator.cs:42-47
     // + AlarmGroupSTCodeGenerator.cs:527），不是"把状态清成 Normal"。
     std::string deactivation;
+    // Latch variables (CODESYS LatchVariable1/2 + AdditionalLatchVariables):
+    // variable names sampled at alarm activation and stored on runtime state & events.
+    std::vector<std::string> latchVars;
 };
 
 // 报警文本列表（对侧 TextList 对象在报警组里的最小形态）：

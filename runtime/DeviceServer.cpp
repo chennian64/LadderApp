@@ -2566,16 +2566,26 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
             aj["priority"] = st.cls.priority;
             aj["ack"] = AlarmAckMethodName(st.cls.ack);
             aj["archiving"] = st.cls.archiving;
+            if (st.cls.acknowledgeSeparately) aj["acknowledgeSeparately"] = true;
+            if (!st.cls.minAckGroup.empty()) aj["minAckGroup"] = st.cls.minAckGroup;
             aj["group"] = st.group;   // 归属由容器给出，引擎按同序带出来
             aj["enabled"] = d.enabled;
             aj["limit"] = d.limit;
+            if (d.kind == AlarmKind::InArea || d.kind == AlarmKind::OutOfArea)
+                aj["limitHigh"] = d.limitHigh;
             aj["deadband"] = d.deadband;
             aj["delayMs"] = d.delayMs;
+            if (d.minPendingTimeMs > 0) aj["minPendingTimeMs"] = d.minPendingTimeMs;
             aj["active"] = st.active;
             aj["pending"] = st.pending;
             aj["acked"] = !st.unacked;
             aj["shadowed"] = st.shadowed;   // 被活动中的上级报警自动确认掉（纹波抑制）
             aj["higherPrio"] = d.higherPrioName;
+            if (!st.latchValues.empty()) {
+                json lv = json::object();
+                for (const auto& kv : st.latchValues) lv[kv.first] = kv.second;
+                aj["latchValues"] = std::move(lv);
+            }
             aj["readable"] = st.readable;
             // Unreadable -> null, not 0: a below-limit alarm on a mistyped name would
             // otherwise look like a real reading and never clear.
@@ -2603,6 +2613,11 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
         if (!e.group.empty()) ej["group"] = e.group;
         // 附加消息按请求语言取词；只有主消息时不发，回包形状与改造前一致。
         if (e.messages.size() > 1) ej["messages"] = e.messages;
+        if (!e.latchValues.empty()) {
+            json lv = json::object();
+            for (const auto& kv : e.latchValues) lv[kv.first] = kv.second;
+            ej["latchValues"] = std::move(lv);
+        }
         events.push_back(std::move(ej));
     }
     json body = proto::MakeOk();
@@ -2655,16 +2670,50 @@ proto::json DeviceServer::SvcAckAlarms(const proto::json& req) {
     // Empty request: refuse instead of silently acknowledging everything.
     if (!all && names.empty())
         return proto::MakeErr(proto::kBadRequest, "缺少 names 或 all:true");
+    // Per-class acknowledgement permission check when user management is active.
+    AlarmEngine::AckFilter allowAck;
+    const DeviceSettings s = SettingsSnapshot();
+    if (!s.access.IsDefault()) {
+        auto groupRank = [](const std::string& g) -> int {
+            std::string low;
+            low.reserve(g.size());
+            for (unsigned char ch : g) low += static_cast<char>(std::tolower(ch));
+            if (low == "guest") return 0;
+            if (low == "operator") return 1;
+            if (low == "developer") return 2;
+            if (low == "administrator") return 3;
+            return -1;
+        };
+        int callerRank = -1;
+        Session sess;
+        const std::string tok = req.value("token", std::string());
+        if (!tok.empty() && LookupSession(tok, sess)) {
+            if (const ladderapp::UserAccount* u = s.access.Find(sess.user))
+                callerRank = groupRank(u->group);
+        }
+        allowAck = [callerRank, groupRank](const AlarmClassState& cls) {
+            if (cls.minAckGroup.empty()) return true;
+            const int needRank = groupRank(cls.minAckGroup);
+            if (needRank < 0) return true;
+            return callerRank >= needRank;
+        };
+    }
     std::vector<std::string> unknown;
+    std::vector<std::string> denied;
     const int acked = engine_.Alarms().Acknowledge(
         names, all, static_cast<long long>(engine_.UptimeMs()),
-        [] { return WallClockText(); }, &unknown);
+        [] { return WallClockText(); }, &unknown, allowAck, &denied);
     // 确认事件（ack）也属于历史：Acknowledge 只写内存队列，这里补一次落盘。
     // 没有待落盘记录时 Flush 是空操作，不必先判 acked。
     engine_.FlushAlarmHistory();
+    if (!denied.empty() && acked == 0 && !all) {
+        return proto::MakeErr(proto::kForbidden,
+                              "权限不足：当前用户组无权确认所选报警类的报警");
+    }
     json body = proto::MakeOk();
     body["acked"] = acked;
     body["unknown"] = unknown;
+    if (!denied.empty()) body["denied"] = denied;
     return body;
 }
 

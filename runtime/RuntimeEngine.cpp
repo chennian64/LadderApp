@@ -4765,6 +4765,37 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
                 [] { return WallClockText(); },
                 [this](const std::string& expr, bool& suppressed) {
                     return EvalAlarmSuppression(expr, suppressed);
+                },
+                [this](const AlarmNotificationAction& na, const AlarmDef& def,
+                       const char* tr) {
+                    std::string tp = na.type;
+                    for (auto& ch : tp)
+                        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    if (tp == "variable" && !na.target.empty()) {
+                        std::string v = na.value;
+                        std::string vLow = v;
+                        for (auto& ch : vLow)
+                            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                        if (vLow == "true") {
+                            interp_.SetVar(na.target, 1);
+                        } else if (vLow == "false") {
+                            interp_.SetVar(na.target, 0);
+                        } else {
+                            char* endp = nullptr;
+                            const double dv = std::strtod(v.c_str(), &endp);
+                            if (endp != v.c_str() && std::isfinite(dv)) {
+                                if (v.find('.') != std::string::npos ||
+                                    v.find('e') != std::string::npos ||
+                                    v.find('E') != std::string::npos) {
+                                    interp_.SetReal(na.target, dv);
+                                } else {
+                                    interp_.SetVar(na.target, static_cast<long long>(dv));
+                                }
+                            }
+                        }
+                    } else if (tp == "message") {
+                        Log("报警通知 [" + def.name + "/" + (tr ? tr : "") + "]: " + na.target);
+                    }
                 });
         }
     }

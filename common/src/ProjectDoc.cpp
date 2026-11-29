@@ -1,4 +1,5 @@
 #include "ladderapp/common/ProjectDoc.hpp"
+#include "ladderapp/common/AccessControl.hpp"
 #include "ladderapp/common/ExprEval.hpp"
 #include <algorithm>
 #include <cctype>
@@ -2386,6 +2387,33 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                                      {"priority", c.priority},
                                      {"ack", AlarmAckMethodName(c.ack)}};
                 if (c.archiving) cj["archiving"] = true;
+                if (c.acknowledgeSeparately) cj["acknowledgeSeparately"] = true;
+                if (!c.minAckGroup.empty()) cj["minAckGroup"] = c.minAckGroup;
+                if (!c.displayOptions.empty()) {
+                    nlohmann::json darr = nlohmann::json::array();
+                    for (const auto& d : c.displayOptions) {
+                        nlohmann::json dj = {{"state", d.state}};
+                        if (!d.fgColor.empty()) dj["fgColor"] = d.fgColor;
+                        if (!d.bgColor.empty()) dj["bgColor"] = d.bgColor;
+                        if (!d.fontName.empty()) dj["fontName"] = d.fontName;
+                        if (d.fontSize > 0) dj["fontSize"] = d.fontSize;
+                        if (d.bold) dj["bold"] = true;
+                        if (d.italic) dj["italic"] = true;
+                        darr.push_back(std::move(dj));
+                    }
+                    cj["displayOptions"] = std::move(darr);
+                }
+                if (!c.notificationActions.empty()) {
+                    nlohmann::json narr = nlohmann::json::array();
+                    for (const auto& na : c.notificationActions) {
+                        nlohmann::json nj = {{"type", na.type}, {"target", na.target}};
+                        if (!na.value.empty()) nj["value"] = na.value;
+                        if (!na.transitions.empty()) nj["transitions"] = na.transitions;
+                        if (!na.deactivation.empty()) nj["deactivation"] = na.deactivation;
+                        narr.push_back(std::move(nj));
+                    }
+                    cj["notificationActions"] = std::move(narr);
+                }
                 carr.push_back(std::move(cj));
             }
             j["alarmClasses"] = std::move(carr);
@@ -2396,14 +2424,19 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
             if (!a.message.empty()) aj["message"] = a.message;
             if (LowerAscii(TrimAscii(a.className)) != "error")
                 aj["class"] = a.className;
-            if (a.kind != AlarmKind::Digital) {
+            if (a.kind == AlarmKind::Above || a.kind == AlarmKind::Below ||
+                a.kind == AlarmKind::InArea || a.kind == AlarmKind::OutOfArea) {
                 aj["limit"] = a.limit;
+                if (a.kind == AlarmKind::InArea || a.kind == AlarmKind::OutOfArea)
+                    aj["limitHigh"] = a.limitHigh;
                 if (a.deadband != 0.0) aj["deadband"] = a.deadband;
             }
             if (a.delayMs != 0) aj["delayMs"] = a.delayMs;
+            if (a.minPendingTimeMs != 0) aj["minPendingTimeMs"] = a.minPendingTimeMs;
             if (!a.enabled) aj["enabled"] = false;
             if (!a.higherPrioName.empty()) aj["higherPrio"] = a.higherPrioName;
             if (!a.deactivation.empty()) aj["deactivation"] = a.deactivation;
+            if (!a.latchVars.empty()) aj["latchVars"] = a.latchVars;
             return aj;
         };
         auto textListToJson = [](const AlarmTextList& list) {
@@ -2751,9 +2784,13 @@ bool SetActiveApplication(ProjectDoc& doc, size_t index, std::string& err)
 const char* AlarmKindName(AlarmKind k)
 {
     switch (k) {
-        case AlarmKind::Digital: return "digital";
-        case AlarmKind::Above:   return "above";
-        case AlarmKind::Below:   return "below";
+        case AlarmKind::Digital:   return "digital";
+        case AlarmKind::Above:     return "above";
+        case AlarmKind::Below:     return "below";
+        case AlarmKind::Change:    return "change";
+        case AlarmKind::InArea:    return "in_area";
+        case AlarmKind::OutOfArea: return "out_of_area";
+        case AlarmKind::Event:     return "event";
     }
     return "digital";
 }
@@ -2761,9 +2798,13 @@ const char* AlarmKindName(AlarmKind k)
 bool AlarmKindFromName(const std::string& s, AlarmKind& out)
 {
     const std::string low = LowerAscii(TrimAscii(s));
-    if (low == "digital") { out = AlarmKind::Digital; return true; }
-    if (low == "above")   { out = AlarmKind::Above;   return true; }
-    if (low == "below")   { out = AlarmKind::Below;   return true; }
+    if (low == "digital")     { out = AlarmKind::Digital;   return true; }
+    if (low == "above")       { out = AlarmKind::Above;     return true; }
+    if (low == "below")       { out = AlarmKind::Below;     return true; }
+    if (low == "change")      { out = AlarmKind::Change;    return true; }
+    if (low == "in_area")     { out = AlarmKind::InArea;    return true; }
+    if (low == "out_of_area") { out = AlarmKind::OutOfArea; return true; }
+    if (low == "event")       { out = AlarmKind::Event;     return true; }
     return false;
 }
 
@@ -3122,6 +3163,56 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
             err = "报警类「" + cname + "」的优先级必须在 0..255";
             return false;
         }
+        const std::string ackGrp = TrimAscii(classes[i].minAckGroup);
+        if (!ackGrp.empty() && FindGroup(ackGrp) == nullptr) {
+            err = "报警类「" + cname + "」的确认权限组「" + ackGrp + "」无效";
+            return false;
+        }
+        for (size_t di = 0; di < classes[i].displayOptions.size(); ++di) {
+            const auto& d = classes[i].displayOptions[di];
+            const std::string st = LowerAscii(TrimAscii(d.state));
+            if (st != "normal" && st != "active" && st != "waiting" && st != "acknowledged") {
+                err = "报警类「" + cname + "」第 " + std::to_string(di + 1) +
+                      " 条显示选项的状态「" + d.state + "」无效";
+                return false;
+            }
+            if (d.fontSize < 0) {
+                err = "报警类「" + cname + "」第 " + std::to_string(di + 1) +
+                      " 条显示选项的字号不能为负";
+                return false;
+            }
+        }
+        for (size_t ni = 0; ni < classes[i].notificationActions.size(); ++ni) {
+            const auto& na = classes[i].notificationActions[ni];
+            const std::string tp = LowerAscii(TrimAscii(na.type));
+            if (tp != "variable" && tp != "message" && tp != "execute") {
+                err = "报警类「" + cname + "」第 " + std::to_string(ni + 1) +
+                      " 条通知动作的类型「" + na.type + "」无效";
+                return false;
+            }
+            if (TrimAscii(na.target).empty()) {
+                err = "报警类「" + cname + "」第 " + std::to_string(ni + 1) +
+                      " 条通知动作缺少目标";
+                return false;
+            }
+            for (const auto& tr : na.transitions) {
+                const std::string tl = LowerAscii(TrimAscii(tr));
+                if (tl != "raised" && tl != "cleared" && tl != "ack" && tl != "autoack") {
+                    err = "报警类「" + cname + "」第 " + std::to_string(ni + 1) +
+                          " 条通知动作的转换「" + tr + "」无效";
+                    return false;
+                }
+            }
+            const std::string naDeact = TrimAscii(na.deactivation);
+            if (!naDeact.empty()) {
+                std::string why;
+                if (!expreval::Validate(naDeact, why)) {
+                    err = "报警类「" + cname + "」第 " + std::to_string(ni + 1) +
+                          " 条通知动作的抑制表达式: " + why;
+                    return false;
+                }
+            }
+        }
     }
     // Shared objects are validated before the groups that reference them: a group's
     // reference must resolve, and an object that no group uses is still a project object
@@ -3264,6 +3355,15 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
             err = "报警「" + name + "」的阈值不是有限数值";
             return false;
         }
+        if (!std::isfinite(a.limitHigh)) {
+            err = "报警「" + name + "」的上限阈值不是有限数值";
+            return false;
+        }
+        if ((a.kind == AlarmKind::InArea || a.kind == AlarmKind::OutOfArea) &&
+            a.limit > a.limitHigh) {
+            err = "报警「" + name + "」的下限阈值不能大于上限阈值";
+            return false;
+        }
         if (!std::isfinite(a.deadband) || a.deadband < 0.0) {
             err = "报警「" + name + "」的复位回差必须 >= 0";
             return false;
@@ -3271,6 +3371,20 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
         if (a.delayMs < 0 || a.delayMs > 3600000) {
             err = "报警「" + name + "」的延时必须在 0..3600000 ms";
             return false;
+        }
+        if (a.minPendingTimeMs < 0 || a.minPendingTimeMs > 3600000) {
+            err = "报警「" + name + "」的最短待决时间必须在 0..3600000 ms";
+            return false;
+        }
+        if (a.latchVars.size() > 16) {
+            err = "报警「" + name + "」的锁存变量不能超过 16 个";
+            return false;
+        }
+        for (size_t li = 0; li < a.latchVars.size(); ++li) {
+            if (TrimAscii(a.latchVars[li]).empty()) {
+                err = "报警「" + name + "」第 " + std::to_string(li + 1) + " 个锁存变量名为空";
+                return false;
+            }
         }
         // 行级抑制表达式：与组级同一份语法校验（求值在运行期，见 AlarmEngine）。
         const std::string dexpr = TrimAscii(a.deactivation);
@@ -5281,6 +5395,50 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     return false;
                 }
             }
+            ReadOptBool(cj, "acknowledgeSeparately", c.acknowledgeSeparately);
+            ReadOptStr(cj, "minAckGroup", c.minAckGroup);
+            if (cj.contains("displayOptions") && !cj.at("displayOptions").is_null()) {
+                const auto& darr = cj.at("displayOptions");
+                if (!darr.is_array()) { err = p + ".displayOptions: must be array"; return false; }
+                for (size_t di = 0; di < darr.size(); ++di) {
+                    const std::string dp = p + ".displayOptions[" + std::to_string(di) + "]";
+                    if (!darr[di].is_object()) { err = dp + ": must be object"; return false; }
+                    AlarmDisplayOption d;
+                    if (!ReadString(darr[di], "state", "", d.state, dp, err)) return false;
+                    ReadOptStr(darr[di], "fgColor", d.fgColor);
+                    ReadOptStr(darr[di], "bgColor", d.bgColor);
+                    ReadOptStr(darr[di], "fontName", d.fontName);
+                    if (!ReadInt(darr[di], "fontSize", 0, d.fontSize, dp, err)) return false;
+                    ReadOptBool(darr[di], "bold", d.bold);
+                    ReadOptBool(darr[di], "italic", d.italic);
+                    c.displayOptions.push_back(std::move(d));
+                }
+            }
+            if (cj.contains("notificationActions") && !cj.at("notificationActions").is_null()) {
+                const auto& narr = cj.at("notificationActions");
+                if (!narr.is_array()) { err = p + ".notificationActions: must be array"; return false; }
+                for (size_t ni = 0; ni < narr.size(); ++ni) {
+                    const std::string np = p + ".notificationActions[" + std::to_string(ni) + "]";
+                    if (!narr[ni].is_object()) { err = np + ": must be object"; return false; }
+                    AlarmNotificationAction na;
+                    if (!ReadString(narr[ni], "type", "", na.type, np, err)) return false;
+                    if (!ReadString(narr[ni], "target", "", na.target, np, err)) return false;
+                    ReadOptStr(narr[ni], "value", na.value);
+                    ReadOptStr(narr[ni], "deactivation", na.deactivation);
+                    if (narr[ni].contains("transitions") && !narr[ni].at("transitions").is_null()) {
+                        const auto& trs = narr[ni].at("transitions");
+                        if (!trs.is_array()) { err = np + ".transitions: must be array"; return false; }
+                        for (size_t ti = 0; ti < trs.size(); ++ti) {
+                            if (!trs[ti].is_string()) {
+                                err = np + ".transitions[" + std::to_string(ti) + "]: must be string";
+                                return false;
+                            }
+                            na.transitions.push_back(trs[ti].get<std::string>());
+                        }
+                    }
+                    c.notificationActions.push_back(std::move(na));
+                }
+            }
             out.alarms.classes.push_back(std::move(c));
         }
     }
@@ -5417,8 +5575,21 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
         if (aj.contains("class"))
             ReadOptStr(aj, "class", a.className);
         if (!ReadDouble(aj, "limit", 0.0, a.limit, p, err)) return false;
+        if (!ReadDouble(aj, "limitHigh", 0.0, a.limitHigh, p, err)) return false;
         if (!ReadDouble(aj, "deadband", 0.0, a.deadband, p, err)) return false;
         if (!ReadInt(aj, "delayMs", 0, a.delayMs, p, err)) return false;
+        if (!ReadInt(aj, "minPendingTimeMs", 0, a.minPendingTimeMs, p, err)) return false;
+        if (aj.contains("latchVars") && !aj.at("latchVars").is_null()) {
+            const auto& larr = aj.at("latchVars");
+            if (!larr.is_array()) { err = p + ".latchVars: must be array"; return false; }
+            for (size_t li = 0; li < larr.size(); ++li) {
+                if (!larr[li].is_string()) {
+                    err = p + ".latchVars[" + std::to_string(li) + "]: must be string";
+                    return false;
+                }
+                a.latchVars.push_back(larr[li].get<std::string>());
+            }
+        }
         return true;
     };
 
