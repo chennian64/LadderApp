@@ -1447,6 +1447,10 @@ struct HmiElement {
     bool fontBold = false;
     int textAlign = 0;
     std::string tooltip;
+    // 数值格式化串（如 %.2f / %04X / %03d；空 = 默认格式）与自定义前景色/背景色（#RRGGBB；空 = 默认主题色）。
+    std::string format;
+    std::string fgColor;
+    std::string bgColor;
     // ---- 图片元素（type = image；其他类型忽略但保留，切换类型不用搬家）----
     // `image` 是工程图片表里的名字；空 = 占位框（还没选图，属性面板允许先建后选）。
     std::string image;

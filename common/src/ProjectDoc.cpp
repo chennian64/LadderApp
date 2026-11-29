@@ -2596,6 +2596,9 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                 if (e.fontBold) ej["fontBold"] = true;
                 if (e.textAlign != 0) ej["textAlign"] = e.textAlign;
                 if (!e.tooltip.empty()) ej["tooltip"] = e.tooltip;
+                if (!e.format.empty()) ej["format"] = e.format;
+                if (!e.fgColor.empty()) ej["fgColor"] = e.fgColor;
+                if (!e.bgColor.empty()) ej["bgColor"] = e.bgColor;
                 if (e.type == HmiElementType::Image) {
                     if (!e.image.empty()) ej["image"] = e.image;
                     if (e.imageMode != 0)
@@ -6030,6 +6033,9 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                         el.textAlign = std::clamp(e.at("textAlign").get<int>(), 0, 3);
                     }
                     ReadOptStr(e, "tooltip", el.tooltip);
+                    ReadOptStr(e, "format", el.format);
+                    ReadOptStr(e, "fgColor", el.fgColor);
+                    ReadOptStr(e, "bgColor", el.bgColor);
                     ReadOptStr(e, "text", el.text);
                     ReadOptStr(e, "var", el.var);
                     ReadOptStr(e, "page", el.page);
