@@ -155,6 +155,19 @@ std::string LibraryDoc::SaveToString(std::string* err) const
         }
         meta["dependencies"] = std::move(deps);
     }
+    if (!params.empty()) {
+        nlohmann::json parr = nlohmann::json::array();
+        for (const auto& lp : params) {
+            nlohmann::json pj;
+            pj["name"] = lp.name;
+            if (!lp.type.empty()) pj["type"] = lp.type;
+            pj["defaultValue"] = lp.defaultValue;
+            pj["value"] = lp.value;
+            if (!lp.description.empty()) pj["description"] = lp.description;
+            parr.push_back(std::move(pj));
+        }
+        meta["params"] = std::move(parr);
+    }
     j["library"] = std::move(meta);
     try {
         return j.dump(2);
@@ -212,6 +225,33 @@ bool LibraryDoc::LoadFromString(const std::string& text, LibraryDoc& out, std::s
                 // 没写库名的依赖条目直接丢掉：说不出依赖谁的条目没有校验价值，
                 // 而导入期又不会因为"这条坏了"把整个库拒掉（那是 .ldlib 的小伤残）。
                 if (!d.name.empty()) out.dependencies.push_back(std::move(d));
+            }
+        }
+        if (m.contains("params") && !m.at("params").is_null()) {
+            const nlohmann::json& parr = m.at("params");
+            if (!parr.is_array()) {
+                err = "ldlib.library.params: must be array";
+                return false;
+            }
+            for (const auto& pj : parr) {
+                if (!pj.is_object()) {
+                    err = "ldlib.library.params[]: must be object";
+                    return false;
+                }
+                LibraryParam lp;
+                if (pj.contains("name") && pj.at("name").is_string())
+                    lp.name = pj.at("name").get<std::string>();
+                if (lp.name.empty()) continue;
+                if (pj.contains("type") && pj.at("type").is_string() && !pj.at("type").get<std::string>().empty())
+                    lp.type = pj.at("type").get<std::string>();
+                if (pj.contains("defaultValue") && pj.at("defaultValue").is_number_integer())
+                    lp.defaultValue = pj.at("defaultValue").get<long long>();
+                lp.value = lp.defaultValue;
+                if (pj.contains("value") && pj.at("value").is_number_integer())
+                    lp.value = pj.at("value").get<long long>();
+                if (pj.contains("description") && pj.at("description").is_string())
+                    lp.description = pj.at("description").get<std::string>();
+                out.params.push_back(std::move(lp));
             }
         }
     }
@@ -367,6 +407,29 @@ bool ImportLibrary(const LibraryDoc& lib, const std::string& file, ProjectDoc& d
         ref.globals.push_back(g.name);
         rep.globals.push_back(g.name);
     }
+    ref.params = lib.params;
+    for (const auto& lp : ref.params) {
+        if (lp.name.empty()) continue;
+        bool synced = false;
+        for (auto& g : doc.globals) {
+            if (Upper(g.name) == Upper(lp.name)) {
+                g.init = lp.value;
+                synced = true;
+                break;
+            }
+        }
+        if (!synced) {
+            VarDecl v;
+            v.name = lp.name;
+            v.type = lp.type.empty() ? "DINT" : lp.type;
+            v.cls = "VAR_GLOBAL";
+            v.init = lp.value;
+            v.comment = lp.description;
+            doc.globals.push_back(std::move(v));
+            ref.globals.push_back(lp.name);
+            rep.globals.push_back(lp.name);
+        }
+    }
 
     if (!lib.stTypes.empty()) {
         std::string add;
@@ -428,13 +491,74 @@ bool UpdateLibrary(ProjectDoc& doc, const std::string& name, const LibraryDoc& l
         return false;
     }
     const std::string keepConstraint = old->constraint;
+    const std::vector<LibraryParam> oldParams = old->params;
     ProjectDoc staged = doc;
     RemoveLibrary(staged, name);
     if (!ImportLibrary(lib, file, staged, rep, err, keepConstraint)) {
         // staged 是副本，doc 一字未动 —— 这就是"更新失败不留半个库"的实现方式
         return false;
     }
+    // 更新库后保留用户原先修改过的同名库参数覆写值
+    if (!oldParams.empty()) {
+        for (auto& l : staged.libraries) {
+            if (l.name != lib.name) continue;
+            bool anyOverride = false;
+            for (auto& np : l.params) {
+                for (const auto& op : oldParams) {
+                    if (Upper(op.name) == Upper(np.name) && op.value != op.defaultValue) {
+                        np.value = op.value;
+                        anyOverride = true;
+                        break;
+                    }
+                }
+            }
+            if (anyOverride) {
+                std::string perr;
+                ApplyLibraryParams(staged, l.name, l.params, perr);
+            }
+            break;
+        }
+    }
     doc = std::move(staged);
+    return true;
+}
+
+bool ApplyLibraryParams(ProjectDoc& doc, const std::string& libName,
+                        const std::vector<LibraryParam>& params, std::string& err)
+{
+    auto it = std::find_if(doc.libraries.begin(), doc.libraries.end(),
+                           [&](const LibraryRef& l) { return Upper(l.name) == Upper(libName); });
+    if (it == doc.libraries.end()) {
+        err = "工程里没有库 " + libName;
+        return false;
+    }
+    it->params = params;
+    for (const auto& lp : params) {
+        if (lp.name.empty()) continue;
+        bool found = false;
+        for (auto& g : doc.globals) {
+            if (Upper(g.name) == Upper(lp.name)) {
+                g.init = lp.value;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            VarDecl v;
+            v.name = lp.name;
+            v.type = lp.type.empty() ? "DINT" : lp.type;
+            v.cls = "VAR_GLOBAL";
+            v.init = lp.value;
+            v.comment = lp.description;
+            doc.globals.push_back(std::move(v));
+            if (std::find_if(it->globals.begin(), it->globals.end(),
+                             [&](const std::string& gn) { return Upper(gn) == Upper(lp.name); }) ==
+                it->globals.end()) {
+                it->globals.push_back(lp.name);
+            }
+        }
+    }
+    err.clear();
     return true;
 }
 

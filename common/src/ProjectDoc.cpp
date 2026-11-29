@@ -2339,6 +2339,19 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
             if (!l.pous.empty())     lj["pous"] = l.pous;
             if (!l.types.empty())    lj["types"] = l.types;
             if (!l.globals.empty())  lj["globals"] = l.globals;
+            if (!l.params.empty()) {
+                nlohmann::json parr = nlohmann::json::array();
+                for (const auto& lp : l.params) {
+                    nlohmann::json pj;
+                    pj["name"] = lp.name;
+                    if (!lp.type.empty()) pj["type"] = lp.type;
+                    pj["defaultValue"] = lp.defaultValue;
+                    pj["value"] = lp.value;
+                    if (!lp.description.empty()) pj["description"] = lp.description;
+                    parr.push_back(std::move(pj));
+                }
+                lj["params"] = std::move(parr);
+            }
             libArr.push_back(std::move(lj));
         }
         j["libraries"] = std::move(libArr);
@@ -2585,7 +2598,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                 if (e.type == HmiElementType::Trend) {
                     if (e.trendWindow != 60) ej["trendWindow"] = e.trendWindow;
                 }
-                if (e.type == HmiElementType::Bar || e.type == HmiElementType::Trend) {
+                if (e.type == HmiElementType::Bar || e.type == HmiElementType::Trend ||
+                    e.type == HmiElementType::Slider || e.type == HmiElementType::Input) {
                     ej["min"] = e.min;
                     ej["max"] = e.max;
                 }
@@ -4226,6 +4240,8 @@ const char* HmiElementTypeName(HmiElementType t)
         case HmiElementType::AlarmBanner: return "alarmBanner";
         case HmiElementType::Image:       return "image";
         case HmiElementType::Trend:       return "trend";
+        case HmiElementType::Input:       return "input";
+        case HmiElementType::Slider:      return "slider";
     }
     return "label";
 }
@@ -4242,6 +4258,8 @@ bool HmiElementTypeFromName(const std::string& s, HmiElementType& out)
     if (low == "alarmbanner") { out = HmiElementType::AlarmBanner; return true; }
     if (low == "image")   { out = HmiElementType::Image;   return true; }
     if (low == "trend")   { out = HmiElementType::Trend;   return true; }
+    if (low == "input")   { out = HmiElementType::Input;   return true; }
+    if (low == "slider")  { out = HmiElementType::Slider;  return true; }
     return false;
 }
 
@@ -4848,10 +4866,15 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                     return false;
                 }
             }
-            if ((e.type == HmiElementType::Bar || e.type == HmiElementType::Trend) &&
+            if ((e.type == HmiElementType::Bar || e.type == HmiElementType::Trend ||
+                 e.type == HmiElementType::Slider || e.type == HmiElementType::Input) &&
                 (!std::isfinite(e.min) || !std::isfinite(e.max) || !(e.min < e.max))) {
-                err = at + (e.type == HmiElementType::Bar ? "的棒图量程无效（要求 min < max）"
-                                                          : "的趋势量程无效（要求 min < max）");
+                const char* kindName =
+                    e.type == HmiElementType::Bar ? "的棒图量程无效（要求 min < max）"
+                    : e.type == HmiElementType::Trend ? "的趋势量程无效（要求 min < max）"
+                    : e.type == HmiElementType::Slider ? "的滑块量程无效（要求 min < max）"
+                                                       : "的数值输入量程无效（要求 min < max）";
+                err = at + kindName;
                 return false;
             }
         }
@@ -5056,6 +5079,25 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                 if (!readStrArr("pous", l.pous)) return false;
                 if (!readStrArr("types", l.types)) return false;
                 if (!readStrArr("globals", l.globals)) return false;
+                if (e.contains("params") && !e.at("params").is_null()) {
+                    const nlohmann::json& parr = e.at("params");
+                    if (!parr.is_array()) { err = p + ".params: must be array"; return false; }
+                    for (const auto& pj : parr) {
+                        if (!pj.is_object()) { err = p + ".params[]: must be object"; return false; }
+                        LibraryParam lp;
+                        if (!ReadString(pj, "name", "", lp.name, p + ".params", err)) return false;
+                        if (lp.name.empty()) { err = p + ".params[].name: empty"; return false; }
+                        ReadOptStr(pj, "type", lp.type);
+                        if (lp.type.empty()) lp.type = "DINT";
+                        if (pj.contains("defaultValue") && pj.at("defaultValue").is_number_integer())
+                            lp.defaultValue = pj.at("defaultValue").get<long long>();
+                        lp.value = lp.defaultValue;
+                        if (pj.contains("value") && pj.at("value").is_number_integer())
+                            lp.value = pj.at("value").get<long long>();
+                        ReadOptStr(pj, "description", lp.description);
+                        l.params.push_back(std::move(lp));
+                    }
+                }
                 out.libraries.push_back(std::move(l));
             }
         }

@@ -33,6 +33,7 @@ struct LibraryDoc {
     std::vector<PouDoc> pous;  // FB/FUNCTION POU（PROGRAM 不进库）
     std::string stTypes;       // TYPE ... END_TYPE 声明源文本
     std::vector<VarDecl> globals;  // 库自带的全局变量表（VAR_GLOBAL，常量包常见）
+    std::vector<LibraryParam> params;  // 库参数表（CODESYS Parameter List）
 
     std::string SaveToString(std::string* err = nullptr) const;
     static bool LoadFromString(const std::string& text, LibraryDoc& out, std::string& err);
@@ -68,6 +69,11 @@ bool UpdateLibrary(ProjectDoc& doc, const std::string& name, const LibraryDoc& l
                    const std::string& file, LibraryImportResult& rep, std::string& err);
 
 const LibraryRef* FindLibrary(const ProjectDoc& doc, const std::string& name);
+
+// 应用库参数覆写：更新 LibraryRef::params 并将各参数生效值同步写入 doc.globals
+// 中对应 VarDecl::init（不存在则补充登记进 doc.globals 与 ref.globals）。
+bool ApplyLibraryParams(ProjectDoc& doc, const std::string& libName,
+                        const std::vector<LibraryParam>& params, std::string& err);
 
 // ---- TYPE 文本块工具（工程 stTypes 与库 stTypes 同一形态）----
 // 已声明的 TYPE 名（按出现顺序，重复只留一个）

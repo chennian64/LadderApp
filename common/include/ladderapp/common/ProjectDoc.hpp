@@ -224,6 +224,15 @@ struct TaskConfig {
     bool IsExternalEvent() const { return type == TaskType::ExternalEvent; }
 };
 
+// 库参数（CODESYS Parameter List）：库声明的可由消费工程覆写的全局常量参数。
+struct LibraryParam {
+    std::string name;
+    std::string type = "DINT";
+    long long defaultValue = 0;
+    long long value = 0;            // 工程侧生效值（缺省等于 defaultValue）
+    std::string description;
+};
+
 // 工程引用的库（.ldlib，见 LibraryDoc.hpp）。导入采用 CODESYS 的"导入"语义：
 // 库内容拷贝进工程（pous/stTypes），ref 只为库管理器展示与"删除库/更新库"提供
 // 来源台账 —— 编译与运行期链路零改动。
@@ -237,6 +246,7 @@ struct LibraryRef {
     std::vector<std::string> pous;      // 从该库导入的 POU 名
     std::vector<std::string> types;     // 从该库导入的 TYPE 名
     std::vector<std::string> globals;   // 从该库导入的全局变量名
+    std::vector<LibraryParam> params;   // 库参数及工程覆写值（CODESYS Parameter List）
 };
 
 struct AxisHomeParam { int method = 1; unsigned speedSwitch = 1000, speedZero = 100, acc = 1000; };
@@ -1266,6 +1276,8 @@ enum class HmiElementType : int {
     AlarmBanner = 6,
     Image = 7,
     Trend = 8,
+    Input = 9,
+    Slider = 10,
 };
 const char* HmiElementTypeName(HmiElementType t);          // "label"/"lamp"/...
 bool HmiElementTypeFromName(const std::string& s, HmiElementType& out);
