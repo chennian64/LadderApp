@@ -7120,6 +7120,30 @@ int RunSelfTest(const QString& samplePath)
                         if (mcanvas->ElementTooltipAt(r0.center()) != QStringLiteral("主泵状态提示"))
                             fail("批 CN: 画布悬停提示解析与模型不一致");
                     }
+
+                    // 批 CO：数值格式化串（format）与自定义前景色/背景色（fgColor / bgColor）
+                    if (FormatHmiValue(12.345, "%.2f") != QStringLiteral("12.35") ||
+                        FormatHmiValue(255.0, "0x%04X") != QStringLiteral("0x00FF") ||
+                        FormatHmiValue(7.0, "%03d%%") != QStringLiteral("007%")) {
+                        fail("批 CO: FormatHmiValue 数值格式化结果不符预期");
+                    }
+                    auto* fmtEdit = mdlg.findChild<QLineEdit*>(QStringLiteral("visuFormat"));
+                    auto* fgEdit = mdlg.findChild<QLineEdit*>(QStringLiteral("visuFgColor"));
+                    auto* bgEdit = mdlg.findChild<QLineEdit*>(QStringLiteral("visuBgColor"));
+                    if (fmtEdit == nullptr || fgEdit == nullptr || bgEdit == nullptr) {
+                        fail("批 CO: 找不到格式串或自定义颜色输入框");
+                    } else {
+                        mcanvas->setSelected(0);
+                        QMetaObject::invokeMethod(mcanvas, "elementSelected", Q_ARG(int, 0));
+                        fmtEdit->setText(QStringLiteral("%.1f"));
+                        fgEdit->setText(QStringLiteral("#223344"));
+                        bgEdit->setText(QStringLiteral("#EEF2F6"));
+                        if (mlast.pages[0].elements[0].format != "%.1f" ||
+                            mlast.pages[0].elements[0].fgColor != "#223344" ||
+                            mlast.pages[0].elements[0].bgColor != "#EEF2F6") {
+                            fail("批 CO: 格式串或自定义前景色/背景色未写入模型");
+                        }
+                    }
                 }
             }
         }

@@ -409,6 +409,75 @@ std::vector<int> AlarmColumnWidths(const std::vector<ladderapp::HmiAlarmColumn>&
 
 }  // namespace
 
+QString FormatHmiValue(double value, const std::string& format)
+{
+    if (format.empty()) return NumberText(value);
+    QString out;
+    bool matched = false;
+    const std::size_t n = format.size();
+    for (std::size_t i = 0; i < n; ) {
+        if (format[i] != '%') {
+            out += QChar::fromLatin1(format[i++]);
+            continue;
+        }
+        if (i + 1 < n && format[i + 1] == '%') {
+            out += QLatin1Char('%');
+            i += 2;
+            continue;
+        }
+        if (matched) {
+            out += QChar::fromLatin1(format[i++]);
+            continue;
+        }
+        std::size_t j = i + 1;
+        bool zeroPad = false;
+        if (j < n && format[j] == '0') { zeroPad = true; ++j; }
+        int width = 0;
+        while (j < n && std::isdigit(static_cast<unsigned char>(format[j]))) {
+            width = std::min(12, width * 10 + (format[j] - '0'));
+            ++j;
+        }
+        int prec = -1;
+        if (j < n && format[j] == '.') {
+            ++j;
+            prec = 0;
+            while (j < n && std::isdigit(static_cast<unsigned char>(format[j]))) {
+                prec = std::min(6, prec * 10 + (format[j] - '0'));
+                ++j;
+            }
+        }
+        if (j < n) {
+            const char spec = format[j];
+            if (spec == 'f' || spec == 'F') {
+                const int p = prec >= 0 ? prec : 2;
+                QString num = QString::number(value, 'f', p);
+                if (width > num.size())
+                    num = QString(width - num.size(), zeroPad ? QLatin1Char('0') : QLatin1Char(' ')) + num;
+                out += num;
+                matched = true;
+                i = j + 1;
+                continue;
+            }
+            if (spec == 'd' || spec == 'i' || spec == 'x' || spec == 'X') {
+                const qint64 iv = static_cast<qint64>(std::llround(value));
+                const int base = (spec == 'x' || spec == 'X') ? 16 : 10;
+                QString num = (base == 16 && iv >= 0)
+                                  ? QString::number(static_cast<quint64>(iv), 16)
+                                  : QString::number(iv, base);
+                if (spec == 'X') num = num.toUpper();
+                if (width > num.size())
+                    num = QString(width - num.size(), zeroPad ? QLatin1Char('0') : QLatin1Char(' ')) + num;
+                out += num;
+                matched = true;
+                i = j + 1;
+                continue;
+            }
+        }
+        out += QChar::fromLatin1(format[i++]);
+    }
+    return matched ? out : NumberText(value);
+}
+
 bool ParseHmiAlarmData(const QJsonObject& reply, std::vector<HmiAlarmItem>& live,
                        std::vector<HmiAlarmItem>& events, QString* why)
 {
@@ -1199,6 +1268,9 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 default: return fallback;
             }
         };
+        const QColor customFg = e.fgColor.empty() ? QColor() : QColor(QString::fromStdString(e.fgColor));
+        const QColor customBg = e.bgColor.empty() ? QColor() : QColor(QString::fromStdString(e.bgColor));
+        const QColor elemInk = customFg.isValid() ? customFg : ink;
         if (rotated) {
             const int rw = r.width();
             const int rh = r.height();
@@ -1212,7 +1284,12 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
 
         switch (e.type) {
             case HmiElementType::Label: {
-                p.setPen(colorOverridden ? PaletteColor(effColor) : ink);
+                if (customBg.isValid()) {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(customBg);
+                    p.drawRoundedRect(r, 4, 4);
+                }
+                p.setPen(colorOverridden ? PaletteColor(effColor) : elemInk);
                 p.drawText(r, hAlignFor(Qt::AlignLeft) | Qt::AlignVCenter,
                            p.fontMetrics().elidedText(QString::fromStdString(e.text),
                                                       Qt::ElideRight, r.width()));
@@ -1240,7 +1317,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 break;
             }
             case HmiElementType::Button: {
-                const QColor c = PaletteColor(effColor);
+                const QColor c = (!colorOverridden && customBg.isValid()) ? customBg : PaletteColor(effColor);
                 // 按下态：两段按钮按下时框内缩 1 px、底色压暗（文字位置不变，避免抖动）。
                 const bool pressed = (i == m_pressed);
                 const QRect br = pressed ? r.adjusted(1, 1, -1, -1) : r;
@@ -1255,7 +1332,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 p.setPen(QPen(c.darker(pressed ? 200 : 155), 1.5));
                 p.setBrush(bg);
                 p.drawRoundedRect(br, 6, 6);
-                p.setPen(Qt::white);
+                p.setPen(customFg.isValid() ? customFg : Qt::white);
                 const QString caption = QString::fromStdString(e.text).isEmpty()
                                             ? var
                                             : QString::fromStdString(e.text);
@@ -1276,17 +1353,17 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
             }
             case HmiElementType::Numeric: {
                 p.setPen(QPen(palette().color(QPalette::Mid), 1.2));
-                p.setBrush(palette().color(QPalette::AlternateBase));
+                p.setBrush(customBg.isValid() ? customBg : palette().color(QPalette::AlternateBase));
                 p.drawRoundedRect(r, 5, 5);
-                p.setPen(ink);
-                QString text = known ? NumberText(value) : QStringLiteral("—");
+                p.setPen(elemInk);
+                QString text = known ? FormatHmiValue(value, e.format) : QStringLiteral("—");
                 if (!e.text.empty()) text += QString::fromStdString(e.text);
                 p.drawText(r.adjusted(8, 0, -8, 0), hAlignFor(Qt::AlignLeft) | Qt::AlignVCenter, text);
                 break;
             }
             case HmiElementType::Bar: {
                 p.setPen(QPen(palette().color(QPalette::Mid), 1.2));
-                p.setBrush(palette().color(QPalette::AlternateBase));
+                p.setBrush(customBg.isValid() ? customBg : palette().color(QPalette::AlternateBase));
                 p.drawRoundedRect(r, 4, 4);
                 double ratio = 0.0;
                 if (known && e.max > e.min)
@@ -1297,9 +1374,9 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 p.setPen(Qt::NoPen);
                 p.setBrush(PaletteColor(effColor));
                 if (fill.width() > 0) p.drawRoundedRect(fill, 3, 3);
-                p.setPen(ink);
+                p.setPen(elemInk);
                 p.drawText(r.adjusted(6, 0, -6, 0), hAlignFor(Qt::AlignLeft) | Qt::AlignVCenter,
-                           known ? NumberText(value) : QStringLiteral("—"));
+                           known ? FormatHmiValue(value, e.format) : QStringLiteral("—"));
                 break;
             }
             case HmiElementType::AlarmTable:
@@ -1318,10 +1395,10 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 const QColor border = m_editing ? palette().color(QPalette::Mid)
                                                 : palette().color(QPalette::Highlight);
                 p.setPen(QPen(border, 1.4));
-                p.setBrush(palette().color(QPalette::Base));
+                p.setBrush(customBg.isValid() ? customBg : palette().color(QPalette::Base));
                 p.drawRoundedRect(r, 5, 5);
-                p.setPen(palette().color(QPalette::Text));
-                QString text = known ? NumberText(value) : QStringLiteral("—");
+                p.setPen(customFg.isValid() ? customFg : palette().color(QPalette::Text));
+                QString text = known ? FormatHmiValue(value, e.format) : QStringLiteral("—");
                 if (!e.text.empty()) text += QStringLiteral(" ") + QString::fromStdString(e.text);
                 p.drawText(r.adjusted(8, 0, -24, 0), hAlignFor(Qt::AlignLeft) | Qt::AlignVCenter, text);
                 p.setPen(palette().color(QPalette::PlaceholderText));
@@ -1353,9 +1430,9 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 p.setPen(QPen(accent, 2.0));
                 p.setBrush(palette().color(QPalette::Base));
                 p.drawEllipse(QPoint(thumbX, trackY), 7, 7);
-                p.setPen(ink);
+                p.setPen(elemInk);
                 QString label = e.text.empty() ? QString() : QString::fromStdString(e.text) + QStringLiteral(": ");
-                label += hasVal ? NumberText(curVal) : QStringLiteral("—");
+                label += hasVal ? FormatHmiValue(curVal, e.format) : QStringLiteral("—");
                 p.drawText(QRect(r.left() + 6, r.top() + 2, r.width() - 12, std::max(14, trackY - r.top() - 6)),
                            Qt::AlignLeft | Qt::AlignVCenter, label);
                 break;
@@ -1486,11 +1563,11 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 p.setBrush(accent);
                 p.drawEllipse(ctr, 4.0, 4.0);
                 // 底部读数 + 单位/标题
-                p.setPen(ink);
+                p.setPen(elemInk);
                 QFont vf = font();
                 vf.setBold(true);
                 p.setFont(vf);
-                const QString valStr = known ? NumberText(value) : QStringLiteral("—");
+                const QString valStr = known ? FormatHmiValue(value, e.format) : QStringLiteral("—");
                 const QRect valRect(r.left() + 4, static_cast<int>(ctr.y()) + 6,
                                     r.width() - 8, 18);
                 p.drawText(valRect, Qt::AlignHCenter | Qt::AlignVCenter, valStr);
@@ -2896,6 +2973,18 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_tooltip->setObjectName(QStringLiteral("visuTooltip"));
     m_tooltip->setPlaceholderText(tr("空 = 无悬停提示"));
     m_tooltip->setToolTip(tr("鼠标悬停在该元素上时显示的提示文本（Tooltip）。"));
+    m_format = new QLineEdit(box);
+    m_format->setObjectName(QStringLiteral("visuFormat"));
+    m_format->setPlaceholderText(tr("空 = 默认（如 %.2f / %04X）"));
+    m_format->setToolTip(tr("数值显示格式串（支持 %.Nf / %0Wd / %0WX 等）。"));
+    m_fgColor = new QLineEdit(box);
+    m_fgColor->setObjectName(QStringLiteral("visuFgColor"));
+    m_fgColor->setPlaceholderText(tr("#RRGGBB（空 = 默认）"));
+    m_fgColor->setToolTip(tr("自定义前景色/文字色（#RRGGBB）；空 = 默认主题色。"));
+    m_bgColor = new QLineEdit(box);
+    m_bgColor->setObjectName(QStringLiteral("visuBgColor"));
+    m_bgColor->setPlaceholderText(tr("#RRGGBB（空 = 默认）"));
+    m_bgColor->setToolTip(tr("自定义背景填充色（#RRGGBB）；空 = 默认主题色。"));
     m_min = new QDoubleSpinBox(box);
     m_max = new QDoubleSpinBox(box);
     for (QDoubleSpinBox* s : {m_min, m_max}) {
@@ -3126,6 +3215,9 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("字重"), m_fontBold);
     form->addRow(tr("对齐"), m_textAlign);
     form->addRow(tr("悬停提示"), m_tooltip);
+    form->addRow(tr("数值格式"), m_format);
+    form->addRow(tr("前景色"), m_fgColor);
+    form->addRow(tr("背景色"), m_bgColor);
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
@@ -3438,6 +3530,9 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_fontBold, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
     connect(m_textAlign, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onChange](int) { onChange(); });
     connect(m_tooltip, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
+    connect(m_format, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
+    connect(m_fgColor, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
+    connect(m_bgColor, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_min, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [onChange](double) { onChange(); });
     connect(m_max, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
@@ -3937,6 +4032,9 @@ void VisualizationDialog::refreshProperties()
     m_fontBold->setEnabled(has);
     m_textAlign->setEnabled(has);
     m_tooltip->setEnabled(has);
+    m_format->setEnabled(has);
+    m_fgColor->setEnabled(has);
+    m_bgColor->setEnabled(has);
     m_alarmFilter->setEnabled(alarm);
     m_alarmMode->setEnabled(alarm);
     m_bannerCriterion->setEnabled(has && type == HmiElementType::AlarmBanner);
@@ -4007,6 +4105,9 @@ void VisualizationDialog::refreshProperties()
         const int taIdx = m_textAlign->findData(e.textAlign);
         m_textAlign->setCurrentIndex(taIdx < 0 ? 0 : taIdx);
         m_tooltip->setText(QString::fromStdString(e.tooltip));
+        m_format->setText(QString::fromStdString(e.format));
+        m_fgColor->setText(QString::fromStdString(e.fgColor));
+        m_bgColor->setText(QString::fromStdString(e.bgColor));
         m_min->setValue(e.min);
         m_max->setValue(e.max);
         m_color->setCurrentIndex(std::clamp(e.color, 0, 3));
@@ -4454,6 +4555,9 @@ void VisualizationDialog::applyProperties()
     e.fontBold = m_fontBold->isChecked();
     e.textAlign = std::clamp(m_textAlign->currentData().toInt(), 0, 3);
     e.tooltip = m_tooltip->text().trimmed().toStdString();
+    e.format = m_format->text().trimmed().toStdString();
+    e.fgColor = m_fgColor->text().trimmed().toStdString();
+    e.bgColor = m_bgColor->text().trimmed().toStdString();
     if (IsAlarmHmiElement(e.type)) {
         e.alarmFilter = m_alarmFilter->text().trimmed().toStdString();
         e.alarmHistory = m_alarmMode->currentData().toInt() == 1;

@@ -69,6 +69,9 @@ struct HmiAlarmItem {
 
 // GetAlarms reply -> live rows + history events. false = the reply shape is wrong,
 // never "silently draw an empty table" (that reads as "no alarms" on the shop floor).
+// 按 CODESYS 风格格式串（%.2f / %04d / %04X 等）格式化数值；空串或无有效占位符时回退默认格式。
+QString FormatHmiValue(double value, const std::string& format);
+
 bool ParseHmiAlarmData(const QJsonObject& reply, std::vector<HmiAlarmItem>& live,
                        std::vector<HmiAlarmItem>& events, QString* why = nullptr);
 // Current alarms (active or still unacknowledged) passing the element's filters
@@ -408,6 +411,9 @@ private:
     QCheckBox* m_fontBold{nullptr};
     QComboBox* m_textAlign{nullptr};
     QLineEdit* m_tooltip{nullptr};
+    QLineEdit* m_format{nullptr};
+    QLineEdit* m_fgColor{nullptr};
+    QLineEdit* m_bgColor{nullptr};
     QDoubleSpinBox* m_min{nullptr};
     QDoubleSpinBox* m_max{nullptr};
     QComboBox* m_color{nullptr};
