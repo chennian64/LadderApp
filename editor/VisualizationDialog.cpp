@@ -96,6 +96,9 @@ QString TypeLabel(HmiElementType t)
         case HmiElementType::Combo:       return QObject::tr("下拉选择");
         case HmiElementType::GroupBox:    return QObject::tr("分组框");
         case HmiElementType::Gauge:       return QObject::tr("仪表盘");
+        case HmiElementType::Rectangle:   return QObject::tr("矩形");
+        case HmiElementType::Ellipse:     return QObject::tr("椭圆");
+        case HmiElementType::Line:        return QObject::tr("线段");
     }
     return QObject::tr("标签");
 }
@@ -1582,6 +1585,45 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 }
                 break;
             }
+            case HmiElementType::Rectangle: {
+                const QColor stroke = (!colorOverridden && customFg.isValid()) ? customFg : PaletteColor(effColor);
+                const int bw = std::clamp(e.borderWidth, 0, 12);
+                p.setPen(bw > 0 ? QPen(stroke, bw) : QPen(Qt::NoPen));
+                QColor fill = customBg.isValid() ? customBg : QColor(stroke.red(), stroke.green(), stroke.blue(), 40);
+                p.setBrush(fill);
+                const int inset = bw / 2;
+                p.drawRect(r.adjusted(inset, inset, -inset - 1, -inset - 1));
+                if (!e.text.empty()) {
+                    p.setPen(elemInk);
+                    p.drawText(r.adjusted(4, 2, -4, -2), hAlignFor(Qt::AlignHCenter) | Qt::AlignVCenter,
+                               p.fontMetrics().elidedText(QString::fromStdString(e.text),
+                                                          Qt::ElideRight, std::max(1, r.width() - 8)));
+                }
+                break;
+            }
+            case HmiElementType::Ellipse: {
+                const QColor stroke = (!colorOverridden && customFg.isValid()) ? customFg : PaletteColor(effColor);
+                const int bw = std::clamp(e.borderWidth, 0, 12);
+                p.setPen(bw > 0 ? QPen(stroke, bw) : QPen(Qt::NoPen));
+                QColor fill = customBg.isValid() ? customBg : QColor(stroke.red(), stroke.green(), stroke.blue(), 40);
+                p.setBrush(fill);
+                const int inset = bw / 2;
+                p.drawEllipse(r.adjusted(inset, inset, -inset - 1, -inset - 1));
+                if (!e.text.empty()) {
+                    p.setPen(elemInk);
+                    p.drawText(r.adjusted(4, 2, -4, -2), hAlignFor(Qt::AlignHCenter) | Qt::AlignVCenter,
+                               p.fontMetrics().elidedText(QString::fromStdString(e.text),
+                                                          Qt::ElideRight, std::max(1, r.width() - 8)));
+                }
+                break;
+            }
+            case HmiElementType::Line: {
+                const QColor stroke = (!colorOverridden && customFg.isValid()) ? customFg : PaletteColor(effColor);
+                const int bw = std::clamp(e.borderWidth, 1, 12);
+                p.setPen(QPen(stroke, bw, Qt::SolidLine, Qt::RoundCap));
+                p.drawLine(r.left() + 2, r.center().y(), r.right() - 2, r.center().y());
+                break;
+            }
         }
         p.restore();
         if (m_editing && e.locked) {
@@ -2806,6 +2848,9 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_type->addItem(tr("下拉选择"), int(HmiElementType::Combo));
     m_type->addItem(tr("分组框"), int(HmiElementType::GroupBox));
     m_type->addItem(tr("仪表盘"), int(HmiElementType::Gauge));
+    m_type->addItem(tr("矩形"), int(HmiElementType::Rectangle));
+    m_type->addItem(tr("椭圆"), int(HmiElementType::Ellipse));
+    m_type->addItem(tr("线段"), int(HmiElementType::Line));
     bar->addWidget(m_type);
     auto* addBtn = new QPushButton(tr("添加"), this);
     auto* delBtn = new QPushButton(tr("删除选中"), this);
@@ -2985,6 +3030,12 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_bgColor->setObjectName(QStringLiteral("visuBgColor"));
     m_bgColor->setPlaceholderText(tr("#RRGGBB（空 = 默认）"));
     m_bgColor->setToolTip(tr("自定义背景填充色（#RRGGBB）；空 = 默认主题色。"));
+    m_borderWidth = new QSpinBox(box);
+    m_borderWidth->setObjectName(QStringLiteral("visuBorderWidth"));
+    m_borderWidth->setRange(0, 12);
+    m_borderWidth->setValue(2);
+    m_borderWidth->setSuffix(QStringLiteral(" px"));
+    m_borderWidth->setToolTip(tr("几何图元（矩形/椭圆/线段）的边框或线条宽度（0..12 px）。"));
     m_min = new QDoubleSpinBox(box);
     m_max = new QDoubleSpinBox(box);
     for (QDoubleSpinBox* s : {m_min, m_max}) {
@@ -3218,6 +3269,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("数值格式"), m_format);
     form->addRow(tr("前景色"), m_fgColor);
     form->addRow(tr("背景色"), m_bgColor);
+    form->addRow(tr("线宽"), m_borderWidth);
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
@@ -3533,6 +3585,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_format, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_fgColor, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_bgColor, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
+    connect(m_borderWidth, QOverload<int>::of(&QSpinBox::valueChanged), this, [onChange](int) { onChange(); });
     connect(m_min, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [onChange](double) { onChange(); });
     connect(m_max, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
@@ -3948,6 +4001,9 @@ void VisualizationDialog::refreshElementList()
             case HmiElementType::Combo:       return QObject::tr("下拉选择");
             case HmiElementType::GroupBox:    return QObject::tr("分组框");
             case HmiElementType::Gauge:       return QObject::tr("仪表盘");
+        case HmiElementType::Rectangle:   return QObject::tr("矩形");
+        case HmiElementType::Ellipse:     return QObject::tr("椭圆");
+        case HmiElementType::Line:        return QObject::tr("线段");
         }
         return QObject::tr("元素");
     };
@@ -4005,10 +4061,11 @@ void VisualizationDialog::refreshProperties()
     const bool sw = has && type == HmiElementType::Switch;
     const bool groupBox = has && type == HmiElementType::GroupBox;
     const bool gauge = has && type == HmiElementType::Gauge;
+    const bool shape = has && ladderapp::IsShapeHmiElement(type);
     const bool usesVar = has && !alarm && type != HmiElementType::Label &&
-                         type != HmiElementType::Image && !groupBox;
+                         type != HmiElementType::Image && !groupBox && !shape;
     const bool usesColor = has && (type == HmiElementType::Lamp ||
-                                   type == HmiElementType::Button || bar || trend || slider || sw || gauge);
+                                   type == HmiElementType::Button || bar || trend || slider || sw || gauge || shape);
     const bool usesRange = bar || trend || slider || inputEl || gauge;
     for (QWidget* w : {static_cast<QWidget*>(m_text), static_cast<QWidget*>(m_x),
                        static_cast<QWidget*>(m_y), static_cast<QWidget*>(m_w),
@@ -4035,6 +4092,7 @@ void VisualizationDialog::refreshProperties()
     m_format->setEnabled(has);
     m_fgColor->setEnabled(has);
     m_bgColor->setEnabled(has);
+    m_borderWidth->setEnabled(shape);
     m_alarmFilter->setEnabled(alarm);
     m_alarmMode->setEnabled(alarm);
     m_bannerCriterion->setEnabled(has && type == HmiElementType::AlarmBanner);
@@ -4062,6 +4120,7 @@ void VisualizationDialog::refreshProperties()
         m_form->setRowVisible(m_min, usesRange);
         m_form->setRowVisible(m_max, usesRange);
         m_form->setRowVisible(m_color, usesColor);
+        m_form->setRowVisible(m_borderWidth, shape);
         m_form->setRowVisible(m_imageBox, imageEl);
         m_form->setRowVisible(m_buttonToggle, button);
         m_form->setRowVisible(m_jumpPage, button);
@@ -4108,6 +4167,7 @@ void VisualizationDialog::refreshProperties()
         m_format->setText(QString::fromStdString(e.format));
         m_fgColor->setText(QString::fromStdString(e.fgColor));
         m_bgColor->setText(QString::fromStdString(e.bgColor));
+        m_borderWidth->setValue(std::clamp(e.borderWidth, 0, 12));
         m_min->setValue(e.min);
         m_max->setValue(e.max);
         m_color->setCurrentIndex(std::clamp(e.color, 0, 3));
@@ -4558,6 +4618,7 @@ void VisualizationDialog::applyProperties()
     e.format = m_format->text().trimmed().toStdString();
     e.fgColor = m_fgColor->text().trimmed().toStdString();
     e.bgColor = m_bgColor->text().trimmed().toStdString();
+    e.borderWidth = std::clamp(m_borderWidth->value(), 0, 12);
     if (IsAlarmHmiElement(e.type)) {
         e.alarmFilter = m_alarmFilter->text().trimmed().toStdString();
         e.alarmHistory = m_alarmMode->currentData().toInt() == 1;
@@ -4606,7 +4667,7 @@ void VisualizationDialog::addElement()
     const auto type = static_cast<HmiElementType>(m_type->currentData().toInt());
     const bool alarm = IsAlarmHmiElement(type);
     const bool needsVar = type != HmiElementType::Label && type != HmiElementType::Image &&
-                          type != HmiElementType::GroupBox && !alarm;
+                          type != HmiElementType::GroupBox && !ladderapp::IsShapeHmiElement(type) && !alarm;
     // 按钮可以"只跳转不写变量"（纯导航按钮）。一个变量都没有时还能加，但得给它一个
     // 落点：自动指向另一个画面；连另一个画面都没有，就只能先声明变量了。
     QString navTarget;
@@ -4651,12 +4712,15 @@ void VisualizationDialog::addElement()
         case HmiElementType::Switch: e.w = 110; e.h = 32; break;
         case HmiElementType::Combo:  e.w = 160; e.h = 36; break;
         case HmiElementType::GroupBox: e.w = 260; e.h = 160; break;
-        case HmiElementType::Gauge:  e.w = 140; e.h = 140; break;
+        case HmiElementType::Gauge:     e.w = 140; e.h = 140; break;
+        case HmiElementType::Rectangle: e.w = 160; e.h = 100; break;
+        case HmiElementType::Ellipse:   e.w = 100; e.h = 100; break;
+        case HmiElementType::Line:      e.w = 160; e.h = 20;  break;
     }
-    // 图片元素不显示文字：别把"图片"两个字当成说明写进工程（`text` 对 image 没意义）。
+    // 图片与基础几何图元默认不填占位文字（用户可按需在属性面板填写）。
     if (type == HmiElementType::Combo)
         e.text = "0:停止,1:手动,2:自动";
-    else if (type != HmiElementType::Image)
+    else if (type != HmiElementType::Image && !ladderapp::IsShapeHmiElement(type))
         e.text = TypeLabel(type).toStdString();
     if (needsVar) e.var = m_candidates.first().toStdString();
     if (!navTarget.isEmpty()) e.page = navTarget.toStdString();

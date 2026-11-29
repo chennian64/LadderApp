@@ -7144,6 +7144,36 @@ int RunSelfTest(const QString& samplePath)
                             fail("批 CO: 格式串或自定义前景色/背景色未写入模型");
                         }
                     }
+
+                    // 批 CP：基础几何图元（Rectangle / Ellipse / Line）与线宽（borderWidth）
+                    auto* typeCombo = mdlg.findChild<QComboBox*>(QStringLiteral("visuType"));
+                    auto* addElBtn = mdlg.findChild<QPushButton*>(QStringLiteral("visuAdd"));
+                    auto* bwSpin = mdlg.findChild<QSpinBox*>(QStringLiteral("visuBorderWidth"));
+                    if (typeCombo == nullptr || addElBtn == nullptr || bwSpin == nullptr) {
+                        fail("批 CP: 找不到类型下拉、添加按钮或线宽控件");
+                    } else {
+                        const int rIdx = typeCombo->findData(int(ladderapp::HmiElementType::Rectangle));
+                        const int eIdx = typeCombo->findData(int(ladderapp::HmiElementType::Ellipse));
+                        const int lIdx = typeCombo->findData(int(ladderapp::HmiElementType::Line));
+                        if (rIdx < 0 || eIdx < 0 || lIdx < 0) {
+                            fail("批 CP: 工具条缺少矩形/椭圆/线段图元项");
+                        } else {
+                            typeCombo->setCurrentIndex(rIdx);
+                            addElBtn->click();
+                            bwSpin->setValue(5);
+                            if (mlast.pages[0].elements.empty() ||
+                                mlast.pages[0].elements.back().type != ladderapp::HmiElementType::Rectangle ||
+                                mlast.pages[0].elements.back().borderWidth != 5) {
+                                fail("批 CP: 添加矩形或修改线宽未写入模型");
+                            }
+                            typeCombo->setCurrentIndex(eIdx);
+                            addElBtn->click();
+                            typeCombo->setCurrentIndex(lIdx);
+                            addElBtn->click();
+                            if (mlast.pages[0].elements.back().type != ladderapp::HmiElementType::Line)
+                                fail("批 CP: 添加椭圆或线段图元未写入模型");
+                        }
+                    }
                 }
             }
         }

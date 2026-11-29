@@ -414,6 +414,7 @@ private:
     QLineEdit* m_format{nullptr};
     QLineEdit* m_fgColor{nullptr};
     QLineEdit* m_bgColor{nullptr};
+    QSpinBox* m_borderWidth{nullptr};
     QDoubleSpinBox* m_min{nullptr};
     QDoubleSpinBox* m_max{nullptr};
     QComboBox* m_color{nullptr};
