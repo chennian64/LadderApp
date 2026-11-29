@@ -1434,10 +1434,13 @@ struct HmiElement {
     // 动态状态变量（对侧 State variables / Color variables / Input deactivation）：
     //   · invisibleVar：BOOL 变量，在线预览时为 TRUE(>0.5) 则隐藏元素并跳过命中测试；
     //   · colorVar：BOOL/INT 变量，在线预览时非 0 动态切换元素调色板颜色；
-    //   · disableVar：BOOL 变量，在线预览时为 TRUE(>0.5) 则禁用交互并半透明灰化显示。
+    //   · disableVar：BOOL 变量，在线预览时为 TRUE(>0.5) 则禁用交互并半透明灰化显示；
+    //   · xOffsetVar / yOffsetVar：数值变量，在线预览时按像素动态偏移元素位置（对侧 Absolute movement）。
     std::string invisibleVar;
     std::string colorVar;
     std::string disableVar;
+    std::string xOffsetVar;
+    std::string yOffsetVar;
     // 自定义字号（磅值）：0 = 默认主题字号，8..48 = 显式字号。
     int fontSize = 0;
     // ---- 图片元素（type = image；其他类型忽略但保留，切换类型不用搬家）----

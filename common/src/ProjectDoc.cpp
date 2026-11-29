@@ -2590,6 +2590,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                 if (!e.invisibleVar.empty()) ej["invisibleVar"] = e.invisibleVar;
                 if (!e.colorVar.empty()) ej["colorVar"] = e.colorVar;
                 if (!e.disableVar.empty()) ej["disableVar"] = e.disableVar;
+                if (!e.xOffsetVar.empty()) ej["xOffsetVar"] = e.xOffsetVar;
+                if (!e.yOffsetVar.empty()) ej["yOffsetVar"] = e.yOffsetVar;
                 if (e.fontSize != 0) ej["fontSize"] = e.fontSize;
                 if (e.type == HmiElementType::Image) {
                     if (!e.image.empty()) ej["image"] = e.image;
@@ -6013,6 +6015,8 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     ReadOptStr(e, "invisibleVar", el.invisibleVar);
                     ReadOptStr(e, "colorVar", el.colorVar);
                     ReadOptStr(e, "disableVar", el.disableVar);
+                    ReadOptStr(e, "xOffsetVar", el.xOffsetVar);
+                    ReadOptStr(e, "yOffsetVar", el.yOffsetVar);
                     if (e.contains("fontSize") && e.at("fontSize").is_number_integer()) {
                         el.fontSize = e.at("fontSize").get<int>();
                     }
