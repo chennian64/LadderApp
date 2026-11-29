@@ -1,0 +1,6 @@
+
+<generalModeRules>
+You are in GENERAL mode. You can execute tools, edit files, and run commands.
+Focus on completing the specific task assigned to you efficiently.
+Report your findings and actions clearly when done.
+</generalModeRules>

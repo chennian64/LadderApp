@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 320 180" role="img" aria-label="设计师专属动画：钢笔沿路径勾出一条曲线，右侧调色点依次跳动">
+  <title>设计师 · 钢笔勾线与色板跳动</title>
+  <style>
+    svg{color:#36383c}
+    path,rect,circle,ellipse,line,polyline{fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+    .acc-line{stroke:#f0532a}
+    .acc-fill{fill:#f0532a;stroke:none}
+    .thin{stroke-width:1.6}
+    .thick{stroke-width:4}
+    .dim{stroke:#f0532a;opacity:.28}
+    .scene-bg{fill:#fef3f0;stroke:none}
+  </style>
+  <rect class="scene-bg" x="1" y="1" width="318" height="178" rx="12"/>
+  <rect x="24" y="22" width="180" height="136" rx="10"/>
+  <path class="thin dim" d="M40 148 H188 M40 138 H150"/>
+  <path id="penCurve" pathLength="1" class="acc-line" stroke-width="3.4" stroke-dasharray="1" stroke-dashoffset="1"
+        d="M52 126 C78 66 112 146 146 86 C164 56 178 74 188 56">
+    <animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;0.06;0.56;0.9;1" dur="6s" repeatCount="indefinite"/>
+  </path>
+  <g>
+    <animateMotion dur="6s" repeatCount="indefinite" calcMode="linear" rotate="0"
+                   keyPoints="0;0;1;1;0" keyTimes="0;0.06;0.56;0.9;1">
+      <mpath href="#penCurve"/>
+    </animateMotion>
+    <path class="thick" d="M0 0 L14 -18"/>
+    <path d="M14 -18 L19 -24" stroke-width="2"/>
+    <circle class="acc-fill" cx="0" cy="0" r="1.6"/>
+  </g>
+  <circle cx="252" cy="44" r="7" class="acc-fill" style="fill:#f0532a"><animate attributeName="r" values="7;9.5;7" dur="2s" begin="0s" repeatCount="indefinite"/></circle>
+  <circle cx="282" cy="56" r="7" class="acc-fill" style="fill:#f0532a"><animate attributeName="r" values="7;9.5;7" dur="2s" begin="0.5s" repeatCount="indefinite"/></circle>
+  <circle cx="296" cy="84" r="7" class="acc-fill" style="fill:#f0532a"><animate attributeName="r" values="7;9.5;7" dur="2s" begin="1s" repeatCount="indefinite"/></circle>
+  <circle cx="272" cy="102" r="7" class="acc-fill" style="fill:#f0532a"><animate attributeName="r" values="7;9.5;7" dur="2s" begin="1.5s" repeatCount="indefinite"/></circle>
+  <path class="thin" d="M244 138 H296"/>
+  <path class="thin" d="M252 138 C256 130 268 130 272 138"/>
+</svg>

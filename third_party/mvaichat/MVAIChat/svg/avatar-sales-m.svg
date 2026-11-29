@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="销售 男，29 岁：油亮背头配三七分缝，粗眉露齿大笑，西装领带斜插名片">
+  <title>销售 · 男</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#e11d48;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#e11d48}
+  </style>
+  <ellipse class="face" cx="60" cy="44" rx="19.5" ry="21"/>
+  <path class="solid" d="M40 45 C37 12 83 12 80 45 C78 34 73 31 61 31 C49 31 42 35 40 45 Z"/>
+  <path class="thin" d="M41 38 V45 M79 38 V45"/>
+  <path d="M45 36 Q50 33 55 36"/><path d="M65 36 Q70 33 75 36"/>
+  <circle class="dot" cx="51" cy="43" r="1.8"/><circle class="dot" cx="69" cy="43" r="1.8"/>
+  <path class="thin" d="M60 45 L58 51 Q60 52 62 51"/>
+  <path class="solid" d="M49 56 Q60 68 71 56 Q60 61 49 56 Z"/>
+  <path d="M54 63 V82"/><path d="M66 63 V82"/>
+  <path d="M23 130 C25 102 40 82 60 82 C80 82 95 102 97 130"/>
+  <path d="M52 82 L60 91 L68 82"/>
+  <path class="acc-solid" d="M60 85 L55 91 L60 109 L65 91 Z"/>
+  <path class="thin" d="M57 88 H63"/>
+  <path d="M87 96 C93 104 91 114 83 118"/>
+  <g transform="rotate(-14 77 108)">
+    <rect class="prop" x="65" y="100" width="24" height="14" rx="1.5"/>
+    <path class="thin" d="M69 105 H79 M69 109 H75"/>
+  </g>
+  <path d="M30 96 C25 107 29 117 39 120"/>
+  <g transform="rotate(-8 36 110)">
+    <rect x="24" y="104" width="24" height="18" rx="2"/>
+    <path class="thin" d="M29 110 H43 M29 115 H38"/>
+  </g>
+</svg>

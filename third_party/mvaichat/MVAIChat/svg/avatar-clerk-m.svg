@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="办公室文员 男：圆宽脸、发量稀疏、小圆眼镜、八字胡，戴工牌怀抱一沓文件">
+  <title>办公室文员 · 男</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#d97706;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#d97706}
+  </style>
+  <ellipse class="face" cx="60" cy="44" rx="23" ry="21"/>
+  <path class="solid" d="M37 42 C35 30 39 23 46 20 C40 27 38 34 39 42 Z"/>
+  <path class="solid" d="M83 42 C85 30 81 23 74 20 C80 27 82 34 81 42 Z"/>
+  <path class="thin" d="M46 21 Q60 15 74 21"/>
+  <path class="thin" d="M50 19 Q57 16 63 17"/>
+  <path class="thin" d="M83 40 Q88 43 84 50"/>
+  <circle cx="52" cy="44" r="7"/><circle cx="70" cy="44" r="7"/><path d="M59 44 H63"/>
+  <path d="M45 43 L38 41"/><path d="M77 43 L84 41"/>
+  <path d="M46 33 H57"/><path d="M65 33 H76"/>
+  <circle class="dot" cx="52" cy="44" r="1.7"/><circle class="dot" cx="70" cy="44" r="1.7"/>
+  <path class="thin" d="M61 49 Q63 52 60 54"/>
+  <path class="solid" d="M52 57 Q60 54 68 57 Q60 61 52 57 Z"/>
+  <path d="M54 63 Q60 65 66 63"/>
+  <path class="thin" d="M52 67 Q60 70 68 67"/>
+  <path d="M52 65 V79"/><path d="M68 65 V79"/>
+  <path d="M16 130 C18 100 34 79 60 79 C86 79 102 100 104 130"/>
+  <path d="M52 81 L60 90 L68 81"/>
+  <path d="M46 83 L60 96 L74 83"/>
+  <rect class="prop" x="53" y="94" width="14" height="10" rx="2"/>
+  <path class="thin" d="M56 98 H64 M56 101 H61"/>
+  <path d="M26 96 C24 110 30 118 42 120"/>
+  <g transform="rotate(-8 46 108)">
+    <rect class="prop" x="33" y="98" width="26" height="20" rx="2"/>
+    <path class="thin" d="M38 105 H54 M38 111 H50"/>
+  </g>
+</svg>

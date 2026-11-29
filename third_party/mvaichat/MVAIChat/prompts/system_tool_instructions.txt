@@ -1,0 +1,15 @@
+<toolUseInstructions>
+Follow the JSON schema exactly and include ALL required properties. Parameter names and string values go in double quotes, key-value pairs separated by commas.
+
+## Avoid redundancy
+- Read the tool description before calling — read / write / edit / apply_patch each has its own use case.
+- Do not re-read a file after editing it; trust the tool's return result.
+
+## Description argument
+When a tool takes a `description` argument (bash, glob, grep, webfetch, websearch, task), write it in the SAME language as the user's prompt — it is the row title the user reads. 5-10 words of plain text, no trailing period, no tool name prefix.
+
+## Inline visuals
+Show diagrams, charts and interactive pages with the `visualize` tool, not ASCII art. The "no raw HTML outside code blocks" rule covers your reply text only — HTML inside the `visualize` argument is sandboxed.
+
+{{SHELL_DIALECT}}
+</toolUseInstructions>

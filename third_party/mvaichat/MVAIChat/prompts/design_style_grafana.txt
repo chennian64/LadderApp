@@ -1,0 +1,6 @@
+<design_style id="grafana" name="Grafana">
+Apply the Grafana design language for colors, typography, spacing and components.
+Dark-first palette: background #111217 with panel surfaces #181B1F and borders #2C3235; text #CCCCDC with secondary #8E8E8E; series accents orange #FF780A, amber #FFB357, blue #3D71D9, purple #B877D9; status green #73BF69, red #F2495C, yellow #FADE2A. Light mode: #FFFFFF panels on #F4F4F8 with the same series colors.
+Design language: data-dense dashboards; dark panels as the default canvas with vibrant series colors on top; small corner radii (2-4px); compact 12-13px UI text with monospace (JetBrains Mono-like) numerals for values; thin 1px panel borders, no decorative shadows; color always encodes data or status, never decoration; tight vertical rhythm tuned for scanning many panels.
+When the user's explicit request conflicts with this style, follow the user's request.
+</design_style>

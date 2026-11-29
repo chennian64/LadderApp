@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="设计师 男：浓密大刘海遮住一只眼，留山羊胡，坏笑，手托绘图板">
+  <title>设计师 · 男</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#f0532a;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#f0532a}
+  </style>
+  <ellipse class="face" cx="60" cy="45" rx="19" ry="22"/>
+  <path class="solid" d="M41 46 C37 16 83 12 81 42 C79 32 74 26 64 25 C54 24 46 30 43 40 L43 46 Z"/>
+  <path class="solid" d="M44 28 C41 38 41 48 45 56 C39 50 37 38 40 30 Z"/>
+  <circle class="dot" cx="68" cy="44" r="1.8"/>
+  <path d="M62 36 Q68 32 74 35"/>
+  <path d="M52 56 Q60 61 68 54"/>
+  <path class="solid" d="M57 63 L63 63 L60 68 Z"/>
+  <path d="M54 66 V84"/><path d="M66 66 V84"/>
+  <path d="M32 130 C34 106 44 86 60 86 C76 86 86 106 88 130"/>
+  <path d="M52 88 L60 98 L68 88"/>
+  <path d="M34 102 C30 114 36 122 48 122"/>
+  <g transform="rotate(-12 52 106)">
+    <rect class="prop" x="36" y="96" width="34" height="24" rx="3"/>
+    <path class="thin acc" d="M42 112 Q47 100 52 108 Q57 115 64 102"/>
+  </g>
+  <path d="M80 44 L88 32"/><path class="thin" d="M88 32 L91 27"/>
+  <path d="M84 100 C88 108 86 114 80 118"/>
+  <path class="thin" d="M78 118 L64 108"/>
+</svg>

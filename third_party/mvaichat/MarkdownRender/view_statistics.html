@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>数据分析工具 - 相关性分析、R方与GRR计算</title>
+    <link rel="stylesheet" href="qrc:/markdown/styles.css">
+    <link rel="stylesheet" href="qrc:/markdown/libs/font-awesome.min.css">
+    <script src="qrc:/markdown/libs/chart.min.js"></script>
+    <script src="qrc:/markdown/libs/xlsx.full.min.js"></script>
+    <script src="qrc:/markdown/libs/papaparse.min.js"></script>
+    <script src="qrc:/markdown/libs/simple-statistics.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1><i class="fas fa-chart-line"></i> 数据分析工具</h1>
+            <button id="theme-toggle" class="theme-toggle">
+                <i class="fas fa-moon"></i>
+            </button>
+        </header>
+
+        <main>
+            <section class="upload-section">
+                <div class="upload-container">
+                    <div class="upload-area" id="upload-area">
+                        <i class="fas fa-cloud-upload-alt"></i>
+                        <p>拖放文件到此处或点击选择文件</p>
+                        <p class="file-types">支持 Excel (.xlsx, .xls) 和 CSV 文件</p>
+                        <input type="file" id="file-input" accept=".xlsx,.xls,.csv" hidden>
+                    </div>
+                    <div class="file-info" id="file-info" hidden>
+                        <i class="fas fa-file"></i>
+                        <span id="file-name"></span>
+                        <button id="clear-file" class="clear-btn">
+                            <i class="fas fa-times"></i>
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <section class="data-section" id="data-section" hidden>
+                <div class="section-header">
+                    <h2><i class="fas fa-table"></i> 数据预览</h2>
+                    <div class="controls">
+                        <select id="x-column-select">
+                            <option value="">选择X轴数据列</option>
+                        </select>
+                        <select id="y-column-select">
+                            <option value="">选择Y轴数据列</option>
+                        </select>
+                        <div class="checkbox-container">
+                            <input type="checkbox" id="use-intercept" checked>
+                            <label for="use-intercept">使用截距</label>
+                        </div>
+                        <button id="analyze-btn" class="analyze-btn" disabled>
+                            <i class="fas fa-calculator"></i> 分析数据
+                        </button>
+                    </div>
+                    <div class="regression-inputs" id="regression-inputs" hidden>
+                        <h3><i class="fas fa-sliders-h"></i> 回归参数转换</h3>
+                        <div class="formula-explanation">
+                            <p><strong>已知关系:</strong> 测量值 = 旧斜率 × 原始值 + 旧截距</p>
+                            <p><strong>回归结果:</strong> 标准值 = 新斜率 × 测量值 + 新截距</p>
+                            <p><strong>计算目标:</strong> 标准值 = 计算斜率 × 原始值 + 计算截距</p>
+                        </div>
+                        <div class="input-group">
+                            <div class="input-field">
+                                <label for="old-slope">旧斜率:</label>
+                                <input type="number" id="old-slope" value="1.0" step="any">
+                            </div>
+                            <div class="input-field">
+                                <label for="old-intercept">旧截距:</label>
+                                <input type="number" id="old-intercept" value="0.0" step="any">
+                            </div>
+                            <button id="calculate-new-params" class="calculate-btn">
+                                <i class="fas fa-sync-alt"></i> 计算参数
+                            </button>
+                        </div>
+                        <div class="new-params" id="new-params" hidden>
+                            <div class="param-display">
+                                <span>计算斜率:</span>
+                                <span id="calculated-slope">-</span>
+                            </div>
+                            <div class="param-display">
+                                <span>计算截距:</span>
+                                <span id="calculated-intercept">-</span>
+                            </div>
+                            <div class="formula-result">
+                                <p>标准值 = <span id="final-slope">-</span> × 原始值 + <span id="final-intercept">-</span></p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="table-container">
+                    <table id="data-table">
+                        <thead id="table-head"></thead>
+                        <tbody id="table-body"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="results-section" id="results-section" hidden>
+                <div class="section-header">
+                    <h2><i class="fas fa-chart-bar"></i> 分析结果</h2>
+                </div>
+                <div class="results-grid">
+                    <div class="result-card">
+                        <h3><i class="fas fa-link"></i> 相关性分析</h3>
+                        <div class="result-value" id="correlation-value">-</div>
+                        <div class="result-desc">皮尔逊相关系数</div>
+                    </div>
+                    <div class="result-card">
+                        <h3><i class="fas fa-square-root-alt"></i> R方值</h3>
+                        <div class="result-value" id="r-squared-value">-</div>
+                        <div class="result-desc">决定系数</div>
+                    </div>
+                    <div class="result-card">
+                        <h3><i class="fas fa-percentage"></i> GRR值</h3>
+                        <div class="result-value" id="grr-value">-</div>
+                        <div class="result-desc">量具重复性与再现性</div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="charts-section" id="charts-section" hidden>
+                <div class="section-header">
+                    <h2><i class="fas fa-chart-scatter"></i> 数据可视化</h2>
+                </div>
+                <div class="charts-container">
+                    <div class="chart-wrapper">
+                        <h3>散点图与拟合曲线</h3>
+                        <canvas id="scatter-chart"></canvas>
+                    </div>
+                    <div class="chart-wrapper">
+                        <h3>残差图</h3>
+                        <canvas id="residual-chart"></canvas>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <footer>
+            <p>&copy; 2025 数据分析工具 | 支持Excel和CSV文件分析</p>
+        </footer>
+    </div>
+
+  
+
+    <script>
+        // === 接管原生 <select>（仅单选），渲染为自定义弹层 ===
+        (function () {
+            const CHEVRON_SVG = '<svg class="aui-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+            let openWrapper = null;
+            function closeAny() {
+                if (openWrapper) {
+                    openWrapper.classList.remove('open');
+                    const dd = openWrapper.querySelector('.aui-select-dropdown');
+                    if (dd) dd.remove();
+                    openWrapper = null;
+                }
+            }
+            document.addEventListener('mousedown', (e) => { if (openWrapper && !openWrapper.contains(e.target)) closeAny(); });
+            document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAny(); });
+            function renderValue(wrapper, select) {
+                const valueEl = wrapper.querySelector('.aui-select-value');
+                const opt = select.options[select.selectedIndex];
+                const text = opt ? opt.text : '';
+                const isPlaceholder = !opt || opt.value === '';
+                valueEl.textContent = text || (select.dataset.placeholder || '');
+                valueEl.classList.toggle('placeholder', isPlaceholder);
+            }
+            function openDropdown(wrapper, select) {
+                closeAny();
+                const dd = document.createElement('div');
+                dd.className = 'aui-select-dropdown';
+                for (let i = 0; i < select.options.length; i++) {
+                    const opt = select.options[i];
+                    const item = document.createElement('div');
+                    item.className = 'aui-select-option';
+                    if (i === select.selectedIndex) item.classList.add('selected');
+                    item.textContent = opt.text;
+                    item.addEventListener('mousedown', (ev) => {
+                        ev.preventDefault();
+                        if (select.selectedIndex !== i) {
+                            select.selectedIndex = i;
+                            select.dispatchEvent(new Event('change', { bubbles: true }));
+                            renderValue(wrapper, select);
+                        }
+                        closeAny();
+                    });
+                    dd.appendChild(item);
+                }
+                wrapper.appendChild(dd);
+                wrapper.classList.add('open');
+                openWrapper = wrapper;
+                const sel = dd.querySelector('.aui-select-option.selected');
+                if (sel) sel.scrollIntoView({ block: 'nearest' });
+            }
+            function enhance(select) {
+                if (select.multiple || select.dataset.auiEnhanced) return;
+                select.dataset.auiEnhanced = '1';
+                const wrapper = document.createElement('div');
+                wrapper.className = 'aui-select';
+                const trigger = document.createElement('button');
+                trigger.type = 'button';
+                trigger.className = 'aui-select-trigger';
+                trigger.innerHTML = '<span class="aui-select-value"></span>' + CHEVRON_SVG;
+                wrapper.appendChild(trigger);
+                select.parentNode.insertBefore(wrapper, select);
+                wrapper.appendChild(select);
+                select.classList.add('aui-select-native');
+                renderValue(wrapper, select);
+                trigger.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    if (wrapper.classList.contains('open')) closeAny();
+                    else openDropdown(wrapper, select);
+                });
+                const sync = () => renderValue(wrapper, select);
+                select.addEventListener('change', sync);
+                new MutationObserver(sync).observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['value'] });
+                select._auiRefresh = sync;
+            }
+            function enhanceAll(root) { (root || document).querySelectorAll('select').forEach(enhance); }
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => enhanceAll());
+            else enhanceAll();
+            new MutationObserver((muts) => {
+                muts.forEach(m => m.addedNodes.forEach(n => {
+                    if (n.nodeType !== 1) return;
+                    if (n.tagName === 'SELECT') enhance(n);
+                    else if (n.querySelectorAll) n.querySelectorAll('select').forEach(enhance);
+                }));
+            }).observe(document.body, { childList: true, subtree: true });
+        })();
+    </script>
+    <script src="script.js"></script>
+</body>
+</html>

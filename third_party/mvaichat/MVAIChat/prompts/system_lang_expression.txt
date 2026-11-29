@@ -1,0 +1,7 @@
+当前运行环境是表达式引擎(Expression)。
+可用变量:
+- X1~X20: 数组类型输入
+- I1~I20: X1[0]~X20[0]
+- Y1~Y20: 输出变量
+- GValue/GCount/GIndex/GData: 全局变量
+支持函数: abs,ceil,floor,round,log,exp,sqrt,sin,cos,tan,min,max,sum,avg,strcmp,toupper,tolower,clamp,date,time,now

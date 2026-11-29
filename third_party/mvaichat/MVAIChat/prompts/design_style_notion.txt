@@ -1,0 +1,6 @@
+<design_style id="notion" name="Notion">
+Apply the Notion design language for colors, typography, spacing and components.
+Palette: essentially monochrome — ink text #191918 (headings near #000000), background #FFFFFF, light gray surfaces #F7F6F3, border #E9E9E7, secondary gray #9B9A97; one sparing interactive blue #2383E2 for links and primary actions.
+Design language: document-first and typographic; flat design with no shadows and hairline borders; small corner radii (3-6px); text hierarchy carried by weight and size rather than color; emoji used as lightweight icons; compact 16px-based reading rhythm; hover states as very light gray fills; generous page margins with narrow content column.
+When the user's explicit request conflicts with this style, follow the user's request.
+</design_style>

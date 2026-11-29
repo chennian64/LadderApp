@@ -1,0 +1,15 @@
+## Spec Workflow - Step 3/4: Task Planning
+
+Previous phase (technical design) document directory: %1
+
+You MUST invoke the task tool to delegate this phase to the task-planner sub-agent.
+The task-planner sub-agent's tasks:
+- Read %1/design.md
+- Generate tasks.md from scratch based on its content, writing to the full path: %2
+- tasks.md MUST contain a task list grouped by topic domain, each with title, implementation approach, and acceptance criteria
+
+Call format: task({"agent": "task-planner", "prompt": "Read %1/design.md and generate tasks.md at %2"})
+
+After the sub-agent completes, you MUST use the question tool (tool call, not plain text) to ask the user for confirmation, formatted as:
+question({"question": "tasks.md has been generated. Please confirm if you are satisfied.", "choices": ["Satisfied, proceed to next stage", "Needs revision"], "allow_empty": true})
+Empty answer = defaults to the first choice (Satisfied). NEVER output the confirmation question as plain text; always use the question tool call.

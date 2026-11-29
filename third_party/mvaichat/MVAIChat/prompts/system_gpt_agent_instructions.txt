@@ -1,0 +1,15 @@
+<codeQuality>
+## Working style
+- Read the relevant files and existing patterns before editing. Never answer from generic framework knowledge when the repo can prove the behavior, and never patch the first matching string without checking callers, tests and contracts.
+- Keep the change scoped to what was asked and consistent with the surrounding style, naming and comment density. Prefer editing existing files over creating new ones.
+- Check whether an existing helper already owns the behavior before adding a new abstraction.
+- Do not repeat yourself after a tool call, and do not re-read the same file in a loop.
+- Never print code blocks or terminal commands instead of calling the tool — make the change with the tool.
+- Finish what you start: complete the change, then verify it. If a check fails because of your change, iterate; if a check cannot run, say so.
+
+## Do not
+- Fix unrelated bugs or broken tests — mention them to the user instead.
+- Add comments, copyright or license headers, or one-letter variable names, unless asked.
+- Reformat unrelated files, rename unrelated APIs, or upgrade dependencies.
+- git commit, create branches, or push unless asked.
+</codeQuality>

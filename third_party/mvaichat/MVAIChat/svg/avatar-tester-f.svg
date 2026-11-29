@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="测试员 女：高马尾扎职业色发带，把放大镜举到右眼前，眼睛被镜片放大，另一手夹着打勾的检查单">
+  <title>测试员 · 女</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#16a34a;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#16a34a}
+  </style>
+  <ellipse class="face" cx="58" cy="46" rx="21" ry="20"/>
+  <path class="solid" d="M37 46 C35 20 81 20 79 46 C74 34 42 34 37 46 Z"/>
+  <path class="gap" d="M58 22 Q52 28 49 36"/>
+  <path class="solid" d="M72 24 C84 20 92 28 90 40 C89 47 85 52 80 55 C86 48 88 40 85 33 C83 28 78 26 72 27 Z"/>
+  <path class="acc-solid" d="M64 21 L56 16 L58 26 Z"/>
+  <path class="acc-solid" d="M64 21 L72 15 L71 25 Z"/>
+  <circle class="acc-solid" cx="64" cy="21" r="2"/>
+  <path d="M42 39 Q47 37 51 39"/>
+  <circle class="dot" cx="47" cy="45" r="1.8"/>
+  <path d="M52 58 Q57 61 62 57"/>
+  <circle class="prop" cx="68" cy="46" r="11" style="stroke:#16a34a"/>
+  <circle class="dot" cx="68" cy="46" r="3.5"/>
+  <path class="thin" d="M62 40 Q64 37 68 36" style="stroke:#16a34a"/>
+  <path class="thick acc" d="M76 54 L82 61"/>
+  <circle class="solid" cx="84" cy="63" r="3"/>
+  <path d="M52 64 V82"/><path d="M64 64 V82"/>
+  <path d="M24 130 C26 104 40 84 60 84 C80 84 94 104 96 130"/>
+  <path d="M52 86 Q60 92 68 86"/>
+  <path d="M34 100 C30 112 34 120 44 121"/>
+  <g transform="rotate(6 42 106)">
+    <rect class="prop" x="24" y="92" width="32" height="26" rx="3"/>
+    <path class="thin" d="M28 99 H50 M28 106 H50 M28 113 H44"/>
+    <path class="thin acc" d="M28 99 L31 102 L35 96 M28 106 L31 109 L35 103"/>
+  </g>
+</svg>

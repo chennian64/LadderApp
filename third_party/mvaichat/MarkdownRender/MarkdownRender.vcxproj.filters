@@ -1,0 +1,370 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Generated Files">
+      <UniqueIdentifier>{71ED8ED8-ACB9-4CE9-BBE1-E00B30144E11}</UniqueIdentifier>
+      <Extensions>cpp;c;cxx;moc;h;def;odl;idl;res;</Extensions>
+    </Filter>
+    <Filter Include="Generated Files">
+      <UniqueIdentifier>{71ED8ED8-ACB9-4CE9-BBE1-E00B30144E11}</UniqueIdentifier>
+      <Extensions>cpp;c;cxx;moc;h;def;odl;idl;res;</Extensions>
+    </Filter>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
+      <Extensions>h;hpp;hxx;hm;inl;inc;xsd</Extensions>
+    </Filter>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
+      <Extensions>h;hpp;hxx;hm;inl;inc;xsd</Extensions>
+    </Filter>
+    <Filter Include="Resource Files">
+      <UniqueIdentifier>{D9D6E242-F8AF-46E4-B9FD-80ECBC20BA3E}</UniqueIdentifier>
+      <Extensions>qrc;*</Extensions>
+      <ParseFiles>false</ParseFiles>
+    </Filter>
+    <Filter Include="Resource Files">
+      <UniqueIdentifier>{D9D6E242-F8AF-46E4-B9FD-80ECBC20BA3E}</UniqueIdentifier>
+      <Extensions>qrc;*</Extensions>
+      <ParseFiles>false</ParseFiles>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp;c;cxx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp;c;cxx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="AIChatRender.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BackupManager.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="CustomWebPage.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="CustomWebView.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="FileToolEngine.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MarkdownRender.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="LocalFileSchemeHandler.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MarkdownView.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <QtMoc Include="AIChatRender.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="BackupManager.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="CustomWebPage.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="CustomWebView.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="FileToolEngine.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="LocalFileSchemeHandler.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="MarkdownRender.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="MarkdownView.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <ClInclude Include="mddefines.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup />
+  <ItemGroup>
+    <None Include="libs\draw\CameraForm.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\draw\rendering\CanvasRenderer.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\draw\core\Constants.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_AMS-Regular.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Main-Bold.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Main-Italic.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Main-Regular.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Math-BoldItalic.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Math-Italic.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_SansSerif-Regular.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Script-Regular.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Size1-Regular.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Size2-Regular.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Size3-Regular.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Size4-Regular.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fonts\KaTeX_Typewriter-Regular.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="OrbitControls.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\draw\core\ROIData.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\draw\core\TransformHelper.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="ai_chat.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="ai_markdown.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="all.min.css">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="assistant-ui.css">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="assistant-ui.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="auto-render.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="bison.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="bootstrap.bundle.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="bootstrap.min.css">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="chart.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\chart.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\chartjs-plugin-annotation.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="clojure.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="cmake.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="dart.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="dockerfile.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="dos.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="draw_roi.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\echarts.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="elixir.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\webfonts\fa-brands-400.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\webfonts\fa-regular-400.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\webfonts\fa-solid-900.woff2">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\font-awesome.min.css">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="fsharp.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="github.min.css">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="glsl.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="groovy.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="haskell.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="help_document.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="help_global.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="highlight.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\highlight.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="http.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="iecst.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\javascript.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="julia.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="katex.min.css">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="katex.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="latex.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="markdown.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <QtRcc Include="markdown.qrc">
+      <Filter>Resource Files</Filter>
+    </QtRcc>
+    <None Include="markdown_edit.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="marked.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="matlab.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="mermaid.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\monokai.min.css">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="nginx.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="nsis.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\papaparse.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="pointcloud.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="powershell.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="protobuf.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="qmake.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="qwebchannel.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="scala.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="script.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\simple-statistics.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="styles.css">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="three.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="tools_cat.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="view_3d.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="view_camera_lens.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="view_chart.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="view_dashboard.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="view_grr.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="view_runtime_pie.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="view_statistics.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="view_yield_pie.html">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="libs\xlsx.full.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="xlsx.full.min.js">
+      <Filter>Resource Files</Filter>
+    </None>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="D:\Src\NewApp8\MV\MarkdownRender\MarkdownRender_resource.rc" />
+  </ItemGroup>
+</Project>

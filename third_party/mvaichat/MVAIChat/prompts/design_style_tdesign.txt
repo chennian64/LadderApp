@@ -1,0 +1,7 @@
+<design_style id="tdesign" name="TDesign">
+Apply the TDesign (Tencent) design language for colors, typography, spacing and components.
+Light palette: primary #0052D9, primary-hover #266FE8, primary-light surface #ECF2FE; success #2BAE85, warning #E37318, error #D54941; text #1D2129 with secondary #4E5969 on background #FFFFFF and #F3F4F8 panels.
+Dark palette: primary #4590F6 on surfaces #181818 / #242424 with border #383838.
+Design language: enterprise-grade clarity; 3px corner radius on controls (6px on cards); dense, aligned grid layouts; clear 12/16/24px spacing steps; functional color used strictly by semantics (success/warning/error); flat surfaces separated by 1px borders rather than shadows; standard sans-serif stack with 14px body text.
+When the user's explicit request conflicts with this style, follow the user's request.
+</design_style>

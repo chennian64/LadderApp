@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- File panel toggle (title bar). Mirror of panel_left_close.svg. Stroke colour comes from
+     CSS so SVGLoader::refreshIcons can recolour it on theme switch; keep the "#000000"
+     literals for that rewrite. -->
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" x="0px" y="0px" viewBox="0 0 256 256" xml:space="preserve">
+<style type="text/css">
+	.st0{fill:none;stroke:#000000;stroke-width:20;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:10;}
+</style>
+<path class="st0" d="M53,32h150c11.6,0,21,9.4,21,21v150c0,11.6-9.4,21-21,21H53c-11.6,0-21-9.4-21-21V53C32,41.4,41.4,32,53,32z"/>
+<path class="st0" d="M160,32v192"/>
+<path class="st0" d="M76,96l32,32l-32,32"/>
+</svg>

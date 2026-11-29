@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="程序员 女：凌乱丸子头有炸毛碎发，戴圆框眼镜和头戴式耳机，一手托笔记本电脑一手拿咖啡">
+  <title>程序员 · 女</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#8250df;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#8250df}
+  </style>
+  <ellipse class="face" cx="60" cy="45" rx="20" ry="20"/>
+  <path class="solid" d="M40 45 C40 20 80 20 80 45 C74 34 46 34 40 45 Z"/>
+  <circle class="solid" cx="60" cy="14" r="8"/>
+  <path class="thin" d="M52 8 Q49 4 51 1 M68 8 Q71 4 69 1 M60 6 V2"/>
+  <path class="solid" d="M40 45 C38 54 39 62 43 68 C40 60 40 52 41 46 Z"/>
+  <path class="solid" d="M80 45 C82 54 81 62 77 68 C80 60 80 52 79 46 Z"/>
+  <path class="thick" d="M35 42 C33 16 87 16 85 42"/>
+  <rect class="solid" x="29" y="36" width="11" height="16" rx="5"/>
+  <rect class="solid" x="80" y="36" width="11" height="16" rx="5"/>
+  <circle cx="52" cy="45" r="6.5"/><circle cx="68" cy="45" r="6.5"/><path d="M58.5 45 H61.5"/>
+  <path d="M45.5 44 L40 42 M74.5 44 L80 42"/>
+  <circle class="dot" cx="52" cy="45" r="1.7"/><circle class="dot" cx="68" cy="45" r="1.7"/>
+  <path class="thin" d="M48 41 L46 39 M72 41 L74 39"/>
+  <path d="M57 56 Q60 58 63 56"/>
+  <path d="M53 63 V82"/><path d="M67 63 V82"/>
+  <path d="M30 130 C32 104 42 84 60 84 C78 84 88 104 90 130"/>
+  <path d="M46 86 C50 93 55 96 60 96 C65 96 70 93 74 86"/>
+  <path class="thin" d="M57 96 V103 M63 96 V103"/>
+  <g transform="rotate(3 46 110)">
+    <rect class="prop" x="26" y="100" width="42" height="18" rx="2"/>
+    <path class="thin acc" d="M31 105 H52 M31 111 H44"/>
+    <path d="M23 118 H71"/>
+  </g>
+  <circle class="solid" cx="26" cy="117" r="3"/>
+  <path d="M88 100 C92 108 90 114 84 117"/>
+  <rect class="prop" x="76" y="106" width="14" height="12" rx="2"/>
+  <path class="thin" d="M90 109 C94 110 94 115 90 116"/>
+  <path class="thin" d="M80 103 Q79 100 80 97 M85 103 Q84 100 85 97"/>
+</svg>

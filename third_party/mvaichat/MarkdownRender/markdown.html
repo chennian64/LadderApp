@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Markdown编辑器</title>
+  <link rel="preload" href="qrc:/markdown/qwebchannel.js" as="script">
+  <link rel="preload" href="qrc:/markdown/marked.min.js" as="script">
+  <link rel="preload" href="qrc:/markdown/mermaid.min.js" as="script">
+  <link rel="preload" href="qrc:/markdown/katex.min.js" as="script">
+  <!-- 核心JavaScript库 -->
+  <script src="qrc:/markdown/qwebchannel.js"></script>
+  <script src="qrc:/markdown/marked.min.js"></script>
+  <!-- KaTeX 数学公式 -->
+  <link rel="stylesheet" href="qrc:/markdown/katex.min.css">
+  <script src="qrc:/markdown/katex.min.js"></script>
+  <!-- Mermaid 图表 -->
+  <script src="qrc:/markdown/mermaid.min.js"></script>
+  <!-- Highlight.js -->
+  <link rel="stylesheet" href="qrc:/markdown/github.min.css">
+  <script src="qrc:/markdown/highlight.min.js"></script>
+  <!-- common 36 种之外的语法包：缺哪个，对应语言的代码块就整块退回纯文本。
+       清单与 ai_chat.html 同一份（README「前端脚本与样式」有说明）。 -->
+  <script src="qrc:/markdown/iecst.min.js"></script>
+  <script src="qrc:/markdown/bison.min.js"></script>
+  <script src="qrc:/markdown/powershell.min.js"></script>
+  <script src="qrc:/markdown/dos.min.js"></script>
+  <script src="qrc:/markdown/dockerfile.min.js"></script>
+  <script src="qrc:/markdown/cmake.min.js"></script>
+  <script src="qrc:/markdown/http.min.js"></script>
+  <script src="qrc:/markdown/nginx.min.js"></script>
+  <script src="qrc:/markdown/matlab.min.js"></script>
+  <script src="qrc:/markdown/dart.min.js"></script>
+  <script src="qrc:/markdown/scala.min.js"></script>
+  <script src="qrc:/markdown/groovy.min.js"></script>
+  <script src="qrc:/markdown/julia.min.js"></script>
+  <script src="qrc:/markdown/protobuf.min.js"></script>
+  <script src="qrc:/markdown/glsl.min.js"></script>
+  <script src="qrc:/markdown/haskell.min.js"></script>
+  <script src="qrc:/markdown/elixir.min.js"></script>
+  <script src="qrc:/markdown/fsharp.min.js"></script>
+  <script src="qrc:/markdown/clojure.min.js"></script>
+  <script src="qrc:/markdown/latex.min.js"></script>
+  <!-- Qt 工程文件 / 安装脚本：hljs 上游都没有 qmake 与 NSIS，这两份是本仓库手写的 -->
+  <script src="qrc:/markdown/qmake.min.js"></script>
+  <script src="qrc:/markdown/nsis.min.js"></script>
+  <!-- javascript/python/cpp/csharp/java/xml 已在 highlight.min.js 的 common 包里，
+       单独再加载这几个文件是重复注册（每个约 3-6KB 的无谓解析）。 -->
+  <!-- Font Awesome 图标 -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <style>
+    :root {
+      --bg-color: #ffffff;
+      --text-color: #333333;
+      --panel-bg: #f8f9fa;
+      --border-color: #dee2e6;
+      --header-bg: #2c3e50;
+      --header-text: #ffffff;
+      --editor-bg: #ffffff;
+      --preview-bg: #ffffff;
+      --code-bg: #f8f9fa;
+      --inline-code-bg: #f0f4f8;
+      --katex-bg: #f8f9fa;
+      --status-bg: #f0f4f8;
+      --shadow-color: rgba(0, 0, 0, 0.1);
+      --success: #48bb78;
+      --error: #e53e3e;
+      --primary: #4a6491;
+      --primary-light: #6a84b1;
+      --secondary: #48bb78;
+    }
+
+    [data-theme="dark"] {
+      --bg-color: #1a1a1a;
+      --text-color: #e0e0e0;
+      --panel-bg: #2d2d2d;
+      --border-color: #444444;
+      --header-bg: #1e293b;
+      --header-text: #f8fafc;
+      --editor-bg: #252525;
+      --preview-bg: #2d2d2d;
+      --code-bg: #1e1e1e;
+      --inline-code-bg: #3a3a3a;
+      --katex-bg: #2d2d2d;
+      --status-bg: #2d2d2d;
+      --shadow-color: rgba(0, 0, 0, 0.3);
+      --success: #38a169;
+      --error: #c53030;
+      --primary: #3d5a80;
+      --primary-light: #4d6a90;
+    }
+    /* VS Code Light+ hljs theme */
+    .hljs { color:#383a42; background:#fafafa; }
+    .hljs-keyword,
+    .hljs-selector-tag,
+    .hljs-type,
+    .hljs-literal { color:#a626a4; }
+    .hljs-string,
+    .hljs-regexp,
+    .hljs-addition { color:#50a14f; }
+    .hljs-comment,
+    .hljs-quote { color:#a0a1a7; font-style:italic; }
+    .hljs-number,
+    .hljs-selector-class { color:#986801; }
+    .hljs-title,
+    .hljs-title.function_ { color:#4078f2; }
+    .hljs-title.class_,
+    .hljs-title.class_.inherited__ { color:#c18401; }
+    .hljs-attr,
+    .hljs-attribute,
+    .hljs-variable { color:#e45649; }
+    .hljs-built_in,
+    .hljs-symbol { color:#0184bc; }
+    .hljs-deletion { color:#e45649; }
+    .hljs-section { color:#a626a4; font-weight:700; }
+    .hljs-bullet { color:#383a42; }
+    .hljs-emphasis { color:#383a42; font-style:italic; }
+    .hljs-strong { color:#383a42; font-weight:700; }
+    .hljs-meta { color:#383a42; }
+    .hljs-subst { color:#383a42; }
+    .hljs-operator { color:#383a42; }
+    .hljs-punctuation { color:#383a42; }
+    .hljs-link { color:#4078f2; text-decoration:underline; }
+    [data-theme="dark"] .hljs { color:#d4d4d4; background:#1e1e1e; }
+    [data-theme="dark"] .hljs-keyword,
+    [data-theme="dark"] .hljs-selector-tag,
+    [data-theme="dark"] .hljs-type,
+    [data-theme="dark"] .hljs-literal { color:#569cd6; }
+    [data-theme="dark"] .hljs-string,
+    [data-theme="dark"] .hljs-regexp,
+    [data-theme="dark"] .hljs-addition { color:#ce9178; }
+    [data-theme="dark"] .hljs-comment,
+    [data-theme="dark"] .hljs-quote { color:#6a9955; }
+    [data-theme="dark"] .hljs-number,
+    [data-theme="dark"] .hljs-selector-class { color:#b5cea8; }
+    [data-theme="dark"] .hljs-title,
+    [data-theme="dark"] .hljs-title.function_ { color:#dcdcaa; }
+    [data-theme="dark"] .hljs-title.class_,
+    [data-theme="dark"] .hljs-title.class_.inherited__ { color:#4ec9b0; }
+    [data-theme="dark"] .hljs-attr,
+    [data-theme="dark"] .hljs-attribute,
+    [data-theme="dark"] .hljs-variable { color:#9cdcfe; }
+    [data-theme="dark"] .hljs-built_in,
+    [data-theme="dark"] .hljs-symbol { color:#4fc1ff; }
+    [data-theme="dark"] .hljs-deletion { color:#ce9178; background:rgba(206,145,120,0.15); }
+    [data-theme="dark"] .hljs-section { color:#569cd6; font-weight:700; }
+    [data-theme="dark"] .hljs-bullet { color:#d4d4d4; }
+    [data-theme="dark"] .hljs-emphasis { color:#d4d4d4; font-style:italic; }
+    [data-theme="dark"] .hljs-strong { color:#d4d4d4; font-weight:700; }
+    [data-theme="dark"] .hljs-meta { color:#d4d4d4; }
+    [data-theme="dark"] .hljs-subst { color:#d4d4d4; }
+    [data-theme="dark"] .hljs-operator { color:#d4d4d4; }
+    [data-theme="dark"] .hljs-punctuation { color:#d4d4d4; }
+    [data-theme="dark"] .hljs-link { color:#569cd6; text-decoration:underline; }
+
+    /* Diff line numbers */
+    code.language-diff > span { display: block !important; }
+    code.language-diff > span[data-line]::before {
+      content: attr(data-line);
+      display: inline-block;
+      min-width: 3ch;
+      margin-right: 1ch;
+      color: #999;
+      text-align: right;
+      user-select: none;
+    }
+    code.language-diff > span[data-line-hide] { display: none; }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      transition: background-color 0.3s, color 0.3s, border-color 0.3s;
+    }
+
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      line-height: 1.6;
+      color: var(--text-color);
+      background-color: var(--bg-color);
+      padding: 20px;
+      min-height: 100vh;
+      background-image: linear-gradient(135deg, var(--panel-bg) 0%, var(--bg-color) 100%);
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      background-color: var(--panel-bg);
+      border-radius: 12px;
+      box-shadow: 0 10px 30px var(--shadow-color);
+      overflow: hidden;
+      border: 1px solid var(--border-color);
+    }
+
+    header {
+      background: linear-gradient(90deg, var(--header-bg), var(--primary));
+      color: var(--header-text);
+      padding: 20px 30px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      position: relative;
+      overflow: hidden;
+    }
+
+    header::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 4px;
+      background: linear-gradient(90deg, var(--secondary), var(--primary-light));
+      opacity: 0.7;
+    }
+
+    h1 {
+      font-size: 1.8rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      z-index: 1;
+    }
+
+    .theme-switch {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      z-index: 1;
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 60px;
+      height: 30px;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: #ccc;
+      transition: .4s;
+      border-radius: 34px;
+    }
+
+    .slider:before {
+      position: absolute;
+      content: "";
+      height: 22px;
+      width: 22px;
+      left: 4px;
+      bottom: 4px;
+      background-color: white;
+      transition: .4s;
+      border-radius: 50%;
+    }
+
+    input:checked + .slider {
+      background-color: var(--primary-light);
+    }
+
+    input:checked + .slider:before {
+      transform: translateX(30px);
+    }
+
+    .content {
+      display: flex;
+      padding: 0;
+      flex-wrap: wrap;
+    }
+
+    .editor-panel, .preview-panel {
+      flex: 1;
+      padding: 25px;
+      min-height: 500px;
+      overflow-y: auto;
+      position: relative;
+    }
+
+    .editor-panel {
+      border-right: 1px solid var(--border-color);
+      background-color: var(--editor-bg);
+    }
+
+    .preview-panel {
+      background-color: var(--preview-bg);
+    }
+
+    .panel-title {
+      font-size: 1.2rem;
+      margin-bottom: 15px;
+      padding-bottom: 10px;
+      border-bottom: 2px solid var(--primary);
+      color: var(--text-color);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      position: sticky;
+      top: 0;
+      background: var(--preview-bg);
+      z-index: 10;
+      padding-top: 10px;
+    }
+
+    textarea {
+      width: 100%;
+      height: calc(100% - 40px);
+      padding: 15px;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      font-family: 'Consolas', 'Courier New', monospace;
+      font-size: 15px;
+      line-height: 1.5;
+      resize: none;
+      background-color: var(--editor-bg);
+      color: var(--text-color);
+      box-shadow: inset 0 1px 3px var(--shadow-color);
+      transition: border-color 0.3s, box-shadow 0.3s;
+    }
+
+    textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(74, 100, 145, 0.2);
+    }
+
+    #preview {
+      min-height: calc(100% - 40px);
+      overflow-y: auto;
+      padding-right: 10px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #preview h1, #preview h2, #preview h3 {
+      color: var(--text-color);
+      margin: 20px 0 15px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    #preview p {
+      margin: 10px 0;
+      line-height: 1.7;
+      color: var(--text-color);
+    }
+
+    #preview pre {
+      background-color: var(--code-bg);
+      border-radius: 6px;
+      padding: 15px;
+      overflow-x: auto;
+      margin: 15px 0;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+      border: 1px solid var(--border-color);
+    }
+
+    #preview code {
+      font-family: 'Consolas', 'Courier New', monospace;
+      background-color: var(--inline-code-bg);
+      padding: 2px 5px;
+      border-radius: 3px;
+      font-size: 0.9em;
+    }
+
+    #preview pre code {
+      background-color: transparent;
+      padding: 0;
+      border-radius: 0;
+      color: inherit;
+    }
+
+    #preview blockquote {
+      border-left: 4px solid var(--primary);
+      padding-left: 15px;
+      margin: 15px 0;
+      color: var(--text-color);
+      opacity: 0.9;
+      background-color: rgba(74, 100, 145, 0.05);
+      border-radius: 0 6px 6px 0;
+    }
+
+    #preview table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 15px 0;
+      border: 1px solid var(--border-color);
+      box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+    }
+
+    #preview th, #preview td {
+      padding: 8px 12px;
+      border: 1px solid var(--border-color);
+    }
+
+    #preview th {
+      background-color: rgba(74, 100, 145, 0.1);
+    }
+
+    #preview img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 6px;
+      margin: 10px 0;
+      border: 1px solid var(--border-color);
+      box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+    }
+
+    .katex-display {
+      margin: 20px 0;
+      padding: 15px;
+      background-color: var(--katex-bg);
+      border-radius: 6px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      text-align: center;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+      border: 1px solid var(--border-color);
+    }
+
+    .inline-katex {
+      background-color: var(--inline-code-bg);
+      padding: 2px 5px;
+      border-radius: 3px;
+      white-space: nowrap;
+      display: inline-block;
+    }
+
+    .mermaid-container {
+      margin: 20px 0;
+      text-align: center;
+      padding: 15px;
+      border-radius: 6px;
+      background-color: var(--preview-bg);
+      display: flex;
+      justify-content: center;
+      overflow-x: auto;
+      border: 1px solid var(--border-color);
+      box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+    }
+
+    .mermaid {
+      background-color: var(--preview-bg);
+      padding: 15px;
+      border-radius: 6px;
+      display: inline-block;
+      min-width: 300px;
+    }
+
+    .formula-examples {
+      background-color: rgba(74, 100, 145, 0.1);
+      padding: 15px;
+      border-radius: 8px;
+      margin-top: 20px;
+      border-left: 4px solid var(--primary);
+    }
+
+    .formula-examples h3 {
+      margin-bottom: 10px;
+      color: var(--text-color);
+    }
+
+    .formula-examples ul {
+      padding-left: 20px;
+      margin: 10px 0;
+    }
+
+    .formula-examples li {
+      margin: 8px 0;
+      color: var(--text-color);
+    }
+
+    .example-formula {
+      font-family: monospace;
+      background-color: var(--inline-code-bg);
+      padding: 2px 5px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    .status-bar {
+      display: flex;
+      justify-content: space-between;
+      padding: 10px 15px;
+      background-color: var(--status-bg);
+      border-top: 1px solid var(--border-color);
+      font-size: 0.9rem;
+      color: var(--text-color);
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .status-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-indicator {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+
+    .katex-loaded {
+      background-color: var(--success);
+    }
+
+    .marked-loaded {
+      background-color: #4299e1;
+    }
+
+    .mermaid-loaded {
+      background-color: #9f7aea;
+    }
+
+    .highlight-loaded {
+      background-color: #ed8936;
+    }
+
+    .error {
+      background-color: var(--error);
+    }
+
+    .katex-error {
+      color: var(--error);
+      background-color: rgba(229, 62, 62, 0.15);
+      padding: 5px;
+      border-radius: 4px;
+      font-family: monospace;
+      border: 1px solid var(--error);
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 15px;
+      flex-wrap: wrap;
+    }
+
+    .toolbar button {
+      padding: 8px 15px;
+      background-color: var(--primary);
+      color: white;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.9rem;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      transition: background-color 0.2s, transform 0.1s;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+
+    .toolbar button:hover {
+      background-color: var(--primary-light);
+      transform: translateY(-2px);
+    }
+
+    .toolbar button:active {
+      transform: translateY(0);
+    }
+
+    .placeholder {
+      color: #718096;
+      font-style: italic;
+      text-align: center;
+      padding: 20px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 300px;
+    }
+
+    .placeholder i {
+      font-size: 3rem;
+      margin-bottom: 15px;
+      display: block;
+      color: var(--primary);
+    }
+
+    .loading {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100%;
+    }
+
+    .spinner {
+      animation: spin 1s linear infinite;
+      font-size: 3rem;
+      color: var(--primary);
+    }
+
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+
+    .fullscreen-btn {
+      position: absolute;
+      top: 30px;
+      right: 30px;
+      background: rgba(255,255,255,0.1);
+      border: none;
+      color: white;
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 1;
+      transition: background 0.3s;
+    }
+
+    .fullscreen-btn:hover {
+      background: rgba(255,255,255,0.2);
+    }
+
+    .fullscreen {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 1000;
+      padding: 0;
+      border-radius: 0;
+      max-width: none;
+    }
+
+    .fullscreen .content {
+      height: calc(100vh - 120px);
+    }
+
+    .fullscreen .editor-panel,
+    .fullscreen .preview-panel {
+      min-height: calc(100vh - 170px);
+    }
+
+    @media (max-width: 900px) {
+      .content {
+        flex-direction: column;
+      }
+      .editor-panel {
+        border-right: none;
+        border-bottom: 1px solid var(--border-color);
+        height: 400px;
+      }
+      .preview-panel {
+        height: auto;
+        min-height: 500px;
+      }
+      .toolbar {
+        overflow-x: auto;
+        padding-bottom: 5px;
+      }
+      .status-bar {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 5px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="preview"/>
+  <script>
+    // 初始化WebChannel
+    new QWebChannel(qt.webChannelTransport, function(channel) {
+          window.renderer = channel.objects.renderer;
+          // 监听 C++ 端的 markdownChanged 信号
+          window.renderer.markdownChanged.connect(function(newMarkdown) {
+              renderMarkdown();
+          });
+          window.renderer.themeChanged.connect(function(theme) {
+              renderMarkdown();
+          });
+    });
+    // 确保所有外部资源加载完成后再执行
+    document.addEventListener('DOMContentLoaded', function() {
+      // 初始化Mermaid
+      mermaid.initialize({
+        theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default',
+        fontFamily: 'Arial, sans-serif',
+        securityLevel: 'loose',
+        flowchart: {
+          useMaxWidth: true,
+          htmlLabels: true
+        }
+      });
+      // 检查库加载状态
+      function checkLibraries() {
+        try {
+          var el;
+          el=document.querySelector('.katex-loaded'); if(el) el.classList.remove('error');
+          el=document.querySelector('.marked-loaded'); if(el) el.classList.remove('error');
+          el=document.querySelector('.mermaid-loaded'); if(el) el.classList.remove('error');
+          el=document.querySelector('.highlight-loaded'); if(el) el.classList.remove('error');
+        } catch (e) {
+          console.error('库状态检查错误:', e);
+        }
+      }
+
+      // 获取DOM元素
+      const preview = document.getElementById('preview');
+      marked.setOptions({
+        breaks: true,
+        gfm: true
+      });
+      // 自定义Marked渲染器
+      const renderer = new marked.Renderer();
+
+      // 重写code方法以支持mermaid和常规代码块
+      renderer.code = function(code, language) {
+                    language=code.lang;
+                    text=code.text;
+        // Mermaid图特殊处理
+        if (language === 'mermaid') {
+          return `<div class="mermaid-container"><div class="mermaid">${text}</div></div>`;
+        }
+
+        // 普通代码块使用highlight.js高亮
+        if (language && hljs.getLanguage(language)) {
+          try {
+            const highlighted = hljs.highlight(text, { language }).value;
+            return `<pre><code class="hljs language-${language}">${highlighted}</code></pre>`;
+          } catch (e) {
+            console.error('代码高亮错误:', e);
+          }
+        }
+
+        // 默认处理
+        return `<pre><code>${text}</code></pre>`;
+      };
+      // 配置Marked
+      marked.setOptions({
+        breaks: true,
+        gfm: true,
+        renderer: renderer
+      });
+
+      // 渲染KaTeX数学公式
+      function renderMathElements() {
+        // 渲染块级公式 ($$...$$)
+        const blockElements = preview.querySelectorAll('p');
+        blockElements.forEach(p => {
+          const text = p.textContent;
+
+          // 处理 $$...$$ 公式
+          const blockDollarRegex = /\$\$([\s\S]+?)\$\$/g;
+          if (blockDollarRegex.test(text)) {
+            p.innerHTML = text.replace(blockDollarRegex, (match, formula) => {
+              try {
+                return katex.renderToString(formula.trim(), { displayMode: true });
+              } catch (e) {
+                console.error('KaTeX块级公式错误:', e);
+                return `<div class="katex-error">公式错误: ${formula}</div>`;
+              }
+            });
+          }
+        });
+
+        // 渲染行内公式 ($...$)
+        const inlineElements = preview.querySelectorAll('p, li, td, span');
+        inlineElements.forEach(el => {
+          const text = el.textContent;
+          const inlineDollarRegex = /\$([^\n]+?)\$/g;
+
+          if (inlineDollarRegex.test(text)) {
+            el.innerHTML = text.replace(inlineDollarRegex, (match, formula) => {
+              try {
+                return `<span class="inline-katex">${katex.renderToString(formula.trim(), { displayMode: false })}</span>`;
+              } catch (e) {
+                console.error('KaTeX行内公式错误:', e);
+                return `<span class="katex-error">公式错误: ${formula}</span>`;
+              }
+            });
+          }
+        });
+      }
+
+      // 渲染Mermaid图表
+      async function renderMermaid() {
+        const mermaidElements = preview.querySelectorAll('.mermaid');
+        if (mermaidElements.length > 0 && typeof mermaid !== 'undefined') {
+          // 每次只渲染一个图表，避免冲突
+          for (let i = 0; i < mermaidElements.length; i++) {
+            const el = mermaidElements[i];
+            const code = el.textContent;
+            const container = el.parentElement;
+            const id = `mermaid-${Date.now()}-${i}`;
+
+            try {
+              // 使用Mermaid的render函数
+              const { svg } = await mermaid.render(id, code);
+              container.innerHTML = svg;
+            } catch (e) {
+              console.error('Mermaid渲染错误:', e);
+              container.innerHTML = `<div class="katex-error">流程图错误: ${e.message}</div>`;
+            }
+          }
+        }
+      }
+
+      // 主渲染函数
+      async function renderMarkdown() {
+        try {
+          let markdownContent = await window.renderer.getMarkdownContent();
+          let theme = await window.renderer.getTheme();
+          if (theme==='dark') {
+            document.documentElement.setAttribute('data-theme', 'dark');
+            //localStorage.setItem('theme', 'dark');
+            mermaid.initialize({ theme: 'dark' });
+          } else {
+            document.documentElement.removeAttribute('data-theme');
+            //localStorage.setItem('theme', 'light');
+            mermaid.initialize({ theme: 'default' });
+          }
+          // 使用marked解析
+          preview.innerHTML = marked.parse(markdownContent);
+
+          // 渲染数学公式
+          renderMathElements();
+
+          // 渲染流程图
+          await renderMermaid();
+
+          // 应用highlight.js代码高亮
+          if (typeof hljs !== 'undefined') {
+            hljs.configure({ignoreUnrecognized:true});
+            preview.querySelectorAll('pre code').forEach((el) => {
+              hljs.highlightElement(el);
+            });
+          }
+
+          // 检查库状态
+          checkLibraries();
+
+        } catch (e) {
+          console.error('渲染错误:', e);
+          preview.innerHTML = `<div class="katex-error">渲染错误: ${e.message}</div>`;
+        }
+      }
+
+      // 初始渲染
+      setTimeout(() => {
+        renderMarkdown();
+        checkLibraries();
+      }, 100);
+
+
+      // 加载后检查所有库状态
+      window.addEventListener('load', () => {
+        setTimeout(() => {
+          checkLibraries();
+          renderMarkdown();
+        }, 100);
+      });
+    });
+  </script>
+</body>
+</html>

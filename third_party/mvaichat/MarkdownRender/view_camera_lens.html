@@ -1,0 +1,1463 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>相机CMOS与远心镜头计算器</title>
+    <style>
+        :root {
+            --bg-color: #f5f7fa;
+            --text-color: #333;
+            --container-bg: white;
+            --container-shadow: 0 5px 15px rgba(0, 0, 0, 0.1);
+            --header-color: #2c3e50;
+            --subtitle-color: #7f8c8d;
+            --tab-color: #7f8c8d;
+            --tab-active-color: #3498db;
+            --tab-border: #eaeaea;
+            --label-color: #2c3e50;
+            --input-bg: white;
+            --input-border: #ddd;
+            --input-focus-border: #3498db;
+            --result-bg: #f8f9fa;
+            --result-border: #3498db;
+            --info-bg: #e8f4fc;
+            --button-bg: #3498db;
+            --button-hover-bg: #2980b9;
+            --visualization-bg: #f8f9fa;
+            --visualization-border: #eaeaea;
+        }
+
+        [data-theme="dark"] {
+            --bg-color: #1a1a1a;
+            --text-color: #e0e0e0;
+            --container-bg: #2d2d2d;
+            --container-shadow: 0 5px 15px rgba(0, 0, 0, 0.3);
+            --header-color: #ecf0f1;
+            --subtitle-color: #bdc3c7;
+            --tab-color: #95a5a6;
+            --tab-active-color: #3498db;
+            --tab-border: #34495e;
+            --label-color: #ecf0f1;
+            --input-bg: #3a3a3a;
+            --input-border: #555;
+            --input-focus-border: #3498db;
+            --result-bg: #34495e;
+            --result-border: #3498db;
+            --info-bg: #2c3e50;
+            --button-bg: #3498db;
+            --button-hover-bg: #2980b9;
+            --visualization-bg: #34495e;
+            --visualization-border: #34495e;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            line-height: 1.6;
+            padding: 20px;
+            transition: background-color 0.3s, color 0.3s;
+        }
+        
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background-color: var(--container-bg);
+            border-radius: 10px;
+            box-shadow: var(--container-shadow);
+            padding: 30px;
+            transition: background-color 0.3s, box-shadow 0.3s;
+        }
+        
+        header {
+            text-align: center;
+            margin-bottom: 30px;
+            padding-bottom: 20px;
+            border-bottom: 2px solid var(--tab-border);
+            transition: border-color 0.3s;
+            position: relative;
+        }
+        
+        h1 {
+            color: var(--header-color);
+            margin-bottom: 10px;
+            transition: color 0.3s;
+        }
+        
+        .subtitle {
+            color: var(--subtitle-color);
+            font-size: 16px;
+            transition: color 0.3s;
+        }
+
+        .theme-toggle {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background-color: var(--button-bg);
+            border: none;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: background-color 0.3s, transform 0.3s;
+            color: white;
+            font-size: 18px;
+        }
+
+        .theme-toggle:hover {
+            background-color: var(--button-hover-bg);
+            transform: scale(1.1);
+        }
+        
+        .tabs {
+            display: flex;
+            margin-bottom: 20px;
+            border-bottom: 1px solid var(--tab-border);
+            transition: border-color 0.3s;
+        }
+        
+        .tab {
+            padding: 12px 20px;
+            cursor: pointer;
+            background: none;
+            border: none;
+            font-size: 16px;
+            color: var(--tab-color);
+            border-bottom: 3px solid transparent;
+            transition: all 0.3s ease;
+        }
+        
+        .tab.active {
+            color: var(--tab-active-color);
+            border-bottom: 3px solid var(--tab-active-color);
+        }
+        
+        .tab-content {
+            display: none;
+            padding: 20px 0;
+        }
+        
+        .tab-content.active {
+            display: block;
+        }
+        
+        .form-group {
+            margin-bottom: 20px;
+        }
+        
+        label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+            color: var(--label-color);
+            transition: color 0.3s;
+        }
+        
+        select, input {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid var(--input-border);
+            border-radius: 5px;
+            font-size: 16px;
+            background-color: var(--input-bg);
+            color: var(--text-color);
+            transition: border-color 0.3s, background-color 0.3s;
+        }
+        
+        select:focus, input:focus {
+            border-color: var(--input-focus-border);
+            outline: none;
+            box-shadow: 0 0 0 2px rgba(52, 152, 219, 0.25);
+        }
+
+        /* assistant-ui style select */
+        select {
+            padding: 10px 36px 10px 12px;
+            font-family: inherit;
+            line-height: 1.4;
+            -webkit-appearance: none;
+            -moz-appearance: none;
+            appearance: none;
+            cursor: pointer;
+            background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
+            background-repeat: no-repeat;
+            background-position: right 10px center;
+        }
+
+        select:hover {
+            border-color: var(--input-focus-border);
+        }
+
+        select option {
+            background-color: var(--input-bg);
+            color: var(--text-color);
+            padding: 8px;
+        }
+
+        select option:checked {
+            background-color: var(--input-focus-border);
+            color: #fff;
+        }
+        
+        .result-box {
+            background-color: var(--result-bg);
+            border-left: 4px solid var(--result-border);
+            padding: 15px;
+            margin-top: 20px;
+            border-radius: 0 5px 5px 0;
+            transition: background-color 0.3s;
+        }
+        
+        .result-title {
+            font-weight: 600;
+            margin-bottom: 10px;
+            color: var(--header-color);
+            transition: color 0.3s;
+        }
+        
+        .result-item {
+            margin-bottom: 8px;
+            display: flex;
+            justify-content: space-between;
+        }
+        
+        .result-label {
+            font-weight: 500;
+        }
+        
+        .result-value {
+            font-weight: 600;
+            color: var(--tab-active-color);
+            transition: color 0.3s;
+        }
+        
+        .button {
+            background-color: var(--button-bg);
+            color: white;
+            border: none;
+            padding: 12px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            transition: background-color 0.3s;
+            margin-top: 10px;
+        }
+        
+        .button:hover {
+            background-color: var(--button-hover-bg);
+        }
+        
+        .info-box {
+            background-color: var(--info-bg);
+            border-left: 4px solid var(--result-border);
+            padding: 15px;
+            margin-bottom: 20px;
+            border-radius: 0 5px 5px 0;
+            transition: background-color 0.3s;
+        }
+        
+        .info-title {
+            font-weight: 600;
+            margin-bottom: 5px;
+            color: var(--header-color);
+            transition: color 0.3s;
+        }
+        
+        .info-content {
+            font-size: 14px;
+            color: var(--subtitle-color);
+            transition: color 0.3s;
+        }
+        
+        .two-columns {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        
+        @media (max-width: 768px) {
+            .two-columns {
+                grid-template-columns: 1fr;
+            }
+        }
+        
+        /* 可视化样式 */
+        .visualization-container {
+            margin-top: 30px;
+            background-color: var(--visualization-bg);
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+            transition: background-color 0.3s;
+        }
+        
+        .visualization-title {
+            font-weight: 600;
+            margin-bottom: 15px;
+            color: var(--header-color);
+            text-align: center;
+            transition: color 0.3s;
+        }
+        
+        .lens-visualization {
+            position: relative;
+            width: 100%;
+            height: 400px;
+            background-color: var(--input-bg);
+            border-radius: 5px;
+            overflow: hidden;
+            border: 1px solid var(--visualization-border);
+            perspective: 1500px;
+            perspective-origin: 50% 50%;
+            transition: background-color 0.3s, border-color 0.3s;
+        }
+        
+        .lens-svg {
+            width: 100%;
+            height: 100%;
+        }
+        
+        .visualization-controls {
+            margin-top: 15px;
+            display: flex;
+            justify-content: center;
+            gap: 10px;
+        }
+        
+        .viz-button {
+            background-color: var(--button-bg);
+            color: white;
+            border: none;
+            padding: 8px 15px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            transition: background-color 0.3s;
+        }
+        
+        .viz-button:hover {
+            background-color: var(--button-hover-bg);
+        }
+        
+        .viz-button.active {
+            background-color: var(--button-hover-bg);
+        }
+
+        /* === assistant-ui style custom select === */
+        .aui-select {
+            position: relative;
+            width: 100%;
+            font-size: 16px;
+            font-family: inherit;
+        }
+        .aui-select-trigger {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid var(--input-border);
+            border-radius: 6px;
+            background-color: var(--input-bg);
+            color: var(--text-color);
+            cursor: pointer;
+            outline: none;
+            transition: border-color .15s, box-shadow .15s;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        .aui-select-trigger:hover { border-color: var(--input-focus-border); }
+        .aui-select.open .aui-select-trigger,
+        .aui-select-trigger:focus {
+            border-color: var(--input-focus-border);
+            box-shadow: 0 0 0 2px rgba(52, 152, 219, 0.25);
+        }
+        .aui-select-value {
+            flex: 1;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .aui-select-value.placeholder { color: var(--subtitle-color); }
+        .aui-select-chevron {
+            flex-shrink: 0;
+            width: 16px;
+            height: 16px;
+            opacity: 0.6;
+            transition: transform .15s;
+        }
+        .aui-select.open .aui-select-chevron { transform: rotate(180deg); }
+        .aui-select-dropdown {
+            position: absolute;
+            top: calc(100% + 4px);
+            left: 0;
+            right: 0;
+            z-index: 1000;
+            max-height: 320px;
+            overflow-y: auto;
+            background-color: var(--container-bg);
+            border: 1px solid var(--input-border);
+            border-radius: 6px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+            padding: 4px;
+        }
+        [data-theme="dark"] .aui-select-dropdown {
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+        }
+        .aui-select-option {
+            padding: 8px 12px;
+            border-radius: 4px;
+            color: var(--text-color);
+            cursor: pointer;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            transition: background-color .1s;
+        }
+        .aui-select-option:hover,
+        .aui-select-option.active {
+            background-color: rgba(52, 152, 219, 0.12);
+        }
+        .aui-select-option.selected {
+            background-color: var(--input-focus-border);
+            color: #fff;
+        }
+        .aui-select-dropdown::-webkit-scrollbar { width: 8px; }
+        .aui-select-dropdown::-webkit-scrollbar-thumb {
+            background: var(--input-border);
+            border-radius: 4px;
+        }
+        .aui-select-native {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            border: 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>相机CMOS与远心镜头计算器</h1>
+            <p class="subtitle">选择相机参数并计算远心镜头相关数值</p>
+            <button class="theme-toggle" id="theme-toggle" aria-label="切换主题">
+                <span id="theme-icon">🌙</span>
+            </button>
+        </header>
+        
+        <div class="tabs">
+            <button class="tab active" onclick="switchTab('cmos')">CMOS尺寸与分辨率</button>
+            <button class="tab" onclick="switchTab('lens')">远心镜头计算</button>
+            <button class="tab" onclick="switchTab('normal')">普通镜头计算</button>
+        </div>
+        
+        <!-- CMOS尺寸与分辨率标签页 -->
+        <div id="cmos-tab" class="tab-content active">
+            <div class="info-box">
+                <div class="info-title">CMOS传感器信息</div>
+                <div class="info-content">选择常用的CMOS尺寸和分辨率，系统将显示对应的传感器尺寸和像元尺寸。</div>
+            </div>
+            
+            <div class="form-group">
+                <label for="cmos-sensor">CMOS传感器</label>
+                <select id="cmos-sensor" onchange="updateCMOSInfo()">
+                    <option value="">请选择CMOS传感器</option>
+                    <option value="1296*966, 3.75um (ICX445, 1/3" 1.3M)">1296×966, 3.75μm (ICX445, 1/3" 1.3M)</option>
+                    <option value="1280*960, 3.75um (AR130/RJ33, 1/3" 1.3M)">1280×960, 3.75μm (AR130/RJ33, 1/3" 1.3M)</option>
+                    <option value="2592*1944, 2.2um (MT9P001/031, 1/2.5" 5M)">2592×1944, 2.2μm (MT9P001/031, 1/2.5" 5M)</option>
+                    <option value="3840*2748, 1.67um (MT9J003, 1/2.3" 10M)">3840×2748, 1.67μm (MT9J003, 1/2.3" 10M)</option>
+                    <option value="4408*3288, 1.4um (MT9F002, 1/2.3" 14M)">4408×3288, 1.4μm (MT9F002, 1/2.3" 14M)</option>
+                    <option value="4608*3288, 1.4um (MT9F002, 1/2.3" 15M)">4608×3288, 1.4μm (MT9F002, 1/2.3" 15M)</option>
+                    <option value="4912*3684, 1.25um (AR1820HS,1/2.3" 18M)">4912×3684, 1.25μm (AR1820HS,1/2.3" 18M)</option>
+                    <option value="1024*1024, 5.5um (KAI-1050,1/2" 1M)">1024×1024, 5.5μm (KAI-1050,1/2" 1M)</option>
+                    <option value="1280*1024, 4.8um (Python1300, 1/2" 1.3M)">1280×1024, 4.8μm (Python1300, 1/2" 1.3M)</option>
+                    <option value="1282*1026, 5.3um (EV76C560, 1/1.8" 1.3M)">1282×1026, 5.3μm (EV76C560, 1/1.8" 1.3M)</option>
+                    <option value="1602*1202, 4.5um (EV76C570, 1/1.8" 1.9M)">1602×1202, 4.5μm (EV76C570, 1/1.8" 1.9M)</option>
+                    <option value="1600*1200,4.5um (EV76C570, 1/1.8" 2M)">1600×1200, 4.5μm (EV76C570, 1/1.8" 2M)</option>
+                    <option value="1626*1236, 4.4um (ICX274,1/1.8" 2M)">1626×1236, 4.4μm (ICX274,1/1.8" 2M)</option>
+                    <option value="1936*1458, 3.69um (ICX687,1/1.8" 2.8M)">1936×1458, 3.69μm (ICX687,1/1.8" 2.8M)</option>
+                    <option value="2048*1536, 3.45um (IMX252/265,1/1.8" 3M)">2048×1536, 3.45μm (IMX252/265,1/1.8" 3M)</option>
+                    <option value="3072*2048, 2.4um (IMX178, 1/1.8" 6M)">3072×2048, 2.4μm (IMX178, 1/1.8" 6M)</option>
+                    <option value="4024*3036, 1.85um (IMX226, 1/1.7" 12M)">4024×3036, 1.85μm (IMX226, 1/1.7" 12M)</option>
+                    <option value="1920*1200, 4.8um (PYTHON2000, 2/3" 2M)">1920×1200, 4.8μm (PYTHON2000, 2/3" 2M)</option>
+                    <option value="1920*1440, 4.54um (ICX674,2/3" 2.7M)">1920×1440, 4.54μm (ICX674,2/3" 2.7M)</option>
+                    <option value="2448*2048, 3.45um (IMX250/264, 2/3" 5M)">2448×2048, 3.45μm (IMX250/264, 2/3" 5M)</option>
+                    <option value="4000*3000, 2.2um (2/3" 12M)">4000×3000, 2.2μm (2/3" 12M)</option>
+                    <option value="2452*2056, 3.45um (ICX625/655,2/3" 5M)">2452×2056, 3.45μm (ICX625/655,2/3" 5M)</option>
+                    <option value="2592*2048, 4.8um (PYTHON5000, 1" 5M)">2592×2048, 4.8μm (PYTHON5000, 1" 5M)</option>
+                    <option value="2048*2048, 5.5um (CMV4000, 1" 5M)">2048×2048, 5.5μm (CMV4000, 1" 5M)</option>
+                    <option value="5472*3648, 2.4um (IMX183, 1" 20M)">5472×3648, 2.4μm (IMX183, 1" 20M)</option>
+                    <option value="5320*3032, 2.74um (IMX542, 1.1" 16M)">5320×3032, 2.74μm (IMX542, 1.1" 16M)</option>
+                    <option value="4096*3000, 3.45um (IMX304/253,1.1" 12M)">4096×3000, 3.45μm (IMX304/253,1.1" 12M)</option>
+                    <option value="5120*5120, 2.5um (GAX0505,1.1" 25M)">5120×5120, 2.5μm (GAX0505,1.1" 25M)</option>
+                    <option value="3360*2496, 5.5um (CMV8000, 4/3" 8M)">3360×2496, 5.5μm (CMV8000, 4/3" 8M)</option>
+                    <option value="4096*3072, 4.5um (PYTHON 12K, 4/3" 12M)">4096×3072, 4.5μm (PYTHON 12K, 4/3" 12M)</option>
+                    <option value="4096*2168, 3.45um (IMX255, 1" 8M)">4096×2168, 3.45μm (IMX255, 1" 8M)</option>
+                    <option value="5104*4092, 3.5um (基恩士21M, 4/3" 20M)">5104×4092, 3.5μm (基恩士21M, 4/3" 20M)</option>
+                    <option value="4096*3072, 5.5um (CMV20000, 1.75" 12M)">4096×3072, 5.5μm (CMV20000, 1.75" 12M)</option>
+                    <option value="6480*4860, 3.45um (IMX342, 1.75" 31M)">6480×4860, 3.45μm (IMX342, 1.75" 31M)</option>
+                    <option value="5120*5120, 4.5um (PYTHON 25K, 2" 25M)">5120×5120, 4.5μm (PYTHON 25K, 2" 25M)</option>
+                    <option value="6576*4384, 5.5um (KAI29050/2, 29M)">6576×4384, 5.5μm (KAI29050/2, 29M)</option>
+                    <option value="10000*7096, 3.1um (CHR 70M, 39mm 70M)">10000×7096, 3.1μm (CHR 70M, 39mm 70M)</option>
+                    <option value="8032*5360, 4.5um (KAI43140/2, 43M)">8032×5360, 4.5μm (KAI43140/2, 43M)</option>
+                    <option value="7920*6004, 4.6um (CMV50000, 47M)">7920×6004, 4.6μm (CMV50000, 47M)</option>
+                    <option value="2048*4, 5um (Dalsa 2K)">2048×4, 5μm (Dalsa 2K)</option>
+                    <option value="2048*1, 7.04um (Dalsa 2K)">2048×1, 7.04μm (Dalsa 2K)</option>
+                    <option value="2048*2, 7.04um (Dalsa 2K)">2048×2, 7.04μm (Dalsa 2K)</option>
+                    <option value="2048*2, 10um (E2V 2K)">2048×2, 10μm (E2V 2K)</option>
+                    <option value="4096*4, 5um (E2V 4K)">4096×4, 5μm (E2V 4K)</option>
+                    <option value="4640*64, 5um (Vieworks 4K)">4640×64, 5μm (Vieworks 4K)</option>
+                    <option value="4096*128, 7um (Vieworks 4K)">4096×128, 7μm (Vieworks 4K)</option>
+                    <option value="4096*2, 7.04um (Dalsa 4K)">4096×2, 7.04μm (Dalsa 4K)</option>
+                    <option value="8192*4, 5um (Dalsa 8K)">8192×4, 5μm (Dalsa 8K)</option>
+                    <option value="8192*1, 7.04um (Dalsa 8K)">8192×1, 7.04μm (Dalsa 8K)</option>
+                    <option value="16384*1, 3.52um (Dalsa 16k)">16384×1, 3.52μm (Dalsa 16k)</option>
+                    <option value="16384*1, 5um (E2V 16k)">16384×1, 5μm (E2V 16k)</option>
+                    <option value="16384*3, 5um (Dalsa 16k)">16384×3, 5μm (Dalsa 16k)</option>
+                    <option value="23360*256, 3.5um (Vieworks 23k)">23360×256, 3.5μm (Vieworks 23k)</option>
+                    <option value="14208*10640, 3.76um (151M)">14208×10640, 3.76μm (151M)</option>
+                    <option value="4504*4504, 2.74um (IMX541, 1.1" 20M)">4504×4504, 2.74μm (IMX541, 1.1" 20M)</option>
+                    <option value="5328*4608, 2.74um (IMX540, 1.2" 25M)">5328×4608, 2.74μm (IMX540, 1.2" 25M)</option>
+                    <option value="1920*1200, 5.86um (IMX249, 1/1.2" 23M)">1920×1200, 5.86μm (IMX249, 1/1.2" 23M)</option>
+                </select>
+            </div>
+            
+            <div class="result-box" id="cmos-result" style="display: none;">
+                <div class="result-title">CMOS传感器参数</div>
+                <div class="result-item">
+                    <span class="result-label">传感器宽度:</span>
+                    <span class="result-value" id="sensor-width">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">传感器高度:</span>
+                    <span class="result-value" id="sensor-height">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">对角线长度:</span>
+                    <span class="result-value" id="sensor-diagonal">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">像元尺寸:</span>
+                    <span class="result-value" id="pixel-width">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">总像素数:</span>
+                    <span class="result-value" id="total-pixels">-</span>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 远心镜头计算标签页 -->
+        <div id="lens-tab" class="tab-content">
+            <div class="info-box">
+                <div class="info-title">远心镜头计算</div>
+                <div class="info-content">选择远心镜头的放大倍率和相机的CMOS尺寸，计算FOV或根据FOV计算放大倍率。</div>
+            </div>
+            
+            <div class="two-columns">
+                <div>
+                    <div class="form-group">
+                        <label for="magnification">放大倍率</label>
+                        <select id="magnification">
+                            <option value="">请选择放大倍率</option>
+                            <option value="0.2">0.2X</option>
+                            <option value="0.3">0.3X</option>
+                            <option value="0.35">0.35X</option>
+                            <option value="0.4">0.4X</option>
+                            <option value="0.45">0.45X</option>
+                            <option value="0.5">0.5X</option>
+                            <option value="0.55">0.55X</option>
+                            <option value="0.75">0.75X</option>
+                            <option value="0.8">0.8X</option>
+                            <option value="1">1X</option>
+                            <option value="1.5">1.5X</option>
+                            <option value="2">2X</option>
+                        </select>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="lens-cmos-size">CMOS传感器</label>
+                        <select id="lens-cmos-size">
+                            <option value="">请选择CMOS传感器</option>
+                            <option value="1296*966, 3.75um (ICX445, 1/3" 1.3M)">1296×966, 3.75μm (ICX445, 1/3" 1.3M)</option>
+                            <option value="1280*960, 3.75um (AR130/RJ33, 1/3" 1.3M)">1280×960, 3.75μm (AR130/RJ33, 1/3" 1.3M)</option>
+                            <option value="2592*1944, 2.2um (MT9P001/031, 1/2.5" 5M)">2592×1944, 2.2μm (MT9P001/031, 1/2.5" 5M)</option>
+                            <option value="3840*2748, 1.67um (MT9J003, 1/2.3" 10M)">3840×2748, 1.67μm (MT9J003, 1/2.3" 10M)</option>
+                            <option value="4408*3288, 1.4um (MT9F002, 1/2.3" 14M)">4408×3288, 1.4μm (MT9F002, 1/2.3" 14M)</option>
+                            <option value="4608*3288, 1.4um (MT9F002, 1/2.3" 15M)">4608×3288, 1.4μm (MT9F002, 1/2.3" 15M)</option>
+                            <option value="4912*3684, 1.25um (AR1820HS,1/2.3" 18M)">4912×3684, 1.25μm (AR1820HS,1/2.3" 18M)</option>
+                            <option value="1024*1024, 5.5um (KAI-1050,1/2" 1M)">1024×1024, 5.5μm (KAI-1050,1/2" 1M)</option>
+                            <option value="1280*1024, 4.8um (Python1300, 1/2" 1.3M)">1280×1024, 4.8μm (Python1300, 1/2" 1.3M)</option>
+                            <option value="1282*1026, 5.3um (EV76C560, 1/1.8" 1.3M)">1282×1026, 5.3μm (EV76C560, 1/1.8" 1.3M)</option>
+                            <option value="1602*1202, 4.5um (EV76C570, 1/1.8" 1.9M)">1602×1202, 4.5μm (EV76C570, 1/1.8" 1.9M)</option>
+                            <option value="1600*1200,4.5um (EV76C570, 1/1.8" 2M)">1600×1200, 4.5μm (EV76C570, 1/1.8" 2M)</option>
+                            <option value="1626*1236, 4.4um (ICX274,1/1.8" 2M)">1626×1236, 4.4μm (ICX274,1/1.8" 2M)</option>
+                            <option value="1936*1458, 3.69um (ICX687,1/1.8" 2.8M)">1936×1458, 3.69μm (ICX687,1/1.8" 2.8M)</option>
+                            <option value="2048*1536, 3.45um (IMX252/265,1/1.8" 3M)">2048×1536, 3.45μm (IMX252/265,1/1.8" 3M)</option>
+                            <option value="3072*2048, 2.4um (IMX178, 1/1.8" 6M)">3072×2048, 2.4μm (IMX178, 1/1.8" 6M)</option>
+                            <option value="4024*3036, 1.85um (IMX226, 1/1.7" 12M)">4024×3036, 1.85μm (IMX226, 1/1.7" 12M)</option>
+                            <option value="1920*1200, 4.8um (PYTHON2000, 2/3" 2M)">1920×1200, 4.8μm (PYTHON2000, 2/3" 2M)</option>
+                            <option value="1920*1440, 4.54um (ICX674,2/3" 2.7M)">1920×1440, 4.54μm (ICX674,2/3" 2.7M)</option>
+                            <option value="2448*2048, 3.45um (IMX250/264, 2/3" 5M)">2448×2048, 3.45μm (IMX250/264, 2/3" 5M)</option>
+                            <option value="4000*3000, 2.2um (2/3" 12M)">4000×3000, 2.2μm (2/3" 12M)</option>
+                            <option value="2452*2056, 3.45um (ICX625/655,2/3" 5M)">2452×2056, 3.45μm (ICX625/655,2/3" 5M)</option>
+                            <option value="2592*2048, 4.8um (PYTHON5000, 1" 5M)">2592×2048, 4.8μm (PYTHON5000, 1" 5M)</option>
+                            <option value="2048*2048, 5.5um (CMV4000, 1" 5M)">2048×2048, 5.5μm (CMV4000, 1" 5M)</option>
+                            <option value="5472*3648, 2.4um (IMX183, 1" 20M)">5472×3648, 2.4μm (IMX183, 1" 20M)</option>
+                            <option value="5320*3032, 2.74um (IMX542, 1.1" 16M)">5320×3032, 2.74μm (IMX542, 1.1" 16M)</option>
+                            <option value="4096*3000, 3.45um (IMX304/253,1.1" 12M)">4096×3000, 3.45μm (IMX304/253,1.1" 12M)</option>
+                            <option value="5120*5120, 2.5um (GAX0505,1.1" 25M)">5120×5120, 2.5μm (GAX0505,1.1" 25M)</option>
+                            <option value="3360*2496, 5.5um (CMV8000, 4/3" 8M)">3360×2496, 5.5μm (CMV8000, 4/3" 8M)</option>
+                            <option value="4096*3072, 4.5um (PYTHON 12K, 4/3" 12M)">4096×3072, 4.5μm (PYTHON 12K, 4/3" 12M)</option>
+                            <option value="4096*2168, 3.45um (IMX255, 1" 8M)">4096×2168, 3.45μm (IMX255, 1" 8M)</option>
+                            <option value="5104*4092, 3.5um (基恩士21M, 4/3" 20M)">5104×4092, 3.5μm (基恩士21M, 4/3" 20M)</option>
+                            <option value="4096*3072, 5.5um (CMV20000, 1.75" 12M)">4096×3072, 5.5μm (CMV20000, 1.75" 12M)</option>
+                            <option value="6480*4860, 3.45um (IMX342, 1.75" 31M)">6480×4860, 3.45μm (IMX342, 1.75" 31M)</option>
+                            <option value="5120*5120, 4.5um (PYTHON 25K, 2" 25M)">5120×5120, 4.5μm (PYTHON 25K, 2" 25M)</option>
+                            <option value="6576*4384, 5.5um (KAI29050/2, 29M)">6576×4384, 5.5μm (KAI29050/2, 29M)</option>
+                            <option value="10000*7096, 3.1um (CHR 70M, 39mm 70M)">10000×7096, 3.1μm (CHR 70M, 39mm 70M)</option>
+                            <option value="8032*5360, 4.5um (KAI43140/2, 43M)">8032×5360, 4.5μm (KAI43140/2, 43M)</option>
+                            <option value="7920*6004, 4.6um (CMV50000, 47M)">7920×6004, 4.6μm (CMV50000, 47M)</option>
+                            <option value="2048*4, 5um (Dalsa 2K)">2048×4, 5μm (Dalsa 2K)</option>
+                            <option value="2048*1, 7.04um (Dalsa 2K)">2048×1, 7.04μm (Dalsa 2K)</option>
+                            <option value="2048*2, 7.04um (Dalsa 2K)">2048×2, 7.04μm (Dalsa 2K)</option>
+                            <option value="2048*2, 10um (E2V 2K)">2048×2, 10μm (E2V 2K)</option>
+                            <option value="4096*4, 5um (E2V 4K)">4096×4, 5μm (E2V 4K)</option>
+                            <option value="4640*64, 5um (Vieworks 4K)">4640×64, 5μm (Vieworks 4K)</option>
+                            <option value="4096*128, 7um (Vieworks 4K)">4096×128, 7μm (Vieworks 4K)</option>
+                            <option value="4096*2, 7.04um (Dalsa 4K)">4096×2, 7.04μm (Dalsa 4K)</option>
+                            <option value="8192*4, 5um (Dalsa 8K)">8192×4, 5μm (Dalsa 8K)</option>
+                            <option value="8192*1, 7.04um (Dalsa 8K)">8192×1, 7.04μm (Dalsa 8K)</option>
+                            <option value="16384*1, 3.52um (Dalsa 16k)">16384×1, 3.52μm (Dalsa 16k)</option>
+                            <option value="16384*1, 5um (E2V 16k)">16384×1, 5μm (E2V 16k)</option>
+                            <option value="16384*3, 5um (Dalsa 16k)">16384×3, 5μm (Dalsa 16k)</option>
+                            <option value="23360*256, 3.5um (Vieworks 23k)">23360×256, 3.5μm (Vieworks 23k)</option>
+                            <option value="14208*10640, 3.76um (151M)">14208×10640, 3.76μm (151M)</option>
+                            <option value="4504*4504, 2.74um (IMX541, 1.1" 20M)">4504×4504, 2.74μm (IMX541, 1.1" 20M)</option>
+                            <option value="5328*4608, 2.74um (IMX540, 1.2" 25M)">5328×4608, 2.74μm (IMX540, 1.2" 25M)</option>
+                            <option value="1920*1200, 5.86um (IMX249, 1/1.2" 23M)">1920×1200, 5.86μm (IMX249, 1/1.2" 23M)</option>
+                        </select>
+                    </div>
+                </div>
+                
+                <div>
+                    <div class="form-group">
+                        <label for="fov-width">FOV宽度 (mm)</label>
+                        <input type="number" id="fov-width" placeholder="请输入FOV宽度">
+                    </div>
+                    <div class="form-group">
+                        <label for="fov-height">FOV高度 (mm)</label>
+                        <input type="number" id="fov-height" placeholder="请输入FOV高度（可选，留空则根据传感器宽高比自动计算）">
+                    </div>
+                </div>
+            </div>
+            
+            <div class="two-columns">
+                <div>
+                    <button class="button" onclick="calculateFOV()">根据放大倍率计算FOV</button>
+                </div>
+                <div>
+                    <button class="button" onclick="calculateMagnification()">根据FOV计算放大倍率</button>
+                </div>
+            </div>
+            
+            <div class="result-box" id="lens-result" style="display: none;">
+                <div class="result-title">计算结果</div>
+                <div class="result-item">
+                    <span class="result-label">FOV宽度:</span>
+                    <span class="result-value" id="result-fov-width">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">FOV高度:</span>
+                    <span class="result-value" id="result-fov-height">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">放大倍率:</span>
+                    <span class="result-value" id="result-magnification">-</span>
+                </div>
+
+                <div class="result-item">
+                    <span class="result-label">传感器分辨率:</span>
+                    <span class="result-value" id="result-sensor-resolution">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">像元尺寸:</span>
+                    <span class="result-value" id="result-pixel-size">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">单个像素对应FOV:</span>
+                    <span class="result-value" id="result-pixel-fov">-</span>
+                </div>
+            </div>
+            
+
+        </div>
+        
+        <!-- 普通镜头计算标签页 -->
+        <div id="normal-tab" class="tab-content">
+            <div class="info-box">
+                <div class="info-title">普通镜头计算</div>
+                <div class="info-content">选择普通镜头的焦距和相机的CMOS尺寸，输入物距，计算FOV或根据FOV和物距计算焦距。</div>
+            </div>
+            
+            <div class="two-columns">
+                <div>
+                    <div class="form-group">
+                        <label for="focal-length">焦距 (mm)</label>
+                        <input type="number" id="focal-length" placeholder="请输入焦距">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="normal-cmos-size">CMOS传感器</label>
+                        <select id="normal-cmos-size">
+                            <option value="">请选择CMOS传感器</option>
+                            <option value="1296*966, 3.75um (ICX445, 1/3" 1.3M)">1296×966, 3.75μm (ICX445, 1/3" 1.3M)</option>
+                            <option value="1280*960, 3.75um (AR130/RJ33, 1/3" 1.3M)">1280×960, 3.75μm (AR130/RJ33, 1/3" 1.3M)</option>
+                            <option value="2592*1944, 2.2um (MT9P001/031, 1/2.5" 5M)">2592×1944, 2.2μm (MT9P001/031, 1/2.5" 5M)</option>
+                            <option value="3840*2748, 1.67um (MT9J003, 1/2.3" 10M)">3840×2748, 1.67μm (MT9J003, 1/2.3" 10M)</option>
+                            <option value="4408*3288, 1.4um (MT9F002, 1/2.3" 14M)">4408×3288, 1.4μm (MT9F002, 1/2.3" 14M)</option>
+                            <option value="4608*3288, 1.4um (MT9F002, 1/2.3" 15M)">4608×3288, 1.4μm (MT9F002, 1/2.3" 15M)</option>
+                            <option value="4912*3684, 1.25um (AR1820HS,1/2.3" 18M)">4912×3684, 1.25μm (AR1820HS,1/2.3" 18M)</option>
+                            <option value="1024*1024, 5.5um (KAI-1050,1/2" 1M)">1024×1024, 5.5μm (KAI-1050,1/2" 1M)</option>
+                            <option value="1280*1024, 4.8um (Python1300, 1/2" 1.3M)">1280×1024, 4.8μm (Python1300, 1/2" 1.3M)</option>
+                            <option value="1282*1026, 5.3um (EV76C560, 1/1.8" 1.3M)">1282×1026, 5.3μm (EV76C560, 1/1.8" 1.3M)</option>
+                            <option value="1602*1202, 4.5um (EV76C570, 1/1.8" 1.9M)">1602×1202, 4.5μm (EV76C570, 1/1.8" 1.9M)</option>
+                            <option value="1600*1200,4.5um (EV76C570, 1/1.8" 2M)">1600×1200, 4.5μm (EV76C570, 1/1.8" 2M)</option>
+                            <option value="1626*1236, 4.4um (ICX274,1/1.8" 2M)">1626×1236, 4.4μm (ICX274,1/1.8" 2M)</option>
+                            <option value="1936*1458, 3.69um (ICX687,1/1.8" 2.8M)">1936×1458, 3.69μm (ICX687,1/1.8" 2.8M)</option>
+                            <option value="2048*1536, 3.45um (IMX252/265,1/1.8" 3M)">2048×1536, 3.45μm (IMX252/265,1/1.8" 3M)</option>
+                            <option value="3072*2048, 2.4um (IMX178, 1/1.8" 6M)">3072×2048, 2.4μm (IMX178, 1/1.8" 6M)</option>
+                            <option value="4024*3036, 1.85um (IMX226, 1/1.7" 12M)">4024×3036, 1.85μm (IMX226, 1/1.7" 12M)</option>
+                            <option value="1920*1200, 4.8um (PYTHON2000, 2/3" 2M)">1920×1200, 4.8μm (PYTHON2000, 2/3" 2M)</option>
+                            <option value="1920*1440, 4.54um (ICX674,2/3" 2.7M)">1920×1440, 4.54μm (ICX674,2/3" 2.7M)</option>
+                            <option value="2448*2048, 3.45um (IMX250/264, 2/3" 5M)">2448×2048, 3.45μm (IMX250/264, 2/3" 5M)</option>
+                            <option value="4000*3000, 2.2um (2/3" 12M)">4000×3000, 2.2μm (2/3" 12M)</option>
+                            <option value="2452*2056, 3.45um (ICX625/655,2/3" 5M)">2452×2056, 3.45μm (ICX625/655,2/3" 5M)</option>
+                            <option value="2592*2048, 4.8um (PYTHON5000, 1" 5M)">2592×2048, 4.8μm (PYTHON5000, 1" 5M)</option>
+                            <option value="2048*2048, 5.5um (CMV4000, 1" 5M)">2048×2048, 5.5μm (CMV4000, 1" 5M)</option>
+                            <option value="5472*3648, 2.4um (IMX183, 1" 20M)">5472×3648, 2.4μm (IMX183, 1" 20M)</option>
+                            <option value="5320*3032, 2.74um (IMX542, 1.1" 16M)">5320×3032, 2.74μm (IMX542, 1.1" 16M)</option>
+                            <option value="4096*3000, 3.45um (IMX304/253,1.1" 12M)">4096×3000, 3.45μm (IMX304/253,1.1" 12M)</option>
+                            <option value="5120*5120, 2.5um (GAX0505,1.1" 25M)">5120×5120, 2.5μm (GAX0505,1.1" 25M)</option>
+                            <option value="3360*2496, 5.5um (CMV8000, 4/3" 8M)">3360×2496, 5.5μm (CMV8000, 4/3" 8M)</option>
+                            <option value="4096*3072, 4.5um (PYTHON 12K, 4/3" 12M)">4096×3072, 4.5μm (PYTHON 12K, 4/3" 12M)</option>
+                            <option value="4096*2168, 3.45um (IMX255, 1" 8M)">4096×2168, 3.45μm (IMX255, 1" 8M)</option>
+                            <option value="5104*4092, 3.5um (基恩士21M, 4/3" 20M)">5104×4092, 3.5μm (基恩士21M, 4/3" 20M)</option>
+                            <option value="4096*3072, 5.5um (CMV20000, 1.75" 12M)">4096×3072, 5.5μm (CMV20000, 1.75" 12M)</option>
+                            <option value="6480*4860, 3.45um (IMX342, 1.75" 31M)">6480×4860, 3.45μm (IMX342, 1.75" 31M)</option>
+                            <option value="5120*5120, 4.5um (PYTHON 25K, 2" 25M)">5120×5120, 4.5μm (PYTHON 25K, 2" 25M)</option>
+                            <option value="6576*4384, 5.5um (KAI29050/2, 29M)">6576×4384, 5.5μm (KAI29050/2, 29M)</option>
+                            <option value="10000*7096, 3.1um (CHR 70M, 39mm 70M)">10000×7096, 3.1μm (CHR 70M, 39mm 70M)</option>
+                            <option value="8032*5360, 4.5um (KAI43140/2, 43M)">8032×5360, 4.5μm (KAI43140/2, 43M)</option>
+                            <option value="7920*6004, 4.6um (CMV50000, 47M)">7920×6004, 4.6μm (CMV50000, 47M)</option>
+                            <option value="2048*4, 5um (Dalsa 2K)">2048×4, 5μm (Dalsa 2K)</option>
+                            <option value="2048*1, 7.04um (Dalsa 2K)">2048×1, 7.04μm (Dalsa 2K)</option>
+                            <option value="2048*2, 7.04um (Dalsa 2K)">2048×2, 7.04μm (Dalsa 2K)</option>
+                            <option value="2048*2, 10um (E2V 2K)">2048×2, 10μm (E2V 2K)</option>
+                            <option value="4096*4, 5um (E2V 4K)">4096×4, 5μm (E2V 4K)</option>
+                            <option value="4640*64, 5um (Vieworks 4K)">4640×64, 5μm (Vieworks 4K)</option>
+                            <option value="4096*128, 7um (Vieworks 4K)">4096×128, 7μm (Vieworks 4K)</option>
+                            <option value="4096*2, 7.04um (Dalsa 4K)">4096×2, 7.04μm (Dalsa 4K)</option>
+                            <option value="8192*4, 5um (Dalsa 8K)">8192×4, 5μm (Dalsa 8K)</option>
+                            <option value="8192*1, 7.04um (Dalsa 8K)">8192×1, 7.04μm (Dalsa 8K)</option>
+                            <option value="16384*1, 3.52um (Dalsa 16k)">16384×1, 3.52μm (Dalsa 16k)</option>
+                            <option value="16384*1, 5um (E2V 16k)">16384×1, 5μm (E2V 16k)</option>
+                            <option value="16384*3, 5um (Dalsa 16k)">16384×3, 5μm (Dalsa 16k)</option>
+                            <option value="23360*256, 3.5um (Vieworks 23k)">23360×256, 3.5μm (Vieworks 23k)</option>
+                            <option value="14208*10640, 3.76um (151M)">14208×10640, 3.76μm (151M)</option>
+                            <option value="4504*4504, 2.74um (IMX541, 1.1" 20M)">4504×4504, 2.74μm (IMX541, 1.1" 20M)</option>
+                            <option value="5328*4608, 2.74um (IMX540, 1.2" 25M)">5328×4608, 2.74μm (IMX540, 1.2" 25M)</option>
+                            <option value="1920*1200, 5.86um (IMX249, 1/1.2" 23M)">1920×1200, 5.86μm (IMX249, 1/1.2" 23M)</option>
+                        </select>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="extension-ring">接圈长度 (mm)</label>
+                        <input type="number" id="extension-ring" min="1" max="40" placeholder="请输入接圈长度 (1-40mm)">
+                    </div>
+                </div>
+                
+                <div>
+                    <div class="form-group">
+                        <label for="normal-object-distance">物距 (mm)</label>
+                        <input type="number" id="normal-object-distance" placeholder="请输入物距">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="normal-fov-width">FOV宽度 (mm)</label>
+                        <input type="number" id="normal-fov-width" placeholder="请输入FOV宽度">
+                    </div>
+                    <div class="form-group">
+                        <label for="normal-fov-height">FOV高度 (mm)</label>
+                        <input type="number" id="normal-fov-height" placeholder="请输入FOV高度（可选，留空则根据传感器宽高比自动计算）">
+                    </div>
+                </div>
+            </div>
+            
+            <div class="two-columns">
+                <div>
+                    <button class="button" onclick="calculateNormalFOV()">根据焦距计算FOV</button>
+                </div>
+                <div>
+                    <button class="button" onclick="calculateNormalFocalLength()">根据FOV计算焦距</button>
+                </div>
+            </div>
+            
+            <div class="result-box" id="normal-result" style="display: none;">
+                <div class="result-title">计算结果</div>
+                <div class="result-item">
+                    <span class="result-label">FOV宽度:</span>
+                    <span class="result-value" id="normal-result-fov-width">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">FOV高度:</span>
+                    <span class="result-value" id="normal-result-fov-height">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">焦距:</span>
+                    <span class="result-value" id="normal-result-focal-length">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">工作距离:</span>
+                    <span class="result-value" id="normal-result-working-distance">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">接圈长度:</span>
+                    <span class="result-value" id="normal-result-extension-ring">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">视场角:</span>
+                    <span class="result-value" id="normal-result-angle">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">传感器分辨率:</span>
+                    <span class="result-value" id="normal-result-sensor-resolution">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">像元尺寸:</span>
+                    <span class="result-value" id="normal-result-pixel-size">-</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">单个像素对应FOV:</span>
+                    <span class="result-value" id="normal-result-pixel-fov">-</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // === 接管原生 <select>，渲染为自定义弹层（保留原 select 元素与 onchange 事件）===
+        // ponytail: 单选 select 才接管，multiple 维持原生
+        (function () {
+            const CHEVRON_SVG = '<svg class="aui-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+            let openWrapper = null;
+
+            function closeAny() {
+                if (openWrapper) {
+                    openWrapper.classList.remove('open');
+                    const dd = openWrapper.querySelector('.aui-select-dropdown');
+                    if (dd) dd.remove();
+                    openWrapper = null;
+                }
+            }
+            document.addEventListener('mousedown', (e) => {
+                if (openWrapper && !openWrapper.contains(e.target)) closeAny();
+            });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') closeAny();
+            });
+
+            function renderValue(wrapper, select) {
+                const valueEl = wrapper.querySelector('.aui-select-value');
+                const opt = select.options[select.selectedIndex];
+                const text = opt ? opt.text : '';
+                const isPlaceholder = !opt || opt.value === '';
+                valueEl.textContent = text || (select.dataset.placeholder || '');
+                valueEl.classList.toggle('placeholder', isPlaceholder);
+            }
+
+            function openDropdown(wrapper, select) {
+                closeAny();
+                const dd = document.createElement('div');
+                dd.className = 'aui-select-dropdown';
+                for (let i = 0; i < select.options.length; i++) {
+                    const opt = select.options[i];
+                    const item = document.createElement('div');
+                    item.className = 'aui-select-option';
+                    if (i === select.selectedIndex) item.classList.add('selected');
+                    item.textContent = opt.text;
+                    item.dataset.index = String(i);
+                    item.addEventListener('mousedown', (ev) => {
+                        ev.preventDefault();
+                        if (select.selectedIndex !== i) {
+                            select.selectedIndex = i;
+                            select.dispatchEvent(new Event('change', { bubbles: true }));
+                            renderValue(wrapper, select);
+                        }
+                        closeAny();
+                    });
+                    dd.appendChild(item);
+                }
+                wrapper.appendChild(dd);
+                wrapper.classList.add('open');
+                openWrapper = wrapper;
+                // 滚到已选项
+                const sel = dd.querySelector('.aui-select-option.selected');
+                if (sel) sel.scrollIntoView({ block: 'nearest' });
+            }
+
+            function enhance(select) {
+                if (select.multiple || select.dataset.auiEnhanced) return;
+                select.dataset.auiEnhanced = '1';
+                const wrapper = document.createElement('div');
+                wrapper.className = 'aui-select';
+                const trigger = document.createElement('button');
+                trigger.type = 'button';
+                trigger.className = 'aui-select-trigger';
+                trigger.innerHTML = '<span class="aui-select-value"></span>' + CHEVRON_SVG;
+                wrapper.appendChild(trigger);
+                select.parentNode.insertBefore(wrapper, select);
+                wrapper.appendChild(select);
+                select.classList.add('aui-select-native');
+                renderValue(wrapper, select);
+                trigger.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    if (wrapper.classList.contains('open')) closeAny();
+                    else openDropdown(wrapper, select);
+                });
+                const sync = () => renderValue(wrapper, select);
+                select.addEventListener('change', sync);
+                // ponytail: MutationObserver 捕获 JS 动态填充/修改 options 的情况（视图弹层每次打开都重读，这里只用于保持触发器文本一致）
+                new MutationObserver(sync).observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['value'] });
+                select._auiRefresh = sync;
+            }
+
+            function enhanceAll(root) {
+                (root || document).querySelectorAll('select').forEach(enhance);
+            }
+
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', () => enhanceAll());
+            } else {
+                enhanceAll();
+            }
+        })();
+
+        // 主题切换功能
+        document.addEventListener('DOMContentLoaded', function() {
+            const themeToggle = document.getElementById('theme-toggle');
+            const themeIcon = document.getElementById('theme-icon');
+            const html = document.documentElement;
+            
+            // 检查本地存储中是否有保存的主题设置
+            const savedTheme = localStorage.getItem('theme');
+            if (savedTheme) {
+                html.setAttribute('data-theme', savedTheme);
+                updateThemeIcon(savedTheme);
+            }
+            
+            // 主题切换事件
+            themeToggle.addEventListener('click', function() {
+                const currentTheme = html.getAttribute('data-theme');
+                const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
+                
+                html.setAttribute('data-theme', newTheme);
+                localStorage.setItem('theme', newTheme);
+                updateThemeIcon(newTheme);
+            });
+            
+            // 更新主题图标
+            function updateThemeIcon(theme) {
+                themeIcon.textContent = theme === 'dark' ? '☀️' : '🌙';
+            }
+        });
+
+        // CMOS传感器尺寸数据 (单位: mm)
+        const cmosSizes = {
+            "1/1.7": { width: 7.6, height: 5.7 },
+            "1/1.8": { width: 7.176, height: 5.319 },
+            "1/2": { width: 6.4, height: 4.8 },
+            "1/2.3": { width: 6.17, height: 4.55 },
+            "1/2.5": { width: 5.76, height: 4.29 },
+            "1/2.7": { width: 5.37, height: 4.04 },
+            "1/2.8": { width: 5.27, height: 3.96 },
+            "1/3": { width: 4.8, height: 3.6 },
+            "1/3.2": { width: 4.54, height: 3.42 },
+            "2/3": { width: 8.8, height: 6.6 },
+            "1": { width: 12.8, height: 9.6 },
+            "1.1": { width: 14.1, height: 10.6 },
+            "4/3": { width: 17.3, height: 13.0 },
+            "APS-C": { width: 23.6, height: 15.7 },
+            "全画幅": { width: 36.0, height: 24.0 }
+        };
+
+        // 切换标签页
+        function switchTab(tabName) {
+            // 移除所有标签的active类
+            const tabs = document.querySelectorAll('.tab');
+            tabs.forEach(tab => tab.classList.remove('active'));
+            
+            // 隐藏所有标签内容
+            const tabContents = document.querySelectorAll('.tab-content');
+            tabContents.forEach(content => content.classList.remove('active'));
+            
+            // 激活选中的标签
+            if (tabName === 'cmos') {
+                tabs[0].classList.add('active');
+                document.getElementById('cmos-tab').classList.add('active');
+            } else if (tabName === 'lens') {
+                tabs[1].classList.add('active');
+                document.getElementById('lens-tab').classList.add('active');
+            } else if (tabName === 'normal') {
+                tabs[2].classList.add('active');
+                document.getElementById('normal-tab').classList.add('active');
+            }
+        }
+
+        // 更新CMOS信息
+        function updateCMOSInfo() {
+            const sensorInfo = document.getElementById('cmos-sensor').value;
+            
+            if (!sensorInfo) {
+                document.getElementById('cmos-result').style.display = 'none';
+                return;
+            }
+            
+            // 解析传感器信息
+            const parts = sensorInfo.split(', ');
+            const resolution = parts[0].split('*');
+            const pixelSize = parseFloat(parts[1].replace('um', 'μm'));
+            const modelInfo = parts[2];
+            
+            const width = parseInt(resolution[0]);
+            const height = parseInt(resolution[1]);
+            
+            // 计算传感器尺寸
+            const sensorWidth = width * pixelSize / 1000; // 转换为mm
+            const sensorHeight = height * pixelSize / 1000; // 转换为mm
+            const diagonal = Math.sqrt(sensorWidth * sensorWidth + sensorHeight * sensorHeight);
+            
+            // 计算总像素数
+            const totalPixels = width * height;
+            const megaPixels = (totalPixels / 1000000).toFixed(1);
+            
+            // 显示结果
+            document.getElementById('sensor-width').textContent = sensorWidth.toFixed(2) + ' mm';
+            document.getElementById('sensor-height').textContent = sensorHeight.toFixed(2) + ' mm';
+            document.getElementById('sensor-diagonal').textContent = diagonal.toFixed(2) + ' mm';
+            document.getElementById('pixel-width').textContent = pixelSize.toFixed(2) + ' μm';
+            document.getElementById('total-pixels').textContent = `${totalPixels.toLocaleString()} (${megaPixels}M)`;
+            
+            document.getElementById('cmos-result').style.display = 'block';
+        }
+
+        // 解析传感器信息
+        function parseSensorInfo(sensorInfo) {
+            const parts = sensorInfo.split(', ');
+            const resolution = parts[0].split('*');
+            const pixelSize = parseFloat(parts[1].replace('um', 'μm'));
+            
+            const width = parseInt(resolution[0]);
+            const height = parseInt(resolution[1]);
+            
+            // 计算传感器尺寸
+            const sensorWidth = width * pixelSize / 1000; // 转换为mm
+            const sensorHeight = height * pixelSize / 1000; // 转换为mm
+            
+            return {
+                width: sensorWidth,
+                height: sensorHeight,
+                pixelSize: pixelSize,
+                resolution: {
+                    width: width,
+                    height: height
+                }
+            };
+        }
+
+        // 根据放大倍率计算FOV
+        function calculateFOV() {
+            const magnification = parseFloat(document.getElementById('magnification').value);
+            const sensorInfo = document.getElementById('lens-cmos-size').value;
+            
+            if (!magnification || !sensorInfo) {
+                showMessage('请填写所有必要参数');
+                return;
+            }
+            
+            const sensor = parseSensorInfo(sensorInfo);
+            
+            // 计算FOV
+            const fovWidth = sensor.width / magnification;
+            const fovHeight = sensor.height / magnification;
+            
+            // 计算单个像素对应的FOV
+            const pixelFovWidth = fovWidth / sensor.resolution.width;
+            const pixelFovHeight = fovHeight / sensor.resolution.height;
+            
+            // 显示结果
+            document.getElementById('result-fov-width').textContent = fovWidth.toFixed(2) + ' mm';
+            document.getElementById('result-fov-height').textContent = fovHeight.toFixed(2) + ' mm';
+            document.getElementById('result-magnification').textContent = magnification + 'X';
+            document.getElementById('result-sensor-resolution').textContent = `${sensor.resolution.width}×${sensor.resolution.height}`;
+            document.getElementById('result-pixel-size').textContent = sensor.pixelSize.toFixed(2) + ' μm';
+            document.getElementById('result-pixel-fov').textContent = `${pixelFovWidth.toFixed(4)}×${pixelFovHeight.toFixed(4)} mm`;
+            
+            document.getElementById('lens-result').style.display = 'block';
+        }
+
+        // 根据FOV计算放大倍率
+        function calculateMagnification() {
+            let fovWidth = parseFloat(document.getElementById('fov-width').value);
+            let fovHeight = parseFloat(document.getElementById('fov-height').value);
+            const sensorInfo = document.getElementById('lens-cmos-size').value;
+            
+            if (!fovWidth || !sensorInfo) {
+                showMessage('请填写所有必要参数');
+                return;
+            }
+            
+            const sensor = parseSensorInfo(sensorInfo);
+            
+            // 计算传感器宽高比
+            const sensorAspectRatio = sensor.width / sensor.height;
+            
+            // 如果输入了FOV高度，则判断使用哪个值计算放大倍率
+            if (fovHeight) {
+                // 计算输入的FOV宽高比
+                const inputAspectRatio = fovWidth / fovHeight;
+                
+                // 判断哪个值更合适：如果输入的宽高比大于传感器的宽高比，说明宽度是长边，应该使用宽度计算
+                // 如果输入的宽高比小于传感器的宽高比，说明高度是长边，应该使用高度计算
+                if (inputAspectRatio > sensorAspectRatio) {
+                    // 使用宽度计算放大倍率（因为宽度是长边）
+                    const magnification = sensor.width / fovWidth;
+                    fovHeight = sensor.height / magnification;
+                    
+                    // 计算单个像素对应的FOV
+                    const pixelFovWidth = fovWidth / sensor.resolution.width;
+                    const pixelFovHeight = fovHeight / sensor.resolution.height;
+                    
+                    // 显示结果
+                    document.getElementById('result-fov-width').textContent = fovWidth.toFixed(2) + ' mm';
+                    document.getElementById('result-fov-height').textContent = fovHeight.toFixed(2) + ' mm';
+                    document.getElementById('result-magnification').textContent = magnification.toFixed(2) + 'X';
+                    document.getElementById('result-sensor-resolution').textContent = `${sensor.resolution.width}×${sensor.resolution.height}`;
+                    document.getElementById('result-pixel-size').textContent = sensor.pixelSize.toFixed(2) + ' μm';
+                    document.getElementById('result-pixel-fov').textContent = `${pixelFovWidth.toFixed(4)}×${pixelFovHeight.toFixed(4)} mm`;
+                } else {
+                    // 使用高度计算放大倍率（因为高度是长边）
+                    const magnification = sensor.height / fovHeight;
+                    fovWidth = sensor.width / magnification;
+                    
+                    // 计算单个像素对应的FOV
+                    const pixelFovWidth = fovWidth / sensor.resolution.width;
+                    const pixelFovHeight = fovHeight / sensor.resolution.height;
+                    
+                    // 显示结果
+                    document.getElementById('result-fov-width').textContent = fovWidth.toFixed(2) + ' mm';
+                    document.getElementById('result-fov-height').textContent = fovHeight.toFixed(2) + ' mm';
+                    document.getElementById('result-magnification').textContent = magnification.toFixed(2) + 'X';
+                    document.getElementById('result-sensor-resolution').textContent = `${sensor.resolution.width}×${sensor.resolution.height}`;
+                    document.getElementById('result-pixel-size').textContent = sensor.pixelSize.toFixed(2) + ' μm';
+                    document.getElementById('result-pixel-fov').textContent = `${pixelFovWidth.toFixed(4)}×${pixelFovHeight.toFixed(4)} mm`;
+                }
+            } else {
+                // 如果没有输入FOV高度，则根据传感器宽高比自动计算
+                const magnification = sensor.width / fovWidth;
+                fovHeight = sensor.height / magnification;
+                
+                // 计算单个像素对应的FOV
+                const pixelFovWidth = fovWidth / sensor.resolution.width;
+                const pixelFovHeight = fovHeight / sensor.resolution.height;
+                
+                // 显示结果
+                document.getElementById('result-fov-width').textContent = fovWidth.toFixed(2) + ' mm';
+                document.getElementById('result-fov-height').textContent = fovHeight.toFixed(2) + ' mm';
+                document.getElementById('result-magnification').textContent = magnification.toFixed(2) + 'X';
+                document.getElementById('result-sensor-resolution').textContent = `${sensor.resolution.width}×${sensor.resolution.height}`;
+                document.getElementById('result-pixel-size').textContent = sensor.pixelSize.toFixed(2) + ' μm';
+                document.getElementById('result-pixel-fov').textContent = `${pixelFovWidth.toFixed(4)}×${pixelFovHeight.toFixed(4)} mm`;
+            }
+            
+            document.getElementById('lens-result').style.display = 'block';
+        }
+
+        // 显示消息
+        function showMessage(message) {
+            // 创建一个临时的消息元素
+            const messageDiv = document.createElement('div');
+            messageDiv.style.position = 'fixed';
+            messageDiv.style.top = '20px';
+            messageDiv.style.left = '50%';
+            messageDiv.style.transform = 'translateX(-50%)';
+            messageDiv.style.backgroundColor = '#e74c3c';
+            messageDiv.style.color = 'white';
+            messageDiv.style.padding = '10px 20px';
+            messageDiv.style.borderRadius = '5px';
+            messageDiv.style.zIndex = '1000';
+            messageDiv.textContent = message;
+            
+            document.body.appendChild(messageDiv);
+            
+            // 3秒后移除消息
+            setTimeout(() => {
+                document.body.removeChild(messageDiv);
+            }, 3000);
+        }
+        
+
+        
+        // 根据焦距计算FOV
+        function calculateNormalFOV() {
+            const focalLength = parseFloat(document.getElementById('focal-length').value);
+            const sensorInfo = document.getElementById('normal-cmos-size').value;
+            const objectDistance = parseFloat(document.getElementById('normal-object-distance').value);
+            const extensionRing = parseFloat(document.getElementById('extension-ring').value) || 0;
+            
+            if (!focalLength || !sensorInfo || !objectDistance) {
+                showMessage('请填写所有必要参数');
+                return;
+            }
+            
+            // 验证接圈长度
+            if (extensionRing < 0 || extensionRing > 40) {
+                showMessage('接圈长度必须在1-40mm之间');
+                return;
+            }
+            
+            const sensor = parseSensorInfo(sensorInfo);
+            
+            // 计算有效焦距（考虑接圈）
+            const effectiveFocalLength = focalLength + extensionRing;
+            
+            // 计算FOV
+            const fovWidth = sensor.width * objectDistance / effectiveFocalLength;
+            const fovHeight = sensor.height * objectDistance / effectiveFocalLength;
+            
+            // 计算单个像素对应的FOV
+            const pixelFovWidth = fovWidth / sensor.resolution.width;
+            const pixelFovHeight = fovHeight / sensor.resolution.height;
+            
+            // 计算视场角
+            const horizontalAngle = 2 * Math.atan(sensor.width / (2 * effectiveFocalLength)) * 180 / Math.PI;
+            const verticalAngle = 2 * Math.atan(sensor.height / (2 * effectiveFocalLength)) * 180 / Math.PI;
+            const diagonalAngle = 2 * Math.atan(Math.sqrt(sensor.width * sensor.width + sensor.height * sensor.height) / (2 * effectiveFocalLength)) * 180 / Math.PI;
+            
+            // 显示结果
+            document.getElementById('normal-result-fov-width').textContent = fovWidth.toFixed(2) + ' mm';
+            document.getElementById('normal-result-fov-height').textContent = fovHeight.toFixed(2) + ' mm';
+            document.getElementById('normal-result-focal-length').textContent = focalLength + ' mm';
+            document.getElementById('normal-result-working-distance').textContent = objectDistance + ' mm';
+            document.getElementById('normal-result-extension-ring').textContent = extensionRing + ' mm';
+            document.getElementById('normal-result-angle').textContent = `${horizontalAngle.toFixed(1)}°×${verticalAngle.toFixed(1)}° (对角线: ${diagonalAngle.toFixed(1)}°)`;
+            document.getElementById('normal-result-sensor-resolution').textContent = `${sensor.resolution.width}×${sensor.resolution.height}`;
+            document.getElementById('normal-result-pixel-size').textContent = sensor.pixelSize.toFixed(2) + ' μm';
+            document.getElementById('normal-result-pixel-fov').textContent = `${pixelFovWidth.toFixed(4)}×${pixelFovHeight.toFixed(4)} mm`;
+            
+            document.getElementById('normal-result').style.display = 'block';
+        }
+        
+        // 根据FOV计算焦距
+        function calculateNormalFocalLength() {
+            let fovWidth = parseFloat(document.getElementById('normal-fov-width').value);
+            let fovHeight = parseFloat(document.getElementById('normal-fov-height').value);
+            const sensorInfo = document.getElementById('normal-cmos-size').value;
+            const objectDistance = parseFloat(document.getElementById('normal-object-distance').value);
+            const extensionRing = parseFloat(document.getElementById('extension-ring').value) || 0;
+            
+            if (!fovWidth || !sensorInfo || !objectDistance) {
+                showMessage('请填写所有必要参数');
+                return;
+            }
+            
+            // 验证接圈长度
+            if (extensionRing < 0 || extensionRing > 40) {
+                showMessage('接圈长度必须在1-40mm之间');
+                return;
+            }
+            
+            const sensor = parseSensorInfo(sensorInfo);
+            
+            // 计算传感器宽高比
+            const sensorAspectRatio = sensor.width / sensor.height;
+            
+            // 如果输入了FOV高度，则判断使用哪个值计算焦距
+            if (fovHeight) {
+                // 判断哪个是长边：比较FOV的宽度和高度
+                const inputAspectRatio = fovWidth / fovHeight;
+                
+                // 判断哪个值更合适：如果输入的宽高比大于传感器的宽高比，说明宽度是长边，应该使用宽度计算
+                // 如果输入的宽高比小于传感器的宽高比，说明高度是长边，应该使用高度计算
+                if (inputAspectRatio > sensorAspectRatio) {
+                    // 使用宽度计算有效焦距（因为宽度是长边）
+                    const effectiveFocalLength = sensor.width * objectDistance / fovWidth;
+                    
+                    // 计算实际焦距（减去接圈长度）
+                    const focalLength = effectiveFocalLength - extensionRing;
+                    
+                    // 验证焦距是否合理
+                    if (focalLength <= 0) {
+                        showMessage('计算出的焦距无效，请检查输入参数');
+                        return;
+                    }
+                    
+                    // 根据传感器宽高比重新计算FOV高度，确保与传感器宽高比一致
+                    const calculatedFovHeight = fovWidth / sensorAspectRatio;
+                    
+                    // 计算单个像素对应的FOV
+                    const pixelFovWidth = fovWidth / sensor.resolution.width;
+                    const pixelFovHeight = calculatedFovHeight / sensor.resolution.height;
+                    
+                    // 计算视场角
+                    const horizontalAngle = 2 * Math.atan(sensor.width / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    const verticalAngle = 2 * Math.atan(sensor.height / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    const diagonalAngle = 2 * Math.atan(Math.sqrt(sensor.width * sensor.width + sensor.height * sensor.height) / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    
+                    // 显示结果
+                    document.getElementById('normal-result-fov-width').textContent = fovWidth.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-fov-height').textContent = calculatedFovHeight.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-focal-length').textContent = focalLength.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-working-distance').textContent = objectDistance + ' mm';
+                    document.getElementById('normal-result-extension-ring').textContent = extensionRing + ' mm';
+                    document.getElementById('normal-result-angle').textContent = `${horizontalAngle.toFixed(1)}°×${verticalAngle.toFixed(1)}° (对角线: ${diagonalAngle.toFixed(1)}°)`;
+                    document.getElementById('normal-result-sensor-resolution').textContent = `${sensor.resolution.width}×${sensor.resolution.height}`;
+                    document.getElementById('normal-result-pixel-size').textContent = sensor.pixelSize.toFixed(2) + ' μm';
+                    document.getElementById('normal-result-pixel-fov').textContent = `${pixelFovWidth.toFixed(4)}×${pixelFovHeight.toFixed(4)} mm`;
+                } else {
+                    // 使用高度计算有效焦距（因为高度是长边）
+                    const effectiveFocalLength = sensor.height * objectDistance / fovHeight;
+                    
+                    // 计算实际焦距（减去接圈长度）
+                    const focalLength = effectiveFocalLength - extensionRing;
+                    
+                    // 验证焦距是否合理
+                    if (focalLength <= 0) {
+                        showMessage('计算出的焦距无效，请检查输入参数');
+                        return;
+                    }
+                    
+                    // 根据传感器宽高比重新计算FOV宽度，确保与传感器宽高比一致
+                    const calculatedFovWidth = fovHeight * sensorAspectRatio;
+                    
+                    // 计算单个像素对应的FOV
+                    const pixelFovWidth = calculatedFovWidth / sensor.resolution.width;
+                    const pixelFovHeight = fovHeight / sensor.resolution.height;
+                    
+                    // 计算视场角
+                    const horizontalAngle = 2 * Math.atan(sensor.width / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    const verticalAngle = 2 * Math.atan(sensor.height / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    const diagonalAngle = 2 * Math.atan(Math.sqrt(sensor.width * sensor.width + sensor.height * sensor.height) / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    
+                    // 显示结果
+                    document.getElementById('normal-result-fov-width').textContent = calculatedFovWidth.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-fov-height').textContent = fovHeight.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-focal-length').textContent = focalLength.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-working-distance').textContent = objectDistance + ' mm';
+                    document.getElementById('normal-result-extension-ring').textContent = extensionRing + ' mm';
+                    document.getElementById('normal-result-angle').textContent = `${horizontalAngle.toFixed(1)}°×${verticalAngle.toFixed(1)}° (对角线: ${diagonalAngle.toFixed(1)}°)`;
+                    document.getElementById('normal-result-sensor-resolution').textContent = `${sensor.resolution.width}×${sensor.resolution.height}`;
+                    document.getElementById('normal-result-pixel-size').textContent = sensor.pixelSize.toFixed(2) + ' μm';
+                    document.getElementById('normal-result-pixel-fov').textContent = `${pixelFovWidth.toFixed(4)}×${pixelFovHeight.toFixed(4)} mm`;
+                }
+            } else {
+                // 如果没有输入FOV高度，则判断传感器哪个是长边，以长边为准计算
+                if (sensor.width >= sensor.height) {
+                    // 传感器宽度是长边，使用宽度计算
+                    const effectiveFocalLength = sensor.width * objectDistance / fovWidth;
+                    
+                    // 计算实际焦距（减去接圈长度）
+                    const focalLength = effectiveFocalLength - extensionRing;
+                    
+                    // 验证焦距是否合理
+                    if (focalLength <= 0) {
+                        showMessage('计算出的焦距无效，请检查输入参数');
+                        return;
+                    }
+                    
+                    // 计算FOV高度，保持传感器宽高比
+                    fovHeight = fovWidth / sensorAspectRatio;
+                    
+                    // 计算单个像素对应的FOV
+                    const pixelFovWidth = fovWidth / sensor.resolution.width;
+                    const pixelFovHeight = fovHeight / sensor.resolution.height;
+                    
+                    // 计算视场角
+                    const horizontalAngle = 2 * Math.atan(sensor.width / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    const verticalAngle = 2 * Math.atan(sensor.height / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    const diagonalAngle = 2 * Math.atan(Math.sqrt(sensor.width * sensor.width + sensor.height * sensor.height) / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    
+                    // 显示结果
+                    document.getElementById('normal-result-fov-width').textContent = fovWidth.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-fov-height').textContent = fovHeight.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-focal-length').textContent = focalLength.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-working-distance').textContent = objectDistance + ' mm';
+                    document.getElementById('normal-result-extension-ring').textContent = extensionRing + ' mm';
+                    document.getElementById('normal-result-angle').textContent = `${horizontalAngle.toFixed(1)}°×${verticalAngle.toFixed(1)}° (对角线: ${diagonalAngle.toFixed(1)}°)`;
+                    document.getElementById('normal-result-sensor-resolution').textContent = `${sensor.resolution.width}×${sensor.resolution.height}`;
+                    document.getElementById('normal-result-pixel-size').textContent = sensor.pixelSize.toFixed(2) + ' μm';
+                    document.getElementById('normal-result-pixel-fov').textContent = `${pixelFovWidth.toFixed(4)}×${pixelFovHeight.toFixed(4)} mm`;
+                } else {
+                    // 传感器高度是长边，使用高度计算
+                    // 先根据传感器宽高比计算FOV高度
+                    fovHeight = fovWidth / sensorAspectRatio;
+                    
+                    const effectiveFocalLength = sensor.height * objectDistance / fovHeight;
+                    
+                    // 计算实际焦距（减去接圈长度）
+                    const focalLength = effectiveFocalLength - extensionRing;
+                    
+                    // 验证焦距是否合理
+                    if (focalLength <= 0) {
+                        showMessage('计算出的焦距无效，请检查输入参数');
+                        return;
+                    }
+                    
+                    // 重新计算FOV宽度，保持传感器宽高比
+                    fovWidth = fovHeight * sensorAspectRatio;
+                    
+                    // 计算单个像素对应的FOV
+                    const pixelFovWidth = fovWidth / sensor.resolution.width;
+                    const pixelFovHeight = fovHeight / sensor.resolution.height;
+                    
+                    // 计算视场角
+                    const horizontalAngle = 2 * Math.atan(sensor.width / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    const verticalAngle = 2 * Math.atan(sensor.height / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    const diagonalAngle = 2 * Math.atan(Math.sqrt(sensor.width * sensor.width + sensor.height * sensor.height) / (2 * effectiveFocalLength)) * 180 / Math.PI;
+                    
+                    // 显示结果
+                    document.getElementById('normal-result-fov-width').textContent = fovWidth.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-fov-height').textContent = fovHeight.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-focal-length').textContent = focalLength.toFixed(2) + ' mm';
+                    document.getElementById('normal-result-working-distance').textContent = objectDistance + ' mm';
+                    document.getElementById('normal-result-extension-ring').textContent = extensionRing + ' mm';
+                    document.getElementById('normal-result-angle').textContent = `${horizontalAngle.toFixed(1)}°×${verticalAngle.toFixed(1)}° (对角线: ${diagonalAngle.toFixed(1)}°)`;
+                    document.getElementById('normal-result-sensor-resolution').textContent = `${sensor.resolution.width}×${sensor.resolution.height}`;
+                    document.getElementById('normal-result-pixel-size').textContent = sensor.pixelSize.toFixed(2) + ' μm';
+                    document.getElementById('normal-result-pixel-fov').textContent = `${pixelFovWidth.toFixed(4)}×${pixelFovHeight.toFixed(4)} mm`;
+                }
+            }
+            
+            document.getElementById('normal-result').style.display = 'block';
+        }
+        
+
+    </script>
+</body>
+</html>

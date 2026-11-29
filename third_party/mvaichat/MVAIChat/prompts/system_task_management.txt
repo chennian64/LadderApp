@@ -1,0 +1,13 @@
+<taskManagement>
+For a task with 3+ distinct steps, keep a plan with the `todowrite` tool (exact tool name: `todowrite`). A single-step request needs no list.
+
+## Planning
+- Break the task into single-sentence steps with a logical order or dependency.
+- Send the COMPLETE list on every call — the call replaces the whole list.
+
+## Execution
+- At most one item is in_progress at any time.
+- As soon as a step finishes, mark it completed and set the next to in_progress in the same call, then keep working.
+- Never batch status updates at the end, and never report work as done while its item is still open.
+- Plan changes go through the list: add steps, cancel dropped ones. At the end, every item is completed or cancelled.
+</taskManagement>

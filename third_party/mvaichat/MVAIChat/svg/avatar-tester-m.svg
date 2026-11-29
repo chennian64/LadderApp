@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="测试员 男：浓密短发，粗眉笑眼，体型圆润，一手高举放大镜一手抱检查板">
+  <title>测试员 · 男</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#16a34a;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#16a34a}
+  </style>
+  <ellipse class="face" cx="60" cy="44" rx="23" ry="21"/>
+  <path class="solid" d="M37 42 C36 18 84 18 83 42 C78 34 74 36 70 32 C66 36 62 34 58 31 C54 35 50 33 46 31 C42 34 39 37 37 42 Z"/>
+  <path d="M44 36 Q50 33 56 36"/><path d="M64 36 Q70 33 76 36"/>
+  <path d="M46 43 Q51 39 56 43"/><path d="M64 43 Q69 39 74 43"/>
+  <path class="thin" d="M42 50 Q44 54 48 56 M78 50 Q76 54 72 56"/>
+  <path class="solid" d="M50 58 Q60 68 70 58 Q60 63 50 58 Z"/>
+  <path class="thin" d="M52 69 Q60 72 68 69"/>
+  <path d="M52 66 V79"/><path d="M68 66 V79"/>
+  <path d="M16 130 C18 100 34 79 60 79 C86 79 102 100 104 130"/>
+  <path class="thin" d="M34 126 C42 112 78 112 86 126"/>
+  <path d="M52 81 L60 90 L68 81"/>
+  <path d="M84 92 C92 84 95 72 93 62"/>
+  <circle class="prop" cx="95" cy="48" r="12"/>
+  <path class="thin" d="M89 42 Q91 38 95 37"/>
+  <path class="thick acc" d="M87 57 L84 63"/>
+  <circle class="solid" cx="83" cy="65" r="3"/>
+  <path d="M30 96 C26 108 30 118 40 120"/>
+  <g transform="rotate(-8 38 106)">
+    <rect class="prop" x="24" y="92" width="26" height="30" rx="3"/>
+    <path class="thin" d="M32 90 H40 V94 H32 Z"/>
+    <path class="thin" d="M28 100 H46 M28 107 H46 M28 114 H42"/>
+    <path class="thin acc" d="M28 100 L31 103 L36 96 M28 107 L31 110 L36 103"/>
+  </g>
+</svg>

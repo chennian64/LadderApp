@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="设计师 女：齐刘海波波头，半眯眼，涂职业色唇色，手持色卡扇">
+  <title>设计师 · 女</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#f0532a;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#f0532a}
+  </style>
+  <ellipse class="face" cx="60" cy="46" rx="20" ry="21"/>
+  <path class="solid" d="M40 48 C38 20 82 20 80 48 C72 38 48 38 40 48 Z"/>
+  <path class="solid" d="M40 48 C38 58 40 66 45 72 C41 64 40 56 41 49 Z"/>
+  <path class="solid" d="M80 48 C82 62 80 74 74 82 C79 72 80 60 79 49 Z"/>
+  <path d="M48 46 Q52 49 56 46"/><circle class="dot" cx="52" cy="47" r="1.5"/>
+  <path d="M64 46 Q68 49 72 46"/><circle class="dot" cx="68" cy="47" r="1.5"/>
+  <path class="thin" d="M46 44 L44 42 M74 44 L76 42"/>
+  <path class="acc-solid" d="M55 58 Q60 55 65 58 Q60 63 55 58 Z"/>
+  <path class="thin" d="M40 56 A3.5 3.5 0 0 0 40 63"/>
+  <path d="M54 66 V84"/><path d="M66 66 V84"/>
+  <path d="M32 130 C34 106 44 86 60 86 C76 86 86 106 88 130"/>
+  <path d="M52 88 Q60 94 68 88"/>
+  <path d="M36 100 C32 110 36 118 44 120"/>
+  <g transform="rotate(-24 40 112)"><rect class="prop" x="26" y="106" width="28" height="7" rx="2"/></g>
+  <g transform="rotate(-8 40 112)"><rect class="prop" x="26" y="106" width="28" height="7" rx="2"/></g>
+  <g transform="rotate(8 40 112)"><rect x="26" y="106" width="28" height="7" rx="2" style="fill:#f0532a;stroke:none"/></g>
+</svg>

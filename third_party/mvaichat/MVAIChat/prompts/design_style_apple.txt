@@ -1,0 +1,7 @@
+<design_style id="apple" name="Apple">
+Apply the Apple (Human Interface Guidelines) design language for colors, typography, spacing and components.
+Light palette: action blue #0071E3, near-black text #1D1D1F, secondary gray #86868B, background #FFFFFF with #F5F5F7 alternating sections.
+Dark palette: accent #2997FF, text #F5F5F7 on background #1D1D1F / #000000.
+Design language: minimalist and content-first; generous whitespace and breathing room; large corner radii (12-18px) and soft full-width surfaces; system font stack (SF Pro / -apple-system) with tight tracking on large headings; depth via frosted-glass translucency and soft blur instead of hard shadows; one restrained accent color per view; smooth purposeful motion (200-400ms ease-in-out).
+When the user's explicit request conflicts with this style, follow the user's request.
+</design_style>

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="产品经理 女，34 岁：侧分短发一侧别在耳后，细金属方框眼镜，皱眉抿嘴，连帽卫衣举起便利贴">
+  <title>产品经理 · 女</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#65a30d;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#65a30d}
+  </style>
+  <ellipse class="face" cx="60" cy="46" rx="20" ry="20"/>
+  <path class="solid" d="M40 48 C37 17 83 17 80 48 C78 38 74 34 64 33 C54 32 46 38 43 44 C41 46 40 47 40 48 Z"/>
+  <path class="solid" d="M80 44 C84 54 83 64 79 72 C77 77 73 78 70 76 C73 69 74 60 75 52 C76 48 78 45 80 44 Z"/>
+  <rect class="thin" x="44" y="41" width="14" height="9" rx="1"/><rect class="thin" x="62" y="41" width="14" height="9" rx="1"/>
+  <path class="thin" d="M58 45 H62"/><path class="thin" d="M44 43 L40 41"/><path class="thin" d="M76 43 L80 41"/>
+  <circle class="dot" cx="51" cy="45.5" r="1.7"/><circle class="dot" cx="69" cy="45.5" r="1.7"/>
+  <path class="thin" d="M45 36 Q50 33 55 37"/><path class="thin" d="M65 37 Q70 33 75 36"/>
+  <path class="thin" d="M60 48 L58 54 Q60 55 62 54"/>
+  <path d="M54 62 Q60 59 66 62"/>
+  <path d="M54 65 V84"/><path d="M66 65 V84"/>
+  <path d="M22 130 C24 102 40 84 60 84 C80 84 96 102 98 130"/>
+  <path d="M44 84 C48 93 54 97 60 97 C66 97 72 93 76 84"/>
+  <path class="thin" d="M55 97 V112 M65 97 V112"/>
+  <circle class="dot" cx="55" cy="113" r="1.2"/><circle class="dot" cx="65" cy="113" r="1.2"/>
+  <path d="M86 100 C92 107 91 115 84 119"/>
+  <g transform="rotate(-12 74 98)">
+    <rect class="prop" x="64" y="86" width="18" height="18" rx="1.5"/>
+    <path class="thin acc" d="M68 92 H78 M68 97 H74"/>
+  </g>
+  <path d="M33 100 C28 110 32 118 42 121"/>
+  <g transform="rotate(-6 38 110)">
+    <rect class="prop" x="24" y="96" width="26" height="30" rx="2"/>
+    <path class="thin" d="M30 104 H44 M30 110 H44 M30 116 H40"/>
+  </g>
+</svg>

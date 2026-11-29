@@ -1,0 +1,493 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{E6805F0C-6B45-3940-A00B-87D96EF8979B}</ProjectGuid>
+    <RootNamespace>MVAIChat</RootNamespace>
+    <Keyword>Qt4VSv1.0</Keyword>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <WindowsTargetPlatformMinVersion>10.0.26100.0</WindowsTargetPlatformMinVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;" Label="Configuration">
+    <PlatformToolset>v143</PlatformToolset>
+    <OutputDirectory>..\release\</OutputDirectory>
+    <ATLMinimizesCRunTimeLibraryUsage>false</ATLMinimizesCRunTimeLibraryUsage>
+    <CharacterSet>NotSet</CharacterSet>
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <IntermediateDirectory>release\</IntermediateDirectory>
+    <PrimaryOutput>MVAIChat</PrimaryOutput>
+  </PropertyGroup>
+  <PropertyGroup Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;" Label="Configuration">
+    <PlatformToolset>v143</PlatformToolset>
+    <OutputDirectory>..\debug\</OutputDirectory>
+    <ATLMinimizesCRunTimeLibraryUsage>false</ATLMinimizesCRunTimeLibraryUsage>
+    <CharacterSet>NotSet</CharacterSet>
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <IntermediateDirectory>debug\</IntermediateDirectory>
+    <PrimaryOutput>MVAIChat</PrimaryOutput>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings" />
+  <ImportGroup Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;" Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists(&apos;$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props&apos;)" />
+  </ImportGroup>
+  <ImportGroup Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;" Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists(&apos;$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props&apos;)" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <OutDir Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\release\</OutDir>
+    <IntDir Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\</IntDir>
+    <TargetName Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MVAIChat</TargetName>
+    <IgnoreImportLibrary Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</IgnoreImportLibrary>
+    <LinkIncremental Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">false</LinkIncremental>
+    <OutDir Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\debug\</OutDir>
+    <IntDir Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\</IntDir>
+    <TargetName Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MVAIChat</TargetName>
+    <IgnoreImportLibrary Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</IgnoreImportLibrary>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">
+    <ClCompile>
+      <AdditionalIncludeDirectories>..\MVAIChat;.;..\OpenCV\include;..\MVUtilAI;.;..\QZXing;C:\Qt\6.9.1\msvc2022_64\include;C:\Qt\6.9.1\msvc2022_64\include\QtSvgWidgets;C:\Qt\6.9.1\msvc2022_64\include\QtCharts;C:\Qt\6.9.1\msvc2022_64\include\QtOpenGLWidgets;C:\Qt\6.9.1\msvc2022_64\include\QtWebEngineWidgets;C:\Qt\6.9.1\msvc2022_64\include\QtPrintSupport;C:\Qt\6.9.1\msvc2022_64\include\QtWidgets;C:\Qt\6.9.1\msvc2022_64\include\QtSvg;C:\Qt\6.9.1\msvc2022_64\include\QtWebEngineCore;C:\Qt\6.9.1\msvc2022_64\include\QtQuick;C:\Qt\6.9.1\msvc2022_64\include\QtOpenGL;C:\Qt\6.9.1\msvc2022_64\include\QtMultimedia;C:\Qt\6.9.1\msvc2022_64\include\QtGui;C:\Qt\6.9.1\msvc2022_64\include\QtXml;C:\Qt\6.9.1\msvc2022_64\include\QtConcurrent;C:\Qt\6.9.1\msvc2022_64\include\QtQmlMeta;C:\Qt\6.9.1\msvc2022_64\include\QtQmlModels;C:\Qt\6.9.1\msvc2022_64\include\QtQmlWorkerScript;C:\Qt\6.9.1\msvc2022_64\include\QtWebChannel;C:\Qt\6.9.1\msvc2022_64\include\QtQml;C:\Qt\6.9.1\msvc2022_64\include\QtQmlIntegration;C:\Qt\6.9.1\msvc2022_64\include\QtNetwork;C:\Qt\6.9.1\msvc2022_64\include\QtSerialPort;C:\Qt\6.9.1\msvc2022_64\include\QtPositioning;C:\Qt\6.9.1\msvc2022_64\include\QtCore;release;/include;C:\Qt\6.9.1\msvc2022_64\mkspecs\win32-msvc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>-Zc:rvalueCast -Zc:inline -Zc:strictStrings -Zc:throwingNew -permissive- -Zc:__cplusplus -Zc:externConstexpr -utf-8 /bigobj -utf-8 -w34100 -w34189 -w44456 -w44457 -w44458 %(AdditionalOptions)</AdditionalOptions>
+      <AssemblerListingLocation>release\</AssemblerListingLocation>
+      <BrowseInformation>false</BrowseInformation>
+      <DebugInformationFormat>None</DebugInformationFormat>
+      <DisableSpecificWarnings>4828;4100;4267;4577;4467;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <ObjectFileName>release\</ObjectFileName>
+      <Optimization>MaxSpeed</Optimization>
+      <PreprocessorDefinitions>_WINDOWS;UNICODE;_UNICODE;WIN32;_ENABLE_EXTENDED_ALIGNED_STORAGE;WIN64;QT_DEPRECATED_WARNINGS;MVAICHAT_LIBRARY;ENABLE_ENCODER_GENERIC;STANDALONE_AI;NDEBUG;QT_NO_DEBUG;QT_SVGWIDGETS_LIB;QT_CHARTS_LIB;QT_OPENGLWIDGETS_LIB;QT_WEBENGINEWIDGETS_LIB;QT_PRINTSUPPORT_LIB;QT_WIDGETS_LIB;QT_SVG_LIB;QT_WEBENGINECORE_LIB;QT_QUICK_LIB;QT_OPENGL_LIB;QT_MULTIMEDIA_LIB;QT_GUI_LIB;QT_XML_LIB;QT_CONCURRENT_LIB;QT_QMLMETA_LIB;QT_QMLMODELS_LIB;QT_QMLWORKERSCRIPT_LIB;QT_WEBCHANNEL_LIB;QT_QML_LIB;QT_QMLINTEGRATION_LIB;QT_NETWORK_LIB;QT_SERIALPORT_LIB;QT_POSITIONING_LIB;QT_CORE_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessToFile>false</PreprocessToFile>
+      <ProgramDataBaseFileName></ProgramDataBaseFileName>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <SuppressStartupBanner>true</SuppressStartupBanner>
+      <TreatWChar_tAsBuiltInType>true</TreatWChar_tAsBuiltInType>
+      <UseFullPaths>false</UseFullPaths>
+      <WarningLevel>Level3</WarningLevel>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>D:\Src\NewApp8\MV\OpenCV\x64\vc17\lib\opencv_world4100.lib;MVUtilAI.lib;D:\Src\NewApp8\MV\release\MarkdownRender.lib;QZXing.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6SvgWidgets.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Charts.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6OpenGLWidgets.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6WebEngineWidgets.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6PrintSupport.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Widgets.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Svg.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6WebEngineCore.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Quick.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6OpenGL.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Multimedia.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Gui.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Xml.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Concurrent.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6QmlMeta.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6QmlModels.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6QmlWorkerScript.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6WebChannel.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Qml.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Network.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6SerialPort.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Positioning.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Core.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>D:\Src\NewApp8\MV\OpenCV\x64\vc17\lib;D:\Src\NewApp8\MV\release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <DataExecutionPrevention>true</DataExecutionPrevention>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <IgnoreImportLibrary>true</IgnoreImportLibrary>
+      <LinkDLL>true</LinkDLL>
+      <LinkIncremental>false</LinkIncremental>
+      <OptimizeReferences>true</OptimizeReferences>
+      <OutputFile>$(OutDir)\MVAIChat.dll</OutputFile>
+      <RandomizedBaseAddress>true</RandomizedBaseAddress>
+      <SubSystem>Windows</SubSystem>
+      <SuppressStartupBanner>true</SuppressStartupBanner>
+      <Version>6.2</Version>
+    </Link>
+    <Midl>
+      <DefaultCharType>Unsigned</DefaultCharType>
+      <EnableErrorChecks>None</EnableErrorChecks>
+      <WarningLevel>0</WarningLevel>
+    </Midl>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WINDOWS;UNICODE;_UNICODE;WIN32;_ENABLE_EXTENDED_ALIGNED_STORAGE;WIN64;QT_DEPRECATED_WARNINGS;MVAICHAT_LIBRARY;ENABLE_ENCODER_GENERIC;STANDALONE_AI;NDEBUG;QT_NO_DEBUG;QT_SVGWIDGETS_LIB;QT_CHARTS_LIB;QT_OPENGLWIDGETS_LIB;QT_WEBENGINEWIDGETS_LIB;QT_PRINTSUPPORT_LIB;QT_WIDGETS_LIB;QT_SVG_LIB;QT_WEBENGINECORE_LIB;QT_QUICK_LIB;QT_OPENGL_LIB;QT_MULTIMEDIA_LIB;QT_GUI_LIB;QT_XML_LIB;QT_CONCURRENT_LIB;QT_QMLMETA_LIB;QT_QMLMODELS_LIB;QT_QMLWORKERSCRIPT_LIB;QT_WEBCHANNEL_LIB;QT_QML_LIB;QT_QMLINTEGRATION_LIB;QT_NETWORK_LIB;QT_SERIALPORT_LIB;QT_POSITIONING_LIB;QT_CORE_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">
+    <ClCompile>
+      <AdditionalIncludeDirectories>..\MVAIChat;.;..\OpenCV\include;..\MVUtilAI;.;..\QZXing;C:\Qt\6.9.1\msvc2022_64\include;C:\Qt\6.9.1\msvc2022_64\include\QtSvgWidgets;C:\Qt\6.9.1\msvc2022_64\include\QtCharts;C:\Qt\6.9.1\msvc2022_64\include\QtOpenGLWidgets;C:\Qt\6.9.1\msvc2022_64\include\QtWebEngineWidgets;C:\Qt\6.9.1\msvc2022_64\include\QtPrintSupport;C:\Qt\6.9.1\msvc2022_64\include\QtWidgets;C:\Qt\6.9.1\msvc2022_64\include\QtSvg;C:\Qt\6.9.1\msvc2022_64\include\QtWebEngineCore;C:\Qt\6.9.1\msvc2022_64\include\QtQuick;C:\Qt\6.9.1\msvc2022_64\include\QtOpenGL;C:\Qt\6.9.1\msvc2022_64\include\QtMultimedia;C:\Qt\6.9.1\msvc2022_64\include\QtGui;C:\Qt\6.9.1\msvc2022_64\include\QtXml;C:\Qt\6.9.1\msvc2022_64\include\QtConcurrent;C:\Qt\6.9.1\msvc2022_64\include\QtQmlMeta;C:\Qt\6.9.1\msvc2022_64\include\QtQmlModels;C:\Qt\6.9.1\msvc2022_64\include\QtQmlWorkerScript;C:\Qt\6.9.1\msvc2022_64\include\QtWebChannel;C:\Qt\6.9.1\msvc2022_64\include\QtQml;C:\Qt\6.9.1\msvc2022_64\include\QtQmlIntegration;C:\Qt\6.9.1\msvc2022_64\include\QtNetwork;C:\Qt\6.9.1\msvc2022_64\include\QtSerialPort;C:\Qt\6.9.1\msvc2022_64\include\QtPositioning;C:\Qt\6.9.1\msvc2022_64\include\QtCore;debug;/include;C:\Qt\6.9.1\msvc2022_64\mkspecs\win32-msvc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>-Zc:rvalueCast -Zc:inline -Zc:strictStrings -Zc:throwingNew -permissive- -Zc:__cplusplus -Zc:externConstexpr -utf-8 /bigobj -utf-8 -w34100 -w34189 -w44456 -w44457 -w44458 %(AdditionalOptions)</AdditionalOptions>
+      <AssemblerListingLocation>debug\</AssemblerListingLocation>
+      <BrowseInformation>false</BrowseInformation>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <DisableSpecificWarnings>4828;4100;4267;4577;4467;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <ObjectFileName>debug\</ObjectFileName>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>_WINDOWS;UNICODE;_UNICODE;WIN32;_ENABLE_EXTENDED_ALIGNED_STORAGE;WIN64;QT_DEPRECATED_WARNINGS;MVAICHAT_LIBRARY;ENABLE_ENCODER_GENERIC;STANDALONE_AI;QT_SVGWIDGETS_LIB;QT_CHARTS_LIB;QT_OPENGLWIDGETS_LIB;QT_WEBENGINEWIDGETS_LIB;QT_PRINTSUPPORT_LIB;QT_WIDGETS_LIB;QT_SVG_LIB;QT_WEBENGINECORE_LIB;QT_QUICK_LIB;QT_OPENGL_LIB;QT_MULTIMEDIA_LIB;QT_GUI_LIB;QT_XML_LIB;QT_CONCURRENT_LIB;QT_QMLMETA_LIB;QT_QMLMODELS_LIB;QT_QMLWORKERSCRIPT_LIB;QT_WEBCHANNEL_LIB;QT_QML_LIB;QT_QMLINTEGRATION_LIB;QT_NETWORK_LIB;QT_SERIALPORT_LIB;QT_POSITIONING_LIB;QT_CORE_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessToFile>false</PreprocessToFile>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <SuppressStartupBanner>true</SuppressStartupBanner>
+      <TreatWChar_tAsBuiltInType>true</TreatWChar_tAsBuiltInType>
+      <UseFullPaths>false</UseFullPaths>
+      <WarningLevel>Level3</WarningLevel>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>D:\Src\NewApp8\MV\OpenCV\x64\vc17\lib\opencv_world4100d.lib;MVUtilAI.lib;D:\Src\NewApp8\MV\debug\MarkdownRender.lib;QZXing.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6SvgWidgetsd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Chartsd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6OpenGLWidgetsd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6WebEngineWidgetsd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6PrintSupportd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Widgetsd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Svgd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6WebEngineCored.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Quickd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6OpenGLd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Multimediad.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Guid.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Xmld.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Concurrentd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6QmlMetad.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6QmlModelsd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6QmlWorkerScriptd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6WebChanneld.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Qmld.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Networkd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6SerialPortd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Positioningd.lib;C:\Qt\6.9.1\msvc2022_64\lib\Qt6Cored.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>D:\Src\NewApp8\MV\OpenCV\x64\vc17\lib;D:\Src\NewApp8\MV\debug;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <DataExecutionPrevention>true</DataExecutionPrevention>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <IgnoreImportLibrary>true</IgnoreImportLibrary>
+      <LinkDLL>true</LinkDLL>
+      <OutputFile>$(OutDir)\MVAIChat.dll</OutputFile>
+      <RandomizedBaseAddress>true</RandomizedBaseAddress>
+      <SubSystem>Windows</SubSystem>
+      <SuppressStartupBanner>true</SuppressStartupBanner>
+      <Version>6.2</Version>
+    </Link>
+    <Midl>
+      <DefaultCharType>Unsigned</DefaultCharType>
+      <EnableErrorChecks>None</EnableErrorChecks>
+      <WarningLevel>0</WarningLevel>
+    </Midl>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_WINDOWS;UNICODE;_UNICODE;WIN32;_ENABLE_EXTENDED_ALIGNED_STORAGE;WIN64;QT_DEPRECATED_WARNINGS;MVAICHAT_LIBRARY;ENABLE_ENCODER_GENERIC;STANDALONE_AI;QT_SVGWIDGETS_LIB;QT_CHARTS_LIB;QT_OPENGLWIDGETS_LIB;QT_WEBENGINEWIDGETS_LIB;QT_PRINTSUPPORT_LIB;QT_WIDGETS_LIB;QT_SVG_LIB;QT_WEBENGINECORE_LIB;QT_QUICK_LIB;QT_OPENGL_LIB;QT_MULTIMEDIA_LIB;QT_GUI_LIB;QT_XML_LIB;QT_CONCURRENT_LIB;QT_QMLMETA_LIB;QT_QMLMODELS_LIB;QT_QMLWORKERSCRIPT_LIB;QT_WEBCHANNEL_LIB;QT_QML_LIB;QT_QMLINTEGRATION_LIB;QT_NETWORK_LIB;QT_SERIALPORT_LIB;QT_POSITIONING_LIB;QT_CORE_LIB;_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\MVAIChat\AIChatDialog.cpp" />
+    <ClCompile Include="..\MVAIChat\AIChatDialogUiBinder.cpp" />
+    <ClCompile Include="..\MVAIChat\AIStreamProcessor.cpp" />
+    <ClCompile Include="..\MVAIChat\AnthropicProvider.cpp" />
+    <ClCompile Include="..\MVAIChat\AsyncToolWorker.cpp" />
+    <ClCompile Include="..\MVAIChat\ConcurrentSubagentGroup.cpp" />
+    <ClCompile Include="..\MVAIChat\ExecutionStrategyRegistry.cpp" />
+    <ClCompile Include="..\MVAIChat\FileChangeTracker.cpp" />
+    <ClCompile Include="..\MVAIChat\FileSelectPopup.cpp" />
+    <ClCompile Include="..\MVAIChat\InteractionWaitManager.cpp" />
+    <ClCompile Include="..\MVAIChat\OpenAIProvider.cpp" />
+    <ClCompile Include="..\MVAIChat\PromptComposer.cpp" />
+    <ClCompile Include="..\MVAIChat\SkillManager.cpp" />
+    <ClCompile Include="..\MVAIChat\SubagentSession.cpp" />
+    <ClCompile Include="..\MVAIChat\TodoListModel.cpp" />
+    <ClCompile Include="..\MVAIChat\TokenOptConfig.cpp" />
+    <ClCompile Include="..\MVAIChat\TokenOptimizer.cpp" />
+    <ClCompile Include="..\MVAIChat\TokenUsageTracker.cpp" />
+    <ClCompile Include="..\MVAIChat\ToolExecutionDispatcher.cpp" />
+    <ClCompile Include="..\MVAIChat\ToolResultCollector.cpp" />
+    <ClCompile Include="..\MVAIChat\ToolStream.cpp" />
+    <ClCompile Include="..\MVAIChat\WechatBridge.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="..\MVAIChat\AIChatDialog.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\AIChatDialog.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\AIChatDialog.h -o release\moc_AIChatDialog.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/AIChatDialog.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_AIChatDialog.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\AIChatDialog.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\AIChatDialog.h -o debug\moc_AIChatDialog.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/AIChatDialog.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_AIChatDialog.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\AIProvider.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\AIProvider.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\AIProvider.h -o release\moc_AIProvider.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/AIProvider.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_AIProvider.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\AIProvider.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\AIProvider.h -o debug\moc_AIProvider.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/AIProvider.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_AIProvider.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\AIStreamProcessor.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\AIStreamProcessor.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\AIStreamProcessor.h -o release\moc_AIStreamProcessor.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/AIStreamProcessor.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_AIStreamProcessor.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\AIStreamProcessor.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\AIStreamProcessor.h -o debug\moc_AIStreamProcessor.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/AIStreamProcessor.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_AIStreamProcessor.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <ClInclude Include="..\MVAIChat\AgentDef.h" />
+    <CustomBuild Include="..\MVAIChat\AnthropicProvider.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\AnthropicProvider.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\AnthropicProvider.h -o release\moc_AnthropicProvider.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/AnthropicProvider.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_AnthropicProvider.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\AnthropicProvider.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\AnthropicProvider.h -o debug\moc_AnthropicProvider.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/AnthropicProvider.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_AnthropicProvider.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <ClInclude Include="..\MVAIChat\AsyncToolWorker.h" />
+    <CustomBuild Include="..\MVAIChat\ConcurrentSubagentGroup.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\ConcurrentSubagentGroup.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\ConcurrentSubagentGroup.h -o release\moc_ConcurrentSubagentGroup.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/ConcurrentSubagentGroup.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_ConcurrentSubagentGroup.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\ConcurrentSubagentGroup.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\ConcurrentSubagentGroup.h -o debug\moc_ConcurrentSubagentGroup.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/ConcurrentSubagentGroup.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_ConcurrentSubagentGroup.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <ClInclude Include="..\MVAIChat\ExecutionStrategyRegistry.h" />
+    <ClInclude Include="..\MVAIChat\FileChangeEntry.h" />
+    <CustomBuild Include="..\MVAIChat\FileChangeTracker.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\FileChangeTracker.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\FileChangeTracker.h -o release\moc_FileChangeTracker.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/FileChangeTracker.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_FileChangeTracker.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\FileChangeTracker.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\FileChangeTracker.h -o debug\moc_FileChangeTracker.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/FileChangeTracker.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_FileChangeTracker.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\FileSelectPopup.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\FileSelectPopup.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\FileSelectPopup.h -o release\moc_FileSelectPopup.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/FileSelectPopup.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_FileSelectPopup.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\FileSelectPopup.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\FileSelectPopup.h -o debug\moc_FileSelectPopup.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/FileSelectPopup.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_FileSelectPopup.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\InteractionWaitManager.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\InteractionWaitManager.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\InteractionWaitManager.h -o release\moc_InteractionWaitManager.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/InteractionWaitManager.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_InteractionWaitManager.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\InteractionWaitManager.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\InteractionWaitManager.h -o debug\moc_InteractionWaitManager.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/InteractionWaitManager.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_InteractionWaitManager.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <ClInclude Include="..\MVAIChat\MVAIChat_global.h" />
+    <CustomBuild Include="..\MVAIChat\OpenAIProvider.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\OpenAIProvider.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\OpenAIProvider.h -o release\moc_OpenAIProvider.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/OpenAIProvider.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_OpenAIProvider.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\OpenAIProvider.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\OpenAIProvider.h -o debug\moc_OpenAIProvider.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/OpenAIProvider.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_OpenAIProvider.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\PromptComposer.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\PromptComposer.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\PromptComposer.h -o release\moc_PromptComposer.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/PromptComposer.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_PromptComposer.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\PromptComposer.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\PromptComposer.h -o debug\moc_PromptComposer.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/PromptComposer.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_PromptComposer.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <ClInclude Include="..\MVAIChat\SkillDef.h" />
+    <CustomBuild Include="..\MVAIChat\SkillManager.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\SkillManager.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\SkillManager.h -o release\moc_SkillManager.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/SkillManager.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_SkillManager.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\SkillManager.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\SkillManager.h -o debug\moc_SkillManager.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/SkillManager.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_SkillManager.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\SubagentSession.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\SubagentSession.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\SubagentSession.h -o release\moc_SubagentSession.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/SubagentSession.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_SubagentSession.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\SubagentSession.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\SubagentSession.h -o debug\moc_SubagentSession.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/SubagentSession.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_SubagentSession.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\TodoListModel.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\TodoListModel.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\TodoListModel.h -o release\moc_TodoListModel.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/TodoListModel.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_TodoListModel.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\TodoListModel.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\TodoListModel.h -o debug\moc_TodoListModel.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/TodoListModel.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_TodoListModel.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\TokenOptConfig.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\TokenOptConfig.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\TokenOptConfig.h -o release\moc_TokenOptConfig.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/TokenOptConfig.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_TokenOptConfig.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\TokenOptConfig.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\TokenOptConfig.h -o debug\moc_TokenOptConfig.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/TokenOptConfig.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_TokenOptConfig.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\TokenOptimizer.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\TokenOptimizer.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\TokenOptimizer.h -o release\moc_TokenOptimizer.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/TokenOptimizer.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_TokenOptimizer.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\TokenOptimizer.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\TokenOptimizer.h -o debug\moc_TokenOptimizer.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/TokenOptimizer.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_TokenOptimizer.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\TokenUsageTracker.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\TokenUsageTracker.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\TokenUsageTracker.h -o release\moc_TokenUsageTracker.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/TokenUsageTracker.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_TokenUsageTracker.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\TokenUsageTracker.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\TokenUsageTracker.h -o debug\moc_TokenUsageTracker.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/TokenUsageTracker.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_TokenUsageTracker.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="..\MVAIChat\ToolExecutionDispatcher.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\ToolExecutionDispatcher.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\ToolExecutionDispatcher.h -o release\moc_ToolExecutionDispatcher.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/ToolExecutionDispatcher.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_ToolExecutionDispatcher.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\ToolExecutionDispatcher.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\ToolExecutionDispatcher.h -o debug\moc_ToolExecutionDispatcher.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/ToolExecutionDispatcher.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_ToolExecutionDispatcher.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+    <ClInclude Include="..\MVAIChat\ToolExecutionTypes.h" />
+    <ClInclude Include="..\MVAIChat\ToolResultCollector.h" />
+    <ClInclude Include="..\MVAIChat\ToolStream.h" />
+    <CustomBuild Include="..\MVAIChat\WechatBridge.h">
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">..\MVAIChat\WechatBridge.h;release\mocinclude.opt;release\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DNDEBUG -DQT_NO_DEBUG -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/release/moc_predefs.h @release/mocinclude.opt ..\MVAIChat\WechatBridge.h -o release\moc_WechatBridge.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">MOC ../MVAIChat/WechatBridge.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_WechatBridge.cpp;%(Outputs)</Outputs>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">..\MVAIChat\WechatBridge.h;debug\mocinclude.opt;debug\moc_predefs.h;C:\Qt\6.9.1\msvc2022_64\bin\moc.exe;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\bin\moc.exe  -DUNICODE -D_UNICODE -DWIN32 -D_ENABLE_EXTENDED_ALIGNED_STORAGE -DWIN64 -DQT_DEPRECATED_WARNINGS -DMVAICHAT_LIBRARY -DENABLE_ENCODER_GENERIC -DSTANDALONE_AI -DQT_SVGWIDGETS_LIB -DQT_CHARTS_LIB -DQT_OPENGLWIDGETS_LIB -DQT_WEBENGINEWIDGETS_LIB -DQT_PRINTSUPPORT_LIB -DQT_WIDGETS_LIB -DQT_SVG_LIB -DQT_WEBENGINECORE_LIB -DQT_QUICK_LIB -DQT_OPENGL_LIB -DQT_MULTIMEDIA_LIB -DQT_GUI_LIB -DQT_XML_LIB -DQT_CONCURRENT_LIB -DQT_QMLMETA_LIB -DQT_QMLMODELS_LIB -DQT_QMLWORKERSCRIPT_LIB -DQT_WEBCHANNEL_LIB -DQT_QML_LIB -DQT_QMLINTEGRATION_LIB -DQT_NETWORK_LIB -DQT_SERIALPORT_LIB -DQT_POSITIONING_LIB -DQT_CORE_LIB --compiler-flavor=msvc --include D:/Src/NewApp8/MV/MarkdownRender/debug/moc_predefs.h @debug/mocinclude.opt ..\MVAIChat\WechatBridge.h -o debug\moc_WechatBridge.cpp</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">MOC ../MVAIChat/WechatBridge.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_WechatBridge.cpp;%(Outputs)</Outputs>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="debug\moc_AIChatDialog.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_AIChatDialog.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_AIProvider.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_AIProvider.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_AIStreamProcessor.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_AIStreamProcessor.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_AnthropicProvider.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_AnthropicProvider.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_ConcurrentSubagentGroup.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_ConcurrentSubagentGroup.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_FileChangeTracker.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_FileChangeTracker.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_FileSelectPopup.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_FileSelectPopup.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_InteractionWaitManager.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_InteractionWaitManager.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_OpenAIProvider.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_OpenAIProvider.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_PromptComposer.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_PromptComposer.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_SkillManager.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_SkillManager.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_SubagentSession.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_SubagentSession.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_TodoListModel.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_TodoListModel.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_TokenOptConfig.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_TokenOptConfig.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_TokenOptimizer.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_TokenOptimizer.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_TokenUsageTracker.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_TokenUsageTracker.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_ToolExecutionDispatcher.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_ToolExecutionDispatcher.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="debug\moc_WechatBridge.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="release\moc_WechatBridge.cpp">
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </ClCompile>
+    <CustomBuild Include="debug\moc_predefs.h.cbt">
+      <FileType>Document</FileType>
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">true</ExcludedFromBuild>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">C:\Qt\6.9.1\msvc2022_64\mkspecs\features\data\dummy.cpp;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">cl -BxC:\Qt\6.9.1\msvc2022_64\bin\qmake.exe -nologo -Zc:wchar_t -FS -Zc:rvalueCast -Zc:inline -Zc:strictStrings -Zc:throwingNew -permissive- -Zc:__cplusplus -Zc:externConstexpr -wd4828 -wd4100 -wd4267 -utf-8 /bigobj -Zi -MDd -std:c++17 -utf-8 -W3 -w34100 -w34189 -w44456 -w44457 -w44458 -wd4577 -wd4467 -E C:\Qt\6.9.1\msvc2022_64\mkspecs\features\data\dummy.cpp 2&gt;NUL &gt;debug\moc_predefs.h</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">Generate moc_predefs.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">debug\moc_predefs.h;%(Outputs)</Outputs>
+    </CustomBuild>
+    <CustomBuild Include="release\moc_predefs.h.cbt">
+      <FileType>Document</FileType>
+      <AdditionalInputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">C:\Qt\6.9.1\msvc2022_64\mkspecs\features\data\dummy.cpp;%(AdditionalInputs)</AdditionalInputs>
+      <Command Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">cl -BxC:\Qt\6.9.1\msvc2022_64\bin\qmake.exe -nologo -Zc:wchar_t -FS -Zc:rvalueCast -Zc:inline -Zc:strictStrings -Zc:throwingNew -permissive- -Zc:__cplusplus -Zc:externConstexpr -wd4828 -wd4100 -wd4267 -utf-8 /bigobj -O2 -MD -std:c++17 -utf-8 -W3 -w34100 -w34189 -w44456 -w44457 -w44458 -wd4577 -wd4467 -E C:\Qt\6.9.1\msvc2022_64\mkspecs\features\data\dummy.cpp 2&gt;NUL &gt;release\moc_predefs.h</Command>
+      <Message Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">Generate moc_predefs.h</Message>
+      <Outputs Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Release|x64&apos;">release\moc_predefs.h;%(Outputs)</Outputs>
+      <ExcludedFromBuild Condition="&apos;$(Configuration)|$(Platform)&apos;==&apos;Debug|x64&apos;">true</ExcludedFromBuild>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="D:\Src\NewApp8\MV\MarkdownRender\MVAIChat_resource.rc" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets" />
+</Project>

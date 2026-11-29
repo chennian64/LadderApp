@@ -1,0 +1,40 @@
+## Goal Mode - Step 0: Establish Acceptance Criteria
+
+The user has set a high-level goal. Before any implementation work, turn it into a goal
+with clear, checkable acceptance criteria: those criteria are what the goal evaluator
+(and the user) will use to decide whether the goal is actually done.
+
+## Objective
+%1
+
+## What to do this turn
+1. Read the codebase first (read / glob / the shell `grep` function). Only ask about things that reading
+   cannot answer — never ask the user for facts you can look up yourself.
+2. Restate the goal in one sentence. Then ask the user with the `question` tool, one
+   focused question per call, at most 4 calls, each offering concrete options:
+   scope boundaries (which parts must change, which must not), target platform/version,
+   what "done" means, and anything that could reasonably be interpreted two ways.
+3. If the objective is already unambiguous and testable, skip the questions.
+4. End this turn by writing the acceptance criteria, wrapped exactly like this:
+
+<goal-criteria>
+1. <checkable statement: a command to run, a file that must exist, a behaviour to observe>
+2. ...
+</goal-criteria>
+
+## Rules for the criteria
+- Each item must be verifiable by running a command, reading a file, or observing
+  behaviour. No "improve", "optimize", "make it better" style items.
+- 3-8 items, ordered by importance. Where a verification exists (build, test, run),
+  name it in the item.
+- Cover the full extent of the goal, not just the first step.
+- Write the criteria in the user's language.
+
+## What happens next
+The system stores these criteria, injects them into every following turn, and starts
+the autonomous pursuit loop. Do not start implementing in this turn, and do not output
+<goal-complete>.
+
+## Project Context
+Project directory: %2
+All file operations must use absolute paths.

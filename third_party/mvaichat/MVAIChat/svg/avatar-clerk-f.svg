@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="办公室文员 女：齐刘海丸子头，笑眼，戴工牌手持登记夹板">
+  <title>办公室文员 · 女</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#d97706;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#d97706}
+  </style>
+  <ellipse class="face" cx="60" cy="46" rx="21" ry="20"/>
+  <path class="solid" d="M39 46 C37 22 83 22 81 46 C74 34 66 38 60 38 C54 38 46 34 39 46 Z"/>
+  <circle class="solid" cx="60" cy="15" r="8"/>
+  <path class="solid" d="M39 46 C37 54 38 62 42 68 C39 60 39 52 40 47 Z"/>
+  <path class="solid" d="M81 46 C83 54 82 62 78 68 C81 60 81 52 80 47 Z"/>
+  <circle class="dot" cx="39" cy="53" r="1.5"/><circle class="dot" cx="81" cy="53" r="1.5"/>
+  <path d="M47 45 Q52 40 57 45"/><path d="M63 45 Q68 40 73 45"/>
+  <path class="thin" d="M43 52 Q45 54 48 54 M72 54 Q75 54 77 52"/>
+  <path class="solid" d="M53 56 Q60 64 67 56 Q60 59 53 56 Z"/>
+  <path d="M53 65 V82"/><path d="M67 65 V82"/>
+  <path d="M24 130 C26 104 40 82 60 82 C80 82 94 104 96 130"/>
+  <path d="M52 84 Q60 90 68 84"/>
+  <path d="M46 86 L60 98 L74 86"/>
+  <rect class="prop" x="53" y="96" width="14" height="10" rx="2"/>
+  <path class="thin" d="M56 100 H64 M56 103 H61"/>
+  <path d="M92 100 C94 112 88 120 78 121"/>
+  <g transform="rotate(8 78 106)">
+    <rect class="prop" x="66" y="92" width="24" height="30" rx="3"/>
+    <path class="thin" d="M74 90 H82 V94 H74 Z"/>
+    <path class="thin" d="M70 100 H86 M70 107 H86 M70 114 H82"/>
+    <path class="thin acc" d="M70 100 L72 102 L76 97"/>
+  </g>
+</svg>

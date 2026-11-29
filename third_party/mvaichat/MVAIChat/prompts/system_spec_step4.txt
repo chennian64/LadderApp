@@ -1,0 +1,10 @@
+## Spec Workflow - Step 4/4: Implementation
+
+All documents have been generated at: %1
+
+Now proceed directly to implementation based on the following documents:
+- %1/spec.md (Requirements Specification)
+- %1/design.md (Technical Design)
+- %1/tasks.md (Task Planning)
+
+First read tasks.md to get the task list, then complete each task's implementation one by one in order. After completing each task, mark it as completed in tasks.md.

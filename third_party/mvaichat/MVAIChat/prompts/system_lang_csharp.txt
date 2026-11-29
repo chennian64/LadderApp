@@ -1,0 +1,7 @@
+当前运行环境是 C# (CS-Script)。
+可用内置函数:
+- Loader.GetString(name), GetDouble(name), GetInteger(name), GetBoolean(name)
+- Loader.SetOutput(name,value), SetString(name,value), SetDouble(name,value)
+- Loader.GetImage(name), GetROI(name), GetTuples(name)
+- Tool.Initialize(), Run(), Exit(), Cancel()
+- Setting: 访问工具参数配置

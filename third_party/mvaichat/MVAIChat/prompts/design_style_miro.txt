@@ -1,0 +1,6 @@
+<design_style id="miro" name="Miro">
+Apply the Miro design language for colors, typography, spacing and components.
+Palette: signature yellow #FFD02F, action blue #4262FF, teal #12CDD4, coral #F24726 sparingly for alerts; ink text #050038, secondary #6C6C85, background #FFFFFF with #F5F5F7 canvases.
+Design language: playful and energetic; sticky-note and whiteboard metaphors; generous rounded corners (8px+) and chunky 2px strokes; colorful highlight chips and tags on clean white ground; hand-drawn or doodle accents allowed in illustrations; bold sans-serif headings with friendly 14-16px body; light flat shadows (0 2px 8px rgba(5,0,56,0.10)) to lift boards and cards.
+When the user's explicit request conflicts with this style, follow the user's request.
+</design_style>

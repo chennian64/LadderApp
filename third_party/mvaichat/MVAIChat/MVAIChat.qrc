@@ -1,0 +1,77 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="res/aichat_cn.qm">cn.qm</file>
+        <file alias="res/aichat_qt_zh_CN.qm">qt_zh_CN.qm</file>
+        <file>prompts/agent_plan.txt</file>
+        <file>prompts/agent_explore.txt</file>
+        <file>prompts/agent_general.txt</file>
+        <file>prompts/agent_scout.txt</file>
+        <file>prompts/agent_spec-writer.txt</file>
+        <file>prompts/agent_designer.txt</file>
+        <file>prompts/agent_task-planner.txt</file>
+        <file>prompts/system_tool_instructions.txt</file>
+        <file>prompts/system_tool_instructions_editor.txt</file>
+        <file>prompts/system_subagent_instructions.txt</file>
+        <file>prompts/system_subagent_instructions_editor.txt</file>
+        <file>prompts/system_output_formatting.txt</file>
+        <file>prompts/system_output_formatting_editor.txt</file>
+        <file>prompts/system_gpt_agent_instructions.txt</file>
+        <file>prompts/system_gpt_agent_instructions_simple.txt</file>
+        <file>prompts/system_lang_javascript.txt</file>
+        <file>prompts/system_lang_csharp.txt</file>
+        <file>prompts/system_lang_expression.txt</file>
+        <file>prompts/system_compaction_prompt.txt</file>
+        <file>prompts/system_objectivity.txt</file>
+        <file>prompts/system_task_management.txt</file>
+        <file>prompts/system_spec_step1.txt</file>
+        <file>prompts/system_spec_step2.txt</file>
+        <file>prompts/system_spec_step3.txt</file>
+        <file>prompts/system_spec_step4.txt</file>
+        <file>prompts/system_goal.txt</file>
+        <file>prompts/system_goal_continue.txt</file>
+        <file>prompts/system_goal_clarify.txt</file>
+        <file>prompts/system_wechat_rule.txt</file>
+        <file>prompts/system_ponytail.txt</file>
+        <file>prompts/system_harness.txt</file>
+        <file>prompts/system_computer_use.txt</file>
+        <file>prompts/mode_office.txt</file>
+        <file>prompts/mode_programming.txt</file>
+        <file>prompts/mode_design.txt</file>
+        <file>prompts/design_style_tdesign.txt</file>
+        <file>prompts/design_style_apple.txt</file>
+        <file>prompts/design_style_meta.txt</file>
+        <file>prompts/design_style_miro.txt</file>
+        <file>prompts/design_style_notion.txt</file>
+        <file>prompts/design_style_grafana.txt</file>
+        <file>svg/anim-programmer.svg</file>
+        <file>svg/anim-clerk.svg</file>
+        <file>svg/anim-designer.svg</file>
+        <file>svg/anim-planner.svg</file>
+        <file>svg/anim-tester.svg</file>
+        <file>svg/avatar-programmer-m.svg</file>
+        <file>svg/avatar-programmer-f.svg</file>
+        <file>svg/avatar-clerk-m.svg</file>
+        <file>svg/avatar-clerk-f.svg</file>
+        <file>svg/avatar-designer-m.svg</file>
+        <file>svg/avatar-designer-f.svg</file>
+        <file>svg/avatar-planner-m.svg</file>
+        <file>svg/avatar-planner-f.svg</file>
+        <file>svg/avatar-tester-m.svg</file>
+        <file>svg/avatar-tester-f.svg</file>
+        <file>svg/avatar-intern-m.svg</file>
+        <file>svg/avatar-intern-f.svg</file>
+        <file>svg/avatar-sales-m.svg</file>
+        <file>svg/avatar-sales-f.svg</file>
+        <file>svg/avatar-product-m.svg</file>
+        <file>svg/avatar-product-f.svg</file>
+        <file>svg/avatar-accountant-m.svg</file>
+        <file>svg/avatar-accountant-f.svg</file>
+        <file>svg/avatar-manager-m.svg</file>
+        <file>svg/avatar-manager-f.svg</file>
+        <!-- Title bar toggle for the web sidebar. Kept inside MVAIChat.dll so both hosts
+             (standalone agent / MVisionFlow) get it without touching their own qrc. -->
+        <file>svg/panel_left_close.svg</file>
+        <!-- Title bar toggle for the Qt file panel (mirror of the sidebar one). -->
+        <file>svg/panel_right_close.svg</file>
+    </qresource>
+</RCC>

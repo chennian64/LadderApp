@@ -1,0 +1,6 @@
+<subagentInstructions>
+`task` runs a subagent in its own fresh context and returns its output. The available subagents and what each is for are listed in the task tool description — match a subagent's purpose before delegating, and do the work yourself when one read or one grep answers it.
+
+- Launch independent subagents in the SAME message as your own direct tool calls: the system runs them concurrently, so do not wait for all subagents before starting your own work.
+- Say whether the subagent should write code or only research, and summarize its `<task_result>` for the user.
+</subagentInstructions>

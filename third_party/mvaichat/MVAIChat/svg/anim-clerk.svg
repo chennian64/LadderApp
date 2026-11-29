@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 320 180" role="img" aria-label="办公室文员专属动画：屏幕上文字逐行录入，按键此起彼伏，打印机不断吐出表格纸">
+  <title>办公室文员 · 键盘录入与打印出纸</title>
+  <style>
+    svg{color:#36383c}
+    path,rect,circle,ellipse,line,polyline{fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+    .acc-line{stroke:#d97706}
+    .acc-fill{fill:#d97706;stroke:none}
+    .soft-fill{fill:#ffffff}
+    .thin{stroke-width:1.6}
+    .scene-bg{fill:#fcf5ee;stroke:none}
+  </style>
+  <rect class="scene-bg" x="1" y="1" width="318" height="178" rx="12"/>
+  <path d="M16 150 H304"/>
+  <rect x="36" y="42" width="96" height="58" rx="6"/>
+  <path d="M84 100 V112 M70 114 H98"/>
+  <path pathLength="1" stroke-dasharray="1" stroke-dashoffset="1" d="M48 57 H120">
+    <animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;0.06;0.24;0.9;1" dur="5s" repeatCount="indefinite"/>
+  </path>
+  <path pathLength="1" stroke-dasharray="1" stroke-dashoffset="1" d="M48 70 H106">
+    <animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;0.26;0.44;0.9;1" dur="5s" repeatCount="indefinite"/>
+  </path>
+  <path pathLength="1" stroke-dasharray="1" stroke-dashoffset="1" d="M48 83 H114">
+    <animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;0.46;0.64;0.9;1" dur="5s" repeatCount="indefinite"/>
+  </path>
+  <rect x="140" y="137" width="58" height="10" rx="3"/>
+  <g><animateTransform attributeName="transform" type="translate" values="0 0;0 -2.5;0 0" keyTimes="0;0.5;1" dur="0.48s" begin="0s" repeatCount="indefinite"/><rect x="145" y="139.5" width="8" height="5" rx="1.5"/></g>
+  <g><animateTransform attributeName="transform" type="translate" values="0 0;0 -2.5;0 0" keyTimes="0;0.5;1" dur="0.56s" begin="0.13s" repeatCount="indefinite"/><rect x="155" y="139.5" width="8" height="5" rx="1.5"/></g>
+  <g><animateTransform attributeName="transform" type="translate" values="0 0;0 -2.5;0 0" keyTimes="0;0.5;1" dur="0.52s" begin="0.27s" repeatCount="indefinite"/><rect x="165" y="139.5" width="8" height="5" rx="1.5"/></g>
+  <g><animateTransform attributeName="transform" type="translate" values="0 0;0 -2.5;0 0" keyTimes="0;0.5;1" dur="0.6s" begin="0.4s" repeatCount="indefinite"/><rect x="175" y="139.5" width="8" height="5" rx="1.5"/></g>
+  <g><animateTransform attributeName="transform" type="translate" values="0 0;0 -2.5;0 0" keyTimes="0;0.5;1" dur="0.45s" begin="0.55s" repeatCount="indefinite"/><rect x="185" y="139.5" width="8" height="5" rx="1.5"/></g>
+  <g>
+    <animateTransform attributeName="transform" type="translate" values="0 26;0 26;0 -30;0 -30;0 26" keyTimes="0;0.28;0.5;0.85;1" dur="5s" repeatCount="indefinite"/>
+    <rect class="soft-fill" x="248" y="96" width="38" height="26" rx="2"/>
+    <path d="M248 96 h38 v26 h-38 Z" style="fill:none"/>
+    <path class="thin" d="M254 104 H280 M254 110 H272 M254 116 H277"/>
+  </g>
+  <rect class="soft-fill" x="236" y="116" width="62" height="30" rx="4"/>
+  <path d="M236 116 h62 v30 h-62 Z" style="fill:none"/>
+  <path class="thin" d="M244 122 H290"/>
+  <path class="thin" d="M246 138 H252 M282 138 H288"/>
+</svg>

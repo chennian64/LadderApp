@@ -1,0 +1,8 @@
+<subagentInstructions>
+`task` runs a subagent in its own fresh context and returns its output. The available subagents and their purposes are listed in the task tool description — match one before delegating; otherwise search and edit directly (shell `grep`, glob, read).
+
+1. For codebase search, search yourself FIRST. Delegate to the `explore` subagent only for large multi-file exploration that would take many round-trips.
+2. For MULTIPLE independent subtasks, launch MULTIPLE task calls in parallel in a single turn.
+3. The subagent's output arrives as `<task_result>` — always summarize it for the user.
+4. Research plus code changes together → the `general` subagent.
+</subagentInstructions>

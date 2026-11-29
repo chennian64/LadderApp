@@ -74,6 +74,7 @@ add_executable(ladderEditor WIN32
     MDialog.cpp   # 主题一致的对话框基类/标题栏补装
     Theme.cpp     # 深/浅主题（ApplySavedTheme/SwitchTheme，main 启动时应用）
     AppLanguage.cpp       # 界面语言中枢（ui/language 偏好 + 启动装 :/i18n/*.qm）
+    ai/EditorPlcToolEngine.cpp  # 进程内 PLC AI 工具桥接（复用 plctools::PlcToolEngine）
     editor.qrc   # dark.qss + 标题栏/应用 SVG 图标
 )
 
@@ -95,6 +96,8 @@ target_link_libraries(ladderEditor PRIVATE
     ieccore     # IL/FBD/SFC 模型与编译（多语言 POU 支持）
     irvm        # ST 调试内嵌仿真（IrInterpreter）
     runtimecore # 在线监控页内嵌运行时引擎（EtherCatBridge + RuntimeEngine）
+    plctools    # PLC AI 工具核心引擎（与 ladderCli / ladderMcp 共用）
+    MVAIChat    # 进程内嵌入式 AI 助手面板（STANDALONE_AI 隔离副本）
     open62541   # OPC UA 栈（OpcUaClient 的同步客户端，third_party 合并版）
     QWKWidgets  # 无边框窗口（FramelessShell）
     Qt6::Svg    # AppIcons 内联 SVG 图标渲染（QSvgRenderer）
@@ -112,12 +115,20 @@ if(MSVC)
     target_compile_options(ladderEditor PRIVATE /bigobj)
 endif()
 
-# ladder.dll / ethercatlib.dll 随 exe 输出（运行时同目录解析）
+# ladder.dll / ethercatlib.dll / MVAIChat 运行时 DLL 随 exe 输出（运行时同目录解析）
 add_custom_command(TARGET ladderEditor POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         $<TARGET_FILE:ladder> $<TARGET_FILE_DIR:ladderEditor>
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         $<TARGET_FILE:ethercatlib> $<TARGET_FILE_DIR:ladderEditor>
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:MVAIChat> $<TARGET_FILE_DIR:ladderEditor>
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:MVUtilAI> $<TARGET_FILE_DIR:ladderEditor>
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:MarkdownRender> $<TARGET_FILE_DIR:ladderEditor>
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:QZXing> $<TARGET_FILE_DIR:ladderEditor>
 )
 
 # Qt 运行时部署：复制 Qt6*.dll、platforms/qwindows.dll 等到 exe 目录，

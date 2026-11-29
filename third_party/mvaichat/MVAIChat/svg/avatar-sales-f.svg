@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="销售 女，29 岁：大波浪长卷发，职业色唇配金属耳环，西装外套，一手递名片一手夹客户档案">
+  <title>销售 · 女</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#e11d48;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#e11d48}
+  </style>
+  <ellipse class="face" cx="60" cy="45" rx="19" ry="20"/>
+  <path class="solid" d="M41 46 C38 15 82 15 79 46 C77 36 73 33 60 33 C47 33 43 36 41 46 Z"/>
+  <path class="solid" d="M41 42 C34 52 32 62 35 71 C37 77 34 82 37 88 C40 93 46 94 51 92 C46 85 44 77 45 69 C43 61 42 51 42 42 Z"/>
+  <path class="solid" d="M79 42 C86 52 88 62 85 71 C83 77 86 82 83 88 C80 93 74 94 69 92 C74 85 76 77 75 69 C77 61 78 51 78 42 Z"/>
+
+  <path class="thin" d="M46 41 Q50 38 54 41"/><path class="thin" d="M66 41 Q70 38 74 41"/>
+  <circle class="dot" cx="50" cy="45" r="2"/><circle class="dot" cx="70" cy="45" r="2"/>
+  <path class="thin" d="M45 41 L43 39 M75 41 L77 39"/>
+  <path class="thin" d="M60 48 L58 54 Q60 55 62 54"/>
+  <path class="acc-solid" d="M54 60 Q60 57 66 60 Q60 66 54 60 Z"/>
+  <path class="thin" d="M56 61 H64"/>
+  <path d="M54 65 V84"/><path d="M66 65 V84"/>
+  <path d="M22 130 C24 102 40 84 60 84 C80 84 96 102 98 130"/>
+  <path d="M50 84 L60 100 L70 84"/>
+  <path class="acc-solid" d="M54 88 L60 96 L66 88 L60 92 Z"/>
+  <path d="M86 98 C92 105 91 113 85 118"/>
+  <g transform="rotate(-16 74 104)">
+    <rect class="prop" x="62" y="98" width="22" height="12" rx="1.5"/>
+    <path class="thin" d="M66 102 H76 M66 106 H72"/>
+  </g>
+  <path d="M32 98 C26 108 30 117 40 120"/>
+  <g transform="rotate(-8 40 108)">
+    <rect class="prop" x="26" y="94" width="28" height="30" rx="2"/>
+    <path class="thin" d="M31 100 H49 M31 106 H49 M31 112 H43"/>
+    <path class="thin acc" d="M31 100 L34 103 L39 95"/>
+  </g>
+</svg>

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 320 180" role="img" aria-label="规划师专属动画：蓝图网格上虚线路径行进，沿线节点依次点亮，终点插旗">
+  <title>规划师 · 蓝图路径与节点点亮</title>
+  <style>
+    svg{color:#36383c}
+    path,rect,circle,ellipse,line,polyline{fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+    .acc-line{stroke:#1d6fe0}
+    .acc-fill{fill:#1d6fe0;stroke:none}
+    .soft-fill{fill:#ffffff}
+    .thin{stroke-width:1.6}
+    .dim{stroke:#1d6fe0;opacity:.28}
+    .scene-bg{fill:#f0f5fd;stroke:none}
+  </style>
+  <rect class="scene-bg" x="1" y="1" width="318" height="178" rx="12"/>
+  <rect x="24" y="22" width="200" height="136" rx="8"/>
+  <g class="dim">
+    <animate attributeName="opacity" values="0;0.28;0.28;0" keyTimes="0;0.18;0.93;1" dur="6s" repeatCount="indefinite"/>
+    <path d="M64 22 V158 M104 22 V158 M144 22 V158 M184 22 V158"/>
+    <path d="M24 56 H224 M24 90 H224 M24 124 H224"/>
+  </g>
+  <g>
+    <animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.12;0.3;0.94;1" dur="6s" repeatCount="indefinite"/>
+    <path class="acc-line" stroke-width="3" stroke-dasharray="7 5" d="M52 140 L52 100 L112 100 L112 64 L192 64">
+      <animate attributeName="stroke-dashoffset" values="0;-24" dur="0.9s" repeatCount="indefinite"/>
+    </path>
+  </g>
+  <circle cx="52" cy="140" r="0" class="soft-fill"><animate attributeName="r" values="0;0;7;7;0" keyTimes="0;0.32;0.42;0.92;1" dur="6s" repeatCount="indefinite"/></circle>
+  <circle cx="52" cy="140" r="0" class="acc-fill"><animate attributeName="r" values="0;0;2.6;2.6;0" keyTimes="0;0.34;0.44;0.92;1" dur="6s" repeatCount="indefinite"/></circle>
+  <circle cx="112" cy="100" r="0" class="soft-fill"><animate attributeName="r" values="0;0;7;7;0" keyTimes="0;0.45;0.55;0.92;1" dur="6s" repeatCount="indefinite"/></circle>
+  <circle cx="112" cy="100" r="0" class="acc-fill"><animate attributeName="r" values="0;0;2.6;2.6;0" keyTimes="0;0.47;0.57;0.92;1" dur="6s" repeatCount="indefinite"/></circle>
+  <circle cx="192" cy="64" r="0" class="soft-fill"><animate attributeName="r" values="0;0;7;7;0" keyTimes="0;0.6;0.7;0.92;1" dur="6s" repeatCount="indefinite"/></circle>
+  <g>
+    <animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.72;0.8;0.95;1" dur="6s" repeatCount="indefinite"/>
+    <path d="M192 64 V44"/>
+    <path class="acc-fill" d="M192 44 L208 48 L192 52 Z"/>
+  </g>
+  <g>
+    <animateTransform attributeName="transform" type="rotate" values="6 256 92;14 256 92;6 256 92" dur="6s" repeatCount="indefinite"/>
+    <rect class="soft-fill" x="248" y="42" width="16" height="100" rx="3"/>
+    <path d="M248 42 h16 v100 h-16 Z" style="fill:none"/>
+    <path class="thin" d="M252 56 H260 M252 72 H260 M252 88 H260 M252 104 H260 M252 120 H260"/>
+  </g>
+</svg>

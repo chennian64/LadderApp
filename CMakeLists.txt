@@ -24,6 +24,7 @@ add_subdirectory(common)
 add_subdirectory(third_party/ladder)
 add_subdirectory(third_party/ethercat)
 add_subdirectory(third_party/qwindowkit)
+add_subdirectory(third_party/mvaichat)
 add_subdirectory(third_party/open62541)   # OPC UA 栈（runtime 服务器 + 编辑器客户端）
 add_subdirectory(stengine)
 add_subdirectory(ieccore)
@@ -32,6 +33,7 @@ add_subdirectory(irnative)
 add_subdirectory(motion)
 add_subdirectory(editor)
 add_subdirectory(runtime)
+add_subdirectory(plctools)
 add_subdirectory(ethercatsim)   # EtherCAT 虚拟从站模拟器（无 Qt，独立于运行时）
 # CTest：断言要被纳入才能当回归门（审计 §12 验收口径第 2 条）。
 # 具体分组与标签在 test/CMakeLists.txt 末尾。

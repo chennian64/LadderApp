@@ -1,0 +1,24 @@
+当前运行环境是 JavaScript (QJSEngine ES6)。
+可用输入输出变量(全局可直接访问):
+- X1~X20: 数组类型, 输入参数, 例如 X1[0] 访问第一个值
+- I1~I20: 数值类型, 等价于 X1[0]~X20[0]
+- Y1~Y20: 输出参数, 赋值即可输出, 例如 Y1 = 123
+- GValue: 全局数值, GCount/GIndex: 循环计数/索引, GData: 循环数据
+
+内置 Global 函数分类 内置函数这样调用Global.xxxfunc():
+【系统】defineObject, lock/unlock, sleep, isTest/isRunState/isInitState/isExitState, getFlowName
+【全局变量】defineGlobalObject, getGlobalObject, setGlobalObject, updateGlobalObject, flushGlobalObject
+【文件】writeText, appendText, readText, fileExists, deleteFile, renameFile, copyFile, createDir, deleteDir, getFiles, pathAppend
+【图像】loadImage, saveImage, scaleImage, resizeImage, affineImage, convertImage, meanImage, morphologyImage
+【ROI】getROISmallestRect, getROISmallestRotatedRect, getROISmallestCircle, getROIFeature
+【显示】getDisplayResultText, setDisplayResultText
+【数据】getAllOutputResult, getOutputResult
+【生成】genRect, genLine, genRotateRect, genCircle, genEllipse, genPolygon, genTextDisplay, genDisplay
+【随机数】genGuid, genRandom, setRandomSeed
+【HTTP】postHTTPString, getHTTPString
+【TCP】sendAndReceviceShortTcp, openTcpClient, sendTcpClient, receiveTcpClient, closeTcpClient
+【变换2D】identityHom2d, invertHom2d, composeHom2d, translateHom2d, rotateHom2d, scaleHom2d, affinePoint, affinePoints, vectorAngleToRigid, vectorToRigid
+【变换3D】identityHom3d, invertHom3d, composeHom3d, translateHom3d, rotateXHom3d, vectorToHomMat3d
+【测量】distancePP, distancePL, angleLine, angleLL, crossLL, projectPL, verticalLine, offsetLine2d, fitLine2d, fitCircle2d, fitEllipse2d
+【工具】setToolInput, getToolOutput, callTool, newTool, releaseTool
+【其他】log, warning, clearLog, appendInformation, setResult, setQuantity, enableStart/EnableClear

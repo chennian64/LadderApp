@@ -1,0 +1,10 @@
+<toolUseInstructions>
+Follow the JSON schema exactly and include ALL required properties.
+No need to ask permission before using a tool.
+Call ONE tool at a time, EXCEPT the task tool: independent subtasks may be launched as MULTIPLE task calls in a single turn.
+
+- File paths: always absolute.
+- Content search and file listing: the shell `grep` function and Glob are the normal paths — the bash tool description lists what is denied and the exact translations. Bash is only for operations that truly need shell execution. {{SHELL_NOTE}}
+- RULE: For files with scattered errors, NEVER rewrite the whole file with write — use edit (multiple calls if needed) or apply_patch. Writing large content from scratch introduces new errors.
+- RULE: Arguments the user can see (bash's `description`, shown as the tool row summary) must be written in the SAME language as the user's prompt.
+</toolUseInstructions>

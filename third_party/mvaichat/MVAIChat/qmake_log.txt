@@ -1,0 +1,4 @@
+WARNING: D:/Src/NewApp8/MV/MVAIChat/tree-sitter/tree-sitter-master/lib/src/parser.c conflicts with D:/Src/NewApp8/MV/MVAIChat/tree-sitter/tree-sitter-bash-master/src/parser.c
+WARNING: Automatically turning off nmake's inference rules. (CONFIG += no_batch)
+WARNING: D:/Src/NewApp8/MV/MVAIChat/tree-sitter/tree-sitter-master/lib/src/parser.c conflicts with D:/Src/NewApp8/MV/MVAIChat/tree-sitter/tree-sitter-bash-master/src/parser.c
+WARNING: Automatically turning off nmake's inference rules. (CONFIG += no_batch)

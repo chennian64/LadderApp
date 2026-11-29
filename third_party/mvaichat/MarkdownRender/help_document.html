@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>工具节点帮助文档</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: 'Microsoft YaHei', Arial, sans-serif;
+            line-height: 1.6;
+            color: #333;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            display: flex;
+            gap: 20px;
+        }
+        
+        .sidebar {
+            width: 250px;
+            flex-shrink: 0;
+        }
+        
+        .main-content {
+            flex: 1;
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 40px 0;
+            text-align: center;
+            border-radius: 10px;
+            margin-bottom: 30px;
+        }
+        .header h1 {
+            font-size: 2.5em;
+            margin-bottom: 10px;
+        }
+        .header p {
+            font-size: 1.2em;
+            opacity: 0.9;
+        }
+        .tool-list {
+            background: white;
+            border-radius: 10px;
+            padding: 20px;
+            margin-bottom: 30px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .tool-list h2 {
+            color: #667eea;
+            margin-bottom: 20px;
+            border-bottom: 2px solid #667eea;
+            padding-bottom: 10px;
+        }
+        .tool-item {
+            background: #f8f9fa;
+            border-radius: 8px;
+            padding: 15px;
+            margin-bottom: 15px;
+            border-left: 4px solid #667eea;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+        .tool-item:hover {
+            background: #e9ecef;
+            transform: translateX(5px);
+        }
+        .tool-item h3 {
+            color: #495057;
+            margin-bottom: 5px;
+        }
+        .tool-item .description {
+            color: #6c757d;
+            font-size: 0.9em;
+        }
+        .tool-detail {
+            background: white;
+            border-radius: 10px;
+            padding: 30px;
+            margin-bottom: 30px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            display: none;
+        }
+        .tool-detail.active {
+            display: block;
+        }
+        .tool-header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+        }
+        .tool-header h2 {
+            font-size: 1.8em;
+            margin-bottom: 5px;
+        }
+        .tool-header .caption {
+            font-size: 1.1em;
+            opacity: 0.9;
+        }
+        .section {
+            margin-bottom: 25px;
+        }
+        .section h3 {
+            color: #495057;
+            border-bottom: 1px solid #dee2e6;
+            padding-bottom: 8px;
+            margin-bottom: 15px;
+        }
+        .param-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 10px;
+        }
+        .param-table th,
+        .param-table td {
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid #dee2e6;
+        }
+        .param-table th {
+            background-color: #f8f9fa;
+            font-weight: 600;
+            color: #495057;
+        }
+        .param-table tr:hover {
+            background-color: #f8f9fa;
+        }
+        .back-btn {
+            background: #6c757d;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            margin-bottom: 20px;
+            transition: background 0.3s ease;
+        }
+        .back-btn:hover {
+            background: #5a6268;
+        }
+        .tag {
+            display: inline-block;
+            background: #e9ecef;
+            color: #495057;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 0.8em;
+            margin-right: 5px;
+        }
+        .tag.input {
+            background: #d4edda;
+            color: #155724;
+        }
+        .tag.output {
+            background: #f8d7da;
+            color: #721c24;
+        }
+        .search-box {
+            margin-bottom: 20px;
+        }
+        .search-box input {
+            width: 100%;
+            padding: 12px;
+            border: 2px solid #dee2e6;
+            border-radius: 25px;
+            font-size: 1em;
+            outline: none;
+            transition: border-color 0.3s ease;
+        }
+        .search-box input:focus {
+            border-color: #667eea;
+        }
+        
+        /* 左侧导航栏样式 */
+        .category-nav {
+            background: white;
+            border-radius: 10px;
+            padding: 20px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            position: sticky;
+            top: 20px;
+            max-height: calc(100vh - 100px);
+            overflow-y: auto;
+        }
+        
+        .category-nav h3 {
+            color: #667eea;
+            margin-bottom: 15px;
+            padding-bottom: 10px;
+            border-bottom: 2px solid #667eea;
+        }
+        
+        .category-tabs {
+            list-style: none;
+            padding: 0;
+            margin: 0;
+        }
+        
+        .category-tab {
+            padding: 12px 15px;
+            margin-bottom: 8px;
+            background: #f8f9fa;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            border-left: 4px solid transparent;
+        }
+        
+        .category-tab:hover {
+            background: #e9ecef;
+            transform: translateX(3px);
+        }
+        
+        .category-tab.active {
+            background: #667eea;
+            color: white;
+            border-left-color: #764ba2;
+        }
+        
+        .category-tab .count {
+            float: right;
+            background: rgba(255,255,255,0.2);
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 0.8em;
+        }
+        
+        .category-tab:not(.active) .count {
+            background: #dee2e6;
+            color: #6c757d;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- 左侧导航栏 -->
+        <div class="sidebar">
+            <div class="category-nav" id="categoryNav">
+                <h3>分组导航</h3>
+                <ul class="category-tabs" id="categoryTabs">
+                    <!-- 分组标签将在这里动态生成 -->
+                </ul>
+            </div>
+        </div>
+        
+        <!-- 主内容区域 -->
+        <div class="main-content">
+            <div class="header">
+                <h1>工具节点帮助文档</h1>
+                <p>详细的工具节点功能说明和参数说明</p>
+            </div>
+
+            <div class="search-box">
+                <input type="text" id="searchInput" placeholder="搜索工具节点...">
+            </div>
+
+            <div class="tool-list" id="toolList">
+                <h2>工具节点列表</h2>
+                <!-- 工具节点列表将在这里动态生成 -->
+            </div>
+
+            <div class="tool-detail" id="toolDetail">
+                <!-- 工具详情将在这里动态生成 -->
+            </div>
+        </div>
+    </div>
+
+    <script src="qrc:/markdown/tools_cat.js"></script>
+    <script>
+        // 搜索功能
+        document.getElementById('searchInput').addEventListener('input', function(e) {
+            const searchTerm = e.target.value.toLowerCase();
+            const toolItems = document.querySelectorAll('.tool-item');
+            const categorySections = document.querySelectorAll('.category-section');
+            
+            let hasVisibleItems = false;
+            
+            // 先隐藏所有工具项
+            toolItems.forEach(item => {
+                item.style.display = 'none';
+            });
+            
+            // 搜索匹配的工具
+            toolItems.forEach(item => {
+                const toolName = item.querySelector('h4').textContent.toLowerCase();
+                const toolDesc = item.querySelector('.description').textContent.toLowerCase();
+                
+                if (toolName.includes(searchTerm) || toolDesc.includes(searchTerm)) {
+                    item.style.display = 'block';
+                    hasVisibleItems = true;
+                }
+            });
+            
+            // 控制分组显示/隐藏
+            categorySections.forEach(section => {
+                const categoryTools = section.querySelector('.category-tools');
+                const visibleTools = categoryTools.querySelectorAll('.tool-item[style*="display: block"]');
+                
+                if (visibleTools.length > 0) {
+                    section.style.display = 'block';
+                } else {
+                    section.style.display = 'none';
+                }
+            });
+            
+            // 如果没有搜索词，显示所有内容
+            if (searchTerm === '') {
+                toolItems.forEach(item => {
+                    item.style.display = 'block';
+                });
+                categorySections.forEach(section => {
+                    section.style.display = 'block';
+                });
+            }
+        });
+
+        // 显示工具详情
+        function showToolDetail(categoryName, toolName) {
+            const toolList = document.getElementById('toolList');
+            const toolDetail = document.getElementById('toolDetail');
+            
+            toolList.style.display = 'none';
+            toolDetail.innerHTML = generateToolDetailHTML(categoryName, toolName);
+            toolDetail.classList.add('active');
+        }
+
+        // 返回工具列表
+        function backToList() {
+            const toolList = document.getElementById('toolList');
+            const toolDetail = document.getElementById('toolDetail');
+            
+            toolList.style.display = 'block';
+            toolDetail.classList.remove('active');
+            document.getElementById('searchInput').value = '';
+            
+            // 重置搜索显示
+            const toolItems = document.querySelectorAll('.tool-item');
+            toolItems.forEach(item => {
+                item.style.display = 'block';
+            });
+        }
+
+        // 生成工具详情HTML
+        function generateToolDetailHTML(categoryName, toolName) {
+            const tool = tools[categoryName] && tools[categoryName][toolName];
+            if (!tool) return '<p>工具信息加载中...</p>';
+
+            return `
+                <button class="back-btn" onclick="backToList()">← 返回列表</button>
+                <div class="tool-header">
+                    <h2>${tool.name}</h2>
+                    <div class="caption">${tool.caption}</div>
+                    <div class="category-info" style="margin-top: 10px; font-size: 1em; opacity: 0.8;">
+                        分组: ${categoryName}
+                    </div>
+                </div>
+                
+                <div class="section">
+                    <h3>基本信息</h3>
+                    <p><strong>保存名称：</strong>${tool.save_name}</p>
+                    <p><strong>执行标志：</strong>${tool.__execute_flag__}</p>
+                    <p><strong>节点级别：</strong>${tool.__node_level__}</p>
+                    <p><strong>工具描述：</strong>${tool.description}</p>
+                </div>
+                
+                <div class="section">
+                    <h3>输入参数</h3>
+                    <table class="param-table">
+                        <thead>
+                            <tr>
+                                <th>参数名</th>
+                                <th>显示名称</th>
+                                <th>描述</th>
+                                <th>类型</th>
+                                <th>默认值</th>
+                                <th>选项</th>
+                                <th>可见性</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${tool.inputs.map(input => `
+                                <tr>
+                                    <td><span class="tag input">${input.name}</span></td>
+                                    <td>${input.display_name}</td>
+                                    <td>${input.description}</td>
+                                    <td>${input.type_name} (${input.type_id})</td>
+                                    <td>${input.default_value}</td>
+                                    <td>${input.options && input.options.length > 0 ? input.options.join(', ') : '无'}</td>
+                                    <td>${input.visible ? '可见' : '隐藏'}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+                
+                <div class="section">
+                    <h3>输出参数</h3>
+                    <table class="param-table">
+                        <thead>
+                            <tr>
+                                <th>参数名</th>
+                                <th>显示名称</th>
+                                <th>描述</th>
+                                <th>类型</th>
+                                <th>默认值</th>
+                                <th>选项</th>
+                                <th>可见性</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${tool.outputs.map(output => `
+                                <tr>
+                                    <td><span class="tag output">${output.name}</span></td>
+                                    <td>${output.display_name}</td>
+                                    <td>${output.description}</td>
+                                    <td>${output.type_name} (${output.type_id})</td>
+                                    <td>${output.default_value}</td>
+                                    <td>${output.options && output.options.length > 0 ? output.options.join(', ') : '无'}</td>
+                                    <td>${output.visible ? '可见' : '隐藏'}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
+        // 生成左侧导航栏HTML
+        function generateCategoryNavHTML() {
+            const categoryTabs = document.getElementById('categoryTabs');
+            let navHTML = '';
+            
+            // 添加"全部"标签
+            navHTML += `
+                <li class="category-tab active" data-category="all" onclick="filterByCategory('all')">
+                    全部
+                    <span class="count" id="countAll">0</span>
+                </li>
+            `;
+            
+            // 遍历所有分组
+            Object.keys(tools).forEach(categoryName => {
+                const category = tools[categoryName];
+                const toolCount = Object.keys(category).length;
+                
+                navHTML += `
+                    <li class="category-tab" data-category="${categoryName}" onclick="filterByCategory('${categoryName}')">
+                        ${categoryName}
+                        <span class="count" id="count${categoryName}">${toolCount}</span>
+                    </li>
+                `;
+            });
+            
+            categoryTabs.innerHTML = navHTML;
+        }
+
+        // 生成工具列表HTML
+        function generateToolListHTML() {
+            const toolList = document.getElementById('toolList');
+            let toolItemsHTML = '';
+            
+            // 遍历所有分组
+            Object.keys(tools).forEach(categoryName => {
+                const category = tools[categoryName];
+                
+                // 添加分组标题
+                toolItemsHTML += `
+                    <div class="category-section" data-category="${categoryName}">
+                        <h3 style="color: #667eea; margin: 20px 0 10px 0; padding-bottom: 8px; border-bottom: 2px solid #667eea;">${categoryName}</h3>
+                        <div class="category-tools">
+                `;
+                
+                // 遍历该分组下的所有工具
+                Object.keys(category).forEach(toolName => {
+                    const tool = category[toolName];
+                    toolItemsHTML += `
+                        <div class="tool-item" onclick="showToolDetail('${categoryName}', '${toolName}')">
+                            <h4>${tool.name}</h4>
+                            <div class="description">${tool.caption}</div>
+                            <div class="tool-description" style="color: #6c757d; font-size: 0.9em; margin-top: 8px; line-height: 1.4;">
+                                ${tool.description}
+                            </div>
+                            <div style="margin-top: 10px;">
+                                <span class="tag">输入: ${tool.inputs.length}</span>
+                                <span class="tag">输出: ${tool.outputs.length}</span>
+                            </div>
+                        </div>
+                    `;
+                });
+                
+                toolItemsHTML += `
+                        </div>
+                    </div>
+                `;
+            });
+            
+            toolList.innerHTML += toolItemsHTML;
+            
+            // 更新工具总数
+            updateToolCounts();
+        }
+
+        // 按分类筛选工具
+        function filterByCategory(categoryName) {
+            // 更新导航标签激活状态
+            const tabs = document.querySelectorAll('.category-tab');
+            tabs.forEach(tab => {
+                tab.classList.remove('active');
+                if (tab.dataset.category === categoryName) {
+                    tab.classList.add('active');
+                }
+            });
+            
+            // 筛选工具列表
+            const sections = document.querySelectorAll('.category-section');
+            sections.forEach(section => {
+                if (categoryName === 'all' || section.dataset.category === categoryName) {
+                    section.style.display = 'block';
+                } else {
+                    section.style.display = 'none';
+                }
+            });
+        }
+
+        // 更新工具计数
+        function updateToolCounts() {
+            let totalCount = 0;
+            
+            // 计算总数
+            Object.keys(tools).forEach(categoryName => {
+                const category = tools[categoryName];
+                totalCount += Object.keys(category).length;
+            });
+            
+            // 更新"全部"计数
+            const countAll = document.getElementById('countAll');
+            if (countAll) {
+                countAll.textContent = totalCount;
+            }
+        }
+
+        // 初始化
+        document.addEventListener('DOMContentLoaded', function() {
+            generateCategoryNavHTML();
+            generateToolListHTML();
+        });
+    </script>
+</body>
+</html>

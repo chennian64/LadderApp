@@ -1,0 +1,9 @@
+Please continue pursuing the current goal. It has not been achieved yet, nor is it blocked.
+
+Goal: %1
+
+Current progress round: %2 (limit %3).
+%4Please focus on the next sub-step: implement -> verify -> fix, then end this turn.
+When ending this turn, briefly state what you accomplished and present verifiable evidence (test output / build result / file diff / runtime check).
+Note: whether the goal is complete is judged solely by an independent evaluator based on evidence. Do not self-declare completion, and never output <goal-complete>.
+Only if you hit an unrecoverable blocker (missing dependency / denied permission / unrecoverable error), output <goal-blocked> and explain the reason.

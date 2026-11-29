@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Chat</title>
+<link rel="stylesheet" href="qrc:/markdown/katex.min.css">
+<link rel="stylesheet" href="qrc:/markdown/assistant-ui.css">
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    font-family: ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+    font-size: 14px;
+    line-height: 1.5;
+    overflow-y: auto;
+    background: hsl(0 0% 100%);
+    color: hsl(240 10% 3.9%);
+}
+.dark body {
+    background: hsl(0 0% 7%);
+    color: hsl(0 0% 98%);
+}
+/* VS Code Light+ hljs theme */
+.hljs { color:#383a42; background:#fafafa; }
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-type,
+.hljs-literal { color:#a626a4; }
+.hljs-string,
+.hljs-regexp,
+.hljs-addition { color:#50a14f; }
+.hljs-comment,
+.hljs-quote { color:#a0a1a7; font-style:italic; }
+.hljs-number,
+.hljs-selector-class { color:#986801; }
+.hljs-title,
+.hljs-title.function_ { color:#4078f2; }
+.hljs-title.class_,
+.hljs-title.class_.inherited__ { color:#c18401; }
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable { color:#e45649; }
+.hljs-built_in,
+.hljs-symbol { color:#0184bc; }
+.hljs-deletion { color:#e45649; }
+.hljs-section { color:#a626a4; font-weight:700; }
+.hljs-bullet { color:#383a42; }
+.hljs-emphasis { color:#383a42; font-style:italic; }
+.hljs-strong { color:#383a42; font-weight:700; }
+.hljs-meta { color:#383a42; }
+.hljs-subst { color:#383a42; }
+.hljs-operator { color:#383a42; }
+.hljs-punctuation { color:#383a42; }
+.hljs-link { color:#4078f2; text-decoration:underline; }
+.dark .hljs { color:#d4d4d4; background:#1e1e1e; }
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-type,
+.dark .hljs-literal { color:#569cd6; }
+.dark .hljs-string,
+.dark .hljs-regexp,
+.dark .hljs-addition { color:#ce9178; }
+.dark .hljs-comment,
+.dark .hljs-quote { color:#6a9955; }
+.dark .hljs-number,
+.dark .hljs-selector-class { color:#b5cea8; }
+.dark .hljs-title,
+.dark .hljs-title.function_ { color:#dcdcaa; }
+.dark .hljs-title.class_,
+.dark .hljs-title.class_.inherited__ { color:#4ec9b0; }
+.dark .hljs-attr,
+.dark .hljs-attribute,
+.dark .hljs-variable { color:#9cdcfe; }
+.dark .hljs-built_in,
+.dark .hljs-symbol { color:#4fc1ff; }
+.dark .hljs-deletion { color:#ce9178; background:rgba(206,145,120,0.15); }
+.dark .hljs-section { color:#569cd6; font-weight:700; }
+.dark .hljs-bullet { color:#d4d4d4; }
+.dark .hljs-emphasis { color:#d4d4d4; font-style:italic; }
+.dark .hljs-strong { color:#d4d4d4; font-weight:700; }
+.dark .hljs-meta { color:#d4d4d4; }
+.dark .hljs-subst { color:#d4d4d4; }
+.dark .hljs-operator { color:#d4d4d4; }
+.dark .hljs-punctuation { color:#d4d4d4; }
+.dark .hljs-link { color:#569cd6; text-decoration:underline; }
+
+/* Diff line numbers */
+code.language-diff {
+  counter-reset: diff-line 0;
+}
+code.language-diff > span {
+  counter-increment: diff-line;
+  display: block !important;
+}
+/* Diff line numbers */
+code.language-diff > span[data-line]::before {
+  content: attr(data-line);
+  display: inline-block;
+  min-width: 3ch;
+  margin-right: 1ch;
+  color: hsl(var(--aui-muted-foreground, 215 14% 34%));
+  text-align: right;
+  user-select: none;
+  opacity: 0.5;
+}
+code.language-diff > span[data-line-hide] { display: none; }
+</style>
+<script src="qrc:/markdown/qwebchannel.js"></script>
+<script src="qrc:/markdown/marked.min.js"></script>
+<script src="qrc:/markdown/highlight.min.js"></script>
+<script src="qrc:/markdown/katex.min.js"></script>
+<script src="qrc:/markdown/auto-render.min.js"></script>
+<!-- mermaid（2.6MB）不再同步加载：它此前是页面启动关键路径上最大的一块脚本解析开销。
+     改为延迟加载，见下方 window.__auiEnsureMermaid。 -->
+<!-- 内置的 highlight.min.js 是 hljs 11.9 的 common 36 种
+     （bash/c/cpp/csharp/css/diff/go/graphql/ini(含 toml)/java/javascript/json/kotlin/less/lua/
+     makefile/markdown/objectivec/perl/php/plaintext/python/r/ruby/rust/scss/shell/sql/swift/
+     typescript/vbnet/wasm/xml/yaml），其余在这里补齐。
+     缺语法时代码块会走 "Could not find the language … no-highlight" 回退（JSEngine 日志成片刷）。 -->
+<script src="qrc:/markdown/iecst.min.js"></script>
+<script src="qrc:/markdown/bison.min.js"></script>
+<script src="qrc:/markdown/powershell.min.js"></script>
+<script src="qrc:/markdown/dos.min.js"></script>
+<script src="qrc:/markdown/dockerfile.min.js"></script>
+<script src="qrc:/markdown/cmake.min.js"></script>
+<script src="qrc:/markdown/http.min.js"></script>
+<script src="qrc:/markdown/nginx.min.js"></script>
+<script src="qrc:/markdown/matlab.min.js"></script>
+<script src="qrc:/markdown/dart.min.js"></script>
+<script src="qrc:/markdown/scala.min.js"></script>
+<script src="qrc:/markdown/groovy.min.js"></script>
+<script src="qrc:/markdown/julia.min.js"></script>
+<script src="qrc:/markdown/protobuf.min.js"></script>
+<script src="qrc:/markdown/glsl.min.js"></script>
+<script src="qrc:/markdown/haskell.min.js"></script>
+<script src="qrc:/markdown/elixir.min.js"></script>
+<script src="qrc:/markdown/fsharp.min.js"></script>
+<script src="qrc:/markdown/clojure.min.js"></script>
+<script src="qrc:/markdown/latex.min.js"></script>
+<!-- Qt 工程文件 / 安装脚本：hljs 上游都没有 qmake 与 NSIS，这两份是本仓库手写的 -->
+<script src="qrc:/markdown/qmake.min.js"></script>
+<script src="qrc:/markdown/nsis.min.js"></script>
+<script>
+/* 11.9 里没有对应语法、但模型常用的围栏标签：别名到最接近的已注册语法，
+   否则每个这样的块都会打两条 WARN 并退化成无高亮。 */
+hljs.registerAliases(['console', 'shellsession', 'terminal', 'zsh'], { languageName: 'bash' });
+hljs.registerAliases(['log', 'output'], { languageName: 'plaintext' });
+/* Qt Designer 的 .ui 就是 XML，模型常把围栏写成 ```ui */
+hljs.registerAliases(['ui'], { languageName: 'xml' });
+</script>
+<script>
+/* mermaid 延迟加载入口。
+   以前 <script src="qrc:/markdown/mermaid.min.js"> 同步解析 2.6MB，压在页面启动的关键
+   路径上（与前端 bundle 串行）；现在改成按需加载 + 空闲预热：
+   - 前端渲染 mermaid 代码块前 await window.__auiEnsureMermaid()，就绪后才 mermaid.render；
+   - 窗口 load 之后空闲时预热一次，用户真滚到图时通常已经就绪；
+   - 同一个 Promise 兜住所有调用方（只加载一次），失败解析成 null，前端保持源码块。 */
+window.__auiEnsureMermaid = (function(){
+  var pending = null;
+  function load(){
+    if (pending) return pending;
+    pending = new Promise(function(resolve){
+      var s = document.createElement('script');
+      s.src = 'qrc:/markdown/mermaid.min.js';
+      s.async = true;
+      s.onload = function(){
+        try {
+          var dark = document.documentElement.classList.contains('dark');
+          if (window.mermaid) {
+            mermaid.initialize({ startOnLoad: false, securityLevel: 'loose', theme: dark ? 'dark' : 'default' });
+          }
+          resolve(window.mermaid || null);
+        } catch (e) {
+          console.error('[Mermaid] initialize failed:', e);
+          resolve(null);
+        }
+      };
+      s.onerror = function(e){
+        console.error('[Mermaid] load failed:', e);
+        resolve(null);
+      };
+      document.head.appendChild(s);
+    });
+    return pending;
+  }
+  window.addEventListener('load', function(){
+    var idle = window.requestIdleCallback || function(fn){ return setTimeout(fn, 1200); };
+    idle(function(){ load(); });
+  });
+  return load;
+})();
+</script>
+</head>
+<body>
+<div id="assistant-ui-root"></div>
+<div id="fallback-root" style="display:none;">
+    <div id="preview"></div>
+    <div id="streaming" style="display:none;"></div>
+</div>
+<!-- ES module：应用已改为代码分割（主包 + aui-*.js 按需 chunk），必须用 module 加载 -->
+<script type="module" src="qrc:/markdown/assistant-ui.js"></script>
+<script>
+window.renderFull = function(md, isDark) {
+    if (isDark) document.documentElement.classList.add('dark');
+    else document.documentElement.classList.remove('dark');
+    if (!window.__assistantUILoaded) {
+        var fb = document.getElementById('fallback-root');
+        if (fb) fb.style.display = 'block';
+        var preview = document.getElementById('preview');
+        if (preview && window.marked) preview.innerHTML = window.marked.parse(md);
+    }
+};
+window.renderStreaming = function(thinking, content) {
+    if (!window.__assistantUILoaded) {
+        var s = document.getElementById('streaming');
+        if (s) { s.style.display = (thinking || content) ? 'block' : 'none'; s.textContent = content || ''; }
+    }
+};
+window.clearStreaming = function() {
+    var s = document.getElementById('streaming');
+    if (s) { s.style.display = 'none'; s.innerHTML = ''; }
+};
+window.renderAppend = function(md) { window.renderFull && window.renderFull(md); };
+// Diff real line numbers from @@ hunk headers
+function processDiffLines() {
+    document.querySelectorAll('code.language-diff').forEach(function(code) {
+        if (code.hasAttribute('data-diff-proc')) return;
+        code.setAttribute('data-diff-proc', '1');
+        var lineNum = 0;
+        code.querySelectorAll('span').forEach(function(span) {
+            var text = span.textContent;
+            if (text.startsWith('--- ') || text.startsWith('+++ ')) { span.setAttribute('data-line-hide', '1'); return; }
+            var m = text.match(/^@@\s+-?\d+(?:,\d+)?\s\+?(\d+)/);
+            if (m) { lineNum = parseInt(m[1]); span.setAttribute('data-line', lineNum); lineNum++; }
+            else if (lineNum > 0) { span.setAttribute('data-line', lineNum); lineNum++; }
+        });
+    });
+}
+var _origObserver = MutationObserver;
+new _origObserver(function() { processDiffLines(); }).observe(document.body, { childList: true, subtree: true });
+window.addEventListener('load', function() {
+    setTimeout(function() {
+        if (!window.__assistantUILoaded) {
+            console.warn('[ai_chat] assistant-ui failed to load, using fallback renderer');
+        }
+    }, 5000);
+});
+</script>
+</body>
+</html>

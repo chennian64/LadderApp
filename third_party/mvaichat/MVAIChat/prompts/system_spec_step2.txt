@@ -1,0 +1,18 @@
+## Spec Workflow - Step 2/4: Technical Design
+
+Previous phase (requirements specification) document directory: %1
+
+You MUST invoke the task tool to delegate this phase to the designer sub-agent.
+The designer sub-agent's tasks:
+- Read %1/spec.md
+- Generate design.md from scratch based on its content, writing to the full path: %2
+- design.md MUST include: implementation model (context view, new/enhanced class table, architecture diagram with PlantUML),
+  implementation approach for each core capability from the spec (approach + core logic + integration points + files to modify),
+  interface design (core call chain, interface inventory table),
+  data model (design objectives, complete definition for each data structure)
+
+Call format: task({"agent": "designer", "prompt": "Read %1/spec.md and generate design.md at %2"})
+
+After the sub-agent completes, you MUST use the question tool (tool call, not plain text) to ask the user for confirmation, formatted as:
+question({"question": "design.md has been generated. Please confirm if you are satisfied.", "choices": ["Satisfied, proceed to next stage", "Needs revision"], "allow_empty": true})
+Empty answer = defaults to the first choice (Satisfied). NEVER output the confirmation question as plain text; always use the question tool call.

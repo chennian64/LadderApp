@@ -1,0 +1,5 @@
+﻿{"id":1,"method":"connect","params":{"name":"test-server","config":{"type":"local","command":["npx","-y","@modelcontextprotocol/server-everything"],"timeout":60000}}}
+{"id":2,"method":"status","params":{}}
+{"id":3,"method":"listTools","params":{}}
+{"id":4,"method":"disconnect","params":{"name":"test-server"}}
+{"id":5,"method":"shutdown","params":{}}

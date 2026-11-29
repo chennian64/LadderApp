@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Chat</title>
+  <link rel="preload" href="qrc:/markdown/qwebchannel.js" as="script">
+  <link rel="preload" href="qrc:/markdown/marked.min.js" as="script">
+  <link rel="preload" href="qrc:/markdown/mermaid.min.js" as="script">
+  <link rel="preload" href="qrc:/markdown/katex.min.js" as="script">
+  <script src="qrc:/markdown/qwebchannel.js"></script>
+  <script src="qrc:/markdown/marked.min.js"></script>
+  <link rel="stylesheet" href="qrc:/markdown/katex.min.css">
+  <script src="qrc:/markdown/katex.min.js"></script>
+  <script src="qrc:/markdown/mermaid.min.js"></script>
+  <link rel="stylesheet" href="qrc:/markdown/github.min.css">
+  <style>
+    /* VS Code Light+ hljs theme */
+    .hljs { color:#383a42 !important; background:#fafafa !important; }
+    .hljs-keyword,.hljs-selector-tag,.hljs-type,.hljs-literal { color:#a626a4 !important; }
+    .hljs-string,.hljs-regexp,.hljs-addition { color:#50a14f !important; }
+    .hljs-comment,.hljs-quote { color:#a0a1a7 !important; font-style:italic !important; }
+    .hljs-number,.hljs-selector-class { color:#986801 !important; }
+    .hljs-title,.hljs-title.function_ { color:#4078f2 !important; }
+    .hljs-title.class_,.hljs-title.class_.inherited__ { color:#c18401 !important; }
+    .hljs-attr,.hljs-attribute,.hljs-variable { color:#e45649 !important; }
+    .hljs-built_in,.hljs-symbol { color:#0184bc !important; }
+    .hljs-deletion { color:#e45649 !important; }
+    .hljs-section { color:#a626a4 !important; font-weight:700 !important; }
+    .hljs-link { color:#4078f2 !important; text-decoration:underline !important; }
+  </style>
+  <script src="qrc:/markdown/highlight.min.js"></script>
+  <!-- javascript/python/cpp/csharp/java/xml 已在 highlight.min.js 的 common 包里，不再重复加载。 -->
+  <!-- 同 ai_chat.html：补齐 common 包（36 种）之外的常用语法，缺语法时代码块会退化成
+       "Could not find the language … no-highlight" 回退并刷 JSEngine 日志。 -->
+  <script src="qrc:/markdown/iecst.min.js"></script>
+  <script src="qrc:/markdown/bison.min.js"></script>
+  <script src="qrc:/markdown/powershell.min.js"></script>
+  <script src="qrc:/markdown/dos.min.js"></script>
+  <script src="qrc:/markdown/dockerfile.min.js"></script>
+  <script src="qrc:/markdown/cmake.min.js"></script>
+  <script src="qrc:/markdown/http.min.js"></script>
+  <script src="qrc:/markdown/nginx.min.js"></script>
+  <script src="qrc:/markdown/matlab.min.js"></script>
+  <script src="qrc:/markdown/dart.min.js"></script>
+  <script src="qrc:/markdown/scala.min.js"></script>
+  <script src="qrc:/markdown/groovy.min.js"></script>
+  <script src="qrc:/markdown/julia.min.js"></script>
+  <script src="qrc:/markdown/protobuf.min.js"></script>
+  <script src="qrc:/markdown/glsl.min.js"></script>
+  <script src="qrc:/markdown/haskell.min.js"></script>
+  <script src="qrc:/markdown/elixir.min.js"></script>
+  <script src="qrc:/markdown/fsharp.min.js"></script>
+  <script src="qrc:/markdown/clojure.min.js"></script>
+  <script src="qrc:/markdown/latex.min.js"></script>
+<!-- Qt 工程文件 / 安装脚本：hljs 上游都没有 qmake 与 NSIS，这两份是本仓库手写的 -->
+<script src="qrc:/markdown/qmake.min.js"></script>
+<script src="qrc:/markdown/nsis.min.js"></script>
+  <script>
+  /* 11.9 里没有对应语法、但模型常用的围栏标签：别名到最接近的已注册语法。 */
+  hljs.registerAliases(['console', 'shellsession', 'terminal', 'zsh'], { languageName: 'bash' });
+  hljs.registerAliases(['log', 'output'], { languageName: 'plaintext' });
+  /* Qt Designer 的 .ui 就是 XML，模型常把围栏写成 ```ui */
+  hljs.registerAliases(['ui'], { languageName: 'xml' });
+  </script>
+  <style>
+    :root {
+      --bg-color: #ffffff; --text-color: #333333; --panel-bg: #f8f9fa; --border-color: #dee2e6;
+      --code-bg: #f8f9fa; --inline-code-bg: #f0f4f8; --primary: #4a6491; --primary-light: #6a84b1;
+      --shadow-color: rgba(0,0,0,0.1); --error: #e53e3e; --link-color: #0969da;
+    }
+    [data-theme="dark"] {
+      --bg-color: #1a1a1a; --text-color: #e0e0e0; --panel-bg: #2d2d2d; --border-color: #444444;
+      --code-bg: #1e1e1e; --inline-code-bg: #3a3a3a; --primary: #3d5a80; --primary-light: #4d6a90;
+      --shadow-color: rgba(0,0,0,0.3); --error: #c53030; --link-color: #58a6ff;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Segoe UI', sans-serif; line-height: 1.6;
+      color: var(--text-color); background-color: var(--bg-color); padding: 16px;
+    }
+    #preview { min-height: 100px; overflow-y: auto; }
+    #preview h1, #preview h2, #preview h3 { color: var(--text-color); margin: 16px 0 12px; }
+    #preview p { margin: 8px 0; line-height: 1.7; }
+    #preview pre {
+      background-color: var(--code-bg); border-radius: 6px; padding: 12px;
+      overflow-x: auto; margin: 12px 0; border: 1px solid var(--border-color);
+    }
+    #preview code {
+      font-family: 'Consolas', monospace; background-color: var(--inline-code-bg);
+      padding: 2px 5px; border-radius: 3px; font-size: 0.9em;
+    }
+    #preview pre code { background-color: transparent; padding: 0; color: inherit; }
+    #preview blockquote {
+      border-left: 4px solid var(--primary); padding-left: 15px;
+      margin: 12px 0; opacity: 0.9;
+    }
+    #preview table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+    #preview th, #preview td { padding: 6px 10px; border: 1px solid var(--border-color); }
+    #preview img { max-width: 100%; border-radius: 6px; margin: 8px 0; }
+    #preview a { color: var(--link-color); }
+    #preview a:hover { filter: brightness(1.15); }
+    .mermaid-container { margin: 16px 0; text-align: center; padding: 12px; overflow-x: auto; }
+    .katex-error { color: var(--error); background-color: rgba(229,62,62,0.15); padding: 4px 8px; border-radius: 4px; }
+    @media (max-width:600px){ body { padding: 8px; } }
+  </style>
+</head>
+<body>
+  <div id="preview"></div>
+  <div id="streaming" style="display:none;"></div>
+  <script>
+    new QWebChannel(qt.webChannelTransport, function(channel) {
+      window.renderer = channel.objects.renderer;
+      window.renderer.markdownChanged.connect(function() {
+        if(typeof window.renderMarkdown==='function') window.renderMarkdown();
+      });
+      window.renderer.themeChanged.connect(function(theme) {
+        if(typeof window.renderMarkdown==='function') window.renderMarkdown();
+      });
+      // C++ 侧 setContent/setTheme 可能在本回调之前就发完信号（帮助窗口：setUrl 后
+      // 立即灌内容，页面还在解析 mermaid 等大脚本），错过的信号没人补发 —— 连接就绪
+      // 后主动拉一次；本回调先于 DOMContentLoaded 时，由下方脚本就绪处兜底，两边
+      // 谁最后完成谁触发，不依赖时序。
+      if(typeof window.renderMarkdown==='function') window.renderMarkdown();
+    });
+
+    document.addEventListener('DOMContentLoaded', function() {
+      mermaid.initialize({
+        theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default',
+        securityLevel: 'loose'
+      });
+      const preview = document.getElementById('preview');
+
+      window.renderFull = function(md, isDark) {
+        if(isDark===undefined) isDark=window._aiThemeDark;
+        if(isDark){ document.documentElement.setAttribute('data-theme','dark'); }
+        else{ document.documentElement.removeAttribute('data-theme'); }
+        // marked v15 默认 heading 不生成 id，自定义 renderer 产生 slug id 匹配 TOC 锚链接
+        var renderer = new marked.Renderer();
+        renderer.heading = function(token) {
+          var id = token.text.replace(/<[^>]+>/g, '').toLowerCase()
+                      .replace(/[^\p{L}\p{N} -]/gu, '')
+                      .replace(/ /g, '-');
+          return '<h' + token.depth + ' id="' + id + '">' + token.text + '</h' + token.depth + '>';
+        };
+        preview.innerHTML = marked.parse(md||'', { renderer: renderer });
+        // 锚链接点击平滑滚动（Unicode id 在原生 href 跳转下也能工作，这里做平滑兜底）
+        preview.querySelectorAll('a[href^="#"]').forEach(function(a) {
+          a.onclick = function(e) {
+            var href = this.getAttribute('href');
+            if(href.length<2) return;
+            var el = document.getElementById(decodeURIComponent(href.substring(1)));
+            if (el) { el.scrollIntoView({ behavior: 'smooth' }); return false; }
+          };
+        });
+        // highlight
+        if(typeof hljs!=='undefined'){
+          hljs.configure({ignoreUnrecognized:true});
+          preview.querySelectorAll('pre code').forEach(function(e){ hljs.highlightElement(e); });
+        }
+        // mermaid
+        preview.querySelectorAll('.mermaid').forEach(function(el){
+          var code=el.textContent, p=el.parentElement;
+          try {
+            mermaid.render('m'+Date.now(), code).then(function(r){ p.innerHTML=r.svg; });
+          } catch(e){ p.innerHTML='<div class="katex-error">'+e.message+'</div>'; }
+        });
+        setTimeout(function(){ window.scrollTo(0,document.body.scrollHeight); }, 50);
+        if(window.renderFullQueue){
+          var q=window.renderFullQueue; delete window.renderFullQueue;
+          q.forEach(function(item){ window.renderFull(item, window._aiThemeDark); });
+        }
+      };
+      window.renderStreaming = function(thinking, content) {
+        var el=document.getElementById('streaming');
+        if(!el) return;
+        function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+        var html='';
+        if(thinking) html+='<details open><summary>💭 Think</summary><pre><code>'+esc(thinking)+'</code></pre></details>';
+        el.style.display='block';
+        if(content) html+=marked.parse('### Assistant\n\n'+content+'\n\n---');
+        el.innerHTML=html;
+        el.querySelectorAll('pre code').forEach(function(e){ if(typeof hljs!=='undefined') hljs.highlightElement(e); });
+        window.scrollTo(0,document.body.scrollHeight);
+      };
+      window.clearStreaming = function() {
+        var el=document.getElementById('streaming');
+        if(el){ el.style.display='none'; el.innerHTML=''; }
+      };
+      window.renderAppend = function(md) {
+        if(!md) return;
+        var el=document.getElementById('preview');
+        if(!el) return;
+        var html=marked.parse(md);
+        var tmp=document.createElement('div');
+        tmp.innerHTML=html;
+        // highlight new blocks
+        tmp.querySelectorAll('pre code').forEach(function(e){ if(typeof hljs!=='undefined') hljs.highlightElement(e); });
+        // append
+        while(tmp.firstChild) el.appendChild(tmp.firstChild);
+        window.scrollTo(0,document.body.scrollHeight);
+      };
+      function slugify(text) {
+        return text.toLowerCase()
+                   .replace(/[^\p{L}\p{N} -]/gu, '')
+                   .replace(/ /g, '-')
+                   .replace(/-+/g, '-')
+                   .replace(/^-|-$/g, '');
+      }
+      window.renderMarkdown = async function() {
+        try {
+          var md = await window.renderer.getMarkdownContent();
+          var theme = await window.renderer.getTheme();
+          if(theme==='dark') document.documentElement.setAttribute('data-theme','dark');
+          else document.documentElement.removeAttribute('data-theme');
+          preview.innerHTML = marked.parse(md||'');
+          // 给标题补 id（marked v15 默认不生成），匹配 TOC 锚链接
+          preview.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach(function(h) {
+            if (!h.id) {
+              h.id = slugify(h.textContent);
+            }
+          });
+          // 给 # 锚链接绑定点击事件（QWebEngine 下 qrc:// 页面需要手动滚动）
+          preview.querySelectorAll('a[href^="#"]').forEach(function(a) {
+            a.onclick = function(e) {
+              var href = this.getAttribute('href');
+              if(href.length<2) return false;
+              var rawId = decodeURIComponent(href.substring(1));
+              var el = document.getElementById(rawId);
+              if (!el) {
+                // Fallback: some TOC generators keep leading/trailing/double dashes
+                var normalized = slugify(rawId);
+                el = document.getElementById(normalized);
+              }
+              if (el) el.scrollIntoView({ behavior: 'smooth' });
+              return false;
+            };
+          });
+          if(typeof hljs!=='undefined'){
+            hljs.configure({ignoreUnrecognized:true});
+            preview.querySelectorAll('pre code').forEach(function(e){ hljs.highlightElement(e); });
+          }
+        } catch(e){ console.error('render error:', e); }
+      };
+      // 本函数要等全部脚本解析完（DOMContentLoaded）才定义；若 QWebChannel 已先连上，
+      // 上面那次主动拉取会因本函数未定义而跳过 —— 这里补触发，保证一定渲染一次。
+      if(window.renderer) window.renderMarkdown();
+      // process queue
+      if(window.renderFullQueue){
+        var q=window.renderFullQueue; delete window.renderFullQueue;
+        q.forEach(function(item){ window.renderFull(item, window._aiThemeDark); });
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>工业相机曝光·帧率·速度计算器</title>
+<style>
+  :root{
+    --bg:#eef1f6; --bg-grad:linear-gradient(135deg,#e7ecf5 0%,#f4f6fb 100%);
+    --card:#ffffff; --card-2:#f7f9fc; --border:#e2e8f0;
+    --text:#1a2233; --text-dim:#64748b; --text-faint:#94a3b8;
+    --accent:#4361ee; --accent-2:#7209b7; --accent-soft:rgba(67,97,238,.1);
+    --good:#16a34a; --good-bg:rgba(22,163,74,.1);
+    --warn:#d97706; --warn-bg:rgba(217,119,6,.12);
+    --bad:#dc2626; --bad-bg:rgba(220,38,38,.1);
+    --shadow:0 4px 20px rgba(30,41,59,.06); --shadow-lg:0 10px 40px rgba(30,41,59,.1);
+    --radius:16px;
+  }
+  [data-theme="dark"]{
+    --bg:#0b0e1a; --bg-grad:linear-gradient(135deg,#0b0e1a 0%,#141826 100%);
+    --card:#161a2b; --card-2:#1d2235; --border:#2a3145;
+    --text:#e8ecf4; --text-dim:#94a3b8; --text-faint:#64748b;
+    --accent:#4cc9f0; --accent-2:#b5179e; --accent-soft:rgba(76,201,240,.12);
+    --good:#4ade80; --good-bg:rgba(74,222,128,.12);
+    --warn:#fbbf24; --warn-bg:rgba(251,191,36,.14);
+    --bad:#f87171; --bad-bg:rgba(248,113,113,.14);
+    --shadow:0 4px 20px rgba(0,0,0,.3); --shadow-lg:0 10px 40px rgba(0,0,0,.4);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    background:var(--bg-grad); color:var(--text); min-height:100vh;
+    transition:background .4s ease,color .4s ease; line-height:1.6;
+  }
+  .mono{font-family:"SF Mono","Cascadia Code",Consolas,"Roboto Mono",monospace;font-variant-numeric:tabular-nums}
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+
+  /* header */
+  header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:24px}
+  .title-box h1{font-size:clamp(20px,3vw,30px);font-weight:800;letter-spacing:-.5px;background:linear-gradient(120deg,var(--accent),var(--accent-2));-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+  .title-box p{color:var(--text-dim);font-size:13px;margin-top:4px}
+  .theme-toggle{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:999px;padding:8px 14px;cursor:pointer;box-shadow:var(--shadow);transition:all .25s;color:var(--text);font-size:13px;font-weight:600}
+  .theme-toggle:hover{transform:translateY(-1px);box-shadow:var(--shadow-lg)}
+  .theme-toggle svg{width:18px;height:18px}
+
+  /* sections */
+  section{margin-bottom:22px}
+  .sec-title{font-size:13px;font-weight:700;color:var(--text-dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+  .sec-title::before{content:"";width:3px;height:14px;background:linear-gradient(var(--accent),var(--accent-2));border-radius:2px}
+
+  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);transition:all .3s}
+
+  /* inputs */
+  .inputs-card{padding:22px}
+  .grid-inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px}
+  .field label{display:block;font-size:12px;font-weight:600;color:var(--text-dim);margin-bottom:6px}
+  .field label .hint{font-weight:400;color:var(--text-faint);font-size:11px}
+  .input-wrap{position:relative;display:flex;align-items:center;background:var(--card-2);border:1.5px solid var(--border);border-radius:10px;transition:all .2s}
+  .input-wrap:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+  .input-wrap input{width:100%;background:transparent;border:none;outline:none;padding:10px 4px 10px 12px;font-size:15px;font-weight:600;color:var(--text);font-family:inherit}
+  .input-wrap .unit{padding-right:12px;font-size:12px;color:var(--text-faint);font-weight:600;white-space:nowrap}
+  .seg{display:flex;background:var(--card-2);border:1.5px solid var(--border);border-radius:10px;padding:3px;gap:3px;width:100%}
+  .seg button{background:transparent;border:none;padding:8px 10px;font-size:12.5px;font-weight:600;color:var(--text-dim);border-radius:7px;cursor:pointer;transition:all .2s;font-family:inherit;white-space:nowrap;flex:1}
+  .seg button.active{background:var(--accent);color:#fff;box-shadow:0 2px 8px var(--accent-soft)}
+  .seg button:hover:not(.active){color:var(--text)}
+  .exp-row{display:flex;gap:8px;align-items:stretch}
+  .exp-row .input-wrap{flex:1;min-width:0}
+  .exp-row .seg{width:auto;flex:0 0 auto}
+  .exp-row .seg button{flex:0 0 auto}
+
+  .presets{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px;padding-top:18px;border-top:1px dashed var(--border)}
+  .preset-btn{background:var(--card-2);border:1px solid var(--border);border-radius:8px;padding:7px 14px;font-size:12.5px;font-weight:600;color:var(--text-dim);cursor:pointer;transition:all .2s}
+  .preset-btn:hover{border-color:var(--accent);color:var(--accent);transform:translateY(-1px)}
+
+  /* results */
+  .results{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px}
+  .result-card{padding:20px;position:relative;overflow:hidden}
+  .result-card.global::before,.result-card.rolling::before{content:"";position:absolute;top:0;left:0;right:0;height:3px}
+  .result-card.global::before{background:linear-gradient(90deg,var(--accent),var(--accent-2))}
+  .result-card.rolling::before{background:linear-gradient(90deg,#f59e0b,#ef4444)}
+  .rc-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+  .rc-head h3{font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px}
+  .badge{font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;letter-spacing:.3px}
+  .badge.good{background:var(--good-bg);color:var(--good)}
+  .badge.warn{background:var(--warn-bg);color:var(--warn)}
+  .badge.bad{background:var(--bad-bg);color:var(--bad)}
+  .metric{display:flex;align-items:baseline;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--border)}
+  .metric:last-of-type{border-bottom:none}
+  .metric-name{font-size:13px;color:var(--text-dim)}
+  .metric-name small{display:block;color:var(--text-faint);font-size:11px;margin-top:1px}
+  .metric-val{font-size:16px;font-weight:700;color:var(--text);text-align:right}
+  .metric-val .v-num{font-size:18px}
+  .metric-val .v-sub{font-size:11px;color:var(--text-faint);font-weight:500;margin-left:4px}
+  .metric-val.good{color:var(--good)} .metric-val.warn{color:var(--warn)} .metric-val.bad{color:var(--bad)}
+  .verdict{margin-top:14px;padding:12px 14px;border-radius:10px;font-size:13px;font-weight:600;display:flex;gap:10px;align-items:flex-start}
+  .verdict.good{background:var(--good-bg);color:var(--good)}
+  .verdict.warn{background:var(--warn-bg);color:var(--warn)}
+  .verdict.bad{background:var(--bad-bg);color:var(--bad)}
+
+  /* viz */
+  .viz-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px}
+  .viz-card{padding:18px}
+  .viz-card h4{font-size:13px;font-weight:700;margin-bottom:4px;display:flex;align-items:center;gap:6px}
+  .viz-card .sub{font-size:11px;color:var(--text-faint);margin-bottom:12px}
+  canvas{width:100%;height:200px;display:block;border-radius:10px;background:var(--card-2);border:1px solid var(--border)}
+  .viz-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:11px;color:var(--text-dim)}
+  .viz-legend span{display:flex;align-items:center;gap:5px}
+  .dot{width:9px;height:9px;border-radius:2px;display:inline-block}
+
+  /* formula */
+  .formula-card{padding:20px}
+  .formula-card h3{font-size:15px;font-weight:700;margin-bottom:14px}
+  .f-block{margin-bottom:14px}
+  .f-block:last-child{margin-bottom:0}
+  .f-block .f-title{font-size:12.5px;font-weight:700;color:var(--accent);margin-bottom:5px}
+  .f-eq{background:var(--card-2);border:1px solid var(--border);border-radius:8px;padding:9px 13px;font-size:13.5px;color:var(--text);overflow-x:auto}
+  .f-eq .var{color:var(--accent-2);font-weight:600}
+  .f-note{font-size:11.5px;color:var(--text-faint);margin-top:4px}
+
+  footer{text-align:center;color:var(--text-faint);font-size:11.5px;margin-top:30px;padding-top:20px;border-top:1px solid var(--border)}
+  @media(max-width:600px){.wrap{padding:18px 14px 40px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title-box">
+      <h1>工业相机曝光 · 帧率 · 速度计算器</h1>
+      <p>全局快门 vs 卷帘快门 · 运动模糊与果冻效应分析</p>
+    </div>
+    <button class="theme-toggle" id="themeBtn" aria-label="切换主题">
+      <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      <span id="themeLabel">夜间模式</span>
+    </button>
+  </header>
+
+  <!-- 输入参数 -->
+  <section>
+    <div class="sec-title">输入参数</div>
+    <div class="card inputs-card">
+      <div class="grid-inputs">
+        <div class="field">
+          <label>物体移动速度 <span class="hint">v</span></label>
+          <div class="input-wrap"><input type="number" id="speed" value="200" min="0" step="any"><span class="unit">mm/s</span></div>
+        </div>
+        <div class="field">
+          <label>曝光时间 <span class="hint">t<sub>exp</sub></span></label>
+          <div class="exp-row">
+            <div class="input-wrap"><input type="number" id="exposure" value="1000" min="0" step="any"></div>
+            <div class="seg" id="expUnit" data-value="us">
+              <button type="button" data-val="us" class="active">μs</button>
+              <button type="button" data-val="ms">ms</button>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <label>帧率 <span class="hint">fps</span></label>
+          <div class="input-wrap"><input type="number" id="fps" value="200" min="0" step="any"><span class="unit">fps</span></div>
+        </div>
+        <div class="field">
+          <label>视野宽度 <span class="hint">FOV</span></label>
+          <div class="input-wrap"><input type="number" id="fov" value="100" min="0" step="any"><span class="unit">mm</span></div>
+        </div>
+        <div class="field">
+          <label>水平分辨率 <span class="hint">X</span></label>
+          <div class="input-wrap"><input type="number" id="resX" value="1280" min="1" step="1"><span class="unit">px</span></div>
+        </div>
+        <div class="field">
+          <label>垂直行数 <span class="hint">Y</span></label>
+          <div class="input-wrap"><input type="number" id="resY" value="1024" min="1" step="1"><span class="unit">行</span></div>
+        </div>
+        <div class="field">
+          <label>行周期 <span class="hint">卷帘快门</span></label>
+          <div class="input-wrap"><input type="number" id="linePeriod" value="30" min="0" step="any"><span class="unit">μs</span></div>
+        </div>
+        <div class="field">
+          <label>运动方向 <span class="hint">果冻效应</span></label>
+          <div class="seg" id="direction" data-value="horizontal">
+            <button type="button" data-val="horizontal" class="active">水平·倾斜</button>
+            <button type="button" data-val="vertical">垂直·拉伸</button>
+          </div>
+        </div>
+      </div>
+      <div class="presets">
+        <button class="preset-btn" data-preset="belt">传送带常规</button>
+        <button class="preset-btn" data-preset="highspeed">高速产线</button>
+        <button class="preset-btn" data-preset="precision">精密静态</button>
+        <button class="preset-btn" data-preset="slow">慢速大视野</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 计算结果 -->
+  <section>
+    <div class="sec-title">计算结果</div>
+    <div class="results">
+      <div class="card result-card global">
+        <div class="rc-head">
+          <h3>全局快门 Global Shutter</h3>
+          <span class="badge good" id="g-badge">优秀</span>
+        </div>
+        <div class="metric"><div class="metric-name">像素分辨率<small>FOV ÷ 水平像素</small></div><div class="metric-val mono"><span class="v-num" id="g-res">0.078</span><span class="v-sub">mm/px</span></div></div>
+        <div class="metric"><div class="metric-name">运动模糊<small>v × t<sub>exp</sub> ÷ 分辨率</small></div><div class="metric-val mono" id="g-blur-wrap"><span class="v-num" id="g-blur">2.56</span><span class="v-sub">px</span></div></div>
+        <div class="metric"><div class="metric-name">帧间位移<small>v ÷ fps</small></div><div class="metric-val mono" id="g-step-wrap"><span class="v-num" id="g-step">12.8</span><span class="v-sub">px</span> · <span id="g-step-mm">1.00</span>mm</div></div>
+        <div class="metric"><div class="metric-name">曝光占空比<small>t<sub>exp</sub> × fps</small></div><div class="metric-val mono" id="g-duty-wrap"><span class="v-num" id="g-duty">0.20</span><span class="v-sub">≤1正常</span></div></div>
+        <div class="verdict good" id="g-verdict">✓ 运动模糊在可接受范围内</div>
+      </div>
+
+      <div class="card result-card rolling">
+        <div class="rc-head">
+          <h3>卷帘快门 Rolling Shutter</h3>
+          <span class="badge bad" id="r-badge">不合格</span>
+        </div>
+        <div class="metric"><div class="metric-name">运动模糊<small>同全局快门</small></div><div class="metric-val mono" id="r-blur-wrap"><span class="v-num" id="r-blur">2.56</span><span class="v-sub">px</span></div></div>
+        <div class="metric"><div class="metric-name">读出时间<small>行周期 × 行数</small></div><div class="metric-val mono"><span class="v-num" id="r-readout">30.7</span><span class="v-sub">ms</span></div></div>
+        <div class="metric"><div class="metric-name">果冻形变<small>v × 读出时间 ÷ 分辨率</small></div><div class="metric-val mono" id="r-jelly-wrap"><span class="v-num" id="r-jelly">78.6</span><span class="v-sub">px</span></div></div>
+        <div class="metric"><div class="metric-name">形变角度<small>果冻 ì 画幅高</small></div><div class="metric-val mono"><span class="v-num" id="r-angle">4.4</span><span class="v-sub">°</span></div></div>
+        <div class="verdict bad" id="r-verdict">✗ 果冻形变过大，建议改用全局快门或降低速度</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 可视化 -->
+  <section>
+    <div class="sec-title">效果可视化</div>
+    <div class="viz-grid">
+      <div class="card viz-card">
+        <h4>🖥️ 全局快门</h4>
+        <div class="sub">所有像素同时曝光 · 运动模糊均匀</div>
+        <canvas id="cvG"></canvas>
+        <div class="viz-legend"><span><i class="dot" style="background:var(--accent)"></i>物体</span><span><i class="dot" style="background:var(--accent-2);opacity:.5"></i>运动模糊拖影</span></div>
+      </div>
+      <div class="card viz-card">
+        <h4>📺 卷帘快门</h4>
+        <div class="sub">逐行曝光 · 高速下产生果冻形变</div>
+        <canvas id="cvR"></canvas>
+        <div class="viz-legend"><span><i class="dot" style="background:#f59e0b"></i>物体(形变)</span><span><i class="dot" style="background:#ef4444;opacity:.7"></i>扫描线</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 公式 -->
+  <section>
+    <div class="sec-title">计算公式与原理</div>
+    <div class="card formula-card">
+      <h3>核心关系</h3>
+      <div class="f-block">
+        <div class="f-title">像素分辨率</div>
+        <div class="f-eq"><span class="var">分辨率</span> = FOV ÷ 水平像素数 &nbsp;(mm/pixel)</div>
+      </div>
+      <div class="f-block">
+        <div class="f-title">运动模糊（两种快门共有）</div>
+        <div class="f-eq"><span class="var">模糊(px)</span> = v × t<sub>exp</sub> ÷ 分辨率</div>
+        <div class="f-note">曝光期间物体移动的像素数。工业检测通常要求 &lt; 1px，&lt; 2px 可接受。</div>
+      </div>
+      <div class="f-block">
+        <div class="f-title">帧间位移</div>
+        <div class="f-eq"><span class="var">位移(px)</span> = v ÷ fps ÷ 分辨率</div>
+        <div class="f-note">相邻两帧间物体移动距离，用于判断是否漏检 / 能否连续跟踪。</div>
+      </div>
+      <div class="f-block">
+        <div class="f-title">曝光占空比</div>
+        <div class="f-eq"><span class="var">占空比</span> = t<sub>exp</sub> × fps &nbsp;（应 ≤ 1）</div>
+        <div class="f-note">大于 1 表示曝光时间超过帧周期，帧率无法达到设定值。</div>
+      </div>
+      <div class="f-block">
+        <div class="f-title">卷帘快门读出时间</div>
+        <div class="f-eq"><span class="var">t<sub>readout</sub></span> = 行周期 × 行数</div>
+        <div class="f-note">从首行到末行开始曝光的时间差，是果冻效应的根源。</div>
+      </div>
+      <div class="f-block">
+        <div class="f-title">果冻形变（仅卷帘快门）</div>
+        <div class="f-eq"><span class="var">形变(px)</span> = v × t<sub>readout</sub> ÷ 分辨率</div>
+        <div class="f-note">水平运动导致图像倾斜，垂直运动导致拉伸/压缩。&lt; 1px 优，&lt; 3px 可接受。</div>
+      </div>
+    </div>
+  </section>
+
+  <footer>全局快门：整幅同时曝光，适合高速运动 · 卷帘快门：逐行曝光，速度低/静态场景更经济 · 拖影与形变已按系数放大示意</footer>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const inputs=['speed','exposure','fps','fov','resX','resY','linePeriod'];
+
+// 主题切换
+const themeBtn=$('themeBtn'),themeLabel=$('themeLabel'),themeIcon=$('themeIcon');
+const sunPath='<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.2" y1="4.2" x2="5.6" y2="5.6"/><line x1="18.4" y1="18.4" x2="19.8" y2="19.8"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.2" y1="19.8" x2="5.6" y2="18.4"/><line x1="18.4" y1="5.6" x2="19.8" y2="4.2"/>';
+const moonPath='<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+function setTheme(t){
+  document.documentElement.setAttribute('data-theme',t);
+  themeIcon.innerHTML=t==='dark'?sunPath:moonPath;
+  themeLabel.textContent=t==='dark'?'日间模式':'夜间模式';
+  try{localStorage.setItem('cam-theme',t)}catch(e){}
+}
+themeBtn.onclick=()=>setTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark');
+try{const saved=localStorage.getItem('cam-theme');if(saved)setTheme(saved);else if(window.matchMedia('(prefers-color-scheme:dark)').matches)setTheme('dark')}catch(e){}
+
+// 分段选择
+function segVal(id){return $(id).dataset.value}
+function setSeg(id,val){const c=$(id);c.dataset.value=val;c.querySelectorAll('button').forEach(b=>b.classList.toggle('active',b.dataset.val===val))}
+// 预设
+let curExpUnit='us';
+const presets={
+  belt:{speed:200,exposure:1000,expUnit:'us',fps:200,fov:100,resX:1280,resY:1024,linePeriod:30},
+  highspeed:{speed:1000,exposure:100,expUnit:'us',fps:500,fov:80,resX:1280,resY:1024,linePeriod:20},
+  precision:{speed:5,exposure:8000,expUnit:'us',fps:60,fov:40,resX:1600,resY:1200,linePeriod:25},
+  slow:{speed:30,exposure:5000,expUnit:'us',fps:120,fov:300,resX:2048,resY:1536,linePeriod:40}
+};
+document.querySelectorAll('.preset-btn').forEach(b=>b.onclick=()=>{
+  const p=presets[b.dataset.preset];
+  for(const k in p){const el=$(k);if(!el)continue;if(el.classList.contains('seg'))setSeg(k,p[k]);else el.value=p[k]}
+  curExpUnit=segVal('expUnit');calc()});
+
+// 等级判定
+function level(v,g,w){return v<g?'good':v<w?'warn':'bad'}
+function levelText(l){return{l:{good:'优秀',warn:'可接受',bad:'不合格'},v:{good:'✓',warn:'⚠',bad:'✗'}}.l[l]}
+function setBadge(el,lv){el.className='badge '+lv;el.textContent=levelText(lv)}
+function setVerdict(el,lv,txt){el.className='verdict '+lv;el.textContent=txt}
+function paintVal(wrap,lv){wrap.className='metric-val mono '+lv}
+
+let calcData=null;
+function calc(){
+  const v=parseFloat($('speed').value)||0;
+  const expUnit=segVal('expUnit');
+  const expRaw=parseFloat($('exposure').value)||0;
+  const tExp_s=expUnit==='us'?expRaw/1e6:expRaw/1000;   // 秒
+  const fps=parseFloat($('fps').value)||0;
+  const fov=parseFloat($('fov').value)||0;
+  const rx=parseFloat($('resX').value)||1;
+  const ry=parseFloat($('resY').value)||1;
+  const lineT=parseFloat($('linePeriod').value)||0;     // μs
+  const dir=segVal('direction');
+
+  const res=fov/rx;                                     // mm/px
+  const blur=v*tExp_s/res;                              // px
+  const stepMm=fps>0?v/fps:Infinity;                    // mm
+  const stepPx=stepMm/res;                              // px
+  const duty=tExp_s*fps;                                // 占空比
+  const tReadout_us=lineT*ry;                           // μs
+  const tReadout_s=tReadout_us/1e6;
+  const jelly=v*tReadout_s/res;                         // px
+  const angle=Math.atan(jelly/ry)*180/Math.PI;          // °
+
+  // 全局快门
+  $('g-res').textContent=res.toFixed(4);
+  $('g-blur').textContent=blur.toFixed(2);
+  $('g-step').textContent=stepPx.toFixed(2);
+  $('g-step-mm').textContent=stepMm.toFixed(2);
+  $('g-duty').textContent=duty.toFixed(3);
+
+  const gBlurLv=level(blur,1,2);
+  const gDutyLv=duty<=1?'good':'bad';
+  const gStepLv=stepPx<rx/2?'good':'warn';
+  paintVal($('g-blur-wrap'),gBlurLv);
+  paintVal($('g-duty-wrap'),gDutyLv);
+  paintVal($('g-step-wrap'),gStepLv);
+  const gOverall=[gBlurLv,gDutyLv,gStepLv].includes('bad')?'bad':[gBlurLv,gDutyLv,gStepLv].includes('warn')?'warn':'good';
+  setBadge($('g-badge'),gOverall);
+  const gMsgs={good:'✓ 运动模糊与帧率匹配良好，适合运动检测',warn:'⚠ 运动模糊偏大或帧间位移较大，建议缩短曝光或提高帧率',bad:'✗ 曝光超限或模糊过大，需调整参数'};
+  setVerdict($('g-verdict'),gOverall,gMsgs[gOverall]);
+
+  // 卷帘快门
+  $('r-blur').textContent=blur.toFixed(2);
+  $('r-readout').textContent=(tReadout_us/1000).toFixed(2);
+  $('r-jelly').textContent=jelly.toFixed(2);
+  $('r-angle').textContent=angle.toFixed(2);
+  const rJellyLv=level(jelly,1,3);
+  paintVal($('r-blur-wrap'),gBlurLv);
+  paintVal($('r-jelly-wrap'),rJellyLv);
+  const rOverall=rJellyLv==='bad'?'bad':rJellyLv==='warn'?'warn':gBlurLv;
+  setBadge($('r-badge'),rOverall);
+  const rMsgs={good:'✓ 果冻形变很小，卷帘快门可用',warn:'⚠ 存在可见果冻形变，静态/低速场景可用',bad:'✗ 果冻形变过大，建议改用全局快门或降低速度'};
+  setVerdict($('r-verdict'),rOverall,rMsgs[rOverall]);
+
+  calcData={v,tExp_s,fps,fov,rx,ry,lineT,dir,res,blur,stepPx,jelly,angle};
+}
+inputs.forEach(id=>$(id).addEventListener('input',calc));
+function bindSeg(id,onChange){
+  $(id).querySelectorAll('button').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      const cur=segVal(id),next=btn.dataset.val;
+      if(cur===next)return;
+      setSeg(id,next);onChange&&onChange(cur,next);calc();
+    });
+  });
+}
+bindSeg('direction');
+bindSeg('expUnit',(from,to)=>{
+  const inp=$('exposure');const val=parseFloat(inp.value)||0;
+  inp.value=(from==='us'?val/1000:val*1000).toString();
+  curExpUnit=to;
+});
+
+// ===== Canvas 可视化 =====
+function setupCanvas(cv){
+  const dpr=window.devicePixelRatio||1;
+  const r=cv.getBoundingClientRect();
+  cv.width=r.width*dpr; cv.height=r.height*dpr;
+  const ctx=cv.getContext('2d'); ctx.scale(dpr,dpr);
+  return {ctx,w:r.width,h:r.height};
+}
+function cssVar(n){return getComputedStyle(document.documentElement).getPropertyValue(n).trim()}
+let phase=0;
+function drawG(){
+  const cv=$('cvG');if(!cv)return;const{ctx,w,h}=setupCanvas(cv);
+  ctx.clearRect(0,0,w,h);
+  const accent=cssVar('--accent'),accent2=cssVar('--accent-2'),dim=cssVar('--text-faint'),border=cssVar('--border');
+  // 传送带背景
+  ctx.strokeStyle=border;ctx.lineWidth=1;
+  for(let i=0;i<8;i++){ctx.beginPath();ctx.moveTo(i*w/8,0);ctx.lineTo(i*w/8,h);ctx.stroke()}
+  const blur=calcData?Math.max(0,calcData.blur):2;
+  const ampl=22;                       // px 放大系数
+  const trail=Math.min(blur*ampl,w*0.7);
+  const size=34;
+  const x=phase*(w+size)-size;   // ponytail: 物体从左外穿到右外循环
+  const y=h/2-size/2;
+  // 拖影（运动模糊，画在运动反方向=物体左侧）
+  const g=ctx.createLinearGradient(x-trail,y,x,y);
+  g.addColorStop(0,accent2+'00');g.addColorStop(1,accent2+'88');
+  ctx.fillStyle=g;
+  ctx.fillRect(x-trail,y,trail,size);
+  // 物体
+  ctx.fillStyle=accent;ctx.fillRect(x,y,size,size);
+  ctx.strokeStyle=accent;ctx.lineWidth=2;ctx.strokeRect(x,y,size,size);
+  // 标注
+  ctx.fillStyle=dim;ctx.font='11px sans-serif';ctx.textAlign='center';
+  ctx.fillText(`运动模糊 ${blur.toFixed(2)}px (×${ampl}示意)`,w/2,h-8);
+}
+function drawR(){
+  const cv=$('cvR');if(!cv)return;const{ctx,w,h}=setupCanvas(cv);
+  ctx.clearRect(0,0,w,h);
+  const accent='#f59e0b',scan='#ef4444',dim=cssVar('--text-faint'),border=cssVar('--border');
+  ctx.strokeStyle=border;ctx.lineWidth=1;
+  for(let i=0;i<8;i++){ctx.beginPath();ctx.moveTo(i*w/8,0);ctx.lineTo(i*w/8,h);ctx.stroke()}
+  const jelly=calcData?Math.max(0,calcData.jelly):10;
+  const dir=calcData?calcData.dir:'horizontal';
+  const ampl=1.2;
+  const size=34;
+  const x=phase*(w+size)-size;
+  const y=h/2-size/2;
+  ctx.save();
+  if(dir==='horizontal'){
+    // 倾斜：顶部行先曝光(物体靠左)，底部行后曝光(物体靠右) -> 底部偏右
+    const off=Math.min(jelly*ampl,size*1.5);
+    ctx.beginPath();
+    ctx.moveTo(x,y);ctx.lineTo(x+size,y);
+    ctx.lineTo(x+size+off,y+size);ctx.lineTo(x+off,y+size);ctx.closePath();
+    const g=ctx.createLinearGradient(x,y,x+off,y+size);
+    g.addColorStop(0,accent);g.addColorStop(1,accent+'aa');
+    ctx.fillStyle=g;ctx.fill();
+    ctx.strokeStyle=accent;ctx.lineWidth=2;ctx.stroke();
+  }else{
+    // 垂直拉伸
+    const stretch=Math.min(jelly*ampl,size);
+    ctx.fillStyle=accent;
+    ctx.fillRect(x,y-stretch/2,size,size+stretch);
+    ctx.strokeStyle=accent;ctx.lineWidth=2;ctx.strokeRect(x,y-stretch/2,size,size+stretch);
+  }
+  ctx.restore();
+  // 扫描线（从上到下循环）
+  const scanY=(phase*1.5)%1*h;
+  ctx.strokeStyle=scan;ctx.lineWidth=2;ctx.globalAlpha=.7;
+  ctx.beginPath();ctx.moveTo(0,scanY);ctx.lineTo(w,scanY);ctx.stroke();
+  ctx.globalAlpha=1;
+  ctx.fillStyle=dim;ctx.font='11px sans-serif';ctx.textAlign='center';
+  ctx.fillText(`果冻形变 ${jelly.toFixed(2)}px · ${dir==='horizontal'?'倾斜':'拉伸'} (×${ampl.toFixed(1)}示意)`,w/2,h-8);
+}
+function loop(){phase+=0.008;if(phase>1)phase-=1;drawG();drawR();requestAnimationFrame(loop)}
+
+window.addEventListener('resize',()=>{drawG();drawR()});
+calc();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

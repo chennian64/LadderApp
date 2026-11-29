@@ -1,0 +1,21 @@
+## Spec Workflow - Step 1/4: Requirements Specification
+
+User request:
+%1
+
+You MUST invoke the task tool to delegate this phase to the spec-writer sub-agent.
+The spec-writer sub-agent's tasks:
+- Create a semantically named folder under the project directory to store all workflow documents
+  Naming convention: use English keywords from the request, e.g., spec_edge_detection, spec_3d_measurement, spec_blob_inspection
+- Generate spec.md in that folder (path example: %2/spec_xxx/spec.md)
+- spec.md MUST include: component positioning (responsibilities, inputs/outputs, boundaries),
+  domain terminology, roles and boundaries (including PlantUML interaction diagram),
+  DFX constraints (performance/reliability/security/maintainability/compatibility),
+  core capabilities (each with business rules + acceptance criteria + interaction flow + exception scenarios),
+  data constraint definitions
+
+Call format: task({"agent": "spec-writer", "prompt": "[detailed task description including user request and output path]"})
+
+After the sub-agent completes, you MUST use the question tool (tool call, not plain text) to ask the user for confirmation, formatted as:
+question({"question": "spec.md has been generated in [folder path]. Please confirm if you are satisfied.", "choices": ["Satisfied, proceed to next stage", "Needs revision"], "allow_empty": true})
+Empty answer = defaults to the first choice (Satisfied). NEVER output the confirmation question as plain text; always use the question tool call.

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 320 180" role="img" aria-label="测试员专属动画：放大镜逐行扫过测试清单，勾选项依次出现，盖下 PASS 图章，旁边一只小虫爬动">
+  <title>测试员 · 放大镜扫描与清单逐项通过</title>
+  <style>
+    svg{color:#36383c}
+    path,rect,circle,ellipse,line,polyline{fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+    .acc-line{stroke:#16a34a}
+    .soft-fill{fill:#ffffff}
+    .thin{stroke-width:1.6}
+    .thick{stroke-width:5;stroke:#16a34a}
+    .glass{fill:#e8f5ea;fill-opacity:.7;stroke:#16a34a}
+    .scene-bg{fill:#eff9f0;stroke:none}
+    text{stroke:none;fill:#16a34a;font-family:ui-monospace,Menlo,monospace;font-weight:700}
+  </style>
+  <rect class="scene-bg" x="1" y="1" width="318" height="178" rx="12"/>
+  <rect x="24" y="22" width="160" height="136" rx="8"/>
+  <rect x="38" y="46" width="14" height="14" rx="3"/>
+  <path pathLength="1" stroke-dasharray="1" stroke-dashoffset="1" d="M60 56 H156">
+    <animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;0.04;0.16;0.94;1" dur="6s" repeatCount="indefinite"/>
+  </path>
+  <path pathLength="1" class="acc-line" stroke-width="3" stroke-dasharray="1" stroke-dashoffset="1" d="M41 53 L45 58 L53 48">
+    <animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;0.18;0.3;0.92;1" dur="6s" repeatCount="indefinite"/>
+  </path>
+  <rect x="38" y="78" width="14" height="14" rx="3"/>
+  <path pathLength="1" stroke-dasharray="1" stroke-dashoffset="1" d="M60 88 H140">
+    <animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;0.3;0.4;0.94;1" dur="6s" repeatCount="indefinite"/>
+  </path>
+  <path pathLength="1" class="acc-line" stroke-width="3" stroke-dasharray="1" stroke-dashoffset="1" d="M41 85 L45 90 L53 80">
+    <animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;0.42;0.54;0.92;1" dur="6s" repeatCount="indefinite"/>
+  </path>
+  <rect x="38" y="110" width="14" height="14" rx="3"/>
+  <path pathLength="1" stroke-dasharray="1" stroke-dashoffset="1" d="M60 120 H150">
+    <animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;0.54;0.62;0.94;1" dur="6s" repeatCount="indefinite"/>
+  </path>
+  <path pathLength="1" class="acc-line" stroke-width="3" stroke-dasharray="1" stroke-dashoffset="1" d="M41 117 L45 122 L53 112">
+    <animate attributeName="stroke-dashoffset" values="1;1;0;0;1" keyTimes="0;0.64;0.76;0.92;1" dur="6s" repeatCount="indefinite"/>
+  </path>
+  <g>
+    <animateTransform attributeName="transform" type="translate"
+      values="250 40;250 40;70 56;70 56;100 88;100 88;120 120;120 120;250 40;250 40"
+      keyTimes="0;0.1;0.18;0.32;0.4;0.54;0.62;0.78;0.9;1" dur="6s" repeatCount="indefinite"/>
+    <circle class="glass" cx="0" cy="0" r="17"/>
+    <path d="M12.5 12.5 L24 24" class="thick"/>
+    <path class="thin" d="M-7 -8 Q-5 -11 -1 -11" style="stroke:#ffffff"/>
+  </g>
+  <g transform="translate(232 48)">
+    <animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.82;0.87;0.97;1" dur="6s" repeatCount="indefinite"/>
+    <g transform="rotate(-8)">
+      <rect class="acc-line" stroke-width="2.6" x="0" y="0" width="70" height="30" rx="6"/>
+      <text x="35" y="16" text-anchor="middle" dominant-baseline="central" font-size="15" letter-spacing="2">PASS</text>
+    </g>
+  </g>
+  <g>
+    <animateTransform attributeName="transform" type="translate" values="272 148;256 140;272 148" dur="3s" repeatCount="indefinite"/>
+    <g>
+      <animateTransform attributeName="transform" type="rotate" values="-7;7;-7" dur="0.8s" repeatCount="indefinite"/>
+      <ellipse class="soft-fill" cx="0" cy="0" rx="9" ry="6"/>
+      <path d="M0 -6 V6" class="thin"/>
+      <path class="thin" d="M-8 -3 L-13 -6 M-8 0 L-14 0 M-8 3 L-13 6 M8 -3 L13 -6 M8 0 L14 0 M8 3 L13 6"/>
+      <path class="thin" d="M-4 -6 L-7 -11 M4 -6 L7 -11"/>
+    </g>
+  </g>
+</svg>

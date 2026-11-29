@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>良率统计</title>
+    <script src="qrc:/markdown/libs/echarts.min.js"></script>
+    <style>
+        * { margin:0; padding:0; box-sizing:border-box; }
+        body {
+            font-family:'Segoe UI',system-ui,-apple-system,sans-serif;
+            background:#f0f2f5; color:#1a1a2e; transition:all .3s; overflow-x:hidden;
+        }
+        body.dark { background:#0d1117; color:#c9d1d9; }
+        body.dark .header { background:linear-gradient(135deg,#161b22,#1c2333); border-bottom:1px solid #30363d; }
+        body.dark .header .subtitle { color:#8b949e; }
+        body.dark .stat-card { background:#161b22; border:1px solid #30363d; }
+        body.dark .stat-card .label { color:#8b949e; }
+        body.dark .stat-card .value { color:#f0f6fc; }
+        body.dark .chart-box { background:#161b22; border:1px solid #30363d; }
+        body.dark .toolbar { background:#161b22; border:1px solid #30363d; }
+        body.dark .toolbar .title { color:#f0f6fc; }
+        body.dark .btn-back { background:#21262d; color:#c9d1d9; border:1px solid #30363d; }
+        body.dark .btn-back:hover { background:#30363d; }
+        body.dark .btn-back:disabled { opacity:.35; }
+        body.dark .table-wrap { background:#161b22; border:1px solid #30363d; }
+        body.dark table th { background:#21262d; color:#c9d1d9; border-bottom:2px solid #30363d; }
+        body.dark table td { border-bottom:1px solid #21262d; color:#c9d1d9; }
+        body.dark table tr:hover td { background:#1c2333; }
+        body.dark .empty-state { color:#8b949e; }
+
+        .header {
+            background:linear-gradient(135deg,#fff,#f0f4ff); padding:24px 32px 20px;
+            border-bottom:1px solid #e4e7ed;
+        }
+        .header h1 { font-size:22px; font-weight:700; display:flex; align-items:center; gap:10px; }
+        .header h1 .icon { font-size:26px; }
+        .header .subtitle { font-size:13px; color:#606266; margin-top:4px; }
+
+        .stats-row { display:flex; gap:16px; padding:16px 32px; flex-wrap:wrap; }
+        .stat-card {
+            background:#fff; border-radius:10px; padding:16px 24px;
+            min-width:140px; box-shadow:0 1px 3px rgba(0,0,0,.06);
+            border:1px solid #e4e7ed; flex:1;
+        }
+        .stat-card .label { font-size:12px; color:#909399; text-transform:uppercase; letter-spacing:.5px; }
+        .stat-card .value { font-size:24px; font-weight:700; color:#1a1a2e; margin-top:4px; }
+        .stat-card .value .unit { font-size:13px; font-weight:400; color:#909399; margin-left:4px; }
+        .stat-card .value.ok { color:#52c41a; }
+        .stat-card .value.ng { color:#ff4d4f; }
+
+        .main-layout { display:flex; gap:20px; padding:0 32px 12px; }
+        .chart-box {
+            flex:1; min-width:0; background:#fff; border-radius:12px;
+            border:1px solid #e4e7ed; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,.04);
+        }
+        #chart { width:100%; height:480px; }
+
+        .side-panel { width:400px; min-width:360px; display:flex; flex-direction:column; gap:12px; }
+        .toolbar {
+            background:#fff; border-radius:12px; padding:12px 18px;
+            display:flex; align-items:center; gap:12px;
+            border:1px solid #e4e7ed; box-shadow:0 1px 3px rgba(0,0,0,.04);
+        }
+        .toolbar .title { font-size:14px; font-weight:600; color:#1a1a2e; flex:1; }
+        .btn-back {
+            padding:6px 16px; border-radius:6px; border:1px solid #dcdfe6;
+            background:#fff; color:#606266; cursor:pointer; font-size:13px;
+            transition:all .2s; white-space:nowrap;
+        }
+        .btn-back:hover { background:#f5f7fa; border-color:#c0c4cc; }
+        .btn-back:disabled { opacity:.35; cursor:default; }
+
+        .table-wrap {
+            flex:1; background:#fff; border-radius:12px;
+            border:1px solid #e4e7ed; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,.04);
+            display:flex; flex-direction:column; min-height:0;
+        }
+        .table-scroll { overflow-y:auto; flex:1; }
+        table { width:100%; border-collapse:collapse; font-size:13px; }
+        th {
+            background:#f5f7fa; padding:10px 14px; text-align:left;
+            font-weight:600; color:#606266; border-bottom:2px solid #e4e7ed;
+            position:sticky; top:0; z-index:1; font-size:12px; text-transform:uppercase;
+            letter-spacing:.3px;
+        }
+        td { padding:9px 14px; border-bottom:1px solid #ebeef5; }
+        tr:hover td { background:#f5f7fa; }
+        .bar-cell { display:flex; align-items:center; gap:8px; }
+        .bar-track { flex:1; height:6px; background:#e4e7ed; border-radius:3px; overflow:hidden; }
+        .bar-fill { height:100%; border-radius:3px; transition:width .6s ease; }
+        .bar-value { min-width:50px; text-align:right; font-variant-numeric:tabular-nums; }
+        .tag-ok { color:#52c41a; font-weight:600; }
+        .tag-ng { color:#ff4d4f; font-weight:600; }
+
+        .empty-state { display:flex; align-items:center; justify-content:center; flex:1; color:#909399; font-size:14px; padding:40px; }
+        .bar-section { padding:0 32px 32px; }
+        #barChart { width:100%; height:200px; }
+
+        @media (max-width:900px) {
+            .main-layout { flex-direction:column; }
+            .side-panel { width:100%; min-width:0; }
+            .stats-row { padding:12px 16px; }
+            .main-layout { padding:0 16px 12px; }
+            .bar-section { padding:0 16px 16px !important; }
+            .header { padding:16px; }
+            #chart { height:340px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1><span class="icon">✓</span> 良率统计</h1>
+        <div class="subtitle">各检测项良率分布 — 点击扇形查看子项详情</div>
+    </div>
+
+    <div class="stats-row">
+        <div class="stat-card">
+            <div class="label">检测项数</div>
+            <div class="value" id="groupCount">0</div>
+        </div>
+        <div class="stat-card">
+            <div class="label">最大良率</div>
+            <div class="value ok" id="maxRateVal">—</div>
+        </div>
+        <div class="stat-card">
+            <div class="label">最小良率</div>
+            <div class="value" id="minRateInfo" style="font-size:18px">—</div>
+        </div>
+    </div>
+
+    <div class="main-layout">
+        <div class="chart-box">
+            <div id="chart"></div>
+        </div>
+        <div class="side-panel">
+            <div class="toolbar">
+                <span class="title" id="drillTitle">子项详情</span>
+                <button class="btn-back" id="btnBack" disabled onclick="goBack()">← 返回总览</button>
+            </div>
+            <div class="table-wrap">
+                <div class="table-scroll" id="tableBody">
+                    <div class="empty-state">点击饼图扇区查看子项良率详情</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="bar-section">
+        <div class="chart-box" style="min-height:200px">
+            <div id="barChart" style="width:100%;height:200px"></div>
+        </div>
+    </div>
+
+    <script>
+    var chart = echarts.init(document.getElementById('chart'));
+    var barChart = echarts.init(document.getElementById('barChart'));
+    var fullData = null;
+    var currentLevel = 'overview';
+    var currentGroupName = null;
+    var colorPalette = [
+        '#5470c6','#91cc75','#fac858','#ee6666','#73c0de',
+        '#3ba272','#fc8452','#9a60b4','#ea7ccc','#0a7f9e',
+        '#f57c7c','#6db3f2','#f9d71c','#b07aa2','#ff984f'
+    ];
+
+    function initYieldChart(data) {
+        chart.hideLoading();
+        fullData = data;
+        if(data.isDark) document.body.classList.add('dark');
+        else document.body.classList.remove('dark');
+        if (!data || !data.groups || data.groups.length === 0) {
+            document.querySelector('.chart-box').innerHTML =
+                '<div style="display:flex;align-items:center;justify-content:center;height:480px;color:#909399;font-size:15px">暂无良率数据</div>';
+            return;
+        }
+        document.getElementById('groupCount').textContent = data.groups.length;
+        document.getElementById('maxRateVal').innerHTML = data.maxRate.toFixed(1) + '<span class="unit">%</span>';
+        renderYieldOverview();
+    }
+
+    function renderYieldOverview() {
+        currentLevel = 'overview';
+        currentGroupName = null;
+        document.getElementById('drillTitle').textContent = '子项详情';
+        document.getElementById('btnBack').disabled = true;
+
+        var groups = fullData.groups;
+        // 最小良率项
+        var minRate = groups.length ? groups.reduce(function(a,b){ return a.rate < b.rate ? a : b; }) : null;
+        document.getElementById('minRateInfo').innerHTML = minRate
+            ? (minRate.rate.toFixed(1) + '<span class="unit">%</span> ' + minRate.name)
+            : '—';
+
+        // 饼图：各组按 displayName 取不同颜色
+        var pieData = [];
+        groups.forEach(function(g, i) {
+            if(g.total > 0) {
+                pieData.push({ value: g.total, name: g.name, _pass: g.pass, _ng: g.ng, _rate: g.rate,
+                    itemStyle: { color: colorPalette[i % colorPalette.length] } });
+            }
+        });
+        chart.clear();
+        chart.setOption({
+            tooltip: {
+                trigger: 'item',
+                backgroundColor: 'rgba(255,255,255,.96)',
+                borderColor: '#e4e7ed', borderWidth: 1, padding: [10, 14],
+                textStyle: { fontSize: 13 },
+                formatter: function(p) {
+                    return '<strong>' + p.name + '</strong><br/>' +
+                           '总数: ' + p.value + '<br/>' +
+                           '<span class="tag-ok">OK: ' + p.data._pass + '</span><br/>' +
+                           '<span class="tag-ng">NG: ' + p.data._ng + '</span><br/>' +
+                           '良率: <strong>' + p.data._rate.toFixed(1) + '</strong>%';
+                }
+            },
+            legend: { orient:'vertical', right:20, top:20, type:'scroll', textStyle:{fontSize:12}, itemWidth:12, itemHeight:12 },
+            series: [{
+                type:'pie', radius:['38%','70%'], center:['40%','50%'],
+                avoidLabelOverlap:true, padAngle:1.5,
+                itemStyle: { borderRadius:4, borderColor:'transparent', borderWidth:2 },
+                label: { show:true,
+                    formatter: function(p) {
+                        var sn = p.name.length > 14 ? p.name.slice(0,14)+'…' : p.name;
+                        return sn + '\n' + p.data._rate.toFixed(1) + '%';
+                    },
+                    fontSize:11, color:'#606266'
+                },
+                labelLine: { show:true, length:12, length2:16, smooth:true },
+                emphasis: { itemStyle: { shadowBlur:10, shadowOffsetX:0, shadowColor:'rgba(0,0,0,.15)' },
+                    label: { fontSize:13, fontWeight:'bold' } },
+                data: pieData
+            }]
+        });
+
+        // 直方图：各组 OK/NG 数量
+        drawBarChart(groups, 'name', 'rate', false);
+
+        updateTable(null);
+        chart.off('click');
+        chart.on('click', function(p) {
+            if (p.data.name) drillYield(p.data.name);
+        });
+    }
+
+    function drillYield(groupName) {
+        var group = null;
+        for (var i = 0; i < fullData.groups.length; i++) {
+            if (fullData.groups[i].name === groupName) {
+                group = fullData.groups[i];
+                break;
+            }
+        }
+        if (!group) return;
+
+        currentLevel = 'detail';
+        currentGroupName = groupName;
+        document.getElementById('drillTitle').textContent = group.name + ' — 子项良率';
+        document.getElementById('btnBack').disabled = false;
+
+        var outputs = group.outputs || [];
+        if (outputs.length === 0) {
+            chart.clear();
+            chart.setOption({ title: { text:'无子项数据', left:'center', top:'center', textStyle:{fontSize:16,color:'#909399'} } });
+            updateTable(null);
+            return;
+        }
+
+        var pieData = outputs.map(function(o, i) {
+            return { value: o.total, name: o.name, _pass: o.pass, _ng: o.ng, _rate: o.rate,
+                itemStyle: { color: colorPalette[i % colorPalette.length] } };
+        });
+
+        chart.clear();
+        chart.setOption({
+            tooltip: {
+                trigger: 'item',
+                backgroundColor: 'rgba(255,255,255,.96)',
+                borderColor: '#e4e7ed', borderWidth: 1, padding: [10, 14],
+                textStyle: { fontSize: 13 },
+                formatter: function(p) {
+                    return '<strong>' + p.name + '</strong><br/>' +
+                           '总数: ' + p.value + '<br/>' +
+                           '<span class="tag-ok">OK: ' + p.data._pass + '</span><br/>' +
+                           '<span class="tag-ng">NG: ' + p.data._ng + '</span><br/>' +
+                           '良率: <strong>' + p.data._rate.toFixed(1) + '</strong>%';
+                }
+            },
+            legend: { orient:'vertical', right:20, top:20, type:'scroll', textStyle:{fontSize:11}, itemWidth:10, itemHeight:10 },
+            series: [{
+                type:'pie', radius:['38%','70%'], center:['40%','50%'],
+                avoidLabelOverlap:true, padAngle:1.5,
+                itemStyle: { borderRadius:4, borderColor:'transparent', borderWidth:2 },
+                label: { show:true,
+                    formatter: function(p) {
+                        var sn = p.name.length > 12 ? p.name.slice(0,12)+'…' : p.name;
+                        return sn + '\n' + p.data._rate.toFixed(1) + '%';
+                    },
+                    fontSize:11, color:'#606266'
+                },
+                labelLine: { show:true, length:10, length2:14, smooth:true },
+                emphasis: { itemStyle: { shadowBlur:10, shadowOffsetX:0, shadowColor:'rgba(0,0,0,.15)' },
+                    label: { fontSize:13, fontWeight:'bold' } },
+                data: pieData
+            }]
+        });
+
+        updateTable(group);
+        drawBarChart(outputs, 'name', 'rate', true);
+    }
+
+    function goBack() {
+        if (currentLevel === 'detail') renderYieldOverview();
+    }
+
+    function drawBarChart(items, nameField, valField, isSub) {
+        barChart.clear();
+        var barData = items.map(function(item, i) {
+            return { value: item[valField], itemStyle: { color: colorPalette[i % colorPalette.length], borderRadius: [0, 4, 4, 0] } };
+        });
+        barChart.setOption({
+            tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' },
+                formatter: function(ps) {
+                    var p = ps[0];
+                    return '<strong>' + p.name + '</strong><br/>良率: <strong>' + p.value.toFixed(1) + '</strong>%';
+                }
+            },
+            grid: { left: 140, right: 50, top: 12, bottom: 28 },
+            xAxis: { type: 'value', name: '%', max: 100, axisLabel: { fontSize: 11 } },
+            yAxis: { type: 'category', data: items.map(function(item) { return item[nameField]; }),
+                     axisLabel: { fontSize: 11 }, axisLine: { show: false }, axisTick: { show: false } },
+            series: [{
+                type: 'bar', barMaxWidth: 28, data: barData,
+                label: { show: true, position: 'right',
+                    formatter: function(p) { return p.value.toFixed(1) + '%'; },
+                    fontSize: 11, color: '#606266' }
+            }]
+        });
+    }
+
+    function updateTable(group) {
+        var container = document.getElementById('tableBody');
+        if (!group) {
+            container.innerHTML = '<div class="empty-state">点击饼图扇区查看子项良率详情</div>';
+            return;
+        }
+        var outputs = group.outputs || [];
+        if (outputs.length === 0) {
+            container.innerHTML = '<div class="empty-state">该组无子项数据</div>';
+            return;
+        }
+        var html = '<table><thead><tr><th>子项名称</th><th>总数</th><th style="width:35%">良率</th><th>OK</th><th>NG</th></tr></thead><tbody>';
+        outputs.forEach(function(o) {
+            var color = o.rate >= 90 ? '#52c41a' : o.rate >= 70 ? '#faad14' : '#ff4d4f';
+            html += '<tr><td>' + escHtml(o.name) + '</td><td>' + o.total + '</td>' +
+                    '<td><div class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:' + Math.min(o.rate,100) + '%;background:' + color + '"></div></div></div></td>' +
+                    '<td class="tag-ok">' + o.pass + '</td><td class="tag-ng">' + o.ng + '</td></tr>';
+        });
+        html += '</tbody></table>';
+        container.innerHTML = html;
+    }
+
+    function escHtml(s) { if (!s) return '—'; return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+    window.addEventListener('resize', function(){ chart.resize(); barChart.resize(); });
+
+    chart.showLoading('default', { text:'加载中…', color:'#5470c6', textColor:'#909399', maskColor:'rgba(255,255,255,0)', fontSize:15 });
+    </script>
+</body>
+</html>

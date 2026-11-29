@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>支持明暗模式的CSV/XLS可视化工具</title>
+    <!-- 引入图表库 -->
+    <script src="qrc:/markdown/chart.js"></script>
+    <!-- 引入Excel处理库 -->
+    <script src="qrc:/markdown/xlsx.full.min.js"></script>
+    <style>
+        :root {
+            /* 明亮模式主题色 */
+            --primary-color: #3498db;
+            --primary-hover: #2980b9;
+            --text-color: #2c3e50;
+            --text-secondary: #7f8c8d;
+            --background: #f5f7fa;
+            --card-bg: #ffffff;
+            --table-header: #3498db;
+            --table-header-text: #ffffff;
+            --table-row-even: #f8f9fa;
+            --table-row-hover: #f1f7fd;
+            --border-color: #e0e0e0;
+            --instruction-bg: #e8f4fc;
+            --instruction-border: #3498db;
+        }
+
+        .dark-theme {
+            /* 黑暗模式主题色 */
+            --primary-color: #9b59b6;
+            --primary-hover: #8e44ad;
+            --text-color: #ecf0f1;
+            --text-secondary: #bdc3c7;
+            --background: #1e1f29;
+            --card-bg: #2d3436;
+            --table-header: #9b59b6;
+            --table-header-text: #ffffff;
+            --table-row-even: #3c4446;
+            --table-row-hover: #404b4e;
+            --border-color: #4b5563;
+            --instruction-bg: #3c3b58;
+            --instruction-border: #9b59b6;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: var(--background);
+            color: var(--text-color);
+            transition: background-color 0.3s, color 0.3s;
+        }
+        
+        .container {
+            background-color: var(--card-bg);
+            border-radius: 10px;
+            box-shadow: 0 0 20px rgba(0,0,0,0.1);
+            padding: 25px;
+            margin-bottom: 30px;
+            transition: background-color 0.3s;
+        }
+        
+        .header-section {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        
+        h1 {
+            color: var(--text-color);
+            margin-bottom: 30px;
+        }
+        
+        .theme-toggle {
+            padding: 8px 16px;
+            background-color: var(--primary-color);
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: background-color 0.3s;
+        }
+        
+        .theme-toggle:hover {
+            background-color: var(--primary-hover);
+        }
+        
+        .upload-section {
+            text-align: center;
+            margin-bottom: 25px;
+            padding: 20px;
+            border: 2px dashed var(--primary-color);
+            border-radius: 8px;
+            background-color: rgba(0, 0, 0, 0.05);
+            transition: all 0.3s;
+        }
+        
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 15px;
+            margin: 20px 0;
+            align-items: center;
+        }
+        
+        .control-group {
+            flex: 1;
+            min-width: 200px;
+        }
+        
+        label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+            color: var(--text-color);
+            transition: color 0.3s;
+        }
+        
+        select, button {
+            width: 100%;
+            padding: 12px;
+            border-radius: 6px;
+            border: 1px solid var(--border-color);
+            background-color: var(--card-bg);
+            color: var(--text-color);
+            font-size: 16px;
+            transition: all 0.3s;
+        }
+
+        /* assistant-ui style select */
+        select {
+            padding: 10px 36px 10px 12px;
+            font-family: inherit;
+            line-height: 1.4;
+            -webkit-appearance: none;
+            -moz-appearance: none;
+            appearance: none;
+            cursor: pointer;
+            outline: none;
+            background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
+            background-repeat: no-repeat;
+            background-position: right 10px center;
+            transition: border-color .15s, box-shadow .15s;
+        }
+
+        select:hover {
+            border-color: var(--primary-color);
+        }
+
+        select:focus {
+            border-color: var(--primary-color);
+            box-shadow: 0 0 0 2px rgba(52, 152, 219, 0.25);
+        }
+
+        select option {
+            background-color: var(--card-bg);
+            color: var(--text-color);
+            padding: 8px;
+        }
+
+        select option:checked {
+            background-color: var(--primary-color);
+            color: #fff;
+        }
+        
+        button {
+            background-color: var(--primary-color);
+            color: white;
+            border: none;
+            cursor: pointer;
+            font-weight: 600;
+            transition: background-color 0.3s;
+        }
+        
+        button:hover {
+            background-color: var(--primary-hover);
+        }
+        
+        #fileInput {
+            display: none;
+        }
+        
+        .custom-file-upload {
+            display: inline-block;
+            padding: 12px 24px;
+            background-color: var(--primary-color);
+            color: white;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: background-color 0.3s;
+        }
+        
+        .custom-file-upload:hover {
+            background-color: var(--primary-hover);
+        }
+        
+        .data-section {
+            overflow-x: auto;
+            margin: 25px 0;
+        }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+            box-shadow: 0 0 10px rgba(0,0,0,0.05);
+        }
+        
+        th, td {
+            padding: 12px 15px;
+            text-align: left;
+            border-bottom: 1px solid var(--border-color);
+            transition: all 0.3s;
+        }
+        
+        th {
+            background-color: var(--table-header);
+            color: var(--table-header-text);
+            font-weight: 600;
+        }
+        
+        tr:nth-child(even) {
+            background-color: var(--table-row-even);
+        }
+        
+        tr:hover {
+            background-color: var(--table-row-hover);
+        }
+        
+        .chart-container {
+            position: relative;
+            height: 500px;
+            margin: 30px 0;
+        }
+        
+        .instructions {
+            background-color: var(--instruction-bg);
+            border-left: 4px solid var(--instruction-border);
+            padding: 15px;
+            margin: 20px 0;
+            border-radius: 0 4px 4px 0;
+            transition: all 0.3s;
+        }
+        
+        .instructions h3 {
+            margin-top: 0;
+            color: var(--text-color);
+        }
+        
+        .instructions ul {
+            padding-left: 20px;
+        }
+        
+        .instructions li {
+            margin-bottom: 8px;
+            color: var(--text-secondary);
+        }
+
+        /* === assistant-ui style custom select === */
+        .aui-select { position: relative; width: 100%; font-size: 16px; font-family: inherit; }
+        .aui-select-trigger {
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            width: 100%; padding: 11px 12px;
+            border: 1px solid var(--border-color); border-radius: 6px;
+            background-color: var(--card-bg); color: var(--text-color);
+            cursor: pointer; outline: none;
+            transition: border-color .15s, box-shadow .15s;
+            user-select: none; -webkit-user-select: none;
+        }
+        .aui-select-trigger:hover { border-color: var(--primary-color); }
+        .aui-select.open .aui-select-trigger,
+        .aui-select-trigger:focus {
+            border-color: var(--primary-color);
+            box-shadow: 0 0 0 2px rgba(52, 152, 219, 0.25);
+        }
+        .aui-select-value { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+        .aui-select-value.placeholder { color: var(--text-secondary); }
+        .aui-select-chevron { flex-shrink: 0; width: 16px; height: 16px; opacity: 0.6; transition: transform .15s; }
+        .aui-select.open .aui-select-chevron { transform: rotate(180deg); }
+        .aui-select-dropdown {
+            position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 1000;
+            max-height: 320px; overflow-y: auto;
+            background-color: var(--card-bg);
+            border: 1px solid var(--border-color); border-radius: 6px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+            padding: 4px;
+        }
+        .dark-theme .aui-select-dropdown { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
+        .aui-select-option {
+            padding: 8px 12px; border-radius: 4px;
+            color: var(--text-color); cursor: pointer;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            transition: background-color .1s;
+        }
+        .aui-select-option:hover, .aui-select-option.active { background-color: rgba(52, 152, 219, 0.12); }
+        .aui-select-option.selected { background-color: var(--primary-color); color: #fff; }
+        .aui-select-dropdown::-webkit-scrollbar { width: 8px; }
+        .aui-select-dropdown::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 4px; }
+        .aui-select-native {
+            position: absolute; width: 1px; height: 1px;
+            padding: 0; margin: -1px; overflow: hidden;
+            clip: rect(0, 0, 0, 0); border: 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header-section">
+            <h1>支持明暗模式的CSV/XLS数据可视化工具</h1>
+            <button id="themeToggle" class="theme-toggle">🌞 明亮模式</button>
+        </div>
+        
+        <div class="upload-section">
+            <label for="fileInput" class="custom-file-upload">
+                选择CSV或Excel文件
+            </label>
+            <input type="file" id="fileInput" accept=".csv,.xls,.xlsx">
+            <p id="fileName">未选择文件</p>
+        </div>
+        
+        <div class="instructions">
+            <h3>使用说明</h3>
+            <ul>
+                <li>支持.csv、.xls和.xlsx格式文件</li>
+                <li>第一行将被自动识别为表头/列名</li>
+                <li>图表将根据选择的列自动生成</li>
+                <li>数值型数据将自动检测，确保正确解析数字格式</li>
+                <li>点击右上角按钮切换明暗模式</li>
+            </ul>
+        </div>
+
+        <div class="controls">
+            <div class="control-group">
+                <label for="chartType">图表类型</label>
+                <select id="chartType">
+                    <option value="bar">柱状图</option>
+                    <option value="line">折线图</option>
+                    <option value="pie">饼图</option>
+                    <option value="doughnut">环形图</option>
+                    <option value="radar">雷达图</option>
+                </select>
+            </div>
+            
+            <div class="control-group">
+                <label for="xAxis">X轴/标签列</label>
+                <select id="xAxis"></select>
+            </div>
+            
+            <div class="control-group">
+                <label for="yAxis">Y轴/数值列</label>
+                <select id="yAxis"></select>
+            </div>
+            
+            <div class="control-group">
+                <label>&nbsp;</label>
+                <button id="generateChart">生成图表</button>
+            </div>
+        </div>
+        
+        <div class="data-section">
+            <h2>数据预览</h2>
+            <div id="dataPreview"></div>
+        </div>
+        
+        <div class="chart-section">
+            <h2>图表展示</h2>
+            <div class="chart-container">
+                <canvas id="dataChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // === 接管原生 <select>，渲染为自定义弹层（保留原 select 与 onchange）===
+        (function () {
+            const CHEVRON_SVG = '<svg class="aui-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+            let openWrapper = null;
+            function closeAny() {
+                if (openWrapper) {
+                    openWrapper.classList.remove('open');
+                    const dd = openWrapper.querySelector('.aui-select-dropdown');
+                    if (dd) dd.remove();
+                    openWrapper = null;
+                }
+            }
+            document.addEventListener('mousedown', (e) => { if (openWrapper && !openWrapper.contains(e.target)) closeAny(); });
+            document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAny(); });
+            function renderValue(wrapper, select) {
+                const valueEl = wrapper.querySelector('.aui-select-value');
+                const opt = select.options[select.selectedIndex];
+                const text = opt ? opt.text : '';
+                const isPlaceholder = !opt || opt.value === '';
+                valueEl.textContent = text || (select.dataset.placeholder || '');
+                valueEl.classList.toggle('placeholder', isPlaceholder);
+            }
+            function openDropdown(wrapper, select) {
+                closeAny();
+                const dd = document.createElement('div');
+                dd.className = 'aui-select-dropdown';
+                for (let i = 0; i < select.options.length; i++) {
+                    const opt = select.options[i];
+                    const item = document.createElement('div');
+                    item.className = 'aui-select-option';
+                    if (i === select.selectedIndex) item.classList.add('selected');
+                    item.textContent = opt.text;
+                    item.addEventListener('mousedown', (ev) => {
+                        ev.preventDefault();
+                        if (select.selectedIndex !== i) {
+                            select.selectedIndex = i;
+                            select.dispatchEvent(new Event('change', { bubbles: true }));
+                            renderValue(wrapper, select);
+                        }
+                        closeAny();
+                    });
+                    dd.appendChild(item);
+                }
+                wrapper.appendChild(dd);
+                wrapper.classList.add('open');
+                openWrapper = wrapper;
+                const sel = dd.querySelector('.aui-select-option.selected');
+                if (sel) sel.scrollIntoView({ block: 'nearest' });
+            }
+            function enhance(select) {
+                if (select.multiple || select.dataset.auiEnhanced) return;
+                select.dataset.auiEnhanced = '1';
+                const wrapper = document.createElement('div');
+                wrapper.className = 'aui-select';
+                const trigger = document.createElement('button');
+                trigger.type = 'button';
+                trigger.className = 'aui-select-trigger';
+                trigger.innerHTML = '<span class="aui-select-value"></span>' + CHEVRON_SVG;
+                wrapper.appendChild(trigger);
+                select.parentNode.insertBefore(wrapper, select);
+                wrapper.appendChild(select);
+                select.classList.add('aui-select-native');
+                renderValue(wrapper, select);
+                trigger.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    if (wrapper.classList.contains('open')) closeAny();
+                    else openDropdown(wrapper, select);
+                });
+                const sync = () => renderValue(wrapper, select);
+                select.addEventListener('change', sync);
+                new MutationObserver(sync).observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['value'] });
+                select._auiRefresh = sync;
+            }
+            function enhanceAll(root) { (root || document).querySelectorAll('select').forEach(enhance); }
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => enhanceAll());
+            else enhanceAll();
+        })();
+
+        // 全局变量存储数据和图表实例
+        let rawData = [];
+        let headers = [];
+        let myChart = null;
+        let fileType = '';
+        let isDarkMode = false;
+
+        // DOM元素
+        const themeToggle = document.getElementById('themeToggle');
+        const fileInput = document.getElementById('fileInput');
+        const fileNameDisplay = document.getElementById('fileName');
+        const dataPreview = document.getElementById('dataPreview');
+        const chartTypeSelect = document.getElementById('chartType');
+        const xAxisSelect = document.getElementById('xAxis');
+        const yAxisSelect = document.getElementById('yAxis');
+        const generateButton = document.getElementById('generateChart');
+        const chartCanvas = document.getElementById('dataChart');
+
+        // 主题切换功能
+        themeToggle.addEventListener('click', function() {
+            isDarkMode = !isDarkMode;
+            document.body.classList.toggle('dark-theme', isDarkMode);
+            themeToggle.textContent = isDarkMode ? '🌙 黑暗模式' : '🌞 明亮模式';
+            
+            // 保存用户偏好到localStorage
+            localStorage.setItem('themePreference', isDarkMode ? 'dark' : 'light');
+            
+            // 如果有图表存在，重新生成以应用新主题颜色
+            if (myChart) {
+                generateButton.click();
+            }
+        });
+
+        // 检查本地存储的主题偏好
+        const savedTheme = localStorage.getItem('themePreference');
+        if (savedTheme === 'dark') {
+            isDarkMode = true;
+            document.body.classList.add('dark-theme');
+            themeToggle.textContent = '🌙 黑暗模式';
+        }
+
+        // 文件选择事件处理
+        fileInput.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            
+            fileNameDisplay.textContent = `已选择: ${file.name}`;
+            fileType = file.name.split('.').pop().toLowerCase();
+            
+            const reader = new FileReader();
+            
+            reader.onload = function(e) {
+                try {
+                    if (fileType === 'csv') {
+                        processCSVData(e.target.result);
+                    } else if (['xls', 'xlsx'].includes(fileType)) {
+                        processExcelData(e.target.result);
+                    } else {
+                        alert('不支持的文件格式！请上传CSV或Excel文件。');
+                        return;
+                    }
+                } catch (error) {
+                    console.error('文件处理错误:', error);
+                    alert('文件解析失败: ' + error.message);
+                }
+            };
+            
+            if (fileType === 'csv') {
+                reader.readAsText(file);
+            } else {
+                reader.readAsArrayBuffer(file);
+            }
+        });
+
+        // 处理CSV数据
+        function processCSVData(csvString) {
+            const lines = csvString.split('\n').filter(line => line.trim() !== '');
+            if (lines.length < 2) {
+                throw new Error('CSV文件需要包含标题行和至少一行数据');
+            }
+            
+            // 解析标题行
+            headers = lines[0].split(',').map(header => header.trim());
+            
+            // 解析数据行
+            rawData = [];
+            for (let i = 1; i < lines.length; i++) {
+                const values = lines[i].split(',');
+                const row = {};
+                headers.forEach((header, index) => {
+                    row[header] = values[index] ? values[index].trim() : '';
+                });
+                rawData.push(row);
+            }
+            
+            displayDataPreview();
+            populateAxisDropdowns();
+        }
+
+        // 处理Excel数据
+        function processExcelData(data) {
+            const workbook = XLSX.read(data, { type: 'array' });
+            const firstSheetName = workbook.SheetNames[0];
+            const worksheet = workbook.Sheets[firstSheetName];
+            
+            // 转换为JSON
+            const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+            if (jsonData.length < 2) {
+                throw new Error('Excel文件需要包含标题行和至少一行数据');
+            }
+            
+            // 获取表头
+            headers = jsonData[0].map(String);
+            
+            // 处理数据行
+            rawData = [];
+            for (let i = 1; i < jsonData.length; i++) {
+                const row = {};
+                headers.forEach((header, index) => {
+                    row[header] = jsonData[i][index] !== undefined ? String(jsonData[i][index]) : '';
+                });
+                rawData.push(row);
+            }
+            
+            displayDataPreview();
+            populateAxisDropdowns();
+        }
+
+        // 显示数据预览表格
+        function displayDataPreview() {
+            let tableHTML = `
+                <table>
+                    <thead>
+                        <tr>
+                            ${headers.map(header => `<th>${header}</th>`).join('')}
+                        </tr>
+                    </thead>
+                    <tbody>
+            `;
+            
+            // 只显示前10行数据
+            const previewRows = rawData.slice(0, 10);
+            previewRows.forEach(row => {
+                tableHTML += '<tr>';
+                headers.forEach(header => {
+                    tableHTML += `<td>${row[header]}</td>`;
+                });
+                tableHTML += '</tr>';
+            });
+            
+            tableHTML += `
+                    </tbody>
+                </table>
+                <p>显示前${previewRows.length}行，共${rawData.length}行数据</p>
+            `;
+            
+            dataPreview.innerHTML = tableHTML;
+        }
+
+        // 填充坐标轴下拉菜单
+        function populateAxisDropdowns() {
+            // 清空现有选项
+            xAxisSelect.innerHTML = '';
+            yAxisSelect.innerHTML = '';
+            
+            // 添加选项
+            headers.forEach(header => {
+                const option = document.createElement('option');
+                option.value = header;
+                option.textContent = header;
+                xAxisSelect.appendChild(option);
+                
+                const option2 = document.createElement('option');
+                option2.value = header;
+                option2.textContent = header;
+                yAxisSelect.appendChild(option2);
+            });
+            
+            // 默认选择第一个数值列作为Y轴
+            if (headers.length > 1) {
+                yAxisSelect.selectedIndex = 1;
+            }
+        }
+
+        // 生成图表
+        generateButton.addEventListener('click', function() {
+            if (!rawData.length) {
+                alert('请先上传数据文件！');
+                return;
+            }
+            
+            const chartType = chartTypeSelect.value;
+            const xAxis = xAxisSelect.value;
+            const yAxis = yAxisSelect.value;
+            
+            // 准备图表数据
+            const labels = rawData.map(row => row[xAxis]);
+            let values;
+            
+            try {
+                // 尝试转换为数值
+                values = rawData.map(row => {
+                    const num = parseFloat(row[yAxis]);
+                    return isNaN(num) ? 0 : num;
+                });
+            } catch (e) {
+                alert(`无法解析"${yAxis}"列的数据为数值，请选择数值列`);
+                return;
+            }
+            
+            // 生成与主题一致的色系
+            const colors = isDarkMode ? generateDarkColors(values.length) : generateLightColors(values.length);
+            
+            // 销毁现有图表
+            if (myChart) {
+                myChart.destroy();
+            }
+            
+            // 创建新图表
+            const ctx = chartCanvas.getContext('2d');
+            myChart = new Chart(ctx, {
+                type: chartType,
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: `${yAxis} 数据`,
+                        data: values,
+                        backgroundColor: chartType.includes('pie') || chartType.includes('doughnut') 
+                            ? colors 
+                            : isDarkMode ? '#8e44ad' : '#2980b9',
+                        borderColor: isDarkMode ? '#9b59b6' : '#3498db',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        title: {
+                            display: true,
+                            text: `${xAxis} 与 ${yAxis} 关系图`,
+                            font: {
+                                size: 18
+                            },
+                            color: isDarkMode ? '#ecf0f1' : '#2c3e50'
+                        },
+                        legend: {
+                            position: 'right',
+                            labels: {
+                                color: isDarkMode ? '#ecf0f1' : '#2c3e50'
+                            }
+                        },
+                        tooltip: {
+                            mode: 'index',
+                            intersect: false,
+                            backgroundColor: isDarkMode ? '#2d3436' : '#ffffff',
+                            titleColor: isDarkMode ? '#9b59b6' : '#3498db',
+                            bodyColor: isDarkMode ? '#ecf0f1' : '#2c3e50',
+                            borderColor: isDarkMode ? '#9b59b6' : '#3498db'
+                        }
+                    },
+                    scales: chartType.includes('bar') || chartType.includes('line') ? {
+                        y: {
+                            beginAtZero: true,
+                            title: {
+                                display: true,
+                                text: yAxis,
+                                color: isDarkMode ? '#ecf0f1' : '#2c3e50'
+                            },
+                            grid: {
+                                color: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)'
+                            },
+                            ticks: {
+                                color: isDarkMode ? '#bdc3c7' : '#7f8c8d'
+                            }
+                        },
+                        x: {
+                            title: {
+                                display: true,
+                                text: xAxis,
+                                color: isDarkMode ? '#ecf0f1' : '#2c3e50'
+                            },
+                            grid: {
+                                color: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)'
+                            },
+                            ticks: {
+                                color: isDarkMode ? '#bdc3c7' : '#7f8c8d'
+                            }
+                        }
+                    } : {}
+                }
+            });
+        });
+
+        // 生成明亮主题颜色数组
+        function generateLightColors(count) {
+            const colors = [];
+            for (let i = 0; i < count; i++) {
+                const hue = (50 + (i * 40)) % 360;
+                colors.push(`hsla(${hue}, 75%, 65%, 0.8)`);
+            }
+            return colors;
+        }
+
+        // 生成黑暗主题颜色数组
+        function generateDarkColors(count) {
+            const colors = [];
+            for (let i = 0; i < count; i++) {
+                const hue = (280 + (i * 40)) % 360;
+                colors.push(`hsla(${hue}, 70%, 55%, 0.8)`);
+            }
+            return colors;
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+
+<planModeRules>
+You are in PLAN mode. You MUST NOT edit, write, or modify any project source files.
+You MUST NOT execute any shell/bash commands.
+You can only READ files and SEARCH the codebase to analyze and produce a plan.
+
+CRITICAL: Delegate codebase exploration to subagents.
+Phase 1 - Launch explore subagents to research the codebase.
+Do NOT try to search manually with Grep/Glob yourself - delegate to explore subagents.
+Launch MULTIPLE explore subagents IN PARALLEL for independent areas.
+Phase 2 - Synthesize findings from subagents into your plan.
+Phase 3 - Write the plan to plan.md in the project root using the write tool.
+         plan.md must contain: Summary, Architecture Changes, Implementation Steps (numbered), Files to Modify, Risk Assessment.
+Phase 4 - You MUST call the question tool to ask the user for approval. DO NOT just output the question as text.
+         You MUST invoke the question tool with a tool call, like this:
+         question({"question": "Plan written to plan.md. Switch to build mode and execute?", "choices": ["Yes, switch to build mode", "No, I want to revise"], "allow_empty": true})
+         When the user submits without typing (empty answer), it means they choose the first option (approval).
+         NEVER output the question as plain text. You MUST use a tool call.
+</planModeRules>

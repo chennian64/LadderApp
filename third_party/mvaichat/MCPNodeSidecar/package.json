@@ -1,0 +1,24 @@
+{
+  "name": "mcp-sidecar",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "bundle": "tsc && esbuild dist/index.js --bundle --platform=node --format=cjs --outfile=dist/bundle.cjs",
+    "pkg": "npm run bundle && npx pkg dist/bundle.cjs --targets node22-win-x64 --output dist/mcp-sidecar.exe",
+    "start": "node dist/index.js",
+    "start:bundle": "node dist/bundle.cjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.13.0",
+    "open": "^10.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.1",
+    "nexe": "^5.0.0-beta.4",
+    "pkg": "^5.8.1",
+    "typescript": "^5.7.0"
+  }
+}

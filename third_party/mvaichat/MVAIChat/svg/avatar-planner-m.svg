@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="264" viewBox="0 0 120 132" role="img" aria-label="规划师 男：方脸、整齐背头、方框眼镜、打领带，双手横握图纸筒">
+  <title>规划师 · 男</title>
+  <style>
+    svg{color:#36383c;stroke:#36383c;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;fill:none}
+    .dot,.solid{fill:#36383c;stroke:none}
+    .face,.prop{fill:#ffffff}
+    .acc-solid{fill:#1d6fe0;stroke:none}
+    .thin{stroke-width:1.75}
+    .thick{stroke-width:4.9}
+    .gap{stroke:#ffffff;stroke-width:1.75}
+    .dim2{opacity:.35}
+    .acc{stroke:#1d6fe0}
+  </style>
+  <path class="face" d="M40 30 C40 17 80 17 80 30 L80 50 C80 63 71 67 60 67 C49 67 40 63 40 50 Z"/>
+  <path class="solid" d="M39 34 C39 15 81 15 81 34 C72 26 48 26 39 34 Z"/>
+  <path class="gap" d="M56 16 Q54 22 54 27"/>
+  <rect x="44" y="36" width="15" height="11" rx="2"/><rect x="61" y="36" width="15" height="11" rx="2"/>
+  <path d="M59 41 H61"/><path d="M44 39 L39 37"/><path d="M76 39 L81 37"/>
+  <path d="M46 32 H57"/><path d="M63 32 H74"/>
+  <circle class="dot" cx="51.5" cy="41.5" r="1.7"/><circle class="dot" cx="68.5" cy="41.5" r="1.7"/>
+  <path class="thin" d="M60 46 V52"/>
+  <path d="M54 58 H66"/>
+  <path d="M52 66 V80"/><path d="M68 66 V80"/>
+  <path d="M20 130 C20 98 36 80 60 80 C84 80 100 98 100 130"/>
+  <path d="M52 82 L60 90 L68 82"/>
+  <path class="solid" d="M60 84 L56 89 L60 104 L64 89 Z"/>
+  <rect class="prop" x="78" y="90" width="7" height="16" rx="1" transform="rotate(6 81 98)"/>
+  <path class="thin" d="M80 94 H83 M80 98 H83" transform="rotate(6 81 98)"/>
+  <g transform="rotate(-10 60 112)">
+    <rect class="prop" x="30" y="106" width="60" height="12" rx="6"/>
+    <circle class="thin" cx="36" cy="112" r="5"/>
+    <path class="thin" d="M80 106 V118"/>
+  </g>
+  <circle class="solid" cx="34" cy="118" r="3.5"/><circle class="solid" cx="86" cy="104" r="3.5"/>
+</svg>

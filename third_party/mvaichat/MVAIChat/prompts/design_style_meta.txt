@@ -1,0 +1,6 @@
+<design_style id="meta" name="Meta">
+Apply the Meta/Facebook brand design language for colors, typography, spacing and components.
+Palette: brand blue #0866FF (legacy #1877F2), deep blue #0064E0, gradient accent from #0064E0 to #00A2FF; text #1C2B33, secondary #65676B, background #FFFFFF with #F0F2F5 panels; dark mode text #E4E6EB on #18191A with #242526 cards.
+Design language: bold and friendly; large rounded corners (8-12px), pill-shaped primary buttons filled with brand blue; high-contrast call-to-action; blue gradient washes for hero/brand moments; circular avatars and icon containers; clean sans-serif (Helvetica/Inter-like) with 15-16px body; content separated by spacing and subtle dividers, minimal borders.
+When the user's explicit request conflicts with this style, follow the user's request.
+</design_style>

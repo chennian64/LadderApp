@@ -1,0 +1,3831 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ROI Editor</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #1e1e1e;
+            color: #d4d4d4;
+            overflow: hidden;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .toolbar {
+            display: flex;
+            align-items: center;
+            padding: 8px 12px;
+            background-color: #2d2d30;
+            border-bottom: 1px solid #3e3e42;
+            gap: 8px;
+            flex-wrap: wrap;
+            min-height: 48px;
+        }
+
+        .toolbar-group {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            padding: 0 8px;
+            border-right: 1px solid #3e3e42;
+        }
+
+        .toolbar-group:last-child {
+            border-right: none;
+        }
+
+        .toolbar-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 42px;
+            height: 42px;
+            border: none;
+            background-color: transparent;
+            color: #d4d4d4;
+            cursor: pointer;
+            border-radius: 6px;
+            transition: background-color 0.2s;
+        }
+
+        .toolbar-btn:hover {
+            background-color: #3e3e42;
+        }
+
+        .toolbar-btn.active {
+            background-color: #0e639c;
+        }
+
+        .toolbar-btn .iconpark-icon {
+            width: 20px;
+            height: 20px;
+            stroke: #a0a0a0;
+            stroke-width: 3;
+            fill: none;
+        }
+
+        .toolbar-btn:hover .iconpark-icon {
+            stroke: #ffffff;
+        }
+
+        .toolbar-btn.active .iconpark-icon {
+            stroke: #ffffff;
+        }
+
+        .toolbar-label {
+            font-size: 12px;
+            color: #969696;
+            margin-left: 4px;
+        }
+
+        .toolbar-select {
+            padding: 4px 8px;
+            background-color: #3c3c3c;
+            color: #d4d4d4;
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            font-size: 12px;
+            cursor: pointer;
+        }
+
+        .toolbar-select:focus {
+            outline: none;
+            border-color: #0e639c;
+        }
+        
+        /* Landscape orientation prompt for mobile */
+        .landscape-prompt {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #1e1e1e;
+            z-index: 99999;
+            justify-content: center;
+            align-items: center;
+            flex-direction: column;
+            color: #d4d4d4;
+            font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+        }
+        
+        .landscape-prompt.visible {
+            display: flex;
+        }
+        
+        .landscape-prompt-icon {
+            width: 80px;
+            height: 80px;
+            margin-bottom: 20px;
+            animation: rotate-phone 1.5s ease-in-out infinite;
+        }
+        
+        @keyframes rotate-phone {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(90deg); }
+        }
+        
+        .landscape-prompt-text {
+            font-size: 18px;
+            text-align: center;
+            padding: 0 20px;
+        }
+        
+        @media screen and (max-width: 768px) and (orientation: portrait) {
+            .landscape-prompt.visible {
+                display: flex;
+            }
+        }
+        
+        @media screen and (min-width: 769px), screen and (orientation: landscape) {
+            .landscape-prompt {
+                display: none !important;
+            }
+        }
+        
+        .roi-label-dropdown {
+            position: relative;
+        }
+        
+        .roi-label-panel {
+            position: absolute;
+            top: 100%;
+            left: 0;
+            background-color: #252526;
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+            min-width: 200px;
+            max-height: 300px;
+            overflow-y: auto;
+            z-index: 1000;
+            display: none;
+        }
+        
+        .roi-label-panel.visible {
+            display: block;
+        }
+        
+        .roi-label-panel-header {
+            padding: 8px 12px;
+            border-bottom: 1px solid #3e3e42;
+            font-size: 12px;
+            color: #a0a0a0;
+            font-weight: bold;
+        }
+        
+        .roi-label-item {
+            display: flex;
+            align-items: center;
+            padding: 8px 12px;
+            cursor: pointer;
+            font-size: 13px;
+            color: #d4d4d4;
+            gap: 8px;
+            transition: background-color 0.1s;
+        }
+        
+        .roi-label-item:hover {
+            background-color: #094771;
+        }
+        
+        .roi-label-item.selected {
+            background-color: #0e639c;
+        }
+        
+        .roi-label-color {
+            width: 14px;
+            height: 14px;
+            border-radius: 3px;
+            flex-shrink: 0;
+        }
+        
+        .roi-label-name {
+            flex: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        
+        .roi-label-index {
+            font-size: 11px;
+            color: #808080;
+            margin-left: 4px;
+        }
+        
+        .roi-label-empty {
+            padding: 16px;
+            text-align: center;
+            color: #808080;
+        }
+        
+        .roi-cycle-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 80px;
+            height: 42px;
+            padding: 0 12px;
+            border: none;
+            background-color: #3c3c3c;
+            color: #d4d4d4;
+            cursor: pointer;
+            border-radius: 6px;
+            transition: background-color 0.2s;
+            gap: 6px;
+            font-size: 12px;
+            font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+        }
+        
+        .roi-cycle-btn:hover {
+            background-color: #4e4e4e;
+        }
+        
+        .roi-cycle-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        
+        .roi-cycle-btn .iconpark-icon {
+            width: 16px;
+            height: 16px;
+            stroke: #a0a0a0;
+            stroke-width: 3;
+            fill: none;
+        }
+        
+        .roi-cycle-btn:hover .iconpark-icon {
+            stroke: #ffffff;
+        }
+        
+        .roi-cycle-label {
+            max-width: 80px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        
+        .roi-cycle-index {
+            font-size: 10px;
+            color: #808080;
+            background-color: #2d2d30;
+            padding: 2px 6px;
+            border-radius: 3px;
+        }
+
+        .color-picker-wrapper {
+            position: relative;
+            width: 28px;
+            height: 28px;
+        }
+
+        .color-picker {
+            width: 100%;
+            height: 100%;
+            border: 2px solid #3e3e42;
+            border-radius: 4px;
+            cursor: pointer;
+            padding: 0;
+        }
+
+        .main-container {
+            flex: 1;
+            display: flex;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .canvas-container {
+            flex: 1;
+            position: relative;
+            background-color: #000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #cameraCanvas {
+            display: block;
+            background-color: #000;
+            /* 不使用 CSS image-rendering，因为它会影响整个 Canvas 包括矢量图形 */
+            /* 像素化效果通过 JavaScript 的 imageSmoothingEnabled 控制 */
+        }
+
+        .status-bar {
+            display: flex;
+            align-items: center;
+            padding: 4px 12px;
+            background-color: #007acc;
+            color: #fff;
+            font-size: 12px;
+            gap: 16px;
+        }
+
+        .status-item {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+        
+        .status-path {
+            flex: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+            font-size: 12px;
+            min-width: 150px;
+        }
+        
+        .status-path-label {
+            color: rgba(255, 255, 255, 0.8);
+            margin-right: 6px;
+            font-weight: 500;
+        }
+        
+        #filePathText {
+            color: #ffffff;
+            font-weight: 400;
+        }
+
+        .context-menu {
+            position: fixed;
+            background-color: #252526;
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+            min-width: 160px;
+            z-index: 1000;
+            display: none;
+        }
+
+        .context-menu.visible {
+            display: block;
+        }
+
+        .context-menu-item {
+            display: flex;
+            align-items: center;
+            padding: 8px 16px;
+            cursor: pointer;
+            font-size: 13px;
+            color: #d4d4d4;
+            gap: 8px;
+        }
+
+        .context-menu-item:hover {
+            background-color: #094771;
+        }
+
+        .context-menu-item .iconpark-icon {
+            width: 16px;
+            height: 16px;
+            stroke: currentColor;
+            stroke-width: 3;
+            fill: none;
+        }
+
+        .context-menu-separator {
+            height: 1px;
+            background-color: #3e3e42;
+            margin: 4px 0;
+        }
+
+        .context-menu-submenu {
+            position: relative;
+        }
+
+        .context-menu-submenu-content {
+            position: absolute;
+            left: 100%;
+            top: 0;
+            background-color: #252526;
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            min-width: 140px;
+            display: none;
+        }
+
+        .context-menu-submenu:hover .context-menu-submenu-content {
+            display: block;
+        }
+
+        .input-panel {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background-color: rgba(37, 37, 38, 0.9);
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            padding: 10px;
+            display: none;
+        }
+
+        .input-panel.visible {
+            display: block;
+        }
+
+        .input-panel input[type="number"] {
+            width: 80px;
+            padding: 4px 8px;
+            background-color: #3c3c3c;
+            color: #d4d4d4;
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            font-size: 12px;
+        }
+
+        .input-panel label {
+            font-size: 12px;
+            color: #969696;
+            margin-right: 8px;
+        }
+
+        .input-panel-row {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+
+        .input-panel-row:last-child {
+            margin-bottom: 0;
+        }
+
+        .zoom-controls {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .zoom-btn {
+            width: 36px;
+            height: 36px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background-color: rgba(37, 37, 38, 0.9);
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            color: #d4d4d4;
+            cursor: pointer;
+        }
+
+        .zoom-btn:hover {
+            background-color: #3e3e42;
+        }
+
+        .property-panel {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            width: 220px;
+            background-color: rgba(37, 37, 38, 0.95);
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            padding: 12px;
+            display: none;
+        }
+
+        .property-panel.visible {
+            display: block;
+        }
+
+        .property-title {
+            font-size: 14px;
+            font-weight: 600;
+            color: #d4d4d4;
+            margin-bottom: 12px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid #3e3e42;
+        }
+
+        .property-row {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+            font-size: 12px;
+        }
+
+        .property-label {
+            color: #969696;
+            width: 80px;
+        }
+
+        .property-value {
+            color: #d4d4d4;
+            flex: 1;
+        }
+
+        .loading-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: rgba(0, 0, 0, 0.7);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 2000;
+            display: none;
+        }
+
+        .loading-overlay.visible {
+            display: flex;
+        }
+
+        .loading-spinner {
+            width: 40px;
+            height: 40px;
+            border: 4px solid #3e3e42;
+            border-top-color: #0e639c;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .info-tooltip {
+            position: fixed;
+            background-color: rgba(0, 0, 0, 0.8);
+            color: #fff;
+            padding: 8px 12px;
+            border-radius: 4px;
+            font-size: 12px;
+            pointer-events: none;
+            display: none;
+            z-index: 1500;
+        }
+
+        .info-tooltip.visible {
+            display: block;
+        }
+
+        /* ROI Settings Panel */
+        .roi-settings-panel {
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .roi-settings-panel.visible {
+            display: flex;
+        }
+
+        .roi-settings-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 16px;
+            background: linear-gradient(180deg, #3e3e42 0%, #2d2d30 100%);
+            border-bottom: 1px solid #1e1e1e;
+        }
+
+        .roi-settings-title {
+            font-size: 14px;
+            font-weight: 600;
+            color: #ffffff;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .roi-settings-title .iconpark-icon {
+            width: 18px;
+            height: 18px;
+            stroke: #0e639c;
+            stroke-width: 3;
+            fill: none;
+        }
+
+        .roi-settings-close {
+            width: 24px;
+            height: 24px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: transparent;
+            border: none;
+            color: #969696;
+            cursor: pointer;
+            border-radius: 4px;
+            transition: all 0.2s;
+        }
+
+        .roi-settings-close:hover {
+            background-color: #e81123;
+            color: #ffffff;
+        }
+
+        .roi-settings-body {
+            padding: 16px;
+            max-height: 400px;
+            overflow-y: auto;
+        }
+
+        .roi-settings-body::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        .roi-settings-body::-webkit-scrollbar-track {
+            background: #1e1e1e;
+            border-radius: 3px;
+        }
+
+        .roi-settings-body::-webkit-scrollbar-thumb {
+            background: #3e3e42;
+            border-radius: 3px;
+        }
+
+        .roi-settings-body::-webkit-scrollbar-thumb:hover {
+            background: #0e639c;
+        }
+
+        .roi-type-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            background: linear-gradient(135deg, #0e639c 0%, #007acc 100%);
+            color: #ffffff;
+            border-radius: 16px;
+            font-size: 12px;
+            font-weight: 500;
+            margin-bottom: 16px;
+        }
+
+        .roi-type-badge .iconpark-icon {
+            width: 14px;
+            height: 14px;
+            stroke: currentColor;
+            stroke-width: 3;
+            fill: none;
+        }
+
+        .roi-settings-section {
+            margin-bottom: 16px;
+        }
+
+        .roi-settings-section:last-child {
+            margin-bottom: 0;
+        }
+
+        .roi-section-title {
+            font-size: 11px;
+            font-weight: 600;
+            color: #6e9e2b;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 10px;
+            padding-bottom: 6px;
+            border-bottom: 1px solid #3e3e42;
+        }
+
+        .roi-input-group {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+            gap: 8px;
+        }
+
+        .roi-input-group:last-child {
+            margin-bottom: 0;
+        }
+
+        .roi-input-label {
+            min-width: 60px;
+            font-size: 12px;
+            color: #969696;
+        }
+
+        .roi-input-wrapper {
+            flex: 1;
+            display: flex;
+            gap: 6px;
+        }
+
+        .roi-input-field {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .roi-input-field label {
+            font-size: 10px;
+            color: #6a6a6a;
+        }
+
+        .roi-input-field input {
+            width: 100%;
+            padding: 6px 10px;
+            background-color: #1e1e1e;
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            color: #d4d4d4;
+            font-size: 12px;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+
+        .roi-input-field input:hover {
+            border-color: #264f78;
+        }
+
+        .roi-input-field input:focus {
+            outline: none;
+            border-color: #0e639c;
+            box-shadow: 0 0 0 1px #0e639c;
+        }
+
+        .roi-input-field input:disabled {
+            background-color: #2d2d30;
+            color: #6a6a6a;
+            cursor: not-allowed;
+        }
+        
+        .roi-label-select {
+            width: 100%;
+            padding: 6px 10px;
+            background-color: #1e1e1e;
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            color: #d4d4d4;
+            font-size: 12px;
+            cursor: pointer;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+        
+        .roi-label-select:hover {
+            border-color: #264f78;
+        }
+        
+        .roi-label-select:focus {
+            outline: none;
+            border-color: #0e639c;
+            box-shadow: 0 0 0 1px #0e639c;
+        }
+        
+        .roi-label-buttons {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 8px;
+        }
+        
+        .roi-label-btn {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            padding: 6px 10px;
+            border: 2px solid transparent;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+            background-color: #3c3c3c;
+            color: #d4d4d4;
+        }
+        
+        .roi-label-btn:hover {
+            background-color: #4e4e52;
+        }
+        
+        .roi-label-btn.active {
+            border-color: #007acc;
+            background-color: #094771;
+        }
+        
+        .roi-label-btn-color {
+            width: 12px;
+            height: 12px;
+            border-radius: 2px;
+            flex-shrink: 0;
+        }
+
+        .roi-settings-footer {
+            display: flex;
+            gap: 8px;
+            padding: 12px 16px;
+            background-color: #2d2d30;
+            border-top: 1px solid #1e1e1e;
+        }
+
+        .roi-btn {
+            flex: 1;
+            padding: 8px 16px;
+            border: none;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
+
+        .roi-btn .iconpark-icon {
+            width: 14px;
+            height: 14px;
+            stroke: currentColor;
+            stroke-width: 3;
+            fill: none;
+        }
+
+        .roi-btn-primary {
+            background: linear-gradient(135deg, #0e639c 0%, #007acc 100%);
+            color: #ffffff;
+        }
+
+        .roi-btn-primary:hover {
+            background: linear-gradient(135deg, #1177bb 0%, #0e639c 100%);
+            box-shadow: 0 4px 12px rgba(14, 99, 156, 0.4);
+        }
+
+        .roi-btn-secondary {
+            background-color: #3e3e42;
+            color: #d4d4d4;
+        }
+
+        .roi-btn-secondary:hover {
+            background-color: #4e4e52;
+        }
+
+        .roi-no-selection {
+            text-align: center;
+            padding: 24px;
+            color: #6a6a6a;
+        }
+
+        .roi-no-selection .iconpark-icon {
+            width: 48px;
+            height: 48px;
+            stroke: #3e3e42;
+            stroke-width: 2;
+            fill: none;
+            margin-bottom: 12px;
+        }
+
+        .roi-no-selection p {
+            font-size: 13px;
+        }
+
+        /* Left Panel - Image List */
+        .left-panel {
+            width: 280px;
+            min-width: 200px;
+            max-width: 400px;
+            background-color: #252526;
+            border-right: 1px solid #3e3e42;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            transition: width 0.15s ease, min-width 0.15s ease;
+        }
+
+        .left-panel.collapsed {
+            width: 0;
+            min-width: 0;
+            border-right: none;
+        }
+
+        .left-panel-header {
+            padding: 8px 12px;
+            background-color: #2d2d30;
+            border-bottom: 1px solid #3e3e42;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .left-panel-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: #d4d4d4;
+        }
+
+        .left-panel-toolbar {
+            display: flex;
+            gap: 4px;
+        }
+
+        .left-panel-btn {
+            width: 24px;
+            height: 24px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: transparent;
+            border: none;
+            color: #969696;
+            cursor: pointer;
+            border-radius: 4px;
+        }
+
+        .left-panel-btn:hover {
+            background-color: #3e3e42;
+            color: #d4d4d4;
+        }
+
+        .left-panel-btn .iconpark-icon {
+            width: 14px;
+            height: 14px;
+            stroke: currentColor;
+            stroke-width: 3;
+            fill: none;
+        }
+
+        /* Right Panel */
+        .right-panel {
+            width: 280px;
+            min-width: 280px;
+            max-width: 400px;
+            background-color: #252526;
+            border-left: 1px solid #3e3e42;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            transition: width 0.15s ease, min-width 0.15s ease;
+        }
+
+        .right-panel.collapsed {
+            width: 0;
+            min-width: 0;
+            border-left: none;
+        }
+
+        /* Label Statistics Panel */
+        .label-stats-panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            border-top: 1px solid #3e3e42;
+            overflow: hidden;
+        }
+
+        .label-stats-header {
+            padding: 8px 12px;
+            background-color: #2d2d30;
+            border-bottom: 1px solid #3e3e42;
+        }
+
+        .label-stats-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: #d4d4d4;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .label-stats-title .iconpark-icon {
+            width: 14px;
+            height: 14px;
+            stroke: currentColor;
+            stroke-width: 3;
+            fill: none;
+        }
+
+        .label-stats-body {
+            flex: 1;
+            overflow-y: auto;
+            padding: 8px;
+        }
+
+        .label-stats-item {
+            display: flex;
+            align-items: center;
+            padding: 8px 10px;
+            margin-bottom: 4px;
+            background-color: #2d2d30;
+            border-radius: 4px;
+            gap: 8px;
+        }
+
+        .label-stats-color {
+            width: 12px;
+            height: 12px;
+            border-radius: 2px;
+            flex-shrink: 0;
+        }
+
+        .label-stats-name {
+            flex: 1;
+            font-size: 12px;
+            color: #d4d4d4;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .label-stats-counts {
+            display: flex;
+            gap: 8px;
+            font-size: 11px;
+            color: #969696;
+        }
+
+        .label-stats-count {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+        }
+
+        .label-stats-count-value {
+            font-weight: 600;
+            color: #d4d4d4;
+        }
+
+        .image-list-container {
+            flex: 1;
+            overflow-y: auto;
+            padding: 8px;
+        }
+
+        .image-list-container::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        .image-list-container::-webkit-scrollbar-track {
+            background: #1e1e1e;
+        }
+
+        .image-list-container::-webkit-scrollbar-thumb {
+            background: #3e3e42;
+            border-radius: 4px;
+        }
+
+        .image-list-container::-webkit-scrollbar-thumb:hover {
+            background: #4e4e52;
+        }
+
+        .image-item {
+            display: flex;
+            align-items: flex-start;
+            padding: 8px;
+            margin-bottom: 8px;
+            background-color: #2d2d30;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: all 0.2s;
+            border: 2px solid transparent;
+        }
+
+        .image-item:hover {
+            background-color: #3e3e42;
+        }
+
+        .image-item.active {
+            border-color: #0e639c;
+            background-color: #37373d;
+        }
+
+        .image-item-checkbox {
+            width: 16px;
+            height: 16px;
+            margin-right: 8px;
+            margin-top: 2px;
+            flex-shrink: 0;
+            accent-color: #0e639c;
+        }
+
+        .image-item-checkbox.checked {
+            accent-color: #6e9e2b;
+        }
+
+        .image-item-thumbnail {
+            width: 60px;
+            height: 45px;
+            background-color: #1e1e1e;
+            border-radius: 4px;
+            overflow: hidden;
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .image-item-thumbnail img {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+        }
+
+        .image-item-info {
+            flex: 1;
+            margin-left: 8px;
+            min-width: 0;
+        }
+
+        .image-item-name {
+            font-size: 12px;
+            color: #d4d4d4;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            margin-bottom: 4px;
+        }
+
+        .image-item-labels {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 2px;
+        }
+
+        .image-item-label {
+            font-size: 10px;
+            padding: 1px 6px;
+            border-radius: 3px;
+            color: #fff;
+            white-space: nowrap;
+        }
+
+        .image-item-status {
+            font-size: 10px;
+            color: #6a6a6a;
+            margin-top: 2px;
+        }
+
+        .image-item-status.ok {
+            color: #6e9e2b;
+        }
+
+        /* Label Manager Panel */
+        .label-panel {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 400px;
+            max-height: 80vh;
+            background-color: #2d2d30;
+            border: 1px solid #3e3e42;
+            border-radius: 8px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+            display: none;
+            flex-direction: column;
+            z-index: 2000;
+        }
+
+        .label-panel.visible {
+            display: flex;
+            animation: fadeIn 0.2s ease-out;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translate(-50%, -50%) scale(0.95); }
+            to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+        }
+
+        .label-panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 16px;
+            background: linear-gradient(180deg, #3e3e42 0%, #2d2d30 100%);
+            border-bottom: 1px solid #1e1e1e;
+            border-radius: 8px 8px 0 0;
+        }
+
+        .label-panel-title {
+            font-size: 14px;
+            font-weight: 600;
+            color: #ffffff;
+        }
+
+        .label-panel-close {
+            width: 24px;
+            height: 24px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: transparent;
+            border: none;
+            color: #969696;
+            cursor: pointer;
+            border-radius: 4px;
+        }
+
+        .label-panel-close:hover {
+            background-color: #e81123;
+            color: #ffffff;
+        }
+
+        .label-panel-body {
+            padding: 16px;
+            overflow-y: auto;
+            flex: 1;
+        }
+
+        .label-section {
+            margin-bottom: 16px;
+        }
+
+        .label-section-title {
+            font-size: 12px;
+            font-weight: 600;
+            color: #969696;
+            margin-bottom: 8px;
+            text-transform: uppercase;
+        }
+
+        .label-input-group {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 8px;
+        }
+
+        .label-input {
+            flex: 1;
+            padding: 6px 10px;
+            background-color: #3c3c3c;
+            color: #d4d4d4;
+            border: 1px solid #3e3e42;
+            border-radius: 4px;
+            font-size: 12px;
+        }
+
+        .label-input:focus {
+            outline: none;
+            border-color: #0e639c;
+        }
+
+        .label-color-input {
+            width: 40px;
+            height: 30px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            padding: 2px;
+        }
+
+        .label-add-btn {
+            padding: 6px 12px;
+            background-color: #0e639c;
+            color: #ffffff;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+        }
+
+        .label-add-btn:hover {
+            background-color: #1177bb;
+        }
+
+        .label-list {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .label-item {
+            display: flex;
+            align-items: center;
+            padding: 8px 12px;
+            background-color: #3c3c3c;
+            border-radius: 4px;
+            cursor: pointer;
+            border: 2px solid transparent;
+        }
+
+        .label-item:hover {
+            background-color: #4e4e52;
+        }
+
+        .label-item.default {
+            border-color: #0e639c;
+        }
+        
+        .label-item.selected {
+            background-color: #094771;
+            border-color: #007acc;
+        }
+
+        .label-item-color {
+            width: 20px;
+            height: 20px;
+            border-radius: 4px;
+            margin-right: 10px;
+            border: 1px solid #1e1e1e;
+        }
+
+        .label-item-name {
+            flex: 1;
+            font-size: 13px;
+            color: #d4d4d4;
+        }
+
+        .label-item-actions {
+            display: flex;
+            gap: 4px;
+        }
+
+        .label-item-btn {
+            width: 22px;
+            height: 22px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: transparent;
+            border: none;
+            color: #969696;
+            cursor: pointer;
+            border-radius: 4px;
+        }
+
+        .label-item-btn:hover {
+            background-color: #2d2d30;
+            color: #d4d4d4;
+        }
+
+        .label-item-btn .iconpark-icon {
+            width: 12px;
+            height: 12px;
+            stroke: currentColor;
+            stroke-width: 3;
+            fill: none;
+        }
+
+        /* Current Label Display */
+        .current-label-display {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 4px 8px;
+            background-color: #3c3c3c;
+            border-radius: 4px;
+            font-size: 12px;
+        }
+
+        .current-label-color {
+            width: 16px;
+            height: 16px;
+            border-radius: 3px;
+            border: 1px solid #1e1e1e;
+        }
+
+        .current-label-name {
+            color: #d4d4d4;
+        }
+
+        /* Panel Overlay */
+        .panel-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: rgba(0, 0, 0, 0.5);
+            z-index: 1999;
+            display: none;
+        }
+
+        .panel-overlay.visible {
+            display: block;
+        }
+
+        /* Empty State */
+        .empty-state {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100%;
+            color: #6a6a6a;
+            text-align: center;
+            padding: 20px;
+        }
+
+        .empty-state .iconpark-icon {
+            width: 48px;
+            height: 48px;
+            stroke: #3e3e42;
+            stroke-width: 2;
+            fill: none;
+            margin-bottom: 12px;
+        }
+
+        .empty-state p {
+            font-size: 13px;
+            margin: 4px 0;
+        }
+
+        /* Resize Handle */
+        .resize-handle {
+            width: 4px;
+            cursor: col-resize;
+            background-color: transparent;
+            transition: background-color 0.2s;
+        }
+
+        .resize-handle:hover {
+            background-color: #0e639c;
+        }
+
+        /* Navigation Buttons */
+        .nav-buttons {
+            display: flex;
+            gap: 4px;
+            padding: 8px;
+            background-color: #2d2d30;
+            border-top: 1px solid #3e3e42;
+        }
+
+        .nav-btn {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            padding: 6px 12px;
+            background-color: #3c3c3c;
+            color: #d4d4d4;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+        }
+
+        .nav-btn:hover {
+            background-color: #4e4e52;
+        }
+
+        .nav-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .nav-btn .iconpark-icon {
+            width: 14px;
+            height: 14px;
+            stroke: currentColor;
+            stroke-width: 3;
+            fill: none;
+        }
+
+        /* Status Indicator */
+        .status-indicator {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 11px;
+            padding: 2px 6px;
+            border-radius: 3px;
+        }
+
+        .status-indicator.ok {
+            background-color: rgba(110, 158, 43, 0.2);
+            color: #6e9e2b;
+        }
+
+        .status-indicator.pending {
+            background-color: rgba(255, 180, 0, 0.2);
+            color: #ffb400;
+        }
+
+        .status-indicator.none {
+            background-color: rgba(100, 100, 100, 0.2);
+            color: #969696;
+        }
+    </style>
+</head>
+<body>
+    <!-- Landscape orientation prompt for mobile -->
+    <div class="landscape-prompt" id="landscapePrompt">
+        <svg class="landscape-prompt-icon" viewBox="0 0 48 48">
+            <rect x="8" y="16" width="32" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>
+            <rect x="40" y="20" width="4" height="8" rx="1" fill="currentColor"/>
+        </svg>
+        <div class="landscape-prompt-text">请旋转设备至横屏模式以获得最佳体验</div>
+    </div>
+
+    <div class="toolbar">
+        <div class="toolbar-group">
+            <button class="toolbar-btn" id="btnLoadFolder" title="Load Folder">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M4 12a2 2 0 0 1 2-2h12l4 4h20a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V12z"/><path d="M18 22h12"/><path d="M24 16v12"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnLoadImage" title="Load Image">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M5 8a2 2 0 0 1 2-2h12l5 6h17a2 2 0 0 1 2 2v26a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V8z"/><path d="M18 27l6 6 6-6"/><path d="M24 33V21"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnSaveImage" title="Save Image">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M8 6h22l10 10v26a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M14 42V26h20v16"/><path d="M24 6v12h10"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnExportAll" title="Export All LabelMe JSON">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M8 6h22l10 10v26a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M16 20h16"/><path d="M16 28h16"/><path d="M16 36h8"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnCopyImage" title="Copy Image">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><rect x="18" y="18" width="24" height="24" rx="2"/><path d="M11 30H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h20a2 2 0 0 1 2 2v3"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnPasteImage" title="Paste Image">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><rect x="12" y="14" width="28" height="28" rx="2"/><path d="M18 14V8a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6"/><path d="M12 22h28"/></svg>
+            </button>
+        </div>
+
+        <div class="toolbar-group">
+            <button class="toolbar-btn" id="btnZoom" title="Zoom (Z)">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><circle cx="20" cy="20" r="12"/><path d="M29 29l10 10"/><path d="M20 14v12"/><path d="M14 20h12"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnMove" title="Move (M)">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M24 4v40"/><path d="M4 24h40"/><path d="M24 4l-6 6"/><path d="M24 4l6 6"/><path d="M24 44l-6-6"/><path d="M24 44l6-6"/><path d="M4 24l6-6"/><path d="M4 24l6 6"/><path d="M44 24l-6-6"/><path d="M44 24l-6 6"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnReset" title="Reset (Space)">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M42 24a18 18 0 1 1-18-18c6 0 11 3 14 7"/><path d="M38 4v10H28"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnMeasure" title="Measure">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M6 36l10-10 8 8 18-18"/><path d="M30 16h12v12"/></svg>
+            </button>
+        </div>
+
+        <div class="toolbar-group">
+            <button class="toolbar-btn" id="btnDrawPoint" title="Point">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><circle cx="24" cy="24" r="4"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnDrawLine" title="Line">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M8 40L40 8"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnDrawRect1" title="Rectangle">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><rect x="6" y="10" width="36" height="28" rx="2"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnDrawRect2" title="Rotated Rectangle">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><rect x="6" y="10" width="36" height="28" rx="2" transform="rotate(45 24 24)"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnDrawCircle" title="Circle">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><circle cx="24" cy="24" r="16"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnDrawEllipse" title="Ellipse">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><ellipse cx="24" cy="24" rx="16" ry="10"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnDrawCircleRing" title="Circle Ring">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><circle cx="24" cy="24" r="16" stroke-width="6"/><circle cx="24" cy="24" r="8" stroke-width="0" fill="none"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnDrawEllipseRing" title="Ellipse Ring">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><ellipse cx="24" cy="24" rx="16" ry="10" stroke-width="6"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnDrawPolygon" title="Polygon">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><polygon points="24,4 44,18 38,42 10,42 4,18"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnDrawPolyline" title="Polyline">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><polyline points="6,36 18,24 30,32 42,8"/></svg>
+            </button>
+        </div>
+
+        <div class="toolbar-group">
+            <button class="toolbar-btn" id="btnErase" title="Erase">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M8 36l14 6 20-20-14-14-20 20"/><path d="M18 42L6 30"/><path d="M22 28l-6-6"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnResetErase" title="Reset Erase">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M42 24a18 18 0 1 1-18-18c6 0 11 3 14 7"/><path d="M38 4v10H28"/></svg>
+            </button>
+            <select class="toolbar-select" id="eraseWidthSelect" title="Eraser Width">
+                <option value="5">5px</option>
+                <option value="10">10px</option>
+                <option value="20" selected>20px</option>
+                <option value="30">30px</option>
+                <option value="50">50px</option>
+            </select>
+        </div>
+
+        <div class="toolbar-group">
+            <button class="toolbar-btn" id="btnDeleteROI" title="Delete ROI (Del)">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M12 14h24"/><path d="M18 14V8a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6"/><path d="M10 14h28l-2 28a2 2 0 0 1-2 2H14a2 2 0 0 1-2-2l-2-28z"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnMoveROI" title="Move ROI">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M24 4v40"/><path d="M4 24h40"/><path d="M24 4l-6 6"/><path d="M24 4l6 6"/><path d="M24 44l-6-6"/><path d="M24 44l6-6"/><path d="M4 24l6-6"/><path d="M4 24l6 6"/><path d="M44 24l-6-6"/><path d="M44 24l-6 6"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnModifyROI" title="Modify ROI">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M36 8l4 4-20 20H16v-4L36 8z"/><path d="M28 8h12v12"/><path d="M40 28v10a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V14a4 4 0 0 1 4-4h10"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnCopyROI" title="Copy ROI">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><rect x="18" y="18" width="24" height="24" rx="2"/><path d="M11 30H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h20a2 2 0 0 1 2 2v3"/></svg>
+            </button>
+        </div>
+
+        <div class="toolbar-group">
+            <div class="current-label-display" id="currentLabelDisplay" title="Current Label">
+                <div class="current-label-color" id="currentLabelColor" style="background-color: #00ff00;"></div>
+                <span class="current-label-name" id="currentLabelName">default</span>
+            </div>
+            <button class="toolbar-btn" id="btnLabelManager" title="Label Manager">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M4 12a2 2 0 0 1 2-2h12l4 4h20a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V12z"/><path d="M14 22h20"/><path d="M14 30h12"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnSetOK" title="Set OK Label">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><circle cx="24" cy="24" r="18"/><path d="M16 24l6 6 10-12"/></svg>
+            </button>
+            <div class="roi-label-dropdown">
+                <button class="toolbar-btn" id="btnROILabels" title="ROI Labels (Browse)">
+                    <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M8 6h32a2 2 0 0 1 2 2v32a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M16 18h16"/><path d="M16 26h16"/><path d="M16 34h8"/><circle cx="14" cy="18" r="2" fill="currentColor"/><circle cx="14" cy="26" r="2" fill="currentColor"/><circle cx="14" cy="34" r="2" fill="currentColor"/></svg>
+                </button>
+                <div class="roi-label-panel" id="roiLabelPanel">
+                    <div class="roi-label-panel-header">ROI Labels</div>
+                    <div class="roi-label-empty" id="roiLabelEmpty">No ROIs on current image</div>
+                    <div class="roi-label-list" id="roiLabelList"></div>
+                </div>
+            </div>
+            <button class="roi-cycle-btn" id="btnROICycle" title="Cycle ROI Labels (Click to browse ROIs)" disabled>
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M24 4c11.046 0 20 8.954 20 20s-8.954 20-20 20S4 35.046 4 24"/><path d="M4 4v10h10"/><path d="M24 14v10l7 7"/></svg>
+                <span class="roi-cycle-index" id="roiCycleIndex">0/0</span>
+                <span class="roi-cycle-label" id="roiCycleLabel">No ROI</span>
+            </button>
+        </div>
+
+        <div class="toolbar-group">
+            <div class="color-picker-wrapper">
+                <input type="color" class="color-picker" id="colorPicker" value="#00ff00">
+            </div>
+            <select class="toolbar-select" id="lineWidthSelect">
+                <option value="1">1px</option>
+                <option value="2" selected>2px</option>
+                <option value="3">3px</option>
+                <option value="5">5px</option>
+                <option value="10">10px</option>
+            </select>
+            <select class="toolbar-select" id="fillModeSelect">
+                <option value="outline">Outline</option>
+                <option value="fill" selected>Fill</option>
+            </select>
+        </div>
+
+        <div class="toolbar-group">
+            <button class="toolbar-btn active" id="btnGrid" title="Grid">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><rect x="6" y="6" width="14" height="14" rx="2"/><rect x="28" y="6" width="14" height="14" rx="2"/><rect x="6" y="28" width="14" height="14" rx="2"/><rect x="28" y="28" width="14" height="14" rx="2"/></svg>
+            </button>
+            <button class="toolbar-btn" id="btnFullscreen" title="Fullscreen">
+                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M32 6h10v10"/><path d="M16 42H6V32"/><path d="M42 6L30 18"/><path d="M6 42l12-12"/></svg>
+            </button>
+        </div>
+    </div>
+
+    <div class="main-container">
+        <!-- Left Panel -->
+        <div class="left-panel" id="leftPanel">
+            <div class="left-panel-header">
+                <span class="left-panel-title">Image List</span>
+                <div class="left-panel-toolbar">
+                    <button class="left-panel-btn" id="btnPrevImage" title="Previous Image">
+                        <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M32 8L16 24l16 16"/></svg>
+                    </button>
+                    <button class="left-panel-btn" id="btnNextImage" title="Next Image">
+                        <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M16 8l16 16-16 16"/></svg>
+                    </button>
+                </div>
+            </div>
+            <div class="image-list-container" id="imageListContainer">
+                <div class="empty-state" id="emptyState">
+                    <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M4 12a2 2 0 0 1 2-2h12l4 4h20a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V12z"/></svg>
+                    <p>No images loaded</p>
+                    <p style="font-size: 11px; color: #4a4a4a;">Click "Load Folder" to import images</p>
+                </div>
+            </div>
+            <div class="nav-buttons">
+                <button class="nav-btn" id="btnNavPrev">
+                    <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M32 8L16 24l16 16"/></svg>
+                    Prev
+                </button>
+                <button class="nav-btn" id="btnNavNext">
+                    Next
+                    <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M16 8l16 16-16 16"/></svg>
+                </button>
+            </div>
+        </div>
+        <div class="resize-handle" id="resizeHandle"></div>
+
+        <div class="canvas-container" id="canvasContainer">
+            <canvas id="cameraCanvas"></canvas>
+            <div class="zoom-controls">
+                <button class="zoom-btn" id="btnZoomIn" title="Zoom In">+</button>
+                <button class="zoom-btn" id="btnZoomOut" title="Zoom Out">-</button>
+                <button class="zoom-btn" id="btnZoomFit" title="Fit">Fit</button>
+            </div>
+        </div>
+
+        <!-- Right Panel -->
+        <div class="right-panel" id="rightPanel">
+            <!-- ROI Settings Panel -->
+            <div class="roi-settings-panel visible" id="roiSettingsPanel">
+                <div class="roi-settings-header">
+                    <div class="roi-settings-title">
+                        <svg class="iconpark-icon" viewBox="0 0 48 48"><circle cx="24" cy="24" r="6"/><path d="M24 4v8"/><path d="M24 36v8"/><path d="M4 24h8"/><path d="M36 24h8"/></svg>
+                        ROI Settings
+                    </div>
+                </div>
+                <div class="roi-settings-body" id="roiSettingsBody">
+                    <!-- Content will be dynamically generated -->
+                </div>
+                <div class="roi-settings-footer" id="roiSettingsFooter" style="display: none;">
+                    <button class="roi-btn roi-btn-secondary" id="roiBtnReset">
+                        <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M42 24a18 18 0 1 1-18-18c6 0 11 3 14 7"/><path d="M38 4v10H28"/></svg>
+                        Reset
+                    </button>
+                    <button class="roi-btn roi-btn-primary" id="roiBtnApply">
+                        <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M8 24l10 10 22-22"/></svg>
+                        Apply
+                    </button>
+                </div>
+            </div>
+            
+            <!-- Label Statistics Panel -->
+            <div class="label-stats-panel" id="labelStatsPanel">
+                <div class="label-stats-header">
+                    <div class="label-stats-title">
+                        <svg class="iconpark-icon" viewBox="0 0 48 48"><rect x="4" y="4" width="40" height="40" rx="2"/><path d="M4 14h40"/><path d="M14 4v40"/><path d="M24 14v30"/><path d="M34 14v30"/></svg>
+                        Label Statistics
+                    </div>
+                </div>
+                <div class="label-stats-body" id="labelStatsBody">
+                    <!-- Content will be dynamically generated -->
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="status-bar">
+        <div class="status-item status-path" id="statusFilePath">
+            <span class="status-path-label">Path:</span>
+            <span id="filePathText">No file loaded</span>
+        </div>
+        <div class="status-item" id="statusInfo">Ready</div>
+        <div class="status-item" id="statusImageSize">Size: 0 x 0</div>
+        <div class="status-item" id="statusMousePos">Pos: 0, 0</div>
+        <div class="status-item" id="statusROICount">ROI: 0</div>
+    </div>
+
+    <div class="context-menu" id="contextMenu">
+        <div class="context-menu-item" data-action="loadImage">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M5 8a2 2 0 0 1 2-2h12l5 6h17a2 2 0 0 1 2 2v26a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V8z"/><path d="M18 27l6 6 6-6"/><path d="M24 33V21"/></svg>
+            <span>Load Image</span>
+        </div>
+        <div class="context-menu-item" data-action="saveImage">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M8 6h22l10 10v26a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M14 42V26h20v16"/><path d="M24 6v12h10"/></svg>
+            <span>Save Image</span>
+        </div>
+        <div class="context-menu-separator"></div>
+        <div class="context-menu-item" data-action="point">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><circle cx="24" cy="24" r="4"/></svg>
+            <span>Point</span>
+        </div>
+        <div class="context-menu-item" data-action="line">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M8 40L40 8"/></svg>
+            <span>Line</span>
+        </div>
+        <div class="context-menu-item" data-action="rect1">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><rect x="6" y="10" width="36" height="28" rx="2"/></svg>
+            <span>Rectangle</span>
+        </div>
+        <div class="context-menu-item" data-action="rect2">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><rect x="6" y="10" width="36" height="28" rx="2" transform="rotate(45 24 24)"/></svg>
+            <span>Rotated Rect</span>
+        </div>
+        <div class="context-menu-item" data-action="circle">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><circle cx="24" cy="24" r="16"/></svg>
+            <span>Circle</span>
+        </div>
+        <div class="context-menu-item" data-action="ellipse">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><ellipse cx="24" cy="24" rx="16" ry="10"/></svg>
+            <span>Ellipse</span>
+        </div>
+        <div class="context-menu-item" data-action="polygon">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><polygon points="24,4 44,18 38,42 10,42 4,18"/></svg>
+            <span>Polygon</span>
+        </div>
+        <div class="context-menu-item" data-action="polygonEdge">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><polyline points="6,36 18,24 30,32 42,8"/></svg>
+            <span>Polyline</span>
+        </div>
+        <div class="context-menu-separator"></div>
+        <div class="context-menu-item" data-action="erase">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M8 36l14 6 20-20-14-14-20 20"/><path d="M18 42L6 30"/><path d="M22 28l-6-6"/></svg>
+            <span>Erase</span>
+        </div>
+        <div class="context-menu-item" data-action="resetErase">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M42 24a18 18 0 1 1-18-18c6 0 11 3 14 7"/><path d="M38 4v10H28"/></svg>
+            <span>Reset Erase</span>
+        </div>
+        <div class="context-menu-separator"></div>
+        <div class="context-menu-item" data-action="deleteROI">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M12 14h24"/><path d="M18 14V8a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6"/><path d="M10 14h28l-2 28a2 2 0 0 1-2 2H14a2 2 0 0 1-2-2l-2-28z"/></svg>
+            <span>Delete ROI</span>
+        </div>
+        <div class="context-menu-item" data-action="moveROI">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M24 4v40"/><path d="M4 24h40"/><path d="M24 4l-6 6"/><path d="M24 4l6 6"/><path d="M24 44l-6-6"/><path d="M24 44l6-6"/><path d="M4 24l6-6"/><path d="M4 24l6 6"/><path d="M44 24l-6-6"/><path d="M44 24l-6 6"/></svg>
+            <span>Move ROI</span>
+        </div>
+        <div class="context-menu-item" data-action="modifyROI">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M36 8l4 4-20 20H16v-4L36 8z"/><path d="M28 8h12v12"/><path d="M40 28v10a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V14a4 4 0 0 1 4-4h10"/></svg>
+            <span>Modify ROI</span>
+        </div>
+        <div class="context-menu-item" data-action="copyROI">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><rect x="18" y="18" width="24" height="24" rx="2"/><path d="M11 30H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h20a2 2 0 0 1 2 2v3"/></svg>
+            <span>Copy ROI</span>
+        </div>
+        <div class="context-menu-separator"></div>
+        <div class="context-menu-item" data-action="zoomImage">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><circle cx="20" cy="20" r="12"/><path d="M29 29l10 10"/><path d="M20 14v12"/><path d="M14 20h12"/></svg>
+            <span>Zoom</span>
+        </div>
+        <div class="context-menu-item" data-action="moveImage">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M24 4v40"/><path d="M4 24h40"/><path d="M24 4l-6 6"/><path d="M24 4l6 6"/><path d="M24 44l-6-6"/><path d="M24 44l6-6"/><path d="M4 24l6-6"/><path d="M4 24l6 6"/><path d="M44 24l-6-6"/><path d="M44 24l-6 6"/></svg>
+            <span>Move</span>
+        </div>
+        <div class="context-menu-item" data-action="resetImage">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M42 24a18 18 0 1 1-18-18c6 0 11 3 14 7"/><path d="M38 4v10H28"/></svg>
+            <span>Reset</span>
+        </div>
+        <div class="context-menu-item" data-action="measure">
+            <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M6 36l10-10 8 8 18-18"/><path d="M30 16h12v12"/></svg>
+            <span>Measure</span>
+        </div>
+    </div>
+
+    <div class="loading-overlay" id="loadingOverlay">
+        <div class="loading-spinner"></div>
+    </div>
+
+    <div class="info-tooltip" id="infoTooltip"></div>
+
+    <!-- Label Manager Panel -->
+    <div class="panel-overlay" id="panelOverlay"></div>
+    <div class="label-panel" id="labelPanel">
+        <div class="label-panel-header">
+            <span class="label-panel-title">Label Manager</span>
+            <button class="label-panel-close" id="labelPanelClose">
+                <svg class="iconpark-icon" viewBox="0 0 48 48" style="width:14px;height:14px;stroke:currentColor;stroke-width:3;fill:none;"><path d="M12 12l24 24"/><path d="M36 12L12 36"/></svg>
+            </button>
+        </div>
+        <div class="label-panel-body">
+            <div class="label-section">
+                <div class="label-section-title">Add New Label</div>
+                <div class="label-input-group">
+                    <input type="text" class="label-input" id="newLabelName" placeholder="Label name">
+                    <input type="color" class="label-color-input" id="newLabelColor" value="#00ff00">
+                    <button class="label-add-btn" id="btnAddLabel">Add</button>
+                </div>
+            </div>
+            <div class="label-section">
+                <div class="label-section-title">Labels (click to set as default)</div>
+                <div class="label-list" id="labelList">
+                    <!-- Labels will be dynamically generated -->
+                </div>
+            </div>
+            <div class="label-section">
+                <div class="label-section-title">OK Label</div>
+                <div class="label-input-group">
+                    <input type="text" class="label-input" id="okLabelName" placeholder="OK label name" value="OK">
+                    <input type="color" class="label-color-input" id="okLabelColor" value="#6e9e2b">
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Hidden file inputs -->
+    <input type="file" id="folderInput" webkitdirectory multiple style="display: none;">
+    <input type="file" id="jsonFileInput" accept=".json" style="display: none;">
+
+    <script src="qrc:/markdown/libs/draw/core/Constants.js"></script>
+    <script src="qrc:/markdown/libs/draw/core/TransformHelper.js"></script>
+    <script src="qrc:/markdown/libs/draw/core/ROIData.js"></script>
+    <script src="qrc:/markdown/libs/draw/rendering/CanvasRenderer.js"></script>
+    <script src="qrc:/markdown/libs/draw/CameraForm.js"></script>
+    <script>
+        (function() {
+            const canvas = document.getElementById('cameraCanvas');
+            const container = document.getElementById('canvasContainer');
+            const contextMenu = document.getElementById('contextMenu');
+            const loadingOverlay = document.getElementById('loadingOverlay');
+            const infoTooltip = document.getElementById('infoTooltip');
+
+            let cameraForm = null;
+            let resizeObserver = null;
+            let resizeTimeout = null;
+            
+            let labels = [];
+            let currentLabel = null;
+            let okLabel = { name: 'OK', color: '#6e9e2b' };
+
+            function initDefaultLabels() {
+                labels = [{ name: 'default', color: '#00ff00', isDefault: true }];
+                currentLabel = labels[0];
+            }
+
+            function checkOrientation() {
+                const prompt = document.getElementById('landscapePrompt');
+                const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+                const isPortrait = window.innerHeight > window.innerWidth;
+                
+                if (isMobile && isPortrait) {
+                    prompt.classList.add('visible');
+                } else {
+                    prompt.classList.remove('visible');
+                }
+            }
+
+            function init() {
+                checkOrientation();
+                window.addEventListener('resize', checkOrientation);
+                window.addEventListener('orientationchange', checkOrientation);
+                
+                resizeCanvas();
+                
+                initDefaultLabels();
+                
+                cameraForm = new MV.CameraForm(canvas);
+                
+                // Set default label for drawing
+                cameraForm.setDrawLabel(currentLabel.name);
+                
+                setupEventListeners();
+                setupCallbacks();
+                
+                // Auto-save on ROI change
+                cameraForm.on('changedROI', () => {
+                    if (currentImageIndex >= 0 && !isLoadingROIs) {
+                        saveCurrentImageROIs();
+                        updateImageList();
+                    }
+                });
+                
+                // Browse event for prev/next arrows
+                cameraForm.on('browse', (isNext) => {
+                    if (isNext && currentImageIndex < imageFiles.length - 1) {
+                        loadImageByIndex(currentImageIndex + 1);
+                    } else if (!isNext && currentImageIndex > 0) {
+                        loadImageByIndex(currentImageIndex - 1);
+                    }
+                });
+                
+                updateArrowState();
+                
+                // Use ResizeObserver for more accurate container resize detection
+                setupResizeHandler();
+                
+                updateStatus('Ready');
+            }
+
+            function setupResizeHandler() {
+                // Debounced resize handler
+                const handleResize = () => {
+                    if (resizeTimeout) {
+                        clearTimeout(resizeTimeout);
+                    }
+                    resizeTimeout = setTimeout(() => {
+                        resizeCanvas();
+                    }, 50); // 50ms debounce
+                };
+
+                // Use ResizeObserver for container resize detection
+                if (window.ResizeObserver) {
+                    resizeObserver = new ResizeObserver(handleResize);
+                    resizeObserver.observe(container);
+                }
+                
+                // Also listen to window resize as fallback
+                window.addEventListener('resize', handleResize);
+                
+                // Handle fullscreen changes
+                document.addEventListener('fullscreenchange', handleResize);
+                document.addEventListener('webkitfullscreenchange', handleResize);
+            }
+
+            function resizeCanvas() {
+                setTimeout(() => {
+                    const rect = container.getBoundingClientRect();
+                    const width = Math.floor(rect.width);
+                    const height = Math.floor(rect.height);
+                    
+                    if (canvas.width !== width || canvas.height !== height) {
+                        canvas.width = width;
+                        canvas.height = height;
+                        
+                        if (cameraForm) {
+                            cameraForm.resize();
+                        }
+                    }
+                }, 200);
+            }
+
+            function setupEventListeners() {
+                document.getElementById('btnLoadImage').addEventListener('click', () => cameraForm.loadImage());
+                document.getElementById('btnSaveImage').addEventListener('click', () => cameraForm.saveImage());
+                document.getElementById('btnCopyImage').addEventListener('click', () => cameraForm.copyImage());
+                document.getElementById('btnPasteImage').addEventListener('click', () => cameraForm.pasteImage());
+                
+                document.getElementById('btnZoom').addEventListener('click', () => cameraForm.zoomImageState());
+                document.getElementById('btnMove').addEventListener('click', () => cameraForm.moveImage());
+                document.getElementById('btnReset').addEventListener('click', () => cameraForm.resetImage());
+                document.getElementById('btnMeasure').addEventListener('click', () => cameraForm.measureLine());
+                
+                document.getElementById('btnDrawPoint').addEventListener('click', () => cameraForm.drawROI(MV.Constants.ShapeDraw.Point));
+                document.getElementById('btnDrawLine').addEventListener('click', () => cameraForm.drawROI(MV.Constants.ShapeDraw.Line));
+                document.getElementById('btnDrawRect1').addEventListener('click', () => cameraForm.drawROI(MV.Constants.ShapeDraw.Rect1));
+                document.getElementById('btnDrawRect2').addEventListener('click', () => cameraForm.drawROI(MV.Constants.ShapeDraw.Rect2));
+                document.getElementById('btnDrawCircle').addEventListener('click', () => cameraForm.drawROI(MV.Constants.ShapeDraw.Circle));
+                document.getElementById('btnDrawEllipse').addEventListener('click', () => cameraForm.drawROI(MV.Constants.ShapeDraw.Ellipse));
+                document.getElementById('btnDrawCircleRing').addEventListener('click', () => cameraForm.drawROI(MV.Constants.ShapeDraw.CircleRing));
+                document.getElementById('btnDrawEllipseRing').addEventListener('click', () => cameraForm.drawROI(MV.Constants.ShapeDraw.EllipseRing));
+                document.getElementById('btnDrawPolygon').addEventListener('click', () => cameraForm.drawROI(MV.Constants.ShapeDraw.Any));
+                document.getElementById('btnDrawPolyline').addEventListener('click', () => cameraForm.drawROI(MV.Constants.ShapeDraw.AnyEdge));
+                
+                document.getElementById('btnErase').addEventListener('click', () => cameraForm.eraseAction());
+                document.getElementById('btnResetErase').addEventListener('click', () => cameraForm.resetEraseROIAction());
+                
+                document.getElementById('eraseWidthSelect').addEventListener('change', (e) => {
+                    cameraForm.setEraseWidth(parseInt(e.target.value));
+                });
+                
+                document.getElementById('btnDeleteROI').addEventListener('click', () => cameraForm.deleteROIAction());
+                document.getElementById('btnMoveROI').addEventListener('click', () => cameraForm.moveROIAction());
+                document.getElementById('btnModifyROI').addEventListener('click', () => cameraForm.modifyROIAction());
+                document.getElementById('btnCopyROI').addEventListener('click', () => cameraForm.copyROIAction());
+                
+                document.getElementById('btnROICycle').addEventListener('click', cycleToNextROI);
+                
+                document.getElementById('colorPicker').addEventListener('change', (e) => {
+                    const hex = e.target.value;
+                    const r = parseInt(hex.slice(1, 3), 16);
+                    const g = parseInt(hex.slice(3, 5), 16);
+                    const b = parseInt(hex.slice(5, 7), 16);
+                    const color = { r, g, b, a: 128 };
+                    
+                    cameraForm.setDrawColor(color);
+                    
+                    const selectedCount = cameraForm.getSelectROICount();
+                    for (let i = 0; i < selectedCount; i++) {
+                        const roi = cameraForm.getSelectROI(i);
+                        if (roi) {
+                            roi.color = { ...color };
+                        }
+                    }
+                    cameraForm.update();
+                });
+                
+                document.getElementById('lineWidthSelect').addEventListener('change', (e) => {
+                    cameraForm.setDrawLineWidth(parseInt(e.target.value));
+                });
+                
+                document.getElementById('fillModeSelect').addEventListener('change', (e) => {
+                    cameraForm.setDisplayMode(e.target.value === 'fill');
+                });
+                
+                document.getElementById('btnGrid').addEventListener('click', (e) => {
+                    const current = cameraForm.isDisplayGrid();
+                    cameraForm.setDisplayGrid(!current);
+                    e.target.classList.toggle('active', !current);
+                    cameraForm.update();
+                });
+                
+                document.getElementById('btnFullscreen').addEventListener('click', () => {
+                    if (!document.fullscreenElement) {
+                        document.documentElement.requestFullscreen().catch(err => {
+                            console.error('Error requesting fullscreen:', err);
+                        });
+                    } else {
+                        document.exitFullscreen();
+                    }
+                });
+                
+                document.getElementById('btnZoomIn').addEventListener('click', () => {
+                    cameraForm.zoomImage(1/0.9, { x: canvas.width/2, y: canvas.height/2 });
+                });
+                
+                document.getElementById('btnZoomOut').addEventListener('click', () => {
+                    cameraForm.zoomImage(0.9, { x: canvas.width/2, y: canvas.height/2 });
+                });
+                
+                document.getElementById('btnZoomFit').addEventListener('click', () => {
+                    cameraForm.resetImage();
+                });
+                
+                document.querySelectorAll('.context-menu-item').forEach(item => {
+                    item.addEventListener('click', () => {
+                        const action = item.dataset.action;
+                        handleContextMenuAction(action);
+                        hideContextMenu();
+                    });
+                });
+                
+                document.addEventListener('click', (e) => {
+                    if (!contextMenu.contains(e.target)) {
+                        hideContextMenu();
+                    }
+                });
+                
+                document.addEventListener('keydown', (e) => {
+                    if (e.key === 'Delete') {
+                        cameraForm.deleteROIAction();
+                    } else if (e.key === ' ') {
+                        e.preventDefault();
+                        cameraForm.resetImage();
+                    } else if (e.key === 'z' || e.key === 'Z') {
+                        cameraForm.zoomImageState();
+                    } else if (e.key === 'm' || e.key === 'M') {
+                        cameraForm.moveImage();
+                    }
+                });
+            }
+
+            function setupCallbacks() {
+                cameraForm.on('getDisplayInfo', (info) => {
+                    document.getElementById('statusInfo').textContent = info;
+                });
+                
+                cameraForm.on('changedROI', () => {
+                    document.getElementById('statusROICount').textContent = `ROI: ${cameraForm.getROICount()}`;
+                    updateROISettingsPanel();
+                    updateROICycleButton();
+                });
+                
+                cameraForm.on('selectROIIndexChanged', (roi) => {
+                    if (roi) {
+                        console.log('Selected ROI:', roi.index);
+                        currentCycleROIIndex = roi.index;
+                        
+                        if (roi.label) {
+                            const matchedLabel = labels.find(l => l.name === roi.label);
+                            if (matchedLabel && matchedLabel !== currentLabel) {
+                                setCurrentLabel(matchedLabel);
+                            }
+                        }
+                    }
+                    updateROISettingsPanel();
+                    updateROICycleButton();
+                });
+                
+                cameraForm.on('imagePartChanged', (rect) => {
+                    console.log('Image part changed:', rect);
+                });
+                
+                cameraForm.on('getTempRect', (rect) => {
+                    console.log('Temp rect:', rect);
+                });
+                
+                cameraForm.on('changeImage', () => {
+                    updateImageSizeDisplay();
+                });
+            }
+
+            function handleContextMenuAction(action) {
+                switch(action) {
+                    case 'loadImage':
+                        cameraForm.loadImage();
+                        break;
+                    case 'saveImage':
+                        cameraForm.saveImage();
+                        break;
+                    case 'point':
+                        cameraForm.drawROI(MV.Constants.ShapeDraw.Point);
+                        break;
+                    case 'line':
+                        cameraForm.drawROI(MV.Constants.ShapeDraw.Line);
+                        break;
+                    case 'rect1':
+                        cameraForm.drawROI(MV.Constants.ShapeDraw.Rect1);
+                        break;
+                    case 'rect2':
+                        cameraForm.drawROI(MV.Constants.ShapeDraw.Rect2);
+                        break;
+                    case 'circle':
+                        cameraForm.drawROI(MV.Constants.ShapeDraw.Circle);
+                        break;
+                    case 'ellipse':
+                        cameraForm.drawROI(MV.Constants.ShapeDraw.Ellipse);
+                        break;
+                    case 'polygon':
+                        cameraForm.drawROI(MV.Constants.ShapeDraw.Any);
+                        break;
+                    case 'polygonEdge':
+                        cameraForm.drawROI(MV.Constants.ShapeDraw.AnyEdge);
+                        break;
+                    case 'erase':
+                        cameraForm.eraseAction();
+                        break;
+                    case 'resetErase':
+                        cameraForm.resetEraseROIAction();
+                        break;
+                    case 'deleteROI':
+                        cameraForm.deleteROIAction();
+                        break;
+                    case 'moveROI':
+                        cameraForm.moveROIAction();
+                        break;
+                    case 'modifyROI':
+                        cameraForm.modifyROIAction();
+                        break;
+                    case 'copyROI':
+                        cameraForm.copyROIAction();
+                        break;
+                    case 'zoomImage':
+                        cameraForm.zoomImageState();
+                        break;
+                    case 'moveImage':
+                        cameraForm.moveImage();
+                        break;
+                    case 'resetImage':
+                        cameraForm.resetImage();
+                        break;
+                    case 'measure':
+                        cameraForm.measureLine();
+                        break;
+                }
+            }
+
+            function showContextMenu(x, y) {
+                contextMenu.style.left = x + 'px';
+                contextMenu.style.top = y + 'px';
+                contextMenu.classList.add('visible');
+            }
+
+            function hideContextMenu() {
+                contextMenu.classList.remove('visible');
+            }
+
+            function updateStatus(text) {
+                document.getElementById('statusInfo').textContent = text;
+            }
+
+            function showLoading() {
+                loadingOverlay.classList.add('visible');
+            }
+
+            function hideLoading() {
+                loadingOverlay.classList.remove('visible');
+            }
+
+            function showTooltip(text, x, y) {
+                infoTooltip.textContent = text;
+                infoTooltip.style.left = x + 10 + 'px';
+                infoTooltip.style.top = y + 10 + 'px';
+                infoTooltip.classList.add('visible');
+            }
+
+            function hideTooltip() {
+                infoTooltip.classList.remove('visible');
+            }
+
+            // ROI Settings Panel Functions
+            const roiSettingsBody = document.getElementById('roiSettingsBody');
+            const roiSettingsFooter = document.getElementById('roiSettingsFooter');
+            let currentROI = null;
+            let originalROIData = null;
+
+            document.getElementById('roiBtnReset').addEventListener('click', () => {
+                if (originalROIData && currentROI) {
+                    restoreROIData(currentROI, originalROIData);
+                    updateROISettingsPanel();
+                    cameraForm.update();
+                }
+            });
+
+            document.getElementById('roiBtnApply').addEventListener('click', () => {
+                if (currentROI) {
+                    applyROIChanges();
+                    cameraForm.update();
+                }
+            });
+
+            function getShapeTypeName(shape) {
+                const names = {
+                    [MV.Constants.ShapeDraw.Point]: 'Point',
+                    [MV.Constants.ShapeDraw.Line]: 'Line',
+                    [MV.Constants.ShapeDraw.Rect1]: 'Rectangle',
+                    [MV.Constants.ShapeDraw.Rect2]: 'Rotated Rectangle',
+                    [MV.Constants.ShapeDraw.Circle]: 'Circle',
+                    [MV.Constants.ShapeDraw.Ellipse]: 'Ellipse',
+                    [MV.Constants.ShapeDraw.Arc]: 'Arc',
+                    [MV.Constants.ShapeDraw.CircleRing]: 'Circle Ring',
+                    [MV.Constants.ShapeDraw.EllipseRing]: 'Ellipse Ring',
+                    [MV.Constants.ShapeDraw.Any]: 'Polygon',
+                    [MV.Constants.ShapeDraw.AnyEdge]: 'Polyline'
+                };
+                return names[shape] || 'Unknown';
+            }
+
+            function getShapeTypeIcon(shape) {
+                const icons = {
+                    [MV.Constants.ShapeDraw.Point]: '<circle cx="24" cy="24" r="4"/>',
+                    [MV.Constants.ShapeDraw.Line]: '<path d="M8 40L40 8"/>',
+                    [MV.Constants.ShapeDraw.Rect1]: '<rect x="6" y="10" width="36" height="28" rx="2"/>',
+                    [MV.Constants.ShapeDraw.Rect2]: '<rect x="6" y="10" width="36" height="28" rx="2" transform="rotate(15 24 24)"/>',
+                    [MV.Constants.ShapeDraw.Circle]: '<circle cx="24" cy="24" r="16"/>',
+                    [MV.Constants.ShapeDraw.Ellipse]: '<ellipse cx="24" cy="24" rx="16" ry="10"/>',
+                    [MV.Constants.ShapeDraw.Arc]: '<path d="M8 24a16 16 0 0 1 32 0"/>',
+                    [MV.Constants.ShapeDraw.CircleRing]: '<circle cx="24" cy="24" r="14"/><circle cx="24" cy="24" r="8"/>',
+                    [MV.Constants.ShapeDraw.EllipseRing]: '<ellipse cx="24" cy="24" rx="14" ry="10"/><ellipse cx="24" cy="24" rx="8" ry="5"/>',
+                    [MV.Constants.ShapeDraw.Any]: '<polygon points="24,4 44,18 38,42 10,42 4,18"/>',
+                    [MV.Constants.ShapeDraw.AnyEdge]: '<polyline points="6,36 18,24 30,32 42,8"/>'
+                };
+                return icons[shape] || '<circle cx="24" cy="24" r="4"/>';
+            }
+
+            function saveROIData(roi) {
+                return {
+                    center: { ...roi.rr.center },
+                    size: { ...roi.rr.size },
+                    angle: roi.rr.angle,
+                    startAngle: roi.re.startAngle,
+                    endAngle: roi.re.endAngle,
+                    delta: roi.re.delta,
+                    points: roi.points.map(p => ({ ...p })),
+                    edgeLineWidth: roi.edgeLineWidth,
+                    eraseWidth: roi.eraseWidth,
+                    holes: roi.holes ? roi.holes.map(h => h.map(p => ({ ...p }))) : []
+                };
+            }
+
+            function restoreROIData(roi, data) {
+                roi.rr.center = { ...data.center };
+                roi.rr.size = { ...data.size };
+                roi.rr.angle = data.angle;
+                roi.re.startAngle = data.startAngle;
+                roi.re.endAngle = data.endAngle;
+                roi.re.delta = data.delta;
+                roi.points = data.points.map(p => ({ ...p }));
+                if (data.edgeLineWidth !== undefined) {
+                    roi.edgeLineWidth = data.edgeLineWidth;
+                }
+                if (data.eraseWidth !== undefined) {
+                    roi.eraseWidth = data.eraseWidth;
+                }
+                if (data.holes) {
+                    roi.holes = data.holes.map(h => h.map(p => ({ ...p })));
+                }
+            }
+
+            function updateROISettingsPanel() {
+                const selectCount = cameraForm.getSelectROICount();
+                
+                if (selectCount === 0) {
+                    currentROI = null;
+                    originalROIData = null;
+                    roiSettingsBody.innerHTML = `
+                        <div class="roi-no-selection">
+                            <svg class="iconpark-icon" viewBox="0 0 48 48">
+                                <rect x="6" y="10" width="36" height="28" rx="2" transform="rotate(15 24 24)"/>
+                                <circle cx="24" cy="40" r="2"/>
+                                <circle cx="32" cy="40" r="2"/>
+                            </svg>
+                            <p>No ROI Selected</p>
+                            <p style="font-size: 11px; margin-top: 8px; color: #4a4a4a;">Select a ROI to edit its properties</p>
+                        </div>
+                    `;
+                    roiSettingsFooter.style.display = 'none';
+                    return;
+                }
+
+                currentROI = cameraForm.getSelectROI(0);
+                originalROIData = saveROIData(currentROI);
+                roiSettingsFooter.style.display = 'flex';
+
+                const shape = currentROI.shape;
+                const shapeName = getShapeTypeName(shape);
+                const shapeIcon = getShapeTypeIcon(shape);
+
+                let html = `
+                    <div class="roi-type-badge">
+                        <svg class="iconpark-icon" viewBox="0 0 48 48">${shapeIcon}</svg>
+                        ${shapeName}
+                    </div>
+                    
+                    <div class="roi-settings-section">
+                        <div class="roi-section-title">Label</div>
+                        <div class="roi-label-buttons" id="roiLabelButtons">
+                            ${labels.map(label => `
+                                <button class="roi-label-btn ${currentROI.label === label.name ? 'active' : ''}" data-label="${label.name}" data-color="${label.color}">
+                                    <div class="roi-label-btn-color" style="background-color: ${label.color};"></div>
+                                    <span>${label.name}</span>
+                                </button>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+
+                // Rotatable ROI types (Rect2, Circle, Ellipse, Arc, CircleRing, EllipseRing)
+                if (currentROI.isRotate()) {
+                    html += `
+                        <div class="roi-settings-section">
+                            <div class="roi-section-title">Center Position</div>
+                            <div class="roi-input-group">
+                                <div class="roi-input-label">Center</div>
+                                <div class="roi-input-wrapper">
+                                    <div class="roi-input-field">
+                                        <label>X</label>
+                                        <input type="number" id="roiCenterX" value="${Math.round(currentROI.rr.center.x)}" step="1">
+                                    </div>
+                                    <div class="roi-input-field">
+                                        <label>Y</label>
+                                        <input type="number" id="roiCenterY" value="${Math.round(currentROI.rr.center.y)}" step="1">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="roi-settings-section">
+                            <div class="roi-section-title">Size</div>
+                            <div class="roi-input-group">
+                                <div class="roi-input-label">Size</div>
+                                <div class="roi-input-wrapper">
+                                    <div class="roi-input-field">
+                                        <label>Width</label>
+                                        <input type="number" id="roiWidth" value="${Math.round(currentROI.rr.size.width)}" step="1" min="0">
+                                    </div>
+                                    <div class="roi-input-field">
+                                        <label>Height</label>
+                                        <input type="number" id="roiHeight" value="${Math.round(currentROI.rr.size.height)}" step="1" min="0">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="roi-settings-section">
+                            <div class="roi-section-title">Rotation</div>
+                            <div class="roi-input-group">
+                                <div class="roi-input-label">Angle</div>
+                                <div class="roi-input-wrapper">
+                                    <div class="roi-input-field" style="flex:1;">
+                                        <label>Degrees (°)</label>
+                                        <input type="number" id="roiAngle" value="${Math.round(currentROI.rr.angle * 10) / 10}" step="0.1" min="-360" max="360">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }
+
+                // Ring types (CircleRing, EllipseRing) and Arc - additional angle settings
+                if (currentROI.isRing() || currentROI.isArc()) {
+                    html += `
+                        <div class="roi-settings-section">
+                            <div class="roi-section-title">Ring Angles</div>
+                            <div class="roi-input-group">
+                                <div class="roi-input-label">Range</div>
+                                <div class="roi-input-wrapper">
+                                    <div class="roi-input-field">
+                                        <label>Start (°)</label>
+                                        <input type="number" id="roiStartAngle" value="${Math.round(currentROI.re.startAngle)}" step="1" min="0" max="360">
+                                    </div>
+                                    <div class="roi-input-field">
+                                        <label>End (°)</label>
+                                        <input type="number" id="roiEndAngle" value="${Math.round(currentROI.re.endAngle)}" step="1" min="0" max="360">
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="roi-input-group">
+                                <div class="roi-input-label">Delta</div>
+                                <div class="roi-input-wrapper">
+                                    <div class="roi-input-field" style="flex:1;">
+                                        <label>Increment (°)</label>
+                                        <input type="number" id="roiDelta" value="${Math.round(currentROI.re.delta)}" step="1" min="0">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }
+
+                // Two-point ROI types (Rect1, Line)
+                if (currentROI.isTwoPoint() && currentROI.points.length >= 2) {
+                    const p1 = currentROI.points[0];
+                    const p2 = currentROI.points[1];
+                    html += `
+                        <div class="roi-settings-section">
+                            <div class="roi-section-title">Start Point</div>
+                            <div class="roi-input-group">
+                                <div class="roi-input-label">Point 1</div>
+                                <div class="roi-input-wrapper">
+                                    <div class="roi-input-field">
+                                        <label>X</label>
+                                        <input type="number" id="roiP1X" value="${Math.round(p1.x)}" step="1">
+                                    </div>
+                                    <div class="roi-input-field">
+                                        <label>Y</label>
+                                        <input type="number" id="roiP1Y" value="${Math.round(p1.y)}" step="1">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="roi-settings-section">
+                            <div class="roi-section-title">End Point</div>
+                            <div class="roi-input-group">
+                                <div class="roi-input-label">Point 2</div>
+                                <div class="roi-input-wrapper">
+                                    <div class="roi-input-field">
+                                        <label>X</label>
+                                        <input type="number" id="roiP2X" value="${Math.round(p2.x)}" step="1">
+                                    </div>
+                                    <div class="roi-input-field">
+                                        <label>Y</label>
+                                        <input type="number" id="roiP2Y" value="${Math.round(p2.y)}" step="1">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }
+
+                // Single-point ROI types (Point)
+                if (currentROI.isOnePoint() && currentROI.points.length >= 1) {
+                    const p = currentROI.points[0];
+                    html += `
+                        <div class="roi-settings-section">
+                            <div class="roi-section-title">Position</div>
+                            <div class="roi-input-group">
+                                <div class="roi-input-label">Point</div>
+                                <div class="roi-input-wrapper">
+                                    <div class="roi-input-field">
+                                        <label>X</label>
+                                        <input type="number" id="roiPointX" value="${Math.round(p.x)}" step="1">
+                                    </div>
+                                    <div class="roi-input-field">
+                                        <label>Y</label>
+                                        <input type="number" id="roiPointY" value="${Math.round(p.y)}" step="1">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }
+
+                // Multi-point ROI types (Polygon, Polyline)
+                if (currentROI.isMorePoint() && currentROI.points.length > 0) {
+                    html += `
+                        <div class="roi-settings-section">
+                            <div class="roi-section-title">Points (${currentROI.points.length})</div>
+                            <div style="max-height: 150px; overflow-y: auto; margin-top: 8px;">
+                    `;
+                    
+                    currentROI.points.forEach((p, i) => {
+                        html += `
+                            <div class="roi-input-group">
+                                <div class="roi-input-label">P${i + 1}</div>
+                                <div class="roi-input-wrapper">
+                                    <div class="roi-input-field">
+                                        <label>X</label>
+                                        <input type="number" id="roiP${i}X" value="${Math.round(p.x)}" step="1">
+                                    </div>
+                                    <div class="roi-input-field">
+                                        <label>Y</label>
+                                        <input type="number" id="roiP${i}Y" value="${Math.round(p.y)}" step="1">
+                                    </div>
+                                </div>
+                            </div>
+                        `;
+                    });
+                    
+                    html += `
+                            </div>
+                        </div>
+                    `;
+                }
+
+                // Line width setting for edge-based ROI types (Line, PolygonEdge, AnyEdge, etc.)
+                if (currentROI.isEdge() || currentROI.shape === MV.Constants.ShapeDraw.Line || 
+                    currentROI.shape === MV.Constants.ShapeDraw.PolygonEdge || 
+                    currentROI.shape === MV.Constants.ShapeDraw.AnyEdge ||
+                    currentROI.shape === MV.Constants.ShapeDraw.PointsEdge ||
+                    currentROI.shape === MV.Constants.ShapeDraw.RegionEdge) {
+                    html += `
+                        <div class="roi-settings-section">
+                            <div class="roi-section-title">Line Width</div>
+                            <div class="roi-input-group">
+                                <div class="roi-input-label">Width</div>
+                                <div class="roi-input-wrapper">
+                                    <div class="roi-input-field" style="flex:1;">
+                                        <label>pixels</label>
+                                        <input type="number" id="roiLineWidth" value="${currentROI.edgeLineWidth || 10}" step="1" min="1" max="50">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }
+
+                roiSettingsBody.innerHTML = html;
+                
+                const roiLabelButtons = document.getElementById('roiLabelButtons');
+                if (roiLabelButtons) {
+                    roiLabelButtons.querySelectorAll('.roi-label-btn').forEach(btn => {
+                        btn.addEventListener('click', () => {
+                            const selectedLabel = btn.dataset.label;
+                            const selectedColor = btn.dataset.color;
+                            const roi = cameraForm.getSelectROI(0);
+                            
+                            if (roi) {
+                                roi.label = selectedLabel;
+                                
+                                const r = parseInt(selectedColor.slice(1, 3), 16);
+                                const g = parseInt(selectedColor.slice(3, 5), 16);
+                                const b = parseInt(selectedColor.slice(5, 7), 16);
+                                roi.color = { r, g, b, a: 128 };
+                                
+                                const matchedLabel = labels.find(l => l.name === selectedLabel);
+                                if (matchedLabel && matchedLabel !== currentLabel) {
+                                    setCurrentLabel(matchedLabel);
+                                }
+                                
+                                roiLabelButtons.querySelectorAll('.roi-label-btn').forEach(b => b.classList.remove('active'));
+                                btn.classList.add('active');
+                                
+                                cameraForm.update();
+                                updateROICycleButton();
+                                saveCurrentImageROIs();
+                            }
+                        });
+                    });
+                }
+                
+                // Line width input handler
+                const lineWidthInput = document.getElementById('roiLineWidth');
+                if (lineWidthInput) {
+                    lineWidthInput.addEventListener('input', () => {
+                        roiSettingsFooter.style.display = 'flex';
+                    });
+                }
+            }
+
+            function applyROIChanges() {
+                if (!currentROI) return;
+
+                // Rotatable ROI types
+                if (currentROI.isRotate()) {
+                    const cx = parseFloat(document.getElementById('roiCenterX').value) || 0;
+                    const cy = parseFloat(document.getElementById('roiCenterY').value) || 0;
+                    const w = parseFloat(document.getElementById('roiWidth').value) || 0;
+                    const h = parseFloat(document.getElementById('roiHeight').value) || 0;
+                    const angle = parseFloat(document.getElementById('roiAngle').value) || 0;
+
+                    currentROI.rr.center = { x: cx, y: cy };
+                    currentROI.rr.size = { width: w, height: h };
+                    currentROI.rr.angle = angle;
+
+                    // Recalculate modify points
+                    if (typeof cameraForm.getROIModifyPoints === 'function') {
+                        cameraForm.getROIModifyPoints(currentROI);
+                    }
+                }
+
+                // Ring types and Arc
+                if (currentROI.isRing() || currentROI.isArc()) {
+                    const startAngle = parseFloat(document.getElementById('roiStartAngle').value) || 0;
+                    const endAngle = parseFloat(document.getElementById('roiEndAngle').value) || 360;
+                    const delta = parseFloat(document.getElementById('roiDelta').value) || 0;
+
+                    currentROI.re.startAngle = startAngle;
+                    currentROI.re.endAngle = endAngle;
+                    currentROI.re.delta = delta;
+
+                    if (typeof cameraForm.getROIModifyPoints === 'function') {
+                        cameraForm.getROIModifyPoints(currentROI);
+                    }
+                }
+
+                // Two-point ROI types
+                if (currentROI.isTwoPoint() && currentROI.points.length >= 2) {
+                    const p1x = parseFloat(document.getElementById('roiP1X').value) || 0;
+                    const p1y = parseFloat(document.getElementById('roiP1Y').value) || 0;
+                    const p2x = parseFloat(document.getElementById('roiP2X').value) || 0;
+                    const p2y = parseFloat(document.getElementById('roiP2Y').value) || 0;
+
+                    currentROI.points[0] = { x: p1x, y: p1y };
+                    currentROI.points[1] = { x: p2x, y: p2y };
+                    currentROI.genRotate(true);
+                }
+
+                // Single-point ROI types
+                if (currentROI.isOnePoint() && currentROI.points.length >= 1) {
+                    const px = parseFloat(document.getElementById('roiPointX').value) || 0;
+                    const py = parseFloat(document.getElementById('roiPointY').value) || 0;
+
+                    currentROI.points[0] = { x: px, y: py };
+                }
+
+                // Multi-point ROI types
+                if (currentROI.isMorePoint()) {
+                    const pointCount = currentROI.points.length;
+                    for (let i = 0; i < pointCount; i++) {
+                        const px = parseFloat(document.getElementById(`roiP${i}X`).value) || 0;
+                        const py = parseFloat(document.getElementById(`roiP${i}Y`).value) || 0;
+                        currentROI.points[i] = { x: px, y: py };
+                    }
+                    currentROI.genRotate(true);
+                }
+
+                // Line width for edge-based ROI types
+                const lineWidthInput = document.getElementById('roiLineWidth');
+                if (lineWidthInput) {
+                    const lineWidth = parseInt(lineWidthInput.value) || 10;
+                    currentROI.edgeLineWidth = Math.max(1, Math.min(50, lineWidth));
+                }
+
+                // Update original data after applying
+                originalROIData = saveROIData(currentROI);
+                
+                cameraForm.update();
+                saveCurrentImageROIs();
+            }
+
+            function updateImageSizeDisplay() {
+                const size = cameraForm.getImageSize();
+                document.getElementById('statusImageSize').textContent = `Size: ${size.w} x ${size.h}`;
+            }
+
+            function updateMousePosDisplay(x, y) {
+                document.getElementById('statusMousePos').textContent = `Pos: ${Math.round(x)}, ${Math.round(y)}`;
+            }
+
+            canvas.addEventListener('mousemove', (e) => {
+                const rect = canvas.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                updateMousePosDisplay(x, y);
+            });
+
+            canvas.addEventListener('contextmenu', (e) => {
+                e.preventDefault();
+                const drawState = cameraForm.getDrawState();
+                if (drawState !== MV.Constants.DrawState.Draw) {
+                    showContextMenu(e.clientX, e.clientY);
+                }
+            });
+
+            canvas.addEventListener('mvcontextmenu', (e) => {
+                showContextMenu(e.detail.x, e.detail.y);
+            });
+
+            // ==================== Folder & Label Manager ====================
+            const leftPanel = document.getElementById('leftPanel');
+            const imageListContainer = document.getElementById('imageListContainer');
+            const emptyState = document.getElementById('emptyState');
+            const labelPanel = document.getElementById('labelPanel');
+            const panelOverlay = document.getElementById('panelOverlay');
+            const folderInput = document.getElementById('folderInput');
+
+            // State
+            let imageFiles = [];
+            let jsonFilesMap = new Map(); // Store JSON files by image name
+            let currentImageIndex = -1;
+            let imageDataMap = new Map(); // Store ROI data per image
+            let currentCycleROIIndex = -1; // Current ROI index for cycling
+            let isLoadingROIs = false; // Flag to prevent auto-save during ROI loading
+
+            // ROI Cycle Functions
+            function updateROICycleButton() {
+                const btn = document.getElementById('btnROICycle');
+                const indexSpan = document.getElementById('roiCycleIndex');
+                const labelSpan = document.getElementById('roiCycleLabel');
+                const roiCount = cameraForm.getROICount();
+                
+                if (roiCount === 0) {
+                    btn.disabled = true;
+                    indexSpan.textContent = '0/0';
+                    labelSpan.textContent = 'No ROI';
+                    currentCycleROIIndex = -1;
+                    return;
+                }
+                
+                btn.disabled = false;
+                
+                if (currentCycleROIIndex < 0 || currentCycleROIIndex >= roiCount) {
+                    currentCycleROIIndex = 0;
+                }
+                
+                indexSpan.textContent = `${currentCycleROIIndex + 1}/${roiCount}`;
+                
+                const roi = cameraForm.getROIPtr(currentCycleROIIndex);
+                if (roi) {
+                    const labelName = roi.label || 'unlabeled';
+                    const shapeName = getShapeName(roi.shape);
+                    labelSpan.textContent = `${labelName} (${shapeName})`;
+                    labelSpan.title = `Label: ${labelName}\nShape: ${shapeName}\nIndex: ${currentCycleROIIndex}`;
+                }
+            }
+            
+            function getShapeName(shape) {
+                const shapeNames = {
+                    [MV.Constants.ShapeDraw.Point]: 'Point',
+                    [MV.Constants.ShapeDraw.Line]: 'Line',
+                    [MV.Constants.ShapeDraw.HLine]: 'HLine',
+                    [MV.Constants.ShapeDraw.VLine]: 'VLine',
+                    [MV.Constants.ShapeDraw.Rect1]: 'Rect1',
+                    [MV.Constants.ShapeDraw.Rect2]: 'Rect2',
+                    [MV.Constants.ShapeDraw.Circle]: 'Circle',
+                    [MV.Constants.ShapeDraw.Ellipse]: 'Ellipse',
+                    [MV.Constants.ShapeDraw.Arc]: 'Arc',
+                    [MV.Constants.ShapeDraw.Polygon]: 'Polygon',
+                    [MV.Constants.ShapeDraw.Any]: 'Polygon',
+                    [MV.Constants.ShapeDraw.PolygonEdge]: 'PolyEdge',
+                    [MV.Constants.ShapeDraw.AnyEdge]: 'Polyline',
+                    [MV.Constants.ShapeDraw.PointsEdge]: 'PointsEdge',
+                    [MV.Constants.ShapeDraw.RegionEdge]: 'RegionEdge',
+                    [MV.Constants.ShapeDraw.CircleRing]: 'CircleRing',
+                    [MV.Constants.ShapeDraw.EllipseRing]: 'EllipseRing'
+                };
+                return shapeNames[shape] || 'Unknown';
+            }
+            
+            function cycleToNextROI() {
+                const roiCount = cameraForm.getROICount();
+                if (roiCount === 0) return;
+                
+                currentCycleROIIndex = (currentCycleROIIndex + 1) % roiCount;
+                
+                cameraForm.selectROIByIndex(currentCycleROIIndex);
+                cameraForm.update();
+                updateROICycleButton();
+                
+                const roi = cameraForm.getROIPtr(currentCycleROIIndex);
+                if (roi) {
+                    const labelName = roi.label || 'unlabeled';
+                    updateStatus(`Selected ROI ${currentCycleROIIndex + 1}: ${labelName}`);
+                }
+            }
+            
+            function highlightROIByIndex(index) {
+                const roiCount = cameraForm.getROICount();
+                if (index < 0 || index >= roiCount) return;
+                
+                cameraForm.selectROIByIndex(index);
+                currentCycleROIIndex = index;
+                cameraForm.update();
+                updateROICycleButton();
+            }
+
+            // Label Manager Functions
+            function updateLabelList() {
+                const labelList = document.getElementById('labelList');
+                labelList.innerHTML = labels.map((label, index) => `
+                    <div class="label-item ${label.isDefault ? 'default' : ''} ${label === currentLabel ? 'selected' : ''}" data-index="${index}">
+                        <div class="label-item-color" style="background-color: ${label.color};"></div>
+                        <span class="label-item-name">${label.name}</span>
+                        <div class="label-item-actions">
+                            <button class="label-item-btn" data-action="setDefault" title="Set as Default">
+                                <svg class="iconpark-icon" viewBox="0 0 48 48"><circle cx="24" cy="24" r="18"/><path d="M16 24l6 6 10-12"/></svg>
+                            </button>
+                            <button class="label-item-btn" data-action="delete" title="Delete">
+                                <svg class="iconpark-icon" viewBox="0 0 48 48"><path d="M12 12l24 24"/><path d="M36 12L12 36"/></svg>
+                            </button>
+                        </div>
+                    </div>
+                `).join('');
+
+                // Add event listeners
+                labelList.querySelectorAll('.label-item').forEach(item => {
+                    item.addEventListener('click', (e) => {
+                        if (e.target.closest('.label-item-btn')) return;
+                        const index = parseInt(item.dataset.index);
+                        setCurrentLabel(labels[index]);
+                    });
+                });
+
+                labelList.querySelectorAll('.label-item-btn').forEach(btn => {
+                    btn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        const item = btn.closest('.label-item');
+                        const index = parseInt(item.dataset.index);
+                        const action = btn.dataset.action;
+
+                        if (action === 'setDefault') {
+                            labels.forEach((l, i) => l.isDefault = (i === index));
+                            currentLabel = labels[index];
+                            updateLabelList();
+                            updateCurrentLabelDisplay();
+                        } else if (action === 'delete' && labels.length > 1) {
+                            labels.splice(index, 1);
+                            if (currentLabel === labels[index]) {
+                                currentLabel = labels[0];
+                            }
+                            updateLabelList();
+                            updateCurrentLabelDisplay();
+                        }
+                    });
+                });
+            }
+
+            function setCurrentLabel(label) {
+                if (!label) return;
+                currentLabel = label;
+                updateCurrentLabelDisplay();
+                updateLabelListSelection();
+                // Update color picker
+                document.getElementById('colorPicker').value = label.color;
+                const r = parseInt(label.color.slice(1, 3), 16);
+                const g = parseInt(label.color.slice(3, 5), 16);
+                const b = parseInt(label.color.slice(5, 7), 16);
+                cameraForm.setDrawColor({ r, g, b, a: 128 });
+                cameraForm.setDrawLabel(label.name);
+            }
+
+            function updateLabelListSelection() {
+                const labelList = document.getElementById('labelList');
+                const items = labelList.querySelectorAll('.label-item');
+                items.forEach((item, index) => {
+                    if (currentLabel && labels[index] === currentLabel) {
+                        item.classList.add('selected');
+                    } else {
+                        item.classList.remove('selected');
+                    }
+                });
+            }
+
+            function updateCurrentLabelDisplay() {
+                if (currentLabel) {
+                    document.getElementById('currentLabelColor').style.backgroundColor = currentLabel.color;
+                    document.getElementById('currentLabelName').textContent = currentLabel.name;
+                }
+            }
+
+            function showLabelPanel() {
+                updateLabelList();
+                labelPanel.classList.add('visible');
+                panelOverlay.classList.add('visible');
+            }
+
+            function hideLabelPanel() {
+                labelPanel.classList.remove('visible');
+                panelOverlay.classList.remove('visible');
+            }
+
+            // Label Panel Events
+            document.getElementById('btnLabelManager').addEventListener('click', showLabelPanel);
+            document.getElementById('labelPanelClose').addEventListener('click', hideLabelPanel);
+            panelOverlay.addEventListener('click', hideLabelPanel);
+
+            document.getElementById('btnAddLabel').addEventListener('click', () => {
+                const name = document.getElementById('newLabelName').value.trim();
+                const color = document.getElementById('newLabelColor').value;
+                if (name && !labels.find(l => l.name === name)) {
+                    labels.push({ name, color, isDefault: false });
+                    document.getElementById('newLabelName').value = '';
+                    updateLabelList();
+                }
+            });
+
+            // OK Label settings
+            document.getElementById('okLabelName').addEventListener('change', (e) => {
+                okLabel.name = e.target.value;
+            });
+            document.getElementById('okLabelColor').addEventListener('change', (e) => {
+                okLabel.color = e.target.value;
+            });
+
+            // Set OK button
+            document.getElementById('btnSetOK').addEventListener('click', () => {
+                if (currentImageIndex >= 0) {
+                    const imageName = imageFiles[currentImageIndex].name;
+                    // Mark as OK (empty ROIs with OK label)
+                    imageDataMap.set(imageName, {
+                        rois: [],
+                        isOK: true,
+                        jsonLoaded: true
+                    });
+                    // Clear ROIs on canvas
+                    cameraForm.clearROI();
+                    cameraForm.update();
+                    updateImageList();
+                    updateLabelStatistics();
+                    updateStatus(`Marked as OK: ${imageName}`);
+                }
+            });
+
+            // Load Folder
+            document.getElementById('btnLoadFolder').addEventListener('click', () => {
+                folderInput.click();
+            });
+
+            folderInput.addEventListener('change', async (e) => {
+                const files = Array.from(e.target.files);
+                const imageExtensions = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp'];
+                
+                // Clear previous data
+                jsonFilesMap.clear();
+                imageDataMap.clear();
+                
+                // First pass: find all JSON files in root folder
+                files.forEach(file => {
+                    const path = file.webkitRelativePath || '';
+                    const pathParts = path.split('/');
+                    const isInRootFolder = pathParts.length === 2;
+                    
+                    if (isInRootFolder && file.name.toLowerCase().endsWith('.json')) {
+                        const baseName = file.name.replace(/\.json$/i, '');
+                        jsonFilesMap.set(baseName, file);
+                    }
+                });
+                
+                // Second pass: filter image files in root folder
+                imageFiles = files.filter(file => {
+                    const ext = file.name.toLowerCase();
+                    const path = file.webkitRelativePath || '';
+                    const pathParts = path.split('/');
+                    const isInRootFolder = pathParts.length === 2;
+                    return isInRootFolder && imageExtensions.some(imgExt => ext.endsWith(imgExt));
+                }).sort((a, b) => a.name.localeCompare(b.name));
+
+                if (imageFiles.length > 0) {
+                    showLoading();
+                    await loadAllImageThumbnails();
+                    hideLoading();
+                    loadImageByIndex(0);
+                }
+            });
+
+            async function loadAllImageThumbnails() {
+                imageListContainer.innerHTML = '';
+                
+                // Collect all labels from JSON files
+                const collectedLabels = new Map();
+                
+                // First pass: collect labels from all JSON files
+                for (let i = 0; i < imageFiles.length; i++) {
+                    const file = imageFiles[i];
+                    const jsonFile = findMatchingJsonFile(file.name);
+                    
+                    if (jsonFile) {
+                        try {
+                            const jsonText = await jsonFile.text();
+                            const jsonData = JSON.parse(jsonText);
+                            if (jsonData.shapes && jsonData.shapes.length > 0) {
+                                jsonData.shapes.forEach(shape => {
+                                    if (shape.label && !collectedLabels.has(shape.label)) {
+                                        // Generate a color based on label name
+                                        const hash = shape.label.split('').reduce((acc, char) => {
+                                            return char.charCodeAt(0) + ((acc << 5) - acc);
+                                        }, 0);
+                                        const hue = Math.abs(hash % 360);
+                                        // Convert HSL to HEX
+                                        const h = hue / 360;
+                                        const s = 0.7;
+                                        const l = 0.5;
+                                        const hue2rgb = (p, q, t) => {
+                                            if (t < 0) t += 1;
+                                            if (t > 1) t -= 1;
+                                            if (t < 1/6) return p + (q - p) * 6 * t;
+                                            if (t < 1/2) return q;
+                                            if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+                                            return p;
+                                        };
+                                        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+                                        const p = 2 * l - q;
+                                        const r = Math.round(hue2rgb(p, q, h + 1/3) * 255);
+                                        const g = Math.round(hue2rgb(p, q, h) * 255);
+                                        const b = Math.round(hue2rgb(p, q, h - 1/3) * 255);
+                                        const color = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+                                        collectedLabels.set(shape.label, { name: shape.label, color, isDefault: false });
+                                    }
+                                });
+                            }
+                        } catch (err) {
+                            console.error(`Failed to parse JSON for ${file.name}:`, err);
+                        }
+                    }
+                }
+                
+                // Update labels list
+                if (collectedLabels.size > 0) {
+                    labels = Array.from(collectedLabels.values());
+                    currentLabel = labels[0];
+                } else {
+                    initDefaultLabels();
+                }
+                updateLabelList();
+                if (currentLabel) {
+                    cameraForm.setDrawLabel(currentLabel.name);
+                    updateCurrentLabelDisplay();
+                    // Update color picker
+                    document.getElementById('colorPicker').value = currentLabel.color;
+                    const r = parseInt(currentLabel.color.slice(1, 3), 16);
+                    const g = parseInt(currentLabel.color.slice(3, 5), 16);
+                    const b = parseInt(currentLabel.color.slice(5, 7), 16);
+                    cameraForm.setDrawColor({ r, g, b, a: 128 });
+                }
+                
+                // Second pass: load thumbnails
+                for (let i = 0; i < imageFiles.length; i++) {
+                    const file = imageFiles[i];
+                    const jsonFile = findMatchingJsonFile(file.name);
+                    
+                    // Check if JSON exists and load it
+                    let isAnnotated = false;
+                    let loadedRois = [];
+                    let isOK = false;
+                    
+                    if (jsonFile) {
+                        try {
+                            const jsonText = await jsonFile.text();
+                            const jsonData = JSON.parse(jsonText);
+                            if (jsonData.shapes && jsonData.shapes.length > 0) {
+                                isAnnotated = true;
+                                loadedRois = jsonData.shapes;
+                            }
+                            if (jsonData.flags && jsonData.flags.OK) {
+                                isOK = true;
+                            }
+                        } catch (err) {
+                            console.error(`Failed to parse JSON for ${file.name}:`, err);
+                        }
+                    }
+                    
+                    // Store loaded data
+                    imageDataMap.set(file.name, {
+                        rois: loadedRois,
+                        isOK: isOK,
+                        jsonLoaded: true
+                    });
+                    
+                    const item = document.createElement('div');
+                    item.className = 'image-item';
+                    item.dataset.index = i;
+                    
+                    // Create thumbnail
+                    const thumbnail = document.createElement('div');
+                    thumbnail.className = 'image-item-thumbnail';
+                    
+                    try {
+                        const url = URL.createObjectURL(file);
+                        const img = document.createElement('img');
+                        img.src = url;
+                        thumbnail.appendChild(img);
+                    } catch (err) {
+                        thumbnail.innerHTML = '<span style="color:#6a6a6a;font-size:10px;">No Preview</span>';
+                    }
+                    
+                    // Create info section
+                    const info = document.createElement('div');
+                    info.className = 'image-item-info';
+                    
+                    const name = document.createElement('div');
+                    name.className = 'image-item-name';
+                    name.textContent = file.name;
+                    info.appendChild(name);
+                    
+                    // Labels container
+                    const labelsDiv = document.createElement('div');
+                    labelsDiv.className = 'image-item-labels';
+                    info.appendChild(labelsDiv);
+                    
+                    // Show labels
+                    if (loadedRois.length > 0) {
+                        const labelColors = new Set();
+                        loadedRois.forEach(roi => {
+                            if (roi.label && !labelColors.has(roi.label)) {
+                                labelColors.add(roi.label);
+                                const label = labels.find(l => l.name === roi.label);
+                                const labelEl = document.createElement('span');
+                                labelEl.className = 'image-item-label';
+                                labelEl.textContent = roi.label;
+                                labelEl.style.backgroundColor = label ? label.color : '#666';
+                                labelsDiv.appendChild(labelEl);
+                            }
+                        });
+                    }
+                    
+                    // Status
+                    const status = document.createElement('div');
+                    status.className = 'image-item-status';
+                    if (loadedRois.length > 0) {
+                        status.textContent = `${loadedRois.length} ROI(s)`;
+                        status.classList.add('ok');
+                    } else if (isOK) {
+                        status.textContent = 'OK';
+                        status.classList.add('ok');
+                    } else {
+                        status.textContent = 'Not annotated';
+                    }
+                    info.appendChild(status);
+                    
+                    // Checkbox
+                    const checkbox = document.createElement('input');
+                    checkbox.type = 'checkbox';
+                    checkbox.className = 'image-item-checkbox';
+                    checkbox.checked = loadedRois.length > 0 || isOK;
+                    checkbox.readOnly = true;
+                    
+                    item.appendChild(checkbox);
+                    item.appendChild(thumbnail);
+                    item.appendChild(info);
+                    
+                    item.addEventListener('click', () => loadImageByIndex(i));
+                    
+                    imageListContainer.appendChild(item);
+                }
+                
+                updateLabelStatistics();
+            }
+
+            function findMatchingJsonFile(imageName) {
+                const baseName = imageName.replace(/\.[^/.]+$/, '');
+                return jsonFilesMap.get(baseName) || null;
+            }
+
+            async function loadImageByIndex(index) {
+                if (index < 0 || index >= imageFiles.length) return;
+                
+                // Save current image ROIs before switching
+                if (currentImageIndex >= 0 && currentImageIndex !== index) {
+                    saveCurrentImageROIs();
+                }
+                
+                currentImageIndex = index;
+                const file = imageFiles[index];
+                
+                // Update UI
+                document.querySelectorAll('.image-item').forEach((item, i) => {
+                    item.classList.toggle('active', i === index);
+                });
+                
+                // Update arrow state
+                updateArrowState();
+                
+                // Update file path display
+                updateFilePath(file);
+                
+                // Load image
+                const url = URL.createObjectURL(file);
+                const img = new Image();
+                img.onload = () => {
+                    cameraForm.setDisplayImageFromElement(img);
+                    cameraForm.resetImage();
+                    URL.revokeObjectURL(url);
+                    
+                    // Load saved ROIs
+                    loadSavedROIs(file.name);
+                    
+                    // Reset ROI cycle index
+                    currentCycleROIIndex = -1;
+                    updateROICycleButton();
+                    
+                    cameraForm.update();
+                    updateStatus(`Loaded: ${file.name}`);
+                };
+                img.src = url;
+            }
+            
+            function updateFilePath(file) {
+                const pathText = document.getElementById('filePathText');
+                if (file) {
+                    let displayPath = '';
+                    if (file.webkitRelativePath) {
+                        displayPath = file.webkitRelativePath;
+                    } else if (file.path) {
+                        displayPath = file.path;
+                    } else {
+                        displayPath = file.name;
+                    }
+                    pathText.textContent = displayPath;
+                    pathText.title = displayPath;
+                } else {
+                    pathText.textContent = 'No file loaded';
+                    pathText.title = '';
+                }
+            }
+            
+            function updateArrowState() {
+                const hasPrev = currentImageIndex > 0;
+                const hasNext = currentImageIndex < imageFiles.length - 1;
+                cameraForm.setArrowState(hasPrev, hasNext);
+            }
+
+            function updateLabelStatistics() {
+                const statsBody = document.getElementById('labelStatsBody');
+                if (!statsBody) return;
+                
+                const labelStats = new Map();
+                labelStats.set('OK', { color: okLabel.color, roiCount: 0, imageCount: 0 });
+                
+                labels.forEach(label => {
+                    labelStats.set(label.name, { color: label.color, roiCount: 0, imageCount: 0 });
+                });
+                
+                imageDataMap.forEach((data, imageName) => {
+                    if (data.isOK) {
+                        const okStats = labelStats.get('OK');
+                        okStats.imageCount++;
+                    }
+                    
+                    if (data.rois && data.rois.length > 0) {
+                        const labelSet = new Set();
+                        data.rois.forEach(roi => {
+                            if (roi.label) {
+                                labelSet.add(roi.label);
+                                const stats = labelStats.get(roi.label);
+                                if (stats) {
+                                    stats.roiCount++;
+                                }
+                            }
+                        });
+                        labelSet.forEach(labelName => {
+                            const stats = labelStats.get(labelName);
+                            if (stats) {
+                                stats.imageCount++;
+                            }
+                        });
+                    }
+                });
+                
+                let html = '';
+                labelStats.forEach((stats, labelName) => {
+                    if (stats.roiCount > 0 || stats.imageCount > 0 || labelName === 'OK') {
+                        html += `
+                            <div class="label-stats-item">
+                                <div class="label-stats-color" style="background-color: ${stats.color};"></div>
+                                <div class="label-stats-name">${labelName}</div>
+                                <div class="label-stats-counts">
+                                    <div class="label-stats-count">
+                                        <span class="label-stats-count-value">${stats.roiCount}</span>
+                                        <span>ROI</span>
+                                    </div>
+                                    <div class="label-stats-count">
+                                        <span class="label-stats-count-value">${stats.imageCount}</span>
+                                        <span>img</span>
+                                    </div>
+                                </div>
+                            </div>
+                        `;
+                    }
+                });
+                
+                if (!html) {
+                    html = '<div style="text-align: center; padding: 20px; color: #6a6a6a; font-size: 12px;">No annotations yet</div>';
+                }
+                
+                statsBody.innerHTML = html;
+            }
+
+            function saveCurrentImageROIs() {
+                if (currentImageIndex < 0) return;
+                
+                const imageName = imageFiles[currentImageIndex].name;
+                const roiCount = cameraForm.getROICount();
+                const rois = [];
+                
+                for (let i = 0; i < roiCount; i++) {
+                    const roi = cameraForm.getROI(i);
+                    if (roi) {
+                        rois.push(roiToLabelMe(roi, imageName));
+                    }
+                }
+                
+                // Get existing data to preserve isOK status
+                const existingData = imageDataMap.get(imageName);
+                const wasOK = existingData ? existingData.isOK : false;
+                
+                // If there are ROIs, isOK should be false
+                // If no ROIs, keep the existing isOK status
+                imageDataMap.set(imageName, {
+                    rois: rois,
+                    isOK: rois.length > 0 ? false : wasOK,
+                    jsonLoaded: true
+                });
+                
+                // Update image list item
+                updateImageItemStatus(currentImageIndex);
+                updateLabelStatistics();
+            }
+
+            function loadSavedROIs(imageName) {
+                isLoadingROIs = true;
+                
+                cameraForm.clearROI(false);
+                
+                const data = imageDataMap.get(imageName);
+                if (data && data.rois.length > 0) {
+                    data.rois.forEach(shapeData => {
+                        const roi = labelMeToROI(shapeData);
+                        if (roi) {
+                            cameraForm.addROI(roi);
+                        }
+                    });
+                }
+                
+                cameraForm._emitChangedROI();
+                cameraForm._emitSelectIndexROIChange();
+                
+                isLoadingROIs = false;
+            }
+
+            function updateImageItemStatus(index) {
+                const items = imageListContainer.querySelectorAll('.image-item');
+                const item = items[index];
+                if (!item) return;
+                
+                const imageName = imageFiles[index].name;
+                const data = imageDataMap.get(imageName);
+                const checkbox = item.querySelector('.image-item-checkbox');
+                const status = item.querySelector('.image-item-status');
+                const labelsDiv = item.querySelector('.image-item-labels');
+                
+                if (data) {
+                    checkbox.checked = data.rois.length > 0 || data.isOK;
+                    if (data.rois.length > 0) {
+                        status.textContent = `${data.rois.length} ROI(s)`;
+                        status.className = 'image-item-status ok';
+                    } else {
+                        status.textContent = 'Not annotated';
+                        status.className = 'image-item-status';
+                    }
+                    
+                    // Show labels
+                    labelsDiv.innerHTML = '';
+                    const labelColors = new Set();
+                    data.rois.forEach(roi => {
+                        if (roi.label && !labelColors.has(roi.label)) {
+                            labelColors.add(roi.label);
+                            const label = labels.find(l => l.name === roi.label);
+                            const labelEl = document.createElement('span');
+                            labelEl.className = 'image-item-label';
+                            labelEl.textContent = roi.label;
+                            labelEl.style.backgroundColor = label ? label.color : '#666';
+                            labelsDiv.appendChild(labelEl);
+                        }
+                    });
+                }
+            }
+
+            function updateImageList() {
+                if (currentImageIndex >= 0) {
+                    updateImageItemStatus(currentImageIndex);
+                }
+            }
+
+            // Navigation
+            document.getElementById('btnPrevImage').addEventListener('click', () => {
+                if (currentImageIndex > 0) loadImageByIndex(currentImageIndex - 1);
+            });
+            document.getElementById('btnNextImage').addEventListener('click', () => {
+                if (currentImageIndex < imageFiles.length - 1) loadImageByIndex(currentImageIndex + 1);
+            });
+            document.getElementById('btnNavPrev').addEventListener('click', () => {
+                if (currentImageIndex > 0) loadImageByIndex(currentImageIndex - 1);
+            });
+            document.getElementById('btnNavNext').addEventListener('click', () => {
+                if (currentImageIndex < imageFiles.length - 1) loadImageByIndex(currentImageIndex + 1);
+            });
+
+            // Keyboard navigation
+            document.addEventListener('keydown', (e) => {
+                if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+                
+                if (e.key === 'ArrowLeft' && currentImageIndex > 0) {
+                    loadImageByIndex(currentImageIndex - 1);
+                } else if (e.key === 'ArrowRight' && currentImageIndex < imageFiles.length - 1) {
+                    loadImageByIndex(currentImageIndex + 1);
+                }
+            });
+
+            // Export All JSON button
+            document.getElementById('btnExportAll').addEventListener('click', async () => {
+                if (imageFiles.length === 0) {
+                    updateStatus('No images loaded');
+                    return;
+                }
+                
+                saveCurrentImageROIs();
+                
+                const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' }).catch(() => null);
+                if (!dirHandle) {
+                    updateStatus('Export cancelled');
+                    return;
+                }
+                
+                let exportCount = 0;
+                const imgSize = cameraForm.getImageSize();
+                
+                for (const file of imageFiles) {
+                    const data = imageDataMap.get(file.name);
+                    if (!data || (data.rois.length === 0 && !data.isOK)) continue;
+                    
+                    const jsonData = {
+                        version: '5.0.1',
+                        flags: data.isOK ? { OK: true } : {},
+                        shapes: data.rois,
+                        imagePath: file.name,
+                    };
+                    
+                    if (imgSize.w > 0 && imgSize.h > 0) {
+                        jsonData.imageData = null;
+                        jsonData.imageHeight = imgSize.h;
+                        jsonData.imageWidth = imgSize.w;
+                    }
+                    
+                    const jsonFileName = file.name.replace(/\.[^/.]+$/, '') + '.json';
+                    const jsonContent = JSON.stringify(jsonData, null, 2);
+                    
+                    try {
+                        const fileHandle = await dirHandle.getFileHandle(jsonFileName, { create: true });
+                        const writable = await fileHandle.createWritable();
+                        await writable.write(jsonContent);
+                        await writable.close();
+                        exportCount++;
+                    } catch (err) {
+                        console.error(`Failed to export ${jsonFileName}:`, err);
+                    }
+                }
+                
+                updateStatus(`Exported ${exportCount} JSON files`);
+            });
+
+            // ROI to LabelMe format
+            function roiToLabelMe(roi, imageName) {
+                const shape = roi.shape;
+                let shapeType = 'rectangle';
+                let points = [];
+                
+                // Use ROI's actual label first, then fallback to color matching or current label
+                let labelName = roi.label;
+                if (!labelName) {
+                    const color = roi.color || { r: 0, g: 255, b: 0 };
+                    const hexColor = '#' + [color.r, color.g, color.b].map(c => c.toString(16).padStart(2, '0')).join('');
+                    const matchedLabel = labels.find(l => l.color === hexColor);
+                    labelName = matchedLabel ? matchedLabel.name : currentLabel.name;
+                }
+                
+                switch (shape) {
+                    case MV.Constants.ShapeDraw.Rect1:
+                        shapeType = 'rectangle';
+                        if (roi.points.length >= 2) {
+                            const p1 = roi.points[0];
+                            const p2 = roi.points[1];
+                            points = [[p1.x, p1.y], [p2.x, p2.y]];
+                        }
+                        break;
+                    case MV.Constants.ShapeDraw.Rect2:
+                        shapeType = 'rotation';
+                        // For rotated rectangle, use corner points
+                        const rect2Points = getRect2CornerPoints(roi);
+                        points = rect2Points.map(p => [p.x, p.y]);
+                        break;
+                    case MV.Constants.ShapeDraw.Circle:
+                        shapeType = 'circle';
+                        if (roi.rr && roi.rr.center) {
+                            const radius = roi.rr.size.width / 2;
+                            points = [[roi.rr.center.x, roi.rr.center.y], [roi.rr.center.x + radius, roi.rr.center.y]];
+                        }
+                        break;
+                    case MV.Constants.ShapeDraw.Ellipse:
+                        shapeType = 'ellipse';
+                        if (roi.rr && roi.rr.center) {
+                            points = [
+                                [roi.rr.center.x, roi.rr.center.y],
+                                [roi.rr.center.x + roi.rr.size.width / 2, roi.rr.center.y],
+                                [roi.rr.center.x, roi.rr.center.y + roi.rr.size.height / 2]
+                            ];
+                        }
+                        break;
+                    case MV.Constants.ShapeDraw.Line:
+                        shapeType = 'line';
+                        if (roi.points.length >= 2) {
+                            points = [[roi.points[0].x, roi.points[0].y], [roi.points[1].x, roi.points[1].y]];
+                        }
+                        break;
+                    case MV.Constants.ShapeDraw.Point:
+                        shapeType = 'point';
+                        if (roi.points.length >= 1) {
+                            points = [[roi.points[0].x, roi.points[0].y]];
+                        }
+                        break;
+                    case MV.Constants.ShapeDraw.Any:
+                    case MV.Constants.ShapeDraw.Polygon:
+                        shapeType = 'polygon';
+                        points = roi.points.map(p => [p.x, p.y]);
+                        break;
+                    case MV.Constants.ShapeDraw.AnyEdge:
+                    case MV.Constants.ShapeDraw.PolygonEdge:
+                        shapeType = 'linestrip';
+                        points = roi.points.map(p => [p.x, p.y]);
+                        break;
+                    default:
+                        // Default to rectangle using bounding box
+                        shapeType = 'rectangle';
+                        points = [[0, 0], [1, 1]];
+                }
+                
+                // Build flags object
+                const flags = {};
+                
+                // Add line width for edge-based shapes
+                if ((shape === MV.Constants.ShapeDraw.Line || 
+                     shape === MV.Constants.ShapeDraw.PolygonEdge || 
+                     shape === MV.Constants.ShapeDraw.AnyEdge ||
+                     shape === MV.Constants.ShapeDraw.PointsEdge ||
+                     shape === MV.Constants.ShapeDraw.RegionEdge) && roi.edgeLineWidth) {
+                    flags.lineWidth = roi.edgeLineWidth;
+                }
+                
+                // Add holes and eraseWidth for polygon shapes
+                if ((shape === MV.Constants.ShapeDraw.Any || shape === MV.Constants.ShapeDraw.Polygon) && 
+                    roi.holes && roi.holes.length > 0) {
+                    flags.holes = roi.holes.map(hole => hole.map(p => [p.x, p.y]));
+                    if (roi.eraseWidth) {
+                        flags.eraseWidth = roi.eraseWidth;
+                    }
+                }
+                
+                return {
+                    label: labelName,
+                    points: points,
+                    group_id: null,
+                    shape_type: shapeType,
+                    flags: flags
+                };
+            }
+
+            function getRect2CornerPoints(roi) {
+                // Get corner points for rotated rectangle
+                const cx = roi.rr.center.x;
+                const cy = roi.rr.center.y;
+                const hw = roi.rr.size.width / 2;
+                const hh = roi.rr.size.height / 2;
+                const angle = roi.rr.angle * Math.PI / 180;
+                const cos = Math.cos(angle);
+                const sin = Math.sin(angle);
+                
+                const corners = [
+                    { x: -hw, y: -hh },
+                    { x: hw, y: -hh },
+                    { x: hw, y: hh },
+                    { x: -hw, y: hh }
+                ];
+                
+                return corners.map(c => ({
+                    x: cx + c.x * cos - c.y * sin,
+                    y: cy + c.x * sin + c.y * cos
+                }));
+            }
+
+            // LabelMe format to ROI
+            function labelMeToROI(shapeData) {
+                if (!shapeData || !shapeData.points || shapeData.points.length === 0) return null;
+                
+                const points = shapeData.points.map(p => ({ x: p[0], y: p[1] }));
+                const label = labels.find(l => l.name === shapeData.label);
+                const color = label ? hexToRgb(label.color) : { r: 0, g: 255, b: 0, a: 128 };
+                
+                let shape = MV.Constants.ShapeDraw.Rect1;
+                let roi = null;
+                
+                switch (shapeData.shape_type) {
+                    case 'rectangle':
+                        shape = MV.Constants.ShapeDraw.Rect1;
+                        roi = MV.ROIData.DrawROI.createWithPoints(points, shape);
+                        break;
+                    case 'rotation':
+                        shape = MV.Constants.ShapeDraw.Rect2;
+                        if (points.length >= 4) {
+                            const cx = (points[0].x + points[2].x) / 2;
+                            const cy = (points[0].y + points[2].y) / 2;
+                            const dx = points[1].x - points[0].x;
+                            const dy = points[1].y - points[0].y;
+                            const width = Math.sqrt(dx * dx + dy * dy);
+                            const dx2 = points[3].x - points[0].x;
+                            const dy2 = points[3].y - points[0].y;
+                            const height = Math.sqrt(dx2 * dx2 + dy2 * dy2);
+                            const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+                            
+                            const rr = new MV.ROIData.RotateROI(
+                                { x: cx, y: cy },
+                                { width: width, height: height },
+                                angle
+                            );
+                            roi = MV.ROIData.DrawROI.createWithRotateRect(rr, shape);
+                        } else {
+                            roi = MV.ROIData.DrawROI.createWithPoints(points, shape);
+                        }
+                        break;
+                    case 'circle':
+                        shape = MV.Constants.ShapeDraw.Circle;
+                        if (points.length >= 2) {
+                            const center = points[0];
+                            const radius = Math.sqrt(
+                                Math.pow(points[1].x - center.x, 2) + 
+                                Math.pow(points[1].y - center.y, 2)
+                            );
+                            const rr = new MV.ROIData.RotateROI(
+                                { x: center.x, y: center.y },
+                                { width: radius * 2, height: radius * 2 },
+                                0
+                            );
+                            roi = MV.ROIData.DrawROI.createWithRotateRect(rr, shape);
+                        } else {
+                            roi = MV.ROIData.DrawROI.createWithPoints(points, shape);
+                        }
+                        break;
+                    case 'ellipse':
+                        shape = MV.Constants.ShapeDraw.Ellipse;
+                        if (points.length >= 3) {
+                            const center = points[0];
+                            const rr = new MV.ROIData.RotateROI(
+                                { x: center.x, y: center.y },
+                                { width: (points[1].x - center.x) * 2, height: (points[2].y - center.y) * 2 },
+                                0
+                            );
+                            roi = MV.ROIData.DrawROI.createWithRotateRect(rr, shape);
+                        } else {
+                            roi = MV.ROIData.DrawROI.createWithPoints(points, shape);
+                        }
+                        break;
+                    case 'line':
+                        shape = MV.Constants.ShapeDraw.Line;
+                        roi = MV.ROIData.DrawROI.createWithPoints(points, shape);
+                        break;
+                    case 'point':
+                        shape = MV.Constants.ShapeDraw.Point;
+                        roi = MV.ROIData.DrawROI.createWithPoints(points, shape);
+                        break;
+                    case 'polygon':
+                        shape = MV.Constants.ShapeDraw.Any;
+                        roi = MV.ROIData.DrawROI.createWithPoints(points, shape);
+                        break;
+                    case 'linestrip':
+                        shape = MV.Constants.ShapeDraw.AnyEdge;
+                        roi = MV.ROIData.DrawROI.createWithPoints(points, shape);
+                        break;
+                    default:
+                        roi = MV.ROIData.DrawROI.createWithPoints(points, shape);
+                }
+                
+                if (roi) {
+                    roi.color = color;
+                    roi.label = shapeData.label;
+                    // Read line width from flags
+                    if (shapeData.flags && shapeData.flags.lineWidth) {
+                        roi.edgeLineWidth = shapeData.flags.lineWidth;
+                    }
+                    // Read holes from flags
+                    if (shapeData.flags && shapeData.flags.holes && Array.isArray(shapeData.flags.holes)) {
+                        roi.holes = shapeData.flags.holes.map(hole => 
+                            hole.map(p => ({ x: p[0], y: p[1] }))
+                        );
+                    }
+                    // Read eraseWidth from flags
+                    if (shapeData.flags && shapeData.flags.eraseWidth) {
+                        roi.eraseWidth = shapeData.flags.eraseWidth;
+                    }
+                }
+                
+                return roi;
+            }
+
+            function hexToRgb(hex) {
+                const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+                return result ? {
+                    r: parseInt(result[1], 16),
+                    g: parseInt(result[2], 16),
+                    b: parseInt(result[3], 16),
+                    a: 128
+                } : { r: 0, g: 255, b: 0, a: 128 };
+            }
+
+            // Panel resize
+            const resizeHandle = document.getElementById('resizeHandle');
+            let isResizing = false;
+
+            resizeHandle.addEventListener('mousedown', (e) => {
+                isResizing = true;
+                document.body.style.cursor = 'col-resize';
+            });
+
+            document.addEventListener('mousemove', (e) => {
+                if (!isResizing) return;
+                const newWidth = e.clientX;
+                if (newWidth >= 200 && newWidth <= 400) {
+                    leftPanel.style.width = newWidth + 'px';
+                }
+            });
+
+            document.addEventListener('mouseup', () => {
+                if (isResizing) {
+                    isResizing = false;
+                    document.body.style.cursor = '';
+                    setTimeout(() => resizeCanvas(), 100);
+                }
+            });
+
+            // Initialize label display
+            updateCurrentLabelDisplay();
+
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', init);
+            } else {
+                init();
+            }
+        })();
+    </script>
+</body>
+</html>

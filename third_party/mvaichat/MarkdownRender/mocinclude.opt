@@ -1,0 +1,41 @@
+-IC:/Qt/6.9.1/msvc2022_64/mkspecs/win32-msvc
+-ID:/Src/NewApp8/MV/MVAIChat
+-ID:/Src/NewApp8/MV/OpenCV/include
+-ID:/Src/NewApp8/MV/MVUtilAI
+-ID:/Src/NewApp8/MV/MarkdownRender
+-ID:/Src/NewApp8/MV/QZXing
+-IC:/Qt/6.9.1/msvc2022_64/include
+-IC:/Qt/6.9.1/msvc2022_64/include/QtSvgWidgets
+-IC:/Qt/6.9.1/msvc2022_64/include/QtCharts
+-IC:/Qt/6.9.1/msvc2022_64/include/QtOpenGLWidgets
+-IC:/Qt/6.9.1/msvc2022_64/include/QtWebEngineWidgets
+-IC:/Qt/6.9.1/msvc2022_64/include/QtPrintSupport
+-IC:/Qt/6.9.1/msvc2022_64/include/QtWidgets
+-IC:/Qt/6.9.1/msvc2022_64/include/QtSvg
+-IC:/Qt/6.9.1/msvc2022_64/include/QtWebEngineCore
+-IC:/Qt/6.9.1/msvc2022_64/include/QtQuick
+-IC:/Qt/6.9.1/msvc2022_64/include/QtOpenGL
+-IC:/Qt/6.9.1/msvc2022_64/include/QtMultimedia
+-IC:/Qt/6.9.1/msvc2022_64/include/QtGui
+-IC:/Qt/6.9.1/msvc2022_64/include/QtXml
+-IC:/Qt/6.9.1/msvc2022_64/include/QtConcurrent
+-IC:/Qt/6.9.1/msvc2022_64/include/QtQmlMeta
+-IC:/Qt/6.9.1/msvc2022_64/include/QtQmlModels
+-IC:/Qt/6.9.1/msvc2022_64/include/QtQmlWorkerScript
+-IC:/Qt/6.9.1/msvc2022_64/include/QtWebChannel
+-IC:/Qt/6.9.1/msvc2022_64/include/QtQml
+-IC:/Qt/6.9.1/msvc2022_64/include/QtQmlIntegration
+-IC:/Qt/6.9.1/msvc2022_64/include/QtNetwork
+-IC:/Qt/6.9.1/msvc2022_64/include/QtSerialPort
+-IC:/Qt/6.9.1/msvc2022_64/include/QtPositioning
+-IC:/Qt/6.9.1/msvc2022_64/include/QtCore
+-I.
+-IC:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include
+-IC:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\ATLMFC\include
+-IC:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\VS\include
+-IC:\Program Files (x86)\Windows Kits\10\include\10.0.26100.0\ucrt
+-IC:\Program Files (x86)\Windows Kits\10\\include\10.0.26100.0\\um
+-IC:\Program Files (x86)\Windows Kits\10\\include\10.0.26100.0\\shared
+-IC:\Program Files (x86)\Windows Kits\10\\include\10.0.26100.0\\winrt
+-IC:\Program Files (x86)\Windows Kits\10\\include\10.0.26100.0\\cppwinrt
+-IC:\Program Files (x86)\Windows Kits\NETFXSDK\4.8\include\um

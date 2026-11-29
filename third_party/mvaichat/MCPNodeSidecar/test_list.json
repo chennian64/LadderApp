@@ -1,0 +1,2 @@
+﻿{"id":1,"method":"connect","params":{"name":"test-server","config":{"type":"local","command":["npx","-y","@modelcontextprotocol/server-everything"],"timeout":15000}}}
+

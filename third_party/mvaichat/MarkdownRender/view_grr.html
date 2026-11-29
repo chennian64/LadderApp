@@ -1,0 +1,2141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GRR分析系统 - 测量系统分析</title>
+    <link href="qrc:/markdown/bootstrap.min.css" rel="stylesheet">
+
+    <style>
+        :root {
+            --bg-primary: #ffffff;
+            --bg-secondary: #f8f9fa;
+            --bg-tertiary: #e9ecef;
+            --text-primary: #212529;
+            --text-secondary: #6c757d;
+            --border-color: #dee2e6;
+            --card-bg: #ffffff;
+            --table-header-bg: #f1f3f4;
+            --accent-color: #0d6efd;
+            --success-color: #198754;
+            --warning-color: #ffc107;
+            --danger-color: #dc3545;
+        }
+        
+        [data-theme="dark"] {
+            --bg-primary: #121212;
+            --bg-secondary: #1e1e1e;
+            --bg-tertiary: #2d2d2d;
+            --text-primary: #e0e0e0;
+            --text-secondary: #a0a0a0;
+            --border-color: #404040;
+            --card-bg: #1e1e1e;
+            --table-header-bg: #2d2d2d;
+            --accent-color: #3d8bfd;
+            --success-color: #20c997;
+            --warning-color: #ffca2c;
+            --danger-color: #dc3545;
+        }
+        
+        body {
+            background-color: var(--bg-primary);
+            color: var(--text-primary);
+            transition: all 0.3s ease;
+        }
+        
+        .navbar {
+            background-color: var(--bg-secondary) !important;
+            border-bottom: 1px solid var(--border-color);
+        }
+
+        .navbar-brand {
+            color: var(--text-primary) !important;
+        }
+
+        .card {
+            background-color: var(--card-bg);
+            border: 1px solid var(--border-color);
+        }
+        
+        .table {
+            color: var(--text-primary);
+        }
+        
+        .table th {
+            background-color: var(--table-header-bg);
+            border-color: var(--border-color);
+        }
+        
+        .table td {
+            border-color: var(--border-color);
+        }
+        
+        .table-hover tbody tr:hover {
+            background-color: var(--bg-tertiary);
+            color: var(--text-primary);
+        }
+        
+        .table-hover tbody tr:hover td {
+            color: var(--text-primary);
+        }
+        
+        .form-control, .form-select {
+            background-color: var(--bg-secondary);
+            color: var(--text-primary);
+            border-color: var(--border-color);
+        }
+        
+        .form-control:focus, .form-select:focus {
+            background-color: var(--bg-secondary);
+            color: var(--text-primary);
+            border-color: var(--accent-color);
+            box-shadow: 0 0 0 2px rgba(13, 110, 253, 0.25);
+        }
+
+        /* assistant-ui style select */
+        .form-select {
+            border-radius: 6px;
+            padding: 8px 36px 8px 12px;
+            font-family: inherit;
+            line-height: 1.4;
+            cursor: pointer;
+            transition: border-color .15s, box-shadow .15s;
+            background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
+            background-repeat: no-repeat;
+            background-position: right 10px center;
+            -webkit-appearance: none;
+            -moz-appearance: none;
+            appearance: none;
+        }
+        .form-select[multiple] {
+            background-image: none;
+            padding-right: 12px;
+            cursor: default;
+        }
+        .form-select:hover { border-color: var(--accent-color); }
+        .form-select option {
+            background-color: var(--bg-secondary);
+            color: var(--text-primary);
+            padding: 8px;
+        }
+        .form-select option:checked {
+            background-color: var(--accent-color);
+            color: #fff;
+        }
+        [data-theme="dark"] .form-select {
+            background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23bbb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
+        }
+        
+        .form-label {
+            color: var(--text-primary);
+        }
+        
+        .btn-primary {
+            background-color: var(--accent-color);
+            border-color: var(--accent-color);
+        }
+        
+        .theme-toggle {
+            cursor: pointer;
+            padding: 8px;
+            border-radius: 50%;
+            transition: all 0.3s ease;
+        }
+        
+        .theme-toggle:hover {
+            background-color: var(--bg-tertiary);
+        }
+        
+        .stat-card {
+            border-left: 4px solid var(--accent-color);
+        }
+        
+        .result-badge {
+            font-size: 0.85rem;
+            padding: 0.4rem 0.8rem;
+        }
+        
+        .progress {
+            height: 10px;
+            background-color: var(--bg-tertiary);
+        }
+        
+        .tab-content {
+            padding: 20px 0;
+        }
+        
+        .nav-tabs .nav-link {
+            color: var(--text-secondary);
+        }
+        
+        .nav-tabs .nav-link.active {
+            color: var(--accent-color);
+            border-color: var(--accent-color);
+        }
+        
+        /* 修复选择框在暗黑模式下的字体颜色 */
+        .form-select option {
+            background-color: var(--bg-secondary);
+            color: var(--text-primary);
+        }
+        
+        [data-theme="dark"] .form-select option {
+            background-color: var(--bg-secondary);
+            color: var(--text-primary);
+        }
+        
+        .data-section {
+            max-height: 400px;
+            overflow-y: auto;
+        }
+
+        /* 固定表格布局，使用更精确的列宽控制 */
+        #dataTable {
+            table-layout: fixed;
+        }
+
+        /* 控制原始数据表格前两列的宽度 */
+        #dataTable th:nth-child(1),
+        #dataTable td:nth-child(1) {
+            width: 60px !important;
+            min-width: 60px !important;
+            max-width: 60px !important;
+            white-space: nowrap;
+        }
+
+        #dataTable th:nth-child(2),
+        #dataTable td:nth-child(2) {
+            width: 60px !important;
+            min-width: 60px !important;
+            max-width: 60px !important;
+            white-space: nowrap;
+        }
+
+        .highlight-row {
+            background-color: rgba(var(--accent-color-rgb), 0.1) !important;
+        }
+        
+        @media (max-width: 768px) {
+            .container {
+                padding-left: 10px;
+                padding-right: 10px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- 导航栏 -->
+    <nav class="navbar navbar-expand-lg navbar-light">
+        <div class="container-fluid">
+            <a class="navbar-brand" href="#">
+📊
+                <strong>GRR分析系统</strong>
+            </a>
+            <div class="d-flex align-items-center">
+                <div class="me-3">
+                    <span class="text-muted">测量系统分析</span>
+                </div>
+                <div class="theme-toggle" id="themeToggle">
+                    🌙
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- 主容器 -->
+    <div class="container-fluid mt-4">
+        <div class="row">
+            <!-- 左侧控制面板 -->
+            <div class="col-lg-3">
+                <div class="card mb-4">
+                    <div class="card-header">
+                        <h5 class="mb-0">⚙️ 分析设置</h5>
+                    </div>
+                    <div class="card-body">
+                        <!-- 文件上传 -->
+                        <div class="mb-4">
+                            <label class="form-label">📁 上传数据文件</label>
+                            <input type="file" class="form-control" id="fileInput" accept=".csv,.xlsx,.xls">
+                            <div class="form-text">支持CSV和Excel格式</div>
+                        </div>
+                        
+                        <!-- 操作员和重复次数设置 -->
+                        <div class="row mb-3">
+                            <div class="col-md-6">
+                                <label class="form-label">操作员数量 (m)</label>
+                                <input type="number" class="form-control" id="operatorCount" min="1" max="10" value="3">
+                                <small class="text-muted">自动检测并转换</small>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label">重复次数 (n)</label>
+                                <input type="number" class="form-control" id="replicationCount" min="1" max="10" value="3">
+                                <small class="text-muted">自动检测并转换</small>
+                            </div>
+                        </div>
+                        
+                        <!-- 规格上下限设置 -->
+                        <div class="mb-4">
+                            <h6 class="form-label">🎚️ 规格上下限设置</h6>
+                            <div class="row mb-3">
+                                <div class="col-md-6">
+                                    <label class="form-label">下限 (LSL)</label>
+                                    <input type="number" class="form-control" id="lowerSpecLimit" step="0.001" placeholder="输入规格下限">
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label">上限 (USL)</label>
+                                    <input type="number" class="form-control" id="upperSpecLimit" step="0.001" placeholder="输入规格上限">
+                                </div>
+                            </div>
+
+                            <div class="form-text">输入规格上下限后，系统将计算P/T比率和相关指标</div>
+                        </div>
+                        
+                        <!-- 检测项目选择 -->
+                        <div class="mb-4">
+                            <label class="form-label">📋 选择分析项目</label>
+                            <select class="form-select" id="featureSelect" multiple size="8">
+                                <!-- 项目将通过JavaScript动态加载 -->
+                            </select>
+                            <div class="form-text">按住Ctrl键多选</div>
+                        </div>
+                        
+                        <!-- 分析按钮 -->
+                        <div class="d-grid gap-2">
+                            <button class="btn btn-primary" id="analyzeBtn">
+                                ▶️ 执行GRR分析
+                            </button>
+                            <button class="btn btn-outline-secondary" id="resetBtn">
+                                🔄 重置数据
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- 结果摘要 -->
+                <div class="card">
+                    <div class="card-header">
+                        <h5 class="mb-0">📈 分析结果摘要</h5>
+                    </div>
+                    <div class="card-body">
+                        <div class="row mb-3">
+                            <div class="col-12">
+                                <div class="d-flex justify-content-between mb-2">
+                                    <span>GRR%</span>
+                                    <span id="grrPercent">--</span>
+                                </div>
+                                <div class="progress">
+                                    <div id="grrProgress" class="progress-bar" role="progressbar" style="width: 0%"></div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="row mb-3">
+                            <div class="col-12">
+                                <div class="d-flex justify-content-between mb-2">
+                                    <span>P/T 比率 (%)</span>
+                                    <span id="ptPercent">--</span>
+                                </div>
+                                <div class="progress">
+                                    <div id="ptProgress" class="progress-bar" role="progressbar" style="width: 0%"></div>
+                                </div>
+                                <small class="text-muted">* 需要输入规格上下限</small>
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-12">
+                                <div class="d-flex justify-content-between mb-2">
+                                    <span>NDC值</span>
+                                    <span id="ndcValue">--</span>
+                                </div>
+                                <div id="ndcStatus" class="text-center">
+                                    <span class="badge bg-secondary">等待分析</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- 右侧结果展示区 -->
+            <div class="col-lg-9">
+                <!-- 标签页导航 -->
+                <ul class="nav nav-tabs" id="resultsTab" role="tablist">
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link active" id="grr-tab" data-bs-toggle="tab" data-bs-target="#grr" type="button" role="tab">
+                            📊 GRR/P/T分析结果
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link" id="stats-tab" data-bs-toggle="tab" data-bs-target="#stats" type="button" role="tab">
+                            🧮 统计指标
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link" id="data-tab" data-bs-toggle="tab" data-bs-target="#data" type="button" role="tab">
+                            📋 原始数据
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link" id="chart-tab" data-bs-toggle="tab" data-bs-target="#chart" type="button" role="tab">
+                            📈 可视化图表
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link" id="spec-tab" data-bs-toggle="tab" data-bs-target="#spec" type="button" role="tab">
+                            ⚙️ 规格分析
+                        </button>
+                    </li>
+                </ul>
+                
+                <!-- 标签页内容 -->
+                <div class="tab-content" id="resultsTabContent">
+                    <!-- GRR分析结果标签页 -->
+                    <div class="tab-pane fade show active" id="grr" role="tabpanel">
+                        <div class="row">
+                            <div class="col-md-6 mb-4">
+                                <div class="card stat-card">
+                            <div class="card-body">
+                                <h6 class="card-title">GRR%评估</h6>
+                                <div id="grrAssessment" class="mt-3">
+                                    <p class="text-muted">请先上传数据并执行分析</p>
+                                </div>
+                            </div>
+                                </div>
+                            </div>
+                            <div class="col-md-6 mb-4">
+                                <div class="card stat-card">
+                                    <div class="card-body">
+                                        <h6 class="card-title">NDC结果评估</h6>
+                                        <div id="ndcAssessment" class="mt-3">
+                                            <p class="text-muted">请先上传数据并执行分析</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="card">
+                            <div class="card-header">
+                                <h5 class="mb-0">详细GRR计算值</h5>
+                                <small class="text-muted">* P/T比率需要输入规格上下限后计算</small>
+                            </div>
+                            <div class="card-body">
+                                <div class="table-responsive">
+                                    <table class="table table-hover" id="grrTable">
+                                        <thead>
+                                            <tr>
+                                                <th>检测项目</th>
+                                                <th>EV</th>
+                                                <th>AV</th>
+                                                <th>GRR</th>
+                                                <th>PV</th>
+                                                <th>TV</th>
+                                                <th>GRR%</th>
+                                                <th>NDC</th>
+                                                <th>P/T%</th>
+                                                <th>Cp</th>
+                                                <th>Cpk</th>
+                                                <th>状态</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="grrTableBody">
+                                            <tr>
+                                                <td colspan="12" class="text-center text-muted">暂无分析结果</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- 统计指标标签页 -->
+                    <div class="tab-pane fade" id="stats" role="tabpanel">
+                        <div class="card">
+                            <div class="card-header">
+                                <h5 class="mb-0">统计指标汇总</h5>
+                            </div>
+                            <div class="card-body">
+                                <div class="table-responsive">
+                                    <table class="table table-hover" id="statsTable">
+                                        <thead>
+                                            <tr>
+                                                <th>检测项目</th>
+                                                <th>平均值</th>
+                                                <th>中位数</th>
+                                                <th>标准差</th>
+                                                <th>极差</th>
+                                                <th>最小值</th>
+                                                <th>最大值</th>
+                                                <th>残差平均值</th>
+                                                <th>残差标准差</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="statsTableBody">
+                                            <tr>
+                                                <td colspan="9" class="text-center text-muted">暂无分析结果</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- 原始数据标签页 -->
+                    <div class="tab-pane fade" id="data" role="tabpanel">
+                        <div class="card">
+                            <div class="card-header">
+                                <h5 class="mb-0">原始数据预览</h5>
+                            </div>
+                            <div class="card-body">
+                                <div class="table-responsive data-section">
+                                    <table class="table table-sm" id="dataTable">
+                                        <thead>
+                                            <tr id="dataTableHeader">
+                                                <!-- 表头将通过JavaScript动态生成 -->
+                                            </tr>
+                                        </thead>
+                                        <tbody id="dataTableBody">
+                                            <tr>
+                                                <td colspan="15" class="text-center text-muted">请上传数据文件</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- 可视化图表标签页 -->
+                    <div class="tab-pane fade" id="chart" role="tabpanel">
+                        <div class="row">
+                            <div class="col-md-6 mb-4">
+                                <div class="card">
+                                    <div class="card-header">
+                                        <h6 class="mb-0">GRR贡献度分析</h6>
+                                    </div>
+                                    <div class="card-body">
+                                        <canvas id="grrChart" height="250"></canvas>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="col-md-6 mb-4">
+                                <div class="card">
+                                    <div class="card-header">
+                                        <h6 class="mb-0">平均值控制图</h6>
+                                    </div>
+                                    <div class="card-body">
+                                        <canvas id="meanChart" height="250"></canvas>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-6 mb-4">
+                                <div class="card">
+                                    <div class="card-header">
+                                        <h6 class="mb-0">极差控制图</h6>
+                                    </div>
+                                    <div class="card-body">
+                                        <canvas id="rangeChart" height="250"></canvas>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="col-md-6 mb-4">
+                                <div class="card">
+                                    <div class="card-header">
+                                        <h6 class="mb-0">残差分布</h6>
+                                    </div>
+                                    <div class="card-body">
+                                        <canvas id="residualChart" height="250"></canvas>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- 规格分析标签页 -->
+                    <div class="tab-pane fade" id="spec" role="tabpanel">
+                        <div class="row">
+                            <div class="col-md-6 mb-4">
+                                <div class="card">
+                                    <div class="card-header">
+                                        <h6 class="mb-0">过程能力分析</h6>
+                                    </div>
+                                    <div class="card-body">
+                                        <div id="capabilityAnalysis">
+                                            <p class="text-muted">请先输入规格限制并执行分析</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="col-md-6 mb-4">
+                                <div class="card">
+                                    <div class="card-header">
+                                        <h6 class="mb-0">规格符合性</h6>
+                                    </div>
+                                    <div class="card-body">
+                                        <div id="conformityAnalysis">
+                                            <p class="text-muted">请先输入规格限制并执行分析</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="card">
+                            <div class="card-header">
+                                <h5 class="mb-0">详细规格分析</h5>
+                            </div>
+                            <div class="card-body">
+                                <div class="table-responsive">
+                                    <table class="table table-hover" id="specTable">
+                                        <thead>
+                                            <tr>
+                                                <th>检测项目</th>
+                                                <th>规格下限</th>
+                                                <th>规格上限</th>
+                                                <th>目标值</th>
+                                                <th>过程均值</th>
+                                                <th>Cp</th>
+                                                <th>Cpk</th>
+                                                <th>P/T%</th>
+                                                <th>偏移度</th>
+                                                <th>符合率预估</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="specTableBody">
+                                            <tr>
+                                                <td colspan="10" class="text-center text-muted">暂无规格分析结果</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 加载脚本 -->
+    <script src="qrc:/markdown/bootstrap.bundle.min.js"></script>
+    <script src="qrc:/markdown/chart.js"></script>
+    <script src="qrc:/markdown/xlsx.full.min.js"></script>
+    
+    <script>
+        // 全局变量
+        let currentTheme = 'light';
+        let rawData = [];
+        let parsedData = [];
+        let features = [];
+        let currentFeature = '';
+        let charts = {};
+        let specLimits = {
+            lower: null,
+            upper: null,
+            target: null
+        };
+        let dataStructure = {
+            blockCount: 0,  // 实际的块数（操作员数）
+            partsPerBlock: 0,  // 每块的零件数
+            totalParts: 0  // 总零件数
+        };
+        
+        // 初始化页面
+        document.addEventListener('DOMContentLoaded', function() {
+            initializeTheme();
+            setupEventListeners();
+
+            // 确保Chart.js加载完成后再初始化图表
+            if (typeof Chart !== 'undefined') {
+                setTimeout(initializeCharts, 100);
+            } else {
+                console.error('Chart.js未加载');
+            }
+        });
+        
+        // 初始化主题
+        function initializeTheme() {
+            const savedTheme = localStorage.getItem('theme') || 'light';
+            setTheme(savedTheme);
+            
+            document.getElementById('themeToggle').addEventListener('click', function() {
+                const newTheme = currentTheme === 'light' ? 'dark' : 'light';
+                setTheme(newTheme);
+                localStorage.setItem('theme', newTheme);
+            });
+        }
+        
+        // 设置主题
+        function setTheme(theme) {
+            currentTheme = theme;
+            document.documentElement.setAttribute('data-theme', theme);
+            
+            const themeToggle = document.getElementById('themeToggle');
+            if (theme === 'dark') {
+                themeToggle.textContent = '☀️';
+            } else {
+                themeToggle.textContent = '🌙';
+            }
+            
+            // 更新图表颜色以适应主题
+            updateChartsTheme();
+        }
+        
+        // 更新图表主题
+        function updateChartsTheme() {
+            if (charts.grrChart) {
+                const textColor = getComputedStyle(document.documentElement)
+                    .getPropertyValue('--text-primary').trim();
+                const bgColor = getComputedStyle(document.documentElement)
+                    .getPropertyValue('--bg-primary').trim();
+                
+                charts.grrChart.options.plugins.legend.labels.color = textColor;
+                charts.grrChart.data.datasets[0].borderColor = bgColor;
+                charts.grrChart.update();
+            }
+        }
+        
+        // 设置事件监听器
+        function setupEventListeners() {
+            // 文件上传
+            document.getElementById('fileInput').addEventListener('change', handleFileUpload);
+            
+            // 分析按钮
+            document.getElementById('analyzeBtn').addEventListener('click', performGRRAnalysis);
+            
+            // 重置按钮
+            document.getElementById('resetBtn').addEventListener('click', resetData);
+            
+            // 检测项目选择
+            document.getElementById('featureSelect').addEventListener('change', function() {
+                const selectedFeatures = Array.from(this.selectedOptions).map(opt => opt.value);
+                if (selectedFeatures.length > 0) {
+                    currentFeature = selectedFeatures[0];
+                }
+            });
+        }
+        
+        // 处理文件上传
+        function handleFileUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    if (file.name.endsWith('.csv')) {
+                        parseCSVData(e.target.result);
+                    } else if (file.name.endsWith('.xlsx') || file.name.endsWith('.xls')) {
+                        parseExcelData(e.target.result);
+                    } else {
+                        alert('不支持的文件格式，请上传CSV或Excel文件');
+                        return;
+                    }
+                    
+                    updateFeatureSelect();
+                    displayDataTable();
+                } catch (error) {
+                    alert('文件解析错误: ' + error.message);
+                    console.error(error);
+                }
+            };
+            
+            reader.readAsBinaryString(file);
+        }
+        
+        // 解析CSV数据
+        function parseCSVData(csvText) {
+            rawData = [];
+            const lines = csvText.split('\n').filter(line => line.trim() !== '');
+
+            // 检测数据段落
+            const dataBlocks = [];
+            let currentBlock = [];
+            let inDataBlock = false;
+            features = [];
+            for (let line of lines) {
+                const trimmedLines = line.split(/[ \t\n,]/);
+
+                // 检查是否是表头行
+                if (trimmedLines.length!==0 && trimmedLines[0] == '') {
+					if (features.length === 0) {
+						features = trimmedLines;
+					}
+                    if (inDataBlock && currentBlock.length > 0) {
+                        dataBlocks.push([...currentBlock]);
+                        currentBlock = [];
+                    }
+                    //currentBlock.push(trimmedLines);
+                    inDataBlock = true;
+                } else if (inDataBlock && trimmedLines.length !== 0) {
+                    currentBlock.push(trimmedLines);
+                }
+            }
+
+            if (currentBlock.length > 0) {
+                dataBlocks.push(currentBlock);
+            }
+
+            console.log('检测到的数据块数量:', dataBlocks.length);
+            if (dataBlocks.length > 0) {
+                console.log('第一个数据块的行数:', dataBlocks[0].length);
+                console.log('第一个数据块的第一行:', dataBlocks[0][0]);
+            }
+
+            // 解析数据块
+            parsedData = [];
+
+            for (let blockIndex = 0; blockIndex < dataBlocks.length; blockIndex++) {
+                const block = dataBlocks[blockIndex];
+                for (let i = 0; i < block.length; i++) {
+                    const rowData = block[i];
+                    if (rowData.length === features.length) {
+                        const part = parseInt(rowData[0]) || (i + 1);
+                        const rowObj = {
+                            block: blockIndex + 1,
+                            part: part
+                        };
+
+                        // 跳过第一列（零件编号），从第二列开始解析特征值
+                        for (let j = 1; j < features.length; j++) {
+                            rowObj[features[j]] = parseFloat(rowData[j]) || 0;
+                        }
+
+                        parsedData.push(rowObj);
+                    }
+                }
+            }
+
+            // 计算数据结构信息
+            dataStructure.blockCount = dataBlocks.length;
+            if (dataBlocks.length > 0) {
+                dataStructure.partsPerBlock = dataBlocks[0].length;
+                dataStructure.totalParts = dataBlocks.length * dataBlocks[0].length;
+
+                // 检测重复次数：查看block 1 中有多少个part=1的数据
+                const firstPartData = parsedData.filter(d => d.block === 1 && d.part === 1);
+                dataStructure.replicationCount = firstPartData.length;
+
+                console.log('原始数据结构:');
+                console.log('- 操作员数:', dataStructure.blockCount);
+                console.log('- 重复次数:', dataStructure.replicationCount);
+
+                // 自动转换：如果是9*1，转换成3*3
+                if (dataStructure.blockCount === 9 && dataStructure.replicationCount === 1) {
+                    console.log('检测到9*1数据结构，开始转换为3*3...');
+
+                    // 创建转换后的数据
+                    const transformedData = [];
+
+                    // 遍历所有零件
+                    const uniqueParts = [...new Set(parsedData.map(d => d.part))].sort((a, b) => a - b);
+
+                    for (let part of uniqueParts) {
+                        // 获取该零件在所有操作员的数据
+                        const partData = parsedData.filter(d => d.part === part);
+
+                        // 每3个原始操作员合并为1个新操作员
+                        for (let newOp = 0; newOp < 3; newOp++) {
+                            for (let rep = 1; rep <= 3; rep++) {
+                                const oldBlock = newOp * 3 + rep;  // 1-3 -> 新op1, 4-6 -> 新op2, 7-9 -> 新op3
+
+                                const oldData = partData.find(d => d.block === oldBlock);
+                                if (oldData) {
+                                    transformedData.push({
+                                        ...oldData,
+                                        block: newOp + 1,  // 新的操作员号 (1-3)
+                                        part: part
+                                    });
+                                }
+                            }
+                        }
+                    }
+
+                    // 替换解析后的数据
+                    parsedData = transformedData;
+
+                    // 更新数据结构
+                    dataStructure.blockCount = 3;
+                    dataStructure.replicationCount = 3;
+
+                    console.log('转换完成！新数据结构:');
+                    console.log('- 操作员数:', dataStructure.blockCount);
+                    console.log('- 重复次数:', dataStructure.replicationCount);
+                }
+
+                // 自动更新界面上的重复次数设置
+                if (dataStructure.replicationCount > 0) {
+                    document.getElementById('replicationCount').value = dataStructure.replicationCount;
+                    console.log('已自动更新界面上的重复次数设置为:', dataStructure.replicationCount);
+                }
+
+                // 自动更新操作员数量设置
+                document.getElementById('operatorCount').value = dataStructure.blockCount;
+                console.log('已自动更新操作员数量设置为:', dataStructure.blockCount);
+            }
+
+            console.log('解析后的数据:', parsedData);
+            console.log('检测项目:', features);
+            console.log('最终数据结构:', dataStructure);
+        }
+        
+        // 解析Excel数据
+        function parseExcelData(data) {
+            const workbook = XLSX.read(data, { type: 'binary' });
+            const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+            const jsonData = XLSX.utils.sheet_to_json(firstSheet, { header: 1 });
+            
+            // 简化处理，假设数据格式与CSV相同
+            const csvLines = jsonData.map(row => row.join('\t')).join('\n');
+            parseCSVData(csvLines);
+        }
+        
+        // 更新检测项目选择器
+        function updateFeatureSelect() {
+            const select = document.getElementById('featureSelect');
+            select.innerHTML = '';
+
+            // 过滤掉空字符串、block和part
+            const validFeatures = features.filter(f => f && f !== 'block' && f !== 'part');
+
+            validFeatures.forEach(feature => {
+                const option = document.createElement('option');
+                option.value = feature;
+                option.textContent = feature;
+                select.appendChild(option);
+            });
+
+            if (validFeatures.length > 0) {
+                select.selectedIndex = 0;
+                currentFeature = validFeatures[0];
+            }
+        }
+        
+        // 显示数据表格
+        function displayDataTable() {
+            const header = document.getElementById('dataTableHeader');
+            const body = document.getElementById('dataTableBody');
+            
+            // 清空表格
+            header.innerHTML = '';
+            body.innerHTML = '';
+            
+            if (parsedData.length === 0) {
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 15;
+                cell.className = 'text-center text-muted';
+                cell.textContent = '暂无数据';
+                row.appendChild(cell);
+                body.appendChild(row);
+                return;
+            }
+            
+            // 创建表头
+            const headerRow = document.createElement('tr');
+            // 过滤掉空字符串、block和part
+            const validFeatures = features.filter(f => f && f !== 'block' && f !== 'part');
+            const headers = ['段落', '零件号', ...validFeatures];
+
+            headers.forEach(headerText => {
+                const th = document.createElement('th');
+                th.textContent = headerText;
+                headerRow.appendChild(th);
+            });
+
+            header.appendChild(headerRow);
+
+            // 创建数据行
+            parsedData.forEach((row, index) => {
+                const tr = document.createElement('tr');
+
+                // 添加段落和零件号
+                const blockCell = document.createElement('td');
+                blockCell.textContent = row.block;
+                tr.appendChild(blockCell);
+
+                const partCell = document.createElement('td');
+                partCell.textContent = row.part;
+                tr.appendChild(partCell);
+
+                // 添加检测数据（只显示有效的特征列）
+                validFeatures.forEach(feature => {
+                    const td = document.createElement('td');
+                    td.textContent = row[feature] !== undefined ? row[feature].toFixed(3) : 'N/A';
+                    tr.appendChild(td);
+                });
+
+                body.appendChild(tr);
+            });
+        }
+        
+        // 执行GRR分析
+        function performGRRAnalysis() {
+            if (parsedData.length === 0) {
+                alert('请先上传数据文件');
+                return;
+            }
+            
+            const selectedFeatures = Array.from(document.getElementById('featureSelect').selectedOptions)
+                .map(opt => opt.value);
+            
+            if (selectedFeatures.length === 0) {
+                alert('请选择至少一个检测项目进行分析');
+                return;
+            }
+            
+            // 获取规格限制
+            const lowerLimit = parseFloat(document.getElementById('lowerSpecLimit').value);
+            const upperLimit = parseFloat(document.getElementById('upperSpecLimit').value);
+
+            
+            // 验证规格限制
+            if (!isNaN(lowerLimit) && !isNaN(upperLimit)) {
+                if (lowerLimit >= upperLimit) {
+                    alert('规格下限必须小于规格上限');
+                    return;
+                }
+                specLimits.lower = lowerLimit;
+                specLimits.upper = upperLimit;
+                specLimits.target = null;
+            } else {
+                // 如果没有输入完整的规格限制，提示用户
+                if (!isNaN(lowerLimit) || !isNaN(upperLimit)) {
+                    if (!confirm('未输入完整的规格限制，是否继续分析？\n(分析结果将不包含P/T比率等规格相关指标)')) {
+                        return;
+                    }
+                }
+                specLimits.lower = null;
+                specLimits.upper = null;
+                specLimits.target = null;
+            }
+            
+            const m = parseInt(document.getElementById('operatorCount').value);
+            // 使用实际检测到的重复次数，而不是用户输入的值
+            const n = dataStructure.replicationCount;
+
+            console.log('用户输入的重复次数:', document.getElementById('replicationCount').value);
+            console.log('实际检测到的重复次数:', n);
+            
+            // 清空之前的图表
+            Object.values(charts).forEach(chart => {
+                if (chart) chart.destroy();
+            });
+            charts = {};
+            
+            // 重新初始化图表
+            initializeCharts();
+            
+            // 为每个选中的检测项目执行GRR分析
+            const allResults = {};
+            const allStats = {};
+            
+            selectedFeatures.forEach(feature => {
+                const result = calculateGRR(feature, m, n);
+                const stats = calculateStatistics(feature, m, n);
+                
+                allResults[feature] = result;
+                allStats[feature] = stats;
+            });
+            
+            // 更新显示结果
+            updateGRRResults(allResults);
+            updateStatistics(allStats);
+            updateSummary(allResults);
+            
+            // 更新图表
+            updateCharts(selectedFeatures[0], allResults[selectedFeatures[0]], allStats[selectedFeatures[0]]);
+            
+            // 更新规格分析
+            updateSpecAnalysis(allResults, allStats);
+        }
+        
+        // 计算GRR
+        function calculateGRR(feature, m, n) {
+            // 获取该特征的所有数据
+            const featureData = parsedData.map(row => ({
+                block: row.block,
+                part: row.part,
+                value: row[feature]
+            }));
+
+            console.log('=== 开始GRR计算 ===');
+            console.log('特征:', feature);
+            console.log('操作员数(m):', m);
+            console.log('重复次数(n):', n);
+            console.log('原始数据:', featureData);
+
+            // 计算基本统计量
+            const values = featureData.map(d => d.value);
+            const mean = values.reduce((a, b) => a + b, 0) / values.length;
+
+            // 获取所有唯一的零件编号
+            const uniqueParts = [...new Set(featureData.map(d => d.part))].sort((a, b) => a - b);
+            const totalParts = uniqueParts.length;
+
+            console.log('唯一零件数:', uniqueParts.length);
+            console.log('零件编号:', uniqueParts);
+
+            // 计算重复性 (EV)
+            const partMeans = {};
+            const partRanges = {};
+            const partStdDevs = {};
+
+            // 检测是否使用标准差法（当n=1时）
+            const useStdDevMethod = n === 1;
+
+            if (useStdDevMethod) {
+                console.log('使用标准差法计算EV（因为重复次数n=1）');
+            }
+
+            // 按零件分组计算
+            for (let part of uniqueParts) {
+                const partData = featureData.filter(d => d.part === part);
+
+                // 计算该零件所有测量的平均值
+                const partValues = partData.map(d => d.value);
+                partMeans[part] = partValues.reduce((a, b) => a + b, 0) / partValues.length;
+
+                // 计算该零件在不同操作员间测量的标准差
+                const partMean = partMeans[part];
+                const sumSquaredDiff = partValues.reduce((sum, val) => sum + Math.pow(val - partMean, 2), 0);
+                const partVariance = sumSquaredDiff / partValues.length;
+                partStdDevs[part] = Math.sqrt(partVariance);
+
+                console.log(`零件${part}: 零件数据=${partData.map(d => d.value).join(',')}, 均值=${partMeans[part].toFixed(4)}, 标准差=${partStdDevs[part].toFixed(6)}`);
+            }
+
+            let EV = 0;
+
+            if (useStdDevMethod) {
+                // 使用标准差法计算EV
+                // EV = 所有零件标准差的平均值
+                const stdDevValues = Object.values(partStdDevs);
+                const avgStdDev = stdDevValues.reduce((a, b) => a + b, 0) / stdDevValues.length;
+
+                // 调整系数：考虑样本量
+                // 使用c4因子将样本标准差转换为总体标准差
+                const c4Factor = 0.973; // 对于大样本近似值
+                EV = avgStdDev / c4Factor;
+
+                console.log('所有零件的标准差:', stdDevValues.map(v => v.toFixed(6)));
+                console.log('平均标准差:', avgStdDev.toFixed(6));
+                console.log('c4调整因子:', c4Factor);
+                console.log('EV (标准差法) = 平均标准差 / c4 =', EV.toFixed(6));
+            } else {
+                // 使用极差法计算EV
+                const partRanges = {};
+
+                for (let part of uniqueParts) {
+                    const partData = featureData.filter(d => d.part === part);
+                    const operatorRanges = [];
+                    const blocks = [...new Set(partData.map(d => d.block))].sort((a, b) => a - b);
+
+                    for (let block of blocks) {
+                        const blockValues = partData
+                            .filter(d => d.block === block)
+                            .map(d => d.value);
+
+                        if (blockValues.length >= 2) {
+                            const max = Math.max(...blockValues);
+                            const min = Math.min(...blockValues);
+                            operatorRanges.push(max - min);
+                        }
+                    }
+
+                    partRanges[part] = operatorRanges.length > 0 ?
+                        operatorRanges.reduce((a, b) => a + b, 0) / operatorRanges.length : 0;
+                }
+
+                const RbarValues = Object.values(partRanges);
+                const Rbar = RbarValues.reduce((a, b) => a + b, 0) / totalParts;
+                const d2 = getD2Value(n);
+                EV = Rbar / d2;
+
+                console.log('所有零件的极差:', RbarValues);
+                console.log('平均极差(Rbar):', Rbar);
+                console.log('d2值:', d2);
+                console.log('EV (极差法) = Rbar / d2 =', EV.toFixed(6));
+            }
+
+            // 计算再现性 (AV) - 操作员间变异
+            const operatorMeans = [];
+            const blocks = [...new Set(featureData.map(d => d.block))].sort((a, b) => a - b);
+
+            for (let block of blocks) {
+                const blockValues = featureData
+                    .filter(d => d.block === block)
+                    .map(d => d.value);
+
+                if (blockValues.length > 0) {
+                    const mean = blockValues.reduce((a, b) => a + b, 0) / blockValues.length;
+                    operatorMeans.push(mean);
+                    console.log(`操作员${block}: 均值=${mean}`);
+                }
+            }
+
+            const Xdiff = operatorMeans.length > 0 ?
+                Math.max(...operatorMeans) - Math.min(...operatorMeans) : 0;
+
+            console.log('操作员均值:', operatorMeans);
+            console.log('Xdiff (操作员均值极差):', Xdiff);
+
+            const d2star = getD2StarValue(blocks.length);
+
+            let AV = 0;
+            if (useStdDevMethod) {
+                // 标准差法：AV = Xdiff / d2*
+                AV = Xdiff / d2star;
+                console.log('AV (标准差法) = Xdiff / d2* =', AV.toFixed(6));
+            } else {
+                // 极差法：AV = sqrt((Xdiff/d2*)² - EV²/(parts*n))
+                const AVValue = Math.pow(Xdiff / d2star, 2) - Math.pow(EV, 2) / (totalParts * n);
+                AV = AVValue > 0 ? Math.sqrt(AVValue) : 0;
+                console.log('d2*值:', d2star);
+                console.log('AV (极差法) = sqrt((Xdiff/d2*)² - EV²/(parts*n)) =', AV.toFixed(6));
+            }
+
+            // 计算GRR
+            const GRR = Math.sqrt(EV * EV + AV * AV);
+            console.log('GRR = sqrt(EV² + AV²) =', GRR);
+
+            // 计算零件间变异 (PV)
+            const partMeanValues = Object.values(partMeans);
+            const Rp = Math.max(...partMeanValues) - Math.min(...partMeanValues);
+            const d2part = getD2Value(totalParts);
+            const PV = Rp / d2part;
+
+            console.log('零件均值:', partMeanValues);
+            console.log('Rp (零件均值极差):', Rp);
+            console.log('d2part (零件数):', d2part);
+            console.log('PV = Rp / d2part =', PV);
+
+            // 计算总变异 (TV)
+            const TV = Math.sqrt(GRR * GRR + PV * PV);
+            console.log('TV = sqrt(GRR² + PV²) =', TV);
+            console.log('=== GRR计算结束 ===\n');
+            
+            // 计算P/T比率和相关指标
+            let PTRatio = null;
+            let CP = null;
+            let CPK = null;
+            
+            if (specLimits.lower !== null && specLimits.upper !== null) {
+                const specRange = specLimits.upper - specLimits.lower;
+                PTRatio = (5.15 * GRR) / specRange * 100;  // P/T比率 (%)
+                
+                // 计算过程能力指数
+                const processStdDev = PV / 1.128; // 过程标准差
+                if (processStdDev > 0) {
+                    const processMean = values.reduce((a, b) => a + b, 0) / values.length;
+                    CP = specRange / (6 * processStdDev);
+                    
+                    const cpu = (specLimits.upper - processMean) / (3 * processStdDev);
+                    const cpl = (processMean - specLimits.lower) / (3 * processStdDev);
+                    CPK = Math.min(cpu, cpl);
+                }
+            }
+            
+            // 计算NDC（使用正确的公式）
+            const NDC = Math.max(1, Math.round(1.41 * (PV / GRR)));
+
+            // GRR% - 测量系统变异占总变异的百分比（与规格上下限无关）
+            const grrPercent = (GRR / TV) * 100;
+
+            return {
+                feature,
+                EV: EV || 0,
+                AV: AV > 0 ? AV : 0,
+                GRR: GRR || 0,
+                PV: PV || 0,
+                TV: TV || 0,
+                GRRPercent: grrPercent || 0,
+                NDC: NDC || 0,
+                PTRatio: PTRatio,
+                CP: CP,
+                CPK: CPK,
+                status: getGRRStatus(grrPercent),
+                ndcStatus: getNDCStatus(NDC),
+                ptStatus: getPTStatus(PTRatio),
+                cpStatus: getCPStatus(CPK)
+            };
+        }
+        
+        // 计算统计指标
+        function calculateStatistics(feature, m, n) {
+            const featureData = parsedData.map(row => ({
+                block: row.block,
+                part: row.part,
+                value: row[feature]
+            }));
+
+            // 基本统计
+            const values = featureData.map(d => d.value);
+            const sorted = [...values].sort((a, b) => a - b);
+            const mean = values.reduce((a, b) => a + b, 0) / values.length;
+            const median = sorted[Math.floor(sorted.length / 2)];
+            const min = Math.min(...values);
+            const max = Math.max(...values);
+            const range = max - min;
+
+            // 标准差
+            const variance = values.reduce((sq, n) => sq + Math.pow(n - mean, 2), 0) / values.length;
+            const stdDev = Math.sqrt(variance);
+
+            // 计算残差
+            const partMeans = {};
+            const uniqueParts = [...new Set(featureData.map(d => d.part))];
+
+            for (let part of uniqueParts) {
+                const partValues = featureData
+                    .filter(d => d.part === part)
+                    .map(d => d.value);
+                partMeans[part] = partValues.reduce((a, b) => a + b, 0) / partValues.length;
+            }
+
+            // 计算每个测量值的残差
+            const residuals = [];
+            for (let i = 0; i < featureData.length; i++) {
+                const part = parsedData[i].part;
+                const residual = featureData[i].value - partMeans[part];
+                residuals.push(residual);
+            }
+
+            const residualMean = residuals.reduce((a, b) => a + b, 0) / residuals.length;
+            const residualVariance = residuals.reduce((sq, n) => sq + Math.pow(n - residualMean, 2), 0) / residuals.length;
+            const residualStdDev = Math.sqrt(residualVariance);
+
+            return {
+                feature,
+                mean: mean || 0,
+                median: median || 0,
+                stdDev: stdDev || 0,
+                range: range || 0,
+                min: min || 0,
+                max: max || 0,
+                residualMean: residualMean || 0,
+                residualStdDev: residualStdDev || 0
+            };
+        }
+        
+        // 获取d2值（用于EV计算）
+        function getD2Value(n) {
+            const d2Table = {
+                2: 1.128,
+                3: 1.693,
+                4: 2.059,
+                5: 2.326,
+                6: 2.534,
+                7: 2.704,
+                8: 2.847,
+                9: 2.970,
+                10: 3.078
+            };
+            return d2Table[n] || 1.128;
+        }
+        
+        // 获取d2*值（用于AV计算）
+        function getD2StarValue(m) {
+            const d2StarTable = {
+                2: 1.414,
+                3: 1.912,
+                4: 2.239,
+                5: 2.481,
+                6: 2.672,
+                7: 2.830,
+                8: 2.963,
+                9: 3.078,
+                10: 3.179
+            };
+            return d2StarTable[m] || 1.414;
+        }
+        
+        // 获取GRR状态
+        function getGRRStatus(grrPercent) {
+            if (grrPercent <= 10) return '优秀';
+            if (grrPercent <= 30) return '可接受';
+            return '不可接受';
+        }
+        
+        // 获取NDC状态
+        function getNDCStatus(ndc) {
+            if (ndc >= 5) return '优秀';
+            if (ndc >= 3) return '可接受';
+            return '不可接受';
+        }
+        
+        // 获取P/T比率状态
+        function getPTStatus(ptRatio) {
+            if (ptRatio === null) return '';
+            if (ptRatio <= 10) return '优秀';
+            if (ptRatio <= 30) return '可接受';
+            return '不可接受';
+        }
+        
+        // 获取过程能力状态
+        function getCPStatus(cpk) {
+            if (cpk === null) return '';
+            if (cpk >= 1.33) return '优秀';
+            if (cpk >= 1.0) return '可接受';
+            return '不可接受';
+        }
+        
+        // 更新GRR结果表格
+        function updateGRRResults(results) {
+            const tableBody = document.getElementById('grrTableBody');
+            const grrAssessment = document.getElementById('grrAssessment');
+            const ndcAssessment = document.getElementById('ndcAssessment');
+            
+            // 清空表格
+            tableBody.innerHTML = '';
+            
+            if (Object.keys(results).length === 0) {
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 12;
+                cell.className = 'text-center text-muted';
+                cell.textContent = '暂无分析结果';
+                row.appendChild(cell);
+                tableBody.appendChild(row);
+                return;
+            }
+            
+            // 填充数据
+            Object.values(results).forEach(result => {
+                const row = document.createElement('tr');
+                
+                // 获取状态颜色
+                const grrStatusColor = result.status === '优秀' ? 'success' : 
+                                    result.status === '可接受' ? 'warning' : 'danger';
+                const ndcStatusColor = result.ndcStatus === '优秀' ? 'success' : 
+                                     result.ndcStatus === '可接受' ? 'warning' : 'danger';
+                
+                const ptStatusColor = result.ptStatus === '优秀' ? 'success' : 
+                                     result.ptStatus === '可接受' ? 'warning' : 
+                                     result.ptStatus === '' ? 'secondary' : 'danger';
+                
+                const cpStatusColor = result.cpStatus === '优秀' ? 'success' : 
+                                     result.cpStatus === '可接受' ? 'warning' : 
+                                     result.cpStatus === '' ? 'secondary' : 'danger';
+                
+                row.innerHTML = `
+                    <td><strong>${result.feature}</strong></td>
+                    <td>${result.EV.toFixed(6)}</td>
+                    <td>${result.AV.toFixed(6)}</td>
+                    <td>${result.GRR.toFixed(6)}</td>
+                    <td>${result.PV.toFixed(6)}</td>
+                    <td>${result.TV.toFixed(6)}</td>
+                    <td><strong>${result.GRRPercent.toFixed(2)}%</strong></td>
+                    <td>${result.NDC}</td>
+                    <td>${result.PTRatio !== null ? result.PTRatio.toFixed(2) + '%' : 'N/A'}</td>
+                    <td>${result.CP !== null ? result.CP.toFixed(3) : 'N/A'}</td>
+                    <td>${result.CPK !== null ? result.CPK.toFixed(3) : 'N/A'}</td>
+                    <td>
+                        <div class="mb-1">
+                            <span class="badge result-badge bg-${grrStatusColor} me-1">GRR: ${result.status}</span>
+                            <span class="badge result-badge bg-${ndcStatusColor}">NDC: ${result.ndcStatus}</span>
+                        </div>
+                        ${result.PTRatio !== null ? `<span class="badge result-badge bg-${ptStatusColor} me-1">P/T: ${result.ptStatus}</span>` : ''}
+                        ${result.CPK !== null ? `<span class="badge result-badge bg-${cpStatusColor}">Cpk: ${result.cpStatus}</span>` : ''}
+                    </td>
+                `;
+                
+                tableBody.appendChild(row);
+            });
+            
+            // 更新评估结果
+            const firstResult = Object.values(results)[0];
+            grrAssessment.innerHTML = `
+                <div class="d-flex align-items-center mb-2">
+                    <div class="me-3">
+                        <span class="badge bg-${firstResult.status === '优秀' ? 'success' :
+                            firstResult.status === '可接受' ? 'warning' : 'danger'} fs-6">
+                            ${firstResult.GRRPercent.toFixed(2)}%
+                        </span>
+                    </div>
+                    <div>
+                        <h5 class="mb-0">${firstResult.status}</h5>
+                        <small class="text-muted">测量系统变异占比</small>
+                    </div>
+                </div>
+                <div class="mt-3">
+                    <small class="d-block mb-1"><strong>评估标准:</strong></small>
+                    <small class="d-block mb-1">≤ 10%: 优秀</small>
+                    <small class="d-block mb-1">≤ 30%: 可接受</small>
+                    <small class="d-block">> 30%: 不可接受</small>
+                </div>
+            `;
+            
+            ndcAssessment.innerHTML = `
+                <div class="d-flex align-items-center mb-2">
+                    <div class="me-3">
+                        <span class="badge bg-${firstResult.ndcStatus === '优秀' ? 'success' : 
+                            firstResult.ndcStatus === '可接受' ? 'warning' : 'danger'} fs-6">
+                            ${firstResult.NDC.toFixed(2)}
+                        </span>
+                    </div>
+                    <div>
+                        <h5 class="mb-0">${firstResult.ndcStatus}</h5>
+                        <small class="text-muted">NDC值</small>
+                    </div>
+                </div>
+                <div class="mt-3">
+                    <small class="d-block mb-1"><strong>评估标准:</strong></small>
+                    <small class="d-block mb-1">≥ 5: 优秀</small>
+                    <small class="d-block mb-1">≥ 3: 可接受</small>
+                    <small class="d-block">＜ 3: 不可接受</small>
+                </div>
+            `;
+        }
+        
+        // 更新统计指标表格
+        function updateStatistics(stats) {
+            const tableBody = document.getElementById('statsTableBody');
+            tableBody.innerHTML = '';
+            
+            Object.values(stats).forEach(stat => {
+                const row = document.createElement('tr');
+                row.innerHTML = `
+                    <td><strong>${stat.feature}</strong></td>
+                    <td>${stat.mean.toFixed(6)}</td>
+                    <td>${stat.median.toFixed(6)}</td>
+                    <td>${stat.stdDev.toFixed(6)}</td>
+                    <td>${stat.range.toFixed(6)}</td>
+                    <td>${stat.min.toFixed(6)}</td>
+                    <td>${stat.max.toFixed(6)}</td>
+                    <td>${stat.residualMean.toFixed(6)}</td>
+                    <td>${stat.residualStdDev.toFixed(6)}</td>
+                `;
+                tableBody.appendChild(row);
+            });
+        }
+        
+        // 更新摘要
+        function updateSummary(results) {
+            const firstResult = Object.values(results)[0];
+
+            // 更新GRR百分比和进度条
+            const grrPercent = document.getElementById('grrPercent');
+            const grrProgress = document.getElementById('grrProgress');
+
+            grrPercent.textContent = `${firstResult.GRRPercent.toFixed(2)}%`;
+
+            let progressWidth = firstResult.GRRPercent;
+            if (progressWidth > 100) progressWidth = 100;
+
+            grrProgress.style.width = `${progressWidth}%`;
+
+            // 设置进度条颜色
+            if (firstResult.GRRPercent <= 10) {
+                grrProgress.className = 'progress-bar bg-success';
+            } else if (firstResult.GRRPercent <= 30) {
+                grrProgress.className = 'progress-bar bg-warning';
+            } else {
+                grrProgress.className = 'progress-bar bg-danger';
+            }
+
+            // 更新P/T比率和进度条
+            const ptPercent = document.getElementById('ptPercent');
+            const ptProgress = document.getElementById('ptProgress');
+
+            if (firstResult.PTRatio !== null) {
+                ptPercent.textContent = `${firstResult.PTRatio.toFixed(2)}%`;
+
+                let ptProgressWidth = firstResult.PTRatio;
+                if (ptProgressWidth > 100) ptProgressWidth = 100;
+
+                ptProgress.style.width = `${ptProgressWidth}%`;
+
+                // 设置P/T进度条颜色
+                if (firstResult.PTRatio <= 10) {
+                    ptProgress.className = 'progress-bar bg-success';
+                } else if (firstResult.PTRatio <= 30) {
+                    ptProgress.className = 'progress-bar bg-warning';
+                } else {
+                    ptProgress.className = 'progress-bar bg-danger';
+                }
+            } else {
+                ptPercent.textContent = 'N/A';
+                ptProgress.style.width = '0%';
+                ptProgress.className = 'progress-bar bg-secondary';
+            }
+
+            // 更新NDC值和状态
+            const ndcValue = document.getElementById('ndcValue');
+            const ndcStatus = document.getElementById('ndcStatus');
+
+            ndcValue.textContent = firstResult.NDC.toFixed(2);
+
+            let ndcBadgeClass = 'bg-secondary';
+            if (firstResult.NDC >= 5) {
+                ndcBadgeClass = 'bg-success';
+            } else if (firstResult.NDC >= 3) {
+                ndcBadgeClass = 'bg-warning';
+            } else {
+                ndcBadgeClass = 'bg-danger';
+            }
+
+            ndcStatus.innerHTML = `<span class="badge ${ndcBadgeClass}">${firstResult.ndcStatus}</span>`;
+        }
+        
+        // 初始化图表
+        function initializeCharts() {
+            try {
+                // 创建GRR贡献度分析图表
+                const grrCtx = document.getElementById('grrChart');
+                if (grrCtx && Chart) {
+                    // 先销毁已存在的图表
+                    if (charts.grrChart) {
+                        charts.grrChart.destroy();
+                    }
+                    
+                    charts.grrChart = new Chart(grrCtx.getContext('2d'), {
+                        type: 'doughnut',
+                        data: {
+                            labels: ['EV（重复性）', 'AV（再现性）', 'PV（零件间变异）'],
+                            datasets: [{
+                                data: [0, 0, 0],
+                                backgroundColor: ['#FF6384', '#36A2EB', '#FFCE56'],
+                                hoverBackgroundColor: ['#FF6384', '#36A2EB', '#FFCE56'],
+                                borderWidth: 2,
+                                borderColor: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--bg-primary').trim()
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                                plugins: {
+                                    legend: {
+                                        position: 'bottom',
+                                        labels: {
+                                            color: getComputedStyle(document.documentElement)
+                                                .getPropertyValue('--text-primary').trim(),
+                                            padding: 20,
+                                            font: {
+                                                size: 12
+                                            }
+                                        }
+                                    },
+                                    tooltips: {
+                                        callbacks: {
+                                            label: function(context) {
+                                                const label = context.label || '';
+                                                const value = context.parsed || 0;
+                                                const total = context.dataset.data.reduce((a, b) => a + b, 0);
+                                                const percentage = total > 0 ? ((value / total) * 100).toFixed(1) : 0;
+                                                return `${label}: ${value.toFixed(4)} (${percentage}%)`;
+                                            }
+                                        }
+                                    }
+                                }
+                        }
+                    });
+                }
+            } catch (error) {
+                console.error('初始化GRR图表时出错:', error);
+            }
+        }
+        
+        // 更新图表
+        function updateCharts(feature, result, stats) {
+            try {
+                // 确保图表已初始化
+                if (!charts.grrChart && Chart) {
+                    const grrCtx = document.getElementById('grrChart');
+                    if (grrCtx) {
+                        charts.grrChart = new Chart(grrCtx.getContext('2d'), {
+                            type: 'doughnut',
+                            data: {
+                                labels: ['EV（重复性）', 'AV（再现性）', 'PV（零件间变异）'],
+                                datasets: [{
+                                    data: [0, 0, 0],
+                                    backgroundColor: ['#FF6384', '#36A2EB', '#FFCE56'],
+                                    hoverBackgroundColor: ['#FF6384', '#36A2EB', '#FFCE56'],
+                                    borderWidth: 2,
+                                    borderColor: getComputedStyle(document.documentElement)
+                                        .getPropertyValue('--bg-primary').trim()
+                                }]
+                            },
+                            options: {
+                                responsive: true,
+                                maintainAspectRatio: false,
+                                plugins: {
+                                    legend: {
+                                        position: 'bottom',
+                                        labels: {
+                                            color: function(context) {
+                                                return getComputedStyle(document.documentElement)
+                                                    .getPropertyValue('--text-primary').trim();
+                                            },
+                                            padding: 20,
+                                            font: {
+                                                size: 12
+                                            }
+                                        }
+                                    },
+                                    tooltips: {
+                                        callbacks: {
+                                            label: function(context) {
+                                                const label = context.label || '';
+                                                const value = context.parsed || 0;
+                                                const total = context.dataset.data.reduce((a, b) => a + b, 0);
+                                                const percentage = total > 0 ? ((value / total) * 100).toFixed(1) : 0;
+                                                return `${label}: ${value.toFixed(4)} (${percentage}%)`;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+                
+                // 更新GRR贡献度图表
+                if (charts.grrChart && result) {
+                    // 确保数据不为空且为有效数字
+                    const evValue = parseFloat(result.EV) || 0;
+                    const avValue = parseFloat(result.AV) || 0;
+                    const pvValue = parseFloat(result.PV) || 0;
+                    
+                    charts.grrChart.data.datasets[0].data = [evValue, avValue, pvValue];
+                    charts.grrChart.update('active');
+                    
+                    console.log('GRR图表已更新:', {
+                        EV: evValue,
+                        AV: avValue,
+                        PV: pvValue
+                    });
+                } else {
+                    console.warn('GRR图表或结果数据无效');
+                }
+            } catch (error) {
+                console.error('更新GRR图表时出错:', error);
+            }
+            
+            // 创建平均值控制图
+            const meanCtx = document.getElementById('meanChart').getContext('2d');
+            if (charts.meanChart) charts.meanChart.destroy();
+            
+            // 计算每个零件的平均值
+            const partMeans = [];
+            for (let part = 1; part <= 10; part++) {
+                const partValues = parsedData
+                    .filter(row => row.part === part)
+                    .map(row => row[feature]);
+                partMeans.push(partValues.reduce((a, b) => a + b, 0) / partValues.length);
+            }
+            
+            charts.meanChart = new Chart(meanCtx, {
+                type: 'line',
+                data: {
+                    labels: Array.from({length: 10}, (_, i) => `零件 ${i+1}`),
+                    datasets: [{
+                        label: '零件平均值',
+                        data: partMeans,
+                        borderColor: '#0d6efd',
+                        backgroundColor: 'rgba(13, 110, 253, 0.1)',
+                        fill: true,
+                        tension: 0.1
+                    }, {
+                        label: '总平均值',
+                        data: Array(10).fill(stats.mean),
+                        borderColor: '#dc3545',
+                        borderDash: [5, 5],
+                        fill: false
+                    }]
+                },
+                options: {
+                    responsive: true,
+                        plugins: {
+                            legend: {
+                                position: 'bottom',
+                                labels: {
+                                    color: getComputedStyle(document.documentElement)
+                                        .getPropertyValue('--text-primary').trim()
+                                }
+                            }
+                        },
+                    scales: {
+                        y: {
+                            beginAtZero: false,
+                            ticks: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--text-primary').trim()
+                            },
+                            grid: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--border-color').trim()
+                            }
+                        },
+                        x: {
+                            ticks: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--text-primary').trim()
+                            },
+                            grid: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--border-color').trim()
+                            }
+                        }
+                    }
+                }
+            });
+            
+            // 创建极差控制图
+            const rangeCtx = document.getElementById('rangeChart').getContext('2d');
+            if (charts.rangeChart) charts.rangeChart.destroy();
+            
+            // 计算每个操作员对每个零件的极差
+            const m = parseInt(document.getElementById('operatorCount').value);
+            // 使用实际检测到的重复次数，而不是用户输入的值
+            const n = dataStructure.replicationCount;
+
+            console.log('用户输入的重复次数:', document.getElementById('replicationCount').value);
+            console.log('实际检测到的重复次数:', n);
+            const partRanges = [];
+            
+            for (let part = 1; part <= 10; part++) {
+                const operatorRanges = [];
+                for (let op = 0; op < m; op++) {
+                    const operatorValues = [];
+                    for (let rep = 0; rep < n; rep++) {
+                        const index = op * (10 * n) + (part - 1) * n + rep;
+                        if (index < parsedData.length) {
+                            operatorValues.push(parsedData[index][feature]);
+                        }
+                    }
+                    if (operatorValues.length > 0) {
+                        operatorRanges.push(Math.max(...operatorValues) - Math.min(...operatorValues));
+                    }
+                }
+                partRanges.push(operatorRanges.reduce((a, b) => a + b, 0) / operatorRanges.length);
+            }
+            
+            charts.rangeChart = new Chart(rangeCtx, {
+                type: 'bar',
+                data: {
+                    labels: Array.from({length: 10}, (_, i) => `零件 ${i+1}`),
+                    datasets: [{
+                        label: '平均极差',
+                        data: partRanges,
+                        backgroundColor: '#20c997',
+                        borderColor: '#198754',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                        plugins: {
+                            legend: {
+                                position: 'bottom',
+                                labels: {
+                                    color: getComputedStyle(document.documentElement)
+                                        .getPropertyValue('--text-primary').trim()
+                                }
+                            }
+                        },
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            ticks: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--text-primary').trim()
+                            },
+                            grid: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--border-color').trim()
+                            }
+                        },
+                        x: {
+                            ticks: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--text-primary').trim()
+                            },
+                            grid: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--border-color').trim()
+                            }
+                        }
+                    }
+                }
+            });
+            
+            // 创建残差分布图
+            const residualCtx = document.getElementById('residualChart').getContext('2d');
+            if (charts.residualChart) charts.residualChart.destroy();
+            
+            // 计算残差
+            const residuals = [];
+            for (let i = 0; i < parsedData.length; i++) {
+                const part = parsedData[i].part;
+                const partValues = parsedData
+                    .filter(row => row.part === part)
+                    .map(row => row[feature]);
+                const partMean = partValues.reduce((a, b) => a + b, 0) / partValues.length;
+                residuals.push(parsedData[i][feature] - partMean);
+            }
+            
+            // 创建直方图数据
+            const histData = createHistogramData(residuals, 10);
+            
+            charts.residualChart = new Chart(residualCtx, {
+                type: 'bar',
+                data: {
+                    labels: histData.bins,
+                    datasets: [{
+                        label: '残差频率',
+                        data: histData.frequencies,
+                        backgroundColor: '#6f42c1',
+                        borderColor: '#5a32a3',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                        plugins: {
+                            legend: {
+                                position: 'bottom',
+                                labels: {
+                                    color: getComputedStyle(document.documentElement)
+                                        .getPropertyValue('--text-primary').trim()
+                                }
+                            }
+                        },
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            ticks: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--text-primary').trim()
+                            },
+                            grid: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--border-color').trim()
+                            }
+                        },
+                        x: {
+                            ticks: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--text-primary').trim()
+                            },
+                            grid: {
+                                color: getComputedStyle(document.documentElement)
+                                    .getPropertyValue('--border-color').trim()
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        
+        // 创建直方图数据
+        function createHistogramData(data, binCount) {
+            const min = Math.min(...data);
+            const max = Math.max(...data);
+            const binWidth = (max - min) / binCount;
+            
+            const bins = [];
+            const frequencies = Array(binCount).fill(0);
+            
+            for (let i = 0; i < binCount; i++) {
+                const binStart = min + i * binWidth;
+                const binEnd = binStart + binWidth;
+                bins.push(`${binStart.toFixed(2)} - ${binEnd.toFixed(2)}`);
+            }
+            
+            data.forEach(value => {
+                const binIndex = Math.min(
+                    Math.floor((value - min) / binWidth),
+                    binCount - 1
+                );
+                frequencies[binIndex]++;
+            });
+            
+            return { bins, frequencies };
+        }
+        
+        // 更新规格分析
+        function updateSpecAnalysis(results, stats) {
+            const tableBody = document.getElementById('specTableBody');
+            const capabilityAnalysis = document.getElementById('capabilityAnalysis');
+            const conformityAnalysis = document.getElementById('conformityAnalysis');
+            
+            // 清空表格
+            tableBody.innerHTML = '';
+            
+            if (Object.keys(results).length === 0 || specLimits.lower === null || specLimits.upper === null) {
+                const row = document.createElement('tr');
+                const cell = document.createElement('td');
+                cell.colSpan = 10;
+                cell.className = 'text-center text-muted';
+                cell.textContent = '暂无规格分析结果（需要输入规格上下限）';
+                row.appendChild(cell);
+                tableBody.appendChild(row);
+                
+                capabilityAnalysis.innerHTML = '<p class="text-muted">请先输入规格限制并执行分析</p>';
+                conformityAnalysis.innerHTML = '<p class="text-muted">请先输入规格限制并执行分析</p>';
+                return;
+            }
+            
+            // 填充数据
+            Object.values(results).forEach(result => {
+                const stat = stats[result.feature];
+                const row = document.createElement('tr');
+                
+                // 计算偏移度
+                const processMean = stat.mean;
+                const specCenter = (specLimits.lower + specLimits.upper) / 2;
+                const shift = Math.abs(processMean - specCenter);
+                const shiftPercent = (shift / ((specLimits.upper - specLimits.lower) / 2)) * 100;
+                
+                // 预估符合率（基于Cpk）
+                const conformityRate = result.CPK !== null ? Math.min(99.9, Math.max(0, (1 - (1 - result.CPK/1.33) * 0.5) * 100)) : null;
+                
+                row.innerHTML = `
+                    <td><strong>${result.feature}</strong></td>
+                    <td>${specLimits.lower.toFixed(3)}</td>
+                    <td>${specLimits.upper.toFixed(3)}</td>
+                    <td>${specLimits.target !== null ? specLimits.target.toFixed(3) : 'N/A'}</td>
+                    <td>${processMean.toFixed(3)}</td>
+                    <td>${result.CP !== null ? result.CP.toFixed(3) : 'N/A'}</td>
+                    <td>${result.CPK !== null ? result.CPK.toFixed(3) : 'N/A'}</td>
+                    <td>${result.PTRatio !== null ? result.PTRatio.toFixed(2) + '%' : 'N/A'}</td>
+                    <td>${shiftPercent.toFixed(2)}%</td>
+                    <td>${conformityRate !== null ? conformityRate.toFixed(1) + '%' : 'N/A'}</td>
+                `;
+                
+                tableBody.appendChild(row);
+            });
+            
+            // 更新能力分析
+            const firstResult = Object.values(results)[0];
+            capabilityAnalysis.innerHTML = `
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between mb-2">
+                        <span>Cp值</span>
+                        <span><strong>${firstResult.CP !== null ? firstResult.CP.toFixed(3) : 'N/A'}</strong></span>
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between mb-2">
+                        <span>Cpk值</span>
+                        <span><strong>${firstResult.CPK !== null ? firstResult.CPK.toFixed(3) : 'N/A'}</strong></span>
+                    </div>
+                </div>
+                <div class="mt-3">
+                    <small class="d-block mb-1"><strong>能力评估标准:</strong></small>
+                    <small class="d-block mb-1">Cpk ≥ 1.33: 能力充分</small>
+                    <small class="d-block mb-1">1.0 ≤ Cpk < 1.33: 能力尚可</small>
+                    <small class="d-block">Cpk < 1.0: 能力不足</small>
+                </div>
+            `;
+
+            // 计算预估符合率（用于符合性分析）
+            const conformityRate = firstResult.CPK !== null ? Math.min(99.9, Math.max(0, (1 - (1 - firstResult.CPK/1.33) * 0.5) * 100)) : null;
+
+            // 更新符合性分析
+            conformityAnalysis.innerHTML = `
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between mb-2">
+                        <span>P/T比率</span>
+                        <span><strong>${firstResult.PTRatio !== null ? firstResult.PTRatio.toFixed(2) + '%' : 'N/A'}</strong></span>
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between mb-2">
+                        <span>预估符合率</span>
+                        <span><strong>${conformityRate !== null ? conformityRate.toFixed(1) + '%' : 'N/A'}</strong></span>
+                    </div>
+                </div>
+                <div class="mt-3">
+                    <small class="d-block mb-1"><strong>P/T评估标准:</strong></small>
+                    <small class="d-block mb-1">≤ 10%: 测量系统优秀</small>
+                    <small class="d-block mb-1">≤ 30%: 测量系统可接受</small>
+                    <small class="d-block">> 30%: 需要改进测量系统</small>
+                </div>
+            `;
+        }
+        
+        // 重置数据
+        function resetData() {
+            rawData = [];
+            parsedData = [];
+            features = [];
+            currentFeature = '';
+            specLimits = {
+                lower: null,
+                upper: null,
+                target: null
+            };
+            
+            // 重置输入
+            document.getElementById('fileInput').value = '';
+            document.getElementById('featureSelect').innerHTML = '';
+            document.getElementById('lowerSpecLimit').value = '';
+            document.getElementById('upperSpecLimit').value = '';
+
+            
+            // 重置表格
+            document.getElementById('dataTableHeader').innerHTML = '';
+            document.getElementById('dataTableBody').innerHTML = `
+                <tr>
+                    <td colspan="15" class="text-center text-muted">请上传数据文件</td>
+                </tr>
+            `;
+            
+            // 重置结果
+            document.getElementById('grrTableBody').innerHTML = `
+                <tr>
+                    <td colspan="12" class="text-center text-muted">暂无分析结果</td>
+                </tr>
+            `;
+            
+            document.getElementById('statsTableBody').innerHTML = `
+                <tr>
+                    <td colspan="9" class="text-center text-muted">暂无分析结果</td>
+                </tr>
+            `;
+            
+            document.getElementById('specTableBody').innerHTML = `
+                <tr>
+                    <td colspan="10" class="text-center text-muted">暂无规格分析结果</td>
+                </tr>
+            `;
+            
+            document.getElementById('grrAssessment').innerHTML = `
+                <p class="text-muted">请先上传数据并执行分析</p>
+            `;
+            
+            document.getElementById('ndcAssessment').innerHTML = `
+                <p class="text-muted">请先上传数据并执行分析</p>
+            `;
+            
+            document.getElementById('capabilityAnalysis').innerHTML = '<p class="text-muted">请先输入规格限制并执行分析</p>';
+            document.getElementById('conformityAnalysis').innerHTML = '<p class="text-muted">请先输入规格限制并执行分析</p>';
+            
+            // 重置摘要
+            document.getElementById('grrPercent').textContent = '--';
+            document.getElementById('grrProgress').style.width = '0%';
+            document.getElementById('ptPercent').textContent = '--';
+            document.getElementById('ptProgress').style.width = '0%';
+            document.getElementById('ndcValue').textContent = '--';
+            document.getElementById('ndcStatus').innerHTML = `
+                <span class="badge bg-secondary">等待分析</span>
+            `;
+            
+            // 重置图表
+            Object.values(charts).forEach(chart => {
+                if (chart) chart.destroy();
+            });
+            charts = {};
+            initializeCharts();
+            
+            alert('数据已重置！');
+        }
+    </script>
+</body>
+</html>
