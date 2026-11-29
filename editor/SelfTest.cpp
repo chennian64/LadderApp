@@ -1,4 +1,5 @@
 #include "SelfTest.h"
+#include "StaticAnalysis.h"
 
 #include <QAbstractItemView>
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
@@ -7205,6 +7206,54 @@ int RunSelfTest(const QString& samplePath)
                         if (mlast.pages.size() != prevPages + 1 ||
                             mlast.pages.back().elements.size() != prevEls) {
                             fail("批 CQ: 复制画面未深拷贝页面与元素");
+                        }
+                    }
+
+                    // 批 CR：静态分析与代码度量（SA001-SA006 + StaticAnalysisDialog）
+                    {
+                        ladderapp::ProjectDoc sdoc;
+                        ladderapp::VarDecl gUsed; gUsed.name = "gUsed"; gUsed.type = "INT";
+                        ladderapp::VarDecl gUnused; gUnused.name = "gUnused"; gUnused.type = "BOOL";
+                        sdoc.globals = {gUsed, gUnused};
+                        ladderapp::PouDoc mainPou;
+                        mainPou.name = "Main";
+                        mainPou.kind = ladderapp::PouKind::Program;
+                        mainPou.language = ladderapp::PouLanguage::St;
+                        mainPou.text = "PROGRAM Main\nVAR\n  locUnused : INT;\nEND_VAR\ngUsed := gUsed + 1;\nEND_PROGRAM\n";
+                        ladderapp::PouDoc emptyPou;
+                        emptyPou.name = "EmptyPou";
+                        emptyPou.kind = ladderapp::PouKind::Program;
+                        emptyPou.language = ladderapp::PouLanguage::St;
+                        emptyPou.text = "PROGRAM EmptyPou\nVAR\nEND_VAR\nEND_PROGRAM\n";
+                        sdoc.pous = {mainPou, emptyPou};
+                        ladderapp::TaskConfig tk;
+                        tk.name = "MainTask";
+                        tk.pous = {"Main", "MissingPou"};
+                        sdoc.tasks = {tk};
+                        VarScope sscope;
+                        sscope.AddDeclared({QStringLiteral("gUsed"), QStringLiteral("gUnused"), QStringLiteral("locUnused")});
+                        const StaticReport rep = RunStaticAnalysis(sdoc, sscope);
+                        bool hasSA001 = false, hasSA002 = false, hasSA003 = false, hasSA004 = false, hasSA005 = false, falseUsed = false;
+                        for (const auto& f : rep.findings) {
+                            if (f.ruleId == QLatin1String("SA001") && f.target == QLatin1String("gUnused")) hasSA001 = true;
+                            if (f.ruleId == QLatin1String("SA001") && f.target == QLatin1String("gUsed")) falseUsed = true;
+                            if (f.ruleId == QLatin1String("SA002") && f.target == QLatin1String("locUnused")) hasSA002 = true;
+                            if (f.ruleId == QLatin1String("SA003") && f.target == QLatin1String("EmptyPou")) hasSA003 = true;
+                            if (f.ruleId == QLatin1String("SA004") && f.target == QLatin1String("EmptyPou")) hasSA004 = true;
+                            if (f.ruleId == QLatin1String("SA005") && f.message.contains(QStringLiteral("MissingPou"))) hasSA005 = true;
+                        }
+                        if (!hasSA001 || falseUsed || !hasSA002 || !hasSA003 || !hasSA004 || !hasSA005 ||
+                            rep.metrics.pouCount != 2 || rep.metrics.globalVarCount != 2) {
+                            fail("批 CR: RunStaticAnalysis 静态分析规则或工程度量结果不符预期");
+                        }
+                        StaticAnalysisDialog sdlg(rep);
+                        auto* sevBox = sdlg.findChild<QComboBox*>(QStringLiteral("staticSeverityFilter"));
+                        if (sdlg.VisibleFindingCount() != rep.findings.size() || sevBox == nullptr) {
+                            fail("批 CR: StaticAnalysisDialog 初始行数或筛选框异常");
+                        } else {
+                            sevBox->setCurrentIndex(1);   // 仅错误（SA005）
+                            if (sdlg.VisibleFindingCount() != 1)
+                                fail("批 CR: StaticAnalysisDialog 仅错误筛选结果数量不符");
                         }
                     }
                 }

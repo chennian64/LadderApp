@@ -90,6 +90,7 @@
 #include "RecipeDialog.h"
 #include "VisualizationDialog.h"
 #include "CrossRef.h"
+#include "StaticAnalysis.h"
 #include "EditorSettings.h"
 #include "AppLanguage.h"   // UI language (Options > General: preference persisted, restart-to-apply hint)
 #include "NetworkConfigDialog.h"
@@ -2003,6 +2004,8 @@ EditorWindow::EditorWindow()
                 "memory");
     SetMenuIcon(pouMenu->addAction(tr("交叉引用表…"), this, [this] { openCrossRef(); }),
                 "crossref");
+    SetMenuIcon(pouMenu->addAction(tr("静态分析与代码度量…"), this, &EditorWindow::openStaticAnalysis),
+                "diag");
     SetMenuIcon(pouMenu->addAction(tr("配置（CONFIGURATION）…"), this, &EditorWindow::openConfig),
                 "config");
 
@@ -4534,6 +4537,22 @@ void EditorWindow::refreshResourceTab()
 // ---- 交叉引用表 ----
 // 数据源是文档本身 + refreshStSupport 已经维护好的符号表（m_scope），所以这里
 // 一次编译都不做：图形语言的 POU 也照收（只是给不到行号）。
+void EditorWindow::openStaticAnalysis()
+{
+    syncEditorsToDoc();
+    if (!m_scopeReady) refreshStSupport();
+    auto runNow = [this]() -> StaticReport {
+        syncEditorsToDoc();
+        refreshStSupport();
+        return RunStaticAnalysis(m_doc, m_scope);
+    };
+    StaticAnalysisDialog dlg(RunStaticAnalysis(m_doc, m_scope), runNow, this);
+    connect(&dlg, &StaticAnalysisDialog::jumpToPou, this, [this](const QString& pou) {
+        openPouTab(pou);
+    });
+    dlg.exec();
+}
+
 void EditorWindow::openCrossRef(const QString& focusName)
 {
     syncEditorsToDoc();

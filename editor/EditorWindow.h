@@ -453,6 +453,7 @@ private:
     void showTrace();                                // 设备树"Trace" -> 设备管理器 Trace 页
     void showResourceUsage();                        // 设备树"资源使用表" -> 资源页签
     void openCrossRef(const QString& focusName = QString());  // 工程菜单"交叉引用表…"
+    void openStaticAnalysis();                                // 工程菜单"静态分析与代码度量…"
 
     // ---- 编辑菜单（作用于当前页签编辑器：文本走内建命令，LD 走 MainControl）----
     void editUndo();
