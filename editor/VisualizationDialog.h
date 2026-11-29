@@ -172,6 +172,10 @@ public:
     int Selected() const { return m_selected; }
     QSet<int> SelectedIndices() const;
     int ElementCount() const { return static_cast<int>(m_page.elements.size()); }
+    void setZoom(double zoom);
+    double Zoom() const { return m_zoom; }
+    void setSnapToGrid(bool snap);
+    bool SnapToGrid() const { return m_snapToGrid; }
 
     QSize sizeHint() const override;
 
@@ -179,6 +183,11 @@ signals:
     void elementSelected(int index);
     void elementMoved(int index, const QRect& rect);
     void elementsMoved(const QHash<int, QPoint>& positions);
+    void zoomChanged(double zoom);
+    void zOrderRequested(int action);
+    void groupRequested();
+    void ungroupRequested();
+    void toggleLockRequested();
     // live mode: a toggle button was clicked; nextValue = inverted current value
     void buttonClicked(const QString& var, bool nextValue);
     // live mode: a two-state button (buttonToggle = false) went down / up.
@@ -214,7 +223,9 @@ private:
     // 画布里当前显示的报警行（元素下标 → 那次绘制实际用的行）。命中测试直接用这份
     // 缓存：排序变量在轮询，重算一遍可能得到另一组行，就成了"看到的和点到的不是同一条"。
     int AlarmRowAt(int index, const QPoint& pos) const;
+    QPoint ToCanvasPos(const QPoint& widgetPos) const;
     void showAlarmMenu(int index, const QPoint& globalPos);
+    void showEditMenu(const QPoint& globalPos);
     QRect ElementRect(const ladderapp::HmiElement& e) const;
     // 页面背景色决定文字/网格的明暗：背景为空时用主题 Text，深色背景反白。
     QColor InkColor() const;
@@ -233,6 +244,8 @@ private:
     std::vector<ladderapp::HmiImage> m_imagesSrc;
     mutable QHash<QString, QPixmap> m_pixmaps;
     bool m_editing{true};
+    double m_zoom{1.0};
+    bool m_snapToGrid{true};
     int m_selected{-1};
     QSet<int> m_multiSelected;
     int m_dragIndex{-1};
@@ -358,6 +371,8 @@ private:
     QComboBox* m_pageGradient{nullptr};
     QCheckBox* m_pageShowGrid{nullptr};
     QSpinBox* m_pageGridSize{nullptr};
+    QCheckBox* m_snapGrid{nullptr};
+    QComboBox* m_zoomCombo{nullptr};
     QComboBox* m_pageBgImage{nullptr};
     QComboBox* m_pageBgImageMode{nullptr};
     QCheckBox* m_live{nullptr};

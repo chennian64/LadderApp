@@ -6953,6 +6953,44 @@ int RunSelfTest(const QString& samplePath)
                             fail("批 CH: 解锁或解组未生效");
                         }
                     }
+
+                    // 批 CI：画布缩放（下拉 + Ctrl+滚轮）与网格吸附开关
+                    auto* zoomCombo = mdlg.findChild<QComboBox*>(QStringLiteral("visuZoom"));
+                    auto* snapBox = mdlg.findChild<QCheckBox*>(QStringLiteral("visuSnapGrid"));
+                    if (zoomCombo == nullptr || snapBox == nullptr) {
+                        fail("批 CI: 找不到缩放下拉或网格吸附复选框");
+                    } else {
+                        const int idx150 = zoomCombo->findData(1.5);
+                        zoomCombo->setCurrentIndex(idx150);
+                        if (std::abs(mcanvas->Zoom() - 1.5) > 0.01 ||
+                            mcanvas->width() != int(std::lround(mlast.pages[0].width * 1.5))) {
+                            fail("批 CI: 下拉缩放 150% 未生效");
+                        }
+                        QWheelEvent wheelDown(QPointF(100, 100), mcanvas->mapToGlobal(QPointF(100, 100)),
+                                              QPoint(0, 0), QPoint(0, -120),
+                                              Qt::NoButton, Qt::ControlModifier,
+                                              Qt::NoScrollPhase, false);
+                        QCoreApplication::sendEvent(mcanvas, &wheelDown);
+                        if (std::abs(mcanvas->Zoom() - 1.25) > 0.01 ||
+                            std::abs(zoomCombo->currentData().toDouble() - 1.25) > 0.01) {
+                            fail("批 CI: Ctrl+滚轮缩放未同步到 125%");
+                        }
+                        zoomCombo->setCurrentIndex(zoomCombo->findData(1.0));
+
+                        // 关闭网格吸附，拖拽 (+5, +7) 应保留 1px 精度而不被对齐到 4px 网格
+                        snapBox->setChecked(false);
+                        const int x0 = mlast.pages[0].elements[0].x;
+                        const int y0 = mlast.pages[0].elements[0].y;
+                        const QPoint startPt(x0 + 10, y0 + 10);
+                        sendMouse(QEvent::MouseButtonPress, startPt, Qt::LeftButton);
+                        sendMouse(QEvent::MouseMove, startPt + QPoint(5, 7), Qt::LeftButton);
+                        sendMouse(QEvent::MouseButtonRelease, startPt + QPoint(5, 7), Qt::NoButton);
+                        if (mlast.pages[0].elements[0].x != x0 + 5 ||
+                            mlast.pages[0].elements[0].y != y0 + 7) {
+                            fail("批 CI: 关闭网格吸附后未能按 1px 自由拖拽");
+                        }
+                        snapBox->setChecked(true);
+                    }
                 }
             }
         }

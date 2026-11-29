@@ -693,7 +693,30 @@ HmiCanvas::HmiCanvas(QWidget* parent) : QWidget(parent)
 
 QSize HmiCanvas::sizeHint() const
 {
-    return QSize(m_page.width, m_page.height);
+    return QSize(std::max(1, int(std::lround(m_page.width * m_zoom))),
+                 std::max(1, int(std::lround(m_page.height * m_zoom))));
+}
+
+void HmiCanvas::setZoom(double zoom)
+{
+    const double clamped = std::clamp(zoom, 0.5, 2.0);
+    if (std::abs(clamped - m_zoom) < 1e-6) return;
+    m_zoom = clamped;
+    setFixedSize(sizeHint());
+    emit zoomChanged(m_zoom);
+    update();
+}
+
+void HmiCanvas::setSnapToGrid(bool snap)
+{
+    m_snapToGrid = snap;
+}
+
+QPoint HmiCanvas::ToCanvasPos(const QPoint& widgetPos) const
+{
+    if (std::abs(m_zoom - 1.0) < 1e-6) return widgetPos;
+    return QPoint(int(std::lround(widgetPos.x() / m_zoom)),
+                  int(std::lround(widgetPos.y() / m_zoom)));
 }
 
 void HmiCanvas::setPage(const HmiPage& page)
@@ -712,7 +735,7 @@ void HmiCanvas::setPage(const HmiPage& page)
     m_page = page;
     m_drawOrder = ladderapp::HmiDrawOrder(m_page.elements);
     if (m_selected >= static_cast<int>(m_page.elements.size())) m_selected = -1;
-    setFixedSize(page.width, page.height);
+    setFixedSize(sizeHint());
     update();
 }
 
@@ -960,10 +983,23 @@ QColor HmiCanvas::InkColor() const
 
 void HmiCanvas::paintEvent(QPaintEvent* event)
 {
-    const QRect dirty = event != nullptr ? event->rect() : rect();
+    const QRect pageRect(0, 0, m_page.width, m_page.height);
+    QRect dirty = pageRect;
+    if (event != nullptr) {
+        const QRect wDirty = event->rect();
+        if (std::abs(m_zoom - 1.0) < 1e-6) {
+            dirty = wDirty;
+        } else {
+            dirty = QRect(int(std::floor(wDirty.left() / m_zoom)) - 2,
+                          int(std::floor(wDirty.top() / m_zoom)) - 2,
+                          int(std::ceil(wDirty.width() / m_zoom)) + 4,
+                          int(std::ceil(wDirty.height() / m_zoom)) + 4);
+        }
+    }
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.fillRect(rect(), palette().color(QPalette::Base));
+    if (std::abs(m_zoom - 1.0) >= 1e-6) p.scale(m_zoom, m_zoom);
+    p.fillRect(pageRect, palette().color(QPalette::Base));
     const bool customBg = !m_page.background.empty() || !m_page.background2.empty();
     const QString bg1 = QString::fromStdString(m_page.background);
     const QString bg2 = QString::fromStdString(m_page.background2);
@@ -975,17 +1011,17 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
         if (to.isValid()) {
             QLinearGradient g;
             switch (m_page.gradient) {
-                case 2:  g = QLinearGradient(0, 0, 0, height()); break;      // 垂直
-                case 3:  g = QLinearGradient(0, 0, width(), height()); break;  // 对角
-                default: g = QLinearGradient(0, 0, width(), 0); break;      // 水平
+                case 2:  g = QLinearGradient(0, 0, 0, m_page.height); break;      // 垂直
+                case 3:  g = QLinearGradient(0, 0, m_page.width, m_page.height); break;  // 对角
+                default: g = QLinearGradient(0, 0, m_page.width, 0); break;      // 水平
             }
             g.setColorAt(0.0, from);
             g.setColorAt(1.0, to);
-            p.fillRect(rect(), g);
+            p.fillRect(pageRect, g);
         }
     } else if (!bg1.isEmpty()) {
         const QColor bg(bg1);
-        if (bg.isValid()) p.fillRect(rect(), bg);
+        if (bg.isValid()) p.fillRect(pageRect, bg);
     }
     // 背景图在底色/渐变之上、网格之下：网格是编辑参考线，被图盖住就白做了。
     if (!m_page.backgroundImage.empty()) {
@@ -1739,16 +1775,17 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
         return;
     }
     setFocus(Qt::MouseFocusReason);
+    const QPoint cpos = ToCanvasPos(event->pos());
     m_guideX = -1;
     m_guideY = -1;
     // 编辑态优先命中选中元素的八向缩放手柄
     if (m_editing && m_selected >= 0 &&
         m_selected < static_cast<int>(m_page.elements.size())) {
-        const ResizeHandle h = HitHandle(event->pos());
+        const ResizeHandle h = HitHandle(cpos);
         if (h != ResizeHandle::None) {
             m_resizeHandle = h;
             m_dragIndex = m_selected;
-            m_resizeOriginPos = event->pos();
+            m_resizeOriginPos = cpos;
             m_resizeOrigRect = ElementRect(m_page.elements[std::size_t(m_selected)]);
             m_dragRect = m_resizeOrigRect;
             setCursor(CursorForHandle(h));
@@ -1762,7 +1799,7 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
     m_multiDrag = false;
     m_multiDragMoved = false;
     m_multiDragDelta = QPoint();
-    const int hit = HitTest(event->pos());
+    const int hit = HitTest(cpos);
     auto expandGroup = [&](int idx) {
         QSet<int> out;
         if (idx < 0 || idx >= static_cast<int>(m_page.elements.size())) return out;
@@ -1799,7 +1836,7 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
     if (m_editing && hit < 0) {
         m_marqueeActive = true;
         m_marqueeAdditive = (event->modifiers() & Qt::ControlModifier) != 0;
-        m_marqueeOrigin = event->pos();
+        m_marqueeOrigin = cpos;
         m_marqueeRect = QRect(m_marqueeOrigin, m_marqueeOrigin);
         if (!m_marqueeAdditive) {
             m_selected = -1;
@@ -1819,7 +1856,7 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
             m_multiDragDelta = QPoint();
             m_dragIndex = hit;
             m_dragRect = ElementRect(e);
-            m_dragOffset = event->pos() - m_dragRect.topLeft();
+            m_dragOffset = cpos - m_dragRect.topLeft();
             setCursor(Qt::ClosedHandCursor);
         }
         update();
@@ -1837,7 +1874,7 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
                 m_multiDragDelta = QPoint();
                 m_dragIndex = hit;
                 m_dragRect = ElementRect(e);
-                m_dragOffset = event->pos() - m_dragRect.topLeft();
+                m_dragOffset = cpos - m_dragRect.topLeft();
                 setCursor(Qt::ClosedHandCursor);
             }
             update();
@@ -1859,7 +1896,7 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
     }
     if (!m_editing && e.type == HmiElementType::AlarmTable) {
         // 选中行：只是看的状态（点一下高亮一行，双击确认）。点表格空白处 = 取消选择。
-        const int row = AlarmRowAt(hit, event->pos());
+        const int row = AlarmRowAt(hit, cpos);
         const auto rows = m_drawnRows.constFind(hit);
         if (row < 0 || rows == m_drawnRows.constEnd() ||
             row >= static_cast<int>(rows->size())) {
@@ -1900,7 +1937,7 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
         const QRect r = ElementRect(e);
         const int padX = 10;
         const int trackW = std::max(1, r.width() - padX * 2);
-        const double ratio = std::clamp(double(event->pos().x() - (r.left() + padX)) / double(trackW), 0.0, 1.0);
+        const double ratio = std::clamp(double(cpos.x() - (r.left() + padX)) / double(trackW), 0.0, 1.0);
         m_sliderDrag = hit;
         m_sliderDragVal = e.min + ratio * (e.max - e.min);
         update();
@@ -1932,7 +1969,7 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
     }
     m_dragIndex = hit;
     m_dragRect = ElementRect(e);
-    m_dragOffset = event->pos() - m_dragRect.topLeft();
+    m_dragOffset = cpos - m_dragRect.topLeft();
     update();
 }
 
@@ -1942,12 +1979,13 @@ void HmiCanvas::mouseDoubleClickEvent(QMouseEvent* event)
         QWidget::mouseDoubleClickEvent(event);
         return;
     }
-    const int hit = HitTest(event->pos());
+    const QPoint cpos = ToCanvasPos(event->pos());
+    const int hit = HitTest(cpos);
     if (hit < 0 || m_page.elements[std::size_t(hit)].type != HmiElementType::AlarmTable) {
         QWidget::mouseDoubleClickEvent(event);
         return;
     }
-    const int row = AlarmRowAt(hit, event->pos());
+    const int row = AlarmRowAt(hit, cpos);
     if (row < 0) return;   // 双击空白处不当成"确认全部"
     const auto rows = m_drawnRows.constFind(hit);
     if (rows == m_drawnRows.constEnd() || row >= static_cast<int>(rows->size())) return;
@@ -1960,16 +1998,31 @@ void HmiCanvas::mouseDoubleClickEvent(QMouseEvent* event)
 
 void HmiCanvas::contextMenuEvent(QContextMenuEvent* event)
 {
+    const QPoint cpos = ToCanvasPos(event->pos());
+    const int hit = HitTest(cpos);
     if (m_editing) {
-        QWidget::contextMenuEvent(event);
+        if (hit >= 0 && !m_multiSelected.contains(hit)) {
+            QSet<int> sel;
+            sel.insert(hit);
+            const std::string& gid = m_page.elements[std::size_t(hit)].groupId;
+            if (!gid.empty()) {
+                for (int k = 0; k < static_cast<int>(m_page.elements.size()); ++k) {
+                    if (m_page.elements[std::size_t(k)].groupId == gid) sel.insert(k);
+                }
+            }
+            setSelectedIndices(sel, hit);
+            emit elementSelected(m_selected);
+            update();
+        }
+        showEditMenu(event->globalPos());
+        event->accept();
         return;
     }
-    const int hit = HitTest(event->pos());
     if (hit < 0 || m_page.elements[std::size_t(hit)].type != HmiElementType::AlarmTable) {
         QWidget::contextMenuEvent(event);
         return;
     }
-    const int row = AlarmRowAt(hit, event->pos());
+    const int row = AlarmRowAt(hit, cpos);
     if (row >= 0) {
         const auto rows = m_drawnRows.constFind(hit);
         if (rows != m_drawnRows.constEnd() && row < static_cast<int>(rows->size()))
@@ -1977,6 +2030,47 @@ void HmiCanvas::contextMenuEvent(QContextMenuEvent* event)
     }
     showAlarmMenu(hit, event->globalPos());
     event->accept();
+}
+
+void HmiCanvas::showEditMenu(const QPoint& globalPos)
+{
+    const bool hasSel = m_selected >= 0 &&
+                        m_selected < static_cast<int>(m_page.elements.size());
+    const int selCount = SelectedIndices().size();
+    QMenu menu(this);
+    QAction* actCopy = menu.addAction(tr("复制 (Ctrl+C)"));
+    actCopy->setEnabled(hasSel);
+    QAction* actPaste = menu.addAction(tr("粘贴 (Ctrl+V)"));
+    QAction* actDelete = menu.addAction(tr("删除 (Del)"));
+    actDelete->setEnabled(hasSel);
+    menu.addSeparator();
+    QAction* actFront = menu.addAction(tr("置顶"));
+    QAction* actRaise = menu.addAction(tr("上移一层"));
+    QAction* actLower = menu.addAction(tr("下移一层"));
+    QAction* actBack = menu.addAction(tr("置底"));
+    actFront->setEnabled(hasSel);
+    actRaise->setEnabled(hasSel);
+    actLower->setEnabled(hasSel);
+    actBack->setEnabled(hasSel);
+    menu.addSeparator();
+    QAction* actGroup = menu.addAction(tr("成组"));
+    actGroup->setEnabled(selCount >= 2);
+    QAction* actUngroup = menu.addAction(tr("解组"));
+    actUngroup->setEnabled(hasSel);
+    QAction* actLock = menu.addAction(tr("锁定/解锁"));
+    actLock->setEnabled(hasSel);
+    QAction* picked = menu.exec(globalPos);
+    if (picked == nullptr) return;
+    if (picked == actCopy) emit copyRequested();
+    else if (picked == actPaste) emit pasteRequested();
+    else if (picked == actDelete) emit deleteRequested();
+    else if (picked == actFront) emit zOrderRequested(0);
+    else if (picked == actRaise) emit zOrderRequested(1);
+    else if (picked == actLower) emit zOrderRequested(2);
+    else if (picked == actBack) emit zOrderRequested(3);
+    else if (picked == actGroup) emit groupRequested();
+    else if (picked == actUngroup) emit ungroupRequested();
+    else if (picked == actLock) emit toggleLockRequested();
 }
 
 void HmiCanvas::showAlarmMenu(int index, const QPoint& globalPos)
@@ -2010,6 +2104,7 @@ void HmiCanvas::showAlarmMenu(int index, const QPoint& globalPos)
 
 void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
 {
+    const QPoint cpos = ToCanvasPos(event->pos());
     if (!m_editing) {
         if (m_sliderDrag >= 0 && m_sliderDrag < static_cast<int>(m_page.elements.size())) {
             const HmiElement& e = m_page.elements[std::size_t(m_sliderDrag)];
@@ -2018,7 +2113,7 @@ void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
                 const int padX = 10;
                 const int trackW = std::max(1, r.width() - padX * 2);
                 const double ratio = std::clamp(
-                    double(event->pos().x() - (r.left() + padX)) / double(trackW), 0.0, 1.0);
+                    double(cpos.x() - (r.left() + padX)) / double(trackW), 0.0, 1.0);
                 m_sliderDragVal = e.min + ratio * (e.max - e.min);
                 update();
             }
@@ -2028,16 +2123,16 @@ void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     if (m_marqueeActive) {
-        m_marqueeRect = QRect(m_marqueeOrigin, event->pos()).normalized();
+        m_marqueeRect = QRect(m_marqueeOrigin, cpos).normalized();
         update();
         return;
     }
     if (m_dragIndex < 0) {
         // 悬停光标提示：命中八向缩放手柄给对应缩放箭头，命中元素给手型
-        const ResizeHandle h = HitHandle(event->pos());
+        const ResizeHandle h = HitHandle(cpos);
         if (h != ResizeHandle::None)
             setCursor(CursorForHandle(h));
-        else if (HitTest(event->pos()) >= 0)
+        else if (HitTest(cpos) >= 0)
             setCursor(Qt::OpenHandCursor);
         else
             setCursor(Qt::ArrowCursor);
@@ -2048,9 +2143,9 @@ void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
 
     if (m_multiDrag) {
         const HmiElement& anchor = m_page.elements[std::size_t(m_dragIndex)];
-        const QPoint want = event->pos() - m_dragOffset;
-        int dx = ((want.x() - anchor.x) / 4) * 4;
-        int dy = ((want.y() - anchor.y) / 4) * 4;
+        const QPoint want = cpos - m_dragOffset;
+        int dx = m_snapToGrid ? (((want.x() - anchor.x) / 4) * 4) : (want.x() - anchor.x);
+        int dy = m_snapToGrid ? (((want.y() - anchor.y) / 4) * 4) : (want.y() - anchor.y);
         int minX = INT_MAX, minY = INT_MAX, maxR = INT_MIN, maxB = INT_MIN;
         for (int idx : m_multiSelected) {
             if (idx < 0 || idx >= static_cast<int>(m_page.elements.size())) continue;
@@ -2075,12 +2170,12 @@ void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
     }
 
     if (m_resizeHandle != ResizeHandle::None) {
-        const QPoint delta = event->pos() - m_resizeOriginPos;
+        const QPoint delta = cpos - m_resizeOriginPos;
         int left = m_resizeOrigRect.left();
         int top = m_resizeOrigRect.top();
         int right = m_resizeOrigRect.right() + 1;
         int bottom = m_resizeOrigRect.bottom() + 1;
-        auto snap4 = [](int v) { return ((v + 2) / 4) * 4; };
+        auto snap4 = [this](int v) { return m_snapToGrid ? (((v + 2) / 4) * 4) : v; };
         constexpr int kMinSize = 16;
 
         switch (m_resizeHandle) {
@@ -2123,10 +2218,12 @@ void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
     }
 
     const HmiElement& e = m_page.elements[std::size_t(m_dragIndex)];
-    QPoint topLeft = event->pos() - m_dragOffset;
-    // 默认 4px 网格吸附（保持既有手感）
-    topLeft.setX((topLeft.x() / 4) * 4);
-    topLeft.setY((topLeft.y() / 4) * 4);
+    QPoint topLeft = cpos - m_dragOffset;
+    if (m_snapToGrid) {
+        // 默认 4px 网格吸附（保持既有手感）
+        topLeft.setX((topLeft.x() / 4) * 4);
+        topLeft.setY((topLeft.y() / 4) * 4);
+    }
 
     // 智能对齐参考线：与同页其他元素或画面中线距离 <= 3px 时自动对齐并画虚线
     m_guideX = -1;
@@ -2275,9 +2372,15 @@ void HmiCanvas::mouseReleaseEvent(QMouseEvent* event)
 
 void HmiCanvas::wheelEvent(QWheelEvent* event)
 {
+    if (event->modifiers().testFlag(Qt::ControlModifier) && event->angleDelta().y() != 0) {
+        const double step = event->angleDelta().y() > 0 ? 0.25 : -0.25;
+        setZoom(std::round((m_zoom + step) * 4.0) / 4.0);
+        event->accept();
+        return;
+    }
     // 滚轮只作用于"鼠标底下那张配了滚动条的报警表"：页面本身不滚（画布按页面尺寸
     // 定死），所以别把事件吞掉当成滚动画面。重叠时最上层先接（与命中测试同序）。
-    const QPoint pos = event->position().toPoint();
+    const QPoint pos = ToCanvasPos(event->position().toPoint());
     for (auto it = m_drawOrder.rbegin(); it != m_drawOrder.rend(); ++it) {
         const int i = *it;
         const HmiElement& e = m_page.elements[std::size_t(i)];
@@ -2452,8 +2555,22 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_pageGridSize->setRange(2, 100);
     m_pageGridSize->setSuffix(tr(" px"));
     m_pageGridSize->setToolTip(
-        tr("网格参考线的间距（拖动吸附仍是 4 px，保持既有手感）。"));
+        tr("网格参考线的间距（拖动吸附开关开启时按 4 px 对齐）。"));
     pageLook->addWidget(m_pageGridSize);
+    m_snapGrid = new QCheckBox(tr("网格吸附"), this);
+    m_snapGrid->setObjectName(QStringLiteral("visuSnapGrid"));
+    m_snapGrid->setChecked(true);
+    m_snapGrid->setToolTip(tr("开启时拖拽与缩放按 4 px 网格对齐，关闭时支持 1 px 自由微调"));
+    pageLook->addWidget(m_snapGrid);
+    pageLook->addSpacing(8);
+    pageLook->addWidget(new QLabel(tr("缩放："), this));
+    m_zoomCombo = new QComboBox(this);
+    m_zoomCombo->setObjectName(QStringLiteral("visuZoom"));
+    m_zoomCombo->setToolTip(tr("画布显示缩放比例（也支持 Ctrl + 鼠标滚轮缩放）"));
+    for (const int pct : {50, 75, 100, 125, 150, 200})
+        m_zoomCombo->addItem(QStringLiteral("%1%").arg(pct), pct / 100.0);
+    m_zoomCombo->setCurrentIndex(2);   // 100%
+    pageLook->addWidget(m_zoomCombo);
     pageLook->addStretch(1);
     left->addLayout(pageLook);
 
@@ -2917,6 +3034,24 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
             [this](int) {
                 if (!m_loading) applyPageProperties();
             });
+    connect(m_snapGrid, &QCheckBox::toggled, this, [this](bool on) {
+        m_canvas->setSnapToGrid(on);
+    });
+    connect(m_zoomCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                const double z = m_zoomCombo->currentData().toDouble();
+                if (z > 0.0) m_canvas->setZoom(z);
+            });
+    connect(m_canvas, &HmiCanvas::zoomChanged, this, [this](double z) {
+        if (m_zoomCombo == nullptr) return;
+        QSignalBlocker blocker(m_zoomCombo);
+        for (int i = 0; i < m_zoomCombo->count(); ++i) {
+            if (std::abs(m_zoomCombo->itemData(i).toDouble() - z) < 0.01) {
+                m_zoomCombo->setCurrentIndex(i);
+                return;
+            }
+        }
+    });
     connect(m_pageBgImage, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) {
                 if (!m_loading) applyPageProperties();
@@ -2996,6 +3131,11 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_canvas, &HmiCanvas::deleteRequested, this, [this] { removeElement(); });
     connect(m_canvas, &HmiCanvas::nudgeRequested, this,
             [this](int dx, int dy) { nudgeSelected(dx, dy); });
+    connect(m_canvas, &HmiCanvas::zOrderRequested, this,
+            [this](int action) { changeElementZ(action); });
+    connect(m_canvas, &HmiCanvas::groupRequested, this, [this] { groupSelected(); });
+    connect(m_canvas, &HmiCanvas::ungroupRequested, this, [this] { ungroupSelected(); });
+    connect(m_canvas, &HmiCanvas::toggleLockRequested, this, [this] { toggleLockSelected(); });
     connect(m_canvas, &HmiCanvas::buttonClicked, this,
             [this](const QString& var, bool nextValue) {
                 if (m_device == nullptr || !m_device->IsConnected()) {
