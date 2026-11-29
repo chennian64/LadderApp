@@ -2599,7 +2599,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                     if (e.trendWindow != 60) ej["trendWindow"] = e.trendWindow;
                 }
                 if (e.type == HmiElementType::Bar || e.type == HmiElementType::Trend ||
-                    e.type == HmiElementType::Slider || e.type == HmiElementType::Input) {
+                    e.type == HmiElementType::Slider || e.type == HmiElementType::Input ||
+                    e.type == HmiElementType::Gauge) {
                     ej["min"] = e.min;
                     ej["max"] = e.max;
                 }
@@ -4245,6 +4246,7 @@ const char* HmiElementTypeName(HmiElementType t)
         case HmiElementType::Switch:      return "switch";
         case HmiElementType::Combo:       return "combo";
         case HmiElementType::GroupBox:    return "groupBox";
+        case HmiElementType::Gauge:       return "gauge";
     }
     return "label";
 }
@@ -4266,6 +4268,7 @@ bool HmiElementTypeFromName(const std::string& s, HmiElementType& out)
     if (low == "switch")  { out = HmiElementType::Switch;  return true; }
     if (low == "combo")   { out = HmiElementType::Combo;   return true; }
     if (low == "groupbox"){ out = HmiElementType::GroupBox;return true; }
+    if (low == "gauge")   { out = HmiElementType::Gauge;   return true; }
     return false;
 }
 
@@ -4874,13 +4877,15 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                 }
             }
             if ((e.type == HmiElementType::Bar || e.type == HmiElementType::Trend ||
-                 e.type == HmiElementType::Slider || e.type == HmiElementType::Input) &&
+                 e.type == HmiElementType::Slider || e.type == HmiElementType::Input ||
+                 e.type == HmiElementType::Gauge) &&
                 (!std::isfinite(e.min) || !std::isfinite(e.max) || !(e.min < e.max))) {
                 const char* kindName =
                     e.type == HmiElementType::Bar ? "的棒图量程无效（要求 min < max）"
                     : e.type == HmiElementType::Trend ? "的趋势量程无效（要求 min < max）"
                     : e.type == HmiElementType::Slider ? "的滑块量程无效（要求 min < max）"
-                                                       : "的数值输入量程无效（要求 min < max）";
+                    : e.type == HmiElementType::Gauge ? "的仪表盘量程无效（要求 min < max）"
+                                                      : "的数值输入量程无效（要求 min < max）";
                 err = at + kindName;
                 return false;
             }

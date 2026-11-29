@@ -1281,6 +1281,7 @@ enum class HmiElementType : int {
     Switch = 11,
     Combo = 12,
     GroupBox = 13,
+    Gauge = 14,
 };
 const char* HmiElementTypeName(HmiElementType t);          // "label"/"lamp"/...
 bool HmiElementTypeFromName(const std::string& s, HmiElementType& out);
