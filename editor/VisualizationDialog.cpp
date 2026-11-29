@@ -808,7 +808,15 @@ void HmiCanvas::SampleTrends()
 void HmiCanvas::setEditing(bool editing)
 {
     m_editing = editing;
-    if (editing) m_pressed = -1;
+    if (editing) {
+        m_pressed = -1;
+    } else {
+        m_marqueeActive = false;
+        m_marqueeRect = QRect();
+        m_multiDrag = false;
+        m_multiDragMoved = false;
+        m_multiDragDelta = QPoint();
+    }
     update();
 }
 
@@ -1027,7 +1035,10 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
         const int i = m_drawOrder[std::size_t(drawIndex)];
         const HmiElement& e = m_page.elements[std::size_t(i)];
         QRect r = ElementRect(e);
-        if (i == m_dragIndex && !m_dragRect.isNull()) r = m_dragRect;
+        if (m_multiDrag && m_multiSelected.contains(i))
+            r.translate(m_multiDragDelta);
+        else if (i == m_dragIndex && !m_dragRect.isNull())
+            r = m_dragRect;
         // 与本次脏区不相交的元素直接跳过（留 8px 边距覆盖选中手柄与描边）
         if (!r.adjusted(-8, -8, 8, 8).intersects(dirty)) continue;
         const QString var = QString::fromStdString(e.var);
@@ -1368,7 +1379,8 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
         for (int idx : m_multiSelected) {
             if (idx == m_selected || idx < 0 || idx >= static_cast<int>(m_page.elements.size()))
                 continue;
-            const QRect mr = ElementRect(m_page.elements[std::size_t(idx)]).adjusted(-2, -2, 2, 2);
+            QRect mr = ElementRect(m_page.elements[std::size_t(idx)]).adjusted(-2, -2, 2, 2);
+            if (m_multiDrag) mr.translate(m_multiDragDelta);
             p.drawRect(mr);
         }
     }
@@ -1377,7 +1389,10 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
     if (m_editing && m_selected >= 0 &&
         m_selected < static_cast<int>(m_page.elements.size())) {
         QRect r = ElementRect(m_page.elements[std::size_t(m_selected)]);
-        if (m_selected == m_dragIndex && !m_dragRect.isNull()) r = m_dragRect;
+        if (m_multiDrag && m_multiSelected.contains(m_selected))
+            r.translate(m_multiDragDelta);
+        else if (m_selected == m_dragIndex && !m_dragRect.isNull())
+            r = m_dragRect;
         const QRect outer = r.adjusted(-2, -2, 2, 2);
         const QColor accent = palette().color(QPalette::Highlight);
         QPen sel(accent, 1.5, Qt::DashLine);
@@ -1396,6 +1411,16 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
         p.setBrush(Qt::white);
         for (const QPoint& pt : handles)
             p.drawRect(QRect(pt.x() - 3, pt.y() - 3, 7, 7));
+    }
+
+    // 空白区域拖拽框选（橡皮筋选框）
+    if (m_editing && m_marqueeActive && !m_marqueeRect.isNull()) {
+        const QColor accent = palette().color(QPalette::Highlight);
+        QColor fill = accent;
+        fill.setAlpha(45);
+        p.setPen(QPen(accent, 1.0, Qt::DashLine));
+        p.setBrush(fill);
+        p.drawRect(m_marqueeRect);
     }
 }
 
@@ -1719,6 +1744,11 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
         }
     }
     m_resizeHandle = ResizeHandle::None;
+    m_marqueeActive = false;
+    m_marqueeRect = QRect();
+    m_multiDrag = false;
+    m_multiDragMoved = false;
+    m_multiDragDelta = QPoint();
     const int hit = HitTest(event->pos());
     if (m_editing && (event->modifiers() & Qt::ControlModifier) && hit >= 0) {
         if (m_multiSelected.contains(hit)) {
@@ -1729,6 +1759,33 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
             m_selected = hit;
         }
         emit elementSelected(m_selected);
+        update();
+        return;
+    }
+    if (m_editing && hit < 0) {
+        m_marqueeActive = true;
+        m_marqueeAdditive = (event->modifiers() & Qt::ControlModifier) != 0;
+        m_marqueeOrigin = event->pos();
+        m_marqueeRect = QRect(m_marqueeOrigin, m_marqueeOrigin);
+        if (!m_marqueeAdditive) {
+            m_selected = -1;
+            m_multiSelected.clear();
+            emit elementSelected(-1);
+        }
+        update();
+        return;
+    }
+    if (m_editing && hit >= 0 && m_multiSelected.size() > 1 && m_multiSelected.contains(hit)) {
+        m_selected = hit;
+        emit elementSelected(hit);
+        const HmiElement& e = m_page.elements[std::size_t(hit)];
+        m_multiDrag = true;
+        m_multiDragMoved = false;
+        m_multiDragDelta = QPoint();
+        m_dragIndex = hit;
+        m_dragRect = ElementRect(e);
+        m_dragOffset = event->pos() - m_dragRect.topLeft();
+        setCursor(Qt::ClosedHandCursor);
         update();
         return;
     }
@@ -1911,6 +1968,11 @@ void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
         QWidget::mouseMoveEvent(event);
         return;
     }
+    if (m_marqueeActive) {
+        m_marqueeRect = QRect(m_marqueeOrigin, event->pos()).normalized();
+        update();
+        return;
+    }
     if (m_dragIndex < 0) {
         // 悬停光标提示：命中八向缩放手柄给对应缩放箭头，命中元素给手型
         const ResizeHandle h = HitHandle(event->pos());
@@ -1924,6 +1986,34 @@ void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     if (m_dragIndex >= static_cast<int>(m_page.elements.size())) return;
+
+    if (m_multiDrag) {
+        const HmiElement& anchor = m_page.elements[std::size_t(m_dragIndex)];
+        const QPoint want = event->pos() - m_dragOffset;
+        int dx = ((want.x() - anchor.x) / 4) * 4;
+        int dy = ((want.y() - anchor.y) / 4) * 4;
+        int minX = INT_MAX, minY = INT_MAX, maxR = INT_MIN, maxB = INT_MIN;
+        for (int idx : m_multiSelected) {
+            if (idx < 0 || idx >= static_cast<int>(m_page.elements.size())) continue;
+            const HmiElement& item = m_page.elements[std::size_t(idx)];
+            minX = std::min(minX, item.x);
+            minY = std::min(minY, item.y);
+            maxR = std::max(maxR, item.x + item.w);
+            maxB = std::max(maxB, item.y + item.h);
+        }
+        if (minX <= maxR && minY <= maxB) {
+            const int minDx = -minX;
+            const int maxDx = std::max(minDx, m_page.width - maxR);
+            const int minDy = -minY;
+            const int maxDy = std::max(minDy, m_page.height - maxB);
+            dx = std::clamp(dx, minDx, maxDx);
+            dy = std::clamp(dy, minDy, maxDy);
+        }
+        m_multiDragDelta = QPoint(dx, dy);
+        if (dx != 0 || dy != 0) m_multiDragMoved = true;
+        update();
+        return;
+    }
 
     if (m_resizeHandle != ResizeHandle::None) {
         const QPoint delta = event->pos() - m_resizeOriginPos;
@@ -2023,6 +2113,57 @@ void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
 
 void HmiCanvas::mouseReleaseEvent(QMouseEvent* event)
 {
+    if (m_marqueeActive && event->button() == Qt::LeftButton) {
+        const QRect box = m_marqueeRect;
+        const bool additive = m_marqueeAdditive;
+        m_marqueeActive = false;
+        m_marqueeRect = QRect();
+        if (box.width() >= 3 || box.height() >= 3) {
+            QSet<int> next = additive ? m_multiSelected : QSet<int>();
+            int primary = additive ? m_selected : -1;
+            for (int i : m_drawOrder) {
+                if (i < 0 || i >= static_cast<int>(m_page.elements.size())) continue;
+                if (ElementRect(m_page.elements[std::size_t(i)]).intersects(box)) {
+                    next.insert(i);
+                    primary = i;
+                }
+            }
+            setSelectedIndices(next, primary);
+            emit elementSelected(m_selected);
+        }
+        update();
+        QWidget::mouseReleaseEvent(event);
+        return;
+    }
+    if (m_multiDrag && event->button() == Qt::LeftButton) {
+        const int hit = m_dragIndex;
+        const QPoint delta = m_multiDragDelta;
+        const bool moved = m_multiDragMoved && (delta.x() != 0 || delta.y() != 0);
+        m_multiDrag = false;
+        m_multiDragMoved = false;
+        m_multiDragDelta = QPoint();
+        m_dragIndex = -1;
+        m_dragRect = QRect();
+        setCursor(Qt::ArrowCursor);
+        if (moved) {
+            QHash<int, QPoint> movedPos;
+            for (int idx : m_multiSelected) {
+                if (idx < 0 || idx >= static_cast<int>(m_page.elements.size())) continue;
+                const HmiElement& item = m_page.elements[std::size_t(idx)];
+                movedPos.insert(idx, QPoint(std::clamp(item.x + delta.x(), 0,
+                                                       std::max(0, m_page.width - item.w)),
+                                            std::clamp(item.y + delta.y(), 0,
+                                                       std::max(0, m_page.height - item.h))));
+            }
+            if (!movedPos.isEmpty()) emit elementsMoved(movedPos);
+        } else if (hit >= 0 && hit < static_cast<int>(m_page.elements.size())) {
+            setSelected(hit);
+            emit elementSelected(hit);
+        }
+        update();
+        QWidget::mouseReleaseEvent(event);
+        return;
+    }
     if (m_dragIndex >= 0 && event->button() == Qt::LeftButton) {
         const int index = m_dragIndex;
         const QRect r = m_dragRect;
@@ -2100,6 +2241,21 @@ void HmiCanvas::keyPressEvent(QKeyEvent* event)
         return;
     }
     const bool ctrl = event->modifiers().testFlag(Qt::ControlModifier);
+    if (ctrl && event->key() == Qt::Key_A) {
+        QSet<int> all;
+        const int n = static_cast<int>(m_page.elements.size());
+        for (int i = 0; i < n; ++i) all.insert(i);
+        setSelectedIndices(all, n > 0 ? n - 1 : -1);
+        emit elementSelected(m_selected);
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_Escape) {
+        setSelected(-1);
+        emit elementSelected(-1);
+        event->accept();
+        return;
+    }
     if (ctrl && event->key() == Qt::Key_C) {
         emit copyRequested();
         event->accept();
@@ -2723,6 +2879,30 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
         refreshProperties();
         commit();
     });
+    connect(m_canvas, &HmiCanvas::elementsMoved, this,
+            [this](const QHash<int, QPoint>& positions) {
+                if (positions.isEmpty()) return;
+                HmiPage& page = Page();
+                const QSet<int> sel = m_canvas->SelectedIndices();
+                bool changed = false;
+                for (auto it = positions.constBegin(); it != positions.constEnd(); ++it) {
+                    const int idx = it.key();
+                    if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
+                    HmiElement& e = page.elements[std::size_t(idx)];
+                    const int nx = std::clamp(it.value().x(), 0, std::max(0, page.width - e.w));
+                    const int ny = std::clamp(it.value().y(), 0, std::max(0, page.height - e.h));
+                    if (nx != e.x || ny != e.y) {
+                        e.x = nx;
+                        e.y = ny;
+                        changed = true;
+                    }
+                }
+                if (!changed) return;
+                m_canvas->setPage(page);
+                m_canvas->setSelectedIndices(sel, m_selected);
+                refreshProperties();
+                commit();
+            });
     connect(m_canvas, &HmiCanvas::copyRequested, this, [this] { copyElement(); });
     connect(m_canvas, &HmiCanvas::pasteRequested, this, [this] { pasteElement(); });
     connect(m_canvas, &HmiCanvas::deleteRequested, this, [this] { removeElement(); });
@@ -3758,29 +3938,54 @@ void VisualizationDialog::removeElement()
 
 void VisualizationDialog::copyElement()
 {
-    if (m_selected < 0 || m_selected >= static_cast<int>(Page().elements.size())) {
+    const HmiPage& page = Page();
+    QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
+    if (sel.isEmpty() && m_selected >= 0 &&
+        m_selected < static_cast<int>(page.elements.size())) {
+        sel.insert(m_selected);
+    }
+    std::vector<int> indices;
+    for (int idx : sel) {
+        if (idx >= 0 && idx < static_cast<int>(page.elements.size())) indices.push_back(idx);
+    }
+    if (indices.empty()) {
         setStatus(tr("先在画布上选中一个元素"), true);
         return;
     }
-    m_clipboard = Page().elements[std::size_t(m_selected)];
-    setStatus(tr("已复制元素（按 Ctrl+V 粘贴）"), false);
+    std::sort(indices.begin(), indices.end());
+    m_clipboard.clear();
+    m_clipboard.reserve(indices.size());
+    for (int idx : indices) m_clipboard.push_back(page.elements[std::size_t(idx)]);
+    setStatus(indices.size() > 1
+                  ? tr("已复制 %1 个元素（按 Ctrl+V 粘贴）").arg(indices.size())
+                  : tr("已复制元素（按 Ctrl+V 粘贴）"),
+              false);
 }
 
 void VisualizationDialog::pasteElement()
 {
-    if (!m_clipboard.has_value()) return;
-    HmiElement e = *m_clipboard;
-    e.x = std::clamp(e.x + 16, 0, std::max(0, Page().width - e.w));
-    e.y = std::clamp(e.y + 16, 0, std::max(0, Page().height - e.h));
-    Page().elements.push_back(e);
-    m_clipboard->x = e.x;
-    m_clipboard->y = e.y;
-    m_selected = static_cast<int>(Page().elements.size()) - 1;
-    m_canvas->setPage(Page());
-    m_canvas->setSelected(m_selected);
+    if (m_clipboard.empty()) return;
+    HmiPage& page = Page();
+    QSet<int> pasted;
+    int lastIdx = -1;
+    for (HmiElement& src : m_clipboard) {
+        HmiElement e = src;
+        e.x = std::clamp(e.x + 16, 0, std::max(0, page.width - e.w));
+        e.y = std::clamp(e.y + 16, 0, std::max(0, page.height - e.h));
+        page.elements.push_back(e);
+        src.x = e.x;
+        src.y = e.y;
+        lastIdx = static_cast<int>(page.elements.size()) - 1;
+        pasted.insert(lastIdx);
+    }
+    m_selected = lastIdx;
+    m_canvas->setPage(page);
+    m_canvas->setSelectedIndices(pasted, m_selected);
     refreshProperties();
     commit();
-    setStatus(tr("已粘贴元素"), false);
+    setStatus(pasted.size() > 1 ? tr("已粘贴 %1 个元素").arg(pasted.size())
+                                : tr("已粘贴元素"),
+              false);
 }
 
 void VisualizationDialog::nudgeSelected(int dx, int dy)

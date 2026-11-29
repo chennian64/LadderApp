@@ -6838,6 +6838,80 @@ int RunSelfTest(const QString& samplePath)
                 fail("P0-7: 在线预览态下 HMI 编辑快捷键未被屏蔽");
             }
             live->setChecked(false);
+
+            // 批 CG：框选多选 + 多选批量拖拽 + 批量复制粘贴 + Ctrl+A/Esc
+            {
+                ladderapp::ProjectDoc mdoc;
+                ladderapp::HmiPage mpg;
+                mpg.name = "Multi";
+                mpg.width = 640;
+                mpg.height = 400;
+                ladderapp::HmiElement e1;
+                e1.type = ladderapp::HmiElementType::Label;
+                e1.text = "A";
+                e1.x = 40;
+                e1.y = 40;
+                e1.w = 80;
+                e1.h = 30;
+                ladderapp::HmiElement e2 = e1;
+                e2.text = "B";
+                e2.x = 160;
+                e2.y = 40;
+                mpg.elements = {e1, e2};
+                mdoc.visualizations.pages.push_back(mpg);
+
+                VisualizationDialog mdlg(mdoc, nullptr, nullptr, /*embedded=*/true);
+                ladderapp::VisualizationConfig mlast = mdoc.visualizations;
+                QObject::connect(&mdlg, &VisualizationDialog::visualizationChanged,
+                                 [&mlast](const ladderapp::VisualizationConfig& c) { mlast = c; });
+                auto* mcanvas = mdlg.findChild<HmiCanvas*>(QStringLiteral("visuCanvas"));
+                if (mcanvas == nullptr) {
+                    fail("批 CG: 找不到 visuCanvas");
+                } else {
+                    auto sendMouse = [&](QEvent::Type t, QPoint pt, Qt::MouseButtons btns) {
+                        QMouseEvent ev(t, pt, mcanvas->mapToGlobal(pt),
+                                       Qt::LeftButton, btns, Qt::NoModifier);
+                        QApplication::sendEvent(mcanvas, &ev);
+                    };
+                    auto sendKey = [&](int key, Qt::KeyboardModifiers mod = Qt::NoModifier) {
+                        QKeyEvent ev(QEvent::KeyPress, key, mod);
+                        QApplication::sendEvent(mcanvas, &ev);
+                    };
+                    // 空白处拖出橡皮筋框选两个元素
+                    sendMouse(QEvent::MouseButtonPress, QPoint(10, 10), Qt::LeftButton);
+                    sendMouse(QEvent::MouseMove, QPoint(260, 100), Qt::LeftButton);
+                    sendMouse(QEvent::MouseButtonRelease, QPoint(260, 100), Qt::NoButton);
+                    if (mcanvas->SelectedIndices().size() != 2)
+                        fail("批 CG: 框选多选未选中两个元素");
+
+                    // 拖拽其中一个元素，两个元素同步平移 (+20, +16)
+                    sendMouse(QEvent::MouseButtonPress, QPoint(60, 55), Qt::LeftButton);
+                    sendMouse(QEvent::MouseMove, QPoint(80, 71), Qt::LeftButton);
+                    sendMouse(QEvent::MouseButtonRelease, QPoint(80, 71), Qt::NoButton);
+                    if (mlast.pages[0].elements[0].x != 60 || mlast.pages[0].elements[0].y != 56 ||
+                        mlast.pages[0].elements[1].x != 180 || mlast.pages[0].elements[1].y != 56) {
+                        fail("批 CG: 多选批量拖拽坐标同步不对");
+                    }
+
+                    // 批量 Ctrl+C / Ctrl+V 复制两个元素
+                    sendKey(Qt::Key_C, Qt::ControlModifier);
+                    sendKey(Qt::Key_V, Qt::ControlModifier);
+                    if (mlast.pages[0].elements.size() != 4 ||
+                        mcanvas->SelectedIndices().size() != 2 ||
+                        mlast.pages[0].elements[2].x != 76 ||
+                        mlast.pages[0].elements[3].x != 196) {
+                        fail("批 CG: 多选批量复制粘贴结果不对");
+                    }
+
+                    // Ctrl+A 全选 + Escape 取消选择
+                    sendKey(Qt::Key_A, Qt::ControlModifier);
+                    if (mcanvas->SelectedIndices().size() != 4)
+                        fail("批 CG: Ctrl+A 未全选所有元素");
+                    sendKey(Qt::Key_Escape);
+                    if (!mcanvas->SelectedIndices().isEmpty())
+                        fail("批 CG: Escape 未清空选择");
+                }
+            }
         }
         if (failures == before) std::fprintf(stderr, "selftest: P0-7 HMI 画布快捷键与分栏 OK\n");
     }

@@ -178,6 +178,7 @@ public:
 signals:
     void elementSelected(int index);
     void elementMoved(int index, const QRect& rect);
+    void elementsMoved(const QHash<int, QPoint>& positions);
     // live mode: a toggle button was clicked; nextValue = inverted current value
     void buttonClicked(const QString& var, bool nextValue);
     // live mode: a two-state button (buttonToggle = false) went down / up.
@@ -243,6 +244,13 @@ private:
     QPoint m_resizeOriginPos;
     QRect m_resizeOrigRect;
     QRect m_dragRect;
+    bool m_marqueeActive{false};
+    bool m_marqueeAdditive{false};
+    QPoint m_marqueeOrigin;
+    QRect m_marqueeRect;
+    bool m_multiDrag{false};
+    bool m_multiDragMoved{false};
+    QPoint m_multiDragDelta;
     int m_guideX{-1};    // 拖拽智能对齐竖直参考线（-1 = 无）
     int m_guideY{-1};    // 拖拽智能对齐水平参考线（-1 = 无）
     // 报警表的滚动位置（元素下标 → 首行下标）。只是看的状态，不进工程文件。
@@ -326,7 +334,7 @@ private:
     ladderapp::VisualizationConfig m_committedSnap;
     std::vector<ladderapp::VisualizationConfig> m_undoStack;
     std::vector<ladderapp::VisualizationConfig> m_redoStack;
-    std::optional<ladderapp::HmiElement> m_clipboard;
+    std::vector<ladderapp::HmiElement> m_clipboard;
     bool m_applyingUndo{false};
     QPushButton* m_undoBtn{nullptr};
     QPushButton* m_redoBtn{nullptr};
