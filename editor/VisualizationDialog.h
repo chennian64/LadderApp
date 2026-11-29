@@ -320,6 +320,7 @@ private:
     void refreshPages(int select);
     void updatePageHint();
     void addPage();
+    void duplicatePage();
     void renamePage();
     void removePage();
     void refreshProperties();
@@ -415,6 +416,8 @@ private:
     QLineEdit* m_fgColor{nullptr};
     QLineEdit* m_bgColor{nullptr};
     QSpinBox* m_borderWidth{nullptr};
+    QComboBox* m_borderStyle{nullptr};
+    QSpinBox* m_cornerRadius{nullptr};
     QDoubleSpinBox* m_min{nullptr};
     QDoubleSpinBox* m_max{nullptr};
     QComboBox* m_color{nullptr};

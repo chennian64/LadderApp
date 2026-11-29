@@ -7174,6 +7174,39 @@ int RunSelfTest(const QString& samplePath)
                                 fail("批 CP: 添加椭圆或线段图元未写入模型");
                         }
                     }
+
+                    // 批 CQ：图元线型（borderStyle）、矩形圆角（cornerRadius）与复制画面（visuPageDuplicate）
+                    auto* bsCombo = mdlg.findChild<QComboBox*>(QStringLiteral("visuBorderStyle"));
+                    auto* crSpin = mdlg.findChild<QSpinBox*>(QStringLiteral("visuCornerRadius"));
+                    auto* dupPageBtn = mdlg.findChild<QPushButton*>(QStringLiteral("visuPageDuplicate"));
+                    if (bsCombo == nullptr || crSpin == nullptr || dupPageBtn == nullptr) {
+                        fail("批 CQ: 找不到线型、圆角或复制画面控件");
+                    } else {
+                        int rectPos = -1;
+                        for (int k = 0; k < static_cast<int>(mlast.pages[0].elements.size()); ++k) {
+                            if (mlast.pages[0].elements[std::size_t(k)].type == ladderapp::HmiElementType::Rectangle) {
+                                rectPos = k;
+                                break;
+                            }
+                        }
+                        if (rectPos >= 0) {
+                            mcanvas->setSelected(rectPos);
+                            QMetaObject::invokeMethod(mcanvas, "elementSelected", Q_ARG(int, rectPos));
+                            bsCombo->setCurrentIndex(1);   // 虚线
+                            crSpin->setValue(12);
+                            if (mlast.pages[0].elements[std::size_t(rectPos)].borderStyle != 1 ||
+                                mlast.pages[0].elements[std::size_t(rectPos)].cornerRadius != 12) {
+                                fail("批 CQ: 线型或圆角未写入矩形模型");
+                            }
+                        }
+                        const std::size_t prevPages = mlast.pages.size();
+                        const std::size_t prevEls = mlast.pages[0].elements.size();
+                        dupPageBtn->click();
+                        if (mlast.pages.size() != prevPages + 1 ||
+                            mlast.pages.back().elements.size() != prevEls) {
+                            fail("批 CQ: 复制画面未深拷贝页面与元素");
+                        }
+                    }
                 }
             }
         }

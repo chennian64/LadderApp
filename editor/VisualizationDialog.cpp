@@ -1588,11 +1588,16 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
             case HmiElementType::Rectangle: {
                 const QColor stroke = (!colorOverridden && customFg.isValid()) ? customFg : PaletteColor(effColor);
                 const int bw = std::clamp(e.borderWidth, 0, 12);
-                p.setPen(bw > 0 ? QPen(stroke, bw) : QPen(Qt::NoPen));
+                const Qt::PenStyle ps = e.borderStyle == 1 ? Qt::DashLine
+                                      : (e.borderStyle == 2 ? Qt::DotLine : Qt::SolidLine);
+                p.setPen(bw > 0 ? QPen(stroke, bw, ps) : QPen(Qt::NoPen));
                 QColor fill = customBg.isValid() ? customBg : QColor(stroke.red(), stroke.green(), stroke.blue(), 40);
                 p.setBrush(fill);
                 const int inset = bw / 2;
-                p.drawRect(r.adjusted(inset, inset, -inset - 1, -inset - 1));
+                const QRect boxRect = r.adjusted(inset, inset, -inset - 1, -inset - 1);
+                const int rad = std::clamp(e.cornerRadius, 0, 40);
+                if (rad > 0) p.drawRoundedRect(boxRect, rad, rad);
+                else p.drawRect(boxRect);
                 if (!e.text.empty()) {
                     p.setPen(elemInk);
                     p.drawText(r.adjusted(4, 2, -4, -2), hAlignFor(Qt::AlignHCenter) | Qt::AlignVCenter,
@@ -1604,7 +1609,9 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
             case HmiElementType::Ellipse: {
                 const QColor stroke = (!colorOverridden && customFg.isValid()) ? customFg : PaletteColor(effColor);
                 const int bw = std::clamp(e.borderWidth, 0, 12);
-                p.setPen(bw > 0 ? QPen(stroke, bw) : QPen(Qt::NoPen));
+                const Qt::PenStyle ps = e.borderStyle == 1 ? Qt::DashLine
+                                      : (e.borderStyle == 2 ? Qt::DotLine : Qt::SolidLine);
+                p.setPen(bw > 0 ? QPen(stroke, bw, ps) : QPen(Qt::NoPen));
                 QColor fill = customBg.isValid() ? customBg : QColor(stroke.red(), stroke.green(), stroke.blue(), 40);
                 p.setBrush(fill);
                 const int inset = bw / 2;
@@ -1620,7 +1627,9 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
             case HmiElementType::Line: {
                 const QColor stroke = (!colorOverridden && customFg.isValid()) ? customFg : PaletteColor(effColor);
                 const int bw = std::clamp(e.borderWidth, 1, 12);
-                p.setPen(QPen(stroke, bw, Qt::SolidLine, Qt::RoundCap));
+                const Qt::PenStyle ps = e.borderStyle == 1 ? Qt::DashLine
+                                      : (e.borderStyle == 2 ? Qt::DotLine : Qt::SolidLine);
+                p.setPen(QPen(stroke, bw, ps, Qt::RoundCap));
                 p.drawLine(r.left() + 2, r.center().y(), r.right() - 2, r.center().y());
                 break;
             }
@@ -2723,12 +2732,16 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_pages->setMinimumWidth(180);
     pageRow->addWidget(m_pages);
     auto* addPageBtn = new QPushButton(tr("新建画面"), this);
+    auto* dupPageBtn = new QPushButton(tr("复制画面"), this);
     auto* renamePageBtn = new QPushButton(tr("重命名…"), this);
     auto* delPageBtn = new QPushButton(tr("删除画面"), this);
     addPageBtn->setObjectName(QStringLiteral("visuPageAdd"));
+    dupPageBtn->setObjectName(QStringLiteral("visuPageDuplicate"));
+    dupPageBtn->setToolTip(tr("深拷贝当前画面及其全部元素生成新画面"));
     renamePageBtn->setObjectName(QStringLiteral("visuPageRename"));
     delPageBtn->setObjectName(QStringLiteral("visuPageRemove"));
     pageRow->addWidget(addPageBtn);
+    pageRow->addWidget(dupPageBtn);
     pageRow->addWidget(renamePageBtn);
     pageRow->addWidget(delPageBtn);
     pageRow->addStretch(1);
@@ -3036,6 +3049,16 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_borderWidth->setValue(2);
     m_borderWidth->setSuffix(QStringLiteral(" px"));
     m_borderWidth->setToolTip(tr("几何图元（矩形/椭圆/线段）的边框或线条宽度（0..12 px）。"));
+    m_borderStyle = new QComboBox(box);
+    m_borderStyle->setObjectName(QStringLiteral("visuBorderStyle"));
+    m_borderStyle->addItem(tr("实线"), 0);
+    m_borderStyle->addItem(tr("虚线"), 1);
+    m_borderStyle->addItem(tr("点线"), 2);
+    m_cornerRadius = new QSpinBox(box);
+    m_cornerRadius->setObjectName(QStringLiteral("visuCornerRadius"));
+    m_cornerRadius->setRange(0, 40);
+    m_cornerRadius->setSuffix(QStringLiteral(" px"));
+    m_cornerRadius->setToolTip(tr("矩形图元圆角半径（0 = 直角，1..40 px）。"));
     m_min = new QDoubleSpinBox(box);
     m_max = new QDoubleSpinBox(box);
     for (QDoubleSpinBox* s : {m_min, m_max}) {
@@ -3270,6 +3293,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("前景色"), m_fgColor);
     form->addRow(tr("背景色"), m_bgColor);
     form->addRow(tr("线宽"), m_borderWidth);
+    form->addRow(tr("线型"), m_borderStyle);
+    form->addRow(tr("圆角"), m_cornerRadius);
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
@@ -3358,6 +3383,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(addBtn, &QPushButton::clicked, this, [this] { addElement(); });
     connect(delBtn, &QPushButton::clicked, this, [this] { removeElement(); });
     connect(addPageBtn, &QPushButton::clicked, this, [this] { addPage(); });
+    connect(dupPageBtn, &QPushButton::clicked, this, [this] { duplicatePage(); });
     connect(renamePageBtn, &QPushButton::clicked, this, [this] { renamePage(); });
     connect(delPageBtn, &QPushButton::clicked, this, [this] { removePage(); });
     // 页面属性即时写回；尺寸太小装不下元素时由校验拒绝（状态栏点名）。
@@ -3586,6 +3612,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_fgColor, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_bgColor, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_borderWidth, QOverload<int>::of(&QSpinBox::valueChanged), this, [onChange](int) { onChange(); });
+    connect(m_borderStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onChange](int) { onChange(); });
+    connect(m_cornerRadius, QOverload<int>::of(&QSpinBox::valueChanged), this, [onChange](int) { onChange(); });
     connect(m_min, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [onChange](double) { onChange(); });
     connect(m_max, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
@@ -3904,6 +3932,35 @@ void VisualizationDialog::addPage()
     commit();
 }
 
+void VisualizationDialog::duplicatePage()
+{
+    if (m_cfg.pages.empty()) return;
+    HmiPage copy = Page();
+    const QString base = QString::fromStdString(copy.name).trimmed();
+    QString cand;
+    for (int n = 1; ; ++n) {
+        cand = (n == 1) ? (base + QStringLiteral("_copy"))
+                        : QStringLiteral("%1_copy%2").arg(base).arg(n);
+        bool used = false;
+        for (const auto& p : m_cfg.pages) {
+            if (QString::fromStdString(p.name).compare(cand, Qt::CaseInsensitive) == 0) {
+                used = true;
+                break;
+            }
+        }
+        if (!used) break;
+    }
+    copy.name = cand.toStdString();
+    m_cfg.pages.push_back(std::move(copy));
+    m_page = static_cast<int>(m_cfg.pages.size()) - 1;
+    refreshPages(m_page);
+    commit();
+    setStatus(tr("已复制画面为「%1」（%2 个元素）")
+                  .arg(cand)
+                  .arg(Page().elements.size()),
+              false);
+}
+
 void VisualizationDialog::renamePage()
 {
     if (m_cfg.pages.empty()) return;
@@ -4092,7 +4149,10 @@ void VisualizationDialog::refreshProperties()
     m_format->setEnabled(has);
     m_fgColor->setEnabled(has);
     m_bgColor->setEnabled(has);
+    const bool rectShape = has && type == HmiElementType::Rectangle;
     m_borderWidth->setEnabled(shape);
+    m_borderStyle->setEnabled(shape);
+    m_cornerRadius->setEnabled(rectShape);
     m_alarmFilter->setEnabled(alarm);
     m_alarmMode->setEnabled(alarm);
     m_bannerCriterion->setEnabled(has && type == HmiElementType::AlarmBanner);
@@ -4121,6 +4181,8 @@ void VisualizationDialog::refreshProperties()
         m_form->setRowVisible(m_max, usesRange);
         m_form->setRowVisible(m_color, usesColor);
         m_form->setRowVisible(m_borderWidth, shape);
+        m_form->setRowVisible(m_borderStyle, shape);
+        m_form->setRowVisible(m_cornerRadius, rectShape);
         m_form->setRowVisible(m_imageBox, imageEl);
         m_form->setRowVisible(m_buttonToggle, button);
         m_form->setRowVisible(m_jumpPage, button);
@@ -4168,6 +4230,9 @@ void VisualizationDialog::refreshProperties()
         m_fgColor->setText(QString::fromStdString(e.fgColor));
         m_bgColor->setText(QString::fromStdString(e.bgColor));
         m_borderWidth->setValue(std::clamp(e.borderWidth, 0, 12));
+        const int bsIdx = m_borderStyle->findData(e.borderStyle);
+        m_borderStyle->setCurrentIndex(bsIdx < 0 ? 0 : bsIdx);
+        m_cornerRadius->setValue(std::clamp(e.cornerRadius, 0, 40));
         m_min->setValue(e.min);
         m_max->setValue(e.max);
         m_color->setCurrentIndex(std::clamp(e.color, 0, 3));
@@ -4619,6 +4684,8 @@ void VisualizationDialog::applyProperties()
     e.fgColor = m_fgColor->text().trimmed().toStdString();
     e.bgColor = m_bgColor->text().trimmed().toStdString();
     e.borderWidth = std::clamp(m_borderWidth->value(), 0, 12);
+    e.borderStyle = std::clamp(m_borderStyle->currentData().toInt(), 0, 2);
+    e.cornerRadius = std::clamp(m_cornerRadius->value(), 0, 40);
     if (IsAlarmHmiElement(e.type)) {
         e.alarmFilter = m_alarmFilter->text().trimmed().toStdString();
         e.alarmHistory = m_alarmMode->currentData().toInt() == 1;
