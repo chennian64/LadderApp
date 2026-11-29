@@ -60,6 +60,10 @@ struct HmiAlarmItem {
     bool unacked = false;
     bool shadowed = false;
     qint64 activeSinceMs = 0;
+    QString displayFg;
+    QString displayBg;
+    bool displayBold = false;
+    bool displayItalic = false;
 };
 
 // GetAlarms reply -> live rows + history events. false = the reply shape is wrong,
@@ -164,7 +168,9 @@ public:
     void setAlarmData(const std::vector<HmiAlarmItem>& live,
                       const std::vector<HmiAlarmItem>& events, bool valid);
     void setSelected(int index);
+    void setSelectedIndices(const QSet<int>& indices, int primary);
     int Selected() const { return m_selected; }
+    QSet<int> SelectedIndices() const;
     int ElementCount() const { return static_cast<int>(m_page.elements.size()); }
 
     QSize sizeHint() const override;
@@ -225,6 +231,7 @@ private:
     mutable QHash<QString, QPixmap> m_pixmaps;
     bool m_editing{true};
     int m_selected{-1};
+    QSet<int> m_multiSelected;
     int m_dragIndex{-1};
     ResizeHandle m_resizeHandle{ResizeHandle::None};
     int m_pressed{-1};   // live mode: 按下中的两段按钮（-1 = 没有）

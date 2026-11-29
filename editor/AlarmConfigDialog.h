@@ -84,6 +84,8 @@ private:
     void refreshParentComboBoxes();
     void addClass();
     void removeClasses();
+    void editClassDisplayOptions();
+    void editClassNotificationActions();
     void addGroup();
     void removeGroups();
     void editGroupTextList();

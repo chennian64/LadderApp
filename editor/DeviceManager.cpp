@@ -1262,11 +1262,11 @@ void DeviceManager::RequestAckAlarms(const QStringList& names, bool all,
                                     AckAlarmsDone done)
 {
     if (!all && names.isEmpty()) {
-        if (done) done(false, 0, QStringList(), tr("没有指定要确认的报警"));
+        if (done) done(false, 0, QStringList(), QStringList(), tr("没有指定要确认的报警"));
         return;
     }
     if (!m_client.IsConnected()) {
-        if (done) done(false, 0, QStringList(), tr("未连接设备"));
+        if (done) done(false, 0, QStringList(), QStringList(), tr("未连接设备"));
         return;
     }
     QJsonObject body;
@@ -1280,13 +1280,20 @@ void DeviceManager::RequestAckAlarms(const QStringList& names, bool all,
     req(S(proto::Service::AckAlarms), body, [done](const QJsonObject& r) {
         if (!r.value(QStringLiteral("ok")).toBool()) {
             if (done)
-                done(false, 0, QStringList(), r.value(QStringLiteral("message")).toString());
+                done(false, 0, QStringList(), QStringList(),
+                     r.value(QStringLiteral("message")).toString());
             return;
         }
         QStringList unknown;
         for (const auto& v : r.value(QStringLiteral("unknown")).toArray())
             unknown << v.toString();
-        if (done) done(true, r.value(QStringLiteral("acked")).toInt(), unknown, QString());
+        // 按类权限拒绝的报警名：设备服务把"确认成功"和"被拒"放在同一个回包里，
+        // 调用方必须把它们分开说出来，否则现场只看到"确认了 0 条"。
+        QStringList denied;
+        for (const auto& v : r.value(QStringLiteral("denied")).toArray())
+            denied << v.toString();
+        if (done) done(true, r.value(QStringLiteral("acked")).toInt(), unknown, denied,
+                       QString());
     });
 }
 
@@ -2921,12 +2928,18 @@ QWidget* DeviceManager::buildStatusPage()
     m_runBtn = new QPushButton(tr("运行"), g);
     m_pauseBtn = new QPushButton(tr("暂停"), g);
     m_stopBtn = new QPushButton(tr("停止"), g);
+    auto* originBtn = new QPushButton(tr("出厂复位"), g);
+    originBtn->setObjectName(QStringLiteral("originResetBtn"));
+    originBtn->setToolTip(tr("CODESYS Reset Origin：停机并清空启动工程、RETAIN/PERSISTENT 保持区、报警历史及全部变量"));
     registerOp(m_runBtn);
     registerOp(m_pauseBtn);
     registerOp(m_stopBtn);
+    registerOp(originBtn);
     top->addWidget(m_runBtn);
     top->addWidget(m_pauseBtn);
     top->addWidget(m_stopBtn);
+    top->addSpacing(8);
+    top->addWidget(originBtn);
     top->addStretch();
     gl->addLayout(top);
     m_runInfo = new QLabel(tr("—"), g);
@@ -2948,6 +2961,15 @@ QWidget* DeviceManager::buildStatusPage()
             [sendState] { sendState("pause"); });
     connect(m_stopBtn, &QPushButton::clicked, this,
             [sendState] { sendState("stop"); });
+    connect(originBtn, &QPushButton::clicked, this, [this, sendState] {
+        if (QMessageBox::warning(
+                this, tr("出厂复位（Reset Origin）"),
+                tr("出厂复位将停机并删除启动工程、RETAIN/PERSISTENT 保持数据与报警历史，且不可撤销。\n\n确定继续？"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+            return;
+        }
+        sendState("origin");
+    });
 
     // ---- 任务监视（GetTaskStats）----
     // 对齐 CODESYS 在线任务视图的那几列：谁在跑、跑多久、周期有没有抖、超时几次。
@@ -3959,7 +3981,7 @@ QWidget* DeviceManager::buildAlarmsPage()
     gl->addWidget(m_alarmHint);
 
     m_alarmTable = MakeTable(
-        {tr("状态"), tr("名称"), tr("等级"), tr("变量"), tr("当前值"), tr("消息")}, g);
+        {tr("状态"), tr("名称"), tr("等级"), tr("变量"), tr("当前值"), tr("消息"), tr("锁存值")}, g);
     m_alarmTable->setObjectName(QStringLiteral("alarmTable"));
     gl->addWidget(m_alarmTable, 1);
     lay->addWidget(g, 2);
@@ -4014,10 +4036,13 @@ void DeviceManager::fillAlarms(const QJsonObject& r)
 {
     const QJsonArray alarms = r.value(QStringLiteral("alarms")).toArray();
     const int configured = r.value(QStringLiteral("configured")).toInt();
-    m_alarmSummary->setText(tr("配置 %1 条 · 活动 %2 · 未确认 %3")
-                                .arg(configured)
-                                .arg(r.value(QStringLiteral("active")).toInt())
-                                .arg(r.value(QStringLiteral("unacked")).toInt()));
+    QString summary = tr("配置 %1 条 · 活动 %2 · 未确认 %3")
+                          .arg(configured)
+                          .arg(r.value(QStringLiteral("active")).toInt())
+                          .arg(r.value(QStringLiteral("unacked")).toInt());
+    // 上一次确认被类权限拒掉的报警：摘要每拍重建，所以提示挂在成员上一起拼出来。
+    if (!m_alarmAckDeniedNote.isEmpty()) summary += QStringLiteral(" · ") + m_alarmAckDeniedNote;
+    m_alarmSummary->setText(summary);
     m_alarmHint->setVisible(configured == 0);
 
     // 按组过滤。对侧的可视化元素拿的就是"组名列表或 __All"这一串
@@ -4093,12 +4118,36 @@ void DeviceManager::fillAlarms(const QJsonObject& r)
         } else {
             value = tr("读不到");
         }
+        QString latchText = tr("—");
+        const QJsonObject latchObj = a.value(QStringLiteral("latchValues")).toObject();
+        if (!latchObj.isEmpty()) {
+            QStringList parts;
+            for (auto it = latchObj.constBegin(); it != latchObj.constEnd(); ++it) {
+                parts << (it.key() + QLatin1Char('=') +
+                          (it.value().isString() ? it.value().toString()
+                                                 : QString::number(it.value().toDouble())));
+            }
+            latchText = parts.join(QStringLiteral(", "));
+        }
+        const QJsonObject dispObj = a.value(QStringLiteral("display")).toObject();
+        const QColor dispFg = dispObj.contains(QStringLiteral("fgColor"))
+                                  ? QColor(dispObj.value(QStringLiteral("fgColor")).toString())
+                                  : QColor();
+        const QColor dispBg = dispObj.contains(QStringLiteral("bgColor"))
+                                  ? QColor(dispObj.value(QStringLiteral("bgColor")).toString())
+                                  : QColor();
+        const bool dispBold = dispObj.value(QStringLiteral("bold")).toBool(false);
+        const bool dispItalic = dispObj.value(QStringLiteral("italic")).toBool(false);
+        const QString dispFontName = dispObj.value(QStringLiteral("fontName")).toString();
+        const int dispFontSize = dispObj.value(QStringLiteral("fontSize")).toInt(0);
+
         const QStringList cols = {state,
                                   a.value(QStringLiteral("name")).toString(),
                                   level,
                                   a.value(QStringLiteral("var")).toString(),
                                   value,
-                                  a.value(QStringLiteral("message")).toString()};
+                                  a.value(QStringLiteral("message")).toString(),
+                                  latchText};
         for (int c = 0; c < cols.size(); ++c) {
             auto* item = new QTableWidgetItem(cols[c]);
             if (c == 0) {
@@ -4110,6 +4159,16 @@ void DeviceManager::fillAlarms(const QJsonObject& r)
                     item->setForeground(ladderapp::SemanticColor(ladderapp::SemanticRole::Warning));
                 else if (!enabled)
                     item->setForeground(ladderapp::SemanticColor(ladderapp::SemanticRole::Muted));
+            }
+            if (dispFg.isValid()) item->setForeground(dispFg);
+            if (dispBg.isValid()) item->setBackground(dispBg);
+            if (dispBold || dispItalic || !dispFontName.isEmpty() || dispFontSize > 0) {
+                QFont f = item->font();
+                if (!dispFontName.isEmpty()) f.setFamily(dispFontName);
+                if (dispFontSize > 0) f.setPointSize(dispFontSize);
+                if (dispBold) f.setBold(true);
+                if (dispItalic) f.setItalic(true);
+                item->setFont(f);
             }
             if (c == 2) item->setToolTip(tip);
             m_alarmTable->setItem(i, c, item);
@@ -4134,12 +4193,28 @@ void DeviceManager::fillAlarms(const QJsonObject& r)
                 e.value(QStringLiteral("uptimeMs")).toDouble()));
         // 历史行里的类名/优先级是**事件发生当时**钉进去的：类后来改名或删掉，
         // 这条记录仍然说得出当时是哪一档。
+        QString msgText = e.value(QStringLiteral("message")).toString();
+        const QJsonObject evLatch = e.value(QStringLiteral("latchValues")).toObject();
+        QString evLatchTip;
+        if (!evLatch.isEmpty()) {
+            QStringList parts;
+            for (auto it = evLatch.constBegin(); it != evLatch.constEnd(); ++it) {
+                parts << (it.key() + QLatin1Char('=') +
+                          (it.value().isString() ? it.value().toString()
+                                                 : QString::number(it.value().toDouble())));
+            }
+            evLatchTip = tr("锁存值: %1").arg(parts.join(QStringLiteral(", ")));
+            msgText += QStringLiteral(" [") + parts.join(QStringLiteral(", ")) + QLatin1Char(']');
+        }
         const QStringList cols = {time, kindText,
                                   e.value(QStringLiteral("name")).toString(),
                                   e.value(QStringLiteral("class")).toString(),
-                                  e.value(QStringLiteral("message")).toString()};
-        for (int c = 0; c < cols.size(); ++c)
-            m_alarmEvents->setItem(i, c, new QTableWidgetItem(cols[c]));
+                                  msgText};
+        for (int c = 0; c < cols.size(); ++c) {
+            auto* it = new QTableWidgetItem(cols[c]);
+            if (!evLatchTip.isEmpty()) it->setToolTip(evLatchTip);
+            m_alarmEvents->setItem(i, c, it);
+        }
     }
 }
 
@@ -4274,6 +4349,15 @@ void DeviceManager::ackSelectedAlarms()
                 tr("确认失败：%1").arg(r.value(QStringLiteral("message")).toString()));
             return;
         }
+        QStringList denied;
+        for (const auto& v : r.value(QStringLiteral("denied")).toArray())
+            denied << v.toString();
+        m_alarmAckDeniedNote =
+            denied.isEmpty()
+                ? QString()
+                : tr("%1 条因报警类权限未确认：%2")
+                      .arg(denied.size())
+                      .arg(denied.join(QStringLiteral(", ")));
         refreshAlarms();
     });
 }
@@ -4289,6 +4373,15 @@ void DeviceManager::ackAllAlarms()
                 tr("确认失败：%1").arg(r.value(QStringLiteral("message")).toString()));
             return;
         }
+        QStringList denied;
+        for (const auto& v : r.value(QStringLiteral("denied")).toArray())
+            denied << v.toString();
+        m_alarmAckDeniedNote =
+            denied.isEmpty()
+                ? QString()
+                : tr("%1 条因报警类权限未确认：%2")
+                      .arg(denied.size())
+                      .arg(denied.join(QStringLiteral(", ")));
         refreshAlarms();
     });
 }

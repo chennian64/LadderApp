@@ -405,6 +405,13 @@ bool ParseHmiAlarmData(const QJsonObject& reply, std::vector<HmiAlarmItem>& live
                 it.shadowed = o.value(QStringLiteral("shadowed")).toBool(false);
                 it.activeSinceMs = static_cast<qint64>(
                     o.value(QStringLiteral("activeSinceMs")).toDouble(0.0));
+                const QJsonObject disp = o.value(QStringLiteral("display")).toObject();
+                if (!disp.isEmpty()) {
+                    it.displayFg = disp.value(QStringLiteral("fgColor")).toString();
+                    it.displayBg = disp.value(QStringLiteral("bgColor")).toString();
+                    it.displayBold = disp.value(QStringLiteral("bold")).toBool(false);
+                    it.displayItalic = disp.value(QStringLiteral("italic")).toBool(false);
+                }
             }
             out.push_back(std::move(it));
         }
@@ -784,7 +791,39 @@ void HmiCanvas::setAlarmData(const std::vector<HmiAlarmItem>& live,
 void HmiCanvas::setSelected(int index)
 {
     m_selected = index;
+    m_multiSelected.clear();
+    if (index >= 0 && index < static_cast<int>(m_page.elements.size()))
+        m_multiSelected.insert(index);
     update();
+}
+
+void HmiCanvas::setSelectedIndices(const QSet<int>& indices, int primary)
+{
+    m_multiSelected.clear();
+    const int n = static_cast<int>(m_page.elements.size());
+    for (int idx : indices) {
+        if (idx >= 0 && idx < n) m_multiSelected.insert(idx);
+    }
+    if (primary >= 0 && primary < n) {
+        m_selected = primary;
+        m_multiSelected.insert(primary);
+    } else if (!m_multiSelected.isEmpty()) {
+        m_selected = *m_multiSelected.constBegin();
+    } else {
+        m_selected = -1;
+    }
+    update();
+}
+
+QSet<int> HmiCanvas::SelectedIndices() const
+{
+    QSet<int> out;
+    const int n = static_cast<int>(m_page.elements.size());
+    for (int idx : m_multiSelected) {
+        if (idx >= 0 && idx < n) out.insert(idx);
+    }
+    if (m_selected >= 0 && m_selected < n) out.insert(m_selected);
+    return out;
 }
 
 QRect HmiCanvas::ElementRect(const HmiElement& e) const
@@ -1088,6 +1127,20 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
         if (m_guideY >= 0) p.drawLine(0, m_guideY, m_page.width, m_guideY);
     }
 
+    // 多选辅助外框（除主选中元素外的其余选中元素）
+    if (m_editing && m_multiSelected.size() > 1) {
+        const QColor accent = palette().color(QPalette::Highlight);
+        QPen multiPen(accent, 1.5, Qt::DotLine);
+        p.setPen(multiPen);
+        p.setBrush(Qt::NoBrush);
+        for (int idx : m_multiSelected) {
+            if (idx == m_selected || idx < 0 || idx >= static_cast<int>(m_page.elements.size()))
+                continue;
+            const QRect mr = ElementRect(m_page.elements[std::size_t(idx)]).adjusted(-2, -2, 2, 2);
+            p.drawRect(mr);
+        }
+    }
+
     // 选中框 + 八向缩放手柄画在所有元素之上
     if (m_editing && m_selected >= 0 &&
         m_selected < static_cast<int>(m_page.elements.size())) {
@@ -1289,7 +1342,13 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
     for (int i = 0; i < shown; ++i) {
         const HmiAlarmItem& a = rows[std::size_t(firstRow + i)];
         const int top = rowsTop + i * m.rowH;
-        if (i % 2 != 0) p.fillRect(QRect(bodyX, top, m.bodyW, m.rowH), alt);
+        const QColor dispBg = a.displayBg.isEmpty() ? QColor() : QColor(a.displayBg);
+        const QColor dispFg = a.displayFg.isEmpty() ? QColor() : QColor(a.displayFg);
+        if (dispBg.isValid()) {
+            p.fillRect(QRect(bodyX, top, m.bodyW, m.rowH), dispBg);
+        } else if (i % 2 != 0) {
+            p.fillRect(QRect(bodyX, top, m.bodyW, m.rowH), alt);
+        }
         if (firstRow + i == selRow) {
             // 选中行：整行淡色铺底（连行号格一起），文字仍按原色画 —— 反白会把
             // 状态色（等级色）吃掉，而等级色正是操作员最先要看的东西。
@@ -1297,13 +1356,22 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
             sel.setAlpha(70);
             p.fillRect(QRect(r.x() + 1, top, m.rowHeaderW + m.bodyW, m.rowH), sel);
         }
-        QColor stateColor = ink;
-        if (history) {
-            if (a.event == QLatin1String("raised") || a.event == QLatin1String("autoack"))
-                stateColor = AlarmPriorityColor(a.priority);
-        } else {
-            if (a.unacked) stateColor = AlarmPriorityColor(a.priority);
-            if (a.shadowed) stateColor = disabled;
+        QColor stateColor = dispFg.isValid() ? dispFg : ink;
+        if (!dispFg.isValid()) {
+            if (history) {
+                if (a.event == QLatin1String("raised") || a.event == QLatin1String("autoack"))
+                    stateColor = AlarmPriorityColor(a.priority);
+            } else {
+                if (a.unacked) stateColor = AlarmPriorityColor(a.priority);
+                if (a.shadowed) stateColor = disabled;
+            }
+        }
+        const QFont savedFont = p.font();
+        if (a.displayBold || a.displayItalic) {
+            QFont rf = savedFont;
+            if (a.displayBold) rf.setBold(true);
+            if (a.displayItalic) rf.setItalic(true);
+            p.setFont(rf);
         }
         if (m.rowHeaderW > 0) {
             // 行号列：1 基、右对齐、淡一档（对侧行表头就是行号，点它也是选行）。
@@ -1315,9 +1383,9 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
         for (int c = 0; c < cols; ++c) {
             const ladderapp::HmiAlarmColumn& col = columns[std::size_t(c)];
             const QRect cell = cellRect(c, top, m.rowH);
-            // 字色：列上显式配了颜色就用它，否则第一列（状态）用状态色、其余用墨色。
-            p.setPen(col.color >= 0 ? PaletteColor(col.color)
-                                    : (c == 0 ? stateColor : ink));
+            // 字色：列上显式配了颜色就用它，否则优先类 DisplayOptions 字色，再退状态色/墨色。
+            const QColor fallbackFg = dispFg.isValid() ? dispFg : (c == 0 ? stateColor : ink);
+            p.setPen(col.color >= 0 ? PaletteColor(col.color) : fallbackFg);
             const QString text = AlarmCellText(a, col, history, e);
             if (e.wrapMessages && col.type == ladderapp::HmiAlarmColumnType::Message) {
                 // 自动换行：在行内折行，行高不变（行高是显式属性，不按内容撑）。
@@ -1329,6 +1397,7 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
                                                     std::max(1, cell.width() - 8)));
             }
         }
+        if (a.displayBold || a.displayItalic) p.setFont(savedFont);
     }
     // 滚动条：只在有得滚时出现（AlarmTableLayoutOf 已经算好宽度），槽 + 滑块。
     if (m.scrollBarW > 0) {
@@ -1364,14 +1433,33 @@ void HmiCanvas::DrawAlarmBanner(QPainter& p, const HmiElement& e, const QRect& r
             text += QStringLiteral(" [") + pick->className + QLatin1Char(']');
         fill = AlarmPriorityColor(pick->priority);
         if (!history && pick->unacked) fill = fill.darker(110);
+        if (!pick->displayBg.isEmpty()) {
+            const QColor customBg(pick->displayBg);
+            if (customBg.isValid()) fill = customBg;
+        }
     }
     p.setPen(QPen(fill.darker(160), 2));
     p.setBrush(fill);
     p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 4, 4);
-    p.setPen(Qt::white);
+    QColor textPen = Qt::white;
+    const QFont savedBannerFont = p.font();
+    if (pick != nullptr) {
+        if (!pick->displayFg.isEmpty()) {
+            const QColor customFg(pick->displayFg);
+            if (customFg.isValid()) textPen = customFg;
+        }
+        if (pick->displayBold || pick->displayItalic) {
+            QFont bf = savedBannerFont;
+            if (pick->displayBold) bf.setBold(true);
+            if (pick->displayItalic) bf.setItalic(true);
+            p.setFont(bf);
+        }
+    }
+    p.setPen(textPen);
     p.drawText(r.adjusted(10, 0, -10, 0), Qt::AlignLeft | Qt::AlignVCenter,
                fontMetrics().elidedText(text, Qt::ElideRight,
                                         std::max(1, r.width() - 20)));
+    if (pick != nullptr && (pick->displayBold || pick->displayItalic)) p.setFont(savedBannerFont);
 }
 
 void HmiCanvas::mousePressEvent(QMouseEvent* event)
@@ -1400,7 +1488,21 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
     }
     m_resizeHandle = ResizeHandle::None;
     const int hit = HitTest(event->pos());
+    if (m_editing && (event->modifiers() & Qt::ControlModifier) && hit >= 0) {
+        if (m_multiSelected.contains(hit)) {
+            m_multiSelected.remove(hit);
+            m_selected = m_multiSelected.isEmpty() ? -1 : *m_multiSelected.constBegin();
+        } else {
+            m_multiSelected.insert(hit);
+            m_selected = hit;
+        }
+        emit elementSelected(m_selected);
+        update();
+        return;
+    }
     m_selected = hit;
+    m_multiSelected.clear();
+    if (hit >= 0) m_multiSelected.insert(hit);
     emit elementSelected(hit);
     if (hit < 0) {
         update();
@@ -2898,11 +3000,44 @@ void VisualizationDialog::refreshProperties()
 void VisualizationDialog::alignSelected(ladderapp::HmiPageAlign how)
 {
     if (m_cfg.pages.empty()) return;
-    if (m_selected < 0 || m_selected >= static_cast<int>(Page().elements.size())) {
-        setStatus(tr("先在画布上选中一个元素"), true);
+    HmiPage& page = Page();
+    const QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
+    if (sel.size() >= 2) {
+        int minX = INT_MAX, minY = INT_MAX, maxR = INT_MIN, maxB = INT_MIN;
+        for (int idx : sel) {
+            if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
+            const HmiElement& e = page.elements[std::size_t(idx)];
+            minX = std::min(minX, e.x);
+            minY = std::min(minY, e.y);
+            maxR = std::max(maxR, e.x + e.w);
+            maxB = std::max(maxB, e.y + e.h);
+        }
+        if (minX <= maxR && minY <= maxB) {
+            for (int idx : sel) {
+                if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
+                HmiElement& e = page.elements[std::size_t(idx)];
+                switch (how) {
+                    case ladderapp::HmiPageAlign::Left:    e.x = minX; break;
+                    case ladderapp::HmiPageAlign::Right:   e.x = maxR - e.w; break;
+                    case ladderapp::HmiPageAlign::CenterH: e.x = (minX + maxR - e.w) / 2; break;
+                    case ladderapp::HmiPageAlign::Top:     e.y = minY; break;
+                    case ladderapp::HmiPageAlign::Bottom:  e.y = maxB - e.h; break;
+                    case ladderapp::HmiPageAlign::CenterV: e.y = (minY + maxB - e.h) / 2; break;
+                }
+                e.x = std::clamp(e.x, 0, std::max(0, page.width - e.w));
+                e.y = std::clamp(e.y, 0, std::max(0, page.height - e.h));
+            }
+            m_canvas->setPage(page);
+            m_canvas->setSelectedIndices(sel, m_selected);
+            refreshProperties();
+            commit();
+            return;
+        }
+    }
+    if (m_selected < 0 || m_selected >= static_cast<int>(page.elements.size())) {
+        setStatus(tr("先在画布上选中一个或多个元素（Ctrl+点击可多选）"), true);
         return;
     }
-    HmiPage& page = Page();
     ladderapp::HmiAlignElement(page.elements[std::size_t(m_selected)], how, page.width,
                                page.height);
     m_canvas->setPage(page);
@@ -3498,7 +3633,8 @@ void VisualizationDialog::ackAlarms(const QStringList& names, bool all)
     QPointer<VisualizationDialog> self(this);
     m_device->RequestAckAlarms(
         names, all,
-        [self, all](bool ok, int acked, const QStringList& unknown, const QString& why) {
+        [self, all](bool ok, int acked, const QStringList& unknown, const QStringList& denied,
+                    const QString& why) {
             if (self == nullptr) return;
             if (!ok) {
                 self->setStatus(tr("确认报警失败：%1").arg(why), true);
@@ -3509,6 +3645,11 @@ void VisualizationDialog::ackAlarms(const QStringList& names, bool all)
             if (!unknown.isEmpty()) {
                 note += tr("；设备上没有这些报警：%1")
                             .arg(unknown.join(QStringLiteral(", ")));
+            }
+            if (!denied.isEmpty()) {
+                note += tr("；%1 条因报警类权限未确认：%2")
+                            .arg(denied.size())
+                            .arg(denied.join(QStringLiteral(", ")));
             }
             self->setStatus(note, false);
             // 立刻回读一次：确认后状态色/未确认数要马上变，等下一个轮询周期会让人

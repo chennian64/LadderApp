@@ -344,6 +344,9 @@ public:
 
     void LoadChart(const SfcChart& c);
     SfcChart Chart() const;  // 从图元重建（坐标/名称/条件以图元为准，动作定义取自 m_actions）
+    // 转换 id 顺序（与 Chart().transitions 同序），只取 id —— 在线点灯每帧都要它，
+    // 而 Chart() 会把每个步/转换的全部字段重建一遍（见 .cpp 实现处说明）。
+    QStringList TransitionIds() const;
     // ---- 运行期标志的 per-POU 配置（见 SfcChart::flags）----
     // 空表 = 旧工程全开；对话框按 EffectiveFlagOptions 展示"当前生效值"。
     std::map<std::string, SfcChart::FlagOption> FlagOptions() const { return m_flags; }
@@ -664,6 +667,8 @@ public:
 
     void LoadFrom(const ladderapp::SfcChart& c);
     ladderapp::SfcChart Chart() const;
+    // 只回转换 id 的轻量访问器（在线点灯用：不重建整张图）
+    QStringList TransitionIds() const;
 
     // ---- Whole-canvas render (file -> export / print) ----
     // Renders the full scene content (not just the viewport) into one pixmap so

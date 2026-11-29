@@ -3,6 +3,7 @@
 #include "AlarmTextListDialog.h"
 
 #include <QComboBox>
+#include <QDialogButtonBox>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -215,10 +216,18 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     auto* gbar = new QHBoxLayout;
     auto* addClassBtn = new QPushButton(tr("添加类"), groupBox);
     auto* delClassBtn = new QPushButton(tr("删除选中类"), groupBox);
+    auto* dispOptBtn = new QPushButton(tr("显示样式…"), groupBox);
+    auto* notifyActBtn = new QPushButton(tr("通知动作…"), groupBox);
     addClassBtn->setObjectName(QStringLiteral("alarmClassAdd"));
     delClassBtn->setObjectName(QStringLiteral("alarmClassRemove"));
+    dispOptBtn->setObjectName(QStringLiteral("alarmClassDisplayOpts"));
+    notifyActBtn->setObjectName(QStringLiteral("alarmClassNotifyActions"));
+    dispOptBtn->setToolTip(tr("配置选中报警类在各状态（active/acknowledged/waiting/normal）的前景色、背景色与字体样式"));
+    notifyActBtn->setToolTip(tr("配置选中报警类在状态转换（raised/cleared/ack/autoack）时触发的变量写入或消息通知动作"));
     gbar->addWidget(addClassBtn);
     gbar->addWidget(delClassBtn);
+    gbar->addWidget(dispOptBtn);
+    gbar->addWidget(notifyActBtn);
     auto* gHint = new QLabel(
         tr("归档=该类的事件写进设备的报警历史（跨重启还在）；确认方式=这条报警要依次"
            "发生哪些事件才算收口。删掉一个类，引用它的报警会被拒绝写入。"),
@@ -448,6 +457,8 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
 
     connect(addBtn, &QPushButton::clicked, this, [this] { addAlarm(); });
     connect(delBtn, &QPushButton::clicked, this, [this] { removeSelected(); });
+    connect(dispOptBtn, &QPushButton::clicked, this, [this] { editClassDisplayOptions(); });
+    connect(notifyActBtn, &QPushButton::clicked, this, [this] { editClassNotificationActions(); });
     connect(m_table, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* it) {
         // 改名后别的行的"上级报警"候选要跟着变（不改也会由校验点名"上级不存在"）
         if (it != nullptr && it->column() == ColName) refreshParentComboBoxes();
@@ -1519,6 +1530,196 @@ void AlarmConfigDialog::removeSelected()
     refreshGroupTextListSummary();
     refreshParentComboBoxes();
     m_loading = false;
+    collectAndEmit();
+}
+
+void AlarmConfigDialog::editClassDisplayOptions()
+{
+    const int row = m_classTable != nullptr ? m_classTable->currentRow() : -1;
+    if (row < 0 || row >= static_cast<int>(m_classExtras.size())) {
+        setStatus(tr("请先在报警类表中选中一个报警类"), true);
+        return;
+    }
+    const QString clsName = m_classTable->item(row, CColName)
+                                ? m_classTable->item(row, CColName)->text().trimmed()
+                                : QString();
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("显示样式 — %1").arg(clsName));
+    dlg.setMinimumSize(640, 320);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* hint = new QLabel(
+        tr("配置各报警状态的前景色/背景色（#RRGGBB 或留空继承）与字体样式；在线报警表与可视化报警表/横幅按当前状态自动应用。"),
+        &dlg);
+    hint->setWordWrap(true);
+    lay->addWidget(hint);
+
+    auto* tbl = new QTableWidget(4, 7, &dlg);
+    tbl->setObjectName(QStringLiteral("alarmDisplayOptsTable"));
+    tbl->setHorizontalHeaderLabels(
+        {tr("状态"), tr("前景色"), tr("背景色"), tr("字体名"), tr("字号"), tr("粗体"), tr("斜体")});
+    tbl->verticalHeader()->setVisible(false);
+    tbl->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
+    tbl->setColumnWidth(0, 110);
+    tbl->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    tbl->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    tbl->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    tbl->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
+    tbl->setColumnWidth(4, 60);
+    tbl->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
+    tbl->setColumnWidth(5, 50);
+    tbl->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Fixed);
+    tbl->setColumnWidth(6, 50);
+
+    const QStringList states = {QStringLiteral("active"), QStringLiteral("acknowledged"),
+                                QStringLiteral("waiting"), QStringLiteral("normal")};
+    const auto& curOpts = m_classExtras[std::size_t(row)].displayOptions;
+    for (int i = 0; i < states.size(); ++i) {
+        ladderapp::AlarmDisplayOption opt;
+        opt.state = states[i].toStdString();
+        for (const auto& existing : curOpts) {
+            if (QString::fromStdString(existing.state).compare(states[i], Qt::CaseInsensitive) == 0) {
+                opt = existing;
+                break;
+            }
+        }
+        auto* stIt = new QTableWidgetItem(states[i]);
+        stIt->setFlags(stIt->flags() & ~Qt::ItemIsEditable);
+        tbl->setItem(i, 0, stIt);
+        tbl->setItem(i, 1, new QTableWidgetItem(QString::fromStdString(opt.fgColor)));
+        tbl->setItem(i, 2, new QTableWidgetItem(QString::fromStdString(opt.bgColor)));
+        tbl->setItem(i, 3, new QTableWidgetItem(QString::fromStdString(opt.fontName)));
+        tbl->setItem(i, 4, new QTableWidgetItem(opt.fontSize > 0 ? QString::number(opt.fontSize) : QString()));
+        auto* boldIt = new QTableWidgetItem;
+        boldIt->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        boldIt->setCheckState(opt.bold ? Qt::Checked : Qt::Unchecked);
+        tbl->setItem(i, 5, boldIt);
+        auto* italIt = new QTableWidgetItem;
+        italIt->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        italIt->setCheckState(opt.italic ? Qt::Checked : Qt::Unchecked);
+        tbl->setItem(i, 6, italIt);
+    }
+    lay->addWidget(tbl, 1);
+
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    std::vector<ladderapp::AlarmDisplayOption> next;
+    for (int i = 0; i < tbl->rowCount(); ++i) {
+        ladderapp::AlarmDisplayOption opt;
+        opt.state = states[i].toStdString();
+        opt.fgColor = tbl->item(i, 1) ? tbl->item(i, 1)->text().trimmed().toStdString() : std::string();
+        opt.bgColor = tbl->item(i, 2) ? tbl->item(i, 2)->text().trimmed().toStdString() : std::string();
+        opt.fontName = tbl->item(i, 3) ? tbl->item(i, 3)->text().trimmed().toStdString() : std::string();
+        opt.fontSize = tbl->item(i, 4) ? std::max(0, tbl->item(i, 4)->text().trimmed().toInt()) : 0;
+        opt.bold = tbl->item(i, 5) && tbl->item(i, 5)->checkState() == Qt::Checked;
+        opt.italic = tbl->item(i, 6) && tbl->item(i, 6)->checkState() == Qt::Checked;
+        if (!opt.fgColor.empty() || !opt.bgColor.empty() || !opt.fontName.empty() ||
+            opt.fontSize > 0 || opt.bold || opt.italic) {
+            next.push_back(std::move(opt));
+        }
+    }
+    m_classExtras[std::size_t(row)].displayOptions = std::move(next);
+    collectAndEmit();
+}
+
+void AlarmConfigDialog::editClassNotificationActions()
+{
+    const int row = m_classTable != nullptr ? m_classTable->currentRow() : -1;
+    if (row < 0 || row >= static_cast<int>(m_classExtras.size())) {
+        setStatus(tr("请先在报警类表中选中一个报警类"), true);
+        return;
+    }
+    const QString clsName = m_classTable->item(row, CColName)
+                                ? m_classTable->item(row, CColName)->text().trimmed()
+                                : QString();
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("通知动作 — %1").arg(clsName));
+    dlg.setMinimumSize(720, 340);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* hint = new QLabel(
+        tr("支持 variable（写变量值）与 message（写运行日志）；状态转换填写逗号分隔的 raised / cleared / ack / autoack（留空表示全部）；抑制表达式为 TRUE 时跳过该动作。"),
+        &dlg);
+    hint->setWordWrap(true);
+    lay->addWidget(hint);
+
+    auto* bar = new QHBoxLayout;
+    auto* addAct = new QPushButton(tr("添加动作"), &dlg);
+    auto* delAct = new QPushButton(tr("删除选中"), &dlg);
+    bar->addWidget(addAct);
+    bar->addWidget(delAct);
+    bar->addStretch(1);
+    lay->addLayout(bar);
+
+    auto* tbl = new QTableWidget(0, 5, &dlg);
+    tbl->setObjectName(QStringLiteral("alarmNotifyActionsTable"));
+    tbl->setHorizontalHeaderLabels(
+        {tr("类型"), tr("目标（变量名/消息）"), tr("写入值"), tr("状态转换"), tr("抑制表达式")});
+    tbl->verticalHeader()->setVisible(false);
+    tbl->setSelectionBehavior(QAbstractItemView::SelectRows);
+    tbl->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
+    tbl->setColumnWidth(0, 100);
+    tbl->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    tbl->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
+    tbl->setColumnWidth(2, 90);
+    tbl->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    tbl->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+
+    auto appendRow = [tbl](const ladderapp::AlarmNotificationAction& na) {
+        const int r = tbl->rowCount();
+        tbl->insertRow(r);
+        auto* typeBox = new QComboBox(tbl);
+        typeBox->addItem(QStringLiteral("variable"), QStringLiteral("variable"));
+        typeBox->addItem(QStringLiteral("message"), QStringLiteral("message"));
+        const int ti = typeBox->findData(QString::fromStdString(na.type).toLower());
+        typeBox->setCurrentIndex(ti >= 0 ? ti : 0);
+        tbl->setCellWidget(r, 0, typeBox);
+        tbl->setItem(r, 1, new QTableWidgetItem(QString::fromStdString(na.target)));
+        tbl->setItem(r, 2, new QTableWidgetItem(QString::fromStdString(na.value)));
+        QStringList trs;
+        for (const auto& t : na.transitions) trs << QString::fromStdString(t);
+        tbl->setItem(r, 3, new QTableWidgetItem(trs.join(QStringLiteral(", "))));
+        tbl->setItem(r, 4, new QTableWidgetItem(QString::fromStdString(na.deactivation)));
+    };
+    for (const auto& na : m_classExtras[std::size_t(row)].notificationActions) appendRow(na);
+
+    connect(addAct, &QPushButton::clicked, &dlg, [&] {
+        ladderapp::AlarmNotificationAction na;
+        na.type = "variable";
+        na.value = "1";
+        na.transitions = {"raised"};
+        appendRow(na);
+    });
+    connect(delAct, &QPushButton::clicked, &dlg, [&] {
+        const int r = tbl->currentRow();
+        if (r >= 0) tbl->removeRow(r);
+    });
+    lay->addWidget(tbl, 1);
+
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    std::vector<ladderapp::AlarmNotificationAction> next;
+    for (int i = 0; i < tbl->rowCount(); ++i) {
+        auto* typeBox = qobject_cast<QComboBox*>(tbl->cellWidget(i, 0));
+        ladderapp::AlarmNotificationAction na;
+        na.type = typeBox ? typeBox->currentData().toString().toStdString() : "variable";
+        na.target = tbl->item(i, 1) ? tbl->item(i, 1)->text().trimmed().toStdString() : std::string();
+        na.value = tbl->item(i, 2) ? tbl->item(i, 2)->text().trimmed().toStdString() : std::string();
+        const QString rawTr = tbl->item(i, 3) ? tbl->item(i, 3)->text() : QString();
+        for (const QString& part : rawTr.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            const QString s = part.trimmed().toLower();
+            if (!s.isEmpty()) na.transitions.push_back(s.toStdString());
+        }
+        na.deactivation = tbl->item(i, 4) ? tbl->item(i, 4)->text().trimmed().toStdString() : std::string();
+        if (!na.target.empty()) next.push_back(std::move(na));
+    }
+    m_classExtras[std::size_t(row)].notificationActions = std::move(next);
     collectAndEmit();
 }
 

@@ -5082,6 +5082,25 @@ ladderapp::SfcChart SfcEditor::Chart() const
     return m_scene->Chart();
 }
 
+// 在线点灯的轻量入口：只按图元顺序回转换 id，不构造 SfcChart。
+// 30ms 一拍的监视帧如果走 Chart()，每个步要取 8 个字符串字段、每个转换要取
+// 条件/前后继/语言/注释并全部 toStdString —— 图大一点就是每帧一次整图深拷贝，
+// 而调用方真正要的只是"第 idx 个转换的 id"。
+QStringList SfcEditor::TransitionIds() const
+{
+    return m_scene != nullptr ? m_scene->TransitionIds() : QStringList();
+}
+
+QStringList SfcScene::TransitionIds() const
+{
+    QStringList ids;
+    ids.reserve(m_transitions.size());
+    for (SfcTransitionItem* t : m_transitions) {
+        if (t != nullptr) ids.append(t->id());
+    }
+    return ids;
+}
+
 //-----------------------------------------------------------------------------
 // Whole-canvas render for export/print. Bounds = the items bounding rect (the
 // drawing itself, not the 4000x4000 scene rect whose margin would dwarf it),

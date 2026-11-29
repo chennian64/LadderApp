@@ -187,9 +187,10 @@ public:
     void RequestAlarms(int maxEvents, const QString& language, AlarmsReadDone done);
     // 确认报警（AckAlarms）：names 非空 = 确认这几条；all = true = 全部确认。
     // 两者都空时**本地就拒**（服务端也拒，但为一个必然失败的结果跑一次往返是噪声）。
-    // 回调给"实际确认了几条"与"设备上不认识的报警名"，现场据此判断是不是选错了行。
+    // 回调给"实际确认了几条"、"设备上不认识的报警名"与"因类权限没确认的报警名"，
+    // 现场据此判断是不是选错了行/权限不够。
     using AckAlarmsDone = std::function<void(bool ok, int acked, const QStringList& unknown,
-                                             const QString& why)>;
+                                             const QStringList& denied, const QString& why)>;
     void RequestAckAlarms(const QStringList& names, bool all, AckAlarmsDone done);
     // 谁被强制 -> 权威显示文本（GetForces 的最近一次回读，与强制页同一份缓存）
     QJsonObject ForceMapJson() const { return m_forceMap; }
@@ -420,6 +421,9 @@ private:
     QTableWidget* m_alarmTable{nullptr};   // 配置 + 当前状态
     QTableWidget* m_alarmEvents{nullptr};  // 历史事件（raised/cleared/ack）
     QLabel* m_alarmSummary{nullptr};       // 配置/活动/未确认计数
+    // 上一次确认因类权限被拒的报警名（AckAlarms 的 denied）。摘要每帧由 fillAlarms
+    // 重写，提示必须挂在独立的成员上，否则下一拍轮询就把它冲掉。
+    QString m_alarmAckDeniedNote;
     QComboBox* m_alarmGroupFilter{nullptr};  // 按组过滤（__All 语义：全部 / 未分组 / 组名）
     QComboBox* m_alarmLanguage{nullptr};     // 报警文本列表语言（空 = 缺省列）
     QJsonArray m_alarmEventCache;            // 最近一次 GetAlarms 的历史（导出 CSV 用）
