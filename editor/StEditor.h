@@ -58,6 +58,9 @@ public:
     // values：变量名 -> 已格式化的值文本。格式化在调用侧做（那里才知道值形态与
     // 声明类型）：芯片若只拿整数视图，REAL 会丢小数、STRING/WSTRING 会显示成 0。
     void SetLiveValues(const QMap<QString, QString>& values);
+    // 监视帧的共用入口：表已按小写名建好（宿主一帧只建一次）。QMap 隐式共享，
+    // 各页签拿到的是同一份数据，比较与赋值都不再按变量数摊钱。
+    void SetLiveValuesLowered(const QMap<QString, QString>& values);
 
     // 悬停符号提示提供者（宿主按当前 POU 作用域返回变量/POU/成员声明摘要；
     // 在线监控态叠加当前实时值）

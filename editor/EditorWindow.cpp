@@ -7948,29 +7948,36 @@ static QSet<QString> ForcedSfcSteps(const QString& pouName,
 // 从一帧监控快照里挑出根 SFC 单元**当前为真的转换**：编译器给每个转换条件生成
 // BOOL 槽 sfc_<pou>_t<下标>（SfcCompiler::CompileCondition，IF 分支里写 1/0），
 // 值非零即条件为真；下标按 SfcChart.transitions 的顺序，取对应转换的 id。
-// 子图槽名形如 sfc_<pou>_M0_t0（含 _M<n>），正则锚在 pou 名后的 _t 上天然排除。
+//
+// 子图槽名形如 sfc_<pou>_M0_t0（"sfc_" 后先出现 _M<n>），而这里要求前缀后面
+// **全是十进制数字**，天然把子图槽排除 —— 与原来那条正则同一个判据，但不再
+// 每帧每页签编译一次 QRegularExpression，也不再为拿 id 把整张 SfcChart 重建一遍
+// （Chart() 会逐图元逐字段深拷贝，见 SfcEditor::Chart）。
 static QSet<QString> LiveSfcTransitions(
     const QString& pouName,
     const std::map<std::string, long long>& values,
     SfcEditor* se)
 {
     QSet<QString> live;
-    if (se == nullptr) return live;
-    const QRegularExpression re(
-        QStringLiteral("^sfc_") + QRegularExpression::escape(pouName.toLower()) +
-        QStringLiteral("_t(\\d+)$"));
-    const ladderapp::SfcChart chart = se->Chart();
+    if (se == nullptr || values.empty()) return live;
+    const QString prefix = QStringLiteral("sfc_") + pouName.toLower() +
+                           QStringLiteral("_t");
+    const QStringList ids = se->TransitionIds();
     for (const auto& v : values) {
         if (v.second == 0) continue;
-        const QRegularExpressionMatch m =
-            re.match(QString::fromStdString(v.first).toLower());
-        if (!m.hasMatch()) continue;
+        const QString k = QString::fromStdString(v.first).toLower();
+        if (!k.startsWith(prefix)) continue;
+        const QString idxText = k.mid(prefix.size());
+        if (idxText.isEmpty()) continue;
+        bool allDigits = true;
+        for (const QChar c : idxText) {
+            if (c < QLatin1Char('0') || c > QLatin1Char('9')) { allDigits = false; break; }
+        }
+        if (!allDigits) continue;   // 子图/其它内部槽
         bool ok = false;
-        const int idx = m.captured(1).toInt(&ok);
-        if (!ok || idx < 0 ||
-            static_cast<size_t>(idx) >= chart.transitions.size())
-            continue;
-        live.insert(QString::fromStdString(chart.transitions[idx].id));
+        const int idx = idxText.toInt(&ok);
+        if (!ok || idx < 0 || idx >= ids.size()) continue;
+        live.insert(ids.at(idx));
     }
     return live;
 }
@@ -7981,81 +7988,25 @@ static QSet<QString> LiveSfcTransitions(
 void EditorWindow::onMonitorVars(const std::map<std::string, long long>& values,
                                  const std::map<std::string, std::string>& text)
 {
-    QMap<QString, QString> vals;
-    for (const auto& v : text)
-        vals.insert(QString::fromStdString(v.first), QString::fromStdString(v.second));
+    // 一帧只建一份「小写名 -> 显示文本」：声明表与 ST 内联芯片共用这一份。
+    // 以前每个页签各把整帧快照重建一张 map —— 代价是 页签数 × 变量数，不是变量数。
+    const QMap<QString, QString> liveQ = BuildLiveQ(values, text);
 
     // 声明表就是监控表：同一帧快照也灌进各 POU 声明区的「值」列（CODESYS 的
     // declaration 上方就是实时值，不需要另开监视表）。
-    applyLiveValues(values, text);
+    applyLiveValues(liveQ);
 
     // 微分监视器吃同一帧快照（在线轮询 / 指令测试面板）。空帧 = 断开时的
     // 空广播，跳过它，别把面板里已有的基线和"监视中"状态冲掉。
     if (m_edgeMon != nullptr && !values.empty()) m_edgeMon->FeedSnapshot(values);
 
-    // G12（可见区过滤）：快照只灌**当前可见**的 LD 页。隐藏页的 PushMonitorValues
-    // 会全模型重放一遍中间码（poweredAfter 着色用），CPU 随页数线性涨，而隐藏页
-    // 根本不画 —— CODESYS 同口径（MonitoringHelper.SetMonitoringArea 只监控可见
-    // 网络，区间外 SuspendMonitoring）。切回某页时下一拍（200ms）快照自然补上。
-    // 断开（空帧）仍逐页广播清：留着监视态的页再切回来会显示过期值且无人再清。
+    // 画布下发收口到 pushLiveCanvasToTab（LD/ST/SFC/FBD/CFC 五套分发只写一遍）。
+    // skipHiddenCanvas 与 LD 的 G12（可见区过滤）同口径：隐藏页不重放中间码 /
+    // 不刷画布，空帧例外 —— 断开时仍逐页清，否则切回隐藏页会显示过期值且无人再清。
     const QString activePou = currentPouName();
-    for (auto& kv : m_pouTabs) {
-        PouTab& tab = kv.second;
-        if (tab.lang == ladderapp::PouLanguage::Ld) {
-            auto* mc = qobject_cast<MainControl*>(tab.editor);
-            if (mc == nullptr || mc->GetSimulate() == nullptr) continue;
-            if (values.empty()) {
-                mc->GetSimulate()->ClearMonitorValues();
-                continue;
-            }
-            if (kv.first != activePou) continue;   // 隐藏页：不灌、不重放
-            mc->GetSimulate()->PushMonitorValues(values, text);
-            reportUndeclaredLive(kv.first, values);
-        } else if (tab.lang == ladderapp::PouLanguage::St) {
-            auto* e = qobject_cast<StPouEditor*>(tab.editor);
-            if (e == nullptr || e->Body() == nullptr) continue;
-            e->Body()->SetLiveValues(vals);
-        } else if (tab.lang == ladderapp::PouLanguage::Sfc) {
-            // SFC 画布：激活步点亮。运行期把每个步编译成
-            // $SFC_<pou>_X_<步名>（见 SfcCompiler::Compile —— 唯一带 _X_ 的内部
-            // 变量，其它后缀是 _g_/_s_/_at_/_p_，不会撞），值非 0 即该步激活。
-            // 按步名（不是步 id）匹配，编辑器 SetLiveSteps 里也是按步名比对
-            auto* se = qobject_cast<SfcEditor*>(tab.editor);
-            if (se == nullptr) continue;
-            QSet<QString> live;
-            if (!values.empty()) {
-                const QString prefix = QStringLiteral("$sfc_") + kv.first.toLower() +
-                                       QStringLiteral("_x_");
-                for (const auto& v : values) {
-                    if (v.second == 0) continue;
-                    const QString k = QString::fromStdString(v.first).toLower();
-                    if (!k.startsWith(prefix)) continue;
-                    live.insert(k.mid(prefix.size()));   // 剩下的就是步名
-                }
-            }
-            se->SetLiveSteps(live);
-            // 在线监视态（CalcActiveTransOnly 的 <转换>__ 监视格只在在线时出现）
-            se->SetOnlineActive(!values.empty());
-            // accumulated time of active steps (CODESYS "step online time"): the _t_ slots in the same frame snapshot
-            se->SetLiveStepTimes(LiveSfcStepTimes(kv.first, live, values));
-            // 转换条件真值着色（空快照时正则匹配为空集，顺带取消高亮）
-            se->SetLiveTransitions(LiveSfcTransitions(kv.first, values, se));
-        } else if (tab.lang == ladderapp::PouLanguage::Fbd) {
-            // FBD 画布：给每个 var/out 图元挂上当前值芯片。快照只带 POU 看得见的
-            // 变量，FBD 里引用不到的节点拿不到值 —— 那个芯片就不画（留空而不是
-            // 显示 0，"没值"和"值是 0"是两回事）。
-            auto* fe = qobject_cast<FbdEditor*>(tab.editor);
-            if (fe == nullptr) continue;
-            fe->SetLiveValues(values, text);
-        } else if (tab.lang == ladderapp::PouLanguage::Cfc) {
-            // CFC 画布：输入/输出/网标元件上的值芯片 + 连线按流量着色。快照只带
-            // POU 看得见的变量；元件文本不是简单操作数（表达式 / 盒引脚是形参槽）
-            // 时就没有单个值可显示 —— 那个元件留空、连线落回中性色（"没值"≠"值是 0"）。
-            auto* ce = qobject_cast<CfcEditor*>(tab.editor);
-            if (ce == nullptr) continue;
-            ce->SetLiveValues(text);
-        }
-    }
+    for (auto& kv : m_pouTabs)
+        pushLiveCanvasToTab(kv.first, kv.second, values, text, liveQ,
+                            /*skipHiddenCanvas=*/true);
 
     // SFC 标志面板：只跟当前页 —— 活动页是 SFC 才喂真实 POU 名（其余页喂空 =
     // 值列全 "—"，翻页不跳表）。与上面 Sfc 分支的画布点灯同一帧快照；标志槽
@@ -8190,18 +8141,110 @@ void EditorWindow::applyBodyReadOnly()
     if (m_configEditor != nullptr) m_configEditor->setReadOnly(ro);
 }
 
+// 本帧唯一一份「小写名 -> 显示文本」。合并口径与 VarTableWidget 旧实现逐字一致：
+// 先用整数视图兜底（REAL 的小数会丢、STRING 会成空），再让值形态的文本覆盖；
+// 大小写在键上归一到小写（IEC 标识符不分大小写，RowKey / 芯片查表都是这个口径）。
+QMap<QString, QString> EditorWindow::BuildLiveQ(
+    const std::map<std::string, long long>& numeric,
+    const std::map<std::string, std::string>& text)
+{
+    QMap<QString, QString> liveQ;
+    for (const auto& kv : numeric)
+        liveQ.insert(QString::fromStdString(kv.first).toLower(), QString::number(kv.second));
+    for (const auto& kv : text)   // 值形态那份覆盖整数那份
+        liveQ.insert(QString::fromStdString(kv.first).toLower(),
+                     QString::fromStdString(kv.second));
+    return liveQ;
+}
+
+// 一帧快照 -> 一个页签的画布。五套分发（LD 芯片 / ST 内联芯片 / SFC 激活步 /
+// FBD 引脚芯片 / CFC 元件芯片）只在这里写一遍 —— 本机仿真与在线监视的差别只剩
+// "推哪些页签"（skipHiddenCanvas），不再各写一份迟早漂移的实现。
+//
+// 空帧（断开/停止）例外：不按可见性过滤，逐页清 —— 留监视态的隐藏页切回来会显示
+// 过期值，且此后没有下一帧来清。
+void EditorWindow::pushLiveCanvasToTab(
+    const QString& pouName, PouTab& tab,
+    const std::map<std::string, long long>& numeric,
+    const std::map<std::string, std::string>& text,
+    const QMap<QString, QString>& liveQ, bool skipHiddenCanvas)
+{
+    const bool empty = numeric.empty();
+    const bool hidden = skipHiddenCanvas && pouName != currentPouName();
+
+    if (tab.lang == ladderapp::PouLanguage::Ld) {
+        auto* mc = qobject_cast<MainControl*>(tab.editor);
+        if (mc == nullptr || mc->GetSimulate() == nullptr) return;
+        if (empty) {
+            mc->GetSimulate()->ClearMonitorValues();
+            return;
+        }
+        if (hidden) return;   // 隐藏页：不灌、不重放中间码（G12）
+        mc->GetSimulate()->PushMonitorValues(numeric, text);
+        reportUndeclaredLive(pouName, numeric);
+        return;
+    }
+    if (tab.lang == ladderapp::PouLanguage::St) {
+        auto* e = qobject_cast<StPouEditor*>(tab.editor);
+        if (e == nullptr || e->Body() == nullptr) return;
+        // 共用本帧 liveQ（QMap 隐式共享：比较与赋值都不再按变量数摊钱）
+        e->Body()->SetLiveValuesLowered(liveQ);
+        return;
+    }
+    if (tab.lang == ladderapp::PouLanguage::Sfc) {
+        // 运行期把每个步编译成 $SFC_<pou>_X_<步名>（唯一带 _X_ 的内部变量），
+        // 值非 0 即该步激活；按步名（不是步 id）匹配，与 SetLiveSteps 同口径。
+        auto* se = qobject_cast<SfcEditor*>(tab.editor);
+        if (se == nullptr) return;
+        if (!empty && hidden) return;
+        QSet<QString> live;
+        if (!empty) {
+            const QString prefix = QStringLiteral("$sfc_") + pouName.toLower() +
+                                   QStringLiteral("_x_");
+            for (const auto& v : numeric) {
+                if (v.second == 0) continue;
+                const QString k = QString::fromStdString(v.first).toLower();
+                if (!k.startsWith(prefix)) continue;
+                live.insert(k.mid(prefix.size()));   // 剩下的就是步名
+            }
+        }
+        se->SetLiveSteps(live);
+        // 在线监视态（CalcActiveTransOnly 的 <转换>__ 监视格只在在线时出现）
+        se->SetOnlineActive(!empty);
+        // 激活步的累计时间（CODESYS 的 step online time）：同一帧里的 _t_ 槽
+        se->SetLiveStepTimes(LiveSfcStepTimes(pouName, live, numeric));
+        // 转换条件真值着色（空快照时匹配为空集，顺带取消高亮）
+        se->SetLiveTransitions(LiveSfcTransitions(pouName, numeric, se));
+        return;
+    }
+    if (tab.lang == ladderapp::PouLanguage::Fbd) {
+        // FBD 画布：给每个 var/out 图元挂当前值芯片。快照里没有的节点留空，
+        // 不画 0 —— "没值"和"值是 0"是两回事。
+        auto* fe = qobject_cast<FbdEditor*>(tab.editor);
+        if (fe == nullptr || (!empty && hidden)) return;
+        fe->SetLiveValues(numeric, text);
+        return;
+    }
+    if (tab.lang == ladderapp::PouLanguage::Cfc) {
+        // CFC 画布：元件值芯片 + 连线流量着色。表达式 / 盒形参槽没有单个值，
+        // 元件留空、连线落回中性色（"没值"≠"值是 0"）。
+        auto* ce = qobject_cast<CfcEditor*>(tab.editor);
+        if (ce == nullptr || (!empty && hidden)) return;
+        ce->SetLiveValues(text);
+    }
+}
+
 // 快照下发到各声明表的「值」列。声明区与 LD/ST 芯片读的是同一帧快照，所以
 // 声明表里显示的值和梯形图方块上的芯片永远是同一个值。
-void EditorWindow::applyLiveValues(const std::map<std::string, long long>& numeric,
-                                   const std::map<std::string, std::string>& text)
+void EditorWindow::applyLiveValues(const QMap<QString, QString>& liveQ)
 {
     if (!m_monitorState) return;
     for (auto& kv : m_pouTabs) {
         PouTab& tab = kv.second;
         if (auto* e = qobject_cast<StPouEditor*>(tab.editor)) {
-            if (e->Decl() != nullptr) e->Decl()->SetLiveValues(numeric, text);
+            if (e->Decl() != nullptr) e->Decl()->SetLiveValuesLowered(liveQ);
         } else if (tab.decl != nullptr) {
-            tab.decl->SetLiveValues(numeric, text);
+            tab.decl->SetLiveValuesLowered(liveQ);
         }
     }
 }
@@ -14611,48 +14654,16 @@ void EditorWindow::pushDebugLiveValuesToTab(
     auto it = m_pouTabs.find(pouName);
     if (it == m_pouTabs.end()) return;
     PouTab& tab = it->second;
+    // 本机仿真不走 applyLiveValues 的监控态闸门（那条是**在线监控**专用），
+    // 这里直接灌声明表；VarTableWidget 自己的 m_monitorMode 闸门仍在。
+    const QMap<QString, QString> liveQ = BuildLiveQ(numeric, text);
     if (auto* e = qobject_cast<StPouEditor*>(tab.editor)) {
-        if (e->Decl() != nullptr) e->Decl()->SetLiveValues(numeric, text);
+        if (e->Decl() != nullptr) e->Decl()->SetLiveValuesLowered(liveQ);
     } else if (tab.decl != nullptr) {
-        tab.decl->SetLiveValues(numeric, text);
+        tab.decl->SetLiveValuesLowered(liveQ);
     }
-    if (tab.lang == ladderapp::PouLanguage::Ld) {
-        auto* mc = qobject_cast<MainControl*>(tab.editor);
-        if (mc != nullptr && mc->GetSimulate() != nullptr) {
-            mc->GetSimulate()->PushMonitorValues(numeric, text);
-            reportUndeclaredLive(pouName, numeric);
-        }
-    } else if (tab.lang == ladderapp::PouLanguage::St) {
-        auto* e = qobject_cast<StPouEditor*>(tab.editor);
-        if (e != nullptr && e->Body() != nullptr) {
-            QMap<QString, QString> vals;
-            for (const auto& [k, v] : text)
-                vals.insert(QString::fromStdString(k), QString::fromStdString(v));
-            e->Body()->SetLiveValues(vals);
-        }
-    } else if (tab.lang == ladderapp::PouLanguage::Sfc) {
-        auto* se = qobject_cast<SfcEditor*>(tab.editor);
-        if (se == nullptr) return;
-        QSet<QString> live;
-        const QString prefix = QStringLiteral("$sfc_") + pouName.toLower() +
-                               QStringLiteral("_x_");
-        for (const auto& [k, v] : numeric) {
-            if (v == 0) continue;
-            const QString kk = QString::fromStdString(k).toLower();
-            if (!kk.startsWith(prefix)) continue;
-            live.insert(kk.mid(prefix.size()));
-        }
-        se->SetLiveSteps(live);
-        se->SetOnlineActive(!numeric.empty());
-        se->SetLiveStepTimes(LiveSfcStepTimes(pouName, live, numeric));
-        se->SetLiveTransitions(LiveSfcTransitions(pouName, numeric, se));
-    } else if (tab.lang == ladderapp::PouLanguage::Fbd) {
-        auto* fe = qobject_cast<FbdEditor*>(tab.editor);
-        if (fe != nullptr) fe->SetLiveValues(numeric, text);
-    } else if (tab.lang == ladderapp::PouLanguage::Cfc) {
-        auto* ce = qobject_cast<CfcEditor*>(tab.editor);
-        if (ce != nullptr) ce->SetLiveValues(text);
-    }
+    // 画布分发与在线监视同一个出口（以前这里抄了一份，SFC/FBD/CFC 分支已经漂移）
+    pushLiveCanvasToTab(pouName, tab, numeric, text, liveQ, /*skipHiddenCanvas=*/false);
 }
 
 void EditorWindow::refreshDebugVars()

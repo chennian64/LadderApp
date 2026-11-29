@@ -109,6 +109,12 @@ private:
     QLabel* m_status{nullptr};
     QLabel* m_hint{nullptr};
     QStringList m_candidates;   // bindable variable names (for input completion)
+    // Parallel to m_classTable rows: preserves displayOptions & notificationActions across edits.
+    struct ClassExtra {
+        std::vector<ladderapp::AlarmDisplayOption> displayOptions;
+        std::vector<ladderapp::AlarmNotificationAction> notificationActions;
+    };
+    std::vector<ClassExtra> m_classExtras;
     // 与组表逐行对齐：组是容器，文本列表跟着组走（删组=连文本列表一起删）
     std::vector<ladderapp::AlarmTextList> m_groupTextLists;
     // 组引用的共享对象名（与组表逐行对齐；空 = 内嵌 / 项目缺省存储）

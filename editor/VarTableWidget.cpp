@@ -756,20 +756,29 @@ void VarTableWidget::SetLiveValues(const std::map<std::string, long long>& numer
 {
     if (!m_monitorMode || m_colValue < 0) return;
     // 值形态那份优先：整数视图会把 REAL 显示成 0、把 STRING 显示成空
-    std::map<QString, QString> vals;   // 小写名 -> 值文本
+    QMap<QString, QString> vals;   // 小写名 -> 值文本
     for (const auto& kv : numeric)
-        vals[QString::fromStdString(kv.first).toLower()] = QString::number(kv.second);
+        vals.insert(QString::fromStdString(kv.first).toLower(), QString::number(kv.second));
     for (const auto& kv : text)   // 值形态那份覆盖整数那份（下面这轮在后）
-        vals[QString::fromStdString(kv.first).toLower()] =
-            QString::fromStdString(kv.second);
+        vals.insert(QString::fromStdString(kv.first).toLower(),
+                    QString::fromStdString(kv.second));
+    SetLiveValuesLowered(vals);
+}
+
+// 监视帧的共用入口（宿主一帧只建一次表，见 EditorWindow::onMonitorVars）：
+// 旧入口每调一次就把整帧快照重建一张 map，而页签数 × 变量数 才是乘数 ——
+// 十个页签开三个 POU 就能把这轮白做的分配放大到几十万次/秒。
+void VarTableWidget::SetLiveValuesLowered(const QMap<QString, QString>& lowerVals)
+{
+    if (!m_monitorMode || m_colValue < 0) return;
 
     m_valueUpdating = true;   // 下面的 setText 会触发 cellChanged，别当成用户输入
     bool preparedChanged = false;
     for (int r = 0; r < m_table->rowCount(); ++r) {
         const QString key = RowKey(r);
         if (key.isEmpty()) continue;
-        auto it = vals.find(key);
-        const QString shown = it == vals.end() ? QString() : it->second;
+        const auto it = lowerVals.constFind(key);
+        const QString shown = it == lowerVals.constEnd() ? QString() : it.value();
         if (auto* cell = m_table->item(r, m_colValue)) {
             // 只覆盖"上次是我们写进去的那个文本"。用户一改（正在敲或已提交），
             // cell 里的字就和 m_liveText 对不上，这时不能拿快照盖掉他的手笔。

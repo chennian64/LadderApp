@@ -6,6 +6,7 @@
 // 运行模式下**同一张表就是监控表**（CODESYS 口径）：SetMonitorMode(true) 展开
 // 「值/准备值」两列、把声明结构转只读、禁用源码视图按钮，标题后缀也从"变量声明"
 // 换成"变量监控"。所以不存在另一个"监视表"控件。
+#include <QMap>
 #include <QWidget>
 #include <map>
 #include <utility>
@@ -61,6 +62,8 @@ public:
     // 一帧变量快照灌进表格的「值」列（按变量名匹配，大小写不敏感）
     void SetLiveValues(const std::map<std::string, long long>& numeric,
                        const std::map<std::string, std::string>& text);
+    // 监视帧的共用入口（宿主一帧只建一次「小写名 -> 显示文本」的表）
+    void SetLiveValuesLowered(const QMap<QString, QString>& lowerVals);
     // 已下发但尚未在「值」列体现的值（用户改值/强制后回显）
     void SetPrepared(const QString& name, const QString& value);
     void ClearPrepared();

@@ -450,9 +450,14 @@ void StEditor::SetLiveValues(const QMap<QString, QString>& values)
     QMap<QString, QString> lowered;
     for (auto it = values.cbegin(); it != values.cend(); ++it)
         lowered.insert(it.key().toLower(), it.value());
-    if (lowered == m_liveValues)
+    SetLiveValuesLowered(lowered);
+}
+
+void StEditor::SetLiveValuesLowered(const QMap<QString, QString>& values)
+{
+    if (values == m_liveValues)
         return;
-    m_liveValues = std::move(lowered);
+    m_liveValues = values;
     viewport()->update();
 }
 

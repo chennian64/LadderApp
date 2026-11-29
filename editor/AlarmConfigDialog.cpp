@@ -44,16 +44,20 @@ enum Col {
     ColParent,
     ColDeactivation,
     ColMessage,
+    ColLimitHigh,
+    ColMinPending,
+    ColLatchVars,
     ColCount,
 };
 
-// 类表：名称 / 优先级 / 归档 / 确认方式。对侧的报警类编辑器给的也是这几样
-//（Priority 0..255、Archiving 复选、Acknowledgement method 下拉）。
+// 类表：名称 / 优先级 / 归档 / 确认方式 / 单独确认 / 确认权限。
 enum CCol {
     CColName = 0,
     CColPriority,
     CColArchiving,
     CColAck,
+    CColAckSep,
+    CColAckGroup,
     CColCount,
 };
 
@@ -62,8 +66,34 @@ AlarmKind KindOf(int value)
     switch (value) {
         case 1: return AlarmKind::Above;
         case 2: return AlarmKind::Below;
+        case 3: return AlarmKind::Change;
+        case 4: return AlarmKind::InArea;
+        case 5: return AlarmKind::OutOfArea;
+        case 6: return AlarmKind::Event;
         default: return AlarmKind::Digital;
     }
+}
+
+void FillKindCombo(QComboBox* kind)
+{
+    kind->addItem(AlarmConfigDialog::tr("数字量（TRUE）"), int(AlarmKind::Digital));
+    kind->addItem(AlarmConfigDialog::tr("模拟量上限（≥阈值）"), int(AlarmKind::Above));
+    kind->addItem(AlarmConfigDialog::tr("模拟量下限（≤阈值）"), int(AlarmKind::Below));
+    kind->addItem(AlarmConfigDialog::tr("变化（值改变）"), int(AlarmKind::Change));
+    kind->addItem(AlarmConfigDialog::tr("区间内（阈值..上限）"), int(AlarmKind::InArea));
+    kind->addItem(AlarmConfigDialog::tr("区间外（<阈值或>上限）"), int(AlarmKind::OutOfArea));
+    kind->addItem(AlarmConfigDialog::tr("事件（上升沿）"), int(AlarmKind::Event));
+}
+
+void FillAckGroupCombo(QComboBox* box, const QString& selected)
+{
+    box->addItem(AlarmConfigDialog::tr("默认（写权限）"), QString());
+    box->addItem(QStringLiteral("Guest"), QStringLiteral("Guest"));
+    box->addItem(QStringLiteral("Operator"), QStringLiteral("Operator"));
+    box->addItem(QStringLiteral("Developer"), QStringLiteral("Developer"));
+    box->addItem(QStringLiteral("Administrator"), QStringLiteral("Administrator"));
+    const int idx = box->findData(selected, Qt::MatchFixedString);
+    box->setCurrentIndex(idx >= 0 ? idx : 0);
 }
 
 // 确认方式在对侧是枚举名（ACK/REP/REP_ACK/ACK_REP/ACK_REP_ACK），界面上就按原名显示，
@@ -99,7 +129,12 @@ bool SameClassSet(const std::vector<AlarmClassDef>& a, const std::vector<AlarmCl
                                                       Qt::CaseInsensitive) != 0)
             return false;
         if (a[i].priority != b[i].priority || a[i].archiving != b[i].archiving ||
-            a[i].ack != b[i].ack)
+            a[i].ack != b[i].ack ||
+            a[i].acknowledgeSeparately != b[i].acknowledgeSeparately ||
+            QString::fromStdString(a[i].minAckGroup)
+                    .compare(QString::fromStdString(b[i].minAckGroup), Qt::CaseInsensitive) != 0 ||
+            !a[i].displayOptions.empty() || !b[i].displayOptions.empty() ||
+            !a[i].notificationActions.empty() || !b[i].notificationActions.empty())
             return false;
     }
     return true;
@@ -196,17 +231,22 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     m_classTable = new QTableWidget(0, CColCount, groupBox);
     m_classTable->setObjectName(QStringLiteral("alarmClassTable"));
     m_classTable->setHorizontalHeaderLabels(
-        {tr("名称"), tr("优先级 0..255"), tr("归档"), tr("确认方式")});
+        {tr("名称"), tr("优先级 0..255"), tr("归档"), tr("确认方式"), tr("单独确认"),
+         tr("确认权限")});
     m_classTable->verticalHeader()->setVisible(false);
     m_classTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_classTable->setAlternatingRowColors(true);
     m_classTable->horizontalHeader()->setSectionResizeMode(CColName, QHeaderView::Stretch);
     m_classTable->horizontalHeader()->setSectionResizeMode(CColAck, QHeaderView::Fixed);
-    m_classTable->setColumnWidth(CColAck, 150);
+    m_classTable->setColumnWidth(CColAck, 130);
     m_classTable->horizontalHeader()->setSectionResizeMode(CColPriority, QHeaderView::Fixed);
-    m_classTable->setColumnWidth(CColPriority, 110);
+    m_classTable->setColumnWidth(CColPriority, 95);
     m_classTable->horizontalHeader()->setSectionResizeMode(CColArchiving, QHeaderView::Fixed);
-    m_classTable->setColumnWidth(CColArchiving, 60);
+    m_classTable->setColumnWidth(CColArchiving, 54);
+    m_classTable->horizontalHeader()->setSectionResizeMode(CColAckSep, QHeaderView::Fixed);
+    m_classTable->setColumnWidth(CColAckSep, 70);
+    m_classTable->horizontalHeader()->setSectionResizeMode(CColAckGroup, QHeaderView::Fixed);
+    m_classTable->setColumnWidth(CColAckGroup, 115);
     m_classTable->setMaximumHeight(150);
     gmain->addWidget(m_classTable);
     objects->addWidget(groupBox, 2);
@@ -373,7 +413,7 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     m_table->setHorizontalHeaderLabels(
         {tr("启用"), tr("名称"), tr("监视变量"), tr("条件"), tr("阈值"), tr("回差"),
          tr("延时(ms)"), tr("报警类"), tr("报警组"), tr("上级报警"), tr("抑制表达式"),
-         tr("消息")});
+         tr("消息"), tr("上限"), tr("最短待决(ms)"), tr("锁存变量")});
     m_table->verticalHeader()->setVisible(false);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setAlternatingRowColors(true);
@@ -387,9 +427,11 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     m_table->setColumnWidth(ColClass, 110);
     m_table->horizontalHeader()->setSectionResizeMode(ColEnabled, QHeaderView::Fixed);
     m_table->setColumnWidth(ColEnabled, 52);
-    for (int c : {ColLimit, ColDeadband, ColDelay, ColGroup, ColParent}) {
+    for (int c : {ColLimit, ColDeadband, ColDelay, ColGroup, ColParent, ColLimitHigh,
+                  ColMinPending, ColLatchVars}) {
         m_table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::Fixed);
-        m_table->setColumnWidth(c, c == ColGroup ? 130 : (c == ColParent ? 130 : 82));
+        m_table->setColumnWidth(
+            c, (c == ColGroup || c == ColParent || c == ColLatchVars) ? 120 : 82);
     }
     if (auto* h = m_table->horizontalHeaderItem(ColDeactivation))
         h->setToolTip(tr("IEC 布尔表达式；为 TRUE 时这条报警不再触发。已经活动的报警"
@@ -555,9 +597,12 @@ void AlarmConfigDialog::refreshParentComboBoxes()
 void AlarmConfigDialog::rebuildClassTable(const ladderapp::AlarmConfig& cfg)
 {
     const auto& classes = ladderapp::EffectiveAlarmClasses(cfg);
+    m_classExtras.clear();
+    m_classExtras.reserve(classes.size());
     m_classTable->setRowCount(static_cast<int>(classes.size()));
     for (int r = 0; r < static_cast<int>(classes.size()); ++r) {
         const AlarmClassDef& c = classes[std::size_t(r)];
+        m_classExtras.push_back(ClassExtra{c.displayOptions, c.notificationActions});
         m_classTable->setItem(r, CColName,
                               new QTableWidgetItem(QString::fromStdString(c.name)));
         m_classTable->setItem(r, CColPriority,
@@ -579,6 +624,20 @@ void AlarmConfigDialog::rebuildClassTable(const ladderapp::AlarmConfig& cfg)
         connect(ack, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this, ack](int) {
                     if (ack != nullptr) ack->setToolTip(ackHint(AckOf(ack->currentText())));
+                    if (!m_loading) collectAndEmit();
+                });
+
+        auto* sep = new QTableWidgetItem;
+        sep->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        sep->setCheckState(c.acknowledgeSeparately ? Qt::Checked : Qt::Unchecked);
+        sep->setToolTip(tr("勾了：「全部确认」跳过此类，必须按名称逐条确认"));
+        m_classTable->setItem(r, CColAckSep, sep);
+
+        auto* grp = new QComboBox(m_classTable);
+        FillAckGroupCombo(grp, QString::fromStdString(c.minAckGroup));
+        m_classTable->setCellWidget(r, CColAckGroup, grp);
+        connect(grp, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) {
                     if (!m_loading) collectAndEmit();
                 });
     }
@@ -808,10 +867,9 @@ void AlarmConfigDialog::rebuild(const ladderapp::ProjectDoc& doc)
         m_table->setItem(r, ColVar, new QTableWidgetItem(QString::fromStdString(a.var)));
 
         auto* kind = new QComboBox(m_table);
-        kind->addItem(tr("数字量（TRUE）"), int(AlarmKind::Digital));
-        kind->addItem(tr("模拟量上限（≥阈值）"), int(AlarmKind::Above));
-        kind->addItem(tr("模拟量下限（≤阈值）"), int(AlarmKind::Below));
-        kind->setCurrentIndex(int(a.kind));
+        FillKindCombo(kind);
+        const int kidx = kind->findData(int(a.kind));
+        kind->setCurrentIndex(kidx >= 0 ? kidx : 0);
         m_table->setCellWidget(r, ColKind, kind);
         connect(kind, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this](int) {
@@ -850,6 +908,14 @@ void AlarmConfigDialog::rebuild(const ladderapp::ProjectDoc& doc)
             new QTableWidgetItem(QString::fromStdString(a.deactivation)));
         m_table->setItem(r, ColMessage,
                          new QTableWidgetItem(QString::fromStdString(a.message)));
+        m_table->setItem(r, ColLimitHigh,
+                         new QTableWidgetItem(QString::number(a.limitHigh)));
+        m_table->setItem(r, ColMinPending,
+                         new QTableWidgetItem(QString::number(a.minPendingTimeMs)));
+        QStringList lvs;
+        for (const auto& lv : a.latchVars) lvs << QString::fromStdString(lv);
+        m_table->setItem(r, ColLatchVars,
+                         new QTableWidgetItem(lvs.join(QStringLiteral(", "))));
     }
     refreshParentComboBoxes();   // 全表建完才能按"除自己以外的名字"填下拉
     m_loading = false;
@@ -885,6 +951,14 @@ void AlarmConfigDialog::collectAndEmit()
             c.archiving = it->checkState() == Qt::Checked;
         if (auto* ack = qobject_cast<QComboBox*>(m_classTable->cellWidget(r, CColAck)))
             c.ack = AckOf(ack->currentText());
+        if (auto* sep = m_classTable->item(r, CColAckSep))
+            c.acknowledgeSeparately = sep->checkState() == Qt::Checked;
+        if (auto* grp = qobject_cast<QComboBox*>(m_classTable->cellWidget(r, CColAckGroup)))
+            c.minAckGroup = grp->currentData().toString().trimmed().toStdString();
+        if (r >= 0 && r < static_cast<int>(m_classExtras.size())) {
+            c.displayOptions = m_classExtras[std::size_t(r)].displayOptions;
+            c.notificationActions = m_classExtras[std::size_t(r)].notificationActions;
+        }
         cfg.classes.push_back(std::move(c));
     }
     // 表内容与内建三档一致时不落类表：那是"没有改过"，写进文件只会让每个工程都带上
@@ -963,6 +1037,28 @@ void AlarmConfigDialog::collectAndEmit()
             a.deactivation = it->text().trimmed().toStdString();
         if (auto* it = m_table->item(r, ColMessage))
             a.message = it->text().trimmed().toStdString();
+        if (!readDouble(ColLimitHigh, &a.limitHigh)) {
+            setStatus(tr("第 %1 行的上限不是数字").arg(r + 1), true);
+            return;
+        }
+        bool okMin = false;
+        const int minPend = m_table->item(r, ColMinPending)
+                                ? m_table->item(r, ColMinPending)->text().trimmed().toInt(&okMin)
+                                : 0;
+        if (m_table->item(r, ColMinPending) &&
+            !m_table->item(r, ColMinPending)->text().trimmed().isEmpty() && !okMin) {
+            setStatus(tr("第 %1 行的最短待决时间不是整数").arg(r + 1), true);
+            return;
+        }
+        a.minPendingTimeMs = minPend;
+        if (auto* it = m_table->item(r, ColLatchVars)) {
+            const QStringList parts =
+                it->text().split(QLatin1Char(','), Qt::SkipEmptyParts);
+            for (const QString& p : parts) {
+                const QString trimmed = p.trimmed();
+                if (!trimmed.isEmpty()) a.latchVars.push_back(trimmed.toStdString());
+            }
+        }
         // 归属在这里落地：容器结构里"行在哪个组"就是它的归属，所以按这一列分派。
         if (grpName.isEmpty()) {
             cfg.ungrouped.push_back(std::move(a));
@@ -1042,6 +1138,19 @@ void AlarmConfigDialog::addClass()
                 if (ack != nullptr) ack->setToolTip(ackHint(AckOf(ack->currentText())));
                 if (!m_loading) collectAndEmit();
             });
+    auto* sep = new QTableWidgetItem;
+    sep->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    sep->setCheckState(Qt::Unchecked);
+    sep->setToolTip(tr("勾了：「全部确认」跳过此类，必须按名称逐条确认"));
+    m_classTable->setItem(r, CColAckSep, sep);
+    auto* grp = new QComboBox(m_classTable);
+    FillAckGroupCombo(grp, QString());
+    m_classTable->setCellWidget(r, CColAckGroup, grp);
+    connect(grp, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!m_loading) collectAndEmit();
+            });
+    m_classExtras.push_back(ClassExtra{});
     m_loading = false;
     m_classTable->selectRow(r);
     // 新类要出现在已有报警行的下拉里，否则"加完类还得重开对话框"。
@@ -1067,7 +1176,11 @@ void AlarmConfigDialog::removeClasses()
     for (const QModelIndex& i : rows) idx << i.row();
     std::sort(idx.begin(), idx.end(), std::greater<int>());
     m_loading = true;
-    for (int r : idx) m_classTable->removeRow(r);
+    for (int r : idx) {
+        m_classTable->removeRow(r);
+        if (r >= 0 && r < static_cast<int>(m_classExtras.size()))
+            m_classExtras.erase(m_classExtras.begin() + r);
+    }
     // 行号变了：报警行的类下拉要按新表重建（保留原选择，找不到的原样列出来）。
     for (int k = 0; k < m_table->rowCount(); ++k) {
         auto* box = qobject_cast<QComboBox*>(m_table->cellWidget(k, ColClass));
@@ -1338,9 +1451,7 @@ void AlarmConfigDialog::addAlarm()
     m_table->setItem(r, ColName, new QTableWidgetItem(name));
     m_table->setItem(r, ColVar, new QTableWidgetItem(m_candidates.first()));
     auto* kind = new QComboBox(m_table);
-    kind->addItem(tr("数字量（TRUE）"), int(AlarmKind::Digital));
-    kind->addItem(tr("模拟量上限（≥阈值）"), int(AlarmKind::Above));
-    kind->addItem(tr("模拟量下限（≤阈值）"), int(AlarmKind::Below));
+    FillKindCombo(kind);
     m_table->setCellWidget(r, ColKind, kind);
     connect(kind, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) {
@@ -1372,6 +1483,9 @@ void AlarmConfigDialog::addAlarm()
             });
     m_table->setItem(r, ColDeactivation, new QTableWidgetItem(QString()));
     m_table->setItem(r, ColMessage, new QTableWidgetItem(QString()));
+    m_table->setItem(r, ColLimitHigh, new QTableWidgetItem(QStringLiteral("0")));
+    m_table->setItem(r, ColMinPending, new QTableWidgetItem(QStringLiteral("0")));
+    m_table->setItem(r, ColLatchVars, new QTableWidgetItem(QString()));
     m_loading = false;
     refreshParentComboBoxes();   // 新行也要出现在别的行的"上级报警"候选里
     m_table->selectRow(r);

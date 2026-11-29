@@ -10,6 +10,7 @@
 // 值/准备值两列展开并逐帧刷新，声明结构转只读、行操作按钮收起，但「值」列仍可
 // 编辑：在那里改一个值就是向运行时下装/强制该变量（发 forceRequested），CODESYS
 // 的强制值就是这么发的，所以不需要另开一个监视表控件。
+#include <QMap>
 #include <QStringList>
 #include <QWidget>
 #include <map>
@@ -49,6 +50,9 @@ public:
     // text 带值形态（REAL 带小数、STRING 带引号）——两列都刷新，值形态的那份优先。
     void SetLiveValues(const std::map<std::string, long long>& numeric,
                        const std::map<std::string, std::string>& text);
+    // 监视帧的共用入口：宿主一帧只把「小写名 -> 显示文本」建一次，所有页签共用
+    // 这一份（不再每个页签各自把整帧快照重建一张 map）。键必须已小写（RowKey 同口径）。
+    void SetLiveValuesLowered(const QMap<QString, QString>& lowerVals);
     // 用户在「值」列下发了新值、运行时还没体现出来的那一格（准备值）。
     void SetPrepared(const QString& name, const QString& value);
     void ClearPrepared();

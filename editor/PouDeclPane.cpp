@@ -269,6 +269,11 @@ void PouDeclPane::SetLiveValues(const std::map<std::string, long long>& numeric,
     m_table->SetLiveValues(numeric, text);
 }
 
+void PouDeclPane::SetLiveValuesLowered(const QMap<QString, QString>& lowerVals)
+{
+    m_table->SetLiveValuesLowered(lowerVals);
+}
+
 void PouDeclPane::SetPrepared(const QString& name, const QString& value)
 {
     m_table->SetPrepared(name, value);

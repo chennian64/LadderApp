@@ -353,9 +353,9 @@ private:
     // 独立写入同一个标志（于是 FBD/SFC 在线照改、设备调试退出后再也没人解锁正文），
     // 现在只有一个派生判据：runtimeActive()。
     void applyBodyReadOnly();
-    // 快照下发到各声明区的「值」列（与 LD/ST 芯片同帧）
-    void applyLiveValues(const std::map<std::string, long long>& numeric,
-                         const std::map<std::string, std::string>& text);
+    // 快照下发到各声明区的「值」列（与 LD/ST 芯片同帧）。liveQ = 本帧唯一一份
+    // 「小写名 -> 显示文本」（onMonitorVars 建一次），各声明表共用，不再各建一张。
+    void applyLiveValues(const QMap<QString, QString>& liveQ);
     // 声明表「值」列改值：按当前运行态转给在线引擎或调试器（强制）
     void onDeclForce(const QString& pouName, const QString& name,
                      const QString& value);
@@ -693,6 +693,18 @@ private:
     void pushDebugLiveValuesToTab(const QString& pouName,
                                   const std::map<std::string, long long>& numeric,
                                   const std::map<std::string, std::string>& text);
+    // 一帧快照 -> 一个页签画布（LD/ST/SFC/FBD/CFC 的五套分发只在这里写一遍）。
+    // skipHiddenCanvas：隐藏页不刷画布（与 LD 的 G12 同口径）—— 空帧例外，断开时
+    // 仍逐页清，否则切回隐藏页会看到过期值且再没有人来清。
+    void pushLiveCanvasToTab(const QString& pouName, PouTab& tab,
+                             const std::map<std::string, long long>& numeric,
+                             const std::map<std::string, std::string>& text,
+                             const QMap<QString, QString>& liveQ,
+                             bool skipHiddenCanvas);
+    // 本帧一份「小写名 -> 显示文本」：先整数视图兜底、再被值形态覆盖（与
+    // VarTableWidget 旧口径逐字一致），供声明表/ST 芯片共用。
+    static QMap<QString, QString> BuildLiveQ(const std::map<std::string, long long>& numeric,
+                                             const std::map<std::string, std::string>& text);
     static std::string DeclTypeLookup(const std::map<std::string, std::string>& types,
                                       const std::string& name);
     void updateDebugUi();
