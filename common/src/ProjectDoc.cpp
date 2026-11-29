@@ -2599,6 +2599,7 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                 if (!e.format.empty()) ej["format"] = e.format;
                 if (!e.fgColor.empty()) ej["fgColor"] = e.fgColor;
                 if (!e.bgColor.empty()) ej["bgColor"] = e.bgColor;
+                if (e.borderWidth != 2) ej["borderWidth"] = e.borderWidth;
                 if (e.type == HmiElementType::Image) {
                     if (!e.image.empty()) ej["image"] = e.image;
                     if (e.imageMode != 0)
@@ -4261,6 +4262,9 @@ const char* HmiElementTypeName(HmiElementType t)
         case HmiElementType::Combo:       return "combo";
         case HmiElementType::GroupBox:    return "groupBox";
         case HmiElementType::Gauge:       return "gauge";
+        case HmiElementType::Rectangle:   return "rectangle";
+        case HmiElementType::Ellipse:     return "ellipse";
+        case HmiElementType::Line:        return "line";
     }
     return "label";
 }
@@ -4282,7 +4286,10 @@ bool HmiElementTypeFromName(const std::string& s, HmiElementType& out)
     if (low == "switch")  { out = HmiElementType::Switch;  return true; }
     if (low == "combo")   { out = HmiElementType::Combo;   return true; }
     if (low == "groupbox"){ out = HmiElementType::GroupBox;return true; }
-    if (low == "gauge")   { out = HmiElementType::Gauge;   return true; }
+    if (low == "gauge")     { out = HmiElementType::Gauge;     return true; }
+    if (low == "rectangle") { out = HmiElementType::Rectangle; return true; }
+    if (low == "ellipse")   { out = HmiElementType::Ellipse;   return true; }
+    if (low == "line")      { out = HmiElementType::Line;      return true; }
     return false;
 }
 
@@ -4854,7 +4861,8 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                 }
             } else if (e.type != HmiElementType::Label &&
                        e.type != HmiElementType::Image &&
-                       e.type != HmiElementType::GroupBox && TrimAscii(e.var).empty() &&
+                       e.type != HmiElementType::GroupBox &&
+                       !IsShapeHmiElement(e.type) && TrimAscii(e.var).empty() &&
                        // 纯导航按钮（跳转画面、不写变量）是正常用法，不逼着绑假变量。
                        !(e.type == HmiElementType::Button && !TrimAscii(e.page).empty())) {
                 err = at + "没有绑定变量";
@@ -6036,6 +6044,9 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     ReadOptStr(e, "format", el.format);
                     ReadOptStr(e, "fgColor", el.fgColor);
                     ReadOptStr(e, "bgColor", el.bgColor);
+                    if (e.contains("borderWidth") && e.at("borderWidth").is_number_integer()) {
+                        el.borderWidth = std::clamp(e.at("borderWidth").get<int>(), 0, 12);
+                    }
                     ReadOptStr(e, "text", el.text);
                     ReadOptStr(e, "var", el.var);
                     ReadOptStr(e, "page", el.page);

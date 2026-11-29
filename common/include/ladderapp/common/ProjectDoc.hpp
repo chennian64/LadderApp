@@ -1282,12 +1282,20 @@ enum class HmiElementType : int {
     Combo = 12,
     GroupBox = 13,
     Gauge = 14,
+    Rectangle = 15,
+    Ellipse = 16,
+    Line = 17,
 };
 const char* HmiElementTypeName(HmiElementType t);          // "label"/"lamp"/...
 bool HmiElementTypeFromName(const std::string& s, HmiElementType& out);
 inline bool IsAlarmHmiElement(HmiElementType t)
 {
     return t == HmiElementType::AlarmTable || t == HmiElementType::AlarmBanner;
+}
+inline bool IsShapeHmiElement(HmiElementType t)
+{
+    return t == HmiElementType::Rectangle || t == HmiElementType::Ellipse ||
+           t == HmiElementType::Line;
 }
 
 // 报警横幅取哪一条：对侧的 `VisuEnumAlarmBannerFilterCriterion` 只有两档
@@ -1451,6 +1459,8 @@ struct HmiElement {
     std::string format;
     std::string fgColor;
     std::string bgColor;
+    // 几何图元边框/线条宽度（像素，0..12，默认 2）。
+    int borderWidth = 2;
     // ---- 图片元素（type = image；其他类型忽略但保留，切换类型不用搬家）----
     // `image` 是工程图片表里的名字；空 = 占位框（还没选图，属性面板允许先建后选）。
     std::string image;
