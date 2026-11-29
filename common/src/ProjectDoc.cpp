@@ -2585,6 +2585,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                 if (!e.var.empty()) ej["var"] = e.var;
                 if (e.z != 0) ej["z"] = e.z;
                 if (e.rotation != 0) ej["rotation"] = e.rotation;
+                if (e.locked) ej["locked"] = true;
+                if (!e.groupId.empty()) ej["groupId"] = e.groupId;
                 if (e.type == HmiElementType::Image) {
                     if (!e.image.empty()) ej["image"] = e.image;
                     if (e.imageMode != 0)
@@ -5996,6 +5998,14 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     if (!ReadInt(e, "color", 0, el.color, p, err)) return false;
                     if (!ReadInt(e, "z", 0, el.z, p, err)) return false;
                     if (!ReadInt(e, "rotation", 0, el.rotation, p, err)) return false;
+                    if (e.contains("locked") && !e.at("locked").is_null()) {
+                        if (!e.at("locked").is_boolean()) {
+                            err = p + ".elements.locked: must be bool";
+                            return false;
+                        }
+                        el.locked = e.at("locked").get<bool>();
+                    }
+                    ReadOptStr(e, "groupId", el.groupId);
                     ReadOptStr(e, "text", el.text);
                     ReadOptStr(e, "var", el.var);
                     ReadOptStr(e, "page", el.page);
