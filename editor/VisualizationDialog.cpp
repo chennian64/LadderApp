@@ -89,8 +89,46 @@ QString TypeLabel(HmiElementType t)
         case HmiElementType::Trend:       return QObject::tr("趋势");
         case HmiElementType::Input:       return QObject::tr("数值输入");
         case HmiElementType::Slider:      return QObject::tr("滑块");
+        case HmiElementType::Switch:      return QObject::tr("开关");
+        case HmiElementType::Combo:       return QObject::tr("下拉选择");
+        case HmiElementType::GroupBox:    return QObject::tr("分组框");
     }
     return QObject::tr("标签");
+}
+
+struct ComboOption {
+    long long value = 0;
+    QString label;
+};
+
+std::vector<ComboOption> ParseComboOptions(const std::string& raw)
+{
+    std::vector<ComboOption> out;
+    const QString text = QString::fromStdString(raw);
+    const QStringList parts = text.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    long long nextVal = 0;
+    for (const QString& p : parts) {
+        const QString item = p.trimmed();
+        if (item.isEmpty()) continue;
+        const int colon = item.indexOf(QLatin1Char(':'));
+        if (colon > 0) {
+            bool ok = false;
+            const long long v = item.left(colon).trimmed().toLongLong(&ok);
+            if (ok) {
+                const QString lbl = item.mid(colon + 1).trimmed();
+                out.push_back({v, lbl.isEmpty() ? QString::number(v) : lbl});
+                nextVal = v + 1;
+                continue;
+            }
+        }
+        out.push_back({nextVal, item});
+        ++nextVal;
+    }
+    if (out.empty()) {
+        out.push_back({0, QStringLiteral("0")});
+        out.push_back({1, QStringLiteral("1")});
+    }
+    return out;
 }
 
 QColor AlarmPriorityColor(int priority)
@@ -1163,6 +1201,86 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                            Qt::AlignLeft | Qt::AlignVCenter, label);
                 break;
             }
+            case HmiElementType::Switch: {
+                const int trackH = std::clamp(r.height() - 8, 16, 26);
+                const int trackW = std::min(r.width() - 4, trackH * 2);
+                const QRect track(r.left() + 2, r.center().y() - trackH / 2, trackW, trackH);
+                const QColor fill = (known && on) ? PaletteColor(e.color)
+                                                  : QColor(0x6E, 0x76, 0x81);
+                p.setPen(QPen(fill.darker(130), 1.2));
+                p.setBrush(fill);
+                p.drawRoundedRect(track, trackH / 2.0, trackH / 2.0);
+                const int knobD = std::max(8, trackH - 4);
+                const int knobX = (known && on) ? (track.right() - knobD - 2) : (track.left() + 2);
+                p.setPen(Qt::NoPen);
+                p.setBrush(Qt::white);
+                p.drawEllipse(QRect(knobX, track.top() + 2, knobD, knobD));
+                if (!e.text.empty() && r.width() > trackW + 16) {
+                    p.setPen(ink);
+                    p.drawText(QRect(track.right() + 8, r.top(), r.width() - trackW - 10, r.height()),
+                               Qt::AlignLeft | Qt::AlignVCenter,
+                               fontMetrics().elidedText(QString::fromStdString(e.text),
+                                                        Qt::ElideRight,
+                                                        std::max(1, r.width() - trackW - 10)));
+                }
+                break;
+            }
+            case HmiElementType::Combo: {
+                const QColor border = m_editing ? palette().color(QPalette::Mid)
+                                                : palette().color(QPalette::Highlight);
+                p.setPen(QPen(border, 1.3));
+                p.setBrush(palette().color(QPalette::Base));
+                p.drawRoundedRect(r, 5, 5);
+                const auto opts = ParseComboOptions(e.text);
+                QString shown = QStringLiteral("—");
+                if (known) {
+                    const long long iv = std::llround(value);
+                    shown = QString::number(iv);
+                    for (const auto& o : opts) {
+                        if (o.value == iv) {
+                            shown = o.label;
+                            break;
+                        }
+                    }
+                } else if (m_editing && !opts.empty()) {
+                    shown = opts.front().label;
+                }
+                p.setPen(palette().color(QPalette::Text));
+                p.drawText(r.adjusted(8, 0, -22, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                           fontMetrics().elidedText(shown, Qt::ElideRight,
+                                                    std::max(1, r.width() - 30)));
+                p.setPen(palette().color(QPalette::PlaceholderText));
+                p.drawText(r.adjusted(0, 0, -6, 0), Qt::AlignRight | Qt::AlignVCenter,
+                           QStringLiteral("▾"));
+                break;
+            }
+            case HmiElementType::GroupBox: {
+                const QString title = QString::fromStdString(e.text);
+                const int topOff = title.isEmpty() ? 2 : 9;
+                const QRect frame(r.left() + 1, r.top() + topOff,
+                                  std::max(4, r.width() - 2), std::max(4, r.height() - topOff - 1));
+                p.setPen(QPen(palette().color(QPalette::Mid), 1.4));
+                p.setBrush(Qt::NoBrush);
+                p.drawRoundedRect(frame, 6, 6);
+                if (!title.isEmpty()) {
+                    QFont bf = font();
+                    bf.setBold(true);
+                    p.setFont(bf);
+                    const QFontMetrics bfm(bf);
+                    const int tw = std::min(r.width() - 24, bfm.horizontalAdvance(title) + 8);
+                    const QRect titleRect(r.left() + 10, r.top(), std::max(10, tw), 18);
+                    QColor bg = m_page.background.empty()
+                                    ? palette().color(QPalette::Base)
+                                    : QColor(QString::fromStdString(m_page.background));
+                    if (!bg.isValid()) bg = palette().color(QPalette::Base);
+                    p.fillRect(titleRect, bg);
+                    p.setPen(ink);
+                    p.drawText(titleRect.adjusted(4, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                               bfm.elidedText(title, Qt::ElideRight, std::max(1, tw - 8)));
+                    p.setFont(font());
+                }
+                break;
+            }
         }
         p.restore();
     }
@@ -1605,6 +1723,30 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
         m_sliderDragVal = e.min + ratio * (e.max - e.min);
         update();
         return;
+    }
+    if (!m_editing && e.type == HmiElementType::Switch && !e.var.empty()) {
+        const QString var = QString::fromStdString(e.var);
+        const bool on = m_values.value(var, 0.0) > 0.5;
+        emit buttonClicked(var, !on);
+    }
+    if (!m_editing && e.type == HmiElementType::Combo && !e.var.empty()) {
+        const QString var = QString::fromStdString(e.var);
+        const auto opts = ParseComboOptions(e.text);
+        QStringList labels;
+        int curIdx = 0;
+        const long long curVal = std::llround(m_values.value(var, 0.0));
+        for (int k = 0; k < static_cast<int>(opts.size()); ++k) {
+            labels << QStringLiteral("%1 (%2)").arg(opts[std::size_t(k)].label).arg(opts[std::size_t(k)].value);
+            if (opts[std::size_t(k)].value == curVal) curIdx = k;
+        }
+        bool ok = false;
+        const QString picked = QInputDialog::getItem(
+            this, tr("选择枚举项"), tr("变量「%1」：").arg(var), labels, curIdx, false, &ok);
+        if (ok) {
+            const int idx = labels.indexOf(picked);
+            if (idx >= 0 && idx < static_cast<int>(opts.size()))
+                emit valueWriteRequested(var, double(opts[std::size_t(idx)].value));
+        }
     }
     m_dragIndex = hit;
     m_dragRect = ElementRect(e);
@@ -2057,6 +2199,9 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_type->addItem(tr("趋势"), int(HmiElementType::Trend));
     m_type->addItem(tr("数值输入"), int(HmiElementType::Input));
     m_type->addItem(tr("滑块"), int(HmiElementType::Slider));
+    m_type->addItem(tr("开关"), int(HmiElementType::Switch));
+    m_type->addItem(tr("下拉选择"), int(HmiElementType::Combo));
+    m_type->addItem(tr("分组框"), int(HmiElementType::GroupBox));
     bar->addWidget(m_type);
     auto* addBtn = new QPushButton(tr("添加"), this);
     auto* delBtn = new QPushButton(tr("删除选中"), this);
@@ -2973,10 +3118,12 @@ void VisualizationDialog::refreshProperties()
     const bool trend = has && type == HmiElementType::Trend;
     const bool inputEl = has && type == HmiElementType::Input;
     const bool slider = has && type == HmiElementType::Slider;
+    const bool sw = has && type == HmiElementType::Switch;
+    const bool groupBox = has && type == HmiElementType::GroupBox;
     const bool usesVar = has && !alarm && type != HmiElementType::Label &&
-                         type != HmiElementType::Image;
+                         type != HmiElementType::Image && !groupBox;
     const bool usesColor = has && (type == HmiElementType::Lamp ||
-                                   type == HmiElementType::Button || bar || trend || slider);
+                                   type == HmiElementType::Button || bar || trend || slider || sw);
     const bool usesRange = bar || trend || slider || inputEl;
     for (QWidget* w : {static_cast<QWidget*>(m_text), static_cast<QWidget*>(m_x),
                        static_cast<QWidget*>(m_y), static_cast<QWidget*>(m_w),
@@ -3345,7 +3492,7 @@ void VisualizationDialog::addElement()
     const auto type = static_cast<HmiElementType>(m_type->currentData().toInt());
     const bool alarm = IsAlarmHmiElement(type);
     const bool needsVar = type != HmiElementType::Label && type != HmiElementType::Image &&
-                          !alarm;
+                          type != HmiElementType::GroupBox && !alarm;
     // 按钮可以"只跳转不写变量"（纯导航按钮）。一个变量都没有时还能加，但得给它一个
     // 落点：自动指向另一个画面；连另一个画面都没有，就只能先声明变量了。
     QString navTarget;
@@ -3387,9 +3534,15 @@ void VisualizationDialog::addElement()
         case HmiElementType::Trend:  e.w = 260; e.h = 140; break;
         case HmiElementType::Input:  e.w = 140; e.h = 36; break;
         case HmiElementType::Slider: e.w = 200; e.h = 44; break;
+        case HmiElementType::Switch: e.w = 110; e.h = 32; break;
+        case HmiElementType::Combo:  e.w = 160; e.h = 36; break;
+        case HmiElementType::GroupBox: e.w = 260; e.h = 160; break;
     }
     // 图片元素不显示文字：别把"图片"两个字当成说明写进工程（`text` 对 image 没意义）。
-    if (type != HmiElementType::Image) e.text = TypeLabel(type).toStdString();
+    if (type == HmiElementType::Combo)
+        e.text = "0:停止,1:手动,2:自动";
+    else if (type != HmiElementType::Image)
+        e.text = TypeLabel(type).toStdString();
     if (needsVar) e.var = m_candidates.first().toStdString();
     if (!navTarget.isEmpty()) e.page = navTarget.toStdString();
     // 图片元素按"导入即用"：工程里已经有图就先选第一张，省得再点一次下拉。

@@ -58,6 +58,7 @@ const char kKindLibrary[] = "library";
 const char kKindPou[] = "pou";
 const char kKindType[] = "type";
 const char kKindGvl[] = "gvl";
+const char kKindParams[] = "params";
 
 // 确认导入：列出库内容，让用户决定是否合入工程
 bool ConfirmImport(const ladderapp::LibraryDoc& lib, const QString& file, QWidget* parent)
@@ -671,6 +672,13 @@ void LibraryManagerDialog::rebuildTree()
             g->setData(0, RoleKind, QLatin1String(kKindGvl));
             g->setData(0, RoleName, QString::fromStdString(ref->name));
         }
+        if (!ref->params.empty()) {
+            auto* pNode = new QTreeWidgetItem(
+                rootIt, {tr("参数列表 (%1)").arg(int(ref->params.size()))});
+            pNode->setIcon(0, AppIcons::Get(QStringLiteral("globals")));
+            pNode->setData(0, RoleKind, QLatin1String(kKindParams));
+            pNode->setData(0, RoleName, QString::fromStdString(ref->name));
+        }
         if (!ref->dependencies.empty()) {
             auto* depRoot = new QTreeWidgetItem(rootIt, {tr("依赖")});
             depRoot->setIcon(0, AppIcons::Get(QStringLiteral("library")));
@@ -766,6 +774,8 @@ void LibraryManagerDialog::showDetail(QTreeWidgetItem* cur)
                     .arg(int(ref->pous.size()))
                     .arg(int(ref->types.size()))
                     .arg(int(ref->globals.size()));
+        if (!ref->params.empty())
+            info += tr("，库参数 %1 个").arg(int(ref->params.size()));
         auto* lbl = new QLabel(info, m_detailHost);
         lbl->setWordWrap(true);
         lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -965,6 +975,48 @@ void LibraryManagerDialog::showDetail(QTreeWidgetItem* cur)
         m_detailLay->addStretch(1);
         return;
     }
+
+    if (kind == QLatin1String(kKindParams)) {
+        const ladderapp::LibraryRef* ref = ladderapp::FindLibrary(m_doc, name.toStdString());
+        if (ref == nullptr) return;
+        m_detailLay->addWidget(MakeStrip(tr("PARAMETER LIST %1").arg(name), m_detailHost));
+        m_detailLay->addWidget(MakeCaption(tr("可配置库参数"), m_detailHost));
+        auto* t = new QTableWidget(int(ref->params.size()), 6, m_detailHost);
+        t->setHorizontalHeaderLabels({
+            tr("参数名"), tr("类型"), tr("默认值"), tr("当前值"), tr("状态"), tr("说明")
+        });
+        t->verticalHeader()->setVisible(false);
+        t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        t->setSelectionBehavior(QAbstractItemView::SelectRows);
+        t->setAlternatingRowColors(true);
+        t->horizontalHeader()->setStretchLastSection(true);
+        for (int r = 0; r < int(ref->params.size()); ++r) {
+            const ladderapp::LibraryParam& p = ref->params[size_t(r)];
+            const bool overridden = p.value != p.defaultValue;
+            auto setCell = [&](int col, const QString& text) {
+                auto* it = new QTableWidgetItem(text);
+                if (overridden) {
+                    QFont f = it->font();
+                    f.setBold(true);
+                    it->setFont(f);
+                }
+                t->setItem(r, col, it);
+            };
+            setCell(0, QString::fromStdString(p.name));
+            setCell(1, QString::fromStdString(p.type));
+            setCell(2, QString::number(p.defaultValue));
+            setCell(3, QString::number(p.value));
+            setCell(4, overridden ? tr("已覆写") : tr("默认"));
+            setCell(5, QString::fromStdString(p.description));
+        }
+        t->resizeColumnsToContents();
+        m_detailLay->addWidget(t);
+        auto* editBtn = new QPushButton(tr("编辑库参数…"), m_detailHost);
+        connect(editBtn, &QPushButton::clicked, this, &LibraryManagerDialog::editLibraryParams);
+        m_detailLay->addWidget(editBtn, 0, Qt::AlignLeft);
+        m_detailLay->addStretch(1);
+        return;
+    }
 }
 
 void LibraryManagerDialog::addLibrary()
@@ -1092,9 +1144,9 @@ void LibraryManagerDialog::installToRepository()
 bool LibraryManagerDialog::importLoadedLibrary(const ladderapp::LibraryDoc& lib,
                                                const QString& file, const QString& title)
 {
-    if (lib.pous.empty() && lib.stTypes.empty() && lib.globals.empty()) {
+    if (lib.pous.empty() && lib.stTypes.empty() && lib.globals.empty() && lib.params.empty()) {
         QMessageBox::warning(this, title,
-                             tr("库「%1」里没有功能块/函数、类型或全局变量。")
+                             tr("库「%1」里没有功能块/函数、类型、全局变量或库参数。")
                                  .arg(QString::fromStdString(lib.name)));
         return false;
     }
@@ -1375,9 +1427,16 @@ LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc,
     gvlLay->addWidget(new QLabel(tr("全局变量（VAR_GLOBAL）"), this));
     m_globals = new QListWidget(this);
     gvlLay->addWidget(m_globals, 1);
+    auto* paramLay = new QVBoxLayout;
+    paramLay->addWidget(new QLabel(tr("库参数（Parameter List）"), this));
+    m_params = new QListWidget(this);
+    m_params->setObjectName(QStringLiteral("libExportParams"));
+    m_params->setToolTip(tr("勾选后作为消费工程可覆写的库参数导出（默认勾选 CONSTANT 全局变量）。"));
+    paramLay->addWidget(m_params, 1);
     lists->addLayout(pouLay, 1);
     lists->addLayout(typeLay, 1);
     lists->addLayout(gvlLay, 1);
+    lists->addLayout(paramLay, 1);
     root->addLayout(lists, 1);
 
     auto* pathLay = new QHBoxLayout;
@@ -1417,8 +1476,16 @@ LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc,
                                        QStringLiteral("  : ") +
                                        QString::fromStdString(g.type));
         it->setData(Qt::UserRole, QString::fromStdString(g.name));
-        it->setCheckState(Qt::Checked);
+        it->setCheckState(g.constant ? Qt::Unchecked : Qt::Checked);
         m_globals->addItem(it);
+
+        auto* pit = new QListWidgetItem(QString::fromStdString(g.name) +
+                                        QStringLiteral(" = ") + QString::number(g.init) +
+                                        QStringLiteral("  (") + QString::fromStdString(g.type) +
+                                        QStringLiteral(")"));
+        pit->setData(Qt::UserRole, QString::fromStdString(g.name));
+        pit->setCheckState(g.constant ? Qt::Checked : Qt::Unchecked);
+        m_params->addItem(pit);
     }
 
     connect(browse, &QPushButton::clicked, this, &LibraryExportDialog::browseSavePath);
@@ -1430,9 +1497,9 @@ LibraryExportDialog::LibraryExportDialog(const ladderapp::ProjectDoc& doc,
             QMessageBox::warning(this, tr("创建库"), tr("请填写库名。"));
             return;
         }
-        if (lib.pous.empty() && lib.stTypes.empty() && lib.globals.empty()) {
+        if (lib.pous.empty() && lib.stTypes.empty() && lib.globals.empty() && lib.params.empty()) {
             QMessageBox::warning(this, tr("创建库"),
-                                 tr("请至少勾选一个 POU、类型或全局变量。"));
+                                 tr("请至少勾选一个 POU、类型、全局变量或库参数。"));
             return;
         }
         accept();
@@ -1485,10 +1552,11 @@ ladderapp::LibraryDoc LibraryExportDialog::Result() const
             names->push_back(it->data(Qt::UserRole).toString().toStdString());
         }
     };
-    std::vector<std::string> pous, types, globals;
+    std::vector<std::string> pous, types, globals, params;
     collect(m_pous, &pous);
     collect(m_types, &types);
     collect(m_globals, &globals);
+    collect(m_params, &params);
     const bool irLevel = m_irLevel->isChecked();
     for (const auto& p : m_doc.pous) {
         if (std::find(pous.begin(), pous.end(), p.name) == pous.end()) continue;
@@ -1536,6 +1604,17 @@ ladderapp::LibraryDoc LibraryExportDialog::Result() const
     }
     lib.stTypes = ladderapp::SelectTypeBlocks(m_doc.stTypes, types);
     for (const auto& g : m_doc.globals) {
+        const bool asParam = std::find(params.begin(), params.end(), g.name) != params.end();
+        if (asParam) {
+            ladderapp::LibraryParam lp;
+            lp.name = g.name;
+            lp.type = g.type.empty() ? "DINT" : g.type;
+            lp.defaultValue = g.init;
+            lp.value = g.init;
+            lp.description = g.comment;
+            lib.params.push_back(std::move(lp));
+            continue;
+        }
         if (std::find(globals.begin(), globals.end(), g.name) == globals.end()) continue;
         lib.globals.push_back(g);
     }

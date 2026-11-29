@@ -118,6 +118,7 @@ private:
     QListWidget* m_pous{nullptr};    // 勾选态 = 打包
     QListWidget* m_types{nullptr};
     QListWidget* m_globals{nullptr};
+    QListWidget* m_params{nullptr};  // 勾选态 = 作为库参数（Parameter List）打包
     class QCheckBox* m_irLevel{nullptr};   // IR 级库（无源码，不可调试）
     IrBodyCompiler m_compileIr;
     std::map<std::string, IrPouExport> m_irBodies;  // IR 级导出的编译产物
