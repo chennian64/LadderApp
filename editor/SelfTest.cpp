@@ -7016,6 +7016,34 @@ int RunSelfTest(const QString& samplePath)
                                 fail("批 CJ: 清空搜索后元素列表未恢复全部条目");
                         }
                     }
+
+                    // 批 CK：动态显隐变量（invisibleVar）与动态变色变量（colorVar）
+                    auto* invEdit = mdlg.findChild<QLineEdit*>(QStringLiteral("visuInvisibleVar"));
+                    auto* colEdit = mdlg.findChild<QLineEdit*>(QStringLiteral("visuColorVar"));
+                    if (invEdit == nullptr || colEdit == nullptr) {
+                        fail("批 CK: 找不到隐藏变量或变色变量输入框");
+                    } else {
+                        mcanvas->setSelected(0);
+                        QMetaObject::invokeMethod(mcanvas, "elementSelected", Q_ARG(int, 0));
+                        invEdit->setText(QStringLiteral("bHide0"));
+                        colEdit->setText(QStringLiteral("iColor0"));
+                        if (mlast.pages[0].elements[0].invisibleVar != "bHide0" ||
+                            mlast.pages[0].elements[0].colorVar != "iColor0") {
+                            fail("批 CK: 隐藏变量或变色变量未写入模型");
+                        }
+                        mcanvas->setEditing(false);
+                        mcanvas->setValues(QHash<QString, double>{{QStringLiteral("bHide0"), 1.0},
+                                                                  {QStringLiteral("iColor0"), 1.0}},
+                                           QSet<QString>{});
+                        if (!mcanvas->IsElementHidden(0))
+                            fail("批 CK: 在线预览 invisibleVar=TRUE 时未隐藏元素");
+                        mcanvas->setValues(QHash<QString, double>{{QStringLiteral("bHide0"), 0.0},
+                                                                  {QStringLiteral("iColor0"), 2.0}},
+                                           QSet<QString>{});
+                        if (mcanvas->IsElementHidden(0))
+                            fail("批 CK: 在线预览 invisibleVar=FALSE 时元素仍被隐藏");
+                        mcanvas->setEditing(true);
+                    }
                 }
             }
         }

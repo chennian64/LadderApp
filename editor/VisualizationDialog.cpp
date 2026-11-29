@@ -720,6 +720,31 @@ QPoint HmiCanvas::ToCanvasPos(const QPoint& widgetPos) const
                   int(std::lround(widgetPos.y() / m_zoom)));
 }
 
+bool HmiCanvas::IsElementHiddenLive(const HmiElement& e) const
+{
+    if (m_editing || e.invisibleVar.empty()) return false;
+    const QString var = QString::fromStdString(e.invisibleVar);
+    if (m_missing.contains(var) || !m_values.contains(var)) return false;
+    return m_values.value(var, 0.0) > 0.5;
+}
+
+bool HmiCanvas::IsElementHidden(int index) const
+{
+    if (index < 0 || index >= static_cast<int>(m_page.elements.size())) return false;
+    return IsElementHiddenLive(m_page.elements[std::size_t(index)]);
+}
+
+int HmiCanvas::EffectiveColorIndex(const HmiElement& e) const
+{
+    if (m_editing || e.colorVar.empty()) return e.color;
+    const QString var = QString::fromStdString(e.colorVar);
+    if (m_missing.contains(var) || !m_values.contains(var)) return e.color;
+    const long long cv = std::llround(m_values.value(var, 0.0));
+    if (cv == 0) return e.color;
+    if (cv == 1 && e.color == 1) return 0;   // 原色已是红时 BOOL=TRUE 切绿以示区分
+    return std::clamp<int>(static_cast<int>(cv), 0, 3);
+}
+
 void HmiCanvas::setPage(const HmiPage& page)
 {
     // 滚动位置的下标是"本页第几个元素"：换页面时同一个下标指的是另一张表，
@@ -952,8 +977,11 @@ int HmiCanvas::HitTest(const QPoint& pos) const
 {
     // Topmost first: the element painted last wins, which is what the eye expects.
     // 用与绘制同一份次序（z 升序）逆着找，避免"看到的在上面、点到的却是下面那个"。
-    for (auto it = m_drawOrder.rbegin(); it != m_drawOrder.rend(); ++it)
-        if (ElementRect(m_page.elements[std::size_t(*it)]).contains(pos)) return *it;
+    for (auto it = m_drawOrder.rbegin(); it != m_drawOrder.rend(); ++it) {
+        const HmiElement& e = m_page.elements[std::size_t(*it)];
+        if (IsElementHiddenLive(e)) continue;
+        if (ElementRect(e).contains(pos)) return *it;
+    }
     return -1;
 }
 
@@ -1072,6 +1100,9 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
     for (int drawIndex = 0; drawIndex < static_cast<int>(m_drawOrder.size()); ++drawIndex) {
         const int i = m_drawOrder[std::size_t(drawIndex)];
         const HmiElement& e = m_page.elements[std::size_t(i)];
+        if (IsElementHiddenLive(e)) continue;
+        const int effColor = EffectiveColorIndex(e);
+        const bool colorOverridden = (!m_editing && !e.colorVar.empty() && effColor != e.color);
         QRect r = ElementRect(e);
         if (m_multiDrag && m_multiSelected.contains(i))
             r.translate(m_multiDragDelta);
@@ -1103,14 +1134,14 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
 
         switch (e.type) {
             case HmiElementType::Label: {
-                p.setPen(ink);
+                p.setPen(colorOverridden ? PaletteColor(effColor) : ink);
                 p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter,
                            fontMetrics().elidedText(QString::fromStdString(e.text),
                                                     Qt::ElideRight, r.width()));
                 break;
             }
             case HmiElementType::Lamp: {
-                const QColor onColor = PaletteColor(e.color);
+                const QColor onColor = PaletteColor(effColor);
                 const int d = std::min(r.width(), r.height());
                 const QRect circle(r.center().x() - d / 2, r.center().y() - d / 2, d, d);
                 // 外圈金属感微描边 + 径向光泽渐变（亮态通透、灭态沉稳）
@@ -1131,7 +1162,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 break;
             }
             case HmiElementType::Button: {
-                const QColor c = PaletteColor(e.color);
+                const QColor c = PaletteColor(effColor);
                 // 按下态：两段按钮按下时框内缩 1 px、底色压暗（文字位置不变，避免抖动）。
                 const bool pressed = (i == m_pressed);
                 const QRect br = pressed ? r.adjusted(1, 1, -1, -1) : r;
@@ -1186,7 +1217,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 QRect fill = r.adjusted(2, 2, -2, -2);
                 fill.setWidth(static_cast<int>(fill.width() * ratio));
                 p.setPen(Qt::NoPen);
-                p.setBrush(PaletteColor(e.color));
+                p.setBrush(PaletteColor(effColor));
                 if (fill.width() > 0) p.drawRoundedRect(fill, 3, 3);
                 p.setPen(ink);
                 p.drawText(r.adjusted(6, 0, -6, 0), Qt::AlignLeft | Qt::AlignVCenter,
@@ -1227,7 +1258,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 double ratio = 0.0;
                 if (hasVal && e.max > e.min)
                     ratio = std::clamp((curVal - e.min) / (e.max - e.min), 0.0, 1.0);
-                const QColor accent = PaletteColor(e.color);
+                const QColor accent = PaletteColor(effColor);
                 const int padX = 10;
                 const int trackW = std::max(8, r.width() - padX * 2);
                 const int trackY = r.top() + std::max(18, r.height() * 2 / 3);
@@ -1255,7 +1286,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 const int trackH = std::clamp(r.height() - 8, 16, 26);
                 const int trackW = std::min(r.width() - 4, trackH * 2);
                 const QRect track(r.left() + 2, r.center().y() - trackH / 2, trackW, trackH);
-                const QColor fill = (known && on) ? PaletteColor(e.color)
+                const QColor fill = (known && on) ? PaletteColor(effColor)
                                                   : QColor(0x6E, 0x76, 0x81);
                 p.setPen(QPen(fill.darker(130), 1.2));
                 p.setBrush(fill);
@@ -1335,7 +1366,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 double ratio = 0.0;
                 if (known && e.max > e.min)
                     ratio = std::clamp((value - e.min) / (e.max - e.min), 0.0, 1.0);
-                const QColor accent = PaletteColor(e.color);
+                const QColor accent = PaletteColor(effColor);
                 const int side = std::max(36, std::min(r.width(), r.height()) - 12);
                 const QRect arcRect(r.center().x() - side / 2, r.center().y() - side / 2,
                                     side, side);
@@ -2740,6 +2771,14 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_locked = new QCheckBox(tr("锁定位置与尺寸"), box);
     m_locked->setObjectName(QStringLiteral("visuLocked"));
     m_locked->setToolTip(tr("锁定后禁止在画布上拖拽、缩放、方向键微调、对齐或删除。"));
+    m_invisibleVar = new QLineEdit(box);
+    m_invisibleVar->setObjectName(QStringLiteral("visuInvisibleVar"));
+    m_invisibleVar->setPlaceholderText(tr("空 = 始终显示"));
+    m_invisibleVar->setToolTip(tr("BOOL 变量：在线预览为 TRUE 时隐藏该元素并禁用点击。"));
+    m_colorVar = new QLineEdit(box);
+    m_colorVar->setObjectName(QStringLiteral("visuColorVar"));
+    m_colorVar->setPlaceholderText(tr("空 = 固定颜色"));
+    m_colorVar->setToolTip(tr("BOOL/INT 变量：在线预览非 0 时动态切换元素颜色（1红/2蓝/3灰）。"));
     m_min = new QDoubleSpinBox(box);
     m_max = new QDoubleSpinBox(box);
     for (QDoubleSpinBox* s : {m_min, m_max}) {
@@ -2961,6 +3000,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("层级"), m_zBox);
     form->addRow(tr("旋转"), m_rotation);
     form->addRow(tr("锁定"), m_locked);
+    form->addRow(tr("隐藏变量"), m_invisibleVar);
+    form->addRow(tr("变色变量"), m_colorVar);
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
@@ -3264,6 +3305,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_rotation, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [onChange](int) { onChange(); });
     connect(m_locked, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
+    connect(m_invisibleVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
+    connect(m_colorVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_min, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [onChange](double) { onChange(); });
     connect(m_max, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
@@ -3754,6 +3797,8 @@ void VisualizationDialog::refreshProperties()
     // 报警表/横幅不旋转（画布会忽略），面板上直接禁掉，免得填了不生效。
     m_rotation->setEnabled(has && !alarm);
     m_locked->setEnabled(has);
+    m_invisibleVar->setEnabled(has);
+    m_colorVar->setEnabled(has);
     m_alarmFilter->setEnabled(alarm);
     m_alarmMode->setEnabled(alarm);
     m_bannerCriterion->setEnabled(has && type == HmiElementType::AlarmBanner);
@@ -3814,6 +3859,8 @@ void VisualizationDialog::refreshProperties()
         const int rotIndex = m_rotation->findData(e.rotation);
         m_rotation->setCurrentIndex(rotIndex < 0 ? 0 : rotIndex);
         m_locked->setChecked(e.locked);
+        m_invisibleVar->setText(QString::fromStdString(e.invisibleVar));
+        m_colorVar->setText(QString::fromStdString(e.colorVar));
         m_min->setValue(e.min);
         m_max->setValue(e.max);
         m_color->setCurrentIndex(std::clamp(e.color, 0, 3));
@@ -4251,6 +4298,8 @@ void VisualizationDialog::applyProperties()
     e.z = m_z->value();
     e.rotation = m_rotation->currentData().toInt();
     e.locked = m_locked->isChecked();
+    e.invisibleVar = m_invisibleVar->text().trimmed().toStdString();
+    e.colorVar = m_colorVar->text().trimmed().toStdString();
     if (IsAlarmHmiElement(e.type)) {
         e.alarmFilter = m_alarmFilter->text().trimmed().toStdString();
         e.alarmHistory = m_alarmMode->currentData().toInt() == 1;
@@ -4677,6 +4726,11 @@ void VisualizationDialog::pollValues()
     QStringList names;
     bool needAlarms = false;
     for (const auto& e : Page().elements) {
+        for (const std::string& dv : {e.invisibleVar, e.colorVar}) {
+            if (dv.empty()) continue;
+            const QString n = QString::fromStdString(dv);
+            if (!names.contains(n)) names << n;
+        }
         if (IsAlarmHmiElement(e.type)) {
             needAlarms = true;   // 报警元素不绑变量，数据来自 GetAlarms
             // 报警表的排序变量（对侧"当前排序列 / 排序方向"）是普通变量，跟绑定变量

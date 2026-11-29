@@ -177,6 +177,7 @@ public:
     double Zoom() const { return m_zoom; }
     void setSnapToGrid(bool snap);
     bool SnapToGrid() const { return m_snapToGrid; }
+    bool IsElementHidden(int index) const;
 
     QSize sizeHint() const override;
 
@@ -225,6 +226,8 @@ private:
     // 缓存：排序变量在轮询，重算一遍可能得到另一组行，就成了"看到的和点到的不是同一条"。
     int AlarmRowAt(int index, const QPoint& pos) const;
     QPoint ToCanvasPos(const QPoint& widgetPos) const;
+    bool IsElementHiddenLive(const ladderapp::HmiElement& e) const;
+    int EffectiveColorIndex(const ladderapp::HmiElement& e) const;
     void showAlarmMenu(int index, const QPoint& globalPos);
     void showEditMenu(const QPoint& globalPos);
     QRect ElementRect(const ladderapp::HmiElement& e) const;
@@ -390,6 +393,8 @@ private:
     QWidget* m_zBox{nullptr};
     QComboBox* m_rotation{nullptr};
     QCheckBox* m_locked{nullptr};
+    QLineEdit* m_invisibleVar{nullptr};
+    QLineEdit* m_colorVar{nullptr};
     QDoubleSpinBox* m_min{nullptr};
     QDoubleSpinBox* m_max{nullptr};
     QComboBox* m_color{nullptr};
