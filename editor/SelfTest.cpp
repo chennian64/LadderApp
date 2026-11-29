@@ -7096,6 +7096,30 @@ int RunSelfTest(const QString& samplePath)
                         if (mcanvas->EffectiveElementRect(0) != baseRect)
                             fail("批 CM: 退回编辑态后元素未恢复原始坐标");
                     }
+
+                    // 批 CN：悬停提示（tooltip）、文本加粗（fontBold）与水平对齐（textAlign）
+                    auto* boldChk = mdlg.findChild<QCheckBox*>(QStringLiteral("visuFontBold"));
+                    auto* alignCombo = mdlg.findChild<QComboBox*>(QStringLiteral("visuTextAlign"));
+                    auto* tipEdit = mdlg.findChild<QLineEdit*>(QStringLiteral("visuTooltip"));
+                    if (boldChk == nullptr || alignCombo == nullptr || tipEdit == nullptr) {
+                        fail("批 CN: 找不到加粗、对齐或提示控件");
+                    } else {
+                        mcanvas->setSelected(0);
+                        QMetaObject::invokeMethod(mcanvas, "elementSelected", Q_ARG(int, 0));
+                        boldChk->setChecked(true);
+                        alignCombo->setCurrentIndex(2);   // 居中
+                        tipEdit->setText(QStringLiteral("主泵状态提示"));
+                        if (!mlast.pages[0].elements[0].fontBold ||
+                            mlast.pages[0].elements[0].textAlign != 2 ||
+                            mlast.pages[0].elements[0].tooltip != "主泵状态提示") {
+                            fail("批 CN: 加粗、对齐或悬停提示未写入模型");
+                        }
+                        if (auto* bfBtn = mdlg.findChild<QPushButton*>(QStringLiteral("visuBringFront")))
+                            bfBtn->click();
+                        const QRect r0 = mcanvas->EffectiveElementRect(0);
+                        if (mcanvas->ElementTooltipAt(r0.center()) != QStringLiteral("主泵状态提示"))
+                            fail("批 CN: 画布悬停提示解析与模型不一致");
+                    }
                 }
             }
         }

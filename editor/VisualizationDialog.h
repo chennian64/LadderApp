@@ -180,6 +180,7 @@ public:
     bool IsElementHidden(int index) const;
     bool IsElementDisabled(int index) const;
     QRect EffectiveElementRect(int index) const;
+    QString ElementTooltipAt(const QPoint& canvasPos) const;
 
     QSize sizeHint() const override;
 
@@ -210,6 +211,7 @@ signals:
     void nudgeRequested(int dx, int dy);
 
 protected:
+    bool event(QEvent* ev) override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
@@ -403,6 +405,9 @@ private:
     QLineEdit* m_xOffsetVar{nullptr};
     QLineEdit* m_yOffsetVar{nullptr};
     QSpinBox* m_fontSize{nullptr};
+    QCheckBox* m_fontBold{nullptr};
+    QComboBox* m_textAlign{nullptr};
+    QLineEdit* m_tooltip{nullptr};
     QDoubleSpinBox* m_min{nullptr};
     QDoubleSpinBox* m_max{nullptr};
     QComboBox* m_color{nullptr};

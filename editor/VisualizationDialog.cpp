@@ -13,6 +13,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QImage>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -35,6 +36,7 @@
 #include <QSplitter>
 #include <QTableWidget>
 #include <QTimer>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -772,6 +774,28 @@ QRect HmiCanvas::EffectiveElementRect(int index) const
     return ElementRect(m_page.elements[std::size_t(index)]);
 }
 
+QString HmiCanvas::ElementTooltipAt(const QPoint& canvasPos) const
+{
+    const int hit = HitTest(canvasPos);
+    if (hit < 0 || hit >= static_cast<int>(m_page.elements.size())) return QString();
+    return QString::fromStdString(m_page.elements[std::size_t(hit)].tooltip);
+}
+
+bool HmiCanvas::event(QEvent* ev)
+{
+    if (ev != nullptr && ev->type() == QEvent::ToolTip) {
+        auto* he = static_cast<QHelpEvent*>(ev);
+        const QString tip = ElementTooltipAt(ToCanvasPos(he->pos()));
+        if (!tip.isEmpty())
+            QToolTip::showText(he->globalPos(), tip, this);
+        else
+            QToolTip::hideText();
+        ev->accept();
+        return true;
+    }
+    return QWidget::event(ev);
+}
+
 int HmiCanvas::EffectiveColorIndex(const HmiElement& e) const
 {
     if (m_editing || e.colorVar.empty()) return e.color;
@@ -1161,11 +1185,20 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
         const bool rotated = e.rotation != 0 && !IsAlarmHmiElement(e.type);
         p.save();
         if (IsElementDisabledLive(e)) p.setOpacity(0.45);
-        if (e.fontSize > 0) {
+        if (e.fontSize > 0 || e.fontBold) {
             QFont ef = p.font();
-            ef.setPointSize(std::clamp(e.fontSize, 8, 48));
+            if (e.fontSize > 0) ef.setPointSize(std::clamp(e.fontSize, 8, 48));
+            if (e.fontBold) ef.setBold(true);
             p.setFont(ef);
         }
+        const auto hAlignFor = [&e](Qt::Alignment fallback) -> Qt::Alignment {
+            switch (e.textAlign) {
+                case 1: return Qt::AlignLeft;
+                case 2: return Qt::AlignHCenter;
+                case 3: return Qt::AlignRight;
+                default: return fallback;
+            }
+        };
         if (rotated) {
             const int rw = r.width();
             const int rh = r.height();
@@ -1180,7 +1213,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
         switch (e.type) {
             case HmiElementType::Label: {
                 p.setPen(colorOverridden ? PaletteColor(effColor) : ink);
-                p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter,
+                p.drawText(r, hAlignFor(Qt::AlignLeft) | Qt::AlignVCenter,
                            p.fontMetrics().elidedText(QString::fromStdString(e.text),
                                                       Qt::ElideRight, r.width()));
                 break;
@@ -1226,7 +1259,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 const QString caption = QString::fromStdString(e.text).isEmpty()
                                             ? var
                                             : QString::fromStdString(e.text);
-                p.drawText(r, Qt::AlignCenter,
+                p.drawText(r.adjusted(5, 0, -5, 0), hAlignFor(Qt::AlignHCenter) | Qt::AlignVCenter,
                            p.fontMetrics().elidedText(caption, Qt::ElideRight, r.width() - 10));
                 // 编辑期给跳转按钮加个角标：不然它和普通按钮长得一模一样，
                 // 想找"谁能回主页"只能一个个点属性面板。
@@ -1248,7 +1281,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 p.setPen(ink);
                 QString text = known ? NumberText(value) : QStringLiteral("—");
                 if (!e.text.empty()) text += QString::fromStdString(e.text);
-                p.drawText(r.adjusted(8, 0, -8, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
+                p.drawText(r.adjusted(8, 0, -8, 0), hAlignFor(Qt::AlignLeft) | Qt::AlignVCenter, text);
                 break;
             }
             case HmiElementType::Bar: {
@@ -1265,7 +1298,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 p.setBrush(PaletteColor(effColor));
                 if (fill.width() > 0) p.drawRoundedRect(fill, 3, 3);
                 p.setPen(ink);
-                p.drawText(r.adjusted(6, 0, -6, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                p.drawText(r.adjusted(6, 0, -6, 0), hAlignFor(Qt::AlignLeft) | Qt::AlignVCenter,
                            known ? NumberText(value) : QStringLiteral("—"));
                 break;
             }
@@ -1290,7 +1323,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 p.setPen(palette().color(QPalette::Text));
                 QString text = known ? NumberText(value) : QStringLiteral("—");
                 if (!e.text.empty()) text += QStringLiteral(" ") + QString::fromStdString(e.text);
-                p.drawText(r.adjusted(8, 0, -24, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
+                p.drawText(r.adjusted(8, 0, -24, 0), hAlignFor(Qt::AlignLeft) | Qt::AlignVCenter, text);
                 p.setPen(palette().color(QPalette::PlaceholderText));
                 p.drawText(r.adjusted(0, 0, -6, 0), Qt::AlignRight | Qt::AlignVCenter,
                            QStringLiteral("✎"));
@@ -1372,7 +1405,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                     shown = opts.front().label;
                 }
                 p.setPen(palette().color(QPalette::Text));
-                p.drawText(r.adjusted(8, 0, -22, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                p.drawText(r.adjusted(8, 0, -22, 0), hAlignFor(Qt::AlignLeft) | Qt::AlignVCenter,
                            p.fontMetrics().elidedText(shown, Qt::ElideRight,
                                                       std::max(1, r.width() - 30)));
                 p.setPen(palette().color(QPalette::PlaceholderText));
@@ -2851,6 +2884,18 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_fontSize->setSpecialValueText(tr("默认"));
     m_fontSize->setSuffix(QStringLiteral(" pt"));
     m_fontSize->setToolTip(tr("自定义字体大小（0 = 默认字号，8..48 pt）。"));
+    m_fontBold = new QCheckBox(tr("粗体"), box);
+    m_fontBold->setObjectName(QStringLiteral("visuFontBold"));
+    m_textAlign = new QComboBox(box);
+    m_textAlign->setObjectName(QStringLiteral("visuTextAlign"));
+    m_textAlign->addItem(tr("默认"), 0);
+    m_textAlign->addItem(tr("左对齐"), 1);
+    m_textAlign->addItem(tr("居中"), 2);
+    m_textAlign->addItem(tr("右对齐"), 3);
+    m_tooltip = new QLineEdit(box);
+    m_tooltip->setObjectName(QStringLiteral("visuTooltip"));
+    m_tooltip->setPlaceholderText(tr("空 = 无悬停提示"));
+    m_tooltip->setToolTip(tr("鼠标悬停在该元素上时显示的提示文本（Tooltip）。"));
     m_min = new QDoubleSpinBox(box);
     m_max = new QDoubleSpinBox(box);
     for (QDoubleSpinBox* s : {m_min, m_max}) {
@@ -3078,6 +3123,9 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("X偏移变量"), m_xOffsetVar);
     form->addRow(tr("Y偏移变量"), m_yOffsetVar);
     form->addRow(tr("字号"), m_fontSize);
+    form->addRow(tr("字重"), m_fontBold);
+    form->addRow(tr("对齐"), m_textAlign);
+    form->addRow(tr("悬停提示"), m_tooltip);
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
@@ -3387,6 +3435,9 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_xOffsetVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_yOffsetVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_fontSize, QOverload<int>::of(&QSpinBox::valueChanged), this, [onChange](int) { onChange(); });
+    connect(m_fontBold, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
+    connect(m_textAlign, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [onChange](int) { onChange(); });
+    connect(m_tooltip, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_min, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [onChange](double) { onChange(); });
     connect(m_max, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
@@ -3883,6 +3934,9 @@ void VisualizationDialog::refreshProperties()
     m_xOffsetVar->setEnabled(has);
     m_yOffsetVar->setEnabled(has);
     m_fontSize->setEnabled(has);
+    m_fontBold->setEnabled(has);
+    m_textAlign->setEnabled(has);
+    m_tooltip->setEnabled(has);
     m_alarmFilter->setEnabled(alarm);
     m_alarmMode->setEnabled(alarm);
     m_bannerCriterion->setEnabled(has && type == HmiElementType::AlarmBanner);
@@ -3949,6 +4003,10 @@ void VisualizationDialog::refreshProperties()
         m_xOffsetVar->setText(QString::fromStdString(e.xOffsetVar));
         m_yOffsetVar->setText(QString::fromStdString(e.yOffsetVar));
         m_fontSize->setValue(e.fontSize);
+        m_fontBold->setChecked(e.fontBold);
+        const int taIdx = m_textAlign->findData(e.textAlign);
+        m_textAlign->setCurrentIndex(taIdx < 0 ? 0 : taIdx);
+        m_tooltip->setText(QString::fromStdString(e.tooltip));
         m_min->setValue(e.min);
         m_max->setValue(e.max);
         m_color->setCurrentIndex(std::clamp(e.color, 0, 3));
@@ -4393,6 +4451,9 @@ void VisualizationDialog::applyProperties()
     e.yOffsetVar = m_yOffsetVar->text().trimmed().toStdString();
     const int fs = m_fontSize->value();
     e.fontSize = (fs > 0) ? std::clamp(fs, 8, 48) : 0;
+    e.fontBold = m_fontBold->isChecked();
+    e.textAlign = std::clamp(m_textAlign->currentData().toInt(), 0, 3);
+    e.tooltip = m_tooltip->text().trimmed().toStdString();
     if (IsAlarmHmiElement(e.type)) {
         e.alarmFilter = m_alarmFilter->text().trimmed().toStdString();
         e.alarmHistory = m_alarmMode->currentData().toInt() == 1;
