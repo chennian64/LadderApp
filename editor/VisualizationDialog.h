@@ -293,6 +293,8 @@ private:
     void applyProperties();
     void applyPageProperties();
     void alignSelected(ladderapp::HmiPageAlign how);
+    void distributeSelected(bool horizontal);
+    void matchSelectedSize(bool width);
     void changeElementZ(int action);   // 0 置顶 / 1 上移 / 2 下移 / 3 置底
     void refreshColumnTable();
     void appendColumnRow(const ladderapp::HmiAlarmColumn& column);

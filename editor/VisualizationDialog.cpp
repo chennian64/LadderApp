@@ -92,6 +92,7 @@ QString TypeLabel(HmiElementType t)
         case HmiElementType::Switch:      return QObject::tr("开关");
         case HmiElementType::Combo:       return QObject::tr("下拉选择");
         case HmiElementType::GroupBox:    return QObject::tr("分组框");
+        case HmiElementType::Gauge:       return QObject::tr("仪表盘");
     }
     return QObject::tr("标签");
 }
@@ -1281,6 +1282,71 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 }
                 break;
             }
+            case HmiElementType::Gauge: {
+                double ratio = 0.0;
+                if (known && e.max > e.min)
+                    ratio = std::clamp((value - e.min) / (e.max - e.min), 0.0, 1.0);
+                const QColor accent = PaletteColor(e.color);
+                const int side = std::max(36, std::min(r.width(), r.height()) - 12);
+                const QRect arcRect(r.center().x() - side / 2, r.center().y() - side / 2,
+                                    side, side);
+                const int penW = std::clamp(side / 12, 4, 12);
+                const QRectF drawArcRect = QRectF(arcRect).adjusted(penW / 2.0, penW / 2.0,
+                                                                    -penW / 2.0, -penW / 2.0);
+                QPen trackPen(palette().color(QPalette::Mid), penW, Qt::SolidLine, Qt::RoundCap);
+                p.setPen(trackPen);
+                p.setBrush(Qt::NoBrush);
+                p.drawArc(drawArcRect, 225 * 16, -270 * 16);
+                if (ratio > 0.001) {
+                    QPen valPen(accent, penW, Qt::SolidLine, Qt::RoundCap);
+                    p.setPen(valPen);
+                    p.drawArc(drawArcRect, 225 * 16,
+                              -static_cast<int>(std::lround(270.0 * ratio * 16.0)));
+                }
+                // 5 条主刻度线（0% / 25% / 50% / 75% / 100%）
+                const QPointF ctr = drawArcRect.center();
+                const double radOuter = drawArcRect.width() * 0.5 - penW * 0.65;
+                const double radInner = std::max(4.0, radOuter - std::clamp(side * 0.08, 4.0, 9.0));
+                constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+                p.setPen(QPen(palette().color(QPalette::Dark), 1.4));
+                for (int t = 0; t <= 4; ++t) {
+                    const double deg = 225.0 - 270.0 * (t / 4.0);
+                    const double a = deg * kDegToRad;
+                    p.drawLine(QPointF(ctr.x() + radInner * std::cos(a),
+                                       ctr.y() - radInner * std::sin(a)),
+                               QPointF(ctr.x() + radOuter * std::cos(a),
+                                       ctr.y() - radOuter * std::sin(a)));
+                }
+                // 指针与中心轴帽
+                const double needleDeg = 225.0 - 270.0 * ratio;
+                const double needleRad = needleDeg * kDegToRad;
+                const double needleLen = std::max(6.0, radInner - 3.0);
+                p.setPen(QPen(accent.darker(120), 2.2, Qt::SolidLine, Qt::RoundCap));
+                p.drawLine(ctr, QPointF(ctr.x() + needleLen * std::cos(needleRad),
+                                        ctr.y() - needleLen * std::sin(needleRad)));
+                p.setPen(Qt::NoPen);
+                p.setBrush(accent);
+                p.drawEllipse(ctr, 4.0, 4.0);
+                // 底部读数 + 单位/标题
+                p.setPen(ink);
+                QFont vf = font();
+                vf.setBold(true);
+                p.setFont(vf);
+                const QString valStr = known ? NumberText(value) : QStringLiteral("—");
+                const QRect valRect(r.left() + 4, static_cast<int>(ctr.y()) + 6,
+                                    r.width() - 8, 18);
+                p.drawText(valRect, Qt::AlignHCenter | Qt::AlignVCenter, valStr);
+                p.setFont(font());
+                if (!e.text.empty()) {
+                    const QRect lblRect(r.left() + 4, valRect.bottom() + 1,
+                                        r.width() - 8, std::max(14, r.bottom() - valRect.bottom()));
+                    p.drawText(lblRect, Qt::AlignHCenter | Qt::AlignTop,
+                               fontMetrics().elidedText(QString::fromStdString(e.text),
+                                                        Qt::ElideRight,
+                                                        std::max(1, r.width() - 8)));
+                }
+                break;
+            }
         }
         p.restore();
     }
@@ -2202,6 +2268,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_type->addItem(tr("开关"), int(HmiElementType::Switch));
     m_type->addItem(tr("下拉选择"), int(HmiElementType::Combo));
     m_type->addItem(tr("分组框"), int(HmiElementType::GroupBox));
+    m_type->addItem(tr("仪表盘"), int(HmiElementType::Gauge));
     bar->addWidget(m_type);
     auto* addBtn = new QPushButton(tr("添加"), this);
     auto* delBtn = new QPushButton(tr("删除选中"), this);
@@ -2253,6 +2320,27 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     addAlignBtn(tr("顶"), "visuAlignTop", ladderapp::HmiPageAlign::Top);
     addAlignBtn(tr("垂直中"), "visuAlignCenterV", ladderapp::HmiPageAlign::CenterV);
     addAlignBtn(tr("底"), "visuAlignBottom", ladderapp::HmiPageAlign::Bottom);
+    auto* distHBtn = new QPushButton(tr("水平分布"), this);
+    distHBtn->setObjectName(QStringLiteral("visuDistH"));
+    distHBtn->setToolTip(tr("将选中的 3 个及以上元素按水平间距均匀分布"));
+    connect(distHBtn, &QPushButton::clicked, this, [this] { distributeSelected(true); });
+    auto* distVBtn = new QPushButton(tr("垂直分布"), this);
+    distVBtn->setObjectName(QStringLiteral("visuDistV"));
+    distVBtn->setToolTip(tr("将选中的 3 个及以上元素按垂直间距均匀分布"));
+    connect(distVBtn, &QPushButton::clicked, this, [this] { distributeSelected(false); });
+    auto* sameWBtn = new QPushButton(tr("同宽"), this);
+    sameWBtn->setObjectName(QStringLiteral("visuSameW"));
+    sameWBtn->setToolTip(tr("将选中元素的宽度统一为主选中元素的宽度"));
+    connect(sameWBtn, &QPushButton::clicked, this, [this] { matchSelectedSize(true); });
+    auto* sameHBtn = new QPushButton(tr("同高"), this);
+    sameHBtn->setObjectName(QStringLiteral("visuSameH"));
+    sameHBtn->setToolTip(tr("将选中元素的高度统一为主选中元素的高度"));
+    connect(sameHBtn, &QPushButton::clicked, this, [this] { matchSelectedSize(false); });
+    alignRow->addSpacing(8);
+    alignRow->addWidget(distHBtn);
+    alignRow->addWidget(distVBtn);
+    alignRow->addWidget(sameWBtn);
+    alignRow->addWidget(sameHBtn);
     alignRow->addStretch(1);
     left->addLayout(alignRow);
 
@@ -3120,11 +3208,12 @@ void VisualizationDialog::refreshProperties()
     const bool slider = has && type == HmiElementType::Slider;
     const bool sw = has && type == HmiElementType::Switch;
     const bool groupBox = has && type == HmiElementType::GroupBox;
+    const bool gauge = has && type == HmiElementType::Gauge;
     const bool usesVar = has && !alarm && type != HmiElementType::Label &&
                          type != HmiElementType::Image && !groupBox;
     const bool usesColor = has && (type == HmiElementType::Lamp ||
-                                   type == HmiElementType::Button || bar || trend || slider || sw);
-    const bool usesRange = bar || trend || slider || inputEl;
+                                   type == HmiElementType::Button || bar || trend || slider || sw || gauge);
+    const bool usesRange = bar || trend || slider || inputEl || gauge;
     for (QWidget* w : {static_cast<QWidget*>(m_text), static_cast<QWidget*>(m_x),
                        static_cast<QWidget*>(m_y), static_cast<QWidget*>(m_w),
                        static_cast<QWidget*>(m_h)})
@@ -3299,6 +3388,86 @@ void VisualizationDialog::alignSelected(ladderapp::HmiPageAlign how)
                                page.height);
     m_canvas->setPage(page);
     m_canvas->setSelected(m_selected);
+    refreshProperties();
+    commit();
+}
+
+void VisualizationDialog::distributeSelected(bool horizontal)
+{
+    if (m_cfg.pages.empty()) return;
+    HmiPage& page = Page();
+    const QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
+    std::vector<int> indices;
+    indices.reserve(static_cast<std::size_t>(sel.size()));
+    for (int idx : sel) {
+        if (idx >= 0 && idx < static_cast<int>(page.elements.size())) indices.push_back(idx);
+    }
+    if (indices.size() < 3) {
+        setStatus(tr("等距分布需要至少选中 3 个元素（Ctrl+点击可多选）"), true);
+        return;
+    }
+    std::sort(indices.begin(), indices.end(), [&](int a, int b) {
+        const auto& ea = page.elements[std::size_t(a)];
+        const auto& eb = page.elements[std::size_t(b)];
+        return horizontal ? (ea.x < eb.x) : (ea.y < eb.y);
+    });
+    const auto& first = page.elements[std::size_t(indices.front())];
+    const auto& last = page.elements[std::size_t(indices.back())];
+    const int startEdge = horizontal ? first.x : first.y;
+    const int endEdge = horizontal ? (last.x + last.w) : (last.y + last.h);
+    int totalSpan = 0;
+    for (int idx : indices) {
+        totalSpan += horizontal ? page.elements[std::size_t(idx)].w
+                                : page.elements[std::size_t(idx)].h;
+    }
+    const double gap = static_cast<double>(endEdge - startEdge - totalSpan) /
+                       static_cast<double>(indices.size() - 1);
+    double cursor = static_cast<double>(startEdge) +
+                    static_cast<double>(horizontal ? first.w : first.h) + gap;
+    for (std::size_t k = 1; k + 1 < indices.size(); ++k) {
+        HmiElement& e = page.elements[std::size_t(indices[k])];
+        if (horizontal) {
+            e.x = std::clamp(static_cast<int>(std::lround(cursor)), 0,
+                             std::max(0, page.width - e.w));
+            cursor += e.w + gap;
+        } else {
+            e.y = std::clamp(static_cast<int>(std::lround(cursor)), 0,
+                             std::max(0, page.height - e.h));
+            cursor += e.h + gap;
+        }
+    }
+    m_canvas->setPage(page);
+    m_canvas->setSelectedIndices(sel, m_selected);
+    refreshProperties();
+    commit();
+}
+
+void VisualizationDialog::matchSelectedSize(bool width)
+{
+    if (m_cfg.pages.empty()) return;
+    HmiPage& page = Page();
+    const QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
+    if (sel.size() < 2 || m_selected < 0 ||
+        m_selected >= static_cast<int>(page.elements.size())) {
+        setStatus(tr("统一尺寸需要至少选中 2 个元素（Ctrl+点击可多选）"), true);
+        return;
+    }
+    const HmiElement& primary = page.elements[std::size_t(m_selected)];
+    const int target = width ? primary.w : primary.h;
+    for (int idx : sel) {
+        if (idx < 0 || idx >= static_cast<int>(page.elements.size()) || idx == m_selected)
+            continue;
+        HmiElement& e = page.elements[std::size_t(idx)];
+        if (width) {
+            e.w = std::clamp(target, 16, std::max(16, page.width));
+            e.x = std::clamp(e.x, 0, std::max(0, page.width - e.w));
+        } else {
+            e.h = std::clamp(target, 16, std::max(16, page.height));
+            e.y = std::clamp(e.y, 0, std::max(0, page.height - e.h));
+        }
+    }
+    m_canvas->setPage(page);
+    m_canvas->setSelectedIndices(sel, m_selected);
     refreshProperties();
     commit();
 }
@@ -3537,6 +3706,7 @@ void VisualizationDialog::addElement()
         case HmiElementType::Switch: e.w = 110; e.h = 32; break;
         case HmiElementType::Combo:  e.w = 160; e.h = 36; break;
         case HmiElementType::GroupBox: e.w = 260; e.h = 160; break;
+        case HmiElementType::Gauge:  e.w = 140; e.h = 140; break;
     }
     // 图片元素不显示文字：别把"图片"两个字当成说明写进工程（`text` 对 image 没意义）。
     if (type == HmiElementType::Combo)
@@ -3561,13 +3731,26 @@ void VisualizationDialog::addElement()
 
 void VisualizationDialog::removeElement()
 {
-    if (m_selected < 0 || m_selected >= static_cast<int>(Page().elements.size())) {
+    HmiPage& page = Page();
+    QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
+    if (sel.isEmpty() && m_selected >= 0 &&
+        m_selected < static_cast<int>(page.elements.size())) {
+        sel.insert(m_selected);
+    }
+    std::vector<int> indices;
+    for (int idx : sel) {
+        if (idx >= 0 && idx < static_cast<int>(page.elements.size())) indices.push_back(idx);
+    }
+    if (indices.empty()) {
         setStatus(tr("先在画布上选中一个元素"), true);
         return;
     }
-    Page().elements.erase(Page().elements.begin() + m_selected);
+    std::sort(indices.begin(), indices.end(), std::greater<int>());
+    for (int idx : indices) {
+        page.elements.erase(page.elements.begin() + idx);
+    }
     m_selected = -1;
-    m_canvas->setPage(Page());
+    m_canvas->setPage(page);
     m_canvas->setSelected(-1);
     refreshProperties();
     commit();
@@ -3602,14 +3785,27 @@ void VisualizationDialog::pasteElement()
 
 void VisualizationDialog::nudgeSelected(int dx, int dy)
 {
-    if (m_selected < 0 || m_selected >= static_cast<int>(Page().elements.size())) return;
-    HmiElement& e = Page().elements[std::size_t(m_selected)];
-    const int nx = std::clamp(e.x + dx, 0, std::max(0, Page().width - e.w));
-    const int ny = std::clamp(e.y + dy, 0, std::max(0, Page().height - e.h));
-    if (nx == e.x && ny == e.y) return;
-    e.x = nx;
-    e.y = ny;
-    m_canvas->setPage(Page());
+    HmiPage& page = Page();
+    QSet<int> sel = m_canvas != nullptr ? m_canvas->SelectedIndices() : QSet<int>();
+    if (sel.isEmpty() && m_selected >= 0 &&
+        m_selected < static_cast<int>(page.elements.size())) {
+        sel.insert(m_selected);
+    }
+    bool moved = false;
+    for (int idx : sel) {
+        if (idx < 0 || idx >= static_cast<int>(page.elements.size())) continue;
+        HmiElement& e = page.elements[std::size_t(idx)];
+        const int nx = std::clamp(e.x + dx, 0, std::max(0, page.width - e.w));
+        const int ny = std::clamp(e.y + dy, 0, std::max(0, page.height - e.h));
+        if (nx != e.x || ny != e.y) {
+            e.x = nx;
+            e.y = ny;
+            moved = true;
+        }
+    }
+    if (!moved) return;
+    m_canvas->setPage(page);
+    m_canvas->setSelectedIndices(sel, m_selected);
     refreshProperties();
     commit();
 }
