@@ -1082,9 +1082,22 @@ proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
     if (!open) {
         const AuthDecision d = Authorize(req, peer, svc, write, admin);
         if (!d.ok) {
-            engine_.Log(std::string("设备服务: 拒绝 ") + proto::ServiceName(svc) + "（" +
+            engine_.Log(std::string("[审计] 拒绝 ") + proto::ServiceName(svc) + "（" +
                         peer + "，" + d.message + "）");
             return proto::MakeErr(d.code, d.message);
+        }
+        const bool auditOp =
+            svc == proto::Service::Download || svc == proto::Service::SetState ||
+            svc == proto::Service::ForceVars || svc == proto::Service::ReleaseForce ||
+            svc == proto::Service::SetSettings || svc == proto::Service::SetNet ||
+            svc == proto::Service::SetUsers || svc == proto::Service::ClearPersistent;
+        if (auditOp) {
+            Session sess;
+            const std::string tok = req.value("token", std::string());
+            if (!tok.empty() && LookupSession(tok, sess)) {
+                engine_.Log(std::string("[审计] 用户「") + sess.user + "」执行 " +
+                            proto::ServiceName(svc) + "（" + peer + "）");
+            }
         }
     }
     try {
@@ -2107,10 +2120,17 @@ proto::json DeviceServer::SvcLogin(const proto::json& req, const std::string& pe
 proto::json DeviceServer::SvcLogout(const proto::json& req) {
     const std::string token = req.value("token", std::string());
     bool released = false;
+    std::string user;
     {
         std::lock_guard<std::mutex> lk(sessionsMtx_);
-        released = sessions_.erase(token) != 0;
+        const auto it = sessions_.find(token);
+        if (it != sessions_.end()) {
+            user = it->second.user;
+            sessions_.erase(it);
+            released = true;
+        }
     }
+    if (released) engine_.Log("[审计] 登出 " + user);
     // 幂等：令牌本来就无效也回 ok（断开重连时重复登出不该报错）
     json body = proto::MakeOk();
     body["released"] = released;
@@ -2143,7 +2163,8 @@ proto::json DeviceServer::SvcGetUsers() {
                               {"permissions", std::move(perms)}});
     }
     body["groups"] = std::move(groups);
-    body["minPasswordLength"] = ladderapp::kMinPasswordLength;
+    body["minPasswordLength"] = s.access.policy.minLength;
+    body["policy"] = s.access.policy.ToJson();
     return body;
 }
 
@@ -2153,6 +2174,12 @@ proto::json DeviceServer::SvcSetUsers(const proto::json& req) {
 
     DeviceSettings cur = SettingsSnapshot();
     ladderapp::AccessConfig next;
+    next.policy = cur.access.policy;
+    if (req.contains("policy") && !req["policy"].is_null()) {
+        std::string perr;
+        if (!ladderapp::PasswordPolicy::FromJson(req["policy"], next.policy, perr))
+            return proto::MakeErr(proto::kBadRequest, perr);
+    }
     for (const auto& uj : req["users"]) {
         if (!uj.is_object())
             return proto::MakeErr(proto::kBadRequest, "users[] 必须是对象");
@@ -2162,11 +2189,9 @@ proto::json DeviceServer::SvcSetUsers(const proto::json& req) {
         u.enabled = uj.value("enabled", true);
         const std::string pass = uj.value("password", std::string());
         if (!pass.empty()) {
-            if (pass.size() < ladderapp::kMinPasswordLength) {
-                return proto::MakeErr(
-                    proto::kBadRequest,
-                    "用户 " + u.name + " 的口令太短（至少 " +
-                        std::to_string(ladderapp::kMinPasswordLength) + " 个字符）");
+            std::string perr;
+            if (!ladderapp::ValidatePasswordPolicy(pass, next.policy, perr)) {
+                return proto::MakeErr(proto::kBadRequest, "用户 " + u.name + " 的" + perr);
             }
             u = ladderapp::MakeUser(u.name, u.group, pass);
             u.enabled = uj.value("enabled", true);
