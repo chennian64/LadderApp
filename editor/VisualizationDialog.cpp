@@ -734,6 +734,20 @@ bool HmiCanvas::IsElementHidden(int index) const
     return IsElementHiddenLive(m_page.elements[std::size_t(index)]);
 }
 
+bool HmiCanvas::IsElementDisabledLive(const HmiElement& e) const
+{
+    if (m_editing || e.disableVar.empty()) return false;
+    const QString var = QString::fromStdString(e.disableVar);
+    if (m_missing.contains(var) || !m_values.contains(var)) return false;
+    return m_values.value(var, 0.0) > 0.5;
+}
+
+bool HmiCanvas::IsElementDisabled(int index) const
+{
+    if (index < 0 || index >= static_cast<int>(m_page.elements.size())) return false;
+    return IsElementDisabledLive(m_page.elements[std::size_t(index)]);
+}
+
 int HmiCanvas::EffectiveColorIndex(const HmiElement& e) const
 {
     if (m_editing || e.colorVar.empty()) return e.color;
@@ -1121,6 +1135,12 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
         // （文字沿框的竖直方向排、行高方向用框的宽度），否则长边会顶到框外被裁掉。
         const bool rotated = e.rotation != 0 && !IsAlarmHmiElement(e.type);
         p.save();
+        if (IsElementDisabledLive(e)) p.setOpacity(0.45);
+        if (e.fontSize > 0) {
+            QFont ef = p.font();
+            ef.setPointSize(std::clamp(e.fontSize, 8, 48));
+            p.setFont(ef);
+        }
         if (rotated) {
             const int rw = r.width();
             const int rh = r.height();
@@ -1136,8 +1156,8 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
             case HmiElementType::Label: {
                 p.setPen(colorOverridden ? PaletteColor(effColor) : ink);
                 p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter,
-                           fontMetrics().elidedText(QString::fromStdString(e.text),
-                                                    Qt::ElideRight, r.width()));
+                           p.fontMetrics().elidedText(QString::fromStdString(e.text),
+                                                      Qt::ElideRight, r.width()));
                 break;
             }
             case HmiElementType::Lamp: {
@@ -1182,7 +1202,7 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                                             ? var
                                             : QString::fromStdString(e.text);
                 p.drawText(r, Qt::AlignCenter,
-                           fontMetrics().elidedText(caption, Qt::ElideRight, r.width() - 10));
+                           p.fontMetrics().elidedText(caption, Qt::ElideRight, r.width() - 10));
                 // 编辑期给跳转按钮加个角标：不然它和普通按钮长得一模一样，
                 // 想找"谁能回主页"只能一个个点属性面板。
                 if (m_editing && !e.page.empty()) {
@@ -1300,9 +1320,9 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                     p.setPen(ink);
                     p.drawText(QRect(track.right() + 8, r.top(), r.width() - trackW - 10, r.height()),
                                Qt::AlignLeft | Qt::AlignVCenter,
-                               fontMetrics().elidedText(QString::fromStdString(e.text),
-                                                        Qt::ElideRight,
-                                                        std::max(1, r.width() - trackW - 10)));
+                               p.fontMetrics().elidedText(QString::fromStdString(e.text),
+                                                          Qt::ElideRight,
+                                                          std::max(1, r.width() - trackW - 10)));
                 }
                 break;
             }
@@ -1328,8 +1348,8 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 }
                 p.setPen(palette().color(QPalette::Text));
                 p.drawText(r.adjusted(8, 0, -22, 0), Qt::AlignLeft | Qt::AlignVCenter,
-                           fontMetrics().elidedText(shown, Qt::ElideRight,
-                                                    std::max(1, r.width() - 30)));
+                           p.fontMetrics().elidedText(shown, Qt::ElideRight,
+                                                      std::max(1, r.width() - 30)));
                 p.setPen(palette().color(QPalette::PlaceholderText));
                 p.drawText(r.adjusted(0, 0, -6, 0), Qt::AlignRight | Qt::AlignVCenter,
                            QStringLiteral("▾"));
@@ -1926,6 +1946,10 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
         update();
         return;
     }
+    if (!m_editing && IsElementDisabledLive(e)) {
+        update();
+        return;
+    }
     if (!m_editing && e.type == HmiElementType::AlarmTable) {
         // 选中行：只是看的状态（点一下高亮一行，双击确认）。点表格空白处 = 取消选择。
         const int row = AlarmRowAt(hit, cpos);
@@ -2013,7 +2037,8 @@ void HmiCanvas::mouseDoubleClickEvent(QMouseEvent* event)
     }
     const QPoint cpos = ToCanvasPos(event->pos());
     const int hit = HitTest(cpos);
-    if (hit < 0 || m_page.elements[std::size_t(hit)].type != HmiElementType::AlarmTable) {
+    if (hit < 0 || IsElementDisabledLive(m_page.elements[std::size_t(hit)]) ||
+        m_page.elements[std::size_t(hit)].type != HmiElementType::AlarmTable) {
         QWidget::mouseDoubleClickEvent(event);
         return;
     }
@@ -2779,6 +2804,16 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_colorVar->setObjectName(QStringLiteral("visuColorVar"));
     m_colorVar->setPlaceholderText(tr("空 = 固定颜色"));
     m_colorVar->setToolTip(tr("BOOL/INT 变量：在线预览非 0 时动态切换元素颜色（1红/2蓝/3灰）。"));
+    m_disableVar = new QLineEdit(box);
+    m_disableVar->setObjectName(QStringLiteral("visuDisableVar"));
+    m_disableVar->setPlaceholderText(tr("空 = 始终可操作"));
+    m_disableVar->setToolTip(tr("BOOL 变量：在线预览为 TRUE 时禁用该元素交互并灰化显示。"));
+    m_fontSize = new QSpinBox(box);
+    m_fontSize->setObjectName(QStringLiteral("visuFontSize"));
+    m_fontSize->setRange(0, 48);
+    m_fontSize->setSpecialValueText(tr("默认"));
+    m_fontSize->setSuffix(QStringLiteral(" pt"));
+    m_fontSize->setToolTip(tr("自定义字体大小（0 = 默认字号，8..48 pt）。"));
     m_min = new QDoubleSpinBox(box);
     m_max = new QDoubleSpinBox(box);
     for (QDoubleSpinBox* s : {m_min, m_max}) {
@@ -3002,6 +3037,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("锁定"), m_locked);
     form->addRow(tr("隐藏变量"), m_invisibleVar);
     form->addRow(tr("变色变量"), m_colorVar);
+    form->addRow(tr("禁用变量"), m_disableVar);
+    form->addRow(tr("字号"), m_fontSize);
     form->addRow(tr("量程下限"), m_min);
     form->addRow(tr("量程上限"), m_max);
     form->addRow(tr("颜色"), m_color);
@@ -3307,6 +3344,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(m_locked, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
     connect(m_invisibleVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_colorVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
+    connect(m_disableVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
+    connect(m_fontSize, QOverload<int>::of(&QSpinBox::valueChanged), this, [onChange](int) { onChange(); });
     connect(m_min, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [onChange](double) { onChange(); });
     connect(m_max, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
@@ -3799,6 +3838,8 @@ void VisualizationDialog::refreshProperties()
     m_locked->setEnabled(has);
     m_invisibleVar->setEnabled(has);
     m_colorVar->setEnabled(has);
+    m_disableVar->setEnabled(has);
+    m_fontSize->setEnabled(has);
     m_alarmFilter->setEnabled(alarm);
     m_alarmMode->setEnabled(alarm);
     m_bannerCriterion->setEnabled(has && type == HmiElementType::AlarmBanner);
@@ -3861,6 +3902,8 @@ void VisualizationDialog::refreshProperties()
         m_locked->setChecked(e.locked);
         m_invisibleVar->setText(QString::fromStdString(e.invisibleVar));
         m_colorVar->setText(QString::fromStdString(e.colorVar));
+        m_disableVar->setText(QString::fromStdString(e.disableVar));
+        m_fontSize->setValue(e.fontSize);
         m_min->setValue(e.min);
         m_max->setValue(e.max);
         m_color->setCurrentIndex(std::clamp(e.color, 0, 3));
@@ -4300,6 +4343,9 @@ void VisualizationDialog::applyProperties()
     e.locked = m_locked->isChecked();
     e.invisibleVar = m_invisibleVar->text().trimmed().toStdString();
     e.colorVar = m_colorVar->text().trimmed().toStdString();
+    e.disableVar = m_disableVar->text().trimmed().toStdString();
+    const int fs = m_fontSize->value();
+    e.fontSize = (fs > 0) ? std::clamp(fs, 8, 48) : 0;
     if (IsAlarmHmiElement(e.type)) {
         e.alarmFilter = m_alarmFilter->text().trimmed().toStdString();
         e.alarmHistory = m_alarmMode->currentData().toInt() == 1;
@@ -4726,7 +4772,7 @@ void VisualizationDialog::pollValues()
     QStringList names;
     bool needAlarms = false;
     for (const auto& e : Page().elements) {
-        for (const std::string& dv : {e.invisibleVar, e.colorVar}) {
+        for (const std::string& dv : {e.invisibleVar, e.colorVar, e.disableVar}) {
             if (dv.empty()) continue;
             const QString n = QString::fromStdString(dv);
             if (!names.contains(n)) names << n;

@@ -7044,6 +7044,32 @@ int RunSelfTest(const QString& samplePath)
                             fail("批 CK: 在线预览 invisibleVar=FALSE 时元素仍被隐藏");
                         mcanvas->setEditing(true);
                     }
+
+                    // 批 CL：动态禁用变量（disableVar）与自定义字号（fontSize）
+                    auto* disEdit = mdlg.findChild<QLineEdit*>(QStringLiteral("visuDisableVar"));
+                    auto* fsSpin = mdlg.findChild<QSpinBox*>(QStringLiteral("visuFontSize"));
+                    if (disEdit == nullptr || fsSpin == nullptr) {
+                        fail("批 CL: 找不到禁用变量或字号控件");
+                    } else {
+                        mcanvas->setSelected(0);
+                        QMetaObject::invokeMethod(mcanvas, "elementSelected", Q_ARG(int, 0));
+                        disEdit->setText(QStringLiteral("bDis0"));
+                        fsSpin->setValue(18);
+                        if (mlast.pages[0].elements[0].disableVar != "bDis0" ||
+                            mlast.pages[0].elements[0].fontSize != 18) {
+                            fail("批 CL: 禁用变量或字号未写入模型");
+                        }
+                        mcanvas->setEditing(false);
+                        mcanvas->setValues(QHash<QString, double>{{QStringLiteral("bDis0"), 1.0}},
+                                           QSet<QString>{});
+                        if (!mcanvas->IsElementDisabled(0))
+                            fail("批 CL: 在线预览 disableVar=TRUE 时未禁用元素");
+                        mcanvas->setValues(QHash<QString, double>{{QStringLiteral("bDis0"), 0.0}},
+                                           QSet<QString>{});
+                        if (mcanvas->IsElementDisabled(0))
+                            fail("批 CL: 在线预览 disableVar=FALSE 时元素仍处于禁用态");
+                        mcanvas->setEditing(true);
+                    }
                 }
             }
         }
