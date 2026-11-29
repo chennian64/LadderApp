@@ -4242,6 +4242,9 @@ const char* HmiElementTypeName(HmiElementType t)
         case HmiElementType::Trend:       return "trend";
         case HmiElementType::Input:       return "input";
         case HmiElementType::Slider:      return "slider";
+        case HmiElementType::Switch:      return "switch";
+        case HmiElementType::Combo:       return "combo";
+        case HmiElementType::GroupBox:    return "groupBox";
     }
     return "label";
 }
@@ -4260,6 +4263,9 @@ bool HmiElementTypeFromName(const std::string& s, HmiElementType& out)
     if (low == "trend")   { out = HmiElementType::Trend;   return true; }
     if (low == "input")   { out = HmiElementType::Input;   return true; }
     if (low == "slider")  { out = HmiElementType::Slider;  return true; }
+    if (low == "switch")  { out = HmiElementType::Switch;  return true; }
+    if (low == "combo")   { out = HmiElementType::Combo;   return true; }
+    if (low == "groupbox"){ out = HmiElementType::GroupBox;return true; }
     return false;
 }
 
@@ -4830,7 +4836,8 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                     return false;
                 }
             } else if (e.type != HmiElementType::Label &&
-                       e.type != HmiElementType::Image && TrimAscii(e.var).empty() &&
+                       e.type != HmiElementType::Image &&
+                       e.type != HmiElementType::GroupBox && TrimAscii(e.var).empty() &&
                        // 纯导航按钮（跳转画面、不写变量）是正常用法，不逼着绑假变量。
                        !(e.type == HmiElementType::Button && !TrimAscii(e.page).empty())) {
                 err = at + "没有绑定变量";
