@@ -1441,8 +1441,12 @@ struct HmiElement {
     std::string disableVar;
     std::string xOffsetVar;
     std::string yOffsetVar;
-    // 自定义字号（磅值）：0 = 默认主题字号，8..48 = 显式字号。
+    // 自定义字号（磅值）：0 = 默认主题字号，8..48 = 显式字号；fontBold 加粗；
+    // textAlign 水平对齐（0 默认 / 1 左 / 2 中 / 3 右）；tooltip 悬停提示文本。
     int fontSize = 0;
+    bool fontBold = false;
+    int textAlign = 0;
+    std::string tooltip;
     // ---- 图片元素（type = image；其他类型忽略但保留，切换类型不用搬家）----
     // `image` 是工程图片表里的名字；空 = 占位框（还没选图，属性面板允许先建后选）。
     std::string image;
