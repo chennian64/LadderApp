@@ -1459,8 +1459,10 @@ struct HmiElement {
     std::string format;
     std::string fgColor;
     std::string bgColor;
-    // 几何图元边框/线条宽度（像素，0..12，默认 2）。
+    // 几何图元边框/线条宽度（像素，0..12，默认 2）、线型（0 实线 / 1 虚线 / 2 点线）与矩形圆角半径（0..40 px）。
     int borderWidth = 2;
+    int borderStyle = 0;
+    int cornerRadius = 0;
     // ---- 图片元素（type = image；其他类型忽略但保留，切换类型不用搬家）----
     // `image` 是工程图片表里的名字；空 = 占位框（还没选图，属性面板允许先建后选）。
     std::string image;

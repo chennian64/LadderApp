@@ -2600,6 +2600,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                 if (!e.fgColor.empty()) ej["fgColor"] = e.fgColor;
                 if (!e.bgColor.empty()) ej["bgColor"] = e.bgColor;
                 if (e.borderWidth != 2) ej["borderWidth"] = e.borderWidth;
+                if (e.borderStyle != 0) ej["borderStyle"] = e.borderStyle;
+                if (e.cornerRadius != 0) ej["cornerRadius"] = e.cornerRadius;
                 if (e.type == HmiElementType::Image) {
                     if (!e.image.empty()) ej["image"] = e.image;
                     if (e.imageMode != 0)
@@ -6046,6 +6048,12 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     ReadOptStr(e, "bgColor", el.bgColor);
                     if (e.contains("borderWidth") && e.at("borderWidth").is_number_integer()) {
                         el.borderWidth = std::clamp(e.at("borderWidth").get<int>(), 0, 12);
+                    }
+                    if (e.contains("borderStyle") && e.at("borderStyle").is_number_integer()) {
+                        el.borderStyle = std::clamp(e.at("borderStyle").get<int>(), 0, 2);
+                    }
+                    if (e.contains("cornerRadius") && e.at("cornerRadius").is_number_integer()) {
+                        el.cornerRadius = std::clamp(e.at("cornerRadius").get<int>(), 0, 40);
                     }
                     ReadOptStr(e, "text", el.text);
                     ReadOptStr(e, "var", el.var);
