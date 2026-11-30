@@ -457,6 +457,7 @@ private:
     void openStaticAnalysis();                                // 工程菜单"静态分析与代码度量…"
     void openPlcTestManager();                                // 工程菜单"PLC 单元测试管理器…"
     void configureProjectProtection();                        // 文件菜单"工程保护（口令加密）…"
+    void openHelpManual();                                    // 帮助菜单"帮助手册与指令参考… (F1)"
 
     // ---- 编辑菜单（作用于当前页签编辑器：文本走内建命令，LD 走 MainControl）----
     void editUndo();

@@ -92,6 +92,7 @@
 #include "CrossRef.h"
 #include "StaticAnalysis.h"
 #include "PlcTestManager.h"
+#include "HelpManualDialog.h"
 #include "ladderapp/common/ProjectCrypto.hpp"
 #include "EditorSettings.h"
 #include "AppLanguage.h"   // UI language (Options > General: preference persisted, restart-to-apply hint)
@@ -2278,6 +2279,10 @@ EditorWindow::EditorWindow()
     connect(m_windowMenu, &QMenu::aboutToShow, this, &EditorWindow::rebuildWindowMenu);
 
     QMenu* helpMenu = m_menuBar->addMenu(tr("帮助(&H)"));
+    SetMenuIcon(helpMenu->addAction(tr("帮助手册与指令参考…"), QKeySequence::HelpContents,
+                                    this, &EditorWindow::openHelpManual),
+                "help_about");
+    helpMenu->addSeparator();
     SetMenuIcon(helpMenu->addAction(tr("关于 LadderApp…"), this, &EditorWindow::showAbout),
                 "help_about");
 
@@ -4556,6 +4561,12 @@ void EditorWindow::openStaticAnalysis()
     connect(&dlg, &StaticAnalysisDialog::jumpToPou, this, [this](const QString& pou) {
         openPouTab(pou);
     });
+    dlg.exec();
+}
+
+void EditorWindow::openHelpManual()
+{
+    HelpManualDialog dlg(QString(), this);
     dlg.exec();
 }
 

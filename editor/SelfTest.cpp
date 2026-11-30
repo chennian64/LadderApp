@@ -2,6 +2,7 @@
 #include "StaticAnalysis.h"
 #include "PlcTestManager.h"
 #include "ladderapp/common/ProjectCrypto.hpp"
+#include "HelpManualDialog.h"
 
 #include <QAbstractItemView>
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
@@ -40,6 +41,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTextBrowser>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QTranslator>
@@ -8001,6 +8003,40 @@ int RunSelfTest(const QString& samplePath)
         }
         if (failures == before)
             std::fprintf(stderr, "selftest: 批CV 工程口令保护加密往返 OK\n");
+    }
+
+    // 批 CW：内置离线帮助手册（主题目录、关键词检索与界面联动）
+    {
+        const int before = failures;
+        const auto& allTopics = BuiltinHelpTopics();
+        if (allTopics.size() < 7) {
+            fail("批CW: 内置帮助主题数量不足");
+        } else {
+            const auto hits = FilterHelpTopics(QStringLiteral("MC_Power"));
+            if (hits.size() != 1 || allTopics[hits[0]].id != QStringLiteral("motion"))
+                fail("批CW: 关键字 MC_Power 应精确命中运动控制主题");
+            const auto emptyHits = FilterHelpTopics(QStringLiteral("__NO_SUCH_KEYWORD_XYZ__"));
+            if (!emptyHits.isEmpty())
+                fail("批CW: 无效关键字不应命中任何帮助主题");
+
+            HelpManualDialog dlg;
+            auto* search = dlg.findChild<QLineEdit*>(QStringLiteral("helpSearchEdit"));
+            auto* list = dlg.findChild<QListWidget*>(QStringLiteral("helpTopicList"));
+            auto* browser = dlg.findChild<QTextBrowser*>(QStringLiteral("helpBrowser"));
+            if (search == nullptr || list == nullptr || browser == nullptr) {
+                fail("批CW: HelpManualDialog 缺少核心检索/目录/浏览控件");
+            } else {
+                if (list->count() != allTopics.size())
+                    fail("批CW: 初始目录条数与内置主题数不一致");
+                dlg.SetSearchQuery(QStringLiteral("PBKDF2"));
+                if (list->count() != 1 ||
+                    !browser->toPlainText().contains(QStringLiteral("PBKDF2"))) {
+                    fail("批CW: 检索 PBKDF2 后目录或正文未同步切换");
+                }
+            }
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批CW 内置离线帮助手册 OK\n");
     }
 
     if (failures == 0) {
