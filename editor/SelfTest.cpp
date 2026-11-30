@@ -1,6 +1,7 @@
 #include "SelfTest.h"
 #include "StaticAnalysis.h"
 #include "PlcTestManager.h"
+#include "ladderapp/common/ProjectCrypto.hpp"
 
 #include <QAbstractItemView>
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
@@ -7966,6 +7967,40 @@ int RunSelfTest(const QString& samplePath)
         }
         if (failures == before)
             std::fprintf(stderr, "selftest: 批CU PLC 单元测试管理器 OK\n");
+    }
+
+    // 批 CV：工程口令保护（ProjectDoc 加密/解密往返与篡改拦截）
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc pdoc;
+        pdoc.pous.clear();
+        ladderapp::PouDoc mp;
+        mp.name = "SecretMain";
+        mp.kind = ladderapp::PouKind::Program;
+        mp.language = ladderapp::PouLanguage::St;
+        mp.text = "PROGRAM SecretMain\nVAR x : INT := 77; END_VAR\nEND_PROGRAM\n";
+        pdoc.pous.push_back(mp);
+
+        std::string err, enc, dec;
+        const std::string plain = pdoc.SaveToString(&err);
+        if (plain.empty() ||
+            !ladderapp::EncryptProjectText(plain, "TopSecret#9", enc, err, 400) ||
+            !ladderapp::IsEncryptedProjectText(enc) ||
+            enc.find("SecretMain") != std::string::npos) {
+            fail("批CV: ProjectDoc 加密失败或密文泄露明文");
+        } else {
+            ladderapp::ProjectDoc back;
+            if (!ladderapp::DecryptProjectText(enc, "TopSecret#9", dec, err) ||
+                !ladderapp::ProjectDoc::LoadFromString(dec, back, err) ||
+                back.pous.size() != 1 || back.pous[0].name != "SecretMain") {
+                fail("批CV: 加密工程解密恢复 ProjectDoc 失败: " + err);
+            }
+            if (ladderapp::DecryptProjectText(enc, "WrongPass#0", dec, err)) {
+                fail("批CV: 错误口令不应解密成功");
+            }
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批CV 工程口令保护加密往返 OK\n");
     }
 
     if (failures == 0) {

@@ -456,6 +456,7 @@ private:
     void openCrossRef(const QString& focusName = QString());  // 工程菜单"交叉引用表…"
     void openStaticAnalysis();                                // 工程菜单"静态分析与代码度量…"
     void openPlcTestManager();                                // 工程菜单"PLC 单元测试管理器…"
+    void configureProjectProtection();                        // 文件菜单"工程保护（口令加密）…"
 
     // ---- 编辑菜单（作用于当前页签编辑器：文本走内建命令，LD 走 MainControl）----
     void editUndo();
@@ -1006,6 +1007,7 @@ private:
     ladderapp::ProjectDoc m_doc;
     QString m_filePath;
     QVector<PlcTestCase> m_plcTestCases;
+    QString m_projectPassword;                                // 非空 = 保存时启用工程口令加密
     bool m_dirty{false};
     bool m_ladderReleased{false};
     struct LdPollSnapshot {

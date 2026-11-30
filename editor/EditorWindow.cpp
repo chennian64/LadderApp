@@ -92,6 +92,7 @@
 #include "CrossRef.h"
 #include "StaticAnalysis.h"
 #include "PlcTestManager.h"
+#include "ladderapp/common/ProjectCrypto.hpp"
 #include "EditorSettings.h"
 #include "AppLanguage.h"   // UI language (Options > General: preference persisted, restart-to-apply hint)
 #include "NetworkConfigDialog.h"
@@ -1868,6 +1869,8 @@ EditorWindow::EditorWindow()
                 "tb_save");
     SetMenuIcon(fileMenu->addAction(tr("另存为…"), QKeySequence::SaveAs, this, &EditorWindow::saveProjectAs),
                 "tb_saveas");
+    SetMenuIcon(fileMenu->addAction(tr("工程保护（口令加密）…"), this, &EditorWindow::configureProjectProtection),
+                "lock");
     fileMenu->addSeparator();
     // IEC 61131-10（PLCopen TC6）：与 CODESYS/TwinCAT 交换 ST/IL/FBD POU、
     // 全局变量与任务。LD/SFC 是自有图形模型，导出/导入时明确点名跳过。
@@ -4571,6 +4574,70 @@ void EditorWindow::openPlcTestManager()
     m_plcTestCases = dlg.Cases();
 }
 
+void EditorWindow::configureProjectProtection()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("工程保护（口令加密）"));
+    dlg.resize(420, 210);
+    auto* root = new QVBoxLayout(&dlg);
+    auto* stateLbl = new QLabel(
+        m_projectPassword.isEmpty()
+            ? tr("当前状态：未加密（明文 JSON 保存）")
+            : tr("当前状态：已启用口令保护（保存时使用 PBKDF2 + HMAC-SHA256 认证加密）"),
+        &dlg);
+    stateLbl->setWordWrap(true);
+    root->addWidget(stateLbl);
+
+    auto* form = new QFormLayout;
+    auto* pass1 = new QLineEdit(&dlg);
+    pass1->setEchoMode(QLineEdit::Password);
+    pass1->setPlaceholderText(tr("至少 4 个字符"));
+    auto* pass2 = new QLineEdit(&dlg);
+    pass2->setEchoMode(QLineEdit::Password);
+    form->addRow(tr("新工程口令:"), pass1);
+    form->addRow(tr("确认口令:"), pass2);
+    root->addLayout(form);
+
+    auto* row = new QHBoxLayout;
+    auto* clearBtn = new QPushButton(tr("解除口令保护"), &dlg);
+    clearBtn->setEnabled(!m_projectPassword.isEmpty());
+    row->addWidget(clearBtn);
+    row->addStretch();
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    row->addWidget(btns);
+    root->addLayout(row);
+
+    bool cleared = false;
+    connect(clearBtn, &QPushButton::clicked, &dlg, [&] {
+        cleared = true;
+        dlg.accept();
+    });
+    connect(btns, &QDialogButtonBox::accepted, &dlg, [&] {
+        const QString p1 = pass1->text();
+        if (p1.size() < static_cast<int>(ladderapp::kMinProjectPasswordLength)) {
+            QMessageBox::warning(&dlg, dlg.windowTitle(), tr("工程口令至少 4 个字符。"));
+            return;
+        }
+        if (p1 != pass2->text()) {
+            QMessageBox::warning(&dlg, dlg.windowTitle(), tr("两次输入的口令不一致。"));
+            return;
+        }
+        dlg.accept();
+    });
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    if (dlg.exec() != QDialog::Accepted) return;
+    if (cleared) {
+        m_projectPassword.clear();
+        setDirty(true);
+        statusBar()->showMessage(tr("已解除工程口令保护，下次保存将恢复明文格式"), 5000);
+    } else {
+        m_projectPassword = pass1->text();
+        setDirty(true);
+        statusBar()->showMessage(tr("已设置工程口令保护，保存工程后生效"), 5000);
+    }
+}
+
 void EditorWindow::openCrossRef(const QString& focusName)
 {
     syncEditorsToDoc();
@@ -7082,6 +7149,7 @@ void EditorWindow::newProject()
         return;
     m_doc = ladderapp::ProjectDoc{};
     m_filePath.clear();
+    m_projectPassword.clear();
     // 默认 Main 梯形图程序（InoPro 风格：新工程自带 Main）
     ladderapp::PouDoc mainPou;
     mainPou.name = "Main";
@@ -7110,12 +7178,53 @@ bool EditorWindow::loadProjectFile(const QString& path)
 {
     ladderapp::ProjectDoc doc;
     std::string err;
-    if (!ladderapp::ProjectDoc::LoadFromFile(path.toUtf8().constData(), doc, err)) {
+    QString unlockedPassword;
+    QFile rawFile(path);
+    bool handledEncrypted = false;
+    if (rawFile.open(QIODevice::ReadOnly)) {
+        const std::string raw = rawFile.readAll().toStdString();
+        rawFile.close();
+        if (ladderapp::IsEncryptedProjectText(raw)) {
+            handledEncrypted = true;
+            std::string plain;
+            bool decrypted = false;
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                bool ok = false;
+                const QString pass = QInputDialog::getText(
+                    this, tr("解锁受保护工程"),
+                    attempt == 0
+                        ? tr("工程已启用口令保护，请输入工程口令：")
+                        : tr("口令错误，请重试（第 %1/3 次）：").arg(attempt + 1),
+                    QLineEdit::Password, QString(), &ok);
+                if (!ok) return false;
+                if (ladderapp::DecryptProjectText(raw, pass.toStdString(), plain, err)) {
+                    unlockedPassword = pass;
+                    decrypted = true;
+                    break;
+                }
+            }
+            if (!decrypted) {
+                QMessageBox::critical(this, tr("解锁失败"),
+                                      tr("无法解锁受保护工程：\n%1\n%2")
+                                          .arg(path, QString::fromStdString(err)));
+                return false;
+            }
+            if (!ladderapp::ProjectDoc::LoadFromString(plain, doc, err)) {
+                QMessageBox::critical(this, tr("打开失败"),
+                                      tr("解密成功但工程内容解析失败：\n%1\n%2")
+                                          .arg(path, QString::fromStdString(err)));
+                return false;
+            }
+        }
+    }
+    if (!handledEncrypted &&
+        !ladderapp::ProjectDoc::LoadFromFile(path.toUtf8().constData(), doc, err)) {
         QMessageBox::critical(this, tr("打开失败"),
                               tr("无法加载工程文件：\n%1\n%2")
                                   .arg(path, QString::fromStdString(err)));
         return false;
     }
+    m_projectPassword = unlockedPassword;
     // 装载期降级（例如 ioBits.bits 超出过程映像上限被夹住）必须点名：
     // 工程照样打得开，但图纸与实际绑定已经不一致，悄悄改最坏。
     std::vector<std::string> loadWarnings = doc.loadWarnings;
@@ -9092,7 +9201,25 @@ bool EditorWindow::doSave(const QString& path)
     std::string err;
     if (!recompileLdIr(true)) return false;
 
-    if (!m_doc.SaveToFile(path.toUtf8().constData(), err)) {
+    if (!m_projectPassword.isEmpty()) {
+        const std::string plain = m_doc.SaveToString(&err);
+        std::string encrypted;
+        if ((plain.empty() && !err.empty()) ||
+            !ladderapp::EncryptProjectText(plain, m_projectPassword.toStdString(),
+                                           encrypted, err)) {
+            ShowCritical(tr("保存失败"),
+                         tr("加密工程文件失败：\n%1").arg(QString::fromStdString(err)));
+            return false;
+        }
+        QFile outFile(path);
+        if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+            outFile.write(encrypted.data(), static_cast<qint64>(encrypted.size())) !=
+                static_cast<qint64>(encrypted.size())) {
+            ShowCritical(tr("保存失败"),
+                         tr("写入加密工程文件失败：\n%1").arg(path));
+            return false;
+        }
+    } else if (!m_doc.SaveToFile(path.toUtf8().constData(), err)) {
         ShowCritical(tr("保存失败"),
                      tr("写入工程文件失败：\n%1").arg(QString::fromStdString(err)));
         return false;
