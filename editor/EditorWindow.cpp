@@ -94,6 +94,7 @@
 #include "PlcTestManager.h"
 #include "HelpManualDialog.h"
 #include "GitControlDialog.h"
+#include "DebugFlowPanel.h"
 #include "ladderapp/common/ProjectCrypto.hpp"
 #include "EditorSettings.h"
 #include "AppLanguage.h"   // UI language (Options > General: preference persisted, restart-to-apply hint)
@@ -1847,11 +1848,16 @@ EditorWindow::EditorWindow()
         if (m_toolbox != nullptr)
             m_toolbox->SetActiveLanguage(currentPouLanguage());
         updateStatusIndicators();
-        // 调试态切页签时立刻向新可见页签补推一帧实时值（避免隐藏页签在 30ms 高频下白刷）
-        if (m_dbgMode == DbgMode::Sim && m_dbg != nullptr && m_dbg->Active()) {
-            const QString curPou = currentPouName();
-            if (!curPou.isEmpty())
-                pushDebugLiveValuesToTab(curPou, m_lastDbgNumeric, m_lastDbgText);
+        // 调试/在线监视切页签：向新可见页签补推一帧实时值。隐藏页每帧不刷
+        // （onMonitorVars 的 applyLiveValues / pushLiveCanvasToTab 都跳过），
+        // 不补推就会停在上一次可见时的旧值上。
+        const QString curPou = currentPouName();
+        if (!curPou.isEmpty()) {
+            if (m_dbgMode == DbgMode::Sim && m_dbg != nullptr && m_dbg->Active()) {
+                pushLiveValuesToTab(curPou, m_lastDbgNumeric, m_lastDbgText);
+            } else if (m_monitorState && !m_lastMonNumeric.empty()) {
+                pushLiveValuesToTab(curPou, m_lastMonNumeric, m_lastMonText);
+            }
         }
     });
     connect(m_tabs, &QTabWidget::tabCloseRequested, this,
@@ -4048,6 +4054,27 @@ void EditorWindow::buildDocks()
     tabifyDockWidget(m_dbgDock, m_edgeDock);
     m_edgeDock->hide();
 
+    // 独立调试流程控制面板（底区，与调试面板同区堆叠，默认收起，视图菜单可开关；对齐 §3.6 ④）
+    m_flowDock = new QDockWidget(tr("流程控制"), this);
+    m_flowDock->setObjectName(QStringLiteral("debugFlowDock"));
+    DebugFlowActions flowActs;
+    flowActs.start = m_actStart;
+    flowActs.cont = m_actContinue;
+    flowActs.stepCycle = m_actStep;
+    flowActs.stepLine = m_actStepLine;
+    flowActs.runToCursor = m_actRunToCursor;
+    flowActs.stop = m_actStop;
+    flowActs.bpToggle = m_actBpToggle;
+    flowActs.bpDisable = m_actBpDisable;
+    flowActs.writeVal = m_actWriteVal;
+    flowActs.forceVal = m_actForceVal;
+    m_flowPanel = new DebugFlowPanel(flowActs, m_flowDock);
+    m_flowPanel->setObjectName(QStringLiteral("debugFlowPanel"));
+    m_flowDock->setWidget(m_flowPanel);
+    addDockWidget(Qt::BottomDockWidgetArea, m_flowDock);
+    tabifyDockWidget(m_dbgDock, m_flowDock);
+    m_flowDock->hide();
+
     // SFC 运行期标志面板（底区，与微分监视器同区堆叠，默认收起）：CODESYS
     // FlagDefinition 15 项里的 12 个已实现项各一行，值列随快照帧刷新（BOOL 读
     // 数值帧、STRING 读文本帧）；输入标志（Init/Reset/QuitError/Pause/Tip/
@@ -4151,6 +4178,7 @@ void EditorWindow::buildDocks()
         addDockToggle(m_dbgDock, tr("调试面板"), "debug_panel");
         addDockToggle(m_edgeDock, tr("微分监视器"), "tb_monitor");
         addDockToggle(m_sfcFlagDock, tr("SFC 标志"), "pou_sfc");
+        addDockToggle(m_flowDock, tr("流程控制"), "tb_step");
         // A "connect/disconnect runtime" button used to hang at this spot. Runtime control now lives
         // in the toolbar's connect & run (which owns F9) plus the status-bar runtime widgets; the
         // Online menu keeps login/logout (Alt+F8 / Ctrl+F8) as in CODESYS.
@@ -8071,35 +8099,10 @@ void EditorWindow::syncMonitor()
     }
 }
 
-// Online accumulated active time: the compiler maintains $SFC_<pou>_T_<step> for **each step** (ms, logical clock,
-// see SfcCompiler 1.6 - the same number .T references, step timeouts and timer qualifiers read, so this canvas
-// duration and the L/D checks inside actions cannot contradict each other). Text only for the active step: the slot
-// resets on deactivation, and a "T#0ms" line on every grey step is noise, not information.
-// sub-chart cells use slot names like $sfc_<pou>_M0_t_<step>, and anchoring the prefix at "_t_" after the pou name excludes them
-// (same rule as the _x_ case above: sub-chart step activity is not in this frame's live set anyway).
-static QMap<QString, QString> LiveSfcStepTimes(
-    const QString& pouName, const QSet<QString>& liveNames,
-    const std::map<std::string, long long>& values)
-{
-    QMap<QString, QString> out;
-    if (liveNames.isEmpty() || values.empty()) return out;
-    const QString prefix = QStringLiteral("$sfc_") + pouName.toLower() +
-                           QStringLiteral("_t_");
-    for (const auto& v : values) {
-        const QString k = QString::fromStdString(v.first).toLower();
-        if (!k.startsWith(prefix)) continue;
-        const QString step = k.mid(prefix.size());
-        if (!liveNames.contains(step)) continue;
-        if (v.second <= 0) continue;   // the entry tick is 0, nothing worth showing
-        out.insert(step, QStringLiteral("T#%1ms").arg(v.second));
-    }
-    return out;
-}
-
 // 强制表里属于某个 POU 根图的**步激活槽**（$SFC_<pou>_X_<步名>）-> 步名（小写）集合。
 // 在线"置步/复位步"就是把这些槽当强制目标下发（见 SfcStepActivationVarName）；画布据此
 // 画 "F" 角标。子图槽名形如 $sfc_<pou>_M0_x_<步>，锚在 pou 名后的 _x_ 上天然排除
-//（与 LiveSfcStepTimes / LiveSfcTransitions 同一手法）。
+//（与 SfcEditor::BuildLiveFrame 同一手法）。
 static QSet<QString> ForcedSfcSteps(const QString& pouName,
                                     const std::map<std::string, std::string>& forced)
 {
@@ -8112,43 +8115,6 @@ static QSet<QString> ForcedSfcSteps(const QString& pouName,
         out.insert(k.mid(prefix.size()));
     }
     return out;
-}
-
-// 从一帧监控快照里挑出根 SFC 单元**当前为真的转换**：编译器给每个转换条件生成
-// BOOL 槽 sfc_<pou>_t<下标>（SfcCompiler::CompileCondition，IF 分支里写 1/0），
-// 值非零即条件为真；下标按 SfcChart.transitions 的顺序，取对应转换的 id。
-//
-// 子图槽名形如 sfc_<pou>_M0_t0（"sfc_" 后先出现 _M<n>），而这里要求前缀后面
-// **全是十进制数字**，天然把子图槽排除 —— 与原来那条正则同一个判据，但不再
-// 每帧每页签编译一次 QRegularExpression，也不再为拿 id 把整张 SfcChart 重建一遍
-// （Chart() 会逐图元逐字段深拷贝，见 SfcEditor::Chart）。
-static QSet<QString> LiveSfcTransitions(
-    const QString& pouName,
-    const std::map<std::string, long long>& values,
-    SfcEditor* se)
-{
-    QSet<QString> live;
-    if (se == nullptr || values.empty()) return live;
-    const QString prefix = QStringLiteral("sfc_") + pouName.toLower() +
-                           QStringLiteral("_t");
-    const QStringList ids = se->TransitionIds();
-    for (const auto& v : values) {
-        if (v.second == 0) continue;
-        const QString k = QString::fromStdString(v.first).toLower();
-        if (!k.startsWith(prefix)) continue;
-        const QString idxText = k.mid(prefix.size());
-        if (idxText.isEmpty()) continue;
-        bool allDigits = true;
-        for (const QChar c : idxText) {
-            if (c < QLatin1Char('0') || c > QLatin1Char('9')) { allDigits = false; break; }
-        }
-        if (!allDigits) continue;   // 子图/其它内部槽
-        bool ok = false;
-        const int idx = idxText.toInt(&ok);
-        if (!ok || idx < 0 || idx >= ids.size()) continue;
-        live.insert(ids.at(idx));
-    }
-    return live;
 }
 
 // 在线监控变量快照 -> 各 POU 编辑器的运行值显示：
@@ -8194,7 +8160,13 @@ void EditorWindow::onMonitorVars(const std::map<std::string, long long>& values,
     // 记下这一帧的显示文本（"准备值"对话框的"当前值"列用它），并把强制/准备标记
     // （F / p）推给 LD 画布 —— 强制可能来自本帧之外的其他入口（声明表、调试面板），
     // 所以每帧同步一次而不是只在"我们自己的下发动作"后同步。
-    if (!text.empty()) m_lastValueText = text;
+    // 记下这一帧：隐藏页（声明表与画布）在切回时靠它补推；空帧不记 —— 那是
+    // 断开时的清场帧，留着只会把停机前的旧值补推回来。
+    if (!values.empty()) {
+        m_lastMonNumeric = values;
+        m_lastMonText = text;
+        if (!text.empty()) m_lastValueText = text;
+    }
     pushForceMarks();
 }
 
@@ -8248,6 +8220,10 @@ void EditorWindow::updateMonitorState()
     updateValueCmdState();   // 写入值/强制值/释放值 只在运行态可用（先于早退）
     if (on == m_monitorState) return;
     m_monitorState = on;
+    // 跨越一次监控态就丢掉上一轮的末帧：重连/换工程后的第一帧（≤200ms）之前，
+    // 切页签不能把上次会话的值补推回来。
+    m_lastMonNumeric.clear();
+    m_lastMonText.clear();
     applyMonitorStateToTabs();
     updateEditMenuState();
     if (m_msgs == nullptr) return;
@@ -8356,6 +8332,7 @@ void EditorWindow::pushLiveCanvasToTab(
     if (tab.lang == ladderapp::PouLanguage::St) {
         auto* e = qobject_cast<StPouEditor*>(tab.editor);
         if (e == nullptr || e->Body() == nullptr) return;
+        if (!empty && hidden) return;   // 隐藏页：不比对、不重绘（切回时 currentChanged 补推）
         // 共用本帧 liveQ（QMap 隐式共享：比较与赋值都不再按变量数摊钱）
         e->Body()->SetLiveValuesLowered(liveQ);
         return;
@@ -8366,55 +8343,59 @@ void EditorWindow::pushLiveCanvasToTab(
         auto* se = qobject_cast<SfcEditor*>(tab.editor);
         if (se == nullptr) return;
         if (!empty && hidden) return;
-        QSet<QString> live;
-        if (!empty) {
-            const QString prefix = QStringLiteral("$sfc_") + pouName.toLower() +
-                                   QStringLiteral("_x_");
-            for (const auto& v : numeric) {
-                if (v.second == 0) continue;
-                const QString k = QString::fromStdString(v.first).toLower();
-                if (!k.startsWith(prefix)) continue;
-                live.insert(k.mid(prefix.size()));   // 剩下的就是步名
-            }
-        }
-        se->SetLiveSteps(live);
+        // 一帧只扫一遍变量表：激活步 / 步累计时间 / 转换真值由同一个纯函数给出
+        // （槽名前缀与子图排除在同一处，才不会出现三份各写各的口径）。
+        SfcEditor::LiveFrame frame;
+        if (!empty)
+            frame = SfcEditor::BuildLiveFrame(pouName, numeric, se->TransitionIds());
+        se->SetLiveSteps(frame.steps);
         // 在线监视态（CalcActiveTransOnly 的 <转换>__ 监视格只在在线时出现）
         se->SetOnlineActive(!empty);
         // 激活步的累计时间（CODESYS 的 step online time）：同一帧里的 _t_ 槽
-        se->SetLiveStepTimes(LiveSfcStepTimes(pouName, live, numeric));
+        se->SetLiveStepTimes(frame.stepTimes);
         // 转换条件真值着色（空快照时匹配为空集，顺带取消高亮）
-        se->SetLiveTransitions(LiveSfcTransitions(pouName, numeric, se));
+        se->SetLiveTransitions(frame.transitions);
         return;
     }
     if (tab.lang == ladderapp::PouLanguage::Fbd) {
         // FBD 画布：给每个 var/out 图元挂当前值芯片。快照里没有的节点留空，
-        // 不画 0 —— "没值"和"值是 0"是两回事。
+        // 不画 0 —— "没值"和"值是 0"是两回事。共用本帧 liveQ（场景判等后早退）。
         auto* fe = qobject_cast<FbdEditor*>(tab.editor);
         if (fe == nullptr || (!empty && hidden)) return;
-        fe->SetLiveValues(numeric, text);
+        fe->SetLiveValues(liveQ);
         return;
     }
     if (tab.lang == ladderapp::PouLanguage::Cfc) {
         // CFC 画布：元件值芯片 + 连线流量着色。表达式 / 盒形参槽没有单个值，
-        // 元件留空、连线落回中性色（"没值"≠"值是 0"）。
+        // 元件留空、连线落回中性色（"没值"≠"值是 0"）。同样吃共享 liveQ。
         auto* ce = qobject_cast<CfcEditor*>(tab.editor);
         if (ce == nullptr || (!empty && hidden)) return;
-        ce->SetLiveValues(text);
+        ce->SetLiveValuesLowered(liveQ);
     }
 }
 
 // 快照下发到各声明表的「值」列。声明区与 LD/ST 芯片读的是同一帧快照，所以
 // 声明表里显示的值和梯形图方块上的芯片永远是同一个值。
+// 只刷当前可见页：隐藏页的声明表每行 RowKey + setText 是白付的（切回时由
+// currentChanged 用最后一帧补推一帧）；空帧例外 —— 停机/断开时逐页清，
+// 否则隐藏页切回来还挂着上一轮的值，而且此后没有下一帧来清。
 void EditorWindow::applyLiveValues(const QMap<QString, QString>& liveQ)
 {
     if (!m_monitorState) return;
+    const bool empty = liveQ.isEmpty();
+    const QString active = currentPouName();
     for (auto& kv : m_pouTabs) {
-        PouTab& tab = kv.second;
-        if (auto* e = qobject_cast<StPouEditor*>(tab.editor)) {
-            if (e->Decl() != nullptr) e->Decl()->SetLiveValuesLowered(liveQ);
-        } else if (tab.decl != nullptr) {
-            tab.decl->SetLiveValuesLowered(liveQ);
-        }
+        if (!empty && kv.first != active) continue;
+        applyLiveValuesToTab(kv.second, liveQ);
+    }
+}
+
+void EditorWindow::applyLiveValuesToTab(PouTab& tab, const QMap<QString, QString>& liveQ)
+{
+    if (auto* e = qobject_cast<StPouEditor*>(tab.editor)) {
+        if (e->Decl() != nullptr) e->Decl()->SetLiveValuesLowered(liveQ);
+    } else if (tab.decl != nullptr) {
+        tab.decl->SetLiveValuesLowered(liveQ);
     }
 }
 
@@ -14161,8 +14142,13 @@ void EditorWindow::onDebugPaused(int docLine)
     stopDebugFreeRun();           // a breakpoint stops the free run (CODESYS: hit = pause)
     clearOneShotRun();            // 一次性断点命中即撤（运行到光标/单步到此用完就走）
     clearPauseHighlights();
-    feedEdgeMonitorFromDebug();   // 断点暂停也有一帧：计到暂停那一刻的沿
-    refreshDebugVars();
+    // 断点暂停也有一帧：边沿监视计到暂停那一刻的沿，变量表随后读**同一份**快照。
+    // 两次 Vars() 之间没有执行，各取一次只是白拷一份全量（M3 当初修的是同一种浪费）。
+    const auto snap = (m_dbg != nullptr && m_dbg->Active())
+                          ? m_dbg->Vars()
+                          : std::map<std::string, ladderapp::IrValue>();
+    feedEdgeMonitorFromDebug(snap);
+    refreshDebugVarsFrom(snap);
     // HSIO 仿真跟调试节拍走：暂停这一拍也推进（按暂停点的输入快照），通道
     // 变量随后在 refreshDebugVars 的帧里可见 —— 实际推进在 feedEdgeMonitor
     // 之前做会重复计拍，这里与监视帧同一次收口完成（见 hsioTickFrame 调用点）。
@@ -14194,16 +14180,22 @@ void EditorWindow::onDebugPaused(int docLine)
 void EditorWindow::onDebugCycleFinished()
 {
     ++m_dbgCycle;
-    feedEdgeMonitorFromDebug();   // 每个周期收口就是一帧快照：微分监视按它计沿
     if (m_dbgRunTimer.isActive()) {
         // free run: monitor frames keep arriving (edge/HSC ticks must not be dropped), but the variable table / tags / status page refresh on
         // the tick beat (debugRunTick drains them) - rebuilding the whole table every tick would choke the UI.
+        feedEdgeMonitorFromDebug();
         if (m_hsioSim != nullptr) m_hsioFrame = hsioTickFrame();
         return;
     }
+    // 非 free-run 收口：边沿与变量表共用一份快照 —— 两次 Vars() 之间没有执行，
+    // 各取一次拿到的是两份逐字相同的全量拷贝（含 STRING 深拷贝）。
+    const auto snap = (m_dbg != nullptr && m_dbg->Active())
+                          ? m_dbg->Vars()
+                          : std::map<std::string, ladderapp::IrValue>();
+    feedEdgeMonitorFromDebug(snap);
     refreshHsioFrame();           // HSIO 仿真同一拍推进：HSC/PWM 变量进监视帧
     clearPauseHighlights();
-    refreshDebugVars();
+    refreshDebugVarsFrom(snap);
     m_dbgState->setText(tr("周期 %1 完成（F5 继续运行 / F10 重跑）").arg(m_dbgCycle));
     updateDebugUi();
 }
@@ -14676,12 +14668,19 @@ void EditorWindow::refreshBreakpointList()
 void EditorWindow::feedEdgeMonitorFromDebug()
 {
     if (!m_dbg || !m_dbg->Active()) return;
+    feedEdgeMonitorFromDebug(m_dbg->Vars());
+}
+
+void EditorWindow::feedEdgeMonitorFromDebug(
+    const std::map<std::string, ladderapp::IrValue>& snap)
+{
+    if (!m_dbg || !m_dbg->Active()) return;
     // IrValue -> 0/1：调试快照是全量槽位（含 FB 实例内部量），非 0 即当 TRUE
     // 判沿。REAL 槽按 d != 0、STRING 槽按非空 —— 微分监视登记的通常是 BOOL
     // 声明名，落不到这两种形态，但 IO 位/实例成员混进快照时也不至于崩。
     std::map<std::string, long long> numeric;
     std::map<std::string, std::string> text;   // STRING 槽的显示文本：SFC 标志面板的 CurrentStep/ErrorStep 一族读它
-    for (const auto& [k, v] : m_dbg->Vars()) {
+    for (const auto& [k, v] : snap) {
         if (v.kind == ladderapp::IrValue::Kind::Str) {
             text.emplace(k, v.s);
             numeric.emplace(k, v.s.empty() ? 0 : 1);
@@ -14833,7 +14832,10 @@ const std::map<std::string, std::string>& EditorWindow::cachedDeclTypeMap() cons
     return m_declTypeCache;
 }
 
-void EditorWindow::pushDebugLiveValuesToTab(
+// 单个页签的实时值下发：声明表与画布同一个出口。
+// 用途有两处：本机仿真每拍只推当前可见页；在线监视切页签时用最后一帧补推
+// （隐藏页不逐帧刷，见 applyLiveValues / pushLiveCanvasToTab）。
+void EditorWindow::pushLiveValuesToTab(
     const QString& pouName,
     const std::map<std::string, long long>& numeric,
     const std::map<std::string, std::string>& text)
@@ -14844,11 +14846,7 @@ void EditorWindow::pushDebugLiveValuesToTab(
     // 本机仿真不走 applyLiveValues 的监控态闸门（那条是**在线监控**专用），
     // 这里直接灌声明表；VarTableWidget 自己的 m_monitorMode 闸门仍在。
     const QMap<QString, QString> liveQ = BuildLiveQ(numeric, text);
-    if (auto* e = qobject_cast<StPouEditor*>(tab.editor)) {
-        if (e->Decl() != nullptr) e->Decl()->SetLiveValuesLowered(liveQ);
-    } else if (tab.decl != nullptr) {
-        tab.decl->SetLiveValuesLowered(liveQ);
-    }
+    applyLiveValuesToTab(tab, liveQ);
     // 画布分发与在线监视同一个出口（以前这里抄了一份，SFC/FBD/CFC 分支已经漂移）
     pushLiveCanvasToTab(pouName, tab, numeric, text, liveQ, /*skipHiddenCanvas=*/false);
 }
@@ -14856,11 +14854,17 @@ void EditorWindow::pushDebugLiveValuesToTab(
 void EditorWindow::refreshDebugVars()
 {
     if (!m_dbg || !m_dbg->Active()) return;
+    refreshDebugVarsFrom(m_dbg->Vars());
+}
+
+void EditorWindow::refreshDebugVarsFrom(const std::map<std::string, ladderapp::IrValue>& snap)
+{
+    if (!m_dbg || !m_dbg->Active()) return;
     m_dbgVarUpdating = true;
     const std::map<std::string, std::string>& declTypes = cachedDeclTypeMap();
     // 一份快照两处用（变量行 + 表达式求值）：两次调 Vars() 会拿到两个时刻的值，
     // 同一屏里 "N=5" 与 "N*2=12" 这种自相矛盾就是这么来的。
-    const auto snap = m_dbg->Vars();
+    // （快照由调用方给：同一拍还要喂边沿监视时只取一次，见 onDebugPaused。）
     // 表达式求值的变量查找：先精确名，再大小写不敏感兜底（IEC 标识符不分大小写，
     // 用户敲 n 与工程里的 N 应当指同一格）。类型表用来区分 BOOL 与整数 —— 槽里
     // 都是 0/1，不给 BOOL 身份的话 TRUE AND ... 会被判成"BOOL 不支持算术"。
@@ -15015,7 +15019,7 @@ void EditorWindow::refreshDebugVars()
         // 仅向当前可见页签推送本帧实时值（隐藏页签在切回时由 currentChanged 补推一帧）
         const QString activePou = currentPouName();
         if (!activePou.isEmpty())
-            pushDebugLiveValuesToTab(activePou, numeric, text);
+            pushLiveValuesToTab(activePou, numeric, text);
     }
     // 本机仿真同样把强制/准备标记推给 LD 画布（调试会话的强制来自监视表双击/
     // 声明表，本函数是每拍收口，正好当同步点）。
@@ -15248,6 +15252,17 @@ void EditorWindow::updateDebugUi()
     }
     if (m_dbgTarget != nullptr) m_dbgTarget->setEnabled(!active);
     // 调试会话也是一种运行态：声明区要跟着在声明态/监控态之间切（见 runtimeActive）
+    if (m_flowPanel != nullptr) {
+        DebugFlowState fs;
+        fs.active = active;
+        fs.remote = remote;
+        fs.nativeBlocked = blocked;
+        fs.paused = active && !m_dbgRunTimer.isActive();
+        fs.cycle = m_dbgCycle;
+        fs.location = m_dbgState != nullptr ? m_dbgState->text() : QString();
+        fs.bpCount = m_dbgBpTable != nullptr ? m_dbgBpTable->rowCount() : 0;
+        m_flowPanel->UpdateState(fs);
+    }
     updateMonitorState();
 }
 

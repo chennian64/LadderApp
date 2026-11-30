@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "ladderapp/common/ProjectDoc.hpp"
+#include "ladderapp/common/IrModel.hpp"   // feedEdgeMonitorFromDebug / refreshDebugVarsFrom 的快照形参
 #include "PlcTestManager.h"
 #include "Theme.h"    // ladderapp::Theme（applyTheme 的参数）
 #include "VarScope.h"   // m_scope 是按值成员，需要完整类型（不能只前置声明）
@@ -77,6 +78,7 @@ class CfcEditor;
 class DrawWidget;
 class EtherCatMonitor;
 class EdgeMonitorPanel;
+class DebugFlowPanel;
 class LocalHsioPanel;
 class DeviceManager;
 class BasicInstrPanel;
@@ -356,7 +358,10 @@ private:
     void applyBodyReadOnly();
     // 快照下发到各声明区的「值」列（与 LD/ST 芯片同帧）。liveQ = 本帧唯一一份
     // 「小写名 -> 显示文本」（onMonitorVars 建一次），各声明表共用，不再各建一张。
+    // 只刷当前可见页；隐藏页在切回时由 currentChanged 补推最后一帧（空帧例外）。
     void applyLiveValues(const QMap<QString, QString>& liveQ);
+    // 单个页签的声明表下发（在线监测帧 / 切页补推 / 本机仿真共用这一处）。
+    void applyLiveValuesToTab(PouTab& tab, const QMap<QString, QString>& liveQ);
     // 声明表「值」列改值：按当前运行态转给在线引擎或调试器（强制）
     void onDeclForce(const QString& pouName, const QString& name,
                      const QString& value);
@@ -403,8 +408,10 @@ private:
     QString ldVarType(const QString& name) const;
     // 该变量当前是否被强制；forcedTextOut 回带强制值文本（准备值对话框用）
     bool ldIsForced(const QString& name, QString* forcedTextOut) const;
-    // 微分监视器：把调试会话当前变量快照（IrValue -> 0/1）喂给面板
+    // 微分监视器：把调试会话当前变量快照（IrValue -> 0/1）喂给面板。
+    // 重载给"同一拍还要刷变量表"的收口用：两处共用一份快照，不各取一次 Vars()。
     void feedEdgeMonitorFromDebug();
+    void feedEdgeMonitorFromDebug(const std::map<std::string, ladderapp::IrValue>& snap);
 
     // ---- 本地高速IO 运行期仿真（调试会话期间驱动 LocalHsioSim）----
     // 调试会话每次 Build 后重建仿真器并挂到状态页；会话结束摘下。
@@ -691,14 +698,17 @@ private:
     void onDebugPaused(int docLine);
     void onDebugCycleFinished();
     void refreshDebugVars();
+    // 同一拍的收口（暂停 / 非 free-run 周期结束）：边沿监视与变量表共用一份快照。
+    // 两次 Vars() 之间没有执行，两份快照必然逐字相同 —— 取一次，两处传引用。
+    void refreshDebugVarsFrom(const std::map<std::string, ladderapp::IrValue>& snap);
     // 声明类型查表：值文本按类型分流 BOOL/REAL/STRING 的排版；FB 实例的状态槽叫
     // "实例名_形参名"，所以查名时除精确匹配还要按后缀回退一次。本机仿真与设备
     // 两条路查的是同一张表、同一套回退规则 —— 两处各写一份迟早会显示成两种样子。
     static std::map<std::string, std::string> DeclTypeMapOf(const ladderapp::ProjectDoc& doc);
     const std::map<std::string, std::string>& cachedDeclTypeMap() const;
-    void pushDebugLiveValuesToTab(const QString& pouName,
-                                  const std::map<std::string, long long>& numeric,
-                                  const std::map<std::string, std::string>& text);
+    void pushLiveValuesToTab(const QString& pouName,
+                             const std::map<std::string, long long>& numeric,
+                             const std::map<std::string, std::string>& text);
     // 一帧快照 -> 一个页签画布（LD/ST/SFC/FBD/CFC 的五套分发只在这里写一遍）。
     // skipHiddenCanvas：隐藏页不刷画布（与 LD 的 G12 同口径）—— 空帧例外，断开时
     // 仍逐页清，否则切回隐藏页会看到过期值且再没有人来清。
@@ -835,6 +845,9 @@ private:
     // 最近一帧变量快照的显示文本（"准备值"对话框的"当前值"列用它）。两条监视
     // 通路（在线 onMonitorVars / 本机仿真 refreshDebugVars）都往这里写。
     std::map<std::string, std::string> m_lastValueText;
+    // 在线监视最后一帧：隐藏页不逐帧刷，切回时用这一帧补推（空帧不记，见 onMonitorVars）。
+    std::map<std::string, long long> m_lastMonNumeric;
+    std::map<std::string, std::string> m_lastMonText;
     QAction* m_actWriteVal{nullptr};     // 调试→写入值（Ctrl+F7）
     QAction* m_actForceVal{nullptr};     // 调试→强制值（F7）
     QAction* m_actReleaseVal{nullptr};   // 调试→释放值（Alt+F7）
@@ -940,6 +953,8 @@ private:
     // 输入标志（Init/Reset/Pause/单步…）经 flagWriteRequested 交回本窗口走
     // writeOrForceVar（与画布置步同一出口）。
     QDockWidget* m_sfcFlagDock{nullptr};
+    QDockWidget* m_flowDock{nullptr};
+    DebugFlowPanel* m_flowPanel{nullptr};
     class SfcFlagPanel* m_sfcFlags{nullptr};
     QWidget* m_dbgPanelWidget{nullptr};
     QTableWidget* m_dbgVars{nullptr};

@@ -4,6 +4,7 @@
 #include "ladderapp/common/ProjectCrypto.hpp"
 #include "HelpManualDialog.h"
 #include "GitControlDialog.h"
+#include "DebugFlowPanel.h"
 
 #include <QAbstractItemView>
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
@@ -2584,6 +2585,23 @@ int RunSelfTest(const QString& samplePath)
                 liveScene.setLiveValues({{"lv", "FALSE"}});
                 if (vi->cacheMode() == QGraphicsItem::NoCache)
                     fail("FBD 在线判等: 值变了却没重置缓存");
+                // 共享帧表入口（宿主一帧只建一张小写表）：判等成立时整轮早退，
+                // 不是"跑一遍、每个图元各自 no-op"。返回 false = 没摊过。
+                const QMap<QString, QString> same{
+                    {QStringLiteral("lv"), QStringLiteral("FALSE")}};
+                if (liveScene.setLiveValuesLowered(same))
+                    fail("FBD 共享帧表: 同值重推不该算变化");
+                const QMap<QString, QString> other{
+                    {QStringLiteral("lv"), QStringLiteral("TRUE")}};
+                if (!liveScene.setLiveValuesLowered(other))
+                    fail("FBD 共享帧表: 值变了应算变化");
+                // LoadGraph 重建图元后必须重放芯片：同值帧会在判等处早退，
+                // 不重放就永远等不到下一帧来填。
+                liveScene.LoadGraph(lg);
+                auto* replayed =
+                    dynamic_cast<FbdVarItem*>(liveScene.itemById(QStringLiteral("lv")));
+                if (replayed == nullptr || !replayed->hasLive())
+                    fail("FBD 共享帧表: LoadGraph 后没重放值芯片");
             }
         }
         // SFC 同一约定：setLive / setLiveTime 返回"真的变了"，场景不再整幅 update()。
@@ -2609,6 +2627,51 @@ int RunSelfTest(const QString& samplePath)
                 if (si->setLiveTime(QStringLiteral("1.5s")))
                     fail("SFC 在线判等: 同值时间重推不该算变化");
             }
+        }
+
+        // 5c1b2. 共享帧表：CFC 先判等再摊（旧实现每帧先 LoweredKeys 整表重建，
+        // 判等的早退收益被前面的重建吃掉）。返回 false = 同帧重推、一笔没掏。
+        {
+            CfcScene liveScene;
+            const QMap<QString, QString> frame{
+                {QStringLiteral("q"), QStringLiteral("TRUE")},
+                {QStringLiteral("speed"), QStringLiteral("42")}};
+            if (!liveScene.SetLiveValuesLowered(frame))
+                fail("CFC 共享帧表: 首帧应算变化");
+            for (int i = 0; i < 100; ++i) {
+                if (liveScene.SetLiveValuesLowered(frame))
+                    fail("CFC 共享帧表: 同值重推不该算变化");
+            }
+            QMap<QString, QString> changed = frame;
+            changed.insert(QStringLiteral("q"), QStringLiteral("FALSE"));
+            if (!liveScene.SetLiveValuesLowered(changed))
+                fail("CFC 共享帧表: 值变了应算变化");
+        }
+
+        // 5c1b3. SFC 一帧三表：激活步 / 步累计时间 / 转换真值由同一次扫描给出
+        //（旧实现三张表各扫一遍全量变量），槽名前缀与子图排除在同一处。
+        {
+            std::map<std::string, long long> vals;
+            vals["$sfc_m_p_x_s1"] = 1;
+            vals["$sfc_m_p_x_s2"] = 0;
+            vals["$sfc_m_p_t_s1"] = 12;
+            vals["$sfc_m_p_t_s2"] = 99;      // 未激活步的时间槽：不进表
+            vals["$sfc_m_p_m0_x_sub"] = 1;   // 子图步槽：前缀是 _m0_，排除
+            vals["sfc_m_p_t0"] = 1;          // 转换 0 为真
+            vals["sfc_m_p_t1"] = 0;
+            vals["sfc_m_p_t2"] = 1;          // 下标越界：丢
+            vals["sfc_m_p_m0_t0"] = 1;       // 子图转换槽：排除
+            vals["other"] = 1;
+            const SfcEditor::LiveFrame f = SfcEditor::BuildLiveFrame(
+                QStringLiteral("M_P"), vals,
+                QStringList{QStringLiteral("t_a"), QStringLiteral("t_b")});
+            if (f.steps != QSet<QString>{QStringLiteral("s1")})
+                fail("SFC 帧: 激活步表口径不对");
+            if (f.transitions != QSet<QString>{QStringLiteral("t_a")})
+                fail("SFC 帧: 转换真值/下标映射不对（子图/越界应排除）");
+            if (f.stepTimes.size() != 1 ||
+                f.stepTimes.value(QStringLiteral("s1")) != QStringLiteral("T#12ms"))
+                fail("SFC 帧: 步时间只该给激活步");
         }
 
         // 5c1c. 连线落到已占用输入脚要说话（§69.5）：一个输入脚只允许一条线是语义，
@@ -8097,6 +8160,69 @@ int RunSelfTest(const QString& samplePath)
         }
         if (failures == before)
             std::fprintf(stderr, "selftest: 批CX Git 版本控制集成面板 OK\n");
+    }
+
+    // 批 CY：独立调试流程控制面板（权威 QAction 复用 + 状态徽章与周期/断点刷新）
+    {
+        const int before = failures;
+        QAction aStart(QStringLiteral("启动"));
+        QAction aCont(QStringLiteral("继续"));
+        QAction aStep(QStringLiteral("单周期"));
+        QAction aLine(QStringLiteral("单行"));
+        QAction aRtc(QStringLiteral("运行到光标"));
+        QAction aStop(QStringLiteral("停止"));
+        QAction aBpT(QStringLiteral("切换断点"));
+        QAction aBpD(QStringLiteral("禁用断点"));
+        QAction aWr(QStringLiteral("写入值"));
+        QAction aFr(QStringLiteral("强制值"));
+        int contClicks = 0;
+        QObject::connect(&aCont, &QAction::triggered, [&contClicks] { ++contClicks; });
+
+        DebugFlowActions acts;
+        acts.start = &aStart;
+        acts.cont = &aCont;
+        acts.stepCycle = &aStep;
+        acts.stepLine = &aLine;
+        acts.runToCursor = &aRtc;
+        acts.stop = &aStop;
+        acts.bpToggle = &aBpT;
+        acts.bpDisable = &aBpD;
+        acts.writeVal = &aWr;
+        acts.forceVal = &aFr;
+
+        DebugFlowPanel panel(acts);
+        auto* badge = panel.findChild<QLabel*>(QStringLiteral("flowStateBadge"));
+        auto* loc = panel.findChild<QLabel*>(QStringLiteral("flowLocationLabel"));
+        auto* bp = panel.findChild<QLabel*>(QStringLiteral("flowBpCountLabel"));
+        auto* contBtn = panel.findChild<QToolButton*>(QStringLiteral("flowContinueBtn"));
+        auto* rtcBtn = panel.findChild<QToolButton*>(QStringLiteral("flowRunToCursorBtn"));
+        if (badge == nullptr || loc == nullptr || bp == nullptr ||
+            contBtn == nullptr || rtcBtn == nullptr) {
+            fail("批CY: DebugFlowPanel 缺少核心控件");
+        } else {
+            contBtn->click();
+            if (contClicks != 1)
+                fail("批CY: 点击流程控制继续按钮未触发绑定的 QAction");
+            aRtc.setEnabled(false);
+            if (rtcBtn->isEnabled())
+                fail("批CY: 按钮使能状态未与绑定 QAction 同步");
+
+            DebugFlowState fs;
+            fs.active = true;
+            fs.paused = true;
+            fs.cycle = 18;
+            fs.location = QStringLiteral("停靠 Main: 行 12");
+            fs.bpCount = 3;
+            panel.UpdateState(fs);
+            if (badge->text() != QStringLiteral("断点暂停") ||
+                !loc->text().contains(QStringLiteral("周期 #18")) ||
+                !loc->text().contains(QStringLiteral("Main: 行 12")) ||
+                bp->text() != QStringLiteral("断点：3 个")) {
+                fail("批CY: DebugFlowPanel::UpdateState 未正确刷新状态徽章或位置标签");
+            }
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批CY 独立调试流程控制面板 OK\n");
     }
 
     if (failures == 0) {
