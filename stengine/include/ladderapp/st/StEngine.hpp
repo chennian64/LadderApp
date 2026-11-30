@@ -53,6 +53,7 @@
 // 调用模型：FUNCTION_BLOCK/FUNCTION 不单独执行，由 common/StLink 的
 // ExpandStCalls 在加载期按实例前缀内联展开进执行段。
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -237,6 +238,9 @@ struct StFbMember {
     int line = 0, col = 0;
 };
 
+// OOP 访问修饰符（CODESYS / IEC 61131-3 Ed.3）：默认 Public 保持向后兼容。
+enum class StAccess { Public = 0, Private, Protected, Internal };
+
 // 一个 METHOD 的声明（FB 头里随 FB 一起被解析出来；供调用点做继承链解析）
 struct StMethodInfo {
     std::string name;       // 方法原名（声明处大小写）
@@ -247,6 +251,7 @@ struct StMethodInfo {
     // IMPLEMENTS 的契约核对靠它：接口方法与实现方法的"返回类型 + 形参逐项"必须一致。
     // （OVERRIDE 那条路走 catalog 里的编译签名，这里不参与，见 CheckOverrideSignature。）
     std::vector<StParamInfo> params;
+    StAccess access = StAccess::Public;
     bool isAbstract = false;
     bool isOverride = false;
     bool isFinal = false;
@@ -343,6 +348,10 @@ struct StTypeTable {
     std::map<std::string, std::vector<StStructMember>> unions;
     // 枚举名 -> (值名, 数值)（有序）
     std::map<std::string, std::vector<std::pair<std::string, long long>>> enums;
+    // {attribute 'qualified_only'} 枚举：禁止裸值名，必须使用 Type#Value
+    std::set<std::string> qualifiedEnums;
+    // {attribute 'strict'} 枚举：禁止与普通整数/其他枚举隐式混用及算术/位运算
+    std::set<std::string> strictEnums;
     // 别名 -> 目标类型（可为基本类型、另一命名类型，或数组/定长字符串）
     std::map<std::string, StTypeAlias> aliases;
 

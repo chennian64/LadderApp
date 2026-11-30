@@ -140,6 +140,11 @@ public:
     void SetSettingsPath(const std::string& path) { settingsPath_ = path; }
     const std::string& SettingsPath() const { return settingsPath_; }
 
+    // OPC UA 会话鉴权映射（复用了设备「用户和组」表与 PBKDF2 校验）：
+    // 返回 <0 拒绝、0 仅只读（Viewer）、1 可读写（Operator/Engineer/Admin 或未设防）。
+    int AuthenticateOpcUa(const std::string& user, const std::string& pass,
+                          bool anonymous) const;
+
 private:
     // 一条上位机连接：socket 关闭权在 Stop() 与 ClientLoop 间用 clientsMtx_
     // 转移，避免双关；finished 置位后由下一次 accept 回收（join + 擦除）。

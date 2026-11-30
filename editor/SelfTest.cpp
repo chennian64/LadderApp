@@ -6676,6 +6676,9 @@ int RunSelfTest(const QString& samplePath)
         if (comp == nullptr || comp->popup() == nullptr) {
             fail("P0-4: StEditor 缺少 QCompleter");
         } else {
+            // 与 se 保持一致，避免无头/后台跑 ctest 时 Windows 桌面焦点事件在 processEvents()
+            // 中关闭真实的顶层 Qt::Popup 补全窗口。
+            comp->popup()->setAttribute(Qt::WA_DontShowOnScreen, true);
             auto sendKey = [&](int key, Qt::KeyboardModifiers mod = Qt::NoModifier,
                                const QString& txt = QString()) {
                 QKeyEvent ev(QEvent::KeyPress, key, mod, txt);
@@ -8598,6 +8601,111 @@ int RunSelfTest(const QString& samplePath)
 
         if (failures == before)
             std::fprintf(stderr, "selftest: 批DH 报警位图/call动作/任务autoStart与优先级校验 OK\n");
+    }
+
+    // ---- 批 DI：跨工程变量重命名重构（级联报警/锁存/通知动作/可视化动态绑定）与远程监视表达式 ----
+    {
+        const int before = failures;
+        QTemporaryDir td;
+        if (!td.isValid()) {
+            fail("批DI: 无法创建临时目录");
+        } else {
+            ladderapp::ProjectDoc doc;
+            {
+                ladderapp::VarDecl gv;
+                gv.name = "gSpeed";
+                gv.type = "INT";
+                doc.globals.push_back(gv);
+            }
+            {
+                ladderapp::PouDoc p;
+                p.name = "Main";
+                p.kind = ladderapp::PouKind::Program;
+                p.language = ladderapp::PouLanguage::St;
+                p.text = "PROGRAM Main\nVAR y : INT; END_VAR\n  y := gSpeed + 1;\nEND_PROGRAM\n";
+                doc.pous.push_back(p);
+            }
+            {
+                ladderapp::AlarmClassDef ac;
+                ac.name = "Crit";
+                ladderapp::AlarmNotificationAction act;
+                act.type = "variable";
+                act.target = "gSpeed";
+                act.deactivation = "gSpeed > 0";
+                ac.notificationActions.push_back(act);
+                doc.alarms.classes.push_back(ac);
+
+                ladderapp::AlarmDef ai;
+                ai.name = "OverSpd";
+                ai.className = "Crit";
+                ai.var = "gSpeed";
+                ai.deactivation = "gSpeed < 0";
+                ai.latchVars.push_back("gSpeed");
+                doc.alarms.ungrouped.push_back(ai);
+            }
+            {
+                ladderapp::HmiPage pg;
+                pg.name = "MainVisu";
+                ladderapp::HmiElement el;
+                el.var = "gSpeed";
+                el.invisibleVar = "gSpeed";
+                el.colorVar = "gSpeed";
+                el.disableVar = "gSpeed";
+                el.xOffsetVar = "gSpeed";
+                el.yOffsetVar = "gSpeed";
+                pg.elements.push_back(el);
+                doc.visualizations.pages.push_back(pg);
+            }
+            const QString inPath = td.filePath(QStringLiteral("di_in.ldproj"));
+            const QString outPath = td.filePath(QStringLiteral("di_out.ldproj"));
+            std::string ioErr;
+            if (!doc.SaveToFile(inPath.toStdString(), ioErr)) {
+                fail("批DI: 写入临时工程失败: " + ioErr);
+            } else {
+                EditorWindow ew;
+                EditorWindow::SetQuietMode(true);
+                if (!ew.loadProjectFile(inPath)) {
+                    fail("批DI: 加载临时工程失败");
+                } else {
+                    QString why;
+                    if (!ew.renameVariable(QStringLiteral("gSpeed"), QStringLiteral("gMotorSpeed"),
+                                           QString(), &why)) {
+                        fail("批DI: 跨工程 renameVariable 失败: " + why.toStdString());
+                    } else if (!ew.saveProjectSnapshot(outPath)) {
+                        fail("批DI: 保存重命名后快照失败");
+                    } else {
+                        ladderapp::ProjectDoc out;
+                        if (!ladderapp::ProjectDoc::LoadFromFile(outPath.toStdString(), out, ioErr)) {
+                            fail("批DI: 回读快照失败: " + ioErr);
+                        } else {
+                            if (out.alarms.ungrouped.empty() ||
+                                out.alarms.ungrouped[0].var != "gMotorSpeed" ||
+                                out.alarms.ungrouped[0].deactivation.find("gMotorSpeed") == std::string::npos ||
+                                out.alarms.ungrouped[0].latchVars.empty() ||
+                                out.alarms.ungrouped[0].latchVars[0] != "gMotorSpeed")
+                                fail("批DI: renameVariable 未同步报警行 var/deactivation/latchVars");
+                            if (out.alarms.classes.empty() ||
+                                out.alarms.classes[0].notificationActions.empty() ||
+                                out.alarms.classes[0].notificationActions[0].target != "gMotorSpeed" ||
+                                out.alarms.classes[0].notificationActions[0].deactivation.find("gMotorSpeed") ==
+                                    std::string::npos)
+                                fail("批DI: renameVariable 未同步报警类通知动作 target/deactivation");
+                            if (out.visualizations.pages.empty() || out.visualizations.pages[0].elements.empty()) {
+                                fail("批DI: 可视化页面丢失");
+                            } else {
+                                const auto& el = out.visualizations.pages[0].elements[0];
+                                if (el.var != "gMotorSpeed" || el.invisibleVar != "gMotorSpeed" ||
+                                    el.colorVar != "gMotorSpeed" || el.disableVar != "gMotorSpeed" ||
+                                    el.xOffsetVar != "gMotorSpeed" || el.yOffsetVar != "gMotorSpeed")
+                                    fail("批DI: renameVariable 未同步可视化动态变量绑定字段");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DI 跨工程变量重命名重构（报警/可视化动态绑定） OK\n");
     }
 
     if (failures == 0) {

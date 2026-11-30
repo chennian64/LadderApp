@@ -32,6 +32,28 @@ namespace {
 // UInt32 以免高位 1 被当作负数；TIME/LINT 按 Int64（毫秒值可超 32 位）。
 enum class UaShape : unsigned char { Bool, Int32, UInt32, Int64, Float, Double, Str };
 
+struct SessionAuthState {
+    RuntimeEngine* engine = nullptr;
+    OpcUaServer::AuthCallback auth;
+    std::mutex sessMtx;
+    std::map<std::uint32_t, bool> sessionCanWrite;
+    UA_StatusCode (*origActivateSession)(UA_Server*, UA_AccessControl*,
+                                         const UA_EndpointDescription*,
+                                         const UA_ByteString*, const UA_NodeId*,
+                                         const UA_ExtensionObject*, void**) = nullptr;
+    void (*origCloseSession)(UA_Server*, UA_AccessControl*,
+                             const UA_NodeId*, void*) = nullptr;
+};
+
+static std::mutex& OpcUaServerMapMutex() {
+    static std::mutex m;
+    return m;
+}
+static std::map<const UA_Server*, SessionAuthState*>& OpcUaServerMap() {
+    static std::map<const UA_Server*, SessionAuthState*> mp;
+    return mp;
+}
+
 // 数据源回调上下文：随节点常驻（生命周期 = 服务端），回调按 nodeContext 取用
 struct NodeCtx {
     RuntimeEngine* engine = nullptr;
@@ -48,6 +70,7 @@ struct NodeCtx {
     bool readable = true;    // 只写节点（{attribute 'symbol' := 'write'} / writeOnly）为假
     bool writable = false;
     std::string description; // 声明注释 -> OPC UA Description（可空）
+    SessionAuthState* authState = nullptr; // 指向所属服务端鉴权态（用于会话写权限校验）
 };
 
 // 聚合符号的容器节点（结构体/数组）：只在 GetMap/浏览里出现，没有值。
@@ -250,12 +273,20 @@ UA_StatusCode ReadCb(UA_Server*, const UA_NodeId*, void*, const UA_NodeId*, void
     return UA_STATUSCODE_BADINTERNALERROR;
 }
 
-UA_StatusCode WriteCb(UA_Server*, const UA_NodeId*, void*, const UA_NodeId*, void* nodeContext,
+UA_StatusCode WriteCb(UA_Server*, const UA_NodeId* sessionId, void*, const UA_NodeId*, void* nodeContext,
                       const UA_NumericRange*, const UA_DataValue* value)
 {
     NodeCtx* ctx = static_cast<NodeCtx*>(nodeContext);
     if (ctx == nullptr || ctx->engine == nullptr) return UA_STATUSCODE_BADINTERNALERROR;
     if (ctx->status || !ctx->writable) return UA_STATUSCODE_BADNOTWRITABLE;
+    if (ctx->authState != nullptr && sessionId != nullptr) {
+        std::lock_guard<std::mutex> lk(ctx->authState->sessMtx);
+        const auto it = ctx->authState->sessionCanWrite.find(UA_NodeId_hash(sessionId));
+        if (it != ctx->authState->sessionCanWrite.end() && !it->second) {
+            ctx->engine->Log("[审计] OPC UA 拒绝无写权限会话写入变量「" + ctx->name + "」");
+            return UA_STATUSCODE_BADUSERACCESSDENIED;
+        }
+    }
     if (value == nullptr || !value->hasValue) return UA_STATUSCODE_BADTYPEMISMATCH;
     IrValue iv;
     if (!VariantToIr(value->value, ctx->shape, &iv)) return UA_STATUSCODE_BADTYPEMISMATCH;
@@ -326,6 +357,7 @@ std::uint16_t PickFreePort(std::string& err)
 }  // namespace
 
 struct OpcUaServer::Impl {
+    SessionAuthState authState;
     std::vector<std::unique_ptr<NodeCtx>> ctxs;  // 节点上下文：生命周期随服务端
     std::vector<ObjectNode> objects;             // 聚合符号的容器节点（GetMap kind=object）
 };
@@ -333,6 +365,13 @@ struct OpcUaServer::Impl {
 OpcUaServer::OpcUaServer(RuntimeEngine& engine)
     : engine_(engine), impl_(std::make_unique<Impl>())
 {
+    impl_->authState.engine = &engine;
+}
+
+void OpcUaServer::SetAuthenticator(AuthCallback cb)
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    impl_->authState.auth = std::move(cb);
 }
 
 OpcUaServer::~OpcUaServer() { Stop(); }
@@ -403,6 +442,7 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
     if (!addChildObj("Status", "状态")) return false;
 
     auto addVarNode = [&](const UA_NodeId& parent, NodeCtx* ctx) -> bool {
+        ctx->authState = &impl_->authState;
         UA_VariableAttributes a = UA_VariableAttributes_default;
         a.displayName = UA_LOCALIZEDTEXT(const_cast<char*>("zh-CN"),
                                          const_cast<char*>(ctx->label.c_str()));
@@ -645,11 +685,108 @@ bool OpcUaServer::StartLocked(std::uint16_t port, std::string& err)
         err = std::string("OPC UA 配置初始化失败: ") + UA_StatusCode_name(rc);
         return false;  // setMinimal 失败路径内部已清配置，这里不能重复清理
     }
+    // 接入设备「用户和组」鉴权：放行 Anonymous 与 UserName 两种 Token 上送，
+    // 具体是否允许登录及是否具备写权限由 activateSession 实时回调 impl_->auth 判定。
+    {
+        static auto uaLoginCb = [](const UA_String*, const UA_ByteString*, size_t,
+                                   const UA_UsernamePasswordLogin*, void**, void*) -> UA_StatusCode {
+            return UA_STATUSCODE_GOOD;
+        };
+        const UA_String policyNone = UA_STRING_STATIC("http://opcfoundation.org/UA/SecurityPolicy#None");
+        // open62541 当前无 TLS 编译开关（SecurityPolicy#None），需显式开启 allowNonePolicyPassword
+        // 才允许在 ActivateSession 中接收 UserNameIdentityToken。
+        cfg.allowNonePolicyPassword = UA_TRUE;
+        // 传入占位凭据以令 open62541 在 Endpoint 上对外通告 UserName UserTokenPolicy；
+        // 真实账号校验全部由 activateSession 中的 impl_->authState.auth 回调完成。
+        const UA_UsernamePasswordLogin dummyLogin = {
+            UA_STRING_STATIC("__cb__"), UA_STRING_STATIC("__cb__")
+        };
+        if (cfg.accessControl.clear != nullptr) cfg.accessControl.clear(&cfg.accessControl);
+        const UA_StatusCode acRc = UA_AccessControl_defaultWithLoginCallback(
+            &cfg, UA_TRUE, &policyNone, 1, &dummyLogin, uaLoginCb, &impl_->authState);
+        if (acRc != UA_STATUSCODE_GOOD) {
+            UA_ServerConfig_clear(&cfg);
+            err = std::string("OPC UA 鉴权插件初始化失败: ") + UA_StatusCode_name(acRc);
+            return false;
+        }
+        impl_->authState.origActivateSession = cfg.accessControl.activateSession;
+        impl_->authState.origCloseSession = cfg.accessControl.closeSession;
+    }
     UA_Server* srv = UA_Server_newWithConfig(&cfg);
     if (srv == nullptr) {
         UA_ServerConfig_clear(&cfg);
         err = "OPC UA: UA_Server_newWithConfig 失败";
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(OpcUaServerMapMutex());
+        OpcUaServerMap()[srv] = &impl_->authState;
+    }
+    {
+        UA_ServerConfig* liveCfg = UA_Server_getConfig(srv);
+        liveCfg->accessControl.activateSession =
+            [](UA_Server* s, UA_AccessControl* ac, const UA_EndpointDescription* ep,
+               const UA_ByteString* secCert, const UA_NodeId* sessionId,
+               const UA_ExtensionObject* userIdentityToken, void** sessionContext) -> UA_StatusCode {
+                SessionAuthState* im = nullptr;
+                {
+                    std::lock_guard<std::mutex> lk(OpcUaServerMapMutex());
+                    const auto it = OpcUaServerMap().find(s);
+                    if (it != OpcUaServerMap().end()) im = it->second;
+                }
+                if (im != nullptr && im->auth) {
+                    bool isAnon = false;
+                    std::string user, pass;
+                    if (userIdentityToken == nullptr ||
+                        userIdentityToken->encoding == UA_EXTENSIONOBJECT_ENCODED_NOBODY ||
+                        userIdentityToken->content.decoded.type == &UA_TYPES[UA_TYPES_ANONYMOUSIDENTITYTOKEN]) {
+                        isAnon = true;
+                    } else if (userIdentityToken->content.decoded.type == &UA_TYPES[UA_TYPES_USERNAMEIDENTITYTOKEN]) {
+                        const auto* tok = static_cast<const UA_UserNameIdentityToken*>(
+                            userIdentityToken->content.decoded.data);
+                        if (tok != nullptr) {
+                            if (tok->userName.data != nullptr && tok->userName.length > 0)
+                                user.assign(reinterpret_cast<const char*>(tok->userName.data),
+                                            tok->userName.length);
+                            if (tok->password.data != nullptr && tok->password.length > 0)
+                                pass.assign(reinterpret_cast<const char*>(tok->password.data),
+                                            tok->password.length);
+                        }
+                    } else {
+                        return UA_STATUSCODE_BADIDENTITYTOKENINVALID;
+                    }
+                    const int perm = im->auth(user, pass, isAnon);
+                    if (perm < 0) {
+                        if (im->engine != nullptr)
+                            im->engine->Log("[审计] OPC UA 登录拒绝（" +
+                                            (isAnon ? std::string("匿名") : ("用户「" + user + "」")) + "）");
+                        return UA_STATUSCODE_BADUSERACCESSDENIED;
+                    }
+                    if (sessionId != nullptr) {
+                        std::lock_guard<std::mutex> lk(im->sessMtx);
+                        im->sessionCanWrite[UA_NodeId_hash(sessionId)] = (perm > 0);
+                    }
+                }
+                if (im != nullptr && im->origActivateSession != nullptr)
+                    return im->origActivateSession(s, ac, ep, secCert, sessionId,
+                                                   userIdentityToken, sessionContext);
+                return UA_STATUSCODE_GOOD;
+            };
+        liveCfg->accessControl.closeSession =
+            [](UA_Server* s, UA_AccessControl* ac, const UA_NodeId* sessionId, void* sessionContext) {
+                SessionAuthState* im = nullptr;
+                {
+                    std::lock_guard<std::mutex> lk(OpcUaServerMapMutex());
+                    const auto it = OpcUaServerMap().find(s);
+                    if (it != OpcUaServerMap().end()) im = it->second;
+                }
+                if (im != nullptr && sessionId != nullptr) {
+                    std::lock_guard<std::mutex> lk(im->sessMtx);
+                    im->sessionCanWrite.erase(UA_NodeId_hash(sessionId));
+                }
+                if (im != nullptr && im->origCloseSession != nullptr)
+                    im->origCloseSession(s, ac, sessionId, sessionContext);
+            };
     }
     server_ = srv;
     port_ = port;
@@ -707,6 +844,14 @@ void OpcUaServer::StopLocked()
     }
     if (thread_.joinable()) thread_.join();
     if (server_ != nullptr) {
+        {
+            std::lock_guard<std::mutex> lk(OpcUaServerMapMutex());
+            OpcUaServerMap().erase(static_cast<const UA_Server*>(server_));
+        }
+        {
+            std::lock_guard<std::mutex> lk(impl_->authState.sessMtx);
+            impl_->authState.sessionCanWrite.clear();
+        }
         UA_Server_delete(static_cast<UA_Server*>(server_));  // 连同配置一并释放
         server_ = nullptr;
     }

@@ -2018,6 +2018,8 @@ EditorWindow::EditorWindow()
                 "memory");
     SetMenuIcon(pouMenu->addAction(tr("交叉引用表…"), this, [this] { openCrossRef(); }),
                 "crossref");
+    SetMenuIcon(pouMenu->addAction(tr("重构：重命名变量…"), this, &EditorWindow::openRenameVariable),
+                "crossref");
     SetMenuIcon(pouMenu->addAction(tr("静态分析与代码度量…"), this, &EditorWindow::openStaticAnalysis),
                 "diag");
     SetMenuIcon(pouMenu->addAction(tr("PLC 单元测试管理器…"), this, &EditorWindow::openPlcTestManager),
@@ -4598,6 +4600,39 @@ void EditorWindow::refreshResourceTab()
 // ---- 交叉引用表 ----
 // 数据源是文档本身 + refreshStSupport 已经维护好的符号表（m_scope），所以这里
 // 一次编译都不做：图形语言的 POU 也照收（只是给不到行号）。
+void EditorWindow::openRenameVariable()
+{
+    syncEditorsToDoc();
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("重构：重命名变量"));
+    dlg.setMinimumWidth(380);
+    auto* lay = new QFormLayout(&dlg);
+    auto* scopeBox = new QComboBox(&dlg);
+    scopeBox->addItem(tr("全局作用域（全工程同步）"), QString());
+    for (const auto& p : m_doc.pous) {
+        const QString pn = QString::fromStdString(p.name);
+        scopeBox->addItem(tr("POU: %1").arg(pn), pn);
+    }
+    auto* oldEdit = new QLineEdit(&dlg);
+    oldEdit->setPlaceholderText(tr("原变量名（区分标识符边界，不区分大小写）"));
+    auto* newEdit = new QLineEdit(&dlg);
+    newEdit->setPlaceholderText(tr("新变量名（合法 IEC 标识符）"));
+    lay->addRow(tr("作用域:"), scopeBox);
+    lay->addRow(tr("原变量名:"), oldEdit);
+    lay->addRow(tr("新变量名:"), newEdit);
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addRow(btns);
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted) return;
+    QString why;
+    if (!renameVariable(oldEdit->text().trimmed(), newEdit->text().trimmed(),
+                        scopeBox->currentData().toString(), &why)) {
+        QMessageBox::warning(this, tr("重命名变量失败"),
+                             why.isEmpty() ? tr("无法重命名该变量。") : why);
+    }
+}
+
 void EditorWindow::openStaticAnalysis()
 {
     syncEditorsToDoc();
@@ -11181,10 +11216,21 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
                           &m_doc.symbols.readWrite, &m_doc.symbols.writeOnly}) {
             for (auto& s : *vec) renameRef(s);
         }
-        for (auto& a : m_doc.alarms.ungrouped) renameRef(a.var);
+        auto rewriteAlarmItem = [&](ladderapp::AlarmDef& a) {
+            renameRef(a.var);
+            RewriteStIdents(a.deactivation, old, neu);
+            for (auto& lv : a.latchVars) renameRef(lv);
+        };
+        for (auto& ac : m_doc.alarms.classes) {
+            for (auto& n : ac.notificationActions) {
+                RewriteStIdents(n.deactivation, old, neu);
+                if (n.type == "variable" || n.type == "call") renameRef(n.target);
+            }
+        }
+        for (auto& a : m_doc.alarms.ungrouped) rewriteAlarmItem(a);
         for (auto& ag : m_doc.alarms.groups) {
             RewriteStIdents(ag.deactivation, old, neu);
-            for (auto& a : ag.alarms) renameRef(a.var);
+            for (auto& a : ag.alarms) rewriteAlarmItem(a);
         }
         for (auto& rg : m_doc.recipes.groups) {
             for (auto& rp : rg.params) renameRef(rp.var);
@@ -11196,6 +11242,11 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
                 renameRef(el.var);
                 renameRef(el.alarmSortColumnVar);
                 renameRef(el.alarmSortDirVar);
+                renameRef(el.invisibleVar);
+                renameRef(el.colorVar);
+                renameRef(el.disableVar);
+                renameRef(el.xOffsetVar);
+                renameRef(el.yOffsetVar);
             }
         }
         for (auto& trc : m_doc.traces) {
@@ -11204,6 +11255,10 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
             RewriteStIdents(trc.triggerExpr, old, neu);
         }
         for (auto& em : m_doc.edgeMonitor) renameRef(em.name);
+        for (QString& we : m_watchExprs) {
+            std::string s = we.toStdString();
+            if (RewriteStIdents(s, old, neu) > 0) we = QString::fromStdString(s);
+        }
         if (m_symbolsW != nullptr) m_symbolsW->Reload(m_doc, nullptr);
         if (m_alarmsW != nullptr) m_alarmsW->Reload(m_doc);
         if (m_visuW != nullptr && !m_visuW->HasUnappliedEdits()) m_visuW->Reload(m_doc);

@@ -698,6 +698,7 @@ StMethodDecl StParser::ParseMethodBlock(const std::string& owner) {
     // 所以这里没有"它到底是修饰符还是名字"的歧义（不必像 VAR 那样看下一个 token）。
     // 写法上两种位置都收：`METHOD ABSTRACT M : INT` 与 `METHOD M : INT ABSTRACT`
     // —— 位置不影响语义，而强迫用户记顺序只会得到"标准写法编不过"的抱怨。
+    bool accessSeen = false;
     auto eatModifiers = [&]() {
         for (;;) {
             if (IsKw("ABSTRACT")) {
@@ -715,6 +716,21 @@ StMethodDecl StParser::ParseMethodBlock(const std::string& owner) {
             if (IsKw("OVERRIDE")) {
                 if (m.isOverride) Fail(Peek(), "METHOD 的 OVERRIDE 重复");
                 m.isOverride = true;
+                Next();
+                continue;
+            }
+            if (Peek().kind == StTokKind::Ident &&
+                (IEqualsS(Peek().text, "PUBLIC") || IEqualsS(Peek().text, "PRIVATE") ||
+                 IEqualsS(Peek().text, "PROTECTED") || IEqualsS(Peek().text, "INTERNAL"))) {
+                // 上下文关键字：只有在后面还跟着标识符/修饰符时才视为访问修饰符，
+                // 避免把名为 PUBLIC/INTERNAL 的旧方法名误吞。
+                const std::string accTok = Peek().text;
+                if (accessSeen) Fail(Peek(), "METHOD 的访问修饰符重复");
+                if (IEqualsS(accTok, "PRIVATE")) m.access = StAccess::Private;
+                else if (IEqualsS(accTok, "PROTECTED")) m.access = StAccess::Protected;
+                else if (IEqualsS(accTok, "INTERNAL")) m.access = StAccess::Internal;
+                else m.access = StAccess::Public;
+                accessSeen = true;
                 Next();
                 continue;
             }
@@ -1184,11 +1200,34 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
         }
         return attrs;
     };
-    while (IsKw("TYPE")) {
+    auto takeTypeAttrs = [this](bool& qualifiedOnly, bool& strictEnum) {
+        while (Peek().kind == StTokKind::Pragma) {
+            const std::string low = ToLowerCopy(Peek().text);
+            if (low.find("attribute") != std::string::npos) {
+                size_t i = low.find('\'');
+                while (i != std::string::npos) {
+                    const size_t e = low.find('\'', i + 1);
+                    if (e == std::string::npos) break;
+                    const std::string a = low.substr(i + 1, e - i - 1);
+                    if (a == "qualified_only") qualifiedOnly = true;
+                    else if (a == "strict") strictEnum = true;
+                    i = low.find('\'', e + 1);
+                }
+            }
+            Next();
+        }
+    };
+    for (;;) {
+        bool blockQualified = false, blockStrict = false;
+        takeTypeAttrs(blockQualified, blockStrict);
+        if (!IsKw("TYPE")) break;
         Next();
         while (!IsKw("END_TYPE")) {
             if (Peek().kind == StTokKind::End)
                 Fail(Peek(), "TYPE 块缺少 END_TYPE");
+            bool itemQualified = blockQualified, itemStrict = blockStrict;
+            takeTypeAttrs(itemQualified, itemStrict);
+            if (IsKw("END_TYPE")) break;
             const StToken& nameTok = Peek();
             const std::string name = ExpectIdent("类型名");
             Expect(StTokKind::Colon, "':'（类型名后）");
@@ -1342,6 +1381,8 @@ void StParser::ParseTypeDecls(StTypeTable& out) {
                     out.aliases.count(name))
                     Fail(nameTok, "重复的类型定义 '" + name + "'");
                 out.enums[name] = std::move(values);
+                if (itemQualified) out.qualifiedEnums.insert(name);
+                if (itemStrict) out.strictEnums.insert(name);
             } else {
                 // 别名：MyInt : INT; / MyArr : ARRAY[1..3] OF INT; /
                 //       MyStr : STRING[10]; / MyRange : INT (0..100);

@@ -22,7 +22,8 @@ public:
     ~OpcUaWorker() override;
 
 public slots:
-    void connectTo(const QString& endpoint);
+    void connectTo(const QString& endpoint, const QString& user = QString(),
+                   const QString& pass = QString());
     void disconnectNow();
     void read(quint64 id, const QString& nodeId);
     void write(quint64 id, const QString& nodeId, const QVariant& value);
@@ -56,8 +57,10 @@ public:
     bool IsConnected() const { return m_connected; }
     const QString& Endpoint() const { return m_endpoint; }
 
-    // 异步连接（结果走 connectionResult，失败时 err 为状态码名）
-    void ConnectTo(const QString& endpoint);
+    // 异步连接（结果走 connectionResult，失败时 err 为状态码名）；
+    // user 非空时以 OPC UA UserNameIdentityToken 登录，空则匿名连接。
+    void ConnectTo(const QString& endpoint, const QString& user = QString(),
+                   const QString& pass = QString());
     void Disconnect();  // 主动断开：未决请求全部以失败收敛
 
     void Read(const QString& nodeId, Reply reply);

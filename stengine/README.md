@@ -370,8 +370,7 @@ DINT 记法），所以只支持 `ANY`/`ANY_NUM`/`ANY_INT`/`ANY_BIT` 四个整�
 签名，引脚由 `FbdPinsFromIface` 生成，可以直接当块用；但 FBD 图里没有"接收者"的位置，
 按展平名调用会用**匿名实例前缀**（各调用点一份状态），要共享实例状态请用 ST/IL 侧调用。
 
-**仍未做（M2 剩余）**：`INTERFACE` / `IMPLEMENTS` —— 纯编译期约束，
-报告里点名拒绝，不静默收下。`PROPERTY` 已交付，见下条。
+**M2 状态（2026-10-14 已补齐）**：`INTERFACE` / `IMPLEMENTS` 已按编译期契约约束交付（详见 `docs/OOP实施计划.md` 第十一节）；`PROPERTY` 已随 POU 子对象交付，见下条。
 
 ---
 

@@ -791,6 +791,26 @@ DeviceServer::DeviceServer(RuntimeEngine& engine) : engine_(engine) {}
 
 DeviceServer::~DeviceServer() { Stop(); }
 
+int DeviceServer::AuthenticateOpcUa(const std::string& user, const std::string& pass,
+                                    bool anonymous) const {
+    DeviceSettings s;
+    s.Load(settingsPath_);
+    // 未配置用户表（不设防）→ 允许匿名或任意凭据读写，保持向后兼容
+    if (s.access.IsDefault()) return 1;
+    if (anonymous || user.empty()) return -1;
+    const ladderapp::UserAccount* u = s.access.Find(user);
+    bool ok = false;
+    if (u != nullptr && u->enabled) {
+        ok = ladderapp::VerifyPassword(*u, pass);
+    } else {
+        static const std::string kDummySalt = "00112233445566778899aabbccddeeff";
+        (void)ladderapp::DerivePasswordHash(pass, kDummySalt);
+    }
+    if (!ok) return -1;
+    // Guest 仅可读（0），Operator/Developer/Administrator 具备 kPermWrite 写权限（1）
+    return (u->Mask() & ladderapp::kPermWrite) != 0 ? 1 : 0;
+}
+
 bool DeviceServer::Start(std::uint16_t port, std::string& err) {
     if (running_.load()) {
         err = "设备服务已在运行";

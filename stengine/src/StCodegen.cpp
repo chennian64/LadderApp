@@ -874,6 +874,9 @@ StCodegen::TypeInfo StCodegen::TypeOfExpr(const StExpr& e) {
                                 "' 存在于多个枚举类型中，请使用 '类型#值' 限定");
             if (owner.empty())
                 FailUnresolved(e.pos, "未声明变量 '" + e.name + "'", e.name);
+            if (IsQualifiedOnlyEnum(owner))
+                Fail(e.pos, "枚举 '" + owner + "' 标注了 {attribute 'qualified_only'}，请使用 '" +
+                                owner + "#" + e.name + "' 限定访问");
             TypeInfo t;
             t.k = TypeInfo::K::Enum;
             t.name = owner;
@@ -2088,6 +2091,9 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls,
                     if (owner.empty())
                         Fail(d.pos, who + " 的初值 '" + etxt +
                                         "' 不是任何已声明枚举的值");
+                    if (IsQualifiedOnlyEnum(owner))
+                        Fail(d.pos, "枚举 '" + owner + "' 标注了 {attribute 'qualified_only'}，请使用 '" +
+                                        owner + "#" + etxt + "' 限定访问");
                     iv = IrValue(EnumValue(owner + "#" + etxt, d.pos));
                 }
             }
@@ -2096,7 +2102,9 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls,
             items.push_back({flat, iv, 0});
         }
     }
-    if (items.empty()) return;
+    const StPouSignature* fbInitSig =
+        (kind_ == StPouKind::FunctionBlock || classState) ? FindFbInitTarget() : nullptr;
+    if (items.empty() && fbInitSig == nullptr) return;
 
     curLine_ = -1;
     if (kind_ == StPouKind::Function && !classState) {
@@ -2114,7 +2122,76 @@ void StCodegen::EmitInits(const std::vector<StVarDecl>& decls,
                               : it.value.IsReal() ? kFVarToLit : kVarToLit,
              it.flat, "", "", it.value, it.cap);
     Emit(kSetBit, flag);
+    if (fbInitSig != nullptr) {
+        // CODESYS 构造钩子 FB_init：在字段初值与守卫置位之后自动调用一次，
+        // 对标准输入 bInitRetains / bInCopyCode 传入 FALSE 临时槽。
+        std::string bind;
+        for (const StParamInfo& p : fbInitSig->inputs) {
+            if (IEquals(p.name, "EN")) continue;
+            if (IEquals(p.name, "bInitRetains") || IEquals(p.name, "bInCopyCode")) {
+                const std::string t = NewTemp();
+                Emit(kVarToLit, t, "", "", IrValue(0LL));
+                if (!bind.empty()) bind += ",";
+                bind += p.name + "=" + t;
+            }
+        }
+        Emit(kStCall, fbInitSig->name, SelfPrefix(), bind);
+    }
     Emit(kEndIf);
+}
+
+bool StCodegen::IsSelfOrDerivedFrom(const std::string& baseClass) const {
+    if (selfClass_.empty() || baseClass.empty()) return false;
+    if (IEquals(selfClass_, baseClass.c_str())) return true;
+    ClassView cur;
+    if (!ClassLookup(selfClass_, &cur)) return false;
+    for (int depth = 0; depth <= 32; ++depth) {
+        if (IEquals(cur.name, baseClass.c_str())) return true;
+        if (cur.extendsName.empty()) break;
+        ClassView up;
+        if (!ClassLookup(cur.extendsName, &up)) break;
+        cur = up;
+    }
+    return false;
+}
+
+bool StCodegen::IsStrictEnum(const std::string& enumName) const {
+    if (types_ == nullptr || enumName.empty()) return false;
+    for (const std::string& s : types_->strictEnums)
+        if (IEquals(s, enumName.c_str())) return true;
+    return false;
+}
+
+bool StCodegen::IsQualifiedOnlyEnum(const std::string& enumName) const {
+    if (types_ == nullptr || enumName.empty()) return false;
+    for (const std::string& s : types_->qualifiedEnums)
+        if (IEquals(s, enumName.c_str())) return true;
+    return false;
+}
+
+const StPouSignature* StCodegen::FindFbInitTarget() const {
+    if (selfClass_.empty()) return nullptr;
+    // 编译 FB_init 自身时不可再触发 FB_init，避免构造自递归。
+    if (IEquals(pou_, MethodFlatName(selfClass_, "FB_init").c_str()) ||
+        IEquals(pou_, "FB_init"))
+        return nullptr;
+    ClassView cur;
+    if (!ClassLookup(selfClass_, &cur)) return nullptr;
+    for (int depth = 0; depth <= 32; ++depth) {
+        if (cur.methods != nullptr) {
+            for (const StMethodInfo& m : *cur.methods) {
+                if (!IEquals(m.name, "FB_init")) continue;
+                if (m.isAbstract) return nullptr;
+                if (IEquals(pou_, m.flatName.c_str())) return nullptr;
+                return FindCallee(m.flatName);
+            }
+        }
+        if (cur.extendsName.empty()) break;
+        ClassView up;
+        if (!ClassLookup(cur.extendsName, &up)) break;
+        cur = up;
+    }
+    return nullptr;
 }
 
 // 首周期初始化标志的槽名。OOP 的 POU 用 **实例作用域**的名字（__self_st_init_<类>，
@@ -2132,10 +2209,12 @@ std::string StCodegen::InitFlagName() const {
 // 拿到一整套 0 值，`VAR cv : INT := 10;` 形同虚设。这里用同一个实例作用域的守卫补上，
 // 成员的槽名写成 __self_<成员>（展开期折回 <实例>_<成员>）。
 void StCodegen::EmitClassInits() {
-    if (selfClass_.empty() || selfMembers_ == nullptr || selfMembers_->empty()) return;
+    if (selfClass_.empty()) return;
     std::vector<StVarDecl> decls;
-    decls.reserve(selfMembers_->size());
-    for (const StFbMember& m : *selfMembers_) decls.push_back(FromFbMember(m));
+    if (selfMembers_ != nullptr) {
+        decls.reserve(selfMembers_->size());
+        for (const StFbMember& m : *selfMembers_) decls.push_back(FromFbMember(m));
+    }
     EmitInits(decls, SelfPrefix() + "_", /*classState=*/true);
 }
 
@@ -2210,6 +2289,9 @@ std::string StCodegen::EmitExpr(const StExpr& e) {
                                     "' 存在于多个枚举类型中，请使用 '类型#值' 限定");
                 if (owner.empty())
                     FailUnresolved(e.pos, "未声明变量 '" + e.name + "'", e.name);
+                if (IsQualifiedOnlyEnum(owner))
+                    Fail(e.pos, "枚举 '" + owner + "' 标注了 {attribute 'qualified_only'}，请使用 '" +
+                                    owner + "#" + e.name + "' 限定访问");
                 const long long v = EnumValue(owner + "#" + e.name, e.pos);
                 std::string t = NewTemp();
                 Emit(kVarToLit, t, "", "", v);
@@ -2334,8 +2416,14 @@ std::string StCodegen::EmitExpr(const StExpr& e) {
         // 字符串只对 '+'（连接）与比较运算有定义；其余双目运算（AND/OR/XOR/-/*//
         // MOD/**）混入字符串必须报错，否则整数槽会把字符串形态当 0 读。判据必须看
         // 操作数而不是整个表达式：AND 这些没有字符串重载，整型结果拿不到字符串身份。
-        if (TypeOfExpr(*e.a).IsString() || TypeOfExpr(*e.b).IsString())
+        const TypeInfo taBin = TypeOfExpr(*e.a);
+        const TypeInfo tbBin = TypeOfExpr(*e.b);
+        if (taBin.IsString() || tbBin.IsString())
             Fail(e.pos, "字符串只能参与 '+'（连接）与比较运算，不能用于该运算符");
+        if (taBin.k == TypeInfo::K::Enum && IsStrictEnum(taBin.name))
+            Fail(e.pos, "严格枚举 '" + taBin.name + "'（{attribute 'strict'}）不允许参与算术或位运算");
+        if (tbBin.k == TypeInfo::K::Enum && IsStrictEnum(tbBin.name))
+            Fail(e.pos, "严格枚举 '" + tbBin.name + "'（{attribute 'strict'}）不允许参与算术或位运算");
         if (e.bop == StBinaryOp::Pow) return EmitPower(e.pos, *e.a, *e.b);
         // 移位由上面的 EmitShiftOp 分支处理（不进这里的加减/乘除分派）
         // 算术运算按操作数类型在整数/浮点 Op 变体之间分派；位运算（AND/OR/XOR）
@@ -2551,6 +2639,10 @@ std::string StCodegen::EmitComparison(const StExpr& e) {
     if (rt.k == TypeInfo::K::Enum && lt.k == TypeInfo::K::Scalar &&
         e.a->kind == StExprKind::Literal)
         Fail(e.pos, "枚举不能与整数字面量比较（请使用 " + rt.name + "#值）");
+    if (lt.k == TypeInfo::K::Enum && IsStrictEnum(lt.name) && rt.k != TypeInfo::K::Enum)
+        Fail(e.pos, "严格枚举 '" + lt.name + "'（{attribute 'strict'}）不能与非枚举类型比较");
+    if (rt.k == TypeInfo::K::Enum && IsStrictEnum(rt.name) && lt.k != TypeInfo::K::Enum)
+        Fail(e.pos, "严格枚举 '" + rt.name + "'（{attribute 'strict'}）不能与非枚举类型比较");
 
     // 字符串比较：按 IEC 的字符序列字典序。窄串按字节、宽串按 UTF-8 的码点序
     //（UTF-8 的字节序与码点序一致，所以逐字节无符号比较对两者都成立）；大小写敏感，
@@ -3263,6 +3355,13 @@ StCodegen::MethodTarget StCodegen::ResolveMethodCall(const StExpr& receiver,
         if (cur.methods != nullptr) {
             for (const StMethodInfo& m : *cur.methods) {
                 if (!IEquals(m.name, method.c_str())) continue;
+                if (m.access == StAccess::Private &&
+                    (selfClass_.empty() || !IEquals(selfClass_, cur.name.c_str())))
+                    Fail(pos, "方法 '" + cur.name + "." + m.name +
+                                  "' 为 PRIVATE，只能在所属 FUNCTION_BLOCK 内部调用");
+                if (m.access == StAccess::Protected && !IsSelfOrDerivedFrom(cur.name))
+                    Fail(pos, "方法 '" + cur.name + "." + m.name +
+                                  "' 为 PROTECTED，只能在所属 FUNCTION_BLOCK 或其派生类中调用");
                 if (m.isAbstract)
                     Fail(pos, "方法 '" + cur.name + "." + m.name + "' 是 ABSTRACT 且没有具体"
                               "实现（本实现的 OOP 为**静态分派**：调用点按接收者的静态类型"
@@ -5683,6 +5782,7 @@ std::vector<StMethodInfo> MethodInfosOf(const std::string& owner,
                 continue;
             mi.params.push_back(ParamInfoOfDecl(d));
         }
+        mi.access = md.access;
         mi.isAbstract = md.isAbstract;
         mi.isOverride = md.isOverride;
         mi.isFinal = md.isFinal;
@@ -6931,6 +7031,12 @@ void StCodegen::EmitAssign(const StStmt& s) {
     }
     if (ap.type.k == TypeInfo::K::Enum)
         CheckEnumAssign(ap.type, *s.value, s.pos);
+    else if (ap.type.k == TypeInfo::K::Scalar) {
+        const TypeInfo rvt = TypeOfExpr(*s.value);
+        if (rvt.k == TypeInfo::K::Enum && IsStrictEnum(rvt.name))
+            Fail(s.pos, "严格枚举 '" + rvt.name +
+                            "'（{attribute 'strict'}）不能隐式赋给非枚举变量，请使用显式转换（如 TO_INT）");
+    }
     if (ap.type.k == TypeInfo::K::Struct) {
         // 结构体整体赋值：右值必须为同类型结构体的常量访问链
         if (s.value == nullptr || s.value->kind != StExprKind::Var)
@@ -7113,6 +7219,9 @@ void StCodegen::EmitCase(const StStmt& s) {
                 if (!selIsEnum)
                     Fail(cb.pos, "整数选择器的 CASE 标签须为整数值或限定枚举名"
                                      "（类型#值）");
+                if (IsQualifiedOnlyEnum(selType.name))
+                    Fail(cb.pos, "枚举 '" + selType.name + "' 标注了 {attribute 'qualified_only'}，CASE 标签须使用 '" +
+                                     selType.name + "#" + lb.text + "'");
                 v = EnumValue(selType.name + "#" + lb.text, cb.pos);
             }
             checkCov(v, v, cb.pos);

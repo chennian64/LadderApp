@@ -232,6 +232,7 @@ struct StMethodDecl {
     StPos pos;
     std::string retType;          // 空 = 无返回值
     long long retStrLen = 0;
+    StAccess access = StAccess::Public;
     bool isAbstract = false;      // 无体；派生类必须 OVERRIDE 出具体实现
     bool isOverride = false;      // 重写继承链上的同名方法（不写就是错误，IEC 语义）
     bool isFinal = false;         // 不允许再被派生类重写

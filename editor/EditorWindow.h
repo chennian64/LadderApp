@@ -465,6 +465,7 @@ private:
     void openCrossRef(const QString& focusName = QString());  // 工程菜单"交叉引用表…"
     void openStaticAnalysis();                                // 工程菜单"静态分析与代码度量…"
     void openPlcTestManager();                                // 工程菜单"PLC 单元测试管理器…"
+    void openRenameVariable();                                // 工程菜单"重构：重命名变量…"
     void configureProjectProtection();                        // 文件菜单"工程保护（口令加密）…"
     void openHelpManual();                                    // 帮助菜单"帮助手册与指令参考… (F1)"
     void openGitControl();                                    // 工程菜单"版本控制 (Git)…"

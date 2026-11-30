@@ -817,8 +817,10 @@ void StEditor::updateCompleter(bool dotTriggered, bool autoTriggered)
             m_completer->popup()->hide();
             return;
         }
-        m_model->setStringList(*members);
+        // 先清前缀再换词表：避免 setStringList 触发 modelReset 时仍用上一次的旧前缀过滤出 0 项，
+        // 导致 Qt QCompleter 隐藏/失效随后弹出的成员补全窗口。
         m_completer->setCompletionPrefix(QString());
+        m_model->setStringList(*members);
         m_completer->complete();
         return;
     }
@@ -834,6 +836,7 @@ void StEditor::updateCompleter(bool dotTriggered, bool autoTriggered)
         const QString inst = text.mid(j, d - j);
         const QStringList* members = findMembers(inst);
         if (members != nullptr) {
+            m_completer->setCompletionPrefix(QString());
             m_model->setStringList(*members);
             m_completer->setCompletionPrefix(word);
             if (m_completer->completionCount() > 0) m_completer->complete();
@@ -859,6 +862,7 @@ void StEditor::updateCompleter(bool dotTriggered, bool autoTriggered)
         m_completer->popup()->hide();
         return;
     }
+    m_completer->setCompletionPrefix(QString());
     m_model->setStringList(hits);
     m_completer->setCompletionPrefix(word);
     m_completer->complete();
@@ -928,6 +932,7 @@ void StEditor::keyPressEvent(QKeyEvent* e)
                 if (w.startsWith(word, Qt::CaseInsensitive)) hits << w;
             hits.removeDuplicates();
             if (!hits.isEmpty()) {
+                m_completer->setCompletionPrefix(QString());
                 m_model->setStringList(hits);
                 m_completer->setCompletionPrefix(word);
                 m_completer->complete();

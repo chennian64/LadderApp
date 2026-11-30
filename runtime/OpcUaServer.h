@@ -18,6 +18,7 @@
 // UA_ENABLE_ENCRYPTION_MBEDTLS 已关闭），明文访问；仅建议在受控网络内开放。
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -39,6 +40,15 @@ public:
     ~OpcUaServer();
     OpcUaServer(const OpcUaServer&) = delete;
     OpcUaServer& operator=(const OpcUaServer&) = delete;
+
+    // 鉴权回调（CODESYS 设备用户与组映射）：
+    //   anonymous=true 表示客户端以 AnonymousIdentityToken 登录；
+    //   返回值：<0 拒绝登录，0 仅允许只读（Viewer），1 允许读写（Operator/Engineer/Admin 或未设防）。
+    // 未设置回调时保持默认匿名全放行（向后兼容既有测试）。
+    using AuthCallback = std::function<int(const std::string& user,
+                                           const std::string& pass,
+                                           bool anonymous)>;
+    void SetAuthenticator(AuthCallback cb);
 
     // port=0 表示自选一个空闲端口（测试用），实际端口以 Port() 为准。
     // 工程装载后调用：变量节点按 ExportVarTypes() 构建（未装载则只建状态节点）。

@@ -252,6 +252,11 @@ int main(int argc, char* argv[]) {
     DeviceServer devServer(engine);
     // GetMap 从互操作服务取真实端口/端点/节点表，保证与实际服务端一致
     devServer.SetInterop(&modbusServer, &opcUaServer);
+    // OPC UA 实时对接设备「用户和组」鉴权表与写权限映射
+    opcUaServer.SetAuthenticator(
+        [&devServer](const std::string& u, const std::string& p, bool anon) {
+            return devServer.AuthenticateOpcUa(u, p, anon);
+        });
     if (devPort > 0) {
         std::string devErr;
         if (!devServer.Start(static_cast<std::uint16_t>(devPort), devErr)) {

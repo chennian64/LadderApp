@@ -84,14 +84,23 @@ void OpcUaWorker::fail(quint64 id, const QString& err)
     emit requestResult(id, false, QVariant(), err);
 }
 
-void OpcUaWorker::connectTo(const QString& endpoint)
+void OpcUaWorker::connectTo(const QString& endpoint, const QString& user,
+                            const QString& pass)
 {
     closeClient();
     auto* client = UA_Client_new();
-    UA_ClientConfig_setDefault(UA_Client_getConfig(client));
+    UA_ClientConfig* cfg = UA_Client_getConfig(client);
+    UA_ClientConfig_setDefault(cfg);
+    if (!user.isEmpty()) cfg->allowNonePolicyPassword = UA_TRUE;
     const QByteArray url = endpoint.toUtf8();
-    const UA_StatusCode rc =
-        UA_Client_connect(client, reinterpret_cast<const char*>(url.constData()));
+    UA_StatusCode rc = UA_STATUSCODE_GOOD;
+    if (!user.isEmpty()) {
+        const QByteArray u = user.toUtf8();
+        const QByteArray p = pass.toUtf8();
+        rc = UA_Client_connectUsername(client, url.constData(), u.constData(), p.constData());
+    } else {
+        rc = UA_Client_connect(client, reinterpret_cast<const char*>(url.constData()));
+    }
     if (rc != UA_STATUSCODE_GOOD) {
         UA_Client_delete(client);
         emit connectResult(false,
@@ -329,12 +338,14 @@ OpcUaClient::~OpcUaClient()
     }
 }
 
-void OpcUaClient::ConnectTo(const QString& endpoint)
+void OpcUaClient::ConnectTo(const QString& endpoint, const QString& user,
+                            const QString& pass)
 {
     m_endpoint = endpoint;
     m_connecting = true;
     QMetaObject::invokeMethod(
-        m_worker, [w = m_worker, endpoint] { w->connectTo(endpoint); },
+        m_worker,
+        [w = m_worker, endpoint, user, pass] { w->connectTo(endpoint, user, pass); },
         Qt::QueuedConnection);
 }
 

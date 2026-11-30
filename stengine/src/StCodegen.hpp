@@ -340,6 +340,10 @@ private:
                    bool classState = false);
     // 首周期初始化标志的槽名（OOP 用实例作用域，见实现处注释）
     std::string InitFlagName() const;
+    const StPouSignature* FindFbInitTarget() const;
+    bool IsSelfOrDerivedFrom(const std::string& baseClass) const;
+    bool IsStrictEnum(const std::string& enumName) const;
+    bool IsQualifiedOnlyEnum(const std::string& enumName) const;
     // 方法体首的类状态初始化（OOP）：见实现处注释（只调方法不调 FB 时成员初值也要生效）
     void EmitClassInits();
     // VAR_INPUT 的 R_EDGE/F_EDGE 过滤（体首，紧接 EmitInits 之后）
