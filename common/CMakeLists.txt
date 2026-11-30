@@ -19,6 +19,7 @@ add_library(common STATIC
     src/DeviceProtocol.cpp   # LA1 设备通信协议（runtime <-> 上位机共用）
     src/Sha256.cpp           # SHA-256 / HMAC / PBKDF2（口令派生用；判据是官方测试向量）
     src/AccessControl.cpp    # 设备侧用户与组 + 权限位（判据 access_control_test）
+    src/ProjectCrypto.cpp    # 工程口令保护与认证加密信封（对齐 §4.2）
     src/XmlLite.cpp          # 零依赖极简 XML 读写（IEC 61131-10 PLCopen 导入导出的基座）
 )
 
