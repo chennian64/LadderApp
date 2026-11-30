@@ -2506,6 +2506,7 @@ EditorWindow::EditorWindow()
         if (m_netTopoW != nullptr && m_tabs->currentWidget() == m_netTopoPage &&
             !m_netTopoDirty)
             m_netTopoW->Reload(m_doc);
+        pushForceMarks();
     });
 
     // 配置页签（任务/全局变量）编辑后合并刷新设备树（节流，避免逐字符重建）
@@ -5207,7 +5208,8 @@ void EditorWindow::pollLadder()
     // 红波浪线还赖着不走，ST/IL 的补全词表也一直停在旧符号集 —— 直到碰巧在 ST 页
     // 上敲一个字才刷新。复用已有的节流定时器（m_cfgTimer 同款做法）。
     if (ladderChanged) {
-        syncEditorsToDoc();
+        // S1：梯形图编辑仅同步当前活动页签，避免每改一笔就序列化工程中全部 FBD/CFC/SFC 页签
+        syncEditorsToDoc(/*activeTabOnly=*/true);
         m_stRefreshTimer.start(50);
     }
 }
@@ -8745,30 +8747,35 @@ void EditorWindow::pushForceMarks()
     std::map<std::string, std::string> prep;
     for (auto it = m_ldPrepared.constBegin(); it != m_ldPrepared.constEnd(); ++it)
         prep[it.key().toStdString()] = it.value().toStdString();
+    // S2：强制/准备表内容变化时递增代次；仅刷新当前可见页签，且同一代次不重复刷图元。
+    if (forced != m_lastForceMap || prep != m_lastPrepMap) {
+        m_lastForceMap = forced;
+        m_lastPrepMap = prep;
+        ++m_forceMarksGen;
+    }
+    QWidget* curPage = m_tabs != nullptr ? m_tabs->currentWidget() : nullptr;
     for (auto& kv : m_pouTabs) {
         PouTab& tab = kv.second;
+        if (curPage != nullptr && tab.page != curPage) continue;
+        if (tab.lastForceGen == m_forceMarksGen) continue;
         if (tab.lang == ladderapp::PouLanguage::Ld) {
             auto* mc = qobject_cast<MainControl*>(tab.editor);
             if (mc == nullptr || mc->GetSimulate() == nullptr) continue;
             mc->GetSimulate()->SetForceMarks(forced, prep);
         } else if (tab.lang == ladderapp::PouLanguage::Fbd) {
-            // FBD 画布：同一份强制/准备表（芯片旁的 F 角标与 <值> 徽标，CODESYS 口径）。
-            // 此前只推 LD，FBD 上写值/强制后芯片会反映现值却从不出现 F 标记。
             auto* fe = qobject_cast<FbdEditor*>(tab.editor);
             if (fe == nullptr) continue;
             fe->SetForceMarks(forced, prep);
         } else if (tab.lang == ladderapp::PouLanguage::Sfc) {
-            // SFC 画布：步没有可写变量，被强制的是"步激活槽"（见 SfcStepActivationVarName）。
-            // 从同一份强制表里挑出本 POU 的步名 -> 画 "F" 角标（停机/断开时表为空即撤净）。
             auto* se = qobject_cast<SfcEditor*>(tab.editor);
             if (se == nullptr) continue;
             se->SetForcedSteps(ForcedSfcSteps(kv.first, forced));
         } else if (tab.lang == ladderapp::PouLanguage::Cfc) {
-            // CFC 画布：输入/输出/网标元件上挂 F 角标与 <准备值>（同一份强制/准备表）。
             auto* ce = qobject_cast<CfcEditor*>(tab.editor);
             if (ce == nullptr) continue;
             ce->SetForceMarks(forced, prep);
         }
+        tab.lastForceGen = m_forceMarksGen;
     }
 }
 

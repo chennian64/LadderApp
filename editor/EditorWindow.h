@@ -199,6 +199,7 @@ private:
         // POU 子对象页（键 owner::member；属性另有 owner::member::Get/Set 内层条目）
         bool isMember = false;
         QString ownerName;
+        std::uint64_t lastForceGen = 0;  // S2：该页签已同步的强制/准备表代次
     };
 
     // ---- 构建 ----
@@ -1025,6 +1026,10 @@ private:
     QString m_filePath;
     QVector<PlcTestCase> m_plcTestCases;
     QString m_projectPassword;                                // 非空 = 保存时启用工程口令加密
+    // S2：强制/准备表内容缓存与单调代次（未变且当前页已同步时 O(1) 早退）
+    std::map<std::string, std::string> m_lastForceMap;
+    std::map<std::string, std::string> m_lastPrepMap;
+    std::uint64_t m_forceMarksGen{1};
     bool m_dirty{false};
     bool m_ladderReleased{false};
     struct LdPollSnapshot {
