@@ -703,12 +703,14 @@ void SfcStepItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
 void SfcStepItem::mousePressEvent(QGraphicsSceneMouseEvent* event)
 {
     m_dragMoved = false;   // 这次按下先记"没挪"，挪了由 itemChange 翻过来
+    if (m_scene != nullptr) m_scene->setDraggingItem(true);
     QGraphicsObject::mousePressEvent(event);
 }
 
 void SfcStepItem::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 {
     QGraphicsObject::mouseReleaseEvent(event);
+    if (m_scene != nullptr) m_scene->setDraggingItem(false);
     if (m_dragMoved && m_scene != nullptr)
         emit m_scene->chartChanged();   // 拖动结束：补快照 + 标脏
     m_dragMoved = false;
@@ -1096,6 +1098,7 @@ void SfcTransitionItem::mousePressEvent(QGraphicsSceneMouseEvent* event)
     // 拖动期间先关掉自动吸附：否则 itemChange 发出的 geometryChanged 会让
     // updateLinks 每个像素都把它拽回端点中点，视觉上就是"按住拖不动"
     m_dragging = true;
+    if (m_scene != nullptr) m_scene->setDraggingItem(true);
     QGraphicsObject::mousePressEvent(event);
 }
 
@@ -1103,6 +1106,7 @@ void SfcTransitionItem::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 {
     QGraphicsObject::mouseReleaseEvent(event);
     m_dragging = false;
+    if (m_scene != nullptr) m_scene->setDraggingItem(false);
     // 真挪了才停掉自动吸附（单纯点一下选中它不能把"跟随端点中点"关掉），
     // 也只有真挪了才补 chartChanged —— 单击不该把文件标脏
     if (pos() != m_pressPos) {
@@ -1179,10 +1183,10 @@ SfcScene::SfcScene(QObject* parent) : QGraphicsScene(parent)
 {
     setSceneRect(-2000, -2000, 4000, 4000);
     setBackgroundBrush(CanvasBgColor());
-    // 拖动中的逐像素只刷连线（geometryChanged），内容变化才走 chartChanged
-    //（压撤销快照 + 刷脏标记 + 刷连线）。原来两者合一，拖一次要序列化几百次整图
+    // 拖动中的逐像素经 0ms 合并刷连线（scheduleUpdateLinks），内容变化才走 chartChanged
+    //（压撤销快照 + 刷脏标记 + 全量刷连线与汇流排）。
     connect(this, &SfcScene::chartChanged, this, &SfcScene::updateLinks);
-    connect(this, &SfcScene::geometryChanged, this, &SfcScene::updateLinks);
+    connect(this, &SfcScene::geometryChanged, this, &SfcScene::scheduleUpdateLinks);
     // 图变了就重判条件里的未声明红线：步改名/删除会让"曾被当步名滤掉"的标识符
     // 重新变成普通名字（反过来也一样）。只挂在 chartChanged 上 —— 它每次拖动只发
     // 一次，挂在逐像素的 geometryChanged 上就是每像素扫一遍全部条件
@@ -2003,6 +2007,26 @@ static QPainterPath RouteThrough(const QPointF& a, const QPointF& b, qreal midY)
 constexpr qreal kSelBusGap = 12.0;
 constexpr qreal kParBusGap = 10.0;
 
+void SfcScene::scheduleUpdateLinks()
+{
+    if (m_updatingLinks || m_linksFlushScheduled) return;
+    m_linksFlushScheduled = true;
+    QTimer::singleShot(0, this, [this] {
+        m_linksFlushScheduled = false;
+        updateLinks();
+    });
+}
+
+void SfcScene::setDraggingItem(bool dragging)
+{
+    m_draggingItem = dragging;
+    if (!dragging && m_busesDirty) {
+        m_busesDirty = false;
+        rebuildBuses();
+        updateSceneRect();
+    }
+}
+
 void SfcScene::updateLinks()
 {
     if (m_updatingLinks) return;   // 自动吸附 setPos 会回抛 geometryChanged
@@ -2111,6 +2135,12 @@ void SfcScene::updateLinks()
         }
     }
     m_updatingLinks = false;
+    if (m_draggingItem) {
+        // 拖动期跳过每帧删建汇流排与 itemsBoundingRect（N1），松手由 setDraggingItem(false)/chartChanged 一次收口
+        m_busesDirty = true;
+        return;
+    }
+    m_busesDirty = false;
     rebuildBuses();
     updateSceneRect();
 }
@@ -5326,12 +5356,27 @@ void SfcEditor::DeleteSelected()
 //
 // In-process buffer (same reasoning as FBD's: a sub-graph would need a MIME
 // convention for QClipboard while in-project paste is the whole use case).
+// N6：进程内跨 POU 共享剪贴板（同一语言族各 SFC 页签共用，支持 POU A 复制 -> POU B 粘贴）
+static SfcChart& SharedSfcClipboard()
+{
+    static SfcChart clip;
+    return clip;
+}
+static QPointF& SharedSfcClipMinPos()
+{
+    static QPointF pt;
+    return pt;
+}
+
 void SfcEditor::CopySelection()
 {
     QPointF minPos;
-    m_clipboard = SfcChart();
-    if (m_scene->CollectSelection(&m_clipboard, &minPos))
-        m_clipMinPos = minPos;
+    SfcChart& clip = SharedSfcClipboard();
+    clip = SfcChart();
+    if (m_scene->CollectSelection(&clip, &minPos))
+        SharedSfcClipMinPos() = minPos;
+    m_clipboard = clip;
+    m_clipMinPos = SharedSfcClipMinPos();
     emit clipboardChanged();
 }
 
@@ -5339,31 +5384,36 @@ void SfcEditor::CutSelection()
 {
     if (m_editLocked) return;   // cut = copy + delete: online keeps copy only
     QPointF minPos;
-    m_clipboard = SfcChart();
-    if (m_scene->CollectSelection(&m_clipboard, &minPos)) {
-        m_clipMinPos = minPos;
+    SfcChart& clip = SharedSfcClipboard();
+    clip = SfcChart();
+    if (m_scene->CollectSelection(&clip, &minPos)) {
+        SharedSfcClipMinPos() = minPos;
         m_scene->DeleteSelected();   // transitions ride along (cascade delete)
     }
+    m_clipboard = clip;
+    m_clipMinPos = SharedSfcClipMinPos();
     emit clipboardChanged();
 }
 
 void SfcEditor::PasteSelection()
 {
     if (m_editLocked) return;
-    if (m_clipboard.steps.empty()) return;
+    const SfcChart& clip = SharedSfcClipboard();
+    if (clip.steps.empty()) return;
     // Drop point: view centre (the clip lands aligned by its top-left corner,
     // same convention as FBD). Pasted items end up selected for follow-up work.
-    QPointF dropAt = m_clipMinPos;
+    QPointF dropAt = SharedSfcClipMinPos();
     if (m_view != nullptr)
         dropAt = m_view->mapToScene(m_view->viewport()->rect().center());
-    m_scene->PasteSubGraph(m_clipboard, dropAt);
+    m_scene->PasteSubGraph(clip, dropAt);
 }
 
 void SfcEditor::PasteSelectionAt(const QPointF& scenePos)
 {
     if (m_editLocked) return;
-    if (m_clipboard.steps.empty()) return;
-    m_scene->PasteSubGraph(m_clipboard, scenePos);
+    const SfcChart& clip = SharedSfcClipboard();
+    if (clip.steps.empty()) return;
+    m_scene->PasteSubGraph(clip, scenePos);
 }
 
-bool SfcEditor::HasClipboard() const { return !m_clipboard.steps.empty(); }
+bool SfcEditor::HasClipboard() const { return !SharedSfcClipboard().steps.empty(); }

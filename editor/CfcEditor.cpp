@@ -3571,31 +3571,45 @@ bool CfcEditor::ConnectPins(long sourcePinId, long destPinId)
     return true;
 }
 
+// N6：进程内跨 POU 共享剪贴板（所有 CFC 页签共用，支持 POU A 复制 -> POU B 粘贴）
+static CfcGraph& SharedCfcClipboard()
+{
+    static CfcGraph clip;
+    return clip;
+}
+
+bool CfcEditor::HasClipboard() const
+{
+    return !SharedCfcClipboard().items.empty();
+}
+
 void CfcEditor::CopySelection()
 {
-    m_clipboard = CfcGraph();
+    CfcGraph& clip = SharedCfcClipboard();
+    clip = CfcGraph();
     std::set<long> sel;
     for (auto* it : m_scene->selectedItems())
         if (auto* e = dynamic_cast<CfcElementItem*>(it)) sel.insert(e->elementId());
-    if (sel.empty()) { emit clipboardChanged(); return; }   // 无选中 = 复制空内容
+    if (sel.empty()) { m_clipboard = clip; emit clipboardChanged(); return; }   // 无选中 = 复制空内容
     const CfcGraph full = m_scene->Graph();
     double minX = 1e18, minY = 1e18;
     for (const auto& e : full.items) {
         if (!sel.count(e.id)) continue;
-        m_clipboard.items.push_back(e);
+        clip.items.push_back(e);
         minX = std::min(minX, e.x);
         minY = std::min(minY, e.y);
     }
     // 归一化到最小角（粘贴落点才可预期；与 FBD/SFC 同法）
-    for (auto& e : m_clipboard.items) { e.x -= minX; e.y -= minY; }
+    for (auto& e : clip.items) { e.x -= minX; e.y -= minY; }
     std::set<long> pins;
-    for (const auto& e : m_clipboard.items) {
+    for (const auto& e : clip.items) {
         for (const auto& p : e.inputs) pins.insert(p.id);
         for (const auto& p : e.outputs) pins.insert(p.id);
     }
     for (const auto& c : full.connections)
         if (pins.count(c.sourcePinId) && pins.count(c.destPinId))
-            m_clipboard.connections.push_back(c);
+            clip.connections.push_back(c);
+    m_clipboard = clip;
     emit clipboardChanged();
 }
 
@@ -3608,10 +3622,11 @@ void CfcEditor::CutSelection()
 
 void CfcEditor::PasteSelection()
 {
-    if (m_editLocked || m_clipboard.items.empty()) return;
+    const CfcGraph& clip = SharedCfcClipboard();
+    if (m_editLocked || clip.items.empty()) return;
     // 落到视图中心：子图已归一化到最小角，把它的包围盒中心对齐到视口中心
     QRectF bb;
-    for (const auto& e : m_clipboard.items) {
+    for (const auto& e : clip.items) {
         const QRectF r(e.x, e.y, std::max(0.0, e.w), std::max(0.0, e.h));
         bb = bb.isNull() ? r : bb.united(r);
     }
@@ -3621,9 +3636,10 @@ void CfcEditor::PasteSelection()
 
 void CfcEditor::PasteSelectionAt(const QPointF& scenePos)
 {
-    if (m_editLocked || m_clipboard.items.empty()) return;
+    const CfcGraph& clip = SharedCfcClipboard();
+    if (m_editLocked || clip.items.empty()) return;
     PushUndoSnapshot();
-    m_scene->PasteSubGraph(m_clipboard, scenePos);
+    m_scene->PasteSubGraph(clip, scenePos);
 }
 
 // 工具箱/右键菜单 id 后缀 -> 元件种类。后缀与 EditorWindow::insertFromToolbox 的

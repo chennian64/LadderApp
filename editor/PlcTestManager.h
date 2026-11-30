@@ -14,6 +14,7 @@
 #include "ladderapp/common/ProjectDoc.hpp"
 
 class QLabel;
+class QProgressBar;
 class QPushButton;
 class QTableWidget;
 
@@ -78,20 +79,29 @@ QString FormatPlcTestInputsText(const QVector<PlcTestAssign>& inputs);
 QVector<PlcTestExpect> ParsePlcTestExpectsText(const QString& text);
 QString FormatPlcTestExpectsText(const QVector<PlcTestExpect>& expects);
 
+// 逐用例进度回调：返回 false 表示请求取消后续用例（已跑结果保留）
+using PlcTestProgressFn =
+    std::function<bool(int done, int total, const PlcTestCaseResult& latest)>;
+
 // 在隔离的 RuntimeEngine 实例中编译并执行整套用例
 PlcTestSuiteReport RunPlcTestSuite(const ladderapp::ProjectDoc& doc,
                                    const QString& includeDir,
-                                   const QVector<PlcTestCase>& cases);
+                                   const QVector<PlcTestCase>& cases,
+                                   const PlcTestProgressFn& onProgress = {});
 
 class PlcTestManagerDialog : public QDialog
 {
     Q_OBJECT
 public:
     using RunnerFn = std::function<PlcTestSuiteReport(const QVector<PlcTestCase>&)>;
+    using ProgressRunnerFn = std::function<PlcTestSuiteReport(
+        const QVector<PlcTestCase>&, const PlcTestProgressFn&)>;
 
     explicit PlcTestManagerDialog(const QVector<PlcTestCase>& initialCases,
                                   RunnerFn runner,
                                   QWidget* parent = nullptr);
+
+    void SetProgressRunner(ProgressRunnerFn runner) { m_progressRunner = std::move(runner); }
 
     const QVector<PlcTestCase>& Cases() const { return m_cases; }
     const PlcTestSuiteReport& LastReport() const { return m_report; }
@@ -110,10 +120,16 @@ private:
     QVector<PlcTestCase> m_cases;
     PlcTestSuiteReport m_report;
     RunnerFn m_runner;
+    ProgressRunnerFn m_progressRunner;
+    bool m_running{false};
+    bool m_cancelRequested{false};
 
     QLabel* m_summary{nullptr};
+    QProgressBar* m_progress{nullptr};
     QTableWidget* m_caseTable{nullptr};
     QTableWidget* m_detailTable{nullptr};
+    QPushButton* m_runAllBtn{nullptr};
+    QPushButton* m_cancelBtn{nullptr};
     QPushButton* m_editBtn{nullptr};
     QPushButton* m_delBtn{nullptr};
 };

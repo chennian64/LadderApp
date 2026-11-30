@@ -523,7 +523,7 @@ public:
     void CutSelection();
     void PasteSelection();                       // 落到视图中心
     void PasteSelectionAt(const QPointF& scenePos);  // 右键菜单指定落点
-    bool HasClipboard() const { return !m_clipboard.items.empty(); }
+    bool HasClipboard() const;
 
     // ---- 在线监视 / 调试（P6，与 FBD 同一条宿主下发口径）----
     void SetLiveValues(const std::map<std::string, std::string>& lowerText);

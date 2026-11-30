@@ -8449,6 +8449,77 @@ int RunSelfTest(const QString& samplePath)
             std::fprintf(stderr, "selftest: 批DF 边沿快路径/FBD目录代次 OK\n");
     }
 
+    // 批 DG：N6 跨 POU 图形剪贴板（CFC / SFC 两套实例互粘）+ N7 单元测试进度回调与取消
+    {
+        const int before = failures;
+        // 1) CFC：POU A 复制 -> POU B 粘贴
+        {
+            CfcEditor cfcA, cfcB;
+            cfcA.LoadFrom(ladderapp::CfcGraph{});
+            cfcB.LoadFrom(ladderapp::CfcGraph{});
+            cfcA.InsertAt(QPointF(80, 80), QStringLiteral("input"));
+            cfcA.SelectAll();
+            cfcA.CopySelection();
+            if (!cfcB.HasClipboard())
+                fail("批DG: CFC POU A 复制后 POU B HasClipboard() 应为 true");
+            cfcB.PasteSelectionAt(QPointF(120, 120));
+            if (cfcB.Graph().items.size() != 1)
+                fail("批DG: CFC 跨 POU 粘贴后 POU B 应有 1 个元件");
+        }
+        // 2) SFC：POU A 复制 -> POU B 粘贴（自动步名去重且保留单初始步）
+        {
+            SfcEditor sfcA, sfcB;
+            ladderapp::SfcChart chA, chB;
+            ladderapp::SfcStep s1;
+            s1.id = "s1"; s1.name = "Init"; s1.initial = true; s1.x = 100; s1.y = 100;
+            chA.steps.push_back(s1);
+            chB.steps.push_back(s1);
+            sfcA.LoadFrom(chA);
+            sfcB.LoadFrom(chB);
+            if (auto* gv = sfcA.findChild<QGraphicsView*>()) {
+                if (gv->scene() != nullptr) {
+                    for (QGraphicsItem* it : gv->scene()->items())
+                        if (it->flags() & QGraphicsItem::ItemIsSelectable) it->setSelected(true);
+                }
+            }
+            sfcA.CopySelection();
+            if (!sfcB.HasClipboard())
+                fail("批DG: SFC POU A 复制后 POU B HasClipboard() 应为 true");
+            sfcB.PasteSelectionAt(QPointF(260, 100));
+            const auto outB = sfcB.Chart();
+            int initCnt = 0;
+            for (const auto& st : outB.steps) if (st.initial) ++initCnt;
+            if (outB.steps.size() != 2 || initCnt != 1)
+                fail("批DG: SFC 跨 POU 粘贴后应为 2 个步且仅 1 个初始步");
+        }
+        // 3) N7：RunPlcTestSuite 进度回调返回 false 时应中止后续用例并保留已完成结果
+        {
+            ladderapp::ProjectDoc doc;
+            ladderapp::PouDoc p;
+            p.name = "Main";
+            p.kind = ladderapp::PouKind::Program;
+            p.language = ladderapp::PouLanguage::St;
+            p.text = "PROGRAM Main\nVAR\n  x : INT := 0;\nEND_VAR\n  x := x + 1;\nEND_PROGRAM\n";
+            doc.pous.push_back(p);
+            QVector<PlcTestCase> cases(3);
+            for (int i = 0; i < 3; ++i) {
+                cases[i].name = QStringLiteral("Case%1").arg(i + 1);
+                cases[i].cycles = 1;
+            }
+            int callbacks = 0;
+            const PlcTestSuiteReport rep = RunPlcTestSuite(
+                doc, QString(), cases,
+                [&callbacks](int done, int, const PlcTestCaseResult&) {
+                    ++callbacks;
+                    return done < 1;  // 跑完第 1 条即取消
+                });
+            if (!rep.compileOk || callbacks != 1 || rep.results.size() != 1)
+                fail("批DG: RunPlcTestSuite 取消后应仅保留第 1 条结果");
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DG 跨POU剪贴板/测试进度取消 OK\n");
+    }
+
     if (failures == 0) {
         std::fprintf(stdout, "SELFTEST OK\n");
         std::fflush(stdout);

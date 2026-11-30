@@ -623,6 +623,8 @@ private:
     friend class SfcTransitionItem;
     QPointF MidpointOf(const SfcTransition& t) const;  // 转换初始位置（端点均值）
     void addLink(const QString& transId);              // 转换下挂一条连线
+    void scheduleUpdateLinks();                        // 拖动期 0ms 合并重排（N1）
+    void setDraggingItem(bool dragging);               // 拖动期延迟汇流排重建，松手一次收口（N1）
     void updateLinks();
     void rebuildBuses();     // 全量重建选择/并行汇流排（由 updateLinks 调用）
     void updateSceneRect();   // 场景矩形跟着内容走（否则新画的图在滚动区外）
@@ -650,6 +652,9 @@ private:
     SfcStepActivateHook m_stepActivate; // 在线置步/复位步出口（宿主注入；空 = 不提供，见 setStepActivateHook）
     ElementStepHook m_elementStep;       // 画布右键「单步到此」出口（宿主注入；空 = 菜单里不出现）
     bool m_updatingLinks{false};        // updateLinks 重入保护
+    bool m_linksFlushScheduled{false};  // geometryChanged -> 0ms 合并调度（N1）
+    bool m_draggingItem{false};         // 拖动期跳过每像素 rebuildBuses/updateSceneRect（N1）
+    bool m_busesDirty{false};           // 拖动期标脏，松手一次重建（N1）
     bool m_locked{false};               // 在线监视/调试态只读（见 SetLocked）
     // 连线按转换分组（并行分支一个转换多条；data(1)=转换 id）
     QMap<QString, QList<SfcLinkItem*>> m_links;

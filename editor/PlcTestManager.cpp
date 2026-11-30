@@ -2,7 +2,9 @@
 
 #include "RuntimeEngine.h"
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -17,6 +19,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QSplitter>
@@ -352,7 +355,8 @@ QString FormatPlcTestExpectsText(const QVector<PlcTestExpect>& expects)
 
 PlcTestSuiteReport RunPlcTestSuite(const ladderapp::ProjectDoc& doc,
                                    const QString& includeDir,
-                                   const QVector<PlcTestCase>& cases)
+                                   const QVector<PlcTestCase>& cases,
+                                   const PlcTestProgressFn& onProgress)
 {
     PlcTestSuiteReport report;
     report.total = cases.size();
@@ -407,14 +411,17 @@ PlcTestSuiteReport RunPlcTestSuite(const ladderapp::ProjectDoc& doc,
 
     const auto& varTypes = engine.VarTypes();
 
+    int caseIdx = 0;
     for (const auto& tc : cases) {
+        ++caseIdx;
         PlcTestCaseResult cr;
         cr.name = tc.name;
         if (!tc.enabled) {
             cr.skipped = true;
             cr.message = QStringLiteral("已禁用");
             ++report.skipped;
-            report.results.push_back(std::move(cr));
+            report.results.push_back(cr);
+            if (onProgress && !onProgress(caseIdx, cases.size(), cr)) break;
             continue;
         }
 
@@ -489,7 +496,8 @@ PlcTestSuiteReport RunPlcTestSuite(const ladderapp::ProjectDoc& doc,
         cr.elapsedMs = static_cast<double>(caseTimer.nsecsElapsed()) / 1e6;
         if (cr.passed) ++report.passed;
         else ++report.failed;
-        report.results.push_back(std::move(cr));
+        report.results.push_back(cr);
+        if (onProgress && !onProgress(caseIdx, cases.size(), cr)) break;
     }
 
     report.totalMs = static_cast<double>(suiteTimer.nsecsElapsed()) / 1e6;
@@ -509,8 +517,11 @@ PlcTestManagerDialog::PlcTestManagerDialog(const QVector<PlcTestCase>& initialCa
     auto* root = new QVBoxLayout(this);
 
     auto* topBar = new QHBoxLayout;
-    auto* runAllBtn = new QPushButton(tr("运行全部"), this);
-    runAllBtn->setObjectName(QStringLiteral("plcTestRunAllBtn"));
+    m_runAllBtn = new QPushButton(tr("运行全部"), this);
+    m_runAllBtn->setObjectName(QStringLiteral("plcTestRunAllBtn"));
+    m_cancelBtn = new QPushButton(tr("取消运行"), this);
+    m_cancelBtn->setObjectName(QStringLiteral("plcTestCancelBtn"));
+    m_cancelBtn->setVisible(false);
     auto* addBtn = new QPushButton(tr("新增用例…"), this);
     addBtn->setObjectName(QStringLiteral("plcTestAddBtn"));
     m_editBtn = new QPushButton(tr("编辑用例…"), this);
@@ -522,7 +533,8 @@ PlcTestManagerDialog::PlcTestManagerDialog(const QVector<PlcTestCase>& initialCa
     auto* exportBtn = new QPushButton(tr("导出 JSON…"), this);
     exportBtn->setObjectName(QStringLiteral("plcTestExportBtn"));
 
-    topBar->addWidget(runAllBtn);
+    topBar->addWidget(m_runAllBtn);
+    topBar->addWidget(m_cancelBtn);
     topBar->addWidget(addBtn);
     topBar->addWidget(m_editBtn);
     topBar->addWidget(m_delBtn);
@@ -534,6 +546,12 @@ PlcTestManagerDialog::PlcTestManagerDialog(const QVector<PlcTestCase>& initialCa
     m_summary = new QLabel(this);
     m_summary->setObjectName(QStringLiteral("plcTestSummary"));
     root->addWidget(m_summary);
+
+    m_progress = new QProgressBar(this);
+    m_progress->setObjectName(QStringLiteral("plcTestProgress"));
+    m_progress->setTextVisible(true);
+    m_progress->setVisible(false);
+    root->addWidget(m_progress);
 
     auto* split = new QSplitter(Qt::Vertical, this);
 
@@ -564,7 +582,12 @@ PlcTestManagerDialog::PlcTestManagerDialog(const QVector<PlcTestCase>& initialCa
     connect(closeBtns, &QDialogButtonBox::rejected, this, &QDialog::accept);
     root->addWidget(closeBtns);
 
-    connect(runAllBtn, &QPushButton::clicked, this, &PlcTestManagerDialog::runAll);
+    connect(m_runAllBtn, &QPushButton::clicked, this, &PlcTestManagerDialog::runAll);
+    connect(m_cancelBtn, &QPushButton::clicked, this, [this] {
+        m_cancelRequested = true;
+        if (m_cancelBtn) m_cancelBtn->setEnabled(false);
+        if (m_summary) m_summary->setText(tr("正在取消测试运行…"));
+    });
     connect(addBtn, &QPushButton::clicked, this, &PlcTestManagerDialog::addCase);
     connect(m_editBtn, &QPushButton::clicked, this, &PlcTestManagerDialog::editCase);
     connect(m_delBtn, &QPushButton::clicked, this, &PlcTestManagerDialog::removeCase);
@@ -680,10 +703,64 @@ void PlcTestManagerDialog::updateSummary()
 
 void PlcTestManagerDialog::runAll()
 {
-    if (!m_runner) return;
-    m_report = m_runner(m_cases);
+    if (m_running || (!m_progressRunner && !m_runner)) return;
+    m_running = true;
+    m_cancelRequested = false;
+    m_report = PlcTestSuiteReport{};
+    m_report.total = m_cases.size();
+    if (m_runAllBtn) m_runAllBtn->setEnabled(false);
+    if (m_cancelBtn) {
+        m_cancelBtn->setVisible(true);
+        m_cancelBtn->setEnabled(true);
+    }
+    if (m_progress) {
+        m_progress->setRange(0, std::max(1, static_cast<int>(m_cases.size())));
+        m_progress->setValue(0);
+        m_progress->setVisible(true);
+    }
+    if (m_summary) m_summary->setText(tr("正在编译并运行测试套件（0 / %1）…").arg(m_cases.size()));
+    QCoreApplication::processEvents();
+
+    const bool hasApp = QApplication::instance() != nullptr;
+    if (hasApp) QApplication::setOverrideCursor(Qt::WaitCursor);
+    auto restoreGuard = [&]() {
+        if (hasApp) QApplication::restoreOverrideCursor();
+        m_running = false;
+        if (m_runAllBtn) m_runAllBtn->setEnabled(true);
+        if (m_cancelBtn) m_cancelBtn->setVisible(false);
+        if (m_progress) m_progress->setVisible(false);
+    };
+
+    if (m_progressRunner) {
+        m_report = m_progressRunner(
+            m_cases, [this](int done, int total, const PlcTestCaseResult& latest) -> bool {
+                m_report.results.push_back(latest);
+                if (m_progress) m_progress->setValue(done);
+                if (m_summary) {
+                    m_summary->setText(tr("正在运行：%1 / %2（%3）")
+                                           .arg(done)
+                                           .arg(total)
+                                           .arg(latest.name));
+                }
+                rebuildCaseTable();
+                QCoreApplication::processEvents();
+                return !m_cancelRequested;
+            });
+    } else {
+        m_report = m_runner(m_cases);
+    }
+    restoreGuard();
     rebuildCaseTable();
-    updateSummary();
+    if (m_cancelRequested && m_report.results.size() < m_cases.size()) {
+        m_summary->setText(tr("已取消：已完成 %1 / %2 个用例（%3 通过 / %4 失败 / %5 跳过）")
+                               .arg(m_report.results.size())
+                               .arg(m_cases.size())
+                               .arg(m_report.passed)
+                               .arg(m_report.failed)
+                               .arg(m_report.skipped));
+    } else {
+        updateSummary();
+    }
 }
 
 void PlcTestManagerDialog::addCase()

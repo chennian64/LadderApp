@@ -4640,6 +4640,11 @@ void EditorWindow::openPlcTestManager()
         return RunPlcTestSuite(m_doc, incDir, cases);
     };
     PlcTestManagerDialog dlg(m_plcTestCases, runner, this);
+    dlg.SetProgressRunner([this, incDir](const QVector<PlcTestCase>& cases,
+                                         const PlcTestProgressFn& onProgress) -> PlcTestSuiteReport {
+        syncEditorsToDoc();
+        return RunPlcTestSuite(m_doc, incDir, cases, onProgress);
+    });
     dlg.exec();
     m_plcTestCases = dlg.Cases();
 }
@@ -11923,6 +11928,20 @@ bool CompilePouIrBodiesFor(const ladderapp::ProjectDoc& doc, const std::string& 
 //-----------------------------------------------------------------------------
 void EditorWindow::checkSyntax()
 {
+    // N7：同步全工程编译提供忙态光标与状态栏反馈（RAII 保证所有早退路径恢复）
+    struct WaitCursorGuard {
+        bool active{false};
+        WaitCursorGuard() {
+            if (QApplication::instance() != nullptr) {
+                QApplication::setOverrideCursor(Qt::WaitCursor);
+                active = true;
+            }
+        }
+        ~WaitCursorGuard() {
+            if (active) QApplication::restoreOverrideCursor();
+        }
+    } waitGuard;
+    if (statusBar() != nullptr) statusBar()->showMessage(tr("正在检查全工程语法…"));
     syncEditorsToDoc();
     m_msgs->Clear();
     int errCount = 0;
@@ -13794,6 +13813,19 @@ void EditorWindow::onBreakpointsEdited()
 void EditorWindow::startDebug()
 {
     if (m_dbg->Active()) return;
+    struct WaitCursorGuard {
+        bool active{false};
+        WaitCursorGuard() {
+            if (QApplication::instance() != nullptr) {
+                QApplication::setOverrideCursor(Qt::WaitCursor);
+                active = true;
+            }
+        }
+        ~WaitCursorGuard() {
+            if (active) QApplication::restoreOverrideCursor();
+        }
+    } waitGuard;
+    if (statusBar() != nullptr) statusBar()->showMessage(tr("正在编译并启动仿真调试…"));
     syncEditorsToDoc();
     // 批BR：LD 段现在取自存盘产物（与设备同源），所以本机会话启动前先把梯形图 IR
     // 重编一遍 —— 等价于 CODESYS 的"调试前先生成"。少了这一步，画布上刚改过的梯级

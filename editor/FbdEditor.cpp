@@ -3147,13 +3147,28 @@ void FbdScene::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
 // QClipboard 还得序列化/反序列化 + MIME 约定，而工程内"从一页粘到另一页"已
 // 是全部用法（跨应用粘贴 FBD 图元没有对应的对端格式）。想跨应用就用工程的
 // 导入/导出，那条路本来就带着 FBD JSON。
+// N6：进程内跨 POU 共享剪贴板（所有 FBD 页签共用，支持 POU A 复制 -> POU B 粘贴）
+static FbdGraph& SharedFbdClipboard()
+{
+    static FbdGraph clip;
+    return clip;
+}
+static QPointF& SharedFbdClipMinPos()
+{
+    static QPointF pt;
+    return pt;
+}
+
 void FbdEditor::CopySelection()
 {
     QPointF minPos;
-    m_clipboard.nodes.clear();
-    m_clipboard.edges.clear();
-    if (m_scene->CollectSelection(&m_clipboard, &minPos))
-        m_clipMinPos = minPos;
+    FbdGraph& clip = SharedFbdClipboard();
+    clip.nodes.clear();
+    clip.edges.clear();
+    if (m_scene->CollectSelection(&clip, &minPos))
+        SharedFbdClipMinPos() = minPos;
+    m_clipboard = clip;
+    m_clipMinPos = SharedFbdClipMinPos();
     emit clipboardChanged();
 }
 
@@ -3161,36 +3176,41 @@ void FbdEditor::CutSelection()
 {
     if (m_editLocked) return;   // 剪切=复制+删除，在线态只留复制
     QPointF minPos;
-    m_clipboard.nodes.clear();
-    m_clipboard.edges.clear();
-    if (m_scene->CollectSelection(&m_clipboard, &minPos)) {
-        m_clipMinPos = minPos;
+    FbdGraph& clip = SharedFbdClipboard();
+    clip.nodes.clear();
+    clip.edges.clear();
+    if (m_scene->CollectSelection(&clip, &minPos)) {
+        SharedFbdClipMinPos() = minPos;
         // 连线随之级联删除（DeleteSelected 内部处理），节点也一并删掉
         m_scene->DeleteSelected();
     }
+    m_clipboard = clip;
+    m_clipMinPos = SharedFbdClipMinPos();
     emit clipboardChanged();
 }
 
 void FbdEditor::PasteSelection()
 {
     if (m_editLocked) return;
-    if (m_clipboard.nodes.empty()) return;
+    const FbdGraph& clip = SharedFbdClipboard();
+    if (clip.nodes.empty()) return;
     // 落点：视图中心。粘贴出来的内容全部选中（PasteSubGraph 内部做），
     // 可以接着拖动或再复制一次。
-    QPointF dropAt = m_clipMinPos;
+    QPointF dropAt = SharedFbdClipMinPos();
     if (m_view != nullptr)
         dropAt = m_view->mapToScene(m_view->viewport()->rect().center());
-    m_scene->PasteSubGraph(m_clipboard, dropAt);
+    m_scene->PasteSubGraph(clip, dropAt);
 }
 
 void FbdEditor::PasteSelectionAt(const QPointF& scenePos)
 {
     if (m_editLocked) return;
-    if (m_clipboard.nodes.empty()) return;
-    m_scene->PasteSubGraph(m_clipboard, scenePos);
+    const FbdGraph& clip = SharedFbdClipboard();
+    if (clip.nodes.empty()) return;
+    m_scene->PasteSubGraph(clip, scenePos);
 }
 
-bool FbdEditor::HasClipboard() const { return !m_clipboard.nodes.empty(); }
+bool FbdEditor::HasClipboard() const { return !SharedFbdClipboard().nodes.empty(); }
 
 // ======================= 画布页快捷键（主窗口转发） =======================
 //
