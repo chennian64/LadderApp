@@ -63,6 +63,7 @@ add_executable(ladderEditor WIN32
     CrossRef.cpp          # 交叉引用表面板（过滤 + 引用清单 + 跳转请求）
     CrossRefIndex.cpp     # 交叉引用索引（纯数据层，crossref_test 也在控制台里跑它）
     StaticAnalysis.cpp    # 静态分析与代码度量（SA001-SA006 + 度量报告对话框）
+    PlcTestManager.cpp    # 产品内 PLC 单元测试管理器（对齐 §4.4）
     DiffCore.cpp          # generic 4-state diff core (LCS alignment + Same/Added/Deleted/Changed + navigation)
     DiffJson.cpp          # shared JSON normalisation for the diff adapters (drop x/y, comments, whitespace)
     LdDiff.cpp            # LD rung-level diff adapter (project JSON -> normalized per-rung keys + labels)

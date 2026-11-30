@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "ladderapp/common/ProjectDoc.hpp"
+#include "PlcTestManager.h"
 #include "Theme.h"    // ladderapp::Theme（applyTheme 的参数）
 #include "VarScope.h"   // m_scope 是按值成员，需要完整类型（不能只前置声明）
 #include "export.h"     // LD_OPER_HINT_*（图形语言就地校验的槽类型提示，B-2）
@@ -454,6 +455,7 @@ private:
     void showResourceUsage();                        // 设备树"资源使用表" -> 资源页签
     void openCrossRef(const QString& focusName = QString());  // 工程菜单"交叉引用表…"
     void openStaticAnalysis();                                // 工程菜单"静态分析与代码度量…"
+    void openPlcTestManager();                                // 工程菜单"PLC 单元测试管理器…"
 
     // ---- 编辑菜单（作用于当前页签编辑器：文本走内建命令，LD 走 MainControl）----
     void editUndo();
@@ -1003,6 +1005,7 @@ private:
 
     ladderapp::ProjectDoc m_doc;
     QString m_filePath;
+    QVector<PlcTestCase> m_plcTestCases;
     bool m_dirty{false};
     bool m_ladderReleased{false};
     struct LdPollSnapshot {

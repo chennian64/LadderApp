@@ -91,6 +91,7 @@
 #include "VisualizationDialog.h"
 #include "CrossRef.h"
 #include "StaticAnalysis.h"
+#include "PlcTestManager.h"
 #include "EditorSettings.h"
 #include "AppLanguage.h"   // UI language (Options > General: preference persisted, restart-to-apply hint)
 #include "NetworkConfigDialog.h"
@@ -2006,6 +2007,8 @@ EditorWindow::EditorWindow()
                 "crossref");
     SetMenuIcon(pouMenu->addAction(tr("静态分析与代码度量…"), this, &EditorWindow::openStaticAnalysis),
                 "diag");
+    SetMenuIcon(pouMenu->addAction(tr("PLC 单元测试管理器…"), this, &EditorWindow::openPlcTestManager),
+                "run");
     SetMenuIcon(pouMenu->addAction(tr("配置（CONFIGURATION）…"), this, &EditorWindow::openConfig),
                 "config");
 
@@ -4551,6 +4554,21 @@ void EditorWindow::openStaticAnalysis()
         openPouTab(pou);
     });
     dlg.exec();
+}
+
+void EditorWindow::openPlcTestManager()
+{
+    syncEditorsToDoc();
+    const QString incDir = m_filePath.isEmpty()
+                               ? QString()
+                               : QFileInfo(m_filePath).absolutePath();
+    auto runner = [this, incDir](const QVector<PlcTestCase>& cases) -> PlcTestSuiteReport {
+        syncEditorsToDoc();
+        return RunPlcTestSuite(m_doc, incDir, cases);
+    };
+    PlcTestManagerDialog dlg(m_plcTestCases, runner, this);
+    dlg.exec();
+    m_plcTestCases = dlg.Cases();
 }
 
 void EditorWindow::openCrossRef(const QString& focusName)

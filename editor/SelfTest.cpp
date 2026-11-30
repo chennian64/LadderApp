@@ -1,5 +1,6 @@
 #include "SelfTest.h"
 #include "StaticAnalysis.h"
+#include "PlcTestManager.h"
 
 #include <QAbstractItemView>
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
@@ -7883,6 +7884,88 @@ int RunSelfTest(const QString& samplePath)
         }
         if (failures == before)
             std::fprintf(stderr, "selftest: P1-1/P1-3b 状态栏坐标缩放与宿主悬停提示 OK\n");
+    }
+
+    // 批 CU：产品内 PLC 单元测试管理器（RunPlcTestSuite + JSON 往返 + 对话框 UI）
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc tdoc;
+        tdoc.pous.clear();
+        decltype(tdoc.pous)::value_type mainPou;
+        mainPou.name = "Main";
+        mainPou.kind = ladderapp::PouKind::Program;
+        mainPou.language = ladderapp::PouLanguage::St;
+        mainPou.text =
+            "PROGRAM Main\n"
+            "VAR\n"
+            "    a : INT;\n"
+            "    b : INT;\n"
+            "    sum : INT;\n"
+            "    flag : BOOL;\n"
+            "END_VAR\n"
+            "sum := a + b;\n"
+            "flag := (sum > 10);\n"
+            "END_PROGRAM\n";
+        tdoc.pous.push_back(mainPou);
+
+        PlcTestCase tcPass;
+        tcPass.name = QStringLiteral("Add_Pass");
+        tcPass.cycles = 1;
+        tcPass.inputs = ParsePlcTestInputsText(QStringLiteral("a = 7\nb = 5"));
+        tcPass.expects = ParsePlcTestExpectsText(QStringLiteral("sum == 12\nflag == TRUE"));
+
+        PlcTestCase tcFail;
+        tcFail.name = QStringLiteral("Add_Fail");
+        tcFail.cycles = 1;
+        tcFail.inputs = ParsePlcTestInputsText(QStringLiteral("a = 2\nb = 3"));
+        tcFail.expects = ParsePlcTestExpectsText(QStringLiteral("sum == 99"));
+
+        PlcTestCase tcSkip;
+        tcSkip.name = QStringLiteral("Add_Skip");
+        tcSkip.enabled = false;
+        tcSkip.cycles = 1;
+
+        QVector<PlcTestCase> suite{tcPass, tcFail, tcSkip};
+        QVector<PlcTestCase> roundTrip;
+        QString jerr;
+        if (!PlcTestSuiteFromJson(PlcTestSuiteToJson(suite), roundTrip, &jerr) ||
+            roundTrip.size() != 3 || roundTrip[0].inputs.size() != 2 ||
+            roundTrip[0].expects.size() != 2 || roundTrip[2].enabled) {
+            fail("批CU: PlcTestSuite JSON 往返失败: " + jerr.toStdString());
+        }
+
+        const PlcTestSuiteReport rep = RunPlcTestSuite(tdoc, QString(), roundTrip);
+        if (!rep.compileOk || rep.total != 3 || rep.passed != 1 ||
+            rep.failed != 1 || rep.skipped != 1) {
+            fail("批CU: RunPlcTestSuite 汇总结果不符: " + rep.compileError.toStdString());
+        } else if (rep.results.size() != 3 || !rep.results[0].passed ||
+                   rep.results[1].passed || !rep.results[2].skipped ||
+                   rep.results[0].assertions.size() != 2 ||
+                   rep.results[0].assertions[0].actual != QStringLiteral("12")) {
+            fail("批CU: RunPlcTestSuite 用例明细或断言实际值不正确");
+        }
+
+        PlcTestManagerDialog dlg(
+            roundTrip,
+            [&tdoc](const QVector<PlcTestCase>& cs) {
+                return RunPlcTestSuite(tdoc, QString(), cs);
+            });
+        auto* runBtn = dlg.findChild<QPushButton*>(QStringLiteral("plcTestRunAllBtn"));
+        auto* sumLbl = dlg.findChild<QLabel*>(QStringLiteral("plcTestSummary"));
+        auto* tbl = dlg.findChild<QTableWidget*>(QStringLiteral("plcTestCaseTable"));
+        if (runBtn == nullptr || sumLbl == nullptr || tbl == nullptr) {
+            fail("批CU: PlcTestManagerDialog 缺少核心控件");
+        } else {
+            runBtn->click();
+            if (!sumLbl->text().contains(QStringLiteral("1 通过")) ||
+                !sumLbl->text().contains(QStringLiteral("1 失败")) ||
+                !sumLbl->text().contains(QStringLiteral("1 跳过")) ||
+                tbl->rowCount() != 3) {
+                fail("批CU: 点击运行全部后界面汇总未刷新: " + sumLbl->text().toStdString());
+            }
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批CU PLC 单元测试管理器 OK\n");
     }
 
     if (failures == 0) {
