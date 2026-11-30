@@ -9390,16 +9390,32 @@ void DrawWidget::MonitorRepaint(const std::set<BOOL *> &powDirty, bool varDirty)
         // 每 25ms 一次，代价直接体现为掉帧）。
         QRegion dirty;
         if(cir != nullptr) {
-            auto &dm = cir->GetDisplayMatrix();
-            for(int i = 0; i < DISPLAY_MATRIX_X_SIZE; i++) {
-                for(int j = 0; j < DISPLAY_MATRIX_Y_SIZE; j++) {
-                    ElemLeaf *m = dm[i][j];
-                    if(m == nullptr || powDirty.count(&m->poweredAfter) == 0)
-                        continue;
+            // R2：仅在电路或内容版本变化时重建 poweredAfter -> (i,j) 倒排索引，
+            // 25ms 仿真热路径按 O(|powDirty|) 直查，消除 32x512 全矩阵扫描。
+            const quint64 editGen = static_cast<quint64>(cir->EditGen());
+            if(m_powIndexCir != cir || m_powIndexEditGen != editGen ||
+               m_powIndexContentVer != m_contentVersion) {
+                m_powCellIndex.clear();
+                auto &dm = cir->GetDisplayMatrix();
+                for(int i = 0; i < DISPLAY_MATRIX_X_SIZE; i++) {
+                    for(int j = 0; j < DISPLAY_MATRIX_Y_SIZE; j++) {
+                        ElemLeaf *m = dm[i][j];
+                        if(m != nullptr)
+                            m_powCellIndex[&m->poweredAfter].emplace_back(i, j);
+                    }
+                }
+                m_powIndexCir = cir;
+                m_powIndexEditGen = editGen;
+                m_powIndexContentVer = m_contentVersion;
+            }
+            const int padX = qRound(1.5*POS_WIDTH*FONT_WIDTH);
+            for(const BOOL *ptr : powDirty) {
+                const auto it = m_powCellIndex.find(ptr);
+                if(it == m_powCellIndex.end()) continue;
+                for(const auto &ij : it->second) {
                     // 跨格线段、母线引入段、框外实参/值方块：横竖各让出一段
-                    dirty += QRegion(CellRectPx(i, j).adjusted(
-                        -qRound(1.5*POS_WIDTH*FONT_WIDTH), -FONT_HEIGHT,
-                        qRound(1.5*POS_WIDTH*FONT_WIDTH), FONT_HEIGHT));
+                    dirty += QRegion(CellRectPx(ij.first, ij.second).adjusted(
+                        -padX, -FONT_HEIGHT, padX, FONT_HEIGHT));
                 }
             }
         }

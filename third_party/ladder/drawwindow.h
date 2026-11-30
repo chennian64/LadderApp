@@ -17,6 +17,9 @@
 #include <QString>
 #include <QVector>
 #include <set>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 #include <vector>
 #include <utility>
 #include "ldcell.h"
@@ -61,6 +64,11 @@ private:
     QRect   m_bufRect;              // 缓冲覆盖的像素区（widget 坐标）
     QRegion m_bufValid;             // 缓冲内已绘制且仍然有效的区域
     quint64 m_contentVersion{1};    // 内容版本：编辑/仿真刷新一次 +1
+    // R2：poweredAfter 槽指针 -> 画布格坐标倒排索引，仅在电路/内容版本变更时重建
+    std::unordered_map<const BOOL*, std::vector<std::pair<int, int>>> m_powCellIndex;
+    const void* m_powIndexCir{nullptr};
+    quint64 m_powIndexEditGen{0};
+    quint64 m_powIndexContentVer{0};
     quint64 m_bufVersion{0};        // 缓冲内容对应的版本
     bool    m_matrixValid{false};   // 显示矩阵是否已按当前内容整幅重建
     // 缓冲余量：滚动/悬停落在余量内时无需重绘，直接位块搬移
