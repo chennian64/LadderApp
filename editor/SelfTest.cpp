@@ -8520,6 +8520,86 @@ int RunSelfTest(const QString& samplePath)
             std::fprintf(stderr, "selftest: 批DG 跨POU剪贴板/测试进度取消 OK\n");
     }
 
+    // 批 DH：报警 DisplayOptions 位图字段 + 通知动作 call 形态 + 任务 autoStart 与 0..31 优先级校验
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc doc;
+        ladderapp::TaskConfig tk;
+        tk.name = "ManualTask";
+        tk.priority = 31;
+        tk.autoStart = false;
+        doc.tasks.push_back(tk);
+
+        ladderapp::AlarmClassDef cls;
+        cls.name = "Crit";
+        cls.priority = 10;
+        ladderapp::AlarmDisplayOption opt;
+        opt.state = "active";
+        opt.fgColor = "#FFFFFF";
+        opt.bgColor = "#C0392B";
+        opt.bitmap = "alarm_crit.png";
+        opt.transparent = true;
+        opt.transparentColor = "#FF00FF";
+        cls.displayOptions.push_back(opt);
+
+        ladderapp::AlarmNotificationAction act;
+        act.type = "call";
+        act.target = "fbAlarmHandler";
+        act.value = "code=1";
+        act.transitions = {"raised"};
+        cls.notificationActions.push_back(act);
+        doc.alarms.classes.push_back(cls);
+
+        const auto j = doc.ToJson();
+        ladderapp::ProjectDoc loaded;
+        std::string err;
+        if (!ladderapp::ProjectDoc::FromJson(j, loaded, err)) {
+            fail("批DH: 合法工程 JSON 往返失败: " + err);
+        } else {
+            if (loaded.tasks.size() != 1 || loaded.tasks[0].autoStart != false ||
+                loaded.tasks[0].priority != 31)
+                fail("批DH: TaskConfig autoStart/priority 往返不一致");
+            if (loaded.alarms.classes.size() != 1 ||
+                loaded.alarms.classes[0].displayOptions.size() != 1) {
+                fail("批DH: AlarmDisplayOption 未保留");
+            } else {
+                const auto& d = loaded.alarms.classes[0].displayOptions[0];
+                if (d.bitmap != "alarm_crit.png" || !d.transparent ||
+                    d.transparentColor != "#FF00FF")
+                    fail("批DH: AlarmDisplayOption 位图/透明色字段往返不一致");
+            }
+            if (loaded.alarms.classes.size() != 1 ||
+                loaded.alarms.classes[0].notificationActions.size() != 1 ||
+                loaded.alarms.classes[0].notificationActions[0].type != "call" ||
+                loaded.alarms.classes[0].notificationActions[0].target != "fbAlarmHandler")
+                fail("批DH: AlarmNotificationAction call 形态往返不一致");
+        }
+
+        // 越界任务优先级必须被读盘校验拒绝
+        auto badHigh = j;
+        badHigh["tasks"][0]["priority"] = 32;
+        ladderapp::ProjectDoc dummy;
+        std::string badErr;
+        if (ladderapp::ProjectDoc::FromJson(badHigh, dummy, badErr))
+            fail("批DH: priority=32 应被读盘校验拒绝");
+
+        auto badLow = j;
+        badLow["tasks"][0]["priority"] = -1;
+        badErr.clear();
+        if (ladderapp::ProjectDoc::FromJson(badLow, dummy, badErr))
+            fail("批DH: priority=-1 应被读盘校验拒绝");
+
+        // execute 通知动作仍应被拒绝
+        auto badExec = j;
+        badExec["alarmClasses"][0]["notificationActions"][0]["type"] = "execute";
+        badErr.clear();
+        if (ladderapp::ProjectDoc::FromJson(badExec, dummy, badErr))
+            fail("批DH: notificationActions type=execute 仍应被拒绝");
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DH 报警位图/call动作/任务autoStart与优先级校验 OK\n");
+    }
+
     if (failures == 0) {
         std::fprintf(stdout, "SELFTEST OK\n");
         std::fflush(stdout);

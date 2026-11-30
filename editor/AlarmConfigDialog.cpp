@@ -1673,6 +1673,9 @@ void AlarmConfigDialog::editClassNotificationActions()
         auto* typeBox = new QComboBox(tbl);
         typeBox->addItem(QStringLiteral("variable"), QStringLiteral("variable"));
         typeBox->addItem(QStringLiteral("message"), QStringLiteral("message"));
+        typeBox->addItem(QStringLiteral("call"), QStringLiteral("call"));
+        typeBox->setToolTip(QStringLiteral(
+            "variable: 写变量；message: 记录消息日志；call: 触发回调目标/FB 实例（目标填实例或标志名，值可填附加参数）"));
         const int ti = typeBox->findData(QString::fromStdString(na.type).toLower());
         typeBox->setCurrentIndex(ti >= 0 ? ti : 0);
         tbl->setCellWidget(r, 0, typeBox);

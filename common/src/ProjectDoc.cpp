@@ -1012,6 +1012,11 @@ bool LoadTasks(const nlohmann::json& arr, std::vector<TaskConfig>& out,
         if (!ReadString(e, "name", "MainTask", t.name, p, err)) return false;
         if (!ReadInt(e, "intervalUs", 0, t.intervalUs, p, err)) return false;
         if (!ReadInt(e, "priority", 0, t.priority, p, err)) return false;
+        if (t.priority < 0 || t.priority > 31) {
+            err = p + ".priority: 任务优先级必须在 0..31 之间（当前 " +
+                  std::to_string(t.priority) + "）";
+            return false;
+        }
         if (!ReadInt(e, "watchdogUs", 0, t.watchdogUs, p, err)) return false;
         // 任务类型：新字段 type 优先；旧工程只有 single（true = 外部事件任务）。
         // 未知类型名**点名报错**，不落默认 —— 读成 Cyclic 会让一个事件任务
@@ -1038,6 +1043,12 @@ bool LoadTasks(const nlohmann::json& arr, std::vector<TaskConfig>& out,
                 err = p + ".watchdogEnable: must be bool"; return false;
             }
             t.watchdogEnable = e.at("watchdogEnable").get<bool>();
+        }
+        if (e.contains("autoStart")) {
+            if (!e.at("autoStart").is_boolean()) {
+                err = p + ".autoStart: must be bool"; return false;
+            }
+            t.autoStart = e.at("autoStart").get<bool>();
         }
         if (!ReadInt(e, "watchdogSensitivity", 1, t.watchdogSensitivity, p, err))
             return false;
@@ -2311,6 +2322,7 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
         if (!t.eventVar.empty()) tj["eventVar"] = t.eventVar;
         if (!t.watchdogEnable) tj["watchdogEnable"] = false;
         if (t.watchdogSensitivity != 1) tj["watchdogSensitivity"] = t.watchdogSensitivity;
+        if (!t.autoStart) tj["autoStart"] = false;
         tj["pous"] = t.pous;
         tasksArr.push_back(std::move(tj));
     }
@@ -2412,6 +2424,9 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                         if (d.fontSize > 0) dj["fontSize"] = d.fontSize;
                         if (d.bold) dj["bold"] = true;
                         if (d.italic) dj["italic"] = true;
+                        if (!d.bitmap.empty()) dj["bitmap"] = d.bitmap;
+                        if (d.transparent) dj["transparent"] = true;
+                        if (!d.transparentColor.empty()) dj["transparentColor"] = d.transparentColor;
                         darr.push_back(std::move(dj));
                     }
                     cj["displayOptions"] = std::move(darr);
@@ -3223,7 +3238,7 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
         for (size_t ni = 0; ni < classes[i].notificationActions.size(); ++ni) {
             const auto& na = classes[i].notificationActions[ni];
             const std::string tp = LowerAscii(TrimAscii(na.type));
-            if (tp != "variable" && tp != "message" && tp != "execute") {
+            if (tp != "variable" && tp != "message" && tp != "call" && tp != "execute") {
                 err = "报警类「" + cname + "」第 " + std::to_string(ni + 1) +
                       " 条通知动作的类型「" + na.type + "」无效";
                 return false;
@@ -3232,7 +3247,7 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
             // 放进来只会在现场变成一条不会执行的配置。宁可装载期点名拒绝。
             if (tp == "execute") {
                 err = "报警类「" + cname + "」第 " + std::to_string(ni + 1) +
-                      " 条通知动作的类型「execute」尚未实现（当前只支持 variable/message）";
+                      " 条通知动作的类型「execute」尚未实现（当前只支持 variable/message/call）";
                 return false;
             }
             if (TrimAscii(na.target).empty()) {
@@ -5502,6 +5517,9 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     if (!ReadInt(darr[di], "fontSize", 0, d.fontSize, dp, err)) return false;
                     ReadOptBool(darr[di], "bold", d.bold);
                     ReadOptBool(darr[di], "italic", d.italic);
+                    ReadOptStr(darr[di], "bitmap", d.bitmap);
+                    ReadOptBool(darr[di], "transparent", d.transparent);
+                    ReadOptStr(darr[di], "transparentColor", d.transparentColor);
                     c.displayOptions.push_back(std::move(d));
                 }
             }

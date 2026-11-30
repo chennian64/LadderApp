@@ -220,6 +220,8 @@ struct TaskConfig {
     // 看门狗灵敏度：连续超时多少次才真正转入 ERROR（1 = 第一次就转）。
     // 对侧的 Sensitivity 语义未反编译取证，这里取"连续超时次数"这个能说清的读法。
     int watchdogSensitivity = 1;
+    // 启动时自动运行（默认 true；false = 冷启动/装载后处于停止态，需 t.START() 或操作员启动）。
+    bool autoStart = true;
 
     bool IsExternalEvent() const { return type == TaskType::ExternalEvent; }
 };
@@ -880,20 +882,23 @@ bool AlarmAckMethodFromName(const std::string& s, AlarmAckMethod& out);
 
 // Per-state display styling on an alarm class (CODESYS DisplayOptions).
 struct AlarmDisplayOption {
-    std::string state;       // "normal" / "active" / "waiting" / "acknowledged"
-    std::string fgColor;     // "#RRGGBB" or empty
-    std::string bgColor;     // "#RRGGBB" or empty
-    std::string fontName;    // optional font family
-    int fontSize = 0;        // 0 = inherit
+    std::string state;            // "normal" / "active" / "waiting" / "acknowledged"
+    std::string fgColor;          // "#RRGGBB" or empty
+    std::string bgColor;          // "#RRGGBB" or empty
+    std::string fontName;         // optional font family
+    int fontSize = 0;             // 0 = inherit
     bool bold = false;
     bool italic = false;
+    std::string bitmap;           // optional icon / bitmap resource id or path
+    bool transparent = false;     // enable bitmap transparency key
+    std::string transparentColor; // "#RRGGBB" transparency key when transparent=true
 };
 
 // Class-level notification action triggered on selected state transitions (CODESYS NotificationActions).
 struct AlarmNotificationAction {
-    std::string type;                    // "variable" / "message"（"execute" 尚未实现，装载期拒绝）
-    std::string target;                  // variable name / message text / command
-    std::string value;                   // RHS value for "variable" action (e.g. "1")
+    std::string type;                    // "variable" / "message" / "call"（"execute" 尚未实现，装载期拒绝）
+    std::string target;                  // variable name / message text / FB instance or callback target
+    std::string value;                   // RHS value for "variable" action or optional args for "call"
     std::vector<std::string> transitions; // subset of {"raised", "cleared", "ack", "autoack"}
     std::string deactivation;            // optional IEC boolean expression gating this action
 };

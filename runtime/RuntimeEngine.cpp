@@ -1052,6 +1052,7 @@ void RuntimeEngine::BuildSchedule(const std::vector<std::string>& segmentPous) {
         st.eventVar = tc.eventVar;
         st.watchdogEnable = tc.watchdogEnable;
         st.watchdogSensitivity = tc.watchdogSensitivity > 0 ? tc.watchdogSensitivity : 1;
+        st.stopped = !tc.autoStart;
         // 事件任务没有触发变量 = 永远不激活。装载期已经在 LoadTasks 拦过一次，
         // 但 CONFIGURATION 派生的任务不走那条路，这里补一道（点名，不静默跳过）。
         if (st.type == ladderapp::TaskType::Event && st.eventVar.empty()) {
@@ -4828,6 +4829,15 @@ void RuntimeEngine::DispatchAlarmNotificationLocked(const AlarmNotificationActio
         }
     } else if (tp == "message") {
         Log("报警通知 [" + def.name + "/" + (tr ? tr : "") + "]: " + na.target);
+    } else if (tp == "call" && !na.target.empty()) {
+        // 回调动作：若存在同名触发标志或 FB 实例的 xExecute 字段则置位，并记入运行日志
+        if (varTypes_.count(na.target)) {
+            interp_.SetVar(na.target, 1);
+        } else if (varTypes_.count(na.target + ".xExecute")) {
+            interp_.SetVar(na.target + ".xExecute", 1);
+        }
+        Log("报警回调 [" + def.name + "/" + (tr ? tr : "") + "]: " + na.target +
+            (na.value.empty() ? "" : "(" + na.value + ")"));
     }
 }
 

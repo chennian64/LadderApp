@@ -103,6 +103,9 @@ TasksDialog::TasksDialog(const std::vector<ladderapp::TaskConfig>& initial,
     m_eventVar->setValidator(IdentValidator());
     m_eventVar->setPlaceholderText(tr("BOOL 变量名（上升沿触发）"));
     form->addRow(tr("触发变量"), m_eventVar);
+    m_autoStart = new QCheckBox(tr("启动时自动运行"), this);
+    m_autoStart->setToolTip(tr("取消勾选后，冷启动或下载完成时该任务处于停止态，需程序 t.START() 或操作员手动启动。"));
+    form->addRow(tr("自启动"), m_autoStart);
     // 看门狗三件：使能 / 时间 / 灵敏度（连续超时次数）
     m_wdEnable = new QCheckBox(tr("启用看门狗"), this);
     form->addRow(tr("看门狗"), m_wdEnable);
@@ -216,6 +219,10 @@ TasksDialog::TasksDialog(const std::vector<ladderapp::TaskConfig>& initial,
             commitDetail();
             notifyChanged();
         });
+        connect(m_autoStart, &QCheckBox::toggled, this, [this] {
+            commitDetail();
+            notifyChanged();
+        });
     }
     // 类型变更：两件事一起做 —— 换输入框可用态 + 回写（弹窗模式下也要回写，
     // 否则"改了类型但没动别的框"再点确定会被 commitDetail 读回旧值覆盖）
@@ -313,10 +320,11 @@ QString TasksDialog::taskSummary(int idx) const
                                   : QString::fromStdString(t.eventVar) + tr(" 上升沿");
     else if (t.type != ladderapp::TaskType::Cyclic)
         when = tr("触发执行");
-    return tr("%1 · %2 · %3 · 优先级 %4 · %5 个程序")
+    return tr("%1 · %2 · %3 · 优先级 %4 · %5 个程序%6")
         .arg(QString::fromStdString(t.name), typeName, when)
         .arg(t.priority)
-        .arg(t.pous.size());
+        .arg(t.pous.size())
+        .arg(t.autoStart ? QString() : tr(" · 手动启动"));
 }
 
 void TasksDialog::rebuildTaskList(int selectRow)
@@ -349,6 +357,7 @@ void TasksDialog::commitDetail()
     t.intervalUs = m_interval->value();
     t.priority = m_priority->value();
     t.eventVar = m_eventVar->text().trimmed().toStdString();
+    t.autoStart = m_autoStart->isChecked();
     t.watchdogEnable = m_wdEnable->isChecked();
     t.watchdogUs = m_wdTime->value();
     t.watchdogSensitivity = m_wdSens->value();
@@ -408,6 +417,7 @@ void TasksDialog::loadDetail()
     m_interval->setEnabled(has);
     m_priority->setEnabled(has);
     m_eventVar->setEnabled(has);
+    m_autoStart->setEnabled(has);
     m_wdEnable->setEnabled(has);
     m_wdTime->setEnabled(has);
     m_wdSens->setEnabled(has);
@@ -430,6 +440,7 @@ void TasksDialog::loadDetail()
     m_interval->setValue(t.intervalUs);
     m_priority->setValue(t.priority);
     m_eventVar->setText(QString::fromStdString(t.eventVar));
+    m_autoStart->setChecked(t.autoStart);
     m_wdEnable->setChecked(t.watchdogEnable);
     m_wdTime->setValue(t.watchdogUs);
     m_wdSens->setValue(t.watchdogSensitivity > 0 ? t.watchdogSensitivity : 1);

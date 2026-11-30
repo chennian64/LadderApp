@@ -66,6 +66,7 @@ private:
     QSpinBox* m_interval{nullptr};
     QSpinBox* m_priority{nullptr};
     QLineEdit* m_eventVar{nullptr};
+    class QCheckBox* m_autoStart{nullptr};
     class QCheckBox* m_wdEnable{nullptr};
     QSpinBox* m_wdTime{nullptr};
     QSpinBox* m_wdSens{nullptr};
