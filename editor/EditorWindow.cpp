@@ -93,6 +93,7 @@
 #include "StaticAnalysis.h"
 #include "PlcTestManager.h"
 #include "HelpManualDialog.h"
+#include "GitControlDialog.h"
 #include "ladderapp/common/ProjectCrypto.hpp"
 #include "EditorSettings.h"
 #include "AppLanguage.h"   // UI language (Options > General: preference persisted, restart-to-apply hint)
@@ -2013,6 +2014,8 @@ EditorWindow::EditorWindow()
                 "diag");
     SetMenuIcon(pouMenu->addAction(tr("PLC 单元测试管理器…"), this, &EditorWindow::openPlcTestManager),
                 "run");
+    SetMenuIcon(pouMenu->addAction(tr("版本控制 (Git)…"), this, &EditorWindow::openGitControl),
+                "config");
     SetMenuIcon(pouMenu->addAction(tr("配置（CONFIGURATION）…"), this, &EditorWindow::openConfig),
                 "config");
 
@@ -4561,6 +4564,15 @@ void EditorWindow::openStaticAnalysis()
     connect(&dlg, &StaticAnalysisDialog::jumpToPou, this, [this](const QString& pou) {
         openPouTab(pou);
     });
+    dlg.exec();
+}
+
+void EditorWindow::openGitControl()
+{
+    const QString workDir = m_filePath.isEmpty()
+                                ? QDir::currentPath()
+                                : QFileInfo(m_filePath).absolutePath();
+    GitControlDialog dlg(workDir, this);
     dlg.exec();
 }
 

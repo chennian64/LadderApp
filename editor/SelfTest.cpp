@@ -3,6 +3,7 @@
 #include "PlcTestManager.h"
 #include "ladderapp/common/ProjectCrypto.hpp"
 #include "HelpManualDialog.h"
+#include "GitControlDialog.h"
 
 #include <QAbstractItemView>
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
@@ -8037,6 +8038,65 @@ int RunSelfTest(const QString& samplePath)
         }
         if (failures == before)
             std::fprintf(stderr, "selftest: 批CW 内置离线帮助手册 OK\n");
+    }
+
+    // 批 CX：Git 版本控制集成面板（解析器 + 临时仓库初始化/暂存/提交/历史端到端自检）
+    {
+        const int before = failures;
+        const auto parsedSt = ParseGitStatusPorcelain(
+            QStringLiteral(" M editor/Main.cpp\n?? demo.ldproj\nA  foo.txt\n"));
+        if (parsedSt.size() != 3 || parsedSt[0].xy != QStringLiteral(" M") ||
+            parsedSt[1].path != QStringLiteral("demo.ldproj")) {
+            fail("批CX: ParseGitStatusPorcelain 解析结果不正确");
+        }
+        const auto parsedLog = ParseGitLogLines(
+            QStringLiteral("abc1234\x1f""2026-11-30\x1f""Alice\x1f""init project\n"));
+        if (parsedLog.size() != 1 || parsedLog[0].shortHash != QStringLiteral("abc1234") ||
+            parsedLog[0].subject != QStringLiteral("init project")) {
+            fail("批CX: ParseGitLogLines 解析结果不正确");
+        }
+
+        QTemporaryDir tmpRepo;
+        if (!tmpRepo.isValid()) {
+            fail("批CX: 无法创建临时测试仓库目录");
+        } else {
+            const QString repoPath = tmpRepo.path();
+            const GitRunResult initRes = RunGitCommand(repoPath, {QStringLiteral("init")});
+            if (initRes.ok) {
+                RunGitCommand(repoPath, {QStringLiteral("config"), QStringLiteral("user.name"),
+                                         QStringLiteral("SelfTest")});
+                RunGitCommand(repoPath, {QStringLiteral("config"), QStringLiteral("user.email"),
+                                         QStringLiteral("selftest@example.com")});
+                QFile f(repoPath + QStringLiteral("/sample.ldproj"));
+                if (f.open(QIODevice::WriteOnly)) {
+                    f.write("{\"format\":6}\n");
+                    f.close();
+                }
+                GitControlDialog dlg(repoPath);
+                auto* stTbl = dlg.findChild<QTableWidget*>(QStringLiteral("gitStatusTable"));
+                auto* logTbl = dlg.findChild<QTableWidget*>(QStringLiteral("gitLogTable"));
+                auto* stageAllBtn = dlg.findChild<QPushButton*>(QStringLiteral("gitStageAllBtn"));
+                auto* msgEdit = dlg.findChild<QLineEdit*>(QStringLiteral("gitCommitMsgEdit"));
+                auto* commitBtn = dlg.findChild<QPushButton*>(QStringLiteral("gitCommitBtn"));
+                if (stTbl == nullptr || logTbl == nullptr || stageAllBtn == nullptr ||
+                    msgEdit == nullptr || commitBtn == nullptr) {
+                    fail("批CX: GitControlDialog 缺少核心控件");
+                } else {
+                    if (dlg.RepoRoot().isEmpty() || stTbl->rowCount() != 1)
+                        fail("批CX: 临时仓库未识别或未检测到未跟踪文件 sample.ldproj");
+                    stageAllBtn->click();
+                    msgEdit->setText(QStringLiteral("initial commit"));
+                    commitBtn->click();
+                    if (stTbl->rowCount() != 0 || logTbl->rowCount() != 1 ||
+                        logTbl->item(0, 3) == nullptr ||
+                        logTbl->item(0, 3)->text() != QStringLiteral("initial commit")) {
+                        fail("批CX: 通过界面暂存提交后状态表未清空或历史表未更新");
+                    }
+                }
+            }
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批CX Git 版本控制集成面板 OK\n");
     }
 
     if (failures == 0) {
