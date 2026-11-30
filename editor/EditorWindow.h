@@ -386,6 +386,7 @@ private:
     // FBD 芯片旁的 F 角标与 <值> 徽标 —— 两者同一份表、同一口径）。
     // 监视帧（onMonitorVars / refreshDebugVars）与每次下发动作后各调一次。
     void pushForceMarks();
+    void refreshSfcFlagsForCurrentTab();
     // 单条写值/强制：按当前运行态分流（在线引擎 / 设备 / 调试会话）。force=false
     // 是一次性写值。失败时 why 给出可直接展示的原因。
     bool writeOrForceVar(const QString& name, const QString& value, bool force,

@@ -62,6 +62,7 @@ public:
 signals:
     // 登记行变化（添加/删除/改注释/换条件）—— 宿主据此置脏保存
     void entriesChanged();
+    void monitorStarted();
 
 private:
     void buildUi();

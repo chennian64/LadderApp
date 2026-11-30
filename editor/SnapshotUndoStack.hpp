@@ -30,6 +30,7 @@ public:
     void Clear() {
         undo_.clear();
         redo_.clear();
+        current_ = T{};
     }
 
     // ---- 模式 1：编辑后记录型（FBD / SFC）----

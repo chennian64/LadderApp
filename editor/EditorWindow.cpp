@@ -1859,6 +1859,8 @@ EditorWindow::EditorWindow()
                 pushLiveValuesToTab(curPou, m_lastMonNumeric, m_lastMonText);
             }
         }
+        refreshSfcFlagsForCurrentTab();
+        if (m_monitor != nullptr) m_monitor->InvalidateFrameCache();
     });
     connect(m_tabs, &QTabWidget::tabCloseRequested, this,
             [this](int index) { closeTabAt(index); });
@@ -4050,6 +4052,17 @@ void EditorWindow::buildDocks()
         [this](const QString& var) { return EdgeMonitorTaskOf(m_doc, var); });
     connect(m_edgeMon, &EdgeMonitorPanel::entriesChanged,
             this, [this] { setDirty(true); });
+    // 批 DE：启动微分监视时立即补喂最新快照建立基线，并失效帧指纹，防止稳态下吞掉第一枚边沿
+    connect(m_edgeMon, &EdgeMonitorPanel::monitorStarted, this, [this] {
+        if (m_edgeMon == nullptr) return;
+        if (m_dbgMode == DbgMode::Sim && m_dbg != nullptr && m_dbg->Active() &&
+            !m_lastDbgNumeric.empty()) {
+            m_edgeMon->FeedSnapshot(m_lastDbgNumeric);
+        } else if (m_monitorState && !m_lastMonNumeric.empty()) {
+            m_edgeMon->FeedSnapshot(m_lastMonNumeric);
+        }
+        if (m_monitor != nullptr) m_monitor->InvalidateFrameCache();
+    });
     m_edgeDock->setWidget(m_edgeMon);
     addDockWidget(Qt::BottomDockWidgetArea, m_edgeDock);
     tabifyDockWidget(m_dbgDock, m_edgeDock);
@@ -4123,6 +4136,11 @@ void EditorWindow::buildDocks()
     addDockWidget(Qt::BottomDockWidgetArea, m_sfcFlagDock);
     tabifyDockWidget(m_edgeDock, m_sfcFlagDock);
     m_sfcFlagDock->hide();
+    connect(m_sfcFlagDock, &QDockWidget::visibilityChanged, this, [this](bool vis) {
+        if (!vis) return;
+        refreshSfcFlagsForCurrentTab();
+        if (m_monitor != nullptr) m_monitor->InvalidateFrameCache();
+    });
 
     // 基础指令测试面板（右区，默认隐藏）。它自己起虚拟 PLC 子进程并按 LA1 连，
     // 所以不依赖工程是否已装载；objectName 是给 --uitest 的 findChild 用的。
@@ -8739,6 +8757,25 @@ void EditorWindow::releaseLdForces()
         }
     }
     statusBar()->showMessage(tr("当前没有在线的运行时，无可释放的强制"), 4000);
+}
+
+void EditorWindow::refreshSfcFlagsForCurrentTab()
+{
+    if (m_sfcFlags == nullptr) return;
+    QString sfcPou;
+    QSet<QString> unused;
+    if (auto* se = qobject_cast<SfcEditor*>(activePageEditor())) {
+        sfcPou = currentPouName();
+        unused = se->DisabledFlagNames();
+    }
+    m_sfcFlags->SetUnusedFlags(unused);
+    if (m_dbgMode == DbgMode::Sim && m_dbg != nullptr && m_dbg->Active()) {
+        m_sfcFlags->FeedFrame(sfcPou, m_lastDbgNumeric, m_lastDbgText);
+    } else if (m_monitorState && !m_lastMonNumeric.empty()) {
+        m_sfcFlags->FeedFrame(sfcPou, m_lastMonNumeric, m_lastMonText);
+    } else {
+        m_sfcFlags->FeedFrame(QString(), {}, {});
+    }
 }
 
 void EditorWindow::pushForceMarks()

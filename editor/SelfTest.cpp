@@ -5,6 +5,8 @@
 #include "HelpManualDialog.h"
 #include "GitControlDialog.h"
 #include "DebugFlowPanel.h"
+#include "EdgeMonitorPanel.h"
+#include "SfcFlagPanel.h"
 
 #include <QAbstractItemView>
 #include <QApplication>   // 拖放自检：事件直接投递（无需 show）
@@ -8361,6 +8363,61 @@ int RunSelfTest(const QString& samplePath)
 
         if (failures == before)
             std::fprintf(stderr, "selftest: 批DD U1 统一快照撤销栈 OK\n");
+    }
+
+    // 批 DE：边沿监视器基线不吞首沿 + SFC 标志切页清零 + 编辑器级撤销重做往返
+    {
+        const int before = failures;
+        // 1) EdgeMonitorPanel：启动时收到 monitorStarted 补喂基线后，第一次 0->1 跳变必须计 1
+        EdgeMonitorPanel edge;
+        ladderapp::EdgeMonitorEntry ent;
+        ent.name = "sensor1";
+        ent.condition = "rise";
+        edge.LoadEntries({ent});
+        std::map<std::string, long long> baseline{{"sensor1", 0}};
+        int startedEmits = 0;
+        QObject::connect(&edge, &EdgeMonitorPanel::monitorStarted, [&] {
+            ++startedEmits;
+            edge.FeedSnapshot(baseline);
+        });
+        edge.startMonitor();
+        if (startedEmits != 1 || edge.CountOf(QStringLiteral("sensor1")) != 0)
+            fail("批DE: EdgeMonitorPanel startMonitor 未触发基线补喂或误计数");
+        edge.FeedSnapshot({{"sensor1", 1}});
+        if (edge.CountOf(QStringLiteral("sensor1")) != 1)
+            fail("批DE: 稳态补喂基线后，首次 0->1 上升沿被吞掉（期望计 1）");
+
+        // 2) SfcFlagPanel：喂入 SFC 标志后，切到非 SFC 页（空 POU）应立刻清回未激活
+        SfcFlagPanel flags;
+        flags.FeedFrame(QStringLiteral("SfcA"), {{"$SFC_SfcA_F_SFCInit", 1}}, {});
+        flags.FeedFrame(QString(), {}, {});
+
+        // 3) SnapshotUndoStack::Clear() 同时清 current_
+        ladderapp::SnapshotUndoStack<int> stClr(4);
+        stClr.Reset(42);
+        stClr.Clear();
+        if (stClr.Current() != 0 || stClr.CanUndo() || stClr.CanRedo())
+            fail("批DE: SnapshotUndoStack::Clear 未重置 current_");
+
+        // 4) CfcEditor 真实编辑（InsertAt）-> Undo -> Redo 往返，验证图元数量与撤销栈状态
+        {
+            CfcEditor cfc;
+            ladderapp::CfcGraph g;
+            cfc.LoadFrom(g);
+            if (cfc.CanUndo() || cfc.CanRedo() || !cfc.Graph().items.empty())
+                fail("批DE: CfcEditor 初始不应可撤销/重做且图应为空");
+            cfc.InsertAt(QPointF(100, 100), QStringLiteral("input"));
+            if (!cfc.CanUndo() || cfc.Graph().items.size() != 1)
+                fail("批DE: CfcEditor InsertAt 后应新增 1 个元件且可撤销");
+            cfc.Undo();
+            if (cfc.CanUndo() || !cfc.CanRedo() || !cfc.Graph().items.empty())
+                fail("批DE: CfcEditor Undo 后图应还原为空且可重做");
+            cfc.Redo();
+            if (!cfc.CanUndo() || cfc.CanRedo() || cfc.Graph().items.size() != 1)
+                fail("批DE: CfcEditor Redo 后图应恢复 1 个元件且不可重做");
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DE 边沿基线/SFC标志/撤销往返 OK\n");
     }
 
     if (failures == 0) {

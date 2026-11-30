@@ -45,6 +45,8 @@ public:
     bool ApplyOnlineChange();
     bool HasPendingChange() const { return m_hasPending; }
     const QString& LastError() const { return m_lastError; }
+    // 使帧指纹缓存失效，强制下一次 poll 广播完整快照（切页/启动边沿监视/展开标志面板用）
+    void InvalidateFrameCache() { m_hasFrameHash = false; }
     bool Connected() const { return m_engine != nullptr; }
     // 发起连接（连接失败弹错误框；供菜单/截图模式程序化调用），返回是否成功
     bool Connect();

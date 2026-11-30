@@ -252,6 +252,7 @@ void EdgeMonitorPanel::startMonitor()
         setStatus(r, tr("监视中"));
     m_start->setEnabled(false);
     m_stop->setEnabled(true);
+    emit monitorStarted();
 }
 
 void EdgeMonitorPanel::stopMonitor()
