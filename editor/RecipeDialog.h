@@ -102,6 +102,11 @@ private:
     QPushButton* m_renameGroup{nullptr};
     QComboBox* m_rangePolicy{nullptr};
     QCheckBox* m_autoActivate{nullptr};
+    // 组级 Recipe Manager 设置控件（对齐 §2.4）
+    QLineEdit* m_groupStoragePath{nullptr};
+    QLineEdit* m_groupFileExt{nullptr};
+    QCheckBox* m_groupAutoSave{nullptr};
+    QCheckBox* m_groupOverwrite{nullptr};
     QComboBox* m_recipes{nullptr};
     QPushButton* m_addRecipe{nullptr};
     QPushButton* m_delRecipe{nullptr};

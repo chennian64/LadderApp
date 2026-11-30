@@ -177,6 +177,31 @@ RecipeDialog::RecipeDialog(const ladderapp::ProjectDoc& doc, DeviceManager* devi
            "程序下一拍仍可覆盖。"));
     main->addWidget(m_autoActivate);
 
+    // 组级 Recipe Manager 设置行（存储目录 / 扩展名 / 自动保存 / 覆盖策略）
+    auto* grpSetRow = new QHBoxLayout;
+    grpSetRow->addWidget(new QLabel(tr("存储目录："), this));
+    m_groupStoragePath = new QLineEdit(this);
+    m_groupStoragePath->setObjectName(QStringLiteral("recipeGroupStoragePath"));
+    m_groupStoragePath->setPlaceholderText(tr("默认目录"));
+    m_groupStoragePath->setMinimumWidth(140);
+    grpSetRow->addWidget(m_groupStoragePath);
+    grpSetRow->addWidget(new QLabel(tr("扩展名："), this));
+    m_groupFileExt = new QLineEdit(this);
+    m_groupFileExt->setObjectName(QStringLiteral("recipeGroupFileExt"));
+    m_groupFileExt->setFixedWidth(96);
+    m_groupFileExt->setText(QStringLiteral(".txtrecipe"));
+    grpSetRow->addWidget(m_groupFileExt);
+    m_groupAutoSave = new QCheckBox(tr("自动保存"), this);
+    m_groupAutoSave->setObjectName(QStringLiteral("recipeGroupAutoSave"));
+    m_groupAutoSave->setChecked(true);
+    grpSetRow->addWidget(m_groupAutoSave);
+    m_groupOverwrite = new QCheckBox(tr("下载时覆盖"), this);
+    m_groupOverwrite->setObjectName(QStringLiteral("recipeGroupOverwrite"));
+    m_groupOverwrite->setChecked(true);
+    grpSetRow->addWidget(m_groupOverwrite);
+    grpSetRow->addStretch(1);
+    main->addLayout(grpSetRow);
+
     auto* top = new QHBoxLayout;
     top->addWidget(new QLabel(tr("配方："), this));
     m_recipes = new QComboBox(this);
@@ -207,10 +232,10 @@ RecipeDialog::RecipeDialog(const ladderapp::ProjectDoc& doc, DeviceManager* devi
     m_comment->setWordWrap(true);
     main->addWidget(m_comment);
 
-    m_values = new QTableWidget(0, 6, this);
+    m_values = new QTableWidget(0, 7, this);
     m_values->setObjectName(QStringLiteral("recipeValues"));
     m_values->setHorizontalHeaderLabels(
-        {tr("参数"), tr("说明"), tr("最小值"), tr("最大值"), tr("值"), tr("写入")});
+        {tr("参数"), tr("说明"), tr("最小值"), tr("最大值"), tr("值"), tr("写入"), tr("类型")});
     m_values->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
     m_values->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_values->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
@@ -221,6 +246,8 @@ RecipeDialog::RecipeDialog(const ladderapp::ProjectDoc& doc, DeviceManager* devi
     m_values->setColumnWidth(2, 90);
     m_values->setColumnWidth(3, 90);
     m_values->setColumnWidth(5, 52);
+    m_values->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Interactive);
+    m_values->setColumnWidth(6, 86);
     m_values->verticalHeader()->setVisible(false);
     m_values->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_values->setAlternatingRowColors(true);
@@ -303,6 +330,27 @@ RecipeDialog::RecipeDialog(const ladderapp::ProjectDoc& doc, DeviceManager* devi
         m_cfg.autoActivateOnDownload = on;
         commit();
     });
+    auto syncGroupSettings = [this]() {
+        if (m_loading) return;
+        RecipeGroup* g = CurrentGroup();
+        if (g == nullptr) return;
+        const std::string sp = m_groupStoragePath->text().trimmed().toStdString();
+        std::string ext = m_groupFileExt->text().trimmed().toStdString();
+        if (ext.empty()) ext = ".txtrecipe";
+        const bool as = m_groupAutoSave->isChecked();
+        const bool ow = m_groupOverwrite->isChecked();
+        if (g->storagePath == sp && g->fileExtension == ext &&
+            g->autoSave == as && g->overwriteExisting == ow) return;
+        g->storagePath = sp;
+        g->fileExtension = ext;
+        g->autoSave = as;
+        g->overwriteExisting = ow;
+        commit();
+    };
+    connect(m_groupStoragePath, &QLineEdit::editingFinished, this, syncGroupSettings);
+    connect(m_groupFileExt, &QLineEdit::editingFinished, this, syncGroupSettings);
+    connect(m_groupAutoSave, &QCheckBox::toggled, this, [syncGroupSettings](bool) { syncGroupSettings(); });
+    connect(m_groupOverwrite, &QCheckBox::toggled, this, [syncGroupSettings](bool) { syncGroupSettings(); });
     connect(m_values, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* item) {
         if (m_loading) return;
         // The "write" column is a per-write filter, not project data: toggling it must
@@ -403,12 +451,29 @@ void RecipeDialog::loadGroup(int index)
     if (m_currentGroup < 0) {
         m_cfg.activeGroup.clear();
         m_cfg.active.clear();
+        m_groupStoragePath->clear();
+        m_groupStoragePath->setEnabled(false);
+        m_groupFileExt->setText(QStringLiteral(".txtrecipe"));
+        m_groupFileExt->setEnabled(false);
+        m_groupAutoSave->setChecked(true);
+        m_groupAutoSave->setEnabled(false);
+        m_groupOverwrite->setChecked(true);
+        m_groupOverwrite->setEnabled(false);
         m_loading = false;
         loadRecipe(-1);
         return;
     }
     const RecipeGroup& g = m_cfg.groups[std::size_t(m_currentGroup)];
     m_cfg.activeGroup = g.name;   // UI selection, persisted with the next edit
+    m_groupStoragePath->setEnabled(true);
+    m_groupStoragePath->setText(QString::fromStdString(g.storagePath));
+    m_groupFileExt->setEnabled(true);
+    m_groupFileExt->setText(QString::fromStdString(
+        g.fileExtension.empty() ? std::string(".txtrecipe") : g.fileExtension));
+    m_groupAutoSave->setEnabled(true);
+    m_groupAutoSave->setChecked(g.autoSave);
+    m_groupOverwrite->setEnabled(true);
+    m_groupOverwrite->setChecked(g.overwriteExisting);
     for (const auto& r : g.recipes)
         m_recipes->addItem(QString::fromStdString(r.name));
     const int select = ladderapp::FindRecipeIndex(g, m_cfg.active);
@@ -430,7 +495,7 @@ void RecipeDialog::loadRecipe(int index)
     if (g == nullptr) {
         m_cfg.active.clear();
         m_values->setHorizontalHeaderLabels(
-            {tr("参数"), tr("说明"), tr("最小值"), tr("最大值"), tr("值"), tr("写入")});
+            {tr("参数"), tr("说明"), tr("最小值"), tr("最大值"), tr("值"), tr("写入"), tr("类型")});
         m_comment->setText(tr("还没有配方组。点「新建组」输入名字，然后设置参数与配方。"));
         m_loading = false;
         setStatus(tr("还没有配方组"), false);
@@ -450,7 +515,7 @@ void RecipeDialog::loadRecipe(int index)
         {tr("参数"), tr("说明"), tr("最小值"), tr("最大值"),
          recipe != nullptr ? tr("值（%1）").arg(QString::fromStdString(recipe->name))
                            : tr("值"),
-         tr("写入")});
+         tr("写入"), tr("类型")});
     for (int i = 0; i < static_cast<int>(g->params.size()); ++i) {
         const RecipeParam& p = g->params[std::size_t(i)];
         auto* varItem = new QTableWidgetItem(QString::fromStdString(p.var));
@@ -472,6 +537,7 @@ void RecipeDialog::loadRecipe(int index)
                             Qt::ItemIsUserCheckable);
         writeItem->setCheckState(Qt::Checked);
         m_values->setItem(i, 5, writeItem);
+        m_values->setItem(i, 6, new QTableWidgetItem(QString::fromStdString(p.type)));
     }
     if (recipe != nullptr) {
         m_comment->setText(recipe->comment.empty()
@@ -508,6 +574,8 @@ void RecipeDialog::flushTable()
             p.min = it->text().trimmed().toStdString();
         if (auto* it = m_values->item(i, 3))
             p.max = it->text().trimmed().toStdString();
+        if (auto* it = m_values->item(i, 6))
+            p.type = it->text().trimmed().toStdString();
     }
     if (m_current < 0 || m_current >= static_cast<int>(g->recipes.size())) return;
     RecipeDef& r = g->recipes[std::size_t(m_current)];

@@ -6183,8 +6183,8 @@ int RunSelfTest(const QString& samplePath)
                 fail("配方组：默认越界处理不是原样写入");
             if (table->rowCount() != 2)
                 fail("配方组：参数行数没有跟着组定义");
-            if (table->columnCount() != 6)
-                fail("配方组：参数表不是六列（含「写入」勾选列）");
+            if (table->columnCount() != 7)
+                fail("配方组：参数表不是七列（含「写入」与「类型」列）");
             if (table->horizontalHeaderItem(4) == nullptr ||
                 !table->horizontalHeaderItem(4)->text().contains(QStringLiteral("Fast")))
                 fail("配方组：值列表头没写出当前配方");
@@ -8223,6 +8223,64 @@ int RunSelfTest(const QString& samplePath)
         }
         if (failures == before)
             std::fprintf(stderr, "selftest: 批CY 独立调试流程控制面板 OK\n");
+    }
+
+    // 批 CZ：配方管理参数类型字段与组级 Recipe Manager 设置项往返自检
+    {
+        const int before = failures;
+        ladderapp::ProjectDoc rdoc;
+        ladderapp::RecipeGroup g;
+        g.name = "LineA";
+        g.storagePath = "recipes/lineA";
+        g.fileExtension = ".rcp";
+        g.autoSave = false;
+        g.overwriteExisting = false;
+        ladderapp::RecipeParam p;
+        p.var = "speed";
+        p.comment = "mm/s";
+        p.min = "0";
+        p.max = "500";
+        p.type = "REAL";
+        g.params.push_back(p);
+        ladderapp::RecipeDef r;
+        r.name = "Fast";
+        r.values.push_back({"speed", "250.5"});
+        g.recipes.push_back(r);
+        rdoc.recipes.groups.push_back(g);
+        rdoc.recipes.activeGroup = "LineA";
+        rdoc.recipes.active = "Fast";
+
+        std::string err;
+        const std::string saved = rdoc.SaveToString(&err);
+        ladderapp::ProjectDoc back;
+        if (saved.empty() || !ladderapp::ProjectDoc::LoadFromString(saved, back, err) ||
+            back.recipes.groups.size() != 1 ||
+            back.recipes.groups[0].storagePath != "recipes/lineA" ||
+            back.recipes.groups[0].fileExtension != ".rcp" ||
+            back.recipes.groups[0].autoSave != false ||
+            back.recipes.groups[0].overwriteExisting != false ||
+            back.recipes.groups[0].params.size() != 1 ||
+            back.recipes.groups[0].params[0].type != "REAL") {
+            fail("批CZ: 配方参数类型与组级设置 JSON 往返失败: " + err);
+        }
+
+        RecipeDialog dlg(back, nullptr, nullptr, /*embedded=*/true);
+        auto* sp = dlg.findChild<QLineEdit*>(QStringLiteral("recipeGroupStoragePath"));
+        auto* ext = dlg.findChild<QLineEdit*>(QStringLiteral("recipeGroupFileExt"));
+        auto* as = dlg.findChild<QCheckBox*>(QStringLiteral("recipeGroupAutoSave"));
+        auto* ow = dlg.findChild<QCheckBox*>(QStringLiteral("recipeGroupOverwrite"));
+        auto* tbl = dlg.findChild<QTableWidget*>(QStringLiteral("recipeValues"));
+        if (sp == nullptr || ext == nullptr || as == nullptr || ow == nullptr || tbl == nullptr) {
+            fail("批CZ: RecipeDialog 缺少组级设置控件");
+        } else if (sp->text() != QStringLiteral("recipes/lineA") ||
+                   ext->text() != QStringLiteral(".rcp") ||
+                   as->isChecked() || ow->isChecked() ||
+                   tbl->columnCount() < 7 || tbl->item(0, 6) == nullptr ||
+                   tbl->item(0, 6)->text() != QStringLiteral("REAL")) {
+            fail("批CZ: RecipeDialog 未正确回填组级设置或参数类型列");
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批CZ 配方参数类型与组级设置 OK\n");
     }
 
     if (failures == 0) {
