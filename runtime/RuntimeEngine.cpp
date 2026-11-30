@@ -4769,6 +4769,16 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
                 [this](const AlarmNotificationAction& na, const AlarmDef& def,
                        const char* tr) {
                     DispatchAlarmNotificationLocked(na, def, tr);
+                },
+                [this](const std::string& n, std::string* out) {
+                    const auto it = varTypes_.find(n);
+                    const bool isStrType =
+                        it != varTypes_.end() &&
+                        (it->second.rfind("STRING", 0) == 0 ||
+                         it->second.rfind("WSTRING", 0) == 0);
+                    if (!isStrType) return false;
+                    if (out != nullptr) *out = interp_.GetStr(n);
+                    return true;
                 });
         }
     }
@@ -4791,20 +4801,29 @@ void RuntimeEngine::DispatchAlarmNotificationLocked(const AlarmNotificationActio
         std::string vLow = v;
         for (auto& ch : vLow)
             ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (vLow == "true") {
+        const auto itType = varTypes_.find(na.target);
+        const bool isStrVar =
+            itType != varTypes_.end() &&
+            (itType->second.rfind("STRING", 0) == 0 ||
+             itType->second.rfind("WSTRING", 0) == 0);
+        if (isStrVar) {
+            interp_.SetStr(na.target, v, 0);
+        } else if (vLow == "true") {
             interp_.SetVar(na.target, 1);
         } else if (vLow == "false") {
             interp_.SetVar(na.target, 0);
         } else {
             char* endp = nullptr;
             const double dv = std::strtod(v.c_str(), &endp);
-            if (endp != v.c_str() && std::isfinite(dv)) {
+            if (endp != v.c_str() && *endp == '\0' && std::isfinite(dv)) {
                 if (v.find('.') != std::string::npos || v.find('e') != std::string::npos ||
                     v.find('E') != std::string::npos) {
                     interp_.SetReal(na.target, dv);
                 } else {
                     interp_.SetVar(na.target, static_cast<long long>(dv));
                 }
+            } else {
+                interp_.SetStr(na.target, v, 0);
             }
         }
     } else if (tp == "message") {

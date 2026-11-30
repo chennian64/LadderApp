@@ -33,9 +33,10 @@ nlohmann::json EventToJson(const AlarmEvent& e)
     if (!e.group.empty()) j["group"] = e.group;
     // 锁存变量是激活那一刻的快照，重启/压缩重写后必须还在：
     // GetAlarms 的在线事件带它，历史不带就会出现"同一条报警两种形状"。
-    if (!e.latchValues.empty()) {
+    if (!e.latchValues.empty() || !e.latchTexts.empty()) {
         nlohmann::json lv = nlohmann::json::object();
         for (const auto& kv : e.latchValues) lv[kv.first] = kv.second;
+        for (const auto& kv : e.latchTexts) lv[kv.first] = kv.second;
         j["latchValues"] = std::move(lv);
     }
     return j;
@@ -114,8 +115,13 @@ bool EventFromJson(const nlohmann::json& j, AlarmEvent& e)
     if (latchIt != j.end() && !latchIt->is_null()) {
         if (!latchIt->is_object()) return false;
         for (auto it = latchIt->begin(); it != latchIt->end(); ++it) {
-            if (!it.value().is_number()) return false;
-            e.latchValues.emplace_back(it.key(), it.value().get<double>());
+            if (it.value().is_number()) {
+                e.latchValues.emplace_back(it.key(), it.value().get<double>());
+            } else if (it.value().is_string()) {
+                e.latchTexts.emplace_back(it.key(), it.value().get<std::string>());
+            } else {
+                return false;
+            }
         }
     }
     return num("value", e.value);

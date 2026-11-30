@@ -223,6 +223,7 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
                             const AlarmClassState& cls, const std::string& group,
                             const char* event, double value,
                             const std::vector<std::pair<std::string, double>>& latchValues,
+                            const std::vector<std::pair<std::string, std::string>>& latchTexts,
                             const Notifier& notifier, const Suppressor& suppressor)
 {
     AlarmEvent e;
@@ -252,6 +253,7 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
     e.event = event;
     e.value = value;
     e.latchValues = latchValues;
+    e.latchTexts = latchTexts;
     events_.push_back(e);
     // 每个存储对象各自保留：只丢这一档最旧的记录。若按全局 FIFO 丢，引用小容量
     // 存储的组会把别的组的记录挤掉 —— 那等于容量配置没落地。
@@ -301,7 +303,8 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
 }
 
 void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& clock,
-                           const Suppressor& suppressor, const Notifier& notifier)
+                           const Suppressor& suppressor, const Notifier& notifier,
+                           const TextReader& readText)
 {
     std::lock_guard<std::mutex> lk(mtx_);
     // 同一段表达式（尤其是组级）在一拍里只求一次；first=是否抑制，second=是否可求值。
@@ -411,13 +414,18 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
                     ++st.raises;
                     st.activeSinceMs = uptimeMs;
                     st.clearedSinceMs = 0;
-                    // Sample latch variables at activation time.
+                    // Sample latch variables at activation time (STRING via readText, numeric via read).
                     st.latchValues.clear();
-                    if (read && !def.latchVars.empty()) {
-                        st.latchValues.reserve(def.latchVars.size());
+            st.latchTexts.clear();
+                    if ((read || readText) && !def.latchVars.empty()) {
                         for (const auto& lv : def.latchVars) {
-                            double v = 0.0;
-                            if (read(lv, &v)) st.latchValues.emplace_back(lv, v);
+                            std::string txt;
+                            if (readText && readText(lv, &txt)) {
+                                st.latchTexts.emplace_back(lv, std::move(txt));
+                            } else if (read) {
+                                double v = 0.0;
+                                if (read(lv, &v)) st.latchValues.emplace_back(lv, v);
+                            }
                         }
                     }
                     bool openClosed = false;
@@ -425,7 +433,7 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
                     slot.activeShown = st.active;
                     slot.holdsLast = cond;
                     PushEvent(uptimeMs, clock, def, cls, groupOf_[i], "raised", value,
-                              st.latchValues, notifier, suppressor);
+                              st.latchValues, st.latchTexts, notifier, suppressor);
                 } else {
                     st.pending = true;   // 条件成立、延时未到：对侧的 AlarmState.Pending
                 }
@@ -441,17 +449,19 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
             Advance(seq, slot.consumed, effCond, closed, st.unacked, st.active);
             st.pending = false;
             const auto eventLatches = st.latchValues;
+        const auto eventLatchTexts = st.latchTexts;
             if (closed) {
                 slot.open = false;
                 slot.rearmBlocked = cond;
                 st.latchValues.clear();
+            st.latchTexts.clear();
             }
             if (st.active) {
                 st.clearedSinceMs = 0;
             } else if (wasActive) {
                 st.clearedSinceMs = uptimeMs;
                 PushEvent(uptimeMs, clock, def, cls, groupOf_[i], "cleared", value,
-                          eventLatches, notifier, suppressor);
+                          eventLatches, eventLatchTexts, notifier, suppressor);
             }
             slot.activeShown = st.active;
             slot.holdsLast = effCond;
@@ -483,15 +493,17 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
         AlarmRuntime& st = states_[i];
         if (consumed) {
             const auto eventLatches = st.latchValues;
+        const auto eventLatchTexts = st.latchTexts;
             bool closed = false;
             Advance(seq, slot.consumed, slot.holdsLast, closed, st.unacked, st.active);
             if (closed) {
                 slot.open = false;
                 slot.rearmBlocked = slot.holdsLast;
                 st.latchValues.clear();
+            st.latchTexts.clear();
             }
             PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "autoack", st.value,
-                      eventLatches, notifier, suppressor);
+                      eventLatches, eventLatchTexts, notifier, suppressor);
         } else {
             st.unacked = false;
         }
@@ -535,19 +547,21 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
         slot.consumed |= (1u << head);
         ++acked;
         const auto eventLatches = st.latchValues;
+        const auto eventLatchTexts = st.latchTexts;
         PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "ack", st.value,
-                  eventLatches, notifier, suppressor);
+                  eventLatches, eventLatchTexts, notifier, suppressor);
         const bool wasActive = slot.activeShown;
         Advance(seq, slot.consumed, slot.holdsLast, closed, st.unacked, st.active);
         if (closed) {
             slot.open = false;
             slot.rearmBlocked = slot.holdsLast;
             st.latchValues.clear();
+            st.latchTexts.clear();
         }
         if (wasActive && !st.active) {
             st.clearedSinceMs = uptimeMs;
             PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "cleared", st.value,
-                      eventLatches, notifier, suppressor);
+                      eventLatches, eventLatchTexts, notifier, suppressor);
         }
         slot.activeShown = st.active;
     };

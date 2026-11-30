@@ -99,6 +99,7 @@ struct AlarmRuntime {
     std::string group;              // 归属组（容器给出的那个名字；未分组 = 空串）
     // Snapshot of latchVars captured at activation (cleared when alarm settles).
     std::vector<std::pair<std::string, double>> latchValues;
+    std::vector<std::pair<std::string, std::string>> latchTexts;
 };
 
 // One alarm history event (each item of events[] in GetAlarms)
@@ -123,6 +124,7 @@ struct AlarmEvent {
     std::string storage;
     std::vector<std::string> messages;
     std::vector<std::pair<std::string, double>> latchValues;
+    std::vector<std::pair<std::string, std::string>> latchTexts;
 };
 
 struct AlarmSnapshot {
@@ -158,6 +160,7 @@ public:
     // treated as "condition does not hold"). clock is called only when an event is really
     // produced (taking the wall clock every scan would be wasted work).
     using Reader = std::function<bool(const std::string&, double*)>;
+    using TextReader = std::function<bool(const std::string&, std::string*)>;
     using Clock = std::function<std::string()>;
     // 抑制表达式求值器（Deactivation）。suppressed 只在返回 true 时有效；返回 false
     // = 表达式/变量求不出来，调用方按"不抑制"处理并自己记诊断。引擎不认识表达式语法，
@@ -169,7 +172,8 @@ public:
                                         const char* transition)>;
     void Evaluate(long long uptimeMs, const Reader& read, const Clock& clock,
                   const Suppressor& suppressor = Suppressor(),
-                  const Notifier& notifier = Notifier());
+                  const Notifier& notifier = Notifier(),
+                  const TextReader& readText = TextReader());
 
     // Acknowledge: names empty and all=true acknowledges every unacknowledged alarm
     // (skipping classes with acknowledgeSeparately=true when all=true).
@@ -218,6 +222,7 @@ private:
                    const AlarmClassState& cls, const std::string& group,
                    const char* event, double value,
                    const std::vector<std::pair<std::string, double>>& latchValues,
+                   const std::vector<std::pair<std::string, std::string>>& latchTexts = {},
                    const Notifier& notifier = Notifier(),
                    const Suppressor& suppressor = Suppressor());
     // Lock-free cap lookup for callers that already hold mtx_ (PushEvent/RestoreHistory).

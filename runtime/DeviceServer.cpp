@@ -2616,9 +2616,10 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
             aj["acked"] = !st.unacked;
             aj["shadowed"] = st.shadowed;   // 被活动中的上级报警自动确认掉（纹波抑制）
             aj["higherPrio"] = d.higherPrioName;
-            if (!st.latchValues.empty()) {
+            if (!st.latchValues.empty() || !st.latchTexts.empty()) {
                 json lv = json::object();
                 for (const auto& kv : st.latchValues) lv[kv.first] = kv.second;
+                for (const auto& kv : st.latchTexts) lv[kv.first] = kv.second;
                 aj["latchValues"] = std::move(lv);
             }
             aj["readable"] = st.readable;
@@ -2672,9 +2673,10 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
         if (!e.group.empty()) ej["group"] = e.group;
         // 附加消息按请求语言取词；只有主消息时不发，回包形状与改造前一致。
         if (e.messages.size() > 1) ej["messages"] = e.messages;
-        if (!e.latchValues.empty()) {
+        if (!e.latchValues.empty() || !e.latchTexts.empty()) {
             json lv = json::object();
             for (const auto& kv : e.latchValues) lv[kv.first] = kv.second;
+            for (const auto& kv : e.latchTexts) lv[kv.first] = kv.second;
             ej["latchValues"] = std::move(lv);
         }
         events.push_back(std::move(ej));
