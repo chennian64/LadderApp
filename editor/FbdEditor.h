@@ -9,6 +9,7 @@
 #include <QGraphicsObject>
 #include <QGraphicsView>
 #include <QImage>
+#include <QMap>
 #include <QPixmap>
 #include <QGuiApplication>
 #include <QPalette>
@@ -537,8 +538,12 @@ public:
     bool writeOperandValue(FbdBaseItem* item, const QString& text, bool force,
                            QString* why);
     // 运行值芯片：名字（小写）-> 显示文本。给 var/out 图元下发，离屏缓存要作废
-    // （芯片每拍都在变，不能缓存）。text 为空 = 没有值（不画芯片）
+    // （芯片每拍都在变，不能缓存）。空表 = 没有值（不画芯片）。
+    // setLiveValues 是自检/旧入口（自己建小写表）；宿主每帧走 setLiveValuesLowered，
+    // 直接吃 EditorWindow 那份共享表，画布不再逐帧重建/整表拷贝。
     void setLiveValues(const std::map<std::string, std::string>& lowerText);
+    // 返回 true = 表内容变了、真的摊过一次；同帧重推返回 false（QMap 判等，不分配）。
+    bool setLiveValuesLowered(const QMap<QString, QString>& live);
     // ---- 强制 / 准备值标记（CODESYS 口径，与 LD 的 Simulate::SetForceMarks 同一用途）----
     // forced = 已被强制的"名字 -> 值文本"，prepared = 已下发但尚未生效的"名字 -> 准备值文本"。
     // 两条都是**纯显示**通道：不参与求值（值仍只走 setLiveValues），所以不影响任何执行结果。
@@ -656,13 +661,16 @@ private:
     ElementStepHook m_elementStep;
     // 释放强制的出口（宿主注入；与写值同为"一条出口"，画布不自己分流）
     ValueReleaseHook m_valueRelease;
-    // 在线运行值芯片：变量名（小写）-> 显示文本。为空 = 该变量当前没有值
-    std::map<std::string, std::string> m_live;
+    // 在线运行值芯片：变量名（小写）-> 显示文本。为空 = 当前没有值。
+    // QMap 与宿主共享同一份帧表：赋值 O(1)，同帧判等不重建。
+    QMap<QString, QString> m_live;
     // 强制 / 准备值标记（名字小写 -> 值文本），见 setForceMarks；LoadGraph 后重放
     std::map<std::string, std::string> m_forced;
     std::map<std::string, std::string> m_prepared;
     // 把 m_forced/m_prepared 摊到 var/out 图元（setForceMarks 与 LoadGraph 共用）
     void applyForceMarks();
+    // 把 m_live 摊到 var/out 图元（setLiveValuesLowered 与 LoadGraph 共用）
+    void ApplyLiveValues();
     // F7 诊断标红的节点 id（LoadGraph 后需重放，同 m_undeclared 的理由）
     QStringList m_errorIds;
     // 网格吸附（默认关，见 FbdEditor::ToggleSnap 的说明）
@@ -805,12 +813,9 @@ public:
     }
 
     // ---- 在线监视：var/out 节点上的当前值芯片 ----
-    // 空快照 = 停机/断开，清掉所有芯片。两个表是同一帧的两种视图：数值表用于
-    // 画数字，文本表用于按声明类型格式化（REAL 要带小数、STRING 要带引号 ——
-    // 只出整数会让人以为变量没值）。传名字而不传类型给 FBD：它按 F7 那套声明
-    // 表自己判，画布与调试面板的显示因此一致。
-    void SetLiveValues(const std::map<std::string, long long>& values,
-                       const std::map<std::string, std::string>& text);
+    // 空表 = 停机/断开，清掉所有芯片。表由宿主一帧建一次（EditorWindow::BuildLiveQ），
+    // 所有页签共用同一份 —— 画布不再逐帧小写化重建、也不再整表深拷贝。
+    void SetLiveValues(const QMap<QString, QString>& liveQ);
     // 画布上的强制 / 准备值标记（F 角标与 <值> 徽标，与 LD 画布同口径；见 FbdScene::setForceMarks）。
     // 由宿主每帧随在线快照一起推（强制可能来自本帧之外的其他入口），纯显示、不影响求值。
     void SetForceMarks(const std::map<std::string, std::string>& forced,

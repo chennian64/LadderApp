@@ -10,6 +10,7 @@
 // 轴/IO 状态经运行时注入的命名变量（AX*_ACT_POS、IO 位名等）由变量快照读出。
 #include <QTimer>
 #include <QWidget>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -155,4 +156,8 @@ private:
     QDialog* m_axesDlg{nullptr};        // 借用 m_axes 的弹窗（关掉不销毁表）
     QDialog* m_ioDlg{nullptr};
     QTimer m_pollTimer;
+    // 监视帧内容指纹：值逐字未变的稳态不广播（消费者要按页签数 × 变量数摊钱）。
+    // 断开/重连/换工程时复位 —— 重连后的第一帧必须发，哪怕值恰好与上轮相同。
+    std::uint64_t m_frameHash{0};
+    bool m_hasFrameHash{false};
 };

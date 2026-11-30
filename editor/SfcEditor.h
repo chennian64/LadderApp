@@ -670,6 +670,19 @@ public:
     // 只回转换 id 的轻量访问器（在线点灯用：不重建整张图）
     QStringList TransitionIds() const;
 
+    // 一帧监控快照里属于本单元的三张表：激活步 / 步累计时间 / 为真的转换 id。
+    // 三张表来自**同一次**变量扫描（此前宿主为每张表各扫一整帧，一个 SFC 页签
+    // 一帧就是三遍）。纯函数：ids 由 TransitionIds() 给（与 Chart().transitions 同序），
+    // 自检直接钉槽名口径。
+    struct LiveFrame {
+        QSet<QString> steps;                // 小写步名（$sfc_<pou>_x_<步名>）
+        QMap<QString, QString> stepTimes;   // 小写步名 -> "T#12ms"
+        QSet<QString> transitions;          // 转换 id（sfc_<pou>_t<下标>）
+    };
+    static LiveFrame BuildLiveFrame(const QString& pouName,
+                                    const std::map<std::string, long long>& values,
+                                    const QStringList& transitionIds);
+
     // ---- Whole-canvas render (file -> export / print) ----
     // Renders the full scene content (not just the viewport) into one pixmap so
     // EditorWindow can treat every graphical page uniformly: grab full image,

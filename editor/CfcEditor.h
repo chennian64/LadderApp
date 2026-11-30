@@ -25,6 +25,7 @@
 #include <QGraphicsObject>
 #include <QGraphicsScene>
 #include <QHash>
+#include <QMap>
 #include <QPixmap>
 #include <QString>
 #include <QWidget>
@@ -231,7 +232,10 @@ public:
     // ---- 在线监视 / 调试（P6，纯显示通道：不参与求值、不改模型字节）----
     // 值芯片：键按小写匹配（与 FBD/LD 同口径）。只有"文本是操作数名"的元件
     // （输入/输出/源·汇标号）会命中 —— 盒引脚是形参槽，没有单个值可显示。
+    // SetLiveValues 是旧入口（自己建小写表）；宿主每帧走 SetLiveValuesLowered，
+    // 一帧只建一张表、所有页签共用。返回 true = 表变了并已摊过。
     void SetLiveValues(const std::map<std::string, std::string>& lowerText);
+    bool SetLiveValuesLowered(const QMap<QString, QString>& live);
     // 强制 / 准备值角标（红 F + 蓝 <值>）；LoadGraph 后重放（同 m_undeclared 的理由）。
     void SetForceMarks(const std::map<std::string, std::string>& forced,
                        const std::map<std::string, std::string>& prepared);
@@ -423,7 +427,7 @@ private:
     CfcTool m_tool = CfcTool::Select;
     std::function<bool(const QString&, QWidget*)> m_nameGate;
     // ---- 在线监视态（纯显示；LoadGraph 后由 ApplyOnlineMarks 重放）----
-    std::map<std::string, std::string> m_liveText;      // 小写名 -> 值文本
+    QMap<QString, QString> m_liveText;                  // 小写名 -> 值文本（与宿主共享帧表）
     QHash<long, int> m_wireLiveState;                   // connectionId -> -1未知/0冷/1热（用于增量刷线）
     std::map<std::string, std::string> m_forced;        // 小写名 -> 强制值文本
     std::map<std::string, std::string> m_prepared;      // 小写名 -> 准备值文本
@@ -522,6 +526,8 @@ public:
 
     // ---- 在线监视 / 调试（P6，与 FBD 同一条宿主下发口径）----
     void SetLiveValues(const std::map<std::string, std::string>& lowerText);
+    // 宿主一帧建一次的小写表（与 FBD/ST/声明表共用），场景判等后整轮早退
+    bool SetLiveValuesLowered(const QMap<QString, QString>& live);
     void SetForceMarks(const std::map<std::string, std::string>& forced,
                        const std::map<std::string, std::string>& prepared);
     // 在线/调试态的写值 / 强制 / 释放强制（此前 CFC 只有角标显示，没有下发入口）。

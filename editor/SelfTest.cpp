@@ -8283,6 +8283,50 @@ int RunSelfTest(const QString& samplePath)
             std::fprintf(stderr, "selftest: 批CZ 配方参数类型与组级设置 OK\n");
     }
 
+    // 批 DC：M1/M2 监控热路径回归自检（FBD/CFC SetLiveValuesLowered 早退 + SFC BuildLiveFrame 单遍扫描）
+    {
+        const int before = failures;
+        // 1) FBD 共享 liveQ 判等早退
+        FbdScene fbdScene;
+        QMap<QString, QString> live1;
+        live1.insert(QStringLiteral("speed"), QStringLiteral("120"));
+        if (!fbdScene.setLiveValuesLowered(live1))
+            fail("批DC: FbdScene 首次 setLiveValuesLowered 应返回 true");
+        if (fbdScene.setLiveValuesLowered(live1))
+            fail("批DC: FbdScene 相同 liveQ 重复下发应早退返回 false");
+        live1.insert(QStringLiteral("speed"), QStringLiteral("125"));
+        if (!fbdScene.setLiveValuesLowered(live1))
+            fail("批DC: FbdScene 数值变化后 setLiveValuesLowered 应返回 true");
+
+        // 2) CFC 共享 liveQ 判等早退
+        CfcEditor cfcEd;
+        if (!cfcEd.SetLiveValuesLowered(live1))
+            fail("批DC: CfcEditor 首次 SetLiveValuesLowered 应返回 true");
+        if (cfcEd.SetLiveValuesLowered(live1))
+            fail("批DC: CfcEditor 相同 liveQ 重复下发应早退返回 false");
+        live1.insert(QStringLiteral("speed"), QStringLiteral("130"));
+        if (!cfcEd.SetLiveValuesLowered(live1))
+            fail("批DC: CfcEditor 数值变化后 SetLiveValuesLowered 应返回 true");
+
+        // 3) SFC BuildLiveFrame 单遍扫描：提取本 POU 激活步/步时间/转换并忽略其他 POU
+        std::map<std::string, long long> vals;
+        vals["$SFC_MainSfc_X_Step1"] = 1;
+        vals["$SFC_MainSfc_T_Step1"] = 450;
+        vals["sfc_MainSfc_t0"] = 1;
+        vals["sfc_MainSfc_t1"] = 0;
+        vals["$SFC_OtherPou_X_Step9"] = 1;
+        const QStringList tids{QStringLiteral("tr_0"), QStringLiteral("tr_1")};
+        const auto frame = SfcEditor::BuildLiveFrame(QStringLiteral("MainSfc"), vals, tids);
+        if (!frame.steps.contains(QStringLiteral("step1")) || frame.steps.size() != 1 ||
+            !frame.stepTimes.contains(QStringLiteral("step1")) ||
+            !frame.transitions.contains(QStringLiteral("tr_0")) ||
+            frame.transitions.size() != 1) {
+            fail("批DC: SfcEditor::BuildLiveFrame 单遍扫描结果不正确");
+        }
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DC M1/M2 监控热路径回归 OK\n");
+    }
+
     if (failures == 0) {
         std::fprintf(stdout, "SELFTEST OK\n");
         std::fflush(stdout);

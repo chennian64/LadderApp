@@ -1600,13 +1600,13 @@ void FbdScene::AskAndWriteValue(FbdBaseItem* hit, bool force)
 {
     const QString name = hit != nullptr ? hit->operandName() : QString();
     if (name.isEmpty()) return;
-    const auto it = m_live.find(name.toLower().toStdString());
+    const auto it = m_live.constFind(name.toLower());
     bool ok = false;
     const QString text = QInputDialog::getText(
         views().isEmpty() ? nullptr : views().first(),
         force ? tr("强制值") : tr("写入值"),
         tr("%1 的新值").arg(name), QLineEdit::Normal,
-        it != m_live.end() ? QString::fromStdString(it->second) : QString(),
+        it != m_live.constEnd() ? it.value() : QString(),
         &ok);
     if (!ok) return;
     QString why;
@@ -1719,23 +1719,44 @@ void FbdScene::AutoLayout()
 }
 
 // 运行值芯片下发：按名字（小写）给 var/out 图元挂文本。
-// 文本变了的图元必须作废离屏缓存 —— 芯片每拍都在变，缓存住就是"值不更新"。
-// 节点高度随芯片增删而变（多一行/少一行），所以要重算连线端点。
+// 旧入口（自检/兼容）：自己把 std::map 小写化后交给共享表那条路。
 void FbdScene::setLiveValues(const std::map<std::string, std::string>& lowerText)
 {
-    m_live = lowerText;
+    QMap<QString, QString> live;
+    for (const auto& kv : lowerText)
+        live.insert(QString::fromStdString(kv.first).toLower(),
+                    QString::fromStdString(kv.second));
+    setLiveValuesLowered(live);
+}
+
+// 共享帧表的入口（宿主一帧只建一张小写表，见 EditorWindow::BuildLiveQ）：
+// 同值重推是稳态的绝对多数 —— 判等成立就整轮不跑，图元缓存与连线一笔不掏。
+// 返回 true = 表变了、真的摊过一次。
+bool FbdScene::setLiveValuesLowered(const QMap<QString, QString>& live)
+{
+    if (m_live == live) return false;
+    m_live = live;
+    ApplyLiveValues();
+    return true;
+}
+
+// 把 m_live 摊到 var/out 图元。
+// 文本变了的图元必须作废离屏缓存 —— 芯片每拍都在变，缓存住就是"值不更新"。
+// 节点高度随芯片增删而变（多一行/少一行），所以要重算连线端点。
+// LoadGraph 之后也要调（同 applyForceMarks 的理由：切页/撤销回放会重建整张图）。
+void FbdScene::ApplyLiveValues()
+{
     // 在线监视 30ms 一拍：真值多半不变。以前每个 var/out 都无条件丢一次缓存
     // （NoCache↔DeviceCoordinateCache），块图元也跟着掉，再加一趟全图重算连线 ——
     // 值不变时这一整轮在像素上什么都不会改。现在只让"文本真变了"的图元掏钱。
     bool geomChanged = false;
     for (FbdBaseItem* it : m_items) {
-        // 表的键是 std::string（小写名），图元上的名字保留用户原样 —— 查表必须
+        // 表的键是 QString（小写名），图元上的名字保留用户原样 —— 查表必须
         // 先小写（与 applyForceMarks 同口径）。不转的话 "LV" 查不到 "lv"，
         // 取回空文本 ⇒ 每一拍都算"变了"，缓存白丢一轮（判据：同值推送不重置缓存）。
         const auto apply = [&](const QString& name, FbdBaseItem* item) {
-            const auto i2 = m_live.find(name.toLower().toStdString());
-            const QString text =
-                i2 != m_live.end() ? QString::fromStdString(i2->second) : QString();
+            const auto i2 = m_live.constFind(name.toLower());
+            const QString text = i2 == m_live.constEnd() ? QString() : i2.value();
             const QSizeF oldSize = item->boundingRect().size();
             bool changed = false;
             if (auto* v = dynamic_cast<FbdVarItem*>(item)) changed = v->setLive(text);
@@ -2280,9 +2301,11 @@ void FbdScene::LoadGraph(const FbdGraph& g)
     for (const auto& e : g.edges)
         addEdgeItem(e);
     updateEdgePaths();
-    // 强制/准备标记随图元重放（同 m_undeclared/m_errorIds 的理由：切页/撤销回放
-    // 会重建整张图，不重放就把 F 角标弄丢了）
+    // 强制/准备标记与运行值芯片随图元重放（同 m_undeclared/m_errorIds 的理由：切页/
+    // 撤销回放会重建整张图，不重放就把 F 角标与值芯片弄丢了 —— 芯片尤其不能等下一帧：
+    // 同值帧会在 setLiveValuesLowered 的判等处分早退，永远补不上）。
     applyForceMarks();
+    ApplyLiveValues();
 }
 
 FbdGraph FbdScene::Graph() const
@@ -3431,21 +3454,11 @@ void FbdEditor::SetEditLocked(bool on)
 }
 
 // ---- 在线运行值芯片 ----
-//// 两个表是同一帧的两种视图：数值表用于判"这个变量在本拍有没有值"，文本表用于
-// 显示（已按声明类型格式化 —— REAL 带小数、STRING 带引号，只出整数会让人以为
-// 变量没值）。取文本表为准、数值表只作"存在性"参考：F7 那条路产出的 text 表
-// 覆盖的就是全部可见变量，数值表反而可能多出内部量（$ 前缀那些）。
-void FbdEditor::SetLiveValues(const std::map<std::string, long long>& values,
-                              const std::map<std::string, std::string>& text)
+// 一帧快照 -> 一张小写表由宿主统一建（EditorWindow::BuildLiveQ），这里只转交场景；
+// 场景判等后整轮早退，同值帧不再逐图元查表/丢缓存。
+void FbdEditor::SetLiveValues(const QMap<QString, QString>& liveQ)
 {
-    Q_UNUSED(values);
-    std::map<std::string, std::string> lower;
-    for (const auto& kv : text) {
-        std::string k = kv.first;
-        for (auto& c : k) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        lower[k] = kv.second;
-    }
-    m_scene->setLiveValues(lower);
+    m_scene->setLiveValuesLowered(liveQ);
 }
 
 // 强制/准备值标记：与 LD 画布同一条路（宿主每帧推），大小写归一交给场景（与 setLiveValues 同）。

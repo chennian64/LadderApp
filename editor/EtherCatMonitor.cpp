@@ -455,6 +455,8 @@ void EtherCatMonitor::doConnect()
     eng->StartScanThread();
     m_engine = std::move(eng);
     unsetCursor();
+    // 新会话的第一帧必须广播（哪怕值恰好与上一轮逐字相同）
+    m_hasFrameHash = false;
     // 刚装载的就是磁盘上这份工程，之前的"待下发"随之失效
     m_hasPending = false;
 
@@ -480,6 +482,7 @@ void EtherCatMonitor::doDisconnect()
         m_state->style()->polish(m_state);
     }
     emit connectionChanged(false);
+    m_hasFrameHash = false;     // 下次连接的第一帧照发
     emit varsUpdated({}, {});  // 清空 LD/ST 编辑器的运行值芯片
 }
 
@@ -556,6 +559,18 @@ void EtherCatMonitor::showRadixMenu(const QPoint& pos, QWidget* host)
         RefreshDisplay();               // 本面板三张表 + 一次快照广播
         emit displayRadixChanged(radix);  // 宿主刷调试监视表/LD-ST 芯片
     });
+}
+
+// 监视帧内容指纹的混入器（FNV-1a 64）。键与值都进，分隔符由调用方补：
+// 只看 numeric 不够 —— REAL 的整数视图恒 0、STRING 在整数视图里是 0，
+// 而芯片显示的是 text。
+static std::uint64_t FrameHashMix(std::uint64_t h, const std::string& s)
+{
+    for (const unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    return h;
 }
 
 void EtherCatMonitor::poll()
@@ -642,7 +657,26 @@ void EtherCatMonitor::poll()
     }
 
     // 广播给 LD/ST 编辑器（运行值芯片）与各 POU 声明表（监控态「值」列）；
-    // 同帧快照保证各视图显示一致
+    // 同帧快照保证各视图显示一致。
+    // 先比内容指纹：稳态下值逐字不变，而消费端要按"页签数 × 变量数"摊钱
+    //（声明表逐行、各画布逐图元）—— 同值帧不进这条路。轴/IO 两张表和状态行
+    // 上面已经照常刷过，这里只决定要不要给编辑器发帧。
+    std::uint64_t h = 1469598103934665603ull;   // FNV-1a 64 offset basis
+    for (const auto& kv : snap) {
+        h = FrameHashMix(h, kv.first);
+        h ^= static_cast<std::uint64_t>(kv.second);
+        h *= 1099511628211ull;
+    }
+    h = FrameHashMix(h, "\x01");
+    for (const auto& kv : text) {
+        h = FrameHashMix(h, kv.first);
+        h = FrameHashMix(h, kv.second);
+    }
+    h = FrameHashMix(h, "\x02");
+    const bool unchanged = m_hasFrameHash && h == m_frameHash;
+    m_frameHash = h;
+    m_hasFrameHash = true;
+    if (unchanged) return;
     emit varsUpdated(snap, text);
 }
 

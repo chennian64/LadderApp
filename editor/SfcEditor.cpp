@@ -5101,6 +5101,61 @@ QStringList SfcScene::TransitionIds() const
     return ids;
 }
 
+// 一帧监控快照 -> 三张在线表（一次扫描）。槽名契约来自 SfcCompiler：
+//   激活步   $sfc_<pou>_x_<步名>
+//   步时间   $sfc_<pou>_t_<步名>
+//   转换真值 sfc_<pou>_t<下标>（没有前导 $，与上两条不同，别手滑统一）
+// 子图槽名形如 sfc_<pou>_M0_t0 / $sfc_<pou>_m0_x_<步>：转换要求前缀后面全是十进制
+// 数字，步/时间锚在 pou 名后的 _x_/_t_ 上 —— 与旧 LiveSfcTransitions/LiveSfcStepTimes
+// 同一个判据，只是合并成一遍。
+SfcEditor::LiveFrame SfcEditor::BuildLiveFrame(
+    const QString& pouName, const std::map<std::string, long long>& values,
+    const QStringList& transitionIds)
+{
+    LiveFrame out;
+    if (pouName.isEmpty() || values.empty()) return out;
+    const QString base = QStringLiteral("$sfc_") + pouName.toLower();
+    const QString stepPrefix = base + QStringLiteral("_x_");
+    const QString timePrefix = base + QStringLiteral("_t_");
+    const QString transPrefix = QStringLiteral("sfc_") + pouName.toLower() +
+                                QStringLiteral("_t");
+
+    // 时间槽按名字排在 _x_ 之前（'t' < 'x'），一遍扫不完"先知道激活步"——
+    // 先把候选收下，扫完再按激活步过滤（那次只走时间槽，不碰全量变量）。
+    for (const auto& v : values) {
+        const QString k = QString::fromStdString(v.first).toLower();
+        if (k.startsWith(stepPrefix)) {
+            if (v.second != 0) out.steps.insert(k.mid(stepPrefix.size()));
+            continue;
+        }
+        if (k.startsWith(timePrefix)) {
+            if (v.second > 0)
+                out.stepTimes.insert(k.mid(timePrefix.size()),
+                                     QStringLiteral("T#%1ms").arg(v.second));
+            continue;
+        }
+        if (k.startsWith(transPrefix)) {
+            if (v.second == 0) continue;
+            const QString idxText = k.mid(transPrefix.size());
+            if (idxText.isEmpty()) continue;
+            bool allDigits = true;
+            for (const QChar c : idxText) {
+                if (c < QLatin1Char('0') || c > QLatin1Char('9')) { allDigits = false; break; }
+            }
+            if (!allDigits) continue;   // 子图/其它内部槽
+            bool ok = false;
+            const int idx = idxText.toInt(&ok);
+            if (!ok || idx < 0 || idx >= transitionIds.size()) continue;
+            out.transitions.insert(transitionIds.at(idx));
+        }
+    }
+    for (auto it = out.stepTimes.begin(); it != out.stepTimes.end();) {
+        if (!out.steps.contains(it.key())) it = out.stepTimes.erase(it);
+        else ++it;
+    }
+    return out;
+}
+
 //-----------------------------------------------------------------------------
 // Whole-canvas render for export/print. Bounds = the items bounding rect (the
 // drawing itself, not the 4000x4000 scene rect whose margin would dwarf it),

@@ -2131,6 +2131,16 @@ static std::map<std::string, std::string> LoweredKeys(
     return out;
 }
 
+// 旧入口（自检/兼容）的 std::map -> 共享表形态；宿主每帧直接给 Lowered 版本。
+static QMap<QString, QString> LoweredQMap(const std::map<std::string, std::string>& in)
+{
+    QMap<QString, QString> out;
+    for (const auto& kv : in)
+        out.insert(QString::fromStdString(kv.first).toLower(),
+                   QString::fromStdString(kv.second));
+    return out;
+}
+
 // 把三张在线表摊到图元（LoadGraph / RebuildAll 之后也要调 —— 同 m_undeclared 的理由：
 // 切页/撤销回放不该把角标弄丢）
 void CfcScene::ApplyOnlineMarks()
@@ -2139,13 +2149,12 @@ void CfcScene::ApplyOnlineMarks()
         CfcElementItem* it = kv.second;
         const CfcElement* e = element(kv.first);
         if (it == nullptr || e == nullptr) continue;
-        const std::string k = OperandNameOf(*e).toLower().toStdString();
-        const auto li = m_liveText.find(k);
-        it->setLive(k.empty() || li == m_liveText.end()
-                        ? QString()
-                        : QString::fromStdString(li->second));
-        const auto pi = m_prepared.find(k);
-        it->setForceMark(!k.empty() && m_forced.count(k) > 0,
+        const QString k = OperandNameOf(*e).toLower();
+        const auto li = m_liveText.constFind(k);
+        it->setLive(k.isEmpty() || li == m_liveText.constEnd() ? QString() : li.value());
+        const std::string ks = k.toStdString();   // 强制/准备两张表仍是 std::map 口径
+        const auto pi = m_prepared.find(ks);
+        it->setForceMark(!ks.empty() && m_forced.count(ks) > 0,
                          pi != m_prepared.end() ? QString::fromStdString(pi->second)
                                                 : QString());
         const auto bi = m_breakpoints.find(kv.first);
@@ -2155,19 +2164,24 @@ void CfcScene::ApplyOnlineMarks()
 
 void CfcScene::SetLiveValues(const std::map<std::string, std::string>& lowerText)
 {
-    const std::map<std::string, std::string> nextLive = LoweredKeys(lowerText);
-    if (nextLive == m_liveText) return;
-    m_liveText = nextLive;
+    SetLiveValuesLowered(LoweredQMap(lowerText));
+}
+
+// 共享帧表的入口（宿主一帧只建一张小写表，见 EditorWindow::BuildLiveQ）。
+// 先判等再摊：同值重推是稳态的绝对多数，以前整表重建 LoweredKeys 的代价就这么白付了。
+// 返回 true = 表变了、图元与连线已重算。
+bool CfcScene::SetLiveValuesLowered(const QMap<QString, QString>& live)
+{
+    if (m_liveText == live) return false;
+    m_liveText = live;
     for (auto& kv : m_items) {
         CfcElementItem* it = kv.second;
         const CfcElement* e = element(kv.first);
         if (it == nullptr || e == nullptr) continue;
-        const std::string k = OperandNameOf(*e).toLower().toStdString();
-        const auto li = m_liveText.find(k);
+        const QString k = OperandNameOf(*e).toLower();
+        const auto li = m_liveText.constFind(k);
         // CfcElementItem::setLive 内部已判等，仅值变化的元件才触发 update()
-        it->setLive(k.empty() || li == m_liveText.end()
-                        ? QString()
-                        : QString::fromStdString(li->second));
+        it->setLive(k.isEmpty() || li == m_liveText.constEnd() ? QString() : li.value());
     }
     for (auto& kv : m_wires) {
         bool hot = false;
@@ -2178,6 +2192,7 @@ void CfcScene::SetLiveValues(const std::map<std::string, std::string>& lowerText
             kv.second->update();   // 仅流量状态发生变化的导线才重绘
         }
     }
+    return true;
 }
 
 void CfcScene::SetForceMarks(const std::map<std::string, std::string>& forced,
@@ -2196,8 +2211,9 @@ bool CfcScene::IsForced(const QString& name) const
 
 QString CfcScene::LiveTextOf(const QString& name) const
 {
-    const auto it = m_liveText.find(name.toLower().toStdString());
-    return it == m_liveText.end() ? QString() : QString::fromStdString(it->second);
+    if (name.isEmpty()) return QString();
+    const auto it = m_liveText.constFind(name.toLower());
+    return it == m_liveText.constEnd() ? QString() : it.value();
 }
 
 void CfcScene::SetBreakpoints(const std::map<long, int>& states)
@@ -2256,9 +2272,9 @@ bool CfcScene::WireLiveHot(long connectionId, bool& hot) const
     if (src == nullptr) return false;
     const std::string nm = OperandNameOf(*src).toLower().toStdString();
     if (nm.empty()) return false;
-    const auto li = m_liveText.find(nm);
-    if (li == m_liveText.end()) return false;
-    const QString v = QString::fromStdString(li->second).trimmed().toUpper();
+    const auto li = m_liveText.constFind(QString::fromStdString(nm));
+    if (li == m_liveText.constEnd()) return false;
+    const QString v = li.value().trimmed().toUpper();
     hot = !(v.isEmpty() || v == QLatin1String("FALSE") || v == QLatin1String("0"));
     return true;
 }
@@ -3688,6 +3704,11 @@ bool CfcEditor::AddPinAt(const QPointF& scenePos, bool input)
 void CfcEditor::SetLiveValues(const std::map<std::string, std::string>& lowerText)
 {
     m_scene->SetLiveValues(lowerText);
+}
+
+bool CfcEditor::SetLiveValuesLowered(const QMap<QString, QString>& live)
+{
+    return m_scene->SetLiveValuesLowered(live);
 }
 
 void CfcEditor::SetForceMarks(const std::map<std::string, std::string>& forced,
