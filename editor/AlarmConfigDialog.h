@@ -40,6 +40,7 @@
 
 class QComboBox;
 class QLabel;
+class QLineEdit;
 class QSpinBox;
 class QTableWidget;
 
@@ -107,6 +108,7 @@ private:
     QComboBox* m_storageLimit{nullptr};
     QSpinBox* m_storageCount{nullptr};
     QSpinBox* m_storageSize{nullptr};
+    QLineEdit* m_storagePath{nullptr};
     QLabel* m_storageHint{nullptr};
     QLabel* m_status{nullptr};
     QLabel* m_hint{nullptr};

@@ -680,38 +680,56 @@ void LibraryManagerDialog::rebuildTree()
             pNode->setData(0, RoleName, QString::fromStdString(ref->name));
         }
         if (!ref->dependencies.empty()) {
-            auto* depRoot = new QTreeWidgetItem(rootIt, {tr("依赖")});
+            auto* depRoot = new QTreeWidgetItem(rootIt, {tr("依赖（含传递闭包）")});
             depRoot->setIcon(0, AppIcons::Get(QStringLiteral("library")));
             depRoot->setFlags(depRoot->flags() & ~Qt::ItemIsSelectable);
-            depRoot->setToolTip(0, tr("库文件里声明的依赖（导入时校验：缺失或版本不满足"
-                                      "都会整笔拒绝）。这里显示台账当前的状态。"));
-            for (const auto& d : ref->dependencies) {
-                QString text = QString::fromStdString(d.name);
-                if (!d.constraint.empty())
-                    text += QStringLiteral(" (") + QString::fromStdString(d.constraint) +
-                            QStringLiteral(")");
-                const ladderapp::LibraryRef* got = ladderapp::FindLibrary(m_doc, d.name);
-                QString state;
-                bool ok = false;
-                if (got == nullptr) {
-                    state = tr("缺少");
-                } else {
-                    std::string why;
-                    ok = ladderapp::IsConstraintSatisfied(d.constraint, got->version, why);
-                    state = ok ? tr("已装载 %1").arg(QString::fromStdString(got->version))
-                               : tr("版本不满足（已装载 %1）")
-                                     .arg(QString::fromStdString(got->version));
+            depRoot->setToolTip(0, tr("库文件里声明的直接依赖及已装载库的传递依赖闭包"
+                                      "（导入时校验：缺失或版本不满足都会整笔拒绝）。"));
+            std::function<void(QTreeWidgetItem*, const ladderapp::LibraryRef*,
+                               QSet<QString>&, int)> appendDeps;
+            appendDeps = [&](QTreeWidgetItem* parent, const ladderapp::LibraryRef* cur,
+                             QSet<QString>& path, int depth) {
+                if (cur == nullptr || depth > 8) return;
+                for (const auto& d : cur->dependencies) {
+                    QString text = QString::fromStdString(d.name);
+                    if (!d.constraint.empty())
+                        text += QStringLiteral(" (") + QString::fromStdString(d.constraint) +
+                                QStringLiteral(")");
+                    const QString key = QString::fromStdString(d.name).toLower();
+                    const ladderapp::LibraryRef* got = ladderapp::FindLibrary(m_doc, d.name);
+                    QString state;
+                    bool ok = false;
+                    if (path.contains(key)) {
+                        state = tr("循环依赖");
+                    } else if (got == nullptr) {
+                        state = tr("缺少");
+                    } else {
+                        std::string why;
+                        ok = ladderapp::IsConstraintSatisfied(d.constraint, got->version, why);
+                        state = ok ? tr("已装载 %1").arg(QString::fromStdString(got->version))
+                                   : tr("版本不满足（已装载 %1）")
+                                         .arg(QString::fromStdString(got->version));
+                    }
+                    if (depth > 0) state += tr(" [间接]");
+                    auto* it = new QTreeWidgetItem(parent, {text + QStringLiteral(" — ") + state});
+                    it->setIcon(0, AppIcons::Get(QStringLiteral("library")));
+                    it->setFlags(it->flags() & ~Qt::ItemIsSelectable);
+                    it->setData(0, RoleKind, QLatin1String(kKindLibrary));
+                    it->setData(0, RoleName, QString::fromStdString(d.name));
+                    if (!ok) {
+                        it->setForeground(0, QColor(QStringLiteral("#d9534f")));
+                    }
+                    if (got != nullptr && !path.contains(key) && !got->dependencies.empty()) {
+                        path.insert(key);
+                        appendDeps(it, got, path, depth + 1);
+                        path.remove(key);
+                        it->setExpanded(true);
+                    }
                 }
-                auto* it = new QTreeWidgetItem(depRoot, {text + QStringLiteral(" — ") + state});
-                it->setIcon(0, AppIcons::Get(QStringLiteral("library")));
-                it->setFlags(it->flags() & ~Qt::ItemIsSelectable);
-                it->setData(0, RoleKind, QLatin1String(kKindLibrary));
-                it->setData(0, RoleName, QString::fromStdString(d.name));
-                if (!ok) {
-                    // 缺失/不满足用告警色：这一行是"现在这个库编不过"的直接原因
-                    it->setForeground(0, QColor(QStringLiteral("#d9534f")));
-                }
-            }
+            };
+            QSet<QString> visited;
+            visited.insert(QString::fromStdString(ref->name).toLower());
+            appendDeps(depRoot, ref, visited, 0);
             depRoot->setExpanded(true);
         }
         rootIt->setExpanded(true);

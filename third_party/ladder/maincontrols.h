@@ -169,6 +169,12 @@ public:
     static void SetElementStepToHook(ElementStepToFn fn, void* ctx);
     static bool HasElementStepToHook();
     static void RequestElementStepTo(const QString& key);
+    // ---- 批DJ：在线画布右键「写入值/强制值/释放强制」-> 宿主（对齐 FBD/CFC/SFC）----
+    // action: 0 = 写入值, 1 = 强制值, 2 = 释放强制
+    using ElementOnlineActionFn = void (*)(const char* varName, int action, void* ctx);
+    static void SetElementOnlineActionHook(ElementOnlineActionFn fn, void* ctx);
+    static bool HasElementOnlineActionHook();
+    static void RequestElementOnlineAction(const QString& varName, int action);
     // ---- 批BR：断点集变了 -> 通知宿主 ----
     // LD 的断点**不落工程文件**（身份就是"元件地址"那条下标链，没有可存的 id），
     // 所以宿主只能靠这一次通知：断点汇总表要重算、本机会话要换命中表、设备会话要

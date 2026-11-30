@@ -12011,26 +12011,62 @@ void DrawWidget::contextMenuEvent(QContextMenuEvent *event)
         return;
     }
 
-    // ---- 批BO：在线（仿真/监视）态命中元件 -> 只给「单步到此」+「切换断点」----
+    // ---- 批BO / 批DJ：在线（仿真/监视）态命中元件 -> 写值/强制/释放 + 单步到此/切换断点 ----
     if(hitLeaf != nullptr && !headerClick && !editable &&
-       EditorServices::HasElementStepToHook()) {
+       (EditorServices::HasElementStepToHook() || EditorServices::HasElementOnlineActionHook())) {
         const QString key = _control->BreakpointKeyOf(hitLeaf);
-        if(!key.isEmpty()) {
+        QString varName = MonitorNameAt(QPointF(p));
+        if(varName.isEmpty()) {
+            switch(hitWhich) {
+            case ELEM_CONTACTS: varName = QString::fromUtf8(hitLeaf->d.contacts.name); break;
+            case ELEM_COIL:     varName = QString::fromUtf8(hitLeaf->d.coil.name); break;
+            case ELEM_TON:
+            case ELEM_TOF:
+            case ELEM_RTO:      varName = QString::fromUtf8(hitLeaf->d.timer.name); break;
+            case ELEM_CTU:
+            case ELEM_CTD:
+            case ELEM_CTC:      varName = QString::fromUtf8(hitLeaf->d.counter.name); break;
+            case ELEM_MOVE:     varName = QString::fromUtf8(hitLeaf->d.move.dest); break;
+            default: break;
+            }
+        }
+        const bool canVal = !varName.isEmpty() && EditorServices::HasElementOnlineActionHook();
+        const bool canStep = !key.isEmpty() && EditorServices::HasElementStepToHook();
+        if(canVal || canStep) {
             QMenu stepMenu(this);
-            QAction *stepA = stepMenu.addAction(
-                LadderMenuIcon(QStringLiteral("m_bp")), QObject::tr("单步到此"));
-            stepA->setStatusTip(QObject::tr("继续运行，停在这一枚（一次性；"
-                                           "命中即撤，不进断点表）"));
-            QAction *bpA = stepMenu.addAction(
-                LadderMenuIcon(QStringLiteral("m_bp")), QObject::tr("切换断点"));
-            bpA->setCheckable(true);
-            bpA->setChecked(hitLeaf->breakpoint != FALSEQ);
-            bpA->setStatusTip(QObject::tr("停在这一枚（进断点表，随下发到设备）"));
+            QAction *writeA = nullptr;
+            QAction *forceA = nullptr;
+            QAction *releaseA = nullptr;
+            if(canVal) {
+                writeA = stepMenu.addAction(QObject::tr("写入值…"));
+                writeA->setStatusTip(QObject::tr("改这一格一次：下一拍可被程序或输入覆盖"));
+                forceA = stepMenu.addAction(QObject::tr("强制值…"));
+                forceA->setStatusTip(QObject::tr("冻结这一格：程序与输入都写不进去，直到释放"));
+                releaseA = stepMenu.addAction(QObject::tr("释放强制"));
+                releaseA->setStatusTip(QObject::tr("撤销这一格的冻结，让它回到被程序回写"));
+                if(canStep) stepMenu.addSeparator();
+            }
+            QAction *stepA = nullptr;
+            QAction *bpA = nullptr;
+            if(canStep) {
+                stepA = stepMenu.addAction(
+                    LadderMenuIcon(QStringLiteral("m_bp")), QObject::tr("单步到此"));
+                stepA->setStatusTip(QObject::tr("继续运行，停在这一枚（一次性；"
+                                               "命中即撤，不进断点表）"));
+                bpA = stepMenu.addAction(
+                    LadderMenuIcon(QStringLiteral("m_bp")), QObject::tr("切换断点"));
+                bpA->setCheckable(true);
+                bpA->setChecked(hitLeaf->breakpoint != FALSEQ);
+                bpA->setStatusTip(QObject::tr("停在这一枚（进断点表，随下发到设备）"));
+            }
             UiPort::SetMenuBackgroundBlur(&stepMenu);
             const unsigned stepGen = circuit->StructGen();
             QAction *gotBp = stepMenu.exec(event->globalPos());
-            if(circuit->StructGen() == stepGen && circuit->ContainsLeaf(hitLeaf)) {
-                if(gotBp == stepA) EditorServices::RequestElementStepTo(key);
+            if(gotBp != nullptr && circuit->StructGen() == stepGen && circuit->ContainsLeaf(hitLeaf)) {
+                if(gotBp == writeA) EditorServices::RequestElementOnlineAction(varName, 0);
+                else if(gotBp == forceA) EditorServices::RequestElementOnlineAction(varName, 1);
+                else if(gotBp == releaseA) EditorServices::RequestElementOnlineAction(varName, 2);
+                else if(gotBp == stepA) EditorServices::RequestElementStepTo(key);
                 else if(gotBp == bpA) _control->ToggleBreakpointForElement(hitLeaf);
             }
             event->accept();

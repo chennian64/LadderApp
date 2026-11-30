@@ -1801,6 +1801,7 @@ EditorWindow::EditorWindow()
     // 钩子在 = 这是真编辑器（--shot/--selftest 那种不带窗口的宿主不注册，菜单里就
     // 不出现这一条）；有没有活的调试会话由共用的落点校验去判，被拒给状态栏一句原因。
     EditorServices::SetElementStepToHook(&EditorWindow::ldElementStepTo, this);
+    EditorServices::SetElementOnlineActionHook(&EditorWindow::ldElementOnlineAction, this);
     // 批BR：LD 断点集变了要通知宿主。LD 的断点不落工程文件（身份就是"元件地址"那条
     // 下标链），宿主没有第二条路知道它变了：断点汇总表重算、本机会话换命中表、
     // 设备会话重新折 (seg,pc) 下发。缺这一条就是"画布上按了 F9、设备侧还是旧表"。
@@ -8564,6 +8565,37 @@ void EditorWindow::ldElementStepTo(const char* key, void* ctx)
     const QString pou = self->currentPouName();
     if (pou.isEmpty()) return;
     self->onCanvasStepToElement(pou, QString::fromUtf8(key));
+}
+
+void EditorWindow::ldElementOnlineAction(const char* varName, int action, void* ctx)
+{
+    auto* self = static_cast<EditorWindow*>(ctx);
+    if (self == nullptr || varName == nullptr || *varName == '\0') return;
+    const QString name = QString::fromUtf8(varName);
+    QString why;
+    if (action == 2) {
+        if (!self->releaseOneForce(name, &why)) {
+            QMessageBox::warning(self, tr("释放强制"),
+                                 why.isEmpty() ? tr("未能释放 %1 的强制状态").arg(name) : why);
+            return;
+        }
+    } else {
+        const bool force = (action == 1);
+        bool ok = false;
+        const QString text = QInputDialog::getText(
+            self, force ? tr("强制值") : tr("写入值"),
+            force ? tr("输入变量 %1 的强制值（冻结直至释放）：").arg(name)
+                  : tr("输入变量 %1 的写入值：").arg(name),
+            QLineEdit::Normal, QString(), &ok);
+        if (!ok || text.trimmed().isEmpty()) return;
+        if (!self->writeOrForceVar(name, text.trimmed(), force, &why)) {
+            QMessageBox::warning(self, force ? tr("强制值") : tr("写入值"),
+                                 why.isEmpty() ? tr("操作失败") : why);
+            return;
+        }
+    }
+    self->pushForceMarks();
+    if (self->m_dbg != nullptr && self->m_dbg->Active()) self->refreshDebugVars();
 }
 
 // 批BR：LD 画布断点集变更的 C 入口。做与 FBD/SFC/CFC 的 breakpointsChanged 同一件事：

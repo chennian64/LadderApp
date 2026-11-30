@@ -485,6 +485,7 @@ public:
         bool armed = false;
         bool triggered = false;
         long long triggerCycle = -1;
+        int triggerCount = 0;            // 累计触发次数（含重复触发）
         std::size_t total = 0;           // 缓冲里实际点数
         std::vector<TracePoint> points;  // 本次请求的那一批（旧 -> 新）
     };
@@ -505,7 +506,9 @@ public:
     int AcknowledgeAlarms(const std::vector<std::string>& names, bool all,
                           std::vector<std::string>* unknown,
                           const AlarmEngine::AckFilter& allowAck = AlarmEngine::AckFilter(),
-                          std::vector<std::string>* denied = nullptr);
+                          std::vector<std::string>* denied = nullptr,
+                          const std::string& ackUser = std::string(),
+                          const std::string& ackComment = std::string());
     // 工程只读访问（供控制台交互等获取 ioBits 配置）
     const ProjectDoc& Project() const { return project_; }
     // 工程与类型表的**锁内快照**（DeviceServer / ModbusServer 等服务线程用）：

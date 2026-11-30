@@ -103,6 +103,7 @@ void TraceRecorder::Configure(const TraceConfig& cfg) {
     if (cfg_.decimation > kMaxDecimation) cfg_.decimation = kMaxDecimation;
     if (cfg_.capacity < kMinCapacity) cfg_.capacity = kMinCapacity;
     if (cfg_.capacity > kMaxCapacity) cfg_.capacity = kMaxCapacity;
+    if (cfg_.preTrigger < 0) cfg_.preTrigger = 0;
     if (cfg_.postTrigger < 0) cfg_.postTrigger = 0;
     // Defense for direct C++ callers: the protocol layer already rejects non-finite
     // values, but a test or another embedder may not. A NaN threshold would silently
@@ -117,6 +118,7 @@ void TraceRecorder::Configure(const TraceConfig& cfg) {
     points_.clear();
     triggered_ = false;
     triggerCycle_ = -1;
+    triggerCount_ = 0;
     havePrev_ = false;
     prev_ = 0.0;
     afterTrigger_ = 0;
@@ -126,6 +128,7 @@ void TraceRecorder::Clear() {
     points_.clear();
     triggered_ = false;
     triggerCycle_ = -1;
+    triggerCount_ = 0;
     havePrev_ = false;
     prev_ = 0.0;
     afterTrigger_ = 0;
@@ -138,6 +141,7 @@ void TraceRecorder::SetArmed(bool on) {
     // 停止期间变量已经从 0 跳到 1，再 arm 的第一拍会被当成上升沿（假触发）。
     triggered_ = false;
     triggerCycle_ = -1;
+    triggerCount_ = 0;
     havePrev_ = false;
     prev_ = 0.0;
     afterTrigger_ = 0;
@@ -173,6 +177,7 @@ bool TraceRecorder::Push(long long tick, long long uptimeUs, std::vector<double>
     // 触发判定：命中那一拍**本身也进缓冲**（它才是曲线上的起点）。
     // An unreadable trigger value (NaN) is neither 0 nor an edge: it leaves the previous
     // level untouched, so a gap in the data cannot fake a rising edge or satisfy a level.
+    const bool wasTriggered = triggered_;
     if (!triggered_ && !releasedNow) {
         const bool unreadable = std::isnan(triggerValue);
         if (hasExpr) {
@@ -220,17 +225,32 @@ bool TraceRecorder::Push(long long tick, long long uptimeUs, std::vector<double>
         ++afterTrigger_;
     }
 
+    if (!wasTriggered && triggered_) {
+        ++triggerCount_;
+    }
+
     TracePoint p;
     p.cycle = tick;
     p.uptimeUs = uptimeUs;
     p.values = std::move(values);
     points_.push_back(std::move(p));
-    while (points_.size() > cfg_.capacity) points_.pop_front();
+    // 预触发缓冲（preTrigger > 0）：未触发前只保留最近 preTrigger 个点，避免旧历史把预触发窗口冲乱
+    const std::size_t maxKeep =
+        (!triggered_ && cfg_.preTrigger > 0)
+            ? std::min<std::size_t>(static_cast<std::size_t>(cfg_.preTrigger), cfg_.capacity)
+            : cfg_.capacity;
+    while (points_.size() > maxKeep) points_.pop_front();
 
-    // 触发后采够 postTrigger 点就自动停：CODESYS 的"触发位置"就是这个意思 ——
-    // 记满一段就停，而不是一直覆盖下去把触发点滚掉。
-    if (triggered_ && cfg_.postTrigger > 0 && afterTrigger_ >= cfg_.postTrigger)
-        armed_ = false;
+    // 触发后采够 postTrigger 点：单次模式自动停；重复触发模式自动复位等待下一次触发。
+    if (triggered_ && cfg_.postTrigger > 0 && afterTrigger_ >= cfg_.postTrigger) {
+        if (cfg_.repeatTrigger) {
+            triggered_ = false;
+            afterTrigger_ = 0;
+            havePrev_ = false;
+        } else {
+            armed_ = false;
+        }
+    }
     return true;
 }
 

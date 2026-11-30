@@ -2859,39 +2859,41 @@ void FbdScene::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
         bool changed = false;
         if (target != nullptr) {
             // 校验：目标输入未被占用、非重复连线（正在拖的这条自己不算冲突）
-            bool exists = false;
+            FbdEdgeItem* existingEdge = nullptr;
             for (FbdEdgeItem* ei : m_edges) {
                 if (ei == dragging) continue;
                 if (ei->edge().to == target->id().toStdString() &&
-                    ei->edge().toPin == pin)
-                    exists = true;
+                    ei->edge().toPin == pin) {
+                    existingEdge = ei;
+                    break;
+                }
             }
-            if (!exists) {
-                if (dragging != nullptr) {
-                    if (moved) {   // 抓住端点拖到别的输入引脚：改接
-                        dragging->SetTarget(target->id(), pin);
-                        if (target->kind() != QLatin1String("out")) {
-                            const std::string cm = ladderapp::FbdCanonMod(dragging->edge().mod);
-                            if (cm == "S" || cm == "R")
-                                dragging->SetMod(QString());
-                        }
-                        dragging->UpdatePath(this);
-                        changed = true;
+            if (existingEdge != nullptr) {
+                // 批DJ：产品口径拍板对齐 CFC —— 拖线落到已占用输入引脚时自动断开旧线并重接到新源。
+                removeItem(existingEdge);
+                m_edges.removeOne(existingEdge);
+                delete existingEdge;
+                changed = true;
+            }
+            if (dragging != nullptr) {
+                if (moved) {   // 抓住端点拖到别的输入引脚：改接
+                    dragging->SetTarget(target->id(), pin);
+                    if (target->kind() != QLatin1String("out")) {
+                        const std::string cm = ladderapp::FbdCanonMod(dragging->edge().mod);
+                        if (cm == "S" || cm == "R")
+                            dragging->SetMod(QString());
                     }
-                } else {           // 从输出引脚拉起一条新连线
-                    FbdEdge e;
-                    e.from = m_dragItem->id().toStdString();
-                    e.fromPin = m_dragPin;
-                    e.to = target->id().toStdString();
-                    e.toPin = pin;
-                    addEdgeItem(e);
+                    dragging->UpdatePath(this);
                     changed = true;
                 }
-            } else if (moved) {
-                // 一个输入脚只允许一条线：拒绝是语义决定的，但不能静默 —— 线消失而
-                // 没有任何提示，看起来就像拖拽坏了（CFC 那边选的是"重接"，两种语言
-                // 各自的口径见 §69.5，要改语义先改判据再改这里）。
-                emit noteMessage(tr("该输入引脚已经有一条连线：先删掉它，或把线拖到别的引脚。"));
+            } else {           // 从输出引脚拉起一条新连线
+                FbdEdge e;
+                e.from = m_dragItem->id().toStdString();
+                e.fromPin = m_dragPin;
+                e.to = target->id().toStdString();
+                e.toPin = pin;
+                addEdgeItem(e);
+                changed = true;
             }
         } else if (dragging != nullptr && moved) {
             // 拖到空白/非法位置松手＝断开这条连线

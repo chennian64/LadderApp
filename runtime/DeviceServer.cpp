@@ -2190,6 +2190,10 @@ proto::json DeviceServer::SvcGetUsers() {
     body["groups"] = std::move(groups);
     body["minPasswordLength"] = s.access.policy.minLength;
     body["policy"] = s.access.policy.ToJson();
+    {
+        std::lock_guard<std::mutex> lk(settingsMtx_);
+        body["version"] = usersVersion_;
+    }
     return body;
 }
 
@@ -2237,10 +2241,19 @@ proto::json DeviceServer::SvcSetUsers(const proto::json& req) {
 
     DeviceSettings updated;
     ladderapp::AccessConfig prevAccess;
+    std::uint64_t newVersion = 0;
+    const bool hasExpectedVersion = req.contains("expectedVersion") && req["expectedVersion"].is_number_unsigned();
+    const std::uint64_t expectedVersion = hasExpectedVersion ? req["expectedVersion"].get<std::uint64_t>() : 0;
     {
         std::lock_guard<std::mutex> lk(settingsMtx_);
+        if (hasExpectedVersion && expectedVersion != usersVersion_) {
+            return proto::MakeErr(proto::kBadRequest,
+                                  "用户表已被其他客户端修改（版本冲突），请刷新后重试");
+        }
         prevAccess = settings_.access;
         settings_.access = cleaned;   // 只覆盖 access，避免并发覆盖 SetSettings 的其他字段
+        ++usersVersion_;
+        newVersion = usersVersion_;
         updated = settings_;
     }
     // 精准吊销受影响用户的旧会话（被删、停用、改组、改口令）；未变更用户的会话继续有效
@@ -2267,6 +2280,7 @@ proto::json DeviceServer::SvcSetUsers(const proto::json& req) {
     json body = proto::MakeOk();
     body["count"] = static_cast<int>(cleaned.users.size());
     body["enabled"] = !cleaned.IsDefault();
+    body["version"] = newVersion;
     return body;
 }
 
@@ -2393,7 +2407,9 @@ json TraceConfigToJson(const TraceConfig& c) {
                 {"triggerLevel", c.triggerLevel},
                 {"triggerTolerance", c.triggerTolerance},
                 {"triggerHysteresis", c.triggerHysteresis},
-                {"postTrigger", c.postTrigger}};
+                {"preTrigger", c.preTrigger},
+                {"postTrigger", c.postTrigger},
+                {"repeatTrigger", c.repeatTrigger}};
 }
 
 // 解析失败（triggerEdge 拼错）返回 false 并给原因：静默退回 rising 会让
@@ -2417,7 +2433,9 @@ bool TraceConfigFromJson(const json& j, TraceConfig* out, std::string* err) {
     c.capacity = j.value("capacity", static_cast<std::size_t>(1024));
     c.triggerVar = j.value("triggerVar", std::string());
     c.triggerExpr = j.value("triggerExpr", std::string());
+    c.preTrigger = j.value("preTrigger", 0);
     c.postTrigger = j.value("postTrigger", 0);
+    c.repeatTrigger = j.value("repeatTrigger", false);
     if (j.contains("triggerEdge") && j["triggerEdge"].is_string()) {
         if (!TraceEdgeFromName(j["triggerEdge"].get<std::string>(), c.triggerEdge)) {
             if (err != nullptr) *err = "未知的 triggerEdge: " + j["triggerEdge"].get<std::string>();
@@ -2508,6 +2526,7 @@ proto::json DeviceServer::SvcGetTrace(const proto::json& req) {
     body["armed"] = snap.armed;
     body["triggered"] = snap.triggered;
     body["triggerCycle"] = snap.triggerCycle;
+    body["triggerCount"] = snap.triggerCount;
     body["count"] = snap.total;
     body["capacity"] = snap.config.capacity;
     body["config"] = TraceConfigToJson(snap.config);
@@ -2654,6 +2673,9 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
             else aj["value"] = nullptr;
             aj["activeSinceMs"] = st.activeSinceMs;
             aj["clearedSinceMs"] = st.clearedSinceMs;
+            aj["ackedSinceMs"] = st.ackedSinceMs;
+            if (!st.ackUser.empty()) aj["ackUser"] = st.ackUser;
+            if (!st.ackComment.empty()) aj["ackComment"] = st.ackComment;
             aj["raises"] = st.raises;
             // Resolve CODESYS class-level DisplayOptions for the alarm's current state
             // ("active" / "acknowledged" / "waiting" / "normal").
@@ -2704,6 +2726,8 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
             for (const auto& kv : e.latchTexts) lv[kv.first] = kv.second;
             ej["latchValues"] = std::move(lv);
         }
+        if (!e.ackUser.empty()) ej["ackUser"] = e.ackUser;
+        if (!e.ackComment.empty()) ej["ackComment"] = e.ackComment;
         events.push_back(std::move(ej));
     }
     json body = proto::MakeOk();
@@ -2784,9 +2808,18 @@ proto::json DeviceServer::SvcAckAlarms(const proto::json& req) {
             return callerRank >= needRank;
         };
     }
+    std::string ackUser;
+    {
+        Session sess;
+        const std::string tok = req.value("token", std::string());
+        if (!tok.empty() && LookupSession(tok, sess)) ackUser = sess.user;
+    }
+    if (ackUser.empty()) ackUser = req.value("user", std::string());
+    const std::string ackComment = req.value("comment", std::string());
     std::vector<std::string> unknown;
     std::vector<std::string> denied;
-    const int acked = engine_.AcknowledgeAlarms(names, all, &unknown, allowAck, &denied);
+    const int acked = engine_.AcknowledgeAlarms(
+        names, all, &unknown, allowAck, &denied, ackUser, ackComment);
     // 确认事件（ack）也属于历史：Acknowledge 只写内存队列，这里补一次落盘。
     // 没有待落盘记录时 Flush 是空操作，不必先判 acked。
     engine_.FlushAlarmHistory();

@@ -3900,6 +3900,7 @@ RuntimeEngine::TraceSnapshot RuntimeEngine::TraceState(const std::string& name,
     s.armed = ch->rec.Armed();
     s.triggered = ch->rec.Triggered();
     s.triggerCycle = ch->rec.TriggerCycle();
+    s.triggerCount = ch->rec.TriggerCount();
     s.total = ch->rec.Size();
     s.points = maxN == 0
                    ? std::vector<TracePoint>(ch->rec.Points().begin(),
@@ -4844,7 +4845,9 @@ void RuntimeEngine::DispatchAlarmNotificationLocked(const AlarmNotificationActio
 int RuntimeEngine::AcknowledgeAlarms(const std::vector<std::string>& names, bool all,
                                      std::vector<std::string>* unknown,
                                      const AlarmEngine::AckFilter& allowAck,
-                                     std::vector<std::string>* denied) {
+                                     std::vector<std::string>* denied,
+                                     const std::string& ackUser,
+                                     const std::string& ackComment) {
     std::lock_guard<std::mutex> lk(varsMtx_);
     return alarms_.Acknowledge(
         names, all, static_cast<long long>(UptimeMs()), [] { return WallClockText(); },
@@ -4854,7 +4857,8 @@ int RuntimeEngine::AcknowledgeAlarms(const std::vector<std::string>& names, bool
         },
         [this](const std::string& expr, bool& suppressed) {
             return EvalAlarmSuppression(expr, suppressed);
-        });
+        },
+        ackUser, ackComment);
 }
 
 void RuntimeEngine::InjectFeedback() {

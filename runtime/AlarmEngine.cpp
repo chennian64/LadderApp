@@ -224,7 +224,8 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
                             const char* event, double value,
                             const std::vector<std::pair<std::string, double>>& latchValues,
                             const std::vector<std::pair<std::string, std::string>>& latchTexts,
-                            const Notifier& notifier, const Suppressor& suppressor)
+                            const Notifier& notifier, const Suppressor& suppressor,
+                            const std::string& ackUser, const std::string& ackComment)
 {
     AlarmEvent e;
     e.seq = nextEventSeq_++;
@@ -254,6 +255,8 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
     e.value = value;
     e.latchValues = latchValues;
     e.latchTexts = latchTexts;
+    e.ackUser = ackUser;
+    e.ackComment = ackComment;
     events_.push_back(e);
     // 每个存储对象各自保留：只丢这一档最旧的记录。若按全局 FIFO 丢，引用小容量
     // 存储的组会把别的组的记录挤掉 —— 那等于容量配置没落地。
@@ -414,6 +417,9 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
                     ++st.raises;
                     st.activeSinceMs = uptimeMs;
                     st.clearedSinceMs = 0;
+                    st.ackedSinceMs = 0;
+                    st.ackUser.clear();
+                    st.ackComment.clear();
                     // Sample latch variables at activation time (STRING via readText, numeric via read).
                     st.latchValues.clear();
             st.latchTexts.clear();
@@ -516,7 +522,9 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
                              const AckFilter& allowAck,
                              std::vector<std::string>* denied,
                              const Notifier& notifier,
-                             const Suppressor& suppressor)
+                             const Suppressor& suppressor,
+                             const std::string& ackUser,
+                             const std::string& ackComment)
 {
     std::lock_guard<std::mutex> lk(mtx_);
     int acked = 0;
@@ -546,10 +554,13 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
         }
         slot.consumed |= (1u << head);
         ++acked;
+        st.ackedSinceMs = uptimeMs;
+        st.ackUser = ackUser;
+        st.ackComment = ackComment;
         const auto eventLatches = st.latchValues;
         const auto eventLatchTexts = st.latchTexts;
         PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "ack", st.value,
-                  eventLatches, eventLatchTexts, notifier, suppressor);
+                  eventLatches, eventLatchTexts, notifier, suppressor, ackUser, ackComment);
         const bool wasActive = slot.activeShown;
         Advance(seq, slot.consumed, slot.holdsLast, closed, st.unacked, st.active);
         if (closed) {

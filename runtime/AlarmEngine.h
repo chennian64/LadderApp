@@ -89,6 +89,9 @@ struct AlarmRuntime {
     double value = 0.0;           // last value read (meaningless when readable=false)
     long long activeSinceMs = 0;  // when this activation started (uptime ms)
     long long clearedSinceMs = 0; // when it last cleared (valid while active=false)
+    long long ackedSinceMs = 0;   // when it was last acknowledged (uptime ms)
+    std::string ackUser;          // user who last acknowledged
+    std::string ackComment;       // optional acknowledgement comment
     unsigned raises = 0;          // how many times it raised since load
     // Resolved class of this alarm (the class table is configuration; the engine keeps
     // the effective copy so the caller does not have to look the name up again).
@@ -125,6 +128,8 @@ struct AlarmEvent {
     std::vector<std::string> messages;
     std::vector<std::pair<std::string, double>> latchValues;
     std::vector<std::pair<std::string, std::string>> latchTexts;
+    std::string ackUser;
+    std::string ackComment;
 };
 
 struct AlarmSnapshot {
@@ -185,7 +190,9 @@ public:
                     const AckFilter& allowAck = AckFilter(),
                     std::vector<std::string>* denied = nullptr,
                     const Notifier& notifier = Notifier(),
-                    const Suppressor& suppressor = Suppressor());
+                    const Suppressor& suppressor = Suppressor(),
+                    const std::string& ackUser = std::string(),
+                    const std::string& ackComment = std::string());
 
     // language 空 = 用各文本列表的缺省列；否则按语言代码取词（找不到回落缺省列）。
     // 事件也一并按 messageId + group 重新取词，所以切换语言能翻历史。
@@ -224,7 +231,9 @@ private:
                    const std::vector<std::pair<std::string, double>>& latchValues,
                    const std::vector<std::pair<std::string, std::string>>& latchTexts = {},
                    const Notifier& notifier = Notifier(),
-                   const Suppressor& suppressor = Suppressor());
+                   const Suppressor& suppressor = Suppressor(),
+                   const std::string& ackUser = std::string(),
+                   const std::string& ackComment = std::string());
     // Lock-free cap lookup for callers that already hold mtx_ (PushEvent/RestoreHistory).
     std::size_t CapOfLocked(const std::string& storage) const;
 

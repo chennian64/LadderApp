@@ -237,6 +237,13 @@ const IecType kIecTypes[] = {
     {"LWORD", 64, false, false, false},
     {"REAL", 32, true, true, false},
     {"LREAL", 64, true, true, false},
+    {"CHAR", 8, false, false, false},
+    {"WCHAR", 16, false, false, false},
+    {"DATE", 32, false, false, false},
+    {"TOD", 32, false, false, false},
+    {"DT", 32, false, false, false},
+    {"TIME", 64, true, false, false},
+    {"LTIME", 64, true, false, false},
     {"STRING", 0, false, false, true},
     {"WSTRING", 0, false, false, true},
 };
@@ -304,6 +311,14 @@ const FnSig kFnSigs[] = {
     {"ROL", 2, 2},     {"ROR", 2, 2},     {"LEN", 1, 1},     {"FIND", 2, 2},
     {"CONCAT", 1, -1}, {"LEFT", 2, 2},    {"RIGHT", 2, 2},   {"MID", 3, 3},
     {"INSERT", 3, 3},  {"DELETE", 3, 3},  {"REPLACE", 4, 4},
+    {"WLEN", 1, 1},    {"WFIND", 2, 2},   {"WCONCAT", 1, -1},{"WLEFT", 2, 2},
+    {"WRIGHT", 2, 2},  {"WMID", 3, 3},    {"WINSERT", 3, 3}, {"WDELETE", 3, 3},
+    {"WREPLACE", 4, 4},
+    {"BCD_TO_BYTE", 1, 1},  {"BCD_TO_WORD", 1, 1},  {"BCD_TO_DWORD", 1, 1},
+    {"BCD_TO_INT", 1, 1},   {"BCD_TO_DINT", 1, 1},  {"BCD_TO_UINT", 1, 1},
+    {"BYTE_TO_BCD", 1, 1},  {"WORD_TO_BCD", 1, 1},  {"DWORD_TO_BCD", 1, 1},
+    {"INT_TO_BCD", 1, 1},   {"DINT_TO_BCD", 1, 1},  {"UINT_TO_BCD", 1, 1},
+    {"TO_BCD", 1, 1},
 };
 
 std::string At(std::size_t col, const std::string& msg) {
@@ -545,6 +560,37 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
 
     if (conv) return ConvertValue(up, srcType, dstType, args[0], out, why);
 
+    // ---- BCD 转换族（packed BCD <-> 二进制整数）----
+    if (up.rfind("BCD_TO_", 0) == 0) {
+        if (!needInt(0, up.c_str())) return false;
+        unsigned long long bcd = static_cast<unsigned long long>(args[0].v.i);
+        long long res = 0;
+        long long mult = 1;
+        for (int nib = 0; nib < 16 && bcd != 0; ++nib) {
+            const unsigned d = static_cast<unsigned>(bcd & 0xFu);
+            if (d > 9u) return failArg(0, up + " 含非法 BCD 半字节 (>9)");
+            res += static_cast<long long>(d) * mult;
+            mult *= 10;
+            bcd >>= 4;
+        }
+        out = Value::Int(res);
+        return true;
+    }
+    if (up == "TO_BCD" || (up.size() > 7 && up.substr(up.size() - 7) == "_TO_BCD")) {
+        if (!needInt(0, up.c_str())) return false;
+        long long v = args[0].v.i;
+        if (v < 0) return failArg(0, up + " 的实参不能为负数");
+        unsigned long long bcd = 0;
+        int shift = 0;
+        while (v > 0 && shift < 64) {
+            bcd |= static_cast<unsigned long long>(v % 10) << shift;
+            v /= 10;
+            shift += 4;
+        }
+        out = Value::Int(static_cast<long long>(bcd));
+        return true;
+    }
+
     // ---- ABS / SQRT：结果类型跟实参（引擎同一条：整型实参不升级成实型）----
     if (up == "ABS" || up == "SQRT") {
         if (!needNum(0, up.c_str())) return false;
@@ -754,20 +800,72 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
         return s.substr(s.size() - take);
     };
 
-    if (up == "LEN") {
+    // UTF-8 码点工具（供 WSTRING 声明变量与 W* 宽字符串函数按码点索引）
+    auto utf8Offsets = [](const std::string& s) {
+        std::vector<std::size_t> off;
+        for (std::size_t i = 0; i < s.size();) {
+            off.push_back(i);
+            const unsigned char c = static_cast<unsigned char>(s[i]);
+            if ((c & 0x80u) == 0) i += 1;
+            else if ((c & 0xE0u) == 0xC0u) i += 2;
+            else if ((c & 0xF0u) == 0xE0u) i += 3;
+            else if ((c & 0xF8u) == 0xF0u) i += 4;
+            else i += 1;
+        }
+        off.push_back(s.size());
+        return off;
+    };
+    const bool isWideStr =
+        (!up.empty() && up[0] == 'W') ||
+        (!args.empty() && TypeHead(args[0].type) == "WSTRING");
+    const std::string strFn = (up == "WLEN" || up == "WFIND" || up == "WCONCAT" ||
+                               up == "WLEFT" || up == "WRIGHT" || up == "WMID" ||
+                               up == "WINSERT" || up == "WDELETE" || up == "WREPLACE")
+                                  ? up.substr(1)
+                                  : up;
+    auto headW = [&](const std::string& s, long long cnt) -> std::string {
+        if (!isWideStr) return head(s, cnt);
+        if (cnt <= 0) return {};
+        const auto off = utf8Offsets(s);
+        const std::size_t cps = off.size() - 1;
+        const std::size_t take = static_cast<std::size_t>(cnt) > cps ? cps : static_cast<std::size_t>(cnt);
+        return s.substr(0, off[take]);
+    };
+    auto tailW = [&](const std::string& s, long long pos) -> std::string {
+        if (!isWideStr) return tail(s, pos);
+        const auto off = utf8Offsets(s);
+        const std::size_t cps = off.size() - 1;
+        if (pos <= 1) return s;
+        if (static_cast<std::size_t>(pos - 1) >= cps) return {};
+        return s.substr(off[static_cast<std::size_t>(pos - 1)]);
+    };
+
+    if (strFn == "LEN") {
         if (!needStr(0, "LEN 的 IN")) return false;
-        out = Value::Int(static_cast<long long>(args[0].v.s.size()));
+        const std::size_t nChars = isWideStr ? (utf8Offsets(args[0].v.s).size() - 1) : args[0].v.s.size();
+        out = Value::Int(static_cast<long long>(nChars));
         return true;
     }
-    if (up == "FIND") {
+    if (strFn == "FIND") {
         if (!needStr(0, "FIND 的 IN1") || !needStr(1, "FIND 的 IN2")) return false;
         const std::string& hay = args[0].v.s;
         const std::string& needle = args[1].v.s;
         const std::size_t at = needle.empty() ? std::string::npos : hay.find(needle);
-        out = Value::Int(at == std::string::npos ? 0 : static_cast<long long>(at) + 1);
+        if (at == std::string::npos) {
+            out = Value::Int(0);
+        } else if (isWideStr) {
+            const auto off = utf8Offsets(hay);
+            long long cpIdx = 0;
+            for (std::size_t k = 0; k + 1 < off.size(); ++k) {
+                if (off[k] == at) { cpIdx = static_cast<long long>(k) + 1; break; }
+            }
+            out = Value::Int(cpIdx);
+        } else {
+            out = Value::Int(static_cast<long long>(at) + 1);
+        }
         return true;
     }
-    if (up == "CONCAT") {
+    if (strFn == "CONCAT") {
         std::string s;
         for (std::size_t i = 0; i < n; ++i) {
             if (!needStr(i, "CONCAT 的实参")) return false;
@@ -776,13 +874,18 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
         out = Value::Str(s);
         return true;
     }
-    if (up == "LEFT" || up == "RIGHT") {
-        if (!needStr(0, up == "LEFT" ? "LEFT 的 IN" : "RIGHT 的 IN")) return false;
-        if (!needInt(1, up == "LEFT" ? "LEFT 的 L" : "RIGHT 的 L")) return false;
+    if (strFn == "LEFT" || strFn == "RIGHT") {
+        if (!needStr(0, strFn == "LEFT" ? "LEFT 的 IN" : "RIGHT 的 IN")) return false;
+        if (!needInt(1, strFn == "LEFT" ? "LEFT 的 L" : "RIGHT 的 L")) return false;
         const std::string& s = args[0].v.s;
         const long long cnt = args[1].v.i;
-        if (up == "LEFT") {
-            out = Value::Str(head(s, cnt));
+        if (strFn == "LEFT") {
+            out = Value::Str(headW(s, cnt));
+        } else if (isWideStr) {
+            const auto off = utf8Offsets(s);
+            const std::size_t cps = off.size() - 1;
+            const std::size_t take = cnt <= 0 ? 0 : (static_cast<std::size_t>(cnt) > cps ? cps : static_cast<std::size_t>(cnt));
+            out = Value::Str(take == 0 ? std::string() : s.substr(off[cps - take]));
         } else {
             const std::size_t take = cnt <= 0
                                          ? 0
@@ -793,21 +896,21 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
         }
         return true;
     }
-    if (up == "MID" || up == "DELETE") {
-        if (!needStr(0, up == "MID" ? "MID 的 IN" : "DELETE 的 IN")) return false;
-        if (!needInt(1, up == "MID" ? "MID 的 L" : "DELETE 的 L")) return false;
-        if (!needInt(2, up == "MID" ? "MID 的 P" : "DELETE 的 P")) return false;
+    if (strFn == "MID" || strFn == "DELETE") {
+        if (!needStr(0, strFn == "MID" ? "MID 的 IN" : "DELETE 的 IN")) return false;
+        if (!needInt(1, strFn == "MID" ? "MID 的 L" : "DELETE 的 L")) return false;
+        if (!needInt(2, strFn == "MID" ? "MID 的 P" : "DELETE 的 P")) return false;
         const std::string& s = args[0].v.s;
         const long long len = args[1].v.i;
         const long long pos = args[2].v.i;
-        if (up == "MID") {
-            out = Value::Str(head(tail(s, pos), len));
+        if (strFn == "MID") {
+            out = Value::Str(headW(tailW(s, pos), len));
         } else {
-            out = Value::Str(head(s, pos - 1) + tail(s, pos + len));
+            out = Value::Str(headW(s, pos - 1) + tailW(s, pos + len));
         }
         return true;
     }
-    if (up == "INSERT") {
+    if (strFn == "INSERT") {
         if (!needStr(0, "INSERT 的 IN1")) return false;
         if (!needStr(1, "INSERT 的 IN2")) return false;
         if (!needInt(2, "INSERT 的 P")) return false;
@@ -815,10 +918,10 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
         const std::string& b = args[1].v.s;
         const long long pos = args[2].v.i;
         const long long p = pos < 0 ? 0 : pos;
-        out = Value::Str(head(a, p) + b + tail(a, p + 1));
+        out = Value::Str(headW(a, p) + b + tailW(a, p + 1));
         return true;
     }
-    if (up == "REPLACE") {
+    if (strFn == "REPLACE") {
         if (!needStr(0, "REPLACE 的 IN1")) return false;
         if (!needStr(1, "REPLACE 的 IN2")) return false;
         if (!needInt(2, "REPLACE 的 L")) return false;
@@ -827,7 +930,7 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
         const std::string& b = args[1].v.s;
         const long long len = args[2].v.i;
         const long long pos = args[3].v.i;
-        out = Value::Str(head(a, pos - 1) + b + tail(a, pos + len));
+        out = Value::Str(headW(a, pos - 1) + b + tailW(a, pos + len));
         return true;
     }
 

@@ -400,6 +400,8 @@ private:
     // 批BO：LD 画布右键「单步到此」（画布只交出断点 key，落点校验走共用的
     // onCanvasStepToElement，与 FBD/CFC/SFC 同一个出口）。
     static void ldElementStepTo(const char* key, void* ctx);
+    // 批DJ：LD 在线画布右键「写入值/强制值/释放强制」（action: 0=写, 1=强制, 2=释放）
+    static void ldElementOnlineAction(const char* varName, int action, void* ctx);
     // 批BR：LD 画布断点集变更（EditorServices::SetBreakpointChangedHook）。LD 的断点
     // 不落工程文件（身份就是"元件地址"那条下标链），宿主只能靠这一次通知——与
     // FBD/SFC/CFC 的 breakpointsChanged 信号同一职责。

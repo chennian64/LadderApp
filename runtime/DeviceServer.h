@@ -265,6 +265,7 @@ private:
 
     mutable     std::mutex settingsMtx_;
     DeviceSettings settings_;
+    std::uint64_t usersVersion_ = 1;  // 用户表乐观并发版本号（防多端后写静默覆盖）
     std::string settingsPath_ = DeviceSettings::DefaultPath();
 
     // 会话（登录后拿到的令牌 -> 身份）。与 settingsMtx_ 分开：登录不改设置，

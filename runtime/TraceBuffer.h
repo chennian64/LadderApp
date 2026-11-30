@@ -65,7 +65,9 @@ struct TraceConfig {
     double triggerLevel = 0.0;       // threshold for Above/Below/Equal
     double triggerTolerance = 0.0;   // equality tolerance (>= 0); 0 = exact
     double triggerHysteresis = 0.0;  // release margin; 0 = one shot per arm
+    int preTrigger = 0;              // 触发前最多保留多少点（0 = 按 capacity 环形保留）
     int postTrigger = 0;             // 触发后再采多少点停（0 = 不停，记到满/手动停）
+    bool repeatTrigger = false;      // 重复触发模式：postTrigger 采满后自动复位等待下一次触发
 };
 
 struct TracePoint {
@@ -95,6 +97,7 @@ public:
     bool Armed() const { return armed_; }
     bool Triggered() const { return triggered_; }
     long long TriggerCycle() const { return triggerCycle_; }
+    int TriggerCount() const { return triggerCount_; }
 
     // 这一拍该不该采（抽点判据；唯一出处，引擎与测试同一份）。
     // tick = 本 Trace 自己的节拍序号：未绑任务是基周期号，绑了任务是该任务的激活次数。
@@ -121,6 +124,7 @@ private:
     bool armed_{false};
     bool triggered_{false};
     long long triggerCycle_{-1};
+    int triggerCount_{0};      // 累计触发次数（含重复触发）
     bool havePrev_{false};     // 是否已有一拍触发变量的电平可比
     double prev_{0.0};
     int afterTrigger_{0};      // 触发之后已经又采了几个点（postTrigger 判据）

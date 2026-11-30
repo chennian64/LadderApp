@@ -466,7 +466,7 @@ void RuntimeEngine::RestoreAlarmHistory()
     for (const std::string& name : alarms_.StorageNames()) {
         AlarmHistoryLoad load;
         std::string e;
-        const std::string path = AlarmHistoryPathFor(dir, name);
+        const std::string path = AlarmHistoryPathFor(dir, name, alarms_.StorageConfigOf(name).path);
         if (!LoadAlarmHistoryFile(path, load, &e, alarms_.StorageCapacity(name))) {
             // 历史读不出来不是装载失败（与保持区同口径）：程序照常跑，但必须留诊断，
             // 否则"重启后报警历史没了"会变成没人知道的静默行为。
@@ -539,7 +539,7 @@ void RuntimeEngine::FlushAlarmHistoryEvents(std::vector<AlarmEvent> pending)
     const std::string dir = BootDirCopy();
     for (auto& kv : byStorage) {
         const std::string& storage = kv.first;
-        const std::string path = AlarmHistoryPathFor(dir, storage);
+        const std::string path = AlarmHistoryPathFor(dir, storage, alarms_.StorageConfigOf(storage).path);
         std::string e;
         if (!AppendAlarmHistoryFile(path, kv.second, &e)) {
             // 落盘失败不阻断扫描：报警本身仍然有效、仍能在界面上看到。这里每批只记
@@ -576,7 +576,7 @@ void RuntimeEngine::ClearAlarmHistory()
     const std::string dir = BootDirCopy();
     for (const std::string& name : alarms_.StorageNames()) {
         std::string e;
-        if (!ClearAlarmHistoryFile(AlarmHistoryPathFor(dir, name), &e)) {
+        if (!ClearAlarmHistoryFile(AlarmHistoryPathFor(dir, name, alarms_.StorageConfigOf(name).path), &e)) {
             if (!failed) {
                 failed = true;
                 firstError = e;

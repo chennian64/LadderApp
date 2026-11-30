@@ -1034,8 +1034,9 @@ struct AlarmStorageConfig {
     AlarmStorageLimit limit = AlarmStorageLimit::Count;
     unsigned long long count = 500;     // limit = count：保留最近 N 条（>=1）
     unsigned long long sizeKb = 512;    // limit = size：文件预算（>=224 KB）
+    std::string path;                   // 可选自定义存储目录（空 = 默认 boot 目录）
     bool IsDefault() const { return limit == AlarmStorageLimit::Count && count == 500 &&
-                                   sizeKb == 512; }
+                                   sizeKb == 512 && path.empty(); }
 };
 const char* AlarmStorageLimitName(AlarmStorageLimit l);           // "none"/"count"/"size"
 bool AlarmStorageLimitFromName(const std::string& s, AlarmStorageLimit& out);
@@ -1253,7 +1254,9 @@ struct TraceSettings {
     double triggerLevel = 0.0;          // threshold for above/below/equal
     double triggerTolerance = 0.0;      // equality tolerance (>= 0)
     double triggerHysteresis = 0.0;     // release margin; 0 = trigger stays latched
+    int preTrigger = 0;                 // pre-trigger samples kept before trigger (0 = up to capacity)
     int postTrigger = 0;                // stop after N more points (0 = keep recording)
+    bool repeatTrigger = false;         // when postTrigger > 0, re-arm automatically after each capture
     bool IsDefault() const;
 };
 bool ValidateTraceSettings(const TraceSettings& t, std::string& err);
@@ -1326,6 +1329,13 @@ bool HmiAlarmBannerCriterionFromName(const std::string& s, HmiAlarmBannerCriteri
 // 历史事件词），保留是为了默认视图不丢信息。
 // **编号是我方登记表**：对侧枚举的数值编号没有取证，而"当前排序列"变量回的就是整数，
 // 所以编号按这张表解释，一经发布即冻结（改表要迁移工程 + 现场变量值）。
+// 报警改名或跨组移动时，同步迁移内嵌文本列表中的主消息行及附加消息行（##name##_N）。
+bool SyncAlarmTextOnRenameOrMove(AlarmConfig& cfg,
+                                 const std::string& oldName,
+                                 const std::string& newName,
+                                 const std::string& oldGroup,
+                                 const std::string& newGroup);
+
 enum class HmiAlarmColumnType : int {
     State = 0,        // 状态：活动行按状态词；历史行没有状态，留空
     Name = 1,         // 名称（扩展）
@@ -1336,6 +1346,13 @@ enum class HmiAlarmColumnType : int {
     Value = 6,        // 价值：读不到时显示 —
     Timestamp = 7,    // 时间戳：活动行 = 激活时刻，历史行 = 事件时刻
     Event = 8,        // 事件（扩展）：历史行的事件词；活动行留空
+    TimestampActive = 9,    // 激活时间戳（批DJ）
+    TimestampInactive = 10, // 失效时间戳（批DJ）
+    TimestampAck = 11,      // 确认时间戳（批DJ）
+    AckComment = 12,        // 确认评论（批DJ）
+    AckUser = 13,           // 确认用户 ID（批DJ）
+    LatchVar1 = 14,         // 锁存器变量 1（批DJ）
+    LatchVar2 = 15,         // 锁存器变量 2（批DJ）
 };
 const char* HmiAlarmColumnTypeName(HmiAlarmColumnType t);  // "state"/"name"/...
 bool HmiAlarmColumnTypeFromName(const std::string& s, HmiAlarmColumnType& out);
@@ -1477,7 +1494,10 @@ struct HmiElement {
     // ---- 图片元素（type = image；其他类型忽略但保留，切换类型不用搬家）----
     // `image` 是工程图片表里的名字；空 = 占位框（还没选图，属性面板允许先建后选）。
     std::string image;
+    std::string imagePressed;  // 按钮按下/置位态图片（空 = 沿用常态图或纯色按钮）
     int imageMode = 0;   // HmiImageMode，0 拉伸 / 1 居中 / 2 平铺 / 3 等比适应
+    // 闪烁变量：BOOL 为 TRUE 时在在线预览中按 500ms 周期闪烁。
+    std::string blinkVar;
     // ---- 按钮动作（对侧"按钮"元素的 Toggle 属性）----
     // true  = 每次点击翻转（改造前唯一的语义，也是老工程与缺省值）；
     // false = 按下写 TRUE、释放写 FALSE（对侧不勾 Toggle 时的两段语义）。
@@ -1493,6 +1513,7 @@ struct HmiElement {
     // （画布内存里的环形缓冲），不进工程、不跨会话保留 —— 这一点与对侧不同：对侧趋势
     // 由设备侧记录，我方没有记录服务，只能画"连上以后这一段"。
     int trendWindow = 60;   // 5..3600
+    std::vector<std::string> trendVars;  // 多曲线附加变量（主曲线仍在 var）
 };
 
 // 绘制次序：按 z 升序，z 相同按声明序（stable_sort 保证）。返回的是元素下标序列，

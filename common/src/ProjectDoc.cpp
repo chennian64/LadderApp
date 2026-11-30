@@ -2505,6 +2505,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                 sj["count"] = doc.alarms.storage.count;
             else if (doc.alarms.storage.limit == AlarmStorageLimit::Size)
                 sj["sizeKb"] = doc.alarms.storage.sizeKb;
+            if (!doc.alarms.storage.path.empty())
+                sj["path"] = doc.alarms.storage.path;
             j["alarmStorage"] = std::move(sj);
         }
         if (!doc.alarms.ungrouped.empty()) {
@@ -2530,6 +2532,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                     sj["count"] = s.config.count;
                 else if (s.config.limit == AlarmStorageLimit::Size)
                     sj["sizeKb"] = s.config.sizeKb;
+                if (!s.config.path.empty())
+                    sj["path"] = s.config.path;
                 arr.push_back(std::move(sj));
             }
             j["alarmStorages"] = std::move(arr);
@@ -2629,12 +2633,18 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                         ej["imageMode"] = HmiImageModeName(
                             static_cast<HmiImageMode>(e.imageMode));
                 }
+                if (e.type == HmiElementType::Button) {
+                    if (!e.image.empty()) ej["image"] = e.image;
+                    if (!e.imagePressed.empty()) ej["imagePressed"] = e.imagePressed;
+                }
+                if (!e.blinkVar.empty()) ej["blinkVar"] = e.blinkVar;
                 if (e.type == HmiElementType::Button && !e.buttonToggle)
                     ej["buttonToggle"] = false;
                 if (e.type == HmiElementType::Button && !e.page.empty())
                     ej["page"] = e.page;
                 if (e.type == HmiElementType::Trend) {
                     if (e.trendWindow != 60) ej["trendWindow"] = e.trendWindow;
+                    if (!e.trendVars.empty()) ej["trendVars"] = e.trendVars;
                 }
                 if (e.type == HmiElementType::Bar || e.type == HmiElementType::Trend ||
                     e.type == HmiElementType::Slider || e.type == HmiElementType::Input ||
@@ -2718,6 +2728,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
             if (!t.task.empty()) tj["task"] = t.task;
             if (!t.triggerExpr.empty()) tj["triggerExpr"] = t.triggerExpr;
             if (t.triggerHysteresis != 0.0) tj["triggerHysteresis"] = t.triggerHysteresis;
+            if (t.preTrigger > 0) tj["preTrigger"] = t.preTrigger;
+            if (t.repeatTrigger) tj["repeatTrigger"] = true;
             arr.push_back(std::move(tj));
         }
         j["traces"] = std::move(arr);
@@ -4103,7 +4115,7 @@ bool TraceSettings::IsDefault() const
     return name == "Trace" && task.empty() && vars.empty() && decimation == 1 &&
            capacity == 1024 && triggerVar.empty() && triggerEdge == "none" &&
            triggerExpr.empty() && triggerLevel == 0.0 && triggerTolerance == 0.0 &&
-           triggerHysteresis == 0.0 && postTrigger == 0;
+           triggerHysteresis == 0.0 && preTrigger == 0 && postTrigger == 0 && !repeatTrigger;
 }
 
 bool ValidateTraceSettings(const TraceSettings& t, std::string& err)
@@ -4130,6 +4142,10 @@ bool ValidateTraceSettings(const TraceSettings& t, std::string& err)
     }
     if (t.capacity < 2 || t.capacity > 100000) {
         err = "Trace 容量必须在 2..100000 点";
+        return false;
+    }
+    if (t.preTrigger < 0 || t.preTrigger > 100000) {
+        err = "Trace 预触发采样点数必须在 0..100000";
         return false;
     }
     if (t.postTrigger < 0 || t.postTrigger > 100000) {
@@ -4410,18 +4426,116 @@ bool HmiAlarmBannerCriterionFromName(const std::string& s, HmiAlarmBannerCriteri
     return false;
 }
 
+bool SyncAlarmTextOnRenameOrMove(AlarmConfig& cfg,
+                                 const std::string& oldName,
+                                 const std::string& newName,
+                                 const std::string& oldGroup,
+                                 const std::string& newGroup)
+{
+    const std::string on = TrimAscii(oldName);
+    const std::string nn = TrimAscii(newName);
+    if (on.empty() || nn.empty()) return false;
+    const std::string og = TrimAscii(oldGroup);
+    const std::string ng = TrimAscii(newGroup);
+    const bool nameChanged = LowerAscii(on) != LowerAscii(nn);
+    const bool groupChanged = LowerAscii(og) != LowerAscii(ng);
+    if (!nameChanged && !groupChanged) return false;
+
+    auto findGrp = [&](const std::string& gname) -> AlarmGroupDef* {
+        for (auto& g : cfg.groups)
+            if (LowerAscii(TrimAscii(g.name)) == LowerAscii(gname)) return &g;
+        return nullptr;
+    };
+    auto matchAlarmRow = [&](const std::string& id, std::string& suffixOut) -> bool {
+        const std::string t = TrimAscii(id);
+        if (LowerAscii(t) == LowerAscii(on)) { suffixOut.clear(); return true; }
+        const std::string pfx = "##" + on + "##_";
+        if (t.size() > pfx.size() && LowerAscii(t.substr(0, pfx.size())) == LowerAscii(pfx)) {
+            suffixOut = t.substr(pfx.size());
+            return true;
+        }
+        return false;
+    };
+    auto rekeyId = [&](const std::string& suffix) -> std::string {
+        return suffix.empty() ? nn : ("##" + nn + "##_" + suffix);
+    };
+
+    AlarmGroupDef* srcGrp = og.empty() ? nullptr : findGrp(og);
+    AlarmGroupDef* dstGrp = ng.empty() ? nullptr : findGrp(ng);
+    if (srcGrp == nullptr) return false;
+    bool changed = false;
+    if (!srcGrp->textListName.empty()) {
+        // 共享文本列表只做原地改名，不跨组搬迁
+        if (nameChanged) {
+            for (auto& tl : cfg.textLists) {
+                if (LowerAscii(TrimAscii(tl.name)) != LowerAscii(TrimAscii(srcGrp->textListName)))
+                    continue;
+                for (auto& row : tl.list.rows) {
+                    std::string sfx;
+                    if (matchAlarmRow(row.id, sfx)) {
+                        row.id = rekeyId(sfx);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        return changed;
+    }
+    if (!groupChanged || dstGrp == nullptr || dstGrp == srcGrp || !dstGrp->textListName.empty()) {
+        if (nameChanged) {
+            for (auto& row : srcGrp->textList.rows) {
+                std::string sfx;
+                if (matchAlarmRow(row.id, sfx)) {
+                    row.id = rekeyId(sfx);
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+    // 跨组移动：把旧组内嵌文本列表的对应行迁入目标组内嵌文本列表
+    std::vector<AlarmTextListRow> moved;
+    auto& srows = srcGrp->textList.rows;
+    srows.erase(std::remove_if(srows.begin(), srows.end(),
+                               [&](AlarmTextListRow& r) {
+                                   std::string sfx;
+                                   if (!matchAlarmRow(r.id, sfx)) return false;
+                                   r.id = rekeyId(sfx);
+                                   moved.push_back(std::move(r));
+                                   return true;
+                               }),
+                srows.end());
+    if (!moved.empty()) {
+        if (dstGrp->textList.defaultLanguage.empty())
+            dstGrp->textList.defaultLanguage = srcGrp->textList.defaultLanguage;
+        for (auto& r : moved) {
+            r.texts.resize(dstGrp->textList.languages.size());
+            dstGrp->textList.rows.push_back(std::move(r));
+        }
+        changed = true;
+    }
+    return changed;
+}
+
 const char* HmiAlarmColumnTypeName(HmiAlarmColumnType t)
 {
     switch (t) {
-        case HmiAlarmColumnType::State:     return "state";
-        case HmiAlarmColumnType::Name:      return "name";
-        case HmiAlarmColumnType::Message:   return "message";
-        case HmiAlarmColumnType::Priority:  return "priority";
-        case HmiAlarmColumnType::Class:     return "class";
-        case HmiAlarmColumnType::Group:     return "group";
-        case HmiAlarmColumnType::Value:     return "value";
-        case HmiAlarmColumnType::Timestamp: return "timestamp";
-        case HmiAlarmColumnType::Event:     return "event";
+        case HmiAlarmColumnType::State:             return "state";
+        case HmiAlarmColumnType::Name:              return "name";
+        case HmiAlarmColumnType::Message:           return "message";
+        case HmiAlarmColumnType::Priority:          return "priority";
+        case HmiAlarmColumnType::Class:             return "class";
+        case HmiAlarmColumnType::Group:             return "group";
+        case HmiAlarmColumnType::Value:             return "value";
+        case HmiAlarmColumnType::Timestamp:         return "timestamp";
+        case HmiAlarmColumnType::Event:             return "event";
+        case HmiAlarmColumnType::TimestampActive:   return "timestampActive";
+        case HmiAlarmColumnType::TimestampInactive: return "timestampInactive";
+        case HmiAlarmColumnType::TimestampAck:      return "timestampAck";
+        case HmiAlarmColumnType::AckComment:        return "ackComment";
+        case HmiAlarmColumnType::AckUser:           return "ackUser";
+        case HmiAlarmColumnType::LatchVar1:         return "latch1";
+        case HmiAlarmColumnType::LatchVar2:         return "latch2";
     }
     return "state";
 }
@@ -4429,15 +4543,22 @@ const char* HmiAlarmColumnTypeName(HmiAlarmColumnType t)
 bool HmiAlarmColumnTypeFromName(const std::string& s, HmiAlarmColumnType& out)
 {
     const std::string low = LowerAscii(TrimAscii(s));
-    if (low == "state")     { out = HmiAlarmColumnType::State;     return true; }
-    if (low == "name")      { out = HmiAlarmColumnType::Name;      return true; }
-    if (low == "message")   { out = HmiAlarmColumnType::Message;   return true; }
-    if (low == "priority")  { out = HmiAlarmColumnType::Priority;  return true; }
-    if (low == "class")     { out = HmiAlarmColumnType::Class;     return true; }
-    if (low == "group")     { out = HmiAlarmColumnType::Group;     return true; }
-    if (low == "value")     { out = HmiAlarmColumnType::Value;     return true; }
-    if (low == "timestamp") { out = HmiAlarmColumnType::Timestamp; return true; }
-    if (low == "event")     { out = HmiAlarmColumnType::Event;     return true; }
+    if (low == "state")             { out = HmiAlarmColumnType::State;             return true; }
+    if (low == "name")              { out = HmiAlarmColumnType::Name;              return true; }
+    if (low == "message")           { out = HmiAlarmColumnType::Message;           return true; }
+    if (low == "priority")          { out = HmiAlarmColumnType::Priority;          return true; }
+    if (low == "class")             { out = HmiAlarmColumnType::Class;             return true; }
+    if (low == "group")             { out = HmiAlarmColumnType::Group;             return true; }
+    if (low == "value")             { out = HmiAlarmColumnType::Value;             return true; }
+    if (low == "timestamp")         { out = HmiAlarmColumnType::Timestamp;         return true; }
+    if (low == "event")             { out = HmiAlarmColumnType::Event;             return true; }
+    if (low == "timestampactive")   { out = HmiAlarmColumnType::TimestampActive;   return true; }
+    if (low == "timestampinactive") { out = HmiAlarmColumnType::TimestampInactive; return true; }
+    if (low == "timestampack")      { out = HmiAlarmColumnType::TimestampAck;      return true; }
+    if (low == "ackcomment")        { out = HmiAlarmColumnType::AckComment;        return true; }
+    if (low == "ackuser")           { out = HmiAlarmColumnType::AckUser;           return true; }
+    if (low == "latch1")            { out = HmiAlarmColumnType::LatchVar1;         return true; }
+    if (low == "latch2")            { out = HmiAlarmColumnType::LatchVar2;         return true; }
     return false;
 }
 
@@ -4912,6 +5033,16 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                 if (!IsValidHmiImageMode(e.imageMode)) {
                     err = at + "的图片显示方式无效（0 拉伸 / 1 居中 / 2 平铺 / " +
                           "3 等比适应）";
+                    return false;
+                }
+            }
+            if (e.type == HmiElementType::Button) {
+                if (!e.image.empty() && FindHmiImage(cfg.images, e.image) == nullptr) {
+                    err = at + "的按钮常态图片「" + e.image + "」不在图片表里";
+                    return false;
+                }
+                if (!e.imagePressed.empty() && FindHmiImage(cfg.images, e.imagePressed) == nullptr) {
+                    err = at + "的按钮按下图片「" + e.imagePressed + "」不在图片表里";
                     return false;
                 }
             }
@@ -5581,6 +5712,7 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
         };
         if (!readU64("count", s.count)) return false;
         if (!readU64("sizeKb", s.sizeKb)) return false;
+        ReadOptStr(sj, "path", s.path);
         std::string why;
         if (!ValidateAlarmStorage(s, why)) {
             err = p + ": " + why;
@@ -6093,6 +6225,8 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                     ReadOptStr(e, "var", el.var);
                     ReadOptStr(e, "page", el.page);
                     ReadOptStr(e, "image", el.image);
+                    ReadOptStr(e, "imagePressed", el.imagePressed);
+                    ReadOptStr(e, "blinkVar", el.blinkVar);
                     if (e.contains("imageMode") && !e.at("imageMode").is_null()) {
                         if (!e.at("imageMode").is_string()) {
                             err = p + ".elements.imageMode: must be string";
@@ -6114,6 +6248,11 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                         el.buttonToggle = e.at("buttonToggle").get<bool>();
                     }
                     if (!ReadInt(e, "trendWindow", 60, el.trendWindow, p, err)) return false;
+                    if (e.contains("trendVars") && e.at("trendVars").is_array()) {
+                        for (const auto& tv : e.at("trendVars"))
+                            if (tv.is_string() && !tv.get<std::string>().empty())
+                                el.trendVars.push_back(tv.get<std::string>());
+                    }
                     if (!ReadString(e, "alarmFilter", "__All", el.alarmFilter, p, err))
                         return false;
                     if (e.contains("alarmHistory") && !e.at("alarmHistory").is_null()) {
@@ -6270,7 +6409,10 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                 return false;
             if (!ReadDouble(tj, "triggerHysteresis", 0.0, out.triggerHysteresis, p, err))
                 return false;
+            if (!ReadInt(tj, "preTrigger", 0, out.preTrigger, p, err)) return false;
             if (!ReadInt(tj, "postTrigger", 0, out.postTrigger, p, err)) return false;
+            if (tj.contains("repeatTrigger") && tj["repeatTrigger"].is_boolean())
+                out.repeatTrigger = tj["repeatTrigger"].get<bool>();
             // 没有触发条件 = 没有触发参数：条件归一成 none 的同时，回差也归零
             //（否则"回差只适用于电平或表达式"会把一份本来只是缺了变量的旧文件拒掉）。
             if (out.triggerVar.empty() && out.triggerExpr.empty()) {

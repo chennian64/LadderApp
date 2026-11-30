@@ -142,11 +142,20 @@ std::string AlarmHistoryPath(const std::string& bootDir)
     return (d / kFileName).string();
 }
 
-std::string AlarmHistoryPathFor(const std::string& bootDir, const std::string& storage)
+std::string AlarmHistoryPathFor(const std::string& bootDir, const std::string& storage,
+                                const std::string& customPath)
 {
-    if (storage.empty()) return AlarmHistoryPath(bootDir);
-    const std::filesystem::path d = bootDir.empty() ? BootProject::DefaultDir() : bootDir;
-    return (d / ("alarm_history_" + storage + ".jsonl")).string();
+    const std::filesystem::path baseDir = bootDir.empty() ? BootProject::DefaultDir() : bootDir;
+    const std::string fileName = storage.empty()
+                                     ? std::string(kFileName)
+                                     : ("alarm_history_" + storage + ".jsonl");
+    if (!customPath.empty()) {
+        std::filesystem::path cp(customPath);
+        if (cp.is_relative()) cp = baseDir / cp;
+        if (cp.extension() == ".jsonl") return cp.string();
+        return (cp / fileName).string();
+    }
+    return (baseDir / fileName).string();
 }
 
 bool AppendAlarmHistoryFile(const std::string& path, const std::vector<AlarmEvent>& events,

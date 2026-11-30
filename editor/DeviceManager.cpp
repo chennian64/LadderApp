@@ -1169,25 +1169,35 @@ QJsonArray FilterAlarmEventsByTime(const QJsonArray& events, const QDateTime& fr
     return kept;
 }
 
-QString AlarmHistoryToCsv(const QJsonArray& events, bool formatted)
+QString AlarmHistoryToCsv(const QJsonArray& events, bool formatted,
+                          const AlarmCsvOptions& opt)
 {
-    // BOM + CRLF + RFC4180 引号：与配方矩阵 CSV、Trace 导出同一个口径（Excel 直接开）。
-    // 两档排版按对侧的两个 writer（[AE]CsvFormattedFileWriter / CsvRawFileWriter）：
-    // 给人看的那档翻事件词、用中文表头；给脚本读的那档保留协议原文（raised/cleared/ack、
-    // Event/UptimeMs 这类机器名），跨语言时同一列不会出两套词。
+    const QString sep = opt.sep.isEmpty() ? QStringLiteral(",") : opt.sep;
     QString csv = QChar(0xFEFF);
-    csv += formatted ? QObject::tr("时间,事件,名称,等级,优先级,值,消息\r\n")
-                     : QStringLiteral("Timestamp,Event,Name,Class,Priority,UptimeMs,Value,Message\r\n");
+    const QStringList hdr = formatted
+        ? QStringList{QObject::tr("时间"), QObject::tr("事件"), QObject::tr("名称"),
+                      QObject::tr("等级"), QObject::tr("优先级"), QObject::tr("值"),
+                      QObject::tr("确认用户"), QObject::tr("确认评论"), QObject::tr("消息")}
+        : QStringList{QStringLiteral("Timestamp"), QStringLiteral("Event"), QStringLiteral("Name"),
+                      QStringLiteral("Class"), QStringLiteral("Priority"), QStringLiteral("UptimeMs"),
+                      QStringLiteral("Value"), QStringLiteral("AckUser"), QStringLiteral("AckComment"),
+                      QStringLiteral("Message")};
+    csv += hdr.join(sep) + QStringLiteral("\r\n");
+    const QString dtFmt = opt.dateFormat + QLatin1Char(' ') + opt.timeFormat;
     for (const QJsonValue& v : events) {
         const QJsonObject e = v.toObject();
-        const QString stamp = e.value(QStringLiteral("wallClock")).toString();
+        QString stamp = e.value(QStringLiteral("wallClock")).toString();
+        if (!stamp.isEmpty() && (!opt.dateFormat.isEmpty() || !opt.timeFormat.isEmpty())) {
+            const QDateTime dt = QDateTime::fromString(stamp, QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+            if (dt.isValid()) stamp = dt.toString(dtFmt.trimmed());
+        }
         const QString uptime = QString::number(qint64(e.value(QStringLiteral("uptimeMs")).toDouble()));
         const QString kind = e.value(QStringLiteral("event")).toString();
         const QString value =
             e.contains(QStringLiteral("value"))
-                ? QLocale::c().toString(e.value(QStringLiteral("value")).toDouble())
+                ? QLocale::c().toString(e.value(QStringLiteral("value")).toDouble(), 'g',
+                                        std::clamp(opt.realPrecision, 1, 15))
                 : QString();
-        // 缺字段留空而不是补 0：老记录/被截断的行填了 0 会被当成"优先级真是 0 档"
         const QString prio = e.contains(QStringLiteral("priority"))
                                  ? QString::number(e.value(QStringLiteral("priority")).toInt())
                                  : QString();
@@ -1208,10 +1218,13 @@ QString AlarmHistoryToCsv(const QJsonArray& events, bool formatted)
         cols << timeCell << kindCell << e.value(QStringLiteral("name")).toString()
              << e.value(QStringLiteral("class")).toString() << prio;
         if (!formatted) cols << uptime;
-        cols << value << e.value(QStringLiteral("message")).toString();
+        cols << value
+             << e.value(QStringLiteral("ackUser")).toString()
+             << e.value(QStringLiteral("ackComment")).toString()
+             << e.value(QStringLiteral("message")).toString();
         QStringList cells;
         for (const QString& c : cols) cells << CsvCell(c);
-        csv += cells.join(QLatin1Char(',')) + QStringLiteral("\r\n");
+        csv += cells.join(sep) + QStringLiteral("\r\n");
     }
     return csv;
 }
@@ -3073,7 +3086,15 @@ QWidget* DeviceManager::buildTracePage()
     m_traceCap->setRange(2, 100000);
     m_traceCap->setSuffix(tr(" 点"));
     row2->addWidget(m_traceCap);
-    row2->addSpacing(12);
+    row2->addSpacing(10);
+    row2->addWidget(new QLabel(tr("预触发:"), g));
+    m_tracePre = new QSpinBox(g);
+    m_tracePre->setObjectName(QStringLiteral("tracePre"));
+    m_tracePre->setRange(0, 100000);
+    m_tracePre->setSuffix(tr(" 点"));
+    m_tracePre->setToolTip(tr("触发前保留的预触发点数（0 = 按缓冲容量）"));
+    row2->addWidget(m_tracePre);
+    row2->addSpacing(10);
     row2->addWidget(new QLabel(tr("触发后再采:"), g));
     m_tracePost = new QSpinBox(g);
     m_tracePost->setObjectName(QStringLiteral("tracePost"));
@@ -3081,6 +3102,11 @@ QWidget* DeviceManager::buildTracePage()
     m_tracePost->setSuffix(tr(" 点"));
     m_tracePost->setToolTip(tr("0 = 一直记到缓冲满或手动停止"));
     row2->addWidget(m_tracePost);
+    row2->addSpacing(10);
+    m_traceRepeat = new QCheckBox(tr("重复触发"), g);
+    m_traceRepeat->setObjectName(QStringLiteral("traceRepeat"));
+    m_traceRepeat->setToolTip(tr("触发后采满 postTrigger 点后自动复位等待下一次触发"));
+    row2->addWidget(m_traceRepeat);
     row2->addStretch();
     gl->addLayout(row2);
 
@@ -3568,7 +3594,9 @@ void DeviceManager::applyTraceSettingsToForm(const ladderapp::TraceSettings& s)
     m_traceLevel->setValue(s.triggerLevel);
     m_traceTol->setValue(s.triggerTolerance);
     m_traceHyst->setValue(s.triggerHysteresis);
+    if (m_tracePre != nullptr) m_tracePre->setValue(s.preTrigger);
     m_tracePost->setValue(s.postTrigger);
+    if (m_traceRepeat != nullptr) m_traceRepeat->setChecked(s.repeatTrigger);
     updateTraceTriggerFields();
 }
 
@@ -3619,7 +3647,9 @@ ladderapp::TraceSettings DeviceManager::collectTraceForm(const QString& name) co
     const bool levelKind = s.triggerEdge == "above" || s.triggerEdge == "below" ||
                            s.triggerEdge == "equal";
     if (s.triggerExpr.empty() && !levelKind) s.triggerHysteresis = 0.0;
+    s.preTrigger = m_tracePre != nullptr ? m_tracePre->value() : 0;
     s.postTrigger = m_tracePost->value();
+    s.repeatTrigger = m_traceRepeat != nullptr && m_traceRepeat->isChecked();
     return s;
 }
 
@@ -3645,7 +3675,9 @@ QJsonObject DeviceManager::traceSettingsJson(const ladderapp::TraceSettings& s) 
     cfg[QStringLiteral("triggerLevel")] = s.triggerLevel;
     cfg[QStringLiteral("triggerTolerance")] = s.triggerTolerance;
     cfg[QStringLiteral("triggerHysteresis")] = s.triggerHysteresis;
+    cfg[QStringLiteral("preTrigger")] = s.preTrigger;
     cfg[QStringLiteral("postTrigger")] = s.postTrigger;
+    cfg[QStringLiteral("repeatTrigger")] = s.repeatTrigger;
     return cfg;
 }
 
@@ -3724,7 +3756,10 @@ void DeviceManager::fillTrace(const QJsonObject& r, bool syncConfig)
         m_traceLevel->setValue(cfg.value(QStringLiteral("triggerLevel")).toDouble());
         m_traceTol->setValue(cfg.value(QStringLiteral("triggerTolerance")).toDouble());
         m_traceHyst->setValue(cfg.value(QStringLiteral("triggerHysteresis")).toDouble());
+        if (m_tracePre != nullptr) m_tracePre->setValue(cfg.value(QStringLiteral("preTrigger")).toInt());
         m_tracePost->setValue(cfg.value(QStringLiteral("postTrigger")).toInt());
+        if (m_traceRepeat != nullptr)
+            m_traceRepeat->setChecked(cfg.value(QStringLiteral("repeatTrigger")).toBool());
         const QString edge = cfg.value(QStringLiteral("triggerEdge")).toString();
         for (int i = 0; i < m_traceEdge->count(); ++i) {
             if (m_traceEdge->itemData(i).toString() == edge) {
@@ -4248,6 +4283,23 @@ void DeviceManager::exportAlarmCsv()
     fmt->setObjectName(QStringLiteral("alarmExportFormat"));
     fmt->addItem(tr("排版（给人看）"), true);
     fmt->addItem(tr("原始（给脚本读）"), false);
+    auto* sepCombo = new QComboBox(&dlg);
+    sepCombo->setObjectName(QStringLiteral("alarmExportSep"));
+    sepCombo->addItem(tr("逗号 (,)"), QStringLiteral(","));
+    sepCombo->addItem(tr("分号 (;)"), QStringLiteral(";"));
+    sepCombo->addItem(tr("制表符 (Tab)"), QStringLiteral("\t"));
+    auto* dateFmt = new QComboBox(&dlg);
+    dateFmt->setObjectName(QStringLiteral("alarmExportDateFmt"));
+    dateFmt->setEditable(true);
+    dateFmt->addItems({QStringLiteral("yyyy-MM-dd"), QStringLiteral("dd.MM.yyyy"), QStringLiteral("MM/dd/yyyy")});
+    auto* timeFmt = new QComboBox(&dlg);
+    timeFmt->setObjectName(QStringLiteral("alarmExportTimeFmt"));
+    timeFmt->setEditable(true);
+    timeFmt->addItems({QStringLiteral("HH:mm:ss.zzz"), QStringLiteral("HH:mm:ss")});
+    auto* realPrec = new QSpinBox(&dlg);
+    realPrec->setObjectName(QStringLiteral("alarmExportRealPrec"));
+    realPrec->setRange(0, 6);
+    realPrec->setValue(3);
     auto* hint = new QLabel(&dlg);
     hint->setObjectName(QStringLiteral("alarmExportHint"));
     hint->setWordWrap(true);
@@ -4255,6 +4307,10 @@ void DeviceManager::exportAlarmCsv()
     lay->addRow(tr("起始："), from);
     lay->addRow(tr("结束："), to);
     lay->addRow(tr("排版："), fmt);
+    lay->addRow(tr("分隔符："), sepCombo);
+    lay->addRow(tr("日期格式："), dateFmt);
+    lay->addRow(tr("时间格式："), timeFmt);
+    lay->addRow(tr("浮点小数位："), realPrec);
     lay->addRow(hint);
     auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     lay->addRow(btns);
@@ -4320,7 +4376,12 @@ void DeviceManager::exportAlarmCsv()
         QMessageBox::warning(this, tr("导出报警历史"), tr("无法写入 %1").arg(path));
         return;
     }
-    const QByteArray bytes = AlarmHistoryToCsv(picked, formatted).toUtf8();
+    AlarmCsvOptions csvOpts;
+    csvOpts.sep = sepCombo->currentData().toString();
+    csvOpts.dateFormat = dateFmt->currentText().trimmed();
+    csvOpts.timeFormat = timeFmt->currentText().trimmed();
+    csvOpts.realPrecision = realPrec->value();
+    const QByteArray bytes = AlarmHistoryToCsv(picked, formatted, csvOpts).toUtf8();
     if (f.write(bytes) != bytes.size())
         QMessageBox::warning(this, tr("导出报警历史"), tr("写入不完整：%1").arg(path));
     f.close();
@@ -5555,6 +5616,7 @@ void DeviceManager::readUsers(bool warn)
 
 void DeviceManager::fillUsers(const QJsonObject& r)
 {
+    m_usersVersion = static_cast<quint64>(r.value(QStringLiteral("version")).toDouble(0));
     // 组 id -> 显示名（设备给的固定四档）
     QHash<QString, QString> groupName;
     QVector<QPair<QString, QString>> groups;
@@ -5660,9 +5722,11 @@ void DeviceManager::sendUsers()
         {QStringLiteral("requireDigit"), pol.requireDigit},
         {QStringLiteral("requireSpecial"), pol.requireSpecial},
     };
-    req(S(proto::Service::SetUsers),
-        QJsonObject{{QStringLiteral("users"), arr},
-                    {QStringLiteral("policy"), policyObj}},
+    QJsonObject payload{{QStringLiteral("users"), arr},
+                        {QStringLiteral("policy"), policyObj}};
+    if (m_usersVersion > 0)
+        payload.insert(QStringLiteral("expectedVersion"), static_cast<qint64>(m_usersVersion));
+    req(S(proto::Service::SetUsers), payload,
         [this](const QJsonObject& r) {
             if (!requireOk(tr("保存用户表"), r)) {
                 m_pendingPasswords.clear();

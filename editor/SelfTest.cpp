@@ -2715,8 +2715,17 @@ int RunSelfTest(const QString& samplePath)
                 rel.setButtons(Qt::NoButton);
                 rel.setButtonDownScenePos(Qt::LeftButton, from);
                 QCoreApplication::sendEvent(&cs, &rel);
-                if (notes != 1)
-                    fail("FBD 连线落到已占用输入脚没有提示");
+                const auto saved = cs.Graph();
+                bool reconnected = false;
+                int edgesToCk = 0;
+                for (const auto& ed : saved.edges) {
+                    if (ed.to == "ck" && ed.toPin == 0) {
+                        ++edgesToCk;
+                        if (ed.from == "cb") reconnected = true;
+                    }
+                }
+                if (edgesToCk != 1 || !reconnected)
+                    fail("FBD 连线落到已占用输入脚未按 CFC 口径重接");
             }
         }
 
@@ -5856,7 +5865,7 @@ int RunSelfTest(const QString& samplePath)
             evs.append(e2);
             const QString csv = AlarmHistoryToCsv(evs, /*formatted=*/true);
             if (!csv.startsWith(QChar(0xFEFF))) fail("报警历史 CSV：缺 BOM");
-            if (!csv.contains(QStringLiteral("时间,事件,名称,等级,优先级,值,消息\r\n")))
+            if (!csv.contains(QStringLiteral("时间,事件,名称,等级,优先级,值,确认用户,确认评论,消息\r\n")))
                 fail("报警历史 CSV：表头不对");
             if (!csv.contains(QString::fromUtf8("\"门开了, 请检查\"\"安全光幕\"\"\n第二行\"")))
                 fail("报警历史 CSV：含逗号/引号/换行的字段没有按 RFC4180 包起来");
@@ -5870,7 +5879,7 @@ int RunSelfTest(const QString& samplePath)
             // 原始档：机器表头 + 协议原文事件值（对侧的 raw writer 同一条理由）
             const QString raw = AlarmHistoryToCsv(evs, /*formatted=*/false);
             if (!raw.contains(QStringLiteral(
-                    "Timestamp,Event,Name,Class,Priority,UptimeMs,Value,Message\r\n")))
+                    "Timestamp,Event,Name,Class,Priority,UptimeMs,Value,AckUser,AckComment,Message\r\n")))
                 fail("报警历史 CSV：原始档表头不对");
             if (!raw.contains(QStringLiteral("raised")) ||
                 raw.contains(QString::fromUtf8("报警发生")))

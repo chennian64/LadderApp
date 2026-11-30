@@ -71,6 +71,10 @@ struct AlarmCsvOptions {
     QDateTime from;              // 起始（含）
     QDateTime to;                // 结束（含）
     bool formatted = true;       // true=给人看（中文表头与事件词），false=给脚本读（原文与机器列名）
+    QString sep = QStringLiteral(",");
+    QString dateFormat = QStringLiteral("yyyy-MM-dd");
+    QString timeFormat = QStringLiteral("HH:mm:ss.zzz");
+    int realPrecision = 6;
 };
 
 // 时间范围筛选（纯函数）：按记录里的 wallClock（"yyyy-MM-dd HH:mm:ss.zzz"）落在
@@ -82,7 +86,8 @@ QJsonArray FilterAlarmEventsByTime(const QJsonArray& events, const QDateTime& fr
 // 报警历史 → CSV（RFC4180 引号 + BOM + CRLF，与配方/Trace 导出同一个口径）。
 // 纯函数：判据直接喂 QJsonArray 看引号与列序，不需要连设备。事件顺序按传入原样
 //（GetAlarms 回的是旧→新，导出保持旧→新，方便按时间追加进台账）。
-QString AlarmHistoryToCsv(const QJsonArray& events, bool formatted = true);
+QString AlarmHistoryToCsv(const QJsonArray& events, bool formatted = true,
+                          const AlarmCsvOptions& opt = AlarmCsvOptions{});
 
 class DeviceManager : public QWidget
 {
@@ -406,7 +411,9 @@ private:
     QDoubleSpinBox* m_traceLevel{nullptr};  // threshold for above/below/equal triggers
     QDoubleSpinBox* m_traceTol{nullptr};    // equality tolerance (0 = exact)
     QDoubleSpinBox* m_traceHyst{nullptr};   // 回差（0 = 触发后锁存）
+    QSpinBox* m_tracePre{nullptr};        // 预触发保留点数（0 = 按容量）
     QSpinBox* m_tracePost{nullptr};       // 触发后再采多少点停
+    QCheckBox* m_traceRepeat{nullptr};    // 重复触发模式
     QLabel* m_traceHint{nullptr};         // 状态摘要（armed/已触发/点数）
     QTableWidget* m_traceTable{nullptr};
     class TraceChart* m_traceChart{nullptr};
@@ -480,6 +487,7 @@ private:
     // 本次会话里改过的口令：只有这些会随 SetUsers 下发；其余用户的条目不带
     // password（= 保留设备上的原口令，界面不需要、也拿不到旧口令）。
     QMap<QString, QString> m_pendingPasswords;
+    quint64 m_usersVersion{0};  // 设备返回的用户表乐观并发版本号
     // 口令复杂度策略（对齐 §2.5，与 GetUsers/SetUsers 的 policy 字段同步）
     QSpinBox* m_policyMinLen{nullptr};
     QCheckBox* m_policyUpper{nullptr};

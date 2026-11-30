@@ -479,6 +479,22 @@ void EditorServices::RequestElementStepTo(const QString& key)
     if(_elementStepToFn != nullptr && !key.isEmpty())
         _elementStepToFn(key.toUtf8().constData(), _elementStepToCtx);
 }
+static EditorServices::ElementOnlineActionFn _elementOnlineActionFn = nullptr;
+static void* _elementOnlineActionCtx = nullptr;
+void EditorServices::SetElementOnlineActionHook(ElementOnlineActionFn fn, void* ctx)
+{
+    _elementOnlineActionFn = fn;
+    _elementOnlineActionCtx = ctx;
+}
+bool EditorServices::HasElementOnlineActionHook()
+{
+    return _elementOnlineActionFn != nullptr;
+}
+void EditorServices::RequestElementOnlineAction(const QString& varName, int action)
+{
+    if(_elementOnlineActionFn != nullptr && !varName.isEmpty())
+        _elementOnlineActionFn(varName.toUtf8().constData(), action, _elementOnlineActionCtx);
+}
 // 批BR：断点集变更通知（宿主据此重算汇总表/重新下发设备断点）。进程级一份，与上面
 // 三条钩子同形 —— 断点属于"当前那一页"，宿主按活动页签认 POU。
 static EditorServices::BpChangedFn _bpChangedFn = nullptr;

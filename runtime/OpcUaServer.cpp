@@ -70,6 +70,7 @@ struct NodeCtx {
     bool readable = true;    // 只写节点（{attribute 'symbol' := 'write'} / writeOnly）为假
     bool writable = false;
     std::string description; // 声明注释 -> OPC UA Description（可空）
+    std::string unionBase;   // 非空 = 联合体成员视图节点（读基槽按位重解释）
     SessionAuthState* authState = nullptr; // 指向所属服务端鉴权态（用于会话写权限校验）
 };
 
@@ -254,7 +255,23 @@ UA_StatusCode ReadCb(UA_Server*, const UA_NodeId*, void*, const UA_NodeId*, void
     try {
         if (ctx->status) return FillStatus(ctx, value);
         IrValue v(static_cast<long long>(0));
-        ctx->engine->TryGetValue(ctx->name, v);
+        if (!ctx->unionBase.empty()) {
+            ctx->engine->TryGetValue(ctx->unionBase, v);
+            const std::uint64_t rawBits = static_cast<std::uint64_t>(v.AsInt());
+            if (ctx->shape == UaShape::Float) {
+                std::uint32_t u32 = static_cast<std::uint32_t>(rawBits & 0xFFFFFFFFu);
+                float f = 0.0f;
+                std::memcpy(&f, &u32, sizeof(f));
+                return SetScalarF32(value, f);
+            }
+            if (ctx->shape == UaShape::Double) {
+                double d = 0.0;
+                std::memcpy(&d, &rawBits, sizeof(d));
+                return SetScalarF64(value, d);
+            }
+        } else {
+            ctx->engine->TryGetValue(ctx->name, v);
+        }
         switch (ctx->shape) {
         case UaShape::Bool:   return SetScalarBool(value, v.AsInt() != 0);
         case UaShape::Int32:  return SetScalarI32(value, static_cast<UA_Int32>(v.AsInt()));
@@ -536,6 +553,43 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return out;
     };
+    // 从 stTypes 原文提取类型定义前的注释（作为对象节点 Description 的回退）
+    auto extractTypeComment = [&proj, &lowerAscii](const std::string& typeName) -> std::string {
+        if (proj.stTypes.empty() || typeName.empty()) return {};
+        const std::string lowSrc = lowerAscii(proj.stTypes);
+        const std::string want = lowerAscii(typeName);
+        std::size_t pos = 0;
+        while ((pos = lowSrc.find(want, pos)) != std::string::npos) {
+            std::size_t after = pos + want.size();
+            while (after < lowSrc.size() && (lowSrc[after] == ' ' || lowSrc[after] == '\t')) ++after;
+            if (after < lowSrc.size() && lowSrc[after] == ':') {
+                std::size_t lineStart = proj.stTypes.rfind('\n', pos);
+                lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
+                if (lineStart > 1) {
+                    std::size_t prevEnd = lineStart - 1;
+                    while (prevEnd > 0 && (proj.stTypes[prevEnd - 1] == '\r' || proj.stTypes[prevEnd - 1] == ' ' || proj.stTypes[prevEnd - 1] == '\t')) --prevEnd;
+                    std::size_t prevStart = proj.stTypes.rfind('\n', prevEnd > 0 ? prevEnd - 1 : 0);
+                    prevStart = (prevStart == std::string::npos) ? 0 : prevStart + 1;
+                    std::string prevLine = proj.stTypes.substr(prevStart, prevEnd - prevStart);
+                    while (!prevLine.empty() && (prevLine.front() == ' ' || prevLine.front() == '\t')) prevLine.erase(0, 1);
+                    if (prevLine.size() >= 2 && prevLine.rfind("//", 0) == 0) {
+                        std::string c = prevLine.substr(2);
+                        while (!c.empty() && c.front() == ' ') c.erase(0, 1);
+                        return c;
+                    }
+                    if (prevLine.size() >= 4 && prevLine.rfind("(*", 0) == 0 && prevLine.substr(prevLine.size() - 2) == "*)") {
+                        std::string c = prevLine.substr(2, prevLine.size() - 4);
+                        while (!c.empty() && c.front() == ' ') c.erase(0, 1);
+                        while (!c.empty() && c.back() == ' ') c.pop_back();
+                        return c;
+                    }
+                }
+                break;
+            }
+            pos += want.size();
+        }
+        return {};
+    };
     // 结构体/数组展开出来的叶子名：工程里可能同时把它们当顶层变量登记过
     // （轴结构体就显式登记了 "AX0.Id"/"AX0.bSim"）。同一个 NodeId 建两次会让
     // 整个地址空间构建失败，所以先记下来，后面同名条目跳过。
@@ -550,12 +604,18 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
         if (StIsAggregateType(typeTable, type)) {
             std::vector<StTypeLeaf> leaves;
             std::string why;
-            if (!StExpandTypeLeaves(typeTable, name, type, leaves, why)) {
-                // 展开不了就退回单节点，并在日志里说清楚 —— 少节点比假节点好，
-                // 但静默少节点更坏。
+            const bool fullExpanded = StExpandTypeLeaves(typeTable, name, type, leaves, why);
+            if (!fullExpanded && leaves.empty()) {
+                // 完全展开不了才退回单节点
                 engine_.Log("OPC UA: 符号「" + name + "」（" + type +
                             "）按单节点发布，未展开：" + why);
             } else {
+                if (!fullExpanded && !leaves.empty()) {
+                    // >512 叶子上限：部分展开前 512 个子节点，不退回单节点
+                    engine_.Log("OPC UA: 符号「" + name + "」（" + type +
+                                "）超过叶子上限，已部分展开前 " + std::to_string(leaves.size()) +
+                                " 个子节点（" + why + "）");
+                }
                 std::size_t attrHidden = 0;
                 for (const auto& leaf : leaves) {
                     // 成员级 {attribute 'symbol' := 'none'} = 这个子节点不发布
@@ -575,10 +635,54 @@ bool OpcUaServer::BuildAddressSpace(std::string& err)
                     continue;
                 }
             }
+        } else {
+            // UNION 联合体展开：成员作为只读视图子节点挂在对象节点下，读基槽按位重解释
+            std::string core = type;
+            const std::vector<StStructMember>* unionMembers = nullptr;
+            for (const auto& kv : typeTable.unions) {
+                if (lowerAscii(kv.first) == lowerAscii(core)) { unionMembers = &kv.second; break; }
+            }
+            if (unionMembers != nullptr && !unionMembers->empty()) {
+                const std::string ident = "var." + name;
+                std::string rootComment = SymbolCommentOf(proj, name);
+                if (rootComment.empty()) rootComment = extractTypeComment(core);
+                if (!addObjectNode(varsParent, ident, name, name, rootComment)) return false;
+                ObjectNode obj;
+                obj.ident = ident;
+                obj.name = name;
+                obj.type = type;
+                obj.description = rootComment;
+                const UA_NodeId objId = UA_NODEID_STRING(nsIdx_, const_cast<char*>(ident.c_str()));
+                for (const auto& m : *unionMembers) {
+                    const std::string leafPath = name + "." + m.name;
+                    if (SymbolAccessOf(proj, leafPath, m.attrs) == SymbolAccess::None) continue;
+                    auto ctx = std::make_unique<NodeCtx>();
+                    ctx->engine = &engine_;
+                    ctx->name = leafPath;
+                    ctx->unionBase = name;
+                    ctx->browse = m.name;
+                    ctx->label = m.name;
+                    ctx->parent = name;
+                    ctx->type = m.type;
+                    ctx->shape = ShapeOfType(m.type);
+                    ctx->status = false;
+                    ctx->readable = true;
+                    ctx->writable = false;
+                    ctx->description = SymbolCommentOf(proj, leafPath, m.comment);
+                    ctx->ident = "var." + leafPath;
+                    NodeCtx* raw = ctx.get();
+                    if (!addVarNode(objId, raw)) return false;
+                    impl_->ctxs.push_back(std::move(ctx));
+                    ++obj.children;
+                }
+                impl_->objects.push_back(std::move(obj));
+                continue;
+            }
         }
         if (!visible.empty()) {
             const std::string ident = "var." + name;
-            const std::string rootComment = SymbolCommentOf(proj, name);
+            std::string rootComment = SymbolCommentOf(proj, name);
+            if (rootComment.empty()) rootComment = extractTypeComment(type);
             if (!addObjectNode(varsParent, ident, name, name, rootComment)) return false;
             ObjectNode obj;
             obj.ident = ident;

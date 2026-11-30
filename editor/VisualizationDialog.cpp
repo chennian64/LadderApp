@@ -221,6 +221,22 @@ int CompareAlarmKey(const HmiAlarmItem& a, const HmiAlarmItem& b,
             return textCmp(a.className, b.className);
         case ladderapp::HmiAlarmColumnType::Group:
             return textCmp(a.group, b.group);
+        case ladderapp::HmiAlarmColumnType::TimestampActive:
+            return a.activeSinceMs < b.activeSinceMs ? -1 : (a.activeSinceMs > b.activeSinceMs ? 1 : 0);
+        case ladderapp::HmiAlarmColumnType::TimestampInactive:
+            return a.clearedSinceMs < b.clearedSinceMs ? -1 : (a.clearedSinceMs > b.clearedSinceMs ? 1 : 0);
+        case ladderapp::HmiAlarmColumnType::TimestampAck:
+            return a.ackedSinceMs < b.ackedSinceMs ? -1 : (a.ackedSinceMs > b.ackedSinceMs ? 1 : 0);
+        case ladderapp::HmiAlarmColumnType::AckComment:
+            return textCmp(a.ackComment, b.ackComment);
+        case ladderapp::HmiAlarmColumnType::AckUser:
+            return textCmp(a.ackUser, b.ackUser);
+        case ladderapp::HmiAlarmColumnType::LatchVar1:
+            return textCmp(a.latchValues.size() > 0 ? a.latchValues[0] : QString(),
+                           b.latchValues.size() > 0 ? b.latchValues[0] : QString());
+        case ladderapp::HmiAlarmColumnType::LatchVar2:
+            return textCmp(a.latchValues.size() > 1 ? a.latchValues[1] : QString(),
+                           b.latchValues.size() > 1 ? b.latchValues[1] : QString());
     }
     return 0;
 }
@@ -240,6 +256,13 @@ QString AlarmColumnHeader(const ladderapp::HmiAlarmColumn& c)
         case HmiAlarmColumnType::Value:     return HmiCanvas::tr("数值");
         case HmiAlarmColumnType::Timestamp: return HmiCanvas::tr("时间");
         case HmiAlarmColumnType::Event:     return HmiCanvas::tr("事件");
+        case HmiAlarmColumnType::TimestampActive:   return HmiCanvas::tr("激活时间");
+        case HmiAlarmColumnType::TimestampInactive: return HmiCanvas::tr("失效时间");
+        case HmiAlarmColumnType::TimestampAck:      return HmiCanvas::tr("确认时间");
+        case HmiAlarmColumnType::AckComment:        return HmiCanvas::tr("确认备注");
+        case HmiAlarmColumnType::AckUser:           return HmiCanvas::tr("确认用户");
+        case HmiAlarmColumnType::LatchVar1:         return HmiCanvas::tr("锁存 1");
+        case HmiAlarmColumnType::LatchVar2:         return HmiCanvas::tr("锁存 2");
     }
     return QString();
 }
@@ -258,6 +281,13 @@ double AlarmColumnWeight(ladderapp::HmiAlarmColumnType t)
         case HmiAlarmColumnType::Value:     return 0.8;
         case HmiAlarmColumnType::Timestamp: return 1.6;
         case HmiAlarmColumnType::Event:     return 0.8;
+        case HmiAlarmColumnType::TimestampActive:   return 1.5;
+        case HmiAlarmColumnType::TimestampInactive: return 1.5;
+        case HmiAlarmColumnType::TimestampAck:      return 1.5;
+        case HmiAlarmColumnType::AckComment:        return 1.4;
+        case HmiAlarmColumnType::AckUser:           return 1.0;
+        case HmiAlarmColumnType::LatchVar1:         return 1.0;
+        case HmiAlarmColumnType::LatchVar2:         return 1.0;
     }
     return 1.0;
 }
@@ -290,6 +320,29 @@ QString AlarmCellText(const HmiAlarmItem& a, const ladderapp::HmiAlarmColumn& co
                            : AlarmStampText(a.activeSinceMs,
                                             QString::fromStdString(e.dateFormat),
                                             QString::fromStdString(e.timeFormat));
+        case HmiAlarmColumnType::TimestampActive:
+            return a.activeSinceMs > 0
+                       ? AlarmStampText(a.activeSinceMs, QString::fromStdString(e.dateFormat),
+                                        QString::fromStdString(e.timeFormat))
+                       : QStringLiteral("—");
+        case HmiAlarmColumnType::TimestampInactive:
+            return a.clearedSinceMs > 0
+                       ? AlarmStampText(a.clearedSinceMs, QString::fromStdString(e.dateFormat),
+                                        QString::fromStdString(e.timeFormat))
+                       : QStringLiteral("—");
+        case HmiAlarmColumnType::TimestampAck:
+            return a.ackedSinceMs > 0
+                       ? AlarmStampText(a.ackedSinceMs, QString::fromStdString(e.dateFormat),
+                                        QString::fromStdString(e.timeFormat))
+                       : QStringLiteral("—");
+        case HmiAlarmColumnType::AckComment:
+            return a.ackComment;
+        case HmiAlarmColumnType::AckUser:
+            return a.ackUser;
+        case HmiAlarmColumnType::LatchVar1:
+            return a.latchValues.size() > 0 ? a.latchValues[0] : QStringLiteral("—");
+        case HmiAlarmColumnType::LatchVar2:
+            return a.latchValues.size() > 1 ? a.latchValues[1] : QStringLiteral("—");
     }
     return QString();
 }
@@ -308,6 +361,13 @@ QString AlarmColumnTypeLabel(ladderapp::HmiAlarmColumnType t)
         case HmiAlarmColumnType::Value:     return HmiCanvas::tr("数值（价值）");
         case HmiAlarmColumnType::Timestamp: return HmiCanvas::tr("时间戳");
         case HmiAlarmColumnType::Event:     return HmiCanvas::tr("事件");
+        case HmiAlarmColumnType::TimestampActive:   return HmiCanvas::tr("激活时间戳");
+        case HmiAlarmColumnType::TimestampInactive: return HmiCanvas::tr("失效时间戳");
+        case HmiAlarmColumnType::TimestampAck:      return HmiCanvas::tr("确认时间戳");
+        case HmiAlarmColumnType::AckComment:        return HmiCanvas::tr("确认备注");
+        case HmiAlarmColumnType::AckUser:           return HmiCanvas::tr("确认用户");
+        case HmiAlarmColumnType::LatchVar1:         return HmiCanvas::tr("锁存变量 1");
+        case HmiAlarmColumnType::LatchVar2:         return HmiCanvas::tr("锁存变量 2");
     }
     return QString();
 }
@@ -511,6 +571,15 @@ bool ParseHmiAlarmData(const QJsonObject& reply, std::vector<HmiAlarmItem>& live
             it.readable = o.value(QStringLiteral("readable")).toBool(false) &&
                           !valueField.isNull();
             it.value = valueField.toDouble(0.0);
+            it.ackUser = o.value(QStringLiteral("ackUser")).toString();
+            it.ackComment = o.value(QStringLiteral("ackComment")).toString();
+            const QJsonObject lvo = o.value(QStringLiteral("latchValues")).toObject();
+            for (auto lit = lvo.begin(); lit != lvo.end(); ++lit) {
+                const QString lvStr = lit.value().isString()
+                                          ? lit.value().toString()
+                                          : NumberText(lit.value().toDouble(0.0));
+                it.latchValues << QStringLiteral("%1=%2").arg(lit.key(), lvStr);
+            }
             if (history) {
                 it.event = o.value(QStringLiteral("event")).toString();
                 it.wallClock = o.value(QStringLiteral("wallClock")).toString();
@@ -521,6 +590,10 @@ bool ParseHmiAlarmData(const QJsonObject& reply, std::vector<HmiAlarmItem>& live
                 it.shadowed = o.value(QStringLiteral("shadowed")).toBool(false);
                 it.activeSinceMs = static_cast<qint64>(
                     o.value(QStringLiteral("activeSinceMs")).toDouble(0.0));
+                it.clearedSinceMs = static_cast<qint64>(
+                    o.value(QStringLiteral("clearedSinceMs")).toDouble(0.0));
+                it.ackedSinceMs = static_cast<qint64>(
+                    o.value(QStringLiteral("ackedSinceMs")).toDouble(0.0));
                 const QJsonObject disp = o.value(QStringLiteral("display")).toObject();
                 if (!disp.isEmpty()) {
                     it.displayFg = disp.value(QStringLiteral("fgColor")).toString();
@@ -729,7 +802,7 @@ bool ResolveAlarmSort(const HmiElement& element, const QHash<QString, double>& v
     const QString colVar = QString::fromStdString(element.alarmSortColumnVar);
     if (missing.contains(colVar) || !values.contains(colVar)) return false;
     const long long raw = std::llround(values.value(colVar));
-    if (raw < 0 || raw > static_cast<long long>(ladderapp::HmiAlarmColumnType::Event))
+    if (raw < 0 || raw > static_cast<long long>(ladderapp::HmiAlarmColumnType::LatchVar2))
         return false;
     column = static_cast<ladderapp::HmiAlarmColumnType>(raw);
     ascending = true;   // 方向变量没配/读不到 = 升序（对侧 TRUE 升序、FALSE 降序）
@@ -820,6 +893,14 @@ bool HmiCanvas::IsElementDisabled(int index) const
 {
     if (index < 0 || index >= static_cast<int>(m_page.elements.size())) return false;
     return IsElementDisabledLive(m_page.elements[std::size_t(index)]);
+}
+
+bool HmiCanvas::IsElementBlinkingOff(const HmiElement& e) const
+{
+    if (m_editing || m_blinkPhase || e.blinkVar.empty()) return false;
+    const QString var = QString::fromStdString(e.blinkVar);
+    if (m_missing.contains(var) || !m_values.contains(var)) return false;
+    return m_values.value(var, 0.0) > 0.5;
 }
 
 QPoint HmiCanvas::LiveOffset(const HmiElement& e) const
@@ -969,21 +1050,23 @@ void HmiCanvas::SampleTrends()
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     bool any = false;
-    // 只采当前页面上真的画出来的趋势：别为了没显示的元素攒数据。
-    for (const HmiElement& e : m_page.elements) {
-        if (e.type != HmiElementType::Trend) continue;
-        const QString var = QString::fromStdString(e.var).trimmed();
-        if (var.isEmpty() || m_missing.contains(var)) continue;
-        if (!m_values.contains(var)) continue;
+    auto sampleOne = [&](const QString& var, int winSec) {
+        if (var.isEmpty() || m_missing.contains(var) || !m_values.contains(var)) return;
         QVector<QPointF>& samples = m_trend[var];
         const double v = m_values.value(var);
         if (samples.isEmpty() || samples.constLast().x() < double(now))
             samples.append(QPointF(double(now), v));
-        const qint64 from = now - qint64(std::max(5, e.trendWindow)) * 1000;
+        const qint64 from = now - qint64(std::max(5, winSec)) * 4000;
         int drop = 0;
         while (drop < samples.size() && qint64(samples[drop].x()) < from) ++drop;
         if (drop > 0) samples.remove(0, drop);
         any = true;
+    };
+    for (const HmiElement& e : m_page.elements) {
+        if (e.type != HmiElementType::Trend) continue;
+        sampleOne(QString::fromStdString(e.var).trimmed(), e.trendWindow);
+        for (const std::string& tv : e.trendVars)
+            sampleOne(QString::fromStdString(tv).trimmed(), e.trendWindow);
     }
     if (any) update();
 }
@@ -1256,7 +1339,8 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
         // （文字沿框的竖直方向排、行高方向用框的宽度），否则长边会顶到框外被裁掉。
         const bool rotated = e.rotation != 0 && !IsAlarmHmiElement(e.type);
         p.save();
-        if (IsElementDisabledLive(e)) p.setOpacity(0.45);
+        if (IsElementBlinkingOff(e)) p.setOpacity(0.22);
+        else if (IsElementDisabledLive(e)) p.setOpacity(0.45);
         if (e.fontSize > 0 || e.fontBold) {
             QFont ef = p.font();
             if (e.fontSize > 0) ef.setPointSize(std::clamp(e.fontSize, 8, 48));
@@ -1323,18 +1407,33 @@ void HmiCanvas::paintEvent(QPaintEvent* event)
                 const QColor c = (!colorOverridden && customBg.isValid()) ? customBg : PaletteColor(effColor);
                 // 按下态：两段按钮按下时框内缩 1 px、底色压暗（文字位置不变，避免抖动）。
                 const bool pressed = (i == m_pressed);
+                const bool activeState = pressed || (e.buttonToggle && known && on);
                 const QRect br = pressed ? r.adjusted(1, 1, -1, -1) : r;
-                QLinearGradient bg(br.topLeft(), br.bottomLeft());
-                if (pressed) {
-                    bg.setColorAt(0.0, c.darker(135));
-                    bg.setColorAt(1.0, c.darker(115));
+                const std::string& btnImgName =
+                    (activeState && !e.imagePressed.empty()) ? e.imagePressed : e.image;
+                const QPixmap btnPm = btnImgName.empty() ? QPixmap() : PixmapFor(btnImgName);
+                if (!btnPm.isNull()) {
+                    p.save();
+                    p.setClipRect(br);
+                    const QRect target = HmiImageTargetRect(br, btnPm.size(), int(ladderapp::HmiImageMode::Fit));
+                    if (!target.isEmpty()) p.drawPixmap(target, btnPm);
+                    p.restore();
+                    p.setPen(QPen(c.darker(pressed ? 200 : 155), 1.2));
+                    p.setBrush(Qt::NoBrush);
+                    p.drawRoundedRect(br, 6, 6);
                 } else {
-                    bg.setColorAt(0.0, c.lighter(115));
-                    bg.setColorAt(1.0, c.darker(110));
+                    QLinearGradient bg(br.topLeft(), br.bottomLeft());
+                    if (pressed) {
+                        bg.setColorAt(0.0, c.darker(135));
+                        bg.setColorAt(1.0, c.darker(115));
+                    } else {
+                        bg.setColorAt(0.0, c.lighter(115));
+                        bg.setColorAt(1.0, c.darker(110));
+                    }
+                    p.setPen(QPen(c.darker(pressed ? 200 : 155), 1.5));
+                    p.setBrush(bg);
+                    p.drawRoundedRect(br, 6, 6);
                 }
-                p.setPen(QPen(c.darker(pressed ? 200 : 155), 1.5));
-                p.setBrush(bg);
-                p.drawRoundedRect(br, 6, 6);
                 p.setPen(customFg.isValid() ? customFg : Qt::white);
                 const QString caption = QString::fromStdString(e.text).isEmpty()
                                             ? var
@@ -1740,29 +1839,67 @@ void HmiCanvas::DrawTrend(QPainter& p, const HmiElement& e, const QRect& r) cons
     }
 
     const double now = double(QDateTime::currentMSecsSinceEpoch());
-    const QString var = QString::fromStdString(e.var).trimmed();
-    const QVector<QPointF> samples = m_trend.value(var);
-    const QPolygonF poly = HmiTrendPolyline(samples, qint64(now), e.trendWindow, e.min, e.max,
-                                            plot);
-    if (poly.size() >= 2) {
-        p.setPen(QPen(PaletteColor(e.color), 2));
-        p.setBrush(Qt::NoBrush);
-        p.drawPolyline(poly);
-        // 最新一点画个实心点，"现在"在哪一目了然。
-        p.setPen(Qt::NoPen);
-        p.setBrush(PaletteColor(e.color));
-        p.drawEllipse(poly.constLast(), 2.5, 2.5);
+    int elemIdx = -1;
+    for (int k = 0; k < static_cast<int>(m_page.elements.size()); ++k) {
+        if (&m_page.elements[std::size_t(k)] == &e) { elemIdx = k; break; }
+    }
+    const double zoomFactor = elemIdx >= 0 ? m_trendZoom.value(elemIdx, 1.0) : 1.0;
+    const int effWindow = std::clamp(int(std::lround(e.trendWindow * zoomFactor)), 2, 14400);
+
+    QStringList curveVars;
+    const QString mainVar = QString::fromStdString(e.var).trimmed();
+    if (!mainVar.isEmpty()) curveVars << mainVar;
+    for (const std::string& tv : e.trendVars) {
+        const QString s = QString::fromStdString(tv).trimmed();
+        if (!s.isEmpty() && !curveVars.contains(s)) curveVars << s;
+    }
+    const QColor extraPalette[5] = {
+        PaletteColor(e.color), QColor(0x38, 0xBD, 0xF8), QColor(0xF5, 0x9E, 0x0B),
+        QColor(0xA8, 0x55, 0xF7), QColor(0xEC, 0x48, 0x99)
+    };
+    for (int ci = 0; ci < curveVars.size(); ++ci) {
+        const QColor penColor = extraPalette[ci % 5];
+        const QVector<QPointF> samples = m_trend.value(curveVars[ci]);
+        const QPolygonF poly = HmiTrendPolyline(samples, qint64(now), effWindow, e.min, e.max, plot);
+        if (poly.size() >= 2) {
+            p.setPen(QPen(penColor, 2));
+            p.setBrush(Qt::NoBrush);
+            p.drawPolyline(poly);
+            p.setPen(Qt::NoPen);
+            p.setBrush(penColor);
+            p.drawEllipse(poly.constLast(), 2.5, 2.5);
+        }
     }
 
-    // 量程与当前值：文字最后画（压在曲线之上），背景用小底色块保证可读。
+    QString cursorReadout;
+    if (!m_editing && plot.contains(m_trendHoverPos)) {
+        const int cx = m_trendHoverPos.x();
+        p.setPen(QPen(ink, 1, Qt::DashLine));
+        p.drawLine(cx, plot.top(), cx, plot.bottom());
+        const double ratioX = std::clamp(double(cx - plot.left()) / double(std::max(1, plot.width())), 0.0, 1.0);
+        const qint64 targetMs = qint64(now) - qint64((1.0 - ratioX) * effWindow * 1000.0);
+        QStringList parts;
+        parts << QStringLiteral("-%1s").arg(QString::number((1.0 - ratioX) * effWindow, 'f', 1));
+        for (int ci = 0; ci < curveVars.size() && ci < 3; ++ci) {
+            const QVector<QPointF> samples = m_trend.value(curveVars[ci]);
+            if (samples.isEmpty()) continue;
+            double bestVal = samples.constLast().y();
+            double bestDiff = 1e18;
+            for (const QPointF& pt : samples) {
+                const double d = std::abs(pt.x() - double(targetMs));
+                if (d < bestDiff) { bestDiff = d; bestVal = pt.y(); }
+            }
+            parts << QStringLiteral("%1=%2").arg(curveVars[ci], NumberText(bestVal));
+        }
+        cursorReadout = parts.join(QStringLiteral(" "));
+    }
+
     QFont small = font();
     small.setPointSizeF(std::max(6.0, font().pointSizeF() - 1.5));
     p.setFont(small);
     const QFontMetrics fm(small);
     const auto tag = [&](const QRect& anchor, const QString& text, Qt::Alignment al) {
         const QRect need = fm.boundingRect(anchor, al, text);
-        // 底色跟着文字色走（浅字配深底、深字配浅底）：用 AlternateBase 在深色主题下
-        // 会变成"黑底黑字"，量程标签直接看不见。
         QColor bg = ink.lightnessF() > 0.5 ? QColor(0, 0, 0) : QColor(255, 255, 255);
         bg.setAlpha(190);
         p.fillRect(need.adjusted(-2, 0, 2, 0), bg);
@@ -1771,11 +1908,22 @@ void HmiCanvas::DrawTrend(QPainter& p, const HmiElement& e, const QRect& r) cons
     };
     tag(plot.adjusted(0, 0, 0, 0), NumberText(e.max), Qt::AlignLeft | Qt::AlignTop);
     tag(plot, NumberText(e.min), Qt::AlignLeft | Qt::AlignBottom);
-    if (!var.isEmpty()) {
-        const double value = m_values.value(var, 0.0);
-        const bool known = m_missing.contains(var) == false && m_values.contains(var);
-        tag(plot, known ? NumberText(value) : QStringLiteral("—"),
-            Qt::AlignRight | Qt::AlignTop);
+    if (!cursorReadout.isEmpty()) {
+        tag(plot, cursorReadout, Qt::AlignRight | Qt::AlignBottom);
+    } else if (std::abs(zoomFactor - 1.0) > 0.05) {
+        tag(plot, QStringLiteral("%1s").arg(effWindow), Qt::AlignRight | Qt::AlignBottom);
+    }
+    if (!curveVars.isEmpty()) {
+        QStringList curVals;
+        for (int ci = 0; ci < curveVars.size() && ci < 4; ++ci) {
+            const QString& cv = curveVars[ci];
+            const bool known = !m_missing.contains(cv) && m_values.contains(cv);
+            if (curveVars.size() == 1)
+                curVals << (known ? NumberText(m_values.value(cv)) : QStringLiteral("—"));
+            else
+                curVals << QStringLiteral("%1:%2").arg(cv, known ? NumberText(m_values.value(cv)) : QStringLiteral("—"));
+        }
+        tag(plot, curVals.join(QStringLiteral(" | ")), Qt::AlignRight | Qt::AlignTop);
     }
 }
 
@@ -1798,11 +1946,24 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
         history ? HmiVisibleEvents(m_events, e) : HmiVisibleAlarms(m_liveAlarms, e);
     // 对侧"当前排序列 / 排序方向"是两个运行期变量（整数值 = 列类型编号，BOOL = 方向）：
     // 变量没配或读不到就不排序，保持 GetAlarms 的优先级序，不猜方向。
+    bool hasActiveSort = false;
+    HmiAlarmColumnType activeSortCol = HmiAlarmColumnType::State;
+    bool activeSortAsc = true;
     {
         HmiAlarmColumnType sortColumn = HmiAlarmColumnType::State;
         bool ascending = true;
-        if (ResolveAlarmSort(e, m_values, m_missing, sortColumn, ascending))
+        if (ResolveAlarmSort(e, m_values, m_missing, sortColumn, ascending)) {
             rows = SortAlarmRows(std::move(rows), sortColumn, ascending, history);
+            hasActiveSort = true;
+            activeSortCol = sortColumn;
+            activeSortAsc = ascending;
+        } else if (m_alarmClickSort.contains(index)) {
+            const auto clickSort = m_alarmClickSort.value(index);
+            rows = SortAlarmRows(std::move(rows), clickSort.first, clickSort.second, history);
+            hasActiveSort = true;
+            activeSortCol = clickSort.first;
+            activeSortAsc = clickSort.second;
+        }
     }
     const std::vector<ladderapp::HmiAlarmColumn> columns = EffectiveAlarmColumns(e);
     const int cols = static_cast<int>(columns.size());
@@ -1835,9 +1996,13 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
         for (int c = 0; c < cols; ++c) {
             QRect cell = cellRect(c, headerTop, m.headerH);
             p.setPen(ink);
+            QString hdr = AlarmColumnHeader(columns[std::size_t(c)]);
+            if (hasActiveSort && columns[std::size_t(c)].type == activeSortCol) {
+                hdr += activeSortAsc ? QStringLiteral(" ▲") : QStringLiteral(" ▼");
+            }
             p.drawText(cell.adjusted(4, 0, -4, 0),
                        AlarmColumnAlignment(columns[std::size_t(c)]),
-                       fontMetrics().elidedText(AlarmColumnHeader(columns[std::size_t(c)]),
+                       fontMetrics().elidedText(hdr,
                                                 Qt::ElideRight, std::max(1, cell.width() - 8)));
         }
         // 行表头的那一格就是列标题行的空白处（对侧行号从数据行开始数）。
@@ -2137,6 +2302,32 @@ void HmiCanvas::mousePressEvent(QMouseEvent* event)
         return;
     }
     if (!m_editing && e.type == HmiElementType::AlarmTable) {
+        // 点击列头切换排序（同列翻转升降序，换列默认升序；CODESYS 报警表表头排序）
+        const QRect r = ElementRect(e);
+        const auto rowsIt = m_drawnRows.constFind(hit);
+        const int rowCount = rowsIt == m_drawnRows.constEnd() ? 0 : int(rowsIt->size());
+        const AlarmTableMetrics m = AlarmTableLayoutOf(e, r.width(), r.height(), rowCount);
+        const int headerTop = r.y() + m.titleH;
+        const int bodyX = r.x() + 1 + m.rowHeaderW;
+        if (m.headerH > 0 && cpos.y() >= headerTop && cpos.y() < headerTop + m.headerH &&
+            cpos.x() >= bodyX && cpos.x() < bodyX + m.bodyW) {
+            const auto columns = EffectiveAlarmColumns(e);
+            const auto colW = AlarmColumnWidths(columns, e.alarmHistory, m.bodyW);
+            int x = bodyX;
+            for (std::size_t c = 0; c < columns.size() && c < colW.size(); ++c) {
+                if (cpos.x() >= x && cpos.x() < x + colW[c]) {
+                    const auto colType = columns[c].type;
+                    if (m_alarmClickSort.contains(hit) && m_alarmClickSort[hit].first == colType) {
+                        m_alarmClickSort[hit].second = !m_alarmClickSort[hit].second;
+                    } else {
+                        m_alarmClickSort[hit] = {colType, true};
+                    }
+                    update();
+                    return;
+                }
+                x += colW[c];
+            }
+        }
         // 选中行：只是看的状态（点一下高亮一行，双击确认）。点表格空白处 = 取消选择。
         const int row = AlarmRowAt(hit, cpos);
         const auto rows = m_drawnRows.constFind(hit);
@@ -2365,6 +2556,14 @@ void HmiCanvas::mouseMoveEvent(QMouseEvent* event)
                 update();
             }
             return;
+        }
+        const int hIdx = HitTest(cpos);
+        if (hIdx >= 0 && m_page.elements[std::size_t(hIdx)].type == HmiElementType::Trend) {
+            m_trendHoverPos = cpos;
+            update();
+        } else if (m_trendHoverPos.x() >= 0) {
+            m_trendHoverPos = QPoint(-1, -1);
+            update();
         }
         QWidget::mouseMoveEvent(event);
         return;
@@ -2628,6 +2827,20 @@ void HmiCanvas::wheelEvent(QWheelEvent* event)
     // 滚轮只作用于"鼠标底下那张配了滚动条的报警表"：页面本身不滚（画布按页面尺寸
     // 定死），所以别把事件吞掉当成滚动画面。重叠时最上层先接（与命中测试同序）。
     const QPoint pos = ToCanvasPos(event->position().toPoint());
+    if (!m_editing && event->angleDelta().y() != 0) {
+        for (auto it = m_drawOrder.rbegin(); it != m_drawOrder.rend(); ++it) {
+            const int i = *it;
+            const HmiElement& e = m_page.elements[std::size_t(i)];
+            if (e.type != HmiElementType::Trend) continue;
+            if (!ElementRect(e).contains(pos)) continue;
+            const double cur = m_trendZoom.value(i, 1.0);
+            const double next = std::clamp(event->angleDelta().y() > 0 ? cur * 0.8 : cur * 1.25, 0.25, 4.0);
+            m_trendZoom[i] = next;
+            update();
+            event->accept();
+            return;
+        }
+    }
     for (auto it = m_drawOrder.rbegin(); it != m_drawOrder.rend(); ++it) {
         const int i = *it;
         const HmiElement& e = m_page.elements[std::size_t(i)];
@@ -2997,6 +3210,10 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_invisibleVar->setObjectName(QStringLiteral("visuInvisibleVar"));
     m_invisibleVar->setPlaceholderText(tr("空 = 始终显示"));
     m_invisibleVar->setToolTip(tr("BOOL 变量：在线预览为 TRUE 时隐藏该元素并禁用点击。"));
+    m_blinkVar = new QLineEdit(box);
+    m_blinkVar->setObjectName(QStringLiteral("visuBlinkVar"));
+    m_blinkVar->setPlaceholderText(tr("空 = 不闪烁"));
+    m_blinkVar->setToolTip(tr("BOOL 变量：在线预览为 TRUE 时按 500ms 周期闪烁该元素。"));
     m_colorVar = new QLineEdit(box);
     m_colorVar->setObjectName(QStringLiteral("visuColorVar"));
     m_colorVar->setPlaceholderText(tr("空 = 固定颜色"));
@@ -3189,6 +3406,15 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_imageRemove->setObjectName(QStringLiteral("visuImageRemove"));
     m_imageRemove->setToolTip(
         tr("从工程里删掉选中的图片：引用它的元素/页面会一起清掉，不留悬空引用。"));
+    m_imageManage = new QPushButton(tr("图片管理…"), box);
+    m_imageManage->setObjectName(QStringLiteral("visuImageManage"));
+    m_imageManage->setToolTip(tr("打开图片资源管理对话框（预览/批量导入/重命名/删除）。"));
+    m_imageNativeSize = new QPushButton(tr("按原图尺寸"), box);
+    m_imageNativeSize->setObjectName(QStringLiteral("visuImageNativeSize"));
+    m_imageNativeSize->setToolTip(tr("将图片元素的宽高调整为当前图片的原始像素尺寸。"));
+    m_imagePressed = new QComboBox(box);
+    m_imagePressed->setObjectName(QStringLiteral("visuImagePressed"));
+    m_imagePressed->setToolTip(tr("按钮按下或置位态时显示的图片（空 = 沿用常态图或纯色）。"));
     m_imageBox = new QWidget(box);
     auto* imgRow = new QVBoxLayout(m_imageBox);
     imgRow->setContentsMargins(0, 0, 0, 0);
@@ -3201,6 +3427,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     imgBtns->setContentsMargins(0, 0, 0, 0);
     imgBtns->addWidget(m_imageImport);
     imgBtns->addWidget(m_imageRemove);
+    imgBtns->addWidget(m_imageManage);
+    imgBtns->addWidget(m_imageNativeSize);
     imgBtns->addStretch(1);
     imgRow->addLayout(imgBtns);
     // ---- 按钮动作与趋势窗口 ----
@@ -3214,6 +3442,10 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_trendWindow->setRange(5, 3600);
     m_trendWindow->setSuffix(tr(" s"));
     m_trendWindow->setToolTip(tr("趋势的滑动时间窗口（只保留这段时间内的采样点）。"));
+    m_trendVars = new QLineEdit(box);
+    m_trendVars->setObjectName(QStringLiteral("visuTrendVars"));
+    m_trendVars->setPlaceholderText(tr("附加曲线变量（逗号分隔，空 = 单曲线）"));
+    m_trendVars->setToolTip(tr("多曲线趋势：逗号分隔附加变量名（主曲线仍用上方绑定变量）。"));
     m_alarmColumnsBox = new QGroupBox(tr("列（顺序 = 显示顺序）"), box);
     auto* colBox = new QVBoxLayout(m_alarmColumnsBox);
     m_alarmColumns = new QTableWidget(0, 5, m_alarmColumnsBox);
@@ -3269,9 +3501,11 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("日期格式"), m_dateFormat);
     form->addRow(tr("时间格式"), m_timeFormat);
     form->addRow(tr("图片"), m_imageBox);
+    form->addRow(tr("按下图片"), m_imagePressed);
     form->addRow(tr("按钮动作"), m_buttonToggle);
     form->addRow(tr("跳转画面"), m_jumpPage);
     form->addRow(tr("趋势窗口"), m_trendWindow);
+    form->addRow(tr("附加曲线"), m_trendVars);
     form->addRow(m_alarmColumnsBox);
     form->addRow(tr("X"), m_x);
     form->addRow(tr("Y"), m_y);
@@ -3281,6 +3515,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     form->addRow(tr("旋转"), m_rotation);
     form->addRow(tr("锁定"), m_locked);
     form->addRow(tr("隐藏变量"), m_invisibleVar);
+    form->addRow(tr("闪烁变量"), m_blinkVar);
     form->addRow(tr("变色变量"), m_colorVar);
     form->addRow(tr("禁用变量"), m_disableVar);
     form->addRow(tr("X偏移变量"), m_xOffsetVar);
@@ -3377,6 +3612,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_poll->setInterval(500);
     connect(m_poll, &QTimer::timeout, this, [this] {
         if (!isVisible()) return;
+        m_canvas->toggleBlinkPhase();
         pollValues();
     });
 
@@ -3600,6 +3836,7 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
             [onChange](int) { onChange(); });
     connect(m_locked, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
     connect(m_invisibleVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
+    connect(m_blinkVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_colorVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_disableVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_xOffsetVar, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
@@ -3624,11 +3861,16 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
             [onChange](int) { onChange(); });
     connect(m_imageMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [onChange](int) { onChange(); });
+    connect(m_imagePressed, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [onChange](int) { onChange(); });
     connect(m_buttonToggle, &QCheckBox::toggled, this, [onChange](bool) { onChange(); });
     connect(m_trendWindow, QOverload<int>::of(&QSpinBox::valueChanged), this,
             [onChange](int) { onChange(); });
+    connect(m_trendVars, &QLineEdit::textChanged, this, [onChange](const QString&) { onChange(); });
     connect(m_imageImport, &QPushButton::clicked, this, [this] { importImage(); });
     connect(m_imageRemove, &QPushButton::clicked, this, [this] { removeImage(); });
+    connect(m_imageManage, &QPushButton::clicked, this, [this] { manageImages(); });
+    connect(m_imageNativeSize, &QPushButton::clicked, this, [this] { fitImageToOriginalSize(); });
     connect(m_alarmFilter, &QLineEdit::textChanged, this,
             [onChange](const QString&) { onChange(); });
     connect(m_alarmMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -3671,12 +3913,12 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(colAdd, &QPushButton::clicked, this, [this] {
         if (m_alarmColumns == nullptr) return;
         auto cols = columnRows();
-        if (cols.size() >= 9) {
-            setStatus(tr("列最多 9 个（每种列类型一个）"), true);
+        if (cols.size() >= 16) {
+            setStatus(tr("列最多 16 个（每种列类型一个）"), true);
             return;
         }
         int pick = -1;
-        for (int t = 0; t <= int(ladderapp::HmiAlarmColumnType::Event) && pick < 0; ++t) {
+        for (int t = 0; t <= int(ladderapp::HmiAlarmColumnType::LatchVar2) && pick < 0; ++t) {
             bool used = false;
             for (const auto& c : cols) used = used || int(c.type) == t;
             if (!used) pick = t;
@@ -4138,6 +4380,7 @@ void VisualizationDialog::refreshProperties()
     m_rotation->setEnabled(has && !alarm);
     m_locked->setEnabled(has);
     m_invisibleVar->setEnabled(has);
+    m_blinkVar->setEnabled(has);
     m_colorVar->setEnabled(has);
     m_disableVar->setEnabled(has);
     m_xOffsetVar->setEnabled(has);
@@ -4170,12 +4413,15 @@ void VisualizationDialog::refreshProperties()
     m_dateFormat->setEnabled(table);
     m_timeFormat->setEnabled(table);
     m_alarmColumnsBox->setEnabled(table);
-    m_imageBox->setEnabled(imageEl);
+    m_imageBox->setEnabled(imageEl || button);
+    m_imageMode->setEnabled(imageEl);
+    m_imageNativeSize->setEnabled(imageEl);
+    m_imagePressed->setEnabled(button);
     m_buttonToggle->setEnabled(button);
     m_jumpPage->setEnabled(button);
     m_trendWindow->setEnabled(trend);
+    m_trendVars->setEnabled(trend);
     if (m_form != nullptr) {
-        // 行级隐藏：不把"这条元素用不上"的字段留成可编辑，免得用户以为填了会生效。
         m_form->setRowVisible(m_var, usesVar);
         m_form->setRowVisible(m_min, usesRange);
         m_form->setRowVisible(m_max, usesRange);
@@ -4183,10 +4429,12 @@ void VisualizationDialog::refreshProperties()
         m_form->setRowVisible(m_borderWidth, shape);
         m_form->setRowVisible(m_borderStyle, shape);
         m_form->setRowVisible(m_cornerRadius, rectShape);
-        m_form->setRowVisible(m_imageBox, imageEl);
+        m_form->setRowVisible(m_imageBox, imageEl || button);
+        m_form->setRowVisible(m_imagePressed, button);
         m_form->setRowVisible(m_buttonToggle, button);
         m_form->setRowVisible(m_jumpPage, button);
         m_form->setRowVisible(m_trendWindow, trend);
+        m_form->setRowVisible(m_trendVars, trend);
         m_form->setRowVisible(m_alarmFilter, alarm);
         m_form->setRowVisible(m_alarmMode, alarm);
         m_form->setRowVisible(m_bannerCriterion, has && type == HmiElementType::AlarmBanner);
@@ -4217,6 +4465,7 @@ void VisualizationDialog::refreshProperties()
         m_rotation->setCurrentIndex(rotIndex < 0 ? 0 : rotIndex);
         m_locked->setChecked(e.locked);
         m_invisibleVar->setText(QString::fromStdString(e.invisibleVar));
+        m_blinkVar->setText(QString::fromStdString(e.blinkVar));
         m_colorVar->setText(QString::fromStdString(e.colorVar));
         m_disableVar->setText(QString::fromStdString(e.disableVar));
         m_xOffsetVar->setText(QString::fromStdString(e.xOffsetVar));
@@ -4236,25 +4485,30 @@ void VisualizationDialog::refreshProperties()
         m_min->setValue(e.min);
         m_max->setValue(e.max);
         m_color->setCurrentIndex(std::clamp(e.color, 0, 3));
-        if (imageEl) {
+        if (imageEl || button) {
             const int idx = m_image->findData(QString::fromStdString(e.image));
             m_image->setCurrentIndex(idx < 0 ? 0 : idx);
             const int mode = m_imageMode->findData(e.imageMode);
             m_imageMode->setCurrentIndex(mode < 0 ? 0 : mode);
         }
         if (button) {
+            const int pidx = m_imagePressed->findData(QString::fromStdString(e.imagePressed));
+            m_imagePressed->setCurrentIndex(pidx < 0 ? 0 : pidx);
             m_buttonToggle->setChecked(e.buttonToggle);
             const QString target = QString::fromStdString(e.page);
             int idx = m_jumpPage->findData(target);
             if (idx < 0 && !target.isEmpty()) {
-                // 目标画面已经不在了（坏存档/刚删页）：把它当成一条独立条目显示出来，
-                // 不要静默退化成"（不跳转）"——那样下一次 apply 就把用户配的跳转抹掉了。
                 m_jumpPage->addItem(target, target);
                 idx = m_jumpPage->count() - 1;
             }
             m_jumpPage->setCurrentIndex(idx < 0 ? 0 : idx);
         }
-        if (trend) m_trendWindow->setValue(std::clamp(e.trendWindow, 5, 3600));
+        if (trend) {
+            m_trendWindow->setValue(std::clamp(e.trendWindow, 5, 3600));
+            QStringList tvs;
+            for (const std::string& s : e.trendVars) tvs << QString::fromStdString(s);
+            m_trendVars->setText(tvs.join(QStringLiteral(", ")));
+        }
         if (alarm) {
             m_alarmFilter->setText(QString::fromStdString(e.alarmFilter));
             const int mode = m_alarmMode->findData(e.alarmHistory ? 1 : 0);
@@ -4572,7 +4826,7 @@ void VisualizationDialog::appendColumnRow(const ladderapp::HmiAlarmColumn& colum
     const int row = m_alarmColumns->rowCount();
     m_alarmColumns->insertRow(row);
     auto* type = new QComboBox(m_alarmColumns);
-    for (int t = 0; t <= int(ladderapp::HmiAlarmColumnType::Event); ++t) {
+    for (int t = 0; t <= int(ladderapp::HmiAlarmColumnType::LatchVar2); ++t) {
         const auto ct = static_cast<ladderapp::HmiAlarmColumnType>(t);
         type->addItem(AlarmColumnTypeLabel(ct), t);
     }
@@ -4671,6 +4925,7 @@ void VisualizationDialog::applyProperties()
     e.rotation = m_rotation->currentData().toInt();
     e.locked = m_locked->isChecked();
     e.invisibleVar = m_invisibleVar->text().trimmed().toStdString();
+    e.blinkVar = m_blinkVar->text().trimmed().toStdString();
     e.colorVar = m_colorVar->text().trimmed().toStdString();
     e.disableVar = m_disableVar->text().trimmed().toStdString();
     e.xOffsetVar = m_xOffsetVar->text().trimmed().toStdString();
@@ -4719,10 +4974,19 @@ void VisualizationDialog::applyProperties()
             e.imageMode = m_imageMode->currentData().toInt();
         }
         if (e.type == HmiElementType::Button) {
+            e.image = m_image->currentData().toString().toStdString();
+            e.imagePressed = m_imagePressed->currentData().toString().toStdString();
             e.buttonToggle = m_buttonToggle->isChecked();
             e.page = m_jumpPage->currentData().toString().toStdString();
         }
-        if (e.type == HmiElementType::Trend) e.trendWindow = m_trendWindow->value();
+        if (e.type == HmiElementType::Trend) {
+            e.trendWindow = m_trendWindow->value();
+            e.trendVars.clear();
+            for (const QString& part : m_trendVars->text().split(QLatin1Char(','))) {
+                const QString s = part.trimmed();
+                if (!s.isEmpty()) e.trendVars.push_back(s.toStdString());
+            }
+        }
     }
     m_canvas->setPage(Page());
     m_canvas->setSelected(m_selected);
@@ -4943,16 +5207,20 @@ void VisualizationDialog::nudgeSelected(int dx, int dy)
 
 void VisualizationDialog::refreshImageCombos()
 {
-    // 元素下拉与页面下拉共用同一份图片表。重建期间必须屏蔽信号：否则清空/重填会
-    // 触发 currentIndexChanged → applyProperties 把"（未选）"写进元素。
     const QString keepElement = m_image->currentData().toString();
+    const QString keepPressed = m_imagePressed != nullptr ? m_imagePressed->currentData().toString() : QString();
     const QString keepPage = m_pageBgImage->currentData().toString();
     const bool b1 = m_image->blockSignals(true);
     const bool b2 = m_pageBgImage->blockSignals(true);
+    const bool b3 = m_imagePressed != nullptr ? m_imagePressed->blockSignals(true) : false;
     m_image->clear();
     m_image->addItem(tr("（未选）"), QString());
     m_pageBgImage->clear();
     m_pageBgImage->addItem(tr("（无）"), QString());
+    if (m_imagePressed != nullptr) {
+        m_imagePressed->clear();
+        m_imagePressed->addItem(tr("（同常态 / 无）"), QString());
+    }
     for (const auto& img : m_cfg.images) {
         const QString name = QString::fromStdString(img.name);
         QString label = name;
@@ -4960,11 +5228,17 @@ void VisualizationDialog::refreshImageCombos()
             label += QStringLiteral(" (%1×%2)").arg(img.w).arg(img.h);
         m_image->addItem(label, name);
         m_pageBgImage->addItem(label, name);
+        if (m_imagePressed != nullptr) m_imagePressed->addItem(label, name);
     }
     const int i1 = m_image->findData(keepElement);
     m_image->setCurrentIndex(i1 < 0 ? 0 : i1);
     const int i2 = m_pageBgImage->findData(keepPage);
     m_pageBgImage->setCurrentIndex(i2 < 0 ? 0 : i2);
+    if (m_imagePressed != nullptr) {
+        const int i3 = m_imagePressed->findData(keepPressed);
+        m_imagePressed->setCurrentIndex(i3 < 0 ? 0 : i3);
+        m_imagePressed->blockSignals(b3);
+    }
     m_image->blockSignals(b1);
     m_pageBgImage->blockSignals(b2);
 }
@@ -5079,6 +5353,212 @@ void VisualizationDialog::removeImage()
     setStatus(tr("已删除图片「%1」").arg(name), false);
 }
 
+void VisualizationDialog::fitImageToOriginalSize()
+{
+    if (m_selected < 0 || m_selected >= static_cast<int>(Page().elements.size())) return;
+    HmiElement& e = Page().elements[std::size_t(m_selected)];
+    if (e.type != HmiElementType::Image || e.image.empty()) {
+        setStatus(tr("请先为图片元素选择一张图片"), true);
+        return;
+    }
+    const ladderapp::HmiImage* img = ladderapp::FindHmiImage(m_cfg.images, e.image);
+    if (img == nullptr || img->w <= 0 || img->h <= 0) {
+        setStatus(tr("无法读取图片原始尺寸"), true);
+        return;
+    }
+    e.w = std::clamp(img->w, 8, std::max(8, Page().width - e.x));
+    e.h = std::clamp(img->h, 8, std::max(8, Page().height - e.y));
+    m_canvas->setPage(Page());
+    m_canvas->setSelected(m_selected);
+    refreshProperties();
+    commit();
+    setStatus(tr("已调整为原图尺寸 %1×%2").arg(e.w).arg(e.h), false);
+}
+
+void VisualizationDialog::manageImages()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("图片资源管理"));
+    dlg.resize(620, 400);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* split = new QHBoxLayout;
+    auto* list = new QListWidget(&dlg);
+    list->setMinimumWidth(240);
+    auto* preview = new QLabel(tr("（选择图片预览）"), &dlg);
+    preview->setAlignment(Qt::AlignCenter);
+    preview->setMinimumSize(240, 220);
+    preview->setFrameShape(QFrame::StyledPanel);
+    split->addWidget(list, 1);
+    split->addWidget(preview, 1);
+    lay->addLayout(split, 1);
+    auto* info = new QLabel(&dlg);
+    lay->addWidget(info);
+    auto* btnRow = new QHBoxLayout;
+    auto* batchBtn = new QPushButton(tr("批量导入…"), &dlg);
+    auto* renBtn = new QPushButton(tr("重命名…"), &dlg);
+    auto* delBtn = new QPushButton(tr("删除"), &dlg);
+    auto* closeBtn = new QPushButton(tr("关闭"), &dlg);
+    btnRow->addWidget(batchBtn);
+    btnRow->addWidget(renBtn);
+    btnRow->addWidget(delBtn);
+    btnRow->addStretch(1);
+    btnRow->addWidget(closeBtn);
+    lay->addLayout(btnRow);
+
+    auto countRefs = [this](const std::string& name) {
+        int c = 0;
+        const QString want = QString::fromStdString(name);
+        for (const auto& p : m_cfg.pages) {
+            if (QString::fromStdString(p.backgroundImage).compare(want, Qt::CaseInsensitive) == 0) ++c;
+            for (const auto& el : p.elements) {
+                if (QString::fromStdString(el.image).compare(want, Qt::CaseInsensitive) == 0) ++c;
+                if (QString::fromStdString(el.imagePressed).compare(want, Qt::CaseInsensitive) == 0) ++c;
+            }
+        }
+        return c;
+    };
+    auto reloadList = [&] {
+        list->clear();
+        for (const auto& img : m_cfg.images) {
+            const int refs = countRefs(img.name);
+            auto* item = new QListWidgetItem(
+                QStringLiteral("%1 (%2×%3) · 引用 %4")
+                    .arg(QString::fromStdString(img.name)).arg(img.w).arg(img.h).arg(refs),
+                list);
+            item->setData(Qt::UserRole, QString::fromStdString(img.name));
+        }
+        info->setText(tr("共 %1 / %2 张图片").arg(m_cfg.images.size()).arg(ladderapp::kMaxHmiImages));
+        preview->setPixmap(QPixmap());
+        preview->setText(tr("（选择图片预览）"));
+    };
+    connect(list, &QListWidget::currentItemChanged, &dlg, [&](QListWidgetItem* cur, QListWidgetItem*) {
+        if (cur == nullptr) {
+            preview->setPixmap(QPixmap());
+            preview->setText(tr("（选择图片预览）"));
+            return;
+        }
+        const QString name = cur->data(Qt::UserRole).toString();
+        const ladderapp::HmiImage* img = ladderapp::FindHmiImage(m_cfg.images, name.toStdString());
+        if (img == nullptr) return;
+        QImage dec;
+        if (dec.loadFromData(QByteArray::fromBase64(QByteArray::fromStdString(img->data)))) {
+            preview->setPixmap(QPixmap::fromImage(dec).scaled(
+                preview->size() - QSize(12, 12), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        } else {
+            preview->setPixmap(QPixmap());
+            preview->setText(tr("（解码失败）"));
+        }
+    });
+    connect(batchBtn, &QPushButton::clicked, &dlg, [&] {
+        const QStringList paths = QFileDialog::getOpenFileNames(
+            &dlg, tr("批量导入图片"), QString(),
+            tr("图片 (*.png *.jpg *.jpeg *.bmp *.gif);;所有文件 (*.*)"));
+        int added = 0;
+        for (const QString& path : paths) {
+            if (static_cast<int>(m_cfg.images.size()) >= ladderapp::kMaxHmiImages) break;
+            QImage img;
+            if (!img.load(path) || img.isNull()) continue;
+            QByteArray png;
+            QBuffer buf(&png);
+            buf.open(QIODevice::WriteOnly);
+            if (!img.save(&buf, "PNG")) continue;
+            const QByteArray b64 = png.toBase64();
+            if (static_cast<std::size_t>(b64.size()) > ladderapp::kMaxHmiImageData) continue;
+            QString base = QFileInfo(path).completeBaseName().trimmed();
+            QString clean;
+            for (const QChar ch : base)
+                clean += (ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('-'))
+                             ? ch : QLatin1Char('_');
+            if (clean.isEmpty()) clean = QStringLiteral("image");
+            if (clean.size() > 56) clean.truncate(56);
+            std::string unique = clean.toStdString();
+            for (int n = 2; ladderapp::FindHmiImage(m_cfg.images, unique) != nullptr; ++n)
+                unique = (clean + QStringLiteral("_%1").arg(n)).toStdString();
+            ladderapp::HmiImage entry;
+            entry.name = unique;
+            entry.data = b64.toStdString();
+            entry.w = img.width();
+            entry.h = img.height();
+            m_cfg.images.push_back(std::move(entry));
+            ++added;
+        }
+        if (added > 0) {
+            refreshImageCombos();
+            m_canvas->setImages(m_cfg.images);
+            commit();
+            reloadList();
+        }
+    });
+    connect(renBtn, &QPushButton::clicked, &dlg, [&] {
+        QListWidgetItem* cur = list->currentItem();
+        if (cur == nullptr) return;
+        const QString oldName = cur->data(Qt::UserRole).toString();
+        bool ok = false;
+        const QString nextName = QInputDialog::getText(
+            &dlg, tr("重命名图片"), tr("新名称："), QLineEdit::Normal, oldName, &ok).trimmed();
+        if (!ok || nextName.isEmpty() || nextName.compare(oldName, Qt::CaseInsensitive) == 0) return;
+        std::string why;
+        if (!ladderapp::ValidateHmiImageName(nextName.toStdString(), why)) {
+            QMessageBox::warning(&dlg, tr("重命名图片"), QString::fromStdString(why));
+            return;
+        }
+        if (ladderapp::FindHmiImage(m_cfg.images, nextName.toStdString()) != nullptr) {
+            QMessageBox::warning(&dlg, tr("重命名图片"), tr("图片名「%1」已存在").arg(nextName));
+            return;
+        }
+        for (auto& img : m_cfg.images) {
+            if (QString::fromStdString(img.name).compare(oldName, Qt::CaseInsensitive) == 0) {
+                img.name = nextName.toStdString();
+                break;
+            }
+        }
+        for (auto& p : m_cfg.pages) {
+            if (QString::fromStdString(p.backgroundImage).compare(oldName, Qt::CaseInsensitive) == 0)
+                p.backgroundImage = nextName.toStdString();
+            for (auto& el : p.elements) {
+                if (QString::fromStdString(el.image).compare(oldName, Qt::CaseInsensitive) == 0)
+                    el.image = nextName.toStdString();
+                if (QString::fromStdString(el.imagePressed).compare(oldName, Qt::CaseInsensitive) == 0)
+                    el.imagePressed = nextName.toStdString();
+            }
+        }
+        refreshImageCombos();
+        refreshProperties();
+        m_canvas->setImages(m_cfg.images);
+        m_canvas->setPage(Page());
+        commit();
+        reloadList();
+    });
+    connect(delBtn, &QPushButton::clicked, &dlg, [&] {
+        QListWidgetItem* cur = list->currentItem();
+        if (cur == nullptr) return;
+        const QString name = cur->data(Qt::UserRole).toString();
+        auto refers = [&](const std::string& s) {
+            return QString::fromStdString(s).compare(name, Qt::CaseInsensitive) == 0;
+        };
+        for (auto& p : m_cfg.pages) {
+            if (refers(p.backgroundImage)) p.backgroundImage.clear();
+            for (auto& el : p.elements) {
+                if (refers(el.image)) el.image.clear();
+                if (refers(el.imagePressed)) el.imagePressed.clear();
+            }
+        }
+        m_cfg.images.erase(
+            std::remove_if(m_cfg.images.begin(), m_cfg.images.end(),
+                           [&](const ladderapp::HmiImage& i) { return refers(i.name); }),
+            m_cfg.images.end());
+        refreshImageCombos();
+        refreshProperties();
+        m_canvas->setImages(m_cfg.images);
+        m_canvas->setPage(Page());
+        commit();
+        reloadList();
+    });
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    reloadList();
+    dlg.exec();
+}
+
 void VisualizationDialog::commit()
 {
     std::string why;
@@ -5115,10 +5595,17 @@ void VisualizationDialog::pollValues()
     QStringList names;
     bool needAlarms = false;
     for (const auto& e : Page().elements) {
-        for (const std::string& dv : {e.invisibleVar, e.colorVar, e.disableVar, e.xOffsetVar, e.yOffsetVar}) {
+        for (const std::string& dv : {e.invisibleVar, e.blinkVar, e.colorVar, e.disableVar, e.xOffsetVar, e.yOffsetVar}) {
             if (dv.empty()) continue;
             const QString n = QString::fromStdString(dv);
             if (!names.contains(n)) names << n;
+        }
+        if (e.type == HmiElementType::Trend) {
+            for (const std::string& tv : e.trendVars) {
+                if (tv.empty()) continue;
+                const QString n = QString::fromStdString(tv);
+                if (!names.contains(n)) names << n;
+            }
         }
         if (IsAlarmHmiElement(e.type)) {
             needAlarms = true;   // 报警元素不绑变量，数据来自 GetAlarms

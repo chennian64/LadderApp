@@ -61,6 +61,11 @@ struct HmiAlarmItem {
     bool unacked = false;
     bool shadowed = false;
     qint64 activeSinceMs = 0;
+    qint64 clearedSinceMs = 0;
+    qint64 ackedSinceMs = 0;
+    QString ackUser;
+    QString ackComment;
+    QStringList latchValues;
     QString displayFg;
     QString displayBg;
     bool displayBold = false;
@@ -287,6 +292,7 @@ private:
     // 上一次绘制实际用到的行与首行（命中测试照这份走，见 AlarmRowAt）。
     mutable QHash<int, std::vector<HmiAlarmItem>> m_drawnRows;
     mutable QHash<int, int> m_drawnFirstRow;
+    mutable QHash<int, std::pair<ladderapp::HmiAlarmColumnType, bool>> m_alarmClickSort;
     QHash<QString, double> m_values;
     QSet<QString> m_missing;
     std::vector<HmiAlarmItem> m_liveAlarms;
@@ -294,6 +300,14 @@ private:
     bool m_alarmsValid{false};
     // 趋势采样（变量名 → (毫秒, 值)）。只是看的状态：不进工程、不跨会话保留。
     QHash<QString, QVector<QPointF>> m_trend;
+    // 趋势交互：悬停游标位置（画布坐标）与缩放倍率（元素下标 -> 倍率 0.25..4.0）
+    QPoint m_trendHoverPos{-1, -1};
+    QHash<int, double> m_trendZoom;
+    // 在线闪烁相位（由 VisualizationDialog 500ms 节拍翻转）
+    bool m_blinkPhase{true};
+    bool IsElementBlinkingOff(const ladderapp::HmiElement& e) const;
+public:
+    void toggleBlinkPhase() { m_blinkPhase = !m_blinkPhase; update(); }
 };
 
 class VisualizationDialog : public QDialog
@@ -349,6 +363,8 @@ private:
     // 引用它的元素/页面一起改干净 —— 不允许留下指向不存在图片的引用）。
     void importImage();
     void removeImage();
+    void manageImages();
+    void fitImageToOriginalSize();
     void refreshImageCombos();
     void commit();
     void pollValues();
@@ -404,6 +420,7 @@ private:
     QComboBox* m_rotation{nullptr};
     QCheckBox* m_locked{nullptr};
     QLineEdit* m_invisibleVar{nullptr};
+    QLineEdit* m_blinkVar{nullptr};
     QLineEdit* m_colorVar{nullptr};
     QLineEdit* m_disableVar{nullptr};
     QLineEdit* m_xOffsetVar{nullptr};
@@ -445,9 +462,13 @@ private:
     QComboBox* m_imageMode{nullptr};
     QPushButton* m_imageImport{nullptr};
     QPushButton* m_imageRemove{nullptr};
+    QPushButton* m_imageManage{nullptr};
+    QPushButton* m_imageNativeSize{nullptr};
+    QComboBox* m_imagePressed{nullptr};
     QCheckBox* m_buttonToggle{nullptr};
     QComboBox* m_jumpPage{nullptr};
     QSpinBox* m_trendWindow{nullptr};
+    QLineEdit* m_trendVars{nullptr};
     QTableWidget* m_alarmColumns{nullptr};
     QWidget* m_alarmColumnsBox{nullptr};
     // false = 元素没有显式列（表格里展示的是默认列），写回时保持"空 = 默认"。

@@ -351,6 +351,11 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     m_storageSize->setRange(224, 1024 * 1024);
     m_storageSize->setSuffix(QStringLiteral(" KB"));
     srow->addWidget(m_storageSize);
+    m_storagePath = new QLineEdit(this);
+    m_storagePath->setObjectName(QStringLiteral("alarmStoragePath"));
+    m_storagePath->setPlaceholderText(tr("落盘路径（空 = boot 目录）"));
+    m_storagePath->setMinimumWidth(140);
+    srow->addWidget(m_storagePath);
     m_storageHint = new QLabel(this);
     m_storageHint->setObjectName(QStringLiteral("hintLabel"));
     srow->addWidget(m_storageHint, 1);
@@ -403,6 +408,8 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
             [onStorage](int) { onStorage(); });
     connect(m_storageSize, QOverload<int>::of(&QSpinBox::valueChanged), this,
             [onStorage](int) { onStorage(); });
+    connect(m_storagePath, &QLineEdit::editingFinished, this,
+            [onStorage]() { onStorage(); });
 
     // ---- 报警 ----
     auto* bar = new QHBoxLayout;
@@ -460,8 +467,37 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     connect(dispOptBtn, &QPushButton::clicked, this, [this] { editClassDisplayOptions(); });
     connect(notifyActBtn, &QPushButton::clicked, this, [this] { editClassNotificationActions(); });
     connect(m_table, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* it) {
-        // 改名后别的行的"上级报警"候选要跟着变（不改也会由校验点名"上级不存在"）
-        if (it != nullptr && it->column() == ColName) refreshParentComboBoxes();
+        if (!m_loading && it != nullptr && it->column() == ColName) {
+            const QString prevName = it->data(Qt::UserRole + 10).toString();
+            const QString nextName = it->text().trimmed();
+            if (!prevName.isEmpty() && !nextName.isEmpty() &&
+                prevName.compare(nextName, Qt::CaseInsensitive) != 0) {
+                auto* grpBox = qobject_cast<QComboBox*>(m_table->cellWidget(it->row(), ColGroup));
+                const std::string grpName =
+                    grpBox ? grpBox->currentData().toString().trimmed().toStdString() : std::string();
+                AlarmConfig tmp;
+                for (int g = 0; g < m_groupTable->rowCount(); ++g) {
+                    AlarmGroupDef gd;
+                    gd.name = m_groupTable->item(g, 0) ? m_groupTable->item(g, 0)->text().trimmed().toStdString() : std::string();
+                    if (g < static_cast<int>(m_groupTextLists.size())) gd.textList = m_groupTextLists[std::size_t(g)];
+                    if (g < static_cast<int>(m_groupTextListNames.size())) gd.textListName = m_groupTextListNames[std::size_t(g)];
+                    tmp.groups.push_back(std::move(gd));
+                }
+                tmp.textLists = m_textLists;
+                if (ladderapp::SyncAlarmTextOnRenameOrMove(
+                        tmp, prevName.toStdString(), nextName.toStdString(), grpName, grpName)) {
+                    for (int g = 0; g < static_cast<int>(tmp.groups.size()) && g < static_cast<int>(m_groupTextLists.size()); ++g)
+                        m_groupTextLists[std::size_t(g)] = std::move(tmp.groups[std::size_t(g)].textList);
+                    m_textLists = std::move(tmp.textLists);
+                    refreshGroupTextListSummary();
+                }
+            }
+            const bool wasLoading = m_loading;
+            m_loading = true;
+            it->setData(Qt::UserRole + 10, nextName);
+            m_loading = wasLoading;
+            refreshParentComboBoxes();
+        }
         if (!m_loading) collectAndEmit();
     });
 
@@ -718,6 +754,7 @@ void AlarmConfigDialog::loadStorageWidgetsForTarget()
     if (idx >= 0) m_storageLimit->setCurrentIndex(idx);
     m_storageCount->setValue(cfg.count > 0 ? int(cfg.count) : 500);
     m_storageSize->setValue(cfg.sizeKb > 0 ? int(cfg.sizeKb) : 512);
+    if (m_storagePath != nullptr) m_storagePath->setText(QString::fromStdString(cfg.path));
     m_loading = wasLoading;
     syncStorageWidgets();
 }
@@ -731,6 +768,7 @@ void AlarmConfigDialog::applyStorageWidgets()
                                               : ladderapp::AlarmStorageLimit::Count;
     s.count = static_cast<unsigned long long>(m_storageCount->value());
     s.sizeKb = static_cast<unsigned long long>(m_storageSize->value());
+    if (m_storagePath != nullptr) s.path = m_storagePath->text().trimmed().toStdString();
     const QString name = m_storageTarget->currentData().toString();
     if (name.isEmpty()) {
         m_defaultStorage = s;
@@ -874,7 +912,9 @@ void AlarmConfigDialog::rebuild(const ladderapp::ProjectDoc& doc)
         en->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
         en->setCheckState(a.enabled ? Qt::Checked : Qt::Unchecked);
         m_table->setItem(r, ColEnabled, en);
-        m_table->setItem(r, ColName, new QTableWidgetItem(QString::fromStdString(a.name)));
+        auto* nameIt = new QTableWidgetItem(QString::fromStdString(a.name));
+        nameIt->setData(Qt::UserRole + 10, QString::fromStdString(a.name));
+        m_table->setItem(r, ColName, nameIt);
         m_table->setItem(r, ColVar, new QTableWidgetItem(QString::fromStdString(a.var)));
 
         auto* kind = new QComboBox(m_table);
@@ -902,10 +942,41 @@ void AlarmConfigDialog::rebuild(const ladderapp::ProjectDoc& doc)
 
         auto* grp = new QComboBox(m_table);
         fillGroupComboBox(grp, rows[static_cast<size_t>(r)].second);
+        grp->setProperty("prevGroup", rows[static_cast<size_t>(r)].second);
         m_table->setCellWidget(r, ColGroup, grp);
         connect(grp, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [this](int) {
-                    if (!m_loading) collectAndEmit();
+                [this, grp](int) {
+                    if (m_loading) return;
+                    const QString oldGrp = grp->property("prevGroup").toString();
+                    const QString newGrp = grp->currentData().toString().trimmed();
+                    grp->setProperty("prevGroup", newGrp);
+                    if (oldGrp.compare(newGrp, Qt::CaseInsensitive) != 0) {
+                        int rowIdx = -1;
+                        for (int rr = 0; rr < m_table->rowCount(); ++rr) {
+                            if (m_table->cellWidget(rr, ColGroup) == grp) { rowIdx = rr; break; }
+                        }
+                        if (rowIdx >= 0 && m_table->item(rowIdx, ColName) != nullptr) {
+                            const std::string alarmName =
+                                m_table->item(rowIdx, ColName)->text().trimmed().toStdString();
+                            AlarmConfig tmp;
+                            for (int g = 0; g < m_groupTable->rowCount(); ++g) {
+                                AlarmGroupDef gd;
+                                gd.name = m_groupTable->item(g, 0) ? m_groupTable->item(g, 0)->text().trimmed().toStdString() : std::string();
+                                if (g < static_cast<int>(m_groupTextLists.size())) gd.textList = m_groupTextLists[std::size_t(g)];
+                                if (g < static_cast<int>(m_groupTextListNames.size())) gd.textListName = m_groupTextListNames[std::size_t(g)];
+                                tmp.groups.push_back(std::move(gd));
+                            }
+                            tmp.textLists = m_textLists;
+                            if (ladderapp::SyncAlarmTextOnRenameOrMove(
+                                    tmp, alarmName, alarmName, oldGrp.toStdString(), newGrp.toStdString())) {
+                                for (int g = 0; g < static_cast<int>(tmp.groups.size()) && g < static_cast<int>(m_groupTextLists.size()); ++g)
+                                    m_groupTextLists[std::size_t(g)] = std::move(tmp.groups[std::size_t(g)].textList);
+                                m_textLists = std::move(tmp.textLists);
+                                refreshGroupTextListSummary();
+                            }
+                        }
+                    }
+                    collectAndEmit();
                 });
         auto* par = new QComboBox(m_table);
         fillParentComboBox(par, r, QString::fromStdString(a.higherPrioName));
