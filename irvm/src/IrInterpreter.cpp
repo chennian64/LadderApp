@@ -1454,27 +1454,53 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             break;  // INT_COPY_BIT_TO_BIT
         case OP_SET_VAR_TO_LITERAL:    FastSetVar(oc.s1, a.name1, a.literal.AsInt()); break;
         case OP_SET_VAR_TO_VARIABLE: {
-            // 整槽拷贝。先解析源别名，再按源槽形态拷贝：字符串整串拷、浮点整槽拷（含目标别名/只读/强制检查），
-            // 其余保持历史上的整数拷贝（含"读即建 0"行为）。
-            const std::string srcName = ForceSlot(a.name2, nullptr);
-            const auto src = slotIds_.find(srcName);
-            const IrValue* srcVal =
-                (src != slotIds_.end()) ? &slotVals_[static_cast<std::size_t>(src->second)]
-                                        : nullptr;
+            // 整槽拷贝（R1 零分配热路径）：优先复用 oc.s2 / oc.s1 槽缓存，仅在存在别名或
+            // 直接地址时回退 ForceSlot + 哈希查找，消除每次执行的 std::string 堆分配。
+            if (oc.s2 == -2) {
+                if (aliases_.find(a.name2) == aliases_.end() && DirectView(a.name2) == nullptr) {
+                    const auto srcIt = slotIds_.find(a.name2);
+                    if (srcIt != slotIds_.end()) oc.s2 = srcIt->second;
+                } else {
+                    oc.s2 = -1;
+                }
+            }
+            const IrValue* srcVal = nullptr;
+            if (oc.s2 >= 0 && static_cast<std::size_t>(oc.s2) < slotVals_.size()) {
+                srcVal = &slotVals_[static_cast<std::size_t>(oc.s2)];
+            } else if (oc.s2 == -1) {
+                const std::string srcName = ForceSlot(a.name2, nullptr);
+                const auto src = slotIds_.find(srcName);
+                if (src != slotIds_.end())
+                    srcVal = &slotVals_[static_cast<std::size_t>(src->second)];
+            }
             if (srcVal != nullptr && srcVal->IsStr()) {
                 SetStr(a.name1, srcVal->AsStr(), a.aux);
             } else if (srcVal != nullptr && srcVal->IsReal()) {
-                bool ro = false;
-                const std::string dstName = ForceSlot(a.name1, &ro);
-                if (ro) {
-                    if (warn_) warn_("VAR_ACCESS '" + a.name1 + "' 声明为 READ_ONLY，写入被忽略");
-                    break;
-                }
-                if (ForcedBlocks(dstName)) break;
-                // 必须先把源值**拷贝出来**再写目标：VarRef 首次见到 dstName 会新增槽，
-                // 而 slotVals_ 是连续 vector，扩容会让 srcVal 立刻悬垂。
+                // 必须先把源值**拷贝出来**再写目标：SlotOf/VarRef 首次见到 dstName 会扩容 slotVals_。
                 const IrValue v = *srcVal;
-                VarRef(dstName, IrValue(0)) = v;
+                if (oc.s1 == -2) {
+                    if (aliases_.find(a.name1) == aliases_.end() && DirectView(a.name1) == nullptr)
+                        oc.s1 = SlotOf(a.name1);
+                    else
+                        oc.s1 = -1;
+                }
+                if (oc.s1 >= 0 && static_cast<std::size_t>(oc.s1) < slotVals_.size()) {
+                    IrValue& slot = slotVals_[static_cast<std::size_t>(oc.s1)];
+                    if (slot.Forced()) {
+                        (void)ForcedBlocks(a.name1);
+                        break;
+                    }
+                    slot = v;
+                } else {
+                    bool ro = false;
+                    const std::string dstName = ForceSlot(a.name1, &ro);
+                    if (ro) {
+                        if (warn_) warn_("VAR_ACCESS '" + a.name1 + "' 声明为 READ_ONLY，写入被忽略");
+                        break;
+                    }
+                    if (ForcedBlocks(dstName)) break;
+                    VarRef(dstName, IrValue(0)) = v;
+                }
             } else {
                 FastSetVar(oc.s1, a.name1, FastGetVar(oc.s2, a.name2));
             }
