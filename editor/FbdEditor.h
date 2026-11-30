@@ -5,6 +5,7 @@
 // 交互：工具栏或组合框插入节点；从输出引脚拖到输入引脚建立连线；
 // 节点可拖动（坐标写回模型）；Del 删除选中；双击编辑属性。
 #include <QWidget>
+#include "SnapshotUndoStack.hpp"
 #include <QGraphicsScene>
 #include <QGraphicsObject>
 #include <QGraphicsView>
@@ -757,8 +758,8 @@ public:
     // 撤销/重做（快照式：内容每次变化压栈，最多 50 步）
     void Undo();
     void Redo();
-    bool CanUndo() const { return !m_undo.isEmpty(); }
-    bool CanRedo() const { return !m_redo.isEmpty(); }
+    bool CanUndo() const { return m_undoStack.CanUndo(); }
+    bool CanRedo() const { return m_undoStack.CanRedo(); }
     void DeleteSelected();   // 主窗口"编辑→删除"与 Del 键共用
 
     // ---- 布局（网格吸附 / 全选 / 自动整理）----
@@ -888,9 +889,7 @@ private:
     FbdInlineCell m_inlineCell{FbdInlineCell::None};
     QPointF m_inlinePos;   // 重开面板（闸门拦下改名）要回到同一格
     bool m_inlineAsstBusy{false};   // 模态输入助手开启期间抑制 FocusOut 提前提交
-    QList<nlohmann::json> m_undo;
-    QList<nlohmann::json> m_redo;
-    nlohmann::json m_currentSnap;   // 最近一次已入栈的状态
+    ladderapp::SnapshotUndoStack<nlohmann::json> m_undoStack;  // U1：统一快照撤销栈
     bool m_loadingSnap{false};      // 装载/撤销回放期间抑制快照记录
     bool m_snap{false};             // 网格吸附（默认关：见 ToggleSnap 的说明）
     bool m_ortho{false};            // ortho routing (default off; see SetOrthoRouting)

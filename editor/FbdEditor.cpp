@@ -3743,7 +3743,7 @@ FbdEditor::FbdEditor(QWidget* parent) : QWidget(parent)
     connect(m_scene, &FbdScene::noteMessage, this, &FbdEditor::hintMessage);
     // 双击/右键 POU 块 -> 宿主（EditorWindow 经 createPouPage 接线）开源码页
     connect(m_scene, &FbdScene::pouSourceRequested, this, &FbdEditor::pouSourceRequested);
-    m_currentSnap = Snapshot();
+    m_undoStack.Reset(Snapshot());
 }
 
 void FbdEditor::LoadFrom(const ladderapp::FbdGraph& g)
@@ -3763,9 +3763,7 @@ void FbdEditor::LoadFrom(const ladderapp::FbdGraph& g)
     m_scene->setNodeErrors(m_errorIds);
     if (!m_loadingSnap) {
         // 外部装载（打开页签/换工程）：重置撤销历史
-        m_undo.clear();
-        m_redo.clear();
-        m_currentSnap = Snapshot();
+        m_undoStack.Reset(Snapshot());
     }
 }
 
@@ -3778,14 +3776,7 @@ void FbdEditor::RecordSnapshot()
 {
     if (m_loadingSnap)
         return;
-    const nlohmann::json now = Snapshot();
-    if (now == m_currentSnap)
-        return;
-    m_undo.append(m_currentSnap);
-    while (m_undo.size() > 50)
-        m_undo.removeFirst();
-    m_redo.clear();
-    m_currentSnap = now;
+    m_undoStack.Record(Snapshot());
 }
 
 void FbdEditor::ApplySnapshot(const nlohmann::json& snap)
@@ -3803,21 +3794,17 @@ void FbdEditor::ApplySnapshot(const nlohmann::json& snap)
 void FbdEditor::Undo()
 {
     if (m_editLocked) return;
-    if (m_undo.isEmpty())
-        return;
-    m_redo.append(m_currentSnap);
-    m_currentSnap = m_undo.takeLast();
-    ApplySnapshot(m_currentSnap);
+    nlohmann::json snap;
+    if (!m_undoStack.Undo(snap)) return;
+    ApplySnapshot(snap);
 }
 
 void FbdEditor::Redo()
 {
     if (m_editLocked) return;
-    if (m_redo.isEmpty())
-        return;
-    m_undo.append(m_currentSnap);
-    m_currentSnap = m_redo.takeLast();
-    ApplySnapshot(m_currentSnap);
+    nlohmann::json snap;
+    if (!m_undoStack.Redo(snap)) return;
+    ApplySnapshot(snap);
 }
 
 void FbdEditor::DeleteSelected()

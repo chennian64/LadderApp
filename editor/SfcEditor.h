@@ -6,6 +6,7 @@
 // 交互：添加步（选中步下方自动带转换）/ 连接到… / 动作定义 / 删除；
 // 双击步编辑（名称/初始步/终止步/动作块含内联体），双击转换编辑条件与端点。
 #include <QWidget>
+#include "SnapshotUndoStack.hpp"
 #include <QGraphicsScene>
 #include <QGraphicsObject>
 #include <QPixmap>
@@ -699,8 +700,8 @@ public:
     // 撤销/重做（快照式：内容每次变化压栈，最多 50 步）
     void Undo();
     void Redo();
-    bool CanUndo() const { return !m_undo.isEmpty(); }
-    bool CanRedo() const { return !m_redo.isEmpty(); }
+    bool CanUndo() const { return m_undoStack.CanUndo(); }
+    bool CanRedo() const { return m_undoStack.CanRedo(); }
     void DeleteSelected();   // 主窗口"编辑→删除"与 Del 键共用
     // ---- Canvas clipboard (edit menu / canvas context menu / shortcuts share
     // it; in-process, same semantics as FBD) ----
@@ -811,9 +812,7 @@ private:
     // whole use case)
     SfcChart m_clipboard;
     QPointF m_clipMinPos;
-    QList<nlohmann::json> m_undo;
-    QList<nlohmann::json> m_redo;
-    nlohmann::json m_currentSnap;   // 最近一次已入栈的状态
+    ladderapp::SnapshotUndoStack<nlohmann::json> m_undoStack;  // U1：统一快照撤销栈
     bool m_loadingSnap{false};      // 装载/撤销回放期间抑制快照记录
     bool m_editLocked{false};       // 在线监视/调试态只读（见 SetEditLocked）
     bool m_subchartMode{false};     // 宏步子图独立窗口模式

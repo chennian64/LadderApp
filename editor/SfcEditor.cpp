@@ -4660,7 +4660,7 @@ SfcEditor::SfcEditor(QWidget* parent, bool subchartMode)
     connect(m_scene, &SfcScene::copyRequested, this, &SfcEditor::CopySelection);
     connect(m_scene, &SfcScene::cutRequested, this, &SfcEditor::CutSelection);
     connect(m_scene, &SfcScene::pasteRequested, this, &SfcEditor::PasteSelectionAt);
-    m_currentSnap = Snapshot();
+    m_undoStack.Reset(Snapshot());
 }
 
 void SfcEditor::SetEditLocked(bool on)
@@ -5071,9 +5071,7 @@ void SfcEditor::LoadFrom(const ladderapp::SfcChart& c)
         m_scene->views().first()->centerOn(m_scene->itemsBoundingRect().center());
     if (!m_loadingSnap) {
         // 外部装载（打开页签/换工程）：重置撤销历史
-        m_undo.clear();
-        m_redo.clear();
-        m_currentSnap = Snapshot();
+        m_undoStack.Reset(Snapshot());
     }
 }
 
@@ -5287,14 +5285,7 @@ void SfcEditor::RecordSnapshot()
 {
     if (m_loadingSnap)
         return;
-    const nlohmann::json now = Snapshot();
-    if (now == m_currentSnap)
-        return;
-    m_undo.append(m_currentSnap);
-    while (m_undo.size() > 50)
-        m_undo.removeFirst();
-    m_redo.clear();
-    m_currentSnap = now;
+    m_undoStack.Record(Snapshot());
 }
 
 void SfcEditor::ApplySnapshot(const nlohmann::json& snap)
@@ -5312,21 +5303,17 @@ void SfcEditor::ApplySnapshot(const nlohmann::json& snap)
 void SfcEditor::Undo()
 {
     if (m_editLocked) return;   // 撤销/重做也是改图：在线态回退会把下载过的图改乱
-    if (m_undo.isEmpty())
-        return;
-    m_redo.append(m_currentSnap);
-    m_currentSnap = m_undo.takeLast();
-    ApplySnapshot(m_currentSnap);
+    nlohmann::json snap;
+    if (!m_undoStack.Undo(snap)) return;
+    ApplySnapshot(snap);
 }
 
 void SfcEditor::Redo()
 {
     if (m_editLocked) return;
-    if (m_redo.isEmpty())
-        return;
-    m_undo.append(m_currentSnap);
-    m_currentSnap = m_redo.takeLast();
-    ApplySnapshot(m_currentSnap);
+    nlohmann::json snap;
+    if (!m_undoStack.Redo(snap)) return;
+    ApplySnapshot(snap);
 }
 
 void SfcEditor::DeleteSelected()

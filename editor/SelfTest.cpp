@@ -8327,6 +8327,42 @@ int RunSelfTest(const QString& samplePath)
             std::fprintf(stderr, "selftest: 批DC M1/M2 监控热路径回归 OK\n");
     }
 
+    // 批 DD：U1 统一快照撤销栈 SnapshotUndoStack（编辑后记录型 + 编辑前压栈型 + 上限淘汰）
+    {
+        const int before = failures;
+        ladderapp::SnapshotUndoStack<int> st1(3);
+        st1.Reset(10);
+        if (st1.CanUndo() || st1.CanRedo() || st1.Record(10))
+            fail("批DD: 模式1 初始状态或重复值过滤异常");
+        st1.Record(20);
+        st1.Record(30);
+        st1.Record(40);
+        st1.Record(50);
+        if (st1.UndoCount() != 3 || st1.Current() != 50)
+            fail("批DD: 模式1 上限淘汰未生效");
+        int v = 0;
+        if (!st1.Undo(v) || v != 40 || !st1.CanRedo())
+            fail("批DD: 模式1 Undo 结果不正确");
+        if (!st1.Redo(v) || v != 50 || st1.CanRedo())
+            fail("批DD: 模式1 Redo 结果不正确");
+
+        ladderapp::SnapshotUndoStack<QString> st2(2);
+        st2.PushBeforeEdit(QStringLiteral("s0"));
+        st2.PushBeforeEdit(QStringLiteral("s1"));
+        st2.PushBeforeEdit(QStringLiteral("s2"));
+        st2.DiscardLastPush();
+        QString out;
+        if (st2.UndoCount() != 1 || !st2.UndoWithCurrent(QStringLiteral("cur"), out) ||
+            out != QStringLiteral("s1")) {
+            fail("批DD: 模式2 PushBeforeEdit/DiscardLastPush/UndoWithCurrent 异常");
+        }
+        if (!st2.RedoWithCurrent(QStringLiteral("s1"), out) || out != QStringLiteral("cur"))
+            fail("批DD: 模式2 RedoWithCurrent 异常");
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DD U1 统一快照撤销栈 OK\n");
+    }
+
     if (failures == 0) {
         std::fprintf(stdout, "SELFTEST OK\n");
         std::fflush(stdout);

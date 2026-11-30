@@ -29,6 +29,7 @@
 #include <QPixmap>
 #include <QString>
 #include <QWidget>
+#include "SnapshotUndoStack.hpp"
 
 #include "ladderapp/iec/CfcModel.hpp"
 
@@ -473,8 +474,8 @@ public:
     CfcTool CurrentTool() const { return m_scene->Tool(); }
     // 在落点元件上加一脚（拖放"输入/输出引脚"工具到盒上）；返回 false = 落点没有可加脚的元件
     bool AddPinAt(const QPointF& scenePos, bool input);
-    bool CanUndo() const { return !m_undo.empty(); }
-    bool CanRedo() const { return !m_redo.empty(); }
+    bool CanUndo() const { return m_undoStack.CanUndo(); }
+    bool CanRedo() const { return m_undoStack.CanRedo(); }
     void Undo();
     void Redo();
     void DeleteSelected();
@@ -603,8 +604,7 @@ private:
     CfcElementItem* m_inlineItem = nullptr;
     int m_inlineSlot = -1;
     bool m_editLocked = false;
-    std::vector<QByteArray> m_undo;   // 快照式（CfcToJson 序列化），最多 50 步
-    std::vector<QByteArray> m_redo;
+    ladderapp::SnapshotUndoStack<QByteArray> m_undoStack;  // U1：统一快照撤销栈（最多 50 步）
     QByteArray m_preMoveSnap;         // 拖动节点开始前缓存的快照，松手确实移动时才压栈
     int m_lastRouteConflicts = 0;     // 上次广播过的绕行失败条数（只在变化时提示）
     CfcGraph m_clipboard;             // 进程内剪贴板（子图，坐标已归一化到最小角）

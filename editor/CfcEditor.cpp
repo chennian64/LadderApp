@@ -2813,8 +2813,7 @@ void CfcEditor::LoadFrom(const CfcGraph& g)
 {
     AbortInlineEdit();
     m_scene->LoadGraph(g);
-    m_undo.clear();
-    m_redo.clear();
+    m_undoStack.Clear();
 }
 
 CfcGraph CfcEditor::Graph() const
@@ -3346,7 +3345,7 @@ void CfcEditor::DropVariableByName(const QString& name)
     PushUndoSnapshot();
     const int n = ladderapp::CfcDropVariable(g, nm);
     if (n == 0) {
-        m_undo.pop_back();   // 没删到东西 -> 不留空撤销步
+        m_undoStack.DiscardLastPush();   // 没删到东西 -> 不留空撤销步
         emit hintMessage(tr("没有找到名为 %1 的输入/输出元件。").arg(name.trimmed()));
         return;
     }
@@ -3368,7 +3367,7 @@ void CfcEditor::ReorderPinsByInterface(long elementId)
     // 未列名的脚按原相对序补末尾）。标签与次序无交集 -> 返回 0，回退这次快照。
     const int moved = ladderapp::CfcReorderPins(*target, m_ifaceOrder, m_ifaceOrder);
     if (moved == 0) {
-        m_undo.pop_back();
+        m_undoStack.DiscardLastPush();
         emit hintMessage(tr("该元件的引脚标签与接口次序没有交集，未重排。"));
         return;
     }
@@ -3394,7 +3393,7 @@ void CfcEditor::OrderTopologySelectionInteractive()
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (btn != QMessageBox::Yes) return;
     PushUndoSnapshot();
-    if (!m_scene->OrderTopologySelection()) m_undo.pop_back();   // 序没变 -> 不留空撤销步
+    if (!m_scene->OrderTopologySelection()) m_undoStack.DiscardLastPush();   // 序没变 -> 不留空撤销步
 }
 
 // 手动钉第 N 位（对侧 SetExecutionOrderCommand + SetExecutionOrderDialog：单选一枚元件、
@@ -3428,7 +3427,7 @@ void CfcEditor::PinExecutionOrderInteractive()
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (btn != QMessageBox::Yes) return;
     PushUndoSnapshot();
-    if (!m_scene->SetPinnedOrder(id, n)) m_undo.pop_back();
+    if (!m_scene->SetPinnedOrder(id, n)) m_undoStack.DiscardLastPush();
 }
 
 void CfcEditor::ZOrderSelection(bool front)
@@ -3446,7 +3445,7 @@ void CfcEditor::ZOrderSelection(bool front)
     if (btn != QMessageBox::Yes) return;
     PushUndoSnapshot();
     const bool ok = front ? m_scene->SendSelectionToFront() : m_scene->SendSelectionToBack();
-    if (!ok) m_undo.pop_back();   // 已经在目标位置 -> 不留空撤销步
+    if (!ok) m_undoStack.DiscardLastPush();   // 已经在目标位置 -> 不留空撤销步
 }
 
 void CfcEditor::SetNameGate(std::function<bool(const QString&, QWidget*)> gate)
@@ -3461,9 +3460,7 @@ void CfcEditor::PushUndoSnapshot()
     const auto j = ladderapp::CfcToJson(m_scene->Graph());
     const std::string s = j.dump();
     ba.assign(s.begin(), s.end());
-    m_undo.push_back(ba);
-    if (m_undo.size() > 50) m_undo.erase(m_undo.begin());
-    m_redo.clear();
+    m_undoStack.PushBeforeEdit(std::move(ba));
 }
 
 static CfcGraph SnapshotToGraph(const QByteArray& ba)
@@ -3489,9 +3486,7 @@ void CfcEditor::CacheMoveSnapshot()
 void CfcEditor::CommitMoveUndoSnapshot()
 {
     if (m_preMoveSnap.isEmpty()) return;
-    m_undo.push_back(m_preMoveSnap);
-    if (m_undo.size() > 50) m_undo.erase(m_undo.begin());
-    m_redo.clear();
+    m_undoStack.PushBeforeEdit(m_preMoveSnap);
     m_preMoveSnap.clear();
 }
 
@@ -3502,27 +3497,27 @@ void CfcEditor::ClearMoveSnapshot()
 
 void CfcEditor::Undo()
 {
-    if (m_editLocked || m_undo.empty()) return;
+    if (m_editLocked || !m_undoStack.CanUndo()) return;
     AbortInlineEdit();
     QByteArray cur;
     const std::string s = ladderapp::CfcToJson(m_scene->Graph()).dump();
     cur.assign(s.begin(), s.end());
-    m_redo.push_back(cur);
-    m_scene->LoadGraph(SnapshotToGraph(m_undo.back()));
-    m_undo.pop_back();
+    QByteArray prev;
+    if (!m_undoStack.UndoWithCurrent(std::move(cur), prev)) return;
+    m_scene->LoadGraph(SnapshotToGraph(prev));
     emit contentChanged();
 }
 
 void CfcEditor::Redo()
 {
-    if (m_editLocked || m_redo.empty()) return;
+    if (m_editLocked || !m_undoStack.CanRedo()) return;
     AbortInlineEdit();
     QByteArray cur;
     const std::string s = ladderapp::CfcToJson(m_scene->Graph()).dump();
     cur.assign(s.begin(), s.end());
-    m_undo.push_back(cur);
-    m_scene->LoadGraph(SnapshotToGraph(m_redo.back()));
-    m_redo.pop_back();
+    QByteArray next;
+    if (!m_undoStack.RedoWithCurrent(std::move(cur), next)) return;
+    m_scene->LoadGraph(SnapshotToGraph(next));
     emit contentChanged();
 }
 
@@ -3558,9 +3553,7 @@ int CfcEditor::AutoConnectAfterDrag(const QVector<long>& movedIds)
     QByteArray ba;
     const std::string s = ladderapp::CfcToJson(before).dump();
     ba.assign(s.begin(), s.end());
-    m_undo.push_back(ba);
-    if (m_undo.size() > 50) m_undo.erase(m_undo.begin());
-    m_redo.clear();
+    m_undoStack.PushBeforeEdit(std::move(ba));
     return n;
 }
 
@@ -3574,9 +3567,7 @@ bool CfcEditor::ConnectPins(long sourcePinId, long destPinId)
     QByteArray ba;
     const std::string s = ladderapp::CfcToJson(before).dump();
     ba.assign(s.begin(), s.end());
-    m_undo.push_back(ba);
-    if (m_undo.size() > 50) m_undo.erase(m_undo.begin());
-    m_redo.clear();
+    m_undoStack.PushBeforeEdit(std::move(ba));
     return true;
 }
 
@@ -3896,21 +3887,21 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
             connect(up, &QAction::triggered, this, [this, pid] {
                 if (m_editLocked) return;
                 PushUndoSnapshot();
-                if (!m_scene->MovePage(pid, -1)) m_undo.pop_back();
+                if (!m_scene->MovePage(pid, -1)) m_undoStack.DiscardLastPush();
             });
             QAction* dn = pageMenu->addAction(tr("页 %1 后移").arg(nm));
             dn->setEnabled(!m_editLocked);
             connect(dn, &QAction::triggered, this, [this, pid] {
                 if (m_editLocked) return;
                 PushUndoSnapshot();
-                if (!m_scene->MovePage(pid, 1)) m_undo.pop_back();
+                if (!m_scene->MovePage(pid, 1)) m_undoStack.DiscardLastPush();
             });
             QAction* mv = pageMenu->addAction(tr("选中的元件归入页 %1").arg(nm));
             mv->setEnabled(!m_editLocked);
             connect(mv, &QAction::triggered, this, [this, pid] {
                 if (m_editLocked) return;
                 PushUndoSnapshot();
-                if (!m_scene->MoveSelectedToPage(pid)) m_undo.pop_back();
+                if (!m_scene->MoveSelectedToPage(pid)) m_undoStack.DiscardLastPush();
             });
         }
     }
@@ -3949,14 +3940,14 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
         connect(grp, &QAction::triggered, this, [this] {
             if (m_editLocked) return;
             PushUndoSnapshot();
-            if (m_scene->GroupSelection() == 0) m_undo.pop_back();   // 没成组就不留空撤销步
+            if (m_scene->GroupSelection() == 0) m_undoStack.DiscardLastPush();   // 没成组就不留空撤销步
         });
         QAction* ugr = menu.addAction(tr("取消分组"));
         ugr->setEnabled(!m_editLocked && m_scene->SelectionHasGroup());
         connect(ugr, &QAction::triggered, this, [this] {
             if (m_editLocked) return;
             PushUndoSnapshot();
-            if (m_scene->UngroupSelection() == 0) m_undo.pop_back();
+            if (m_scene->UngroupSelection() == 0) m_undoStack.DiscardLastPush();
         });
         QAction* tf = menu.addAction(tr("置前（改发射序）"));
         tf->setEnabled(!m_editLocked && hasSel);
@@ -4074,7 +4065,7 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
                     connect(a, &QAction::triggered, this, [this, hid, inIdx, v] {
                         PushUndoSnapshot();
                         if (!m_scene->SetPinSetReset(hid, true, inIdx, v))
-                            m_undo.pop_back();
+                            m_undoStack.DiscardLastPush();
                         if (v == ladderapp::cfc::SrrRef)
                             emit hintMessage(tr("REF= 已标上：本运行时不支持，编译会点名报错"
                                                  "（与旧版 CODESYS 同一条报错）。"));
@@ -4112,25 +4103,25 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
                     const int v = c.v;
                     connect(a, &QAction::triggered, this, [this, hid, v] {
                         PushUndoSnapshot();
-                        if (!m_scene->SetKindOfCall(hid, v)) m_undo.pop_back();
+                        if (!m_scene->SetKindOfCall(hid, v)) m_undoStack.DiscardLastPush();
                     });
                 }
                 if (m_scene->CanExtendInputs(*he)) {
                     QAction* plus = menu.addAction(tr("增加一个可扩展输入脚"));
                     connect(plus, &QAction::triggered, this, [this, hid] {
                         PushUndoSnapshot();
-                        if (!m_scene->AddExtensibleInput(hid)) m_undo.pop_back();
+                        if (!m_scene->AddExtensibleInput(hid)) m_undoStack.DiscardLastPush();
                     });
                     QAction* minus = menu.addAction(tr("删掉最后一个可扩展输入脚"));
                     connect(minus, &QAction::triggered, this, [this, hid] {
                         PushUndoSnapshot();
-                        if (!m_scene->RemoveExtensibleInput(hid)) m_undo.pop_back();
+                        if (!m_scene->RemoveExtensibleInput(hid)) m_undoStack.DiscardLastPush();
                     });
                     QAction* clean = menu.addAction(tr("删除未用的输入脚"));
                     connect(clean, &QAction::triggered, this, [this, hid] {
                         PushUndoSnapshot();
                         const int n = m_scene->RemoveUnusedPins(hid);
-                        if (n == 0) m_undo.pop_back();
+                        if (n == 0) m_undoStack.DiscardLastPush();
                         else emit hintMessage(tr("删掉了 %1 个没连线的输入脚。").arg(n));
                     });
                 }
@@ -4156,7 +4147,7 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
                         PushUndoSnapshot();
                         QString why;
                         if (!m_scene->SetEnEno(hid, on, &why)) {
-                            m_undo.pop_back();
+                            m_undoStack.DiscardLastPush();
                             QMessageBox::warning(this, tr("EN/ENO 门"),
                                                  why.isEmpty() ? tr("没能切换（原因未知）")
                                                                : why);
