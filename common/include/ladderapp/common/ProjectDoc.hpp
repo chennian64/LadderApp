@@ -1131,6 +1131,7 @@ struct RecipeParam {
     std::string comment;                // optional unit / description
     std::string min;                    // optional numeric lower bound (empty = none)
     std::string max;                    // optional numeric upper bound (empty = none)
+    std::string type;                   // 可选 IEC 参数类型（如 INT/REAL/BOOL/STRING，空 = 自动）
 };
 // CODESYS Recipe Manager "Write recipe" options: neither selected = write as-is,
 // "limit variable to min/max" = clamp, "do not write variables when out of range" =
@@ -1146,6 +1147,11 @@ struct RecipeGroup {
     std::string name;                   // unique in the project (case-insensitive)
     std::vector<RecipeParam> params;    // shared variable list (the definition)
     std::vector<RecipeDef> recipes;     // value sets; recipe names unique inside the group
+    // 组级 Recipe Manager 设置项（对齐 §2.4，缺省值不落盘以兼容既有工程）
+    std::string storagePath;            // 配方文件存储目录（空 = 默认）
+    std::string fileExtension = ".txtrecipe";  // 配方文件扩展名
+    bool autoSave = true;               // 修改时自动保存配方文件
+    bool overwriteExisting = true;      // 下载时覆盖已有配方文件
 };
 struct RecipeConfig {
     std::vector<RecipeGroup> groups;

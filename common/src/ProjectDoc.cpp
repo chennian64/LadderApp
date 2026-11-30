@@ -2530,6 +2530,11 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
         nlohmann::json groups = nlohmann::json::array();
         for (const auto& g : doc.recipes.groups) {
             nlohmann::json gj = {{"name", g.name}};
+            if (!g.storagePath.empty()) gj["storagePath"] = g.storagePath;
+            if (!g.fileExtension.empty() && g.fileExtension != ".txtrecipe")
+                gj["fileExtension"] = g.fileExtension;
+            if (!g.autoSave) gj["autoSave"] = false;
+            if (!g.overwriteExisting) gj["overwriteExisting"] = false;
             if (!g.params.empty()) {
                 nlohmann::json params = nlohmann::json::array();
                 for (const auto& p : g.params) {
@@ -2537,6 +2542,7 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                     if (!p.comment.empty()) pj["comment"] = p.comment;
                     if (!p.min.empty()) pj["min"] = p.min;
                     if (!p.max.empty()) pj["max"] = p.max;
+                    if (!p.type.empty()) pj["type"] = p.type;
                     params.push_back(std::move(pj));
                 }
                 gj["params"] = std::move(params);
@@ -5835,6 +5841,15 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                 const nlohmann::json& gj = groups[i];
                 RecipeGroup g;
                 if (!ReadString(gj, "name", "", g.name, p, err)) return false;
+                ReadOptStr(gj, "storagePath", g.storagePath);
+                if (gj.contains("fileExtension") && gj.at("fileExtension").is_string()) {
+                    const std::string ext = gj.at("fileExtension").get<std::string>();
+                    if (!ext.empty()) g.fileExtension = ext;
+                }
+                if (gj.contains("autoSave") && gj.at("autoSave").is_boolean())
+                    g.autoSave = gj.at("autoSave").get<bool>();
+                if (gj.contains("overwriteExisting") && gj.at("overwriteExisting").is_boolean())
+                    g.overwriteExisting = gj.at("overwriteExisting").get<bool>();
                 if (gj.contains("params") && !gj.at("params").is_null()) {
                     if (!gj.at("params").is_array()) {
                         err = p + ".params: must be array";
@@ -5850,6 +5865,7 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                         ReadOptStr(pj, "comment", param.comment);
                         ReadOptStr(pj, "min", param.min);
                         ReadOptStr(pj, "max", param.max);
+                        ReadOptStr(pj, "type", param.type);
                         g.params.push_back(std::move(param));
                     }
                 }
