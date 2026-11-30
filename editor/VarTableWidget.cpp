@@ -659,7 +659,14 @@ QString VarTableWidget::RowKey(int row) const
     if (row < 0 || row >= m_table->rowCount()) return QString();
     auto* it = m_table->item(row, m_colName);
     if (it == nullptr) return QString();
-    return it->text().trimmed().toLower();
+    const QString raw = it->text();
+    if (row < m_rowKeyCache.size() && m_rowKeyCache[row].first == raw)
+        return m_rowKeyCache[row].second;
+    if (m_rowKeyCache.size() < m_table->rowCount())
+        m_rowKeyCache.resize(m_table->rowCount());
+    QString key = raw.trimmed().toLower();
+    m_rowKeyCache[row] = {raw, key};
+    return key;
 }
 
 void VarTableWidget::SetMonitorMode(bool on)
@@ -786,7 +793,8 @@ void VarTableWidget::SetLiveValuesLowered(const QMap<QString, QString>& lowerVal
             const bool ours = prev == m_liveText.end() || prev->second == cell->text();
             if (ours) {
                 if (cell->text() != shown) cell->setText(shown);
-                m_liveText[r] = shown;
+                if (prev == m_liveText.end() || prev->second != shown)
+                    m_liveText[r] = shown;
             }
         }
         // 准备值与实际值一致 = 已被运行时接受，收掉

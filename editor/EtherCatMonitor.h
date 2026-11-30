@@ -162,4 +162,16 @@ private:
     // 断开/重连/换工程时复位 —— 重连后的第一帧必须发，哪怕值恰好与上轮相同。
     std::uint64_t m_frameHash{0};
     bool m_hasFrameHash{false};
+    // 变量值文本缓存（N5）：按 (kind, i, d, s, type, radix) 复用上次 FormatIecValueText 结果，
+    // 稳态 200ms 轮询避免对未变化变量重复格式化
+    struct FmtCacheEntry {
+        int kind{0};
+        long long i{0};
+        double d{0.0};
+        std::string s;
+        std::string type;
+        int radix{10};
+        std::string text;
+    };
+    std::map<std::string, FmtCacheEntry> m_fmtCache;
 };

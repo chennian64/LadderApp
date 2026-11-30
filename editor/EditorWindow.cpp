@@ -5735,6 +5735,7 @@ void EditorWindow::connectEditorSignals(const QString& name, QWidget* editor)
         connect(e, &SfcEditor::contentChanged, this, [this, e] {
             setDirty(true);
             e->SetMarkedElements({});
+            m_stRefreshTimer.start(300);
         });
         connect(e, &SfcEditor::breakpointsChanged, this, [this] {
             onBreakpointsEdited();
@@ -14958,16 +14959,29 @@ void EditorWindow::refreshDebugVarsFrom(const std::map<std::string, ladderapp::I
         return std::string();
     };
 
-    // 变量行：非内部变量（$ 前缀）在前，其余按名排序
+    // 变量行：非内部变量（$ 前缀）在前，其余按名排序。
+    // N8：本轮同步构造 numeric / text，调试表与下方声明表/画布共用同一份格式化文本，
+    // 避免同一帧对每个变量调两次 FormatIecValueText。
+    std::map<std::string, long long> dbgNumeric;
+    std::map<std::string, std::string> dbgText;
     std::vector<std::pair<std::string, std::string>> varRows;
-    for (const auto& [k, v] : snap)
+    varRows.reserve(snap.size() + m_hsioFrame.size());
+    for (const auto& [k, v] : snap) {
         // 按值形态 + 声明类型给文本：只出 AsInt 的话 REAL 丢小数、STRING/WSTRING
         // 直接显示 0（看起来像"变量没值"，实际值就在槽里）
-        varRows.emplace_back(k, ladderapp::FormatIecValueText(v, DeclTypeLookup(declTypes, k)));
+        std::string formatted = ladderapp::FormatIecValueText(v, DeclTypeLookup(declTypes, k));
+        dbgNumeric[k] = v.i;
+        dbgText[k] = formatted;
+        varRows.emplace_back(k, std::move(formatted));
+    }
     // 本地高速IO 通道变量（HSC*_CVNT/RISE/FALL、PWM*_OUT）附加在表尾：
     // 它们不在解释器槽表里（仿真器住在会话外），但监视表是"运行值的唯一窗口"
-    for (const auto& [k, n] : m_hsioFrame)
-        varRows.emplace_back(k, std::to_string(n));
+    for (const auto& [k, n] : m_hsioFrame) {
+        std::string s = std::to_string(n);
+        dbgNumeric[k] = n;
+        dbgText[k] = s;
+        varRows.emplace_back(k, std::move(s));
+    }
     std::sort(varRows.begin(), varRows.end(),
               [](const auto& a, const auto& b) {
                   const bool ai = !a.first.empty() && a.first[0] == '$';
@@ -15004,28 +15018,36 @@ void EditorWindow::refreshDebugVarsFrom(const std::map<std::string, ladderapp::I
             markIt = new QTableWidgetItem;
             m_dbgVars->setItem(i, 2, markIt);
         }
-        nameIt->setText(QString::fromStdString(rows[i].first));
-        nameIt->setFlags(nameIt->flags() & ~Qt::ItemIsEditable);
-        valIt->setText(QString::fromStdString(rows[i].second));
+        const QString nameQ = QString::fromStdString(rows[i].first);
+        if (nameIt->text() != nameQ) nameIt->setText(nameQ);
+        if (nameIt->flags() & Qt::ItemIsEditable)
+            nameIt->setFlags(nameIt->flags() & ~Qt::ItemIsEditable);
+        const QString valQ = QString::fromStdString(rows[i].second);
+        if (valIt->text() != valQ) valIt->setText(valQ);
         const bool isExpr = i < exprCount;
         if (isExpr) {
             // 表达式行不是变量：值列**不可编辑**。可编辑的话双击会走 itemChanged
             // 那条路，拿表达式原文当变量名去 ForceVar（必然失败还弹一句莫名其妙的错）。
-            valIt->setFlags(valIt->flags() & ~Qt::ItemIsEditable);
+            if (valIt->flags() & Qt::ItemIsEditable)
+                valIt->setFlags(valIt->flags() & ~Qt::ItemIsEditable);
             nameIt->setToolTip(tr("监视表达式（右键可删除）"));
             valIt->setToolTip(tips[i].empty() ? tr("监视表达式的求值结果")
                                               : QString::fromStdString(tips[i]));
-            markIt->setText(QStringLiteral("="));
+            const QString eqMark = QStringLiteral("=");
+            if (markIt->text() != eqMark) markIt->setText(eqMark);
             markIt->setToolTip(tr("监视表达式"));
-            markIt->setFlags(markIt->flags() & ~Qt::ItemIsEditable);
+            if (markIt->flags() & Qt::ItemIsEditable)
+                markIt->setFlags(markIt->flags() & ~Qt::ItemIsEditable);
             continue;
         }
         // 强制态要在表里看得见：被强制的槽会吞掉程序的后续写入，只显示值不显示标记
         // 会让人以为"程序算错了"，其实值是被冻结的。
-        const bool forced = m_dbg->IsForced(QString::fromStdString(rows[i].first));
-        markIt->setText(forced ? QStringLiteral("●") : QString());
+        const bool forced = m_dbg->IsForced(nameQ);
+        const QString fMark = forced ? QStringLiteral("●") : QString();
+        if (markIt->text() != fMark) markIt->setText(fMark);
         markIt->setToolTip(forced ? tr("已强制：右键可解除") : QString());
-        markIt->setFlags(markIt->flags() & ~Qt::ItemIsEditable);
+        if (markIt->flags() & Qt::ItemIsEditable)
+            markIt->setFlags(markIt->flags() & ~Qt::ItemIsEditable);
     }
     m_dbgVarUpdating = false;
 
@@ -15044,26 +15066,13 @@ void EditorWindow::refreshDebugVarsFrom(const std::map<std::string, ladderapp::I
     // 两份快照逐字相同 —— 再取一次只是把整表深拷贝（含 STRING 槽）白做一遍，
     // 还会给"两处显示差一拍"留下把柄。真要按不同帧显示就是 bug，不是优化。
     {
-        std::map<std::string, long long> numeric;
-        std::map<std::string, std::string> text;
-        for (const auto& [k, v] : snap) {
-            // Vars() 的元素是 IrValue（不是 long long）：数值取 v.i，文本走
-            // FormatIecValueText 的三参重载 —— 与上面填调试表用的是同一个函数，
-            // 保证两个面板的显示文本逐字一致（REAL 小数位、BOOL 的 TRUE/FALSE）。
-            numeric[k] = v.i;
-            text[k] = ladderapp::FormatIecValueText(v, DeclTypeLookup(declTypes, k));
-        }
-        for (const auto& [k, n] : m_hsioFrame) {
-            numeric[k] = n;
-            text[k] = std::to_string(n);
-        }
-        if (!text.empty()) m_lastValueText = text;   // "准备值"对话框的"当前值"来源
-        m_lastDbgNumeric = numeric;
-        m_lastDbgText = text;
+        if (!dbgText.empty()) m_lastValueText = dbgText;   // "准备值"对话框的"当前值"来源
+        m_lastDbgNumeric = dbgNumeric;
+        m_lastDbgText = dbgText;
         // 仅向当前可见页签推送本帧实时值（隐藏页签在切回时由 currentChanged 补推一帧）
         const QString activePou = currentPouName();
         if (!activePou.isEmpty())
-            pushLiveValuesToTab(activePou, numeric, text);
+            pushLiveValuesToTab(activePou, dbgNumeric, dbgText);
     }
     // 本机仿真同样把强制/准备标记推给 LD 画布（调试会话的强制来自监视表双击/
     // 声明表，本函数是每拍收口，正好当同步点）。

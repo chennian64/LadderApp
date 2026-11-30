@@ -651,6 +651,8 @@ private:
     bool m_edgesDirty{false};
     bool m_pinsDirty{false};
     bool m_edgesFlushScheduled{false};
+    unsigned long long m_lastCatalogGen{0};
+    bool m_hasCatalogGen{false};
     QSet<QString> m_undeclared;   // 未声明变量名（小写）
     // This POU's declaration table (lowercase name -> type text), see setDeclTypes
     std::map<std::string, std::string> m_declTypes;

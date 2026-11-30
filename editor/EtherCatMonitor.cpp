@@ -457,6 +457,7 @@ void EtherCatMonitor::doConnect()
     unsetCursor();
     // 新会话的第一帧必须广播（哪怕值恰好与上一轮逐字相同）
     m_hasFrameHash = false;
+    m_fmtCache.clear();
     // 刚装载的就是磁盘上这份工程，之前的"待下发"随之失效
     m_hasPending = false;
 
@@ -483,6 +484,7 @@ void EtherCatMonitor::doDisconnect()
     }
     emit connectionChanged(false);
     m_hasFrameHash = false;     // 下次连接的第一帧照发
+    m_fmtCache.clear();
     emit varsUpdated({}, {});  // 清空 LD/ST 编辑器的运行值芯片
 }
 
@@ -576,7 +578,41 @@ static std::uint64_t FrameHashMix(std::uint64_t h, const std::string& s)
 void EtherCatMonitor::poll()
 {
     if (!m_engine) return;
-    const std::map<std::string, long long> snap = m_engine->VarsSnapshot();
+    // N5：只取一次 VarValues() 快照，整数视图由 IrValue::AsInt() 派生（与 IntSnapshot 口径一致），
+    // 省掉 VarsSnapshot() 的第二次全表深拷贝与持锁；并按 (值, 类型, 进制) 缓存格式化文本。
+    const std::map<std::string, ladderapp::IrValue> values = m_engine->VarValues();
+    const auto& types = m_engine->VarTypes();
+    const int radix = ladderapp::DisplayRadix();
+    std::map<std::string, long long> snap;
+    std::map<std::string, std::string> text;
+    for (const auto& kv : values) {
+        const auto& v = kv.second;
+        snap.emplace(kv.first, v.AsInt());
+        const auto ti = types.find(kv.first);
+        const std::string& ty = (ti == types.end()) ? std::string() : ti->second;
+        const int kind = static_cast<int>(v.kind);
+        auto ci = m_fmtCache.find(kv.first);
+        if (ci != m_fmtCache.end() &&
+            ci->second.kind == kind &&
+            ci->second.i == v.i &&
+            ci->second.d == v.d &&
+            ci->second.s == v.s &&
+            ci->second.radix == radix &&
+            ci->second.type == ty) {
+            text.emplace(kv.first, ci->second.text);
+        } else {
+            std::string formatted = ladderapp::FormatIecValueText(v, ty, radix);
+            FmtCacheEntry& e = m_fmtCache[kv.first];
+            e.kind = kind;
+            e.i = v.i;
+            e.d = v.d;
+            e.s = v.s;
+            e.type = ty;
+            e.radix = radix;
+            e.text = formatted;
+            text.emplace(kv.first, std::move(formatted));
+        }
+    }
     auto get = [&snap](const std::string& k) -> long long {
         const auto it = snap.find(k);
         return it != snap.end() ? it->second : 0;
@@ -584,7 +620,6 @@ void EtherCatMonitor::poll()
 
     // 轴状态：值来自运行时注入的 <轴>_ACT_POS/_ACT_SPD/_BUSY/_DONE/_ERR/_HOMED
     // 位置/速度是计数（DINT 量），跟随显示进制；5 个布尔列只报"是/否"，不随进制变
-    const int radix = ladderapp::DisplayRadix();
     const auto& axes = m_doc.ethercat.axes;
     for (int r = 0; r < int(axes.size()) && r < m_axes->rowCount(); ++r) {
         const auto names = ladderapp::AxisStatusVars(axes[r].name);
@@ -623,21 +658,6 @@ void EtherCatMonitor::poll()
                 chk->setEnabled(m_engine && m_engine->FakeMode());
             }
         }
-    }
-
-    // 变量值文本：按"值形态 + 声明类型"给（整数视图会把 REAL 的小数抹掉、把
-    // STRING/WSTRING 显示成 0）。这一份既广播给各编辑器芯片，也广播给各 POU
-    // 声明表的「值」列 —— 声明与监控是同一个控件，两处读的是同一帧。
-    const std::map<std::string, ladderapp::IrValue> values = m_engine->VarValues();
-    const auto& types = m_engine->VarTypes();
-    std::map<std::string, std::string> text;
-    for (const auto& kv : values) {
-        const auto ti = types.find(kv.first);
-        text.emplace(kv.first,
-                     ladderapp::FormatIecValueText(kv.second,
-                                                   ti == types.end() ? std::string()
-                                                                     : ti->second,
-                                                   radix));
     }
 
     // 状态行 + 现代状态徽章联动

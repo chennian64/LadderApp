@@ -2166,6 +2166,10 @@ void FbdScene::PruneStaleBlockEdges(FbdBlockItem* item, bool emitChange)
 // 就把所有 POU 块拉回真签名，用户不用逐块手动"更新参数"。
 void FbdScene::RefreshPouBlockPinsAll()
 {
+    const unsigned long long gen = EditorServices::StCallCatalogGen();
+    if (m_hasCatalogGen && gen == m_lastCatalogGen) return;
+    m_lastCatalogGen = gen;
+    m_hasCatalogGen = true;
     for (FbdBaseItem* it : m_items) {
         if (auto* b = qobject_cast<FbdBlockItem*>(it); b != nullptr && b->IsPouBlock()) {
             if (b->ReloadPins()) PruneStaleBlockEdges(b);
@@ -2279,6 +2283,7 @@ void FbdScene::LoadGraph(const FbdGraph& g)
 {
     // clear() 会删掉所有图元：先把拖拽状态清干净，否则预览线/被拖连线的指针悬空
     m_dragItem = nullptr;
+    m_hasCatalogGen = false;
     m_dragPin = -1;
     m_dragLine = nullptr;
     m_dragEdge = nullptr;

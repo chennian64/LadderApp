@@ -73,8 +73,9 @@ ModbusMap BuildModbusMap(RuntimeEngine& engine) {
     ModbusMap map;
     if (!engine.Loaded()) return map;  // 未装载工程没有可映射的对象
 
-    const ProjectDoc& doc = engine.Project();
-    const auto& types = engine.VarTypes();
+    // 取带锁快照，避免在线更改在 varsMtx_ 内整体换表时与 Modbus/Device 服务线程并发竞争（N11）
+    const ProjectDoc doc = engine.ProjectSnapshot();
+    const auto types = engine.VarTypesSnapshot();
 
     // 不进可写区的名字：输入位（只读反馈）、轴状态变量（只读反馈）
     std::map<std::string, bool> feedbackOnly;

@@ -110,6 +110,8 @@ private:
     // 的、可以覆盖"还是"用户正在改/改过、别碰"——不能拿 view 的 EditingState 判断，
     // 那个枚举是 protected，且用户改完提交后编辑状态已结束但格子仍是他的字。
     std::map<int, QString> m_liveText;
+    // 行号 -> (原名文本, 小写键) 缓存：RowKey 命中时零分配，原名变化自动刷新（N3）
+    mutable QVector<QPair<QString, QString>> m_rowKeyCache;
     // 列索引（未启用的列为 -1，读写处都先判）
     int m_colName{0};
     int m_colCls{1};

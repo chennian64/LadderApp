@@ -8420,6 +8420,35 @@ int RunSelfTest(const QString& samplePath)
             std::fprintf(stderr, "selftest: 批DE 边沿基线/SFC标志/撤销往返 OK\n");
     }
 
+    // 批 DF：N13 边沿监视器免整表小写化（含混合大小写兜底）+ N3 声明表 RowKey 缓存 + N9 FBD 目录代次早退
+    {
+        const int before = failures;
+        EdgeMonitorPanel edgeMixed;
+        ladderapp::EdgeMonitorEntry ent;
+        ent.name = "SensorA";
+        ent.condition = "rise";
+        edgeMixed.LoadEntries({ent});
+        edgeMixed.startMonitor();
+        // 小写键路径（在线/调试默认）
+        edgeMixed.FeedSnapshot({{"sensora", 0}, {"other_var", 99}});
+        edgeMixed.FeedSnapshot({{"sensora", 1}, {"other_var", 100}});
+        if (edgeMixed.CountOf(QStringLiteral("SENSORA")) != 1)
+            fail("批DF: EdgeMonitorPanel 小写快路径未正确计数");
+        // 混合大小写兜底路径
+        edgeMixed.FeedSnapshot({{"sEnSoRa", 0}});
+        edgeMixed.FeedSnapshot({{"sEnSoRa", 1}});
+        if (edgeMixed.CountOf(QStringLiteral("sensora")) != 2)
+            fail("批DF: EdgeMonitorPanel 混合大小写兜底未正确计数");
+
+        // N9：FbdEditor 连续 RefreshPouBlocks 在目录代次未变时安全幂等
+        FbdEditor fbdN9;
+        fbdN9.RefreshPouBlocks();
+        fbdN9.RefreshPouBlocks();
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DF 边沿快路径/FBD目录代次 OK\n");
+    }
+
     if (failures == 0) {
         std::fprintf(stdout, "SELFTEST OK\n");
         std::fflush(stdout);

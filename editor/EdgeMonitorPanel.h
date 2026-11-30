@@ -77,6 +77,7 @@ private:
 
     struct Row {
         QString name;
+        std::string lowerKey;   // 预缓存小写键，避免每帧整表重建小写映射（N13）
         bool rise = true;       // true=上升沿 false=下降沿
         QString comment;
     };

@@ -1466,16 +1466,21 @@ proto::json DeviceServer::SvcClearPersistent() {
 proto::json DeviceServer::SvcGetVars(const proto::json& req) {
     if (!engine_.Loaded())
         return proto::MakeErr(proto::kNotLoaded, "工程未装载，无变量表");
-    const auto all = engine_.VarsSnapshot();
     json vars = json::object();
     if (req.contains("names") && req["names"].is_array()) {
+        // 按需点查：只锁一次按名取值，避免整表 VarsSnapshot 深拷贝（N4）
+        std::vector<std::string> names;
+        names.reserve(req["names"].size());
         for (const auto& n : req["names"]) {
-            if (!n.is_string()) continue;
-            const std::string name = n.get<std::string>();
-            const auto it = all.find(name);
-            if (it != all.end()) vars[name] = it->second;
+            if (n.is_string()) names.push_back(n.get<std::string>());
+        }
+        const auto picked = engine_.VarValues(names);
+        for (const auto& name : names) {
+            const auto it = picked.find(name);
+            if (it != picked.end()) vars[name] = it->second.AsInt();
         }
     } else {
+        const auto all = engine_.VarsSnapshot();
         for (const auto& kv : all) vars[kv.first] = kv.second;
     }
     json body = proto::MakeOk();

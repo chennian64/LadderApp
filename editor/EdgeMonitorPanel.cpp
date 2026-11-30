@@ -115,7 +115,8 @@ QString EdgeMonitorPanel::conditionText(int row) const
 void EdgeMonitorPanel::addRow(const QString& name, bool rise, const QString& comment,
                               const QString& task)
 {
-    m_rows.append({name.trimmed(), rise, comment});
+    const QString trimmed = name.trimmed();
+    m_rows.append({trimmed, trimmed.toLower().toStdString(), rise, comment});
     m_counts.append(0);
     m_hasPrev.append(false);
     m_prev.append(false);
@@ -280,20 +281,35 @@ void EdgeMonitorPanel::setStatus(int row, const QString& text)
 
 void EdgeMonitorPanel::FeedSnapshot(const std::map<std::string, long long>& numeric)
 {
-    if (!m_running || numeric.empty()) return;
-    // 快照键一律按小写比对：在线引擎/调试器给的键已是小写，登记名照用户输入
-    // 原样显示，IEC 标识符大小写不敏感
-    std::map<std::string, long long> lower;
-    for (const auto& [k, v] : numeric) {
-        std::string ln;
-        ln.reserve(k.size());
-        for (char c : k)
-            ln += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        lower.emplace(std::move(ln), v);
-    }
+    if (!m_running || numeric.empty() || m_rows.isEmpty()) return;
+    // 在线引擎/调试器给的键已是小写，直接按预缓存小写键查表（N13），
+    // 不再每帧把整张 numeric 重建一份小写 map；若外部调用方传入混合大小写键，
+    // 仅对未命中的登记行做一次按行兜底比对。
+    auto findVal = [&numeric](const Row& row) -> std::map<std::string, long long>::const_iterator {
+        auto it = numeric.find(row.lowerKey);
+        if (it != numeric.end()) return it;
+        const std::string exact = row.name.toStdString();
+        if (exact != row.lowerKey) {
+            it = numeric.find(exact);
+            if (it != numeric.end()) return it;
+        }
+        for (auto p = numeric.begin(); p != numeric.end(); ++p) {
+            if (p->first.size() != row.lowerKey.size()) continue;
+            bool eq = true;
+            for (std::size_t i = 0; i < p->first.size(); ++i) {
+                if (static_cast<char>(std::tolower(static_cast<unsigned char>(p->first[i]))) !=
+                    row.lowerKey[i]) {
+                    eq = false;
+                    break;
+                }
+            }
+            if (eq) return p;
+        }
+        return numeric.end();
+    };
     for (int r = 0; r < m_rows.size(); ++r) {
-        const auto it = lower.find(m_rows[r].name.toLower().toStdString());
-        if (it == lower.end()) {
+        const auto it = findVal(m_rows[r]);
+        if (it == numeric.end()) {
             m_hasPrev[r] = false;   // 丢过帧，基线作废
             setStatus(r, tr("无值"));
             continue;
