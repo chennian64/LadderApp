@@ -1360,6 +1360,7 @@ enum class HmiAlarmColumnType : int {
     AckUser = 13,           // 确认用户 ID（批DJ）
     LatchVar1 = 14,         // 锁存器变量 1（批DJ）
     LatchVar2 = 15,         // 锁存器变量 2（批DJ）
+    MessageN = 16,          // 第 n 条消息（1 基，默认 2；对应组文本列表附加消息 ##id##_<n-1>）
 };
 const char* HmiAlarmColumnTypeName(HmiAlarmColumnType t);  // "state"/"name"/...
 bool HmiAlarmColumnTypeFromName(const std::string& s, HmiAlarmColumnType& out);
@@ -1371,6 +1372,8 @@ struct HmiAlarmColumn {
     // color -1 = 跟表格文字色（深色背景自动反白），0..3 = 元素"颜色"那四个调色板位。
     int align = 0;
     int color = -1;
+    // 仅 type == MessageN 时生效：1 基消息序号（1=主消息，2=第 2 条附加消息，...，上限 32）。
+    int messageIndex = 2;
 };
 
 // 报警类过滤（对侧"报警类"选择对话框）：空列表 = 全部类；否则大小写不敏感命中
@@ -1565,6 +1568,8 @@ struct HmiPage {
     // 模式四档同元素；缺省拉伸（铺满优先，允许变形），要不变形就选等比适应。
     std::string backgroundImage;
     int backgroundImageMode = 0;
+    // 页面级语言代码（如 "en"/"zh-CN"，空 = 文本列表缺省列；对侧可视化页面语言属性）。
+    std::string language;
     std::vector<HmiElement> elements;
 };
 // 背景色是否深色（深色背景要用浅色文字）。给了第二色（渐变）就按两色的平均亮度判，

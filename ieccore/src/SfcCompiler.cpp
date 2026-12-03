@@ -1780,6 +1780,10 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             hasGuard = true;
         };
         int ilSeq = 0;   // 互锁片段的包装名序号（动作/步名不保证是合法 ST 标识符）
+        // 记录所有引用本动作的步动作块断点键（与 SfcBreakpointKeys 拼法逐字一致：`<pfx><step.id>#a<ai>`）
+        std::vector<std::string> actionAssocKeys;
+        const bool hasNonEmptyBody =
+            a.body.find_first_not_of(" \t\r\n") != std::string::npos;
         // 逐单元扫描：同一动作可被多层图的多个步引用 —— 守卫 OR 全部贡献；守卫与
         // 存储标志按根前缀发射（跨层共享一份），因而命名不随单元走。
         for (Unit& u : units) {
@@ -1787,6 +1791,9 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                 for (size_t ai = 0; ai < s.actions.size(); ++ai) {
                     const auto& as = s.actions[ai];
                     if (!IEquals(as.action, a.name.c_str())) continue;
+                    const std::string assocKey = u.elemPfx + s.id + "#a" + std::to_string(ai);
+                    actionAssocKeys.push_back(assocKey);
+                    const size_t assocSpanFirst = ops.size();
                     if (bodyUnit == nullptr) {
                         bodyUnit = &u;
                         firstElem = u.hostElem.empty() ? s.id : u.hostElem;
@@ -1873,6 +1880,10 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
                         Emit(kVarToVar, indName, cv);
                     }
                     contribute(cv);
+                    if (!hasNonEmptyBody && ops.size() > assocSpanFirst) {
+                        r.elementSpans.push_back(
+                            {assocKey, int(assocSpanFirst), int(ops.size())});
+                    }
                 }
                 // Entry/exit action cells (CODESYS E/X): run once on the step's
                 // activation / deactivation edge. Shares the very same edge
@@ -1894,7 +1905,7 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
         if (!hasGuard) continue;  // 未被任何步引用（校验已报错）
         // 体（非空时在守卫内执行）：只编一次，归属 = 第一个引用该动作的步所在单元
         //（步名/.T 的解析按那个单元的可见性做 —— 预扫描同序记账）。
-        if (a.body.find_first_not_of(" \t\r\n") != std::string::npos) {
+        if (hasNonEmptyBody) {
             Unit& bu = *bodyUnit;
             const std::string ctxName = bu.ctxPfx + "动作 " + a.name;
             if (!checkActionLang(a, ctxName)) return fail();
@@ -1905,10 +1916,14 @@ SfcCompileResult SfcCompiler::Compile(const std::string& pouName, const SfcChart
             if (!(asIl ? CompileIl(bu, seg, text, ctxName + "（IL）", &body, firstElem)
                        : CompileSt(bu, seg, text, ctxName, &body, firstElem)))
                 return fail();
+            const size_t bodySpanFirst = ops.size();
             Emit(kIfBitSet, guard);
             RebaseFragment(body, static_cast<long long>(ops.size()));
             ops.insert(ops.end(), body.begin(), body.end());
             Emit(kEndIf);
+            const int bodySpanEnd = int(ops.size());
+            for (const std::string& ak : actionAssocKeys)
+                r.elementSpans.push_back({ak, int(bodySpanFirst), bodySpanEnd});
         }
     }
 

@@ -64,6 +64,11 @@ static void CollectSfcBreakpointKeys(const SfcChart& c, const std::string& pfx,
                                      std::vector<std::string>* out) {
     for (const auto& s : c.steps) {
         if (s.breakpoint && !s.breakpointOff) out->push_back(pfx + s.id);
+        for (std::size_t ai = 0; ai < s.actions.size(); ++ai) {
+            const auto& a = s.actions[ai];
+            if (a.breakpoint && !a.breakpointOff)
+                out->push_back(pfx + s.id + "#a" + std::to_string(ai));
+        }
         if (!s.subchart.steps.empty()) CollectSfcBreakpointKeys(s.subchart, pfx + s.id + "/", out);
     }
     for (const auto& t : c.transitions)
@@ -120,6 +125,8 @@ nlohmann::json SfcToJson(const SfcChart& c) {
                 aj["body"] = a.body;
                 if (!IsDefaultStLang(a.language)) aj["lang"] = a.language;
             }
+            if (a.breakpoint) aj["Breakpoint"] = true;
+            if (a.breakpoint && a.breakpointOff) aj["BreakpointOff"] = true;
             sa.push_back(std::move(aj));
         }
         sj["actions"] = std::move(sa);
@@ -305,6 +312,8 @@ bool SfcFromJson(const nlohmann::json& j, SfcChart& out, std::string& err) {
                           "' 不受支持（可用：" + list + "；不填按 ST）";
                     return false;
                 }
+                assoc.breakpoint = a.value("Breakpoint", false);
+                assoc.breakpointOff = assoc.breakpoint && a.value("BreakpointOff", false);
                 st.actions.push_back(std::move(assoc));
             }
         }

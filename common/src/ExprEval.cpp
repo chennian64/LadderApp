@@ -487,7 +487,8 @@ bool ConvertValue(const std::string& fn, const IecType* src, const IecType* dst,
 // 函数调用（语义见文件头）。syntaxOnly = 只查名字与实参个数：函数名是闭合集合，
 // 拼错与元数不符在装载期就能定死，不必等第一拍求值。
 bool CallFunction(const std::string& rawName, std::size_t col, const std::vector<Arg>& args,
-                  bool syntaxOnly, Value& out, std::string& why) {
+                  bool syntaxOnly, const UserCall& userCall, const AllowUserFunc& allowUserFunc,
+                  Value& out, std::string& why) {
     const std::string up = Upper(rawName);
     const std::size_t n = args.size();
 
@@ -505,9 +506,27 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
     }
     if (conv ? (dstType == nullptr || (convSrc != "ANY" && srcType == nullptr))
              : (sig == nullptr)) {
+        if (syntaxOnly) {
+            if (allowUserFunc && allowUserFunc(rawName, n)) {
+                out = Value::Int(0);
+                return true;
+            }
+        } else if (userCall) {
+            std::vector<Value> vals;
+            vals.reserve(n);
+            for (const auto& a : args) vals.push_back(a.v);
+            std::string callWhy;
+            const int rc = userCall(rawName, vals, out, callWhy);
+            if (rc > 0) return true;
+            if (rc < 0) {
+                why = At(col, callWhy.empty()
+                                  ? ("调用用户函数 '" + rawName + "' 失败")
+                                  : callWhy);
+                return false;
+            }
+        }
         why = At(col, "未知函数 '" + rawName +
-                          "'（只认 IEC 61131-3 标准函数与类型转换名，如 ABS / MAX / LEN / "
-                          "SHL / INT_TO_REAL）");
+                          "'（只认 IEC 61131-3 标准函数、类型转换名或已定义的用户 FUNCTION）");
         return false;
     }
     if (conv) {
@@ -962,8 +981,10 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
 class Parser {
 public:
     Parser(const std::string& src, const Lookup& lookup, const TypeOf& typeOf,
+           const UserCall& userCall, const AllowUserFunc& allowUserFunc,
            bool syntaxOnly = false)
-        : lex_(src), lookup_(lookup), typeOf_(typeOf), syntaxOnly_(syntaxOnly) {}
+        : lex_(src), lookup_(lookup), typeOf_(typeOf), userCall_(userCall),
+          allowUserFunc_(allowUserFunc), syntaxOnly_(syntaxOnly) {}
 
     bool Run(Value& out, std::string& why) {
         if (!Advance(why)) return false;
@@ -1355,12 +1376,14 @@ private:
         }
         if (!IsOp(")")) return Fail(why, "函数调用的实参表缺少右括号");
         if (!Advance(why)) return false;
-        return CallFunction(name, col, args, syntaxOnly_, out, why);
+        return CallFunction(name, col, args, syntaxOnly_, userCall_, allowUserFunc_, out, why);
     }
 
     Lexer lex_;
     const Lookup& lookup_;
     const TypeOf& typeOf_;
+    const UserCall& userCall_;
+    const AllowUserFunc& allowUserFunc_;
     Token cur_;
     std::size_t tokCount_ = 0;
     int depth_ = 0;
@@ -1371,22 +1394,36 @@ private:
 
 bool Eval(const std::string& text, const Lookup& lookup, Value& out, std::string& why) {
     static const TypeOf kNoTypes;
-    return Eval(text, lookup, kNoTypes, out, why);
+    static const UserCall kNoUserCall;
+    return Eval(text, lookup, kNoTypes, kNoUserCall, out, why);
 }
 
 bool Eval(const std::string& text, const Lookup& lookup, const TypeOf& typeOf, Value& out,
           std::string& why) {
+    static const UserCall kNoUserCall;
+    return Eval(text, lookup, typeOf, kNoUserCall, out, why);
+}
+
+bool Eval(const std::string& text, const Lookup& lookup, const TypeOf& typeOf,
+          const UserCall& userCall, Value& out, std::string& why) {
     why.clear();
-    Parser p(text, lookup, typeOf);
+    static const AllowUserFunc kNoAllow;
+    Parser p(text, lookup, typeOf, userCall, kNoAllow, /*syntaxOnly=*/false);
     return p.Run(out, why);
 }
 
 bool Validate(const std::string& text, std::string& why) {
+    static const AllowUserFunc kNoAllow;
+    return Validate(text, kNoAllow, why);
+}
+
+bool Validate(const std::string& text, const AllowUserFunc& allowUserFunc, std::string& why) {
     why.clear();
     Value ignored;
     static const Lookup kNoVariables;
     static const TypeOf kNoTypes;
-    Parser p(text, kNoVariables, kNoTypes, /*syntaxOnly=*/true);
+    static const UserCall kNoUserCall;
+    Parser p(text, kNoVariables, kNoTypes, kNoUserCall, allowUserFunc, /*syntaxOnly=*/true);
     return p.Run(ignored, why);
 }
 

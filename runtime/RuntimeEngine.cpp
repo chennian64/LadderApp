@@ -3695,6 +3695,35 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
         }
         Log("段表: " + segTable);
     }
+    // 缓存已展开的用户 FUNCTION 入口，供监视/报警/Trace 表达式求值无副作用调用。
+    userFunctions_.clear();
+    for (const auto& kv : linkedPous) {
+        const std::string& pname = kv.first;
+        const StLinkedPou& lp = kv.second;
+        if (!lp.isFunction || lp.declarationOnly || lp.ops.empty() || lp.retVar.empty())
+            continue;
+        std::vector<IrOp> fnOps = lp.ops;
+        std::vector<StLinkError> fnLinkErrs;
+        if (!ExpandStCalls(fnOps, linkedPous, &fnLinkErrs)) continue;
+        // 含残留未展开调用或输出/输入输出形参的函数跳过，保持表达式求值纯只读语义。
+        if (!lp.outputs.empty() || !lp.inOuts.empty()) continue;
+        UserFuncEntry entry;
+        entry.origName = pname;
+        entry.inputs = lp.inputs;
+        entry.sharedVars = lp.sharedVars;
+        entry.retVar = lp.retVar;
+        const auto fbit = fbVarTypes_.find(pname);
+        if (fbit != fbVarTypes_.end()) {
+            const auto rtit = fbit->second.find(lp.retVar);
+            if (rtit != fbit->second.end()) entry.retType = rtit->second;
+        }
+        entry.ops = std::move(fnOps);
+        std::string upName;
+        upName.reserve(pname.size());
+        for (char c : pname) upName.push_back(static_cast<char>(std::toupper((unsigned char)c)));
+        userFunctions_[std::move(upName)] = std::move(entry);
+    }
+
     interp_.SetSegments(std::move(segments));
     BuildSchedule(segmentPous);
     // 任务表换了之后重新解析 Trace 的任务绑定（名字 -> 下标）。配置可能先于装载到达
@@ -4071,6 +4100,74 @@ bool RuntimeEngine::ReadTraceVarLocked(const std::string& name, double* out) {
     return true;
 }
 
+int RuntimeEngine::EvalUserFunctionLocked(const std::string& name,
+                                          const std::vector<expreval::Value>& args,
+                                          expreval::Value& out, std::string& why) {
+    std::string up;
+    up.reserve(name.size());
+    for (char c : name) up.push_back(static_cast<char>(std::toupper((unsigned char)c)));
+    const auto it = userFunctions_.find(up);
+    if (it == userFunctions_.end()) return 0;
+    const UserFuncEntry& fn = it->second;
+    if (args.size() != fn.inputs.size()) {
+        why = "用户函数 '" + fn.origName + "' 需要 " + std::to_string(fn.inputs.size()) +
+              " 个参数，实际给了 " + std::to_string(args.size()) + " 个";
+        return -1;
+    }
+    IrInterpreter scratch;
+    scratch.SetSegments({fn.ops});
+    // 全局/外部变量只读快照：不回写主解释器，保证表达式求值无副作用。
+    for (const std::string& sv : fn.sharedVars) {
+        IrValue val;
+        if (!TryGetValueLocked(sv, val)) continue;
+        if (val.IsReal())
+            scratch.SetReal(sv, val.AsReal());
+        else if (val.IsStr())
+            scratch.SetStr(sv, val.AsStr(), 0);
+        else
+            scratch.SetVar(sv, val.AsInt());
+    }
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& param = fn.inputs[i];
+        const expreval::Value& a = args[i];
+        if (a.kind == expreval::Kind::Real)
+            scratch.SetReal(param, a.d);
+        else if (a.kind == expreval::Kind::Str)
+            scratch.SetStr(param, a.s, 0);
+        else
+            scratch.SetVar(param, a.i);
+    }
+    const StBasicType retBasic = StClassifyBasic(fn.retType);
+    if (retBasic == StBasicType::Real || retBasic == StBasicType::Lreal)
+        scratch.SetReal(fn.retVar, 0.0);
+    else if (retBasic == StBasicType::String || retBasic == StBasicType::Wstring ||
+             retBasic == StBasicType::Lstring || retBasic == StBasicType::Char ||
+             retBasic == StBasicType::Wchar)
+        scratch.SetStr(fn.retVar, std::string(), 0);
+    else
+        scratch.SetVar(fn.retVar, 0);
+
+    scratch.RunSegmentOnce(0);
+
+    const int slot = scratch.SlotIndexOf(fn.retVar);
+    if (slot < 0 || static_cast<std::size_t>(slot) >= scratch.VarSlotCount()) {
+        out = expreval::Value::Int(0);
+        return 1;
+    }
+    const IrValue& rv = scratch.VarSlotValue(static_cast<std::size_t>(slot));
+    if (retBasic == StBasicType::Bool)
+        out = expreval::Value::Bool(rv.AsInt() != 0);
+    else if (retBasic == StBasicType::Real || retBasic == StBasicType::Lreal || rv.IsReal())
+        out = expreval::Value::Real(rv.AsReal());
+    else if (retBasic == StBasicType::String || retBasic == StBasicType::Wstring ||
+             retBasic == StBasicType::Lstring || retBasic == StBasicType::Char ||
+             retBasic == StBasicType::Wchar || rv.IsStr())
+        out = expreval::Value::Str(rv.AsStr());
+    else
+        out = expreval::Value::Int(rv.AsInt());
+    return 1;
+}
+
 bool RuntimeEngine::EvalBoolExprLocked(const std::string& expr, bool& out,
                                        std::string& why) {
     out = false;
@@ -4107,8 +4204,13 @@ bool RuntimeEngine::EvalBoolExprLocked(const std::string& expr, bool& out,
         const auto it = varTypes_.find(name);
         return it == varTypes_.end() ? std::string() : it->second;
     };
+    const auto userCall = [this](const std::string& fnName,
+                                 const std::vector<expreval::Value>& args,
+                                 expreval::Value& fnOut, std::string& fnWhy) -> int {
+        return EvalUserFunctionLocked(fnName, args, fnOut, fnWhy);
+    };
     expreval::Value v;
-    if (!expreval::Eval(expr, lookup, typeOf, v, why)) return false;
+    if (!expreval::Eval(expr, lookup, typeOf, userCall, v, why)) return false;
     // 结果必须是 BOOL：数值结果拿来当条件会引出"多少算真"的第二种口径
     //（监视表里 0/非 0，表达式里又一套），这里直接拒绝。
     if (v.kind != expreval::Kind::Bool) {
@@ -5079,9 +5181,14 @@ void RuntimeEngine::DispatchAlarmNotificationLocked(const AlarmNotificationActio
                     const auto it = varTypes_.find(nm);
                     return it == varTypes_.end() ? std::string() : it->second;
                 };
+                const auto userCall = [this](const std::string& fnName,
+                                             const std::vector<expreval::Value>& args,
+                                             expreval::Value& fnOut, std::string& fnWhy) -> int {
+                    return EvalUserFunctionLocked(fnName, args, fnOut, fnWhy);
+                };
                 expreval::Value ev;
                 std::string why;
-                if (expreval::Eval(v, lookup, typeOf, ev, why)) {
+                if (expreval::Eval(v, lookup, typeOf, userCall, ev, why)) {
                     if (ev.kind == expreval::Kind::Real)
                         interp_.SetReal(na.target, ev.d);
                     else if (ev.kind == expreval::Kind::Str)

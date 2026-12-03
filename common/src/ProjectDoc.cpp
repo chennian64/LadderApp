@@ -2612,6 +2612,7 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                     pj["backgroundImageMode"] = HmiImageModeName(
                         static_cast<HmiImageMode>(p.backgroundImageMode));
             }
+            if (!p.language.empty()) pj["language"] = p.language;
             nlohmann::json els = nlohmann::json::array();
             for (const auto& e : p.elements) {
                 nlohmann::json ej = {{"type", HmiElementTypeName(e.type)},
@@ -2689,6 +2690,8 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                                 if (col.width != 0) cj["width"] = col.width;
                                 if (col.align != 0) cj["align"] = col.align;
                                 if (col.color >= 0) cj["color"] = col.color;
+                                if (col.type == HmiAlarmColumnType::MessageN)
+                                    cj["messageIndex"] = col.messageIndex;
                                 cols.push_back(std::move(cj));
                             }
                             ej["alarmColumns"] = std::move(cols);
@@ -4597,6 +4600,7 @@ const char* HmiAlarmColumnTypeName(HmiAlarmColumnType t)
         case HmiAlarmColumnType::AckUser:           return "ackUser";
         case HmiAlarmColumnType::LatchVar1:         return "latch1";
         case HmiAlarmColumnType::LatchVar2:         return "latch2";
+        case HmiAlarmColumnType::MessageN:          return "messageN";
     }
     return "state";
 }
@@ -4620,6 +4624,7 @@ bool HmiAlarmColumnTypeFromName(const std::string& s, HmiAlarmColumnType& out)
     if (low == "ackuser")           { out = HmiAlarmColumnType::AckUser;           return true; }
     if (low == "latch1")            { out = HmiAlarmColumnType::LatchVar1;         return true; }
     if (low == "latch2")            { out = HmiAlarmColumnType::LatchVar2;         return true; }
+    if (low == "messagen" || low == "message_n") { out = HmiAlarmColumnType::MessageN; return true; }
     return false;
 }
 
@@ -5038,8 +5043,16 @@ bool ValidateVisualization(const VisualizationConfig& cfg, std::string& err)
                               " 列颜色超出 -1..3（-1 = 跟表格文字色）";
                         return false;
                     }
+                    if (col.type == HmiAlarmColumnType::MessageN &&
+                        (col.messageIndex < 1 || col.messageIndex > 32)) {
+                        err = at + "的第 " + std::to_string(c + 1) +
+                              " 列消息序号超出 1..32";
+                        return false;
+                    }
                     for (std::size_t k = 0; k < c; ++k) {
-                        if (e.alarmColumns[k].type == col.type) {
+                        if (e.alarmColumns[k].type == col.type &&
+                            (col.type != HmiAlarmColumnType::MessageN ||
+                             e.alarmColumns[k].messageIndex == col.messageIndex)) {
                             err = at + "的列「" +
                                   HmiAlarmColumnTypeName(col.type) + "」重复了";
                             return false;
@@ -6228,6 +6241,7 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                 }
                 page.backgroundImageMode = static_cast<int>(mode);
             }
+            ReadOptStr(pj, "language", page.language);
             if (pj.contains("elements")) {
                 if (!pj.at("elements").is_array()) {
                     err = p + ".elements: must be array";
@@ -6362,6 +6376,8 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
                             if (!ReadInt(c, "align", 0, col.align, colsPath, err))
                                 return false;
                             if (!ReadInt(c, "color", -1, col.color, colsPath, err))
+                                return false;
+                            if (!ReadInt(c, "messageIndex", 2, col.messageIndex, colsPath, err))
                                 return false;
                             el.alarmColumns.push_back(std::move(col));
                         }

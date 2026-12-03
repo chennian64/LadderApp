@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "ladderapp/common/ExprEval.hpp"
 #include "ladderapp/common/IoBoard.hpp"
 #include "ladderapp/iec/IlEngine.hpp"  // IlContext（SFC 的 IL 动作体与 IL POU 共用声明表）
 #include "ladderapp/common/ProjectDoc.hpp"
@@ -896,6 +897,10 @@ private:
     // BOOL 表达式求值（报警抑制与 Trace 触发共用同一套解释器与类型口径）。
     // 求不出来返回 false 并写 why；调用方决定记什么日志、按什么处理。
     bool EvalBoolExprLocked(const std::string& expr, bool& out, std::string& why);
+    // 用户 FUNCTION POU 无副作用求值（在隔离 scratch 解释器上运行已展开的 IR，供 ExprEval 回调）。
+    int EvalUserFunctionLocked(const std::string& name,
+                               const std::vector<expreval::Value>& args,
+                               expreval::Value& out, std::string& why);
     // 报警抑制表达式（Deactivation）求值：变量按 varTypes_ 的声明类型取（BOOL 不能
     // 走整数视图而丢了类型，否则 NOT 会被当成对数值取非），与监视表共用 common/ExprEval。
     // 求不出来返回 false 并只记一次诊断；调用方按"不抑制"处理。
@@ -945,6 +950,16 @@ private:
     // FB/FUNCTION POU 名 ->（声明基名 -> 类型名）：ST_CALL 展开时按实例前缀
     // 派生出 "实例_基名" 的类型（直接调用点才知道实例名，故在此单独登记）
     std::map<std::string, std::map<std::string, std::string>> fbVarTypes_;
+    struct UserFuncEntry {
+        std::string origName;
+        std::vector<std::string> inputs;
+        std::vector<std::string> sharedVars;
+        std::string retVar;
+        std::string retType;
+        std::vector<IrOp> ops;
+    };
+    // 已展开的用户 FUNCTION 表（大写名 -> 入口），供 ExprEval 在隔离解释器上无副作用求值。
+    std::map<std::string, UserFuncEntry> userFunctions_;
     std::chrono::steady_clock::time_point born_{std::chrono::steady_clock::now()};
 
     std::atomic<RunState> state_{RunState::Stopped};

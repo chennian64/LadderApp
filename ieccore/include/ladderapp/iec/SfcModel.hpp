@@ -77,6 +77,10 @@ struct SfcActionAssoc {
     // 否则写 FALSE。名字必须是已声明的**可写**变量（步状态只读，不能当指示器），
     // 编译期逐个校验；面向 HMI 的“这个动作现在生不生效”的探针。
     std::vector<std::string> indicators;
+    // 动作块独立断点（对侧 SFCInternalActionCell 断点；放末尾保持位置聚合初始化兼容）。
+    // 键名契约：`<pfx><step.id>#a<index>`（见 CollectSfcBreakpointKeys / SfcCompiler）。
+    bool breakpoint = false;
+    bool breakpointOff = false;
 };
 
 struct SfcStep;
