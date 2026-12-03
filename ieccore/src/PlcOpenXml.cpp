@@ -448,8 +448,9 @@ std::vector<std::string> ResolveOutputPins(const std::string& type,
 // has no attribute for it - write it as an extension attribute: readers that do
 // not know it will ignore it (semantics degrade to "no modifier", never worse),
 // our import side reads it back, so round trips keep the information.
-void WriteConnection(Writer& w, const FbdEdge& e) {
+void WriteConnection(Writer& w, const FbdEdge& e, const std::string& fromPinName = std::string()) {
     std::vector<std::pair<std::string, std::string>> attrs{{"refLocalId", e.from}};
+    if (!fromPinName.empty()) attrs.push_back({"formalParameter", fromPinName});
     if (!e.mod.empty()) attrs.push_back({"mod", e.mod});
     w.Leaf("connection", attrs);
 }
@@ -457,6 +458,18 @@ void WriteConnection(Writer& w, const FbdEdge& e) {
 void WriteFbdBody(Writer& w, const FbdGraph& g,
                   const std::map<std::string, FbdPouPins>& pouPins) {
     w.Open("FBD");
+    std::map<std::string, std::vector<std::string>> blockOutPins;
+    for (const auto& n : g.nodes) {
+        if (n.kind == "block")
+            blockOutPins[n.id] = ResolveOutputPins(n.blockType, pouPins);
+    }
+    auto fromPinNameOf = [&](const FbdEdge& e) -> std::string {
+        const auto it = blockOutPins.find(e.from);
+        if (it == blockOutPins.end()) return std::string();
+        if (e.fromPin >= 0 && static_cast<std::size_t>(e.fromPin) < it->second.size())
+            return it->second[static_cast<std::size_t>(e.fromPin)];
+        return std::string();
+    };
     auto pos = [&](Writer& w2, double x, double y) {
         char xs[24], ys[24];
         std::snprintf(xs, sizeof xs, "%.0f", x);
@@ -478,14 +491,17 @@ void WriteFbdBody(Writer& w, const FbdGraph& g,
                 w.Open("connectionPointIn");
                 for (const auto& e : g.edges)
                     if (e.to == n.id && e.toPin == static_cast<int>(i))
-                        WriteConnection(w, e);
+                        WriteConnection(w, e, fromPinNameOf(e));
                 w.Close();
                 w.Close();
             }
             w.Close();
             w.Open("outputVariables");
-            for (const auto& p : outPins)
-                w.Leaf("variable", {{"formalParameter", p}});
+            for (const auto& p : outPins) {
+                w.Open("variable", {{"formalParameter", p}});
+                w.Leaf("connectionPointOut", std::vector<std::pair<std::string, std::string>>{});
+                w.Close();
+            }
             w.Close();
             w.Close();
         } else if (n.kind == "var") {
@@ -503,7 +519,7 @@ void WriteFbdBody(Writer& w, const FbdGraph& g,
             w.Open("connectionPointIn");
             for (const auto& e : g.edges)
                 if (e.to == n.id)
-                    WriteConnection(w, e);
+                    WriteConnection(w, e, fromPinNameOf(e));
             w.Close();
             w.Leaf("expression", n.label);
             w.Close();
@@ -538,6 +554,10 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
         }
         return m;
     };
+    // 记录每个 block 在 XML outputVariables 里声明的输出脚顺序（用于用户 FB 等
+    // 不在内置 FbdOutputPins 表中的块反查 fromPin），以及每条边的源输出脚名。
+    std::map<std::string, std::vector<std::string>> xmlOutPinsByBlockId;
+    std::vector<std::string> edgeFromPinNames;
     for (const Node* b : fbd.Children("block")) {
         FbdNode n;
         n.id = idOf(*b);
@@ -550,7 +570,14 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
                 n.y = std::stod(p->Attr("y"));
             } catch (const std::exception&) {}
         }
-        // Input edges: connection refLocalId -> from; formalParameter -> toPin.
+        if (const Node* ovs = b->Child("outputVariables")) {
+            std::vector<std::string> opins;
+            for (const Node* v : ovs->Children("variable"))
+                opins.push_back(v->Attr("formalParameter"));
+            xmlOutPinsByBlockId[n.id] = std::move(opins);
+        }
+        // Input edges: <variable formalParameter> -> toPin;
+        // <connection refLocalId, formalParameter> -> from, fromPin.
         // Name match first (built-in pin names); when it fails, fall back to the
         // **inputVariables order** - in PLCopen the variable order is the pin
         // order, and POU-call pins are not in the built-in table; without the
@@ -559,13 +586,12 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
         if (const Node* ivs = b->Child("inputVariables")) {
             std::size_t k = 0;
             for (const Node* v : ivs->Children("variable")) {
+                const std::string inFp = v->Attr("formalParameter");
                 if (const Node* cp = v->Child("connectionPointIn"))
                     for (const Node* c : cp->Children("connection")) {
-                        const std::string fp = c->Attr("formalParameter",
-                                                       v->Attr("formalParameter"));
                         int pin = -1;
                         for (std::size_t i = 0; i < inPins.size(); ++i)
-                            if (Lower(inPins[i]) == Lower(fp)) {
+                            if (Lower(inPins[i]) == Lower(inFp)) {
                                 pin = static_cast<int>(i);
                                 break;
                             }
@@ -576,6 +602,7 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
                         e.toPin = pin;
                         e.mod = readMod(*c, "block " + n.id + " 输入连线");
                         g.edges.push_back(e);
+                        edgeFromPinNames.push_back(c->Attr("formalParameter"));
                     }
                 ++k;
             }
@@ -630,6 +657,7 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
                 e.to = n.id;
                 e.mod = readMod(*c, "outVariable " + n.id + " 输入连线");
                 g.edges.push_back(e);
+                edgeFromPinNames.push_back(c->Attr("formalParameter"));
             }
         if (n.label.empty()) {
             res.warnings.push_back("outVariable '" + n.id + "' 没有表达式，跳过");
@@ -642,6 +670,29 @@ bool ReadFbdBody(const Node& fbd, FbdGraph& g, PlcOpenResult& res) {
             } catch (const std::exception&) {}
         }
         g.nodes.push_back(std::move(n));
+    }
+    // 二遍回填每条边的 fromPin：按生产者块的内置输出脚表或 XML outputVariables 顺序匹配
+    // <connection formalParameter="..."/>，保留 TON.ET / CTU.CV / 多输出用户 FB 的真实引脚。
+    std::map<std::string, std::string> blockTypeById;
+    for (const auto& n : g.nodes)
+        if (n.kind == "block") blockTypeById[n.id] = n.blockType;
+    for (std::size_t ei = 0; ei < g.edges.size() && ei < edgeFromPinNames.size(); ++ei) {
+        const std::string& outFp = edgeFromPinNames[ei];
+        if (outFp.empty()) continue;
+        FbdEdge& e = g.edges[ei];
+        const auto btIt = blockTypeById.find(e.from);
+        if (btIt == blockTypeById.end()) continue;
+        std::vector<std::string> outPins = FbdOutputPins(btIt->second);
+        if (outPins.empty()) {
+            const auto xmlIt = xmlOutPinsByBlockId.find(e.from);
+            if (xmlIt != xmlOutPinsByBlockId.end()) outPins = xmlIt->second;
+        }
+        for (std::size_t i = 0; i < outPins.size(); ++i) {
+            if (Lower(outPins[i]) == Lower(outFp)) {
+                e.fromPin = static_cast<int>(i);
+                break;
+            }
+        }
     }
     return true;
 }

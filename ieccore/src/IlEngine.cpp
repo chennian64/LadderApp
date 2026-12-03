@@ -1431,15 +1431,12 @@ private:
             EmitAssign(dst.access.flat, dst.type, src, srcType, what, dst.line, dst.col);
             return;
         }
-        std::string v = src;
-        if (dst.type.IsStr()) {
-            const std::string t = NewTemp();
-            Emit(kStrAssign, t, v, "", IrValue(),
-                 ir::PackStrAux(dst.type.strCap, dst.type.wide));
-            v = t;
-        }
+        // 含变量下标的目标同样经 EmitAssign 走完类型检查（REAL 隐式加宽 / REAL→整型拒绝 /
+        // 字符串宽窄校验与截断 / 子界 kTrapRange 陷阱），将转换结果存入临时量后再 kElemStore。
+        const std::string t = NewTemp();
+        EmitAssign(t, dst.type, src, srcType, what, dst.line, dst.col);
         EmitElemSeq(dst.access);
-        Emit(kElemStore, v);
+        Emit(kElemStore, t);
     }
 
     // 条件类指令的"当前结果"必须是 BOOL（matiec 的 C_modifier/CN_modifier）。

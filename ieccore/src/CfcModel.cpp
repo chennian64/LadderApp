@@ -2535,6 +2535,7 @@ bool CfcFromJson(const nlohmann::json& j, CfcGraph& out, std::string& err) {
         }
     }
     if (j.contains("connections")) {
+        std::set<long> seenDest;
         for (const auto& jc : j["connections"]) {
             CfcConnection c;
             c.id = jc.value("id", -1LL);
@@ -2542,6 +2543,11 @@ bool CfcFromJson(const nlohmann::json& j, CfcGraph& out, std::string& err) {
             c.destPinId = jc.value("dst", -1LL);
             if (c.sourcePinId < 0 || c.destPinId < 0) {
                 err = "cfc.connections[]: 缺少引脚 id";
+                return false;
+            }
+            if (!seenDest.insert(c.destPinId).second) {
+                err = "cfc.connections[]: 输入引脚 " + std::to_string(c.destPinId) +
+                      " 存在多条源连线";
                 return false;
             }
             out.connections.push_back(c);

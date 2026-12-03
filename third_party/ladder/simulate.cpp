@@ -1092,9 +1092,12 @@ void Simulate::SimulateIntCode()
                     r = x * y;
                 else {
                     if(y == 0.0) {
-                        // 与运行期 OP_FDIV 同口径：IEEE 得 inf/NaN，但必须吭一声
-                        LdUtil::Error(Lang::Tr("Simulation: REAL division by zero; "
-                            "the result is inf/NaN."));
+                        // 与运行期 OP_FDIV 同口径：IEEE 得 inf/NaN，但只报一次免刷屏
+                        if(!_fDivZeroReported) {
+                            _fDivZeroReported = true;
+                            LdUtil::Error(Lang::Tr("Simulation: REAL division by zero; "
+                                "the result is inf/NaN."));
+                        }
                     }
                     r = x / y;
                 }
@@ -1642,6 +1645,7 @@ bool Simulate::ClearSimulationData(void)
     _nestingErrorReported = false;
     _modZeroReported = false;
     _divZeroReported = false;
+    _fDivZeroReported = false;
     _servoReported = false;
     _stCallReported = false;
     _execStReported = false;

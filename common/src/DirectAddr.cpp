@@ -69,11 +69,13 @@ DirectAddr ParseDirectAddr(const std::string& text) {
         ++p;
         long long bit = 0;
         if (!EatInt(text, p, &bit)) return d;
-        // 位号上界：X 形态是"该字节内的第 N 位"（0..7），其它宽度字母是"从该地址
-        // 起算的第 N 位"（B=0..7、W=0..15、D=0..31、L=0..64-1）。注意 %QX0.3 合法 ——
-        // X 的位号上界是 8 而不是 1，按宽度字母的位宽判会把最常用的写法判死。
-        int limit = 8;
-        if (d.bits > 8) limit = d.bits;
+        // 位号上界：
+        // - X 形态（bits==1）或未写宽度字母（bits==0，如 %I5.9）：按 IEC/CODESYS 习惯支持
+        //   跨字节连续位号（DirectAddr::bitByte() = byte + bit/8，下游按 bit%8 取位），
+        //   仅设防溢出上界；
+        // - B/W/D/L 形态：限定在该宽度内（B=0..7、W=0..15、D=0..31、L=0..63）。
+        constexpr int kMaxXBitNumber = 8192;
+        const int limit = (d.bits > 1) ? d.bits : kMaxXBitNumber;
         if (bit < 0 || bit >= limit) return d;
         d.bit = static_cast<int>(bit);
         d.hasBit = true;

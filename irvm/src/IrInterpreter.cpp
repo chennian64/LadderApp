@@ -513,6 +513,7 @@ void IrInterpreter::ResetOpSlotCache() {
         std::vector<IfFrame> stack;
         stack.reserve(16);
         for (int i = 0; i < n; ++i) {
+            cache[static_cast<size_t>(i)].ifDepth = static_cast<int>(stack.size());
             const int op = ops[static_cast<size_t>(i)].op;
             if (IsIfGroup(op)) {
                 stack.push_back(IfFrame{i, {}});
@@ -2400,21 +2401,27 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
 
         case ladderapp::ir::OP_JMP: {
             const int tgt = static_cast<int>(a.literal.AsInt());
-            if (tgt < 0 || tgt >= n) { pc = n; return; }
+            if (tgt < 0 || tgt >= n) { ifDepth_ = 0; pc = n; return; }
+            const int tgtDepth = segCache[static_cast<size_t>(tgt)].ifDepth;
+            if (tgtDepth < ifDepth_) ifDepth_ = tgtDepth;
             pc = tgt - 1;
             break;
         }
         case ladderapp::ir::OP_JMP_IF_BIT_CLEAR:
             if (!Bit(a.name1)) {
                 const int tgt = static_cast<int>(a.literal.AsInt());
-                if (tgt < 0 || tgt >= n) { pc = n; return; }
+                if (tgt < 0 || tgt >= n) { ifDepth_ = 0; pc = n; return; }
+                const int tgtDepth = segCache[static_cast<size_t>(tgt)].ifDepth;
+                if (tgtDepth < ifDepth_) ifDepth_ = tgtDepth;
                 pc = tgt - 1;
             }
             break;
         case ladderapp::ir::OP_JMP_IF_BIT_SET:
             if (Bit(a.name1)) {
                 const int tgt = static_cast<int>(a.literal.AsInt());
-                if (tgt < 0 || tgt >= n) { pc = n; return; }
+                if (tgt < 0 || tgt >= n) { ifDepth_ = 0; pc = n; return; }
+                const int tgtDepth = segCache[static_cast<size_t>(tgt)].ifDepth;
+                if (tgtDepth < ifDepth_) ifDepth_ = tgtDepth;
                 pc = tgt - 1;
             }
             break;

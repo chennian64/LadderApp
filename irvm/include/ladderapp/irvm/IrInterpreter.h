@@ -506,6 +506,7 @@ private:
         int s2 = -2;
         int s3 = -2;
         int jumpTarget = -1;
+        int ifDepth = 0;  // 进入该指令时词法上的 IF 嵌套深度（OP_JMP 跳转时还原 ifDepth_）
     };
     std::vector<std::vector<OpSlotCache>> opSlots_;
     bool opSlotsDirty_ = true;

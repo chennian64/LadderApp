@@ -421,6 +421,7 @@ bool RuntimeEngine::SetVirtualInputBit(int slave, std::size_t idx, bool value)
     const int target = slave < 0 ? ioPanelSlave_ : slave;
     auto it = virtCh_.find(target);
     if (it == virtCh_.end()) return false;
+    if (idx >= it->second.InputBits()) return false;
     it->second.SetInputBit(idx, value);
     return true;
 }

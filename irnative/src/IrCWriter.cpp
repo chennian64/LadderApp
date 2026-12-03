@@ -356,6 +356,7 @@ struct SegPlan {
     std::vector<int> falseTarget;  // IF: 假分支落点（-1 = 段尾）
     std::vector<char> falseEnters; // IF: 假分支是否"进体"（ifDepth++）
     std::vector<int> elseTarget;   // ELSE: 真体结束落点（-1 = 段尾）
+    std::vector<int> ifDepth;      // 每条指令进入时的词法 IF 嵌套深度（JMP 跳出 IF 体时向下夹紧）
     // 需要 C 标签的 pc：IF 假目标 / ELSE 落点 / JMP 目标。
     // 存在的理由是**桥区间会被合并**：合并后区间内部的 pc 不再单独发射
     // 标签，若某个跳转恰好指向区间内部，就会生成"goto 到未定义标签"的 C
@@ -375,6 +376,16 @@ SegPlan AnalyzeSegment(const std::vector<IrOp>& ops) {
     p.falseTarget.assign(static_cast<size_t>(n), -1);
     p.falseEnters.assign(static_cast<size_t>(n), 0);
     p.elseTarget.assign(static_cast<size_t>(n), -1);
+    p.ifDepth.assign(static_cast<size_t>(n), 0);
+    {
+        int depth = 0;
+        for (int i = 0; i < n; ++i) {
+            p.ifDepth[static_cast<size_t>(i)] = depth;
+            const int op = ops[static_cast<size_t>(i)].op;
+            if (IsIfGroup(op)) ++depth;
+            else if (op == OP_END_IF && depth > 0) --depth;
+        }
+    }
 
     for (int i = 0; i < n; ++i) {
         const int op = ops[i].op;
@@ -795,8 +806,11 @@ bool EmitSegment(Emitter& e, std::string& err) {
         case OP_JMP: {
             const int tgt = static_cast<int>(a.literal.AsInt());
             e.Label(pc);
-            if (tgt < 0 || tgt >= n) e.out << "  return LADDER_SEG_OK; /* JMP 越界 -> 段结束 */\n";
-            else {
+            if (tgt < 0 || tgt >= n) {
+                e.out << "  h->ifDepth = 0; return LADDER_SEG_OK; /* JMP 越界 -> 段结束 */\n";
+            } else {
+                const int tgtDepth = e.plan.ifDepth[static_cast<size_t>(tgt)];
+                e.out << "  if (h->ifDepth > " << tgtDepth << ") h->ifDepth = " << tgtDepth << ";\n";
                 if (tgt <= pc) {
                     const uint64_t iterSteps = static_cast<uint64_t>(pc - tgt + 1);
                     e.out << "  steps_ += " << iterSteps << "ULL;\n"
@@ -816,8 +830,11 @@ bool EmitSegment(Emitter& e, std::string& err) {
             e.out << "L" << pc << ": if (RD_I(h, " << sl(a.name1) << ") "
                  << (jumpOnSet ? "!=" : "==") << " 0) { /* " << OpShortName(op) << " "
                  << cm(a.name1) << " -> " << tgt << " */\n";
-            if (tgt < 0 || tgt >= n) e.out << "  return LADDER_SEG_OK;\n";
-            else {
+            if (tgt < 0 || tgt >= n) {
+                e.out << "  h->ifDepth = 0; return LADDER_SEG_OK;\n";
+            } else {
+                const int tgtDepth = e.plan.ifDepth[static_cast<size_t>(tgt)];
+                e.out << "  if (h->ifDepth > " << tgtDepth << ") h->ifDepth = " << tgtDepth << ";\n";
                 if (tgt <= pc) {
                     const uint64_t iterSteps = static_cast<uint64_t>(pc - tgt + 1);
                     e.out << "  steps_ += " << iterSteps << "ULL;\n"

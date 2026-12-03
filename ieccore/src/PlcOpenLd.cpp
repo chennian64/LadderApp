@@ -1329,8 +1329,13 @@ json LeafFromEl(const El& e, PlcOpenResult& res) {
                          ? n.Child("variable")->text : std::string();
         const std::string edge = CheckEdge(n, res);
         const std::string storage = CheckStorage(n, res);
-        cl["Negated"] = (n.Attr("negated") == "true" && edge.empty() &&
-                         storage.empty()) ? 1 : 0;
+        const bool wantNeg = (n.Attr("negated") == "true");
+        if (wantNeg && (!edge.empty() || !storage.empty())) {
+            res.warnings.push_back(
+                "线圈 '" + cl["Name"].get<std::string>() +
+                "' 同时带有取反与边沿/置位复位修饰，当前梯形图模型不支持组合，已忽略取反");
+        }
+        cl["Negated"] = (wantNeg && edge.empty() && storage.empty()) ? 1 : 0;
         cl["Rising"] = (edge == "rising") ? 1 : 0;
         cl["Falling"] = (edge == "falling") ? 1 : 0;
         cl["SetOnly"] = 0;

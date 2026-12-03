@@ -231,6 +231,7 @@ private:
     bool _nestingErrorReported{false};
     bool _modZeroReported{false};
     bool _divZeroReported{false};
+    bool _fDivZeroReported{false};
     bool _servoReported{false};
     bool _stCallReported{false};
     bool _execStReported{false};
