@@ -508,6 +508,46 @@ void EditorServices::NotifyBreakpointsChanged()
 {
     if(_bpChangedFn != nullptr) _bpChangedFn(_bpChangedCtx);
 }
+static EditorServices::ClipboardSyncFn _clipPushFn = nullptr;
+static EditorServices::ClipboardHasFn  _clipHasFn  = nullptr;
+static EditorServices::ClipboardPullFn _clipPullFn = nullptr;
+static void* _clipCtx = nullptr;
+void EditorServices::SetClipboardHooks(ClipboardSyncFn pushFn, ClipboardHasFn hasFn,
+                                       ClipboardPullFn pullFn, void* ctx)
+{
+    _clipPushFn = pushFn;
+    _clipHasFn  = hasFn;
+    _clipPullFn = pullFn;
+    _clipCtx    = ctx;
+}
+void EditorServices::PushClipboard(MainControl* mc)
+{
+    if(_clipPushFn != nullptr && mc != nullptr) _clipPushFn(mc, _clipCtx);
+}
+bool EditorServices::HasExternalClipboard()
+{
+    return _clipHasFn != nullptr && _clipHasFn(_clipCtx);
+}
+bool EditorServices::PullClipboard(MainControl* mc)
+{
+    return _clipPullFn != nullptr && mc != nullptr && _clipPullFn(mc, _clipCtx);
+}
+static EditorServices::ElementSymbolActionFn _elementSymbolActionFn = nullptr;
+static void* _elementSymbolActionCtx = nullptr;
+void EditorServices::SetElementSymbolActionHook(ElementSymbolActionFn fn, void* ctx)
+{
+    _elementSymbolActionFn  = fn;
+    _elementSymbolActionCtx = ctx;
+}
+bool EditorServices::HasElementSymbolActionHook()
+{
+    return _elementSymbolActionFn != nullptr;
+}
+void EditorServices::RequestElementSymbolAction(const QString& name, int action)
+{
+    if(_elementSymbolActionFn != nullptr && !name.isEmpty())
+        _elementSymbolActionFn(name.toUtf8().constData(), action, _elementSymbolActionCtx);
+}
 //-----------------------------------------------------------------------------
 // Create the top-level menu bar for the main window. Mostly static, but we
 // create the "select processor" menu from the list in mcutable.h dynamically.
@@ -943,8 +983,8 @@ void MainControl::BuildLdFbdMenu()
 
     ok(QObject::tr("Insert Network"), MNU_INSERT_RUNG_BEFORE, QKeySequence(QStringLiteral("Ctrl+I")), "m_ins_net");
     ok(QObject::tr("Insert Network Below"), MNU_INSERT_RUNG_AFTER, QKeySequence(QStringLiteral("Ctrl+T")), "m_ins_net_b");
-    // CODESYS 的 Ctrl+O 已被"打开工程"占用
-    ok(QObject::tr("Toggle Network Comment"), MNU_RUNG_TOGGLE_COMMENT, N, "m_tgl_comment");
+    // CODESYS 的 Ctrl+O 已被"打开工程"占用；改用与 ST/IL 统一的 Ctrl+/
+    ok(QObject::tr("Toggle Network Comment"), MNU_RUNG_TOGGLE_COMMENT, QKeySequence(QStringLiteral("Ctrl+/")), "m_tgl_comment");
     LdFbdMenu->addSeparator();
 
     ok(QObject::tr("Insert Box Operation"), MNU_INSERT_BOX, QKeySequence(QStringLiteral("Ctrl+B")), "m_ins_box");
@@ -975,13 +1015,13 @@ void MainControl::BuildLdFbdMenu()
 
     ok(QObject::tr("Insert Contact"), MNU_INSERT_CONTACTS, QKeySequence(QStringLiteral("Ctrl+K")), "m_contact");
     ok(QObject::tr("Insert Negated Contact"), MNU_INSERT_CONTACTS_N, QKeySequence(QStringLiteral("Ctrl+Shift+W")), "m_contact_n");
-    // CODESYS 的 Ctrl+R 已被"启动仿真"占用
-    ok(QObject::tr("Insert Parallel Contact Below"), MNU_INSERT_PARALLEL_CONTACT_DOWN, N, "m_par_below");
+    // CODESYS 的 Ctrl+R 已被"启动仿真"占用；与上方并联 Ctrl+P 成对用 Ctrl+Shift+P
+    ok(QObject::tr("Insert Parallel Contact Below"), MNU_INSERT_PARALLEL_CONTACT_DOWN, QKeySequence(QStringLiteral("Ctrl+Shift+P")), "m_par_below");
     ok(QObject::tr("Insert Parallel Contact Above"), MNU_INSERT_PARALLEL_CONTACT_UP, QKeySequence(QStringLiteral("Ctrl+P")), "m_par_above");
     LdFbdMenu->addSeparator();
 
-    // CODESYS 的 Ctrl+N 已被"新建工程"占用
-    ok(QObject::tr("Negate"), MNU_NEGATE, N, "m_contact_n");
+    // CODESYS 的 Ctrl+N 已被"新建工程"占用；改用不冲突的 Alt+N
+    ok(QObject::tr("Negate"), MNU_NEGATE, QKeySequence(QStringLiteral("Alt+N")), "m_contact_n");
     {
         QMenu* m = sub(QObject::tr("Edge Detection"), "m_osr");
         m->setToolTipsVisible(true);
@@ -1927,13 +1967,16 @@ void MainControl::ProcessRungMenu(int code, int rung)
         case MNU_COPY_RUNG:
             // 纯复制（函数入口已挡仿真态）：不置脏、不推撤销步，与 CopySelected 同口径
             _circuit->CopyRung(rung);
+            EditorServices::PushClipboard(this);
             break;
 
         case MNU_MOVE_RUNG:
             CHANGING_PROGRAM(_circuit->MoveRung(rung))
+            EditorServices::PushClipboard(this);
             break;
 
         case MNU_PASTE_RUNG:
+            EditorServices::PullClipboard(this);
             CHANGING_PROGRAM(_circuit->PasteRung(rung))
             break;
 
@@ -3057,6 +3100,16 @@ BOOL MainControl::ReplaceLeafOperand(ElemLeaf *target, const char *name, int typ
     return ok;
 }
 
+BOOL MainControl::ReplaceLeafFromMenu(ElemLeaf *target, int menuCode)
+{
+    _thisControl = this;
+    if(_circuit == nullptr || target == nullptr || IsSimulate() || IsMonitor())
+        return FALSEQ;
+    BOOL ok = FALSEQ;
+    CHANGING_PROGRAM(ok = _circuit->ReplaceLeafFromMenu(target, menuCode));
+    return ok;
+}
+
 bool MainControl::HasClipboard() const
 {
     return _circuit != nullptr && _circuit->HasClipboard();
@@ -3637,38 +3690,47 @@ cmp:
             // 否则 Ctrl+C 就置脏标并推一个空撤销步（与 CopySelected /
             // ProcessRungMenu 的 CopyRung 同口径）。
             _circuit->CopyElement();
+            EditorServices::PushClipboard(this);
             break;
 
         case MNU_MOVE_ELEMENT:
             CHANGING_PROGRAM(_circuit->MoveElement())
+            EditorServices::PushClipboard(this);
             break;
 
         case MNU_PASTE_ELEMENT:
+            EditorServices::PullClipboard(this);
             CHANGING_PROGRAM(_circuit->PasteElement())
             break;
 
         case MNU_PASTE_ABOVE:
+            EditorServices::PullClipboard(this);
             CHANGING_PROGRAM(_circuit->PasteElementAt(SELECTED_ABOVE))
             break;
 
         case MNU_PASTE_BELOW:
+            EditorServices::PullClipboard(this);
             CHANGING_PROGRAM(_circuit->PasteElementAt(SELECTED_BELOW))
             break;
 
         case MNU_PASTE_RIGHT:
+            EditorServices::PullClipboard(this);
             CHANGING_PROGRAM(_circuit->PasteElementAt(SELECTED_RIGHT))
             break;
 
         case MNU_COPY_RUNG:
             // 同上：复制网络不改程序
             _circuit->CopyRung();
+            EditorServices::PushClipboard(this);
             break;
 
         case MNU_MOVE_RUNG:
             CHANGING_PROGRAM(_circuit->MoveRung())
+            EditorServices::PushClipboard(this);
             break;
 
         case MNU_PASTE_RUNG:
+            EditorServices::PullClipboard(this);
             CHANGING_PROGRAM(_circuit->PasteRung())
             break;
 

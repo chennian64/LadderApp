@@ -34,6 +34,8 @@ struct LadderData {
 // ST_CALL 目录结构（StCallParamInfo / StCallPouInfo）已挪到 ldmicro.h：
 // 梯形图库内的对话框（输入助手、ST_CALL 配置）也要用，而 ldmicro.h 不 include 本文件。
 /// 编辑器服务入口：对话框/绘制代码通知与查询主控件状态（原全局函数收口于此）
+class MainControl;
+// 批DN：跨 POU 剪贴板同步钩子（让画布右键复制/剪切与方向性粘贴共享系统剪贴板）
 class LD_EXPORT EditorServices {
 public:
     EditorServices() = delete;
@@ -183,6 +185,20 @@ public:
     using BpChangedFn = void (*)(void* ctx);
     static void SetBreakpointChangedHook(BpChangedFn fn, void* ctx);
     static void NotifyBreakpointsChanged();
+    // ---- 批DN：跨 POU 剪贴板同步钩子（让画布右键复制/剪切与方向性粘贴共享系统剪贴板）----
+    using ClipboardSyncFn = void (*)(MainControl* mc, void* ctx);
+    using ClipboardHasFn  = bool (*)(void* ctx);
+    using ClipboardPullFn = bool (*)(MainControl* mc, void* ctx);
+    static void SetClipboardHooks(ClipboardSyncFn pushFn, ClipboardHasFn hasFn,
+                                  ClipboardPullFn pullFn, void* ctx);
+    static void PushClipboard(MainControl* mc);
+    static bool HasExternalClipboard();
+    static bool PullClipboard(MainControl* mc);
+    // ---- 批DN：LD 画布元件右键符号级操作（0=转到定义, 1=查找所有引用, 2=重命名变量, 3=添加到监视表）----
+    using ElementSymbolActionFn = void (*)(const char* name, int action, void* ctx);
+    static void SetElementSymbolActionHook(ElementSymbolActionFn fn, void* ctx);
+    static bool HasElementSymbolActionHook();
+    static void RequestElementSymbolAction(const QString& name, int action);
 };
 // 库内共用的菜单图标（MainControl::SetMenuIcon 同一条渲染管线）：
 // key 以 ':' 开头按 qrc 资源路径渲染（工具条那套单色 SVG），否则按内联
@@ -467,6 +483,8 @@ public:
     BOOL DropOperandAtCursor(const char *name, int typeHint = LD_OPER_HINT_BOOL);
     // 拖操作数到既有触点/线圈 Inside：仅替换操作数名，保留取反/边沿/置复位标志（一次撤销事务）
     BOOL ReplaceLeafOperand(ElemLeaf *target, const char *name, int typeHint = LD_OPER_HINT_BOOL);
+    // 工具箱拖同类元件到既有元件 Inside：切换类型/修饰并保留原操作数与参数（一次撤销事务）
+    BOOL ReplaceLeafFromMenu(ElemLeaf *target, int menuCode);
     void ProcessMenu(int code);
     // 网络（梯级）右键菜单：命令直接作用于点名的那个梯级，不依赖光标选中——
     // 折叠起来的梯级在显示矩阵里没有登记格，靠光标定位不到它

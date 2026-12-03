@@ -6340,8 +6340,8 @@ BOOL Circuit::LoadLeafFromBuffer(const QJsonObject& obj, void **any)
 }
 void Circuit::MoveElement()
 {
-    _selectBuffer=QJsonObject();
-    SaveElemToBuffer(_selectBuffer,SelectedWhich,Selected,0);
+    // 先调用 CopyElement（支持多选打包），再删选中集——修复多选剪切只存 1 个却全删导致数据丢失
+    CopyElement();
     DeleteSelectedFromProgram();
 }
 //-----------------------------------------------------------------------------
@@ -6832,7 +6832,48 @@ BOOL Circuit::MoveBranchWithinParallel(ElemLeaf *target, BOOL up)
 void Circuit::CopyElement()
 {
     _selectBuffer=QJsonObject();
-    SaveElemToBuffer(_selectBuffer,SelectedWhich,Selected,0);
+    if(Selected == nullptr) return;
+    if(MultiSel.empty()) {
+        SaveElemToBuffer(_selectBuffer,SelectedWhich,Selected,0);
+        return;
+    }
+    // 多选复制/剪切：按显示矩阵行优先收集主选中 ∪ MultiSel（去重），保持相对顺序
+    std::vector<std::pair<ElemLeaf *, int>> ordered;
+    std::set<ElemLeaf *> seen;
+    auto pushIfSelected = [&](ElemLeaf *leaf, int which) {
+        if(leaf == nullptr || which <= 0 || seen.count(leaf)) return;
+        if(leaf == Selected || MultiSel.find(leaf) != MultiSel.end()) {
+            seen.insert(leaf);
+            ordered.push_back(std::make_pair(leaf, which));
+        }
+    };
+    for(int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; gy++) {
+        for(int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; gx++) {
+            ElemLeaf *leaf = ConnectableLeafAt(gx, gy);
+            if(leaf != nullptr)
+                pushIfSelected(leaf, DisplayMatrixWhich[gx][gy]);
+        }
+    }
+    // 兜底：若某个多选项未登记在显示矩阵中（如折叠/越界），仍不遗漏
+    pushIfSelected(Selected, SelectedWhich);
+    for(const auto &kv : MultiSel) pushIfSelected(kv.first, kv.second);
+
+    if(ordered.size() <= 1) {
+        SaveElemToBuffer(_selectBuffer,SelectedWhich,Selected,0);
+        return;
+    }
+    QJsonArray items;
+    for(const auto &it : ordered) {
+        QJsonObject one;
+        SaveElemToBuffer(one, it.second, it.first, 0);
+        if(!one.isEmpty()) items.append(one);
+    }
+    if(items.size() <= 1) {
+        if(!items.isEmpty()) _selectBuffer = items.first().toObject();
+        return;
+    }
+    _selectBuffer["Multi"] = true;
+    _selectBuffer["Items"] = items;
 }
 //-----------------------------------------------------------------------------
 // 粘贴重名改号（#2）：被粘贴片段里的**定义型名字**——线圈、定时器/计数器、
@@ -7205,48 +7246,76 @@ void Circuit::RenameConflictingNames(int which, void *any)
 
 ElemLeaf *Circuit::PasteElement()
 {
-    void* any=nullptr;
-    LoadLeafFromBuffer(_selectBuffer,&any);
-    int watch=_selectBuffer["Type"].toInt();
-    auto em=reinterpret_cast<ElemLeaf*>(any);
-    // 注释必须独占一个梯级（这是本工程的不变量：GenerateIntermediateCode 只跳过
-    // count==1 的注释梯级，codegen 的 ELEM_COMMENT 分支也只按"整梯级跳过"处理）。
-    // 其它元件都先查 CanInsertComment/CanInsertEnd 再 AddLeaf，唯独这里直接 AddLeaf，
-    // 于是"复制注释 → 选中一个触点 → 粘贴"会造出 count>=2 的注释梯级。
-    if(watch == ELEM_COMMENT && !CanInsertComment) {
-        LdUtil::Error(Lang::Tr(
-            "Cannot paste a comment here: a comment must be the only element in "
-            "its rung. Click an empty row (---) first, or paste into a new rung."));
-        UiPort::CheckFree(any);
-        return nullptr;
+    auto pasteOne = [this](const QJsonObject &buf) -> ElemLeaf * {
+        const int watch = buf.value(QStringLiteral("Type")).toInt();
+        if(buf.isEmpty() || watch <= 0) return nullptr;
+        void* any=nullptr;
+        LoadLeafFromBuffer(buf,&any);
+        auto em=reinterpret_cast<ElemLeaf*>(any);
+        if(em == nullptr) {
+            UiPort::CheckFree(any);
+            return nullptr;
+        }
+        // 注释必须独占一个梯级（这是本工程的不变量：GenerateIntermediateCode 只跳过
+        // count==1 的注释梯级，codegen 的 ELEM_COMMENT 分支也只按"整梯级跳过"处理）。
+        // 其它元件都先查 CanInsertComment/CanInsertEnd 再 AddLeaf，唯独这里直接 AddLeaf，
+        // 于是"复制注释 → 选中一个触点 → 粘贴"会造出 count>=2 的注释梯级。
+        if(watch == ELEM_COMMENT && !CanInsertComment) {
+            LdUtil::Error(Lang::Tr(
+                "Cannot paste a comment here: a comment must be the only element in "
+                "its rung. Click an empty row (---) first, or paste into a new rung."));
+            UiPort::CheckFree(any);
+            return nullptr;
+        }
+        // 与 MoveElement（拖放路径）同款的插入闸门。此前 PasteElement 只查了
+        // CanInsertComment 就直接 AddLeaf，而 AddLeafWorker 的 SELECTED_RIGHT 分支
+        // 无条件把新元件插到 i+1 —— 于是「线圈上放光标 → 复制一个线圈 → Ctrl+V」
+        // 能造出同一梯级两个线圈，违反 WhatCanWeDoFromCursorAndTopology 里
+        // "一条梯级最多一个终结符" 的不变量（JMP/LBL/RET/RES 同理）。
+        // 拖放路径有闸门、粘贴路径没有，是上一轮补串接闸门时漏掉的一旁路。
+        if(!CanInsertOther && !CanInsertEnd) {
+            UiPort::CheckFree(any);
+            return nullptr;
+        }
+        // 终结符类要单独问 CanInsertEnd：带 ENO 的方块两个闸门都开（可串接），
+        // 但线圈之后仍只能收尾，不能再插一个线圈。
+        const bool terminal =
+            watch == ELEM_COIL || watch == ELEM_JMP || watch == ELEM_LBL ||
+            watch == ELEM_RET  || watch == ELEM_RES;
+        if(terminal && !CanInsertEnd) {
+            UiPort::CheckFree(any);
+            return nullptr;
+        }
+        // 落地前先避让重名：定义型名字与目标程序撞了就改号（见 RenameConflictingNames）
+        RenameConflictingNames(watch, em);
+        if(!AddLeaf(watch,em)) {
+            // AddLeaf 失败时不会接管 any，原先这里直接泄漏；顺手回收。
+            UiPort::CheckFree(any);
+            return nullptr;
+        }
+        return _lastAddedLeaf;
+    };
+
+    if(_selectBuffer.value(QStringLiteral("Multi")).toBool()) {
+        const QJsonArray items = _selectBuffer.value(QStringLiteral("Items")).toArray();
+        if(items.isEmpty()) return nullptr;
+        ElemLeaf *lastOk = nullptr;
+        for(int i = 0; i < items.size(); ++i) {
+            const QJsonObject one = items.at(i).toObject();
+            if(one.isEmpty()) continue;
+            if(lastOk != nullptr) {
+                Selected = lastOk;
+                SelectedWhich = WhichOfLeaf(lastOk);
+                Selected->selectedState = SELECTED_RIGHT;
+                WhatCanWeDoFromCursorAndTopology();
+            }
+            if(ElemLeaf *added = pasteOne(one))
+                lastOk = added;
+        }
+        return lastOk;
     }
-    // 与 MoveElement（拖放路径）同款的插入闸门。此前 PasteElement 只查了
-    // CanInsertComment 就直接 AddLeaf，而 AddLeafWorker 的 SELECTED_RIGHT 分支
-    // 无条件把新元件插到 i+1 —— 于是「线圈上放光标 → 复制一个线圈 → Ctrl+V」
-    // 能造出同一梯级两个线圈，违反 WhatCanWeDoFromCursorAndTopology 里
-    // "一条梯级最多一个终结符" 的不变量（JMP/LBL/RET/RES 同理）。
-    // 拖放路径有闸门、粘贴路径没有，是上一轮补串接闸门时漏掉的一旁路。
-    if(!CanInsertOther && !CanInsertEnd) {
-        UiPort::CheckFree(any);
-        return nullptr;
-    }
-    // 终结符类要单独问 CanInsertEnd：带 ENO 的方块两个闸门都开（可串接），
-    // 但线圈之后仍只能收尾，不能再插一个线圈。
-    const bool terminal =
-        watch == ELEM_COIL || watch == ELEM_JMP || watch == ELEM_LBL ||
-        watch == ELEM_RET  || watch == ELEM_RES;
-    if(terminal && !CanInsertEnd) {
-        UiPort::CheckFree(any);
-        return nullptr;
-    }
-    // 落地前先避让重名：定义型名字与目标程序撞了就改号（见 RenameConflictingNames）
-    RenameConflictingNames(watch, em);
-    if(!AddLeaf(watch,em)) {
-        // AddLeaf 失败时不会接管 any，原先这里直接泄漏；顺手回收。
-        UiPort::CheckFree(any);
-        return nullptr;
-    }
-    return _lastAddedLeaf;
+
+    return pasteOne(_selectBuffer);
 }
 
 ElemLeaf *Circuit::PasteElementAt(int spotState)
@@ -7283,6 +7352,73 @@ BOOL Circuit::SetLeafOperand(ElemLeaf *target, const char *name)
         return TRUEQ;
     }
     return FALSEQ;
+}
+
+BOOL Circuit::ReplaceLeafFromMenu(ElemLeaf *target, int menuCode)
+{
+    if(target == nullptr) return FALSEQ;
+    int tRung = -1, tParentWhich = 0, tIndex = -1, tWhich = 0;
+    void *tParent = nullptr;
+    if(!LocateLeaf(target, &tRung, &tParentWhich, &tParent, &tIndex, &tWhich))
+        return FALSEQ;
+
+    int newWhich = 0;
+    switch(menuCode) {
+        case MNU_INSERT_CONTACTS:
+        case MNU_INSERT_CONTACTS_N:
+        case MNU_INSERT_CONTACTS_R:
+        case MNU_INSERT_CONTACTS_F: newWhich = ELEM_CONTACTS; break;
+        case MNU_INSERT_COIL:
+        case MNU_INSERT_COIL_N:
+        case MNU_INSERT_COIL_S:
+        case MNU_INSERT_COIL_R:
+        case MNU_INSERT_COIL_RISING:
+        case MNU_INSERT_COIL_FALLING: newWhich = ELEM_COIL; break;
+        case MNU_INSERT_TON: newWhich = ELEM_TON; break;
+        case MNU_INSERT_TOF: newWhich = ELEM_TOF; break;
+        case MNU_INSERT_RTO: newWhich = ELEM_RTO; break;
+        case MNU_INSERT_CTU: newWhich = ELEM_CTU; break;
+        case MNU_INSERT_CTD: newWhich = ELEM_CTD; break;
+        case MNU_INSERT_CTC: newWhich = ELEM_CTC; break;
+        case MNU_INSERT_ADD: newWhich = ELEM_ADD; break;
+        case MNU_INSERT_SUB: newWhich = ELEM_SUB; break;
+        case MNU_INSERT_MUL: newWhich = ELEM_MUL; break;
+        case MNU_INSERT_DIV: newWhich = ELEM_DIV; break;
+        case MNU_INSERT_MOD: newWhich = ELEM_MOD; break;
+        case MNU_INSERT_EQU: newWhich = ELEM_EQU; break;
+        case MNU_INSERT_NEQ: newWhich = ELEM_NEQ; break;
+        case MNU_INSERT_GRT: newWhich = ELEM_GRT; break;
+        case MNU_INSERT_GEQ: newWhich = ELEM_GEQ; break;
+        case MNU_INSERT_LES: newWhich = ELEM_LES; break;
+        case MNU_INSERT_LEQ: newWhich = ELEM_LEQ; break;
+        default: return FALSEQ;
+    }
+    if(!SameReplaceFamily(newWhich, tWhich)) return FALSEQ;
+
+    ElemLeaf *leaf = AllocLeaf();
+    if(leaf == nullptr) return FALSEQ;
+    std::memcpy(leaf, target, sizeof(ElemLeaf));
+    leaf->selectedState = SELECTED_NONE;
+    if(newWhich == ELEM_CONTACTS) {
+        leaf->d.contacts.negated = (menuCode == MNU_INSERT_CONTACTS_N) ? TRUEQ : FALSEQ;
+        leaf->d.contacts.rising  = (menuCode == MNU_INSERT_CONTACTS_R) ? TRUEQ : FALSEQ;
+        leaf->d.contacts.falling = (menuCode == MNU_INSERT_CONTACTS_F) ? TRUEQ : FALSEQ;
+    } else if(newWhich == ELEM_COIL) {
+        leaf->d.coil.negated   = (menuCode == MNU_INSERT_COIL_N) ? TRUEQ : FALSEQ;
+        leaf->d.coil.setOnly   = (menuCode == MNU_INSERT_COIL_S) ? TRUEQ : FALSEQ;
+        leaf->d.coil.resetOnly = (menuCode == MNU_INSERT_COIL_R) ? TRUEQ : FALSEQ;
+        leaf->d.coil.rising    = (menuCode == MNU_INSERT_COIL_RISING) ? TRUEQ : FALSEQ;
+        leaf->d.coil.falling   = (menuCode == MNU_INSERT_COIL_FALLING) ? TRUEQ : FALSEQ;
+    } else if(ReplaceFamilyOf(newWhich) == 5) {
+        // 算术互换（如 ADD -> SUB）：非可扩展算子自动收掉多余扩展输入
+        const int cap = BoxExtraInputCap(newWhich);
+        if(leaf->d.math.extraCount > cap) leaf->d.math.extraCount = cap;
+        if(cap == 0) leaf->d.math.extraFold = 0;
+    }
+    if(!InsertLeafAsReplacementOf(target, newWhich, leaf))
+        return FALSEQ;
+    BumpEditGen();
+    return TRUEQ;
 }
 void Circuit::CopyRung(int atRung)
 {

@@ -771,6 +771,9 @@ public:
     int      m_textHoverKind{-1};
     int      m_textHoverIdx{-1};
     bool     m_textHoverSet{false};
+    // 批DN：拖放操作数命中盒体/指令引脚或实例名文本格时的高亮与落点缓存
+    bool        m_dropTextHit{false};
+    TextCellHit m_dropTextCell{};
     const TextCellHit *TextCellAt(const QPointF &p) const;
     const TextCellHit *TextCellForSel() const;        // 当前选中态对应的登记项
     bool  TextCellSame(const TextCellHit &h) const;   // 与当前选中态同单元？

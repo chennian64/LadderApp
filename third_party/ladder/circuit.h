@@ -316,6 +316,8 @@ public:
     ElemLeaf *PasteElementAt(int spotState);
     // 替换既有触点/线圈的操作数名（CODESYS 拖操作数到 Inside）：保留取反/边沿/置复位等属性。
     BOOL SetLeafOperand(ElemLeaf *target, const char *name);
+    // 工具箱拖入同类元件到既有元件 Inside 替换：切换类型/修饰并保留原操作数与参数。
+    BOOL ReplaceLeafFromMenu(ElemLeaf *target, int menuCode);
     // 拖拽移动/复制（CODESYS 式主体拖动）的落地：把选中元件搬到目标格
     // （copy=FALSEQ）或就地复制一份（copy=TRUEQ）。目标格为空白/导线格时
     // 锚到该处最近元件的插入侧，可跨梯级。整段事务由 MainControl 包在

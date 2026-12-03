@@ -1658,10 +1658,13 @@ void DrawWidget::ProbeSpot(const QPoint &contentPos, bool copy)
             ? cir->GetDisplayMatrixWhich()[agx][agy] : 0;
         const bool elemReplace = (m_moveLeaf != nullptr && m_moveWhich > 0 &&
                                   SameReplaceFamily(m_moveWhich, tgtWhich));
+        const bool toolboxReplace = (m_moveLeaf == nullptr && m_ghostMnu >= 0 &&
+                                     m_ghostWhich > 0 &&
+                                     SameReplaceFamily(m_ghostWhich, tgtWhich));
         const bool operReplace = (m_moveLeaf == nullptr && !m_ghostOperand.isEmpty() &&
                                   (tgtWhich == ELEM_CONTACTS || tgtWhich == ELEM_COIL));
         if((m_spotState == SELECTED_LEFT || m_spotState == SELECTED_RIGHT) &&
-           target != nullptr && (elemReplace || operReplace))
+           target != nullptr && (elemReplace || toolboxReplace || operReplace))
         {
             const QRectF symR = SymbolRectOf(target);
             const QRectF bodyR = symR.isNull() ? ParallelZoneRect(target) : symR;
@@ -4746,6 +4749,23 @@ void DrawWidget::dragMoveEvent(QDragMoveEvent* event)
     // 幽灵先备好：插入点探测要拿它的类型（m_ghostWhich）问闸门
     if(payload.insn) PrepareGhost(payload.code);
     else PrepareGhostOperand(payload.operand);
+    m_dropTextHit = false;
+    // 批DN：拖操作数到盒体/指令的实例名或引脚实参文本格（kind 1/2/3）→ 直接替换该格
+    if(!payload.insn && !payload.operand.isEmpty()) {
+        if(const TextCellHit *tc = TextCellAt(QPointF(p))) {
+            if(tc->box != nullptr && tc->kind >= 1 && tc->kind <= 3) {
+                m_dropTextHit = true;
+                m_dropTextCell = *tc;
+                ClearSpot();
+                m_dropCell = tc->r.toAlignedRect();
+                QWidget::repaint();
+                m_autoScrollPos = event->position().toPoint();
+                EnsureAutoScroll(true);
+                event->acceptProposedAction();
+                return;
+            }
+        }
+    }
     ProbeSpot(p);
     if(m_spotTarget != nullptr && !m_spotValid) {
         // ⛔ 落点：dropEvent 同样不落地。预览已经画了"不能"，光标别再答应。
@@ -4779,6 +4799,7 @@ void DrawWidget::dragMoveEvent(QDragMoveEvent* event)
 void DrawWidget::dragLeaveEvent(QDragLeaveEvent* event)
 {
     EnsureAutoScroll(false);
+    m_dropTextHit = false;
     if(!m_dropCell.isEmpty()) {
         m_dropCell = QRect();
         QWidget::repaint();
@@ -5041,6 +5062,18 @@ void DrawWidget::DrawDropHighlight(PainterPtr Hcr)
 //-----------------------------------------------------------------------------
 void DrawWidget::DrawInsertMarkers(PainterPtr Hcr)
 {
+    if(m_dropTextHit && !m_dropTextCell.r.isEmpty()) {
+        Hcr->save();
+        Hcr->setRenderHint(QPainter::Antialiasing, true);
+        const QColor green(76, 175, 80);
+        QColor fill = green;
+        fill.setAlpha(60);
+        Hcr->setBrush(fill);
+        Hcr->setPen(QPen(green, 1.5));
+        Hcr->drawRoundedRect(m_dropTextCell.r.adjusted(-1, -1, 1, 1), 3.0, 3.0);
+        Hcr->restore();
+        return;
+    }
     if(m_spotTarget == nullptr || m_spotState == SELECTED_NONE) return;
     const QRectF r = LeafPixelRect(m_spotTarget);
     if(r.isNull()) return;
@@ -5122,9 +5155,12 @@ void DrawWidget::DrawInsertMarkers(PainterPtr Hcr)
             ? cirM->GetDisplayMatrixWhich()[m_spotAnchorGx][m_spotAnchorGy] : 0;
         const bool elemRep = (m_moveLeaf != nullptr && m_moveWhich > 0 &&
                               SameReplaceFamily(m_moveWhich, tgtWhichM));
+        const bool toolRep = (m_moveLeaf == nullptr && m_ghostMnu >= 0 &&
+                              m_ghostWhich > 0 &&
+                              SameReplaceFamily(m_ghostWhich, tgtWhichM));
         const bool operRep = (m_moveLeaf == nullptr && !m_ghostOperand.isEmpty() &&
                               (tgtWhichM == ELEM_CONTACTS || tgtWhichM == ELEM_COIL));
-        if(elemRep || operRep) {
+        if(elemRep || toolRep || operRep) {
             const bool hitSpot = (m_spotState == SELECTED_INSIDE);
             const bool lit = hitSpot && m_spotValid;
             const QColor col = lit ? green : grey;
@@ -5736,6 +5772,7 @@ void DrawWidget::dropEvent(QDropEvent* event)
 {
     EnsureAutoScroll(false);   // 拖放结束（受理与否都停）
     auto clearDropOverlays = [&]() {
+        m_dropTextHit = false;
         m_dropCell = QRect();
         ClearGhost();
         ClearSpot();
@@ -5757,6 +5794,25 @@ void DrawWidget::dropEvent(QDropEvent* event)
         event->ignore();
         return;
     }
+    // 批DN：拖操作数落到盒体/指令的实例名或引脚实参文本格（kind 1/2/3）→ 直接写入该引脚
+    if(!payload.insn && !payload.operand.isEmpty()) {
+        const TextCellHit *tc = m_dropTextHit ? &m_dropTextCell : TextCellAt(QPointF(p));
+        if(tc != nullptr && tc->box != nullptr && tc->kind >= 1 && tc->kind <= 3) {
+            ElemLeaf *targetBox = tc->box;
+            const int kind = tc->kind;
+            const int idx = tc->idx;
+            const QString formal = tc->formal;
+            clearDropOverlays();
+            if(_control->BoxEditTextAt(targetBox, kind, idx, formal, payload.operand)) {
+                event->acceptProposedAction();
+                repaint();
+                return;
+            }
+            event->ignore();
+            return;
+        }
+    }
+    m_dropTextHit = false;
     // 插入点优先（与拖动中的 ◇▢△▽ 预览同一套）：无效落点（⛔）不落地；
     // △▽（上/下并联腿）把幽灵叶直接挂成目标的并联支路 —— 与触发落地的
     // MainControl::DropLeafAsParallel 对得上；◇▢ 与没命中元件的情形仍走光标
@@ -5797,7 +5853,12 @@ void DrawWidget::dropEvent(QDropEvent* event)
         _control->MoveCursorMouseClick(p.x(), p.y());
     }
     if(payload.insn) {
-        _control->ProcessMenu(payload.code);
+        if(m_spotTarget != nullptr && m_spotValid && m_spotState == SELECTED_INSIDE) {
+            // 批DN：工具箱拖同类元件到既有元件 Inside 替换（保留原操作数与参数）
+            _control->ReplaceLeafFromMenu(m_spotTarget, payload.code);
+        } else {
+            _control->ProcessMenu(payload.code);
+        }
     } else if(m_spotTarget != nullptr && m_spotValid &&
               m_spotState == SELECTED_INSIDE) {
         // 拖操作数到既有触点/线圈 Inside：仅替换操作数名，保留取反/边沿/置复位标志
@@ -11396,6 +11457,35 @@ bool DrawWidget::eventFilter(QObject *watched, QEvent *event)
                 CommitTextCellEdit();
                 return true;
             }
+            // 批DN：就地编辑 Tab / Shift+Tab 顺序跳转到下一个/上一个可编辑文本格
+            // （CODESYS 多引脚指令/FB 连续录入：实例名 -> 输入引脚 -> 输出引脚 -> 下一元件）
+            if(ke->key() == Qt::Key_Tab || ke->key() == Qt::Key_Backtab) {
+                const bool backward = (ke->key() == Qt::Key_Backtab) ||
+                                      ((ke->modifiers() & Qt::ShiftModifier) != 0);
+                ElemLeaf *curBox = m_textEditBox;
+                const int curKind = m_textEditKind;
+                const int curIdx  = m_textEditIdx;
+                CommitTextCellEdit();
+                // 若被符号闸门拦住（仍在编辑同一格），不跳走
+                if(textCellEditing()) return true;
+                repaint();   // 刷新 m_textCells
+                std::vector<int> editableIdx;
+                int curPos = -1;
+                for(int i = 0; i < static_cast<int>(m_textCells.size()); ++i) {
+                    const TextCellHit &h = m_textCells[i];
+                    if(h.box == nullptr || h.kind == 0) continue;   // 跳过类型名
+                    if(h.box == curBox && h.kind == curKind && h.idx == curIdx)
+                        curPos = static_cast<int>(editableIdx.size());
+                    editableIdx.push_back(i);
+                }
+                if(!editableIdx.empty() && curPos >= 0) {
+                    const int n = static_cast<int>(editableIdx.size());
+                    const int nextPos = (curPos + (backward ? -1 : 1) + n) % n;
+                    BeginTextCellEdit(m_textCells[editableIdx[nextPos]]);
+                    QWidget::repaint();
+                }
+                return true;
+            }
         }
         if(event->type() == QEvent::FocusOut) {
             // 助手弹窗把焦点拿走不算"用户离开了这一格"：那一枪由助手自己收口
@@ -11812,6 +11902,42 @@ void DrawWidget::UpdateTextCellHover(const QPoint &viewportPt)
 // 不设快捷键——顶部 Edit/LD 菜单里已有同名命令的全局快捷键，避免双触发。
 //-----------------------------------------------------------------------------
 static const int kCtxMenuEditElement = -1;
+static const int kCtxMenuSymGotoDef  = -101;
+static const int kCtxMenuSymCrossRef = -102;
+static const int kCtxMenuSymRename   = -103;
+static const int kCtxMenuSymWatch    = -104;
+
+static QString PrimarySymbolNameOf(const ElemLeaf *leaf, int which)
+{
+    if(leaf == nullptr) return QString();
+    const char *src = nullptr;
+    switch(which) {
+    case ELEM_CONTACTS: src = leaf->d.contacts.name; break;
+    case ELEM_COIL:     src = leaf->d.coil.name; break;
+    case ELEM_TON:
+    case ELEM_TOF:
+    case ELEM_RTO:      src = leaf->d.timer.name; break;
+    case ELEM_CTU:
+    case ELEM_CTD:
+    case ELEM_CTC:      src = leaf->d.counter.name; break;
+    case ELEM_RES:      src = leaf->d.reset.name; break;
+    case ELEM_RS:       src = leaf->d.rs.name; break;
+    case ELEM_ONE_SHOT_RISING:
+    case ELEM_ONE_SHOT_FALLING: src = leaf->d.oneShot.name; break;
+    case ELEM_MOVE:     src = leaf->d.move.dest; break;
+    case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV: case ELEM_MOD:
+        src = leaf->d.math.dest; break;
+    case ELEM_ST_CALL:
+        src = (leaf->d.stCall.instance[0] != '\0') ? leaf->d.stCall.instance
+                                                   : leaf->d.stCall.pou;
+        break;
+    default: break;
+    }
+    if(src == nullptr) return QString();
+    const QString s = QString::fromUtf8(src).trimmed();
+    if(s.isEmpty() || s == QLatin1String("???")) return QString();
+    return s;
+}
 
 static QAction *AddCtxAction(QMenu &menu, const QString &icon,
                              const QString &text, int code)
@@ -11951,10 +12077,11 @@ void DrawWidget::BuildElementContextMenu(ElemLeaf *leaf, int which, QMenu &menu)
     }
     menu.addSeparator();
     AddCopyMoveDelete(menu);
-    // 方向性粘贴（CODESYS PasteAbove / PasteBelow / PasteRight）
+    // 方向性粘贴（CODESYS PasteAbove / PasteBelow / PasteRight；打通跨 POU 剪贴板）
     {
         Circuit *cirP = _control != nullptr ? _control->GetCircuit() : nullptr;
-        const bool hasClip = (cirP != nullptr && cirP->HasClipboard());
+        const bool hasClip = (cirP != nullptr && cirP->HasClipboard()) ||
+                             EditorServices::HasExternalClipboard();
         QAction *pAbove = AddCtxAction(menu, QStringLiteral("m_paste"),
                                        QObject::tr("粘贴到上方 (并联)"), MNU_PASTE_ABOVE);
         QAction *pBelow = AddCtxAction(menu, QStringLiteral("m_paste"),
@@ -11964,6 +12091,21 @@ void DrawWidget::BuildElementContextMenu(ElemLeaf *leaf, int which, QMenu &menu)
         pAbove->setEnabled(hasClip);
         pBelow->setEnabled(hasClip);
         pRight->setEnabled(hasClip);
+    }
+    // 批DN：符号级导航/重构/监视快捷入口（对齐 CODESYS 右键菜单）
+    if(EditorServices::HasElementSymbolActionHook()) {
+        const QString sym = PrimarySymbolNameOf(leaf, which);
+        if(!sym.isEmpty()) {
+            menu.addSeparator();
+            AddCtxAction(menu, QStringLiteral("m_goto"),
+                         QObject::tr("转到定义 (%1)").arg(sym), kCtxMenuSymGotoDef);
+            AddCtxAction(menu, QStringLiteral("m_goto"),
+                         QObject::tr("查找所有引用 (%1)").arg(sym), kCtxMenuSymCrossRef);
+            AddCtxAction(menu, QStringLiteral("m_ed_comment"),
+                         QObject::tr("重命名变量 (%1)…").arg(sym), kCtxMenuSymRename);
+            AddCtxAction(menu, QStringLiteral("m_sim_mode"),
+                         QObject::tr("添加到监视表 (%1)").arg(sym), kCtxMenuSymWatch);
+        }
     }
     // 支路（并联腿）级结构命令：模型的选中粒度是元件，这几条以"选中元件所在的那条
     // 支路"为锚。不把"支路"做成可选中对象是刻意的——那会多出一套与元件选中并行的
@@ -12153,10 +12295,20 @@ void DrawWidget::contextMenuEvent(QContextMenuEvent *event)
                 return;
             }
             const int code = got->data().toInt();
-            if(code == kCtxMenuEditElement)
+            if(code == kCtxMenuEditElement) {
                 _control->EditSelectedElement();
-            else if(code != 0)
+            } else if(code == kCtxMenuSymGotoDef || code == kCtxMenuSymCrossRef ||
+                      code == kCtxMenuSymRename  || code == kCtxMenuSymWatch) {
+                const QString sym = PrimarySymbolNameOf(hitLeaf, hitWhich);
+                if(!sym.isEmpty()) {
+                    const int act = (code == kCtxMenuSymGotoDef)  ? 0
+                                  : (code == kCtxMenuSymCrossRef) ? 1
+                                  : (code == kCtxMenuSymRename)   ? 2 : 3;
+                    EditorServices::RequestElementSymbolAction(sym, act);
+                }
+            } else if(code != 0) {
                 _control->ProcessMenu(code);
+            }
             update();
         }
         event->accept();

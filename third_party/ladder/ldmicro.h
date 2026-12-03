@@ -606,13 +606,17 @@ constexpr int SELECTED_LEFT = 4;
 // family, not about whether the downstream can be wired).
 constexpr int SELECTED_INSIDE = 5;
 
-// Replacement family for the Pos.Inside drop. This round only contacts over
-// contacts are enabled -- coils (and boxes) would need their own pin/state
-// machinery, so extend the switch when that round comes. 0 = no family.
+// Replacement family for the Pos.Inside drop (element drag or toolbox drag).
+// 0 = no family. Same family swaps type/modifiers in-place while preserving operands.
 static inline int ReplaceFamilyOf(int which)
 {
     switch(which) {
         case ELEM_CONTACTS: return 1;
+        case ELEM_COIL: return 2;
+        case ELEM_TON: case ELEM_TOF: case ELEM_RTO: return 3;
+        case ELEM_CTU: case ELEM_CTD: case ELEM_CTC: return 4;
+        case ELEM_ADD: case ELEM_SUB: case ELEM_MUL: case ELEM_DIV: case ELEM_MOD: return 5;
+        case ELEM_EQU: case ELEM_NEQ: case ELEM_GRT: case ELEM_GEQ: case ELEM_LES: case ELEM_LEQ: return 6;
         default: return 0;
     }
 }
