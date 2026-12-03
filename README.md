@@ -1,5 +1,7 @@
 # LadderApp
 
+[English](README_EN.md) | 简体中文
+
 IEC 61131-3 软 PLC 开发环境与运行时套件，包含图形化与文本编程 IDE（`ladderEditor`）、虚拟/实时软 PLC 运行时（`ladderRuntime`）、命令行与 MCP 工具（`ladderCli` / `ladderMcp`）、EtherCAT 虚拟从站模拟器（`ethercatSim`），以及面向外部宿主应用的纯 C ABI SDK（`sdk/`）。
 
 ## 核心模块结构

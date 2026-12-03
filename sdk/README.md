@@ -1,5 +1,7 @@
 # LadderApp Soft-PLC C SDK & Host Bindings
 
+[English](README_EN.md) | 简体中文
+
 本目录将软 PLC 层的 **Runtime**、**LA1 远程客户端** 与 **UI 编辑器/监控面板** 抽离为纯 C ABI 接口，支持 **C# (.NET)**、**Qt6**、**MFC / Win32** 等外部宿主应用调用。
 
 ## 模块与产物清单
