@@ -156,3 +156,7 @@ basic_instr_gui_result.txt
 # 嵌入式 AI 助手前端 sourcemap 与构建日志（避免仓体膨胀）
 third_party/mvaichat/**/*.js.map
 third_party/mvaichat/**/md_build_log.txt
+# 本地 AI 工作区/计划目录（不纳入版本控制）
+/.workbuddy/
+/.workbuddy-ai/
+/.zcode/
