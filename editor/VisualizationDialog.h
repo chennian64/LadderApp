@@ -50,6 +50,7 @@ class DeviceManager;
 struct HmiAlarmItem {
     QString name;
     QString message;
+    QStringList messages; // 全部消息（主消息 + 附加消息，与 GetAlarms 的 messages 数组同序）
     QString className;
     QString group;
     QString wallClock;    // history: event time
@@ -420,6 +421,8 @@ private:
     QComboBox* m_zoomCombo{nullptr};
     QComboBox* m_pageBgImage{nullptr};
     QComboBox* m_pageBgImageMode{nullptr};
+    QComboBox* m_pageLanguage{nullptr};
+    QStringList m_alarmLanguages;
     QCheckBox* m_live{nullptr};
     QComboBox* m_type{nullptr};
     QFormLayout* m_form{nullptr};

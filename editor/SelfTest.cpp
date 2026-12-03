@@ -8804,6 +8804,121 @@ int RunSelfTest(const QString& samplePath)
             std::fprintf(stderr, "selftest: 批DJ IL 编辑器 CODESYS NWL 命令 OK\n");
     }
 
+    // 批 DL：报警类模板向导、报警差异树与工程级比较扩面、可视化第n条消息列/页面语言、Trace .trace 归档
+    {
+        const int before = failures;
+
+        // 1. 报警类模板向导
+        {
+            const auto tpls = AlarmConfigDialog::BuiltinClassTemplates();
+            if (tpls.size() < 4) fail("批DL: 报警类内置模板不足 4 项");
+            ladderapp::ProjectDoc doc;
+            AlarmConfigDialog dlg(doc);
+            ladderapp::AlarmConfig emitted;
+            QObject::connect(&dlg, &AlarmConfigDialog::alarmsChanged,
+                             [&](const ladderapp::AlarmConfig& cfg) { emitted = cfg; });
+            if (!dlg.AddClassFromTemplate(QStringLiteral("SafetyStop"), tpls[0]))
+                fail("批DL: AddClassFromTemplate 新建模板类失败");
+            if (dlg.AddClassFromTemplate(QStringLiteral("SafetyStop"), tpls[0]))
+                fail("批DL: AddClassFromTemplate 未拒绝重复类名");
+            bool found = false;
+            for (const auto& c : emitted.classes) {
+                if (c.name == "SafetyStop" && c.priority == tpls[0].priority) found = true;
+            }
+            if (!found) fail("批DL: 模板实例化后的报警类未通过 alarmsChanged 发出");
+        }
+
+        // 2. 报警配置差异树 + 工程级比较扩面
+        {
+            ladderapp::ProjectDoc l, r;
+            ladderapp::AlarmClassDef c1;
+            c1.name = "Err";
+            c1.priority = 10;
+            l.alarms.classes.push_back(c1);
+            ladderapp::AlarmClassDef c2 = c1;
+            c2.priority = 20;
+            r.alarms.classes.push_back(c2);
+            ladderapp::TaskConfig tk;
+            tk.name = "MainTask";
+            tk.intervalUs = 10000;
+            r.tasks.push_back(tk);
+            const auto lEnt = projectdiff::EntriesOf(l, false, false);
+            const auto rEnt = projectdiff::EntriesOf(r, false, false);
+            const diffcore::Result top = projectdiff::Compare(l, r, false, false);
+            bool sawAlarmCls = false, sawTask = false;
+            for (const auto& row : top.rows) {
+                const std::string lk = (row.left >= 0 && row.left < (int)lEnt.size()) ? lEnt[row.left].name : "";
+                const std::string rk = (row.right >= 0 && row.right < (int)rEnt.size()) ? rEnt[row.right].name : "";
+                if (lk == "[AlarmClass] Err" || rk == "[AlarmClass] Err")
+                    sawAlarmCls = true;
+                if (rk == "[Task] MainTask")
+                    sawTask = true;
+            }
+            if (!sawAlarmCls || !sawTask || top.changes < 1 || top.additions < 1)
+                fail("批DL: 工程级比较未覆盖报警类与任务对象");
+        }
+
+        // 3. 可视化第 n 条消息列 + 页面级语言 JSON 往返
+        {
+            ladderapp::ProjectDoc doc;
+            ladderapp::HmiPage pg;
+            pg.name = "AlarmView";
+            pg.language = "en";
+            ladderapp::HmiElement tbl;
+            tbl.type = ladderapp::HmiElementType::AlarmTable;
+            tbl.x = 10; tbl.y = 10; tbl.w = 400; tbl.h = 200;
+            ladderapp::HmiAlarmColumn col1;
+            col1.type = ladderapp::HmiAlarmColumnType::Message;
+            ladderapp::HmiAlarmColumn col2;
+            col2.type = ladderapp::HmiAlarmColumnType::MessageN;
+            col2.messageIndex = 3;
+            tbl.alarmColumns = {col1, col2};
+            pg.elements.push_back(tbl);
+            doc.visualizations.pages.push_back(pg);
+            std::string json = doc.SaveToString();
+            ladderapp::ProjectDoc loaded;
+            std::string err;
+            if (!ladderapp::ProjectDoc::LoadFromString(json, loaded, err))
+                fail("批DL: 含 MessageN 与页面语言的可视化工程反序列化失败");
+            else if (loaded.visualizations.pages.empty() ||
+                     loaded.visualizations.pages[0].language != "en" ||
+                     loaded.visualizations.pages[0].elements.empty() ||
+                     loaded.visualizations.pages[0].elements[0].alarmColumns.size() != 2 ||
+                     loaded.visualizations.pages[0].elements[0].alarmColumns[1].type !=
+                         ladderapp::HmiAlarmColumnType::MessageN ||
+                     loaded.visualizations.pages[0].elements[0].alarmColumns[1].messageIndex != 3)
+                fail("批DL: MessageN 列或页面语言往返数据不一致");
+        }
+
+        // 4. Trace .trace 归档往返
+        {
+            QJsonObject snap;
+            QJsonObject cfg;
+            cfg[QStringLiteral("vars")] = QJsonArray{QStringLiteral("x")};
+            cfg[QStringLiteral("capacity")] = 100;
+            snap[QStringLiteral("config")] = cfg;
+            snap[QStringLiteral("triggered")] = true;
+            snap[QStringLiteral("triggerCycle")] = 5;
+            QJsonObject pt;
+            pt[QStringLiteral("cycle")] = 5;
+            pt[QStringLiteral("uptimeUs")] = 5000;
+            pt[QStringLiteral("values")] = QJsonArray{42.5};
+            snap[QStringLiteral("points")] = QJsonArray{pt};
+            const QByteArray raw = TraceArchiveToJson(snap, QStringLiteral("MainTrace"));
+            QJsonObject outSnap;
+            QString outName, why;
+            if (!TraceArchiveFromJson(raw, outSnap, outName, why) ||
+                outName != QLatin1String("MainTrace") ||
+                outSnap.value(QStringLiteral("points")).toArray().size() != 1)
+                fail("批DL: Trace .trace 归档往返失败");
+            if (TraceArchiveFromJson(QByteArray("{\"format\":\"wrong\"}"), outSnap, outName, why))
+                fail("批DL: Trace .trace 归档未拒绝非法格式");
+        }
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DL 剩余开口收口回归 OK\n");
+    }
+
     if (failures == 0) {
         std::fprintf(stdout, "SELFTEST OK\n");
         std::fflush(stdout);

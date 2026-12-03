@@ -163,6 +163,10 @@ public:
     void setBreakpoint(bool on, bool off);
     bool hasBreakpoint() const { return m_breakpoint; }
     bool breakpointOff() const { return m_breakpointOff; }
+    // 动作块独立断点：按局部坐标命中的动作块下标（未命中 = -1），及三态切换/清除。
+    int actionIndexAt(const QPointF& localPos) const;
+    bool toggleActionBreakpoint(int idx);
+    bool clearActionBreakpoints();
     // 在线"置步/复位步"：该步的编译产物状态槽被强制表压住 -> 红底反白 "F" 角标
     // （与 FBD 画布 / LD 的 DrawForceBadge 同色同形）。纯显示，不改任何执行结果。
     void setForced(bool on) { if (m_forced == on) return; m_forced = on; update(); }
@@ -618,6 +622,7 @@ public:
 
 signals:
     void chartChanged();      // 内容变化（编辑/拖动结束）：压撤销快照 + 刷脏标记
+    void breakpointsChanged();
     void liveMacroViewRequested(const QString& stepName, const ladderapp::SfcChart& subchart,
                                 const QString& macroSuffix);
     void geometryChanged();   // 纯几何刷新（拖动中的逐像素）：只重画连线，不压快照

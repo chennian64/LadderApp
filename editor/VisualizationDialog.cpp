@@ -238,6 +238,9 @@ int CompareAlarmKey(const HmiAlarmItem& a, const HmiAlarmItem& b,
         case ladderapp::HmiAlarmColumnType::LatchVar2:
             return textCmp(a.latchValues.size() > 1 ? a.latchValues[1] : QString(),
                            b.latchValues.size() > 1 ? b.latchValues[1] : QString());
+        case ladderapp::HmiAlarmColumnType::MessageN:
+            return textCmp(a.messages.size() > 1 ? a.messages[1] : QString(),
+                           b.messages.size() > 1 ? b.messages[1] : QString());
     }
     return 0;
 }
@@ -264,6 +267,7 @@ QString AlarmColumnHeader(const ladderapp::HmiAlarmColumn& c)
         case HmiAlarmColumnType::AckUser:           return HmiCanvas::tr("确认用户");
         case HmiAlarmColumnType::LatchVar1:         return HmiCanvas::tr("锁存 1");
         case HmiAlarmColumnType::LatchVar2:         return HmiCanvas::tr("锁存 2");
+        case HmiAlarmColumnType::MessageN:          return HmiCanvas::tr("消息 %1").arg(c.messageIndex);
     }
     return QString();
 }
@@ -289,6 +293,7 @@ double AlarmColumnWeight(ladderapp::HmiAlarmColumnType t)
         case HmiAlarmColumnType::AckUser:           return 1.0;
         case HmiAlarmColumnType::LatchVar1:         return 1.0;
         case HmiAlarmColumnType::LatchVar2:         return 1.0;
+        case HmiAlarmColumnType::MessageN:          return 1.8;
     }
     return 1.0;
 }
@@ -344,6 +349,12 @@ QString AlarmCellText(const HmiAlarmItem& a, const ladderapp::HmiAlarmColumn& co
             return a.latchValues.size() > 0 ? a.latchValues[0] : QStringLiteral("—");
         case HmiAlarmColumnType::LatchVar2:
             return a.latchValues.size() > 1 ? a.latchValues[1] : QStringLiteral("—");
+        case HmiAlarmColumnType::MessageN: {
+            const int idx = col.messageIndex - 1;
+            if (idx >= 0 && idx < a.messages.size()) return a.messages[idx];
+            if (col.messageIndex == 1) return AlarmBodyText(a);
+            return QString();
+        }
     }
     return QString();
 }
@@ -369,6 +380,7 @@ QString AlarmColumnTypeLabel(ladderapp::HmiAlarmColumnType t)
         case HmiAlarmColumnType::AckUser:           return HmiCanvas::tr("确认用户");
         case HmiAlarmColumnType::LatchVar1:         return HmiCanvas::tr("锁存变量 1");
         case HmiAlarmColumnType::LatchVar2:         return HmiCanvas::tr("锁存变量 2");
+        case HmiAlarmColumnType::MessageN:          return HmiCanvas::tr("第 n 条消息");
     }
     return QString();
 }
@@ -565,6 +577,9 @@ bool ParseHmiAlarmData(const QJsonObject& reply, std::vector<HmiAlarmItem>& live
             HmiAlarmItem it;
             it.name = o.value(QStringLiteral("name")).toString();
             it.message = o.value(QStringLiteral("message")).toString();
+            const QJsonArray msgs = o.value(QStringLiteral("messages")).toArray();
+            for (const QJsonValue& mv : msgs) it.messages << mv.toString();
+            if (it.messages.isEmpty() && !it.message.isEmpty()) it.messages << it.message;
             it.className = o.value(QStringLiteral("class")).toString();
             it.group = o.value(QStringLiteral("group")).toString();
             it.priority = o.value(QStringLiteral("priority")).toInt(100);
@@ -808,7 +823,7 @@ bool ResolveAlarmSort(const HmiElement& element, const QHash<QString, double>& v
     const QString colVar = QString::fromStdString(element.alarmSortColumnVar);
     if (missing.contains(colVar) || !values.contains(colVar)) return false;
     const long long raw = std::llround(values.value(colVar));
-    if (raw < 0 || raw > static_cast<long long>(ladderapp::HmiAlarmColumnType::LatchVar2))
+    if (raw < 0 || raw > static_cast<long long>(ladderapp::HmiAlarmColumnType::MessageN))
         return false;
     column = static_cast<ladderapp::HmiAlarmColumnType>(raw);
     ascending = true;   // 方向变量没配/读不到 = 升序（对侧 TRUE 升序、FALSE 降序）
@@ -3100,6 +3115,15 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_pageBgImageMode->addItem(tr("平铺"), 2);
     m_pageBgImageMode->addItem(tr("等比适应"), 3);
     pageImgRow->addWidget(m_pageBgImageMode);
+    pageImgRow->addSpacing(12);
+    pageImgRow->addWidget(new QLabel(tr("页面语言："), this));
+    m_pageLanguage = new QComboBox(this);
+    m_pageLanguage->setObjectName(QStringLiteral("visuPageLanguage"));
+    m_pageLanguage->setEditable(true);
+    m_pageLanguage->setMinimumWidth(110);
+    m_pageLanguage->setToolTip(
+        tr("页面级语言代码（空/缺省 = 文本列表缺省列；非空时报警表/横幅按该语言拉取译文）。"));
+    pageImgRow->addWidget(m_pageLanguage);
     pageImgRow->addStretch(1);
     left->addLayout(pageImgRow);
 
@@ -3495,17 +3519,18 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     m_trendVars->setToolTip(tr("多曲线趋势：逗号分隔附加变量名（主曲线仍用上方绑定变量）。"));
     m_alarmColumnsBox = new QGroupBox(tr("列（顺序 = 显示顺序）"), box);
     auto* colBox = new QVBoxLayout(m_alarmColumnsBox);
-    m_alarmColumns = new QTableWidget(0, 5, m_alarmColumnsBox);
+    m_alarmColumns = new QTableWidget(0, 6, m_alarmColumnsBox);
     m_alarmColumns->setObjectName(QStringLiteral("visuAlarmColumns"));
     m_alarmColumns->setHorizontalHeaderLabels({tr("类型"), tr("标题"), tr("宽"), tr("对齐"),
-                                               tr("颜色")});
+                                               tr("颜色"), tr("消息#")});
     m_alarmColumns->verticalHeader()->setVisible(false);
     m_alarmColumns->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    m_alarmColumns->setColumnWidth(0, 90);
-    m_alarmColumns->setColumnWidth(1, 62);
+    m_alarmColumns->setColumnWidth(0, 96);
+    m_alarmColumns->setColumnWidth(1, 58);
     m_alarmColumns->setColumnWidth(2, 46);
-    m_alarmColumns->setColumnWidth(3, 58);
-    m_alarmColumns->setColumnWidth(4, 62);
+    m_alarmColumns->setColumnWidth(3, 52);
+    m_alarmColumns->setColumnWidth(4, 56);
+    m_alarmColumns->setColumnWidth(5, 48);
     m_alarmColumns->horizontalHeader()->setStretchLastSection(true);
     m_alarmColumns->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_alarmColumns->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -3737,6 +3762,11 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
             [this](int) {
                 if (!m_loading) applyPageProperties();
             });
+    connect(m_pageLanguage, &QComboBox::currentTextChanged, this, [this](const QString&) {
+        if (m_loading) return;
+        applyPageProperties();
+        if (m_live != nullptr && m_live->isChecked()) pollAlarms();
+    });
     connect(m_pages, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int index) {
                 if (m_loading) return;
@@ -3962,8 +3992,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
     connect(colAdd, &QPushButton::clicked, this, [this] {
         if (m_alarmColumns == nullptr) return;
         auto cols = columnRows();
-        if (cols.size() >= 16) {
-            setStatus(tr("列最多 16 个（每种列类型一个）"), true);
+        if (cols.size() >= 32) {
+            setStatus(tr("列最多 32 个"), true);
             return;
         }
         int pick = -1;
@@ -3972,12 +4002,26 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
             for (const auto& c : cols) used = used || int(c.type) == t;
             if (!used) pick = t;
         }
-        if (pick < 0) {
-            setStatus(tr("每种列类型只能出现一次"), true);
-            return;
-        }
         ladderapp::HmiAlarmColumn col;
-        col.type = static_cast<ladderapp::HmiAlarmColumnType>(pick);
+        if (pick >= 0) {
+            col.type = static_cast<ladderapp::HmiAlarmColumnType>(pick);
+        } else {
+            // 16 种标准列已齐时继续追加「第 n 条消息」列，自动挑下一个未用消息序号（1..32）
+            col.type = ladderapp::HmiAlarmColumnType::MessageN;
+            int msgIdx = 2;
+            for (int k = 1; k <= 32; ++k) {
+                bool used = false;
+                for (const auto& c : cols) {
+                    if (c.type == ladderapp::HmiAlarmColumnType::MessageN && c.messageIndex == k)
+                        used = true;
+                }
+                if (!used) {
+                    msgIdx = k;
+                    break;
+                }
+            }
+            col.messageIndex = msgIdx;
+        }
         cols.push_back(col);
         m_columnsExplicit = true;
         setColumnRows(cols);
@@ -4063,6 +4107,19 @@ void VisualizationDialog::rebuild(const ladderapp::ProjectDoc& doc)
         const QString n = QString::fromStdString(name);
         if (!m_candidates.contains(n)) m_candidates << n;
     }
+    // 收集工程报警文本列表里的全部语言码，供页面语言下拉选择。
+    m_alarmLanguages.clear();
+    auto collectLangs = [this](const ladderapp::AlarmTextList& tl) {
+        auto addLang = [this](const std::string& s) {
+            const QString q = QString::fromStdString(s).trimmed();
+            if (!q.isEmpty() && !m_alarmLanguages.contains(q, Qt::CaseInsensitive))
+                m_alarmLanguages << q;
+        };
+        addLang(tl.defaultLanguage);
+        for (const auto& l : tl.languages) addLang(l);
+    };
+    for (const auto& g : doc.alarms.groups) collectLangs(g.textList);
+    for (const auto& o : doc.alarms.textLists) collectLangs(o.list);
     m_cfg = doc.visualizations;
     if (m_cfg.pages.empty()) m_cfg.pages.push_back(HmiPage{});  // blank page in memory only
     if (m_page < 0 || m_page >= static_cast<int>(m_cfg.pages.size())) m_page = 0;
@@ -4148,6 +4205,19 @@ void VisualizationDialog::refreshPages(int select)
     m_pageBgImage->setCurrentIndex(bgImageIndex < 0 ? 0 : bgImageIndex);
     const int bgModeIndex = m_pageBgImageMode->findData(Page().backgroundImageMode);
     m_pageBgImageMode->setCurrentIndex(bgModeIndex < 0 ? 0 : bgModeIndex);
+    if (m_pageLanguage != nullptr) {
+        m_pageLanguage->clear();
+        m_pageLanguage->addItem(tr("（缺省）"), QString());
+        for (const QString& lang : m_alarmLanguages) m_pageLanguage->addItem(lang, lang);
+        const QString curLang = QString::fromStdString(Page().language).trimmed();
+        if (curLang.isEmpty()) {
+            m_pageLanguage->setCurrentIndex(0);
+        } else {
+            const int lidx = m_pageLanguage->findData(curLang, Qt::MatchFixedString);
+            if (lidx >= 0) m_pageLanguage->setCurrentIndex(lidx);
+            else m_pageLanguage->setCurrentText(curLang);
+        }
+    }
     m_loading = false;
     m_canvas->setImages(m_cfg.images);
     m_canvas->setPage(Page());
@@ -4169,6 +4239,11 @@ void VisualizationDialog::applyPageProperties()
     page.gridSize = m_pageGridSize->value();
     page.backgroundImage = m_pageBgImage->currentData().toString().toStdString();
     page.backgroundImageMode = m_pageBgImageMode->currentData().toInt();
+    if (m_pageLanguage != nullptr) {
+        const QString txt = m_pageLanguage->currentText().trimmed();
+        if (txt.isEmpty() || txt == tr("（缺省）")) page.language.clear();
+        else page.language = txt.toStdString();
+    }
     m_canvas->setPage(page);
     m_canvas->setSelected(m_selected);
     updatePageHint();
@@ -4875,7 +4950,7 @@ void VisualizationDialog::appendColumnRow(const ladderapp::HmiAlarmColumn& colum
     const int row = m_alarmColumns->rowCount();
     m_alarmColumns->insertRow(row);
     auto* type = new QComboBox(m_alarmColumns);
-    for (int t = 0; t <= int(ladderapp::HmiAlarmColumnType::LatchVar2); ++t) {
+    for (int t = 0; t <= int(ladderapp::HmiAlarmColumnType::MessageN); ++t) {
         const auto ct = static_cast<ladderapp::HmiAlarmColumnType>(t);
         type->addItem(AlarmColumnTypeLabel(ct), t);
     }
@@ -4900,6 +4975,11 @@ void VisualizationDialog::appendColumnRow(const ladderapp::HmiAlarmColumn& colum
     color->addItem(tr("蓝"), 2);
     color->addItem(tr("灰"), 3);
     color->setCurrentIndex(std::max(0, color->findData(column.color)));
+    auto* msgIdx = new QSpinBox(m_alarmColumns);
+    msgIdx->setRange(1, 32);
+    msgIdx->setValue(std::clamp(column.messageIndex, 1, 32));
+    msgIdx->setEnabled(column.type == ladderapp::HmiAlarmColumnType::MessageN);
+    msgIdx->setToolTip(tr("仅「第 n 条消息」列有效（1 = 主消息，2 = 第 2 条消息，…）"));
     // 先填值再连信号：填值不该被当成用户编辑（否则建表就触发一次写回）。
     const auto edited = [this] {
         if (m_loading) return;
@@ -4907,7 +4987,13 @@ void VisualizationDialog::appendColumnRow(const ladderapp::HmiAlarmColumn& colum
         applyProperties();
     };
     connect(type, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [edited](int) { edited(); });
+            [edited, type, msgIdx](int) {
+                const bool isMsgN =
+                    static_cast<ladderapp::HmiAlarmColumnType>(type->currentData().toInt()) ==
+                    ladderapp::HmiAlarmColumnType::MessageN;
+                msgIdx->setEnabled(isMsgN);
+                edited();
+            });
     connect(header, &QLineEdit::textChanged, this, [edited](const QString&) { edited(); });
     connect(width, QOverload<int>::of(&QSpinBox::valueChanged), this,
             [edited](int) { edited(); });
@@ -4915,11 +5001,14 @@ void VisualizationDialog::appendColumnRow(const ladderapp::HmiAlarmColumn& colum
             [edited](int) { edited(); });
     connect(color, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [edited](int) { edited(); });
+    connect(msgIdx, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [edited](int) { edited(); });
     m_alarmColumns->setCellWidget(row, 0, type);
     m_alarmColumns->setCellWidget(row, 1, header);
     m_alarmColumns->setCellWidget(row, 2, width);
     m_alarmColumns->setCellWidget(row, 3, align);
     m_alarmColumns->setCellWidget(row, 4, color);
+    m_alarmColumns->setCellWidget(row, 5, msgIdx);
 }
 
 void VisualizationDialog::setColumnRows(
@@ -4947,6 +5036,8 @@ std::vector<ladderapp::HmiAlarmColumn> VisualizationDialog::columnRows() const
             c.align = align->currentData().toInt();
         if (auto* color = qobject_cast<QComboBox*>(m_alarmColumns->cellWidget(r, 4)))
             c.color = color->currentData().toInt();
+        if (auto* msgIdx = qobject_cast<QSpinBox*>(m_alarmColumns->cellWidget(r, 5)))
+            c.messageIndex = msgIdx->value();
         cols.push_back(std::move(c));
     }
     return cols;
@@ -5717,7 +5808,7 @@ void VisualizationDialog::pollAlarms()
     m_alarmsBusy = true;
     QPointer<VisualizationDialog> self(this);
     m_device->RequestAlarms(
-        200, QString(),
+        200, QString::fromStdString(Page().language),
         [self](bool ok, const QJsonObject& reply, const QString& why) {
             if (self == nullptr) return;
             self->m_alarmsBusy = false;

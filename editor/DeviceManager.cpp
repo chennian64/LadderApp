@@ -620,7 +620,8 @@ void DeviceManager::pollState()
         refreshDiag();
     // Trace 同一条纪律：只在这一页可见时轮询。它一秒要拉整段采样点（可能上千点），
     // 没人看的时候白占链路还白拼 JSON。
-    if (m_traceNavRow >= 0 && m_nav != nullptr && m_nav->currentRow() == m_traceNavRow)
+    if (!m_traceArchiveMode && m_traceNavRow >= 0 && m_nav != nullptr &&
+        m_nav->currentRow() == m_traceNavRow)
         refreshTrace();
     // 报警同一档：报警状态就在每拍变，停在那一页的人应当看到它涨
     if (m_alarmNavRow >= 0 && m_nav != nullptr && m_nav->currentRow() == m_alarmNavRow)
@@ -3226,14 +3227,21 @@ QWidget* DeviceManager::buildTracePage()
     clearBtn->setObjectName(QStringLiteral("traceClear"));
     auto* csvBtn = new QPushButton(tr("导出 CSV…"), g);
     csvBtn->setObjectName(QStringLiteral("traceCsv"));
-    // Apply stays enabled while disconnected: it writes the project object, and the
-    // config is pushed automatically on the next connection.
+    auto* saveArcBtn = new QPushButton(tr("保存 .trace…"), g);
+    saveArcBtn->setObjectName(QStringLiteral("traceSaveArchive"));
+    saveArcBtn->setToolTip(tr("将当前 Trace 配置、触发信息与采样点保存为 .trace 归档文件"));
+    auto* loadArcBtn = new QPushButton(tr("加载 .trace…"), g);
+    loadArcBtn->setObjectName(QStringLiteral("traceLoadArchive"));
+    loadArcBtn->setToolTip(tr("从 .trace 归档文件加载历史 Trace 曲线进行离线测量与回放"));
+    // Apply / 归档保存加载在离线时也可使用；开始/停止/清空/在线CSV导出需连接设备。
     for (auto* b : {startBtn, stopBtn, clearBtn, csvBtn}) registerOp(b);
     row4->addWidget(applyBtn);
     row4->addWidget(startBtn);
     row4->addWidget(stopBtn);
     row4->addWidget(clearBtn);
     row4->addWidget(csvBtn);
+    row4->addWidget(saveArcBtn);
+    row4->addWidget(loadArcBtn);
     row4->addStretch();
     gl->addLayout(row4);
 
@@ -3366,6 +3374,8 @@ QWidget* DeviceManager::buildTracePage()
     connect(clearBtn, &QPushButton::clicked, this,
             [this] { sendTraceAction(QStringLiteral("clear")); });
     connect(csvBtn, &QPushButton::clicked, this, [this] { exportTraceCsv(); });
+    connect(saveArcBtn, &QPushButton::clicked, this, [this] { saveTraceArchive(); });
+    connect(loadArcBtn, &QPushButton::clicked, this, [this] { loadTraceArchive(); });
 
     auto* gc = new QGroupBox(tr("曲线"), page);
     auto* gcl = new QVBoxLayout(gc);
@@ -3498,6 +3508,7 @@ void DeviceManager::refreshTraceObjects()
 void DeviceManager::selectTraceObject(int index)
 {
     if (index < 0 || index >= static_cast<int>(m_traceList.size())) return;
+    m_traceArchiveMode = false;
     m_traceIndex = index;
     m_traceFilling = true;
     if (m_traceObject->currentIndex() != index) m_traceObject->setCurrentIndex(index);
@@ -3717,6 +3728,7 @@ QJsonObject DeviceManager::traceSettingsJson(const ladderapp::TraceSettings& s) 
 
 void DeviceManager::pushTraceSettings(const ladderapp::TraceSettings& s, const QString& what)
 {
+    m_traceArchiveMode = false;
     QJsonObject body;
     body[QStringLiteral("action")] = QStringLiteral("config");
     body[QStringLiteral("name")] = QString::fromStdString(s.name);
@@ -3734,6 +3746,7 @@ void DeviceManager::pushTraceSettings(const ladderapp::TraceSettings& s, const Q
 
 void DeviceManager::sendTraceAction(const QString& action)
 {
+    m_traceArchiveMode = false;
     QJsonObject body;
     body[QStringLiteral("action")] = action;
     body[QStringLiteral("name")] = m_traceObject->currentText();
@@ -3764,6 +3777,7 @@ void DeviceManager::refreshTrace(bool syncConfig)
 void DeviceManager::fillTrace(const QJsonObject& r, bool syncConfig)
 {
     if (m_traceTable == nullptr || m_traceChart == nullptr) return;
+    m_lastTraceSnapshot = r;
 
     const QJsonObject cfg = r.value(QStringLiteral("config")).toObject();
     QStringList vars;
@@ -4003,6 +4017,121 @@ void DeviceManager::exportTraceCsv()
         QTextStream ts(&f);
         ts << csv;
     });
+}
+
+QByteArray TraceArchiveToJson(const QJsonObject& snapshot, const QString& traceName)
+{
+    QJsonObject doc;
+    doc[QStringLiteral("format")] = QStringLiteral("ladderapp.trace");
+    doc[QStringLiteral("version")] = 1;
+    doc[QStringLiteral("savedAt")] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    doc[QStringLiteral("name")] = traceName.isEmpty() ? QStringLiteral("Trace") : traceName;
+    doc[QStringLiteral("config")] = snapshot.value(QStringLiteral("config")).toObject();
+    doc[QStringLiteral("armed")] = snapshot.value(QStringLiteral("armed")).toBool(false);
+    doc[QStringLiteral("triggered")] = snapshot.value(QStringLiteral("triggered")).toBool(false);
+    doc[QStringLiteral("triggerCycle")] = snapshot.value(QStringLiteral("triggerCycle")).toDouble(-1);
+    const QJsonArray pts = snapshot.value(QStringLiteral("points")).toArray();
+    doc[QStringLiteral("count")] = snapshot.value(QStringLiteral("count")).toInt(pts.size());
+    doc[QStringLiteral("capacity")] = snapshot.value(QStringLiteral("capacity")).toInt(
+        snapshot.value(QStringLiteral("config")).toObject().value(QStringLiteral("capacity")).toInt(1024));
+    doc[QStringLiteral("points")] = pts;
+    return QJsonDocument(doc).toJson(QJsonDocument::Indented);
+}
+
+bool TraceArchiveFromJson(const QByteArray& raw, QJsonObject& outSnapshot,
+                          QString& outName, QString& why)
+{
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        why = QObject::tr("不是有效的 JSON 归档：%1").arg(err.errorString());
+        return false;
+    }
+    const QJsonObject obj = doc.object();
+    if (obj.value(QStringLiteral("format")).toString() != QLatin1String("ladderapp.trace")) {
+        why = QObject::tr("文件格式不匹配（缺少 ladderapp.trace 标识）");
+        return false;
+    }
+    if (!obj.value(QStringLiteral("config")).isObject() ||
+        !obj.value(QStringLiteral("points")).isArray()) {
+        why = QObject::tr("归档缺少 config 或 points 字段");
+        return false;
+    }
+    outName = obj.value(QStringLiteral("name")).toString();
+    outSnapshot = QJsonObject{};
+    outSnapshot[QStringLiteral("ok")] = true;
+    outSnapshot[QStringLiteral("config")] = obj.value(QStringLiteral("config")).toObject();
+    outSnapshot[QStringLiteral("armed")] = false;
+    outSnapshot[QStringLiteral("triggered")] = obj.value(QStringLiteral("triggered")).toBool(false);
+    outSnapshot[QStringLiteral("triggerCycle")] = obj.value(QStringLiteral("triggerCycle")).toDouble(-1);
+    const QJsonArray pts = obj.value(QStringLiteral("points")).toArray();
+    outSnapshot[QStringLiteral("count")] = obj.value(QStringLiteral("count")).toInt(pts.size());
+    outSnapshot[QStringLiteral("capacity")] = obj.value(QStringLiteral("capacity")).toInt(1024);
+    outSnapshot[QStringLiteral("points")] = pts;
+    return true;
+}
+
+void DeviceManager::saveTraceArchive()
+{
+    const QString traceName = m_traceObject != nullptr ? m_traceObject->currentText() : QStringLiteral("Trace");
+    const auto writeSnapshot = [this, traceName](const QJsonObject& snap) {
+        const QString defName = (traceName.isEmpty() ? QStringLiteral("trace") : traceName) +
+                                QStringLiteral(".trace");
+        const QString path = QFileDialog::getSaveFileName(
+            this, tr("保存 Trace 归档"), defName,
+            tr("Trace 归档 (*.trace);;JSON 文件 (*.json)"));
+        if (path.isEmpty()) return;
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            QMessageBox::warning(this, tr("保存 Trace 归档"), tr("无法写入 %1").arg(path));
+            return;
+        }
+        f.write(TraceArchiveToJson(snap, traceName));
+        if (m_traceHint != nullptr)
+            m_traceHint->setText(tr("已保存归档：%1").arg(QFileInfo(path).fileName()));
+    };
+
+    if (m_client.IsConnected() && !m_traceArchiveMode) {
+        QJsonObject body;
+        body[QStringLiteral("name")] = traceName;
+        req(S(proto::Service::GetTrace), body, [this, writeSnapshot](const QJsonObject& r) {
+            if (!requireOk(tr("保存 Trace 归档"), r)) return;
+            writeSnapshot(r);
+        });
+        return;
+    }
+    if (m_lastTraceSnapshot.isEmpty()) {
+        QMessageBox::information(this, tr("保存 Trace 归档"),
+                                 tr("当前没有可保存的 Trace 采样数据。"));
+        return;
+    }
+    writeSnapshot(m_lastTraceSnapshot);
+}
+
+void DeviceManager::loadTraceArchive()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("加载 Trace 归档"), QString(),
+        tr("Trace 归档 (*.trace);;JSON 文件 (*.json);;所有文件 (*)"));
+    if (path.isEmpty()) return;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, tr("加载 Trace 归档"), tr("无法读取 %1").arg(path));
+        return;
+    }
+    QJsonObject snap;
+    QString arcName;
+    QString why;
+    if (!TraceArchiveFromJson(f.readAll(), snap, arcName, why)) {
+        QMessageBox::warning(this, tr("加载 Trace 归档"), why);
+        return;
+    }
+    m_traceArchiveMode = true;
+    fillTrace(snap, /*syncConfig=*/true);
+    if (m_traceHint != nullptr) {
+        m_traceHint->setText(tr("归档「%1」 · %2")
+                                 .arg(QFileInfo(path).fileName(), m_traceHint->text()));
+    }
 }
 
 // ===========================================================================

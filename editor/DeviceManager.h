@@ -89,6 +89,11 @@ QJsonArray FilterAlarmEventsByTime(const QJsonArray& events, const QDateTime& fr
 QString AlarmHistoryToCsv(const QJsonArray& events, bool formatted = true,
                           const AlarmCsvOptions& opt = AlarmCsvOptions{});
 
+// Trace 归档（.trace JSON 格式，包含配置、触发状态与采样点列，支持离线回放与跨会话保存）。
+QByteArray TraceArchiveToJson(const QJsonObject& snapshot, const QString& traceName);
+bool TraceArchiveFromJson(const QByteArray& raw, QJsonObject& outSnapshot,
+                          QString& outName, QString& why);
+
 class DeviceManager : public QWidget
 {
     Q_OBJECT
@@ -284,6 +289,8 @@ private:
     void fillTrace(const QJsonObject& r, bool syncConfig);
     void sendTraceAction(const QString& action);
     void exportTraceCsv();
+    void saveTraceArchive();
+    void loadTraceArchive();
     void updateTraceTriggerFields();   // enable level/tolerance only for level triggers
     void refreshTraceCursorReadout();  // chart measurement -> delta + per-channel table
     ladderapp::TraceSettings currentTraceSettings() const;   // widgets -> model
@@ -611,4 +618,6 @@ private:
     bool m_disconnecting{false};       // 显式断开/关闭销毁期抑制在途请求弹出模态警告框
     QPointer<QDialog> m_loginDialog;   // 异步登录对话框（断开连接时自动关闭）
     QStringList m_traceTableHeaders;   // 缓存 Trace 表格表头，避免每秒重复重设
+    QJsonObject m_lastTraceSnapshot;   // 最近一次在线/归档 Trace 快照（用于 .trace 归档保存）
+    bool m_traceArchiveMode{false};    // true = 当前展示的是离线加载的 .trace 归档，暂停在线轮询覆盖
 };

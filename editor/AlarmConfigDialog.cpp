@@ -7,11 +7,13 @@
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
@@ -218,16 +220,20 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     auto* gmain = new QVBoxLayout(groupBox);
     auto* gbar = new QHBoxLayout;
     auto* addClassBtn = new QPushButton(tr("添加类"), groupBox);
+    auto* wizardClassBtn = new QPushButton(tr("从模板新建…"), groupBox);
     auto* delClassBtn = new QPushButton(tr("删除选中类"), groupBox);
     auto* dispOptBtn = new QPushButton(tr("显示样式…"), groupBox);
     auto* notifyActBtn = new QPushButton(tr("通知动作…"), groupBox);
     addClassBtn->setObjectName(QStringLiteral("alarmClassAdd"));
+    wizardClassBtn->setObjectName(QStringLiteral("alarmClassWizard"));
+    wizardClassBtn->setToolTip(tr("使用报警类模板向导创建新类（可从内置模板或已有报警类复制优先级、归档、确认方式、显示样式与通知动作）"));
     delClassBtn->setObjectName(QStringLiteral("alarmClassRemove"));
     dispOptBtn->setObjectName(QStringLiteral("alarmClassDisplayOpts"));
     notifyActBtn->setObjectName(QStringLiteral("alarmClassNotifyActions"));
     dispOptBtn->setToolTip(tr("配置选中报警类在各状态（active/acknowledged/waiting/normal）的前景色、背景色与字体样式"));
     notifyActBtn->setToolTip(tr("配置选中报警类在状态转换（raised/cleared/ack/autoack）时触发的变量写入或消息通知动作"));
     gbar->addWidget(addClassBtn);
+    gbar->addWidget(wizardClassBtn);
     gbar->addWidget(delClassBtn);
     gbar->addWidget(dispOptBtn);
     gbar->addWidget(notifyActBtn);
@@ -375,6 +381,7 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     main->addLayout(srow);
 
     connect(addClassBtn, &QPushButton::clicked, this, [this] { addClass(); });
+    connect(wizardClassBtn, &QPushButton::clicked, this, [this] { addClassFromWizard(); });
     connect(delClassBtn, &QPushButton::clicked, this, [this] { removeClasses(); });
     connect(m_classTable, &QTableWidget::itemChanged, this, [this](QTableWidgetItem*) {
         if (!m_loading) collectAndEmit();
@@ -1276,6 +1283,332 @@ void AlarmConfigDialog::addClass()
         fillClassComboBox(box, keep.isEmpty() ? name : keep);
     }
     collectAndEmit();
+}
+
+std::vector<ladderapp::AlarmClassDef> AlarmConfigDialog::BuiltinClassTemplates()
+{
+    std::vector<AlarmClassDef> out;
+    // 1) Error（严重错误：优先级 10、归档、REP_ACK、红字淡红底）
+    {
+        AlarmClassDef c;
+        c.name = "Error";
+        c.priority = 10;
+        c.archiving = true;
+        c.ack = AlarmAckMethod::RepAck;
+        ladderapp::AlarmDisplayOption act;
+        act.state = "active";
+        act.fgColor = "#B71C1C";
+        act.bgColor = "#FFEBEE";
+        act.bold = true;
+        c.displayOptions.push_back(act);
+        ladderapp::AlarmDisplayOption wait;
+        wait.state = "waiting";
+        wait.fgColor = "#C62828";
+        wait.bgColor = "#FFF3E0";
+        c.displayOptions.push_back(wait);
+        out.push_back(std::move(c));
+    }
+    // 2) Warning（警告：优先级 30、归档、REP、橙字淡黄底）
+    {
+        AlarmClassDef c;
+        c.name = "Warning";
+        c.priority = 30;
+        c.archiving = true;
+        c.ack = AlarmAckMethod::Rep;
+        ladderapp::AlarmDisplayOption act;
+        act.state = "active";
+        act.fgColor = "#E65100";
+        act.bgColor = "#FFF8E1";
+        act.bold = true;
+        c.displayOptions.push_back(act);
+        out.push_back(std::move(c));
+    }
+    // 3) Info（信息提示：优先级 100、不归档、REP、蓝字淡蓝底）
+    {
+        AlarmClassDef c;
+        c.name = "Info";
+        c.priority = 100;
+        c.archiving = false;
+        c.ack = AlarmAckMethod::Rep;
+        ladderapp::AlarmDisplayOption act;
+        act.state = "active";
+        act.fgColor = "#0D47A1";
+        act.bgColor = "#E3F2FD";
+        c.displayOptions.push_back(act);
+        out.push_back(std::move(c));
+    }
+    // 4) Safety（安全联锁：优先级 0、归档、ACK_REP_ACK、单独确认、操作员及以上权限）
+    {
+        AlarmClassDef c;
+        c.name = "Safety";
+        c.priority = 0;
+        c.archiving = true;
+        c.ack = AlarmAckMethod::AckRepAck;
+        c.acknowledgeSeparately = true;
+        c.minAckGroup = "Operator";
+        ladderapp::AlarmDisplayOption act;
+        act.state = "active";
+        act.fgColor = "#FFFFFF";
+        act.bgColor = "#B71C1C";
+        act.bold = true;
+        c.displayOptions.push_back(act);
+        ladderapp::AlarmDisplayOption acked;
+        acked.state = "acknowledged";
+        acked.fgColor = "#B71C1C";
+        acked.bgColor = "#FFCDD2";
+        c.displayOptions.push_back(acked);
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+bool AlarmConfigDialog::AddClassFromTemplate(const QString& rawName,
+                                             const ladderapp::AlarmClassDef& tpl)
+{
+    const QString name = rawName.trimmed();
+    if (name.isEmpty()) {
+        setStatus(tr("报警类名称不能为空"), true);
+        return false;
+    }
+    // 标识符格式校验（与 ValidateAlarms 一致：字母/下划线开头，后接字母/数字/下划线）
+    const auto isIdentStart = [](QChar ch) {
+        return ch == QLatin1Char('_') || ch.isLetter();
+    };
+    const auto isIdentChar = [](QChar ch) {
+        return ch == QLatin1Char('_') || ch.isLetterOrNumber();
+    };
+    if (!isIdentStart(name[0])) {
+        setStatus(tr("报警类名称「%1」必须以字母或下划线开头").arg(name), true);
+        return false;
+    }
+    for (int i = 1; i < name.size(); ++i) {
+        if (!isIdentChar(name[i])) {
+            setStatus(tr("报警类名称「%1」只能包含字母、数字和下划线").arg(name), true);
+            return false;
+        }
+    }
+    for (int k = 0; k < m_classTable->rowCount(); ++k) {
+        if (m_classTable->item(k, CColName) &&
+            m_classTable->item(k, CColName)->text().compare(name, Qt::CaseInsensitive) == 0) {
+            setStatus(tr("报警类「%1」已存在").arg(name), true);
+            return false;
+        }
+    }
+
+    m_loading = true;
+    const int r = m_classTable->rowCount();
+    m_classTable->insertRow(r);
+    m_classTable->setItem(r, CColName, new QTableWidgetItem(name));
+    const int prio = std::clamp(tpl.priority, 0, 255);
+    m_classTable->setItem(r, CColPriority, new QTableWidgetItem(QString::number(prio)));
+    auto* arch = new QTableWidgetItem;
+    arch->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    arch->setCheckState(tpl.archiving ? Qt::Checked : Qt::Unchecked);
+    arch->setToolTip(tr("勾了：这一类的事件写进设备的报警历史文件"));
+    m_classTable->setItem(r, CColArchiving, arch);
+
+    auto* ack = new QComboBox(m_classTable);
+    int ackIdx = 0;
+    for (const auto& e : kAckMethods) {
+        ack->addItem(QString::fromLatin1(e.text), QString::fromLatin1(e.text));
+        ack->setItemData(ack->count() - 1, ackHint(e.method), Qt::ToolTipRole);
+        if (e.method == tpl.ack) ackIdx = ack->count() - 1;
+    }
+    ack->setCurrentIndex(ackIdx);
+    ack->setToolTip(ackHint(tpl.ack));
+    m_classTable->setCellWidget(r, CColAck, ack);
+    connect(ack, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this, ack](int) {
+                if (ack != nullptr) ack->setToolTip(ackHint(AckOf(ack->currentText())));
+                if (!m_loading) collectAndEmit();
+            });
+
+    auto* sep = new QTableWidgetItem;
+    sep->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    sep->setCheckState(tpl.acknowledgeSeparately ? Qt::Checked : Qt::Unchecked);
+    sep->setToolTip(tr("勾了：「全部确认」跳过此类，必须按名称逐条确认"));
+    m_classTable->setItem(r, CColAckSep, sep);
+
+    auto* grp = new QComboBox(m_classTable);
+    FillAckGroupCombo(grp, QString::fromStdString(tpl.minAckGroup));
+    m_classTable->setCellWidget(r, CColAckGroup, grp);
+    connect(grp, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!m_loading) collectAndEmit();
+            });
+
+    ClassExtra extra;
+    extra.displayOptions = tpl.displayOptions;
+    extra.notificationActions = tpl.notificationActions;
+    m_classExtras.push_back(std::move(extra));
+    m_loading = false;
+
+    m_classTable->selectRow(r);
+    for (int k = 0; k < m_table->rowCount(); ++k) {
+        auto* box = qobject_cast<QComboBox*>(m_table->cellWidget(k, ColClass));
+        if (box == nullptr) continue;
+        const QString keep = box->currentData().toString();
+        fillClassComboBox(box, keep.isEmpty() ? name : keep);
+    }
+    collectAndEmit();
+    return true;
+}
+
+void AlarmConfigDialog::addClassFromWizard()
+{
+    // 收集候选模板：0 = 无模板（空白类），随后是内置标准模板，再随后是当前工程已有报警类。
+    // 对齐 CODESYS AlarmClassWizardController + AlarmClassWizardPage：
+    //   _nameTextBox（新类名） + _cmbTemplates（模板下拉） + 预览 + 实例化。
+    struct TemplateItem {
+        QString label;
+        AlarmClassDef def;
+    };
+    std::vector<TemplateItem> templates;
+    {
+        AlarmClassDef blank;
+        blank.priority = 100;
+        blank.archiving = true;
+        blank.ack = AlarmAckMethod::Ack;
+        templates.push_back({tr("（不使用模板 — 空白报警类）"), std::move(blank)});
+    }
+    for (const auto& t : BuiltinClassTemplates()) {
+        templates.push_back({
+            tr("内置模板 / %1（优先级 %2，%3）")
+                .arg(QString::fromStdString(t.name))
+                .arg(t.priority)
+                .arg(ackText(t.ack)),
+            t,
+        });
+    }
+    // 当前工程中已存在的报警类也可作为模板复制
+    for (int r = 0; r < m_classTable->rowCount(); ++r) {
+        const QString cname =
+            m_classTable->item(r, CColName) ? m_classTable->item(r, CColName)->text().trimmed()
+                                            : QString();
+        if (cname.isEmpty()) continue;
+        AlarmClassDef c;
+        c.name = cname.toStdString();
+        bool ok = false;
+        const int prio = m_classTable->item(r, CColPriority)
+                             ? m_classTable->item(r, CColPriority)->text().toInt(&ok)
+                             : 100;
+        c.priority = ok ? std::clamp(prio, 0, 255) : 100;
+        c.archiving = m_classTable->item(r, CColArchiving) &&
+                      m_classTable->item(r, CColArchiving)->checkState() == Qt::Checked;
+        if (auto* ack = qobject_cast<QComboBox*>(m_classTable->cellWidget(r, CColAck)))
+            c.ack = AckOf(ack->currentText());
+        c.acknowledgeSeparately = m_classTable->item(r, CColAckSep) &&
+                                  m_classTable->item(r, CColAckSep)->checkState() == Qt::Checked;
+        if (auto* grp = qobject_cast<QComboBox*>(m_classTable->cellWidget(r, CColAckGroup)))
+            c.minAckGroup = grp->currentData().toString().toStdString();
+        if (static_cast<std::size_t>(r) < m_classExtras.size()) {
+            c.displayOptions = m_classExtras[static_cast<std::size_t>(r)].displayOptions;
+            c.notificationActions = m_classExtras[static_cast<std::size_t>(r)].notificationActions;
+        }
+        templates.push_back({
+            tr("当前工程 / %1（优先级 %2，%3）")
+                .arg(cname)
+                .arg(c.priority)
+                .arg(ackText(c.ack)),
+            std::move(c),
+        });
+    }
+
+    // 生成默认不重名类名
+    QString defaultName;
+    for (int i = 1;; ++i) {
+        defaultName = QStringLiteral("AlarmClass%1").arg(i);
+        bool taken = false;
+        for (int k = 0; k < m_classTable->rowCount(); ++k) {
+            if (m_classTable->item(k, CColName) &&
+                m_classTable->item(k, CColName)->text().compare(defaultName, Qt::CaseInsensitive) == 0) {
+                taken = true;
+                break;
+            }
+        }
+        if (!taken) break;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("新建报警类向导"));
+    dlg.setMinimumWidth(460);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* form = new QFormLayout;
+
+    auto* nameEdit = new QLineEdit(defaultName, &dlg);
+    nameEdit->setObjectName(QStringLiteral("alarmClassWizardName"));
+    nameEdit->selectAll();
+    form->addRow(tr("新报警类名称："), nameEdit);
+
+    auto* tplCombo = new QComboBox(&dlg);
+    tplCombo->setObjectName(QStringLiteral("alarmClassWizardTemplates"));
+    for (const auto& item : templates) tplCombo->addItem(item.label);
+    form->addRow(tr("从模板复制："), tplCombo);
+    lay->addLayout(form);
+
+    auto* preview = new QLabel(&dlg);
+    preview->setWordWrap(true);
+    preview->setObjectName(QStringLiteral("hintLabel"));
+    lay->addWidget(preview);
+
+    auto* errLabel = new QLabel(&dlg);
+    errLabel->setStyleSheet(QStringLiteral("color: #c62828;"));
+    errLabel->setWordWrap(true);
+    lay->addWidget(errLabel);
+
+    auto updatePreview = [&]() {
+        const int idx = tplCombo->currentIndex();
+        if (idx < 0 || static_cast<std::size_t>(idx) >= templates.size()) return;
+        const AlarmClassDef& d = templates[static_cast<std::size_t>(idx)].def;
+        preview->setText(
+            tr("模板参数：优先级 %1 · 归档 %2 · 确认方式 %3 · 单独确认 %4 · 权限 %5 · "
+               "显示样式 %6 项 · 通知动作 %7 项")
+                .arg(d.priority)
+                .arg(d.archiving ? tr("是") : tr("否"))
+                .arg(ackText(d.ack))
+                .arg(d.acknowledgeSeparately ? tr("是") : tr("否"))
+                .arg(d.minAckGroup.empty() ? tr("不限") : QString::fromStdString(d.minAckGroup))
+                .arg(d.displayOptions.size())
+                .arg(d.notificationActions.size()));
+    };
+    connect(tplCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg,
+            [updatePreview](int) { updatePreview(); });
+    updatePreview();
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, [&]() {
+        const QString nm = nameEdit->text().trimmed();
+        if (nm.isEmpty()) {
+            errLabel->setText(tr("请输入报警类名称。"));
+            nameEdit->setFocus();
+            return;
+        }
+        const auto isStart = [](QChar ch) { return ch == QLatin1Char('_') || ch.isLetter(); };
+        const auto isChar = [](QChar ch) { return ch == QLatin1Char('_') || ch.isLetterOrNumber(); };
+        bool valid = isStart(nm[0]);
+        for (int i = 1; valid && i < nm.size(); ++i) valid = isChar(nm[i]);
+        if (!valid) {
+            errLabel->setText(tr("名称必须为合法标识符（字母或下划线开头，仅含字母/数字/下划线）。"));
+            nameEdit->setFocus();
+            return;
+        }
+        for (int k = 0; k < m_classTable->rowCount(); ++k) {
+            if (m_classTable->item(k, CColName) &&
+                m_classTable->item(k, CColName)->text().compare(nm, Qt::CaseInsensitive) == 0) {
+                errLabel->setText(tr("报警类「%1」已存在，请换一个名称。").arg(nm));
+                nameEdit->setFocus();
+                return;
+            }
+        }
+        dlg.accept();
+    });
+
+    if (dlg.exec() != QDialog::Accepted) return;
+    const int idx = std::clamp(tplCombo->currentIndex(), 0, static_cast<int>(templates.size()) - 1);
+    AddClassFromTemplate(nameEdit->text().trimmed(),
+                         templates[static_cast<std::size_t>(idx)].def);
 }
 
 void AlarmConfigDialog::removeClasses()

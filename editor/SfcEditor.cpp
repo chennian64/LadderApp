@@ -444,6 +444,58 @@ void SfcStepItem::setBreakpoint(bool on, bool off)
     update();
 }
 
+int SfcStepItem::actionIndexAt(const QPointF& localPos) const
+{
+    for (size_t i = 0; i < m_actions.size(); ++i) {
+        const QRectF ab(4, SfcStepH() + 2 + i * SfcActH(), SfcStepW() - 8, SfcActH() - 3);
+        if (ab.contains(localPos)) return int(i);
+    }
+    return -1;
+}
+
+bool SfcStepItem::toggleActionBreakpoint(int idx)
+{
+    if (idx < 0 || size_t(idx) >= m_actions.size()) return false;
+    auto& a = m_actions[size_t(idx)];
+    if (!a.breakpoint) {
+        a.breakpoint = true;
+        a.breakpointOff = false;
+    } else if (!a.breakpointOff) {
+        a.breakpointOff = true;
+    } else {
+        a.breakpoint = false;
+        a.breakpointOff = false;
+    }
+    if (cacheMode() != QGraphicsItem::NoCache) {
+        const QGraphicsItem::CacheMode m = cacheMode();
+        setCacheMode(QGraphicsItem::NoCache);
+        setCacheMode(m);
+    }
+    update();
+    return true;
+}
+
+bool SfcStepItem::clearActionBreakpoints()
+{
+    bool changed = false;
+    for (auto& a : m_actions) {
+        if (a.breakpoint || a.breakpointOff) {
+            a.breakpoint = false;
+            a.breakpointOff = false;
+            changed = true;
+        }
+    }
+    if (changed) {
+        if (cacheMode() != QGraphicsItem::NoCache) {
+            const QGraphicsItem::CacheMode m = cacheMode();
+            setCacheMode(QGraphicsItem::NoCache);
+            setCacheMode(m);
+        }
+        update();
+    }
+    return changed;
+}
+
 void SfcStepItem::SyncFromChart(const SfcStep& s)
 {
     m_id = QString::fromStdString(s.id);
@@ -640,12 +692,28 @@ void SfcStepItem::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
         p->drawEllipse(QPointF(SfcStepW() - 9.0, SfcStepH() - 9.0), 4.5, 4.5);
     }
 
-    // 动作块（名称 + 限定符[+ 时间]）
+    // 动作块（名称 + 限定符[+ 时间] + 独立断点底板）
     for (size_t i = 0; i < m_actions.size(); ++i) {
         const QRectF ab(4, SfcStepH() + 2 + i * SfcActH(), SfcStepW() - 8, SfcActH() - 3);
+        if (m_actions[i].breakpoint) {
+            const QRectF bp = ab.adjusted(-2, -1, 2, 1);
+            if (m_actions[i].breakpointOff) {
+                p->setBrush(Qt::NoBrush);
+                p->setPen(QPen(QColor(0xD1, 0x34, 0x38), 1.6, Qt::DashLine));
+            } else {
+                p->setBrush(QColor(0xD1, 0x34, 0x38, 70));
+                p->setPen(QPen(QColor(0xD1, 0x34, 0x38), 1.8));
+            }
+            p->drawRoundedRect(bp, 4, 4);
+        }
         p->setPen(QPen(ActBorderColor(), 1));
         p->setBrush(ActBodyColor());
         p->drawRoundedRect(ab, 3, 3);
+        if (m_actions[i].breakpoint) {
+            p->setPen(m_actions[i].breakpointOff ? QPen(QColor(0xD1, 0x34, 0x38), 1.4) : Qt::NoPen);
+            p->setBrush(m_actions[i].breakpointOff ? Qt::NoBrush : QBrush(QColor(0xD1, 0x34, 0x38)));
+            p->drawEllipse(QPointF(ab.left() + 6.0, ab.center().y()), 3.5, 3.5);
+        }
         // 限定符右对齐；定时限定符把时间写在其左侧（不带时间时退化为原样）。
         // 右侧文字比动作名长得多（"T#250ms SD"），用小一号字并先量宽，动作名
         // 按剩余宽度省略 —— 否则两者会叠字
@@ -1567,6 +1635,13 @@ static bool ClearChartBreakpoints(ladderapp::SfcChart* c)
             s.breakpointOff = false;
             changed = true;
         }
+        for (auto& a : s.actions) {
+            if (a.breakpoint || a.breakpointOff) {
+                a.breakpoint = false;
+                a.breakpointOff = false;
+                changed = true;
+            }
+        }
         if (!s.subchart.steps.empty() && ClearChartBreakpoints(&s.subchart)) changed = true;
     }
     for (auto& t : c->transitions) {
@@ -1590,6 +1665,7 @@ bool SfcScene::ClearBreakpoints()
             s->setBreakpoint(false, false);
             changed = true;
         }
+        if (s->clearActionBreakpoints()) changed = true;
         if (!s->subchart().steps.empty()) {
             SfcChart c = s->subchart();
             if (ClearChartBreakpoints(&c)) {
@@ -3298,6 +3374,10 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     QGraphicsItem* hit = itemAt(event->scenePos(), QTransform());
     QPointer<SfcStepItem> hitStep(dynamic_cast<SfcStepItem*>(hit));
     QPointer<SfcTransitionItem> hitTrans(dynamic_cast<SfcTransitionItem*>(hit));
+    const int hitActionIdx =
+        hitStep != nullptr ? hitStep->actionIndexAt(hitStep->mapFromScene(event->scenePos())) : -1;
+    QAction* actBpAct = hitActionIdx >= 0
+        ? menu.addAction(tr("切换动作块断点")) : nullptr;
     QAction* aboveAct = hitStep != nullptr
         ? menu.addAction(tr("在上方插入步")) : nullptr;
     QAction* branchLAct = hitTrans != nullptr
@@ -3460,6 +3540,10 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         emit pasteRequested(base);
     }
     else if (chosen == delAct) DeleteSelected();
+    else if (actBpAct != nullptr && chosen == actBpAct) {
+        if (hitStep && hitStep->toggleActionBreakpoint(hitActionIdx))
+            emit breakpointsChanged();
+    }
     else if (aboveAct != nullptr && chosen == aboveAct) {
         if (hitStep) AddStepAbove(hitStep.data());
     }
@@ -4975,6 +5059,8 @@ SfcEditor::SfcEditor(QWidget* parent, bool subchartMode)
     connect(m_scene, &SfcScene::pasteRequested, this, &SfcEditor::PasteSelectionAt);
     connect(m_scene, &SfcScene::liveMacroViewRequested, this,
             &SfcEditor::OpenLiveMacroSubchart);
+    connect(m_scene, &SfcScene::breakpointsChanged, this,
+            &SfcEditor::breakpointsChanged);
     m_undoStack.Reset(Snapshot());
 }
 

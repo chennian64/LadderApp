@@ -68,6 +68,11 @@ public:
     QString GroupTextListObject(int groupRow) const;
     QString GroupStorageObject(int groupRow) const;
 
+    // 从模板实例化一个新报警类（名称需合法且不与现有类冲突）；向导对话框与自检共用。
+    bool AddClassFromTemplate(const QString& name, const ladderapp::AlarmClassDef& tpl);
+    // 预置报警类模板（对侧 AlarmClassTemplateObject 的内置模板集）。
+    static std::vector<ladderapp::AlarmClassDef> BuiltinClassTemplates();
+
 signals:
     // The table passed validation: hand the whole config to the host, which writes it
     // back into the project (and owns MarkDirty).
@@ -85,6 +90,7 @@ private:
     void fillParentComboBox(QComboBox* box, int row, const QString& selected) const;
     void refreshParentComboBoxes();
     void addClass();
+    void addClassFromWizard();
     void removeClasses();
     void editClassDisplayOptions();
     void editClassNotificationActions();
