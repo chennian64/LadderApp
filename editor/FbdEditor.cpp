@@ -3394,25 +3394,53 @@ bool EditorWindow::eventFilter(QObject* watched, QEvent* event)
         editRedo();
         return true;
     }
-    if (ctrl && key == Qt::Key_X) {
-        if (!editable || (fbd == nullptr && sfc == nullptr && cfc == nullptr))
+    if (ctrl && !shift && key == Qt::Key_X) {
+        if (!editable || (fbd == nullptr && ld == nullptr && sfc == nullptr && cfc == nullptr))
             return QObject::eventFilter(watched, event);
         editCut();
+        event->accept();
         return true;
     }
-    if (ctrl && key == Qt::Key_C) {
-        if (fbd == nullptr && sfc == nullptr && cfc == nullptr)
+    if (ctrl && !shift && key == Qt::Key_C) {
+        if (fbd == nullptr && ld == nullptr && sfc == nullptr && cfc == nullptr)
             return QObject::eventFilter(watched, event);
         editCopy();
+        event->accept();
         return true;
     }
-    if (ctrl && key == Qt::Key_V) {
+    if (ctrl && !shift && key == Qt::Key_V) {
+        const bool ldCanPaste = (ld != nullptr) &&
+            (ld->HasClipboard() || ldClipboardAvailable());
         if (!editable ||
             ((fbd == nullptr || !fbd->HasClipboard()) &&
+             !ldCanPaste &&
              (sfc == nullptr || !sfc->HasClipboard()) &&
              (cfc == nullptr || !cfc->HasClipboard())))
             return QObject::eventFilter(watched, event);
         editPaste();
+        event->accept();
+        return true;
+    }
+    // 嵌入模式下 MainControl 隐藏了 QMenuBar，其子菜单上的 Del / Shift+Del /
+    // Ctrl+Shift+↑↓ 快捷键随之失效；宿主在此补齐，同时保留画布对导线/扩展行 Del 的优先权。
+    if (ld != nullptr && !ctrl && !shift && key == Qt::Key_Delete) {
+        if (!editable || ld->WantsDeleteKey())
+            return QObject::eventFilter(watched, event);
+        editDelete();
+        event->accept();
+        return true;
+    }
+    if (ld != nullptr && !ctrl && shift && key == Qt::Key_Delete) {
+        if (!editable) return QObject::eventFilter(watched, event);
+        ld->ProcessMenu(MNU_DELETE_RUNG);
+        event->accept();
+        return true;
+    }
+    if (ld != nullptr && ctrl && shift &&
+        (key == Qt::Key_Up || key == Qt::Key_Down)) {
+        if (!editable) return QObject::eventFilter(watched, event);
+        ld->ProcessMenu(key == Qt::Key_Up ? MNU_PUSH_RUNG_UP : MNU_PUSH_RUNG_DOWN);
+        event->accept();
         return true;
     }
     return QObject::eventFilter(watched, event);

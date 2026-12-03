@@ -4384,9 +4384,94 @@ void EditorWindow::buildDebugPanel()
     }
 
     // 变量监视表：变量 | 值（双击改值 = 强制）| 强制标记（右键解除）
+    // 支持从 LD 画布 / 变量表直接拖入操作数（kLdOperandMime 或纯文本）加入监视表达式。
     // 设备调试时这张表是空的：表里的值来自内嵌解释器的快照，设备变量在设备管理器
     // 「状态」页看 —— 两种来源的值混在一张表里，"这个值是从哪儿来的"就无法回答。
-    m_dbgVars = new QTableWidget(0, 3, panel);
+    class WatchVarTable : public QTableWidget {
+    public:
+        std::function<void(const QString&)> onOperandDrop;
+        explicit WatchVarTable(QWidget* parent) : QTableWidget(0, 3, parent) {
+            setAcceptDrops(true);
+            viewport()->setAcceptDrops(true);
+            viewport()->installEventFilter(this);
+            setDragDropMode(QAbstractItemView::DropOnly);
+            setDefaultDropAction(Qt::CopyAction);
+        }
+        static QString extract(const QMimeData* md) {
+            if (md == nullptr) return {};
+            if (md->hasFormat(QLatin1String(kLdOperandMime)))
+                return QString::fromUtf8(md->data(QLatin1String(kLdOperandMime))).trimmed();
+            if (md->hasText())
+                return md->text().trimmed().section(QLatin1Char('\n'), 0, 0).trimmed();
+            return {};
+        }
+    protected:
+        bool eventFilter(QObject* obj, QEvent* e) override {
+            if (obj == viewport()) {
+                if (e->type() == QEvent::DragEnter) {
+                    auto* de = static_cast<QDragEnterEvent*>(e);
+                    if (!extract(de->mimeData()).isEmpty()) {
+                        de->acceptProposedAction();
+                        return true;
+                    }
+                } else if (e->type() == QEvent::DragMove) {
+                    auto* de = static_cast<QDragMoveEvent*>(e);
+                    if (!extract(de->mimeData()).isEmpty()) {
+                        de->acceptProposedAction();
+                        return true;
+                    }
+                } else if (e->type() == QEvent::Drop) {
+                    auto* de = static_cast<QDropEvent*>(e);
+                    const QString expr = extract(de->mimeData());
+                    if (!expr.isEmpty()) {
+                        if (onOperandDrop) onOperandDrop(expr);
+                        de->acceptProposedAction();
+                        return true;
+                    }
+                }
+            }
+            return QTableWidget::eventFilter(obj, e);
+        }
+        void dragEnterEvent(QDragEnterEvent* e) override {
+            if (!extract(e->mimeData()).isEmpty()) {
+                e->acceptProposedAction();
+                return;
+            }
+            QTableWidget::dragEnterEvent(e);
+        }
+        void dragMoveEvent(QDragMoveEvent* e) override {
+            if (!extract(e->mimeData()).isEmpty()) {
+                e->acceptProposedAction();
+                return;
+            }
+            QTableWidget::dragMoveEvent(e);
+        }
+        void dropEvent(QDropEvent* e) override {
+            const QString expr = extract(e->mimeData());
+            if (!expr.isEmpty()) {
+                if (onOperandDrop) onOperandDrop(expr);
+                e->acceptProposedAction();
+                return;
+            }
+            QTableWidget::dropEvent(e);
+        }
+    };
+    auto* watchTbl = new WatchVarTable(panel);
+    watchTbl->onOperandDrop = [this](const QString& e) {
+        if (e.isEmpty()) return;
+        if (m_watchExprs.contains(e)) {
+            statusBar()->showMessage(tr("监视表达式已存在：%1").arg(e), 4000);
+            return;
+        }
+        m_watchExprs << e;
+        if (m_dbg == nullptr || !m_dbg->Active()) {
+            statusBar()->showMessage(
+                tr("已记录监视表达式 '%1'，启动调试后显示结果").arg(e), 5000);
+            return;
+        }
+        refreshDebugVars();
+    };
+    m_dbgVars = watchTbl;
     m_dbgVars->setObjectName(QStringLiteral("dbgVars"));
     m_dbgVars->setToolTip(tr("本机仿真：内嵌解释器的变量快照（双击改值 = 强制）。"
                              "设备调试：设备侧 GetVars 快照（写值走 POU 声明表「值」"

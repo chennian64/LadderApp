@@ -8919,6 +8919,182 @@ int RunSelfTest(const QString& samplePath)
             std::fprintf(stderr, "selftest: 批DL 剩余开口收口回归 OK\n");
     }
 
+    // ---- 批 DM：LD 交互层对齐复核 5 项收口（快捷键接线/Inside 操作数替换/多选切换/画布拖出/方向性粘贴）----
+    {
+        const int before = failures;
+        auto countLeaves = [](MainControl* mcIn) -> int {
+            if (mcIn == nullptr || mcIn->GetProg() == nullptr) return 0;
+            std::function<int(int, void*)> walk = [&](int w, void* a) -> int {
+                if (a == nullptr) return 0;
+                if (w == ELEM_SERIES_SUBCKT) {
+                    auto* s = static_cast<ElemSubcktSeries*>(a);
+                    int n = 0;
+                    for (int i = 0; i < s->count; ++i)
+                        n += walk(s->contents[i].which, s->contents[i].d.any);
+                    return n;
+                }
+                if (w == ELEM_PARALLEL_SUBCKT) {
+                    auto* p = static_cast<ElemSubcktParallel*>(a);
+                    int n = 0;
+                    for (int i = 0; i < p->count; ++i)
+                        n += walk(p->contents[i].which, p->contents[i].d.any);
+                    return n;
+                }
+                return (w == ELEM_PLACEHOLDER || w == ELEM_PADDING) ? 0 : 1;
+            };
+            int total = 0;
+            PlcProgram* prog = mcIn->GetProg();
+            for (int r = 0; r < prog->numRungs; ++r)
+                total += walk(ELEM_SERIES_SUBCKT, prog->rungs[r]);
+            return total;
+        };
+
+        // 1. P1-1: 嵌入编辑器下 LD 画布的 Ctrl+C / Ctrl+V / Del 经 qApp eventFilter 真正接线
+        {
+            QTemporaryDir td;
+            ladderapp::ProjectDoc pdoc;
+            ladderapp::PouDoc ldPou;
+            ldPou.name = "MainLD";
+            ldPou.kind = ladderapp::PouKind::Program;
+            ldPou.language = ladderapp::PouLanguage::Ld;
+            pdoc.pous.push_back(ldPou);
+            const QString projPath = td.filePath(QStringLiteral("dm_ld.ldproj"));
+            std::string saveErr;
+            if (!td.isValid() || !pdoc.SaveToFile(projPath.toUtf8().constData(), saveErr)) {
+                fail("批DM: 保存临时 LD 工程失败");
+            } else {
+                EditorWindow::SetQuietMode(true);
+                EditorWindow ew;
+                ew.resize(1000, 700);
+                if (!ew.loadProjectFile(projPath)) {
+                    fail("批DM: EditorWindow 加载临时 LD 工程失败");
+                } else {
+                    ew.show();
+                    QApplication::processEvents();
+                    MainControl* mc = ew.findChild<MainControl*>();
+                    DrawWidget* dw = mc ? mc->findChild<DrawWidget*>() : nullptr;
+                    if (mc == nullptr || dw == nullptr) {
+                        fail("批DM: 未找到嵌入的 MainControl / DrawWidget");
+                    } else {
+                mc->ProcessMenu(MNU_INSERT_CONTACTS);
+                dw->repaint();
+                QApplication::processEvents();
+                dw->setFocus();
+                QApplication::processEvents();
+                const int n0 = countLeaves(mc);
+                QKeyEvent evC(QEvent::ShortcutOverride, Qt::Key_C, Qt::ControlModifier);
+                QApplication::sendEvent(dw, &evC);
+                if (!evC.isAccepted() || !mc->HasClipboard())
+                    fail("批DM: 嵌入 LD 画布 Ctrl+C 未接线或剪贴板为空");
+                QKeyEvent evV(QEvent::ShortcutOverride, Qt::Key_V, Qt::ControlModifier);
+                QApplication::sendEvent(dw, &evV);
+                const int n1 = countLeaves(mc);
+                if (!evV.isAccepted() || n1 != n0 + 1)
+                    fail("批DM: 嵌入 LD 画布 Ctrl+V 未粘贴出新元件");
+                QKeyEvent evDel(QEvent::ShortcutOverride, Qt::Key_Delete, Qt::NoModifier);
+                QApplication::sendEvent(dw, &evDel);
+                const int n2 = countLeaves(mc);
+                if (!evDel.isAccepted() || n2 != n0)
+                    fail("批DM: 嵌入 LD 画布 Del 未删除选中元件");
+
+                // 2. P1-2: 拖操作数到既有触点 Inside 替换操作数，保留取反标志且一步撤销
+                Circuit* cir = mc->GetCircuit();
+                ElemLeaf* cLeaf = cir->GetSelected();
+                if (cLeaf == nullptr || cir->WhichOfLeaf(cLeaf) != ELEM_CONTACTS) {
+                    fail("批DM: P1-2 前置未选中触点");
+                } else {
+                    std::strncpy(cLeaf->d.contacts.name, "X_OLD", MAX_NAME_LEN - 1);
+                    cLeaf->d.contacts.negated = TRUEQ;
+                    if (!mc->ReplaceLeafOperand(cLeaf, "X_NEW") ||
+                        std::strcmp(cLeaf->d.contacts.name, "X_NEW") != 0 ||
+                        !cLeaf->d.contacts.negated)
+                        fail("批DM: ReplaceLeafOperand 未替换操作数或丢失取反标志");
+                    mc->Undo();
+                    ElemLeaf* afterUndo = cir->GetSelected();
+                    if (afterUndo == nullptr ||
+                        std::strcmp(afterUndo->d.contacts.name, "X_OLD") != 0)
+                        fail("批DM: ReplaceLeafOperand 撤销未恢复原操作数");
+                }
+
+                // 3. P2-1 & P2-2 & P3-1: 多选切换 + 画布拖出解析 + 方向性粘贴
+                mc->ProcessMenu(MNU_COPY_ELEMENT);
+                const int beforeDir = countLeaves(mc);
+                mc->ProcessMenu(MNU_PASTE_RIGHT);
+                mc->ProcessMenu(MNU_PASTE_BELOW);
+                mc->ProcessMenu(MNU_PASTE_ABOVE);
+                const int afterDir = countLeaves(mc);
+                if (afterDir != beforeDir + 3)
+                    fail("批DM: 方向性粘贴 (Right/Below/Above) 未全部落地");
+                dw->repaint();
+                QApplication::processEvents();
+
+                // 找两个不同叶的矩阵格测 ToggleSelectionAt
+                int gx1 = -1, gy1 = -1, gx2 = -1, gy2 = -1;
+                ElemLeaf* l1 = nullptr;
+                auto& dm = cir->GetDisplayMatrix();
+                for (int y = 0; y < DISPLAY_MATRIX_Y_SIZE && gx2 < 0; ++y) {
+                    for (int x = 0; x < DISPLAY_MATRIX_X_SIZE && gx2 < 0; ++x) {
+                        ElemLeaf* l = cir->ConnectableLeafAt(x, y);
+                        if (l == nullptr) continue;
+                        if (l1 == nullptr) { l1 = l; gx1 = x; gy1 = y; }
+                        else if (l != l1) { gx2 = x; gy2 = y; }
+                    }
+                }
+                if (gx1 >= 0 && gx2 >= 0) {
+                    cir->SelectElement(gx1, gy1, SELECTED_LEFT);
+                    cir->ToggleSelectionAt(gx2, gy2);
+                    if (cir->MultiSelectionCount() != 1)
+                        fail("批DM: ToggleSelectionAt 未将第二元件加入多选");
+                    cir->ToggleSelectionAt(gx2, gy2);
+                    if (cir->MultiSelectionCount() != 0)
+                        fail("批DM: ToggleSelectionAt 再次切换未移出多选");
+
+                    // 画布拖出解析：给首触点命名并验证 DragOutOperandAt
+                    if (cir->GetDisplayMatrixWhich()[gx1][gy1] == ELEM_CONTACTS) {
+                        std::strncpy(l1->d.contacts.name, "MotorRun", MAX_NAME_LEN - 1);
+                        dw->repaint();
+                        const int cellH = POS_HEIGHT * FONT_HEIGHT;
+                        const QPoint centerPx(cir->CellLeftPx(gx1, gy1) + cir->CellWidthPx(gx1, gy1) / 2,
+                                              Y_PADDING + gy1 * cellH + cellH / 2);
+                        if (dw->DragOutOperandAt(centerPx) != QLatin1String("MotorRun"))
+                            fail("批DM: DragOutOperandAt 未解析出触点操作数名");
+                    }
+                } else {
+                    fail("批DM: 显示矩阵中未找到两个可选元件");
+                }
+
+                // 监视表接受 kLdOperandMime 拖入（需先展开隐藏的 dbgDock，未 show() 的控件不收 Qt 拖放）
+                if (auto* dbgDock = ew.findChild<QWidget*>(QStringLiteral("dbgDock"))) {
+                    dbgDock->show();
+                    QApplication::processEvents();
+                }
+                if (auto* dbgVars = ew.findChild<QTableWidget*>(QStringLiteral("dbgVars"))) {
+                    QMimeData md;
+                    md.setData(QLatin1String(kLdOperandMime), QByteArray("MotorRun"));
+                    md.setText(QStringLiteral("MotorRun"));
+                    QDragEnterEvent enterEv(QPoint(10, 10), Qt::CopyAction, &md,
+                                            Qt::LeftButton, Qt::NoModifier);
+                    const bool re = QApplication::sendEvent(dbgVars->viewport(), &enterEv);
+                    QDropEvent dropEv(QPointF(10, 10), Qt::CopyAction, &md,
+                                      Qt::LeftButton, Qt::NoModifier);
+                    const bool r1 = QApplication::sendEvent(dbgVars->viewport(), &dropEv);
+                    const bool a1 = dropEv.isAccepted();
+                    if (!a1)
+                        fail(std::string("批DM: 监视表未接受 LD 画布拖出的 kLdOperandMime (re=") +
+                             (re ? "1" : "0") + " ae=" + (enterEv.isAccepted() ? "1" : "0") +
+                             " r1=" + (r1 ? "1" : "0") + " a1=" + (a1 ? "1" : "0") +
+                             " modal=" + (QApplication::activeModalWidget() ? "1" : "0") +
+                             " popup=" + (QApplication::activePopupWidget() ? "1" : "0") + ")");
+                }
+                    }
+                }
+            }
+        }
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DM LD 交互对齐 5 项回归 OK\n");
+    }
+
     if (failures == 0) {
         std::fprintf(stdout, "SELFTEST OK\n");
         std::fflush(stdout);
