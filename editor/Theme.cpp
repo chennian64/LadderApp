@@ -11,6 +11,7 @@
 #include <QSettings>
 #include <QStyleFactory>
 #include <QStyledItemDelegate>
+#include <QWidget>
 
 namespace ladderapp {
 
@@ -162,6 +163,20 @@ public:
 } // namespace
 
 Theme CurrentTheme() { return g_theme; }
+
+void SetCurrentTheme(Theme t) { g_theme = t; }
+
+void ApplyThemeToWidget(QWidget* root, Theme t)
+{
+    g_theme = t;
+    if (root == nullptr) return;
+    root->setStyle(QStyleFactory::create("Fusion"));
+    root->setPalette(t == Theme::Dark ? DarkPalette() : LightPalette());
+    QFile f(t == Theme::Dark ? QStringLiteral(":/dark.qss")
+                             : QStringLiteral(":/light.qss"));
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text))
+        root->setStyleSheet(QString::fromUtf8(f.readAll()));
+}
 
 QColor SemanticColor(SemanticRole role)
 {

@@ -24,6 +24,16 @@
 #include "ladderapp/irnative/DynLib.h"
 #include "ladderapp/irnative/LadderAbi.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace ladderapp {
@@ -196,14 +206,38 @@ std::string UniqueStem() {
 }
 
 // CMake 注入的 irnative/include 目录（生成的 C 要 include LadderAbi.h）。
-// 拿不到时返回空串：调用方要么自己给 includeDirs，要么编译会以
-// "找不到头文件"失败并如实报告 —— 比在这里猜路径可靠。
+// 若编译期路径在部署机上不存在，按当前模块/可执行文件相邻的 include 目录回退定位。
 std::string DefaultIncludeDir() {
+    auto hasHeader = [](const fs::path& dir) {
+        std::error_code ec;
+        return !dir.empty() && fs::exists(dir / "ladderapp" / "irnative" / "LadderAbi.h", ec);
+    };
 #ifdef LADDER_IRNATIVE_INCLUDE_DIR
-    return std::string(LADDER_IRNATIVE_INCLUDE_DIR);
-#else
-    return std::string();
+    if (hasHeader(fs::path(LADDER_IRNATIVE_INCLUDE_DIR))) {
+        return std::string(LADDER_IRNATIVE_INCLUDE_DIR);
+    }
 #endif
+#ifdef _WIN32
+    char modBuf[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (::GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCSTR>(&DefaultIncludeDir), &hm)) {
+        const DWORD len = ::GetModuleFileNameA(hm, modBuf, MAX_PATH);
+        if (len > 0 && len < MAX_PATH) {
+            const fs::path modDir = fs::path(std::string(modBuf, len)).parent_path();
+            const fs::path candidates[] = {
+                modDir / "include",
+                modDir.parent_path() / "include",
+                modDir.parent_path() / "sdk" / "include",
+            };
+            for (const auto& c : candidates) {
+                if (hasHeader(c)) return c.string();
+            }
+        }
+    }
+#endif
+    return std::string();
 }
 
 // 生成代码按固定偏移直接读写槽的数值区（i=0、d=8、kind=16、flags=17），

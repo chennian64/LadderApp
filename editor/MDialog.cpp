@@ -5,12 +5,15 @@
 #include <QGridLayout>
 #include <QLayout>
 #include <QMargins>
+#include <QPointer>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include "FramelessShell.h"
 
 namespace {
+bool g_chromeEnabled = true;
+QPointer<QWidget> g_autoChromeScope;
 // 已装过标题栏的标记：ApplyChrome 会被反复调用（构造 + Exec + 库回调），
 // 没有这道闸会出现两条标题栏
 const char kChromeDone[] = "_mdialogChromeDone";
@@ -65,6 +68,7 @@ MDialog::MDialog(QWidget* parent)
 
 void MDialog::ApplyChrome(QDialog* dlg)
 {
+    if (!g_chromeEnabled) return;
     if(dlg == nullptr || dlg->property(kChromeDone).toBool())
         return;
     // 抓取式弹层（I/O 模拟量滑条那一类）没有标题栏可言：装了会把 32px 边带
@@ -119,16 +123,28 @@ public:
 protected:
     bool eventFilter(QObject* watched, QEvent* ev) override
     {
-        if (ev->type() == QEvent::Show) {
+        if (ev->type() == QEvent::Show && g_chromeEnabled) {
             auto* dlg = qobject_cast<QDialog*>(watched);
-            if (dlg != nullptr && dlg->isWindow())
-                MDialog::ApplyChrome(dlg);
+            if (dlg != nullptr && dlg->isWindow()) {
+                if (g_autoChromeScope == nullptr || g_autoChromeScope->isAncestorOf(dlg))
+                    MDialog::ApplyChrome(dlg);
+            }
         }
         return false;   // 只旁观，不吞事件
     }
 };
 
 } // namespace
+
+void MDialog::SetChromeEnabled(bool enabled)
+{
+    g_chromeEnabled = enabled;
+}
+
+void MDialog::SetAutoChromeScope(QWidget* root)
+{
+    g_autoChromeScope = root;
+}
 
 void MDialog::InstallAutoChrome()
 {

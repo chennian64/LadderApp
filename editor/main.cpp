@@ -51,6 +51,7 @@
 #include <utility>          // --uitest：FBD 图标闸门返回 (有图标数, 出框数)
 
 #include "AppLanguage.h"   // UI language: install the translator at startup per preference/system locale
+#include "EditorHostOptions.h"
 #include "EditorWindow.h"
 #include "MessagePanel.h"       // --shot：未声明变量提示断言（消息面板的行）
 #include "BasicInstrPanel.h"   // --uitest：按 objectName 找面板控件做真点真敲
@@ -15177,6 +15178,7 @@ int main(int argc, char* argv[])
     // 输出量小，直接关掉缓冲换可定位性。
     setvbuf(stderr, nullptr, _IONBF, 0);
     QApplication app(argc, argv);
+    ladderapp::InitEditorCoreResources();
 
     const QStringList args = app.arguments();
     const int selftestIdx = args.indexOf("--selftest");

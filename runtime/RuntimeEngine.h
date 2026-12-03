@@ -251,6 +251,12 @@ public:
     int LoadAndCompile(const std::string& path,
                        const std::string& includeDir = std::string(),
                        bool skipNetwork = false);
+    // 直接从工程文本（JSON/格式文本）装载编译，不保留临时文件；语义与 LoadAndCompile 一致
+    int LoadAndCompileText(const std::string& projectText,
+                           const std::string& includeDir = std::string(),
+                           bool skipNetwork = false);
+    // 可选覆写 irnative C 编译器的头文件搜索路径（用于 SDK 分发场景）
+    void SetNativeIncludeDirs(std::vector<std::string> dirs);
 
     // ---- 启动工程与保持区（IEC 61131-3 的 RETAIN 掉电保持）----
     // 没有这一层时，运行时进程一退，程序与保持变量一起消失，PLC 断电重启后
@@ -413,6 +419,12 @@ public:
     // 按键不改变现场 —— 加载日志与 i 命令会写明，不假装顶替了硬件。
     // 编址约定：%I 的第 n 字节 ↔ 所路由从站通道的第 n 个输入字节（有映射表时按表）。
     ladderapp::VirtualChannels& Io();
+    bool SetVirtualInputBit(int slave, std::size_t idx, bool value);
+    bool GetVirtualOutputBit(int slave, std::size_t idx, bool& value) const;
+    bool WriteVirtualInputBytes(int slave, std::size_t startBit,
+                                const unsigned char* data, std::size_t byteCount);
+    bool ReadVirtualOutputBytes(int slave, std::size_t startBit,
+                                unsigned char* outData, std::size_t byteCount) const;
     // 面板顶到哪个从站的虚拟通道（无映射表时 = 0；有表时 = 表里第一条输入条目的从站）
     int IoPanelSlave() const { return ioPanelSlave_; }
     // 生效的板：off 模式为 nullptr。装载期按工程 io 段（+ --io 覆盖）构造，此后只读。
@@ -696,6 +708,14 @@ public:
     // 只有把它接进 PushDiag，"出错停机"这个安全承诺才成立。
     void SetStopOnError(bool stopOnSystem, bool stopOnConfig = false);
     bool StopOnSystemError() const { return stopOnSystemError_.load(std::memory_order_acquire); }
+
+    // ---- 运行期事件观察者（供 C SDK 异步回调订阅，在内部锁外触发）----
+    using LogObserver = std::function<void(const LogEntry&)>;
+    using DiagObserver = std::function<void(const DiagEntry&)>;
+    using StateObserver = std::function<void(RunState oldState, RunState newState)>;
+    void SetLogObserver(LogObserver cb);
+    void SetDiagObserver(DiagObserver cb);
+    void SetStateObserver(StateObserver cb);
 
 private:
     // 调试暂停：扫描循环执行完一拍后若 interp_.Paused() 为真就置位，并让
@@ -1012,6 +1032,12 @@ private:
     std::atomic<bool> stopOnSystemError_{false};
     std::atomic<bool> stopOnConfigError_{false};
     std::chrono::steady_clock::time_point lastOverrunLog_{};
+
+    mutable std::mutex observerMtx_;
+    std::vector<std::string> nativeIncludeDirs_;
+    LogObserver logObserver_;
+    DiagObserver diagObserver_;
+    StateObserver stateObserver_;
 };
 
 } // namespace rt

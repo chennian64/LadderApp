@@ -1,6 +1,8 @@
-# ladderEditor：Qt GUI 编辑器（嵌入 Ladder MainControl + ST 编辑 + EtherCAT 配置/在线监控）
-add_executable(ladderEditor WIN32
-    main.cpp
+# editorcore：编辑器核心静态库（可供 ladderEditor、ladderEditorHost 及同版本 Qt6 SDK 复用）
+option(LADDER_ENABLE_AI "Enable embedded MVAIChat AI assistant in editor" ON)
+
+set(EDITORCORE_SOURCES
+    EditorCoreInit.cpp
     RuntimeExe.cpp         # 虚拟 PLC 子进程启动器（裸 CreateProcess，替代 QProcess.start）
     EditorWindow.cpp
     EditorSettings.cpp   # 编辑器环境设置中枢（字体/缩进/深浅语法配色 + 实时广播）
@@ -79,8 +81,46 @@ add_executable(ladderEditor WIN32
     MDialog.cpp   # 主题一致的对话框基类/标题栏补装
     Theme.cpp     # 深/浅主题（ApplySavedTheme/SwitchTheme，main 启动时应用）
     AppLanguage.cpp       # 界面语言中枢（ui/language 偏好 + 启动装 :/i18n/*.qm）
-    ai/EditorPlcToolEngine.cpp  # 进程内 PLC AI 工具桥接（复用 plctools::PlcToolEngine）
     editor.qrc   # dark.qss + 标题栏/应用 SVG 图标
+)
+
+if(LADDER_ENABLE_AI)
+    list(APPEND EDITORCORE_SOURCES
+        ai/EditorPlcToolEngine.cpp  # 进程内 PLC AI 工具桥接（复用 plctools::PlcToolEngine）
+    )
+endif()
+
+add_library(editorcore STATIC ${EDITORCORE_SOURCES})
+
+target_include_directories(editorcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+target_link_libraries(editorcore PUBLIC
+    ladder
+    common
+    stengine
+    ieccore     # IL/FBD/SFC 模型与编译（多语言 POU 支持）
+    irvm        # ST 调试内嵌仿真（IrInterpreter）
+    runtimecore # 在线监控页内嵌运行时引擎（EtherCatBridge + RuntimeEngine）
+    plctools    # PLC AI 工具核心引擎（与 ladderCli / ladderMcp 共用）
+    open62541   # OPC UA 栈（OpcUaClient 的同步客户端，third_party 合并版）
+    QWKWidgets  # 无边框窗口（FramelessShell）
+    Qt6::Svg    # AppIcons 内联 SVG 图标渲染（QSvgRenderer）
+    Qt6::Network # LA1 设备通信（DeviceClient 的 QTcpSocket）
+    Qt6::PrintSupport # 文件→打印当前图形页（QPrinter/QPrintDialog）
+)
+
+if(LADDER_ENABLE_AI)
+    target_link_libraries(editorcore PUBLIC MVAIChat)
+    target_compile_definitions(editorcore PUBLIC LADDER_ENABLE_AI=1)
+endif()
+
+if(MSVC)
+    target_compile_options(editorcore PRIVATE /bigobj)
+endif()
+
+# ladderEditor：Qt GUI 编辑器（嵌入 Ladder MainControl + ST 编辑 + EtherCAT 配置/在线监控）
+add_executable(ladderEditor WIN32
+    main.cpp
 )
 
 # 资源管理器里 exe 的文件图标只认 PE 里的 RT_GROUP_ICON：把 res/app.ico 编进 exe。
@@ -95,20 +135,8 @@ if(WIN32)
 endif()
 
 target_link_libraries(ladderEditor PRIVATE
-    ladder
-    common
-    stengine
-    ieccore     # IL/FBD/SFC 模型与编译（多语言 POU 支持）
-    irvm        # ST 调试内嵌仿真（IrInterpreter）
-    runtimecore # 在线监控页内嵌运行时引擎（EtherCatBridge + RuntimeEngine）
-    plctools    # PLC AI 工具核心引擎（与 ladderCli / ladderMcp 共用）
-    MVAIChat    # 进程内嵌入式 AI 助手面板（STANDALONE_AI 隔离副本）
-    open62541   # OPC UA 栈（OpcUaClient 的同步客户端，third_party 合并版）
-    QWKWidgets  # 无边框窗口（FramelessShell）
-    Qt6::Svg    # AppIcons 内联 SVG 图标渲染（QSvgRenderer）
-    Qt6::Network # LA1 设备通信（DeviceClient 的 QTcpSocket）
+    editorcore
     Qt6::Test   # --uitest 的真实鼠标/键盘事件（QTest::mouseClick / keyClicks）
-    Qt6::PrintSupport # 文件→打印当前图形页（QPrinter/QPrintDialog）
 )
 
 # --shot/--uitest 夹具的 main 帧很大（/RTC1 下所有子作用域的局部量合计在
@@ -126,15 +154,19 @@ add_custom_command(TARGET ladderEditor POST_BUILD
         $<TARGET_FILE:ladder> $<TARGET_FILE_DIR:ladderEditor>
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         $<TARGET_FILE:ethercatlib> $<TARGET_FILE_DIR:ladderEditor>
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        $<TARGET_FILE:MVAIChat> $<TARGET_FILE_DIR:ladderEditor>
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        $<TARGET_FILE:MVUtilAI> $<TARGET_FILE_DIR:ladderEditor>
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        $<TARGET_FILE:MarkdownRender> $<TARGET_FILE_DIR:ladderEditor>
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        $<TARGET_FILE:QZXing> $<TARGET_FILE_DIR:ladderEditor>
 )
+if(LADDER_ENABLE_AI)
+    add_custom_command(TARGET ladderEditor POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:MVAIChat> $<TARGET_FILE_DIR:ladderEditor>
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:MVUtilAI> $<TARGET_FILE_DIR:ladderEditor>
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:MarkdownRender> $<TARGET_FILE_DIR:ladderEditor>
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:QZXing> $<TARGET_FILE_DIR:ladderEditor>
+    )
+endif()
 
 # Qt 运行时部署：复制 Qt6*.dll、platforms/qwindows.dll 等到 exe 目录，
 # 使 ladderEditor 脱离 PATH/Qt 安装目录双击直接运行（否则报"no Qt platform plugin"）。

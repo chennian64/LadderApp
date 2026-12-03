@@ -73,8 +73,10 @@
 #include "FindReplaceDialog.h"
 #include "FramelessShell.h"
 #include "MDialog.h"
+#ifdef LADDER_ENABLE_AI
 #include "MVAIChatEmbed.h"
 #include "ai/EditorPlcToolEngine.h"
+#endif
 #include "LibraryManagerDialog.h"
 #include "MemoryDialog.h"
 #include "MemoryPanel.h"
@@ -1774,7 +1776,15 @@ QString EdgeMonitorTaskOf(const ladderapp::ProjectDoc& doc, const QString& var)
 } // namespace
 
 EditorWindow::EditorWindow()
+    : EditorWindow(ladderapp::EditorHostOptions{}, nullptr)
 {
+}
+
+EditorWindow::EditorWindow(const ladderapp::EditorHostOptions& hostOpts, QWidget* parent)
+    : QMainWindow(parent)
+    , m_hostOpts(hostOpts)
+{
+    ladderapp::InitEditorCoreResources();
     setWindowTitle(tr("LadderApp — IEC 61131-3 控制器"));
     resize(1440, 860);
 
@@ -2555,12 +2565,21 @@ EditorWindow::EditorWindow()
     // 停靠布局：回位到上次关闭时的排布（默认开，可在 工具→选项 里关掉）。
     // 必须在所有 dock/toolbar 都建好之后调 —— restoreState 认不到 objectName 时
     // 只会把它们丢回默认位置且不留任何提示，那种"半恢复"比不恢复更难查。
-    // 自动化/截图模式跳过：那几条通路要的是可复现的默认排布。
-    if (!sQuiet_) restoreWindowLayout();
+    // 自动化/截图模式或非 Standalone 宿主模式跳过：那几条通路要的是可复现的排布。
+    if (!sQuiet_ && !m_hostOpts.skipLayoutRestore &&
+        m_hostOpts.hostMode == ladderapp::EditorHostMode::Standalone) {
+        restoreWindowLayout();
+    }
 
-    // 无边框壳（须在菜单创建后调用）；标题栏图标 -> 关于对话框
-    if (FramelessTitleBar* bar = FramelessShell::InstallMainWindow(this, m_menuBar))
-        connect(bar, &FramelessTitleBar::iconClicked, this, &EditorWindow::showAbout);
+    // 无边框壳仅在 Standalone 模式启用；Owned/Embedded 模式下交由宿主或原生窗口托管。
+    if (m_hostOpts.hostMode == ladderapp::EditorHostMode::Standalone) {
+        if (FramelessTitleBar* bar = FramelessShell::InstallMainWindow(this, m_menuBar))
+            connect(bar, &FramelessTitleBar::iconClicked, this, &EditorWindow::showAbout);
+    } else {
+        setMenuBar(m_menuBar);
+    }
+
+    applyHostViewConfig();
 }
 
 // 子控件析构时会往回发信号：BasicInstrPanel 的析构里 stopSimulation() 会 emit
@@ -2595,10 +2614,12 @@ EditorWindow::~EditorWindow()
     // QAction 与 QMenu 可能已经随着菜单/页面一起销毁 —— 判据是 m_ldFbdMenuAct == act，
     // 所以这里先摘干净并置空，那条 lambda 就自然落空（等价于把摘除做成幂等动作）。
     // 触发场景实测：--devdbg 收尾停在 LD 页时退出即崩在 MainControl::~MainControl。
+#ifdef LADDER_ENABLE_AI
     if (m_aiHost != nullptr) {
         m_aiHost->setHostToolEngine(nullptr);
         m_aiHost->shutdown();
     }
+#endif
     if (m_menuBar != nullptr && m_ldFbdMenuAct != nullptr) {
         m_menuBar->removeAction(m_ldFbdMenuAct);
         m_ldFbdMenuAct = nullptr;
@@ -3269,15 +3290,23 @@ void EditorWindow::applyDefaultLayout()
 
 void EditorWindow::saveWindowLayout()
 {
-    // 自动化/截图那一趟跑的是默认排布，存回去会把用户真正摆好的布局覆盖掉
-    if (sQuiet_ || !layoutRestoreEnabled()) return;
+    // 自动化/截图或宿主嵌入态跑的是受控排布，存回去会把用户正常布局覆盖掉
+    if (sQuiet_ || m_hostOpts.skipLayoutRestore ||
+        m_hostOpts.hostMode != ladderapp::EditorHostMode::Standalone ||
+        !layoutRestoreEnabled()) {
+        return;
+    }
     QSettings s;
     s.setValue(QStringLiteral("ui/windowState"), saveState(kLayoutVersion));
 }
 
 bool EditorWindow::restoreWindowLayout()
 {
-    if (!layoutRestoreEnabled()) return false;
+    if (m_hostOpts.skipLayoutRestore ||
+        m_hostOpts.hostMode != ladderapp::EditorHostMode::Standalone ||
+        !layoutRestoreEnabled()) {
+        return false;
+    }
     const QByteArray st =
         QSettings().value(QStringLiteral("ui/windowState")).toByteArray();
     if (st.isEmpty()) return false;
@@ -3289,14 +3318,17 @@ bool EditorWindow::restoreWindowLayout()
 //-----------------------------------------------------------------------------
 void EditorWindow::applyTheme(ladderapp::Theme t)
 {
-    ladderapp::SwitchTheme(t);
+    if (m_scopedTheme) ladderapp::ApplyThemeToWidget(this, t);
+    else ladderapp::SwitchTheme(t);
     StHighlighter::RetuneAll();
     IlHighlighter::RetuneAll();
     AppIcons::RetuneAll();   // 图标墨线色随主题走（浅色底深板岩/深色底亮线）
     refreshToolBarIcons();
     if (m_explorer != nullptr) m_explorer->Rebuild(m_doc);
     if (m_toolbox != nullptr) m_toolbox->RetuneIcons();
+#ifdef LADDER_ENABLE_AI
     if (m_aiHost != nullptr) m_aiHost->setDarkTheme(t == ladderapp::Theme::Dark);
+#endif
     // LD 画布不在调色板广播的换装路径里（方案在构造时抓走），主题切换后
     // 把默认方案换成新主题的一份再热推；FBD/SFC/CFC/侧边栏走各自 PaletteChange
     ApplyLdCanvasSettings(t);
@@ -4026,6 +4058,7 @@ void EditorWindow::buildDocks()
     runBar->setFloatable(false);
     runBar->addWidget(m_monitor->ControlBar());
     addToolBar(Qt::BottomToolBarArea, runBar);
+    m_runToolBar = runBar;
     // 监视控件本体必须显式藏起来：它是 new 成主窗口子控件的"无界面控制器"，不进任何
     // 布局，而 Qt 在父窗口 show() 时会把没被显式隐藏的子控件一起显示 —— 于是它以默认
     // 几何 (0,0,100x30) 贴在窗口左上角，两张监视表（也是裸子控件、未进布局）的表头就
@@ -4155,6 +4188,7 @@ void EditorWindow::buildDocks()
     tabifyDockWidget(m_toolDock, m_biDock);
     m_biDock->hide();
 
+#ifdef LADDER_ENABLE_AI
     // AI 助手嵌入式停靠页（右区，默认隐藏；首次展开时按需懒加载 MVAIChat + WebEngine）
     m_aiDock = new QDockWidget(tr("AI 助手"), this);
     m_aiDock->setObjectName(QStringLiteral("aiChatDock"));
@@ -4169,6 +4203,7 @@ void EditorWindow::buildDocks()
     connect(m_aiDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
         if (visible) ensureAiAssistantInitialized();
     });
+#endif
     // 面板跑测时读到的变量快照 -> LD 方块芯片 / ST 内联芯片 / 声明表「值」列。
     // 走的是与在线运行同一条显示通路，所以面板一按，梯形图上就看到带电。
     connect(m_biPanel, &BasicInstrPanel::varsUpdated,
@@ -4483,6 +4518,7 @@ void EditorWindow::setDirty(bool dirty)
     // 只有重新下载才产生与设备里跑的程序同源的新映射。
     if (dirty) invalidateRemoteImage(tr("工程已修改，映射与设备里跑的程序不再同源"));
     updateTitleBar();
+    emit projectDirtyChanged(m_dirty);
 }
 
 void EditorWindow::updateTitleBar()
@@ -5870,6 +5906,9 @@ void EditorWindow::openPouTab(const QString& name)
     // 否则会先闪一下可编辑的声明表
     applyMonitorStateToTabs();
     m_stRefreshTimer.start(50);
+    if (m_hostOpts.viewMode != ladderapp::EditorViewMode::FullIde) {
+        applyHostViewConfig();
+    }
 }
 
 // 关页签前的单页回写（IL/FBD/SFC/ST；LD 在 closePouTab 里带 Release 单独处理）。
@@ -7201,6 +7240,7 @@ void EditorWindow::onDeviceConnectionChanged(bool up, const QString& text)
     // 换个设备（或断线）后原生后端的结论不再成立：等下一次状态轮询重新判定
     m_devDbgNative = false;
     updateDebugUi();
+    emit deviceConnectionChanged(up);
     if (m_devLabel == nullptr) return;
     if (up) {
         m_devLabel->setText(tr("● 设备已连接 %1").arg(text));
@@ -7373,9 +7413,11 @@ bool EditorWindow::loadProjectFile(const QString& path)
     m_filePath = path;
     addRecentProject(path);
     loadFromDoc();
+#ifdef LADDER_ENABLE_AI
     if (m_aiHost != nullptr) {
         m_aiHost->setProjectDir(QFileInfo(path).absolutePath());
     }
+#endif
     if (m_msgs != nullptr) {
         for (const auto& w : loadWarnings)
             m_msgs->AddMessage(MessagePanel::Warning,
@@ -7425,6 +7467,8 @@ void EditorWindow::loadFromDoc()
     setDirty(false);
     updateTitleBar();  // setDirty 同值早退，这里强制刷新标题/路径标签
     syncMonitor();
+    applyHostViewConfig();
+    emit projectLoaded();
 }
 
 //-----------------------------------------------------------------------------
@@ -9401,9 +9445,11 @@ bool EditorWindow::doSave(const QString& path)
     updateTitleBar();
     m_explorer->Rebuild(m_doc);
     syncMonitor();
+#ifdef LADDER_ENABLE_AI
     if (m_aiHost != nullptr) {
         m_aiHost->setProjectDir(QFileInfo(path).absolutePath());
     }
+#endif
     statusBar()->showMessage(tr("已保存 %1").arg(QDir::toNativeSeparators(path)), 5000);
     return true;
 }
@@ -9845,14 +9891,20 @@ bool EditorWindow::confirmDiscard()
 
 void EditorWindow::closeEvent(QCloseEvent* event)
 {
-    if (!confirmDiscard()) {
+    if (m_hostCloseVeto && m_hostCloseVeto()) {
         event->ignore();
         return;
     }
+    if (!m_skipClosePrompt && !confirmDiscard()) {
+        event->ignore();
+        return;
+    }
+#ifdef LADDER_ENABLE_AI
     if (m_aiHost != nullptr) {
         m_aiHost->setHostToolEngine(nullptr);
         m_aiHost->shutdown();
     }
+#endif
     saveWindowLayout();   // 停靠/工具条排布：不存的话每次启动都回到默认（CODESYS 会记住）
     stopVirtualPlc(/*waitSync=*/true);  // 窗口关闭时短超时同步回收子进程，避免残留孤儿进程
     if (!m_ladderReleased) {
@@ -9866,6 +9918,7 @@ void EditorWindow::closeEvent(QCloseEvent* event)
             }
         }
     }
+    emit hostCloseRequested();
     event->accept();
 }
 
@@ -15789,6 +15842,7 @@ void EditorWindow::showAbout()
 //-----------------------------------------------------------------------------
 void EditorWindow::ensureAiAssistantInitialized()
 {
+#ifdef LADDER_ENABLE_AI
     if (m_aiHost != nullptr || m_aiDock == nullptr) return;
 
     ladderapp::plctools::PlcHostCallbacks cb;
@@ -15862,6 +15916,7 @@ void EditorWindow::ensureAiAssistantInitialized()
             setDirty(true);
         }
     });
+#endif
 }
 
 void EditorWindow::refreshPouFromDoc(const QString& pouName)
@@ -15930,4 +15985,260 @@ void EditorWindow::refreshPouFromDoc(const QString& pouName)
         if (it->second.decl != nullptr)
             it->second.decl->LoadDecl(QString::fromStdString(ladderapp::GenerateStDeclText(pou->vars)));
     }
+}
+
+void EditorWindow::setHostViewMode(ladderapp::EditorViewMode mode, const QString& targetPou)
+{
+    m_hostOpts.viewMode = mode;
+    if (!targetPou.isEmpty()) m_hostOpts.targetPou = targetPou;
+    applyHostViewConfig();
+}
+
+void EditorWindow::setHostUiFlags(unsigned flags)
+{
+    m_hostOpts.uiFlags = flags;
+    applyHostViewConfig();
+}
+
+void EditorWindow::applyHostTheme(ladderapp::Theme t)
+{
+    applyTheme(t);
+}
+
+void EditorWindow::applyHostViewConfig()
+{
+    const auto mode = m_hostOpts.viewMode;
+    const unsigned flags = m_hostOpts.uiFlags;
+    const bool isFull = (mode == ladderapp::EditorViewMode::FullIde);
+
+    auto setDockVis = [](QDockWidget* d, bool vis) {
+        if (d != nullptr) d->setVisible(vis);
+    };
+
+    if (!isFull) {
+        if (m_menuBar != nullptr) m_menuBar->setVisible(false);
+        if (m_tbMain != nullptr) m_tbMain->setVisible(false);
+        if (m_runToolBar != nullptr) m_runToolBar->setVisible(false);
+        if (statusBar() != nullptr) statusBar()->setVisible(false);
+        setDockVis(m_explorerDock, false);
+        setDockVis(m_toolDock, false);
+        setDockVis(m_msgDock, false);
+        setDockVis(m_dbgDock, false);
+        setDockVis(m_edgeDock, false);
+        setDockVis(m_sfcFlagDock, false);
+        setDockVis(m_flowDock, false);
+        setDockVis(m_aiDock, false);
+    } else {
+        // FullIde 模式下仅按显式 uiFlags 隐藏指定部件，不强行打开用户已关闭/restoreState 恢复的停靠窗
+        if (m_menuBar != nullptr && (flags & ladderapp::UiFlagHideMenuBar))
+            m_menuBar->setVisible(false);
+        if (m_tbMain != nullptr && (flags & ladderapp::UiFlagHideToolBars))
+            m_tbMain->setVisible(false);
+        if (m_runToolBar != nullptr && (flags & ladderapp::UiFlagHideRunControl))
+            m_runToolBar->setVisible(false);
+        if (statusBar() != nullptr && (flags & ladderapp::UiFlagHideStatusBar))
+            statusBar()->setVisible(false);
+        if (flags & ladderapp::UiFlagHideExplorer) setDockVis(m_explorerDock, false);
+        if (flags & ladderapp::UiFlagHideToolbox) setDockVis(m_toolDock, false);
+        if (flags & ladderapp::UiFlagHideBottomDocks) {
+            setDockVis(m_msgDock, false);
+            setDockVis(m_dbgDock, false);
+            setDockVis(m_edgeDock, false);
+            setDockVis(m_sfcFlagDock, false);
+            setDockVis(m_flowDock, false);
+        }
+        if (flags & ladderapp::UiFlagHideAiDock) {
+            setDockVis(m_aiDock, false);
+        }
+    }
+
+    if (m_tabs != nullptr) {
+        m_tabs->tabBar()->setVisible(isFull);
+    }
+
+    if (mode == ladderapp::EditorViewMode::DeviceManager ||
+        mode == ladderapp::EditorViewMode::TraceView) {
+        if (m_tbEdit != nullptr) m_tbEdit->setVisible(false);
+        openDeviceManager();
+        if (mode == ladderapp::EditorViewMode::TraceView && m_devicePage != nullptr) {
+            m_devicePage->ShowTrace();
+        }
+        return;
+    }
+
+    if (mode == ladderapp::EditorViewMode::PouEditor ||
+        mode == ladderapp::EditorViewMode::VarMonitor ||
+        mode == ladderapp::EditorViewMode::LadderCanvas) {
+        QString target = m_hostOpts.targetPou;
+        if (target.isEmpty() && !m_doc.pous.empty()) {
+            if (mode == ladderapp::EditorViewMode::LadderCanvas) {
+                for (const auto& p : m_doc.pous) {
+                    if (p.language == ladderapp::PouLanguage::Ld) {
+                        target = QString::fromStdString(p.name);
+                        break;
+                    }
+                }
+            }
+            if (target.isEmpty()) target = QString::fromStdString(m_doc.pous.front().name);
+        }
+        if (!target.isEmpty() && m_pouTabs.find(target) == m_pouTabs.end()) {
+            openPouTab(target);
+        } else if (!target.isEmpty()) {
+            m_tabs->setCurrentWidget(m_pouTabs[target].page);
+        }
+        if (m_tbEdit != nullptr) {
+            const bool showEditTb = (mode == ladderapp::EditorViewMode::PouEditor ||
+                                     mode == ladderapp::EditorViewMode::LadderCanvas) &&
+                                    !(flags & ladderapp::UiFlagHideToolBars);
+            if (!showEditTb) m_tbEdit->setVisible(false);
+            else rebuildEditorToolBar();
+        }
+        for (const auto& [name, tab] : m_pouTabs) {
+            (void)name;
+            if (mode == ladderapp::EditorViewMode::LadderCanvas) {
+                if (tab.decl != nullptr) tab.decl->hide();
+                if (tab.editor != nullptr) tab.editor->show();
+            } else if (mode == ladderapp::EditorViewMode::VarMonitor) {
+                if (tab.lang == ladderapp::PouLanguage::St) {
+                    if (auto* sp = qobject_cast<StPouEditor*>(tab.editor)) {
+                        if (sp->Decl() != nullptr) {
+                            sp->Decl()->show();
+                            sp->Decl()->setMaximumHeight(QWIDGETSIZE_MAX);
+                        }
+                        if (sp->Body() != nullptr) sp->Body()->hide();
+                    }
+                } else {
+                    if (tab.editor != nullptr) tab.editor->hide();
+                    if (tab.decl != nullptr) {
+                        tab.decl->show();
+                        tab.decl->setMaximumHeight(QWIDGETSIZE_MAX);
+                    }
+                }
+            } else {
+                if (tab.lang == ladderapp::PouLanguage::St) {
+                    if (auto* sp = qobject_cast<StPouEditor*>(tab.editor)) {
+                        if (sp->Decl() != nullptr) sp->Decl()->show();
+                        if (sp->Body() != nullptr) sp->Body()->show();
+                    }
+                } else {
+                    if (tab.editor != nullptr) tab.editor->show();
+                    if (tab.decl != nullptr) {
+                        tab.decl->show();
+                        if (tab.lang != ladderapp::PouLanguage::Ld)
+                            tab.decl->setMaximumHeight(190);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // FullIde: restore default visibility of PouTab components
+    for (const auto& [name, tab] : m_pouTabs) {
+        (void)name;
+        if (tab.lang == ladderapp::PouLanguage::St) {
+            if (auto* sp = qobject_cast<StPouEditor*>(tab.editor)) {
+                if (sp->Decl() != nullptr) sp->Decl()->show();
+                if (sp->Body() != nullptr) sp->Body()->show();
+            }
+        } else {
+            if (tab.editor != nullptr) tab.editor->show();
+            if (tab.decl != nullptr) {
+                tab.decl->show();
+                if (tab.lang != ladderapp::PouLanguage::Ld)
+                    tab.decl->setMaximumHeight(190);
+            }
+        }
+    }
+    rebuildEditorToolBar();
+}
+
+bool EditorWindow::loadProjectFromString(const QString& text, QString* why)
+{
+    ladderapp::ProjectDoc doc;
+    std::string err;
+    if (!ladderapp::ProjectDoc::LoadFromString(text.toStdString(), doc, err)) {
+        if (why != nullptr) *why = QString::fromStdString(err);
+        return false;
+    }
+    m_projectPassword.clear();
+    std::vector<std::string> loadWarnings = doc.loadWarnings;
+    m_doc = std::move(doc);
+    m_filePath.clear();
+    loadFromDoc();
+    if (m_msgs != nullptr) {
+        for (const auto& w : loadWarnings)
+            m_msgs->AddMessage(MessagePanel::Warning,
+                               tr("工程装载降级：%1").arg(QString::fromStdString(w)));
+    }
+    return true;
+}
+
+QString EditorWindow::saveProjectToString(QString* why)
+{
+    syncConfigTabs();
+    syncEditorsToDoc();
+    (void)recompileLdIr(false);
+    std::string err;
+    std::string out = m_doc.SaveToString(&err);
+    if (out.empty() && !err.empty()) {
+        if (why != nullptr) *why = QString::fromStdString(err);
+        return QString();
+    }
+    return QString::fromStdString(out);
+}
+
+bool EditorWindow::connectDeviceHost(const QString& host, quint16 port)
+{
+    if (host.trimmed().isEmpty() || port == 0) return false;
+    DeviceManager* dm = ensureDeviceManager();
+    if (dm == nullptr) return false;
+    dm->ConnectTo(host.trimmed(), port);
+    return true;
+}
+
+void EditorWindow::disconnectDeviceHost()
+{
+    if (m_devicePage != nullptr) m_devicePage->Disconnect();
+}
+
+bool EditorWindow::downloadToDeviceHost(bool onlineChange, QString* why)
+{
+    if (m_devicePage == nullptr || !m_devicePage->IsConnected()) {
+        if (why != nullptr) *why = tr("未连接到设备");
+        return false;
+    }
+    QString serErr;
+    const QString text = saveProjectToString(&serErr);
+    if (text.isEmpty()) {
+        if (why != nullptr) *why = serErr.isEmpty() ? tr("工程序列化失败") : serErr;
+        return false;
+    }
+    return m_devicePage->DownloadProjectText(text, onlineChange, why);
+}
+
+QJsonObject EditorWindow::compileCheckCurrent()
+{
+    checkSyntax();
+    QJsonArray diags;
+    int errCount = 0;
+    int warnCount = 0;
+    QString summary;
+    if (m_msgs != nullptr) {
+        const int n = m_msgs->MessageCount();
+        for (int i = 0; i < n; ++i) {
+            diags.append(m_msgs->MessageTextAt(i));
+        }
+        errCount = m_msgs->CountBySeverity(MessagePanel::Error) +
+                   m_msgs->CountBySeverity(MessagePanel::CriticalError);
+        warnCount = m_msgs->CountBySeverity(MessagePanel::Warning);
+        summary = m_msgs->SummaryText();
+    }
+    QJsonObject res;
+    res.insert(QStringLiteral("ok"), errCount == 0);
+    res.insert(QStringLiteral("errorCount"), errCount);
+    res.insert(QStringLiteral("warningCount"), warnCount);
+    res.insert(QStringLiteral("summary"), summary);
+    res.insert(QStringLiteral("diagnostics"), diags);
+    return res;
 }

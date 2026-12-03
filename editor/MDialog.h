@@ -24,6 +24,9 @@ public:
     // 静态调用没有"构造后、exec 前"的插手点，只能等它自己的 Show 事件。
     // main() 里装一次即可；已手工装过的对话框有 _mdialogChromeDone 标记，不会重复。
     static void InstallAutoChrome();
+    // 允许外部宿主禁用或将自动标题栏限定在指定根窗口子树内，防止污染宿主弹窗。
+    static void SetChromeEnabled(bool enabled);
+    static void SetAutoChromeScope(QWidget* root);
 
 protected:
     // 派生类用这个挂内容，不要 new QVBoxLayout(this)（根布局已被标题栏占用）

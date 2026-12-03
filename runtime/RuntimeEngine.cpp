@@ -415,6 +415,68 @@ ladderapp::VirtualChannels& RuntimeEngine::Io()
     return virtCh_[ioPanelSlave_];
 }
 
+bool RuntimeEngine::SetVirtualInputBit(int slave, std::size_t idx, bool value)
+{
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    const int target = slave < 0 ? ioPanelSlave_ : slave;
+    auto it = virtCh_.find(target);
+    if (it == virtCh_.end()) return false;
+    it->second.SetInputBit(idx, value);
+    return true;
+}
+
+bool RuntimeEngine::GetVirtualOutputBit(int slave, std::size_t idx, bool& value) const
+{
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    const int target = slave < 0 ? ioPanelSlave_ : slave;
+    auto it = virtCh_.find(target);
+    if (it == virtCh_.end()) return false;
+    value = it->second.OutputBit(idx);
+    return true;
+}
+
+bool RuntimeEngine::WriteVirtualInputBytes(int slave, std::size_t startBit,
+                                           const unsigned char* data, std::size_t byteCount)
+{
+    if (data == nullptr && byteCount > 0) return false;
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    const int target = slave < 0 ? ioPanelSlave_ : slave;
+    auto it = virtCh_.find(target);
+    if (it == virtCh_.end()) return false;
+    const std::size_t capBits = it->second.InputBits();
+    // 防止整数溢出或无界扩容（与输出侧「不能写出板外」口径一致）
+    if (byteCount > (std::numeric_limits<std::size_t>::max() / 8)) return false;
+    const std::size_t bitCount = byteCount * 8;
+    if (startBit > capBits || bitCount > capBits - startBit) return false;
+    for (std::size_t b = 0; b < byteCount; ++b) {
+        const unsigned char byteVal = data[b];
+        for (std::size_t bit = 0; bit < 8; ++bit) {
+            it->second.SetInputBit(startBit + b * 8 + bit, ((byteVal >> bit) & 1u) != 0u);
+        }
+    }
+    return true;
+}
+
+bool RuntimeEngine::ReadVirtualOutputBytes(int slave, std::size_t startBit,
+                                           unsigned char* outData, std::size_t byteCount) const
+{
+    if (outData == nullptr && byteCount > 0) return false;
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    const int target = slave < 0 ? ioPanelSlave_ : slave;
+    auto it = virtCh_.find(target);
+    if (it == virtCh_.end()) return false;
+    for (std::size_t b = 0; b < byteCount; ++b) {
+        unsigned char byteVal = 0;
+        for (std::size_t bit = 0; bit < 8; ++bit) {
+            if (it->second.OutputBit(startBit + b * 8 + bit)) {
+                byteVal |= static_cast<unsigned char>(1u << bit);
+            }
+        }
+        outData[b] = byteVal;
+    }
+    return true;
+}
+
 std::string RuntimeEngine::IoSummary() const
 {
     std::ostringstream ss;
@@ -1478,6 +1540,10 @@ bool RuntimeEngine::TryBuildNative(const std::vector<std::vector<IrOp>>& segment
     // 传 interp_ 进去：生成代码里的槽号取自它的槽表，机器码寻址的就是它
     // 真正持有的那块内存 —— 这是"直连"成立的前提，也是为什么同一个
     // RuntimeEngine 只能有这一个解释器实例。
+    {
+        std::lock_guard<std::mutex> lk(observerMtx_);
+        if (!nativeIncludeDirs_.empty()) opt.includeDirs = nativeIncludeDirs_;
+    }
     const ladderapp::native::NativeBuildReport rep = native_.Build(interp_, segments, opt);
     if (rep.ok) {
         Log("IR 原生执行：段 " + std::to_string(rep.nativeSegments) + "/" +
@@ -1606,7 +1672,13 @@ void RuntimeEngine::Log(const std::string& msg, int level, int category,
     std::snprintf(stamp, sizeof(stamp), "[%02d:%02d:%02d.%03d]", tmv.tm_hour,
                   tmv.tm_min, tmv.tm_sec, static_cast<int>(ms));
     std::string line;
+    LogEntry entryCopy;
+    LogObserver logObs;
     bool writeFile = false;
+    {
+        std::lock_guard<std::mutex> lk(observerMtx_);
+        logObs = logObserver_;
+    }
     {
         std::lock_guard<std::mutex> lk(logMtx_);
         // 环形缓冲：上位机 GetLog 服务读取（保持最近 logCapacity_ 条，容量可配）。
@@ -1621,9 +1693,11 @@ void RuntimeEngine::Log(const std::string& msg, int level, int category,
         e.source = source.empty() ? std::string("runtime") : source;
         e.text = msg;
         line = e.Render();
+        if (logObs) entryCopy = e;
         logRing_.push_back(std::move(e));
         writeFile = logFileCfg_.enabled;
     }
+    if (logObs) logObs(entryCopy);
     // 扫描线程运行期间轻锁入队，由后台线程异步输出 stdout 与落盘，避免扫描热路径同步 fflush；
     // 非实时扫描态（启动前、单测或退机后）直接同步写出，确保日志立即落盘可观测。
     if (scanStarted_ && !quit_.load(std::memory_order_acquire)) {
@@ -1857,6 +1931,64 @@ void PreparePouBodyForInline(std::vector<IrOp>* ops) {
 }
 
 } // namespace
+
+int RuntimeEngine::LoadAndCompileText(const std::string& projectText,
+                                        const std::string& includeDir,
+                                        bool skipNetwork) {
+    static std::atomic<std::uint64_t> s_textLoadSeq{0};
+    std::string prevPath;
+    {
+        std::lock_guard<std::mutex> lk(varsMtx_);
+        prevPath = projectPath_;
+    }
+    const auto ticks = static_cast<std::uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto addrTag = reinterpret_cast<std::uintptr_t>(this);
+    const std::filesystem::path tmpDir = std::filesystem::temp_directory_path();
+    const std::filesystem::path tmpPath =
+        tmpDir / ("ladderapp_sdk_load_" +
+                  std::to_string(addrTag) + "_" +
+                  std::to_string(ticks) + "_" +
+                  std::to_string(s_textLoadSeq.fetch_add(1, std::memory_order_relaxed)) + ".ldproj");
+    {
+        std::ofstream f(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!f) return 1;
+        f.write(projectText.data(), static_cast<std::streamsize>(projectText.size()));
+        if (!f) {
+            std::error_code ec;
+            std::filesystem::remove(tmpPath, ec);
+            return 1;
+        }
+    }
+    const int rc = LoadAndCompile(tmpPath.string(), includeDir, skipNetwork);
+    std::error_code ec;
+    std::filesystem::remove(tmpPath, ec);
+    {
+        std::lock_guard<std::mutex> lk(varsMtx_);
+        projectPath_ = (rc == 0) ? std::string() : prevPath;
+    }
+    return rc;
+}
+
+void RuntimeEngine::SetNativeIncludeDirs(std::vector<std::string> dirs) {
+    std::lock_guard<std::mutex> lk(observerMtx_);
+    nativeIncludeDirs_ = std::move(dirs);
+}
+
+void RuntimeEngine::SetLogObserver(LogObserver cb) {
+    std::lock_guard<std::mutex> lk(observerMtx_);
+    logObserver_ = std::move(cb);
+}
+
+void RuntimeEngine::SetDiagObserver(DiagObserver cb) {
+    std::lock_guard<std::mutex> lk(observerMtx_);
+    diagObserver_ = std::move(cb);
+}
+
+void RuntimeEngine::SetStateObserver(StateObserver cb) {
+    std::lock_guard<std::mutex> lk(observerMtx_);
+    stateObserver_ = std::move(cb);
+}
 
 int RuntimeEngine::LoadAndCompile(const std::string& path,
                                   const std::string& includeDir,
@@ -4600,9 +4732,17 @@ void RuntimeEngine::AttachMotionBackend() {
 void RuntimeEngine::StartScanThread() {
     if (scanStarted_) return;
     scanStarted_ = true;
-    state_ = RunState::Running;
+    const RunState old = state_.exchange(RunState::Running);
     Log("扫描线程启动: 状态=Running, cycleUs=" + std::to_string(EffectiveCycleUs()));
     scanThread_ = std::thread([this] { ScanLoop(); });
+    if (old != RunState::Running) {
+        StateObserver obs;
+        {
+            std::lock_guard<std::mutex> lk(observerMtx_);
+            obs = stateObserver_;
+        }
+        if (obs) obs(old, RunState::Running);
+    }
 }
 
 void RuntimeEngine::SetState(RunState s) {
@@ -4610,6 +4750,12 @@ void RuntimeEngine::SetState(RunState s) {
     if (old == s) return;
     Log("状态: " + std::string(StateName(old)) + " -> " + StateName(s));
     if (s == RunState::Stopped) stopAxesPending_ = true;  // 由扫描线程执行全轴停止
+    StateObserver obs;
+    {
+        std::lock_guard<std::mutex> lk(observerMtx_);
+        obs = stateObserver_;
+    }
+    if (obs) obs(old, s);
 }
 
 void RuntimeEngine::StopAllAxes() {
@@ -4643,7 +4789,15 @@ void RuntimeEngine::Quit() {
                 kLogWarning, kDiagSystem, "scan");
         scanThread_.join();
     }
-    state_ = RunState::Stopped;
+    const RunState prevQuitState = state_.exchange(RunState::Stopped);
+    if (prevQuitState != RunState::Stopped) {
+        StateObserver obs;
+        {
+            std::lock_guard<std::mutex> lk(observerMtx_);
+            obs = stateObserver_;
+        }
+        if (obs) obs(prevQuitState, RunState::Stopped);
+    }
     // 停止运行带走全部强制：强制是给"在线调试这一版程序"用的临时手段，
     // 让它在停机后还悄悄改着输出，是现场最难查的那类问题（CODESYS 同口径）。
     if (const std::size_t n = interp_.ReleaseAllForces())
@@ -4725,6 +4879,10 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
     // 往返（真实总线上几十 ms 起，Move 最坏数百 ms），压在临界区里时监视表、
     // 上位机写变量、Modbus/OPC UA 读数全部一起冻住。
     std::vector<ServoAction> actions;
+    bool bpHit = false;
+    RunState bpPrevState = RunState::Running;
+    std::size_t bpSeg = 0;
+    std::size_t bpPc = 0;
     {
         std::lock_guard<std::mutex> lk(varsMtx_);
         InjectFeedback();
@@ -4749,12 +4907,13 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
         } else if (interp_.Paused()) {
             // 命中断点：这一拍只算到一半，运动动作同样不该派发（输出已被上面的
             // 闸门挡住），并让 RunState 落回 Paused —— 扫描循环下一轮就不再执行，
-            // 等 DebugContinue / DebugStep。
+            // 等 DebugContinue / DebugStep。日志与状态观察者推迟到锁外调用，避免死锁。
             actions.clear();
             debugPaused_.store(true, std::memory_order_relaxed);
-            state_.store(RunState::Paused, std::memory_order_relaxed);
-            Log("调试: 命中断点，停在段 " + std::to_string(interp_.CurrentSeg()) +
-                " 的第 " + std::to_string(interp_.CurrentPc()) + " 条指令");
+            bpPrevState = state_.exchange(RunState::Paused, std::memory_order_relaxed);
+            bpSeg = interp_.CurrentSeg();
+            bpPc = interp_.CurrentPc();
+            bpHit = true;
         } else {
             // Trace 采样：只在**完整跑完的一拍**上采。上面那条断点分支里程序停在
             // 半截，采进去就是一条与真值不符的曲线（而且它会顶掉环形缓冲里一个
@@ -4788,6 +4947,18 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
                     if (out != nullptr) *out = interp_.GetStr(n);
                     return true;
                 });
+        }
+    }
+    if (bpHit) {
+        Log("调试: 命中断点，停在段 " + std::to_string(bpSeg) +
+            " 的第 " + std::to_string(bpPc) + " 条指令");
+        if (bpPrevState != RunState::Paused) {
+            StateObserver obs;
+            {
+                std::lock_guard<std::mutex> lk(observerMtx_);
+                obs = stateObserver_;
+            }
+            if (obs) obs(bpPrevState, RunState::Paused);
         }
     }
     ExecuteActions(actions);

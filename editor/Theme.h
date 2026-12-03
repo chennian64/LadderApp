@@ -7,6 +7,7 @@
 class QApplication;
 class QColor;
 class QString;
+class QWidget;
 
 namespace ladderapp {
 
@@ -25,6 +26,7 @@ enum class SemanticRole {
 
 // 当前主题（ApplySavedTheme 之后有效；未调用前缺省 Dark）
 Theme CurrentTheme();
+void SetCurrentTheme(Theme t);
 
 // 取当前主题下的高对比度语义色 / "#rrggbb" 十六进制串
 QColor SemanticColor(SemanticRole role);
@@ -45,5 +47,8 @@ void ApplySavedTheme(QApplication& app);
 
 // 运行期切换主题：应用调色板 + 样式表并持久化到 QSettings。
 void SwitchTheme(Theme t);
+
+// 仅对指定根控件（及子树）应用调色板与 QSS，不污染外部 Qt 宿主的 qApp 全局样式。
+void ApplyThemeToWidget(QWidget* root, Theme t);
 
 } // namespace ladderapp

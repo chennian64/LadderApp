@@ -614,6 +614,13 @@ void RuntimeEngine::PushDiag(int code, int severity, int category,
                              const std::string& text, const std::string& source,
                              int line, int col) {
     bool stop = false;
+    DiagEntry diagCopy;
+    DiagObserver diagObs;
+    {
+        std::lock_guard<std::mutex> lk(observerMtx_);
+        diagObs = diagObserver_;
+    }
+    bool merged = false;
     {
         std::lock_guard<std::mutex> lk(diagMtx_);
         // 同码同源合并：只推进 count。合并的是"缓冲区里的同一条"，不是永久去重 ——
@@ -624,28 +631,35 @@ void RuntimeEngine::PushDiag(int code, int severity, int category,
                 ++it->count;
                 it->uptimeMs = static_cast<long long>(UptimeMs());
                 it->wallClock = WallClockText();
-                return;
+                if (diagObs) diagCopy = *it;
+                merged = true;
+                break;
             }
         }
-        DiagEntry d;
-        d.seq = ++diagSeq_;
-        d.uptimeMs = static_cast<long long>(UptimeMs());
-        d.wallClock = WallClockText();
-        d.code = code;
-        d.severity = severity;
-        d.category = category;
-        d.text = text;
-        d.source = source;
-        d.line = line;
-        d.col = col;
-        d.count = 1;
-        if (diags_.size() >= kDiagCapacity) diags_.erase(diags_.begin());
-        diags_.push_back(std::move(d));
+        if (!merged) {
+            DiagEntry d;
+            d.seq = ++diagSeq_;
+            d.uptimeMs = static_cast<long long>(UptimeMs());
+            d.wallClock = WallClockText();
+            d.code = code;
+            d.severity = severity;
+            d.category = category;
+            d.text = text;
+            d.source = source;
+            d.line = line;
+            d.col = col;
+            d.count = 1;
+            if (diags_.size() >= kDiagCapacity) diags_.erase(diags_.begin());
+            if (diagObs) diagCopy = d;
+            diags_.push_back(std::move(d));
+        }
         // 这里**不**往文本通路镜像（旧注释写的"首次入缓冲时进一次文本日志"没有对应
         // 代码，是背离）：对侧诊断缓冲区与日志是不是同一个视图，要等实机取证 E1 与
         // 决策 D1。在此之前只有各自 Log() 的调用点进 GetLog —— 解释器那条就是靠
         // WarnSink 自己先 Log 再 PushDiag 才两边都看得见。
     }
+    if (diagObs) diagObs(diagCopy);
+    if (merged) return;
     // 锁外判定停机：SetState 会打日志，日志锁与诊断锁不嵌套
     if (severity >= kDiagError) {
         if (category == kDiagSystem && stopOnConfigError_.load(std::memory_order_acquire)) stop = true;

@@ -38,4 +38,5 @@ add_subdirectory(ethercatsim)   # EtherCAT 虚拟从站模拟器（无 Qt，独�
 # CTest：断言要被纳入才能当回归门（审计 §12 验收口径第 2 条）。
 # 具体分组与标签在 test/CMakeLists.txt 末尾。
 enable_testing()
+add_subdirectory(sdk)           # C ABI SDK（plc_runtime_c / plc_client_c / ui）
 add_subdirectory(test)

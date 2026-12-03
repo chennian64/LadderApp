@@ -30,6 +30,7 @@
 
 #include "ladderapp/common/ProjectDoc.hpp"
 #include "ladderapp/common/IrModel.hpp"   // feedEdgeMonitorFromDebug / refreshDebugVarsFrom 的快照形参
+#include "EditorHostOptions.h"
 #include "PlcTestManager.h"
 #include "Theme.h"    // ladderapp::Theme（applyTheme 的参数）
 #include "VarScope.h"   // m_scope 是按值成员，需要完整类型（不能只前置声明）
@@ -93,9 +94,37 @@ class EditorWindow : public QMainWindow
     Q_OBJECT
 public:
     EditorWindow();
+    explicit EditorWindow(const ladderapp::EditorHostOptions& hostOpts,
+                          QWidget* parent = nullptr);
     // 析构里要先断开"运行值"通路（子控件析构时会 emit varsUpdated 回来），
     // 见 .cpp 里析构函数的注释
     ~EditorWindow() override;
+
+    // ---- 外部宿主嵌入式/可编程控制 API ----
+    const ladderapp::EditorHostOptions& hostOptions() const { return m_hostOpts; }
+    // 宿主关闭否决钩子：返回 true 表示由宿主拦截关闭（在 confirmDiscard 与资源释放之前触发）
+    void setHostCloseVetoCallback(std::function<bool()> cb) { m_hostCloseVeto = std::move(cb); }
+    void setHostViewMode(ladderapp::EditorViewMode mode,
+                         const QString& targetPou = QString());
+    void setHostUiFlags(unsigned flags);
+    void setScopedTheme(bool scoped) { m_scopedTheme = scoped; }
+    void applyHostTheme(ladderapp::Theme t);
+    void setSkipClosePrompt(bool skip) { m_skipClosePrompt = skip; }
+
+    bool loadProjectFromString(const QString& text, QString* why = nullptr);
+    QString saveProjectToString(QString* why = nullptr);
+    bool connectDeviceHost(const QString& host, quint16 port);
+    void disconnectDeviceHost();
+    bool downloadToDeviceHost(bool onlineChange, QString* why = nullptr);
+    QJsonObject compileCheckCurrent();
+
+signals:
+    void projectLoaded();
+    void projectDirtyChanged(bool dirty);
+    void deviceConnectionChanged(bool connected);
+    void hostCloseRequested();
+
+public:
 
     // 程序化加载工程（--shot 演示模式/自动化用；失败弹错误框并返回 false）
     bool loadProjectFile(const QString& path);
@@ -875,6 +904,13 @@ private:
     std::unique_ptr<EditorPlcToolEngine> m_aiPlcEngine;
     void ensureAiAssistantInitialized();
     void refreshPouFromDoc(const QString& pouName);
+
+    ladderapp::EditorHostOptions m_hostOpts;
+    std::function<bool()> m_hostCloseVeto;
+    QToolBar* m_runToolBar{nullptr};
+    bool m_scopedTheme{false};
+    bool m_skipClosePrompt{false};
+    void applyHostViewConfig();
 
     // POU 页签表（键 = POU 名）
     std::map<QString, PouTab> m_pouTabs;
