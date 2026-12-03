@@ -180,6 +180,15 @@ public:
                   const Notifier& notifier = Notifier(),
                   const TextReader& readText = TextReader());
 
+    // CODESYS EventObservation.RaiseEvent: explicitly raise an Event-kind alarm by name
+    // (independent of polling a variable). Honors enabled & deactivation suppression,
+    // samples latch variables, and fires class notification actions.
+    bool RaiseEvent(const std::string& alarmName, long long uptimeMs, const Clock& clock,
+                    const Suppressor& suppressor = Suppressor(),
+                    const Notifier& notifier = Notifier(),
+                    const Reader& read = Reader(),
+                    const TextReader& readText = TextReader());
+
     // Acknowledge: names empty and all=true acknowledges every unacknowledged alarm
     // (skipping classes with acknowledgeSeparately=true when all=true).
     // Optional allowAck filters by class permission; disallowed alarms are appended to
@@ -233,7 +242,8 @@ private:
                    const Notifier& notifier = Notifier(),
                    const Suppressor& suppressor = Suppressor(),
                    const std::string& ackUser = std::string(),
-                   const std::string& ackComment = std::string());
+                   const std::string& ackComment = std::string(),
+                   bool isConfirm = false);
     // Lock-free cap lookup for callers that already hold mtx_ (PushEvent/RestoreHistory).
     std::size_t CapOfLocked(const std::string& storage) const;
 
@@ -247,6 +257,14 @@ private:
         bool rearmBlocked = false;    // 确认时条件仍成立：等原因消失一次才允许再触发
         bool hasPrev = false;         // previous readable sample exists (Change / Event)
         double prevValue = 0.0;       // previous readable sample value
+        // Configure 期预解析缓存（避免每 1ms 扫描周期在锁内重复 TrimName / 字符串比较 / 误入表达式解析）
+        std::string varTrimmed;
+        std::string deactTrimmed;
+        bool varIsExpr = false;       // 含运算符/空格/括号等，需要走 expreval::Eval 回退
+        bool loStrict = false;        // Above: ">", Below: "<", InArea: ">"
+        bool hiStrict = false;        // InArea: "<"
+        bool loIncl = false;          // OutOfArea: "<="
+        bool hiIncl = false;          // OutOfArea: ">="
     };
 
     mutable std::mutex mtx_;
@@ -271,6 +289,7 @@ private:
     std::map<std::string, std::size_t> storageCaps_;
     std::map<std::string, AlarmStorageConfig> storageCfgs_;
     std::vector<Slot> slots_;
+    bool anyDeact_ = false;                   // 是否存在任意行级或组级抑制表达式（快速跳过 suppressCache）
     std::deque<AlarmEvent> events_;
     std::deque<AlarmEvent> pending_;        // 尚未落盘的记录（TakePendingEvents 取走）
     std::size_t capacity_ = kMaxEvents;     // 生效保留上限（Configure 按报警存储算）

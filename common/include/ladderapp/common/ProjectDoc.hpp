@@ -898,8 +898,8 @@ struct AlarmDisplayOption {
 struct AlarmNotificationAction {
     std::string type;                    // "variable" / "message" / "call"（"execute" 尚未实现，装载期拒绝）
     std::string target;                  // variable name / message text / FB instance or callback target
-    std::string value;                   // RHS value for "variable" action or optional args for "call"
-    std::vector<std::string> transitions; // subset of {"raised", "cleared", "ack", "autoack"}
+    std::string value;                   // RHS value / placeholder / IEC expression for "variable" action or optional args for "call"
+    std::vector<std::string> transitions; // subset of {"raised", "cleared", "ack", "confirm", "autoack"}
     std::string deactivation;            // optional IEC boolean expression gating this action
 };
 
@@ -926,7 +926,7 @@ constexpr std::size_t kAlarmStorageHardCap = 10000;
 struct AlarmDef {
     std::string name;                   // unique in the project (case-insensitive)
     std::string message;                // display text; empty = use name
-    std::string var;                    // watched variable
+    std::string var;                    // watched variable or IEC expression (empty allowed for Event RaiseEvent)
     AlarmKind kind = AlarmKind::Digital;
     std::string className = "Error";    // references AlarmConfig::classes (case-insensitive)
     double limit = 0.0;                 // threshold for above/below, or lower bound for in_area/out_of_area
@@ -948,6 +948,10 @@ struct AlarmDef {
     // Latch variables (CODESYS LatchVariable1/2 + AdditionalLatchVariables):
     // variable names sampled at alarm activation and stored on runtime state & events.
     std::vector<std::string> latchVars;
+    // Optional comparison operators (">" / ">=" / "<" / "<=", empty = default >=/<=).
+    // Placed at end of struct to preserve aggregate initialization compatibility.
+    std::string limitOp;
+    std::string limitHighOp;
 };
 
 // 报警文本列表（对侧 TextList 对象在报警组里的最小形态）：

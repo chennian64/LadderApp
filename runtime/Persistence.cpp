@@ -290,8 +290,13 @@ void RuntimeEngine::CaptureColdValues() {
     };
     declInit_.clear();
     for (const auto& v : project_.globals) declInit_[v.name] = makeDeclInit(v);
-    for (const auto& p : project_.pous)
-        for (const auto& v : p.vars) declInit_[v.name] = makeDeclInit(v);
+    for (const auto& p : project_.pous) {
+        for (const auto& v : p.vars) {
+            const IrValue iv = makeDeclInit(v);
+            declInit_.emplace(v.name, iv);
+            if (!p.name.empty()) declInit_[p.name + "." + v.name] = iv;
+        }
+    }
 }
 
 void RuntimeEngine::RestoreRetainFromBootLocked() {
@@ -374,8 +379,15 @@ std::size_t RuntimeEngine::ClearPersistent(std::string* err) {
             if (nm.empty() || !interp_.IsPersistent(nm)) continue;
             const auto vt = varTypes_.find(nm);
             const std::string t = vt != varTypes_.end() ? vt->second : std::string();
+            const auto itCold = coldValues_.find(nm);
             const auto it = declInit_.find(nm);
-            if (it != declInit_.end()) {
+            if (itCold != coldValues_.end() &&
+                (itCold->second.IsStr() || itCold->second.IsReal())) {
+                // 字符串/REAL 的声明初值不在 VarDecl.init 整数字段里，沿用装载期快照（与 Reset(cold) 同口径）
+                const IrValue& v = itCold->second;
+                if (v.IsStr()) interp_.SetStr(nm, v.s, StrAuxForType(t));
+                else interp_.SetReal(nm, v.AsReal());
+            } else if (it != declInit_.end()) {
                 const IrValue& v = it->second;
                 if (v.IsStr()) interp_.SetStr(nm, v.s, StrAuxForType(t));
                 else if (v.IsReal()) interp_.SetReal(nm, v.AsReal());

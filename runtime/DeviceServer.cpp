@@ -1197,7 +1197,7 @@ proto::json DeviceServer::StateBody() {
     s["fake"] = engine_.FakeMode();
     s["cycleUs"] = engine_.EffectiveCycleUs();
     s["project"] = engine_.ProjectPathSnapshot();
-    s["pouCount"] = engine_.Loaded() ? engine_.ProjectSnapshot().pous.size() : 0;
+    s["pouCount"] = engine_.Loaded() ? engine_.PouCount() : 0;
     s["uptimeMs"] = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - startedAt_)
                         .count();
@@ -1764,7 +1764,7 @@ proto::json DeviceServer::SvcDownload(const proto::json& req) {
     // 工程文本落在临时目录，includeDir 用**当前装载工程所在目录**继续解析
     // {#include}，与在线修改同口径
     const std::string projDir = [this] {
-        const std::string& p = engine_.ProjectPath();
+        const std::string p = engine_.ProjectPathSnapshot();
         const size_t sep = p.find_last_of("/\\");
         return sep == std::string::npos ? std::string() : p.substr(0, sep);
     }();
@@ -2696,6 +2696,10 @@ proto::json DeviceServer::SvcGetAlarms(const proto::json& req) {
                         if (opt.fontSize > 0) dj["fontSize"] = opt.fontSize;
                         if (opt.bold) dj["bold"] = true;
                         if (opt.italic) dj["italic"] = true;
+                        if (!opt.bitmap.empty()) dj["bitmap"] = opt.bitmap;
+                        if (opt.transparent) dj["transparent"] = true;
+                        if (!opt.transparentColor.empty())
+                            dj["transparentColor"] = opt.transparentColor;
                         if (!dj.empty()) aj["display"] = std::move(dj);
                         break;
                     }

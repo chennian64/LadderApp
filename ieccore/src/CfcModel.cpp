@@ -415,6 +415,166 @@ bool CfcOrderByTopology(CfcGraph& g) {
     return !cyclic;
 }
 
+bool CfcOrderByDataFlow(CfcGraph& g) {
+    const CfcOrderInfo info = CfcAnalyzeOrder(g);
+    std::map<long, CfcGraph::PinRef> pins;
+    std::map<long, const CfcConnection*> bySource, byDest;
+    g.BuildIndex(pins, bySource, byDest);
+    std::map<std::string, std::vector<int>> marks;
+    for (size_t i = 0; i < g.items.size(); ++i)
+        if ((g.items[i].kind == cfc::SourceMark || g.items[i].kind == cfc::SinkMark) &&
+            !g.items[i].texts.empty())
+            marks[Lower(g.items[i].texts[0].text)].push_back(static_cast<int>(i));
+
+    const auto& items = g.items;
+    const auto emits = [](const CfcElement& e) { return EmitsStatement(e); };
+
+    // 页序表：按页对象在 items 里的出现顺序给页排号（pageId==0 归最前）
+    std::map<long, int> pageRank;
+    int nextPageRank = 1;
+    for (const auto& e : items)
+        if (e.kind == cfc::Page) pageRank[e.id] = nextPageRank++;
+    auto rankOfPage = [&](long pid) {
+        auto it = pageRank.find(pid);
+        return it == pageRank.end() ? 0 : it->second;
+    };
+
+    std::vector<int> emitting, rest;
+    std::map<int, int> emitPos;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (emits(items[i])) {
+            emitPos[static_cast<int>(i)] = static_cast<int>(emitting.size());
+            emitting.push_back(static_cast<int>(i));
+        } else {
+            rest.push_back(static_cast<int>(i));
+        }
+    }
+    if (emitting.empty()) return true;
+
+    // 建有向依赖图（跳过反馈边）与无向连通图（用于按数据流网络归组）
+    const int n = static_cast<int>(emitting.size());
+    std::vector<std::vector<int>> preds(n), succs(n), undir(n);
+    for (int u = 0; u < n; ++u) {
+        const int ei = emitting[u];
+        for (size_t p = 0; p < items[ei].inputs.size(); ++p) {
+            if (info.feedback.count({items[ei].id, static_cast<int>(p)})) continue;
+            const int src = PredElement(g, pins, byDest, bySource, marks, ei,
+                                        static_cast<int>(p), 0);
+            if (src < 0 || !emits(items[src])) continue;
+            auto it = emitPos.find(src);
+            if (it == emitPos.end() || it->second == u) continue;
+            const int v = it->second;
+            preds[u].push_back(v);
+            succs[v].push_back(u);
+            undir[u].push_back(v);
+            undir[v].push_back(u);
+        }
+    }
+
+    // 提取数据流连通分量（网络），每个网络内部连续落位
+    std::vector<int> comp(n, -1);
+    std::vector<std::vector<int>> nets;
+    for (int i = 0; i < n; ++i) {
+        if (comp[i] >= 0) continue;
+        const int cid = static_cast<int>(nets.size());
+        std::vector<int> members;
+        std::vector<int> q = {i};
+        comp[i] = cid;
+        for (size_t qi = 0; qi < q.size(); ++qi) {
+            int cur = q[qi];
+            members.push_back(cur);
+            for (int nb : undir[cur]) {
+                if (comp[nb] < 0) {
+                    comp[nb] = cid;
+                    q.push_back(nb);
+                }
+            }
+        }
+        nets.push_back(std::move(members));
+    }
+
+    auto geoLess = [&](int u, int v) {
+        const CfcElement& a = items[emitting[u]];
+        const CfcElement& b = items[emitting[v]];
+        const int pa = rankOfPage(a.pageId), pb = rankOfPage(b.pageId);
+        if (pa != pb) return pa < pb;
+        if (a.y != b.y) return a.y < b.y;
+        if (a.x != b.x) return a.x < b.x;
+        return a.id < b.id;
+    };
+
+    // 网络间按页序 → 网络最左上角元件 (y, x) 排序
+    std::vector<int> netOrder(nets.size());
+    for (size_t i = 0; i < nets.size(); ++i) netOrder[i] = static_cast<int>(i);
+    std::vector<int> netAnchor(nets.size(), 0);
+    for (size_t i = 0; i < nets.size(); ++i) {
+        int best = nets[i][0];
+        for (int u : nets[i])
+            if (geoLess(u, best)) best = u;
+        netAnchor[i] = best;
+    }
+    std::sort(netOrder.begin(), netOrder.end(), [&](int a, int b) {
+        return geoLess(netAnchor[a], netAnchor[b]);
+    });
+
+    // 网络内做数据流 Kahn 排序（同层按左→右 x、上→下 y 决胜；重排后清除旧钉序 executionOrder）
+    std::vector<int> out;
+    out.reserve(n);
+    bool cyclic = false;
+    for (int nid : netOrder) {
+        const auto& members = nets[nid];
+        std::unordered_set<int> inNet(members.begin(), members.end());
+        std::unordered_set<int> placed;
+        std::vector<int> netOut;
+        netOut.reserve(members.size());
+        auto ready = [&](int u) {
+            for (int p : preds[u])
+                if (inNet.count(p) && !placed.count(p)) return false;
+            return true;
+        };
+        while (netOut.size() < members.size()) {
+            int pick = -1;
+            for (int u : members) {
+                if (placed.count(u) || !ready(u)) continue;
+                if (pick < 0) {
+                    pick = u;
+                } else {
+                    const CfcElement& a = items[emitting[u]];
+                    const CfcElement& b = items[emitting[pick]];
+                    const int pa = rankOfPage(a.pageId), pb = rankOfPage(b.pageId);
+                    bool better = false;
+                    if (pa != pb) better = pa < pb;
+                    else if (a.x != b.x) better = a.x < b.x;
+                    else if (a.y != b.y) better = a.y < b.y;
+                    else better = a.id < b.id;
+                    if (better) pick = u;
+                }
+            }
+            if (pick < 0) {
+                cyclic = true;
+                for (int u : members) {
+                    if (placed.count(u)) continue;
+                    if (pick < 0 || geoLess(u, pick)) pick = u;
+                }
+            }
+            placed.insert(pick);
+            netOut.push_back(pick);
+        }
+        for (int u : netOut) out.push_back(emitting[u]);
+    }
+
+    std::vector<CfcElement> reordered;
+    reordered.reserve(g.items.size());
+    for (int ei : out) {
+        CfcElement el = g.items[ei];
+        el.executionOrder = -1;
+        reordered.push_back(std::move(el));
+    }
+    for (int ei : rest) reordered.push_back(g.items[ei]);
+    g.items.swap(reordered);
+    return !cyclic;
+}
+
 // 发射名次只看"产出语句"的元件（与 CfcOrderByTopology 的 emits 判据同一条规则，
 // 两处各写一遍就会长成"整理命令数的位次"与"手动钉位次数的位次"不一样）。
 bool EmitsStatement(const CfcElement& e) {
@@ -1074,6 +1234,12 @@ std::string CfcElementSignature(const CfcElement& e, bool ignoreWhitespace,
     if (e.enEno) sig += "|en";
     if (e.containsExtensibleInputs) sig += "|ext";
     if (!e.typeName.empty()) sig += "|t" + N(e.typeName);
+    if (e.executionOrder >= 0) sig += "|eo" + std::to_string(e.executionOrder);
+    if (e.pageId > 0) sig += "|pg" + std::to_string(e.pageId);
+    if (e.kind == cfc::Page) {
+        sig += "|sz" + std::to_string(static_cast<long>(std::lround(e.w))) + "x" +
+               std::to_string(static_cast<long>(std::lround(e.h)));
+    }
     for (size_t i = 0; i < e.inputs.size(); ++i) {
         sig += "|i" + N(e.inputText(i));
         if (e.inputs[i].negated) sig += "!";
@@ -1113,6 +1279,11 @@ CfcDiffResult CfcDiff(const CfcGraph& left, const CfcGraph& right, bool ignoreWh
                    CfcElementSignature(e, ignoreWhitespace, ignoreComments)) {
             res.entries.push_back({false, CfcDiffState::Changed, e.id, -1, -1});
             ++res.changes;
+        } else if (EmitsStatement(e) &&
+                   CfcExecutionOrdinal(left, e.id) != CfcExecutionOrdinal(right, e.id)) {
+            // 仅执行序变化（软差异，对侧 CFCItemComparer.cs:406-417）
+            res.entries.push_back({false, CfcDiffState::OrderChanged, e.id, -1, -1});
+            ++res.orderChanges;
         }
     }
     for (const auto& e : left.items) {

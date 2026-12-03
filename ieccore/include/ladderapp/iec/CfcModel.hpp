@@ -265,6 +265,12 @@ bool CfcOrderByTopology(CfcGraph& g);
 // 返回假 = 全图有环（次序仍然是确定性的，调用方该提示用户）。
 bool CfcOrderByTopologySelected(CfcGraph& g, const std::vector<long>& ids);
 
+// 按数据流整理执行次序（对侧 [CE]OrderByDataFlowCommand + GfxEdAdapter.cs:1071-1155）：
+// 把产出语句的元件按数据流连通分量（网络）分组，网络间按页序→左上角 (y, x) 排，
+// 网络内按数据流拓扑（上游先于下游，同层按 x→y）连续排列；钉了 executionOrder 的
+// 元件保留锚点语义。返回假 = 存在反馈环（仍产出确定性序）。
+bool CfcOrderByDataFlow(CfcGraph& g);
+
 // 手动钉第 N 位（对侧 [CE]SetExecutionOrderCommand + SetExecutionOrderAction.cs:25-46：
 // 单选一个产出语句的元件，弹框输入 N，把它插到"执行序==N"的那个元件前面）。
 // 同时把 executionOrder 字段写成 N —— 这正是它从此变成锚点的机制（CfcOrderByTopology
@@ -413,7 +419,7 @@ size_t CfcAcceptPreparedParameters(CfcElement& e);
 // 这里抽出**与宿主无关的结构差**：以元件 id 为身份键（id 跨改名稳定，见头注释），
 // 逐项比对；连线按 (源引脚 id, 目标引脚 id) 对为键。影子图元是"另一侧独有的元件
 // 在当前侧画成半透明幽灵"，让差量在**原位**可见（对侧 CFCShadowElementCell 同旨）。
-enum class CfcDiffState { Same, Added, Removed, Changed };
+enum class CfcDiffState { Same, Added, Removed, Changed, OrderChanged };
 
 struct CfcDiffEntry {
     bool isConnection = false;   // true = 连线条目，false = 元件条目
@@ -427,6 +433,7 @@ struct CfcDiffResult {
     int additions = 0;                   // 右图新增
     int deletions = 0;                   // 左图独有（右图删除）
     int changes = 0;                     // 两侧都有但内容变了
+    int orderChanges = 0;                // 两侧内容相同但执行序/页归属变了（软差异）
 };
 
 // ignoreWhitespace：比较文本槽时折叠空白；ignoreComments：忽略注释元件的差异。

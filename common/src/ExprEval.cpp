@@ -561,12 +561,21 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
     if (conv) return ConvertValue(up, srcType, dstType, args[0], out, why);
 
     // ---- BCD 转换族（packed BCD <-> 二进制整数）----
+    auto bcdMaxNibbles = [](const std::string& typeName) -> int {
+        if (typeName == "BYTE" || typeName == "SINT" || typeName == "USINT") return 2;
+        if (typeName == "WORD" || typeName == "INT" || typeName == "UINT") return 4;
+        if (typeName == "DWORD" || typeName == "DINT" || typeName == "UDINT") return 8;
+        return 16;
+    };
     if (up.rfind("BCD_TO_", 0) == 0) {
         if (!needInt(0, up.c_str())) return false;
+        const int maxNib = bcdMaxNibbles(up.substr(7));
         unsigned long long bcd = static_cast<unsigned long long>(args[0].v.i);
         long long res = 0;
         long long mult = 1;
         for (int nib = 0; nib < 16 && bcd != 0; ++nib) {
+            if (nib >= maxNib)
+                return failArg(0, up + " 实参超出目标类型 BCD 位宽");
             const unsigned d = static_cast<unsigned>(bcd & 0xFu);
             if (d > 9u) return failArg(0, up + " 含非法 BCD 半字节 (>9)");
             res += static_cast<long long>(d) * mult;
@@ -580,9 +589,12 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
         if (!needInt(0, up.c_str())) return false;
         long long v = args[0].v.i;
         if (v < 0) return failArg(0, up + " 的实参不能为负数");
+        const int maxNib = (up == "TO_BCD") ? 16 : bcdMaxNibbles(up.substr(0, up.size() - 7));
         unsigned long long bcd = 0;
         int shift = 0;
-        while (v > 0 && shift < 64) {
+        while (v > 0) {
+            if (shift >= maxNib * 4)
+                return failArg(0, up + " 实参超出目标类型 BCD 表示范围");
             bcd |= static_cast<unsigned long long>(v % 10) << shift;
             v /= 10;
             shift += 4;
@@ -904,9 +916,13 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
         const long long len = args[1].v.i;
         const long long pos = args[2].v.i;
         if (strFn == "MID") {
-            out = Value::Str(headW(tailW(s, pos), len));
+            out = Value::Str(pos < 1 || len <= 0 ? std::string() : headW(tailW(s, pos), len));
         } else {
-            out = Value::Str(headW(s, pos - 1) + tailW(s, pos + len));
+            if (len <= 0 || pos < 1) {
+                out = Value::Str(s);
+            } else {
+                out = Value::Str(headW(s, pos - 1) + tailW(s, pos + len));
+            }
         }
         return true;
     }
@@ -930,7 +946,12 @@ bool CallFunction(const std::string& rawName, std::size_t col, const std::vector
         const std::string& b = args[1].v.s;
         const long long len = args[2].v.i;
         const long long pos = args[3].v.i;
-        out = Value::Str(headW(a, pos - 1) + b + tailW(a, pos + len));
+        if (pos < 1) {
+            out = Value::Str(b + a);
+        } else {
+            const long long delLen = len < 0 ? 0 : len;
+            out = Value::Str(headW(a, pos - 1) + b + tailW(a, pos + delLen));
+        }
         return true;
     }
 

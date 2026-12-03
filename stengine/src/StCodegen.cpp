@@ -7138,23 +7138,26 @@ void StCodegen::EmitBody(const std::vector<StStmtPtr>& body) {
     for (const auto& s : body) EmitStmt(*s);
 }
 
-// IF/ELSIF/ELSE：ELSIF 链展开为嵌套 IF 组（解释器按嵌套计数回扫）。
-// 条件求值为临时（非零为真），用 INT_IF_BIT_SET 分派。
+// IF/ELSIF/ELSE：改用纯跳转（JMP_IF_BIT_CLEAR + JMP，与 WHILE/FOR/CASE 同口径），
+// 避免 IF 体内执行 EXIT/CONTINUE/RETURN/JMP 跳过 END_IF 导致解释器 ifDepth_ 泄漏。
 void StCodegen::EmitIfBranches(const std::vector<StIfBranch>& branches, size_t i,
                                const std::vector<StStmtPtr>& elseBody) {
     curLine_ = branches[i].cond->pos.line;  // ELSIF 条件 Op 归属各分支行
     CheckBoolCondition(*branches[i].cond, i == 0 ? "IF 的条件" : "ELSIF 的条件");
     std::string cond = EmitExpr(*branches[i].cond);
-    Emit(kIfBitSet, cond);
+    const size_t jFalse = static_cast<size_t>(Emit(kJmpIfBitClear, cond));
     EmitBody(branches[i].body);
-    if (i + 1 < branches.size()) {
-        Emit(kElse);
-        EmitIfBranches(branches, i + 1, elseBody);
-    } else if (!elseBody.empty()) {
-        Emit(kElse);
-        EmitBody(elseBody);
+    if (i + 1 < branches.size() || !elseBody.empty()) {
+        const size_t jEnd = static_cast<size_t>(Emit(kJmp));
+        Fixup(jFalse, Here());
+        if (i + 1 < branches.size())
+            EmitIfBranches(branches, i + 1, elseBody);
+        else
+            EmitBody(elseBody);
+        Fixup(jEnd, Here());
+    } else {
+        Fixup(jFalse, Here());
     }
-    Emit(kEndIf);
 }
 
 // CASE：每个分支值 v 用 “CLEAR bit / IF sel==v / SET bit / END_IF /

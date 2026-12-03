@@ -3582,7 +3582,11 @@ int RuntimeEngine::LoadAndCompile(const std::string& path,
     });
 
     axisVars_.clear();
-    for (const auto& a : project_.ethercat.axes) axisVars_.push_back(AxisStatusVars(a.name));
+    axisVarSlots_.clear();
+    for (const auto& a : project_.ethercat.axes) {
+        axisVars_.push_back(AxisStatusVars(a.name));
+        axisVarSlots_.push_back({-2, -2, -2, -2, -2, -2});
+    }
     BuildMotionLayer();
     // 记住工程源码：有了它，之后（下载成功/在线修改时）才能把当前程序落盘成
     // 启动工程。下载路径会再用 SetBootProjectText 覆盖一次（下发文本才是权威），
@@ -3658,6 +3662,11 @@ bool RuntimeEngine::TryGetValue(const std::string& name, IrValue& out) {
 std::size_t RuntimeEngine::ProgramCount() const {
     std::lock_guard<std::mutex> lk(varsMtx_);
     return project_.ProgramOrder().size();
+}
+
+std::size_t RuntimeEngine::PouCount() const {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    return project_.pous.size();
 }
 
 bool RuntimeEngine::AtomicUpdateValues(
@@ -4265,7 +4274,6 @@ std::size_t RuntimeEngine::SetTextValues(
     const std::map<std::string, std::vector<std::string>>& values,
     std::vector<std::pair<std::string, std::string>>* rejected) {
     std::lock_guard<std::mutex> lk(varsMtx_);
-    const auto snap = interp_.ValueSnapshot();
     auto reject = [rejected](const std::string& name, const std::string& why) {
         if (rejected != nullptr) rejected->push_back({name, why});
     };
@@ -4342,7 +4350,7 @@ std::size_t RuntimeEngine::SetTextValues(
                              " 个）");
             continue;
         }
-        if (snap.find(name) == snap.end()) {
+        if (!interp_.KnownVar(name)) {
             reject(name, "变量不存在（写值不创建槽位）");
             continue;
         }
@@ -4378,12 +4386,10 @@ std::size_t RuntimeEngine::ForceValues(
     const std::map<std::string, IrValue>& values,
     std::vector<std::pair<std::string, std::string>>* rejected) {
     std::lock_guard<std::mutex> lk(varsMtx_);
-    // 存在性先问快照（循环内取是 O(N²) 全表拷贝）：直接寻址单元住在映像里、
-    // 不在 vars_ 表内，只查 vars_ 会把 %MW0 一类说成"不存在"。
-    const auto snap = interp_.ValueSnapshot();
+    // 使用 KnownVar 检查槽位/别名/直接寻址单元存在性，避免整表 ValueSnapshot 深拷贝。
     std::size_t applied = 0;
     for (const auto& kv : values) {
-        if (snap.find(kv.first) == snap.end()) {
+        if (!interp_.KnownVar(kv.first)) {
             if (rejected != nullptr)
                 rejected->emplace_back(kv.first, "变量不存在（强制不创建槽位，与写值同一门禁）");
             continue;
@@ -4795,11 +4801,61 @@ void RuntimeEngine::DoScanCycle(long long nowUs) {
 
 void RuntimeEngine::DispatchAlarmNotificationLocked(const AlarmNotificationAction& na,
                                                     const AlarmDef& def, const char* tr) {
+    // Expand CODESYS-style notification placeholders ({STATE}/{ALARM}/{MESSAGE}/{CLASS}/{VALUE}/{LATCH1..N})
+    const auto expandPlaceholders = [&](std::string s) -> std::string {
+        if (s.find('{') == std::string::npos) return s;
+        const std::string trStr = tr != nullptr ? std::string(tr) : std::string();
+        std::string stateTxt = trStr;
+        if (trStr == "raised") stateTxt = "ACTIVE";
+        else if (trStr == "cleared") stateTxt = "NORMAL";
+        else if (trStr == "ack") stateTxt = "ACK";
+        else if (trStr == "confirm") stateTxt = "CONFIRMED";
+        else if (trStr == "autoack") stateTxt = "AUTOACK";
+
+        double curVal = 0.0;
+        if (!def.var.empty()) ReadTraceVarLocked(def.var, &curVal);
+        char numBuf[64];
+        std::snprintf(numBuf, sizeof(numBuf), "%.6g", curVal);
+
+        auto replaceAll = [](std::string& str, const std::string& from, const std::string& to) {
+            if (from.empty()) return;
+            std::size_t pos = 0;
+            while ((pos = str.find(from, pos)) != std::string::npos) {
+                str.replace(pos, from.size(), to);
+                pos += to.size();
+            }
+        };
+        replaceAll(s, "{STATE}", stateTxt);
+        replaceAll(s, "{ALARM}", def.name);
+        replaceAll(s, "{MESSAGE}", def.message.empty() ? def.name : def.message);
+        replaceAll(s, "{CLASS}", def.className);
+        replaceAll(s, "{VALUE}", numBuf);
+        for (std::size_t li = 0; li < def.latchVars.size(); ++li) {
+            const std::string key = "{LATCH" + std::to_string(li + 1) + "}";
+            if (s.find(key) == std::string::npos) continue;
+            const std::string& lv = def.latchVars[li];
+            const auto it = varTypes_.find(lv);
+            const bool isStr =
+                it != varTypes_.end() &&
+                (it->second.rfind("STRING", 0) == 0 || it->second.rfind("WSTRING", 0) == 0);
+            if (isStr) {
+                replaceAll(s, key, interp_.GetStr(lv));
+            } else {
+                double d = 0.0;
+                ReadTraceVarLocked(lv, &d);
+                char lb[64];
+                std::snprintf(lb, sizeof(lb), "%.6g", d);
+                replaceAll(s, key, lb);
+            }
+        }
+        return s;
+    };
+
     std::string tp = na.type;
     for (auto& ch : tp)
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     if (tp == "variable" && !na.target.empty()) {
-        std::string v = na.value;
+        std::string v = expandPlaceholders(na.value);
         std::string vLow = v;
         for (auto& ch : vLow)
             ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -4825,11 +4881,49 @@ void RuntimeEngine::DispatchAlarmNotificationLocked(const AlarmNotificationActio
                     interp_.SetVar(na.target, static_cast<long long>(dv));
                 }
             } else {
-                interp_.SetStr(na.target, v, 0);
+                // Support IEC expression on notification RHS (e.g. "Counter + 1" or "SensorVal")
+                const auto lookup = [this](const std::string& nm, expreval::Value& out) -> bool {
+                    const auto it = varTypes_.find(nm);
+                    if (it != varTypes_.end() &&
+                        (it->second.rfind("STRING", 0) == 0 ||
+                         it->second.rfind("WSTRING", 0) == 0)) {
+                        out = expreval::Value::Str(interp_.GetStr(nm));
+                        return true;
+                    }
+                    double d = 0.0;
+                    if (ReadTraceVarLocked(nm, &d)) {
+                        if (it != varTypes_.end() && it->second == "BOOL")
+                            out = expreval::Value::Bool(d != 0.0);
+                        else if (it != varTypes_.end() &&
+                                 (it->second == "REAL" || it->second == "LREAL"))
+                            out = expreval::Value::Real(d);
+                        else
+                            out = expreval::Value::Int(static_cast<long long>(d));
+                        return true;
+                    }
+                    return false;
+                };
+                const auto typeOf = [this](const std::string& nm) -> std::string {
+                    const auto it = varTypes_.find(nm);
+                    return it == varTypes_.end() ? std::string() : it->second;
+                };
+                expreval::Value ev;
+                std::string why;
+                if (expreval::Eval(v, lookup, typeOf, ev, why)) {
+                    if (ev.kind == expreval::Kind::Real)
+                        interp_.SetReal(na.target, ev.d);
+                    else if (ev.kind == expreval::Kind::Str)
+                        interp_.SetStr(na.target, ev.s, 0);
+                    else
+                        interp_.SetVar(na.target, ev.i);
+                } else {
+                    interp_.SetStr(na.target, v, 0);
+                }
             }
         }
     } else if (tp == "message") {
-        Log("报警通知 [" + def.name + "/" + (tr ? tr : "") + "]: " + na.target);
+        Log("报警通知 [" + def.name + "/" + (tr ? tr : "") + "]: " +
+            expandPlaceholders(na.target));
     } else if (tp == "call" && !na.target.empty()) {
         // 回调动作：若存在同名触发标志或 FB 实例的 xExecute 字段则置位，并记入运行日志
         if (varTypes_.count(na.target)) {
@@ -4837,9 +4931,32 @@ void RuntimeEngine::DispatchAlarmNotificationLocked(const AlarmNotificationActio
         } else if (varTypes_.count(na.target + ".xExecute")) {
             interp_.SetVar(na.target + ".xExecute", 1);
         }
+        const std::string args = expandPlaceholders(na.value);
         Log("报警回调 [" + def.name + "/" + (tr ? tr : "") + "]: " + na.target +
-            (na.value.empty() ? "" : "(" + na.value + ")"));
+            (args.empty() ? "" : "(" + args + ")"));
     }
+}
+
+bool RuntimeEngine::RaiseAlarmEvent(const std::string& alarmName) {
+    std::lock_guard<std::mutex> lk(varsMtx_);
+    return alarms_.RaiseEvent(
+        alarmName, static_cast<long long>(UptimeMs()), [] { return WallClockText(); },
+        [this](const std::string& expr, bool& suppressed) {
+            return EvalAlarmSuppression(expr, suppressed);
+        },
+        [this](const AlarmNotificationAction& na, const AlarmDef& def, const char* tr) {
+            DispatchAlarmNotificationLocked(na, def, tr);
+        },
+        [this](const std::string& n, double* out) { return ReadTraceVarLocked(n, out); },
+        [this](const std::string& n, std::string* out) {
+            const auto it = varTypes_.find(n);
+            const bool isStrType =
+                it != varTypes_.end() &&
+                (it->second.rfind("STRING", 0) == 0 || it->second.rfind("WSTRING", 0) == 0);
+            if (!isStrType) return false;
+            if (out != nullptr) *out = interp_.GetStr(n);
+            return true;
+        });
 }
 
 int RuntimeEngine::AcknowledgeAlarms(const std::vector<std::string>& names, bool all,
@@ -4863,27 +4980,30 @@ int RuntimeEngine::AcknowledgeAlarms(const std::vector<std::string>& names, bool
 
 void RuntimeEngine::InjectFeedback() {
     const auto& axes = project_.ethercat.axes;
+    if (axisVarSlots_.size() != axisVars_.size())
+        axisVarSlots_.assign(axisVars_.size(), {-2, -2, -2, -2, -2, -2});
     for (size_t i = 0; i < axes.size() && i < axisVars_.size(); ++i) {
         const auto& a = axes[i];
         const auto& names = axisVars_[i];  // _ACT_POS/_ACT_SPD/_BUSY/_DONE/_ERR/_HOMED
+        auto& slots = axisVarSlots_[i];
         if (mcFake_) {
             // fake 统一后（Task 11）：旧 6 状态变量与 MC FB 读同一运动层后端
             // （counts 原始值，与旧 bridge FakeMotor 反馈同形态/同量程）。
             const auto axis = static_cast<motion::McAxisId>(i);
-            interp_.SetVar(names[0], mcFake_->PositionCounts(axis));
-            interp_.SetVar(names[1], mcFake_->VelocityCounts(axis));
-            interp_.SetVar(names[2], mcFake_->IsBusyAxis(axis) ? 1 : 0);
-            interp_.SetVar(names[3], mcFake_->IsDoneAxis(axis) ? 1 : 0);
-            interp_.SetVar(names[4], mcFake_->IsErrorAxis(axis) ? 1 : 0);
-            interp_.SetVar(names[5], mcFake_->IsHomeAxis(axis) ? 1 : 0);
+            interp_.SetVarCached(slots[0], names[0], mcFake_->PositionCounts(axis));
+            interp_.SetVarCached(slots[1], names[1], mcFake_->VelocityCounts(axis));
+            interp_.SetVarCached(slots[2], names[2], mcFake_->IsBusyAxis(axis) ? 1 : 0);
+            interp_.SetVarCached(slots[3], names[3], mcFake_->IsDoneAxis(axis) ? 1 : 0);
+            interp_.SetVarCached(slots[4], names[4], mcFake_->IsErrorAxis(axis) ? 1 : 0);
+            interp_.SetVarCached(slots[5], names[5], mcFake_->IsHomeAxis(axis) ? 1 : 0);
             continue;
         }
-        interp_.SetVar(names[0], bridge_.ActPosition(a.slave));
-        interp_.SetVar(names[1], bridge_.ActSpeed(a.slave));
-        interp_.SetVar(names[2], bridge_.IsBusy(a.slave) ? 1 : 0);
-        interp_.SetVar(names[3], bridge_.IsDone(a.slave) ? 1 : 0);
-        interp_.SetVar(names[4], bridge_.IsError(a.slave) ? 1 : 0);
-        interp_.SetVar(names[5], bridge_.IsHome(a.slave) ? 1 : 0);
+        interp_.SetVarCached(slots[0], names[0], bridge_.ActPosition(a.slave));
+        interp_.SetVarCached(slots[1], names[1], bridge_.ActSpeed(a.slave));
+        interp_.SetVarCached(slots[2], names[2], bridge_.IsBusy(a.slave) ? 1 : 0);
+        interp_.SetVarCached(slots[3], names[3], bridge_.IsDone(a.slave) ? 1 : 0);
+        interp_.SetVarCached(slots[4], names[4], bridge_.IsError(a.slave) ? 1 : 0);
+        interp_.SetVarCached(slots[5], names[5], bridge_.IsHome(a.slave) ? 1 : 0);
     }
     // 命名 ioBits 不再在这里注入：装载期已把每个 ioBit 绑到 %I/%Q 的映像地址上，
     // 由周期头的 RefreshInputs 统一搬运（与 %IX/%QX 同一条通路）。以前这里是第二条

@@ -298,8 +298,13 @@ int RuntimeEngine::OnlineChange(const std::string& projectText,
         };
         declInit_.clear();
         for (const auto& v : project_.globals) declInit_[v.name] = makeDeclInit(v);
-        for (const auto& p : project_.pous)
-            for (const auto& v : p.vars) declInit_[v.name] = makeDeclInit(v);
+        for (const auto& p : project_.pous) {
+            for (const auto& v : p.vars) {
+                const IrValue iv = makeDeclInit(v);
+                declInit_.emplace(v.name, iv);
+                if (!p.name.empty()) declInit_[p.name + "." + v.name] = iv;
+            }
+        }
         // Alarm definitions travel with the project: an online change may add,
         // rename or retune alarms. Reconfiguring resets their runtime state (the
         // old names no longer exist), which is the same contract as a full load.

@@ -499,7 +499,48 @@ void IrInterpreter::ResetOpSlotCache() {
     opSlots_.clear();
     opSlots_.resize(segments_.size());
     for (size_t s = 0; s < segments_.size(); ++s) {
-        opSlots_[s].assign(segments_[s].size(), OpSlotCache{});
+        const auto& ops = segments_[s];
+        const int n = static_cast<int>(ops.size());
+        auto& cache = opSlots_[s];
+        cache.assign(ops.size(), OpSlotCache{});
+        // 预计算 IF/ELSE 跳转目标（O(N) 一次构建，执行期 O(1) 跳转）：
+        // 语义严格对齐 IfFalse（IF 条件假跳到首个同级 ELSE 或同级 END_IF）与
+        // OP_ELSE（真分支结束跳到同级 END_IF），未闭合统一落段尾 n。
+        struct IfFrame {
+            int ifPc = -1;
+            std::vector<int> elsePcs;
+        };
+        std::vector<IfFrame> stack;
+        stack.reserve(16);
+        for (int i = 0; i < n; ++i) {
+            const int op = ops[static_cast<size_t>(i)].op;
+            if (IsIfGroup(op)) {
+                stack.push_back(IfFrame{i, {}});
+            } else if (op == OP_ELSE) {
+                if (!stack.empty()) {
+                    IfFrame& top = stack.back();
+                    if (top.elsePcs.empty())
+                        cache[static_cast<size_t>(top.ifPc)].jumpTarget = i;
+                    top.elsePcs.push_back(i);
+                }
+            } else if (op == OP_END_IF) {
+                if (!stack.empty()) {
+                    const IfFrame top = std::move(stack.back());
+                    stack.pop_back();
+                    if (top.elsePcs.empty())
+                        cache[static_cast<size_t>(top.ifPc)].jumpTarget = i;
+                    for (int ep : top.elsePcs)
+                        cache[static_cast<size_t>(ep)].jumpTarget = i;
+                }
+            }
+        }
+        // 未闭合的 IF / ELSE 落到段尾 n（与原版 oops() 停段尾语义一致）
+        for (const auto& f : stack) {
+            if (f.elsePcs.empty())
+                cache[static_cast<size_t>(f.ifPc)].jumpTarget = n;
+            for (int ep : f.elsePcs)
+                cache[static_cast<size_t>(ep)].jumpTarget = n;
+        }
     }
     opSlotsDirty_ = false;
 }
@@ -1533,8 +1574,8 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
                         // （matiec generate_c_st.cc:699 直接生成 C 的 '/' 与 '%'）。
                         // 讲清缘故：这是「基准」语义，换实现前先看 test/irvm_test.cpp
                         // 的 TestDivModSemantics。除零置 0。
-            long long n = GetVar(a.name2);
-            long long d = GetVar(a.name3);
+            long long n = FastGetVar(oc.s2, a.name2);
+            long long d = FastGetVar(oc.s3, a.name3);
             long long q = 0;
             if (d != 0) {
                 if (n == std::numeric_limits<long long>::min() && d == -1)
@@ -1542,7 +1583,7 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
                 else
                     q = n / d;  // C++ 向零截断，与 matiec/C 生成结果一致
             }
-            SetVar(a.name1, q);
+            FastSetVar(oc.s1, a.name1, q);
         } break;
 
         case OP_EEPROM_BUSY_CHECK:  // simulate: 恒置真，防止程序使用 EEPROM
@@ -1562,66 +1603,72 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             // 移**前**按声明位宽收一次（否则上一次留下的高位会一起被带走），
             // 移**后**再收一次 —— 高位溢出必须在这一位宽内丢掉，这就是 IEC
             // "结果类型 = 操作数类型"的回绕点。缺省 w=64 时两次掩码都是恒等。
-            const unsigned long long v = static_cast<unsigned long long>(GetVar(a.name2)) & mask;
-            const long long n = GetVar(a.name3) & kShiftMask;
-            SetVar(a.name1, static_cast<long long>((v << n) & mask));
+            const unsigned long long v = static_cast<unsigned long long>(FastGetVar(oc.s2, a.name2)) & mask;
+            const long long n = FastGetVar(oc.s3, a.name3);
+            unsigned long long r = 0;
+            if (n <= 0) r = v;
+            else if (n < w) r = (v << static_cast<unsigned int>(n)) & mask;
+            FastSetVar(oc.s1, a.name1, static_cast<long long>(r));
         } break;
         case OP_SHR: {  // 逻辑右移（无符号域）；同 SHL 按声明位宽
             const int w = DeclaredWidth(a);
-            const unsigned long long v = static_cast<unsigned long long>(GetVar(a.name2))
+            const unsigned long long v = static_cast<unsigned long long>(FastGetVar(oc.s2, a.name2))
                                          & WidthMask(w);
-            const long long n = GetVar(a.name3) & kShiftMask;
-            SetVar(a.name1, static_cast<long long>(v >> n));
+            const long long n = FastGetVar(oc.s3, a.name3);
+            unsigned long long r = 0;
+            if (n <= 0) r = v;
+            else if (n < w) r = v >> static_cast<unsigned int>(n);
+            FastSetVar(oc.s1, a.name1, static_cast<long long>(r));
         } break;
         case OP_ROL: {  // 真旋转（原版为退化的 SHL）。旋转宽度取 literal：StCodegen
                         // 按第一实参的声明位宽下传（8/16/32/64），IEC 语义是在
                         // 操作数类型宽度内回绕；literal 缺省/非法（梯形图产物，或
                         // 宿主装载期没能从声明表解析出宽度）回到 64 位存储宽度。
-            unsigned long long x = static_cast<unsigned long long>(GetVar(a.name2));
+            unsigned long long x = static_cast<unsigned long long>(FastGetVar(oc.s2, a.name2));
             const int w = DeclaredWidth(a);
             if (w >= 64) {
-                const long long n = GetVar(a.name3) & kShiftMask;
-                SetVar(a.name1, static_cast<long long>((x << n) | (x >> ((64 - n) & 63))));
+                const long long n = FastGetVar(oc.s3, a.name3) & kShiftMask;
+                FastSetVar(oc.s1, a.name1, static_cast<long long>((x << n) | (x >> ((64 - n) & 63))));
             } else {
                 const unsigned long long mask = WidthMask(w);
                 const unsigned long long n =
-                    static_cast<unsigned long long>(GetVar(a.name3)) % static_cast<unsigned long long>(w);
+                    static_cast<unsigned long long>(FastGetVar(oc.s3, a.name3)) % static_cast<unsigned long long>(w);
                 x &= mask;
-                SetVar(a.name1, static_cast<long long>(((x << n) | (x >> (w - n))) & mask));
+                FastSetVar(oc.s1, a.name1, static_cast<long long>(((x << n) | (x >> (w - n))) & mask));
             }
         } break;
         case OP_ROR: {  // 真旋转（原版右移后丢低位）。宽度口径同 OP_ROL。
-            unsigned long long x = static_cast<unsigned long long>(GetVar(a.name2));
+            unsigned long long x = static_cast<unsigned long long>(FastGetVar(oc.s2, a.name2));
             const int w = DeclaredWidth(a);
             if (w >= 64) {
-                const long long n = GetVar(a.name3) & kShiftMask;
-                SetVar(a.name1, static_cast<long long>((x >> n) | (x << ((64 - n) & 63))));
+                const long long n = FastGetVar(oc.s3, a.name3) & kShiftMask;
+                FastSetVar(oc.s1, a.name1, static_cast<long long>((x >> n) | (x << ((64 - n) & 63))));
             } else {
                 const unsigned long long mask = WidthMask(w);
                 const unsigned long long n =
-                    static_cast<unsigned long long>(GetVar(a.name3)) % static_cast<unsigned long long>(w);
+                    static_cast<unsigned long long>(FastGetVar(oc.s3, a.name3)) % static_cast<unsigned long long>(w);
                 x &= mask;
-                SetVar(a.name1, static_cast<long long>(((x >> n) | (x << (w - n))) & mask));
+                FastSetVar(oc.s1, a.name1, static_cast<long long>(((x >> n) | (x << (w - n))) & mask));
             }
         } break;
 
-        case OP_AND: SetVar(a.name1, GetVar(a.name2) & GetVar(a.name3)); break;
-        case OP_OR:  SetVar(a.name1, GetVar(a.name2) | GetVar(a.name3)); break;
-        case OP_XOR: SetVar(a.name1, GetVar(a.name2) ^ GetVar(a.name3)); break;
-        case OP_NOT: SetVar(a.name1, GetVar(a.name2) == 0 ? 1 : 0); break;  // 逻辑非 !x（0/1）
+        case OP_AND: FastSetVar(oc.s1, a.name1, FastGetVar(oc.s2, a.name2) & FastGetVar(oc.s3, a.name3)); break;
+        case OP_OR:  FastSetVar(oc.s1, a.name1, FastGetVar(oc.s2, a.name2) | FastGetVar(oc.s3, a.name3)); break;
+        case OP_XOR: FastSetVar(oc.s1, a.name1, FastGetVar(oc.s2, a.name2) ^ FastGetVar(oc.s3, a.name3)); break;
+        case OP_NOT: FastSetVar(oc.s1, a.name1, FastGetVar(oc.s2, a.name2) == 0 ? 1 : 0); break;  // 逻辑非 !x（0/1）
         case ladderapp::ir::OP_BIT_NOT: {  // 按位取反（位串语义），在声明位宽内
             const int w = DeclaredWidth(a);
             const unsigned long long m = WidthMask(w);
-            SetVar(a.name1, static_cast<long long>(~GetVar(a.name2) & m));
+            FastSetVar(oc.s1, a.name1, static_cast<long long>(~FastGetVar(oc.s2, a.name2) & m));
         } break;
         case OP_MOD: {  // IEC MOD：余数符号跟随被除数，等价 n - (n/d)*d（d 向零截断）；
                         // 除零置 0 防崩溃。
-            long long n = GetVar(a.name2);
-            long long d = GetVar(a.name3);
+            long long n = FastGetVar(oc.s2, a.name2);
+            long long d = FastGetVar(oc.s3, a.name3);
             long long r = 0;
             if (d != 0 && !(n == std::numeric_limits<long long>::min() && d == -1))
                 r = n % d;
-            SetVar(a.name1, r);
+            FastSetVar(oc.s1, a.name1, r);
         } break;
         case OP_NEG:
             FastSetVar(oc.s1, a.name1,
@@ -1891,54 +1938,57 @@ void IrInterpreter::RunSegmentFrom(int segIdx, int& pc, int pcLimit) {
             SetStr(a.name1, ShortestReal(GetReal(a.name2)), a.aux);
             break;
         case OP_IF_STR_EQUALS:
-            if (GetStr(a.name1) == GetStr(a.name2)) IfTrue(pc); else IfFalse(ops, pc, n);
+            if (GetStr(a.name1) == GetStr(a.name2)) IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
         case OP_IF_STR_LESS:
-            if (GetStr(a.name1) < GetStr(a.name2)) IfTrue(pc); else IfFalse(ops, pc, n);
+            if (GetStr(a.name1) < GetStr(a.name2)) IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
 
         case OP_IF_BIT_SET:
-            if (Bit(a.name1)) IfTrue(pc); else IfFalse(ops, pc, n);
+            if (FastGetVar(oc.s1, a.name1) != 0) IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
         case OP_IF_BIT_CLEAR:
-            if (!Bit(a.name1)) IfTrue(pc); else IfFalse(ops, pc, n);
+            if (FastGetVar(oc.s1, a.name1) == 0) IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
         case OP_IF_VAR_LES_LITERAL:
-            if (GetVar(a.name1) < a.literal.AsInt()) IfTrue(pc); else IfFalse(ops, pc, n);
+            if (FastGetVar(oc.s1, a.name1) < a.literal.AsInt()) IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
         case OP_IF_VAR_EQUALS_VARIABLE:
-            if (GetVar(a.name1) == GetVar(a.name2)) IfTrue(pc); else IfFalse(ops, pc, n);
+            if (FastGetVar(oc.s1, a.name1) == FastGetVar(oc.s2, a.name2)) IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
         case OP_IF_VAR_GRT_VARIABLE:
-            if (GetVar(a.name1) > GetVar(a.name2)) IfTrue(pc); else IfFalse(ops, pc, n);
+            if (FastGetVar(oc.s1, a.name1) > FastGetVar(oc.s2, a.name2)) IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
         // 浮点比较（与整数版同属 IF 组，ELSE/END_IF 配对逻辑复用）；相等按 IEEE
         // 精确比较，不引入 epsilon —— 那是调用方选容差的责任。
         case OP_IF_FVAR_LES_LITERAL:
-            if (GetReal(a.name1) < a.literal.AsReal()) IfTrue(pc); else IfFalse(ops, pc, n);
+            if (FastGetReal(oc.s1, a.name1) < a.literal.AsReal()) IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
         case OP_IF_FVAR_EQUALS_VARIABLE:
-            if (GetReal(a.name1) == GetReal(a.name2)) IfTrue(pc); else IfFalse(ops, pc, n);
+            if (FastGetReal(oc.s1, a.name1) == FastGetReal(oc.s2, a.name2)) IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
         case OP_IF_FVAR_GRT_VARIABLE:
-            if (GetReal(a.name1) > GetReal(a.name2)) IfTrue(pc); else IfFalse(ops, pc, n);
+            if (FastGetReal(oc.s1, a.name1) > FastGetReal(oc.s2, a.name2)) IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
         case OP_IF_BIT_SET_IN_VAR:
             if (ReadVarBit(a.name1, a.literal.AsInt() & kShiftMask))
-                IfTrue(pc); else IfFalse(ops, pc, n);
+                IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
         case OP_IF_BIT_CLEAR_IN_VAR:
             if (!ReadVarBit(a.name1, a.literal.AsInt() & kShiftMask))
-                IfTrue(pc); else IfFalse(ops, pc, n);
+                IfTrue(pc); else IfFalseFast(ops, pc, n, oc.jumpTarget);
             break;
 
         case OP_ELSE:
             // 到达 ELSE = 真分支执行完（IF 真进体时 ifDepth_++）。
             // 裸 ELSE（无对应 IF 体）对齐原版顶层行为：结束本段。
             if (ifDepth_ <= 0) return;
-            {
-                // 原版 IfConditionTrue 收尾：从 ELSE 起回扫匹配 END_IF
-                //（nesting=1 起步，END_IF-- / IF 组++），停在 END_IF 由循环 pc++ 越过。
+            if (oc.jumpTarget >= 0) {
+                if (oc.jumpTarget >= n) { pc = n; return; }
+                pc = oc.jumpTarget;
+                ifDepth_--;
+            } else {
+                // 兜底：若跳转表未覆盖则回退线性扫描
                 int nesting = 1;
                 int j = pc;
                 for (;; j++) {
@@ -2756,6 +2806,15 @@ void IrInterpreter::IfTrue(int& pc) {
 // IF 条件不成立：对齐原 IfConditionFalse——从 IF 自身开始前扫
 //（IF 计入嵌套），停在同级 ELSE（进 else 体）或同级 END_IF（越过）。
 // 差异保真：扫描停在裸 ELSE（nesting==0）时原版仍按 ops[pc]==ELSE 进体。
+void IrInterpreter::IfFalseFast(const std::vector<IrOp>& ops, int& pc, int n, int jumpTarget) {
+    if (jumpTarget >= 0) {
+        pc = jumpTarget;
+        if (jumpTarget < n && ops[static_cast<size_t>(jumpTarget)].op == OP_ELSE) ifDepth_++;
+        return;
+    }
+    IfFalse(ops, pc, n);
+}
+
 void IrInterpreter::IfFalse(const std::vector<IrOp>& ops, int& pc, int n) {
     int nesting = 0;
     int j = pc;

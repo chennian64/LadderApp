@@ -1,5 +1,7 @@
 #include "AlarmEngine.h"
 
+#include "ladderapp/common/ExprEval.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <iterator>
@@ -114,15 +116,40 @@ void AlarmEngine::Configure(const AlarmConfig& cfg)
     }
     // 组级抑制表达式按组名解析（行是展平的；归属容器在 Configure 时已经不在了）。
     groupDeact_.assign(defs_.size(), std::string());
+    anyDeact_ = false;
     for (std::size_t i = 0; i < defs_.size() && i < groupOf_.size(); ++i) {
         const std::string want = LowerAscii(TrimName(groupOf_[i]));
         if (want.empty()) continue;
         for (const auto& g : cfg.groups) {
             if (LowerAscii(TrimName(g.name)) == want) {
                 groupDeact_[i] = TrimName(g.deactivation);
+                if (!groupDeact_[i].empty()) anyDeact_ = true;
                 break;
             }
         }
+    }
+    // 预解析每条报警的热路径字段，避免每 1ms 扫描周期在锁内重复 TrimName 与字符串比较
+    auto looksLikeExpr = [](const std::string& s) -> bool {
+        if (s.empty()) return false;
+        for (unsigned char ch : s) {
+            if (!(std::isalnum(ch) || ch == '_' || ch == '.' || ch == '$' ||
+                  ch == '%' || ch == '[' || ch == ']'))
+                return true;
+        }
+        return false;
+    };
+    for (std::size_t i = 0; i < defs_.size(); ++i) {
+        Slot& sl = slots_[i];
+        sl.varTrimmed = TrimName(defs_[i].var);
+        sl.deactTrimmed = TrimName(defs_[i].deactivation);
+        if (!sl.deactTrimmed.empty()) anyDeact_ = true;
+        sl.varIsExpr = looksLikeExpr(sl.varTrimmed);
+        const std::string lop = TrimName(defs_[i].limitOp);
+        const std::string hop = TrimName(defs_[i].limitHighOp);
+        sl.loStrict = (defs_[i].kind == AlarmKind::Below) ? (lop == "<") : (lop == ">");
+        sl.hiStrict = (hop == "<");
+        sl.loIncl = (lop == "<=");
+        sl.hiIncl = (hop == ">=");
     }
     // 文本列表按组名（小写）存一份快照；空列表不存（取词时直接回落报警名/消息）。
     // 组引用共享对象时先解析成对象里的那张表 —— 运行期不再回看工程。
@@ -225,7 +252,8 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
                             const std::vector<std::pair<std::string, double>>& latchValues,
                             const std::vector<std::pair<std::string, std::string>>& latchTexts,
                             const Notifier& notifier, const Suppressor& suppressor,
-                            const std::string& ackUser, const std::string& ackComment)
+                            const std::string& ackUser, const std::string& ackComment,
+                            bool isConfirm)
 {
     AlarmEvent e;
     e.seq = nextEventSeq_++;
@@ -289,9 +317,17 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
         const std::string evLow = LowerAscii(event != nullptr ? event : "");
         for (const auto& na : cls.notificationActions) {
             bool match = na.transitions.empty();
+            const char* matchedTr = event;
             for (const auto& tr : na.transitions) {
-                if (LowerAscii(TrimName(tr)) == evLow) {
+                const std::string trLow = LowerAscii(TrimName(tr));
+                if (trLow == evLow) {
                     match = true;
+                    matchedTr = event;
+                    break;
+                }
+                if (isConfirm && trLow == "confirm") {
+                    match = true;
+                    matchedTr = "confirm";
                     break;
                 }
             }
@@ -300,7 +336,7 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
                 bool sup = false;
                 if (suppressor(na.deactivation, sup) && sup) continue;
             }
-            notifier(na, def, event);
+            notifier(na, def, matchedTr);
         }
     }
 }
@@ -310,19 +346,20 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
                            const TextReader& readText)
 {
     std::lock_guard<std::mutex> lk(mtx_);
-    // 同一段表达式（尤其是组级）在一拍里只求一次；first=是否抑制，second=是否可求值。
-    std::map<std::string, std::pair<bool, bool>> suppressCache;
+    // 同一段表达式（尤其是组级）在一拍里只求一次；仅在配置含抑制表达式时才会写入。
+    std::vector<std::pair<std::string, std::pair<bool, bool>>> suppressCache;
     const auto isSuppressed = [&](const std::string& expr, bool& readable) -> bool {
-        if (TrimName(expr).empty() || !suppressor) return false;
-        auto it = suppressCache.find(expr);
-        if (it != suppressCache.end()) {
-            readable = it->second.second;
-            return it->second.first;
+        if (expr.empty() || !suppressor) return false;
+        for (const auto& kv : suppressCache) {
+            if (kv.first == expr) {
+                readable = kv.second.second;
+                return kv.second.first;
+            }
         }
         bool suppressed = false;
         const bool ok = suppressor(expr, suppressed);
         if (!ok) suppressed = false;   // 求不出来按"不抑制"，宁可报出来也别静默藏掉
-        suppressCache.emplace(expr, std::make_pair(suppressed, ok));
+        suppressCache.emplace_back(expr, std::make_pair(suppressed, ok));
         readable = ok;
         return suppressed;
     };
@@ -338,19 +375,66 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
         // IsDeactivated，[AO]AlarmGroupSTCodeGenerator.cs:527）。已经活动的报警
         // 不因抑制而改变状态 —— 抑制不是消因，也不是自动确认。
         bool deactReadable = true;
-        bool deact = isSuppressed(def.deactivation, deactReadable);
-        if (!deact && i < groupDeact_.size()) {
-            bool groupReadable = true;
-            if (isSuppressed(groupDeact_[i], groupReadable)) deact = true;
-            deactReadable = deactReadable && groupReadable;
+        bool deact = false;
+        if (anyDeact_) {
+            deact = isSuppressed(slot.deactTrimmed, deactReadable);
+            if (!deact && i < groupDeact_.size() && !groupDeact_[i].empty()) {
+                bool groupReadable = true;
+                if (isSuppressed(groupDeact_[i], groupReadable)) deact = true;
+                deactReadable = deactReadable && groupReadable;
+            }
         }
         st.deactivated = deact;
         st.deactivationReadable = deactReadable;
 
         double value = 0.0;
-        const bool readable = read ? read(def.var, &value) : false;
+        bool readable = false;
+        const std::string& exprStr = slot.varTrimmed;
+        if (!exprStr.empty()) {
+            if (read && read(exprStr, &value)) {
+                readable = true;
+            } else if (slot.varIsExpr && (read || readText)) {
+                // 支持完整 IEC 表达式作为报警观测条件（对侧 ExpressionObservation）
+                const auto lookup = [&](const std::string& nm, expreval::Value& out) -> bool {
+                    if (readText) {
+                        std::string s;
+                        if (readText(nm, &s)) {
+                            out = expreval::Value::Str(std::move(s));
+                            return true;
+                        }
+                    }
+                    if (read) {
+                        double d = 0.0;
+                        if (read(nm, &d)) {
+                            out = expreval::Value::Real(d);
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                expreval::Value ev;
+                std::string why;
+                if (expreval::Eval(exprStr, lookup, {}, ev, why)) {
+                    if (ev.kind == expreval::Kind::Bool) {
+                        value = ev.i != 0 ? 1.0 : 0.0;
+                        readable = true;
+                    } else if (ev.kind == expreval::Kind::Int) {
+                        value = static_cast<double>(ev.i);
+                        readable = true;
+                    } else if (ev.kind == expreval::Kind::Real) {
+                        value = ev.d;
+                        readable = true;
+                    }
+                }
+            }
+        }
+        if (def.kind == AlarmKind::Event && exprStr.empty()) {
+            // 纯显式事件报警（RaiseEvent 驱动、无轮询变量）：不因 var 为空判坏质量
+            readable = true;
+            value = 0.0;
+        }
         st.readable = readable;
-        if (readable) st.value = value;
+        if (readable && !(def.kind == AlarmKind::Event && exprStr.empty())) st.value = value;
 
         bool cond = false;
         if (def.enabled && readable) {
@@ -358,32 +442,44 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
                 case AlarmKind::Digital:
                     cond = value != 0.0;
                     break;
-                case AlarmKind::Above:
-                    // Raises at limit, release only below limit - deadband. Using
-                    // the same comparison for both would make the deadband a no-op.
-                    cond = st.active ? (value > def.limit - def.deadband)
-                                     : (value >= def.limit);
+                case AlarmKind::Above: {
+                    const double holdLimit = def.limit - def.deadband;
+                    cond = st.active
+                               ? (slot.loStrict ? (value > holdLimit) : (value >= holdLimit))
+                               : (slot.loStrict ? (value > def.limit) : (value >= def.limit));
                     break;
-                case AlarmKind::Below:
-                    cond = st.active ? (value < def.limit + def.deadband)
-                                     : (value <= def.limit);
+                }
+                case AlarmKind::Below: {
+                    const double holdLimit = def.limit + def.deadband;
+                    cond = st.active
+                               ? (slot.loStrict ? (value < holdLimit) : (value <= holdLimit))
+                               : (slot.loStrict ? (value < def.limit) : (value <= def.limit));
                     break;
+                }
                 case AlarmKind::Change:
                     // First readable scan establishes baseline without spuriously firing.
                     cond = slot.hasPrev && (value != slot.prevValue);
                     break;
-                case AlarmKind::InArea:
+                case AlarmKind::InArea: {
+                    const double holdLo = def.limit - def.deadband;
+                    const double holdHi = def.limitHigh + def.deadband;
                     cond = st.active
-                               ? (value > def.limit - def.deadband &&
-                                  value < def.limitHigh + def.deadband)
-                               : (value >= def.limit && value <= def.limitHigh);
+                               ? ((slot.loStrict ? (value > holdLo) : (value >= holdLo)) &&
+                                  (slot.hiStrict ? (value < holdHi) : (value <= holdHi)))
+                               : ((slot.loStrict ? (value > def.limit) : (value >= def.limit)) &&
+                                  (slot.hiStrict ? (value < def.limitHigh) : (value <= def.limitHigh)));
                     break;
-                case AlarmKind::OutOfArea:
+                }
+                case AlarmKind::OutOfArea: {
+                    const double holdLo = def.limit + def.deadband;
+                    const double holdHi = def.limitHigh - def.deadband;
                     cond = st.active
-                               ? (value < def.limit + def.deadband ||
-                                  value > def.limitHigh - def.deadband)
-                               : (value < def.limit || value > def.limitHigh);
+                               ? ((slot.loIncl ? (value <= holdLo) : (value < holdLo)) ||
+                                  (slot.hiIncl ? (value >= holdHi) : (value > holdHi)))
+                               : ((slot.loIncl ? (value <= def.limit) : (value < def.limit)) ||
+                                  (slot.hiIncl ? (value >= def.limitHigh) : (value > def.limitHigh)));
                     break;
+                }
                 case AlarmKind::Event:
                     // Rising edge (0 -> non-zero); next scan with constant non-zero clears cond.
                     cond = slot.hasPrev ? (slot.prevValue == 0.0 && value != 0.0)
@@ -559,8 +655,10 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
         st.ackComment = ackComment;
         const auto eventLatches = st.latchValues;
         const auto eventLatchTexts = st.latchTexts;
+        const bool isConfirm = (head > 0 || cls_[i].ack == AlarmAckMethod::RepAck);
         PushEvent(uptimeMs, clock, defs_[i], cls_[i], groupOf_[i], "ack", st.value,
-                  eventLatches, eventLatchTexts, notifier, suppressor, ackUser, ackComment);
+                  eventLatches, eventLatchTexts, notifier, suppressor, ackUser, ackComment,
+                  isConfirm);
         const bool wasActive = slot.activeShown;
         Advance(seq, slot.consumed, slot.holdsLast, closed, st.unacked, st.active);
         if (closed) {
@@ -593,6 +691,73 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
         ackOne(std::size_t(found), false);
     }
     return acked;
+}
+
+bool AlarmEngine::RaiseEvent(const std::string& alarmName, long long uptimeMs,
+                             const Clock& clock, const Suppressor& suppressor,
+                             const Notifier& notifier, const Reader& read,
+                             const TextReader& readText)
+{
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (std::size_t i = 0; i < defs_.size(); ++i) {
+        if (!SameName(defs_[i].name, alarmName)) continue;
+        const AlarmDef& def = defs_[i];
+        if (!def.enabled || def.kind != AlarmKind::Event) return false;
+        AlarmRuntime& st = states_[i];
+        Slot& slot = slots_[i];
+        const AlarmClassState& cls = cls_[i];
+        // Honor deactivation expressions (row and group)
+        if (!TrimName(def.deactivation).empty() && suppressor) {
+            bool sup = false;
+            if (suppressor(def.deactivation, sup) && sup) {
+                st.deactivated = true;
+                return false;
+            }
+        }
+        if (i < groupDeact_.size() && !TrimName(groupDeact_[i]).empty() && suppressor) {
+            bool sup = false;
+            if (suppressor(groupDeact_[i], sup) && sup) {
+                st.deactivated = true;
+                return false;
+            }
+        }
+        st.deactivated = false;
+        st.readable = true;
+        st.value = 1.0;
+        slot.open = true;
+        slot.consumed = 0;
+        slot.pendingSince = -1;
+        slot.rearmBlocked = false;
+        ++st.raises;
+        st.activeSinceMs = uptimeMs;
+        st.clearedSinceMs = 0;
+        st.ackedSinceMs = 0;
+        st.ackUser.clear();
+        st.ackComment.clear();
+        st.latchValues.clear();
+        st.latchTexts.clear();
+        if ((read || readText) && !def.latchVars.empty()) {
+            for (const auto& lv : def.latchVars) {
+                std::string txt;
+                if (readText && readText(lv, &txt)) {
+                    st.latchTexts.emplace_back(lv, std::move(txt));
+                } else if (read) {
+                    double v = 0.0;
+                    if (read(lv, &v)) st.latchValues.emplace_back(lv, v);
+                }
+            }
+        }
+        const auto& seq = RequiredEvents(cls.ack);
+        bool openClosed = false;
+        Advance(seq, slot.consumed, true, openClosed, st.unacked, st.active);
+        slot.activeShown = st.active;
+        slot.holdsLast = false;   // Event pulse: next scan evaluates false unless re-raised
+        st.cls = cls;
+        PushEvent(uptimeMs, clock, def, cls, groupOf_[i], "raised", 1.0,
+                  st.latchValues, st.latchTexts, notifier, suppressor);
+        return true;
+    }
+    return false;
 }
 
 std::vector<AlarmEvent> AlarmEngine::TakePendingEvents()

@@ -186,7 +186,7 @@ UA_StatusCode FillStatus(const NodeCtx* ctx, UA_DataValue* value)
         return SetScalarI32(value,
                             static_cast<UA_Int32>(e->ProgramCount()));
     if (k == "uptimeMs") return SetScalarI64(value, static_cast<UA_Int64>(e->UptimeMs()));
-    if (k == "projectPath") return SetScalarString(value, e->ProjectPath());
+    if (k == "projectPath") return SetScalarString(value, e->ProjectPathSnapshot());
     return UA_STATUSCODE_BADNOTFOUND;
 }
 
@@ -308,7 +308,33 @@ UA_StatusCode WriteCb(UA_Server*, const UA_NodeId* sessionId, void*, const UA_No
     IrValue iv;
     if (!VariantToIr(value->value, ctx->shape, &iv)) return UA_STATUSCODE_BADTYPEMISMATCH;
     try {
-        std::map<std::string, IrValue> upd{{ctx->name, iv}};
+        std::string targetName = ctx->name;
+        IrValue writeVal = iv;
+        if (!ctx->unionBase.empty()) {
+            // 联合体成员视图写入：按位打包回基槽（32 位成员保留基槽高 32 位，64 位成员整槽覆写）
+            targetName = ctx->unionBase;
+            IrValue cur(static_cast<long long>(0));
+            ctx->engine->TryGetValue(ctx->unionBase, cur);
+            std::uint64_t rawBits = static_cast<std::uint64_t>(cur.AsInt());
+            if (ctx->shape == UaShape::Float) {
+                const float f = static_cast<float>(iv.AsReal());
+                std::uint32_t u32 = 0;
+                std::memcpy(&u32, &f, sizeof(u32));
+                rawBits = (rawBits & 0xFFFFFFFF00000000ULL) | static_cast<std::uint64_t>(u32);
+            } else if (ctx->shape == UaShape::Double) {
+                const double d = iv.AsReal();
+                std::memcpy(&rawBits, &d, sizeof(rawBits));
+            } else if (ctx->shape == UaShape::Int64) {
+                rawBits = static_cast<std::uint64_t>(iv.AsInt());
+            } else if (ctx->shape == UaShape::Bool) {
+                rawBits = (rawBits & ~1ULL) | (iv.AsInt() != 0 ? 1ULL : 0ULL);
+            } else {
+                const std::uint32_t u32 = static_cast<std::uint32_t>(iv.AsInt());
+                rawBits = (rawBits & 0xFFFFFFFF00000000ULL) | static_cast<std::uint64_t>(u32);
+            }
+            writeVal = IrValue(static_cast<long long>(rawBits));
+        }
+        std::map<std::string, IrValue> upd{{targetName, writeVal}};
         std::vector<std::string> skipped;
         if (ctx->engine->SetValues(upd, &skipped) == 0)
             return UA_STATUSCODE_BADNOTWRITABLE;  // 工程未装载 / 字符串槽不收数值

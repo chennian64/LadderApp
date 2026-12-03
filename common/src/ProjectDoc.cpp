@@ -2455,8 +2455,11 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
             if (a.kind == AlarmKind::Above || a.kind == AlarmKind::Below ||
                 a.kind == AlarmKind::InArea || a.kind == AlarmKind::OutOfArea) {
                 aj["limit"] = a.limit;
-                if (a.kind == AlarmKind::InArea || a.kind == AlarmKind::OutOfArea)
+                if (!a.limitOp.empty()) aj["limitOp"] = a.limitOp;
+                if (a.kind == AlarmKind::InArea || a.kind == AlarmKind::OutOfArea) {
                     aj["limitHigh"] = a.limitHigh;
+                    if (!a.limitHighOp.empty()) aj["limitHighOp"] = a.limitHighOp;
+                }
                 if (a.deadband != 0.0) aj["deadband"] = a.deadband;
             }
             if (a.delayMs != 0) aj["delayMs"] = a.delayMs;
@@ -3269,7 +3272,8 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
             }
             for (const auto& tr : na.transitions) {
                 const std::string tl = LowerAscii(TrimAscii(tr));
-                if (tl != "raised" && tl != "cleared" && tl != "ack" && tl != "autoack") {
+                if (tl != "raised" && tl != "cleared" && tl != "ack" &&
+                    tl != "confirm" && tl != "autoack") {
                     err = "报警类「" + cname + "」第 " + std::to_string(ni + 1) +
                           " 条通知动作的转换「" + tr + "」无效";
                     return false;
@@ -3413,9 +3417,29 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
                 return false;
             }
         }
-        if (TrimAscii(a.var).empty()) {
-            err = "报警「" + name + "」没有监视变量";
+        const std::string varExpr = TrimAscii(a.var);
+        if (varExpr.empty() && a.kind != AlarmKind::Event) {
+            err = "报警「" + name + "」没有监视变量或表达式";
             return false;
+        }
+        if (!varExpr.empty()) {
+            // 简单变量名直接放行（含数组/成员点号）；含运算符/空白/括号则走 IEC 表达式校验
+            bool hasExprChars = false;
+            for (unsigned char ch : varExpr) {
+                if (std::isspace(ch) || ch == '(' || ch == ')' || ch == '+' || ch == '-' ||
+                    ch == '*' || ch == '/' || ch == '=' || ch == '<' || ch == '>' ||
+                    ch == '&' || ch == '|') {
+                    hasExprChars = true;
+                    break;
+                }
+            }
+            if (hasExprChars) {
+                std::string why;
+                if (!expreval::Validate(varExpr, why)) {
+                    err = "报警「" + name + "」的条件表达式: " + why;
+                    return false;
+                }
+            }
         }
         // 类必须存在：确认方式与归档都挂在类上，引用悬空的报警没法判定"要不要人确认"，
         // 静默按默认档处理会得到一条与配置不符的行为（对侧同样是编译期错误）。
@@ -3434,6 +3458,16 @@ bool ValidateAlarms(const AlarmConfig& cfg, std::string& err)
         if ((a.kind == AlarmKind::InArea || a.kind == AlarmKind::OutOfArea) &&
             a.limit > a.limitHigh) {
             err = "报警「" + name + "」的下限阈值不能大于上限阈值";
+            return false;
+        }
+        const std::string lop = TrimAscii(a.limitOp);
+        if (!lop.empty() && lop != ">" && lop != ">=" && lop != "<" && lop != "<=") {
+            err = "报警「" + name + "」的比较运算符「" + lop + "」无效";
+            return false;
+        }
+        const std::string hop = TrimAscii(a.limitHighOp);
+        if (!hop.empty() && hop != ">" && hop != ">=" && hop != "<" && hop != "<=") {
+            err = "报警「" + name + "」的上限比较运算符「" + hop + "」无效";
             return false;
         }
         if (!std::isfinite(a.deadband) || a.deadband < 0.0) {
@@ -5817,6 +5851,8 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
             ReadOptStr(aj, "class", a.className);
         if (!ReadDouble(aj, "limit", 0.0, a.limit, p, err)) return false;
         if (!ReadDouble(aj, "limitHigh", 0.0, a.limitHigh, p, err)) return false;
+        ReadOptStr(aj, "limitOp", a.limitOp);
+        ReadOptStr(aj, "limitHighOp", a.limitHighOp);
         if (!ReadDouble(aj, "deadband", 0.0, a.deadband, p, err)) return false;
         if (!ReadInt(aj, "delayMs", 0, a.delayMs, p, err)) return false;
         if (!ReadInt(aj, "minPendingTimeMs", 0, a.minPendingTimeMs, p, err)) return false;

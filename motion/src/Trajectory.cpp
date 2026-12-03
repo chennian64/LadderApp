@@ -103,23 +103,50 @@ void TrapezoidProfile::Build(double x0, double v0, double distance,
     }
 
     // 2) 同向：u=当前沿方向速率。
+    // 先校验最小制动距离 u^2/(2*decel)：若已大于总剩余距离 |distance|，
+    // 物理上无法在目标点前刹停，必须先按 decel 完整刹停至 0（允许过冲），再从刹停点
+    // 反向规划回程至 x0 + distance，避免速度跳变与位置瞬移。
     double u = std::max(v * dir, 0.0);
-    double dPre = 0.0;
+    const double dStop = (u * u) / (2.0 * decel);
+    if (dStop > std::fabs(distance) + kEps) {
+        const double dur = u / decel;
+        segs_.push_back({t, t + dur, -dir * decel, v, x});
+        const double consumed = v * dur - 0.5 * dir * decel * dur * dur;
+        x += consumed;
+        v = 0.0;
+        t += dur;
+        const double remain = (x0 + distance) - x;
+        if (std::fabs(remain) <= kEps) {
+            end_ = x0 + distance;
+            duration_ = t;
+            return;
+        }
+        TrapezoidProfile tail;
+        tail.Build(x, 0.0, remain, vMax, accel, decel, true);
+        for (Seg s : tail.segs_) {
+            s.t0 += t;
+            s.t1 += t;
+            segs_.push_back(s);
+        }
+        end_ = x0 + distance;
+        duration_ = t + tail.duration_;
+        return;
+    }
+
     if (u > vMax + kEps) {
-        // 当前速度已高于命令巡航：先按 decel 降到 vMax。
+        // 当前速度已高于命令巡航（且 dStop <= |distance|，故降到 vMax 后必有余量继续刹停）
         const double dur = (u - vMax) / decel;
         segs_.push_back({t, t + dur, -dir * decel, v, x});
         x += dir * u * dur - 0.5 * dir * decel * dur * dur;
         v = dir * vMax;
         t += dur;
-        dPre = (u * u - vMax * vMax) / (2.0 * decel);
         u = vMax;
     }
 
     const double R = std::fabs(distance)
                      - (x - x0) * dir;  // 去掉前段已消耗后的沿方向剩余
     if (R <= kEps) {
-        end_ = x;
+        end_ = x0 + distance;
         duration_ = t;
         return;
     }

@@ -575,11 +575,12 @@ bool EmitSegment(Emitter& e, std::string& err) {
             const bool left = (op == OP_SHL);
             code << "{ uint64_t v_ = (uint64_t)RD_I(h, " << sl(a.name2) << ") & "
                  << FormatU64(WidthMask(w)) << "; int64_t n_ = RD_I(h, " << sl(a.name3)
-                 << ") & 63LL; WR_I(h, " << sl(a.name1) << ", (int64_t)((v_ "
-                 << (left ? "<<" : ">>") << " n_)";
+                 << "); uint64_t r_ = 0; if (n_ <= 0) r_ = v_; else if (n_ < " << w
+                 << ") r_ = (v_ " << (left ? "<<" : ">>") << " (unsigned)n_)";
             if (left && w < 64) code << " & " << FormatU64(WidthMask(w));
-            code << ")); } /* " << cm(a.name1) << " := " << cm(a.name2)
-                 << (left ? " SHL " : " SHR ") << cm(a.name3) << " (w=" << w << ") */";
+            code << "; WR_I(h, " << sl(a.name1) << ", (int64_t)r_); } /* " << cm(a.name1)
+                 << " := " << cm(a.name2) << (left ? " SHL " : " SHR ") << cm(a.name3)
+                 << " (w=" << w << ") */";
             break;
         }
         case OP_ROL: case OP_ROR: {

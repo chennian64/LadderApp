@@ -509,6 +509,8 @@ public:
                           std::vector<std::string>* denied = nullptr,
                           const std::string& ackUser = std::string(),
                           const std::string& ackComment = std::string());
+    // Explicitly raise a configured Event-kind alarm by name (CODESYS RaiseEvent).
+    bool RaiseAlarmEvent(const std::string& alarmName);
     // 工程只读访问（供控制台交互等获取 ioBits 配置）
     const ProjectDoc& Project() const { return project_; }
     // 工程与类型表的**锁内快照**（DeviceServer / ModbusServer 等服务线程用）：
@@ -622,6 +624,7 @@ public:
     bool TryGetValue(const std::string& name, IrValue& out);
     // 线程安全的已装载 PROGRAM 数量查询（在 varsMtx_ 内读取 project_.ProgramOrder().size()）
     std::size_t ProgramCount() const;
+    std::size_t PouCount() const;
     // 在 varsMtx_ 锁内原子读-改-写：先读取 names 当前值，调用 fn 变换出 updates 并一次性写回
     // （用于 Modbus 32 位寄存器半字写入等需要防撕裂的读-改-写场景）。
     bool AtomicUpdateValues(
@@ -891,6 +894,7 @@ private:
     void AttachMotionBackend();
     std::atomic<bool> loaded_{false};                 // LoadAndCompile 成功后置位
     std::vector<std::vector<std::string>> axisVars_;  // 每轴 6 个状态变量名
+    std::vector<std::array<int, 6>> axisVarSlots_;    // 每轴 6 个状态变量的槽位缓存（-2=未解析）
     // MC motion 层（Task 10）：每轴一个 supervisor；后端在 StartEtherCat 后挂载
     // （selftest 不挂后端，supervisor 用内部理想剖面自行积分，位置同样推进）。
     std::vector<std::unique_ptr<motion::AxisSupervisor>> mcAxes_;

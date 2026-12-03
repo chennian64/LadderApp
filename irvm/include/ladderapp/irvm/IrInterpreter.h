@@ -193,6 +193,9 @@ public:
     //（IEC 的本意；按名字建槽会分裂成三个互不相干的变量）。
     long long GetVar(const std::string& name);
     void SetVar(const std::string& name, long long v);
+    void SetVarCached(int& cachedSlot, const std::string& name, long long v) {
+        FastSetVar(cachedSlot, name, v);
+    }
     double GetReal(const std::string& name);
     void SetReal(const std::string& name, double v);
     // 字符串槽：aux 为 IrModel.hpp 的 PackStrAux(容量, 宽标记)；超长按 IEC 语义截断
@@ -375,6 +378,7 @@ private:
     // IfFalse 前扫到同级 ELSE（进 else 体）或同级 END_IF（越过）。
     void IfTrue(int& pc);
     void IfFalse(const std::vector<IrOp>& ops, int& pc, int n);
+    void IfFalseFast(const std::vector<IrOp>& ops, int& pc, int n, int jumpTarget);
     void DoServoAction(const IrOp& a);
     // MC 原语：STAGE 暂存（260/261）、命令打包投递（262）、反馈读取（263/264）
     void DoMcStage(const IrOp& a, bool realStage);
@@ -495,11 +499,13 @@ private:
     bool ResolveSafeFilePath(const std::string& raw, std::string& outPath,
                              std::string& reason) const;
 
-    // 指令级槽位预解析缓存（-2 = 未解析，-1 = 间接/别名/直接地址，>= 0 = slotVals_ 直连下标）
+    // 指令级槽位与分支跳转预解析缓存（s1/s2/s3: -2 = 未解析，-1 = 间接/别名/直接地址，>= 0 = slotVals_ 直连下标；
+    // jumpTarget: IF 条件为假时跳到的同级 ELSE/END_IF，或 ELSE 跳到的同级 END_IF，未闭合为段尾 n，非分支为 -1）
     struct OpSlotCache {
         int s1 = -2;
         int s2 = -2;
         int s3 = -2;
+        int jumpTarget = -1;
     };
     std::vector<std::vector<OpSlotCache>> opSlots_;
     bool opSlotsDirty_ = true;
