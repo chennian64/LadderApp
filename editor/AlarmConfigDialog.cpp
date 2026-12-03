@@ -2,8 +2,11 @@
 
 #include "AlarmTextListDialog.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFile>
+#include <QFileDialog>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -354,8 +357,18 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
     m_storagePath = new QLineEdit(this);
     m_storagePath->setObjectName(QStringLiteral("alarmStoragePath"));
     m_storagePath->setPlaceholderText(tr("落盘路径（空 = boot 目录）"));
-    m_storagePath->setMinimumWidth(140);
+    m_storagePath->setMinimumWidth(130);
     srow->addWidget(m_storagePath);
+    m_storageSubdir = new QLineEdit(this);
+    m_storageSubdir->setObjectName(QStringLiteral("alarmStorageSubdir"));
+    m_storageSubdir->setPlaceholderText(tr("子目录（可选）"));
+    m_storageSubdir->setMinimumWidth(90);
+    srow->addWidget(m_storageSubdir);
+    m_storageStopWhenFull = new QCheckBox(tr("满容量停止写入"), this);
+    m_storageStopWhenFull->setObjectName(QStringLiteral("alarmStorageStopWhenFull"));
+    m_storageStopWhenFull->setToolTip(
+        tr("勾选后达到容量上限时停止记录新报警历史（保留已有记录，不环形覆盖）"));
+    srow->addWidget(m_storageStopWhenFull);
     m_storageHint = new QLabel(this);
     m_storageHint->setObjectName(QStringLiteral("hintLabel"));
     srow->addWidget(m_storageHint, 1);
@@ -410,15 +423,25 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
             [onStorage](int) { onStorage(); });
     connect(m_storagePath, &QLineEdit::editingFinished, this,
             [onStorage]() { onStorage(); });
+    connect(m_storageSubdir, &QLineEdit::editingFinished, this,
+            [onStorage]() { onStorage(); });
+    connect(m_storageStopWhenFull, &QCheckBox::toggled, this,
+            [onStorage](bool) { onStorage(); });
 
     // ---- 报警 ----
     auto* bar = new QHBoxLayout;
     auto* addBtn = new QPushButton(tr("添加报警"), this);
     auto* delBtn = new QPushButton(tr("删除选中"), this);
+    auto* exportCsvBtn = new QPushButton(tr("导出定义 CSV…"), this);
+    auto* importCsvBtn = new QPushButton(tr("导入定义 CSV…"), this);
     addBtn->setObjectName(QStringLiteral("alarmAdd"));
     delBtn->setObjectName(QStringLiteral("alarmRemove"));
+    exportCsvBtn->setObjectName(QStringLiteral("alarmExportDefsCsv"));
+    importCsvBtn->setObjectName(QStringLiteral("alarmImportDefsCsv"));
     bar->addWidget(addBtn);
     bar->addWidget(delBtn);
+    bar->addWidget(exportCsvBtn);
+    bar->addWidget(importCsvBtn);
     m_hint = new QLabel(this);
     m_hint->setObjectName(QStringLiteral("hintLabel"));
     bar->addWidget(m_hint, 1);
@@ -464,6 +487,8 @@ AlarmConfigDialog::AlarmConfigDialog(const ladderapp::ProjectDoc& doc, QWidget* 
 
     connect(addBtn, &QPushButton::clicked, this, [this] { addAlarm(); });
     connect(delBtn, &QPushButton::clicked, this, [this] { removeSelected(); });
+    connect(exportCsvBtn, &QPushButton::clicked, this, [this] { exportAlarmDefsCsv(); });
+    connect(importCsvBtn, &QPushButton::clicked, this, [this] { importAlarmDefsCsv(); });
     connect(dispOptBtn, &QPushButton::clicked, this, [this] { editClassDisplayOptions(); });
     connect(notifyActBtn, &QPushButton::clicked, this, [this] { editClassNotificationActions(); });
     connect(m_table, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* it) {
@@ -755,6 +780,10 @@ void AlarmConfigDialog::loadStorageWidgetsForTarget()
     m_storageCount->setValue(cfg.count > 0 ? int(cfg.count) : 500);
     m_storageSize->setValue(cfg.sizeKb > 0 ? int(cfg.sizeKb) : 512);
     if (m_storagePath != nullptr) m_storagePath->setText(QString::fromStdString(cfg.path));
+    if (m_storageSubdir != nullptr)
+        m_storageSubdir->setText(QString::fromStdString(cfg.subdirectory));
+    if (m_storageStopWhenFull != nullptr)
+        m_storageStopWhenFull->setChecked(cfg.stopWhenFull);
     m_loading = wasLoading;
     syncStorageWidgets();
 }
@@ -769,6 +798,10 @@ void AlarmConfigDialog::applyStorageWidgets()
     s.count = static_cast<unsigned long long>(m_storageCount->value());
     s.sizeKb = static_cast<unsigned long long>(m_storageSize->value());
     if (m_storagePath != nullptr) s.path = m_storagePath->text().trimmed().toStdString();
+    if (m_storageSubdir != nullptr)
+        s.subdirectory = m_storageSubdir->text().trimmed().toStdString();
+    if (m_storageStopWhenFull != nullptr)
+        s.stopWhenFull = m_storageStopWhenFull->isChecked();
     const QString name = m_storageTarget->currentData().toString();
     if (name.isEmpty()) {
         m_defaultStorage = s;
@@ -1795,6 +1828,257 @@ void AlarmConfigDialog::editClassNotificationActions()
     }
     m_classExtras[std::size_t(row)].notificationActions = std::move(next);
     collectAndEmit();
+}
+
+void AlarmConfigDialog::exportAlarmDefsCsv()
+{
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("导出报警定义 CSV"), QStringLiteral("alarms.csv"),
+        tr("CSV 文件 (*.csv);;所有文件 (*.*)"));
+    if (path.isEmpty()) return;
+
+    auto esc = [](const QString& s) {
+        if (!s.contains(QLatin1Char(',')) && !s.contains(QLatin1Char('"')) &&
+            !s.contains(QLatin1Char('\n')) && !s.contains(QLatin1Char('\r')))
+            return s;
+        QString out = s;
+        out.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QStringLiteral("\"") + out + QStringLiteral("\"");
+    };
+
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        setStatus(tr("导出失败：无法写入 %1").arg(path), true);
+        return;
+    }
+    // UTF-8 BOM for Excel compatibility
+    f.write("\xEF\xBB\xBF");
+    f.write("enabled,name,var,kind,limit,deadband,delayMs,class,group,parent,deactivation,message,limitHigh,minPendingTimeMs,latchVars\r\n");
+
+    for (int r = 0; r < m_table->rowCount(); ++r) {
+        const bool enabled = m_table->item(r, ColEnabled) &&
+                             m_table->item(r, ColEnabled)->checkState() == Qt::Checked;
+        auto cellText = [this, r](int c) {
+            return m_table->item(r, c) ? m_table->item(r, c)->text().trimmed() : QString();
+        };
+        auto* kindBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColKind));
+        const QString kindStr = kindBox
+            ? QString::fromLatin1(ladderapp::AlarmKindName(KindOf(kindBox->currentData().toInt())))
+            : QStringLiteral("digital");
+        auto* clsBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColClass));
+        const QString clsStr = clsBox ? clsBox->currentData().toString().trimmed() : QString();
+        auto* grpBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColGroup));
+        const QString grpStr = grpBox ? grpBox->currentData().toString().trimmed() : QString();
+        auto* parBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColParent));
+        const QString parStr = parBox ? parBox->currentData().toString().trimmed() : QString();
+
+        const QStringList cols = {
+            enabled ? QStringLiteral("true") : QStringLiteral("false"),
+            esc(cellText(ColName)),
+            esc(cellText(ColVar)),
+            esc(kindStr),
+            esc(cellText(ColLimit)),
+            esc(cellText(ColDeadband)),
+            esc(cellText(ColDelay)),
+            esc(clsStr),
+            esc(grpStr),
+            esc(parStr),
+            esc(cellText(ColDeactivation)),
+            esc(cellText(ColMessage)),
+            esc(cellText(ColLimitHigh)),
+            esc(cellText(ColMinPending)),
+            esc(cellText(ColLatchVars)),
+        };
+        f.write((cols.join(QLatin1Char(',')) + QStringLiteral("\r\n")).toUtf8());
+    }
+    f.close();
+    setStatus(tr("已导出 %1 条报警定义到 %2").arg(m_table->rowCount()).arg(path), false);
+}
+
+void AlarmConfigDialog::importAlarmDefsCsv()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("导入报警定义 CSV"), QString(),
+        tr("CSV 文件 (*.csv);;所有文件 (*.*)"));
+    if (path.isEmpty()) return;
+
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        setStatus(tr("导入失败：无法读取 %1").arg(path), true);
+        return;
+    }
+    QString text = QString::fromUtf8(f.readAll());
+    f.close();
+    if (text.startsWith(QChar(0xFEFF))) text.remove(0, 1);
+
+    // RFC 4180 CSV parser
+    std::vector<QStringList> rows;
+    QStringList curRow;
+    QString field;
+    bool inQuote = false;
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar ch = text[i];
+        if (inQuote) {
+            if (ch == QLatin1Char('"')) {
+                if (i + 1 < text.size() && text[i + 1] == QLatin1Char('"')) {
+                    field += QLatin1Char('"');
+                    ++i;
+                } else {
+                    inQuote = false;
+                }
+            } else {
+                field += ch;
+            }
+        } else {
+            if (ch == QLatin1Char('"')) {
+                inQuote = true;
+            } else if (ch == QLatin1Char(',')) {
+                curRow << field;
+                field.clear();
+            } else if (ch == QLatin1Char('\r') || ch == QLatin1Char('\n')) {
+                if (ch == QLatin1Char('\r') && i + 1 < text.size() &&
+                    text[i + 1] == QLatin1Char('\n'))
+                    ++i;
+                curRow << field;
+                field.clear();
+                if (!(curRow.size() == 1 && curRow[0].trimmed().isEmpty()))
+                    rows.push_back(std::move(curRow));
+                curRow.clear();
+            } else {
+                field += ch;
+            }
+        }
+    }
+    if (!field.isEmpty() || !curRow.isEmpty()) {
+        curRow << field;
+        if (!(curRow.size() == 1 && curRow[0].trimmed().isEmpty()))
+            rows.push_back(std::move(curRow));
+    }
+    if (rows.empty()) {
+        setStatus(tr("CSV 文件为空"), true);
+        return;
+    }
+
+    // Skip header row if first row starts with "enabled" or "name"
+    std::size_t startIdx = 0;
+    if (!rows[0].isEmpty()) {
+        const QString h0 = rows[0][0].trimmed().toLower();
+        if (h0 == QLatin1String("enabled") || h0 == QLatin1String("启用")) startIdx = 1;
+    }
+
+    int added = 0;
+    int updated = 0;
+    m_loading = true;
+    for (std::size_t i = startIdx; i < rows.size(); ++i) {
+        const QStringList& cols = rows[i];
+        auto at = [&cols](int idx) {
+            return idx < cols.size() ? cols[idx].trimmed() : QString();
+        };
+        const QString name = at(1);
+        if (name.isEmpty()) continue;
+
+        const QString enStr = at(0).toLower();
+        const bool enabled = !(enStr == QLatin1String("false") || enStr == QLatin1String("0") ||
+                               enStr == QLatin1String("no"));
+        AlarmKind kind = AlarmKind::Digital;
+        ladderapp::AlarmKindFromName(at(3).toStdString(), kind);
+
+        // Find existing row by name (case-insensitive)
+        int r = -1;
+        for (int row = 0; row < m_table->rowCount(); ++row) {
+            if (m_table->item(row, ColName) &&
+                m_table->item(row, ColName)->text().trimmed().compare(name, Qt::CaseInsensitive) == 0) {
+                r = row;
+                break;
+            }
+        }
+        if (r < 0) {
+            r = m_table->rowCount();
+            m_table->insertRow(r);
+            auto* en = new QTableWidgetItem;
+            en->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            m_table->setItem(r, ColEnabled, en);
+            m_table->setItem(r, ColName, new QTableWidgetItem(name));
+            m_table->setItem(r, ColVar, new QTableWidgetItem);
+            auto* kindBox = new QComboBox(m_table);
+            FillKindCombo(kindBox);
+            m_table->setCellWidget(r, ColKind, kindBox);
+            connect(kindBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                    [this](int) { if (!m_loading) collectAndEmit(); });
+            m_table->setItem(r, ColLimit, new QTableWidgetItem);
+            m_table->setItem(r, ColDeadband, new QTableWidgetItem);
+            m_table->setItem(r, ColDelay, new QTableWidgetItem);
+            auto* clsBox = new QComboBox(m_table);
+            fillClassComboBox(clsBox, QStringLiteral("Error"));
+            m_table->setCellWidget(r, ColClass, clsBox);
+            connect(clsBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                    [this](int) { if (!m_loading) collectAndEmit(); });
+            auto* grpBox = new QComboBox(m_table);
+            fillGroupComboBox(grpBox, QString());
+            m_table->setCellWidget(r, ColGroup, grpBox);
+            connect(grpBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                    [this](int) { if (!m_loading) collectAndEmit(); });
+            auto* parBox = new QComboBox(m_table);
+            fillParentComboBox(parBox, r, QString());
+            m_table->setCellWidget(r, ColParent, parBox);
+            connect(parBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                    [this](int) { if (!m_loading) collectAndEmit(); });
+            m_table->setItem(r, ColDeactivation, new QTableWidgetItem);
+            m_table->setItem(r, ColMessage, new QTableWidgetItem);
+            m_table->setItem(r, ColLimitHigh, new QTableWidgetItem);
+            m_table->setItem(r, ColMinPending, new QTableWidgetItem);
+            m_table->setItem(r, ColLatchVars, new QTableWidgetItem);
+            ++added;
+        } else {
+            ++updated;
+        }
+
+        m_table->item(r, ColEnabled)->setCheckState(enabled ? Qt::Checked : Qt::Unchecked);
+        m_table->item(r, ColName)->setText(name);
+        m_table->item(r, ColName)->setData(Qt::UserRole + 10, name);
+        m_table->item(r, ColVar)->setText(at(2));
+        if (auto* kindBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColKind))) {
+            const int ki = kindBox->findData(static_cast<int>(kind));
+            if (ki >= 0) kindBox->setCurrentIndex(ki);
+        }
+        m_table->item(r, ColLimit)->setText(at(4).isEmpty() ? QStringLiteral("0") : at(4));
+        m_table->item(r, ColDeadband)->setText(at(5).isEmpty() ? QStringLiteral("0") : at(5));
+        m_table->item(r, ColDelay)->setText(at(6).isEmpty() ? QStringLiteral("0") : at(6));
+        if (auto* clsBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColClass))) {
+            const QString c = at(7);
+            fillClassComboBox(clsBox, c.isEmpty() ? QStringLiteral("Error") : c);
+        }
+        if (auto* grpBox = qobject_cast<QComboBox*>(m_table->cellWidget(r, ColGroup))) {
+            fillGroupComboBox(grpBox, at(8));
+        }
+        m_table->item(r, ColDeactivation)->setText(at(10));
+        m_table->item(r, ColMessage)->setText(at(11));
+        m_table->item(r, ColLimitHigh)->setText(at(12).isEmpty() ? QStringLiteral("0") : at(12));
+        m_table->item(r, ColMinPending)->setText(at(13).isEmpty() ? QStringLiteral("0") : at(13));
+        m_table->item(r, ColLatchVars)->setText(at(14));
+    }
+    refreshParentComboBoxes();
+    // Apply parent selections after all rows exist
+    for (std::size_t i = startIdx; i < rows.size(); ++i) {
+        const QStringList& cols = rows[i];
+        if (cols.size() <= 9) continue;
+        const QString name = cols[1].trimmed();
+        const QString parent = cols[9].trimmed();
+        if (name.isEmpty()) continue;
+        for (int row = 0; row < m_table->rowCount(); ++row) {
+            if (m_table->item(row, ColName) &&
+                m_table->item(row, ColName)->text().trimmed().compare(name, Qt::CaseInsensitive) == 0) {
+                if (auto* parBox = qobject_cast<QComboBox*>(m_table->cellWidget(row, ColParent))) {
+                    const int pi = parBox->findData(parent);
+                    parBox->setCurrentIndex(pi >= 0 ? pi : 0);
+                }
+                break;
+            }
+        }
+    }
+    m_loading = false;
+    collectAndEmit();
+    setStatus(tr("CSV 导入完成：新增 %1 条，更新 %2 条").arg(added).arg(updated), false);
 }
 
 void AlarmConfigDialog::setStatus(const QString& text, bool error)

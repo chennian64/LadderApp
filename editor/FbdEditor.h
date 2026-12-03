@@ -556,6 +556,8 @@ public:
     void setNodeErrors(const QStringList& elementIds);
     // F7 诊断双击定位：选中该节点并滚到视野中央（与 SFC 的 HighlightElement 同口径）
     void HighlightElement(const QString& elementId);
+    // 对侧 NWL GoToCommand：按名称/类型搜索并定位到画布节点
+    bool GoToElementInteractive(QWidget* parent = nullptr);
     // F9 tri-state toggle (none -> breakpoint -> disabled -> none) on the selected nodes.
     // var/const are pure sources: they emit no op, so a breakpoint on them would never stop (CODESYS
     // element breakpoints only exist on blocks and outputs), hence refused with the reason in why.

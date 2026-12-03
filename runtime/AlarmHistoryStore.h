@@ -24,7 +24,8 @@ std::string AlarmHistoryPath(const std::string& bootDir);
 // existing histories are read as-is. Storage object names are identifier-shaped
 // (ValidateAlarms enforces it), so they can go into a file name without escaping.
 std::string AlarmHistoryPathFor(const std::string& bootDir, const std::string& storage,
-                                const std::string& customPath = std::string());
+                                const std::string& customPath = std::string(),
+                                const std::string& subdirectory = std::string());
 
 struct AlarmHistoryLoad {
     std::vector<AlarmEvent> events;  // 有效记录，旧 -> 新，最多 kMaxEvents 条

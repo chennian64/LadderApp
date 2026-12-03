@@ -2348,7 +2348,230 @@ bool SfcScene::MakeInitialStep(SfcStepItem* step)
     if (m_locked || step == nullptr || step->isInitial()) return false;
     for (SfcStepItem* s : m_steps)
         if (s != step) s->setInitial(false);
+    step->setFinal(false);
     step->setInitial(true);
+    emit chartChanged();
+    return true;
+}
+
+bool SfcScene::ToggleFinalStep(SfcStepItem* step)
+{
+    if (m_locked || step == nullptr || step->isInitial()) return false;
+    step->setFinal(!step->isFinal());
+    emit chartChanged();
+    return true;
+}
+
+bool SfcScene::EditStepEdgeAction(SfcStepItem* step, bool isExit)
+{
+    if (m_locked || step == nullptr) return false;
+    QStringList items;
+    items << QString();
+    for (const auto& a : m_actions) items << QString::fromStdString(a.name);
+    const QString cur = isExit ? step->exitAction() : step->entryAction();
+    int curIdx = items.indexOf(cur);
+    if (curIdx < 0 && !cur.isEmpty()) {
+        items << cur;
+        curIdx = items.size() - 1;
+    }
+    bool ok = false;
+    const QString picked = QInputDialog::getItem(
+        DialogParent(this),
+        isExit ? tr("设置出口动作 (X) — %1").arg(step->stepName())
+               : tr("设置入口动作 (E) — %1").arg(step->stepName()),
+        tr("选择已有动作或输入新动作名（留空清除）："),
+        items, std::max(0, curIdx), true, &ok).trimmed();
+    if (!ok) return false;
+    if (picked == cur) return false;
+    if (!picked.isEmpty()) {
+        bool exists = false;
+        for (const auto& a : m_actions) {
+            if (QString::fromStdString(a.name).compare(picked, Qt::CaseInsensitive) == 0) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            SfcAction na;
+            na.name = picked.toStdString();
+            na.language = "ST";
+            m_actions.push_back(std::move(na));
+        }
+    }
+    step->setEdgeActions(isExit ? step->entryAction() : picked,
+                         isExit ? picked : step->exitAction());
+    emit chartChanged();
+    return true;
+}
+
+bool SfcScene::AddActionAssocQuick(SfcStepItem* step)
+{
+    if (m_locked || step == nullptr) return false;
+    QDialog dlg(DialogParent(this));
+    dlg.setWindowTitle(tr("关联动作 — %1").arg(step->stepName()));
+    auto* form = new QFormLayout(&dlg);
+    auto* qualBox = new QComboBox(&dlg);
+    for (const auto& q : ladderapp::SfcSupportedQualifiers())
+        qualBox->addItem(QString::fromStdString(q));
+    auto* actBox = new QComboBox(&dlg);
+    actBox->setEditable(true);
+    for (const auto& a : m_actions) actBox->addItem(QString::fromStdString(a.name));
+    auto* timeEdit = new QLineEdit(&dlg);
+    timeEdit->setPlaceholderText(tr("如 T#500ms（仅定时限定符 L/D/SD/DS/SL）"));
+    auto syncTime = [qualBox, timeEdit] {
+        const bool timed = ladderapp::SfcIsTimedQualifier(qualBox->currentText().toStdString());
+        timeEdit->setEnabled(timed);
+    };
+    QObject::connect(qualBox, &QComboBox::currentTextChanged, &dlg, [syncTime](const QString&) { syncTime(); });
+    syncTime();
+
+    form->addRow(tr("限定符："), qualBox);
+    form->addRow(tr("动作名："), actBox);
+    form->addRow(tr("时间："), timeEdit);
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(bb);
+    if (MDialog::Exec(&dlg) != QDialog::Accepted) return false;
+
+    const QString actName = actBox->currentText().trimmed();
+    if (actName.isEmpty()) return false;
+    bool exists = false;
+    for (const auto& a : m_actions) {
+        if (QString::fromStdString(a.name).compare(actName, Qt::CaseInsensitive) == 0) {
+            exists = true;
+            break;
+        }
+    }
+    if (!exists) {
+        SfcAction na;
+        na.name = actName.toStdString();
+        na.language = "ST";
+        m_actions.push_back(std::move(na));
+    }
+    SfcActionAssoc assoc;
+    assoc.action = actName.toStdString();
+    assoc.qualifier = qualBox->currentText().toStdString();
+    if (ladderapp::SfcIsTimedQualifier(assoc.qualifier))
+        assoc.time = timeEdit->text().trimmed().toStdString();
+    auto list = step->actions();
+    list.push_back(std::move(assoc));
+    step->setActions(list);
+    updateLinks();
+    emit chartChanged();
+    return true;
+}
+
+bool SfcScene::EditStepSubchart(SfcStepItem* step)
+{
+    if (m_locked || step == nullptr) return false;
+    QDialog subDlg(DialogParent(this));
+    subDlg.setWindowTitle(tr("编辑子图（宏步 %1）").arg(step->stepName()));
+    subDlg.resize(960, 640);
+    auto* sl = new QVBoxLayout(&subDlg);
+    sl->setContentsMargins(0, 0, 0, 0);
+    auto* subEd = new SfcEditor(&subDlg, true);
+    sl->addWidget(subEd, 1);
+    {
+        QStringList anc = m_ancestorSteps;
+        for (SfcStepItem* s : m_steps) anc << s->stepName();
+        subEd->SetAncestorStepNames(anc);
+    }
+    auto* sbb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &subDlg);
+    sl->addWidget(sbb);
+    QObject::connect(sbb, &QDialogButtonBox::accepted, &subDlg, &QDialog::accept);
+    QObject::connect(sbb, &QDialogButtonBox::rejected, &subDlg, &QDialog::reject);
+
+    ladderapp::SfcChart seed = step->subchart();
+    if (seed.steps.empty()) {
+        SfcStep initSt;
+        initSt.id = "s0";
+        initSt.name = "Step0";
+        initSt.initial = true;
+        initSt.x = 180;
+        initSt.y = 60;
+        seed.steps.push_back(std::move(initSt));
+    }
+    seed.actions = m_actions;
+    subEd->LoadFrom(seed);
+    subEd->SetBodyScanner(m_bodyScan);
+    subEd->SetNameGate(m_nameGate);
+    {
+        QStringList ul;
+        for (const auto& n : m_undeclared) ul << n;
+        subEd->SetUndeclaredNames(ul);
+    }
+    if (MDialog::Exec(&subDlg) != QDialog::Accepted) return false;
+    ladderapp::SfcChart got = subEd->Chart();
+    for (const auto& a : got.actions) {
+        bool defined = false;
+        for (const auto& r : m_actions) {
+            if (QString::fromStdString(r.name).compare(QString::fromStdString(a.name),
+                                                       Qt::CaseInsensitive) == 0) {
+                defined = true;
+                break;
+            }
+        }
+        if (!defined) m_actions.push_back(a);
+    }
+    got.actions.clear();
+    step->setSubchart(got);
+    updateLinks();
+    emit chartChanged();
+    return true;
+}
+
+bool SfcScene::InsertMacroBelow(SfcStepItem* above)
+{
+    if (m_locked) return false;
+    // 先在草稿子图上弹窗编辑：用户取消时画布无任何副作用
+    ladderapp::SfcChart seed;
+    SfcStep initSt;
+    initSt.id = "s0";
+    initSt.name = "Step0";
+    initSt.initial = true;
+    initSt.x = 180;
+    initSt.y = 60;
+    seed.steps.push_back(std::move(initSt));
+    seed.actions = m_actions;
+
+    QDialog subDlg(views().isEmpty() ? nullptr : views().first());
+    subDlg.setWindowTitle(tr("新建宏步子图"));
+    subDlg.resize(860, 560);
+    auto* lay = new QVBoxLayout(&subDlg);
+    auto* subEd = new SfcEditor(&subDlg);
+    subEd->LoadFrom(seed);
+    subEd->SetBodyScanner(m_bodyScan);
+    subEd->SetNameGate(m_nameGate);
+    {
+        QStringList ul;
+        for (const auto& n : m_undeclared) ul << n;
+        subEd->SetUndeclaredNames(ul);
+    }
+    lay->addWidget(subEd, 1);
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &subDlg);
+    connect(btns, &QDialogButtonBox::accepted, &subDlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &subDlg, &QDialog::reject);
+    lay->addWidget(btns);
+    if (MDialog::Exec(&subDlg) != QDialog::Accepted) return false;
+
+    SfcStepItem* ns = AddStepBelow(above);
+    if (ns == nullptr) return false;
+    ladderapp::SfcChart got = subEd->Chart();
+    for (const auto& a : got.actions) {
+        bool defined = false;
+        for (const auto& r : m_actions) {
+            if (QString::fromStdString(r.name).compare(QString::fromStdString(a.name),
+                                                       Qt::CaseInsensitive) == 0) {
+                defined = true;
+                break;
+            }
+        }
+        if (!defined) m_actions.push_back(a);
+    }
+    got.actions.clear();
+    ns->setSubchart(got);
+    updateLinks();
     emit chartChanged();
     return true;
 }
@@ -3152,12 +3375,32 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     // 得完（先给新的勾上、再旧的取消）。这条一步到位，并且天然带 Contains 护栏的语义
     // （置一个必清其余，图里永远不会被点成 0 个初始步）。
     QAction* initAct = nullptr;
-    if (hitStep != nullptr && !hitStep->isInitial()) {
+    QAction* finalAct = nullptr;
+    QAction* entryAct = nullptr;
+    QAction* exitAct = nullptr;
+    QAction* addAssocAct = nullptr;
+    QAction* insMacroAct = nullptr;
+    QAction* zoomMacroAct = nullptr;
+    if (hitStep != nullptr) {
         if (aboveAct != nullptr || branchLAct != nullptr) menu.addSeparator();
-        initAct = menu.addAction(tr("设为初始步"));
-        initAct->setEnabled(!m_locked);
-        if (m_locked)
-            initAct->setToolTip(tr("在线/调试态图是只读的"));
+        if (!hitStep->isInitial()) {
+            initAct = menu.addAction(tr("设为初始步"));
+            initAct->setEnabled(!m_locked);
+            if (m_locked)
+                initAct->setToolTip(tr("在线/调试态图是只读的"));
+            finalAct = menu.addAction(hitStep->isFinal() ? tr("取消终止步") : tr("设为终止步"));
+            finalAct->setEnabled(!m_locked);
+        }
+        entryAct = menu.addAction(tr("设置入口动作 (E)…"));
+        exitAct = menu.addAction(tr("设置出口动作 (X)…"));
+        addAssocAct = menu.addAction(tr("快速关联动作…"));
+        insMacroAct = menu.addAction(tr("在下方插入宏步…"));
+        if (!m_locked && hitStep->isMacro()) {
+            zoomMacroAct = menu.addAction(tr("进入宏步子图（Zoom Into Macro）…"));
+        }
+        for (QAction* a : {entryAct, exitAct, addAssocAct, insMacroAct}) {
+            if (a != nullptr) a->setEnabled(!m_locked);
+        }
     }
     // ---- 在线"置步 / 复位步"（CODESYS 的 activate step）----
     // 只在在线/调试态（m_locked）出现 —— 恰恰只有登录之后才谈得上置步（与 FBD 画布的
@@ -3188,6 +3431,8 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     QAction* copyAct = menu.addAction(tr("复制"));
     QAction* cutAct = menu.addAction(tr("剪切"));
     QAction* pasteAct = menu.addAction(tr("粘贴到此处"));
+    QAction* pasteAfterAct = (hitStep != nullptr || hitTrans != nullptr)
+        ? menu.addAction(tr("在后粘贴")) : nullptr;
     menu.addSeparator();
     QAction* delAct = menu.addAction(tr("删除（Del）"));
     QAction* selAllAct = menu.addAction(tr("全选"));
@@ -3197,6 +3442,7 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     // monitor/debug); copy stays live like in the edit menu.
     cutAct->setEnabled(hasSel && !m_locked);
     pasteAct->setEnabled(!m_locked);   // empty buffer silently no-ops
+    if (pasteAfterAct != nullptr) pasteAfterAct->setEnabled(!m_locked);
     delAct->setEnabled(hasSel && !m_locked);
     QAction* chosen = menu.exec(event->screenPos());
     if (chosen == nullptr) return;
@@ -3207,12 +3453,36 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     }
     else if (chosen == cutAct) emit cutRequested();
     else if (chosen == pasteAct) emit pasteRequested(event->scenePos());
+    else if (pasteAfterAct != nullptr && chosen == pasteAfterAct) {
+        QPointF base = event->scenePos();
+        if (hitStep != nullptr) base = QPointF(hitStep->pos().x(), hitStep->pos().y() + hitStep->ItemHeight() + 70.0);
+        else if (hitTrans != nullptr) base = QPointF(hitTrans->pos().x(), hitTrans->pos().y() + 70.0);
+        emit pasteRequested(base);
+    }
     else if (chosen == delAct) DeleteSelected();
     else if (aboveAct != nullptr && chosen == aboveAct) {
         if (hitStep) AddStepAbove(hitStep.data());
     }
     else if (initAct != nullptr && chosen == initAct) {
         if (hitStep) MakeInitialStep(hitStep.data());
+    }
+    else if (finalAct != nullptr && chosen == finalAct) {
+        if (hitStep) ToggleFinalStep(hitStep.data());
+    }
+    else if (entryAct != nullptr && chosen == entryAct) {
+        if (hitStep) EditStepEdgeAction(hitStep.data(), false);
+    }
+    else if (exitAct != nullptr && chosen == exitAct) {
+        if (hitStep) EditStepEdgeAction(hitStep.data(), true);
+    }
+    else if (addAssocAct != nullptr && chosen == addAssocAct) {
+        if (hitStep) AddActionAssocQuick(hitStep.data());
+    }
+    else if (insMacroAct != nullptr && chosen == insMacroAct) {
+        if (hitStep) InsertMacroBelow(hitStep.data());
+    }
+    else if (zoomMacroAct != nullptr && chosen == zoomMacroAct) {
+        if (hitStep) EditStepSubchart(hitStep.data());
     }
     else if (branchLAct != nullptr && chosen == branchLAct) {
         if (hitTrans) AddBranchLeg(hitTrans.data(), false);
@@ -3953,7 +4223,7 @@ void SfcScene::EditStepDialog(SfcStepItem* item)
             if (s != item) s->setInitial(false);
     }
     item->setInitial(initCheck->isChecked());
-    item->setFinal(finCheck->isChecked());
+    item->setFinal(finCheck->isChecked() && !initCheck->isChecked());
     item->setActions(acts);
     item->setTimeout(timeoutEdit->text().trimmed(), tflagEdit->text().trimmed());
     item->setMinTime(minTimeEdit->text().trimmed());

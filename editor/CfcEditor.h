@@ -320,8 +320,21 @@ public:
     // SetExecutionOrderCommand 是手动钉第 N 位；整图那条 = OrderByTopology 已有）
     bool OrderTopologySelection();          // 只挪选中的元件，未选中的一格不动
     bool SetPinnedOrder(long id, int ordinal);
+    bool StepExecutionOrder(long id, int delta);   // 执行次序上移(-1)/下移(+1)
     int OrdinalOf(long id) const;           // 当前发射名次（-1 = 不产出语句）
     int EmitterCount() const;
+
+    // ---- 对侧 CFC 画布对齐命令（SelectConnected / ConnectSelected / ResetPins / RerouteAll / Wire<->Mark）----
+    int SelectConnectedElements(const QVector<long>& seedIds);
+    int ConnectSelectedElements();
+    int ResetPins(long elementId);
+    int RerouteAllConnections();
+    bool ConvertWireToMarks(long connectionId, QString* markNameOut = nullptr);
+    bool ConvertMarksToWire(long markElementId);
+
+    // 网格吸附开关（缺省开启）
+    bool SnapToGrid() const { return m_snapToGrid; }
+    void SetSnapToGrid(bool on) { m_snapToGrid = on; }
 
     // ---- 自动连线（拖动落点贴合，对侧"拖动时贴合引脚自动连"）----
     // 对刚移动过的元件，把它的空闲输入脚与附近空闲输出脚对接（两个方向都试），
@@ -334,6 +347,7 @@ public:
     void SetAutoConnectEnabled(bool on) { m_autoConnect = on; }
     // 拖动落点自动连线的记账：itemChange 报"动过谁"，松手时 TakeMovedIds 取走。
     void BeginMoveTracking();
+    bool MoveTracking() const { return m_trackMoves; }
     void NoteElementMoved(long elementId);
     QVector<long> TakeMovedIds();
     void FinishMoveDrag();                         // 松手后补齐合并的 RefreshJoints + graphChanged
@@ -348,6 +362,9 @@ public:
     void SetWireColorEnabled(bool on);
     bool WireColorEnabled() const { return m_wireColor; }
     int WireColorSlot(long connectionId) const;   // 0 = 默认（不着色）
+    QColor ResolveWireSlotColor(int slot) const;
+    void SetCustomWireColors(const std::map<int, QColor>& colors);
+    std::map<int, QColor> CustomWireColors() const { return m_customWireColors; }
 
     // ---- 影子图元（P9 合并 diff；纯显示通道，不进模型）----
     void SetShadows(std::vector<ladderapp::CfcShadow> shadows);
@@ -426,6 +443,8 @@ private:
     std::vector<ladderapp::CfcShadow> m_shadows;   // 合并 diff 的影子图元（不落模型）
     std::map<std::string, std::string> m_typeMap;  // 操作数名(小写) -> 类型文本（连线着色用）
     bool m_wireColor = false;                      // 连线按类型着色开关（缺省关＝渲染不变）
+    std::map<int, QColor> m_customWireColors;      // 用户自定义的连线类型配色表
+    bool m_snapToGrid = true;                      // 网格吸附开关（缺省开）
     std::set<long> m_moved;                        // 拖动期间动过的元件（自动连线用）
     bool m_trackMoves = false;                     // 只在鼠标按下到松手之间记账
     bool m_dragDeferredFlush = false;              // 拖动期间延迟 RefreshJoints / graphChanged
@@ -520,6 +539,8 @@ public:
     void OrderByDataFlow();                     // 按数据流整理（网络连续化 + 页归位）
     void OrderByTopology();                     // 整图按拓扑整理
     void PinExecutionOrderInteractive();        // 钉到第 N 位（写 executionOrder）
+    void StepExecutionOrderInteractive(int delta); // 执行次序上移(-1)/下移(+1)
+    void EditLineColorsInteractive();           // 用户自定义连线类型配色对话框
     bool EditPageSizeInteractive(long pageId = -1); // 编辑工作表 / 页幅面
 
     // ---- 输入助手与插入功能块/函数（宿主注入，保持 CfcEditor 与 ladder 零耦合）----

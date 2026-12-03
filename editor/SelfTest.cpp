@@ -6,6 +6,7 @@
 #include "GitControlDialog.h"
 #include "DebugFlowPanel.h"
 #include "EdgeMonitorPanel.h"
+#include "IlEditor.h"
 #include "SfcFlagPanel.h"
 
 #include <QAbstractItemView>
@@ -8716,6 +8717,91 @@ int RunSelfTest(const QString& samplePath)
         }
         if (failures == before)
             std::fprintf(stderr, "selftest: 批DI 跨工程变量重命名重构（报警/可视化动态绑定） OK\n");
+    }
+
+    // 批DJ：IL 编辑器 CODESYS NWL 命令（插入行/删行/注释切换/取反切换/标签跳转/只读拦截）
+    {
+        const int before = failures;
+        IlEditor il;
+        il.setPlainText(QStringLiteral("Start: LD A\n  AND B\n  ST Q"));
+
+        // 1. GoToLabel (不区分大小写，带或不带冒号)
+        if (!il.GoToLabel(QStringLiteral("start")) || il.textCursor().blockNumber() != 0)
+            fail("批DJ: GoToLabel 未定位到 Start 标签行");
+        if (il.GoToLabel(QStringLiteral("NoSuchLabel")))
+            fail("批DJ: 不存在的标签不应返回 true");
+
+        // 2. ToggleNegationOnCurrentLine: Start: LD A -> Start: LDN A -> Start: LD A
+        if (!il.ToggleNegationOnCurrentLine() ||
+            il.document()->findBlockByNumber(0).text() != QStringLiteral("Start: LDN A"))
+            fail("批DJ: ToggleNegationOnCurrentLine 未将 LD 切为 LDN");
+        if (!il.ToggleNegationOnCurrentLine() ||
+            il.document()->findBlockByNumber(0).text() != QStringLiteral("Start: LD A"))
+            fail("批DJ: ToggleNegationOnCurrentLine 未将 LDN 切回 LD");
+
+        // 2b. 无条件跳转/调用/返回拒绝取反，条件形式 JMPC <-> JMPCN 可逆切换
+        {
+            IlEditor ilJmp;
+            ilJmp.setPlainText(QStringLiteral("JMP Start\nJMPC Start\nCAL MyFb\nRET"));
+            if (ilJmp.ToggleNegationOnCurrentLine() ||
+                ilJmp.document()->findBlockByNumber(0).text() != QStringLiteral("JMP Start"))
+                fail("批DJ: 无条件 JMP 不应被 ToggleNegationOnCurrentLine 修改");
+            ilJmp.GotoLine(2);
+            if (!ilJmp.ToggleNegationOnCurrentLine() ||
+                ilJmp.document()->findBlockByNumber(1).text() != QStringLiteral("JMPCN Start"))
+                fail("批DJ: JMPC 未切换为 JMPCN");
+            if (!ilJmp.ToggleNegationOnCurrentLine() ||
+                ilJmp.document()->findBlockByNumber(1).text() != QStringLiteral("JMPC Start"))
+                fail("批DJ: JMPCN 未切回 JMPC");
+            ilJmp.GotoLine(3);
+            if (ilJmp.ToggleNegationOnCurrentLine())
+                fail("批DJ: 无条件 CAL 不应被 ToggleNegationOnCurrentLine 修改");
+            ilJmp.GotoLine(4);
+            if (ilJmp.ToggleNegationOnCurrentLine())
+                fail("批DJ: 无条件 RET 不应被 ToggleNegationOnCurrentLine 修改");
+        }
+
+        // 3. ToggleLineComment: 第 2 行加 (* ... *) 再取消，且不误剥多个独立注释
+        il.GotoLine(2);
+        il.ToggleLineComment();
+        if (il.document()->findBlockByNumber(1).text() != QStringLiteral("  (* AND B *)"))
+            fail("批DJ: ToggleLineComment 注释格式异常");
+        il.ToggleLineComment();
+        if (il.document()->findBlockByNumber(1).text() != QStringLiteral("  AND B"))
+            fail("批DJ: ToggleLineComment 取消注释异常");
+        {
+            IlEditor ilMulti;
+            ilMulti.setPlainText(QStringLiteral("(* a *) (* b *)"));
+            ilMulti.ToggleLineComment();
+            if (ilMulti.document()->findBlockByNumber(0).text() !=
+                QStringLiteral("(* (* a *) (* b *) *)"))
+                fail("批DJ: ToggleLineComment 误将双注释行当作整行注释剥壳");
+        }
+
+        // 4. InsertLineAfter / InsertLineBefore / DeleteCurrentLine / InsertInstructionTemplate
+        il.GotoLine(2);
+        il.InsertLineAfter();
+        if (il.blockCount() != 4 || il.textCursor().blockNumber() != 2)
+            fail("批DJ: InsertLineAfter 行数或光标位置异常");
+        il.InsertInstructionTemplate(QStringLiteral("OR"));
+        if (il.document()->findBlockByNumber(2).text() != QStringLiteral("  OR "))
+            fail("批DJ: InsertInstructionTemplate 插入模板异常");
+        il.DeleteCurrentLine();
+        if (il.blockCount() != 3)
+            fail("批DJ: DeleteCurrentLine 未删除当前行");
+
+        // 5. 只读模式下禁止修改
+        const QString snap = il.toPlainText();
+        il.setReadOnly(true);
+        il.ToggleLineComment();
+        il.ToggleNegationOnCurrentLine();
+        il.InsertLineAfter();
+        il.DeleteCurrentLine();
+        if (il.toPlainText() != snap)
+            fail("批DJ: 只读模式下 IL 编辑命令发生了文本改动");
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DJ IL 编辑器 CODESYS NWL 命令 OK\n");
     }
 
     if (failures == 0) {

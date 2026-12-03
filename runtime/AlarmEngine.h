@@ -255,6 +255,7 @@ private:
         bool holdsLast = false;       // 上一次求值时条件是否成立
         bool activeShown = false;     // 上一次对外是否显示为"活动"（决定 cleared 边沿）
         bool rearmBlocked = false;    // 确认时条件仍成立：等原因消失一次才允许再触发
+        bool explicitHeld = false;    // RaiseEvent 显式触发且需先确认：在确认前保持激活
         bool hasPrev = false;         // previous readable sample exists (Change / Event)
         double prevValue = 0.0;       // previous readable sample value
         // Configure 期预解析缓存（避免每 1ms 扫描周期在锁内重复 TrimName / 字符串比较 / 误入表达式解析）
@@ -291,6 +292,8 @@ private:
     std::vector<Slot> slots_;
     bool anyDeact_ = false;                   // 是否存在任意行级或组级抑制表达式（快速跳过 suppressCache）
     std::deque<AlarmEvent> events_;
+    std::map<std::string, std::size_t> eventCountByStorage_;  // O(1) 每存储对象条数统计
+    std::map<std::string, bool> storageFull_;                 // stopWhenFull 已满锁存（不受全局硬顶驱逐影响）
     std::deque<AlarmEvent> pending_;        // 尚未落盘的记录（TakePendingEvents 取走）
     std::size_t capacity_ = kMaxEvents;     // 生效保留上限（Configure 按报警存储算）
     std::uint64_t nextEventSeq_ = 1;

@@ -1039,8 +1039,11 @@ struct AlarmStorageConfig {
     unsigned long long count = 500;     // limit = count：保留最近 N 条（>=1）
     unsigned long long sizeKb = 512;    // limit = size：文件预算（>=224 KB）
     std::string path;                   // 可选自定义存储目录（空 = 默认 boot 目录）
+    std::string subdirectory;           // 可选子目录（对侧 DatabaseFileAlarmStorage.Subdirectory）
+    bool stopWhenFull = false;          // 满容量时停止写入新历史记录（而非环形覆盖最旧记录）
     bool IsDefault() const { return limit == AlarmStorageLimit::Count && count == 500 &&
-                                   sizeKb == 512 && path.empty(); }
+                                   sizeKb == 512 && path.empty() && subdirectory.empty() &&
+                                   !stopWhenFull; }
 };
 const char* AlarmStorageLimitName(AlarmStorageLimit l);           // "none"/"count"/"size"
 bool AlarmStorageLimitFromName(const std::string& s, AlarmStorageLimit& out);

@@ -143,19 +143,35 @@ std::string AlarmHistoryPath(const std::string& bootDir)
 }
 
 std::string AlarmHistoryPathFor(const std::string& bootDir, const std::string& storage,
-                                const std::string& customPath)
+                                const std::string& customPath,
+                                const std::string& subdirectory)
 {
     const std::filesystem::path baseDir = bootDir.empty() ? BootProject::DefaultDir() : bootDir;
     const std::string fileName = storage.empty()
                                      ? std::string(kFileName)
                                      : ("alarm_history_" + storage + ".jsonl");
+    auto isSafeSubdir = [](const std::string& sub) -> bool {
+        if (sub.empty()) return false;
+        if (sub.find('\0') != std::string::npos || sub.find(':') != std::string::npos) return false;
+        if (sub[0] == '/' || sub[0] == '\\') return false;
+        const std::filesystem::path sp(sub);
+        if (sp.is_absolute() || sp.has_root_name() || sp.has_root_directory()) return false;
+        for (const auto& part : sp) {
+            if (part == "..") return false;
+        }
+        return true;
+    };
+    const bool useSubdir = isSafeSubdir(subdirectory);
     if (!customPath.empty()) {
         std::filesystem::path cp(customPath);
         if (cp.is_relative()) cp = baseDir / cp;
         if (cp.extension() == ".jsonl") return cp.string();
+        if (useSubdir) cp /= subdirectory;
         return (cp / fileName).string();
     }
-    return (baseDir / fileName).string();
+    std::filesystem::path dir = baseDir;
+    if (useSubdir) dir /= subdirectory;
+    return (dir / fileName).string();
 }
 
 bool AppendAlarmHistoryFile(const std::string& path, const std::vector<AlarmEvent>& events,

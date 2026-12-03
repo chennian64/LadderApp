@@ -193,6 +193,8 @@ void AlarmEngine::Configure(const AlarmConfig& cfg)
         }
     }
     events_.clear();
+    eventCountByStorage_.clear();
+    storageFull_.clear();
     pending_.clear();
     nextEventSeq_ = 1;
 }
@@ -256,7 +258,6 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
                             bool isConfirm)
 {
     AlarmEvent e;
-    e.seq = nextEventSeq_++;
     e.uptimeMs = uptimeMs;
     // Only events ask for the wall clock: taking it every scan would be pure
     // overhead on the hot path (and nothing would consume it).
@@ -285,14 +286,31 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
     e.latchTexts = latchTexts;
     e.ackUser = ackUser;
     e.ackComment = ackComment;
-    events_.push_back(e);
-    // 每个存储对象各自保留：只丢这一档最旧的记录。若按全局 FIFO 丢，引用小容量
-    // 存储的组会把别的组的记录挤掉 —— 那等于容量配置没落地。
+    bool stopWhenFull = false;
     {
-        const std::size_t cap = CapOfLocked(e.storage);
-        std::size_t same = 0;
-        for (const auto& ev : events_)
-            if (ev.storage == e.storage) ++same;
+        const auto cfgIt = storageCfgs_.find(e.storage);
+        if (cfgIt != storageCfgs_.end()) {
+            stopWhenFull = cfgIt->second.stopWhenFull;
+        } else {
+            const auto defIt = storageCfgs_.find(std::string());
+            if (defIt != storageCfgs_.end()) stopWhenFull = defIt->second.stopWhenFull;
+        }
+    }
+    const std::size_t cap = CapOfLocked(e.storage);
+    std::size_t& same = eventCountByStorage_[e.storage];
+    bool recorded = true;
+    if (stopWhenFull && (storageFull_[e.storage] || same >= cap)) {
+        // 满容量停止写入：不消耗 seq（避免历史序号空洞），保留已有历史不被覆盖，
+        // 仅继续执行报警类的通知动作。
+        storageFull_[e.storage] = true;
+        recorded = false;
+    } else {
+        e.seq = nextEventSeq_++;
+        events_.push_back(e);
+        ++same;
+        if (stopWhenFull && same >= cap) storageFull_[e.storage] = true;
+        // 每个存储对象各自保留：只丢这一档最旧的记录。若按全局 FIFO 丢，引用小容量
+        // 存储的组会把别的组的记录挤掉 —— 那等于容量配置没落地。
         for (auto it = events_.begin(); it != events_.end() && same > cap;) {
             if (it->storage == e.storage) {
                 it = events_.erase(it);
@@ -301,14 +319,18 @@ void AlarmEngine::PushEvent(long long uptimeMs, const Clock& clock, const AlarmD
                 ++it;
             }
         }
+        // 内存总量的硬顶（多个存储对象相加不能无界；每对象的档位仍各自生效）
+        while (events_.size() > kAlarmStorageHardCap) {
+            auto& frontCnt = eventCountByStorage_[events_.front().storage];
+            if (frontCnt > 0) --frontCnt;
+            events_.pop_front();
+        }
     }
-    // 内存总量的硬顶（多个存储对象相加不能无界；每对象的档位仍各自生效）
-    while (events_.size() > kAlarmStorageHardCap) events_.pop_front();
     // 归档由类决定（对侧 Archiving 就是"这条报警进不进报警存储"）。不归档的仍在
     // 查询环形里，界面上看得到 —— 只是不进那个要跨重启活下来的文件。
     // 落盘队列同样封顶：调用方若长时间不取（单测直接驱动引擎、或落盘一直失败），
     // 队列不能无界增长。
-    if (cls.archiving) {
+    if (recorded && cls.archiving) {
         pending_.push_back(events_.back());
         while (pending_.size() > capacity_) pending_.pop_front();
     }
@@ -546,7 +568,7 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
             const bool holdMinPending =
                 wasActive && def.minPendingTimeMs > 0 &&
                 (uptimeMs - st.activeSinceMs) < def.minPendingTimeMs;
-            const bool effCond = cond || holdMinPending;
+            const bool effCond = cond || holdMinPending || slot.explicitHeld;
             bool closed = false;
             Advance(seq, slot.consumed, effCond, closed, st.unacked, st.active);
             st.pending = false;
@@ -554,6 +576,7 @@ void AlarmEngine::Evaluate(long long uptimeMs, const Reader& read, const Clock& 
         const auto eventLatchTexts = st.latchTexts;
             if (closed) {
                 slot.open = false;
+                slot.explicitHeld = false;
                 slot.rearmBlocked = cond;
                 st.latchValues.clear();
             st.latchTexts.clear();
@@ -649,6 +672,11 @@ int AlarmEngine::Acknowledge(const std::vector<std::string>& names, bool all,
             return;
         }
         slot.consumed |= (1u << head);
+        if (slot.explicitHeld) {
+            // 显式事件报警在确认后释放保持态，使其按状态序列收口或进入 cleared
+            slot.explicitHeld = false;
+            slot.holdsLast = false;
+        }
         ++acked;
         st.ackedSinceMs = uptimeMs;
         st.ackUser = ackUser;
@@ -748,10 +776,12 @@ bool AlarmEngine::RaiseEvent(const std::string& alarmName, long long uptimeMs,
             }
         }
         const auto& seq = RequiredEvents(cls.ack);
+        const bool holdUntilAck = !seq.empty() && seq[0] == Event::Ack;
+        slot.explicitHeld = holdUntilAck;
         bool openClosed = false;
         Advance(seq, slot.consumed, true, openClosed, st.unacked, st.active);
         slot.activeShown = st.active;
-        slot.holdsLast = false;   // Event pulse: next scan evaluates false unless re-raised
+        slot.holdsLast = holdUntilAck;
         st.cls = cls;
         PushEvent(uptimeMs, clock, def, cls, groupOf_[i], "raised", 1.0,
                   st.latchValues, st.latchTexts, notifier, suppressor);
@@ -792,6 +822,12 @@ void AlarmEngine::RestoreHistory(std::vector<AlarmEvent> events)
         kept.erase(kept.begin(), kept.end() - static_cast<std::ptrdiff_t>(kAlarmStorageHardCap));
     events_.assign(std::make_move_iterator(kept.begin()),
                    std::make_move_iterator(kept.end()));
+    eventCountByStorage_.clear();
+    storageFull_.clear();
+    for (const auto& ev : events_) ++eventCountByStorage_[ev.storage];
+    for (const auto& [stName, cnt] : eventCountByStorage_) {
+        if (cnt >= CapOfLocked(stName)) storageFull_[stName] = true;
+    }
     pending_.clear();   // 从文件读回来的记录不该被当成"新事件"再写一遍
     std::uint64_t maxSeq = 0;
     for (const auto& e : events_) maxSeq = std::max(maxSeq, e.seq);
@@ -802,6 +838,8 @@ void AlarmEngine::ClearHistory()
 {
     std::lock_guard<std::mutex> lk(mtx_);
     events_.clear();
+    eventCountByStorage_.clear();
+    storageFull_.clear();
     pending_.clear();
     nextEventSeq_ = 1;
 }

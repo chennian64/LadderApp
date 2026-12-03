@@ -394,8 +394,8 @@ bool DeviceManager::requireOk(const QString& what, const QJsonObject& reply)
         proto::ErrName(reply.value(QStringLiteral("code")).toInt()));
     const QString msg = tr("%1 失败\n原因：%2（%3）")
                             .arg(what, reply.value(QStringLiteral("message")).toString(), code);
-    // 防重入：若已有模态警告框打开（如连续超时/断线回调），不叠弹第二个模态框
-    if (m_errorDialogOpen) {
+    // 防重入或显式断开期：不弹出阻塞模态框（避免关闭/销毁宿主窗口时卡死消息泵）
+    if (m_errorDialogOpen || m_disconnecting) {
         if (m_connState != nullptr)
             m_connState->setText(tr("%1 失败：%2").arg(what, code));
         return false;
@@ -475,14 +475,22 @@ void DeviceManager::resetPollBusyFlags()
     m_alarmsBusy = false;
 }
 
+void DeviceManager::Disconnect()
+{
+    doDisconnect();
+}
+
 void DeviceManager::doDisconnect()
 {
+    if (m_disconnecting) return;
+    m_disconnecting = true;
     if (m_loginDialog != nullptr) {
         m_loginDialog->close();
         m_loginDialog = nullptr;
     }
     resetPollBusyFlags();
     m_client.Disconnect();
+    m_disconnecting = false;
 }
 
 void DeviceManager::onTransportError(const QString& msg)
@@ -4025,11 +4033,15 @@ QWidget* DeviceManager::buildAlarmsPage()
     m_alarmSummary->setObjectName(QStringLiteral("hintLabel"));
     bar->addWidget(m_alarmSummary, 1);
     auto* refreshBtn = new QPushButton(tr("刷新"), g);
+    auto* raiseBtn = new QPushButton(tr("触发事件"), g);
     auto* ackSelBtn = new QPushButton(tr("确认选中"), g);
     auto* ackAllBtn = new QPushButton(tr("全部确认"), g);
+    raiseBtn->setObjectName(QStringLiteral("alarmRaiseEvent"));
+    raiseBtn->setToolTip(tr("手动触发选中的事件型（Event）报警"));
     ackSelBtn->setObjectName(QStringLiteral("alarmAckSelected"));
     ackAllBtn->setObjectName(QStringLiteral("alarmAckAll"));
     bar->addWidget(refreshBtn);
+    bar->addWidget(raiseBtn);
     bar->addWidget(ackSelBtn);
     bar->addWidget(ackAllBtn);
     gl->addLayout(bar);
@@ -4065,6 +4077,7 @@ QWidget* DeviceManager::buildAlarmsPage()
     lay->addWidget(gh, 1);
 
     connect(refreshBtn, &QPushButton::clicked, this, [this] { refreshAlarms(); });
+    connect(raiseBtn, &QPushButton::clicked, this, [this] { raiseSelectedAlarmEvent(); });
     connect(ackSelBtn, &QPushButton::clicked, this, [this] { ackSelectedAlarms(); });
     connect(ackAllBtn, &QPushButton::clicked, this, [this] { ackAllAlarms(); });
     // 换过滤项就重取一次：设备侧一条真相，本地不做二次缓存（页面上本来就在轮询）。
@@ -4516,6 +4529,32 @@ void DeviceManager::ackAllAlarms()
                 : tr("%1 条因报警类权限未确认：%2")
                       .arg(denied.size())
                       .arg(denied.join(QStringLiteral(", ")));
+        refreshAlarms();
+    });
+}
+
+void DeviceManager::raiseSelectedAlarmEvent()
+{
+    if (!m_client.IsConnected()) return;
+    const auto rows = m_alarmTable->selectionModel() != nullptr
+                          ? m_alarmTable->selectionModel()->selectedRows()
+                          : QModelIndexList();
+    if (rows.isEmpty()) {
+        m_alarmSummary->setText(tr("请先选中一条事件型（Event）报警行"));
+        return;
+    }
+    QTableWidgetItem* it = m_alarmTable->item(rows.first().row(), 0);
+    const QString name = it != nullptr ? it->data(Qt::UserRole).toString() : QString();
+    if (name.isEmpty()) return;
+    QJsonObject body;
+    body[QStringLiteral("name")] = name;
+    req(S(proto::Service::RaiseAlarmEvent), body, [this, name](const QJsonObject& r) {
+        if (!r.value(QStringLiteral("ok")).toBool()) {
+            m_alarmSummary->setText(
+                tr("触发事件报警失败：%1").arg(r.value(QStringLiteral("message")).toString()));
+            return;
+        }
+        m_alarmSummary->setText(tr("已触发事件报警：%1").arg(name));
         refreshAlarms();
     });
 }

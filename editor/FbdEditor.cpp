@@ -2024,6 +2024,19 @@ void FbdScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         QAction* addInAct = nullptr;
         QAction* delInAct = nullptr;
         QAction* enAct = nullptr;
+        FbdEdgeItem* outInEdge = nullptr;
+        QAction* outNegAct = nullptr;
+        QAction* outSetAct = nullptr;
+        QAction* outResetAct = nullptr;
+        QAction* outNormAct = nullptr;
+        if (auto* outItem = qobject_cast<FbdOutItem*>(hit)) {
+            for (FbdEdgeItem* ei : m_edges) {
+                if (ei != nullptr && ei->edge().to == outItem->id().toStdString()) {
+                    outInEdge = ei;
+                    break;
+                }
+            }
+        }
         if (pouBlock != nullptr) {
             if (pouBlock->IsPouBlock()) {
                 srcAct = menu.addAction(AppIcons::Get(QStringLiteral("tb_window")),
@@ -2068,6 +2081,18 @@ void FbdScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
             menu.addSeparator();
         } else {
             propAct = menu.addAction(tr("属性…"));
+            if (outInEdge != nullptr) {
+                QMenu* outModMenu = menu.addMenu(tr("输出修饰（输入连线）"));
+                const QString curMod = QString::fromStdString(outInEdge->edge().mod).toUpper();
+                outNormAct = outModMenu->addAction(tr("普通赋值 (:=)"));
+                outNegAct = outModMenu->addAction(tr("取反 (N)"));
+                outSetAct = outModMenu->addAction(tr("置位 (S)"));
+                outResetAct = outModMenu->addAction(tr("复位 (R)"));
+                outNormAct->setCheckable(true); outNormAct->setChecked(curMod.isEmpty());
+                outNegAct->setCheckable(true);  outNegAct->setChecked(curMod == QLatin1String("N"));
+                outSetAct->setCheckable(true);  outSetAct->setChecked(curMod == QLatin1String("S"));
+                outResetAct->setCheckable(true); outResetAct->setChecked(curMod == QLatin1String("R"));
+            }
             menu.addSeparator();
         }
         QAction* cutAct = menu.addAction(AppIcons::Get(QStringLiteral("tb_cut")), tr("剪切"));
@@ -2099,6 +2124,15 @@ void FbdScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
                 RemoveBlockExtraInput(pouBlock);
             } else if (chosen == enAct && pouBlock != nullptr) {
                 ToggleBlockEn(pouBlock);
+            } else if (outInEdge != nullptr &&
+                       (chosen == outNormAct || chosen == outNegAct ||
+                        chosen == outSetAct || chosen == outResetAct)) {
+                const QString nextMod = (chosen == outNegAct)     ? QStringLiteral("N")
+                                        : (chosen == outSetAct)   ? QStringLiteral("S")
+                                        : (chosen == outResetAct) ? QStringLiteral("R")
+                                                                  : QString();
+                outInEdge->SetMod(nextMod);
+                emitChanged();
             } else if (chosen == cutAct) {
                 emit cutRequested();
             } else if (chosen == copyAct) {
@@ -2115,18 +2149,101 @@ void FbdScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         return;
     }
 
-    // ---- 空白处：全选 / 粘贴（粘贴落到鼠标位置）----
+    // ---- 空白处：快速插入 / 定位 / 参数更新 / 网格吸附 / 全选 / 粘贴 ----
     QMenu menu;
+    QMenu* insMenu = menu.addMenu(tr("插入"));
+    QHash<QAction*, QString> insMap;
+    auto addIns = [&](const QString& label, const QString& what) {
+        insMap.insert(insMenu->addAction(label), what);
+    };
+    addIns(tr("输入变量 (var)"), QStringLiteral("var"));
+    addIns(tr("常量 (const)"), QStringLiteral("const"));
+    addIns(tr("输出赋值 (out)"), QStringLiteral("out"));
+    insMenu->addSeparator();
+    addIns(tr("AND（与）"), QStringLiteral("AND"));
+    addIns(tr("OR（或）"), QStringLiteral("OR"));
+    addIns(tr("XOR（异或）"), QStringLiteral("XOR"));
+    addIns(tr("NOT（非）"), QStringLiteral("NOT"));
+    insMenu->addSeparator();
+    addIns(tr("ADD（加）"), QStringLiteral("ADD"));
+    addIns(tr("MUL（乘）"), QStringLiteral("MUL"));
+    addIns(tr("EQ（相等）"), QStringLiteral("EQ"));
+    addIns(tr("GT（大于）"), QStringLiteral("GT"));
+    insMenu->addSeparator();
+    addIns(tr("TON（接通延时定时器）"), QStringLiteral("TON"));
+    addIns(tr("SR（置位优先触发器）"), QStringLiteral("SR"));
+    menu.addSeparator();
+    QAction* gotoAct = menu.addAction(tr("定位到元素…"));
+    QAction* refreshAllAct = menu.addAction(tr("更新全部 POU 块参数"));
+    QAction* layoutAct = menu.addAction(tr("自动整理布局"));
+    QAction* snapAct = menu.addAction(tr("吸附网格"));
+    snapAct->setCheckable(true);
+    snapAct->setChecked(m_snap);
+    menu.addSeparator();
     QAction* pasteAct = menu.addAction(AppIcons::Get(QStringLiteral("tb_paste")), tr("粘贴"));
     QAction* selAllAct = menu.addAction(AppIcons::Get(QStringLiteral("tb_select_all")),
                                         tr("全选"));
     QAction* chosen = menu.exec(event->screenPos());
-    if (chosen == pasteAct)
+    if (insMap.contains(chosen))
+        InsertAt(sp, insMap.value(chosen), false);
+    else if (chosen == gotoAct)
+        GoToElementInteractive(views().isEmpty() ? nullptr : views().first());
+    else if (chosen == refreshAllAct)
+        RefreshPouBlockPinsAll();
+    else if (chosen == layoutAct)
+        AutoLayout();
+    else if (chosen == snapAct)
+        setSnap(snapAct->isChecked());
+    else if (chosen == pasteAct)
         emit pasteRequested(sp);
     else if (chosen == selAllAct)
         SelectAll();
     event->accept();
     QGraphicsScene::contextMenuEvent(event);
+}
+
+bool FbdScene::GoToElementInteractive(QWidget* parent)
+{
+    if (m_items.isEmpty()) return false;
+    QStringList labels;
+    QHash<QString, QString> labelToId;
+    for (FbdBaseItem* it : m_items) {
+        if (it == nullptr) continue;
+        QString desc;
+        if (auto* b = qobject_cast<FbdBlockItem*>(it)) {
+            desc = b->label().isEmpty()
+                       ? QStringLiteral("[块] %1  (%2)").arg(b->blockType(), it->id())
+                       : QStringLiteral("[块] %1 : %2  (%3)").arg(b->label(), b->blockType(), it->id());
+        } else if (auto* v = qobject_cast<FbdVarItem*>(it)) {
+            desc = QStringLiteral("[输入] %1  (%2)").arg(v->name(), it->id());
+        } else if (auto* o = qobject_cast<FbdOutItem*>(it)) {
+            desc = QStringLiteral("[输出] %1  (%2)").arg(o->name(), it->id());
+        } else if (auto* c = qobject_cast<FbdConstItem*>(it)) {
+            desc = QStringLiteral("[常量] %1  (%2)").arg(c->value()).arg(it->id());
+        } else {
+            desc = it->id();
+        }
+        labels << desc;
+        labelToId.insert(desc, it->id());
+    }
+    labels.sort(Qt::CaseInsensitive);
+    bool ok = false;
+    const QString picked = QInputDialog::getItem(
+        parent, tr("定位到元素（Go To）"), tr("选择或输入变量/块名："),
+        labels, 0, true, &ok).trimmed();
+    if (!ok || picked.isEmpty()) return false;
+    if (labelToId.contains(picked)) {
+        HighlightElement(labelToId.value(picked));
+        return true;
+    }
+    // Fallback: case-insensitive substring match
+    for (const QString& lbl : labels) {
+        if (lbl.contains(picked, Qt::CaseInsensitive)) {
+            HighlightElement(labelToId.value(lbl));
+            return true;
+        }
+    }
+    return false;
 }
 
 // "更新参数"：被调 POU 的接口改过之后（refreshStSupport 已把新签名注入目录），

@@ -400,6 +400,15 @@ public:
     // 被点成 0 个初始步（步对话框那一侧的 Contains 护栏说的是同一件事）。
     // 返回假 = 没改动（它本来就是初始步）或在线只读态。
     bool MakeInitialStep(SfcStepItem* step);
+    // 设为/取消终止步（Final Step，与初始步互斥）
+    bool ToggleFinalStep(SfcStepItem* step);
+    // 右键步快捷编辑入口/出口动作（对侧 AddEntryActionCommand / AddExitActionCommand）
+    bool EditStepEdgeAction(SfcStepItem* step, bool isExit);
+    // 右键步快捷添加一条动作关联（对侧 InsertActionAssociationCommand）
+    bool AddActionAssocQuick(SfcStepItem* step);
+    // 右键步直接进入宏步子图编辑（对侧 ZoomMacroCommand）与在下方插入宏步（InsertMacroAfterCommand）
+    bool EditStepSubchart(SfcStepItem* step);
+    bool InsertMacroBelow(SfcStepItem* above);
     // ---- 插入跳转（对侧 [CE]InsertJumpCommand / InsertJumpAfterCommand）----
     // 我方模型的跳转不是另一种图元，而是**一条恰好一个目标的转换带 jump 标记**
     // （画布把到目标的连线换成右向箭头 + 目标步名），编译语义与普通转换相同。

@@ -242,8 +242,9 @@ enum class Service : std::uint16_t {
     //   events.event = "raised" / "cleared" / "ack", oldest -> newest.
     // AckAlarms request {names:[...]} or {all:true} -> {acked:N, unknown:[...]}
     //   Re-acknowledging an acknowledged alarm is idempotent (not counted, not unknown).
-    GetAlarms   = 0x00A0,
-    AckAlarms   = 0x00A1,
+    GetAlarms       = 0x00A0,
+    AckAlarms       = 0x00A1,
+    RaiseAlarmEvent = 0x00A2,
 
     // 程序下载：把**整包工程文本**（ProjectDoc::SaveToString 的产物，format 3）
     // 下发给 runtime 装载。对应 CODESYS 的 Download / Online Change 两个入口：

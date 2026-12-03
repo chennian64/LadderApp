@@ -106,7 +106,7 @@ public:
     // none.
     void SetTargetAddress(const QString& host, int port);
     // Explicit disconnect (host tears down the virtual PLC; no-op when not connected)
-    void Disconnect() { m_client.Disconnect(); }
+    void Disconnect();
     QString AddressText() const;   // "ip:port"；未连接为空（状态栏用）
     // 设备侧 GetState 的 loaded：工程是否已装载。断点/单步被拒最常见的原因就是它
     // 还是假（"连上了但还没下载"），调用方据此给出人话而不是等设备回一个错误码。
@@ -450,6 +450,7 @@ private:
     void exportAlarmCsv();
     void ackSelectedAlarms();
     void ackAllAlarms();
+    void raiseSelectedAlarmEvent();
 
     // 信息
     QTableWidget* m_info{nullptr};
@@ -607,6 +608,7 @@ private:
     bool m_traceBusy{false};
     bool m_alarmsBusy{false};
     bool m_errorDialogOpen{false};     // 防止异步回调连续失败导致模态警告框堆叠重入
+    bool m_disconnecting{false};       // 显式断开/关闭销毁期抑制在途请求弹出模态警告框
     QPointer<QDialog> m_loginDialog;   // 异步登录对话框（断开连接时自动关闭）
     QStringList m_traceTableHeaders;   // 缓存 Trace 表格表头，避免每秒重复重设
 };

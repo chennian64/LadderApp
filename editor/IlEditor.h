@@ -19,6 +19,14 @@ public:
     ~IlEditor() override;   // 注销 EditorSettings 监听器
 
     void GotoLine(int line);  // 1 基跳转（消息面板定位用）
+    bool GoToLabel(const QString& label);  // 跳转到 IL 标签（不区分大小写，可带或不带冒号）
+    void GoToLineOrLabelInteractive();     // 对齐 CODESYS GoToCommand：行号或标签跳转
+    void InsertLineAfter();                // 对齐 CODESYS InsertILLine：在下方插入 IL 行
+    void InsertLineBefore();               // 在上方插入 IL 行
+    void DeleteCurrentLine();              // 删除当前行（或选区覆盖的全部行）
+    void ToggleLineComment();              // 切换当前行/选区行 (* ... *) 注释
+    bool ToggleNegationOnCurrentLine();    // 对齐 CODESYS NegateCommand：LD<->LDN 等取反修饰切换
+    void InsertInstructionTemplate(const QString& op); // 插入常用 IL 指令模板
     int SidebarWidth() const;
     void SetUndeclaredPromptEnabled(bool on);
     bool UndeclaredPromptEnabled() const { return m_promptUndeclared; }

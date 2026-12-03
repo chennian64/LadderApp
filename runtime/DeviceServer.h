@@ -207,9 +207,10 @@ private:
     proto::json SvcClearDiag();
     proto::json SvcResetWarn();
     proto::json SvcClearPersistent();
-    // 报警：状态/历史快照 + 确认（定义随工程装载，见 ProjectDoc::alarms）
+    // 报警：状态/历史快照 + 确认 + 事件触发（定义随工程装载，见 ProjectDoc::alarms）
     proto::json SvcGetAlarms(const proto::json& req);
     proto::json SvcAckAlarms(const proto::json& req);
+    proto::json SvcRaiseAlarmEvent(const proto::json& req);
 
     proto::json StateBody();  // GetState/Hello 共用的状态块
     DeviceSettings SettingsSnapshot() const;

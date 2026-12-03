@@ -73,6 +73,7 @@ const char* ServiceName(Service s) {
         case Service::ClearPersistent: return "ClearPersistent";
         case Service::GetAlarms:   return "GetAlarms";
         case Service::AckAlarms:   return "AckAlarms";
+        case Service::RaiseAlarmEvent: return "RaiseAlarmEvent";
         case Service::SetBreakpoints: return "SetBreakpoints";
         case Service::DebugControl:   return "DebugControl";
         case Service::GetDebugStatus: return "GetDebugStatus";

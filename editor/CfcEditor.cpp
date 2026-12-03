@@ -2,6 +2,7 @@
 #include "CfcEditor.h"
 
 #include <QApplication>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QCursor>
@@ -654,6 +655,11 @@ void CfcElementItem::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWi
 
 QVariant CfcElementItem::itemChange(GraphicsItemChange change, const QVariant& value)
 {
+    if (change == ItemPositionChange && m_scene && m_scene->MoveTracking() &&
+        m_scene->SnapToGrid() && !m_scene->GroupDragGuard() && !m_scene->Locked()) {
+        const QPointF p = value.toPointF();
+        return QPointF(Snap(p.x()), Snap(p.y()));
+    }
     if (change == ItemPositionHasChanged && m_scene) {
         CfcElement* e = m_scene->elementMut(m_id);
         if (e) {
@@ -778,7 +784,7 @@ void CfcWireItem::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWidge
     // 按数据类型着色（P8）：只在开关打开且源操作数类型已知时生效。它是"底色"——
     // 下面的在线流量色/反馈橙/冲突红都是更实时或更紧急的信息，会把它盖掉。
     if (!sel && m_scene != nullptr) {
-        const QColor tc = WireSlotColor(m_scene->WireColorSlot(m_id));
+        const QColor tc = m_scene->ResolveWireSlotColor(m_scene->WireColorSlot(m_id));
         if (tc.isValid()) col = tc;
     }
     // 在线监视：源操作数有值时按流量着色（绿=通电/非零，灰=断电/零）。值未知时
@@ -1424,6 +1430,278 @@ int CfcScene::EmitterCount() const
     return ladderapp::CfcEmitterCount(m_graph);
 }
 
+bool CfcScene::StepExecutionOrder(long id, int delta)
+{
+    const int cur = OrdinalOf(id);
+    const int total = EmitterCount();
+    if (cur < 1 || total <= 1 || delta == 0) return false;
+    const int target = std::clamp(cur + delta, 1, total);
+    if (target == cur) return false;
+    return SetPinnedOrder(id, target);
+}
+
+int CfcScene::SelectConnectedElements(const QVector<long>& seedIds)
+{
+    if (seedIds.isEmpty()) return 0;
+    QSet<long> seeds(seedIds.begin(), seedIds.end());
+    QSet<long> toSelect = seeds;
+    QVector<long> wiresToSelect;
+    for (const auto& c : m_graph.connections) {
+        const long srcEl = pinOwnerElement(c.sourcePinId);
+        const long dstEl = pinOwnerElement(c.destPinId);
+        if (seeds.contains(srcEl) || seeds.contains(dstEl)) {
+            if (srcEl >= 0) toSelect.insert(srcEl);
+            if (dstEl >= 0) toSelect.insert(dstEl);
+            wiresToSelect.push_back(c.id);
+        }
+    }
+    int added = 0;
+    for (long eid : toSelect) {
+        if (auto* it = itemFor(eid)) {
+            if (!it->isSelected()) ++added;
+            it->setSelected(true);
+        }
+    }
+    for (long wid : wiresToSelect) {
+        if (auto* w = itemForWire(wid)) w->setSelected(true);
+    }
+    return added;
+}
+
+int CfcScene::ConnectSelectedElements()
+{
+    QVector<long> ids = SelectedElementIds(/*excludePages=*/true);
+    if (ids.size() < 2) return 0;
+    // Sort left-to-right, then top-to-bottom
+    std::sort(ids.begin(), ids.end(), [this](long a, long b) {
+        const CfcElement* ea = element(a);
+        const CfcElement* eb = element(b);
+        if (!ea || !eb) return a < b;
+        if (std::abs(ea->x - eb->x) > 1.0) return ea->x < eb->x;
+        return ea->y < eb->y;
+    });
+    // Track already-connected input pins so we only connect free inputs
+    QSet<long> busyInputs;
+    for (const auto& c : m_graph.connections) busyInputs.insert(c.destPinId);
+    int created = 0;
+    for (int i = 0; i + 1 < ids.size(); ++i) {
+        const CfcElement* src = element(ids[i]);
+        const CfcElement* dst = element(ids[i + 1]);
+        if (!src || !dst) continue;
+        size_t oIdx = 0;
+        size_t iIdx = 0;
+        while (oIdx < src->outputs.size() && iIdx < dst->inputs.size()) {
+            const long dstPin = dst->inputs[iIdx].id;
+            if (busyInputs.contains(dstPin)) {
+                ++iIdx;
+                continue;
+            }
+            const long srcPin = src->outputs[oIdx].id;
+            if (Connect(srcPin, dstPin)) {
+                busyInputs.insert(dstPin);
+                ++created;
+                ++oIdx;
+                ++iIdx;
+            } else {
+                // 该对引脚无法连接时仅跳过目标引脚，保留当前源引脚继续尝试下一空闲输入脚
+                ++iIdx;
+            }
+        }
+    }
+    if (created > 0) emit graphChanged();
+    return created;
+}
+
+int CfcScene::ResetPins(long elementId)
+{
+    m_graph = Graph();
+    CfcElement* target = nullptr;
+    for (auto& e : m_graph.items) {
+        if (e.id == elementId) { target = &e; break; }
+    }
+    if (target == nullptr) return 0;
+    int changes = 0;
+    for (auto& p : target->inputs) {
+        if (p.negated || p.setReset != ladderapp::cfc::SrrAssign) {
+            p.negated = false;
+            p.setReset = ladderapp::cfc::SrrAssign;
+            ++changes;
+        }
+    }
+    for (auto& p : target->outputs) {
+        if (p.negated || p.setReset != ladderapp::cfc::SrrAssign) {
+            p.negated = false;
+            p.setReset = ladderapp::cfc::SrrAssign;
+            ++changes;
+        }
+    }
+    // Remove unconnected extra extensible pins for standard operators
+    if (CanExtendInputs(*target) && target->inputs.size() > 2) {
+        QSet<long> used;
+        for (const auto& c : m_graph.connections) used.insert(c.destPinId);
+        for (size_t i = target->inputs.size(); i > 2; --i) {
+            const size_t idx = i - 1;
+            if (!used.contains(target->inputs[idx].id)) {
+                target->inputs.erase(target->inputs.begin() + static_cast<ptrdiff_t>(idx));
+                if (idx < target->texts.size())
+                    target->texts.erase(target->texts.begin() + static_cast<ptrdiff_t>(idx));
+                ++changes;
+            }
+        }
+    }
+    if (changes > 0) {
+        RebuildAll();
+        if (auto* it = itemFor(elementId)) it->setSelected(true);
+        emit graphChanged();
+    }
+    return changes;
+}
+
+int CfcScene::RerouteAllConnections()
+{
+    m_graph = Graph();
+    int cleared = 0;
+    std::vector<ladderapp::CfcRoutingPath> kept;
+    kept.reserve(m_graph.paths.size());
+    for (auto& p : m_graph.paths) {
+        if (p.locked) {
+            kept.push_back(std::move(p));
+        } else {
+            ++cleared;
+        }
+    }
+    m_graph.paths = std::move(kept);
+    InvalidateRouteCache();
+    SyncWires();
+    if (cleared > 0) emit graphChanged();
+    return cleared;
+}
+
+bool CfcScene::ConvertWireToMarks(long connectionId, QString* markNameOut)
+{
+    m_graph = Graph();
+    const ladderapp::CfcConnection* conn = nullptr;
+    for (const auto& c : m_graph.connections) {
+        if (c.id == connectionId) { conn = &c; break; }
+    }
+    if (conn == nullptr) return false;
+    const long srcPinId = conn->sourcePinId;
+    const long dstPinId = conn->destPinId;
+    const long srcElId = pinOwnerElement(srcPinId);
+    const long dstElId = pinOwnerElement(dstPinId);
+    const CfcElement* srcEl = element(srcElId);
+    const CfcElement* dstEl = element(dstElId);
+    if (!srcEl || !dstEl) return false;
+
+    const QPointF srcPos = pinAbsPos(srcPinId);
+    const QPointF dstPos = pinAbsPos(dstPinId);
+    const long srcPage = srcEl->pageId;
+    const long dstPage = dstEl->pageId;
+
+    // Pick a unique connection mark name M1, M2, ...
+    auto markNameOf = [](const CfcElement& el) -> QString {
+        if (!el.texts.empty() && !el.texts[0].text.empty())
+            return QString::fromStdString(el.texts[0].text).trimmed();
+        return QString::fromStdString(el.name()).trimmed();
+    };
+    QString markName;
+    for (int i = 1;; ++i) {
+        markName = QStringLiteral("M%1").arg(i);
+        bool exists = false;
+        for (const auto& it : m_graph.items) {
+            if ((it.kind == cfc::SourceMark || it.kind == cfc::SinkMark) &&
+                markNameOf(it).compare(markName, Qt::CaseInsensitive) == 0) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) break;
+    }
+
+    // Remove the direct connection and its routing path
+    RemoveConnections({connectionId});
+
+    // Insert SourceMark near source pin & SinkMark near destination pin
+    const long srcMarkId = InsertElement(cfc::SourceMark, srcPos + QPointF(36.0, -12.0), markName);
+    const long dstMarkId = InsertElement(cfc::SinkMark, dstPos + QPointF(-96.0, -12.0), markName);
+    if (CfcElement* sm = elementMut(srcMarkId)) sm->pageId = srcPage;
+    if (CfcElement* dm = elementMut(dstMarkId)) dm->pageId = dstPage;
+
+    const CfcElement* sm = element(srcMarkId);
+    const CfcElement* dm = element(dstMarkId);
+    if (sm && !sm->inputs.empty()) Connect(srcPinId, sm->inputs[0].id);
+    if (dm && !dm->outputs.empty()) Connect(dm->outputs[0].id, dstPinId);
+    if (markNameOut) *markNameOut = markName;
+    RebuildAll();
+    emit graphChanged();
+    return true;
+}
+
+bool CfcScene::ConvertMarksToWire(long markElementId)
+{
+    m_graph = Graph();
+    const CfcElement* clicked = element(markElementId);
+    if (!clicked || (clicked->kind != cfc::SourceMark && clicked->kind != cfc::SinkMark))
+        return false;
+    auto markNameOf = [](const CfcElement& el) -> QString {
+        if (!el.texts.empty() && !el.texts[0].text.empty())
+            return QString::fromStdString(el.texts[0].text).trimmed();
+        return QString::fromStdString(el.name()).trimmed();
+    };
+    const QString markName = markNameOf(*clicked);
+    if (markName.isEmpty()) return false;
+
+    // Find matching SourceMark and all matching SinkMarks
+    long srcMarkId = -1;
+    QVector<long> sinkMarkIds;
+    for (const auto& it : m_graph.items) {
+        if (markNameOf(it).compare(markName, Qt::CaseInsensitive) != 0)
+            continue;
+        if (it.kind == cfc::SourceMark && srcMarkId < 0) srcMarkId = it.id;
+        else if (it.kind == cfc::SinkMark) sinkMarkIds.push_back(it.id);
+    }
+    if (srcMarkId < 0 || sinkMarkIds.isEmpty()) return false;
+
+    const CfcElement* sm = element(srcMarkId);
+    if (!sm || sm->inputs.empty()) return false;
+    const long smInPin = sm->inputs[0].id;
+
+    // Find upstream pin feeding SourceMark
+    long upstreamPin = -1;
+    for (const auto& c : m_graph.connections) {
+        if (c.destPinId == smInPin) {
+            upstreamPin = c.sourcePinId;
+            break;
+        }
+    }
+    if (upstreamPin < 0) return false;
+
+    // Collect downstream pins fed by the target SinkMark (or all matching SinkMarks if clicked SourceMark)
+    QVector<long> targetSinks = (clicked->kind == cfc::SinkMark)
+                                    ? QVector<long>{clicked->id}
+                                    : sinkMarkIds;
+    QVector<long> downstreamPins;
+    for (long skId : targetSinks) {
+        const CfcElement* sk = element(skId);
+        if (!sk || sk->outputs.empty()) continue;
+        const long skOutPin = sk->outputs[0].id;
+        for (const auto& c : m_graph.connections) {
+            if (c.sourcePinId == skOutPin) downstreamPins.push_back(c.destPinId);
+        }
+    }
+    if (downstreamPins.isEmpty()) return false;
+
+    // Remove target SinkMarks (and SourceMark if no other SinkMark remains)
+    QVector<long> toRemove = targetSinks;
+    if (targetSinks.size() >= sinkMarkIds.size()) toRemove.push_back(srcMarkId);
+    RemoveElements(toRemove);
+
+    for (long dstPin : downstreamPins) Connect(upstreamPin, dstPin);
+    RebuildAll();
+    emit graphChanged();
+    return true;
+}
+
 bool CfcScene::SendSelectionToFront()
 {
     const QVector<long> ids = SelectedElementIds(/*excludePages=*/true);
@@ -1565,6 +1843,20 @@ int CfcScene::WireColorSlot(long connectionId) const
     const auto it = m_typeMap.find(nm.toLower().toStdString());
     if (it == m_typeMap.end()) return ladderapp::CfcColorDefault;
     return ladderapp::CfcTypeColorSlot(it->second);
+}
+
+QColor CfcScene::ResolveWireSlotColor(int slot) const
+{
+    if (slot == ladderapp::CfcColorDefault) return QColor();
+    const auto it = m_customWireColors.find(slot);
+    if (it != m_customWireColors.end() && it->second.isValid()) return it->second;
+    return WireSlotColor(slot);
+}
+
+void CfcScene::SetCustomWireColors(const std::map<int, QColor>& colors)
+{
+    m_customWireColors = colors;
+    update();
 }
 
 void CfcScene::RefreshFeedback()
@@ -1714,8 +2006,8 @@ long CfcScene::InsertElement(Kind kind, const QPointF& at, const QString& initia
     default: break;
     }
     CfcElement e = NewElement(m_graph, kind, ins, outs, initialName);
-    e.x = Snap(at.x());
-    e.y = Snap(at.y());
+    e.x = m_snapToGrid ? Snap(at.x()) : at.x();
+    e.y = m_snapToGrid ? Snap(at.y()) : at.y();
     // 落在当前页上（对侧同形：页语境之外的旧图 pageId 恒 0，不拦任何判据）
     if (kind != cfc::Page && m_currentPage > 0) e.pageId = m_currentPage;
     // 页一落地就带**真实幅面**：幅面是存档值（见 ElementSize 的 Page 分支），
@@ -1746,8 +2038,8 @@ long CfcScene::InsertPouBox(const QPointF& at, const QString& pouName,
         e.texts[static_cast<size_t>(i)].text = inputNames[i].toStdString();
     for (int j = 0; j < outputNames.size() && static_cast<size_t>(j) < e.outputs.size(); ++j)
         e.texts[e.inputs.size() + static_cast<size_t>(j)].text = outputNames[j].toStdString();
-    e.x = Snap(at.x());
-    e.y = Snap(at.y());
+    e.x = m_snapToGrid ? Snap(at.x()) : at.x();
+    e.y = m_snapToGrid ? Snap(at.y()) : at.y();
     if (m_currentPage > 0) e.pageId = m_currentPage;
     const long id = e.id;
     ladderapp::CfcTopologicalInsert(m_graph, e);
@@ -3675,6 +3967,104 @@ void CfcEditor::PinExecutionOrderInteractive()
     if (!m_scene->SetPinnedOrder(id, n)) m_undoStack.DiscardLastPush();
 }
 
+void CfcEditor::StepExecutionOrderInteractive(int delta)
+{
+    if (m_editLocked || delta == 0) return;
+    const QVector<long> sel = m_scene->SelectedElementIds(/*excludePages=*/true);
+    if (sel.size() != 1) {
+        emit hintMessage(tr("调整执行次序请选中单个元件。"));
+        return;
+    }
+    PushUndoSnapshot();
+    if (!m_scene->StepExecutionOrder(sel.first(), delta)) {
+        m_undoStack.DiscardLastPush();
+        emit hintMessage(tr("已在执行次序边界或该元件不产出语句。"));
+        return;
+    }
+    emit hintMessage(delta < 0 ? tr("已将执行次序前移一位。") : tr("已将执行次序后移一位。"));
+}
+
+void CfcEditor::EditLineColorsInteractive()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("编辑连线类型颜色"));
+    dlg.setMinimumWidth(380);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* hint = new QLabel(
+        tr("配置各 IEC 数据类型对应的连线颜色（开启「连线按类型着色」后生效）："), &dlg);
+    hint->setWordWrap(true);
+    lay->addWidget(hint);
+
+    struct SlotInfo { int slot; QString label; };
+    const std::vector<SlotInfo> slotsList = {
+        {ladderapp::CfcColorBool, tr("BOOL（布尔）")},
+        {ladderapp::CfcColorBitStr, tr("位串（BYTE / WORD / DWORD / LWORD）")},
+        {ladderapp::CfcColorIntSigned, tr("有符号整数（SINT / INT / DINT / LINT）")},
+        {ladderapp::CfcColorIntUnsigned, tr("无符号整数（USINT / UINT / UDINT / ULINT）")},
+        {ladderapp::CfcColorReal, tr("浮点（REAL / LREAL）")},
+        {ladderapp::CfcColorString, tr("字符串（STRING / WSTRING）")},
+        {ladderapp::CfcColorTime, tr("时间日期（TIME / DATE / DT / TOD）")},
+        {ladderapp::CfcColorOther, tr("其它类型（结构 / 数组 / 枚举）")},
+    };
+
+    std::map<int, QColor> working = m_scene->CustomWireColors();
+    auto* form = new QFormLayout;
+    std::vector<std::pair<int, QPushButton*>> swatchBtns;
+    auto updateBtn = [&working, this](int slot, QPushButton* btn) {
+        const auto it = working.find(slot);
+        const QColor c = (it != working.end() && it->second.isValid())
+                             ? it->second
+                             : m_scene->ResolveWireSlotColor(slot);
+        btn->setText(c.isValid() ? c.name().toUpper() : tr("默认"));
+        if (c.isValid()) {
+            const QString fg = (c.lightness() < 128) ? QStringLiteral("#FFFFFF")
+                                                     : QStringLiteral("#000000");
+            btn->setStyleSheet(
+                QStringLiteral("background-color:%1; color:%2; padding:3px 10px;")
+                    .arg(c.name(), fg));
+        } else {
+            btn->setStyleSheet(QString());
+        }
+    };
+
+    for (const auto& info : slotsList) {
+        auto* btn = new QPushButton(&dlg);
+        updateBtn(info.slot, btn);
+        const int slot = info.slot;
+        connect(btn, &QPushButton::clicked, &dlg, [&, slot, btn] {
+            const QColor init = working.count(slot) ? working[slot]
+                                                    : m_scene->ResolveWireSlotColor(slot);
+            const QColor picked = QColorDialog::getColor(
+                init.isValid() ? init : Qt::black, &dlg, tr("选择连线颜色"));
+            if (!picked.isValid()) return;
+            working[slot] = picked;
+            updateBtn(slot, btn);
+        });
+        swatchBtns.push_back({slot, btn});
+        form->addRow(info.label + QStringLiteral("："), btn);
+    }
+    lay->addLayout(form);
+
+    auto* row = new QHBoxLayout;
+    auto* resetBtn = new QPushButton(tr("恢复默认配色"), &dlg);
+    connect(resetBtn, &QPushButton::clicked, &dlg, [&] {
+        working.clear();
+        for (const auto& kv : swatchBtns) updateBtn(kv.first, kv.second);
+    });
+    auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    row->addWidget(resetBtn);
+    row->addStretch(1);
+    row->addWidget(btns);
+    lay->addLayout(row);
+
+    if (dlg.exec() != QDialog::Accepted) return;
+    m_scene->SetCustomWireColors(working);
+    if (!m_scene->WireColorEnabled()) m_scene->SetWireColorEnabled(true);
+    emit hintMessage(tr("已更新连线类型配色。"));
+}
+
 void CfcEditor::ZOrderSelection(bool front)
 {
     if (m_editLocked) return;
@@ -4132,6 +4522,28 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
                 m_scene->ClearRoutingOn(wireId);
             });
             cl->setEnabled(!m_editLocked);
+            QAction* toMark = wm->addAction(tr("转为连接标号（Source / Sink）"));
+            connect(toMark, &QAction::triggered, this, [this, wireId] {
+                if (m_editLocked) return;
+                PushUndoSnapshot();
+                QString mk;
+                if (!m_scene->ConvertWireToMarks(wireId, &mk)) {
+                    m_undoStack.DiscardLastPush();
+                    return;
+                }
+                emit hintMessage(tr("已转为连接标号「%1」。").arg(mk));
+            });
+            toMark->setEnabled(!m_editLocked);
+            wm->addSeparator();
+            QAction* rerouteAll = wm->addAction(tr("重布所有未锁定连线"));
+            connect(rerouteAll, &QAction::triggered, this, [this] {
+                if (m_editLocked) return;
+                PushUndoSnapshot();
+                const int n = m_scene->RerouteAllConnections();
+                if (n == 0) m_undoStack.DiscardLastPush();
+                emit hintMessage(tr("已重布 %1 条连线（锁定路由保持不变）。").arg(n));
+            });
+            rerouteAll->setEnabled(!m_editLocked);
             menu.addSeparator();
         }
     }
@@ -4209,11 +4621,46 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
     if (selCount != 1)
         pin->setToolTip(tr("这条一次只作用于一枚选中的元件"));
     connect(pin, &QAction::triggered, this, &CfcEditor::PinExecutionOrderInteractive);
+    QAction* stepUp = menu.addAction(tr("执行次序前移一位"));
+    stepUp->setEnabled(!m_editLocked && selCount == 1);
+    connect(stepUp, &QAction::triggered, this, [this] { StepExecutionOrderInteractive(-1); });
+    QAction* stepDn = menu.addAction(tr("执行次序后移一位"));
+    stepDn->setEnabled(!m_editLocked && selCount == 1);
+    connect(stepDn, &QAction::triggered, this, [this] { StepExecutionOrderInteractive(1); });
     menu.addSeparator();
-    // 分组 / 叠放序（**改发射序**，带确认）/ 拖动自动连线 / 连线着色（P8 的剩余交互糖）
+    // 连接操作（SelectConnectedPins / ConnectSelectedPins / RerouteAll）
     {
         const QVector<long> sel = m_scene->SelectedElementIds();
         const bool hasSel = !sel.isEmpty();
+        QAction* selConn = menu.addAction(tr("选中相连元件"));
+        selConn->setEnabled(hasSel);
+        connect(selConn, &QAction::triggered, this, [this, sel] {
+            const int n = m_scene->SelectConnectedElements(sel);
+            emit hintMessage(tr("已扩展选中 %1 个相连元件。").arg(n));
+        });
+        QAction* connSel = menu.addAction(tr("自动连接选中元件"));
+        connSel->setEnabled(!m_editLocked && sel.size() >= 2);
+        connect(connSel, &QAction::triggered, this, [this] {
+            if (m_editLocked) return;
+            PushUndoSnapshot();
+            const int n = m_scene->ConnectSelectedElements();
+            if (n == 0) {
+                m_undoStack.DiscardLastPush();
+                emit hintMessage(tr("选中元件间没有可对接的空闲输出/输入脚。"));
+                return;
+            }
+            emit hintMessage(tr("已自动创建 %1 条连线。").arg(n));
+        });
+        QAction* reroute = menu.addAction(tr("重布所有连线"));
+        reroute->setEnabled(!m_editLocked);
+        connect(reroute, &QAction::triggered, this, [this] {
+            if (m_editLocked) return;
+            PushUndoSnapshot();
+            const int n = m_scene->RerouteAllConnections();
+            if (n == 0) m_undoStack.DiscardLastPush();
+            emit hintMessage(tr("已重布 %1 条未锁定连线。").arg(n));
+        });
+        menu.addSeparator();
         QAction* grp = menu.addAction(tr("分组"));
         grp->setEnabled(!m_editLocked && hasSel);
         connect(grp, &QAction::triggered, this, [this] {
@@ -4234,6 +4681,10 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
         QAction* tb = menu.addAction(tr("置后（改发射序）"));
         tb->setEnabled(!m_editLocked && hasSel);
         connect(tb, &QAction::triggered, this, [this] { ZOrderSelection(false); });
+        QAction* snap = menu.addAction(tr("吸附网格"));
+        snap->setCheckable(true);
+        snap->setChecked(m_scene->SnapToGrid());
+        connect(snap, &QAction::toggled, this, [this](bool on) { m_scene->SetSnapToGrid(on); });
         QAction* ac = menu.addAction(tr("拖动贴合自动连线"));
         ac->setCheckable(true);
         ac->setChecked(m_scene->AutoConnectEnabled());
@@ -4242,6 +4693,8 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
         wc->setCheckable(true);
         wc->setChecked(m_scene->WireColorEnabled());
         connect(wc, &QAction::toggled, this, [this](bool on) { m_scene->SetWireColorEnabled(on); });
+        QAction* ec = menu.addAction(tr("编辑连线类型颜色…"));
+        connect(ec, &QAction::triggered, this, &CfcEditor::EditLineColorsInteractive);
     }
     // 重构两操作的画布入口（P8）：删变量 / 按接口次序重排引脚。只对**右键落点那个元件**生效。
     {
@@ -4290,6 +4743,33 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
             QAction* rp = menu.addAction(tr("按接口次序重排引脚"));
             rp->setEnabled(!m_editLocked && !m_ifaceOrder.empty());
             connect(rp, &QAction::triggered, this, [this, hitId] { ReorderPinsByInterface(hitId); });
+            QAction* rst = menu.addAction(tr("重置引脚（清除修饰与多余未连脚）"));
+            rst->setEnabled(!m_editLocked);
+            connect(rst, &QAction::triggered, this, [this, hitId] {
+                if (m_editLocked) return;
+                PushUndoSnapshot();
+                const int n = m_scene->ResetPins(hitId);
+                if (n == 0) {
+                    m_undoStack.DiscardLastPush();
+                    emit hintMessage(tr("该元件引脚已是默认状态，无需重置。"));
+                    return;
+                }
+                emit hintMessage(tr("已重置 %1 项引脚设置。").arg(n));
+            });
+        }
+        if (he != nullptr && (he->kind == cfc::SourceMark || he->kind == cfc::SinkMark)) {
+            QAction* toWire = menu.addAction(tr("转为直接连线"));
+            toWire->setEnabled(!m_editLocked);
+            connect(toWire, &QAction::triggered, this, [this, hitId] {
+                if (m_editLocked) return;
+                PushUndoSnapshot();
+                if (!m_scene->ConvertMarksToWire(hitId)) {
+                    m_undoStack.DiscardLastPush();
+                    emit hintMessage(tr("未找到匹配的源/汇连接标号或缺少连线，无法转换。"));
+                    return;
+                }
+                emit hintMessage(tr("已将连接标号合并为直接连线。"));
+            });
         }
         // 单步到此（一次性断点 + 继续）：登录态才成立，与写值/强制同一组判据。
         // 元件 id 交宿主查落点（注释/输入这类纯数据源会被拒，宿主给状态栏一句原因）。

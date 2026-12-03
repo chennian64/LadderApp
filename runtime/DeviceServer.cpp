@@ -644,6 +644,7 @@ unsigned DeviceServer::RequiredMask(proto::Service svc, bool admin)
         case proto::Service::ClearDiag:
         case proto::Service::ResetWarn:
         case proto::Service::AckAlarms:
+        case proto::Service::RaiseAlarmEvent:
             return ladderapp::kPermWrite;
 
         // 强制：能覆盖程序输出，单独一档（现场排故最快、也最容易"让程序看起来正常"）
@@ -1090,6 +1091,7 @@ proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
         svc == proto::Service::ResetWarn ||
         svc == proto::Service::ClearPersistent ||
         svc == proto::Service::AckAlarms ||
+        svc == proto::Service::RaiseAlarmEvent ||
         svc == proto::Service::SetBreakpoints || svc == proto::Service::DebugControl;
     // 改设备设置属管理级：令牌就住在设置里，若这也要写令牌，配好写令牌之后
     // 就再也改不动设置了（自己把自己锁死，见 Authorized 的头注释）。
@@ -1170,8 +1172,9 @@ proto::json DeviceServer::Dispatch(proto::Service svc, const proto::json& req,
             case proto::Service::ClearDiag:   return SvcClearDiag();
             case proto::Service::ResetWarn:   return SvcResetWarn();
             case proto::Service::ClearPersistent: return SvcClearPersistent();
-            case proto::Service::GetAlarms:   return SvcGetAlarms(req);
-            case proto::Service::AckAlarms:   return SvcAckAlarms(req);
+            case proto::Service::GetAlarms:       return SvcGetAlarms(req);
+            case proto::Service::AckAlarms:       return SvcAckAlarms(req);
+            case proto::Service::RaiseAlarmEvent: return SvcRaiseAlarmEvent(req);
             default: {
                 char hex[8];
                 std::snprintf(hex, sizeof(hex), "%04X",
@@ -1251,6 +1254,7 @@ proto::json DeviceServer::SvcHello(const proto::json& req,
           proto::ServiceName(proto::Service::ClearPersistent),
           proto::ServiceName(proto::Service::GetAlarms),
           proto::ServiceName(proto::Service::AckAlarms),
+          proto::ServiceName(proto::Service::RaiseAlarmEvent),
           // 在线调试（0x0090-0x0092）：服务本身就在这里，通告它，上位机才能凭 Hello
           // 判断"要不要为这个设备点亮调试面板" —— 以前漏登记，上位机只能盲发请求。
           // 原生后端下这三个服务只有 GetDebugStatus 答得出来（带 native:true），
@@ -2835,6 +2839,20 @@ proto::json DeviceServer::SvcAckAlarms(const proto::json& req) {
     body["acked"] = acked;
     body["unknown"] = unknown;
     if (!denied.empty()) body["denied"] = denied;
+    return body;
+}
+
+proto::json DeviceServer::SvcRaiseAlarmEvent(const proto::json& req) {
+    if (!engine_.Loaded())
+        return proto::MakeErr(proto::kNotLoaded, "工程未装载");
+    const std::string name = req.value("name", std::string());
+    if (name.empty())
+        return proto::MakeErr(proto::kBadRequest, "缺少报警名 name");
+    if (!engine_.RaiseAlarmEvent(name))
+        return proto::MakeErr(proto::kBadRequest, "未找到事件型报警或触发失败: " + name);
+    engine_.FlushAlarmHistory();
+    json body = proto::MakeOk();
+    body["name"] = name;
     return body;
 }
 

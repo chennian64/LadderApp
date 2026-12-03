@@ -2510,6 +2510,10 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                 sj["sizeKb"] = doc.alarms.storage.sizeKb;
             if (!doc.alarms.storage.path.empty())
                 sj["path"] = doc.alarms.storage.path;
+            if (!doc.alarms.storage.subdirectory.empty())
+                sj["subdirectory"] = doc.alarms.storage.subdirectory;
+            if (doc.alarms.storage.stopWhenFull)
+                sj["stopWhenFull"] = true;
             j["alarmStorage"] = std::move(sj);
         }
         if (!doc.alarms.ungrouped.empty()) {
@@ -2537,6 +2541,10 @@ nlohmann::json ProgramToJson(const ProjectDoc& doc) {
                     sj["sizeKb"] = s.config.sizeKb;
                 if (!s.config.path.empty())
                     sj["path"] = s.config.path;
+                if (!s.config.subdirectory.empty())
+                    sj["subdirectory"] = s.config.subdirectory;
+                if (s.config.stopWhenFull)
+                    sj["stopWhenFull"] = true;
                 arr.push_back(std::move(sj));
             }
             j["alarmStorages"] = std::move(arr);
@@ -3184,6 +3192,25 @@ std::size_t AlarmStorageRecords(const AlarmStorageConfig& c, std::size_t hardCap
 bool ValidateAlarmStorage(const AlarmStorageConfig& c, std::string& err)
 {
     err.clear();
+    if (!c.subdirectory.empty()) {
+        const std::string sub = TrimAscii(c.subdirectory);
+        if (sub.find('\0') != std::string::npos || sub.find(':') != std::string::npos ||
+            (!sub.empty() && (sub[0] == '/' || sub[0] == '\\'))) {
+            err = "报警存储子目录必须为相对路径，不能使用绝对路径或盘符";
+            return false;
+        }
+        std::size_t pos = 0;
+        while (pos < sub.size()) {
+            std::size_t sep = sub.find_first_of("/\\", pos);
+            if (sep == std::string::npos) sep = sub.size();
+            const std::string seg = sub.substr(pos, sep - pos);
+            if (seg == "..") {
+                err = "报警存储子目录不能包含上级目录引用（..）";
+                return false;
+            }
+            pos = sep + 1;
+        }
+    }
     switch (c.limit) {
         case AlarmStorageLimit::None:
             return true;
@@ -5747,6 +5774,9 @@ bool ProjectDoc::FromJson(const nlohmann::json& j, ProjectDoc& out, std::string&
         if (!readU64("count", s.count)) return false;
         if (!readU64("sizeKb", s.sizeKb)) return false;
         ReadOptStr(sj, "path", s.path);
+        ReadOptStr(sj, "subdirectory", s.subdirectory);
+        if (sj.contains("stopWhenFull") && sj.at("stopWhenFull").is_boolean())
+            s.stopWhenFull = sj.at("stopWhenFull").get<bool>();
         std::string why;
         if (!ValidateAlarmStorage(s, why)) {
             err = p + ": " + why;

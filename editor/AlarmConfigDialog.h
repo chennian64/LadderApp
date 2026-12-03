@@ -38,6 +38,7 @@
 
 #include "ladderapp/common/ProjectDoc.hpp"
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -99,6 +100,8 @@ private:
     void collectAndEmit();
     void addAlarm();
     void removeSelected();
+    void exportAlarmDefsCsv();
+    void importAlarmDefsCsv();
     void setStatus(const QString& text, bool error);
 
     QTableWidget* m_table{nullptr};
@@ -109,6 +112,8 @@ private:
     QSpinBox* m_storageCount{nullptr};
     QSpinBox* m_storageSize{nullptr};
     QLineEdit* m_storagePath{nullptr};
+    QLineEdit* m_storageSubdir{nullptr};
+    QCheckBox* m_storageStopWhenFull{nullptr};
     QLabel* m_storageHint{nullptr};
     QLabel* m_status{nullptr};
     QLabel* m_hint{nullptr};
