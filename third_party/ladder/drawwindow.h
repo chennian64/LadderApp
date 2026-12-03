@@ -286,6 +286,10 @@ public:
         return m_backBuf;
     }
     void keyReleaseEvent(QKeyEvent *event) override;
+    // 画布是否要自己消费 Del（导线选中 / 扩展实参行选中）：供宿主 eventFilter 让位
+    bool WantsDeleteKey() const;
+    // 解析内容坐标处可向画布外拖出的操作数/实例名（供拖出与自检共用）
+    QString DragOutOperandAt(const QPoint &contentPos) const;
     void mousePressEvent(QMouseEvent* event)override;
     void mouseMoveEvent(QMouseEvent* event)override;
     void mouseReleaseEvent(QMouseEvent* event)override;
@@ -738,6 +742,11 @@ public:
     // "选元件/选线"那条路上（否则点一格实参会顺手选中那条引脚线、点实例名
     // 会选中整个盒）。与 m_inputDragPress 同一个套路：按下置位、松手自收。
     bool     m_textCellPress{false};
+    // 画布向外部拖出（CODESYS NWLEditor 文本单元拖到监视表/其它编辑器）：
+    // 按在文字单元（非类型名）或在线/Alt 元件操作数上，拖动过阈值后起 QDrag。
+    bool     m_outDragPress{false};
+    QPoint   m_outDragPressPos{-1, -1};
+    QString  m_outDragText;
     // 就地编辑面板：编辑框 + 自动补全 + "..." 按钮（都是本 widget 的子控件，浮在画布上）
     QLineEdit        *m_textEdit{nullptr};
     QToolButton      *m_textEditBtn{nullptr};

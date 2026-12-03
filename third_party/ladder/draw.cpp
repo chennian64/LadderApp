@@ -34,6 +34,8 @@
 #include <algorithm>
 #include <cstdio>          // sprintf（CTC 计数器/移位寄存器等绘制文本）
 #include <QPainterPath>
+#include <QDrag>
+#include <QMimeData>
 #include <QToolTip>
 #include <QMenu>
 #include <QLineEdit>
@@ -1647,28 +1649,32 @@ void DrawWidget::ProbeSpot(const QPoint &contentPos, bool copy)
     // the L->R->U->D->Inside priority leaves Inside for exactly this spot.
     // Our cell is 136px wide (CODESYS's is about square), so the square only
     // takes the middle third: ◇▢ keep the sides, △▽ the vertical zones.
-    // Element drags only: a toolbox/variable-list ghost keeps its established
-    // "insert a new element here" reading (a variable dropped on a contact
-    // must not silently eat that contact's operand).
-    if((m_spotState == SELECTED_LEFT || m_spotState == SELECTED_RIGHT) &&
-       m_moveLeaf != nullptr && target != nullptr && m_moveWhich > 0 &&
-       SameReplaceFamily(m_moveWhich, cir->GetDisplayMatrixWhich()[agx][agy]))
+    // Element drags AND operand drags (CODESYS NWLEditor.cs:3555-3565):
+    // - Element drags: same replace family (contacts over contacts) replaces the element.
+    // - Operand drags (!m_ghostOperand.isEmpty()): dropping onto a contact/coil Inside
+    //   replaces only its operand name while keeping negated/edge/set-reset flags.
     {
-        const QRectF symR = SymbolRectOf(target);
-        const QRectF bodyR = symR.isNull() ? ParallelZoneRect(target) : symR;
-        const QRectF cellR = LeafPixelRect(target);
-        if(!bodyR.isNull() && !cellR.isNull() &&
-           contentPos.x() >= bodyR.left() && contentPos.x() <= bodyR.right()) {
-            const qreal lineY = cellR.top() + (POS_HEIGHT/2)*FONT_HEIGHT
-                                - FONT_HEIGHT/4;
-            const qreal half = POS_HEIGHT*FONT_HEIGHT/2.0 - 1.0;   // inflate -1
-            // Same square as CODESYS's Pos.Inside on both axes. The △▽ diamond
-            // (|dy| <= 11 around the wire) is claimed first, so the ring
-            // 11 < |dy| <= 23 is what Inside actually receives -- a drop on
-            // the cell centre (12px below the wire) lands exactly there.
-            if(qAbs(contentPos.x() - cellR.center().x()) <= half &&
-               qAbs(contentPos.y() - lineY) <= half)
-                m_spotState = SELECTED_INSIDE;
+        const int tgtWhich = (target != nullptr && agx >= 0 && agy >= 0)
+            ? cir->GetDisplayMatrixWhich()[agx][agy] : 0;
+        const bool elemReplace = (m_moveLeaf != nullptr && m_moveWhich > 0 &&
+                                  SameReplaceFamily(m_moveWhich, tgtWhich));
+        const bool operReplace = (m_moveLeaf == nullptr && !m_ghostOperand.isEmpty() &&
+                                  (tgtWhich == ELEM_CONTACTS || tgtWhich == ELEM_COIL));
+        if((m_spotState == SELECTED_LEFT || m_spotState == SELECTED_RIGHT) &&
+           target != nullptr && (elemReplace || operReplace))
+        {
+            const QRectF symR = SymbolRectOf(target);
+            const QRectF bodyR = symR.isNull() ? ParallelZoneRect(target) : symR;
+            const QRectF cellR = LeafPixelRect(target);
+            if(!bodyR.isNull() && !cellR.isNull() &&
+               contentPos.x() >= bodyR.left() && contentPos.x() <= bodyR.right()) {
+                const qreal lineY = cellR.top() + (POS_HEIGHT/2)*FONT_HEIGHT
+                                    - FONT_HEIGHT/4;
+                const qreal half = POS_HEIGHT*FONT_HEIGHT/2.0 - 1.0;   // inflate -1
+                if(qAbs(contentPos.x() - cellR.center().x()) <= half &&
+                   qAbs(contentPos.y() - lineY) <= half)
+                    m_spotState = SELECTED_INSIDE;
+            }
         }
     }
     // 闸门给的是"将要插进去的类型"：元件本体拖动＝源元件的类型（m_moveWhich），
@@ -1858,6 +1864,8 @@ void DrawWidget::AutoscrollTick()
 void DrawWidget::mousePressEvent(QMouseEvent* event)
 {
     m_gestureEaten = false;
+    m_outDragPress = false;
+    m_outDragText.clear();
     // ---- 中键：平移画布（CODESYS 中键拖动滚动）----
     if(event->button() == Qt::MiddleButton) {
         m_panning = true;
@@ -1866,6 +1874,23 @@ void DrawWidget::mousePressEvent(QMouseEvent* event)
         setCursor(Qt::ClosedHandCursor);
         event->accept();
         return;
+    }
+    // 在线/仿真态或离线按住 Alt：允许把文字单元/元件操作数拖出画布（如拖到监视表）
+    if(event->button() == Qt::LeftButton &&
+       (_control->IsSimulate() || _control->IsMonitor() ||
+        (event->modifiers() & Qt::AltModifier))) {
+        const QPoint p0 = ToContent(event->pos());
+        const QString op = DragOutOperandAt(p0);
+        if(!op.isEmpty()) {
+            m_outDragPress = true;
+            m_outDragPressPos = p0;
+            m_outDragText = op;
+            if(_control->IsSimulate() || _control->IsMonitor() ||
+               (event->modifiers() & Qt::AltModifier)) {
+                event->accept();
+                return;
+            }
+        }
     }
     if(event->button() == Qt::LeftButton && !_control->IsSimulate() &&
        !_control->IsMonitor()) {
@@ -1964,6 +1989,13 @@ void DrawWidget::mousePressEvent(QMouseEvent* event)
                 // 换格点选：正在编的那格先提交（与 BeginEdit 开头的 EndEdit 同口径）
                 if(textCellEditing()) CommitTextCellEdit();
                 SelectTextCell(*cell);
+                // 文本单元拖出（CODESYS NWLEditor.cs:4743-4759）：非类型名且非空时，
+                // 按住拖过阈值即向画布外发起 QDrag（如拖到监视表/其它编辑器）
+                if(cell->kind != 0 && !cell->text.trimmed().isEmpty()) {
+                    m_outDragPress = true;
+                    m_outDragPressPos = p0;
+                    m_outDragText = cell->text.trimmed();
+                }
             }
             QWidget::repaint();   // 只刷新选中底（覆盖层）：内容没变，
                                   // 走 DrawWidget::repaint() 会 MarkContentDirty
@@ -2080,6 +2112,37 @@ void DrawWidget::mouseMoveEvent(QMouseEvent* event)
         // 放大镜开着：镜头跟随光标（纯覆盖层，内容没变）
         if(m_magnifier)
             QWidget::repaint();
+        return;
+    }
+    // 画布向外部拖出（离线文字单元 / Alt+元件，以及在线监视/仿真态均可用）
+    if(m_outDragPress && !m_outDragText.isEmpty() &&
+       (evPos - m_outDragPressPos).manhattanLength() >= 12) {
+        const QString text = m_outDragText;
+        m_outDragPress = false;
+        m_outDragText.clear();
+        m_textCellPress = false;
+        m_pressOnElem = false;
+        EnsureAutoScroll(false);
+
+        auto *mime = new QMimeData;
+        mime->setData(QLatin1String(kLdOperandMime), text.toUtf8());
+        mime->setText(text);
+        auto *drag = new QDrag(this);
+        drag->setMimeData(mime);
+        const QFontMetrics fm(font());
+        QPixmap pm(fm.horizontalAdvance(text) + 14, fm.height() + 8);
+        pm.fill(Qt::transparent);
+        {
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(palette().color(QPalette::WindowText));
+            p.setBrush(palette().color(QPalette::Base));
+            p.drawRoundedRect(pm.rect().adjusted(0, 0, -1, -1), 4, 4);
+            p.drawText(pm.rect(), Qt::AlignCenter, text);
+        }
+        drag->setPixmap(pm);
+        drag->setHotSpot(QPoint(pm.width() / 2, pm.height() / 2));
+        drag->exec(Qt::CopyAction);
         return;
     }
     if(_control->IsSimulate() || _control->IsMonitor()) return;
@@ -3096,6 +3159,8 @@ void DrawWidget::DrawMonitorMark(PainterPtr Hcr, int cx, int cy, const char *nam
 
 void DrawWidget:: mouseReleaseEvent(QMouseEvent* event)
 {
+    m_outDragPress = false;
+    m_outDragText.clear();
     if(qEnvironmentVariableIsSet("LD_TRACE_CLICK"))
         std::fprintf(stderr, "click_dbg release btn=%d\n", (int)event->button());
     // ---- 中键平移收手：还原光标（绕过 ApplyGestureCursor 的同值短路）----
@@ -3435,14 +3500,20 @@ void DrawWidget:: mouseReleaseEvent(QMouseEvent* event)
                                  lg.toUtf8().constData());
                 }
             }
+            const bool toggleMulti =
+                (event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)) != 0;
             if(onLegBody) {
                 // 与点引脚引线/点方块同一条口径：先作废内容再撤线高亮再置选中再重画
                 //（点元件不留线高亮，免得线和元件两带叠加，见下面的 else 分支）
                 MarkContentDirty();
                 ClearWireSelection();
-                _control->GetCircuit()->SelectElement(legGx, legGy,
-                    wy.x() < legGlyph.center().x() ? SELECTED_LEFT
-                                                   : SELECTED_RIGHT);
+                if(toggleMulti) {
+                    _control->GetCircuit()->ToggleSelectionAt(legGx, legGy);
+                } else {
+                    _control->GetCircuit()->SelectElement(legGx, legGy,
+                        wy.x() < legGlyph.center().x() ? SELECTED_LEFT
+                                                       : SELECTED_RIGHT);
+                }
                 QWidget::repaint();
             } else if(onPinArg) {
                 // 点可喂养位输入的实参方块 = 点它那根引脚引线（CODESYS：选中引脚
@@ -3494,10 +3565,18 @@ void DrawWidget:: mouseReleaseEvent(QMouseEvent* event)
                     for(int i2 = 0; i2 < DISPLAY_MATRIX_X_SIZE && bgx < 0; i2++)
                         for(int j2 = 0; j2 < DISPLAY_MATRIX_Y_SIZE; j2++)
                             if(dmS[i2][j2] == bbLeaf) { bgx = i2; bgy = j2; break; }
-                    if(bgx >= 0)
-                        _control->GetCircuit()->SelectElement(bgx, bgy,
-                            wy.x() < bb->first.center().x() ? SELECTED_LEFT
-                                                            : SELECTED_RIGHT);
+                    if(bgx >= 0) {
+                        if(toggleMulti) {
+                            _control->GetCircuit()->ToggleSelectionAt(bgx, bgy);
+                        } else {
+                            _control->GetCircuit()->SelectElement(bgx, bgy,
+                                wy.x() < bb->first.center().x() ? SELECTED_LEFT
+                                                                : SELECTED_RIGHT);
+                        }
+                    }
+                } else if(toggleMulti && gx >= 0 && gy >= 0 &&
+                          _control->GetCircuit()->ConnectableLeafAt(gx, gy) != nullptr) {
+                    _control->GetCircuit()->ToggleSelectionAt(gx, gy);
                 } else {
                     _control->MoveCursorMouseClick(wy.x(), wy.y());
                 }
@@ -5041,8 +5120,11 @@ void DrawWidget::DrawInsertMarkers(PainterPtr Hcr)
         const int tgtWhichM = (cirM != nullptr && m_spotAnchorGx >= 0 &&
                                m_spotAnchorGy >= 0)
             ? cirM->GetDisplayMatrixWhich()[m_spotAnchorGx][m_spotAnchorGy] : 0;
-        if(m_moveLeaf != nullptr && m_moveWhich > 0 &&
-           SameReplaceFamily(m_moveWhich, tgtWhichM)) {
+        const bool elemRep = (m_moveLeaf != nullptr && m_moveWhich > 0 &&
+                              SameReplaceFamily(m_moveWhich, tgtWhichM));
+        const bool operRep = (m_moveLeaf == nullptr && !m_ghostOperand.isEmpty() &&
+                              (tgtWhichM == ELEM_CONTACTS || tgtWhichM == ELEM_COIL));
+        if(elemRep || operRep) {
             const bool hitSpot = (m_spotState == SELECTED_INSIDE);
             const bool lit = hitSpot && m_spotValid;
             const QColor col = lit ? green : grey;
@@ -5440,6 +5522,8 @@ bool DrawWidget::CancelActiveGesture()
     m_netBeforeRung = -1;
     m_moveDrag = false;
     m_moveLeaf = nullptr;
+    m_outDragPress = false;
+    m_outDragText.clear();
     m_dropCell = QRect();
     m_pressOnElem = false;
     m_wirePressPos = QPoint(-1, -1);   // no re-arming until the button is up
@@ -5482,7 +5566,9 @@ void DrawWidget::UpdateGestureTip(const QPoint &globalPos)
             else if(m_spotState == SELECTED_BELOW)
                 tip = Lang::Tr("松手：并成下方的支路");
             else if(m_spotState == SELECTED_INSIDE)
-                tip = Lang::Tr("松手：替换这个元件");
+                tip = (m_moveLeaf == nullptr && !m_ghostOperand.isEmpty())
+                          ? Lang::Tr("松手：替换操作数")
+                          : Lang::Tr("松手：替换这个元件");
         }
     } else if(m_rungDrag) {
         tip = Lang::Tr("松手：把本梯级移到这个分界（Esc 取消）");
@@ -5712,6 +5798,11 @@ void DrawWidget::dropEvent(QDropEvent* event)
     }
     if(payload.insn) {
         _control->ProcessMenu(payload.code);
+    } else if(m_spotTarget != nullptr && m_spotValid &&
+              m_spotState == SELECTED_INSIDE) {
+        // 拖操作数到既有触点/线圈 Inside：仅替换操作数名，保留取反/边沿/置复位标志
+        const QByteArray operand = payload.operand.toUtf8();
+        _control->ReplaceLeafOperand(m_spotTarget, operand.constData());
     } else {
         // 变量表拖进来的操作数：落点插常开触点（末端落线圈），名字一次写进去
         const QByteArray operand = payload.operand.toUtf8();
@@ -9522,6 +9613,53 @@ bool DrawWidget::event(QEvent *event)
     return QWidget::event(event);
 }
 
+bool DrawWidget::WantsDeleteKey() const
+{
+    if(_control == nullptr || _control->IsSimulate() || _control->IsMonitor())
+        return false;
+    const bool extraRowLive = (m_extraSelBox != nullptr &&
+                               _control->GetCircuit() != nullptr &&
+                               _control->GetCircuit()->StructGen() == m_extraSelStructGen);
+    return HasWireSelection() || extraRowLive;
+}
+
+QString DrawWidget::DragOutOperandAt(const QPoint &contentPos) const
+{
+    if(const TextCellHit *cell = TextCellAt(QPointF(contentPos))) {
+        if(cell->kind != 0 && !cell->text.trimmed().isEmpty())
+            return cell->text.trimmed();
+    }
+    const QString mon = MonitorNameAt(QPointF(contentPos)).trimmed();
+    if(!mon.isEmpty()) return mon;
+    if(_control == nullptr || _control->GetCircuit() == nullptr) return QString();
+    int gx = -1, gy = -1;
+    const_cast<DrawWidget*>(this)->PosToGrid(contentPos, &gx, &gy);
+    Circuit *cir = _control->GetCircuit();
+    ElemLeaf *leaf = cir->ConnectableLeafAt(gx, gy);
+    if(leaf == nullptr) return QString();
+    const int which = cir->GetDisplayMatrixWhich()[gx][gy];
+    const char *src = nullptr;
+    switch(which) {
+    case ELEM_CONTACTS: src = leaf->d.contacts.name; break;
+    case ELEM_COIL:     src = leaf->d.coil.name; break;
+    case ELEM_TON:
+    case ELEM_TOF:
+    case ELEM_RTO:      src = leaf->d.timer.name; break;
+    case ELEM_CTU:
+    case ELEM_CTD:
+    case ELEM_CTC:      src = leaf->d.counter.name; break;
+    case ELEM_RES:      src = leaf->d.reset.name; break;
+    case ELEM_ONE_SHOT_RISING:
+    case ELEM_ONE_SHOT_FALLING: src = leaf->d.oneShot.name; break;
+    case ELEM_ST_CALL:
+        src = (leaf->d.stCall.instance[0] != '\0') ? leaf->d.stCall.instance
+                                                   : leaf->d.stCall.pou;
+        break;
+    default: break;
+    }
+    return (src != nullptr && src[0] != '\0') ? QString::fromUtf8(src).trimmed() : QString();
+}
+
 void DrawWidget::changeEvent(QEvent *event)
 {
     switch(event->type()) {
@@ -11813,6 +11951,20 @@ void DrawWidget::BuildElementContextMenu(ElemLeaf *leaf, int which, QMenu &menu)
     }
     menu.addSeparator();
     AddCopyMoveDelete(menu);
+    // 方向性粘贴（CODESYS PasteAbove / PasteBelow / PasteRight）
+    {
+        Circuit *cirP = _control != nullptr ? _control->GetCircuit() : nullptr;
+        const bool hasClip = (cirP != nullptr && cirP->HasClipboard());
+        QAction *pAbove = AddCtxAction(menu, QStringLiteral("m_paste"),
+                                       QObject::tr("粘贴到上方 (并联)"), MNU_PASTE_ABOVE);
+        QAction *pBelow = AddCtxAction(menu, QStringLiteral("m_paste"),
+                                       QObject::tr("粘贴到下方 (并联)"), MNU_PASTE_BELOW);
+        QAction *pRight = AddCtxAction(menu, QStringLiteral("m_paste"),
+                                       QObject::tr("粘贴到右侧 (串联)"), MNU_PASTE_RIGHT);
+        pAbove->setEnabled(hasClip);
+        pBelow->setEnabled(hasClip);
+        pRight->setEnabled(hasClip);
+    }
     // 支路（并联腿）级结构命令：模型的选中粒度是元件，这几条以"选中元件所在的那条
     // 支路"为锚。不把"支路"做成可选中对象是刻意的——那会多出一套与元件选中并行的
     // 状态，用户也说不清当前选的是哪一个。不在支路里就置灰：摆一条点了必报错的项

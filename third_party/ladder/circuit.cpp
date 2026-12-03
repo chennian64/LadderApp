@@ -2982,6 +2982,45 @@ void Circuit::SetBoxSelection(const std::vector<BoxSelItem> &hits)
     }
 }
 
+void Circuit::ToggleSelectionAt(int gx, int gy)
+{
+    if(gx < 0 || gx >= DISPLAY_MATRIX_X_SIZE ||
+       gy < 0 || gy >= DISPLAY_MATRIX_Y_SIZE)
+        return;
+    ElemLeaf *leaf = ConnectableLeafAt(gx, gy);
+    if(leaf == nullptr) return;
+    const int which = DisplayMatrixWhich[gx][gy];
+    if(which <= 0) return;
+
+    if(Selected == nullptr) {
+        SelectElement(gx, gy, SELECTED_LEFT);
+        return;
+    }
+    if(leaf == Selected) {
+        if(MultiSel.empty()) return;   // 仅剩主选中：保持选中，避免空光标
+        auto it = MultiSel.begin();
+        ElemLeaf *nextPrimary = it->first;
+        const int nextWhich = it->second;
+        MultiSel.erase(it);
+        leaf->selectedState = SELECTED_NONE;
+        Selected = nextPrimary;
+        SelectedWhich = nextWhich;
+        if(Selected != nullptr)
+            Selected->selectedState = SELECTED_LEFT;
+        WhatCanWeDoFromCursorAndTopology();
+        return;
+    }
+    auto it = MultiSel.find(leaf);
+    if(it != MultiSel.end()) {
+        leaf->selectedState = SELECTED_NONE;
+        MultiSel.erase(it);
+    } else {
+        MultiSel[leaf] = which;
+        leaf->selectedState = SELECTED_LEFT;
+    }
+    WhatCanWeDoFromCursorAndTopology();
+}
+
 BOOL Circuit::IsMultiSelected(const ElemLeaf *leaf) const
 {
     return (leaf && MultiSel.find(const_cast<ElemLeaf *>(leaf)) != MultiSel.end())
@@ -7208,6 +7247,42 @@ ElemLeaf *Circuit::PasteElement()
         return nullptr;
     }
     return _lastAddedLeaf;
+}
+
+ElemLeaf *Circuit::PasteElementAt(int spotState)
+{
+    if(_selectBuffer.isEmpty() || Selected == nullptr) return nullptr;
+    if(spotState != SELECTED_ABOVE && spotState != SELECTED_BELOW &&
+       spotState != SELECTED_RIGHT && spotState != SELECTED_LEFT)
+        return nullptr;
+    const int savedState = Selected->selectedState;
+    Selected->selectedState = spotState;
+    WhatCanWeDoFromCursorAndTopology();
+    ElemLeaf *res = PasteElement();
+    if(res == nullptr && Selected != nullptr) {
+        Selected->selectedState = savedState;
+        WhatCanWeDoFromCursorAndTopology();
+    }
+    return res;
+}
+
+BOOL Circuit::SetLeafOperand(ElemLeaf *target, const char *name)
+{
+    if(target == nullptr || name == nullptr || name[0] == '\0') return FALSEQ;
+    const int which = WhichOfLeaf(target);
+    if(which == ELEM_CONTACTS) {
+        std::strncpy(target->d.contacts.name, name, MAX_NAME_LEN - 1);
+        target->d.contacts.name[MAX_NAME_LEN - 1] = '\0';
+        BumpEditGen();
+        return TRUEQ;
+    }
+    if(which == ELEM_COIL) {
+        std::strncpy(target->d.coil.name, name, MAX_NAME_LEN - 1);
+        target->d.coil.name[MAX_NAME_LEN - 1] = '\0';
+        BumpEditGen();
+        return TRUEQ;
+    }
+    return FALSEQ;
 }
 void Circuit::CopyRung(int atRung)
 {

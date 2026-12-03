@@ -465,6 +465,8 @@ public:
     // 线圈）。typeHint 走与属性框同一条符号闸门（EditorServices::
     // CheckOperandNames）：未声明名就地补声明，默认 BOOL（LD 触点/线圈只吃 BOOL）。
     BOOL DropOperandAtCursor(const char *name, int typeHint = LD_OPER_HINT_BOOL);
+    // 拖操作数到既有触点/线圈 Inside：仅替换操作数名，保留取反/边沿/置复位标志（一次撤销事务）
+    BOOL ReplaceLeafOperand(ElemLeaf *target, const char *name, int typeHint = LD_OPER_HINT_BOOL);
     void ProcessMenu(int code);
     // 网络（梯级）右键菜单：命令直接作用于点名的那个梯级，不依赖光标选中——
     // 折叠起来的梯级在显示矩阵里没有登记格，靠光标定位不到它
@@ -487,6 +489,9 @@ public:
     void CutSelected();
     void PasteSelected();
     void DeleteSelected();
+    bool HasClipboard() const;
+    // 画布当前是否要自己消费 Del（导线选中 / 扩展实参行选中）：宿主 eventFilter 据此让位
+    bool WantsDeleteKey() const;
     void SetShiftDown(bool shift);
     bool IsMonitor()const{return _fromLD || _monitorMode;}
     // 上位机在线监视态由宿主下发（原先只有独立跑 .ld 时 _fromLD 才为真，宿主

@@ -217,6 +217,8 @@ public:
     };
     // 框选落地：首项成主选中（走单选路径），其余进多选集；空表＝只清多选
     void SetBoxSelection(const std::vector<BoxSelItem> &hits);
+    // Shift/Ctrl+点击 多选切换（CODESYS GfxEdControl.cs）：在主选中/多选集中切换该元件
+    void ToggleSelectionAt(int gx, int gy);
     BOOL IsMultiSelected(const ElemLeaf *leaf) const;
     BOOL HasMultiSelection(void)const{ return !MultiSel.empty(); }
     int MultiSelectionCount(void)const{ return static_cast<int>(MultiSel.size()); }
@@ -309,6 +311,11 @@ public:
     // 落地并返回"实际落进去的那个叶"（闸门挡下时返回 nullptr）——拖放路径要用
     // 它把元件垫到用户放下的那一格（见 PadPastedToColumn）。
     ElemLeaf *PasteElement();
+    // 方向性粘贴（CODESYS PasteAbove / PasteBelow / PasteRight）：按指定插入方位
+    // （SELECTED_ABOVE / SELECTED_BELOW / SELECTED_RIGHT）落地，失败时恢复原选中方位。
+    ElemLeaf *PasteElementAt(int spotState);
+    // 替换既有触点/线圈的操作数名（CODESYS 拖操作数到 Inside）：保留取反/边沿/置复位等属性。
+    BOOL SetLeafOperand(ElemLeaf *target, const char *name);
     // 拖拽移动/复制（CODESYS 式主体拖动）的落地：把选中元件搬到目标格
     // （copy=FALSEQ）或就地复制一份（copy=TRUEQ）。目标格为空白/导线格时
     // 锚到该处最近元件的插入侧，可跨梯级。整段事务由 MainControl 包在

@@ -3041,6 +3041,32 @@ BOOL MainControl::DropOperandAtCursor(const char *name, int typeHint)
     return ok;
 }
 
+BOOL MainControl::ReplaceLeafOperand(ElemLeaf *target, const char *name, int typeHint)
+{
+    _thisControl = this;
+    if(_circuit == nullptr || target == nullptr || IsSimulate() || IsMonitor())
+        return FALSEQ;
+    const QString qname = QString::fromUtf8(name != nullptr ? name : "").trimmed();
+    if(qname.isEmpty()) return FALSEQ;
+    if(!EditorServices::CheckOperandNames(QStringList(qname), typeHint))
+        return FALSEQ;
+    BOOL ok = FALSEQ;
+    CHANGING_PROGRAM(ok = _circuit->SetLeafOperand(target, qname.toUtf8().constData()));
+    if(ok == TRUEQ)
+        EditorServices::NotifyOperandsCommitted();
+    return ok;
+}
+
+bool MainControl::HasClipboard() const
+{
+    return _circuit != nullptr && _circuit->HasClipboard();
+}
+
+bool MainControl::WantsDeleteKey() const
+{
+    return _drawWindow != nullptr && _drawWindow->WantsDeleteKey();
+}
+
 BOOL MainControl::HighlightElement(int rung, const char *path)
 {
     // 交叉引用 / 编译诊断的"跳到那个元件"：模型层按 (梯级, 容器下标链) 选中，
@@ -3619,6 +3645,18 @@ cmp:
 
         case MNU_PASTE_ELEMENT:
             CHANGING_PROGRAM(_circuit->PasteElement())
+            break;
+
+        case MNU_PASTE_ABOVE:
+            CHANGING_PROGRAM(_circuit->PasteElementAt(SELECTED_ABOVE))
+            break;
+
+        case MNU_PASTE_BELOW:
+            CHANGING_PROGRAM(_circuit->PasteElementAt(SELECTED_BELOW))
+            break;
+
+        case MNU_PASTE_RIGHT:
+            CHANGING_PROGRAM(_circuit->PasteElementAt(SELECTED_RIGHT))
             break;
 
         case MNU_COPY_RUNG:
