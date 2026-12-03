@@ -68,8 +68,13 @@ struct HmiAlarmItem {
     QStringList latchValues;
     QString displayFg;
     QString displayBg;
+    QString displayFontName;
+    int displayFontSize = 0;
     bool displayBold = false;
     bool displayItalic = false;
+    QString displayBitmap;
+    bool displayTransparent = false;
+    QString displayTransparentColor;
 };
 
 // GetAlarms reply -> live rows + history events. false = the reply shape is wrong,
@@ -307,7 +312,16 @@ private:
     bool m_blinkPhase{true};
     bool IsElementBlinkingOff(const ladderapp::HmiElement& e) const;
 public:
-    void toggleBlinkPhase() { m_blinkPhase = !m_blinkPhase; update(); }
+    void toggleBlinkPhase()
+    {
+        m_blinkPhase = !m_blinkPhase;
+        // 仅当页面上存在配置了 blinkVar 的元素时才触发整画布重绘
+        bool hasBlink = false;
+        for (const auto& e : m_page.elements) {
+            if (!e.blinkVar.empty()) { hasBlink = true; break; }
+        }
+        if (hasBlink) update();
+    }
 };
 
 class VisualizationDialog : public QDialog
@@ -479,5 +493,7 @@ private:
     QListWidget* m_elementList{nullptr};
     bool m_syncingElementList{false};
     QTimer* m_poll{nullptr};
+    bool m_varsBusy{false};
+    bool m_alarmsBusy{false};
     DeviceManager* m_device{nullptr};
 };

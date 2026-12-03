@@ -618,54 +618,64 @@ void EtherCatMonitor::poll()
         return it != snap.end() ? it->second : 0;
     };
 
-    // 轴状态：值来自运行时注入的 <轴>_ACT_POS/_ACT_SPD/_BUSY/_DONE/_ERR/_HOMED
-    // 位置/速度是计数（DINT 量），跟随显示进制；5 个布尔列只报"是/否"，不随进制变
-    const auto& axes = m_doc.ethercat.axes;
-    for (int r = 0; r < int(axes.size()) && r < m_axes->rowCount(); ++r) {
-        const auto names = ladderapp::AxisStatusVars(axes[r].name);
-        auto setv = [this](int row, int col, const QString& text,
-                           const QBrush& fg = QBrush()) {
-            if (auto* it = m_axes->item(row, col)) {
-                it->setText(text);
-                it->setForeground(fg);
-            }
-        };
-        setv(r, 2, QString::fromStdString(
-                       ladderapp::FormatIntRadix(get(names[0]), radix, "DINT")));
-        setv(r, 3, QString::fromStdString(
-                       ladderapp::FormatIntRadix(get(names[1]), radix, "DINT")));
-        setv(r, 4, get(names[2]) ? tr("是") : tr("否"),
-             get(names[2]) ? QBrush(QColor(0xe8, 0xa0, 0x3a)) : QBrush());
-        setv(r, 5, get(names[3]) ? tr("是") : tr("否"),
-             get(names[3]) ? QBrush(QColor(0x2f, 0xb3, 0x7e)) : QBrush());
-        setv(r, 6, get(names[4]) ? tr("是") : tr("否"),
-             get(names[4]) ? QBrush(QColor(0xe0, 0x4f, 0x4f)) : QBrush());
-        setv(r, 7, get(names[5]) ? tr("是") : tr("否"));
-    }
-
-    // IO 位：值 = 变量表同名位；输入位的强制复选框与快照同步
-    const auto& bits = m_doc.ethercat.ioBits;
-    for (int r = 0; r < int(bits.size()) && r < m_io->rowCount(); ++r) {
-        const long long v = get(bits[r].name);
-        if (auto* it = m_io->item(r, 4)) {
-            it->setText(v ? QStringLiteral("1") : QStringLiteral("0"));
-            it->setForeground(v ? QBrush(QColor(0x2f, 0xb3, 0x7e)) : QBrush());
-        }
-        if (bits[r].input) {
-            if (auto* chk = qobject_cast<QCheckBox*>(m_io->cellWidget(r, 5))) {
-                QSignalBlocker block(chk);
-                chk->setChecked(v != 0);
-                chk->setEnabled(m_engine && m_engine->FakeMode());
-            }
+    // 轴状态：仅在轴状态弹窗可见时刷新表格（隐藏时跳过），且逐格判等避免无效重绘
+    if (m_axesDlg != nullptr && m_axesDlg->isVisible()) {
+        const auto& axes = m_doc.ethercat.axes;
+        for (int r = 0; r < int(axes.size()) && r < m_axes->rowCount(); ++r) {
+            const auto names = ladderapp::AxisStatusVars(axes[r].name);
+            auto setv = [this](int row, int col, const QString& text,
+                               const QBrush& fg = QBrush()) {
+                if (auto* it = m_axes->item(row, col)) {
+                    if (it->text() != text) it->setText(text);
+                    if (it->foreground() != fg) it->setForeground(fg);
+                }
+            };
+            setv(r, 2, QString::fromStdString(
+                           ladderapp::FormatIntRadix(get(names[0]), radix, "DINT")));
+            setv(r, 3, QString::fromStdString(
+                           ladderapp::FormatIntRadix(get(names[1]), radix, "DINT")));
+            setv(r, 4, get(names[2]) ? tr("是") : tr("否"),
+                 get(names[2]) ? QBrush(QColor(0xe8, 0xa0, 0x3a)) : QBrush());
+            setv(r, 5, get(names[3]) ? tr("是") : tr("否"),
+                 get(names[3]) ? QBrush(QColor(0x2f, 0xb3, 0x7e)) : QBrush());
+            setv(r, 6, get(names[4]) ? tr("是") : tr("否"),
+                 get(names[4]) ? QBrush(QColor(0xe0, 0x4f, 0x4f)) : QBrush());
+            setv(r, 7, get(names[5]) ? tr("是") : tr("否"));
         }
     }
 
-    // 状态行 + 现代状态徽章联动
+    // IO 位：仅在 IO 弹窗可见时刷新表格（隐藏时跳过），且逐格判等
+    if (m_ioDlg != nullptr && m_ioDlg->isVisible()) {
+        const auto& bits = m_doc.ethercat.ioBits;
+        for (int r = 0; r < int(bits.size()) && r < m_io->rowCount(); ++r) {
+            const long long v = get(bits[r].name);
+            if (auto* it = m_io->item(r, 4)) {
+                const QString txt = v ? QStringLiteral("1") : QStringLiteral("0");
+                const QBrush fg = v ? QBrush(QColor(0x2f, 0xb3, 0x7e)) : QBrush();
+                if (it->text() != txt) it->setText(txt);
+                if (it->foreground() != fg) it->setForeground(fg);
+            }
+            if (bits[r].input) {
+                if (auto* chk = qobject_cast<QCheckBox*>(m_io->cellWidget(r, 5))) {
+                    const bool wantChk = (v != 0);
+                    const bool wantEn = (m_engine && m_engine->FakeMode());
+                    if (chk->isChecked() != wantChk) {
+                        QSignalBlocker block(chk);
+                        chk->setChecked(wantChk);
+                    }
+                    if (chk->isEnabled() != wantEn) chk->setEnabled(wantEn);
+                }
+            }
+        }
+    }
+
+    // 状态行 + 现代状态徽章联动（文本不变不重设）
     const auto st = m_engine->State();
-    m_state->setText(tr("%1 · 周期 %2 μs · %3")
-                         .arg(StateText(st))
-                         .arg(m_engine->EffectiveCycleUs())
-                         .arg(m_engine->FakeMode() ? tr("模拟模式") : tr("真实网卡")));
+    const QString stateTxt = tr("%1 · 周期 %2 μs · %3")
+                                 .arg(StateText(st))
+                                 .arg(m_engine->EffectiveCycleUs())
+                                 .arg(m_engine->FakeMode() ? tr("模拟模式") : tr("真实网卡"));
+    if (m_state->text() != stateTxt) m_state->setText(stateTxt);
     const QString stateProp =
         (st == ladderapp::rt::RunState::Running) ? QStringLiteral("running")
         : (st == ladderapp::rt::RunState::Paused) ? QStringLiteral("paused")
@@ -724,11 +734,13 @@ void EtherCatMonitor::showTableDialog(QDialog*& dlg, QTableWidget* table,
 void EtherCatMonitor::ShowAxesDialog()
 {
     showTableDialog(m_axesDlg, m_axes, tr("EtherCAT 轴状态"), 760, 420);
+    poll();
 }
 
 void EtherCatMonitor::ShowIoDialog()
 {
     showTableDialog(m_ioDlg, m_io, tr("EtherCAT IO 位"), 640, 420);
+    poll();
 }
 
 bool EtherCatMonitor::ForceVarText(const QString& name, const QString& text,

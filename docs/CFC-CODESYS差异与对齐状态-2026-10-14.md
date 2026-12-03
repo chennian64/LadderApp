@@ -8,7 +8,12 @@
 > 实机参考图 `artifacts/shots/codesys-cfc-reference-2026-10-14.png`。
 > **口径**：凡标「已落」的都已回代码复核（本仓规矩）；标 ⚑ 的是转述未逐行复核，落码前须二次取证。
 >
-> **2026-10-15 更正（读这份文档前先看这条）**：本文有若干行**高估或过期**，本轮已回代码改掉并记在
+> **2026-11-30 复核更正**：静态反编译复核发现本文 §0/§3/§6 的"已无 ❌/⚠️ 项"口径偏乐观；
+> 本轮已补齐高优先级缺口（① `CfcOrderByDataFlow` + 画布入口；② `EditPageSizeInteractive` 页幅面/名称/说明编辑对话框；
+> ③ 内联 ST 格输入助手 `F2`/`Ctrl+Space` 与"…"按钮；④ 工具条 CFC 分支及"插入功能块/函数"入口；
+> ⑤ `CfcDiff`/`CfcElementSignature` 纳入 `executionOrder` 软差异与 `Page`）。
+> 仍余中/低优先级缺口（页选择条与页级剪贴板、执行流高亮、连接标记一键成对切换、选择/连接相连引脚、连线颜色用户可配 UI、
+> 格旁消息指示、逐位上移/下移、全量重布/按接口重置引脚、网格吸附与打印比例边距开关），本表状态按实标为「部分」。
 > `docs/CODESYS差异复盘与补齐-2026-10-15.md`：① "工艺参数体系 ✅ 已落"当时只到模型层，编译器不读
 > `e.parameters`、对话框填了不改程序行为（现已按对侧两档接线）；② "取反/S/R 已落"当时在 UI 层不成立
 > （`ToggleNegate` 零生产调用、`setReset` 无处读写），现已有画布入口；③ 下面 §0 表"执行次序"那行
@@ -37,8 +42,8 @@
 | 反馈环（允许环 = 读上一拍） | `[CE]GfxEdAdapter.cs:1242-1540` | `CfcAnalyzeOrder` + 文档序断环 + 上一拍槽值 | ✅ 已落（含实跑判据） |
 | 隐式变量 + `{attribute 'hide'}` 通道 | `[CO]Common.cs:154-169` | 隐式变量登记 + 生成文本写 hide | ✅ 已落 |
 | 跨页命名网标（连接标号） | `[CO]CFCSource/SinkConnectionMark.cs` | 解析 + 重名/无源诊断 + 跳页 | ✅ 已落 |
-| 页（名字/说明/幅面/页序/越界） | `[CO]CFCPage.cs`、`[CE]EditWorkingSheetDialog.cs` | 页序/越界/跳页 + 画布投影 | ✅ 已落 |
-| 执行次序（徽标 / 拓扑整理 / 三命令） | `[CO]FillExecutionOrderTableVisitor.cs` | 徽标 + 按拓扑整理已落；**DataFlow / SetExecutionOrder 命令未落** | ⚠️ 部分 |
+| 页（名字/说明/幅面/页序/越界） | `[CO]CFCPage.cs`、`[CE]EditWorkingSheetDialog.cs` | 页序/越界/跳页 + 画布投影 + **页幅面/名称/说明编辑对话框（11-30）**；仍缺页选择条与页级剪贴板 | ⚠️ 部分 |
+| 执行次序（徽标 / 拓扑整理 / 数据流整理 / 三命令） | `[CO]FillExecutionOrderTableVisitor.cs`、`OrderByDataFlowCommand.cs` | 徽标 + 按拓扑整理 + 选中域整理 + `CfcSetExecutionOrder` + **`CfcOrderByDataFlow`（11-30）**；仍缺逐位上移/下移 | ⚠️ 部分 |
 | 连线几何（**绕径路由** + 控制点 + 关节 + 线段拖动） | `[CE]RoutingTable.cs`(1554) + `SparsePointArray.cs`(509) + `MoveConnectionLineAction.cs`(1069) | **已落**：`CfcRouteOrthogonal`（两段式：先出对侧惯用形状的候选——正向 H-V-H + 竖段通道避障、反向绕上/下自由通道——整条做净空校验，干净就原样返回；候选被挡才上 **Lee 波面** `CfcRouteWavefront`）→ `CfcScene::RouteFor/ObstacleRects` → `CfcWireItem::Rebuild`；控制点增删改（`CfcAddControlPoint` 一族）+ 双击连线加点 + 拖点 + 锁定/恢复自动 + 右键"连线"菜单；`CfcMoveSegment` 线段拖动 | ✅ 已落（Lee 波面已落，见 §6.1 的实现口径与差异） |
 | 在线监视（连线按流量着色 / 强制 / 准备值） | `[CE]CollectMonitoringConnectionsVisitor.cs`、`Common.GetPenForConnection` | **已落**：连线热/冷着色（`CfcScene::WireLiveHot`，未知值落中性色）、值芯片、强制/准备值角标、元素断点三态 + F9；`HighlightElement` 已接 F7 诊断与断点暂停两条通路 | ✅ 已落 |
 | 工具箱（15 项：指针/控制点/输入/输出/运算块/跳转/标签/返回/合成器/选择器/注释/连接标记源/库/输入引脚/输出引脚） | 实机参考图右侧工具箱 | **已落 12 类元件 + 指针/输入·输出引脚 3 个鼠标工具**（`ToolboxWidget::kCfcTools` + `CfcEditor::SetTool` + 拖放加脚）；控制点**无双击内置工具位**，走"双击连线 / 右键连线菜单"加 | ✅ 已落 |
@@ -47,14 +52,14 @@
 | 参数体系（Parameters / PreparedParameters + 隐藏初始化方法） | `[CO]CFCParameter.cs`、`CFCParameterInitializationMethodObject.cs`、`[CE]CFCParameterPresenter.cs` | **已落**：`CfcParameter`（9 字段）+ `CfcElement::parameters/preparedParameters`（含 JSON 往返与发号）+ `CfcCollectParameters`（回填宿主实例名 + `AmbigousInstanceUsage` 检测）+ `CfcParameterInitMethodName/Variable/ReturnType` + `CfcSynthesizeParameterInit`（`{p <id>} <实例>.<形参> := <值>;`）；右键"编辑工艺参数…"对话框 | ✅ 已落（对话框为精简表格式，非对侧树形 ParameterPresenter） |
 | 交叉引用 / 重构四操作（加/删/改名/重排变量） | `[CO]Refactoring*Visitor.cs`(4)、`CFCRefactoringSupport.cs:60-193` | **已落**：`CrossRefIndex` 的 `case Cfc`（输入/输出名字槽 + 盒实例名槽，引脚标签/网标名列"不算引用"）+ 全局改名经 `RewriteCfcJsonVarRefs`/`RewriteCfcJsonPouRefs`；模型四操作 `CfcReorderPins` / `CfcRemovePinByLabel` / `CfcInsertInput·OutputPin` / `CfcDropVariable` + `CfcPruneConnections` | ✅ 已落（模型层；UI 触发见 §6.2） |
 | 分组 / 叠放序 / 自动连线 / 连线颜色映射 | `CFCItemComparer.cs`、`[CE]GfxEdAdapter.GetPenForType` + `OptionsHelper.LineColors` | **已落（10-15）**：分组（模型 `CfcGroup*` + 画布组框/拖一个动整组）、叠放序（`CfcSendToFront/Back` + 带"改发射序"确认框）、自动连线（拖动贴合空闲引脚，半径半步，可关）、连线按类型着色（`CfcTypeColorSlot` + 画布调色板，缺省关） | ✅ 已落（叠放序按用户要求落，带确认；见 §6.3 修订） |
-| 元素级 diff（含"仅顺序变化"软差异）/ 合并 diff / 影子图元 | `[CE]CFCDiff.cs`(860)、`CFCEmbeddedDiffViewer.cs`(1105) | **已落**：`CfcDiff`（以元件 id 为身份键：Added/Removed/Changed；连线按引脚对）+ `CfcShadowItems` + `CfcScene::SetShadows`（灰色虚线幽灵画在原位）+ `CfcEditor::SetShadowDiff`；**CFC 已接入既有 diff 查看器**（`ProjectDiff::KeysOfPou` 的 Cfc 分支 + `EditorWindow::showLdDiff` 的 CFC 分支） | ✅ 已落（10-15；复用 `DiffView`/`ProjectDiff`，不再需要 ProjectCompare） |
+| 元素级 diff（含"仅顺序变化"软差异）/ 合并 diff / 影子图元 | `[CE]CFCDiff.cs`(860)、`CFCEmbeddedDiffViewer.cs`(1105) | **已落（11-30 补齐）**：`CfcDiff` 纳入 `executionOrder` 软差异（`CfcDiffState::OrderChanged`）与 `Page`；`CfcShadowItems` + `CfcScene::SetShadows` + `DiffView`/`ProjectDiff` 接入 | ✅ 已落 |
 | 语言模型查看器（看生成的 ST） | `ViewLanguageModelCommand` | `EditorWindow::showGeneratedSt`：编译后把 `generatedSt` 放进只读对话框（含类型表失败提示） | ✅ 已落 |
 | 剪贴板 / 撤销转发 | — | `activeCfcEditor()` 已加（工具箱插入与打印/PDF 已用它）；`CfcEditor` 的 Copy/Cut/Paste 已落（进程内画布剪贴板，带引脚 id/文本 id，不上系统剪贴板），撤销栈 50 步 | ✅ 已落 |
 | 子对象/访问器宿主（Method/Action/Transition/PropertyAccessor 用 CFC 画） | `[CE]CFC*EditorFactory` + `PageOriented` | `syncMemberTab` 已加 Cfc 分支（成员体可用 CFC 画） | ✅ 已落 |
 | PLCopen 交换 | 对侧亦无 CFC↔FBD 转换器 | **如实拒绝**（D5）：PLCopen schema 无 CFC 图元 → 点名告警并跳过该 POU，不导空 body、不硬塞 FBD | ✅ 已落（D5） |
 
-**一句话**：语言内核 + P5–P9 的模型层与主要接线都落了；**10-15 又把 §6 的剩余项全部落掉**，
-本表**已无 ❌/⚠️ 项**。
+**一句话**：语言内核 + P5–P9 及 11-30 高优先级缺口（输入助手/插入功能块、`OrderByDataFlow`、页幅面编辑、Diff 含执行序与页）均已落地；
+剩余中/低优先级交互项（页选择条、执行流高亮、连接标记一键切换、相连引脚选择/连接、连线颜色配置 UI 等）仍为 **⚠️ 部分**，留待后续清扫批次。
 
 ### 0.1 本次（10-14 晚）新落的三处接线
 

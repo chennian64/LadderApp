@@ -35,6 +35,7 @@
 
 class CfcView;
 class QLineEdit;
+class QToolButton;
 class QActionGroup;
 
 using ladderapp::CfcElement;
@@ -156,6 +157,14 @@ public:
     // 元件与连线的增删（全部先改模型，再同步图元）
     long InsertElement(ladderapp::cfc::Kind kind, const QPointF& at,
                        const QString& initialName = QString());
+    // 插入指定接口的 POU 运算块（FB/FUNCTION），返回新元件 id
+    long InsertPouBox(const QPointF& at, const QString& pouName,
+                      const QStringList& inputNames, const QStringList& outputNames,
+                      bool isFunction = false);
+    // 修改页幅面与名称/说明（对侧 EditWorkingSheetDialog / EditPageSizeCommand）
+    bool SetPageGeometry(long pageId, double w, double h,
+                         const QString& name = QString(),
+                         const QString& desc = QString());
     void RemoveElements(const QVector<long>& ids);
     bool Connect(long sourcePinId, long destPinId);   // 一个输入脚只允许一条线
     void RemoveConnections(const QVector<long>& ids);
@@ -508,7 +517,28 @@ public:
     void ZOrderSelection(bool front);   // 置前/置后（带"改发射序"确认框）
     // 执行次序另外两条命令（都改发射序，都带确认；见实现处对侧出处）
     void OrderTopologySelectionInteractive();   // 选中域整理
+    void OrderByDataFlow();                     // 按数据流整理（网络连续化 + 页归位）
+    void OrderByTopology();                     // 整图按拓扑整理
     void PinExecutionOrderInteractive();        // 钉到第 N 位（写 executionOrder）
+    bool EditPageSizeInteractive(long pageId = -1); // 编辑工作表 / 页幅面
+
+    // ---- 输入助手与插入功能块/函数（宿主注入，保持 CfcEditor 与 ladder 零耦合）----
+    using InlineAssistantHook = std::function<bool(const QString& currentText,
+                                                   bool isBoxType,
+                                                   QString* picked,
+                                                   QWidget* parent)>;
+    void SetInlineAssistantHook(InlineAssistantHook hook) { m_inlineAssist = std::move(hook); }
+
+    struct PouBlockSpec {
+        QString name;
+        QStringList inputs;
+        QStringList outputs;
+        bool isFunction = false;
+    };
+    using PouPickerHook = std::function<bool(PouBlockSpec* picked, QWidget* parent)>;
+    void SetPouPickerHook(PouPickerHook hook) { m_pouPicker = std::move(hook); }
+    void InsertPouBlockInteractive();
+    long InsertPouBlockAtViewCenter(const PouBlockSpec& spec);
 
     // 影子图元（P9）：把 other 侧独有、当前侧没有的元件叠成灰色虚线幽灵画在画布上，
     // 让"另一侧多了什么"在原位可见。宿主级的 diff 入口（文件对比/工程比较）不在本
@@ -601,9 +631,13 @@ private:
     CfcScene* m_scene = nullptr;
     CfcView* m_view = nullptr;
     QLineEdit* m_inline = nullptr;
+    QToolButton* m_inlineBtn = nullptr;
+    bool m_inlineAsstBusy = false;
     CfcElementItem* m_inlineItem = nullptr;
     int m_inlineSlot = -1;
     bool m_editLocked = false;
+    InlineAssistantHook m_inlineAssist;
+    PouPickerHook m_pouPicker;
     ladderapp::SnapshotUndoStack<QByteArray> m_undoStack;  // U1：统一快照撤销栈（最多 50 步）
     QByteArray m_preMoveSnap;         // 拖动节点开始前缓存的快照，松手确实移动时才压栈
     int m_lastRouteConflicts = 0;     // 上次广播过的绕行失败条数（只在变化时提示）

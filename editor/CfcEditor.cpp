@@ -2,11 +2,13 @@
 #include "CfcEditor.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QCursor>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDropEvent>        // 工具箱拖放（DragEnter/DragMove/Drop 的公共基类）
+#include <QFormLayout>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QHBoxLayout>
@@ -23,8 +25,10 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSet>
+#include <QSpinBox>
 #include <QStyleOptionGraphicsItem>
 #include <QTableWidget>
+#include <QToolButton>
 #include <QToolTip>
 #include <QTransform>
 #include <QVBoxLayout>
@@ -1730,6 +1734,55 @@ long CfcScene::InsertElement(Kind kind, const QPointF& at, const QString& initia
     return id;
 }
 
+long CfcScene::InsertPouBox(const QPointF& at, const QString& pouName,
+                            const QStringList& inputNames, const QStringList& outputNames,
+                            bool isFunction)
+{
+    const int ins = std::max(1, static_cast<int>(inputNames.size()));
+    const int outs = std::max(1, static_cast<int>(outputNames.size()));
+    CfcElement e = NewElement(m_graph, cfc::Box, ins, outs, pouName);
+    e.kindOfCall = isFunction ? 1 : 0;
+    for (int i = 0; i < inputNames.size() && static_cast<size_t>(i) < e.inputs.size(); ++i)
+        e.texts[static_cast<size_t>(i)].text = inputNames[i].toStdString();
+    for (int j = 0; j < outputNames.size() && static_cast<size_t>(j) < e.outputs.size(); ++j)
+        e.texts[e.inputs.size() + static_cast<size_t>(j)].text = outputNames[j].toStdString();
+    e.x = Snap(at.x());
+    e.y = Snap(at.y());
+    if (m_currentPage > 0) e.pageId = m_currentPage;
+    const long id = e.id;
+    ladderapp::CfcTopologicalInsert(m_graph, e);
+    RebuildAll();
+    if (auto* it = itemFor(id)) {
+        clearSelection();
+        it->setSelected(true);
+    }
+    emit graphChanged();
+    return id;
+}
+
+bool CfcScene::SetPageGeometry(long pageId, double w, double h,
+                               const QString& name, const QString& desc)
+{
+    if (w < 160.0 || h < 120.0) return false;
+    for (auto& e : m_graph.items) {
+        if (e.kind != cfc::Page || e.id != pageId) continue;
+        e.w = w;
+        e.h = h;
+        if (!name.isEmpty()) {
+            if (e.texts.empty()) e.texts.push_back({m_graph.AllocId(), name.toStdString(), true});
+            else e.texts[0].text = name.toStdString();
+        }
+        if (!desc.isEmpty() || e.texts.size() > 1) {
+            while (e.texts.size() < 2) e.texts.push_back({m_graph.AllocId(), {}, true});
+            e.texts[1].text = desc.toStdString();
+        }
+        RebuildAll();
+        emit graphChanged();
+        return true;
+    }
+    return false;
+}
+
 void CfcScene::RemoveElements(const QVector<long>& ids)
 {
     QSet<long> drop(ids.begin(), ids.end());
@@ -2768,8 +2821,30 @@ CfcEditor::CfcEditor(QWidget* parent) : QWidget(parent)
     m_inline->setObjectName(QStringLiteral("cfcInlineEdit"));
     m_inline->installEventFilter(this);
     m_inline->hide();
+    m_inlineBtn = new QToolButton(m_view->viewport());
+    m_inlineBtn->setObjectName(QStringLiteral("cfcInlineAssistBtn"));
+    m_inlineBtn->setText(QStringLiteral("…"));
+    m_inlineBtn->setToolTip(tr("输入助手（F2 / Ctrl+Space）"));
+    m_inlineBtn->setFocusPolicy(Qt::NoFocus);
+    m_inlineBtn->hide();
+    connect(m_inlineBtn, &QToolButton::clicked, this, [this] {
+        if (!InlineEditing() || !m_inlineAssist) return;
+        const CfcElement* e = m_scene->element(m_inlineItem->elementId());
+        const bool isBoxType = (e != nullptr && e->kind == cfc::Box &&
+                                static_cast<size_t>(m_inlineSlot) == e->inputs.size() + e->outputs.size());
+        m_inlineAsstBusy = true;
+        QString picked;
+        const bool ok = m_inlineAssist(m_inline->text(), isBoxType, &picked, m_view);
+        m_inlineAsstBusy = false;
+        if (ok && !picked.isEmpty() && InlineEditing()) {
+            m_inline->setText(picked);
+            m_inline->selectAll();
+        }
+        if (InlineEditing()) m_inline->setFocus();
+    });
     connect(m_inline, &QLineEdit::returnPressed, this, &CfcEditor::onInlineCommitted);
     connect(m_inline, &QLineEdit::editingFinished, this, [this] {
+        if (m_inlineAsstBusy) return;
         if (m_inlineItem != nullptr) CommitInlineEdit();
     });
     connect(m_scene, &CfcScene::aboutToRebuild, this, &CfcEditor::AbortInlineEdit);
@@ -3396,6 +3471,176 @@ void CfcEditor::OrderTopologySelectionInteractive()
     if (!m_scene->OrderTopologySelection()) m_undoStack.DiscardLastPush();   // 序没变 -> 不留空撤销步
 }
 
+// 按数据流整理（对侧 OrderByDataFlowCommand：连通网络连续化 + 同页归位 + 拓扑排齐）。
+void CfcEditor::OrderByDataFlow()
+{
+    if (m_editLocked) return;
+    const auto btn = QMessageBox::warning(
+        this, tr("按数据流整理会改变发射序"),
+        tr("CFC 的元件次序就是语句发射次序。按数据流整理会把每个连通网络收成连续块、"
+           "按页归位并按数据流重排。\n\n仍要继续吗？"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (btn != QMessageBox::Yes) return;
+    CfcGraph g = m_scene->Graph();
+    std::vector<long> before;
+    before.reserve(g.items.size());
+    for (const auto& e : g.items) before.push_back(e.id);
+    ladderapp::CfcOrderByDataFlow(g);
+    std::vector<long> after;
+    after.reserve(g.items.size());
+    for (const auto& e : g.items) after.push_back(e.id);
+    if (before == after) {
+        emit hintMessage(tr("当前发射序已满足数据流次序，无需调整。"));
+        return;
+    }
+    PushUndoSnapshot();
+    m_scene->LoadGraph(g);
+    emit contentChanged();
+    emit hintMessage(tr("已按数据流重排发射序。"));
+}
+
+// 整图按拓扑整理（与 OrderByDataFlow 并列，保留经典拓扑排序入口）。
+void CfcEditor::OrderByTopology()
+{
+    if (m_editLocked) return;
+    const auto btn = QMessageBox::warning(
+        this, tr("按拓扑整理会改变发射序"),
+        tr("CFC 的元件次序就是语句发射次序。整图按拓扑整理会重新排列所有元件。\n\n仍要继续吗？"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (btn != QMessageBox::Yes) return;
+    CfcGraph g = m_scene->Graph();
+    std::vector<long> before;
+    before.reserve(g.items.size());
+    for (const auto& e : g.items) before.push_back(e.id);
+    ladderapp::CfcOrderByTopology(g);
+    std::vector<long> after;
+    after.reserve(g.items.size());
+    for (const auto& e : g.items) after.push_back(e.id);
+    if (before == after) {
+        emit hintMessage(tr("当前发射序已满足拓扑次序，无需调整。"));
+        return;
+    }
+    PushUndoSnapshot();
+    m_scene->LoadGraph(g);
+    emit contentChanged();
+    emit hintMessage(tr("已按拓扑重排发射序。"));
+}
+
+// 编辑工作表 / 页幅面（对侧 EditWorkingSheetDialog / EditPageSizeCommand）。
+bool CfcEditor::EditPageSizeInteractive(long pageId)
+{
+    if (m_editLocked) return false;
+    std::vector<long> pids = m_scene->pageIds();
+    if (pids.empty()) {
+        const auto ans = QMessageBox::question(
+            this, tr("编辑工作表 / 页幅面"),
+            tr("当前 CFC 图尚未建立任何页（Page）。是否先插入一个默认页再调整幅面？"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (ans != QMessageBox::Yes) return false;
+        InsertAtViewCenter(QStringLiteral("page"));
+        pids = m_scene->pageIds();
+        if (pids.empty()) return false;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("编辑工作表 / 页幅面"));
+    auto* form = new QFormLayout(&dlg);
+    auto* pageCombo = new QComboBox(&dlg);
+    int initialIdx = 0;
+    for (std::size_t i = 0; i < pids.size(); ++i) {
+        const CfcElement* pe = m_scene->element(pids[i]);
+        const QString title = (pe && !pe->name().empty())
+            ? QString::fromStdString(pe->name())
+            : tr("页 #%1").arg(pids[i]);
+        pageCombo->addItem(title, QVariant::fromValue<qlonglong>(pids[i]));
+        if ((pageId > 0 && pids[i] == pageId) ||
+            (pageId <= 0 && m_scene->currentPage() > 0 && pids[i] == m_scene->currentPage())) {
+            initialIdx = static_cast<int>(i);
+        }
+    }
+    auto* nameEdit = new QLineEdit(&dlg);
+    auto* descEdit = new QLineEdit(&dlg);
+    auto* wSpin = new QSpinBox(&dlg);
+    wSpin->setRange(160, 4000);
+    wSpin->setSingleStep(40);
+    wSpin->setSuffix(QStringLiteral(" px"));
+    auto* hSpin = new QSpinBox(&dlg);
+    hSpin->setRange(120, 4000);
+    hSpin->setSingleStep(40);
+    hSpin->setSuffix(QStringLiteral(" px"));
+    auto* warnLbl = new QLabel(&dlg);
+    warnLbl->setStyleSheet(QStringLiteral("color: #b45309;"));
+
+    auto syncFields = [&](int idx) {
+        if (idx < 0 || idx >= pageCombo->count()) return;
+        const long pid = static_cast<long>(pageCombo->itemData(idx).toLongLong());
+        const CfcElement* pe = m_scene->element(pid);
+        if (!pe) return;
+        nameEdit->setText(QString::fromStdString(pe->name()));
+        descEdit->setText(pe->texts.size() > 1 ? QString::fromStdString(pe->texts[1].text) : QString());
+        wSpin->setValue(qRound(pe->w > 0 ? pe->w : 360.0));
+        hSpin->setValue(qRound(pe->h > 0 ? pe->h : 240.0));
+        const QVector<long> out = m_scene->elementsOutsidePage(pid);
+        warnLbl->setText(out.isEmpty()
+            ? tr("当前页内无越界元件。")
+            : tr("注意：当前有 %1 个归属此页的元件超出页幅面，调大宽高可消除越界。").arg(out.size()));
+    };
+    connect(pageCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg, syncFields);
+    pageCombo->setCurrentIndex(initialIdx);
+    syncFields(initialIdx);
+
+    form->addRow(tr("目标页："), pageCombo);
+    form->addRow(tr("页名称："), nameEdit);
+    form->addRow(tr("页说明："), descEdit);
+    form->addRow(tr("宽度："), wSpin);
+    form->addRow(tr("高度："), hSpin);
+    form->addRow(warnLbl);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(buttons);
+
+    if (dlg.exec() != QDialog::Accepted) return false;
+    const long targetId = static_cast<long>(pageCombo->currentData().toLongLong());
+    PushUndoSnapshot();
+    if (!m_scene->SetPageGeometry(targetId, wSpin->value(), hSpin->value(),
+                                  nameEdit->text().trimmed(), descEdit->text().trimmed())) {
+        m_undoStack.DiscardLastPush();
+        return false;
+    }
+    emit hintMessage(tr("已更新页幅面为 %1 × %2。").arg(wSpin->value()).arg(hSpin->value()));
+    return true;
+}
+
+void CfcEditor::InsertPouBlockInteractive()
+{
+    if (m_editLocked) return;
+    if (!m_pouPicker) {
+        InsertAtViewCenter(QStringLiteral("box"));
+        return;
+    }
+    PouBlockSpec spec;
+    if (!m_pouPicker(&spec, this)) return;
+    if (spec.name.trimmed().isEmpty()) return;
+    InsertPouBlockAtViewCenter(spec);
+}
+
+long CfcEditor::InsertPouBlockAtViewCenter(const PouBlockSpec& spec)
+{
+    if (m_editLocked || spec.name.trimmed().isEmpty()) return -1;
+    const QPointF center = m_view->mapToScene(m_view->viewport()->rect().center());
+    PushUndoSnapshot();
+    const long id = m_scene->InsertPouBox(center, spec.name.trimmed(),
+                                          spec.inputs, spec.outputs, spec.isFunction);
+    if (id < 0) {
+        m_undoStack.DiscardLastPush();
+        return -1;
+    }
+    emit hintMessage(tr("已插入功能块/函数 %1。").arg(spec.name.trimmed()));
+    return id;
+}
+
 // 手动钉第 N 位（对侧 SetExecutionOrderCommand + SetExecutionOrderDialog：单选一枚元件、
 // 输入名次、插到"执行序==N"的那枚前面）。这条也是对侧 executionOrder 字段的**写入方**
 // —— 之前那字段只读不写，用户想精确控制语句次序只能手改存档。
@@ -3760,11 +4005,20 @@ void CfcEditor::BeginInlineEdit(CfcElementItem* item, int slot)
     const QRectF vr = m_view->mapFromScene(item->mapToScene(r)).boundingRect();
     const int w = std::max(120, static_cast<int>(std::lround(vr.width())) + 6);
     const int h = std::max(22, static_cast<int>(std::lround(vr.height())) + 4);
-    m_inline->setGeometry(static_cast<int>(std::lround(vr.left())) - 2,
-                          static_cast<int>(std::lround(vr.top())) - 2, w, h);
+    const int lx = static_cast<int>(std::lround(vr.left())) - 2;
+    const int ty = static_cast<int>(std::lround(vr.top())) - 2;
+    m_inline->setGeometry(lx, ty, w, h);
     m_inline->setText(QString::fromStdString(e->texts[slot].text));
     m_inline->raise();
     m_inline->show();
+    if (m_inlineBtn != nullptr && m_inlineAssist) {
+        const int btnW = 24;
+        m_inlineBtn->setGeometry(lx + w, ty, btnW, h);
+        m_inlineBtn->raise();
+        m_inlineBtn->show();
+    } else if (m_inlineBtn != nullptr) {
+        m_inlineBtn->hide();
+    }
     m_inline->setFocus();
     m_inline->selectAll();
 }
@@ -3777,6 +4031,13 @@ bool CfcEditor::eventFilter(QObject* watched, QEvent* event)
         if (ke->key() == Qt::Key_Escape) {
             AbortInlineEdit();
             return true;
+        }
+        if ((ke->key() == Qt::Key_F2 && !ke->modifiers()) ||
+            (ke->key() == Qt::Key_Space && (ke->modifiers() & Qt::ControlModifier))) {
+            if (m_inlineBtn != nullptr && m_inlineAssist) {
+                m_inlineBtn->click();
+                return true;
+            }
         }
     }
     return QWidget::eventFilter(watched, event);
@@ -3791,6 +4052,7 @@ void CfcEditor::CommitInlineEdit()
     m_inlineItem = nullptr;
     m_inlineSlot = -1;
     m_inline->hide();
+    if (m_inlineBtn != nullptr) m_inlineBtn->hide();
     const CfcElement* e = m_scene->element(id);
     if (e != nullptr && slot >= 0 && static_cast<size_t>(slot) < e->texts.size() &&
         QString::fromStdString(e->texts[slot].text) == text)
@@ -3814,6 +4076,7 @@ void CfcEditor::AbortInlineEdit()
     m_inlineItem = nullptr;
     m_inlineSlot = -1;
     m_inline->hide();
+    if (m_inlineBtn != nullptr) m_inlineBtn->hide();
 }
 
 bool CfcEditor::InlineEditing() const
@@ -3922,15 +4185,15 @@ void CfcEditor::showContextMenu(const QPoint& viewportPos)
         }
     }
     menu.addSeparator();
+    QAction* ordDf = menu.addAction(tr("按数据流整理（改发射序）"));
+    ordDf->setEnabled(!m_editLocked);
+    connect(ordDf, &QAction::triggered, this, &CfcEditor::OrderByDataFlow);
     QAction* ord = menu.addAction(tr("按拓扑整理（改发射序）"));
-    connect(ord, &QAction::triggered, this, [this] {
-        if (m_editLocked) return;
-        PushUndoSnapshot();
-        CfcGraph g = m_scene->Graph();
-        ladderapp::CfcOrderByTopology(g);
-        m_scene->LoadGraph(g);
-        emit contentChanged();
-    });
+    ord->setEnabled(!m_editLocked);
+    connect(ord, &QAction::triggered, this, &CfcEditor::OrderByTopology);
+    QAction* editPg = menu.addAction(tr("编辑工作表 / 页幅面…"));
+    editPg->setEnabled(!m_editLocked);
+    connect(editPg, &QAction::triggered, this, [this] { EditPageSizeInteractive(-1); });
     // 执行次序三命令的另两条（对侧 OrderByTopologyCommand 是选中域整理、
     // SetExecutionOrderCommand 是手动钉第 N 位；上面那条整图重排顶的是 OrderByDataFlow
     // 的位置 —— 名字沿用我方既有的「按拓扑整理」）。

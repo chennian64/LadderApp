@@ -59,8 +59,10 @@ StEditor::StEditor(QWidget* parent)
             this, &StEditor::updatePauseHighlight);
     connect(this, &QPlainTextEdit::selectionChanged,
             this, &StEditor::updatePauseHighlight);
-    connect(this, &QPlainTextEdit::textChanged,
-            this, &StEditor::updatePauseHighlight);
+    connect(this, &QPlainTextEdit::textChanged, this, [this]() {
+        m_identCacheDirty = true;
+        updatePauseHighlight();
+    });
 
     // 补全器：词表动态更新；成员点补全用空前缀
     m_model = new QStringListModel(this);
@@ -453,12 +455,78 @@ void StEditor::SetLiveValues(const QMap<QString, QString>& values)
     SetLiveValuesLowered(lowered);
 }
 
+void StEditor::rebuildIdentCache() const
+{
+    m_identCacheDirty = false;
+    m_blockIdents.clear();
+    m_docIdentsLower.clear();
+    if (!document())
+        return;
+    m_blockIdents.reserve(document()->blockCount());
+    QSet<QString> lineSeen;
+    for (QTextBlock b = document()->begin(); b.isValid(); b = b.next()) {
+        QVector<QPair<QString, QString>> idents;
+        const QString lineText = b.text();
+        const int slComment = lineText.indexOf(QLatin1String("//"));
+        const int len = (slComment >= 0) ? slComment : lineText.size();
+        lineSeen.clear();
+        int i = 0;
+        while (i < len) {
+            const ushort uc = lineText[i].unicode();
+            const bool isStart = (uc >= 'A' && uc <= 'Z') ||
+                                 (uc >= 'a' && uc <= 'z') || uc == '_';
+            if (!isStart) {
+                ++i;
+                continue;
+            }
+            const int start = i;
+            ++i;
+            while (i < len) {
+                const ushort c = lineText[i].unicode();
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '_') {
+                    ++i;
+                } else {
+                    break;
+                }
+            }
+            const QString id = lineText.mid(start, i - start);
+            const QString low = id.toLower();
+            if (!lineSeen.contains(low)) {
+                lineSeen.insert(low);
+                idents.append(qMakePair(id, low));
+                m_docIdentsLower.insert(low);
+            }
+        }
+        m_blockIdents.append(std::move(idents));
+    }
+}
+
 void StEditor::SetLiveValuesLowered(const QMap<QString, QString>& values)
 {
-    if (values == m_liveValues)
+    if (values.isEmpty() && m_liveValues.isEmpty())
         return;
+    if (values.isEmpty() != m_liveValues.isEmpty()) {
+        m_liveValues = values;
+        viewport()->update();
+        return;
+    }
+    if (m_identCacheDirty)
+        rebuildIdentCache();
+    bool relevantChanged = false;
+    for (const QString& low : m_docIdentsLower) {
+        const auto oldIt = m_liveValues.constFind(low);
+        const auto newIt = values.constFind(low);
+        const bool hasOld = (oldIt != m_liveValues.constEnd());
+        const bool hasNew = (newIt != values.constEnd());
+        if (hasOld != hasNew || (hasOld && *oldIt != *newIt)) {
+            relevantChanged = true;
+            break;
+        }
+    }
     m_liveValues = values;
-    viewport()->update();
+    if (relevantChanged)
+        viewport()->update();
 }
 
 void StEditor::paintEvent(QPaintEvent* e)
@@ -466,9 +534,8 @@ void StEditor::paintEvent(QPaintEvent* e)
     QPlainTextEdit::paintEvent(e);
     if (m_liveValues.isEmpty())
         return;
-
-    static const QRegularExpression idre(
-        QStringLiteral("[A-Za-z_][A-Za-z0-9_]*"));
+    if (m_identCacheDirty)
+        rebuildIdentCache();
 
     const QColor bg = ladderapp::EditorSettings::Canvas::Color(
         ladderapp::EditorSettings::Canvas::Sidebar,
@@ -495,46 +562,38 @@ void StEditor::paintEvent(QPaintEvent* e)
         if (geom.top() > vpH)
             break;
         if (block.isVisible() && geom.bottom() >= 0) {
-            const QString lineText = block.text();
-            // 去掉单行注释尾段，避免把注释里的词当成变量画芯片
-            const int slComment = lineText.indexOf(QLatin1String("//"));
-            const QString codePart = (slComment >= 0) ? lineText.left(slComment) : lineText;
-
-            QSet<QString> seen;
-            QStringList chips;
-            auto it = idre.globalMatch(codePart);
-            while (it.hasNext()) {
-                const QString id = it.next().captured(0);
-                const QString low = id.toLower();
-                if (seen.contains(low))
-                    continue;
-                const auto vit = m_liveValues.constFind(low);
-                if (vit == m_liveValues.constEnd())
-                    continue;
-                seen.insert(low);
-                chips.append(id + QStringLiteral(" = ") + *vit);
-                if (chips.size() >= 6)
-                    break;
-            }
-            if (!chips.isEmpty()) {
-                QTextCursor endCur(block);
-                endCur.movePosition(QTextCursor::EndOfBlock);
-                const QRect endRect = cursorRect(endCur);
-                qreal x = qMax<qreal>(endRect.right() + 14.0,
-                                      contentOffset().x() + codeFm.horizontalAdvance(lineText) + 18.0);
-                const qreal h = qMin<qreal>(endRect.height() - 2.0, chipFm.height() + 4.0);
-                const qreal y = endRect.top() + (endRect.height() - h) * 0.5;
-                for (const QString& label : chips) {
-                    const qreal w = chipFm.horizontalAdvance(label) + 12.0;
-                    if (x + w > vpW - 6.0)
+            const int bnum = block.blockNumber();
+            if (bnum >= 0 && bnum < m_blockIdents.size()) {
+                QStringList chips;
+                for (const auto& pair : m_blockIdents[bnum]) {
+                    const auto vit = m_liveValues.constFind(pair.second);
+                    if (vit == m_liveValues.constEnd())
+                        continue;
+                    chips.append(pair.first + QStringLiteral(" = ") + *vit);
+                    if (chips.size() >= 6)
                         break;
-                    const QRectF chip(x, y, w, h);
-                    p.setPen(QPen(border, 1.0));
-                    p.setBrush(bg);
-                    p.drawRoundedRect(chip, h * 0.42, h * 0.42);
-                    p.setPen(fg);
-                    p.drawText(chip, Qt::AlignCenter, label);
-                    x += w + 6.0;
+                }
+                if (!chips.isEmpty()) {
+                    const QString lineText = block.text();
+                    QTextCursor endCur(block);
+                    endCur.movePosition(QTextCursor::EndOfBlock);
+                    const QRect endRect = cursorRect(endCur);
+                    qreal x = qMax<qreal>(endRect.right() + 14.0,
+                                          contentOffset().x() + codeFm.horizontalAdvance(lineText) + 18.0);
+                    const qreal h = qMin<qreal>(endRect.height() - 2.0, chipFm.height() + 4.0);
+                    const qreal y = endRect.top() + (endRect.height() - h) * 0.5;
+                    for (const QString& label : chips) {
+                        const qreal w = chipFm.horizontalAdvance(label) + 12.0;
+                        if (x + w > vpW - 6.0)
+                            break;
+                        const QRectF chip(x, y, w, h);
+                        p.setPen(QPen(border, 1.0));
+                        p.setBrush(bg);
+                        p.drawRoundedRect(chip, h * 0.42, h * 0.42);
+                        p.setPen(fg);
+                        p.drawText(chip, Qt::AlignCenter, label);
+                        x += w + 6.0;
+                    }
                 }
             }
         }

@@ -121,12 +121,20 @@ private:
     // 光标左侧的词是否"已敲完"（刚敲了分隔符/回车，或焦点将失），是则抛出
     void notifyWordCommitted(const QString& separator);
 
+    void rebuildIdentCache() const;
+
     StEditorSidebar* m_sidebar{nullptr};
     QSet<int> m_breakpoints;      // 1 基文档行
     bool m_breakpointsEnabled{true};
     int m_pauseLine{0};           // 0=无
     QMap<QString, QString> m_liveValues;    // 在线监控快照（小写名→已格式化文本；空=不显示）
     SymbolHoverProvider m_hoverProvider;
+
+    // 文本标识符缓存（textChanged 置脏）：避免在线监控每帧按全工程变量无差别重绘，
+    // 以及 paintEvent 对每个可见行反复跑正则。
+    mutable bool m_identCacheDirty{true};
+    mutable QVector<QVector<QPair<QString, QString>>> m_blockIdents;  // 行号 -> [(原文, 小写)]
+    mutable QSet<QString> m_docIdentsLower;                           // 文档内所有小写标识符
 
     QCompleter* m_completer{nullptr};
     QStringListModel* m_model{nullptr};

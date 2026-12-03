@@ -693,10 +693,15 @@ QVariant SfcStepItem::itemChange(GraphicsItemChange change, const QVariant& valu
 
 void SfcStepItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
 {
-    // 在线监视/调试态：双击是步属性的唯一入口（--shot 那条直开对话框的截图路径
-    // 走 SfcScene::EditStepDialog，不经过这里，所以不锁函数本身、只锁这个手势）
-    if (m_scene != nullptr && !m_scene->Locked())
-        m_scene->EditStepDialog(this);
+    // 在线监视/调试态：宏步双击打开只读实时子图监视窗口；普通步保持只读不弹编辑框
+    if (m_scene != nullptr) {
+        if (!m_scene->Locked()) {
+            m_scene->EditStepDialog(this);
+        } else if (isMacro()) {
+            emit m_scene->liveMacroViewRequested(stepName(), subchart(),
+                                                 m_scene->MacroSuffixFor(this));
+        }
+    }
     QGraphicsObject::mouseDoubleClickEvent(event);
 }
 
@@ -3161,9 +3166,13 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     QAction* actStepAct = nullptr;
     QAction* deactStepAct = nullptr;
     QAction* relStepAct = nullptr;
+    QAction* viewMacroAct = nullptr;
     QAction* stepToAct = nullptr;
     if (m_locked && hitStep != nullptr) {
         menu.addSeparator();
+        if (hitStep->isMacro()) {
+            viewMacroAct = menu.addAction(tr("查看宏步子图（在线监视）…"));
+        }
         actStepAct = menu.addAction(tr("置步（激活）"));
         deactStepAct = menu.addAction(tr("复位步（失活）"));
         relStepAct = menu.addAction(tr("释放置步"));
@@ -3192,6 +3201,10 @@ void SfcScene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     QAction* chosen = menu.exec(event->screenPos());
     if (chosen == nullptr) return;
     if (chosen == copyAct) emit copyRequested();
+    else if (viewMacroAct != nullptr && chosen == viewMacroAct && hitStep != nullptr) {
+        emit liveMacroViewRequested(hitStep->stepName(), hitStep->subchart(),
+                                    MacroSuffixFor(hitStep));
+    }
     else if (chosen == cutAct) emit cutRequested();
     else if (chosen == pasteAct) emit pasteRequested(event->scenePos());
     else if (chosen == delAct) DeleteSelected();
@@ -4690,6 +4703,8 @@ SfcEditor::SfcEditor(QWidget* parent, bool subchartMode)
     connect(m_scene, &SfcScene::copyRequested, this, &SfcEditor::CopySelection);
     connect(m_scene, &SfcScene::cutRequested, this, &SfcEditor::CutSelection);
     connect(m_scene, &SfcScene::pasteRequested, this, &SfcEditor::PasteSelectionAt);
+    connect(m_scene, &SfcScene::liveMacroViewRequested, this,
+            &SfcEditor::OpenLiveMacroSubchart);
     m_undoStack.Reset(Snapshot());
 }
 
@@ -5136,16 +5151,29 @@ QStringList SfcScene::TransitionIds() const
 // 子图槽名形如 sfc_<pou>_M0_t0 / $sfc_<pou>_m0_x_<步>：转换要求前缀后面全是十进制
 // 数字，步/时间锚在 pou 名后的 _x_/_t_ 上 —— 与旧 LiveSfcTransitions/LiveSfcStepTimes
 // 同一个判据，只是合并成一遍。
+QString SfcScene::MacroSuffixFor(const SfcStepItem* item) const
+{
+    if (item == nullptr || !item->isMacro()) return QString();
+    int childSeq = 0;
+    for (SfcStepItem* s : m_steps) {
+        if (s == nullptr || !s->isMacro()) continue;
+        if (s == item) return QStringLiteral("_M%1").arg(childSeq);
+        ++childSeq;
+    }
+    return QString();
+}
+
 SfcEditor::LiveFrame SfcEditor::BuildLiveFrame(
     const QString& pouName, const std::map<std::string, long long>& values,
-    const QStringList& transitionIds)
+    const QStringList& transitionIds, const QString& macroSuffix)
 {
     LiveFrame out;
     if (pouName.isEmpty() || values.empty()) return out;
-    const QString base = QStringLiteral("$sfc_") + pouName.toLower();
+    const QString unitPre = pouName.toLower() + macroSuffix.toLower();
+    const QString base = QStringLiteral("$sfc_") + unitPre;
     const QString stepPrefix = base + QStringLiteral("_x_");
     const QString timePrefix = base + QStringLiteral("_t_");
-    const QString transPrefix = QStringLiteral("sfc_") + pouName.toLower() +
+    const QString transPrefix = QStringLiteral("sfc_") + unitPre +
                                 QStringLiteral("_t");
 
     // 时间槽按名字排在 _x_ 之前（'t' < 'x'），一遍扫不完"先知道激活步"——
@@ -5170,7 +5198,7 @@ SfcEditor::LiveFrame SfcEditor::BuildLiveFrame(
             for (const QChar c : idxText) {
                 if (c < QLatin1Char('0') || c > QLatin1Char('9')) { allDigits = false; break; }
             }
-            if (!allDigits) continue;   // 子图/其它内部槽
+            if (!allDigits) continue;   // 其它子图/内部槽
             bool ok = false;
             const int idx = idxText.toInt(&ok);
             if (!ok || idx < 0 || idx >= transitionIds.size()) continue;
@@ -5182,6 +5210,53 @@ SfcEditor::LiveFrame SfcEditor::BuildLiveFrame(
         else ++it;
     }
     return out;
+}
+
+void SfcEditor::UpdateLiveValues(const QString& pouName,
+                                 const std::map<std::string, long long>& values,
+                                 bool onlineActive)
+{
+    m_lastLivePou = pouName;
+    m_lastLiveValues = values;
+    m_lastOnlineActive = onlineActive;
+    LiveFrame frame;
+    if (onlineActive && !values.empty())
+        frame = BuildLiveFrame(pouName, values, TransitionIds(), m_macroPrefix);
+    SetLiveSteps(frame.steps);
+    SetOnlineActive(onlineActive);
+    SetLiveStepTimes(frame.stepTimes);
+    SetLiveTransitions(frame.transitions);
+    if (m_liveSubEditor != nullptr)
+        m_liveSubEditor->UpdateLiveValues(pouName, values, onlineActive);
+}
+
+void SfcEditor::OpenLiveMacroSubchart(const QString& stepName,
+                                      const ladderapp::SfcChart& subchart,
+                                      const QString& macroSuffix)
+{
+    if (subchart.steps.empty() || macroSuffix.isEmpty()) return;
+    if (m_liveSubEditor != nullptr) {
+        if (QWidget* w = m_liveSubEditor->window()) w->close();
+        m_liveSubEditor = nullptr;
+    }
+    auto* dlg = new QDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+    dlg->setWindowTitle(tr("宏步「%1」子图（在线监视）").arg(stepName));
+    dlg->resize(760, 520);
+    auto* lay = new QVBoxLayout(dlg);
+    auto* subEd = new SfcEditor(dlg, /*subchartMode=*/true);
+    subEd->m_macroPrefix = m_macroPrefix + macroSuffix;
+    subEd->LoadFrom(subchart);
+    subEd->SetEditLocked(true);
+    lay->addWidget(subEd, 1);
+    auto* bb = new QDialogButtonBox(QDialogButtonBox::Close, dlg);
+    connect(bb, &QDialogButtonBox::rejected, dlg, &QDialog::close);
+    lay->addWidget(bb);
+    m_liveSubEditor = subEd;
+    m_liveSubSuffix = subEd->m_macroPrefix;
+    if (m_lastOnlineActive && !m_lastLivePou.isEmpty())
+        subEd->UpdateLiveValues(m_lastLivePou, m_lastLiveValues, m_lastOnlineActive);
+    dlg->show();
 }
 
 //-----------------------------------------------------------------------------

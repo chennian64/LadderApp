@@ -284,7 +284,28 @@ void Simulate::PushMonitorValues(const std::map<std::string,long long>& numeric,
             CollectMonitorBitNames();
         }
     }
-    const bool textChanged = (_monitorText != text);
+    bool textChanged = false;
+    if(_monitorUsedVars.empty()) {
+        textChanged = (_monitorText != text);
+    } else {
+        auto keyChanged = [&](const std::string& k) -> bool {
+            auto itOld = _monitorText.find(k);
+            auto itNew = text.find(k);
+            const bool hasOld = (itOld != _monitorText.end());
+            const bool hasNew = (itNew != text.end());
+            if(hasOld != hasNew) return true;
+            if(hasOld && itOld->second != itNew->second) return true;
+            return false;
+        };
+        for(const auto& k : _monitorUsedVars) {
+            if(keyChanged(k)) { textChanged = true; break; }
+        }
+        if(!textChanged) {
+            for(const auto& k : _monitorQueriedTexts) {
+                if(keyChanged(k)) { textChanged = true; break; }
+            }
+        }
+    }
     _monitorText = text;
     _monitorActive = true;
     ApplyMonitorNumeric(numeric);
@@ -338,44 +359,63 @@ void Simulate::PushMonitorValues(const std::map<std::string,long long>& numeric,
 
 void Simulate::ApplyMonitorNumeric(const std::map<std::string,long long>& numeric)
 {
-    for(const auto& kv : numeric) {
-        const std::string& name = kv.first;
+    auto applyOne = [this](const std::string& name, long long val) {
         char buf[MAX_NAME_LEN+8];
-        if(name.size() >= sizeof(buf)) continue;
+        if(name.size() >= sizeof(buf)) return;
         strcpy(buf, name.c_str());
         // 位要进 _singleBitItems：重放中间码的位操作只从这里读（漏了触点/线圈
         // 的带电外观整段画反）。判据 = X/Y/R 前缀的 I/O ∪ 中间码实际按位用过的
         // 名字（CollectMonitorBitNames）。
         if(buf[0]=='X' || buf[0]=='Y' || buf[0]=='R' ||
            _monitorBitNames.count(name) > 0) {
-            SetSingleBit(buf, kv.second ? TRUEQ : FALSEQ);
+            SetSingleBit(buf, val ? TRUEQ : FALSEQ);
         }
         // 字值一律也写 _variables：比较/运算重放取字值；按位读字的元件
         //（触点写成 X0.3 这类名字时读的是字 X0）同样落在这里。
-        SetSimulationVariable(buf, (SWORD)kv.second);
+        SetSimulationVariable(buf, (SWORD)val);
+    };
+    if(!_monitorUsedVars.empty()) {
+        for(const auto& name : _monitorUsedVars) {
+            auto it = numeric.find(name);
+            if(it != numeric.end())
+                applyOne(name, it->second);
+        }
+        return;
+    }
+    for(const auto& kv : numeric) {
+        applyOne(kv.first, kv.second);
     }
 }
 
 //-----------------------------------------------------------------------------
-// 收集中间码里**按位读写**的名字：触点操作数、线圈目标、位拷贝的源/目标
-//（含边沿元件的隐藏状态位）。ApplyMonitorNumeric 原来只按 X/Y/R 前缀判位名，
-// ldIn1/ldQ2 这种普通命名的位会被写进 _variables，而重放中间码的位操作
-//（INT_IF_BIT_SET/CLEAR、INT_COPY_BIT_TO_BIT 等）只读 _singleBitItems —— 名字
-// 读不到恒 0，输入为 1 时整条梯级的得电外观都会画反。按中间码的实际用法补一份
-// 位名清单，快照里的这些名字同时落 _singleBitItems。
+// 收集中间码里**按位读写**的名字与**全部引用变量名**：触点操作数、线圈目标、
+// 位拷贝的源/目标（含边沿元件的隐藏状态位），以及所有 name1/name2/name3 引用。
 //-----------------------------------------------------------------------------
 void Simulate::CollectMonitorBitNames()
 {
     _monitorBitNames.clear();
+    _monitorUsedVars.clear();
+    _monitorQueriedTexts.clear();
     if(_intCodeBuilder == nullptr)
         return;
     auto ic = _intCodeBuilder->GetIntCode();
     const int icl = _intCodeBuilder->GetIntCodeLen();
-    auto add = [this](const char *n) {
+    auto addBit = [this](const char *n) {
         if(n != nullptr && n[0] != '\0')
             _monitorBitNames.insert(n);
     };
+    auto addUsed = [this](const char *n) {
+        if(n == nullptr || n[0] == '\0') return;
+        std::string s(n);
+        _monitorUsedVars.insert(s);
+        const auto dot = s.find('.');
+        if(dot != std::string::npos && dot > 0)
+            _monitorUsedVars.insert(s.substr(0, dot));
+    };
     for(int i = 0; i < icl; i++) {
+        addUsed(ic[i].name1);
+        addUsed(ic[i].name2);
+        addUsed(ic[i].name3);
         switch(ic[i].op) {
             case INT_SET_BIT:
             case INT_CLEAR_BIT:
@@ -383,17 +423,17 @@ void Simulate::CollectMonitorBitNames()
             case INT_IF_BIT_CLEAR:
             case INT_JMP_IF_BIT_SET:
             case INT_JMP_IF_BIT_CLEAR:
-                add(ic[i].name1);
+                addBit(ic[i].name1);
                 break;
             case INT_COPY_BIT_TO_BIT:
-                add(ic[i].name1);
-                add(ic[i].name2);
+                addBit(ic[i].name1);
+                addBit(ic[i].name2);
                 break;
             case INT_COPY_BIT_TO_VAR_BIT:   // name1=字、name2=位
-                add(ic[i].name2);
+                addBit(ic[i].name2);
                 break;
             case INT_COPY_VAR_BIT_TO_BIT:   // name1=位、name2=字
-                add(ic[i].name1);
+                addBit(ic[i].name1);
                 break;
             default:
                 break;
@@ -404,6 +444,7 @@ void Simulate::CollectMonitorBitNames()
 void Simulate::ClearMonitorValues()
 {
     _monitorText.clear();
+    _monitorQueriedTexts.clear();
     _monitorActive = false;
     _varDirty = true;   // 监视态全清：着色整体回退，保守全可见重画
     emit Update();
@@ -411,7 +452,9 @@ void Simulate::ClearMonitorValues()
 
 QString Simulate::MonitorText(const QString& name) const
 {
-    auto f = _monitorText.find(name.toStdString());
+    const std::string key = name.toStdString();
+    _monitorQueriedTexts.insert(key);
+    auto f = _monitorText.find(key);
     return f == _monitorText.end() ? QString() : QString::fromStdString(f->second);
 }
 

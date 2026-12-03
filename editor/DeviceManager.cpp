@@ -80,12 +80,23 @@ QTableWidget* MakeTable(const QStringList& headers, QWidget* parent)
 
 void SetRows(QTableWidget* t, const std::vector<QStringList>& rows)
 {
-    t->setRowCount(static_cast<int>(rows.size()));
-    for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
-        for (int c = 0; c < t->columnCount() && c < static_cast<int>(rows[r].size());
-             ++c)
-            t->setItem(r, c, new QTableWidgetItem(rows[r][c]));
+    if (t == nullptr) return;
+    t->setUpdatesEnabled(false);
+    const int rowCount = static_cast<int>(rows.size());
+    const int colCount = t->columnCount();
+    if (t->rowCount() != rowCount) t->setRowCount(rowCount);
+    for (int r = 0; r < rowCount; ++r) {
+        const int cols = std::min(colCount, static_cast<int>(rows[r].size()));
+        for (int c = 0; c < cols; ++c) {
+            QTableWidgetItem* it = t->item(r, c);
+            if (it == nullptr) {
+                t->setItem(r, c, new QTableWidgetItem(rows[r][c]));
+            } else if (it->text() != rows[r][c]) {
+                it->setText(rows[r][c]);
+            }
+        }
     }
+    t->setUpdatesEnabled(true);
 }
 
 // One number formatting for both the sample table and the cursor readout: integers stay
@@ -249,6 +260,7 @@ DeviceManager::DeviceManager(QWidget* parent) : QWidget(parent)
     // 报警挨着 Trace：两者都是"在线看现场"的长跑视图，定义在工程里、状态在设备上
     m_alarmNavRow = m_nav->count();
     addNav(tr("报警"), buildAlarmsPage());
+    m_forceNavRow = m_nav->count();
     addNav(tr("强制"), buildForcePage());
     addNav(tr("信息"), buildInfoPage());
 
@@ -257,6 +269,9 @@ DeviceManager::DeviceManager(QWidget* parent) : QWidget(parent)
     connect(m_nav, &QListWidget::currentRowChanged, this, [this](int row) {
         // Offline, the Trace page shows the project's object (not an empty form).
         if (row == m_traceNavRow && !m_client.IsConnected()) loadProjectTraceIfNeeded();
+        // 切回状态/强制页时用缓存补刷一帧（隐藏期间已跳过重排）
+        if (row == m_statusNavRow && m_varsTableDirty) fillVarsRows();
+        if (row == m_forceNavRow && m_forceTableDirty) fillForceRows();
     });
     m_nav->setCurrentRow(0);
 
@@ -726,6 +741,11 @@ std::vector<QStringList> DeviceManager::varRows(const QString& filter) const
 // 缓存 -> 状态页变量表（不发起请求；进制切换时也走这里重排）
 void DeviceManager::fillVarsRows()
 {
+    if (m_nav != nullptr && m_statusNavRow >= 0 && m_nav->currentRow() != m_statusNavRow) {
+        m_varsTableDirty = true;
+        return;
+    }
+    m_varsTableDirty = false;
     SetRows(m_vars, varRows(m_varFilter->text().trimmed()));
 }
 
@@ -848,10 +868,16 @@ void DeviceManager::refreshForces()
 
 void DeviceManager::fillForceRows()
 {
+    if (m_nav != nullptr && m_forceNavRow >= 0 && m_nav->currentRow() != m_forceNavRow) {
+        m_forceTableDirty = true;
+        return;
+    }
+    m_forceTableDirty = false;
     const QString filter = m_forceFilter->text().trimmed();
     QStringList names = m_forceVarsJson.keys();
     names.sort(Qt::CaseInsensitive);
     std::vector<QStringList> rows;
+    rows.reserve(static_cast<std::size_t>(names.size()));
     for (const QString& n : names) {
         if (!filter.isEmpty() && !n.contains(filter, Qt::CaseInsensitive)) continue;
         const QString forced = RadixText(m_forceMap.value(n).toString());
@@ -4084,15 +4110,26 @@ void DeviceManager::fillAlarms(const QJsonObject& r)
     //（[AO]AlarmManagerToolkit.cs:14-59），这里照做，另加一项"未分组"—— 本方的组还是
     // 引用而不是容器，留空是合法状态（见 §34）。
     if (m_alarmGroupFilter != nullptr) {
-        const QString keep = m_alarmGroupFilter->currentData().toString();
-        const QSignalBlocker blocker(m_alarmGroupFilter);
-        m_alarmGroupFilter->clear();
-        m_alarmGroupFilter->addItem(tr("全部组"), QStringLiteral("__all"));
-        m_alarmGroupFilter->addItem(tr("（未分组）"), QStringLiteral("__none"));
+        QList<QPair<QString, QString>> wantItems;
+        wantItems.append({tr("全部组"), QStringLiteral("__all")});
+        wantItems.append({tr("（未分组）"), QStringLiteral("__none")});
         for (const QJsonValue& v : r.value(QStringLiteral("groups")).toArray())
-            m_alarmGroupFilter->addItem(v.toString(), v.toString());
-        const int idx = m_alarmGroupFilter->findData(keep);
-        m_alarmGroupFilter->setCurrentIndex(idx < 0 ? 0 : idx);
+            wantItems.append({v.toString(), v.toString()});
+        bool same = (m_alarmGroupFilter->count() == wantItems.size());
+        for (int i = 0; same && i < wantItems.size(); ++i) {
+            if (m_alarmGroupFilter->itemText(i) != wantItems[i].first ||
+                m_alarmGroupFilter->itemData(i).toString() != wantItems[i].second)
+                same = false;
+        }
+        if (!same) {
+            const QString keep = m_alarmGroupFilter->currentData().toString();
+            const QSignalBlocker blocker(m_alarmGroupFilter);
+            m_alarmGroupFilter->clear();
+            for (const auto& it : wantItems)
+                m_alarmGroupFilter->addItem(it.first, it.second);
+            const int idx = m_alarmGroupFilter->findData(keep);
+            m_alarmGroupFilter->setCurrentIndex(idx < 0 ? 0 : idx);
+        }
     }
     const QString want = m_alarmGroupFilter != nullptr
                              ? m_alarmGroupFilter->currentData().toString()
@@ -4102,28 +4139,44 @@ void DeviceManager::fillAlarms(const QJsonObject& r)
         if (AlarmGroupMatches(v.toObject().value(QStringLiteral("group")).toString(), want))
             shown.append(v);
     }
-    if (m_alarmGroupFilter != nullptr && shown.size() != alarms.size())
-        m_alarmGroupFilter->setStyleSheet(
-            QStringLiteral("color:%1; font-weight:600;")
-                .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Warning)));
-    else if (m_alarmGroupFilter != nullptr)
-        m_alarmGroupFilter->setStyleSheet(QString());
+    if (m_alarmGroupFilter != nullptr) {
+        const bool filtered = shown.size() != alarms.size();
+        if (filtered != m_alarmFilterActiveStyle) {
+            m_alarmFilterActiveStyle = filtered;
+            m_alarmGroupFilter->setStyleSheet(
+                filtered ? QStringLiteral("color:%1; font-weight:600;")
+                               .arg(ladderapp::SemanticHex(ladderapp::SemanticRole::Warning))
+                         : QString());
+        }
+    }
     // 文本列表语言：首项"缺省"= 不传 lang（各组用自己的缺省列）；其余项来自设备
     // 汇总的语言表（缺省语言码本身也在表里，选中它结果相同）。
     if (m_alarmLanguage != nullptr) {
-        const QString keep = m_alarmLanguage->currentData().toString();
-        const QSignalBlocker blocker(m_alarmLanguage);
-        m_alarmLanguage->clear();
-        m_alarmLanguage->addItem(tr("缺省"), QString());
+        QList<QPair<QString, QString>> wantLangs;
+        wantLangs.append({tr("缺省"), QString()});
         for (const QJsonValue& v : r.value(QStringLiteral("languages")).toArray()) {
             const QString code = v.toString();
-            if (!code.isEmpty()) m_alarmLanguage->addItem(code, code);
+            if (!code.isEmpty()) wantLangs.append({code, code});
         }
-        const int idx = m_alarmLanguage->findData(keep);
-        m_alarmLanguage->setCurrentIndex(idx < 0 ? 0 : idx);
+        bool same = (m_alarmLanguage->count() == wantLangs.size());
+        for (int i = 0; same && i < wantLangs.size(); ++i) {
+            if (m_alarmLanguage->itemText(i) != wantLangs[i].first ||
+                m_alarmLanguage->itemData(i).toString() != wantLangs[i].second)
+                same = false;
+        }
+        if (!same) {
+            const QString keep = m_alarmLanguage->currentData().toString();
+            const QSignalBlocker blocker(m_alarmLanguage);
+            m_alarmLanguage->clear();
+            for (const auto& it : wantLangs)
+                m_alarmLanguage->addItem(it.first, it.second);
+            const int idx = m_alarmLanguage->findData(keep);
+            m_alarmLanguage->setCurrentIndex(idx < 0 ? 0 : idx);
+        }
     }
 
-    m_alarmTable->setRowCount(shown.size());
+    m_alarmTable->setUpdatesEnabled(false);
+    if (m_alarmTable->rowCount() != shown.size()) m_alarmTable->setRowCount(shown.size());
     for (int i = 0; i < shown.size(); ++i) {
         const QJsonObject a = shown[i].toObject();
         const bool active = a.value(QStringLiteral("active")).toBool();
@@ -4176,43 +4229,57 @@ void DeviceManager::fillAlarms(const QJsonObject& r)
         const QString dispFontName = dispObj.value(QStringLiteral("fontName")).toString();
         const int dispFontSize = dispObj.value(QStringLiteral("fontSize")).toInt(0);
 
+        const QString alarmName = a.value(QStringLiteral("name")).toString();
         const QStringList cols = {state,
-                                  a.value(QStringLiteral("name")).toString(),
+                                  alarmName,
                                   level,
                                   a.value(QStringLiteral("var")).toString(),
                                   value,
                                   a.value(QStringLiteral("message")).toString(),
                                   latchText};
+        const QFont baseFont = m_alarmTable->font();
         for (int c = 0; c < cols.size(); ++c) {
-            auto* item = new QTableWidgetItem(cols[c]);
+            QTableWidgetItem* item = m_alarmTable->item(i, c);
+            if (item == nullptr) {
+                item = new QTableWidgetItem(cols[c]);
+                m_alarmTable->setItem(i, c, item);
+            } else if (item->text() != cols[c]) {
+                item->setText(cols[c]);
+            }
+            QBrush wantFg;
             if (c == 0) {
                 // Name is the ack key; keep it on the row instead of re-parsing text.
-                item->setData(Qt::UserRole, a.value(QStringLiteral("name")).toString());
+                if (item->data(Qt::UserRole).toString() != alarmName)
+                    item->setData(Qt::UserRole, alarmName);
                 if (!acked)
-                    item->setForeground(ladderapp::SemanticColor(ladderapp::SemanticRole::Error));
+                    wantFg = QBrush(ladderapp::SemanticColor(ladderapp::SemanticRole::Error));
                 else if (active)
-                    item->setForeground(ladderapp::SemanticColor(ladderapp::SemanticRole::Warning));
+                    wantFg = QBrush(ladderapp::SemanticColor(ladderapp::SemanticRole::Warning));
                 else if (!enabled)
-                    item->setForeground(ladderapp::SemanticColor(ladderapp::SemanticRole::Muted));
+                    wantFg = QBrush(ladderapp::SemanticColor(ladderapp::SemanticRole::Muted));
             }
-            if (dispFg.isValid()) item->setForeground(dispFg);
-            if (dispBg.isValid()) item->setBackground(dispBg);
+            if (dispFg.isValid()) wantFg = QBrush(dispFg);
+            if (item->foreground() != wantFg) item->setForeground(wantFg);
+            const QBrush wantBg = dispBg.isValid() ? QBrush(dispBg) : QBrush();
+            if (item->background() != wantBg) item->setBackground(wantBg);
+            QFont wantFont = baseFont;
             if (dispBold || dispItalic || !dispFontName.isEmpty() || dispFontSize > 0) {
-                QFont f = item->font();
-                if (!dispFontName.isEmpty()) f.setFamily(dispFontName);
-                if (dispFontSize > 0) f.setPointSize(dispFontSize);
-                if (dispBold) f.setBold(true);
-                if (dispItalic) f.setItalic(true);
-                item->setFont(f);
+                if (!dispFontName.isEmpty()) wantFont.setFamily(dispFontName);
+                if (dispFontSize > 0) wantFont.setPointSize(dispFontSize);
+                if (dispBold) wantFont.setBold(true);
+                if (dispItalic) wantFont.setItalic(true);
             }
-            if (c == 2) item->setToolTip(tip);
-            m_alarmTable->setItem(i, c, item);
+            if (item->font() != wantFont) item->setFont(wantFont);
+            const QString wantTip = (c == 2) ? tip : QString();
+            if (item->toolTip() != wantTip) item->setToolTip(wantTip);
         }
     }
+    m_alarmTable->setUpdatesEnabled(true);
 
     const QJsonArray events = r.value(QStringLiteral("events")).toArray();
     m_alarmEventCache = events;   // 「导出 CSV」用的就是这一份（与表格同源，不另取一次）
-    m_alarmEvents->setRowCount(events.size());
+    m_alarmEvents->setUpdatesEnabled(false);
+    if (m_alarmEvents->rowCount() != events.size()) m_alarmEvents->setRowCount(events.size());
     // newest first: the operator wants the latest event at the top
     for (int i = 0; i < events.size(); ++i) {
         const QJsonObject e = events[events.size() - 1 - i].toObject();
@@ -4246,11 +4313,17 @@ void DeviceManager::fillAlarms(const QJsonObject& r)
                                   e.value(QStringLiteral("class")).toString(),
                                   msgText};
         for (int c = 0; c < cols.size(); ++c) {
-            auto* it = new QTableWidgetItem(cols[c]);
-            if (!evLatchTip.isEmpty()) it->setToolTip(evLatchTip);
-            m_alarmEvents->setItem(i, c, it);
+            QTableWidgetItem* it = m_alarmEvents->item(i, c);
+            if (it == nullptr) {
+                it = new QTableWidgetItem(cols[c]);
+                m_alarmEvents->setItem(i, c, it);
+            } else if (it->text() != cols[c]) {
+                it->setText(cols[c]);
+            }
+            if (it->toolTip() != evLatchTip) it->setToolTip(evLatchTip);
         }
     }
+    m_alarmEvents->setUpdatesEnabled(true);
 }
 
 void DeviceManager::exportAlarmCsv()

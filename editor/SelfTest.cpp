@@ -4425,17 +4425,18 @@ int RunSelfTest(const QString& samplePath)
 
             const std::vector<cfcdiff::Entry> le = cfcdiff::GraphEntries(l);
             const std::vector<cfcdiff::Entry> re = cfcdiff::GraphEntries(r);
-            // 页不进键表：左 3 个 item 只出 2 条 E: 键，再加 2 条 C: 键
-            if (le.size() != 4) fail("回写：CFC 键表条数不对（页不该进表）");
+            // 批 DK：页也进入键表（含页幅面/名称差异）：左 3 个 item 出 3 条 E: 键，再加 2 条 C: 键 = 5
+            if (le.size() != 5) fail("回写：CFC 键表条数不对（页应进入键表）");
             bool pageIn = false;
             for (const auto& e : le) if (e.kind == 'E' && e.index == 0) pageIn = true;
-            if (pageIn) fail("回写：CFC 的页被算进了键表");
-            if (re.size() != 4 || le[3].kind != 'C')
+            if (!pageIn) fail("回写：CFC 的页未被算进键表");
+            if (re.size() != 5 || le[4].kind != 'C')
                 fail("回写：CFC 连线键表走法不对");
 
-            diffcore::Result cr = diffcore::Compare(
-                std::vector<std::string>{ le[0].key, le[1].key, le[2].key, le[3].key },
-                std::vector<std::string>{ re[0].key, re[1].key, re[2].key, re[3].key });
+            std::vector<std::string> lk, rk;
+            for (const auto& e : le) lk.push_back(e.key);
+            for (const auto& e : re) rk.push_back(e.key);
+            diffcore::Result cr = diffcore::Compare(lk, rk);
             if (cr.changes != 1 || cr.additions != 1 || cr.deletions != 1)
                 fail("回写：CFC 对照的四态计数不对（改一枚、新增一枚、少一条连线）");
 

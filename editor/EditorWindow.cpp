@@ -5477,6 +5477,34 @@ QWidget* EditorWindow::createPouPage(const ladderapp::PouDoc& pou, PouTab* out)
         e->SetElementStepHook([this, cfcPou](const QString& key) {
             onCanvasStepToElement(cfcPou, key);
         });
+        // 内联单元格输入助手（F2 / Ctrl+Space / 右侧 "..." 按钮）
+        e->SetInlineAssistantHook([](const QString& cur, bool isBoxType,
+                                     QString* picked, QWidget* parent) -> bool {
+            if (picked == nullptr) return false;
+            if (isBoxType) {
+                StCallPouInfo pou;
+                if (!EditorServices::ShowInsertAssistant(EditorServices::GetStCallCatalog(),
+                                                         &pou, parent))
+                    return false;
+                *picked = pou.name;
+                return true;
+            }
+            return EditorServices::ShowOperandAssistant(
+                EditorServices::OperandEntries(), QObject::tr("输入助手"), cur, picked, parent);
+        });
+        // 工具栏「插入功能块/函数」入口
+        e->SetPouPickerHook([](CfcEditor::PouBlockSpec* spec, QWidget* parent) -> bool {
+            if (spec == nullptr) return false;
+            const QList<StCallPouInfo> catalog = EditorServices::GetStCallCatalog();
+            if (catalog.isEmpty()) return false;
+            StCallPouInfo picked;
+            if (!EditorServices::ShowInsertAssistant(catalog, &picked, parent)) return false;
+            spec->name = picked.name;
+            spec->inputs = picked.inputs;
+            spec->outputs = picked.outputs;
+            spec->isFunction = !picked.isFunctionBlock;
+            return true;
+        });
         }
         connect(e, &CfcEditor::pouSourceRequested, this,
                 [this](const QString& pouName) {
@@ -7712,7 +7740,7 @@ void EditorWindow::rebuildEditorToolBar()
     m_tbEdit->clear();
 
     const bool graph = (kind == QStringLiteral("ld") || kind == QStringLiteral("fbd")
-                        || kind == QStringLiteral("sfc"));
+                        || kind == QStringLiteral("sfc") || kind == QStringLiteral("cfc"));
     m_tbEdit->setVisible(graph);
     if (!graph) return;
 
@@ -7817,6 +7845,36 @@ void EditorWindow::rebuildEditorToolBar()
                [this] {
                    if (auto* fe = qobject_cast<FbdEditor*>(activePageEditor()))
                        fe->DeleteSelected();
+               });
+        return;
+    }
+
+    if (kind == QStringLiteral("cfc")) {
+        // CFC：插入输入/输出/功能块 + 按数据流/拓扑整理 + 页幅面 + 删除
+        addBtn("fbd", tr("插入输入"), tr("在视图中央插入 CFC 输入元件"),
+               [this] { insertFromToolbox(QStringLiteral("cfc:input")); });
+        addBtn("io_out", tr("插入输出"), tr("在视图中央插入 CFC 输出元件"),
+               [this] { insertFromToolbox(QStringLiteral("cfc:output")); });
+        addBtn("block", tr("插入功能块/函数"),
+               tr("打开输入助手挑一个 FB/FUNCTION 作为 CFC 运算块插入\n"
+                  "引脚数与引脚名按该 POU 的接口推导"),
+               [this] {
+                   if (auto* ce = activeCfcEditor()) ce->InsertPouBlockInteractive();
+               });
+        m_tbEdit->addSeparator();
+        addBtn("network", tr("按数据流整理"),
+               tr("按数据流网络连续化重排 CFC 元件执行次序（OrderByDataFlow）"),
+               [this] {
+                   if (auto* ce = activeCfcEditor()) ce->OrderByDataFlow();
+               });
+        addBtn("shift", tr("编辑页幅面"),
+               tr("修改当前 CFC 工作表 / 页的名称、说明与宽高幅面"),
+               [this] {
+                   if (auto* ce = activeCfcEditor()) ce->EditPageSizeInteractive(-1);
+               });
+        addBtn("tb_delete", tr("删除选中"), tr("删除选中的 CFC 元件或连线（Del）"),
+               [this] {
+                   if (auto* ce = activeCfcEditor()) ce->DeleteSelected();
                });
         return;
     }
@@ -8405,18 +8463,9 @@ void EditorWindow::pushLiveCanvasToTab(
         auto* se = qobject_cast<SfcEditor*>(tab.editor);
         if (se == nullptr) return;
         if (!empty && hidden) return;
-        // 一帧只扫一遍变量表：激活步 / 步累计时间 / 转换真值由同一个纯函数给出
-        // （槽名前缀与子图排除在同一处，才不会出现三份各写各的口径）。
-        SfcEditor::LiveFrame frame;
-        if (!empty)
-            frame = SfcEditor::BuildLiveFrame(pouName, numeric, se->TransitionIds());
-        se->SetLiveSteps(frame.steps);
-        // 在线监视态（CalcActiveTransOnly 的 <转换>__ 监视格只在在线时出现）
-        se->SetOnlineActive(!empty);
-        // 激活步的累计时间（CODESYS 的 step online time）：同一帧里的 _t_ 槽
-        se->SetLiveStepTimes(frame.stepTimes);
-        // 转换条件真值着色（空快照时匹配为空集，顺带取消高亮）
-        se->SetLiveTransitions(frame.transitions);
+        // 一帧只扫一遍变量表：根图与已打开的宏步子图在线监视窗口同步更新
+        se->UpdateLiveValues(pouName, empty ? std::map<std::string, long long>{} : numeric,
+                             !empty);
         return;
     }
     if (tab.lang == ladderapp::PouLanguage::Fbd) {
@@ -11098,8 +11147,24 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
             return false;
         }
     }
-    syncEditorsToDoc();
     const std::string neu = t.toStdString();
+    // 目标名冲突校验（在 syncEditorsToDoc 之前检查，避免把已有同名声明合并/写重）
+    if (isGlobal) {
+        for (const auto& g : m_doc.globals) {
+            if (IEqA(g.name, neu) && !IEqA(g.name, old)) {
+                say(tr("全局变量表中已存在名为 %1 的变量，无法重命名。").arg(t));
+                return false;
+            }
+        }
+    } else if (const ladderapp::PouDoc* sp = m_doc.FindPou(scope.toStdString())) {
+        for (const auto& v : sp->vars) {
+            if (IEqA(v.name, neu) && !IEqA(v.name, old)) {
+                say(tr("%1 中已存在名为 %2 的变量，无法重命名。").arg(scope, t));
+                return false;
+            }
+        }
+    }
+    syncEditorsToDoc();
     const auto inScope = [&scope](const ladderapp::PouDoc& p) {
         return !scope.isEmpty() &&
                QString::fromStdString(p.name).compare(scope, Qt::CaseInsensitive) == 0;
@@ -11228,8 +11293,10 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
                 RewriteStIdents(v.type, old, neu);
         }
     }
-    for (auto& g : m_doc.globals)
+    for (auto& g : m_doc.globals) {
+        if (isGlobal && IEqA(g.name, old)) g.name = neu;
         RewriteStIdents(g.type, old, neu);
+    }
 
     // 级联同步全部周边子系统（任务事件变量 / 符号权限表 / 报警 / 配方 / HMI / Trace / 微分监视器），
     // 防止重命名后悬空或令原本只读/禁导的符号静默暴露。
@@ -11242,7 +11309,7 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
             ref.replace(0, old.size(), neu);
         }
     };
-    if (isGlobal || !scope.isEmpty()) {
+    if (isGlobal) {
         for (auto& tk : m_doc.tasks) renameRef(tk.eventVar);
         for (auto* vec : {&m_doc.symbols.exclude, &m_doc.symbols.readOnly,
                           &m_doc.symbols.readWrite, &m_doc.symbols.writeOnly}) {
@@ -11279,6 +11346,8 @@ bool EditorWindow::renameVariable(const QString& from, const QString& to,
                 renameRef(el.disableVar);
                 renameRef(el.xOffsetVar);
                 renameRef(el.yOffsetVar);
+                renameRef(el.blinkVar);
+                for (auto& tv : el.trendVars) renameRef(tv);
             }
         }
         for (auto& trc : m_doc.traces) {
@@ -14393,9 +14462,12 @@ void EditorWindow::debugRunTick()
     qint64 due = m_dbgRunClock.restart();   // logical clock 1ms/tick <-> wall clock 1ms/tick
     if (due < 1) due = 1;
     if (due > 100) due = 100;   // no catch-up burst after a stall (same rule as the runtime scan loop)
+    QElapsedTimer wallBudget;
+    wallBudget.start();
     for (qint64 i = 0; i < due && m_dbgRunTimer.isActive(); ++i) {
         m_dbg->Continue();   // run one tick; a breakpoint hit stops the timer via paused
         if (m_dbg->Paused()) return;
+        if (wallBudget.elapsed() >= 10) break;  // 单帧最多占 10ms 主线程，把事件循环让回 UI
     }
     if (m_hsioW != nullptr && m_hsioSim != nullptr) m_hsioW->RefreshStatus();
     refreshDebugVars();
@@ -15124,6 +15196,7 @@ void EditorWindow::refreshDebugVarsFrom(const std::map<std::string, ladderapp::I
         rows.push_back(r);
         tips.emplace_back();
     }
+    m_dbgVars->setUpdatesEnabled(false);
     m_dbgVars->setRowCount(static_cast<int>(rows.size()));
     for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
         auto* nameIt = m_dbgVars->item(i, 0);
@@ -15168,6 +15241,7 @@ void EditorWindow::refreshDebugVarsFrom(const std::map<std::string, ladderapp::I
         if (markIt->flags() & Qt::ItemIsEditable)
             markIt->setFlags(markIt->flags() & ~Qt::ItemIsEditable);
     }
+    m_dbgVars->setUpdatesEnabled(true);
     m_dbgVarUpdating = false;
 
     // 同一帧快照也下发到各 POU 的声明表「值」列。不做的话：梯形图方块上的芯片和

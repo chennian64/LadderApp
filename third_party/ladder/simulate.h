@@ -65,6 +65,10 @@ private:
     bool _monitorActive{false};
     // 中间码里按位使用的名字（触点操作数/线圈目标/位拷贝源目标），见 CollectMonitorBitNames
     std::set<std::string> _monitorBitNames;
+    // 中间码里实际引用到的所有变量名（用于缩小 ApplyMonitorNumeric 与 textChanged 的扫描范围）
+    std::set<std::string> _monitorUsedVars;
+    // 画布实际经 MonitorText 查询过的键（兜底覆盖 FB_Pin 等不直接落在 name1..3 的芯片键）
+    mutable std::set<std::string> _monitorQueriedTexts;
     PlcProgram* _plc{nullptr};
     IntCodeBuilder* _intCodeBuilder{nullptr};
     bool _simulating{false};

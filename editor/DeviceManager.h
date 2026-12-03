@@ -397,7 +397,11 @@ private:
     // 任务监视（状态页）：每任务一行，列见 buildStatusPage 里的表头
     QTableWidget* m_taskStats{nullptr};
     QLabel* m_taskSummary{nullptr};
-    int m_statusNavRow{-1};          // "状态"页在导航里的行号（只在该页可见时轮询任务统计）
+    int m_statusNavRow{-1};          // "状态"页在导航里的行号（只在该页可见时轮询任务统计与刷新变量表）
+    int m_forceNavRow{-1};           // "强制"页在导航里的行号（只在该页可见时刷新强制表）
+    bool m_varsTableDirty{false};
+    bool m_forceTableDirty{false};
+    bool m_alarmFilterActiveStyle{false};
 
     // Trace（采样记录）
     QComboBox* m_traceObject{nullptr};    // 对象选择（名字就是协议里的 name）

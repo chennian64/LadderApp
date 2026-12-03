@@ -1,5 +1,6 @@
 #include "VisualizationDialog.h"
 
+#include <QBitmap>
 #include <QCheckBox>
 #include <QBuffer>
 #include <QColorDialog>
@@ -598,8 +599,13 @@ bool ParseHmiAlarmData(const QJsonObject& reply, std::vector<HmiAlarmItem>& live
                 if (!disp.isEmpty()) {
                     it.displayFg = disp.value(QStringLiteral("fgColor")).toString();
                     it.displayBg = disp.value(QStringLiteral("bgColor")).toString();
+                    it.displayFontName = disp.value(QStringLiteral("fontName")).toString();
+                    it.displayFontSize = disp.value(QStringLiteral("fontSize")).toInt(0);
                     it.displayBold = disp.value(QStringLiteral("bold")).toBool(false);
                     it.displayItalic = disp.value(QStringLiteral("italic")).toBool(false);
+                    it.displayBitmap = disp.value(QStringLiteral("bitmap")).toString();
+                    it.displayTransparent = disp.value(QStringLiteral("transparent")).toBool(false);
+                    it.displayTransparentColor = disp.value(QStringLiteral("transparentColor")).toString();
                 }
             }
             out.push_back(std::move(it));
@@ -2076,12 +2082,27 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
             }
         }
         const QFont savedFont = p.font();
-        if (a.displayBold || a.displayItalic) {
+        const bool customFont = a.displayBold || a.displayItalic ||
+                                !a.displayFontName.isEmpty() || a.displayFontSize > 0;
+        if (customFont) {
             QFont rf = savedFont;
+            if (!a.displayFontName.isEmpty()) rf.setFamily(a.displayFontName);
+            if (a.displayFontSize > 0) rf.setPointSize(a.displayFontSize);
             if (a.displayBold) rf.setBold(true);
             if (a.displayItalic) rf.setItalic(true);
             p.setFont(rf);
         }
+        auto resolveAlarmIcon = [&](const HmiAlarmItem& item) -> QPixmap {
+            if (item.displayBitmap.isEmpty()) return QPixmap();
+            QPixmap pm = PixmapFor(item.displayBitmap.toStdString());
+            if (pm.isNull()) pm.load(item.displayBitmap);
+            if (!pm.isNull() && item.displayTransparent && !item.displayTransparentColor.isEmpty()) {
+                const QColor tc(item.displayTransparentColor);
+                if (tc.isValid()) pm.setMask(pm.createMaskFromColor(tc));
+            }
+            return pm;
+        };
+        const QPixmap rowIcon = resolveAlarmIcon(a);
         if (m.rowHeaderW > 0) {
             // 行号列：1 基、右对齐、淡一档（对侧行表头就是行号，点它也是选行）。
             p.setPen(disabled);
@@ -2091,7 +2112,13 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
         }
         for (int c = 0; c < cols; ++c) {
             const ladderapp::HmiAlarmColumn& col = columns[std::size_t(c)];
-            const QRect cell = cellRect(c, top, m.rowH);
+            QRect cell = cellRect(c, top, m.rowH);
+            if (c == 0 && !rowIcon.isNull()) {
+                const int iconSz = std::max(10, std::min(16, m.rowH - 4));
+                const QRect ir(cell.x() + 3, top + (m.rowH - iconSz) / 2, iconSz, iconSz);
+                p.drawPixmap(ir, rowIcon.scaled(iconSz, iconSz, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                cell.setLeft(ir.right() + 2);
+            }
             // 字色：列上显式配了颜色就用它，否则优先类 DisplayOptions 字色，再退状态色/墨色。
             const QColor fallbackFg = dispFg.isValid() ? dispFg : (c == 0 ? stateColor : ink);
             p.setPen(col.color >= 0 ? PaletteColor(col.color) : fallbackFg);
@@ -2102,11 +2129,11 @@ void HmiCanvas::DrawAlarmTable(QPainter& p, const HmiElement& e, const QRect& r,
                            AlarmColumnAlignment(col) | Qt::TextWordWrap, text);
             } else {
                 p.drawText(cell.adjusted(4, 0, -4, 0), AlarmColumnAlignment(col),
-                           fontMetrics().elidedText(text, Qt::ElideRight,
-                                                    std::max(1, cell.width() - 8)));
+                           p.fontMetrics().elidedText(text, Qt::ElideRight,
+                                                      std::max(1, cell.width() - 8)));
             }
         }
-        if (a.displayBold || a.displayItalic) p.setFont(savedFont);
+        if (customFont) p.setFont(savedFont);
     }
     // 滚动条：只在有得滚时出现（AlarmTableLayoutOf 已经算好宽度），槽 + 滑块。
     if (m.scrollBarW > 0) {
@@ -2152,23 +2179,43 @@ void HmiCanvas::DrawAlarmBanner(QPainter& p, const HmiElement& e, const QRect& r
     p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 4, 4);
     QColor textPen = Qt::white;
     const QFont savedBannerFont = p.font();
+    bool customBannerFont = false;
+    int textLeftPad = 10;
     if (pick != nullptr) {
         if (!pick->displayFg.isEmpty()) {
             const QColor customFg(pick->displayFg);
             if (customFg.isValid()) textPen = customFg;
         }
-        if (pick->displayBold || pick->displayItalic) {
+        customBannerFont = pick->displayBold || pick->displayItalic ||
+                           !pick->displayFontName.isEmpty() || pick->displayFontSize > 0;
+        if (customBannerFont) {
             QFont bf = savedBannerFont;
+            if (!pick->displayFontName.isEmpty()) bf.setFamily(pick->displayFontName);
+            if (pick->displayFontSize > 0) bf.setPointSize(pick->displayFontSize);
             if (pick->displayBold) bf.setBold(true);
             if (pick->displayItalic) bf.setItalic(true);
             p.setFont(bf);
         }
+        if (!pick->displayBitmap.isEmpty()) {
+            QPixmap pm = PixmapFor(pick->displayBitmap.toStdString());
+            if (pm.isNull()) pm.load(pick->displayBitmap);
+            if (!pm.isNull()) {
+                if (pick->displayTransparent && !pick->displayTransparentColor.isEmpty()) {
+                    const QColor tc(pick->displayTransparentColor);
+                    if (tc.isValid()) pm.setMask(pm.createMaskFromColor(tc));
+                }
+                const int iconSz = std::max(12, std::min(20, r.height() - 8));
+                const QRect ir(r.x() + 8, r.y() + (r.height() - iconSz) / 2, iconSz, iconSz);
+                p.drawPixmap(ir, pm.scaled(iconSz, iconSz, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                textLeftPad = iconSz + 14;
+            }
+        }
     }
     p.setPen(textPen);
-    p.drawText(r.adjusted(10, 0, -10, 0), Qt::AlignLeft | Qt::AlignVCenter,
-               fontMetrics().elidedText(text, Qt::ElideRight,
-                                        std::max(1, r.width() - 20)));
-    if (pick != nullptr && (pick->displayBold || pick->displayItalic)) p.setFont(savedBannerFont);
+    p.drawText(r.adjusted(textLeftPad, 0, -10, 0), Qt::AlignLeft | Qt::AlignVCenter,
+               p.fontMetrics().elidedText(text, Qt::ElideRight,
+                                          std::max(1, r.width() - textLeftPad - 10)));
+    if (customBannerFont) p.setFont(savedBannerFont);
 }
 
 void HmiCanvas::mousePressEvent(QMouseEvent* event)
@@ -3712,6 +3759,8 @@ VisualizationDialog::VisualizationDialog(const ladderapp::ProjectDoc& doc,
             pollValues();
         } else {
             m_poll->stop();
+            m_varsBusy = false;
+            m_alarmsBusy = false;
             m_canvas->setValues(QHash<QString, double>{}, QSet<QString>{});
             m_canvas->setAlarmData({}, {}, false);
             setStatus(tr("已退出在线预览"), false);
@@ -5624,11 +5673,13 @@ void VisualizationDialog::pollValues()
     }
     if (names.isEmpty()) {
         m_canvas->setValues(QHash<QString, double>{}, QSet<QString>{});
-    } else {
+    } else if (!m_varsBusy) {
+        m_varsBusy = true;
         QPointer<VisualizationDialog> self(this);
         m_device->RequestVars(
             names, [self](bool ok, const QJsonObject& vars, const QString& why) {
                 if (self == nullptr) return;
+                self->m_varsBusy = false;
                 if (!ok) {
                     self->setStatus(tr("在线预览读取失败：%1").arg(why), true);
                     return;
@@ -5662,11 +5713,14 @@ void VisualizationDialog::pollAlarms()
         m_canvas->setAlarmData({}, {}, false);
         return;
     }
+    if (m_alarmsBusy) return;
+    m_alarmsBusy = true;
     QPointer<VisualizationDialog> self(this);
     m_device->RequestAlarms(
         200, QString(),
         [self](bool ok, const QJsonObject& reply, const QString& why) {
             if (self == nullptr) return;
+            self->m_alarmsBusy = false;
             if (!ok) {
                 self->m_canvas->setAlarmData({}, {}, false);
                 self->setStatus(tr("在线预览报警读取失败：%1").arg(why), true);

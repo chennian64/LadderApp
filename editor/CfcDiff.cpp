@@ -10,11 +10,12 @@ std::vector<Entry> GraphEntries(const ladderapp::CfcGraph &g)
     std::vector<Entry> out;
     for(std::size_t i = 0; i < g.items.size(); ++i) {
         const ladderapp::CfcElement &e = g.items[i];
-        if(e.kind == ladderapp::cfc::Page) continue;   // 页是容器，不进键表
         Entry en;
         en.kind = 'E';
         en.index = static_cast<int>(i);
         en.key = "E:" + ladderapp::CfcElementSignature(e, false, false);
+        const int ord = ladderapp::CfcExecutionOrdinal(g, e.id);
+        if (ord > 0) en.key += "|ord" + std::to_string(ord);
         QString nm = QString::fromStdString(e.name());
         if(nm.isEmpty()) nm = QString::fromStdString(e.instance());
         en.label = QStringLiteral("%1 %2")
@@ -43,15 +44,6 @@ ladderapp::CfcGraph MergeGraph(const ladderapp::CfcGraph &left,
     ladderapp::CfcGraph out;
 
     std::set<long> seenPageIds;
-    for(const ladderapp::CfcElement &e : left.items) {
-        if(e.kind == ladderapp::cfc::Page && seenPageIds.insert(e.id).second)
-            out.items.push_back(e);
-    }
-    for(const ladderapp::CfcElement &e : right.items) {
-        if(e.kind == ladderapp::cfc::Page && seenPageIds.insert(e.id).second)
-            out.items.push_back(e);
-    }
-
     for(const diffcore::VirtualSlot &s : pick) {
         const bool fromLeft = s.left >= 0 && s.left < (int)le.size();
         const bool fromRight =
@@ -61,8 +53,13 @@ ladderapp::CfcGraph MergeGraph(const ladderapp::CfcGraph &left,
         if(en.kind == 'E') {
             const std::vector<ladderapp::CfcElement> &src =
                 fromLeft ? left.items : right.items;
-            if(en.index >= 0 && en.index < (int)src.size())
-                out.items.push_back(src[(size_t)en.index]);
+            if(en.index >= 0 && en.index < (int)src.size()) {
+                const auto &el = src[(size_t)en.index];
+                if(el.kind == ladderapp::cfc::Page && seenPageIds.count(el.id))
+                    continue;
+                if(el.kind == ladderapp::cfc::Page) seenPageIds.insert(el.id);
+                out.items.push_back(el);
+            }
         } else {
             const std::vector<ladderapp::CfcConnection> &src =
                 fromLeft ? left.connections : right.connections;

@@ -604,9 +604,13 @@ public:
     // target IS a step name, not found in the symbol table, so without listing them users could only
     // copy from the canvas).
     QStringList stepNames() const;
+    // 计算宏步对应的子图编译前缀后缀（与 SfcCompiler::buildUnit 的 `_M<childSeq>` 同序）
+    QString MacroSuffixFor(const SfcStepItem* item) const;
 
 signals:
     void chartChanged();      // 内容变化（编辑/拖动结束）：压撤销快照 + 刷脏标记
+    void liveMacroViewRequested(const QString& stepName, const ladderapp::SfcChart& subchart,
+                                const QString& macroSuffix);
     void geometryChanged();   // 纯几何刷新（拖动中的逐像素）：只重画连线，不压快照
     // Canvas context-menu clipboard commands (the buffer itself lives in
     // SfcEditor, same forwarding pattern as FBD)
@@ -687,7 +691,16 @@ public:
     };
     static LiveFrame BuildLiveFrame(const QString& pouName,
                                     const std::map<std::string, long long>& values,
-                                    const QStringList& transitionIds);
+                                    const QStringList& transitionIds,
+                                    const QString& macroSuffix = QString());
+    // 一帧监控快照更新根图及已打开的宏步子图在线监视窗口（空 map = 停机/断开清帧）
+    void UpdateLiveValues(const QString& pouName,
+                          const std::map<std::string, long long>& values,
+                          bool onlineActive);
+    // 在线监视态打开宏步子图的只读实时监视窗口（支持递归子图）
+    void OpenLiveMacroSubchart(const QString& stepName,
+                               const ladderapp::SfcChart& subchart,
+                               const QString& macroSuffix);
 
     // ---- Whole-canvas render (file -> export / print) ----
     // Renders the full scene content (not just the viewport) into one pixmap so
@@ -822,4 +835,10 @@ private:
     bool m_editLocked{false};       // 在线监视/调试态只读（见 SetEditLocked）
     bool m_subchartMode{false};     // 宏步子图独立窗口模式
     int m_envListenerId{-1};        // EditorSettings 监听器（析构时注销）
+    QString m_macroPrefix;          // 若本窗口是宏步子图在线监视，记录累计前缀（如 "_m0"）
+    QPointer<SfcEditor> m_liveSubEditor;   // 当前打开的在线宏步子图监视编辑器
+    QString m_liveSubSuffix;               // 其对应的宏步前缀后缀（如 "_m0"）
+    QString m_lastLivePou;
+    std::map<std::string, long long> m_lastLiveValues;
+    bool m_lastOnlineActive{false};
 };
