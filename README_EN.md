@@ -70,3 +70,17 @@ sdk/samples/csharp_demo/bin/x64/Debug/net8.0-windows/LadderApp.CSharpDemo.exe --
 ```
 
 For details on the C ABI design, the three UI host modes (standalone/owned popup, embedded panel/tab, single child widget view), and `.NET` / `Qt 6` integration, see [sdk/README_EN.md](sdk/README_EN.md).
+
+## Third-Party Open-Source Libraries
+
+LadderApp builds upon the following open-source libraries (many thanks to their authors and communities):
+
+| Library | Location / Integration | License | Usage |
+| :--- | :--- | :--- | :--- |
+| [Qt 6](https://www.qt.io/) | External (`find_package(Qt6)`) | LGPL-3.0 / GPL-3.0 / Commercial | Cross-platform GUI, graphics view, networking, and test framework |
+| [LDmicro](https://cq.cx/ladder.pl) | `third_party/ladder/` | GPL-3.0-or-later | Ladder Diagram (LD) canvas, intermediate code, and simulation base (ported & extended for Qt 6) |
+| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) & [Npcap / WinPcap](https://npcap.com/) | `third_party/ethercat/deps/` | GPL-2.0 (with linking exception) / BSD | EtherCAT master stack and raw Ethernet frame transport |
+| [open62541](https://open62541.org/) (v1.5.8) | `third_party/open62541/` | MPL-2.0 | OPC UA server (runtime) and client (editor) stack |
+| [nlohmann/json](https://github.com/nlohmann/json) (v3.11.2) | `third_party/nlohmann/json.hpp` | MIT | JSON serialization for `.ldproj` project files, LA1 protocol, and settings |
+| [QWindowKit](https://github.com/stdware/qwindowkit) | `third_party/qwindowkit/` | Apache-2.0 | Cross-platform frameless window & custom title bar integration for Qt |
+| [tree-sitter](https://github.com/tree-sitter/tree-sitter) / [QZXing](https://github.com/ftylitak/qzxing) / [libssh2](https://libssh2.org/) | `third_party/mvaichat/` (optional) | MIT / Apache-2.0 / BSD-3-Clause | Built-in AI assistant (`MVAIChat`) dependencies; disabled when `-DLADDER_ENABLE_AI=OFF` |

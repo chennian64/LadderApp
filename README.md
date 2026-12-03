@@ -70,3 +70,17 @@ sdk/samples/csharp_demo/bin/x64/Debug/net8.0-windows/LadderApp.CSharpDemo.exe --
 ```
 
 更多关于 C ABI 接口设计、三种 UI 宿主模式（独立/属主弹窗、嵌入面板/Tab、单子控件视图）以及 `.NET` / `Qt6` 集成方式，请参阅 [sdk/README.md](sdk/README.md)。
+
+## 第三方开源库
+
+本项目在核心框架、梯形图引擎、工业协议与界面组件中引用了以下开源项目（感谢各上游作者与社区）：
+
+| 开源库 | 目录 / 引入方式 | 协议 | 用途说明 |
+| :--- | :--- | :--- | :--- |
+| [Qt 6](https://www.qt.io/) | 系统依赖 (`find_package(Qt6)`) | LGPL-3.0 / GPL-3.0 / Commercial | 跨平台 GUI、图形视图、网络与测试框架 |
+| [LDmicro](https://cq.cx/ladder.pl) | `third_party/ladder/` | GPL-3.0-or-later | 梯形图（LD）画布、中间码与仿真基础引擎（经 Qt 6 移植与扩展） |
+| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) & [Npcap / WinPcap](https://npcap.com/) | `third_party/ethercat/deps/` | GPL-2.0 (with linking exception) / BSD | EtherCAT 主站协议栈与底层原始以太网帧收发 |
+| [open62541](https://open62541.org/) (v1.5.8) | `third_party/open62541/` | MPL-2.0 | OPC UA 服务端（运行时）与客户端（编辑器）协议栈 |
+| [nlohmann/json](https://github.com/nlohmann/json) (v3.11.2) | `third_party/nlohmann/json.hpp` | MIT | `.ldproj` 工程模型、LA1 协议与配置 JSON 序列化 |
+| [QWindowKit](https://github.com/stdware/qwindowkit) | `third_party/qwindowkit/` | Apache-2.0 | Qt 无边框自定义标题栏与窗口集成 |
+| [tree-sitter](https://github.com/tree-sitter/tree-sitter) / [QZXing](https://github.com/ftylitak/qzxing) / [libssh2](https://libssh2.org/) | `third_party/mvaichat/`（可选） | MIT / Apache-2.0 / BSD-3-Clause | 内置 AI 助手（`MVAIChat`）依赖，可通过 `-DLADDER_ENABLE_AI=OFF` 关闭 |
