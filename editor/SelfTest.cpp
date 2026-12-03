@@ -9095,6 +9095,222 @@ int RunSelfTest(const QString& samplePath)
             std::fprintf(stderr, "selftest: 批DM LD 交互对齐 5 项回归 OK\n");
     }
 
+    // ---- 批 DN：LD 二次复核缺口收口（多选剪切/复制/粘贴、跨 POU 剪贴板同步、引脚操作数拖放、工具箱 Inside 替换、Tab 跳转、符号导航）----
+    {
+        const int before = failures;
+        auto countContacts = [](MainControl* mcIn) -> int {
+            if (mcIn == nullptr || mcIn->GetProg() == nullptr) return 0;
+            std::function<int(int, void*)> walk = [&](int w, void* a) -> int {
+                if (a == nullptr) return 0;
+                if (w == ELEM_SERIES_SUBCKT) {
+                    auto* s = static_cast<ElemSubcktSeries*>(a);
+                    int n = 0;
+                    for (int i = 0; i < s->count; ++i) n += walk(s->contents[i].which, s->contents[i].d.any);
+                    return n;
+                }
+                if (w == ELEM_PARALLEL_SUBCKT) {
+                    auto* p = static_cast<ElemSubcktParallel*>(a);
+                    int n = 0;
+                    for (int i = 0; i < p->count; ++i) n += walk(p->contents[i].which, p->contents[i].d.any);
+                    return n;
+                }
+                return (w == ELEM_CONTACTS) ? 1 : 0;
+            };
+            int total = 0;
+            PlcProgram* prog = mcIn->GetProg();
+            for (int r = 0; r < prog->numRungs; ++r)
+                total += walk(ELEM_SERIES_SUBCKT, prog->rungs[r]);
+            return total;
+        };
+
+        // 1) 多选剪切（MoveElement）不再丢失其余选中元件，且粘贴完整恢复
+        {
+            MainControl mc;
+            mc.Init();
+            mc.SetEmbeddedMode();
+            mc.setAttribute(Qt::WA_DontShowOnScreen, true);
+            mc.resize(900, 500);
+            mc.show();
+            QApplication::processEvents();
+            DrawWidget* dw = mc.findChild<DrawWidget*>();
+            Circuit* cir = mc.GetCircuit();
+            if (dw == nullptr || cir == nullptr) {
+                fail("批DN: 独立 MainControl 初始化失败");
+            } else {
+                mc.ProcessMenu(MNU_INSERT_CONTACTS);
+                ElemLeaf* c1 = cir->GetSelected();
+                if (c1 != nullptr) cir->SetLeafOperand(c1, "X_A");
+                mc.ProcessMenu(MNU_INSERT_CONTACTS);
+                ElemLeaf* c2 = cir->GetSelected();
+                if (c2 != nullptr) cir->SetLeafOperand(c2, "X_B");
+                dw->resize(800, 400);
+                dw->grab();
+                QApplication::processEvents();
+
+                // 在显示矩阵定位 c1、c2 并多选两者
+                int g1x = -1, g1y = -1, g2x = -1, g2y = -1;
+                auto& dm = cir->GetDisplayMatrix();
+                for (int gy = 0; gy < DISPLAY_MATRIX_Y_SIZE; ++gy) {
+                    for (int gx = 0; gx < DISPLAY_MATRIX_X_SIZE; ++gx) {
+                        if (dm[gx][gy] == c1 && g1x < 0) { g1x = gx; g1y = gy; }
+                        if (dm[gx][gy] == c2 && g2x < 0) { g2x = gx; g2y = gy; }
+                    }
+                }
+                if (g1x < 0 || g2x < 0) {
+                    fail("批DN: 显示矩阵未找到多选测试触点");
+                } else {
+                    cir->SelectElement(g1x, g1y, SELECTED_LEFT);
+                    cir->ToggleSelectionAt(g2x, g2y);
+                    if (cir->MultiSelectionCount() != 1)
+                        fail("批DN: ToggleSelectionAt 未选中第二枚触点");
+                    mc.ProcessMenu(MNU_MOVE_ELEMENT);
+                    if (countContacts(&mc) != 0)
+                        fail("批DN: 多选剪切后触点数未清零");
+                    mc.ProcessMenu(MNU_PASTE_ELEMENT);
+                    if (countContacts(&mc) != 2)
+                        fail("批DN: 多选剪切后粘贴丢失元件（应恢复 2 枚）");
+                }
+
+                // 2) 工具箱同类元件 Inside 替换（保留原操作数与参数，一次 Undo 还原）
+                ElemLeaf* curC = cir->GetSelected();
+                if (curC != nullptr) {
+                    cir->SetLeafOperand(curC, "X_KEEP");
+                    if (!mc.ReplaceLeafFromMenu(curC, MNU_INSERT_CONTACTS_N)) {
+                        fail("批DN: ReplaceLeafFromMenu 触点换常闭失败");
+                    } else {
+                        ElemLeaf* afterC = cir->GetSelected();
+                        if (afterC == nullptr || afterC->d.contacts.negated == FALSEQ ||
+                            QString::fromUtf8(afterC->d.contacts.name) != QLatin1String("X_KEEP"))
+                            fail("批DN: 触点 Inside 替换未保留操作数名或未置取反标志");
+                        mc.Undo();
+                        ElemLeaf* undoneC = cir->GetSelected();
+                        if (undoneC == nullptr || undoneC->d.contacts.negated != FALSEQ)
+                            fail("批DN: 工具箱 Inside 替换一次 Undo 未还原");
+                    }
+                }
+
+                // 3) 定时器 TON -> TOF Inside 替换 + 引脚文本格操作数拖放 + Tab 连续跳转
+                mc.ProcessMenu(MNU_INSERT_TON);
+                ElemLeaf* ton = cir->GetSelected();
+                if (ton != nullptr) {
+                    std::strncpy(ton->d.timer.name, "T_HOLD", MAX_NAME_LEN - 1);
+                    std::strncpy(ton->d.timer.delay, "T#250ms", MAX_NAME_LEN - 1);
+                    if (!mc.ReplaceLeafFromMenu(ton, MNU_INSERT_TOF)) {
+                        fail("批DN: TON -> TOF Inside 替换失败");
+                    } else {
+                        ElemLeaf* tof = cir->GetSelected();
+                        if (tof == nullptr || cir->WhichOfLeaf(tof) != ELEM_TOF ||
+                            QString::fromUtf8(tof->d.timer.name) != QLatin1String("T_HOLD") ||
+                            QString::fromUtf8(tof->d.timer.delay) != QLatin1String("T#250ms"))
+                            fail("批DN: TON -> TOF Inside 替换未保留实例名或延时参数");
+                    }
+                }
+                dw->grab();
+                QApplication::processEvents();
+                // 找 TOF 的 PT 文本格（kind == 2），验证拖放操作数直接写入 PT
+                QPoint ptDropView(-1, -1);
+                QPoint instClickView(-1, -1);
+                for (const auto& cell : dw->m_textCells) {
+                    if (cell.box == cir->GetSelected()) {
+                        if (cell.kind == 2 && ptDropView.x() < 0)
+                            ptDropView = cell.r.center().toPoint();
+                        if (cell.kind == 1 && instClickView.x() < 0)
+                            instClickView = cell.r.center().toPoint();
+                    }
+                }
+                if (ptDropView.x() >= 0) {
+                    QMimeData md;
+                    md.setData(QLatin1String(kLdOperandMime), QByteArray("T#800ms"));
+                    md.setText(QStringLiteral("T#800ms"));
+                    QDragMoveEvent moveEv(ptDropView, Qt::CopyAction, &md,
+                                          Qt::LeftButton, Qt::NoModifier);
+                    dw->dragMoveEvent(&moveEv);
+                    QDropEvent dropEv(QPointF(ptDropView), Qt::CopyAction, &md,
+                                      Qt::LeftButton, Qt::NoModifier);
+                    dw->dropEvent(&dropEv);
+                    ElemLeaf* tofNow = cir->GetSelected();
+                    if (!moveEv.isAccepted() || !dropEv.isAccepted() || tofNow == nullptr ||
+                        QString::fromUtf8(tofNow->d.timer.delay) != QLatin1String("T#800ms"))
+                        fail("批DN: 拖放操作数到定时器 PT 引脚文本格未写入");
+                } else {
+                    fail("批DN: 未定位到定时器 PT 文本格");
+                }
+                // 就地编辑 Tab 跳转：从实例名格（kind==1）按 Tab 应自动跳到下一格（kind==2）
+                if (instClickView.x() >= 0) {
+                    const DrawWidget::TextCellHit* tc = dw->TextCellAt(QPointF(instClickView));
+                    if (tc != nullptr) {
+                        dw->BeginTextCellEdit(*tc);
+                        if (dw->m_textEdit != nullptr) {
+                            QKeyEvent tabEv(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+                            QApplication::sendEvent(dw->m_textEdit, &tabEv);
+                            if (!dw->textCellEditing() || dw->m_textEditKind == 1)
+                                fail("批DN: 就地编辑按 Tab 未跳转到下一个可编辑文本格");
+                            dw->AbortTextCellEdit();
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4) 跨 POU 剪贴板同步（POU A 右键复制 -> POU B 方向性粘贴）+ 符号右键动作钩子
+        {
+            QTemporaryDir td;
+            ladderapp::ProjectDoc pdoc;
+            ladderapp::PouDoc pouA;
+            pouA.name = "PouA";
+            pouA.kind = ladderapp::PouKind::Program;
+            pouA.language = ladderapp::PouLanguage::Ld;
+            ladderapp::PouDoc pouB;
+            pouB.name = "PouB";
+            pouB.kind = ladderapp::PouKind::Program;
+            pouB.language = ladderapp::PouLanguage::Ld;
+            pdoc.pous.push_back(pouA);
+            pdoc.pous.push_back(pouB);
+            const QString projPath = td.filePath(QStringLiteral("dn_cross_pou.ldproj"));
+            std::string saveErr;
+            if (td.isValid() && pdoc.SaveToFile(projPath.toUtf8().constData(), saveErr)) {
+                EditorWindow::SetQuietMode(true);
+                EditorWindow ew;
+                ew.resize(1000, 700);
+                if (ew.loadProjectFile(projPath)) {
+                    ew.show();
+                    QApplication::processEvents();
+                    MainControl* mcA = ew.findChild<MainControl*>();
+                    if (mcA != nullptr) {
+                        mcA->ProcessMenu(MNU_INSERT_CONTACTS);
+                        if (ElemLeaf* ca = mcA->GetCircuit()->GetSelected())
+                            mcA->GetCircuit()->SetLeafOperand(ca, "CrossSig");
+                        mcA->ProcessMenu(MNU_COPY_ELEMENT);
+                        if (!EditorServices::HasExternalClipboard())
+                            fail("批DN: 右键/菜单 MNU_COPY_ELEMENT 未同步跨 POU 剪贴板");
+
+                        // 切到 PouB，验证未在本 POU 复制也能方向性粘贴
+                        ew.openPou(QStringLiteral("PouB"));
+                        QApplication::processEvents();
+                        QList<MainControl*> mcs = ew.findChildren<MainControl*>();
+                        MainControl* mcB = nullptr;
+                        for (MainControl* m : mcs)
+                            if (m != mcA) { mcB = m; break; }
+                        if (mcB != nullptr) {
+                            mcB->ProcessMenu(MNU_INSERT_CONTACTS);
+                            const int beforeB = countContacts(mcB);
+                            mcB->ProcessMenu(MNU_PASTE_RIGHT);
+                            if (countContacts(mcB) != beforeB + 1)
+                                fail("批DN: 跨 POU 方向性粘贴 MNU_PASTE_RIGHT 未从系统剪贴板拉取");
+                        } else {
+                            fail("批DN: 未打开 PouB 的 MainControl");
+                        }
+                        // 验证符号右键动作钩子：添加到监视表（action=3）
+                        EditorServices::RequestElementSymbolAction(QStringLiteral("CrossSig"), 3);
+                    }
+                }
+            }
+        }
+
+        if (failures == before)
+            std::fprintf(stderr, "selftest: 批DN LD 二次复核缺口收口回归 OK\n");
+    }
+
     if (failures == 0) {
         std::fprintf(stdout, "SELFTEST OK\n");
         std::fflush(stdout);

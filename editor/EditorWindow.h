@@ -431,6 +431,11 @@ private:
     static void ldElementStepTo(const char* key, void* ctx);
     // 批DJ：LD 在线画布右键「写入值/强制值/释放强制」（action: 0=写, 1=强制, 2=释放）
     static void ldElementOnlineAction(const char* varName, int action, void* ctx);
+    // 批DN：跨 POU 剪贴板同步钩子 & LD 画布元件右键符号级操作
+    static void ldClipboardPushHook(MainControl* mc, void* ctx);
+    static bool ldClipboardHasHook(void* ctx);
+    static bool ldClipboardPullHook(MainControl* mc, void* ctx);
+    static void ldElementSymbolAction(const char* name, int action, void* ctx);
     // 批BR：LD 画布断点集变更（EditorServices::SetBreakpointChangedHook）。LD 的断点
     // 不落工程文件（身份就是"元件地址"那条下标链），宿主只能靠这一次通知——与
     // FBD/SFC/CFC 的 breakpointsChanged 信号同一职责。
@@ -496,7 +501,7 @@ private:
     void openCrossRef(const QString& focusName = QString());  // 工程菜单"交叉引用表…"
     void openStaticAnalysis();                                // 工程菜单"静态分析与代码度量…"
     void openPlcTestManager();                                // 工程菜单"PLC 单元测试管理器…"
-    void openRenameVariable();                                // 工程菜单"重构：重命名变量…"
+    void openRenameVariable(const QString& initialName = QString());  // 工程菜单"重构：重命名变量…"
     void configureProjectProtection();                        // 文件菜单"工程保护（口令加密）…"
     void openHelpManual();                                    // 帮助菜单"帮助手册与指令参考… (F1)"
     void openGitControl();                                    // 工程菜单"版本控制 (Git)…"

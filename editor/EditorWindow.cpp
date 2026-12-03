@@ -1812,6 +1812,11 @@ EditorWindow::EditorWindow(const ladderapp::EditorHostOptions& hostOpts, QWidget
     // 不出现这一条）；有没有活的调试会话由共用的落点校验去判，被拒给状态栏一句原因。
     EditorServices::SetElementStepToHook(&EditorWindow::ldElementStepTo, this);
     EditorServices::SetElementOnlineActionHook(&EditorWindow::ldElementOnlineAction, this);
+    // 批DN：跨 POU 剪贴板同步（右键复制/剪切/方向性粘贴）& 画布右键符号级导航/重构/监视
+    EditorServices::SetClipboardHooks(&EditorWindow::ldClipboardPushHook,
+                                      &EditorWindow::ldClipboardHasHook,
+                                      &EditorWindow::ldClipboardPullHook, this);
+    EditorServices::SetElementSymbolActionHook(&EditorWindow::ldElementSymbolAction, this);
     // 批BR：LD 断点集变了要通知宿主。LD 的断点不落工程文件（身份就是"元件地址"那条
     // 下标链），宿主没有第二条路知道它变了：断点汇总表重算、本机会话换命中表、
     // 设备会话重新折 (seg,pc) 下发。缺这一条就是"画布上按了 F9、设备侧还是旧表"。
@@ -2029,7 +2034,7 @@ EditorWindow::EditorWindow(const ladderapp::EditorHostOptions& hostOpts, QWidget
                 "memory");
     SetMenuIcon(pouMenu->addAction(tr("交叉引用表…"), this, [this] { openCrossRef(); }),
                 "crossref");
-    SetMenuIcon(pouMenu->addAction(tr("重构：重命名变量…"), this, &EditorWindow::openRenameVariable),
+    SetMenuIcon(pouMenu->addAction(tr("重构：重命名变量…"), this, [this] { openRenameVariable(); }),
                 "crossref");
     SetMenuIcon(pouMenu->addAction(tr("静态分析与代码度量…"), this, &EditorWindow::openStaticAnalysis),
                 "diag");
@@ -2624,6 +2629,18 @@ EditorWindow::~EditorWindow()
         m_menuBar->removeAction(m_ldFbdMenuAct);
         m_ldFbdMenuAct = nullptr;
     }
+    // 批DN：窗口析构时清零全部指向本实例的 ladder.dll 静态钩子，避免多窗口或自测中
+    // 后续独立 MainControl 回调到已释放的 EditorWindow*（0xc0000409）。
+    SetOperandCheckCallback(nullptr, nullptr);
+    SetOperandWordsCallback(nullptr, nullptr);
+    SetOperandTableCallback(nullptr, nullptr);
+    EditorServices::SetOpenPouSourceHook(nullptr, nullptr);
+    EditorServices::SetMonitorValueHook(nullptr, nullptr);
+    EditorServices::SetElementStepToHook(nullptr, nullptr);
+    EditorServices::SetElementOnlineActionHook(nullptr, nullptr);
+    EditorServices::SetClipboardHooks(nullptr, nullptr, nullptr, nullptr);
+    EditorServices::SetElementSymbolActionHook(nullptr, nullptr);
+    EditorServices::SetBreakpointChangedHook(nullptr, nullptr);
 }
 
 //-----------------------------------------------------------------------------
@@ -4722,7 +4739,7 @@ void EditorWindow::refreshResourceTab()
 // ---- 交叉引用表 ----
 // 数据源是文档本身 + refreshStSupport 已经维护好的符号表（m_scope），所以这里
 // 一次编译都不做：图形语言的 POU 也照收（只是给不到行号）。
-void EditorWindow::openRenameVariable()
+void EditorWindow::openRenameVariable(const QString& initialName)
 {
     syncEditorsToDoc();
     QDialog dlg(this);
@@ -4731,12 +4748,24 @@ void EditorWindow::openRenameVariable()
     auto* lay = new QFormLayout(&dlg);
     auto* scopeBox = new QComboBox(&dlg);
     scopeBox->addItem(tr("全局作用域（全工程同步）"), QString());
+    const QString curPou = currentPouName();
+    int curPouIdx = -1;
     for (const auto& p : m_doc.pous) {
         const QString pn = QString::fromStdString(p.name);
         scopeBox->addItem(tr("POU: %1").arg(pn), pn);
+        if (!curPou.isEmpty() && pn.compare(curPou, Qt::CaseInsensitive) == 0)
+            curPouIdx = scopeBox->count() - 1;
     }
     auto* oldEdit = new QLineEdit(&dlg);
     oldEdit->setPlaceholderText(tr("原变量名（区分标识符边界，不区分大小写）"));
+    if (!initialName.trimmed().isEmpty()) {
+        oldEdit->setText(initialName.trimmed());
+        // 若当前 POU 声明了该局部变量则预选当前 POU，否则保留全局作用域
+        if (curPouIdx >= 0) {
+            if (PouDeclPane* dp = declPaneOf(curPou); dp != nullptr && dp->HasVar(initialName.trimmed()))
+                scopeBox->setCurrentIndex(curPouIdx);
+        }
+    }
     auto* newEdit = new QLineEdit(&dlg);
     newEdit->setPlaceholderText(tr("新变量名（合法 IEC 标识符）"));
     lay->addRow(tr("作用域:"), scopeBox);
@@ -4746,6 +4775,7 @@ void EditorWindow::openRenameVariable()
     lay->addRow(btns);
     connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (!initialName.trimmed().isEmpty()) newEdit->setFocus();
     if (dlg.exec() != QDialog::Accepted) return;
     QString why;
     if (!renameVariable(oldEdit->text().trimmed(), newEdit->text().trimmed(),
@@ -8774,6 +8804,63 @@ void EditorWindow::ldElementOnlineAction(const char* varName, int action, void* 
     }
     self->pushForceMarks();
     if (self->m_dbg != nullptr && self->m_dbg->Active()) self->refreshDebugVars();
+}
+
+void EditorWindow::ldClipboardPushHook(MainControl* mc, void* ctx)
+{
+    auto* self = static_cast<EditorWindow*>(ctx);
+    if (self != nullptr && mc != nullptr) self->pushLdClipboard(mc);
+}
+
+bool EditorWindow::ldClipboardHasHook(void* ctx)
+{
+    auto* self = static_cast<EditorWindow*>(ctx);
+    return self != nullptr && self->ldClipboardAvailable();
+}
+
+bool EditorWindow::ldClipboardPullHook(MainControl* mc, void* ctx)
+{
+    auto* self = static_cast<EditorWindow*>(ctx);
+    return self != nullptr && mc != nullptr && self->pullLdClipboard(mc);
+}
+
+void EditorWindow::ldElementSymbolAction(const char* name, int action, void* ctx)
+{
+    auto* self = static_cast<EditorWindow*>(ctx);
+    if (self == nullptr || name == nullptr || *name == '\0') return;
+    const QString sym = QString::fromUtf8(name).trimmed();
+    if (sym.isEmpty()) return;
+    switch (action) {
+    case 0: // 转到定义
+        self->gotoDefinition(self->currentPouName(), sym);
+        break;
+    case 1: // 查找所有引用
+        self->openCrossRef(sym);
+        break;
+    case 2: // 重命名变量
+        self->openRenameVariable(sym);
+        break;
+    case 3: // 添加到监视表
+        if (self->m_watchExprs.contains(sym)) {
+            self->statusBar()->showMessage(tr("监视表达式已存在：%1").arg(sym), 4000);
+        } else {
+            self->m_watchExprs << sym;
+            if (self->m_dbg == nullptr || !self->m_dbg->Active()) {
+                self->statusBar()->showMessage(
+                    tr("已添加到监视表 '%1'，启动调试后显示结果").arg(sym), 5000);
+            } else {
+                self->refreshDebugVars();
+                self->statusBar()->showMessage(tr("已添加到监视表：%1").arg(sym), 4000);
+            }
+        }
+        if (self->m_dbgDock != nullptr) {
+            self->m_dbgDock->show();
+            self->m_dbgDock->raise();
+        }
+        break;
+    default:
+        break;
+    }
 }
 
 // 批BR：LD 画布断点集变更的 C 入口。做与 FBD/SFC/CFC 的 breakpointsChanged 同一件事：
