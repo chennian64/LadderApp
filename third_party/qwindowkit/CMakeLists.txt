@@ -2,6 +2,9 @@
 # 精简静态库构建：仅 Windows + Widgets 模块（替代上游依赖 qmsetup 的 CMake 体系）。
 # include 结构在 build 目录生成：公共头 <QWKCore/xxx.h>、私有头 <QWKCore/private/xxx_p.h>，
 # 供源码内部与消费侧（editor）统一按前缀包含。
+if(Qt6_VERSION VERSION_GREATER_EQUAL "6.10.0")
+    find_package(Qt6 REQUIRED COMPONENTS CorePrivate GuiPrivate)
+endif()
 set(QWK_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/include)
 
 set(_qwk_core_pub qwkglobal.h windowagentbase.h styleagent.h qwindowkit_windows.h)
