@@ -79,7 +79,7 @@ sdk/samples/csharp_demo/bin/x64/Debug/net8.0-windows/LadderApp.CSharpDemo.exe --
 | :--- | :--- | :--- | :--- |
 | [Qt 6](https://www.qt.io/) | 系统依赖 (`find_package(Qt6)`) | LGPL-3.0-only / GPL-3.0 / Commercial | 跨平台 GUI、图形视图、网络与测试框架 |
 | [LDmicro](https://cq.cx/ladder.pl) | `third_party/ladder/` | GPL-3.0-or-later | 梯形图（LD）画布、中间码与仿真基础引擎（经 Qt 6 移植与扩展） |
-| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) & [Npcap / WinPcap](https://npcap.com/) | `third_party/ethercat/deps/` | GPL-2.0-or-later（附例外条款）/ BSD-3-Clause | EtherCAT 主站协议栈与底层原始以太网帧收发 |
+| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) & [Npcap / WinPcap](https://npcap.com/) | `third_party/ethercat/deps/` | GPL-2.0-only + 链接例外 / BSD-3-Clause | EtherCAT 主站协议栈与底层原始以太网帧收发 |
 | [open62541](https://open62541.org/) (v1.5.8) | `third_party/open62541/` | MPL-2.0 | OPC UA 服务端（运行时）与客户端（编辑器）协议栈 |
 | [nlohmann/json](https://github.com/nlohmann/json) (v3.11.2) | `third_party/nlohmann/json.hpp` | MIT | `.ldproj` 工程模型、LA1 协议与配置 JSON 序列化 |
 | [QWindowKit](https://github.com/stdware/qwindowkit) (v1.5.1.0) | `third_party/qwindowkit/` | Apache-2.0 | Qt 无边框自定义标题栏与窗口集成 |

@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | [Qt 6](https://www.qt.io/) | 6.x（系统依赖，`find_package(Qt6)`） | 未入库 | LGPL-3.0-only（或 GPL-3.0 / 商业授权） | GUI、图形视图、网络、串口、WebEngine、测试框架 |
 | [LDmicro](https://cq.cx/ladder.pl) | 2.3（Qt 6 移植并扩展） | `third_party/ladder/` | GPL-3.0-or-later | 梯形图画布、中间码与仿真引擎 |
-| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) | 随 `deps` 头文件分发 | `third_party/ethercat/deps/include/{soem,osal,oshw}/` | GPL-2.0-or-later（附例外条款，见头文件） | EtherCAT 主站协议栈 |
+| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) | 上游快照 `9de0889`（2021-06-02，晚于 v1.4.0，已按 blob 哈希比对 12 个头文件一致） | `third_party/ethercat/deps/include/{soem,osal,oshw}/` | GPL-2.0-only + 链接例外（见该版本 `LICENSE`） | EtherCAT 主站协议栈 |
 | [Npcap / WinPcap SDK](https://npcap.com/) | 随 `deps` 头文件分发 | `third_party/ethercat/deps/include/wpcap/` | BSD-3-Clause 及 LBNL 4 条款（各头文件保留原始声明） | 原始以太网帧收发（wpcap） |
 | [open62541](https://open62541.org/) | v1.5.8 | `third_party/open62541/` | MPL-2.0 | OPC UA 服务端（运行时）与客户端（编辑器） |
 | [nlohmann/json](https://github.com/nlohmann/json) | v3.11.2 | `third_party/nlohmann/json.hpp` | MIT | `.ldproj` 工程模型、LA1 协议与配置 JSON 序列化 |
@@ -40,9 +40,18 @@
 ## 版权归属提示
 
 - `third_party/ladder/`：Copyright © 2007 Jonathan Westhues（LDmicro），GPL-3.0-or-later。
-- `third_party/ethercat/deps/include/soem/`：Copyright © 2006-2025 Arthur Ketels、Speciaal Machinefabriek Ketels v.o.f.、RT-Labs AB。
-  仓内头文件按 **GPL-2.0 附例外条款** 分发；上游 SOEM 现已改为 **GPL-3.0 / 商业双许可**（商业产品需向 rt-labs.com 取得授权），
-  对外分发二进制前应确认所用版本对应的许可。
+- `third_party/ethercat/deps/include/soem/`：Copyright © 2005-2017 Speciaal Machinefabriek Ketels v.o.f.、Arthur Ketels，
+  © 2008-2009 TU/e Technische Universiteit Eindhoven，© 2009-2017 rt-labs AB。仓内 12 个头文件与上游提交
+  `9de0889`（2021-06-02）逐一比对一致，该版本许可是 **GPL-2.0-only + 链接例外**（`LICENSE` 原文为 “GNU General Public
+  License version 2”，无 “or later”；ChangeLog v1.2.0 记 “Changed the license to GPLv2 only”）：
+  - 例外条款允许把 SOEM 与其它作品链接，链接产物**不因此**被 GPL 覆盖（LibreOffice 式的类 LGPL 许可），
+    因此与本体 GPL-3.0-or-later **不冲突**——若没有该例外，GPL-2.0-only 与 GPL-3.0 才是互不兼容的。
+  - 条件：SOEM 自身源码仍须按 GPLv2 第 3 条提供。仓内目前只有头文件（`deps/lib/soem.lib` 被 `.gitignore` 排除、未入库），
+    对外分发二进制时应一并给出对应快照的 SOEM 源码（上游 `9de0889` 或同版本 `.c` 文件）。
+  - 该版本 `LICENSE` 另有一段 Beckhoff 条款：“使用 SOEM 制作/分发 EtherCAT 网络主站须取得 Beckhoff Automation GmbH
+    的 EtherCAT Master License”。这是独立于 GPL 的商业约束，与协议兼容性无关，分发 EtherCAT 功能前需自行确认。
+  - 上游自 “Change licensing”（2024 之后）起已改为 **GPL-3.0 / 商业双许可**（RT-Labs），升级 SOEM 会替换上述条款，
+    商业场景需向 rt-labs.com 取得授权。
 - `third_party/ethercat/deps/include/wpcap/`：各头文件分别保留 Politecnico di Torino / CACE / WIDE / Regents 等版权行，
   按其文件中声明的 BSD 条款使用。Npcap 本体为 Insecure.Com LLC 的产品，仅头文件入库（`.lib` 未跟踪，需本地自行提供）。
 - `third_party/open62541/`：Copyright © 2014-2021 open62541 贡献者，MPL-2.0（文件级弱著佐权，修改其源码需回馈修改部分）。
