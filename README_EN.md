@@ -87,5 +87,7 @@ inventory (versions, in-repo locations, SPDX identifiers, copyright notes) is in
 | [QWindowKit](https://github.com/stdware/qwindowkit) (v1.5.1.0) | `third_party/qwindowkit/` | Apache-2.0 | Frameless window & custom title bar integration for Qt |
 | [tree-sitter](https://github.com/tree-sitter/tree-sitter) / [QZXing](https://github.com/ftylitak/qzxing) / [libssh2](https://libssh2.org/) | `third_party/mvaichat/` (optional) | MIT / Apache-2.0 / BSD-3-Clause | Built-in AI assistant (`MVAIChat`) dependencies; excluded entirely when `-DLADDER_ENABLE_AI=OFF` |
 
-> No license has been declared by the copyright holder for LadderApp's own source code yet; the licenses of the
-> third-party components above (including GPL-3.0-or-later `third_party/ladder/`) are unaffected.
+> LadderApp's own source code is licensed under the MIT License, see [LICENSE](LICENSE). Components under `third_party/`
+> keep their own licenses; in particular `third_party/ladder/` (LDmicro) is GPL-3.0-or-later — since it is linked into
+> `ladderEditor`, distributing that binary still carries the GPL-3.0 source-availability obligation, and MIT covers only
+> LadderApp's own code. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.

@@ -85,4 +85,6 @@ sdk/samples/csharp_demo/bin/x64/Debug/net8.0-windows/LadderApp.CSharpDemo.exe --
 | [QWindowKit](https://github.com/stdware/qwindowkit) (v1.5.1.0) | `third_party/qwindowkit/` | Apache-2.0 | Qt 无边框自定义标题栏与窗口集成 |
 | [tree-sitter](https://github.com/tree-sitter/tree-sitter) / [QZXing](https://github.com/ftylitak/qzxing) / [libssh2](https://libssh2.org/) | `third_party/mvaichat/`（可选） | MIT / Apache-2.0 / BSD-3-Clause | 内置 AI 助手（`MVAIChat`）依赖，可通过 `-DLADDER_ENABLE_AI=OFF` 整体关闭 |
 
-> 本项目自身业务代码的授权协议尚未由版权方声明；第三方组件各自许可（含 GPL-3.0-or-later 的 `third_party/ladder/`）不因此改变。
+> 本项目自身业务代码采用 MIT 协议，见 [LICENSE](LICENSE)；`third_party/` 下各组件的许可各自独立，其中
+> `third_party/ladder/`（LDmicro）为 GPL-3.0-or-later——把它链接进 `ladderEditor` 后，对外分发该二进制整体时仍须遵守
+> GPL-3.0 的源码提供要求，MIT 仅覆盖本项目自有代码。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
