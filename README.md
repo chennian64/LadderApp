@@ -21,8 +21,7 @@ IEC 61131-3 软 PLC 开发环境与运行时套件，包含图形化与文本编
 | `sdk/` | `plc_runtime_c`, `plc_client_c`, `plc_ui_c`, `plc_ui_qt6_c`, `ladderEditorHost` | 软 PLC C ABI SDK、C++17 RAII 封装及 C# (.NET 8) / Qt6 宿主集成示例，详见 [sdk/README.md](sdk/README.md) |
 | `third_party/` | `ladder`, `ethercat`, `open62541`, `qwindowkit`, `mvaichat` | 梯形图画布与仿真、EtherCAT、OPC UA、无边框窗口及内置 AI 辅助模块 |
 | `samples/` | — | `.ldproj` 示例工程 |
-| `test/` | — | 分层回归套件（`unit` / `network` / `e2e` 等），详见 [docs/CODESTRUCTURE.md](docs/CODESTRUCTURE.md) |
-| `docs/` | — | 架构说明、设计复盘与测试口径文档 |
+| `test/` | — | 分层回归套件（`unit` / `network` / `e2e` 等） |
 
 ## 环境要求
 

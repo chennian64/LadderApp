@@ -160,3 +160,7 @@ third_party/mvaichat/**/md_build_log.txt
 /.workbuddy/
 /.workbuddy-ai/
 /.zcode/
+
+# 本地文档与 CAD 工作目录（与项目无关，不纳入版本控制）
+/docs/
+/cad/

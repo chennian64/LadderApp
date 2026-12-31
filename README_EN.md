@@ -21,8 +21,7 @@ An IEC 61131-3 soft PLC development environment and runtime suite, including a g
 | `sdk/` | `plc_runtime_c`, `plc_client_c`, `plc_ui_c`, `plc_ui_qt6_c`, `ladderEditorHost` | Soft PLC C ABI SDK, C++17 RAII wrappers, and C# (.NET 8) / Qt 6 host integration samples; see [sdk/README_EN.md](sdk/README_EN.md) |
 | `third_party/` | `ladder`, `ethercat`, `open62541`, `qwindowkit`, `mvaichat` | Ladder canvas & simulation, EtherCAT, OPC UA, frameless windowing, and built-in AI assistant modules |
 | `samples/` | — | `.ldproj` sample projects |
-| `test/` | — | Layered regression test suite (`unit` / `network` / `e2e`, etc.); see [docs/CODESTRUCTURE.md](docs/CODESTRUCTURE.md) |
-| `docs/` | — | Architecture guides, design notes, and testing specifications |
+| `test/` | — | Layered regression test suite (`unit` / `network` / `e2e`, etc.) |
 
 ## Prerequisites
 
