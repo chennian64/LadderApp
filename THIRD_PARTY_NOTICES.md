@@ -4,9 +4,8 @@
 许可全文统一放在 [LICENSES/](LICENSES/) 目录；各组件随源码自带许可文件的（如 `third_party/qwindowkit/LICENSE`、
 `third_party/mvaichat/QZXing/LICENSE`、tree-sitter 的 `LICENSE`）以源码内文件为准，本目录可作副本。
 
-> 本项目自身业务代码（`common/`、`editor/`、`runtime/` 等业务模块）采用 **MIT**，见根目录 [LICENSE](LICENSE)。
-> `third_party/` 下的组件按各自许可分发，不受本项目 MIT 影响；反之亦然——`third_party/ladder/`（LDmicro）为
-> GPL-3.0-or-later，链接进 `ladderEditor` 后对外分发该二进制整体时，GPL-3.0 的源码提供义务覆盖整个二进制。
+> 本项目采用 **GPL-3.0-or-later**，全文见根目录 [LICENSE](LICENSE)。`third_party/` 下的组件按各自许可分发，
+> 均与 GPL-3.0 兼容；其中 `third_party/ladder/`（LDmicro）同为 GPL-3.0-or-later，与本体协议一致。
 
 ## 一览表
 
@@ -59,6 +58,5 @@
 `LICENSES/` holds the full license texts; the table above maps every third-party component vendored under
 `third_party/` (plus the external Qt 6 dependency) to its SPDX identifier, in-repo path, and use site.
 Components under `third_party/mvaichat/` are optional and excluded from the build when configuring with
-`-DLADDER_ENABLE_AI=OFF`. LadderApp's own source code is MIT-licensed (see [LICENSE](LICENSE)); `third_party/`
-components keep their own licenses, and the GPL-3.0-or-later `third_party/ladder/` means binaries that link it
-(as `ladderEditor` does) remain subject to GPL-3.0 when redistributed.
+`-DLADDER_ENABLE_AI=OFF`. LadderApp itself is licensed under GPL-3.0-or-later (see [LICENSE](LICENSE)), the same
+license as the linked `third_party/ladder/` (LDmicro); all other bundled components are GPL-3.0-compatible.
