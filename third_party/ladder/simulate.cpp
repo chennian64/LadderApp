@@ -974,16 +974,24 @@ void Simulate::SimulateIntCode()
                 break;
 
             case INT_SET_VARIABLE_BIT:{
-                auto get=GetSimulationVariable(a->name1);
+                auto oldVal=GetSimulationVariable(a->name1);
                 auto bit=a->literal;
-                get|=BitMask(bit);
+                auto get=oldVal|BitMask(bit);
+                if(get!=oldVal && a->name1[0]!='$'){
+                    _needRedraw=TRUEQ;
+                    _varDirty=true;
+                }
                 SetSimulationVariable(a->name1,get);
             }
                 break;
             case INT_CLEAR_VARIABLE_BIT:{
-                auto get=GetSimulationVariable(a->name1);
+                auto oldVal=GetSimulationVariable(a->name1);
                 auto bit=a->literal;
-                get&=~(BitMask(bit));
+                auto get=oldVal&~(BitMask(bit));
+                if(get!=oldVal && a->name1[0]!='$'){
+                    _needRedraw=TRUEQ;
+                    _varDirty=true;
+                }
                 SetSimulationVariable(a->name1,get);
             }
                 break;
@@ -993,12 +1001,17 @@ void Simulate::SimulateIntCode()
                 break;
 
             case INT_COPY_BIT_TO_VAR_BIT:{
-                auto get=GetSimulationVariable(a->name1);
+                auto oldVal=GetSimulationVariable(a->name1);
                 auto bit=a->literal;
+                auto get=oldVal;
                 if(SingleBitOn(a->name2)){
                     get|=BitMask(bit);
                 }else{
                     get&=~(BitMask(bit));
+                }
+                if(get!=oldVal && a->name1[0]!='$'){
+                    _needRedraw=TRUEQ;
+                    _varDirty=true;
                 }
                 SetSimulationVariable(a->name1,get);
             }
@@ -1110,9 +1123,15 @@ void Simulate::SimulateIntCode()
                 break;
             }
 
-            case INT_INCREMENT_VARIABLE:
+            case INT_INCREMENT_VARIABLE: {
+                const SWORD before = GetSimulationVariable(a->name1);
                 IncrementVariable(a->name1);
+                if(GetSimulationVariable(a->name1) != before && a->name1[0] != '$') {
+                    _needRedraw = TRUEQ;
+                    _varDirty = true;   // G11: 定时器/计数器自增需触发画布与变量表刷新
+                }
                 break;
+            }
 
             {
                 SWORD v;
@@ -1467,14 +1486,23 @@ void Simulate::SimulateOneCycle(BOOL forceRefresh)
             _drawWindow->KillTimer(_drawWindow, TIMER_SIMULATEQ);
     }
     if(_drawWindow!=nullptr){
-        if(_needRedraw || _simulateRedrawAfterNextCycle || forceRefresh) {
+        const bool hasPowerChange = !_powDirty.empty();
+        bool doEmit = forceRefresh || hasPowerChange || _simulateRedrawAfterNextCycle;
+        if(!doEmit && (_needRedraw || _varDirty)) {
+            // 纯数值变化（如 TON/TOF/RTO 定时器每周期自增）按 ~25Hz 节流刷新，
+            // 既能平滑展示中间计时过程，又避免高频扫描拖慢 UI 线程。
+            if(!_varUpdateTimer.isValid() || _varUpdateTimer.elapsed() >= 40)
+                doEmit = true;
+        }
+        if(doEmit) {
+            _varUpdateTimer.restart();
             // 批量 tick 中先攒着：调用方（PlcCycleTimer）跑完本 tick 的所有拍
             // 再发一次 Update，避免"每拍一次同步全绘"。
             if(_batchUpdate) _batchRedraw = true;
             else Update();
         }
         _simulateRedrawAfterNextCycle = FALSEQ;
-        if(_needRedraw) _simulateRedrawAfterNextCycle = TRUEQ;
+        if(hasPowerChange) _simulateRedrawAfterNextCycle = TRUEQ;
     }
     _simulating = FALSEQ;
 }
@@ -1693,8 +1721,23 @@ bool Simulate::IsTimerInstanceName(char *name) const
 }
 QString Simulate::TimerDisplayText(char *name)
 {
-    const double dtms = GetSimulationVariable(name) *
-                        (static_cast<double>(_plc->cycleTime) / 1000.0);
+    SWORD ticks = GetSimulationVariable(name);
+    // TON/RTO 的 TimerPeriod 为 (PT/cycleTime)-1，完成时 $<name>_bit 置 1 且计数停在 period；
+    // 显示 ET 时补回这 1 拍，避免 100ms 定时完成却显示 90.00ms（不影响触发节拍与 TOF）。
+    char bitName[MAX_NAME_LEN];
+    snprintf(bitName, sizeof(bitName), "$%s_bit", name);
+    bool isTof = false;
+    if(_plc != nullptr) {
+        for(int i = 0; i < _plc->io.count; i++) {
+            if(strcmp(_plc->io.assignment[i].name, name) == 0) {
+                isTof = (_plc->io.assignment[i].type == IO_TYPE_TOF);
+                break;
+            }
+        }
+    }
+    if(!isTof && SingleBitOn(bitName))
+        ticks += 1;
+    const double dtms = ticks * (static_cast<double>(_plc->cycleTime) / 1000.0);
     if(dtms < 1000)
         return QString("%1").arg(dtms,0,'f',2)+"ms";
     return QString("%1").arg(dtms /1000,0,'f',3)+"s";

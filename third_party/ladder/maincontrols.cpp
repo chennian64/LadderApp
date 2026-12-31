@@ -2908,6 +2908,25 @@ void MainControl::DropElementAtSpot(int gx, int gy, ElemLeaf *target, int spot, 
         _circuit->UndoDiscard();
     }
 }
+
+void MainControl::DropMultiSelectionAtSpot(int gx, int gy, ElemLeaf *target, int spot, bool copy)
+{
+    _thisControl = this;
+    if(IsSimulate() || IsMonitor()) return;
+    const unsigned genBefore = _circuit->StructGen();
+    _circuit->UndoStage();
+    if(_circuit->DragMoveMultiSelectionAt(target, spot, gx, gy,
+           copy ? TRUEQ : FALSEQ) == TRUEQ) {
+        _circuit->UndoCommit();
+        ProgramChanged();
+    } else if(_circuit->StructGen() != genBefore) {
+        // 移动模式下删源后目标拒收粘贴：通过暂存的快照立刻回滚，确保不丢元件
+        _circuit->UndoCommit();
+        _circuit->UndoUndo();
+    } else {
+        _circuit->UndoDiscard();
+    }
+}
 //-----------------------------------------------------------------------------
 // 左侧栏"新网络"落点（CODESYS 参考图）：在 beforeRung 分界处新建一个网络，把
 // 当前选中元件搬/复制进去。与 DropElementAtSpot 同口径：包在一次

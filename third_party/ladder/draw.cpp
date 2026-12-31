@@ -174,7 +174,8 @@ void DrawWidget::keyPressEvent(QKeyEvent* event)
             return;
         }
         const QString typed = event->text();
-        if(!typed.isEmpty() && typed.at(0).isPrint()) {
+        if(!typed.isEmpty() && typed.at(0).isPrint() &&
+           !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
             if(const TextCellHit *cell = TextCellForSel()) {
                 BeginTextCellEdit(*cell);
                 if(m_textEdit != nullptr) {
@@ -268,7 +269,14 @@ void DrawWidget::keyPressEvent(QKeyEvent* event)
         break;
 
     case VK_ESCAPEQ:
-        // Esc：先退框选多选，再退走线高亮（主选中/光标保留——它是插入锚点）
+        // Esc：分层退回 —— 先解除武装支路，再退框选多选，再退走线/扩展行高亮
+        //（主选中/光标保留——它是插入锚点）
+        if(m_branchArm) {
+            m_branchArm = false;
+            QWidget::repaint();
+            event->accept();
+            break;
+        }
         if(_control->GetCircuit()->HasMultiSelection()) {
             _control->GetCircuit()->ClearMultiSelection();
             repaint();
@@ -276,9 +284,6 @@ void DrawWidget::keyPressEvent(QKeyEvent* event)
             ClearWireSelection();
             repaint();
         }
-        // G7: Escape clears the armed branch start (CODESYS _startPointSel);
-        // also drop the selected extra-input row highlight
-        m_branchArm = false;
         m_extraSelBox = nullptr;
         m_extraSelIdx = -1;
         break;
@@ -419,6 +424,31 @@ void DrawWidget::keyPressEvent(QKeyEvent* event)
                 }
             }
             repaint();
+            event->accept();
+        }
+        break;
+
+    case Qt::Key_0:
+        if((event->modifiers() & Qt::ControlModifier) &&
+           !(event->modifiers() & Qt::AltModifier)) {
+            SetZoom(1.0);
+            event->accept();
+        }
+        break;
+
+    case Qt::Key_Equal:
+    case Qt::Key_Plus:
+        if((event->modifiers() & Qt::ControlModifier) &&
+           !(event->modifiers() & Qt::AltModifier)) {
+            SetZoom(m_zoom * 1.15);
+            event->accept();
+        }
+        break;
+
+    case Qt::Key_Minus:
+        if((event->modifiers() & Qt::ControlModifier) &&
+           !(event->modifiers() & Qt::AltModifier)) {
+            SetZoom(m_zoom / 1.15);
             event->accept();
         }
         break;
@@ -1965,6 +1995,7 @@ void DrawWidget::mousePressEvent(QMouseEvent* event)
                 PosToGrid(m_branchAnchor.toPoint(), &sgx, &sgy);
                 PosToGrid(p0, &dgx, &dgy);
                 m_branchArm = false;
+                m_gestureEaten = true;   // 吞掉紧随其后的 mouseRelease，避免冲掉选中态
                 ClearWireSelection();
                 if(sgx >= 0 && dgx >= 0)
                     _control->WireConnect(sgx, sgy, dgx, dgy, true, false);
@@ -1972,6 +2003,9 @@ void DrawWidget::mousePressEvent(QMouseEvent* event)
                 event->accept();
                 return;
             }
+            // 点在其他梯级或空白处：解除武装并刷新覆盖层
+            m_branchArm = false;
+            QWidget::repaint();
         }
         // ---- CODESYS NWLTextCell：画布文字单元的点选 / 就地编辑 ----
         // NWLTextCell.OnClick：点一下 = 选中（Selected → 粉底），**已选中的再点
@@ -2263,9 +2297,12 @@ void DrawWidget::mouseMoveEvent(QMouseEvent* event)
                 // "拖回自身"）；拖到喂养并联的成员身上＝预览 ⛔ 不落地（插入闸门
                 // 已在 WhatCanWeDoFromCursorAndTopology 里对齐 AddLeaf 的拦截）。
                 // 元件本体拖动：移动/复制（落点由插入点探测定位；Ctrl=复制）
+                Circuit *cirMove = _control->GetCircuit();
                 m_moveDrag = true;
+                m_moveMulti = cirMove != nullptr && cirMove->HasMultiSelection() &&
+                    (press == cirMove->GetSelected() || cirMove->IsMultiSelected(press));
                 m_moveLeaf = press;   // 只借用：源元件仍在程序里
-                m_moveWhich = _control->GetCircuit()->GetDisplayMatrixWhich()[sgx][sgy];
+                m_moveWhich = cirMove->GetDisplayMatrixWhich()[sgx][sgy];
                 m_moveSrcGx = sgx;
                 m_moveSrcGy = sgy;
                 ProbeSpot(m_wirePressPos, (event->modifiers() & Qt::ControlModifier) != 0);
@@ -2433,7 +2470,8 @@ void DrawWidget::mouseMoveEvent(QMouseEvent* event)
 // 同排拖动（sy≈ty，横段无处可去）时把横段下折半格，画成 U 形绕开。
 // 线体两层：浅色宽衬 + 深色芯线，与既有走线交叉/贴近时也有对比描边。
 //-----------------------------------------------------------------------------
-static void DrawOrthoLeader(PainterPtr Hcr, qreal sx, qreal sy, qreal tx, qreal ty)
+static void DrawOrthoLeader(PainterPtr Hcr, qreal sx, qreal sy, qreal tx, qreal ty,
+                            bool darkBg = false)
 {
     const qreal midY = (qAbs(sy - ty) < 1.0)
         ? sy + (POS_HEIGHT*FONT_HEIGHT)/2.0      // 同排：下折半格再回来
@@ -2443,13 +2481,15 @@ static void DrawOrthoLeader(PainterPtr Hcr, qreal sx, qreal sy, qreal tx, qreal 
     const QLineF seg3(QPointF(tx, midY), QPointF(tx, ty));
     Hcr->save();
     Hcr->setBrush(Qt::NoBrush);
-    QPen casing(QColor(246, 246, 250, 230), 4.5);
+    const QColor casingCol = darkBg ? QColor(22, 24, 28, 225) : QColor(246, 246, 250, 230);
+    const QColor coreCol   = darkBg ? QColor(148, 163, 184)   : QColor(90, 90, 110);
+    QPen casing(casingCol, 4.5);
     casing.setCapStyle(Qt::RoundCap);
     Hcr->setPen(casing);
     Hcr->drawLine(seg1);
     Hcr->drawLine(seg2);
     Hcr->drawLine(seg3);
-    QPen core(QColor(90, 90, 110), 1.5);
+    QPen core(coreCol, 1.5);
     core.setCapStyle(Qt::RoundCap);
     Hcr->setPen(core);
     Hcr->drawLine(seg1);
@@ -2481,7 +2521,8 @@ void DrawWidget::DrawWirePreview(PainterPtr Hcr)
     const QPointF t = m_wireDstSnap ? m_wireDstPt : QPointF(m_wireCurPx);
     Hcr->save();
     Hcr->setRenderHint(QPainter::Antialiasing, true);
-    DrawOrthoLeader(Hcr, s.x(), s.y(), t.x(), t.y());
+    DrawOrthoLeader(Hcr, s.x(), s.y(), t.x(), t.y(),
+                    QColor(HighlightColours.bg).lightness() < 128);
     Hcr->setPen(Qt::NoPen);
     Hcr->setBrush(QColor(90, 90, 110));
     Hcr->drawRect(QRectF(s.x() - 3.0, s.y() - 3.0, 6.0, 6.0));
@@ -3197,6 +3238,7 @@ void DrawWidget:: mouseReleaseEvent(QMouseEvent* event)
         m_netDropActive = false;
         m_netBeforeRung = -1;
         m_moveDrag = false;
+        m_moveMulti = false;
         m_moveLeaf = nullptr;
         ResetWireDrag();       // clears rubber/spot + restores the G1 cursor
         QToolTip::hideText();
@@ -3305,6 +3347,7 @@ void DrawWidget:: mouseReleaseEvent(QMouseEvent* event)
         if(qEnvironmentVariableIsSet("LD_TRACE_CLICK"))
             std::fprintf(stderr, "click_dbg release consumed wy<=0\n");
         m_moveDrag = false;
+        m_moveMulti = false;
         m_moveLeaf = nullptr;
         m_netDropActive = false;
         m_netBeforeRung = -1;
@@ -3332,14 +3375,19 @@ void DrawWidget:: mouseReleaseEvent(QMouseEvent* event)
         const bool netDrop = m_netDropActive && m_netBeforeRung >= 0;
         const int netBefore = m_netBeforeRung;
         const bool movedAway = netDrop || (gx != m_moveSrcGx) || (gy != m_moveSrcGy);
+        const bool moveMulti = m_moveMulti;
         m_moveDrag = false;
+        m_moveMulti = false;
         m_netDropActive = false;
         m_netBeforeRung = -1;
         m_dropCell = QRect();
         if(cir != nullptr && m_moveLeaf != nullptr && movedAway &&
            !_control->IsSimulate() && !_control->IsMonitor())
         {
-            if(netDrop) {
+            if(moveMulti && !netDrop && cir->HasMultiSelection()) {
+                if(target != nullptr ? m_spotValid : (gx >= 0 && gy >= 0))
+                    _control->DropMultiSelectionAtSpot(gx, gy, target, spot, copy);
+            } else if(netDrop) {
                 if(NetDropAllowed()) {
                     cir->SelectElement(m_moveSrcGx, m_moveSrcGy, SELECTED_LEFT);
                     if(cir->GetSelected() == m_moveLeaf)
@@ -5557,6 +5605,7 @@ bool DrawWidget::CancelActiveGesture()
     m_netDropActive = false;
     m_netBeforeRung = -1;
     m_moveDrag = false;
+    m_moveMulti = false;
     m_moveLeaf = nullptr;
     m_outDragPress = false;
     m_outDragText.clear();
@@ -5965,6 +6014,10 @@ void DrawWidget::DrawComments(PainterPtr Hcr, int cx, int cy, const char *str,
     auto s=_control->GetSimulate();
     if(s!=nullptr){
         auto disp=s->GetName(const_cast<char*>(str));
+        if(disp==nullptr || disp[0]=='\0')
+            return;
+        if(str!=nullptr && strcmp(disp, str)==0)
+            return;
         std::string comm;
         comm+='\x03';
         comm+=disp;
@@ -9482,6 +9535,7 @@ void DrawWidget::MarkContentDirty(void)
             m_netDropActive = false;
             m_netBeforeRung = -1;
             m_moveDrag = false;
+            m_moveMulti = false;
             m_moveLeaf = nullptr;
             m_dropCell = QRect();
             m_pressOnElem = false;
@@ -9640,11 +9694,39 @@ bool DrawWidget::event(QEvent *event)
             return true;
         }
     }
+    if(event->type() == QEvent::ShortcutOverride) {
+        QKeyEvent *keZ = static_cast<QKeyEvent *>(event);
+        // 缩放与放大镜快捷键：避免被工具栏/菜单上的 +/- 运算指令快捷键抢走
+        if((keZ->modifiers() & Qt::ControlModifier) &&
+           !(keZ->modifiers() & Qt::AltModifier) &&
+           (keZ->key() == Qt::Key_0 || keZ->key() == Qt::Key_Equal ||
+            keZ->key() == Qt::Key_Plus || keZ->key() == Qt::Key_Minus)) {
+            event->accept();
+            return true;
+        }
+        if((keZ->modifiers() & (Qt::ControlModifier | Qt::AltModifier)) ==
+               (Qt::ControlModifier | Qt::AltModifier) &&
+           keZ->key() == Qt::Key_M) {
+            event->accept();
+            return true;
+        }
+    }
     // 导线选中或扩展实参行选中时把 Del 从"删除元件"的 QAction 快捷键那里抢过来
     //（ShortcutOverride 先于 QAction 快捷键触发），改走导线/扩展行删除语义
     if(event->type() == QEvent::ShortcutOverride &&
        !_control->IsSimulate() && !_control->IsMonitor()) {
         QKeyEvent *ke = static_cast<QKeyEvent *>(event);
+        // TextCell 选中态（未展开输入框）：把直接键入的可打印字符与 Esc/Enter
+        // 从单字母元件 QAction（C/L/O/F/M/N 等）抢回来，避免打字变插元件
+        if(!textCellEditing() && m_textSelBox != nullptr) {
+            const bool noCtrlAlt = !(ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
+            if(noCtrlAlt && (ke->key() == Qt::Key_Escape || ke->key() == Qt::Key_Return ||
+                             ke->key() == Qt::Key_Enter ||
+                             (!ke->text().isEmpty() && ke->text().at(0).isPrint()))) {
+                event->accept();
+                return true;
+            }
+        }
         const bool extraRowLive = (m_extraSelBox != nullptr &&
                                    _control->GetCircuit() != nullptr &&
                                    _control->GetCircuit()->StructGen() == m_extraSelStructGen);
@@ -10851,6 +10933,10 @@ void DrawWidget::DrawMagnifier(PainterPtr Hcr)
     qreal lx = cur.x() + 24.0, ly = cur.y() + 24.0;
     QScrollArea* sa = _control->GetScrollArea();
     // 视口可见范围折回内容坐标，保证滚动后与缩放下放大镜始终留在可见区内
+    const qreal visLeft = sa
+        ? sa->horizontalScrollBar()->value() / m_zoom : 0.0;
+    const qreal visTop = sa
+        ? sa->verticalScrollBar()->value() / m_zoom : 0.0;
     const qreal visRight = sa
         ? (sa->horizontalScrollBar()->value() + sa->viewport()->width()) / m_zoom
         : width() / m_zoom;
@@ -10859,6 +10945,8 @@ void DrawWidget::DrawMagnifier(PainterPtr Hcr)
         : height() / m_zoom;
     if(lx + kLensW > visRight - 4) lx = cur.x() - 24.0 - kLensW;
     if(ly + kLensH > visBottom - 4) ly = cur.y() - 24.0 - kLensH;
+    if(lx < visLeft + 4) lx = visLeft + 4;
+    if(ly < visTop + 4)  ly = visTop + 4;
     // 源区域换算到 m_backBuf 设备像素坐标：(content - m_bufRect.topLeft()) * (m_zoom * dpr)
     const qreal k = m_zoom * devicePixelRatioF();
     const QPointF curBuf = (cur - QPointF(m_bufRect.topLeft())) * k;
@@ -10868,9 +10956,11 @@ void DrawWidget::DrawMagnifier(PainterPtr Hcr)
     const QRectF dst(lx, ly, kLensW, kLensH);
     Hcr->save();
     Hcr->setPen(QPen(HighlightColours.rungNum, 2.0));
-    Hcr->setBrush(QBrush(Qt::black));
+    Hcr->setBrush(QBrush(HighlightColours.bg));
     Hcr->drawRect(dst.adjusted(-2, -2, 2, 2));
+    Hcr->setRenderHint(QPainter::SmoothPixmapTransform, true);
     Hcr->drawImage(dst, m_backBuf, src);
+    Hcr->setBrush(Qt::NoBrush);
     Hcr->setPen(QPen(QColor(255, 255, 255, 120), 1.0));
     Hcr->drawRect(dst);
     Hcr->restore();
@@ -10977,6 +11067,7 @@ void DrawWidget::paintEvent(QPaintEvent *event)
         m_netDropActive = false;
         m_netBeforeRung = -1;
         m_moveDrag = false;
+        m_moveMulti = false;
         m_moveLeaf = nullptr;
         m_dropCell = QRect();
         m_pressOnElem = false;
@@ -11428,6 +11519,13 @@ bool DrawWidget::eventFilter(QObject *watched, QEvent *event)
     // 只提交）；Enter 在 CODESYS 走的是单行 IEC 文本编辑器的默认接受，
     // 这里显式提交。失焦 = 提交（点了画布别处而面板还开着时收口）
     if(watched == m_textEdit && textCellEditing()) {
+        if(event->type() == QEvent::ShortcutOverride) {
+            QKeyEvent *ke = static_cast<QKeyEvent *>(event);
+            if(ke->key() == Qt::Key_Tab || ke->key() == Qt::Key_Backtab) {
+                event->accept();
+                return true;
+            }
+        }
         const bool popupOpen = m_textEdit->completer() != nullptr &&
                                m_textEdit->completer()->popup() != nullptr &&
                                m_textEdit->completer()->popup()->isVisible();
@@ -12267,7 +12365,9 @@ void DrawWidget::contextMenuEvent(QContextMenuEvent *event)
     }
 
     if(!headerClick && (hitLeaf != nullptr || editable)) {
-        const bool keepMulti = (hitLeaf != nullptr && circuit->IsMultiSelected(hitLeaf));
+        const bool keepMulti = (hitLeaf != nullptr && circuit->HasMultiSelection() &&
+                                (hitLeaf == circuit->GetSelected() ||
+                                 circuit->IsMultiSelected(hitLeaf)));
         if(!keepMulti) {
             if(hitFromSpecial && hitAnchorGx >= 0 && hitAnchorGy >= 0) {
                 ClearWireSelection();

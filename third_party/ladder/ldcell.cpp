@@ -32,7 +32,7 @@ int LdEnvLayoutLevel()
 int LdEnvBoundsDiag()
 {
     static int s_on = -1;
-    if(s_on < 0) s_on = LdReadEnvInt("LD_BOUNDS", 1, 0, 1);
+    if(s_on < 0) s_on = LdReadEnvInt("LD_BOUNDS", 0, 0, 1);
     return s_on;
 }
 

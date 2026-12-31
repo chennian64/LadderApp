@@ -2,6 +2,7 @@
 #define SIMULATE_H
 #include <set>
 #include <vector>
+#include <QElapsedTimer>
 #include "linuxUI.h"
 #include "export.h"  // LD_EXPORT（编辑器经 DLL 调用监控值写入接口）
 struct SingleBitItem {
@@ -45,6 +46,7 @@ private:
     // 无变化拍保持空。
     std::set<BOOL*> _powDirty;
     bool _varDirty{false};
+    QElapsedTimer _varUpdateTimer;
     BOOL _simulateRedrawAfterNextCycle{false};
     // 一个定时器 tick 内跑多拍时的重绘合并：PlcCycleTimer 期间只置位，
     // tick 结束统一 emit 一次 Update()。否则 25 拍/tick × 40 Hz 会变成

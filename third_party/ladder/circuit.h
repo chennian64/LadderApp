@@ -323,6 +323,8 @@ public:
     // 锚到该处最近元件的插入侧，可跨梯级。整段事务由 MainControl 包在
     // 一次 CHANGING_PROGRAM 里，撤销一步到位。
     BOOL DragMoveSelectedElement(int gx, int gy, BOOL copy);
+    // 多选整组拖拽移动/复制落地（按显示矩阵顺序整体搬移或复制到目标位置）
+    BOOL DragMoveMultiSelectionAt(ElemLeaf *target, int state, int gx, int gy, BOOL copy);
     // 导线删除（CODESYS 式）的模型层：删除包含 target 的并联支路（整条腿；
     // 嵌套时取最内层）。target 不在任何支路里返回 FALSEQ——串联导线是隐式
     // 的（元件间天然连接，模型没有"断开"表示），不可删。

@@ -3671,6 +3671,15 @@ static void LdCollectLeafOperands(int which, ElemLeaf *l,
         case ELEM_LOOK_UP_TABLE:
                             out.push_back(l->d.lookUpTable.dest);
                             out.push_back(l->d.lookUpTable.index); break;
+        case ELEM_RS:       out.push_back(l->d.rs.name);
+                            if(!l->d.rs.noEN) out.push_back(l->d.rs.set);
+                            out.push_back(l->d.rs.reset);
+                            out.push_back(l->d.rs.q); break;
+        case ELEM_ONE_SHOT_RISING:
+        case ELEM_ONE_SHOT_FALLING:
+                            out.push_back(l->d.oneShot.name); break;
+        case ELEM_SHIFT_REGISTER:
+                            out.push_back(l->d.shiftRegister.name); break;
         default: break;   // ST_CALL 的 mapping 是"形参=实参"复合文本，替换
                           // 有踩到形参名的风险，第一版不进搜索范围
     }
@@ -6490,6 +6499,50 @@ BOOL Circuit::DragMoveSelectedElementAt(ElemLeaf *target, int state, BOOL copy)
     }
     PasteElement();
     return TRUEQ;
+}
+
+BOOL Circuit::DragMoveMultiSelectionAt(ElemLeaf *target, int state, int gx, int gy, BOOL copy)
+{
+    if(Selected == nullptr || Selected->selectedState == SELECTED_NONE) return FALSEQ;
+    if(MultiSel.empty()) {
+        if(target != nullptr && (state == SELECTED_LEFT || state == SELECTED_RIGHT))
+            return DragMoveSelectedElementAt(target, state, copy);
+        return DragMoveSelectedElement(gx, gy, copy);
+    }
+    // 目标不能落在当前多选集内部（移动时会被删掉导致目标悬空）
+    if(target != nullptr && (target == Selected || IsMultiSelected(target))) return FALSEQ;
+    if(target != nullptr && (state == SELECTED_LEFT || state == SELECTED_RIGHT)) {
+        int agx = -1, agy = -1;
+        if(!FindLeafAnchor(target, &agx, &agy)) return FALSEQ;
+    }
+
+    const QJsonObject savedBuf = _selectBuffer;
+    CopyElement();
+    const QJsonObject multiBuf = _selectBuffer;
+    if(multiBuf.isEmpty()) { _selectBuffer = savedBuf; return FALSEQ; }
+
+    if(copy == FALSEQ) {
+        DeleteSelectedFromProgram();
+    } else {
+        ClearMultiSelection();
+    }
+
+    if(target != nullptr && (state == SELECTED_LEFT || state == SELECTED_RIGHT)) {
+        if(Selected) Selected->selectedState = SELECTED_NONE;
+        Selected = target;
+        const int tw = WhichOfLeaf(target);
+        if(tw > 0) SelectedWhich = tw;
+        Selected->selectedState = state;
+        WhatCanWeDoFromCursorAndTopology();
+    } else if(gx >= 0 && gy >= 0) {
+        MoveCursorNear(gx, gy);
+        WhatCanWeDoFromCursorAndTopology();
+    }
+
+    _selectBuffer = multiBuf;
+    ElemLeaf *pasted = PasteElement();
+    _selectBuffer = savedBuf;
+    return pasted != nullptr ? TRUEQ : FALSEQ;
 }
 //-----------------------------------------------------------------------------
 // Inside replacement (G5, CODESYS Pos.Inside "drop dead-centre to replace"):

@@ -351,6 +351,7 @@ public:
     // 落点由插入点探测决定（◇插它前/▢插它后/△▽并到上/下支路）。m_moveLeaf 只
     // 借用不拥有（拖动中源元件仍在程序里，落地时才由 MainControl 搬走）。
     bool m_moveDrag{false};
+    bool m_moveMulti{false};
     // 按住元件本体（还没越过拖动阈值）也立即出控制点（CODESYS 式"按住才出"）；
     // 手势被判成拉线/框选或松手时清除，拖动中由 m_moveDrag 接管
     bool m_pressOnElem{false};

@@ -420,6 +420,8 @@ public:
     // SELECTED_INSIDE (G5): dropped dead-centre on a same-family element --
     // whole-element replacement via Circuit::ReplaceSelectedElementAt.
     void DropElementAtSpot(int gx, int gy, ElemLeaf *target, int spot, bool copy);
+    // 多选整组拖拽移动/复制落地（单步撤销）
+    void DropMultiSelectionAtSpot(int gx, int gy, ElemLeaf *target, int spot, bool copy);
     // Drag-rung reorder landing (G3, CODESYS: drag the network margin bar):
     // move rung `from` to the boundary `before` (see Circuit::MoveRungTo).
     // Same transaction shape as DropElementAtSpot (one undo step).
