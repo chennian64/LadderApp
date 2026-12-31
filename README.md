@@ -1,89 +1,91 @@
 # LadderApp
 
-[English](README_EN.md) | 简体中文
+English | [简体中文](README_ZH.md)
 
-IEC 61131-3 软 PLC 开发环境与运行时套件，包含图形化与文本编程 IDE（`ladderEditor`）、虚拟/实时软 PLC 运行时（`ladderRuntime`）、命令行与 MCP 工具（`ladderCli` / `ladderMcp`）、EtherCAT 虚拟从站模拟器（`ethercatSim`），以及面向外部宿主应用的纯 C ABI SDK（`sdk/`）。
+An IEC 61131-3 soft PLC development environment and runtime suite, including a graphical & text-based programming IDE (`ladderEditor`), a virtual/real-time soft PLC runtime (`ladderRuntime`), CLI and MCP tools (`ladderCli` / `ladderMcp`), an EtherCAT virtual slave simulator (`ethercatSim`), and a pure C ABI SDK (`sdk/`) for external host applications.
 
-## 核心模块结构
+## Core Modules
 
-| 目录 | 主要 CMake 目标 | 说明 |
+| Directory | Key CMake Targets | Description |
 | :--- | :--- | :--- |
-| `common/` | `common` | `.ldproj` 工程模型、IR 模型、ST 声明链接、IEC 库元数据、LA1 协议与直接寻址 |
-| `stengine/` | `stengine` | 结构化文本（ST）词法/语法分析与 IR 编译引擎 |
-| `ieccore/` | `ieccore` | FBD、SFC、IL 编译器及 IEC 61131-10 PLCopen XML 交换 |
-| `irvm/` | `irvm` | 跨平台 IR 字节码解释器（调试断点、强制、运动宿主接缝） |
-| `irnative/` | `irnative` | IR 转 C 本机代码后端与编译执行运行时 |
-| `motion/` | `motion` | 运动控制层（纯 C++17，无 Qt）：单轴状态机、轨迹规划与仲裁 |
-| `runtime/` | `runtimecore`, `ladderRuntime` | 软 PLC 扫描调度引擎、LA1 设备服务、Modbus TCP 从站、OPC UA 服务器、保持区与报警/Trace |
-| `editor/` | `editorcore`, `ladderEditor` | Qt 6 多语言 IDE（LD / ST / FBD / SFC / CFC / IL）、设备管理器、HMI 可视化与在线调试监控 |
-| `plctools/` | `plctools`, `ladderCli`, `ladderMcp` | 离线编译、诊断与 MCP 工具接口 |
-| `ethercatsim/` | `ethercatsimcore`, `ethercatSim` | EtherCAT 虚拟从站模拟器（无 Qt） |
-| `sdk/` | `plc_runtime_c`, `plc_client_c`, `plc_ui_c`, `plc_ui_qt6_c`, `ladderEditorHost` | 软 PLC C ABI SDK、C++17 RAII 封装及 C# (.NET 8) / Qt6 宿主集成示例，详见 [sdk/README.md](sdk/README.md) |
-| `third_party/` | `ladder`, `ethercat`, `open62541`, `qwindowkit`, `mvaichat` | 梯形图画布与仿真、EtherCAT、OPC UA、无边框窗口及内置 AI 辅助模块 |
-| `samples/` | — | `.ldproj` 示例工程 |
-| `test/` | — | 分层回归套件（`unit` / `network` / `e2e` 等） |
+| `common/` | `common` | `.ldproj` project model, IR model, ST declaration linker, IEC library metadata, LA1 protocol, and direct addressing |
+| `stengine/` | `stengine` | Structured Text (ST) lexer/parser and IR compiler engine |
+| `ieccore/` | `ieccore` | FBD, SFC, and IL compilers plus IEC 61131-10 PLCopen XML import/export |
+| `irvm/` | `irvm` | Cross-platform IR bytecode interpreter (breakpoints, variable forcing, motion host seams) |
+| `irnative/` | `irnative` | IR-to-C native code backend and compiled execution runtime |
+| `motion/` | `motion` | Motion control layer (pure C++17, no Qt): single-axis state machine, trajectory planning, and arbitration |
+| `runtime/` | `runtimecore`, `ladderRuntime` | Soft PLC scan scheduler, LA1 device service, Modbus TCP slave, OPC UA server, retain/persistent storage, alarms, and trace |
+| `editor/` | `editorcore`, `ladderEditor` | Qt 6 multi-language IDE (LD / ST / FBD / SFC / CFC / IL), device manager, HMI visualization, and online debugging/monitoring |
+| `plctools/` | `plctools`, `ladderCli`, `ladderMcp` | Offline compilation, diagnostics, and MCP tool interface |
+| `ethercatsim/` | `ethercatsimcore`, `ethercatSim` | EtherCAT virtual slave simulator (no Qt) |
+| `sdk/` | `plc_runtime_c`, `plc_client_c`, `plc_ui_c`, `plc_ui_qt6_c`, `ladderEditorHost` | Soft PLC C ABI SDK, C++17 RAII wrappers, and C# (.NET 8) / Qt 6 host integration samples; see [sdk/README_EN.md](sdk/README_EN.md) |
+| `third_party/` | `ladder`, `ethercat`, `open62541`, `qwindowkit`, `mvaichat` | Ladder canvas & simulation, EtherCAT, OPC UA, frameless windowing, and built-in AI assistant modules |
+| `samples/` | — | `.ldproj` sample projects |
+| `test/` | — | Layered regression test suite (`unit` / `network` / `e2e`, etc.) |
 
-## 环境要求
+## Prerequisites
 
-- **操作系统**：Windows（x64）
-- **构建工具**：CMake >= 3.21、Visual Studio 2022 / MSVC（C++17）
-- **Qt**：Qt 6（需包含 `Core`、`Gui`、`Widgets`、`Xml`、`Svg`、`Network`、`Test`、`PrintSupport`）
-- **可选（C# SDK 与示例）**：.NET 8 SDK（目标框架 `net8.0-windows`）
+- **OS**: Windows (x64)
+- **Build Tools**: CMake >= 3.21, Visual Studio 2022 / MSVC (C++17)
+- **Qt**: Qt 6 (with `Core`, `Gui`, `Widgets`, `Xml`, `Svg`, `Network`, `Test`, `PrintSupport`)
+- **Optional (C# SDK & Samples)**: .NET 8 SDK (target framework `net8.0-windows`)
 
-## 构建与测试
+## Build & Test
 
-### 1. 配置与完整构建
+### 1. Configure and Full Build
 
 ```powershell
 cmake -S . -B build
 cmake --build build --config Debug --parallel
 ```
 
-> 可通过 `-DLADDER_ENABLE_AI=OFF` 关闭编辑器内置 AI 助手（`MVAIChat`）依赖。
+> Pass `-DLADDER_ENABLE_AI=OFF` to disable the built-in AI assistant (`MVAIChat`) dependency in the editor.
 
-### 2. 运行主工程与测试
+### 2. Run Main App & Tests
 
 ```powershell
-# 运行编辑器自检
+# Run editor self-test
 build\editor\Debug\ladderEditor.exe --selftest
 
-# 运行 CTest 单元测试
+# Run CTest unit tests
 ctest --test-dir build -C Debug -L unit --output-on-failure
 
-# 运行除 GUI 外的所有 CTest 测试（含 network / e2e）
+# Run all non-GUI CTest tests (including network / e2e)
 ctest --test-dir build -C Debug -LE gui --output-on-failure
 ```
 
-### 3. 构建并验证软 PLC C SDK（C++ / Qt6 / C# .NET）
+### 3. Build & Verify the Soft PLC C SDK (C++ / Qt 6 / C# .NET)
 
 ```powershell
-# 构建 Runtime / Client / UI C SDK、宿主进程及示例与测试
+# Build Runtime / Client / UI C SDKs, host process, samples, and tests
 cmake --build build --config Debug --target plc_runtime_c plc_client_c plc_ui_c plc_ui_qt6_c ladderEditorHost plc_qt_demo sdk_phase1_test sdk_phase3_test --parallel
 
-# 运行 SDK CTest 套件
+# Run SDK CTest suite
 ctest --test-dir build -C Debug -R "sdk_phase1_test|sdk_phase3_test|sdk_qt_demo_smoke" --output-on-failure
 
-# 构建并运行 C# .NET WinForms 示例（含运行时、远程客户端、弹窗/Tab内嵌/单子控件视图）
+# Build and run the C# .NET WinForms sample (runtime, remote client, popup / embedded tab / single-widget views)
 dotnet build sdk/samples/csharp_demo/LadderApp.CSharpDemo.csproj -c Debug -p:Platform=x64
 sdk/samples/csharp_demo/bin/x64/Debug/net8.0-windows/LadderApp.CSharpDemo.exe --smoke
 ```
 
-更多关于 C ABI 接口设计、三种 UI 宿主模式（独立/属主弹窗、嵌入面板/Tab、单子控件视图）以及 `.NET` / `Qt6` 集成方式，请参阅 [sdk/README.md](sdk/README.md)。
+For details on the C ABI design, the three UI host modes (standalone/owned popup, embedded panel/tab, single child widget view), and `.NET` / `Qt 6` integration, see [sdk/README_EN.md](sdk/README_EN.md).
 
-## 第三方开源库与许可
+## Third-Party Libraries & Licensing
 
-本项目在核心框架、梯形图引擎、工业协议与界面组件中引用了下列开源项目（感谢各上游作者与社区）。完整清单（含版本、仓库落点、SPDX 标识与版权归属提示）见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，许可全文见 [LICENSES/](LICENSES/)：
+LadderApp builds upon the following open-source libraries (many thanks to their authors and communities). The complete
+inventory (versions, in-repo locations, SPDX identifiers, copyright notes) is in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); full license texts are under [LICENSES/](LICENSES/):
 
-| 开源库 | 目录 / 引入方式 | 协议 | 用途说明 |
+| Library | Location / Integration | License | Usage |
 | :--- | :--- | :--- | :--- |
-| [Qt 6](https://www.qt.io/) | 系统依赖 (`find_package(Qt6)`) | LGPL-3.0-only / GPL-3.0 / Commercial | 跨平台 GUI、图形视图、网络与测试框架 |
-| [LDmicro](https://cq.cx/ladder.pl) | `third_party/ladder/` | GPL-3.0-or-later | 梯形图（LD）画布、中间码与仿真基础引擎（经 Qt 6 移植与扩展） |
-| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) & [Npcap / WinPcap](https://npcap.com/) | `third_party/ethercat/deps/` | GPL-2.0-only + 链接例外 / BSD-3-Clause | EtherCAT 主站协议栈与底层原始以太网帧收发 |
-| [open62541](https://open62541.org/) (v1.5.8) | `third_party/open62541/` | MPL-2.0 | OPC UA 服务端（运行时）与客户端（编辑器）协议栈 |
-| [nlohmann/json](https://github.com/nlohmann/json) (v3.11.2) | `third_party/nlohmann/json.hpp` | MIT | `.ldproj` 工程模型、LA1 协议与配置 JSON 序列化 |
-| [QWindowKit](https://github.com/stdware/qwindowkit) (v1.5.1.0) | `third_party/qwindowkit/` | Apache-2.0 | Qt 无边框自定义标题栏与窗口集成 |
-| [tree-sitter](https://github.com/tree-sitter/tree-sitter) / [QZXing](https://github.com/ftylitak/qzxing) / [libssh2](https://libssh2.org/) | `third_party/mvaichat/`（可选） | MIT / Apache-2.0 / BSD-3-Clause | 内置 AI 助手（`MVAIChat`）依赖，可通过 `-DLADDER_ENABLE_AI=OFF` 整体关闭 |
+| [Qt 6](https://www.qt.io/) | External (`find_package(Qt6)`) | LGPL-3.0-only / GPL-3.0 / Commercial | Cross-platform GUI, graphics view, networking, and test framework |
+| [LDmicro](https://cq.cx/ladder.pl) | `third_party/ladder/` | GPL-3.0-or-later | Ladder Diagram (LD) canvas, intermediate code, and simulation base (ported & extended for Qt 6) |
+| [SOEM](https://github.com/OpenEtherCATsociety/SOEM) & [Npcap / WinPcap](https://npcap.com/) | `third_party/ethercat/deps/` | GPL-2.0-only + linking exception / BSD-3-Clause | EtherCAT master stack and raw Ethernet frame transport |
+| [open62541](https://open62541.org/) (v1.5.8) | `third_party/open62541/` | MPL-2.0 | OPC UA server (runtime) and client (editor) stack |
+| [nlohmann/json](https://github.com/nlohmann/json) (v3.11.2) | `third_party/nlohmann/json.hpp` | MIT | JSON serialization for `.ldproj` project files, LA1 protocol, and settings |
+| [QWindowKit](https://github.com/stdware/qwindowkit) (v1.5.1.0) | `third_party/qwindowkit/` | Apache-2.0 | Frameless window & custom title bar integration for Qt |
+| [tree-sitter](https://github.com/tree-sitter/tree-sitter) / [QZXing](https://github.com/ftylitak/qzxing) / [libssh2](https://libssh2.org/) | `third_party/mvaichat/` (optional) | MIT / Apache-2.0 / BSD-3-Clause | Built-in AI assistant (`MVAIChat`) dependencies; excluded entirely when `-DLADDER_ENABLE_AI=OFF` |
 
-> 本项目采用 **GPL-3.0-or-later**，全文见 [LICENSE](LICENSE)；与 `third_party/ladder/`（LDmicro，GPL-3.0-or-later）
-> 同协议，`third_party/` 下其余组件（Apache-2.0 / MIT / BSD-3-Clause / MPL-2.0）均与 GPL-3.0 兼容。详见
-> [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+> LadderApp is licensed under **GPL-3.0-or-later**, see [LICENSE](LICENSE) — the same license as `third_party/ladder/`
+> (LDmicro, GPL-3.0-or-later). All other `third_party/` components (Apache-2.0 / MIT / BSD-3-Clause / MPL-2.0) are
+> GPL-3.0-compatible. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
