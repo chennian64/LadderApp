@@ -4,6 +4,15 @@
 
 IEC 61131-3 软 PLC 开发环境与运行时套件，包含图形化与文本编程 IDE（`ladderEditor`）、虚拟/实时软 PLC 运行时（`ladderRuntime`）、命令行与 MCP 工具（`ladderCli` / `ladderMcp`）、EtherCAT 虚拟从站模拟器（`ethercatSim`），以及面向外部宿主应用的纯 C ABI SDK（`sdk/`）。
 
+## 界面截图
+
+| 深色主题 | 浅色主题 |
+| :---: | :---: |
+| ![梯形图编辑器 - 深色主题](screenshots/ladder-editor-dark.png) | ![梯形图编辑器 - 浅色主题](screenshots/ladder-editor-light.png) |
+
+> `ladderEditor` 的梯形图编辑器（示例工程 `complex_line.ldproj`）：左侧设备树、中部变量声明与梯形图画布、
+> 右侧工具箱、底部消息面板与在线监控状态栏。
+
 ## 核心模块结构
 
 | 目录 | 主要 CMake 目标 | 说明 |

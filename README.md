@@ -4,6 +4,15 @@ English | [简体中文](README_ZH.md)
 
 An IEC 61131-3 soft PLC development environment and runtime suite, including a graphical & text-based programming IDE (`ladderEditor`), a virtual/real-time soft PLC runtime (`ladderRuntime`), CLI and MCP tools (`ladderCli` / `ladderMcp`), an EtherCAT virtual slave simulator (`ethercatSim`), and a pure C ABI SDK (`sdk/`) for external host applications.
 
+## Screenshots
+
+| Dark theme | Light theme |
+| :---: | :---: |
+| ![Ladder editor – dark theme](screenshots/ladder-editor-dark.png) | ![Ladder editor – light theme](screenshots/ladder-editor-light.png) |
+
+> Ladder editor in `ladderEditor` (sample project `complex_line.ldproj`): device tree on the left, variable
+> declaration and ladder canvas in the centre, toolbox on the right, message panel and online status bar at the bottom.
+
 ## Core Modules
 
 | Directory | Key CMake Targets | Description |
